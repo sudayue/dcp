@@ -242,9 +242,9 @@ void NodeExecutionRpc::PublishTask(
                 return;
             }
         }
-        task::v11::DeliveryOutcome report;
-        protocol::v11::WriteTaskReport("", {}, {}, {}, rejected, &report);
-        *response->mutable_error() = report.error();
+        protocol::v11::WriteExecutionError(
+            std::get<execution_contract::ExecutionFailure>(rejected.value), rejected.message, response->mutable_error()
+        );
     };
     std::string error;
     auto metadata = request ? protocol::v11::ReadAssignment(*request, m_maxInputSize, error) : std::nullopt;
@@ -252,8 +252,7 @@ void NodeExecutionRpc::PublishTask(
         reject(ExecutionCode::kInvalidArgument, "发布协议、身份或绑定非法：" + error);
         return;
     }
-    if (request->binding().node_instance_id() != m_nodeInstanceId ||
-        metadata->binding.nodeInstanceId != m_nodeInstanceId) {
+    if (metadata->binding.nodeInstanceId != m_nodeInstanceId) {
         reject(ExecutionCode::kInstanceMismatch, "发布目的节点代次失配");
         return;
     }

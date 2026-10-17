@@ -216,24 +216,18 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
             );
         }
         if (response.has_error()) {
-            task::v11::DeliveryOutcome encoded;
-
-            encoded.set_request_id(metadata.requestId);
-            *encoded.mutable_error() = response.error();
-            const auto* operation = FindPluginOperation(target.descriptor.operations, metadata.selection.operation);
-            auto status = protocol::v11::TaskReportReadStatus::kInvalid;
-            auto outcome = protocol::v11::ReadTaskReport(
-                encoded, metadata.requestId, metadata.selection,
-                operation ? operation->outputEncoding : PayloadEncoding::kUnspecified, metadata.maxResultSize, &status
-            );
-            if (status != protocol::v11::TaskReportReadStatus::kValid) {
+            execution_contract::ExecutionFailure rejected;
+            std::string message;
+            if (!protocol::v11::ReadExecutionError(response.error(), rejected, message)) {
                 return ConfirmFailedPublication(
-                    channel, metadata.binding.taskId, target.nodeInstanceId, deadline, std::move(outcome)
+                    channel, metadata.binding.taskId, target.nodeInstanceId, deadline,
+                    failure(
+                        ExecutionCode::kInstanceMismatch, "发布握手返回非法错误",
+                        execution_contract::ExecutionFact::kMayContinue
+                    )
                 );
             }
-            return TaskReport{
-                std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)
-            };
+            return TaskReport{std::move(rejected), std::move(message)};
         }
         return contract;
     } catch (const std::exception& error) {
@@ -275,9 +269,6 @@ void NodeExecutionClient::ExecuteTaskAsync(
             ));
             return;
         }
-        const auto confirmationDeadline = deadline;
-        deadline =
-            std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(m_impl->m_options.timeout));
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
         if (remaining <= 0) {
@@ -313,8 +304,8 @@ void NodeExecutionClient::ExecuteTaskAsync(
                 std::move(failure.outcome.message)
             };
         };
-        callbacks.complete = [entry, taskId = metadata.binding.taskId, nodeInstanceId = target.nodeInstanceId,
-                              deadline = confirmationDeadline, failedHandshake, done](TaskOutcome outcome) mutable {
+        callbacks.complete = [entry, taskId = metadata.binding.taskId, nodeInstanceId = target.nodeInstanceId, deadline,
+                              failedHandshake, done](TaskOutcome outcome) mutable {
             if (!outcome.IsSucceeded() && !outcome.WasNotStarted() &&
                 (failedHandshake->load() || outcome.ExecutionMayContinue() ||
                  outcome.Code() == ExecutionCode::kTransportFailure || outcome.Code() == ExecutionCode::kTimeout)) {

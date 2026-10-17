@@ -45,6 +45,11 @@ Job 完成捕获保持到真实调用尾部，结果写入由 JobRegistry 直接
 
 TaskExecutionPort 是接管本地载荷的单个函数端口。combined 经它直接调用本机 PublishLocal；
 control 通过 NodeExecutionClient 的正式 PublishTask 发往节点，根/子任务都使用同一发布和完整结果机制。
+端口接收目标、BoundExecution、结果接收工厂和完成回调。BoundExecution 组合首次 Assignment、Payload 与本地期限。
+TaskTree 维护任务关联、父子关系、冻结发布、操作和期限；Coordinator 绑定记录维护目的地、长度、有效预算与资源事实。
+根执行只提交 Job 身份和正文，从已接纳记录取得合同。子任务 ReserveChildNode 在同一目录锁内冻结实例、槽位和较小预算，
+根任务 ReserveNode 保持严格预算；已有预留不会因后续目录变化扩大预算或重新选择。
+RPC v11 首次下发 TaskAssignment，连接输入和领取执行权使用 TaskReference；HTTP v4、Model ABI 和正文格式保持。
 流请求、已绑定合同和角色回调分别表达；控制端准备完整 TaskStreamContract，远端子代理保留
 TaskStreamChildRequest。握手按值返回合同或失败，适配器通过 BindContract 冻结合同后确认正文开放，
 不回写调用方的上下文。Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭尾部；

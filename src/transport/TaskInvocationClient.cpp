@@ -477,7 +477,7 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
             ) ||
             !IsValidUuid(selected.plugin_instance_id()) || selected.remaining_timeout() == 0 ||
             selected.max_result_size() == 0 || selected.max_result_size() > child.request.maxResultSize ||
-            startedAt + std::chrono::milliseconds(selected.remaining_timeout()) > child.request.deadline) {
+            selected.remaining_timeout() > static_cast<std::uint64_t>(remaining)) {
             return rejected(
                 ExecutionCode::kTransportFailure, "子调用握手缺少有效输出选择或扩大了期限",
                 execution_contract::ExecutionFact::kMayContinue

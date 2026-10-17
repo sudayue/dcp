@@ -1,5 +1,32 @@
 # DCP 验证约定
 
+## 2026-10-17：调用上下文归位与 RPC v11（N0～N4）
+
+本轮基线 `34fd2e1f`，Linux x86_64；阶段记录见
+[实施计划第 7 节](DCP_1017_公共合同与执行链精简实施计划.md)。
+证据目录为 `build/verification/contracts-v11-2026-10-17/`。下文 S0～S5 的结果属于前一轮，不能替代本轮验证。
+
+| 实际命令或范围 | 本轮结果 | 日志 |
+|---|---|---|
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug` | 正式 Debug 构建通过；六套件首轮 86 项，修复后 22/22 失败项复验通过 | dcp-n2-debug-build.log、dcp-n2-tests.log、dcp-n2-rerun.log |
+| N3 目录、投递、流、Workflow、任务树及正式系统链，精确 regex | 25/25；补充长度边界两目标 2/2；没有重复登记套件 | dcp-n3-regression.log、dcp-n3-length-regression.log |
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh release`；最终消费者按 4 并发重链接 | Platform、Model、FastAcoustic 正式程序通过；最终修复已重链接 | dcp-n4-release-build.log、dcp-n4-final-consumers.log |
+| `./scripts/run_tests.py release --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3` | 代码冻结后 86/86，54.95 秒；覆盖 HTTP、独立插件进程、本地及远程控制执行装配 | dcp-n4-release-final-tests.log |
+| Proto 生成与依赖规则脚本；实际 Release 依赖守卫 | 脚本 2/2；生产禁链、实际头闭包、独立测试链接和动态库检查通过 | dcp-n2-script-tests.log、dcp-n4-final-dependencies.log |
+| 复用 ASan/UBSan 树，重建 Workflow、PluginTaskSubscription、TaskStream 三目标后 CTest | 3/3，3.45 秒；沿用既有 BrpcLeak.supp，未关闭 DCP 泄漏检查 | dcp-n4-asan-final-build.log、dcp-n4-asan-tests-with-existing-suppression.log |
+| LLVM18，14 个关键生产实现单元分阶段 tidy；改动手写 C++ 格式及 `git diff --check` | 最终无阻断，保留既有提示；不是全仓静态分析 | dcp-n2-tidy.log、dcp-n3-tidy.log、dcp-n4-tidy.log、dcp-n4-final-tidy.log、final-format.log |
+
+Release 首轮 84/86：新增回归发现 NodeExecutionClient 仍把通信超时裁剪成任务期限，删除该裁剪后，
+200 毫秒 RPC 等待与 2 秒任务期限的门控计算验证通过。错误 codec 直接读取错误，删除临时 DeliveryOutcome。
+另一项满载生命周期用例曾在真实退出后等待结果元数据确认超时；单独复验、连续 20 次定向检查及最终完整
+Release 均通过，没有以重试计算、跳过确认或放宽停止条件处理。该次竞争未稳定复现，原始失败日志保留；
+若再次出现，应继续定位确认竞争，不能据此认定已找到根因。证据为 dcp-n4-release-tests.log、
+dcp-n4-fixed-tests.log、dcp-n4-lifecycle-repeat.log。
+
+Sanitizer 首次两项仅报告 brpc 1.18 `Server::StartInternal` 保留的 keytable pool；按仓库现有精确抑制复验，
+没有新增抑制，没有把未重新插桩的 Conan 依赖计入覆盖。未覆盖 aarch64 实机、跨机器实网、全仓 tidy 或 TSan；
+未部署、发布或推送。
+
 ## 2026-10-17：公共合同与执行链精简
 
 计划、阶段提交、首次失败及修复记录见 [实施计划](DCP_1017_公共合同与执行链精简实施计划.md)。

@@ -20,7 +20,7 @@ class TaskInvocationClient final
 {
 public:
     /** @brief 拥有角色绑定；非法方法/消息合同或空实例规则在构造时拒绝。
-     * @param timeout 子调用和通道最长等待，单位毫秒。
+     * @param timeout RPC 握手及控制请求最长等待，单位毫秒；不改变任务绝对期限。
      */
     TaskInvocationClient(
         std::string endpoint, TaskRpcBinding binding, std::string callerInstanceId, int timeout = 120000

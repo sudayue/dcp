@@ -53,4 +53,4 @@ ExecutionOutcome、TaskReport、transport 的 TaskOutcome 和 framework 的 Exec
 
 当前共 10 个 C++ 文件；调用和状态只有声明/值内联，无额外 cpp。唯一实现目标仍为 dcp_execution_contract，
 ExecutionCall 只依赖 PluginContract；ExecutionState 复用 ExecutionOutcome 的 ExecutionCode。
-没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。现有六个公共 Proto 保持不变。
+没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。保留六个公共 Proto 文件，包与服务统一为 v11。

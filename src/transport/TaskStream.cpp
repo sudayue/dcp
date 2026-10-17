@@ -1446,16 +1446,13 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
                 }
             }
             if (error) {
-                task::v11::DeliveryOutcome encoded;
-                encoded.set_request_id(contract.Request().requestId);
-                *encoded.mutable_error() = *error;
-                auto failed = protocol::v11::ReadTaskReport(
-                    encoded, contract.Request().requestId, contract.Selection(), contract.OutputEncoding(),
-                    contract.Request().maxResultSize
-                );
-                session->RejectHandshake(
-                    {std::get<ExecutionFailure>(std::move(failed.value)), std::move(failed.message)}
-                );
+                ExecutionFailure failure;
+                std::string message;
+                if (!protocol::v11::ReadExecutionError(*error, failure, message)) {
+                    session->FailHandshake("任务流握手返回非法错误");
+                    return;
+                }
+                session->RejectHandshake({std::move(failure), std::move(message)});
                 return;
             }
             if (remaining == 0 || remaining > requestedTimeout ||
@@ -1518,8 +1515,7 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
         const auto* responseType =
             child ? workflow::v11::ChildTaskResponse::descriptor() : task::v11::BoundTaskResponse::descriptor();
         if (!channel || !request || request->GetDescriptor() != inputType || method.input_type() != inputType ||
-            method.output_type() != responseType ||
-            (!child && method.name() != "PublishTask" && method.name() != "FetchTaskStream") ||
+            method.output_type() != responseType || (!child && method.name() != "PublishTask") ||
             (child && method.name() != "InvokeChildStream")) {
             throw std::invalid_argument("任务流握手 Channel、方法或消息合同无效");
         }
@@ -1543,7 +1539,9 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
                                    handshake->contract.Request().deadline - handshake->startedAt
         )
                                    .count();
-        handshake->controller.set_timeout_ms(static_cast<int>(std::max<std::int64_t>(1, remaining)));
+        const auto channelTimeout = handshake->channel->options().timeout_ms;
+        const auto rpcTimeout = channelTimeout > 0 ? std::min<std::int64_t>(remaining, channelTimeout) : remaining;
+        handshake->controller.set_timeout_ms(static_cast<int>(std::max<std::int64_t>(1, rpcTimeout)));
         handshake->controller.set_max_retry(0);
         handshake->controller.set_backup_request_ms(-1);
         handshake->callbackTail =

@@ -218,15 +218,9 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
             return;
         }
         if (response.has_error()) {
-            task::v11::DeliveryOutcome encoded;
-
-            encoded.set_request_id(pendingFetchId.value());
-            *encoded.mutable_error() = response.error();
-            auto status = protocol::v11::TaskReportReadStatus::kInvalid;
-            protocol::v11::ReadTaskReport(
-                encoded, pendingFetchId.value(), {}, PayloadEncoding::kUnspecified, 0, &status
-            );
-            if (status == protocol::v11::TaskReportReadStatus::kValid) {
+            execution_contract::ExecutionFailure failure;
+            std::string message;
+            if (protocol::v11::ReadExecutionError(response.error(), failure, message)) {
                 pendingFetchId.reset();
             }
             Backoff();

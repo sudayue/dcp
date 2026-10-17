@@ -375,6 +375,27 @@ TEST_F(PluginExecutionTest, CallerTimeoutPreservesUncertaintyAndActualPluginSlot
     EXPECT_TRUE(WaitUntil([this] { return m_tasks->ActiveTaskCount() == 0; }));
 }
 
+TEST_F(PluginExecutionTest, AcceptedExecutionKeepsTaskDeadlineAfterRpcWaitEnds)
+{
+    m_observer->Block();
+    auto invocation = Invocation("{}");
+    invocation.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    NodeExecutionClient client({500, 200});
+    auto completed = std::make_shared<std::promise<TaskOutcome>>();
+    auto result = completed->get_future();
+    client.ExecuteTaskAsync(
+        {m_platformEndpoint, m_workerId, m_descriptor, m_pluginId, m_pluginEndpoint}, invocation.assignment,
+        std::move(invocation.input), invocation.deadline, *m_streams, {},
+        [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
+    );
+    ASSERT_TRUE(WaitUntil([this] { return m_observer->calls.load() == 1; }));
+    EXPECT_EQ(result.wait_for(std::chrono::milliseconds(250)), std::future_status::timeout);
+    m_observer->Release();
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(m_observer->calls.load(), 1);
+}
+
 TEST_F(PluginExecutionTest, CandidateBytesUseDeclaredOperationOutputEncoding)
 {
     const auto outcome = Execute(Invocation("{}"));
