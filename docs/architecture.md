@@ -332,7 +332,7 @@ CallBatch 将每个子调用的结果、阶段和保留字节放在同一槽位�
 PluginHostGeneration 拥有整代执行器、动态库、运行机制、RPC、数据、客户端和登记会话。
 停止先关闭业务准入并请求取消，在同一首次期限内等待真实借用；失败保留整代并拒绝重启。
 状态/取消/退出报告能力保留到相关排空阶段结束，析构未排空时在任何组件析构之前失败退出。
-RegistrationSession 只维护冻结身份和能力的登记恢复；PluginIdentityResolver 独立编译，只读静态 plugin.db。
+RegistrationSession 只维护冻结身份和能力的登记恢复；ResolvePluginRelease 由独立窄目标编译，每次调用只读查询静态 plugin.db，不维护解析器对象。
 
 PluginRuntimeRpc 注册直接接收 ExecuteTask，以及准确实例取消 CancelExecution、真实执行状态查询 QueryExecutionState。
 插件反向探测、dcp_plugin_probe 和跨进程运行统计已移除，必要内部快照由所属对象维护。

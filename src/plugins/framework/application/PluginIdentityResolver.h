@@ -1,6 +1,6 @@
 /**
  * @file PluginIdentityResolver.h
- * @brief 插件静态身份只读解析器
+ * @brief 插件静态身份只读查询
  */
 
 #ifndef DCP_PLUGINS_FRAMEWORK_APPLICATION_PLUGIN_IDENTITY_RESOLVER_H
@@ -41,27 +41,17 @@ struct PluginReleaseResolveResult
 };
 
 /**
- * @brief 从 plugin.db 只读解析插件稳定身份
- *
- * 查询条件：plugin_id + version；Model 使用目录组合身份及包版本。
- * 不缓存运行状态，不写数据库。
+ * @brief 按逻辑身份和确切版本只读查询 Schema 9 的 plugin.db。
+ * @param databasePath 本次调用借用的静态目录路径；缺失时不创建数据库。
+ * @param pluginId 稳定插件标识；Model 使用目录组合身份。
+ * @param version DCP 登记的确切实现版本；Model 使用包版本。
+ * @return 仅 kFound 携带有效发布身份；无效身份或版本返回 kInvalidArgument，未登记返回 kNotFound，
+ *         打开、Schema 或目录数据错误返回 kDatabaseError。
+ * @note 身份和版本先于数据库访问校验；每次调用独立打开并释放只读连接，不缓存运行状态。
  */
-class PluginIdentityResolver
-{
-public:
-    explicit PluginIdentityResolver(std::filesystem::path databasePath);
-
-    /**
-     * @brief 按逻辑身份和确切版本查询静态目录，只读且要求 schema 9。
-     * @param pluginId 稳定插件标识。
-     * @param version DCP 登记的确切实现版本。
-     * @return 仅 kFound 携带有效发布身份；未登记和查询错误分别返回明确状态。
-     */
-    PluginReleaseResolveResult Resolve(std::string_view pluginId, std::string_view version) const;
-
-private:
-    std::filesystem::path m_databasePath;
-};
+PluginReleaseResolveResult ResolvePluginRelease(
+    const std::filesystem::path& databasePath, std::string_view pluginId, std::string_view version
+);
 
 }  // namespace dcp::plugin
 

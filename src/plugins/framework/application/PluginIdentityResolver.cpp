@@ -1,6 +1,6 @@
 /**
  * @file PluginIdentityResolver.cpp
- * @brief 插件静态身份只读解析器实现
+ * @brief 插件静态身份只读查询实现
  */
 
 #include "PluginIdentityResolver.h"
@@ -17,11 +17,6 @@
 #include "contracts/ValueFormat.h"
 
 namespace dcp::plugin {
-PluginIdentityResolver::PluginIdentityResolver(std::filesystem::path databasePath)
-    : m_databasePath(std::move(databasePath))
-{
-}
-
 namespace {
 
 struct DatabaseCloser
@@ -190,12 +185,14 @@ PluginReleaseResolveResult QueryRelease(
 
 }  // namespace
 
-PluginReleaseResolveResult PluginIdentityResolver::Resolve(std::string_view pluginId, std::string_view version) const
+PluginReleaseResolveResult ResolvePluginRelease(
+    const std::filesystem::path& databasePath, std::string_view pluginId, std::string_view version
+)
 {
     if (!IsValidIdentifier(pluginId) || !IsValidPluginVersion(version)) {
         return {IdentityResolveStatus::kInvalidArgument, std::nullopt, "插件标识或版本非法"};
     }
-    return QueryRelease(m_databasePath, pluginId, version);
+    return QueryRelease(databasePath, pluginId, version);
 }
 
 }  // namespace dcp::plugin

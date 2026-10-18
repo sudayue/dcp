@@ -82,12 +82,11 @@ std::optional<LoadedPlugin> LoadModel(
     if (!package) {
         return std::nullopt;
     }
-    const dcp::plugin::PluginIdentityResolver resolver(databasePath);
     if (package->declaredIdentity && *package->declaredIdentity != pluginId) {
         error = "Model 包声明与明确选择的目录组合身份不一致";
         return std::nullopt;
     }
-    auto identity = resolver.Resolve(pluginId, package->externalVersion);
+    auto identity = dcp::plugin::ResolvePluginRelease(databasePath, pluginId, package->externalVersion);
     if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
         error = "Model 发布身份解析失败：" + identity.message;
         return std::nullopt;

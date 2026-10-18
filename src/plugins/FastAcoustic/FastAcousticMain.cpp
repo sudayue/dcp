@@ -65,8 +65,8 @@ acoustic::Configuration ReadConfiguration(
 
 bool VerifyIdentity(dcp::PluginDefinition& descriptor, std::string& error)
 {
-    const dcp::plugin::PluginIdentityResolver resolver(FLAGS_plugin_db);
-    const auto identity = resolver.Resolve(descriptor.release.pluginId, descriptor.release.version);
+    const auto identity =
+        dcp::plugin::ResolvePluginRelease(FLAGS_plugin_db, descriptor.release.pluginId, descriptor.release.version);
     if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
         error = "内置声学发布身份校验失败：" + identity.message;
         return false;

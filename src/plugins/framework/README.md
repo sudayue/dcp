@@ -5,7 +5,7 @@
 
 | 目录 | 职责 |
 |---|---|
-| application | PluginHostApp 协调启动/停止尝试，PluginHostGeneration 拥有加载器、数据/通信和整代收尾；PluginIdentityResolver 独立窄目标读取静态身份 |
+| application | PluginHostApp 协调启动/停止尝试，PluginHostGeneration 拥有加载器、数据/通信和整代收尾；ResolvePluginRelease 通过独立窄目标只读查询静态身份 |
 | execution | PluginRuntime 统一授权、输入准备、分派、输出发布与最终结果；Compute/Workflow 维护不同运行机制 |
 | registration | RegistrationSession 维护登记/续租/失租恢复，PreparePluginRegistration 一次准备不可变登记/续租消息 |
 
