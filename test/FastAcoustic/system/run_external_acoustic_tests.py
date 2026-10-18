@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""显式使用外部 Global HTTP 桥，编译示例适配并验证模拟边界和真实 DCP 链路。"""
+"""显式使用外部 Global HTTP 桥，编译五参示例及两消费者并验证模拟边界和真实 DCP 链路。"""
 
 import argparse
 from pathlib import Path

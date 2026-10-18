@@ -37,7 +37,7 @@ public:
         TaskStreamChildRequest child, payload::Payload input, TaskStream& streams,
         TaskPayloadReceiverFactory receiveResult, TaskDone done
     );
-    /** @brief 确认控制/本机已有绑定；只发送输入长度及合同，不复制载荷。
+    /** @brief 确认控制/本机已有绑定；只发送冻结元数据，不复制载荷或重复输入长度。
      * 公共一次授权响应丢失时只查询原任务；确认原授权仍有效后继续，绝不再次授权。
      * 同步 RPC 使用拥有状态并计入 Close/WaitDrained，调用方须在自身锁外调用。
      */

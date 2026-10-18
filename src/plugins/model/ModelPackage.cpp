@@ -1,8 +1,6 @@
 
 #include "ModelPackage.h"
 
-#include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <fstream>
 #include <limits>
@@ -68,29 +66,6 @@ std::string ReadVersion(const nlohmann::json& metadata, const char* key)
     throw std::invalid_argument(std::string(key) + " 必须为字符串或版本数组");
 }
 
-std::string NormalizeName(const std::string& name)
-{
-    std::string result;
-    bool previousWasSeparator = true;
-    for (const unsigned char character : name) {
-        if (character < 128 && std::isalnum(character)) {
-            result.push_back(static_cast<char>(std::tolower(character)));
-            previousWasSeparator = false;
-        } else if (!previousWasSeparator) {
-            result.push_back('_');
-            previousWasSeparator = true;
-        }
-    }
-    if (!result.empty() && result.back() == '_') {
-        result.pop_back();
-    }
-    // 展示名允许中文；这个名称只用于诊断，不能参与 DCP 身份解析。
-    if (result.empty()) {
-        return name;
-    }
-    return result;
-}
-
 std::size_t ReadSize(const nlohmann::json& metadata, const char* key, std::size_t fallback, bool allowZero = false)
 {
     const auto found = metadata.find(key);
@@ -137,8 +112,8 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
     error.clear();
     try {
         ModelPackage package;
-        package.directory = fs::canonical(directory);
-        const auto metadata = nlohmann::json::parse(ReadMetadata(package.directory / "model_info.json"));
+        const auto packageDirectory = fs::canonical(directory);
+        const auto metadata = nlohmann::json::parse(ReadMetadata(packageDirectory / "model_info.json"));
         if (metadata.contains("function_type") && metadata.contains("id")) {
             const auto id =
                 metadata.at("id").is_string() ? metadata.at("id").get<std::string>() : metadata.at("id").dump();
@@ -152,7 +127,6 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         if (package.externalName.empty()) {
             throw std::invalid_argument("model_info.json 缺少 name 字段");
         }
-        package.normalizedName = NormalizeName(package.externalName);
         package.externalVersion = ReadVersion(metadata, "model_version");
         package.runtimeVersion = ReadVersion(metadata, "version");
         if (package.externalVersion.empty()) {
@@ -175,9 +149,9 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
                 throw std::invalid_argument("算法动态库路径禁止包含父目录组件");
             }
         }
-        const auto libraryRoot = fs::canonical(package.directory / "lib");
+        const auto libraryRoot = fs::canonical(packageDirectory / "lib");
         package.libraryPath = fs::canonical(libraryRoot / libraryName);
-        if (!IsContained(package.directory, libraryRoot) || !IsContained(libraryRoot, package.libraryPath) ||
+        if (!IsContained(packageDirectory, libraryRoot) || !IsContained(libraryRoot, package.libraryPath) ||
             !fs::is_regular_file(package.libraryPath)) {
             throw std::invalid_argument("算法动态库路径越界或不是文件");
         }
@@ -197,21 +171,6 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         if (!metadata.value("ld_library_path", "").empty()) {
             throw std::invalid_argument("不支持运行期 ld_library_path，请为算法库配置基于 $ORIGIN 的 RUNPATH");
         }
-        const auto functions = metadata.find("function");
-        if (functions != metadata.end() && functions->is_array()) {
-            for (const auto& function : *functions) {
-                if (function.is_string()) {
-                    package.algorithms.push_back(function.get<std::string>());
-                }
-            }
-        }
-        if (package.algorithms.empty()) {
-            package.algorithms.push_back(package.externalName);
-        }
-        std::sort(package.algorithms.begin(), package.algorithms.end());
-        package.algorithms.erase(
-            std::unique(package.algorithms.begin(), package.algorithms.end()), package.algorithms.end()
-        );
         // 外部 Model 包保持既有文件格式；只在入口读取旧键，内部合同与公开描述使用不带单位的容量名。
         package.maxPayloadSize = ReadSize(metadata, "max_payload_bytes", package.maxPayloadSize);
         package.maxResultSize = ReadSize(metadata, "max_result_bytes", package.maxResultSize);

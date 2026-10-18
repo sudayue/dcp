@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,13 +23,8 @@ def digest(path):
     return value.hexdigest()
 
 
-class ElfInspection(NamedTuple):
-    requirements: dict
-    dependencies: list
-
-
 def inspect_elf(path, architecture):
-    """非 ELF 返回 None；ELF 返回运行库要求，错误架构或 RPATH 在打包前失败。"""
+    """非 ELF 跳过；错误架构、不完整 ELF 或非相对 RPATH 在打包前失败。"""
     with path.open("rb") as stream:
         header = stream.read(20)
     if not header.startswith(b"\x7fELF"):
@@ -42,18 +36,12 @@ def inspect_elf(path, architecture):
     expected = {"x86_64": 62, "aarch64": 183}.get(architecture)
     if expected is None or machine != expected:
         raise ValueError(f"ELF 目标架构与 CMake 元数据不符：{path.name}")
-    versions = subprocess.check_output(["readelf", "--version-info", str(path)], text=True)
-    requirements = {"glibc": (), "glibcxx": (), "cxxabi": ()}
-    for label, prefix in (("glibc", "GLIBC"), ("glibcxx", "GLIBCXX"), ("cxxabi", "CXXABI")):
-        for version in re.findall(prefix + r"_([0-9]+(?:\.[0-9]+)+)", versions):
-            requirements[label] = max(requirements[label], tuple(map(int, version.split("."))))
     dynamic = subprocess.check_output(["readelf", "-d", str(path)], text=True)
     for line in dynamic.splitlines():
         if "RPATH" in line or "RUNPATH" in line:
             paths = re.search(r"\[(.*?)\]", line)
             if paths and any(value and not value.startswith(("$ORIGIN", "${ORIGIN}")) for value in paths.group(1).split(":")):
                 raise ValueError(f"安装文件含非相对 RPATH：{path.name}")
-    return ElfInspection(requirements, re.findall(r"Shared library: \[(.*?)\]", dynamic))
 
 
 def prepare_component(component, build, stage, metadata):

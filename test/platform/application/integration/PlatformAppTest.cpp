@@ -117,7 +117,7 @@ protected:
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
         plugin::PluginHostApp host(pluginOptions, [descriptor](std::string&) {
-            return std::optional<plugin::LoadedPlugin>{{test::Definition(descriptor), std::make_unique<Echo>()}};
+            return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<Echo>()}};
         });
         std::string error;
         ASSERT_TRUE(host.Start(error)) << error;
@@ -183,9 +183,7 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     process.executionTimeout = 0ms;
     auto blocked = std::make_shared<BlockedCompute>();
     plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) {
-        return std::optional<plugin::LoadedPlugin>{
-            {test::Definition(descriptor), std::make_unique<NonCooperativeEcho>(blocked)}
-        };
+        return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<NonCooperativeEcho>(blocked)}};
     });
     struct ReleaseGate
     {
@@ -261,9 +259,7 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     process.executionTimeout = 0ms;
     auto blocked = std::make_shared<BlockedCompute>();
     plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) {
-        return std::optional<plugin::LoadedPlugin>{
-            {test::Definition(descriptor), std::make_unique<NonCooperativeEcho>(blocked)}
-        };
+        return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<NonCooperativeEcho>(blocked)}};
     });
     bool entered = false;
     std::future<test::HttpCallResult> invocation;

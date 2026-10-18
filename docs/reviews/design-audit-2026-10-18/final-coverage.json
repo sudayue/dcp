@@ -1,0 +1,133 @@
+{
+  "baseline_head": "7c0b94273963f69f6fabb8c9f5cfbfcda5452428",
+  "symbols_before": 22226,
+  "symbols_after": 22121,
+  "origins": {
+    "handwritten": 13091,
+    "gtest_generated": 8113,
+    "test_case_body": 917
+  },
+  "stable_unchanged": 20117,
+  "added": 1882,
+  "removed": 1987,
+  "changed": 122,
+  "mapped_symbols": 22121,
+  "review_classifications": {
+    "本轮逐项设计裁决": 1390,
+    "原逐项合同保持": 12618,
+    "生成支持": 8113
+  },
+  "unmapped_symbols": 0,
+  "unknown_finding_ids": [],
+  "parse_configurations": 183,
+  "parse_errors": [],
+  "cpp_scope_files": 342,
+  "ast_covered_files": 341,
+  "macro_only_files": [
+    "src/infra/log/Log.h"
+  ],
+  "uncovered_files": [],
+  "old_ledgers": [
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/contracts-transport-ledger.jsonl",
+      "records": 773,
+      "sha256": "5b76fc1e281343df982865bc7667342b36b1b01604036a0171f1c1926b0612d8"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/platform-ledger.jsonl",
+      "records": 339,
+      "sha256": "6e184932cb1992fbcffa01a7022ba649893633bc0a7d1f53b9074f8baf7b705e"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/plugins-ledger.jsonl",
+      "records": 1009,
+      "sha256": "339cd26e20a8bb84b5100e1cc2025a6a6708c938353871ed3df7653e4ffaedc3"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/public-protocol-ledger.jsonl",
+      "records": 221,
+      "sha256": "9c2f7a02811644f9ab16e5bb396b0b3a2bf187f71e9865651b810d14e3b0e241"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/support-ledger.jsonl",
+      "records": 11511,
+      "sha256": "6073cea95a5799dc8e5854745ab55a9b17d4789438acb1f52c69cdf31156d084"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/tests-platform-execution-ledger.jsonl",
+      "records": 107,
+      "sha256": "c0319ef424a4f656353f74a6ed753f3c85afb91b0871cf66939beea4681ddfb6"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/tests-plugins-ledger.jsonl",
+      "records": 415,
+      "sha256": "e58a7ed5b27780e87499da47ed60a310c1aac8a2dd6b8e83c559f6d197244d4d"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/tests-transport-ledger.jsonl",
+      "records": 286,
+      "sha256": "03dbce9f28f598d5b43c7b66466f93b2704325d4329b47252104827796f58415"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/transport-stream-ledger.jsonl",
+      "records": 63,
+      "sha256": "f68f939fcee8d76cdf4a02c775ad832983341a6a93191b7784623ed2a4cca481"
+    }
+  ],
+  "new_ledgers": [
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-example-ledger.jsonl",
+      "records": 15,
+      "sha256": "4a56815d681fb1858477f21ec64c5b5e221324b2b1fa80d38d31a27026b9c150"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-math-ledger.jsonl",
+      "records": 715,
+      "sha256": "59434bbc2360ce24b9212fca5d416d6fa5612d1a97ec07f9f7d769d1a9080148"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-platform-job-ledger.jsonl",
+      "records": 110,
+      "sha256": "79962c7e3b9927f72f2b721f598f93db72daae9279974f34b4031fd64372d8cd"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-support-platform-ledger.jsonl",
+      "records": 106,
+      "sha256": "c0bf84ea4af458e1fd5afea7972200c8500a3bc6c6571541b1bee892e52f5975"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-test-cases.jsonl",
+      "records": 71,
+      "sha256": "0fb1ea21c82778ab4bfb06db6b0c58d5e482b547427656d91becef24fda0c088"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-tests-ledger.jsonl",
+      "records": 285,
+      "sha256": "bbf9a31ed307887cd5678d0f1dd86239caa6ecfec47e5ba8ccddbb9780892d0b"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-transport-ledger.jsonl",
+      "records": 88,
+      "sha256": "6df25f1273025f558626377d595d12d90efb85e7d8d7cf02bbc7cc6d389b7a33"
+    }
+  ],
+  "parameter_check": {
+    "api_symbols": 2610,
+    "declaration_groups": 2555,
+    "max_explicit_parameters": 5,
+    "over_five": [],
+    "scope": "完整183配置及独立example真实AST中，自有函数/方法/构造/template与lambda显式形参按语义父/声明分组；GTest合成成员排除。无形参lambda不构成>5风险。",
+    "lambda_parameter_groups": 658,
+    "lambda_max_explicit_parameters": 5,
+    "lambda_over_five": []
+  },
+  "limits": [
+    "稳定声明匹配不证明函数实现相等；实现行为以对应整改项代码、消费者回归和实际统一验证为准",
+    "AST只覆盖当前选定编译配置，不能证明条件编译所有可能组合/任意并发调度/全部数学输入",
+    "此终检为C++符号差异审查；Proto/JSON/YAML/SQL/Python沿首轮逐字段审查与各整改项真实脚本验证，不把它们计入C++AST数量"
+  ],
+  "passed": true,
+  "current_validation": false,
+  "snapshot_status": "外部copy范围修正前的历史AST快照；外部内核已撤回，本文件不证明当前源码覆盖或全域<=5参",
+  "superseded_by": "external-copy-boundary.md"
+}

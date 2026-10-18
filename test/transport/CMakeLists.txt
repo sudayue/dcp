@@ -1,7 +1,7 @@
 dcp_add_gtest(dcp_transport_execution_codec_test
     MODULE transport LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/transport/unit/ExecutionCodecTest.cpp
-    LIBS dcp_execution_codec dcp_protocol_task_execution dcp::identity
+    LIBS dcp_execution_codec dcp_task_runtime dcp_protocol_task_execution dcp::identity
 )
 
 dcp_compile_proto(task_stream_test "${CMAKE_CURRENT_SOURCE_DIR}/protocol/task_stream_test.proto")

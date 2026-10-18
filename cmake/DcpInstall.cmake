@@ -2,6 +2,20 @@
 include(GNUInstallDirs)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(DCP_INSTALL_COMPONENTS platform acoustic model)
+# 发布元数据直接读取公共执行合同的 package，避免第二份手写 RPC 版本漂移。
+set(_dcp_execution_proto "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_types.proto")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dcp_execution_proto}")
+file(STRINGS "${_dcp_execution_proto}" _dcp_execution_package REGEX "^package dcp\\.execution\\.v[0-9]+;$")
+list(LENGTH _dcp_execution_package _dcp_execution_package_count)
+if(NOT _dcp_execution_package_count EQUAL 1)
+    message(FATAL_ERROR "公共执行合同缺少唯一的带版本 package")
+endif()
+# file(STRINGS) 返回列表，list(GET) 还原 Proto 行中的字面量分号。
+list(GET _dcp_execution_package 0 _dcp_execution_package)
+if(NOT _dcp_execution_package MATCHES "^package dcp\\.execution\\.v([0-9]+);$")
+    message(FATAL_ERROR "公共执行合同缺少唯一的带版本 package")
+endif()
+set(DCP_RPC_VERSION "${CMAKE_MATCH_1}")
 configure_file("${PROJECT_SOURCE_DIR}/cmake/DcpBuildMetadata.json.in"
     "${CMAKE_BINARY_DIR}/dcp-build-metadata.json" @ONLY)
 configure_file("${PROJECT_SOURCE_DIR}/cmake/InstallComponentRuntime.cmake.in"

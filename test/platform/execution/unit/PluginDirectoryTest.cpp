@@ -494,8 +494,13 @@ TEST(PluginDirectoryTest, UnsweptExpiredInstanceDoesNotBlockEndpointReuse)
         );
     EXPECT_EQ(RegisterStatus::kRegistered, result.status);
 
-    // 随后的清扫只移除死实例，不触碰同端口新注册的活实例（死活共存安全）
-    ASSERT_EQ(1U, directory.Expire().size());
+    // 接管时立即退役旧 UUID，后续清扫不再重复通知，旧登记也不能反向接管。
+    EXPECT_TRUE(result.replaced);
+    EXPECT_TRUE(directory.Expire().empty());
+    EXPECT_EQ(
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).status,
+        RegisterStatus::kConflict
+    );
     EXPECT_TRUE(directory.Find("instance-b").has_value());
     EXPECT_EQ(1U, directory.Count());
 }

@@ -19,7 +19,9 @@ BoundExecution 组合 ExecutionAssignment、拥有型 Payload 和本地绝对 de
 OpenChildStream 和 TaskRelay::Dispatch::open 返回 variant<TaskStreamContract, TaskReport>，
 适配器安装成功合同后确认握手；没有外部 Context 回写。BindContract 核对原请求关联和输入头缓存，首次绑定接纳所选实例固定结果上限并只允许缩短期限；
 已有绑定的固定结果上限、发布、编码、实例和期限只接受精确匹配，正文开放后拒绝修改。
-返回剩余期限以握手开始时间扣除本跳耗时，并与原绝对期限取较小值；不刷新执行窗口。
+绑定确认、执行权领取及握手共用 TightenTaskDeadline 纯值规则：
+以本跳请求发起时刻加远端剩余毫秒，与原绝对期限取较小值；本跳耗时已覆盖，不再次扣减。
+远端超大时长先按原窗口比较，不能造成时钟溢出或延长原期限；调用完成后按当前时刻复核，不刷新执行窗口。
 TaskCoordinator 的准备记录拥有节点预留及通信尾部，尚未转发就释放时关闭任务并归还信用，转发权只能领取一次。
 同进程父节点直接复用准备逻辑，远程父节点使用拥有型握手客户端；两者都只逐块中转正文。
 客户端账本统一持有流和元数据 RPC 的取消端口；流回调和握手实际结束前不归还许可。
@@ -38,7 +40,9 @@ TaskStream 的 ClientCall、ServerCall 分别维护本端阶段和完成权。�
 | TaskStreamExecutorCallbacks：接管输入并执行回传 | execute(TaskRequest, TaskDone) | admitInput、resultReady(TaskReport)、resultConfirmed、closed |
 | TaskRelayCallbacks：双向中转 | complete(TaskReport) | classifyFailure、returned、resultReceived(TaskReport) |
 
-完成权和通知权在锁内领取，回调及捕获析构在锁外执行；通知完成后不清空回调组。
+完成权和通知权在锁内领取，失败政策在领取完成权后通过稳定快照于锁外执行；
+裸 on_closed、Fail 和主动取消使用同一次领取，竞争失败者不执行退役等政策副作用。政策异常保留原失败。合法下游失败先校验阶段和原报告，再在同一锁内领取唯一政策与完成责任；分类后待 ACK，期间取消不重新分类。
+回调及捕获析构在锁外执行；通知完成后不清空回调组。
 角色回调由稳定共享快照持有，单端会话保留到真实 on_closed，活跃回调和发送工作项独立保留正在使用的快照。
 中转保留到两端实际关闭及最后转发/回调尾部结束。握手期追加观察者和安装失败政策形成新快照，
 正文开放后拒绝变更。外部继续持有已关闭 Session 也不会保留业务捕获。
@@ -51,8 +55,18 @@ handshakeFailure 属于 SourceCallbacks，由拥有型握手单独持有；发�
 拒绝握手同样接受并保留流身份，等待调用方处理拒绝后关闭，期限兜底回收；提前关闭会使 brpc
 将具体拒绝覆盖为 EREQUEST。TaskReport 仅报告交付事实，正文仍由最终消费者的 TaskOutcome 拥有。
 中转只有两端握手成功后才允许正文；完成通知保留捕获到两端实际关闭，并计入 WaitDrained。
+主动 Close/Cancel 不等待沉默对端或原业务期限：下游立即关，已建立上游最多保留 50 毫秒停止事实发送尾部；
+未握手或已拒绝的主动停止直接关两端，自然合成失败共用同一有限尾部。
+通知尾部只由上游的 `result_received` 或首次绝对期限结束，迟到输入和下游事件不抢关，也不产生完整接管事实。
+确认尾部从本端实际处理下游的 `on_closed` 起算，外部请求 Close 不等于关闭事件已经被处理。
+同一 Endpoint 的接收与关闭回调由 brpc consumer 队列串行执行，失败政策尚未返回时不能假设该队列已建立确认尾部。
+原报告一旦写出，不因随后关闭而再次分类；缺失 ACK 仅结束首次有限确认尾部，不再建立第二个通知窗口。
+握手拒绝仍保留原错误回复至对端处理或原截止时间，不与主动关闭混成同一阶段。
 
 ExecutionCodec 负责 contracts 普通值与公共 RPC v12 线上合同之间的字段转换和线上边界校验。
+WriteTaskReport 只接收关联 ID、报告和输出消息，校验报告自身编码/回执，不为失败填充假成功合同。
+持有冻结合同的流在发送成功前校验发布、编码和准确实例；接收边界独立核对同一冻结合同。
+枚举编码显式映射并拒绝未知值，不能把非法值降为 Compute/Public/未指定阶段。
 结果报告只解码长度、身份、编码与有限诊断，不重复决定结果容量；流头及节点权威记录按固定实例配置校验。
 错误编解码共用失败码、执行事实和有界说明/诊断校验；状态查询正常未知与协议错误分别处理。
 查询错误不授予执行权、不确认结果、不证明未启动或 Drained，确认记录按既有退避及停止期限收敛。
@@ -73,6 +87,8 @@ descriptor 来自进程生命周期稳定的生成协议；客户端固定发送
 WorkflowService 的 InvokeChildStream/CancelChild、ExecutionReportService 的 ReportExecutionState 和节点 UUID。
 Platform 的 TaskControlRpcBinding 使用内部 TaskControlService 的 ConfirmTaskBinding、公共 Workflow/Report 方法和控制 UUID。
 公共实现不包含平台内部协议或角色专用实现。
+所有元数据 RPC 共用 RpcCall<Request, Response>，请求/响应/Controller 先析构，Permit 最后归还。
+固定方法只在构造验证，运行中不再检查不可能为空的同一描述符。
 所有请求共用一个账本，包括零字节调用及同步报告/取消。CloseInvocations 关闭业务发起并取消在途业务，
 保留退出控制通道；最终报告结束后 Close 全部通信并 WaitDrained。通知结束不证明远端算法退出。
 子调用的 Call 直接拥有业务 done 与一次完成权，SourceCallbacks.complete 只捕获 Call。
@@ -90,6 +106,7 @@ resultReady 在执行端编码终态帧前观察有限元数据，包含正文�
 resultConfirmed 表示执行端收到完整接管 ACK；通信关闭和确认记录释放均不证明算法退出。
 Source.resultReceived 表示完整接管合法正文或远端失败，本地合成通信失败不触发；
 Relay.resultReceived 观察上游合法完整 ACK，returned 仅观察合法成功元数据，不证明完整接管。
+完整结果接管和上游 ACK 校验同时提交一次完成权，外部观察回调可重入取消，但不能改写已接管的原报告。合法终态后，从本端实际处理下游 on_closed 起只保留最多 50 毫秒的 ACK 入口。缺失 ACK 不产生接管事实；已写出的合法失败保留原规范化报告，尚未完成的成功交付按确认超时收口，不按插件失联分类；重复取消不能延长尾部。执行端终态已写出后，主动取消不能再追加第二份失败终态。
 closed 只表示本端真实流关闭，不能证明算法退出。各事件不持有第二份结果正文。
 ObserveDelivery 在握手阶段追加中转观察者，分别隔离异常；完成权只有一次，捕获保持到两个 on_closed 的真实尾部结束。
 

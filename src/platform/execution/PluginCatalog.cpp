@@ -47,51 +47,47 @@ RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command
     if (command.instanceId.empty() || command.rpcEndpoint.empty() || command.instanceName.empty()) {
         return {RegisterStatus::kInvalid, "实例标识、端点或展示名称为空", {}};
     }
+    if (m_replacedInstanceIds.count(command.instanceId) != 0) {
+        return {RegisterStatus::kConflict, "该插件进程已被新实例替换，不能重新登记", {}};
+    }
     // 完整原声明先校验，随后仅收紧实际输入能力，不能用钳制掩盖越界声明。
     for (auto& capability : command.advertisement.capabilities.enabledOperations) {
         capability.maxInputSize = std::min(capability.maxInputSize, m_options.maxInputSize);
     }
     const auto existing = m_instances.find(command.instanceId);
     if (existing != m_instances.end()) {
-        if (!MatchesRegistration(existing->second, command)) {
-            return {RegisterStatus::kConflict, "同一实例不能更换发布描述、容量或端点", existing->second};
+        auto& record = existing->second;
+        if (!MatchesRegistration(record.instance, command)) {
+            return {RegisterStatus::kConflict, "同一实例不能更换发布描述、容量或端点", record.instance};
         }
-        if (existing->second.heartbeatDeadline > now) {
-            existing->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
-            return {RegisterStatus::kIdempotent, "幂等重复注册", existing->second};
+        if (record.registered && record.instance.heartbeatDeadline > now) {
+            record.instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
+            return {RegisterStatus::kIdempotent, "幂等重复注册", record.instance};
         }
     }
-    std::optional<node_execution::PluginRemoved> replaced;
-    for (const auto& [instanceId, instance] : m_instances) {
-        (void)instanceId;
-        if (instance.heartbeatDeadline <= now) {
-            continue;
-        }
+    std::optional<std::string> replacedInstanceId;
+    for (const auto& [instanceId, record] : m_instances) {
+        const auto& instance = record.instance;
+        const bool live = record.registered && instance.heartbeatDeadline > now;
         const auto& descriptor = instance.descriptor;
-        if (descriptor.release.pluginId == command.advertisement.definition.release.pluginId &&
+        if (live && descriptor.release.pluginId == command.advertisement.definition.release.pluginId &&
             ComparePluginVersions(descriptor.release.version, command.advertisement.definition.release.version) == 0 &&
             (descriptor.release.version != command.advertisement.definition.release.version ||
              descriptor.operations != command.advertisement.definition.operations)) {
             return {RegisterStatus::kConflict, "同语义版本的发布文本或业务合同不一致", {}};
         }
-        if (instance.rpcEndpoint == command.rpcEndpoint) {
-            // 过期实例恢复前必须复核当前端点归属，旧 UUID 不能续租后与新实例同时在线。
-            if (existing != m_instances.end()) {
-                return {RegisterStatus::kConflict, "过期实例端点已由新实例占用", {}};
-            }
-            if (descriptor.release.pluginId != command.advertisement.definition.release.pluginId) {
+        if (instanceId != command.instanceId && instance.rpcEndpoint == command.rpcEndpoint) {
+            if (live && descriptor.release.pluginId != command.advertisement.definition.release.pluginId) {
                 return {RegisterStatus::kConflict, "端点已由其他插件占用", {}};
             }
-            replaced = node_execution::PluginRemoved{instance, node_execution::PluginRemovalReason::kRuntimeReplaced};
+            replacedInstanceId = instanceId;
         }
     }
-    if (existing != m_instances.end()) {
-        existing->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
-        return {RegisterStatus::kIdempotent, "幂等重复注册", existing->second};
+    if (replacedInstanceId && m_replacedInstanceIds.size() >= kMaxReplacedIdentities) {
+        return {RegisterStatus::kConflict, "插件替换身份隔离容量已满，不能丢弃旧 UUID 防护", {}};
     }
-    const auto retired = m_retiredInstances.find(command.instanceId);
-    if (retired != m_retiredInstances.end() && !MatchesRegistration(retired->second, command)) {
-        return {RegisterStatus::kConflict, "未排空的同一进程不能更换冻结实例能力", retired->second};
+    if (existing == m_instances.end() && !replacedInstanceId && m_instances.size() >= kMaxEndpointIdentities) {
+        return {RegisterStatus::kConflict, "插件端点身份容量已满", {}};
     }
     node_execution::PluginInstance instance;
     instance.descriptor = std::move(command.advertisement.definition);
@@ -100,16 +96,21 @@ RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command
     instance.instanceName = std::move(command.instanceName);
     instance.rpcEndpoint = std::move(command.rpcEndpoint);
     instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
-    if (retired != m_retiredInstances.end()) {
-        instance.activeInvocations = retired->second.activeInvocations;
+    if (existing != m_instances.end()) {
+        instance.activeInvocations = existing->second.instance.activeInvocations;
     }
-    return CommitRegistration(std::move(instance), std::move(replaced));
+    // 恢复可见性必须通知完整报告；仍活跃的重复登记已在上方幂等返回。
+    return CommitRegistration(std::move(instance), std::move(replacedInstanceId));
 }
 
 RegisterResult PluginCatalog::CommitRegistration(
-    node_execution::PluginInstance instance, std::optional<node_execution::PluginRemoved> replaced
+    node_execution::PluginInstance instance, std::optional<std::string> replacedInstanceId
 )
 {
+    const InstanceRecord* previous = nullptr;
+    if (replacedInstanceId) {
+        previous = &m_instances.at(*replacedInstanceId);
+    }
     // 只准备本次涉及的至多两个发布桶；容器节点和返回值均在修改权威目录之前建立。
     decltype(m_pluginsByRelease) preparedRoutes;
     const auto prepareRoute = [&](const node_execution::PluginInstance& target) -> PluginRouteBucket& {
@@ -118,29 +119,48 @@ RegisterResult PluginCatalog::CommitRegistration(
         return preparedRoutes.emplace(key, current == m_pluginsByRelease.end() ? PluginRouteBucket{} : current->second)
             .first->second;
     };
-    if (replaced) {
-        auto& ids = prepareRoute(replaced->instance).instanceIds;
-        const auto member = std::lower_bound(ids.begin(), ids.end(), replaced->instance.instanceId);
-        if (member != ids.end() && *member == replaced->instance.instanceId) {
+    if (previous) {
+        auto& ids = prepareRoute(previous->instance).instanceIds;
+        const auto member = std::lower_bound(ids.begin(), ids.end(), previous->instance.instanceId);
+        if (member != ids.end() && *member == previous->instance.instanceId) {
             ids.erase(member);
         }
     }
     auto& ids = prepareRoute(instance).instanceIds;
+    const auto own = std::lower_bound(ids.begin(), ids.end(), instance.instanceId);
+    if (own != ids.end() && *own == instance.instanceId) {
+        ids.erase(own);
+    }
     ids.insert(std::lower_bound(ids.begin(), ids.end(), instance.instanceId), instance.instanceId);
     decltype(m_instances) preparedInstances;
-    preparedInstances.emplace(instance.instanceId, instance);
+    preparedInstances.emplace(instance.instanceId, InstanceRecord{instance});
     decltype(m_retiredInstances) preparedRetired;
-    if (replaced && replaced->instance.activeInvocations != 0) {
-        preparedRetired.emplace(replaced->instance.instanceId, replaced->instance);
+    if (previous && previous->instance.activeInvocations != 0) {
+        preparedRetired.emplace(
+            previous->instance.instanceId,
+            RetiredInvocations{previous->instance.rpcEndpoint, previous->instance.activeInvocations}
+        );
+    }
+    decltype(m_replacedInstanceIds) preparedReplaced;
+    if (replacedInstanceId) {
+        preparedReplaced.insert(*replacedInstanceId);
+    }
+    // 冻结身份接管始终隔离旧 UUID；只有尚未撤销的登记产生一次移除事件。
+    std::optional<node_execution::PluginRemoved> replaced;
+    if (previous && previous->registered) {
+        replaced =
+            node_execution::PluginRemoved{previous->instance, node_execution::PluginRemovalReason::kRuntimeReplaced};
     }
     RegisterResult result{RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
     m_instances.reserve(m_instances.size() + 1);
     m_retiredInstances.reserve(m_retiredInstances.size() + preparedRetired.size());
+    m_replacedInstanceIds.reserve(m_replacedInstanceIds.size() + preparedReplaced.size());
 
     // 默认字符串散列及比较不抛异常；容量已准备，节点转移和 vector::swap 不再分配。
-    m_retiredInstances.erase(result.instance.instanceId);
-    if (result.replaced) {
-        m_instances.erase(result.replaced->instance.instanceId);
+    m_instances.erase(result.instance.instanceId);
+    if (replacedInstanceId) {
+        m_instances.erase(*replacedInstanceId);
+        m_replacedInstanceIds.insert(preparedReplaced.extract(preparedReplaced.begin()));
     }
     m_instances.insert(preparedInstances.extract(result.instance.instanceId));
     if (!preparedRetired.empty()) {
@@ -165,11 +185,12 @@ RegisterResult PluginCatalog::CommitRegistration(
 bool PluginCatalog::Touch(const node_execution::RuntimeToken& expected, node_execution::TimePoint now)
 {
     const auto instanceIterator = m_instances.find(expected.instanceId);
-    if (instanceIterator == m_instances.end() || !MatchesToken(instanceIterator->second, expected) ||
-        instanceIterator->second.heartbeatDeadline <= now) {
+    if (instanceIterator == m_instances.end() || !instanceIterator->second.registered ||
+        !MatchesToken(instanceIterator->second.instance, expected) ||
+        instanceIterator->second.instance.heartbeatDeadline <= now) {
         return false;
     }
-    instanceIterator->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
+    instanceIterator->second.instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
     return true;
 }
 
@@ -178,11 +199,12 @@ std::optional<node_execution::PluginRemoved> PluginCatalog::Remove(
 )
 {
     const auto instanceIterator = m_instances.find(expected.instanceId);
-    if (instanceIterator == m_instances.end() || !MatchesToken(instanceIterator->second, expected)) {
+    if (instanceIterator == m_instances.end() || !instanceIterator->second.registered ||
+        !MatchesToken(instanceIterator->second.instance, expected)) {
         return std::nullopt;
     }
     node_execution::PluginRemoved removed;
-    removed.instance = instanceIterator->second;
+    removed.instance = instanceIterator->second.instance;
     removed.reason = reason;
     RemoveInstance(instanceIterator->first);
     return removed;
@@ -206,8 +228,9 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
     long double lowestLoad = std::numeric_limits<long double>::max();
     const auto start = bucket.roundRobinCursor++ % count;
     for (std::size_t offset = 0; offset < count; ++offset) {
-        auto& instance = m_instances.at(bucket.instanceIds[(start + offset) % count]);
-        if ((!expectedInstanceId.empty() && instance.instanceId != expectedInstanceId) ||
+        auto& record = m_instances.at(bucket.instanceIds[(start + offset) % count]);
+        auto& instance = record.instance;
+        if (!record.registered || (!expectedInstanceId.empty() && instance.instanceId != expectedInstanceId) ||
             instance.heartbeatDeadline <= now || !instance.descriptor.Supports(instance.policy, selection, inputSize) ||
             instance.activeInvocations >= instance.policy.maxLiveSessions) {
             continue;
@@ -230,16 +253,16 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
 void PluginCatalog::Release(const node_execution::PluginTarget& target) noexcept
 {
     const auto found = m_instances.find(target.instanceId);
-    if (found != m_instances.end() && found->second.rpcEndpoint == target.rpcEndpoint &&
-        found->second.activeInvocations > 0) {
-        --found->second.activeInvocations;
+    if (found != m_instances.end() && found->second.instance.rpcEndpoint == target.rpcEndpoint &&
+        found->second.instance.activeInvocations > 0) {
+        --found->second.instance.activeInvocations;
         return;
     }
     const auto retired = m_retiredInstances.find(target.instanceId);
     if (retired != m_retiredInstances.end() && retired->second.rpcEndpoint == target.rpcEndpoint &&
-        retired->second.activeInvocations > 0) {
-        --retired->second.activeInvocations;
-        if (retired->second.activeInvocations == 0) {
+        retired->second.active > 0) {
+        --retired->second.active;
+        if (retired->second.active == 0) {
             m_retiredInstances.erase(retired);
         }
     }
@@ -248,7 +271,8 @@ void PluginCatalog::Release(const node_execution::PluginTarget& target) noexcept
 bool PluginCatalog::Contains(const node_execution::RuntimeToken& token, node_execution::TimePoint now) const
 {
     const auto found = m_instances.find(token.instanceId);
-    return found != m_instances.end() && found->second.heartbeatDeadline > now && MatchesToken(found->second, token);
+    return found != m_instances.end() && found->second.registered && found->second.instance.heartbeatDeadline > now &&
+           MatchesToken(found->second.instance, token);
 }
 
 std::optional<node_execution::PluginInstance> PluginCatalog::Find(
@@ -256,20 +280,21 @@ std::optional<node_execution::PluginInstance> PluginCatalog::Find(
 ) const
 {
     const auto instanceIterator = m_instances.find(std::string(instanceId));
-    if (instanceIterator == m_instances.end() || instanceIterator->second.heartbeatDeadline <= now) {
+    if (instanceIterator == m_instances.end() || !instanceIterator->second.registered ||
+        instanceIterator->second.instance.heartbeatDeadline <= now) {
         return std::nullopt;
     }
-    return instanceIterator->second;
+    return instanceIterator->second.instance;
 }
 
 node_execution::PluginProjection PluginCatalog::Capture(node_execution::TimePoint now) const
 {
     node_execution::PluginProjection projection;
     projection.plugins.reserve(m_instances.size());
-    for (const auto& [instanceId, instance] : m_instances) {
+    for (const auto& [instanceId, record] : m_instances) {
         (void)instanceId;
-        if (instance.heartbeatDeadline > now) {
-            projection.plugins.push_back(instance);
+        if (record.registered && record.instance.heartbeatDeadline > now) {
+            projection.plugins.push_back(record.instance);
         }
     }
     // 字典序排序保证投影稳定：实例增删会导致 unordered_map 遍历序变化，进而引发上报指纹抖动
@@ -287,12 +312,13 @@ std::vector<node_execution::PluginRemoved> PluginCatalog::Clear(node_execution::
     std::vector<node_execution::PluginRemoved> removed;
     removed.reserve(m_instances.size());
     for (const auto& entry : m_instances) {
-        removed.push_back({entry.second, reason});
-        if (entry.second.activeInvocations != 0) {
-            m_retiredInstances[entry.first] = entry.second;
+        if (entry.second.registered) {
+            removed.push_back({entry.second.instance, reason});
         }
     }
-    m_instances.clear();
+    for (auto& entry : m_instances) {
+        entry.second.registered = false;
+    }
     m_pluginsByRelease.clear();
     return removed;
 }
@@ -300,15 +326,15 @@ std::vector<node_execution::PluginRemoved> PluginCatalog::Clear(node_execution::
 std::size_t PluginCatalog::Count(node_execution::TimePoint now) const
 {
     return static_cast<std::size_t>(std::count_if(m_instances.begin(), m_instances.end(), [&now](const auto& entry) {
-        return entry.second.heartbeatDeadline > now;
+        return entry.second.registered && entry.second.instance.heartbeatDeadline > now;
     }));
 }
 
 std::vector<node_execution::PluginRemoved> PluginCatalog::Expire(node_execution::TimePoint now)
 {
     std::vector<std::string> expiredInstanceIds;
-    for (const auto& [instanceId, instance] : m_instances) {
-        if (instance.heartbeatDeadline <= now) {
+    for (const auto& [instanceId, record] : m_instances) {
+        if (record.registered && record.instance.heartbeatDeadline <= now) {
             expiredInstanceIds.push_back(instanceId);
         }
     }
@@ -318,7 +344,8 @@ std::vector<node_execution::PluginRemoved> PluginCatalog::Expire(node_execution:
     std::vector<node_execution::PluginRemoved> removed;
     removed.reserve(expiredInstanceIds.size());
     for (const auto& instanceId : expiredInstanceIds) {
-        removed.push_back({m_instances.at(instanceId), node_execution::PluginRemovalReason::kHeartbeatTimeout});
+        removed.push_back({m_instances.at(instanceId).instance, node_execution::PluginRemovalReason::kHeartbeatTimeout}
+        );
         RemoveInstance(instanceId);
     }
     return removed;
@@ -330,11 +357,8 @@ void PluginCatalog::RemoveInstance(const std::string& instanceId)
     if (instance == m_instances.end()) {
         return;
     }
-    RemoveRouteMember(instance->second);
-    if (instance->second.activeInvocations != 0) {
-        m_retiredInstances[instanceId] = instance->second;
-    }
-    m_instances.erase(instance);
+    RemoveRouteMember(instance->second.instance);
+    instance->second.registered = false;
 }
 
 void PluginCatalog::RemoveRouteMember(const node_execution::PluginInstance& instance)

@@ -53,7 +53,10 @@ def request(base, path, data=None, headers=None, timeout=2):
         return response.code, response.headers, response.read()
 
 
-def run(platform, plugin, topology, verify_cancellation=False, verify_nested=False, verify_data=False):
+def run(options):
+    platform = options.platform.resolve()
+    plugin = options.plugin.resolve()
+    topology = options.topology
     processes = []
     logs = []
     plugin_locations = {}
@@ -145,7 +148,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                     "listen_endpoint": endpoint, "advertise_endpoint": endpoint, "platform_endpoint": node,
                     "instance_name": identity, "enabled_operations": operations,
                     "gate_marker": str(gate_marker), "gate_release": str(gate_release),
-                    "gate_noncooperative": verify_cancellation}
+                    "gate_noncooperative": options.verify_cancellation}
 
             workflow = start("workflow", plugin, plugin_config("test.m1", f"127.0.0.1:{plugin1_port}", node1,
                 ["calculate", "double"] if topology == "same_instance" else ["calculate"]))
@@ -259,7 +262,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             assert duplicate.returncode == 0, (duplicate.stdout, duplicate.stderr)
             rejected.update(json.loads(duplicate.stdout.strip().splitlines()[-1]))
             assert all(rejected.values()), rejected
-            if verify_cancellation:
+            if options.verify_cancellation:
                 assert held_connection.sock is not None
                 held_connection.sock.shutdown(socket.SHUT_RDWR)
                 held_connection.close()
@@ -280,7 +283,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 assert held_result["sum"] == 1800002 and held_result["workflow"]["root"] == held_job, body
                 held_connection.close()
                 held_connection = None
-            if verify_nested:
+            if options.verify_nested:
                 for levels in (3, 8, 9):
                     wait(lambda: json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]["compute_invocations"] == 0)
                     status, nested_headers, body = request(base, "/api/dcp/v4/plugins/test.m1/calculate",
@@ -300,7 +303,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                         assert nested["workflow"]["task"] == nested_job
                         assert status == 200 and nested["sum"] == 12 and len(nested["ancestors"]) == levels - 1, nested
                         assert all(child["trace"]["root"] == nested_job for child in nested["children"]), nested
-            if verify_data:
+            if options.verify_data:
                 padding = "数据引用" * (64 * 1024)
                 data_input = json.dumps({"numbers": [1, 2, 3, 4, 5, 6], "padding": padding}, ensure_ascii=False).encode()
                 status, data_headers, body = request(base, "/api/dcp/v4/plugins/test.m1/calculate",
@@ -376,4 +379,4 @@ if __name__ == "__main__":
     parser.add_argument("--verify-nested", action="store_true")
     parser.add_argument("--verify-data", action="store_true")
     args = parser.parse_args()
-    run(args.platform.resolve(), args.plugin.resolve(), args.topology, args.verify_cancellation, args.verify_nested, args.verify_data)
+    run(args)

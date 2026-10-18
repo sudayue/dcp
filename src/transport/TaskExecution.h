@@ -3,6 +3,7 @@
 #define DCP_TRANSPORT_TASK_EXECUTION_H
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -15,6 +16,26 @@
 #include "infra/payload/Payload.h"
 
 namespace dcp {
+/** @brief 用一次请求的发起时刻换算远端剩余毫秒，只收紧原绝对期限。
+ * 本跳耗时已由发起时刻覆盖，不能再扣一次；先比较原窗口，避免不可信无符号时长转换溢出。
+ * 纯值规则不采样时钟；调用者在返回后按当前时间判定是否仍可继续。
+ */
+inline std::chrono::steady_clock::time_point TightenTaskDeadline(
+    std::chrono::steady_clock::time_point originalDeadline, std::chrono::steady_clock::time_point requestStartedAt,
+    std::uint64_t remoteRemainingMs
+)
+{
+    if (originalDeadline <= requestStartedAt) {
+        return originalDeadline;
+    }
+    const auto originalRemaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(originalDeadline - requestStartedAt).count();
+    if (remoteRemainingMs > static_cast<std::uint64_t>(originalRemaining)) {
+        return originalDeadline;
+    }
+    return requestStartedAt + std::chrono::milliseconds(static_cast<std::chrono::milliseconds::rep>(remoteRemainingMs));
+}
+
 /** @brief 本地流上下文；输入长度缓存唯一握手头，结果上限缓存所选实例固定配置。 */
 struct TaskStreamRequest
 {
@@ -70,7 +91,7 @@ struct TaskSuccess
 /** @brief 任务完成拥有全部本地结果；失败分支不拥有成功载荷。 */
 struct TaskOutcome
 {
-    std::variant<TaskSuccess, execution_contract::ExecutionFailure> value;
+    std::variant<TaskSuccess, execution_contract::ExecutionFailure> value{execution_contract::ExecutionFailure{}};
     std::string message;
 
     static TaskOutcome Succeeded(

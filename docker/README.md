@@ -1,7 +1,7 @@
 # DCP Docker 交付
 
 镜像使用正式 platform 组件安装清单。相同 `dcp_platform` 按配置启用 combined/control/execution，
-combined 本地直接派发；计算仍在独立的 `dcp_plugin_acoustic` 或 `dcp_plugin_model` 容器中通过 RPC v10 完成。
+combined 本地直接派发；计算仍在独立的 `dcp_plugin_acoustic` 或 `dcp_plugin_model` 容器中通过 RPC v12 完成。
 容器不扫描 ZIP、不拉起子插件，也不创建路由旁路。
 
 ## 构建
@@ -48,8 +48,9 @@ Model 的输入、结果和排队容量遵循包发布合同。路径相对 `/op
 
 静态身份库由安装器及正式 `dcpctl` 显式检查并登记实际产物；源码准备使用
 `scripts/deploy/plugin_registry.py generate` / `register`。不能从 Model 名称或 ZIP 摘要推造 plugin_id。
-身份库挂载到 `/opt/dcp/db/plugin.db`。Builtin 摘要绑定镜像内实际程序，Model 包使用
-`model_info.json + lib/`，按实际包摘要登记。登记流程见 [接口参考](../docs/reference.md)。
+身份库挂载到 `/opt/dcp/db/plugin.db`。Builtin 从镜像内实际程序读取发布描述，Model 包使用
+`model_info.json + lib/`；发布按 `plugin_id + version` 登记，不把包摘要作为发布身份。
+登记流程见 [接口参考](../docs/reference.md)。
 
 ```bash
 # 先准备 docker/db/plugin.db 和 docker/instances/acoustic.yaml，再校验配置
@@ -93,6 +94,9 @@ docker compose -f docker/docker-compose.platform.yml up -d
 ./docker/scripts/install.sh /path/to/image.tar.gz /path/to/compose.yaml --start
 ./docker/scripts/dcp-ctl.sh /path/to/compose.yaml status
 ```
+
+镜像归档先写目标同目录的本次临时文件，`docker save` 和 gzip 全部成功后才发布最终文件。
+失败清理本次临时文件，可直接重试；已有目标（含断开的符号链接）以及竞争创建的目标均拒绝覆盖。
 
 旧 `dcp_plugin_host/dcp_model_host`、旧 Host 的 v2 插件 RPC 和自动扫描 ZIP 的入口已经退出交付范围。镜像构建与注册/计算烟测的实际结果见 docs/verification.md；缺少平台实测时不能由脚本合同推断镜像运行通过。
 插件主动登记与目录可见性通过真实 RPC/业务事件观察；不安装或调用已移除的插件探针。

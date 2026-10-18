@@ -84,7 +84,6 @@ struct NodeDispatchTarget
     std::string nodeInstanceId;
     PluginDefinition descriptor{};
     std::string pluginInstanceId{};
-    std::string pluginEndpoint{};
     PluginCapabilities capabilities{};  ///< 与准确插件实例一起冻结的实际配置。
 };
 

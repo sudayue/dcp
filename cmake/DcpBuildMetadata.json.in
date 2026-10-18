@@ -6,7 +6,7 @@
   "compiler_version": "@CMAKE_CXX_COMPILER_VERSION@",
   "cxx_standard": 17,
   "glibcxx_use_cxx11_abi": 1,
-  "rpc_version": 10,
+  "rpc_version": @DCP_RPC_VERSION@,
   "acoustic_schema_version": 1,
   "acoustic_schema_encoding": "binary",
   "acoustic_schema_magic": "BTL1"

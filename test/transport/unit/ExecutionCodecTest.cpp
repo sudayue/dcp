@@ -1,3 +1,6 @@
+#include <chrono>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -12,10 +15,65 @@
 
 namespace dcp {
 namespace {
+TEST(TaskValueTest, DefaultOutcomeIsFailureWhileAnExplicitEmptyResultCanSucceed)
+{
+    const TaskOutcome initial;
+    EXPECT_FALSE(initial.IsSucceeded());
+    EXPECT_NE(initial.Code(), execution_contract::ExecutionCode::kSucceeded);
+    const auto empty = TaskOutcome::Succeeded(
+        PayloadEncoding::kJson, payload::Payload(std::string{}), {}, {{"test.plugin", "1.0"}, "solve", GenerateUuidV4()}
+    );
+    ASSERT_TRUE(empty.IsSucceeded());
+    EXPECT_EQ(std::get<TaskSuccess>(empty.value).result.ByteSize(), 0U);
+}
+
+TEST(TaskValueTest, DeadlineConversionUsesOnlyTheRequestOriginAndCannotExtendOrOverflow)
+{
+    using namespace std::chrono_literals;
+    const auto startedAt = std::chrono::steady_clock::time_point(10s);
+    const auto original = startedAt + 1000ms + 500us;
+    EXPECT_EQ(TightenTaskDeadline(original, startedAt, 1000), startedAt + 1000ms);
+    EXPECT_EQ(TightenTaskDeadline(original, startedAt, 1001), original);
+    EXPECT_EQ(TightenTaskDeadline(original, startedAt, std::numeric_limits<std::uint64_t>::max()), original);
+    EXPECT_EQ(TightenTaskDeadline(original, startedAt, 0), startedAt);
+    EXPECT_EQ(TightenTaskDeadline(startedAt - 1ms, startedAt, 1000), startedAt - 1ms);
+}
+
 TEST(ExecutionCodecTest, BinaryEncodingRoundTripsThroughThePublicV12Contract)
 {
     EXPECT_EQ(protocol::v12::WritePayloadEncoding(PayloadEncoding::kBinary), execution::v12::BINARY);
     EXPECT_EQ(protocol::v12::ReadPayloadEncoding(execution::v12::BINARY), PayloadEncoding::kBinary);
+}
+
+TEST(ExecutionCodecTest, EnumWritersRejectUnknownValuesRatherThanInventingAValidDefault)
+{
+    for (const auto encoding : {PayloadEncoding::kJson, PayloadEncoding::kProtobuf, PayloadEncoding::kBinary}) {
+        EXPECT_EQ(protocol::v12::ReadPayloadEncoding(protocol::v12::WritePayloadEncoding(encoding)), encoding);
+    }
+    EXPECT_THROW(protocol::v12::WritePayloadEncoding(PayloadEncoding::kUnspecified), std::invalid_argument);
+    EXPECT_THROW(protocol::v12::WritePayloadEncoding(static_cast<PayloadEncoding>(77)), std::invalid_argument);
+    execution::v12::ExecutionState state;
+    EXPECT_THROW(
+        protocol::v12::WriteExecutionState(
+            {GenerateUuidV4(), static_cast<execution_contract::ExecutionPhase>(77), {}, {}, {}}, &state
+        ),
+        std::invalid_argument
+    );
+    PluginInstanceAdvertisement instance;
+    instance.advertisement.definition.operations.push_back({"solve", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    common::v12::PluginInstanceAdvertisement wire;
+    for (const auto kind : {PluginOperationKind::kCompute, PluginOperationKind::kWorkflow}) {
+        instance.advertisement.definition.operations.front().kind = kind;
+        for (const auto visibility : {PluginOperationVisibility::kPublic, PluginOperationVisibility::kInternal}) {
+            instance.advertisement.definition.operations.front().visibility = visibility;
+            EXPECT_NO_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire));
+        }
+    }
+    instance.advertisement.definition.operations.front().kind = static_cast<PluginOperationKind>(77);
+    EXPECT_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire), std::invalid_argument);
+    instance.advertisement.definition.operations.front().kind = PluginOperationKind::kCompute;
+    instance.advertisement.definition.operations.front().visibility = static_cast<PluginOperationVisibility>(77);
+    EXPECT_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire), std::invalid_argument);
 }
 
 TEST(ExecutionCodecTest, PublicV12RetiresReleaseAndBodyDigestFields)
@@ -49,7 +107,7 @@ TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsTargetMismatch)
         TaskDelivered{encoding, 1024 * 1024 + 3, {selection.release, selection.operation, instance}}, "已交付"
     };
     task::v12::DeliveryOutcome wire;
-    protocol::v12::WriteTaskReport(bound.requestId, selection, encoding, instance, report, &wire);
+    protocol::v12::WriteTaskReport(bound.requestId, report, &wire);
     const auto* fields = wire.delivered().GetDescriptor();
     EXPECT_EQ(fields->FindFieldByName("data"), nullptr);
     EXPECT_EQ(fields->FindFieldByName("output"), nullptr);
@@ -85,7 +143,7 @@ TEST(ExecutionCodecTest, DeliveryFailurePreservesFactsAndRejectsUnknownFact)
         },
         "接纳前拒绝"
     };
-    protocol::v12::WriteTaskReport("request", {}, {}, {}, report, &wire);
+    protocol::v12::WriteTaskReport("request", report, &wire);
     auto readStatus = protocol::v12::TaskReportReadStatus::kInvalid;
     auto decoded = protocol::v12::ReadTaskReport(wire, "request", {}, {}, &readStatus);
     EXPECT_EQ(readStatus, protocol::v12::TaskReportReadStatus::kValid);

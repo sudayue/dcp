@@ -14,11 +14,11 @@
 
 namespace dcp::task_rpc {
 
-/** @brief 绑定本进程身份、输入限额和执行授权的 v12 同步协议边界。 */
+/** @brief 绑定本进程身份和执行授权的 v12 同步协议边界。 */
 class TaskInvocationRpcSupport final
 {
 public:
-    /** @brief 同步复核执行元数据及实际输入字节数；返回 std::nullopt 表示授权通过。
+    /** @brief 同步复核固定执行绑定与业务元数据；返回 std::nullopt 表示授权通过。
      * 成功时可缩短本地 deadline，响应由该期限计算剩余时长；失败时返回拒绝原因。
      */
     using ExecutionAuthorizer = std::function<std::optional<
@@ -27,9 +27,8 @@ public:
 
     /** @brief 构造时固定配置并拥有端口；端口借用的业务服务须覆盖本对象的使用期。
      * @param instanceId 接收请求的本进程实例身份。
-     * @param maxInputSize 单次调用允许的最大输入字节数。
      * @param authorize 执行授权端口，必须覆盖本对象使用期。
-     * @throws std::invalid_argument 身份、输入上限或执行授权端口无效。
+     * @throws std::invalid_argument 身份或执行授权端口无效。
      */
     TaskInvocationRpcSupport(std::string instanceId, ExecutionAuthorizer authorize);
 

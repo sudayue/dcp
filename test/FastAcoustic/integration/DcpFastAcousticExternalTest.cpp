@@ -28,7 +28,7 @@ int main(int argc, char** argv)
     int actualDepths = -1;
     int actualRanges = -1;
     try {
-        const auto code = DcpFastAcoustic(argv[1], field.data(), actualDepths, actualRanges, "", "", 0);
+        const auto code = DcpFastAcoustic(argv[1], field.data(), actualDepths, actualRanges, 0);
         if (expectFailure || code != 0 || actualDepths != static_cast<int>(depths) ||
             actualRanges != static_cast<int>(ranges) || field[cells] != -999 || field[cells + 1] != -999) {
             throw std::runtime_error("外部接口返回码、网格或缓冲尾部不符合约定");

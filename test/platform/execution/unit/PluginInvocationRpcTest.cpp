@@ -27,6 +27,7 @@
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
+#include "support/ScopeExit.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskExecution.h"
 #include "transport/TaskInvocationClient.h"
@@ -132,9 +133,27 @@ protected:
         TaskStream streams(TaskStreamOptions{files});
         PluginInvocationRpc service(m_tasks, m_nodeId, 1024, {}, std::move(prepare));
         brpc::Server server;
-        EXPECT_TRUE(service.RegisterServices(server));
-        EXPECT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
-        TaskInvocationClient client(
+        std::unique_ptr<TaskInvocationClient> client;
+        test::ScopeExit cleanup([&] {
+            if (client) {
+                client->Close();
+            }
+            streams.Close();
+            service.CloseStreams();
+            server.Stop(0);
+            server.Join();
+            if (client) {
+                test::RequireTestDrain(client->WaitDrained(2s), "子调用协议测试客户端");
+            }
+            test::RequireTestDrain(streams.WaitDrained(2s), "子调用协议测试来源流");
+            test::RequireTestDrain(service.WaitStreamsDrained(2s), "子调用协议测试中转流");
+            std::filesystem::remove_all(directory);
+        });
+        if (!service.RegisterServices(server) || server.Start("127.0.0.1:0", nullptr) != 0) {
+            ADD_FAILURE() << "子调用协议测试服务无法启动";
+            return TaskOutcome::Failed(ExecutionCode::kInternal, "测试服务启动失败");
+        }
+        client = std::make_unique<TaskInvocationClient>(
             "127.0.0.1:" + std::to_string(server.listen_address().port), plugin::BindPluginTaskRpc(),
             callerInstanceId.empty() ? m_pluginId : callerInstanceId, 2000
         );
@@ -144,27 +163,23 @@ protected:
         }
         auto completed = std::make_shared<std::promise<TaskOutcome>>();
         auto result = completed->get_future();
-        std::atomic<int> callbacks{0};
-        client.InvokeTaskAsync(
+        auto callbacks = std::make_shared<std::atomic<int>>(0);
+        client->InvokeTaskAsync(
             std::move(metadata), payload::Payload(std::string{}), streams, {},
-            [completed, &callbacks](TaskOutcome outcome) {
-                if (++callbacks == 1) {
+            [completed, callbacks](TaskOutcome outcome) {
+                if (++*callbacks == 1) {
                     completed->set_value(std::move(outcome));
                 }
             }
         );
-        EXPECT_EQ(result.wait_for(3s), std::future_status::ready);
+        const auto ready = result.wait_for(3s);
+        EXPECT_EQ(ready, std::future_status::ready);
+        if (ready != std::future_status::ready) {
+            return TaskOutcome::Failed(ExecutionCode::kTimeout, "子调用协议测试未收到完成通知");
+        }
         auto outcome = result.get();
-        client.Close();
-        EXPECT_TRUE(client.WaitDrained(2s));
-        streams.Close();
-        EXPECT_TRUE(streams.WaitDrained(2s));
-        service.CloseStreams();
-        EXPECT_TRUE(service.WaitStreamsDrained(2s));
-        server.Stop(0);
-        server.Join();
-        EXPECT_EQ(callbacks, 1);
-        std::filesystem::remove_all(directory);
+        cleanup.Run();
+        EXPECT_EQ(callbacks->load(), 1);
         return outcome;
     }
     PluginDefinition m_descriptor;

@@ -5,6 +5,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -12,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
@@ -24,6 +26,7 @@
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/RootCallTestSupport.h"
+#include "support/ScopeExit.h"
 #include "transport/TaskExecution.h"
 
 namespace dcp {
@@ -38,10 +41,52 @@ class JobServiceTest : public ::testing::Test
 protected:
     struct Call
     {
-        NodeDispatchTarget target;
+        Call(BoundExecution execution, ExecutionDone completion)
+            : invocation(std::move(execution))
+            , done(std::move(completion))
+        {
+        }
+        Call(const Call&) = delete;
+        Call& operator=(const Call&) = delete;
+        Call(Call&& other) noexcept
+            : invocation(std::move(other.invocation))
+            , done(std::exchange(other.done, {}))
+        {
+        }
+        Call& operator=(Call&& other) noexcept
+        {
+            if (this != &other) {
+                RejectAbandoned();
+                invocation = std::move(other.invocation);
+                done = std::exchange(other.done, {});
+            }
+            return *this;
+        }
+        ~Call() { RejectAbandoned(); }
+        void RejectAbandoned() noexcept
+        {
+            if (!done) {
+                return;
+            }
+            try {
+                auto completion = std::exchange(done, {});
+                completion(ExecutionOutcome::Rejected(ExecutionCode::kStopping, "测试调用句柄在完成前释放"));
+            } catch (...) {
+                test::RequireTestDrain(false, "测试调用句柄的完成通知");
+            }
+        }
         BoundExecution invocation;
         ExecutionDone done;
     };
+    enum class SetupStage
+    {
+        kStorage,
+        kProjection,
+        kWorkers,
+        kCoordinator,
+        kRunning,
+    };
+    std::optional<SetupStage> m_failSetupAfter;
     void SetUp() override
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-job-service-" + GenerateUuidV4());
@@ -54,15 +99,18 @@ protected:
         JobRegistryOptions registryOptions;
         registryOptions.resultRetention = 1s;
         m_jobs = std::make_unique<JobRegistry>(registryOptions, *m_store);
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kStorage) << "故意中断夹具装配";
         RuntimeDbOptions dbOptions;
         dbOptions.dbPath = m_directory / "runtime.db";
         m_db = std::make_unique<RuntimeDb>(dbOptions);
         ASSERT_EQ(m_db->Initialize(1), RuntimeDbInitResult::kReady);
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kProjection) << "故意中断夹具装配";
         NodeServiceOptions workerOptions;
         workerOptions.heartbeatTimeout = 10s;
         m_workers = std::make_unique<NodeService>(workerOptions);
         ASSERT_TRUE(m_workers->RegisterNode(m_session.endpoint, m_session.instanceId, 64, 1).accepted);
         Report({test::MakeJobDescriptor()});
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kWorkers) << "故意中断夹具装配";
         TaskExecutionPort port;
         port = [this](
                    NodeDispatchTarget target, BoundExecution invocation, TaskPayloadReceiverFactory receiver,
@@ -71,12 +119,16 @@ protected:
             ++m_calls;
             std::lock_guard<std::mutex> lock(m_mutex);
             const auto taskId = invocation.assignment.binding.taskId;
-            auto completion = [this, taskId, done = std::move(done),
+            const auto nodeInstanceId = target.nodeInstanceId;
+            auto completion = [this, taskId, nodeInstanceId, done = std::move(done),
                                receiver = std::move(receiver)](ExecutionOutcome outcome) mutable {
+                const auto code = outcome.Code();
                 done(test::DeliverTaskResult(std::move(outcome), receiver));
-                m_coordinator->ReportExecutionExited(taskId);
+                m_coordinator->ReportExecutionState(
+                    {taskId, execution_contract::ExecutionPhase::kDrained, code, {}, {}}, nodeInstanceId
+                );
             };
-            m_pending.push_back({std::move(target), std::move(invocation), std::move(completion)});
+            m_pending.push_back({std::move(invocation), std::move(completion)});
             m_condition.notify_all();
         };
         JobServiceOptions options;
@@ -85,11 +137,13 @@ protected:
         options.sweepInterval = 1ms;
         m_coordinator = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_workers, std::move(port));
         m_service = std::make_unique<JobService>(*m_jobs, *m_coordinator, options);
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kCoordinator) << "故意中断夹具装配";
         m_workers->SetCapacityChanged([this] {
             m_coordinator->NotifyCapacityChanged();
             m_service->NotifyCapacityChanged();
         });
         ASSERT_TRUE(m_service->Start());
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kRunning) << "故意中断夹具装配";
     }
     void TearDown() override
     {
@@ -101,14 +155,13 @@ protected:
                 pending.swap(m_pending);
             }
             for (auto& call : pending) {
-                if (call.done) {
-                    auto done = std::exchange(call.done, {});
-                    done(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "测试排空"));
-                }
+                call.RejectAbandoned();
             }
             m_service->Stop();
         }
-        m_workers->SetCapacityChanged({});
+        if (m_workers) {
+            m_workers->SetCapacityChanged({});
+        }
         m_service.reset();
         m_coordinator.reset();
         m_workers.reset();
@@ -162,6 +215,22 @@ protected:
         auto done = std::exchange(call.done, {});
         done(std::move(outcome));
     }
+    void AbortWhileCallOwned()
+    {
+        auto call = WaitCall();
+        FAIL() << "故意中断持有派发的测试";
+    }
+    bool WaitForUsedSize(std::size_t expected)
+    {
+        const auto deadline = JobTimePoint::clock::now() + 3s;
+        do {
+            if (m_store->UsedSize() == expected) {
+                return true;
+            }
+            std::this_thread::sleep_for(1ms);
+        } while (JobTimePoint::clock::now() < deadline);
+        return false;
+    }
     const NodeSessionIdentity m_session{"127.0.0.1:1", "00000000-0000-4000-8000-000000000002"};
     std::filesystem::path m_directory;
     std::unique_ptr<JobResultStore> m_store;
@@ -175,6 +244,48 @@ protected:
     std::condition_variable m_condition;
     std::vector<Call> m_pending;
 };
+class PartialJobServiceTest final : public JobServiceTest
+{
+public:
+    using Stage = SetupStage;
+    void Prepare(Stage stage)
+    {
+        m_failSetupAfter = stage;
+        SetUp();
+    }
+    void Cleanup() { TearDown(); }
+    bool IsClean() const
+    {
+        return !m_store && !m_jobs && !m_db && !m_workers && !m_coordinator && !m_service &&
+               !std::filesystem::exists(m_directory);
+    }
+
+private:
+    void TestBody() override {}
+};
+TEST(JobServiceTestSetupTest, EveryConstructedPrefixCanFailAndReleaseItsRealResources)
+{
+    using Stage = PartialJobServiceTest::Stage;
+    for (const auto stage :
+         {Stage::kStorage, Stage::kProjection, Stage::kWorkers, Stage::kCoordinator, Stage::kRunning}) {
+        SCOPED_TRACE(static_cast<int>(stage));
+        PartialJobServiceTest fixture;
+        test::ScopeExit cleanup([&] { fixture.Cleanup(); });
+        ::testing::TestPartResultArray failures;
+        {
+            ::testing::ScopedFakeTestPartResultReporter reporter(
+                ::testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &failures
+            );
+            fixture.Prepare(stage);
+        }
+        ASSERT_EQ(failures.size(), 1);
+        EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
+        EXPECT_NE(std::string(failures.GetTestPartResult(0).message()).find("故意中断夹具装配"), std::string::npos);
+        cleanup.Run();
+        EXPECT_TRUE(fixture.IsClean());
+    }
+}
+
 TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
 {
     const std::string bytes(
@@ -190,7 +301,9 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     EXPECT_EQ(std::get<JobResultFailure>(m_service->GetResult(accepted.jobId)).code, JobResultCode::kNotReady);
     Finish(call, test::MakeJobResult(bytes));
     const auto record = WaitState(accepted.jobId, JobState::kSucceeded);
-    EXPECT_EQ(record.resultRetention, 1s);
+    ASSERT_TRUE(record.result);
+    EXPECT_GT(record.result->expiresAt, JobTimePoint::clock::now());
+    EXPECT_LE(record.result->expiresAt, JobTimePoint::clock::now() + 1s);
     EXPECT_EQ(m_store->UsedSize(), bytes.size());
     EXPECT_TRUE(std::holds_alternative<JobResultLease>(m_service->GetResult(accepted.jobId)));
 }
@@ -220,6 +333,8 @@ TEST_F(JobServiceTest, PendingTimeoutReleasesQueueAndResultReservationWithoutDis
     ASSERT_EQ(expired.code, JobStartCode::kOk);
     const auto timedOut = WaitState(expired.jobId, JobState::kTimedOut);
     EXPECT_FALSE(timedOut.executionMayContinue);
+    // 终态先在状态锁内提交，文件预留随后在锁外归还；容量验证等待真实回收事实。
+    ASSERT_TRUE(WaitForUsedSize(32U));
     EXPECT_EQ(m_store->UsedSize(), 32U);
     // 过期项释放结果预留，后续任务仍可接纳并使用返回的执行容量。
     const auto replacement = Submit("replacement");
@@ -320,6 +435,7 @@ TEST_F(JobServiceTest, RunningDeadlineDoesNotAssumeAlgorithmStoppedAndLateSucces
     auto call = WaitCall();
     const auto record = WaitState(accepted.jobId, JobState::kTimedOut);
     EXPECT_TRUE(record.executionMayContinue);
+    ASSERT_TRUE(WaitForUsedSize(0U));
     EXPECT_EQ(m_store->UsedSize(), 0U);
     auto stopped = std::async(std::launch::async, [this] { m_service->Stop(); });
     EXPECT_EQ(stopped.wait_for(20ms), std::future_status::timeout);
@@ -343,6 +459,29 @@ TEST_F(JobServiceTest, TransportFailureIsNotRetriedAndCarriesUncertainExecution)
     EXPECT_FALSE(m_workers->HasNode(m_session.endpoint));
     EXPECT_EQ(m_calls.load(), 1);
     EXPECT_EQ(m_store->UsedSize(), 0U);
+}
+TEST_F(JobServiceTest, FatalAssertionReleasesTheOwnedCallAndAllowsTheServiceToStop)
+{
+    const auto accepted = Submit();
+    ASSERT_EQ(accepted.code, JobStartCode::kOk);
+    ::testing::TestPartResultArray failures;
+    {
+        ::testing::ScopedFakeTestPartResultReporter reporter(
+            ::testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &failures
+        );
+        AbortWhileCallOwned();
+    }
+    ASSERT_EQ(failures.size(), 1);
+    EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
+    EXPECT_NE(std::string(failures.GetTestPartResult(0).message()).find("故意中断持有派发的测试"), std::string::npos);
+    const auto rejected = WaitState(accepted.jobId, JobState::kFailed);
+    EXPECT_EQ(rejected.executionCode, ExecutionCode::kStopping);
+    EXPECT_FALSE(rejected.executionMayContinue);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    auto stopped = std::async(std::launch::async, [this] { m_service->Stop(); });
+    test::RequireTestDrain(stopped.wait_for(2s) == std::future_status::ready, "断言失败后的 Job 服务");
+    stopped.get();
+    EXPECT_EQ(m_calls.load(), 1);
 }
 TEST_F(JobServiceTest, DuplicatePortCallbacksConvergeExactlyOnce)
 {

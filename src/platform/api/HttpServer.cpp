@@ -558,10 +558,7 @@ struct HttpServer::Impl
         GatewayHttpRequest request;
         try {
             const auto& header = controller->http_request();
-            request.method = brpc::HttpMethod2Str(header.method());
-            request.path = header.uri().path();
-            request.query = header.uri().query();
-            auto route = ResolveHttpRoute(request.method, request.path);
+            auto route = ResolveHttpRoute(brpc::HttpMethod2Str(header.method()), header.uri().path());
             if (const auto* error = std::get_if<HttpRouteError>(&route)) {
                 GatewayHttpResponse response;
                 response.status = error->status;
@@ -575,9 +572,6 @@ struct HttpServer::Impl
             }
             request.route = std::get<HttpRoute>(std::move(route));
             const auto group = GroupOf(request.route.action);
-            for (auto entry = header.HeaderBegin(); entry != header.HeaderEnd(); ++entry) {
-                request.headers.emplace_back(entry->first, entry->second);
-            }
             const auto* contentEncoding = header.GetHeader("Content-Encoding");
             if (contentEncoding && Normalize(*contentEncoding) != "identity") {
                 Reject(*controller, 415, "请求正文仅支持 identity 编码");

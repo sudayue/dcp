@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
+#include "support/ScopeExit.h"
 #include "task_execution.pb.h"
 #include "task_stream_test.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -107,7 +108,8 @@ public:
             }
             auto makeResult = [&] {
                 return TaskOutcome::Succeeded(
-                    encoding, payload::Payload(std::get<std::string>(bytes)), "完成", actualReceipt
+                    wrongEncoding ? PayloadEncoding::kBinary : encoding, payload::Payload(std::get<std::string>(bytes)),
+                    "完成", actualReceipt
                 );
             };
             done(makeResult());
@@ -143,6 +145,7 @@ public:
     bool deferResult = false;
     bool duplicateResult = false;
     bool wrongInstance = false;
+    bool wrongEncoding = false;
     bool denyInput = false;
     PayloadEncoding encoding = PayloadEncoding::kJson;
 
@@ -217,7 +220,7 @@ public:
         test_stream::StreamTestService_Stub stub(&m_channel);
         stub.Open(&controller, &nextRequest, &downstream, nullptr);
         if (controller.Failed() || !downstream.accepted()) {
-            session->Reject(
+            session->RejectHandshake(
                 {execution_contract::ExecutionFailure{
                      ExecutionCode::kUnavailable, {}, std::nullopt, ExecutionFact::kNotStarted
                  },
@@ -272,7 +275,7 @@ public:
     ~RelayHop()
     {
         service.relay.Close();
-        EXPECT_TRUE(service.relay.WaitDrained(2s));
+        test::RequireTestDrain(service.relay.WaitDrained(2s), "多跳中转测试流");
         m_server.Stop(0);
         m_server.Join();
     }
@@ -316,11 +319,21 @@ protected:
     }
     void TearDown() override
     {
-        m_client->Close();
-        m_serverStreams->Close();
-        m_service->ReleaseResult();
-        EXPECT_TRUE(m_client->WaitDrained(2s));
-        EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
+        if (m_client) {
+            m_client->Close();
+        }
+        if (m_serverStreams) {
+            m_serverStreams->Close();
+        }
+        if (m_service) {
+            m_service->ReleaseResult();
+        }
+        if (m_client) {
+            test::RequireTestDrain(m_client->WaitDrained(2s), "任务流客户端");
+        }
+        if (m_serverStreams) {
+            test::RequireTestDrain(m_serverStreams->WaitDrained(2s), "任务流服务端");
+        }
         m_server.Stop(0);
         m_server.Join();
         m_service.reset();
@@ -328,7 +341,11 @@ protected:
         m_serverStreams.reset();
         m_clientFiles.reset();
         m_serverFiles.reset();
-        std::filesystem::remove_all(m_directory);
+        if (!m_directory.empty()) {
+            std::error_code error;
+            std::filesystem::remove_all(m_directory, error);
+            EXPECT_FALSE(error) << error.message();
+        }
     }
     struct Call
     {
@@ -368,7 +385,7 @@ protected:
             }
         }
     };
-    RawCall OpenRaw(std::size_t bytes)
+    RawCall OpenRaw(std::size_t bytes, std::chrono::milliseconds remaining = 2s)
     {
         RawCall call;
         call.handler = std::make_shared<RawHandler>();
@@ -383,7 +400,7 @@ protected:
         task::v12::TaskStreamFrame header;
         header.mutable_input()->set_length(bytes);
         controller.request_attachment().append(header.SerializeAsString());
-        request.set_timeout(2000);
+        request.set_timeout(static_cast<std::uint64_t>(remaining.count()));
         test_stream::OpenResponse response;
         test_stream::StreamTestService_Stub stub(m_channel.get());
         stub.Open(&controller, &request, &response, nullptr);
@@ -734,6 +751,19 @@ TEST_F(TaskStreamTest, WrongInstanceReceiptNeverDeliversSuccess)
     ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
     EXPECT_FALSE(call.result.get().IsSucceeded());
     EXPECT_TRUE(m_client->WaitDrained(2s));
+    EXPECT_EQ(m_clientFiles->UsedSize(), 0U);
+}
+
+TEST_F(TaskStreamTest, WrongOutputEncodingIsRejectedBeforeSuccessfulMetadataIsPublished)
+{
+    m_service->wrongEncoding = true;
+    auto call = Open("abc");
+    call.session->StartInput();
+    ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
+    EXPECT_FALSE(call.result.get().IsSucceeded());
+    EXPECT_TRUE(m_client->WaitDrained(2s));
+    EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
+    EXPECT_EQ(call.notifications->load(), 1);
     EXPECT_EQ(m_clientFiles->UsedSize(), 0U);
 }
 
@@ -1109,6 +1139,131 @@ TEST_F(TaskStreamTest, RelayCancellationClosesBothDirectionsAndKeepsLateBusiness
     m_service->ReleaseResult();
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
     EXPECT_EQ(call.notifications->load(), 1);
+}
+
+TEST_F(TaskStreamTest, RelayCloseDeliversStoppingInsteadOfDisguisingItAsTransportFailure)
+{
+    m_service->deferResult = true;
+    auto entered = m_service->Entered();
+    RelayHop hop("127.0.0.1:" + std::to_string(m_server.listen_address().port), m_instance);
+    brpc::ChannelOptions options;
+    options.max_retry = 0;
+    m_channel = std::make_unique<brpc::Channel>();
+    ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
+    auto call = Open("abc");
+    call.session->StartInput();
+    ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
+    hop.service.relay.Close();
+    ASSERT_EQ(call.result.wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(call.result.get().Code(), ExecutionCode::kStopping);
+    EXPECT_EQ(call.notifications->load(), 1);
+    EXPECT_TRUE(hop.service.relay.WaitDrained(500ms));
+    m_service->ReleaseResult();
+}
+
+TEST_F(TaskStreamTest, RelayCloseDrainsBothEndpointsWhenUpstreamNeverAcknowledges)
+{
+    m_service->deferResult = true;
+    auto entered = m_service->Entered();
+    RelayHop hop("127.0.0.1:" + std::to_string(m_server.listen_address().port), m_instance);
+    brpc::ChannelOptions options;
+    options.max_retry = 0;
+    m_channel = std::make_unique<brpc::Channel>();
+    ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
+    auto call = OpenRaw(3, 10s);
+    RawData(call, "abc");
+    task::v12::TaskStreamFrame end;
+    end.set_input_finished(true);
+    RawControl(call, std::move(end));
+    ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
+    hop.service.relay.Close();
+    EXPECT_TRUE(hop.service.relay.WaitDrained(500ms));
+    EXPECT_EQ(call.closed.wait_for(500ms), std::future_status::ready);
+    const auto reports = hop.service.Reports();
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_EQ(reports.front().Code(), ExecutionCode::kStopping);
+    m_service->ReleaseResult();
+}
+
+TEST_F(TaskStreamTest, LateInputCannotCloseTheRelayBeforeItsStoppingFactIsWritten)
+{
+    RelayHop hop("127.0.0.1:" + std::to_string(m_server.listen_address().port), m_instance);
+    auto entered = std::make_shared<std::promise<void>>();
+    auto classifying = entered->get_future();
+    std::promise<void> release;
+    auto allowed = release.get_future().share();
+    auto policies = std::make_shared<std::atomic<int>>(0);
+    hop.service.beforeBinding = [entered, allowed, policies](TaskRelay::Session& session, TaskStreamContract&) {
+        EXPECT_TRUE(session.SetFailurePolicy([entered, allowed, policies](TaskReport report) {
+            EXPECT_EQ(report.Code(), ExecutionCode::kStopping);
+            if (++*policies == 1) {
+                entered->set_value();
+                allowed.wait();
+            }
+            return report;
+        }));
+    };
+    brpc::ChannelOptions options;
+    options.max_retry = 0;
+    m_channel = std::make_unique<brpc::Channel>();
+    ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
+    std::future<void> stopping;
+    auto call = OpenRaw(0, 10s);
+    bool released = false;
+    test::ScopeExit cleanup([&] {
+        if (!released) {
+            release.set_value();
+        }
+        if (stopping.valid()) {
+            stopping.get();
+        }
+    });
+    stopping = std::async(std::launch::async, [&] { hop.service.relay.Close(); });
+    ASSERT_EQ(classifying.wait_for(1s), std::future_status::ready);
+    // 政策门控保证停止事实尚未写出；此时在途旧输入事件不能被当作它的 ACK。
+    task::v12::TaskStreamFrame lateInput;
+    lateInput.set_input_finished(true);
+    RawControl(call, std::move(lateInput));
+    EXPECT_EQ(call.closed.wait_for(10ms), std::future_status::timeout);
+    release.set_value();
+    released = true;
+    stopping.get();
+    EXPECT_TRUE(hop.service.relay.WaitDrained(500ms));
+    EXPECT_EQ(call.closed.wait_for(500ms), std::future_status::ready);
+    EXPECT_EQ(policies->load(), 1);
+    const auto reports = hop.service.Reports();
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_EQ(reports.front().Code(), ExecutionCode::kStopping);
+    EXPECT_EQ(m_service->calls.load(), 0);
+}
+
+TEST_F(TaskStreamTest, RelayCancellationDrainsBothEndpointsWhenUpstreamNeverAcknowledges)
+{
+    m_service->deferResult = true;
+    auto entered = m_service->Entered();
+    RelayHop hop("127.0.0.1:" + std::to_string(m_server.listen_address().port), m_instance);
+    std::function<void()> cancel;
+    hop.service.afterHandshake = [&cancel](TaskRelay::Session& session, const TaskStreamContract&) {
+        cancel = session.Cancellation();
+    };
+    brpc::ChannelOptions options;
+    options.max_retry = 0;
+    m_channel = std::make_unique<brpc::Channel>();
+    ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
+    auto call = OpenRaw(3, 10s);
+    RawData(call, "abc");
+    task::v12::TaskStreamFrame end;
+    end.set_input_finished(true);
+    RawControl(call, std::move(end));
+    ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
+    ASSERT_TRUE(cancel);
+    cancel();
+    EXPECT_TRUE(hop.service.relay.WaitDrained(500ms));
+    EXPECT_EQ(call.closed.wait_for(500ms), std::future_status::ready);
+    const auto reports = hop.service.Reports();
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_EQ(reports.front().Code(), ExecutionCode::kCancelled);
+    m_service->ReleaseResult();
 }
 
 TEST_F(TaskStreamTest, ShortInputNeverExecutesOrPublishesPartialInput)

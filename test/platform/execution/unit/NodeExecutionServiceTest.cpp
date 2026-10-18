@@ -447,6 +447,115 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
     plugins.Stop();
 }
 
+TEST(TaskPreparationTest, StandardAndNonStandardPortExceptionsReturnFailureWithoutPublishingOrLeakingCredit)
+{
+    for (const bool standardException : {false, true}) {
+        // 1/2 分别是控制确认前/后的代次读取，0 是控制绑定确认端口。
+        for (const int failingControlRead : {0, 1, 2}) {
+            SCOPED_TRACE(standardException);
+            SCOPED_TRACE(failingControlRead);
+            PluginDirectory directory;
+            PluginService plugins({}, directory);
+            PluginInstanceAdvertisement registration;
+            registration.instanceId = test::kTestInstanceId;
+            registration.instanceName = "准备失败回滚测试";
+            registration.rpcEndpoint = "127.0.0.1:9201";
+            registration.advertisement.definition = test::TestDescriptor();
+            ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
+            NodeExecutionService tasks({1, 1, 1, std::chrono::milliseconds(50)}, plugins);
+            const auto nodeId = GenerateUuidV4();
+            const auto controlId = GenerateUuidV4();
+            bool fail = true;
+            int controlReads = 0;
+            const auto throwFailure = [standardException] {
+                if (standardException) {
+                    throw std::runtime_error("准备端口标准异常");
+                }
+                throw 7;
+            };
+            tasks.ConfigureTasks(
+                nodeId,
+                [&] {
+                    if (fail && ++controlReads == failingControlRead) {
+                        throwFailure();
+                    }
+                    return controlId;
+                },
+                [&](const auto&, auto&) -> std::optional<execution_contract::ExecutionOutcome> {
+                    if (fail && failingControlRead == 0) {
+                        throwFailure();
+                    }
+                    return std::nullopt;
+                }
+            );
+            tasks.ConfigureLifecycle({}, {}, [](const auto&, const auto&) { return true; });
+            ASSERT_TRUE(tasks.Start());
+            auto invocation = test::TestInvocation("{}");
+            const auto taskId = GenerateUuidV4();
+            invocation.assignment.binding = {taskId, taskId, controlId, nodeId, test::kTestInstanceId};
+            std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> prepared;
+            EXPECT_NO_THROW(
+                prepared = tasks.PrepareTask(invocation.assignment, invocation.input.ByteSize(), Deadline())
+            );
+            ASSERT_TRUE(std::holds_alternative<TaskReport>(prepared));
+            const auto& failure = std::get<TaskReport>(prepared);
+            EXPECT_EQ(failure.Code(), ExecutionCode::kInternal);
+            EXPECT_TRUE(failure.WasNotStarted());
+            EXPECT_EQ(tasks.ActiveTaskCount(), 0U);
+            EXPECT_EQ(ActiveInvocations(directory, test::kTestInstanceId), 0U);
+            EXPECT_FALSE(tasks.QueryTask(taskId, test::kTestInstanceId));
+            EXPECT_FALSE(tasks.QueryExecutionState(taskId));
+            EXPECT_EQ(tasks.CaptureDeliverySnapshot().prepared, 0U);
+            // 同一 taskId 可重新准备，证明没有遗留记录、会话或 Compute 槽。
+            fail = false;
+            prepared = tasks.PrepareTask(invocation.assignment, invocation.input.ByteSize(), Deadline());
+            ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared));
+            auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
+            EXPECT_EQ(tasks.ActiveTaskCount(), 1U);
+            EXPECT_EQ(ActiveInvocations(directory, test::kTestInstanceId), 1U);
+            task.reset();
+            EXPECT_EQ(tasks.ActiveTaskCount(), 0U);
+            EXPECT_EQ(ActiveInvocations(directory, test::kTestInstanceId), 0U);
+            EXPECT_FALSE(tasks.QueryExecutionState(taskId));
+            EXPECT_TRUE(tasks.Stop());
+        }
+    }
+}
+
+TEST(TaskPreparationTest, ShutdownDuringControlConfirmationRejectsBeforePublishingTheTask)
+{
+    PluginDirectory directory;
+    PluginService plugins({}, directory);
+    PluginInstanceAdvertisement registration;
+    registration.instanceId = test::kTestInstanceId;
+    registration.instanceName = "准备提交关闭测试";
+    registration.rpcEndpoint = "127.0.0.1:9201";
+    registration.advertisement.definition = test::TestDescriptor();
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
+    NodeExecutionService tasks({1, 1, 1, std::chrono::milliseconds(50)}, plugins);
+    const auto nodeId = GenerateUuidV4();
+    const auto controlId = GenerateUuidV4();
+    tasks.ConfigureTasks(
+        nodeId, [controlId] { return controlId; },
+        [&](const auto&, auto&) -> std::optional<execution_contract::ExecutionOutcome> {
+            tasks.Close();
+            return std::nullopt;
+        }
+    );
+    ASSERT_TRUE(tasks.Start());
+    auto invocation = test::TestInvocation("{}");
+    const auto taskId = GenerateUuidV4();
+    invocation.assignment.binding = {taskId, taskId, controlId, nodeId, test::kTestInstanceId};
+    const auto prepared = tasks.PrepareTask(invocation.assignment, invocation.input.ByteSize(), Deadline());
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(prepared));
+    EXPECT_EQ(std::get<TaskReport>(prepared).Code(), ExecutionCode::kUnavailable);
+    EXPECT_TRUE(std::get<TaskReport>(prepared).WasNotStarted());
+    EXPECT_FALSE(tasks.QueryExecutionState(taskId));
+    EXPECT_EQ(tasks.ActiveTaskCount(), 0U);
+    EXPECT_EQ(ActiveInvocations(directory, test::kTestInstanceId), 0U);
+    EXPECT_TRUE(tasks.Stop());
+}
+
 class TaskDeliveryTest : public ::testing::Test
 {
 protected:
@@ -536,16 +645,15 @@ TEST_F(TaskDeliveryTest, LostAuthorizationQueriesTheOneGrantWithoutReplayingDeli
     const auto id = task->Metadata().binding.taskId;
     ASSERT_TRUE(m_tasks.BeginDelivery(task));
 
-    bool granted = true;
-    EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId, &granted), Delivery::kReceiving);
-    EXPECT_FALSE(granted);
+    EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId), Delivery::kReceiving);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().executionClaimed, 0U);
     ASSERT_FALSE(Authorize(*task));
-    EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId, &granted), Delivery::kAuthorized);
-    EXPECT_TRUE(granted);
+    EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId), Delivery::kAuthorized);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().executionClaimed, 1U);
     EXPECT_TRUE(Authorize(*task));
     ASSERT_TRUE(m_tasks.CancelExecution(id, ExecutionCode::kCancelled));
-    EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId, &granted), Delivery::kCancelled);
-    EXPECT_TRUE(granted);
+    EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId), Delivery::kCancelled);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().executionClaimed, 1U);
 }
 
 TEST_F(TaskDeliveryTest, DirectDeliveryStartsOnceBeforeTheOneExecutionGrant)
@@ -571,6 +679,43 @@ TEST_F(TaskDeliveryTest, DirectDeliveryStartsOnceBeforeTheOneExecutionGrant)
     EXPECT_EQ(task->Contract().request.inputSize, std::optional<std::size_t>{2});
     EXPECT_EQ(task->Contract().request.maxResultSize, m_registration.advertisement.definition.limits.maxResultSize);
     EXPECT_FALSE(m_tasks.QueryTask(id, GenerateUuidV4()));
+}
+
+TEST_F(TaskDeliveryTest, DuplicatePreparationCannotCompleteOrDrainTheOriginalTask)
+{
+    auto original = Prepare();
+    ASSERT_TRUE(original);
+    const auto metadata = original->Metadata();
+    const auto id = metadata.binding.taskId;
+    ASSERT_TRUE(m_tasks.BeginDelivery(original));
+    ASSERT_FALSE(Authorize(*original));
+    const auto repeated = m_tasks.PrepareTask(metadata, 2, Deadline());
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(repeated));
+    EXPECT_EQ(std::get<TaskReport>(repeated).Code(), ExecutionCode::kUnavailable);
+    EXPECT_TRUE(std::get<TaskReport>(repeated).WasNotStarted());
+    EXPECT_EQ(m_tasks.ActiveTaskCount(), 1U);
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
+    EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId), Delivery::kAuthorized);
+    const auto state = m_tasks.QueryExecutionState(id);
+    ASSERT_TRUE(state);
+    EXPECT_EQ(state->phase, execution_contract::ExecutionPhase::kAccepted);
+    EXPECT_FALSE(state->terminalCode);
+    EXPECT_FALSE(state->stopReason);
+    original->Complete(TaskReport::Failed(ExecutionCode::kTimeout, "通信结束但执行未退出", {}, {}, true));
+    EXPECT_FALSE(m_tasks.BeginDelivery(original));
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
+}
+
+TEST_F(TaskDeliveryTest, UnboundTaskRejectsWithoutLeavingAPreparedHalfState)
+{
+    auto invocation = test::TestInvocation("{}");
+    const auto rejected = m_tasks.PrepareTask(invocation.assignment, invocation.input.ByteSize(), Deadline());
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(rejected));
+    EXPECT_EQ(std::get<TaskReport>(rejected).Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_TRUE(std::get<TaskReport>(rejected).WasNotStarted());
+    EXPECT_EQ(m_tasks.ActiveTaskCount(), 0U);
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().prepared, 0U);
 }
 
 TEST_F(TaskDeliveryTest, CancelledOrReplacedInstanceCannotBeginDelivery)

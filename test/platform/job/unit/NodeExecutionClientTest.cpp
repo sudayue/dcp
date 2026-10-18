@@ -20,6 +20,7 @@
 #include "node_execution_v12.pb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
+#include "support/ScopeExit.h"
 #include "support/WorkerTaskTestServer.h"
 #include "task_lifecycle.pb.h"
 #include "transport/TaskExecution.h"
@@ -75,7 +76,7 @@ public:
         m_streams.Close();
         m_server.Stop(0);
         m_server.Join();
-        EXPECT_TRUE(m_streams.WaitDrained(2s));
+        test::RequireTestDrain(m_streams.WaitDrained(2s), "发布确认替身流回调");
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void PublishTask(
@@ -193,7 +194,7 @@ protected:
     {
         if (m_streams) {
             m_streams->Close();
-            EXPECT_TRUE(m_streams->WaitDrained(2s));
+            test::RequireTestDrain(m_streams->WaitDrained(2s), "节点客户端测试流回调");
         }
         m_server.Stop();
         m_streams.reset();
@@ -202,8 +203,10 @@ protected:
     }
     NodeDispatchTarget Target() const
     {
-        return {m_server.Endpoint(), m_server.instanceId, m_server.descriptor,
-                m_server.instanceId, m_server.Endpoint(), test::EnabledCapabilities(m_server.descriptor)};
+        return {
+            m_server.Endpoint(), m_server.instanceId, m_server.descriptor, m_server.instanceId,
+            test::EnabledCapabilities(m_server.descriptor)
+        };
     }
     std::future<ExecutionOutcome> Start(NodeExecutionClient& client, std::string data = "{}")
     {
@@ -352,6 +355,96 @@ TEST_F(NodeExecutionClientTest, MismatchedPinnedPluginBindingIsRejectedBeforeOpe
     EXPECT_EQ(m_server.calls.load(), 0);
     EXPECT_EQ(client.ChannelCount(), 0U);
 }
+
+TEST_F(NodeExecutionClientTest, ThrowingEarlyRejectionCallbacksAreNotRetried)
+{
+    for (const auto expected :
+         {ExecutionCode::kInstanceMismatch, ExecutionCode::kNotFound, ExecutionCode::kUnavailable,
+          ExecutionCode::kTimeout}) {
+        for (const bool standardException : {false, true}) {
+            SCOPED_TRACE(static_cast<int>(expected));
+            SCOPED_TRACE(standardException);
+            NodeExecutionClient client;
+            auto invocation = test::TestInvocation();
+            const auto taskId = GenerateUuidV4();
+            invocation.assignment.binding = {
+                taskId, taskId, GenerateUuidV4(), m_server.instanceId, m_server.instanceId
+            };
+            invocation.deadline = std::chrono::steady_clock::now() + 1s;
+            auto target = Target();
+            switch (expected) {
+                case ExecutionCode::kInstanceMismatch:
+                    target.nodeInstanceId = GenerateUuidV4();
+                    break;
+                case ExecutionCode::kNotFound:
+                    invocation.assignment.selection.operation = "missing";
+                    break;
+                case ExecutionCode::kUnavailable:
+                    target.endpoint.clear();
+                    break;
+                case ExecutionCode::kTimeout:
+                    invocation.deadline = std::chrono::steady_clock::now() - 1ms;
+                    break;
+                default:
+                    FAIL() << "未覆盖的早期拒绝场景";
+            }
+            int notifications = 0;
+            auto observed = ExecutionCode::kSucceeded;
+            EXPECT_NO_THROW(client.ExecuteTaskAsync(
+                target, std::move(invocation), *m_streams, {},
+                [&](TaskOutcome outcome) {
+                    ++notifications;
+                    observed = outcome.Code();
+                    EXPECT_TRUE(outcome.WasNotStarted());
+                    if (standardException) {
+                        throw std::runtime_error("早期拒绝通知异常");
+                    }
+                    throw 1;
+                }
+            ));
+            EXPECT_EQ(notifications, 1);
+            EXPECT_EQ(observed, expected);
+        }
+    }
+    EXPECT_EQ(m_server.calls.load(), 0);
+    EXPECT_TRUE(m_streams->WaitDrained(0ms));
+}
+
+TEST_F(NodeExecutionClientTest, NonStandardResultFactoryExceptionCompletesOnceAndDrainsTheRealStream)
+{
+    NodeExecutionClient client;
+    auto invocation = test::TestInvocation();
+    const auto taskId = GenerateUuidV4();
+    invocation.assignment.binding = {taskId, taskId, GenerateUuidV4(), m_server.instanceId, m_server.instanceId};
+    invocation.deadline = std::chrono::steady_clock::now() + 5s;
+    auto factories = std::make_shared<std::atomic<int>>(0);
+    auto notifications = std::make_shared<std::atomic<int>>(0);
+    auto completion = std::make_shared<std::promise<TaskOutcome>>();
+    auto result = completion->get_future();
+    TaskPayloadReceiverFactory receiver =
+        [factories](PayloadEncoding, std::size_t) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+        ++*factories;
+        throw 1;
+    };
+    client.ExecuteTaskAsync(
+        Target(), std::move(invocation), *m_streams, std::move(receiver),
+        [completion, notifications](TaskOutcome outcome) {
+            if (++*notifications == 1) {
+                completion->set_value(std::move(outcome));
+            }
+        }
+    );
+    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+    const auto outcome = result.get();
+    // 工厂在收到结果头时才执行；这是异步流失败，不是同步发起失败或未启动证明。
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kTransportFailure);
+    EXPECT_TRUE(outcome.ExecutionMayContinue());
+    EXPECT_TRUE(m_streams->WaitDrained(2s));
+    EXPECT_EQ(factories->load(), 1);
+    EXPECT_EQ(notifications->load(), 1);
+    EXPECT_EQ(m_server.calls.load(), 1);
+}
+
 TEST_F(NodeExecutionClientTest, EveryStructuredExecutionFailureIsPreserved)
 {
     const std::array<ExecutionCode, 6> cases{ExecutionCode::kInvalidArgument, ExecutionCode::kNotFound,

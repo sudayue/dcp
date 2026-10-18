@@ -312,7 +312,7 @@ TEST(PluginReleaseCatalog, ExpiredReregistrationWithoutConflictKeepsOutstandingC
         return;
     }
     const auto renewed = catalog.RegisterPlugin(test::EnabledRegistration(command), expired);
-    EXPECT_EQ(renewed.status, RegisterStatus::kIdempotent);
+    EXPECT_EQ(renewed.status, RegisterStatus::kRegistered);
     EXPECT_EQ(renewed.instance.activeInvocations, 1U);
     EXPECT_GT(renewed.instance.heartbeatDeadline, expired);
     EXPECT_FALSE(catalog.Reserve(Selection(command), 1, expired));
@@ -436,4 +436,148 @@ TEST(PluginReleaseCatalog, RejectedRetiredIdentityPreservesCurrentEndpoint)
     }
 }
 
+}  // namespace dcp
+
+namespace dcp {
+namespace {
+TEST(PluginReleaseCatalog, DelayedReplacedUuidNeverTakesBackEndpointAfterCreditReturns)
+{
+    const node_execution::TimePoint now{};
+    for (const bool holdOldCredit : {false, true}) {
+        SCOPED_TRACE(holdOldCredit);
+        PluginCatalog catalog;
+        auto first = Command("old", "127.0.0.1:1");
+        first.advertisement.capabilities = PluginCapabilities{{{"echo.copy", 1024, 4096}}, 1};
+        ASSERT_TRUE(catalog.RegisterPlugin(first, now).IsSuccess());
+        std::optional<node_execution::PluginTarget> held;
+        if (holdOldCredit) {
+            held = catalog.Reserve(Selection(first), 1, now);
+            ASSERT_TRUE(held);
+        }
+        auto second = first;
+        second.instanceId = "new";
+        ASSERT_TRUE(catalog.RegisterPlugin(second, now).IsChanged());
+        auto current = catalog.Reserve(Selection(second), 1, now);
+        ASSERT_TRUE(current);
+        EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
+        if (held) {
+            catalog.Release(*held);
+        }
+        EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
+        EXPECT_FALSE(catalog.Reserve(Selection(second), 1, now));
+        EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, now));
+        catalog.Release(*current);
+        auto available = catalog.Reserve(Selection(second), 1, now);
+        ASSERT_TRUE(available);
+        catalog.Release(*available);
+        catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping);
+        EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
+        EXPECT_TRUE(catalog.RegisterPlugin(second, now).IsChanged());
+    }
+}
+
+TEST(PluginReleaseCatalog, SweptEndpointHistoryRejectsDelayedUuidAndKeepsFrozenCurrentIdentity)
+{
+    PluginCatalog catalog({std::chrono::milliseconds(10)});
+    const node_execution::TimePoint now{};
+    const auto expired = now + std::chrono::milliseconds(10);
+    auto first = Command("old", "127.0.0.1:1");
+    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
+    ASSERT_EQ(catalog.Expire(expired).size(), 1U);
+    auto changed = first;
+    changed.instanceName = "同 UUID 不应更改冻结信息";
+    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), expired).status, RegisterStatus::kConflict);
+    const auto second = Command("new", first.rpcEndpoint);
+    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), expired).IsSuccess());
+    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(first), expired).status, RegisterStatus::kConflict);
+    EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, expired));
+}
+
+TEST(PluginReleaseCatalog, ReplacingAlreadyRemovedIdentityKeepsFenceAndCreditWithoutAnotherRemoval)
+{
+    enum class Removal
+    {
+        kExplicit,
+        kExpiry,
+        kClear,
+    };
+    for (const auto removal : {Removal::kExplicit, Removal::kExpiry, Removal::kClear}) {
+        SCOPED_TRACE(static_cast<int>(removal));
+        PluginCatalog catalog({std::chrono::milliseconds(10)});
+        auto now = node_execution::TimePoint{};
+        auto first = Command("old", "127.0.0.1:1");
+        first.advertisement.capabilities = PluginCapabilities{{{"echo.copy", 1024, 4096}}, 1};
+        ASSERT_TRUE(catalog.RegisterPlugin(first, now).IsChanged());
+        const auto held = catalog.Reserve(Selection(first), 1, now);
+        ASSERT_TRUE(held);
+        if (removal == Removal::kExplicit) {
+            ASSERT_TRUE(catalog.Remove(
+                {first.rpcEndpoint, first.instanceId}, node_execution::PluginRemovalReason::kCalculateTransportFailed
+            ));
+        } else if (removal == Removal::kExpiry) {
+            now += std::chrono::milliseconds(10);
+            ASSERT_EQ(catalog.Expire(now).size(), 1U);
+        } else {
+            ASSERT_EQ(catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping).size(), 1U);
+        }
+        auto second = first;
+        second.instanceId = "new";
+        const auto replacement = catalog.RegisterPlugin(second, now);
+        ASSERT_TRUE(replacement.IsChanged());
+        EXPECT_FALSE(replacement.replaced);
+        EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
+        const auto current = catalog.Reserve(Selection(second), 1, now);
+        ASSERT_TRUE(current);
+        catalog.Release(*held);
+        EXPECT_FALSE(catalog.Reserve(Selection(second), 1, now));
+        EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, now));
+        catalog.Release(*current);
+        const auto available = catalog.Reserve(Selection(second), 1, now);
+        ASSERT_TRUE(available);
+        catalog.Release(*available);
+        EXPECT_TRUE(catalog.Expire(now).empty());
+    }
+}
+
+TEST(PluginReleaseCatalog, ReplacementIdentityLimitRejectsWithoutEvictingOldFences)
+{
+    PluginCatalog catalog;
+    const node_execution::TimePoint now{};
+    auto current = Command("generation-0", "127.0.0.1:1");
+    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(current), now).IsSuccess());
+    for (std::size_t index = 1; index <= PluginCatalog::kMaxReplacedIdentities; ++index) {
+        current.instanceId = "generation-" + std::to_string(index);
+        ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(current), now).IsChanged()) << index;
+    }
+    auto overflow = current;
+    overflow.instanceId = "overflow";
+    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(overflow), now).status, RegisterStatus::kConflict);
+    EXPECT_TRUE(catalog.Contains({current.rpcEndpoint, current.instanceId}, now));
+    auto oldest = current;
+    oldest.instanceId = "generation-0";
+    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(oldest), now).status, RegisterStatus::kConflict);
+    catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping);
+    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(overflow), now).status, RegisterStatus::kConflict);
+    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(oldest), now).status, RegisterStatus::kConflict);
+    EXPECT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(current), now).IsChanged());
+}
+
+TEST(PluginReleaseCatalog, EndpointIdentityLimitIsNotResetByExpiryOrClear)
+{
+    PluginCatalog catalog({std::chrono::milliseconds(10)});
+    const node_execution::TimePoint now{};
+    for (std::size_t index = 0; index < PluginCatalog::kMaxEndpointIdentities; ++index) {
+        const auto command = Command("instance-" + std::to_string(index), "127.0.0.1:" + std::to_string(10000 + index));
+        ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsChanged()) << index;
+    }
+    const auto overflow = Command("overflow", "127.0.0.1:1");
+    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(overflow), now).status, RegisterStatus::kConflict);
+    const auto expired = now + std::chrono::milliseconds(10);
+    EXPECT_EQ(catalog.Expire(expired).size(), PluginCatalog::kMaxEndpointIdentities);
+    EXPECT_TRUE(catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping).empty());
+    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(overflow), expired).status, RegisterStatus::kConflict);
+    const auto original = Command("instance-0", "127.0.0.1:10000");
+    EXPECT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(original), expired).IsChanged());
+}
+}  // namespace
 }  // namespace dcp

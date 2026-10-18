@@ -1,0 +1,106 @@
+{
+  "checked_at_utc": "2026-10-17T19:35:20.471150+00:00",
+  "head": "7c0b94273963f69f6fabb8c9f5cfbfcda5452428",
+  "source_frozen_files": 342,
+  "source_sha_drift": [],
+  "direct_delivery_final_sha256": "e76df190d30fa1b07fe16bc658a89283873191f09ea21ab3e25d4abdedbd1b38",
+  "direct_delivery_expected_sha_match": true,
+  "final_json_and_jsonl": [
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-coverage.json",
+      "records": 1,
+      "sha256": "7486aeeee0f17610c354dbb513877dc0f2a45b62ccdaab8dc2acf4ae67f8fc78"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-platform-job-self-check.json",
+      "records": 1,
+      "sha256": "6710047d11d43f41f88b43a9fc96258672f51dd719c5237f6d17420f8ef7e5a6"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-cpp-source-manifest.jsonl",
+      "records": 342,
+      "sha256": "a9609327f1a6692b46ce91a05f938e09a1a3dfff51fa4d9ef833b646e4357ca5"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-example-ledger.jsonl",
+      "records": 15,
+      "sha256": "4a56815d681fb1858477f21ec64c5b5e221324b2b1fa80d38d31a27026b9c150"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-math-ledger.jsonl",
+      "records": 715,
+      "sha256": "59434bbc2360ce24b9212fca5d416d6fa5612d1a97ec07f9f7d769d1a9080148"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-platform-job-ledger.jsonl",
+      "records": 110,
+      "sha256": "79962c7e3b9927f72f2b721f598f93db72daae9279974f34b4031fd64372d8cd"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-removed-symbols.jsonl",
+      "records": 1987,
+      "sha256": "d70e2fd8e8bd732dc9070db31f29d9aca0aa3ee027281bca3717b440c88fa2b6"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-support-platform-ledger.jsonl",
+      "records": 106,
+      "sha256": "c0bf84ea4af458e1fd5afea7972200c8500a3bc6c6571541b1bee892e52f5975"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-symbol-map.jsonl",
+      "records": 22121,
+      "sha256": "f6bf59d3ed2858ff147dd1911d7a4d8ae49a37aaeef679a582ccf61dd84603ad"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-test-cases.jsonl",
+      "records": 71,
+      "sha256": "0fb1ea21c82778ab4bfb06db6b0c58d5e482b547427656d91becef24fda0c088"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-tests-ledger.jsonl",
+      "records": 285,
+      "sha256": "bbf9a31ed307887cd5678d0f1dd86239caa6ecfec47e5ba8ccddbb9780892d0b"
+    },
+    {
+      "file": "docs/reviews/design-audit-2026-10-18/final-transport-ledger.jsonl",
+      "records": 88,
+      "sha256": "6df25f1273025f558626377d595d12d90efb85e7d8d7cf02bbc7cc6d389b7a33"
+    }
+  ],
+  "document_links_missing": [],
+  "git_diff_check": {
+    "code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "coverage": {
+    "symbols_before": 22226,
+    "symbols_after": 22121,
+    "mapped_symbols": 22121,
+    "unmapped_symbols": 0,
+    "unknown_finding_ids": [],
+    "parse_configurations": 183,
+    "parse_errors": [],
+    "cpp_scope_files": 342,
+    "ast_covered_files": 341,
+    "macro_only_files": [
+      "src/infra/log/Log.h"
+    ],
+    "uncovered_files": [],
+    "parameter_check": {
+      "api_symbols": 2610,
+      "declaration_groups": 2555,
+      "max_explicit_parameters": 5,
+      "over_five": [],
+      "scope": "完整183配置及独立example真实AST中，自有函数/方法/构造/template与lambda显式形参按语义父/声明分组；GTest合成成员排除。无形参lambda不构成>5风险。",
+      "lambda_parameter_groups": 658,
+      "lambda_max_explicit_parameters": 5,
+      "lambda_over_five": []
+    }
+  },
+  "limits": [
+    "仅自检冻结源码/台账/链接/空白；最终构建和测试由根端统一验收",
+    "没有将AST或符号数量当作任意配置/并发/科学输入的正确性证明"
+  ],
+  "passed": true
+}

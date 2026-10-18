@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "TaskCoordinatorOptions.h"
@@ -53,6 +54,7 @@ public:
     /** @brief 正文前核对父来源、选择并绑定子任务；失败不保留新任务或预留。
      * 计算槽暂满时在父期限内等待容量通知；会话和记录硬上限不足仍明确拒绝。
      * 等待只占有界准备记录，不绑定任务、不接收正文或重试执行。
+     * 准备失败直接返回；绑定后的取消由记录自身承接，Begin 会拒绝已完成的记录。
      */
     std::variant<std::shared_ptr<Task>, TaskReport> PrepareChildTask(dcp::TaskStreamChildRequest metadata);
     /** @brief 借用节点目录及执行端口至实际排空；不保管或发布任务正文。 */
@@ -67,8 +69,6 @@ public:
     );
     /** @brief 由 Job 的唯一终态通知封口；不表示实际执行和 RPC 已退出。 */
     void FinishRoot(const std::string& jobId);
-    /** @brief 精确匹配已绑定代次后记录真实退出；关闭scope仍允许报告，未知或旧代次返回false。 */
-    bool ReportExecutionExited(const std::string& taskId);
     using ExecutionCancelPort =
         std::function<bool(const NodeDispatchTarget&, const std::string&, execution_contract::ExecutionCode)>;
     void ConfigureLifecycle(ExecutionCancelPort cancel);
@@ -108,9 +108,10 @@ public:
     void Close();
 
 private:
-    using Completion = std::variant<TaskDone, TaskReportDone>;
     struct Impl;
-    void PrepareChildTaskRecord(const std::shared_ptr<Task>& task, dcp::TaskStreamChildRequest metadata);
+    std::optional<execution_contract::ExecutionOutcome> PrepareChildTaskRecord(
+        const std::shared_ptr<Task>& task, dcp::TaskStreamChildRequest metadata
+    );
     std::shared_ptr<Impl> m_impl;
 };
 

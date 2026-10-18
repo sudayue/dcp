@@ -17,11 +17,11 @@ namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::PayloadEncoding;
 
-execution::v12::PayloadEncoding ToEncoding(PayloadEncoding encoding) noexcept
+execution::v12::PayloadEncoding ToEncoding(PayloadEncoding encoding)
 {
     switch (encoding) {
         case PayloadEncoding::kUnspecified:
-            return execution::v12::PAYLOAD_ENCODING_UNSPECIFIED;
+            break;
         case PayloadEncoding::kJson:
             return execution::v12::JSON;
         case PayloadEncoding::kProtobuf:
@@ -29,7 +29,7 @@ execution::v12::PayloadEncoding ToEncoding(PayloadEncoding encoding) noexcept
         case PayloadEncoding::kBinary:
             return execution::v12::BINARY;
     }
-    return execution::v12::PAYLOAD_ENCODING_UNSPECIFIED;
+    throw std::invalid_argument("载荷编码未指定或非法");
 }
 
 std::optional<PayloadEncoding> ReadEncoding(execution::v12::PayloadEncoding encoding) noexcept
@@ -234,6 +234,8 @@ void WriteExecutionState(const execution_contract::ExecutionState& state, execut
         case execution_contract::ExecutionPhase::kDrained:
             output->set_phase(execution::v12::ExecutionState::DRAINED);
             break;
+        default:
+            throw std::invalid_argument("执行阶段非法");
     }
     if (state.terminalCode) {
         output->set_terminal_code(
@@ -348,14 +350,26 @@ void WritePublication(const PluginDefinition& publication, common::v12::PluginPu
         encoded->set_name(operation.name);
         encoded->set_input_encoding(ToEncoding(operation.inputEncoding));
         encoded->set_output_encoding(ToEncoding(operation.outputEncoding));
-        encoded->set_kind(
-            operation.kind == PluginOperationKind::kWorkflow ? common::v12::PluginOperation::WORKFLOW
-                                                             : common::v12::PluginOperation::COMPUTE
-        );
-        encoded->set_visibility(
-            operation.visibility == PluginOperationVisibility::kInternal ? common::v12::PluginOperation::INTERNAL
-                                                                         : common::v12::PluginOperation::PUBLIC
-        );
+        switch (operation.kind) {
+            case PluginOperationKind::kCompute:
+                encoded->set_kind(common::v12::PluginOperation::COMPUTE);
+                break;
+            case PluginOperationKind::kWorkflow:
+                encoded->set_kind(common::v12::PluginOperation::WORKFLOW);
+                break;
+            default:
+                throw std::invalid_argument("插件操作种类非法");
+        }
+        switch (operation.visibility) {
+            case PluginOperationVisibility::kPublic:
+                encoded->set_visibility(common::v12::PluginOperation::PUBLIC);
+                break;
+            case PluginOperationVisibility::kInternal:
+                encoded->set_visibility(common::v12::PluginOperation::INTERNAL);
+                break;
+            default:
+                throw std::invalid_argument("插件操作可见性非法");
+        }
     }
     auto* limits = output->mutable_limits();
     limits->set_max_running(capacity.maxRunning);
@@ -585,20 +599,15 @@ std::optional<TaskStreamChildRequest> ReadChildMetadata(
     return child;
 }
 
-void WriteTaskReport(
-    std::string_view requestId, const PluginSelection& selected, const PayloadEncoding& outputEncoding,
-    std::string_view localPluginInstanceId, const TaskReport& report, task::v12::DeliveryOutcome* output
-)
+void WriteTaskReport(std::string_view requestId, const TaskReport& report, task::v12::DeliveryOutcome* output)
 {
     output->Clear();
 
     output->set_request_id(std::string(requestId));
     if (const auto* success = std::get_if<TaskDelivered>(&report.value)) {
         if (ValidatePayloadEncoding(success->encoding) ||
-            execution_contract::ValidateExecutionReceipt(success->receipt) || success->encoding != outputEncoding ||
-            success->receipt.target != selected.release || success->receipt.operation != selected.operation ||
-            (!localPluginInstanceId.empty() && success->receipt.pluginInstanceId != localPluginInstanceId)) {
-            throw std::invalid_argument("交付报告必须具有冻结的输出合同和实际回执");
+            execution_contract::ValidateExecutionReceipt(success->receipt)) {
+            throw std::invalid_argument("交付报告必须具有有效编码和实际回执");
         }
         auto* delivered = output->mutable_delivered();
         auto* target = delivered->mutable_target();

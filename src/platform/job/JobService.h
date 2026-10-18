@@ -25,7 +25,6 @@ struct JobStartResult
     JobStartCode code = JobStartCode::kInternalError;
     std::string message;
     std::string jobId;
-    std::chrono::milliseconds resultRetention{0};
 };
 using JobIdGenerator = std::function<std::string()>;
 

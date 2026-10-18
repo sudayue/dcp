@@ -78,7 +78,11 @@ def wait_until(predicate, deadline, processes):
     raise RuntimeError("等待正式进程链路达到预期状态超时")
 
 
-def prepare_package(root, model, library, database, plugin_id, abi, function):
+def prepare_package(options, root, plugin_id, abi, function):
+    build = options.build_dir.resolve()
+    model = options.model_bin.resolve() if options.model_bin else build / "bin/dcp_plugin_model"
+    library = build / "test/plugins/model/libtest_algo.so"
+    database = root / "plugin.db"
     package = root / plugin_id
     (package / "lib").mkdir(parents=True)
     shutil.copy2(library, package / "lib/libtest_algo.so")
@@ -138,7 +142,7 @@ def run(args, root):
     database = root / "plugin.db"
     with sqlite3.connect(database) as connection:
         connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
-    fixtures = [prepare_package(root, model, library, database, plugin_id, abi, function)
+    fixtures = [prepare_package(args, root, plugin_id, abi, function)
                 for plugin_id, abi, function in
                 [("model.string_ref.1", "string_ref", "SolveTestStringRef"),
                  ("model.cstr.1", "cstr", "SolveTestCstr"),

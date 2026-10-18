@@ -251,7 +251,7 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"active_downloads", storage.activeReaders},
         {"cleanup_failures", storage.cleanupFailures},
         {"download_failures", storage.readFailures},
-        {"cleanup_failed", storage.cleanupFailed}
+        {"cleanup_failed", storage.cleanupFailures > 0}
     };
     const Json message{
         {"tasks", std::move(taskMetrics)},

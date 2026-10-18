@@ -21,10 +21,9 @@
 namespace dcp::plugin {
 struct PluginRuntimeOptions
 {
-    PluginDefinition descriptor;
+    PluginAdvertisement advertisement;
     std::string instanceId;
     std::string instanceName;
-    PluginCapabilities policy;
     std::function<std::optional<
         execution_contract::
             ExecutionOutcome>(const execution_contract::ExecutionReference&, std::chrono::steady_clock::time_point&)>
@@ -105,7 +104,6 @@ private:
     std::unique_ptr<ComputeRuntime> m_compute;
     std::unique_ptr<WorkflowRuntime> m_workflow;
     PluginRuntimeOptions m_options;
-    PluginAdvertisement m_advertisement;
     RuntimeDrain m_drain;
 };
 }  // namespace dcp::plugin

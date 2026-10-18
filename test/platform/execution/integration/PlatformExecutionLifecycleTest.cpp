@@ -36,6 +36,7 @@
 #include "support/ExecutionResultTestSupport.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
+#include "support/ScopeExit.h"
 #include "task_control_v12.pb.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -146,10 +147,10 @@ public:
         response->set_accepted(true);
     }
 
-    void WaitForRegister()
+    bool WaitForRegister()
     {
         std::unique_lock<std::mutex> lock(m_mutex);
-        m_condition.wait(lock, [this]() { return m_registerEntered; });
+        return m_condition.wait_for(lock, std::chrono::seconds(2), [this]() { return m_registerEntered; });
     }
 
     void ReleaseRegister()
@@ -296,11 +297,15 @@ TaskOutcome PublishNative(
     auto completed = std::make_shared<std::promise<TaskOutcome>>();
     auto ready = completed->get_future();
     client.ExecuteTaskAsync(
-        {options.rpcEndpoint, app.InstanceId(), plugin.descriptor, plugin.instanceId, "",
+        {options.rpcEndpoint, app.InstanceId(), plugin.descriptor, plugin.instanceId,
          test::EnabledCapabilities(plugin.descriptor)},
         std::move(invocation), streams, {},
         [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
     );
+    if (ready.wait_for(std::chrono::seconds(6)) != std::future_status::ready) {
+        ADD_FAILURE() << "正式任务发布没有在通信期限后交付完成通知";
+        return TaskOutcome::Failed(execution_contract::ExecutionCode::kTimeout, "测试等待正式发布超时");
+    }
     return ready.get();
 }
 
@@ -339,6 +344,18 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     NodeExecutionClient client;
     auto running =
         std::async(std::launch::async, [&] { return PublishNative(client, streams, options, app, registeredPlugin); });
+    test::ScopeExit cleanup([&] {
+        barrier->Release();
+        streams.Close();
+        if (running.valid()) {
+            test::RequireTestDrain(
+                running.wait_for(std::chrono::seconds(6)) == std::future_status::ready, "生命周期发布等待"
+            );
+        }
+        test::RequireTestDrain(streams.WaitDrained(std::chrono::seconds(3)), "生命周期任务流");
+        test::RequireTestDrain(host.Stop(), "生命周期插件宿主");
+        test::RequireTestDrain(app.Stop(), "生命周期执行节点");
+    });
     const bool entered = barrier->WaitEntered();
     EXPECT_TRUE(entered);
     brpc::Channel channel;
@@ -487,14 +504,31 @@ TEST_F(PlatformExecutionLifecycleTest, StopWaitsForRegistrationBeforeDrain)
 {
     m_master.m_blockRegister = true;
     PlatformApp app(Options());
-    std::atomic<bool> startResult{true};
-    std::thread starter([&]() { startResult.store(app.Start(), std::memory_order_release); });
-    m_master.WaitForRegister();
-    std::thread stopper([&app]() { app.Stop(); });
+    auto starter = std::async(std::launch::async, [&] { return app.Start(); });
+    test::ScopeExit startCleanup([&] {
+        m_master.ReleaseRegister();
+        if (starter.valid()) {
+            test::RequireTestDrain(
+                starter.wait_for(std::chrono::seconds(3)) == std::future_status::ready, "执行节点启动线程"
+            );
+        }
+        test::RequireTestDrain(app.Stop(), "登记中断后的执行节点");
+    });
+    ASSERT_TRUE(m_master.WaitForRegister());
+    auto stopper = std::async(std::launch::async, [&app] { return app.Stop(); });
+    test::ScopeExit stopCleanup([&] {
+        m_master.ReleaseRegister();
+        if (stopper.valid()) {
+            test::RequireTestDrain(
+                stopper.wait_for(std::chrono::seconds(3)) == std::future_status::ready, "执行节点停止线程"
+            );
+        }
+    });
     m_master.ReleaseRegister();
-    starter.join();
-    stopper.join();
-    EXPECT_TRUE(startResult.load(std::memory_order_acquire));
+    ASSERT_EQ(starter.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    ASSERT_EQ(stopper.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    EXPECT_TRUE(starter.get());
+    EXPECT_TRUE(stopper.get());
     EXPECT_FALSE(app.IsRunning());
 }
 

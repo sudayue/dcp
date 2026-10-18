@@ -318,7 +318,8 @@ class PluginRegistryTest(unittest.TestCase):
         installed = self.directory / "installed"
         for relative in ("cmake/DcpBuildMetadata.json.in", "cmake/InstallComponentRuntime.cmake.in",
                          "cmake/InstallSqliteCli.cmake.in", "scripts/deploy/plugin_registry.py",
-                         "config/plugins/model/example.yaml", "resources/db/plugin_schema.sql"):
+                         "config/plugins/model/example.yaml", "resources/db/plugin_schema.sql",
+                         "src/contracts/protocol/execution_types.proto"):
             destination = source / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)
@@ -351,6 +352,17 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertEqual({path.name for path in catalog_directory.iterdir()}, expected)
         for name in expected:
             self.assertEqual((catalog_directory / name).read_bytes(), (catalogs / name).read_bytes())
+        metadata = build / "dcp-build-metadata.json"
+        self.assertEqual(json.loads(metadata.read_text())["rpc_version"], 12)
+        protocol = source / "src/contracts/protocol/execution_types.proto"
+        protocol.write_text(protocol.read_text().replace("package dcp.execution.v12;", "package dcp.execution.v13;"))
+        result = subprocess.run(commands[0], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(metadata.read_text())["rpc_version"], 13)
+        protocol.write_text('syntax = "proto3";\n')
+        result = subprocess.run(commands[0], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("公共执行合同缺少唯一的带版本 package", result.stdout + result.stderr)
 
     def test_same_name_and_id_across_types_and_new_types_are_allowed(self):
         rows = [{"id": "1", "function_type": kind, "name": "重复名称", "model_version": "V1.5"}

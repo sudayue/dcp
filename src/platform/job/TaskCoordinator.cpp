@@ -6,6 +6,7 @@
 #include <ctime>
 #include <mutex>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -40,8 +41,7 @@ ExecutionOutcome AdmissionFailure(platform::TaskAdmissionFailure reason)
     return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "父作用域已关闭、绑定不符或发布不在冻结依赖内");
 }
 
-template <typename TResult>
-void Deliver(const std::function<void(TResult)>& done, TResult result) noexcept
+void Deliver(const TaskDone& done, TaskOutcome result) noexcept
 {
     try {
         done(std::move(result));
@@ -307,40 +307,28 @@ struct TaskCoordinator::Call
     NodeDispatchTarget target;
     std::shared_ptr<NodeReservation> reservation;
     std::mutex mutex;
-    Completion done;
+    // 只保存一份根完成函数；调用方拥有的共享完成对象覆盖结果写入与真实传输尾部。
+    std::optional<const TaskDone> rootCompletion;
     TaskPayloadReceiverFactory receiveResult;
     execution_contract::ExecutionAssignment boundMetadata;
     std::size_t inputSize = 0;  ///< 仅子任务建流使用的正文长度缓存，不参与控制授权。
     TaskTimePoint deadline;
-    // 完成函数可以移出自己的捕获；副本在接管前建立，独立覆盖真实传输尾部。
-    Completion completionLifetime;
     bool ownsCall = false;
     bool notified = false;
     bool forwarded = false;
 
-    template <typename TCallback>
-    static Completion CopyCompletion(const TCallback& callback)
-    {
-        // 回调复制可抛异常；先在独立函数对象中完成复制，再以 noexcept 移动建立 variant。
-        auto copied = callback;
-        return Completion(std::move(copied));
-    }
-    static Completion CopyCompletion(const Completion& completion)
-    {
-        return std::visit([](const auto& callback) { return CopyCompletion(callback); }, completion);
-    }
-    // 捕获副本准备失败时调用者仍拥有完成权；之后的移动接管不分配。
-    template <typename TCompletion>
-    Call(std::shared_ptr<Impl> service, TCompletion& completion)
+    explicit Call(std::shared_ptr<Impl> service)
         : owner(std::move(service))
-        , done(CopyCompletion(completion))
-        , completionLifetime(std::move(completion))
+    {
+    }
+    // Call 分配成功后无异常移动接管，根完成捕获只保存一份。
+    Call(std::shared_ptr<Impl> service, TaskDone& completion)
+        : owner(std::move(service))
+        , rootCompletion(std::in_place, std::move(completion))
     {
     }
     ~Call()
     {
-        std::visit([](auto& callback) { callback = {}; }, done);
-        std::visit([](auto& callback) { callback = {}; }, completionLifetime);
         reservation.reset();
         std::shared_ptr<NodeReservation> releasing;
         if (ownsCall) {
@@ -360,6 +348,8 @@ struct TaskCoordinator::Call
             }
             releasing.reset();
         }
+        // 根完成捕获按成员逆序自然释放，晚于接收工厂及以上账本/预留清理；
+        // 其中的执行凭证不能提前唤醒 JobService::Stop。
     }
     bool MarkForwarded()
     {
@@ -379,7 +369,7 @@ struct TaskCoordinator::Call
     void Fail(ExecutionOutcome result)
     {
         auto failure = std::get<execution_contract::ExecutionFailure>(std::move(result.value));
-        if (std::holds_alternative<TaskDone>(done)) {
+        if (rootCompletion) {
             Complete(TaskOutcome{std::move(failure), std::move(result.message)});
         } else {
             Complete(TaskReport{std::move(failure), std::move(result.message)});
@@ -390,16 +380,21 @@ struct TaskCoordinator::Call
     template <typename TResult>
     void CompleteResult(TResult result)
     {
-        std::function<void(TResult)> completion;
+        const TaskDone* completion = nullptr;
+        bool claimed = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (!forwarded && !result.IsSucceeded() && !result.ExecutionMayContinue()) {
                 result.ConfirmNotStarted();
             }
-            auto* callback = std::get_if<std::function<void(TResult)>>(&done);
-            if (!notified && callback && *callback) {
-                completion = std::move(*callback);
+            if (!notified) {
                 notified = true;
+                claimed = true;
+                if constexpr (std::is_same_v<TResult, TaskOutcome>) {
+                    if (rootCompletion) {
+                        completion = &*rootCompletion;
+                    }
+                }
             }
         }
         if (ownsCall) {
@@ -419,7 +414,7 @@ struct TaskCoordinator::Call
                 }
             }
         }
-        if (!completion) {
+        if (!claimed) {
             return;
         }
         // 完成捕获仍由 Call 保留到真实传输尾部；迟到的未启动证明只更新退出事实。
@@ -431,7 +426,11 @@ struct TaskCoordinator::Call
                 ERRLOG("节点失效通知异常，继续交付任务结果");
             }
         }
-        Deliver(completion, std::move(result));
+        if constexpr (std::is_same_v<TResult, TaskOutcome>) {
+            if (completion) {
+                Deliver(*completion, std::move(result));
+            }
+        }
     }
 };
 
@@ -461,6 +460,13 @@ void TaskCoordinator::Impl::BindCall(
         throw std::runtime_error("选择的发布和操作与已准入任务不符");
     }
     call->taskId = taskId;
+    // 所有可分配的合同复制在绑定可见前完成；绑定后只提交无抛移动和计数。
+    call->boundMetadata = {
+        {task->release, operation.name},
+        {taskId, root.rootTaskId, controlInstanceId, target.nodeInstanceId, target.pluginInstanceId},
+        task->requestId
+    };
+    call->deadline = task->deadline;
     Root::Binding binding{target};
     binding.taskId = call->taskId;
     binding.RetainCall(call, call->reservation, operation.kind == PluginOperationKind::kCompute);
@@ -479,12 +485,6 @@ void TaskCoordinator::Impl::BindCall(
     if (operation.kind == PluginOperationKind::kCompute) {
         ++computeInvocations;
     }
-    call->deadline = task->deadline;
-    call->boundMetadata = {
-        {task->release, operation.name},
-        {taskId, root.rootTaskId, controlInstanceId, target.nodeInstanceId, target.pluginInstanceId},
-        task->requestId
-    };
     ++root.activeCalls;
     call->ownsCall = true;
 }
@@ -547,27 +547,6 @@ void TaskCoordinator::FinishRoot(const std::string& jobId)
         root->finished = true;
         m_impl->ReclaimRoot(*root);
     }
-}
-
-bool TaskCoordinator::ReportExecutionExited(const std::string& taskId)
-{
-    std::shared_ptr<NodeReservation> releasing;
-    {
-        std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-        const auto root = m_impl->ActiveRoot(taskId);
-        if (!root) {
-            return false;
-        }
-        const auto binding = root->destinations.find(taskId);
-        if (binding == root->destinations.end()) {
-            return false;
-        }
-        binding->second.RecordExecutionExit();
-        releasing = m_impl->ReleaseCompute(binding->second);
-        m_impl->ReclaimRoot(*root);
-    }
-    releasing.reset();
-    return true;
 }
 
 TaskCoordinatorSnapshot TaskCoordinator::Snapshot() const
@@ -848,6 +827,17 @@ bool TaskCoordinator::TryExecuteRoot(
 )
 {
     std::shared_ptr<Call> call;
+    const auto fail = [&](std::string message) {
+        auto failure = ExecutionOutcome::Failed(
+            ExecutionCode::kInternal, std::move(message), {}, std::nullopt, call && call->WasForwarded()
+        );
+        if (call) {
+            call->Fail(std::move(failure));
+        } else {
+            failure.ConfirmNotStarted();
+            DeliverRoot(std::move(done), std::move(failure));
+        }
+    };
     try {
         std::shared_ptr<Impl::Root> root;
         {
@@ -894,16 +884,9 @@ bool TaskCoordinator::TryExecuteRoot(
         }
         m_impl->ExecuteBound(call, std::move(input));
     } catch (const std::exception& error) {
-        auto failure = ExecutionOutcome::Failed(
-            ExecutionCode::kInternal, "根任务绑定或派发异常：" + std::string(error.what()), {}, std::nullopt,
-            call && call->WasForwarded()
-        );
-        if (call) {
-            call->Fail(std::move(failure));
-        } else {
-            failure.ConfirmNotStarted();
-            DeliverRoot(std::move(done), std::move(failure));
-        }
+        fail("根任务绑定或派发异常：" + std::string(error.what()));
+    } catch (...) {
+        fail("根任务绑定或派发发生未知异常");
     }
     return true;
 }
@@ -967,24 +950,23 @@ void TaskCoordinator::Task::ObserveReturned()
         call->owner->condition.notify_all();
     }
 }
-void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, dcp::TaskStreamChildRequest metadata)
+std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
+    const std::shared_ptr<Task>& task, dcp::TaskStreamChildRequest metadata
+)
 {
     const auto& call = task->m_call;
     auto deadline = metadata.request.deadline;
     try {
         if (!metadata.controlInstanceId.empty() && metadata.controlInstanceId != m_impl->controlInstanceId) {
-            call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "父任务所属控制代次已失效"));
-            return;
+            return ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "父任务所属控制代次已失效");
         }
         const auto inputSize = metadata.request.inputSize;
         if (!inputSize) {
-            call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子任务缺少完整输入长度"));
-            return;
+            return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子任务缺少完整输入长度");
         }
         const auto& callerTaskId = metadata.caller.taskId;
         if (callerTaskId.empty()) {
-            call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用必须只携带父作用域"));
-            return;
+            return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用必须只携带父作用域");
         }
         const auto caller = callerTaskId;
         std::shared_ptr<Impl::Root> root;
@@ -1026,12 +1008,10 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
             }
         }
         if (parentFailure) {
-            call->Fail(std::move(*parentFailure));
-            return;
+            return parentFailure;
         }
         if (!m_impl->nodes.IsCurrent({parentTarget.endpoint, parentTarget.nodeInstanceId})) {
-            call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "父执行节点代次已失效"));
-            return;
+            return ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "父执行节点代次已失效");
         }
         struct Preparation
         {
@@ -1080,15 +1060,13 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
             }
         }
         if (parentFailure) {
-            call->Fail(std::move(*parentFailure));
-            return;
+            return parentFailure;
         }
         if (const auto* failure = std::get_if<ReserveFailure>(&reserved)) {
-            call->Fail(ExecutionOutcome::Rejected(
+            return ExecutionOutcome::Rejected(
                 *failure == ReserveFailure::kNotFound ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
                 "子任务冻结发布不可用或会话硬接纳额度已满"
-            ));
-            return;
+            );
         }
         call->root = root;
         call->reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
@@ -1106,8 +1084,7 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
                            });
                 });
             if (!allowed) {
-                call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "跨插件 Internal 依赖未声明"));
-                return;
+                return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "跨插件 Internal 依赖未声明");
             }
         }
         {
@@ -1164,31 +1141,26 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
             }
         }
         if (parentFailure) {
-            call->Fail(std::move(*parentFailure));
-            return;
+            return parentFailure;
         }
-
+        return std::nullopt;
     } catch (const std::exception& error) {
-        call->Fail(ExecutionOutcome::Rejected(
+        return ExecutionOutcome::Rejected(
             ExecutionCode::kInvalidArgument, "子调用授权或绑定失败：" + std::string(error.what())
-        ));
+        );
     }
 }
 std::variant<std::shared_ptr<TaskCoordinator::Task>, TaskReport> TaskCoordinator::PrepareChildTask(
     dcp::TaskStreamChildRequest metadata
 )
 {
-    auto rejected = std::make_shared<std::optional<TaskReport>>();
-    TaskReportDone completion = [rejected](TaskReport report) { rejected->emplace(std::move(report)); };
-    auto call = std::make_shared<Call>(m_impl, completion);
-    auto task = std::shared_ptr<Task>(new Task(std::move(call)));
-    PrepareChildTaskRecord(task, std::move(metadata));
-    auto& failure = *rejected;
-    if (failure) {
-        return std::move(*failure);
+    auto task = std::shared_ptr<Task>(new Task(std::make_shared<Call>(m_impl)));
+    if (auto failure = PrepareChildTaskRecord(task, std::move(metadata))) {
+        failure->ConfirmNotStarted();
+        return TaskReport{
+            std::get<execution_contract::ExecutionFailure>(std::move(failure->value)), std::move(failure->message)
+        };
     }
-    task->m_call->done = TaskReportDone{[](TaskReport) {}};
-    task->m_call->completionLifetime = TaskReportDone{[](TaskReport) {}};
     return task;
 }
 void TaskCoordinator::Close()

@@ -28,7 +28,6 @@ struct PluginRuntime::Request
     std::shared_ptr<RuntimeAdmissionLease> inputLease;
     std::shared_ptr<ExecutionTracker> executions;
     std::string taskId;
-    std::string rootTaskId;
     std::string nodeInstanceId;
     PayloadEncoding outputEncoding;
     PluginSelection selected;
@@ -157,7 +156,6 @@ PluginRuntime::PluginRuntime(
     : m_compute(std::move(compute))
     , m_workflow(std::move(workflow))
     , m_options(std::move(options))
-    , m_advertisement{m_options.descriptor, m_options.policy}
 {
     ValidateMechanisms();
 }
@@ -166,7 +164,7 @@ PluginRuntime::~PluginRuntime() = default;
 
 void PluginRuntime::ValidateMechanisms() const
 {
-    if (const auto error = m_advertisement.Validate()) {
+    if (const auto error = m_options.advertisement.Validate()) {
         throw std::invalid_argument(*error);
     }
     if (!IsValidUuid(m_options.instanceId) || m_options.instanceName.empty() || m_options.instanceName.size() > 128 ||
@@ -174,37 +172,39 @@ void PluginRuntime::ValidateMechanisms() const
         !m_options.activity || !m_options.shutdown) {
         throw std::invalid_argument("插件实例身份、账本或停止信号非法");
     }
-    for (const auto& capability : m_advertisement.capabilities.enabledOperations) {
-        const auto* operation = FindPluginOperation(m_advertisement.definition.operations, capability.operation);
+    for (const auto& capability : m_options.advertisement.capabilities.enabledOperations) {
+        const auto* operation =
+            FindPluginOperation(m_options.advertisement.definition.operations, capability.operation);
         if ((operation->kind == PluginOperationKind::kCompute && !m_compute) ||
             (operation->kind == PluginOperationKind::kWorkflow && !m_workflow)) {
             throw std::invalid_argument("已启用操作缺少对应执行器");
         }
     }
-    if (m_advertisement.capabilities.maxRunning != m_options.activity->Capacity() ||
-        m_advertisement.capabilities.maxLiveSessions > m_options.admission->MaxSessions() ||
-        m_options.activity->Capacity() > m_advertisement.definition.limits.maxRunning ||
+    if (m_options.advertisement.capabilities.maxRunning != m_options.activity->Capacity() ||
+        m_options.advertisement.capabilities.maxLiveSessions > m_options.admission->MaxSessions() ||
+        m_options.activity->Capacity() > m_options.advertisement.definition.limits.maxRunning ||
         (m_compute && !m_compute->SharesState(*m_options.admission, *m_options.activity, *m_options.shutdown)) ||
         (m_workflow && (!m_workflow->SharesState(*m_options.admission, *m_options.activity, *m_options.shutdown) ||
-                        !m_workflow->Supports(m_advertisement.definition, m_advertisement.capabilities)))) {
+                        !m_workflow->Supports(m_options.advertisement.definition, m_options.advertisement.capabilities))
+        )) {
         throw std::invalid_argument("运行机制未共享实例状态或实际会话及操作容量与广告不符");
     }
     if (!m_compute) {
         return;
     }
     const auto& limits = m_compute->Limits();
-    const auto& declared = m_advertisement.definition.limits;
+    const auto& declared = m_options.advertisement.definition.limits;
     if (m_compute->InstanceId() != m_options.instanceId || limits.maxRunning != m_options.activity->Capacity() ||
         limits.maxRunning > declared.maxRunning || limits.maxQueued > declared.maxQueued ||
         limits.maxQueuedSize > declared.maxQueuedSize || limits.maxPayloadSize > declared.maxInputSize ||
         limits.maxResultSize > declared.maxResultSize ||
-        (!m_workflow && m_advertisement.capabilities.maxLiveSessions > limits.maxRunning + limits.maxQueued) ||
+        (!m_workflow && m_options.advertisement.capabilities.maxLiveSessions > limits.maxRunning + limits.maxQueued) ||
         std::any_of(
-            m_advertisement.capabilities.enabledOperations.begin(),
-            m_advertisement.capabilities.enabledOperations.end(),
+            m_options.advertisement.capabilities.enabledOperations.begin(),
+            m_options.advertisement.capabilities.enabledOperations.end(),
             [&](const auto& capability) {
                 const auto* operation =
-                    FindPluginOperation(m_advertisement.definition.operations, capability.operation);
+                    FindPluginOperation(m_options.advertisement.definition.operations, capability.operation);
                 return operation->kind == PluginOperationKind::kCompute &&
                        (capability.maxInputSize > limits.maxPayloadSize ||
                         capability.maxResultSize > limits.maxResultSize);
@@ -279,20 +279,20 @@ void PluginRuntime::PrepareRequest(
             return;
         }
         const auto& target = metadata.selection.release;
-        if (target.pluginId != m_advertisement.definition.release.pluginId ||
-            target.version != m_advertisement.definition.release.version) {
+        if (target.pluginId != m_options.advertisement.definition.release.pluginId ||
+            target.version != m_options.advertisement.definition.release.version) {
             request->Reject(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
             return;
         }
         request->selected = metadata.selection;
         const auto& selected = request->selected;
         request->instanceId = m_options.instanceId;
-        const auto* operation = FindPluginOperation(m_advertisement.definition.operations, selected.operation);
+        const auto* operation = FindPluginOperation(m_options.advertisement.definition.operations, selected.operation);
         if (!operation) {
             request->Reject(ExecutionCode::kInvalidArgument, "操作或输入 schema 与登记合同不一致");
             return;
         }
-        const auto* capability = m_advertisement.capabilities.FindOperation(selected.operation);
+        const auto* capability = m_options.advertisement.capabilities.FindOperation(selected.operation);
         if (!capability || inputSize > capability->maxInputSize) {
             request->Reject(ExecutionCode::kUnavailable, "操作未启用或输入超过本实例固定容量");
             return;
@@ -300,10 +300,9 @@ void PluginRuntime::PrepareRequest(
         request->maxResultSize = capability->maxResultSize;
         request->outputEncoding = operation->outputEncoding;
         request->taskId = metadata.binding.taskId;
-        request->rootTaskId = metadata.binding.rootTaskId;
         request->nodeInstanceId = metadata.binding.nodeInstanceId;
         const auto& taskId = request->taskId;
-        if (taskId.empty() || request->rootTaskId.empty() || request->nodeInstanceId.empty() ||
+        if (taskId.empty() || metadata.binding.rootTaskId.empty() || request->nodeInstanceId.empty() ||
             metadata.binding.controlInstanceId.empty()) {
             request->Reject(ExecutionCode::kInvalidArgument, "统一执行入口缺少完整控制任务绑定");
             return;
@@ -390,7 +389,7 @@ std::optional<execution_contract::ExecutionState> PluginRuntime::Find(const std:
 }
 const PluginAdvertisement& PluginRuntime::Advertisement() const noexcept
 {
-    return m_advertisement;
+    return m_options.advertisement;
 }
 const std::string& PluginRuntime::InstanceId() const noexcept
 {

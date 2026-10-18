@@ -15,13 +15,25 @@ namespace dcp {
 using NodeServiceTimePoint = std::chrono::steady_clock::time_point;
 class NodeSlot;
 class NodePluginSlot;
-struct NodeLease
+/** @brief 外围串行使用的一次容量释放权；必须移动交给 Release 或 NodeReservation。 */
+class NodeLease
 {
-    std::shared_ptr<NodeSlot> slot;
-    std::shared_ptr<NodePluginSlot> pluginSlot;
-    bool compute = false;
+public:
+    NodeLease(NodeLease&&) noexcept = default;
+    NodeLease(const NodeLease&) = delete;
+    NodeLease& operator=(const NodeLease&) = delete;
     /** @brief 按需复制固定实例目标；目标字段在槽位创建后不再改变 */
     NodeDispatchTarget Target() const;
+
+private:
+    friend class NodeDirectory;
+    friend class NodeReservation;
+    NodeLease(std::shared_ptr<NodeSlot> slot, std::shared_ptr<NodePluginSlot> pluginSlot, bool compute) noexcept;
+    NodeLease& operator=(NodeLease&&) noexcept = default;
+
+    std::shared_ptr<NodeSlot> m_slot;
+    std::shared_ptr<NodePluginSlot> m_pluginSlot;
+    bool m_compute = false;
 };
 struct NodeRegistrationChange
 {
@@ -33,12 +45,18 @@ class NodeDirectory
 {
 public:
     explicit NodeDirectory(std::chrono::milliseconds heartbeatTimeout);
+    NodeDirectory(const NodeDirectory&) = delete;
+    NodeDirectory& operator=(const NodeDirectory&) = delete;
+    NodeDirectory(NodeDirectory&&) = delete;
+    NodeDirectory& operator=(NodeDirectory&&) = delete;
+    /** @brief 同 UUID 失租重登记先撤旧广告并保留在途槽位；须新完整报告校验后恢复路由。 */
     NodeRegistrationChange RegisterNode(
         const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity,
         NodeServiceTimePoint now, std::uint32_t computeCapacity = 4
     );
+    /** @brief 仅为未失租的准确会话续租；失租后须重新登记并提交完整报告。 */
     bool TouchNode(const NodeSessionIdentity& session, NodeServiceTimePoint now);
-    /** @brief 原子应用完整发布与实例容量 profile 集合，不合并互不相容的容量字段。 */
+    /** @brief 仅对未失租的准确登记会话原子应用完整报告，不合并互不相容的实例容量。 */
     NodePluginReportResult ApplyReleaseReport(const NodePluginReport& report, NodeServiceTimePoint now);
     /** @brief 原子选择支持实际输入的实例并预留容量，结果上限由该实例固定能力维护。 */
     std::variant<NodeLease, ReserveFailure> ReserveNode(
@@ -56,7 +74,8 @@ public:
         const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize,
         NodeServiceTimePoint now
     ) const;
-    void Release(const NodeLease& lease) noexcept;
+    /** @brief 消费本次释放权；已移动或已消费的空令牌无副作用，不能影响其他预留。 */
+    void Release(NodeLease&& lease) noexcept;
     std::optional<NodeSessionIdentity> InvalidateSession(const NodeDispatchTarget& target);
     std::vector<NodeSessionIdentity> ExpireSessions(NodeServiceTimePoint now);
     /** @brief 完整当前状态，用于后台运维对账；不含已移除会话。 */
@@ -83,7 +102,9 @@ private:
         std::size_t roundRobinCursor = 0;
     };
 
-    void AddWorkerRoutes(const WorkerState& state);
+    NodePluginReportResult CommitReport(
+        WorkerState& state, std::vector<std::shared_ptr<NodePluginSlot>> instances, std::uint64_t reportSequence
+    );
     void RemoveWorkerRoutes(const WorkerState& state);
     bool IsExpired(const WorkerState& state, NodeServiceTimePoint now) const;
     static bool HasElapsed(NodeServiceTimePoint start, std::chrono::milliseconds timeout, NodeServiceTimePoint now);

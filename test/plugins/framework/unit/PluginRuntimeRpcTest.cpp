@@ -66,11 +66,11 @@ protected:
         auto executor = std::make_unique<GatedExecutor>();
         m_executor = executor.get();
         PluginRuntimeOptions runtime;
-        runtime.descriptor = m_descriptor;
+        runtime.advertisement.definition = m_descriptor;
         runtime.instanceId = options.instanceId;
         runtime.instanceName = "echo-test-1";
-        runtime.policy = test::EnabledCapabilities(m_descriptor);
-        runtime.policy.maxLiveSessions = 2;
+        runtime.advertisement.capabilities = test::EnabledCapabilities(m_descriptor);
+        runtime.advertisement.capabilities.maxLiveSessions = 2;
         runtime.executions = std::make_shared<ExecutionTracker>();
         runtime.admission = std::make_shared<RuntimeAdmission>(2, 128 * 1024 * 1024);
         runtime.activity = std::make_shared<RuntimeActivity>(1);

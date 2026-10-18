@@ -8,7 +8,7 @@ Platform 与插件共同遵循 RPC v12；package 和 service 唯一确定版本�
 |---|---|---|
 | 共享值 | execution_types.proto | 编码、执行选择、绑定、错误与必要确认，无服务 |
 | 插件登记 | plugin_registration_messages.proto | plugin_registration_service.proto：RegisterPlugin、PluginHeartbeat |
-| 任务执行 | task_execution.proto | 同文件：FetchTask、QueryTaskOffer、FetchTaskStream、ClaimExecution、ReportTaskResult、QueryTaskDelivery |
+| 任务执行 | task_execution.proto | 同文件：PluginExecutionService.ExecuteTask；PluginTaskService.ClaimExecution、ReportTaskResult、QueryTaskDelivery |
 | 执行生命周期 | task_lifecycle.proto | 同文件：ExecutionControlService 的 CancelExecution/QueryExecutionState，ExecutionReportService 的 ReportExecutionState |
 | 工作流 | workflow.proto | 同文件：InvokeChildStream、CancelChild |
 
@@ -22,16 +22,17 @@ v12 不接收旧版本服务；PayloadHeader 只声明正文长度，不携带�
 使用 UNKNOWN 或 unknown=true。查询错误保持 MAY_CONTINUE，不证明未启动、确认成功或真实退出。
 子调用及子取消的关联 ID 为 1～128 字节的 ASCII 33～126，非法取消不会占用任务树取消记录。
 
-自有字段不含单位后缀：input_size、max_input_size、max_result_size、max_queued_size 为字节，
-remaining_timeout 与 wait_timeout 为毫秒。单位写在 Proto 注释中；此次改名保留原字段编号、
-类型和二进制编码，生成 C++ 访问器及 Proto JSON 字段名同步迁移。
+容量字段 max_input_size、max_result_size、max_queued_size 的单位为字节；remaining_timeout 的单位为毫秒。
+Assignment/ChildTaskHeader 不携带输入长度或按次结果预算。唯一输入 PayloadHeader 由拥有正文的来源生成，
+随建流 RPC 的 request_attachment 传递；适配器在选实例、准入和文件预留前解析一次，流内不再发送第二份输入头。
+结果上限采用所选实例已登记操作的固定配置，SelectedOperation 逐跳返回该事实，不继承父结果预算。
 
-PublishTask/FetchTaskStream/InvokeChildStream 握手只传合同、身份、长度、预算和期限。
-输入和结果正文通过本次调用的有界流交付；DeliveryOutcome 仅传结果元数据或失败事实。
-插件长轮询领取后完整校验输入，再取得一次执行授权；结果完整接收后确认并主动回报。
-领取响应丢失按原 fetch_id 查询，执行权领取响应丢失查询原 task 的 AUTHORIZED 状态，不重发领取或计算。
-结果接管、结果确认与真实退出分别表达；RESULT_RECEIVED 允许恢复确认有限元数据，
-RESULT_CONFIRMED 表示确认已经接纳。通信关闭或取消确认不能证明 Drained。
+PublishTask 将绑定交付到执行节点，节点直接向准确插件实例调用 ExecuteTask；子任务通过 InvokeChildStream 中转。
+插件完整接收输入后领取一次执行权。领取响应丢失只查询原 task 的 AUTHORIZED 状态，不重发领取或计算。
+绑定确认、执行权领取和流握手只允许收紧原绝对期限；本跳发起时刻加远端剩余毫秒，不能重复扣除耗时。
+输入和结果正文通过本次有界流交付；DeliveryOutcome 只保存真实结果回执/编码/长度或有限失败事实。
+结果完整接收后确认并主动回报；RESULT_RECEIVED 允许恢复确认有限元数据，RESULT_CONFIRMED 表示确认已接纳。
+结果接管、结果确认与真实执行退出分别表达；通信关闭或取消确认不能证明 Drained。
 
 正文流在握手时绑定本次任务；帧头仅保存长度，编码使用冻结合同，正文保持有界原始块和背压。
 成功交付摘要保存实际回执、编码与长度，正文由最终调用方拥有；结果分支采用 oneof，缺失分支明确拒绝。

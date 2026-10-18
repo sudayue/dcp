@@ -41,7 +41,6 @@ NodeExecutionRpc::NodeExecutionRpc(
     : m_tasks(tasks)
     , m_relay(TaskRelayOptions{tasks.MaxTaskCount()})
     , m_nodeInstanceId(std::move(nodeInstanceId))
-    , m_capacity(static_cast<std::uint32_t>(tasks.MaxTaskCount()))
     , m_maxInputSize(maxInputSize)
 {
     if (!IsValidUuid(m_nodeInstanceId) || tasks.MaxTaskCount() > std::numeric_limits<std::uint32_t>::max() ||
@@ -99,15 +98,10 @@ bool NodeExecutionRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
     return m_relay.WaitDrained(timeout);
 }
 
-std::shared_ptr<brpc::Channel> NodeExecutionRpc::GetChannel(const std::string& endpoint, const std::string& instanceId)
+std::shared_ptr<brpc::Channel> NodeExecutionRpc::CreateChannel(
+    const std::string& endpoint, const std::string& instanceId
+)
 {
-    {
-        std::lock_guard<bthread::Mutex> lock(m_channelMutex);
-        const auto found = m_channels.find(endpoint);
-        if (found != m_channels.end() && found->second.first == instanceId) {
-            return found->second.second;
-        }
-    }
     auto channel = std::make_shared<brpc::Channel>();
     brpc::ChannelOptions options;
     options.connection_type = brpc::CONNECTION_TYPE_POOLED;
@@ -119,12 +113,8 @@ std::shared_ptr<brpc::Channel> NodeExecutionRpc::GetChannel(const std::string& e
     if (channel->Init(endpoint.c_str(), &options) != 0) {
         return {};
     }
-    std::lock_guard<bthread::Mutex> lock(m_channelMutex);
-    auto& cached = m_channels[endpoint];
-    if (cached.first != instanceId || !cached.second) {
-        cached = {instanceId, std::move(channel)};
-    }
-    return cached.second;
+    // Channel 只由本次拥有调用持有；准确实例的底层连接池仍可复用，不再维护第二份无界目录。
+    return channel;
 }
 
 std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::OpenTask(
@@ -144,7 +134,7 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::OpenTask(
         !relay.SetFailurePolicy([task](TaskReport report) { return task->ClassifyFailure(std::move(report)); })) {
         return reject(ExecutionCode::kInternal, "任务中转已开放正文或重复设置交付责任");
     }
-    auto channel = GetChannel(task->Target().rpcEndpoint, task->Target().instanceId);
+    auto channel = CreateChannel(task->Target().rpcEndpoint, task->Target().instanceId);
     if (!channel) {
         return reject(ExecutionCode::kUnavailable, "无法建立准确插件实例的任务通道");
     }
@@ -307,7 +297,7 @@ void NodeExecutionRpc::ExecuteLocal(
         task->Complete(std::move(report));
         done(std::move(outcome));
     };
-    auto channel = GetChannel(task->Target().rpcEndpoint, task->Target().instanceId);
+    auto channel = CreateChannel(task->Target().rpcEndpoint, task->Target().instanceId);
     auto cancellation = std::make_shared<DeliveryCancellation>();
     if (!channel || !m_ready.load(std::memory_order_acquire) ||
         !m_tasks.BeginDelivery(task, [cancellation] { cancellation->Cancel(); }) || cancellation->IsCancelled()) {
@@ -331,6 +321,14 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::ExecuteRelay(
     execution_contract::ExecutionAssignment metadata, TaskRelay::Session& relay, TaskStreamContract contract
 )
 {
+    if (!contract.request.inputSize) {
+        return TaskReport{
+            execution_contract::ExecutionFailure{
+                ExecutionCode::kInvalidArgument, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
+            },
+            "任务中转缺少唯一输入流头"
+        };
+    }
     auto prepared =
         m_tasks.PrepareTask(std::move(metadata), contract.request.inputSize.value(), contract.request.deadline);
     if (auto* failure = std::get_if<TaskReport>(&prepared)) {
@@ -353,7 +351,7 @@ void NodeExecutionRpc::WorkerProbe(
     brpc::ClosureGuard guard(done);
 
     response->set_instance_id(m_nodeInstanceId);
-    response->set_capacity(m_capacity);
+    response->set_capacity(static_cast<std::uint32_t>(m_tasks.MaxTaskCount()));
     response->set_compute_capacity(static_cast<std::uint32_t>(m_tasks.MaxComputeTaskCount()));
 }
 

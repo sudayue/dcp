@@ -59,8 +59,6 @@ public:
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId);
     bool UpdateProgress(const std::string& jobId, execution_contract::ExecutionProgress progress);
-    /** @brief 只领取一次完成权；文件操作在表锁外，方法返回前拥有 outcome 的结果字节。 */
-    bool CompleteJob(const std::string& jobId, execution_contract::ExecutionOutcome outcome);
     /** @brief 为已接纳根任务接收结果，复用最终文件预留；不领取业务终态完成权。 */
     std::variant<payload::PayloadReceiver, ResultStoreFailure> ReceiveResult(
         const std::string& jobId, PayloadEncoding schema, std::size_t bytes
@@ -87,14 +85,11 @@ public:
     /** @brief 返回接纳时固定的根记录硬上限，结果写入尾部复用同一容量来源。 */
     std::size_t MaxAdmittedJobs() const noexcept { return m_maxAdmittedJobs; }
     JobSweepChange CleanupTerminalJobs();
-    std::chrono::milliseconds ResultRetention() const noexcept;
 
 private:
     mutable bthread::Mutex m_mutex;
     bthread::ConditionVariable m_changed;
     std::function<JobTimePoint()> m_clockNow;
-    std::function<JobWallTimePoint()> m_wallClockNow;
-    std::chrono::milliseconds m_resultRetention;
     const std::size_t m_maxAdmittedJobs;
     JobTable m_table;
     JobResultStore& m_store;

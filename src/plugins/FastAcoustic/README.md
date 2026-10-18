@@ -89,7 +89,8 @@ FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参
 
 ## 构建与验证
 
-源码在 resources/fastaf 直接维护和编译；Global 原始源码保持只读。原核通过 Eigen、JSON、Threads
+resources/fastaf 是外部 fastAfModel 的导入副本，直接参与编译；Global 原始源码保持只读。
+DCP 尽量不修改副本内部算法、数学 API 或对象布局，只维护必要接入能力；内部问题交由上游处理。原核通过 Eigen、JSON、Threads
 窄目标依赖构建。Platform 不链接算法。正式产物只有 `dcp_plugin_acoustic`，未新增 execution 库或 DCP 客户端 SDK。
 
 `--inspect` 输出单操作 JSON/Binary 发布；`--verify` 核对 Schema 9 静态身份。

@@ -19,11 +19,7 @@ namespace dcp {
 struct GatewayHttpRequest
 {
     HttpRoute route;
-    std::string method;
-    std::string path;
-    std::string query;
     std::string body;
-    std::vector<std::pair<std::string, std::string>> headers;
     /// 仅提交入口有编码；非提交请求不携带正文。
     std::optional<execution_contract::PayloadEncoding> inputEncoding;
     std::chrono::steady_clock::time_point receivedAt;

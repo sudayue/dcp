@@ -67,7 +67,9 @@ public:
         bool Begin();
         std::shared_ptr<Call> m_call;
     };
-    /** @brief 正文接收前预留并确认固定执行绑定；中转关闭之前保留成功记录。 */
+    /** @brief 正文接收前预留并确认固定执行绑定；失败直接返回且不发布新任务记录。
+     * 成功句柄及记录在同一提交边界发布；中转关闭之前保留成功记录。
+     */
     std::variant<std::shared_ptr<Task>, TaskReport> PrepareTask(
         execution_contract::ExecutionAssignment metadata, std::size_t inputSize, node_execution::TimePoint deadline
     );
@@ -80,10 +82,9 @@ public:
      */
     bool ReportTaskResult(const std::string& taskId, const std::string& pluginInstanceId, const TaskReport& report);
     /** @brief 确认丢失时查询原任务的投递事实；缺失不授权新建或重投。 */
-    std::optional<TaskDeliveryState> QueryDelivery(
-        const std::string& taskId, const std::string& pluginInstanceId, bool* executionAuthorized = nullptr
-    ) const;
-    /** @brief 返回冻结的绑定与业务元数据，剩余期限按当前时刻缩短；不拥有任何正文。 */
+    std::optional<TaskDeliveryState> QueryDelivery(const std::string& taskId, const std::string& pluginInstanceId)
+        const;
+    /** @brief 返回冻结的绑定与业务元数据；不拥有正文或执行期限。 */
     std::optional<execution_contract::ExecutionAssignment> QueryTask(
         const std::string& taskId, const std::string& pluginInstanceId
     ) const;

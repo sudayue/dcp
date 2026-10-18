@@ -13,7 +13,6 @@
 
 namespace dcp {
 using JobTimePoint = std::chrono::steady_clock::time_point;
-using JobWallTimePoint = std::chrono::system_clock::time_point;
 
 enum class JobState
 {
@@ -40,7 +39,6 @@ struct JobResultMetadata
     std::size_t size = 0;  ///< 完整结果长度，单位字节。
     execution_contract::ExecutionReceipt receipt;
     JobTimePoint expiresAt;
-    JobWallTimePoint expiresAtWall;
 };
 struct JobRecord
 {
@@ -52,10 +50,6 @@ struct JobRecord
     JobTimePoint deadline;
     /// 接纳时冻结的完整结果上限，单位字节。
     std::size_t maxResultSize = 0;
-    std::chrono::milliseconds resultRetention{0};
-    JobWallTimePoint createdAt;
-    JobWallTimePoint updatedAt;
-    std::optional<JobWallTimePoint> finishedAt;
     std::optional<JobResultMetadata> result;
     bool resultExpired = false;
     std::optional<execution_contract::ExecutionCode> executionCode;

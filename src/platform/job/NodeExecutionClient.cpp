@@ -52,6 +52,36 @@ bool MatchesBinding(const NodeDispatchTarget& target, const execution_contract::
            (target.pluginInstanceId.empty() || binding.pluginInstanceId == target.pluginInstanceId);
 }
 
+/** 同一次发布的早拒绝、发起异常和流回调共用完成权；捕获保留至真实通信尾部。 */
+class PublicationCompletion
+{
+public:
+    explicit PublicationCompletion(TaskDone done)
+        : m_done(std::move(done))
+    {
+    }
+
+    void Complete(TaskOutcome outcome) noexcept
+    {
+        if (!m_notified.exchange(true)) {
+            Notify(m_done, std::move(outcome));
+        }
+    }
+
+    static void Notify(const TaskDone& done, TaskOutcome outcome) noexcept
+    {
+        try {
+            done(std::move(outcome));
+        } catch (...) {
+            ERRLOG("任务流完成通知异常，完成权已交付");
+        }
+    }
+
+private:
+    const TaskDone m_done;
+    std::atomic<bool> m_notified{false};
+};
+
 }  // namespace
 
 NodeExecutionClient::NodeExecutionClient(NodeExecutionClientOptions options)
@@ -249,9 +279,11 @@ void NodeExecutionClient::ExecuteTaskAsync(
     }
     const auto& metadata = execution.assignment;
     const auto deadline = execution.deadline;
+    std::shared_ptr<PublicationCompletion> completion;
     try {
+        completion = std::make_shared<PublicationCompletion>(std::move(done));
         if (!MatchesBinding(target, metadata.binding)) {
-            done(TaskOutcome::Failed(
+            completion->Complete(TaskOutcome::Failed(
                 ExecutionCode::kInstanceMismatch, "发布目标实例与任务绑定不符",
                 execution_contract::ExecutionFact::kNotStarted
             ));
@@ -259,14 +291,14 @@ void NodeExecutionClient::ExecuteTaskAsync(
         }
         const auto* operation = FindPluginOperation(target.descriptor.operations, metadata.selection.operation);
         if (!operation || !target.descriptor.Matches(metadata.selection)) {
-            done(TaskOutcome::Failed(
+            completion->Complete(TaskOutcome::Failed(
                 ExecutionCode::kNotFound, "任务流目的合同不符", execution_contract::ExecutionFact::kNotStarted
             ));
             return;
         }
         auto entry = GetChannel(target);
         if (!entry) {
-            done(TaskOutcome::Failed(
+            completion->Complete(TaskOutcome::Failed(
                 ExecutionCode::kUnavailable, "任务流通道不可用", execution_contract::ExecutionFact::kNotStarted
             ));
             return;
@@ -274,7 +306,7 @@ void NodeExecutionClient::ExecuteTaskAsync(
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
         if (remaining <= 0) {
-            done(TaskOutcome::Failed(
+            completion->Complete(TaskOutcome::Failed(
                 ExecutionCode::kTimeout, "任务流派发前期限已过", execution_contract::ExecutionFact::kNotStarted
             ));
             return;
@@ -305,7 +337,7 @@ void NodeExecutionClient::ExecuteTaskAsync(
             };
         };
         callbacks.complete = [entry, taskId = metadata.binding.taskId, nodeInstanceId = target.nodeInstanceId, deadline,
-                              failedHandshake, done](TaskOutcome outcome) mutable {
+                              failedHandshake, completion](TaskOutcome outcome) mutable {
             if (!outcome.IsSucceeded() && !outcome.WasNotStarted() &&
                 (failedHandshake->load() || outcome.ExecutionMayContinue() ||
                  outcome.Code() == ExecutionCode::kTransportFailure || outcome.Code() == ExecutionCode::kTimeout)) {
@@ -318,7 +350,7 @@ void NodeExecutionClient::ExecuteTaskAsync(
                     std::get<execution_contract::ExecutionFailure>(std::move(report.value)), std::move(report.message)
                 };
             }
-            done(std::move(outcome));
+            completion->Complete(std::move(outcome));
         };
         callbacks.handshakeFailure = std::move(handshakeFailure);
         auto channel = entry;
@@ -327,15 +359,24 @@ void NodeExecutionClient::ExecuteTaskAsync(
             std::move(execution), std::move(contract), std::move(callbacks)
         );
     } catch (const std::exception& error) {
-        if (done) {
-            try {
-                done(TaskOutcome::Failed(
-                    ExecutionCode::kInternal, "任务流派发异常：" + std::string(error.what()),
-                    execution_contract::ExecutionFact::kNotStarted
-                ));
-            } catch (...) {
-                ERRLOG("任务流拒绝通知异常");
-            }
+        auto failure = TaskOutcome::Failed(
+            ExecutionCode::kInternal, "任务流派发异常：" + std::string(error.what()),
+            execution_contract::ExecutionFact::kNotStarted
+        );
+        if (completion) {
+            completion->Complete(std::move(failure));
+        } else {
+            // 完成对象分配失败时尚未接管 done，也没有开始通信。
+            PublicationCompletion::Notify(done, std::move(failure));
+        }
+    } catch (...) {
+        auto failure = TaskOutcome::Failed(
+            ExecutionCode::kInternal, "任务流派发发生未知异常", execution_contract::ExecutionFact::kNotStarted
+        );
+        if (completion) {
+            completion->Complete(std::move(failure));
+        } else {
+            PublicationCompletion::Notify(done, std::move(failure));
         }
     }
 }

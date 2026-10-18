@@ -34,7 +34,7 @@ int main(int argc, char** argv)
         int depths = -7;
         int ranges = -8;
         try {
-            const auto code = DcpFastAcoustic(argv[1], field.data(), depths, ranges, "", "", 0);
+            const auto code = DcpFastAcoustic(argv[1], field.data(), depths, ranges, 0);
             if (failureExpected || code != 0 || depths != 2 || ranges != 3 || field[6] != -999 || field[7] != -999) {
                 return false;
             }

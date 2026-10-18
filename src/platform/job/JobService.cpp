@@ -43,7 +43,7 @@ public:
         }
         return true;
     }
-    void Submit(TaskOutcome outcome, TaskDone done)
+    void Submit(TaskOutcome outcome, std::shared_ptr<const TaskDone> done)
     {
         Delivery delivery{std::move(outcome), std::move(done)};
         if (!delivery.outcome.IsSucceeded()) {
@@ -80,13 +80,14 @@ private:
     struct Delivery
     {
         TaskOutcome outcome;
-        TaskDone done;
+        // 与根调用共持同一完成对象；结果写入不能移走根调用的真实尾部凭证。
+        std::shared_ptr<const TaskDone> done;
     };
     static_assert(std::is_nothrow_move_constructible_v<Delivery>);
     static void Deliver(Delivery delivery) noexcept
     {
         try {
-            delivery.done(std::move(delivery.outcome));
+            (*delivery.done)(std::move(delivery.outcome));
         } catch (...) {
             ERRLOG("Job 结果写入完成通知异常，完成权已交付");
         }
@@ -177,29 +178,19 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
 {
     const auto deadline = prepared.deadline;
     if (prepared.inputData.size() > m_options.maxPayloadSize || deadline <= JobTimePoint::clock::now()) {
-        return {
-            JobStartCode::kInvalidArgument,
-            "输入超过平台大小上限，或接纳前执行期限已到",
-            {},
-            std::chrono::milliseconds::zero()
-        };
+        return {JobStartCode::kInvalidArgument, "输入超过平台大小上限，或接纳前执行期限已到", {}};
     }
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         if (m_state != State::kRunning) {
-            return {JobStartCode::kUnavailable, "Job 服务尚未启动或正在停止", {}, std::chrono::milliseconds::zero()};
+            return {JobStartCode::kUnavailable, "Job 服务尚未启动或正在停止", {}};
         }
     }
     constexpr std::size_t kMaxIdAttempts = 3;
     for (std::size_t attempt = 0; attempt < kMaxIdAttempts; ++attempt) {
         const auto jobId = m_jobIdGenerator();
         if (!IsValidUuid(jobId)) {
-            return {
-                JobStartCode::kInternalError,
-                "Job 标识生成器没有产生规范 UUID v4",
-                {},
-                std::chrono::milliseconds::zero()
-            };
+            return {JobStartCode::kInternalError, "Job 标识生成器没有产生规范 UUID v4", {}};
         }
         if (auto failure = m_jobRegistry.CreatePendingJob(jobId, prepared)) {
             if (failure->code == ResultStoreCode::kDuplicate) {
@@ -211,7 +202,7 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
             } else if (failure->code == ResultStoreCode::kStorageError) {
                 code = JobStartCode::kStorageError;
             }
-            return {code, failure->message, {}, std::chrono::milliseconds::zero()};
+            return {code, failure->message, {}};
         }
         AdmissionGuard pendingAdmission(m_jobRegistry, jobId);
         {
@@ -221,13 +212,12 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
                         failure->Code() == ExecutionCode::kNotFound ? JobStartCode::kNotFound
                                                                     : JobStartCode::kUnavailable,
                         failure->message,
-                        {},
-                        std::chrono::milliseconds::zero()
+                        {}
                     };
                 }
             } catch (...) {
                 m_coordinator.FinishRoot(jobId);
-                return {JobStartCode::kInternalError, "无法冻结根任务树", {}, std::chrono::milliseconds::zero()};
+                return {JobStartCode::kInternalError, "无法冻结根任务树", {}};
             }
         }
         const auto inputSize = prepared.inputData.size();
@@ -236,8 +226,11 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
             accepted = m_executor.TrySubmit(
                 [this, jobId,
                  pending = std::make_shared<payload::Payload>(std::move(prepared.inputData))](TaskDone done) mutable {
-                    return Dispatch(jobId, *pending, [this, done = std::move(done)](TaskOutcome outcome) mutable {
-                        m_resultWriter->Submit(std::move(outcome), std::move(done));
+                    // 一个完成对象同时覆盖结果写入与实际执行回调尾部。只共享对象，
+                    // 不复制函数，也不因逻辑终态已写入而提前释放 JobExecutor 的在途凭证。
+                    auto completion = std::make_shared<const TaskDone>(std::move(done));
+                    return Dispatch(jobId, *pending, [this, completion = std::move(completion)](TaskOutcome outcome) {
+                        m_resultWriter->Submit(std::move(outcome), completion);
                     });
                 },
                 [this, jobId](TaskOutcome outcome) {
@@ -256,21 +249,16 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
             );
         } catch (...) {
             m_coordinator.FinishRoot(jobId);
-            return {JobStartCode::kInternalError, "无法建立 Job 派发状态", {}, std::chrono::milliseconds::zero()};
+            return {JobStartCode::kInternalError, "无法建立 Job 派发状态", {}};
         }
         if (!accepted) {
             m_coordinator.FinishRoot(jobId);
-            return {
-                JobStartCode::kUnavailable,
-                "Job 队列数量或字节容量已满，任务未接纳",
-                {},
-                std::chrono::milliseconds::zero()
-            };
+            return {JobStartCode::kUnavailable, "Job 队列数量或字节容量已满，任务未接纳", {}};
         }
         pendingAdmission.Commit();
-        return {JobStartCode::kOk, "Job 已接纳", jobId, m_jobRegistry.ResultRetention()};
+        return {JobStartCode::kOk, "Job 已接纳", jobId};
     }
-    return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}, std::chrono::milliseconds::zero()};
+    return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}};
 }
 bool JobService::Dispatch(const std::string& jobId, payload::Payload& input, TaskDone done)
 {

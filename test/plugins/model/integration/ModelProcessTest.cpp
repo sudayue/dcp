@@ -457,8 +457,9 @@ protected:
             return;
         }
         sqlite3* rawDatabase = nullptr;
-        ASSERT_EQ(sqlite3_open(m_database.c_str(), &rawDatabase), SQLITE_OK);
+        const auto opened = sqlite3_open(m_database.c_str(), &rawDatabase);
         const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database(rawDatabase, &sqlite3_close);
+        ASSERT_EQ(opened, SQLITE_OK);
         std::ifstream schemaFile(DCP_PLUGIN_SCHEMA_PATH);
         ASSERT_TRUE(schemaFile);
         const std::string schema((std::istreambuf_iterator<char>(schemaFile)), std::istreambuf_iterator<char>());

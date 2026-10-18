@@ -440,14 +440,12 @@ class ComponentContractTest(unittest.TestCase):
             packaging.inspect_elf(path, "x86_64")
         struct.pack_into("<H", header, 18, 62)
         path.write_bytes(header)
-        versions = "GLIBC_2.17 GLIBCXX_3.4.29 CXXABI_1.3.13"
-        with mock.patch.object(packaging.subprocess, "check_output", side_effect=[versions, "RUNPATH [/tmp/build]"]):
+        with mock.patch.object(packaging.subprocess, "check_output", return_value="RUNPATH [/tmp/build]"):
             with self.assertRaisesRegex(ValueError, "RPATH"):
                 packaging.inspect_elf(path, "x86_64")
-        with mock.patch.object(packaging.subprocess, "check_output", side_effect=[versions, "RUNPATH [$ORIGIN/../lib]\nShared library: [libm.so.6]"]):
-            result = packaging.inspect_elf(path, "x86_64")
-        self.assertEqual(result.requirements, {"glibc": (2,17), "glibcxx": (3,4,29), "cxxabi": (1,3,13)})
-        self.assertEqual(result.dependencies, ["libm.so.6"])
+        with mock.patch.object(packaging.subprocess, "check_output", return_value="RUNPATH [$ORIGIN/../lib]\nShared library: [libm.so.6]") as inspect:
+            self.assertIsNone(packaging.inspect_elf(path, "x86_64"))
+        inspect.assert_called_once_with(["readelf", "-d", str(path)], text=True)
 
     def test_uninstall_preserves_locally_modified_asset(self):
         manager.install(self.package(), self.prefix)

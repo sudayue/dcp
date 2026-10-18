@@ -15,6 +15,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include <brpc/channel.h>
 #include <brpc/closure_guard.h>
@@ -22,6 +23,7 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "ScopeExit.h"
 #include "contracts/ExecutionCall.h"
 #include "infra/identity/Uuid.h"
 #include "plugin_registration_service.pb.h"
@@ -40,6 +42,8 @@ class DirectDeliveryNode final : public task::v12::PluginTaskService,
                                  public execution::v12::ExecutionReportService,
                                  public workflow::v12::WorkflowService
 {
+    struct OutgoingTail;
+
 public:
     explicit DirectDeliveryNode(std::shared_ptr<TaskStream> streams, std::string nodeId = GenerateUuidV4())
         : streams(std::move(streams))
@@ -60,13 +64,47 @@ public:
     }
     ~DirectDeliveryNode() override
     {
+        Close();
+        RequireTestDrain(WaitDrained(3s), "DirectDeliveryNode 自身出站回调");
+    }
+    /** @brief 关闭自身来源并取消本节点出站，不关闭借用的共享 TaskStream。 */
+    void Close()
+    {
+        std::lock_guard<std::mutex> closeLock(m_closeMutex);
         {
             std::lock_guard<std::mutex> lock(mutex);
             stopping = true;
             changed.notify_all();
         }
-        server.Stop(0);
-        server.Join();
+        if (!m_serverStopped) {
+            server.Stop(0);
+            server.Join();
+            m_serverStopped = true;
+        }
+        std::vector<std::weak_ptr<OutgoingTail>> outgoing;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            outgoing = m_outgoing;
+        }
+        for (const auto& weak : outgoing) {
+            if (const auto tail = weak.lock()) {
+                std::function<void()> cancel;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    cancel = tail->cancel;
+                }
+                // tail 的最后一次析构也会领取 mutex，必须在锁外释放临时拥有者。
+                if (cancel) {
+                    cancel();
+                }
+            }
+        }
+    }
+    /** @brief 等待本节点所有回调捕获真实析构，业务完成或 closed 通知不能替代此尾部。 */
+    bool WaitDrained(std::chrono::milliseconds timeout)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        return changed.wait_for(lock, timeout, [this] { return m_outbound == 0; });
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(server.listen_address().port); }
     void SetPluginEndpoint(std::string endpoint)
@@ -156,6 +194,7 @@ public:
     {
         std::string endpoint;
         std::string body;
+        auto tail = std::make_shared<OutgoingTail>(*this);
         {
             std::lock_guard<std::mutex> lock(mutex);
             const auto registered = pluginEndpoints.find(metadata.binding.pluginInstanceId);
@@ -163,6 +202,13 @@ public:
             if (!published || connected || endpoint.empty() || stopping) {
                 return;
             }
+            m_outgoing.erase(
+                std::remove_if(m_outgoing.begin(), m_outgoing.end(), [](const auto& weak) { return weak.expired(); }),
+                m_outgoing.end()
+            );
+            m_outgoing.emplace_back(tail);
+            ++m_outbound;
+            tail->tracked = true;
             connected = true;
             body = std::move(bytes);
             ++connections;
@@ -178,26 +224,28 @@ public:
         contract.request.maxResultSize = maxResultSize;
         contract.request.deadline = taskDeadline;
         TaskStreamSourceCallbacks callbacks;
-        callbacks.resultReceived = [this, beforeAck = beforeResultAcknowledgement](TaskReport report) {
+        callbacks.resultReceived = [tail, beforeAck = beforeResultAcknowledgement](TaskReport report) {
+            auto& node = tail->owner;
             {
-                std::lock_guard<std::mutex> lock(mutex);
-                received = true;
-                receivedReport = report;
-                changed.notify_all();
+                std::lock_guard<std::mutex> lock(node.mutex);
+                node.received = true;
+                node.receivedReport = report;
+                node.changed.notify_all();
             }
             // 完整接管已经记录；ACK 门控在目录锁外等待，可同时独立关闭执行端。
             if (beforeAck) {
                 beforeAck(report);
             }
         };
-        callbacks.complete = [this, completed = result](TaskOutcome outcome) {
+        callbacks.complete = [tail, completed = result](TaskOutcome outcome) {
+            auto& node = tail->owner;
             {
-                std::lock_guard<std::mutex> lock(mutex);
+                std::lock_guard<std::mutex> lock(node.mutex);
                 // 本地交付失败且没有合法接管报告，只证明调用方放弃通信，不证明算法退出。
-                if (!outcome.IsSucceeded() && !receivedReport) {
-                    deliveryCancelled = true;
+                if (!outcome.IsSucceeded() && !node.receivedReport) {
+                    node.deliveryCancelled = true;
                 }
-                changed.notify_all();
+                node.changed.notify_all();
             }
             completed->set_value(std::move(outcome));
         };
@@ -217,10 +265,22 @@ public:
             wireAssignment.binding.pluginInstanceId = GenerateUuidV4();
         }
         BoundExecution execution{std::move(wireAssignment), payload::Payload(std::move(body)), taskDeadline};
-        streams->Invoke(
+        auto session = streams->Invoke(
             std::move(channel), *task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
             std::move(execution), std::move(contract), std::move(callbacks)
         );
+        if (session) {
+            auto cancel = session->Cancellation();
+            bool closing;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                tail->cancel = cancel;
+                closing = stopping;
+            }
+            if (closing) {
+                cancel();
+            }
+        }
     }
 
     void ClaimExecution(
@@ -346,6 +406,24 @@ public:
     std::atomic<bool> queryError{false};
 
 private:
+    struct OutgoingTail
+    {
+        explicit OutgoingTail(DirectDeliveryNode& node)
+            : owner(node)
+        {
+        }
+        ~OutgoingTail()
+        {
+            if (tracked) {
+                std::lock_guard<std::mutex> lock(owner.mutex);
+                --owner.m_outbound;
+                owner.changed.notify_all();
+            }
+        }
+        DirectDeliveryNode& owner;
+        bool tracked = false;
+        std::function<void()> cancel;
+    };
     static bool SameReport(const TaskReport& left, const TaskReport& right)
     {
         if (left.value.index() != right.value.index() || left.message != right.message) {
@@ -369,6 +447,10 @@ private:
             std::chrono::duration_cast<std::chrono::milliseconds>(taskDeadline - Clock::now()).count();
         return remaining > 0 ? static_cast<std::uint64_t>(remaining) : 0;
     }
+    std::mutex m_closeMutex;
+    bool m_serverStopped = false;
+    std::size_t m_outbound = 0;
+    std::vector<std::weak_ptr<OutgoingTail>> m_outgoing;
     Clock::time_point taskDeadline;
     std::shared_ptr<TaskStream> streams;
     brpc::Server server;

@@ -11,10 +11,8 @@
 #include "infra/log/Log.h"
 
 namespace dcp {
-using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionOutcome;
 
 std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, const JobResultMetadata& result)
 {
@@ -36,10 +34,6 @@ std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, con
 
 JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store)
     : m_clockNow(options.clockNow ? std::move(options.clockNow) : [] { return JobTimePoint::clock::now(); })
-    , m_wallClockNow(
-          options.wallClockNow ? std::move(options.wallClockNow) : [] { return JobWallTimePoint::clock::now(); }
-      )
-    , m_resultRetention(options.resultRetention)
     , m_maxAdmittedJobs(options.maxAdmittedJobs)
     , m_table(options)
     , m_store(store)
@@ -56,12 +50,11 @@ std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
     try {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         const auto now = m_clockNow();
-        const auto wallNow = m_wallClockNow();
         if (prepared.deadline <= now) {
             failure = ResultStoreFailure{ResultStoreCode::kInvalidArgument, "Job 接纳前执行期限已到"};
         } else if (m_table.FindJob(jobId, now)) {
             failure = ResultStoreFailure{ResultStoreCode::kDuplicate, "Job 标识重复"};
-        } else if (!m_table.CreatePendingJob(jobId, prepared, now, wallNow)) {
+        } else if (!m_table.CreatePendingJob(jobId, prepared, now)) {
             failure = ResultStoreFailure{ResultStoreCode::kCapacity, "Job 元数据容量已满，未到期结果保持可用"};
         }
     } catch (...) {
@@ -90,15 +83,14 @@ bool JobRegistry::MarkRunning(const std::string& jobId)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = m_clockNow();
-    const auto wallNow = m_wallClockNow();
-    return m_table.MarkRunning(jobId, now, wallNow);
+    return m_table.MarkRunning(jobId, now);
 }
 
 bool JobRegistry::CancelJob(const std::string& jobId, ExecutionCode reason)
 {
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        if (!m_table.CancelJob(jobId, m_clockNow(), m_wallClockNow(), reason)) {
+        if (!m_table.CancelJob(jobId, m_clockNow(), reason)) {
             return false;
         }
         m_changed.notify_all();
@@ -106,23 +98,6 @@ bool JobRegistry::CancelJob(const std::string& jobId, ExecutionCode reason)
     m_store.Release(jobId);
     return true;
 }
-bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome)
-{
-    if (!outcome.IsSucceeded()) {
-        return CompleteTask(
-            jobId,
-            {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)}
-        );
-    }
-    auto& success = std::get<ExecutionSuccess>(outcome.value);
-    auto schema = success.resultEncoding;
-    TaskOutcome local{
-        TaskSuccess{std::move(schema), payload::Payload(std::move(success.resultData)), std::move(success.receipt)},
-        std::move(outcome.message)
-    };
-    return CompleteTask(jobId, std::move(local));
-}
-
 std::variant<payload::PayloadReceiver, ResultStoreFailure> JobRegistry::ReceiveResult(
     const std::string& jobId, PayloadEncoding schema, std::size_t bytes
 )
@@ -146,7 +121,7 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
     std::optional<JobResultMetadata> metadata;
     TaskReport status;
     if (const auto* success = std::get_if<TaskSuccess>(&outcome.value)) {
-        metadata = JobResultMetadata{success->resultEncoding, success->result.ByteSize(), success->receipt, {}, {}};
+        metadata = JobResultMetadata{success->resultEncoding, success->result.ByteSize(), success->receipt, {}};
         status = {
             TaskDelivered{success->resultEncoding, success->result.ByteSize(), success->receipt}, outcome.message
         };
@@ -156,7 +131,7 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
     std::optional<JobRecord> record;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        record = m_table.BeginCompletion(jobId, m_wallClockNow());
+        record = m_table.BeginCompletion(jobId);
     }
     if (!record) {
         return false;
@@ -201,14 +176,11 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
         }
     }
     const auto now = m_clockNow();
-    const auto wallNow = m_wallClockNow();
     if (status.IsSucceeded() && now >= record->deadline) {
         stage = JobFailureStage::kDeadline;
         status = TaskReport::Failed(ExecutionCode::kTimeout, "结果发布时 Job 执行期限已到");
     }
     if (status.IsSucceeded() && metadata) {
-        metadata->expiresAt = now + record->resultRetention;
-        metadata->expiresAtWall = wallNow + record->resultRetention;
         stage = JobFailureStage::kNone;
     } else {
         metadata.reset();
@@ -219,17 +191,13 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         const auto commitNow = m_clockNow();
-        const auto commitWall = m_wallClockNow();
         if (status.IsSucceeded() && commitNow >= record->deadline) {
             status = TaskReport::Failed(ExecutionCode::kTimeout, "结果提交时 Job 执行期限已到");
             metadata.reset();
             stage = JobFailureStage::kDeadline;
             discard = true;
-        } else if (metadata) {
-            metadata->expiresAt = commitNow + record->resultRetention;
-            metadata->expiresAtWall = commitWall + record->resultRetention;
         }
-        committed = m_table.CompleteJob(jobId, status, std::move(metadata), stage, commitNow, commitWall);
+        committed = m_table.CompleteJob(jobId, status, std::move(metadata), stage, commitNow);
         discard = discard || (!committed && status.IsSucceeded());
         if (committed) {
             m_changed.notify_all();
@@ -245,7 +213,7 @@ bool JobRegistry::FailPendingJob(const std::string& jobId)
 {
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        if (!m_table.FailPendingJob(jobId, m_clockNow(), m_wallClockNow())) {
+        if (!m_table.FailPendingJob(jobId, m_clockNow())) {
             return false;
         }
         m_changed.notify_all();
@@ -331,7 +299,7 @@ JobResultReadResult JobRegistry::AcquireResult(const std::string& jobId)
 bool JobRegistry::UpdateProgress(const std::string& jobId, execution_contract::ExecutionProgress progress)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_table.UpdateProgress(jobId, std::move(progress), m_wallClockNow());
+    return m_table.UpdateProgress(jobId, std::move(progress));
 }
 std::size_t JobRegistry::JobCount() const
 {
@@ -343,7 +311,7 @@ JobSweepChange JobRegistry::CleanupTerminalJobs()
     JobSweepChange change;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        change = m_table.Sweep(m_clockNow(), m_wallClockNow());
+        change = m_table.Sweep(m_clockNow());
         if (change.timedOutJobs != 0 || change.removedRecords != 0) {
             m_changed.notify_all();
         }
@@ -352,9 +320,5 @@ JobSweepChange JobRegistry::CleanupTerminalJobs()
         m_store.Release(jobId);
     }
     return change;
-}
-std::chrono::milliseconds JobRegistry::ResultRetention() const noexcept
-{
-    return m_resultRetention;
 }
 }  // namespace dcp

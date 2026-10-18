@@ -1,0 +1,11 @@
+{
+  "domain": "platform",
+  "baseline_head": "7c0b94273963f69f6fabb8c9f5cfbfcda5452428",
+  "ast_symbols": 3513,
+  "mapped_ast_symbols": 3513,
+  "missing": [],
+  "ledger_records": 339,
+  "source_hash_changes": [],
+  "todo_records": 0,
+  "scope": "具体逐成员裁决见ledger，覆盖不代表整改完成或测试通过"
+}

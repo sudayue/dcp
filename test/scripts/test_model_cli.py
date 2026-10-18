@@ -124,6 +124,25 @@ class ModelCliTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("组合身份不一致", result.stderr)
 
+    def test_model_host_rejects_other_adapters_before_loading_the_library(self):
+        # 旧入口可将模型动态库登记为 builtin/其它 adapter；错误应先于动态库符号装载。
+        self.metadata["calc_function_name"] = "MissingExport"
+        self.write_metadata()
+        for adapter in ("", "other"):
+            with self.subTest(adapter=adapter):
+                if self.database.exists():
+                    self.database.unlink()
+                with closing(sqlite3.connect(self.database)) as connection, connection:
+                    connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
+                    connection.execute("INSERT INTO plugin VALUES('test.native','测试',?,NULL,NULL)", (adapter,))
+                    connection.execute("INSERT INTO plugin_release VALUES('test.native','1.5',NULL,NULL)")
+                before = self.database.read_bytes()
+                result = self.run_model("--plugin_id=test.native", f"--plugin_db={self.database}", "--verify")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("adapter=model", result.stderr)
+                self.assertNotIn("MissingExport", result.stderr)
+                self.assertEqual(self.database.read_bytes(), before)
+
     def test_unknown_model_does_not_create_missing_database(self):
         result = self.verify()
         self.assertNotEqual(result.returncode, 0)

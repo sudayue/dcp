@@ -20,10 +20,6 @@ inline BoundExecution CloneInvocation(const BoundExecution& value)
 {
     return {value.assignment, payload::Payload(PayloadBytes(value.input)), value.deadline};
 }
-inline execution_contract::ExecutionRequest CloneRequest(const execution_contract::ExecutionRequest& value)
-{
-    return {value.requestId, value.operation, value.inputData};
-}
 struct ChildInput
 {
     TaskStreamChildRequest metadata;

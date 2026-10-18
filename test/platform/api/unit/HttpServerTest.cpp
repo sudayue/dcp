@@ -489,9 +489,9 @@ TEST_F(HttpServerTest, InvalidResourcePoliciesAreRejectedBeforeListening)
 TEST_F(HttpServerTest, OrdinaryServicesPreserveRoutesAndRejectDefaultMethodAliases)
 {
     std::atomic<int> calls{0};
-    dcp::HttpServer server(Options(), [&calls](GatewayHttpRequest request) {
+    dcp::HttpServer server(Options(), [&calls](GatewayHttpRequest) {
         ++calls;
-        return Reply(request.path);
+        return Reply("ok");
     });
     server.SetReady(true);
     ASSERT_TRUE(server.Start(m_port));
@@ -538,8 +538,8 @@ TEST_F(HttpServerTest, OrdinaryServicesPreserveRoutesAndRejectDefaultMethodAlias
 TEST_F(HttpServerTest, SequentialRequestsReuseSameConnection)
 {
     dcp::HttpServer server(Options(), [](GatewayHttpRequest request) {
-        auto response = Reply(request.path);
-        if (request.method == "POST") {
+        auto response = Reply("ok");
+        if (request.route.action == dcp::HttpAction::kInvokePlugin) {
             response.status = 400;
             response.contentType = "application/json";
             response.body = R"({"error":{"message":"测试拒绝"}})";
@@ -640,7 +640,7 @@ TEST_F(HttpServerTest, DefaultIdleTimeoutClosesUnusedConnection)
 
 TEST_F(HttpServerTest, MixedFrameworkRoutesAndHttp10KeepAlivePreserveRequestState)
 {
-    dcp::HttpServer server(Options(), [](GatewayHttpRequest request) { return Reply(request.path); });
+    dcp::HttpServer server(Options(), [](GatewayHttpRequest) { return Reply("ok"); });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port);
     for (const std::string path : {"/status", "/missing-service", "/status"}) {
@@ -789,8 +789,8 @@ TEST_F(HttpServerTest, CompleteBinaryBodyIsOwnedAndDeliveredExactlyOnce)
     dcp::HttpServer server(Options(), [&calls](GatewayHttpRequest request) {
         ++calls;
         EXPECT_EQ(request.inputEncoding, dcp::execution_contract::PayloadEncoding::kBinary);
-        EXPECT_EQ(request.method, "POST");
-        EXPECT_EQ(request.path, kSubmitPath);
+        EXPECT_EQ(request.route.action, dcp::HttpAction::kInvokePlugin);
+        EXPECT_EQ(request.route.pluginId, "test.input");
         return Reply(std::move(request.body));
     });
     ASSERT_TRUE(server.Start(m_port));
@@ -1163,10 +1163,10 @@ TEST_F(HttpServerTest, SaturatedPluginsAdmissionKeepsMetricsAndProbeAvailable)
     options.maxConcurrency = 1;
     HandlerGate gate;
     dcp::HttpServer server(options, [&gate](GatewayHttpRequest request) {
-        if (request.path == "/api/dcp/v4/plugins") {
+        if (request.route.action == dcp::HttpAction::kListPlugins) {
             gate.Wait();
         }
-        return Reply(request.path);
+        return Reply("ok");
     });
     server.SetReady(true);
     ASSERT_TRUE(server.Start(m_port));

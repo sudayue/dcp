@@ -22,6 +22,7 @@
 #include "plugin_registration_service.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/framework/registration/RegistrationSession.h"
+#include "support/ScopeExit.h"
 
 namespace dcp {
 namespace {
@@ -69,10 +70,10 @@ public:
 
     void LoseRegistration() { m_registered.store(false, std::memory_order_release); }
 
-    void WaitForRegister()
+    bool WaitForRegister()
     {
         std::unique_lock<std::mutex> lock(m_mutex);
-        m_condition.wait(lock, [this]() { return m_registerEntered; });
+        return m_condition.wait_for(lock, std::chrono::seconds(2), [this]() { return m_registerEntered; });
     }
 
     void ReleaseRegister()
@@ -209,15 +210,32 @@ TEST(RegistrationSessionTest, StopDuringInitialRegisterLeavesNoThread)
     RegistryServer server(registry);
     ASSERT_TRUE(server.Start());
     RegistrationSession session(MakeOptions(), MakeTransport(server.Endpoint()));
-    std::atomic<bool> started{true};
-    std::thread starter([&]() { started.store(session.Start(), std::memory_order_release); });
-    registry.WaitForRegister();
-    std::thread stopper([&]() { session.Stop(); });
+    auto starter = std::async(std::launch::async, [&] { return session.Start(); });
+    test::ScopeExit startCleanup([&] {
+        registry.ReleaseRegister();
+        session.Stop();
+        if (starter.valid()) {
+            test::RequireTestDrain(
+                starter.wait_for(std::chrono::seconds(2)) == std::future_status::ready, "登记会话启动等待"
+            );
+        }
+    });
+    ASSERT_TRUE(registry.WaitForRegister());
+    auto stopper = std::async(std::launch::async, [&] { session.Stop(); });
+    test::ScopeExit stopCleanup([&] {
+        registry.ReleaseRegister();
+        if (stopper.valid()) {
+            test::RequireTestDrain(
+                stopper.wait_for(std::chrono::seconds(2)) == std::future_status::ready, "登记会话停止等待"
+            );
+        }
+    });
     registry.ReleaseRegister();
-    starter.join();
-    stopper.join();
+    ASSERT_EQ(starter.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    ASSERT_EQ(stopper.wait_for(std::chrono::seconds(2)), std::future_status::ready);
     // 并发 Start/Stop 可按任一先后顺序线性化；Stop 返回后必须已排空。
-    (void)started.load(std::memory_order_acquire);
+    static_cast<void>(starter.get());
+    stopper.get();
     EXPECT_FALSE(session.IsRegistered());
 }
 
@@ -324,6 +342,13 @@ TEST(RegistrationSessionTest, ReadinessWaitCannotObserveTheNextSuccessfulGenerat
     std::promise<void> entered;
     std::promise<void> release;
     const auto released = release.get_future().share();
+    bool wasReleased = false;
+    const auto releaseWaiter = [&] {
+        if (!wasReleased) {
+            wasReleased = true;
+            release.set_value();
+        }
+    };
     auto waiting = std::async(std::launch::async, [&] {
         return session.WaitUntilRegistered(std::chrono::steady_clock::now() + std::chrono::seconds(2), [&] {
             entered.set_value();
@@ -331,10 +356,19 @@ TEST(RegistrationSessionTest, ReadinessWaitCannotObserveTheNextSuccessfulGenerat
             return false;
         });
     });
+    test::ScopeExit cleanup([&] {
+        releaseWaiter();
+        session.Stop();
+        if (waiting.valid()) {
+            test::RequireTestDrain(
+                waiting.wait_for(std::chrono::seconds(1)) == std::future_status::ready, "登记代次等待回调"
+            );
+        }
+    });
     ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(1)), std::future_status::ready);
     session.Stop();
     ASSERT_TRUE(session.Start());
-    release.set_value();
+    releaseWaiter();
     ASSERT_EQ(waiting.wait_for(std::chrono::seconds(1)), std::future_status::ready);
     EXPECT_FALSE(waiting.get());
     EXPECT_TRUE(session.IsRegistered());

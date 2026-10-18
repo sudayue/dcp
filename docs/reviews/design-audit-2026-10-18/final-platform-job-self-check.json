@@ -1,0 +1,19 @@
+{
+  "source": "build/verification/design-remediation-2026-10-18/final-inventory/delta-stable-platform.jsonl",
+  "scope": "src/platform/job/** + src/platform/execution/NodeExecutionService.cpp/.h",
+  "symbols": 110,
+  "mapped": 110,
+  "unique": 110,
+  "missing": [],
+  "duplicate_ids": [],
+  "static_review_only": true,
+  "source_sha256": {
+    "src/platform/execution/NodeExecutionService.cpp": "b68f18014b5c939e9b946ad5226f1cbc72a92e4f50d3ce3080d54d3e593b63fe",
+    "src/platform/execution/NodeExecutionService.h": "7409d44baea2fd38f0c8e7a58120142b65768e7dbc894c14c0d55cd287d627c9",
+    "src/platform/job/JobService.cpp": "15d6fcc3a42ab9d1a18e7fe4110244865135c9f104aa900fa5679ba00c5773f6",
+    "src/platform/job/JobTable.cpp": "14c5d83babe4e174e97ae33f3a453d49e1e567ab85cfdaeb72bb461041b96975",
+    "src/platform/job/JobTable.h": "4191529aa8fd081c1c4dfb3220cea491809cf501e877fb05c3d511a978ee31f1",
+    "src/platform/job/NodeExecutionClient.cpp": "40ecdbba5a3cf1fc5d427609e017cca3073fb733c326581312037c1918d72da0",
+    "src/platform/job/TaskCoordinator.cpp": "657dd4f3c2b5b719dbcad7f831c097507605ba1fe0265855218b655d72653d62"
+  }
+}

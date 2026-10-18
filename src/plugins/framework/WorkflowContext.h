@@ -103,6 +103,12 @@ private:
 class WorkflowContext final
 {
 public:
+    /** @brief 作者可见的根/当前任务身份，不携带节点地址或执行授权。 */
+    struct TaskIdentity
+    {
+        std::string rootTaskId;
+        std::string taskId;
+    };
     /** @brief Runtime 在父 activity 内消费已就绪结果；false 请求停止后续派发。 */
     using CallObserver = std::function<bool(std::size_t, execution_contract::ExecutionOutcome&)>;
     using CallPort = std::function<
@@ -113,7 +119,7 @@ public:
     /** @brief Runtime 装配入口，插件作者从 ExecuteWorkflow 参数取得上下文。 */
     WorkflowContext(
         CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-        LazyCallPort lazyCall = {}, execution_contract::ExecutionBinding binding = {}
+        LazyCallPort lazyCall = {}, TaskIdentity identity = {}
     );
     WorkflowContext(const WorkflowContext&) = delete;
     WorkflowContext& operator=(const WorkflowContext&) = delete;

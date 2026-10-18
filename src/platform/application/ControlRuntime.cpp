@@ -25,12 +25,11 @@ std::unique_ptr<RuntimeDb> OpenProjection(const RuntimeDbOptions& options)
 
 ControlRuntime::ControlRuntime(
     const PlatformOptions& options, const std::string& instanceId, std::shared_ptr<storage::FileStore> files,
-    HttpGatewayQueries queries, NodeExecutionService* localExecution, NodeExecutionRpc* localPublication
+    HttpGatewayQueries queries, ExecutionRuntime* localExecution
 )
     : m_instanceId(instanceId)
     , m_endpoint(options.rpcEndpoint)
     , m_localExecution(localExecution)
-    , m_localPublication(localPublication)
     , m_streams(TaskStreamOptions{std::move(files), options.maxLiveSessions, 4, options.maxPayloadCacheSize})
     , m_projection(OpenProjection(options.projection))
     , m_nodeClient(NodeExecutionClientOptions{options.nodeRpc.connectTimeout, options.nodeRpc.rpcTimeout})
@@ -97,7 +96,7 @@ TaskExecutionPort ControlRuntime::MakeExecutionPort()
                                   ) {
         if (MatchesLocalTarget(target)) {
             ++m_localDispatches;
-            m_localPublication->ExecuteLocal(
+            m_localExecution->PublicationTransport().ExecuteLocal(
                 std::move(invocation), m_streams, std::move(receiveResult), std::move(done)
             );
         } else {
@@ -120,7 +119,7 @@ TaskControlRpc::PrepareDispatch ControlRuntime::MakeChildDispatch()
         if (MatchesLocalTarget(target)) {
             dispatch.open = [this, metadata = std::move(metadata), contract](TaskRelay::Session& relay) {
                 ++m_localDispatches;
-                return m_localPublication->ExecuteRelay(metadata, relay, contract);
+                return m_localExecution->PublicationTransport().ExecuteRelay(metadata, relay, contract);
             };
         } else {
             dispatch.open = [this, target, metadata = std::move(metadata), contract](TaskRelay::Session& relay) {
@@ -136,7 +135,7 @@ bool ControlRuntime::CancelExecution(
 )
 {
     if (MatchesLocalTarget(target)) {
-        return m_localExecution->CancelExecution(taskId, reason);
+        return m_localExecution->Tasks().CancelExecution(taskId, reason);
     }
     auto client = m_controlChannels.Acquire(target.endpoint, target.nodeInstanceId, [this, &target] {
         return m_nodes.IsCurrent({target.endpoint, target.nodeInstanceId});
@@ -152,9 +151,9 @@ NodeProbeFunction ControlRuntime::MakeProbePort()
             return NodeProbeResult{
                 true,
                 instanceId,
-                static_cast<std::uint32_t>(local->MaxTaskCount()),
+                static_cast<std::uint32_t>(local->Tasks().MaxTaskCount()),
                 {},
-                static_cast<std::uint32_t>(local->MaxComputeTaskCount())
+                static_cast<std::uint32_t>(local->Tasks().MaxComputeTaskCount())
             };
         }
         return probe->Probe(target);
@@ -166,7 +165,7 @@ HttpGatewayQueries ControlRuntime::MakeQueries(HttpGatewayQueries queries)
     queries.tasks = [coordinator = &m_coordinator] { return coordinator->Snapshot(); };
     queries.results = [results = &m_results] { return results->Snapshot(); };
     if (m_localExecution) {
-        queries.delivery = [tasks = m_localExecution] { return tasks->CaptureDeliverySnapshot(); };
+        queries.delivery = [tasks = m_localExecution] { return tasks->Tasks().CaptureDeliverySnapshot(); };
     }
     queries.projectionAvailable = [projection = &m_nodeProjection] { return projection->IsAvailable(); };
     queries.projectionConverged = [projection = &m_nodeProjection] { return projection->IsConverged(); };
@@ -264,7 +263,7 @@ ExecutionControlPorts ControlRuntime::ExecutionPorts()
         if (!nodes
                  ->RegisterNode(
                      identity.endpoint, identity.instanceId, capacity,
-                     static_cast<std::uint32_t>(local->MaxComputeTaskCount())
+                     static_cast<std::uint32_t>(local->Tasks().MaxComputeTaskCount())
                  )
                  .accepted) {
             return std::nullopt;

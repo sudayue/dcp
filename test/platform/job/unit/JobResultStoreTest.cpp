@@ -250,7 +250,7 @@ TEST_F(JobResultStoreTest, FailedPhysicalCleanupRetainsQuotaAndStopsNewAdmission
     EXPECT_EQ(chmod(m_directory.c_str(), 0700), 0);
     EXPECT_TRUE(std::filesystem::exists(path));
     EXPECT_EQ(m_store->UsedSize(), 5U);
-    EXPECT_TRUE(m_store->Snapshot().cleanupFailed);
+    EXPECT_GT(m_store->Snapshot().cleanupFailures, 0U);
     EXPECT_EQ(m_store->Snapshot().cleanupFailures, 1U);
     const auto rejected = m_store->Reserve("new", 1);
     ASSERT_TRUE(rejected);

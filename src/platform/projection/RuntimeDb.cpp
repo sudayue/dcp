@@ -102,6 +102,29 @@ bool IsBusyCode(int resultCode)
 
 using Statement = std::unique_ptr<sqlite3_stmt, StatementDeleter>;
 
+/** @brief 覆盖 SQL 失败和 C++ 异常展开；借用连接，不管理连接寿命。 */
+class TransactionRollback final
+{
+public:
+    explicit TransactionRollback(sqlite3* database) noexcept
+        : m_database(database)
+    {
+    }
+    ~TransactionRollback()
+    {
+        if (m_database != nullptr) {
+            sqlite3_exec(m_database, "ROLLBACK", nullptr, nullptr, nullptr);
+        }
+    }
+    TransactionRollback(const TransactionRollback&) = delete;
+    TransactionRollback& operator=(const TransactionRollback&) = delete;
+
+    void Disarm() noexcept { m_database = nullptr; }
+
+private:
+    sqlite3* m_database;
+};
+
 Statement Prepare(sqlite3* db, const char* sql)
 {
     sqlite3_stmt* statement = nullptr;
@@ -407,16 +430,15 @@ bool RuntimeDb::ReconcileNodes(const std::vector<NodeSnapshot>& workers)
     if (!m_db || (!m_available && !CreateSchemaLocked()) || !BeginLocked()) {
         return false;
     }
+    TransactionRollback rollback(m_db);
     auto ready = Prepare(m_db, "UPDATE runtime_meta SET ready=? WHERE singleton=1");
     if (!ready || sqlite3_bind_int(ready.get(), 1, m_requestedReady ? 1 : 0) != SQLITE_OK ||
         !StepDoneLocked(ready.get(), "对账就绪状态")) {
-        RollbackLocked();
         MarkUnavailableLocked();
         return false;
     }
     // 保留历史离线行，但插件投影只保留本次权威快照中的在线容量。
     if (!ExecuteLocked("UPDATE worker_runtime SET status='OFFLINE'") || !ExecuteLocked("DELETE FROM plugin_runtime")) {
-        RollbackLocked();
         MarkUnavailableLocked();
         return false;
     }
@@ -432,7 +454,6 @@ bool RuntimeDb::ReconcileNodes(const std::vector<NodeSnapshot>& workers)
             !BindText(statement.get(), 4, entry.online ? "ONLINE" : "OFFLINE") ||
             !StepDoneLocked(statement.get(), "对账 Worker") ||
             (entry.online && !WritePluginsLocked(entry.session.endpoint, entry.instances))) {
-            RollbackLocked();
             MarkUnavailableLocked();
             return false;
         }
@@ -440,6 +461,7 @@ bool RuntimeDb::ReconcileNodes(const std::vector<NodeSnapshot>& workers)
     if (!CommitLocked()) {
         return false;
     }
+    rollback.Disarm();
     m_available = true;
     return true;
 }
@@ -513,7 +535,6 @@ bool RuntimeDb::CommitLocked()
     }
     WARNLOG("RuntimeDb 提交事务失败：%s", errorMessage != nullptr ? errorMessage : "未知错误");
     sqlite3_free(errorMessage);
-    RollbackLocked();
     if (!IsBusyCode(result)) {
         MarkUnavailableLocked();
     }
@@ -531,13 +552,6 @@ bool RuntimeDb::StepDoneLocked(sqlite3_stmt* statement, const char* what)
         MarkUnavailableLocked();
     }
     return false;
-}
-
-void RuntimeDb::RollbackLocked()
-{
-    if (m_db != nullptr) {
-        sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
-    }
 }
 
 void RuntimeDb::MarkUnavailableLocked()

@@ -199,7 +199,7 @@ def run(args, temporary):
     package = temporary / "packages" / name
     index = json.loads((package / "package.json").read_text())
     assert index["format_version"] == 4 and index["build"]["build_mode"] == mode
-    assert index["build"]["cxx_standard"] == 17 and index["build"]["rpc_version"] == 10
+    assert index["build"]["cxx_standard"] == 17 and index["build"]["rpc_version"] == 12
     assert index["build"]["acoustic_schema_version"] == 1
     assert index["build"]["acoustic_schema_encoding"] == "binary"
     assert index["build"]["acoustic_schema_magic"] == "BTL1"
@@ -350,7 +350,7 @@ def run(args, temporary):
         clean_environment = {**os.environ, "LD_LIBRARY_PATH": ""}
         query = "PRAGMA user_version; SELECT plugin_id FROM plugin WHERE plugin_id = 'dcp.acoustic';"
         assert execute([sqlite, "-readonly", prefix / "db/plugin.db", query],
-                       env=clean_environment, cwd=temporary, timeout=5).splitlines() == ["8", "dcp.acoustic"]
+                       env=clean_environment, cwd=temporary, timeout=5).splitlines() == ["9", "dcp.acoustic"]
         missing_database = temporary / "missing.db"
         failure = subprocess.run([sqlite, "-readonly", missing_database, ".tables"],
                                  env=clean_environment, cwd=temporary, capture_output=True, timeout=5)
@@ -404,10 +404,35 @@ def run(args, temporary):
         original = {"name": "安装验证模型", "model_version": "V1.5", "version": "V1.1",
                     "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": "SolveTestCstr", "calc_func_signature": "cstr"}
         (external / "model_info.json").write_text(json.dumps(original))
+        with sqlite3.connect(database) as connection:
+            existing_releases = set(connection.execute(
+                "SELECT version,external_name,external_version FROM plugin_release WHERE plugin_id=?",
+                ("model.propogation.1",)))
+        assert any(version == "1.5" and name != original["name"]
+                   for version, name, _ in existing_releases), existing_releases
+        # 权威目录的既有发布不能被测试包覆盖；失败不得安装目录或更改任何原发布元数据。
+        conflict = subprocess.run([str(ctl), "plugin", "import", "conflicting_model", "--source", str(external),
+                                   "--plugin-id", "model.propogation.1", "--format=json"],
+                                  capture_output=True, text=True, timeout=150)
+        assert conflict.returncode != 0 and "同一发布的外部包元数据不同" in conflict.stderr, conflict
+        assert not (prefix / "plugins/model/models/conflicting_model").exists()
+        with sqlite3.connect(database) as connection:
+            assert set(connection.execute(
+                "SELECT version,external_name,external_version FROM plugin_release WHERE plugin_id=?",
+                ("model.propogation.1",))) == existing_releases
+        # 安装流程验证使用独立新发布，不把更换外部包元数据伪装为覆盖既有发布。
+        imported_version = "999.0.0"
+        assert all(version != imported_version for version, _, _ in existing_releases), existing_releases
+        original["model_version"] = "V" + imported_version
+        (external / "model_info.json").write_text(json.dumps(original))
         imported = json_command(ctl, "plugin", "import", "external_model", "--source", external,
                                 "--plugin-id", "model.propogation.1", "--format=json")
         assert imported == {"completed": True}
         assert json.loads((prefix / "plugins/model/models/external_model/model_info.json").read_text()) == original
+        with sqlite3.connect(database) as connection:
+            assert set(connection.execute(
+                "SELECT version,external_name,external_version FROM plugin_release WHERE plugin_id=?",
+                ("model.propogation.1",))) == existing_releases | {(imported_version, original["name"], imported_version)}
         model_config = prefix / "plugins/model/conf/model_node.yaml"
         model_config.write_text(f"""instance_name: model_node
 plugin_id: model.propogation.1

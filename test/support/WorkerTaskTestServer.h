@@ -15,6 +15,7 @@
 #include <bthread/bthread.h>
 
 #include "ExecutionFixture.h"
+#include "ScopeExit.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "node_execution_v12.pb.h"
@@ -27,6 +28,7 @@ namespace dcp::test {
 class WorkerTaskTestServer final : public dcp::node::v12::NodeExecutionService
 {
 public:
+    ~WorkerTaskTestServer() override { Stop(); }
     void WorkerProbe(
         google::protobuf::RpcController*, const node::v12::WorkerProbeRequest*,
         node::v12::WorkerProbeResponse* response, google::protobuf::Closure* done
@@ -56,7 +58,10 @@ public:
         lastRequestId = metadata->requestId;
         if (release.valid()) {
             entered.set_value();
-            release.wait();
+            if (release.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
+                controller->SetFailed("测试发布门闩未在期限内放行");
+                return;
+            }
         }
         if (delay > 0) {
             bthread_usleep(static_cast<long long>(delay) * 1000);
@@ -133,7 +138,7 @@ public:
         m_server.Stop(0);
         m_server.Join();
         if (m_streams) {
-            m_streams->WaitDrained(std::chrono::seconds(2));
+            RequireTestDrain(m_streams->WaitDrained(std::chrono::seconds(3)), "WorkerTaskTestServer 接收/完成尾部");
         }
         m_streams.reset();
         m_files.reset();

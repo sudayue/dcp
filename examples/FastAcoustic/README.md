@@ -34,7 +34,8 @@ python3 HttpClientMain.py \
 
 ## Global 风格 C++ 调用端适配
 
-本目录 DcpFastAcoustic.h/.cpp 保留外部原函数参数：JSON 文件路径、TL 缓冲、维度引用及兼容参数。
+本目录 DcpFastAcoustic.h/.cpp 接收五个实际参数：JSON 文件路径、TL 缓冲、深度数引用、距离数引用和输出模式。
+两个未使用的文件名/计数标签占位已删除；调用使用 `DcpFastAcoustic(path, tl, depths, ranges, 0)`。
 声明和定义都直接可读；后续可纳入 Global 的 FastAcoustic.h/.cpp，再显式替换目标 Bellhop 调用。
 本轮不修改正式 Global 调用点，原 RAM/KRAKENC 继续本地执行。
 

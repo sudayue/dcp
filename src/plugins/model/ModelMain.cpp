@@ -92,6 +92,10 @@ std::optional<LoadedPlugin> LoadModel(
         error = "Model 发布身份解析失败：" + identity.message;
         return std::nullopt;
     }
+    if (identity.release->adapter != "model") {
+        error = "Model 宿主只允许装载 adapter=model 的登记发布";
+        return std::nullopt;
+    }
     auto& release = *identity.release;
     dcp::PluginDefinition descriptor;
     descriptor.release.pluginId = std::move(release.pluginId);

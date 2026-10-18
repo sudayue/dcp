@@ -245,9 +245,9 @@ Publishing 是内部结果写入状态，内部查询显示 running，仍保留�
 
 ### 保留、下载和容量
 
-Platform 的成功保留期由代码固定为一小时，在接纳时冻结，从发布完成开始计算，；保留是内部存储策略，不提供另一个 HTTP 获取接口。
+Platform 的成功保留期由代码固定为一小时，JobTable 提交完整成功终态时按同一单调时间点计算到期时间；保留是内部存储策略，不提供另一个 HTTP 获取接口。
 容量不足拒绝新任务；有效成功结果不会为新任务提前淘汰。
-单调时钟控制执行和保留期限，系统时钟只用于对外 Unix 毫秒时间展示。
+单调时钟控制执行和保留期限，Job 内部不再保存无消费者的墙钟时间副本。
 
 保留结果只保存文件身份与有限元数据，不常驻 FD；下载租约首次读取时打开并验证设备/inode，FD 数由下载并发约束。下载租约持有文件和目录独占权。逻辑过期后，内部新获取拒绝；已有读取继续使用完整文件，
 物理文件及额度直到最后读取者退出才释放。墓碑期结束后清理记录。
@@ -274,7 +274,12 @@ PluginDirectory 是实例、租约和可选执行目标的权威。注册先解�
 NodeSession 的 Start/Stop 串行化，初始注册未完成时 Stop 可阻止后台线程发布；控制面重新登记不重放计算。
 本地和远端路径共用 node/NodeSession 的后台生命周期、失租/报告拒绝恢复、
 完整实例报告、同代递增序号和失败退避。App 装配本地值端口，远端 NodeControlClient 只适配节点 RPC；
-同UUID重登继续使用目录保留的容量槽，未排空计算不因失租恢复获得新信用。
+同 UUID 失租后的心跳/报告拒绝；重登记先撤下旧广告，随后完整报告重新检查在线冲突。
+目录保留原容量槽和在途计数，恢复及清扫不能让旧执行获得新信用。
+NodeLease 是不透明、不可复制的释放令牌，NodeReservation 统一拥有 RAII 释放责任；Release 消费令牌，重复消费不扣减。
+执行插件每端点保留最后接纳的冻结身份，Remove/Expire/Clear 只撤销可见性；新 UUID 接管后旧 UUID 在本目录代次隔离。
+当前端点身份与被替换 UUID 各最多 4096 条，满时明确拒绝并保持原路由/信用；不以 TTL、Clear 或任意驱逐重新接纳旧身份。
+仅停止通信、真实排空后销毁目录并创建新节点代次才能重建预算。
 
 PlatformOptions 统一维护代码中的执行准入及广告容量，NodeSessionPolicy 仅承载内部心跳策略，NodeControlClientOptions 独立承载通信期限。
 这些策略不从 YAML 读取；runtime 构造继续验证内部装配及测试注入的数值，不静默修正。PluginCatalog 只有 Reserve 选择算法，PluginDirectory 将预留封装为 move-only
@@ -470,7 +475,8 @@ RPC server 与跨能力绑定及排空顺序。ControlRuntime 完整拥有控制
 ExecutionRuntime 完整拥有插件目录/客户端、本机执行及节点会话，execution 角色另拥有远端控制客户端和子调用代理。
 能力对象留在 application 装配目标，内部必要组件直接拥有。PlatformGeneration 用 variant 拥有一个完整的
 control、execution 或 combined 角色；准备期间的空状态仅表示角色尚未构造完成。combined 直接组合执行与
-控制能力，构造时完成本地端口绑定；完整角色进入整代所有权后才注册 RPC，注册失败仍保留所有服务借用。
+控制能力，控制端仅借用同一 ExecutionRuntime 组合，不能半配置本机执行和发布端口。
+构造时完成本地端口绑定；完整角色进入整代所有权后才注册 RPC，注册失败仍保留所有服务借用。
 三角色各自完整表达启动与排空顺序，生命周期不逐项判断可空能力；缺失能力仅在查询时返回既有默认值。
 combined 的共享 WorkflowService 与 ExecutionReportService 由两个独立的单继承适配器组成，单次注册，
 按调用/取消的来源身份和报告的准确任务来源借用 ControlRuntime 或 ExecutionRuntime 的正式 RPC 适配器。
@@ -604,7 +610,7 @@ ExecutionControlClient 只查询/取消 Node/Plugin 的实际执行；TaskInvoca
 SourceCallbacks.complete 只捕获 Call，通知后仍保留 done；业务捕获析构、同步资源及通信尾部退出后 Permit 最后归还。
 发起异常使用同一完成权交付，保持一次通知；外部保留已关闭 Session 不会延长业务捕获的寿命。
 CloseInvocations 关闭业务发起，保持报告/取消通道；执行和最终退出报告结束后 Close 并 WaitDrained。
-TaskInvocationRpcSupport 构造时固定实例身份、输入限额及具名端口，单次方法只接收标准 RPC 参数，
+TaskInvocationRpcSupport 构造时固定实例身份及授权端口，单次方法只接收标准 RPC 参数，
 维护共同协议格式、请求关联与一次回复；授权仍由 TaskCoordinator/NodeExecutionService 决定。
 本机节点绑定父作用域校验，控制端由 TaskCoordinator 的子调用入口校验；异步回复不借用原请求或适配对象。
 
@@ -704,3 +710,17 @@ Compute 预留同时占节点计算槽、实例计算槽和两者会话槽；Wor
 子调用计算槽暂满时，只保留计入 maxTaskRecords 的准备元数据，按父期限等待释放/目录事件；等待不建子 taskId、不接收正文或占执行槽。
 父取消、节点代次失效或期限到达立即结束准备。会话/记录硬上限耗尽仍明确失败，防止递归 Workflow 父会话与后代互等。
 TaskCoordinator 排空同时等待准备中的子调用；不轮询计算负载，不新增任务重试或重放。
+
+### 2026-10-18 全域整改后的补充合同
+
+- 元数据 RPC 的请求、响应、Controller 和最后归还的 Permit 共用 RpcCall<Request, Response>；固定描述符在构造验证一次。
+- 绑定确认、执行权领取和流握手共用仅收紧规则：min(原期限，本跳发起时刻 + 远端剩余毫秒)，不重复扣本跳耗时，不接受溢出或延长。
+- Source 裸关闭、Fail 和主动取消先领取同一完成权，再在锁外通过回调快照应用一次失败政策；政策异常保留原失败。实际远端结果接管记录与本地失败政策分别维护。完整合法结果接管在外部观察回调之前提交完成权，迟到取消和 ACK 写失败不能改写原结果。
+- Relay 主动停止不等待原业务期限：下游立即关，已建立上游至多保留 50 毫秒停止事实发送尾部；未握手/已拒绝时直接关两端。本地合成失败共用该有限尾部。原握手拒绝保留具体错误至对端处理或原截止时间，不能与主动停止合并。合法终态后，从本端实际处理下游 on_closed 起保留最多 50 毫秒的上游 ACK 入口。缺失 ACK 不产生真实接管事实；已写出的合法失败保持原规范化报告，尚未完成的成功交付按确认超时收口，不能摘除健康插件。重复停止不刷新尾部；同一 Endpoint 的分类门控会阻塞该 consumer 的关闭回调，外部 Close 请求不代表关闭已经被观察。
+- WriteTaskReport 仅编码自身有效的报告；发送流持有冻结合同并核对成功发布/编码/准确实例，接收端独立校验。未知枚举明确拒绝，不能隐式生成 Compute/Public 或未指定阶段。
+- 发布流每次拥有准确实例 Channel，底层复用 brpc 的同实例连接池，不另建无界端点 Channel 缓存。共享调用持有到真实尾部结束。
+- PluginRuntimeOptions 只保存一份 PluginAdvertisement，定义与实际能力共同冻结；作者 WorkflowContext 只取得根/当前 TaskIdentity，执行授权完整绑定仍由运行时维护。
+- HTTP 只将已解析路由、拥有型正文、编码、单调时间和停止/移交能力交给 Gateway，原方法/路径/头仅在边界使用。
+- Model 宿主在加载库前要求静态发布 adapter=model；包读取期目录/派生名/旧算法列表不进入长期包对象。Model 原有两种 ABI 和实际动态库执行能力保留。
+
+以上是当前设计合同，实际验证范围和未完成项以本轮整改计划及 docs/verification.md 最新记录为准。

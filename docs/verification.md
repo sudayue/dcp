@@ -1,5 +1,73 @@
 # DCP 验证约定
 
+
+## 2026-10-18：外部copy范围修正后的DCP整改
+
+resources/fastaf本轮内核改动及专属测试已全部撤回，目录逐文件等于初始基线/HEAD。
+当前为45项DCP保留整改、12项外部上游待办、1项SP14范围撤销。恢复后的Debug/Release各自完整112/112、17目标ASan/UBSan整体通过；源SHA无漂移。
+新日志及完整argv/环境/摘要位于build/verification/design-remediation-2026-10-18/external-copy-boundary/，入口为final-validation.json。
+此前48数值对照、19数学TU分析和全域<=5参数结论仅属于撤回前代码，不作为当前源码证明。
+范围与逐项状态见[主计划第11.12节](DCP_1018_全域数据结构与API设计审查及整改计划.md)及
+[外部copy边界修正](reviews/design-audit-2026-10-18/external-copy-boundary.md)。
+
+
+
+| 当前边界的实际验证 | 结果 | 证据（external-copy-boundary目录） |
+|---|---|---|
+| 按CTest目录构建全部消费者；在原UID/独立网络中运行scripts/run_tests.py debug --suite all -- --parallel 2 | Debug完整112/112，源SHA无漂移 | debug-complete-result.json、debug-complete-{build,tests}.log |
+| 同样构建Release并运行scripts/run_tests.py release --suite all -- --parallel 2 | Release完整112/112，源SHA无漂移 | release-complete-result.json、release-complete-{build,tests}.log |
+| 重建17风险目标，ctest --test-dir build/fast-acoustic-asan --output-on-failure --parallel 2 -R 精确17目标 | ASan/UBSan整体17/17，源SHA无漂移 | asan-complete-result.json及其完整argv/env |
+| scripts/verify.py format 本轮98份DCP C++文件；check-target-dependencies.py分别检查debug/release | 全部通过，外部copy未纳入格式扩域 | gates.json、format-selection.json、format.log、*-dependency-guard.log |
+| 剥离既有身份解析/注释/格式差异的拟提交源码快照，以真实编译参数-fsyntax-only检查5个关键TU | ModelMain、FastAcousticMain、PluginIdentityResolver、NodeExecutionService、TaskCoordinator均通过；该检查不冒充完整运行测试 | commit-snapshot-syntax.json |
+
+当前Git范围仅包含45项DCP实现和对应测试、文档；resources/fastaf无差异。既有身份解析函数化、ExecutionAdmission注释、
+ExecutionCall格式和旧架构报告不纳入。4个混合文件按初始SHA恢复的基线剥离既有差异后精确暂存；工作区原内容保留。
+
+## 2026-10-18：全域整改撤回前的历史验证（已被外部copy范围修正替代）
+
+> 下表日志对应撤回外部内核修改前的源码；不代表当前58项全部实施或当前数学/AST验收。
+
+
+本轮基线`7c0b94273963f69f6fabb8c9f5cfbfcda5452428`加已有工作区，Linux x86_64。
+6项P1、30项P2、22项P3全部实施并完成正式消费者迁移。
+[主计划第11.11节](DCP_1018_全域数据结构与API设计审查及整改计划.md)记录批次、设计与验证；
+[最终逐项结果](reviews/design-audit-2026-10-18/remediation-results.md)和
+[结构化状态](reviews/design-audit-2026-10-18/remediation-status.json)保存每项原问题、代码证据、验收条件及实际目标。
+此前日期相同的其它阶段保持历史含义，不能混用通过结果。
+
+证据根为`build/verification/design-remediation-2026-10-18/`，聚合入口`final-validation.json`；
+每个`*-complete-result.json`保存实际argv、环境、完整目标、退出码及执行前后源码摘要。
+
+| 实际范围/命令 | 结果 | 日志/机器记录 |
+|---|---|---|
+| 构建入口已配置环境后`cmake --build build/{debug,release} --parallel 4 --target <全部CTest消费者>`；`scripts/run_tests.py {debug,release} --suite all -- --parallel 2` | 两配置都执行112目标并通过111项；唯一失败是新增DirectDelivery测试错误门控前提，生产实现不变。修正该测试、分别重编译补测1/1后，各112个唯一目标均有最终通过证据。没有声称一次完整112/112 | debug/release-complete-{build,tests}.log、*-complete-result.json、*-direct-final-{build,tests}.log |
+| 正式组件包系统目标：两配置全量中的`dcp_scripts_component_packages_test` | 完整包、安装/回滚、combined/control/execution角色、实际计算、升级/卸载通过；严格保留既有发布元数据冲突拒绝负例，以独立新版本验证新增正例 | debug/release-complete-tests.log |
+| `cmake --build build/fast-acoustic-asan --parallel 2 --target <17个风险目标>`及`ctest --test-dir build/fast-acoustic-asan --output-on-failure --parallel 2 -R <精确17目标>` | 最终整体17/17，34.27秒，源码无漂移 | asan-complete-{build,tests}.log、asan-complete-result.json |
+| 最终Debug正式数值程序与冻结P2原程序的48组输入 | BTL1头和正文逐字节一致，最大绝对误差0；稀疏/近源、非零W/F衰减、32材料组合与真实Eigen搜索另有独立缺陷回归 | final-numeric-comparison.json；两个*-final/comparison.json |
+| 独立外部消费者真实入口重编译示例与两客户端 | 协议9/9、combined/control_execution各13场景，25.321秒，退出0；Global桥只读，DCP消费者编译无诊断 | sp15-external-final.json/.log |
+| `scripts/verify.py format <142个本轮C++文件>`，随后单独复核最终DirectDelivery测试 | LLVM18格式通过 | final-all-format-selection.json、final-all-format.log、final-direct-format.json |
+| 相关生产TU及19个数学TU的`scripts/verify.py tidy --mode debug <实际单元>` | 阻断已修复并复验；未关闭检查，保留既有提示，不声称全仓零告警 | final-validation.json列出各轮日志；数学详见`build/verification/fastaf-remediation/math-final-validation.json` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`及release | 两配置生产禁链、真实头依赖、独立测试链接/动态库门禁通过 | final-dependency-guards.json、final-*-dependency-guard.log |
+| 当前全域AST+文件SHA；43个Python文件显式参数门禁；独立benchmark CLI | 183配置0解析错误、342文件/22,121符号无遗漏；2,610个自有API、658组有参lambda最多5参，Python无超限；两个CLI探针58/58 | `docs/reviews/design-audit-2026-10-18/final-coverage.json`，final-python-parameter-check.json、support-benchmark-probe.json |
+
+ASan实际环境为`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1`、
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`和
+`LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp`。
+HTTP线程断言传播追加6个真实错误请求反例，failure/success模式均明确使主unittest失败；记录于sp13-error-propagation.json。
+
+17个目标包含JobService、TaskCoordinator、NodeExecutionClient、NodeDirectory、NodeTaskRpcBinding、RuntimeDb、
+NodeExecutionService、ExecutionInstance/OutcomeFlow、PluginRuntime/Workflow/TaskDelivery、TaskStream/DirectDelivery及三声学目标；
+精确目标名和正则见asan-complete-result.json。Conan依赖未重新插桩，未新增抑制。
+
+为保留用户已运行的默认端口服务，全量系统与外部HTTP入口使用：
+`unshare --user --map-current-user --net --keep-caps sh -c 'ip link set lo up && exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all <实际命令>'`。
+映射原UID/GID，撤销额外capabilities后运行，未以root绕过只读/失败路径测试。
+旧失败日志均保留；最后仅测试门控改动的SHA及生产不漂移记录在final-validation.json。
+
+边界：当前Linux x86_64实际配置以外的条件编译/aarch64、全仓TSan、真实Docker及生产部署、全部科学输入和性能测量未覆盖。
+Docker脚本失败/竞争使用真实shell与临时命令替身；CLI探针不作性能结论。
+本轮计划内无未完成项，未提交、推送或部署。
+
 ## 2026-10-18：唯一输入流头与固定结果上限（L0～L2）
 
 基线 `9aee1038`，计划提交 `5fbcecdb`，完整实现 `1466fcfc`；Linux x86_64。

@@ -39,7 +39,7 @@ enum class RuntimeDbInitResult
 /**
  * @brief 本机运行状态投影数据库
  *
- * 单个 SQLite 连接由内部互斥量串行使用。Initialize仅重建版本与受管标记匹配的格式7/8投影，并以
+ * 单个 SQLite 连接由内部互斥量串行使用。Initialize仅重建版本与受管标记匹配的格式7/8/9投影，并以
  * ready=0 重建；调用方在全部核心服务启动后设置 ready=1，在开始停止时先
  * 设置 ready=0。写失败会将投影标记为不可用，但不会影响业务状态。
  */
@@ -54,13 +54,13 @@ public:
     RuntimeDb(const RuntimeDb&) = delete;
     RuntimeDb& operator=(const RuntimeDb&) = delete;
 
-    /** @brief 核验格式7/8与受管标记后重建为格式8、ready=0；未知或标记不匹配的文件保持原样。 */
+    /** @brief 核验格式7/8/9与受管标记后重建为格式9、ready=0；未知或标记不匹配的文件保持原样。 */
     RuntimeDbInitResult Initialize(int ownerPid);
 
     /** @brief 更新进程就绪状态 */
     bool SetReady(bool ready);
 
-    /** @brief 单事务对账权威快照，缺失会话标记离线；失败可重试并修复 Schema。 */
+    /** @brief 单事务对账权威快照，缺失会话标记离线；未提交退出（含异常）回滚，失败可重试。 */
     bool ReconcileNodes(const std::vector<NodeSnapshot>& workers);
 
     /** @brief 关闭连接；可重复调用 */
@@ -77,7 +77,6 @@ private:
     bool BeginLocked();
     bool CommitLocked();
     bool StepDoneLocked(sqlite3_stmt* statement, const char* what);
-    void RollbackLocked();
     void MarkUnavailableLocked();
     void CloseLocked();
 

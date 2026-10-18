@@ -7,15 +7,14 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "AcousticHttpBridge.h"
 
-size_t DcpFastAcoustic(
-    const char* inputJson, double* tlOut, int& depthCount, int& rangeCount, std::string, std::string, int outputMode
-)
+size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, int& rangeCount, int outputMode)
 {
     if (!inputJson || !tlOut || outputMode != 0) {
         throw std::invalid_argument("DCP：需要 JSON 文件、TL 缓冲区及 outputMode=0");
@@ -103,7 +102,7 @@ size_t DcpFastAcoustic(
             throw std::runtime_error("DCP：TL 包含非有限数值");
         }
     }
-    // 原签名没有容量参数；调用者须按同一 JSON 网格分配。全部成功后再交付，失败不改输出。
+    // 调用者须按同一 JSON 网格分配容量。全部成功后再交付，失败不改输出。
     std::copy(field.begin(), field.end(), tlOut);
     depthCount = static_cast<int>(depths);
     rangeCount = static_cast<int>(ranges);

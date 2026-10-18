@@ -11,7 +11,7 @@ namespace dcp {
 class NodeSlot
 {
     friend class NodeDirectory;
-    friend struct NodeLease;
+    friend class NodeLease;
     std::string m_endpoint;
     std::string m_instanceId;
     std::uint32_t m_capacity = 0;
@@ -24,25 +24,28 @@ class NodeSlot
 class NodePluginSlot
 {
     friend class NodeDirectory;
-    friend struct NodeLease;
+    friend class NodeLease;
     PluginInstanceAdvertisement m_instance;
     std::string m_nodeInstanceId;
     std::size_t m_active = 0;
     std::size_t m_computeActive = 0;
 };
 
+NodeLease::NodeLease(std::shared_ptr<NodeSlot> slot, std::shared_ptr<NodePluginSlot> pluginSlot, bool compute) noexcept
+    : m_slot(std::move(slot))
+    , m_pluginSlot(std::move(pluginSlot))
+    , m_compute(compute)
+{
+}
+
 NodeDispatchTarget NodeLease::Target() const
 {
-    if (!slot || !pluginSlot) {
+    if (!m_slot || !m_pluginSlot) {
         return {};
     }
     return {
-        slot->m_endpoint,
-        slot->m_instanceId,
-        pluginSlot->m_instance.advertisement.definition,
-        pluginSlot->m_instance.instanceId,
-        pluginSlot->m_instance.rpcEndpoint,
-        pluginSlot->m_instance.advertisement.capabilities
+        m_slot->m_endpoint, m_slot->m_instanceId, m_pluginSlot->m_instance.advertisement.definition,
+        m_pluginSlot->m_instance.instanceId, m_pluginSlot->m_instance.advertisement.capabilities
     };
 }
 
@@ -65,6 +68,8 @@ std::shared_ptr<NodeSlot> NodeDirectory::MakeWorkerSlot(
     const auto existing = m_nodeSlots.find(key);
     if (existing != m_nodeSlots.end()) {
         if (auto slot = existing->second.lock()) {
+            slot->m_capacity = capacity;
+            slot->m_computeCapacity = computeCapacity;
             return slot;
         }
     }
@@ -90,37 +95,49 @@ NodeRegistrationChange NodeDirectory::RegisterNode(
     auto workerIterator = m_workers.find(endpoint);
     if (workerIterator != m_workers.end() && workerIterator->second.instanceId == nodeInstanceId) {
         WorkerState& state = workerIterator->second;
+        const bool recovering = IsExpired(state, now);
+        if (recovering) {
+            // 失租期间其他节点可能已发布不相容合同，旧广告不能随登记或心跳复活。
+            // 槽位及已有预留仍由原对象持有，完整新报告通过后才重新加入路由。
+            RemoveWorkerRoutes(state);
+            state.hasPluginReport = false;
+            state.reportedInstances.clear();
+            ++m_projectionSequence;
+        }
         state.lastHeartbeatAt = now;
         const bool capacityChanged =
-            !state.slot || state.slot->m_capacity != capacity || state.slot->m_computeCapacity != computeCapacity;
-        if (state.slot == nullptr) {
-            state.slot = MakeWorkerSlot(endpoint, nodeInstanceId, capacity, computeCapacity);
-        } else {
-            state.slot->m_capacity = capacity;
-            state.slot->m_computeCapacity = computeCapacity;
-        }
-        return {{true, std::nullopt}, capacityChanged};
+            state.slot->m_capacity != capacity || state.slot->m_computeCapacity != computeCapacity;
+        state.slot->m_capacity = capacity;
+        state.slot->m_computeCapacity = computeCapacity;
+        return {{true, std::nullopt}, recovering || capacityChanged};
     }
 
     if (workerIterator != m_workers.end()) {
         replacedSession = NodeSessionIdentity{endpoint, workerIterator->second.instanceId};
-        RemoveWorkerRoutes(workerIterator->second);
     }
-
     WorkerState state;
     state.instanceId = nodeInstanceId;
     state.lastHeartbeatAt = now;
     state.slot = MakeWorkerSlot(endpoint, nodeInstanceId, capacity, computeCapacity);
+    decltype(m_workers) prepared;
+    prepared.emplace(endpoint, std::move(state));
+    NodeRegistrationChange result{{true, std::move(replacedSession)}, true};
+    m_workers.reserve(m_workers.size() + 1);
+    workerIterator = m_workers.find(endpoint);
+    if (workerIterator != m_workers.end()) {
+        RemoveWorkerRoutes(workerIterator->second);
+        m_workers.erase(workerIterator);
+    }
+    m_workers.insert(prepared.extract(prepared.begin()));
     ++m_projectionSequence;
-    m_workers[endpoint] = std::move(state);
-
-    return {{true, replacedSession}, true};
+    return result;
 }
 
 bool NodeDirectory::TouchNode(const NodeSessionIdentity& session, NodeServiceTimePoint now)
 {
     const auto worker = m_workers.find(session.endpoint);
-    if (worker == m_workers.end() || worker->second.instanceId != session.instanceId) {
+    if (worker == m_workers.end() || worker->second.instanceId != session.instanceId ||
+        IsExpired(worker->second, now)) {
         return false;
     }
     worker->second.lastHeartbeatAt = now;
@@ -130,8 +147,9 @@ bool NodeDirectory::TouchNode(const NodeSessionIdentity& session, NodeServiceTim
 NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport& report, NodeServiceTimePoint now)
 {
     const auto worker = m_workers.find(report.session.endpoint);
-    if (worker == m_workers.end() || worker->second.instanceId != report.session.instanceId) {
-        return {false, "节点实例未登记或已经替换"};
+    if (worker == m_workers.end() || worker->second.instanceId != report.session.instanceId ||
+        IsExpired(worker->second, now)) {
+        return {false, "节点实例未登记、已经替换或已失租"};
     }
     if (report.reportSequence == 0 || report.reportSequence <= worker->second.reportSequence) {
         return {false, "插件报告源序号为零或已经过时"};
@@ -203,17 +221,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
             }
         }
     }
-    for (const auto& slot : prepared) {
-        m_pluginSlots[slot->m_instance.instanceId] = slot;
-    }
-    auto& state = worker->second;
-    RemoveWorkerRoutes(state);
-    state.reportedInstances = std::move(prepared);
-    state.hasPluginReport = true;
-    state.reportSequence = report.reportSequence;
-    AddWorkerRoutes(state);
-    ++m_projectionSequence;
-    return {true, "完整插件实例集合已应用"};
+    return CommitReport(worker->second, std::move(prepared), report.reportSequence);
 }
 
 std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
@@ -255,8 +263,9 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                 const auto active = compute ? plugin->m_computeActive : plugin->m_active;
                 const auto capacity =
                     compute ? advertisement.capabilities.maxRunning : advertisement.capabilities.maxLiveSessions;
-                const auto& minimumCapabilities = minimum.pluginSlot->m_instance.advertisement.capabilities;
-                const auto minimumActive = compute ? minimum.pluginSlot->m_computeActive : minimum.pluginSlot->m_active;
+                const auto& minimumCapabilities = minimum.m_pluginSlot->m_instance.advertisement.capabilities;
+                const auto minimumActive =
+                    compute ? minimum.m_pluginSlot->m_computeActive : minimum.m_pluginSlot->m_active;
                 const auto minimumCapacity =
                     compute ? minimumCapabilities.maxRunning : minimumCapabilities.maxLiveSessions;
                 const auto load = static_cast<long double>(active) / capacity;
@@ -270,8 +279,8 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                     const auto nodeLoad = static_cast<long double>(compute ? node->m_computeActive : node->m_active) /
                                           (compute ? node->m_computeCapacity : node->m_capacity);
                     const auto minimumNodeLoad =
-                        static_cast<long double>(compute ? minimum.slot->m_computeActive : minimum.slot->m_active) /
-                        (compute ? minimum.slot->m_computeCapacity : minimum.slot->m_capacity);
+                        static_cast<long double>(compute ? minimum.m_slot->m_computeActive : minimum.m_slot->m_active) /
+                        (compute ? minimum.m_slot->m_computeCapacity : minimum.m_slot->m_capacity);
                     if (nodeLoad > minimumNodeLoad) {
                         continue;
                     }
@@ -280,7 +289,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                     }
                 }
             }
-            candidates.push_back({node, plugin, compute});
+            candidates.push_back(NodeLease(node, plugin, compute));
         }
     }
     if (candidates.empty()) {
@@ -289,12 +298,12 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
         }
         return hasSessionCapacity ? ReserveFailure::kUnavailable : ReserveFailure::kCapacity;
     }
-    auto selected = candidates[bucket.roundRobinCursor++ % candidates.size()];
-    ++selected.slot->m_active;
-    ++selected.pluginSlot->m_active;
-    if (selected.compute) {
-        ++selected.slot->m_computeActive;
-        ++selected.pluginSlot->m_computeActive;
+    auto selected = std::move(candidates[bucket.roundRobinCursor++ % candidates.size()]);
+    ++selected.m_slot->m_active;
+    ++selected.m_pluginSlot->m_active;
+    if (selected.m_compute) {
+        ++selected.m_slot->m_computeActive;
+        ++selected.m_pluginSlot->m_computeActive;
     }
     return selected;
 }
@@ -585,87 +594,158 @@ std::vector<NodeSessionIdentity> NodeDirectory::ExpireSessions(NodeServiceTimePo
     if (m_heartbeatTimeout == std::chrono::milliseconds::max()) {
         return expiredWorkers;
     }
-
-    for (auto workerIterator = m_workers.begin(); workerIterator != m_workers.end();) {
-        if (!IsExpired(workerIterator->second, now)) {
-            ++workerIterator;
-            continue;
+    // 返回事件全部准备好后再撤销权威状态，避免分配失败丢失已移除会话的通知。
+    for (const auto& [endpoint, state] : m_workers) {
+        if (IsExpired(state, now)) {
+            expiredWorkers.push_back({endpoint, state.instanceId});
         }
-        expiredWorkers.push_back({workerIterator->first, workerIterator->second.instanceId});
+    }
+    for (const auto& session : expiredWorkers) {
+        const auto worker = m_workers.find(session.endpoint);
+        RemoveWorkerRoutes(worker->second);
+        m_workers.erase(worker);
         ++m_projectionSequence;
-        RemoveWorkerRoutes(workerIterator->second);
-        workerIterator = m_workers.erase(workerIterator);
     }
     return expiredWorkers;
 }
 
-void NodeDirectory::AddWorkerRoutes(const WorkerState& state)
+NodePluginReportResult NodeDirectory::CommitReport(
+    WorkerState& state, std::vector<std::shared_ptr<NodePluginSlot>> instances, std::uint64_t reportSequence
+)
 {
-    if (!state.hasPluginReport || state.slot == nullptr) {
-        return;
-    }
-
+    // 仅准备此节点旧/新报告涉及的发布桶和插件版本索引，不复制完整目录。
+    decltype(m_workersByRelease) preparedRoutes;
+    const auto prepareRoute = [&](const PluginRelease& release) -> WorkerRouteBucket& {
+        const auto key = std::make_pair(release.pluginId, release.version);
+        const auto current = m_workersByRelease.find(key);
+        return preparedRoutes.emplace(key, current == m_workersByRelease.end() ? WorkerRouteBucket{} : current->second)
+            .first->second;
+    };
     for (const auto& plugin : state.reportedInstances) {
-        const auto& descriptor = plugin->m_instance.advertisement.definition;
-        auto& workers = m_workersByRelease[{descriptor.release.pluginId, descriptor.release.version}].workers;
-        m_versions[descriptor.release.pluginId][descriptor.release.version].insert(descriptor.release.version);
-        if (std::find(workers.begin(), workers.end(), state.slot) != workers.end()) {
-            continue;
-        }
-        const auto insertion = std::lower_bound(
-            workers.begin(), workers.end(), state.slot,
-            [](const std::shared_ptr<NodeSlot>& left, const std::shared_ptr<NodeSlot>& right) {
-                return left->m_endpoint < right->m_endpoint;
-            }
-        );
-        workers.insert(insertion, state.slot);
+        auto& workers = prepareRoute(plugin->m_instance.advertisement.definition.release).workers;
+        workers.erase(std::remove(workers.begin(), workers.end(), state.slot), workers.end());
     }
+    for (const auto& plugin : instances) {
+        auto& workers = prepareRoute(plugin->m_instance.advertisement.definition.release).workers;
+        if (std::find(workers.begin(), workers.end(), state.slot) == workers.end()) {
+            const auto insertion =
+                std::lower_bound(workers.begin(), workers.end(), state.slot, [](const auto& left, const auto& right) {
+                    return left->m_endpoint < right->m_endpoint;
+                });
+            workers.insert(insertion, state.slot);
+        }
+    }
+    decltype(m_versions) preparedVersions;
+    for (const auto& [release, bucket] : preparedRoutes) {
+        const auto current = m_versions.find(release.first);
+        auto& versions =
+            preparedVersions
+                .emplace(
+                    release.first, current == m_versions.end() ? decltype(m_versions)::mapped_type{} : current->second
+                )
+                .first->second;
+        if (bucket.workers.empty()) {
+            const auto equivalent = versions.find(release.second);
+            if (equivalent != versions.end()) {
+                equivalent->second.erase(release.second);
+                if (equivalent->second.empty()) {
+                    versions.erase(equivalent);
+                }
+            }
+        } else {
+            versions[release.second].insert(release.second);
+        }
+    }
+    decltype(m_pluginSlots) preparedSlots;
+    for (const auto& slot : instances) {
+        preparedSlots.emplace(slot->m_instance.instanceId, slot);
+    }
+    NodePluginReportResult result{true, "完整插件实例集合已应用"};
+    m_pluginSlots.reserve(m_pluginSlots.size() + preparedSlots.size());
+
+    // 下方只转移已分配节点或交换容器；共享槽不变，旧预留仍指向准确原实例。
+    while (!preparedSlots.empty()) {
+        auto slot = preparedSlots.begin();
+        m_pluginSlots.erase(slot->first);
+        m_pluginSlots.insert(preparedSlots.extract(slot));
+    }
+    while (!preparedRoutes.empty()) {
+        auto prepared = preparedRoutes.begin();
+        const auto current = m_workersByRelease.find(prepared->first);
+        if (prepared->second.workers.empty()) {
+            m_workersByRelease.erase(prepared->first);
+            preparedRoutes.erase(prepared);
+        } else if (current != m_workersByRelease.end()) {
+            current->second.workers.swap(prepared->second.workers);
+            preparedRoutes.erase(prepared);
+        } else {
+            m_workersByRelease.insert(preparedRoutes.extract(prepared));
+        }
+    }
+    while (!preparedVersions.empty()) {
+        auto prepared = preparedVersions.begin();
+        const auto current = m_versions.find(prepared->first);
+        if (prepared->second.empty()) {
+            m_versions.erase(prepared->first);
+            preparedVersions.erase(prepared);
+        } else if (current != m_versions.end()) {
+            current->second.swap(prepared->second);
+            preparedVersions.erase(prepared);
+        } else {
+            m_versions.insert(preparedVersions.extract(prepared));
+        }
+    }
+    state.reportedInstances.swap(instances);
+    state.hasPluginReport = true;
+    state.reportSequence = reportSequence;
+    ++m_projectionSequence;
+    return result;
 }
 
 void NodeDirectory::RemoveWorkerRoutes(const WorkerState& state)
 {
-    if (!state.hasPluginReport || state.slot == nullptr) {
+    if (!state.hasPluginReport) {
         return;
     }
-
-    for (const auto& plugin : state.reportedInstances) {
-        const auto& descriptor = plugin->m_instance.advertisement.definition;
-        const auto found = m_workersByRelease.find({descriptor.release.pluginId, descriptor.release.version});
-        if (found == m_workersByRelease.end()) {
+    // 直接使用索引中已拥有的键，撤销提交不再复制字符串或分配临时发布键。
+    for (auto route = m_workersByRelease.begin(); route != m_workersByRelease.end();) {
+        auto& workers = route->second.workers;
+        workers.erase(std::remove(workers.begin(), workers.end(), state.slot), workers.end());
+        if (!workers.empty()) {
+            ++route;
             continue;
         }
-        auto& workers = found->second.workers;
-        workers.erase(std::remove(workers.begin(), workers.end(), state.slot), workers.end());
-        if (workers.empty()) {
-            m_workersByRelease.erase(found);
-            auto versions = m_versions.find(descriptor.release.pluginId);
-            if (versions != m_versions.end()) {
-                auto equivalent = versions->second.find(descriptor.release.version);
-                if (equivalent != versions->second.end()) {
-                    equivalent->second.erase(descriptor.release.version);
-                    if (equivalent->second.empty()) {
-                        versions->second.erase(equivalent);
-                    }
-                }
-                if (versions->second.empty()) {
-                    m_versions.erase(versions);
+        const auto& release = route->first;
+        const auto versions = m_versions.find(release.first);
+        if (versions != m_versions.end()) {
+            const auto equivalent = versions->second.find(release.second);
+            if (equivalent != versions->second.end()) {
+                equivalent->second.erase(release.second);
+                if (equivalent->second.empty()) {
+                    versions->second.erase(equivalent);
                 }
             }
+            if (versions->second.empty()) {
+                m_versions.erase(versions);
+            }
         }
+        route = m_workersByRelease.erase(route);
     }
 }
 
-void NodeDirectory::Release(const NodeLease& lease) noexcept
+void NodeDirectory::Release(NodeLease&& lease) noexcept
 {
-    if (lease.compute) {
-        --lease.slot->m_computeActive;
-        --lease.pluginSlot->m_computeActive;
+    if (!lease.m_slot || !lease.m_pluginSlot) {
+        return;
     }
-    if (lease.slot && lease.slot->m_active != 0) {
-        --lease.slot->m_active;
+    if (lease.m_compute) {
+        --lease.m_slot->m_computeActive;
+        --lease.m_pluginSlot->m_computeActive;
     }
-    if (lease.pluginSlot && lease.pluginSlot->m_active != 0) {
-        --lease.pluginSlot->m_active;
-    }
+    --lease.m_slot->m_active;
+    --lease.m_pluginSlot->m_active;
+    lease.m_slot.reset();
+    lease.m_pluginSlot.reset();
 }
+
 }  // namespace dcp

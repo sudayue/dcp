@@ -25,6 +25,7 @@
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/DirectDeliveryNode.h"
 #include "support/ExecutionFixture.h"
+#include "support/ScopeExit.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 #include "transport/TaskStream.h"
@@ -113,13 +114,13 @@ protected:
         options.shutdown = m_shutdown;
         options.executionTimeout = 0ms;
         PluginRuntimeOptions runtime;
-        runtime.descriptor = m_descriptor;
+        runtime.advertisement.definition = m_descriptor;
         runtime.instanceId = m_instance;
         runtime.instanceName = "直接交付测试";
-        runtime.policy.maxRunning = options.maxRunning;
-        runtime.policy.maxLiveSessions = 2;
-        runtime.policy.enabledOperations = {{"echo.copy", options.maxPayloadSize, resultLimit}};
-        options.enabledOperations = runtime.policy.enabledOperations;
+        runtime.advertisement.capabilities.maxRunning = options.maxRunning;
+        runtime.advertisement.capabilities.maxLiveSessions = 2;
+        runtime.advertisement.capabilities.enabledOperations = {{"echo.copy", options.maxPayloadSize, resultLimit}};
+        options.enabledOperations = runtime.advertisement.capabilities.enabledOperations;
         runtime.executions = std::make_shared<ExecutionTracker>();
         runtime.admission = std::make_shared<RuntimeAdmission>(2, 8 * payload::kChunkBytes);
         runtime.activity = std::make_shared<RuntimeActivity>(1);
@@ -134,26 +135,43 @@ protected:
     }
     void TearDown() override
     {
-        {
+        if (m_gate) {
             std::lock_guard<std::mutex> lock(m_gate->mutex);
             m_gate->blocked = false;
             m_gate->changed.notify_all();
         }
-        m_shutdown->Request(2s);
+        if (m_shutdown) {
+            m_shutdown->Request(2s);
+        }
         if (m_delivery) {
             m_delivery->CloseAdmission();
         }
-        m_runtime->RequestStop();
-        m_streams->Close();
-        m_sourceStreams->Close();
-        EXPECT_TRUE(m_streams->WaitDrained(2s));
-        EXPECT_TRUE(m_sourceStreams->WaitDrained(2s));
-        EXPECT_TRUE(m_runtime->WaitStopped());
-        if (m_delivery) {
-            EXPECT_TRUE(m_delivery->WaitDrained(2s));
+        if (m_runtime) {
+            m_runtime->RequestStop();
         }
-        m_client->Close();
-        EXPECT_TRUE(m_client->WaitDrained(2s));
+        if (m_streams) {
+            m_streams->Close();
+            test::RequireTestDrain(m_streams->WaitDrained(2s), "插件交付执行流");
+        }
+        if (m_sourceStreams) {
+            m_sourceStreams->Close();
+            test::RequireTestDrain(m_sourceStreams->WaitDrained(2s), "插件交付来源流");
+        }
+        if (m_runtime) {
+            test::RequireTestDrain(m_runtime->WaitStopped(), "插件交付运行时");
+        }
+        if (m_delivery) {
+            test::RequireTestDrain(m_delivery->WaitDrained(2s), "插件交付结果确认");
+        }
+        if (m_client) {
+            m_client->Close();
+            test::RequireTestDrain(m_client->WaitDrained(2s), "插件交付控制客户端");
+        }
+        // 已接管结果的确认独立于执行流关闭；先排空插件确认，再停止其借用的节点服务。
+        if (m_node) {
+            m_node->Close();
+            test::RequireTestDrain(m_node->WaitDrained(2s), "插件交付来源回调");
+        }
         m_server.Stop(0);
         m_server.Join();
         m_rpc.reset();
@@ -388,6 +406,55 @@ TEST_F(PluginTaskDeliveryTest, ResultConfirmationSurvivesCalculationDeadlineWith
     ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
     EXPECT_EQ(m_calls->load(), 1);
     EXPECT_EQ(m_node->authorizations.load(), 1);
+}
+
+TEST_F(PluginTaskDeliveryTest, ClosingTheNodeWaitsItsOwnAcknowledgementTailAndKeepsSharedStreamsOpen)
+{
+    auto received = std::make_shared<std::promise<void>>();
+    auto accepting = received->get_future();
+    std::promise<void> release;
+    auto allowed = release.get_future().share();
+    bool wasReleased = false;
+    test::ScopeExit cleanup([&] {
+        if (!wasReleased) {
+            release.set_value();
+        }
+        m_node->Close();
+        test::RequireTestDrain(m_node->WaitDrained(3s), "关闭节点后的ACK捕获");
+    });
+    m_node->beforeResultAcknowledgement = [received, allowed](const TaskReport&) {
+        received->set_value();
+        allowed.wait();
+    };
+    Publish("ack-tail");
+    auto result = m_node->result->get_future();
+    Start();
+    ASSERT_EQ(accepting.wait_for(2s), std::future_status::ready);
+    // 来源主动离线后不再提供元数据确认；为插件保留独立、有界的确认清理期限。
+    m_shutdown->Request(1s);
+    m_node->Close();
+    EXPECT_FALSE(m_node->WaitDrained(10ms));
+    // 节点只能取消自己的会话；其它使用者仍可在同一 TaskStream 创建流。
+    brpc::Controller independentController;
+    TaskStreamContract contract;
+    contract.request = {GenerateUuidV4(), 0, 1, 1, Clock::now() + 1s};
+    contract.selection = {m_descriptor.release, "echo.copy"};
+    contract.inputEncoding = PayloadEncoding::kProtobuf;
+    contract.outputEncoding = PayloadEncoding::kProtobuf;
+    contract.pluginInstanceId = m_instance;
+    TaskStreamSourceCallbacks callbacks;
+    callbacks.complete = [](TaskOutcome) {};
+    auto independent =
+        m_sourceStreams->Create(independentController, contract, payload::Payload(""), std::move(callbacks));
+    ASSERT_TRUE(independent);
+    independent->Cancel();
+    independent.reset();
+    wasReleased = true;
+    release.set_value();
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_TRUE(m_node->WaitDrained(2s));
+    EXPECT_TRUE(m_sourceStreams->WaitDrained(2s));
 }
 
 TEST_F(PluginTaskDeliveryTest, ReceivedSuccessSurvivesLostAcknowledgementAndTransportFailure)

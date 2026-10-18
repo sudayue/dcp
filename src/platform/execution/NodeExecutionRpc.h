@@ -8,12 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <string>
 #include <utility>
-
-#include <bthread/mutex.h>
 
 #include "NodeExecutionService.h"
 #include "contracts/ExecutionCall.h"
@@ -63,17 +60,13 @@ public:
 
 private:
     dcp::NodeExecutionService& m_tasks;
-    std::shared_ptr<brpc::Channel> GetChannel(const std::string& endpoint, const std::string& instanceId);
+    static std::shared_ptr<brpc::Channel> CreateChannel(const std::string& endpoint, const std::string& instanceId);
     std::variant<TaskStreamContract, TaskReport> OpenTask(
         const std::shared_ptr<dcp::NodeExecutionService::Task>& task, TaskRelay::Session& relay,
         TaskStreamContract contract
     );
-    bthread::Mutex m_channelMutex;
-    // 同 endpoint 仅缓存最近使用的实例；旧 RPC 通过自己的 shared_ptr 保持旧 Channel。
-    std::map<std::string, std::pair<std::string, std::shared_ptr<brpc::Channel>>> m_channels;
     TaskRelay m_relay;
     std::string m_nodeInstanceId;
-    std::uint32_t m_capacity;
     std::size_t m_maxInputSize;
     std::atomic<bool> m_ready{false};
 };

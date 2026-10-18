@@ -142,9 +142,7 @@ TEST(ExecutionWireContractTest, DeliveredSummaryPreservesLengthEncodingAndActual
 {
     const auto metadata = Authorization();
     task::v12::DeliveryOutcome response;
-    WriteTaskReport(
-        metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, SuccessfulReport(), &response
-    );
+    WriteTaskReport(metadata.requestId, SuccessfulReport(), &response);
     EXPECT_TRUE(response.has_delivered());
     EXPECT_FALSE(response.has_error());
     const auto result = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
@@ -166,9 +164,7 @@ TEST(ExecutionWireContractTest, FailurePreservesExternalCodeUncertaintyAndBinary
         "算法仍可能继续"
     };
     task::v12::DeliveryOutcome response;
-    WriteTaskReport(
-        metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, failure, &response
-    );
+    WriteTaskReport(metadata.requestId, failure, &response);
     EXPECT_FALSE(response.has_delivered());
     const auto result = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
     EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
@@ -181,9 +177,7 @@ TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultEncodingAn
 {
     const auto metadata = Authorization();
     task::v12::DeliveryOutcome response;
-    WriteTaskReport(
-        metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, SuccessfulReport(), &response
-    );
+    WriteTaskReport(metadata.requestId, SuccessfulReport(), &response);
     const auto valid = response;
     const auto read = [&](const task::v12::DeliveryOutcome& value) {
         return ReadTaskReport(value, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
@@ -204,21 +198,17 @@ TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultEncodingAn
     EXPECT_FALSE(read(response).IsSucceeded());
 }
 
-TEST(ExecutionWireContractTest, WrongEncodingCannotBecomeReportedSuccessOrChangeBusinessValue)
+TEST(ExecutionWireContractTest, ReportedEncodingMustMatchTheReadersFrozenContract)
 {
     const auto metadata = Authorization();
     auto report = SuccessfulReport();
     std::get<TaskDelivered>(report.value).encoding = PayloadEncoding::kJson;
     task::v12::DeliveryOutcome response;
-    EXPECT_THROW(
-        WriteTaskReport(
-            metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, report, &response
-        ),
-        std::invalid_argument
-    );
+    WriteTaskReport(metadata.requestId, report, &response);
+    const auto result = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
+    EXPECT_FALSE(result.IsSucceeded());
     EXPECT_TRUE(report.IsSucceeded());
     EXPECT_EQ(std::get<TaskDelivered>(report.value).encoding, PayloadEncoding::kJson);
-    EXPECT_FALSE(response.has_delivered());
 }
 
 TEST(ExecutionWireContractTest, PluginAcceptsDirectTasksAndNodeOwnsAuthorization)
@@ -246,12 +236,7 @@ TEST(ExecutionWireContractTest, MissingReceiptFailsEncodingWithoutChangingDelive
     const auto metadata = Authorization();
     TaskReport report{TaskDelivered{PayloadEncoding::kProtobuf, 6, {}}, "业务已返回"};
     task::v12::DeliveryOutcome response;
-    EXPECT_THROW(
-        WriteTaskReport(
-            metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, report, &response
-        ),
-        std::invalid_argument
-    );
+    EXPECT_THROW(WriteTaskReport(metadata.requestId, report, &response), std::invalid_argument);
     EXPECT_TRUE(report.IsSucceeded());
     EXPECT_EQ(std::get<TaskDelivered>(report.value).size, 6U);
     EXPECT_FALSE(response.has_delivered());

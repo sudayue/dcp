@@ -3,8 +3,10 @@
 #include <condition_variable>
 #include <filesystem>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -18,6 +20,7 @@
 #include "platform/node/TaskControlRpcBinding.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
+#include "support/ScopeExit.h"
 #include "task_control_v12.pb.h"
 #include "task_execution.pb.h"
 #include "task_lifecycle.pb.h"
@@ -52,6 +55,8 @@ struct ControlState
     std::string expectedInstanceId;
     std::string expectedChildId;
     std::size_t requests = 0;
+    std::chrono::milliseconds authorizationDelay{0};
+    std::optional<std::uint64_t> authorizationRemaining;
 
     void Receive(BlockedMethod method, std::string instanceId, std::string childId = {})
     {
@@ -91,7 +96,7 @@ public:
     ~TaskService() override
     {
         m_rejections.Close();
-        EXPECT_TRUE(m_rejections.WaitDrained(1s));
+        test::RequireTestDrain(m_rejections.WaitDrained(1s), "任务RPC拒绝流");
     }
     void InvokeChildStream(
         google::protobuf::RpcController* raw, const workflow::v12::ChildTaskHeader* request,
@@ -112,7 +117,8 @@ public:
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kAuthorize, request->binding().control_instance_id());
-        response->set_remaining_timeout(request->remaining_timeout() / 2);
+        std::this_thread::sleep_for(m_state.authorizationDelay);
+        response->set_remaining_timeout(m_state.authorizationRemaining.value_or(request->remaining_timeout() / 2));
     }
     void ClaimExecution(
         google::protobuf::RpcController*, const task::v12::TaskReference* request,
@@ -121,7 +127,8 @@ public:
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kAuthorize, request->expected_node_instance_id());
-        response->set_remaining_timeout(2000);
+        std::this_thread::sleep_for(m_state.authorizationDelay);
+        response->set_remaining_timeout(m_state.authorizationRemaining.value_or(2000));
     }
     void ReportExecutionState(
         google::protobuf::RpcController*, const execution::v12::ExecutionStateReport* request,
@@ -193,14 +200,20 @@ protected:
         m_state.Release();
         if (m_client) {
             m_client->Close();
-            EXPECT_TRUE(m_client->WaitDrained(1s));
+            test::RequireTestDrain(m_client->WaitDrained(1s), "任务RPC客户端");
         }
         m_server.Stop(0);
         m_server.Join();
-        m_streams->Close();
-        EXPECT_TRUE(m_streams->WaitDrained(1s));
-        m_streams.reset();
-        std::filesystem::remove_all(m_directory);
+        if (m_streams) {
+            m_streams->Close();
+            test::RequireTestDrain(m_streams->WaitDrained(1s), "任务RPC来源流");
+            m_streams.reset();
+        }
+        if (!m_directory.empty()) {
+            std::error_code error;
+            std::filesystem::remove_all(m_directory, error);
+            EXPECT_FALSE(error) << error.message();
+        }
     }
     std::optional<execution_contract::ExecutionOutcome> Confirm(execution_contract::ExecutionAssignment& metadata)
     {
@@ -210,6 +223,13 @@ protected:
         return m_client->ClaimExecution(
             {metadata.binding.taskId, metadata.binding.pluginInstanceId, metadata.binding.nodeInstanceId}, m_deadline
         );
+    }
+    execution_contract::ExecutionAssignment Metadata() const
+    {
+        const auto nodeInstanceId = GetParam() == TaskBindingRole::kControl ? m_senderId : m_expectedId;
+        return {
+            {{"test.model", "1.0"}, "solve"}, {m_taskId, m_taskId, m_expectedId, nodeInstanceId, m_senderId}, "request"
+        };
     }
     execution_contract::ExecutionState Report() const
     {
@@ -342,6 +362,57 @@ TEST_P(TaskInvocationClientTest, DispatchesInvocationAndAuthorizationWithExactRo
     EXPECT_LE(m_deadline, std::chrono::steady_clock::now() + 2500ms);
     EXPECT_EQ(m_state.requests, 2U);
     EXPECT_EQ(m_state.expectedInstanceId, m_expectedId);
+}
+
+TEST_P(TaskInvocationClientTest, AuthorizationChargesRpcTimeOnceAndRetainsTheRemainingWindow)
+{
+    m_state.authorizationDelay = 100ms;
+    m_state.authorizationRemaining = 1000;
+    auto metadata = Metadata();
+    const auto startedAt = std::chrono::steady_clock::now();
+    m_deadline = startedAt + 3s;
+    const auto failure = Confirm(metadata);
+    EXPECT_FALSE(failure);
+    // 客户端实际发起不早于startedAt；若重复扣100ms，本断言即使RPC仍未超时也会失败。
+    EXPECT_GE(m_deadline, startedAt + 1000ms);
+    EXPECT_LE(m_deadline, std::chrono::steady_clock::now() + 1000ms);
+    EXPECT_GT(m_deadline, std::chrono::steady_clock::now());
+    EXPECT_EQ(m_state.requests, 1U);
+    EXPECT_EQ(m_client->ActiveCalls(), 0U);
+}
+
+TEST_P(TaskInvocationClientTest, RemoteRemainingCannotExtendTheOriginalWindowOrOverflowTheClock)
+{
+    m_state.authorizationRemaining = std::numeric_limits<std::uint64_t>::max();
+    auto metadata = Metadata();
+    const auto originalDeadline = std::chrono::steady_clock::now() + 2s;
+    m_deadline = originalDeadline;
+    EXPECT_FALSE(Confirm(metadata));
+    EXPECT_EQ(m_deadline, originalDeadline);
+    EXPECT_EQ(m_state.requests, 1U);
+}
+
+TEST_P(TaskInvocationClientTest, RejectsAuthorizationThatHasExpiredWhileTheRpcWasInFlight)
+{
+    m_state.authorizationDelay = 25ms;
+    m_state.authorizationRemaining = 10;
+    auto metadata = Metadata();
+    const auto failure = Confirm(metadata);
+    ASSERT_TRUE(failure);
+    EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kTimeout);
+    EXPECT_LE(m_deadline, std::chrono::steady_clock::now());
+    EXPECT_EQ(m_state.requests, 1U);
+}
+
+TEST_P(TaskInvocationClientTest, RejectsAnExplicitlyEmptyAuthorizationWindow)
+{
+    m_state.authorizationRemaining = 0;
+    auto metadata = Metadata();
+    const auto failure = Confirm(metadata);
+    ASSERT_TRUE(failure);
+    EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kTimeout);
+    EXPECT_LE(m_deadline, std::chrono::steady_clock::now());
+    EXPECT_EQ(m_client->ActiveCalls(), 0U);
 }
 
 TEST_P(TaskInvocationClientTest, RejectsMissingWrongMessageAndAmbiguousRoleBindings)

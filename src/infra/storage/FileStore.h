@@ -56,7 +56,6 @@ struct FileStoreSnapshot
     std::size_t activeReaders = 0;
     std::size_t cleanupFailures = 0;
     std::size_t readFailures = 0;
-    bool cleanupFailed = false;
 };
 
 /** @brief 本地读取权持有文件与目录独占权；逻辑清理和 Store 销毁均不会截断既有读取。 */

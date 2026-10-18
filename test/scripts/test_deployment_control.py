@@ -86,6 +86,86 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
             change.apply()
         self.assertEqual(self.config.read_bytes(), b"administrator changed\n")
 
+    def test_rollback_attempts_every_file_and_retains_only_failed_work_for_retry(self):
+        plugin = self.prefix / "conf/plugin.yaml"
+        for failed_step in ("replace", "utime"):
+            with self.subTest(failed_step=failed_step):
+                self.config.write_bytes(b"old configuration\n")
+                plugin.write_bytes(b"old plugin\n")
+                for path in (self.config, plugin):
+                    path.chmod(0o640)
+                    os.utime(path, ns=(1_000_000_000, 2_000_000_000))
+                change = deployment.ConfigurationChange({self.config: b"new configuration\n", plugin: b"new plugin\n"})
+                change.apply()
+                replace, utime = change._replace, deployment.os.utime
+                attempted = []
+
+                def restore(path, content, mode):
+                    attempted.append(path)
+                    if failed_step == "replace" and path == plugin:
+                        raise OSError("注入首项替换失败")
+                    replace(path, content, mode)
+
+                def timestamps(path, **arguments):
+                    if failed_step == "utime" and path == plugin:
+                        raise OSError("注入首项时间戳失败")
+                    utime(path, **arguments)
+
+                with mock.patch.object(change, "_replace", side_effect=restore), \
+                     mock.patch.object(deployment.os, "utime", side_effect=timestamps), \
+                     self.assertRaisesRegex(RuntimeError, "配置回滚未完成"):
+                    change.rollback()
+                self.assertEqual(attempted, [plugin, self.config])
+                self.assertEqual(change.applied, [plugin])
+                stat = self.config.stat()
+                self.assertEqual(stat.st_mode & 0o777, 0o640)
+                self.assertEqual((stat.st_atime_ns, stat.st_mtime_ns), (1_000_000_000, 2_000_000_000))
+                self.assertEqual(self.config.read_bytes(), b"old configuration\n")
+                change.rollback()
+                self.assertEqual(change.applied, [])
+                self.assertEqual(plugin.read_bytes(), b"old plugin\n")
+
+    def test_apply_reports_original_failure_and_all_rollback_failures(self):
+        plugin = self.prefix / "conf/plugin.yaml"
+        plugin.write_bytes(b"old plugin\n")
+        change = deployment.ConfigurationChange({self.config: b"new configuration\n", plugin: b"new plugin\n"})
+        replace = change._replace
+
+        def write(path, content, mode):
+            if path == plugin:
+                raise OSError("候选写入失败")
+            if content == b"old configuration\n":
+                raise OSError("原配置恢复失败")
+            replace(path, content, mode)
+
+        with mock.patch.object(change, "_replace", side_effect=write), \
+             self.assertRaisesRegex(RuntimeError, "候选写入失败.*原配置恢复失败"):
+            change.apply()
+        self.assertEqual(change.applied, [self.config])
+        change.rollback()
+        self.assertEqual(self.config.read_bytes(), b"old configuration\n")
+
+    async def test_partial_rollback_never_restarts_a_mixed_configuration(self):
+        supervisor = self.supervisor()
+        supervisor.restore_after_maintenance.side_effect = WatchdogError("候选角色启动失败")
+        plugin = self.prefix / "conf/plugin.yaml"
+        plugin.write_bytes(b"old plugin\n")
+        change = deployment.ConfigurationChange({self.config: b"new configuration\n", plugin: b"new plugin\n"})
+        replace = change._replace
+
+        def write(path, content, mode):
+            if path == plugin and content == b"old plugin\n":
+                raise OSError("插件配置回滚失败")
+            replace(path, content, mode)
+
+        with mock.patch.object(deployment, "prepare_role_change", return_value=change), \
+             mock.patch.object(change, "_replace", side_effect=write), \
+             self.assertRaisesRegex(WatchdogError, "恢复运行失败.*插件配置回滚失败"):
+            await deployment.handle_operation(supervisor, "role_set", {"role": "control"})
+        self.assertEqual(self.config.read_bytes(), b"old configuration\n")
+        self.assertEqual(change.applied, [plugin])
+        self.assertEqual(supervisor.restore_after_maintenance.await_count, 1)
+
     async def test_stop_failure_never_commits_role_configuration(self):
         supervisor = self.supervisor()
         supervisor.pause_for_maintenance.side_effect = WatchdogError("旧进程仍在运行", "not_drained")

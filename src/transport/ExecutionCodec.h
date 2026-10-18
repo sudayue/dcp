@@ -75,11 +75,8 @@ std::optional<dcp::TaskStreamChildRequest> ReadChildMetadata(
     const workflow::v12::ChildTaskHeader& input, std::chrono::steady_clock::time_point receivedAt, std::string& error
 );
 
-/** @brief 流交付报告只有真实长度、编码、回执或错误；不构造空正文成功结果。 */
-void WriteTaskReport(
-    std::string_view requestId, const PluginSelection& selected, const PayloadEncoding& outputEncoding,
-    std::string_view localPluginInstanceId, const TaskReport& report, task::v12::DeliveryOutcome* output
-);
+/** @brief 编码自身有效的交付元数据，不复制正文；与冻结合同的匹配由流责任对象维护。 */
+void WriteTaskReport(std::string_view requestId, const TaskReport& report, task::v12::DeliveryOutcome* output);
 /** @brief 区分合法远端报告和本地合成的协议拒绝；合法元数据仍不证明正文接管。 */
 enum class TaskReportReadStatus
 {

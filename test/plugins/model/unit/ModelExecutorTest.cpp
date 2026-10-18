@@ -56,7 +56,6 @@ protected:
     void TearDown() override { fs::remove_all(m_tempDir); }
 
     void WriteModelInfo(
-        const std::string& name = "test_model", const std::string& modelVersion = "V1.5",
         const std::string& functionName = "SolveTestStringRef", const std::string& signature = "string_ref",
         bool includeSignature = true, std::size_t maxPayloadSize = 16 * 1024 * 1024,
         std::size_t maxResultSize = 32 * 1024 * 1024
@@ -64,8 +63,8 @@ protected:
     {
         std::ofstream file(m_modelDir / "model_info.json");
         file << "{\n"
-             << "  \"name\": \"" << name << "\",\n"
-             << "  \"model_version\": \"" << modelVersion << "\",\n"
+             << "  \"name\": \"test_model\",\n"
+             << "  \"model_version\": \"V1.5\",\n"
              << "  \"version\": \"V1.1\",\n"
              << "  \"function_type\": \"PROPOGATION\",\n"
              << "  \"theory\": [\"RAYS\"],\n"
@@ -98,7 +97,7 @@ TEST_F(ModelExecutorTest, LoadsValidatedPackageAndLibrary)
 
 TEST_F(ModelExecutorTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageLifetime)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveTestStringRef", "string_ref", true, 16, 24);
+    WriteModelInfo("SolveTestStringRef", "string_ref", true, 16, 24);
     std::string error;
     auto package = ModelPackage::Read(m_modelDir, error);
     ASSERT_TRUE(package) << error;
@@ -166,7 +165,7 @@ TEST_F(ModelExecutorTest, ExecuteWithStringRef)
 
 TEST_F(ModelExecutorTest, FixedCstrResultLimitRejectsOversizedOutput)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveTestCstr", "cstr", true, 16, 10);
+    WriteModelInfo("SolveTestCstr", "cstr", true, 16, 10);
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
@@ -177,7 +176,7 @@ TEST_F(ModelExecutorTest, FixedCstrResultLimitRejectsOversizedOutput)
 
 TEST_F(ModelExecutorTest, ExecuteWithCstr)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveTestCstr", "cstr");
+    WriteModelInfo("SolveTestCstr", "cstr");
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
@@ -189,7 +188,7 @@ TEST_F(ModelExecutorTest, ExecuteWithCstr)
 
 TEST_F(ModelExecutorTest, MissingSignatureDefaultsToStringRef)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveTestStringRef", "", false);
+    WriteModelInfo("SolveTestStringRef", "", false);
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
@@ -199,7 +198,7 @@ TEST_F(ModelExecutorTest, MissingSignatureDefaultsToStringRef)
 
 TEST_F(ModelExecutorTest, FunctionNameIsResolvedFromModelInfo)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveAlternateStringRef");
+    WriteModelInfo("SolveAlternateStringRef");
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
@@ -211,7 +210,7 @@ TEST_F(ModelExecutorTest, FunctionNameIsResolvedFromModelInfo)
 
 TEST_F(ModelExecutorTest, LoadFailsForUnknownFunction)
 {
-    WriteModelInfo("test_model", "V1.5", "MissingFunction");
+    WriteModelInfo("MissingFunction");
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
 
@@ -221,7 +220,7 @@ TEST_F(ModelExecutorTest, LoadFailsForUnknownFunction)
 
 TEST_F(ModelExecutorTest, LoadFailsForUnknownSignature)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveTestStringRef", "unknown");
+    WriteModelInfo("SolveTestStringRef", "unknown");
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
 
@@ -231,7 +230,7 @@ TEST_F(ModelExecutorTest, LoadFailsForUnknownSignature)
 
 TEST_F(ModelExecutorTest, ExecuteRejectsOversizedPayload)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveTestStringRef", "string_ref", true, 8);
+    WriteModelInfo("SolveTestStringRef", "string_ref", true, 8);
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
@@ -243,7 +242,7 @@ TEST_F(ModelExecutorTest, ExecuteRejectsOversizedPayload)
 
 TEST_F(ModelExecutorTest, ExecuteRejectsOversizedResult)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveLargeStringRef", "string_ref", true, 16 * 1024 * 1024, 32);
+    WriteModelInfo("SolveLargeStringRef", "string_ref", true, 16 * 1024 * 1024, 32);
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
@@ -255,7 +254,7 @@ TEST_F(ModelExecutorTest, ExecuteRejectsOversizedResult)
 
 TEST_F(ModelExecutorTest, ExecuteReturnsAlgorithmError)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveErrorStringRef");
+    WriteModelInfo("SolveErrorStringRef");
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
@@ -269,7 +268,7 @@ TEST_F(ModelExecutorTest, ExecuteReturnsAlgorithmError)
 
 TEST_F(ModelExecutorTest, ExecuteContainsAlgorithmException)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveThrowingStringRef");
+    WriteModelInfo("SolveThrowingStringRef");
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
@@ -319,7 +318,7 @@ TEST_F(ModelExecutorTest, ValidatesJsonInModelBoundary)
 
 TEST_F(ModelExecutorTest, AcceptsAnyValidJsonInputAndSuccessfulOutput)
 {
-    WriteModelInfo("test_model", "V1.5", "SolvePassthroughStringRef");
+    WriteModelInfo("SolvePassthroughStringRef");
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
@@ -332,7 +331,7 @@ TEST_F(ModelExecutorTest, AcceptsAnyValidJsonInputAndSuccessfulOutput)
 
 TEST_F(ModelExecutorTest, RejectsAlgorithmSuccessContainingNonJsonOutput)
 {
-    WriteModelInfo("test_model", "V1.5", "SolveLargeStringRef");
+    WriteModelInfo("SolveLargeStringRef");
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;

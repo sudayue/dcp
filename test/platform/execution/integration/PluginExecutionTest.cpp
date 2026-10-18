@@ -16,7 +16,6 @@
 #include <thread>
 #include <utility>
 
-#include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
@@ -32,6 +31,7 @@
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PortUtils.h"
+#include "support/ScopeExit.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -45,11 +45,6 @@ using execution_contract::PayloadEncoding;
 class ByteExecutor final : public plugin::PluginExecutor
 {
 public:
-    explicit ByteExecutor(PluginDefinition descriptor)
-        : m_descriptor(std::move(descriptor))
-    {
-    }
-
     dcp::plugin::ExecutorOutcome
     Execute(const execution_contract::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
     {
@@ -75,7 +70,6 @@ public:
     std::atomic<int> calls{0};
 
 private:
-    PluginDefinition m_descriptor;
     std::mutex m_mutex;
     std::condition_variable m_condition;
     bool m_blocked = false;
@@ -146,10 +140,6 @@ protected:
         ASSERT_TRUE(m_invocationRpc->RegisterServices(m_server));
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);
         m_platformEndpoint = "127.0.0.1:" + std::to_string(m_server.listen_address().port);
-        brpc::ChannelOptions channelOptions;
-        channelOptions.max_retry = 0;
-        channelOptions.timeout_ms = 1000;
-        ASSERT_EQ(m_channel.Init(m_platformEndpoint.c_str(), &channelOptions), 0);
         m_rpc->SetReady(true);
         const auto port = test::AllocateAvailablePort();
         ASSERT_GT(port, 0);
@@ -163,9 +153,9 @@ protected:
         process.payloadDirectory = m_filesDirectory / "plugin";
         m_pluginEndpoint = process.listenEndpoint;
         m_app = std::make_unique<plugin::PluginHostApp>(std::move(process), [this](std::string&) {
-            auto executor = std::make_unique<ByteExecutor>(m_descriptor);
+            auto executor = std::make_unique<ByteExecutor>();
             m_observer = executor.get();
-            return plugin::LoadedPlugin{test::Definition(m_descriptor), std::move(executor)};
+            return plugin::LoadedPlugin{m_descriptor, std::move(executor)};
         });
         std::string error;
         ASSERT_TRUE(m_app->Start(error)) << error;
@@ -183,8 +173,9 @@ protected:
             m_observer->Release();
         }
         if (m_app) {
-            EXPECT_TRUE(m_app->Stop());
+            test::RequireTestDrain(m_app->Stop(), "插件执行夹具宿主");
             m_app.reset();
+            m_observer = nullptr;
         }
         if (m_rpc) {
             m_rpc->SetReady(false);
@@ -198,11 +189,21 @@ protected:
         if (m_invocationRpc) {
             m_invocationRpc->CloseStreams();
         }
-        m_streams->Close();
-        EXPECT_TRUE(m_streams->WaitDrained(std::chrono::seconds(1)));
+        if (m_streams) {
+            m_streams->Close();
+            test::RequireTestDrain(m_streams->WaitDrained(std::chrono::seconds(1)), "插件执行夹具来源流");
+        }
+        if (m_rpc) {
+            test::RequireTestDrain(m_rpc->WaitStreamsDrained(std::chrono::seconds(1)), "插件执行夹具节点流");
+        }
+        if (m_invocationRpc) {
+            test::RequireTestDrain(
+                m_invocationRpc->WaitStreamsDrained(std::chrono::seconds(1)), "插件执行夹具子调用流"
+            );
+        }
         m_server.Stop(0);
         if (m_tasks) {
-            m_tasks->Stop();
+            test::RequireTestDrain(m_tasks->Stop(), "插件执行夹具本机账本");
         }
         m_server.Join();
         if (m_plugins) {
@@ -241,7 +242,7 @@ protected:
         const auto deadline = suppliedDeadline.value_or(invocation.deadline);
         m_nodeClient.ExecuteTaskAsync(
             {m_platformEndpoint, workerId.empty() ? m_workerId : workerId, m_descriptor,
-             invocation.assignment.binding.pluginInstanceId, m_pluginEndpoint, test::EnabledCapabilities(m_descriptor)},
+             invocation.assignment.binding.pluginInstanceId, test::EnabledCapabilities(m_descriptor)},
             BoundExecution{metadata, payload::Payload(test::PayloadBytes(invocation.input)), deadline}, *m_streams, {},
             [completed](TaskOutcome result) { completed->set_value(std::move(result)); }
         );
@@ -278,7 +279,6 @@ protected:
     std::unique_ptr<NodeExecutionRpc> m_rpc;
     std::unique_ptr<PluginInvocationRpc> m_invocationRpc;
     brpc::Server m_server;
-    brpc::Channel m_channel;
     std::unique_ptr<plugin::PluginHostApp> m_app;
     ByteExecutor* m_observer = nullptr;
     NodeExecutionClient m_nodeClient;
@@ -315,10 +315,8 @@ TEST_F(PluginExecutionTest, RegistrationAndHeartbeatUseCompleteVerifiedDescripti
     auto forged = m_descriptor;
     forged.operations.front().outputEncoding = PayloadEncoding::kJson;
     EXPECT_FALSE(PreparePluginRegistration(
-                     client, {m_pluginId,
-                              m_pluginEndpoint,
-                              "echo-node",
-                              {test::Definition(forged), dcp::test::EnabledCapabilities(forged)}}
+                     client,
+                     {m_pluginId, m_pluginEndpoint, "echo-node", {forged, dcp::test::EnabledCapabilities(forged)}}
     )
                      .registerPlugin()
                      .accepted);
@@ -377,8 +375,7 @@ TEST_F(PluginExecutionTest, AcceptedExecutionKeepsTaskDeadlineAfterRpcWaitEnds)
     auto completed = std::make_shared<std::promise<TaskOutcome>>();
     auto result = completed->get_future();
     client.ExecuteTaskAsync(
-        {m_platformEndpoint, m_workerId, m_descriptor, m_pluginId, m_pluginEndpoint,
-         test::EnabledCapabilities(m_descriptor)},
+        {m_platformEndpoint, m_workerId, m_descriptor, m_pluginId, test::EnabledCapabilities(m_descriptor)},
         std::move(invocation), *m_streams, {},
         [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
     );

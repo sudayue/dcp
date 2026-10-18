@@ -42,6 +42,7 @@ public:
     NodeExecutionClient& operator=(const NodeExecutionClient&) = delete;
 
     /** @brief 发布本地输入，完整结果直接写入调用方接收端口；完成可同步执行且只执行一次。
+     * 回调异常在完成边界隔离，不重试通知；捕获持续到实际通信尾部结束。
      * @param execution 接管首次任务描述、正文和本地绝对期限；发起前扣除已消耗时间，超时不承诺算法已停止。
      * 发布确认不确定时只查询原任务；未知保留可能继续，不重新发布或发送输入。
      */

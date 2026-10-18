@@ -2,10 +2,13 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include <brpc/channel.h>
@@ -17,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
+#include "support/ScopeExit.h"
 #include "task_execution.pb.h"
 #include "task_stream_test.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -97,6 +101,20 @@ struct Completion
     }
 };
 
+struct ReleaseOnExit
+{
+    std::promise<void>& promise;
+    bool released = false;
+    void Complete()
+    {
+        if (!released) {
+            promise.set_value();
+            released = true;
+        }
+    }
+    ~ReleaseOnExit() { Complete(); }
+};
+
 class ExecutorService final : public test_stream::StreamTestService
 {
 public:
@@ -129,6 +147,57 @@ private:
     TaskStream& m_streams;
     TaskStreamContract m_contract;
     TaskStreamExecutorCallbacks m_callbacks;
+};
+
+class OwnedHandshakeService final : public task::v12::PluginExecutionService
+{
+public:
+    OwnedHandshakeService(TaskStream& streams, TaskStreamContract contract)
+        : m_streams(streams)
+        , m_contract(std::move(contract))
+    {
+    }
+    ~OwnedHandshakeService() override
+    {
+        if (retainedSession) {
+            retainedSession->Cancel();
+        }
+        test::RequireTestDrain(m_streams.WaitDrained(2s), "拥有型握手测试流");
+    }
+    void ExecuteTask(
+        google::protobuf::RpcController* raw, const task::v12::TaskAssignment* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        TaskStreamExecutorCallbacks callbacks;
+        callbacks.execute = [this](TaskRequest, TaskDone) { acceptedInput.set_value(); };
+        retainedSession = m_streams.Accept(*static_cast<brpc::Controller*>(raw), m_contract, std::move(callbacks));
+        opened.set_value();
+        if (releaseHandshake.valid()) {
+            releaseHandshake.wait();
+        }
+        if (delay > 0ms) {
+            std::promise<void> delayElapsed;
+            delayElapsed.get_future().wait_for(delay);
+        }
+        if (failRpc) {
+            raw->SetFailed("模拟握手连接失败");
+            return;
+        }
+        response->set_remaining_timeout(remaining.value_or(request->remaining_timeout()));
+    }
+    std::optional<std::uint64_t> remaining;
+    std::chrono::milliseconds delay{0};
+    bool failRpc = false;
+    std::shared_future<void> releaseHandshake;
+    std::promise<void> opened;
+    std::promise<void> acceptedInput;
+    std::shared_ptr<TaskStream::Session> retainedSession;
+
+private:
+    TaskStream& m_streams;
+    TaskStreamContract m_contract;
 };
 
 class RejectedService final : public test_stream::StreamTestService
@@ -166,15 +235,27 @@ protected:
     }
     void TearDown() override
     {
-        m_source->Close();
-        m_consumer->Close();
-        EXPECT_TRUE(m_source->WaitDrained(2s));
-        EXPECT_TRUE(m_consumer->WaitDrained(2s));
+        if (m_source) {
+            m_source->Close();
+        }
+        if (m_consumer) {
+            m_consumer->Close();
+        }
+        if (m_source) {
+            test::RequireTestDrain(m_source->WaitDrained(2s), "直接交付来源流");
+        }
+        if (m_consumer) {
+            test::RequireTestDrain(m_consumer->WaitDrained(2s), "直接交付接收流");
+        }
         m_source.reset();
         m_consumer.reset();
         m_sourceFiles.reset();
         m_consumerFiles.reset();
-        std::filesystem::remove_all(m_directory);
+        if (!m_directory.empty()) {
+            std::error_code error;
+            std::filesystem::remove_all(m_directory, error);
+            EXPECT_FALSE(error) << error.message();
+        }
     }
     std::shared_ptr<TaskStream::Session> Send(
         const std::string& endpoint, TaskStreamContract contract, std::string bytes, TaskStreamSourceCallbacks callbacks
@@ -199,6 +280,23 @@ protected:
             session->StartInput();
         }
         return session;
+    }
+    std::shared_ptr<TaskStream::Session> InvokeOwned(
+        const std::string& endpoint, const TaskStreamContract& contract, TaskStreamSourceCallbacks callbacks
+    )
+    {
+        auto channel = std::make_shared<brpc::Channel>();
+        Connect(*channel, endpoint);
+        BoundExecution execution;
+        execution.assignment = {
+            contract.selection,
+            {GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4(), contract.pluginInstanceId},
+            contract.request.requestId
+        };
+        execution.input = payload::Payload("{}");
+        execution.deadline = contract.request.deadline;
+        const auto* method = task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask");
+        return m_source->Invoke(std::move(channel), *method, std::move(execution), contract, std::move(callbacks));
     }
     TaskStreamExecutorCallbacks Echo(
         TaskStreamContract context, std::shared_ptr<std::atomic<int>> calls, bool wrongInstance = false
@@ -225,6 +323,79 @@ protected:
     std::unique_ptr<TaskStream> m_consumer;
     std::string m_instance;
 };
+
+TEST_F(DirectDeliveryStreamTest, OwnedBoundHandshakeTightensDeadlineFromItsStartWithoutDoubleChargingDelay)
+{
+    const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    OwnedHandshakeService service(*m_consumer, context);
+    service.remaining = 300;
+    service.delay = 120ms;
+    auto inputAccepted = service.acceptedInput.get_future();
+    TestListener listener(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    const auto begin = Clock::now();
+    auto session = InvokeOwned(listener.Endpoint(), context, completion.Callbacks());
+    ASSERT_TRUE(session);
+    ASSERT_EQ(inputAccepted.wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(result.wait_until(begin + 240ms), std::future_status::timeout);
+    ASSERT_EQ(result.wait_until(begin + 700ms), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kTimeout);
+    EXPECT_TRUE(m_source->WaitDrained(1s));
+    EXPECT_EQ(completion.notifications->load(), 1);
+}
+
+TEST_F(DirectDeliveryStreamTest, OwnedHandshakeRejectsZeroOrExtendedRemoteWindowBeforeInput)
+{
+    for (const auto remaining : {std::uint64_t{0}, std::uint64_t{4000}, std::numeric_limits<std::uint64_t>::max()}) {
+        const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+        OwnedHandshakeService service(*m_consumer, context);
+        service.remaining = remaining;
+        auto inputAccepted = service.acceptedInput.get_future();
+        TestListener listener(service);
+        Completion completion;
+        auto result = completion.outcome->get_future();
+        auto session = InvokeOwned(listener.Endpoint(), context, completion.Callbacks());
+        ASSERT_TRUE(session);
+        ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+        EXPECT_EQ(result.get().Code(), ExecutionCode::kTransportFailure);
+        EXPECT_TRUE(m_source->WaitDrained(1s));
+        EXPECT_TRUE(m_consumer->WaitDrained(1s));
+        EXPECT_EQ(inputAccepted.wait_for(0ms), std::future_status::timeout);
+        EXPECT_EQ(completion.notifications->load(), 1);
+    }
+}
+
+TEST_F(DirectDeliveryStreamTest, CancelledOwnedHandshakeDoesNotRunLateRpcFailurePolicy)
+{
+    const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    OwnedHandshakeService service(*m_consumer, context);
+    std::promise<void> release;
+    service.releaseHandshake = release.get_future().share();
+    service.failRpc = true;
+    auto opened = service.opened.get_future();
+    TestListener listener(service);
+    ReleaseOnExit releaseOnExit{release};
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto policies = std::make_shared<std::atomic<int>>(0);
+    auto callbacks = completion.Callbacks();
+    callbacks.handshakeFailure = [policies](int, std::string message) {
+        ++*policies;
+        return TaskOutcome::Failed(ExecutionCode::kInstanceMismatch, std::move(message));
+    };
+    auto session = InvokeOwned(listener.Endpoint(), context, std::move(callbacks));
+    ASSERT_TRUE(session);
+    ASSERT_EQ(opened.wait_for(1s), std::future_status::ready);
+    session->Cancel();
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kCancelled);
+    releaseOnExit.Complete();
+    EXPECT_TRUE(m_source->WaitDrained(1s));
+    EXPECT_TRUE(m_consumer->WaitDrained(1s));
+    EXPECT_EQ(policies->load(), 0);
+    EXPECT_EQ(completion.notifications->load(), 1);
+}
 
 TEST_F(DirectDeliveryStreamTest, DirectlyTransfersCompleteLargeInputAndResultExactlyOnce)
 {
@@ -284,7 +455,10 @@ public:
     enum class ResponseKind
     {
         kShortResult,
-        kMalformedFailure
+        kMalformedFailure,
+        kRepeatedFailure,
+        kSilent,
+        kCloseBeforeResult
     };
     explicit CorruptResultConsumer(TaskStreamContract context, ResponseKind kind = ResponseKind::kShortResult)
         : m_context(std::move(context))
@@ -309,6 +483,14 @@ public:
                 task::v12::TaskStreamFrame accepted;
                 accepted.set_input_accepted(true);
                 Write(stream, std::move(accepted));
+                inputAccepted.set_value();
+                if (m_kind == ResponseKind::kCloseBeforeResult) {
+                    brpc::StreamClose(stream);
+                    continue;
+                }
+                if (m_kind == ResponseKind::kSilent) {
+                    continue;
+                }
                 if (m_kind == ResponseKind::kMalformedFailure) {
                     task::v12::TaskStreamFrame outcome;
                     outcome.mutable_outcome()->set_request_id(m_context.request.requestId);
@@ -316,6 +498,16 @@ public:
                         execution::v12::ExecutionError::CODE_UNSPECIFIED
                     );
                     outcome.mutable_outcome()->mutable_error()->set_message("模拟非法下游失败报告");
+                    Write(stream, std::move(outcome));
+                    continue;
+                }
+                if (m_kind == ResponseKind::kRepeatedFailure) {
+                    task::v12::TaskStreamFrame outcome;
+                    protocol::v12::WriteTaskReport(
+                        m_context.request.requestId,
+                        TaskReport::Failed(ExecutionCode::kTransportFailure, "原始下游失败"), outcome.mutable_outcome()
+                    );
+                    Write(stream, outcome);
                     Write(stream, std::move(outcome));
                     continue;
                 }
@@ -334,8 +526,7 @@ public:
                     m_context.selection.release, m_context.selection.operation, m_context.pluginInstanceId
                 };
                 protocol::v12::WriteTaskReport(
-                    m_context.request.requestId, m_context.selection, m_context.outputEncoding,
-                    m_context.pluginInstanceId, {TaskDelivered{m_context.outputEncoding, 2, receipt}, "模拟截断结果"},
+                    m_context.request.requestId, {TaskDelivered{m_context.outputEncoding, 2, receipt}, "模拟截断结果"},
                     outcome.mutable_outcome()
                 );
                 Write(stream, std::move(outcome));
@@ -346,6 +537,7 @@ public:
     void on_idle_timeout(brpc::StreamId stream) override { brpc::StreamClose(stream); }
     void on_closed(brpc::StreamId) override { closed.set_value(); }
     std::promise<void> closed;
+    std::promise<void> inputAccepted;
     std::atomic<int> acknowledgements{0};
     std::atomic<int> writeFailures{0};
 
@@ -376,7 +568,7 @@ public:
     {
         if (stream != brpc::INVALID_STREAM_ID) {
             brpc::StreamClose(stream);
-            closed.wait();
+            test::RequireTestDrain(closed.wait_for(2s) == std::future_status::ready, "损坏结果测试流");
         }
     }
     void Open(
@@ -412,6 +604,106 @@ TEST_F(DirectDeliveryStreamTest, SourceRejectsShortResultWithoutCompleteDelivery
     EXPECT_EQ(service.closed.wait_for(2s), std::future_status::ready);
     EXPECT_EQ(consumer.acknowledgements.load(), 0);
     EXPECT_EQ(consumer.writeFailures.load(), 0);
+    EXPECT_EQ(completion.notifications->load(), 1);
+}
+
+TEST_F(DirectDeliveryStreamTest, BareRemoteCloseUsesSourceFailurePolicyAndReleasesItsTail)
+{
+    const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    CorruptResultConsumer consumer(context, CorruptResultConsumer::ResponseKind::kCloseBeforeResult);
+    CorruptResultService service(consumer);
+    TestListener listener(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto classified = std::make_shared<std::atomic<int>>(0);
+    auto closures = std::make_shared<std::atomic<int>>(0);
+    auto capture = std::make_shared<int>(17);
+    std::weak_ptr<int> tail = capture;
+    auto callbacks = completion.Callbacks();
+    callbacks.classifyFailure = [classified, capture](TaskReport report) {
+        EXPECT_EQ(*capture, 17);
+        EXPECT_EQ(report.Code(), ExecutionCode::kTransportFailure);
+        ++*classified;
+        return TaskReport::Failed(ExecutionCode::kInstanceMismatch, "来源政策已核对失联实例");
+    };
+    callbacks.closed = [closures] { ++*closures; };
+    auto session = Send(listener.Endpoint(), context, "{}", std::move(callbacks));
+    capture.reset();
+    ASSERT_TRUE(session);
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kInstanceMismatch);
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_EQ(classified->load(), 1);
+    EXPECT_EQ(closures->load(), 1);
+    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_TRUE(tail.expired());
+}
+
+TEST_F(DirectDeliveryStreamTest, CancelClaimsCauseBeforePolicyAndIgnoresLateCloseOrHandshakeFailure)
+{
+    const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    CorruptResultConsumer consumer(context, CorruptResultConsumer::ResponseKind::kSilent);
+    auto accepted = consumer.inputAccepted.get_future();
+    CorruptResultService service(consumer);
+    TestListener listener(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto classified = std::make_shared<std::atomic<int>>(0);
+    auto transportFailures = std::make_shared<std::atomic<int>>(0);
+    auto entered = std::make_shared<std::promise<void>>();
+    auto policyEntered = entered->get_future();
+    std::promise<void> release;
+    const auto allowed = release.get_future().share();
+    auto callbacks = completion.Callbacks();
+    callbacks.classifyFailure = [classified, transportFailures, entered, allowed](TaskReport report) {
+        if (report.Code() == ExecutionCode::kTransportFailure) {
+            ++*transportFailures;
+        }
+        if (++*classified == 1) {
+            entered->set_value();
+            allowed.wait();
+        }
+        return report;
+    };
+    auto session = Send(listener.Endpoint(), context, "{}", std::move(callbacks));
+    ASSERT_TRUE(session);
+    ASSERT_EQ(accepted.wait_for(2s), std::future_status::ready);
+    auto cancellation = std::async(std::launch::async, [session] { session->Cancel(); });
+    ReleaseOnExit releaseOnExit{release};
+    ASSERT_EQ(policyEntered.wait_for(2s), std::future_status::ready);
+    brpc::StreamClose(service.stream);
+    session->FailHandshake("迟到的握手失败不能覆盖取消");
+    EXPECT_FALSE(m_source->WaitDrained(20ms));
+    releaseOnExit.Complete();
+    cancellation.get();
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kCancelled);
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_EQ(classified->load(), 1);
+    EXPECT_EQ(transportFailures->load(), 0);
+    EXPECT_EQ(completion.notifications->load(), 1);
+}
+
+TEST_F(DirectDeliveryStreamTest, ThrowingSourceFailurePolicyPreservesOriginalBareCloseFailure)
+{
+    const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    CorruptResultConsumer consumer(context, CorruptResultConsumer::ResponseKind::kCloseBeforeResult);
+    CorruptResultService service(consumer);
+    TestListener listener(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto classified = std::make_shared<std::atomic<int>>(0);
+    auto callbacks = completion.Callbacks();
+    callbacks.classifyFailure = [classified](TaskReport) -> TaskReport {
+        ++*classified;
+        throw std::runtime_error("模拟来源政策异常");
+    };
+    auto session = Send(listener.Endpoint(), context, "{}", std::move(callbacks));
+    ASSERT_TRUE(session);
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kTransportFailure);
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_EQ(classified->load(), 1);
     EXPECT_EQ(completion.notifications->load(), 1);
 }
 
@@ -468,19 +760,7 @@ TEST_F(DirectDeliveryStreamTest, ClosedSessionsReleaseBothRoleCapturesAfterAckno
     executorCallbacks.closed = [capture] { EXPECT_EQ(*capture, 7); };
     ExecutorService service(*m_consumer, contract, std::move(executorCallbacks));
     TestListener listener(service);
-    struct ReleaseOnExit
-    {
-        std::promise<void>& promise;
-        bool released = false;
-        void Complete()
-        {
-            if (!released) {
-                promise.set_value();
-                released = true;
-            }
-        }
-        ~ReleaseOnExit() { Complete(); }
-    } releaseOnExit{release};
+    ReleaseOnExit releaseOnExit{release};
     auto session = Send(listener.Endpoint(), contract, "{}", std::move(sourceCallbacks));
     capture.reset();
     ASSERT_TRUE(session);
@@ -498,6 +778,44 @@ TEST_F(DirectDeliveryStreamTest, ClosedSessionsReleaseBothRoleCapturesAfterAckno
     EXPECT_TRUE(released.expired());
     EXPECT_EQ(calls->load(), 1);
     EXPECT_EQ(completion.notifications->load(), 1);
+}
+
+TEST_F(DirectDeliveryStreamTest, ExecutorCloseAfterSendingTheTerminalPreservesTheOriginalReportAndReceivedValue)
+{
+    const auto contract = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto received = std::make_shared<std::promise<void>>();
+    auto receiving = received->get_future();
+    std::promise<void> release;
+    auto allowed = release.get_future().share();
+    auto sourceCallbacks = completion.Callbacks();
+    sourceCallbacks.resultReceived = [received, allowed](TaskReport) {
+        received->set_value();
+        allowed.wait();
+    };
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    auto reports = std::make_shared<std::atomic<int>>(0);
+    auto executorCallbacks = Echo(contract, calls);
+    executorCallbacks.resultReady = [reports](TaskReport report) {
+        ++*reports;
+        EXPECT_TRUE(report.IsSucceeded());
+    };
+    ExecutorService service(*m_consumer, contract, std::move(executorCallbacks));
+    TestListener listener(service);
+    ReleaseOnExit releaseOnExit{release};
+    auto session = Send(listener.Endpoint(), contract, "{}", std::move(sourceCallbacks));
+    ASSERT_TRUE(session);
+    ASSERT_EQ(receiving.wait_for(2s), std::future_status::ready);
+    m_consumer->Close();
+    EXPECT_TRUE(m_consumer->WaitDrained(2s));
+    EXPECT_EQ(reports->load(), 1);
+    EXPECT_EQ(result.wait_for(20ms), std::future_status::timeout);
+    releaseOnExit.Complete();
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_TRUE(m_source->WaitDrained(2s));
 }
 
 TEST_F(DirectDeliveryStreamTest, CompleteAcknowledgementAndRealCloseNotifyOnceDespiteCallbackExceptions)
@@ -582,6 +900,71 @@ TEST_F(DirectDeliveryStreamTest, CompleteAcknowledgementAfterExecutionDeadlinePr
     EXPECT_EQ(completion.notifications->load(), 1);
 }
 
+TEST_F(DirectDeliveryStreamTest, RepeatedCancellationCannotRefreshAnEnteredTimeoutDrainDeadline)
+{
+    auto executor = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    executor.request.deadline = Clock::now() + 200ms;
+    auto timeoutObserved = std::make_shared<std::promise<void>>();
+    auto timedOut = timeoutObserved->get_future();
+    std::promise<void> resumeFailure;
+    auto failureMayReturn = resumeFailure.get_future().share();
+    auto reports = std::make_shared<std::atomic<int>>(0);
+    TaskStreamExecutorCallbacks executorCallbacks;
+    executorCallbacks.execute = [](TaskRequest, TaskDone) {};
+    executorCallbacks.resultReady = [timeoutObserved, failureMayReturn, reports](TaskReport report) {
+        EXPECT_EQ(report.Code(), ExecutionCode::kTimeout);
+        if (++*reports == 1) {
+            timeoutObserved->set_value();
+            // Fail 已领取 Open→Failing，阻住通知尾部以精确安排随后发生的取消。
+            failureMayReturn.wait();
+        }
+    };
+    ExecutorService service(*m_consumer, executor, std::move(executorCallbacks));
+    TestListener listener(service);
+    auto source = executor;
+    source.request.deadline = Clock::now() + 3s;
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    std::promise<void> releaseAcknowledgement;
+    auto acknowledgementMayReturn = releaseAcknowledgement.get_future().share();
+    auto callbacks = completion.Callbacks();
+    callbacks.resultReceived = [acknowledgementMayReturn](TaskReport) { acknowledgementMayReturn.wait(); };
+    ReleaseOnExit releaseFailureOnExit{resumeFailure};
+    ReleaseOnExit releaseAcknowledgementOnExit{releaseAcknowledgement};
+    auto session = Send(listener.Endpoint(), source, "{}", std::move(callbacks));
+    ASSERT_TRUE(session);
+    ASSERT_EQ(timedOut.wait_for(2s), std::future_status::ready);
+    ASSERT_TRUE(service.retainedSession);
+    auto stop = std::make_shared<std::atomic<bool>>(false);
+    auto cancellationStarted = std::make_shared<std::promise<void>>();
+    auto started = cancellationStarted->get_future();
+    auto cancelling =
+        std::async(std::launch::async, [executorSession = service.retainedSession, stop, cancellationStarted] {
+            executorSession->Cancel();
+            cancellationStarted->set_value();
+            while (!stop->load()) {
+                std::this_thread::sleep_for(1ms);
+                executorSession->Cancel();
+            }
+        });
+    test::ScopeExit stopCancellation([&] {
+        stop->store(true);
+        test::RequireTestDrain(cancelling.wait_for(1s) == std::future_status::ready, "重复取消的测试发起者");
+        cancelling.get();
+    });
+    ASSERT_EQ(started.wait_for(1s), std::future_status::ready);
+    releaseFailureOnExit.Complete();
+    // ACK 始终未放行，重复取消仍在运行；只能依靠首次失败建立的有限期限排空。
+    EXPECT_TRUE(m_consumer->WaitDrained(250ms));
+    stopCancellation.Run();
+    releaseAcknowledgementOnExit.Complete();
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kTimeout);
+    EXPECT_EQ(reports->load(), 1);
+    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+}
+
 class DirectRelay final : public test_stream::StreamTestService
 {
 public:
@@ -593,7 +976,7 @@ public:
     ~DirectRelay() override
     {
         relay.Close();
-        EXPECT_TRUE(relay.WaitDrained(2s));
+        test::RequireTestDrain(relay.WaitDrained(2s), "直接中转测试流");
     }
     void Open(
         google::protobuf::RpcController* raw, const test_stream::OpenRequest*, test_stream::OpenResponse* response,
@@ -687,6 +1070,308 @@ TEST_F(DirectDeliveryStreamTest, RelayForwardsBoundedInputAndReportsOnlyComplete
     const auto snapshot = service.relay.Snapshot();
     EXPECT_EQ(snapshot.receivers, 0U);
     EXPECT_EQ(snapshot.outgoingSize, 0U);
+}
+
+TEST_F(DirectDeliveryStreamTest, ClosedExecutorWithALegalTerminalHasABoundedReceiptTailWithoutFalseRetirement)
+{
+    const auto contract = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    ExecutorService executor(*m_consumer, contract, Echo(contract, calls));
+    TestListener consumer(executor);
+    DirectRelay service(contract, consumer.Endpoint());
+    auto falseRetirements = std::make_shared<std::atomic<int>>(0);
+    auto receipts = std::make_shared<std::atomic<int>>(0);
+    service.callbacks.classifyFailure = [falseRetirements](TaskReport report) {
+        if (report.Code() == ExecutionCode::kTransportFailure || report.Code() == ExecutionCode::kInstanceMismatch) {
+            ++*falseRetirements;
+        }
+        return report;
+    };
+    service.callbacks.resultReceived = [receipts](TaskReport) { ++*receipts; };
+    auto delivery = service.delivery.get_future();
+    TestListener relay(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto received = std::make_shared<std::promise<void>>();
+    auto receiving = received->get_future();
+    std::promise<void> release;
+    auto allowed = release.get_future().share();
+    auto callbacks = completion.Callbacks();
+    callbacks.resultReceived = [received, allowed](TaskReport) {
+        received->set_value();
+        allowed.wait();
+    };
+    ReleaseOnExit releaseOnExit{release};
+    auto source = Send(relay.Endpoint(), contract, "{}", std::move(callbacks));
+    ASSERT_TRUE(source);
+    ASSERT_EQ(receiving.wait_for(2s), std::future_status::ready);
+    ASSERT_TRUE(executor.retainedSession);
+    executor.retainedSession->Cancel();
+    EXPECT_TRUE(service.relay.WaitDrained(500ms));
+    ASSERT_EQ(delivery.wait_for(500ms), std::future_status::ready);
+    EXPECT_EQ(delivery.get().Code(), ExecutionCode::kTimeout);
+    EXPECT_EQ(falseRetirements->load(), 0);
+    EXPECT_EQ(receipts->load(), 0);
+    releaseOnExit.Complete();
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+}
+
+TEST_F(DirectDeliveryStreamTest, RelayRetainsTheAcceptedFailurePolicyAndCompletionDuringConcurrentCancellation)
+{
+    const auto contract = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    TaskStreamExecutorCallbacks execution;
+    execution.execute = [](TaskRequest, TaskDone done) {
+        done(TaskOutcome::Failed(ExecutionCode::kTransportFailure, "已接纳的原始失败"));
+    };
+    ExecutorService executor(*m_consumer, contract, std::move(execution));
+    TestListener consumer(executor);
+    DirectRelay service(contract, consumer.Endpoint());
+    auto entered = std::make_shared<std::promise<void>>();
+    auto classifying = entered->get_future();
+    std::promise<void> release;
+    auto allowed = release.get_future().share();
+    auto classifications = std::make_shared<std::atomic<int>>(0);
+    auto receipts = std::make_shared<std::atomic<int>>(0);
+    auto capture = std::make_shared<int>(7);
+    std::weak_ptr<int> released = capture;
+    service.callbacks.classifyFailure = [entered, allowed, classifications, capture](TaskReport report) {
+        if (++*classifications == 1) {
+            EXPECT_EQ(report.Code(), ExecutionCode::kTransportFailure);
+            entered->set_value();
+            allowed.wait();
+        } else {
+            ADD_FAILURE() << "取消或关闭不应重入已领取的原失败政策";
+        }
+        EXPECT_EQ(*capture, 7);
+        std::get<execution_contract::ExecutionFailure>(report.value).code = ExecutionCode::kUnavailable;
+        return report;
+    };
+    service.callbacks.resultReceived = [receipts](TaskReport) { ++*receipts; };
+    auto delivery = service.delivery.get_future();
+    TestListener relay(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    ReleaseOnExit releaseOnExit{release};
+    auto source = Send(relay.Endpoint(), contract, "{}", completion.Callbacks());
+    service.callbacks = {};
+    capture.reset();
+    ASSERT_TRUE(source);
+    ASSERT_EQ(classifying.wait_for(2s), std::future_status::ready);
+    ASSERT_TRUE(service.session);
+    service.session->Cancel();
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kCancelled);
+    EXPECT_EQ(delivery.wait_for(20ms), std::future_status::timeout);
+    EXPECT_FALSE(service.relay.WaitDrained(10ms));
+    EXPECT_FALSE(released.expired());
+    releaseOnExit.Complete();
+    ASSERT_EQ(delivery.wait_for(2s), std::future_status::ready);
+    const auto original = delivery.get();
+    EXPECT_EQ(original.Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(original.message, "已接纳的原始失败");
+    EXPECT_EQ(classifications->load(), 1);
+    EXPECT_EQ(receipts->load(), 0);
+    EXPECT_EQ(service.reports.load(), 1);
+    EXPECT_TRUE(service.relay.WaitDrained(2s));
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_TRUE(released.expired());
+    EXPECT_EQ(completion.notifications->load(), 1);
+}
+
+TEST_F(DirectDeliveryStreamTest, ClosedExecutorDuringFailureClassificationPreservesTheAcceptedFailure)
+{
+    const auto contract = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    TaskStreamExecutorCallbacks execution;
+    execution.execute = [](TaskRequest, TaskDone done) {
+        done(TaskOutcome::Failed(ExecutionCode::kTransportFailure, "已接纳的原始失败"));
+    };
+    ExecutorService executor(*m_consumer, contract, std::move(execution));
+    TestListener consumer(executor);
+    DirectRelay service(contract, consumer.Endpoint());
+    auto entered = std::make_shared<std::promise<void>>();
+    auto classifying = entered->get_future();
+    std::promise<void> release;
+    auto allowed = release.get_future().share();
+    auto policies = std::make_shared<std::atomic<int>>(0);
+    auto receipts = std::make_shared<std::atomic<int>>(0);
+    service.callbacks.classifyFailure = [entered, allowed, policies](TaskReport report) {
+        if (++*policies == 1) {
+            entered->set_value();
+            allowed.wait();
+        }
+        std::get<execution_contract::ExecutionFailure>(report.value).code = ExecutionCode::kUnavailable;
+        return report;
+    };
+    service.callbacks.resultReceived = [receipts](TaskReport report) {
+        EXPECT_EQ(report.Code(), ExecutionCode::kUnavailable);
+        ++*receipts;
+    };
+    auto delivery = service.delivery.get_future();
+    TestListener relay(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    ReleaseOnExit releaseOnExit{release};
+    auto source = Send(relay.Endpoint(), contract, "{}", completion.Callbacks());
+    ASSERT_TRUE(source);
+    ASSERT_EQ(classifying.wait_for(2s), std::future_status::ready);
+    ASSERT_TRUE(executor.retainedSession);
+    executor.retainedSession->Cancel();
+    EXPECT_EQ(result.wait_for(10ms), std::future_status::timeout);
+    releaseOnExit.Complete();
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kUnavailable);
+    ASSERT_EQ(delivery.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(delivery.get().Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(policies->load(), 1);
+    EXPECT_EQ(receipts->load(), 1);
+    EXPECT_EQ(service.reports.load(), 1);
+    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_TRUE(service.relay.WaitDrained(2s));
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_TRUE(m_consumer->WaitDrained(2s));
+}
+
+TEST_F(DirectDeliveryStreamTest, ClosedExecutorWithAClassifiedFailureHasABoundedReceiptTailWithoutReclassification)
+{
+    const auto contract = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    TaskStreamExecutorCallbacks execution;
+    execution.execute = [](TaskRequest, TaskDone done) {
+        done(TaskOutcome::Failed(ExecutionCode::kTransportFailure, "已接纳的原始失败"));
+    };
+    ExecutorService executor(*m_consumer, contract, std::move(execution));
+    TestListener consumer(executor);
+    DirectRelay service(contract, consumer.Endpoint());
+    auto entered = std::make_shared<std::promise<void>>();
+    auto receiving = entered->get_future();
+    std::promise<void> release;
+    auto allowed = release.get_future().share();
+    auto policies = std::make_shared<std::atomic<int>>(0);
+    auto receipts = std::make_shared<std::atomic<int>>(0);
+    service.callbacks.classifyFailure = [policies](TaskReport report) {
+        ++*policies;
+        EXPECT_EQ(report.Code(), ExecutionCode::kTransportFailure);
+        std::get<execution_contract::ExecutionFailure>(report.value).code = ExecutionCode::kUnavailable;
+        return report;
+    };
+    service.callbacks.resultReceived = [receipts](TaskReport) { ++*receipts; };
+    auto delivery = service.delivery.get_future();
+    TestListener relay(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto callbacks = completion.Callbacks();
+    callbacks.resultReceived = [entered, allowed](TaskReport report) {
+        EXPECT_EQ(report.Code(), ExecutionCode::kUnavailable);
+        entered->set_value();
+        allowed.wait();
+    };
+    ReleaseOnExit releaseOnExit{release};
+    auto source = Send(relay.Endpoint(), contract, "{}", std::move(callbacks));
+    ASSERT_TRUE(source);
+    ASSERT_EQ(receiving.wait_for(2s), std::future_status::ready);
+    ASSERT_TRUE(executor.retainedSession);
+    executor.retainedSession->Cancel();
+    // 门控位于来源端，中转可真实处理自己的 on_closed 并建立首次50ms尾部。
+    // 来源已接管规范化失败但尚未发ACK；无ACK只结束通信，不得再次分类或覆盖原失败。
+    ASSERT_EQ(delivery.wait_for(500ms), std::future_status::ready);
+    const auto report = delivery.get();
+    EXPECT_EQ(report.Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(report.message, "已接纳的原始失败");
+    EXPECT_TRUE(service.relay.WaitDrained(500ms));
+    EXPECT_EQ(result.wait_for(0ms), std::future_status::timeout);
+    EXPECT_EQ(policies->load(), 1);
+    EXPECT_EQ(receipts->load(), 0);
+    EXPECT_EQ(service.reports.load(), 1);
+    releaseOnExit.Complete();
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    const auto outcome = result.get();
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(outcome.message, "已接纳的原始失败");
+    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_TRUE(m_consumer->WaitDrained(2s));
+}
+
+TEST_F(DirectDeliveryStreamTest, RepeatedRemoteFailureCannotRunTheRelayPolicyAgain)
+{
+    const auto contract = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    CorruptResultConsumer repeated(contract, CorruptResultConsumer::ResponseKind::kRepeatedFailure);
+    CorruptResultService executor(repeated);
+    TestListener consumer(executor);
+    DirectRelay service(contract, consumer.Endpoint());
+    auto classifications = std::make_shared<std::atomic<int>>(0);
+    service.callbacks.classifyFailure = [classifications](TaskReport report) {
+        ++*classifications;
+        EXPECT_EQ(report.Code(), ExecutionCode::kTransportFailure);
+        std::get<execution_contract::ExecutionFailure>(report.value).code = ExecutionCode::kUnavailable;
+        return report;
+    };
+    auto delivery = service.delivery.get_future();
+    TestListener relay(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto source = Send(relay.Endpoint(), contract, "{}", completion.Callbacks());
+    ASSERT_TRUE(source);
+    ASSERT_EQ(delivery.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(delivery.get().Code(), ExecutionCode::kUnavailable);
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(classifications->load(), 1);
+    EXPECT_EQ(service.reports.load(), 1);
+    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_TRUE(service.relay.WaitDrained(2s));
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+}
+
+TEST_F(DirectDeliveryStreamTest, RelayAcknowledgementKeepsItsSuccessWhileTheReceiptObserverIsCancelled)
+{
+    const auto contract = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    ExecutorService executor(*m_consumer, contract, Echo(contract, calls));
+    TestListener consumer(executor);
+    DirectRelay service(contract, consumer.Endpoint());
+    auto entered = std::make_shared<std::promise<void>>();
+    auto receiving = entered->get_future();
+    std::promise<void> release;
+    auto allowed = release.get_future().share();
+    auto receipts = std::make_shared<std::atomic<int>>(0);
+    auto classifications = std::make_shared<std::atomic<int>>(0);
+    service.callbacks.resultReceived = [entered, allowed, receipts](TaskReport report) {
+        EXPECT_TRUE(report.IsSucceeded());
+        ++*receipts;
+        entered->set_value();
+        allowed.wait();
+    };
+    service.callbacks.classifyFailure = [classifications](TaskReport report) {
+        ++*classifications;
+        return report;
+    };
+    auto delivery = service.delivery.get_future();
+    TestListener relay(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    ReleaseOnExit releaseOnExit{release};
+    auto source = Send(relay.Endpoint(), contract, "{}", completion.Callbacks());
+    ASSERT_TRUE(source);
+    ASSERT_EQ(receiving.wait_for(2s), std::future_status::ready);
+    ASSERT_TRUE(service.session);
+    service.session->Cancel();
+    EXPECT_EQ(delivery.wait_for(20ms), std::future_status::timeout);
+    EXPECT_FALSE(service.relay.WaitDrained(10ms));
+    releaseOnExit.Complete();
+    ASSERT_EQ(delivery.wait_for(2s), std::future_status::ready);
+    EXPECT_TRUE(delivery.get().IsSucceeded());
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(receipts->load(), 1);
+    EXPECT_EQ(classifications->load(), 0);
+    EXPECT_EQ(service.reports.load(), 1);
+    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_EQ(calls->load(), 1);
+    EXPECT_TRUE(service.relay.WaitDrained(2s));
+    EXPECT_TRUE(m_source->WaitDrained(2s));
 }
 
 TEST_F(DirectDeliveryStreamTest, RelayNeverRewritesMalformedFailureIntoAConfirmedDelivery)

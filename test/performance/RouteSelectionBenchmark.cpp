@@ -15,6 +15,7 @@
 #include <spdlog/spdlog.h>
 
 #include "execution/PluginDirectory.h"
+#include "support/BenchmarkArguments.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 
@@ -32,15 +33,6 @@ dcp::PluginInstanceAdvertisement MakeCommand(std::size_t instanceNumber, std::in
     return command;
 }
 
-std::size_t ParsePositiveSize(const char* value, const char* name)
-{
-    const std::size_t parsed = std::stoull(value);
-    if (parsed == 0) {
-        throw std::invalid_argument(std::string(name) + " 必须大于 0");
-    }
-    return parsed;
-}
-
 }  // namespace
 
 int main(int argc, char** argv)
@@ -51,9 +43,9 @@ int main(int argc, char** argv)
     }
 
     try {
-        const std::size_t totalInstances = ParsePositiveSize(argv[1], "总实例数");
-        const std::size_t routeCandidates = ParsePositiveSize(argv[2], "目标候选数");
-        const std::size_t iterations = ParsePositiveSize(argv[3], "选择次数");
+        const std::size_t totalInstances = dcp::test::ParsePositiveSize(argv[1], "总实例数");
+        const std::size_t routeCandidates = dcp::test::ParsePositiveSize(argv[2], "目标候选数");
+        const std::size_t iterations = dcp::test::ParsePositiveSize(argv[3], "选择次数");
         if (routeCandidates > totalInstances) {
             throw std::invalid_argument("目标候选数不能超过总实例数");
         }

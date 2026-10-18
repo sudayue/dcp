@@ -17,21 +17,13 @@
 #include <spdlog/spdlog.h>
 
 #include "node/NodeService.h"
+#include "support/BenchmarkArguments.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginAdvertisementTestSupport.h"
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-std::size_t ParsePositiveSize(const char* value, const char* name)
-{
-    const std::size_t parsed = std::stoull(value);
-    if (parsed == 0) {
-        throw std::invalid_argument(std::string(name) + " 必须大于 0");
-    }
-    return parsed;
-}
 
 }  // namespace
 
@@ -44,9 +36,9 @@ int main(int argc, char** argv)
     }
 
     try {
-        const std::size_t totalWorkers = ParsePositiveSize(argv[1], "总 Worker 数");
-        const std::size_t routeCandidates = ParsePositiveSize(argv[2], "目标候选数");
-        const std::size_t iterations = ParsePositiveSize(argv[3], "选择次数");
+        const std::size_t totalWorkers = dcp::test::ParsePositiveSize(argv[1], "总 Worker 数");
+        const std::size_t routeCandidates = dcp::test::ParsePositiveSize(argv[2], "目标候选数");
+        const std::size_t iterations = dcp::test::ParsePositiveSize(argv[3], "选择次数");
         const std::string operation = argc == 5 ? argv[4] : "reserve";
         if (operation != "reserve" && operation != "admission" && operation != "list") {
             throw std::invalid_argument("性能操作非法");

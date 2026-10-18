@@ -710,7 +710,6 @@ FileStoreSnapshot FileStore::Snapshot() const
     snapshot.activeReaders = resources.readers;
     snapshot.cleanupFailures = resources.cleanupFailures;
     snapshot.readFailures = resources.readFailures;
-    snapshot.cleanupFailed = resources.cleanupFailures > 0;
     return snapshot;
 }
 }  // namespace dcp::storage

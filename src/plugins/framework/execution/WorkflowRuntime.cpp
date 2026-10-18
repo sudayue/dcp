@@ -804,9 +804,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions options,
                     WorkflowContext::CallObserver consume
                 ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); },
-                budget.binding.value_or(
-                    execution_contract::ExecutionBinding{request.requestId, request.requestId, {}, {}, {}}
-                )
+                WorkflowContext::TaskIdentity{
+                    budget.binding ? budget.binding->rootTaskId : request.requestId,
+                    budget.binding ? budget.binding->taskId : request.requestId
+                }
             );
             return owner->executor->ExecuteWorkflow(algorithmRequest, context);
         }

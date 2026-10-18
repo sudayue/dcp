@@ -24,6 +24,8 @@ def field(**changes):
 
 
 class ClientTest(unittest.TestCase):
+    bind_address = ("127.0.0.1", 8710)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.input = Path(self.temporary.name) / "input.json"
@@ -37,6 +39,8 @@ class ClientTest(unittest.TestCase):
         self.active = 0
         self.peak = 0
         self.lock = threading.Lock()
+        self.requests_finished = threading.Condition(self.lock)
+        self.request_errors = []
         case = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -44,12 +48,12 @@ class ClientTest(unittest.TestCase):
                 pass
 
             def do_POST(self):
-                body = self.rfile.read(int(self.headers["Content-Length"]))
                 with case.lock:
                     case.calls += 1
                     case.active += 1
                     case.peak = max(case.peak, case.active)
                 try:
+                    body = self.rfile.read(int(self.headers["Content-Length"]))
                     case.assertEqual(self.path, "/api/dcp/v4/plugins/dcp.acoustic/calculate")
                     case.assertEqual(self.headers["Content-Type"], "application/json")
                     case.assertEqual(json.loads(body), json.loads(case.input.read_bytes()))
@@ -67,11 +71,15 @@ class ClientTest(unittest.TestCase):
                         self.wfile.write(case.reply)
                 except (BrokenPipeError, ConnectionResetError):
                     pass
-                finally:
+                except Exception as error:
                     with case.lock:
+                        case.request_errors.append(error)
+                finally:
+                    with case.requests_finished:
                         case.active -= 1
+                        case.requests_finished.notify_all()
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 8710), Handler)
+        self.server = ThreadingHTTPServer(self.bind_address, Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         self.thread.start()
         self.env = dict(os.environ)
@@ -85,6 +93,13 @@ class ClientTest(unittest.TestCase):
     def run_client(self, mode="failure"):
         result = subprocess.run([OPTIONS.client, str(self.input), mode], env=self.env,
                                 capture_output=True, text=True, timeout=5)
+        with self.requests_finished:
+            self.assertTrue(self.requests_finished.wait_for(lambda: self.active == 0, timeout=2),
+                            "客户端退出后 HTTP 请求线程未完成")
+            errors = self.request_errors.copy()
+            self.request_errors.clear()
+        if errors:
+            raise errors[0]
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_success_preserves_json_and_depth_major_values(self):

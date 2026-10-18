@@ -106,7 +106,6 @@ TEST_F(ModelPackageTest, ParsedMetadataOwnsNameVersionAndCapacity)
         FAIL() << error;
         return;
     }
-    EXPECT_EQ(package->normalizedName, "test_model");
     EXPECT_EQ(package->runtimeVersion, "1.1");
     EXPECT_EQ(package->maxPayloadSize, 16U * 1024U * 1024U);
     EXPECT_EQ(package->maxResultSize, 32U * 1024U * 1024U);

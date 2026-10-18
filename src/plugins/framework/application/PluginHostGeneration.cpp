@@ -208,10 +208,10 @@ bool PluginHostGeneration::Start(std::string& error)
                     ) { return client->ClaimExecution(reference, deadline); };
     }
     PluginRuntimeOptions runtimeOptions;
-    runtimeOptions.descriptor = status.descriptor;
+    runtimeOptions.advertisement.definition = status.descriptor;
     runtimeOptions.instanceId = status.instanceId;
     runtimeOptions.instanceName = status.instanceName;
-    runtimeOptions.policy = status.policy;
+    runtimeOptions.advertisement.capabilities = status.policy;
     runtimeOptions.authorize = std::move(authorize);
     runtimeOptions.executions = m_executions;
     runtimeOptions.admission = admission;

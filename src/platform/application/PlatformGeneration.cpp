@@ -155,10 +155,7 @@ struct PlatformGeneration::CombinedRuntime
         const PlatformOptions& options, const std::string& instanceId, const std::shared_ptr<storage::FileStore>& files
     )
         : execution(options, instanceId)
-        , control(
-              options, instanceId, files, MakePayloadQueries(files), &execution.Tasks(),
-              &execution.PublicationTransport()
-          )
+        , control(options, instanceId, files, MakePayloadQueries(files), &execution)
     {
         // 控制能力已完整构造，才能把登记、授权、报告和子调用端口绑定到执行能力。
         execution.BindControl(control.ExecutionPorts());
@@ -223,9 +220,9 @@ void PlatformGeneration::Prepare()
     // 完整角色构造失败时没有后台任务或 Server 借用；成功后整代持有它，再登记 RPC。
     switch (m_options.role) {
         case PlatformRole::kControl:
-            // 两个空端口分别表示没有本机任务服务和发布适配器，控制端通过正式 RPC 派发到执行节点。
+            // 控制角色没有本机执行能力，通过正式 RPC 派发到执行节点。
             m_role = std::make_unique<ControlRuntime>(
-                m_options, m_instanceId, m_files, MakePayloadQueries(m_files), nullptr, nullptr
+                m_options, m_instanceId, m_files, MakePayloadQueries(m_files), nullptr
             );
             break;
         case PlatformRole::kExecution: {

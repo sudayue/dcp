@@ -13,6 +13,7 @@
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
@@ -29,6 +30,7 @@
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
+#include "support/ScopeExit.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
@@ -93,11 +95,23 @@ struct FailingPlugin
 class ExecutionOutcomeFlowTest : public ::testing::TestWithParam<ExecutionFlowScenario>
 {
 protected:
-    void SetUp() override
+    enum class SetupStage
+    {
+        kMaster,
+        kWorker,
+        kStreams,
+        kRuntime,
+        kDelivery,
+        kRpc,
+        kRegistration,
+    };
+    std::optional<SetupStage> m_failSetupAfter;
+    void SetUp() override { SetUpScenario(GetParam()); }
+    void SetUpScenario(const ExecutionFlowScenario& scenario)
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-outcome-flow-" + GenerateUuidV4());
         PlatformOptions master;
-        master.role = GetParam().combined ? PlatformRole::kCombined : PlatformRole::kControl;
+        master.role = scenario.combined ? PlatformRole::kCombined : PlatformRole::kControl;
         master.httpPort = test::AllocateAvailablePort();
         master.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         master.projection.dbPath = m_directory / "runtime.db";
@@ -108,25 +122,28 @@ protected:
         master.payloadDirectory = m_directory / "master-payload";
         m_master = std::make_unique<PlatformApp>(master);
         ASSERT_TRUE(m_master->Start());
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kMaster) << "故意中断夹具装配";
         PlatformOptions worker;
         worker.role = PlatformRole::kExecution;
         worker.controlEndpoint = master.rpcEndpoint;
         worker.rpcEndpoint =
-            GetParam().combined ? master.rpcEndpoint : "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+            scenario.combined ? master.rpcEndpoint : "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         worker.registration.heartbeatInterval = 50ms;
         worker.payloadDirectory = m_directory / "worker-payload";
         m_workerEndpoint = worker.rpcEndpoint;
-        if (!GetParam().combined) {
+        if (!scenario.combined) {
             m_worker = std::make_unique<PlatformApp>(worker);
             ASSERT_TRUE(m_worker->Start());
         }
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kWorker) << "故意中断夹具装配";
         m_client = std::make_unique<dcp::test::HttpClient>("127.0.0.1", master.httpPort);
-        m_plugin.scenario = GetParam();
+        m_plugin.scenario = scenario;
         storage::FileStoreOptions storage;
         storage.directory = m_directory / "plugin";
         storage.minFreeSize = 0;
         auto files = std::make_shared<storage::FileStore>(storage);
         m_plugin.streams = std::make_shared<TaskStream>(TaskStreamOptions{files});
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kStreams) << "故意中断夹具装配";
         m_plugin.lifecycle = std::make_shared<TaskInvocationClient>(
             worker.rpcEndpoint, plugin::BindPluginTaskRpc(), m_plugin.instanceId
         );
@@ -150,10 +167,10 @@ protected:
         compute.admission = m_plugin.admission;
         compute.shutdown = m_plugin.shutdown;
         plugin::PluginRuntimeOptions runtime;
-        runtime.descriptor = m_plugin.descriptor;
+        runtime.advertisement.definition = m_plugin.descriptor;
         runtime.instanceId = m_plugin.instanceId;
         runtime.instanceName = "failure-test";
-        runtime.policy = policy;
+        runtime.advertisement.capabilities = policy;
         runtime.executions = m_plugin.tracker;
         runtime.activity = activity;
         runtime.admission = m_plugin.admission;
@@ -168,6 +185,7 @@ protected:
             ),
             nullptr, std::move(runtime)
         );
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kRuntime) << "故意中断夹具装配";
         plugin::PluginTaskDeliveryOptions delivery;
         delivery.platformEndpoint = worker.rpcEndpoint;
         delivery.instanceId = m_plugin.instanceId;
@@ -178,21 +196,23 @@ protected:
         m_plugin.delivery =
             std::make_unique<plugin::PluginTaskDelivery>(*m_plugin.runtime, m_plugin.streams, std::move(delivery));
         ASSERT_TRUE(m_plugin.delivery->Start());
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kDelivery) << "故意中断夹具装配";
         m_plugin.rpc = std::make_unique<plugin::PluginRuntimeRpc>(*m_plugin.runtime, m_plugin.delivery.get());
         ASSERT_TRUE(m_plugin.rpc->RegisterServices(m_pluginServer));
         ASSERT_EQ(m_pluginServer.Start("127.0.0.1:0", nullptr), 0);
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kRpc) << "故意中断夹具装配";
         const auto endpoint = "127.0.0.1:" + std::to_string(m_pluginServer.listen_address().port);
         const PluginRegistrationClientOptions registration{worker.rpcEndpoint, 1000};
         const auto registered =
             PreparePluginRegistration(
-                registration,
-                {m_plugin.instanceId,
-                 endpoint,
-                 "failure-test",
-                 {test::Definition(m_plugin.descriptor), dcp::test::EnabledCapabilities(m_plugin.descriptor)}}
+                registration, {m_plugin.instanceId,
+                               endpoint,
+                               "failure-test",
+                               {m_plugin.descriptor, dcp::test::EnabledCapabilities(m_plugin.descriptor)}}
             ).registerPlugin();
         ASSERT_TRUE(registered.accepted) << registered.message;
         ASSERT_TRUE(WaitDirectory(200));
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kRegistration) << "故意中断夹具装配";
     }
     void TearDown() override
     {
@@ -212,28 +232,30 @@ protected:
         if (m_plugin.runtime) {
             m_plugin.runtime->RequestStop();
         }
-        m_plugin.streams->Close();
-        EXPECT_TRUE(m_plugin.streams->WaitDrained(remaining()));
+        if (m_plugin.streams) {
+            m_plugin.streams->Close();
+            test::RequireTestDrain(m_plugin.streams->WaitDrained(remaining()), "结果流程插件流");
+        }
         if (m_plugin.runtime) {
-            EXPECT_TRUE(m_plugin.runtime->WaitStopped());
+            test::RequireTestDrain(m_plugin.runtime->WaitStopped(), "结果流程插件运行时");
         }
         if (m_plugin.delivery) {
-            EXPECT_TRUE(m_plugin.delivery->WaitDrained(remaining()));
+            test::RequireTestDrain(m_plugin.delivery->WaitDrained(remaining()), "结果流程结果确认");
         }
         m_pluginServer.Stop(0);
         m_pluginServer.Join();
         if (m_worker) {
-            EXPECT_TRUE(m_worker->Stop());
+            test::RequireTestDrain(m_worker->Stop(), "结果流程执行节点");
         }
         if (m_master) {
-            m_master->Stop();
+            test::RequireTestDrain(m_master->Stop(), "结果流程控制节点");
         }
         m_client.reset();
         m_worker.reset();
         m_master.reset();
+        m_plugin.rpc.reset();
         m_plugin.delivery.reset();
         m_plugin.runtime.reset();
-        m_plugin.rpc.reset();
         m_plugin.lifecycle.reset();
         m_plugin.tracker.reset();
         m_plugin.streams.reset();
@@ -259,6 +281,49 @@ protected:
     std::unique_ptr<PlatformApp> m_worker;
     std::unique_ptr<dcp::test::HttpClient> m_client;
 };
+class PartialExecutionOutcomeFlowFixture final : public ExecutionOutcomeFlowTest
+{
+public:
+    using Stage = SetupStage;
+    void Prepare(Stage stage)
+    {
+        m_failSetupAfter = stage;
+        SetUpScenario({"PartialSetup", ExecutionCode::kExecutionFailed, "execution_failed"});
+    }
+    void Cleanup() { TearDown(); }
+    bool IsClean() const
+    {
+        return !m_master && !m_worker && !m_plugin.runtime && !m_plugin.delivery && !m_plugin.streams &&
+               !std::filesystem::exists(m_directory);
+    }
+
+private:
+    void TestBody() override {}
+};
+TEST(ExecutionOutcomeFlowSetupTest, EveryConstructedPrefixCanFailAndReleaseItsRealResources)
+{
+    using Stage = PartialExecutionOutcomeFlowFixture::Stage;
+    for (const auto stage :
+         {Stage::kMaster, Stage::kWorker, Stage::kStreams, Stage::kRuntime, Stage::kDelivery, Stage::kRpc,
+          Stage::kRegistration}) {
+        SCOPED_TRACE(static_cast<int>(stage));
+        PartialExecutionOutcomeFlowFixture fixture;
+        test::ScopeExit cleanup([&] { fixture.Cleanup(); });
+        ::testing::TestPartResultArray failures;
+        {
+            ::testing::ScopedFakeTestPartResultReporter reporter(
+                ::testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &failures
+            );
+            fixture.Prepare(stage);
+        }
+        ASSERT_EQ(failures.size(), 1);
+        EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
+        EXPECT_NE(std::string(failures.GetTestPartResult(0).message()).find("故意中断夹具装配"), std::string::npos);
+        cleanup.Run();
+        EXPECT_TRUE(fixture.IsClean());
+    }
+}
+
 TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFailedPluginInstance)
 {
     const auto& scenario = GetParam();

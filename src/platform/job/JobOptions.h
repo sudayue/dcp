@@ -19,7 +19,6 @@ struct JobExecutorOptions
 struct JobRegistryOptions : JobTableOptions
 {
     std::function<JobTimePoint()> clockNow = [] { return JobTimePoint::clock::now(); };
-    std::function<JobWallTimePoint()> wallClockNow = [] { return JobWallTimePoint::clock::now(); };
 };
 struct JobServiceOptions
 {

@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import gzip
+import http.client
 import json
 import os
 import shutil
@@ -32,6 +34,75 @@ class BuildDeliveryTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="dcp-build-delivery-")
         self.root = Path(self.temporary.name)
         self.addCleanup(self.temporary.cleanup)
+
+    def test_http_client_fixture_rethrows_request_errors_in_success_and_failure_modes(self):
+        harness = load_module("dcp_client_thread_contract", ROOT / "test/FastAcoustic/integration/test_dcp_fast_acoustic_client.py")
+        harness.OPTIONS = harness.argparse.Namespace(client="fixture-client")
+        for mode in ("success", "failure"):
+            for invalid in ("path", "media", "body"):
+                with self.subTest(mode=mode, invalid=invalid):
+                    case = harness.ClientTest("test_success_preserves_json_and_depth_major_values")
+                    case.bind_address = ("127.0.0.1", 0)
+                    case.setUp()
+                    try:
+                        def client(*_arguments, **_options):
+                            connection = http.client.HTTPConnection(*case.server.server_address, timeout=2)
+                            path = "/wrong" if invalid == "path" else "/api/dcp/v4/plugins/dcp.acoustic/calculate"
+                            media = "text/plain" if invalid == "media" else "application/json"
+                            body = b"{}" if invalid == "body" else case.body
+                            try:
+                                connection.request("POST", path, body=body, headers={"Content-Type": media})
+                                connection.getresponse().read()
+                            except http.client.RemoteDisconnected:
+                                pass
+                            finally:
+                                connection.close()
+                            return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+                        with mock.patch.object(harness.subprocess, "run", side_effect=client), self.assertRaises(AssertionError):
+                            case.run_client(mode)
+                        self.assertEqual(case.calls, 1)
+                        self.assertEqual(case.active, 0)
+                    finally:
+                        case.tearDown()
+
+    def test_docker_archive_publishes_only_complete_output_and_never_overwrites(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        docker = tools / "docker"
+        docker.write_text('#!/bin/sh\nprintf "archive-content"\n'
+                          'if [ -n "${RACE_TARGET:-}" ]; then printf "foreign" > "$RACE_TARGET"; fi\n'
+                          '[ "${FAIL_STAGE:-}" != docker ]\n')
+        compressor = tools / "gzip"
+        compressor.write_text('#!/bin/sh\nif [ "${FAIL_STAGE:-}" = gzip ]; then printf "partial"; exit 7; fi\n'
+                              'exec "$REAL_GZIP"\n')
+        for program in (docker, compressor):
+            program.chmod(0o755)
+        environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"], REAL_GZIP=shutil.which("gzip"))
+        archive = self.root / "output/image.tar.gz"
+        command = ["bash", str(ROOT / "docker/scripts/package.sh"), "test-image", str(archive)]
+        for stage in ("docker", "gzip"):
+            result = subprocess.run(command, env={**environment, "FAIL_STAGE": stage}, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(archive.exists())
+            self.assertEqual(list(archive.parent.glob("*.pending.*")), [])
+        result = subprocess.run(command, env=environment, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with gzip.open(archive, "rb") as content:
+            self.assertEqual(content.read(), b"archive-content")
+        complete = archive.read_bytes()
+        result = subprocess.run(command, env=environment, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(archive.read_bytes(), complete)
+        archive.unlink()
+        archive.symlink_to(self.root / "missing")
+        self.assertNotEqual(subprocess.run(command, env=environment, capture_output=True).returncode, 0)
+        self.assertTrue(archive.is_symlink())
+        archive.unlink()
+        result = subprocess.run(command, env={**environment, "RACE_TARGET": str(archive)}, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(archive.read_bytes(), b"foreign")
+        self.assertEqual(list(archive.parent.glob("*.pending.*")), [])
 
 
     def test_standalone_ports_stay_reserved_outside_dynamic_connections_until_released(self):

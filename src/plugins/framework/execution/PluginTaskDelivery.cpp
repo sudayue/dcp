@@ -44,9 +44,7 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
     struct Transfer
     {
         execution_contract::ExecutionBinding binding;
-        PluginSelection selection;
         std::string requestId;
-        PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
         Clock::time_point retryAt = Clock::time_point::min();
         Delivery delivery = Delivery::kReceiving;
         // 通信关闭独立于业务返回和结果确认；真实算法退出由 Runtime/Tracker 维护。
@@ -177,10 +175,7 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
             request.set_task_id(transfer->binding.taskId);
             request.set_plugin_instance_id(options.instanceId);
             request.set_expected_node_instance_id(transfer->binding.nodeInstanceId);
-            protocol::v12::WriteTaskReport(
-                transfer->requestId, transfer->selection, transfer->outputEncoding, options.instanceId, *result,
-                request.mutable_outcome()
-            );
+            protocol::v12::WriteTaskReport(transfer->requestId, *result, request.mutable_outcome());
             execution::v12::ExecutionControlResponse response;
             stub.ReportTaskResult(&controller, &request, &response, nullptr);
             resolved = !controller.Failed() && response.accepted();
@@ -398,7 +393,6 @@ void PluginTaskDelivery::ExecuteTask(
     }
     auto transfer = std::make_shared<State::Transfer>();
     transfer->binding = metadata->binding;
-    transfer->selection = metadata->selection;
     transfer->requestId = metadata->requestId;
     std::optional<TaskOutcome> admissionFailure;
     {
@@ -433,7 +427,6 @@ void PluginTaskDelivery::ExecuteTask(
         const auto* operation = FindPluginOperation(definition.operations, metadata->selection.operation);
         const auto* capability =
             state->runtime.Advertisement().capabilities.FindOperation(metadata->selection.operation);
-        transfer->outputEncoding = operation->outputEncoding;
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(task->Deadline() - Clock::now()).count();
         if (remaining <= 0) {

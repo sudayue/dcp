@@ -672,8 +672,9 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(unrelated.process, original_process)
         self.assertEqual(list(unrelated.starts), original_budget)
         self.assertEqual(unrelated.retry_at, original_retry)
-        with self.assertRaises(watchdog.WatchdogError):
-            await self.supervisor.start_instance(unrelated.name, reset_failures=True)
+        await self.supervisor.start_instance(unrelated.name)
+        self.assertIs(unrelated.process, original_process)
+        self.assertEqual(list(unrelated.starts), original_budget)
 
     async def test_maintenance_does_not_retry_or_reset_unrelated_blocked_instance(self):
         self.enabled.append("model_node01")

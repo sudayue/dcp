@@ -1,11 +1,12 @@
 /**
  * @file RuntimeDbTest.cpp
- * @brief RuntimeDb 格式8只写运维投影测试
+ * @brief RuntimeDb 格式9只写运维投影测试
  */
 
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -39,18 +40,11 @@ class ReadOnlyDb final
 public:
     explicit ReadOnlyDb(const std::filesystem::path& path)
     {
-        if (sqlite3_open_v2(path.c_str(), &m_db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
-            if (m_db != nullptr) {
-                sqlite3_close(m_db);
-                m_db = nullptr;
-            }
-        }
-    }
-
-    ~ReadOnlyDb()
-    {
-        if (m_db != nullptr) {
-            sqlite3_close(m_db);
+        sqlite3* database = nullptr;
+        const auto result = sqlite3_open_v2(path.c_str(), &database, SQLITE_OPEN_READONLY, nullptr);
+        m_db.reset(database);
+        if (result != SQLITE_OK) {
+            m_db.reset();
         }
     }
 
@@ -59,7 +53,7 @@ public:
     std::int64_t Int64(const std::string& sql) const
     {
         sqlite3_stmt* statement = nullptr;
-        if (m_db == nullptr || sqlite3_prepare_v2(m_db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
+        if (m_db == nullptr || sqlite3_prepare_v2(m_db.get(), sql.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
             return -1;
         }
         const std::int64_t value = sqlite3_step(statement) == SQLITE_ROW ? sqlite3_column_int64(statement, 0) : -1;
@@ -70,7 +64,7 @@ public:
     std::string Text(const std::string& sql) const
     {
         sqlite3_stmt* statement = nullptr;
-        if (m_db == nullptr || sqlite3_prepare_v2(m_db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
+        if (m_db == nullptr || sqlite3_prepare_v2(m_db.get(), sql.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
             return {};
         }
         std::string value;
@@ -89,7 +83,7 @@ public:
         std::vector<std::string> columns;
         sqlite3_stmt* statement = nullptr;
         const std::string query = "PRAGMA table_info(" + table + ")";
-        if (m_db == nullptr || sqlite3_prepare_v2(m_db, query.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
+        if (m_db == nullptr || sqlite3_prepare_v2(m_db.get(), query.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
             return columns;
         }
         while (sqlite3_step(statement) == SQLITE_ROW) {
@@ -103,7 +97,7 @@ public:
     }
 
 private:
-    sqlite3* m_db = nullptr;
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> m_db{nullptr, &sqlite3_close};
 };
 
 class RuntimeDbTest : public ::testing::Test
@@ -692,6 +686,27 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
     EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "original-instance");
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 1);
     EXPECT_EQ(reader.Text("SELECT display_name FROM plugin_runtime"), "原数据");
+}
+
+TEST_F(RuntimeDbTest, SerializationExceptionRollsBackAndNextSnapshotCommits)
+{
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    auto original = MakeWorker("worker-a", 1, {MakePlugin(1)}, true);
+    ASSERT_TRUE(db.ReconcileNodes({original}));
+    auto invalid = MakePlugin(2);
+    invalid.operations.front().name = std::string(1, static_cast<char>(0xFF));
+    const auto replacement = MakeWorker("worker-a", 2, {MakePlugin(3), invalid}, true);
+    // dump 遇到无效 UTF-8 会在事务已更新节点和第一项插件之后抛出 C++ 异常。
+    EXPECT_THROW(db.ReconcileNodes({replacement}), std::exception);
+    ReadOnlyDb reader(m_dbPath);
+    EXPECT_EQ(reader.Int64("SELECT projection_sequence FROM worker_runtime"), 1);
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 1);
+    EXPECT_EQ(reader.Text("SELECT plugin_id FROM plugin_runtime"), "test.model.1");
+    ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker-a", 3, {MakePlugin(4)}, true)}));
+    EXPECT_EQ(reader.Int64("SELECT projection_sequence FROM worker_runtime"), 3);
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 1);
+    EXPECT_EQ(reader.Text("SELECT plugin_id FROM plugin_runtime"), "test.model.4");
 }
 
 TEST_F(RuntimeDbTest, InvalidEncodingRollsBackEntireProjection)

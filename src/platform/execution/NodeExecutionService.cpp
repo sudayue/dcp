@@ -108,16 +108,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         return std::optional<Permit>(std::in_place, shared_from_this());
     }
 
-    static void DeliverFailure(TaskReportDone& done, ExecutionOutcome outcome)
-    {
-        if (done) {
-            done({std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)}
-            );
-        }
-    }
-    std::shared_ptr<Call> PrepareExecution(
-        execution_contract::ExecutionAssignment metadata, std::size_t inputSize, node_execution::TimePoint deadline,
-        TaskReportDone done
+    std::variant<std::shared_ptr<Task>, TaskReport> PrepareTask(
+        execution_contract::ExecutionAssignment metadata, std::size_t inputSize, node_execution::TimePoint deadline
     );
 
     void Close()
@@ -202,7 +194,6 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             , selection(metadata.selection)
             , requestId(metadata.requestId)
             , maxResultSize(target.capabilities.FindOperation(metadata.selection.operation)->maxResultSize)
-            , inputEncoding(operation.inputEncoding)
             , outputEncoding(operation.outputEncoding)
         {
         }
@@ -363,7 +354,6 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         PluginSelection selection;
         std::string requestId;
         std::size_t maxResultSize = 0;
-        PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
         PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
         node_execution::TimePoint lastChecked = node_execution::TimePoint::min();
 
@@ -768,50 +758,50 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
 
 struct NodeExecutionService::Call
 {
-    Call(Impl::Permit admitted, TaskReportDone completion)
+    enum class DispatchStage
+    {
+        kUnpublished,
+        kPrepared,
+        kForwarded,
+        kCompleted,
+    };
+    Call(
+        std::shared_ptr<Impl> service, Impl::Permit admitted, execution_contract::ExecutionAssignment assignment,
+        std::size_t bytes, node_execution::TimePoint expiry
+    )
         : permit(std::move(admitted))
-        , done(std::move(completion))
+        , owner(std::move(service))
+        , metadata(std::move(assignment))
+        , inputSize(bytes)
+        , deadline(expiry)
     {
     }
     ~Call()
     {
-        if (!executionSent && done) {
-            CompleteReport(
-                {execution_contract::ExecutionFailure{
-                     ExecutionCode::kNotDispatched, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
-                 },
-                 "中转准备后未派发"}
-            );
+        if (stage != DispatchStage::kUnpublished) {
+            if (stage == DispatchStage::kPrepared) {
+                CompleteReport(
+                    {execution_contract::ExecutionFailure{
+                         ExecutionCode::kNotDispatched, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
+                     },
+                     "中转准备后未派发"}
+                );
+            }
+            reservation.reset();
+            owner->DrainTransport(metadata.binding.taskId);
         }
-        done = {};
-        reservation.reset();
-        if (taskId) {
-            owner->DrainTransport(*taskId);
-        }
-    }
-    void Reject(ExecutionOutcome failure)
-    {
-        if (!failure.ExecutionMayContinue()) {
-            failure.ConfirmNotStarted();
-        }
-        CompleteReport(
-            {std::get<execution_contract::ExecutionFailure>(std::move(failure.value)), std::move(failure.message)}
-        );
     }
     void CompleteReport(TaskReport report)
     {
-        TaskReportDone completion;
         std::function<void()> deliveryCapture;
         {
-            std::lock_guard<std::mutex> lock(completionMutex);
-            completion = std::exchange(done, {});
-        }
-        if (!completion) {
-            return;
-        }
-        if (taskId) {
+            // 交付完成权与 BeginDelivery 使用同一账本锁，不再借假回调的空值编码状态。
             std::lock_guard<bthread::Mutex> lock(owner->mutex);
-            const auto found = owner->tasks.find(*taskId);
+            if (stage == DispatchStage::kCompleted || stage == DispatchStage::kUnpublished) {
+                return;
+            }
+            stage = DispatchStage::kCompleted;
+            const auto found = owner->tasks.find(metadata.binding.taskId);
             if (found != owner->tasks.end()) {
                 if (!found->second.ExecutionClaimed() && !report.IsSucceeded()) {
                     // 本机账本证明从未授予执行权，流失联也不能保留可能运行的事实。
@@ -829,137 +819,116 @@ struct NodeExecutionService::Call
         // 本通知来自流自身的交付收口；再次取消会在握手拒绝回复前关闭上游流。
         // 主动取消由 CancelTask 发出，这里只在锁外释放已结束的取消捕获。
         deliveryCapture = {};
-        try {
-            completion(std::move(report));
-        } catch (...) {
-            ERRLOG("NodeExecutionService 中转交付事实通知异常");
-        }
     }
+    // 只由 BeginDelivery 在账本锁内消费；完成、主动取消与派发互斥。
     bool Begin()
     {
-        std::lock_guard<std::mutex> lock(completionMutex);
-        if (executionSent || !done) {
+        if (stage != DispatchStage::kPrepared) {
             return false;
         }
-        executionSent = true;
+        stage = DispatchStage::kForwarded;
         return true;
     }
-    // 先清理上游捕获，再归还插件预留，最后归还 Permit；局部发起者也持有 Call，覆盖内联完成后的发起尾部。
+    // 插件预留先于 Permit 释放；局部发起者也持有 Call，覆盖内联完成后的发起尾部。
     Impl::Permit permit;
     std::shared_ptr<Impl> owner;
-    std::optional<std::string> taskId;
     std::shared_ptr<PluginReservation> reservation;
-    TaskReportDone done;
     execution_contract::ExecutionAssignment metadata;
-    std::size_t inputSize = 0;  ///< 唯一流头的本地缓存，用于下游建流，不作为第二份输入声明。
+    std::size_t inputSize;  ///< 唯一流头的本地缓存，用于下游建流，不作为第二份输入声明。
     node_execution::TimePoint deadline;
-    std::mutex completionMutex;
-    bool executionSent = false;
+    // 同一账本锁维护本跳派发/完成权；执行授权、结果接管和实际退出由 LocalTask 独立维护。
+    DispatchStage stage = DispatchStage::kUnpublished;
 };
 
-std::shared_ptr<NodeExecutionService::Call> NodeExecutionService::Impl::PrepareExecution(
-    execution_contract::ExecutionAssignment metadata, std::size_t inputSize, node_execution::TimePoint deadline,
-    TaskReportDone done
+std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecutionService::Impl::PrepareTask(
+    execution_contract::ExecutionAssignment metadata, std::size_t inputSize, node_execution::TimePoint deadline
 )
 {
-    if (!done) {
-        throw std::invalid_argument("计算完成函数不得为空");
-    }
-    auto permit = TryAcquire();
-    if (!permit) {
-        DeliverFailure(done, ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "Worker 未就绪或并发容量已满"));
-        return {};
-    }
-    std::shared_ptr<Call> call;
+    const auto reject = [](ExecutionOutcome failure) {
+        if (!failure.ExecutionMayContinue()) {
+            failure.ConfirmNotStarted();
+        }
+        return TaskReport{
+            std::get<execution_contract::ExecutionFailure>(std::move(failure.value)), std::move(failure.message)
+        };
+    };
     try {
-        call = std::make_shared<Call>(std::move(*permit), std::move(done));
-        call->owner = shared_from_this();
+        auto permit = TryAcquire();
+        if (!permit) {
+            return reject(ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "Worker 未就绪或并发容量已满"));
+        }
         if (node_execution::TimePoint::clock::now() >= deadline) {
-            call->Reject(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "请求期限已到，尚未向插件发送"));
-            return {};
+            return reject(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "请求期限已到，尚未向插件发送"));
         }
-        const auto selection = metadata.selection;
-        auto reservation = plugins.ReserveTarget(selection, inputSize, metadata.binding.pluginInstanceId);
-        if (!reservation) {
-            call->Reject(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "没有符合精确发布、合同和容量的插件"));
-            return {};
-        }
-        call->reservation = std::make_shared<PluginReservation>(std::move(*reservation));
-        const auto& reserved = *call->reservation;
-        const auto* operation =
-            FindPluginOperation(reserved.Target().descriptor.operations, metadata.selection.operation);
-        if (!operation) {
-            call->Reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行操作或调用封装非法"));
-            return {};
-        }
-        if (metadata.binding.taskId.empty() && (operation->kind == PluginOperationKind::kWorkflow ||
-                                                operation->visibility == PluginOperationVisibility::kInternal)) {
-            call->Reject(
-                ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "Workflow 或内部操作必须由控制节点授权")
+        if (metadata.binding.taskId.empty()) {
+            return reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行任务必须携带控制节点授权绑定")
             );
-            return {};
         }
-        if (!metadata.binding.taskId.empty()) {
-            const auto& taskId = metadata.binding.taskId;
-            if (metadata.binding.nodeInstanceId != nodeInstanceId ||
-                metadata.binding.pluginInstanceId != reserved.Target().instanceId || !controlInstanceId ||
-                metadata.binding.controlInstanceId != controlInstanceId()) {
-                call->Reject(
-                    ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行 taskId 与当前节点、插件或操作不符")
-                );
-                return {};
-            }
-            if (!authorize) {
-                call->Reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "节点未装配控制执行授权"));
-                return {};
-            }
-            if (auto failure = authorize(metadata, deadline)) {
-                call->Reject(std::move(*failure));
-                return {};
-            }
-            // 控制确认是阻塞边界，随后再次核对当前代次和真实插件 token。
-            if (metadata.binding.controlInstanceId != controlInstanceId() ||
-                !plugins.IsCurrent({reserved.Target().rpcEndpoint, reserved.Target().instanceId})) {
-                call->Reject(ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "确认期间控制或插件代次已更换")
-                );
-                return {};
-            }
-            bool registered;
-            {
-                std::lock_guard<bthread::Mutex> lock(mutex);
-                const bool compute = operation->kind == PluginOperationKind::kCompute;
-                registered = admission.State() == NodeExecutionState::kRunning &&
-                             tasks.size() < limits.maxTaskRecords &&
-                             (!compute || computeInvocations < limits.maxComputeTasks) &&
-                             tasks.emplace(taskId, LocalTask{metadata, reserved.Target(), *operation, deadline}).second;
+        auto reserved = plugins.ReserveTarget(metadata.selection, inputSize, metadata.binding.pluginInstanceId);
+        if (!reserved) {
+            return reject(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "没有符合精确发布、合同和容量的插件"));
+        }
+        auto reservation = std::make_shared<PluginReservation>(std::move(*reserved));
+        const auto& target = reservation->Target();
+        const auto* operation = FindPluginOperation(target.descriptor.operations, metadata.selection.operation);
+        if (!operation) {
+            return reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行操作或调用封装非法"));
+        }
+        if (metadata.binding.nodeInstanceId != nodeInstanceId ||
+            metadata.binding.pluginInstanceId != target.instanceId || !controlInstanceId ||
+            metadata.binding.controlInstanceId != controlInstanceId()) {
+            return reject(
+                ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行 taskId 与当前节点、插件或操作不符")
+            );
+        }
+        if (!authorize) {
+            return reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "节点未装配控制执行授权"));
+        }
+        if (auto failure = authorize(metadata, deadline)) {
+            return reject(std::move(*failure));
+        }
+        // 控制确认是阻塞边界，随后再次核对当前代次、真实插件 token 和收紧后的期限。
+        if (metadata.binding.controlInstanceId != controlInstanceId() ||
+            !plugins.IsCurrent({target.rpcEndpoint, target.instanceId})) {
+            return reject(ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "确认期间控制或插件代次已更换"));
+        }
+        if (node_execution::TimePoint::clock::now() >= deadline) {
+            return reject(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "控制确认后执行期限已到"));
+        }
+        // 任务句柄、固定元数据和记录中的可分配字段全部在发布前建立。
+        // emplace 成功后只提交无异常的共享所有权、标记和计数，不再补写字符串身份。
+        auto call =
+            std::make_shared<Call>(shared_from_this(), std::move(*permit), std::move(metadata), inputSize, deadline);
+        call->reservation = std::move(reservation);
+        auto task = std::shared_ptr<Task>(new Task(call));
+        LocalTask record(call->metadata, target, *operation, deadline);
+        const bool compute = operation->kind == PluginOperationKind::kCompute;
+        record.RetainReservation(call->reservation, compute);
+        bool registered = false;
+        {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            if (admission.State() == NodeExecutionState::kRunning && tasks.size() < limits.maxTaskRecords &&
+                (!compute || computeInvocations < limits.maxComputeTasks)) {
+                registered = tasks.emplace(call->metadata.binding.taskId, std::move(record)).second;
                 if (registered) {
-                    call->taskId = taskId;
-                    auto& record = tasks.at(taskId);
-                    record.RetainReservation(call->reservation, compute);
+                    call->stage = Call::DispatchStage::kPrepared;
                     if (compute) {
                         ++computeInvocations;
                     }
                 }
             }
-            if (!registered) {
-                call->Reject(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行 taskId 重复或节点已关闭"));
-                return {};
-            }
         }
-        call->inputSize = inputSize;
-        call->metadata = std::move(metadata);
-        call->deadline = deadline;
-        return call;
+        if (!registered) {
+            return reject(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行 taskId 重复或节点已关闭"));
+        }
+        return task;
     } catch (const std::exception& error) {
-        auto outcome =
-            ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));
-        if (call) {
-            call->Reject(std::move(outcome));
-        } else {
-            DeliverFailure(done, std::move(outcome));
-        }
+        return reject(
+            ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法准备插件执行：" + std::string(error.what()))
+        );
+    } catch (...) {
+        return reject(ExecutionOutcome::Failed(ExecutionCode::kInternal, "准备插件执行发生未知异常"));
     }
-    return {};
 }
 
 NodeExecutionService::NodeExecutionService(NodeExecutionOptions options, PluginService& plugins)
@@ -1271,25 +1240,7 @@ std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecut
     execution_contract::ExecutionAssignment metadata, std::size_t inputSize, node_execution::TimePoint deadline
 )
 {
-    auto rejected = std::make_shared<std::optional<TaskReport>>();
-    auto call = m_impl->PrepareExecution(
-        std::move(metadata), inputSize, deadline,
-        TaskReportDone{[rejected](TaskReport report) { rejected->emplace(std::move(report)); }}
-    );
-    auto& rejection = *rejected;
-    if (rejection) {
-        return std::move(*rejection);
-    }
-    if (!call) {
-        return TaskReport{
-            execution_contract::ExecutionFailure{
-                ExecutionCode::kInternal, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
-            },
-            "中转任务准备失败"
-        };
-    }
-    call->done = TaskReportDone{[](TaskReport) {}};
-    return std::shared_ptr<Task>(new Task(std::move(call)));
+    return m_impl->PrepareTask(std::move(metadata), inputSize, deadline);
 }
 
 bool NodeExecutionService::BeginDelivery(std::shared_ptr<Task> task, std::function<void()> cancelDelivery)
@@ -1315,19 +1266,13 @@ bool NodeExecutionService::BeginDelivery(std::shared_ptr<Task> task, std::functi
 }
 
 std::optional<NodeExecutionService::TaskDeliveryState> NodeExecutionService::QueryDelivery(
-    const std::string& taskId, const std::string& pluginInstanceId, bool* executionAuthorized
+    const std::string& taskId, const std::string& pluginInstanceId
 ) const
 {
-    if (executionAuthorized) {
-        *executionAuthorized = false;
-    }
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     const auto found = m_impl->tasks.find(taskId);
     if (found == m_impl->tasks.end() || found->second.token.instanceId != pluginInstanceId) {
         return std::nullopt;
-    }
-    if (executionAuthorized) {
-        *executionAuthorized = found->second.ExecutionClaimed();
     }
     return found->second.Delivery();
 }

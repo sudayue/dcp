@@ -24,8 +24,10 @@ public:
     }
     ~PluginAuthorizationTestNode()
     {
+        m_node.Close();
         m_streams->Close();
-        m_streams->WaitDrained(std::chrono::seconds(1));
+        RequireTestDrain(m_streams->WaitDrained(std::chrono::seconds(3)), "授权测试节点独占流");
+        RequireTestDrain(m_node.WaitDrained(std::chrono::milliseconds(0)), "授权测试节点回调捕获");
         std::filesystem::remove_all(m_directory);
     }
     std::string Endpoint() const { return m_node.Endpoint(); }

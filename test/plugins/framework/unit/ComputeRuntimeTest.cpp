@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
@@ -25,6 +26,7 @@
 #include "plugins/framework/execution/RuntimeAdmission.h"
 #include "support/AsyncExecution.h"
 #include "support/PluginRequest.h"
+#include "support/ScopeExit.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
@@ -111,7 +113,13 @@ std::future<ExecutionOutcome> StartCalculate(ComputeRuntime& runtime, std::strin
 
 ExecutionOutcome Calculate(ComputeRuntime& runtime, std::string data)
 {
-    return StartCalculate(runtime, std::move(data)).get();
+    auto result = StartCalculate(runtime, std::move(data));
+    if (result.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+        ADD_FAILURE() << "ComputeRuntime没有在测试期限内交付完成通知";
+        runtime.RequestStop();
+        return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "计算测试等待结果超时", {}, {}, true);
+    }
+    return result.get();
 }
 
 TEST(ComputeRuntimeTest, CancelledNonCooperatingExecutionRetainsSlotAndExitLease)
@@ -213,6 +221,38 @@ TEST(ComputeRuntimeDeathTest, ThrowingStopQueryReturnsFailureWithoutTerminatingO
     );
 }
 
+void AbortAssertionWhileComputeIsBlocked()
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    ComputeRuntime runtime(std::move(executor), MakeOptions(1, 0));
+    auto promise = std::make_shared<std::promise<void>>();
+    auto returned = promise->get_future();
+    std::thread caller([&] {
+        Calculate(runtime, "{}");
+        promise->set_value();
+    });
+    test::ScopeExit cleanup([&] {
+        observer->Release();
+        runtime.RequestStop();
+        test::RequireTestDrain(runtime.WaitStopped(), "故意失败用例的实际计算");
+        test::RequireTestDrain(
+            returned.wait_for(std::chrono::seconds(1)) == std::future_status::ready, "故意失败用例的调用线程"
+        );
+        caller.join();
+        EXPECT_EQ(runtime.Snapshot().running, 0U);
+        EXPECT_EQ(runtime.Snapshot().queued, 0U);
+    });
+    ASSERT_TRUE(observer->WaitEntered());
+    FAIL() << "故意中断已启动计算的测试主体";
+}
+
+TEST(ComputeRuntimeTest, FatalAssertionReleasesTheAlgorithmAndJoinsItsRealCaller)
+{
+    EXPECT_FATAL_FAILURE(AbortAssertionWhileComputeIsBlocked(), "故意中断已启动计算");
+}
+
 TEST(ComputeRuntimeTest, ExecutesValidJsonObject)
 {
     auto executor = std::make_unique<FakeExecutor>();
@@ -282,6 +322,14 @@ TEST(ComputeRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)
     ComputeRuntime runtime(std::move(executor), MakeOptions(1, 0));
     ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
     std::thread caller([&]() { first = Calculate(runtime, "{}"); });
+    test::ScopeExit cleanup([&] {
+        observer->Release();
+        runtime.RequestStop();
+        test::RequireTestDrain(runtime.WaitStopped(), "ComputeRuntime 算法/完成尾部");
+        if (caller.joinable()) {
+            caller.join();
+        }
+    });
     ASSERT_TRUE(observer->WaitEntered());
 
     EXPECT_EQ(ExecutionCode::kUnavailable, Calculate(runtime, "{}").Code());
@@ -297,11 +345,25 @@ TEST(ComputeRuntimeTest, StopWaitsForActiveExecutionAndRejectsNewWork)
     observer->Block();
     ComputeRuntime runtime(std::move(executor), MakeOptions());
     std::thread caller([&]() { Calculate(runtime, "{}"); });
+    test::ScopeExit callerCleanup([&] {
+        observer->Release();
+        runtime.RequestStop();
+        test::RequireTestDrain(runtime.WaitStopped(), "ComputeRuntime 停止及调用尾部");
+        if (caller.joinable()) {
+            caller.join();
+        }
+    });
     ASSERT_TRUE(observer->WaitEntered());
     std::atomic<bool> stopped{false};
     std::thread stopper([&]() {
         runtime.Stop();
         stopped.store(true, std::memory_order_release);
+    });
+    test::ScopeExit stopCleanup([&] {
+        callerCleanup.Run();
+        if (stopper.joinable()) {
+            stopper.join();
+        }
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     EXPECT_FALSE(stopped.load(std::memory_order_acquire));
@@ -368,6 +430,14 @@ TEST(ComputeRuntimeTest, ExecutionTimeoutFaultsPermanentlyWithoutReleasingActual
     // 首个请求进入执行器后被阻塞，看门狗 100ms 内快速返回失败并放弃执行线程
     ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
     std::thread caller([&]() { first = Calculate(runtime, "{}"); });
+    test::ScopeExit cleanup([&] {
+        observer->Release();
+        runtime.RequestStop();
+        test::RequireTestDrain(runtime.WaitStopped(), "ComputeRuntime 算法/完成尾部");
+        if (caller.joinable()) {
+            caller.join();
+        }
+    });
     ASSERT_TRUE(observer->WaitEntered());
     caller.join();
     EXPECT_EQ(ExecutionCode::kTimeout, first.Code());
@@ -463,6 +533,11 @@ TEST(ComputeRuntimeTest, AsyncQueueReturnsBeforeExecutionAndKeepsCapacityBounded
     observer->Block();
     ComputeRuntime runtime(std::move(executor), MakeOptions(1, 1));
     auto first = StartCalculate(runtime, "{}");
+    test::ScopeExit cleanup([&] {
+        observer->Release();
+        runtime.RequestStop();
+        test::RequireTestDrain(runtime.WaitStopped(), "ComputeRuntime 异步队列尾部");
+    });
     ASSERT_TRUE(observer->WaitEntered());
     auto queued = StartCalculate(runtime, "{}");
     auto rejected = StartCalculate(runtime, "{}");

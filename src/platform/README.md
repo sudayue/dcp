@@ -42,6 +42,9 @@ Job 预留结果空间后复核可变目录事实、接纳任务树，最后入�
 准确执行退出与本地传输尾部均结束才释放，明确未启动证明可以收敛。
 Job 完成捕获保持到真实调用尾部，结果写入由 JobRegistry 直接协调原子发布与终态提交；
 存储操作在表锁外执行，发布后重新核对期限和取消，已写入最终预留的正文不重复发布。
+Job 仅保存实际消费的单调执行期限与结果到期点；保留策略由 JobTable 的同代固定配置维护，成功提交时统一计算，
+不再复制到每条 Job 或接纳结果。拥有型完成只经 CompleteTask，值表只接收有限 TaskReport；
+实际退出统一经带准确来源的 ReportExecutionState，业务完成与通信句柄释放都不能替代退出证明。
 
 TaskExecutionPort 是接管本地载荷的单个函数端口。combined 经它直接调用本机 ExecuteLocal；
 control 通过 NodeExecutionClient 的正式 PublishTask 发往节点，根/子任务都使用同一发布和完整结果机制。
@@ -57,6 +60,10 @@ TaskStreamChildRequest。握手按值返回合同或失败，适配器通过 Bin
 业务通知以独立完成标记领取一次责任，不以清空回调提前释放捕获。完整结果确认与算法退出仍分别维护。
 执行节点向插件 ExecuteTask 直接交付，完整接收后插件以 TaskReference 领取一次执行权。
 没有等待领取队列或 Fetch 接口。ClaimExecution 应答丢失只查询原 AUTHORIZED 事实，不重新交付或执行。
+本机准备直接返回完整任务句柄或失败，不借完成回调返回同步拒绝。固定绑定必须先由控制节点确认；
+句柄、合同与记录的可分配字段在发布前建立，账本插入成功后只提交无异常的派发状态与信用计数。
+本跳 Prepared/Forwarded/Completed 完成权与 BeginDelivery 在同一账本锁维护；失败不发布半完成记录，
+句柄真实释放才报告传输尾部。结果原报告确认、执行授权、逻辑终态和真实退出继续分别维护。
 投递记录只保存有限元数据和通信端口，Prepared/Receiving/Authorized/ResultReceived/Reported/Cancelled
 与业务终态及真实退出分别维护。流完成不再次调用自己的取消端口，避免拒绝回复被提前断流覆盖。
 授权后失联不自动重投；结果确认丢失查询原任务，迟到回报不改写已有终态。

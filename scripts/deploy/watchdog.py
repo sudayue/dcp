@@ -719,10 +719,8 @@ class Watchdog:
             raise
         return snapshot
 
-    async def start_instance(self, name, reset_failures=False):
+    async def start_instance(self, name):
         """管理 hook 已持变更锁；持久启用可以因 control 角色或暂停项目而延后运行。"""
-        if reset_failures:
-            raise WatchdogError("只有显式 restart 可以重置启动预算", "invalid_argument")
         child = self._child("plugin", name)
         if self._role == "control" or not self._project_desired:
             child.desired_running = self._project_desired
@@ -734,10 +732,8 @@ class Watchdog:
         await self._start_child(child, time.monotonic() + self._phase_timeout)
         return self.status()
 
-    async def restore_after_maintenance(self, snapshot, reset_failures=False):
+    async def restore_after_maintenance(self, snapshot):
         """重读角色及持久启用集；恢复操作前的临时意图，新增启用实例由管理端显式启动。"""
-        if reset_failures:
-            raise WatchdogError("只有显式 restart 可以重置启动预算", "invalid_argument")
         await self.refresh_state()
         self._project_desired = snapshot["project_running"]
         if not self._project_desired:

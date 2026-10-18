@@ -722,3 +722,17 @@ TaskAssignment/ChildTaskHeader 已删除的长度和结果预算字段号保留�
 根队列按数量和真实输入字节限制，暂满保持 Pending 并尝试其他可执行目标；容量释放/目录变化唤醒，派发前取消/过期释放正文。
 Job/任务记录容量与执行能力分开：控制端不再有全局4根/4计算窗口；节点 `maxComputeTasks` 与实例实际 `maxRunning` 原子预留。
 会话硬上限仍受 `maxLiveSessions` 控制，根任务可在队列等待；子调用只等待计算槽，会话/记录硬上限不足明确拒绝，防止父子资源互等。
+
+### 2026-10-18 全域设计整改的源码迁移
+
+本次迁移直接调整公共 C++ 与仓库内部 API，所有本仓正式消费者已同步迁移；不保留旧声明或转发兼容层。
+HTTP v4、RPC v12 线上字段、BTL1 v1 和实际 Model ABI 继续使用当前合同，升级仍按整套组件执行。
+
+- 元数据 RPC 共用拥有型 RpcCall；发布 Channel 由一次调用拥有。期限统一按本跳发起时刻加远端剩余窗口仅收紧。
+- PluginRuntimeOptions 使用唯一 PluginAdvertisement；WorkflowContext 作者只接收根/当前 TaskIdentity。
+- Job 只保留真实业务元数据与单调期限；成功 TTL 在完整终态提交处计算。NodeLease 不透明且不可复制，释放消费令牌。
+- Model 宿主仅加载 adapter=model 的静态发布；包读取期路径和派生名称不进入长期对象。
+- resources/fastaf是外部模型copy，沿用既有导入实现和FastAcousticLocal入口；本轮不重构其数学API、对象布局或内部算法。
+  DCP侧维护宿主装配、输入/输出边界、取消与资源排空及HTTP适配。内部候选问题转外部上游待办，不用适配层改写科学规则。
+
+逐项问题、当前代码证据、取舍与验收见 [全域设计整改计划](DCP_1018_全域数据结构与API设计审查及整改计划.md)。

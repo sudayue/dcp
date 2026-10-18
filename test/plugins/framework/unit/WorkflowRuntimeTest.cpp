@@ -23,6 +23,7 @@
 #include "support/ExecutionResultTestSupport.h"
 #include "support/InvocationTestSupport.h"
 #include "support/NativeTaskTestSupport.h"
+#include "support/ScopeExit.h"
 #include "transport/TaskExecution.h"
 
 namespace {
@@ -1617,13 +1618,33 @@ TEST(WorkflowRuntimeTest, SharedAdmissionCoversBudgetCaptureDestruction)
     runtime.CalculateAsync(std::move(request), std::move(budget), [&complete](ExecutorOutcome value) {
         complete.set_value(std::move(value));
     });
+    bool wasReleased = false;
+    const auto releaseCapture = [&] {
+        if (!wasReleased) {
+            wasReleased = true;
+            release.set_value();
+        }
+    };
+    dcp::test::ScopeExit releaseOnExit([&] {
+        releaseCapture();
+        runtime.RequestStop();
+        const auto drainedBy = std::chrono::steady_clock::now() + 1s;
+        bool drained = false;
+        do {
+            drained = runtime.WaitStopped();
+            if (!drained) {
+                std::this_thread::sleep_for(1ms);
+            }
+        } while (!drained && std::chrono::steady_clock::now() < drainedBy);
+        dcp::test::RequireTestDrain(drained, "Workflow预算捕获析构尾部");
+    });
     ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
     ASSERT_EQ(entered.wait_for(2s), std::future_status::ready);
     EXPECT_EQ(admission->Snapshot().sessions, 1U);
     EXPECT_EQ(admission->Snapshot().inputSize, 4U);
     runtime.RequestStop();
     EXPECT_FALSE(runtime.WaitStopped());
-    release.set_value();
+    releaseCapture();
     const auto drainedBy = std::chrono::steady_clock::now() + 1s;
     bool drained = false;
     do {

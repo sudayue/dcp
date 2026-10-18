@@ -103,3 +103,7 @@ WorkflowContext 的 WorkflowCall 只拥有逻辑操作和输入字节，不能�
 
 PreparePluginRegistration 在装配边界验证完整实例广告并编码固定消息，返回已有 RegistrationTransport。
 RegistrationSession 重登记和续租复用这些端口，单次通信仍有独立 Channel/Controller 和有界期限，不重放业务。
+
+统一运行时只保存一份 `PluginAdvertisement`（定义与实际能力），不在 Options 与运行时成员中维护重复副本。
+`WorkflowContext::TaskIdentity` 只表达作者可见的根/当前任务关联；节点、插件和控制授权绑定留在机制层。
+准备与正文移交使用有效领域对象；与来源无关的临时字段不保存到长期 Request。

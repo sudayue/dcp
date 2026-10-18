@@ -350,12 +350,16 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     EXPECT_TRUE(parentRpc.WaitStreamsDrained(2s));
     EXPECT_TRUE(rpc.WaitStreamsDrained(2s));
     EXPECT_TRUE(workerStreams.WaitDrained(2s));
-    EXPECT_TRUE(tasks.ReportExecutionExited(childTaskId));
+    EXPECT_TRUE(
+        tasks.ReportExecutionState({childTaskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, nodeId)
+    );
     parentDone(
         execution_contract::ExecutionOutcome::Failed(execution_contract::ExecutionCode::kCancelled, "结束测试父任务")
     );
     parentDone = {};
-    EXPECT_TRUE(tasks.ReportExecutionExited(parent.assignment.binding.taskId));
+    EXPECT_TRUE(tasks.ReportExecutionState(
+        {parent.assignment.binding.taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, nodeId
+    ));
     tasks.FinishRoot(rootId);
     tasks.Close();
     EXPECT_TRUE(tasks.WaitDrained(2s));

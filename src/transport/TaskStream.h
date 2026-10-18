@@ -43,13 +43,13 @@ struct TaskStreamOptions
 struct TaskStreamSourceCallbacks
 {
     TaskDone complete;
-    /// 单次握手失败政策；不重试任务，捕获保持到握手真实尾部。
+    /// 单次握手失败政策；领取本次完成权后才调用，不重试任务，捕获保持到握手真实尾部。
     std::function<TaskOutcome(int, std::string)> handshakeFailure;
     /// 根结果可装配已有预留；为空时完整结果进入调用方的本地缓存。
     TaskPayloadReceiverFactory receiveResult;
-    /// 本地通信失败和合法远端失败的既有政策；不得制造成功正文。
+    /// 领取完成权后应用一次的失败政策；锁外调用，异常保留原失败，不得制造成功正文。
     std::function<TaskReport(TaskReport)> classifyFailure;
-    /// 完整接管合法正文或远端失败后通知；本地合成失败不触发。
+    /// 完整接管合法正文或远端失败后通知原始元数据；本地合成失败不触发，与完成权独立。
     TaskReportDone resultReceived;
     /// 本端真实关闭通知；不证明算法退出。
     std::function<void()> closed;
@@ -91,7 +91,6 @@ class TaskStream final
 {
 public:
     class Session;
-    using Execute = std::function<void(TaskRequest, TaskDone)>;
     explicit TaskStream(TaskStreamOptions options);
     ~TaskStream();
     TaskStream(const TaskStream&) = delete;
@@ -248,8 +247,6 @@ public:
     /** @brief 两端握手建立后开放正文转发；握手失败由适配器先写拒绝回复再关闭。 */
     bool ConfirmHandshake();
     void RejectHandshake(TaskReport failure);
-    /** @brief 下游握手拒绝时保留其错误事实；没有执行重试。 */
-    void Reject(TaskReport failure);
     void Cancel();
     /** @brief 返回不延长会话寿命的取消端口，允许 RPC 返回后安全请求停止。 */
     std::function<void()> Cancellation() const;

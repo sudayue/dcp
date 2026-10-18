@@ -12,10 +12,10 @@ using dcp::execution_contract::ExecutionFailure;
 
 WorkflowContext::WorkflowContext(
     CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-    LazyCallPort lazyCall, execution_contract::ExecutionBinding binding
+    LazyCallPort lazyCall, TaskIdentity identity
 )
-    : m_rootTaskId(std::move(binding.rootTaskId))
-    , m_taskId(std::move(binding.taskId))
+    : m_rootTaskId(std::move(identity.rootTaskId))
+    , m_taskId(std::move(identity.taskId))
     , m_call(std::move(call))
     , m_lazyCall(std::move(lazyCall))
     , m_stopRequested(std::move(stopRequested))

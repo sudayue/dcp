@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,7 @@ struct RegisterResult
     RegisterStatus status = RegisterStatus::kInvalid;
     std::string message;
     node_execution::PluginInstance instance;
+    /// 本次首次撤销的旧实例；旧身份已由 Remove/Expire/Clear 撤销时不重复通知。
     std::optional<node_execution::PluginRemoved> replaced;
 
     bool IsSuccess() const;
@@ -65,9 +67,15 @@ struct PluginCatalogOptions
 class PluginCatalog
 {
 public:
+    /// 当前端点身份及已被替换 UUID 各自的硬上限；满时明确拒绝新增/替换，不驱逐隔离记录。
+    static constexpr std::size_t kMaxEndpointIdentities = 4096;
+    static constexpr std::size_t kMaxReplacedIdentities = 4096;
     explicit PluginCatalog(PluginCatalogOptions options = {});
 
-    /** @brief 校验完整冻结登记后提交实例及路由；拒绝或准备失败保留原目录和在途信用。 */
+    /** @brief 校验完整冻结登记后提交实例及路由；拒绝或准备失败保留原目录和在途信用。
+     * 同 UUID 失租/撤销恢复须重查在线冲突，恢复可见性返回 kRegistered；活跃重登为 kIdempotent。
+     * 同端点新 UUID 接管后旧 UUID 永远不能在本目录代次重新登记，包括旧信用已归还的情况。
+     */
     RegisterResult RegisterPlugin(PluginInstanceAdvertisement command, node_execution::TimePoint now);
     bool Touch(const node_execution::RuntimeToken& expected, node_execution::TimePoint now);
 
@@ -80,7 +88,7 @@ public:
         const PluginSelection& selection, std::size_t inputSize, node_execution::TimePoint now,
         std::string_view expectedInstanceId = {}
     );
-    /** @brief 准确实例的在途派发完成；已删除实例的迟到释放无效。 */
+    /** @brief 准确实例完成后归还原代次信用；旧代次释放不能改变新实例容量。 */
     void Release(const node_execution::PluginTarget& target) noexcept;
     /** @brief 不复制描述地核对完整实例令牌及实时租约。 */
     bool Contains(const node_execution::RuntimeToken& token, node_execution::TimePoint now) const;
@@ -89,11 +97,24 @@ public:
 
     std::vector<node_execution::PluginRemoved> Expire(node_execution::TimePoint now);
     node_execution::PluginProjection Capture(node_execution::TimePoint now) const;
+    /** @brief 撤销所有可见实例，不清冻结端点身份、替换隔离或未归还信用。
+     * 身份容量只能在外围停止通信并排空后，销毁整个目录、建立新节点代次时重新取得。
+     */
     std::vector<node_execution::PluginRemoved> Clear(node_execution::PluginRemovalReason reason);
 
     std::size_t Count(node_execution::TimePoint now) const;
 
 private:
+    struct InstanceRecord
+    {
+        node_execution::PluginInstance instance;
+        bool registered = true;
+    };
+    struct RetiredInvocations
+    {
+        std::string rpcEndpoint;
+        std::size_t active = 0;
+    };
     struct PluginRouteBucket
     {
         std::vector<std::string> instanceIds;
@@ -102,15 +123,17 @@ private:
 
     void RemoveRouteMember(const node_execution::PluginInstance& instance);
     RegisterResult CommitRegistration(
-        node_execution::PluginInstance instance, std::optional<node_execution::PluginRemoved> replaced
+        node_execution::PluginInstance instance, std::optional<std::string> replacedInstanceId
     );
     void RemoveInstance(const std::string& instanceId);
     bool MatchesToken(const node_execution::PluginInstance& instance, const node_execution::RuntimeToken& token) const;
 
     PluginCatalogOptions m_options;
-    std::unordered_map<std::string, node_execution::PluginInstance> m_instances;
-    /// 已撤销但尚有预留的同进程容量；不参与实时路由，同 UUID 重登记须继承计数。
-    std::unordered_map<std::string, node_execution::PluginInstance> m_retiredInstances;
+    /// 每端点保留最后接纳的冻结身份；撤销/失租不删除，不参与路由直到完整重登记。
+    std::unordered_map<std::string, InstanceRecord> m_instances;
+    /// 替换后只保留真实未退出的信用；归零可删除，隔离 UUID 独立继续保留。
+    std::unordered_map<std::string, RetiredInvocations> m_retiredInstances;
+    std::unordered_set<std::string> m_replacedInstanceIds;
     std::map<std::pair<std::string, std::string>, PluginRouteBucket> m_pluginsByRelease;
 };
 

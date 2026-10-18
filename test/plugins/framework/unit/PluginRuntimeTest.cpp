@@ -14,6 +14,7 @@
 #include "support/ExecutionFixture.h"
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
+#include "support/ScopeExit.h"
 #include "transport/TaskExecution.h"
 
 namespace dcp::plugin {
@@ -60,14 +61,16 @@ protected:
     void SetUp() override
     {
         const auto publication = test::TestDescriptor();
-        m_options.descriptor = {
+        m_options.advertisement.definition = {
             publication.release, publication.displayName, publication.operations, publication.limits
         };
-        m_options.descriptor.operations.front().kind =
+        m_options.advertisement.definition.operations.front().kind =
             GetParam() ? PluginOperationKind::kWorkflow : PluginOperationKind::kCompute;
         m_options.instanceId = GenerateUuidV4();
         m_options.instanceName = "统一入口测试";
-        m_options.policy = {dcp::test::EnabledCapabilities(m_options.descriptor).enabledOperations, 64};
+        m_options.advertisement.capabilities = {
+            dcp::test::EnabledCapabilities(m_options.advertisement.definition).enabledOperations, 64
+        };
         m_options.executions = std::make_shared<ExecutionTracker>();
         m_options.admission = std::make_shared<RuntimeAdmission>(64, 2 * 1024 * 1024);
         m_options.activity = std::make_shared<RuntimeActivity>(1);
@@ -85,7 +88,7 @@ protected:
     {
         if (m_runtime) {
             m_runtime->RequestStop();
-            EXPECT_TRUE(m_runtime->WaitStopped());
+            test::RequireTestDrain(m_runtime->WaitStopped(), "统一运行时夹具");
             m_runtime.reset();
         }
         m_options.files.reset();
@@ -101,7 +104,7 @@ protected:
     {
         ComputeRuntimeOptions compute;
         compute.instanceId = m_options.instanceId;
-        compute.enabledOperations = (supplied ? *supplied : m_options).policy.enabledOperations;
+        compute.enabledOperations = (supplied ? *supplied : m_options).advertisement.capabilities.enabledOperations;
         compute.activity = m_options.activity;
         compute.admission = m_options.admission;
         compute.shutdown = m_options.shutdown;
@@ -112,7 +115,7 @@ protected:
         workflow.shutdown = m_options.shutdown;
         workflow.shutdownTimeout = 40ms;
         workflow.files = m_options.files;
-        workflow.enabledOperations = (supplied ? *supplied : m_options).policy.enabledOperations;
+        workflow.enabledOperations = (supplied ? *supplied : m_options).advertisement.capabilities.enabledOperations;
         workflow.invokeTask = [](auto, auto, auto, auto done) {
             done(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试未装配子调用"));
             return WorkflowCancellation{};
@@ -146,25 +149,30 @@ protected:
     {
         std::promise<ExecutionOutcome> result;
         auto future = result.get_future();
-        auto metadata = Metadata(invocation);
+        auto metadata = invocation.assignment;
         auto done =
             test::ExecutionResultAdapter([&result](ExecutionOutcome outcome) { result.set_value(std::move(outcome)); });
-        done(ExecuteTask(std::move(metadata), std::move(invocation.input)));
+        done(ExecuteTask(std::move(metadata), std::move(invocation.input), invocation.deadline));
         return future.get();
     }
-    execution_contract::ExecutionAssignment Metadata(const BoundExecution& invocation) { return invocation.assignment; }
-    TaskOutcome ExecuteTask(execution_contract::ExecutionAssignment metadata, payload::Payload input)
+    TaskOutcome ExecuteTask(
+        execution_contract::ExecutionAssignment metadata, payload::Payload input,
+        std::chrono::steady_clock::time_point deadline
+    )
     {
-        std::promise<TaskOutcome> result;
-        auto future = result.get_future();
-        auto prepared =
-            m_runtime->PrepareTask(std::move(metadata), input.ByteSize(), std::chrono::steady_clock::now() + 1s);
+        auto result = std::make_shared<std::promise<TaskOutcome>>();
+        auto future = result->get_future();
+        auto prepared = m_runtime->PrepareTask(std::move(metadata), input.ByteSize(), deadline);
         if (auto* failure = std::get_if<TaskOutcome>(&prepared)) {
             return std::move(*failure);
         }
         std::get<std::shared_ptr<PluginRuntime::Task>>(prepared)->Execute(
-            std::move(input), [&result](TaskOutcome outcome) { result.set_value(std::move(outcome)); }
+            std::move(input), [result](TaskOutcome outcome) { result->set_value(std::move(outcome)); }
         );
+        if (future.wait_for(2s) != std::future_status::ready) {
+            ADD_FAILURE() << "正式运行时没有在任务期限后交付完成通知";
+            return TaskOutcome::Failed(ExecutionCode::kTimeout, "运行时测试等待任务完成超时");
+        }
         return future.get();
     }
     payload::Payload FileInput(const std::string& bytes)
@@ -189,8 +197,9 @@ TEST_P(PluginRuntimeTest, NativeLargeResultBelongsToCallerWithoutPublication)
 {
     const std::string bytes(payload::kInlineBytes + 1, 'r');
     Build([bytes] { return ExecutorOutcome::Succeeded(bytes); });
-    auto metadata = Metadata(Invocation());
-    auto result = ExecuteTask(metadata, payload::Payload("{}"));
+    auto invocation = Invocation();
+    auto metadata = invocation.assignment;
+    auto result = ExecuteTask(metadata, payload::Payload("{}"), invocation.deadline);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     auto& success = std::get<TaskSuccess>(result.value);
     EXPECT_EQ(success.receipt.pluginInstanceId, m_options.instanceId);
@@ -210,10 +219,11 @@ TEST_P(PluginRuntimeTest, NativeFileInputIsOwnedByTheUnifiedMechanism)
         EXPECT_EQ(request.inputData, bytes);
         return ExecutorOutcome::Succeeded("ok");
     });
-    auto metadata = Metadata(Invocation());
+    auto invocation = Invocation();
+    auto metadata = invocation.assignment;
     auto input = FileInput(bytes);
     ASSERT_FALSE(input.IsMemory());
-    auto result = ExecuteTask(metadata, std::move(input));
+    auto result = ExecuteTask(metadata, std::move(input), invocation.deadline);
     EXPECT_TRUE(result.IsSucceeded()) << result.message;
 }
 
@@ -224,9 +234,11 @@ TEST_P(PluginRuntimeTest, ParsedInputLengthAboveFixedOperationLimitNeverReserves
         ++executions;
         return ExecutorOutcome::Succeeded("{}");
     });
-    auto metadata = Metadata(Invocation());
+    auto invocation = Invocation();
+    auto metadata = invocation.assignment;
     auto prepared = m_runtime->PrepareTask(
-        metadata, m_options.policy.enabledOperations.front().maxInputSize + 1, std::chrono::steady_clock::now() + 1s
+        metadata, m_options.advertisement.capabilities.enabledOperations.front().maxInputSize + 1,
+        std::chrono::steady_clock::now() + 1s
     );
     ASSERT_TRUE(std::holds_alternative<TaskOutcome>(prepared));
     const auto& result = std::get<TaskOutcome>(prepared);
@@ -244,11 +256,12 @@ TEST_P(PluginRuntimeTest, NativeFileMaterializationMustReserveTheAdditionalMemor
         return ExecutorOutcome::Succeeded("{}");
     });
     const std::string bytes(payload::kInlineBytes + 1, 'i');
-    auto metadata = Metadata(Invocation());
+    auto invocation = Invocation();
+    auto metadata = invocation.assignment;
     auto input = FileInput(bytes);
     auto occupied = m_options.admission->AcquireInputs(2 * 1024 * 1024 - bytes.size());
     ASSERT_TRUE(occupied);
-    const auto result = ExecuteTask(metadata, std::move(input));
+    const auto result = ExecuteTask(metadata, std::move(input), invocation.deadline);
     EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
     EXPECT_EQ(executions.load(), 0);
     occupied.reset();
@@ -257,7 +270,8 @@ TEST_P(PluginRuntimeTest, NativeFileMaterializationMustReserveTheAdditionalMemor
 TEST_P(PluginRuntimeTest, PreparedTaskReservesInputAndSessionBeforeReceivingAndReturnsThemOnAbandon)
 {
     Build([] { return ExecutorOutcome::Succeeded("{}"); });
-    auto metadata = Metadata(Invocation());
+    auto invocation = Invocation();
+    auto metadata = invocation.assignment;
     auto prepared = m_runtime->PrepareTask(metadata, 2, std::chrono::steady_clock::now() + 1s);
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(prepared));
     auto task = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(prepared));
@@ -284,7 +298,8 @@ TEST_P(PluginRuntimeTest, PreparedTaskTransfersOneReservationAndRejectsDuplicate
         ++executions;
         return ExecutorOutcome::Succeeded("{}");
     });
-    auto metadata = Metadata(Invocation());
+    auto invocation = Invocation();
+    auto metadata = invocation.assignment;
     auto prepared = m_runtime->PrepareTask(metadata, 2, std::chrono::steady_clock::now() + 1s);
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(prepared));
     auto task = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(prepared));
@@ -307,7 +322,8 @@ TEST_P(PluginRuntimeTest, StaleInstanceIsRejectedBeforeReservingOrExecuting)
         ++executions;
         return ExecutorOutcome::Succeeded("{}");
     });
-    auto metadata = Metadata(Invocation());
+    auto invocation = Invocation();
+    auto metadata = invocation.assignment;
     metadata.binding.pluginInstanceId = GenerateUuidV4();
     auto prepared = m_runtime->PrepareTask(metadata, 2, std::chrono::steady_clock::now() + 1s);
     ASSERT_TRUE(std::holds_alternative<TaskOutcome>(prepared));
@@ -323,7 +339,7 @@ TEST_P(PluginRuntimeTest, StaleInstanceIsRejectedBeforeReservingOrExecuting)
 TEST_P(PluginRuntimeTest, ThrowingCompletionStillReleasesThePreparedSession)
 {
     Build([] { return ExecutorOutcome::Succeeded("{}"); });
-    auto prepared = m_runtime->PrepareTask(Metadata(Invocation()), 2, std::chrono::steady_clock::now() + 1s);
+    auto prepared = m_runtime->PrepareTask(Invocation().assignment, 2, std::chrono::steady_clock::now() + 1s);
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(prepared));
     std::promise<void> completed;
     auto ready = completed.get_future();
@@ -455,6 +471,22 @@ TEST(ExecutionTrackerTest, ReturnedLeaseDoesNotAllowClosingTheReportChannel)
     EXPECT_TRUE(tracker->WaitReportsDrained(std::chrono::steady_clock::now()));
 }
 
+TEST_P(PluginRuntimeTest, TheOriginalExpiredDeadlineNeverEntersBusiness)
+{
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    Build([calls] {
+        ++*calls;
+        return ExecutorOutcome::Succeeded("{}");
+    });
+    auto invocation = Invocation();
+    invocation.deadline = std::chrono::steady_clock::now() - 1ms;
+    const auto result = Execute(std::move(invocation));
+    EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
+    EXPECT_TRUE(result.WasNotStarted());
+    EXPECT_EQ(calls->load(), 0);
+    EXPECT_EQ(m_options.admission->Snapshot().sessions, 0U);
+}
+
 TEST_P(PluginRuntimeTest, AuthorizationShortenedDeadlineNeverEntersBusiness)
 {
     std::atomic<int> calls{0};
@@ -545,7 +577,8 @@ TEST_P(PluginRuntimeTest, RejectedRequestRetainsCompletionCaptureUntilItIsDestro
     capture->release = releaseCapture.get_future().share();
     std::promise<TaskOutcome> completed;
     auto outcome = completed.get_future();
-    auto metadata = Metadata(Invocation());
+    auto invocation = Invocation();
+    auto metadata = invocation.assignment;
     const auto taskId = metadata.binding.taskId;
     auto prepared = m_runtime->PrepareTask(std::move(metadata), 0, std::chrono::steady_clock::now() + 1s);
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(prepared));

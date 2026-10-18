@@ -29,6 +29,7 @@
 #include "support/InvocationTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
+#include "support/ScopeExit.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 
@@ -320,9 +321,8 @@ TEST(ExecutionDeadlineHandshakeTest, ZeroOrExpandedPluginDeadlineCannotOpenInput
         std::promise<TaskOutcome> completion;
         auto result = completion.get_future();
         client.ExecuteTaskAsync(
-            {endpoint, node.id, definition, instance, pluginEndpoint, test::EnabledCapabilities(definition)},
-            std::move(invocation), streams, {},
-            [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
+            {endpoint, node.id, definition, instance, test::EnabledCapabilities(definition)}, std::move(invocation),
+            streams, {}, [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
         );
         ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
         const auto rejected = result.get();
@@ -367,7 +367,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         options.executionTimeout = 0ms;
         options.payloadDirectory = filesDirectory / "plugin";
         return std::make_unique<plugin::PluginHostApp>(options, [definition, &calls](std::string&) {
-            return plugin::LoadedPlugin{test::Definition(definition), std::make_unique<CountingExecutor>(calls)};
+            return plugin::LoadedPlugin{definition, std::make_unique<CountingExecutor>(calls)};
         });
     };
     const auto waitForRegistration = [&](const std::string& instanceId) {
@@ -392,8 +392,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         auto completed = std::make_shared<std::promise<TaskOutcome>>();
         auto result = completed->get_future();
         client.ExecuteTaskAsync(
-            {nodeEndpoint, expectedNode, definition, expectedPlugin, pluginEndpoint,
-             test::EnabledCapabilities(definition)},
+            {nodeEndpoint, expectedNode, definition, expectedPlugin, test::EnabledCapabilities(definition)},
             BoundExecution{metadata, payload::Payload("{}"), std::chrono::steady_clock::now() + 2s}, streams, {},
             [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
         );
@@ -515,8 +514,7 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     std::future<bool> stopped;
     ReleaseOnExit releaseOnExit{gate};
     client.ExecuteTaskAsync(
-        {endpoint, node.id, definition, status->instanceId, process.advertiseEndpoint,
-         test::EnabledCapabilities(definition)},
+        {endpoint, node.id, definition, status->instanceId, test::EnabledCapabilities(definition)},
         std::move(invocation), streams, {},
         [&completion, &completed](TaskOutcome outcome) {
             if (++completed == 1) {
@@ -530,23 +528,136 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     ASSERT_EQ(acknowledgement.wait_for(1s), std::future_status::ready);
     EXPECT_EQ(gate->received.load(), 1);
 
-    // 节点已记录完整接管，Executor 尚未收到 ACK。本跳流期限触发真实后续失败元数据。
-    const auto failedTail = terminal.wait_for(1500ms);
-    EXPECT_EQ(failedTail, std::future_status::ready);
-    if (failedTail == std::future_status::ready) {
-        EXPECT_FALSE(terminal.get().IsSucceeded());
-    }
-    // 期限/失败帧已经发生，保持 ACK 门控时停止；原成功报告仍须按节点接管事实确认。
+    // 合法 ACK 已领取唯一完成权；外部观察仍在门控，本跳 250ms 期限不能抢走成功。
+    EXPECT_EQ(terminal.wait_for(350ms), std::future_status::timeout);
+    // 期限已经发生，保持 ACK 门控时停止；原成功报告仍须按节点接管事实独立确认。
     stopped = std::async(std::launch::async, [&host] { return host.Stop(); });
     const auto stoppedBeforeAck = stopped.wait_for(2s);
     EXPECT_EQ(stoppedBeforeAck, std::future_status::ready);
     releaseOnExit.Release();
     EXPECT_TRUE(stopped.get());
+    ASSERT_EQ(terminal.wait_for(1s), std::future_status::ready);
+    EXPECT_TRUE(terminal.get().IsSucceeded());
     streams.Close();
     EXPECT_TRUE(streams.WaitDrained(2s));
     EXPECT_TRUE(node.gatedPublication->WaitDrained(2s));
     EXPECT_EQ(completed.load(), 1);
     EXPECT_EQ(calls.load(), 1);
+    EXPECT_TRUE(node.tasks.ExecutionStates().empty());
+}
+TEST(ExecutionResultConfirmationTest, ExecutorClosePreservesTheReceiversInFlightAcknowledgement)
+{
+    const auto directory = std::filesystem::temp_directory_path() / ("dcp-receiver-ack-" + GenerateUuidV4());
+    test::ScopeExit removeFiles([&] { std::filesystem::remove_all(directory); });
+    const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+    NativeNode node(GenerateUuidV4(), endpoint);
+    std::atomic<int> calls{0};
+    const auto definition = test::TestDescriptor();
+    plugin::PluginProcessOptions options;
+    options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+    options.advertiseEndpoint = options.listenEndpoint;
+    options.platformEndpoint = endpoint;
+    options.instanceName = "接收端确认门控测试";
+    options.heartbeatInterval = 20ms;
+    options.executionTimeout = 0ms;
+    options.payloadDirectory = directory / "plugin";
+    plugin::PluginHostApp host(options, [definition, &calls](std::string&) {
+        return plugin::LoadedPlugin{definition, std::make_unique<CountingExecutor>(calls)};
+    });
+    storage::FileStoreOptions files;
+    files.directory = directory / "source";
+    files.minFreeSize = 0;
+    TaskStream streams(TaskStreamOptions{std::make_shared<storage::FileStore>(files)});
+    auto gate = std::make_shared<ReceivedAcknowledgementGate>();
+    auto received = gate->reached.get_future();
+    auto completed = std::make_shared<std::promise<TaskOutcome>>();
+    auto result = completed->get_future();
+    auto completions = std::make_shared<std::atomic<int>>(0);
+    bool released = false;
+    const auto release = [&] {
+        if (!released) {
+            gate->release.set_value();
+            released = true;
+        }
+    };
+    std::future<bool> stopped;
+    test::ScopeExit cleanup([&] {
+        release();
+        streams.Close();
+        test::RequireTestDrain(streams.WaitDrained(3s), "门控接收端的真实回调");
+        if (stopped.valid()) {
+            test::RequireTestDrain(stopped.wait_for(3s) == std::future_status::ready, "等待接收 ACK 的插件停止");
+            test::RequireTestDrain(stopped.get(), "等待接收 ACK 的插件资源");
+        } else {
+            test::RequireTestDrain(host.Stop(), "接收 ACK 门控宿主");
+        }
+        test::RequireTestDrain(node.rpc.WaitStreamsDrained(3s), "接收 ACK 门控节点的中转流");
+    });
+    std::string error;
+    ASSERT_TRUE(host.Start(error)) << error;
+    const auto status = host.Status();
+    ASSERT_TRUE(status);
+    ASSERT_TRUE(node.plugins.IsCurrent({options.advertiseEndpoint, status->instanceId}));
+    auto channel = std::make_shared<brpc::Channel>();
+    brpc::ChannelOptions channelOptions;
+    channelOptions.max_retry = 0;
+    channelOptions.timeout_ms = 3000;
+    ASSERT_EQ(channel->Init(endpoint.c_str(), &channelOptions), 0);
+    auto invocation = test::TestInvocation("{}");
+    const auto taskId = GenerateUuidV4();
+    invocation.assignment.binding = {taskId, taskId, node.control, node.id, status->instanceId};
+    invocation.deadline = std::chrono::steady_clock::now() + 3s;
+    TaskStreamContract contract;
+    contract.request = {
+        invocation.assignment.requestId, 2U, definition.limits.maxInputSize, definition.limits.maxResultSize,
+        invocation.deadline
+    };
+    contract.selection = invocation.assignment.selection;
+    contract.pluginInstanceId = status->instanceId;
+    contract.inputEncoding = PayloadEncoding::kProtobuf;
+    contract.outputEncoding = PayloadEncoding::kProtobuf;
+    TaskStreamSourceCallbacks callbacks;
+    callbacks.resultReceived = [gate](TaskReport report) {
+        if (!report.IsSucceeded()) {
+            return;
+        }
+        ++gate->received;
+        gate->reached.set_value();
+        gate->released.wait();
+    };
+    callbacks.complete = [completed, completions](TaskOutcome outcome) {
+        if (++*completions == 1) {
+            completed->set_value(std::move(outcome));
+        }
+    };
+    auto session = streams.Invoke(
+        std::move(channel), *node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"),
+        std::move(invocation), std::move(contract), std::move(callbacks)
+    );
+    ASSERT_TRUE(session);
+    ASSERT_EQ(received.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(
+        node.tasks.QueryDelivery(taskId, status->instanceId), NodeExecutionService::TaskDeliveryState::kAuthorized
+    );
+    const auto shutdown = host.ShutdownSignal();
+    stopped = std::async(std::launch::async, [&host] { return host.Stop(); });
+    const auto stopStartedBy = std::chrono::steady_clock::now() + 1s;
+    while (shutdown->Deadline() == std::chrono::steady_clock::time_point::max() &&
+           std::chrono::steady_clock::now() < stopStartedBy) {
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_NE(shutdown->Deadline(), std::chrono::steady_clock::time_point::max());
+    EXPECT_EQ(stopped.wait_for(0ms), std::future_status::timeout);
+    // 首次停止信号可见即释放，不用固定睡眠耗尽中转只为在途 ACK 保留的有限尾部。
+    release();
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    const auto outcome = result.get();
+    EXPECT_TRUE(outcome.IsSucceeded()) << static_cast<int>(outcome.Code()) << " " << outcome.message;
+    test::RequireTestDrain(stopped.wait_for(3s) == std::future_status::ready, "恢复接收 ACK 后的插件停止");
+    EXPECT_TRUE(stopped.get());
+    EXPECT_EQ(completions->load(), 1);
+    EXPECT_EQ(calls.load(), 1);
+    cleanup.Run();
     EXPECT_TRUE(node.tasks.ExecutionStates().empty());
 }
 }  // namespace

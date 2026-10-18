@@ -291,16 +291,26 @@ class ConfigurationChange:
                     continue
                 self._replace(path, content, self.original[path][1])
                 self.applied.append(path)
-        except BaseException:
-            self.rollback()
+        except BaseException as error:
+            try:
+                self.rollback()
+            except Exception as recovery:
+                raise RuntimeError(f"配置提交失败：{error}；原配置回滚未完成：{recovery}") from error
             raise
 
     def rollback(self):
-        for path in reversed(self.applied):
-            content, mode, accessed, modified = self.original[path]
-            self._replace(path, content, mode)
-            os.utime(path, ns=(accessed, modified))
-        self.applied.clear()
+        failures = []
+        for path in reversed(self.applied.copy()):
+            try:
+                content, mode, accessed, modified = self.original[path]
+                self._replace(path, content, mode)
+                os.utime(path, ns=(accessed, modified))
+            except Exception as error:
+                failures.append(f"{path}: {error}")
+            else:
+                self.applied.remove(path)
+        if failures:
+            raise RuntimeError("配置回滚未完成：" + "；".join(failures))
 
 
 def prepare_role_change(prefix, arguments):

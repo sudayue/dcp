@@ -7,11 +7,6 @@
 #include "contracts/PluginContract.h"
 
 namespace dcp::test {
-inline PluginDefinition Definition(const PluginDefinition& value)
-{
-    return value;
-}
-
 inline PluginCapabilities EnabledCapabilities(const PluginDefinition& definition)
 {
     PluginCapabilities capabilities;

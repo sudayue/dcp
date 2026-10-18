@@ -9,7 +9,6 @@
 #include <filesystem>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "contracts/PluginContract.h"
 
@@ -28,15 +27,12 @@ enum class ModelAbi
  */
 struct ModelPackage
 {
-    std::filesystem::path directory;
     std::filesystem::path libraryPath;
     std::string externalName;
     std::string externalVersion;
     std::string runtimeVersion;
-    std::string normalizedName;
     std::optional<std::string> declaredIdentity;
     std::string functionName;
-    std::vector<std::string> algorithms;
     ModelAbi abi = ModelAbi::kStringRef;
     std::size_t maxPayloadSize = 16 * 1024 * 1024;  ///< Model 单次输入正文容量上限，单位字节。
     std::size_t maxResultSize = 64 * 1024 * 1024;   ///< Model 单次结果容量上限，单位字节。
