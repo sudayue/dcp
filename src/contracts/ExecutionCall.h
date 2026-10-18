@@ -23,9 +23,7 @@ struct ExecutionRequest
     ExecutionRequest& operator=(const ExecutionRequest&) = delete;
     /** @brief 接管原始输入字节；编码在绑定或执行边界校验，零字节是合法正文。 */
     ExecutionRequest(std::string requestId, std::string operation, std::string inputData)
-        : requestId(std::move(requestId))
-        , operation(std::move(operation))
-        , inputData(std::move(inputData))
+        : requestId(std::move(requestId)) , operation(std::move(operation)) , inputData(std::move(inputData))
     {
     }
 };
