@@ -23,7 +23,10 @@ struct NodeSessionOptions
     std::chrono::milliseconds heartbeatInterval{5000};
 };
 
-/** @brief 本地直接调用与远端RPC各自适配；失败或异常不证明执行退出。 */
+/** @brief 本地直接调用与远端 RPC 各自适配；失败或异常不证明执行退出。
+ * 会话串行调用端口，初次登记成功后才心跳或报告；失租后再次登记，不重放业务。
+ * 端口可阻塞并抛异常，由会话边界隔离；不能从端口内同步等待本会话停止。
+ */
 struct NodeSessionPorts
 {
     std::function<std::optional<std::string>(const NodeSessionIdentity&, std::uint32_t)> registerNode;

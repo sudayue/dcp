@@ -106,8 +106,10 @@ WorkflowService 的 InvokeChildStream/CancelChild 和 ExecutionReportService 的
 WorkflowContext 的 WorkflowCall 只拥有逻辑操作和输入字节，不能伪造缺版本的 PluginRelease。
 控制端以根冻结表选择完整发布；ExecutionRequest 仅用于已选择的实际执行。
 
-PreparePluginRegistration 在装配边界验证完整实例广告并编码固定消息，返回已有 RegistrationTransport。
+PreparePluginRegistration 在装配边界编码宿主已接纳的完整实例广告和固定消息，返回已有 RegistrationTransport。
 RegistrationSession 重登记和续租复用这些端口，单次通信仍有独立 Channel/Controller 和有界期限，不重放业务。
+登记的通信成功与远端接受由 RegistrationAttempt 的独立字段表达；并发启动/停止只观察本次代次的完成。
+执行授权端口空值表示成功、非空携带失败，且只能缩短原期限；响应丢失仅查询原授权，不能刷新期限或重执行。
 
 统一运行时只保存一份 `PluginAdvertisement`（定义与实际能力），不在 Options 与运行时成员中维护重复副本。
 `WorkflowContext::TaskIdentity` 只表达作者可见的根/当前任务关联；节点、插件和控制授权绑定留在机制层。

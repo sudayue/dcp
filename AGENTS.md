@@ -24,8 +24,10 @@ DCP 使用 C++17、CMake 3.16+、Ninja、Conan 2、brpc、protobuf、gflags、ya
 版本以 `VERSION` 为准，依赖以 `conanfile.py` 和 `cmake/DcpDependencies.cmake` 为准。
 
 ```text
-Client --HTTP v4--> Platform(control) --PublishTask v12--> Platform(execution) <--Fetch/Report v12-- Plugin Process
-Client --HTTP v4--> Platform(combined) <--Fetch/Report v12-- Plugin Process
+Client --HTTP v4--> Platform(control) --PublishTask v12--> Platform(execution) --ExecuteTask v12--> Plugin Process
+Platform(execution) <--Claim/Report v12-- Plugin Process
+Client --HTTP v4--> Platform(combined) --ExecuteTask v12--> Plugin Process
+Platform(combined) <--Claim/Report v12-- Plugin Process
 ```
 
 | 位置 | 职责与阅读入口 |
@@ -40,9 +42,8 @@ Client --HTTP v4--> Platform(combined) <--Fetch/Report v12-- Plugin Process
 | `src/contracts/` | Platform 与插件共同遵循的业务值合同，不管理运行生命周期 |
 | `src/contracts/protocol/` | 跨 Platform/插件的公共 v12 线上合同（独立生成目标） |
 | `src/plugins/framework/` | 作者接口、统一执行、Compute/Workflow、登记与进程装配 |
-| `src/plugins/acoustic/`、`model/` | 两个正式独立插件进程及具体加载器 |
+| `src/plugins/FastAcoustic/`、`model/` | 两个正式独立插件进程及具体加载器 |
 | `src/infra/` | 配置、日志、身份和网络基础工具 |
-| `src/modules/` | 环境/声学合同、准备、codec、合成与独立数值求解 |
 | `test/` | 模块级 unit/integration/system、脚本合同测试和性能探针 |
 | `resources/db/` | 静态身份库 Schema、基线数据和迁移 |
 | `scripts/` | 构建、测试、质量检查、打包与部署入口 |
@@ -58,10 +59,10 @@ Client --HTTP v4--> Platform(combined) <--Fetch/Report v12-- Plugin Process
   状态目标管理锁、线程和生命周期，协议类型留在 transport 目标。职责以 cmake/DcpModules.cmake 为准。
 - 公共 C++ 业务值合同属于 `contracts`；只有跨 Platform 与插件共享的合同上移，业务内部状态仍由所属模块维护。
   合同允许无状态基础校验，不依赖存储、协议通信或运行生命周期实现。
-- 公共能力通过 `dcp_protocol_*`、声学protobuf v1、`dcp::config`、`dcp::log` 等窄目标传播。
+- 公共能力通过 `dcp_protocol_*`、`dcp::config`、`dcp::log` 等窄目标传播。
   不为修复编译错误给值目标重新引入传输层依赖。
 - 公共 Proto 属于 `src/contracts/protocol/`，平台内部 Proto 归 node/execution/job/api 的 protocol 子目录；
-  声学 Proto 属于 `src/modules/acoustic/protocol/`；
+  FastAcoustic 的 BTL1 编码属于具体插件；旧声学 Proto 仅在隔离测试参考中保留。
   共用 `cmake/DcpProto.cmake`，各文件仅生成一次，protoc 来自 `protobuf::protoc`。
   protobuf 类型停留在协议适配层；北向 HTTP 使用独立 brpc 1.18 HTTP Server + nlohmann/json，
   api/protocol 的空消息仅供服务注册，不作为北向业务合同。HTTP 与内部 RPC 保持独立监听和停止顺序。
@@ -79,7 +80,7 @@ Client --HTTP v4--> Platform(combined) <--Fetch/Report v12-- Plugin Process
   `instance_id` 是一次进程实例身份，`instance_name` 仅用于运维展示。
   旧实例的延迟回调不得修改同 endpoint 上的新实例。
 - `PluginDirectory` 是执行节点实时实例/租约/路由的权威；受管`platform_runtime_v10.db`仅是单向运维投影。
-  `plugin.db` 的静态身份访问集中在 `PluginIdentityResolver`，不得用运维投影参与调度。
+  Schema 10 `plugin.db` 的静态身份访问集中在 `PluginIdentityResolver`，不得用运维投影参与调度。
 - CMake 使用目标级依赖和告警；手写目标保持 `dcp::warnings`，不得全局关闭 `-Werror`。
   生成 Proto 的豁免只作用于生成目标。目标平台以 `CMAKE_SYSTEM_PROCESSOR` 为准，支持 x86_64/aarch64。
 

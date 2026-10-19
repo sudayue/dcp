@@ -13,13 +13,20 @@ import sys
 TARGETS = ("bin/dcp_platform", "bin/dcp_plugin_acoustic", "bin/dcp_plugin_model",
            "test/plugins/model/libtest_algo.so")
 ROOT = Path(__file__).resolve().parents[2]
+# ELF e_machine 字段偏移为 18；EM_AARCH64=183，前缀包含 ELF64 与小端编码。
+ELF_HEADER_PREFIX_BYTES = 20
+ELF_MACHINE_OFFSET = 18
+ELF_MACHINE_AARCH64 = 183
+ELF64_LITTLE_ENDIAN_PREFIX = b"\x7fELF\x02\x01"
 
 
 def require_aarch64(path):
     with path.open("rb") as stream:
-        header = stream.read(20)
-    if (len(header) != 20 or header[:6] != b"\x7fELF\x02\x01" or
-            struct.unpack_from("<H", header, 18)[0] != 183):
+        header = stream.read(ELF_HEADER_PREFIX_BYTES)
+    if len(header) != ELF_HEADER_PREFIX_BYTES or not header.startswith(ELF64_LITTLE_ENDIAN_PREFIX):
+        raise ValueError(f"不是有效的64位小端aarch64 ELF：{path}")
+    machine = struct.unpack_from("<H", header, ELF_MACHINE_OFFSET)[0]
+    if machine != ELF_MACHINE_AARCH64:
         raise ValueError(f"不是有效的64位小端aarch64 ELF：{path}")
 
 

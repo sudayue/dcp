@@ -31,11 +31,14 @@
 namespace dcp::plugin {
 namespace {
 
-void ApplyLimit(const std::optional<std::size_t>& overrideValue, std::size_t& declared)
+void ApplyLimit(const char* field, const std::optional<std::size_t>& overrideValue, std::size_t& declared)
 {
     if (overrideValue) {
         if (*overrideValue > declared) {
-            throw std::invalid_argument("实例容量覆盖不得超过发布声明");
+            throw std::invalid_argument(
+                std::string(field) + " 实例容量覆盖 " + std::to_string(*overrideValue) + " 不得超过发布声明 " +
+                std::to_string(declared)
+            );
         }
         declared = *overrideValue;
     }
@@ -44,11 +47,11 @@ void ApplyLimit(const std::optional<std::size_t>& overrideValue, std::size_t& de
 PluginCapacity ConfigureLimits(const PluginDefinition& descriptor, const PluginProcessOptions& options)
 {
     auto limits = descriptor.limits;
-    ApplyLimit(options.maxRunning, limits.maxRunning);
-    ApplyLimit(options.maxQueued, limits.maxQueued);
-    ApplyLimit(options.maxQueuedSize, limits.maxQueuedSize);
-    ApplyLimit(options.maxInputSize, limits.maxInputSize);
-    ApplyLimit(options.maxResultSize, limits.maxResultSize);
+    ApplyLimit("maxRunning", options.maxRunning, limits.maxRunning);
+    ApplyLimit("maxQueued", options.maxQueued, limits.maxQueued);
+    ApplyLimit("maxQueuedSize", options.maxQueuedSize, limits.maxQueuedSize);
+    ApplyLimit("maxInputSize", options.maxInputSize, limits.maxInputSize);
+    ApplyLimit("maxResultSize", options.maxResultSize, limits.maxResultSize);
     return limits;
 }
 
@@ -255,10 +258,16 @@ bool PluginHostGeneration::Start(std::string& error)
         return false;
     }
     if (!m_options.platformEndpoint.empty()) {
-        auto transport = PreparePluginRegistration(
-            {m_options.platformEndpoint, static_cast<int>(m_options.registrationTimeout.count())},
-            {status.instanceId, m_options.advertiseEndpoint, status.instanceName, {status.descriptor, status.policy}}
-        );
+        PluginRegistrationClientOptions registrationClient;
+        registrationClient.platformEndpoint = m_options.platformEndpoint;
+        registrationClient.timeout = static_cast<int>(m_options.registrationTimeout.count());
+        PluginInstanceAdvertisement instance;
+        instance.instanceId = status.instanceId;
+        instance.rpcEndpoint = m_options.advertiseEndpoint;
+        instance.instanceName = status.instanceName;
+        instance.advertisement.definition = status.descriptor;
+        instance.advertisement.capabilities = status.policy;
+        auto transport = PreparePluginRegistration(std::move(registrationClient), std::move(instance));
         RegistrationSessionOptions registration;
         registration.heartbeatInterval = m_options.heartbeatInterval;
         registration.initialRetryBackoff = m_options.registrationRetryBackoff;

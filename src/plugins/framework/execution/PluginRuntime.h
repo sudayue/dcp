@@ -24,6 +24,10 @@ struct PluginRuntimeOptions
     PluginAdvertisement advertisement;
     std::string instanceId;
     std::string instanceName;
+    /** @brief 完整输入接管后领取一次执行权；空值为成功，非空为明确失败。
+     * deadline 只能缩短原绝对期限；响应丢失只查询同一任务的原授权，不重新领取或重执行。
+     * 恢复原授权成功也不刷新期限。回调在运行时锁外执行，不得等待本任务自身排空。
+     */
     std::function<std::optional<
         execution_contract::
             ExecutionOutcome>(const execution_contract::ExecutionReference&, std::chrono::steady_clock::time_point&)>
@@ -59,7 +63,9 @@ public:
          * 完成回调不能等待自身排空的 Stop/WaitStopped 或销毁运行时。
          */
         void Execute(payload::Payload input, TaskDone done);
-        /** @brief 本机确认后已保守缩短的绝对期限，不因正文到达而刷新。 */
+        /** @brief 正文接收期间使用的原绝对期限，不因正文到达而刷新；执行授权只能进一步缩短。
+         * 在提交 Execute 前读取，不能与执行提交并发访问本记录。
+         */
         std::chrono::steady_clock::time_point Deadline() const noexcept;
 
     private:
@@ -92,8 +98,14 @@ public:
     const std::string& InstanceId() const noexcept;
     const std::string& InstanceName() const noexcept;
     PluginRuntimeSnapshot Snapshot() const;
+    /** @brief 关闭共享准入并请求 Compute/Workflow 停止；不等待执行和通信借用退出。 */
     void RequestStop();
+    /** @brief 停止请求后按首次绝对期限等待机制、请求捕获及退出事实被上游接管。
+     * true 确认本入口的实际尾部排空；false 不授予释放借用依赖或重启的许可。
+     * 独立流、子调用通信和作者后台资源仍由宿主按依赖顺序排空；不得从自身完成回调等待。
+     */
     bool WaitStopped();
+    /** @brief 请求停止并作有界等待；返回不提供排空证明，需确认时检查 WaitStopped 的结果。 */
     void Stop();
 
 private:

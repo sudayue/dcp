@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 
 #include "TaskExecution.h"
 #include "contracts/ExecutionCall.h"
@@ -40,15 +41,14 @@ bool ReadExecutionError(
 );
 void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v12::ExecutionState* output);
 std::optional<execution_contract::ExecutionState> ReadExecutionState(const execution::v12::ExecutionState& input);
-/** @brief 仅返回准确任务的合法状态；正常未知清空 error，错误或非法分支写入有界诊断。 */
-std::optional<execution_contract::ExecutionState> ReadExecutionStateResponse(
-    const execution::v12::ExecutionStateResponse& input, std::string_view taskId, std::string& error
+/** @brief 合法状态、正常未知和本地诊断分别表达；仅 unknown=true 属于正常未知。 */
+using ExecutionStateReadResult = std::variant<execution_contract::ExecutionState, std::monostate, std::string>;
+ExecutionStateReadResult ReadExecutionStateResponse(
+    const execution::v12::ExecutionStateResponse& input, std::string_view taskId
 );
-/** @brief 校验投递查询的唯一分支；失败均保持可能继续，不从查询错误建立未启动或退出事实。 */
-std::optional<task::v12::TaskDeliveryState> ReadTaskDeliveryResponse(
-    const task::v12::QueryTaskDeliveryResponse& input, execution_contract::ExecutionFailure& failure,
-    std::string& message
-);
+/** @brief 查询状态或失败报告；报告分支只含失败且始终保持 kMayContinue，不证明未启动或退出。 */
+using TaskDeliveryReadResult = std::variant<task::v12::TaskDeliveryState, TaskReport>;
+TaskDeliveryReadResult ReadTaskDeliveryResponse(const task::v12::QueryTaskDeliveryResponse& input);
 
 /** @brief 编码已经建立的共同插件合同，不决定目录准入或实例默认策略。 */
 void WriteInstanceAdvertisement(
@@ -79,18 +79,14 @@ std::optional<dcp::TaskStreamChildRequest> ReadChildMetadata(
  * 成功报告由流精确校对冻结合同，确认恢复沿用同一报告；未知编码仍在枚举转换时拒绝。
  */
 void WriteTaskReport(std::string_view requestId, const TaskReport& report, task::v12::DeliveryOutcome* output);
-/** @brief 区分合法远端报告和本地合成的协议拒绝；合法元数据仍不证明正文接管。 */
-enum class TaskReportReadStatus
-{
-    kInvalid,
-    kValid
-};
+/** @brief 合法远端报告（含远端失败）或本地解码诊断；诊断不能被确认成完整接管。 */
+using TaskReportReadResult = std::variant<TaskReport, std::string>;
 /** @brief 解码实际报告及其关联，未知编码始终拒绝。
  * expectedOutputEncoding 缺失时，由接纳报告的权威账本在同步边界核对固定输出编码。
  */
-TaskReport ReadTaskReport(
+TaskReportReadResult ReadTaskReport(
     const task::v12::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
-    std::optional<PayloadEncoding> expectedOutputEncoding, TaskReportReadStatus* status = nullptr
+    std::optional<PayloadEncoding> expectedOutputEncoding
 );
 
 }  // namespace dcp::protocol::v12

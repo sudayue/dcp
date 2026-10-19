@@ -154,7 +154,8 @@ TaskReport NodeExecutionClient::ConfirmFailedPublication(
         request.set_expected_instance_id(nodeInstanceId);
         execution::v12::ExecutionStateResponse response;
         brpc::Controller controller;
-        controller.set_timeout_ms(static_cast<int>(std::min<std::int64_t>(remaining, kConfirmationTimeoutMs)));
+        const auto confirmationTimeoutMs = static_cast<int>(std::min<std::int64_t>(remaining, kConfirmationTimeoutMs));
+        controller.set_timeout_ms(confirmationTimeoutMs);
         controller.set_max_retry(0);
         controller.set_backup_request_ms(-1);
         execution::v12::ExecutionControlService_Stub stub(channel.get());
@@ -162,11 +163,11 @@ TaskReport NodeExecutionClient::ConfirmFailedPublication(
         if (controller.Failed()) {
             return failure;
         }
-        std::string queryError;
-        const auto state = protocol::v12::ReadExecutionStateResponse(response, taskId, queryError);
-        if (!queryError.empty()) {
-            WARNLOG("发布确认状态查询失败：taskId=%s，%s", taskId.c_str(), queryError.c_str());
+        const auto result = protocol::v12::ReadExecutionStateResponse(response, taskId);
+        if (const auto* error = std::get_if<std::string>(&result)) {
+            WARNLOG("发布确认状态查询失败：taskId=%s，%s", taskId.c_str(), error->c_str());
         }
+        const auto* state = std::get_if<execution_contract::ExecutionState>(&result);
         if (state && state->phase == execution_contract::ExecutionPhase::kDrained) {
             // Drained 证明实际借用已退出，不证明从未执行，也不能补造成功正文或重新派发。
             fact = execution_contract::ExecutionFact::kUnspecified;
@@ -211,9 +212,9 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
         protocol::v12::WriteAssignment(metadata, deadline, &request);
         task::v12::BoundTaskResponse response;
         brpc::Controller controller;
-        controller.set_timeout_ms(
-            static_cast<int>(std::min(remaining, static_cast<std::int64_t>(m_impl->m_options.timeout)))
-        );
+        const auto handshakeTimeoutMs =
+            static_cast<int>(std::min(remaining, static_cast<std::int64_t>(m_impl->m_options.timeout)));
+        controller.set_timeout_ms(handshakeTimeoutMs);
         controller.set_max_retry(0);
         controller.set_backup_request_ms(-1);
         if (!relay.Bind(controller)) {
@@ -230,33 +231,35 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
             RemoveChannel(m_impl, target, channel);
             auto classified =
                 ClassifyStreamHandshakeFailure(controller.ErrorCode(), controller.ErrorText(), "执行节点流");
+            TaskReport publicationFailure{
+                std::get<execution_contract::ExecutionFailure>(std::move(classified.outcome.value)),
+                std::move(classified.outcome.message)
+            };
             return ConfirmFailedPublication(
-                channel, metadata.binding.taskId, target.nodeInstanceId, deadline,
-                {std::get<execution_contract::ExecutionFailure>(std::move(classified.outcome.value)),
-                 std::move(classified.outcome.message)}
+                channel, metadata.binding.taskId, target.nodeInstanceId, deadline, std::move(publicationFailure)
             );
         }
         if (response.has_remaining_timeout() == response.has_error() ||
             (response.has_remaining_timeout() &&
              (response.remaining_timeout() == 0 || response.remaining_timeout() > request.remaining_timeout()))) {
+            auto publicationFailure = failure(
+                ExecutionCode::kTransportFailure, "执行节点流握手响应组合或期限非法",
+                execution_contract::ExecutionFact::kMayContinue
+            );
             return ConfirmFailedPublication(
-                channel, metadata.binding.taskId, target.nodeInstanceId, deadline,
-                failure(
-                    ExecutionCode::kTransportFailure, "执行节点流握手响应组合或期限非法",
-                    execution_contract::ExecutionFact::kMayContinue
-                )
+                channel, metadata.binding.taskId, target.nodeInstanceId, deadline, std::move(publicationFailure)
             );
         }
         if (response.has_error()) {
             execution_contract::ExecutionFailure rejected;
             std::string message;
             if (!protocol::v12::ReadExecutionError(response.error(), rejected, message)) {
+                auto publicationFailure = failure(
+                    ExecutionCode::kInstanceMismatch, "发布握手返回非法错误",
+                    execution_contract::ExecutionFact::kMayContinue
+                );
                 return ConfirmFailedPublication(
-                    channel, metadata.binding.taskId, target.nodeInstanceId, deadline,
-                    failure(
-                        ExecutionCode::kInstanceMismatch, "发布握手返回非法错误",
-                        execution_contract::ExecutionFact::kMayContinue
-                    )
+                    channel, metadata.binding.taskId, target.nodeInstanceId, deadline, std::move(publicationFailure)
                 );
             }
             return TaskReport{std::move(rejected), std::move(message)};
@@ -354,11 +357,11 @@ void NodeExecutionClient::ExecuteTaskAsync(
             if (!outcome.IsSucceeded() && !outcome.WasNotStarted() &&
                 (failedHandshake->load() || outcome.ExecutionMayContinue() ||
                  outcome.Code() == ExecutionCode::kTransportFailure || outcome.Code() == ExecutionCode::kTimeout)) {
-                auto report = ConfirmFailedPublication(
-                    entry, taskId, nodeInstanceId, deadline,
-                    {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)),
-                     std::move(outcome.message)}
-                );
+                TaskReport publicationFailure{
+                    std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)
+                };
+                auto report =
+                    ConfirmFailedPublication(entry, taskId, nodeInstanceId, deadline, std::move(publicationFailure));
                 outcome = {
                     std::get<execution_contract::ExecutionFailure>(std::move(report.value)), std::move(report.message)
                 };

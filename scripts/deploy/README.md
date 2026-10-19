@@ -144,6 +144,14 @@ model_node02     model     model.propogation.1  是    就绪    311575
 
 ComponentInstallation 在原组件管理工具内拥有安装计划、数据库事务和文件备份，文件与清单写入或数据库提交失败均回滚；暂存文件仅在本次独占创建的随机目录内清理，预存 `<文件>.pending` 文件、目录与链接均保留。配置 `.new`、共享资产归属及管理员配置保留规则不变。
 
+校验返回完整的 `InstallationPlan`，每项写入用 `PlannedFile` 明确原件、目标、清单和可选渲染正文；连接、
+已执行文件和备份仍由安装事务维护。整套卸载每次校验返回新的 `UninstallationPlan`，锁前、短文件锁内及
+停机后的双锁内继续分别复核；重新取得计划不重置已经执行的服务或文件回滚记录。
+
+`ProcessTarget` 将程序、命令、PID 文件、配置路径与原生描述一起交付看门狗；`MaintenanceSnapshot` 仅保存
+维护期间的临时运行意图。配置回滚使用 `OriginalConfiguration` 保存正文、权限和纳秒时间戳。这些内部记录
+不改变安装状态、PID 文件或 CLI/IPC JSON，终端展示的未知属性仍保持缺失。
+
 ProcessRecord 由安装和进程控制工具共用。PID、Linux 启动时间和实际程序路径共同验证允许操作的进程。
 安装意图与 PID 记录在 `deployment_state.py` 中分别维护；不把进程事实写入安装意图，既有持久化结构保持不变。
 看门狗持有子进程句柄并等待实际退出后回收记录，迟到退出不删除新代记录；旧记录仍存活时拒绝重复启动。
@@ -211,7 +219,8 @@ role set 使用原生 yaml-cpp 配置工具生成并校验候选，不用 Python
 显式 restart 重置对应额度，正常维护停止不重启；Platform 异常退出先收敛旧插件，再重建平台和启用实例。
 失败请求和旧任务不重放，运行中的无响应不增加健康检测或强杀。
 
-项目停止先通知 Platform 关闭准入、取消任务，再通知插件停止；等待真实执行与通信尾部后看门狗最后退出。
+项目 stop 先通知 Platform 关闭准入、取消任务，再通知插件停止并等待真实执行与通信尾部，监督器继续在线。
+watchdog stop 或监督器自身关停时先按同一顺序排空项目，再退出监督器。
 常规停止只发 SIGTERM，stop/restart 的 `--timeout` 按秒接收有限正数；超期报错并保留有效记录，不冒充退出。
 初次启动未交付就绪时，仅可强制回收本次持有的未纳管进程。插件 Runtime 自身超出停止期限仍由
 HostProcessExitGuard 以退出码 2 失败退出。
@@ -240,6 +249,6 @@ python3 test/scripts/test_watchdog_systemd.py --build-image \
 公共路径相对安装根；快照目录按实例配置与启动工作目录解析，默认值见声学插件 README。
 
 Platform 实例 YAML 只配置角色、地址、名称、HTTP 端口、数据/日志路径及插件 endpoint 主机允许列表。
-跨插件 Internal 调用使用 `task_dependencies` 明确授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
+全部注册操作共用根与 Workflow 子调用规则，同插件与跨插件调用无需依赖授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
 由代码维护，不提供部署配置覆盖。Model 保留 `model_dir`、`plugin_id`、`enabled_operations` 和
 环境并发上限 `max_running`，后者不得超过模型包发布合同；发布合同的输入、结果与排队容量仍来自模型包。

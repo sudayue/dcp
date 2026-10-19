@@ -2,16 +2,16 @@
 # DCP Platform Docker 统一构建脚本（自动适配 amd64 / arm64）
 #
 # 用法:
-#   ./docker/build.sh [选项]
+#   ./docker/scripts/build.sh [选项]
 #
 # 选项:
 #   --tag TAG       镜像标签（默认: dcp-platform:latest）
 #   --no-cache      禁用构建缓存（完全重新构建）
 #
 # 示例:
-#   ./docker/build.sh                           # 默认构建
-#   ./docker/build.sh --tag dcp-platform:v1   # 指定标签
-#   ./docker/build.sh --no-cache                # 全量重新构建
+#   ./docker/scripts/build.sh                           # 默认构建
+#   ./docker/scripts/build.sh --tag dcp-platform:v1   # 指定标签
+#   ./docker/scripts/build.sh --no-cache                # 全量重新构建
 #
 # 前置条件:
 #   1. 已安装 Docker
@@ -26,7 +26,7 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 # 参数解析
 # ---------------------------------------------------------------------------
 TAG="dcp-platform:latest"
-CACHE_ARG=""
+CACHE_ARGS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -35,7 +35,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --no-cache)
-            CACHE_ARG="--no-cache"
+            CACHE_ARGS=(--no-cache)
             shift
             ;;
         -h|--help)
@@ -145,7 +145,7 @@ cd "${PROJECT_DIR}"
 docker build \
     --platform "${PLATFORM}" \
     --build-arg BUILD_BASE="${BUILD_BASE_IMAGE}" \
-    ${CACHE_ARG} \
+    "${CACHE_ARGS[@]}" \
     -t "${TAG}" \
     -f docker/Dockerfile.platform \
     .

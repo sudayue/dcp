@@ -49,7 +49,7 @@ class DcpConan(ConanFile):
         "nlohmann_json/3.12.0",
         "spdlog/1.14.0",
         "sqlite3/3.45.0",
-        "stduuid/1.2.3",        # UUID 生成(stduuid 仅出现在 common/Identity/Uuid.cpp)
+        "stduuid/1.2.3",        # UUID 生成（仅用于 src/infra/identity/Uuid.cpp）
     )
 
     # ========== 测试依赖（仅构建期，不进入运行时 graph）==========
@@ -72,7 +72,7 @@ class DcpConan(ConanFile):
         self.requires("abseil/20260107.1", override=True)
 
     def configure(self):
-        # 确保使用 libstdc++11 ABI（与根 CMakeLists.txt 的 _GLIBCXX_USE_CXX11_ABI=1 一致）
+        # 由 Conan 的 libcxx 设置及生成的工具链统一维护 libstdc++11 ABI。
         self.settings.compiler.libcxx = "libstdc++11"
 
     def layout(self):

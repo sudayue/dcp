@@ -64,7 +64,7 @@ docker compose -f docker/docker-compose.platform.yml up -d
 
 ## 已准备断面求解验证
 
-声学镜像运行 `solve_prepared_field`，通过一次同步 HTTP v4 POST 提交原物理 JSON，直接接收 BTL1 完整 TL。
+声学镜像运行 `calculate`，通过一次同步 HTTP v4 POST 提交原物理 JSON，直接接收 BTL1 完整 TL。
 插件配置与调用示例见 [已准备断面协议](../docs/prepared-field-protocol.md) 和
 [普通 HTTP 消费者](../examples/FastAcoustic/README.md)。
 

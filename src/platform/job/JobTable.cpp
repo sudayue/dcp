@@ -183,11 +183,9 @@ bool JobTable::CancelJob(const std::string& jobId, JobTimePoint now, ExecutionCo
          found->second.state != JobState::kPublishing)) {
         return false;
     }
-    CommitTerminal(
-        found->second,
-        TaskReport::Failed(reason, std::move(message), {}, std::nullopt, found->second.state != JobState::kPending),
-        std::nullopt, stage, now
-    );
+    const bool executionMayContinue = found->second.state != JobState::kPending;
+    const auto cancelled = TaskReport::Failed(reason, std::move(message), {}, std::nullopt, executionMayContinue);
+    CommitTerminal(found->second, cancelled, std::nullopt, stage, now);
     return true;
 }
 std::optional<JobRecord> JobTable::FindJob(const std::string& jobId, JobTimePoint now) const
@@ -216,14 +214,11 @@ JobSweepChange JobTable::Sweep(JobTimePoint now)
         const auto& record = m_jobs.at(jobId);
         change.releaseResults.push_back(jobId);
         change.timedOutJobIds.push_back(jobId);
-        CommitTerminal(
-            record,
-            TaskReport::Failed(
-                ExecutionCode::kTimeout, "Job 已超过接纳时的执行期限", {}, std::nullopt,
-                record.state == JobState::kRunning
-            ),
-            std::nullopt, JobFailureStage::kDeadline, now
+        const bool executionMayContinue = record.state == JobState::kRunning;
+        const auto timedOut = TaskReport::Failed(
+            ExecutionCode::kTimeout, "Job 已超过接纳时的执行期限", {}, std::nullopt, executionMayContinue
         );
+        CommitTerminal(record, timedOut, std::nullopt, JobFailureStage::kDeadline, now);
         ++change.timedOutJobs;
         ++processed;
     }

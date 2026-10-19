@@ -486,6 +486,30 @@ TEST_F(HttpServerTest, InvalidResourcePoliciesAreRejectedBeforeListening)
     EXPECT_THROW(dcp::HttpServer server(options), std::invalid_argument);
 }
 
+TEST_F(HttpServerTest, PolicyDiagnosticsNameTheInvalidFieldAndItsLimit)
+{
+    auto options = Options();
+    options.maxBufferedPayloadSize = options.payloadMaxLength - 1;
+    try {
+        dcp::HttpServer server(options);
+        FAIL() << "HTTP 正文预算关系非法时必须拒绝构造";
+    } catch (const std::invalid_argument& error) {
+        const std::string message = error.what();
+        EXPECT_NE(message.find("maxBufferedPayloadSize"), std::string::npos);
+        EXPECT_NE(message.find("payloadMaxLength"), std::string::npos);
+    }
+    options = Options();
+    options.idleTimeout = 1001ms;
+    try {
+        dcp::HttpServer server(options);
+        FAIL() << "HTTP 空闲期限不是整秒时必须拒绝构造";
+    } catch (const std::invalid_argument& error) {
+        const std::string message = error.what();
+        EXPECT_NE(message.find("idleTimeout"), std::string::npos);
+        EXPECT_NE(message.find("整数秒"), std::string::npos);
+    }
+}
+
 TEST_F(HttpServerTest, OrdinaryServicesPreserveRoutesAndRejectDefaultMethodAliases)
 {
     std::atomic<int> calls{0};

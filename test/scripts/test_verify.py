@@ -39,6 +39,38 @@ class VerifyContractTest(unittest.TestCase):
     def database(self, *entries):
         self.write("build/debug/compile_commands.json", json.dumps(list(entries)))
 
+    def test_production_output_rule_allows_only_current_cli_entrypoints(self):
+        for name in VERIFY.PRODUCTION_CLI_ENTRYPOINTS:
+            self.write(name, 'std::cout << "JSON"; std::cerr << "启动前错误";\n')
+        VERIFY.check_output_streams(self.root)
+        legacy = self.write("src/master/MasterApp.h", "std::cout << 1;\n")
+        with self.assertRaisesRegex(VERIFY.VerificationError, "src/master/MasterApp.h:1"):
+            VERIFY.check_output_streams(self.root)
+        legacy.unlink()
+        self.source.write_text("std ::\n cerr << 1;\n", encoding="utf-8")
+        with self.assertRaisesRegex(VERIFY.VerificationError, "Widget.cpp:1"):
+            VERIFY.check_output_streams(self.root)
+
+    def test_production_output_rule_ignores_comments_strings_and_generated_code(self):
+        self.source.write_text('''// std::cout << 1;
+/* std::cerr << 2; */
+const char* normal = "std::cout \\\"// std::cerr";
+const char* raw = R"note(std::cout; /* std::cerr */)note";
+char quote = '\\'';
+''', encoding="utf-8")
+        self.write("src/generated.pb.cc", "std::cout << 1;\n")
+        VERIFY.check_output_streams(self.root)
+
+    def test_production_output_scenario_and_full_share_the_rule(self):
+        with mock.patch.object(VERIFY, "check_output_streams") as check:
+            VERIFY.verify(VERIFY.parser().parse_args(["output"]))
+        check.assert_called_once_with()
+        with mock.patch.object(VERIFY, "check_output_streams", side_effect=VERIFY.VerificationError("裸输出")), \
+             mock.patch.object(VERIFY, "run") as run:
+            with self.assertRaisesRegex(VERIFY.VerificationError, "裸输出"):
+                VERIFY.verify(VERIFY.parser().parse_args(["full"]))
+        run.assert_not_called()
+
 
     def test_explicit_files_deduplicate_and_reject_invalid_scope(self):
         self.assertEqual(VERIFY.select_files([self.source, self.source]), [self.source])

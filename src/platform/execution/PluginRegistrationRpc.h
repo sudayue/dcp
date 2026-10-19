@@ -1,5 +1,5 @@
 /** @file PluginRegistrationRpc.h
- * @brief v12 插件登记、反向探测和实例续租的 RPC 边界。
+ * @brief v12 插件主动登记、端点准入和实例续租的 RPC 边界。
  */
 #ifndef DCP_PLATFORM_EXECUTION_PLUGIN_REGISTRATION_RPC_H
 #define DCP_PLATFORM_EXECUTION_PLUGIN_REGISTRATION_RPC_H

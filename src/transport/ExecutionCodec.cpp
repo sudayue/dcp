@@ -10,13 +10,32 @@
 #include "infra/net/Endpoint.h"
 
 namespace dcp::protocol::v12 {
-using dcp::execution_contract::ExecutionFailure;
-namespace {
-
 using execution_contract::ExecutionCode;
+using execution_contract::ExecutionFailure;
 using execution_contract::PayloadEncoding;
+namespace {
+std::string LimitMessage(std::string message)
+{
+    if (message.size() > kMaxMessageBytes) {
+        std::size_t bytes = kMaxMessageBytes;
+        // 截断不能留下 UTF-8 多字节字符的前半部分。
+        while (bytes > 0 && (static_cast<unsigned char>(message[bytes]) & 0xc0U) == 0x80U) {
+            --bytes;
+        }
+        message.resize(bytes);
+    }
+    return message;
+}
 
-execution::v12::PayloadEncoding ToEncoding(PayloadEncoding encoding)
+bool MatchesTarget(const execution::v12::ExecutionTarget& target, const PluginSelection& selection) noexcept
+{
+    return target.plugin_id() == selection.release.pluginId && target.exact_version() == selection.release.version &&
+           target.operation() == selection.operation;
+}
+
+}  // namespace
+
+execution::v12::PayloadEncoding WritePayloadEncoding(PayloadEncoding encoding)
 {
     switch (encoding) {
         case PayloadEncoding::kUnspecified:
@@ -31,7 +50,7 @@ execution::v12::PayloadEncoding ToEncoding(PayloadEncoding encoding)
     throw std::invalid_argument("载荷编码未指定或非法");
 }
 
-std::optional<PayloadEncoding> ReadEncoding(execution::v12::PayloadEncoding encoding) noexcept
+std::optional<PayloadEncoding> ReadPayloadEncoding(execution::v12::PayloadEncoding encoding)
 {
     switch (encoding) {
         case execution::v12::JSON:
@@ -45,20 +64,7 @@ std::optional<PayloadEncoding> ReadEncoding(execution::v12::PayloadEncoding enco
     }
 }
 
-std::string LimitMessage(std::string message)
-{
-    if (message.size() > kMaxMessageBytes) {
-        std::size_t bytes = kMaxMessageBytes;
-        // 截断不能留下 UTF-8 多字节字符的前半部分。
-        while (bytes > 0 && (static_cast<unsigned char>(message[bytes]) & 0xc0U) == 0x80U) {
-            --bytes;
-        }
-        message.resize(bytes);
-    }
-    return message;
-}
-
-execution::v12::ExecutionError::Code ToCode(ExecutionCode code)
+execution::v12::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
 {
     using Error = execution::v12::ExecutionError;
     switch (code) {
@@ -90,7 +96,7 @@ execution::v12::ExecutionError::Code ToCode(ExecutionCode code)
     throw std::invalid_argument("执行状态码无效");
 }
 
-std::optional<ExecutionCode> ReadCode(execution::v12::ExecutionError::Code code) noexcept
+std::optional<ExecutionCode> ReadExecutionCode(execution::v12::ExecutionError::Code code)
 {
     using Error = execution::v12::ExecutionError;
     switch (code) {
@@ -123,31 +129,6 @@ std::optional<ExecutionCode> ReadCode(execution::v12::ExecutionError::Code code)
     }
 }
 
-bool MatchesTarget(const execution::v12::ExecutionTarget& target, const PluginSelection& selection) noexcept
-{
-    return target.plugin_id() == selection.release.pluginId && target.exact_version() == selection.release.version &&
-           target.operation() == selection.operation;
-}
-
-}  // namespace
-
-execution::v12::PayloadEncoding WritePayloadEncoding(PayloadEncoding encoding)
-{
-    return ToEncoding(encoding);
-}
-std::optional<PayloadEncoding> ReadPayloadEncoding(execution::v12::PayloadEncoding input)
-{
-    return ReadEncoding(input);
-}
-execution::v12::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
-{
-    return ToCode(code);
-}
-std::optional<ExecutionCode> ReadExecutionCode(execution::v12::ExecutionError::Code code)
-{
-    return ReadCode(code);
-}
-
 void WriteExecutionError(const ExecutionFailure& failure, std::string message, execution::v12::ExecutionError* output)
 {
     if (failure.code == ExecutionCode::kSucceeded) {
@@ -167,7 +148,7 @@ void WriteExecutionError(const ExecutionFailure& failure, std::string message, e
         default:
             throw std::invalid_argument("错误执行事实非法");
     }
-    const auto code = ToCode(failure.code);
+    const auto code = WriteExecutionCode(failure.code);
     output->Clear();
     output->set_code(code);
     output->set_message(LimitMessage(std::move(message)));
@@ -180,7 +161,7 @@ void WriteExecutionError(const ExecutionFailure& failure, std::string message, e
 
 bool ReadExecutionError(const execution::v12::ExecutionError& input, ExecutionFailure& failure, std::string& message)
 {
-    const auto code = ReadCode(input.code());
+    const auto code = ReadExecutionCode(input.code());
     if (!code || *code == ExecutionCode::kSucceeded || input.message().size() > kMaxMessageBytes ||
         input.diagnostics().size() > kMaxDiagnosticBytes ||
         !execution::v12::ExecutionError_Fact_IsValid(input.fact())) {
@@ -201,22 +182,21 @@ bool ReadExecutionError(const execution::v12::ExecutionError& input, ExecutionFa
     return true;
 }
 
-std::optional<task::v12::TaskDeliveryState> ReadTaskDeliveryResponse(
-    const task::v12::QueryTaskDeliveryResponse& input, ExecutionFailure& failure, std::string& message
-)
+TaskDeliveryReadResult ReadTaskDeliveryResponse(const task::v12::QueryTaskDeliveryResponse& input)
 {
-    failure = {ExecutionCode::kTransportFailure, {}, {}, execution_contract::ExecutionFact::kMayContinue};
-    message = "投递查询响应分支、状态或错误非法";
     if (input.has_state() && task::v12::TaskDeliveryState_IsValid(input.state()) &&
         input.state() != task::v12::DELIVERY_UNSPECIFIED) {
-        message.clear();
         return input.state();
     }
+    ExecutionFailure failure{
+        ExecutionCode::kTransportFailure, {}, std::nullopt, execution_contract::ExecutionFact::kMayContinue
+    };
+    std::string message = "投递查询响应分支、状态或错误非法";
     if (input.has_error() && ReadExecutionError(input.error(), failure, message)) {
         // 查询错误不能证明算法未启动，即使远端误带了 NOT_STARTED。
         failure.fact = execution_contract::ExecutionFact::kMayContinue;
     }
-    return std::nullopt;
+    return TaskReport{std::move(failure), std::move(message)};
 }
 
 void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v12::ExecutionState* output)
@@ -237,13 +217,10 @@ void WriteExecutionState(const execution_contract::ExecutionState& state, execut
             throw std::invalid_argument("执行阶段非法");
     }
     if (state.terminalCode) {
-        output->set_terminal_code(
-            *state.terminalCode == ExecutionCode::kSucceeded ? execution::v12::ExecutionError::SUCCEEDED
-                                                             : ToCode(*state.terminalCode)
-        );
+        output->set_terminal_code(WriteExecutionCode(*state.terminalCode));
     }
     if (state.stopReason) {
-        output->set_stop_reason(ToCode(*state.stopReason));
+        output->set_stop_reason(WriteExecutionCode(*state.stopReason));
     }
     if (state.progress) {
         output->set_progress_stage(state.progress->stage);
@@ -264,7 +241,8 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
         input.progress_total() > std::numeric_limits<std::size_t>::max()) {
         return std::nullopt;
     }
-    execution_contract::ExecutionState state{taskId, execution_contract::ExecutionPhase::kAccepted, {}, {}, {}};
+    execution_contract::ExecutionState state;
+    state.taskId = taskId;
     switch (input.phase()) {
         case execution::v12::ExecutionState::ACCEPTED:
             break;
@@ -278,17 +256,13 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
             return std::nullopt;
     }
     if (input.has_terminal_code()) {
-        if (input.terminal_code() == execution::v12::ExecutionError::SUCCEEDED) {
-            state.terminalCode = ExecutionCode::kSucceeded;
-        } else {
-            state.terminalCode = ReadCode(input.terminal_code());
-            if (!state.terminalCode) {
-                return std::nullopt;
-            }
+        state.terminalCode = ReadExecutionCode(input.terminal_code());
+        if (!state.terminalCode) {
+            return std::nullopt;
         }
     }
     if (input.has_stop_reason()) {
-        state.stopReason = ReadCode(input.stop_reason());
+        state.stopReason = ReadExecutionCode(input.stop_reason());
         if (!state.stopReason ||
             (*state.stopReason != ExecutionCode::kCancelled && *state.stopReason != ExecutionCode::kTimeout &&
              *state.stopReason != ExecutionCode::kStopping)) {
@@ -304,32 +278,30 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
     return state;
 }
 
-std::optional<execution_contract::ExecutionState> ReadExecutionStateResponse(
-    const execution::v12::ExecutionStateResponse& input, std::string_view taskId, std::string& error
+ExecutionStateReadResult ReadExecutionStateResponse(
+    const execution::v12::ExecutionStateResponse& input, std::string_view taskId
 )
 {
-    error.clear();
     if (input.has_state()) {
         auto state = ReadExecutionState(input.state());
         if (state && state->taskId == taskId) {
-            return state;
+            return std::move(*state);
         }
-        error = "执行状态查询响应的任务关联或状态非法";
-    } else if (input.has_unknown() && input.unknown()) {
-        return std::nullopt;
-    } else if (input.has_error()) {
+        return std::string("执行状态查询响应的任务关联或状态非法");
+    }
+    if (input.has_unknown() && input.unknown()) {
+        return std::monostate{};
+    }
+    if (input.has_error()) {
         ExecutionFailure failure;
         std::string message;
         if (ReadExecutionError(input.error(), failure, message)) {
-            error = "执行状态查询被拒绝，code=" + execution::v12::ExecutionError_Code_Name(input.error().code()) +
-                    "：" + message;
-        } else {
-            error = "执行状态查询错误分支非法";
+            return "执行状态查询被拒绝，code=" + execution::v12::ExecutionError_Code_Name(input.error().code()) + "：" +
+                   message;
         }
-    } else {
-        error = "执行状态查询缺少有效响应分支";
+        return std::string("执行状态查询错误分支非法");
     }
-    return std::nullopt;
+    return std::string("执行状态查询缺少有效响应分支");
 }
 
 namespace {
@@ -347,8 +319,8 @@ void WritePublication(const PluginDefinition& publication, common::v12::PluginPu
     for (const auto& operation : operations) {
         auto* encoded = output->add_operations();
         encoded->set_name(operation.name);
-        encoded->set_input_encoding(ToEncoding(operation.inputEncoding));
-        encoded->set_output_encoding(ToEncoding(operation.outputEncoding));
+        encoded->set_input_encoding(WritePayloadEncoding(operation.inputEncoding));
+        encoded->set_output_encoding(WritePayloadEncoding(operation.outputEncoding));
         switch (operation.kind) {
             case PluginOperationKind::kCompute:
                 encoded->set_kind(common::v12::PluginOperation::COMPUTE);
@@ -382,18 +354,17 @@ std::optional<PluginDefinition> ReadPublicationFields(const common::v12::PluginP
     descriptor.release.pluginId = input.plugin_id();
     descriptor.displayName = input.display_name();
     descriptor.release.version = input.version();
-    descriptor.limits = {
-        input.limits().max_running(), input.limits().max_queued(),
-        static_cast<std::size_t>(input.limits().max_queued_size()),
-        static_cast<std::size_t>(input.limits().max_input_size()),
-        static_cast<std::size_t>(input.limits().max_result_size())
-    };
+    descriptor.limits.maxRunning = input.limits().max_running();
+    descriptor.limits.maxQueued = input.limits().max_queued();
+    descriptor.limits.maxQueuedSize = static_cast<std::size_t>(input.limits().max_queued_size());
+    descriptor.limits.maxInputSize = static_cast<std::size_t>(input.limits().max_input_size());
+    descriptor.limits.maxResultSize = static_cast<std::size_t>(input.limits().max_result_size());
     descriptor.operations.reserve(static_cast<std::size_t>(input.operations_size()));
     for (const auto& operation : input.operations()) {
-        const auto inputEncoding = ReadEncoding(operation.input_encoding());
-        const auto outputEncoding = ReadEncoding(operation.output_encoding());
+        const auto inputEncoding = ReadPayloadEncoding(operation.input_encoding());
+        const auto outputEncoding = ReadPayloadEncoding(operation.output_encoding());
         if (!inputEncoding || !outputEncoding) {
-            error = "插件操作的输入输出 schema 或编码非法";
+            error = "插件操作的输入输出编码非法";
             return std::nullopt;
         }
         PluginOperation decoded{operation.name(), *inputEncoding, *outputEncoding};
@@ -524,7 +495,8 @@ void WriteAssignment(
     output->set_request_id(assignment.requestId);
     const auto remaining =
         std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-    output->set_remaining_timeout(static_cast<std::uint64_t>(std::max<std::int64_t>(0, remaining)));
+    const auto remainingTimeoutMs = static_cast<std::uint64_t>(std::max<std::int64_t>(0, remaining));
+    output->set_remaining_timeout(remainingTimeoutMs);
 }
 std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
     const task::v12::TaskAssignment& input, std::string& error
@@ -555,7 +527,8 @@ void WriteChildMetadata(
     const auto remaining =
         std::chrono::duration_cast<std::chrono::milliseconds>(child.request.deadline - std::chrono::steady_clock::now())
             .count();
-    output->set_remaining_timeout(static_cast<std::uint64_t>(std::max<std::int64_t>(0, remaining)));
+    const auto remainingTimeoutMs = static_cast<std::uint64_t>(std::max<std::int64_t>(0, remaining));
+    output->set_remaining_timeout(remainingTimeoutMs);
     output->set_caller_task_id(child.caller.taskId);
     output->set_caller_node_instance_id(child.caller.nodeInstanceId);
     output->set_requester_instance_id(std::string(requester));
@@ -596,7 +569,7 @@ void WriteTaskReport(std::string_view requestId, const TaskReport& report, task:
         target->set_plugin_id(success->receipt.target.pluginId);
         target->set_exact_version(success->receipt.target.version);
         target->set_operation(success->receipt.operation);
-        delivered->set_encoding(ToEncoding(success->encoding));
+        delivered->set_encoding(WritePayloadEncoding(success->encoding));
         delivered->set_length(success->size);
         delivered->set_plugin_instance_id(success->receipt.pluginInstanceId);
         delivered->set_message(LimitMessage(report.message));
@@ -605,52 +578,35 @@ void WriteTaskReport(std::string_view requestId, const TaskReport& report, task:
     WriteExecutionError(std::get<ExecutionFailure>(report.value), report.message, output->mutable_error());
 }
 
-TaskReport ReadTaskReport(
+TaskReportReadResult ReadTaskReport(
     const task::v12::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
-    std::optional<PayloadEncoding> expectedOutputEncoding, TaskReportReadStatus* status
+    std::optional<PayloadEncoding> expectedOutputEncoding
 )
 {
-    if (status) {
-        *status = TaskReportReadStatus::kInvalid;
-    }
-    const auto invalid = [](std::string message) {
-        return TaskReport{
-            ExecutionFailure{
-                ExecutionCode::kInstanceMismatch, {}, std::nullopt, execution_contract::ExecutionFact::kMayContinue
-            },
-            std::move(message)
-        };
-    };
     if (input.request_id() != requestId) {
-        return invalid("交付报告的版本或调用关联不一致");
+        return std::string("交付报告的版本或调用关联不一致");
     }
     if (input.has_error()) {
         ExecutionFailure failure;
         std::string message;
         if (!ReadExecutionError(input.error(), failure, message)) {
-            return invalid("交付报告的错误码、执行事实或诊断长度非法");
+            return std::string("交付报告的错误码、执行事实或诊断长度非法");
         }
-        if (status) {
-            *status = TaskReportReadStatus::kValid;
-        }
-        return {std::move(failure), std::move(message)};
+        return TaskReport{std::move(failure), std::move(message)};
     }
     if (!input.has_delivered()) {
-        return invalid("交付报告缺少明确结果分支");
+        return std::string("交付报告缺少明确结果分支");
     }
     const auto& delivered = input.delivered();
-    const auto schema = ReadPayloadEncoding(delivered.encoding());
-    if (!schema || (expectedOutputEncoding && *schema != *expectedOutputEncoding) ||
+    const auto resultEncoding = ReadPayloadEncoding(delivered.encoding());
+    if (!resultEncoding || (expectedOutputEncoding && *resultEncoding != *expectedOutputEncoding) ||
         !MatchesTarget(delivered.target(), selected) || !IsValidUuid(delivered.plugin_instance_id()) ||
         delivered.length() > std::numeric_limits<std::size_t>::max() || delivered.message().size() > kMaxMessageBytes) {
-        return invalid("交付报告的输出、实际实例或长度非法");
+        return std::string("交付报告的输出、实际实例或长度非法");
     }
-    if (status) {
-        *status = TaskReportReadStatus::kValid;
-    }
-    return {
+    return TaskReport{
         TaskDelivered{
-            *schema,
+            *resultEncoding,
             static_cast<std::size_t>(delivered.length()),
             {selected.release, selected.operation, delivered.plugin_instance_id()}
         },

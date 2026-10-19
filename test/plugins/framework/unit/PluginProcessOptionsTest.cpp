@@ -89,6 +89,39 @@ TEST_F(PluginProcessOptionsTest, FinalValidationRejectsZeroBudgetAfterParsing)
     options.maxRunning = 1;
     EXPECT_NO_THROW(ValidatePluginProcessOptions(options));
 }
+TEST_F(PluginProcessOptionsTest, ReportsSpecificFieldsInExistingValidationOrder)
+{
+    auto options = Read();
+    const auto expectField = [&](const char* field) {
+        try {
+            ValidatePluginProcessOptions(options);
+            FAIL() << "无效配置必须被拒绝：" << field;
+        } catch (const std::invalid_argument& error) {
+            EXPECT_NE(std::string(error.what()).find(field), std::string::npos) << error.what();
+        }
+    };
+    options.rpcThreads = 0;
+    options.maxCallWindow = 0;
+    options.payloadDirectory.clear();
+    expectField("rpcThreads");
+    options.rpcThreads = 4;
+    expectField("maxCallWindow");
+    options.maxCallWindow = 4;
+    expectField("payloadDirectory");
+
+    options = Read();
+    options.maxCallInputSize = options.maxRetainedInputSize + 1;
+    expectField("maxCallInputSize");
+    options.maxCallInputSize = options.maxRetainedInputSize;
+    options.shutdownTimeout = std::chrono::milliseconds(0);
+    expectField("shutdownTimeout");
+    options.shutdownTimeout = std::chrono::seconds(5);
+    options.registrationRetryBackoff = std::chrono::milliseconds(30001);
+    expectField("registrationRetryBackoff");
+    options.registrationRetryBackoff = std::chrono::milliseconds(1000);
+    options.maxResultSize = 0;
+    expectField("maxResultSize");
+}
 TEST_F(PluginProcessOptionsTest, FinalValidationRejectsUnusableDeploymentValues)
 {
     for (const auto* source :

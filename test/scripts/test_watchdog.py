@@ -20,6 +20,7 @@ import process_control
 from deployment_state import save_state
 from deployment_state import ProcessRecord, process_stat
 import watchdog
+from deployment_state import ProcessTarget
 
 kFakeProgram = r'''
 import argparse
@@ -114,7 +115,8 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         command = [sys.executable, str(self.program), "--root", str(prefix), "--name", name,
                    "--mode", self.modes.get(name, "normal"), "--barrier", self.barriers.get(name, "")]
         path = prefix / "run" / ("platform.pid" if kind == "platform" else "plugin-" + name + ".pid")
-        return Path(sys.executable).resolve(), command, path, {"instance_name": name, "role": self.role}
+        return ProcessTarget(program=Path(sys.executable).resolve(), command=command, record_path=path,
+                                      config_path=self.program, description={"instance_name": name, "role": self.role})
 
     async def asyncTearDown(self):
         self.supervisor.shutdown()

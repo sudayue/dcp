@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -37,6 +39,41 @@ TEST(TaskValueTest, DeadlineConversionUsesOnlyTheRequestOriginAndCannotExtendOrO
     EXPECT_EQ(TightenTaskDeadline(original, startedAt, std::numeric_limits<std::uint64_t>::max()), original);
     EXPECT_EQ(TightenTaskDeadline(original, startedAt, 0), startedAt);
     EXPECT_EQ(TightenTaskDeadline(startedAt - 1ms, startedAt, 1000), startedAt - 1ms);
+}
+
+TEST(TaskValueTest, CompleteStreamEqualityIncludesMissingLengthDeadlineAndFrozenSelection)
+{
+    TaskStreamContract original;
+    original.request.requestId = "request";
+    original.request.inputSize = 0;
+    original.request.maxInputSize = 1024;
+    original.request.maxResultSize = 2048;
+    original.request.deadline = std::chrono::steady_clock::now();
+    original.selection = {{"test.plugin", "1.0"}, "solve"};
+    original.inputEncoding = PayloadEncoding::kJson;
+    original.outputEncoding = PayloadEncoding::kBinary;
+    original.pluginInstanceId = GenerateUuidV4();
+    EXPECT_EQ(original, original);
+    EXPECT_FALSE(original != original);
+    std::vector<TaskStreamContract> different(11, original);
+    different[0].request.requestId = "other";
+    different[1].request.inputSize.reset();
+    different[2].request.inputSize = 1;
+    different[3].request.maxInputSize = 1025;
+    different[4].request.maxResultSize = 2049;
+    different[5].request.deadline += std::chrono::nanoseconds(1);
+    different[6].selection.release.pluginId = "other.plugin";
+    different[7].selection.release.version = "1.0.0";
+    different[8].selection.operation = "other";
+    different[9].inputEncoding = PayloadEncoding::kBinary;
+    different[10].outputEncoding = PayloadEncoding::kJson;
+    for (const auto& changed : different) {
+        EXPECT_NE(original, changed);
+        EXPECT_NE(changed, original);
+    }
+    auto otherInstance = original;
+    otherInstance.pluginInstanceId = GenerateUuidV4();
+    EXPECT_NE(original, otherInstance);
 }
 
 TEST(ExecutionCodecTest, BinaryEncodingRoundTripsThroughThePublicV12Contract)
@@ -114,28 +151,42 @@ TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsTargetMismatch)
     EXPECT_EQ(fields->FindFieldByName("data"), nullptr);
     EXPECT_EQ(fields->FindFieldByName("output"), nullptr);
     EXPECT_EQ(fields->FindFieldByName("reference"), nullptr);
-    auto decoded = protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding);
+    auto decodedResult = protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding);
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(decodedResult));
+    const auto& decoded = std::get<TaskReport>(decodedResult);
     ASSERT_TRUE(decoded.IsSucceeded());
     EXPECT_EQ(std::get<TaskDelivered>(decoded.value).size, 1024 * 1024 + 3U);
     EXPECT_EQ(std::get<TaskDelivered>(decoded.value).receipt.pluginInstanceId, instance);
     const auto valid = wire;
     wire.set_request_id("different-request");
-    EXPECT_FALSE(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding).IsSucceeded());
+    EXPECT_TRUE(
+        std::holds_alternative<std::string>(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding))
+    );
     wire = valid;
     wire.mutable_delivered()->set_plugin_instance_id("invalid-instance");
-    EXPECT_FALSE(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding).IsSucceeded());
+    EXPECT_TRUE(
+        std::holds_alternative<std::string>(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding))
+    );
     wire = valid;
     wire.mutable_delivered()->set_encoding(execution::v12::BINARY);
-    EXPECT_FALSE(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding).IsSucceeded());
-    auto withoutExpected = protocol::v12::ReadTaskReport(wire, bound.requestId, selection, std::nullopt);
+    EXPECT_TRUE(
+        std::holds_alternative<std::string>(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding))
+    );
+    auto withoutExpectedResult = protocol::v12::ReadTaskReport(wire, bound.requestId, selection, std::nullopt);
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(withoutExpectedResult));
+    const auto& withoutExpected = std::get<TaskReport>(withoutExpectedResult);
     ASSERT_TRUE(withoutExpected.IsSucceeded());
     EXPECT_EQ(std::get<TaskDelivered>(withoutExpected.value).encoding, PayloadEncoding::kBinary);
     auto* delivered = wire.mutable_delivered();
     delivered->GetReflection()->SetEnumValue(delivered, delivered->GetDescriptor()->FindFieldByName("encoding"), 999);
-    EXPECT_FALSE(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, std::nullopt).IsSucceeded());
+    EXPECT_TRUE(std::holds_alternative<std::string>(
+        protocol::v12::ReadTaskReport(wire, bound.requestId, selection, std::nullopt)
+    ));
     wire = valid;
     wire.mutable_delivered()->mutable_target()->set_operation("different");
-    EXPECT_FALSE(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding).IsSucceeded());
+    EXPECT_TRUE(
+        std::holds_alternative<std::string>(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding))
+    );
 }
 
 TEST(ExecutionCodecTest, DeliveryProtocolHasNoSecondBodyOrLegacyExecutionMethods)
@@ -162,9 +213,9 @@ TEST(ExecutionCodecTest, DeliveryFailurePreservesFactsAndRejectsUnknownFact)
         "接纳前拒绝"
     };
     protocol::v12::WriteTaskReport("request", report, &wire);
-    auto readStatus = protocol::v12::TaskReportReadStatus::kInvalid;
-    auto decoded = protocol::v12::ReadTaskReport(wire, "request", {}, {}, &readStatus);
-    EXPECT_EQ(readStatus, protocol::v12::TaskReportReadStatus::kValid);
+    auto decodedResult = protocol::v12::ReadTaskReport(wire, "request", {}, {});
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(decodedResult));
+    const auto& decoded = std::get<TaskReport>(decodedResult);
     EXPECT_EQ(decoded.Code(), execution_contract::ExecutionCode::kUnavailable);
     EXPECT_TRUE(decoded.WasNotStarted());
     EXPECT_EQ(std::get<execution_contract::ExecutionFailure>(decoded.value).externalCode, 17);
@@ -172,10 +223,9 @@ TEST(ExecutionCodecTest, DeliveryFailurePreservesFactsAndRejectsUnknownFact)
     wire.mutable_error()->GetReflection()->SetEnumValue(
         wire.mutable_error(), wire.error().GetDescriptor()->FindFieldByName("fact"), 77
     );
-    auto invalid = protocol::v12::ReadTaskReport(wire, "request", {}, {}, &readStatus);
-    EXPECT_EQ(readStatus, protocol::v12::TaskReportReadStatus::kInvalid);
-    EXPECT_EQ(invalid.Code(), execution_contract::ExecutionCode::kInstanceMismatch);
-    EXPECT_TRUE(invalid.ExecutionMayContinue());
+    const auto invalid = protocol::v12::ReadTaskReport(wire, "request", {}, {});
+    ASSERT_TRUE(std::holds_alternative<std::string>(invalid));
+    EXPECT_FALSE(std::get<std::string>(invalid).empty());
 }
 
 TEST(ExecutionCodecTest, AssignmentCarriesOnlyFrozenTaskFactsAndRejectsInvalidBoundaries)
@@ -327,22 +377,31 @@ TEST(ExecutionCodecTest, ProgressPreservesRevisionAndRejectsInvalidStage)
 TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecutionFacts)
 {
     task::v12::QueryTaskDeliveryResponse response;
-    execution_contract::ExecutionFailure failure;
-    std::string message;
-    EXPECT_FALSE(protocol::v12::ReadTaskDeliveryResponse(response, failure, message));
-    EXPECT_EQ(failure.fact, execution_contract::ExecutionFact::kMayContinue);
+    auto empty = protocol::v12::ReadTaskDeliveryResponse(response);
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(empty));
+    EXPECT_TRUE(std::get<TaskReport>(empty).ExecutionMayContinue());
+    EXPECT_EQ(std::get<TaskReport>(empty).Code(), execution_contract::ExecutionCode::kTransportFailure);
     response.set_state(task::v12::AUTHORIZED);
-    EXPECT_EQ(protocol::v12::ReadTaskDeliveryResponse(response, failure, message), task::v12::AUTHORIZED);
-    response.set_state(static_cast<task::v12::TaskDeliveryState>(77));
-    EXPECT_FALSE(protocol::v12::ReadTaskDeliveryResponse(response, failure, message));
+    auto authorized = protocol::v12::ReadTaskDeliveryResponse(response);
+    ASSERT_TRUE(std::holds_alternative<task::v12::TaskDeliveryState>(authorized));
+    EXPECT_EQ(std::get<task::v12::TaskDeliveryState>(authorized), task::v12::AUTHORIZED);
+    for (const auto state : {task::v12::DELIVERY_UNSPECIFIED, static_cast<task::v12::TaskDeliveryState>(77)}) {
+        response.set_state(state);
+        EXPECT_TRUE(std::holds_alternative<TaskReport>(protocol::v12::ReadTaskDeliveryResponse(response)));
+    }
     protocol::v12::WriteExecutionError(
         {execution_contract::ExecutionCode::kInstanceMismatch, {}, 17, execution_contract::ExecutionFact::kNotStarted},
         "旧接收实例", response.mutable_error()
     );
-    EXPECT_FALSE(protocol::v12::ReadTaskDeliveryResponse(response, failure, message));
-    EXPECT_EQ(failure.code, execution_contract::ExecutionCode::kInstanceMismatch);
-    EXPECT_EQ(failure.fact, execution_contract::ExecutionFact::kMayContinue);
-    EXPECT_EQ(message, "旧接收实例");
+    auto rejected = protocol::v12::ReadTaskDeliveryResponse(response);
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(rejected));
+    const auto& report = std::get<TaskReport>(rejected);
+    EXPECT_EQ(report.Code(), execution_contract::ExecutionCode::kInstanceMismatch);
+    EXPECT_TRUE(report.ExecutionMayContinue());
+    EXPECT_FALSE(report.WasNotStarted());
+    EXPECT_EQ(report.message, "旧接收实例");
+    execution_contract::ExecutionFailure failure;
+    std::string message;
     const auto valid = response.error();
     for (const auto code :
          {execution::v12::ExecutionError::SUCCEEDED, execution::v12::ExecutionError::CODE_UNSPECIFIED,
@@ -363,28 +422,26 @@ TEST(ExecutionCodecTest, StateQueriesDistinguishUnknownErrorsAndMalformedRespons
 {
     const auto taskId = GenerateUuidV4();
     execution::v12::ExecutionStateResponse response;
-    std::string error;
-    EXPECT_FALSE(protocol::v12::ReadExecutionStateResponse(response, taskId, error));
-    EXPECT_FALSE(error.empty());
+    EXPECT_TRUE(std::holds_alternative<std::string>(protocol::v12::ReadExecutionStateResponse(response, taskId)));
     response.set_unknown(false);
-    EXPECT_FALSE(protocol::v12::ReadExecutionStateResponse(response, taskId, error));
-    EXPECT_FALSE(error.empty());
+    EXPECT_TRUE(std::holds_alternative<std::string>(protocol::v12::ReadExecutionStateResponse(response, taskId)));
     response.set_unknown(true);
-    EXPECT_FALSE(protocol::v12::ReadExecutionStateResponse(response, taskId, error));
-    EXPECT_TRUE(error.empty());
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(protocol::v12::ReadExecutionStateResponse(response, taskId)));
     protocol::v12::WriteExecutionError(
         {execution_contract::ExecutionCode::kInstanceMismatch, {}, {}, execution_contract::ExecutionFact::kMayContinue},
         "实例已换代", response.mutable_error()
     );
-    EXPECT_FALSE(protocol::v12::ReadExecutionStateResponse(response, taskId, error));
-    EXPECT_NE(error.find("INSTANCE_MISMATCH"), std::string::npos);
+    auto rejected = protocol::v12::ReadExecutionStateResponse(response, taskId);
+    ASSERT_TRUE(std::holds_alternative<std::string>(rejected));
+    EXPECT_NE(std::get<std::string>(rejected).find("INSTANCE_MISMATCH"), std::string::npos);
     protocol::v12::WriteExecutionState(
         {taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, response.mutable_state()
     );
-    EXPECT_TRUE(protocol::v12::ReadExecutionStateResponse(response, taskId, error));
-    EXPECT_TRUE(error.empty());
+    auto known = protocol::v12::ReadExecutionStateResponse(response, taskId);
+    ASSERT_TRUE(std::holds_alternative<execution_contract::ExecutionState>(known));
+    EXPECT_EQ(std::get<execution_contract::ExecutionState>(known).phase, execution_contract::ExecutionPhase::kDrained);
     response.mutable_state()->set_task_id(GenerateUuidV4());
-    EXPECT_FALSE(protocol::v12::ReadExecutionStateResponse(response, taskId, error));
+    EXPECT_TRUE(std::holds_alternative<std::string>(protocol::v12::ReadExecutionStateResponse(response, taskId)));
 }
 }  // namespace
 TEST(ExecutionCodecTest, ErrorWriterRejectsUnknownCodeWithoutEnumRoundTrip)

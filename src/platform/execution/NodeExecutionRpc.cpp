@@ -129,9 +129,19 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::OpenTask(
             std::move(message)
         };
     };
-    if (!relay.ObserveDelivery([task](TaskReport report) { task->Complete(std::move(report)); }) ||
-        !relay.ObserveResultReceived([task](TaskReport report) { task->RecordDelivery(std::move(report)); }) ||
-        !relay.SetFailurePolicy([task](TaskReport report) { return task->ClassifyFailure(std::move(report)); })) {
+    const bool deliveryObserverInstalled =
+        relay.ObserveDelivery([task](TaskReport report) { task->Complete(std::move(report)); });
+    if (!deliveryObserverInstalled) {
+        return reject(ExecutionCode::kInternal, "任务中转已开放正文或重复设置交付责任");
+    }
+    const bool resultObserverInstalled =
+        relay.ObserveResultReceived([task](TaskReport report) { task->RecordDelivery(std::move(report)); });
+    if (!resultObserverInstalled) {
+        return reject(ExecutionCode::kInternal, "任务中转已开放正文或重复设置交付责任");
+    }
+    const bool failurePolicyInstalled =
+        relay.SetFailurePolicy([task](TaskReport report) { return task->ClassifyFailure(std::move(report)); });
+    if (!failurePolicyInstalled) {
         return reject(ExecutionCode::kInternal, "任务中转已开放正文或重复设置交付责任");
     }
     auto channel = CreateChannel(task->Target().rpcEndpoint, task->Target().instanceId);
@@ -144,11 +154,16 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::OpenTask(
     if (remaining <= 0) {
         return reject(ExecutionCode::kTimeout, "插件任务交付前期限已到");
     }
-    controller.set_timeout_ms(static_cast<int>(std::min<std::int64_t>(remaining, 3000)));
+    const auto handshakeTimeoutMs = static_cast<int>(std::min<std::int64_t>(remaining, 3000));
+    controller.set_timeout_ms(handshakeTimeoutMs);
     controller.set_max_retry(0);
     controller.set_backup_request_ms(-1);
-    if (!relay.Bind(controller) || !m_ready.load(std::memory_order_acquire) ||
-        !m_tasks.BeginDelivery(task, relay.Cancellation())) {
+    const bool streamBound = relay.Bind(controller);
+    if (!streamBound || !m_ready.load(std::memory_order_acquire)) {
+        return reject(ExecutionCode::kNotDispatched, "任务已取消、关闭或已交付");
+    }
+    const bool deliveryStarted = m_tasks.BeginDelivery(task, relay.Cancellation());
+    if (!deliveryStarted) {
         return reject(ExecutionCode::kNotDispatched, "任务已取消、关闭或已交付");
     }
     task::v12::TaskAssignment request;
@@ -178,9 +193,8 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::OpenTask(
     if (response.remaining_timeout() == 0 || response.remaining_timeout() > request.remaining_timeout()) {
         return task->ClassifyFailure(reject(ExecutionCode::kTransportFailure, "插件任务握手期限非法"));
     }
-    contract.request.deadline = TightenTaskDeadline(
-        std::min(contract.request.deadline, task->Deadline()), started, response.remaining_timeout()
-    );
+    const auto boundDeadline = std::min(contract.request.deadline, task->Deadline());
+    contract.request.deadline = TightenTaskDeadline(boundDeadline, started, response.remaining_timeout());
     if (contract.request.deadline <= std::chrono::steady_clock::now()) {
         return reject(ExecutionCode::kTimeout, "插件任务握手结束时期限已到");
     }
@@ -204,11 +218,10 @@ void NodeExecutionRpc::PublishTask(
             session->RejectHandshake(rejected);
         } else if (transport && transport->has_remote_stream()) {
             const auto remaining = request ? request->remaining_timeout() : 1000;
-            if (!m_relay.AcceptRejected(
-                    *transport, std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max<std::uint64_t>(
-                                                                       1, std::min<std::uint64_t>(remaining, 120000)
-                                                                   ))
-                )) {
+            const auto rejectionTimeoutMs = std::max<std::uint64_t>(1, std::min<std::uint64_t>(remaining, 120000));
+            const auto rejectionDeadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(rejectionTimeoutMs);
+            if (!m_relay.AcceptRejected(*transport, rejectionDeadline)) {
                 transport->SetFailed(brpc::EOVERCROWDED, "交付拒绝流容量已满");
                 return;
             }
@@ -308,8 +321,15 @@ void NodeExecutionRpc::ExecuteLocal(
     };
     auto channel = CreateChannel(task->Target().rpcEndpoint, task->Target().instanceId);
     auto cancellation = std::make_shared<DeliveryCancellation>();
-    if (!channel || !m_ready.load(std::memory_order_acquire) ||
-        !m_tasks.BeginDelivery(task, [cancellation] { cancellation->Cancel(); }) || cancellation->IsCancelled()) {
+    if (!channel || !m_ready.load(std::memory_order_acquire)) {
+        callbacks.complete(TaskOutcome::Failed(
+            ExecutionCode::kNotDispatched, "任务已取消、关闭或通道不可用",
+            execution_contract::ExecutionFact::kNotStarted
+        ));
+        return;
+    }
+    const bool deliveryStarted = m_tasks.BeginDelivery(task, [cancellation] { cancellation->Cancel(); });
+    if (!deliveryStarted || cancellation->IsCancelled()) {
         callbacks.complete(TaskOutcome::Failed(
             ExecutionCode::kNotDispatched, "任务已取消、关闭或通道不可用",
             execution_contract::ExecutionFact::kNotStarted

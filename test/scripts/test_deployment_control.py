@@ -21,7 +21,7 @@ import component_manager
 import process_control as deployment
 from deployment_state import load_state, process_stat, save_state
 import process_control
-from watchdog import WatchdogError
+from watchdog import MaintenanceSnapshot, WatchdogError
 
 
 class DeploymentTest(unittest.IsolatedAsyncioTestCase):
@@ -40,8 +40,9 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
 
     def supervisor(self):
         supervisor = mock.Mock(prefix=self.prefix)
-        supervisor.pause_for_maintenance = mock.AsyncMock(return_value={
-            "project_running": True, "desired_instances": ["acoustic_node01", "temporary_model"]})
+        supervisor.pause_for_maintenance = mock.AsyncMock(return_value=MaintenanceSnapshot(
+            project_running=True, desired_instances=["acoustic_node01", "temporary_model"],
+            platform_paused=True, paused_instances=["acoustic_node01", "temporary_model"]))
         supervisor.restore_after_maintenance = mock.AsyncMock(return_value={"phase": "running"})
         supervisor.start_instance = mock.AsyncMock(return_value={"phase": "running"})
         supervisor.status.return_value = {"phase": "running", "children": []}
@@ -194,7 +195,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
             await deployment.handle_operation(supervisor, "plugin_disable", {"name": "acoustic_node01"})
         self.assertEqual(load_state(self.prefix)["enabled_instances"], [])
         snapshot = supervisor.restore_after_maintenance.await_args.args[0]
-        self.assertEqual(snapshot["desired_instances"], ["temporary_model"])
+        self.assertEqual(snapshot.desired_instances, ["temporary_model"])
         self.assertEqual(supervisor.restore_after_maintenance.await_args.kwargs, {})
         supervisor.start_instance.assert_not_awaited()
 
@@ -212,7 +213,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(process_control, "plugin_config"), self.assertRaises(WatchdogError):
             await deployment.handle_operation(supervisor, "plugin_disable", {"name": "acoustic_node01"})
         self.assertEqual(load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
-        self.assertEqual(supervisor.restore_after_maintenance.await_args.args[0]["desired_instances"],
+        self.assertEqual(supervisor.restore_after_maintenance.await_args.args[0].desired_instances,
                          ["acoustic_node01", "temporary_model"])
 
     async def test_component_transaction_runs_outside_supervision_event_loop(self):

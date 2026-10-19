@@ -1,6 +1,6 @@
 /**
  * @file RuntimeDb.h
- * @brief Master/Standalone 本机只写运维投影
+ * @brief Platform 本机只写运维投影。
  *
  * RuntimeDb 只把 Worker 与 Plugin 的当前运行状态投影到 SQLite，供 dcpctl 等
  * 外部工具只读查询。内存中的 NodeService 才是业务权威；任何投影失败都不得

@@ -506,9 +506,9 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ConfirmTaskBinding(
     auto call = std::make_shared<State::RpcCall<task::v12::TaskAssignment, task::v12::BoundTaskResponse>>();
     call->permit.state = m_state;
     protocol::v12::WriteAssignment(invocation, deadline, &call->request);
-    call->controller.set_timeout_ms(
-        static_cast<int>(std::min(static_cast<std::uint64_t>(remaining), static_cast<std::uint64_t>(m_state->timeout)))
-    );
+    const auto rpcTimeoutMs =
+        static_cast<int>(std::min(static_cast<std::uint64_t>(remaining), static_cast<std::uint64_t>(m_state->timeout)));
+    call->controller.set_timeout_ms(rpcTimeoutMs);
     call->controller.set_max_retry(0);
     if (!m_state->Track(call->permit, call->controller.call_id())) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "绑定确认客户端已关闭");
@@ -556,7 +556,8 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
     call->request.set_task_id(reference.taskId);
     call->request.set_plugin_instance_id(reference.pluginInstanceId);
     call->request.set_expected_node_instance_id(reference.nodeInstanceId);
-    call->controller.set_timeout_ms(static_cast<int>(std::min(remaining, static_cast<std::int64_t>(m_state->timeout))));
+    const auto rpcTimeoutMs = static_cast<int>(std::min(remaining, static_cast<std::int64_t>(m_state->timeout)));
+    call->controller.set_timeout_ms(rpcTimeoutMs);
     call->controller.set_max_retry(0);
     if (!m_state->Track(call->permit, call->controller.call_id())) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行权领取客户端已关闭");
@@ -571,12 +572,13 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
             query.request.set_task_id(reference.taskId);
             query.request.set_plugin_instance_id(reference.pluginInstanceId);
             query.request.set_expected_node_instance_id(reference.nodeInstanceId);
-            const auto left =
+            const auto remainingQueryMs =
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())
                     .count();
-            query.controller.set_timeout_ms(static_cast<int>(std::max<std::int64_t>(
-                1, std::min(left, static_cast<std::int64_t>(std::min(m_state->timeout, kControlTimeoutMs)))
-            )));
+            const auto controlTimeoutMs = static_cast<std::int64_t>(std::min(m_state->timeout, kControlTimeoutMs));
+            const auto queryTimeoutMs =
+                static_cast<int>(std::max<std::int64_t>(1, std::min(remainingQueryMs, controlTimeoutMs)));
+            query.controller.set_timeout_ms(queryTimeoutMs);
             if (!m_state->Track(query.permit, query.controller.call_id())) {
                 return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "授权确认查询已停止");
             }
@@ -584,13 +586,15 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
                 m_state->binding.queryTaskDelivery, &query.controller, &query.request, &query.response, nullptr
             );
             if (!query.controller.Failed()) {
-                execution_contract::ExecutionFailure failure;
-                std::string message;
-                const auto state = protocol::v12::ReadTaskDeliveryResponse(query.response, failure, message);
-                if (!state) {
-                    return ExecutionOutcome{std::move(failure), std::move(message)};
+                auto response = protocol::v12::ReadTaskDeliveryResponse(query.response);
+                if (auto* failure = std::get_if<TaskReport>(&response)) {
+                    return ExecutionOutcome{
+                        std::get<execution_contract::ExecutionFailure>(std::move(failure->value)),
+                        std::move(failure->message)
+                    };
                 }
-                if (*state == task::v12::AUTHORIZED && std::chrono::steady_clock::now() < deadline) {
+                const auto state = std::get<task::v12::TaskDeliveryState>(response);
+                if (state == task::v12::AUTHORIZED && std::chrono::steady_clock::now() < deadline) {
                     return std::nullopt;
                 }
             }

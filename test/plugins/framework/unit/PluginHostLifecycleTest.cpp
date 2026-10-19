@@ -316,6 +316,7 @@ TEST(PluginHostLifecycleTest, ExplicitZeroDisablesQueueAndCapacityCannotExceedRe
     options.maxRunning = 2;
     PluginHostApp overCapacity(options, Loader(loads));
     EXPECT_FALSE(overCapacity.Start(error));
+    EXPECT_NE(error.find("maxRunning"), std::string::npos);
     EXPECT_FALSE(overCapacity.Status());
 }
 

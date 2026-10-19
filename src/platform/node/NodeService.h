@@ -70,7 +70,9 @@ public:
     /** @brief 精确匹配当前实例时刷新 Worker 心跳 */
     bool TouchNode(const NodeSessionIdentity& session);
 
-    /** @brief 锁外合并通知待调度消费者；清空时等待已进入的通知结束。 */
+    /** @brief 在目录锁外、独立通知锁内调用待调度消费者；清空时等待已进入的通知结束。
+     * 回调可读取目录，但不得重入 SetCapacityChanged 或触发同一通知；捕获须覆盖清空返回前的调用。
+     */
     void SetCapacityChanged(std::function<void()> notify);
 
     // ==================== 路由选择 ====================
@@ -98,7 +100,7 @@ public:
     bool InvalidateSession(const NodeDispatchTarget& target);
 
     /**
-     * @brief 批量移除过期会话，并在一次注册表扫描中收敛关联 Job
+     * @brief 批量移除过期会话，锁外通知目录及会话消费者；Job 与执行状态由各自拥有者收敛。
      * @return 本次实际移除的过期 Session 数量
      */
     std::size_t ExpireSessions();

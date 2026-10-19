@@ -432,12 +432,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
     /** @brief 整个集合的拥有输入预留；回调捕获也持有它，避免父退出提前归还额度。 */
     struct InputReservation
     {
-        InputReservation(
-            const std::shared_ptr<Impl>& runtime, std::size_t inputSize, std::shared_ptr<ExecutionExitLease> lease
-        )
+        InputReservation(const std::shared_ptr<Impl>& runtime, std::shared_ptr<ExecutionExitLease> lease)
             : executionLease(std::move(lease))
             , owner(runtime)
-            , size(inputSize)
         {
         }
         ~InputReservation()
@@ -447,11 +444,6 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     runtime->ReleaseInputs(size);
                 }
             }
-        }
-        bool TryReserve()
-        {
-            const auto initial = std::exchange(size, 0);
-            return Extend(initial);
         }
         bool Extend(std::size_t additional)
         {
@@ -478,7 +470,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         // 准确退出租约最后归还，零字节出站回调也延续父任务的真实排空。
         std::shared_ptr<ExecutionExitLease> executionLease;
         std::weak_ptr<Impl> owner;
-        std::size_t size;  ///< 本集合仍持有的输入预留总容量，单位字节。
+        std::size_t size = 0;  ///< 本集合已取得且仍持有的输入预留总容量，单位字节。
         bool reserved = false;
         std::vector<std::shared_ptr<RuntimeAdmissionLease>> sharedLeases;
     };
@@ -590,10 +582,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             const bool alreadyReserved = static_cast<bool>(preparedReservation);
             InputBatch inputs{
                 alreadyReserved ? std::move(preparedReservation)
-                                : std::make_shared<InputReservation>(owner, inputSize, executionLease),
+                                : std::make_shared<InputReservation>(owner, executionLease),
                 std::move(invocations)
             };
-            if (!alreadyReserved && !inputs.reservation->TryReserve()) {
+            if (!alreadyReserved && !inputs.reservation->Extend(inputSize)) {
                 if (StopRequested()) {
                     Terminate();
                 }
@@ -655,10 +647,12 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                             budget.binding->taskId, budget.binding->pluginInstanceId, budget.binding->nodeInstanceId
                         };
                         child.controlInstanceId = budget.binding->controlInstanceId;
-                        child.request = {
-                            requestId, invocation.inputData.size(),
-                            std::max<std::size_t>(1, invocation.inputData.size()), 0, callDeadline
-                        };
+                        child.request.requestId = requestId;
+                        child.request.inputSize = invocation.inputData.size();
+                        child.request.maxInputSize = std::max<std::size_t>(1, invocation.inputData.size());
+                        // 目标操作尚未选择，固定结果上限由握手绑定，不能继承父结果上限。
+                        child.request.maxResultSize = 0;
+                        child.request.deadline = callDeadline;
                         TaskPayloadReceiverFactory receive =
                             [completionState, index, receiveCapacity, files = owner->options.files](
                                 PayloadEncoding, std::size_t bytes
@@ -677,11 +671,13 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                             }
                             return payload::PayloadReceiver::Begin(bytes, receiveCapacity, *files);
                         };
+                        auto completeChild = [completionState, index,
+                                              inputReservation = inputs.reservation](TaskOutcome result) {
+                            completionState->CompleteDelivered(index, std::move(result));
+                        };
                         auto cancel = owner->options.invokeTask(
                             std::move(child), payload::Payload(std::move(invocation.inputData)), std::move(receive),
-                            [completionState, index, inputReservation = inputs.reservation](TaskOutcome result) {
-                                completionState->CompleteDelivered(index, std::move(result));
-                            }
+                            std::move(completeChild)
                         );
                         batch.RegisterCancellation(index, std::move(cancel));
                     } catch (const std::exception& error) {
@@ -719,7 +715,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     batch.CancelPending();
                 }
                 try {
-                    EnterActivity(true);
+                    constexpr bool kResumeWorkflow = true;
+                    EnterActivity(kResumeWorkflow);
                 } catch (const WorkflowTerminated& terminal) {
                     bool executionMayContinue = terminal.executionMayContinue;
                     const auto current = completionState->State();
@@ -774,7 +771,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 }
                 std::vector<WorkflowCall> inputs;
                 std::vector<std::size_t> indices;
-                auto reservation = std::make_shared<InputReservation>(owner, 0, executionLease);
+                auto reservation = std::make_shared<InputReservation>(owner, executionLease);
                 const auto end = std::min(count, next + options.maxInFlight);
                 for (; next < end; ++next) {
                     if (StopRequested()) {
@@ -810,14 +807,14 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 if (stopped) {
                     break;
                 }
+                const auto consumeWindowResult = [&](std::size_t index, ExecutionOutcome& outcome) {
+                    const bool accepted = consume(indices[index], outcome);
+                    stopped = stopped || (!accepted && options.failurePolicy == CallFailurePolicy::kStopPending);
+                    return accepted;
+                };
                 auto outcomes = std::get<CallSummary>(Call(
-                    std::move(inputs), options,
-                    [&](std::size_t index, ExecutionOutcome& outcome) {
-                        const bool accepted = consume(indices[index], outcome);
-                        stopped = stopped || (!accepted && options.failurePolicy == CallFailurePolicy::kStopPending);
-                        return accepted;
-                    },
-                    std::move(reservation), CallBatch::Retention::kConsumedSummary
+                    std::move(inputs), options, consumeWindowResult, std::move(reservation),
+                    CallBatch::Retention::kConsumedSummary
                 ));
                 for (std::size_t index = 0; index < outcomes.size(); ++index) {
                     stopped = stopped || (std::holds_alternative<CallFailure>(outcomes[index]) &&
@@ -830,12 +827,13 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
 
         ExecutorOutcome ExecuteWorkflow()
         {
-            EnterActivity(false);
+            constexpr bool kResumeWorkflow = false;
+            EnterActivity(kResumeWorkflow);
             // 先取得活动槽和副本预算，再读取文件；副本比预算租约先析构。
             std::shared_ptr<InputReservation> memoryReservation;
             if (!request.input.IsMemory()) {
-                memoryReservation = std::make_shared<InputReservation>(owner, request.input.ByteSize(), executionLease);
-                if (!memoryReservation->TryReserve()) {
+                memoryReservation = std::make_shared<InputReservation>(owner, executionLease);
+                if (!memoryReservation->Extend(request.input.ByteSize())) {
                     return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "文件输入转为工作流字节的容量不足");
                 }
             }
@@ -851,34 +849,35 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             ExecutionRequest algorithmRequest{
                 request.requestId, request.operation, std::get<std::string>(std::move(input))
             };
-            WorkflowContext context(
-                [this](
-                    std::vector<WorkflowCall> invocations, CallOptions options, WorkflowContext::CallObserver consume
-                ) {
-                    return std::get<std::vector<ExecutionOutcome>>(
-                        Call(std::move(invocations), options, std::move(consume))
-                    );
-                },
-                [this] { return StopRequested(); },
-                [this](WorkflowProgress progress) {
-                    if (StopRequested()) {
-                        Terminate();
-                    }
-                    if (executionLease) {
-                        executionLease->Progress({progress.stage, progress.completed, progress.total});
-                    }
-                    if (owner->options.progress) {
-                        owner->options.progress(request.requestId, std::move(progress));
-                    }
-                },
-                [this](
-                    std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions options,
-                    WorkflowContext::CallObserver consume
-                ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); },
-                WorkflowContext::TaskIdentity{
-                    budget.binding ? budget.binding->rootTaskId : request.requestId,
-                    budget.binding ? budget.binding->taskId : request.requestId
+            auto callChildren = [this](
+                                    std::vector<WorkflowCall> invocations, CallOptions options,
+                                    WorkflowContext::CallObserver consume
+                                ) {
+                return std::get<std::vector<ExecutionOutcome>>(Call(std::move(invocations), options, std::move(consume))
+                );
+            };
+            auto queryStop = [this] { return StopRequested(); };
+            auto reportProgress = [this](WorkflowProgress progress) {
+                if (StopRequested()) {
+                    Terminate();
                 }
+                if (executionLease) {
+                    executionLease->Progress({progress.stage, progress.completed, progress.total});
+                }
+                if (owner->options.progress) {
+                    owner->options.progress(request.requestId, std::move(progress));
+                }
+            };
+            auto callLazyChildren = [this](
+                                        std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions options,
+                                        WorkflowContext::CallObserver consume
+                                    ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); };
+            WorkflowContext::TaskIdentity identity;
+            identity.rootTaskId = budget.binding ? budget.binding->rootTaskId : request.requestId;
+            identity.taskId = budget.binding ? budget.binding->taskId : request.requestId;
+            WorkflowContext context(
+                std::move(callChildren), std::move(queryStop), std::move(reportProgress), std::move(callLazyChildren),
+                std::move(identity)
             );
             return owner->executor->ExecuteWorkflow(algorithmRequest, context);
         }

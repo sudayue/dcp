@@ -641,6 +641,31 @@ TEST_F(DirectDeliveryStreamTest, CompleteBodyStillRequiresTheFrozenReceiptEncodi
     }
 }
 
+TEST_F(DirectDeliveryStreamTest, LocalReportRejectionNeverAcknowledgesRemoteDelivery)
+{
+    const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    CorruptResultConsumer consumer(context, CorruptResultConsumer::ResponseKind::kMalformedFailure);
+    CorruptResultService service(consumer);
+    TestListener listener(service);
+    auto receipts = std::make_shared<std::atomic<int>>(0);
+    auto callbacks = completion.Callbacks();
+    callbacks.resultReceived = [receipts](TaskReport) { ++*receipts; };
+    auto session = Send(listener.Endpoint(), context, "{}", std::move(callbacks));
+    ASSERT_TRUE(session);
+    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+    const auto rejected = result.get();
+    EXPECT_EQ(rejected.Code(), ExecutionCode::kInstanceMismatch);
+    EXPECT_TRUE(rejected.ExecutionMayContinue());
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_EQ(service.closed.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(consumer.acknowledgements.load(), 0);
+    EXPECT_EQ(receipts->load(), 0);
+    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_EQ(m_sourceFiles->UsedSize(), 0U);
+}
+
 TEST_F(DirectDeliveryStreamTest, BareRemoteCloseUsesSourceFailurePolicyAndReleasesItsTail)
 {
     const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);

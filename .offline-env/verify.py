@@ -142,16 +142,17 @@ def verify_archive(path, ref):
             member_path = relative_path(member.name)
             if member.name == "pkglist.json":
                 continue
-            if member_path.parts[0] != folder or (
-                len(member_path.parts) > 1 and member_path.parts[1] not in {"e", "es", "s", "d"}
-            ):
+            belongs_to_recipe = member_path.parts[0] == folder
+            has_allowed_section = len(member_path.parts) == 1 or member_path.parts[1] in {"e", "es", "s", "d"}
+            if not belongs_to_recipe or not has_allowed_section:
                 raise ValueError(f"{path.name} 包含非 recipe/source 目录：{member.name}")
             if member.issym():
-                target = member_path.parent / member.linkname
-                depth = 0
-                for part in target.parts:
-                    depth += -1 if part == ".." else 1
-                    if depth < 1:
+                link_target = member_path.parent / member.linkname
+                recipe_depth = 0
+                for part in link_target.parts:
+                    recipe_depth += -1 if part == ".." else 1
+                    # 原生 recipe 目录是最外层；链接中的每一步都不能退出该根。
+                    if recipe_depth < 1:
                         raise ValueError(f"{path.name} 包含越界符号链接：{member.name}")
                 if PurePosixPath(member.linkname).is_absolute():
                     raise ValueError(f"{path.name} 包含绝对符号链接：{member.name}")

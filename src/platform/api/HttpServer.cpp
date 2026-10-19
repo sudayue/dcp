@@ -119,12 +119,26 @@ void ValidateOptions(const HttpServerOptions& options)
     const auto positiveDuration = [](std::chrono::milliseconds value) {
         return value.count() > 0 && value.count() <= INT_MAX;
     };
-    if (options.listenAddress.empty() || options.maxConcurrency == 0 || options.maxConcurrency > INT_MAX ||
-        options.payloadMaxLength == 0 || options.payloadMaxLength > INT_MAX ||
-        options.maxBufferedPayloadSize < options.payloadMaxLength || options.maxBufferedPayloadSize > INT_MAX ||
-        !positiveDuration(options.idleTimeout) || options.idleTimeout.count() % 1000 != 0 ||
-        !positiveDuration(options.receiveTimeout) || !positiveDuration(options.downloadTimeout)) {
-        throw std::invalid_argument("HTTP 接纳容量、正文容量与期限必须有效，空闲期限必须为整秒");
+    if (options.listenAddress.empty()) {
+        throw std::invalid_argument("HTTP listenAddress 不能为空");
+    }
+    if (options.maxConcurrency == 0 || options.maxConcurrency > INT_MAX) {
+        throw std::invalid_argument("HTTP maxConcurrency 必须在 1 至 INT_MAX 之间");
+    }
+    if (options.payloadMaxLength == 0 || options.payloadMaxLength > INT_MAX) {
+        throw std::invalid_argument("HTTP payloadMaxLength 必须在 1 至 INT_MAX 字节之间");
+    }
+    if (options.maxBufferedPayloadSize < options.payloadMaxLength || options.maxBufferedPayloadSize > INT_MAX) {
+        throw std::invalid_argument("HTTP maxBufferedPayloadSize 必须不小于 payloadMaxLength，且不超过 INT_MAX 字节");
+    }
+    if (!positiveDuration(options.idleTimeout) || options.idleTimeout.count() % 1000 != 0) {
+        throw std::invalid_argument("HTTP idleTimeout 必须为 1 至 INT_MAX 毫秒，且为整数秒");
+    }
+    if (!positiveDuration(options.receiveTimeout)) {
+        throw std::invalid_argument("HTTP receiveTimeout 必须为 1 至 INT_MAX 毫秒");
+    }
+    if (!positiveDuration(options.downloadTimeout)) {
+        throw std::invalid_argument("HTTP downloadTimeout 必须为 1 至 INT_MAX 毫秒");
     }
 }
 }  // namespace
@@ -621,7 +635,8 @@ struct HttpServer::Impl
                 Reject(*controller, 503, "HTTP 正在停止或应用接纳容量已满");
                 return;
             }
-            const ReceiveLimits limits{isSubmit ? options.payloadMaxLength : 0, expectedLength, deadline};
+            const auto maxBodyLength = isSubmit ? options.payloadMaxLength : 0;
+            const ReceiveLimits limits{maxBodyLength, expectedLength, deadline};
             receive = std::make_shared<ReceiveState>(admission, limits);
             if (!RegisterReceive(receive)) {
                 controller->CloseConnection("HTTP 已停止接收");

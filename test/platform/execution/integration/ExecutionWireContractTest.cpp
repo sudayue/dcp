@@ -2,6 +2,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <variant>
 
 #include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/io/zero_copy_stream_impl_lite.h>
@@ -151,7 +152,9 @@ TEST(ExecutionWireContractTest, DeliveredSummaryPreservesLengthEncodingAndActual
     WriteTaskReport(metadata.requestId, SuccessfulReport(), &response);
     EXPECT_TRUE(response.has_delivered());
     EXPECT_FALSE(response.has_error());
-    const auto result = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
+    const auto decoded = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(decoded));
+    const auto& result = std::get<TaskReport>(decoded);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     const auto& delivered = std::get<TaskDelivered>(result.value);
     EXPECT_EQ(delivered.size, 4U);
@@ -172,7 +175,9 @@ TEST(ExecutionWireContractTest, FailurePreservesExternalCodeUncertaintyAndBinary
     task::v12::DeliveryOutcome response;
     WriteTaskReport(metadata.requestId, failure, &response);
     EXPECT_FALSE(response.has_delivered());
-    const auto result = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
+    const auto decoded = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(decoded));
+    const auto& result = std::get<TaskReport>(decoded);
     EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
     EXPECT_EQ(std::get<execution_contract::ExecutionFailure>(result.value).externalCode, 17);
     EXPECT_EQ(std::get<execution_contract::ExecutionFailure>(result.value).diagnostics, diagnostics);
@@ -189,19 +194,19 @@ TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultEncodingAn
         return ReadTaskReport(value, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
     };
     response.mutable_delivered()->mutable_target()->set_exact_version("2.0");
-    EXPECT_FALSE(read(response).IsSucceeded());
+    EXPECT_TRUE(std::holds_alternative<std::string>(read(response)));
     response = valid;
     response.set_request_id("unrelated-request");
-    EXPECT_FALSE(read(response).IsSucceeded());
+    EXPECT_TRUE(std::holds_alternative<std::string>(read(response)));
     response = valid;
     response.clear_result();
-    EXPECT_FALSE(read(response).IsSucceeded());
+    EXPECT_TRUE(std::holds_alternative<std::string>(read(response)));
     response = valid;
     response.mutable_delivered()->set_encoding(execution::v12::PAYLOAD_ENCODING_UNSPECIFIED);
-    EXPECT_FALSE(read(response).IsSucceeded());
+    EXPECT_TRUE(std::holds_alternative<std::string>(read(response)));
     response = valid;
     response.mutable_delivered()->set_plugin_instance_id("old-instance");
-    EXPECT_FALSE(read(response).IsSucceeded());
+    EXPECT_TRUE(std::holds_alternative<std::string>(read(response)));
 }
 
 TEST(ExecutionWireContractTest, ReportedEncodingMustMatchTheReadersFrozenContract)
@@ -212,7 +217,7 @@ TEST(ExecutionWireContractTest, ReportedEncodingMustMatchTheReadersFrozenContrac
     task::v12::DeliveryOutcome response;
     WriteTaskReport(metadata.requestId, report, &response);
     const auto result = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
-    EXPECT_FALSE(result.IsSucceeded());
+    EXPECT_TRUE(std::holds_alternative<std::string>(result));
     EXPECT_TRUE(report.IsSucceeded());
     EXPECT_EQ(std::get<TaskDelivered>(report.value).encoding, PayloadEncoding::kJson);
 }
@@ -243,11 +248,8 @@ TEST(ExecutionWireContractTest, MissingReceiptIsRejectedAtTheReceivingBoundary)
     TaskReport report{TaskDelivered{PayloadEncoding::kProtobuf, 6, {}}, "业务已返回"};
     task::v12::DeliveryOutcome response;
     WriteTaskReport(metadata.requestId, report, &response);
-    auto status = TaskReportReadStatus::kValid;
-    const auto received =
-        ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, &status);
-    EXPECT_EQ(status, TaskReportReadStatus::kInvalid);
-    EXPECT_FALSE(received.IsSucceeded());
+    const auto received = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
+    EXPECT_TRUE(std::holds_alternative<std::string>(received));
     EXPECT_TRUE(report.IsSucceeded());
     EXPECT_EQ(std::get<TaskDelivered>(report.value).size, 6U);
     EXPECT_TRUE(response.has_delivered());

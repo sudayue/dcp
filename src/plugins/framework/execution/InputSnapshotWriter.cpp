@@ -13,6 +13,13 @@
 
 namespace dcp::plugin {
 namespace {
+// input-<SHA256 十六进制摘要>-<单调时间>-<序号>，三段后缀均由本写入器生成。
+constexpr std::string_view kSnapshotPrefix = "input-";
+constexpr std::size_t kSnapshotDigestCharacters = 64;
+constexpr std::size_t kDigestEnd = kSnapshotPrefix.size() + kSnapshotDigestCharacters;
+constexpr std::size_t kTimestampBegin = kDigestEnd + 1;
+constexpr std::size_t kMinimumSnapshotStemSize = kTimestampBegin + 3;
+
 std::string_view SnapshotExtension(execution_contract::PayloadEncoding encoding)
 {
     switch (encoding) {
@@ -35,20 +42,22 @@ bool IsSnapshotFilename(const std::filesystem::path& path)
         return false;
     }
     const auto stem = path.stem().string();
-    if (stem.size() < 74 || stem.rfind("input-", 0) != 0 || stem[70] != '-') {
+    if (stem.size() < kMinimumSnapshotStemSize || stem.rfind(kSnapshotPrefix, 0) != 0 || stem[kDigestEnd] != '-') {
         return false;
     }
-    if (!std::all_of(stem.begin() + 6, stem.begin() + 70, [](char value) {
+    if (!std::all_of(stem.begin() + kSnapshotPrefix.size(), stem.begin() + kDigestEnd, [](char value) {
             return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
         })) {
         return false;
     }
-    const auto separator = stem.find('-', 71);
-    if (separator == std::string::npos || separator == 71 || separator + 1 == stem.size()) {
+    const auto separator = stem.find('-', kTimestampBegin);
+    if (separator == std::string::npos || separator == kTimestampBegin || separator + 1 == stem.size()) {
         return false;
     }
     const auto isDigit = [](char value) { return value >= '0' && value <= '9'; };
-    return std::all_of(stem.begin() + 71, stem.begin() + static_cast<std::ptrdiff_t>(separator), isDigit) &&
+    return std::all_of(
+               stem.begin() + kTimestampBegin, stem.begin() + static_cast<std::ptrdiff_t>(separator), isDigit
+           ) &&
            std::all_of(stem.begin() + static_cast<std::ptrdiff_t>(separator + 1), stem.end(), isDigit);
 }
 }  // namespace
@@ -241,8 +250,8 @@ void InputSnapshotWriter::Write(const Snapshot& snapshot)
     crypto::Sha256 digest;
     digest.Update(snapshot.requestId.data(), snapshot.requestId.size());
     const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto stem =
-        "input-" + digest.Finish() + "-" + std::to_string(timestamp) + "-" + std::to_string(snapshot.sequence);
+    const auto stem = std::string(kSnapshotPrefix) + digest.Finish() + "-" + std::to_string(timestamp) + "-" +
+                      std::to_string(snapshot.sequence);
     const auto finalPath = m_configuration.directory / (stem + std::string(SnapshotExtension(snapshot.encoding)));
     const auto temporaryPath = m_configuration.directory / (stem + ".tmp");
     try {

@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 import re
 import subprocess
@@ -55,7 +56,7 @@ PLATFORM = PLATFORM_PROTOCOL | {target for target, record in MODULE_ROLES.items(
 GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"] == "plugins.framework"}
 PLUGIN = GENERIC_PLUGIN | {"dcp_fast_acoustic_plugin", "dcp_model", "dcp_model_adapter"}
 FOUNDATIONS = {"dcp_file", "dcp_crypto", "dcp_storage", "dcp_payload"}
-DATA = FOUNDATIONS | {"dcp_payload", "dcp_task_runtime", "dcp_task_stream", "dcp_execution_contract", "dcp_execution_codec", "dcp_execution_client"}
+DATA = FOUNDATIONS | { "dcp_task_runtime", "dcp_task_stream", "dcp_execution_contract", "dcp_execution_codec", "dcp_execution_client"}
 CORES = {"dcp_execution_contract", "dcp_platform_job_values", "dcp_platform_node_values", "dcp_platform_execution_values"}
 # 输入/结果字节与编码由完整执行及插件合同消费者覆盖，不再要求已删除的载荷包装测试。
 CORE_TESTS = {"dcp_contracts_execution_contract_test", "dcp_contracts_plugin_contract_test",
@@ -273,7 +274,10 @@ def layer_source_errors(path, source):
     # 历史路径也保留失败检查，不能用重新引入旧目录规避职责声明。
     name = str(path).replace("\\", "/")
     if not role:
-        role = "values" if "/core/" in name else "state" if "/runtime/" in name else None
+        if "/core/" in name:
+            role = "values"
+        elif "/runtime/" in name:
+            role = "state"
     errors = source_errors(path, source) if role == "values" else []
     without_comments = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
     includes = re.findall(r'^\s*#\s*include\s*[<"]([^>"\n]+)', without_comments, re.M)
@@ -339,6 +343,44 @@ def run_tool(command, directory):
     return result.stdout
 
 
+@dataclass(frozen=True)
+class CompileRecord:
+    """编译数据库的机械解析结果；是否必须存在对象由各检查政策决定。"""
+
+    target: str
+    source_path: Path
+    object_path: Path
+    arguments: list[str]
+
+
+@dataclass(frozen=True)
+class ObjectDependencies:
+    """Ninja 依赖输出与其中的头列表；有效性和源文件覆盖由调用方判断。"""
+
+    text: str
+    headers: list[Path]
+
+
+def compile_record(entry):
+    target_text = entry.get("output", entry.get("command", ""))
+    target_match = re.search(r"CMakeFiles/([^/]+)\.dir/", target_text)
+    if target_match is None:
+        return None
+    arguments = shlex.split(entry["command"])
+    object_path = Path(entry.get("output") or arguments[arguments.index("-o") + 1])
+    if not object_path.is_absolute():
+        object_path = Path(entry["directory"]) / object_path
+    return CompileRecord(target=target_match[1], source_path=Path(entry["file"]),
+                         object_path=object_path, arguments=arguments)
+
+
+def read_object_dependencies(record, build_dir):
+    object_name = str(record.object_path.relative_to(build_dir))
+    text = run_tool(["ninja", "-t", "deps", object_name], build_dir)
+    headers = [Path(line.strip()) for line in text.splitlines() if line.startswith("    ")]
+    return ObjectDependencies(text=text, headers=headers)
+
+
 def acoustic_header_errors(target, headers, source_file=None):
     """检查当前环境、BTL1、Bellhop 原核及具体插件的实际头闭包。"""
     errors = []
@@ -368,35 +410,29 @@ def acoustic_source_errors(target, source_file):
     return []
 
 
-def check_acoustic_headers(entries, build_dir, configured_targets=()):
+def check_acoustic_headers(records, build_dir, configured_targets=()):
     """已编译消费者按实际依赖检查，所有源码再检查显式私有路径，防止转接头绕过。"""
     errors = []
     recorded = set()
-    for entry in entries:
-        arguments = shlex.split(entry["command"])
-        output = Path(entry.get("output") or arguments[arguments.index("-o") + 1])
-        match = re.search(r"CMakeFiles/([^/]+)\.dir/", str(output))
-        if not match:
-            continue
-        target = match[1]
+    for record in records:
+        target = record.target
+        output = record.object_path
         recorded.add(target)
-        errors.extend(acoustic_source_errors(target, entry["file"]))
-        if not output.is_absolute():
-            output = Path(entry["directory"]) / output
+        errors.extend(acoustic_source_errors(target, record.source_path))
         if not output.is_file():
             if target in HEADER_TARGETS:
                 domain = "FastAcoustic"
                 errors.append(f"缺少{domain}已编译对象：{output}")
             continue
-        dependencies = run_tool(["ninja", "-t", "deps", str(output.relative_to(build_dir))], build_dir)
-        headers = [Path(line.strip()) for line in dependencies.splitlines() if line.startswith("    ")]
-        if target in HEADER_TARGETS and ("(VALID)" not in dependencies or not headers):
+        dependencies = read_object_dependencies(record, build_dir)
+        headers = dependencies.headers
+        if target in HEADER_TARGETS and ("(VALID)" not in dependencies.text or not headers):
             domain = "FastAcoustic"
             errors.append(f"缺少{domain}实际编译依赖：{output}")
-        if target in HEADER_TARGETS and Path(entry["file"]).resolve() not in {header.resolve() for header in headers}:
+        if target in HEADER_TARGETS and record.source_path.resolve() not in {header.resolve() for header in headers}:
             domain = "FastAcoustic"
-            errors.append(f"{domain}实际编译依赖未包含源文件：{entry['file']}")
-        errors.extend(acoustic_header_errors(target, headers, source_file=entry["file"]))
+            errors.append(f"{domain}实际编译依赖未包含源文件：{record.source_path}")
+        errors.extend(acoustic_header_errors(target, headers, source_file=record.source_path))
     required = FAST_ACOUSTIC_CORE | {"dcp_fast_acoustic_plugin"}
     required |= HEADER_TARGETS & set(configured_targets)
     for target in sorted(required - recorded):
@@ -419,26 +455,21 @@ def runtime_header_errors(target, headers):
     return errors
 
 
-def check_runtime_headers(entries, build_dir):
+def check_runtime_headers(records, build_dir):
     """以已编译对象验证运行时，不能用空选择或只有源码规则证明分层。"""
     errors = []
-    for entry in entries:
-        match = re.search(r"CMakeFiles/([^/]+)\.dir/", entry.get("output", entry.get("command", "")))
-        if not match or match[1] not in STATE:
+    for record in records:
+        if record.target not in STATE:
             continue
-        arguments = shlex.split(entry["command"])
-        output = Path(entry.get("output") or arguments[arguments.index("-o") + 1])
-        if not output.is_absolute():
-            output = Path(entry["directory"]) / output
+        output = record.object_path
         if not output.is_file():
             errors.append(f"缺少运行时已编译对象：{output}")
             continue
-        dependencies = run_tool(["ninja", "-t", "deps", str(output.relative_to(build_dir))], build_dir)
-        if "(VALID)" not in dependencies or "#deps 0," in dependencies:
+        dependencies = read_object_dependencies(record, build_dir)
+        if "(VALID)" not in dependencies.text or "#deps 0," in dependencies.text:
             errors.append(f"缺少运行时有效实际头依赖：{output}")
             continue
-        headers = [Path(line.strip()) for line in dependencies.splitlines() if line.startswith("    ")]
-        errors.extend(runtime_header_errors(match[1], headers))
+        errors.extend(runtime_header_errors(record.target, dependencies.headers))
     return errors
 
 
@@ -446,41 +477,43 @@ def check_build(build_dir, configured_targets=()):
     """验证实际编译头依赖、独立测试链接命令和动态加载库；任何缺失均失败。"""
     build_dir = build_dir.resolve()
     entries = json.loads((build_dir / "compile_commands.json").read_text(encoding="utf-8"))
-    errors = check_acoustic_headers(entries, build_dir, configured_targets)
-    errors.extend(check_runtime_headers(entries, build_dir))
-    errors.extend(check_declared_build(entries, build_dir))
+    records = []
+    for entry in entries:
+        record = compile_record(entry)
+        if record is not None:
+            records.append(record)
+    errors = check_acoustic_headers(records, build_dir, configured_targets)
+    errors.extend(check_runtime_headers(records, build_dir))
+    errors.extend(check_declared_build(records, build_dir))
     scanned = set()
     owners = {}
     production = set(MODULE_ROLES)
-    for entry in entries:
-        match = re.search(r"CMakeFiles/([^/]+)\.dir/", entry.get("output", entry.get("command", "")))
-        if match and match[1] in production:
-            owners.setdefault(entry["file"], set()).add(match[1])
+    for record in records:
+        if record.target in production:
+            owners.setdefault(str(record.source_path), set()).add(record.target)
     for source, targets in owners.items():
         if len(targets) > 1:
             errors.append(f"生产实现重复归属：{source} -> {', '.join(sorted(targets))}")
     for target in sorted(CORES | CORE_TESTS):
-        commands = [entry for entry in entries if f"CMakeFiles/{target}.dir/" in entry.get("output", entry.get("command", ""))]
-        if not commands:
+        target_records = [record for record in records if record.target == target]
+        if not target_records:
             errors.append(f"缺少核心实际编译记录：{target}")
             continue
-        for entry in commands:
-            arguments = shlex.split(entry["command"])
+        for record in target_records:
+            arguments = record.arguments
             if any(is_rpc(argument) for argument in arguments):
                 errors.append(f"核心编译命令含 RPC/Proto 依赖：{target}")
-            output = Path(entry.get("output") or arguments[arguments.index("-o") + 1])
-            if not output.is_absolute():
-                output = Path(entry["directory"]) / output
+            output = record.object_path
             if not output.is_file():
                 errors.append(f"缺少已编译对象：{output}")
                 continue
-            dependencies = run_tool(["ninja", "-t", "deps", str(output.relative_to(build_dir))], build_dir)
-            if "(VALID)" not in dependencies or "#deps 0," in dependencies:
+            dependencies = read_object_dependencies(record, build_dir)
+            if "(VALID)" not in dependencies.text or "#deps 0," in dependencies.text:
                 errors.append(f"缺少有效的实际编译依赖：{output}")
                 continue
-            headers = [Path(line.strip()) for line in dependencies.splitlines() if line.startswith("    ")]
-            if Path(entry["file"]) not in headers:
-                errors.append(f"实际编译依赖未包含源文件：{entry['file']}")
+            headers = dependencies.headers
+            if record.source_path not in headers:
+                errors.append(f"实际编译依赖未包含源文件：{record.source_path}")
             for header in headers:
                 if is_rpc(str(header)) or header.name.endswith(".pb.h"):
                     errors.append(f"核心编译依赖含 RPC/Proto：{target} -> {header}")
@@ -506,17 +539,16 @@ def check_build(build_dir, configured_targets=()):
     return errors
 
 
-def check_declared_build(entries, build_dir):
+def check_declared_build(records, build_dir):
     """所有生产编译单元都有真实对象和头闭包，私有头不能经转接跨目标传播。"""
     errors = []
     seen = set()
     private = {file: target for target, record in MODULE_ROLES.items() for file in record["private_headers"]}
-    for entry in entries:
-        match = re.search(r"CMakeFiles/([^/]+)\.dir/", entry.get("output", entry.get("command", "")))
-        if not match or match[1] not in MODULE_ROLES:
+    for record in records:
+        target = record.target
+        if target not in MODULE_ROLES:
             continue
-        target = match[1]
-        source = Path(entry["file"]).resolve()
+        source = record.source_path.resolve()
         if not source.is_relative_to(ROOT):
             errors.append(f"生产编译单元不在仓库内：{target} -> {source}")
             continue
@@ -524,16 +556,13 @@ def check_declared_build(entries, build_dir):
         if relative not in MODULE_ROLES[target]["sources"]:
             errors.append(f"编译单元与声明归属不一致：{target} -> {relative}")
         seen.add((target, relative))
-        arguments = shlex.split(entry["command"])
-        output = Path(entry.get("output") or arguments[arguments.index("-o") + 1])
-        if not output.is_absolute():
-            output = Path(entry["directory"]) / output
+        output = record.object_path
         if not output.is_file():
             errors.append(f"缺少生产已编译对象：{output}")
             continue
-        dependencies = run_tool(["ninja", "-t", "deps", str(output.relative_to(build_dir))], build_dir)
-        headers = [Path(line.strip()) for line in dependencies.splitlines() if line.startswith("    ")]
-        if "(VALID)" not in dependencies or source not in {header.resolve() for header in headers}:
+        dependencies = read_object_dependencies(record, build_dir)
+        headers = dependencies.headers
+        if "(VALID)" not in dependencies.text or source not in {header.resolve() for header in headers}:
             errors.append(f"缺少生产有效头闭包：{output}")
             continue
         for header in headers:

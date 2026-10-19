@@ -22,6 +22,8 @@ struct ExecutionReceipt
     std::string operation;
     std::string pluginInstanceId;
 };
+bool operator==(const ExecutionReceipt& left, const ExecutionReceipt& right) noexcept;
+bool operator!=(const ExecutionReceipt& left, const ExecutionReceipt& right) noexcept;
 /** @brief 校验实际发布、操作及进程回执，不构造载荷或管理运行生命周期。 */
 std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& receipt);
 
@@ -82,6 +84,8 @@ struct ExecutionFailure
     /** @brief 确认未启动，不能覆盖可能继续的事实。 */
     void ConfirmNotStarted();
 };
+bool operator==(const ExecutionFailure& left, const ExecutionFailure& right) noexcept;
+bool operator!=(const ExecutionFailure& left, const ExecutionFailure& right) noexcept;
 /** @brief 成功/失败由互斥值分支表达；共同说明及对应分支字段直接读取。 */
 struct ExecutionOutcome
 {
@@ -127,6 +131,8 @@ struct TaskDelivered
     std::size_t size;  ///< 实际交付正文长度，字节。
     execution_contract::ExecutionReceipt receipt;
 };
+bool operator==(const TaskDelivered& left, const TaskDelivered& right) noexcept;
+bool operator!=(const TaskDelivered& left, const TaskDelivered& right) noexcept;
 struct TaskReport
 {
     static TaskReport Failed(
@@ -170,6 +176,9 @@ struct TaskReport
         return failure && failure->fact == execution_contract::ExecutionFact::kMayContinue;
     }
 };
+/** @brief 比较完整交付报告；不替代冻结合同、容量或部分匹配规则。 */
+bool operator==(const TaskReport& left, const TaskReport& right) noexcept;
+bool operator!=(const TaskReport& left, const TaskReport& right) noexcept;
 using TaskReportDone = std::function<void(TaskReport)>;
 }  // namespace dcp
 

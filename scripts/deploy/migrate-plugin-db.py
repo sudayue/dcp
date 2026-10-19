@@ -6,6 +6,7 @@
 """
 
 import argparse
+from dataclasses import dataclass
 import json
 import re
 import os
@@ -15,11 +16,13 @@ import sqlite3
 import sys
 import tempfile
 
-from plugin_registry import RegistryError, validate_registry, valid_id, valid_text, valid_version, model_identity, normalize_version
+from plugin_registry import (
+    CURRENT_SCHEMA_VERSION, RegistryError, fsync_directory, fsync_file, validate_registry,
+    valid_id, valid_text, valid_version, model_identity, normalize_version,
+)
 import uuid
 
 
-CURRENT_SCHEMA_VERSION = 10
 MIGRATION_FILES = {
     2: "002_to_003.sql",
     3: "003_to_004.sql",
@@ -381,19 +384,6 @@ def create_consistent_copy(source_path, destination_path):
         with sqlite3.connect(destination_path) as destination:
             source.backup(destination)
     shutil.copystat(source_path, destination_path)
-
-
-def fsync_file(path):
-    with open(path, "rb") as stream:
-        os.fsync(stream.fileno())
-
-
-def fsync_directory(path):
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 # 历史来源字段只在迁移入口校验，不进入现行静态身份合同。
@@ -779,27 +769,38 @@ def transcript_v7(connection, migration_directory, explicit_mapping=None):
     connection.executemany("INSERT INTO plugin VALUES(?,?,?,?,?)", plugins.values())
     connection.executemany("INSERT INTO plugin_release VALUES(?,?,?,?)", releases.values())
 
+@dataclass(frozen=True)
+class MigrationResult:
+    """迁移结论；check-only 和已是当前版本时都没有新备份。"""
+
+    original_schema_version: int
+    changed: bool
+    backup_path: str | None = None
+
+
 def migrate_copy(database_path, migration_directory, explicit_mapping=None):
     with sqlite3.connect(database_path) as connection:
-        source_version = schema_version(connection)
-        if source_version == CURRENT_SCHEMA_VERSION:
+        original_schema_version = schema_version(connection)
+        if original_schema_version == CURRENT_SCHEMA_VERSION:
             validate_registry(connection)
-            return source_version, False
-        if source_version == 8:
+            return MigrationResult(original_schema_version=original_schema_version, changed=False)
+        if original_schema_version == 8:
             # 先按旧链删除摘要，随后的固定 Schema 9 验收仍使用旧展示规则。
             before_plugins = list(connection.execute("SELECT * FROM plugin ORDER BY plugin_id"))
             before_releases = list(connection.execute("SELECT plugin_id,version,external_name,external_version FROM plugin_release ORDER BY plugin_id,version"))
             connection.executescript((Path(migration_directory) / "008_to_009.sql").read_text())
-            if before_plugins != list(connection.execute("SELECT * FROM plugin ORDER BY plugin_id")) or before_releases != list(connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version")):
+            after_plugins = list(connection.execute("SELECT * FROM plugin ORDER BY plugin_id"))
+            after_releases = list(connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version"))
+            if before_plugins != after_plugins or before_releases != after_releases:
                 raise MigrationError("v9 迁移未完整保留身份和发布元数据")
-        elif source_version != 9:
-            validate_source(connection, source_version)
-        original_identities = identity_set(connection, source_version) if source_version < 6 else set()
-    if source_version <= 7:
-        mappings = read_mapping(Path(migration_directory) / "005_to_006.json") if source_version < 6 else {}
+        elif original_schema_version != 9:
+            validate_source(connection, original_schema_version)
+        original_identities = identity_set(connection, original_schema_version) if original_schema_version < 6 else set()
+    if original_schema_version <= 7:
+        mappings = read_mapping(Path(migration_directory) / "005_to_006.json") if original_schema_version < 6 else {}
         if explicit_mapping:
             mappings.update(read_mapping(explicit_mapping))
-        for current_version in range(source_version, 7):
+        for current_version in range(original_schema_version, 7):
             with sqlite3.connect(database_path) as connection:
                 connection.execute("PRAGMA foreign_keys=ON")
                 preserved = None
@@ -831,9 +832,11 @@ def migrate_copy(database_path, migration_directory, explicit_mapping=None):
         before_releases = list(connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version"))
         connection.executescript((Path(migration_directory) / "009_to_010.sql").read_text())
         validate_registry(connection)
-        if before_plugins != list(connection.execute("SELECT * FROM plugin ORDER BY plugin_id")) or before_releases != list(connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version")):
+        after_plugins = list(connection.execute("SELECT * FROM plugin ORDER BY plugin_id"))
+        after_releases = list(connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version"))
+        if before_plugins != after_plugins or before_releases != after_releases:
             raise MigrationError("v10 迁移未完整保留身份和发布元数据")
-    return source_version, True
+    return MigrationResult(original_schema_version=original_schema_version, changed=True)
 
 
 def source_signature(path):
@@ -863,12 +866,13 @@ def migrate_database(database_path, migration_directory, check_only, explicit_ma
     os.close(descriptor)
     try:
         create_consistent_copy(database_path, temporary)
-        source_version, changed = migrate_copy(temporary, migration_directory, explicit_mapping)
-        if check_only or not changed:
-            return source_version, changed, None
+        result = migrate_copy(temporary, migration_directory, explicit_mapping)
+        original_schema_version = result.original_schema_version
+        if check_only or not result.changed:
+            return result
         if signature != source_signature(database_path):
             raise MigrationError("迁移期间源数据库发生变化，请停止静态库写入后重试")
-        backup_descriptor, backup_path = tempfile.mkstemp(prefix=database_path.name + f".v{source_version}.", suffix=".bak", dir=database_path.parent)
+        backup_descriptor, backup_path = tempfile.mkstemp(prefix=database_path.name + f".v{original_schema_version}.", suffix=".bak", dir=database_path.parent)
         os.close(backup_descriptor)
         create_consistent_copy(database_path, backup_path)
         fsync_file(backup_path)
@@ -882,7 +886,7 @@ def migrate_database(database_path, migration_directory, check_only, explicit_ma
             if sidecar.exists():
                 sidecar.unlink()
         fsync_directory(database_path.parent)
-        return source_version, True, backup_path
+        return MigrationResult(original_schema_version=original_schema_version, changed=True, backup_path=backup_path)
     finally:
         if os.path.exists(temporary):
             os.remove(temporary)
@@ -895,15 +899,15 @@ def main():
             validate_current_database(args.database)
             print(f"plugin.db Schema v10 严格校验通过: {Path(args.database).absolute()}")
             return 0
-        source_version, migrated, backup_path = migrate_database(args.database, args.migrations, args.check_only, args.identity_map)
+        result = migrate_database(args.database, args.migrations, args.check_only, args.identity_map)
     except (OSError, sqlite3.Error, MigrationError, RegistryError, ValueError, KeyError, TypeError) as error:
         print(f"错误: plugin.db 迁移失败: {error}", file=sys.stderr)
         return 1
     if args.check_only:
-        print(f"plugin.db v{source_version}->v10 迁移预检通过" if migrated else "plugin.db Schema v10 校验通过")
-    elif migrated:
-        print(f"plugin.db 已从 v{source_version} 迁移到 v10: {Path(args.database).absolute()}")
-        print(f"迁移前备份: {backup_path}")
+        print(f"plugin.db v{result.original_schema_version}->v10 迁移预检通过" if result.changed else "plugin.db Schema v10 校验通过")
+    elif result.changed:
+        print(f"plugin.db 已从 v{result.original_schema_version} 迁移到 v10: {Path(args.database).absolute()}")
+        print(f"迁移前备份: {result.backup_path}")
     else:
         print("plugin.db 已是 Schema v10，校验通过")
     return 0

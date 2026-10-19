@@ -27,12 +27,16 @@ def valid_display_name(value):
     return isinstance(value, str) and len(value.encode("utf-8")) <= 512
 
 def valid_version(value):
-    return (isinstance(value, str) and 0 < len(value) <= 128
-            and re.fullmatch(r"[Vv]?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,2}"
-                             r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
-                             r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?", value) is not None
-            and all(not part.isdigit() or len(part) == 1 or part[0] != "0"
-                    for part in value.split("+", 1)[0].partition("-")[2].split(".")))
+    if not isinstance(value, str) or not 0 < len(value) <= 128:
+        return False
+    version_pattern = (r"[Vv]?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,2}"
+                       r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+                       r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?")
+    version_match = re.fullmatch(version_pattern, value)
+    if version_match is None:
+        return False
+    prerelease = value.split("+", 1)[0].partition("-")[2]
+    return all(not part.isdigit() or len(part) == 1 or part[0] != "0" for part in prerelease.split("."))
 
 def normalize_version(value):
     if not valid_version(value):
@@ -86,7 +90,7 @@ def expect_constraint_failure(connection, sql, parameters):
 
 def validate_constraints(connection):
     probe = "dcp.constraint_probe_" + uuid.uuid4().hex
-    insert_plugin = "INSERT INTO plugin VALUES(?,?,?,?,?)"
+    insert_plugin = "INSERT INTO plugin(plugin_id,display_name,adapter,function_type,model_id) VALUES(?,?,?,?,?)"
     for row in [("Upper", "模型", "", None, None), (probe, "中" * 171, "", None, None),
                 (probe, sqlite3.Binary(b"name"), "", None, None),
                 (probe, "模型", "model", None, None), (probe, "模型", "", "type", "1")]:
@@ -102,7 +106,7 @@ def validate_constraints(connection):
     connection.execute("SAVEPOINT registry_release_probe")
     try:
         connection.execute(insert_plugin, (probe, "验证用插件", "", None, None))
-        insert_release = "INSERT INTO plugin_release VALUES(?,?,?,?)"
+        insert_release = "INSERT INTO plugin_release(plugin_id,version,external_name,external_version) VALUES(?,?,?,?)"
         for row in [(probe, "", None, None), (probe, "1.0", "模型", None),
                     (probe + "_absent", "1.0", None, None)]:
             expect_constraint_failure(connection, insert_release, row)
@@ -137,9 +141,9 @@ def validate_registry(connection):
             raise RegistryError(f"Schema v10 {table} 列合同不匹配")
     if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or connection.execute("PRAGMA foreign_key_check").fetchall():
         raise RegistryError("静态目录完整性或外键检查失败")
-    for row in connection.execute("SELECT * FROM plugin"):
+    for row in connection.execute("SELECT plugin_id,display_name,adapter,function_type,model_id FROM plugin"):
         validate_plugin(row)
-    for row in connection.execute("SELECT * FROM plugin_release"):
+    for row in connection.execute("SELECT plugin_id,version,external_name,external_version FROM plugin_release"):
         validate_release(row)
     for adapter, name in connection.execute("SELECT p.adapter,r.external_name FROM plugin p JOIN plugin_release r USING(plugin_id)"):
         if (adapter == "model") != (name is not None):
@@ -180,12 +184,23 @@ def import_catalogs(connection, paths):
     connection.execute("SAVEPOINT catalog_import")
     try:
         for plugin, release in records:
-            existing = connection.execute("SELECT * FROM plugin WHERE plugin_id=?", (plugin[0],)).fetchone()
-            if existing and existing[2:] != plugin[2:]:
-                raise RegistryError("权威目录与已有逻辑身份组合冲突")
-            connection.execute("INSERT INTO plugin VALUES(?,?,?,?,?) ON CONFLICT(plugin_id) DO UPDATE SET display_name=excluded.display_name", plugin)
+            plugin_id, _, requested_adapter, requested_function_type, requested_model_id = plugin
+            existing = connection.execute(
+                "SELECT plugin_id,display_name,adapter,function_type,model_id FROM plugin WHERE plugin_id=?",
+                (plugin_id,)).fetchone()
+            if existing:
+                _, _, existing_adapter, existing_function_type, existing_model_id = existing
+                existing_loading_identity = (existing_adapter, existing_function_type, existing_model_id)
+                requested_loading_identity = (requested_adapter, requested_function_type, requested_model_id)
+                if existing_loading_identity != requested_loading_identity:
+                    raise RegistryError("权威目录与已有逻辑身份组合冲突")
+            connection.execute(
+                "INSERT INTO plugin(plugin_id,display_name,adapter,function_type,model_id) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(plugin_id) DO UPDATE SET display_name=excluded.display_name", plugin)
             # 目录只补充缺失发布，已有发布元数据保持原样。
-            connection.execute("INSERT OR IGNORE INTO plugin_release VALUES(?,?,?,?)", release)
+            connection.execute(
+                "INSERT OR IGNORE INTO plugin_release(plugin_id,version,external_name,external_version) "
+                "VALUES(?,?,?,?)", release)
         connection.execute("RELEASE catalog_import")
     except Exception:
         connection.execute("ROLLBACK TO catalog_import")
@@ -201,34 +216,51 @@ def register_release(connection, descriptor):
         raise RegistryError("登记展示名非法")
     identity = descriptor["plugin_id"]
     adapter = descriptor["adapter"]
-    existing = connection.execute("SELECT * FROM plugin WHERE plugin_id=?", (identity,)).fetchone()
+    existing = connection.execute(
+        "SELECT plugin_id,display_name,adapter,function_type,model_id FROM plugin WHERE plugin_id=?",
+        (identity,)).fetchone()
+    if existing is not None:
+        _, _, existing_adapter, existing_function_type, existing_model_id = existing
     if adapter == "model":
-        if existing is None or existing[2] != "model":
+        if existing is None or existing_adapter != "model":
             raise RegistryError("Model 必须先从权威目录导入组合身份")
         plugin = existing
         if "function_type" in descriptor or "model_id" in descriptor:
             actual = model_identity(descriptor.get("function_type"), descriptor.get("model_id"))
-            if actual != (existing[0], existing[3], existing[4]):
+            existing_model_identity = (identity, existing_function_type, existing_model_id)
+            if actual != existing_model_identity:
                 raise RegistryError("Model 包组合信息与选定目录身份不一致")
     else:
         plugin = (identity, display_name, adapter, None, None)
     release = (identity, normalize_version(descriptor["version"]),
                descriptor.get("external_name"), descriptor.get("external_version"))
+    release_identity, release_version, external_name, external_version = release
     validate_plugin(plugin)
     validate_release(release)
-    if (adapter == "model") != (release[2] is not None):
+    if (adapter == "model") != (external_name is not None):
         raise RegistryError("加载适配器与外部包元数据不一致")
     changed = False
     if existing is None:
-        connection.execute("INSERT INTO plugin VALUES(?,?,?,?,?)", plugin)
+        connection.execute(
+            "INSERT INTO plugin(plugin_id,display_name,adapter,function_type,model_id) VALUES(?,?,?,?,?)", plugin)
         changed = True
-    elif existing[2:] != plugin[2:]:
-        raise RegistryError("已有逻辑身份及加载方式不能覆盖")
-    previous = connection.execute("SELECT * FROM plugin_release WHERE plugin_id=? AND version=?", release[:2]).fetchone()
+    else:
+        _, _, requested_adapter, requested_function_type, requested_model_id = plugin
+        existing_loading_identity = (existing_adapter, existing_function_type, existing_model_id)
+        requested_loading_identity = (requested_adapter, requested_function_type, requested_model_id)
+        if existing_loading_identity != requested_loading_identity:
+            raise RegistryError("已有逻辑身份及加载方式不能覆盖")
+    previous = connection.execute(
+        "SELECT plugin_id,version,external_name,external_version FROM plugin_release WHERE plugin_id=? AND version=?",
+        (release_identity, release_version)).fetchone()
     if previous is None:
-        connection.execute("INSERT INTO plugin_release VALUES(?,?,?,?)", release)
+        connection.execute(
+            "INSERT INTO plugin_release(plugin_id,version,external_name,external_version) VALUES(?,?,?,?)", release)
         return True
-    if previous[2:] != release[2:]:
+    _, _, previous_external_name, previous_external_version = previous
+    existing_external_mapping = (previous_external_name, previous_external_version)
+    requested_external_mapping = (external_name, external_version)
+    if existing_external_mapping != requested_external_mapping:
         raise RegistryError("同一发布的外部包元数据不同，不能覆盖")
     return changed
 

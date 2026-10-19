@@ -1,7 +1,6 @@
 #include "FastAcousticPlugin.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -9,10 +8,10 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include <nlohmann/json.hpp>
 
@@ -55,6 +54,20 @@ plugin::InputSnapshotOptions MakeSnapshotOptions(const Configuration& configurat
 constexpr std::uint16_t kWireVersion = 1;
 constexpr std::uint16_t kScalarBinary64 = 1;
 constexpr std::size_t kScalarSize = 8;
+// BTL1 固定小端头布局；保留字段按线上合同写零，不使用 C++ 对象布局序列化。
+constexpr std::size_t kMagicOffset = 0;
+constexpr std::size_t kMagicSize = 4;
+constexpr std::size_t kWireVersionOffset = 4;
+constexpr std::size_t kHeaderSizeOffset = 6;
+constexpr std::size_t kDepthCountOffset = 8;
+constexpr std::size_t kRangeCountOffset = 12;
+constexpr std::size_t kThreadCountOffset = 16;
+constexpr std::size_t kScalarTypeOffset = 20;
+constexpr std::size_t kFlagsOffset = 22;
+constexpr std::size_t kPayloadSizeOffset = 24;
+constexpr std::size_t kUint16Size = 2;
+constexpr std::size_t kUint32Size = 4;
+constexpr std::size_t kUint64Size = 8;
 static_assert(
     sizeof(double) == kScalarSize && std::numeric_limits<double>::is_iec559, "BTL1 需要 IEEE754 binary64 double"
 );
@@ -87,15 +100,17 @@ ExecutorOutcome EncodeResult(const FastAcousticLocalResult& result, std::size_t 
         return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "BTL1 TLout 含非有限数值");
     }
     std::string bytes(totalBytes, '\0');
-    bytes.replace(0, 4, "BTL1");
-    WriteUnsigned(bytes, 4, kWireVersion, 2);
-    WriteUnsigned(bytes, 6, kFieldHeaderSize, 2);
-    WriteUnsigned(bytes, 8, result.NRz, 4);
-    WriteUnsigned(bytes, 12, result.NRr, 4);
-    WriteUnsigned(bytes, 16, result.NumThreads, 4);
-    WriteUnsigned(bytes, 20, kScalarBinary64, 2);
-    WriteUnsigned(bytes, 22, 0, 2);
-    WriteUnsigned(bytes, 24, totalBytes - kFieldHeaderSize, 8);
+    bytes.replace(kMagicOffset, kMagicSize, "BTL1");
+    WriteUnsigned(bytes, kWireVersionOffset, kWireVersion, kUint16Size);
+    WriteUnsigned(bytes, kHeaderSizeOffset, kFieldHeaderSize, kUint16Size);
+    WriteUnsigned(bytes, kDepthCountOffset, result.NRz, kUint32Size);
+    WriteUnsigned(bytes, kRangeCountOffset, result.NRr, kUint32Size);
+    WriteUnsigned(bytes, kThreadCountOffset, result.NumThreads, kUint32Size);
+    WriteUnsigned(bytes, kScalarTypeOffset, kScalarBinary64, kUint16Size);
+    constexpr std::uint16_t kReservedFlags = 0;
+    WriteUnsigned(bytes, kFlagsOffset, kReservedFlags, kUint16Size);
+    const auto payloadBytes = totalBytes - kFieldHeaderSize;
+    WriteUnsigned(bytes, kPayloadSizeOffset, payloadBytes, kUint64Size);
     for (std::size_t index = 0; index < result.TLout.size(); ++index) {
         std::uint64_t bits = 0;
         std::memcpy(&bits, &result.TLout[index], kScalarSize);
@@ -136,16 +151,44 @@ ExecutionCode SolverCode(FastAcousticStatus status)
     return ExecutionCode::kExecutionFailed;
 }
 
-// 仅对 CheckPublicInput 已校验的同一 DOM 读取维度。
-std::size_t AxisCount(const nlohmann::json& input, const char* axis, const char* count)
+/** @brief 读取一种接收轴；数组与计数对象维持原入口各自的错误分类。 */
+std::variant<std::size_t, ExecutorOutcome> ReadGridAxis(
+    const nlohmann::json& input, const char* axis, const char* count
+)
 {
+    if (!input.contains(axis)) {
+        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, std::string("物理 JSON 缺少 ") + axis);
+    }
     const auto& values = input.at(axis);
-    return values.is_array() ? values.size() : values.at(count).get<std::size_t>();
+    if (values.is_array()) {
+        if (values.empty()) {
+            return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, std::string(axis) + " 不能为空");
+        }
+        return values.size();
+    }
+    if (!values.is_object() || !values.contains(count) || !values.at(count).is_number_integer()) {
+        return ExecutorOutcome::Failed(
+            ExecutionCode::kInvalidArgument, std::string(axis) + " 必须为数组或含整数 " + count + " 的对象"
+        );
+    }
+    const auto number = values.at(count).get<std::int64_t>();
+    if (number <= 0 || static_cast<std::uint64_t>(number) > kMaxFieldCells) {
+        return ExecutorOutcome::Failed(
+            ExecutionCode::kInvalidArgument, std::string(axis) + " 网格数量必须在 1 至 4000000 范围内"
+        );
+    }
+    return static_cast<std::size_t>(number);
 }
 
-std::optional<ExecutorOutcome> CheckPublicInput(
-    const nlohmann::json& input, std::size_t maxResultBytes, std::size_t& resultBytes
-)
+/** @brief 公开入口已确认的接收网格及完整 BTL1 字节数；不代替原核物理校验。 */
+struct ValidatedGrid
+{
+    std::size_t depthCount;
+    std::size_t rangeCount;
+    std::size_t resultBytes;
+};
+
+std::variant<ValidatedGrid, ExecutorOutcome> CheckPublicInput(const nlohmann::json& input, std::size_t maxResultBytes)
 {
     if (!input.is_object()) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "已准备断面物理 JSON 根节点必须为对象");
@@ -155,43 +198,24 @@ std::optional<ExecutorOutcome> CheckPublicInput(
             return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "NumThreads 必须为正整数");
         }
     }
-    std::array<std::size_t, 2> counts{};
-    constexpr std::array<const char*, 2> kAxes{"RecvDepth", "RecvRange"};
-    constexpr std::array<const char*, 2> kCounts{"NRz", "NRr"};
-    for (std::size_t index = 0; index < counts.size(); ++index) {
-        const auto* axis = kAxes[index];
-        const auto* count = kCounts[index];
-        if (!input.contains(axis)) {
-            return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, std::string("物理 JSON 缺少 ") + axis);
-        }
-        const auto& values = input.at(axis);
-        if (values.is_array()) {
-            if (values.empty()) {
-                return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, std::string(axis) + " 不能为空");
-            }
-        } else {
-            if (!values.is_object() || !values.contains(count) || !values.at(count).is_number_integer()) {
-                return ExecutorOutcome::Failed(
-                    ExecutionCode::kInvalidArgument, std::string(axis) + " 必须为数组或含整数 " + count + " 的对象"
-                );
-            }
-            const auto number = values.at(count).get<std::int64_t>();
-            if (number <= 0 || static_cast<std::uint64_t>(number) > kMaxFieldCells) {
-                return ExecutorOutcome::Failed(
-                    ExecutionCode::kInvalidArgument, std::string(axis) + " 网格数量必须在 1 至 4000000 范围内"
-                );
-            }
-        }
-        counts[index] = AxisCount(input, axis, count);
+    auto depth = ReadGridAxis(input, "RecvDepth", "NRz");
+    if (auto* failure = std::get_if<ExecutorOutcome>(&depth)) {
+        return std::move(*failure);
     }
-    if (counts[0] > kMaxFieldCells / counts[1]) {
+    auto range = ReadGridAxis(input, "RecvRange", "NRr");
+    if (auto* failure = std::get_if<ExecutorOutcome>(&range)) {
+        return std::move(*failure);
+    }
+    const auto depthCount = std::get<std::size_t>(depth);
+    const auto rangeCount = std::get<std::size_t>(range);
+    if (depthCount > kMaxFieldCells / rangeCount) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "TL 网格超过 4000000 个值");
     }
-    resultBytes = 32 + counts[0] * counts[1] * sizeof(double);
+    const auto resultBytes = kFieldHeaderSize + depthCount * rangeCount * kScalarSize;
     if (resultBytes > maxResultBytes) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "请求 TL 网格超过结果额度");
     }
-    return std::nullopt;
+    return ValidatedGrid{depthCount, rangeCount, resultBytes};
 }
 
 double ElapsedMs(std::chrono::steady_clock::time_point start)
@@ -307,19 +331,20 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
         auto parsed = ParseJsonInput(request.inputData, remainingWorkBytes, context);
         auto& input = parsed.value;
         const auto publicationMaximum = std::min(context.maxResultSize, kMaxResultBytes);
-        std::size_t requiredResultBytes = 0;
-        if (auto failure = CheckPublicInput(input, publicationMaximum, requiredResultBytes)) {
+        auto checkedGrid = CheckPublicInput(input, publicationMaximum);
+        if (auto* failure = std::get_if<ExecutorOutcome>(&checkedGrid)) {
             return std::move(*failure);
         }
+        const auto grid = std::get<ValidatedGrid>(checkedGrid);
         const auto requestedThreads = input.value("NumThreads", std::int64_t(1));
         timings.requestedThreads = static_cast<std::uint32_t>(
             std::min<std::int64_t>(requestedThreads, std::numeric_limits<std::uint32_t>::max())
         );
         // 实例固定池容量和本次 Runtime 配额共同限制请求线程，不修改调试原文。
-        input["NumThreads"] = std::min<std::size_t>(
-            static_cast<std::size_t>(requestedThreads), std::min(context.allowedThreads, m_configuration.solverThreads)
-        );
-        if (input["NumThreads"].get<std::size_t>() == 0) {
+        const auto hostThreadLimit = std::min(context.allowedThreads, m_configuration.solverThreads);
+        const auto effectiveThreads = std::min(static_cast<std::size_t>(requestedThreads), hostThreadLimit);
+        input["NumThreads"] = effectiveThreads;
+        if (effectiveThreads == 0) {
             return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "本次执行没有求解线程配额");
         }
         timings.Finish();
@@ -346,10 +371,10 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
         timings.Start(Timings::Stage::kEncode);
         const auto resultCapacity = result.TLout.capacity() * sizeof(double);
         if (parsed.reservedBytes > remainingWorkBytes || resultCapacity > remainingWorkBytes - parsed.reservedBytes ||
-            requiredResultBytes + 1 > remainingWorkBytes - parsed.reservedBytes - resultCapacity) {
+            grid.resultBytes + 1 > remainingWorkBytes - parsed.reservedBytes - resultCapacity) {
             return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "原核结果及最终编码超过实际剩余工作额度");
         }
-        if (result.NRz != AxisCount(input, "RecvDepth", "NRz") || result.NRr != AxisCount(input, "RecvRange", "NRr")) {
+        if (result.NRz != grid.depthCount || result.NRr != grid.rangeCount) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "原核返回维度与请求不一致");
         }
         auto encoded = EncodeResult(result, publicationMaximum);
@@ -360,7 +385,7 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
         if (bytes.capacity() + 1 > remainingWorkBytes - parsed.reservedBytes - resultCapacity) {
             return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "最终编码 capacity 超过实际剩余工作额度");
         }
-        if (bytes.size() != requiredResultBytes) {
+        if (bytes.size() != grid.resultBytes) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "原核返回网格与请求不一致");
         }
         timings.Finish();
@@ -395,7 +420,11 @@ PluginDefinition Descriptor()
     descriptor.operations = {
         {std::string(kOperation), PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute}
     };
-    descriptor.limits = {1, 63, 64 * 1024 * 1024, kMaxInputBytes, kMaxResultBytes};
+    descriptor.limits.maxRunning = 1;
+    descriptor.limits.maxQueued = 63;
+    descriptor.limits.maxQueuedSize = 64 * 1024 * 1024;
+    descriptor.limits.maxInputSize = kMaxInputBytes;
+    descriptor.limits.maxResultSize = kMaxResultBytes;
     return descriptor;
 }
 
@@ -409,11 +438,13 @@ plugin::LoadedPlugin CreatePlugin(PluginDefinition descriptor, Configuration con
     }
     auto executor = std::make_unique<Executor>(std::move(configuration));
     auto* ownedExecutor = executor.get();
-    return plugin::LoadedPlugin{
-        std::move(descriptor),
-        std::move(executor),
-        {},
-        [ownedExecutor](std::chrono::steady_clock::time_point deadline) { return ownedExecutor->Drain(deadline); }
+    auto drainOwnedResources = [ownedExecutor](std::chrono::steady_clock::time_point deadline) {
+        return ownedExecutor->Drain(deadline);
     };
+    plugin::LoadedPlugin loaded;
+    loaded.descriptor = std::move(descriptor);
+    loaded.executor = std::move(executor);
+    loaded.drainOwnedResources = std::move(drainOwnedResources);
+    return loaded;
 }
 }  // namespace dcp::fast_acoustic_plugin

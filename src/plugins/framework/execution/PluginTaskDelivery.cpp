@@ -189,18 +189,17 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
             task::v12::QueryTaskDeliveryResponse response;
             stub.QueryTaskDelivery(&controller, &request, &response, nullptr);
             if (!controller.Failed()) {
-                execution_contract::ExecutionFailure queryFailure;
-                std::string queryMessage;
-                const auto state = protocol::v12::ReadTaskDeliveryResponse(response, queryFailure, queryMessage);
-                if (state) {
+                const auto result = protocol::v12::ReadTaskDeliveryResponse(response);
+                if (const auto* state = std::get_if<task::v12::TaskDeliveryState>(&result)) {
                     resolved = *state == task::v12::UNKNOWN || *state == task::v12::RESULT_CONFIRMED ||
                                *state == task::v12::DELIVERY_CANCELLED;
                     retryReport =
                         *state == task::v12::RESULT_RECEIVED || (*state == task::v12::AUTHORIZED && acknowledged);
                 } else {
+                    const auto& failure = std::get<TaskReport>(result);
                     WARNLOG(
                         "投递确认查询失败，保留原记录：taskId=%s，code=%d，%s", transfer->binding.taskId.c_str(),
-                        static_cast<int>(queryFailure.code), queryMessage.c_str()
+                        static_cast<int>(failure.Code()), failure.message.c_str()
                     );
                 }
             }

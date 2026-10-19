@@ -6,7 +6,7 @@ _DcpOfflineBootstrap()
 {
     local envDir rootDir expectedConan candidate systemConan="" pythonSite=""
     local cmakeVersion cacheDigest cacheHome stagingHome marker currentDigest=""
-    local quiet="${DCP_OFFLINE_QUIET:-0}"
+    local quiet="${DCP_OFFLINE_QUIET:-0}" needsRestore=false
     envDir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
     rootDir="$(cd "${envDir}/.." && pwd)" || return 1
     expectedConan="$(cat "${rootDir}/conan/CONAN_VERSION")" || return 1
@@ -84,10 +84,15 @@ _DcpOfflineBootstrap()
     if [[ -f "${marker}" ]]; then
         currentDigest="$(tr -d '[:space:]' < "${marker}")"
     fi
+    # 标记或数据库已要求恢复时，不再运行现有缓存核验，保持原来的短路顺序。
     if [[ "${DCP_OFFLINE_RESET:-0}" == 1 || "${currentDigest}" != "${cacheDigest}" ||
-          ! -f "${cacheHome}/p/cache.sqlite3" ]] ||
-        ! CONAN_HOME="${cacheHome}" python3 "${envDir}/runtime.py" cache \
-            "${envDir}/cache/Manifest.json" >/dev/null 2>&1; then
+          ! -f "${cacheHome}/p/cache.sqlite3" ]]; then
+        needsRestore=true
+    elif ! CONAN_HOME="${cacheHome}" python3 "${envDir}/runtime.py" cache \
+        "${envDir}/cache/Manifest.json" >/dev/null 2>&1; then
+        needsRestore=true
+    fi
+    if [[ "${needsRestore}" == true ]]; then
         local sourceArchive archiveList backupHome
         mkdir -p "$(dirname "${cacheHome}")" || return 1
         stagingHome="$(mktemp -d "${cacheHome}.staging.XXXXXX")" || return 1

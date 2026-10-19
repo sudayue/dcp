@@ -2,6 +2,7 @@
 #include "ModelLibrary.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -29,14 +30,18 @@ bool CheckArchitecture(const std::filesystem::path& library, std::string& error)
         return false;
     }
 #if defined(__x86_64__)
-    constexpr std::uint16_t kMachine = EM_X86_64;
+    constexpr std::uint16_t kExpectedMachine = EM_X86_64;
 #elif defined(__aarch64__)
-    constexpr std::uint16_t kMachine = EM_AARCH64;
+    constexpr std::uint16_t kExpectedMachine = EM_AARCH64;
 #else
 #error "DCP Model 目前仅支持 x86_64 与 aarch64"
 #endif
-    const auto machine = static_cast<std::uint16_t>(header[18] | (static_cast<std::uint16_t>(header[19]) << 8));
-    if (header[EI_CLASS] != ELFCLASS64 || header[EI_DATA] != ELFDATA2LSB || machine != kMachine) {
+    // ELF64 的 e_machine 为小端 uint16；按字节读取，避免未对齐结构体转换。
+    constexpr auto kMachineOffset = offsetof(Elf64_Ehdr, e_machine);
+    const auto machineLowByte = static_cast<std::uint16_t>(header[kMachineOffset]);
+    const auto machineHighByte = static_cast<std::uint16_t>(header[kMachineOffset + 1]);
+    const auto machine = static_cast<std::uint16_t>(machineLowByte | (machineHighByte << 8));
+    if (header[EI_CLASS] != ELFCLASS64 || header[EI_DATA] != ELFDATA2LSB || machine != kExpectedMachine) {
         error = "算法库架构不兼容: library_machine=" + std::to_string(machine) + " path=" + library.string();
         return false;
     }

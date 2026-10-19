@@ -232,7 +232,14 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
     if (found == m_workersByRelease.end()) {
         return ReserveFailure::kNotFound;
     }
-    std::vector<NodeLease> candidates;
+    // 候选仅持有稳定槽位，不拥有容量释放权；计数提交后才构造唯一 NodeLease。
+    struct Candidate
+    {
+        std::shared_ptr<NodeSlot> node;
+        std::shared_ptr<NodePluginSlot> plugin;
+        bool compute;
+    };
+    std::vector<Candidate> candidates;
     bool eligible = false;
     bool hasSessionCapacity = false;
     auto& bucket = found->second;
@@ -263,9 +270,8 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                 const auto active = compute ? plugin->m_computeActive : plugin->m_active;
                 const auto capacity =
                     compute ? advertisement.capabilities.maxRunning : advertisement.capabilities.maxLiveSessions;
-                const auto& minimumCapabilities = minimum.m_pluginSlot->m_instance.advertisement.capabilities;
-                const auto minimumActive =
-                    compute ? minimum.m_pluginSlot->m_computeActive : minimum.m_pluginSlot->m_active;
+                const auto& minimumCapabilities = minimum.plugin->m_instance.advertisement.capabilities;
+                const auto minimumActive = compute ? minimum.plugin->m_computeActive : minimum.plugin->m_active;
                 const auto minimumCapacity =
                     compute ? minimumCapabilities.maxRunning : minimumCapabilities.maxLiveSessions;
                 const auto load = static_cast<long double>(active) / capacity;
@@ -276,11 +282,13 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                 if (load < minimumLoad) {
                     candidates.clear();
                 } else {
-                    const auto nodeLoad = static_cast<long double>(compute ? node->m_computeActive : node->m_active) /
-                                          (compute ? node->m_computeCapacity : node->m_capacity);
-                    const auto minimumNodeLoad =
-                        static_cast<long double>(compute ? minimum.m_slot->m_computeActive : minimum.m_slot->m_active) /
-                        (compute ? minimum.m_slot->m_computeCapacity : minimum.m_slot->m_capacity);
+                    const auto nodeActive = compute ? node->m_computeActive : node->m_active;
+                    const auto nodeCapacity = compute ? node->m_computeCapacity : node->m_capacity;
+                    const auto minimumNodeActive = compute ? minimum.node->m_computeActive : minimum.node->m_active;
+                    const auto minimumNodeCapacity =
+                        compute ? minimum.node->m_computeCapacity : minimum.node->m_capacity;
+                    const auto nodeLoad = static_cast<long double>(nodeActive) / nodeCapacity;
+                    const auto minimumNodeLoad = static_cast<long double>(minimumNodeActive) / minimumNodeCapacity;
                     if (nodeLoad > minimumNodeLoad) {
                         continue;
                     }
@@ -289,7 +297,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                     }
                 }
             }
-            candidates.push_back(NodeLease(node, plugin, compute));
+            candidates.push_back({node, plugin, compute});
         }
     }
     if (candidates.empty()) {
@@ -299,13 +307,13 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
         return hasSessionCapacity ? ReserveFailure::kUnavailable : ReserveFailure::kCapacity;
     }
     auto selected = std::move(candidates[bucket.roundRobinCursor++ % candidates.size()]);
-    ++selected.m_slot->m_active;
-    ++selected.m_pluginSlot->m_active;
-    if (selected.m_compute) {
-        ++selected.m_slot->m_computeActive;
-        ++selected.m_pluginSlot->m_computeActive;
+    ++selected.node->m_active;
+    ++selected.plugin->m_active;
+    if (selected.compute) {
+        ++selected.node->m_computeActive;
+        ++selected.plugin->m_computeActive;
     }
-    return selected;
+    return NodeLease(std::move(selected.node), std::move(selected.plugin), selected.compute);
 }
 
 NodeAdmission NodeDirectory::CheckAdmission(

@@ -25,7 +25,7 @@ using TaskBindingConfirmer = std::function<std::optional<
     execution_contract::
         ExecutionOutcome>(const execution_contract::ExecutionAssignment&, std::chrono::steady_clock::time_point&)>;
 
-/** @brief 以 RAII permit 约束 Worker 异步 Calculate 在途请求 */
+/** @brief 以 RAII permit 约束本机任务的通信准入，并独立维护执行授权、结果确认与真实退出。 */
 class NodeExecutionService
 {
     struct Call;
@@ -75,6 +75,7 @@ public:
     );
     /** @brief 同锁登记一次正向投递并消费下游派发权；失败时不得发出请求。
      * cancelDelivery 在锁外调用，捕获不得强拥有任务形成账本循环。
+     * 取消可在本方法返回前执行；调用方须先建立被捕获的取消状态，并持有任务至实际通信尾部。
      */
     bool BeginDelivery(std::shared_ptr<Task> task, std::function<void()> cancelDelivery = {});
     /** @brief 已完整交付结果的元数据确认；同一报告重复确认，冲突和旧实例拒绝。
@@ -96,6 +97,10 @@ public:
     NodeExecutionService(const NodeExecutionService&) = delete;
     NodeExecutionService& operator=(const NodeExecutionService&) = delete;
 
+    /** @brief 将本代准入置为 Running，并按已装配端口启动有界事实观察线程。
+     * Running 时幂等成功；Stopping/Stopped 不可重启。线程创建失败关闭准入，调用方仍须 Stop 排空。
+     * 与 Stop 串行协调，不在服务内部锁中调用外部端口。
+     */
     bool Start();
     /** @brief 启动前装配节点及当前控制代次；生产 taskId 必须在本地登记后才能派生子调用。 */
     void ConfigureTasks(
@@ -122,7 +127,10 @@ public:
     ) const;
     /** @brief 校验真实父实例后填写本跳及控制转发身份，阻塞边界后仍须复核。 */
     std::optional<execution_contract::ExecutionOutcome> PrepareChild(dcp::TaskStreamChildRequest& invocation) const;
-    /** @brief 核对本机绑定并领取一次执行权，拒绝同 taskId 重送；成功时缩短剩余期限。 */
+    /** @brief 核对本机绑定并领取一次执行权，拒绝同 taskId 重送；成功时缩短剩余期限。
+     * @details 仅在输入完整接收后的可信入口调用；成功不代表算法已完成。
+     * 授权响应丢失只能查询原任务事实，不能再次投递或执行；deadline 是本跳已有绝对期限的输入/输出。
+     */
     std::optional<execution_contract::ExecutionOutcome> ClaimExecution(
         const execution_contract::ExecutionReference& reference, node_execution::TimePoint& deadline
     );

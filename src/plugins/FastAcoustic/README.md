@@ -9,6 +9,8 @@
 `dcp::fast_acoustic_plugin`。Main 解析部署配置并启动公共宿主；头文件只暴露 Configuration、
 Descriptor 和 CreatePlugin；实现内部集中维护 Executor、固定策略、求解、BTL1 编码与实际排空。
 编码直接借用原核完整结果，不再建立重复结果类型；解码由普通 HTTP 消费者负责。
+公开输入校验返回 ValidatedGrid，深度数、距离数与完整编码字节数在同一处建立；求解后按该值核对维度和容量，
+不重新解释 DOM 中的接收网格。BTL1 头字段位置由编码器的本地布局常量说明，线上字节保持协议约定。
 
 原 CalTL 负责环境读取、观测修正、来源回退、参数准备与业务结果合成。本插件不读取环境数据集，
 不运行 Scjs 子进程，也不承担多方位、双角色或最终业务文件合成。旧完整业务协议与 `solve_section`
@@ -79,6 +81,7 @@ FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参
 物理请求的 `NumThreads` 仍按实例和本次 Runtime 配额限幅。
 具体入口只建立一次 Configuration，将同一 solver_threads 交给宿主执行预算与常驻求解池。
 加载器捕获该配置值并交给 CreatePlugin，装配期间不再读取实例 YAML；快照目录仍由实例名与监听地址派生，或使用显式部署目录。
+静态身份库路径在 CLI 解析后显式传入 verify 和加载器；inspect 不查询身份库，加载过程不读取 CLI 全局变量。
 
 插件耗时日志使用单调时钟，包含：
 

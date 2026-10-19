@@ -305,6 +305,23 @@ TEST_F(FastAcousticPluginTest, EnforcesGridResultWorkAndDomLimits)
     EXPECT_NE(rejectedDom.message.find("DOM"), std::string::npos);
 }
 
+TEST_F(FastAcousticPluginTest, ArrayAndCountAxesKeepTheSameGridAndExactResultLimit)
+{
+    PluginExecutionContext context;
+    auto input = ReadFixture();
+    auto countResult = m_plugin.executor->Execute(MakeRequest(input.dump()), context);
+    ASSERT_TRUE(countResult.IsSucceeded()) << countResult.message;
+    const auto expected = std::move(countResult).TakeResultData();
+    input["RecvDepth"] = nlohmann::json::array({20.0, 50.0, 80.0});
+    input["RecvRange"] = nlohmann::json::array({100.0, 300.0, 500.0, 700.0, 900.0});
+    context.maxResultSize = expected.size();
+    auto arrayResult = m_plugin.executor->Execute(MakeRequest(input.dump()), context);
+    ASSERT_TRUE(arrayResult.IsSucceeded()) << arrayResult.message;
+    EXPECT_EQ(std::move(arrayResult).TakeResultData(), expected);
+    --context.maxResultSize;
+    EXPECT_EQ(m_plugin.executor->Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
+}
+
 TEST_F(FastAcousticPluginTest, StopsBeforeParsingAndDistinguishesDeadline)
 {
     auto& executor = *m_plugin.executor;

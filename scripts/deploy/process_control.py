@@ -4,6 +4,7 @@
 import argparse
 import asyncio
 from contextlib import closing, redirect_stdout
+from dataclasses import dataclass, replace
 import errno
 import json
 import math
@@ -20,7 +21,7 @@ import unicodedata
 
 from component_manager import import_model, install_component, uninstall, uninstall_bundle
 from deployment_state import (
-    CONFIG_TEMPLATE_NAMES, ProcessRecord, alive_record, instance_name, lifecycle_lock, load_state,
+    CONFIG_TEMPLATE_NAMES, ProcessRecord, ProcessTarget, alive_record, instance_name, lifecycle_lock, load_state,
     manifests, safe_path, save_state,
 )
 from plugin_registry import RegistryError, valid_id
@@ -39,8 +40,9 @@ def plugin_config(prefix, name):
     if len(candidates) != 1:
         raise ValueError("实例配置缺失或同名配置存在于多个组件；实例名必须唯一")
     program, config = candidates[0]
-    description = json.loads(subprocess.check_output([str(program), "--config=" + str(config), "--describe_config"],
-                                                     cwd=prefix, timeout=5, text=True))
+    describe_command = [str(program), "--config=" + str(config), "--describe_config"]
+    description_output = subprocess.check_output(describe_command, cwd=prefix, timeout=5, text=True)
+    description = json.loads(description_output)
     if description["instance_name"] != name:
         raise ValueError("配置中的 instance_name 必须与 YAML 文件名一致")
     return program, config, description
@@ -55,13 +57,16 @@ def target(prefix, kind, name=None):
         if kind != "platform":
             raise ValueError("服务目标非法")
         program = prefix / "bin" / ("dcp_" + kind)
-        command = [str(program), "--config=" + str(prefix / "conf/platform.yaml")]
+        config = prefix / "conf/platform.yaml"
+        command = [str(program), "--config=" + str(config)]
         description = platform_description(prefix)
         description.update({"instance_name": kind, "endpoint": description["rpc_endpoint"], "platform_endpoint": ""})
         key = kind
     if not program.is_file() or not os.access(program, os.X_OK):
         raise ValueError(f"程序不可执行：{program}")
-    return program, command, prefix / "run" / (key + ".pid"), description
+    record_path = prefix / "run" / (key + ".pid")
+    return ProcessTarget(program=program, command=command, record_path=record_path,
+                         config_path=config, description=description)
 
 
 def positive_seconds(text):
@@ -108,16 +113,17 @@ def status(prefix, kind, name, database=None):
                 if "config_root" in manifest:
                     for config in safe_path(prefix, manifest["config_root"]).glob("*.yaml"):
                         if config.name not in CONFIG_TEMPLATE_NAMES and config.stem not in seen:
-                            requests.append(("plugin", config.stem)); seen.add(config.stem)
+                            requests.append(("plugin", config.stem))
+                            seen.add(config.stem)
     for key, current in requests:
         try:
-            program, command, record, description = target(prefix, key, current)
-            current_record = ProcessRecord.read(record)
+            selected_target = target(prefix, key, current)
+            description = selected_target.description
+            current_record = ProcessRecord.read(selected_target.record_path)
             value = current_record.as_dict() if current_record is not None and current_record.is_managed() else None
-            item = {"instance_name": description["instance_name"], "program": program.name,
+            item = {"instance_name": description["instance_name"], "program": selected_target.program.name,
                     "status": "running" if value else "stopped", "pid": value["pid"] if value else None,
-                    "config": next(argument.removeprefix("--config=") for argument in command
-                                   if argument.startswith("--config=")),
+                    "config": str(selected_target.config_path),
                     "endpoint": description["endpoint"], "platform_endpoint": description["platform_endpoint"],
                     "projection": projection}
             # 运维投影按实例端点和名称展示；本地进程状态和非权威目录信息分别展示。
@@ -253,6 +259,16 @@ def watchdog_command(prefix, action):
     return {"phase": "stopped", "children": [], "error": ""}
 
 
+@dataclass(frozen=True)
+class OriginalConfiguration:
+    """回滚所需的配置原件；时间戳单位为纳秒。"""
+
+    content: bytes
+    mode: int
+    atime_ns: int
+    mtime_ns: int
+
+
 class ConfigurationChange:
     """拥有候选配置和原始正文；逐文件提交失败时恢复本次已替换文件。"""
 
@@ -264,7 +280,10 @@ class ConfigurationChange:
             if path.is_symlink() or not path.is_file():
                 raise ValueError("配置不是受管普通文件：" + str(path))
             stat = path.stat()
-            self.original[path] = (path.read_bytes(), stat.st_mode & 0o777, stat.st_atime_ns, stat.st_mtime_ns)
+            self.original[path] = OriginalConfiguration(
+                content=path.read_bytes(), mode=stat.st_mode & 0o777,
+                atime_ns=stat.st_atime_ns, mtime_ns=stat.st_mtime_ns,
+            )
 
     @staticmethod
     def _replace(path, content, mode):
@@ -282,14 +301,14 @@ class ConfigurationChange:
                 temporary.unlink(missing_ok=True)
 
     def apply(self):
-        if any(path.is_symlink() or path.read_bytes() != original[0]
+        if any(path.is_symlink() or path.read_bytes() != original.content
                for path, original in self.original.items()):
             raise ValueError("等待排空期间配置被修改，取消本次角色变更")
         try:
             for path, content in self.replacements.items():
-                if content == self.original[path][0]:
+                if content == self.original[path].content:
                     continue
-                self._replace(path, content, self.original[path][1])
+                self._replace(path, content, self.original[path].mode)
                 self.applied.append(path)
         except BaseException as error:
             try:
@@ -302,9 +321,9 @@ class ConfigurationChange:
         failures = []
         for path in reversed(self.applied.copy()):
             try:
-                content, mode, accessed, modified = self.original[path]
-                self._replace(path, content, mode)
-                os.utime(path, ns=(accessed, modified))
+                original = self.original[path]
+                self._replace(path, original.content, original.mode)
+                os.utime(path, ns=(original.atime_ns, original.mtime_ns))
             except Exception as error:
                 failures.append(f"{path}: {error}")
             else:
@@ -333,8 +352,9 @@ def prepare_role_change(prefix, arguments):
         candidate.write_bytes(replacement)
         subprocess.run([str(program), "--check_config", "--config=" + str(candidate)],
                        cwd=prefix, check=True, timeout=10, stdout=subprocess.DEVNULL)
-        selected = json.loads(subprocess.check_output(
-            [str(program), "--describe_config", "--config=" + str(candidate)], cwd=prefix, text=True, timeout=10))
+        describe_command = [str(program), "--describe_config", "--config=" + str(candidate)]
+        description_output = subprocess.check_output(describe_command, cwd=prefix, text=True, timeout=10)
+        selected = json.loads(description_output)
         if selected["rpc_endpoint"] != current["rpc_endpoint"]:
             installed = manifests(prefix)
             for name, (component, path) in configured_instances(prefix, include_removed=True).items():
@@ -348,9 +368,9 @@ def prepare_role_change(prefix, arguments):
                 plugin_candidate.write_bytes(content)
                 if component in installed:
                     plugin = safe_path(prefix, installed[component]["plugin_executable"])
-                    description = json.loads(subprocess.check_output(
-                        [str(plugin), "--describe_config", "--config=" + str(plugin_candidate)],
-                        cwd=prefix, text=True, timeout=10))
+                    describe_command = [str(plugin), "--describe_config", "--config=" + str(plugin_candidate)]
+                    description_output = subprocess.check_output(describe_command, cwd=prefix, text=True, timeout=10)
+                    description = json.loads(description_output)
                     if description["instance_name"] != name:
                         raise ValueError("配置中的 instance_name 必须与 YAML 文件名一致")
                 replacements[path] = content
@@ -399,7 +419,7 @@ async def handle_operation(supervisor, operation, arguments):
         return await asyncio.to_thread(plugin_list, prefix, supervisor.status())
     if operation == "role_set":
         change = await asyncio.to_thread(prepare_role_change, prefix, arguments)
-        if all(content == change.original[path][0] for path, content in change.replacements.items()):
+        if all(content == change.original[path].content for path, content in change.replacements.items()):
             return supervisor.status()
         snapshot = await supervisor.pause_for_maintenance(include_platform=True)
         try:
@@ -430,9 +450,12 @@ async def handle_operation(supervisor, operation, arguments):
         if operation == "plugin_disable" and name not in old_state["enabled_instances"] and not current.get("pid"):
             return supervisor.status()
         snapshot = await supervisor.pause_for_maintenance(instances=[name])
-        original_snapshot = {**snapshot, "desired_instances": list(snapshot["desired_instances"])}
+        original_snapshot = replace(snapshot, desired_instances=list(snapshot.desired_instances),
+                                    paused_instances=list(snapshot.paused_instances))
         if operation == "plugin_disable":
-            snapshot["desired_instances"] = [item for item in snapshot["desired_instances"] if item != name]
+            desired_instances = [item for item in snapshot.desired_instances if item != name]
+            snapshot = replace(snapshot, desired_instances=desired_instances,
+                               paused_instances=list(snapshot.paused_instances))
         try:
             with lifecycle_lock(prefix):
                 _write_enabled(prefix, name, operation == "plugin_enable")
@@ -466,11 +489,13 @@ async def handle_operation(supervisor, operation, arguments):
         except Exception:
             await supervisor.restore_after_maintenance(snapshot)
             raise
-        if operation == "plugin_install" and snapshot["project_running"]:
+        if operation == "plugin_install" and snapshot.project_running:
             enabled = set(load_state(prefix)["enabled_instances"])
             restored = [name for name, (owner, _) in configured_instances(prefix).items()
                         if owner == component and name in enabled]
-            snapshot["desired_instances"] = sorted(set(snapshot["desired_instances"]) | set(restored))
+            desired_instances = sorted(set(snapshot.desired_instances) | set(restored))
+            snapshot = replace(snapshot, desired_instances=desired_instances,
+                               paused_instances=list(snapshot.paused_instances))
         return await supervisor.restore_after_maintenance(snapshot)
     if operation in {"plugin_verify", "plugin_import"}:
         def execute():
@@ -652,6 +677,22 @@ def yes_no(value):
     return "是" if value else "否"
 
 
+@dataclass(frozen=True)
+class InstanceDisplayRow:
+    """人类视图的来源事实；attributes 保留原有稀疏字段，不补造未知属性。"""
+
+    instance_name: str
+    kind: str | None
+    runtime_known: bool
+    attributes: dict
+
+    @classmethod
+    def from_attributes(cls, value, *, kind=None, runtime_known=False):
+        attributes = {key: item for key, item in value.items() if key not in {"instance_name", "kind"}}
+        return cls(instance_name=value["instance_name"], kind=value.get("kind", kind),
+                   runtime_known=runtime_known, attributes=attributes)
+
+
 def display_instances(arguments, result, display):
     """只构造人类视图，不修改 JSON 原结果；离线运行事实来自 PID 身份检查。"""
     action = arguments.action
@@ -667,47 +708,56 @@ def display_instances(arguments, result, display):
     online = display.get("online", False)
     rows = {}
     for item in plugins.get("instances", []):
-        row = {**item, "kind": "plugin", "_runtime_known": False}
+        attributes = {**item, "kind": "plugin"}
+        runtime_known = False
         if not online:
-            row["phase"] = "unknown" if item.get("installed", True) else "not_installed"
+            attributes["phase"] = "unknown" if item.get("installed", True) else "not_installed"
         elif action == "plugin":
-            row["_runtime_known"] = item.get("pid") is not None or item.get("phase") not in {None, "stopped"}
-        rows[item["instance_name"]] = row
+            runtime_known = item.get("pid") is not None or item.get("phase") not in {None, "stopped"}
+        rows[item["instance_name"]] = InstanceDisplayRow.from_attributes(
+            attributes, kind="plugin", runtime_known=runtime_known)
     for item in runtime.get("children", []):
         name = item["instance_name"]
-        rows[name] = {**rows.get(name, {}), **item, "_runtime_known": True}
+        previous = rows.get(name)
+        attributes = {**(previous.attributes if previous is not None else {}), **item}
+        previous_kind = previous.kind if previous is not None else None
+        rows[name] = InstanceDisplayRow.from_attributes(attributes, kind=previous_kind, runtime_known=True)
     for item in result.get("processes", []):
         name = item["instance_name"]
-        rows[name] = {**rows.get(name, {}), **item, "phase": item.get("status"),
-                      "kind": "platform" if name == "platform" else "plugin", "_runtime_known": False}
+        previous = rows.get(name)
+        attributes = {**(previous.attributes if previous is not None else {}), **item, "phase": item.get("status")}
+        process_kind = "platform" if name == "platform" else "plugin"
+        # 离线 PID 可确定进程事实，不能提供监督器的启动额度。
+        attributes["kind"] = process_kind
+        rows[name] = InstanceDisplayRow.from_attributes(attributes, runtime_known=False)
     kind = getattr(arguments, "kind", "all")
     name = getattr(arguments, "name", None)
     selected = []
     for row in rows.values():
-        if kind == "platform" and row.get("kind") != "platform":
+        if kind == "platform" and row.kind != "platform":
             continue
-        if kind in {"plugin", "plugins"} and row.get("kind") != "plugin":
+        if kind in {"plugin", "plugins"} and row.kind != "plugin":
             continue
-        if kind == "plugin" and name != row["instance_name"]:
+        if kind == "plugin" and name != row.instance_name:
             continue
         selected.append(row)
-    return sorted(selected, key=lambda row: (row.get("kind") != "platform", row["instance_name"]))
+    return sorted(selected, key=lambda row: (row.kind != "platform", row.instance_name))
 
 
 def instance_details(prefix, rows):
     """从正式程序的只读配置描述取得选择的 plugin_id，不用运维投影或实例名猜身份。"""
-    details = {row["instance_name"]: {"program": str(prefix / "bin/dcp_platform"),
+    details = {row.instance_name: {"program": str(prefix / "bin/dcp_platform"),
                                      "config": str(prefix / "conf/platform.yaml")}
-               for row in rows if row.get("kind") == "platform"}
-    plugins = [row for row in rows if row.get("kind") != "platform"]
+               for row in rows if row.kind == "platform"}
+    plugins = [row for row in rows if row.kind != "platform"]
     if not plugins:
         return details
     try:
         configured = configured_instances(prefix, include_removed=True)
     except (OSError, ValueError, KeyError) as error:
-        return {row["instance_name"]: {"identity_error": str(error)} for row in plugins}
+        return {row.instance_name: {"identity_error": str(error)} for row in plugins}
     for row in plugins:
-        name = row["instance_name"]
+        name = row.instance_name
         detail = {}
         if name in configured:
             component, path = configured[name]
@@ -727,12 +777,12 @@ def instance_details(prefix, rows):
 def instance_table(rows, details):
     values = []
     for row in rows:
-        platform = row.get("kind") == "platform"
-        detail = details.get(row["instance_name"], {})
-        component = "platform" if platform else row.get("component", detail.get("component", "未知"))
+        platform = row.kind == "platform"
+        detail = details.get(row.instance_name, {})
+        component = "platform" if platform else row.attributes.get("component", detail.get("component", "未知"))
         plugin_id = "-" if platform else detail.get("plugin_id", "未知")
-        enabled = "-" if platform else yes_no(row.get("enabled"))
-        values.append([row["instance_name"], component, plugin_id, enabled, phase_text(row.get("phase")), row.get("pid")])
+        enabled = "-" if platform else yes_no(row.attributes.get("enabled"))
+        values.append([row.instance_name, component, plugin_id, enabled, phase_text(row.attributes.get("phase")), row.attributes.get("pid")])
     if not values:
         return "实例：无符合条件的实例。"
     return render_table(["实例名", "组件", "插件 ID", "启用", "状态", "PID"], values, numeric=(5,))
@@ -743,32 +793,35 @@ def result_errors(result, rows, details):
     runtime = result.get("watchdog", result)
     if runtime.get("error"):
         lines.append("错误：" + cell_text(runtime["error"]))
-    for row in rows or runtime.get("children", []):
-        detail = details.get(row["instance_name"], {})
-        for message in (row.get("error"), detail.get("identity_error")):
+    error_rows = rows
+    if not error_rows:
+        error_rows = [InstanceDisplayRow.from_attributes(item) for item in runtime.get("children", [])]
+    for row in error_rows:
+        detail = details.get(row.instance_name, {})
+        for message in (row.attributes.get("error"), detail.get("identity_error")):
             if message:
-                lines.append(cell_text(row["instance_name"]) + "：" + cell_text(message))
+                lines.append(cell_text(row.instance_name) + "：" + cell_text(message))
     return lines
 
 
 def verbose_instances(rows, details):
     lines = []
     for row in rows:
-        detail = details.get(row["instance_name"], {})
-        known = row.get("_runtime_known", False)
-        lines.extend(["", "实例：" + cell_text(row["instance_name"]),
-                      "配置：" + cell_text(row.get("config", detail.get("config"))),
-                      "程序：" + cell_text(row.get("program", detail.get("program")))])
+        detail = details.get(row.instance_name, {})
+        known = row.runtime_known
+        lines.extend(["", "实例：" + cell_text(row.instance_name),
+                      "配置：" + cell_text(row.attributes.get("config", detail.get("config"))),
+                      "程序：" + cell_text(row.attributes.get("program", detail.get("program")))])
         for key, label in (("endpoint", "实例地址"), ("platform_endpoint", "平台地址")):
-            lines.append(label + "：" + cell_text(row.get(key, detail.get(key))))
-        lines.append("期望运行：" + (yes_no(row.get("desired_running")) if known else "未知"))
+            lines.append(label + "：" + cell_text(row.attributes.get(key, detail.get(key))))
+        lines.append("期望运行：" + (yes_no(row.attributes.get("desired_running")) if known else "未知"))
         for key, label in (("starts_in_window", "当前窗口启动次数"),
                            ("remaining_start_budget", "当前窗口剩余启动次数"), ("last_exit_code", "最近退出码")):
-            lines.append(label + "：" + (cell_text(row.get(key)) if known else "未知"))
-        lines.append("启动额度耗尽：" + (yes_no(row.get("budget_exhausted")) if known else "未知"))
-        if "projection" in row:
-            lines.append("运维投影：" + cell_text(row["projection"]))
-        for release in row.get("releases", []):
+            lines.append(label + "：" + (cell_text(row.attributes.get(key)) if known else "未知"))
+        lines.append("启动额度耗尽：" + (yes_no(row.attributes.get("budget_exhausted")) if known else "未知"))
+        if "projection" in row.attributes:
+            lines.append("运维投影：" + cell_text(row.attributes["projection"]))
+        for release in row.attributes.get("releases", []):
             lines.append("投影发布：" + cell_text(release.get("plugin_id")) + " " + cell_text(release.get("version")))
     return lines
 

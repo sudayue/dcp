@@ -38,12 +38,18 @@ public:
         TaskPayloadReceiverFactory receiveResult, TaskDone done
     );
     /** @brief 确认控制/本机已有绑定；只发送冻结元数据，不复制载荷或重复输入长度。
-     * 公共一次授权响应丢失时只查询原任务；确认原授权仍有效后继续，绝不再次授权。
+     * 本方法不重试或查询恢复；RPC 失败直接返回失败，由上层保留原任务并决定后续查询。
      * 同步 RPC 使用拥有状态并计入 Close/WaitDrained，调用方须在自身锁外调用。
+     * @return 空值表示确认成功，deadline 已按本跳发起时刻和远端剩余值收紧；非空只含失败。
+     * 失败不重置期限，也不能作为真实退出或允许重放的证明。
      */
     std::optional<execution_contract::ExecutionOutcome> ConfirmTaskBinding(
         const execution_contract::ExecutionAssignment& invocation, std::chrono::steady_clock::time_point& deadline
     );
+    /** @brief 为已完整准备的同一任务领取一次执行权；空值成功，非空只含失败。
+     * 成功只收紧 deadline；响应丢失时至多查询原任务，只有原 AUTHORIZED 且原期限未到才继续。
+     * 恢复查询不重新领取执行权、不刷新期限；同步通信纳入关闭排空，不能在本服务锁内调用。
+     */
     std::optional<execution_contract::ExecutionOutcome> ClaimExecution(
         const execution_contract::ExecutionReference& reference, std::chrono::steady_clock::time_point& deadline
     );

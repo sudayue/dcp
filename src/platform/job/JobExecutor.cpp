@@ -30,6 +30,11 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         kClosed,
         kDraining
     };
+    enum class PendingDisposition
+    {
+        kCancel,
+        kFail,
+    };
     using Outcome = TaskOutcome;
     using Complete = std::function<void(Outcome)>;
     using StartTask = JobExecutor::TaskStart;
@@ -130,7 +135,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             scheduled = WakeLocked();
         }
         if (!scheduled) {
-            Close(true);
+            Close(PendingDisposition::kFail);
         }
     }
 
@@ -159,7 +164,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             scheduled = WakeLocked();
         }
         if (!scheduled) {
-            Close(true);
+            Close(PendingDisposition::kFail);
         }
         return true;
     }
@@ -186,14 +191,14 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             queuedSize -= cancelled->task.payloadSize;
             queue.erase(found);
         }
-        CancelPending(cancelled, false);
+        CancelPending(cancelled, PendingDisposition::kCancel);
         return true;
     }
 
-    static void CancelPending(const std::shared_ptr<Flight>& pending, bool failed)
+    static void CancelPending(const std::shared_ptr<Flight>& pending, PendingDisposition disposition)
     {
         try {
-            if (failed) {
+            if (disposition == PendingDisposition::kFail) {
                 pending->Complete(TaskOutcome::Failed(
                     ExecutionCode::kInternal, "无法派发 Job", execution_contract::ExecutionFact::kNotStarted
                 ));
@@ -205,7 +210,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
-    void Close(bool failed = false)
+    void Close(PendingDisposition disposition = PendingDisposition::kCancel)
     {
         std::deque<std::shared_ptr<Flight>> cancelled;
         {
@@ -222,7 +227,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             }
         }
         for (const auto& pending : cancelled) {
-            CancelPending(pending, failed);
+            CancelPending(pending, disposition);
         }
         cancelled.clear();
         std::lock_guard<std::mutex> lock(mutex);
@@ -272,7 +277,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             condition.notify_all();
         }
         if (!scheduled) {
-            Close(true);
+            Close(PendingDisposition::kFail);
         }
     }
 
@@ -324,10 +329,11 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
                 condition.notify_all();
             }
             if (cancelled || queueFailed) {
-                CancelPending(flight, queueFailed);
+                const auto disposition = queueFailed ? PendingDisposition::kFail : PendingDisposition::kCancel;
+                CancelPending(flight, disposition);
             }
             if (queueFailed) {
-                Close(true);
+                Close(PendingDisposition::kFail);
                 break;
             }
         }
@@ -345,7 +351,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             }
         }
         if (!scheduled) {
-            Close(true);
+            Close(PendingDisposition::kFail);
         }
         bthread_yield();
     }

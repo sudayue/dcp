@@ -4,8 +4,12 @@ dcp_add_protocol_library(dcp_protocol_execution_types SOURCES ${DCP_execution_ty
 
 dcp_compile_proto(plugin_registration_messages "${CMAKE_CURRENT_SOURCE_DIR}/plugin_registration_messages.proto"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/execution_types.proto")
-dcp_add_protocol_library(dcp_protocol_plugin_registration_messages SOURCES ${DCP_plugin_registration_messages_PROTO_SRCS}
-    DEPENDENCIES dcp_protocol_execution_types)
+dcp_add_protocol_library(dcp_protocol_plugin_registration_messages
+    SOURCES
+        ${DCP_plugin_registration_messages_PROTO_SRCS}
+    DEPENDENCIES
+        dcp_protocol_execution_types
+)
 
 dcp_compile_proto(plugin_registration_service "${CMAKE_CURRENT_SOURCE_DIR}/plugin_registration_service.proto"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/plugin_registration_messages.proto")

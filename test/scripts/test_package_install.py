@@ -1165,6 +1165,21 @@ class BundleUninstallContractTest(unittest.TestCase):
         self.unit.write_text(f'[Service]\nExecStart="{owner or self.prefix}/bin/dcpctl" watchdog run\n')
         return mock.patch.object(manager.os, "geteuid", return_value=0)
 
+    def test_metadata_changed_during_stop_is_revalidated_before_asset_deletion(self):
+        manifest_path = self.prefix / "manifests/platform.json"
+        original_asset = self.prefix / "tools/shared.txt"
+        original_content = original_asset.read_bytes()
+        def replace_manifest(_prefix):
+            manifest = json.loads(manifest_path.read_text())
+            manifest["files"].append({"path": "../outside", "sha256": "a" * 64, "mode": 0o644})
+            manager.write_json(manifest_path, manifest)
+        self.stop.side_effect = replace_manifest
+        with self.assertRaisesRegex(ValueError, "路径非法"):
+            manager.uninstall_bundle(self.prefix)
+        self.assertEqual(original_asset.read_bytes(), original_content)
+        self.assertTrue((self.prefix / manager.STATE_FILE).exists())
+        self.assertTrue((self.command_dir / "dcpctl").is_symlink())
+
     def test_default_uninstall_deduplicates_assets_preserves_data_and_reinstalls(self):
         instance = self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml"
         instance.write_text(instance.read_text() + "\n# 用户配置\n")

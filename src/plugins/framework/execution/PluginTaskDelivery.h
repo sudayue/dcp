@@ -51,6 +51,9 @@ public:
     ~PluginTaskDelivery();
     PluginTaskDelivery(const PluginTaskDelivery&) = delete;
     PluginTaskDelivery& operator=(const PluginTaskDelivery&) = delete;
+    /** @brief 启动唯一结果确认线程；成功仅表示可接纳任务，不表示已向 Platform 登记就绪。
+     * 重复启动、已关闭接纳或线程创建失败返回 false；本对象不支持停止后重启。
+     */
     bool Start();
     /** @brief 校验派发合同并建立正文接收端；返回后由调用方完成当前 RPC 握手。
      * 失败在接收正文前明确拒绝；输入完整后才由 Runtime 申请一次执行权。

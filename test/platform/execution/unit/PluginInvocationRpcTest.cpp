@@ -633,6 +633,44 @@ TEST_F(PluginInvocationRpcTest, WrongResultReferenceCannotConfirmOrChangeAuthori
     }
 }
 
+TEST_F(PluginInvocationRpcTest, MalformedResultReportCannotConfirmDeliveredRemoteFailure)
+{
+    PluginInvocationRpc service(m_tasks, m_nodeId, 1024);
+    const auto report = TaskReport::Failed(ExecutionCode::kExecutionFailed, "算法报告失败", "原诊断", 17);
+    m_parentTask->RecordDelivery(report);
+    m_parentTask->Complete(report);
+    task::v12::ReportTaskResultRequest original;
+    original.set_task_id(m_taskId);
+    original.set_plugin_instance_id(m_pluginId);
+    original.set_expected_node_instance_id(m_nodeId);
+    protocol::v12::WriteTaskReport(m_metadata.requestId, report, original.mutable_outcome());
+
+    const std::vector<std::function<void(task::v12::DeliveryOutcome&)>> corruptions{
+        [](auto& outcome) { outcome.clear_request_id(); }, [](auto& outcome) { outcome.set_request_id("其他请求"); },
+        [](auto& outcome) { outcome.mutable_error()->set_code(execution::v12::ExecutionError::SUCCEEDED); }
+    };
+    for (const auto& corrupt : corruptions) {
+        auto request = original;
+        corrupt(*request.mutable_outcome());
+        execution::v12::ExecutionControlResponse response;
+        service.ReportTaskResult(nullptr, &request, &response, nullptr);
+        EXPECT_FALSE(response.accepted());
+        EXPECT_EQ(
+            m_tasks.QueryDelivery(m_taskId, m_pluginId), NodeExecutionService::TaskDeliveryState::kResultReceived
+        );
+    }
+
+    execution::v12::ExecutionControlResponse confirmed;
+    service.ReportTaskResult(nullptr, &original, &confirmed, nullptr);
+    EXPECT_TRUE(confirmed.accepted());
+    execution::v12::ExecutionControlResponse repeated;
+    service.ReportTaskResult(nullptr, &original, &repeated, nullptr);
+    EXPECT_TRUE(repeated.accepted());
+    const auto state = m_tasks.QueryExecutionState(m_taskId);
+    ASSERT_TRUE(state);
+    EXPECT_EQ(state->terminalCode, ExecutionCode::kExecutionFailed);
+}
+
 TEST_F(PluginInvocationRpcTest, InvalidChildCancellationIdsNeverReachBusinessPort)
 {
     int cancellations = 0;

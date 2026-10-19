@@ -13,6 +13,11 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+# ELF 公共头布局：e_ident[EI_DATA] 位于第 5 字节，e_machine 从第 18 字节开始。
+ELF_HEADER_PREFIX_BYTES = 20
+ELF_DATA_OFFSET = 5
+ELF_MACHINE_OFFSET = 18
+ELF_MACHINE_BY_ARCH = {"x86_64": 62, "aarch64": 183}
 
 
 def digest(path):
@@ -26,14 +31,14 @@ def digest(path):
 def inspect_elf(path, architecture):
     """非 ELF 跳过；错误架构、不完整 ELF 或非相对 RPATH 在打包前失败。"""
     with path.open("rb") as stream:
-        header = stream.read(20)
+        header = stream.read(ELF_HEADER_PREFIX_BYTES)
     if not header.startswith(b"\x7fELF"):
         return None
-    if len(header) < 20 or header[5] not in {1, 2}:
+    if len(header) < ELF_HEADER_PREFIX_BYTES or header[ELF_DATA_OFFSET] not in {1, 2}:
         raise ValueError(f"ELF 头不完整或字节序无效：{path.name}")
-    endian = "<" if header[5] == 1 else ">"
-    machine = struct.unpack_from(endian + "H", header, 18)[0]
-    expected = {"x86_64": 62, "aarch64": 183}.get(architecture)
+    byte_order = "<" if header[ELF_DATA_OFFSET] == 1 else ">"
+    machine = struct.unpack_from(byte_order + "H", header, ELF_MACHINE_OFFSET)[0]
+    expected = ELF_MACHINE_BY_ARCH.get(architecture)
     if expected is None or machine != expected:
         raise ValueError(f"ELF 目标架构与 CMake 元数据不符：{path.name}")
     dynamic = subprocess.check_output(["readelf", "-d", str(path)], text=True)

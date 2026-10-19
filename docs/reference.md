@@ -176,7 +176,7 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 | Job 记录上限 / 成功结果保留期 | 10000 / 一小时 |
 | 总结果 / 单结果上限 | 1 GiB / 256 MiB |
 | 磁盘安全水位 / 下载许可 | 256 MiB / 16 |
-| 根派发窗口 / 待派发输入预算 | 4 / 256 MiB |
+| 待调度数量 / 待调度输入预算 | 1024 / 256 MiB |
 | 执行会话上限 / 本地载荷缓存 | 64 / 1 GiB |
 
 插件实例使用独立的平坦 YAML；文件名必须与 instance_name 相同，在安装根内全局唯一。
@@ -343,7 +343,7 @@ result_store 的 used_size/reserved_size/entries/active_downloads 等沿用内�
 
 作者的同步 Execute/ExecuteWorkflow 返回拥有候选字节的 ExecutorOutcome，保留原错误码和有限诊断。
 PluginRuntime 从操作定义建立输出编码和真实回执，并与取消/期限竞争提交唯一结果。
-Runtime 负责真实执行槽、队列、线程、期限和回调；PluginRuntimeRpc 仅提供准确实例的 CancelExecution 与 QueryExecutionState。
+Runtime 负责真实执行槽、队列、线程、期限和回调；PluginRuntimeRpc 提供准确实例的 ExecuteTask、CancelExecution 与 QueryExecutionState。
 超时只结束等待，实际执行槽和动态库直到算法退出才释放。部署看门狗有限重启进程，任务与算法活动不自动恢复。
 
 plugins/model 接收原 `model_info.json + lib/` 包，不要求改写外部元数据格式。
@@ -354,7 +354,7 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 读取包元数据，校验架构、动态库及声明符号后再登记和执行。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `db/plugin.db` 为格式 9，只读身份解析；运行 `data/platform_runtime_v10.db` 为格式 10 单向投影。
+静态 `db/plugin.db` 为格式 10，只读身份解析；运行 `data/platform_runtime_v10.db` 为格式 10 单向投影。
 Model 目录由 config/plugin_catalogs.json 显式列出的权威 JSON 导入全部 14 条记录；构建与安装共用事务规则。
 清单的 `catalogs` 数组支持多个同目录 JSON 文件，CMake 安装与数据库导入共用 `plugin_registry.catalog_paths`
 解析，紧凑写在同一行也可使用。多源写法示例：
@@ -403,7 +403,7 @@ datasets、case_timeout、calculation_result_memory_size 已移除；外部 Mode
 
 输入上限60MiB、结果32MiB、网格400万值；正文、DOM和原核工作共同服从256MiB预算。
 HTTP 单正文应用上限 64 MiB、接收预留与 DCP 正文处理预算 256 MiB；brpc/socket 缓冲不在该预算内。
-平台默认派发窗口4，实际并发仍由执行准入决定。
+平台待调度数量默认 1024、输入预算 256 MiB，实际执行容量由节点与实例准入决定。
 插件计时包括input_parse_ms、solve_ms、result_encode_ms、total_ms与实际线程数。
 客户端HTTP耗时包含服务端等待；本轮只记录，不设置性能通过门槛。
 
@@ -567,7 +567,8 @@ plugins 独立报告组件安装和实例 enabled；离线可通过本地记录�
 300 秒内包括首次启动最多尝试三次，耗尽后锁存失败，窗口过去也不重试，显式 restart 重置对应额度。
 Platform 异常退出先收敛旧插件，再启动新平台和启用实例；旧任务不重放，不增加运行中健康探测。
 
-项目停止先通知 Platform 关闭准入并取消任务，再通知插件，等待真实退出和通信尾部，看门狗最后退出。
+项目 stop 先通知 Platform 关闭准入并取消任务，再通知插件并等待真实退出和通信尾部，监督器继续在线。
+watchdog stop 或监督器关停时先排空项目，再退出监督器。
 常规只发 SIGTERM，stop/restart 的 --timeout 按秒接收；超期报错并保留有效记录，正常维护停止不自动重启。
 插件宿主自身超期以退出码 2 失败退出。唯一服务使用 root、Type=notify、KillMode=mixed，
 TimeoutStartSec=150、TimeoutStopSec=90；看门狗自身为 Restart=on-failure，3 秒间隔、300 秒最多三次启动。
@@ -578,8 +579,8 @@ systemd 最终回收本服务 cgroup 的残留，manual 不提供对看门狗自
 ## 8. 网络与版本边界
 
 平台没有调用者认证；实例 UUID 用于代际隔离，不是安全凭证。网络访问控制由部署环境提供。
-Platform 与插件的公共及内部 RPC v12 要整套切换；当前 HTTP v4，静态格式 9，不能与旧宿主/旧 RPC 混用。
-旧静态库使用源码仓库的 `scripts/deploy/migrate-plugin-db.py` 从 schema 7 事务迁移到 8；`--check-only` 在副本演练，
+Platform 与插件的公共及内部 RPC v12 要整套切换；当前 HTTP v4，静态格式 10，不能与旧宿主/旧 RPC 混用。
+旧静态库使用源码仓库的 `scripts/deploy/migrate-plugin-db.py` 将已支持的历史 schema 显式迁移到 10；`--check-only` 在副本演练，
 未知 Model 站点身份要求显式组合映射。迁移工具和历史迁移数据不进入运行包，升级前停止静态库写入并保留备份。
 首期 Job 不持久恢复，控制节点重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
 日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/instance_id。
@@ -656,7 +657,7 @@ contracts 的纯 C++ 目标包含跨 Platform/插件的业务值合同，公共 
 NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；YAML 仅保留部署地址，心跳和通信策略由代码装配。
 公共身份采用 std::string，Model 组合归一化由 MakeModelPluginId 维护；ExecutionRequest/ExecutionSuccess
 直接保存编码和拥有型输入/结果字节，仅可移动。ForPlugin 接收 std::string_view 并在句柄内拥有插件 ID。
-名称按目录原值精确匹配，普通插件和操作名不共用字符语法；静态 Model 组合身份仍遵循格式 9 的既有规则。
+名称按目录原值精确匹配，普通插件和操作名不共用字符语法；静态 Model 组合身份由格式 10 维护，历史格式 9 的验收规则独立冻结。
 requestId 由 DCP 生成并按原值关联；RPC 接收时检查必填和 128 字节上限，内部任务树不重复扫描文本格式。
 TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾部退出后再 Close/WaitDrained；
 禁止在自身完成回调中等待排空。编码失败通过传输错误暴露，不改写已提交的业务结果。
@@ -673,7 +674,7 @@ Platform 内部协议及 RPC 支持归所属业务，插件绑定归 framework/e
 Platform 与 Plugin Process 使用同一 RPC v12；插件探针已移除，不提供旧协议转换层，不与旧进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
-静态身份库采用格式 9，运维投影采用格式 10，项目 VERSION 为 1.6.1。
+静态身份库采用格式 10，运维投影采用格式 10，项目 VERSION 为 1.6.1。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
 plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。
@@ -684,20 +685,21 @@ RegisterPlugin 直接接收 PluginInstanceAdvertisement，旧登记线格式不�
 combined 的 WorkflowService/ExecutionReportService 由 PlatformGeneration 单次注册并按来源借用正式角色组件，
 对应组件继续维护权限、状态和完成权。完整协议入口见 [公共协议说明](../src/contracts/protocol/README.md)。
 
-### 数据库格式 9 切换与回退
+### 数据库格式 10 切换与回退
 
 Platform、插件进程和运维脚本必须整套使用当前 RPC v12 和 HTTP v4，
 插件发现/运维投影不返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
 新登记 JSON 拒绝 source 字段。声学业务使用 BTL1 v1，Model 算法 ABI 保持。
 
 停止修改静态库的进程后，从源码仓库对 plugin.db 执行 `scripts/deploy/migrate-plugin-db.py --check-only`，
-再执行显式迁移并保存自动创建的备份；v2～v6 先按既有迁移链到 7，再直接转录到格式 9 组合身份。
+再执行显式迁移并保存自动创建的备份；v2～v6 先按既有迁移链到 7，再经过固定格式 9 组合身份验收，最终迁移到格式 10。
 v7 转录保留展示名、适配器和外部名称/版本，删除静态 enabled 与发布摘要。
 v8→v9 只删除发布摘要列及其触发器，已有版本文本（包括历史构建元数据）原样保留。
+v9→v10 仅放宽展示名为空的约束，插件行、发布行和原版本文本保持；旧格式仍按各自历史规则先验收。
 未知 Model 身份通过 `--identity-map` 提供 function_type + id；未知映射、组合或外部元数据冲突均拒绝，失败保留原库。
 回退须恢复旧整套程序及对应静态库备份，不能混用不同格式的程序与身份库。
 运维投影默认路径为 `data/platform_runtime_v10.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8/v9/v10 投影。
-格式 10 删除操作可见性列及对应 JSON 字段；静态身份库仍为格式 9，不需要为本次变更迁移。
+运维投影格式 10 删除操作可见性列及对应 JSON 字段，与静态身份库 Schema 10 属于独立版本域。
 未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
 
 公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为发布/能力，`contracts/ExecutionCall.h` 为正式输入、

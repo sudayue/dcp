@@ -13,37 +13,63 @@ namespace {
 void ValidateReceiveTimeout(std::chrono::milliseconds receiveTimeout)
 {
     if (receiveTimeout.count() <= 0 || receiveTimeout.count() > std::numeric_limits<int>::max()) {
-        throw std::invalid_argument("platform.http.receive_timeout 必须为有效的正 int 毫秒数");
+        throw std::invalid_argument("http.receiveTimeout 必须为 1 至 INT_MAX 毫秒");
     }
 }
 }  // namespace
 
 void ValidatePlatformOptions(const PlatformOptions& options)
 {
-    if (options.shutdownTimeout.count() <= 0 || options.taskLimits.maxRootTrees == 0 ||
-        options.taskLimits.maxTaskRecords == 0 || options.maxComputeTasks == 0) {
-        throw std::invalid_argument("任务树、全局记录与Compute信用必须为正数");
+    if (options.shutdownTimeout.count() <= 0) {
+        throw std::invalid_argument("shutdownTimeout 必须为正毫秒数");
+    }
+    if (options.taskLimits.maxRootTrees == 0) {
+        throw std::invalid_argument("taskLimits.maxRootTrees 必须大于零");
+    }
+    if (options.taskLimits.maxTaskRecords == 0) {
+        throw std::invalid_argument("taskLimits.maxTaskRecords 必须大于零");
+    }
+    if (options.maxComputeTasks == 0) {
+        throw std::invalid_argument("maxComputeTasks 必须大于零");
     }
     if (!HasControl(options.role) && !HasExecution(options.role)) {
         throw std::invalid_argument("Platform 角色无效");
     }
     const auto endpoint = net::RequireFixed("Platform RPC endpoint", options.rpcEndpoint);
-    if (options.logFile.empty() || options.rpcThreads < 4 || options.rpcThreads > 1024 ||
-        options.maxLiveSessions == 0 ||
-        options.maxLiveSessions > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-        options.maxInputSize == 0 || options.maxInputSize > 256 * 1024 * 1024 || options.payloadDirectory.empty() ||
-        options.maxPayloadCacheSize < options.maxInputSize ||
-        options.maxPayloadCacheSize > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw std::invalid_argument("Platform 日志位置、线程、会话或输入容量无效");
+    constexpr auto kMaxInt = std::numeric_limits<int>::max();
+    constexpr auto kMaxIntSize = static_cast<std::size_t>(kMaxInt);
+    constexpr std::size_t kMaxInputBytes = 256 * 1024 * 1024;
+    if (options.logFile.empty()) {
+        throw std::invalid_argument("logFile 不能为空");
+    }
+    if (options.rpcThreads < 4 || options.rpcThreads > 1024) {
+        throw std::invalid_argument("rpcThreads 必须在 4 至 1024 之间");
+    }
+    if (options.maxLiveSessions == 0 || options.maxLiveSessions > kMaxIntSize) {
+        throw std::invalid_argument("maxLiveSessions 必须在 1 至 INT_MAX 之间");
+    }
+    if (options.maxInputSize == 0 || options.maxInputSize > kMaxInputBytes) {
+        throw std::invalid_argument("maxInputSize 必须在 1 字节至 256 MiB 之间");
+    }
+    if (options.payloadDirectory.empty()) {
+        throw std::invalid_argument("payloadDirectory 不能为空");
+    }
+    if (options.maxPayloadCacheSize < options.maxInputSize || options.maxPayloadCacheSize > kMaxIntSize) {
+        throw std::invalid_argument("maxPayloadCacheSize 必须不小于 maxInputSize，且不超过 INT_MAX 字节");
     }
     if (HasControl(options.role) && (options.httpPort <= 0 || options.httpPort > 65535)) {
         throw std::invalid_argument("Platform HTTP 端口无效");
     }
     if (HasControl(options.role)) {
         const auto& channel = options.nodeRpc;
-        if (channel.connectTimeout <= 0 || channel.rpcTimeout <= 0 || channel.probeTimeout.count() <= 0 ||
-            channel.probeTimeout.count() > std::numeric_limits<int>::max()) {
-            throw std::invalid_argument("platform.node_rpc 超时必须为有效的正 int 毫秒数");
+        if (channel.connectTimeout <= 0) {
+            throw std::invalid_argument("nodeRpc.connectTimeout 必须为正 int 毫秒数");
+        }
+        if (channel.rpcTimeout <= 0) {
+            throw std::invalid_argument("nodeRpc.rpcTimeout 必须为正 int 毫秒数");
+        }
+        if (channel.probeTimeout.count() <= 0 || channel.probeTimeout.count() > kMaxInt) {
+            throw std::invalid_argument("nodeRpc.probeTimeout 必须为 1 至 INT_MAX 毫秒");
         }
         if (endpoint.port == options.httpPort) {
             throw std::invalid_argument("HTTP 和 RPC 不能使用同一个端口");
@@ -55,32 +81,81 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         const auto& executor = dispatch.executor;
         const auto& http = options.http;
         ValidateReceiveTimeout(http.receiveTimeout);
-        if (jobs.resultRetention.count() <= 0 || jobs.resultRetention > maxRetention ||
-            jobs.failureRetention.count() <= 0 || jobs.failureRetention > maxRetention ||
-            jobs.tombstoneRetention.count() <= 0 || jobs.tombstoneRetention > maxRetention ||
-            options.invocationTimeout.count() <= 0 ||
-            options.invocationTimeout.count() > std::numeric_limits<int>::max() || jobs.maxAdmittedJobs == 0 ||
-            jobs.maxErrorMessageSize == 0 || jobs.maxDiagnosticSize == 0 || jobs.cleanupBatchSize == 0 ||
-            results.directory.empty() || results.maxTotalSize == 0 || results.maxFileSize == 0 ||
-            results.maxFileSize > results.maxTotalSize ||
-            results.maxFileSize > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-            results.maxReaders == 0 || dispatch.sweepInterval.count() <= 0 || executor.queueCapacity == 0 ||
-            executor.queueMaxPayloadSize < dispatch.maxPayloadSize || dispatch.maxPayloadSize == 0 ||
-            dispatch.maxPayloadSize > http.payloadMaxLength || http.maxConcurrency == 0 ||
-            http.maxConcurrency > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-            http.listenAddress.empty() || http.payloadMaxLength == 0 ||
-            http.payloadMaxLength > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-            http.maxBufferedPayloadSize < http.payloadMaxLength ||
-            http.maxBufferedPayloadSize > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-            options.projection.dbPath.empty()) {
-            throw std::invalid_argument("Platform 控制能力的期限、存储、队列或 HTTP 预算无效");
+        if (jobs.resultRetention.count() <= 0 || jobs.resultRetention > maxRetention) {
+            throw std::invalid_argument("jobs.resultRetention 必须为正数且不超过 365 天");
+        }
+        if (jobs.failureRetention.count() <= 0 || jobs.failureRetention > maxRetention) {
+            throw std::invalid_argument("jobs.failureRetention 必须为正数且不超过 365 天");
+        }
+        if (jobs.tombstoneRetention.count() <= 0 || jobs.tombstoneRetention > maxRetention) {
+            throw std::invalid_argument("jobs.tombstoneRetention 必须为正数且不超过 365 天");
+        }
+        if (options.invocationTimeout.count() <= 0 || options.invocationTimeout.count() > kMaxInt) {
+            throw std::invalid_argument("invocationTimeout 必须为 1 至 INT_MAX 毫秒");
+        }
+        if (jobs.maxAdmittedJobs == 0) {
+            throw std::invalid_argument("jobs.maxAdmittedJobs 必须大于零");
+        }
+        if (jobs.maxErrorMessageSize == 0) {
+            throw std::invalid_argument("jobs.maxErrorMessageSize 必须大于零，单位字节");
+        }
+        if (jobs.maxDiagnosticSize == 0) {
+            throw std::invalid_argument("jobs.maxDiagnosticSize 必须大于零，单位字节");
+        }
+        if (jobs.cleanupBatchSize == 0) {
+            throw std::invalid_argument("jobs.cleanupBatchSize 必须大于零");
+        }
+
+        if (results.directory.empty()) {
+            throw std::invalid_argument("results.directory 不能为空");
+        }
+        if (results.maxTotalSize == 0) {
+            throw std::invalid_argument("results.maxTotalSize 必须大于零，单位字节");
+        }
+        if (results.maxFileSize == 0 || results.maxFileSize > results.maxTotalSize ||
+            results.maxFileSize > kMaxIntSize) {
+            throw std::invalid_argument("results.maxFileSize 必须为正，且不超过 results.maxTotalSize 或 INT_MAX 字节");
+        }
+        if (results.maxReaders == 0) {
+            throw std::invalid_argument("results.maxReaders 必须大于零");
+        }
+
+        if (dispatch.sweepInterval.count() <= 0) {
+            throw std::invalid_argument("dispatch.sweepInterval 必须为正毫秒数");
+        }
+        if (executor.queueCapacity == 0) {
+            throw std::invalid_argument("dispatch.executor.queueCapacity 必须大于零");
+        }
+        if (executor.queueMaxPayloadSize < dispatch.maxPayloadSize) {
+            throw std::invalid_argument("dispatch.executor.queueMaxPayloadSize 必须不小于 dispatch.maxPayloadSize");
+        }
+        if (dispatch.maxPayloadSize == 0 || dispatch.maxPayloadSize > http.payloadMaxLength) {
+            throw std::invalid_argument("dispatch.maxPayloadSize 必须为正，且不超过 http.payloadMaxLength 字节");
+        }
+
+        if (http.maxConcurrency == 0 || http.maxConcurrency > kMaxIntSize) {
+            throw std::invalid_argument("http.maxConcurrency 必须在 1 至 INT_MAX 之间");
+        }
+        if (http.listenAddress.empty()) {
+            throw std::invalid_argument("http.listenAddress 不能为空");
+        }
+        if (http.payloadMaxLength == 0 || http.payloadMaxLength > kMaxIntSize) {
+            throw std::invalid_argument("http.payloadMaxLength 必须在 1 至 INT_MAX 字节之间");
+        }
+        if (http.maxBufferedPayloadSize < http.payloadMaxLength || http.maxBufferedPayloadSize > kMaxIntSize) {
+            throw std::invalid_argument(
+                "http.maxBufferedPayloadSize 必须不小于 http.payloadMaxLength，且不超过 INT_MAX 字节"
+            );
+        }
+        if (options.projection.dbPath.empty()) {
+            throw std::invalid_argument("projection.dbPath 不能为空");
         }
         if (http.idleTimeout.count() <= 0 || http.idleTimeout.count() > std::numeric_limits<int>::max() ||
             http.idleTimeout.count() % 1000 != 0) {
-            throw std::invalid_argument("platform.http.idle_timeout 必须为正 int 毫秒数，且为整数秒");
+            throw std::invalid_argument("http.idleTimeout 必须为 1 至 INT_MAX 毫秒，且为整数秒");
         }
         if (http.downloadTimeout.count() <= 0 || http.downloadTimeout.count() > std::numeric_limits<int>::max()) {
-            throw std::invalid_argument("platform.http.download_timeout 必须为有效的正 int 毫秒数");
+            throw std::invalid_argument("http.downloadTimeout 必须为 1 至 INT_MAX 毫秒");
         }
     }
     if (options.role == PlatformRole::kExecution) {
@@ -89,10 +164,13 @@ void ValidatePlatformOptions(const PlatformOptions& options)
             throw std::invalid_argument("execution 节点的控制地址不能指向自身");
         }
     }
-    if (HasControl(options.role) &&
-        (options.nodes.heartbeatTimeout.count() <= 0 || options.nodes.expirySweepInterval.count() <= 0 ||
-         options.nodes.expirySweepInterval.count() > std::numeric_limits<int>::max())) {
-        throw std::invalid_argument("节点租约与扫描间隔必须为有效的正毫秒数");
+    if (HasControl(options.role)) {
+        if (options.nodes.heartbeatTimeout.count() <= 0) {
+            throw std::invalid_argument("nodes.heartbeatTimeout 必须为正毫秒数");
+        }
+        if (options.nodes.expirySweepInterval.count() <= 0 || options.nodes.expirySweepInterval.count() > kMaxInt) {
+            throw std::invalid_argument("nodes.expirySweepInterval 必须为 1 至 INT_MAX 毫秒");
+        }
     }
     if (options.role == PlatformRole::kCombined &&
         options.nodes.heartbeatTimeout <= options.registration.heartbeatInterval) {
@@ -102,11 +180,14 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         ValidateNodeControlClientOptions(options.nodeControlRpc);
     }
     if (HasExecution(options.role)) {
-        if (options.registration.heartbeatInterval.count() <= 0 || options.nodeRpc.rpcTimeout <= 0) {
-            throw std::invalid_argument("节点登记心跳与任务 RPC 期限必须大于零");
+        if (options.registration.heartbeatInterval.count() <= 0) {
+            throw std::invalid_argument("registration.heartbeatInterval 必须为正毫秒数");
+        }
+        if (options.nodeRpc.rpcTimeout <= 0) {
+            throw std::invalid_argument("nodeRpc.rpcTimeout 必须为正 int 毫秒数");
         }
         if (options.pluginHeartbeatTimeout.count() <= 0) {
-            throw std::invalid_argument("插件租约必须为正数");
+            throw std::invalid_argument("pluginHeartbeatTimeout 必须为正毫秒数");
         }
     }
 }

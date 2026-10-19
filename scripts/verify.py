@@ -14,6 +14,17 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRS = {"src", "test", "plugins", "include", "examples"}
 SOURCE_SUFFIXES = {".cpp", ".cc", ".cxx", ".h", ".hpp", ".inl"}
 UNIT_SUFFIXES = {".cpp", ".cc", ".cxx"}
+PRODUCTION_CLI_ENTRYPOINTS = {
+    "src/platform/application/PlatformMain.cpp",
+    "src/plugins/FastAcoustic/FastAcousticMain.cpp",
+    "src/plugins/model/ModelMain.cpp",
+}
+# 去掉注释和字符串时保留换行，诊断位置仍对应手写源码；包括带自定义分隔符的 C++ 原始字符串。
+CPP_NON_CODE = re.compile(
+    r'R"(?P<delimiter>[^ ()\\\t\r\n]{0,16})\(.*?\)(?P=delimiter)"'
+    r'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*.*?\*/',
+    re.DOTALL,
+)
 
 
 class VerificationError(Exception):
@@ -51,12 +62,15 @@ def select_files(files, all_files=False):
             ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src", "test", "plugins", "include", "examples"],
             stdout=subprocess.PIPE,
         )
-        candidates = [
-            ROOT / os.fsdecode(name)
-            for name in result.stdout.split(b"\0")
-            if name and (ROOT / os.fsdecode(name)).is_file() and Path(os.fsdecode(name)).suffix in SOURCE_SUFFIXES
-            and not os.fsdecode(name).endswith((".pb.h", ".pb.cc"))
-        ]
+        candidates = []
+        for encoded_name in result.stdout.split(b"\0"):
+            if not encoded_name:
+                continue
+            name = os.fsdecode(encoded_name)
+            path = ROOT / name
+            is_handwritten_source = path.suffix in SOURCE_SUFFIXES and not name.endswith((".pb.h", ".pb.cc"))
+            if path.is_file() and is_handwritten_source:
+                candidates.append(path)
     else:
         candidates = files
     selected = list(dict.fromkeys(source_file(path) for path in candidates))
@@ -84,6 +98,27 @@ def check_format(files):
     """只检查，不使用 -i 修改输入。"""
     executable = llvm_tool("clang-format")
     run([executable, "--dry-run", "--Werror", f"--style=file:{ROOT / '.clang-format'}", *files])
+
+
+def check_output_streams(root=ROOT):
+    """三个正式 Main 拥有 CLI JSON/配置输出及日志初始化前错误，其余生产实现使用项目日志。"""
+    files = sorted(path for path in (root / "src").rglob("*")
+                   if path.is_file() and path.suffix in SOURCE_SUFFIXES
+                   and not path.name.endswith((".pb.h", ".pb.cc")))
+    if not files:
+        raise VerificationError("裸输出检查未找到生产手写源码")
+    errors = []
+    for path in files:
+        relative = path.relative_to(root).as_posix()
+        if relative in PRODUCTION_CLI_ENTRYPOINTS:
+            continue
+        source = path.read_text(encoding="utf-8")
+        code = CPP_NON_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match.group()), source)
+        for match in re.finditer(r"\bstd\s*::\s*(?:cout|cerr)\b", code):
+            line = code.count("\n", 0, match.start()) + 1
+            errors.append(f"{relative}:{line}：普通生产实现不能使用 {match.group().strip()}，请使用项目日志")
+    if errors:
+        raise VerificationError("\n".join(errors))
 
 
 def compilation_units(files, mode):
@@ -177,12 +212,15 @@ def parser():
     quick.add_argument("--regex", help="进一步选择测试名")
     quick.add_argument("files", nargs="*", help="头文件变更需同时列出受影响的编译单元")
     commands.add_parser("full", help="全部格式、Debug/Release 构建测试、依赖隔离及 Debug tidy")
+    commands.add_parser("output", help="检查普通生产实现裸输出，保留正式 Main 的 CLI 和启动错误通道")
     return argument_parser
 
 
 def verify(args):
     """复用已有构建/测试入口，不维护另一份测试或构建目标清单。"""
-    if args.scenario in {"format", "tidy"}:
+    if args.scenario == "output":
+        check_output_streams()
+    elif args.scenario in {"format", "tidy"}:
         files = select_files(args.files, args.all)
         if args.scenario == "format":
             check_format(files)
@@ -213,6 +251,7 @@ def verify(args):
         if units:
             check_tidy(units, args.mode)
     else:
+        check_output_streams()
         files = select_files([], all_files=True)
         check_format(files)
         for mode in ("debug", "release"):

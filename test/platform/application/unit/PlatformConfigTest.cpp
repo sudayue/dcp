@@ -230,5 +230,41 @@ TEST_F(PlatformConfigTest, ValidatesOnlyCapabilitiesEnabledByRole)
     EXPECT_THROW(ValidatePlatformOptions(control), std::invalid_argument);
 }
 
+TEST_F(PlatformConfigTest, DiagnosticsIdentifyTheFirstInvalidPolicyAndCrossFieldConstraint)
+{
+    struct InvalidPolicy
+    {
+        std::function<void(PlatformOptions&)> corrupt;
+        std::string field;
+        std::string constraint;
+    };
+    const std::vector<InvalidPolicy> policies{
+        {[](auto& options) {
+             options.jobs.resultRetention = std::chrono::milliseconds(0);
+             options.results.maxFileSize = 0;
+         },
+         "jobs.resultRetention", "365"},
+        {[](auto& options) { options.results.maxFileSize = options.results.maxTotalSize + 1; }, "results.maxFileSize",
+         "results.maxTotalSize"},
+        {[](auto& options) { options.dispatch.executor.queueMaxPayloadSize = options.dispatch.maxPayloadSize - 1; },
+         "dispatch.executor.queueMaxPayloadSize", "dispatch.maxPayloadSize"},
+        {[](auto& options) { options.http.maxBufferedPayloadSize = options.http.payloadMaxLength - 1; },
+         "http.maxBufferedPayloadSize", "http.payloadMaxLength"}
+    };
+    for (const auto& policy : policies) {
+        SCOPED_TRACE(policy.field);
+        PlatformOptions options;
+        policy.corrupt(options);
+        try {
+            ValidatePlatformOptions(options);
+            FAIL() << "非法策略必须在创建运行资源前被拒绝";
+        } catch (const std::invalid_argument& error) {
+            const std::string message = error.what();
+            EXPECT_NE(message.find(policy.field), std::string::npos);
+            EXPECT_NE(message.find(policy.constraint), std::string::npos);
+        }
+    }
+}
+
 }  // namespace
 }  // namespace dcp

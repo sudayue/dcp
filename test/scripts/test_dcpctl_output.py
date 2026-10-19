@@ -92,6 +92,42 @@ class OutputContractTest(unittest.TestCase):
         self.status["watchdog"]["children"].reverse()
         self.assertEqual(self.status, original)
 
+    def test_display_rows_keep_missing_sparse_fields_and_preserve_json_sources(self):
+        result = {"plugins": {"instances": [{"instance_name": "model_01", "installed": True}]},
+                  "watchdog": {"children": [{"kind": "plugin", "instance_name": "model_01", "phase": "ready"}]}}
+        original = copy.deepcopy(result)
+        arguments = argparse.Namespace(action="status", kind="all", name=None)
+        rows = control.display_instances(arguments, result, {"online": True})
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].runtime_known)
+        self.assertEqual(rows[0].attributes, {"installed": True, "phase": "ready"})
+        for field in ("pid", "error", "enabled", "remaining_start_budget"):
+            self.assertNotIn(field, rows[0].attributes)
+        self.assertEqual(result, original)
+
+    def test_display_rows_preserve_explicit_none_and_source_kind_precedence(self):
+        instance = {"instance_name": "model_01", "kind": "platform", "pid": None, "projection": None}
+        arguments = argparse.Namespace(action="plugin", operation="list", kind="all", name=None)
+        rows = control.display_instances(arguments, {"instances": [instance]}, {"online": False})
+        self.assertEqual(rows[0].kind, "plugin")
+        self.assertIn("pid", rows[0].attributes)
+        self.assertIsNone(rows[0].attributes["pid"])
+        self.assertIn("运维投影：-", control.verbose_instances(rows, {}))
+        self.assertEqual(instance["kind"], "platform")
+
+        arguments.action = "status"
+        result = {"plugins": {"instances": [instance]},
+                  "watchdog": {"children": [{"instance_name": "model_01", "kind": "platform", "phase": "ready"}]}}
+        rows = control.display_instances(arguments, result, {"online": True})
+        self.assertEqual(rows[0].kind, "platform")
+        self.assertTrue(rows[0].runtime_known)
+        result["processes"] = [{"instance_name": "model_01", "kind": "platform", "status": None, "pid": None}]
+        rows = control.display_instances(arguments, result, {"online": False})
+        self.assertEqual(rows[0].kind, "plugin")
+        self.assertFalse(rows[0].runtime_known)
+        self.assertIn("phase", rows[0].attributes)
+        self.assertIsNone(rows[0].attributes["phase"])
+
     def test_target_filters_do_not_leak_unrelated_instances(self):
         for words, wanted, excluded in ((["status", "platform"], "platform", "model_01"),
                                         (["status", "plugins"], "model_01", "platform"),
@@ -241,13 +277,13 @@ class OutputContractTest(unittest.TestCase):
             return prefix / "bin/model", configured[name][1], {"plugin_id": self.details[name]["plugin_id"]}
         with mock.patch.object(control, "configured_instances", return_value=configured), \
              mock.patch.object(control, "plugin_config", side_effect=describe) as native:
-            details = control.instance_details(self.prefix, self.instances)
+            details = control.instance_details(self.prefix, [control.InstanceDisplayRow.from_attributes(row) for row in self.instances])
         self.assertEqual(native.call_count, 3)
         self.assertEqual([details[row["instance_name"]]["plugin_id"] for row in self.instances],
                          ["model.propogation.1", "model.propogation.1", "model.propogation.20"])
         with mock.patch.object(control, "configured_instances", return_value=configured), \
              mock.patch.object(control, "plugin_config", return_value=(self.prefix / "bin/model", self.prefix / "config", {})):
-            details = control.instance_details(self.prefix, self.instances)
+            details = control.instance_details(self.prefix, [control.InstanceDisplayRow.from_attributes(row) for row in self.instances])
         self.assertTrue(all("plugin_id" not in detail and "identity_error" in detail for detail in details.values()))
 
     def test_help_hides_injected_prefix_and_daemon_implementation(self):

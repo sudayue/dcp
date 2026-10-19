@@ -1,60 +1,38 @@
 # DCP 领域语言
 
-DCP 通过 HTTP v2 与平台 RPC v3 将任务派发到独立 Plugin Process。当前合同以 docs/architecture.md 为准。
+当前事实以 [架构](docs/architecture.md)、[接口参考](docs/reference.md) 和 [AGENTS.md](AGENTS.md) 为准。
+DCP 采用 HTTP v4、Platform/插件 RPC v12；算法在独立 Plugin Process 执行。
 
-## Language
+## 身份与选择
 
-**插件标识（Plugin ID）**：
-稳定的小写字符串逻辑实现身份，例如 `acoustic.tl`；静态身份由 PluginIdentityResolver 只读解析。
-_Avoid_: 进程 ID、实例 ID、模型目录编号
+- **Plugin ID**：稳定的逻辑实现身份，例如 `dcp.acoustic`，不是进程、实例或包路径。
+- **PluginRelease / PluginSelection**：`plugin_id + version` 确定发布，selection 再固定 operation。
+  目录中的完整定义维护输入/输出 encoding；同语义版本的不同文本或操作合同不能透明替换。
+- **Instance ID**：一次进程启动生成的 UUID。租约、任务绑定、回调和容量归还核对准确实例，
+  旧实例不能修改同 endpoint 的新实例。instance_name 只用于部署和运维展示。
+- **RPC Endpoint**：Platform 或插件的通信地址。监听可使用通配主机，发布地址必须可达；地址不是身份。
+- **Model Plugin**：`dcp_plugin_model` 加载 `model_info.json + lib/`，ModelLibrary/ModelExecutor 保持既定 Model ABI。
+- **Builtin Plugin**：具体独立程序及其执行器，例如 `dcp_plugin_acoustic` 的 `calculate`；
+  与 Model 共用 PluginHostApp、PluginRuntime 和 v12，不引入来源分类或另一条执行链。
 
-**来源与适配器（source / adapter）**：
-`builtin`/`external` 表达来源，adapter 表达外部 ABI 适配方式；来源不建立另一条执行链。
-_Avoid_: 运行状态、算法能力
+## 权威与容量
 
-**执行选择（Plugin Selection）**：
-`plugin_id + version + package_digest + operation + 输入 schema` 固定一次执行；同时检查输出合同与字节预算。
-同版本的摘要或业务合同不同属于冲突，不能透明回退或使用旧式类型路由键。
-_Avoid_: endpoint、实例名、包路径
+- **静态身份库 plugin.db**：Schema 10 的只读身份、组合键、加载 adapter 和发布登记；不保存实时租约或参与调度。
+- **运维投影 platform_runtime_v10.db**：独立格式 10，NodeProjection 将完整快照单向投影到 SQLite；
+  投影失败不回滚实时目录或任务状态，也不能用于选择和授权。
+- **PluginDirectory / NodeDirectory**：内存中的实时实例、租约、发布与容量权威；服务管理同步和生命周期。
+- **容量配置**：真实实例的运行、排队、输入和结果限制，不拼接多个实例各字段的最大值。
+- **Reservation / NodeLease**：预留准确实例的容量所有权；候选选择尚未持有计数。
+  业务通知结束不证明算法退出，信用与资源在相应真实执行、通信和捕获尾部结束后归还。
+- **report_sequence**：同一执行节点进程递增的完整发布报告序号，拒绝零、重复和过时报告；不同于数据库投影序号。
 
-**插件实例标识（Instance ID）**：
-一次 Plugin Process 启动生成的不可复用 UUID，用于租约、重注册和旧实例隔离。
-旧实例的迟到心跳、失败或容量释放不能修改同端点的新实例；instance_name 仅用于运维展示。
-_Avoid_: Plugin ID、PID
+## 直接交付与独立完成事实
 
-**RPC Endpoint**：
-Worker 反向连接 Plugin Process 的固定地址。监听地址可以使用通配主机，发布地址必须可反连。
-_Avoid_: Route Key、配置文件路径
+PlatformApp 按 combined/control/execution 装配正式组件。combined 在同进程直接发布根任务；
+分离 control 通过 PublishTask 向 execution 发布，execution 通过 ExecuteTask 向准确插件实例推送输入。
+插件完整接收输入后用 ClaimExecution 取得一次执行权，结果沿原流返回；没有等待领取队列或反向正文连接。
+Workflow 子调用继承冻结选择与父期限，使用 InvokeChildStream 沿父节点和控制端中转。
 
-**模型插件（Model Plugin）**：
-由 `dcp_model` 接入的外部 `model_info.json + lib/` 包，通过 ModelLibrary 与 ModelExecutor 适配既定 Model ABI。
-_Avoid_: IPlugin、Catalog 模型
-
-**内置插件（Builtin Plugin）**：
-具体独立程序及其执行器，例如 `dcp_acoustic_tl`；与 Model 共用 PluginRuntime、PluginHostApp 和 v3 协议。
-_Avoid_: ZIP 模型、Model Plugin
-
-**静态身份库（plugin.db）**：
-Schema 6 的静态实现与发布登记库，不保存实时租约，不承担任务调度。
-_Avoid_: RuntimeDb、插件注册表
-
-**运行投影库（plugin_runtime.db）**：
-Schema 5，由 Master 或 Standalone 写入的单向运维投影，只用于状态查看，不参与任务路由决策。
-WorkerService 后台完整快照对账是唯一 Worker 写入路径；投影失败不回滚实时目录或任务状态。
-_Avoid_: 业务权威库、插件目录
-
-**实时目录（PluginDirectory / WorkerDirectory）**：
-内存中的实例、租约、发布与容量权威；core 表达纯业务规则，runtime 管理同步与生命周期。
-
-**容量配置（capacity profile）**：
-实际实例的运行、排队和载荷限制；不同实例的容量独立保留，不能拼接各字段最大值。
-
-**容量预留（Reservation）**：
-一次本地派发的容量所有权。PluginReservation 固定准确实例，在回调与发起尾部退出后自动归还；
-不能证明超时后的远端算法已停止，真实执行容量仍由 PluginRuntime 管理。
-
-**报告源序号（report_sequence）**：
-同一 Worker 进程递增的完整发布报告序号；目录拒绝零值、重复和过时报告，与数据库投影序号不同。
-
-**Standalone**：
-同进程组合正式 MasterApp 和 WorkerApp，组件之间仍走 localhost RPC，算法仍在独立插件进程执行。
+完整结果接管、原报告确认、逻辑完成、真实算法退出、通信排空和文件释放分别表达。
+TaskReport 只含交付元数据或失败事实；TaskOutcome 拥有本地结果正文。
+查询错误不能证明未启动、授权成功、结果接管或 Drained；合法远端失败可被完整接管，本地协议拒绝不能获得 ACK。

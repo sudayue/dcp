@@ -24,8 +24,7 @@ std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, con
         return "成功结果缺少实际执行回执";
     }
     const auto& selected = record.selection;
-    if (receipt.target.pluginId != selected.release.pluginId || receipt.target.version != selected.release.version ||
-        receipt.operation != selected.operation) {
+    if (receipt.target != selected.release || receipt.operation != selected.operation) {
         return "成功结果实际发布、操作或实例身份不匹配";
     }
     return std::nullopt;
@@ -99,7 +98,7 @@ bool JobRegistry::CancelJob(const std::string& jobId, ExecutionCode reason)
     return true;
 }
 std::variant<payload::PayloadReceiver, ResultStoreFailure> JobRegistry::ReceiveResult(
-    const std::string& jobId, PayloadEncoding schema, std::size_t bytes
+    const std::string& jobId, PayloadEncoding encoding, std::size_t bytes
 )
 {
     {
@@ -108,8 +107,8 @@ std::variant<payload::PayloadReceiver, ResultStoreFailure> JobRegistry::ReceiveR
         if (!record || record->state != JobState::kRunning || m_clockNow() >= record->deadline) {
             return ResultStoreFailure{ResultStoreCode::kNotReady, "根任务已经结束或没有结果接收责任"};
         }
-        if (schema != record->expectedOutputEncoding || bytes > record->maxResultSize) {
-            return ResultStoreFailure{ResultStoreCode::kInvalidArgument, "根结果 schema 或真实长度不匹配"};
+        if (encoding != record->expectedOutputEncoding || bytes > record->maxResultSize) {
+            return ResultStoreFailure{ResultStoreCode::kInvalidArgument, "根结果编码或真实长度不匹配"};
         }
     }
     // 取消可撤销预留；写入者在提交时再次核对同一物理对象，不能恢复已结束任务。
@@ -142,7 +141,9 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
     }
     if (status.IsSucceeded() && metadata) {
         if (auto error = ValidateSuccessfulResult(*record, *metadata)) {
-            status = TaskReport::Failed(ExecutionCode::kInternal, std::move(*error), {}, std::nullopt, true);
+            const bool executionMayContinue = true;
+            status =
+                TaskReport::Failed(ExecutionCode::kInternal, std::move(*error), {}, std::nullopt, executionMayContinue);
         }
     }
     if (m_clockNow() >= record->deadline) {

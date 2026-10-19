@@ -1,6 +1,6 @@
 /**
  * @file RuntimeDb.cpp
- * @brief schema9节点、插件实例与操作能力单向投影，不参与路由
+ * @brief Schema10 节点、插件实例与操作能力单向投影，不参与路由。
  */
 
 #include "RuntimeDb.h"

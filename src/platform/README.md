@@ -2,7 +2,7 @@
 
 一个 dcp_platform 程序支持 combined/control/execution；算法始终在独立插件进程中执行。
 PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装配。
-实例 YAML 只开放角色、地址、路径及插件主机/跨插件授权选择。
+实例 YAML 只开放角色、地址、路径及允许的插件端点主机选择。
 期限、心跳、清理、诊断长度、接纳与存储额度采用代码中的固定策略，不从 YAML 读取。
 正文与结果等独立资源限额继续生效；移除 YAML 覆盖入口不会移除这些容量约束。
 
@@ -22,8 +22,8 @@ HttpServer 拥有按值请求/响应处理器，借用 ControlRuntime 中先构�
 DCP 按原始 URL 分派，客户端 HTTP v4 路径不变，不使用 REST 映射。
 请求头阶段按 Plugins、Metrics 入口组分别接纳，完整接收成功后才交付业务，探针不占业务额度。
 公开操作由一次同步 POST 返回原始正文，旧 Job 查询/结果/取消 HTTP 路由退役。
-Plugins 许可覆盖接收、Job 等待和首块准备；输入移入 Job 后归还 HTTP 正文字节预留。
-回调及首块准备结束后归还入口额度；FileLease 读取许可持续覆盖发送尾部，
+Plugins 许可覆盖接收、Job 等待、完整结果准备及实际发送尾部；输入移入 Job 后归还 HTTP 正文字节预留。
+结果 IOBuf 的最后引用释放后才归还入口额度及结果字节预留；FileLease 读取许可也持续覆盖发送尾部，
 结果下载上限固定为 16，与入口组接纳上限分别控制容量。
 正文接收绝对期限固定为 60 秒，从请求头进入 DCP 起算。
 两个 Server 共享进程 bthread 调度，rpc_threads 仅为提示，HTTP Server 不另行增加工作线程提示。
@@ -34,7 +34,7 @@ Plugins 许可覆盖接收、Job 等待和首块准备；输入移入 Job 后归
 原始正文直接构建并移动交付，无新增业务解析或格式转换；业务期限完整接收后起算。完整结果在预算内准备，使用标准 Content-Length 返回。
 读取租约与下载许可覆盖真实发送尾部，停止仍等待实际尾部，不能以 brpc 完成回调证明下载排空。
 
-HTTP 通过 NodeService.PrepareRoot 在同一目录锁和时点冻结版本、选择默认操作合同及根结果存储预留；
+HTTP 通过 NodeService.PrepareRoot 在同一目录锁和时点冻结版本、选择默认操作合同及计算根结果存储预算；
 PreparedRootCall 由 Platform 拥有，携带同一冻结映射、输入、操作与绝对期限。
 Job 预留结果空间后复核可变目录事实、接纳任务树，最后入队，不再重复 InspectRoot。JobService 直接调用同域 TaskCoordinator。
 合同查询明确返回完整操作、合同不存在或实例容量不支持；不预留槽位，也不把暂时忙碌解释为合同缺失。
@@ -118,7 +118,7 @@ Platform 的内部节点/执行/TaskControl 协议各归所属业务；RPC 支�
 node/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
 插件侧绑定 ClaimExecution、共享 Workflow/Report 方法及 QueryTaskDelivery；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
-静态身份使用格式 9，运维投影使用格式 10，投影默认路径为 data/platform_runtime_v10.db；投影不参与发布选择。
+静态身份采用 Schema 10，运维投影采用独立版本域的格式 10，投影默认路径为 data/platform_runtime_v10.db；投影不参与发布选择。
 
 正式部署由独立看门狗拥有 Platform 进程。DCP_READY_FD 存在时，Main 在 PlatformApp 正式启动完成后
 通过本次继承管道发送 READY；停止信号在启动阶段即可撤销就绪交付。没有该变量时保留原生直接运行方式。

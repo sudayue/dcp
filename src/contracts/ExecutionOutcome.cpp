@@ -1,6 +1,6 @@
 /**
  * @file ExecutionOutcome.cpp
- * @brief 跨 Master、Worker 与 Plugin 的统一内部执行合同实现
+ * @brief Platform 与 Plugin 共用的执行结果、失败事实及完整值比较
  */
 
 #include "ExecutionOutcome.h"
@@ -11,6 +11,25 @@
 #include "infra/identity/Uuid.h"
 
 namespace dcp::execution_contract {
+
+bool operator==(const ExecutionReceipt& left, const ExecutionReceipt& right) noexcept
+{
+    return left.target == right.target && left.operation == right.operation &&
+           left.pluginInstanceId == right.pluginInstanceId;
+}
+bool operator!=(const ExecutionReceipt& left, const ExecutionReceipt& right) noexcept
+{
+    return !(left == right);
+}
+bool operator==(const ExecutionFailure& left, const ExecutionFailure& right) noexcept
+{
+    return left.code == right.code && left.diagnostics == right.diagnostics &&
+           left.externalCode == right.externalCode && left.fact == right.fact;
+}
+bool operator!=(const ExecutionFailure& left, const ExecutionFailure& right) noexcept
+{
+    return !(left == right);
+}
 
 std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& receipt)
 {
@@ -98,3 +117,22 @@ std::string ExecutionOutcome::TakeResultData() &&
 }
 
 }  // namespace dcp::execution_contract
+
+namespace dcp {
+bool operator==(const TaskDelivered& left, const TaskDelivered& right) noexcept
+{
+    return left.encoding == right.encoding && left.size == right.size && left.receipt == right.receipt;
+}
+bool operator!=(const TaskDelivered& left, const TaskDelivered& right) noexcept
+{
+    return !(left == right);
+}
+bool operator==(const TaskReport& left, const TaskReport& right) noexcept
+{
+    return left.value == right.value && left.message == right.message;
+}
+bool operator!=(const TaskReport& left, const TaskReport& right) noexcept
+{
+    return !(left == right);
+}
+}  // namespace dcp

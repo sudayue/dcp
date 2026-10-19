@@ -75,12 +75,14 @@ std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
     if (controller.Failed()) {
         return std::nullopt;
     }
-    std::string error;
-    auto state = protocol::v12::ReadExecutionStateResponse(response, taskId, error);
-    if (!error.empty()) {
-        WARNLOG("执行状态查询失败：taskId=%s，%s", taskId.c_str(), error.c_str());
+    auto result = protocol::v12::ReadExecutionStateResponse(response, taskId);
+    if (auto* state = std::get_if<execution_contract::ExecutionState>(&result)) {
+        return std::move(*state);
     }
-    return state;
+    if (const auto* error = std::get_if<std::string>(&result)) {
+        WARNLOG("执行状态查询失败：taskId=%s，%s", taskId.c_str(), error->c_str());
+    }
+    return std::nullopt;
 }
 
 bool ExecutionControlClient::Cancel(

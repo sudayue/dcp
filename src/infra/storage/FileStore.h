@@ -145,7 +145,6 @@ public:
     /** @brief 核对读取权是否属于当前已提交对象；旧对象不匹配随后同名的预留。 */
     bool Owns(const std::string& objectId, const FileLease& lease) const;
     /** @brief 实际保留文件及未结束的输出预留总额，包括已逻辑删除但仍在下载的文件。 */
-    /** @brief 返回含预留的受管逻辑容量，单位字节。 */
     std::size_t UsedSize() const;
     std::size_t EntryCount() const;
     /** @brief 只读运维快照，不影响接纳、保留期或调度。 */

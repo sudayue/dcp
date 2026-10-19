@@ -4,7 +4,7 @@
 import asyncio
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import fcntl
 import json
 import math
@@ -84,7 +84,12 @@ def notify_systemd(message):
 
 @dataclass
 class ChildProcess:
-    """期望运行与实际进程分别表达；进程记录只覆盖同一次被监督的子进程。"""
+    """期望运行与实际进程分别表达；进程记录只覆盖同一次被监督的子进程。
+
+    starting 尚未收到 READY，ready 已正式就绪；stopping 仍可持有进程句柄。
+    failed 在排空失败时也可持有句柄，只有退出观察发布真实退出后才清空 process/record。
+    monitor 可以在进程退出后继续清理旧记录，清理不能改变新一代状态。
+    """
 
     kind: str
     name: str
@@ -100,6 +105,27 @@ class ChildProcess:
     retry_at: float = 0.0
     error: str = ""
     last_exit_code: object = None
+
+    def expire_start_attempts(self, now, window):
+        """窗口流逝只清理尝试记录，不解除已经锁存的额度耗尽。"""
+        while self.starts and now - self.starts[0] >= window:
+            self.starts.popleft()
+
+    def reset_restart_budget(self):
+        """仅显式 restart 解除耗尽并重置退避。"""
+        self.starts.clear()
+        self.budget_exhausted = False
+        self.retry_at = 0.0
+
+
+@dataclass(frozen=True)
+class MaintenanceSnapshot:
+    """已交付维护权时保存的临时运行意图；不写入安装状态或 IPC JSON。"""
+
+    project_running: bool
+    desired_instances: list[str]
+    platform_paused: bool
+    paused_instances: list[str]
 
 
 class Watchdog:
@@ -142,15 +168,15 @@ class Watchdog:
         children = []
         now = time.monotonic()
         for child in self._children.values():
-            while child.starts and now - child.starts[0] >= self._start_window:
-                child.starts.popleft()
+            child.expire_start_attempts(now, self._start_window)
             pid = child.process.pid if child.process is not None else None
+            remaining_start_budget = 0 if child.budget_exhausted else max(0, self._max_starts - len(child.starts))
             children.append({
                 "kind": child.kind, "instance_name": child.name, "desired_running": child.desired_running,
                 "enabled": child.kind == "platform" or child.name in self._enabled_instances,
                 "phase": child.phase, "pid": pid, "starts_in_window": len(child.starts),
                 "budget_exhausted": child.budget_exhausted,
-                "remaining_start_budget": 0 if child.budget_exhausted else max(0, self._max_starts - len(child.starts)),
+                "remaining_start_budget": remaining_start_budget,
                 "last_exit_code": child.last_exit_code, "error": child.error,
             })
         return {"phase": self._phase, "role": self._role, "desired_running": self._project_desired,
@@ -181,7 +207,8 @@ class Watchdog:
         self._available_instances = None if available is None else set(available)
         for name in enabled:
             self._child("plugin", name)
-        _, _, _, description = await asyncio.to_thread(self._target_resolver, self.prefix, "platform", None)
+        platform_target = await asyncio.to_thread(self._target_resolver, self.prefix, "platform", None)
+        description = platform_target.description
         self._role = description.get("role", description.get("platform_role", "combined"))
         if self._role not in {"combined", "control", "execution"}:
             raise WatchdogError("Platform 角色非法", "invalid_configuration")
@@ -283,8 +310,11 @@ class Watchdog:
         path.chmod(0o600)
         info = path.stat()
         self._socket_identity = (info.st_dev, info.st_ino)
-        self._daemon_record = ProcessRecord(os.getpid(), process_stat(os.getpid()), str(Path(sys.executable).resolve()),
-                                            "watchdog")
+        daemon_pid = os.getpid()
+        daemon_start_ticks = process_stat(daemon_pid)
+        daemon_executable = str(Path(sys.executable).resolve())
+        self._daemon_record = ProcessRecord(pid=daemon_pid, start_ticks=daemon_start_ticks,
+                                            executable=daemon_executable, name="watchdog")
         await self._locked_record_operation(
             lambda: write_json(self.prefix / "run/watchdog.pid", self._daemon_record.as_dict()),
             self._initial_deadline)
@@ -308,7 +338,9 @@ class Watchdog:
             except BlockingIOError as error:
                 if time.monotonic() >= deadline:
                     raise WatchdogError("进程记录等待文件事务锁超过期限", "busy") from error
-                await asyncio.sleep(min(0.02, max(0, deadline - time.monotonic())))
+                remaining_seconds = max(0, deadline - time.monotonic())
+                retry_delay_seconds = min(0.02, remaining_seconds)
+                await asyncio.sleep(retry_delay_seconds)
 
     async def _clean_record(self, path, record):
         """实际退出之后尽力删除同一代记录，失败保留诊断；比较和删除共用文件锁。"""
@@ -318,7 +350,8 @@ class Watchdog:
             if ProcessRecord.read(path) == record:
                 path.unlink(missing_ok=True)
         try:
-            await self._locked_record_operation(remove, time.monotonic() + min(5.0, self._shutdown_timeout))
+            cleanup_deadline = time.monotonic() + min(5.0, self._shutdown_timeout)
+            await self._locked_record_operation(remove, cleanup_deadline)
         except (OSError, ValueError) as error:
             print("进程已退出，但记录清理失败：" + str(error), file=sys.stderr, flush=True)
 
@@ -402,9 +435,7 @@ class Watchdog:
             if operation != "stop":
                 if operation == "restart":
                     for child in self._children.values():
-                        child.starts.clear()
-                        child.budget_exhausted = False
-                        child.retry_at = 0.0
+                        child.reset_restart_budget()
                 await self.refresh_state()
                 await self._start_project(deadline)
             self._update_phase()
@@ -419,9 +450,7 @@ class Watchdog:
             if child.process is not None and child.phase != "ready":
                 raise WatchdogError("旧进程尚未实际退出：" + child.name, "not_drained")
             if operation == "restart":
-                child.starts.clear()
-                child.budget_exhausted = False
-                child.retry_at = 0.0
+                child.reset_restart_budget()
             child.desired_running = True
             await self._start_child(child, deadline)
         self._update_phase()
@@ -451,8 +480,7 @@ class Watchdog:
         if child.budget_exhausted:
             return False
         now = time.monotonic()
-        while child.starts and now - child.starts[0] >= self._start_window:
-            child.starts.popleft()
+        child.expire_start_attempts(now, self._start_window)
         if len(child.starts) >= self._max_starts:
             child.budget_exhausted = True
             child.phase = "blocked"
@@ -490,20 +518,22 @@ class Watchdog:
         write_descriptor = None
         transport = None
         try:
-            program, command, record_path, description = await asyncio.wait_for(
-                asyncio.to_thread(self._target_resolver, self.prefix, child.kind,
-                                  None if child.kind == "platform" else child.name),
-                max(0.001, phase_deadline - time.monotonic()))
+            target_name = None if child.kind == "platform" else child.name
+            target_resolution = asyncio.to_thread(self._target_resolver, self.prefix, child.kind, target_name)
+            remaining_seconds = max(0.001, phase_deadline - time.monotonic())
+            target = await asyncio.wait_for(target_resolution, remaining_seconds)
             # 领取进程之后只安装退出观察；路径转换等可失败准备留在创建进程之前。
-            program = Path(program).resolve()
-            record_path = Path(record_path)
+            program = target.program.resolve()
+            command = target.command
+            record_path = target.record_path
             if child.kind == "plugin":
                 checked = await self._spawn_owned([*command, "--verify"], cwd=self.prefix,
                                                   stdout=asyncio.subprocess.DEVNULL,
                                                   stderr=asyncio.subprocess.PIPE)
                 try:
-                    _, error = await asyncio.wait_for(checked.communicate(),
-                                                       max(0.001, phase_deadline - time.monotonic()))
+                    verification_output = checked.communicate()
+                    remaining_seconds = max(0.001, phase_deadline - time.monotonic())
+                    _, error = await asyncio.wait_for(verification_output, remaining_seconds)
                 except BaseException:
                     if checked.returncode is None:
                         checked.kill()
@@ -547,7 +577,8 @@ class Watchdog:
             ready = asyncio.create_task(reader.readline())
             closing = asyncio.create_task(self._closing.wait())
             try:
-                done, _ = await asyncio.wait({ready, closing}, timeout=max(0, phase_deadline - time.monotonic()),
+                remaining_seconds = max(0, phase_deadline - time.monotonic())
+                done, _ = await asyncio.wait({ready, closing}, timeout=remaining_seconds,
                                              return_when=asyncio.FIRST_COMPLETED)
                 if closing in done:
                     raise WatchdogError("项目启动被停止", "stopping")
@@ -615,7 +646,8 @@ class Watchdog:
             self._signal_child(child)
         pending = [child.monitor for child in children if child.monitor is not None and not child.monitor.done()]
         if pending:
-            _, unfinished = await asyncio.wait(pending, timeout=max(0, deadline - time.monotonic()))
+            remaining_seconds = max(0, deadline - time.monotonic())
+            _, unfinished = await asyncio.wait(pending, timeout=remaining_seconds)
             if unfinished:
                 raise WatchdogError("停止期限已到，仍有子进程尚未实际退出", "not_drained")
 
@@ -665,7 +697,8 @@ class Watchdog:
                 if self._platform_failed:
                     plugins = [child for child in self._children.values() if child.kind == "plugin"]
                     try:
-                        await self._stop_children(plugins, time.monotonic() + self._shutdown_timeout)
+                        shutdown_deadline = time.monotonic() + self._shutdown_timeout
+                        await self._stop_children(plugins, shutdown_deadline)
                     except WatchdogError as error:
                         self._error = str(error)
                         continue
@@ -674,7 +707,8 @@ class Watchdog:
                     if not platform.desired_running or not self._start_allowed(platform):
                         continue
                     try:
-                        await self._start_child(platform, time.monotonic() + self._phase_timeout)
+                        startup_deadline = time.monotonic() + self._phase_timeout
+                        await self._start_child(platform, startup_deadline)
                     except Exception as error:
                         self._error = str(error)
                         continue
@@ -686,35 +720,37 @@ class Watchdog:
                     if not self._start_allowed(child):
                         continue
                     try:
-                        await self._start_child(child, time.monotonic() + self._phase_timeout)
+                        startup_deadline = time.monotonic() + self._phase_timeout
+                        await self._start_child(child, startup_deadline)
                     except Exception as error:
                         self._error = str(error)
                 self._update_phase()
 
     async def pause_for_maintenance(self, include_platform=False, instances=None):
         """管理 hook 已持变更锁；保存临时运行意图后排空，失败时不授权覆盖文件。"""
-        snapshot = {"project_running": self._project_desired,
-                    "desired_instances": [child.name for child in self._children.values()
-                                          if child.kind == "plugin" and child.desired_running],
-                    "platform_paused": include_platform,
-                    "paused_instances": list(instances) if instances is not None else
-                                        [child.name for child in self._children.values() if child.kind == "plugin"]}
+        desired_instances = [child.name for child in self._children.values()
+                             if child.kind == "plugin" and child.desired_running]
+        paused_instances = list(instances) if instances is not None else [
+            child.name for child in self._children.values() if child.kind == "plugin"]
+        snapshot = MaintenanceSnapshot(project_running=self._project_desired, desired_instances=desired_instances,
+                                       platform_paused=include_platform, paused_instances=paused_instances)
         try:
             if include_platform:
                 await self._stop_project()
             else:
                 selected = [child for child in self._children.values() if child.kind == "plugin" and
-                            child.name in snapshot["paused_instances"]]
+                            child.name in snapshot.paused_instances]
                 for child in selected:
                     child.desired_running = False
-                await self._stop_children(selected, time.monotonic() + self._shutdown_timeout)
+                shutdown_deadline = time.monotonic() + self._shutdown_timeout
+                await self._stop_children(selected, shutdown_deadline)
         except BaseException:
             # 排空失败没有交付维护权，恢复原运行意图，旧进程的停止/退出事实仍保留。
-            self._project_desired = snapshot["project_running"]
-            self._children["platform"].desired_running = snapshot["project_running"]
+            self._project_desired = snapshot.project_running
+            self._children["platform"].desired_running = snapshot.project_running
             for child in self._children.values():
                 if child.kind == "plugin":
-                    child.desired_running = child.name in snapshot["desired_instances"]
+                    child.desired_running = child.name in snapshot.desired_instances
             self._changed.set()
             raise
         return snapshot
@@ -729,25 +765,28 @@ class Watchdog:
         if self._children["platform"].phase != "ready":
             raise WatchdogError("本机 Platform 尚未就绪", "unavailable")
         child.desired_running = True
-        await self._start_child(child, time.monotonic() + self._phase_timeout)
+        startup_deadline = time.monotonic() + self._phase_timeout
+        await self._start_child(child, startup_deadline)
         return self.status()
 
     async def restore_after_maintenance(self, snapshot):
         """重读角色及持久启用集；恢复操作前的临时意图，新增启用实例由管理端显式启动。"""
+        snapshot = replace(snapshot, desired_instances=list(snapshot.desired_instances),
+                           paused_instances=list(snapshot.paused_instances))
         await self.refresh_state()
-        self._project_desired = snapshot["project_running"]
+        self._project_desired = snapshot.project_running
         if not self._project_desired:
             return self.status()
         platform = self._children["platform"]
         platform.desired_running = True
         deadline = time.monotonic() + self._initial_timeout
-        if snapshot.get("platform_paused", True):
+        if snapshot.platform_paused:
             await self._start_after_backoff(platform, deadline)
-        paused = set(snapshot.get("paused_instances", snapshot["desired_instances"]))
+        paused = set(snapshot.paused_instances)
         plugins = []
         for child in self._children.values():
             if child.kind == "plugin":
-                child.desired_running = child.name in snapshot["desired_instances"] and \
+                child.desired_running = child.name in snapshot.desired_instances and \
                                         (self._available_instances is None or child.name in self._available_instances)
                 if child.desired_running and self._role == "control":
                     child.phase = "paused"

@@ -46,6 +46,50 @@ TEST(ExecutionContract, FrozenTargetsSelectExactReleaseWithoutWildcardMatching)
     EXPECT_EQ(std::find(releases.begin(), releases.end(), PluginRelease{"test.model", {}}), releases.end());
 }
 
+TEST(ExecutionContract, CompleteReportsCompareEveryDeliveryAndFailureField)
+{
+    using dcp::TaskDelivered;
+    using dcp::TaskReport;
+    using dcp::execution_contract::PayloadEncoding;
+    const TaskReport delivered{
+        TaskDelivered{PayloadEncoding::kJson, 17, {{"test.model", "1.0"}, "solve", "instance"}}, "完成"
+    };
+    EXPECT_EQ(delivered, delivered);
+    EXPECT_FALSE(delivered != delivered);
+
+    std::vector<TaskReport> changed(8, delivered);
+    std::get<TaskDelivered>(changed[0].value).encoding = PayloadEncoding::kBinary;
+    std::get<TaskDelivered>(changed[1].value).size += 1;
+    std::get<TaskDelivered>(changed[2].value).receipt.target.pluginId = "other.model";
+    std::get<TaskDelivered>(changed[3].value).receipt.target.version = "2.0";
+    std::get<TaskDelivered>(changed[4].value).receipt.operation = "other";
+    std::get<TaskDelivered>(changed[5].value).receipt.pluginInstanceId = "other-instance";
+    changed[6].message = "另一说明";
+    changed[7] = TaskReport::Failed(ExecutionCode::kTimeout, "完成");
+    for (const auto& report : changed) {
+        EXPECT_NE(delivered, report);
+        EXPECT_NE(report, delivered);
+        EXPECT_FALSE(report == delivered);
+    }
+
+    const TaskReport failed{
+        ExecutionFailure::Create(ExecutionCode::kTimeout, "诊断", 19, ExecutionFact::kMayContinue), "超时"
+    };
+    EXPECT_EQ(failed, failed);
+    EXPECT_FALSE(failed != failed);
+    changed.assign(5, failed);
+    std::get<ExecutionFailure>(changed[0].value).code = ExecutionCode::kTransportFailure;
+    std::get<ExecutionFailure>(changed[1].value).diagnostics = "其他诊断";
+    std::get<ExecutionFailure>(changed[2].value).externalCode.reset();
+    std::get<ExecutionFailure>(changed[3].value).fact = ExecutionFact::kNotStarted;
+    changed[4].message = "另一说明";
+    for (const auto& report : changed) {
+        EXPECT_NE(failed, report);
+        EXPECT_NE(report, failed);
+        EXPECT_FALSE(report == failed);
+    }
+}
+
 TEST(ExecutionContract, SuccessfulOutcomeOwnsOnlySuccessfulResult)
 {
     const ExecutionOutcome outcome = Success(R"({"result":1})", "完成");

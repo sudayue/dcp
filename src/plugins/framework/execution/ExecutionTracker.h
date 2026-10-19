@@ -69,6 +69,7 @@ public:
     ExecutionTrackerSnapshot Snapshot() const;
     /** @brief 准入前装配锁外的退出报告；true 表示上游接管事实，失败由账本保留并后台重试。
      * 排空后可撤销端口；端口及其借用必须覆盖 WaitReportsDrained 成功返回。
+     * 回调须有界返回，可查询账本，不得在回调内等待自身报告排空或销毁所属宿主。
      */
     void SetExitReporter(std::function<bool(execution_contract::ExecutionState, const std::string&)> reporter);
     /** @brief 在整代绝对期限内等待全部执行真实退出且事实被上游接管；Returned 或未知均不满足等待。 */

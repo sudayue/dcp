@@ -69,12 +69,26 @@ def process_stat(pid):
         if int(pid) <= 0:
             return None
         value = Path(f"/proc/{int(pid)}/stat").read_text()
+        # 去掉 pid/comm 后，Linux stat 的字段 3 是状态，字段 22 是以时钟 tick 计的启动时间。
         fields = value[value.rfind(")") + 2:].split()
-        if fields[0] == "Z":
+        process_state = fields[0]
+        start_ticks = fields[19]
+        if process_state == "Z":
             return None
-        return fields[19]
+        return start_ticks
     except (OSError, ValueError, TypeError, IndexError):
         return None
+
+
+@dataclass(frozen=True)
+class ProcessTarget:
+    """原生程序描述确定的启动目标；命令、配置和 PID 记录属于同一实例。"""
+
+    program: Path
+    command: list[str]
+    record_path: Path
+    config_path: Path
+    description: dict
 
 
 @dataclass(frozen=True)

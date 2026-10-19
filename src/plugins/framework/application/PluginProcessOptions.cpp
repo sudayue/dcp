@@ -52,7 +52,8 @@ PluginProcessOptions ReadPluginProcessOptions(
 
 void ValidatePluginProcessOptions(const PluginProcessOptions& options)
 {
-    net::RequireFixed("plugin.listen_endpoint", options.listenEndpoint, true);
+    constexpr bool kAllowWildcardListenAddress = true;
+    net::RequireFixed("plugin.listen_endpoint", options.listenEndpoint, kAllowWildcardListenAddress);
     net::RequireFixed("plugin.advertise_endpoint", options.advertiseEndpoint);
     if (!options.platformEndpoint.empty()) {
         net::RequireFixed("plugin.platform_endpoint", options.platformEndpoint);
@@ -64,26 +65,47 @@ void ValidatePluginProcessOptions(const PluginProcessOptions& options)
         throw std::invalid_argument("插件实例展示名超出长度或包含控制字符");
     }
     constexpr auto kMaxInteger = std::numeric_limits<int>::max();
-    if (options.rpcThreads == 0 || options.rpcThreads > static_cast<std::size_t>(kMaxInteger) ||
-        options.allowedThreads == 0 || options.maxLiveSessions == 0 || options.maxLiveSessions > 65536 ||
-        options.maxRetainedInputSize == 0 || options.maxCallInputSize == 0 ||
-        options.maxCallInputSize > options.maxRetainedInputSize || options.maxCallWindow == 0 ||
-        options.maxCallWindow > 1024 || options.payloadDirectory.empty() || options.maxPayloadCacheSize == 0 ||
-        options.maxPayloadCacheSize > static_cast<std::size_t>(kMaxInteger)) {
-        throw std::invalid_argument("插件 RPC 线程数或算法线程预算无效");
+    if (options.rpcThreads == 0 || options.rpcThreads > static_cast<std::size_t>(kMaxInteger)) {
+        throw std::invalid_argument("插件 rpcThreads 必须在 1 至 int 最大值范围内");
     }
-    for (const auto duration : {options.heartbeatInterval, options.registrationTimeout, options.shutdownTimeout}) {
+    if (options.allowedThreads == 0) {
+        throw std::invalid_argument("插件 allowedThreads 必须为正数");
+    }
+    if (options.maxLiveSessions == 0 || options.maxLiveSessions > 65536) {
+        throw std::invalid_argument("插件 maxLiveSessions 必须在 1 至 65536 范围内");
+    }
+    if (options.maxRetainedInputSize == 0 || options.maxCallInputSize == 0 ||
+        options.maxCallInputSize > options.maxRetainedInputSize) {
+        throw std::invalid_argument("插件 maxCallInputSize 与 maxRetainedInputSize 必须为正，且单次输入不得超过总额");
+    }
+    if (options.maxCallWindow == 0 || options.maxCallWindow > 1024) {
+        throw std::invalid_argument("插件 maxCallWindow 必须在 1 至 1024 范围内");
+    }
+    if (options.payloadDirectory.empty()) {
+        throw std::invalid_argument("插件 payloadDirectory 不得为空");
+    }
+    if (options.maxPayloadCacheSize == 0 || options.maxPayloadCacheSize > static_cast<std::size_t>(kMaxInteger)) {
+        throw std::invalid_argument("插件 maxPayloadCacheSize 必须在 1 至 int 最大值范围内");
+    }
+    for (const auto& [field, duration] :
+         {std::pair{"heartbeatInterval", options.heartbeatInterval},
+          std::pair{"registrationTimeout", options.registrationTimeout},
+          std::pair{"shutdownTimeout", options.shutdownTimeout}}) {
         if (duration.count() <= 0 || duration.count() > kMaxInteger) {
-            throw std::invalid_argument("插件心跳、注册或停止期限超出范围");
+            throw std::invalid_argument(std::string("插件 ") + field + " 必须在 1 至 int 最大值毫秒范围内");
         }
     }
-    if (options.executionTimeout.count() < 0 || options.executionTimeout.count() > kMaxInteger ||
-        options.registrationRetryBackoff.count() <= 0 || options.registrationRetryBackoff.count() > 30000) {
-        throw std::invalid_argument("插件执行看门狗或注册退避期限超出范围");
+    if (options.executionTimeout.count() < 0 || options.executionTimeout.count() > kMaxInteger) {
+        throw std::invalid_argument("插件 executionTimeout 必须在 0 至 int 最大值毫秒范围内");
     }
-    for (const auto limit : {options.maxRunning, options.maxInputSize, options.maxResultSize}) {
+    if (options.registrationRetryBackoff.count() <= 0 || options.registrationRetryBackoff.count() > 30000) {
+        throw std::invalid_argument("插件 registrationRetryBackoff 必须在 1 至 30000 毫秒范围内");
+    }
+    for (const auto& [field, limit] :
+         {std::pair{"maxRunning", options.maxRunning}, std::pair{"maxInputSize", options.maxInputSize},
+          std::pair{"maxResultSize", options.maxResultSize}}) {
         if (limit && (*limit == 0 || *limit > static_cast<std::size_t>(kMaxInteger))) {
-            throw std::invalid_argument("插件执行槽、输入或结果容量覆盖无效");
+            throw std::invalid_argument(std::string("插件 ") + field + " 容量覆盖必须在 1 至 int 最大值范围内");
         }
     }
 }

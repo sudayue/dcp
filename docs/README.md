@@ -10,6 +10,7 @@
 | [声学重设计实施方案](acoustic-redesign-plan.md) | 已合并的历史来源：原设计、Proto 与编制证据；后续进度见统一计划 |
 | [verification.md](verification.md) | 实际验证命令、结果与未覆盖范围 |
 | [readability.md](readability.md) | 日常代码可理解性、状态、资源与审查标准 |
+| [全域可读性整改实施台账](reviews/readability-2026-10-19.md) | R01～R34 实现、消费者、行为验证及剩余范围 |
 | [全域数据结构与 API 设计审查计划](DCP_1018_全域数据结构与API设计审查及整改计划.md) | 全域逐项台账、DCP整改与外部上游候选边界、代码证据及验收条件 |
 | [公共合同与执行链精简实施计划](DCP_1017_公共合同与执行链精简实施计划.md) | 请求/冻结选择与既往实施记录；第11节为2026-10-19校验归属、重复校验和展示名可选化的执行与验收台账 |
 | [公共合同与跨进程协议精简计划](DCP_1012_公共合同与跨进程协议精简实施计划.md) | 已合并的历史来源：原 C++/v10 设计与 S0/S1 检查点；后续进度见统一计划 |
@@ -26,7 +27,7 @@
 
 正式程序为dcp_platform、dcp_plugin_acoustic、dcp_plugin_model；安装组件为platform/acoustic/model。
 Platform按配置选择combined/control/execution，算法独立进程显式登记后启动。
-普通 HTTP 客户端向 `solve_prepared_field` 同步提交已准备物理 JSON，平台冻结最高在线发布，在同次响应返回 BTL1。
+普通 HTTP 客户端向 `calculate` 同步提交已准备物理 JSON，平台冻结最高在线发布，在同次响应返回 BTL1。
 
 ~~~bash
 ./scripts/build.sh debug

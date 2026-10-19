@@ -14,10 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check for banned patterns (std::cerr / std::cout)
-        run: |
-          ! grep -rn "std::cerr\|std::cout" src/ --include="*.cpp" --include="*.h" \
-            | grep -v "// .*std::cerr\|// .*std::cout\|^src/master/MasterApp.h"
+      - name: Check production output channels
+        run: python3 scripts/verify.py output
 
       - name: Install LLVM 18
         run: |

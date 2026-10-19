@@ -1,6 +1,6 @@
 /**
  * @file PluginCatalog.cpp
- * @brief Worker Plugin 唯一状态权威实现（C09.1-04 identity-only）
+ * @brief 执行节点插件实例、冻结身份、实时路由与容量信用的值规则。
  */
 
 #include "PluginCatalog.h"
@@ -72,8 +72,7 @@ RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command
         const auto& descriptor = instance.descriptor;
         if (live && descriptor.release.pluginId == command.advertisement.definition.release.pluginId &&
             ComparePluginVersions(descriptor.release.version, command.advertisement.definition.release.version) == 0 &&
-            (descriptor.release.version != command.advertisement.definition.release.version ||
-             descriptor.operations != command.advertisement.definition.operations)) {
+            !descriptor.HasSameReleaseContract(command.advertisement.definition)) {
             return {RegisterStatus::kConflict, "同语义版本的发布文本或业务合同不一致", {}};
         }
         if (instanceId != command.instanceId && instance.rpcEndpoint == command.rpcEndpoint) {

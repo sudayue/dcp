@@ -155,10 +155,8 @@ JobService::JobService(
         m_options.maxPayloadSize == 0) {
         throw std::invalid_argument("Job 执行端口、数量与字节容量无效");
     }
-    m_options.sweepInterval = std::clamp(
-        m_options.sweepInterval, std::chrono::milliseconds(1),
-        std::chrono::milliseconds(std::numeric_limits<std::int64_t>::max() / 1000)
-    );
+    const auto maxSweepInterval = std::chrono::milliseconds(std::numeric_limits<std::int64_t>::max() / 1000);
+    m_options.sweepInterval = std::clamp(m_options.sweepInterval, std::chrono::milliseconds(1), maxSweepInterval);
 }
 JobService::~JobService()
 {
@@ -223,29 +221,30 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
         const auto inputSize = prepared.inputData.size();
         bool accepted = false;
         try {
+            auto pendingInput = std::make_shared<payload::Payload>(std::move(prepared.inputData));
+            JobExecutor::TaskStart startTask = [this, jobId, pending = std::move(pendingInput)](TaskDone done) mutable {
+                // 一个完成对象同时覆盖结果写入与实际执行回调尾部。只共享对象，
+                // 不复制函数，也不因逻辑终态已写入而提前释放 JobExecutor 的在途凭证。
+                auto completion = std::make_shared<const TaskDone>(std::move(done));
+                TaskDone writeResult = [this, completion = std::move(completion)](TaskOutcome outcome) {
+                    m_resultWriter->Submit(std::move(outcome), completion);
+                };
+                return Dispatch(jobId, *pending, std::move(writeResult));
+            };
+            TaskDone completeTask = [this, jobId](TaskOutcome outcome) {
+                if (outcome.Code() == ExecutionCode::kTimeout || outcome.Code() == ExecutionCode::kCancelled ||
+                    outcome.Code() == ExecutionCode::kStopping) {
+                    m_coordinator.CancelRoot(jobId, outcome.Code());
+                }
+                m_coordinator.FinishRoot(jobId);
+                m_jobRegistry.CompleteTask(jobId, std::move(outcome));
+            };
+            std::function<void()> cancelPendingTask = [this, jobId] {
+                m_jobRegistry.FailPendingJob(jobId);
+                m_coordinator.FinishRoot(jobId);
+            };
             accepted = m_executor.TrySubmit(
-                [this, jobId,
-                 pending = std::make_shared<payload::Payload>(std::move(prepared.inputData))](TaskDone done) mutable {
-                    // 一个完成对象同时覆盖结果写入与实际执行回调尾部。只共享对象，
-                    // 不复制函数，也不因逻辑终态已写入而提前释放 JobExecutor 的在途凭证。
-                    auto completion = std::make_shared<const TaskDone>(std::move(done));
-                    return Dispatch(jobId, *pending, [this, completion = std::move(completion)](TaskOutcome outcome) {
-                        m_resultWriter->Submit(std::move(outcome), completion);
-                    });
-                },
-                [this, jobId](TaskOutcome outcome) {
-                    if (outcome.Code() == ExecutionCode::kTimeout || outcome.Code() == ExecutionCode::kCancelled ||
-                        outcome.Code() == ExecutionCode::kStopping) {
-                        m_coordinator.CancelRoot(jobId, outcome.Code());
-                    }
-                    m_coordinator.FinishRoot(jobId);
-                    m_jobRegistry.CompleteTask(jobId, std::move(outcome));
-                },
-                [this, jobId] {
-                    m_jobRegistry.FailPendingJob(jobId);
-                    m_coordinator.FinishRoot(jobId);
-                },
-                inputSize, jobId
+                std::move(startTask), std::move(completeTask), std::move(cancelPendingTask), inputSize, jobId
             );
         } catch (...) {
             m_coordinator.FinishRoot(jobId);

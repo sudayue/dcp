@@ -324,12 +324,11 @@ public:
             EXPECT_EQ(request->task_id(), metadata.binding.taskId);
             EXPECT_EQ(request->plugin_instance_id(), metadata.binding.pluginInstanceId);
             EXPECT_EQ(request->expected_node_instance_id(), instanceId);
-            auto status = protocol::v12::TaskReportReadStatus::kInvalid;
-            const auto report = protocol::v12::ReadTaskReport(
-                request->outcome(), metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, &status
+            const auto decoded = protocol::v12::ReadTaskReport(
+                request->outcome(), metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf
             );
-            if (status != protocol::v12::TaskReportReadStatus::kValid || !receivedReport ||
-                !SameReport(receivedReport.value(), report)) {
+            const auto* report = std::get_if<TaskReport>(&decoded);
+            if (!report || !receivedReport || !SameReport(receivedReport.value(), *report)) {
                 ++mismatchedReports;
                 changed.notify_all();
                 return;
@@ -341,14 +340,14 @@ public:
             if (dropFirstReport && attempt == 1) {
                 reported = applyDroppedReport;
                 if (reported) {
-                    confirmedReport = report;
+                    confirmedReport = *report;
                 }
                 changed.notify_all();
                 controller->SetFailed("模拟结果确认响应丢失");
                 return;
             }
             reported = true;
-            confirmedReport = report;
+            confirmedReport = *report;
             changed.notify_all();
         }
         response->set_accepted(true);

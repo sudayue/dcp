@@ -4,11 +4,11 @@
 # 此镜像固化编译工具链 + Conan 2 预编译依赖缓存（/root/.conan2），
 # 作为 Dockerfile.platform / Dockerfile.plugin-base 的 builder 阶段基础镜像。
 # 首次构建需联网（Conan 从 ConanCenter 拉取并编译依赖）；导出后离线环境 docker load 复用，
-# 后续 DCP 源码构建不再联网、不重新编译依赖。
+# 后续构建禁用 remote；仅编译器和配置匹配时复用 binary，缺包仍从缓存源码编译。
 #
 # 用法:
-#   ./docker/build_base_image.sh              # 默认构建 + 导出
-#   ./docker/build_base_image.sh --no-cache   # 全量重新构建
+#   ./docker/scripts/build_base_image.sh              # 默认构建 + 导出
+#   ./docker/scripts/build_base_image.sh --no-cache   # 全量重新构建
 #
 # 输出（docker/images/ 目录下）:
 #   dcp-build-base-20.04-amd64.tar.gz          # x86_64
@@ -37,7 +37,7 @@ esac
 
 OUTPUT="${PROJECT_DIR}/docker/images/dcp-build-base-20.04-${PKG_ARCH}.tar.gz"
 TAG="dcp-build-base:20.04-${PKG_ARCH}"
-CACHE_ARG=""
+CACHE_ARGS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -46,7 +46,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --no-cache)
-            CACHE_ARG="--no-cache"
+            CACHE_ARGS=(--no-cache)
             shift
             ;;
         -h|--help)
@@ -129,7 +129,7 @@ echo ""
 echo "--- 构建镜像 ---"
 cd "${PROJECT_DIR}"
 docker build \
-    ${CACHE_ARG} \
+    "${CACHE_ARGS[@]}" \
     --build-arg "CACHE_FILE=.cache/source/${CACHE_FILE_NAME}" \
     -t "${TAG}" \
     -f docker/Dockerfile.build-base \

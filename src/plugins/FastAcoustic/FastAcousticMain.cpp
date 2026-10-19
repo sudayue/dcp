@@ -25,8 +25,8 @@ DEFINE_string(plugin_db, "", "schema 10 静态身份库文件");
 DEFINE_bool(inspect, false, "输出插件登记描述");
 DEFINE_bool(verify, false, "核验固定发布与静态登记后退出");
 DEFINE_string(listen_endpoint, "", "本进程固定监听 endpoint");
-DEFINE_string(advertise_endpoint, "", "Worker 可以访问的实例 endpoint");
-DEFINE_string(platform_endpoint, "", "接收注册和续租的 Worker endpoint");
+DEFINE_string(advertise_endpoint, "", "Platform 执行节点可以访问的实例 endpoint");
+DEFINE_string(platform_endpoint, "", "接收注册和续租的 Platform 执行节点 endpoint");
 DEFINE_string(instance_name, "", "运维实例展示名");
 DEFINE_uint64(solver_threads, 1, "单次求解线程预算，支持 1 至 8");
 DEFINE_string(log_file, "plugins/acoustic/logs/acoustic.log", "实例日志文件");
@@ -63,10 +63,10 @@ acoustic::Configuration ReadConfiguration(
     return result;
 }
 
-bool VerifyIdentity(dcp::PluginDefinition& descriptor, std::string& error)
+bool VerifyIdentity(const std::filesystem::path& databasePath, dcp::PluginDefinition& descriptor, std::string& error)
 {
     const auto identity =
-        dcp::plugin::ResolvePluginRelease(FLAGS_plugin_db, descriptor.release.pluginId, descriptor.release.version);
+        dcp::plugin::ResolvePluginRelease(databasePath, descriptor.release.pluginId, descriptor.release.version);
     if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
         error = "内置声学发布身份校验失败：" + identity.message;
         return false;
@@ -79,10 +79,11 @@ bool VerifyIdentity(dcp::PluginDefinition& descriptor, std::string& error)
     return true;
 }
 std::optional<dcp::plugin::LoadedPlugin> Load(
-    dcp::PluginDefinition descriptor, const acoustic::Configuration& configuration, std::string& error
+    const std::filesystem::path& databasePath, dcp::PluginDefinition descriptor,
+    const acoustic::Configuration& configuration, std::string& error
 )
 {
-    if (!VerifyIdentity(descriptor, error)) {
+    if (!VerifyIdentity(databasePath, descriptor, error)) {
         return std::nullopt;
     }
     return acoustic::CreatePlugin(std::move(descriptor), configuration);
@@ -155,9 +156,10 @@ int Run()
     if (FLAGS_plugin_db.empty()) {
         throw std::invalid_argument("必须指定 Schema 10 的 plugin_db");
     }
+    const std::filesystem::path databasePath(FLAGS_plugin_db);
     std::string error;
     if (FLAGS_verify) {
-        if (!VerifyIdentity(descriptor, error)) {
+        if (!VerifyIdentity(databasePath, descriptor, error)) {
             std::cerr << error << '\n';
             return 1;
         }
@@ -185,8 +187,10 @@ int Run()
     options.operationCapabilities = {
         {descriptor.operations.front().name, descriptor.limits.maxInputSize, descriptor.limits.maxResultSize}
     };
-    auto loader = [descriptor = std::move(descriptor), configuration = std::move(*configuration)](std::string& failure
-                  ) { return Load(descriptor, configuration, failure); };
+    auto loader = [databasePath, descriptor = std::move(descriptor),
+                   configuration = std::move(*configuration)](std::string& failure) {
+        return Load(databasePath, descriptor, configuration, failure);
+    };
     return dcp::plugin::RunPluginProcess(std::move(options), std::move(loader), FLAGS_log_file);
 }
 }  // namespace

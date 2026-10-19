@@ -73,7 +73,8 @@ Join 同时等待 brpc 请求、接收读取器及应用持有的同步调用、
 
 两个 Server 共享进程 bthread 调度。platform.rpc_threads 是工作线程提示，HTTP Server 的 num_threads=0
 不额外提高提示，不代表线程隔离；容量由应用入口组、正文预算及结果存储下载额度控制。
-旧 worker_threads、max_queued_requests 和监听线程握手字段已退出实现，显式旧 YAML 线程/队列键（包括 null）报迁移错误。
-`platform.http.receive_timeout` 单位为毫秒，默认 60000，显式配置必须为正整数且不超过 `INT_MAX`，null 报错。
+旧 worker_threads、max_queued_requests 和监听线程握手字段已退出实现。YAML 只读取现行部署字段，
+旧线程/队列键以及 `platform.http.receive_timeout` 等策略键不再覆盖代码策略；未读取的键保持忽略。
+正文接收期限由 `HttpServerOptions::receiveTimeout` 固定为默认 60000 毫秒，直接构造选项时必须为正且不超过 `INT_MAX`。
 
 实际验证结果记录在 [验证约定](../../../docs/verification.md)，历史 cpp-httplib 结果不能替代新实现验收。

@@ -88,17 +88,17 @@ case "${MODE}" in
     debug)
         BUILD_TYPE="Debug"
         BUILD_DIR="${BUILD_ROOT}/debug"
-        CMAKE_EXTRA_ARGS="-DBUILD_TESTING=ON"
+        CMAKE_EXTRA_ARGS=(-DBUILD_TESTING=ON)
         ;;
     release)
         BUILD_TYPE="Release"
         BUILD_DIR="${BUILD_ROOT}/release"
-        CMAKE_EXTRA_ARGS="-DBUILD_TESTING=ON"
+        CMAKE_EXTRA_ARGS=(-DBUILD_TESTING=ON)
         ;;
     prod)
         BUILD_TYPE="Release"
         BUILD_DIR="${BUILD_ROOT}/release"
-        CMAKE_EXTRA_ARGS="-DBUILD_TESTING=OFF -DCMAKE_EXE_LINKER_FLAGS=-pthread"
+        CMAKE_EXTRA_ARGS=(-DBUILD_TESTING=OFF -DCMAKE_EXE_LINKER_FLAGS=-pthread)
         ;;
     *)
         usage
@@ -177,9 +177,9 @@ if [[ "${DCP_USE_OFFLINE_ENV:-1}" != "1" || -n "${CACHE_RESTORE_FILE}" ]]; then
     python3 "${ROOT_DIR}/scripts/build/dependencies.py" prepare
 fi
 # 离线模式：--cache-restore 或 DCP_OFFLINE=1 时添加 --no-remote
-CONAN_INSTALL_EXTRA=""
+CONAN_INSTALL_EXTRA=()
 if [[ -n "${CACHE_RESTORE_FILE}" ]] || [[ "${DCP_OFFLINE:-0}" == "1" ]]; then
-    CONAN_INSTALL_EXTRA="--no-remote"
+    CONAN_INSTALL_EXTRA=(--no-remote)
     echo "  (离线模式: --no-remote)"
 fi
 # 原生等级不截断源码构建输出；告警、错误和当前等级的日志实时显示并保存。
@@ -193,7 +193,7 @@ if ! conan install "${ROOT_DIR}" \
         -c:h="tools.build:jobs=${BUILD_JOBS}" \
         -c:b="tools.build:jobs=${BUILD_JOBS}" \
         --build=missing \
-        ${CONAN_INSTALL_EXTRA} 2>&1 | tee "${CONAN_INSTALL_LOG}"; then
+        "${CONAN_INSTALL_EXTRA[@]}" 2>&1 | tee "${CONAN_INSTALL_LOG}"; then
     echo "错误: conan install 失败，日志已保存: ${CONAN_INSTALL_LOG}"
     exit 1
 fi
@@ -204,7 +204,7 @@ cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \
     --log-level="${CMAKE_LOG_LEVEL}" \
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
     -DCMAKE_TOOLCHAIN_FILE="${BUILD_DIR}/conan_toolchain.cmake" \
-    ${CMAKE_EXTRA_ARGS} \
+    "${CMAKE_EXTRA_ARGS[@]}" \
     -DDCP_USE_CONAN=ON -G Ninja
 
 cmake --build "${BUILD_DIR}" -j"${BUILD_JOBS}" "${CMAKE_BUILD_OUTPUT_ARGS[@]}"

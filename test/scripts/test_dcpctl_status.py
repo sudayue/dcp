@@ -117,11 +117,14 @@ class StatusContractTest(unittest.TestCase):
         description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "platform_endpoint": "127.0.0.1:8000"}
         program = self.prefix / "plugins/custom/bin/program"
         record = self.prefix / "run/plugin-node.pid"
-        command = [str(program), "--config=" + str(self.prefix / "conf/node.yaml")]
+        config = self.prefix / "conf/node.yaml"
+        command = [str(program), "--config=" + str(config)]
         current_record = mock.Mock()
         current_record.is_managed.return_value = True
         current_record.as_dict.return_value = {"pid": 123}
-        with mock.patch.object(control, "target", return_value=(program, command, record, description)), \
+        selected_target = control.ProcessTarget(program=program, command=command, record_path=record,
+                                                config_path=config, description=description)
+        with mock.patch.object(control, "target", return_value=selected_target), \
              mock.patch.object(control.ProcessRecord, "read", return_value=current_record):
             rows = control.status(self.prefix, "plugin", "node")
         self.assertEqual(rows[0]["status"], "running")
@@ -138,9 +141,12 @@ class StatusContractTest(unittest.TestCase):
             (root / name).write_text(name + "\n")
         program = self.prefix / "plugins/custom/bin/program"
         record = self.prefix / "run/plugin-node.pid"
-        command = [str(program), "--config=" + str(root / "node.yaml")]
+        config = root / "node.yaml"
+        command = [str(program), "--config=" + str(config)]
         description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "platform_endpoint": "127.0.0.1:8000"}
-        with mock.patch.object(control, "target", return_value=(program, command, record, description)) as target:
+        selected_target = control.ProcessTarget(program=program, command=command, record_path=record,
+                                                config_path=config, description=description)
+        with mock.patch.object(control, "target", return_value=selected_target) as target:
             rows = control.status(self.prefix, "plugins", None)
         target.assert_called_once_with(self.prefix, "plugin", "node")
         self.assertEqual([row["instance_name"] for row in rows], ["node"])

@@ -449,7 +449,7 @@ void TaskCoordinator::Impl::BindCall(
     const auto& target = call->target;
     const std::string taskId = child ? child->taskId : root.rootTaskId;
     const auto task = root.tree.Find(taskId);
-    const dcp::PluginRelease selectedRelease{target.descriptor.release.pluginId, target.descriptor.release.version};
+    const auto& selectedRelease = target.descriptor.release;
     if (task == root.tree.End() || task->release != selectedRelease ||
         task->operation != platform::TaskOperation{operation.name, operation.kind}) {
         throw std::runtime_error("选择的发布和操作与已准入任务不符");
@@ -500,8 +500,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(const std::string& jo
     if (release == frozen.end() || release->second != prepared.selected.selection.release) {
         return ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "根调用不属于准备时冻结的最高在线发布");
     }
-    const auto selection =
-        dcp::PluginSelection{prepared.selected.selection.release, prepared.selected.selection.operation};
+    const auto& selection = prepared.selected.selection;
     // Job 预留与任务树冻结之间目录可能变化，仍通过精确索引复核，不复制全目录。
     const auto admission = m_impl->nodes.CheckAdmission(selection, prepared.inputData.size());
     const auto* operation = std::get_if<PluginOperation>(&admission);
@@ -512,7 +511,11 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(const std::string& jo
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     if (m_impl->closed || m_impl->roots.size() >= m_impl->options.maxRootTrees ||
         m_impl->taskRecords + m_impl->preparingChildren >= m_impl->options.maxTaskRecords ||
-        m_impl->taskRoots.count(jobId) != 0 || !m_impl->roots.emplace(jobId, std::move(root)).second) {
+        m_impl->taskRoots.count(jobId) != 0) {
+        return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务树准入已关闭或容量已满");
+    }
+    const bool rootInserted = m_impl->roots.emplace(jobId, std::move(root)).second;
+    if (!rootInserted) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务树准入已关闭或容量已满");
     }
     ++m_impl->taskRecords;
@@ -1085,15 +1088,14 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
                 }
                 std::variant<platform::ChildTaskAdmission, platform::TaskAdmissionFailure> admitted;
                 try {
-                    admitted = root->tree.AdmitChild(
-                        {caller,
-                         childId,
-                         metadata.request.requestId,
-                         selected.release,
-                         {operation.name, operation.kind},
-                         deadline},
-                        TaskTimePoint::clock::now()
-                    );
+                    platform::ChildTaskRequest childRequest;
+                    childRequest.callerTaskId = caller;
+                    childRequest.taskId = childId;
+                    childRequest.requestId = metadata.request.requestId;
+                    childRequest.release = selected.release;
+                    childRequest.operation = {operation.name, operation.kind};
+                    childRequest.deadline = deadline;
+                    admitted = root->tree.AdmitChild(std::move(childRequest), TaskTimePoint::clock::now());
                     if (auto* failure = std::get_if<platform::TaskAdmissionFailure>(&admitted)) {
                         throw std::invalid_argument(AdmissionFailure(*failure).message);
                     }

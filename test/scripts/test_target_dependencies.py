@@ -28,6 +28,15 @@ def graph_with_edges(edges=()):
 
 
 class TargetDependenciesTest(unittest.TestCase):
+    def test_compile_record_names_relative_object_and_source_without_checking_policy(self):
+        entry = {"directory": "/tmp/dcp-build", "file": "/workspace/dcp/State.cpp",
+                 "command": 'c++ -I"/tmp/headers with spaces" -o CMakeFiles/dcp_platform_job.dir/State.cpp.o -c State.cpp'}
+        record = CHECKER.compile_record(entry)
+        self.assertEqual(record.target, "dcp_platform_job")
+        self.assertEqual(record.source_path, Path(entry["file"]))
+        self.assertEqual(record.object_path, Path("/tmp/dcp-build/CMakeFiles/dcp_platform_job.dir/State.cpp.o"))
+        self.assertIn("-I/tmp/headers with spaces", record.arguments)
+
     def test_new_production_file_cannot_bypass_declared_module_roles(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -111,12 +120,13 @@ class TargetDependenciesTest(unittest.TestCase):
             output = build_dir / "CMakeFiles/dcp_platform_job.dir/Job.cpp.o"
             output.parent.mkdir(parents=True)
             output.touch()
-            entry = {"directory": directory, "command": f"c++ -o {output} -c Job.cpp"}
+            entry = {"directory": directory, "file": str(ROOT / "src/platform/job/Job.cpp"),
+                     "command": f"c++ -o {output} -c Job.cpp"}
             dependencies = f"{output}: #deps 1, deps mtime 1 (VALID)\n    {ROOT}/build/generated/task_execution.pb.h\n"
             with mock.patch.object(CHECKER, "run_tool", return_value=dependencies):
-                self.assertTrue(CHECKER.check_runtime_headers([entry], build_dir))
+                self.assertTrue(CHECKER.check_runtime_headers([CHECKER.compile_record(entry)], build_dir))
             output.unlink()
-            self.assertTrue(CHECKER.check_runtime_headers([entry], build_dir))
+            self.assertTrue(CHECKER.check_runtime_headers([CHECKER.compile_record(entry)], build_dir))
 
     def test_shared_data_targets_are_narrow_and_never_link_platform_or_business(self):
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
@@ -369,12 +379,12 @@ class TargetDependenciesTest(unittest.TestCase):
             output = root / f"CMakeFiles/{target}.dir/InputContract.cpp.o"
             entry = {"file": str(root / "InputContract.cpp"), "command": f"c++ -o {output} -c InputContract.cpp",
                      "directory": directory, "output": str(output)}
-            missing = CHECKER.check_acoustic_headers([entry], root)
+            missing = CHECKER.check_acoustic_headers([CHECKER.compile_record(entry)], root)
             self.assertTrue(any("缺少FastAcoustic已编译对象" in error for error in missing))
             output.parent.mkdir(parents=True)
             output.touch()
             with mock.patch.object(CHECKER, "run_tool", return_value="missing dependencies"):
-                invalid = CHECKER.check_acoustic_headers([entry], root)
+                invalid = CHECKER.check_acoustic_headers([CHECKER.compile_record(entry)], root)
             self.assertTrue(any("缺少FastAcoustic实际编译依赖" in error for error in invalid))
 
     def test_duplicate_production_source_ownership_fails(self):

@@ -27,6 +27,8 @@ namespace {
 constexpr std::size_t kWriteChunkBytes = 64 * 1024;
 constexpr std::size_t kMaxWriteBytes = 1024 * 1024;
 constexpr std::string_view kResultPrefix = "Result-";
+constexpr std::size_t kUuidTextBytes = 36;
+constexpr std::size_t kResultSuffixBytes = 4;
 
 std::string StorageError(std::string_view action)
 {
@@ -98,11 +100,13 @@ struct StoredFile
 
 bool IsManagedName(std::string_view name)
 {
-    if (name.size() != kResultPrefix.size() + 36 + 4 || name.substr(0, kResultPrefix.size()) != kResultPrefix) {
+    // 只接纳 Result-<规范 UUID v4>.tmp/.bin，布局变化不能扩大旧代清理范围。
+    if (name.size() != kResultPrefix.size() + kUuidTextBytes + kResultSuffixBytes ||
+        name.substr(0, kResultPrefix.size()) != kResultPrefix) {
         return false;
     }
-    const auto suffix = name.substr(name.size() - 4);
-    return (suffix == ".tmp" || suffix == ".bin") && IsValidUuid(name.substr(kResultPrefix.size(), 36));
+    const auto suffix = name.substr(name.size() - kResultSuffixBytes);
+    return (suffix == ".tmp" || suffix == ".bin") && IsValidUuid(name.substr(kResultPrefix.size(), kUuidTextBytes));
 }
 
 bool CleanupOrphans(int directoryDescriptor)
@@ -264,10 +268,9 @@ bool FileLease::Read(std::size_t offset, char* buffer, std::size_t length, std::
     }
     const auto expected = std::min(length, Size() - offset);
     while (bytesRead < expected) {
-        const auto readBytes = pread(
-            m_impl->reader.Get(), buffer + bytesRead, std::min(kWriteChunkBytes, expected - bytesRead),
-            static_cast<off_t>(offset + bytesRead)
-        );
+        const auto chunkBytes = std::min(kWriteChunkBytes, expected - bytesRead);
+        const auto fileOffset = static_cast<off_t>(offset + bytesRead);
+        const auto readBytes = pread(m_impl->reader.Get(), buffer + bytesRead, chunkBytes, fileOffset);
         if (readBytes < 0 && errno == EINTR) {
             continue;
         }
@@ -571,7 +574,7 @@ FileWriteResult FileStore::BeginWrite(const std::string& objectId, std::size_t l
         file->temporaryCreated = true;
         return FileWriter(std::move(writer));
     } catch (const std::exception& error) {
-        // 包括摘要初始化和捕获分配失败；只撤销本次领取的登记，不影响同名新对象。
+        // 分配或创建文件失败只撤销本次领取的登记，不影响同名新对象。
         m_impl->Erase(objectId, file);
         return FileFailure{FileCode::kStorageError, "开始载荷写入异常：" + std::string(error.what())};
     } catch (...) {

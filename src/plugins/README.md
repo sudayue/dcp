@@ -1,6 +1,7 @@
 # plugins — 插件子系统
 
-framework 提供作者接口、统一执行入口、登记会话与进程装配；acoustic 与 model 是正式独立进程。
+framework 提供作者接口、统一执行入口、登记会话与进程装配；FastAcoustic 与 model 是正式独立插件实现，
+分别生成 dcp_plugin_acoustic 与 dcp_plugin_model 进程。
 源码按具体插件业务和加载器组织；公共合同不维护 Builtin/External 来源分类。
 
 具体执行器依赖作者接口与领域实现，具体 Main 选择加载器并调用 PluginHostApp。

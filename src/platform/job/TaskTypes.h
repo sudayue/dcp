@@ -1,6 +1,6 @@
 /**
  * @file TaskTypes.h
- * @brief Worker 同步计算内部类型
+ * @brief 控制端根调用准备及任务协调运维快照值。
  */
 
 #ifndef DCP_PLATFORM_JOB_TASK_TYPES_H

@@ -41,6 +41,8 @@ WorkflowCall 属于插件 framework，直接拥有待选择子调用字节；父
 首次下发交付建立任务所需事实；后续领取使用任务引用。正式成功拥有有效载荷与实际实例回执，
 失败拥有错误码、诊断和执行事实；候选结果留在插件 framework。返回、取消和真正排空分别表达。
 TaskReport 只记录交付的编码、真实长度、回执或失败，TaskOutcome 在 transport 持有本地正文。
+ExecutionReceipt、ExecutionFailure、TaskDelivered 和 TaskReport 的完整相等在此维护，包含说明和全部失败事实；
+冻结合同匹配、容量、错误码归一化及通配规则仍属于各自业务入口。
 任务树、状态更新、线程和生命周期不进入公共合同。
 
 数据成员不含单位后缀。inputSize、maxInputSize、maxQueuedSize 和 maxResultSize 使用字节，

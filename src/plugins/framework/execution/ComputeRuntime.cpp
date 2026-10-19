@@ -446,7 +446,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             condition.notify_all();
         }
         if (fault) {
-            options.shutdown->Request(options.shutdownTimeout, true);
+            constexpr bool kRuntimeFault = true;
+            options.shutdown->Request(options.shutdownTimeout, kRuntimeFault);
         }
         const bool completionDelivered = bool(completion);
         if (completionDelivered) {
@@ -609,8 +610,10 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             if (hasCompletion) {
                 auto result = CallExpired(executionMayContinue);
                 if (fault) {
+                    constexpr bool kExecutionMayContinue = true;
                     result = ExecutorOutcome::Failed(
-                        ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态", {}, std::nullopt, true
+                        ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态", {}, std::nullopt,
+                        kExecutionMayContinue
                     );
                 }
                 expired->MarkTimedOut();
@@ -619,7 +622,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             condition.notify_all();
             lock.unlock();
             if (fault) {
-                options.shutdown->Request(options.shutdownTimeout, true);
+                constexpr bool kRuntimeFault = true;
+                options.shutdown->Request(options.shutdownTimeout, kRuntimeFault);
             }
             if (fault) {
                 FailOutstanding();

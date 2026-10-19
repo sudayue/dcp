@@ -190,7 +190,8 @@ class ModelCliTest(unittest.TestCase):
         result = self.run_model(f"--plugin_db={self.database}", "--listen_endpoint=127.0.0.1:1",
                                 "--advertise_endpoint=127.0.0.1:1", "--max_running=2")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("容量覆盖不得超过发布声明", result.stderr + (self.root / "logs/model.log").read_text())
+        self.assertIn("maxRunning 实例容量覆盖 2 不得超过发布声明 1",
+                      result.stderr + (self.root / "logs/model.log").read_text())
 
     def test_metadata_embedded_nul_rejected_without_loading_prefix_path_or_symbol(self):
         for key, value in [("name", "模型\0别名"), ("model_version", "V1.5\0别名"),

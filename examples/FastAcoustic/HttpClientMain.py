@@ -124,11 +124,16 @@ def read_input(path):
 def decode_field(body, deadline):
     if not HEADER_BYTES <= len(body) <= RESULT_BYTES:
         raise ValueError("BTL1 头不完整或容量无效")
-    magic, version, size, nrz, nrr, threads, scalar, flags, payload = struct.unpack_from("<4sHHIIIHHQ", body)
-    if (magic, version, size, scalar, flags) != (b"BTL1", 1, HEADER_BYTES, 1, 0):
+    magic, version, header_bytes, nrz, nrr, threads, scalar_type, flags, payload_bytes = struct.unpack_from(
+        "<4sHHIIIHHQ", body
+    )
+    if (magic, version, header_bytes, scalar_type, flags) != (b"BTL1", 1, HEADER_BYTES, 1, 0):
         raise ValueError("BTL1 头不支持")
     cells = nrz * nrr
-    if not nrz or not nrr or not 1 <= threads <= 8 or cells > MAX_CELLS or payload != cells * 8 or len(body) != size + payload:
+    if not nrz or not nrr or not 1 <= threads <= 8 or cells > MAX_CELLS:
+        raise ValueError("BTL1 网格、线程数或完整场长度无效")
+    expected_payload_bytes = cells * 8
+    if payload_bytes != expected_payload_bytes or len(body) != header_bytes + payload_bytes:
         raise ValueError("BTL1 网格、线程数或完整场长度无效")
     for index, (value,) in enumerate(struct.iter_unpack("<d", memoryview(body)[HEADER_BYTES:])):
         if not math.isfinite(value):

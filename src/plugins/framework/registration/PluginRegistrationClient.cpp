@@ -1,5 +1,5 @@
 /** @file PluginRegistrationClient.cpp
- * @brief v12 控制面字段和响应版本校验。
+ * @brief v12 登记广告、续租消息的线上适配及有限响应读取。
  */
 
 #include "PluginRegistrationClient.h"
@@ -41,7 +41,9 @@ RegistrationTransport PreparePluginRegistration(
     transport.registerPlugin = [options, request = std::move(registration)] {
         brpc::Channel channel;
         if (!InitChannel(options, channel)) {
-            return RegistrationAttempt{false, false, "初始化 Worker 注册 Channel 失败"};
+            RegistrationAttempt attempt;
+            attempt.message = "初始化 Platform 注册 Channel 失败";
+            return attempt;
         }
         common::v12::RegisterPluginResponse response;
         brpc::Controller controller;
@@ -49,16 +51,22 @@ RegistrationTransport PreparePluginRegistration(
         node::v12::PluginRegistrationService_Stub stub(&channel);
         stub.RegisterPlugin(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
-            return RegistrationAttempt{false, false, controller.ErrorText()};
+            RegistrationAttempt attempt;
+            attempt.message = controller.ErrorText();
+            return attempt;
         }
-        return RegistrationAttempt{
-            true, response.success(), response.message().substr(0, protocol::v12::kMaxMessageBytes)
-        };
+        RegistrationAttempt attempt;
+        attempt.transportSucceeded = true;
+        attempt.accepted = response.success();
+        attempt.message = response.message().substr(0, protocol::v12::kMaxMessageBytes);
+        return attempt;
     };
     transport.heartbeat = [options = std::move(options), request = std::move(heartbeat)] {
         brpc::Channel channel;
         if (!InitChannel(options, channel)) {
-            return RegistrationAttempt{false, false, "初始化 Worker 续租 Channel 失败"};
+            RegistrationAttempt attempt;
+            attempt.message = "初始化 Platform 续租 Channel 失败";
+            return attempt;
         }
         common::v12::PluginHeartbeatResponse response;
         brpc::Controller controller;
@@ -66,9 +74,14 @@ RegistrationTransport PreparePluginRegistration(
         node::v12::PluginRegistrationService_Stub stub(&channel);
         stub.PluginHeartbeat(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
-            return RegistrationAttempt{false, false, controller.ErrorText()};
+            RegistrationAttempt attempt;
+            attempt.message = controller.ErrorText();
+            return attempt;
         }
-        return RegistrationAttempt{true, response.registered(), {}};
+        RegistrationAttempt attempt;
+        attempt.transportSucceeded = true;
+        attempt.accepted = response.registered();
+        return attempt;
     };
     return transport;
 }

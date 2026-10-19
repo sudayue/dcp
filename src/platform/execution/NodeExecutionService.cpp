@@ -43,23 +43,6 @@ timespec WallDeadline(node_execution::TimePoint deadline)
     };
 }
 
-bool SameReport(const TaskReport& left, const TaskReport& right)
-{
-    if (left.value.index() != right.value.index() || left.message != right.message) {
-        return false;
-    }
-    if (const auto* delivered = std::get_if<TaskDelivered>(&left.value)) {
-        const auto& repeated = std::get<TaskDelivered>(right.value);
-        return delivered->encoding == repeated.encoding && delivered->size == repeated.size &&
-               delivered->receipt.target == repeated.receipt.target &&
-               delivered->receipt.operation == repeated.receipt.operation &&
-               delivered->receipt.pluginInstanceId == repeated.receipt.pluginInstanceId;
-    }
-    const auto& failure = std::get<execution_contract::ExecutionFailure>(left.value);
-    const auto& repeated = std::get<execution_contract::ExecutionFailure>(right.value);
-    return failure.code == repeated.code && failure.fact == repeated.fact &&
-           failure.diagnostics == repeated.diagnostics && failure.externalCode == repeated.externalCode;
-}
 }  // namespace
 
 struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
@@ -180,6 +163,13 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     };
     struct LocalTask
     {
+        enum class ResultConfirmation
+        {
+            kRejected,
+            kAlreadyConfirmed,
+            kConfirmed,
+        };
+
         LocalTask() = default;
         LocalTask(
             const execution_contract::ExecutionAssignment& metadata, const node_execution::PluginTarget& target,
@@ -249,31 +239,50 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         }
         std::shared_ptr<Task> LockTask() const { return m_task.lock(); }
         std::function<void()> TakeDeliveryCancel() { return std::exchange(m_cancelDelivery, {}); }
-        const TaskReport* ResultReport() const
-        {
-            if (m_delivery == TaskDeliveryState::kReported && m_deliveredReport) {
-                return &m_deliveredReport.value();
-            }
-            return nullptr;
-        }
         const std::optional<TaskReport>& DeliveredReport() const { return m_deliveredReport; }
-        const std::optional<ExecutionCode>& ClassifiedFailureCode() const { return m_classifiedFailureCode; }
         void RecordClassifiedFailure(ExecutionCode code)
         {
             if (!m_classifiedFailureCode && !m_deliveredReport) {
                 m_classifiedFailureCode = code;
             }
         }
-        void RecordDelivered(const TaskReport& result)
+        bool AcceptDeliveredReport(const TaskReport& result)
         {
+            if (!m_executionClaimed || !MatchesResult(result)) {
+                return false;
+            }
             if (!m_deliveredReport) {
                 m_deliveredReport = result;
                 if (m_delivery != TaskDeliveryState::kCancelled) {
                     m_delivery = TaskDeliveryState::kResultReceived;
                 }
             }
+            Complete(result.Code(), result.WasNotStarted());
+            return true;
         }
-        void ConfirmResultReport() { m_delivery = TaskDeliveryState::kReported; }
+        ResultConfirmation ConfirmResultReport(TaskReport& result)
+        {
+            if (!m_executionClaimed || !MatchesResult(result)) {
+                return ResultConfirmation::kRejected;
+            }
+            if (m_classifiedFailureCode) {
+                if (result.Code() != *m_classifiedFailureCode) {
+                    return ResultConfirmation::kRejected;
+                }
+                std::get<execution_contract::ExecutionFailure>(result.value).code = ExecutionCode::kUnavailable;
+            }
+            if (m_delivery == TaskDeliveryState::kReported && m_deliveredReport) {
+                return *m_deliveredReport == result ? ResultConfirmation::kAlreadyConfirmed
+                                                    : ResultConfirmation::kRejected;
+            }
+            if ((m_delivery != TaskDeliveryState::kResultReceived && m_delivery != TaskDeliveryState::kCancelled) ||
+                !m_deliveredReport || *m_deliveredReport != result) {
+                return ResultConfirmation::kRejected;
+            }
+            m_delivery = TaskDeliveryState::kReported;
+            Complete(result.Code(), result.WasNotStarted());
+            return ResultConfirmation::kConfirmed;
+        }
         bool IsClosed() const { return m_logicalClosed || m_stopReason.has_value(); }
         bool ExecutionClaimed() const { return m_executionClaimed; }
         void RecordPluginReport() { m_pluginReportedExit = true; }
@@ -358,6 +367,22 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         node_execution::TimePoint lastChecked = node_execution::TimePoint::min();
 
     private:
+        bool MatchesResult(const TaskReport& result) const
+        {
+            if (const auto* delivered = std::get_if<TaskDelivered>(&result.value)) {
+                return delivered->encoding == outputEncoding && delivered->size <= maxResultSize &&
+                       delivered->receipt.target == selection.release &&
+                       delivered->receipt.operation == selection.operation &&
+                       delivered->receipt.pluginInstanceId == token.instanceId;
+            }
+            return result.Code() != ExecutionCode::kSucceeded;
+        }
+
+        // 账本锁维护以下独立事实，不能按投递阶段推导真实执行退出：
+        // delivery：授权前可取消，取消后仍可接管完整报告；Reported 只表示原报告确认。
+        // logicalClosed：业务调用权限关闭，迟到确认不能改写已确定的 terminalCode。
+        // phase / transportDrained：两者均退出才释放预留和 Compute 信用。
+        // reportAcknowledged / pluginReportedExit：控制端确认与插件主动退出报告均满足后才能回收已授权记录。
         bool m_executionClaimed = false;
         bool m_pluginReportedExit = false;
         bool m_reportAcknowledged = false;
@@ -964,7 +989,13 @@ std::variant<execution_contract::ExecutionBinding, ExecutionOutcome> NodeExecuti
     const std::string& taskId, const std::string& requesterInstanceId
 ) const
 {
-    Impl::LocalTask binding;
+    struct CallerSnapshot
+    {
+        execution_contract::ExecutionBinding binding;
+        node_execution::RuntimeToken token;
+        node_execution::TimePoint deadline;
+    };
+    CallerSnapshot snapshot;
     {
         std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
         const auto found = m_impl->tasks.find(taskId);
@@ -974,18 +1005,21 @@ std::variant<execution_contract::ExecutionBinding, ExecutionOutcome> NodeExecuti
             (!requesterInstanceId.empty() && requesterInstanceId != found->second.token.instanceId)) {
             return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "本机父任务未登记、已关闭或调用实例不符");
         }
-        binding = found->second;
+        const auto& record = found->second;
+        snapshot.binding = {
+            record.taskId, record.rootTaskId, record.controlInstanceId, m_impl->nodeInstanceId, record.token.instanceId
+        };
+        snapshot.token = record.token;
+        snapshot.deadline = record.deadline;
     }
-    if (node_execution::TimePoint::clock::now() >= binding.deadline) {
+    if (node_execution::TimePoint::clock::now() >= snapshot.deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "本机父执行期限已到");
     }
-    if (!m_impl->controlInstanceId || binding.controlInstanceId != m_impl->controlInstanceId() ||
-        !m_impl->plugins.IsCurrent(binding.token)) {
+    if (!m_impl->controlInstanceId || snapshot.binding.controlInstanceId != m_impl->controlInstanceId() ||
+        !m_impl->plugins.IsCurrent(snapshot.token)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "父插件或控制进程代次已失效");
     }
-    return execution_contract::ExecutionBinding{
-        binding.taskId, binding.rootTaskId, binding.controlInstanceId, m_impl->nodeInstanceId, binding.token.instanceId
-    };
+    return std::move(snapshot.binding);
 }
 std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(dcp::TaskStreamChildRequest& invocation) const
 {
@@ -1218,22 +1252,13 @@ void NodeExecutionService::Task::RecordDelivery(TaskReport report)
     const auto& metadata = Metadata();
     std::lock_guard<bthread::Mutex> lock(owner->mutex);
     const auto found = owner->tasks.find(metadata.binding.taskId);
-    if (found == owner->tasks.end() || !found->second.ExecutionClaimed()) {
+    if (found == owner->tasks.end()) {
         return;
     }
     auto& record = found->second;
-    if (const auto* delivered = std::get_if<TaskDelivered>(&report.value)) {
-        if (delivered->encoding != record.outputEncoding || delivered->size > record.maxResultSize ||
-            delivered->receipt.target != record.selection.release ||
-            delivered->receipt.operation != record.selection.operation ||
-            delivered->receipt.pluginInstanceId != record.token.instanceId) {
-            return;
-        }
-    } else if (report.Code() == ExecutionCode::kSucceeded) {
+    if (!record.AcceptDeliveredReport(report)) {
         return;
     }
-    record.RecordDelivered(report);
-    record.Complete(report.Code(), report.WasNotStarted());
     owner->condition.notify_all();
 }
 std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecutionService::PrepareTask(
@@ -1258,7 +1283,11 @@ bool NodeExecutionService::BeginDelivery(std::shared_ptr<Task> task, std::functi
     if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
         found->second.IsClosed() || found->second.Delivery() != TaskDeliveryState::kPrepared ||
         found->second.token.instanceId != target.instanceId ||
-        node_execution::TimePoint::clock::now() >= found->second.deadline || !task->Begin()) {
+        node_execution::TimePoint::clock::now() >= found->second.deadline) {
+        return false;
+    }
+    const bool deliveryStarted = task->Begin();
+    if (!deliveryStarted) {
         return false;
     }
     found->second.BeginDelivery(task, std::move(cancelDelivery));
@@ -1287,38 +1316,17 @@ bool NodeExecutionService::ReportTaskResult(
     {
         std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
         const auto found = m_impl->tasks.find(taskId);
-        if (found == m_impl->tasks.end() || found->second.token.instanceId != pluginInstanceId ||
-            !found->second.ExecutionClaimed()) {
+        if (found == m_impl->tasks.end() || found->second.token.instanceId != pluginInstanceId) {
             return false;
         }
         auto& record = found->second;
-        if (const auto* delivered = std::get_if<TaskDelivered>(&report.value)) {
-            if (delivered->encoding != record.outputEncoding || delivered->size > record.maxResultSize ||
-                delivered->receipt.target != record.selection.release ||
-                delivered->receipt.operation != record.selection.operation ||
-                delivered->receipt.pluginInstanceId != pluginInstanceId) {
-                return false;
-            }
-        } else if (report.Code() == ExecutionCode::kSucceeded) {
+        const auto confirmation = record.ConfirmResultReport(confirmedReport);
+        if (confirmation == Impl::LocalTask::ResultConfirmation::kRejected) {
             return false;
         }
-        if (const auto originalCode = record.ClassifiedFailureCode()) {
-            if (report.Code() != *originalCode) {
-                return false;
-            }
-            std::get<execution_contract::ExecutionFailure>(confirmedReport.value).code = ExecutionCode::kUnavailable;
+        if (confirmation == Impl::LocalTask::ResultConfirmation::kAlreadyConfirmed) {
+            return true;
         }
-        if (const auto* original = record.ResultReport()) {
-            return SameReport(*original, confirmedReport);
-        }
-        const auto& deliveredReport = record.DeliveredReport();
-        if ((record.Delivery() != TaskDeliveryState::kResultReceived &&
-             record.Delivery() != TaskDeliveryState::kCancelled) ||
-            !deliveredReport || !SameReport(deliveredReport.value(), confirmedReport)) {
-            return false;
-        }
-        record.ConfirmResultReport();
-        record.Complete(confirmedReport.Code(), confirmedReport.WasNotStarted());
         task = record.LockTask();
         deliveryCapture = record.TakeDeliveryCancel();
         if (record.CanDiscard()) {

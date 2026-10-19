@@ -14,7 +14,7 @@ ModelLibrary 直接拥有动态库句柄、导出函数和 ABI；释放实现留
 
 发布按逻辑插件身份和包版本登记；加载时校验实际算法路径、架构、ABI 和导出符号。
 
-当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 v12 RPC 订阅 Platform 执行节点任务；静态身份由 ResolvePluginRelease 从 Schema 10 plugin.db 只读查询。
+当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 v12 RPC 接收 Platform 执行节点正向交付的任务；静态身份由 ResolvePluginRelease 从 Schema 10 plugin.db 只读查询。
 实例 YAML 明确 model_dir、plugin_id、instance_name 和端点；plugin_id 必须选择权威目录组合身份，包版本来自实际元数据，instance_name 只用于展示。
 `--describe_config` 返回当前配置选择的 `plugin_id` 和 `instance_name`，不加载模型或访问静态登记库；运维表据此区分同插件多实例。
 其余公开设置只有 plugin_db、payload_directory、log_file、enabled_operations 和 max_running。
@@ -37,7 +37,7 @@ model.invoke 的描述及 JSON 执行校验共用 ModelContract；包格式和 s
 ./build/debug/bin/dcp_plugin_model --config=/path/to/model-instance.yaml
 ~~~
 
-实际包的登记、导入和安装见 [接口参考](../../../../docs/reference.md)。历史 P2 计划保留在整改归档，不作为当前设计依据。
+实际包的登记、导入和安装见 [接口参考](../../../docs/reference.md)。历史 P2 计划保留在整改归档，不作为当前设计依据。
 
 Model 宿主在加载动态库前要求静态发布的 `adapter=model`；其它合法身份不能借用该宿主装载。
 包对象只保留实际加载/发布所需事实，目录是读取时局部变量，不保存派生名称或无消费者算法列表。

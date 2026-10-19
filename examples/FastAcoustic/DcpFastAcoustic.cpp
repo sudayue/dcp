@@ -86,17 +86,32 @@ size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, in
         }
         return value;
     };
-    // 按线上小端格式读取，不能把响应强转为 C++ 结构体或信任远端维度。
-    if (bytes.size() != 32 + depths * ranges * 8 || bytes.compare(0, 4, "BTL1") != 0 || readUnsigned(4, 2) != 1 ||
-        readUnsigned(6, 2) != 32 || readUnsigned(8, 4) != depths || readUnsigned(12, 4) != ranges ||
-        readUnsigned(16, 4) < 1 || readUnsigned(16, 4) > 8 || readUnsigned(20, 2) != 1 || readUnsigned(22, 2) != 0 ||
-        readUnsigned(24, 8) != depths * ranges * 8) {
+    // 独立消费者按 BTL1 线上布局读取；完整长度先于下标访问，不能强转 C++ 结构体。
+    constexpr std::size_t kHeaderBytes = 32;
+    constexpr std::size_t kScalarBytes = 8;
+    const auto expectedPayloadBytes = depths * ranges * kScalarBytes;
+    if (bytes.size() != kHeaderBytes + expectedPayloadBytes || bytes.compare(0, 4, "BTL1") != 0) {
+        throw std::runtime_error("DCP：BTL1 格式、网格或长度无效");
+    }
+    const auto version = readUnsigned(4, 2);
+    const auto headerBytes = readUnsigned(6, 2);
+    const auto responseDepths = readUnsigned(8, 4);
+    const auto responseRanges = readUnsigned(12, 4);
+    const auto actualThreads = readUnsigned(16, 4);
+    const auto scalarType = readUnsigned(20, 2);
+    const auto flags = readUnsigned(22, 2);
+    const auto payloadBytes = readUnsigned(24, 8);
+    if (version != 1 || headerBytes != kHeaderBytes || scalarType != 1 || flags != 0) {
+        throw std::runtime_error("DCP：BTL1 格式、网格或长度无效");
+    }
+    if (responseDepths != depths || responseRanges != ranges || actualThreads < 1 || actualThreads > 8 ||
+        payloadBytes != expectedPayloadBytes) {
         throw std::runtime_error("DCP：BTL1 格式、网格或长度无效");
     }
     static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559, "BTL1 需要 IEEE754 binary64");
     std::vector<double> field(depths * ranges);
     for (std::size_t index = 0; index < field.size(); ++index) {
-        const auto bits = readUnsigned(32 + index * 8, 8);
+        const auto bits = readUnsigned(kHeaderBytes + index * kScalarBytes, kScalarBytes);
         std::memcpy(&field[index], &bits, sizeof(double));
         if (!std::isfinite(field[index])) {
             throw std::runtime_error("DCP：TL 包含非有限数值");

@@ -11,6 +11,9 @@ class NodeControlClient final
 public:
     explicit NodeControlClient(NodeControlClientOptions options);
     ~NodeControlClient();
+    /** @brief 返回拥有通信状态的会话端口，可越过客户端对象寿命。
+     * 由一个 NodeSession 串行使用，先成功 registerNode 再 heartbeat/report；端口不支持并发登记初始化。
+     */
     NodeSessionPorts Ports() const;
 
 private:

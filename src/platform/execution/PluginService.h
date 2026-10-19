@@ -47,7 +47,9 @@ enum class PluginServiceState
     kStopped,
 };
 
-/** @brief 管理插件登记与目录通知，并周期清理过期实例。 */
+/** @brief 管理插件登记与目录通知，并周期清理过期实例。
+ * 整代所有者串行调用 Start/Stop，不能并发操作生命周期；目录业务入口由自身同步边界保护。
+ */
 class PluginService
 {
 public:
@@ -57,7 +59,13 @@ public:
     PluginService(const PluginService&) = delete;
     PluginService& operator=(const PluginService&) = delete;
 
+    /** @brief Created 启动清扫线程，Running 时幂等成功；线程创建失败恢复 Created，可重试。
+     * Stopping/Stopped 不可重启；成功仅表示目录后台服务可用，不代表节点登记或任务执行就绪。
+     */
     bool Start();
+    /** @brief 等待清扫线程退出，撤销可见实例并交付移除通知；不证明执行任务已排空。
+     * 所有者须先排空任务及目录借用；不能从本服务通知或清扫回调中等待 Stop。
+     */
     void Stop();
     RegisterResult RegisterPlugin(PluginInstanceAdvertisement command);
     bool Touch(const node_execution::RuntimeToken& token);

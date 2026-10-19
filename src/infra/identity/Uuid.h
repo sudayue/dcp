@@ -3,7 +3,6 @@
  * @brief DCP UUID 生成与校验薄接口
  *
  * 业务代码只依赖本接口；第三方 stduuid 仅出现在 Uuid.cpp，不渗透业务层。
- * 接口名与 namespace 保持与旧 Base/Uuid.h 一致（namespace 迁移留待 R11）。
  */
 
 #ifndef DCP_INFRA_IDENTITY_UUID_H

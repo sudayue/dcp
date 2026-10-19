@@ -13,6 +13,8 @@
 namespace dcp {
 using execution_contract::ExecutionCode;
 namespace {
+constexpr std::size_t kMaxConcurrentTransfers = 4;
+
 std::unique_ptr<RuntimeDb> OpenProjection(const RuntimeDbOptions& options)
 {
     auto database = std::make_unique<RuntimeDb>(options);
@@ -30,7 +32,9 @@ ControlRuntime::ControlRuntime(
     : m_instanceId(instanceId)
     , m_endpoint(options.rpcEndpoint)
     , m_localExecution(localExecution)
-    , m_streams(TaskStreamOptions{std::move(files), options.maxLiveSessions, 4, options.maxPayloadCacheSize})
+    , m_streams(TaskStreamOptions{
+          std::move(files), options.maxLiveSessions, kMaxConcurrentTransfers, options.maxPayloadCacheSize
+      })
     , m_projection(OpenProjection(options.projection))
     , m_nodeClient(NodeExecutionClientOptions{options.nodeRpc.connectTimeout, options.nodeRpc.rpcTimeout})
     , m_nodeProbe(
@@ -148,13 +152,12 @@ NodeProbeFunction ControlRuntime::MakeProbePort()
     return [probe = &m_nodeProbe, local = m_localExecution, endpoint = m_endpoint,
             instanceId = m_instanceId](const std::string& target) {
         if (local && target == endpoint) {
-            return NodeProbeResult{
-                true,
-                instanceId,
-                static_cast<std::uint32_t>(local->Tasks().MaxTaskCount()),
-                {},
-                static_cast<std::uint32_t>(local->Tasks().MaxComputeTaskCount())
-            };
+            NodeProbeResult result;
+            result.succeeded = true;
+            result.instanceId = instanceId;
+            result.capacity = static_cast<std::uint32_t>(local->Tasks().MaxTaskCount());
+            result.computeCapacity = static_cast<std::uint32_t>(local->Tasks().MaxComputeTaskCount());
+            return result;
         }
         return probe->Probe(target);
     };

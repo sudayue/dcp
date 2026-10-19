@@ -8,7 +8,7 @@
 环境准备、观测修正、来源回退和最终业务合成仍由原 CalTL/Scjs 负责。
 本轮实施范围是协议、固定外部原核和 DCP 插件，Global 调用端后续接入；当前验证证据见
 [实施记录](prepared-field-implementation.md) 与 [verification.md](verification.md)，不复用历史通过结论。
-静态身份库保持格式 9，受管运维投影采用格式 10，操作定义不再区分可见性，默认路径为 data/platform_runtime_v10.db。
+静态身份库采用格式 10，受管运维投影采用格式 10，操作定义不再区分可见性，默认路径为 data/platform_runtime_v10.db。
 发布使用一个全量运行包。格式 4 根索引独占构建信息及完整文件摘要、权限、相对链接；格式 2 的
 platform/acoustic/model 清单仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
 安装器兼容旧格式 2/3 的全量包。框架正文位于 bin/lib/tools/conf/share，共用工具和运行依赖只保存一份，
@@ -206,9 +206,9 @@ FastAcoustic 的单操作和 max_running=1 固定，实例不开放操作或并�
 目标职责清单隔离，不重复建立技术层目录；application 注入跨模块端口并拥有总生命周期。
 
 - JobTable 维护作业纯值元数据；JobRegistry 维护完成权、取消、最终文件接收、原子提交及下载。
-- TaskTree 维护冻结发布、依赖和作用域；TaskCoordinator 统一根/子选择、预留和退出信用。
+- TaskTree 维护冻结发布、父子关系、绑定和作用域；TaskCoordinator 统一根/子选择、预留和退出信用。
   准备记录拥有绑定及预留，未转发放弃时归还；转发只能领取一次，取消不提前释放真实尾部。
-- JobService 先预留结果空间再冻结根合同；TaskExecutionPort 是接管本地载荷的单个函数端口，装配本地或远端任务发布。
+- PrepareRoot 先冻结根合同并计算结果预算，JobService 经 JobRegistry 真实预留结果空间后接纳任务树；TaskExecutionPort 是接管本地载荷的单个函数端口，装配本地或远端任务发布。
 - NodeSession 管理登记、恢复、序号和退避，NodeControlClient 提供远程适配。
 - payload 管理本地正文，transport 管理绑定流和通信账本；共同模块不链接 Platform/插件装配。
 
@@ -224,8 +224,8 @@ cmake/DcpModules.cmake 声明所有生产源文件及公开/私有头的唯一�
 ### 准入和派发
 
 1. HTTP 适配层校验 URI 的 PluginId/operation 和唯一 Content-Type，拥有原始字节，并记录入口的绝对单调期限。
-2. 目录确认至少一个实例支持完整输入，并冻结根结果存储预留；存储预留不参与实例筛选，不向插件下发。
-3. Registry 在接纳前预留元数据名额、输出总额和磁盘水位；队列数量或字节满时回滚预留。
+2. PrepareRoot 在目录中确认至少一个实例支持完整输入，冻结发布与输出合同并计算根结果存储预算；预算不参与实例筛选，不向插件下发。
+3. JobRegistry 在接纳前真实预留元数据名额、输出总额和磁盘水位；随后复核目录事实并接纳任务树，队列数量或字节满时回滚预留。
 4. Executor 保留有界待调度队列，逐轮尝试原子预留；计算或会话暂满的根任务保持 Pending，跳过它继续尝试其他目标。
    容量释放和目录变化合并唤醒，无可派发项时休眠。成功预留后才 MarkRunning、移动正文并交付，不为等待项创建执行线程。
    根记录上限、待调度数量/字节与节点/插件的实际计算容量分别维护，不再由全局 4 个根任务窗口限制集群。
@@ -385,7 +385,7 @@ FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方�
 
 ## 5. 数据与依赖边界
 
-- plugin.db 格式 9 保存静态组合身份与发布；权威 JSON 导入全部 14 条 Model，构建与安装共用事务规则。
+- plugin.db 格式 10 保存静态组合身份与发布；权威 JSON 导入全部 14 条 Model，构建与安装共用事务规则。
   Model 按明确身份与包版本读取，不按名称反查；静态身份没有 enabled，实例启用策略由实时广告提供。
 - 控制/执行实时目录在内存中拥有状态。platform_runtime_v10.db 仅为格式 10 单向运维投影。
 - NodeProjection 消费 NodeService 的完整拥有型快照；使用变化合并、后台 SQLite 对账及每秒检查，失败退避重试，缺失会话转为离线。NodeService 不引用数据库或投影实现，控制/执行应答不等待 SQLite。连接可用与投影已收敛分别通过指标报告。运维投影故障不回滚注册、路由或计算。独占 owner 冲突须在写入前拒绝第二个控制实例。
@@ -475,7 +475,8 @@ Unix socket 请求，不直接启动算法，不持文件事务锁等待 IPC。�
 重装可继续使用保留的配置与数据库。显式 `--purge` 删除整个经验证的安装根，不跟随内部链接删除根外目标。
 服务与命令入口按安装根校验归属，保护其他安装；命令不交互确认，不另设卸载脚本。旧已安装程序须先用新包升级。
 
-项目停止先通知平台撤销准入和取消任务，再通知插件，等待执行与通信尾部实际退出后才结束看门狗。
+项目 stop 先通知平台撤销准入和取消任务，再通知插件并等待执行与通信尾部，监督器继续在线。
+watchdog stop 或监督器关停时先排空项目，再退出监督器。
 停止期限到达仍保留有效进程记录，正常维护停止不自动重启。唯一 systemd 服务使用 root、Type=notify、
 KillMode=mixed，启动/停止外层期限分别 150/90 秒；看门狗自身也采用 3 秒间隔、300 秒三次启动上限。
 最终残留进程由 systemd 对本服务 cgroup 收敛；manual 模式没有 systemd 对看门狗自身的恢复和最终回收。
@@ -554,7 +555,7 @@ LoadedPlugin 提供可选 drainOwnedResources(deadline)，在 Runtime 实际退�
 队列满或写盘失败只告警，计算不读回文件。停机丢弃未开始项并等待正在写入的任务实际退出。
 输入 60 MiB、结果 32 MiB、网格最多 400 万值、单请求工作预算 256 MiB。
 预算覆盖收到正文、DOM、原核数组、压力/速度、阵列、TL、平滑和编码的同时存活资源。
-HTTP 单请求应用上限 64 MiB、接收预留和 DCP 正文处理预算 256 MiB，平台默认派发窗口 4；
+HTTP 单请求应用上限 64 MiB、接收预留和 DCP 正文处理预算 256 MiB，平台待调度数量默认 1024、待调度输入预算 256 MiB；
 brpc/socket 缓冲不在该预算内，实际执行容量仍由节点/插件准入控制。
 FastAcoustic 的操作、并发、期限、额度和快照存储策略在代码中固定；实例配置只读取部署地址、名称、
 身份库/数据/日志/快照路径、1–8 个求解线程和 logging.level/console 诊断选择。
@@ -584,7 +585,7 @@ HTTP 调用含排队、计算和正文传输，不称为纯网络耗时；不作
 - JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。
 - ComputeRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
 
-HTTP 为 v4、平台及插件 RPC 为 v12，配置使用 platform_endpoint；静态身份格式 9、运维投影格式 10，Model ABI 保持。
+HTTP 为 v4、平台及插件 RPC 为 v12，配置使用 platform_endpoint；静态身份格式 10、运维投影格式 10，Model ABI 保持。
 
 声学物理选项与原核数值规则在受控 fastAfModel 副本维护，接收网格和 BTL1 结果边界由 FastAcoustic 维护。
 
@@ -595,7 +596,7 @@ ComputeRuntime 的 Monitor 仅推进期限与故障状态，两个通知线程�
 contracts 维护完整共享业务值与基础校验；PluginDefinition、能力和实例广告由平台与插件共同使用。
 实例启用策略由宿主建立，发布兼容与准入由目录判断；JobRecord、预留和投影快照留在所属业务。
 完整发布身份、执行选择和实例广告的相等规则由对应值类型维护，消费者直接使用
-`==/!=` 或容器比较。发布定义兼容、实例启用容量和逻辑插件依赖授权仍是明确的匹配规则，不能替代完整值相等。
+`==/!=` 或容器比较。发布定义兼容、实例启用容量和绑定兼容仍是明确的匹配规则，不能替代完整值相等。
 合同可以使用 UUID 格式等无状态基础校验，不依赖 payload、transport 或业务运行实现。
 infra/file、crypto、storage、payload 均不依赖业务合同、通信或宿主；FD 为 INTERFACE，其他三个为 STATIC，
 均保留目标告警，Crypto 启用 PIC。公共流校验复用合同格式规则，通信目标按职责显式依赖合同。
@@ -674,12 +675,12 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 返回通知、执行退出、通信尾部和物理文件释放保持独立。
 
 公共与平台内部 RPC 一并采用 v12，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
-声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 9 保留加载侧 adapter、
+声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 10 保留加载侧 adapter、
 组合身份和实际发布信息；运维投影格式 10 保存实时实例和操作编码，默认使用 platform_runtime_v10.db。
 
 根调用准备由 Platform 的 NodeService/NodeDirectory 维护：PrepareRoot 在同一同步边界和时间点
-选择最高在线发布、默认操作及支持输入的实例，并计算平台根结果存储预留。PreparedRootCall 保持同一冻结表和绝对期限，
-Job 不再次解析公开入口；结果预留之后及实际派发前分别复核可变目录事实和实例槽位。
+选择最高在线发布、默认操作及支持输入的实例，并计算平台根结果所需存储预算。PreparedRootCall 保持同一冻结表和绝对期限，
+JobRegistry 按该预算执行真实存储预留，Job 不再次解析公开入口；结果预留之后及实际派发前分别复核可变目录事实和实例槽位。
 
 登记与报告共用完整 PluginInstanceAdvertisement，不再维护同形 RegisterPluginCommand。Codec 检查线格式与身份，
 Catalog/NodeDirectory 接纳时各自校验一次完整领域值，再维护动态目录关系。登记先验证原声明后钳制实际能力。

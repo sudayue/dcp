@@ -515,6 +515,19 @@ else:
         self.assertIn("DEPENDENCY_COMPILER_WARNING", log)
         self.assertNotIn("CONAN_INFO_install", log)
 
+    def test_prod_options_and_offline_flag_are_individual_argv_entries(self):
+        self.env["DCP_OFFLINE"] = "1"
+        result = self.run_build("prod")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.calls()
+        configure = next(call["arguments"] for call in calls if call["tool"] == "cmake" and "--build" not in call["arguments"])
+        self.assertIn("-DBUILD_TESTING=OFF", configure)
+        self.assertIn("-DCMAKE_EXE_LINKER_FLAGS=-pthread", configure)
+        self.assertNotIn("-DBUILD_TESTING=OFF -DCMAKE_EXE_LINKER_FLAGS=-pthread", configure)
+        install = next(call["arguments"] for call in calls if call["arguments"][:1] == ["install"])
+        self.assertEqual(install.count("--no-remote"), 1)
+        self.assertTrue(all(argument for call in calls for argument in call["arguments"]))
+
     def test_verbose_aliases_show_dependency_configuration_and_build_details(self):
         for option in ("-v", "--verbose"):
             with self.subTest(option=option):

@@ -273,7 +273,7 @@ void PluginRuntime::PrepareRequest(
         request->instanceId = m_options.instanceId;
         const auto* operation = FindPluginOperation(m_options.advertisement.definition.operations, selected.operation);
         if (!operation) {
-            request->Reject(ExecutionCode::kInvalidArgument, "操作或输入 schema 与登记合同不一致");
+            request->Reject(ExecutionCode::kInvalidArgument, "操作与登记合同不一致");
             return;
         }
         const auto* capability = m_options.advertisement.capabilities.FindOperation(selected.operation);

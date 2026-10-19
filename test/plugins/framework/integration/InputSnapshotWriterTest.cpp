@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <spdlog/sinks/base_sink.h>
@@ -258,6 +259,47 @@ TEST(InputSnapshotWriterTest, RemovesExpiredOwnedFilesAndKeepsUnrelatedFiles)
         }
     }
     EXPECT_LE(totalBytes, configuration.diskBytes);
+}
+
+TEST(InputSnapshotWriterTest, CleanupKeepsLookalikeNamesAndSymbolicLinks)
+{
+    SnapshotDirectory directory;
+    const std::string digest(64, 'a');
+    const std::vector<std::string> unrelatedNames{
+        "input-" + std::string(63, 'a') + "-1-1.json",
+        "input-" + std::string(65, 'a') + "-1-1.json",
+        "input-" + std::string(64, 'A') + "-1-1.json",
+        "input-" + digest + "--1.json",
+        "input-" + digest + "-1-.json",
+        "input-" + digest + "-x-1.json",
+        "input-" + digest + "-1-x.json",
+        "input-" + digest + "-1-1.txt"
+    };
+    const auto expiredTime = std::filesystem::file_time_type::clock::now() - std::chrono::hours(2);
+    for (const auto& name : unrelatedNames) {
+        const auto path = directory.Path() / name;
+        std::ofstream(path) << "keep";
+        std::filesystem::last_write_time(path, expiredTime);
+    }
+    const auto symlinkPath = directory.Path() / ("input-" + std::string(64, 'b') + "-1-1.json");
+    std::filesystem::create_symlink(directory.Path() / unrelatedNames.front(), symlinkPath);
+    const auto ownedPath = directory.Path() / ("input-" + std::string(64, 'c') + "-1-1.json");
+    std::ofstream(ownedPath) << "expired";
+    std::filesystem::last_write_time(ownedPath, expiredTime);
+    InputSnapshotOptions options;
+    options.directory = directory.Path();
+    InputSnapshotWriter writer(options);
+    ASSERT_TRUE(writer.TrySubmit("cleanup-layout", "{}", PayloadEncoding::kJson));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::filesystem::exists(ownedPath) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_FALSE(std::filesystem::exists(ownedPath));
+    ASSERT_TRUE(writer.Drain(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
+    for (const auto& name : unrelatedNames) {
+        EXPECT_TRUE(std::filesystem::is_regular_file(directory.Path() / name)) << name;
+    }
+    EXPECT_TRUE(std::filesystem::is_symlink(symlinkPath));
 }
 
 TEST(InputSnapshotWriterTest, EvictsOldestOwnedFileToRespectDiskQuota)

@@ -318,43 +318,44 @@ GatewayHttpResponse HttpGateway::ExecuteInvocation(PreparedRootCall prepared, Ga
     }
     try {
         auto waited = m_jobService.WaitForCompletion(started.jobId, deadline, request.stopRequested);
-        if (const auto* failure = std::get_if<JobWaitFailure>(&waited)) {
-            const auto reason =
-                failure->code == JobWaitCode::kTimedOut ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
-            const auto cancelled = m_jobService.CancelJob(started.jobId, reason);
-            if (cancelled) {
-                if (cancelled->state == JobState::kSucceeded) {
-                    if (reason == ExecutionCode::kTimeout) {
-                        return ReadResult(*cancelled);
-                    }
-                    return InvocationError(
-                        *cancelled, 503,
-                        {{"code", "cancelled"},
-                         {"message", "HTTP 同步等待已断连或正在停止"},
-                         {"stage", "cancellation"},
-                         {"execution_may_continue", false}}
-                    );
-                }
-                return JobFailure(*cancelled);
+        const auto* failure = std::get_if<JobWaitFailure>(&waited);
+        if (!failure) {
+            const auto& record = std::get<JobRecord>(waited);
+            if (record.state != JobState::kSucceeded) {
+                return JobFailure(record);
             }
+            return ReadResult(record);
+        }
+        const auto reason =
+            failure->code == JobWaitCode::kTimedOut ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
+        const auto cancelled = m_jobService.CancelJob(started.jobId, reason);
+        if (!cancelled) {
             return Error(500, "internal_error", failure->message);
         }
-        const auto& record = std::get<JobRecord>(waited);
-        if (record.state != JobState::kSucceeded) {
-            return JobFailure(record);
+        if (cancelled->state != JobState::kSucceeded) {
+            return JobFailure(*cancelled);
         }
-        return ReadResult(record);
+        if (reason == ExecutionCode::kTimeout) {
+            return ReadResult(*cancelled);
+        }
+        Json error{
+            {"code", "cancelled"},
+            {"message", "HTTP 同步等待已断连或正在停止"},
+            {"stage", "cancellation"},
+            {"execution_may_continue", false}
+        };
+        return InvocationError(*cancelled, 503, std::move(error));
     } catch (...) {
         // HTTP 处理失败也撤销整树；逻辑取消不授权提前释放实际执行资源。
         const auto cancelled = m_jobService.CancelJob(started.jobId);
         if (cancelled) {
-            return InvocationError(
-                *cancelled, 500,
-                {{"code", "internal_error"},
-                 {"message", "HTTP 同步调用处理失败"},
-                 {"stage", "shutdown"},
-                 {"execution_may_continue", cancelled->executionMayContinue}}
-            );
+            Json error{
+                {"code", "internal_error"},
+                {"message", "HTTP 同步调用处理失败"},
+                {"stage", "shutdown"},
+                {"execution_may_continue", cancelled->executionMayContinue}
+            };
+            return InvocationError(*cancelled, 500, std::move(error));
         }
         throw;
     }
@@ -365,22 +366,21 @@ GatewayHttpResponse HttpGateway::ReadResult(const JobRecord& record)
     auto read = m_jobService.GetResult(record.jobId);
     if (const auto* failure = std::get_if<JobResultFailure>(&read)) {
         const bool unavailable = failure->code == JobResultCode::kUnavailable;
-        return InvocationError(
-            record, unavailable ? 503 : 500,
-            {{"code", unavailable ? "resource_exhausted" : "storage_error"},
-             {"message", failure->message},
-             {"stage", "storage"},
-             {"execution_may_continue", false}}
-        );
+        const auto status = unavailable ? 503 : 500;
+        const auto code = unavailable ? "resource_exhausted" : "storage_error";
+        Json error{
+            {"code", code}, {"message", failure->message}, {"stage", "storage"}, {"execution_may_continue", false}
+        };
+        return InvocationError(record, status, std::move(error));
     }
     if (!record.result) {
-        return InvocationError(
-            record, 500,
-            {{"code", "storage_error"},
-             {"message", "成功 Job 缺少结果元数据"},
-             {"stage", "storage"},
-             {"execution_may_continue", false}}
-        );
+        Json error{
+            {"code", "storage_error"},
+            {"message", "成功 Job 缺少结果元数据"},
+            {"stage", "storage"},
+            {"execution_may_continue", false}
+        };
+        return InvocationError(record, 500, std::move(error));
     }
     const auto& result = *record.result;
     GatewayHttpResponse response;

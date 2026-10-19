@@ -18,7 +18,7 @@ Bellhop 已准备断面接收原物理 JSON 并在同次响应返回 BTL1 二进
 |---|---|
 | `dcp_platform` | combined/control/execution；HTTP、Job、节点和插件目录、异步转发 |
 | `dcp_plugin_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
-| `dcp_plugin_acoustic` | calculate（Compute/Public），原物理JSON → BTL1完整二维TL |
+| `dcp_plugin_acoustic` | calculate（Compute），原物理JSON → BTL1完整二维TL |
 
 正式安装由独立看门狗进程（`dcpctl watchdog run`）管理 Platform 和 Plugin Process，插件主动注册；Platform 不扫描、解压或拉起插件。
 systemd 只管理一个 `dcp-watchdog.service`，也支持运行同一个看门狗的 manual 模式。
@@ -85,7 +85,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 ./build/debug/bin/dcp_plugin_acoustic --config=/path/to/acoustic-instance.yaml
 ```
 
-运行配置只保留部署地址、名称、路径和必要用户选择：Platform 的角色与插件依赖授权、Model 的开放操作和机器并发上限、
+运行配置只保留部署地址、名称、路径和必要用户选择：Platform 的角色、Model 的开放操作和机器并发上限、
 声学求解线程、日志等级与终端输出。心跳、期限、RPC 线程、队列、输入/结果/缓存额度和日志滚动均由代码或模型包合同确定。
 调整静态策略应修改所属代码并验证对应行为；配置模板只写运行字段，旧模板删除不再读取的策略项。
 加载器忽略未读取的键，运行字段和固定策略见 [配置参考](docs/reference.md#3-配置)。
@@ -119,7 +119,7 @@ conan/        Conan profile 与自建 recipe
 docs/         架构、参考、发布说明与整改归档
 resources/    plugin.db Schema 与迁移 SQL
 scripts/      构建、测试、CI 与部署脚本
-src/          platform、plugins、modules、infra；tools 为只读辅助程序
+src/          contracts、infra、platform、plugins、transport
 test/         unit/integration/system 与脚本测试
 ```
 

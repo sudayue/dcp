@@ -84,6 +84,20 @@ class ProcessControlTest(unittest.TestCase):
         with mock.patch.object(control.subprocess, "check_output", return_value='{"instance_name":"other"}'):
             with self.assertRaises(ValueError): control.plugin_config(self.prefix, "node")
 
+    def test_process_target_keeps_program_config_description_and_pid_identity_together(self):
+        program = self.prefix / "plugin-program"
+        program.write_text("#!/bin/sh\nexit 0\n")
+        program.chmod(0o755)
+        config = self.prefix / "configuration with spaces.yaml"
+        description = {"instance_name": "node", "plugin_id": "model.propogation.1"}
+        with mock.patch.object(control, "plugin_config", return_value=(program, config, description)):
+            target = control.target(self.prefix, "plugin", "node")
+        self.assertEqual(target.program, program)
+        self.assertEqual(target.command, [str(program), "--config=" + str(config)])
+        self.assertEqual(target.record_path, self.prefix / "run/plugin-node.pid")
+        self.assertEqual(target.config_path, config)
+        self.assertIs(target.description, description)
+
     def test_cli_stop_deadline_requires_finite_positive_seconds(self):
         self.assertEqual(control.positive_seconds("0.25"), .25)
         for text in ("0", "-1", "nan", "inf"):

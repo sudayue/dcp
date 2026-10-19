@@ -91,10 +91,20 @@ public:
     /** @brief 核对机制与统一入口借用同一实例的准入、活动与停止对象。 */
     bool SharesState(const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown)
         const noexcept;
+    /** @brief 关闭新准入并请求结束排队及运行调用；不等待算法、通知捕获或退出报告释放。
+     * 重复请求沿用共享停止信号的首次绝对期限，不延长等待预算。
+     */
     void RequestStop();
     /** @brief 只请求准确任务结束；可先交付取消结果，算法/回调尾部仍持有实际槽。 */
     bool Cancel(const std::string& taskId, execution_contract::ExecutionCode reason);
+    /** @brief 在首次停止期限内等待实际执行、完成回调及其捕获、最终退出报告和本机制线程排空。
+     * 尚未请求停止或期限内未排空返回 false；true 才确认本机制不再借用执行器。
+     * 并发等待串行完成同一代停止；不得在当前算法或完成回调中等待自身。
+     */
     bool WaitStopped();
+    /** @brief 请求停止并作有界等待；返回不提供排空成功证明，需确认时使用 WaitStopped。
+     * 超期请求仍保活实际执行资源；调用方借用的依赖须覆盖真实尾部，不能因本方法返回而提前销毁。
+     */
     void Stop();
     ComputeRuntimeState State() const;
     const std::string& InstanceId() const noexcept;

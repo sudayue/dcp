@@ -226,13 +226,12 @@ void PluginInvocationRpc::ReportTaskResult(
     // 解码实际编码；权威账本在同一锁下与冻结编码、长度和回执校对，不从报文取预期值。
     // 该 RPC 只确认既有结果元数据，不再次发送正文。
     const auto& outcome = request->outcome();
-    auto readStatus = protocol::v12::TaskReportReadStatus::kInvalid;
-    auto report =
-        protocol::v12::ReadTaskReport(outcome, metadata->requestId, metadata->selection, std::nullopt, &readStatus);
-    if (readStatus != protocol::v12::TaskReportReadStatus::kValid) {
+    const auto result = protocol::v12::ReadTaskReport(outcome, metadata->requestId, metadata->selection, std::nullopt);
+    const auto* report = std::get_if<TaskReport>(&result);
+    if (!report) {
         return;
     }
-    response->set_accepted(m_tasks.ReportTaskResult(request->task_id(), request->plugin_instance_id(), report));
+    response->set_accepted(m_tasks.ReportTaskResult(request->task_id(), request->plugin_instance_id(), *report));
 }
 
 void PluginInvocationRpc::QueryTaskDelivery(
@@ -307,13 +306,16 @@ void PluginInvocationRpc::CancelChild(
 {
     brpc::ClosureGuard guard(done);
 
-    const auto taskId = request ? std::optional<std::string>(request->caller_task_id()) : std::nullopt;
+    const auto taskId = request
+        ? std::optional<std::string>(request->caller_task_id()) : std::nullopt;
+
     if (!taskId || request->child_request_id().empty() || request->child_request_id().size() > 128 ||
-        request->requester_instance_id().empty() || request->expected_instance_id() != m_nodeInstanceId ||
-        std::holds_alternative<execution_contract::ExecutionOutcome>(
-            m_tasks.ResolveCaller(*taskId, request->requester_instance_id())
-        ) ||
-        !m_cancelChild) {
+        request->requester_instance_id().empty() || request->expected_instance_id() != m_nodeInstanceId) {
+        return;
+    }
+    const auto caller = m_tasks.ResolveCaller(*taskId, request->requester_instance_id());
+    const bool callerRejected = std::holds_alternative<execution_contract::ExecutionOutcome>(caller);
+    if (callerRejected || !m_cancelChild) {
         return;
     }
     response->set_accepted(m_cancelChild(*taskId, request->child_request_id()));

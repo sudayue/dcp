@@ -5,22 +5,30 @@ import hashlib
 import json
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
 
+MAX_ZIP_ENTRIES = 4096
+MAX_EXPANDED_BYTES = 1024 * 1024 * 1024
+
 
 def extract_model(archive: Path, destination: Path) -> Path:
     with zipfile.ZipFile(archive) as source:
         entries = source.infolist()
-        if len(entries) > 4096 or sum(entry.file_size for entry in entries) > 1024 * 1024 * 1024:
+        if len(entries) > MAX_ZIP_ENTRIES:
+            raise ValueError("Model ZIP 超过 4096 文件/1 GiB 展开额度")
+        expanded_bytes = sum(entry.file_size for entry in entries)
+        if expanded_bytes > MAX_EXPANDED_BYTES:
             raise ValueError("Model ZIP 超过 4096 文件/1 GiB 展开额度")
         for entry in entries:
             target = destination / entry.filename
             if entry.filename.startswith("/") or ".." in Path(entry.filename).parts:
                 raise ValueError("Model ZIP 路径不能越过隔离目录")
-            if (entry.external_attr >> 16) & 0o170000 == 0o120000:
+            entry_mode = entry.external_attr >> 16
+            if stat.S_ISLNK(entry_mode):
                 raise ValueError("Model ZIP 不允许符号链接")
             if entry.is_dir():
                 target.mkdir(parents=True, exist_ok=True)

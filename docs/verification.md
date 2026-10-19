@@ -1,5 +1,71 @@
 # DCP 验证约定
 
+## 2026-10-19：全量控制流复审（静态审查，候选未实施）
+
+针对“是否只有8处”的追问，全量复审224个自有代码文件、41064行，另补核6份容器/CI声明文件内嵌命令。
+确认25处明确建议（业务/框架/通信/基础设施16、部署构建工具9）及25处低收益可选整理；前次8处抽查已包含其中。
+完整位置、确定改法、保行为边界、必要保留结构及未来验收入口见[整改台账](reviews/readability-2026-10-19.md)。
+
+本次仅审查及续写文档，所有新增候选尚未实施，没有运行构建或测试。
+证据位于 `build/verification/control-flow-audit-2026-10-19/`：`inventory.json`、四份分域JSON、
+`embedded-declarations.json`、`summary.json`及最终静态核对记录。
+覆盖、源码摘要、行号和注册消费者已核对；下节局部运行验收及更早全套结果均保留各自源码边界。
+
+
+## 2026-10-19：HttpGateway 分支主线补充（最新局部验收）
+
+按用户给出的守卫分支结构展开 ExecuteInvocation，正常等待完成先返回，等待失败后顺序处理取消记录、
+结果状态及超时/断连竞争。保留原 HTTP 状态、JSON、取消/读取调用次序和异常边界；CR03 补充相应规则。
+此前跨模块抽查确认8处同类候选；现由上节全量复审清单承接，前次抽查不代表全仓总数。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `python3 scripts/run_tests.py debug --regex '^dcp_platform_api_(service\|server)_test$' -- --parallel 2` | **2/2，11.57秒**；受影响消费者已重编，覆盖既有成功/失败/期限、断连与停止行为 | build/verification/readability-flow-2026-10-19/http-tests.json/log |
+| `python3 scripts/verify.py tidy --mode debug src/platform/api/HttpGateway.cpp` | 退出0；仅保留未修改头中的提示，无改动行诊断 | 同目录http-tidy.json/log |
+| `python3 scripts/verify.py format src/platform/api/HttpGateway.cpp`、`git diff --check` | 通过 | 同目录review.json及本次差异 |
+
+本次测试沿用独立网络命名空间与临时目录，未修改额外生产文件或接口。
+下节全套结果对应本次补充前快照；本次局部等价调整没有重跑Release/全套/Sanitizer，不将旧结果当作当前源码的全套通过。
+
+## 2026-10-19：R01～R34 自有代码可读性整改（前一阶段验收）
+
+实施基线 `0061db6e0ac30e9af9933b1ee6cc4c621a51a454`。完整实现、消费者、保行为边界与逐项完成状态见
+[全域可读性整改台账](reviews/readability-2026-10-19.md)。当前架构与接口以 architecture/reference 和本节对应源码为准。
+下文保留先前阶段原始记录与当时的“本轮/当前”措辞，不作为本次通过证据。
+
+本次没有调整 HTTP v4、RPC v12、BTL1、Model ABI、容量或数值规则；配置诊断具体化并迁移测试消费者。
+保留用户 PluginInvocationRpc 原有三元排版与空行；未提交、部署既有安装或迁移用户数据库。
+证据根为 `build/verification/readability-2026-10-19/`，汇总入口 `final-validation.json`；
+逐命令 JSON 包含 argv、退出码、耗时、环境与执行前后源 SHA-256，完整输出保存在同名 log。
+
+| 实际命令/范围 | 最终结果 | 证据 |
+|---|---|---|
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug`；同样执行 release | 三个正式程序两配置构建通过，最后 LocalTask 调整后重建 Debug | debug-final-build、release-build、release-final 的 json/log |
+| `python3 scripts/run_tests.py debug --suite contracts --suite infra --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic --suite scripts -- --parallel 3` | **112/112，246.35 秒**；最后局部调整再精确补验 **4/4，7.16 秒** | debug-selection.txt、debug-final、debug-frozen-recheck 的 json/log |
+| 同一八模块 Release 选择，`--parallel 3` | **112/112，186.31 秒**，含全部消费者增量构建 | release-selection.txt、release-final.json/log |
+| Debug Conan 工具链与 address,undefined 编译参数，精确构建/CTest 17 个容量与生命周期消费者 | **17/17，14.62 秒**；最终持有期和异步回归内容已重建 | asan-selection.json、asan-config、asan-final-build、asan-final-tests 的 json/log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`；同样执行 release | 两配置真实依赖守卫通过 | debug-final-dependencies、release-final-dependencies 的 json/log |
+| `.offline-env/verify.sh`、`.offline-env/verify-closure.sh` | 静态摘要、16 个节点的空缓存/禁 remote/两配置闭包通过 | offline-verify、offline-closure 的 json/log |
+| 67 个本任务改动 C++ 文件 LLVM 18 格式；Python AST、Shell 语法、四个 CMake token 比对、`git diff --check` | 通过；只读比较时屏蔽原用户排版，源文件中的该块保持原样 | final-source-audit.json、tooling-static.json |
+| `python3 scripts/verify.py tidy --mode debug <本轮src下改动cpp>`，逐单元执行，最多2并发 | **34/34** 退出0，NodeExecutionService最后修改单独复验通过；无新增抑制 | tidy/selection.txt、final-summary.json、diagnostics.json及逐单元记录 |
+| `python3 scripts/verify.py output` 及两配置 verify 合同测试 | 普通生产裸输出拒绝、三个正式 Main 允许、注释/原始字符串/失效旧豁免通过 | output-rule.json/log、两配置scripts suite |
+| 显式 Global HTTP 桥和 nlohmann/json 头执行 `run_external_acoustic_tests.py` | **9项协议检查 + combined/control_execution 两种真实 DCP 拓扑**通过，每拓扑13场景 | external-acoustic.json/log及external-acoustic/分项日志 |
+| 当前文档、接口说明及本地链接复核 | 25份文档、69个链接、12项关键事实检查通过，11组发现已关闭 | documentation-audit.json；最终文件摘要见final-source-audit.json |
+
+RPC/进程与外部消费者测试均使用独立 user/network namespace，回环就绪后撤销额外 capabilities，
+保持实际用户 UID；所有安装/卸载只操作临时根，未停止已有服务。记录器用四核亲和性约束构建并行。
+Sanitizer 开启 ASan/UBSan/LSan、错误即停与 strict_string_checks，仅沿用 BrpcLeak.supp，第三方 Conan 依赖未重新插桩。
+tidy的153条提示去重90条均在当前差异未修改行，无error或修改行诊断；不将位置分类视为历史基线复跑。
+
+首轮 Debug **109/112**，两处旧测试消费者和缺 patchelf 的打包失败均保留原日志，修正/恢复后完整复验通过；
+patchelf 仅解压到 build/package-tools，没有安装系统包。Release守卫首次因消费者未构建失败，最终构建后复验通过。
+实施中既有build目录曾消失，未查到触发来源；源码、Git与Conan缓存保留。本次所需产物和验收全部重建，
+原历史产物/部分日志无法恢复，不引用为通过证据；恢复说明见 baseline-recovery.txt。
+
+未验收真实 systemd/cgroup、真实 Docker 镜像或 ARM 实机；不从脚本stub外推。外部桥真实编译，
+DCP正式进程真实运行，Global业务入口仍为已有桩，未声明完整Global生产集成通过。
+外部算法、历史SQL、公共协议及运行依赖未修改；本轮不以问题数量、格式或测试通过承诺不存在其他可读性问题。
+
 ## 2026-10-19：第11节校验归属整改（当前验收）
 
 本轮基线 `0959208849b7209a0f2dbc4a5718a0ac817cfbaf`，执行范围为计划第11节的25项。
