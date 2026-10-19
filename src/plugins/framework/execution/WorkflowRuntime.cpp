@@ -799,10 +799,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         if (stopped) {
                             break;
                         }
-                    } else {
-                        inputs.push_back(std::get<WorkflowCall>(std::move(prepared)));
-                        indices.push_back(next);
+                        continue;
                     }
+                    inputs.push_back(std::get<WorkflowCall>(std::move(prepared)));
+                    indices.push_back(next);
                 }
                 if (stopped) {
                     break;

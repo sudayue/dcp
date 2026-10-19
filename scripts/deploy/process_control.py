@@ -110,11 +110,13 @@ def status(prefix, kind, name, database=None):
         else:
             seen = set()
             for manifest in manifests(prefix).values():
-                if "config_root" in manifest:
-                    for config in safe_path(prefix, manifest["config_root"]).glob("*.yaml"):
-                        if config.name not in CONFIG_TEMPLATE_NAMES and config.stem not in seen:
-                            requests.append(("plugin", config.stem))
-                            seen.add(config.stem)
+                if "config_root" not in manifest:
+                    continue
+                for config in safe_path(prefix, manifest["config_root"]).glob("*.yaml"):
+                    if config.name in CONFIG_TEMPLATE_NAMES or config.stem in seen:
+                        continue
+                    requests.append(("plugin", config.stem))
+                    seen.add(config.stem)
     for key, current in requests:
         try:
             selected_target = target(prefix, key, current)

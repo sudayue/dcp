@@ -360,21 +360,22 @@ class ComponentInstallation:
         for _, manifest in packages:
             old_root = existing.get(manifest["component"], {}).get("config_root")
             new_root = manifest.get("config_root")
-            if old_root and new_root and old_root != new_root:
-                for config in safe_path(self._prefix, old_root).glob("*.yaml"):
-                    if config.name in CONFIG_TEMPLATE_NAMES:
-                        continue
-                    safe_path(self._prefix, config.relative_to(self._prefix).as_posix())
-                    if config.is_symlink() or not config.is_file():
-                        raise ValueError("迁移的插件配置必须是普通文件")
-                    name = new_root + "/" + config.name
-                    destination = safe_path(self._prefix, name)
-                    if destination.exists() or destination.is_symlink():
-                        if destination.is_symlink() or destination.read_bytes() != config.read_bytes():
-                            raise ValueError("新旧插件配置目录存在同名冲突：" + config.name)
-                    else:
-                        # 只复制配置正文，不改用户的显式数据路径；文件写入纳入安装回滚。
-                        self._generated_files[name] = config.read_bytes()
+            if not old_root or not new_root or old_root == new_root:
+                continue
+            for config in safe_path(self._prefix, old_root).glob("*.yaml"):
+                if config.name in CONFIG_TEMPLATE_NAMES:
+                    continue
+                safe_path(self._prefix, config.relative_to(self._prefix).as_posix())
+                if config.is_symlink() or not config.is_file():
+                    raise ValueError("迁移的插件配置必须是普通文件")
+                name = new_root + "/" + config.name
+                destination = safe_path(self._prefix, name)
+                if destination.exists() or destination.is_symlink():
+                    if destination.is_symlink() or destination.read_bytes() != config.read_bytes():
+                        raise ValueError("新旧插件配置目录存在同名冲突：" + config.name)
+                    continue
+                # 只复制配置正文，不改用户的显式数据路径；文件写入纳入安装回滚。
+                self._generated_files[name] = config.read_bytes()
         for name in self._generated_files:
             destination = safe_path(self._prefix, name)
             if destination.exists() or destination.is_symlink():
@@ -709,13 +710,14 @@ class BundleUninstallation:
             if is_preserved_path(name):
                 continue
             path = safe_path(prefix, name)
-            if self._asset_unchanged(path, entry):
-                if any(mount == path or mount in path.parents for mount in mounts
-                       if mount.is_relative_to(prefix)):
-                    raise ValueError(f"待删除的运行资产不能经过挂载点：{name}")
-                deletions.append(path)
-            elif path.exists() or path.is_symlink():
-                modified.add(name)
+            if not self._asset_unchanged(path, entry):
+                if path.exists() or path.is_symlink():
+                    modified.add(name)
+                continue
+            if any(mount == path or mount in path.parents for mount in mounts
+                   if mount.is_relative_to(prefix)):
+                raise ValueError(f"待删除的运行资产不能经过挂载点：{name}")
+            deletions.append(path)
         deletions.extend(prefix / "manifests" / f"{name}.json" for name in installed)
         deletions.append(state_path)
         if (prefix / "run").is_symlink():

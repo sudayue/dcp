@@ -315,15 +315,18 @@ struct HttpServer::Impl
         {
             std::lock_guard<bthread::Mutex> lock(m_mutex);
             m_readerEnded = true;
-            if (m_outcome == Outcome::kReceiving) {
-                if (Clock::now() >= m_limits.deadline) {
-                    Finish(Outcome::kTimedOut);
-                } else if (!status.ok() || (m_limits.expectedLength && m_body.size() != *m_limits.expectedLength)) {
-                    Finish(Outcome::kFailed);
-                } else {
-                    Finish(Outcome::kComplete);
-                }
+            if (m_outcome != Outcome::kReceiving) {
+                return;
             }
+            if (Clock::now() >= m_limits.deadline) {
+                Finish(Outcome::kTimedOut);
+                return;
+            }
+            if (!status.ok() || (m_limits.expectedLength && m_body.size() != *m_limits.expectedLength)) {
+                Finish(Outcome::kFailed);
+                return;
+            }
+            Finish(Outcome::kComplete);
         }
         void Stop()
         {

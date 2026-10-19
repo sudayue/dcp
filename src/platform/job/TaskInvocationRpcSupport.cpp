@@ -30,34 +30,36 @@ void TaskInvocationRpcSupport::ConfirmTaskBinding(
     response->Clear();
     try {
         const auto receivedAt = std::chrono::steady_clock::now();
-        std::string error;
-        auto metadata = request ? protocol::v12::ReadAssignment(*request, error) : std::nullopt;
-        std::optional<ExecutionOutcome> failure;
-        if (!metadata) {
-            failure = ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "任务确认元数据非法：" + error);
-        } else {
-            const auto& receiver = metadata->binding.controlInstanceId;
-            if (receiver != m_instanceId) {
-                failure = ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "任务确认目的进程已更换");
-            } else {
-                auto deadline = receivedAt + std::chrono::milliseconds(request->remaining_timeout());
-                failure = m_authorize(*metadata, deadline);
-                const auto left =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())
-                        .count();
-                if (!failure && left <= 0) {
-                    failure = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "绑定确认返回前期限已到");
-                } else if (!failure) {
-                    response->set_remaining_timeout(static_cast<std::uint64_t>(left));
-                }
-            }
-        }
-        if (failure) {
+        const auto reject = [response](ExecutionOutcome failure) {
             protocol::v12::WriteExecutionError(
-                std::get<execution_contract::ExecutionFailure>(failure->value), std::move(failure->message),
+                std::get<execution_contract::ExecutionFailure>(failure.value), std::move(failure.message),
                 response->mutable_error()
             );
+        };
+        std::string error;
+        auto metadata = request ? protocol::v12::ReadAssignment(*request, error) : std::nullopt;
+        if (!metadata) {
+            reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "任务确认元数据非法：" + error));
+            return;
         }
+        const auto& receiver = metadata->binding.controlInstanceId;
+        if (receiver != m_instanceId) {
+            reject(ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "任务确认目的进程已更换"));
+            return;
+        }
+        auto deadline = receivedAt + std::chrono::milliseconds(request->remaining_timeout());
+        auto failure = m_authorize(*metadata, deadline);
+        const auto left =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (failure) {
+            reject(std::move(*failure));
+            return;
+        }
+        if (left <= 0) {
+            reject(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "绑定确认返回前期限已到"));
+            return;
+        }
+        response->set_remaining_timeout(static_cast<std::uint64_t>(left));
     } catch (...) {
         if (controller) {
             controller->SetFailed("任务确认边界异常");

@@ -1081,42 +1081,40 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
             if (!parentFailure && m_impl->taskRecords >= m_impl->options.maxTaskRecords) {
                 parentFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "任务记录或Compute信用容量已满");
             }
-            if (!parentFailure) {
-                const auto childId = GenerateUuidV4();
-                if (!m_impl->taskRoots.emplace(childId, root).second) {
-                    throw std::runtime_error("子任务身份重复");
-                }
-                std::variant<platform::ChildTaskAdmission, platform::TaskAdmissionFailure> admitted;
-                try {
-                    platform::ChildTaskRequest childRequest;
-                    childRequest.callerTaskId = caller;
-                    childRequest.taskId = childId;
-                    childRequest.requestId = metadata.request.requestId;
-                    childRequest.release = selected.release;
-                    childRequest.operation = {operation.name, operation.kind};
-                    childRequest.deadline = deadline;
-                    admitted = root->tree.AdmitChild(std::move(childRequest), TaskTimePoint::clock::now());
-                    if (auto* failure = std::get_if<platform::TaskAdmissionFailure>(&admitted)) {
-                        throw std::invalid_argument(AdmissionFailure(*failure).message);
-                    }
-                } catch (...) {
-                    m_impl->taskRoots.erase(childId);
-                    throw;
-                }
-                const auto& child = std::get<platform::ChildTaskAdmission>(admitted);
-                ++m_impl->taskRecords;
-                try {
-                    m_impl->BindCall(call, operation, &child);
-                } catch (...) {
-                    root->tree.DiscardUnboundTask(childId);
-                    m_impl->taskRoots.erase(childId);
-                    --m_impl->taskRecords;
-                    throw;
-                }
+            if (parentFailure) {
+                return parentFailure;
             }
-        }
-        if (parentFailure) {
-            return parentFailure;
+            const auto childId = GenerateUuidV4();
+            if (!m_impl->taskRoots.emplace(childId, root).second) {
+                throw std::runtime_error("子任务身份重复");
+            }
+            std::variant<platform::ChildTaskAdmission, platform::TaskAdmissionFailure> admitted;
+            try {
+                platform::ChildTaskRequest childRequest;
+                childRequest.callerTaskId = caller;
+                childRequest.taskId = childId;
+                childRequest.requestId = metadata.request.requestId;
+                childRequest.release = selected.release;
+                childRequest.operation = {operation.name, operation.kind};
+                childRequest.deadline = deadline;
+                admitted = root->tree.AdmitChild(std::move(childRequest), TaskTimePoint::clock::now());
+                if (auto* failure = std::get_if<platform::TaskAdmissionFailure>(&admitted)) {
+                    throw std::invalid_argument(AdmissionFailure(*failure).message);
+                }
+            } catch (...) {
+                m_impl->taskRoots.erase(childId);
+                throw;
+            }
+            const auto& child = std::get<platform::ChildTaskAdmission>(admitted);
+            ++m_impl->taskRecords;
+            try {
+                m_impl->BindCall(call, operation, &child);
+            } catch (...) {
+                root->tree.DiscardUnboundTask(childId);
+                m_impl->taskRoots.erase(childId);
+                --m_impl->taskRecords;
+                throw;
+            }
         }
         return std::nullopt;
     } catch (const std::exception& error) {

@@ -489,18 +489,19 @@ std::vector<PluginDefinition> NodeDirectory::ListPluginPublications(NodeServiceT
                 continue;
             }
             const auto [found, inserted] = profiles.emplace(std::move(key), std::move(published));
-            if (!inserted) {
-                for (const auto& operation : descriptor.operations) {
-                    if (std::any_of(
-                            enabled.begin(), enabled.end(),
-                            [&](const auto& capability) { return capability.operation == operation.name; }
-                        ) &&
-                        !FindPluginOperation(found->second.operations, operation.name)) {
-                        found->second.operations.push_back(operation);
-                    }
+            if (inserted) {
+                continue;
+            }
+            for (const auto& operation : descriptor.operations) {
+                if (std::any_of(
+                        enabled.begin(), enabled.end(),
+                        [&](const auto& capability) { return capability.operation == operation.name; }
+                    ) &&
+                    !FindPluginOperation(found->second.operations, operation.name)) {
+                    found->second.operations.push_back(operation);
                 }
             }
-            if (!inserted && descriptor.displayName < found->second.displayName) {
+            if (descriptor.displayName < found->second.displayName) {
                 found->second.displayName = descriptor.displayName;
             }
         }

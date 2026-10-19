@@ -37,25 +37,25 @@ std::variant<HttpRoute, HttpRouteError> ResolveHttpRoute(std::string_view method
         route.action = exact->second;
         return CheckMethod(std::move(route), method);
     }
-    if (path.substr(0, kPluginsPrefix.size()) == kPluginsPrefix) {
-        const auto suffix = path.substr(kPluginsPrefix.size());
-        const auto separator = suffix.find('/');
-        const auto pluginId = suffix.substr(0, separator);
-        if (pluginId.empty() || pluginId.size() > kMaxPluginIdBytes) {
+    if (path.substr(0, kPluginsPrefix.size()) != kPluginsPrefix) {
+        return NotFound();
+    }
+    const auto suffix = path.substr(kPluginsPrefix.size());
+    const auto separator = suffix.find('/');
+    const auto pluginId = suffix.substr(0, separator);
+    if (pluginId.empty() || pluginId.size() > kMaxPluginIdBytes) {
+        return NotFound();
+    }
+    if (separator == std::string_view::npos) {
+        route.action = HttpAction::kDescribePlugin;
+    } else {
+        if (suffix.substr(separator + 1) != "calculate") {
             return NotFound();
         }
-        if (separator == std::string_view::npos) {
-            route.action = HttpAction::kDescribePlugin;
-        } else {
-            if (suffix.substr(separator + 1) != "calculate") {
-                return NotFound();
-            }
-            route.action = HttpAction::kInvokePlugin;
-        }
-        route.pluginId = pluginId == "acoustic" ? "dcp.acoustic" : std::string(pluginId);
-        return CheckMethod(std::move(route), method);
+        route.action = HttpAction::kInvokePlugin;
     }
-    return NotFound();
+    route.pluginId = pluginId == "acoustic" ? "dcp.acoustic" : std::string(pluginId);
+    return CheckMethod(std::move(route), method);
 }
 
 }  // namespace dcp

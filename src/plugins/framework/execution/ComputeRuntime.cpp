@@ -574,12 +574,13 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                         break;
                     }
                 }
-                if (run->HasCompletion()) {
-                    deadline = std::min(deadline, run->Budget().deadline);
-                    if (!expired && run->EvaluateDeadline(now) == Run::DeadlineState::kCallExpired) {
-                        expired = run;
-                        executionMayContinue = run->IsExecuting();
-                    }
+                if (!run->HasCompletion()) {
+                    continue;
+                }
+                deadline = std::min(deadline, run->Budget().deadline);
+                if (!expired && run->EvaluateDeadline(now) == Run::DeadlineState::kCallExpired) {
+                    expired = run;
+                    executionMayContinue = run->IsExecuting();
                 }
             }
             if (!expired) {
@@ -624,8 +625,6 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             if (fault) {
                 constexpr bool kRuntimeFault = true;
                 options.shutdown->Request(options.shutdownTimeout, kRuntimeFault);
-            }
-            if (fault) {
                 FailOutstanding();
                 return;
             }

@@ -186,16 +186,16 @@ void CleanupInactiveGenerations(const std::filesystem::path& current)
             continue;
         }
         // FileLease 也持有独占锁，只有实际使用期已结束的代次才能取得清理权。
-        if (CleanupOrphans(directory.Get())) {
-            // UUID 代次不会复用；锁持有至目录移除完成，普通文件或未知子目录始终保留。
-            // 清理器竞争时可能已有持锁者移除了同一目录，此时 ENOENT 等同于清理完成。
-            if (unlinkat(directory.Get(), ".DcpResultOwner", 0) != 0 && errno != ENOENT) {
-                throw std::runtime_error(StorageError("清理旧代次标记失败"));
-            }
-            if (unlinkat(parentDirectory.Get(), name.c_str(), AT_REMOVEDIR) != 0 && errno != ENOENT &&
-                errno != ENOTEMPTY) {
-                throw std::runtime_error(StorageError("清理旧代次目录失败"));
-            }
+        if (!CleanupOrphans(directory.Get())) {
+            continue;
+        }
+        // UUID 代次不会复用；锁持有至目录移除完成，普通文件或未知子目录始终保留。
+        // 清理器竞争时可能已有持锁者移除了同一目录，此时 ENOENT 等同于清理完成。
+        if (unlinkat(directory.Get(), ".DcpResultOwner", 0) != 0 && errno != ENOENT) {
+            throw std::runtime_error(StorageError("清理旧代次标记失败"));
+        }
+        if (unlinkat(parentDirectory.Get(), name.c_str(), AT_REMOVEDIR) != 0 && errno != ENOENT && errno != ENOTEMPTY) {
+            throw std::runtime_error(StorageError("清理旧代次目录失败"));
         }
     }
 }

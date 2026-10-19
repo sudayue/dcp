@@ -566,7 +566,14 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
         m_state->binding.claimExecution, &call->controller, &call->request, &call->response, nullptr
     );
     if (call->controller.Failed()) {
-        if (m_state->binding.queryTaskDelivery && std::chrono::steady_clock::now() < deadline) {
+        const auto recoveryFailure = [] {
+            return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "执行权领取响应丢失且未确认原授权");
+        };
+        if (!m_state->binding.queryTaskDelivery || std::chrono::steady_clock::now() >= deadline) {
+            return recoveryFailure();
+        }
+        // 查询消息和许可先销毁，再统一建立恢复失败结果；保留原资源收尾边界。
+        {
             State::RpcCall<task::v12::QueryTaskDeliveryRequest, task::v12::QueryTaskDeliveryResponse> query;
             query.permit.state = m_state;
             query.request.set_task_id(reference.taskId);
@@ -599,7 +606,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
                 }
             }
         }
-        return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "执行权领取响应丢失且未确认原授权");
+        return recoveryFailure();
     }
     if (call->response.has_remaining_timeout() == call->response.has_error()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行权领取响应分支非法");

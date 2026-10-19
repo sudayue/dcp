@@ -633,13 +633,14 @@ class Watchdog:
             await self._clean_record(child.record_path, record)
 
     def _signal_child(self, child):
-        if child.process is not None and child.process.returncode is None:
-            child.expected_stop = True
-            child.phase = "stopping"
-            try:
-                child.process.send_signal(signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+        if child.process is None or child.process.returncode is not None:
+            return
+        child.expected_stop = True
+        child.phase = "stopping"
+        try:
+            child.process.send_signal(signal.SIGTERM)
+        except ProcessLookupError:
+            pass
 
     async def _stop_children(self, children, deadline):
         for child in children:
@@ -785,17 +786,22 @@ class Watchdog:
         paused = set(snapshot.paused_instances)
         plugins = []
         for child in self._children.values():
-            if child.kind == "plugin":
-                child.desired_running = child.name in snapshot.desired_instances and \
-                                        (self._available_instances is None or child.name in self._available_instances)
-                if child.desired_running and self._role == "control":
-                    child.phase = "paused"
-                elif child.desired_running and child.name in paused:
-                    if child.budget_exhausted:
-                        continue
-                    if platform.phase != "ready":
-                        continue
-                    plugins.append(child)
+            if child.kind != "plugin":
+                continue
+            child.desired_running = child.name in snapshot.desired_instances and \
+                                    (self._available_instances is None or child.name in self._available_instances)
+            if not child.desired_running:
+                continue
+            if self._role == "control":
+                child.phase = "paused"
+                continue
+            if child.name not in paused:
+                continue
+            if child.budget_exhausted:
+                continue
+            if platform.phase != "ready":
+                continue
+            plugins.append(child)
         results = await asyncio.gather(*(self._start_after_backoff(child, deadline) for child in plugins),
                                        return_exceptions=True)
         failures = [str(result) for result in results if isinstance(result, BaseException)]

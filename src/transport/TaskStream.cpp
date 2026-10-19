@@ -1149,20 +1149,21 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             CallbackTail tail(*this);
             const auto* callbacks = tail.Executor();
             std::function<void(TaskRequest, TaskDone)> start = callbacks ? callbacks->execute : nullptr;
-            if (start && !IsClosing()) {
-                try {
-                    start(std::move(*request), [self = shared_from_this()](TaskOutcome outcome) {
-                        self->Send(std::move(outcome));
-                    });
-                } catch (...) {
-                    bool submitted;
-                    {
-                        std::lock_guard<std::mutex> lock(mutex);
-                        submitted = !std::get<ServerCall>(call).IsWaitingOutcome();
-                    }
-                    if (!submitted) {
-                        Send(TaskOutcome::Failed(ExecutionCode::kInternal, "流任务执行入口异常"));
-                    }
+            if (!start || IsClosing()) {
+                return;
+            }
+            try {
+                start(std::move(*request), [self = shared_from_this()](TaskOutcome outcome) {
+                    self->Send(std::move(outcome));
+                });
+            } catch (...) {
+                bool submitted;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    submitted = !std::get<ServerCall>(call).IsWaitingOutcome();
+                }
+                if (!submitted) {
+                    Send(TaskOutcome::Failed(ExecutionCode::kInternal, "流任务执行入口异常"));
                 }
             }
             return;

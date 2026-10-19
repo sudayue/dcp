@@ -51,11 +51,14 @@ def distribution_files(env_dir):
                 raise ValueError(f"分发文件不允许依赖符号链接：{relative}")
             if path.is_dir():
                 pending.append(path)
-            elif path.is_file():
-                if path.name in FORBIDDEN_NAMES:
-                    raise ValueError(f"包含禁止分发的 Conan 配置文件：{relative}")
-                if relative.as_posix() != "SHA256SUMS":
-                    files[relative.as_posix()] = path
+                continue
+            if not path.is_file():
+                continue
+            if path.name in FORBIDDEN_NAMES:
+                raise ValueError(f"包含禁止分发的 Conan 配置文件：{relative}")
+            if relative.as_posix() == "SHA256SUMS":
+                continue
+            files[relative.as_posix()] = path
     return files
 
 
@@ -83,7 +86,6 @@ def declared_dependencies(conanfile):
     tree = ast.parse(conanfile.read_text(encoding="utf-8"))
     dependencies = set()
     for node in ast.walk(tree):
-        values = []
         if isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id in {"requires", "test_requires", "tool_requires"}
             for target in node.targets
@@ -96,10 +98,14 @@ def declared_dependencies(conanfile):
             and node.args
         ):
             values = [node.args[0]]
+        else:
+            continue
         for value in values:
-            if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value.value):
-                    dependencies.add(value.value)
+            if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value.value):
+                continue
+            dependencies.add(value.value)
     if not dependencies:
         raise ValueError("未能从 conanfile.py 解析固定依赖声明")
     return dependencies

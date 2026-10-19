@@ -239,24 +239,25 @@ bool ExecutionTracker::WaitReportsDrained(std::chrono::steady_clock::time_point 
             return entry.second.CanReclaim();
         });
     };
-    if (!drained()) {
-        std::size_t reported = 0;
-        for (const auto& [taskId, record] : m_records) {
-            if (record.CanReclaim() || reported == 8) {
-                continue;
-            }
-            WARNLOG(
-                "等待执行退出报告：task_id=%s phase=%d awaiting_report=%d reporting=%d node=%s", taskId.c_str(),
-                static_cast<int>(record.execution.phase), record.awaitingReport, record.reporting,
-                record.nodeInstanceId.c_str()
-            );
-            ++reported;
+    if (drained()) {
+        return true;
+    }
+    std::size_t reported = 0;
+    for (const auto& [taskId, record] : m_records) {
+        if (record.CanReclaim() || reported == 8) {
+            continue;
         }
+        WARNLOG(
+            "等待执行退出报告：task_id=%s phase=%d awaiting_report=%d reporting=%d node=%s", taskId.c_str(),
+            static_cast<int>(record.execution.phase), record.awaitingReport, record.reporting,
+            record.nodeInstanceId.c_str()
+        );
+        ++reported;
     }
     if (m_condition.wait_until(lock, deadline, drained)) {
         return true;
     }
-    std::size_t reported = 0;
+    reported = 0;
     for (const auto& [taskId, record] : m_records) {
         if (record.CanReclaim() || reported == 8) {
             continue;
@@ -289,18 +290,19 @@ void ExecutionTracker::Progress(const std::string& taskId, ExecutionProgress pro
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto found = m_records.find(taskId);
-    if (found != m_records.end() && !found->second.execution.terminalCode) {
-        std::uint64_t revision = 0;
-        const auto& previous = found->second.execution.progress;
-        if (previous) {
-            revision = previous->revision;
-        }
-        if (revision == std::numeric_limits<std::uint64_t>::max()) {
-            throw std::overflow_error("执行进度版本已耗尽");
-        }
-        progress.revision = revision + 1;
-        found->second.execution.progress = std::move(progress);
+    if (found == m_records.end() || found->second.execution.terminalCode) {
+        return;
     }
+    std::uint64_t revision = 0;
+    const auto& previous = found->second.execution.progress;
+    if (previous) {
+        revision = previous->revision;
+    }
+    if (revision == std::numeric_limits<std::uint64_t>::max()) {
+        throw std::overflow_error("执行进度版本已耗尽");
+    }
+    progress.revision = revision + 1;
+    found->second.execution.progress = std::move(progress);
 }
 
 ExecutionExitLease::ExecutionExitLease(

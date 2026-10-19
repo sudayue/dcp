@@ -200,26 +200,26 @@ void RegistrationSession::Run()
 {
     auto backoff = m_options.initialRetryBackoff;
     while (!IsStopping()) {
-        if (IsRegistered()) {
-            if (WaitFor(m_options.heartbeatInterval)) {
-                break;
-            }
-            const auto result = CallTransport(m_transport.heartbeat);
-            {
-                std::lock_guard<std::mutex> lock(m_mutex);
-                m_registered = m_state != State::kStopping && result.transportSucceeded && result.accepted;
-            }
-            backoff = m_options.initialRetryBackoff;
-        } else {
+        if (!IsRegistered()) {
             if (RegisterOnce()) {
                 backoff = m_options.initialRetryBackoff;
-            } else {
-                if (WaitFor(backoff)) {
-                    break;
-                }
-                backoff = std::min(backoff * 2, std::chrono::milliseconds(kRegistrationMaxBackoffMs));
+                continue;
             }
+            if (WaitFor(backoff)) {
+                break;
+            }
+            backoff = std::min(backoff * 2, std::chrono::milliseconds(kRegistrationMaxBackoffMs));
+            continue;
         }
+        if (WaitFor(m_options.heartbeatInterval)) {
+            break;
+        }
+        const auto result = CallTransport(m_transport.heartbeat);
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_registered = m_state != State::kStopping && result.transportSucceeded && result.accepted;
+        }
+        backoff = m_options.initialRetryBackoff;
     }
     // 停止事实由 Stop 在 join 完成后发布，防止下一次 Start 越过旧维护线程的尾部。
 }

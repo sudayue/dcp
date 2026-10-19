@@ -133,15 +133,18 @@ def export_recipe(archive_path, destination, ref):
         metadata = json.load(archive.extractfile("pkglist.json"))
         folder = metadata[name_version]["revisions"][revision]["recipe_folder"]
         for member in archive.getmembers():
+            if not member.isfile():
+                continue
             for section in ("e", "es"):
                 prefix = f"{folder}/{section}/"
-                if member.isfile() and member.name.startswith(prefix):
-                    relative = Path(member.name[len(prefix):])
-                    target = destination / "cache/recipes" / name_version / relative
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with archive.extractfile(member) as stream:
-                        target.write_bytes(stream.read())
-                    exported.add(target.relative_to(destination).as_posix())
+                if not member.name.startswith(prefix):
+                    continue
+                relative = Path(member.name[len(prefix):])
+                target = destination / "cache/recipes" / name_version / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as stream:
+                    target.write_bytes(stream.read())
+                exported.add(target.relative_to(destination).as_posix())
     return exported
 
 

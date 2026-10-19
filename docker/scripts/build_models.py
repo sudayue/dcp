@@ -32,10 +32,10 @@ def extract_model(archive: Path, destination: Path) -> Path:
                 raise ValueError("Model ZIP 不允许符号链接")
             if entry.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with source.open(entry) as incoming, target.open("wb") as output:
-                    shutil.copyfileobj(incoming, output)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with source.open(entry) as incoming, target.open("wb") as output:
+                shutil.copyfileobj(incoming, output)
     manifests = list(destination.rglob("model_info.json"))
     if len(manifests) != 1 or not (manifests[0].parent / "lib").is_dir():
         raise ValueError("Model ZIP 必须只包含一个 model_info.json + lib/ 包")

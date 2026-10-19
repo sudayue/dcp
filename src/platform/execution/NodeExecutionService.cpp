@@ -420,23 +420,25 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         } catch (...) {
             WARNLOG("执行状态报告失败，保留准确事实等待重试");
         }
-        if (state.phase == execution_contract::ExecutionPhase::kDrained) {
-            std::lock_guard<bthread::Mutex> lock(mutex);
-            const auto current = tasks.find(state.taskId);
-            if (current != tasks.end() && current->second.taskId == state.taskId &&
-                current->second.controlInstanceId == expectedControlInstanceId &&
-                current->second.token.instanceId == expectedPlugin.instanceId &&
-                current->second.token.rpcEndpoint == expectedPlugin.rpcEndpoint) {
-                if (acknowledged) {
-                    current->second.RecordReportAcknowledged();
-                }
-                // 查询可能先于插件主动报告取得 Drained；保留已接管事实，确认迟到的报告后再删除。
-                if (current->second.CanDiscard()) {
-                    RememberRetiredPluginReport(current->second);
-                    tasks.erase(current);
-                    condition.notify_all();
-                }
-            }
+        if (state.phase != execution_contract::ExecutionPhase::kDrained) {
+            return;
+        }
+        std::lock_guard<bthread::Mutex> lock(mutex);
+        const auto current = tasks.find(state.taskId);
+        if (current == tasks.end() || current->second.taskId != state.taskId ||
+            current->second.controlInstanceId != expectedControlInstanceId ||
+            current->second.token.instanceId != expectedPlugin.instanceId ||
+            current->second.token.rpcEndpoint != expectedPlugin.rpcEndpoint) {
+            return;
+        }
+        if (acknowledged) {
+            current->second.RecordReportAcknowledged();
+        }
+        // 查询可能先于插件主动报告取得 Drained；保留已接管事实，确认迟到的报告后再删除。
+        if (current->second.CanDiscard()) {
+            RememberRetiredPluginReport(current->second);
+            tasks.erase(current);
+            condition.notify_all();
         }
     }
     // 调用方持有账本锁；独立的执行和传输事实均确认后才领取资源，析构仍在锁外。
@@ -509,15 +511,12 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             std::lock_guard<bthread::Mutex> lock(mutex);
             const auto found = tasks.find(observed.taskId);
             if (found == tasks.end() || found->second.taskId != observed.taskId) {
-                if (reporterInstanceId && !reporterInstanceId->empty() &&
-                    observed.phase == execution_contract::ExecutionPhase::kDrained) {
-                    const auto retired = retiredPluginReports.find(observed.taskId);
-                    if (retired != retiredPluginReports.end() && retired->second == *reporterInstanceId) {
-                        return true;
-                    }
+                if (!reporterInstanceId || reporterInstanceId->empty() ||
+                    observed.phase != execution_contract::ExecutionPhase::kDrained) {
                     return false;
                 }
-                return false;
+                const auto retired = retiredPluginReports.find(observed.taskId);
+                return retired != retiredPluginReports.end() && retired->second == *reporterInstanceId;
             }
             auto& record = found->second;
             if (reporterInstanceId) {
