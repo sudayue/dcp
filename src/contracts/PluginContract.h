@@ -30,8 +30,8 @@ namespace dcp {
 using execution_contract::PayloadEncoding;
 /** @brief 校验正式边界编码，缺失或未知返回诊断。 */
 std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding);
-/** @brief 由目录组合键构造规范 Model 身份；无效字段返回缺失。
- * 类型按 ASCII 转小写，ID 为去除前导零的正十进制；不改变既定类型拼写。
+/** @brief 归一化类型和数字 ID 后构造 Model 身份；空字段、超长或无效数字返回缺失。
+ * 类型按 ASCII 转小写，ID 为去除前导零的正十进制；是否登记由目录查询判断。
  */
 std::optional<std::string> MakeModelPluginId(std::string_view functionType, std::string_view modelId);
 
@@ -109,9 +109,9 @@ bool operator==(const PluginOperationCapability& left, const PluginOperationCapa
 bool operator==(const PluginCapabilities& left, const PluginCapabilities& right) noexcept;
 bool operator==(const PluginSelection& left, const PluginSelection& right) noexcept;
 bool operator!=(const PluginSelection& left, const PluginSelection& right) noexcept;
-/** @brief 基础发布字段校验；不检查目录冲突、实例配置或路由。 */
+/** @brief 校验发布身份的非空、字节上限及语义版本；不检查字符集合、目录冲突、实例配置或路由。 */
 std::optional<std::string> ValidatePluginRelease(const PluginRelease& release);
-/** @brief 单个操作的基础合同；操作集合和实例启用关系由所属模块维护。 */
+/** @brief 校验操作名称的非空和字节上限、编码及执行种类；操作集合和实例启用关系由所属模块维护。 */
 std::optional<std::string> ValidatePluginOperation(const PluginOperation& operation);
 /** @brief 从已校验操作集合借用操作，借用不越过集合生命周期。 */
 const PluginOperation* FindPluginOperation(

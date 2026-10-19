@@ -8,7 +8,7 @@ Platform、插件、通信适配共享同一份业务值，按完整功能集中
 | ExecutionCall | 正式输入、完整绑定、首次下发 Assignment 和后续 Reference |
 | ExecutionOutcome | 正式结果、失败构造/事实、实际回执和只含元数据的 TaskReport |
 | ExecutionState | 返回/退出阶段、停止原因、有限进度及版本规则 |
-| PluginVersion / ValueFormat | 发布版本排序及共同文本格式规则 |
+| PluginVersion | 发布版本排序规则 |
 
 PluginDefinition 由 release、displayName、operations、limits 组成；PluginAdvertisement 组合定义与
 PluginCapabilities。宿主、平台及 Codec 直接使用这些值，不另建同形描述或字段快照。
@@ -16,13 +16,14 @@ PluginCapabilities。宿主、平台及 Codec 直接使用这些值，不另建�
 只比较发布身份和有序操作合同。目录租约、路由、负载、授权及冲突处理由业务服务维护。
 来源分类已删除；adapter 仅用于静态身份和具体加载，不进入公共合同、RPC、HTTP 或运维投影。
 
-逻辑身份使用拥有型 std::string；ValidatePluginRelease、ValueFormat 和 MakeModelPluginId
-集中维护字段校验、文本格式和 Model 组合身份。HTTP 的 acoustic 别名在入口转换为 dcp.acoustic。
+逻辑身份使用拥有型 std::string；登记维护名称的非空和字节上限，调用按目录中的身份精确匹配。
+MakeModelPluginId 只归一化类型、数字 ID 并拼接身份，是否登记由静态目录查询确定。
+HTTP 的 acoustic 别名在入口转换为 dcp.acoustic。
 ExecutionRequest 的 inputData 及 ExecutionSuccess 的 resultEncoding/resultData
 表达拥有型原始字节与结果编码；两者仅可移动，成功结果另持有实际实例回执。
 本地文件载荷属于 payload；纯值合同不持有路径、文件句柄或运行时消费权。
-ValueFormat 维护标识的共享文本格式；PluginVersion 维护简写、预发布及构建标记的语义排序。
-ValueFormat 同时维护 1～128 字节、ASCII 33～126 的调用关联 ID，子调用和取消复用同一规则。
+PluginVersion 维护简写、预发布及构建标记的语义排序。
+requestId 由 DCP 生成，内部按不透明值关联；RPC 入站只检查必填和 128 字节上限，不再逐字节扫描字符格式。
 PluginOperation 唯一维护 inputEncoding/outputEncoding，缺失与未知编码拒绝；Payload 不拥有编码。
 operation.kind 选择 Compute/Workflow；注册操作均允许根调用和 Workflow 子调用，跨插件调用无需依赖授权。
 实例 enabledOperations 单独维护实际启用能力；不提供调用的业务步骤保留为未注册的内部实现。
@@ -52,6 +53,6 @@ ExecutionFailure::Create 与 ConfirmNotStarted 集中维护失败码/执行事�
 ExecutionOutcome、TaskReport、transport 的 TaskOutcome 和 framework 的 ExecutorOutcome 直接组合该失败值，
 各自保留成功正文/交付元数据的所有权，不能互相冒充。RPC 错误直接读写 ExecutionError。
 
-当前共 10 个 C++ 文件；调用和状态只有声明/值内联，无额外 cpp。唯一实现目标仍为 dcp_execution_contract，
+当前共 8 个 C++ 文件；调用和状态只有声明/值内联，无额外 cpp。唯一实现目标仍为 dcp_execution_contract，
 ExecutionCall 只依赖 PluginContract；ExecutionState 复用 ExecutionOutcome 的 ExecutionCode。
 没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。保留六个公共 Proto 文件，包与服务统一为 v12。

@@ -20,7 +20,6 @@
 #include <butil/iobuf.h>
 
 #include "ExecutionCodec.h"
-#include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "task_execution.pb.h"
@@ -83,18 +82,16 @@ void ValidateContract(const TaskStreamContract& contract, Clock::time_point now)
 {
     ValidateRequest(contract.request, now);
     if (contract.request.maxResultSize == 0 || !contract.request.inputSize ||
-        ValidatePluginRelease(contract.selection.release) || !IsValidIdentifier(contract.selection.operation) ||
-        ValidatePayloadEncoding(contract.inputEncoding) || ValidatePayloadEncoding(contract.outputEncoding) ||
-        !IsValidUuid(contract.pluginInstanceId)) {
+        ValidatePluginRelease(contract.selection.release) || ValidatePayloadEncoding(contract.inputEncoding) ||
+        ValidatePayloadEncoding(contract.outputEncoding) || !IsValidUuid(contract.pluginInstanceId)) {
         throw std::invalid_argument("流式调用的绑定发布、编码或插件实例无效");
     }
 }
 void ValidateChildRequest(const TaskStreamChildRequest& child, Clock::time_point now)
 {
     ValidateRequest(child.request, now);
-    if (!IsValidIdentifier(child.operation.pluginId) || !IsValidIdentifier(child.operation.operation) ||
-        !child.request.inputSize) {
-        throw std::invalid_argument("子调用缺少逻辑目标或完整输入长度");
+    if (!child.request.inputSize) {
+        throw std::invalid_argument("子调用缺少完整输入长度");
     }
 }
 bool SameRequest(const TaskStreamRequest& left, const TaskStreamRequest& right)

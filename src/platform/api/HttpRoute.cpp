@@ -3,8 +3,6 @@
 #include <map>
 #include <utility>
 
-#include "contracts/ValueFormat.h"
-
 namespace dcp {
 namespace {
 constexpr std::string_view kPluginsPrefix = "/api/dcp/v4/plugins/";
@@ -41,7 +39,7 @@ std::variant<HttpRoute, HttpRouteError> ResolveHttpRoute(std::string_view method
         const auto suffix = path.substr(kPluginsPrefix.size());
         const auto separator = suffix.find('/');
         const auto pluginId = suffix.substr(0, separator);
-        if (!IsValidIdentifier(pluginId)) {
+        if (pluginId.empty() || pluginId.size() > 128) {
             return NotFound();
         }
         if (separator == std::string_view::npos) {

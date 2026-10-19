@@ -656,6 +656,8 @@ contracts 的纯 C++ 目标包含跨 Platform/插件的业务值合同，公共 
 NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；YAML 仅保留部署地址，心跳和通信策略由代码装配。
 公共身份采用 std::string，Model 组合归一化由 MakeModelPluginId 维护；ExecutionRequest/ExecutionSuccess
 直接保存编码和拥有型输入/结果字节，仅可移动。ForPlugin 接收 std::string_view 并在句柄内拥有插件 ID。
+名称按目录原值精确匹配，普通插件和操作名不共用字符语法；静态 Model 组合身份仍遵循格式 9 的既有规则。
+requestId 由 DCP 生成并按原值关联；RPC 接收时检查必填和 128 字节上限，内部任务树不重复扫描文本格式。
 TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾部退出后再 Close/WaitDrained；
 禁止在自身完成回调中等待排空。编码失败通过传输错误暴露，不改写已提交的业务结果。
 

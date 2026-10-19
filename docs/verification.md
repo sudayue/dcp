@@ -1,5 +1,53 @@
 # DCP 验证约定
 
+## 2026-10-19：执行链重复校验精简
+
+检查范围为公共合同、目录接纳与冻结、任务树/协调器、插件装配、静态身份查询及 RPC/流收发。
+本轮确认并精简三项：TaskTree 构造时不再遍历已由目录校验并冻结的全部发布；静态展示文本的长度只在
+ReadText 读取边界检查，内容校验删除重复长度判断和未使用的 allowEmpty 参数；入口已校验且由 SQL 精确匹配的
+plugin_id/version 不在结果读取时再次判空或解析。ReadRelease 的外部模型元数据与组合关系检查保留。
+等待或重取锁后的租约、取消、期限、容量及实例代次复核保留；实例能力组合、协议字段转换与准确回执匹配
+具有各自新增上下文，本轮未将其视为重复语法检查删除。未新增校验层、包装类型或公共接口。
+
+| 实际命令/范围 | 结果 | 证据 |
+|---|---|---|
+| 按当前 CTest 目录选择下述 11 项消费者，以 `cmake --build build/debug --parallel 4 --target ...` 预构建 | 正式 Platform、Model、M1 及选定测试消费者构建通过 | build/verification/redundant-validation/build.log、test-selection.json |
+| `./scripts/run_tests.py debug --regex '^(dcp_platform_(node_directory\|job_task_tree\|job_task_coordinator\|job_service\|api_service\|m1_.*)_test\|dcp_plugin_identity_resolver_test\|dcp_model_process_test)$' -- --parallel 3` | **11/11，5.82 秒**；含真实 Model、HTTP 根任务及同实例/跨插件/分离节点/混合节点四种 Workflow 拓扑 | build/verification/redundant-validation/tests.log |
+| `python3 scripts/verify.py format <本轮5个手写C++文件>`、`git diff --check` | LLVM 18 格式及差异检查通过 | build/verification/redundant-validation/build.log |
+
+新增回归验证非法版本报告不能替换有效冻结快照，静态展示名称为空、超出 512 字节或含控制字符时仍被拒绝，
+并保持查询只读。其余冻结发布归属、实例匹配、取消与等待容量行为由现有任务树/协调器和系统测试覆盖。
+测试沿用独立网络命名空间，未占用已有默认端口服务。本轮未运行全仓、Release、Sanitizer、性能或真实部署；
+未推送、发布或修改用户静态数据库。
+
+## 2026-10-19：删除公共文本格式校验模块
+
+删除 `ValueFormat.h/.cpp`、两个公共接口及构建引用；普通插件/操作名称不再共用字符语法，登记保留非空和
+128 字节上限，调用按目录原值匹配。requestId 由 DCP 生成并按原值关联，内部任务树不重复扫描文本格式；
+HTTP/RPC 接收边界保留必要的必填与字节上限。Model 组合身份的规范构造和静态 Schema 9 保持，
+冻结发布版本、索引一致性、实例绑定、目录冲突及取消记录容量规则保留。
+证据目录为 `build/verification/remove-value-format/`，基于本次实际源码验证。
+
+| 实际命令/范围 | 结果 | 证据 |
+|---|---|---|
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug`；按当前 CTest 目录以 `cmake --build build/debug --parallel 4 --target ...` 预构建六模块消费者 | 正式程序和受影响消费者构建通过 | build.log、test-selection.json |
+| `./scripts/run_tests.py debug --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3` | 首轮 **84/86，56.22 秒**；两项失败均为旧字符格式拒绝断言，不作为整套通过 | tests.log |
+| `./scripts/run_tests.py debug --regex '^dcp_platform_(api_route\|execution_wire_contract)_test$' -- --parallel 2` | 同步旧断言并保留空/超长拒绝回归后 **2/2，0.02 秒** | recheck.log |
+| `./scripts/run_tests.py debug --regex '^dcp_platform_job_(task_tree\|task_coordinator)_test$' -- --parallel 2` | 冻结发布版本及索引一致性检查保留后的最终复验 **2/2，0.29 秒** | tree-recheck.log |
+| `./scripts/run_tests.py debug --suite scripts --regex 'proto_generation\|target_dependencies\|plugin_db' -- --parallel 2` | **3/3，5.24 秒**，含静态身份库合同 | script-tests.log |
+| `python3 scripts/verify.py format <20个本次手写C++文件>`、`git diff --check` | LLVM 18 格式及差异检查通过；两个旧公共接口及 include/构建引用无残留 | cpp-files.txt、format-final.log |
+
+回归覆盖名称按原值匹配、带空格/非 ASCII/内嵌零的关联值完整往返与取消、RPC 空及超长字段拒绝、
+1024 条取消记录上限及满容量重复取消、静态 Model 组合身份和目录只读查询。系统测试沿用独立网络命名空间，
+不占用已有默认端口服务。本次未运行 Release、Sanitizer、性能或真实部署，未推送、发布或修改用户静态数据库。
+
+后续删除 `MakeModelPluginId` 中类型首字符和字符集合的重复校验，仅做 ASCII 转小写、正十进制 ID
+归一化与身份拼接，保留既有空字段和字节上限。类型命名约束由静态目录写入合同维护，是否登记由查询确认。
+定向构建合同、身份解析、Model 包、正式 Model 进程及其消费者后，执行
+`./scripts/run_tests.py debug --regex '^(dcp_contracts_plugin_contract_test|dcp_plugin_identity_resolver_test|dcp_model_package_test|dcp_model_process_test)$' -- --parallel 2`
+结果 **4/4，3.53 秒**；新增带分隔符的未登记类型构造后由目录返回 NotFound 回归，数值 ID 归一化规则保持。
+四个修改后的手写文件格式及差异检查通过，见 model-build.log、model-tests.log、model-format.log。
+
 ## 2026-10-19：统一注册操作调用规则
 
 注册操作统一允许根调用和有效 Workflow 父任务的子调用；移除 Public/Internal、跨插件依赖授权及其配置。

@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "contracts/ExecutionState.h"
-#include "contracts/ValueFormat.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
@@ -34,9 +33,6 @@ PluginCaller::PluginCaller(const WorkflowContext& context, std::string pluginId)
 
 PluginCaller WorkflowContext::ForPlugin(std::string_view pluginId) const
 {
-    if (!IsValidIdentifier(pluginId)) {
-        throw std::invalid_argument("逻辑插件标识必须为规范小写标识");
-    }
     return PluginCaller(*this, std::string(pluginId));
 }
 

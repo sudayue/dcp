@@ -8,7 +8,6 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "contracts/ValueFormat.h"
 #include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
@@ -45,17 +44,15 @@ PluginDefinition MakeDescriptor()
     return descriptor;
 }
 
-TEST(PluginContractTest, PluginIdRejectsPathAmbiguityAndInvalidBytes)
+TEST(PluginContractTest, RegistrationRequiresBoundedNamesWithoutACommonCharacterGrammar)
 {
-    for (const std::string& id :
-         {std::string("dcp.acoustic_tl"), std::string("a"), std::string(128, 'a'), std::string("model.fast-tl_2")}) {
-        EXPECT_TRUE(IsValidIdentifier(id)) << id;
+    for (const auto* name : {"DCP.Model", "2model", "模型", "Solve Section"}) {
+        EXPECT_FALSE(ValidatePluginRelease({name, "1.0"}));
+        EXPECT_FALSE(ValidatePluginOperation({name, PayloadEncoding::kJson, PayloadEncoding::kJson}));
     }
-    for (const std::string& id :
-         {std::string(), std::string("Model.tl"), std::string("2model"), std::string("model/3"),
-          std::string("../model"), std::string("model%2ftl"), std::string("model tl"), std::string("模型"),
-          std::string("model\0tl", 8), std::string(129, 'a')}) {
-        EXPECT_FALSE(IsValidIdentifier(id));
+    for (const auto& name : {std::string{}, std::string(129, 'a')}) {
+        EXPECT_TRUE(ValidatePluginRelease({name, "1.0"}));
+        EXPECT_TRUE(ValidatePluginOperation({name, PayloadEncoding::kJson, PayloadEncoding::kJson}));
     }
 }
 
@@ -217,7 +214,6 @@ TEST(PluginContractTest, ModelCombinationIsNormalizedAndTypesRemainDistinct)
     EXPECT_EQ(first, second);
     EXPECT_NE(first, other);
     EXPECT_EQ(first.value(), "model.propogation.1");
-    EXPECT_FALSE(MakeModelPluginId("../type", "1"));
     EXPECT_FALSE(MakeModelPluginId("TYPE", "0"));
     EXPECT_FALSE(MakeModelPluginId("TYPE", "-1"));
     EXPECT_FALSE(MakeModelPluginId("TYPE", "1.0"));

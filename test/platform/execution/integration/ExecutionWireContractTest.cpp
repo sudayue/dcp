@@ -122,7 +122,13 @@ TEST(ExecutionWireContractTest, InvalidCallIdentityAndRemainingDeadlineAreReject
     EXPECT_FALSE(ReadAssignment(request, error));
     request = valid;
     request.mutable_target()->set_plugin_id("model/7");
-    EXPECT_FALSE(ReadAssignment(request, error));
+    const auto decoded = ReadAssignment(request, error);
+    ASSERT_TRUE(decoded) << error;
+    EXPECT_EQ(decoded->selection.release.pluginId, "model/7");
+    for (const auto& pluginId : {std::string{}, std::string(129, 'a')}) {
+        request.mutable_target()->set_plugin_id(pluginId);
+        EXPECT_FALSE(ReadAssignment(request, error));
+    }
 }
 
 TEST(ExecutionWireContractTest, InputHeaderSeparatelyEncodesExplicitEmptyAndNonEmptyLengths)

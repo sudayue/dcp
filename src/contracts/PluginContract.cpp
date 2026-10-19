@@ -4,7 +4,6 @@
 #include <set>
 #include <tuple>
 
-#include "ValueFormat.h"
 namespace dcp {
 std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding)
 {
@@ -27,11 +26,11 @@ std::optional<std::string> MakeModelPluginId(std::string_view functionType, std:
         }
     }
     const auto firstDigit = modelId.find_first_not_of('0');
-    if (!IsValidIdentifier(type) || firstDigit == std::string_view::npos) {
+    if (firstDigit == std::string_view::npos) {
         return std::nullopt;
     }
     std::string identity = "model." + type + "." + std::string(modelId.substr(firstDigit));
-    if (!IsValidIdentifier(identity)) {
+    if (identity.size() > 128) {
         return std::nullopt;
     }
     return identity;
@@ -106,8 +105,8 @@ bool operator!=(const PluginSelection& left, const PluginSelection& right) noexc
 }
 std::optional<std::string> ValidatePluginRelease(const PluginRelease& release)
 {
-    if (!IsValidIdentifier(release.pluginId)) {
-        return "plugin_id 必须为 1～128 字节的小写标识";
+    if (release.pluginId.empty() || release.pluginId.size() > 128) {
+        return "plugin_id 必须为 1～128 字节的非空身份";
     }
     if (!IsValidPluginVersion(release.version)) {
         return "version 必须为合法语义版本，核心版本可省略次版本和修订号";
@@ -116,8 +115,8 @@ std::optional<std::string> ValidatePluginRelease(const PluginRelease& release)
 }
 std::optional<std::string> ValidatePluginOperation(const PluginOperation& operation)
 {
-    if (!IsValidIdentifier(operation.name)) {
-        return "operation.name 必须为合法标识";
+    if (operation.name.empty() || operation.name.size() > 128) {
+        return "operation.name 必须为 1～128 字节的非空名称";
     }
     if (auto error = ValidatePayloadEncoding(operation.inputEncoding)) {
         return "operation " + operation.name + " 输入：" + *error;

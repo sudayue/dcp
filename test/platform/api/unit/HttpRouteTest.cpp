@@ -105,8 +105,6 @@ TEST(HttpRouteTest, RequiresCompletePathsAndDoesNotDecodeOrNormalizeThem)
         "/api/dcp/v4/metrics/",
         "/api/dcp/v4/plugins/",
         "/api/dcp/v4/plugins//operation",
-        "/api/dcp/v4/plugins/Acoustic",
-        "/api/dcp/v4/plugins/1acoustic",
         "/api/dcp/v4/plugins/acoustic/",
         "/api/dcp/v4/plugins/acoustic/solve_prepared_field",
         "/api/dcp/v4/plugins/model.foo/model.invoke",
@@ -117,7 +115,6 @@ TEST(HttpRouteTest, RequiresCompletePathsAndDoesNotDecodeOrNormalizeThem)
         "/api/dcp/v4/plugins/acoustic/solve_prepared_field/extra",
         "/api/dcp/v4/plugins/acoustic/../metrics",
         "/api/dcp/v4/plugins/acoustic/%73olve_prepared_field",
-        "/api/dcp/v4/plugins/acoustic%2foperation",
         "/api//dcp/v4/plugins",
         "/api/dcp/v4/jobs/",
         "/api/dcp/v4/jobs/not-a-job",
@@ -138,6 +135,15 @@ TEST(HttpRouteTest, RequiresCompletePathsAndDoesNotDecodeOrNormalizeThem)
             EXPECT_EQ(error.message, "接口路径不存在");
             EXPECT_TRUE(error.allow.empty());
         }
+    }
+}
+
+TEST(HttpRouteTest, ExtractsPluginIdWithoutInventingANameGrammar)
+{
+    for (const auto* id : {"DCP.Model", "2model", "Acoustic", "1acoustic", "acoustic%2foperation"}) {
+        const auto result = ResolveHttpRoute("GET", "/api/dcp/v4/plugins/" + std::string(id));
+        ASSERT_TRUE(std::holds_alternative<HttpRoute>(result));
+        EXPECT_EQ(std::get<HttpRoute>(result).pluginId, id);
     }
 }
 

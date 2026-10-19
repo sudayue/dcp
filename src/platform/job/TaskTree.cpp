@@ -5,8 +5,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "contracts/ValueFormat.h"
-
 namespace dcp::platform {
 TaskTree::TaskTree(
     RootTaskRequest request, std::shared_ptr<const PluginReleaseSnapshot> releases, TaskTreeLimits limits
@@ -14,7 +12,7 @@ TaskTree::TaskTree(
     : m_releases(std::move(releases))
     , m_limits(limits)
 {
-    if (request.taskId.empty() || !IsValidRequestId(request.requestId) || !IsValidIdentifier(request.operation.name) ||
+    if (request.taskId.empty() ||
         (request.operation.kind != PluginOperationKind::kCompute &&
          request.operation.kind != PluginOperationKind::kWorkflow) ||
         m_limits.maxDepth > 8 || m_limits.maxTasks == 0 || m_limits.maxTasks > 1024) {
@@ -22,12 +20,6 @@ TaskTree::TaskTree(
     }
     if (!m_releases) {
         throw std::invalid_argument("任务树缺少冻结发布快照");
-    }
-    for (const auto& [pluginId, release] : *m_releases) {
-        if (!IsValidIdentifier(release.pluginId) || !IsValidPluginVersion(release.version) ||
-            pluginId != release.pluginId) {
-            throw std::invalid_argument("任务树冻结发布身份无效");
-        }
     }
     const auto* frozenRoot = FrozenRelease(request.release.pluginId);
     if (!frozenRoot || *frozenRoot != request.release) {
@@ -144,9 +136,6 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateChildCall(
     if (const auto failure = ValidateCaller(taskId, now)) {
         return failure;
     }
-    if (!IsValidRequestId(requestId)) {
-        return TaskAdmissionFailure::kInvalidCaller;
-    }
     if (m_cancelledCalls.count({taskId, requestId}) != 0) {
         return TaskAdmissionFailure::kCancelled;
     }
@@ -190,7 +179,7 @@ std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(Chil
         return TaskAdmissionFailure::kCapacity;
     }
     const auto* frozen = FrozenRelease(requestedRelease.pluginId);
-    if (!frozen || requestedRelease != *frozen || !IsValidIdentifier(operation.name) ||
+    if (!frozen || requestedRelease != *frozen ||
         (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow)) {
         return TaskAdmissionFailure::kReleaseMismatch;
     }
@@ -242,9 +231,6 @@ std::variant<std::vector<std::string>, TaskAdmissionFailure> TaskTree::CancelChi
 {
     if (const auto failure = ValidateCaller(callerTaskId, now)) {
         return *failure;
-    }
-    if (!IsValidRequestId(requestId)) {
-        return TaskAdmissionFailure::kInvalidCaller;
     }
     const auto key = std::make_pair(callerTaskId, requestId);
     if (m_cancelledCalls.count(key) == 0 && m_cancelledCalls.size() >= 1024) {

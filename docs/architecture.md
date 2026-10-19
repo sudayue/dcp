@@ -59,6 +59,7 @@ v12 线上合同独立生成，codec 由 transport 维护，明确 Compute/Workf
 
 每个绑定保存自己的期限，孩子不得超过父绑定或根期限。根接纳时冻结所有逻辑插件的最高在线语义版本快照，
 整树共用同一选择；最高发布缺少操作、容量不足或失效时明确失败，不降到旧发布。
+目录接纳发布时建立版本及身份不变量，冻结快照不可变；TaskTree 不在每个根任务中重新扫描全部发布。
 同一逻辑插件的在线实例若版本排序相等，必须使用相同发布版本文本；`1.0`/`1.0.0`、前缀或 build 信息不同的别名同时在线时拒绝。
 全部注册操作均可作为根入口或 Workflow 子调用，同插件与跨插件均复用树中冻结发布，无需依赖授权。
 HTTP 发现所有已启用注册操作；Compute 任务不能派生孩子。
@@ -367,7 +368,7 @@ PluginHostApp 协调独立启动/停止尝试，PluginHostGeneration 组合加�
 负责失败回滚和停止排空；通信收尾线程随整代保留，并发 Stop 等待所参与尝试的完成事实。
 PluginProcessMain 维护两种正式进程的公共配置混用规则、日志/信号和退出保障；
 具体 Main 选择实现并保留 inspect/verify/describe_config，ModelContract 统一 Model 操作及 JSON 编码。
-逻辑身份由拥有型 std::string 表达；公共合同集中维护校验及 MakeModelPluginId 归一化。
+逻辑身份由拥有型 std::string 表达；登记维护名称的非空和字节上限，调用按目录精确匹配，Model 组合身份由 MakeModelPluginId 归一化。
 内置声学为 `dcp.acoustic`，HTTP acoustic 别名由入口归一化；Model 为 `model.{function_type}.{id}`，
 function_type 按规范小写，保留权威目录中的 `propogation` 拼写。名称仅供展示，不参与身份选择。
 内置声学发布版本直接使用工程 VERSION；Model 发布使用实际模型包版本。

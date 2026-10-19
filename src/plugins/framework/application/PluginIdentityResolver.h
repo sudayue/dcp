@@ -45,9 +45,9 @@ struct PluginReleaseResolveResult
  * @param databasePath 本次调用借用的静态目录路径；缺失时不创建数据库。
  * @param pluginId 稳定插件标识；Model 使用目录组合身份。
  * @param version DCP 登记的确切实现版本；Model 使用包版本。
- * @return 仅 kFound 携带有效发布身份；无效身份或版本返回 kInvalidArgument，未登记返回 kNotFound，
+ * @return 仅 kFound 携带有效发布身份；身份缺失、超长或版本非法返回 kInvalidArgument，未登记返回 kNotFound，
  *         打开、Schema 或目录数据错误返回 kDatabaseError。
- * @note 身份和版本先于数据库访问校验；每次调用独立打开并释放只读连接，不缓存运行状态。
+ * @note 查询边界与版本先于数据库访问校验，身份按原值精确匹配；每次调用独立打开并释放只读连接，不缓存运行状态。
  */
 PluginReleaseResolveResult ResolvePluginRelease(
     const std::filesystem::path& databasePath, std::string_view pluginId, std::string_view version

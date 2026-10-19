@@ -88,6 +88,11 @@ TEST_F(PluginReleaseResolverTest, ResolvesExactBuiltinReleaseAndOriginalModelMet
 
 TEST_F(PluginReleaseResolverTest, DoesNotGuessUnregisteredIdentityOrVersion)
 {
+    const auto unregistered = MakeModelPluginId("OTHER/TYPE", "001");
+    ASSERT_TRUE(unregistered);
+    EXPECT_EQ(
+        ResolvePluginRelease(m_releaseDatabasePath, *unregistered, "2026.10").status, IdentityResolveStatus::kNotFound
+    );
     EXPECT_EQ(ResolvePluginRelease(m_releaseDatabasePath, "unknown", "2.3.0").status, IdentityResolveStatus::kNotFound);
     EXPECT_EQ(
         ResolvePluginRelease(m_releaseDatabasePath, "dcp.acoustic_tl", "1.0").status, IdentityResolveStatus::kNotFound
@@ -128,12 +133,12 @@ TEST_F(PluginReleaseResolverTest, SameExternalMetadataAcrossTypesIsNotAnIdentity
 TEST_F(PluginReleaseResolverTest, RejectsInvalidExternalInputBeforeOpeningDatabase)
 {
     const auto missing = m_releaseTempDir / "absent.db";
-    EXPECT_EQ(
-        ResolvePluginRelease(missing, "model/acoustic/12", "1.0").status, IdentityResolveStatus::kInvalidArgument
-    );
+    EXPECT_EQ(ResolvePluginRelease(missing, "", "1.0").status, IdentityResolveStatus::kInvalidArgument);
     EXPECT_EQ(ResolvePluginRelease(missing, "dcp.acoustic_tl", " ").status, IdentityResolveStatus::kInvalidArgument);
     const std::string embeddedNull("Bellhop\0other", 13);
-    EXPECT_EQ(ResolvePluginRelease(missing, embeddedNull, "1.5").status, IdentityResolveStatus::kInvalidArgument);
+    EXPECT_EQ(
+        ResolvePluginRelease(m_releaseDatabasePath, embeddedNull, "1.5").status, IdentityResolveStatus::kNotFound
+    );
     EXPECT_FALSE(fs::exists(missing));
 }
 
@@ -156,6 +161,21 @@ TEST_F(PluginReleaseResolverTest, QueriesAreReadOnlyAndMissingDatabaseIsNotCreat
     EXPECT_FALSE(fs::exists(missing));
 }
 
+TEST_F(PluginReleaseResolverTest, StoredDisplayNamesKeepTheirReadBoundsAndContentRules)
+{
+    for (const auto* expression : {"''", "printf('%0513d',0)", "'line'||char(10)||'break'"}) {
+        WriteSql(
+            "PRAGMA ignore_check_constraints=ON;UPDATE plugin SET display_name=" + std::string(expression) +
+            " WHERE plugin_id='dcp.acoustic_tl';"
+        );
+        const auto before = ReadBytes();
+        const auto result = ResolvePluginRelease(m_releaseDatabasePath, "dcp.acoustic_tl", "2.3.0");
+        EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);
+        EXPECT_FALSE(result.release);
+        EXPECT_EQ(before, ReadBytes());
+    }
+}
+
 TEST_F(PluginReleaseResolverTest, DoesNotAcceptOlderSchemaOrMalformedStoredIdentity)
 {
     WriteSql("PRAGMA user_version=5;");
@@ -165,7 +185,7 @@ TEST_F(PluginReleaseResolverTest, DoesNotAcceptOlderSchemaOrMalformedStoredIdent
     );
     WriteSql(
         "PRAGMA user_version=9;PRAGMA ignore_check_constraints=ON;"
-        "UPDATE plugin SET adapter='Invalid' WHERE plugin_id='dcp.acoustic_tl';"
+        "UPDATE plugin SET function_type='other' WHERE plugin_id='dcp.acoustic_tl';"
     );
     const auto result = ResolvePluginRelease(m_releaseDatabasePath, "dcp.acoustic_tl", "2.3.0");
     EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);

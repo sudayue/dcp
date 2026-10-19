@@ -7,7 +7,6 @@
 
 #include <gtest/gtest.h>
 
-#include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "task_execution.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -172,6 +171,16 @@ TEST(ExecutionCodecTest, AssignmentCarriesOnlyFrozenTaskFactsAndRejectsInvalidBo
     ASSERT_TRUE(decoded) << error;
     EXPECT_EQ(decoded->selection, bound.selection);
     EXPECT_EQ(decoded->binding.taskId, bound.binding.taskId);
+    const std::string opaqueRequestId("请求\0编号", 13);
+    wire.set_request_id(opaqueRequestId);
+    const auto opaque = protocol::v12::ReadAssignment(wire, error);
+    ASSERT_TRUE(opaque) << error;
+    EXPECT_EQ(opaque->requestId, opaqueRequestId);
+    for (const auto& requestId : {std::string{}, std::string(129, 'a')}) {
+        wire.set_request_id(requestId);
+        EXPECT_FALSE(protocol::v12::ReadAssignment(wire, error));
+    }
+    wire.set_request_id(bound.requestId);
     for (const auto* field :
          {"input_encoding", "input_size", "max_result_size", "call", "input_schema", "protocol_version",
           "input_payload", "data_reference"}) {
@@ -204,6 +213,16 @@ TEST(ExecutionCodecTest, ChildHeaderCarriesOnlyTargetParentReferenceAndDeadline)
     EXPECT_EQ(wire.GetDescriptor()->FindFieldByName("max_result_size"), nullptr);
     EXPECT_EQ(decoded->caller.taskId, child.caller.taskId);
     EXPECT_EQ(decoded->caller.pluginInstanceId, child.caller.pluginInstanceId);
+    const std::string opaqueRequestId("child\0request", 13);
+    wire.set_request_id(opaqueRequestId);
+    const auto opaque = protocol::v12::ReadChildMetadata(wire, receivedAt, error);
+    ASSERT_TRUE(opaque) << error;
+    EXPECT_EQ(opaque->request.requestId, opaqueRequestId);
+    for (const auto& requestId : {std::string{}, std::string(129, 'a')}) {
+        wire.set_request_id(requestId);
+        EXPECT_FALSE(protocol::v12::ReadChildMetadata(wire, receivedAt, error));
+    }
+    wire.set_request_id(child.request.requestId);
     wire.set_caller_task_id("非法身份");
     EXPECT_FALSE(protocol::v12::ReadChildMetadata(wire, receivedAt, error));
 }

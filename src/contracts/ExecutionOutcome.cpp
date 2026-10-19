@@ -8,15 +8,13 @@
 #include <stdexcept>
 #include <utility>
 
-#include "ValueFormat.h"
 #include "infra/identity/Uuid.h"
 
 namespace dcp::execution_contract {
 
 std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& receipt)
 {
-    if (ValidatePluginRelease(receipt.target) || !IsValidIdentifier(receipt.operation) ||
-        !IsValidUuid(receipt.pluginInstanceId)) {
+    if (ValidatePluginRelease(receipt.target) || receipt.operation.empty() || !IsValidUuid(receipt.pluginInstanceId)) {
         return "实际执行回执必须具有有效发布、操作及进程身份";
     }
     return std::nullopt;

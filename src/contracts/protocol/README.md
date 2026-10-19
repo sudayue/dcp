@@ -20,7 +20,7 @@ RegisterPlugin 直接接收 PluginInstanceAdvertisement，登记与节点报告�
 v12 不接收旧版本服务；PayloadHeader 只声明正文长度，不携带或比较内容摘要。
 查询的非法 UUID 返回 INVALID_ARGUMENT，本跳接收实例失配返回 INSTANCE_MISMATCH；正常缺失分别
 使用 UNKNOWN 或 unknown=true。查询错误保持 MAY_CONTINUE，不证明未启动、确认成功或真实退出。
-子调用及子取消的关联 ID 为 1～128 字节的 ASCII 33～126，非法取消不会占用任务树取消记录。
+子调用及子取消的关联 ID 在 RPC 接收边界检查非空及 128 字节上限；内部按原值匹配，不限制字符集合。
 
 容量字段 max_input_size、max_result_size、max_queued_size 的单位为字节；remaining_timeout 的单位为毫秒。
 Assignment/ChildTaskHeader 不携带输入长度或按次结果预算。唯一输入 PayloadHeader 由拥有正文的来源生成，

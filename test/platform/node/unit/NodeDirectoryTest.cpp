@@ -504,6 +504,25 @@ TEST(WorkerReleaseDirectory, EquivalentVersionTextConflictPreservesPublishedRout
     EXPECT_TRUE(directory.ApplyReleaseReport(Report(second, {original}), now).accepted);
 }
 
+TEST(WorkerReleaseDirectory, InvalidVersionReportCannotReplaceValidatedFrozenSnapshot)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
+    const auto descriptor = Descriptor();
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
+    const auto frozen = directory.FreezeReleases(now);
+    ASSERT_EQ(frozen->at(descriptor.release.pluginId), descriptor.release);
+    auto invalid = descriptor;
+    invalid.release.version = "not-a-version";
+    EXPECT_FALSE(directory.ApplyReleaseReport(Report(session, {invalid}), now).accepted);
+    EXPECT_EQ(directory.FreezeReleases(now), frozen);
+    const auto prepared = directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
+    ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
+    EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, descriptor.release);
+}
+
 TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOrCapacity)
 {
     NodeDirectory directory(std::chrono::seconds(10));

@@ -6,7 +6,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 
@@ -532,8 +531,9 @@ std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
 {
     PluginRelease release{input.target().plugin_id(), input.target().exact_version()};
     auto binding = ReadBinding(input.binding());
-    if (!binding || ValidatePluginRelease(release) || !IsValidIdentifier(input.target().operation()) ||
-        !IsValidRequestId(input.request_id()) || input.remaining_timeout() == 0 ||
+    if (!binding || ValidatePluginRelease(release) || input.target().operation().empty() ||
+        input.target().operation().size() > 128 || input.request_id().empty() || input.request_id().size() > 128 ||
+        input.remaining_timeout() == 0 ||
         input.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
         error = "首次任务下发的绑定、发布、关联或期限非法";
         return std::nullopt;
@@ -565,11 +565,11 @@ std::optional<TaskStreamChildRequest> ReadChildMetadata(
     const workflow::v12::ChildTaskHeader& input, std::chrono::steady_clock::time_point receivedAt, std::string& error
 )
 {
-    if (!IsValidIdentifier(input.plugin_id()) || !IsValidIdentifier(input.operation()) ||
-        !IsValidRequestId(input.request_id()) || !IsValidUuid(input.caller_task_id()) ||
-        !IsValidUuid(input.caller_node_instance_id()) || !IsValidUuid(input.requester_instance_id()) ||
-        !IsValidUuid(input.caller_plugin_instance_id()) || !IsValidUuid(input.expected_instance_id()) ||
-        input.remaining_timeout() == 0 ||
+    if (input.plugin_id().empty() || input.plugin_id().size() > 128 || input.operation().empty() ||
+        input.operation().size() > 128 || input.request_id().empty() || input.request_id().size() > 128 ||
+        !IsValidUuid(input.caller_task_id()) || !IsValidUuid(input.caller_node_instance_id()) ||
+        !IsValidUuid(input.requester_instance_id()) || !IsValidUuid(input.caller_plugin_instance_id()) ||
+        !IsValidUuid(input.expected_instance_id()) || input.remaining_timeout() == 0 ||
         input.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
         error = "子调用缺少合法操作、父来源、关联或期限";
         return std::nullopt;

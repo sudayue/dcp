@@ -60,14 +60,12 @@ dcp_register_module(dcp_execution_contract contracts values
         src/contracts/ExecutionOutcome.cpp
         src/contracts/PluginContract.cpp
         src/contracts/PluginVersion.cpp
-        src/contracts/ValueFormat.cpp
     HEADERS
         src/contracts/ExecutionCall.h
         src/contracts/ExecutionOutcome.h
         src/contracts/ExecutionState.h
         src/contracts/PluginContract.h
         src/contracts/PluginVersion.h
-        src/contracts/ValueFormat.h
 )
 dcp_register_module(dcp_identity infra.identity utility
     SOURCES
