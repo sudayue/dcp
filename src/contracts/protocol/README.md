@@ -39,3 +39,6 @@ PublishTask 将绑定交付到执行节点，节点直接向准确插件实例�
 
 Proto 不包含 codec、Channel、线程、文件和生命周期实现，不由纯 C++ 值目标传播。
 各文件由 DcpProto.cmake 唯一生成，显式声明 import 与源依赖；共享类型和登记消息不依赖服务文件。
+
+PluginPublication.display_name 保留为可空展示元数据，最多512字节，允许控制字符；该变化不调整RPC v12字段和编号。
+字段不参与执行选择或授权，实际显示由JSON/终端各自转义。静态身份Schema版本独立于此协议版本。

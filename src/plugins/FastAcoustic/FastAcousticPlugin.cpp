@@ -259,7 +259,7 @@ struct Timings
     }
 };
 
-/** @brief 公开单断面 Compute；只负责有界解析、原核求解、编码和诊断。 */
+/** @brief 单断面 Compute；正式入口已校对选择及固定输入预算，这里负责业务解析、工作内存、求解与编码。 */
 class Executor final : public PluginExecutor
 {
 public:
@@ -292,12 +292,6 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
     std::unique_lock<std::mutex> executionLock(m_executionMutex, std::try_to_lock);
     if (!executionLock.owns_lock()) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "本实例已有 Bellhop 断面在执行");
-    }
-    if (request.operation != kOperation) {
-        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "已准备断面操作不匹配");
-    }
-    if (request.inputData.size() > kMaxInputBytes) {
-        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "物理 JSON 正文超过 60 MiB");
     }
     if (StopRequested(context)) {
         return ExecutorOutcome::Failed(StopCode(context), "断面解析前已停止");

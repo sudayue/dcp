@@ -21,7 +21,7 @@
 
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
-DEFINE_string(plugin_db, "", "schema 9 静态身份库文件");
+DEFINE_string(plugin_db, "", "schema 10 静态身份库文件");
 DEFINE_bool(inspect, false, "输出插件登记描述");
 DEFINE_bool(verify, false, "核验固定发布与静态登记后退出");
 DEFINE_string(listen_endpoint, "", "本进程固定监听 endpoint");
@@ -101,6 +101,10 @@ int Run()
         );
         options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config), options.payloadDirectory);
         configuration = ReadConfiguration(options, FLAGS_config);
+        options.allowedThreads = configuration->solverThreads;
+        if (FLAGS_describe_config || FLAGS_inspect || FLAGS_verify) {
+            dcp::plugin::ValidatePluginProcessOptions(options);
+        }
     }
     if (FLAGS_describe_config) {
         if (FLAGS_config.empty()) {
@@ -149,7 +153,7 @@ int Run()
         return 0;
     }
     if (FLAGS_plugin_db.empty()) {
-        throw std::invalid_argument("必须指定 Schema 9 的 plugin_db");
+        throw std::invalid_argument("必须指定 Schema 10 的 plugin_db");
     }
     std::string error;
     if (FLAGS_verify) {
@@ -181,7 +185,6 @@ int Run()
     options.operationCapabilities = {
         {descriptor.operations.front().name, descriptor.limits.maxInputSize, descriptor.limits.maxResultSize}
     };
-    dcp::plugin::ValidatePluginProcessOptions(options);
     auto loader = [descriptor = std::move(descriptor), configuration = std::move(*configuration)](std::string& failure
                   ) { return Load(descriptor, configuration, failure); };
     return dcp::plugin::RunPluginProcess(std::move(options), std::move(loader), FLAGS_log_file);

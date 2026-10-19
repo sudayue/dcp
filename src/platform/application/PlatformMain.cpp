@@ -23,8 +23,9 @@ int main(int argc, char* argv[])
         dcp::process::StartupReadiness readiness;
         const auto& path = command.configPath;
         auto options = dcp::LoadPlatformOptions(path);
-        dcp::log::Init(dcp::log::LoadLogConfig(dcp::YamlReader(path)), options.logFile);
+        const auto logFile = options.logFile;
         dcp::PlatformApp app(std::move(options));
+        dcp::log::Init(dcp::log::LoadLogConfig(dcp::YamlReader(path)), logFile);
         std::string error;
         if (!app.Start(error)) {
             std::cerr << "Platform 启动失败：" << error << '\n';

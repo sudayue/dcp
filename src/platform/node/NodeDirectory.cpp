@@ -154,7 +154,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
     if (report.reportSequence == 0 || report.reportSequence <= worker->second.reportSequence) {
         return {false, "插件报告源序号为零或已经过时"};
     }
-    if (report.instances.size() > 4096) {
+    if (report.instances.size() > kMaxReportedPluginInstances) {
         return {false, "节点插件实例超过4096个"};
     }
     for (auto current = m_pluginSlots.begin(); current != m_pluginSlots.end();) {

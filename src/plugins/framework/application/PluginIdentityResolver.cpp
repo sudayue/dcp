@@ -5,8 +5,6 @@
 
 #include "PluginIdentityResolver.h"
 
-#include <algorithm>
-#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -30,18 +28,11 @@ struct StatementFinalizer
 
 using DatabaseOwner = std::unique_ptr<sqlite3, DatabaseCloser>;
 using StatementOwner = std::unique_ptr<sqlite3_stmt, StatementFinalizer>;
-constexpr int kReleaseSchemaVersion = 9;
+constexpr int kReleaseSchemaVersion = 10;
+constexpr std::size_t kMaxPluginAdapterBytes = 128;
 constexpr std::string_view kReleaseColumns =
-    "SELECT p.plugin_id,p.display_name,p.adapter,r.version,"
-    "r.external_name,r.external_version,p.function_type,p.model_id "
+    "SELECT p.plugin_id,p.display_name,p.adapter,r.version,p.function_type,p.model_id "
     "FROM plugin p JOIN plugin_release r ON r.plugin_id=p.plugin_id ";
-
-bool IsValidRegistryText(std::string_view text)
-{
-    // 字段类型和字节上限已由 ReadText 建立，这里只检查展示文本内容。
-    return !text.empty() &&
-           std::all_of(text.begin(), text.end(), [](unsigned char value) { return value >= 32 && value != 127; });
-}
 
 StatementOwner PrepareStatement(sqlite3* database, const char* sql, std::string& error)
 {
@@ -77,36 +68,18 @@ bool ReadText(sqlite3_stmt* statement, int column, std::size_t maxBytes, std::st
 
 bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, std::string& error)
 {
-    if (!ReadText(statement, 0, 128, release.pluginId, error) ||
-        !ReadText(statement, 1, 512, release.displayName, error) ||
-        !ReadText(statement, 2, 128, release.adapter, error) || !ReadText(statement, 3, 128, release.version, error)) {
+    if (!ReadText(statement, 0, kMaxPluginIdBytes, release.pluginId, error) ||
+        !ReadText(statement, 1, kMaxPluginDisplayNameBytes, release.displayName, error) ||
+        !ReadText(statement, 2, kMaxPluginAdapterBytes, release.adapter, error) ||
+        !ReadText(statement, 3, kMaxPluginVersionBytes, release.version, error)) {
         return false;
     }
-    // 身份和版本已在入口校验，并由 SQL 等值条件精确选中；无需重新解析查询键。
-    if (!IsValidRegistryText(release.displayName)) {
-        error = "插件静态目录展示名称非法";
-        return false;
-    }
-    const bool hasExternalName = sqlite3_column_type(statement, 4) != SQLITE_NULL;
-    const bool hasExternalVersion = sqlite3_column_type(statement, 5) != SQLITE_NULL;
-    if (hasExternalName != hasExternalVersion || (release.adapter.empty() && hasExternalName) ||
-        (release.adapter == "model" && !hasExternalName)) {
-        error = "插件静态目录外部模型映射不完整";
-        return false;
-    }
-    if (hasExternalName) {
-        std::string name;
-        std::string version;
-        if (!ReadText(statement, 4, 512, name, error) || !ReadText(statement, 5, 128, version, error) ||
-            !IsValidRegistryText(name) || !IsValidPluginVersion(version)) {
-            error = "插件静态目录外部模型映射非法";
-            return false;
-        }
-    }
+    // 查询键已由入口校验并被 SQL 精确选中；外部包映射不参与本查询，由目录工具完整验库。
     if (release.adapter == "model") {
         std::string functionType;
         std::string modelId;
-        if (!ReadText(statement, 6, 128, functionType, error) || !ReadText(statement, 7, 128, modelId, error)) {
+        if (!ReadText(statement, 4, kMaxModelFunctionTypeBytes, functionType, error) ||
+            !ReadText(statement, 5, kMaxModelIdBytes, modelId, error)) {
             return false;
         }
         const auto identity = MakeModelPluginId(functionType, modelId);
@@ -115,7 +88,7 @@ bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, std::s
             error = "Model 组合身份与静态目录不一致";
             return false;
         }
-    } else if (sqlite3_column_type(statement, 6) != SQLITE_NULL || sqlite3_column_type(statement, 7) != SQLITE_NULL) {
+    } else if (sqlite3_column_type(statement, 4) != SQLITE_NULL || sqlite3_column_type(statement, 5) != SQLITE_NULL) {
         error = "非 Model 身份携带了组合字段";
         return false;
     }
@@ -138,7 +111,7 @@ PluginReleaseResolveResult QueryRelease(
     auto schemaVersion = PrepareStatement(database.get(), "PRAGMA user_version;", result.message);
     if (!schemaVersion || sqlite3_step(schemaVersion.get()) != SQLITE_ROW ||
         sqlite3_column_int(schemaVersion.get(), 0) != kReleaseSchemaVersion) {
-        result.message = "插件静态目录 Schema 版本不兼容，期望 9";
+        result.message = "插件静态目录 Schema 版本不兼容，期望 10";
         return result;
     }
     schemaVersion.reset();
@@ -172,7 +145,7 @@ PluginReleaseResolveResult QueryRelease(
     const int finalRow = sqlite3_step(statement.get());
     if (finalRow != SQLITE_DONE) {
         result.message = finalRow == SQLITE_ROW
-                             ? "外部名称与版本映射到多条插件发布记录"
+                             ? "同一插件身份与版本对应多条发布记录"
                              : "插件静态目录查询结束检查失败：" + std::string(sqlite3_errmsg(database.get()));
         return result;
     }
@@ -187,7 +160,7 @@ PluginReleaseResolveResult ResolvePluginRelease(
     const std::filesystem::path& databasePath, std::string_view pluginId, std::string_view version
 )
 {
-    if (pluginId.empty() || pluginId.size() > 128 || !IsValidPluginVersion(version)) {
+    if (pluginId.empty() || pluginId.size() > kMaxPluginIdBytes || !IsValidPluginVersion(version)) {
         return {IdentityResolveStatus::kInvalidArgument, std::nullopt, "插件标识或版本非法"};
     }
     return QueryRelease(databasePath, pluginId, version);

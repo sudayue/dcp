@@ -70,8 +70,7 @@ bool JobTable::UpdateProgress(const std::string& jobId, execution_contract::Exec
     const auto found = m_jobs.find(jobId);
     if (found == m_jobs.end() ||
         (found->second.state != JobState::kPending && found->second.state != JobState::kRunning) ||
-        !execution_contract::IsValidExecutionProgress(progress) || progress.stage == "Complete" ||
-        progress.stage == "Publishing" ||
+        progress.stage == "Complete" || progress.stage == "Publishing" ||
         !execution_contract::IsNewerProgressRevision(progress, found->second.progress)) {
         return false;
     }

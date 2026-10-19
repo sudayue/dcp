@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -18,7 +19,11 @@ TEST(PluginContractTest, BinaryIsAnExplicitSupportedPayloadEncoding)
     const PluginOperation operation{
         "calculate", PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute
     };
-    EXPECT_FALSE(ValidatePluginOperation(operation));
+    PluginDefinition definition;
+    definition.release = {"test.binary", "1.0"};
+    definition.displayName = "二进制";
+    definition.operations = {operation};
+    EXPECT_FALSE(definition.Validate());
 }
 
 TEST(PluginContractTest, ReleaseAndSelectionUseCanonicalIdentity)
@@ -48,11 +53,15 @@ TEST(PluginContractTest, RegistrationRequiresBoundedNamesWithoutACommonCharacter
 {
     for (const auto* name : {"DCP.Model", "2model", "模型", "Solve Section"}) {
         EXPECT_FALSE(ValidatePluginRelease({name, "1.0"}));
-        EXPECT_FALSE(ValidatePluginOperation({name, PayloadEncoding::kJson, PayloadEncoding::kJson}));
+        auto definition = MakeDescriptor();
+        definition.operations.front().name = name;
+        EXPECT_FALSE(definition.Validate());
     }
-    for (const auto& name : {std::string{}, std::string(129, 'a')}) {
+    for (const auto& name : {std::string{}, std::string(kMaxPluginIdBytes + 1, 'a')}) {
         EXPECT_TRUE(ValidatePluginRelease({name, "1.0"}));
-        EXPECT_TRUE(ValidatePluginOperation({name, PayloadEncoding::kJson, PayloadEncoding::kJson}));
+        auto definition = MakeDescriptor();
+        definition.operations.front().name = name;
+        EXPECT_TRUE(definition.Validate());
     }
 }
 
@@ -77,7 +86,77 @@ TEST(PluginContractTest, ValidatesDisplayContractsAndCapacityAtTheBoundary)
     EXPECT_TRUE(descriptor.Validate().has_value());
     descriptor.limits.maxRunning = 1;
     descriptor.displayName.clear();
-    EXPECT_TRUE(descriptor.Validate().has_value());
+    EXPECT_FALSE(descriptor.Validate().has_value());
+}
+
+TEST(PluginContractTest, ReleaseAndOperationBoundariesCountBytes)
+{
+    for (const auto size : {kMaxPluginIdBytes - 1, kMaxPluginIdBytes}) {
+        EXPECT_FALSE(ValidatePluginRelease({std::string(size, 'p'), "1.0"}));
+    }
+    EXPECT_TRUE(ValidatePluginRelease({std::string(kMaxPluginIdBytes + 1, 'p'), "1.0"}));
+    for (const auto size : {kMaxPluginOperationNameBytes - 1, kMaxPluginOperationNameBytes}) {
+        auto definition = MakeDescriptor();
+        definition.operations.front().name.assign(size, 'o');
+        EXPECT_FALSE(definition.Validate());
+    }
+    auto definition = MakeDescriptor();
+    definition.operations.front().name.assign(kMaxPluginOperationNameBytes + 1, 'o');
+    EXPECT_TRUE(definition.Validate());
+    const std::string maximumVersion = "1+" + std::string(kMaxPluginVersionBytes - 2, 'b');
+    EXPECT_FALSE(ValidatePluginRelease({"test.plugin", maximumVersion}));
+    EXPECT_TRUE(ValidatePluginRelease({"test.plugin", maximumVersion + "b"}));
+    std::string multibyte;
+    for (std::size_t index = 0; index < 42; ++index) {
+        multibyte += "中";
+    }
+    multibyte += "ab";
+    ASSERT_EQ(multibyte.size(), kMaxPluginIdBytes);
+    EXPECT_FALSE(ValidatePluginRelease({multibyte, "1.0"}));
+    EXPECT_TRUE(ValidatePluginRelease({multibyte + "c", "1.0"}));
+    definition.operations.front().name = multibyte;
+    EXPECT_FALSE(definition.Validate());
+    definition.operations.front().name += "c";
+    EXPECT_TRUE(definition.Validate());
+}
+
+TEST(PluginContractTest, DisplayNameIsOptionalAndDoesNotChangeReleaseSelection)
+{
+    const auto original = MakeDescriptor();
+    auto definition = original;
+    const PluginSelection selected{original.release, original.operations.front().name};
+    std::string maximum;
+    for (std::size_t index = 0; index < 170; ++index) {
+        maximum += "中";
+    }
+    maximum += "ab";
+    ASSERT_EQ(maximum.size(), kMaxPluginDisplayNameBytes);
+    for (const auto& name : {std::string{}, std::string(" 前后空格 "), std::string("\0\n\r\x1b\x7f", 5), maximum}) {
+        definition.displayName = name;
+        EXPECT_FALSE(definition.Validate());
+        EXPECT_TRUE(definition.HasSameReleaseContract(original));
+        EXPECT_TRUE(definition.Matches(selected));
+        const auto advertisement = test::AdvertisePublication(definition);
+        EXPECT_FALSE(advertisement.Validate());
+        EXPECT_TRUE(advertisement.Supports(selected, 0));
+    }
+    definition.displayName = maximum + "c";
+    EXPECT_TRUE(definition.Validate());
+}
+
+TEST(PluginContractTest, OperationCountLimitPreservesUniqueContracts)
+{
+    auto definition = MakeDescriptor();
+    definition.operations.clear();
+    EXPECT_TRUE(definition.Validate());
+    for (std::size_t index = 0; index < kMaxPluginOperationCount + 1; ++index) {
+        definition.operations.push_back(
+            {"operation." + std::to_string(index), PayloadEncoding::kJson, PayloadEncoding::kJson}
+        );
+        if (definition.operations.size() >= kMaxPluginOperationCount - 1) {
+            EXPECT_EQ(definition.Validate().has_value(), definition.operations.size() > kMaxPluginOperationCount);
+        }
+    }
 }
 
 TEST(PluginContractTest, SelectsOnlyExactReleaseAndSupportedOperation)

@@ -211,12 +211,20 @@ TEST(PluginDirectoryTest, IncompleteIdentityIsRejected)
 {
     PluginDirectory directory;
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");
-    command.advertisement.definition.displayName.clear();
+    const auto pluginId = command.advertisement.definition.release.pluginId;
+    command.advertisement.definition.release.pluginId.clear();
     EXPECT_EQ(RegisterStatus::kInvalid, directory.RegisterPlugin(test::EnabledRegistration(command)).status);
     EXPECT_FALSE(directory.Find("instance-a").has_value());
 
-    command.advertisement.definition.displayName = "Bellhop 声场模型";
+    command.advertisement.definition.release.pluginId = pluginId;
+    command.advertisement.definition.displayName.clear();
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
+    const auto registered = directory.Find("instance-a");
+    ASSERT_TRUE(registered);
+    if (!registered) {
+        return;
+    }
+    EXPECT_TRUE(registered->descriptor.displayName.empty());
 }
 
 TEST(PluginDirectoryTest, HeartbeatTimeoutRemovesRuntime)

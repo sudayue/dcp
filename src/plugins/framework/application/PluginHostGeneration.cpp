@@ -43,9 +43,6 @@ void ApplyLimit(const std::optional<std::size_t>& overrideValue, std::size_t& de
 
 PluginCapacity ConfigureLimits(const PluginDefinition& descriptor, const PluginProcessOptions& options)
 {
-    if (const auto error = descriptor.Validate()) {
-        throw std::invalid_argument(*error);
-    }
     auto limits = descriptor.limits;
     ApplyLimit(options.maxRunning, limits.maxRunning);
     ApplyLimit(options.maxQueued, limits.maxQueued);
@@ -96,30 +93,6 @@ bool PluginHostGeneration::Start(std::string& error)
     status.policy.maxLiveSessions = hasWorkflow
                                         ? m_options.maxLiveSessions
                                         : std::min(m_options.maxLiveSessions, limits.maxRunning + limits.maxQueued);
-    auto admission = std::make_shared<RuntimeAdmission>(status.policy.maxLiveSessions, m_options.maxRetainedInputSize);
-    auto activity = std::make_shared<RuntimeActivity>(limits.maxRunning);
-    storage::FileStoreOptions fileOptions;
-    fileOptions.directory = m_options.payloadDirectory / status.instanceId;
-    fileOptions.cleanupInactiveGenerations = true;
-    fileOptions.maxTotalSize = m_options.maxPayloadCacheSize;
-    fileOptions.maxFileSize = std::max(limits.maxInputSize, limits.maxResultSize);
-    m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
-    TaskStreamOptions streamOptions;
-    streamOptions.files = m_files;
-    // 同一流池覆盖入站任务及其同时在途的子调用窗口，字节账本和文件缓存仍只有一份。
-    std::size_t streamsPerTask = 1;
-    if (hasWorkflow) {
-        if (m_options.maxCallWindow == std::numeric_limits<std::size_t>::max()) {
-            throw std::invalid_argument("子调用窗口导致任务流容量越界");
-        }
-        streamsPerTask += m_options.maxCallWindow;
-    }
-    if (status.policy.maxLiveSessions > std::numeric_limits<std::size_t>::max() / streamsPerTask) {
-        throw std::invalid_argument("逻辑任务及子调用的流容量越界");
-    }
-    streamOptions.maxSessions = status.policy.maxLiveSessions * streamsPerTask;
-    streamOptions.maxOutgoingSize = m_options.maxPayloadCacheSize;
-    m_streams = std::make_shared<TaskStream>(std::move(streamOptions));
     auto enabled = m_options.enabledOperations;
     if (enabled.empty()) {
         for (const auto& operation : status.descriptor.operations) {
@@ -144,6 +117,44 @@ bool PluginHostGeneration::Start(std::string& error)
         }
         status.policy.enabledOperations.push_back(std::move(capability));
     }
+    PluginRuntimeOptions runtimeOptions;
+    runtimeOptions.advertisement.definition = status.descriptor;
+    runtimeOptions.instanceId = status.instanceId;
+    runtimeOptions.instanceName = status.instanceName;
+    runtimeOptions.advertisement.capabilities = status.policy;
+    if (const auto error = runtimeOptions.advertisement.Validate()) {
+        throw std::invalid_argument(*error);
+    }
+    // 名称可由 plugin_id 派生，最终值在创建资源前接纳一次。
+    if (m_options.instanceName.empty() &&
+        (status.instanceName.empty() || status.instanceName.size() > kMaxPluginInstanceNameBytes ||
+         std::any_of(status.instanceName.begin(), status.instanceName.end(), [](unsigned char value) {
+             return value < 32 || value == 127;
+         }))) {
+        throw std::invalid_argument("实例名称为空、过长或含控制字符");
+    }
+    if (hasWorkflow && m_options.platformEndpoint.empty()) {
+        throw std::invalid_argument("Workflow 宿主必须配置本机 Platform endpoint");
+    }
+    auto admission = std::make_shared<RuntimeAdmission>(status.policy.maxLiveSessions, m_options.maxRetainedInputSize);
+    auto activity = std::make_shared<RuntimeActivity>(limits.maxRunning);
+    storage::FileStoreOptions fileOptions;
+    fileOptions.directory = m_options.payloadDirectory / status.instanceId;
+    fileOptions.cleanupInactiveGenerations = true;
+    fileOptions.maxTotalSize = m_options.maxPayloadCacheSize;
+    fileOptions.maxFileSize = std::max(limits.maxInputSize, limits.maxResultSize);
+    m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
+    TaskStreamOptions streamOptions;
+    streamOptions.files = m_files;
+    // 同一流池覆盖入站任务及其同时在途的子调用窗口，字节账本和文件缓存仍只有一份。
+    // 最终配置已限定窗口为 1024、会话为 65536；支持平台的 size_t 可容纳该乘积。
+    std::size_t streamsPerTask = 1;
+    if (hasWorkflow) {
+        streamsPerTask += m_options.maxCallWindow;
+    }
+    streamOptions.maxSessions = status.policy.maxLiveSessions * streamsPerTask;
+    streamOptions.maxOutgoingSize = m_options.maxPayloadCacheSize;
+    m_streams = std::make_shared<TaskStream>(std::move(streamOptions));
     ComputeRuntimeOptions execution;
     execution.instanceId = status.instanceId;
     execution.enabledOperations = status.policy.enabledOperations;
@@ -175,9 +186,6 @@ bool PluginHostGeneration::Start(std::string& error)
         compute = std::make_unique<ComputeRuntime>(std::move(loaded->executor), std::move(execution));
     }
     if (hasWorkflow) {
-        if (m_options.platformEndpoint.empty()) {
-            throw std::invalid_argument("Workflow 宿主必须配置本机 Platform endpoint");
-        }
         WorkflowRuntimeOptions workflow;
         workflow.maxLiveSessions = status.policy.maxLiveSessions;
         workflow.enabledOperations = status.policy.enabledOperations;
@@ -207,11 +215,6 @@ bool PluginHostGeneration::Start(std::string& error)
                         std::chrono::steady_clock::time_point& deadline
                     ) { return client->ClaimExecution(reference, deadline); };
     }
-    PluginRuntimeOptions runtimeOptions;
-    runtimeOptions.advertisement.definition = status.descriptor;
-    runtimeOptions.instanceId = status.instanceId;
-    runtimeOptions.instanceName = status.instanceName;
-    runtimeOptions.advertisement.capabilities = status.policy;
     runtimeOptions.authorize = std::move(authorize);
     runtimeOptions.executions = m_executions;
     runtimeOptions.admission = admission;

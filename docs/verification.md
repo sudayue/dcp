@@ -1,5 +1,45 @@
 # DCP 验证约定
 
+## 2026-10-19：第11节校验归属整改（当前验收）
+
+本轮基线 `0959208849b7209a0f2dbc4a5718a0ac817cfbaf`，执行范围为计划第11节的25项。
+下方同日其他条目记录先前各轮结果；当前展示名、Schema和校验维护位置以本节与现行architecture/reference为准。
+证据目录：`build/verification/validation-convergence/`，包含完整命令、构建目标、选择、日志、耗时及源码哈希。
+所有RPC/系统测试使用独立网络命名空间和临时数据/安装目录，未停止已有服务或迁移用户静态数据库。
+
+| 实际命令与范围 | 结果 | 证据 |
+|---|---|---|
+| 按第11节阶段选择，以 `cmake --build build/debug --parallel 4 --target ...` 预构建，再通过 `python3 scripts/run_tests.py debug --regex ... -- --parallel 3` 运行 | V1 6/6；V2 18/18；V3 14/14；V4 30/30；V5 21/21；V6 15/15；V7 32/32（含17项脚本） | V1/V2-final/V3/V4-final/V5/V6-final/V7.json与对应build/tests.log |
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug`；同样执行release | 两套正式构建通过，分别85.18秒、101.29秒 | V8-final-production-builds.json及两套final-production-build.log |
+| `python3 scripts/run_tests.py debug --suite contracts --suite infra --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3`；同样执行release，均先按当前目录预构建消费者 | Debug **95/95，59.86秒**；Release **95/95，52.69秒** | V8-final-debug.json、V8-final-release.json与对应tests.log |
+| `python3 scripts/run_tests.py release --suite scripts -- --parallel 3` | **17/17，134.37秒** | V8-final-release-scripts.json及tests.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`；同样执行release | 两套依赖守卫通过 | V8-final-debug/release-dependencies.log |
+| `python3 scripts/verify.py format <76个明确修改文件>`；混合差异文件在只读副本屏蔽原用户排版后按LLVM18比较；`git diff --check` | 77个C++文件格式通过，原用户三元缩进和空行保留，源码与真实索引未变化 | V8-final-format.json/log/files.txt，混合文件diff为空 |
+| `python3 scripts/verify.py tidy --mode debug <58个修改编译单元>` | **未通过：108条error**；74条定位在HEAD相同代码，34条本轮相关已处理；未自动修复 | V8-tidy.json/log、V8-tidy-errors-classified.json |
+| 对33个修改生产编译单元逐一执行 `python3 scripts/verify.py tidy --mode debug <unit>`，共3并发，不使用行过滤 | **33/33通过**；FastAcoustic有两份编译命令，实际34次生产分析 | V8-tidy-final-production.json/log及逐单元命令 |
+| 九个修正测试使用相同配置、编译数据库及GCC兼容参数，以 `clang-tidy-18 ... --line-filter=<当前git diff新增/改动行>` 复验 | **9/9通过，新增error为0**；这是改动行检查，不能视为完整测试tidy通过 | V8-tidy-final-changes.json/log及逐单元命令 |
+| ASan/UBSan配置 `build/fast-acoustic-asan`，按第11节24项精确选择先构建18目标，再执行 `ctest --test-dir build/fast-acoustic-asan --output-on-failure --parallel 2 -R ...` | **24/24，19.47秒**，ASan/UBSan/LSan通过 | V8-asan-configure.json/log、V8-asan-env.json、V8-final-asan.json与build/tests.log |
+
+阶段首轮失败已保留：V2 16/18、V4 29/30、V6 14/15分别是旧空展示名/旧writer校验断言、
+新增容量错误码和HTTP字段层级用例错误。负例已迁至真实接纳入口，修正后完整阶段选择和最终两配置七模块均通过。
+这些失败记录不算通过；未为维持旧测试恢复重复校验。
+完整58单元tidy的失败也原样保留：其中74条可以映射到HEAD同一代码，并非已经执行过HEAD完整tidy的证明。
+本轮相关项通过显式保护测试optional、Reflection注入未知线上枚举，以及为已由Validate建立的两处长度缓存写明精确分析豁免处理；
+未恢复重复生产判空、未降低配置、未关闭WarningsAsErrors。33个生产单元全量与9个测试改动行复验均退出0。
+完整测试tidy未获得清零证据；命名/复杂度提示按现有配置记录，不为指标机械拆分。
+
+回归覆盖：最终覆盖配置与无资源诊断、非法广告不创建载荷目录、每操作结果限额相等、空正文、候选边界和超限统计、
+无回调/无租约进度与取消优先级、完整流长度和准确回执、ACK与确认恢复、一次执行/完成与真实资源退出、
+畸形既有引用的精确关联与错误分类、4096满额及拒绝后信用保持、Schema7/8/9固定历史路径到10的无损迁移、
+迁移失败原库不变和10幂等、展示名空/控制字符/512字节与多字节边界、正式登记到HTTP/投影/终端的原值往返与转义。
+
+输入/结果正上限仍由实例配置产生，零字节正文合法；128/512/64/4096数值保持，本轮未做容量调优或性能结论；未覆盖aarch64构建和Release静态分析。
+Sanitizer开启泄漏检测和遇错停止，沿用唯一既有 `test/sanitizers/BrpcLeak.supp`，未新增抑制；第三方依赖未重新编译为Sanitizer。
+静态库已升级Schema10，程序只读拒绝旧库，需显式迁移并配套更新组件；运维投影继续为独立v10。
+未执行真实部署、推送或用户数据库迁移；本轮验收完成后按用户 `commit` 指令提交，原有无关排版保留在工作区。
+最终代码/格式快照核对见 `final-source-audit.json`。
+
+
 ## 2026-10-19：执行链重复校验精简
 
 检查范围为公共合同、目录接纳与冻结、任务树/协调器、插件装配、静态身份查询及 RPC/流收发。

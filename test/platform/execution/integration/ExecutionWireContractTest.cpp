@@ -237,15 +237,20 @@ TEST(ExecutionWireContractTest, PluginAcceptsDirectTasksAndNodeOwnsAuthorization
     EXPECT_EQ(subscriber->FindMethodByName("InvokeChild"), nullptr);
 }
 
-TEST(ExecutionWireContractTest, MissingReceiptFailsEncodingWithoutChangingDeliveredSummary)
+TEST(ExecutionWireContractTest, MissingReceiptIsRejectedAtTheReceivingBoundary)
 {
     const auto metadata = Authorization();
     TaskReport report{TaskDelivered{PayloadEncoding::kProtobuf, 6, {}}, "业务已返回"};
     task::v12::DeliveryOutcome response;
-    EXPECT_THROW(WriteTaskReport(metadata.requestId, report, &response), std::invalid_argument);
+    WriteTaskReport(metadata.requestId, report, &response);
+    auto status = TaskReportReadStatus::kValid;
+    const auto received =
+        ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, &status);
+    EXPECT_EQ(status, TaskReportReadStatus::kInvalid);
+    EXPECT_FALSE(received.IsSucceeded());
     EXPECT_TRUE(report.IsSucceeded());
     EXPECT_EQ(std::get<TaskDelivered>(report.value).size, 6U);
-    EXPECT_FALSE(response.has_delivered());
+    EXPECT_TRUE(response.has_delivered());
 }
 
 TEST(ExecutionWireContractTest, RolesHaveSeparateServicesAndResponsesChooseExactlyOneBranch)

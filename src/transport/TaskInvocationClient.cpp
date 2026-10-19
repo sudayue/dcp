@@ -326,8 +326,6 @@ std::function<void()> TaskInvocationClient::InvokeTaskAsync(
         }
         TaskStreamSourceCallbacks callbacks;
         callbacks.receiveResult = std::move(receiveResult);
-        workflow::v12::ChildTaskHeader request;
-        protocol::v12::WriteChildMetadata(child, m_state->callerInstanceId, child.caller.nodeInstanceId, &request);
 
         call = std::make_shared<Call>();
         call->permit.state = m_state;
@@ -347,8 +345,7 @@ std::function<void()> TaskInvocationClient::InvokeTaskAsync(
         const auto caller = child.caller;
         const auto requestId = child.request.requestId;
         auto session = streams.Invoke(
-            std::move(channel), *m_state->binding.invokeChildStream, std::move(request), std::move(input),
-            std::move(callbacks)
+            std::move(channel), m_state->callerInstanceId, std::move(child), std::move(input), std::move(callbacks)
         );
         call->Attach(session);
         if (!session) {
@@ -548,8 +545,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
 {
     const auto startedAt = std::chrono::steady_clock::now();
     const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - startedAt).count();
-    if (!m_state->binding.claimExecution || reference.pluginInstanceId != m_state->callerInstanceId ||
-        !IsValidUuid(reference.taskId) || !IsValidUuid(reference.nodeInstanceId)) {
+    if (!m_state->binding.claimExecution || reference.pluginInstanceId != m_state->callerInstanceId) {
         return ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "执行权领取端口或任务引用不符");
     }
     if (remaining <= 0) {

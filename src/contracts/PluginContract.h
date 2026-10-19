@@ -28,6 +28,15 @@ enum class PayloadEncoding
 
 namespace dcp {
 using execution_contract::PayloadEncoding;
+/** @brief 外部元数据接纳限额；同一字段沿冻结内部调用链传递时不重复扫描。 */
+inline constexpr std::size_t kMaxPluginIdBytes = 128;
+inline constexpr std::size_t kMaxPluginOperationNameBytes = 128;
+inline constexpr std::size_t kMaxPluginDisplayNameBytes = 512;
+inline constexpr std::size_t kMaxPluginInstanceNameBytes = 128;
+inline constexpr std::size_t kMaxPluginOperationCount = 64;
+/** @brief Model 组合字段的独立元数据限额，完整身份还须满足 pluginId 限额。 */
+inline constexpr std::size_t kMaxModelFunctionTypeBytes = 128;
+inline constexpr std::size_t kMaxModelIdBytes = 128;
 /** @brief 校验正式边界编码，缺失或未知返回诊断。 */
 std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding);
 /** @brief 归一化类型和数字 ID 后构造 Model 身份；空字段、超长或无效数字返回缺失。
@@ -111,8 +120,6 @@ bool operator==(const PluginSelection& left, const PluginSelection& right) noexc
 bool operator!=(const PluginSelection& left, const PluginSelection& right) noexcept;
 /** @brief 校验发布身份的非空、字节上限及语义版本；不检查字符集合、目录冲突、实例配置或路由。 */
 std::optional<std::string> ValidatePluginRelease(const PluginRelease& release);
-/** @brief 校验操作名称的非空和字节上限、编码及执行种类；操作集合和实例启用关系由所属模块维护。 */
-std::optional<std::string> ValidatePluginOperation(const PluginOperation& operation);
 /** @brief 从已校验操作集合借用操作，借用不越过集合生命周期。 */
 const PluginOperation* FindPluginOperation(
     const std::vector<PluginOperation>& operations, std::string_view name
@@ -127,7 +134,7 @@ using PluginCapabilityMatch = std::variant<const PluginOperation*, PluginCapabil
 struct PluginDefinition
 {
     PluginRelease release;
-    std::string displayName;
+    std::string displayName;  ///< 可选运维展示值，缺失为空；不参与发布合同和执行选择。
     std::vector<PluginOperation> operations;
     PluginCapacity limits;
     /** @brief 装配或登记边界建立有效定义，诊断包含出错字段；不持有运行生命周期。 */

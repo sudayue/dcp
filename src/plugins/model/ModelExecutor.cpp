@@ -7,15 +7,13 @@
 
 #include <nlohmann/json.hpp>
 
-#include "ModelContract.h"
 #include "ModelLibrary.h"
 #include "ModelPackage.h"
 
 namespace dcp::plugin {
 
 ModelExecutor::ModelExecutor(const ModelPackage& package, std::unique_ptr<ModelLibrary> library)
-    : m_maxPayloadSize(package.maxPayloadSize)
-    , m_maxResultSize(package.maxResultSize)
+    : m_maxResultSize(package.maxResultSize)
     , m_library(std::move(library))
 {
 }
@@ -35,12 +33,6 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
 {
     using execution_contract::ExecutionCode;
 
-    if (request.operation != kModelOperation) {
-        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "不支持的模型执行合同");
-    }
-    if (request.inputData.size() > m_maxPayloadSize) {
-        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "请求载荷超过插件限制");
-    }
     if (!nlohmann::json::accept(request.inputData)) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "模型输入必须是合法 JSON");
     }

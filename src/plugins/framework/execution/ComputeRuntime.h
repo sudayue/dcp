@@ -86,6 +86,8 @@ public:
     void CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done);
     ComputeRuntimeSnapshot Snapshot() const;
     const PluginExecutionLimits& Limits() const noexcept;
+    /** @brief 当前操作的实际固定结果上限；独立机制未配置该操作时使用总上限。 */
+    std::size_t ResultLimit(std::string_view operation) const noexcept;
     /** @brief 核对机制与统一入口借用同一实例的准入、活动与停止对象。 */
     bool SharesState(const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown)
         const noexcept;

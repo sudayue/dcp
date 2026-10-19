@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -117,6 +118,22 @@ TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsTargetMismatch)
     ASSERT_TRUE(decoded.IsSucceeded());
     EXPECT_EQ(std::get<TaskDelivered>(decoded.value).size, 1024 * 1024 + 3U);
     EXPECT_EQ(std::get<TaskDelivered>(decoded.value).receipt.pluginInstanceId, instance);
+    const auto valid = wire;
+    wire.set_request_id("different-request");
+    EXPECT_FALSE(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding).IsSucceeded());
+    wire = valid;
+    wire.mutable_delivered()->set_plugin_instance_id("invalid-instance");
+    EXPECT_FALSE(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding).IsSucceeded());
+    wire = valid;
+    wire.mutable_delivered()->set_encoding(execution::v12::BINARY);
+    EXPECT_FALSE(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding).IsSucceeded());
+    auto withoutExpected = protocol::v12::ReadTaskReport(wire, bound.requestId, selection, std::nullopt);
+    ASSERT_TRUE(withoutExpected.IsSucceeded());
+    EXPECT_EQ(std::get<TaskDelivered>(withoutExpected.value).encoding, PayloadEncoding::kBinary);
+    auto* delivered = wire.mutable_delivered();
+    delivered->GetReflection()->SetEnumValue(delivered, delivered->GetDescriptor()->FindFieldByName("encoding"), 999);
+    EXPECT_FALSE(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, std::nullopt).IsSucceeded());
+    wire = valid;
     wire.mutable_delivered()->mutable_target()->set_operation("different");
     EXPECT_FALSE(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding).IsSucceeded());
 }
@@ -301,6 +318,10 @@ TEST(ExecutionCodecTest, ProgressPreservesRevisionAndRejectsInvalidStage)
     wire.set_progress_stage("");
     EXPECT_FALSE(protocol::v12::ReadExecutionState(wire));
     wire.set_progress_stage(std::string(129, 'x'));
+    EXPECT_FALSE(protocol::v12::ReadExecutionState(wire));
+    wire.set_progress_stage("Calculating");
+    wire.set_progress_completed(4);
+    wire.set_progress_total(3);
     EXPECT_FALSE(protocol::v12::ReadExecutionState(wire));
 }
 TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecutionFacts)

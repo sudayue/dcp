@@ -21,7 +21,7 @@ struct Configuration
 };
 
 /** @brief 形成单断面 calculate 的 JSON → Binary 公开 Compute 发布。
- *              空摘要仅供配置展示逻辑身份，不能用于登记或启动。
+ * 未核验静态身份的描述仅供配置展示，正式启动由加载器核验身份。
  */
 PluginDefinition Descriptor();
 
@@ -30,7 +30,8 @@ PluginDefinition Descriptor();
  * @param configuration 求解线程数及已解析的实例独占快照目录，按值接管。
  * @return 拥有执行器的加载结果；排空闭包借用同代执行器，仅在 Runtime 实际退出后调用。
  * @throws std::invalid_argument 线程数不在 1–8 范围或快照目录为空。
- * @note 排空失败时宿主须保留本代资源；资源创建异常由进程装配边界处理。
+ * @note 执行器只接收正式入口已校对发布选择和固定输入预算的请求，继续检查物理字段与真实工作内存。
+ *       排空失败时宿主须保留本代资源；资源创建异常由进程装配边界处理。
  */
 plugin::LoadedPlugin CreatePlugin(PluginDefinition descriptor, Configuration configuration);
 

@@ -57,6 +57,10 @@ struct ControlState
     std::size_t requests = 0;
     std::chrono::milliseconds authorizationDelay{0};
     std::optional<std::uint64_t> authorizationRemaining;
+    bool rejectClaim = false;
+    std::string requesterInstanceId;
+    execution_contract::ExecutionReference caller;
+    std::uint64_t childRemaining = 0;
 
     void Receive(BlockedMethod method, std::string instanceId, std::string childId = {})
     {
@@ -104,7 +108,15 @@ public:
     ) override
     {
         brpc::ClosureGuard guard(done);
-        m_state.Receive(ControlState::BlockedMethod::kInvoke, request->expected_instance_id());
+        {
+            std::lock_guard<std::mutex> lock(m_state.mutex);
+            m_state.requesterInstanceId = request->requester_instance_id();
+            m_state.caller = {
+                request->caller_task_id(), request->caller_plugin_instance_id(), request->caller_node_instance_id()
+            };
+            m_state.childRemaining = request->remaining_timeout();
+        }
+        m_state.Receive(ControlState::BlockedMethod::kInvoke, request->expected_instance_id(), request->request_id());
         m_rejections.AcceptRejected(*static_cast<brpc::Controller*>(raw), std::chrono::steady_clock::now() + 1s);
 
         response->mutable_error()->set_code(execution::v12::ExecutionError::INVALID_ARGUMENT);
@@ -127,6 +139,11 @@ public:
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kAuthorize, request->expected_node_instance_id());
+        if (m_state.rejectClaim) {
+            response->mutable_error()->set_code(execution::v12::ExecutionError::NOT_FOUND);
+            response->mutable_error()->set_fact(execution::v12::ExecutionError::NOT_STARTED);
+            return;
+        }
         std::this_thread::sleep_for(m_state.authorizationDelay);
         response->set_remaining_timeout(m_state.authorizationRemaining.value_or(2000));
     }
@@ -379,6 +396,77 @@ TEST_P(TaskInvocationClientTest, AuthorizationChargesRpcTimeOnceAndRetainsTheRem
     EXPECT_GT(m_deadline, std::chrono::steady_clock::now());
     EXPECT_EQ(m_state.requests, 1U);
     EXPECT_EQ(m_client->ActiveCalls(), 0U);
+}
+
+TEST_P(TaskInvocationClientTest, ChildDispatchKeepsLocalValuesAndTheFixedRequesterIdentity)
+{
+    const auto parentPlugin = GenerateUuidV4();
+    TaskStreamChildRequest child{
+        {"子请求 1", 0, 1, 0, std::chrono::steady_clock::now() + 1500ms},
+        {"test.model", "solve"},
+        {m_taskId, parentPlugin, m_expectedId},
+        m_expectedId
+    };
+    auto completed = std::make_shared<std::promise<TaskOutcome>>();
+    auto result = completed->get_future();
+    m_client->InvokeTaskAsync(child, payload::Payload("x"), *m_streams, {}, [completed](TaskOutcome outcome) {
+        completed->set_value(std::move(outcome));
+    });
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(m_state.requests, 1U);
+    EXPECT_EQ(m_state.requesterInstanceId, m_senderId);
+    EXPECT_EQ(m_state.expectedChildId, child.request.requestId);
+    EXPECT_EQ(m_state.caller.taskId, m_taskId);
+    EXPECT_EQ(m_state.caller.pluginInstanceId, parentPlugin);
+    EXPECT_EQ(m_state.caller.nodeInstanceId, m_expectedId);
+    EXPECT_GT(m_state.childRemaining, 0U);
+    EXPECT_LE(m_state.childRemaining, 1500U);
+}
+
+TEST_P(TaskInvocationClientTest, ChildDispatchPreservesItsLocalInputLimitBeforeOpeningTheStream)
+{
+    TaskStreamChildRequest child{
+        {"request", 0, 1, 0, std::chrono::steady_clock::now() + 1s},
+        {"test.model", "solve"},
+        {m_taskId, m_senderId, m_expectedId},
+        m_expectedId
+    };
+    auto completed = std::make_shared<std::promise<TaskOutcome>>();
+    auto result = completed->get_future();
+    m_client->InvokeTaskAsync(child, payload::Payload("xx"), *m_streams, {}, [completed](TaskOutcome outcome) {
+        completed->set_value(std::move(outcome));
+    });
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    const auto outcome = result.get();
+    EXPECT_EQ(outcome.Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    EXPECT_TRUE(outcome.WasNotStarted());
+    EXPECT_TRUE(m_client->WaitDrained(1s));
+    EXPECT_EQ(m_state.requests, 0U);
+}
+
+TEST_P(TaskInvocationClientTest, ClaimKeepsTheAuthoritativeRejectionForAnOpaqueExistingReference)
+{
+    if (GetParam() == TaskBindingRole::kControl) {
+        const auto failure = m_client->ClaimExecution({"opaque-task", m_senderId, "opaque-node"}, m_deadline);
+        ASSERT_TRUE(failure);
+        if (!failure) {
+            return;
+        }
+        EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kInstanceMismatch);
+        EXPECT_EQ(m_state.requests, 0U);
+        return;
+    }
+    m_state.rejectClaim = true;
+    const auto failure = m_client->ClaimExecution({"opaque-task", m_senderId, "opaque-node"}, m_deadline);
+    ASSERT_TRUE(failure);
+    if (!failure) {
+        return;
+    }
+    EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kNotFound);
+    EXPECT_TRUE(failure->WasNotStarted());
+    EXPECT_EQ(m_state.requests, 1U);
+    EXPECT_EQ(m_state.expectedInstanceId, "opaque-node");
 }
 
 TEST_P(TaskInvocationClientTest, RemoteRemainingCannotExtendTheOriginalWindowOrOverflowTheClock)

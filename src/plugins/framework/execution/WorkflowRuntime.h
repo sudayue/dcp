@@ -83,6 +83,7 @@ public:
     /** @brief 核对同一实例共享状态及本机制实际支持的 Workflow 广告容量；装配期间不运行业务。 */
     bool SharesState(const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown)
         const noexcept;
+    /** @brief 广告输入不超机制容量，且每个 Workflow 操作的结果上限与机制实际生效值相等。 */
     bool Supports(const PluginDefinition& definition, const PluginCapabilities& capabilities) const;
 
 private:

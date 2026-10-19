@@ -188,26 +188,37 @@ TEST_F(PluginRuntimeRpcTest, ControlServiceSeparatesQueryAndCancelFromDelivery)
 
 TEST_F(PluginRuntimeRpcTest, UnknownInvalidOrStaleTaskCannotChangeCurrentInstance)
 {
-    auto control = Control(GenerateUuidV4());
-    const auto unknown = Query(control);
-    EXPECT_TRUE(unknown.has_unknown());
-    EXPECT_TRUE(unknown.unknown());
-    EXPECT_FALSE(Cancel(control).accepted());
-
-    control.set_task_id("非法任务标识");
-    const auto invalid = Query(control);
-    ASSERT_TRUE(invalid.has_error());
-    EXPECT_EQ(invalid.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
-    EXPECT_EQ(invalid.error().fact(), execution::v12::ExecutionError::MAY_CONTINUE);
-    EXPECT_FALSE(Cancel(control).accepted());
-
-    control.set_task_id(GenerateUuidV4());
-    control.set_expected_instance_id(GenerateUuidV4());
-    const auto stale = Query(control);
-    ASSERT_TRUE(stale.has_error());
-    EXPECT_EQ(stale.error().code(), execution::v12::ExecutionError::INSTANCE_MISMATCH);
-    EXPECT_EQ(stale.error().fact(), execution::v12::ExecutionError::MAY_CONTINUE);
-    EXPECT_FALSE(Cancel(control).accepted());
+    const auto emptyTask = Query(Control(""));
+    ASSERT_TRUE(emptyTask.has_error());
+    EXPECT_EQ(emptyTask.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+    auto emptyInstance = Control(GenerateUuidV4());
+    emptyInstance.clear_expected_instance_id();
+    EXPECT_EQ(Query(emptyInstance).error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_FALSE(Cancel(Control("")).accepted());
+    EXPECT_FALSE(Cancel(emptyInstance).accepted());
+    for (const auto& taskId : {std::string("非法任务标识"), GenerateUuidV4()}) {
+        const auto control = Control(taskId);
+        const auto unknown = Query(control);
+        EXPECT_TRUE(unknown.has_unknown());
+        EXPECT_TRUE(unknown.unknown());
+        EXPECT_FALSE(Cancel(control).accepted());
+    }
+    for (const auto& instanceId : {std::string("非法实例标识"), GenerateUuidV4()}) {
+        auto control = Control(GenerateUuidV4());
+        control.set_expected_instance_id(instanceId);
+        const auto stale = Query(control);
+        ASSERT_TRUE(stale.has_error());
+        EXPECT_EQ(stale.error().code(), execution::v12::ExecutionError::INSTANCE_MISMATCH);
+        EXPECT_EQ(stale.error().fact(), execution::v12::ExecutionError::MAY_CONTINUE);
+        EXPECT_FALSE(Cancel(control).accepted());
+    }
+    execution::v12::ExecutionStateResponse missing;
+    m_rpc->QueryExecutionState(nullptr, nullptr, &missing, nullptr);
+    ASSERT_TRUE(missing.has_error());
+    EXPECT_EQ(missing.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+    execution::v12::ExecutionControlResponse missingCancel;
+    m_rpc->CancelExecution(nullptr, nullptr, &missingCancel, nullptr);
+    EXPECT_FALSE(missingCancel.accepted());
     EXPECT_EQ(m_executor->calls.load(), 0);
 }
 
@@ -226,6 +237,22 @@ TEST_F(PluginRuntimeRpcTest, QueryAndCancelSeparateBusinessResultFromActualExecu
     ASSERT_TRUE(before.has_state());
     EXPECT_EQ(before.state().task_id(), task);
     EXPECT_EQ(before.state().phase(), execution::v12::ExecutionState::ACCEPTED);
+    for (const auto& taskId : {std::string{}, std::string("非法任务标识"), GenerateUuidV4()}) {
+        EXPECT_FALSE(Cancel(Control(taskId)).accepted());
+    }
+    for (const auto reason :
+         {execution::v12::ExecutionError::SUCCEEDED, execution::v12::ExecutionError::EXECUTION_FAILED}) {
+        auto invalidReason = control;
+        invalidReason.set_reason(reason);
+        EXPECT_FALSE(Cancel(invalidReason).accepted());
+    }
+    auto unknownReason = control;
+    const auto* reasonField = unknownReason.GetDescriptor()->FindFieldByName("reason");
+    ASSERT_NE(reasonField, nullptr);
+    unknownReason.GetReflection()->SetEnumValue(&unknownReason, reasonField, 999);
+    EXPECT_FALSE(Cancel(unknownReason).accepted());
+    EXPECT_EQ(Query(control).state().phase(), execution::v12::ExecutionState::ACCEPTED);
+    EXPECT_FALSE(Query(control).state().has_stop_reason());
     EXPECT_TRUE(Cancel(control).accepted());
     ASSERT_EQ(m_result.wait_for(1s), std::future_status::ready);
     EXPECT_EQ(m_result.get().Code(), ExecutionCode::kCancelled);

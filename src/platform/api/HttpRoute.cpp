@@ -3,6 +3,8 @@
 #include <map>
 #include <utility>
 
+#include "contracts/PluginContract.h"
+
 namespace dcp {
 namespace {
 constexpr std::string_view kPluginsPrefix = "/api/dcp/v4/plugins/";
@@ -39,7 +41,7 @@ std::variant<HttpRoute, HttpRouteError> ResolveHttpRoute(std::string_view method
         const auto suffix = path.substr(kPluginsPrefix.size());
         const auto separator = suffix.find('/');
         const auto pluginId = suffix.substr(0, separator);
-        if (pluginId.empty() || pluginId.size() > 128) {
+        if (pluginId.empty() || pluginId.size() > kMaxPluginIdBytes) {
             return NotFound();
         }
         if (separator == std::string_view::npos) {

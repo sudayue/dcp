@@ -455,6 +455,9 @@ public:
     enum class ResponseKind
     {
         kShortResult,
+        kWrongInstance,
+        kWrongEncoding,
+        kWrongReportLength,
         kMalformedFailure,
         kRepeatedFailure,
         kSilent,
@@ -517,16 +520,23 @@ public:
                 butil::IOBuf body;
                 const unsigned char dataTag = 0;
                 body.append(&dataTag, 1);
-                body.append("{", 1);
+                const auto bodySize = m_kind == ResponseKind::kShortResult ? 1U : 2U;
+                body.append("{}", bodySize);
                 if (brpc::StreamWrite(stream, body) != 0) {
                     ++writeFailures;
                 }
                 task::v12::TaskStreamFrame outcome;
-                const auto receipt = execution_contract::ExecutionReceipt{
+                auto receipt = execution_contract::ExecutionReceipt{
                     m_context.selection.release, m_context.selection.operation, m_context.pluginInstanceId
                 };
+                if (m_kind == ResponseKind::kWrongInstance) {
+                    receipt.pluginInstanceId = GenerateUuidV4();
+                }
+                const auto encoding =
+                    m_kind == ResponseKind::kWrongEncoding ? PayloadEncoding::kBinary : m_context.outputEncoding;
+                const auto reportSize = m_kind == ResponseKind::kWrongReportLength ? 3U : 2U;
                 protocol::v12::WriteTaskReport(
-                    m_context.request.requestId, {TaskDelivered{m_context.outputEncoding, 2, receipt}, "模拟截断结果"},
+                    m_context.request.requestId, {TaskDelivered{encoding, reportSize, receipt}, "模拟损坏结果"},
                     outcome.mutable_outcome()
                 );
                 Write(stream, std::move(outcome));
@@ -605,6 +615,30 @@ TEST_F(DirectDeliveryStreamTest, SourceRejectsShortResultWithoutCompleteDelivery
     EXPECT_EQ(consumer.acknowledgements.load(), 0);
     EXPECT_EQ(consumer.writeFailures.load(), 0);
     EXPECT_EQ(completion.notifications->load(), 1);
+}
+
+TEST_F(DirectDeliveryStreamTest, CompleteBodyStillRequiresTheFrozenReceiptEncodingAndActualReportLength)
+{
+    for (const auto kind :
+         {CorruptResultConsumer::ResponseKind::kWrongInstance, CorruptResultConsumer::ResponseKind::kWrongEncoding,
+          CorruptResultConsumer::ResponseKind::kWrongReportLength}) {
+        SCOPED_TRACE(static_cast<int>(kind));
+        const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+        Completion completion;
+        auto result = completion.outcome->get_future();
+        CorruptResultConsumer consumer(context, kind);
+        CorruptResultService service(consumer);
+        TestListener listener(service);
+        auto session = Send(listener.Endpoint(), context, "{}", completion.Callbacks());
+        ASSERT_TRUE(session);
+        ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+        EXPECT_FALSE(result.get().IsSucceeded());
+        EXPECT_TRUE(m_source->WaitDrained(2s));
+        EXPECT_EQ(service.closed.wait_for(2s), std::future_status::ready);
+        EXPECT_EQ(consumer.acknowledgements.load(), 0);
+        EXPECT_EQ(completion.notifications->load(), 1);
+        EXPECT_EQ(m_sourceFiles->UsedSize(), 0U);
+    }
 }
 
 TEST_F(DirectDeliveryStreamTest, BareRemoteCloseUsesSourceFailurePolicyAndReleasesItsTail)

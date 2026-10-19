@@ -95,7 +95,7 @@ resources/fastaf 是外部 fastAfModel 的导入副本，直接参与编译；Gl
 DCP 尽量不修改副本内部算法、数学 API 或对象布局，只维护必要接入能力；内部问题交由上游处理。原核通过 Eigen、JSON、Threads
 窄目标依赖构建。Platform 不链接算法。正式产物只有 `dcp_plugin_acoustic`，未新增 execution 库或 DCP 客户端 SDK。
 
-`--inspect` 输出单操作 JSON/Binary 发布；`--verify` 核对 Schema 9 静态身份。
+`--inspect` 输出单操作 JSON/Binary 发布；`--verify` 核对 Schema 10 静态身份。
 发布版本直接使用工程 VERSION；同版本内容一致性由发布流程维护。
 构造描述统一维护此规则，检查、核验和实际运行的版本一致；全量包版本仍由 VERSION 决定。
 `--describe_config` 校验实例策略。配置模板见 `config/plugins/acoustic/example.yaml`。

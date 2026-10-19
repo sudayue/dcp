@@ -42,6 +42,7 @@ public:
     /** @brief 唯一最终提交边界；已有取消事实在同一锁内胜出，返回实际提交的结果。 */
     execution_contract::ExecutionCode Complete(execution_contract::ExecutionCode code);
     bool StopRequested() const;
+    /** @brief 接管作者上下文已接纳的进度；账本维护终态和单调版本。 */
     void Progress(execution_contract::ExecutionProgress progress);
 
 private:

@@ -650,6 +650,37 @@ TEST_F(PlatformHttpServiceTest, DiscoveryExposesOperationEncodingsAndWholeCapaci
     EXPECT_EQ(head.response->statusCode, 200);
     EXPECT_TRUE(head.response->body.empty());
 }
+TEST_F(PlatformHttpServiceTest, OptionalDisplayMetadataRoundTripsThroughRegistrationAndHttp)
+{
+    for (const auto& display : {std::string{}, std::string("显\0示\n\r\x1b", 10)}) {
+        ASSERT_TRUE(m_plugin->Stop());
+        m_descriptor.displayName = display;
+        std::string error;
+        ASSERT_TRUE(m_plugin->Start(error)) << error;
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        bool observed = false;
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.binary");
+            if (response.response && response.response->statusCode == 200) {
+                const auto publication = Json::parse(response.response->body);
+                if (publication.at("display_name") == display) {
+                    observed = true;
+                    break;
+                }
+            }
+            std::this_thread::sleep_for(5ms);
+        }
+        ASSERT_TRUE(observed);
+        const auto result = Invoke("opaque");
+        ASSERT_TRUE(result.response) << result.transportError;
+        if (!result.response) {
+            return;
+        }
+        EXPECT_EQ(result.response->statusCode, 200) << result.response->body;
+        EXPECT_EQ(result.response->body, "opaque");
+    }
+}
+
 TEST_F(PlatformHttpServiceTest, ContentTypeAndUnknownTargetsAreRejectedBeforeAlgorithm)
 {
     auto response = m_client->Request(

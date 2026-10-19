@@ -7,6 +7,7 @@
  */
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
@@ -370,6 +371,40 @@ TEST(PluginHostLifecycleTest, OperationCapabilityUsesSmallerInstanceBudgetAndRej
         EXPECT_FALSE(invalid.Status());
     }
 }
+TEST(PluginHostLifecycleTest, InvalidFrozenAdvertisementIsRejectedBeforePayloadResources)
+{
+    auto options = Options();
+    options.instanceName.clear();
+    options.payloadDirectory =
+        std::filesystem::temp_directory_path() / ("dcp-invalid-advertisement-" + GenerateUuidV4());
+    ASSERT_FALSE(std::filesystem::exists(options.payloadDirectory));
+    std::atomic<int> loads{0};
+    std::vector<PluginDefinition> definitions;
+    auto definition = Descriptor();
+    definition.release.version = "invalid";
+    definitions.push_back(definition);
+    definition = Descriptor();
+    definition.operations.push_back(definition.operations.front());
+    definitions.push_back(definition);
+    definition = Descriptor();
+    definition.operations.front().outputEncoding = PayloadEncoding::kUnspecified;
+    definitions.push_back(definition);
+    definition = Descriptor();
+    definition.release.pluginId = "含\n换行";
+    definitions.push_back(definition);
+    for (const auto& candidate : definitions) {
+        auto gate = std::make_shared<ExecutionGate>();
+        PluginHostApp app(options, Loader(loads, candidate, gate));
+        std::string error;
+        EXPECT_FALSE(app.Start(error));
+        EXPECT_FALSE(error.empty());
+        EXPECT_FALSE(app.Status());
+        EXPECT_EQ(gate->destroyed.load(), 1);
+        EXPECT_FALSE(std::filesystem::exists(options.payloadDirectory));
+        EXPECT_TRUE(app.Stop());
+    }
+}
+
 TEST(PluginHostLifecycleTest, LoadFailureIsReportedAndLeavesAppRestartable)
 {
     std::atomic<int> loads{0};

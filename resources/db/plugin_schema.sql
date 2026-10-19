@@ -1,4 +1,4 @@
--- DCP 静态插件登记 Schema v9；Model 身份来自目录组合键。
+-- DCP 静态插件登记 Schema v10；Model 身份来自目录组合键。
 -- 发布按 plugin_id 与 version 登记；内容一致性由发布流程维护。
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
@@ -8,10 +8,8 @@ CREATE TABLE plugin (
         CHECK (length(plugin_id) BETWEEN 1 AND 128
             AND substr(plugin_id, 1, 1) GLOB '[a-z]'
             AND plugin_id NOT GLOB '*[^a-z0-9._-]*' AND instr(plugin_id, char(0)) = 0),
-    display_name TEXT NOT NULL
-        CHECK (length(display_name) BETWEEN 1 AND 512 AND display_name = trim(display_name)
-            AND instr(display_name, char(0)) = 0 AND instr(display_name, char(10)) = 0
-            AND instr(display_name, char(13)) = 0),
+    display_name TEXT NOT NULL DEFAULT ''
+        CHECK (typeof(display_name) = 'text' AND length(CAST(display_name AS BLOB)) <= 512),
     adapter TEXT NOT NULL
         CHECK (adapter = '' OR (length(adapter) BETWEEN 1 AND 128
             AND substr(adapter, 1, 1) GLOB '[a-z]' AND adapter NOT GLOB '*[^a-z0-9._-]*'
@@ -45,5 +43,5 @@ CREATE TABLE plugin_release (
     CHECK ((external_name IS NULL) = (external_version IS NULL))
 );
 
-PRAGMA user_version = 9;
+PRAGMA user_version = 10;
 COMMIT;

@@ -8,7 +8,6 @@
 #include <brpc/server.h>
 
 #include "NodeExecutionService.h"
-#include "infra/identity/Uuid.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -173,10 +172,17 @@ void PluginInvocationRpc::ClaimExecution(
 {
     brpc::ClosureGuard completion(done);
     response->Clear();
-    if (!request || request->expected_node_instance_id() != m_nodeInstanceId || !IsValidUuid(request->task_id()) ||
-        !IsValidUuid(request->plugin_instance_id())) {
+    if (!request || request->task_id().empty() || request->plugin_instance_id().empty() ||
+        request->expected_node_instance_id().empty()) {
         protocol::v12::WriteExecutionError(
-            execution_contract::ExecutionFailure::Create(ExecutionCode::kInvalidArgument), "执行引用或节点代次非法",
+            execution_contract::ExecutionFailure::Create(ExecutionCode::kInvalidArgument), "领取执行缺少任务或实例引用",
+            response->mutable_error()
+        );
+        return;
+    }
+    if (request->expected_node_instance_id() != m_nodeInstanceId) {
+        protocol::v12::WriteExecutionError(
+            execution_contract::ExecutionFailure::Create(ExecutionCode::kInstanceMismatch), "领取执行的节点实例不匹配",
             response->mutable_error()
         );
         return;
@@ -210,24 +216,19 @@ void PluginInvocationRpc::ReportTaskResult(
 {
     brpc::ClosureGuard completion(done);
 
-    if (!request || request->expected_node_instance_id() != m_nodeInstanceId || !IsValidUuid(request->task_id()) ||
-        !IsValidUuid(request->plugin_instance_id())) {
+    if (!request || request->expected_node_instance_id() != m_nodeInstanceId) {
         return;
     }
     const auto metadata = m_tasks.QueryTask(request->task_id(), request->plugin_instance_id());
     if (!metadata) {
         return;
     }
-    // 成功结果由调用方完整校验后确认；该 RPC 只确认既有结果元数据，不再次发送正文。
+    // 解码实际编码；权威账本在同一锁下与冻结编码、长度和回执校对，不从报文取预期值。
+    // 该 RPC 只确认既有结果元数据，不再次发送正文。
     const auto& outcome = request->outcome();
-    auto encoding = outcome.has_delivered() ? protocol::v12::ReadPayloadEncoding(outcome.delivered().encoding())
-                                            : std::optional<PayloadEncoding>{PayloadEncoding::kUnspecified};
-    if (!encoding) {
-        return;
-    }
     auto readStatus = protocol::v12::TaskReportReadStatus::kInvalid;
     auto report =
-        protocol::v12::ReadTaskReport(outcome, metadata->requestId, metadata->selection, *encoding, &readStatus);
+        protocol::v12::ReadTaskReport(outcome, metadata->requestId, metadata->selection, std::nullopt, &readStatus);
     if (readStatus != protocol::v12::TaskReportReadStatus::kValid) {
         return;
     }
@@ -241,11 +242,11 @@ void PluginInvocationRpc::QueryTaskDelivery(
 {
     brpc::ClosureGuard completion(done);
 
-    if (!request || !IsValidUuid(request->task_id()) || !IsValidUuid(request->plugin_instance_id()) ||
-        !IsValidUuid(request->expected_node_instance_id())) {
+    if (!request || request->task_id().empty() || request->plugin_instance_id().empty() ||
+        request->expected_node_instance_id().empty()) {
         protocol::v12::WriteExecutionError(
             {ExecutionCode::kInvalidArgument, {}, {}, execution_contract::ExecutionFact::kMayContinue},
-            "投递查询缺少合法任务或实例 UUID", response->mutable_error()
+            "投递查询缺少任务或实例引用", response->mutable_error()
         );
         return;
     }
@@ -293,8 +294,7 @@ void PluginInvocationRpc::ReportExecutionState(
     brpc::ClosureGuard guard(done);
 
     const auto state = request ? protocol::v12::ReadExecutionState(request->state()) : std::nullopt;
-    if (!state || !IsValidUuid(request->reporter_instance_id()) ||
-        request->expected_instance_id() != m_nodeInstanceId) {
+    if (!state || request->reporter_instance_id().empty() || request->expected_instance_id() != m_nodeInstanceId) {
         return;
     }
     response->set_accepted(m_tasks.ReportExecutionState(*state, request->reporter_instance_id()));
@@ -307,11 +307,9 @@ void PluginInvocationRpc::CancelChild(
 {
     brpc::ClosureGuard guard(done);
 
-    const auto taskId = request && IsValidUuid(request->caller_task_id())
-                            ? std::optional<std::string>(request->caller_task_id())
-                            : std::nullopt;
+    const auto taskId = request ? std::optional<std::string>(request->caller_task_id()) : std::nullopt;
     if (!taskId || request->child_request_id().empty() || request->child_request_id().size() > 128 ||
-        !IsValidUuid(request->requester_instance_id()) || request->expected_instance_id() != m_nodeInstanceId ||
+        request->requester_instance_id().empty() || request->expected_instance_id() != m_nodeInstanceId ||
         std::holds_alternative<execution_contract::ExecutionOutcome>(
             m_tasks.ResolveCaller(*taskId, request->requester_instance_id())
         ) ||

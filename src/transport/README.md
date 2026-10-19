@@ -9,7 +9,7 @@ TaskStream 实现有界输入推送、结果回传和完整接收确认，TaskRe
 
 TaskStreamRequest 保存 requestId、本地输入长度缓存、接收上限、已选实例固定结果上限和本地绝对 deadline；
 输入长度唯一来自建流 RPC request_attachment 的 TaskStreamFrame.input。缺失头与明确的零字节正文分别表达。TaskStreamChildRequest 组合传输请求、逻辑目标、父执行引用与控制端身份，
-固定客户端身份由装配维护；TaskStreamContract 组合已选请求、完整 selection、输入/输出编码和准确 pluginInstanceId。
+固定客户端身份由装配维护；子调用在同进程传递现有业务值，实际发送处一次编码，远端独立解码；TaskStreamContract 组合已选请求、完整 selection、输入/输出编码和准确 pluginInstanceId。
 BoundExecution 组合 ExecutionAssignment、拥有型 Payload 和本地绝对 deadline；执行端口不重复传期限。
 会话用 variant 保存待选择/已绑定合同，合同值不承载回调、同步或完成状态。
 
@@ -18,7 +18,7 @@ BoundExecution 组合 ExecutionAssignment、拥有型 Payload 和本地绝对 de
 控制端先准备任务并冻结输出合同和实际插件身份，
 OpenChildStream 和 TaskRelay::Dispatch::open 返回 variant<TaskStreamContract, TaskReport>，
 适配器安装成功合同后确认握手；没有外部 Context 回写。BindContract 核对原请求关联和输入头缓存，首次绑定接纳所选实例固定结果上限并只允许缩短期限；
-已有绑定的固定结果上限、发布、编码、实例和期限只接受精确匹配，正文开放后拒绝修改。
+已有绑定直接比较完整合同值，固定结果上限、发布、编码、实例和期限只接受精确匹配；正文开放后拒绝修改。
 绑定确认、执行权领取及握手共用 TightenTaskDeadline 纯值规则：
 以本跳请求发起时刻加远端剩余毫秒，与原绝对期限取较小值；本跳耗时已覆盖，不再次扣减。
 远端超大时长先按原窗口比较，不能造成时钟溢出或延长原期限；调用完成后按当前时刻复核，不刷新执行窗口。
@@ -66,7 +66,8 @@ handshakeFailure 属于 SourceCallbacks，由拥有型握手单独持有；发�
 握手拒绝仍保留原错误回复至对端处理或原截止时间，不与主动关闭混成同一阶段。
 
 ExecutionCodec 负责 contracts 普通值与公共 RPC v12 线上合同之间的字段转换和线上边界校验。
-WriteTaskReport 只接收关联 ID、报告和输出消息，校验报告自身编码/回执，不为失败填充假成功合同。
+WriteTaskReport 只转换已确认报告的字段和枚举，不重复扫描回执；流在发送前精确校对冻结合同，
+确认恢复复用该已确认快照，不为失败填充假成功合同。
 持有冻结合同的流在发送成功前校验发布、编码和准确实例；接收边界独立核对同一冻结合同。
 枚举编码显式映射并拒绝未知值，不能把非法值降为 Compute/未指定阶段。
 结果报告只解码长度、身份、编码与有限诊断，不重复决定结果容量；流头及节点权威记录按固定实例配置校验。
@@ -119,3 +120,7 @@ ObserveDelivery 在握手阶段追加中转观察者，分别隔离异常；完�
 子任务结果上限来自实际预留实例的固定操作配置，不按父任务或来源调用裁剪。
 SelectedOperation 把固定 max_result_size 逐跳回传；来源、中转和执行端缓存同一上限。
 本地集合与文件资源继续按真实字节独立申请，不按固定结果上限预先分配内存。
+
+ReadTaskReport 解码实际编码；持有冻结输出合同的消费者同时校对预期编码。
+元数据确认 RPC 交由 NodeExecutionService 在锁下对当前权威记录校对编码、回执、实际长度与唯一确认，
+不从同一报文取编码再作自比较。接收成功值改变正文所有权时不重新扫描相同元数据。

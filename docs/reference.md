@@ -65,7 +65,7 @@ source scripts/dev/setup-host-env.sh debug
 启动器准备运行库环境并进入 runtime/，相对配置在切换目录前解析；只创建 logs/data/run，
 保留已有文件和链接，不扫描算法包、不登记数据库、不重启进程。安装后批量运维按明确实例名调用 `dcpctl`。
 
-Schema 9 规则、静态库生成和发布登记集中在 `scripts/deploy/plugin_registry.py`；原子生成/更新与既存库登记
+Schema 10 规则、静态库生成和发布登记集中在 `scripts/deploy/plugin_registry.py`；原子生成/更新与既存库登记
 保留各自事务，登记描述必须来自真实产物检查：
 
 ```bash
@@ -735,3 +735,7 @@ HTTP v4、RPC v12 线上字段、BTL1 v1 和实际 Model ABI 继续使用当前�
   DCP侧维护宿主装配、输入/输出边界、取消与资源排空及HTTP适配。内部候选问题转外部上游待办，不用适配层改写科学规则。
 
 逐项问题、当前代码证据、取舍与验收见 [全域设计整改计划](DCP_1018_全域数据结构与API设计审查及整改计划.md)。
+
+静态身份库当前为 Schema 10，展示名可缺失或为空，仅受 512 字节限制；外部包名称和版本规则保持。
+旧库须在停止相关读写并保留备份的维护窗口中显式执行 `scripts/deploy/migrate-plugin-db.py`；
+程序启动仅只读查询，拒绝旧 Schema。运行运维投影 v10 属于另一独立版本域。

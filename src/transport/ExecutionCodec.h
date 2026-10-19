@@ -75,7 +75,9 @@ std::optional<dcp::TaskStreamChildRequest> ReadChildMetadata(
     const workflow::v12::ChildTaskHeader& input, std::chrono::steady_clock::time_point receivedAt, std::string& error
 );
 
-/** @brief 编码自身有效的交付元数据，不复制正文；与冻结合同的匹配由流责任对象维护。 */
+/** @brief 转换已经确认的交付元数据，不复制正文或重扫回执。
+ * 成功报告由流精确校对冻结合同，确认恢复沿用同一报告；未知编码仍在枚举转换时拒绝。
+ */
 void WriteTaskReport(std::string_view requestId, const TaskReport& report, task::v12::DeliveryOutcome* output);
 /** @brief 区分合法远端报告和本地合成的协议拒绝；合法元数据仍不证明正文接管。 */
 enum class TaskReportReadStatus
@@ -83,9 +85,12 @@ enum class TaskReportReadStatus
     kInvalid,
     kValid
 };
+/** @brief 解码实际报告及其关联，未知编码始终拒绝。
+ * expectedOutputEncoding 缺失时，由接纳报告的权威账本在同步边界核对固定输出编码。
+ */
 TaskReport ReadTaskReport(
     const task::v12::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
-    const PayloadEncoding& outputEncoding, TaskReportReadStatus* status = nullptr
+    std::optional<PayloadEncoding> expectedOutputEncoding, TaskReportReadStatus* status = nullptr
 );
 
 }  // namespace dcp::protocol::v12

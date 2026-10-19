@@ -25,7 +25,7 @@ std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, con
     }
     const auto& selected = record.selection;
     if (receipt.target.pluginId != selected.release.pluginId || receipt.target.version != selected.release.version ||
-        receipt.operation != selected.operation || !IsValidUuid(receipt.pluginInstanceId)) {
+        receipt.operation != selected.operation) {
         return "成功结果实际发布、操作或实例身份不匹配";
     }
     return std::nullopt;

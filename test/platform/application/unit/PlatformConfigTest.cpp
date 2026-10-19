@@ -101,22 +101,34 @@ TEST_F(PlatformConfigTest, RequiresPlatformBlockAndTypedSupportedValues)
     EXPECT_THROW(Load("platform:\n  role: unknown\n"), std::invalid_argument);
 }
 
-TEST_F(PlatformConfigTest, RejectsInvalidDeploymentAddressesAndEmptyPaths)
+TEST_F(PlatformConfigTest, FinalApplicationRejectsInvalidDeploymentAddressesAndEmptyPaths)
 {
     for (const auto* endpoint : {"127.0.0.1:0", "0.0.0.0:8720"}) {
-        EXPECT_THROW(Load("platform:\n  rpc_endpoint: " + std::string(endpoint) + "\n"), std::runtime_error);
-        EXPECT_THROW(
-            Load("platform:\n  role: execution\n  control_endpoint: " + std::string(endpoint) + "\n"),
-            std::runtime_error
-        );
+        const auto local = Load("platform:\n  rpc_endpoint: " + std::string(endpoint) + "\n");
+        EXPECT_EQ(local.rpcEndpoint, endpoint);
+        EXPECT_THROW(PlatformApp app(local), std::runtime_error);
+        const auto execution =
+            Load("platform:\n  role: execution\n  control_endpoint: " + std::string(endpoint) + "\n");
+        EXPECT_THROW(PlatformApp app(execution), std::runtime_error);
     }
-    EXPECT_THROW(Load("platform:\n  role: execution\n"), std::runtime_error);
-    EXPECT_THROW(Load("platform:\n  role: execution\n  control_endpoint: 127.0.0.1:8720\n"), std::invalid_argument);
+    EXPECT_THROW(PlatformApp app(Load("platform:\n  role: execution\n")), std::runtime_error);
+    EXPECT_THROW(
+        PlatformApp app(Load("platform:\n  role: execution\n  control_endpoint: 127.0.0.1:8720\n")),
+        std::invalid_argument
+    );
     for (const auto* fields :
          {"http_port: 0", "rpc_endpoint: 127.0.0.1:8710", "payload_directory: ''", "log_file: ''",
           "results:\n    directory: ''", "http:\n    listen_address: ''"}) {
-        EXPECT_THROW(Load("platform:\n  " + std::string(fields) + "\n"), std::invalid_argument);
+        EXPECT_THROW(PlatformApp app(Load("platform:\n  " + std::string(fields) + "\n")), std::invalid_argument);
     }
+}
+
+TEST_F(PlatformConfigTest, FinalApplicationValidatesAfterDeploymentOverrides)
+{
+    auto options = Load("platform:\n  rpc_endpoint: 127.0.0.1:0\n  payload_directory: ''\n");
+    options.rpcEndpoint = "127.0.0.1:9901";
+    options.payloadDirectory = "/tmp/override-payload";
+    EXPECT_NO_THROW(PlatformApp app(options));
 }
 
 TEST_F(PlatformConfigTest, DirectOptionsRejectLeaseShorterThanHeartbeatAndInvalidSweep)

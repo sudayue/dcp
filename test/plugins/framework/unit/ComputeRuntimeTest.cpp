@@ -122,6 +122,23 @@ ExecutionOutcome Calculate(ComputeRuntime& runtime, std::string data)
     return result.get();
 }
 
+TEST(ComputeRuntimeTest, EachInputEntryRejectsMissingCompletionBeforeAdmission)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    ComputeRuntime runtime(std::move(executor), MakeOptions());
+    EXPECT_THROW(runtime.CalculateAsync(test::MakePluginRequest("{}"), {}), std::invalid_argument);
+    EXPECT_THROW(
+        runtime.CalculateAsync(test::MakePluginRequest("{}"), PluginExecutionBudget{}, {}), std::invalid_argument
+    );
+    EXPECT_THROW(
+        runtime.CalculateTaskAsync({"task", "model.invoke", payload::Payload(std::string("{}"))}, {}, {}),
+        std::invalid_argument
+    );
+    EXPECT_EQ(observer->calls.load(), 0);
+    EXPECT_EQ(runtime.Snapshot().running, 0U);
+}
+
 TEST(ComputeRuntimeTest, CancelledNonCooperatingExecutionRetainsSlotAndExitLease)
 {
     auto executor = std::make_unique<FakeExecutor>();
@@ -702,12 +719,14 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
     auto options = MakeOptions();
     options.maxResultSize = 64;
     ComputeRuntime runtime(std::move(executor), options);
-    for (const auto& result : {std::string("{}"), std::string("[]"), std::string(""), std::string("x")}) {
+    for (const auto& result :
+         {std::string("{}"), std::string("[]"), std::string(""), std::string("x"), std::string(64, 'x')}) {
         observer->result = ExecutionOutcome::Succeeded(result);
         EXPECT_EQ(result, std::get<ExecutionSuccess>(Calculate(runtime, "{}").value).result);
     }
     observer->result = ExecutionOutcome::Succeeded(std::string(65, 'x'));
     EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}").Code());
+    EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
     observer->result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", R"({"converged":false})");
     EXPECT_EQ(R"({"converged":false})", std::get<ExecutionFailure>(Calculate(runtime, "{}").value).diagnostics);
     for (const auto& result : {std::string("not-json"), std::string(65, 'x')}) {
@@ -720,6 +739,28 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
         }
         EXPECT_EQ("计算失败", outcome.message);
     }
+}
+
+TEST(ComputeRuntimeTest, NormalizesRawCandidateFailureAndDiagnosticBounds)
+{
+    auto executor = std::make_unique<ResultExecutor>();
+    auto* observer = executor.get();
+    auto options = MakeOptions();
+    options.maxResultSize = 128 * 1024;
+    ComputeRuntime runtime(std::move(executor), options);
+    observer->result = {ExecutionFailure{ExecutionCode::kSucceeded, {}, {}}, "非法作者失败码"};
+    const auto malformed = Calculate(runtime, "{}");
+    EXPECT_EQ(malformed.Code(), ExecutionCode::kInternal);
+    EXPECT_FALSE(malformed.IsSucceeded());
+    observer->result =
+        ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, std::string(4097, 'm'), std::string(64 * 1024, 'd'));
+    const auto bounded = Calculate(runtime, "{}");
+    EXPECT_EQ(bounded.message.size(), 4096U);
+    EXPECT_EQ(std::get<ExecutionFailure>(bounded.value).diagnostics.size(), 64U * 1024U);
+    observer->result =
+        ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "诊断超限", std::string(64 * 1024 + 1, 'd'));
+    EXPECT_TRUE(std::get<ExecutionFailure>(Calculate(runtime, "{}").value).diagnostics.empty());
+    EXPECT_EQ(runtime.Snapshot().rejectedResults, 0U);
 }
 
 PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining)
@@ -900,14 +941,37 @@ TEST(ComputeRuntimeTest, FixedOperationResultLimitAndInvalidCapacityAreEnforced)
     EXPECT_EQ(oversized.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_FALSE(oversized.IsSucceeded());
     EXPECT_EQ(observer->observedLimit, 5U);
+    EXPECT_EQ(runtime.ResultLimit("model.invoke"), 5U);
+    EXPECT_EQ(runtime.ResultLimit("standalone"), fixed.maxResultSize);
+    EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
     observer->result = ExecutionOutcome::Succeeded(std::string(5, 'x'));
     EXPECT_TRUE(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1))).get().IsSucceeded());
+    EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
     auto options = MakeOptions();
     options.maxQueuedSize = 0;
     EXPECT_THROW(ComputeRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);
     options = MakeOptions();
     options.executionTimeout = std::chrono::milliseconds(-1);
     EXPECT_THROW(ComputeRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);
+}
+
+TEST(ComputeRuntimeTest, LateOversizedCandidateIsCountedOnceAfterCallerTimeout)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    auto options = MakeOptions(1, 0, std::chrono::milliseconds::zero());
+    options.enabledOperations = {{"model.invoke", options.maxPayloadSize, 5}};
+    ComputeRuntime runtime(std::move(executor), options);
+    test::ScopeExit release([&] { observer->Release(); });
+    auto result = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::milliseconds(100)));
+    ASSERT_TRUE(observer->WaitEntered());
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kTimeout);
+    EXPECT_EQ(runtime.Snapshot().rejectedResults, 0U);
+    observer->Release();
+    runtime.Stop();
+    EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
 }
 
 TEST(ComputeRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)

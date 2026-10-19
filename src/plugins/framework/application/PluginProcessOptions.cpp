@@ -47,7 +47,6 @@ PluginProcessOptions ReadPluginProcessOptions(
         }
         options.maxRunning = static_cast<std::size_t>(number);
     }
-    ValidatePluginProcessOptions(options);
     return options;
 }
 
@@ -58,7 +57,7 @@ void ValidatePluginProcessOptions(const PluginProcessOptions& options)
     if (!options.platformEndpoint.empty()) {
         net::RequireFixed("plugin.platform_endpoint", options.platformEndpoint);
     }
-    if (options.instanceName.size() > 128 ||
+    if (options.instanceName.size() > kMaxPluginInstanceNameBytes ||
         !std::all_of(options.instanceName.begin(), options.instanceName.end(), [](unsigned char value) {
             return value >= 32 && value != 127;
         })) {

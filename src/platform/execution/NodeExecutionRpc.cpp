@@ -371,13 +371,11 @@ void NodeExecutionRpc::CancelExecution(
 {
     brpc::ClosureGuard guard(done);
 
-    const auto taskId =
-        request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
     const auto reason = request ? protocol::v12::ReadExecutionCode(request->reason()) : std::nullopt;
-    if (!taskId || !reason || request->expected_instance_id() != m_nodeInstanceId) {
+    if (!request || !reason || request->expected_instance_id() != m_nodeInstanceId) {
         return;
     }
-    response->set_accepted(m_tasks.CancelExecution(*taskId, *reason));
+    response->set_accepted(m_tasks.CancelExecution(request->task_id(), *reason));
 }
 
 void NodeExecutionRpc::QueryExecutionState(
@@ -387,12 +385,10 @@ void NodeExecutionRpc::QueryExecutionState(
 {
     brpc::ClosureGuard guard(done);
 
-    const auto taskId =
-        request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    if (!taskId || !IsValidUuid(request->expected_instance_id())) {
+    if (!request || request->task_id().empty() || request->expected_instance_id().empty()) {
         protocol::v12::WriteExecutionError(
             {ExecutionCode::kInvalidArgument, {}, {}, execution_contract::ExecutionFact::kMayContinue},
-            "执行状态查询缺少合法任务或实例 UUID", response->mutable_error()
+            "执行状态查询缺少任务或实例引用", response->mutable_error()
         );
         return;
     }
@@ -403,7 +399,7 @@ void NodeExecutionRpc::QueryExecutionState(
         );
         return;
     }
-    const auto state = m_tasks.QueryExecutionState(*taskId);
+    const auto state = m_tasks.QueryExecutionState(request->task_id());
     if (!state) {
         response->set_unknown(true);
     }

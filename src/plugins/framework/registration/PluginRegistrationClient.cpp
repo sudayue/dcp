@@ -4,17 +4,12 @@
 
 #include "PluginRegistrationClient.h"
 
-#include <algorithm>
-#include <exception>
-#include <stdexcept>
 #include <utility>
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
 #include "contracts/PluginContract.h"
-#include "infra/identity/Uuid.h"
-#include "infra/net/Endpoint.h"
 #include "plugin_registration_service.pb.h"
 #include "transport/ExecutionCodec.h"
 
@@ -31,33 +26,12 @@ bool InitChannel(const PluginRegistrationClientOptions& options, brpc::Channel& 
     return channel.Init(options.platformEndpoint.c_str(), &settings) == 0;
 }
 
-bool IsValidEndpoint(const std::string& endpoint)
-{
-    try {
-        net::RequireFixed("Plugin endpoint", endpoint);
-        return true;
-    } catch (const std::exception&) {
-        return false;
-    }
-}
-
 }  // namespace
 
 RegistrationTransport PreparePluginRegistration(
     PluginRegistrationClientOptions options, PluginInstanceAdvertisement instance
 )
 {
-    if (options.timeout <= 0) {
-        throw std::invalid_argument("插件注册 RPC 期限必须为正");
-    }
-    net::RequireFixed("Worker endpoint", options.platformEndpoint);
-    if (instance.advertisement.Validate() || !IsValidEndpoint(instance.rpcEndpoint) ||
-        !IsValidUuid(instance.instanceId) || instance.instanceName.empty() || instance.instanceName.size() > 128 ||
-        std::any_of(instance.instanceName.begin(), instance.instanceName.end(), [](unsigned char value) {
-            return value < 32 || value == 127;
-        })) {
-        throw std::invalid_argument("插件登记实例广告非法");
-    }
     common::v12::PluginInstanceAdvertisement registration;
     protocol::v12::WriteInstanceAdvertisement(instance, &registration);
     common::v12::PluginHeartbeatRequest heartbeat;

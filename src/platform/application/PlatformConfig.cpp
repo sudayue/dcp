@@ -145,7 +145,6 @@ PlatformOptions LoadPlatformOptions(const YamlReader& reader)
     reader.Fill("platform.results.directory", resultDirectory);
     options.results.directory = std::move(resultDirectory);
     reader.Fill("platform.http.listen_address", options.http.listenAddress);
-    ValidatePlatformOptions(options);
     return options;
 }
 

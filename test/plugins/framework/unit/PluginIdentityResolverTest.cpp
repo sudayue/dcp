@@ -3,12 +3,15 @@
  * @brief 插件静态身份查询单元测试
  */
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <sqlite3.h>
@@ -134,6 +137,14 @@ TEST_F(PluginReleaseResolverTest, RejectsInvalidExternalInputBeforeOpeningDataba
 {
     const auto missing = m_releaseTempDir / "absent.db";
     EXPECT_EQ(ResolvePluginRelease(missing, "", "1.0").status, IdentityResolveStatus::kInvalidArgument);
+    EXPECT_EQ(
+        ResolvePluginRelease(missing, std::string(kMaxPluginIdBytes + 1, 'p'), "1.0").status,
+        IdentityResolveStatus::kInvalidArgument
+    );
+    EXPECT_EQ(
+        ResolvePluginRelease(missing, "test.plugin", "1+" + std::string(kMaxPluginVersionBytes - 1, 'b')).status,
+        IdentityResolveStatus::kInvalidArgument
+    );
     EXPECT_EQ(ResolvePluginRelease(missing, "dcp.acoustic_tl", " ").status, IdentityResolveStatus::kInvalidArgument);
     const std::string embeddedNull("Bellhop\0other", 13);
     EXPECT_EQ(
@@ -161,9 +172,41 @@ TEST_F(PluginReleaseResolverTest, QueriesAreReadOnlyAndMissingDatabaseIsNotCreat
     EXPECT_FALSE(fs::exists(missing));
 }
 
-TEST_F(PluginReleaseResolverTest, StoredDisplayNamesKeepTheirReadBoundsAndContentRules)
+TEST_F(PluginReleaseResolverTest, DisplayNamesRemainOptionalAndPreserveControlBytesReadOnly)
 {
-    for (const auto* expression : {"''", "printf('%0513d',0)", "'line'||char(10)||'break'"}) {
+    std::string maximum;
+    for (std::size_t index = 0; index < 170; ++index) {
+        maximum += "中";
+    }
+    maximum += "ab";
+    ASSERT_EQ(maximum.size(), kMaxPluginDisplayNameBytes);
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"''", ""},
+        {"' 前后空格 '", " 前后空格 "},
+        {"char(0)||char(10)||char(13)||char(27)||char(127)", std::string("\0\n\r\x1b\x7f", 5)},
+        {"'" + maximum + "'", maximum},
+    };
+    for (const auto& [expression, expected] : cases) {
+        WriteSql("UPDATE plugin SET display_name=" + expression + " WHERE plugin_id='model.propogation.1';");
+        const auto before = ReadBytes();
+        const auto result = ResolvePluginRelease(m_releaseDatabasePath, "model.propogation.1", "2026.10");
+        ASSERT_EQ(result.status, IdentityResolveStatus::kFound) << result.message;
+        ASSERT_TRUE(result.release);
+        if (!result.release) {
+            return;
+        }
+        EXPECT_EQ(result.release->displayName, expected);
+        EXPECT_EQ(result.release->pluginId, "model.propogation.1");
+        EXPECT_EQ(result.release->adapter, "model");
+        EXPECT_EQ(before, ReadBytes());
+    }
+}
+
+TEST_F(PluginReleaseResolverTest, RejectsOversizedOrNontextStoredDisplayNames)
+{
+    for (const auto* expression :
+         {"printf('%0513d',0)", "char(0)||printf('%0512d',0)", "replace(hex(zeroblob(171)),'00','中')",
+          "CAST('display' AS BLOB)"}) {
         WriteSql(
             "PRAGMA ignore_check_constraints=ON;UPDATE plugin SET display_name=" + std::string(expression) +
             " WHERE plugin_id='dcp.acoustic_tl';"
@@ -176,15 +219,60 @@ TEST_F(PluginReleaseResolverTest, StoredDisplayNamesKeepTheirReadBoundsAndConten
     }
 }
 
+TEST_F(PluginReleaseResolverTest, UnusedExternalMappingDoesNotBlockExactRuntimeIdentity)
+{
+    WriteSql(
+        "PRAGMA ignore_check_constraints=ON;"
+        "UPDATE plugin_release SET external_name=CAST('legacy' AS BLOB),external_version=NULL "
+        "WHERE plugin_id='model.propogation.1';"
+        "UPDATE plugin_release SET external_name='unexpected',external_version='not-a-version' "
+        "WHERE plugin_id='dcp.acoustic_tl';"
+    );
+    const auto before = ReadBytes();
+    for (const auto& [pluginId, version] : std::vector<std::pair<std::string, std::string>>{
+             {"dcp.acoustic_tl", "2.3.0"}, {"model.propogation.1", "2026.10"}
+         }) {
+        const auto result = ResolvePluginRelease(m_releaseDatabasePath, pluginId, version);
+        ASSERT_EQ(result.status, IdentityResolveStatus::kFound) << result.message;
+        ASSERT_TRUE(result.release);
+        if (!result.release) {
+            return;
+        }
+        EXPECT_EQ(result.release->pluginId, pluginId);
+        EXPECT_EQ(result.release->version, version);
+    }
+    EXPECT_EQ(before, ReadBytes());
+}
+
+TEST_F(PluginReleaseResolverTest, ModelCombinationMustStillMatchSelectedIdentity)
+{
+    for (const auto* expression : {"function_type='other'", "function_type='PROPOGATION'", "model_id='01'"}) {
+        WriteSql(
+            "PRAGMA ignore_check_constraints=ON;UPDATE plugin SET function_type='propogation',model_id='1' "
+            "WHERE plugin_id='model.propogation.1';UPDATE plugin SET " +
+            std::string(expression) + " WHERE plugin_id='model.propogation.1';"
+        );
+        const auto before = ReadBytes();
+        const auto result = ResolvePluginRelease(m_releaseDatabasePath, "model.propogation.1", "2026.10");
+        EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);
+        EXPECT_FALSE(result.release);
+        EXPECT_EQ(before, ReadBytes());
+    }
+}
+
 TEST_F(PluginReleaseResolverTest, DoesNotAcceptOlderSchemaOrMalformedStoredIdentity)
 {
-    WriteSql("PRAGMA user_version=5;");
-    EXPECT_EQ(
-        ResolvePluginRelease(m_releaseDatabasePath, "dcp.acoustic_tl", "2.3.0").status,
-        IdentityResolveStatus::kDatabaseError
-    );
+    for (const auto version : {5, 9, 11}) {
+        WriteSql("PRAGMA user_version=" + std::to_string(version) + ";");
+        const auto before = ReadBytes();
+        EXPECT_EQ(
+            ResolvePluginRelease(m_releaseDatabasePath, "dcp.acoustic_tl", "2.3.0").status,
+            IdentityResolveStatus::kDatabaseError
+        );
+        EXPECT_EQ(before, ReadBytes());
+    }
     WriteSql(
-        "PRAGMA user_version=9;PRAGMA ignore_check_constraints=ON;"
+        "PRAGMA user_version=10;PRAGMA ignore_check_constraints=ON;"
         "UPDATE plugin SET function_type='other' WHERE plugin_id='dcp.acoustic_tl';"
     );
     const auto result = ResolvePluginRelease(m_releaseDatabasePath, "dcp.acoustic_tl", "2.3.0");

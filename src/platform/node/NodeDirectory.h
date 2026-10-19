@@ -2,6 +2,7 @@
 #ifndef DCP_PLATFORM_NODE_NODE_DIRECTORY_H
 #define DCP_PLATFORM_NODE_NODE_DIRECTORY_H
 #include <chrono>
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <optional>
@@ -12,6 +13,8 @@
 #include "contracts/PluginContract.h"
 
 namespace dcp {
+/** @brief 单节点一次完整报告的插件实例上限；接收端在复制前检查，本地目录在接纳时检查。 */
+inline constexpr std::size_t kMaxReportedPluginInstances = 4096;
 using NodeServiceTimePoint = std::chrono::steady_clock::time_point;
 class NodeSlot;
 class NodePluginSlot;

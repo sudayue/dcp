@@ -6,6 +6,7 @@
 
 #include <brpc/closure_guard.h>
 
+#include "NodeDirectory.h"
 #include "NodeService.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
@@ -13,8 +14,6 @@
 
 namespace dcp {
 namespace {
-constexpr int kMaxReportedProfiles = 4096;
-
 bool ValidateSession(const std::string& endpoint, const std::string& instanceId, std::string& error)
 {
     if (!IsValidUuid(instanceId)) {
@@ -79,7 +78,8 @@ void NodeControlRpc::ReportPlugins(
     response->set_success(false);
     std::string error;
     if (!ValidateSession(request.endpoint(), request.instance_id(), error) ||
-        request.plugins_size() > kMaxReportedProfiles || request.report_sequence() == 0) {
+        static_cast<std::size_t>(request.plugins_size()) > kMaxReportedPluginInstances ||
+        request.report_sequence() == 0) {
         response->set_message(error.empty() ? "插件容量报告超过 4096 条或源序号为零" : error);
         return;
     }

@@ -165,6 +165,41 @@ TEST(WorkerReleaseDirectory, SelectionUsesInputAndFixedLimitsFromTheSameInstance
     directory.Release(std::move(std::get<NodeLease>(smallInput)));
 }
 
+TEST(WorkerReleaseDirectory, FullReportLimitPreservesSnapshotAndHeldCreditWhenExceeded)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "worker-limit"};
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now, 1).result.accepted);
+    const auto descriptor = Descriptor();
+    auto report = Report(session, std::vector<PluginDefinition>(kMaxReportedPluginInstances - 1, descriptor));
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    ++report.reportSequence;
+    report.instances.push_back(test::AdvertisePlugin(descriptor, session.instanceId, kMaxReportedPluginInstances - 1));
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    auto held = directory.ReserveNode(Selection(descriptor), 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(held));
+    const auto frozen = directory.FreezeReleases(now);
+    const auto snapshot = directory.CaptureSnapshot();
+    ASSERT_EQ(snapshot.size(), 1U);
+    EXPECT_EQ(snapshot.front().instances.size(), kMaxReportedPluginInstances);
+    ++report.reportSequence;
+    report.instances.push_back(test::AdvertisePlugin(descriptor, session.instanceId, kMaxReportedPluginInstances));
+    EXPECT_FALSE(directory.ApplyReleaseReport(report, now).accepted);
+    EXPECT_EQ(directory.FreezeReleases(now), frozen);
+    const auto unchanged = directory.CaptureSnapshot();
+    ASSERT_EQ(unchanged.size(), 1U);
+    EXPECT_EQ(unchanged.front().sequence, snapshot.front().sequence);
+    EXPECT_EQ(unchanged.front().instances.size(), kMaxReportedPluginInstances);
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveNode(Selection(descriptor), 1, now)), ReserveFailure::kCapacity
+    );
+    directory.Release(std::move(std::get<NodeLease>(held)));
+    auto available = directory.ReserveNode(Selection(descriptor), 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(available));
+    directory.Release(std::move(std::get<NodeLease>(available)));
+}
+
 TEST(WorkerReleaseDirectory, ReservationKeepsOriginalInstanceFixedLimitsAfterDirectoryReplacement)
 {
     NodeDirectory directory(std::chrono::seconds(10));

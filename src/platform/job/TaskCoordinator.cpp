@@ -610,9 +610,6 @@ bool TaskCoordinator::ReportExecutionState(
     const execution_contract::ExecutionState& state, const std::string& reporterInstanceId
 )
 {
-    if (state.progress && !execution_contract::IsValidExecutionProgress(*state.progress)) {
-        return false;
-    }
     NodeDispatchTarget target;
     std::optional<ExecutionCode> reason;
     std::shared_ptr<NodeReservation> releasing;
@@ -658,8 +655,8 @@ bool TaskCoordinator::ReportExecutionState(
     }
     if (!rejectedReport.empty()) {
         WARNLOG(
-            "拒绝执行退出报告：task_id=%s phase=%d reporter=%s reason=%s", state.taskId.c_str(),
-            static_cast<int>(state.phase), reporterInstanceId.c_str(), rejectedReport.c_str()
+            "拒绝执行退出报告：task_id=%s phase=%d reason=%s", state.taskId.c_str(), static_cast<int>(state.phase),
+            rejectedReport.c_str()
         );
         return false;
     }

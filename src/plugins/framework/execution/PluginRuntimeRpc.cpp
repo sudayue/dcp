@@ -11,7 +11,6 @@
 
 #include "PluginRuntime.h"
 #include "PluginTaskDelivery.h"
-#include "infra/identity/Uuid.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp::plugin {
@@ -55,13 +54,11 @@ void PluginRuntimeRpc::CancelExecution(
 {
     brpc::ClosureGuard guard(done);
 
-    const auto taskId =
-        request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
     const auto reason = request ? protocol::v12::ReadExecutionCode(request->reason()) : std::nullopt;
-    if (!taskId || !reason || request->expected_instance_id() != m_runtime.InstanceId()) {
+    if (!request || !reason || request->expected_instance_id() != m_runtime.InstanceId()) {
         return;
     }
-    response->set_accepted(m_runtime.Cancel(*taskId, *reason));
+    response->set_accepted(m_runtime.Cancel(request->task_id(), *reason));
 }
 void PluginRuntimeRpc::QueryExecutionState(
     google::protobuf::RpcController*, const execution::v12::QueryExecutionStateRequest* request,
@@ -70,15 +67,13 @@ void PluginRuntimeRpc::QueryExecutionState(
 {
     brpc::ClosureGuard guard(done);
 
-    const auto taskId =
-        request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    if (!taskId || !IsValidUuid(request->expected_instance_id())) {
+    if (!request || request->task_id().empty() || request->expected_instance_id().empty()) {
         protocol::v12::WriteExecutionError(
             {execution_contract::ExecutionCode::kInvalidArgument,
              {},
              {},
              execution_contract::ExecutionFact::kMayContinue},
-            "执行状态查询缺少合法任务或实例 UUID", response->mutable_error()
+            "执行状态查询缺少任务或实例引用", response->mutable_error()
         );
         return;
     }
@@ -92,7 +87,7 @@ void PluginRuntimeRpc::QueryExecutionState(
         );
         return;
     }
-    const auto state = m_runtime.Find(*taskId);
+    const auto state = m_runtime.Find(request->task_id());
     if (!state) {
         response->set_unknown(true);
     }

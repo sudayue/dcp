@@ -92,6 +92,31 @@ class ModelCliTest(unittest.TestCase):
                 self.assertEqual(description["plugin_id"], identity)
                 self.assertFalse(self.database.exists())
 
+    def test_describe_rejects_invalid_final_deployment_without_creating_runtime_files(self):
+        config = self.root / "invalid-instance.json"
+        source = {"instance_name": "node", "listen_endpoint": "127.0.0.1:9000",
+                  "advertise_endpoint": "127.0.0.1:9000", "log_file": str(self.root / "logs/model.log")}
+        for override in ({"advertise_endpoint": "0.0.0.0:9000"}, {"max_running": 0},
+                         {"payload_directory": ""}):
+            with self.subTest(override=override):
+                config.write_text(json.dumps({**source, **override}), encoding="utf-8")
+                result = self.run_model(f"--config={config}", "--describe_config")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+                self.assertFalse((self.root / "logs").exists())
+                self.assertFalse((self.root / "data").exists())
+                self.assertFalse(self.database.exists())
+
+    def test_inspect_and_verify_without_deployment_options_keep_identity_only_scope(self):
+        self.register()
+        config = self.root / "identity-only.json"
+        config.write_text(json.dumps({"plugin_id": "model.test.1", "model_dir": str(self.package)}),
+                          encoding="utf-8")
+        for mode in ("--inspect", "--verify"):
+            with self.subTest(mode=mode):
+                result = self.run_model(f"--config={config}", f"--plugin_db={self.database}", mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_register_then_verify_both_abis_preserves_readonly_database(self):
         for abi, function in [("string_ref", "SolveTestStringRef"), ("cstr", "SolveTestCstr")]:
             with self.subTest(abi=abi):

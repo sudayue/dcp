@@ -96,6 +96,17 @@ TEST_F(PlatformConfigCommandTest, ConfigureRoleReturnsValidatedCompleteCandidate
     }
 }
 
+TEST_F(PlatformConfigCommandTest, ConfigureRoleValidatesTheFinalCandidateAfterOverrides)
+{
+    Write("platform: {role: execution, rpc_endpoint: '127.0.0.1:0'}\n");
+    const auto candidate =
+        YAML::Load(Run({"--configure_role=combined", "--rpc_endpoint=127.0.0.1:9920", "--http_port=9910"}));
+    const auto options = LoadPlatformOptions(YamlReader::FromNode(candidate));
+    EXPECT_NO_THROW(ValidatePlatformOptions(options));
+    EXPECT_EQ(options.role, PlatformRole::kCombined);
+    EXPECT_EQ(options.rpcEndpoint, "127.0.0.1:9920");
+}
+
 TEST_F(PlatformConfigCommandTest, InvalidCandidateDoesNotEmitYamlOrModifyInput)
 {
     for (const auto arguments :

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""权威目录导入、发布登记及 v7/v8→v9 无损迁移回归。"""
+"""权威目录导入、发布登记及 v7/v8/v9→v10 无损迁移回归。"""
 import json
 from pathlib import Path
 import shutil
@@ -14,6 +14,7 @@ MANIFEST = ROOT / "config/plugin_catalogs.json"
 REGISTRY = ROOT / "scripts/deploy/plugin_registry.py"
 MIGRATOR = ROOT / "scripts/deploy/migrate-plugin-db.py"
 MIGRATIONS = ROOT / "resources/db/migrations"
+SCHEMA_V9 = MIGRATIONS / "schema_009.sql"
 
 def run_tool(path, *args):
     return subprocess.run(["python3", str(path), *map(str, args)], capture_output=True, text=True)
@@ -180,11 +181,157 @@ class PluginRegistryTest(unittest.TestCase):
             connection.execute("INSERT INTO plugin VALUES(?,?,?,?)", (identity, "旧目录模型", "model", 0))
             connection.execute("INSERT INTO plugin_release VALUES(?,?,?,?,?,?)", (identity, "1.5", digest, "原始模型", "1.5", 0))
 
+    def create_v9(self, schema=None):
+        with sqlite3.connect(self.database) as connection:
+            connection.executescript(SCHEMA_V9.read_text() if schema is None else schema)
+            connection.execute("INSERT INTO plugin VALUES(?,?,?,?,?)", ("dcp.acoustic", "声场", "", None, None))
+            connection.execute("INSERT INTO plugin VALUES(?,?,?,?,?)", ("model.propogation.1", "目录模型", "model", "propogation", "1"))
+            connection.executemany("INSERT INTO plugin_release VALUES(?,?,?,?)", [
+                ("dcp.acoustic", "1.0", None, None),
+                ("model.propogation.1", "1.5", "原始模型包", "1.5"),
+                ("model.propogation.1", "2.0+build.1", "另一个包", "2.0"),
+            ])
+
+    def registry_rows(self):
+        with sqlite3.connect(self.database) as connection:
+            return (connection.execute("SELECT * FROM plugin ORDER BY plugin_id").fetchall(),
+                    connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version").fetchall())
+
+    def test_registration_display_name_is_optional_and_preserves_exact_text(self):
+        self.assertEqual(self.generate().returncode, 0)
+        names = (None, "", "中文名称", " 前后空格 ", "含\0控制\n\r\x1b字符", "中" * 170 + "ab")
+        for index, name in enumerate(names):
+            with self.subTest(name=name):
+                identity = f"test.display.{index}"
+                descriptor = {"plugin_id": identity, "adapter": "", "version": "1.0"}
+                if name is not None:
+                    descriptor["display_name"] = name
+                manifest = self.directory / "display.json"
+                manifest.write_text(json.dumps(descriptor))
+                result = run_tool(REGISTRY, "register", "--database", self.database, "--descriptor", manifest)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with sqlite3.connect(self.database) as connection:
+                    self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id=?", (identity,)).fetchone(),
+                                     ("" if name is None else name,))
+        # 再生成会完整验库，已有展示值和发布仍须逐字节保留。
+        before = self.registry_rows()
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.registry_rows(), before)
+
+    def test_registration_rejects_nonstring_or_oversized_display_and_preserves_database(self):
+        self.assertEqual(self.generate().returncode, 0)
+        for value in (None, 3, False, [], {}, "a" * 513, "中" * 170 + "abc", "x\0" + "a" * 511):
+            with self.subTest(value=value):
+                before = self.database.read_bytes()
+                result = self.release(display_name=value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.database.read_bytes(), before)
+
+    def test_schema_display_limit_counts_utf8_bytes_after_nul(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.executescript(SCHEMA.read_text())
+            connection.execute("INSERT INTO plugin(plugin_id,adapter) VALUES('test.missing','')")
+            self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id='test.missing'").fetchone(), ("",))
+            for index, name in enumerate(("", "\0\n\r\x1b", "中" * 170 + "ab")):
+                connection.execute("INSERT INTO plugin VALUES(?,?,?,?,?)", (f"test.display.{index}", name, "", None, None))
+                self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id=?", (f"test.display.{index}",)).fetchone()[0], name)
+            for name in ("中" * 171, "x\0" + "a" * 511, sqlite3.Binary(b"display")):
+                with self.subTest(name=name), self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute("INSERT INTO plugin VALUES(?,?,?,?,?)", ("test.invalid", name, "", None, None))
+
+    def test_catalog_external_name_rules_are_unchanged(self):
+        row = {"id": "1", "function_type": "TYPE", "model_version": "1.0"}
+        for name in (None, "", "外部\0包", "外部\n包"):
+            with self.subTest(name=name):
+                value = dict(row)
+                if name is not None:
+                    value["name"] = name
+                result = self.generate(self.custom_catalog([value]))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.database.exists())
+
+    def test_v9_migration_preserves_all_rows_foreign_keys_and_is_idempotent(self):
+        self.create_v9()
+        rows = self.registry_rows()
+        before = self.database.read_bytes()
+        checked = self.migrate("--check-only")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertEqual(list(self.directory.glob("*.bak")), [])
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.registry_rows(), rows)
+        backups = list(self.directory.glob("*.bak"))
+        self.assertEqual(len(backups), 1)
+        with sqlite3.connect(backups[0]) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("UPDATE plugin SET display_name=? WHERE plugin_id='dcp.acoustic'", ("\0\n\r\x1b",))
+            connection.execute("DELETE FROM plugin WHERE plugin_id='model.propogation.1'")
+            self.assertEqual(connection.execute("SELECT count(*) FROM plugin_release WHERE plugin_id='model.propogation.1'").fetchone()[0], 0)
+        current = self.database.read_bytes()
+        for args in ((), ("--check-only",), ("--require-current",)):
+            repeated = self.migrate(*args)
+            self.assertEqual(repeated.returncode, 0, repeated.stderr)
+            self.assertEqual(self.database.read_bytes(), current)
+            self.assertEqual(list(self.directory.glob("*.bak")), backups)
+
+    def test_v9_old_display_rules_are_checked_before_relaxation(self):
+        self.create_v9()
+        # 旧SQL允许制表符，旧Python规则禁止；迁移不能跳过旧9的完整验收。
+        with sqlite3.connect(self.database) as connection:
+            connection.execute("UPDATE plugin SET display_name=? WHERE plugin_id='dcp.acoustic'", ("含\t制表符",))
+        before = self.database.read_bytes()
+        result = self.migrate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("展示名", result.stderr)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertEqual(list(self.directory.glob("*.bak")), [])
+
+    def test_v9_missing_old_constraint_is_rejected_without_replacement(self):
+        schema = SCHEMA_V9.read_text()
+        start = schema.index("    display_name TEXT NOT NULL")
+        end = schema.index("    adapter TEXT NOT NULL", start)
+        schema = schema[:start] + "    display_name TEXT NOT NULL,\n" + schema[end:]
+        self.create_v9(schema)
+        before = self.database.read_bytes()
+        result = self.migrate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Schema v9 数据约束未生效", result.stderr)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertEqual(list(self.directory.glob("*.bak")), [])
+
+    def test_migration_failure_after_rebuild_keeps_original_database(self):
+        self.create_v9()
+        migrations = self.directory / "migrations"
+        shutil.copytree(MIGRATIONS, migrations)
+        sql = migrations / "009_to_010.sql"
+        sql.write_text(sql.read_text().replace("PRAGMA user_version = 10;", "SELECT * FROM missing_migration_table;\nPRAGMA user_version = 10;"))
+        before = self.database.read_bytes()
+        result = run_tool(MIGRATOR, "--database", self.database, "--migrations", migrations)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertEqual(list(self.directory.glob("*.bak")), [])
+
+    def test_v7_transcription_uses_fixed_schema9_instead_of_latest_baseline(self):
+        self.create_v7()
+        migrations = self.directory / "migrations"
+        shutil.copytree(MIGRATIONS, migrations)
+        (self.directory / "plugin_schema.sql").write_text("SELECT * FROM forbidden_latest_schema;\n")
+        result = run_tool(MIGRATOR, "--database", self.database, "--migrations", migrations)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
+
     def test_all_fourteen_records_come_from_authoritative_combinations(self):
         result = self.generate()
         self.assertEqual(result.returncode, 0, result.stderr)
         with sqlite3.connect(self.database) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin").fetchone()[0], 14)
             expected = {f"model.propogation.{number}" for number in range(1, 15)}
             self.assertEqual({r[0] for r in connection.execute("SELECT plugin_id FROM plugin")}, expected)
@@ -248,8 +395,9 @@ class PluginRegistryTest(unittest.TestCase):
         arguments = ["generate", "--schema", SCHEMA, "--catalog-manifest", MANIFEST,
                      "--output", self.database]
         for index in (1, 2):
-            descriptor = {"plugin_id": f"test.builtin.{index}", "display_name": "内置实现", "adapter": "",
-                          "version": "1.0"}
+            descriptor = {"plugin_id": f"test.builtin.{index}", "adapter": "", "version": "1.0"}
+            if index == 2:
+                descriptor["display_name"] = "\0组件\n\r\x1b"
             manifest = self.directory / f"component-{index}.json"
             manifest.write_text(json.dumps({"registration": descriptor}))
             arguments.extend(("--manifest", manifest))
@@ -260,6 +408,9 @@ class PluginRegistryTest(unittest.TestCase):
                 "SELECT plugin_id,version FROM plugin_release WHERE plugin_id LIKE 'test.builtin.%' "
                 "ORDER BY plugin_id").fetchall(),
                 [("test.builtin.1", "1.0"), ("test.builtin.2", "1.0")])
+            self.assertEqual(connection.execute(
+                "SELECT display_name FROM plugin WHERE plugin_id LIKE 'test.builtin.%' ORDER BY plugin_id").fetchall(),
+                [("",), ("\0组件\n\r\x1b",)])
 
     def test_duplicate_normalized_combination_rejects_entire_import(self):
         row = {"id": "1", "function_type": "TYPE", "name": "名称", "model_version": "V1.5"}
@@ -380,7 +531,7 @@ class PluginRegistryTest(unittest.TestCase):
 
     def test_invalid_registration_preserves_database(self):
         self.assertEqual(self.generate().returncode, 0)
-        for change in ({"plugin_id": "../x"}, {"display_name": "invalid\0name"}, {"source": "external"}):
+        for change in ({"plugin_id": "../x"}, {"display_name": None}, {"display_name": "中" * 171}, {"source": "external"}):
             before = self.database.read_bytes()
             self.assertNotEqual(self.release(**change).returncode, 0)
             self.assertEqual(before, self.database.read_bytes())
@@ -396,7 +547,7 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(list(self.directory.glob("*.bak"))), 1)
         with sqlite3.connect(self.database) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertEqual(connection.execute("SELECT plugin_id,version FROM plugin_release").fetchone(), ("model.propogation.1", "1.5"))
         self.assertEqual(self.migrate().returncode, 0)
         self.assertEqual(len(list(self.directory.glob("*.bak"))), 1)
@@ -423,6 +574,18 @@ class PluginRegistryTest(unittest.TestCase):
         with sqlite3.connect(self.database) as connection:
             self.assertEqual(connection.execute("SELECT * FROM plugin_release").fetchall(), [("dcp.acoustic", version, None, None)])
             self.assertNotIn("package_digest", {r[1] for r in connection.execute("PRAGMA table_info(plugin_release)")})
+
+    def test_v8_path_still_rejects_old_invalid_display_metadata(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.executescript((ROOT / "test/fixtures/model/LegacyPluginSchemaV8.sql").read_text())
+            connection.execute("INSERT INTO plugin VALUES(?,?,?,?,?)", ("dcp.acoustic", "旧\t展示名", "", None, None))
+            connection.execute("INSERT INTO plugin_release VALUES(?,?,?,?,?)", ("dcp.acoustic", "1.0", None, None, None))
+        before = self.database.read_bytes()
+        result = self.migrate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("展示名", result.stderr)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertEqual(list(self.directory.glob("*.bak")), [])
 
     def test_unknown_site_identity_requires_explicit_mapping(self):
         self.create_v7(identity="model.site")
@@ -480,7 +643,7 @@ class PluginRegistryTest(unittest.TestCase):
                 self.assertEqual(self.database.read_bytes(), before)
                 self.assertEqual(list(self.directory.glob("*.bak")), [])
 
-    def test_known_v5_identity_reaches_v9_without_overwriting_previous_backup(self):
+    def test_known_v5_identity_reaches_v10_without_overwriting_previous_backup(self):
         with sqlite3.connect(self.database) as connection:
             connection.executescript((ROOT / "test/fixtures/model/LegacyPluginSchemaV5.sql").read_text())
             connection.execute("INSERT INTO plugin VALUES('model','',1,'am_bellhop_kylin_lib_IOA','1.5',0)")
@@ -494,7 +657,7 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sentinel.read_bytes(), b"previous backup")
         with sqlite3.connect(self.database) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertEqual(connection.execute("SELECT plugin_id FROM plugin").fetchone()[0], "model.propogation.1")
 
 if __name__ == "__main__":

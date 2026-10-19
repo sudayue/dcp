@@ -112,12 +112,13 @@ struct PlatformOptions
 
 /** @brief 校验角色及各角色真正使用的配置；失败抛出 std::invalid_argument。 */
 void ValidatePlatformOptions(const PlatformOptions& options);
-/** @brief 读取部署地址、路径及插件授权选择；内部策略不从 YAML 读取。
- * @throws std::invalid_argument 角色或部署合同无效。
+/** @brief 读取部署地址、路径及插件端点选择；内部策略不从 YAML 读取，不校验最终组合。
+ * @throws std::invalid_argument 部署块或角色无效。
  * @throws std::runtime_error 文件不可读或已支持字段的类型错误。
+ * @note 完成覆盖后，由 PlatformApp 或独立配置命令校验最终配置。
  */
 PlatformOptions LoadPlatformOptions(const std::filesystem::path& path);
-/** @brief 读取并校验内存候选配置，复用正式部署读取规则，不开启服务。 */
+/** @brief 读取内存候选配置，复用正式部署解析规则；调用者负责最终组合校验，不开启服务。 */
 PlatformOptions LoadPlatformOptions(const YamlReader& reader);
 
 }  // namespace dcp

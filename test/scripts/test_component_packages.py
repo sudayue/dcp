@@ -350,7 +350,7 @@ def run(args, temporary):
         clean_environment = {**os.environ, "LD_LIBRARY_PATH": ""}
         query = "PRAGMA user_version; SELECT plugin_id FROM plugin WHERE plugin_id = 'dcp.acoustic';"
         assert execute([sqlite, "-readonly", prefix / "db/plugin.db", query],
-                       env=clean_environment, cwd=temporary, timeout=5).splitlines() == ["9", "dcp.acoustic"]
+                       env=clean_environment, cwd=temporary, timeout=5).splitlines() == ["10", "dcp.acoustic"]
         missing_database = temporary / "missing.db"
         failure = subprocess.run([sqlite, "-readonly", missing_database, ".tables"],
                                  env=clean_environment, cwd=temporary, capture_output=True, timeout=5)

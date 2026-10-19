@@ -19,7 +19,6 @@
 #include <brpc/errno.pb.h>
 #include <bthread/mutex.h>
 
-#include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "node_execution_v12.pb.h"
 #include "platform/execution/ExecutionTransportFailure.h"
@@ -145,7 +144,7 @@ TaskReport NodeExecutionClient::ConfirmFailedPublication(
     fact = execution_contract::ExecutionFact::kMayContinue;
     const auto remaining =
         std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-    if (remaining <= 0 || !IsValidUuid(taskId) || !IsValidUuid(nodeInstanceId)) {
+    if (remaining <= 0) {
         return failure;
     }
     try {
@@ -168,7 +167,7 @@ TaskReport NodeExecutionClient::ConfirmFailedPublication(
         if (!queryError.empty()) {
             WARNLOG("发布确认状态查询失败：taskId=%s，%s", taskId.c_str(), queryError.c_str());
         }
-        if (state && state->taskId == taskId && state->phase == execution_contract::ExecutionPhase::kDrained) {
+        if (state && state->phase == execution_contract::ExecutionPhase::kDrained) {
             // Drained 证明实际借用已退出，不证明从未执行，也不能补造成功正文或重新派发。
             fact = execution_contract::ExecutionFact::kUnspecified;
         }

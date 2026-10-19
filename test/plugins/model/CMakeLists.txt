@@ -23,7 +23,7 @@ target_compile_definitions(dcp_model_package_test PRIVATE
 dcp_add_gtest(dcp_model_executor_test
     MODULE model LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/model/unit/ModelExecutorTest.cpp
-    LIBS dcp_model_adapter
+    LIBS dcp_model_adapter dcp_plugin_runtime
 )
 add_dependencies(dcp_model_executor_test dcp_test_algo)
 target_compile_definitions(dcp_model_executor_test PRIVATE

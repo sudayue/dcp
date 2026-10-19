@@ -208,6 +208,214 @@ TEST(WorkflowContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelection
     EXPECT_EQ(calls, 1U);
 }
 
+TEST(WorkflowContextTest, InvalidCallOptionsDoNotReachEitherHostPort)
+{
+    std::size_t calls = 0;
+    WorkflowContext context(
+        [&](auto, auto, auto) {
+            ++calls;
+            return std::vector<ExecutionOutcome>{};
+        },
+        [] { return true; }, {},
+        [&](auto, auto, auto, auto) {
+            ++calls;
+            return std::vector<dcp::plugin::CallItemSummary>{};
+        }
+    );
+    // scoped enum 的固定 int 底层允许此转换；仅构造未知策略，验证作者入口仍拒绝非法值。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto invalidPolicy = static_cast<CallFailurePolicy>(-1);
+    for (const auto options : {CallOptions{0, CallFailurePolicy::kCollectAll}, CallOptions{1, invalidPolicy}}) {
+        const auto caller = context.ForPlugin("test.workflow");
+        EXPECT_THROW(caller.Call("child", std::vector<std::string>{"input"}, options), std::invalid_argument);
+        EXPECT_THROW(
+            caller.Call(
+                "child", 1, [](std::size_t) -> dcp::plugin::CallResult<std::string> { return std::string{}; },
+                [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> { return std::nullopt; },
+                options
+            ),
+            std::invalid_argument
+        );
+    }
+    EXPECT_EQ(calls, 0U);
+}
+
+TEST(WorkflowContextTest, InvalidProgressThrowsWithoutObserverOrBeforeStopCheck)
+{
+    std::size_t stopChecks = 0;
+    WorkflowContext context(
+        [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; },
+        [&] {
+            ++stopChecks;
+            return true;
+        },
+        {}
+    );
+    EXPECT_NO_THROW(context.ReportProgress({"valid", 2, 0}));
+    EXPECT_THROW(context.ReportProgress({"", 0, 0}), std::invalid_argument);
+    EXPECT_THROW(context.ReportProgress({std::string(129, 's'), 0, 0}), std::invalid_argument);
+    EXPECT_THROW(context.ReportProgress({"invalid", 2, 1}), std::invalid_argument);
+    EXPECT_EQ(stopChecks, 0U);
+}
+
+TEST(WorkflowContextTest, AcceptedProgressGetsMonotonicRevisionAndCannotChangeTerminalTask)
+{
+    auto tracker = std::make_shared<dcp::plugin::ExecutionTracker>();
+    auto lease = tracker->Admit("progress-task");
+    ASSERT_TRUE(lease);
+    WorkflowContext context(
+        [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; }, [] { return false; },
+        [lease](dcp::plugin::WorkflowProgress progress) {
+            lease->Progress({std::move(progress.stage), progress.completed, progress.total});
+        }
+    );
+    context.ReportProgress({"preparing", 1, 3});
+    auto state = tracker->Find("progress-task");
+    ASSERT_TRUE(state && state->progress);
+    if (!state || !state->progress) {
+        return;
+    }
+    EXPECT_EQ(state->progress->revision, 1U);
+    context.ReportProgress({"calculating", 2, 3});
+    state = tracker->Find("progress-task");
+    ASSERT_TRUE(state && state->progress);
+    if (!state || !state->progress) {
+        return;
+    }
+    EXPECT_EQ(state->progress->revision, 2U);
+    EXPECT_EQ(lease->Complete(ExecutionCode::kSucceeded), ExecutionCode::kSucceeded);
+    context.ReportProgress({"late", 3, 3});
+    state = tracker->Find("progress-task");
+    ASSERT_TRUE(state && state->progress);
+    if (!state || !state->progress) {
+        return;
+    }
+    EXPECT_EQ(state->progress->stage, "calculating");
+    EXPECT_EQ(state->progress->revision, 2U);
+    lease->Returned();
+}
+
+TEST(WorkflowRuntimeTest, StandaloneProgressIsObservedWithoutExecutionLease)
+{
+    std::vector<dcp::plugin::WorkflowProgress> observed;
+    dcp::plugin::WorkflowRuntimeOptions options;
+    options.progress = [&](const std::string& requestId, dcp::plugin::WorkflowProgress progress) {
+        EXPECT_EQ(requestId, "root");
+        observed.push_back(std::move(progress));
+    };
+    WorkflowRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+            context.ReportProgress({"working", 2, 0});
+            return Success("");
+        }),
+        std::make_shared<RuntimeActivity>(1),
+        WithChildCalls(
+            [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
+        )
+    );
+    auto budget = Budget();
+    EXPECT_FALSE(budget.executionLease);
+    EXPECT_TRUE(Submit(runtime, "standalone", budget).get().IsSucceeded());
+    ASSERT_EQ(observed.size(), 1U);
+    EXPECT_EQ(observed.front().stage, "working");
+    EXPECT_EQ(observed.front().completed, 2U);
+    EXPECT_EQ(observed.front().total, 0U);
+}
+
+TEST(WorkflowRuntimeTest, InvalidProgressPrecedesCancellationAndValidProgressDoesNotReachObserver)
+{
+    auto tracker = std::make_shared<dcp::plugin::ExecutionTracker>();
+    auto lease = tracker->Admit("cancelled-progress");
+    ASSERT_TRUE(lease);
+    std::atomic<bool> stopped{false};
+    std::size_t observed = 0;
+    bool invalidRejected = false;
+    dcp::plugin::WorkflowRuntimeOptions options;
+    options.progress = [&](const std::string&, const dcp::plugin::WorkflowProgress&) { ++observed; };
+    WorkflowRuntime runtime(
+        std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+            EXPECT_TRUE(tracker->Cancel("cancelled-progress", ExecutionCode::kCancelled));
+            stopped = true;
+            try {
+                context.ReportProgress({"", 0, 0});
+            } catch (const std::invalid_argument&) {
+                invalidRejected = true;
+            }
+            context.ReportProgress({"valid", 1, 1});
+            return Success("unreachable");
+        }),
+        std::make_shared<RuntimeActivity>(1),
+        WithChildCalls(
+            [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
+        )
+    );
+    auto budget = Budget();
+    budget.executionLease = lease;
+    budget.stopRequested = [&] { return stopped.load(); };
+    const auto result = Submit(runtime, "progress", budget).get();
+    EXPECT_TRUE(invalidRejected);
+    EXPECT_EQ(result.Code(), ExecutionCode::kCancelled);
+    EXPECT_EQ(observed, 0U);
+    const auto state = tracker->Find("cancelled-progress");
+    ASSERT_TRUE(state);
+    if (!state) {
+        return;
+    }
+    EXPECT_FALSE(state->progress);
+}
+
+TEST(WorkflowRuntimeTest, StandaloneResultPolicyAndAdvertisedOperationLimitsAgree)
+{
+    dcp::plugin::WorkflowRuntimeOptions options;
+    options.maxResultSize = 128 * 1024;
+    options.enabledOperations = {{"exact", options.maxInputSize, 5}, {"oversized", options.maxInputSize, 5}};
+    WorkflowRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest& request, const WorkflowContext&) -> ExecutionOutcome {
+            if (request.operation == "exact") {
+                return Success(std::string(5, 'x'));
+            }
+            if (request.operation == "oversized") {
+                return Success(std::string(6, 'x'));
+            }
+            if (request.operation == "malformed") {
+                return {dcp::execution_contract::ExecutionFailure{ExecutionCode::kSucceeded, {}, {}}, "非法失败码"};
+            }
+            if (request.operation == "diagnostic-bound") {
+                return ExecutionOutcome::Failed(
+                    ExecutionCode::kExecutionFailed, std::string(4097, 'm'), std::string(64 * 1024, 'd')
+                );
+            }
+            return ExecutionOutcome::Failed(
+                ExecutionCode::kExecutionFailed, "诊断超限", std::string(64 * 1024 + 1, 'd')
+            );
+        }),
+        std::make_shared<RuntimeActivity>(1),
+        WithChildCalls(
+            [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
+        )
+    );
+    dcp::PluginDefinition definition;
+    definition.operations = {
+        {"exact", dcp::PayloadEncoding::kJson, dcp::PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow}
+    };
+    dcp::PluginCapabilities capabilities{{{"exact", options.maxInputSize, 5}}, 1};
+    EXPECT_TRUE(runtime.Supports(definition, capabilities));
+    capabilities.enabledOperations.front().maxResultSize = 4;
+    EXPECT_FALSE(runtime.Supports(definition, capabilities));
+    capabilities.enabledOperations.front().maxResultSize = 6;
+    EXPECT_FALSE(runtime.Supports(definition, capabilities));
+    const auto exact = Submit(runtime, "exact").get();
+    ASSERT_TRUE(exact.IsSucceeded());
+    EXPECT_EQ(Bytes(exact).size(), 5U);
+    EXPECT_EQ(Submit(runtime, "oversized").get().Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(Submit(runtime, "malformed").get().Code(), ExecutionCode::kInternal);
+    const auto bounded = Submit(runtime, "diagnostic-bound").get();
+    EXPECT_EQ(bounded.message.size(), 4096U);
+    EXPECT_EQ(std::get<dcp::execution_contract::ExecutionFailure>(bounded.value).diagnostics.size(), 64U * 1024U);
+    const auto oversized = Submit(runtime, "diagnostic-oversized").get();
+    EXPECT_TRUE(std::get<dcp::execution_contract::ExecutionFailure>(oversized.value).diagnostics.empty());
+}
+
 TEST(WorkflowContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainResultBody)
 {
     WorkflowContext context(

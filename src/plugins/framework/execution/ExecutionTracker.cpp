@@ -287,9 +287,6 @@ ExecutionCode ExecutionTracker::Complete(const std::string& taskId, ExecutionCod
 
 void ExecutionTracker::Progress(const std::string& taskId, ExecutionProgress progress)
 {
-    if (!execution_contract::IsValidExecutionProgress(progress)) {
-        throw std::invalid_argument("进度阶段或完成数超过有界合同");
-    }
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto found = m_records.find(taskId);
     if (found != m_records.end() && !found->second.execution.terminalCode) {

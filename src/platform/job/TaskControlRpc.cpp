@@ -9,7 +9,6 @@
 #include <brpc/server.h>
 
 #include "TaskCoordinator.h"
-#include "infra/identity/Uuid.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -238,8 +237,7 @@ void TaskControlRpc::ReportExecutionState(
     brpc::ClosureGuard guard(done);
 
     const auto state = request ? protocol::v12::ReadExecutionState(request->state()) : std::nullopt;
-    if (!state || !IsValidUuid(request->reporter_instance_id()) ||
-        request->expected_instance_id() != m_controlInstanceId) {
+    if (!state || request->reporter_instance_id().empty() || request->expected_instance_id() != m_controlInstanceId) {
         return;
     }
     response->set_accepted(m_tasks.ReportExecutionState(*state, request->reporter_instance_id()));
@@ -252,15 +250,13 @@ void TaskControlRpc::CancelChild(
 {
     brpc::ClosureGuard guard(done);
 
-    const auto taskId = request && IsValidUuid(request->caller_task_id())
-                            ? std::optional<std::string>(request->caller_task_id())
-                            : std::nullopt;
-    if (!taskId || request->child_request_id().empty() || request->child_request_id().size() > 128 ||
-        !IsValidUuid(request->requester_instance_id()) || request->expected_instance_id() != m_controlInstanceId) {
+    if (!request || request->child_request_id().empty() || request->child_request_id().size() > 128 ||
+        request->requester_instance_id().empty() || request->expected_instance_id() != m_controlInstanceId) {
         return;
     }
     response->set_accepted(m_tasks.CancelChild(
-        *taskId, request->child_request_id(), request->requester_instance_id(), request->caller_plugin_instance_id()
+        request->caller_task_id(), request->child_request_id(), request->requester_instance_id(),
+        request->caller_plugin_instance_id()
     ));
 }
 }  // namespace dcp

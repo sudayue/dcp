@@ -169,15 +169,16 @@ public:
                 slot.memorySize = bytes;
                 m_memorySize += bytes;
             }
-            auto schema = success.resultEncoding;
             auto contents = std::move(success.result).TakeBytes(m_maxResultSize);
             if (auto* failure = std::get_if<storage::FileFailure>(&contents)) {
                 return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message);
             }
-            return ExecutionOutcome::Succeeded(
-                std::move(schema), std::get<std::string>(std::move(contents)), std::move(result.message),
-                std::move(success.receipt)
-            );
+            return {
+                ExecutionSuccess{
+                    success.resultEncoding, std::get<std::string>(std::move(contents)), std::move(success.receipt)
+                },
+                std::move(result.message)
+            };
         }
         void Consumed(std::size_t index, ExecutionOutcome result)
         {
@@ -280,11 +281,12 @@ public:
                 return {std::get<ExecutionFailure>(std::move(result.value)), std::move(result.message)};
             }
             auto& success = std::get<ExecutionSuccess>(result.value);
-            auto schema = success.resultEncoding;
-            return TaskOutcome::Succeeded(
-                std::move(schema), payload::Payload(std::move(success.resultData)), std::move(result.message),
-                std::move(success.receipt)
-            );
+            return {
+                TaskSuccess{
+                    success.resultEncoding, payload::Payload(std::move(success.resultData)), std::move(success.receipt)
+                },
+                std::move(result.message)
+            };
         }
         void CompleteResult(std::size_t index, TaskOutcome result, CompletionPath path)
         {
@@ -575,10 +577,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             }
             const auto window = options.maxInFlight;
             const auto policy = options.failurePolicy;
-            if (invocations.size() > owner->options.maxBatchCalls || window == 0 ||
-                window > owner->options.maxCallWindow ||
-                (policy != CallFailurePolicy::kCollectAll && policy != CallFailurePolicy::kStopPending)) {
-                throw std::invalid_argument("Call 集合数量、窗口或失败策略超出会话限制");
+            if (invocations.size() > owner->options.maxBatchCalls || window > owner->options.maxCallWindow) {
+                throw std::invalid_argument("Call 集合数量或窗口超出会话限制");
             }
             std::size_t inputSize = 0;
             for (const auto& invocation : invocations) {
@@ -758,9 +758,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             WorkflowContext::CallObserver consume
         )
         {
-            if (count > owner->options.maxBatchCalls || options.maxInFlight == 0 ||
-                options.maxInFlight > owner->options.maxCallWindow || !prepare || !consume) {
-                throw std::invalid_argument("惰性Call数量、窗口或回调无效");
+            if (count > owner->options.maxBatchCalls || options.maxInFlight > owner->options.maxCallWindow) {
+                throw std::invalid_argument("惰性Call数量或窗口超出会话限制");
             }
             std::vector<CallItemSummary> results;
             results.reserve(count);
@@ -1117,7 +1116,8 @@ bool WorkflowRuntime::Supports(const PluginDefinition& definition, const PluginC
         const auto* operation = FindPluginOperation(definition.operations, capability.operation);
         if (operation && operation->kind == PluginOperationKind::kWorkflow &&
             (capability.maxInputSize > m_impl->options.maxInputSize ||
-             capability.maxResultSize > m_impl->options.maxResultSize)) {
+             capability.maxResultSize > m_impl->options.maxResultSize ||
+             capability.maxResultSize != m_impl->ResultLimit(capability.operation))) {
             return false;
         }
     }

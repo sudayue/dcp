@@ -192,29 +192,5 @@ TEST(PluginRegistrationClientTest, RegistrationMessagesDoNotCarryLegacyProtocolV
     EXPECT_EQ(common::v12::PluginHeartbeatResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
 }
 
-TEST(PluginRegistrationClientTest, InvalidInputDoesNotDispatchControlRequests)
-{
-    RegistrationServiceFake service;
-    RegistrationServer server;
-    ASSERT_TRUE(server.Start(&service));
-    const PluginRegistrationClientOptions client{server.Endpoint(), 1000};
-    auto invalid = PluginInstanceAdvertisement{
-        "123e4567-e89b-42d3-a456-426614174000",
-        "127.0.0.1:9200",
-        "测试实例",
-        {MakePluginDefinition(), test::EnabledCapabilities(MakePluginDefinition())}
-    };
-    invalid.advertisement.definition.release.version = "invalid";
-    EXPECT_THROW(PreparePluginRegistration(client, invalid), std::invalid_argument);
-    invalid.advertisement.definition = MakePluginDefinition();
-    invalid.rpcEndpoint = "127.0.0.1:0";
-    EXPECT_THROW(PreparePluginRegistration(client, invalid), std::invalid_argument);
-    invalid.rpcEndpoint = "127.0.0.1:9200";
-    invalid.instanceId = "wrong-instance";
-    EXPECT_THROW(PreparePluginRegistration(client, invalid), std::invalid_argument);
-    EXPECT_EQ(service.registerCalls, 0);
-    EXPECT_THROW(PreparePluginRegistration({server.Endpoint(), 0}, invalid), std::invalid_argument);
-}
-
 }  // namespace
 }  // namespace dcp

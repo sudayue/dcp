@@ -132,6 +132,7 @@ public:
     const std::string& RootTaskId() const noexcept { return m_rootTaskId; }
     const std::string& TaskId() const noexcept { return m_taskId; }
     bool StopRequested() const;
+    /** @brief 接纳作者进度；无观察回调时仍检查值，非法值先于宿主停止检查抛出 invalid_argument。 */
     void ReportProgress(WorkflowProgress progress) const;
 
 private:

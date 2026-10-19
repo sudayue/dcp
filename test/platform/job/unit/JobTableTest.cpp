@@ -53,8 +53,6 @@ TEST(JobTableTest, BoundedProgressCannotClaimPublishingOrCompleteBeforeAtomicPub
     ASSERT_TRUE(table.CreatePendingJob("progress", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
     EXPECT_TRUE(table.UpdateProgress("progress", {"Preparing", 1, 3, 2}));
     EXPECT_FALSE(table.UpdateProgress("progress", {"Preparing", 0, 3, 1}));
-    EXPECT_FALSE(table.UpdateProgress("progress", {std::string(129, 'x'), 0, 0}));
-    EXPECT_FALSE(table.UpdateProgress("progress", {"Preparing", 4, 3}));
     EXPECT_FALSE(table.UpdateProgress("progress", {"Complete", 3, 3}));
     EXPECT_EQ(Find(table, "progress", now).progress.stage, "Preparing");
     EXPECT_EQ(Find(table, "progress", now).progress.completed, 1U);

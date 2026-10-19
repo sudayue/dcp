@@ -17,9 +17,10 @@ struct PluginRegistrationClientOptions
     int timeout = 3000;  ///< 单次登记控制面 RPC 期限，单位毫秒。
 };
 
-/** @brief 校验并编码一次固定实例广告，返回登记与续租端口。
+/** @brief 编码已由宿主接纳的固定实例广告，返回登记与续租端口。
  * 两个端口分别拥有不可变消息；每次交互拥有 Channel/Controller，期限有界且不自动重发。
- * 配置或实例广告非法时抛出 std::invalid_argument，之后重登记不再重复静态校验/编码。
+ * 传输配置与广告由宿主装配入口负责校验，远端目录独立接纳网络输入。
+ * 后续重登记复用消息；Channel 初始化与网络失败作为实际交互结果返回。
  */
 RegistrationTransport PreparePluginRegistration(
     PluginRegistrationClientOptions options, PluginInstanceAdvertisement instance

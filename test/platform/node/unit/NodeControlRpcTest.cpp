@@ -10,6 +10,7 @@
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeControlRpc.h"
+#include "node/NodeDirectory.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
 #include "node_execution_v12.pb.h"
@@ -209,6 +210,35 @@ TEST_F(NodeControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
     m_rpc.ReportPlugins(latest, &response);
     EXPECT_FALSE(response.success());
     EXPECT_TRUE(m_service.ListPluginPublications().empty());
+}
+
+TEST_F(NodeControlRpcTest, FullReportLimitIsSharedWithDirectoryAndRejectsWholeOversizedSnapshot)
+{
+    ASSERT_TRUE(Register());
+    auto request = MakeReport();
+    request.clear_plugins();
+    for (std::size_t index = 0; index < kMaxReportedPluginInstances; ++index) {
+        protocol::v12::WriteInstanceAdvertisement(
+            test::AdvertisePlugin(m_descriptor, m_instanceId, index), request.add_plugins()
+        );
+    }
+    node::v12::ReportPluginsResponse response;
+    m_rpc.ReportPlugins(request, &response);
+    ASSERT_TRUE(response.success()) << response.message();
+    const auto snapshot = m_service.CaptureSnapshot();
+    ASSERT_EQ(snapshot.size(), 1U);
+    ASSERT_EQ(snapshot.front().instances.size(), kMaxReportedPluginInstances);
+    protocol::v12::WriteInstanceAdvertisement(
+        test::AdvertisePlugin(m_descriptor, m_instanceId, kMaxReportedPluginInstances), request.add_plugins()
+    );
+    request.set_report_sequence(request.report_sequence() + 1);
+    m_rpc.ReportPlugins(request, &response);
+    EXPECT_FALSE(response.success());
+    const auto unchanged = m_service.CaptureSnapshot();
+    ASSERT_EQ(unchanged.size(), 1U);
+    EXPECT_EQ(unchanged.front().sequence, snapshot.front().sequence);
+    EXPECT_EQ(unchanged.front().instances.size(), kMaxReportedPluginInstances);
+    EXPECT_FALSE(m_service.ListPluginPublications().empty());
 }
 
 class ProbeWorker final : public node::v12::NodeExecutionService

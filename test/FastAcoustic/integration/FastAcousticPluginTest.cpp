@@ -7,8 +7,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -25,6 +28,9 @@
 #include "FastAcousticPlugin.h"
 #include "ThreadPool.h"
 #include "plugins/framework/application/PluginHostApp.h"
+#include "plugins/framework/execution/PluginRuntime.h"
+#include "support/ExecutionFixture.h"
+#include "support/ScopeExit.h"
 
 namespace dcp::fast_acoustic_plugin {
 namespace {
@@ -48,12 +54,65 @@ protected:
     }
     void TearDown() override
     {
-        EXPECT_TRUE(m_plugin.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
+        if (m_runtime) {
+            m_runtime->RequestStop();
+            test::RequireTestDrain(m_runtime->WaitStopped(), "声学正式运行时");
+        }
+        test::RequireTestDrain(
+            m_plugin.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+            "声学执行器后台资源"
+        );
+        m_runtime.reset();
         m_plugin = {};
         std::filesystem::remove_all(m_directory);
     }
+    void BuildRuntime()
+    {
+        plugin::ComputeRuntimeOptions compute;
+        compute.instanceId = test::kTestInstanceId;
+        const auto& definition = m_plugin.descriptor;
+        compute.maxRunning = definition.limits.maxRunning;
+        compute.maxQueued = definition.limits.maxQueued;
+        compute.maxQueuedSize = definition.limits.maxQueuedSize;
+        compute.maxPayloadSize = definition.limits.maxInputSize;
+        compute.maxResultSize = definition.limits.maxResultSize;
+        compute.allowedThreads = 2;
+        compute.executionTimeout = std::chrono::milliseconds(0);
+        plugin::PluginRuntimeOptions options;
+        options.instanceId = compute.instanceId;
+        options.advertisement.definition = definition;
+        options.advertisement.capabilities = {
+            {{"calculate", definition.limits.maxInputSize, definition.limits.maxResultSize}}, 64
+        };
+        ASSERT_FALSE(options.advertisement.Validate());
+        options.executions = std::make_shared<plugin::ExecutionTracker>();
+        options.admission = std::make_shared<plugin::RuntimeAdmission>(
+            64, definition.limits.maxInputSize + definition.limits.maxQueuedSize
+        );
+        options.activity = std::make_shared<plugin::RuntimeActivity>(1);
+        options.shutdown = compute.shutdown;
+        options.authorize = [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; };
+        compute.admission = options.admission;
+        compute.activity = options.activity;
+        compute.enabledOperations = options.advertisement.capabilities.enabledOperations;
+        m_runtime = std::make_unique<plugin::PluginRuntime>(
+            std::make_unique<plugin::ComputeRuntime>(std::move(m_plugin.executor), compute), nullptr, options
+        );
+    }
+    execution_contract::ExecutionAssignment Metadata(std::string operation) const
+    {
+        execution_contract::ExecutionAssignment metadata;
+        metadata.selection = {m_plugin.descriptor.release, std::move(operation)};
+        metadata.binding = {
+            "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", test::kTestInstanceId
+        };
+        metadata.requestId = "formal-prepared-input";
+        return metadata;
+    }
     std::filesystem::path m_directory;
     plugin::LoadedPlugin m_plugin;
+    std::unique_ptr<plugin::PluginRuntime> m_runtime;
 };
 
 std::uint64_t ReadUnsigned(std::string_view bytes, std::size_t offset, std::size_t width)
@@ -128,16 +187,11 @@ TEST_F(FastAcousticPluginTest, UsesProjectVersionAsReleaseVersion)
     EXPECT_EQ(descriptor.release.version, DCP_FAST_ACOUSTIC_PLUGIN_VERSION);
 }
 
-TEST_F(FastAcousticPluginTest, RejectsWrongContractMalformedAndUnsupportedMode)
+TEST_F(FastAcousticPluginTest, RejectsMalformedAndUnsupportedPhysicalMode)
 {
     auto& executor = *m_plugin.executor;
     PluginExecutionContext context;
-    auto wrong = MakeRequest("{}");
-    wrong.operation = "unsupported";
-    EXPECT_EQ(executor.Execute(wrong, context).Code(), ExecutionCode::kInvalidArgument);
-    wrong = MakeRequest("{}");
-
-    EXPECT_EQ(executor.Execute(wrong, context).Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(executor.Execute(MakeRequest("{}"), context).Code(), ExecutionCode::kInvalidArgument);
     EXPECT_EQ(executor.Execute(MakeRequest("{"), context).Code(), ExecutionCode::kInvalidArgument);
     EXPECT_EQ(executor.Execute(MakeRequest("[]"), context).Code(), ExecutionCode::kInvalidArgument);
     auto input = ReadFixture();
@@ -147,6 +201,36 @@ TEST_F(FastAcousticPluginTest, RejectsWrongContractMalformedAndUnsupportedMode)
     input["ModelCode"] = 19;
     EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kInvalidArgument);
     EXPECT_TRUE(m_plugin.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
+}
+
+TEST_F(FastAcousticPluginTest, RuntimeOwnsOperationAndFixedInputCapacityChecks)
+{
+    BuildRuntime();
+    ASSERT_TRUE(m_runtime);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto wrong = m_runtime->PrepareTask(Metadata("unsupported"), 2, deadline);
+    ASSERT_TRUE(std::holds_alternative<TaskOutcome>(wrong));
+    EXPECT_EQ(std::get<TaskOutcome>(wrong).Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_TRUE(std::get<TaskOutcome>(wrong).WasNotStarted());
+    const auto oversized =
+        m_runtime->PrepareTask(Metadata("calculate"), m_plugin.descriptor.limits.maxInputSize + 1, deadline);
+    ASSERT_TRUE(std::holds_alternative<TaskOutcome>(oversized));
+    EXPECT_EQ(std::get<TaskOutcome>(oversized).Code(), ExecutionCode::kUnavailable);
+    EXPECT_TRUE(std::get<TaskOutcome>(oversized).WasNotStarted());
+    EXPECT_EQ(m_runtime->Snapshot().compute.running, 0U);
+
+    const auto body = ReadFixture().dump();
+    auto prepared = m_runtime->PrepareTask(Metadata("calculate"), body.size(), deadline);
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<plugin::PluginRuntime::Task>>(prepared));
+    auto completed = std::make_shared<std::promise<TaskOutcome>>();
+    auto result = completed->get_future();
+    std::get<std::shared_ptr<plugin::PluginRuntime::Task>>(prepared)->Execute(
+        payload::Payload(body), [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
+    );
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    const auto outcome = result.get();
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    EXPECT_EQ(std::get<TaskSuccess>(outcome.value).resultEncoding, PayloadEncoding::kBinary);
 }
 
 TEST_F(FastAcousticPluginTest, MissingRunTypeUsesCoherentWithoutChangingRequestBody)

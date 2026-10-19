@@ -8,11 +8,20 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <memory>
+#include <optional>
 #include <string>
+#include <utility>
+#include <variant>
 
 #include <gtest/gtest.h>
 
+#include "plugins/framework/execution/ComputeRuntime.h"
+#include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/model/ModelExecutor.h"
+#include "support/AsyncExecution.h"
+#include "support/ExecutionFixture.h"
 #include "support/PluginRequest.h"
 
 namespace dcp::plugin {
@@ -23,6 +32,28 @@ namespace {
 ExecutorOutcome Execute(ModelExecutor& executor, std::string payload)
 {
     return executor.Execute(test::MakePluginRequest(std::move(payload)), {});
+}
+
+ComputeRuntimeOptions ComputeOptions(const ModelPackage& package)
+{
+    ComputeRuntimeOptions options;
+    options.instanceId = test::kTestInstanceId;
+    options.maxQueued = 1;
+    options.maxPayloadSize = package.maxPayloadSize;
+    options.maxResultSize = package.maxResultSize;
+    options.executionTimeout = std::chrono::milliseconds(0);
+    return options;
+}
+
+ExecutorOutcome Execute(ComputeRuntime& runtime, std::string payload)
+{
+    auto future = test::StartCalculate(runtime, test::MakePluginRequest(std::move(payload)));
+    if (future.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+        ADD_FAILURE() << "模型 Compute 入口未在期限内交付结果";
+        runtime.RequestStop();
+        return ExecutorOutcome::Failed(execution_contract::ExecutionCode::kTimeout, "模型测试等待完成超时");
+    }
+    return future.get();
 }
 
 namespace fs = std::filesystem;
@@ -106,15 +137,17 @@ TEST_F(ModelExecutorTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageL
     }
     auto executor = ModelExecutor::Load(*package, error);
     ASSERT_NE(executor, nullptr) << error;
+    const auto options = ComputeOptions(*package);
     package->maxPayloadSize = 1;
     package->maxResultSize = 1;
     package.reset();
 
-    const auto result = Execute(*executor, "{}");
+    ComputeRuntime runtime(std::move(executor), options);
+    const auto result = Execute(runtime, "{}");
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"echo":{}})");
-    EXPECT_EQ(Execute(*executor, R"({"value":1234567})").message, "请求载荷超过插件限制");
-    EXPECT_EQ(Execute(*executor, R"({"value":123456})").message, "模型结果超过大小限制");
+    EXPECT_EQ(Execute(runtime, R"({"value":1234567})").message, "输入载荷超过 Runtime 限制");
+    EXPECT_EQ(Execute(runtime, R"({"value":123456})").message, "模型结果超过大小限制");
 }
 
 TEST_F(ModelExecutorTest, LoadFailsForLibraryPathEscape)
@@ -228,16 +261,24 @@ TEST_F(ModelExecutorTest, LoadFailsForUnknownSignature)
     EXPECT_EQ(error, "不支持的 calc_func_signature: unknown");
 }
 
-TEST_F(ModelExecutorTest, ExecuteRejectsOversizedPayload)
+TEST_F(ModelExecutorTest, ComputeRejectsOversizedPayloadBeforeActualModelExecutor)
 {
     WriteModelInfo("SolveTestStringRef", "string_ref", true, 8);
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    const auto package = ModelPackage::Read(m_modelDir, error);
+    ASSERT_TRUE(package) << error;
+    if (!package) {
+        return;
+    }
+    auto executor = ModelExecutor::Load(*package, error);
     ASSERT_NE(executor, nullptr) << error;
+    ComputeRuntime runtime(std::move(executor), ComputeOptions(*package));
 
-    const auto result = Execute(*executor, R"({"value":42})");
-    EXPECT_FALSE(result.IsSucceeded());
-    EXPECT_EQ(result.message, "请求载荷超过插件限制");
+    const auto result = Execute(runtime, R"({"value":42})");
+    EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(result.message, "输入载荷超过 Runtime 限制");
+    EXPECT_EQ(runtime.Snapshot().rejectedInputs, 1U);
+    EXPECT_TRUE(Execute(runtime, "{}").IsSucceeded());
 }
 
 TEST_F(ModelExecutorTest, ExecuteRejectsOversizedResult)
@@ -278,16 +319,50 @@ TEST_F(ModelExecutorTest, ExecuteContainsAlgorithmException)
     EXPECT_EQ(result.message, "模型执行异常");
 }
 
-TEST_F(ModelExecutorTest, RejectsUnsupportedOperationUnspecifiedAndMismatchedEncoding)
+TEST_F(ModelExecutorTest, RuntimeRejectsUnsupportedOperationBeforeActualModelExecutor)
 {
     WriteModelInfo();
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    const auto package = ModelPackage::Read(m_modelDir, error);
+    ASSERT_TRUE(package) << error;
+    if (!package) {
+        return;
+    }
+    auto executor = ModelExecutor::Load(*package, error);
     ASSERT_NE(executor, nullptr) << error;
-    auto request = test::MakePluginRequest("{}");
-    request.operation = "acoustic.tl.section";
-    EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
-    request.operation = "model.invoke";
+    auto compute = ComputeOptions(*package);
+    compute.maxQueued = 0;
+    compute.maxQueuedSize = 0;
+    PluginRuntimeOptions options;
+    options.instanceId = compute.instanceId;
+    auto& definition = options.advertisement.definition;
+    definition.release = {"model.propogation.1", "1.5"};
+    definition.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+    definition.limits = {1, 0, 0, package->maxPayloadSize, package->maxResultSize};
+    options.advertisement.capabilities = {{{"model.invoke", package->maxPayloadSize, package->maxResultSize}}, 1};
+    ASSERT_FALSE(options.advertisement.Validate());
+    options.executions = std::make_shared<ExecutionTracker>();
+    options.admission = std::make_shared<RuntimeAdmission>(1, package->maxPayloadSize);
+    options.activity = std::make_shared<RuntimeActivity>(1);
+    options.shutdown = compute.shutdown;
+    options.authorize = [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; };
+    compute.admission = options.admission;
+    compute.activity = options.activity;
+    compute.enabledOperations = options.advertisement.capabilities.enabledOperations;
+    PluginRuntime runtime(std::make_unique<ComputeRuntime>(std::move(executor), compute), nullptr, options);
+    execution_contract::ExecutionAssignment metadata;
+    metadata.selection = {definition.release, "acoustic.tl.section"};
+    metadata.binding = {"task", "task", "control", "node", options.instanceId};
+    metadata.requestId = "unsupported-operation";
+    const auto prepared =
+        runtime.PrepareTask(std::move(metadata), 2, std::chrono::steady_clock::now() + std::chrono::seconds(2));
+    ASSERT_TRUE(std::holds_alternative<TaskOutcome>(prepared));
+    const auto& rejected = std::get<TaskOutcome>(prepared);
+    EXPECT_EQ(rejected.Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    EXPECT_TRUE(rejected.WasNotStarted());
+    EXPECT_EQ(runtime.Snapshot().compute.running, 0U);
+    runtime.RequestStop();
+    EXPECT_TRUE(runtime.WaitStopped());
 }
 
 TEST_F(ModelExecutorTest, RejectsExpiredAndStoppedCallsBeforeInvokingAlgorithm)

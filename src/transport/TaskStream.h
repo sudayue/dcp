@@ -22,9 +22,6 @@ class MethodDescriptor;
 namespace dcp::task::v12 {
 class TaskAssignment;
 }
-namespace dcp::workflow::v12 {
-class ChildTaskHeader;
-}
 namespace google::protobuf {
 class Message;
 }
@@ -114,10 +111,12 @@ public:
         std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
         BoundExecution execution, TaskStreamContract contract, TaskStreamSourceCallbacks callbacks
     );
-    /** @brief 拥有未绑定子任务握手，输入头由拥有正文建立，选择后才允许正文。 */
+    /** @brief 拥有未绑定子任务的业务值，只在发送时编码；输入头由正文建立，选择后才允许正文。
+     * requesterInstanceId 来自客户端固定身份；父来源及绝对期限沿用已经准备的调用，不作同进程编码回读。
+     */
     std::shared_ptr<Session> Invoke(
-        std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-        workflow::v12::ChildTaskHeader request, payload::Payload input, TaskStreamSourceCallbacks callbacks
+        std::shared_ptr<brpc::Channel> channel, const std::string& requesterInstanceId, TaskStreamChildRequest child,
+        payload::Payload input, TaskStreamSourceCallbacks callbacks
     );
     /** @brief 接受当前 RPC 的流；只有完整输入才调用 execute。返回后 RPC 必须完成握手。
      * 不保存 Controller/response 指针；execute 的捕获须覆盖实际业务尾部。

@@ -327,6 +327,25 @@ TEST_F(RuntimeDbTest, RegistrationCreatesOfflineWorker)
     EXPECT_EQ(1, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
 }
 
+TEST_F(RuntimeDbTest, OptionalDisplayMetadataIsPreservedWithoutChangingProjectionVersion)
+{
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
+    auto empty = MakePlugin(1);
+    empty.displayName.clear();
+    auto control = MakePlugin(2);
+    control.displayName = std::string("显\0示\n\r\x1b", 10);
+    ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker-a", 1, {empty, control}, true)}));
+    ReadOnlyDb reader(m_dbPath);
+    EXPECT_EQ(reader.Int64("PRAGMA user_version"), 10);
+    EXPECT_EQ(reader.Text("SELECT display_name FROM plugin_runtime WHERE plugin_id='test.model.1'"), "");
+    EXPECT_EQ(
+        reader.Text("SELECT hex(display_name) FROM plugin_runtime WHERE plugin_id='test.model.2'"),
+        "E698BE00E7A4BA0A0D1B"
+    );
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM operation_runtime"), 2);
+}
+
 TEST_F(RuntimeDbTest, SnapshotReplacesFullLogicalSet)
 {
     RuntimeDb db(MakeOptions());

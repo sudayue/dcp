@@ -46,10 +46,11 @@ int RunPluginProcess(PluginProcessOptions options, PluginLoader loader, const st
     const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     constexpr std::uint64_t kRpcMaxBodyBytes = 512ULL * 1024 * 1024;
     brpc::FLAGS_max_body_size = kRpcMaxBodyBytes;
-    log::Init(options.logging, logFile);
+    const auto logging = options.logging;
     int exitCode = 0;
     {
         PluginHostApp app(std::move(options), std::move(loader));
+        log::Init(logging, logFile);
         // 初始加载失败也可能产生在途借用，启动之前即挂接独立退出保障。
         HostProcessExitGuard exitGuard(app.ShutdownSignal());
         try {

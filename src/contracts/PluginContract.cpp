@@ -15,7 +15,8 @@ std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding)
 }
 std::optional<std::string> MakeModelPluginId(std::string_view functionType, std::string_view modelId)
 {
-    if (functionType.empty() || functionType.size() > 128 || modelId.empty() || modelId.size() > 128 ||
+    if (functionType.empty() || functionType.size() > kMaxModelFunctionTypeBytes || modelId.empty() ||
+        modelId.size() > kMaxModelIdBytes ||
         !std::all_of(modelId.begin(), modelId.end(), [](char digit) { return digit >= '0' && digit <= '9'; })) {
         return std::nullopt;
     }
@@ -30,12 +31,28 @@ std::optional<std::string> MakeModelPluginId(std::string_view functionType, std:
         return std::nullopt;
     }
     std::string identity = "model." + type + "." + std::string(modelId.substr(firstDigit));
-    if (identity.size() > 128) {
+    if (identity.size() > kMaxPluginIdBytes) {
         return std::nullopt;
     }
     return identity;
 }
 namespace {
+std::optional<std::string> ValidatePluginOperation(const PluginOperation& operation)
+{
+    if (operation.name.empty() || operation.name.size() > kMaxPluginOperationNameBytes) {
+        return "operation.name 必须为 1～128 字节的非空名称";
+    }
+    if (auto error = ValidatePayloadEncoding(operation.inputEncoding)) {
+        return "operation " + operation.name + " 输入：" + *error;
+    }
+    if (auto error = ValidatePayloadEncoding(operation.outputEncoding)) {
+        return "operation " + operation.name + " 输出：" + *error;
+    }
+    if (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow) {
+        return "operation.kind 未知";
+    }
+    return std::nullopt;
+}
 /** 实际启用与字节预算由同一规则判断，发布/编码匹配仍由定义维护。 */
 std::optional<PluginCapabilityFailure> CheckOperationCapability(
     const std::vector<PluginOperationCapability>& enabled, std::string_view name, std::size_t inputSize
@@ -105,27 +122,11 @@ bool operator!=(const PluginSelection& left, const PluginSelection& right) noexc
 }
 std::optional<std::string> ValidatePluginRelease(const PluginRelease& release)
 {
-    if (release.pluginId.empty() || release.pluginId.size() > 128) {
+    if (release.pluginId.empty() || release.pluginId.size() > kMaxPluginIdBytes) {
         return "plugin_id 必须为 1～128 字节的非空身份";
     }
     if (!IsValidPluginVersion(release.version)) {
         return "version 必须为合法语义版本，核心版本可省略次版本和修订号";
-    }
-    return std::nullopt;
-}
-std::optional<std::string> ValidatePluginOperation(const PluginOperation& operation)
-{
-    if (operation.name.empty() || operation.name.size() > 128) {
-        return "operation.name 必须为 1～128 字节的非空名称";
-    }
-    if (auto error = ValidatePayloadEncoding(operation.inputEncoding)) {
-        return "operation " + operation.name + " 输入：" + *error;
-    }
-    if (auto error = ValidatePayloadEncoding(operation.outputEncoding)) {
-        return "operation " + operation.name + " 输出：" + *error;
-    }
-    if (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow) {
-        return "operation.kind 未知";
     }
     return std::nullopt;
 }
@@ -168,12 +169,11 @@ std::optional<std::string> PluginDefinition::Validate() const
     if (auto error = ValidatePluginRelease(release)) {
         return error;
     }
-    if (displayName.empty() || displayName.size() > 512 ||
-        std::any_of(displayName.begin(), displayName.end(), [](unsigned char c) { return c < 32 || c == 127; })) {
-        return "display_name 为空、过长或含控制字符";
+    if (displayName.size() > kMaxPluginDisplayNameBytes) {
+        return "display_name 超过 512 字节";
     }
 
-    if (operations.empty() || operations.size() > 64) {
+    if (operations.empty() || operations.size() > kMaxPluginOperationCount) {
         return "operations 必须包含 1～64 个操作";
     }
     std::set<std::string_view> names;

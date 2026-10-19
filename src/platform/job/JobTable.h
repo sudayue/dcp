@@ -42,7 +42,7 @@ public:
     bool CreatePendingJob(const std::string& jobId, const PreparedRootCall& prepared, JobTimePoint now);
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId, JobTimePoint now);
-    /** @brief 保存一份有界业务进度；不接纳Publishing/终态，也不允许业务宣称最终发布完成。 */
+    /** @brief 保存已由作者入口或线上解码接纳的进度；不接纳Publishing/终态，也不允许业务宣称最终发布完成。 */
     bool UpdateProgress(const std::string& jobId, execution_contract::ExecutionProgress progress);
     /** @brief 领取唯一完成权；发布期间仍受期限约束；返回有限记录副本，缺失或已终态返回空。 */
     std::optional<JobRecord> BeginCompletion(const std::string& jobId);

@@ -14,7 +14,6 @@
 
 #include "PluginRuntime.h"
 #include "PluginShutdown.h"
-#include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "task_execution.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -175,6 +174,7 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
             request.set_task_id(transfer->binding.taskId);
             request.set_plugin_instance_id(options.instanceId);
             request.set_expected_node_instance_id(transfer->binding.nodeInstanceId);
+            // 原报告来自流发送前的精确合同检查；恢复只重发该快照，备用报告只含传输失败。
             protocol::v12::WriteTaskReport(transfer->requestId, *result, request.mutable_outcome());
             execution::v12::ExecutionControlResponse response;
             stub.ReportTaskResult(&controller, &request, &response, nullptr);
@@ -300,10 +300,9 @@ PluginTaskDelivery::PluginTaskDelivery(
     PluginRuntime& runtime, std::shared_ptr<TaskStream> streams, PluginTaskDeliveryOptions options
 )
 {
-    if (!streams || options.platformEndpoint.empty() || !IsValidUuid(options.instanceId) ||
-        options.instanceId != runtime.InstanceId() || options.maxLiveSessions == 0 || !options.shutdown ||
-        options.retryBackoff.count() <= 0 || options.rpcTimeout.count() <= 0 ||
-        options.rpcTimeout.count() > std::numeric_limits<int>::max()) {
+    if (!streams || options.platformEndpoint.empty() || options.instanceId != runtime.InstanceId() ||
+        options.maxLiveSessions == 0 || !options.shutdown || options.retryBackoff.count() <= 0 ||
+        options.rpcTimeout.count() <= 0 || options.rpcTimeout.count() > std::numeric_limits<int>::max()) {
         throw std::invalid_argument("插件任务交付需要准确实例、节点端点、有界容量和确认期限");
     }
     m_state = std::make_shared<State>(runtime, std::move(streams), std::move(options));

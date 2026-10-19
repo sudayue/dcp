@@ -29,7 +29,7 @@ DEFINE_string(plugin_id, "", "权威目录中明确选择的 Model 组合身份"
 DEFINE_string(model_dir, "", "外部模型包目录，含 model_info.json 和 lib/");
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
-DEFINE_string(plugin_db, "", "schema 9 插件静态身份目录文件");
+DEFINE_string(plugin_db, "", "schema 10 插件静态身份目录文件");
 DEFINE_bool(inspect, false, "检查包元数据并输出实际摘要，供显式登记使用");
 DEFINE_bool(verify, false, "验证已登记身份、发布摘要和动态库 ABI，随后退出");
 DEFINE_string(listen_endpoint, "", "本实例监听的固定 endpoint");
@@ -151,6 +151,7 @@ int Run()
             throw std::invalid_argument("describe_config 必须指定实例 config");
         }
         const auto options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config));
+        dcp::plugin::ValidatePluginProcessOptions(options);
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
                                     {"plugin_id", FLAGS_plugin_id},
                                     {"endpoint", options.advertiseEndpoint},
@@ -185,7 +186,7 @@ int Run()
         return 0;
     }
     if (FLAGS_plugin_db.empty()) {
-        std::cerr << "服务或 verify 模式必须指定 schema 9 的 plugin_db\n";
+        std::cerr << "服务或 verify 模式必须指定 schema 10 的 plugin_db\n";
         return 1;
     }
     const std::string pluginId(FLAGS_plugin_id);
@@ -206,7 +207,6 @@ int Run()
         return 0;
     }
     auto options = ProcessOptions();
-    dcp::plugin::ValidatePluginProcessOptions(options);
     return dcp::plugin::RunPluginProcess(
         std::move(options),
         [directory, database, pluginId](std::string& failure) {

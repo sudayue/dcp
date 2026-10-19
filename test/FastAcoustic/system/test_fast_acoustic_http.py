@@ -79,6 +79,8 @@ def check_configuration(plugin, directory, config):
     description = json.loads(checked([plugin, f"--config={path}", "--describe_config"], directory))
     assert description["enabled_operations"] == [OPERATION]
     assert description["plugin_id"] == "dcp.acoustic" and description["shutdown_timeout"] == 5000
+    path.write_text(json.dumps({**config, "solver_threads": 8}), encoding="utf-8")
+    checked([plugin, f"--config={path}", "--describe_config"], directory)
     for override, message in (({"solver_threads": 0}, "solver_threads"),
                               ({"solver_threads": 9}, "solver_threads"),
                               ({"snapshot_directory": ""}, "snapshot_directory"),
@@ -88,6 +90,12 @@ def check_configuration(plugin, directory, config):
         result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and message in result.stderr, (override, result)
+    for mode in ("--describe_config", "--inspect", "--verify"):
+        for override in ({"advertise_endpoint": "0.0.0.0:9000"}, {"payload_directory": ""}):
+            path.write_text(json.dumps({**config, **override}), encoding="utf-8")
+            result = subprocess.run([str(plugin), f"--config={path}", mode], cwd=directory,
+                                    capture_output=True, text=True, timeout=20, check=False)
+            assert result.returncode != 0 and not result.stdout, (mode, override, result)
 
 
 def run(args):

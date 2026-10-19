@@ -223,18 +223,19 @@ public:
 private:
     bool CanBind(const TaskStreamContract& bound, Clock::time_point now) const
     {
+        const auto value = Snapshot();
+        if (const auto* current = std::get_if<TaskStreamContract>(value.get())) {
+            return SameContract(*current, bound);
+        }
         try {
             ValidateContract(bound, now);
         } catch (const std::invalid_argument&) {
             return false;
         }
-        const auto value = Snapshot();
-        if (const auto* current = std::get_if<TaskStreamContract>(value.get())) {
-            return SameContract(*current, bound);
-        }
         const auto& child = std::get<TaskStreamChildRequest>(*value);
         return bound.request.requestId == child.request.requestId &&
-               bound.request.inputSize == child.request.inputSize && bound.request.deadline <= child.request.deadline &&
+               bound.request.inputSize == child.request.inputSize && bound.request.deadline > now &&
+               bound.request.deadline <= child.request.deadline &&
                child.operation.pluginId == bound.selection.release.pluginId &&
                child.operation.operation == bound.selection.operation;
     }
@@ -1233,10 +1234,10 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                     throw std::invalid_argument("交付报告长度与完整接收正文不符");
                 }
             }
-            auto outcome = TaskOutcome::Succeeded(
-                std::get<TaskDelivered>(metadata.value).encoding, std::move(*result), metadata.message,
-                std::move(receipt)
-            );
+            TaskOutcome outcome{
+                TaskSuccess{std::get<TaskDelivered>(metadata.value).encoding, std::move(*result), std::move(receipt)},
+                metadata.message
+            };
             FinishReceived(std::move(metadata), std::move(outcome));
             return;
         }
@@ -1429,9 +1430,8 @@ std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
         Session::Impl::CallbackTail tail(*impl);
         failureComplete = {};
         const auto inputSize = request.inputSize;
-        if (!inputSize.has_value()) {
-            throw std::invalid_argument("来源流缺少输入长度缓存");
-        }
+        // CreateClient 的合同接纳已确认长度存在；分析器不能跨 Validate 推断此前置。
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
         WriteInputHeader(controller, *inputSize);
         if (!impl->Attach(controller, attachment)) {
             return {};
@@ -1609,24 +1609,17 @@ std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
     return InvokeOwned(std::move(handshake), std::move(execution.input), std::move(callbacks));
 }
 std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
-    std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-    workflow::v12::ChildTaskHeader request, payload::Payload input, TaskStreamSourceCallbacks callbacks
+    std::shared_ptr<brpc::Channel> channel, const std::string& requesterInstanceId, TaskStreamChildRequest child,
+    payload::Payload input, TaskStreamSourceCallbacks callbacks
 )
 {
-    std::string error;
-    auto child = protocol::v12::ReadChildMetadata(request, Clock::now(), error);
-    if (!child) {
-        Deliver(
-            callbacks.complete,
-            TaskOutcome::Failed(ExecutionCode::kInvalidArgument, std::move(error), ExecutionFact::kNotStarted)
-        );
-        return {};
-    }
-    child->request.inputSize = input.ByteSize();
-    auto handshake = std::make_shared<Handshake>(std::move(*child));
+    child.request.inputSize = input.ByteSize();
+    auto request = std::make_unique<workflow::v12::ChildTaskHeader>();
+    protocol::v12::WriteChildMetadata(child, requesterInstanceId, child.caller.nodeInstanceId, request.get());
+    auto handshake = std::make_shared<Handshake>(std::move(child));
     handshake->channel = std::move(channel);
-    handshake->method = &method;
-    handshake->request = std::make_unique<workflow::v12::ChildTaskHeader>(std::move(request));
+    handshake->method = workflow::v12::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
+    handshake->request = std::move(request);
     return InvokeOwned(std::move(handshake), std::move(input), std::move(callbacks));
 }
 std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
@@ -1750,9 +1743,8 @@ std::shared_ptr<TaskStream::Session> TaskStream::CreateExecutor(
     Session::Impl::CallbackTail tail(*impl);
     try {
         const auto inputSize = impl->contract.Request().inputSize;
-        if (!inputSize.has_value()) {
-            throw std::invalid_argument("执行流缺少输入长度缓存");
-        }
+        // CreateExecutor 的合同接纳已确认长度存在，移动合同不改变该缓存。
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
         if (auto failure = impl->BeginReceive(*inputSize)) {
             if (rejection) {
                 failure->fact = ExecutionFact::kNotStarted;

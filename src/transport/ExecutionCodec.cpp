@@ -371,7 +371,7 @@ void WritePublication(const PluginDefinition& publication, common::v12::PluginPu
 std::optional<PluginDefinition> ReadPublicationFields(const common::v12::PluginPublication& input, std::string& error)
 {
     error.clear();
-    if (!input.has_limits() || input.operations_size() > 64 ||
+    if (!input.has_limits() || static_cast<std::size_t>(input.operations_size()) > kMaxPluginOperationCount ||
         input.limits().max_queued_size() > std::numeric_limits<std::size_t>::max() ||
         input.limits().max_input_size() > std::numeric_limits<std::size_t>::max() ||
         input.limits().max_result_size() > std::numeric_limits<std::size_t>::max()) {
@@ -426,7 +426,8 @@ void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v12::P
 }
 std::optional<PluginAdvertisement> ReadAdvertisement(const common::v12::PluginAdvertisement& input, std::string& error)
 {
-    if (!input.has_definition() || input.enabled_operations_size() > 64) {
+    if (!input.has_definition() ||
+        static_cast<std::size_t>(input.enabled_operations_size()) > kMaxPluginOperationCount) {
         error = "实例广告缺少发布定义或启用操作过多";
         return std::nullopt;
     }
@@ -473,7 +474,7 @@ std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
         return std::nullopt;
     }
     if (!IsValidUuid(input.instance_id()) || !net::IsValidAdvertisedEndpoint(input.endpoint()) ||
-        input.instance_name().empty() || input.instance_name().size() > 128 ||
+        input.instance_name().empty() || input.instance_name().size() > kMaxPluginInstanceNameBytes ||
         std::any_of(input.instance_name().begin(), input.instance_name().end(), [](unsigned char value) {
             return value < 32 || value == 127;
         })) {
@@ -532,8 +533,8 @@ std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
     PluginRelease release{input.target().plugin_id(), input.target().exact_version()};
     auto binding = ReadBinding(input.binding());
     if (!binding || ValidatePluginRelease(release) || input.target().operation().empty() ||
-        input.target().operation().size() > 128 || input.request_id().empty() || input.request_id().size() > 128 ||
-        input.remaining_timeout() == 0 ||
+        input.target().operation().size() > kMaxPluginOperationNameBytes || input.request_id().empty() ||
+        input.request_id().size() > 128 || input.remaining_timeout() == 0 ||
         input.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
         error = "首次任务下发的绑定、发布、关联或期限非法";
         return std::nullopt;
@@ -565,11 +566,12 @@ std::optional<TaskStreamChildRequest> ReadChildMetadata(
     const workflow::v12::ChildTaskHeader& input, std::chrono::steady_clock::time_point receivedAt, std::string& error
 )
 {
-    if (input.plugin_id().empty() || input.plugin_id().size() > 128 || input.operation().empty() ||
-        input.operation().size() > 128 || input.request_id().empty() || input.request_id().size() > 128 ||
-        !IsValidUuid(input.caller_task_id()) || !IsValidUuid(input.caller_node_instance_id()) ||
-        !IsValidUuid(input.requester_instance_id()) || !IsValidUuid(input.caller_plugin_instance_id()) ||
-        !IsValidUuid(input.expected_instance_id()) || input.remaining_timeout() == 0 ||
+    if (input.plugin_id().empty() || input.plugin_id().size() > kMaxPluginIdBytes || input.operation().empty() ||
+        input.operation().size() > kMaxPluginOperationNameBytes || input.request_id().empty() ||
+        input.request_id().size() > 128 || !IsValidUuid(input.caller_task_id()) ||
+        !IsValidUuid(input.caller_node_instance_id()) || !IsValidUuid(input.requester_instance_id()) ||
+        !IsValidUuid(input.caller_plugin_instance_id()) || !IsValidUuid(input.expected_instance_id()) ||
+        input.remaining_timeout() == 0 ||
         input.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
         error = "子调用缺少合法操作、父来源、关联或期限";
         return std::nullopt;
@@ -589,10 +591,6 @@ void WriteTaskReport(std::string_view requestId, const TaskReport& report, task:
 
     output->set_request_id(std::string(requestId));
     if (const auto* success = std::get_if<TaskDelivered>(&report.value)) {
-        if (ValidatePayloadEncoding(success->encoding) ||
-            execution_contract::ValidateExecutionReceipt(success->receipt)) {
-            throw std::invalid_argument("交付报告必须具有有效编码和实际回执");
-        }
         auto* delivered = output->mutable_delivered();
         auto* target = delivered->mutable_target();
         target->set_plugin_id(success->receipt.target.pluginId);
@@ -609,7 +607,7 @@ void WriteTaskReport(std::string_view requestId, const TaskReport& report, task:
 
 TaskReport ReadTaskReport(
     const task::v12::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
-    const PayloadEncoding& outputEncoding, TaskReportReadStatus* status
+    std::optional<PayloadEncoding> expectedOutputEncoding, TaskReportReadStatus* status
 )
 {
     if (status) {
@@ -642,9 +640,9 @@ TaskReport ReadTaskReport(
     }
     const auto& delivered = input.delivered();
     const auto schema = ReadPayloadEncoding(delivered.encoding());
-    if (!schema || *schema != outputEncoding || !MatchesTarget(delivered.target(), selected) ||
-        !IsValidUuid(delivered.plugin_instance_id()) || delivered.length() > std::numeric_limits<std::size_t>::max() ||
-        delivered.message().size() > kMaxMessageBytes) {
+    if (!schema || (expectedOutputEncoding && *schema != *expectedOutputEncoding) ||
+        !MatchesTarget(delivered.target(), selected) || !IsValidUuid(delivered.plugin_instance_id()) ||
+        delivered.length() > std::numeric_limits<std::size_t>::max() || delivered.message().size() > kMaxMessageBytes) {
         return invalid("交付报告的输出、实际实例或长度非法");
     }
     if (status) {

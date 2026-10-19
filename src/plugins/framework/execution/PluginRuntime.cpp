@@ -9,7 +9,6 @@
 
 #include "ExecutorResultPolicy.h"
 #include "contracts/PluginContract.h"
-#include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 
 namespace dcp::plugin {
@@ -33,7 +32,6 @@ struct PluginRuntime::Request
     PluginSelection selected;
     std::string instanceId;
     std::chrono::steady_clock::time_point deadline;
-    std::size_t maxResultSize = 0;
     TaskDone done;
     std::mutex mutex;
     enum class Phase
@@ -71,31 +69,17 @@ struct PluginRuntime::Request
         }
         auto outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未建立正式执行结果");
         try {
-            candidate = BoundCandidateResult(std::move(candidate), maxResultSize);
             if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.value)) {
-                if (failure->code == ExecutionCode::kSucceeded) {
-                    outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行器失败分支使用成功状态码");
-                } else {
-                    outcome = {*failure, std::move(candidate.message)};
-                }
+                outcome = {*failure, std::move(candidate.message)};
             } else {
                 auto& result = std::get<ExecutorSuccess>(candidate.value).result;
-                if (!IsValidUuid(instanceId)) {
-                    outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行结果缺少本进程实际身份");
-                } else {
-                    execution_contract::ExecutionReceipt receipt{
-                        {selected.release.pluginId, selected.release.version}, selected.operation, instanceId
-                    };
-                    outcome = ExecutionOutcome::Succeeded(
-                        outputEncoding, std::move(result), std::move(candidate.message), std::move(receipt)
-                    );
-                }
-            }
-            if (outcome.IsSucceeded()) {
-                const auto resultSize = std::get<ExecutionSuccess>(outcome.value).resultData.size();
-                if (resultSize > maxResultSize) {
-                    outcome = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
-                }
+                execution_contract::ExecutionReceipt receipt{
+                    {selected.release.pluginId, selected.release.version}, selected.operation, instanceId
+                };
+                outcome = {
+                    ExecutionSuccess{outputEncoding, std::move(result), std::move(receipt)},
+                    std::move(candidate.message)
+                };
             }
         } catch (const std::exception& error) {
             outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "输出处理异常：" + std::string(error.what()));
@@ -126,10 +110,13 @@ struct PluginRuntime::Request
                 return;
             }
             if (auto* success = std::get_if<ExecutionSuccess>(&outcome.value)) {
-                done(TaskOutcome::Succeeded(
-                    success->resultEncoding, payload::Payload(std::move(success->resultData)),
-                    std::move(outcome.message), std::move(success->receipt)
-                ));
+                done(
+                    {TaskSuccess{
+                         success->resultEncoding, payload::Payload(std::move(success->resultData)),
+                         std::move(success->receipt)
+                     },
+                     std::move(outcome.message)}
+                );
             } else {
                 done(
                     {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)),
@@ -146,7 +133,8 @@ struct PluginRuntime::Request
         if (executionLease) {
             executionLease->Returned();
         }
-        Complete(std::move(outcome));
+        // 本入口新形成的拒绝尚未经过执行机制；只在这里约束诊断消息。
+        Complete(BoundCandidateResult(std::move(outcome), 0));
     }
 };
 
@@ -164,13 +152,9 @@ PluginRuntime::~PluginRuntime() = default;
 
 void PluginRuntime::ValidateMechanisms() const
 {
-    if (const auto error = m_options.advertisement.Validate()) {
-        throw std::invalid_argument(*error);
-    }
-    if (!IsValidUuid(m_options.instanceId) || m_options.instanceName.empty() || m_options.instanceName.size() > 128 ||
-        m_options.instanceName.find('\0') != std::string::npos || !m_options.executions || !m_options.admission ||
-        !m_options.activity || !m_options.shutdown) {
-        throw std::invalid_argument("插件实例身份、账本或停止信号非法");
+    // HostGeneration 已接纳冻结广告；这里只核对新装配的执行机制关系。
+    if (!m_options.executions || !m_options.admission || !m_options.activity || !m_options.shutdown) {
+        throw std::invalid_argument("插件账本或停止信号缺失");
     }
     for (const auto& capability : m_options.advertisement.capabilities.enabledOperations) {
         const auto* operation =
@@ -207,7 +191,7 @@ void PluginRuntime::ValidateMechanisms() const
                     FindPluginOperation(m_options.advertisement.definition.operations, capability.operation);
                 return operation->kind == PluginOperationKind::kCompute &&
                        (capability.maxInputSize > limits.maxPayloadSize ||
-                        capability.maxResultSize > limits.maxResultSize);
+                        capability.maxResultSize != m_compute->ResultLimit(capability.operation));
             }
         )) {
         throw std::invalid_argument("插件登记与运行机制实际容量不一致");
@@ -297,7 +281,6 @@ void PluginRuntime::PrepareRequest(
             request->Reject(ExecutionCode::kUnavailable, "操作未启用或输入超过本实例固定容量");
             return;
         }
-        request->maxResultSize = capability->maxResultSize;
         request->outputEncoding = operation->outputEncoding;
         request->taskId = metadata.binding.taskId;
         request->nodeInstanceId = metadata.binding.nodeInstanceId;

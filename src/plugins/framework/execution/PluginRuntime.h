@@ -76,7 +76,9 @@ public:
         execution_contract::ExecutionAssignment metadata, std::size_t inputSize,
         std::chrono::steady_clock::time_point deadline
     );
-    /** @brief 接管运行机制；它们必须与 options 使用同一实例及共享账本。 */
+    /** @brief 接管运行机制；options 的冻结广告及实例身份已在宿主装配入口接纳。
+     * 核对机制与广告的实际容量、同一实例及共享账本关系。
+     */
     PluginRuntime(
         std::unique_ptr<ComputeRuntime> compute, std::unique_ptr<WorkflowRuntime> workflow, PluginRuntimeOptions options
     );

@@ -99,12 +99,15 @@ protected:
         BuildInput([run = std::move(run)](const ExecutionRequest&) { return run(); }, supplied);
     }
     void BuildInput(
-        std::function<ExecutorOutcome(const ExecutionRequest&)> run, const PluginRuntimeOptions* supplied = nullptr
+        std::function<ExecutorOutcome(const ExecutionRequest&)> run, const PluginRuntimeOptions* supplied = nullptr,
+        const std::vector<PluginOperationCapability>* mechanismCapabilities = nullptr
     )
     {
         ComputeRuntimeOptions compute;
         compute.instanceId = m_options.instanceId;
-        compute.enabledOperations = (supplied ? *supplied : m_options).advertisement.capabilities.enabledOperations;
+        compute.enabledOperations =
+            mechanismCapabilities ? *mechanismCapabilities
+                                  : (supplied ? *supplied : m_options).advertisement.capabilities.enabledOperations;
         compute.activity = m_options.activity;
         compute.admission = m_options.admission;
         compute.shutdown = m_options.shutdown;
@@ -115,7 +118,7 @@ protected:
         workflow.shutdown = m_options.shutdown;
         workflow.shutdownTimeout = 40ms;
         workflow.files = m_options.files;
-        workflow.enabledOperations = (supplied ? *supplied : m_options).advertisement.capabilities.enabledOperations;
+        workflow.enabledOperations = compute.enabledOperations;
         workflow.invokeTask = [](auto, auto, auto, auto done) {
             done(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试未装配子调用"));
             return WorkflowCancellation{};
@@ -420,6 +423,24 @@ TEST_P(PluginRuntimeTest, CandidateFailureRetentionIsSharedByBothMechanisms)
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_EQ(outcome.message.size(), 4096U);
     EXPECT_TRUE(std::get<execution_contract::ExecutionFailure>(outcome.value).diagnostics.empty());
+}
+
+TEST_P(PluginRuntimeTest, PerOperationResultLimitMustMatchMechanism)
+{
+    auto options = m_options;
+    for (auto& capability : options.advertisement.capabilities.enabledOperations) {
+        capability.maxResultSize = 32;
+    }
+    auto capabilities = options.advertisement.capabilities.enabledOperations;
+    for (auto& capability : capabilities) {
+        capability.maxResultSize = 31;
+    }
+    EXPECT_THROW(
+        BuildInput([](const auto&) { return ExecutorOutcome::Succeeded("{}"); }, &options, &capabilities),
+        std::invalid_argument
+    );
+    capabilities = options.advertisement.capabilities.enabledOperations;
+    EXPECT_NO_THROW(BuildInput([](const auto&) { return ExecutorOutcome::Succeeded("{}"); }, &options, &capabilities));
 }
 
 TEST_P(PluginRuntimeTest, IndependentMechanismAdmissionIsRejectedBeforeBusiness)

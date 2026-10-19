@@ -56,7 +56,7 @@ struct VersionParts
 };
 bool Parse(std::string_view value, VersionParts& parts) noexcept
 {
-    if (value.empty() || value.size() > 128) {
+    if (value.empty() || value.size() > kMaxPluginVersionBytes) {
         return false;
     }
     if (value.front() == 'v' || value.front() == 'V') {

@@ -137,11 +137,37 @@ class ComponentContractTest(unittest.TestCase):
         return {"plugin_id": "test.acoustic", "display_name": "声场测试", "adapter": "",
                 "version": "1.0"}
 
+    def test_install_accepts_missing_or_control_character_display_name(self):
+        registration = self.registration()
+        registration.pop("display_name")
+        manager.install(self.package(registration=registration), self.prefix)
+        database = self.prefix / "db/plugin.db"
+        with closing(sqlite3.connect(database)) as connection:
+            self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id='test.acoustic'").fetchone(), ("",))
+        registration = {**self.registration(), "plugin_id": "test.control", "display_name": "\0换行\n\r\x1b"}
+        manager.install(self.package(text="v2", registration=registration), self.prefix)
+        with closing(sqlite3.connect(database)) as connection:
+            self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id='test.control'").fetchone(), (registration["display_name"],))
+
+    def test_install_invalid_display_name_rolls_back_database_and_assets(self):
+        manager.install(self.package(registration=self.registration()), self.prefix)
+        database = self.prefix / "db/plugin.db"
+        original_database = database.read_bytes()
+        algorithm = self.prefix / "plugins/acoustic/bin/algorithm"
+        original_algorithm = algorithm.read_bytes()
+        for index, name in enumerate((None, 3, "中" * 171)):
+            with self.subTest(name=name):
+                registration = {**self.registration(), "plugin_id": "test.invalid", "display_name": name}
+                with self.assertRaisesRegex(manager.RegistryError, "展示名"):
+                    manager.install(self.package(text=f"invalid-{index}", registration=registration), self.prefix)
+                self.assertEqual(database.read_bytes(), original_database)
+                self.assertEqual(algorithm.read_bytes(), original_algorithm)
+
     def test_install_imports_all_catalog_identities_and_repeat_preserves_unrelated_rows(self):
         manager.install(self.package("model"), self.prefix)
         database = self.prefix / "db/plugin.db"
         with closing(sqlite3.connect(database)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (9,))
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (10,))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (14,))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE plugin_id='model.propogation.1'").fetchone(), (1,))
             columns = {row[1] for row in connection.execute("PRAGMA table_info(plugin)")}

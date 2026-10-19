@@ -122,6 +122,7 @@ bool RunPlatformConfigCommand(const PlatformConfigCommand& command, std::ostream
     }
     if (command.mode == PlatformCommandMode::kCheck || command.mode == PlatformCommandMode::kDescribe) {
         const auto options = LoadPlatformOptions(command.configPath);
+        ValidatePlatformOptions(options);
         if (command.mode == PlatformCommandMode::kDescribe) {
             output << nlohmann::json{{"role", RoleName(options.role)}, {"rpc_endpoint", options.rpcEndpoint},
                                     {"http_port", options.httpPort}, {"control_endpoint", options.controlEndpoint}}
@@ -181,7 +182,7 @@ bool RunPlatformConfigCommand(const PlatformConfigCommand& command, std::ostream
         if (command.httpPort) {
             platform["http_port"] = *command.httpPort;
         }
-        static_cast<void>(LoadPlatformOptions(YamlReader::FromNode(root)));
+        ValidatePlatformOptions(LoadPlatformOptions(YamlReader::FromNode(root)));
     }
     output << YAML::Dump(root) << '\n';
     return true;

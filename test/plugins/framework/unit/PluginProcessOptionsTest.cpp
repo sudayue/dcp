@@ -76,9 +76,30 @@ TEST_F(PluginProcessOptionsTest, LoadsMachineRunningBudgetWithoutReadingSolverTh
 }
 TEST_F(PluginProcessOptionsTest, RejectsInvalidMachineBudgets)
 {
-    for (const auto* extra : {"max_running: -1\n", "max_running: 0\n", "max_running: null\n"}) {
+    for (const auto* extra : {"max_running: -1\n", "max_running: null\n", "max_running: 9223372036854775808\n"}) {
         SCOPED_TRACE(extra);
         EXPECT_THROW(Read(extra), std::exception);
+    }
+}
+TEST_F(PluginProcessOptionsTest, FinalValidationRejectsZeroBudgetAfterParsing)
+{
+    auto options = Read("max_running: 0\n");
+    EXPECT_EQ(options.maxRunning, 0U);
+    EXPECT_THROW(ValidatePluginProcessOptions(options), std::invalid_argument);
+    options.maxRunning = 1;
+    EXPECT_NO_THROW(ValidatePluginProcessOptions(options));
+}
+TEST_F(PluginProcessOptionsTest, FinalValidationRejectsUnusableDeploymentValues)
+{
+    for (const auto* source :
+         {"instance_name: node01\nlisten_endpoint: 127.0.0.1:0\nadvertise_endpoint: 127.0.0.1:9000\n",
+          "instance_name: node01\nlisten_endpoint: 127.0.0.1:9000\nadvertise_endpoint: 0.0.0.0:9000\n",
+          "instance_name: node01\nlisten_endpoint: 127.0.0.1:9000\nadvertise_endpoint: 127.0.0.1:9000\n"
+          "payload_directory: ''\n"}) {
+        SCOPED_TRACE(source);
+        std::ofstream(m_path) << source;
+        const auto options = ReadPluginProcessOptions(YamlReader(m_path));
+        EXPECT_THROW(ValidatePluginProcessOptions(options), std::exception);
     }
 }
 TEST_F(PluginProcessOptionsTest, KeepsProductionPoliciesWithoutYamlOverrides)
