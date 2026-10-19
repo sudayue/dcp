@@ -45,6 +45,7 @@ def parse_arguments(arguments):
 集合：all contracts infra transport platform plugin_framework model fast_acoustic scripts http-e2e
       unit integration system
 选择基于 CTest module:/layer:/suite: 标签；未知集合和空选择报错。
+环境变量 DCP_BUILD_JOBS 控制消费者编译并行数，未设置或为空时使用 nproc。
 其余参数原样透传给 CTest；-- 后全部参数直接透传。""")
             return None
         elif argument == "--":
@@ -109,7 +110,9 @@ def run_tests(options):
         print("\n".join(selected))
         return 0
     if targets:
-        jobs = subprocess.check_output(["nproc"], text=True).strip()
+        jobs = os.environ.get("DCP_BUILD_JOBS") or subprocess.check_output(["nproc"], text=True).strip()
+        if re.fullmatch(r"[1-9][0-9]*", jobs) is None:
+            raise ValueError("DCP_BUILD_JOBS 必须为正整数。")
         subprocess.run(["cmake", "--build", str(build_dir), "--parallel", jobs, "--target", *targets], check=True)
     # 测试名已限制为字母、数字和下划线，构造精确匹配，不扩大执行范围。
     command.extend(["--output-on-failure", "-R", "^(" + "|".join(selected) + ")$"])

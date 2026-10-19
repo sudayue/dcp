@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import io
 import gzip
+import hashlib
 import http.client
 import json
 import os
@@ -593,6 +594,32 @@ else:
         conan = [call["arguments"] for call in self.calls() if call["tool"] == "conan"]
         self.assertEqual([arguments[0] for arguments in conan], ["cache", "export", "export", "install"])
         self.assertEqual(conan[0], ["cache", "restore", str(cache)])
+
+    def test_cache_checksum_follows_selected_archive_after_relocation(self):
+        cache = self.root / "relocated dependencies.tgz"
+        cache.write_bytes(b"complete cache")
+        checksum = hashlib.sha256(cache.read_bytes()).hexdigest()
+        Path(str(cache) + ".sha256").write_text(f"{checksum}  .cache/source/original.tgz\n")
+        result = self.run_build("--cache-restore", str(cache))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls()[0]["arguments"], ["cache", "restore", str(cache)])
+
+    def test_cache_checksum_rejects_selected_corruption_even_if_recorded_file_is_intact(self):
+        original = self.root / "original.tgz"
+        original.write_bytes(b"complete cache")
+        cache = self.root / "corrupt.tgz"
+        cache.write_bytes(b"incomplete cache")
+        checksum = hashlib.sha256(original.read_bytes()).hexdigest()
+        sidecar = Path(str(cache) + ".sha256")
+        for content in (f"{checksum}  {original}\n", "not-a-sha256  original.tgz\n",
+                        f"{checksum}  original.tgz\n{checksum}  second.tgz\n"):
+            with self.subTest(content=content):
+                self.record.unlink(missing_ok=True)
+                sidecar.write_text(content)
+                result = self.run_build("--cache-restore", str(cache))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("sha256 校验失败", result.stdout + result.stderr)
+                self.assertEqual(self.calls(), [])
 
     def test_build_parallelism_applies_to_dependencies_and_project(self):
         self.env["DCP_BUILD_JOBS"] = "3"

@@ -1,5 +1,54 @@
 # DCP 验证约定
 
+## 2026-10-20：证据驱动质量优化（四项局部改进）
+
+基线 `87acf9c7e0b957a6af17d8e66a6aca9a6a53c8d4`，在
+`build/quality-20261020` 隔离工作树、`codex/quality-20261020` 分支实施；原检出保持干净且 HEAD 未变。
+先核对 architecture、模块职责、正文所有权、文件提交/回滚及部署构建数据流，
+再按缺陷确定性、维护收益、验证成本和修改风险逐项选择。只实施四项边界或工具缺陷；
+未调整公共 C++ 接口、HTTP/RPC、持久化格式、数值算法或异步生命周期。
+
+| 项目 | Before：实际证据 | After：收益与修改文件 | 对应回归 |
+|---|---|---|---|
+| Q01 / P2：安装状态错误处理 | 集合查找/去重先于元素类型检查；JSON 数组、对象导致六处 TypeError，超出 CLI 的预期错误处理 | deployment_state.py 先验证类型再查重；损坏状态统一报 ValueError，拒绝写入保持原文件 | test_deployment_control.py：14组畸形值、重复和非法名称，同时验证 load/save 与原文件保持；所在消费者25例通过 |
+| Q02 / P2：包内 RPATH 检查 | 真实 ELF 的空搜索段、$ORIGINevil、$ORIGIN_SUFFIX 等六组输入被放过 | package.py 在原判断处识别完整 ORIGIN token，并拒绝空段；避免工作目录参与依赖搜索 | test_package_install.py：13组真实 cc/readelf 输入，包含合法花括号与后缀；所在消费者91例通过 |
+| Q03 / P2：消费者构建并行 | run_tests.py 无条件使用 nproc，显式 DCP_BUILD_JOBS 被忽略 | run_tests.py 与 build.sh 共用既有并行限制；非法值在编译前失败，默认值、列表及 CTest 并行保持原语义；reference 同步说明 | test_run_tests_suites.py：显式值、七个非法值、空值、列表可用及既有选择/失败传播；所在消费者19例通过 |
+| Q04 / P2：恢复缓存的摘要关联 | sha256sum -c 校验摘要记录的文件，Conan 却恢复参数指定文件；已复现移位误拒和损坏目标被放过 | build.sh 始终计算指定归档的 SHA-256，与唯一期望摘要比较；reference 同步说明移位与拒绝规则 | test_build_delivery.py：移位且含空格的路径、目标损坏、畸形/多个摘要及恢复前无 Conan/CMake 调用；所在消费者31例通过 |
+
+四项均只修改现有语义维护入口，没有新类、转发层、状态、依赖或机械拆分。
+Q01 只调整校验顺序；Q02 不裁剪合法 ORIGIN 后缀；Q03 的环境变量只控制编译；Q04 不依赖摘要中的旧文件位置。
+每项先执行新增负例，再实施、验证和检查 Diff；新增测试与 HEAD 实现还在临时副本重新组合，
+四组均以退出1和相应缺陷诊断失败，没有回退工作树或把失败当作成功。
+
+证据根为此工作树的 `build/verification/`。record.py 保存完整 argv、退出码、耗时、执行前后跟踪文件摘要和日志。
+
+| 实际命令或范围 | 结果 | 证据 |
+|---|---|---|
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug`，复用现有离线 Conan home/profile，DCP_OFFLINE=1、DCP_USE_OFFLINE_ENV=0 | 三个正式程序构建通过，78.511秒 | debug-production-build.json/log，含完整环境参数 |
+| `DCP_BUILD_JOBS=4 python3 scripts/run_tests.py debug --suite scripts -- --parallel 2` | 当前脚本消费者17/17，CTest 165.61秒，含消费者编译166.049秒；无源码漂移 | scripts-final.json/log、scripts-final-ctest.log |
+| 新增回归与基线四份实现组合，在临时副本执行 | 四组预期失败均复现；基线内层退出码均为1 | baseline-replays.json、01-state-baseline、02-rpath-baseline、03-jobs-baseline、04-cache-baseline.log |
+| 七份改动 Python 文件 AST、`bash -n scripts/build.sh`、`git diff --check` | 全部通过 | changed-python-ast、changed-shell-syntax、diff-check.json/log |
+
+完整脚本回归使用独立 user/network namespace、映射原 UID，回环配置后撤销额外 capabilities；
+仅在临时安装根运行进程，没有停止已有服务。组件包测试使用真实正式程序和三种声学拓扑；
+缓存入口故障注入使用真实 sha256sum、Conan/CMake stub，未执行真实外部缓存恢复。
+全量17项完成后只补充本节文档，不再修改已验证代码。
+
+残余验证边界：Q01 未扩大到文件并发替换；Q02 为 Linux x86_64 ELF，未验收 ARM；
+Q03 未做内存压力测量，并行数不代表内存硬上限；Q04 不覆盖校验与恢复之间的归档并发替换，
+缺失 sidecar 时仍沿用原来的可选校验政策。
+本次没有修改 C++，未运行 clang-tidy、Sanitizer、Release 或全部112项；提交依用户后续授权执行，未合并、推送或部署。
+
+### 留待人工审批的候选
+
+| 级别与证据状态 | 问题、影响 | 建议方案与验收 |
+|---|---|---|
+| P2，已复现校验结果 | Endpoint.cpp 的 DNS 标签校验没有拒绝首尾连字符；探针显示 -node.example:8720、node-.example:8720 均返回 true，PluginRegistrationRpc 消费此规则 | 在标签结束处核对首尾字符，并保留 IPv4、IPv6、DNS 长度和允许主机政策；涉及公共登记接纳语义，审批后补 endpoint 与登记/心跳消费者回归 |
+| P2，静态风险，未观测到碰撞 | Uuid.cpp 仅用一次 random_device 输出播种 mt19937；本机结果类型32位，跨线程/进程的初始随机状态空间受限，影响实例、请求、任务和文件标识 | 审批后采用多字随机播种且保持规范小写 v4 文本，验证可控随机源、线程/进程隔离及所有身份消费者；不以少量去重测试宣称无碰撞 |
+
+两项探针结果及编译源码位于 pending-probe.json/log、pending-probe.cpp；生产实现未改。
+其余审查范围内没有发现证据和验证收益足以支持本轮安全实施的候选，结束本轮四项改进。
+
 ## 2026-10-19：明确建议控制流整改（当前局部验收）
 
 先将当前126文件更新提交为`08090ba4dcc8271d5ef3c50529aad79f990e6410`，提交后工作区干净，

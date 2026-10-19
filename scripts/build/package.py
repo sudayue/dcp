@@ -45,7 +45,9 @@ def inspect_elf(path, architecture):
     for line in dynamic.splitlines():
         if "RPATH" in line or "RUNPATH" in line:
             paths = re.search(r"\[(.*?)\]", line)
-            if paths and any(value and not value.startswith(("$ORIGIN", "${ORIGIN}")) for value in paths.group(1).split(":")):
+            # 空段会搜索工作目录；无花括号的 ORIGIN 后不能紧跟变量名字符。
+            if paths and any(re.match(r"\$(?:ORIGIN(?![A-Za-z0-9_])|\{ORIGIN\})", value) is None
+                             for value in paths.group(1).split(":")):
                 raise ValueError(f"安装文件含非相对 RPATH：{path.name}")
 
 

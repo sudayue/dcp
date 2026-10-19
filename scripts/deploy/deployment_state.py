@@ -24,14 +24,17 @@ def _validate_installation_state(state):
         raise ValueError("安装状态的组件摘要非法")
     if identity is not None and set(components) != COMPONENTS:
         raise ValueError("已安装全量包必须保留三个组件的来源摘要")
-    if state.get("service_manager") not in {"systemd", "manual"}:
+    service_manager = state.get("service_manager")
+    if not isinstance(service_manager, str) or service_manager not in {"systemd", "manual"}:
         raise ValueError("安装状态的服务管理方式非法")
     enabled = state.get("enabled_instances")
-    if not isinstance(enabled, list) or len(set(enabled)) != len(enabled) or any(not isinstance(name, str)
-        or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) is None for name in enabled):
+    if not isinstance(enabled, list) or any(not isinstance(name, str)
+        or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) is None for name in enabled) \
+        or len(set(enabled)) != len(enabled):
         raise ValueError("安装状态的启用实例清单非法")
     removed = state.get("removed_components")
-    if not isinstance(removed, list) or len(set(removed)) != len(removed) or any(name not in COMPONENTS for name in removed):
+    if not isinstance(removed, list) or any(not isinstance(name, str) or name not in COMPONENTS for name in removed) \
+        or len(set(removed)) != len(removed):
         raise ValueError("安装状态的卸载组件清单非法")
     entry = state.get("command_entry")
     if entry is not None and (not isinstance(entry, str) or not Path(entry).is_absolute()

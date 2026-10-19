@@ -473,6 +473,24 @@ class ComponentContractTest(unittest.TestCase):
             self.assertIsNone(packaging.inspect_elf(path, "x86_64"))
         inspect.assert_called_once_with(["readelf", "-d", str(path)], text=True)
 
+    def test_real_elf_search_paths_require_complete_origin_tokens_and_nonempty_entries(self):
+        path = self.root / "libsearch-path.so"
+        architecture = platform.machine().lower()
+        invalid_paths = ("", ":$ORIGIN/../lib", "$ORIGIN/../lib:", "$ORIGIN::${ORIGIN}/lib",
+                         "$ORIGINevil/lib", "$ORIGIN_SUFFIX/lib", "relative/lib", "/tmp/build")
+        valid_paths = ("$ORIGIN", "${ORIGIN}", "$ORIGIN/../lib:${ORIGIN}/plugins",
+                       "${ORIGIN}suffix/lib", "$ORIGIN-suffix/lib")
+        for search_path in (*invalid_paths, *valid_paths):
+            with self.subTest(search_path=search_path):
+                subprocess.run(["cc", "-shared", "-fPIC", "-x", "c", "-", "-o", str(path),
+                                "-Wl,-rpath," + search_path], input="int fixture(void) { return 0; }\n",
+                               text=True, check=True, capture_output=True)
+                if search_path in invalid_paths:
+                    with self.assertRaisesRegex(ValueError, "RPATH"):
+                        packaging.inspect_elf(path, architecture)
+                else:
+                    self.assertIsNone(packaging.inspect_elf(path, architecture))
+
     def test_uninstall_preserves_locally_modified_asset(self):
         manager.install(self.package(), self.prefix)
         asset = self.prefix / "plugins/acoustic/bin/algorithm"

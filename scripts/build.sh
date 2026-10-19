@@ -142,7 +142,11 @@ if [[ -n "${CACHE_RESTORE_FILE}" ]]; then
     # sha256 校验
     if [[ -f "${CACHE_RESTORE_FILE}.sha256" ]]; then
         echo "=== sha256 校验 ==="
-        if ! sha256sum -c "${CACHE_RESTORE_FILE}.sha256"; then
+        # 摘要文件只提供单个期望摘要；始终读取本次指定的归档，允许连同摘要一起移位。
+        EXPECTED_SHA256="$(cut -d ' ' -f1 -- "${CACHE_RESTORE_FILE}.sha256")"
+        ACTUAL_SHA256="$(sha256sum < "${CACHE_RESTORE_FILE}")"
+        if [[ ! "${EXPECTED_SHA256}" =~ ^[[:xdigit:]]{64}$ ||
+              "${ACTUAL_SHA256%% *}" != "${EXPECTED_SHA256,,}" ]]; then
             echo "错误: sha256 校验失败"
             exit 1
         fi

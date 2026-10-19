@@ -48,6 +48,31 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         supervisor.status.return_value = {"phase": "running", "children": []}
         return supervisor
 
+    def test_malformed_installation_values_are_rejected_without_replacing_state(self):
+        path = self.prefix / ".dcp-installation.json"
+        original = path.read_bytes()
+        invalid_values = {
+            "service_manager": [[], {}, None, "unknown"],
+            "enabled_instances": [[{}], [[]], [1], ["same", "same"], ["invalid/name"]],
+            "removed_components": [[{}], [[]], [1], ["model", "model"], ["unknown"]],
+        }
+        for field, values in invalid_values.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    state = json.loads(original)
+                    state[field] = value
+                    with self.assertRaises(ValueError):
+                        save_state(self.prefix, state)
+                    self.assertEqual(path.read_bytes(), original)
+                    malformed = json.dumps(state).encode()
+                    path.write_bytes(malformed)
+                    try:
+                        with self.assertRaises(ValueError):
+                            load_state(self.prefix)
+                        self.assertEqual(path.read_bytes(), malformed)
+                    finally:
+                        path.write_bytes(original)
+
     def test_discovery_skips_current_and_legacy_templates_without_changing_configuration(self):
         root = self.prefix / "plugins/acoustic/conf"
         templates = {root / name: (name + "\n").encode() for name in ("plugin.yaml", "example.yaml")}

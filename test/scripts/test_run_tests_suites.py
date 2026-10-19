@@ -260,6 +260,10 @@ class SuiteContractTest(unittest.TestCase):
 
 class TestEntryExecutionTest(unittest.TestCase):
     def setUp(self):
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("DCP_BUILD_JOBS", None)
         spec = importlib.util.spec_from_file_location("dcp_run_tests", ARGS.source_dir / "scripts/run_tests.py")
         self.runner = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.runner)
@@ -289,6 +293,40 @@ class TestEntryExecutionTest(unittest.TestCase):
         for command in (commands[0], commands[2]):
             self.assertEqual(command[:3], ["ctest", "--repeat", "until-fail:3"])
         self.assertEqual(commands[2][-2:], ["-R", "^(model_config)$"])
+
+    def test_consumer_build_respects_explicit_parallelism_without_sampling_cpu_count(self):
+        options = self.runner.parse_arguments(["--suite", "model"])
+        catalog = subprocess.CompletedProcess([], 0, stdout=json.dumps(self.catalog))
+        with mock.patch.dict(os.environ, DCP_BUILD_JOBS="2"), \
+             mock.patch.object(self.runner.subprocess, "run", side_effect=[catalog, None, None]) as run, \
+             mock.patch.object(self.runner.subprocess, "check_output", return_value="12\n") as cpu_count:
+            self.assertEqual(self.runner.run_tests(options), 0)
+        cpu_count.assert_not_called()
+        command = run.call_args_list[1].args[0]
+        self.assertEqual(command[command.index("--parallel") + 1], "2")
+
+    def test_invalid_parallelism_fails_before_build_and_list_remains_available(self):
+        catalog = subprocess.CompletedProcess([], 0, stdout=json.dumps(self.catalog))
+        for value in ("0", "-1", "1.5", " 2", "2 ", "02", "two"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, DCP_BUILD_JOBS=value), \
+                 mock.patch.object(self.runner.subprocess, "run", return_value=catalog) as run, \
+                 mock.patch.object(sys, "argv", ["run_tests.py", "debug"]):
+                self.assertEqual(self.runner.main(), 2)
+                self.assertEqual(run.call_count, 1)
+                options = self.runner.parse_arguments(["--list", "--suite", "model"])
+                self.assertEqual(self.runner.run_tests(options), 0)
+                self.assertEqual(run.call_count, 2)
+
+    def test_empty_parallelism_uses_cpu_count(self):
+        options = self.runner.parse_arguments(["--suite", "model"])
+        catalog = subprocess.CompletedProcess([], 0, stdout=json.dumps(self.catalog))
+        with mock.patch.dict(os.environ, DCP_BUILD_JOBS=""), \
+             mock.patch.object(self.runner.subprocess, "run", side_effect=[catalog, None, None]) as run, \
+             mock.patch.object(self.runner.subprocess, "check_output", return_value="3\n") as cpu_count:
+            self.assertEqual(self.runner.run_tests(options), 0)
+        cpu_count.assert_called_once_with(["nproc"], text=True)
+        command = run.call_args_list[1].args[0]
+        self.assertEqual(command[command.index("--parallel") + 1], "3")
 
     def test_list_and_empty_selection_do_not_build_or_execute(self):
         for pattern, expected in (("config", 0), ("^missing$", 1)):

@@ -31,6 +31,8 @@ C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
 正式程序均在 `build/<mode>/bin/`：dcp_platform、dcp_plugin_acoustic、dcp_plugin_model。
 插件二进制统一使用 `dcp_plugin_` 前缀；安装组件仍为 acoustic/model，逻辑插件身份不随程序名变化。
 默认构建不编译测试；run_tests 按选中的 CTest 标签增量构建对应消费者。
+build.sh 和 run_tests.py 的消费者编译共用 `DCP_BUILD_JOBS` 正整数限制，未设置或为空时使用 `nproc`；
+测试执行并行度仍由传给 CTest 的 `--parallel` 单独控制。
 默认构建输出保留阶段提示、编译进度、告警和错误，省略 Conan 依赖清单及 CMake 信息级消息。
 使用 `./scripts/build.sh release --verbose`（或 `-v`）查看依赖详情、配置消息和完整编译命令。
 当前等级的 Conan 安装输出实时显示并保存于 `build/<mode>/conan-install.log`；详细模式可获取完整依赖清单。
@@ -51,6 +53,8 @@ python3 scripts/build/dependencies.py version
 
 `source-cache` 会编译并保存 recipe/source/binary 全量缓存；`offline-bundle` 从已准备缓存生成受控
 recipe/source 分发，不联网编译、不携带 binary。默认构建自动调用准备流程，无需手工重复登记。
+`build.sh --cache-restore <归档>` 存在同名 `.sha256` 时，使用其中唯一的摘要校验指定归档；
+归档和摘要可一起移位，摘要中记录的原路径不参与文件选择，校验失败不恢复缓存。
 
 源码开发使用统一前台启动器；模式默认 debug，Platform 可使用仓库默认配置，插件必须显式提供实例配置：
 
