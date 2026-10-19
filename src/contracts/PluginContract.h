@@ -42,22 +42,13 @@ enum class PluginOperationKind
     kWorkflow,
 };
 
-/** @brief 操作调用边界，不表示实例是否启用操作。
- * Public 可作为根入口或子调用；Internal 仅允许有效 Workflow 父任务的子调用，跨插件还须声明依赖。
- */
-enum class PluginOperationVisibility
-{
-    kPublic,
-    kInternal,
-};
-
+/** @brief 注册即允许根调用和 Workflow 子调用；实例启用能力独立维护。 */
 struct PluginOperation
 {
     std::string name;
     PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
     PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
     PluginOperationKind kind = PluginOperationKind::kCompute;
-    PluginOperationVisibility visibility = PluginOperationVisibility::kPublic;
 };
 
 /** @brief 单个进程实例声明的容量；运行时同时约束数量和字节。 */

@@ -143,10 +143,9 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
 | platform.payload_directory | 计算期间的临时载荷缓存，默认 data/cache |
 | platform.results.directory | 最终结果目录，默认安装根下 result |
-| platform.projection_path | 运维投影路径，默认 data/platform_runtime_v9.db |
+| platform.projection_path | 运维投影路径，默认 data/platform_runtime_v10.db |
 | platform.log_file | 日志位置，默认 logs/platform.log |
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
-| platform.task_dependencies | 用户授权的跨插件 Internal 依赖 |
 | logging.level / console | 诊断等级和终端输出，默认 INFO / false |
 
 platform.http 仅读取 listen_address，platform.results 仅读取 directory；旧 jobs、dispatch、tasks、registration、
@@ -194,14 +193,8 @@ max_running 缺失继承包并发声明，显式值必须为正且只能降低�
 单次集合输入上限 64 MiB，集合窗口 4。Workflow 等待 Call 时让出实际 activity 槽，但继续占逻辑会话。
 
 根接纳冻结所有插件的最高在线语义版本，整树复用；最高发布缺操作、容量不足或失效明确失败，不回退。
-Public 操作共用规则；跨插件 Internal 只声明逻辑 PluginId，同插件 Internal 沿用根发布：
-
-```yaml
-platform:
-  task_dependencies:
-    - plugin_id: example.workflow
-      dependencies: [example.compute]
-```
+全部注册操作均可作为根入口或 Workflow 子调用；同插件与跨插件调用共用整树冻结发布，无需依赖授权配置。
+原 `platform.task_dependencies` 配置退役，不再维护调用授权。
 
 插件作者使用 `context.ForPlugin("example.compute").Call(operation, rawParams)`，返回 ExecutionOutcome；
 集合输入为 vector<string>，大型集合使用数量、按索引准备原始字节和消费完整结果的惰性闭包。
@@ -261,7 +254,7 @@ Model 的外部 ABI 不接收线程预算，机器并发通过可选 max_running
 
 | 接口 | 方法与行为 |
 |---|---|
-| `/api/dcp/v4/plugins` | GET/HEAD，在线插件目录及完整公开操作、编码和容量定义 |
+| `/api/dcp/v4/plugins` | GET/HEAD，在线插件目录及完整已启用操作、编码和容量定义 |
 | `/api/dcp/v4/plugins/{plugin_id}` | GET/HEAD，指定插件的发布与接口定义 |
 | `/api/dcp/v4/plugins/{plugin_id}/calculate` | POST，原始业务输入，同次响应直接返回完整结果 |
 | `/api/dcp/v4/metrics` | GET/HEAD，平台本地资源与任务运维快照 |
@@ -273,11 +266,11 @@ Model 的外部 ABI 不接收线程预算，机器并发通过可选 max_running
 ### 4.1 目录与接口定义
 
 目录来自控制节点接收的实时执行节点报告，包含稳定 `plugin_id`、精确 `version`、
-公开操作的 input_encoding/output_encoding 以及完整独立 capacity_profiles；不合并不同实例的最大容量。
-发布及内部操作名仍是平台与插件的合同，HTTP 调用端固定使用 calculate。
-选定最高在线发布后，显式 Public calculate 优先，否则必须只有一个 Public 操作；多公开操作且没有
-calculate 时返回 400，不按输入编码、容量或旧版本猜测默认操作。Internal 操作不参与默认选择。
-已有 Model 的 model.invoke 与声学 calculate 是各自唯一 Public 合同，不需要为 HTTP 改写 ABI。
+已启用操作的 input_encoding/output_encoding 以及完整独立 capacity_profiles；不合并不同实例的最大容量。
+注册操作名仍是平台与插件的合同，HTTP 调用端固定使用 calculate。
+选定最高在线发布后，显式 calculate 优先，否则必须只有一个注册操作；多操作且没有
+calculate 时返回 400，不按输入编码、容量或旧版本猜测默认操作。所有注册操作均参与默认选择。
+已有 Model 的 model.invoke 与声学 calculate 是各自唯一操作合同，不需要为 HTTP 改写 ABI。
 
 ### 4.2 同步计算
 
@@ -307,7 +300,7 @@ socket 写入队列最后引用释放；不增加完整正文复制。请求与�
 | 情况 | HTTP 与错误 |
 |---|---|
 | 参数或物理输入非法、无唯一公开计算入口 | 400 invalid_argument |
-| 插件/公开合同不存在 | 404 not_found |
+| 插件/操作合同不存在 | 404 not_found |
 | 编码缺失或不匹配、压缩输入 | 400 / 415 |
 | 单次输入正文超限 | 413 |
 | 准入、排队、正文/结果预算或读取许可不足 | 503 |
@@ -361,7 +354,7 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 读取包元数据，校验架构、动态库及声明符号后再登记和执行。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `db/plugin.db` 为格式 9，只读身份解析；运行 `data/platform_runtime_v9.db` 为格式 9 单向投影。
+静态 `db/plugin.db` 为格式 9，只读身份解析；运行 `data/platform_runtime_v10.db` 为格式 10 单向投影。
 Model 目录由 config/plugin_catalogs.json 显式列出的权威 JSON 导入全部 14 条记录；构建与安装共用事务规则。
 清单的 `catalogs` 数组支持多个同目录 JSON 文件，CMake 安装与数据库导入共用 `plugin_registry.catalog_paths`
 解析，紧凑写在同一行也可使用。多源写法示例：
@@ -375,8 +368,8 @@ Model 目录由 config/plugin_catalogs.json 显式列出的权威 JSON 导入全
 组合键 function_type + id 形成逻辑身份，名称不参与选择，保留 propogation 拼写。
 静态身份和发布没有 enabled；enabled_operations 属于一次运行实例的能力策略。
 worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/名称、完整发布与启用子集，
-operation_runtime保存逐操作kind/visibility/encoding和实际启用能力。显式复用路径时，仅版本和受管标记匹配的
-v7/v8投影允许重建；未知或混合标记库保留并降级投影，路由继续使用内存权威。
+operation_runtime保存逐操作kind/encoding和实际启用能力。显式复用路径时，仅版本和受管标记匹配的
+v7/v8/v9/v10投影允许重建；未知或混合标记库保留并降级投影，路由继续使用内存权威。
 执行节点的内存 PluginDirectory 是活实例/租约权威；控制节点根据在线报告的最高发布建立根冻结快照。
 投影损坏或停止写入不改变调度。NodeProjection 后台合并变化并单事务对账，失败重试；
 `/api/dcp/v4/metrics` 的 worker_projection.available 表示连接最近写入状态，
@@ -469,7 +462,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 `dcpctl` 解析自身软链接以定位实际安装根，入口目录位于 PATH 时可直接调用。
 运行包不再提供 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 等重复入口。
 生产数据库查看使用 `tools/sqlite3 -readonly <数据库路径>`；实时实例与租约仍以 PluginDirectory 为准，
-`data/platform_runtime_v9.db` 只提供非权威运维投影。
+`data/platform_runtime_v10.db` 只提供非权威运维投影。
 
 `bin/dcpctl` 同时承载交互命令和 `watchdog run` 前台监督入口，systemd 与 manual 使用同一装配。
 `tools/` 是安装和运维命令共用的五个实现模块：
@@ -678,7 +671,7 @@ Platform 内部协议及 RPC 支持归所属业务，插件绑定归 framework/e
 Platform 与 Plugin Process 使用同一 RPC v12；插件探针已移除，不提供旧协议转换层，不与旧进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
-静态身份库与运维投影分别采用格式 9，项目 VERSION 为 1.6.1。
+静态身份库采用格式 9，运维投影采用格式 10，项目 VERSION 为 1.6.1。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
 plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。
@@ -701,7 +694,8 @@ v7 转录保留展示名、适配器和外部名称/版本，删除静态 enable
 v8→v9 只删除发布摘要列及其触发器，已有版本文本（包括历史构建元数据）原样保留。
 未知 Model 身份通过 `--identity-map` 提供 function_type + id；未知映射、组合或外部元数据冲突均拒绝，失败保留原库。
 回退须恢复旧整套程序及对应静态库备份，不能混用不同格式的程序与身份库。
-运维投影默认路径为 `data/platform_runtime_v9.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8/v9 投影。
+运维投影默认路径为 `data/platform_runtime_v10.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8/v9/v10 投影。
+格式 10 删除操作可见性列及对应 JSON 字段；静态身份库仍为格式 9，不需要为本次变更迁移。
 未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
 
 公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为发布/能力，`contracts/ExecutionCall.h` 为正式输入、

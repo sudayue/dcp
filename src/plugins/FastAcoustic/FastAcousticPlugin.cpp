@@ -399,8 +399,7 @@ PluginDefinition Descriptor()
     descriptor.release = {"dcp.acoustic", DCP_FAST_ACOUSTIC_PLUGIN_VERSION};
     descriptor.displayName = "Bellhop 已准备断面";
     descriptor.operations = {
-        {std::string(kOperation), PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute,
-         PluginOperationVisibility::kPublic}
+        {std::string(kOperation), PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute}
     };
     descriptor.limits = {1, 63, 64 * 1024 * 1024, kMaxInputBytes, kMaxResultBytes};
     return descriptor;

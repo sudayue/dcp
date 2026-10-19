@@ -24,8 +24,8 @@ ExecutionRequest 的 inputData 及 ExecutionSuccess 的 resultEncoding/resultDat
 ValueFormat 维护标识的共享文本格式；PluginVersion 维护简写、预发布及构建标记的语义排序。
 ValueFormat 同时维护 1～128 字节、ASCII 33～126 的调用关联 ID，子调用和取消复用同一规则。
 PluginOperation 唯一维护 inputEncoding/outputEncoding，缺失与未知编码拒绝；Payload 不拥有编码。
-operation.kind 选择 Compute/Workflow，visibility 约束根入口与内部子调用，实例 enabledOperations 单独维护实际启用能力。
-Public 可由根入口或子调用访问；Internal 需有效 Workflow 父任务，跨插件还须声明依赖，不能用启用列表替代该边界。
+operation.kind 选择 Compute/Workflow；注册操作均允许根调用和 Workflow 子调用，跨插件调用无需依赖授权。
+实例 enabledOperations 单独维护实际启用能力；不提供调用的业务步骤保留为未注册的内部实现。
 PluginSelection 只保存完整发布与操作。最高在线发布的冻结映射及 PreparedRootCall 属于 Platform，
 公共调用不携带任务树策略；HTTP 准备到树接纳使用同一份映射。
 

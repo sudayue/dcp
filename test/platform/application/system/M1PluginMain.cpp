@@ -329,14 +329,10 @@ int main(int argc, char* argv[])
         descriptor.release.version = "1.0.0";
         descriptor.limits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 32 * 1024 * 1024};
         descriptor.operations = {
-            {"data_roundtrip", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow,
-             dcp::PluginOperationVisibility::kInternal},
-            {"nested_sum", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow,
-             dcp::PluginOperationVisibility::kInternal},
-            {"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow,
-             dcp::PluginOperationVisibility::kPublic},
-            {"double", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kCompute,
-             dcp::PluginOperationVisibility::kInternal}
+            {"data_roundtrip", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow},
+            {"nested_sum", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow},
+            {"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow},
+            {"double", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kCompute}
         };
         const auto computeId = reader.GetOr<std::string>("compute_plugin_id", descriptor.release.pluginId);
         const auto marker = reader.GetOr<std::string>("gate_marker", {});

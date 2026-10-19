@@ -360,16 +360,6 @@ void WritePublication(const PluginDefinition& publication, common::v12::PluginPu
             default:
                 throw std::invalid_argument("插件操作种类非法");
         }
-        switch (operation.visibility) {
-            case PluginOperationVisibility::kPublic:
-                encoded->set_visibility(common::v12::PluginOperation::PUBLIC);
-                break;
-            case PluginOperationVisibility::kInternal:
-                encoded->set_visibility(common::v12::PluginOperation::INTERNAL);
-                break;
-            default:
-                throw std::invalid_argument("插件操作可见性非法");
-        }
     }
     auto* limits = output->mutable_limits();
     limits->set_max_running(capacity.maxRunning);
@@ -412,12 +402,6 @@ std::optional<PluginDefinition> ReadPublicationFields(const common::v12::PluginP
             decoded.kind = PluginOperationKind::kWorkflow;
         } else if (operation.kind() != common::v12::PluginOperation::COMPUTE) {
             error = "插件操作执行类别未知";
-            return std::nullopt;
-        }
-        if (operation.visibility() == common::v12::PluginOperation::INTERNAL) {
-            decoded.visibility = PluginOperationVisibility::kInternal;
-        } else if (operation.visibility() != common::v12::PluginOperation::PUBLIC) {
-            error = "插件操作可见性未知";
             return std::nullopt;
         }
         descriptor.operations.push_back(std::move(decoded));

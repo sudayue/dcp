@@ -195,26 +195,18 @@ std::vector<PluginDefinition> NodeService::ListPluginPublications() const
     return m_owner->directory.ListPluginPublications(m_options.clockNow());
 }
 
-std::vector<PluginDefinition> NodeService::ListPublicPluginPublications() const
-{
-    std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.ListPublicPluginPublications(m_options.clockNow());
-}
-
 std::shared_ptr<const PluginReleaseSnapshot> NodeService::FreezeReleases() const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     return m_owner->directory.FreezeReleases(m_options.clockNow());
 }
 
-std::variant<RootSelection, RootSelectionFailure> NodeService::PreparePublicRoot(
+std::variant<RootSelection, RootSelectionFailure> NodeService::PrepareRoot(
     const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize
 ) const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.PreparePublicRoot(
-        pluginId, inputEncoding, inputSize, maxResultSize, m_options.clockNow()
-    );
+    return m_owner->directory.PrepareRoot(pluginId, inputEncoding, inputSize, maxResultSize, m_options.clockNow());
 }
 
 bool NodeService::InvalidateSession(const NodeDispatchTarget& target)

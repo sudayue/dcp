@@ -40,7 +40,7 @@ ControlRuntime::ControlRuntime(
     , m_nodeProjection([nodes = &m_nodes] { return nodes->CaptureSnapshot(); }, *m_projection)
     , m_results(options.results)
     , m_jobs(options.jobs, m_results)
-    , m_coordinator(instanceId, m_nodes, MakeExecutionPort(), options.taskDependencies, options.taskLimits)
+    , m_coordinator(instanceId, m_nodes, MakeExecutionPort(), options.taskLimits)
     , m_dispatcher(m_jobs, m_coordinator, options.dispatch)
     , m_gateway(
           m_nodes, m_dispatcher, MakeQueries(std::move(queries)), options.invocationTimeout, options.results.maxFileSize

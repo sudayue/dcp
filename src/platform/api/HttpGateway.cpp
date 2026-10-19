@@ -267,15 +267,14 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
     if (!request.inputEncoding) {
         return Error(400, "invalid_argument", "提交缺少输入编码");
     }
-    auto selection = m_nodeService.PreparePublicRoot(
-        request.route.pluginId, *request.inputEncoding, request.body.size(), m_maxResultSize
-    );
+    auto selection =
+        m_nodeService.PrepareRoot(request.route.pluginId, *request.inputEncoding, request.body.size(), m_maxResultSize);
     if (const auto* failure = std::get_if<RootSelectionFailure>(&selection)) {
         switch (*failure) {
             case RootSelectionFailure::kReleaseNotFound:
                 return Error(404, "not_found", "没有该插件的在线发布");
-            case RootSelectionFailure::kNoPublicOperation:
-                return Error(400, "invalid_argument", "最高在线发布没有唯一的公开计算入口");
+            case RootSelectionFailure::kNoDefaultOperation:
+                return Error(400, "invalid_argument", "最高在线发布没有可确定的默认计算入口");
             case RootSelectionFailure::kCapacityUnsupported:
                 return Error(503, "resource_exhausted", "最高在线发布的操作未启用或不支持输入容量");
             case RootSelectionFailure::kEncodingMismatch:
@@ -393,7 +392,7 @@ GatewayHttpResponse HttpGateway::ReadResult(const JobRecord& record)
 GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
 {
     std::map<std::string, Json> plugins;
-    for (const auto& descriptor : m_nodeService.ListPublicPluginPublications()) {
+    for (const auto& descriptor : m_nodeService.ListPluginPublications()) {
         if (!pluginId.empty() && pluginId != descriptor.release.pluginId) {
             continue;
         }

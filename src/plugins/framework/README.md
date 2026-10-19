@@ -69,9 +69,10 @@ PluginHostApp 串行协调每次启动/停止尝试，PluginHostGeneration 完�
 运行时确认报告排空后，整代所有者才关闭报告通道；确认不等待控制端整树回收。
 
 LoadedPlugin 支持 Compute、Workflow 和混合实例。登记使用冻结身份/能力描述并直接续租，恢复不重放业务计算。
-操作 kind 选择运行机制，visibility 约束调用入口，enabledOperations 声明本实例实际启用的操作及字节上限。
-Public 可作为根入口或子调用；Internal 只能由有效 Workflow 父任务调用，同插件直接允许，跨插件须声明依赖。
-三者分别维护运行方式、调用边界和实际能力，不互相替代。
+操作 kind 选择运行机制，enabledOperations 声明本实例实际启用的操作及字节上限。
+所有注册操作均可作为根入口或有效 Workflow 父任务的子调用，同插件与跨插件遵循同一准入规则。
+未注册的业务步骤属于插件内部实现，不作为可路由操作；跨插件调用不需要依赖授权配置。
+登记协议保留原 visibility 字段编号但不再读写该字段；旧宿主要求该字段，Platform 与插件须使用一致的新合同重新构建。
 公共 RPC 为 v12，插件反向 Probe 和跨进程运行统计已移除；本机诊断继续使用所属对象的必要快照。
 WorkflowContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
 业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过工作流返回。

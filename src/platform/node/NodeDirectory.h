@@ -65,12 +65,12 @@ public:
     /** @brief 查询在线精确合同及单实例输入容量；不预留执行槽位。 */
     NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputSize, NodeServiceTimePoint now)
         const;
+    /** @brief 聚合在线实例实际启用的注册操作，保留独立发布及容量配置。 */
     std::vector<PluginDefinition> ListPluginPublications(NodeServiceTimePoint now) const;
-    std::vector<PluginDefinition> ListPublicPluginPublications(NodeServiceTimePoint now) const;
     /** @brief 按实时租约取得最高发布；相同内容复用不可变快照，绝不按操作或容量回退。 */
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases(NodeServiceTimePoint now) const;
-    /** @brief 同一显式时点冻结版本、选择公开操作并计算支持本次输入的实例结果预算。 */
-    std::variant<RootSelection, RootSelectionFailure> PreparePublicRoot(
+    /** @brief 同一显式时点冻结版本、选择默认操作并计算支持本次输入的实例结果预算。 */
+    std::variant<RootSelection, RootSelectionFailure> PrepareRoot(
         const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize,
         NodeServiceTimePoint now
     ) const;
@@ -85,7 +85,6 @@ public:
     bool IsCurrent(const NodeSessionIdentity& session, NodeServiceTimePoint now) const;
 
 private:
-    std::vector<PluginDefinition> ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const;
     struct WorkerState
     {
         std::string instanceId;

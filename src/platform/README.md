@@ -34,7 +34,7 @@ Plugins 许可覆盖接收、Job 等待和首块准备；输入移入 Job 后归
 原始正文直接构建并移动交付，无新增业务解析或格式转换；业务期限完整接收后起算。完整结果在预算内准备，使用标准 Content-Length 返回。
 读取租约与下载许可覆盖真实发送尾部，停止仍等待实际尾部，不能以 brpc 完成回调证明下载排空。
 
-HTTP 通过 NodeService.PreparePublicRoot 在同一目录锁和时点冻结版本、选择公开合同及根结果存储预留；
+HTTP 通过 NodeService.PrepareRoot 在同一目录锁和时点冻结版本、选择默认操作合同及根结果存储预留；
 PreparedRootCall 由 Platform 拥有，携带同一冻结映射、输入、操作与绝对期限。
 Job 预留结果空间后复核可变目录事实、接纳任务树，最后入队，不再重复 InspectRoot。JobService 直接调用同域 TaskCoordinator。
 合同查询明确返回完整操作、合同不存在或实例容量不支持；不预留槽位，也不把暂时忙碌解释为合同缺失。
@@ -112,13 +112,13 @@ HTTP 结果统计使用只读端口，同步结果经 JobService 等待完整发
 
 NodeDirectory 维护语义版本索引，根接纳冻结最高在线发布快照，整树共享。最高发布缺操作、容量不足或失效明确失败，不回退。
 同一逻辑版本的所有在线实例保持相同发布版本文本；排序相等但文本不同的别名同时在线时拒绝。
-Public 操作共用规则，跨插件 Internal 依赖仅声明 PluginId，同插件 Internal 沿用根发布。
+全部注册操作共用根和子调用规则，同插件与跨插件调用均复用整树冻结的发布，无需依赖授权。
 
 Platform 的内部节点/执行/TaskControl 协议各归所属业务；RPC 支持窄目标不链接状态服务。
 node/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
 插件侧绑定 ClaimExecution、共享 Workflow/Report 方法及 QueryTaskDelivery；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
-静态身份与运维投影分别使用格式 9，投影默认路径为 data/platform_runtime_v9.db；投影不参与发布选择。
+静态身份使用格式 9，运维投影使用格式 10，投影默认路径为 data/platform_runtime_v10.db；投影不参与发布选择。
 
 正式部署由独立看门狗拥有 Platform 进程。DCP_READY_FD 存在时，Main 在 PlatformApp 正式启动完成后
 通过本次继承管道发送 READY；停止信号在启动阶段即可撤销就绪交付。没有该变量时保留原生直接运行方式。

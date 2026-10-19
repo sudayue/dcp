@@ -1,5 +1,35 @@
 # DCP 验证约定
 
+## 2026-10-19：统一注册操作调用规则
+
+注册操作统一允许根调用和有效 Workflow 父任务的子调用；移除 Public/Internal、跨插件依赖授权及其配置。
+保留 Compute/Workflow、实例启用子集、输入输出容量、冻结发布及任务树约束。
+公共 RPC 仍采用 v12，原 visibility 字段编号与名称保留但不再读写；旧宿主要求该字段，须与 Platform 配套重新构建。
+运维投影删除可见性列及 JSON 字段并升级为格式 10，默认 `data/platform_runtime_v10.db`；静态身份库仍为格式 9。
+证据目录为 `build/verification/unified-operations/`，以下为本次实际验证。
+
+| 实际命令/范围 | 结果 | 证据 |
+|---|---|---|
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug` | 正式 Platform、Model 和声学程序构建通过；首次构建被另行修改的 HostProcessExitGuard 构造语法阻断，经用户授权仅修复语法后通过 | debug-build.log、debug-build-final.log |
+| 从当前 CTest 目录选取 contracts/transport/platform/plugin_framework/model/fast_acoustic 消费者，以 `cmake --build build/debug --parallel 4 --target ...` 预构建 | 选定消费者全部可构建，具体目标保存于选择记录 | test-selection.json、consumer-build.log |
+| `./scripts/run_tests.py debug --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3` | **86/86，57.81 秒**；含 43 项 unit、19 项 integration、24 项 system | tests.log |
+| `./scripts/run_tests.py debug --suite scripts --regex 'dcpctl_status\|proto_generation\|target_dependencies' -- --parallel 2` | **3/3，0.32 秒** | script-tests.log |
+| `python3 scripts/verify.py format <本次手写C++文件>`、`git diff --check` | LLVM 18 格式及差异检查通过；保留用户已有 ValueFormat.cpp 改动 | cpp-files.txt、format-final.log |
+
+后续目录查询精简：仅保留 `ListPluginPublications` 直接聚合在线实例的已启用操作，删除双入口、
+`ListDescriptors` 及布尔模式；完整发布定义仍保留在实例广告和运维快照中。NodeService 保留锁与时钟采样职责。
+`./scripts/run_tests.py debug --suite platform --regex 'node_directory|node_service|node_session|node_control_rpc|api_service|m1' -- --parallel 3`
+在上述隔离网络环境中 **9/9，2.40 秒**；目标预构建及测试日志为 directory-build.log、directory-tests.log。
+最后新增快照保留完整定义断言后，`./scripts/run_tests.py debug --regex '^dcp_platform_node_directory_test$'`
+再次 **1/1**，见 directory-final-test.log；六个相关手写文件 LLVM 18 格式及 `git diff --check` 通过。
+
+新增和调整的行为回归包括：注册 Compute 可作为根且不能派生子任务、跨插件调用无需声明依赖、
+整树冻结发布失效不回退、发现聚合各实例启用操作、未注册/未启用操作拒绝、默认入口歧义与容量拒绝、
+Proto 旧可见性字段退役、受管格式 7/8/9/10 投影重建，以及运维读取旧库时只读拒绝。
+系统测试在独立网络命名空间运行，保留已有默认端口服务；使用 user namespace 映射当前用户，
+配置回环后通过 setpriv 撤销额外 capabilities，未以 root 绕过失败路径。
+本次未运行 Release、Sanitizer、真实部署或性能验证；未推送、发布或修改用户静态数据库。
+
 ## 2026-10-19：架构审查报告修订及剩余问题实施
 
 基线 `5aedff09`，VERSION 1.6.1、HTTP v4/RPC v12、C++17；用户授权修订方案并执行。

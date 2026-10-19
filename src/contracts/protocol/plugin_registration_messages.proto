@@ -9,16 +9,12 @@ message PluginOperation {
         COMPUTE = 1;
         WORKFLOW = 2;
     }
-    enum Visibility {
-        VISIBILITY_UNSPECIFIED = 0;
-        PUBLIC = 1;
-        INTERNAL = 2;
-    }
     string name = 1;
     dcp.execution.v12.PayloadEncoding input_encoding = 6;
     dcp.execution.v12.PayloadEncoding output_encoding = 7;
     Kind kind = 4;
-    Visibility visibility = 5;
+    reserved 5;
+    reserved "visibility";
 }
 
 message PluginCapacity {

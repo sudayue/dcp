@@ -113,7 +113,6 @@ TEST_F(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
     const auto& operation = descriptor.operations.front();
     EXPECT_EQ(operation.name, "calculate");
     EXPECT_EQ(operation.kind, PluginOperationKind::kCompute);
-    EXPECT_EQ(operation.visibility, PluginOperationVisibility::kPublic);
     EXPECT_EQ(operation.inputEncoding, PayloadEncoding::kJson);
     EXPECT_EQ(operation.outputEncoding, PayloadEncoding::kBinary);
     EXPECT_EQ(descriptor.limits.maxRunning, 1);

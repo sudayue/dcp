@@ -196,14 +196,10 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         }
     };
 
-    Impl(
-        std::string id, NodeService& service, TaskExecutionPort port, std::vector<TaskDependencyPolicy> policies,
-        TaskCoordinatorOptions limits
-    )
+    Impl(std::string id, NodeService& service, TaskExecutionPort port, TaskCoordinatorOptions limits)
         : controlInstanceId(std::move(id))
         , nodes(service)
         , execution(std::move(port))
-        , dependencies(std::move(policies))
         , options(limits)
     {
         if (!IsValidUuid(controlInstanceId) || !execution || options.maxRootTrees == 0 || options.maxTaskRecords == 0) {
@@ -284,7 +280,6 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     std::string controlInstanceId;
     NodeService& nodes;
     TaskExecutionPort execution;
-    std::vector<TaskDependencyPolicy> dependencies;
     TaskCoordinatorOptions options;
     bthread::Mutex mutex;
     bthread::ConditionVariable condition;
@@ -490,12 +485,9 @@ void TaskCoordinator::Impl::BindCall(
 }
 
 TaskCoordinator::TaskCoordinator(
-    std::string controlInstanceId, NodeService& nodes, TaskExecutionPort execution,
-    std::vector<TaskDependencyPolicy> dependencies, TaskCoordinatorOptions options
+    std::string controlInstanceId, NodeService& nodes, TaskExecutionPort execution, TaskCoordinatorOptions options
 )
-    : m_impl(std::make_shared<Impl>(
-          std::move(controlInstanceId), nodes, std::move(execution), std::move(dependencies), options
-      ))
+    : m_impl(std::make_shared<Impl>(std::move(controlInstanceId), nodes, std::move(execution), options))
 {
 }
 
@@ -515,9 +507,6 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(const std::string& jo
     const auto* operation = std::get_if<PluginOperation>(&admission);
     if (!operation || !(*operation == prepared.selected.operation)) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务输入容量或操作合同发生变化");
-    }
-    if (operation->visibility != PluginOperationVisibility::kPublic) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "根任务只允许公开操作且不能携带作用域");
     }
     auto root = std::make_shared<Impl::Root>(jobId, prepared);
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
@@ -1074,19 +1063,6 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
         call->target = selectedReservation.Target();
         call->inputSize = *inputSize;
         const auto& operation = *FindPluginOperation(call->target.descriptor.operations, selected.operation);
-        if (operation.visibility == PluginOperationVisibility::kInternal &&
-            parentTarget.descriptor.release.pluginId != selected.release.pluginId) {
-            const auto allowed =
-                std::any_of(m_impl->dependencies.begin(), m_impl->dependencies.end(), [&](const auto& policy) {
-                    return policy.root == parentTarget.descriptor.release.pluginId &&
-                           std::any_of(policy.dependencies.begin(), policy.dependencies.end(), [&](const auto& id) {
-                               return id == selected.release.pluginId;
-                           });
-                });
-            if (!allowed) {
-                return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "跨插件 Internal 依赖未声明");
-            }
-        }
         {
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
             if (!parentFailure) {

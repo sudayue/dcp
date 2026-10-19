@@ -345,11 +345,6 @@ NodeAdmission NodeDirectory::CheckAdmission(
     return failure;
 }
 
-std::vector<PluginDefinition> NodeDirectory::ListPluginPublications(NodeServiceTimePoint now) const
-{
-    return ListDescriptors(now, false);
-}
-
 std::shared_ptr<const PluginReleaseSnapshot> NodeDirectory::FreezeReleases(NodeServiceTimePoint now) const
 {
     PluginReleaseSnapshot releases;
@@ -390,7 +385,7 @@ std::shared_ptr<const PluginReleaseSnapshot> NodeDirectory::FreezeReleases(NodeS
     return m_releaseSnapshot;
 }
 
-std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PreparePublicRoot(
+std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PrepareRoot(
     const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize,
     NodeServiceTimePoint now
 ) const
@@ -418,9 +413,6 @@ std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PreparePublicRo
                 const PluginOperation* canonical = nullptr;
                 bool multiple = false;
                 for (const auto& operation : advertisement.definition.operations) {
-                    if (operation.visibility != PluginOperationVisibility::kPublic) {
-                        continue;
-                    }
                     if (operation.name == "calculate") {
                         canonical = &operation;
                     }
@@ -435,7 +427,7 @@ std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PreparePublicRo
                     operation = sole;
                 }
                 if (!operation) {
-                    return RootSelectionFailure::kNoPublicOperation;
+                    return RootSelectionFailure::kNoDefaultOperation;
                 }
                 selected = operation;
             }
@@ -455,12 +447,7 @@ std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PreparePublicRo
     return RootSelection{std::move(releases), {release->second, selected->name}, *selected, budget};
 }
 
-std::vector<PluginDefinition> NodeDirectory::ListPublicPluginPublications(NodeServiceTimePoint now) const
-{
-    return ListDescriptors(now, true);
-}
-
-std::vector<PluginDefinition> NodeDirectory::ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const
+std::vector<PluginDefinition> NodeDirectory::ListPluginPublications(NodeServiceTimePoint now) const
 {
     using ProfileKey =
         std::tuple<std::string, std::string, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t>;
@@ -479,28 +466,24 @@ std::vector<PluginDefinition> NodeDirectory::ListDescriptors(NodeServiceTimePoin
                            limits.maxResultSize};
             auto published = descriptor;
             const auto& enabled = plugin->m_instance.advertisement.capabilities.enabledOperations;
-            if (publicOnly) {
-                published.operations.erase(
-                    std::remove_if(
-                        published.operations.begin(), published.operations.end(),
-                        [&](const auto& operation) {
-                            return operation.visibility != PluginOperationVisibility::kPublic ||
-                                   std::none_of(enabled.begin(), enabled.end(), [&](const auto& capability) {
-                                       return capability.operation == operation.name;
-                                   });
-                        }
-                    ),
-                    published.operations.end()
-                );
-                if (published.operations.empty()) {
-                    continue;
-                }
+            published.operations.erase(
+                std::remove_if(
+                    published.operations.begin(), published.operations.end(),
+                    [&](const auto& operation) {
+                        return std::none_of(enabled.begin(), enabled.end(), [&](const auto& capability) {
+                            return capability.operation == operation.name;
+                        });
+                    }
+                ),
+                published.operations.end()
+            );
+            if (published.operations.empty()) {
+                continue;
             }
             const auto [found, inserted] = profiles.emplace(std::move(key), std::move(published));
-            if (publicOnly && !inserted) {
+            if (!inserted) {
                 for (const auto& operation : descriptor.operations) {
-                    if (operation.visibility == PluginOperationVisibility::kPublic &&
-                        std::any_of(
+                    if (std::any_of(
                             enabled.begin(), enabled.end(),
                             [&](const auto& capability) { return capability.operation == operation.name; }
                         ) &&

@@ -22,16 +22,16 @@ class StatusContractTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="dcp-status-")
         self.addCleanup(self.temporary.cleanup)
         self.prefix = Path(self.temporary.name)
-        self.database = self.prefix / "data/platform_runtime_v9.db"
+        self.database = self.prefix / "data/platform_runtime_v10.db"
 
     def create_projection(self):
         self.database.parent.mkdir()
         with closing(sqlite3.connect(self.database)) as connection, connection:
-            connection.execute("PRAGMA user_version=9")
+            connection.execute("PRAGMA user_version=10")
             connection.execute("CREATE TABLE runtime_meta(singleton INTEGER,projection_kind TEXT)")
-            connection.execute("INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v9')")
+            connection.execute("INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v10')")
             connection.execute("CREATE TABLE plugin_runtime(worker_endpoint TEXT,plugin_id TEXT,version TEXT,plugin_instance_id TEXT,enabled_operations_json TEXT,plugin_endpoint TEXT,instance_name TEXT)")
-            connection.execute("CREATE TABLE operation_runtime(plugin_instance_id TEXT,operation TEXT,kind TEXT,visibility TEXT,enabled INTEGER)")
+            connection.execute("CREATE TABLE operation_runtime(plugin_instance_id TEXT,operation TEXT,kind TEXT,enabled INTEGER)")
             connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.native','1.0','instance','[]','127.0.0.1:9000','node')")
 
     def test_missing_projection_does_not_create_database(self):
@@ -59,6 +59,17 @@ class StatusContractTest(unittest.TestCase):
         self.create_projection()
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("UPDATE runtime_meta SET projection_kind='dcp.platform.runtime.v7'")
+        original = self.database.read_bytes(), self.database.stat().st_mtime_ns
+        rows, state = control.runtime_rows(self.prefix, None)
+        self.assertEqual(rows, [])
+        self.assertTrue(state.startswith("unavailable"))
+        self.assertEqual((self.database.read_bytes(), self.database.stat().st_mtime_ns), original)
+
+    def test_previous_projection_is_unavailable_until_platform_rebuilds_it(self):
+        self.create_projection()
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("PRAGMA user_version=9")
+            connection.execute("UPDATE runtime_meta SET projection_kind='dcp.platform.runtime.v9'")
         original = self.database.read_bytes(), self.database.stat().st_mtime_ns
         rows, state = control.runtime_rows(self.prefix, None)
         self.assertEqual(rows, [])

@@ -64,16 +64,18 @@ TEST(ExecutionCodecTest, EnumWritersRejectUnknownValuesRatherThanInventingAValid
     common::v12::PluginInstanceAdvertisement wire;
     for (const auto kind : {PluginOperationKind::kCompute, PluginOperationKind::kWorkflow}) {
         instance.advertisement.definition.operations.front().kind = kind;
-        for (const auto visibility : {PluginOperationVisibility::kPublic, PluginOperationVisibility::kInternal}) {
-            instance.advertisement.definition.operations.front().visibility = visibility;
-            EXPECT_NO_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire));
-        }
+        EXPECT_NO_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire));
     }
     instance.advertisement.definition.operations.front().kind = static_cast<PluginOperationKind>(77);
     EXPECT_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire), std::invalid_argument);
-    instance.advertisement.definition.operations.front().kind = PluginOperationKind::kCompute;
-    instance.advertisement.definition.operations.front().visibility = static_cast<PluginOperationVisibility>(77);
-    EXPECT_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire), std::invalid_argument);
+}
+
+TEST(ExecutionCodecTest, RegisteredOperationsHaveNoVisibilityField)
+{
+    const auto* operation = common::v12::PluginOperation::descriptor();
+    EXPECT_EQ(operation->FindFieldByName("visibility"), nullptr);
+    EXPECT_TRUE(operation->IsReservedNumber(5));
+    EXPECT_TRUE(operation->IsReservedName("visibility"));
 }
 
 TEST(ExecutionCodecTest, PublicV12RetiresReleaseAndBodyDigestFields)

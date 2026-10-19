@@ -2,11 +2,9 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 #include <utility>
 
 #include "PlatformOptions.h"
-#include "contracts/ValueFormat.h"
 #include "infra/config/YamlReader.h"
 #include "infra/net/Endpoint.h"
 
@@ -42,19 +40,6 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         throw std::invalid_argument("Platform HTTP 端口无效");
     }
     if (HasControl(options.role)) {
-        std::unordered_set<std::string> dependencyRoots;
-        for (const auto& policy : options.taskDependencies) {
-            if (!IsValidIdentifier(policy.root) || !dependencyRoots.insert(policy.root).second ||
-                policy.dependencies.size() > 128) {
-                throw std::invalid_argument("任务依赖的插件重复或依赖数量过多");
-            }
-            std::unordered_set<std::string> plugins{policy.root};
-            for (const auto& dependency : policy.dependencies) {
-                if (!IsValidIdentifier(dependency) || !plugins.insert(dependency).second) {
-                    throw std::invalid_argument("Internal 依赖必须是不同插件的逻辑 ID");
-                }
-            }
-        }
         const auto& channel = options.nodeRpc;
         if (channel.connectTimeout <= 0 || channel.rpcTimeout <= 0 || channel.probeTimeout.count() <= 0 ||
             channel.probeTimeout.count() > std::numeric_limits<int>::max()) {
@@ -153,25 +138,6 @@ PlatformOptions LoadPlatformOptions(const YamlReader& reader)
     reader.Fill("platform.payload_directory", payloadDirectory);
     options.payloadDirectory = std::move(payloadDirectory);
     reader.Fill("platform.allowed_plugin_endpoint_hosts", options.allowedPluginEndpointHosts);
-    if (reader.Contains("platform.task_dependencies")) {
-        const auto entries = reader.Get<YAML::Node>("platform.task_dependencies");
-        if (!entries.IsSequence() || entries.size() > 128) {
-            throw std::invalid_argument("platform.task_dependencies 必须是最多128项的列表");
-        }
-        for (const auto& entry : entries) {
-            if (!entry.IsMap() || !entry["plugin_id"].IsScalar() || !entry["dependencies"].IsSequence()) {
-                throw std::invalid_argument("Internal 依赖须包含 plugin_id 与插件 ID 列表 dependencies");
-            }
-            TaskDependencyPolicy policy{entry["plugin_id"].as<std::string>(), {}};
-            for (const auto& dependency : entry["dependencies"]) {
-                if (!dependency.IsScalar()) {
-                    throw std::invalid_argument("Internal 依赖只声明插件 ID，不接受精确发布");
-                }
-                policy.dependencies.emplace_back(dependency.as<std::string>());
-            }
-            options.taskDependencies.push_back(std::move(policy));
-        }
-    }
     auto projectionPath = options.projection.dbPath.string();
     reader.Fill("platform.projection_path", projectionPath);
     options.projection.dbPath = std::move(projectionPath);

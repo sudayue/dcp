@@ -1,4 +1,4 @@
-/** @brief 控制节点的根任务树、冻结依赖和子调用准入；不建立第二份 Job 状态。 */
+/** @brief 控制节点的根任务树、冻结发布和子调用准入；不建立第二份 Job 状态。 */
 #ifndef DCP_PLATFORM_JOB_TASK_COORDINATOR_H
 #define DCP_PLATFORM_JOB_TASK_COORDINATOR_H
 
@@ -60,7 +60,7 @@ public:
     /** @brief 借用节点目录及执行端口至实际排空；不保管或发布任务正文。 */
     TaskCoordinator(
         std::string controlInstanceId, NodeService& nodes, TaskExecutionPort execution,
-        std::vector<TaskDependencyPolicy> dependencies = {}, TaskCoordinatorOptions options = {}
+        TaskCoordinatorOptions options = {}
     );
     ~TaskCoordinator();
     /** @brief 结果空间预留后，复核可变目录事实并接纳准备时的冻结任务树。 */

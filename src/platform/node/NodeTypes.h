@@ -24,7 +24,7 @@ namespace dcp {
 
 /** @brief 控制端在根准备时冻结最高在线发布；整树共享，不属于插件公共合同。 */
 using PluginReleaseSnapshot = std::map<std::string, PluginRelease>;
-/** @brief 同一次目录读取准备的公开根选择；不持有槽位或执行权。 */
+/** @brief 同一次目录读取准备的根选择；不持有槽位或执行权。 */
 struct RootSelection
 {
     std::shared_ptr<const PluginReleaseSnapshot> releases;
@@ -35,7 +35,7 @@ struct RootSelection
 enum class RootSelectionFailure
 {
     kReleaseNotFound,
-    kNoPublicOperation,
+    kNoDefaultOperation,
     kCapacityUnsupported,
     kEncodingMismatch,
 };

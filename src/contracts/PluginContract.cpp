@@ -63,8 +63,7 @@ const PluginOperationCapability* PluginCapabilities::FindOperation(std::string_v
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept
 {
     return left.name == right.name && left.inputEncoding == right.inputEncoding &&
-           left.outputEncoding == right.outputEncoding && left.kind == right.kind &&
-           left.visibility == right.visibility;
+           left.outputEncoding == right.outputEncoding && left.kind == right.kind;
 }
 
 bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcept
@@ -128,10 +127,6 @@ std::optional<std::string> ValidatePluginOperation(const PluginOperation& operat
     }
     if (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow) {
         return "operation.kind 未知";
-    }
-    if (operation.visibility != PluginOperationVisibility::kPublic &&
-        operation.visibility != PluginOperationVisibility::kInternal) {
-        return "operation.visibility 未知";
     }
     return std::nullopt;
 }

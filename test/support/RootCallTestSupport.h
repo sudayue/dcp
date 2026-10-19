@@ -1,4 +1,4 @@
-/** @brief 精确调用测试在准入前显式取得平台冻结上下文；生产 HTTP 使用 PreparePublicRoot。 */
+/** @brief 精确调用测试在准入前显式取得平台冻结上下文；生产 HTTP 使用 PrepareRoot。 */
 #ifndef DCP_TEST_SUPPORT_ROOT_CALL_TEST_SUPPORT_H
 #define DCP_TEST_SUPPORT_ROOT_CALL_TEST_SUPPORT_H
 #include <chrono>

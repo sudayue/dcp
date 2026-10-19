@@ -37,7 +37,6 @@ protected:
         m_original =
             "platform:\n  role: combined\n  rpc_endpoint: 127.0.0.1:8720\n"
             "  http_port: 8710\n  results:\n    directory: /var/lib/dcp/results\n"
-            "  task_dependencies:\n    - plugin_id: test.workflow\n      dependencies: [test.compute]\n"
             "logging:\n  level: warn\ncustom: {value: retained}\n";
         Write(m_original);
     }
@@ -90,8 +89,6 @@ TEST_F(PlatformConfigCommandTest, ConfigureRoleReturnsValidatedCompleteCandidate
         EXPECT_EQ(options.controlEndpoint, "127.0.0.1:9921");
         EXPECT_EQ(options.httpPort, 9910);
         EXPECT_EQ(options.results.directory, "/var/lib/dcp/results");
-        ASSERT_EQ(options.taskDependencies.size(), 1U);
-        EXPECT_EQ(options.taskDependencies.front().root, "test.workflow");
         EXPECT_EQ(candidate["platform"]["role"].as<std::string>(), role);
         EXPECT_EQ(candidate["logging"]["level"].as<std::string>(), "warn");
         EXPECT_EQ(candidate["custom"]["value"].as<std::string>(), "retained");

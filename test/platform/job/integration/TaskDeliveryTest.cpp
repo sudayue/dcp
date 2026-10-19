@@ -131,7 +131,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
         {"test.child", "1.0"},
         "子任务交付测试",
         {{"parent", schema, schema, PluginOperationKind::kWorkflow},
-         {"child", schema, schema, PluginOperationKind::kCompute, PluginOperationVisibility::kInternal}},
+         {"child", schema, schema, PluginOperationKind::kCompute}},
         {}
     };
     NodeService nodes({});

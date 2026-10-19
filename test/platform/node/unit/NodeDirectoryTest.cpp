@@ -526,7 +526,7 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
     const auto missing = directory.CheckAdmission(selection, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(missing));
     EXPECT_EQ(std::get<NodeAdmissionFailure>(missing), NodeAdmissionFailure::kContractNotFound);
-    const auto prepared = directory.PreparePublicRoot(lower.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
+    const auto prepared = directory.PrepareRoot(lower.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
     ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
     EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, higher.release);
 
@@ -544,33 +544,25 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
     EXPECT_EQ(std::get<NodeAdmissionFailure>(unsupported), NodeAdmissionFailure::kCapacityUnsupported);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PreparePublicRoot(lower.release.pluginId, PayloadEncoding::kJson, 2, 4096, now)
+            directory.PrepareRoot(lower.release.pluginId, PayloadEncoding::kJson, 2, 4096, now)
         ),
         RootSelectionFailure::kCapacityUnsupported
     );
     EXPECT_EQ(frozen->at(lower.release.pluginId).version, "1.10.0");
 }
 
-TEST(WorkerReleaseDirectory, PreparePublicRootReturnsSoleDeclaredOperationAcrossEnabledSubsets)
+TEST(WorkerReleaseDirectory, PrepareRootReturnsSoleRegisteredOperationAcrossInstances)
 {
-    for (const auto* operationName : {"model.invoke", "single_public"}) {
+    for (const auto* operationName : {"model.invoke", "single_operation"}) {
         NodeDirectory directory(std::chrono::seconds(10));
         const NodeServiceTimePoint now{};
         const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
         auto descriptor = Descriptor();
         descriptor.operations.front().name = operationName;
-        descriptor.operations.push_back(
-            {"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kCompute,
-             PluginOperationVisibility::kInternal}
-        );
         auto report = Report(session, {descriptor, descriptor});
-        report.instances.front().advertisement.capabilities.enabledOperations.erase(
-            report.instances.front().advertisement.capabilities.enabledOperations.begin()
-        );
         ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
         ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
-        const auto prepared =
-            directory.PreparePublicRoot(descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
+        const auto prepared = directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
         ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
         const auto& selected = std::get<RootSelection>(prepared);
         EXPECT_EQ(selected.operation, descriptor.operations.front());
@@ -578,15 +570,45 @@ TEST(WorkerReleaseDirectory, PreparePublicRootReturnsSoleDeclaredOperationAcross
     }
 }
 
-TEST(WorkerReleaseDirectory, PreparePublicRootPrefersCanonicalContractEvenWhenDisabled)
+TEST(WorkerReleaseDirectory, DiscoveryIncludesEveryEnabledRegisteredOperationAcrossInstances)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
+    auto descriptor = Descriptor();
+    descriptor.operations.push_back({"solve", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    descriptor.operations.push_back({"disabled", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    auto report = Report(session, {descriptor, descriptor});
+    report.instances[0].advertisement.capabilities.enabledOperations = {{"echo.copy", 1024, 2048}};
+    report.instances[1].advertisement.capabilities.enabledOperations = {{"solve", 1024, 2048}};
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    const auto discovered = directory.ListPluginPublications(now);
+    ASSERT_EQ(discovered.size(), 1U);
+    ASSERT_EQ(discovered.front().operations.size(), 2U);
+    EXPECT_NE(FindPluginOperation(discovered.front().operations, "echo.copy"), nullptr);
+    EXPECT_NE(FindPluginOperation(discovered.front().operations, "solve"), nullptr);
+    EXPECT_EQ(FindPluginOperation(discovered.front().operations, "disabled"), nullptr);
+    const auto snapshot = directory.CaptureSnapshot();
+    ASSERT_EQ(snapshot.size(), 1U);
+    ASSERT_EQ(snapshot.front().instances.size(), 2U);
+    EXPECT_EQ(snapshot.front().instances.front().advertisement.definition.operations, descriptor.operations);
+    EXPECT_TRUE(
+        std::holds_alternative<NodeAdmissionFailure>(directory.CheckAdmission({descriptor.release, "disabled"}, 1, now))
+    );
+    EXPECT_TRUE(std::holds_alternative<NodeAdmissionFailure>(
+        directory.CheckAdmission({descriptor.release, "unregistered"}, 1, now)
+    ));
+}
+
+TEST(WorkerReleaseDirectory, PrepareRootPrefersCanonicalContractEvenWhenDisabled)
 {
     NodeDirectory directory(std::chrono::seconds(10));
     const NodeServiceTimePoint now{};
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     auto descriptor = Descriptor();
     descriptor.operations.push_back(
-        {"calculate", PayloadEncoding::kBinary, PayloadEncoding::kBinary, PluginOperationKind::kWorkflow,
-         PluginOperationVisibility::kPublic}
+        {"calculate", PayloadEncoding::kBinary, PayloadEncoding::kBinary, PluginOperationKind::kWorkflow}
     );
     auto report = Report(session, {descriptor});
     report.instances.front().advertisement.capabilities.enabledOperations.pop_back();
@@ -594,7 +616,7 @@ TEST(WorkerReleaseDirectory, PreparePublicRootPrefersCanonicalContractEvenWhenDi
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PreparePublicRoot(descriptor.release.pluginId, PayloadEncoding::kBinary, 1, 4096, now)
+            directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kBinary, 1, 4096, now)
         ),
         RootSelectionFailure::kCapacityUnsupported
     );
@@ -603,7 +625,7 @@ TEST(WorkerReleaseDirectory, PreparePublicRootPrefersCanonicalContractEvenWhenDi
     EXPECT_EQ(std::get<NodeAdmissionFailure>(admission), NodeAdmissionFailure::kOperationDisabled);
 }
 
-TEST(WorkerReleaseDirectory, PreparePublicRootRejectsMultipleNamesDespiteDisjointEnabledSubsets)
+TEST(WorkerReleaseDirectory, PrepareRootRejectsMultipleNamesDespiteDisjointEnabledSubsets)
 {
     NodeDirectory directory(std::chrono::seconds(10));
     const NodeServiceTimePoint now{};
@@ -619,53 +641,43 @@ TEST(WorkerReleaseDirectory, PreparePublicRootRejectsMultipleNamesDespiteDisjoin
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PreparePublicRoot(descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
+            directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
         ),
-        RootSelectionFailure::kNoPublicOperation
+        RootSelectionFailure::kNoDefaultOperation
     );
 }
 
-TEST(WorkerReleaseDirectory, PreparePublicRootRejectsInternalOnlyAndUnknownExactReleases)
+TEST(WorkerReleaseDirectory, PrepareRootAcceptsRegisteredOperationAndRejectsUnavailableReleaseOrEncoding)
 {
     NodeDirectory directory(std::chrono::seconds(10));
     const NodeServiceTimePoint now{};
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
-    auto internal = Descriptor();
-    internal.operations.front().name = "calculate";
-    internal.operations.front().visibility = PluginOperationVisibility::kInternal;
-    auto publicDefinition = Descriptor();
-    publicDefinition.release.pluginId = "test.public";
+    auto descriptor = Descriptor();
+    descriptor.operations.front().name = "calculate";
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {internal, publicDefinition}), now).accepted);
-    EXPECT_EQ(
-        std::get<RootSelectionFailure>(
-            directory.PreparePublicRoot(internal.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
-        ),
-        RootSelectionFailure::kNoPublicOperation
-    );
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
     EXPECT_TRUE(std::holds_alternative<RootSelection>(
-        directory.PreparePublicRoot(publicDefinition.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
+        directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
     ));
     EXPECT_EQ(
-        std::get<RootSelectionFailure>(directory.PreparePublicRoot(
-            publicDefinition.release.pluginId, PayloadEncoding::kJson, 1, 4096, now + std::chrono::seconds(11)
+        std::get<RootSelectionFailure>(directory.PrepareRoot(
+            descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now + std::chrono::seconds(11)
         )),
         RootSelectionFailure::kReleaseNotFound
     );
     EXPECT_EQ(
-        std::get<RootSelectionFailure>(directory.PreparePublicRoot("test.missing", PayloadEncoding::kJson, 1, 4096, now)
-        ),
+        std::get<RootSelectionFailure>(directory.PrepareRoot("test.missing", PayloadEncoding::kJson, 1, 4096, now)),
         RootSelectionFailure::kReleaseNotFound
     );
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PreparePublicRoot(publicDefinition.release.pluginId, PayloadEncoding::kBinary, 1, 4096, now)
+            directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kBinary, 1, 4096, now)
         ),
         RootSelectionFailure::kEncodingMismatch
     );
 }
 
-TEST(WorkerReleaseDirectory, PreparePublicRootDoesNotFallBackFromSelectedOrExpiredRelease)
+TEST(WorkerReleaseDirectory, PrepareRootDoesNotFallBackFromSelectedOrExpiredRelease)
 {
     NodeDirectory directory(std::chrono::milliseconds(10));
     const NodeServiceTimePoint now{};
@@ -683,13 +695,13 @@ TEST(WorkerReleaseDirectory, PreparePublicRootDoesNotFallBackFromSelectedOrExpir
     ASSERT_EQ(frozen->at(lower.release.pluginId), higher.release);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PreparePublicRoot(lower.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
+            directory.PrepareRoot(lower.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
         ),
-        RootSelectionFailure::kNoPublicOperation
+        RootSelectionFailure::kNoDefaultOperation
     );
     ASSERT_TRUE(directory.TouchNode(lowerSession, now + std::chrono::milliseconds(6)));
     const auto expired = now + std::chrono::milliseconds(11);
-    const auto prepared = directory.PreparePublicRoot(lower.release.pluginId, PayloadEncoding::kJson, 1, 4096, expired);
+    const auto prepared = directory.PrepareRoot(lower.release.pluginId, PayloadEncoding::kJson, 1, 4096, expired);
     ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
     EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, lower.release);
     EXPECT_EQ(frozen->at(lower.release.pluginId), higher.release);

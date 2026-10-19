@@ -1,6 +1,6 @@
 # 已准备 Bellhop 断面协议 v1
 
-公开操作：`dcp.acoustic/calculate`，Compute/Public，JSON → Binary。
+注册操作：`dcp.acoustic/calculate`，Compute，JSON → Binary。
 HTTP 入口为 `POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，只需一次同步调用；服务端等待完整结果发布，成功返回 200 和 BTL1 响应正文。
 不返回 202，不需要查询、下载或取消接口；旧 `/api/dcp/v4/jobs/*` 路径返回 404。
 输入正文为原 fastAfModel 物理 JSON，不包装 plan/task，不更名 `Boudnary` 等原字段。

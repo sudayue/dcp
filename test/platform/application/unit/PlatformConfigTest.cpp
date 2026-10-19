@@ -66,25 +66,10 @@ TEST_F(PlatformConfigTest, LoadsMinimalConfigForEveryRoleWithFixedPolicies)
     EXPECT_EQ(Load("platform: {}\n").role, PlatformRole::kCombined);
 }
 
-TEST_F(PlatformConfigTest, LoadsEndpointAllowlistAndInternalPluginDependencies)
+TEST_F(PlatformConfigTest, LoadsEndpointAllowlist)
 {
-    const auto options = Load(
-        "platform:\n  allowed_plugin_endpoint_hosts: [plugin-a]\n  task_dependencies:\n"
-        "    - plugin_id: test.workflow\n      dependencies: [test.compute]\n"
-    );
+    const auto options = Load("platform:\n  allowed_plugin_endpoint_hosts: [plugin-a]\n");
     EXPECT_EQ(options.allowedPluginEndpointHosts, (std::vector<std::string>{"plugin-a"}));
-    ASSERT_EQ(options.taskDependencies.size(), 1U);
-    EXPECT_EQ(options.taskDependencies[0].root, "test.workflow");
-    EXPECT_EQ(options.taskDependencies[0].dependencies, (std::vector<std::string>{"test.compute"}));
-    for (const auto* dependency : {"[test.workflow]", "[{plugin_id: test.compute, version: '1.0'}]"}) {
-        EXPECT_THROW(
-            Load(
-                "platform:\n  task_dependencies:\n    - plugin_id: test.workflow\n      dependencies: " +
-                std::string(dependency) + "\n"
-            ),
-            std::invalid_argument
-        );
-    }
 }
 
 TEST_F(PlatformConfigTest, IgnoresYamlFieldsForCodePolicies)

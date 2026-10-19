@@ -81,12 +81,11 @@ public:
     ReserveResult ReserveNode(const PluginSelection& selection, std::size_t inputSize);
     /** @brief 查询精确合同及单实例输入容量；不预留执行槽位。 */
     NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputSize) const;
-    /** @brief 聚合在线 Worker 的精确发布，按发布标识去重并稳定排序。 */
+    /** @brief 聚合在线实例实际启用的注册操作，保留独立发布及容量配置。 */
     std::vector<PluginDefinition> ListPluginPublications() const;
-    std::vector<PluginDefinition> ListPublicPluginPublications() const;
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases() const;
-    /** @brief 同一同步边界准备公开根选择与结果预算，不预留资源。 */
-    std::variant<RootSelection, RootSelectionFailure> PreparePublicRoot(
+    /** @brief 同一同步边界准备根选择与结果预算，不预留资源。 */
+    std::variant<RootSelection, RootSelectionFailure> PrepareRoot(
         const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize
     ) const;
     // ==================== 会话失效 ====================

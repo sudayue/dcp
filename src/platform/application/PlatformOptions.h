@@ -101,7 +101,6 @@ struct PlatformOptions
     NodeServiceOptions nodes;
     NodeSessionPolicy registration;
     NodeControlClientOptions nodeControlRpc;
-    std::vector<TaskDependencyPolicy> taskDependencies;
     TaskCoordinatorOptions taskLimits;
     std::chrono::milliseconds shutdownTimeout{5000};
     RuntimeDbOptions projection = {kDefaultRuntimeDbPath, "platform"};

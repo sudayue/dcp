@@ -126,8 +126,6 @@ def run(options):
 
         compute_id = "test.m1" if topology == "same_instance" else "test.m1.compute"
         root_config = platform_config("control" if topology == "remote" else "combined", control_endpoint)
-        if compute_id != "test.m1":
-            root_config["platform"]["task_dependencies"] = [{"plugin_id": "test.m1", "dependencies": [compute_id]}]
 
         try:
             start("control", platform, root_config)
@@ -159,11 +157,14 @@ def run(options):
                 compute_processes.append(start("compute2", plugin, plugin_config(compute_id, f"127.0.0.1:{plugin3_port}", node1, ["double"])))
 
             discovery = wait(lambda: (reply := request(base, "/api/dcp/v4/plugins/test.m1"))[0] == 200 and json.loads(reply[2]))
-            assert {op["name"] for op in discovery["releases"][0]["operations"]} == {"calculate"}
+            expected_operations = {"calculate", "nested_sum", "data_roundtrip"}
+            if topology == "same_instance":
+                expected_operations.add("double")
+            assert {op["name"] for op in discovery["releases"][0]["operations"]} == expected_operations
             assert request(base, "/api/dcp/v2/plugins")[0] == 404, "v2 正式入口仍存在"
             assert request(base, "/api/dcp/v3/plugins")[0] == 404, "v3 正式入口仍存在"
             headers = {"Content-Type": "application/json"}
-            # 等待真实 Compute 实例广告到控制目录；仅公共发现不包含内部操作。
+            # 等待真实 Compute 实例广告到控制目录；按实例实际启用能力发布操作。
             def compute_advertised():
                 with sqlite3.connect(f"file:{root / 'control' / 'projection.db'}?mode=ro", uri=True) as database:
                     count = database.execute("SELECT count(DISTINCT p.worker_endpoint) FROM plugin_runtime p "

@@ -17,8 +17,7 @@ TEST(PluginContractTest, BinaryIsAnExplicitSupportedPayloadEncoding)
 {
     EXPECT_FALSE(ValidatePayloadEncoding(PayloadEncoding::kBinary));
     const PluginOperation operation{
-        "calculate", PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute,
-        PluginOperationVisibility::kPublic
+        "calculate", PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute
     };
     EXPECT_FALSE(ValidatePluginOperation(operation));
 }

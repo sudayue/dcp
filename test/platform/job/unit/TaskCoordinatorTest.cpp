@@ -64,8 +64,8 @@ protected:
         constexpr auto schema = execution_contract::PayloadEncoding::kJson;
         m_descriptor.operations = {
             {"workflow", schema, schema, PluginOperationKind::kWorkflow},
-            {"compute", schema, schema, PluginOperationKind::kCompute, PluginOperationVisibility::kInternal},
-            {"compute_public", schema, schema, PluginOperationKind::kCompute}
+            {"compute", schema, schema, PluginOperationKind::kCompute},
+            {"compute_other", schema, schema, PluginOperationKind::kCompute}
         };
         ASSERT_TRUE(m_nodes->RegisterNode(m_endpoint, m_nodeId, 64).accepted);
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kNodeRegistered) << "故意中断夹具装配";
@@ -281,7 +281,7 @@ TEST_F(TaskCoordinatorTest, BusyRootKeepsInputAndCompletionUntilItCanReserveActu
     auto child = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     ASSERT_TRUE(child->Begin());
     const auto childId = child->Metadata().binding.taskId;
-    auto invocation = Invocation("compute_public");
+    auto invocation = Invocation("compute_other");
     invocation.inputData = "waiting input";
     const auto id = GenerateUuidV4();
     ASSERT_FALSE(m_tasks->AdmitRoot(id, test::PrepareRootCall(*m_nodes, invocation, TaskTimePoint::clock::now() + 2s)));
@@ -314,7 +314,7 @@ TEST_F(TaskCoordinatorTest, BusyRootKeepsInputAndCompletionUntilItCanReserveActu
 
 TEST_F(TaskCoordinatorTest, AdmissionCancellationAfterReservationPreventsBindingAndReturnsSlot)
 {
-    auto invocation = Invocation("compute_public");
+    auto invocation = Invocation("compute_other");
     invocation.inputData = "unconsumed";
     const auto id = GenerateUuidV4();
     ASSERT_FALSE(m_tasks->AdmitRoot(id, test::PrepareRootCall(*m_nodes, invocation, TaskTimePoint::clock::now() + 2s)));
@@ -333,9 +333,8 @@ TEST_F(TaskCoordinatorTest, AdmissionCancellationAfterReservationPreventsBinding
     EXPECT_TRUE(m_issued.empty());
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 0U);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
-    EXPECT_TRUE(
-        std::holds_alternative<NodeReservation>(m_nodes->ReserveNode({m_descriptor.release, "compute_public"}, 0))
-    );
+    EXPECT_TRUE(std::holds_alternative<NodeReservation>(m_nodes->ReserveNode({m_descriptor.release, "compute_other"}, 0)
+    ));
     m_tasks->FinishRoot(id);
 }
 
@@ -346,7 +345,7 @@ TEST_F(TaskCoordinatorTest, CancelledPendingRootCannotDispatchWhenCapacityLaterR
     auto prepared = m_tasks->PrepareChildTask(ChildMetadata());
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto child = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
-    auto invocation = Invocation("compute_public");
+    auto invocation = Invocation("compute_other");
     const auto id = GenerateUuidV4();
     ASSERT_FALSE(m_tasks->AdmitRoot(id, test::PrepareRootCall(*m_nodes, invocation, TaskTimePoint::clock::now() + 2s)));
     payload::Payload input(std::string("cancelled"));
@@ -514,42 +513,42 @@ TEST_F(TaskCoordinatorTest, MissingChildInputLengthCannotReserveOrCreateTask)
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, before.computeInvocations);
 }
 
-TEST_F(TaskCoordinatorTest, PublicCrossPluginCallUsesFrozenReleaseAndInternalRequiresIdDeclaration)
+TEST_F(TaskCoordinatorTest, RegisteredComputeCanBeRootAndStillCannotCreateChildren)
+{
+    const auto rootId = GenerateUuidV4();
+    auto invocation = Invocation("compute");
+    const auto deadline = TaskTimePoint::clock::now() + 2s;
+    ASSERT_FALSE(m_tasks->AdmitRoot(rootId, test::PrepareRootCall(*m_nodes, invocation, deadline)));
+    ExecuteRoot(rootId, std::move(invocation), [](ExecutionOutcome) {});
+    auto prepared = m_tasks->PrepareChildTask(ChildMetadata());
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(prepared));
+    EXPECT_EQ(std::get<TaskReport>(prepared).Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1U);
+}
+
+TEST_F(TaskCoordinatorTest, RegisteredCrossPluginOperationsNeedNoDependencyDeclaration)
 {
     auto external = m_descriptor;
     external.release.pluginId = "test.other";
     RegisterExternal(external);
     StartRoot();
-    auto publicCall = ChildMetadata();
-    publicCall.operation = {external.release.pluginId, "compute_public"};
-    auto prepared = m_tasks->PrepareChildTask(publicCall);
-    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
-    auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
-    EXPECT_EQ(task->Metadata().selection.release, external.release);
-    task.reset();
-
-    publicCall.operation.operation = "compute";
-    auto denied = m_tasks->PrepareChildTask(publicCall);
-    ASSERT_TRUE(std::holds_alternative<TaskReport>(denied));
-    EXPECT_EQ(std::get<TaskReport>(denied).Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    for (const auto* operation : {"compute", "compute_other"}) {
+        auto child = ChildMetadata();
+        child.operation = {external.release.pluginId, operation};
+        auto prepared = m_tasks->PrepareChildTask(child);
+        ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
+        const auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
+        EXPECT_EQ(task->Metadata().selection.release, external.release);
+        EXPECT_EQ(task->Metadata().selection.operation, operation);
+    }
     EXPECT_EQ(m_issued.size(), 1U);
 }
 
-TEST_F(TaskCoordinatorTest, InternalCrossPluginDeclarationContainsIdAndReusesRootSnapshot)
+TEST_F(TaskCoordinatorTest, CrossPluginOperationReusesRootSnapshotWithoutVersionFallback)
 {
     auto external = m_descriptor;
     external.release.pluginId = "test.other";
     RegisterExternal(external);
-    TaskExecutionPort port;
-    port = [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
-        m_issued.push_back({std::move(invocation), test::TaskResultAdapter(std::move(done))});
-    };
-    m_tasks = std::make_unique<TaskCoordinator>(
-        GenerateUuidV4(), *m_nodes, std::move(port),
-        std::vector<TaskDependencyPolicy>{
-            {std::string(m_descriptor.release.pluginId), {std::string(external.release.pluginId)}}
-        }
-    );
     StartRoot();
     auto child = ChildMetadata();
     child.operation = {external.release.pluginId, "compute"};
@@ -902,7 +901,7 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     const auto deadline = TaskTimePoint::clock::now() + 120s;
     InvokeChild(std::move(child), deadline, [&](ExecutionOutcome) { ++childCompletions; });
 
-    auto root = Invocation("compute_public");
+    auto root = Invocation("compute_other");
     root.inputData = "root";
     root.selected.maxResultSize = 64;
     const auto rootId = GenerateUuidV4();
@@ -973,9 +972,8 @@ TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
     port = [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
         m_issued.push_back({std::move(invocation), test::TaskResultAdapter(std::move(done))});
     };
-    m_tasks = std::make_unique<TaskCoordinator>(
-        GenerateUuidV4(), *m_nodes, std::move(port), std::vector<TaskDependencyPolicy>{}, TaskCoordinatorOptions{1, 1}
-    );
+    m_tasks =
+        std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port), TaskCoordinatorOptions{1, 1});
     StartRoot();
     const auto taskId = IssuedScope(0);
     m_tasks->FinishRoot(m_issued[0].invocation.assignment.binding.rootTaskId);
@@ -1139,12 +1137,10 @@ TEST_F(TaskCoordinatorTest, RetiredConfirmationWindowIsBoundedAndDoesNotHoldLive
     TaskCoordinatorOptions options;
     options.maxTaskRecords = 2;
     options.maxRootTrees = 1;
-    m_tasks = std::make_unique<TaskCoordinator>(
-        GenerateUuidV4(), *m_nodes, std::move(port), std::vector<TaskDependencyPolicy>{}, options
-    );
+    m_tasks = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port), options);
     std::vector<std::string> scopes;
     for (std::size_t index = 0; index < 3; ++index) {
-        auto invocation = Invocation("compute_public");
+        auto invocation = Invocation("compute_other");
         const auto deadline = TaskTimePoint::clock::now() + 1s;
         const auto taskId = GenerateUuidV4();
         ASSERT_FALSE(m_tasks->AdmitRoot(taskId, test::PrepareRootCall(*m_nodes, invocation, deadline)));
@@ -1166,7 +1162,7 @@ TEST_F(TaskCoordinatorTest, RetiredConfirmationWindowIsBoundedAndDoesNotHoldLive
     EXPECT_FALSE(report(scopes[0]));
     EXPECT_TRUE(report(scopes[1]));
     EXPECT_TRUE(report(scopes[2]));
-    auto reused = Invocation("compute_public");
+    auto reused = Invocation("compute_other");
     EXPECT_TRUE(m_tasks->AdmitRoot(scopes[2], test::PrepareRootCall(*m_nodes, reused, TaskTimePoint::clock::now() + 1s))
     );
     EXPECT_TRUE(m_tasks->WaitDrained(0ms));
@@ -1210,7 +1206,7 @@ TEST_F(TaskCoordinatorTest, OwnedRootCompletionNeverCopiesItsCaptureAndRetainsIt
     };
     for (const bool standardException : {false, true}) {
         SCOPED_TRACE(standardException);
-        auto invocation = Invocation("compute_public");
+        auto invocation = Invocation("compute_other");
         const auto deadline = TaskTimePoint::clock::now() + 1s;
         const auto id = GenerateUuidV4();
         ASSERT_FALSE(m_tasks->AdmitRoot(id, test::PrepareRootCall(*m_nodes, invocation, deadline)));
@@ -1254,7 +1250,7 @@ TEST_F(TaskCoordinatorTest, DispatchBoundaryExceptionKeepsUnknownExecutionUntilA
             throw 1;
         };
         m_tasks = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port));
-        auto invocation = Invocation("compute_public");
+        auto invocation = Invocation("compute_other");
         const auto deadline = TaskTimePoint::clock::now() + 1s;
         const auto id = GenerateUuidV4();
         ASSERT_FALSE(m_tasks->AdmitRoot(id, test::PrepareRootCall(*m_nodes, invocation, deadline)));
@@ -1282,9 +1278,8 @@ TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
     port = [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
         m_issued.push_back({std::move(invocation), test::TaskResultAdapter(std::move(done))});
     };
-    m_tasks = std::make_unique<TaskCoordinator>(
-        GenerateUuidV4(), *m_nodes, std::move(port), std::vector<TaskDependencyPolicy>{}, TaskCoordinatorOptions{2, 8}
-    );
+    m_tasks =
+        std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port), TaskCoordinatorOptions{2, 8});
     ASSERT_TRUE(LimitInstanceComputeCapacity());
     StartRoot();
     auto child = test::Child(Invocation("compute"));

@@ -70,9 +70,9 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
-投影采用格式 9，默认 `data/platform_runtime_v9.db`；运维读取核对格式与受管标记，不重建未知数据库。
+投影采用格式 10，默认 `data/platform_runtime_v10.db`；运维读取核对格式与受管标记，不重建未知数据库。
 生产库查看使用 `tools/sqlite3 -readonly <数据库路径>`；例如
-`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v9.db '.tables'` 查看运维投影中的表。
+`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v10.db '.tables'` 查看运维投影中的表。
 Model 组合身份来自 `function_type + id`，保留目录中的 `propogation` 拼写；包导入明确提供插件 ID。
 模型 import 保留原包内容与 model_info.json，动态库 ABI 检查交给 dcp_plugin_model。
 状态另行显示组件安装、实例启用、实际运行和失败/重启额度。组件与实例未运行时不伪造在线发布。
