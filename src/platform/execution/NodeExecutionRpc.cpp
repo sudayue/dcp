@@ -175,8 +175,17 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::OpenTask(
         }
         return TaskReport{std::move(failure), std::move(message)};
     }
-    if (response.remaining_timeout() == 0 || response.remaining_timeout() > static_cast<std::uint64_t>(remaining)) {
+    if (response.remaining_timeout() == 0 || response.remaining_timeout() > request.remaining_timeout()) {
         return task->ClassifyFailure(reject(ExecutionCode::kTransportFailure, "插件任务握手期限非法"));
+    }
+    contract.request.deadline = TightenTaskDeadline(
+        std::min(contract.request.deadline, task->Deadline()), started, response.remaining_timeout()
+    );
+    if (contract.request.deadline <= std::chrono::steady_clock::now()) {
+        return reject(ExecutionCode::kTimeout, "插件任务握手结束时期限已到");
+    }
+    if (!relay.BindHandshakeContract(contract)) {
+        return reject(ExecutionCode::kNotDispatched, "插件任务握手期间合同失效或流已关闭");
     }
     return contract;
 }

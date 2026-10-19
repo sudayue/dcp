@@ -22,6 +22,8 @@ OpenChildStream 和 TaskRelay::Dispatch::open 返回 variant<TaskStreamContract,
 绑定确认、执行权领取及握手共用 TightenTaskDeadline 纯值规则：
 以本跳请求发起时刻加远端剩余毫秒，与原绝对期限取较小值；本跳耗时已覆盖，不再次扣减。
 远端超大时长先按原窗口比较，不能造成时钟溢出或延长原期限；调用完成后按当前时刻复核，不刷新执行窗口。
+中转的 PublishTask/ExecuteTask 握手同样校验实际发出窗口内的非零剩余值，并在返回上游前安装收紧的合同。
+BindHandshakeContract 只允许握手阶段收紧期限，身份、编码和容量沿用既有绑定约束；普通 BindContract 的精确重绑规则不变。
 TaskCoordinator 的准备记录拥有节点预留及通信尾部，尚未转发就释放时关闭任务并归还信用，转发权只能领取一次。
 同进程父节点直接复用准备逻辑，远程父节点使用拥有型握手客户端；两者都只逐块中转正文。
 客户端账本统一持有流和元数据 RPC 的取消端口；流回调和握手实际结束前不归还许可。

@@ -244,6 +244,10 @@ public:
     bool SetFailurePolicy(std::function<TaskReport(TaskReport)> policy);
     /** @brief 握手阶段一次冻结控制端确认的输出合同及实例；既有选择只能精确匹配。 */
     bool BindContract(TaskStreamContract contract);
+    /** @brief 下游握手应答只收紧本跳期限；身份、编码和容量必须与已冻结合同一致。
+     * 调用方已按本跳发起时刻换算远端剩余值；仅在正文开放前接受，普通 BindContract 仍要求精确重绑。
+     */
+    bool BindHandshakeContract(TaskStreamContract contract);
     /** @brief 两端握手建立后开放正文转发；握手失败由适配器先写拒绝回复再关闭。 */
     bool ConfirmHandshake();
     void RejectHandshake(TaskReport failure);

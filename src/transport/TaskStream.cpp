@@ -206,6 +206,23 @@ public:
         return true;
     }
 
+    /** @brief 中转适配器已完成本跳期限换算；仅期限可收紧，其余沿用既有绑定约束。 */
+    bool BindHandshake(TaskStreamContract bound, Clock::time_point now)
+    {
+        const auto deadline = bound.request.deadline;
+        const auto originalDeadline = Request().deadline;
+        if (deadline > originalDeadline || deadline <= now) {
+            return false;
+        }
+        bound.request.deadline = originalDeadline;
+        if (!CanBind(bound, now)) {
+            return false;
+        }
+        bound.request.deadline = deadline;
+        std::atomic_store(&m_value, std::make_shared<const Value>(std::move(bound)));
+        return true;
+    }
+
 private:
     bool CanBind(const TaskStreamContract& bound, Clock::time_point now) const
     {
@@ -2915,6 +2932,13 @@ bool TaskRelay::Session::BindContract(TaskStreamContract contract)
     const auto now = Clock::now();
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     return m_impl->phase == Impl::Phase::kHandshaking && m_impl->contract.Bind(std::move(contract), now);
+}
+bool TaskRelay::Session::BindHandshakeContract(TaskStreamContract contract)
+{
+    Impl::Tail tail(*m_impl);
+    std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
+    return m_impl->phase == Impl::Phase::kHandshaking &&
+           m_impl->contract.BindHandshake(std::move(contract), Clock::now());
 }
 bool TaskRelay::Session::ConfirmHandshake()
 {

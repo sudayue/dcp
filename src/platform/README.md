@@ -56,8 +56,11 @@ RPC v12 首次下发 TaskAssignment 只含选择、绑定、关联及剩余期�
 完整接收后领取执行权使用 TaskReference；HTTP v4、Model ABI 和正文格式保持。
 流请求、已绑定合同和角色回调分别表达；控制端准备完整 TaskStreamContract，远端子代理保留
 TaskStreamChildRequest。握手按值返回合同或失败，适配器通过 BindContract 冻结合同后确认正文开放，
-不回写调用方的上下文。Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭尾部；
-业务通知以独立完成标记领取一次责任，不以清空回调提前释放捕获。完整结果确认与算法退出仍分别维护。
+不回写调用方的上下文。
+控制到执行节点、执行节点到插件的中转握手都校验应答剩余值不超过实际发出窗口，
+并在正文开放前经 BindHandshakeContract 收紧同一会话合同；零值、扩大窗口或本跳耗时耗尽均不继续发送正文。
+Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭尾部；业务通知以独立完成标记领取一次责任，
+不以清空回调提前释放捕获。完整结果确认与算法退出仍分别维护。
 执行节点向插件 ExecuteTask 直接交付，完整接收后插件以 TaskReference 领取一次执行权。
 没有等待领取队列或 Fetch 接口。ClaimExecution 应答丢失只查询原 AUTHORIZED 事实，不重新交付或执行。
 本机准备直接返回完整任务句柄或失败，不借完成回调返回同步拒绝。固定绑定必须先由控制节点确认；

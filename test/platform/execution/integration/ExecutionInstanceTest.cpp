@@ -1,5 +1,6 @@
 /** @brief 两级真实端口复用时的直接交付实例隔离测试。 */
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -7,6 +8,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -14,6 +16,7 @@
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
+#include <bthread/bthread.h>
 #include <gtest/gtest.h>
 
 #include "execution/ExecutionControlClient.h"
@@ -254,11 +257,11 @@ public:
     brpc::Server server;
 };
 
-/** @brief 只注入错误握手期限，不读取正文或建立执行事实。 */
-class InvalidDeadlinePlugin final : public task::v12::PluginExecutionService
+/** @brief 只应答握手期限并注入本跳耗时，不读取正文或建立执行事实。 */
+class DeadlineReplyPlugin final : public task::v12::PluginExecutionService
 {
 public:
-    explicit InvalidDeadlinePlugin(bool enlarge)
+    explicit DeadlineReplyPlugin(bool enlarge)
         : m_enlarge(enlarge)
     {
     }
@@ -269,15 +272,25 @@ public:
     {
         brpc::ClosureGuard guard(done);
         ++calls;
+        requestedTimeout.store(request->remaining_timeout());
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
         if (!relay.AcceptRejected(*static_cast<brpc::Controller*>(raw), deadline)) {
             raw->SetFailed("错误期限测试无法接纳握手流身份");
             return;
         }
-        response->set_remaining_timeout(m_enlarge ? request->remaining_timeout() + 1 : 0);
+        if (delayMs > 0) {
+            bthread_usleep(static_cast<long long>(delayMs) * 1000);
+        }
+        const auto remaining = acceptedRemaining.value_or(echoDeadline ? request->remaining_timeout() : 0);
+        response->set_remaining_timeout(m_enlarge ? request->remaining_timeout() + expansion : remaining);
     }
     std::atomic<int> calls{0};
+    std::atomic<std::uint64_t> requestedTimeout{0};
+    std::optional<std::uint64_t> acceptedRemaining;
+    bool echoDeadline = false;
+    int delayMs = 0;
+    std::uint64_t expansion = 1;
     TaskRelay relay;
 
 private:
@@ -300,7 +313,7 @@ TEST(ExecutionDeadlineHandshakeTest, ZeroOrExpandedPluginDeadlineCannotOpenInput
     for (const bool enlarge : {false, true}) {
         const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         NativeNode node(GenerateUuidV4(), endpoint);
-        InvalidDeadlinePlugin plugin(enlarge);
+        DeadlineReplyPlugin plugin(enlarge);
         brpc::Server server;
         ASSERT_EQ(server.AddService(&plugin, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
@@ -337,6 +350,130 @@ TEST(ExecutionDeadlineHandshakeTest, ZeroOrExpandedPluginDeadlineCannotOpenInput
     }
     streams.Close();
     EXPECT_TRUE(streams.WaitDrained(2s));
+}
+
+TEST(ExecutionDeadlineHandshakeTest, PluginDeadlineIsPropagatedBeforeInputAndNeverGrantsExecution)
+{
+    const auto directory = std::filesystem::temp_directory_path() / ("dcp-plugin-deadline-" + GenerateUuidV4());
+    test::ScopeExit removeFiles([&] { std::filesystem::remove_all(directory); });
+    storage::FileStoreOptions fileOptions;
+    fileOptions.directory = directory;
+    fileOptions.minFreeSize = 0;
+    auto files = std::make_shared<storage::FileStore>(fileOptions);
+    struct DeadlineCase
+    {
+        const char* name;
+        std::optional<std::uint64_t> remaining;
+        int delayMs;
+        bool expand;
+        ExecutionCode code;
+    };
+    const std::array<DeadlineCase, 5> cases{{
+        {"短期限包含插件握手耗时", 1000, 200, false, ExecutionCode::kSucceeded},
+        {"原期限不得扩大", std::nullopt, 30, false, ExecutionCode::kSucceeded},
+        {"零期限拒绝", 0, 0, false, ExecutionCode::kUnavailable},
+        {"扩大期限拒绝", std::nullopt, 0, true, ExecutionCode::kUnavailable},
+        {"合法期限已由插件往返耗尽", 10, 100, false, ExecutionCode::kTimeout},
+    }};
+    for (const auto& scenario : cases) {
+        SCOPED_TRACE(scenario.name);
+        TaskStream source(TaskStreamOptions{files});
+        const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        NativeNode node(GenerateUuidV4(), endpoint);
+        DeadlineReplyPlugin plugin(scenario.expand);
+        plugin.acceptedRemaining = scenario.remaining;
+        plugin.echoDeadline = !scenario.remaining;
+        plugin.delayMs = scenario.delayMs;
+        plugin.expansion = 1000;
+        brpc::Server server;
+        test::ScopeExit drain([&] {
+            source.Close();
+            node.rpc.CloseStreams();
+            plugin.relay.Close();
+            server.Stop(0);
+            server.Join();
+            test::RequireTestDrain(source.WaitDrained(3s), "插件期限来源流");
+            test::RequireTestDrain(node.rpc.WaitStreamsDrained(3s), "插件期限节点中转流");
+            test::RequireTestDrain(plugin.relay.WaitDrained(3s), "插件期限应答流");
+            EXPECT_TRUE(node.tasks.Stop());
+        });
+        ASSERT_EQ(server.AddService(&plugin, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
+        const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
+        const auto instanceId = GenerateUuidV4();
+        const auto definition = test::TestDescriptor();
+        ASSERT_TRUE(
+            node.directory
+                .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                    instanceId, pluginEndpoint, "握手期限应答实例", {definition, test::EnabledCapabilities(definition)}
+                }))
+                .IsSuccess()
+        );
+        auto invocation = test::TestInvocation("{}");
+        const auto taskId = GenerateUuidV4();
+        invocation.assignment.binding = {taskId, taskId, node.control, node.id, instanceId};
+        const auto originalDeadline = std::chrono::steady_clock::now() + 3s;
+        TaskStreamContract contract;
+        contract.request = {
+            invocation.assignment.requestId, 2U, definition.limits.maxInputSize, definition.limits.maxResultSize,
+            originalDeadline
+        };
+        contract.selection = invocation.assignment.selection;
+        contract.pluginInstanceId = instanceId;
+        contract.inputEncoding = PayloadEncoding::kProtobuf;
+        contract.outputEncoding = PayloadEncoding::kProtobuf;
+        brpc::Channel channel;
+        brpc::ChannelOptions channelOptions;
+        channelOptions.max_retry = 0;
+        channelOptions.timeout_ms = 3000;
+        ASSERT_EQ(channel.Init(endpoint.c_str(), &channelOptions), 0);
+        brpc::Controller controller;
+        controller.set_timeout_ms(3000);
+        controller.set_max_retry(0);
+        controller.set_backup_request_ms(-1);
+        TaskStreamSourceCallbacks callbacks;
+        callbacks.complete = [](TaskOutcome) {};
+        auto session = source.Create(controller, contract, std::move(invocation.input), std::move(callbacks));
+        ASSERT_TRUE(session);
+        task::v12::TaskAssignment request;
+        protocol::v12::WriteAssignment(invocation.assignment, originalDeadline, &request);
+        task::v12::BoundTaskResponse response;
+        channel.CallMethod(
+            node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
+            &response, nullptr
+        );
+        ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
+        if (scenario.code == ExecutionCode::kSucceeded) {
+            ASSERT_TRUE(response.has_remaining_timeout());
+            EXPECT_FALSE(response.has_error());
+            EXPECT_GT(response.remaining_timeout(), 0U);
+            EXPECT_LE(response.remaining_timeout(), request.remaining_timeout());
+            EXPECT_LE(response.remaining_timeout(), plugin.requestedTimeout.load());
+            if (scenario.remaining) {
+                const auto latestRemaining =
+                    std::chrono::milliseconds(*scenario.remaining) - std::chrono::milliseconds(scenario.delayMs) + 50ms;
+                EXPECT_LE(response.remaining_timeout(), static_cast<std::uint64_t>(latestRemaining.count()));
+            }
+        } else {
+            EXPECT_FALSE(response.has_remaining_timeout());
+            ASSERT_TRUE(response.has_error());
+            execution_contract::ExecutionFailure failure;
+            std::string message;
+            ASSERT_TRUE(protocol::v12::ReadExecutionError(response.error(), failure, message));
+            EXPECT_EQ(failure.code, scenario.code);
+            EXPECT_EQ(failure.fact, execution_contract::ExecutionFact::kNotStarted);
+        }
+        // 来源只建立握手；完整输入尚未发送，不允许领取执行权或重发插件任务。
+        EXPECT_EQ(plugin.calls.load(), 1);
+        EXPECT_EQ(node.tasks.CaptureDeliverySnapshot().executionClaimed, 0U);
+        // 协议故障撤销本次准确实例；合法缩短和单纯耗时到期不构成插件失联。
+        const bool remainsRegistered = scenario.code != ExecutionCode::kUnavailable;
+        EXPECT_EQ(node.plugins.IsCurrent({pluginEndpoint, instanceId}), remainsRegistered);
+        drain.Run();
+        EXPECT_EQ(source.Snapshot().sessions, 0U);
+        EXPECT_EQ(node.tasks.ActiveTaskCount(), 0U);
+        EXPECT_EQ(files->UsedSize(), 0U);
+    }
 }
 
 class ExecutionInstanceTest : public ::testing::TestWithParam<bool>

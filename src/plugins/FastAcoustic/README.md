@@ -29,6 +29,8 @@ Content-Type: application/json
 
 一次请求对应一个水平方位断面；接收网格按深度主序返回。支持原核 Coherent、Incoherent、
 SemiCoherent TL、垂直发射阵和粗糙海面修正。RAM/KRAKENC、Ray、Arrivals、HFM 与混响事件不属于此操作。
+RunType 缺省为 Coherent。Surface 的 InputType 支持 None、Curve、Linear，尚未支持的 LinearLong 明确拒绝；
+Bottom 的 LinearLong 分段材料仍正常接纳。该限制由 TL 内存接入维护，不扩展外部数值原核。
 Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数值合法性由受控原核维护；
 本执行边界检查编码、正文额度、线程配额和结果网格额度；有界 JSON 解析复用公共框架。
 

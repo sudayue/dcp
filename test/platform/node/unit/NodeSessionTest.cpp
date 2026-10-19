@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -129,6 +130,114 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     auto reserved = m_nodes->ReserveNode(test::TestSelection(), 0);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
     EXPECT_EQ(std::get<NodeReservation>(reserved).Target().pluginInstanceId, test::kReplacementInstanceId);
+}
+
+TEST(NodeSessionSynchronizationTest, UnsweptSameUuidRecoveryRepublishesControlRouteWithoutUnrelatedChanges)
+{
+    std::atomic<std::int64_t> elapsed{0};
+    PluginDirectoryOptions directoryOptions;
+    directoryOptions.heartbeatTimeout = 10ms;
+    directoryOptions.clockNow = [&] { return node_execution::TimePoint{} + std::chrono::milliseconds(elapsed.load()); };
+    PluginDirectory directory(directoryOptions);
+    NodeServiceOptions nodeOptions;
+    nodeOptions.heartbeatTimeout = 1h;
+    nodeOptions.clockNow = directoryOptions.clockNow;
+    NodeService nodes(nodeOptions);
+    const NodeSessionIdentity identity{"127.0.0.1:9200", GenerateUuidV4()};
+    const auto controlId = GenerateUuidV4();
+    std::atomic<int> registrations{0};
+    std::atomic<int> reports{0};
+    std::promise<void> initialReport;
+    std::promise<void> withdrawnReport;
+    std::promise<void> recoveredReport;
+    NodeSessionPorts ports;
+    ports.registerNode = [&](const auto& session, auto capacity) -> std::optional<std::string> {
+        ++registrations;
+        if (!nodes.RegisterNode(session.endpoint, session.instanceId, capacity).accepted) {
+            return std::nullopt;
+        }
+        return controlId;
+    };
+    ports.heartbeat = [&](const auto& session) { return nodes.TouchNode(session); };
+    ports.report = [&](const NodePluginReport& report) {
+        const auto applied = nodes.ApplyReleaseReport(report);
+        EXPECT_TRUE(applied.accepted) << applied.message;
+        if (!applied.accepted) {
+            return false;
+        }
+        switch (++reports) {
+            case 1:
+                initialReport.set_value();
+                break;
+            case 2:
+                withdrawnReport.set_value();
+                break;
+            case 3:
+                recoveredReport.set_value();
+                break;
+            default:
+                ADD_FAILURE() << "插件恢复不应触发额外完整报告";
+                break;
+        }
+        return true;
+    };
+    NodeSession* reportingSession = nullptr;
+    int changes = 0;
+    PluginServiceOptions serviceOptions;
+    serviceOptions.pluginsChangedCallback = [&] {
+        ++changes;
+        reportingSession->NotifyPluginsChanged();
+    };
+    PluginService plugins(serviceOptions, directory);
+    // 一小时的心跳等待不会产生补偿报告；后续报告只能来自正式插件变化通知。
+    NodeSession session({identity, 2, 1h}, std::move(ports));
+    reportingSession = &session;
+    PluginInstanceAdvertisement first;
+    first.instanceId = test::kTestInstanceId;
+    first.instanceName = "同 UUID 恢复实例";
+    first.rpcEndpoint = "127.0.0.1:9201";
+    first.advertisement.definition = test::TestDescriptor();
+    first.advertisement.definition.limits.maxRunning = 1;
+    first.advertisement.definition.limits.maxQueued = 0;
+    first = test::EnabledRegistration(std::move(first));
+    ASSERT_TRUE(plugins.RegisterPlugin(first).IsChanged());
+    ASSERT_TRUE(session.Start([&] { return plugins.InstanceAdvertisements(); }));
+    ASSERT_EQ(initialReport.get_future().wait_for(2s), std::future_status::ready);
+    auto localCredit = plugins.ReserveTarget(test::TestSelection(), 0);
+    ASSERT_TRUE(localCredit);
+    auto reserved = nodes.ReserveNode(test::TestSelection(), 0);
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
+    std::optional<NodeReservation> controlCredit(std::get<NodeReservation>(std::move(reserved)));
+
+    elapsed.store(10);
+    EXPECT_FALSE(plugins.Touch({first.rpcEndpoint, first.instanceId}));
+    auto other = first;
+    other.instanceId = test::kReplacementInstanceId;
+    other.instanceName = "触发撤销报告的独立插件";
+    other.rpcEndpoint = "127.0.0.1:9202";
+    other.advertisement.definition.release.pluginId = "test.other";
+    ASSERT_TRUE(plugins.RegisterPlugin(std::move(other)).IsChanged());
+    ASSERT_EQ(withdrawnReport.get_future().wait_for(2s), std::future_status::ready);
+    const auto withdrawn = nodes.ReserveNode(test::TestSelection(), 0);
+    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(withdrawn));
+    EXPECT_EQ(std::get<ReserveFailure>(withdrawn), ReserveFailure::kNotFound);
+
+    ASSERT_TRUE(plugins.RegisterPlugin(first).IsChanged());
+    ASSERT_EQ(recoveredReport.get_future().wait_for(2s), std::future_status::ready);
+    EXPECT_FALSE(plugins.ReserveTarget(test::TestSelection(), 0));
+    const auto stillReserved = nodes.ReserveNode(test::TestSelection(), 0);
+    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(stillReserved));
+    EXPECT_EQ(std::get<ReserveFailure>(stillReserved), ReserveFailure::kCapacity);
+    localCredit.reset();
+    EXPECT_TRUE(plugins.ReserveTarget(test::TestSelection(), 0));
+    controlCredit.reset();
+    auto recovered = nodes.ReserveNode(test::TestSelection(), 0);
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(recovered));
+    EXPECT_EQ(std::get<NodeReservation>(recovered).Target().pluginInstanceId, first.instanceId);
+    session.Stop();
+    EXPECT_EQ(registrations.load(), 1);
+    EXPECT_EQ(reports.load(), 3);
+    EXPECT_EQ(changes, 3);
 }
 
 TEST(NodeSessionSynchronizationTest, SuppressesEqualReportsButPublishesChangedInstanceMetadata)

@@ -33,7 +33,9 @@ preparedSessionLease 同时拥有会话名额和输入额度；执行机制接�
 
 Compute/Workflow 从静态 enabledOperations 配置取得当前操作的固定结果上限，PluginExecutionBudget 只维护期限、绑定和生命周期。
 子调用不携带结果接收预算；远端按自身固定操作上限返回，中间结果不受父最终结果上限限制。
-工作流结果槽在就绪时拥有 TaskOutcome，在父 activity 消费后保存 ExecutionOutcome。
+工作流结果槽在就绪时拥有 TaskOutcome，普通集合在父 activity 消费后保留完整 ExecutionOutcome，
+直至集合结果交还调用者。惰性窗口在同一派发和等待循环内逐项消费，消费者返回后先销毁剩余正文，
+再释放接收和内存额度，仅保存原真实回执或失败摘要；只读消费、移动和消费异常遵循同一释放顺序。
 无正文阶段用 Stage 枚举表示，不使用阶段与多个 optional 拼接结果状态。
 接收头到达时先预留集合结果真实长度；大结果成为本地文件，取得父 activity 后先记入内存副本额度再读取。
 业务 codec 在父 activity 执行，完成线程不解码；结果槽、取消闭包与实际通信捕获分别持有必要资源。

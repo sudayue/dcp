@@ -51,7 +51,7 @@ public:
         TaskPayloadReceiverFactory receiveResult, TaskDone done
     );
     /** @brief 中转只建立下游握手，不拥有完整输入或结果；正文由 relay 传播背压。
-     * @param contract 已由控制端冻结的合同，成功时按值原样交回，保留实例固定配置和本地期限。
+     * @param contract 已由控制端冻结的合同，成功时保持身份和固定配置，安装并返回只收紧的本跳期限。
      * @return 已绑定合同或握手失败；调用方绑定返回合同后才能开放正文。
      */
     std::variant<TaskStreamContract, TaskReport> OpenStream(

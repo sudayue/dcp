@@ -99,6 +99,8 @@ InvokeChildStream 先经本机验证当前任务绑定和插件 token；combined
 集合 Call 使用 CallOptions 配置并发窗口和失败策略，与单次 Call 共用一个调用端口。
 惰性准备直接返回原始字节，全部子调用继承父执行期限，不提供按次覆盖参数；结果按所选插件固定操作配置限制。
 惰性摘要直接使用 CallItemSummary 的向量（CallSummary 别名），不增加单字段对象或保留已消费的正文。
+每项消费结束后先销毁完整正文，再归还该项接收和内存额度；只读消费者无需主动移动正文。
+普通集合仍持有全部完整结果并累计计费，两种保留规则共用同一派发、等待及取消循环。
 混合实例只有一份 RuntimeAdmission，会话及 maxRetainedInputBytes 同时计入 Compute、Workflow 根输入和集合输入，预留保持到集合及回调捕获
 释放；单集合 maxCallInputBytes 不能替代全局预留。停止查询异常隔离；恢复排队时的根终止也须
 请求未收敛子调用取消并保留 executionMayContinue。输入排空不代表零字节子 RPC 的真实尾部已排空。
@@ -130,6 +132,9 @@ TaskStreamChildRequest 保存待选择约束，TaskStreamContract 保存完整�
 子握手和 Dispatch.open 返回 variant<TaskStreamContract, TaskReport>；适配器通过 BindContract 安装后确认握手，
 没有外部 Context 回写。首次绑定保留原关联、流头长度及已有发布/编码约束，并安装所选实例的固定结果上限，期限只能收紧；
 已有绑定只允许精确匹配，正文开放后拒绝修改。握手剩余期限保守扣除本跳耗时，不刷新原绝对期限。
+控制到执行节点、执行节点到插件的中转均消费应答的实际剩余值；零值、超过实际发出窗口的剩余值或
+本跳耗时耗尽均拒绝。中转专有 BindHandshakeContract 在正文开放前仅收紧期限，身份、编码和容量不变，
+公开 BindContract 的精确重绑规则保持。
 
 | 正文角色 | 必需回调 | 事件与可选责任 |
 |---|---|---|
@@ -232,7 +237,10 @@ Job Registry 的磁盘水位检查与物理删除位于表锁外，时间在取�
 各入口仍独立完成授权和期限复核，真实执行退出与本地调用尾部共同决定资源归还。
 
 Job 状态为 Pending → Running → Publishing → Succeeded/Failed/TimedOut/Cancelled。
-Publishing 是内部结果写入状态，内部查询显示 running，仍保留期限索引；超时扫描可先提交 TimedOut，写入者保留物理资源到退出，迟到写入不能覆盖终态。未派发任务停止时进入失败终态。
+Publishing 是内部结果完成提交状态，内部查询显示 running，仍保留期限索引。
+生产根结果的预留接收与 Finish 可以在 Running 期间写入并同步最终文件；进入 Publishing 后核对元数据并提交，
+非预留正文的 Publish 回退仍可在此阶段写入。两阶段的取消和超时都可先提交终态，写入者保留物理资源到退出，
+迟到写入不能覆盖终态。未派发任务停止时进入失败终态。
 领取完成权、期限竞争和终态提交使用同一 Registry 同步边界，回调不能改写已有终态。
 
 ### 状态和结果分离

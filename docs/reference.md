@@ -394,6 +394,9 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。�
 普通消费者与部署示例在源码仓库 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
 Global 新内存 FastAcoustic 重载与方位共享窗口属于后续阶段，本轮不修改 Global。
 插件支持 Coherent/Incoherent/SemiCoherent TL、垂直阵与粗糙海面；RAM/KRAKENC 留在原调用端。
+RunType 省略时采用 Coherent，与显式指定的结果相同；Ray 不属于此完整 TL 入口。
+Surface 支持 None、Curve、Linear；LinearLong 尚未完整实现，明确返回参数错误，不能静默忽略 Geo。
+Bottom 的 LinearLong 继续支持分段 Geo 参数。
 旧声学业务协议、solve_section 和 plan+task/PB 正文不进入新操作；当前 HTTP calculate 使用原始物理 JSON。
 
 实例模板 plugins/acoustic/conf/example.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、

@@ -54,6 +54,24 @@ void Deliver(ExecutorDone done, ExecutorOutcome result) noexcept
 class CallBatch final
 {
 public:
+    enum class Retention
+    {
+        kFullResult,
+        kConsumedSummary
+    };
+    using Results = std::variant<std::vector<ExecutionOutcome>, CallSummary>;
+
+    static CallItemSummary Summarize(const ExecutionOutcome& outcome)
+    {
+        if (outcome.IsSucceeded()) {
+            return std::get<ExecutionSuccess>(outcome.value).receipt;
+        }
+        const auto& failure = std::get<ExecutionFailure>(outcome.value);
+        return CallFailure{
+            failure.code, outcome.message, failure.diagnostics, failure.externalCode, outcome.ExecutionMayContinue()
+        };
+    }
+
     struct Snapshot
     {
         std::size_t completed;
@@ -164,17 +182,19 @@ public:
         void Consumed(std::size_t index, ExecutionOutcome result)
         {
             std::lock_guard<bthread::Mutex> lock(m_mutex);
-            auto& slot = m_slots[index];
-            if (!slot.HasPhase(Phase::kConsuming)) {
-                throw std::logic_error("Call 结果没有消费权或已被重复消费");
-            }
-            m_resultSize -= slot.retainedSize;
-            m_memorySize -= slot.memorySize;
+            auto& slot = ReleaseConsumed(index);
             slot.retainedSize = result.IsSucceeded() ? std::get<ExecutionSuccess>(result.value).resultData.size() : 0;
             slot.memorySize = slot.retainedSize;
             m_resultSize += slot.retainedSize;
             m_memorySize += slot.memorySize;
             slot.value = std::move(result);
+        }
+        /** @brief 调用方已销毁完整正文；摘要不占结果字节额度。 */
+        void Consumed(std::size_t index, CallItemSummary summary)
+        {
+            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            auto& slot = ReleaseConsumed(index);
+            slot.value = std::move(summary);
         }
         std::vector<ExecutionOutcome> Finish()
         {
@@ -186,6 +206,20 @@ public:
                     result.push_back(std::move(*consumed));
                 } else {
                     result.push_back(ExecutionOutcome::Failed(ExecutionCode::kNotDispatched, "前序子调用失败，未派发"));
+                }
+            }
+            return result;
+        }
+        CallSummary FinishSummaries()
+        {
+            CallSummary result;
+            result.reserve(m_slots.size());
+            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            for (auto& slot : m_slots) {
+                if (auto* summary = std::get_if<CallItemSummary>(&slot.value)) {
+                    result.push_back(std::move(*summary));
+                } else {
+                    result.emplace_back(CallNotDispatched{});
                 }
             }
             return result;
@@ -217,8 +251,8 @@ public:
         };
         struct Slot
         {
-            // TaskOutcome 就绪时拥有本地正文；ExecutionOutcome 表示父 activity 已消费的业务值。
-            std::variant<Phase, TaskOutcome, ExecutionOutcome> value = Phase::kWaiting;
+            // 普通集合保留完整业务值；惰性消费结束后只保留摘要，两者不同时拥有正文。
+            std::variant<Phase, TaskOutcome, ExecutionOutcome, CallItemSummary> value = Phase::kWaiting;
             std::size_t retainedSize = 0;  ///< 此槽位仍持有的完整结果容量，单位字节。
             std::size_t memorySize = 0;    ///< 此槽位当前持有的结果内存容量，单位字节。
             bool HasPhase(Phase expected) const
@@ -227,6 +261,19 @@ public:
                 return phase && *phase == expected;
             }
         };
+        /** @brief 调用方持有结果锁；实际正文已销毁或即将交给完整结果槽。 */
+        Slot& ReleaseConsumed(std::size_t index)
+        {
+            auto& slot = m_slots[index];
+            if (!slot.HasPhase(Phase::kConsuming)) {
+                throw std::logic_error("Call 结果没有消费权或已被重复消费");
+            }
+            m_resultSize -= slot.retainedSize;
+            m_memorySize -= slot.memorySize;
+            slot.retainedSize = 0;
+            slot.memorySize = 0;
+            return slot;
+        }
         static TaskOutcome LocalOutcome(ExecutionOutcome result)
         {
             if (!result.IsSucceeded()) {
@@ -291,9 +338,10 @@ public:
         bool m_abandoned = false;
     };
 
-    CallBatch(std::size_t count, std::size_t resultLimit)
+    CallBatch(std::size_t count, std::size_t resultLimit, Retention retention)
         : m_replies(std::make_shared<Replies>(count, resultLimit))
         , m_cancellations(count)
+        , m_retention(retention)
     {
     }
     const std::shared_ptr<Replies>& CompletionState() const { return m_replies; }
@@ -336,21 +384,41 @@ public:
         auto ready = m_replies->TakeReady(m_submitted);
         bool accepted = true;
         for (auto& item : ready) {
-            auto outcome = m_replies->Materialize(item.index, std::move(item.outcome));
-            const bool current = consume(item.index, outcome) && outcome.IsSucceeded();
-            accepted = accepted && current;
-            m_replies->Consumed(item.index, std::move(outcome));
+            std::optional<CallItemSummary> summary;
+            {
+                auto outcome = m_replies->Materialize(item.index, std::move(item.outcome));
+                if (m_retention == Retention::kConsumedSummary) {
+                    // 消费者可移动整个结果；真实回执必须在交付业务之前保存。
+                    summary.emplace(Summarize(outcome));
+                }
+                const bool current = consume(item.index, outcome) && outcome.IsSucceeded();
+                accepted = accepted && current;
+                if (!summary) {
+                    m_replies->Consumed(item.index, std::move(outcome));
+                }
+            }
+            if (summary) {
+                // 完整正文及其字符串容量先在锁外销毁，再允许下一项接收使用该额度。
+                m_replies->Consumed(item.index, std::move(*summary));
+            }
         }
         return accepted;
     }
     void Abandon() { m_replies->Abandon(); }
-    std::vector<ExecutionOutcome> Finish() { return m_replies->Finish(); }
+    Results Finish()
+    {
+        if (m_retention == Retention::kConsumedSummary) {
+            return m_replies->FinishSummaries();
+        }
+        return m_replies->Finish();
+    }
 
 private:
     // 取消闭包可能拥有客户端 Call，而 Call 回调拥有 Replies；父会话独占闭包避免形成拥有环。
     // 异步回复只保活结果及输入捕获，不能延长父会话的取消责任。
     std::shared_ptr<Replies> m_replies;
     std::vector<WorkflowCancellation> m_cancellations;
+    const Retention m_retention;
     std::size_t m_submitted = 0;
     std::size_t m_observed = 0;
 };
@@ -496,9 +564,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             }
         }
 
-        std::vector<ExecutionOutcome> Call(
+        CallBatch::Results Call(
             std::vector<WorkflowCall> invocations, CallOptions options, WorkflowContext::CallObserver consume,
-            std::shared_ptr<InputReservation> preparedReservation = {}
+            std::shared_ptr<InputReservation> preparedReservation = {},
+            CallBatch::Retention retention = CallBatch::Retention::kFullResult
         )
         {
             if (StopRequested()) {
@@ -533,10 +602,18 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 for (std::size_t index = 0; index < inputs.invocations.size(); ++index) {
                     rejected.push_back(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "工作流输入保留总额已满"));
                 }
+                if (retention == CallBatch::Retention::kConsumedSummary) {
+                    CallSummary summaries;
+                    summaries.reserve(rejected.size());
+                    for (const auto& outcome : rejected) {
+                        summaries.push_back(CallBatch::Summarize(outcome));
+                    }
+                    return summaries;
+                }
                 return rejected;
             }
             auto& calls = inputs.invocations;
-            CallBatch batch(calls.size(), owner->options.maxBatchResultSize);
+            CallBatch batch(calls.size(), owner->options.maxBatchResultSize, retention);
             const auto completionState = batch.CompletionState();
             bool stopPending = false;
             while (batch.IsPending(stopPending)) {
@@ -734,28 +811,19 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 if (stopped) {
                     break;
                 }
-                auto outcomes = Call(
+                auto outcomes = std::get<CallSummary>(Call(
                     std::move(inputs), options,
                     [&](std::size_t index, ExecutionOutcome& outcome) {
                         const bool accepted = consume(indices[index], outcome);
                         stopped = stopped || (!accepted && options.failurePolicy == CallFailurePolicy::kStopPending);
                         return accepted;
                     },
-                    std::move(reservation)
-                );
+                    std::move(reservation), CallBatch::Retention::kConsumedSummary
+                ));
                 for (std::size_t index = 0; index < outcomes.size(); ++index) {
-                    stopped = stopped || (!outcomes[index].IsSucceeded() &&
+                    stopped = stopped || (std::holds_alternative<CallFailure>(outcomes[index]) &&
                                           options.failurePolicy == CallFailurePolicy::kStopPending);
-                    // 惰性消费已转交业务字节，摘要只保留回执或失败，不能伪造空载荷成功结果。
-                    if (outcomes[index].IsSucceeded()) {
-                        results[indices[index]] = std::get<ExecutionSuccess>(outcomes[index].value).receipt;
-                    } else if (outcomes[index].Code() != ExecutionCode::kNotDispatched) {
-                        const auto& failure = std::get<ExecutionFailure>(outcomes[index].value);
-                        results[indices[index]] = CallFailure{
-                            failure.code, outcomes[index].message, failure.diagnostics, failure.externalCode,
-                            outcomes[index].ExecutionMayContinue()
-                        };
-                    }
+                    results[indices[index]] = std::move(outcomes[index]);
                 }
             }
             return results;
@@ -787,7 +855,11 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             WorkflowContext context(
                 [this](
                     std::vector<WorkflowCall> invocations, CallOptions options, WorkflowContext::CallObserver consume
-                ) { return Call(std::move(invocations), options, std::move(consume)); },
+                ) {
+                    return std::get<std::vector<ExecutionOutcome>>(
+                        Call(std::move(invocations), options, std::move(consume))
+                    );
+                },
                 [this] { return StopRequested(); },
                 [this](WorkflowProgress progress) {
                     if (StopRequested()) {

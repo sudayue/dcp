@@ -150,6 +150,48 @@ TEST_F(FastAcousticPluginTest, RejectsWrongContractMalformedAndUnsupportedMode)
     EXPECT_TRUE(m_plugin.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 
+TEST_F(FastAcousticPluginTest, MissingRunTypeUsesCoherentWithoutChangingRequestBody)
+{
+    PluginExecutionContext context;
+    auto input = ReadFixture();
+    auto explicitResult = m_plugin.executor->Execute(MakeRequest(input.dump()), context);
+    ASSERT_TRUE(explicitResult.IsSucceeded()) << explicitResult.message;
+    input.erase("RunType");
+    const auto request = MakeRequest(input.dump());
+    const auto originalBody = request.inputData;
+    auto implicitResult = m_plugin.executor->Execute(request, context);
+    ASSERT_TRUE(implicitResult.IsSucceeded()) << implicitResult.message;
+    EXPECT_EQ(std::move(implicitResult).TakeResultData(), std::move(explicitResult).TakeResultData());
+    EXPECT_EQ(request.inputData, originalBody);
+}
+
+TEST_F(FastAcousticPluginTest, RejectsSurfaceLongAndPreservesBottomLong)
+{
+    PluginExecutionContext context;
+    auto input = ReadFixture();
+    auto reference = m_plugin.executor->Execute(MakeRequest(input.dump()), context);
+    ASSERT_TRUE(reference.IsSucceeded()) << reference.message;
+    auto& bottom = input["Boudnary"]["Bottom"];
+    bottom["InputType"] = "LinearLong";
+    bottom["Geo"] = {
+        {"AlphaR", {1800.0, 1800.0}},
+        {"AlphaI", {0.5, 0.5}},
+        {"BetaR", {0.0, 0.0}},
+        {"BetaI", {0.0, 0.0}},
+        {"Density", {1.8, 1.8}}
+    };
+    auto supported = m_plugin.executor->Execute(MakeRequest(input.dump()), context);
+    ASSERT_TRUE(supported.IsSucceeded()) << supported.message;
+    EXPECT_EQ(std::move(supported).TakeResultData(), std::move(reference).TakeResultData());
+    auto surface = bottom;
+    surface["halfspace"]["Depth"] = 0.0;
+    surface["Shape"]["Depth"] = {0.0, 0.0};
+    input["Boudnary"]["Surface"] = std::move(surface);
+    const auto rejected = m_plugin.executor->Execute(MakeRequest(input.dump()), context);
+    EXPECT_EQ(rejected.Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_NE(rejected.message.find("Surface"), std::string::npos);
+}
+
 TEST_F(FastAcousticPluginTest, EnforcesGridResultWorkAndDomLimits)
 {
     PluginExecutionContext context;

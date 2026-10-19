@@ -167,7 +167,7 @@ const char* CheckBoundary(const Json& boundary)
     return nullptr;
 }
 
-FastAcousticStatus ValidateInput(const Json& input, std::size_t limit, std::string& message)
+FastAcousticStatus ValidateInput(const Json& input, std::size_t limit, Run_Mode& runMode, std::string& message)
 {
     if (!input.is_object()) {
         message = "Bellhop 请求必须是 JSON 对象";
@@ -176,8 +176,8 @@ FastAcousticStatus ValidateInput(const Json& input, std::size_t limit, std::stri
     std::size_t domBytes = 0;
     const auto domStatus = MeasureDom(input, domBytes, limit);
     if (domStatus != FastAcousticStatus::kSucceeded) {
-        message = domStatus == FastAcousticStatus::kInvalidArgument
-            ? "Bellhop JSON 嵌套超过 64 层" : "Bellhop 请求超过工作内存预算";
+        message = domStatus == FastAcousticStatus::kInvalidArgument ? "Bellhop JSON 嵌套超过 64 层"
+                                                                    : "Bellhop 请求超过工作内存预算";
         return domStatus;
     }
     // DOM、解析时临时向量、持有模型及 SSP 预处理矩阵同时存活；每节点预算覆盖其副本。
@@ -187,7 +187,13 @@ FastAcousticStatus ValidateInput(const Json& input, std::size_t limit, std::stri
         return FastAcousticStatus::kUnavailable;
     }
     const auto mode = input.value("RunType", std::string("Coherent"));
-    if (mode != "Coherent" && mode != "Incoherent" && mode != "SemiCoherent") {
+    if (mode == "Coherent") {
+        runMode = Run_Mode::MODE_C_Coherent_TL;
+    } else if (mode == "Incoherent") {
+        runMode = Run_Mode::MODE_I_Incoherent_TL;
+    } else if (mode == "SemiCoherent") {
+        runMode = Run_Mode::MODE_S_SemiCoherent_TL;
+    } else {
         message = "Bellhop 仅支持完整 TL 场模式";
         return FastAcousticStatus::kInvalidArgument;
     }
@@ -301,6 +307,10 @@ FastAcousticStatus ValidateInput(const Json& input, std::size_t limit, std::stri
     const auto& boundary = input.at("Boudnary");
     if (const auto* error = CheckBoundary(boundary.at("Surface"))) {
         message = error;
+        return FastAcousticStatus::kInvalidArgument;
+    }
+    if (boundary.at("Surface").at("InputType") == "LinearLong") {
+        message = "Bellhop Surface 尚不支持 LinearLong 分段材料";
         return FastAcousticStatus::kInvalidArgument;
     }
     if (const auto* error = CheckBoundary(boundary.at("Bottom"))) {
@@ -474,12 +484,15 @@ FastAcousticStatus FastAcousticLocal(
         if (status != FastAcousticStatus::kSucceeded) {
             return status;
         }
-        status = ValidateInput(input, control.maxWorkBytes, message);
+        Run_Mode runMode{};
+        status = ValidateInput(input, control.maxWorkBytes, runMode, message);
         if (status != FastAcousticStatus::kSucceeded) {
             return status;
         }
         bhc_interface interface(pool);
         interface.from_json_value(input);
+        // TL 接入按同一次解析得到的模式执行，不沿用通用原核的 Ray 默认。
+        interface.set_RunMode(runMode);
         const int requested = input.value("NumThreads", 1);
         interface.setNumThreads(std::min(requested, static_cast<int>(pool.Size())));
         interface.params->executionControl = &control;

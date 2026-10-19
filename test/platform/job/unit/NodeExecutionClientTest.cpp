@@ -2,9 +2,11 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -119,10 +121,14 @@ public:
             m_streams.Accept(*static_cast<brpc::Controller*>(raw), std::move(contract), std::move(callbacks));
         EXPECT_TRUE(session);
 
-        if (session && !invalidPublicationResponse) {
-            response->set_remaining_timeout(request->remaining_timeout());
+        if (publicationDelay > 0) {
+            bthread_usleep(static_cast<long long>(publicationDelay) * 1000);
         }
-        if (!invalidPublicationResponse) {
+        if (session && !invalidPublicationResponse) {
+            const auto remaining = acceptedRemaining.value_or(request->remaining_timeout());
+            response->set_remaining_timeout(expandedDeadline ? request->remaining_timeout() + 1000 : remaining);
+        }
+        if (!invalidPublicationResponse && losePublicationReply) {
             static_cast<brpc::Controller*>(raw)->SetFailed(brpc::EEOF, "发布已接纳后丢失应答");
         }
     }
@@ -160,6 +166,10 @@ public:
     bool wrongTask = false;
     bool invalidQueryResponse = false;
     bool invalidPublicationResponse = false;
+    bool losePublicationReply = true;
+    bool expandedDeadline = false;
+    std::optional<std::uint64_t> acceptedRemaining;
+    int publicationDelay = 0;
     int queryDelay = 0;
     execution_contract::ExecutionPhase phase = execution_contract::ExecutionPhase::kDrained;
     std::atomic<int> publications{0};
@@ -170,10 +180,106 @@ public:
     std::string queriedNodeId;
     std::promise<void> queryEntered;
     std::shared_future<void> queryRelease;
+    void CloseStreams() { m_streams.Close(); }
+    bool WaitDrained(std::chrono::milliseconds timeout) { return m_streams.WaitDrained(timeout); }
 
 private:
     PluginDefinition m_definition;
     TaskStream m_streams;
+    brpc::Server m_server;
+};
+
+/** @brief 接受真实上游流后调用正式 OpenStream，只观察握手，不发送输入。 */
+class DeadlinePublicationRelay final : public node::v12::NodeExecutionService
+{
+public:
+    DeadlinePublicationRelay(NodeDispatchTarget target, std::chrono::steady_clock::time_point deadline)
+        : m_target(std::move(target))
+        , m_deadline(deadline)
+    {
+        if (m_server.AddService(this, brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
+            m_server.Start("127.0.0.1:0", nullptr) != 0) {
+            throw std::runtime_error("握手期限中转测试服务启动失败");
+        }
+    }
+    ~DeadlinePublicationRelay() override
+    {
+        Close();
+        m_server.Stop(0);
+        m_server.Join();
+        test::RequireTestDrain(WaitDrained(3s), "握手期限中转流");
+    }
+    std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
+    void Close() { m_relay.Close(); }
+    bool WaitDrained(std::chrono::milliseconds timeout) { return m_relay.WaitDrained(timeout); }
+    void PublishTask(
+        google::protobuf::RpcController* raw, const task::v12::TaskAssignment* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard completion(done);
+        ++publications;
+        std::string error;
+        auto metadata = protocol::v12::ReadAssignment(*request, error);
+        const auto inputSize = TaskStream::ReadInputSize(
+            *static_cast<brpc::Controller*>(raw), m_target.descriptor.limits.maxInputSize, error
+        );
+        if (!metadata || !inputSize) {
+            raw->SetFailed("握手期限中转输入非法：" + error);
+            return;
+        }
+        TaskStreamContract contract;
+        contract.request = {
+            metadata->requestId, *inputSize, m_target.descriptor.limits.maxInputSize,
+            m_target.descriptor.limits.maxResultSize, m_deadline
+        };
+        contract.selection = metadata->selection;
+        contract.pluginInstanceId = metadata->binding.pluginInstanceId;
+        contract.inputEncoding = PayloadEncoding::kProtobuf;
+        contract.outputEncoding = PayloadEncoding::kProtobuf;
+        TaskRelayCallbacks callbacks;
+        callbacks.complete = [](TaskReport) {};
+        auto session = m_relay.Accept(*static_cast<brpc::Controller*>(raw), contract, std::move(callbacks));
+        if (!session) {
+            raw->SetFailed("握手期限中转无法接纳上游流");
+            return;
+        }
+        auto opened = m_client.OpenStream(m_target, std::move(*metadata), *session, contract);
+        observed.set_value(opened);
+        if (const auto* failure = std::get_if<TaskReport>(&opened)) {
+            Reject(*session, *failure, *response);
+            return;
+        }
+        auto bound = std::get<TaskStreamContract>(std::move(opened));
+        if (!session->BindContract(bound) || !session->ConfirmHandshake()) {
+            Reject(*session, TaskReport::Failed(ExecutionCode::kNotDispatched, "握手期限中转合同未绑定"), *response);
+            return;
+        }
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   bound.request.deadline - std::chrono::steady_clock::now()
+        )
+                                   .count();
+        if (remaining <= 0) {
+            Reject(*session, TaskReport::Failed(ExecutionCode::kTimeout, "握手期限中转已经到期"), *response);
+            return;
+        }
+        response->set_remaining_timeout(static_cast<std::uint64_t>(remaining));
+    }
+    std::atomic<int> publications{0};
+    std::promise<std::variant<TaskStreamContract, TaskReport>> observed;
+
+private:
+    static void Reject(TaskRelay::Session& session, const TaskReport& failure, task::v12::BoundTaskResponse& response)
+    {
+        session.RejectHandshake(failure);
+        protocol::v12::WriteExecutionError(
+            std::get<execution_contract::ExecutionFailure>(failure.value), failure.message, response.mutable_error()
+        );
+    }
+    NodeDispatchTarget m_target;
+    std::chrono::steady_clock::time_point m_deadline;
+    NodeExecutionClient m_client;
+    TaskRelay m_relay;
     brpc::Server m_server;
 };
 
@@ -251,6 +357,119 @@ protected:
     std::unique_ptr<TaskStream> m_streams;
     test::WorkerTaskTestServer m_server;
 };
+
+TEST_F(NodeExecutionClientTest, OpenStreamConsumesPublicationDeadlineWithoutSendingInputOrRepublishing)
+{
+    struct DeadlineCase
+    {
+        const char* name;
+        std::optional<std::uint64_t> remaining;
+        int delayMs;
+        bool expand;
+        ExecutionCode code;
+    };
+    const std::array<DeadlineCase, 5> cases{{
+        {"短期限包含本跳耗时", 1000, 200, false, ExecutionCode::kSucceeded},
+        {"原期限不得扩大", std::nullopt, 30, false, ExecutionCode::kSucceeded},
+        {"零期限拒绝", 0, 0, false, ExecutionCode::kTransportFailure},
+        {"扩大期限拒绝", std::nullopt, 0, true, ExecutionCode::kTransportFailure},
+        {"合法期限已由往返耗尽", 10, 100, false, ExecutionCode::kTimeout},
+    }};
+    for (const auto& scenario : cases) {
+        SCOPED_TRACE(scenario.name);
+        PublicationConfirmationService downstream(m_files);
+        downstream.losePublicationReply = false;
+        downstream.acceptedRemaining = scenario.remaining;
+        downstream.publicationDelay = scenario.delayMs;
+        downstream.expandedDeadline = scenario.expand;
+        auto target = Target();
+        target.endpoint = downstream.Endpoint();
+        const auto originalDeadline = std::chrono::steady_clock::now() + 3s;
+        DeadlinePublicationRelay upstream(target, originalDeadline);
+        auto observed = upstream.observed.get_future();
+        TaskStream source(TaskStreamOptions{m_files});
+        test::ScopeExit cleanup([&] {
+            source.Close();
+            upstream.Close();
+            downstream.CloseStreams();
+            test::RequireTestDrain(source.WaitDrained(3s), "握手期限来源流");
+            test::RequireTestDrain(upstream.WaitDrained(3s), "握手期限中转流");
+            test::RequireTestDrain(downstream.WaitDrained(3s), "握手期限节点流");
+        });
+        auto invocation = test::TestInvocation("{}");
+        const auto taskId = GenerateUuidV4();
+        invocation.assignment.binding = {
+            taskId, taskId, GenerateUuidV4(), target.nodeInstanceId, target.pluginInstanceId
+        };
+        invocation.deadline = originalDeadline;
+        TaskStreamContract contract;
+        contract.request = {
+            invocation.assignment.requestId, 2U, target.descriptor.limits.maxInputSize,
+            target.descriptor.limits.maxResultSize, originalDeadline
+        };
+        contract.selection = invocation.assignment.selection;
+        contract.pluginInstanceId = target.pluginInstanceId;
+        contract.inputEncoding = PayloadEncoding::kProtobuf;
+        contract.outputEncoding = PayloadEncoding::kProtobuf;
+        brpc::Channel channel;
+        brpc::ChannelOptions options;
+        options.max_retry = 0;
+        options.timeout_ms = 3000;
+        ASSERT_EQ(channel.Init(upstream.Endpoint().c_str(), &options), 0);
+        brpc::Controller controller;
+        controller.set_timeout_ms(3000);
+        controller.set_max_retry(0);
+        controller.set_backup_request_ms(-1);
+        TaskStreamSourceCallbacks callbacks;
+        callbacks.complete = [](TaskOutcome) {};
+        auto session = source.Create(controller, contract, std::move(invocation.input), std::move(callbacks));
+        ASSERT_TRUE(session);
+        task::v12::TaskAssignment request;
+        protocol::v12::WriteAssignment(invocation.assignment, originalDeadline, &request);
+        task::v12::BoundTaskResponse response;
+        channel.CallMethod(
+            node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
+            &response, nullptr
+        );
+        ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
+        ASSERT_EQ(observed.wait_for(0ms), std::future_status::ready);
+        const auto opened = observed.get();
+        if (scenario.code == ExecutionCode::kSucceeded) {
+            ASSERT_TRUE(std::holds_alternative<TaskStreamContract>(opened));
+            ASSERT_TRUE(response.has_remaining_timeout());
+            EXPECT_FALSE(response.has_error());
+            const auto& bound = std::get<TaskStreamContract>(opened);
+            EXPECT_LE(bound.request.deadline, originalDeadline);
+            EXPECT_EQ(bound.request.requestId, contract.request.requestId);
+            EXPECT_EQ(bound.selection, contract.selection);
+            EXPECT_EQ(bound.pluginInstanceId, contract.pluginInstanceId);
+            if (scenario.remaining) {
+                const auto latestRemaining =
+                    std::chrono::milliseconds(*scenario.remaining) - std::chrono::milliseconds(scenario.delayMs) + 50ms;
+                EXPECT_LE(response.remaining_timeout(), static_cast<std::uint64_t>(latestRemaining.count()));
+                EXPECT_LE(bound.request.deadline - std::chrono::steady_clock::now(), latestRemaining);
+            }
+        } else {
+            ASSERT_TRUE(std::holds_alternative<TaskReport>(opened));
+            EXPECT_EQ(std::get<TaskReport>(opened).Code(), scenario.code);
+            EXPECT_FALSE(response.has_remaining_timeout());
+            ASSERT_TRUE(response.has_error());
+            execution_contract::ExecutionFailure failure;
+            std::string message;
+            ASSERT_TRUE(protocol::v12::ReadExecutionError(response.error(), failure, message));
+            EXPECT_EQ(failure.code, scenario.code);
+        }
+        // 故意不调用 StartInput；观察握手不会产生正文、执行或透明重发。
+        EXPECT_EQ(upstream.publications.load(), 1);
+        EXPECT_EQ(downstream.publications.load(), 1);
+        EXPECT_EQ(downstream.executions.load(), 0);
+        EXPECT_EQ(downstream.queries.load(), scenario.code == ExecutionCode::kTransportFailure ? 1 : 0);
+        cleanup.Run();
+        EXPECT_EQ(source.Snapshot().sessions, 0U);
+        EXPECT_EQ(m_files->UsedSize(), 0U);
+    }
+}
+
 TEST_F(NodeExecutionClientTest, EvictionPreservesBorrowedChannelAndLateFailureCannotEvictReplacement)
 {
     NodeExecutionClient client;

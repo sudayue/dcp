@@ -81,7 +81,8 @@ public:
     ) const;
     /** @brief 惰性窗口；准备和消费串行运行于父 activity，通信回调不保存业务闭包。
      * consume 返回失败或抛异常时记录该项；StopPending 阻止随后派发。
-     * 摘要只保留失败、真实回执或未派发状态，不保存第二份结果正文。
+     * 消费者可以只读或移动结果；返回后运行时销毁剩余正文，再归还窗口结果额度。
+     * 摘要只保留失败、真实回执或未派发状态；消费者自行移走的正文由消费者管理。
      */
     CallSummary Call(
         std::string_view operation, std::size_t count, InputPreparer prepare, ResultConsumer consume,

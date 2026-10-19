@@ -200,8 +200,8 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                 ExecutionCode::kUnavailable, "无法建立固定节点的流通道", execution_contract::ExecutionFact::kNotStarted
             );
         }
-        const auto remaining =
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        const auto startedAt = std::chrono::steady_clock::now();
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - startedAt).count();
         if (remaining <= 0) {
             return failure(
                 ExecutionCode::kTimeout, "执行节点流握手前期限已过", execution_contract::ExecutionFact::kNotStarted
@@ -237,11 +237,13 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                  std::move(classified.outcome.message)}
             );
         }
-        if (response.has_remaining_timeout() == response.has_error()) {
+        if (response.has_remaining_timeout() == response.has_error() ||
+            (response.has_remaining_timeout() &&
+             (response.remaining_timeout() == 0 || response.remaining_timeout() > request.remaining_timeout()))) {
             return ConfirmFailedPublication(
                 channel, metadata.binding.taskId, target.nodeInstanceId, deadline,
                 failure(
-                    ExecutionCode::kTransportFailure, "执行节点流握手响应版本或结果组合非法",
+                    ExecutionCode::kTransportFailure, "执行节点流握手响应组合或期限非法",
                     execution_contract::ExecutionFact::kMayContinue
                 )
             );
@@ -259,6 +261,18 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                 );
             }
             return TaskReport{std::move(rejected), std::move(message)};
+        }
+        contract.request.deadline = TightenTaskDeadline(deadline, startedAt, response.remaining_timeout());
+        if (contract.request.deadline <= std::chrono::steady_clock::now()) {
+            return failure(
+                ExecutionCode::kTimeout, "执行节点流握手结束时期限已过", execution_contract::ExecutionFact::kNotStarted
+            );
+        }
+        if (!relay.BindHandshakeContract(contract)) {
+            return failure(
+                ExecutionCode::kNotDispatched, "执行节点流握手期间合同失效或流已关闭",
+                execution_contract::ExecutionFact::kNotStarted
+            );
         }
         return contract;
     } catch (const std::exception& error) {

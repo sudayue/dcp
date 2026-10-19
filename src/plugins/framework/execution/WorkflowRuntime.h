@@ -37,7 +37,7 @@ struct WorkflowRuntimeOptions
     /// 单次集合输入上限，单位字节；仍须在 maxRetainedInputSize 中取得实际预留。
     std::size_t maxCallInputSize = 64 * 1024 * 1024;
     std::size_t maxResultSize = 256 * 1024 * 1024;  ///< 单次结果容量上限，单位字节。
-    /// 当前尚未消费的结果真实长度上限，单位字节；文件结果也按完整长度计费。
+    /// 当前仍保留完整正文的结果总长度上限，单位字节；文件结果也按完整长度计费。
     std::size_t maxBatchResultSize = 256 * 1024 * 1024;
     std::size_t maxBatchCalls = 1024;
     std::size_t maxCallWindow = 4;

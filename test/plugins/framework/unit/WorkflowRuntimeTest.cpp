@@ -533,6 +533,144 @@ TEST(WorkflowRuntimeTest, LazyCollectAllPreservesOutOfOrderReceiptsWithoutAccumu
     EXPECT_EQ(issued, 5U);
 }
 
+enum class LazyConsumption
+{
+    kReadOnly,
+    kMove,
+    kThrow,
+    kStopAfterConsumption
+};
+
+class LazyResultRetentionTest : public ::testing::TestWithParam<LazyConsumption>
+{
+};
+
+TEST_P(LazyResultRetentionTest, ConsumedItemReleasesItsBytesBeforeAnotherWindowReplyArrives)
+{
+    const auto consumption = GetParam();
+    auto activity = std::make_shared<RuntimeActivity>(1);
+    std::promise<ExecutionDone> firstReply;
+    std::promise<ExecutionDone> secondReply;
+    auto firstPending = firstReply.get_future();
+    auto secondPending = secondReply.get_future();
+    ExecutionDone first;
+    ExecutionDone second;
+    std::promise<void> firstConsumed;
+    auto consumed = firstConsumed.get_future();
+    std::atomic<int> consumptions{0};
+    std::atomic<int> cancellations{0};
+    dcp::plugin::WorkflowRuntimeOptions options;
+    options.maxBatchResultSize = 1;
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+        const auto summary =
+            context.ForPlugin("test.workflow")
+                .Call(
+                    "solve", 2,
+                    [](std::size_t index) -> dcp::plugin::CallResult<std::string> { return std::to_string(index); },
+                    [&](std::size_t index, ExecutionOutcome&& outcome) -> std::optional<dcp::plugin::CallFailure> {
+                        ++consumptions;
+                        EXPECT_EQ(activity->Active(), 1U);
+                        if (!outcome.IsSucceeded()) {
+                            return dcp::plugin::CallFailure{outcome.Code(), outcome.message, {}};
+                        }
+                        EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).resultData, std::to_string(index + 1));
+                        if (consumption == LazyConsumption::kMove) {
+                            auto owned = std::move(outcome);
+                            EXPECT_TRUE(owned.IsSucceeded());
+                        }
+                        if (index == 0) {
+                            firstConsumed.set_value();
+                            if (consumption == LazyConsumption::kThrow) {
+                                throw std::runtime_error("首项消费失败");
+                            }
+                        }
+                        return std::nullopt;
+                    },
+                    {2, CallFailurePolicy::kCollectAll}
+                );
+        if (consumption == LazyConsumption::kThrow) {
+            EXPECT_EQ(std::get<dcp::plugin::CallFailure>(summary[0]).code, ExecutionCode::kExecutionFailed);
+        } else {
+            EXPECT_EQ(
+                std::get<dcp::execution_contract::ExecutionReceipt>(summary[0]).pluginInstanceId,
+                "11111111-1111-4111-8111-111111111111"
+            );
+        }
+        EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(summary[1]));
+        return Success("已逐项归还额度");
+    });
+    WorkflowRuntime runtime(
+        std::move(handler), activity,
+        WithChildCalls(
+            [&](BoundExecution invocation, ExecutionDone done) {
+                if (dcp::test::PayloadBytes(invocation.input) == "0") {
+                    firstReply.set_value(std::move(done));
+                } else {
+                    secondReply.set_value(std::move(done));
+                }
+                return dcp::plugin::WorkflowCancellation{[&cancellations] { ++cancellations; }};
+            },
+            options
+        )
+    );
+    dcp::test::ScopeExit drain([&] {
+        runtime.RequestStop();
+        if (firstPending.valid() && firstPending.wait_for(0ms) == std::future_status::ready) {
+            first = firstPending.get();
+        }
+        if (secondPending.valid() && secondPending.wait_for(0ms) == std::future_status::ready) {
+            second = secondPending.get();
+        }
+        first = {};
+        second = {};
+        dcp::test::RequireTestDrain(runtime.WaitStopped(), "惰性结果消费回归");
+    });
+    auto result = Submit(runtime, "lazy");
+    ASSERT_EQ(firstPending.wait_for(1s), std::future_status::ready);
+    ASSERT_EQ(secondPending.wait_for(1s), std::future_status::ready);
+    first = firstPending.get();
+    second = secondPending.get();
+    first(Success("1"));
+    first = {};
+    ASSERT_EQ(consumed.wait_for(1s), std::future_status::ready);
+    // 消费者返回且父会话重新让出 activity 后才交付第二项，固定旧正文跨等待保留的窗口。
+    const auto waitingBy = std::chrono::steady_clock::now() + 1s;
+    while (runtime.Snapshot().waiting == 0 && std::chrono::steady_clock::now() < waitingBy) {
+        std::this_thread::yield();
+    }
+    ASSERT_EQ(runtime.Snapshot().waiting, 1U);
+    if (consumption == LazyConsumption::kStopAfterConsumption) {
+        runtime.RequestStop();
+        ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+        EXPECT_EQ(result.get().Code(), ExecutionCode::kUnavailable);
+        EXPECT_EQ(consumptions.load(), 1);
+        EXPECT_GT(cancellations.load(), 0);
+        // 父业务已退出，未返回调用的捕获仍拥有两项输入预留；迟到回复只接触独立回复状态。
+        EXPECT_EQ(runtime.Snapshot().inputSize, 2U);
+        second(Success("2"));
+        second = {};
+        EXPECT_TRUE(runtime.WaitStopped());
+        EXPECT_EQ(consumptions.load(), 1);
+        EXPECT_EQ(runtime.Snapshot().inputSize, 0U);
+        return;
+    }
+    second(Success("2"));
+    second = {};
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(consumptions.load(), 2);
+    runtime.RequestStop();
+    EXPECT_TRUE(runtime.WaitStopped());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    LazyConsumers, LazyResultRetentionTest,
+    ::testing::Values(
+        LazyConsumption::kReadOnly, LazyConsumption::kMove, LazyConsumption::kThrow,
+        LazyConsumption::kStopAfterConsumption
+    )
+);
+
 TEST(WorkflowRuntimeTest, LazyCallTerminationDoesNotLendStackCallbacksToLateReply)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);

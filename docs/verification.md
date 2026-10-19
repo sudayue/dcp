@@ -1,5 +1,37 @@
 # DCP 验证约定
 
+## 2026-10-19：架构审查报告修订及剩余问题实施
+
+基线 `5aedff09`，VERSION 1.6.1、HTTP v4/RPC v12、C++17；用户授权修订方案并执行。
+范围与当前裁决见[修订报告](<DCP 架构与代码审查报告及整改方案.md>)文首，旧 408a6242 记录保留历史含义。
+F08/F09/F10、F13 中转遗漏已修复，F02/F06 回归与 F03 文档已补齐；C01 保留 ResultWriter/Publish 回退。
+resources/fastaf 仅修改根 FastAcoustic.cpp 的已有 TL 接入及说明，未修改其 src/include 内部原核或 Global。
+
+本轮证据根为 `build/verification/report-remediation-2026-10-19/`，聚合入口 `final-validation.json`。
+各 JSON 保存完整 argv、目标、退出码、环境及执行前后源码摘要；不是对上轮结果的引用。
+
+| 实际命令/范围 | 结果 | 证据 |
+|---|---|---|
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug` 与 release；配置内按当前目录构建所选 78 个消费者 | 正式程序与消费者均构建通过 | debug-production-build.json、debug-final.json、release-final.json |
+| `python3 scripts/run_tests.py debug --suite contracts --suite infra --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 1`；同样运行 release | 两配置各完整所选 95/95，155.14/141.54 秒；源码无漂移 | 两个 selection.json、final.json、final-tests.log |
+| 既有 `build/fast-acoustic-asan` 精确构建/CTest 十目标 | 整体 10/10，32.01 秒；启用 ASan/UBSan/LSan，源码无漂移 | asan-final.json、asan-final-build.log、asan-final-tests.log |
+| 显式选择 17 份修改的 C++ 文件执行 LLVM18 格式检查，`git diff --check` | 通过；外部根接入单独选择，不扩展外部算法范围 | format-selection.json、format-final.json/.log |
+| 项目 tidy 入口检查 NodeExecutionClient、NodeExecutionRpc、TaskStream、WorkflowRuntime；单独检查 FastAcoustic 根接入 | 无阻断；保留既有提示级诊断 | tidy.json/.log、acoustic-entry-tidy-final.json/.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` 与 release | 两配置依赖、真实头、独立测试链接及动态库守卫通过 | dependency-guards.json、两个 dependency-guard.log |
+
+95 项包含声学 HTTP 三拓扑、正式 Model/Workflow、根子任务、取消、结果确认和真实退出；不是全仓 112 项运行。
+测试命令通过独立用户/网络命名空间执行，映射原 UID/GID 并撤销额外能力；现有业务服务未停止。
+ASan/UBSan 环境与十个精确目标见 asan-final.json，仅沿用已有 BrpcLeak.supp；Conan 依赖未重新插桩。
+
+旧实现失败回归独立留证：声学两项失败（缺省子进程 SIGSEGV）、Workflow 只读/消费异常占额失败，
+两层真实 RPC 中转未采用更短期限/耗时已耗尽仍成功。对应 acoustic-red-final、workflow-red、relay-red/relay-red-final 的 JSON/log
+保存真实命令和非零退出；没有回退源码或把失败当作通过。
+首轮中转测试错误期待未经分类的错误码，已按现有 Unavailable 政策修正并补准确实例摘除/健康实例保留断言；
+最终两配置完整重验通过。独立声学 tidy 首轮标准库探测失败，采用仓库读取的实际 GCC 位置后通过，原日志保留且检查未关闭。
+
+新增惰性四场景为小内存正文；大文件沿用现有文件消费者回归及静态所有权核对，未新增惰性大文件专项。
+未执行全套脚本/安装包、全仓 TSan、ARM 实机、跨机生产负载或全部科学输入；验收后用户追加授权提交，不推送、部署或发布。
+
 
 ## 2026-10-18：外部copy范围修正后的DCP整改
 

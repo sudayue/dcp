@@ -33,6 +33,9 @@ JSON 库、分配及原核自身的标准异常在此收口；构造诊断自身
 Box.z、RecvRange/RecvDepth 和边界距离为 m。保留 float 声强、Gaussian、float TL 转 double 顺序；
 不增加业务平均或额外 160 dB 裁剪。支持单频矩形 Coherent/Incoherent/SemiCoherent TL、垂直阵和粗糙海面；
 不增加 RAM/KRAKENC、Ray、Arrivals、HFM 根入口。
+RunType 缺省为 Coherent；TL 内存入口统一解析并显式设置实际模式，不改变通用原核的 Ray 默认。
+Surface 的 InputType 仅支持 None、Curve、Linear，LinearLong 明确返回参数错误；Bottom 保留 LinearLong。
+Surface 分段材料尚未完整实现，不以忽略 Geo 的方式接纳请求。
 
 | 维护部分 | 明确职责 |
 | --- | --- |
@@ -85,6 +88,8 @@ DCP 插件文件和 HTTP 客户端适配另列，不与原核修改混记。
   垂直阵读取合成声压，普通路径读取原本采用的首个源；不新增业务双程平均、不额外裁剪为 160 dB。
 - 当前入口限制为单频、矩形 Coherent/Incoherent/SemiCoherent TL；允许 G/B/C/SGB 波束，
   Cerveny C 需要 Fill/Minimum/WKB；拒绝 RAM/KRAKENC、事件模式和未实现的选项。
+- RunType 校验与实际设置共用一次解析得到的 TL 模式，缺省 Coherent 不修改输入 DOM。
+  仅在接入入口拒绝未支持的 Surface LinearLong；不修改边界解析、材料转换或数值追迹实现。
 - 显式关闭 legacyRayCollisionOutput 与混响附带输出，避免 TL 请求隐式分配无关事件缓存。
 - 增加物理检查：有限数值、正频率/线程数/计数、递增坐标、同长物理数组、二维 SSP 矩阵形状、
   Quad 所需二维 SSP、支持的插值/边界选项、file 边界反射系数、指向性角度、垂直阵参数、正传播范围及非负步长/浪高。
@@ -143,7 +148,7 @@ DcpFastAcoustic 已移到 examples/FastAcoustic，复用 Global 原有 AcousticH
 正式 Global 源码、CalTL 调用点和部署程序本轮不修改。
 
 内部公开操作统一为 calculate；HTTP URL、物理 JSON 和 BTL1 不变。旧操作不加别名，历史发布不原地重写。
-新二进制通过 --inspect 产生新摘要的发布描述，测试数据库据此登记并用 --verify 核对。
+新二进制通过 --inspect 输出固定发布描述，测试数据库据此登记并用 --verify 核对。
 
 ThreadPoolTest 覆盖线程复用、异常、捕获析构、部分提交/创建失败和关闭超时，并直接验证 A 组不等待阻塞的 B 组。
 FastAcousticTest 保留数值/物理/容量/取消回归；插件与公共 JSON 测试承担畸形正文、DOM、发布容量和编码。

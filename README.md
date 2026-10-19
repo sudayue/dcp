@@ -8,7 +8,7 @@ Client -> Platform(combined) -> Plugin Process
 ```
 
 combined 在同一进程装配正式控制与执行组件，本地直接派发；算法仍在独立进程。
-1.6.1 使用 HTTP v4/RPC v10；所有公开插件操作由一次同步 POST 返回原始结果正文。
+1.6.1 使用 HTTP v4/RPC v12；所有公开插件操作由一次同步 POST 返回原始结果正文。
 Bellhop 已准备断面接收原物理 JSON 并在同次响应返回 BTL1 二进制场。
 本轮DCP侧实施和实际验证范围见[实施记录](docs/prepared-field-implementation.md)。
 

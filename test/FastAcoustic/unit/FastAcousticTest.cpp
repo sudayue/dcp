@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <future>
 #include <limits>
@@ -51,6 +52,71 @@ void ExpectFailure(
     EXPECT_EQ(result.NRr, 11U);
     EXPECT_EQ(result.NumThreads, 3U);
     EXPECT_EQ(result.TLout, std::vector<double>{42.0});
+}
+
+TEST(PreparedFieldFastAcousticDeathTest, MissingRunTypeMatchesExplicitCoherent)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    // 子进程重执行测试后才创建线程池，旧入口的崩溃不能终止其余回归。
+    ASSERT_EXIT(
+        {
+            {
+                ThreadPool pool(1);
+                FastAcousticControl control;
+                control.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                auto input = Request();
+                input["Angles"]["NumRays"] = 3;
+                const auto coherent = Solve(input, pool, control);
+                input.erase("RunType");
+                const auto implicit = Solve(input, pool, control);
+                EXPECT_FALSE(input.contains("RunType"));
+                EXPECT_EQ(implicit.NRz, coherent.NRz);
+                EXPECT_EQ(implicit.NRr, coherent.NRr);
+                EXPECT_EQ(implicit.NumThreads, coherent.NumThreads);
+                EXPECT_EQ(implicit.TLout, coherent.TLout);
+            }
+            std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), ""
+    );
+}
+
+TEST(PreparedFieldFastAcoustic, RejectsRayAndSurfaceLongWhileKeepingSupportedBoundaries)
+{
+    ThreadPool pool(1);
+    FastAcousticControl control;
+    auto input = Request();
+    input["RunType"] = "Ray";
+    ExpectFailure(input, pool, control, FastAcousticStatus::kInvalidArgument);
+
+    input = Request();
+    const auto reference = Solve(input, pool, control);
+    auto& bottom = input["Boudnary"]["Bottom"];
+    bottom["InputType"] = "LinearLong";
+    bottom["Geo"] = {
+        {"AlphaR", {1800.0, 1800.0}},
+        {"AlphaI", {0.5, 0.5}},
+        {"BetaR", {0.0, 0.0}},
+        {"BetaI", {0.0, 0.0}},
+        {"Density", {1.8, 1.8}}
+    };
+    const auto longBottom = Solve(input, pool, control);
+    EXPECT_EQ(longBottom.TLout, reference.TLout);
+
+    auto surface = bottom;
+    surface["halfspace"]["Depth"] = 0.0;
+    surface["Shape"]["Depth"] = {0.0, 0.0};
+    input["Boudnary"]["Surface"] = std::move(surface);
+    ExpectFailure(input, pool, control, FastAcousticStatus::kInvalidArgument);
+
+    input = Request();
+    for (const auto* inputType : {"None", "Curve", "Linear"}) {
+        auto& boundary = input["Boudnary"]["Surface"];
+        boundary["InputType"] = inputType;
+        boundary["Shape"] = {{"Distance", {0.0, 1000.0}}, {"Depth", {0.0, 0.0}}};
+        const auto supported = Solve(input, pool, control);
+        EXPECT_EQ(supported.TLout, reference.TLout) << inputType;
+    }
 }
 
 TEST(PreparedFieldFastAcoustic, SolvesOwnedFieldAndReusesPool)

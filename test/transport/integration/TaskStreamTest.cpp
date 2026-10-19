@@ -963,6 +963,56 @@ TEST_F(TaskStreamTest, OutgoingByteCapacityIncludesWholeSourceAndReturnsAfterFai
     EXPECT_EQ(m_service->calls.load(), 0);
 }
 
+TEST_F(TaskStreamTest, RelayHandshakeOnlyTightensDeadlineAndKeepsOrdinaryRebindingExact)
+{
+    RelayHop hop("127.0.0.1:" + std::to_string(m_server.listen_address().port), m_instance);
+    auto checked = std::make_shared<std::atomic<int>>(0);
+    hop.service.beforeBinding = [checked](TaskRelay::Session& session, TaskStreamContract& contract) {
+        auto changed = contract;
+        changed.request.deadline += 1ms;
+        EXPECT_FALSE(session.BindHandshakeContract(changed));
+        changed = contract;
+        changed.request.deadline = Clock::now() - 1ms;
+        EXPECT_FALSE(session.BindHandshakeContract(changed));
+        changed = contract;
+        changed.pluginInstanceId = GenerateUuidV4();
+        EXPECT_FALSE(session.BindHandshakeContract(changed));
+        changed = contract;
+        changed.outputEncoding = PayloadEncoding::kBinary;
+        EXPECT_FALSE(session.BindHandshakeContract(changed));
+        changed = contract;
+        --changed.request.maxResultSize;
+        EXPECT_FALSE(session.BindHandshakeContract(changed));
+        changed = contract;
+        changed.request.requestId = GenerateUuidV4();
+        EXPECT_FALSE(session.BindHandshakeContract(changed));
+        changed = contract;
+        changed.selection.release.version = "2.0.0";
+        EXPECT_FALSE(session.BindHandshakeContract(changed));
+
+        const auto original = contract;
+        contract.request.deadline -= 1ms;
+        EXPECT_TRUE(session.BindHandshakeContract(contract));
+        EXPECT_FALSE(session.BindContract(original));
+        EXPECT_TRUE(session.BindContract(contract));
+        ++*checked;
+    };
+    hop.service.afterHandshake = [checked](TaskRelay::Session& session, const TaskStreamContract& contract) {
+        EXPECT_FALSE(session.BindHandshakeContract(contract));
+        ++*checked;
+    };
+    brpc::ChannelOptions options;
+    options.max_retry = 0;
+    m_channel = std::make_unique<brpc::Channel>();
+    ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
+    auto call = Open("abc");
+    call.session->StartInput();
+    ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(Bytes(call.result.get()), "abc");
+    EXPECT_TRUE(hop.service.relay.WaitDrained(2s));
+    EXPECT_EQ(checked->load(), 2);
+}
+
 TEST_F(TaskStreamTest, ChildContractBindsOnceWithoutChangingRequestOrExistingSelectionConstraints)
 {
     RelayHop hop("127.0.0.1:" + std::to_string(m_server.listen_address().port), m_instance);
