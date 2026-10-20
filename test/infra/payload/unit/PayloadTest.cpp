@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -10,13 +12,53 @@
 #include <variant>
 #include <vector>
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include "infra/identity/Uuid.h"
 #include "infra/payload/Payload.h"
 
 namespace dcp::payload {
 namespace {
+
+void RejectEntropySources()
+{
+    std::vector<sock_filter> filter{
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getrandom, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO),
+    };
+    const auto rejectOpen = [&](std::uint32_t number) {
+        filter.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, number, 0, 1));
+        filter.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO));
+    };
+#ifdef SYS_open
+    rejectOpen(SYS_open);
+#endif
+#ifdef SYS_openat2
+    rejectOpen(SYS_openat2);
+#endif
+    // 禁止设备路径打开，保留已持有缓存目录 FD 的相对 I/O 以及目录枚举。
+    const std::array<sock_filter, 7> directoryRelativeIo{{
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 5),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<std::uint32_t>(AT_FDCWD), 0, 3),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args) + 2 * sizeof(std::uint64_t)),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, O_DIRECTORY, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    }};
+    filter.insert(filter.end(), directoryRelativeIo.begin(), directoryRelativeIo.end());
+    sock_fprog program{static_cast<unsigned short>(filter.size()), filter.data()};
+    if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || ::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) != 0) {
+        ::_exit(2);
+    }
+}
 
 class PayloadTest : public ::testing::Test
 {
@@ -50,6 +92,76 @@ protected:
         EXPECT_TRUE(std::holds_alternative<storage::FileLease>(acquired));
         return std::get<storage::FileLease>(std::move(acquired));
     }
+    void VerifyWarmStorage(bool receivePayload)
+    {
+        // 预热后系统熵不可用不应使运行期文件身份变成新的业务失败。
+        static_cast<void>(GenerateUuidV4());
+        RejectEntropySources();
+        try {
+            if (receivePayload) {
+                auto begun = PayloadReceiver::Begin(kInlineBytes + 1, kChunkBytes, *m_store);
+                auto* receiver = std::get_if<PayloadReceiver>(&begun);
+                if (!receiver || receiver->Write(std::string(kInlineBytes + 1, 'x'))) {
+                    ::_exit(3);
+                }
+                auto finished = receiver->Finish();
+                auto* payload = std::get_if<Payload>(&finished);
+                if (!payload) {
+                    ::_exit(4);
+                }
+                auto bytes = std::move(*payload).TakeBytes(kChunkBytes);
+                const auto* contents = std::get_if<std::string>(&bytes);
+                if (!contents || *contents != std::string(kInlineBytes + 1, 'x')) {
+                    ::_exit(5);
+                }
+            } else {
+                if (m_store->Reserve("warm-generator", 1024)) {
+                    ::_exit(3);
+                }
+                auto begun = m_store->BeginWrite("warm-generator", 3);
+                auto* writer = std::get_if<storage::FileWriter>(&begun);
+                if (!writer || writer->Write("abc") ||
+                    !std::holds_alternative<storage::FilePublication>(writer->Commit())) {
+                    ::_exit(4);
+                }
+                auto acquired = m_store->Acquire("warm-generator");
+                auto* lease = std::get_if<storage::FileLease>(&acquired);
+                std::array<char, 3> bytes{};
+                std::size_t count = 0;
+                std::string error;
+                if (!lease || !lease->Read(0, bytes.data(), bytes.size(), count, error) || count != bytes.size() ||
+                    std::string(bytes.data(), count) != "abc" || !m_store->Release("warm-generator")) {
+                    ::_exit(5);
+                }
+            }
+            const auto snapshot = m_store->Snapshot();
+            if (snapshot.entries != 0 || snapshot.usedSize != 0 || snapshot.reservedSize != 0 ||
+                snapshot.activeReaders != 0 || snapshot.cleanupFailures != 0 || snapshot.readFailures != 0) {
+                ::_exit(6);
+            }
+            for (const auto& entry : std::filesystem::directory_iterator(m_directory)) {
+                if (entry.path().filename() != ".DcpResultOwner") {
+                    ::_exit(7);
+                }
+            }
+            const auto invalid = m_store->Reserve("", 1024);
+            if (!invalid || invalid->code != storage::FileCode::kInvalidArgument) {
+                ::_exit(8);
+            }
+            auto oversized = PayloadReceiver::Begin(kInlineBytes + 1, kInlineBytes, *m_store);
+            const auto* rejected = std::get_if<storage::FileFailure>(&oversized);
+            if (!rejected || rejected->code != storage::FileCode::kCapacity) {
+                ::_exit(9);
+            }
+            auto inlineBody = PayloadReceiver::Begin(0, 0, *m_store);
+            if (!std::holds_alternative<PayloadReceiver>(inlineBody)) {
+                ::_exit(10);
+            }
+        } catch (...) {
+            ::_exit(11);
+        }
+        ::_exit(0);
+    }
     std::filesystem::path m_directory;
     std::unique_ptr<storage::FileStore> m_store;
 };
@@ -68,6 +180,18 @@ TEST_F(PayloadTest, IncrementalCommitIsInvisibleUntilComplete)
     EXPECT_FALSE(payload.IsMemory());
     EXPECT_EQ(std::get<std::string>(std::move(payload).TakeBytes(3)), "abc");
     EXPECT_EQ(std::get<storage::FileFailure>(writer.Commit()).code, storage::FileCode::kNotReady);
+}
+
+TEST_F(PayloadTest, WarmGeneratorKeepsReservationsAvailableWhenEntropySourcesFail)
+{
+    constexpr bool kReceivePayload = false;
+    ASSERT_EXIT(VerifyWarmStorage(kReceivePayload), ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(PayloadTest, WarmGeneratorKeepsFileReceiversAvailableWhenEntropySourcesFail)
+{
+    constexpr bool kReceivePayload = true;
+    ASSERT_EXIT(VerifyWarmStorage(kReceivePayload), ::testing::ExitedWithCode(0), "");
 }
 
 TEST_F(PayloadTest, AbandonedWriteReturnsCapacityAndLeavesNoFile)

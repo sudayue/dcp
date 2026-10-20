@@ -1,7 +1,10 @@
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -15,6 +18,10 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/execution/ComputeRuntime.h"
@@ -183,6 +190,158 @@ std::future<ExecutorOutcome> Submit(
 }
 
 const dcp::PluginRelease kIntegerRelease{"test.integer", "1.0.0"};
+
+enum class ChildDispatchFault
+{
+    kStandardException,
+    kUnknownException
+};
+
+/** @brief 仅限制独立子进程的当前线程，阻断 getrandom 与随机设备重开，不污染后续测试。 */
+void RejectOperatingSystemEntropy()
+{
+    std::vector<sock_filter> filter{
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getrandom, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+#ifdef SYS_open
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_open, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+#endif
+#ifdef SYS_openat2
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat2, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+#endif
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    sock_fprog program{static_cast<unsigned short>(filter.size()), filter.data()};
+    ASSERT_EQ(::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+    ASSERT_EQ(::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program), 0);
+}
+
+void ExpectChildDispatchFailureCleanup(ChildDispatchFault fault)
+{
+    auto firstDone = std::make_shared<ExecutionDone>();
+    auto cancelled = std::make_shared<std::atomic<bool>>(false);
+    auto dispatched = std::make_shared<std::atomic<int>>(0);
+    auto activity = std::make_shared<RuntimeActivity>(1);
+    WorkflowRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+            CallOptions options{2, CallFailurePolicy::kStopPending};
+            const auto results =
+                context.ForPlugin("test.integer").Call("double", std::vector<std::string>{"7", "8"}, options);
+            EXPECT_EQ(results.size(), 2U);
+            EXPECT_EQ(results.at(1).Code(), ExecutionCode::kInternal);
+            return ExecutionOutcome::Failed(ExecutionCode::kInternal, "集合中有子调用派发失败");
+        }),
+        activity, WithChildCalls([firstDone, cancelled, dispatched, fault](BoundExecution, ExecutionDone done) {
+            if (++*dispatched == 2) {
+                if (fault == ChildDispatchFault::kStandardException) {
+                    throw std::runtime_error("子调用派发标准异常");
+                }
+                throw 17;
+            }
+            *firstDone = std::move(done);
+            return dcp::plugin::WorkflowCancellation([firstDone, cancelled] {
+                if (!cancelled->exchange(true)) {
+                    (*firstDone)(ExecutionOutcome::Failed(
+                        ExecutionCode::kCancelled, "子调用已取消，真实尾部仍由完成捕获持有", {}, std::nullopt, true
+                    ));
+                }
+            });
+        })
+    );
+    dcp::test::ScopeExit releaseCapture([firstDone] { *firstDone = {}; });
+    auto pending = Submit(runtime, "dispatch-failure");
+    ASSERT_EQ(pending.wait_for(3s), std::future_status::ready);
+    const auto result = pending.get();
+    EXPECT_EQ(result.Code(), ExecutionCode::kInternal);
+    EXPECT_TRUE(result.ExecutionMayContinue());
+    EXPECT_TRUE(cancelled->load());
+    EXPECT_EQ(runtime.Snapshot().waiting, 0U);
+    EXPECT_EQ(runtime.Snapshot().inputSize, 2U);
+    EXPECT_EQ(dispatched->load(), 2);
+    ASSERT_TRUE(*firstDone);
+    // 父集合已经结束，重复迟到回调只触及独立回复状态，仍保留真实捕获直到显式释放。
+    (*firstDone)(Success("迟到结果"));
+    (*firstDone)(Success("重复迟到结果"));
+    EXPECT_EQ(runtime.Snapshot().waiting, 0U);
+    releaseCapture.Run();
+    runtime.RequestStop();
+    EXPECT_TRUE(runtime.WaitStopped());
+    EXPECT_EQ(runtime.Snapshot().liveSessions, 0U);
+    EXPECT_EQ(runtime.Snapshot().inputSize, 0U);
+    EXPECT_EQ(activity->Active(), 0U);
+}
+
+void ExpectDispatchWithoutOperatingSystemEntropy()
+{
+    auto firstDone = std::make_shared<ExecutionDone>();
+    auto firstRequestId = std::make_shared<std::string>();
+    auto dispatched = std::make_shared<std::atomic<int>>(0);
+    auto activity = std::make_shared<RuntimeActivity>(1);
+    WorkflowRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+            const auto results =
+                context.ForPlugin("test.integer")
+                    .Call("double", std::vector<std::string>{"7", "8"}, CallOptions{2, CallFailurePolicy::kCollectAll});
+            EXPECT_EQ(results.size(), 2U);
+            EXPECT_TRUE(results.at(0).IsSucceeded());
+            EXPECT_TRUE(results.at(1).IsSucceeded());
+            return Success("正常完成");
+        }),
+        activity,
+        WithChildCalls([firstDone, firstRequestId, dispatched](BoundExecution invocation, ExecutionDone done) {
+            EXPECT_TRUE(dcp::IsValidUuid(invocation.assignment.requestId));
+            if (++*dispatched == 1) {
+                *firstRequestId = invocation.assignment.requestId;
+                *firstDone = std::move(done);
+                RejectOperatingSystemEntropy();
+            } else {
+                EXPECT_NE(invocation.assignment.requestId, *firstRequestId);
+                done(Success("第二项"));
+                (*firstDone)(Success("第一项"));
+            }
+            return dcp::plugin::WorkflowCancellation{};
+        })
+    );
+    dcp::test::ScopeExit releaseCapture([firstDone] { *firstDone = {}; });
+    auto pending = Submit(runtime, "without-os-entropy");
+    ASSERT_EQ(pending.wait_for(3s), std::future_status::ready);
+    EXPECT_TRUE(pending.get().IsSucceeded());
+    EXPECT_EQ(dispatched->load(), 2);
+    EXPECT_EQ(runtime.Snapshot().waiting, 0U);
+    releaseCapture.Run();
+    runtime.RequestStop();
+    EXPECT_TRUE(runtime.WaitStopped());
+    EXPECT_EQ(runtime.Snapshot().liveSessions, 0U);
+    EXPECT_EQ(runtime.Snapshot().inputSize, 0U);
+    EXPECT_EQ(activity->Active(), 0U);
+}
+
+TEST(WorkflowRuntimeDeathTest, InitializedUuidSourceDispatchesWithoutOperatingSystemEntropy)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    ASSERT_EXIT(
+        {
+            ExpectDispatchWithoutOperatingSystemEntropy();
+            std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), ""
+    );
+}
+
+TEST(WorkflowRuntimeTest, StandardDispatchExceptionStillClosesTheBatch)
+{
+    ExpectChildDispatchFailureCleanup(ChildDispatchFault::kStandardException);
+}
+
+TEST(WorkflowRuntimeTest, UnknownDispatchExceptionStillClosesTheBatch)
+{
+    ExpectChildDispatchFailureCleanup(ChildDispatchFault::kUnknownException);
+}
 
 TEST(WorkflowContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelectionToPlatform)
 {
@@ -1424,6 +1583,51 @@ TEST(WorkflowRuntimeTest, RawCallPreservesChildFailureAndSkipsBusinessDecode)
     );
     EXPECT_TRUE(Submit(runtime, "typed-failure").get().IsSucceeded());
     EXPECT_FALSE(decoded);
+}
+
+TEST(WorkflowRuntimeTest, FinalFailurePreservesChildContinuationAfterExceptionsAndResultPolicy)
+{
+    for (const bool childMayContinue : {false, true}) {
+        SCOPED_TRACE(childMayContinue);
+        for (const auto* operation : {"returned-failure", "exception", "unknown-exception", "oversized-success"}) {
+            SCOPED_TRACE(operation);
+            dcp::plugin::WorkflowRuntimeOptions options;
+            options.maxResultSize = 2;
+            WorkflowRuntime runtime(
+                std::make_unique<Workflow>(
+                    [childMayContinue](
+                        const ExecutionRequest& request, const WorkflowContext& context
+                    ) -> ExecutionOutcome {
+                        const auto child = context.ForPlugin("test.integer").Call("double", "7");
+                        EXPECT_EQ(child.ExecutionMayContinue(), childMayContinue);
+                        if (request.operation == "exception") {
+                            throw std::runtime_error("子调用后的业务解码失败");
+                        }
+                        if (request.operation == "unknown-exception") {
+                            throw 17;
+                        }
+                        if (request.operation == "oversized-success") {
+                            return Success("too large");
+                        }
+                        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "子调用后的业务合成失败");
+                    }
+                ),
+                std::make_shared<RuntimeActivity>(1),
+                WithChildCalls(
+                    [childMayContinue](BoundExecution, ExecutionDone done) {
+                        done(ExecutionOutcome::Failed(
+                            ExecutionCode::kTimeout, "子执行尚未退出", {}, std::nullopt, childMayContinue
+                        ));
+                        return dcp::plugin::WorkflowCancellation{};
+                    },
+                    options
+                )
+            );
+            auto result = Submit(runtime, operation).get();
+            EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
+            EXPECT_EQ(result.ExecutionMayContinue(), childMayContinue);
+        }
+    }
 }
 
 TEST(WorkflowRuntimeTest, CompletionTailRetainsActivityAndLogicalSession)

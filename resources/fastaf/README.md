@@ -36,6 +36,8 @@ Box.z、RecvRange/RecvDepth 和边界距离为 m。保留 float 声强、Gaussia
 RunType 缺省为 Coherent；TL 内存入口统一解析并显式设置实际模式，不改变通用原核的 Ray 默认。
 Surface 的 InputType 仅支持 None、Curve、Linear，LinearLong 明确返回参数错误；Bottom 保留 LinearLong。
 Surface 分段材料尚未完整实现，不以忽略 Geo 的方式接纳请求。
+显式 SSP.AttnUnit 仅接纳 dB/m/kHz、Params_Lose、dB/m、Nepers/m、Quality_Factor、dB/lambda，
+无附加损耗、Thorp 与 Franc_Garr 共用此校验；未知单位或非字符串返回参数错误。字段缺失保留原核既有缺省行为。
 
 | 维护部分 | 明确职责 |
 | --- | --- |
@@ -93,6 +95,8 @@ DCP 插件文件和 HTTP 客户端适配另列，不与原核修改混记。
 - 显式关闭 legacyRayCollisionOutput 与混响附带输出，避免 TL 请求隐式分配无关事件缓存。
 - 增加物理检查：有限数值、正频率/线程数/计数、递增坐标、同长物理数组、二维 SSP 矩阵形状、
   Quad 所需二维 SSP、支持的插值/边界选项、file 边界反射系数、指向性角度、垂直阵参数、正传播范围及非负步长/浪高。
+- 在受控物理入口校验显式 SSP.AttnUnit 的六种既有单位，阻止未知值被底层解析静默替换为 dB/lambda；
+  保留字段缺失及 Thorp/Franc_Garr 的既有缺省行为，不修改衰减公式和底层材料转换。
 - 增加实际容量与溢出检查：400 万 TL 值、4096 个源、100 万条射线；DOM/模型、压力/可选振速、
   阵列合成、平滑临时值、TL 和最终编码的同时存活份数计入预算。本轮保留既有保守估算公式和容量值，不因接口整理改变可接纳范围。
 - 物理校验通过状态码和 message 出参直接报告；入口直接返回失败。取消/期限在装配前后、计算前后和后处理检查。

@@ -637,7 +637,6 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         );
                         continue;
                     }
-                    const auto requestId = GenerateUuidV4();
                     const auto receiveCapacity = owner->options.maxBatchResultSize;
                     const auto callDeadline = budget.deadline;
                     try {
@@ -647,7 +646,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                             budget.binding->taskId, budget.binding->pluginInstanceId, budget.binding->nodeInstanceId
                         };
                         child.controlInstanceId = budget.binding->controlInstanceId;
-                        child.request.requestId = requestId;
+                        // 身份构造与派发共用失败边界，资源异常仍走集合原有的取消、等待与恢复流程。
+                        child.request.requestId = GenerateUuidV4();
                         child.request.inputSize = invocation.inputData.size();
                         child.request.maxInputSize = std::max<std::size_t>(1, invocation.inputData.size());
                         // 目标操作尚未选择，固定结果上限由握手绑定，不能继承父结果上限。
@@ -887,10 +887,6 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             auto result = ExecutorOutcome::Failed(ExecutionCode::kInternal, "工作流尚未执行");
             try {
                 result = ExecuteWorkflow();
-                if (auto* failure = std::get_if<ExecutionFailure>(&result.value);
-                    failure && childExecutionMayContinue) {
-                    failure->fact = execution_contract::ExecutionFact::kMayContinue;
-                }
                 if (StopRequested()) {
                     Terminate();
                 }
@@ -906,6 +902,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 result = ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "工作流发生未知异常");
             }
             result = BoundCandidateResult(std::move(result), owner->ResultLimit(request.operation));
+            // 异常和结果超额也会形成新的失败；所有出口共同保留已经观察到的子执行事实。
+            if (auto* failure = std::get_if<ExecutionFailure>(&result.value); failure && childExecutionMayContinue) {
+                failure->fact = execution_contract::ExecutionFact::kMayContinue;
+            }
             if (executionLease) {
                 executionLease->Returned();
             }

@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <utility>
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
@@ -29,11 +30,13 @@ namespace dcp {
 using dcp::execution_contract::ExecutionSuccess;
 struct NodeExecutionClient::Impl
 {
-    explicit Impl(NodeExecutionClientOptions options)
-        : m_options(std::move(options))
+    Impl(NodeExecutionClientOptions options, std::function<bool(const NodeSessionIdentity&)> current)
+        : m_options(options)
+        , isCurrent(std::move(current))
     {
     }
     NodeExecutionClientOptions m_options;
+    std::function<bool(const NodeSessionIdentity&)> isCurrent;
     mutable bthread::Mutex m_mutex;
     std::map<ChannelKey, std::shared_ptr<brpc::Channel>> m_channels;
 };
@@ -83,8 +86,10 @@ private:
 
 }  // namespace
 
-NodeExecutionClient::NodeExecutionClient(NodeExecutionClientOptions options)
-    : m_impl(std::make_shared<Impl>(options))
+NodeExecutionClient::NodeExecutionClient(
+    NodeExecutionClientOptions options, std::function<bool(const NodeSessionIdentity&)> current
+)
+    : m_impl(std::make_shared<Impl>(options, std::move(current)))
 {
     if (options.connectTimeout <= 0 || options.timeout <= 0) {
         throw std::invalid_argument("NodeExecutionClient 连接与执行超时必须大于零");
@@ -99,9 +104,14 @@ std::shared_ptr<brpc::Channel> NodeExecutionClient::GetChannel(const NodeDispatc
     const ChannelKey key{target.endpoint, target.nodeInstanceId};
     {
         std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+        const bool cacheable = !m_impl->isCurrent || m_impl->isCurrent({target.endpoint, target.nodeInstanceId});
         const auto existingChannel = m_impl->m_channels.find(key);
         if (existingChannel != m_impl->m_channels.end()) {
-            return existingChannel->second;
+            auto entry = existingChannel->second;
+            if (!cacheable) {
+                m_impl->m_channels.erase(existingChannel);
+            }
+            return entry;
         }
     }
 
@@ -118,6 +128,10 @@ std::shared_ptr<brpc::Channel> NodeExecutionClient::GetChannel(const NodeDispatc
     }
 
     std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    // 初始化期间目录可能已移除旧代；清理通知先到也不能被迟到的安装反向恢复。
+    if (m_impl->isCurrent && !m_impl->isCurrent({target.endpoint, target.nodeInstanceId})) {
+        return entry;
+    }
     return m_impl->m_channels.emplace(key, std::move(entry)).first->second;
 }
 
@@ -184,8 +198,25 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
 )
 {
     const auto deadline = contract.request.deadline;
+    bool publicationAttempted = false;
     const auto failure = [](ExecutionCode code, std::string message, execution_contract::ExecutionFact fact) {
         return TaskReport{execution_contract::ExecutionFailure{code, {}, std::nullopt, fact}, std::move(message)};
+    };
+    const auto exceptionFailure = [&](const char* detail) noexcept {
+        const auto fact = publicationAttempted ? execution_contract::ExecutionFact::kMayContinue
+                                               : execution_contract::ExecutionFact::kNotStarted;
+        TaskReport report{execution_contract::ExecutionFailure{ExecutionCode::kInternal, {}, std::nullopt, fact}, {}};
+        try {
+            report.message = "执行节点流发起异常";
+            if (detail) {
+                report.message += "：";
+                report.message += detail;
+            }
+        } catch (...) {
+            // 错误文本分配失败也保留原完成责任和准确执行事实。
+            report.message.clear();
+        }
+        return report;
     };
     try {
         if (!MatchesBinding(target, metadata.binding)) {
@@ -223,10 +254,10 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                 execution_contract::ExecutionFact::kNotStarted
             );
         }
-        channel->CallMethod(
-            node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
-            &response, nullptr
-        );
+        const auto* method = node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask");
+        // Bind 只安装流；从实际调用 RPC 起，异常不能证明请求尚未到达远端。
+        publicationAttempted = true;
+        channel->CallMethod(method, &controller, &request, &response, nullptr);
         if (controller.Failed()) {
             RemoveChannel(m_impl, target, channel);
             auto classified =
@@ -278,10 +309,9 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
         }
         return contract;
     } catch (const std::exception& error) {
-        return failure(
-            ExecutionCode::kInternal, "执行节点流发起异常：" + std::string(error.what()),
-            execution_contract::ExecutionFact::kMayContinue
-        );
+        return exceptionFailure(error.what());
+    } catch (...) {
+        return exceptionFailure(nullptr);
     }
 }
 

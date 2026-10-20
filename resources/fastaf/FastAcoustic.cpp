@@ -277,6 +277,14 @@ FastAcousticStatus ValidateInput(const Json& input, std::size_t limit, Run_Mode&
         }
     }
     const auto& ssp = input.at("SSP");
+    if (ssp.contains("AttnUnit")) {
+        const auto unit = ssp.at("AttnUnit").get<std::string>();
+        if (unit != "dB/m/kHz" && unit != "Params_Lose" && unit != "dB/m" && unit != "Nepers/m" &&
+            unit != "Quality_Factor" && unit != "dB/lambda") {
+            message = "Bellhop 衰减单位不支持";
+            return FastAcousticStatus::kInvalidArgument;
+        }
+    }
     if (ssp.contains("Dim2") && !ssp.at("Dim2").at("C2D").empty()) {
         const auto& dim2 = ssp.at("Dim2");
         if (const auto* error = CheckNumericArray(dim2.at("Distance"), true, 2)) {

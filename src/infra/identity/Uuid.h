@@ -20,7 +20,10 @@ namespace dcp {
  *
  * @return 36 字符的 UUID 字符串（含 4 个连字符）
  *
- * @note 线程安全：基于 thread_local 随机引擎。
+ * @throws std::system_error 首次根种子初始化时 getrandom 与 /dev/urandom 均不可用。
+ * @note 进程首次初始化取得 256 位系统熵，之后各线程从完整根种子派生独立 PRNG 状态；
+ * 已初始化后不再读取系统熵，支持初始化完成后的普通 fork，子进程按 pid 和单调代次重新派生。
+ * UUID 仅作身份标识，不作为安全凭证；并发生成不共享引擎锁。
  */
 std::string GenerateUuidV4();
 

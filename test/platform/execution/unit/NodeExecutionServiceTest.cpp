@@ -29,6 +29,7 @@
 #include "support/InvocationTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
+#include "support/ScopeExit.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 
@@ -75,7 +76,20 @@ protected:
         m_nodeId = GenerateUuidV4();
         m_controlId = GenerateUuidV4();
         m_tasks.ConfigureTasks(
-            m_nodeId, [this] { return m_controlId; },
+            m_nodeId,
+            [this] {
+                std::string controlId;
+                std::function<void()> afterRead;
+                {
+                    std::lock_guard<std::mutex> lock(m_controlMutex);
+                    controlId = m_controlId;
+                    afterRead = m_afterControlRead;
+                }
+                if (afterRead) {
+                    afterRead();
+                }
+                return controlId;
+            },
             [](const auto&, auto&) -> std::optional<execution_contract::ExecutionOutcome> { return std::nullopt; }
         );
         m_tasks.ConfigureLifecycle(
@@ -179,6 +193,18 @@ protected:
         m_tasks.ReportTaskResult(m_taskId, test::kTestInstanceId, result);
     }
 
+    void ReplaceControl(std::string controlId)
+    {
+        std::lock_guard<std::mutex> lock(m_controlMutex);
+        m_controlId = std::move(controlId);
+    }
+
+    void AfterControlRead(std::function<void()> afterRead)
+    {
+        std::lock_guard<std::mutex> lock(m_controlMutex);
+        m_afterControlRead = std::move(afterRead);
+    }
+
     template <typename TPredicate>
     bool WaitFor(TPredicate predicate)
     {
@@ -192,6 +218,8 @@ protected:
     std::string m_taskId;
     std::string m_nodeId;
     std::string m_controlId;
+    std::mutex m_controlMutex;
+    std::function<void()> m_afterControlRead;
     execution_contract::ExecutionAssignment m_authorization;
     std::function<void()> m_tail;
     std::atomic<int> m_queryAttempts{0};
@@ -325,6 +353,143 @@ TEST_F(TaskServiceLifecycleTest, DrainedAcknowledgementBeforeTransportTailRemain
     m_tail = {};
     EXPECT_FALSE(m_tasks.QueryExecutionState(m_taskId));
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
+    EXPECT_TRUE(m_tasks.Stop());
+}
+
+TEST_F(TaskServiceLifecycleTest, ConfirmedControlReplacementRetiresFullyDrainedTaskWithoutOldAcknowledgement)
+{
+    Launch();
+    ConfirmResult();
+    m_tail = {};
+    ASSERT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), test::kTestInstanceId)
+    );
+    ASSERT_TRUE(m_tasks.QueryExecutionState(m_taskId));
+    ReplaceControl(GenerateUuidV4());
+    ASSERT_TRUE(WaitFor([this] { return !m_tasks.QueryExecutionState(m_taskId); }));
+    EXPECT_FALSE(m_acknowledged);
+    EXPECT_TRUE(m_tasks.OwnsExecutionReport(m_taskId, test::kTestInstanceId));
+    EXPECT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), test::kTestInstanceId)
+    );
+    EXPECT_FALSE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), GenerateUuidV4()));
+    EXPECT_TRUE(m_tasks.Stop());
+}
+
+TEST_F(TaskServiceLifecycleTest, ControlReplacementCannotReleaseUnknownExecution)
+{
+    Launch();
+    ConfirmResult();
+    m_tail = {};
+    ReplaceControl(GenerateUuidV4());
+    auto samples = std::make_shared<std::atomic<int>>(0);
+    AfterControlRead([samples] { ++*samples; });
+    ASSERT_TRUE(WaitFor([samples] { return samples->load() != 0; }));
+    EXPECT_TRUE(m_tasks.QueryExecutionState(m_taskId));
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
+    EXPECT_FALSE(m_tasks.Stop());
+    ASSERT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), test::kTestInstanceId)
+    );
+    EXPECT_TRUE(WaitFor([this] { return m_tasks.Stop(); }));
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
+    EXPECT_FALSE(m_acknowledged);
+}
+
+TEST_F(TaskServiceLifecycleTest, ControlReplacementStillRequiresResultConfirmationAndPluginExitReport)
+{
+    Launch();
+    m_tail = {};
+    m_queryDrained = true;
+    ASSERT_TRUE(WaitFor([this] { return ActiveInvocations(m_directory, test::kTestInstanceId) == 0; }));
+    ReplaceControl(GenerateUuidV4());
+    auto samples = std::make_shared<std::atomic<int>>(0);
+    AfterControlRead([samples] { ++*samples; });
+    ASSERT_TRUE(WaitFor([samples] { return samples->load() != 0; }));
+    EXPECT_TRUE(m_tasks.QueryExecutionState(m_taskId));
+    EXPECT_FALSE(m_tasks.Stop());
+    ASSERT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), test::kTestInstanceId)
+    );
+    EXPECT_TRUE(m_tasks.QueryExecutionState(m_taskId));
+    ConfirmResult();
+    EXPECT_TRUE(WaitFor([this] { return m_tasks.Stop(); }));
+    EXPECT_FALSE(m_acknowledged);
+}
+
+TEST_F(TaskServiceLifecycleTest, MissingControlIdentityDoesNotRetireFullyDrainedTask)
+{
+    Launch();
+    ConfirmResult();
+    m_tail = {};
+    ASSERT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), test::kTestInstanceId)
+    );
+    ReplaceControl({});
+    auto samples = std::make_shared<std::atomic<int>>(0);
+    AfterControlRead([samples] { ++*samples; });
+    ASSERT_TRUE(WaitFor([samples] { return samples->load() != 0; }));
+    EXPECT_TRUE(m_tasks.QueryExecutionState(m_taskId));
+    EXPECT_FALSE(m_tasks.Stop());
+    m_acknowledged = true;
+    EXPECT_TRUE(WaitFor([this] { return m_tasks.Stop(); }));
+}
+
+TEST_F(TaskServiceLifecycleTest, LateControlSampleCannotRetireTaskAdmittedByNewControl)
+{
+    Launch();
+    auto sampled = std::make_shared<std::promise<void>>();
+    auto sampledFuture = sampled->get_future();
+    auto release = std::make_shared<std::promise<void>>();
+    auto released = release->get_future().share();
+    auto blockNext = std::make_shared<std::atomic<bool>>(true);
+    AfterControlRead([sampled, released, blockNext] {
+        if (blockNext->exchange(false)) {
+            sampled->set_value();
+            released.wait();
+        }
+    });
+    test::ScopeExit releaseSample([release] { release->set_value(); });
+    ASSERT_EQ(sampledFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    const auto nextControl = GenerateUuidV4();
+    ReplaceControl(nextControl);
+    ConfirmResult();
+    m_tail = {};
+    ASSERT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), test::kTestInstanceId)
+    );
+
+    auto nextAssignment = m_authorization;
+    const auto nextTaskId = GenerateUuidV4();
+    nextAssignment.binding.taskId = nextTaskId;
+    nextAssignment.binding.rootTaskId = nextTaskId;
+    nextAssignment.binding.controlInstanceId = nextControl;
+    test::ScopeExit finishNext([this, nextTaskId] {
+        m_acknowledged = true;
+        m_tasks.CancelExecution(nextTaskId, ExecutionCode::kCancelled);
+        auto state = State(execution_contract::ExecutionPhase::kDrained);
+        state.taskId = nextTaskId;
+        m_tasks.ReportExecutionState(state, test::kTestInstanceId);
+    });
+    auto prepared = m_tasks.PrepareTask(nextAssignment, 0, Deadline());
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared));
+    auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
+    ASSERT_TRUE(m_tasks.BeginDelivery(task));
+    ASSERT_FALSE(Claim(m_tasks, nextAssignment));
+    const TaskReport result{
+        TaskDelivered{
+            PayloadEncoding::kProtobuf,
+            0,
+            {nextAssignment.selection.release, nextAssignment.selection.operation, test::kTestInstanceId}
+        },
+        "新控制任务完整交付"
+    };
+    task->RecordDelivery(result);
+    ASSERT_TRUE(m_tasks.ReportTaskResult(nextTaskId, test::kTestInstanceId, result));
+    auto nextState = State(execution_contract::ExecutionPhase::kDrained);
+    nextState.taskId = nextTaskId;
+    ASSERT_TRUE(m_tasks.ReportExecutionState(nextState, test::kTestInstanceId));
+    task.reset();
+    releaseSample.Run();
+    ASSERT_TRUE(WaitFor([this] { return !m_tasks.QueryExecutionState(m_taskId); }));
+    EXPECT_TRUE(m_tasks.QueryExecutionState(nextTaskId));
+    EXPECT_FALSE(m_acknowledged);
+    m_acknowledged = true;
+    ASSERT_TRUE(WaitFor([this, &nextTaskId] { return !m_tasks.QueryExecutionState(nextTaskId); }));
     EXPECT_TRUE(m_tasks.Stop());
 }
 

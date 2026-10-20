@@ -23,7 +23,7 @@ target_link_libraries(dcp_net PRIVATE dcp::warnings)
 add_library(dcp_identity STATIC identity/Uuid.cpp)
 add_library(dcp::identity ALIAS dcp_identity)
 target_include_directories(dcp_identity PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dcp_identity PRIVATE stduuid::stduuid dcp::warnings)
+target_link_libraries(dcp_identity PRIVATE stduuid::stduuid dcp::file dcp::warnings)
 set_target_properties(dcp_identity PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # 文件资源与摘要独立于业务合同。

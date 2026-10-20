@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
@@ -193,9 +194,13 @@ private:
 class DeadlinePublicationRelay final : public node::v12::NodeExecutionService
 {
 public:
-    DeadlinePublicationRelay(NodeDispatchTarget target, std::chrono::steady_clock::time_point deadline)
+    DeadlinePublicationRelay(
+        NodeDispatchTarget target, std::chrono::steady_clock::time_point deadline,
+        std::function<bool(const NodeSessionIdentity&)> current = {}
+    )
         : m_target(std::move(target))
         , m_deadline(deadline)
+        , m_client({}, std::move(current))
     {
         if (m_server.AddService(this, brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             m_server.Start("127.0.0.1:0", nullptr) != 0) {
@@ -470,6 +475,142 @@ TEST_F(NodeExecutionClientTest, OpenStreamConsumesPublicationDeadlineWithoutSend
     }
 }
 
+TEST_F(NodeExecutionClientTest, OpenStreamPredicateExceptionsProveNotStartedBeforeEitherCacheCheck)
+{
+    for (const bool standardException : {true, false}) {
+        for (const int throwOnCheck : {1, 2}) {
+            SCOPED_TRACE(standardException);
+            SCOPED_TRACE(throwOnCheck);
+            auto checks = std::make_shared<std::atomic<int>>(0);
+            const auto deadline = std::chrono::steady_clock::now() + 3s;
+            DeadlinePublicationRelay upstream(
+                Target(), deadline,
+                [checks, standardException, throwOnCheck](const auto&) {
+                    if (++*checks == throwOnCheck) {
+                        if (standardException) {
+                            throw std::runtime_error("节点目录复核异常");
+                        }
+                        throw 17;
+                    }
+                    return true;
+                }
+            );
+            auto observed = upstream.observed.get_future();
+            auto target = Target();
+            target.endpoint = upstream.Endpoint();
+            auto completed = std::make_shared<std::promise<ExecutionOutcome>>();
+            auto result = completed->get_future();
+            auto notifications = std::make_shared<std::atomic<int>>(0);
+            NodeExecutionClient source;
+            test::ScopeExit cleanup([&] {
+                upstream.Close();
+                test::RequireTestDrain(m_streams->WaitDrained(2s), "目录复核异常来源流");
+                test::RequireTestDrain(upstream.WaitDrained(2s), "目录复核异常中转流");
+            });
+            Publish(
+                source, target, test::TestInvocation(), deadline,
+                [completed, notifications](ExecutionOutcome outcome) {
+                    if (++*notifications == 1) {
+                        completed->set_value(std::move(outcome));
+                    }
+                }
+            );
+            ASSERT_EQ(observed.wait_for(2s), std::future_status::ready);
+            const auto opened = observed.get();
+            ASSERT_TRUE(std::holds_alternative<TaskReport>(opened));
+            const auto& report = std::get<TaskReport>(opened);
+            EXPECT_EQ(report.Code(), ExecutionCode::kInternal);
+            EXPECT_TRUE(report.WasNotStarted());
+            EXPECT_FALSE(report.ExecutionMayContinue());
+            ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+            const auto outcome = result.get();
+            EXPECT_EQ(outcome.Code(), ExecutionCode::kInternal);
+            EXPECT_TRUE(outcome.WasNotStarted());
+            EXPECT_EQ(checks->load(), throwOnCheck);
+            EXPECT_EQ(notifications->load(), 1);
+            EXPECT_EQ(upstream.publications.load(), 1);
+            EXPECT_EQ(m_server.calls.load(), 0);
+        }
+    }
+}
+
+TEST_F(NodeExecutionClientTest, OpenStreamUncertainReplyAfterPublicationKeepsMayContinue)
+{
+    PublicationConfirmationService downstream(m_files);
+    downstream.invalidPublicationResponse = true;
+    downstream.known = false;
+    auto downstreamTarget = Target();
+    downstreamTarget.endpoint = downstream.Endpoint();
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    DeadlinePublicationRelay upstream(downstreamTarget, deadline);
+    auto observed = upstream.observed.get_future();
+    auto target = Target();
+    target.endpoint = upstream.Endpoint();
+    NodeExecutionClient source;
+    auto completed = std::make_shared<std::promise<ExecutionOutcome>>();
+    auto result = completed->get_future();
+    test::ScopeExit cleanup([&] {
+        upstream.Close();
+        downstream.CloseStreams();
+        test::RequireTestDrain(m_streams->WaitDrained(2s), "不确定发布来源流");
+        test::RequireTestDrain(upstream.WaitDrained(2s), "不确定发布中转流");
+        test::RequireTestDrain(downstream.WaitDrained(2s), "不确定发布节点流");
+    });
+    Publish(source, target, test::TestInvocation(), deadline, [completed](ExecutionOutcome outcome) {
+        completed->set_value(std::move(outcome));
+    });
+    ASSERT_EQ(observed.wait_for(2s), std::future_status::ready);
+    const auto opened = observed.get();
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(opened));
+    const auto& report = std::get<TaskReport>(opened);
+    EXPECT_EQ(report.Code(), ExecutionCode::kTransportFailure);
+    EXPECT_TRUE(report.ExecutionMayContinue());
+    EXPECT_FALSE(report.WasNotStarted());
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_TRUE(result.get().ExecutionMayContinue());
+    EXPECT_EQ(downstream.publications.load(), 1);
+    EXPECT_EQ(downstream.queries.load(), 1);
+    EXPECT_EQ(downstream.executions.load(), 0);
+}
+
+TEST_F(NodeExecutionClientTest, RootPredicateExceptionsNotifyOnceWithoutPublishing)
+{
+    for (const bool standardException : {true, false}) {
+        for (const int throwOnCheck : {1, 2}) {
+            SCOPED_TRACE(standardException);
+            SCOPED_TRACE(throwOnCheck);
+            int checks = 0;
+            NodeExecutionClient client({}, [&](const auto&) {
+                if (++checks == throwOnCheck) {
+                    if (standardException) {
+                        throw std::runtime_error("节点目录复核异常");
+                    }
+                    throw 17;
+                }
+                return true;
+            });
+            auto completed = std::make_shared<std::promise<ExecutionOutcome>>();
+            auto result = completed->get_future();
+            auto notifications = std::make_shared<std::atomic<int>>(0);
+            Publish(
+                client, Target(), test::TestInvocation(), std::chrono::steady_clock::now() + 2s,
+                [completed, notifications](ExecutionOutcome outcome) {
+                    if (++*notifications == 1) {
+                        completed->set_value(std::move(outcome));
+                    }
+                }
+            );
+            const auto outcome = result.get();
+            EXPECT_EQ(outcome.Code(), ExecutionCode::kInternal);
+            EXPECT_TRUE(outcome.WasNotStarted());
+            EXPECT_EQ(checks, throwOnCheck);
+            EXPECT_EQ(notifications->load(), 1);
+            EXPECT_EQ(client.ChannelCount(), 0U);
+        }
+    }
+    EXPECT_EQ(m_server.calls.load(), 0);
+}
+
 TEST_F(NodeExecutionClientTest, EvictionPreservesBorrowedChannelAndLateFailureCannotEvictReplacement)
 {
     NodeExecutionClient client;
@@ -494,6 +635,58 @@ TEST_F(NodeExecutionClientTest, EvictionPreservesBorrowedChannelAndLateFailureCa
     old.reset();
     EXPECT_TRUE(lifetime.expired());
 }
+
+TEST_F(NodeExecutionClientTest, RetiredNodeCannotRepopulateCacheOrEvictReplacement)
+{
+    const auto original = Target();
+    auto replacement = original;
+    replacement.nodeInstanceId = GenerateUuidV4();
+    auto currentInstanceId = original.nodeInstanceId;
+    NodeExecutionClient client({}, [&](const NodeSessionIdentity& session) {
+        return session.endpoint == original.endpoint && session.instanceId == currentInstanceId;
+    });
+    auto borrowed = NodeExecutionClientTestPeer::Acquire(client, original);
+    ASSERT_NE(borrowed, nullptr);
+    EXPECT_EQ(client.ChannelCount(), 1U);
+
+    currentInstanceId = replacement.nodeInstanceId;
+    ASSERT_TRUE(client.RemoveChannel(original));
+    auto late = NodeExecutionClientTestPeer::Acquire(client, original);
+    ASSERT_NE(late, nullptr);
+    EXPECT_EQ(client.ChannelCount(), 0U);
+    auto current = NodeExecutionClientTestPeer::Acquire(client, replacement);
+    EXPECT_EQ(client.ChannelCount(), 1U);
+    EXPECT_NE(late, NodeExecutionClientTestPeer::Acquire(client, original));
+    NodeExecutionClientTestPeer::Evict(client, original, borrowed);
+    EXPECT_EQ(client.ChannelCount(), 1U);
+    EXPECT_EQ(current, NodeExecutionClientTestPeer::Acquire(client, replacement));
+}
+
+TEST_F(NodeExecutionClientTest, RetirementDuringChannelCreationPreventsLateInsertion)
+{
+    bool current = true;
+    NodeExecutionClient client({}, [&](const NodeSessionIdentity&) {
+        const bool observed = current;
+        // 首次查询后目录即退役，模拟清理通知早于锁外 Channel 初始化结束。
+        current = false;
+        return observed;
+    });
+    auto borrowed = NodeExecutionClientTestPeer::Acquire(client, Target());
+    ASSERT_NE(borrowed, nullptr);
+    EXPECT_EQ(client.ChannelCount(), 0U);
+}
+
+TEST_F(NodeExecutionClientTest, LookupRemovesRetiredCacheBeforeRemovalNotification)
+{
+    bool current = true;
+    NodeExecutionClient client({}, [&](const NodeSessionIdentity&) { return current; });
+    auto borrowed = NodeExecutionClientTestPeer::Acquire(client, Target());
+    ASSERT_NE(borrowed, nullptr);
+    current = false;
+    EXPECT_EQ(borrowed, NodeExecutionClientTestPeer::Acquire(client, Target()));
+    EXPECT_EQ(client.ChannelCount(), 0U);
+}
+
 TEST_F(NodeExecutionClientTest, BinaryInputAndStructuredAlgorithmFailureRemainSeparate)
 {
     NodeExecutionClient client;

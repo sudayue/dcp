@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -35,7 +36,13 @@ struct NodeExecutionClientOptions
 class NodeExecutionClient
 {
 public:
-    explicit NodeExecutionClient(NodeExecutionClientOptions options = {});
+    /** @brief current 复核目录中的准确节点代次；未提供时按固定节点缓存。
+     * 回调在缓存锁内同步执行，不得反入本客户端；所属目录须覆盖所有调用的寿命。
+     * 已退役目标仍允许本次调用临时持有 Channel，但不会重新写入长期缓存。
+     */
+    explicit NodeExecutionClient(
+        NodeExecutionClientOptions options = {}, std::function<bool(const NodeSessionIdentity&)> current = {}
+    );
     ~NodeExecutionClient();
 
     NodeExecutionClient(const NodeExecutionClient&) = delete;
@@ -53,6 +60,7 @@ public:
     /** @brief 中转只建立下游握手，不拥有完整输入或结果；正文由 relay 传播背压。
      * @param contract 已由控制端冻结的合同，成功时保持身份和固定配置，安装并返回只收紧的本跳期限。
      * @return 已绑定合同或握手失败；调用方绑定返回合同后才能开放正文。
+     * RPC 发起前的目录复核等异常返回 Internal/NotStarted；发起后的未知失败保留 MayContinue。
      */
     std::variant<TaskStreamContract, TaskReport> OpenStream(
         const NodeDispatchTarget& target, execution_contract::ExecutionAssignment metadata, TaskRelay::Session& relay,
@@ -69,7 +77,7 @@ private:
 
     using ChannelKey = std::pair<std::string, std::string>;
 
-    /** @brief 在锁外初始化，按 endpoint 与实例身份复用通道 */
+    /** @brief 在锁外初始化；缓存查找与安装均复核目录代次，退役目标仅返回临时借用。 */
     std::shared_ptr<brpc::Channel> GetChannel(const NodeDispatchTarget& target);
     /** @brief 仅删除本次调用使用的条目，保留随后创建的通道 */
     struct Impl;

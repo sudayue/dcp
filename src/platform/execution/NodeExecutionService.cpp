@@ -23,6 +23,7 @@
 #include "ExecutionAdmission.h"
 #include "ExecutionTypes.h"
 #include "contracts/ExecutionState.h"
+#include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "transport/TaskExecution.h"
 
@@ -156,6 +157,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     {
         std::string taskId;
         node_execution::RuntimeToken token;
+        std::string controlInstanceId;
         execution_contract::ExecutionPhase phase;
         std::optional<ExecutionCode> stopReason;
         node_execution::TimePoint deadline;
@@ -287,17 +289,19 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         bool ExecutionClaimed() const { return m_executionClaimed; }
         void RecordPluginReport() { m_pluginReportedExit = true; }
         void RecordReportAcknowledged() { m_reportAcknowledged = true; }
+        void RetireControl() { m_controlRetired = true; }
         bool PluginReportedExit() const { return m_pluginReportedExit; }
         bool ReportAcknowledged() const { return m_reportAcknowledged; }
+        bool ControlRetired() const { return m_controlRetired; }
         bool CanDiscard() const
         {
             const bool deliveryConfirmed = m_delivery == TaskDeliveryState::kPrepared ||
                                            m_delivery == TaskDeliveryState::kReported ||
                                            m_delivery == TaskDeliveryState::kCancelled;
-            return IsDrained() && deliveryConfirmed && m_reportAcknowledged &&
+            return IsDrained() && deliveryConfirmed && (m_reportAcknowledged || m_controlRetired) &&
                    (!m_executionClaimed || m_pluginReportedExit);
         }
-        bool NeedsObservation() const { return !IsDrained() || !m_reportAcknowledged; }
+        bool NeedsObservation() const { return !IsDrained() || (!m_reportAcknowledged && !m_controlRetired); }
         execution_contract::ExecutionPhase Phase() const { return m_phase; }
         const std::optional<ExecutionCode>& StopReason() const { return m_stopReason; }
         void RecordTransportDrain() { m_transportDrained = true; }
@@ -351,7 +355,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         }
         ExecutionObservation Observation() const
         {
-            return {taskId, token, m_phase, m_stopReason, deadline, m_executionClaimed};
+            return {taskId, token, controlInstanceId, m_phase, m_stopReason, deadline, m_executionClaimed};
         }
 
         std::string taskId;
@@ -382,10 +386,12 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         // delivery：授权前可取消，取消后仍可接管完整报告；Reported 只表示原报告确认。
         // logicalClosed：业务调用权限关闭，迟到确认不能改写已确定的 terminalCode。
         // phase / transportDrained：两者均退出才释放预留和 Compute 信用。
-        // reportAcknowledged / pluginReportedExit：控制端确认与插件主动退出报告均满足后才能回收已授权记录。
+        // reportAcknowledged / controlRetired：原控制端确认，或可信会话已确认另一控制代次；两者不是同一事实。
+        // 插件主动退出、结果确认及真实排空始终独立满足后才能回收已授权记录。
         bool m_executionClaimed = false;
         bool m_pluginReportedExit = false;
         bool m_reportAcknowledged = false;
+        bool m_controlRetired = false;
         bool m_logicalClosed = false;
         bool m_transportDrained = false;
         bool m_computeCredit = false;
@@ -409,6 +415,14 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             std::lock_guard<bthread::Mutex> lock(mutex);
             const auto found = tasks.find(state.taskId);
             if (found == tasks.end()) {
+                return;
+            }
+            if (found->second.ControlRetired()) {
+                if (found->second.CanDiscard()) {
+                    RememberRetiredPluginReport(found->second);
+                    tasks.erase(found);
+                    condition.notify_all();
+                }
                 return;
             }
             expectedControlInstanceId = found->second.controlInstanceId;
@@ -539,7 +553,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
 
     void RememberRetiredPluginReport(const LocalTask& record) noexcept
     {
-        if (limits.maxTaskRecords == 0 || !record.ReportAcknowledged()) {
+        if (limits.maxTaskRecords == 0 || (!record.ReportAcknowledged() && !record.ControlRetired())) {
             return;
         }
         try {
@@ -610,6 +624,23 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             const auto current = tasks.find(record.taskId);
             if (monitorStopped || current == tasks.end() ||
                 current->second.token.instanceId != record.token.instanceId) {
+                return;
+            }
+        }
+        // 快照先于锁外会话读取。只处理该快照的准确任务，不能用迟到旧采样退役随后接纳的新控制任务。
+        const auto currentControl = controlInstanceId ? controlInstanceId() : std::string{};
+        if (IsValidUuid(currentControl) && currentControl != record.controlInstanceId) {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            const auto current = tasks.find(record.taskId);
+            if (current == tasks.end() || current->second.controlInstanceId != record.controlInstanceId ||
+                current->second.token.instanceId != record.token.instanceId) {
+                return;
+            }
+            current->second.RetireControl();
+            if (current->second.CanDiscard()) {
+                RememberRetiredPluginReport(current->second);
+                tasks.erase(current);
+                condition.notify_all();
                 return;
             }
         }

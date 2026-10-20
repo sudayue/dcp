@@ -102,7 +102,10 @@ public:
      * 与 Stop 串行协调，不在服务内部锁中调用外部端口。
      */
     bool Start();
-    /** @brief 启动前装配节点及当前控制代次；生产 taskId 必须在本地登记后才能派生子调用。 */
+    /** @brief 启动前装配节点及可信会话确认的当前控制代次；缺失期间返回空字符串。
+     * 控制代次更换只允许退役已真实排空且结果/插件报告已收敛的旧记录，不是原控制端确认或执行退出证明。
+     * 生产 taskId 必须在本地登记后才能派生子调用。
+     */
     void ConfigureTasks(
         std::string nodeInstanceId, std::function<std::string()> controlInstanceId, TaskBindingConfirmer authorize
     );
@@ -112,7 +115,7 @@ public:
         std::function<bool(const node_execution::RuntimeToken&, const std::string&, execution_contract::ExecutionCode)>;
     using ExecutionReportPort = std::function<bool(const execution_contract::ExecutionState&, const std::string&)>;
     /** @brief 启动前装配纯值状态端口；所有阻塞RPC在账本锁外执行。
-     * 端口异常隔离并保留事实重试；Stop须等执行/传输排空与最终报告确认，失败可重试。
+     * 端口异常隔离并保留事实重试；Stop须等执行/传输排空与最终报告确认或原控制代次已可信退役，失败可重试。
      * 状态端口不得等待当前服务排空；查询/重试由服务拥有的有界工作线程执行。
      */
     void ConfigureLifecycle(ExecutionQueryPort query, ExecutionCancelPort cancel, ExecutionReportPort report);

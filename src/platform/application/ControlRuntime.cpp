@@ -36,7 +36,10 @@ ControlRuntime::ControlRuntime(
           std::move(files), options.maxLiveSessions, kMaxConcurrentTransfers, options.maxPayloadCacheSize
       })
     , m_projection(OpenProjection(options.projection))
-    , m_nodeClient(NodeExecutionClientOptions{options.nodeRpc.connectTimeout, options.nodeRpc.rpcTimeout})
+    , m_nodeClient(
+          NodeExecutionClientOptions{options.nodeRpc.connectTimeout, options.nodeRpc.rpcTimeout},
+          [this](const NodeSessionIdentity& session) { return m_nodes.IsCurrent(session); }
+      )
     , m_nodeProbe(
           NodeProbeClientOptions{options.nodeRpc.connectTimeout, static_cast<int>(options.nodeRpc.probeTimeout.count())}
       )

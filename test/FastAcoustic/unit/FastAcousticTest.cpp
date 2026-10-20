@@ -285,6 +285,40 @@ TEST(PreparedFieldFastAcoustic, BudgetsGeneratedVectorsSourcesAndCompleteField)
     ExpectFailure(input, pool, control, FastAcousticStatus::kInvalidArgument);
 }
 
+TEST(PreparedFieldFastAcoustic, ValidatesExplicitAttenuationUnitsForAllLossModels)
+{
+    ThreadPool pool(1);
+    FastAcousticControl control;
+    for (const auto* model : {"None", "Thorp", "Franc_Garr"}) {
+        SCOPED_TRACE(model);
+        auto input = Request();
+        input["SSP"]["Thorp"] = std::string(model) == "Thorp";
+        input["SSP"]["Franc_Garr"] = std::string(model) == "Franc_Garr";
+        for (const auto* unit : {"dB/m/kHz", "Params_Lose", "dB/m", "Nepers/m", "Quality_Factor", "dB/lambda"}) {
+            SCOPED_TRACE(unit);
+            input["SSP"]["AttnUnit"] = unit;
+            const auto result = Solve(input, pool, control);
+            EXPECT_EQ(result.TLout.size(), 15U);
+            EXPECT_TRUE(std::all_of(result.TLout.begin(), result.TLout.end(), [](double value) {
+                return std::isfinite(value);
+            }));
+        }
+        for (const auto& unit : {nlohmann::json("dB/typo"), nlohmann::json(""), nlohmann::json(17)}) {
+            SCOPED_TRACE(unit.dump());
+            input["SSP"]["AttnUnit"] = unit;
+            ExpectFailure(input, pool, control, FastAcousticStatus::kInvalidArgument);
+        }
+        input["SSP"].erase("AttnUnit");
+        const auto implicit = Solve(input, pool, control);
+        auto defaults = input;
+        defaults["SSP"]["AttnUnit"] = "dB/lambda";
+        defaults["SSP"]["Thorp"] = false;
+        defaults["SSP"]["Franc_Garr"] = false;
+        const auto baseline = Solve(defaults, pool, control);
+        EXPECT_EQ(implicit.TLout, baseline.TLout);
+    }
+}
+
 TEST(PreparedFieldFastAcoustic, ReturnsInvalidArgumentForNonFiniteAndInvalidPhysicalValues)
 {
     ThreadPool pool(1);

@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -14,6 +16,10 @@
 
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "contracts/PluginContract.h"
@@ -705,6 +711,98 @@ TEST_F(TaskCoordinatorTest, ParentCancellationWakesNativeCreditWaitBeforeItsDead
     EXPECT_EQ(m_tasks->Snapshot().taskRecords, 2U);
     EXPECT_TRUE(
         m_tasks->ReportExecutionState({taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, m_nodeId)
+    );
+}
+
+TEST_F(TaskCoordinatorTest, CancelledRequestRejectsPreparationBeforeCreatingATask)
+{
+    StartRoot();
+    auto metadata = ChildMetadata();
+    const auto before = m_tasks->Snapshot();
+    EXPECT_TRUE(m_tasks->CancelChild(IssuedScope(0), metadata.request.requestId, m_nodeId, m_pluginId));
+    EXPECT_TRUE(m_tasks->CancelChild(IssuedScope(0), metadata.request.requestId, m_nodeId, m_pluginId));
+    auto prepared = m_tasks->PrepareChildTask(std::move(metadata));
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(prepared));
+    EXPECT_EQ(std::get<TaskReport>(prepared).Code(), execution_contract::ExecutionCode::kCancelled);
+    EXPECT_TRUE(std::get<TaskReport>(prepared).WasNotStarted());
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, before.taskRecords);
+    EXPECT_EQ(m_tasks->Snapshot().activeCalls, before.activeCalls);
+}
+
+TEST_F(TaskCoordinatorTest, PreparedChildUsesInitializedUuidGeneratorWhenSystemEntropyBecomesUnavailable)
+{
+    StartRoot();
+    EXPECT_TRUE(IsValidUuid(GenerateUuidV4()));
+    const auto before = m_tasks->Snapshot();
+    const auto metadata = ChildMetadata();
+    // seccomp 仅安装到临时原生线程，线程退出后自然消失；禁止换成复用线程的 bthread 或添加 TSYNC。
+    auto preparing = std::async(std::launch::async, [this, metadata] {
+        // 同时阻断随机系统调用与文件打开，不能通过临时打开 /dev/urandom 绕过本项运行期验证。
+        std::vector<sock_filter> filter{
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getrandom, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO),
+#ifdef SYS_open
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_open, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO),
+#endif
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO),
+#ifdef SYS_openat2
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat2, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO),
+#endif
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        sock_fprog program{static_cast<unsigned short>(filter.size()), filter.data()};
+        if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+            ::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) != 0) {
+            throw std::runtime_error("测试线程无法注入系统熵访问故障");
+        }
+        return m_tasks->PrepareChildTask(metadata);
+    });
+    auto prepared = preparing.get();
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
+    auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
+    EXPECT_TRUE(IsValidUuid(task->Metadata().binding.taskId));
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, before.taskRecords + 1);
+    EXPECT_EQ(m_tasks->Snapshot().activeCalls, before.activeCalls + 1);
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, before.computeInvocations + 1);
+    task.reset();
+    EXPECT_EQ(m_tasks->Snapshot().activeCalls, before.activeCalls);
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, before.computeInvocations);
+    EXPECT_TRUE(IsValidUuid(GenerateUuidV4()));
+    EXPECT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(m_tasks->PrepareChildTask(ChildMetadata()
+    )));
+}
+
+TEST_F(TaskCoordinatorTest, RequestCancellationWakesNativeCreditWaitWithoutWaitingForCapacity)
+{
+    ASSERT_TRUE(LimitInstanceComputeCapacity());
+    StartRoot();
+    auto prepared = m_tasks->PrepareChildTask(ChildMetadata());
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
+    auto first = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
+    const auto before = m_tasks->Snapshot();
+    auto metadata = WithDeadline(ChildMetadata(), TaskTimePoint::clock::now() + 2s);
+    auto waiting = std::async(std::launch::async, [this, metadata] { return m_tasks->PrepareChildTask(metadata); });
+    EXPECT_EQ(waiting.wait_for(20ms), std::future_status::timeout);
+    EXPECT_TRUE(m_tasks->CancelChild(IssuedScope(0), metadata.request.requestId, m_nodeId, m_pluginId));
+    EXPECT_TRUE(m_tasks->CancelChild(IssuedScope(0), metadata.request.requestId, m_nodeId, m_pluginId));
+    ASSERT_EQ(waiting.wait_for(200ms), std::future_status::ready);
+    auto cancelled = waiting.get();
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(cancelled));
+    EXPECT_EQ(std::get<TaskReport>(cancelled).Code(), execution_contract::ExecutionCode::kCancelled);
+    EXPECT_TRUE(std::get<TaskReport>(cancelled).WasNotStarted());
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, before.taskRecords);
+    EXPECT_EQ(m_tasks->Snapshot().activeCalls, before.activeCalls);
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, before.computeInvocations);
+    // 首个请求没有收到同 requestId 取消，仍持有自己的派发权和计算信用。
+    EXPECT_TRUE(first->Begin());
+    const auto firstTaskId = first->Metadata().binding.taskId;
+    first->Complete(DeliveredChild());
+    EXPECT_TRUE(
+        m_tasks->ReportExecutionState({firstTaskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, m_nodeId)
     );
 }
 

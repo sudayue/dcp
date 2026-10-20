@@ -105,6 +105,11 @@ PluginCatalog 的同 UUID 重登记只比较冻结登记信息，心跳期限与
 轮询先取得 Drained 时，保留上游接管事实直到插件主动报告取得确认，避免迟到报告因记录已删除而无法排空。
 控制通道按 endpoint+UUID 复用和淘汰，在途持有者保留自己的通道；节点和插件共用公共执行控制 RPC，
 接收方由 endpoint 与准确实例身份确定；未知查询不推导退出。
+NodeExecutionClient 的发布通道在缓存查找和锁外初始化后的安装阶段均复核实时节点目录；
+已退役代次只由本次调用临时持有，不会在清理通知后重新进入缓存，旧失败不能删除新代通道。
+目录复核、通道准备或流绑定在实际发起 RPC 前抛出的异常统一返回 Internal/NotStarted；
+从调用 Channel::CallMethod 起，未知异常保留 MayContinue，不因本地异常推导远端未执行。
+OpenStream 异常恢复时，诊断文本分配失败仍返回内部失败码及准确执行事实。
 ExecutionControlClient 直接独占前置声明的 brpc::Channel，析构实现留在 `.cpp`，无需单字段 Impl。
 NodeSession 拥有节点身份、容量、心跳与恢复；NodeControlClient 只拥有控制端地址和通信期限。
 HTTP 结果统计使用只读端口，同步结果经 JobService 等待完整发布并领取读取租约。NodeProjection 只依赖节点快照值，
@@ -137,3 +142,6 @@ NodeDirectory 在新的完整节点报告入口校验广告及报告关系，投
 移除全局根在途窗口和跨节点Compute硬上限，根记录存活量仍受原Job/任务树额度约束。
 目录预留同时核对节点compute_capacity、实例实际maxRunning与会话硬上限；结果返回不提前归还未退出的槽。
 子调用计算暂满只等待有界准备元数据，会话/记录硬满明确失败；父取消、父节点换代及期限唤醒后复核。
+子任务标识在任务安装前由已初始化的 UUID 生成器产生，正常运行不逐次读取系统熵。
+生成器初始化、随机源回退及进程派生规则由 infra/identity 维护；准备记录和目录信用仍由原 RAII 归还，
+深度及任务树约束保留原错误映射。

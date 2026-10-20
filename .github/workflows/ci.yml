@@ -2,10 +2,10 @@ name: DCP CI
 
 on:
   push:
-    # main 之外覆盖版本分支（1.2.0/2.2.0 等），版本分支推送同样受 CI 保护
-    branches: [main, "[0-9]*"]
+    # 同时覆盖数字版本分支与 v 前缀版本分支，推送和面向版本分支的 PR 共用门禁。
+    branches: [main, "[0-9]*", "v[0-9]*"]
   pull_request:
-    branches: [main]
+    branches: [main, "[0-9]*", "v[0-9]*"]
 
 jobs:
   lint:

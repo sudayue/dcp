@@ -14,6 +14,9 @@ using execution_contract::ExecutionCode;
 using execution_contract::ExecutionFailure;
 using execution_contract::PayloadEncoding;
 namespace {
+// DNS 主机最多 253 字节，另加冒号和最多 5 位端口；超长前导零端口不作为线上规范地址接纳。
+constexpr std::size_t kMaxAdvertisedEndpointBytes = 253 + 1 + 5;
+
 std::string LimitMessage(std::string message)
 {
     if (message.size() > kMaxMessageBytes) {
@@ -350,6 +353,18 @@ std::optional<PluginDefinition> ReadPublicationFields(const common::v12::PluginP
         error = "插件描述缺少容量或容量超出本平台范围";
         return std::nullopt;
     }
+    // 在构造拥有型业务值前限制线上字符串；完整发布语义仍由目录的唯一接纳入口校验。
+    if (input.plugin_id().size() > kMaxPluginIdBytes || input.display_name().size() > kMaxPluginDisplayNameBytes ||
+        input.version().size() > kMaxPluginVersionBytes) {
+        error = "插件发布身份、展示名或版本超过元数据长度上限";
+        return std::nullopt;
+    }
+    for (const auto& operation : input.operations()) {
+        if (operation.name().size() > kMaxPluginOperationNameBytes) {
+            error = "插件操作名称超过元数据长度上限";
+            return std::nullopt;
+        }
+    }
     PluginDefinition descriptor;
     descriptor.release.pluginId = input.plugin_id();
     descriptor.displayName = input.display_name();
@@ -411,9 +426,10 @@ std::optional<PluginAdvertisement> ReadAdvertisement(const common::v12::PluginAd
     advertisement.capabilities.maxLiveSessions = input.max_live_sessions();
     advertisement.capabilities.maxRunning = input.max_running();
     for (const auto& capability : input.enabled_operations()) {
-        if (capability.max_input_size() > std::numeric_limits<std::size_t>::max() ||
+        if (capability.operation().size() > kMaxPluginOperationNameBytes ||
+            capability.max_input_size() > std::numeric_limits<std::size_t>::max() ||
             capability.max_result_size() > std::numeric_limits<std::size_t>::max()) {
-            error = "实例操作容量超出本平台范围";
+            error = "实例操作名称或容量超出本平台范围";
             return std::nullopt;
         }
         advertisement.capabilities.enabledOperations.push_back(
@@ -440,16 +456,17 @@ std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
     const common::v12::PluginInstanceAdvertisement& input, std::string& error
 )
 {
-    auto advertisement = ReadAdvertisement(input.plugin(), error);
-    if (!advertisement) {
-        return std::nullopt;
-    }
-    if (!IsValidUuid(input.instance_id()) || !net::IsValidAdvertisedEndpoint(input.endpoint()) ||
-        input.instance_name().empty() || input.instance_name().size() > kMaxPluginInstanceNameBytes ||
+    if (!IsValidUuid(input.instance_id()) || input.endpoint().size() > kMaxAdvertisedEndpointBytes ||
+        !net::IsValidAdvertisedEndpoint(input.endpoint()) || input.instance_name().empty() ||
+        input.instance_name().size() > kMaxPluginInstanceNameBytes ||
         std::any_of(input.instance_name().begin(), input.instance_name().end(), [](unsigned char value) {
             return value < 32 || value == 127;
         })) {
         error = "插件实例广告的身份、端点或展示名称无效";
+        return std::nullopt;
+    }
+    auto advertisement = ReadAdvertisement(input.plugin(), error);
+    if (!advertisement) {
         return std::nullopt;
     }
     return PluginInstanceAdvertisement{

@@ -183,6 +183,15 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             }
             return ValidateParentDestination(caller, now);
         }
+        std::optional<ExecutionOutcome> ValidateChildCall(
+            const std::string& caller, const std::string& requestId, TaskTimePoint now
+        ) const
+        {
+            if (auto failure = tree.ValidateChildCall(caller, requestId, now)) {
+                return AdmissionFailure(*failure);
+            }
+            return ValidateParentDestination(caller, now);
+        }
         std::optional<ExecutionOutcome> ValidateParentDestination(const std::string& caller, TaskTimePoint now) const
         {
             const auto bound = destinations.find(caller);
@@ -740,6 +749,8 @@ bool TaskCoordinator::CancelChild(
         if (!pending) {
             return false;
         }
+        // 尚未绑定的准备请求也按父任务/requestId 取消，必须唤醒其容量等待。
+        m_impl->condition.notify_all();
         for (const auto& id : *pending) {
             const auto foundBinding = root.destinations.find(id);
             if (foundBinding == root.destinations.end()) {
@@ -969,12 +980,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
                 throw std::invalid_argument("根任务树已关闭");
             }
             const auto now = TaskTimePoint::clock::now();
-            parentFailure = root->ValidateParentDestination(caller, now);
-            if (!parentFailure) {
-                if (const auto failure = root->tree.ValidateChildCall(caller, metadata.request.requestId, now)) {
-                    parentFailure = AdmissionFailure(*failure);
-                }
-            }
+            parentFailure = root->ValidateChildCall(caller, metadata.request.requestId, now);
             if (!parentFailure) {
                 if (m_impl->taskRecords + m_impl->preparingChildren >= m_impl->options.maxTaskRecords) {
                     parentFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "全局任务记录容量已满");
@@ -1025,7 +1031,8 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
         {
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
             for (;;) {
-                parentFailure = root->ValidateParent(caller, TaskTimePoint::clock::now());
+                parentFailure =
+                    root->ValidateChildCall(caller, metadata.request.requestId, TaskTimePoint::clock::now());
                 if (!parentFailure && m_impl->closed) {
                     parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kStopping, "子任务准备期间控制端关闭");
                 }
@@ -1066,7 +1073,8 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
         {
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
             if (!parentFailure) {
-                parentFailure = root->ValidateParentDestination(caller, TaskTimePoint::clock::now());
+                parentFailure =
+                    root->ValidateChildCall(caller, metadata.request.requestId, TaskTimePoint::clock::now());
             }
             if (!parentFailure && m_impl->closed) {
                 parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kStopping, "子任务准备期间控制端关闭");

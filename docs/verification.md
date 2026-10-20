@@ -1,5 +1,109 @@
 # DCP 验证约定
 
+## 2026-10-20：UUID 可用性与八项整改的异常收尾补充
+
+前一轮八项整改后，故障注入发现 Workflow 在第二次 UUID 生成失败时跳过批次收尾，
+首子调用仍在途却留下 waiting=1、未取消且父结果未保留执行可能继续事实。
+另有节点流发起前异常误标 MayContinue、子任务 UUID 故障误报参数错误，以及存储失败接口泄漏随机源异常。
+用户随后明确要求避免正常运行期的标识生成失败，因此将根因修复调整为充分播种、熵源回退与持续生成，
+不再为每个 UUID 引入系统随机读取，也不新增“无法建立结果文件身份”这类存储业务失败。
+本节目标是保障已初始化生成器的运行期可用性并补齐派发异常收尾，不能以此前全套通过代替本节验收。
+
+修改范围为 UUID、WorkflowRuntime、NodeExecutionClient 及任务协调和载荷的直接消费者回归。
+UUID 的随机策略调整为进程充分根种子、getrandom 到 /dev/urandom 回退及线程状态派生；
+撤回文件预留、载荷接收、子任务准备中专为随机源故障新增的分支。
+identity 仅新增对既有 header-only `dcp::file` 的私有依赖，用于回退设备 FD 的 RAII；不增加第三方依赖。
+不改变 HTTP v4/RPC v12、UUID 格式或容量，不扩大到既有同步控制 getter 的异常隔离。
+阶段依次为故障回归与分域修复、统一异常/资源边界复核、Debug/Release 相关消费者及定向 Sanitizer 验收。
+风险在于把未知执行误判为未开始或改变输入错误分类；验收要求派发前失败不占执行信用，
+派发后未知仍保留可能继续，批次失败取消在途子调用并恢复等待计数，熵源临时故障下文件和任务身份仍可生成且资源正常释放，
+深度超限仍保持原输入错误。首次初始化时全部熵源不可用属于明确启动失败，内存或系统资源耗尽不作绝不失败承诺。
+
+| 行为维护入口 | 最终合同及回归 |
+|---|---|
+| Uuid.cpp | 32 字节根种子完整读取后才发布；getrandom 失败或返回 0 后从设备完整重读，两个入口及设备打开均处理 EINTR，读取支持短读。4 个独立线程安全子进程测试覆盖主源回退、双源初次失败/重试、预热后 8 个新线程和 fork 派生 |
+| FileStore / PayloadReceiver | 两处生产实现保持原样，不新增身份生成失败分支；PayloadTest 的两个新回归在预热后禁用系统熵，仍完成真实文件写入/提交/读取/释放，并核对全部存储计数归零 |
+| TaskCoordinator | 撤回针对 UUID 的局部异常分支；新原生线程在全部熵源禁用后仍能准备子任务，检查规范身份、记录及信用增长/归还，四种 nested 拓扑继续验证深度超限原有 400 |
+| WorkflowRuntime | 身份构造留在单子调用 try 内；熵源禁用后继续派发，标准及未知派发异常分别取消在途子调用、恢复 waiting/activity、保留 MayContinue，并接受迟到重复回调至捕获释放后排空 |
+| NodeExecutionClient | 在调用 Channel::CallMethod 前失败为 Internal/NotStarted，调用后的异常仍保守保留 MayContinue。回归覆盖 lookup/install 两次谓词检查的标准/未知异常、根发布一次通知和已发布但应答不确定的负例；诊断构造失败只清空文本，不覆盖执行事实 |
+
+证据目录为 `build/verification/exception-closure-20261020/`，record.py 保存完整 argv、退出码、耗时和日志；
+validate.py 只编排已有正式入口和精确消费者选择。initial-* 是设计调整前的中间结果，不作为当前实现通过证据。
+最初 tidy 检出两处新增空 catch，已改为明确清空未完成诊断；最终不增加抑制、不降级门禁。
+
+| 实际命令 / 范围 | 结果 |
+|---|---|
+| `DCP_BUILD_JOBS=3 DCP_OFFLINE=1 bash scripts/build.sh debug` | 三个正式程序通过，73.70 秒；build-debug.json/log |
+| 同入口 `release` | 三个正式程序通过，74.19 秒；build-release.json/log |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py debug --regex <validate.py 中的精确 24 消费者> -- --parallel 3` | 24/24，通过含编译 47.70 秒，CTest 11.63 秒；debug.json/log |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --suite all -- --parallel 3` | 112/112，通过含编译 297.55 秒，CTest 194.89 秒；release-all.json/log |
+| 重建 build/fast-acoustic-asan 的 UUID、Payload、TaskStream、Workflow、NodeExecutionClient、TaskCoordinator 六目标，执行同一精确选择 | ASan/UBSan 6/6，通过 3.98 秒，重建 151.11 秒；asan-build、asan-tests.json/log |
+| `python3 scripts/verify.py tidy --mode debug`：Uuid、NodeExecutionClient、TaskCoordinator、WorkflowRuntime | 通过，71.73 秒；tidy.json/log，保留既有命名和复杂度提示，无 error |
+| 全部改动 C++ 的 `clang-format-18 --dry-run --Werror`；`git diff --check` | 通过；format、diff-check.json/log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` 及对应 build/release | 两模式均通过，40.82/41.72 秒；dependencies-debug、dependencies-release.json/log |
+
+网络测试使用独立 user/network namespace，映射原 UID、开启回环后撤销额外 capabilities，不操作现有服务。
+ASan 启用 detect_leaks/halt_on_error/strict_string_checks，UBSan 启用 halt_on_error/print_stacktrace，
+仅沿用仓库既有 BrpcLeak.supp 的 brpc::Server::StartInternal 精确规则，实际两进程匹配 15/17 项、1320/1496 字节；
+没有新增 DCP 抑制，第三方 Conan 库未重新插桩。
+
+边界：根种子的 256 位来自真实系统熵，pid/序号/时钟只作状态域分离；PRNG 不提供安全凭证保证。
+根种子初始化完成后的普通 fork 已实际回归，不支持初始化中并发 fork；EINTR/短读由实现复核，未动态注入。
+线程及父子状态回归不等于统计无碰撞证明。未执行 TSan、ARM 实机、RSS/性能压测、生产部署或云端 Actions。
+验证完成时尚未提交、推送或部署；最终验证完成后仅补充本节记录，没有继续修改生产代码。
+
+## 2026-10-20：整体审查八项整改
+
+本节保留首次整改实现和当时验证快照；UUID 的后续可用性设计与最新验收以前节为准。
+
+实施基线 `1f08d508`，在当前检出修复上一轮明确列出的八项；开始时工作区干净。
+目标是取消及时收敛、控制换代后安全回收、失败事实完整、显式输入早失败以及当前代次资源有界。
+不修改另列的 DNS 标签首尾连字符和 console 日志策略，不增加依赖、不改变 HTTP v4/RPC v12、
+BTL1、Model ABI、数学公式或既有容量。未提交、推送或部署。
+
+阶段为分域实施与最小回归、统一接口/所有权和现行文档复核、Debug/Release 消费者及定向 Sanitizer 验收。
+architecture/reference 与模块 README 已同步；取消和换代仍以真实执行、通信及确认事实为边界，不能提前归还未知执行信用。
+
+| 项目 | 最终行为与维护入口 | 回归验收 |
+|---|---|---|
+| 1：取消准备中的子请求 | TaskCoordinator 统一复核父任务/requestId，提交取消时唤醒等待；等待与最终准入返回 Cancelled，不创建新任务 | TaskCoordinatorTest 的等待中取消、先取消/重复取消及其他请求可派发；四种 nested 拓扑保留深度超限的原 400/invalid_argument |
+| 2：控制换代回收 | NodeExecutionService 独立记录可信控制代次退役；仍需真实执行/传输排空、插件主动退出和结果确认或取消收口，进入既有有界回执缓存后回收 | 新控制下旧 ACK 永远拒绝仍能 Stop；未知执行保留信用；结果确认/插件报告缺一、空身份、旧采样跨新任务接纳等负例 |
+| 3：工作流失败事实 | WorkflowRuntime 在全部异常和结果大小规范化之后合并已知子执行可能继续事实 | 普通失败、标准异常、未知异常、超大成功转失败，分别覆盖子事实 true/false |
+| 4：声学衰减单位 | 受控 ValidateInput 拒绝显式未知或非字符串 SSP.AttnUnit，缺失默认不变；不改原核数学计算 | 六种合法单位、无附加损耗/Thorp/Franc_Garr、未知/空串/类型错误与缺失字段 |
+| 5：广告复制前限长 | ExecutionCodec 在复制广告字段前检查既有合同长度，先检查实例身份/名称/端点；线上端点最多 259 字节 | 八类字段超限时解码即拒绝，各上限可接纳；超长前导零端口拒绝。仅覆盖实例广告，不扩大为全部 codec 字符串校验 |
+| 6：UUID 随机源 | 每次直接用 Linux SYS_getrandom 取得 16 字节，仅固定 v4/variant 六位；EINTR 重试、短读累计、失败抛错，无低熵回退 | 规范格式/版本；死亡测试子进程先真实生成，再用 seccomp 强制随机系统调用 EIO，后续调用必须失败，父进程仍能生成 |
+| 7：迟到通道缓存 | ControlRuntime 装配实时节点谓词；NodeExecutionClient 在查找与锁外初始化后的安装阶段复核，退役目标只临时持有 | 清理后迟到获取、初始化期间退役、目录已失效但通知未到、借用保活与旧失败不能删新代 |
+| 8：CI 分支覆盖 | push 和 pull_request 目标同时包含 main、数字及 v 后接数字的版本分支，coverage 仍仅 main push | 本地解析真实 workflow，两个事件各五个正例、三个反例；未触发云端 Actions |
+
+证据根为 `build/verification/review-eight-20261020/`。record.py 保存真实 argv、退出码、耗时和日志；
+各域初始用例与审查探针仍保留于 `build/review-20261020/`，不作为正式注册测试集合。
+
+| 实际命令或范围 | 结果与证据 |
+|---|---|
+| `DCP_BUILD_JOBS=4 DCP_OFFLINE=1 bash scripts/build.sh debug` | 三个正式程序通过，34.55 秒；debug-build.json/log |
+| `DCP_BUILD_JOBS=4 python3 scripts/run_tests.py debug -- --parallel 3` | 全部 112 项首轮 108 通过、4 个 nested 失败；含编译 297.68 秒，CTest 249.87 秒；debug-tests.json/log |
+| `DCP_BUILD_JOBS=2 python3 scripts/run_tests.py debug --regex '^(dcp_platform_nested_(same_instance\|cross_plugin\|remote\|combined_remote)_test\|dcp_platform_job_(task_coordinator\|node_execution_client)_test\|dcp_infra_uuid_test)$' -- --parallel 3` | 修正后受影响 7/7 通过，含重编 7.59 秒；debug-recheck.json/log。没有将首轮写为一次 112/112 |
+| `DCP_BUILD_JOBS=2 DCP_OFFLINE=1 bash scripts/build.sh release` | 三个正式程序通过，73.13 秒；release-build.json/log |
+| `DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release -- --parallel 3` | 最终 112/112，通过含编译 252.38 秒，CTest 186.67 秒；release-tests.json/log |
+| 现有 build/fast-acoustic-asan，重建并执行 UUID、codec、NodeExecutionClient、TaskCoordinator、NodeExecutionService、Workflow、声学 core、combined lifecycle | ASan/UBSan 8/8，通过 25.05 秒；asan-build、asan-rebuild、asan-tests.json/log；目标与精确正则见 JSON |
+| `python3 scripts/verify.py tidy --mode debug`，七个修改的自有生产编译单元；最终调整的 Uuid/NodeExecutionClient/TaskCoordinator 三单元再查 | 均退出 0，保留既有命名、复杂度等提示，不降级门禁；tidy、tidy-final.json/log，完整选择见 tidy-files.json。原核维护副本另经格式、构建及行为回归 |
+| 全部改动 C++ 的 clang-format-18；`python3 scripts/verify.py output`；CI 分支正反例；`git diff --check` | 通过；format-fixed、output、ci-branches.json/log。最终 include 排序曾触发格式错误，已按工具修正，format-final 保留该次失败 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` 与对应 build/release | 两模式生产禁链、源码/头闭包、独立测试链接和动态库检查通过；dependencies-debug、dependencies-release.json/log |
+
+首轮四个 nested 失败来自把 AdmitChild 所有失败直接映射为领域失败，导致深度超限从 400 变成 503。
+已恢复该分支原有参数错误映射；同锁最终取消复核和等待唤醒保留，因此请求取消仍返回 Cancelled。
+修正后精确重编四个拓扑及任务协调等消费者；其余已通过 Debug 项不因该局部错误映射复原机械重跑。
+Release 全套与 ASan/UBSan 使用修正后的实现。最后只有 include 排序按格式工具归一化，不改变行为。
+
+完整测试使用独立 user/network namespace，映射原 UID，配置回环后撤销额外 capabilities，安装只在测试临时根执行。
+ASan 保持 detect_leaks=1、halt_on_error=1，UBSan 保持 halt_on_error=1；仅使用原有 BrpcLeak.supp 的
+brpc::Server::StartInternal 精确规则，两个进程实际匹配 17/12 项，共 1496/1056 字节，未新增 DCP 抑制。
+Conan 依赖未重新插桩，不能据此宣称 brpc/bthread 的完整并发覆盖。
+
+边界：广告修复避免 protobuf 到业务对象的第二份超长字符串，未降低 512 MiB 框架解析上限，也不限制首次 protobuf 分配。
+控制换代以可控会话/状态端口故障注入验收，不声称跨机器真实宕机验收。UUID 的 EINTR/短读由实现复核，未动态注入；
+没有用少量 UUID 去重断言无碰撞。未运行 TSan、ARM 实机、生产部署、性能/RSS 压测或云端 Actions。
+
 ## 2026-10-20：证据驱动质量优化（四项局部改进）
 
 基线 `87acf9c7e0b957a6af17d8e66a6aca9a6a53c8d4`，在

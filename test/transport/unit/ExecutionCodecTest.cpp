@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -136,6 +137,19 @@ execution_contract::ExecutionAssignment Assignment()
         "request-1"
     };
 }
+
+common::v12::PluginInstanceAdvertisement InstanceAdvertisement()
+{
+    const PluginDefinition definition{
+        {"test.plugin", "1.0"}, "测试插件", {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}}, {}
+    };
+    common::v12::PluginInstanceAdvertisement wire;
+    protocol::v12::WriteInstanceAdvertisement(
+        {GenerateUuidV4(), "127.0.0.1:9200", "编解码测试", {definition, {{{"solve", 1, 1}}, 1}}}, &wire
+    );
+    return wire;
+}
+
 TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsTargetMismatch)
 {
     const auto bound = Assignment();
@@ -324,6 +338,56 @@ TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
     ASSERT_TRUE(duplicate);
     EXPECT_TRUE(duplicate->advertisement.Validate());
 }
+
+TEST(ExecutionCodecTest, AdvertisementRejectsOversizedStringsBeforeConstructingBusinessValues)
+{
+    auto wire = InstanceAdvertisement();
+    auto* definition = wire.mutable_plugin()->mutable_definition();
+    const std::vector<std::pair<std::string*, std::size_t>> fields{
+        {definition->mutable_plugin_id(), kMaxPluginIdBytes},
+        {definition->mutable_display_name(), kMaxPluginDisplayNameBytes},
+        {definition->mutable_version(), kMaxPluginVersionBytes},
+        {definition->mutable_operations(0)->mutable_name(), kMaxPluginOperationNameBytes},
+        {wire.mutable_plugin()->mutable_enabled_operations(0)->mutable_operation(), kMaxPluginOperationNameBytes},
+        {wire.mutable_instance_name(), kMaxPluginInstanceNameBytes},
+        {wire.mutable_instance_id(), 36},
+        {wire.mutable_endpoint(), 259},
+    };
+    for (const auto& [field, maxBytes] : fields) {
+        auto original = *field;
+        *field = std::string(maxBytes + 1, 'x');
+        std::string error;
+        EXPECT_FALSE(protocol::v12::ReadInstanceAdvertisement(wire, error));
+        EXPECT_FALSE(error.empty());
+        *field = std::move(original);
+    }
+}
+
+TEST(ExecutionCodecTest, AdvertisementAcceptsMetadataAtEveryLengthLimit)
+{
+    auto wire = InstanceAdvertisement();
+    auto* definition = wire.mutable_plugin()->mutable_definition();
+    definition->set_plugin_id(std::string(kMaxPluginIdBytes, 'p'));
+    definition->set_display_name(std::string(kMaxPluginDisplayNameBytes, 'd'));
+    definition->set_version(std::string(kMaxPluginVersionBytes, '1'));
+    const std::string operation(kMaxPluginOperationNameBytes, 'o');
+    definition->mutable_operations(0)->set_name(operation);
+    wire.mutable_plugin()->mutable_enabled_operations(0)->set_operation(operation);
+    wire.set_instance_name(std::string(kMaxPluginInstanceNameBytes, 'i'));
+    const auto hostname =
+        std::string(63, 'a') + "." + std::string(63, 'b') + "." + std::string(63, 'c') + "." + std::string(61, 'd');
+    wire.set_endpoint(hostname + ":65535");
+    ASSERT_EQ(wire.endpoint().size(), 259U);
+    std::string error;
+    const auto decoded = protocol::v12::ReadInstanceAdvertisement(wire, error);
+    ASSERT_TRUE(decoded) << error;
+    EXPECT_FALSE(decoded->advertisement.Validate());
+    EXPECT_EQ(decoded->advertisement.definition.displayName, definition->display_name());
+    EXPECT_EQ(decoded->rpcEndpoint, wire.endpoint());
+    wire.set_endpoint(hostname + ":065535");
+    EXPECT_FALSE(protocol::v12::ReadInstanceAdvertisement(wire, error));
+}
+
 TEST(ExecutionCodecTest, ChildWireDoesNotEncodeLocalLengthCacheOrInstanceResultLimit)
 {
     TaskStreamChildRequest child;
