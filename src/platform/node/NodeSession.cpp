@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 

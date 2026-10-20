@@ -19,8 +19,10 @@
 
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/api/Plugin.h"
+#include "plugins/framework/api/PluginExecutor.h"
 #include "plugins/framework/delivery/PluginRuntimeRpc.h"
 #include "plugins/framework/delivery/PluginTaskDelivery.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
@@ -28,7 +30,7 @@
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "support/PortUtils.h"
 #include "support/ScopeExit.h"
 #include "task_lifecycle.pb.h"
@@ -52,11 +54,14 @@ struct ExecutionFlowScenario
     bool executorException = false;
     bool combined = false;
 };
-class FailingExecutor final : public plugin::PluginExecutor
+class FailingAlgorithmPlugin final : public plugin::Plugin, public plugin::PluginExecutor
 {
 public:
-    FailingExecutor(const ExecutionFlowScenario& scenario, std::atomic<int>& calls)
-        : m_scenario(scenario)
+    FailingAlgorithmPlugin(
+        PluginAdvertisement publication, const ExecutionFlowScenario& scenario, std::atomic<int>& calls
+    )
+        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
+        , m_scenario(scenario)
         , m_calls(calls)
     {
     }
@@ -85,7 +90,7 @@ struct FailingPlugin
     std::unique_ptr<plugin::PluginRuntime> runtime;
     std::unique_ptr<plugin::PluginRuntimeRpc> rpc;
     std::unique_ptr<plugin::PluginTaskDelivery> delivery;
-    PluginDefinition descriptor = test::MakeJobDescriptor();
+    PluginAdvertisement advertisement = test::MakeJobDescriptor();
     std::string instanceId = GenerateUuidV4();
     ExecutionFlowScenario scenario{"ExecutionFailed", ExecutionCode::kExecutionFailed, "execution_failed"};
     std::atomic<int> calls{0};
@@ -145,20 +150,19 @@ protected:
         m_plugin.lifecycle = std::make_shared<TaskInvocationClient>(
             worker.rpcEndpoint, plugin::BindPluginTaskRpc(), m_plugin.instanceId
         );
-        const auto policy = test::EnabledCapabilities(m_plugin.descriptor);
+        const auto policy = test::EnableAllOperations(m_plugin.advertisement);
         plugin::PluginRuntimeOptions runtime;
-        runtime.configuration.advertisement.definition = m_plugin.descriptor;
         runtime.configuration.instanceId = m_plugin.instanceId;
         runtime.configuration.instanceName = "failure-test";
-        runtime.configuration.advertisement.capabilities = policy;
-        runtime.configuration.limits = m_plugin.descriptor.limits;
-        runtime.configuration.maxRetainedInputSize = 1024 * 1024;
-        if (scenario.rejectBeforeExecution) {
-            // 保留建流和退出报告能力，以小于请求正文的预算产生正式准入拒绝。
-            runtime.configuration.maxRetainedInputSize = 1;
-        }
-        runtime.configuration.executionTimeout = 0ms;
-        runtime.configuration.shutdownTimeout = 1s;
+        auto& execution = runtime.configuration.execution;
+        execution.operations = policy.enabledOperations;
+        execution.maxActiveExecutions = policy.maxActiveExecutions;
+        execution.maxLiveSessions = policy.maxLiveSessions;
+        execution.maxQueuedTasks = policy.publishedLimits.maxQueuedTasks;
+        execution.maxQueuedInputBytes = policy.publishedLimits.maxQueuedInputBytes;
+        execution.maxRetainedInputBytes = scenario.rejectBeforeExecution ? 1 : 1024 * 1024;
+        execution.executionTimeout = 0ms;
+        execution.shutdownTimeout = 1s;
         runtime.reportExit = [client = m_plugin.lifecycle](auto state, const auto& node) {
             return client->Report(state, node);
         };
@@ -168,7 +172,8 @@ protected:
             return client->ClaimExecution(metadata, deadline);
         };
         m_plugin.runtime = std::make_unique<plugin::PluginRuntime>(
-            std::make_unique<FailingExecutor>(m_plugin.scenario, m_plugin.calls), nullptr, std::move(runtime)
+            std::make_shared<FailingAlgorithmPlugin>(m_plugin.advertisement, m_plugin.scenario, m_plugin.calls),
+            std::move(runtime)
         );
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kRuntime) << "故意中断夹具装配";
         plugin::PluginTaskDeliveryOptions delivery;
@@ -188,13 +193,11 @@ protected:
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kRpc) << "故意中断夹具装配";
         const auto endpoint = "127.0.0.1:" + std::to_string(m_pluginServer.listen_address().port);
         const PluginRegistrationClientOptions registration{worker.rpcEndpoint, 1000};
-        const auto registered =
-            PreparePluginRegistration(
-                registration, {m_plugin.instanceId,
-                               endpoint,
-                               "failure-test",
-                               {m_plugin.descriptor, dcp::test::EnabledCapabilities(m_plugin.descriptor)}}
-            ).registerPlugin();
+        const auto registered = PreparePluginRegistration(
+                                    registration, {m_plugin.instanceId, endpoint, "failure-test",
+                                                   dcp::test::EnableAllOperations(m_plugin.advertisement)}
+        )
+                                    .registerPlugin();
         ASSERT_TRUE(registered.accepted) << registered.message;
         ASSERT_TRUE(WaitDirectory(200));
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kRegistration) << "故意中断夹具装配";

@@ -20,7 +20,7 @@ PluginTaskEndpoint::PluginTaskEndpoint(
         PluginTaskDeliveryOptions delivery;
         delivery.platformEndpoint = options.platformEndpoint;
         delivery.instanceId = runtime.InstanceId();
-        delivery.maxLiveSessions = runtime.Advertisement().capabilities.maxLiveSessions;
+        delivery.maxLiveSessions = runtime.Configuration().execution.maxLiveSessions;
         delivery.rpcTimeout = options.registrationTimeout;
         delivery.retryBackoff = options.registrationRetryBackoff;
         delivery.shutdown = std::move(shutdown);

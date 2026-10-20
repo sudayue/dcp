@@ -342,7 +342,7 @@ Drained 记录只有在上游确认后才能回收，报告失败由 ExecutionTr
 ExecutionTracker 只索引任务记录，不通过弱引用表查询退出租约；请求与通信捕获直接共享租约到真实尾部。
 退出租约只保存 taskId 和报告所需节点身份，rootTaskId 留在执行绑定和作者只读上下文中。
 两种机制各在最终交付处应用一次 ExecutorResultPolicy 的候选字节、有限诊断和消息规则；
-统一入口要求广告与机制的每操作实际结果上限相等，最终发布仍由统一入口提交。
+统一入口与机制的每操作实际结果上限来自同一冻结配置，最终发布仍由统一入口提交。
 进度阶段必须非空且至多 128 字节，作者上下文接纳值；网络状态由 Codec 接纳，账本维护终态和版本。
 
 WorkflowRuntime 协调子输入交付、来源保活、取消复核、调用与结果读取。业务 codec、惰性准备及消费继续
@@ -354,12 +354,16 @@ kind 选择 Compute/Workflow 机制，enabledOperations 约束实例实际能力
 CallBatch 将每个子调用的结果、阶段和保留字节放在同一槽位，在锁外消费结果。
 父会话独占取消责任，异步回复只保活 Replies，不持有取消闭包，避免客户端与回复状态形成拥有环。
 
-PluginHostGeneration 拥有整代运行机制、数据、连接、任务端点和收尾线程；运行机制接管作者执行器及其动态库。
-PreparePluginInstance按实际enabledOperations一次派生PluginInstanceConfiguration；完整发布定义与实际启用能力分别保留。
-PluginHostGeneration直接拥有出站TaskInvocationClient与RegistrationSession；HostStatus从同一配置只读投影，不保存另一份策略。
+PluginHostGeneration 先拥有一个完整 Plugin，再用冻结的 PluginExecutionConfig 初始化作者资源。
+Plugin 派生对象同时实现其发布的 Compute/Workflow 接口，并直接拥有线程池、快照器、动态库等资源；
+内部机制通过同一共享控制块持有能力，算法或回调超期仍保活对象，不用裸借用替换资源所有权。
+PreparePluginInstance 根据发布上限和部署输入一次建立 PluginInstanceConfiguration，其中 execution 是唯一实际配置。
+PluginHostGeneration 直接拥有出站 TaskInvocationClient 与 RegistrationSession；广告和 HostStatus 由属性及有效配置投影。
 PluginTaskEndpoint拥有入站交付、RPC服务和Server，只在完整服务组启动后公布READY。端点后构造、先析构，运行机制与报告连接保留到真实尾部结束。
 停止先关闭业务准入并请求取消，在同一首次期限内等待真实借用；失败保留整代并拒绝重启。
-PluginRuntime在算法、请求捕获和退出报告排空后执行作者资源排空钩子，随后才允许销毁执行器与动态库。
+PluginRuntime 只证明算法、请求捕获和退出报告排空；随后 Generation 调用 Plugin::DrainResourcesUntil 排空作者资源。
+资源初始化失败或抛异常时，Generation 仍保留已拥有的 Plugin 并执行同一期限的排空。
+资源未排空保留整代，干净重启通过创建规则产生新 Plugin，不重用已关闭的资源。
 未启用的Workflow不创建机制、不要求节点连接，也不增加活动窗口或逻辑会话预算。
 状态/取消/退出报告能力保留到相关排空阶段结束，析构未排空时在任何组件析构之前失败退出。
 RegistrationSession 只维护冻结身份和能力的登记恢复；ResolvePluginRelease 由独立窄目标编译，每次调用只读查询静态 plugin.db，不维护解析器对象。
@@ -385,7 +389,7 @@ PluginTaskDelivery 在登记公布前启动，接收端先就绪，避免节点�
 
 PluginExecutor 的唯一内部执行接口是同步 `Execute(request, context)`。
 请求在调用期间借用，返回结果拥有载荷；异常在 Runtime 边界隔离。
-PluginHostApp 协调独立启动/停止尝试，PluginHostGeneration 组合加载器、Runtime、节点连接与任务端点，
+PluginHostApp 协调独立启动/停止尝试，PluginHostGeneration 组合完整 Plugin、Runtime、节点连接与任务端点，
 负责失败回滚和停止排空；通信收尾线程随整代保留，并发 Stop 等待所参与尝试的完成事实。
 PluginProcessMain 维护两种正式进程的公共配置混用规则、日志/信号和退出保障；
 具体 Main 选择实现并保留 inspect/verify/describe_config，ModelContract 统一 Model 操作及 JSON 编码。
@@ -566,9 +570,9 @@ RAM/KRAKENC 保持 Global 本地路径。新操作为 Compute，旧完整业务�
 三个损耗模型分支共用受控输入校验，未知单位或非字符串返回参数错误，字段缺失保留既有默认行为。
 
 声场生产目标只有 dcp_fast_acoustic_plugin 和 dcp_fast_acoustic_core；前者产物名为 dcp_plugin_acoustic。
-插件仅保留 Main、最小装配头和完整实现三个源码文件，统一归属 dcp::fast_acoustic_plugin。
-内部 Executor 直接使用原核结果编码 BTL1，拥有常驻池及快照写入器；原核只依赖 Eigen/JSON/Threads。
-有界 JSON 输入解析和原始正文快照属于公共框架，编入现有 dcp_plugin_runtime，支持所有具体插件复用。
+声学 Main 只解析进程输入并提供每代创建规则；FastAcousticPlugin 是拥有发布属性、执行业务和资源的完整实体。
+FastAcousticPlugin 直接使用原核结果编码 BTL1，拥有常驻池及快照写入器；原核只依赖 Eigen/JSON/Threads。
+有界 JSON 输入解析和原始正文快照属于框架的可选 input 目标，不扩散到通用 Runtime。
 解析统一语法、容量、嵌套、取消和截止；快照支持 JSON/protobuf/Binary，只保存拥有的原文。
 它们不依赖 FastAcoustic，声学执行器协调交付网格、原核控制及数值工作预算，耗时阶段仍反映具体求解。
 外部 fastAfModel 的维护副本在 resources/fastaf 直接编译，源码定义可直接阅读；Global 原文件不修改。
@@ -580,8 +584,9 @@ DCP 已删除 environment 与其专用 NetCDF/HDF5 构建依赖；环境处理�
 每实例 max_running=1，常驻 solver_threads 为 1–8；每次请求的 interface/模型/结果/任务组独占。
 求解收集全部 future 并等待实际 callable 捕获释放；部分提交失败、异常和取消也先排空已交付任务。
 取消是请求状态，不能关闭共享池。通用 ComputeRuntime 的线程机制不随本次迁移重写。
-LoadedPlugin 提供可选 drainOwnedResources(deadline)，在 Runtime 实际退出后、执行器销毁前排空常驻池和快照线程。
-失败保留整代资源，后续停止使用原截止；空钩子保持其他具体插件行为。
+FastAcousticPlugin::DrainResourcesUntil 在 Runtime 实际退出后排空常驻池和快照线程。
+ModelPlugin 直接拥有 ModelLibrary，动态库在实际调用和报告尾部结束后才允许释放。
+失败保留整代资源，后续停止使用原截止；没有后台资源的 Plugin 默认排空成功。
 
 原 JSON 快照通过独立单线程队列异步写入，队列 64 MiB、磁盘 1 GiB、保留 1 小时；
 队列满或写盘失败只告警，计算不读回文件。停机丢弃未开始项并等待正在写入的任务实际退出。
@@ -625,7 +630,9 @@ ComputeRuntime 的 Monitor 仅推进期限与故障状态，两个通知线程�
 
 ## 公共合同与协议边界
 
-contracts 维护完整共享业务值与基础校验；PluginDefinition、能力和实例广告由平台与插件共同使用。
+contracts 维护共享业务值及基础校验。PluginContract 仅含 release 和完整 operations；
+PluginPublishedLimits 是五项允许配置上限；EnabledOperation 携带完整操作和实际输入/结果上限。
+PluginAdvertisement 仅是属性和有效配置的登记投影，不作为 Runtime 配置来源。
 实例启用策略由宿主建立，发布兼容与准入由目录判断；JobRecord、预留和投影快照留在所属业务。
 完整发布身份、执行选择和实例广告的相等规则由对应值类型维护，消费者直接使用
 `==/!=` 或容器比较。发布定义兼容、实例启用容量和绑定兼容仍是明确的匹配规则，不能替代完整值相等。
@@ -700,9 +707,12 @@ RPC 客户端固定本跳发送方 UUID，每次调用显式使用绑定中的�
 
 ## contracts/payload 与 RPC v12 边界
 
-公共值由 PluginContract、ExecutionCall、ExecutionOutcome、ExecutionState 按消费者职责维护；平台、宿主和 Codec
-使用唯一 PluginDefinition 与组合 PluginCapabilities 的 PluginAdvertisement。没有来源枚举或
-公共 adapter 字段。共同格式、定义、能力和相等规则属于 contracts，目录、授权与生命周期属于服务。
+公共值由 PluginContract、PluginRegistration、ExecutionCall、ExecutionOutcome、ExecutionState 按职责维护。
+发布合同仅比较 release 和全部操作，同版本允许不同展示名和资源 profile。
+唯一有效 PluginExecutionConfig 属于作者 API，登记广告由其投影；目录展示启用操作视图，不篡改完整发布合同。
+v12 definition.operations 保留完整合同，definition.limits 保留发布上限，enabled_operations 携带实际启用 IO，
+max_running/max_live_sessions 携带实际实例容量；线上未提供的实际队列覆盖值不能由远端推算。
+没有来源枚举或公共 adapter 字段。共同格式和相等规则属于 contracts，目录、授权与生命周期属于服务。
 infra/payload 维护纯正文和完整接收，文件事务及读取租约归 infra/storage；通信归 transport，任务生命周期归运行时。
 返回通知、执行退出、通信尾部和物理文件释放保持独立。
 
@@ -741,7 +751,7 @@ TaskAssignment 与 ChildTaskHeader 不携带输入长度或结果预算，已删
 
 ### 实际容量与待调度边界
 
-控制目录接收实例实际 `PluginCapabilities.maxRunning` 和 `maxLiveSessions`，节点 Probe 分别报告会话 `capacity` 与 `compute_capacity`。
+控制目录接收广告中的实际 `maxActiveExecutions` 和 `maxLiveSessions`，节点 Probe 分别报告会话 `capacity` 与 `compute_capacity`。
 Compute 预留同时占节点计算槽、实例计算槽和两者会话槽；Workflow 仅占会话槽，其等待子任务时已归还本地 activity。
 选择优先比较实际实例占用比例，再比较节点占用，同档轮转；字节能力仍来自同一个实例，不拼接容量。
 能力和占用来自实际配置及未归还预留，不采样远端瞬时 CPU 负载；Workflow 继续由本地共享 activity 约束实际运行。

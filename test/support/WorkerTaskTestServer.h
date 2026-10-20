@@ -16,7 +16,7 @@
 
 #include "ExecutionFixture.h"
 #include "ScopeExit.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "node_execution_v12.pb.h"
 #include "support/ExecutionResultTestSupport.h"
@@ -73,16 +73,17 @@ public:
         TaskStreamContract contract;
         contract.request.requestId = wrongRequestId ? "other-request" : metadata->requestId;
         contract.selection = metadata->selection;
-        contract.inputEncoding = descriptor.operations.front().inputEncoding;
-        contract.outputEncoding = descriptor.operations.front().outputEncoding;
+        contract.inputEncoding = advertisement.contract.operations.front().inputEncoding;
+        contract.outputEncoding = advertisement.contract.operations.front().outputEncoding;
         contract.pluginInstanceId = instanceId;
-        contract.request.inputSize = TaskStream::ReadInputSize(*controller, descriptor.limits.maxInputSize, error);
+        contract.request.inputSize =
+            TaskStream::ReadInputSize(*controller, advertisement.publishedLimits.maxInputBytes, error);
         if (!contract.request.inputSize) {
             controller->SetFailed(error);
             return;
         }
-        contract.request.maxInputSize = descriptor.limits.maxInputSize;
-        contract.request.maxResultSize = descriptor.limits.maxResultSize;
+        contract.request.maxInputSize = advertisement.publishedLimits.maxInputBytes;
+        contract.request.maxResultSize = advertisement.publishedLimits.maxResultBytes;
         contract.request.deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
         const execution_contract::ExecutionReceipt receipt{
@@ -90,7 +91,7 @@ public:
         };
         TaskStreamExecutorCallbacks callbacks;
         callbacks.execute = [this, receipt](TaskRequest input, TaskDone complete) {
-            auto bytes = std::move(input.input).TakeBytes(descriptor.limits.maxInputSize);
+            auto bytes = std::move(input.input).TakeBytes(advertisement.publishedLimits.maxInputBytes);
             if (auto* failure = std::get_if<storage::FileFailure>(&bytes)) {
                 complete(TaskOutcome::Failed(execution_contract::ExecutionCode::kInternal, failure->message));
                 return;
@@ -98,7 +99,8 @@ public:
             lastInput = std::get<std::string>(std::move(bytes));
             if (code == execution_contract::ExecutionCode::kSucceeded) {
                 complete(TaskOutcome::Succeeded(
-                    descriptor.operations.front().outputEncoding, payload::Payload(lastInput), "计算完成", receipt
+                    advertisement.contract.operations.front().outputEncoding, payload::Payload(lastInput), "计算完成",
+                    receipt
                 ));
             } else {
                 complete(
@@ -146,7 +148,7 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
 
-    PluginDefinition descriptor = TestDescriptor();
+    PluginAdvertisement advertisement = TestDescriptor();
     std::string instanceId = kTestInstanceId;
     std::atomic<int> calls{0};
     int rpcError = 0;

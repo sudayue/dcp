@@ -722,9 +722,18 @@ v9→v10 仅放宽展示名为空的约束，插件行、发布行和原版本�
 运维投影格式 10 删除操作可见性列及对应 JSON 字段，与静态身份库 Schema 10 属于独立版本域。
 未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
 
-公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为发布/能力，`contracts/ExecutionCall.h` 为正式输入、
+公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为完整发布身份与操作，
+`contracts/PluginRegistration.h` 为发布上限、有效启用项和登记投影，`contracts/ExecutionCall.h` 为正式输入、
 首次下发 Assignment 与已有任务 Reference，`contracts/ExecutionOutcome.h` 为结果/回执/失败事实，`contracts/ExecutionState.h` 为进度与退出状态。
 冻结版本表和 PreparedRootCall 为 Platform 内部值；插件作者使用 WorkflowContext，不能填部分发布模拟子请求。
+
+
+插件作者继承 framework/api/Plugin，并按发布的 kind 实现 PluginExecutor 和/或 PluginWorkflowExecutor。
+构造只建立发布合同、展示名、发布上限及安全 RAII 成员；InitializeResources 接收冻结的 PluginExecutionConfig，
+资源由当前实体直接拥有。DrainResourcesUntil 使用宿主传来的首次绝对截止。
+进程 Main 提供每代返回新完整 Plugin 的创建规则；初始化后不再交付独立执行器、资源包或排空闭包。
+实际启用项逐条携带完整操作及 IO 限额，maxActiveExecutions 对 Compute 和 Workflow 共用，
+maxLiveSessions 另行包含 Workflow 等待会话。发布上限只允许向下配置，队列为零时字节字段不参与准入。
 
 
 调用与任务上下文（RPC v12）：作者调用只提交逻辑目标、操作和输入；CallOptions 只控制窗口和失败策略。

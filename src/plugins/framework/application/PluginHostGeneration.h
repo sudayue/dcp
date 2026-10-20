@@ -21,14 +21,14 @@ class PluginRuntime;
 class PluginTaskEndpoint;
 
 /** @brief 插件一次启动的稳定资源所有者，维护装配、退出确认和通信收尾。
- * 借用 App 的 options/loader 至整代析构；Start/Drain 由 App 串行协调。
+ * 借用 App 的 options/creator 至整代析构；Start/Drain 由 App 串行协调。
  * Drain 超期保留整代，不能销毁仍被执行、数据或通信借用的对象。
  */
 class PluginHostGeneration final
 {
 public:
     PluginHostGeneration(
-        const PluginProcessOptions& options, const PluginLoader& loader, std::shared_ptr<PluginShutdown> shutdown
+        const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
     );
     ~PluginHostGeneration();
     PluginHostGeneration(const PluginHostGeneration&) = delete;
@@ -51,11 +51,12 @@ private:
         kFailed
     };
     const PluginProcessOptions& m_options;
-    const PluginLoader& m_loader;
+    const PluginCreator& m_creator;
     std::shared_ptr<storage::FileStore> m_files;
     std::shared_ptr<TaskStream> m_streams;
     std::shared_ptr<TaskInvocationClient> m_nodeClient;
     std::unique_ptr<RegistrationSession> m_registration;
+    std::shared_ptr<Plugin> m_plugin;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::unique_ptr<PluginTaskEndpoint> m_endpoint;
     std::shared_ptr<PluginShutdown> m_shutdown;
@@ -63,6 +64,7 @@ private:
     std::condition_variable m_communicationCondition;
     CommunicationStop m_communicationStop = CommunicationStop::kNotStarted;
     std::thread m_communicationThread;
+    bool m_pluginResourcesDrained = false;
 };
 }  // namespace plugin
 }  // namespace dcp

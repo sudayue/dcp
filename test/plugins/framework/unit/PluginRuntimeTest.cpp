@@ -9,11 +9,12 @@
 
 #include <gtest/gtest.h>
 
+#include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "support/ExecutionFixture.h"
 #include "support/NativeTaskTestSupport.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "support/ScopeExit.h"
 #include "transport/TaskExecution.h"
 
@@ -60,20 +61,17 @@ class PluginRuntimeTest : public ::testing::TestWithParam<bool>
 protected:
     void SetUp() override
     {
-        const auto publication = test::TestDescriptor();
-        m_options.configuration.advertisement.definition = {
-            publication.release, publication.displayName, publication.operations, publication.limits
-        };
-        m_options.configuration.advertisement.definition.operations.front().kind =
+        m_publication = test::TestDescriptor();
+        m_publication.contract.operations.front().kind =
             GetParam() ? PluginOperationKind::kWorkflow : PluginOperationKind::kCompute;
+        m_options.configuration.execution = test_fixture::Configuration(m_publication);
         m_options.configuration.instanceId = GenerateUuidV4();
         m_options.configuration.instanceName = "统一入口测试";
-        m_options.configuration.advertisement.capabilities = {
-            dcp::test::EnabledCapabilities(m_options.configuration.advertisement.definition).enabledOperations, 64
-        };
-        m_options.configuration.maxRetainedInputSize = 2 * 1024 * 1024;
-        m_options.configuration.executionTimeout = 0ms;
-        m_options.configuration.shutdownTimeout = 40ms;
+        m_options.configuration.execution.maxLiveSessions = 64;
+        m_options.configuration.execution.maxRetainedInputBytes = 2 * 1024 * 1024;
+        m_options.configuration.execution.maxCallInputBytes = 2 * 1024 * 1024;
+        m_options.configuration.execution.executionTimeout = 0ms;
+        m_options.configuration.execution.shutdownTimeout = 40ms;
         m_options.shutdown = std::make_shared<PluginShutdown>();
         m_options.authorize = [](const auto&, auto&) { return std::optional<ExecutionOutcome>{}; };
         m_directory = std::filesystem::temp_directory_path() / ("dcp-unified-runtime-" + GenerateUuidV4());
@@ -107,14 +105,15 @@ protected:
             done(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试未装配子调用"));
             return WorkflowCancellation{};
         };
-        std::unique_ptr<PluginExecutor> compute;
-        std::unique_ptr<PluginWorkflowExecutor> workflow;
+        std::shared_ptr<PluginExecutor> compute;
+        std::shared_ptr<PluginWorkflowExecutor> workflow;
         if (GetParam()) {
-            workflow = std::make_unique<Workflow>(std::move(run));
+            workflow = std::make_shared<Workflow>(std::move(run));
         } else {
-            compute = std::make_unique<Compute>(std::move(run));
+            compute = std::make_shared<Compute>(std::move(run));
         }
-        m_runtime = std::make_unique<PluginRuntime>(std::move(compute), std::move(workflow), std::move(options));
+        m_plugin = std::make_shared<test_fixture::PluginEntity>(m_publication, std::move(compute), std::move(workflow));
+        m_runtime = std::make_unique<PluginRuntime>(m_plugin, std::move(options));
     }
     dcp::BoundExecution Invocation()
     {
@@ -170,6 +169,8 @@ protected:
         auto result = receiver.Finish();
         return std::get<payload::Payload>(std::move(result));
     }
+    PluginAdvertisement m_publication;
+    std::shared_ptr<test_fixture::PluginEntity> m_plugin;
     PluginRuntimeOptions m_options;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::filesystem::path m_directory;
@@ -178,24 +179,25 @@ protected:
 
 TEST_P(PluginRuntimeTest, MixedExecutorsUseOnePreparedInputAndSessionBudget)
 {
-    auto& definition = m_options.configuration.advertisement.definition;
-    auto alternate = definition.operations.front();
+    auto& definition = m_publication;
+    auto alternate = definition.contract.operations.front();
     alternate.name = "echo.alternate";
     alternate.kind = GetParam() ? PluginOperationKind::kCompute : PluginOperationKind::kWorkflow;
-    definition.operations.push_back(alternate);
-    auto& capabilities = m_options.configuration.advertisement.capabilities;
-    capabilities.enabledOperations.push_back(
-        {alternate.name, definition.limits.maxInputSize, definition.limits.maxResultSize}
+    definition.contract.operations.push_back(alternate);
+    auto& configuration = m_options.configuration.execution;
+    configuration.operations.push_back(
+        {alternate, definition.publishedLimits.maxInputBytes, definition.publishedLimits.maxResultBytes}
     );
-    capabilities.maxLiveSessions = 1;
+    configuration.maxLiveSessions = 1;
     m_options.invokeTask = [](auto, auto, auto, auto done) {
         done(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试未装配子调用"));
         return WorkflowCancellation{};
     };
     const auto succeed = [](const ExecutionRequest&) { return ExecutorOutcome::Succeeded("{}"); };
-    m_runtime = std::make_unique<PluginRuntime>(
-        std::make_unique<Compute>(succeed), std::make_unique<Workflow>(succeed), m_options
+    m_plugin = std::make_shared<test_fixture::PluginEntity>(
+        m_publication, std::make_shared<Compute>(succeed), std::make_shared<Workflow>(succeed)
     );
+    m_runtime = std::make_unique<PluginRuntime>(m_plugin, m_options);
     auto firstCall = Invocation();
     auto first = m_runtime->PrepareTask(firstCall.assignment, 2, firstCall.deadline);
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(first));
@@ -262,7 +264,7 @@ TEST_P(PluginRuntimeTest, ParsedInputLengthAboveFixedOperationLimitNeverReserves
     auto invocation = Invocation();
     auto metadata = invocation.assignment;
     auto prepared = m_runtime->PrepareTask(
-        metadata, m_options.configuration.advertisement.capabilities.enabledOperations.front().maxInputSize + 1,
+        metadata, m_options.configuration.execution.operations.front().maxInputBytes + 1,
         std::chrono::steady_clock::now() + 1s
     );
     ASSERT_TRUE(std::holds_alternative<TaskOutcome>(prepared));
@@ -277,7 +279,8 @@ TEST_P(PluginRuntimeTest, NativeFileMaterializationMustReserveTheAdditionalMemor
 {
     std::atomic<int> executions{0};
     const std::string bytes(payload::kInlineBytes + 1, 'i');
-    m_options.configuration.maxRetainedInputSize = bytes.size();
+    m_options.configuration.execution.maxRetainedInputBytes = bytes.size();
+    m_options.configuration.execution.maxCallInputBytes = bytes.size();
     Build([&] {
         ++executions;
         return ExecutorOutcome::Succeeded("{}");
@@ -448,8 +451,8 @@ TEST_P(PluginRuntimeTest, CandidateFailureRetentionIsSharedByBothMechanisms)
 TEST_P(PluginRuntimeTest, FixedOperationResultLimitIsAppliedByBothMechanisms)
 {
     auto options = m_options;
-    for (auto& capability : options.configuration.advertisement.capabilities.enabledOperations) {
-        capability.maxResultSize = 32;
+    for (auto& capability : options.configuration.execution.operations) {
+        capability.maxResultBytes = 32;
     }
     Build([] { return ExecutorOutcome::Succeeded(std::string(33, 'r')); }, &options);
     EXPECT_EQ(Execute(Invocation()).Code(), ExecutionCode::kExecutionFailed);
@@ -457,7 +460,7 @@ TEST_P(PluginRuntimeTest, FixedOperationResultLimitIsAppliedByBothMechanisms)
 
 TEST_P(PluginRuntimeTest, EnabledOperationRequiresItsExecutor)
 {
-    EXPECT_THROW(PluginRuntime(nullptr, nullptr, m_options), std::invalid_argument);
+    EXPECT_THROW(PluginRuntime(nullptr, m_options), std::invalid_argument);
 }
 
 TEST_P(PluginRuntimeTest, EmptyMandatoryBindingNeverEntersBusiness)
@@ -550,13 +553,6 @@ TEST_P(PluginRuntimeTest, StopWaitsForFinalExitReportAndKeepsFirstDeadline)
     std::promise<void> releaseReport;
     auto release = releaseReport.get_future().share();
     std::atomic<bool> reporterReturned{false};
-    int resourceDrains = 0;
-    m_options.drainOwnedResources = [&](std::chrono::steady_clock::time_point deadline) {
-        EXPECT_TRUE(reporterReturned.load());
-        EXPECT_EQ(deadline, m_options.shutdown->Deadline());
-        ++resourceDrains;
-        return true;
-    };
     m_options.reportExit = [&](execution_contract::ExecutionState state, const std::string&) {
         EXPECT_EQ(state.phase, execution_contract::ExecutionPhase::kDrained);
         reportEntered.set_value();
@@ -573,7 +569,6 @@ TEST_P(PluginRuntimeTest, StopWaitsForFinalExitReportAndKeepsFirstDeadline)
     if (reportIsRunning) {
         EXPECT_FALSE(m_runtime->WaitStopped());
         EXPECT_FALSE(reporterReturned.load());
-        EXPECT_EQ(resourceDrains, 0);
     }
     m_runtime->RequestStop();
     EXPECT_EQ(m_options.shutdown->Deadline(), firstDeadline);
@@ -589,7 +584,6 @@ TEST_P(PluginRuntimeTest, StopWaitsForFinalExitReportAndKeepsFirstDeadline)
     } while (!drained && std::chrono::steady_clock::now() < drainedBy);
     EXPECT_TRUE(drained);
     EXPECT_TRUE(reporterReturned.load());
-    EXPECT_EQ(resourceDrains, 1);
     // 报告入口捕获测试局部变量；排空后释放运行时，避免捕获越过本测试生命周期。
     m_runtime.reset();
     m_options.reportExit = {};
@@ -747,6 +741,69 @@ TEST_P(PluginRuntimeTest, FailedFinalReportRetriesWithoutReexecutingBusiness)
     EXPECT_EQ(executions.load(), 1);
     m_runtime.reset();
     m_options.reportExit = {};
+}
+TEST(PluginRuntimeOwnershipTest, TimedOutRuntimeKeepsTheCompletePluginAliveUntilBusinessReturns)
+{
+    auto publication = test::TestDescriptor();
+    std::promise<void> entered;
+    std::promise<void> releaseExecution;
+    auto release = releaseExecution.get_future().share();
+    auto compute = std::make_shared<Compute>([&](const ExecutionRequest&) {
+        entered.set_value();
+        release.wait();
+        return ExecutorOutcome::Succeeded("{}");
+    });
+    auto plugin = std::make_shared<test_fixture::PluginEntity>(publication, compute);
+    std::weak_ptr<Plugin> lifetime = plugin;
+    compute.reset();
+    PluginRuntimeOptions options;
+    options.configuration.execution = test_fixture::Configuration(publication);
+    options.configuration.execution.executionTimeout = 0ms;
+    options.configuration.execution.shutdownTimeout = 10ms;
+    options.configuration.instanceId = test::kTestInstanceId;
+    options.configuration.instanceName = "所有权测试";
+    options.shutdown = std::make_shared<PluginShutdown>();
+    options.authorize = [](const auto&, auto&) { return std::optional<ExecutionOutcome>{}; };
+    auto runtime = std::make_unique<PluginRuntime>(plugin, options);
+    plugin.reset();
+    auto invocation = test::TestInvocation();
+    invocation.assignment.binding = {
+        GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4(), test::kTestInstanceId
+    };
+    auto prepared = runtime->PrepareTask(invocation.assignment, 2, std::chrono::steady_clock::now() + 1s);
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(prepared));
+    std::promise<void> completed;
+    std::get<std::shared_ptr<PluginRuntime::Task>>(prepared)->Execute(payload::Payload("{}"), [&](TaskOutcome) {
+        completed.set_value();
+    });
+    std::get<std::shared_ptr<PluginRuntime::Task>>(prepared).reset();
+    EXPECT_EQ(entered.get_future().wait_for(1s), std::future_status::ready);
+    runtime->RequestStop();
+    EXPECT_FALSE(runtime->WaitStopped());
+    runtime.reset();
+    EXPECT_FALSE(lifetime.expired());
+    releaseExecution.set_value();
+    EXPECT_EQ(completed.get_future().wait_for(1s), std::future_status::ready);
+    const auto releaseDeadline = std::chrono::steady_clock::now() + 1s;
+    while (!lifetime.expired() && std::chrono::steady_clock::now() < releaseDeadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_TRUE(lifetime.expired());
+}
+
+TEST(PluginRuntimeConfigurationTest, DirectEntryRejectsAlteredOperationAndQueueExpansion)
+{
+    const auto publication = test::TestDescriptor();
+    auto compute = std::make_shared<Compute>([](const ExecutionRequest&) { return ExecutorOutcome::Succeeded("{}"); });
+    auto plugin = std::make_shared<test_fixture::PluginEntity>(publication, compute);
+    PluginRuntimeOptions options;
+    options.configuration.execution = test_fixture::Configuration(publication);
+    options.shutdown = std::make_shared<PluginShutdown>();
+    options.configuration.execution.operations.front().operation.outputEncoding = PayloadEncoding::kBinary;
+    EXPECT_THROW(PluginRuntime(plugin, options), std::invalid_argument);
+    options.configuration.execution = test_fixture::Configuration(publication);
+    options.configuration.execution.maxQueuedTasks = publication.publishedLimits.maxQueuedTasks + 1;
+    EXPECT_THROW(PluginRuntime(plugin, options), std::invalid_argument);
 }
 }  // namespace
 }  // namespace dcp::plugin

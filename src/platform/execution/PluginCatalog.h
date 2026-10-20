@@ -19,7 +19,7 @@
 #include <vector>
 
 #include "PluginTypes.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 
 namespace dcp {
 

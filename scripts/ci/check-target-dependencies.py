@@ -314,6 +314,13 @@ def layer_source_errors(path, source):
             role = "state"
     errors = source_errors(path, source) if role == "values" else []
     without_comments = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
+    # 已删除的作者拼装契约不能通过新增声明或别名重新回到生产代码。
+    code = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", without_comments)
+    retired_types = {"PluginDefinition", "PluginCapabilities", "PluginCapacity",
+                     "PluginOperationCapability", "LoadedPlugin", "PluginLoader"}
+    for retired in sorted(retired_types):
+        if re.search(r"\b" + retired + r"\b", code):
+            errors.append(f"生产代码禁止重新引入旧插件契约：{path}: {retired}")
     includes = re.findall(r'^\s*#\s*include\s*[<"]([^>"\n]+)', without_comments, re.M)
     generation = role == "assembly" and Path(name).stem.endswith("Generation")
     local_ports = name.endswith("/src/platform/application/ExecutionPorts.h")

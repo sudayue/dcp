@@ -11,7 +11,7 @@ DCP 采用 HTTP v4、Platform/插件 RPC v12；算法在独立 Plugin Process �
 - **Instance ID**：一次进程启动生成的 UUID。租约、任务绑定、回调和容量归还核对准确实例，
   旧实例不能修改同 endpoint 的新实例。instance_name 只用于部署和运维展示。
 - **RPC Endpoint**：Platform 或插件的通信地址。监听可使用通配主机，发布地址必须可达；地址不是身份。
-- **Model Plugin**：`dcp_plugin_model` 加载 `model_info.json + lib/`，ModelLibrary/ModelExecutor 保持既定 Model ABI。
+- **Model Plugin**：`dcp_plugin_model` 加载 `model_info.json + lib/`，ModelLibrary/ModelPlugin 保持既定 Model ABI。
 - **Builtin Plugin**：具体独立程序及其执行器，例如 `dcp_plugin_acoustic` 的 `calculate`；
   与 Model 共用 PluginHostApp、PluginRuntime 和 v12，不引入来源分类或另一条执行链。
 

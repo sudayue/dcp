@@ -1,4 +1,4 @@
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 /**
  * @file NodeControlClientTest.cpp
  * @brief Worker 控制面会话测试
@@ -21,7 +21,7 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "execution/PluginDirectory.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
@@ -245,15 +245,15 @@ protected:
     )
     {
         PluginInstanceAdvertisement command;
-        command.advertisement.definition.release.pluginId = "test.model";
-        command.advertisement.definition.displayName = "Bellhop 声场模型";
-        command.advertisement.definition.release.version = "1.0";
-        command.advertisement.definition.operations = {
-            {"model.calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}
+        command.advertisement.publishedLimits = test::kTestPublishedLimits;
+        command.advertisement.contract.release.pluginId = "test.model";
+        command.advertisement.displayName = "Bellhop 声场模型";
+        command.advertisement.contract.release.version = "1.0";
+        command.advertisement.contract.operations = {{"model.calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}
         };
         command.instanceName = "模型实例";
-        command.advertisement.definition.limits.maxInputSize = inputSize;
-        command.advertisement.definition.limits.maxResultSize = resultSize;
+        command.advertisement.publishedLimits.maxInputBytes = inputSize;
+        command.advertisement.publishedLimits.maxResultBytes = resultSize;
         command.instanceId = instanceId;
         command.rpcEndpoint = endpoint;
         ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());

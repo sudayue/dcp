@@ -1,5 +1,5 @@
 /** @file PluginContract.h
- * @brief 稳定插件实现、操作合同及可接纳容量的值描述。
+ * @brief 纯发布身份、完整操作合同及执行选择。
  */
 #ifndef DCP_CONTRACTS_PLUGIN_CONTRACT_H
 #define DCP_CONTRACTS_PLUGIN_CONTRACT_H
@@ -60,39 +60,11 @@ struct PluginOperation
     PluginOperationKind kind = PluginOperationKind::kCompute;
 };
 
-/** @brief 单个进程实例声明的容量；运行时同时约束数量和字节。 */
-struct PluginCapacity
-{
-    std::size_t maxRunning = 1;
-    std::size_t maxQueued = 64;
-    std::size_t maxQueuedSize = 64 * 1024 * 1024;  ///< 排队输入总量上限，字节。
-    std::size_t maxInputSize = 16 * 1024 * 1024;   ///< 单次输入上限，字节。
-    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 单次结果上限，字节。
-};
-
 /** @brief 精确发布身份，不包含展示、实例配置或运行负载。 */
 struct PluginRelease
 {
     std::string pluginId;
     std::string version;
-};
-
-/** @brief 已启用操作的实际输入输出上限；不能超出发布允许的实例上限。 */
-struct PluginOperationCapability
-{
-    std::string operation;
-    std::size_t maxInputSize = 16 * 1024 * 1024;   ///< 单次输入上限，字节。
-    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 单次结果上限，字节。
-};
-
-/** @brief 一次实例实际启用的操作和逻辑会话容量；默认策略由宿主明确建立。 */
-struct PluginCapabilities
-{
-    std::vector<PluginOperationCapability> enabledOperations;
-    std::size_t maxLiveSessions = 64;
-    std::size_t maxRunning = 1;  ///< 实例实际配置的计算活动容量，不是逻辑会话数。
-    /** @brief 查询本实例固定启用操作，返回借用不越过本配置生命周期。 */
-    const PluginOperationCapability* FindOperation(std::string_view name) const noexcept;
 };
 
 /** @brief 申请某个逻辑插件的操作，版本尚由平台冻结表选择。 */
@@ -113,9 +85,6 @@ struct PluginSelection
 bool operator==(const PluginRelease& left, const PluginRelease& right) noexcept;
 bool operator!=(const PluginRelease& left, const PluginRelease& right) noexcept;
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept;
-bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcept;
-bool operator==(const PluginOperationCapability& left, const PluginOperationCapability& right) noexcept;
-bool operator==(const PluginCapabilities& left, const PluginCapabilities& right) noexcept;
 bool operator==(const PluginSelection& left, const PluginSelection& right) noexcept;
 bool operator!=(const PluginSelection& left, const PluginSelection& right) noexcept;
 /** @brief 校验发布身份的非空、字节上限及语义版本；不检查字符集合、目录冲突、实例配置或路由。 */
@@ -124,67 +93,18 @@ std::optional<std::string> ValidatePluginRelease(const PluginRelease& release);
 const PluginOperation* FindPluginOperation(
     const std::vector<PluginOperation>& operations, std::string_view name
 ) noexcept;
-enum class PluginCapabilityFailure
-{
-    kContractNotFound,
-    kOperationDisabled,
-    kInputTooLarge
-};
-using PluginCapabilityMatch = std::variant<const PluginOperation*, PluginCapabilityFailure>;
-struct PluginDefinition
+/** @brief 一个发布的完整业务合同；展示信息和部署预算不参与合同一致性。 */
+struct PluginContract
 {
     PluginRelease release;
-    std::string displayName;  ///< 可选运维展示值，缺失为空；不参与发布合同和执行选择。
     std::vector<PluginOperation> operations;
-    PluginCapacity limits;
-    /** @brief 装配或登记边界建立有效定义，诊断包含出错字段；不持有运行生命周期。 */
+    /** @brief 校验发布身份与完整操作集合，不涉及部署或运行生命周期。 */
     std::optional<std::string> Validate() const;
-    /** @brief 精确的发布、操作和输入合同一致；实例启用与实际容量由调用场景另行判断。 */
+    /** @brief 精确核对发布身份和注册操作。 */
     bool Matches(const PluginSelection& selection) const noexcept;
-    /** @brief 目录根据已冻结实际能力解析一次操作，成功指针只借用当前发布记录。 */
-    PluginCapabilityMatch CheckCapabilities(
-        const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputSize
-    ) const noexcept;
-    /** @brief 核对操作合同、启用状态和实际输入长度；不判断目录租约或实时负载。 */
-    bool Supports(const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputSize)
-        const noexcept;
-    /** @brief 同发布业务合同一致；展示名与实例配置上限允许不同。 */
-    bool HasSameReleaseContract(const PluginDefinition& other) const noexcept;
 };
-struct PluginAdvertisement
-{
-    PluginDefinition definition;
-    PluginCapabilities capabilities;
-    /** @brief 尚未建立广告时不隐式赋予逻辑会话容量。 */
-    PluginAdvertisement() { capabilities.maxLiveSessions = 0; }
-    /** @brief 从完整定义和明确的实际能力建立广告，字段约束由 Validate 检查。 */
-    PluginAdvertisement(PluginDefinition definition, PluginCapabilities capabilities)
-        : definition(std::move(definition))
-        , capabilities(std::move(capabilities))
-    {
-    }
-
-    /** @brief 验证发布与本实例启用子集、实际字节上限，默认值不会隐式启用操作。 */
-    std::optional<std::string> Validate() const;
-    /** @brief 核对操作合同、启用状态和实际输入长度；不判断目录租约或实时负载。 */
-    bool Supports(const PluginSelection& selection, std::size_t inputSize) const noexcept;
-    /** @brief Runtime 已核对发布与编码后，只检查本实例的启用操作及真实字节预算。 */
-    bool AllowsOperation(std::string_view name, std::size_t inputSize) const noexcept;
-};
-/** @brief 节点目录报告的真实实例，身份与冻结发布、能力分别持有。 */
-struct PluginInstanceAdvertisement
-{
-    std::string instanceId;
-    std::string rpcEndpoint;
-    std::string instanceName;
-    PluginAdvertisement advertisement;
-};
-
-bool operator==(const PluginDefinition& left, const PluginDefinition& right) noexcept;
-bool operator!=(const PluginDefinition& left, const PluginDefinition& right) noexcept;
-bool operator==(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept;
-bool operator==(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept;
-bool operator!=(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept;
+bool operator==(const PluginContract& left, const PluginContract& right) noexcept;
+bool operator!=(const PluginContract& left, const PluginContract& right) noexcept;
 
 }  // namespace dcp
 #endif  // DCP_CONTRACTS_PLUGIN_CONTRACT_H

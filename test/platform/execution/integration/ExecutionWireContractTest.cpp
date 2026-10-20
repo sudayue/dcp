@@ -8,10 +8,11 @@
 #include <google/protobuf/io/zero_copy_stream_impl_lite.h>
 #include <gtest/gtest.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "node_control_v12.pb.h"
 #include "node_execution_v12.pb.h"
 #include "plugin_registration_service.pb.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "task_control_v12.pb.h"
 #include "task_execution.pb.h"
 #include "task_lifecycle.pb.h"
@@ -24,18 +25,19 @@ using execution_contract::ExecutionCode;
 using execution_contract::ExecutionFact;
 constexpr char kInstanceId[] = "00000000-0000-4000-8000-000000000001";
 
-PluginDefinition Definition()
+PluginAdvertisement Definition()
 {
-    PluginDefinition value;
-    value.release = {"dcp.binary_echo", "1.0"};
+    PluginAdvertisement value;
+    value.publishedLimits = test::kTestPublishedLimits;
+    value.contract.release = {"dcp.binary_echo", "1.0"};
     value.displayName = "二进制合同验证";
-    value.operations = {{"test.echo", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
+    value.contract.operations = {{"test.echo", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
     return value;
 }
 execution_contract::ExecutionAssignment Authorization()
 {
     return {
-        {Definition().release, "test.echo"},
+        {Definition().contract.release, "test.echo"},
         {kInstanceId, kInstanceId, kInstanceId, kInstanceId, kInstanceId},
         "request-1"
     };
@@ -43,7 +45,7 @@ execution_contract::ExecutionAssignment Authorization()
 TaskReport SuccessfulReport(std::size_t length = 4)
 {
     return {
-        TaskDelivered{PayloadEncoding::kProtobuf, length, {Definition().release, "test.echo", kInstanceId}},
+        TaskDelivered{PayloadEncoding::kProtobuf, length, {Definition().contract.release, "test.echo", kInstanceId}},
         "结果已完整交付"
     };
 }
@@ -53,7 +55,8 @@ TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapa
     const auto definition = Definition();
     common::v12::PluginInstanceAdvertisement encoded;
     WriteInstanceAdvertisement(
-        {kInstanceId, "127.0.0.1:9200", "线合同测试", {definition, {{{definition.operations.front().name, 1, 1}}, 1}}},
+        {kInstanceId, "127.0.0.1:9200", "线合同测试",
+         test::ConfigureSingleOperation(definition, definition.contract.operations.front().name, 1, 1)},
         &encoded
     );
     std::string error;
@@ -62,10 +65,10 @@ TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapa
         FAIL() << error;
         return;
     }
-    EXPECT_EQ(decoded->advertisement.definition.release, definition.release);
-    EXPECT_EQ(decoded->advertisement.definition.displayName, definition.displayName);
-    EXPECT_EQ(decoded->advertisement.definition.operations, definition.operations);
-    EXPECT_EQ(decoded->advertisement.definition.limits, definition.limits);
+    EXPECT_EQ(decoded->advertisement.contract.release, definition.contract.release);
+    EXPECT_EQ(decoded->advertisement.displayName, definition.displayName);
+    EXPECT_EQ(decoded->advertisement.contract.operations, definition.contract.operations);
+    EXPECT_EQ(decoded->advertisement.publishedLimits, definition.publishedLimits);
     encoded.mutable_plugin()->mutable_definition()->mutable_operations(0)->set_input_encoding(
         execution::v12::PAYLOAD_ENCODING_UNSPECIFIED
     );
@@ -281,9 +284,9 @@ TEST(ExecutionWireContractTest, RegistrationUsesInstanceAdvertisementAndRejectsL
         common::v12::PluginInstanceAdvertisement::descriptor()
     );
     const auto definition = Definition();
-    const PluginAdvertisement advertisement{
-        definition, {{{"test.echo", definition.limits.maxInputSize, definition.limits.maxResultSize}}, 1}
-    };
+    const PluginAdvertisement advertisement = test::ConfigureSingleOperation(
+        definition, "test.echo", definition.publishedLimits.maxInputBytes, definition.publishedLimits.maxResultBytes
+    );
     const PluginInstanceAdvertisement instance{kInstanceId, "127.0.0.1:9200", "登记实例", advertisement};
     common::v12::PluginInstanceAdvertisement request;
     WriteInstanceAdvertisement(instance, &request);

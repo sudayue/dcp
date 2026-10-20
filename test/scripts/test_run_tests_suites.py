@@ -224,7 +224,7 @@ class SuiteContractTest(unittest.TestCase):
 
     def test_model_contract_has_no_public_sdk_or_function_table_abi(self) -> None:
         model_directory = self.source_dir / "src/plugins/model"
-        model_executor = (model_directory / "ModelExecutor.cpp").read_text(encoding="utf-8")
+        model_plugin = (model_directory / "ModelPlugin.cpp").read_text(encoding="utf-8")
         model_package = (model_directory / "ModelPackage.cpp").read_text(encoding="utf-8")
         plugin_cmake = (self.source_dir / "src/plugins/framework/CMakeLists.txt").read_text(encoding="utf-8")
         reference = (self.source_dir / "docs/reference.md").read_text(encoding="utf-8")
@@ -233,7 +233,7 @@ class SuiteContractTest(unittest.TestCase):
         removed_signature = "dcp_model_" + "api_v1"
         removed_sdk_target = "dcp_" + "plugin_" + "sdk"
         self.assertFalse(removed_header.exists())
-        self.assertNotIn(removed_signature, model_executor)
+        self.assertNotIn(removed_signature, model_plugin)
         self.assertNotIn(removed_sdk_target, plugin_cmake)
         self.assertIn('"string_ref"', model_package)
         self.assertIn('"cstr"', model_package)

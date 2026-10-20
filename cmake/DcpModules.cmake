@@ -59,12 +59,14 @@ dcp_register_module(dcp_execution_contract contracts values
     SOURCES
         src/contracts/ExecutionOutcome.cpp
         src/contracts/PluginContract.cpp
+        src/contracts/PluginRegistration.cpp
         src/contracts/PluginVersion.cpp
     HEADERS
         src/contracts/ExecutionCall.h
         src/contracts/ExecutionOutcome.h
         src/contracts/ExecutionState.h
         src/contracts/PluginContract.h
+        src/contracts/PluginRegistration.h
         src/contracts/PluginVersion.h
 )
 dcp_register_module(dcp_identity infra.identity utility
@@ -86,11 +88,11 @@ dcp_register_module(dcp_model plugins.model assembly
 )
 dcp_register_module(dcp_model_adapter plugins.model domain
     SOURCES
-        src/plugins/model/ModelExecutor.cpp
+        src/plugins/model/ModelPlugin.cpp
         src/plugins/model/ModelLibrary.cpp
         src/plugins/model/ModelPackage.cpp
     HEADERS
-        src/plugins/model/ModelExecutor.h
+        src/plugins/model/ModelPlugin.h
         src/plugins/model/ModelLibrary.h
         src/plugins/model/ModelPackage.h
         src/plugins/model/ModelContract.h
@@ -231,8 +233,11 @@ dcp_register_module(dcp_platform_projection platform.projection state
 )
 dcp_register_module(dcp_plugin_api plugins.framework.api values
     SOURCES
+        src/plugins/framework/api/Plugin.cpp
         src/plugins/framework/api/WorkflowContext.cpp
     HEADERS
+        src/plugins/framework/api/Plugin.h
+        src/plugins/framework/api/PluginExecutionConfig.h
         src/plugins/framework/api/PluginExecutionContext.h
         src/plugins/framework/api/PluginExecutor.h
         src/plugins/framework/api/ExecutorOutcome.h

@@ -21,7 +21,7 @@
 
 #include "node_execution_v12.pb.h"
 #include "support/InvocationTestSupport.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "support/ScopeExit.h"
 #include "support/WorkerTaskTestServer.h"
 #include "task/NodeExecutionClient.h"
@@ -60,7 +60,7 @@ class PublicationConfirmationService final : public node::v12::NodeExecutionServ
 {
 public:
     explicit PublicationConfirmationService(
-        std::shared_ptr<storage::FileStore> files, PluginDefinition definition = test::TestDescriptor()
+        std::shared_ptr<storage::FileStore> files, PluginAdvertisement definition = test::TestDescriptor()
     )
         : m_definition(std::move(definition))
         , m_streams(TaskStreamOptions{std::move(files)})
@@ -103,14 +103,15 @@ public:
         contract.inputEncoding = PayloadEncoding::kProtobuf;
         contract.outputEncoding = PayloadEncoding::kProtobuf;
         contract.pluginInstanceId = metadata->binding.pluginInstanceId;
-        contract.request.inputSize =
-            TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), m_definition.limits.maxInputSize, error);
+        contract.request.inputSize = TaskStream::ReadInputSize(
+            *static_cast<brpc::Controller*>(raw), m_definition.publishedLimits.maxInputBytes, error
+        );
         if (!contract.request.inputSize) {
             raw->SetFailed(error);
             return;
         }
-        contract.request.maxInputSize = m_definition.limits.maxInputSize;
-        contract.request.maxResultSize = m_definition.limits.maxResultSize;
+        contract.request.maxInputSize = m_definition.publishedLimits.maxInputBytes;
+        contract.request.maxResultSize = m_definition.publishedLimits.maxResultBytes;
         contract.request.deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
         TaskStreamExecutorCallbacks callbacks;
@@ -185,7 +186,7 @@ public:
     bool WaitDrained(std::chrono::milliseconds timeout) { return m_streams.WaitDrained(timeout); }
 
 private:
-    PluginDefinition m_definition;
+    PluginAdvertisement m_definition;
     TaskStream m_streams;
     brpc::Server m_server;
 };
@@ -227,7 +228,7 @@ public:
         std::string error;
         auto metadata = protocol::v12::ReadAssignment(*request, error);
         const auto inputSize = TaskStream::ReadInputSize(
-            *static_cast<brpc::Controller*>(raw), m_target.descriptor.limits.maxInputSize, error
+            *static_cast<brpc::Controller*>(raw), m_target.advertisement.publishedLimits.maxInputBytes, error
         );
         if (!metadata || !inputSize) {
             raw->SetFailed("握手期限中转输入非法：" + error);
@@ -235,8 +236,8 @@ public:
         }
         TaskStreamContract contract;
         contract.request = {
-            metadata->requestId, *inputSize, m_target.descriptor.limits.maxInputSize,
-            m_target.descriptor.limits.maxResultSize, m_deadline
+            metadata->requestId, *inputSize, m_target.advertisement.publishedLimits.maxInputBytes,
+            m_target.advertisement.publishedLimits.maxResultBytes, m_deadline
         };
         contract.selection = metadata->selection;
         contract.pluginInstanceId = metadata->binding.pluginInstanceId;
@@ -315,8 +316,8 @@ protected:
     NodeDispatchTarget Target() const
     {
         return {
-            m_server.Endpoint(), m_server.instanceId, m_server.descriptor, m_server.instanceId,
-            test::EnabledCapabilities(m_server.descriptor)
+            m_server.Endpoint(), m_server.instanceId, test::EnableAllOperations(m_server.advertisement),
+            m_server.instanceId
         };
     }
     std::future<ExecutionOutcome> Start(NodeExecutionClient& client, std::string data = "{}")
@@ -409,8 +410,8 @@ TEST_F(NodeExecutionClientTest, OpenStreamConsumesPublicationDeadlineWithoutSend
         invocation.deadline = originalDeadline;
         TaskStreamContract contract;
         contract.request = {
-            invocation.assignment.requestId, 2U, target.descriptor.limits.maxInputSize,
-            target.descriptor.limits.maxResultSize, originalDeadline
+            invocation.assignment.requestId, 2U, target.advertisement.publishedLimits.maxInputBytes,
+            target.advertisement.publishedLimits.maxResultBytes, originalDeadline
         };
         contract.selection = invocation.assignment.selection;
         contract.pluginInstanceId = target.pluginInstanceId;
@@ -1080,7 +1081,7 @@ TEST_F(NodeExecutionClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBefore
     NodeExecutionClient client;
     auto invocation = test::TestInvocation();
     auto target = Target();
-    target.descriptor.release.version += "+other";
+    target.advertisement.contract.release.version += "+other";
     std::promise<ExecutionOutcome> result;
     Publish(
         client, target, dcp::test::CloneInvocation(invocation), std::chrono::steady_clock::now() + 1s,

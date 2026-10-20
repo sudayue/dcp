@@ -16,7 +16,7 @@
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "job/JobService.h"
 #include "node/NodeService.h"
@@ -171,7 +171,7 @@ protected:
         m_store.reset();
         std::filesystem::remove_all(m_directory);
     }
-    void Report(std::vector<PluginDefinition> descriptors)
+    void Report(std::vector<PluginAdvertisement> descriptors)
     {
         static std::atomic<std::uint64_t> sequence{0};
         NodePluginReport report;
@@ -355,16 +355,16 @@ TEST_F(JobServiceTest, InvokeRootRejectsUnknownEncodingAndAmbiguousOrUnsupported
     EXPECT_EQ(std::get<RootInvocationFailure>(result).code, RootInvocationFailureCode::kEncodingMismatch);
 
     auto descriptor = test::MakeJobDescriptor();
-    descriptor.release.version = "2.0";
-    descriptor.operations.push_back({"binary.other", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf});
+    descriptor.contract.release.version = "2.0";
+    descriptor.contract.operations.push_back({"binary.other", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf});
     Report({descriptor});
     result = m_service->InvokeRoot(RootRequest());
     ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
     EXPECT_EQ(std::get<RootInvocationFailure>(result).code, RootInvocationFailureCode::kInvalidArgument);
 
     descriptor = test::MakeJobDescriptor();
-    descriptor.release.version = "3.0";
-    descriptor.limits.maxInputSize = 1;
+    descriptor.contract.release.version = "3.0";
+    descriptor.publishedLimits.maxInputBytes = 1;
     Report({descriptor});
     result = m_service->InvokeRoot(RootRequest());
     ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
@@ -576,7 +576,7 @@ TEST_F(JobServiceTest, CapacityChangeAfterPreparationRollsBackResultReservation)
     const auto preparedCall = test::MakeJobInvocation(std::string(32, 'i'));
     auto prepared = test::PrepareRootCall(*m_workers, preparedCall, JobTimePoint::clock::now() + 1s);
     auto inputSmall = test::MakeJobDescriptor();
-    inputSmall.limits.maxInputSize = 16;
+    inputSmall.publishedLimits.maxInputBytes = 16;
     Report({inputSmall});
     EXPECT_EQ(m_service->StartJob(std::move(prepared)).code, JobStartCode::kUnavailable);
     EXPECT_EQ(m_calls.load(), 0);
@@ -587,7 +587,7 @@ TEST_F(JobServiceTest, SmallerFixedResultConfigurationDoesNotRejectPreparedRoot)
     const auto input = test::MakeJobInvocation(std::string(32, 'i'));
     auto prepared = test::PrepareRootCall(*m_workers, input, JobTimePoint::clock::now() + 1s);
     auto smallerResult = test::MakeJobDescriptor();
-    smallerResult.limits.maxResultSize = 16;
+    smallerResult.publishedLimits.maxResultBytes = 16;
     Report({smallerResult});
     const auto started = m_service->StartJob(std::move(prepared));
     ASSERT_EQ(started.code, JobStartCode::kOk);

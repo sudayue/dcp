@@ -18,7 +18,7 @@
 #include "FastAcoustic.h"
 #include "ThreadPool.h"
 #include "infra/log/Log.h"
-#include "plugins/framework/application/PluginHostApp.h"
+#include "plugins/framework/api/PluginExecutionConfig.h"
 #include "plugins/framework/input/InputSnapshotWriter.h"
 #include "plugins/framework/input/JsonInput.h"
 
@@ -283,49 +283,60 @@ struct Timings
     }
 };
 
-// 执行器和排空操作共享拥有同一组后台资源，排空不再借用执行器地址。
-struct ExecutorResources final
+PluginContract MakeContract()
 {
-    explicit ExecutorResources(const Configuration& configuration)
-        : threadPool(configuration.solverThreads)
-        , snapshots(MakeSnapshotOptions(configuration))
-    {
-    }
-    bool Drain(std::chrono::steady_clock::time_point deadline)
-    {
-        const bool poolDrained = threadPool.CloseAndDrainUntil(deadline);
-        const bool snapshotsDrained = snapshots.Drain(deadline);
-        return poolDrained && snapshotsDrained;
-    }
-    ThreadPool threadPool;
-    InputSnapshotWriter snapshots;
-};
-
-/** @brief 单断面 Compute；正式入口已校对选择及固定输入预算，这里负责业务解析、工作内存、求解与编码。 */
-class Executor final : public PluginExecutor
-{
-public:
-    Executor(Configuration configuration, std::shared_ptr<ExecutorResources> resources);
-    ~Executor() override;
-    ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override;
-
-private:
-    Configuration m_configuration;
-    std::shared_ptr<ExecutorResources> m_resources;
-    std::mutex m_executionMutex;
-};
-
-Executor::Executor(Configuration configuration, std::shared_ptr<ExecutorResources> resources)
-    : m_configuration(std::move(configuration))
-    , m_resources(std::move(resources))
-{
+    return {
+        {"dcp.acoustic", DCP_FAST_ACOUSTIC_PLUGIN_VERSION},
+        {{std::string(kOperation), PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute}}
+    };
 }
 
-Executor::~Executor() = default;
+PluginPublishedLimits MakePublishedLimits()
+{
+    return {1, 63, 64 * 1024 * 1024, kMaxInputBytes, kMaxResultBytes};
+}
+}  // namespace
 
-ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
+FastAcousticPlugin::FastAcousticPlugin(Configuration configuration, std::string displayName)
+    : Plugin(MakeContract(), std::move(displayName), MakePublishedLimits())
+    , m_configuration(std::move(configuration))
+{
+    if (m_configuration.solverThreads < 1 || m_configuration.solverThreads > 8) {
+        throw std::invalid_argument("FastAcoustic 常驻池线程数必须为 1 至 8");
+    }
+}
+
+FastAcousticPlugin::~FastAcousticPlugin() = default;
+
+bool FastAcousticPlugin::InitializeResources(const plugin::PluginExecutionConfig&, std::string& error)
+{
+    error.clear();
+    if (m_threadPool || m_snapshots) {
+        error = "FastAcoustic 本代资源已初始化或已开始初始化";
+        return false;
+    }
+    if (m_configuration.snapshotDirectory.empty()) {
+        error = "snapshot_directory 必须为非空的实例独占目录";
+        return false;
+    }
+    m_threadPool = std::make_unique<ThreadPool>(m_configuration.solverThreads);
+    m_snapshots = std::make_unique<InputSnapshotWriter>(MakeSnapshotOptions(m_configuration));
+    return true;
+}
+
+bool FastAcousticPlugin::DrainResourcesUntil(std::chrono::steady_clock::time_point deadline)
+{
+    const bool poolDrained = !m_threadPool || m_threadPool->CloseAndDrainUntil(deadline);
+    const bool snapshotsDrained = !m_snapshots || m_snapshots->Drain(deadline);
+    return poolDrained && snapshotsDrained;
+}
+
+ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
 {
     Timings timings{request, context};
+    if (!m_threadPool || !m_snapshots) {
+        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "声学插件资源尚未初始化");
+    }
     // 宿主固定 max_running=1；独占锁同时防止直接消费者绕过该实例约束。
     std::unique_lock<std::mutex> executionLock(m_executionMutex, std::try_to_lock);
     if (!executionLock.owns_lock()) {
@@ -338,7 +349,7 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
     if (receivedBytes >= kMaxWorkBytes) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "收到正文 capacity 耗尽工作额度");
     }
-    static_cast<void>(m_resources->snapshots.TrySubmit(request.requestId, request.inputData, PayloadEncoding::kJson));
+    static_cast<void>(m_snapshots->TrySubmit(request.requestId, request.inputData, PayloadEncoding::kJson));
     try {
         timings.Start(Timings::Stage::kParse);
         const auto remainingWorkBytes = kMaxWorkBytes - receivedBytes;
@@ -372,7 +383,7 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
         control.maxWorkBytes = remainingWorkBytes;
         FastAcousticLocalResult result;
         std::string message;
-        const auto status = FastAcousticLocal(input, m_resources->threadPool, control, result, message);
+        const auto status = FastAcousticLocal(input, *m_threadPool, control, result, message);
         if (status != FastAcousticStatus::kSucceeded) {
             return ExecutorOutcome::Failed(SolverCode(status), std::move(message));
         }
@@ -418,41 +429,4 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
     }
 }
 
-}  // namespace
-
-PluginDefinition Descriptor()
-{
-    PluginDefinition descriptor;
-    descriptor.release = {"dcp.acoustic", DCP_FAST_ACOUSTIC_PLUGIN_VERSION};
-    descriptor.displayName = "Bellhop 已准备断面";
-    descriptor.operations = {
-        {std::string(kOperation), PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute}
-    };
-    descriptor.limits.maxRunning = 1;
-    descriptor.limits.maxQueued = 63;
-    descriptor.limits.maxQueuedSize = 64 * 1024 * 1024;
-    descriptor.limits.maxInputSize = kMaxInputBytes;
-    descriptor.limits.maxResultSize = kMaxResultBytes;
-    return descriptor;
-}
-
-plugin::LoadedPlugin CreatePlugin(PluginDefinition descriptor, Configuration configuration)
-{
-    if (configuration.solverThreads < 1 || configuration.solverThreads > 8) {
-        throw std::invalid_argument("FastAcoustic 常驻池线程数必须为 1 至 8");
-    }
-    if (configuration.snapshotDirectory.empty()) {
-        throw std::invalid_argument("snapshot_directory 必须为非空的实例独占目录");
-    }
-    auto resources = std::make_shared<ExecutorResources>(configuration);
-    auto executor = std::make_unique<Executor>(std::move(configuration), resources);
-    auto drainOwnedResources = [resources = std::move(resources)](std::chrono::steady_clock::time_point deadline) {
-        return resources->Drain(deadline);
-    };
-    plugin::LoadedPlugin loaded;
-    loaded.descriptor = std::move(descriptor);
-    loaded.executor = std::move(executor);
-    loaded.drainOwnedResources = std::move(drainOwnedResources);
-    return loaded;
-}
 }  // namespace dcp::fast_acoustic_plugin

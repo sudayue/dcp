@@ -138,63 +138,72 @@ struct PluginRuntime::Request
     }
 };
 
-PluginRuntime::PluginRuntime(
-    std::unique_ptr<PluginExecutor> compute, std::unique_ptr<PluginWorkflowExecutor> workflow,
-    PluginRuntimeOptions options
-)
-    : m_options(std::move(options))
+PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOptions options)
+    : m_plugin(std::move(plugin))
+    , m_options(std::move(options))
     , m_admission(std::make_shared<RuntimeAdmission>(
-          m_options.configuration.advertisement.capabilities.maxLiveSessions,
-          m_options.configuration.maxRetainedInputSize
+          m_options.configuration.execution.maxLiveSessions, m_options.configuration.execution.maxRetainedInputBytes
       ))
-    , m_activity(std::make_shared<RuntimeActivity>(m_options.configuration.limits.maxRunning))
+    , m_activity(std::make_shared<RuntimeActivity>(m_options.configuration.execution.maxActiveExecutions))
     , m_executions(std::make_shared<ExecutionTracker>())
 {
-    if (!m_options.shutdown) {
-        throw std::invalid_argument("插件停止信号缺失");
+    if (!m_plugin || !m_options.shutdown) {
+        throw std::invalid_argument("插件实体或停止信号缺失");
     }
-    const auto& configuration = m_options.configuration;
-    const bool enablesCompute = configuration.Enables(PluginOperationKind::kCompute);
-    const bool enablesWorkflow = configuration.Enables(PluginOperationKind::kWorkflow);
+    const auto& execution = m_options.configuration.execution;
+    // 本入口也供独立消费者装配；不能假定调用者经过宿主的资源初始化边界。
+    if (const auto error = m_plugin->ValidateConfiguration(execution)) {
+        throw std::invalid_argument(*error);
+    }
+    auto compute = std::dynamic_pointer_cast<PluginExecutor>(m_plugin);
+    auto workflow = std::dynamic_pointer_cast<PluginWorkflowExecutor>(m_plugin);
+    const bool enablesCompute = execution.Enables(PluginOperationKind::kCompute);
+    const bool enablesWorkflow = execution.Enables(PluginOperationKind::kWorkflow);
     if ((!enablesCompute && !enablesWorkflow) || (enablesCompute && !compute) || (enablesWorkflow && !workflow)) {
-        throw std::invalid_argument("已启用操作缺少对应执行器");
+        throw std::invalid_argument("已启用操作缺少对应业务接口");
     }
     if (enablesWorkflow && (!m_options.invokeTask || !m_options.files)) {
         throw std::invalid_argument("已启用 Workflow 缺少子调用端口或文件资源");
     }
+    std::size_t maxInputBytes = 0;
+    std::size_t maxResultBytes = 0;
+    for (const auto& enabled : execution.operations) {
+        maxInputBytes = std::max(maxInputBytes, enabled.maxInputBytes);
+        maxResultBytes = std::max(maxResultBytes, enabled.maxResultBytes);
+    }
     m_executions->SetExitReporter(std::move(m_options.reportExit));
     if (enablesCompute) {
-        ComputeRuntimeOptions execution;
-        execution.instanceId = m_options.configuration.instanceId;
-        execution.enabledOperations = m_options.configuration.advertisement.capabilities.enabledOperations;
-        execution.maxRunning = m_options.configuration.limits.maxRunning;
-        execution.maxQueued = m_options.configuration.limits.maxQueued;
-        execution.maxQueuedSize = m_options.configuration.limits.maxQueuedSize;
-        execution.maxPayloadSize = m_options.configuration.limits.maxInputSize;
-        execution.maxResultSize = m_options.configuration.limits.maxResultSize;
-        execution.allowedThreads = m_options.configuration.allowedThreads;
-        execution.executionTimeout = m_options.configuration.executionTimeout;
-        execution.shutdownTimeout = m_options.configuration.shutdownTimeout;
-        execution.shutdown = m_options.shutdown;
-        execution.activity = m_activity;
-        execution.admission = m_admission;
-        m_compute = std::make_unique<ComputeRuntime>(std::move(compute), std::move(execution));
+        ComputeRuntimeOptions mechanism;
+        mechanism.instanceId = m_options.configuration.instanceId;
+        mechanism.enabledOperations = execution.operations;
+        mechanism.maxRunning = execution.maxActiveExecutions;
+        mechanism.maxQueued = execution.maxQueuedTasks;
+        mechanism.maxQueuedSize = execution.maxQueuedInputBytes;
+        mechanism.maxPayloadSize = maxInputBytes;
+        mechanism.maxResultSize = maxResultBytes;
+        mechanism.allowedThreads = execution.allowedThreads;
+        mechanism.executionTimeout = execution.executionTimeout;
+        mechanism.shutdownTimeout = execution.shutdownTimeout;
+        mechanism.shutdown = m_options.shutdown;
+        mechanism.activity = m_activity;
+        mechanism.admission = m_admission;
+        m_compute = std::make_unique<ComputeRuntime>(std::move(compute), std::move(mechanism));
     }
     if (enablesWorkflow) {
-        WorkflowRuntimeOptions execution;
-        execution.maxLiveSessions = m_options.configuration.advertisement.capabilities.maxLiveSessions;
-        execution.enabledOperations = m_options.configuration.advertisement.capabilities.enabledOperations;
-        execution.maxInputSize = m_options.configuration.limits.maxInputSize;
-        execution.maxResultSize = m_options.configuration.limits.maxResultSize;
-        execution.maxRetainedInputSize = m_options.configuration.maxRetainedInputSize;
-        execution.maxCallInputSize = m_options.configuration.maxCallInputSize;
-        execution.maxCallWindow = m_options.configuration.maxCallWindow;
-        execution.shutdownTimeout = m_options.configuration.shutdownTimeout;
-        execution.shutdown = m_options.shutdown;
-        execution.admission = m_admission;
-        execution.files = m_options.files;
-        execution.invokeTask = std::move(m_options.invokeTask);
-        m_workflow = std::make_unique<WorkflowRuntime>(std::move(workflow), m_activity, std::move(execution));
+        WorkflowRuntimeOptions mechanism;
+        mechanism.maxLiveSessions = execution.maxLiveSessions;
+        mechanism.enabledOperations = execution.operations;
+        mechanism.maxInputSize = maxInputBytes;
+        mechanism.maxResultSize = maxResultBytes;
+        mechanism.maxRetainedInputSize = execution.maxRetainedInputBytes;
+        mechanism.maxCallInputSize = execution.maxCallInputBytes;
+        mechanism.maxCallWindow = execution.maxCallWindow;
+        mechanism.shutdownTimeout = execution.shutdownTimeout;
+        mechanism.shutdown = m_options.shutdown;
+        mechanism.admission = m_admission;
+        mechanism.files = m_options.files;
+        mechanism.invokeTask = std::move(m_options.invokeTask);
+        m_workflow = std::make_unique<WorkflowRuntime>(std::move(workflow), m_activity, std::move(mechanism));
     }
 }
 
@@ -265,26 +274,29 @@ void PluginRuntime::PrepareRequest(
             return;
         }
         const auto& target = metadata.selection.release;
-        if (target.pluginId != m_options.configuration.advertisement.definition.release.pluginId ||
-            target.version != m_options.configuration.advertisement.definition.release.version) {
+        if (target.pluginId != m_plugin->Contract().release.pluginId ||
+            target.version != m_plugin->Contract().release.version) {
             request->Reject(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
             return;
         }
         request->selected = metadata.selection;
         const auto& selected = request->selected;
         request->instanceId = m_options.configuration.instanceId;
-        const auto* operation =
-            FindPluginOperation(m_options.configuration.advertisement.definition.operations, selected.operation);
-        if (!operation) {
-            request->Reject(ExecutionCode::kInvalidArgument, "操作与登记合同不一致");
+        const auto* enabled = m_options.configuration.execution.FindOperation(selected.operation);
+        if (!enabled) {
+            if (!m_plugin->Contract().Matches(selected)) {
+                request->Reject(ExecutionCode::kInvalidArgument, "操作与登记合同不一致");
+            } else {
+                request->Reject(ExecutionCode::kUnavailable, "操作未启用");
+            }
             return;
         }
-        const auto* capability = m_options.configuration.advertisement.capabilities.FindOperation(selected.operation);
-        if (!capability || inputSize > capability->maxInputSize) {
-            request->Reject(ExecutionCode::kUnavailable, "操作未启用或输入超过本实例固定容量");
+        if (inputSize > enabled->maxInputBytes) {
+            request->Reject(ExecutionCode::kUnavailable, "输入超过本实例固定容量");
             return;
         }
-        request->outputEncoding = operation->outputEncoding;
+        const auto& operation = enabled->operation;
+        request->outputEncoding = operation.outputEncoding;
         request->taskId = metadata.binding.taskId;
         request->nodeInstanceId = metadata.binding.nodeInstanceId;
         const auto& taskId = request->taskId;
@@ -319,7 +331,7 @@ void PluginRuntime::PrepareRequest(
         };
         request->requestId = std::move(metadata.requestId);
         request->budget = std::move(budget);
-        request->operationKind = operation->kind;
+        request->operationKind = operation.kind;
     } catch (const std::exception& error) {
         request->Reject(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));
     } catch (...) {
@@ -377,9 +389,9 @@ const PluginInstanceConfiguration& PluginRuntime::Configuration() const noexcept
 {
     return m_options.configuration;
 }
-const PluginAdvertisement& PluginRuntime::Advertisement() const noexcept
+PluginAdvertisement PluginRuntime::Advertisement() const
 {
-    return m_options.configuration.advertisement;
+    return m_plugin->Advertise(m_options.configuration.execution);
 }
 const std::string& PluginRuntime::InstanceId() const noexcept
 {
@@ -430,20 +442,7 @@ bool PluginRuntime::WaitStopped()
     const auto deadline = m_options.shutdown->Deadline();
     clean = m_drain.WaitUntil(deadline) && clean;
     clean = m_executions->WaitReportsDrained(deadline) && clean;
-    if (!clean) {
-        return false;
-    }
-    if (!m_ownedResourcesDrained) {
-        try {
-            if (m_options.drainOwnedResources && !m_options.drainOwnedResources(deadline)) {
-                return false;
-            }
-        } catch (...) {
-            return false;
-        }
-        m_ownedResourcesDrained = true;
-    }
-    return true;
+    return clean;
 }
 void PluginRuntime::Stop()
 {

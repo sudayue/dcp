@@ -153,7 +153,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         std::optional<ExecutorOutcome> m_notification;
     };
 
-    Impl(std::unique_ptr<PluginExecutor> runtimeExecutor, ComputeRuntimeOptions runtimeOptions)
+    Impl(std::shared_ptr<PluginExecutor> runtimeExecutor, ComputeRuntimeOptions runtimeOptions)
         : executor(std::move(runtimeExecutor))
         , options(std::move(runtimeOptions))
     {
@@ -218,9 +218,9 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
     {
         const auto found =
             std::find_if(options.enabledOperations.begin(), options.enabledOperations.end(), [&](const auto& enabled) {
-                return enabled.operation == operation;
+                return enabled.operation.name == operation;
             });
-        return found == options.enabledOperations.end() ? options.maxResultSize : found->maxResultSize;
+        return found == options.enabledOperations.end() ? options.maxResultSize : found->maxResultBytes;
     }
 
     void CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done)
@@ -718,7 +718,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         return true;
     }
 
-    std::unique_ptr<PluginExecutor> executor;
+    std::shared_ptr<PluginExecutor> executor;
     RuntimeDrain drain;
     ComputeRuntimeOptions options;
     mutable std::mutex mutex;
@@ -737,7 +737,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
     std::array<std::thread, 2> notificationWorkers;
 };
 
-ComputeRuntime::ComputeRuntime(std::unique_ptr<PluginExecutor> executor, ComputeRuntimeOptions options)
+ComputeRuntime::ComputeRuntime(std::shared_ptr<PluginExecutor> executor, ComputeRuntimeOptions options)
     : m_impl(std::make_shared<Impl>(std::move(executor), std::move(options)))
 {
     m_impl->StartMonitor();

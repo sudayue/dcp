@@ -176,6 +176,26 @@ class TargetDependenciesTest(unittest.TestCase):
         self.assertEqual([], CHECKER.layer_source_errors(
             ROOT / "src/platform/task/TaskPublication.cpp", '#include "task/TaskControlRpc.h"'))
 
+    def test_plugin_contracts_cannot_restore_retired_author_bundles(self):
+        source = ROOT / "src/plugins/framework/api/Plugin.h"
+        for retired in ("PluginDefinition", "PluginCapabilities", "PluginCapacity",
+                        "PluginOperationCapability", "LoadedPlugin", "PluginLoader"):
+            for statement in (f"struct {retired} {{}};", f"using {retired} = PluginContract;"):
+                with self.subTest(statement=statement):
+                    errors = CHECKER.layer_source_errors(source, statement)
+                    self.assertTrue(any("旧插件契约" in error for error in errors))
+        self.assertEqual([], CHECKER.layer_source_errors(
+            source, 'const char* diagnostic = "LoadedPlugin"; // PluginDefinition 已删除\n'
+                    '#include "contracts/PluginRegistration.h"\nclass Plugin {};'))
+        self.assertEqual([], CHECKER.layer_source_errors(
+            ROOT / "src/plugins/framework/api/PluginExecutionConfig.h",
+            '#include "contracts/PluginRegistration.h"\nstruct PluginExecutionConfig {};'))
+        for source in ("src/contracts/PluginRegistration.h",
+                       "src/plugins/framework/api/PluginExecutionConfig.h"):
+            with self.subTest(source=source):
+                self.assertTrue(CHECKER.layer_source_errors(
+                    ROOT / source, '#include "plugins/framework/execution/PluginRuntime.h"'))
+
     def test_framework_child_modules_and_task_value_consumer_remain_guarded(self):
         targets = {target for target, record in CHECKER.MODULE_ROLES.items()
                    if record["module"].startswith("plugins.framework.")}

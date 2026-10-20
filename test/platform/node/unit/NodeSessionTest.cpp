@@ -14,7 +14,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeService.h"
@@ -22,7 +22,7 @@
 #include "projection/RuntimeDb.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginAdvertisementTestSupport.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 
 namespace dcp {
 namespace {
@@ -42,7 +42,7 @@ protected:
         registration.instanceId = test::kTestInstanceId;
         registration.instanceName = "会话恢复测试";
         registration.rpcEndpoint = "127.0.0.1:9201";
-        registration.advertisement.definition = test::TestDescriptor();
+        registration.advertisement = test::TestDescriptor();
         ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
         NodeSessionPorts ports;
         ports.registerNode =
@@ -122,7 +122,7 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     replacement.instanceId = test::kReplacementInstanceId;
     replacement.instanceName = "替换实例";
     replacement.rpcEndpoint = "127.0.0.1:9201";
-    replacement.advertisement.definition = test::TestDescriptor();
+    replacement.advertisement = test::TestDescriptor();
     ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(replacement)).IsSuccess());
     m_dropOnReport = true;
     m_session->NotifyPluginsChanged();
@@ -196,9 +196,9 @@ TEST(NodeSessionSynchronizationTest, UnsweptSameUuidRecoveryRepublishesControlRo
     first.instanceId = test::kTestInstanceId;
     first.instanceName = "同 UUID 恢复实例";
     first.rpcEndpoint = "127.0.0.1:9201";
-    first.advertisement.definition = test::TestDescriptor();
-    first.advertisement.definition.limits.maxRunning = 1;
-    first.advertisement.definition.limits.maxQueued = 0;
+    first.advertisement = test::TestDescriptor();
+    first.advertisement.publishedLimits.maxActiveExecutions = 1;
+    first.advertisement.publishedLimits.maxQueuedTasks = 0;
     first = test::EnabledRegistration(std::move(first));
     ASSERT_TRUE(plugins.RegisterPlugin(first).IsChanged());
     ASSERT_TRUE(session.Start([&] { return plugins.InstanceAdvertisements(); }));
@@ -215,7 +215,7 @@ TEST(NodeSessionSynchronizationTest, UnsweptSameUuidRecoveryRepublishesControlRo
     other.instanceId = test::kReplacementInstanceId;
     other.instanceName = "触发撤销报告的独立插件";
     other.rpcEndpoint = "127.0.0.1:9202";
-    other.advertisement.definition.release.pluginId = "test.other";
+    other.advertisement.contract.release.pluginId = "test.other";
     ASSERT_TRUE(plugins.RegisterPlugin(std::move(other)).IsChanged());
     ASSERT_EQ(withdrawnReport.get_future().wait_for(2s), std::future_status::ready);
     const auto withdrawn = nodes.ReserveNode(test::TestSelection(), 0);

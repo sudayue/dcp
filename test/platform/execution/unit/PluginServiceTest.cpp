@@ -9,7 +9,7 @@
 
 #include "execution/PluginService.h"
 #include "support/ExecutionFixture.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 
 namespace dcp {
 namespace {
@@ -19,7 +19,7 @@ PluginInstanceAdvertisement MakeCommand(const std::string& instanceId, const std
     command.instanceId = instanceId;
     command.rpcEndpoint = endpoint;
     command.instanceName = "测试实例";
-    command.advertisement.definition = test::TestDescriptor();
+    command.advertisement = test::TestDescriptor();
     return command;
 }
 
@@ -117,8 +117,8 @@ TEST(PluginServiceTest, ReservationAndComputeCreditReturnAfterTheLastOwner)
     PluginDirectory directory;
     PluginService service({}, directory);
     auto command = MakeCommand("instance-a", "127.0.0.1:9001");
-    command.advertisement.definition.limits.maxRunning = 1;
-    command.advertisement.definition.limits.maxQueued = 0;
+    command.advertisement.publishedLimits.maxActiveExecutions = 1;
+    command.advertisement.publishedLimits.maxQueuedTasks = 0;
     ASSERT_TRUE(service.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     auto reservation = service.ReserveTarget(test::TestSelection(), 1);
     ASSERT_TRUE(reservation);
@@ -195,8 +195,8 @@ TEST(PluginServiceTest, UnsweptSameUuidRecoveryNotifiesCompleteAdvertisementWith
     };
     PluginService service(options, directory);
     auto command = MakeCommand("instance-a", "127.0.0.1:9001");
-    command.advertisement.definition.limits.maxRunning = 1;
-    command.advertisement.definition.limits.maxQueued = 0;
+    command.advertisement.publishedLimits.maxActiveExecutions = 1;
+    command.advertisement.publishedLimits.maxQueuedTasks = 0;
     ASSERT_TRUE(service.RegisterPlugin(test::EnabledRegistration(command)).IsChanged());
     auto held = service.ReserveTarget(test::TestSelection(), 1);
     ASSERT_TRUE(held);
@@ -223,8 +223,8 @@ TEST(PluginServiceTest, ReplacingRemovedIdentityNotifiesOnlyOnceAndRejectsDelaye
     options.pluginsChangedCallback = [&] { ++changed; };
     PluginService service(options, directory);
     auto first = MakeCommand("instance-old", "127.0.0.1:9001");
-    first.advertisement.definition.limits.maxRunning = 1;
-    first.advertisement.definition.limits.maxQueued = 0;
+    first.advertisement.publishedLimits.maxActiveExecutions = 1;
+    first.advertisement.publishedLimits.maxQueuedTasks = 0;
     ASSERT_TRUE(service.RegisterPlugin(test::EnabledRegistration(first)).IsChanged());
     auto held = service.ReserveTarget(test::TestSelection(), 1);
     ASSERT_TRUE(held);

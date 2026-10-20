@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "NodeTypes.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 
 namespace dcp {
 

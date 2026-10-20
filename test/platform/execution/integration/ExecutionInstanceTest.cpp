@@ -26,11 +26,12 @@
 #include "execution/PluginInvocationRpc.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/api/PluginExecutor.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "support/PortUtils.h"
 #include "support/ScopeExit.h"
 #include "task/NodeExecutionClient.h"
@@ -41,11 +42,12 @@ namespace dcp {
 namespace {
 using namespace std::chrono_literals;
 using execution_contract::ExecutionCode;
-class CountingExecutor final : public plugin::PluginExecutor
+class CountingPlugin final : public plugin::Plugin, public plugin::PluginExecutor
 {
 public:
-    explicit CountingExecutor(std::atomic<int>& calls)
-        : m_calls(calls)
+    CountingPlugin(PluginAdvertisement publication, std::atomic<int>& calls)
+        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
+        , m_calls(calls)
     {
     }
     plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest&, const plugin::PluginExecutionContext&) override
@@ -116,7 +118,7 @@ public:
         }
         auto task = std::get<std::shared_ptr<dcp::NodeExecutionService::Task>>(std::move(prepared));
         const auto* operation =
-            FindPluginOperation(task->Target().descriptor.operations, metadata->selection.operation);
+            FindPluginOperation(task->Target().advertisement.contract.operations, metadata->selection.operation);
         if (!operation) {
             ADD_FAILURE() << "门控发布没有冻结的操作合同";
             raw->SetFailed("门控发布没有冻结的操作合同");
@@ -323,13 +325,11 @@ TEST(ExecutionDeadlineHandshakeTest, ZeroOrExpandedPluginDeadlineCannotOpenInput
         const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
         const auto instance = GenerateUuidV4();
         const auto definition = test::TestDescriptor();
-        ASSERT_TRUE(
-            node.directory
-                .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
-                    instance, pluginEndpoint, "错误握手期限", {definition, test::EnabledCapabilities(definition)}
-                }))
-                .IsSuccess()
-        );
+        ASSERT_TRUE(node.directory
+                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                            instance, pluginEndpoint, "错误握手期限", test::EnableAllOperations(definition)
+                        }))
+                        .IsSuccess());
         auto invocation = test::TestInvocation("{}");
         const auto id = GenerateUuidV4();
         invocation.assignment.binding = {id, id, node.control, node.id, instance};
@@ -337,8 +337,8 @@ TEST(ExecutionDeadlineHandshakeTest, ZeroOrExpandedPluginDeadlineCannotOpenInput
         std::promise<TaskOutcome> completion;
         auto result = completion.get_future();
         client.ExecuteTaskAsync(
-            {endpoint, node.id, definition, instance, test::EnabledCapabilities(definition)}, std::move(invocation),
-            streams, {}, [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
+            {endpoint, node.id, test::EnableAllOperations(definition), instance}, std::move(invocation), streams, {},
+            [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
         );
         ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
         const auto rejected = result.get();
@@ -405,21 +405,19 @@ TEST(ExecutionDeadlineHandshakeTest, PluginDeadlineIsPropagatedBeforeInputAndNev
         const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
         const auto instanceId = GenerateUuidV4();
         const auto definition = test::TestDescriptor();
-        ASSERT_TRUE(
-            node.directory
-                .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
-                    instanceId, pluginEndpoint, "握手期限应答实例", {definition, test::EnabledCapabilities(definition)}
-                }))
-                .IsSuccess()
-        );
+        ASSERT_TRUE(node.directory
+                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                            instanceId, pluginEndpoint, "握手期限应答实例", test::EnableAllOperations(definition)
+                        }))
+                        .IsSuccess());
         auto invocation = test::TestInvocation("{}");
         const auto taskId = GenerateUuidV4();
         invocation.assignment.binding = {taskId, taskId, node.control, node.id, instanceId};
         const auto originalDeadline = std::chrono::steady_clock::now() + 3s;
         TaskStreamContract contract;
         contract.request = {
-            invocation.assignment.requestId, 2U, definition.limits.maxInputSize, definition.limits.maxResultSize,
-            originalDeadline
+            invocation.assignment.requestId, 2U, definition.publishedLimits.maxInputBytes,
+            definition.publishedLimits.maxResultBytes, originalDeadline
         };
         contract.selection = invocation.assignment.selection;
         contract.pluginInstanceId = instanceId;
@@ -497,7 +495,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     auto node = std::make_unique<NativeNode>(oldNodeId, nodeEndpoint);
     auto descriptor = test::TestDescriptor();
     std::atomic<int> calls{0};
-    const auto host = [&](const PluginDefinition& definition) {
+    const auto host = [&](const PluginAdvertisement& definition) {
         plugin::PluginProcessOptions options;
         options.listenEndpoint = pluginEndpoint;
         options.advertiseEndpoint = pluginEndpoint;
@@ -507,7 +505,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         options.executionTimeout = 0ms;
         options.payloadDirectory = filesDirectory / "plugin";
         return std::make_unique<plugin::PluginHostApp>(options, [definition, &calls](std::string&) {
-            return plugin::LoadedPlugin{definition, std::make_unique<CountingExecutor>(calls)};
+            return std::make_unique<CountingPlugin>(definition, calls);
         });
     };
     const auto waitForRegistration = [&](const std::string& instanceId) {
@@ -522,9 +520,9 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         return false;
     };
     const auto publish = [&](const std::string& expectedNode, const std::string& expectedPlugin,
-                             const PluginDefinition& definition) {
-        auto value = test::TestInvocation("{}", definition.release.pluginId);
-        value.assignment.selection.release = definition.release;
+                             const PluginAdvertisement& definition) {
+        auto value = test::TestInvocation("{}", definition.contract.release.pluginId);
+        value.assignment.selection.release = definition.contract.release;
         const auto root = GenerateUuidV4();
         value.assignment.binding = {root, root, node->control, expectedNode, expectedPlugin};
         auto metadata = test::Assignment(value);
@@ -532,7 +530,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         auto completed = std::make_shared<std::promise<TaskOutcome>>();
         auto result = completed->get_future();
         client.ExecuteTaskAsync(
-            {nodeEndpoint, expectedNode, definition, expectedPlugin, test::EnabledCapabilities(definition)},
+            {nodeEndpoint, expectedNode, test::EnableAllOperations(definition), expectedPlugin},
             BoundExecution{metadata, payload::Payload("{}"), std::chrono::steady_clock::now() + 2s}, streams, {},
             [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
         );
@@ -623,7 +621,7 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     process.executionTimeout = 0ms;
     process.payloadDirectory = directory / "plugin";
     plugin::PluginHostApp host(process, [definition, &calls](std::string&) {
-        return plugin::LoadedPlugin{definition, std::make_unique<CountingExecutor>(calls)};
+        return std::make_unique<CountingPlugin>(definition, calls);
     });
     std::string error;
     ASSERT_TRUE(host.Start(error)) << error;
@@ -635,9 +633,9 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     const PluginRegistrationClientOptions registration{endpoint, 1000};
     const auto registered =
         PreparePluginRegistration(
-            registration,
-            {status->instanceId, process.advertiseEndpoint, status->instanceName, {definition, status->policy}}
-        ).registerPlugin();
+            registration, {status->instanceId, process.advertiseEndpoint, status->instanceName, status->advertisement}
+        )
+            .registerPlugin();
     ASSERT_TRUE(registered.accepted) << registered.message;
     storage::FileStoreOptions files;
     files.directory = directory / "source";
@@ -654,8 +652,8 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     std::future<bool> stopped;
     ReleaseOnExit releaseOnExit{gate};
     client.ExecuteTaskAsync(
-        {endpoint, node.id, definition, status->instanceId, test::EnabledCapabilities(definition)},
-        std::move(invocation), streams, {},
+        {endpoint, node.id, test::EnableAllOperations(definition), status->instanceId}, std::move(invocation), streams,
+        {},
         [&completion, &completed](TaskOutcome outcome) {
             if (++completed == 1) {
                 completion.set_value(std::move(outcome));
@@ -702,7 +700,7 @@ TEST(ExecutionResultConfirmationTest, ExecutorClosePreservesTheReceiversInFlight
     options.executionTimeout = 0ms;
     options.payloadDirectory = directory / "plugin";
     plugin::PluginHostApp host(options, [definition, &calls](std::string&) {
-        return plugin::LoadedPlugin{definition, std::make_unique<CountingExecutor>(calls)};
+        return std::make_unique<CountingPlugin>(definition, calls);
     });
     storage::FileStoreOptions files;
     files.directory = directory / "source";
@@ -749,8 +747,8 @@ TEST(ExecutionResultConfirmationTest, ExecutorClosePreservesTheReceiversInFlight
     invocation.deadline = std::chrono::steady_clock::now() + 3s;
     TaskStreamContract contract;
     contract.request = {
-        invocation.assignment.requestId, 2U, definition.limits.maxInputSize, definition.limits.maxResultSize,
-        invocation.deadline
+        invocation.assignment.requestId, 2U, definition.publishedLimits.maxInputBytes,
+        definition.publishedLimits.maxResultBytes, invocation.deadline
     };
     contract.selection = invocation.assignment.selection;
     contract.pluginInstanceId = status->instanceId;

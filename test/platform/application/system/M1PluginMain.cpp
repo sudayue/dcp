@@ -23,6 +23,9 @@
 #include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
 #include "node_execution_v12.pb.h"
+#include "plugins/framework/api/Plugin.h"
+#include "plugins/framework/api/PluginExecutor.h"
+#include "plugins/framework/api/WorkflowContext.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
@@ -49,15 +52,28 @@ Json TaskJson(
     return {{"root", rootTaskId}, {"task", taskId}, {"request_id", request.requestId}, {"pid", getpid()}};
 }
 
-class Double final : public dcp::plugin::PluginExecutor
+struct M1Configuration
+{
+    std::string marker;
+    std::string release;
+    bool cooperative = true;
+    std::string target;
+    std::string workflowTarget;
+};
+
+class M1Plugin final : public dcp::plugin::Plugin,
+                       public dcp::plugin::PluginExecutor,
+                       public dcp::plugin::PluginWorkflowExecutor
 {
 public:
-    Double(std::string marker, std::string release, bool cooperative)
-        : m_marker(std::move(marker))
-        , m_release(std::move(release))
-        , m_cooperative(cooperative)
+    M1Plugin(dcp::PluginContract contract, M1Configuration configuration)
+        : Plugin(
+              std::move(contract), "M1 独立进程验收插件", {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 32 * 1024 * 1024}
+          )
+        , m_configuration(std::move(configuration))
     {
     }
+
     dcp::plugin::ExecutorOutcome Execute(
         const dcp::plugin::ExecutionRequest& request, const dcp::plugin::PluginExecutionContext& context
     ) override
@@ -67,10 +83,10 @@ public:
         if (input < -1000000 || input > 1000000) {
             return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "测试整数超出范围");
         }
-        if (input == 900001 && !m_marker.empty()) {
+        if (input == 900001 && !m_configuration.marker.empty()) {
             auto trace = TaskJson(request, context.rootTaskId, context.taskId);
             trace["input"] = input;
-            const auto temporary = m_marker + ".tmp";
+            const auto temporary = m_configuration.marker + ".tmp";
             {
                 std::ofstream marker(temporary);
                 marker << trace.dump();
@@ -78,9 +94,9 @@ public:
                     throw std::runtime_error("无法发布测试执行中的 taskId");
                 }
             }
-            std::filesystem::rename(temporary, m_marker);
-            while (!std::filesystem::exists(m_release)) {
-                if (m_cooperative && context.stopRequested && context.stopRequested()) {
+            std::filesystem::rename(temporary, m_configuration.marker);
+            while (!std::filesystem::exists(m_configuration.release)) {
+                if (m_configuration.cooperative && context.stopRequested && context.stopRequested()) {
                     return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "测试挂起计算已停止");
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -93,20 +109,6 @@ public:
         return dcp::plugin::ExecutorOutcome::Succeeded(result.dump());
     }
 
-private:
-    std::string m_marker;
-    std::string m_release;
-    bool m_cooperative;
-};
-
-class SplitSum final : public dcp::plugin::PluginWorkflowExecutor
-{
-public:
-    SplitSum(std::string target, std::string workflowTarget)
-        : m_target(std::move(target))
-        , m_workflowTarget(std::move(workflowTarget))
-    {
-    }
     dcp::plugin::ExecutorOutcome ExecuteWorkflow(
         const dcp::execution_contract::ExecutionRequest& request, const dcp::plugin::WorkflowContext& context
     ) override
@@ -126,7 +128,7 @@ public:
             }
             if (levels > 1) {
                 input["levels"] = levels - 1;
-                auto result = context.ForPlugin(m_workflowTarget).Call("nested_sum", input.dump());
+                auto result = context.ForPlugin(m_configuration.workflowTarget).Call("nested_sum", input.dump());
                 if (!result.IsSucceeded()) {
                     return {
                         std::get<dcp::execution_contract::ExecutionFailure>(std::move(result.value)),
@@ -150,9 +152,8 @@ public:
             calls.push_back(childInput.dump());
         }
         context.ReportProgress({"Calling", 0, values.size()});
-        const auto results = context.ForPlugin(m_target).Call(
-            "double", std::move(calls), {4, dcp::plugin::CallFailurePolicy::kStopPending}
-        );
+        const auto results = context.ForPlugin(m_configuration.target)
+                                 .Call("double", std::move(calls), {4, dcp::plugin::CallFailurePolicy::kStopPending});
         Json failures = Json::array();
         for (std::size_t index = 0; index < results.size(); ++index) {
             if (!results[index].IsSucceeded()) {
@@ -198,8 +199,7 @@ public:
     }
 
 private:
-    std::string m_target;
-    std::string m_workflowTarget;
+    M1Configuration m_configuration;
 };
 
 int VerifyRejection(const dcp::YamlReader& reader)
@@ -323,26 +323,22 @@ int main(int argc, char* argv[])
             return VerifyRejection(reader);
         }
         auto options = dcp::plugin::ReadPluginProcessOptions(reader);
-        dcp::PluginDefinition descriptor;
-        descriptor.release.pluginId = reader.Get<std::string>("plugin_id");
-        descriptor.displayName = "M1 独立进程验收插件";
-        descriptor.release.version = "1.0.0";
-        descriptor.limits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 32 * 1024 * 1024};
-        descriptor.operations = {
+        dcp::PluginContract contract;
+        contract.release.pluginId = reader.Get<std::string>("plugin_id");
+        contract.release.version = "1.0.0";
+        contract.operations = {
             {"data_roundtrip", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow},
             {"nested_sum", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow},
             {"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow},
             {"double", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kCompute}
         };
-        const auto computeId = reader.GetOr<std::string>("compute_plugin_id", descriptor.release.pluginId);
+        const auto computeId = reader.GetOr<std::string>("compute_plugin_id", contract.release.pluginId);
         const auto marker = reader.GetOr<std::string>("gate_marker", {});
         const auto release = reader.GetOr<std::string>("gate_release", {});
         const bool cooperative = !reader.GetOr<bool>("gate_noncooperative", false);
-        dcp::plugin::PluginHostApp host(options, [descriptor, computeId, marker, release, cooperative](std::string&) {
-            return std::optional<dcp::plugin::LoadedPlugin>{
-                {descriptor, std::make_unique<Double>(marker, release, cooperative),
-                 std::make_unique<SplitSum>(std::string(computeId), std::string(descriptor.release.pluginId))}
-            };
+        const M1Configuration configuration{marker, release, cooperative, computeId, contract.release.pluginId};
+        dcp::plugin::PluginHostApp host(options, [contract, configuration](std::string&) {
+            return std::make_unique<M1Plugin>(contract, configuration);
         });
         dcp::plugin::HostProcessExitGuard exitGuard(host.ShutdownSignal());
         std::string error;

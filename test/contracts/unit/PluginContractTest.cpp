@@ -1,29 +1,30 @@
 #include <cstddef>
-#include <cstdint>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
 namespace {
+PluginAdvertisement MakeDescriptor()
+{
+    PluginAdvertisement value;
+    value.contract = {{"model.fast_tl", "1.5"}, {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}}};
+    value.displayName = "外部声场模型";
+    value.publishedLimits = {8, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
+    return value;
+}
+
 TEST(PluginContractTest, BinaryIsAnExplicitSupportedPayloadEncoding)
 {
     EXPECT_FALSE(ValidatePayloadEncoding(PayloadEncoding::kBinary));
-    const PluginOperation operation{
-        "calculate", PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute
-    };
-    PluginDefinition definition;
-    definition.release = {"test.binary", "1.0"};
-    definition.displayName = "二进制";
-    definition.operations = {operation};
-    EXPECT_FALSE(definition.Validate());
+    PluginContract contract{{"test.binary", "1.0"}, {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kBinary}}};
+    EXPECT_FALSE(contract.Validate());
 }
 
 TEST(PluginContractTest, ReleaseAndSelectionUseCanonicalIdentity)
@@ -39,54 +40,69 @@ TEST(PluginContractTest, ReleaseAndSelectionUseCanonicalIdentity)
     EXPECT_NE(changed, selected);
 }
 
-PluginDefinition MakeDescriptor()
-{
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = "model.fast_tl";
-    descriptor.displayName = "外部声场模型";
-    descriptor.release.version = "1.5";
-    descriptor.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
-    return descriptor;
-}
-
 TEST(PluginContractTest, RegistrationRequiresBoundedNamesWithoutACommonCharacterGrammar)
 {
     for (const auto* name : {"DCP.Model", "2model", "模型", "Solve Section"}) {
         EXPECT_FALSE(ValidatePluginRelease({name, "1.0"}));
-        auto definition = MakeDescriptor();
-        definition.operations.front().name = name;
-        EXPECT_FALSE(definition.Validate());
+        auto contract = MakeDescriptor().contract;
+        contract.operations.front().name = name;
+        EXPECT_FALSE(contract.Validate());
     }
     for (const auto& name : {std::string{}, std::string(kMaxPluginIdBytes + 1, 'a')}) {
         EXPECT_TRUE(ValidatePluginRelease({name, "1.0"}));
-        auto definition = MakeDescriptor();
-        definition.operations.front().name = name;
-        EXPECT_TRUE(definition.Validate());
+        auto contract = MakeDescriptor().contract;
+        contract.operations.front().name = name;
+        EXPECT_TRUE(contract.Validate());
     }
 }
 
-TEST(PluginContractTest, ValidatesDisplayContractsAndCapacityAtTheBoundary)
+TEST(PluginContractTest, PureContractDoesNotDependOnDisplayOrDeploymentProfile)
 {
-    auto descriptor = MakeDescriptor();
-    EXPECT_FALSE(descriptor.Validate().has_value());
-    descriptor.limits.maxQueued = 0;
-    EXPECT_FALSE(descriptor.Validate().has_value());
-    descriptor.operations.push_back(descriptor.operations.front());
-    EXPECT_TRUE(descriptor.Validate().has_value());
-    descriptor.operations.pop_back();
-    descriptor.operations.front().inputEncoding = PayloadEncoding::kUnspecified;
-    EXPECT_TRUE(descriptor.Validate().has_value());
-    descriptor.operations.front().inputEncoding = PayloadEncoding::kJson;
-    // scoped enum 的固定 int 底层允许此转换；仅构造未知输入验证边界拒绝。
+    auto publication = MakeDescriptor();
+    const auto original = publication.contract;
+    publication.displayName.clear();
+    publication.publishedLimits = {};
+    EXPECT_EQ(publication.contract, original);
+    EXPECT_FALSE(publication.contract.Validate());
+    EXPECT_TRUE(publication.publishedLimits.Validate());
+    EXPECT_TRUE(publication.Validate());
+}
+
+TEST(PluginContractTest, ValidatesOperationsAtTheBoundary)
+{
+    auto contract = MakeDescriptor().contract;
+    EXPECT_FALSE(contract.Validate());
+    contract.operations.push_back(contract.operations.front());
+    EXPECT_TRUE(contract.Validate());
+    contract.operations.pop_back();
+    contract.operations.front().inputEncoding = PayloadEncoding::kUnspecified;
+    EXPECT_TRUE(contract.Validate());
+    contract.operations.front().inputEncoding = PayloadEncoding::kJson;
+    // 未知枚举来自外部边界，不能转成一种合法编码。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-    descriptor.operations.front().outputEncoding = static_cast<execution_contract::PayloadEncoding>(77);
-    EXPECT_TRUE(descriptor.Validate().has_value());
-    descriptor.operations.front().outputEncoding = execution_contract::PayloadEncoding::kJson;
-    descriptor.limits.maxRunning = 0;
-    EXPECT_TRUE(descriptor.Validate().has_value());
-    descriptor.limits.maxRunning = 1;
-    descriptor.displayName.clear();
-    EXPECT_FALSE(descriptor.Validate().has_value());
+    contract.operations.front().outputEncoding = static_cast<PayloadEncoding>(77);
+    EXPECT_TRUE(contract.Validate());
+}
+
+TEST(PluginContractTest, PublishedLimitsDistinguishDisabledQueueFromInvalidByteBudget)
+{
+    auto limits = MakeDescriptor().publishedLimits;
+    EXPECT_FALSE(limits.Validate());
+    limits.maxQueuedTasks = 0;
+    EXPECT_FALSE(limits.Validate());
+    limits.maxQueuedInputBytes = 0;
+    EXPECT_FALSE(limits.Validate());
+    limits.maxQueuedTasks = 1;
+    EXPECT_TRUE(limits.Validate());
+    limits = MakeDescriptor().publishedLimits;
+    limits.maxActiveExecutions = 0;
+    EXPECT_TRUE(limits.Validate());
+    limits = MakeDescriptor().publishedLimits;
+    limits.maxInputBytes = 0;
+    EXPECT_TRUE(limits.Validate());
+    limits = MakeDescriptor().publishedLimits;
+    limits.maxResultBytes = 0;
+    EXPECT_TRUE(limits.Validate());
 }
 
 TEST(PluginContractTest, ReleaseAndOperationBoundariesCountBytes)
@@ -96,13 +112,13 @@ TEST(PluginContractTest, ReleaseAndOperationBoundariesCountBytes)
     }
     EXPECT_TRUE(ValidatePluginRelease({std::string(kMaxPluginIdBytes + 1, 'p'), "1.0"}));
     for (const auto size : {kMaxPluginOperationNameBytes - 1, kMaxPluginOperationNameBytes}) {
-        auto definition = MakeDescriptor();
-        definition.operations.front().name.assign(size, 'o');
-        EXPECT_FALSE(definition.Validate());
+        auto contract = MakeDescriptor().contract;
+        contract.operations.front().name.assign(size, 'o');
+        EXPECT_FALSE(contract.Validate());
     }
-    auto definition = MakeDescriptor();
-    definition.operations.front().name.assign(kMaxPluginOperationNameBytes + 1, 'o');
-    EXPECT_TRUE(definition.Validate());
+    auto contract = MakeDescriptor().contract;
+    contract.operations.front().name.assign(kMaxPluginOperationNameBytes + 1, 'o');
+    EXPECT_TRUE(contract.Validate());
     const std::string maximumVersion = "1+" + std::string(kMaxPluginVersionBytes - 2, 'b');
     EXPECT_FALSE(ValidatePluginRelease({"test.plugin", maximumVersion}));
     EXPECT_TRUE(ValidatePluginRelease({"test.plugin", maximumVersion + "b"}));
@@ -114,17 +130,17 @@ TEST(PluginContractTest, ReleaseAndOperationBoundariesCountBytes)
     ASSERT_EQ(multibyte.size(), kMaxPluginIdBytes);
     EXPECT_FALSE(ValidatePluginRelease({multibyte, "1.0"}));
     EXPECT_TRUE(ValidatePluginRelease({multibyte + "c", "1.0"}));
-    definition.operations.front().name = multibyte;
-    EXPECT_FALSE(definition.Validate());
-    definition.operations.front().name += "c";
-    EXPECT_TRUE(definition.Validate());
+    contract.operations.front().name = multibyte;
+    EXPECT_FALSE(contract.Validate());
+    contract.operations.front().name += "c";
+    EXPECT_TRUE(contract.Validate());
 }
 
 TEST(PluginContractTest, DisplayNameIsOptionalAndDoesNotChangeReleaseSelection)
 {
     const auto original = MakeDescriptor();
-    auto definition = original;
-    const PluginSelection selected{original.release, original.operations.front().name};
+    auto publication = original;
+    const PluginSelection selected{original.contract.release, original.contract.operations.front().name};
     std::string maximum;
     for (std::size_t index = 0; index < 170; ++index) {
         maximum += "中";
@@ -132,152 +148,124 @@ TEST(PluginContractTest, DisplayNameIsOptionalAndDoesNotChangeReleaseSelection)
     maximum += "ab";
     ASSERT_EQ(maximum.size(), kMaxPluginDisplayNameBytes);
     for (const auto& name : {std::string{}, std::string(" 前后空格 "), std::string("\0\n\r\x1b\x7f", 5), maximum}) {
-        definition.displayName = name;
-        EXPECT_FALSE(definition.Validate());
-        EXPECT_TRUE(definition.HasSameReleaseContract(original));
-        EXPECT_TRUE(definition.Matches(selected));
-        const auto advertisement = test::AdvertisePublication(definition);
+        publication.displayName = name;
+        const auto advertisement = test::AdvertisePublication(publication);
         EXPECT_FALSE(advertisement.Validate());
+        EXPECT_EQ(advertisement.contract, original.contract);
         EXPECT_TRUE(advertisement.Supports(selected, 0));
     }
-    definition.displayName = maximum + "c";
-    EXPECT_TRUE(definition.Validate());
+    publication.displayName = maximum + "c";
+    EXPECT_TRUE(test::AdvertisePublication(publication).Validate());
 }
 
 TEST(PluginContractTest, OperationCountLimitPreservesUniqueContracts)
 {
-    auto definition = MakeDescriptor();
-    definition.operations.clear();
-    EXPECT_TRUE(definition.Validate());
+    auto contract = MakeDescriptor().contract;
+    contract.operations.clear();
+    EXPECT_TRUE(contract.Validate());
     for (std::size_t index = 0; index < kMaxPluginOperationCount + 1; ++index) {
-        definition.operations.push_back(
+        contract.operations.push_back(
             {"operation." + std::to_string(index), PayloadEncoding::kJson, PayloadEncoding::kJson}
         );
-        if (definition.operations.size() >= kMaxPluginOperationCount - 1) {
-            EXPECT_EQ(definition.Validate().has_value(), definition.operations.size() > kMaxPluginOperationCount);
+        if (contract.operations.size() >= kMaxPluginOperationCount - 1) {
+            EXPECT_EQ(contract.Validate().has_value(), contract.operations.size() > kMaxPluginOperationCount);
         }
     }
 }
 
 TEST(PluginContractTest, SelectsOnlyExactReleaseAndSupportedOperation)
 {
-    const auto descriptor = MakeDescriptor();
-    PluginSelection selection{{descriptor.release.pluginId, descriptor.release.version}, "model.invoke"};
-    EXPECT_TRUE(descriptor.Matches(selection));
-    selection.release.version = "2.0";
-    EXPECT_FALSE(descriptor.Matches(selection));
-    selection.release.version = descriptor.release.version;
-    selection.operation = "acoustic.tl.section";
-    EXPECT_FALSE(descriptor.Matches(selection));
-    selection.operation = "model.invoke";
-    EXPECT_TRUE(descriptor.Matches(selection));
+    const auto contract = MakeDescriptor().contract;
+    PluginSelection selected{contract.release, "model.invoke"};
+    EXPECT_TRUE(contract.Matches(selected));
+    selected.release.version = "2.0";
+    EXPECT_FALSE(contract.Matches(selected));
+    selected.release.version = contract.release.version;
+    selected.operation = "missing";
+    EXPECT_FALSE(contract.Matches(selected));
 }
 
 TEST(PluginContractTest, InputSelectionPreservesTheInstancesFixedResultLimit)
 {
     auto advertisement = test::AdvertisePublication(MakeDescriptor());
-    auto& configured = advertisement.capabilities.enabledOperations.front();
-    configured.maxInputSize = 16;
-    configured.maxResultSize = 32;
+    auto& configured = advertisement.enabledOperations.front();
+    configured.maxInputBytes = 16;
+    configured.maxResultBytes = 32;
+    advertisement.maxActiveExecutions = 2;
     ASSERT_FALSE(advertisement.Validate());
-    const PluginSelection selected{advertisement.definition.release, "model.invoke"};
+    EXPECT_EQ(advertisement.publishedLimits.maxActiveExecutions, 8U);
+    const PluginSelection selected{advertisement.contract.release, "model.invoke"};
     EXPECT_TRUE(advertisement.Supports(selected, 16));
     EXPECT_TRUE(advertisement.AllowsOperation("model.invoke", 16));
     EXPECT_FALSE(advertisement.Supports(selected, 17));
     EXPECT_FALSE(advertisement.AllowsOperation("model.invoke", 17));
-    const auto* fixed = advertisement.capabilities.FindOperation("model.invoke");
-    ASSERT_NE(fixed, nullptr);
-    EXPECT_EQ(fixed, &configured);
-    EXPECT_EQ(fixed->maxResultSize, 32U);
-    EXPECT_EQ(advertisement.capabilities.FindOperation("missing"), nullptr);
+    const auto* fixed = advertisement.FindOperation("model.invoke");
+    ASSERT_EQ(fixed, &configured);
+    EXPECT_EQ(fixed->maxResultBytes, 32U);
+    EXPECT_EQ(advertisement.FindOperation("missing"), nullptr);
 }
 
 TEST(PluginContractTest, AdmissionDistinguishesInputCapacityDisabledOperationAndRelease)
 {
-    auto definition = MakeDescriptor();
-    definition.operations.push_back({"model.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
-    const std::vector<PluginOperationCapability> enabled{{"model.invoke", 16, 32}};
-    PluginSelection selected{definition.release, "model.invoke"};
-    EXPECT_TRUE(std::holds_alternative<const PluginOperation*>(definition.CheckCapabilities(enabled, selected, 16)));
+    auto advertisement = MakeDescriptor();
+    advertisement.contract.operations.push_back({"model.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    advertisement = test::EnableAllOperations(std::move(advertisement));
+    advertisement.enabledOperations = {{advertisement.contract.operations.front(), 16, 32}};
+    PluginSelection selected{advertisement.contract.release, "model.invoke"};
+    EXPECT_TRUE(std::holds_alternative<const EnabledOperation*>(advertisement.CheckCapabilities(selected, 16)));
     EXPECT_EQ(
-        std::get<PluginCapabilityFailure>(definition.CheckCapabilities(enabled, selected, 17)),
+        std::get<PluginCapabilityFailure>(advertisement.CheckCapabilities(selected, 17)),
         PluginCapabilityFailure::kInputTooLarge
     );
     selected.operation = "model.other";
     EXPECT_EQ(
-        std::get<PluginCapabilityFailure>(definition.CheckCapabilities(enabled, selected, 1)),
+        std::get<PluginCapabilityFailure>(advertisement.CheckCapabilities(selected, 1)),
         PluginCapabilityFailure::kOperationDisabled
     );
     selected.release.version = "2.0";
     EXPECT_EQ(
-        std::get<PluginCapabilityFailure>(definition.CheckCapabilities(enabled, selected, 1)),
+        std::get<PluginCapabilityFailure>(advertisement.CheckCapabilities(selected, 1)),
         PluginCapabilityFailure::kContractNotFound
     );
 }
 
-TEST(PluginContractTest, ContentAndCapacityChangesAreObservableDuringRegistration)
+TEST(PluginContractTest, EnabledOperationMustCarryTheExactPublishedContract)
 {
-    const auto descriptor = MakeDescriptor();
-    auto changed = descriptor;
-    EXPECT_EQ(changed, descriptor);
-    changed.limits.maxResultSize += 1;
-    EXPECT_NE(changed, descriptor);
-    changed = descriptor;
-    changed.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
-    EXPECT_NE(changed, descriptor);
-    changed = descriptor;
-    changed.release.version += "+other";
-    EXPECT_NE(changed, descriptor);
+    const auto original = test::AdvertisePublication(MakeDescriptor());
+    auto advertisement = original;
+    advertisement.enabledOperations.front().operation.kind = PluginOperationKind::kWorkflow;
+    EXPECT_TRUE(advertisement.Validate());
+    advertisement = original;
+    advertisement.enabledOperations.front().operation.outputEncoding = PayloadEncoding::kBinary;
+    EXPECT_TRUE(advertisement.Validate());
+    advertisement = original;
+    advertisement.enabledOperations.front().maxInputBytes = advertisement.publishedLimits.maxInputBytes + 1;
+    EXPECT_TRUE(advertisement.Validate());
+    advertisement = original;
+    advertisement.enabledOperations.push_back(advertisement.enabledOperations.front());
+    EXPECT_TRUE(advertisement.Validate());
 }
 
-TEST(PluginContractTest, FullInstanceAdvertisementsIncludeMetadataAndOrderedCapabilities)
+TEST(PluginContractTest, FullInstanceAdvertisementsIncludeProfileAndOrderedEnabledOperations)
 {
-    auto definition = MakeDescriptor();
-    definition.operations.push_back({"model.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    auto publication = MakeDescriptor();
+    publication.contract.operations.push_back({"model.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
     const PluginInstanceAdvertisement original{
-        "instance", "127.0.0.1:20000", "原实例", dcp::test::AdvertisePublication(definition)
+        "instance", "127.0.0.1:20000", "原实例", test::AdvertisePublication(publication)
     };
-    const std::vector<PluginInstanceAdvertisement> snapshot{original};
-    auto updated = snapshot;
-    EXPECT_EQ(updated, snapshot);
-    EXPECT_FALSE(updated.front() != original);
-    updated.front().instanceName = "更名实例";
-    EXPECT_NE(updated, snapshot);
-    EXPECT_TRUE(updated.front().advertisement.definition.HasSameReleaseContract(definition));
-    updated = snapshot;
-    updated.front().rpcEndpoint = "127.0.0.1:20001";
-    EXPECT_NE(updated, snapshot);
-    updated = snapshot;
-    updated.front().instanceId = "replacement";
-    EXPECT_NE(updated, snapshot);
-    updated = snapshot;
-    auto& capabilities = updated.front().advertisement.capabilities.enabledOperations;
-    std::swap(capabilities.front(), capabilities.back());
-    EXPECT_NE(updated, snapshot);
-    updated = snapshot;
-    ++updated.front().advertisement.capabilities.maxLiveSessions;
-    EXPECT_NE(updated, snapshot);
-    updated = snapshot;
-    updated.front().advertisement.definition.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
-    EXPECT_NE(updated, snapshot);
-}
-
-TEST(PluginContractTest, FrozenSelectionIncludesOperationAndCompleteRelease)
-{
-    const PluginSelection selected{{"test.model", "1.0"}, "model.invoke"};
-    auto changed = selected;
-    EXPECT_EQ(changed, selected);
-    changed.operation = "model.other";
-    EXPECT_NE(changed, selected);
-    changed = selected;
-    changed.release.version = "2.0";
-    EXPECT_NE(changed, selected);
-    changed = selected;
-    changed.release.version += "+other";
-    EXPECT_NE(changed, selected);
-    changed = selected;
-    changed.release.pluginId = "other.model";
-    EXPECT_NE(changed, selected);
+    auto changed = original;
+    changed.instanceName = "更名实例";
+    EXPECT_NE(changed, original);
+    changed = original;
+    ++changed.advertisement.publishedLimits.maxActiveExecutions;
+    EXPECT_EQ(changed.advertisement.contract, original.advertisement.contract);
+    EXPECT_NE(changed, original);
+    changed = original;
+    std::swap(changed.advertisement.enabledOperations.front(), changed.advertisement.enabledOperations.back());
+    EXPECT_NE(changed, original);
+    changed = original;
+    ++changed.advertisement.maxLiveSessions;
+    EXPECT_NE(changed, original);
 }
 
 }  // namespace

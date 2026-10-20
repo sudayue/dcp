@@ -1,4 +1,4 @@
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 /**
  * @file PluginDirectoryTest.cpp
  * @brief Plugin 实例 目录测试
@@ -33,10 +33,10 @@ PluginInstanceAdvertisement MakeCommand(
 )
 {
     PluginInstanceAdvertisement command;
-    command.advertisement.definition = test::TestDescriptor(
+    command.advertisement = test::TestDescriptor(
         "test.model." + (subtype.empty() ? std::string("default") : subtype) + "." + std::to_string(id)
     );
-    command.advertisement.definition.displayName = "Bellhop 声场模型";
+    command.advertisement.displayName = "Bellhop 声场模型";
     command.instanceName = "测试实例";
     command.instanceId = instanceId;
     command.rpcEndpoint = endpoint;
@@ -60,8 +60,8 @@ TEST(PluginDirectoryTest, ReservationMovesReleaseOnceAndFenceReplacement)
     static_assert(std::is_nothrow_move_assignable_v<PluginReservation>);
     PluginDirectory directory;
     auto command = MakeCommand("old", "127.0.0.1:9200");
-    command.advertisement.definition.limits.maxRunning = 1;
-    command.advertisement.definition.limits.maxQueued = 0;
+    command.advertisement.publishedLimits.maxActiveExecutions = 1;
+    command.advertisement.publishedLimits.maxQueuedTasks = 0;
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     {
         auto first = directory.Reserve(Route("model/acoustic/12"), 1);
@@ -90,8 +90,8 @@ TEST(PluginDirectoryTest, MoveAssignmentReleasesPreviousReservationAndUnwindingR
 {
     PluginDirectory directory;
     auto command = MakeCommand("first", "127.0.0.1:9200");
-    command.advertisement.definition.limits.maxRunning = 1;
-    command.advertisement.definition.limits.maxQueued = 0;
+    command.advertisement.publishedLimits.maxActiveExecutions = 1;
+    command.advertisement.publishedLimits.maxQueuedTasks = 0;
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     command.instanceId = "second";
     command.rpcEndpoint = "127.0.0.1:9201";
@@ -188,7 +188,7 @@ TEST(PluginDirectoryTest, SameInstanceIdCannotChangePluginId)
         FAIL() << "冲突注册错误地删除了原实例";
         return;
     }
-    EXPECT_EQ(instance->descriptor.release.pluginId, "test.model.default.12");
+    EXPECT_EQ(instance->advertisement.contract.release.pluginId, "test.model.default.12");
 }
 
 TEST(PluginDirectoryTest, StaleTokenCannotTouchOrRemoveReplacement)
@@ -211,20 +211,20 @@ TEST(PluginDirectoryTest, IncompleteIdentityIsRejected)
 {
     PluginDirectory directory;
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");
-    const auto pluginId = command.advertisement.definition.release.pluginId;
-    command.advertisement.definition.release.pluginId.clear();
+    const auto pluginId = command.advertisement.contract.release.pluginId;
+    command.advertisement.contract.release.pluginId.clear();
     EXPECT_EQ(RegisterStatus::kInvalid, directory.RegisterPlugin(test::EnabledRegistration(command)).status);
     EXPECT_FALSE(directory.Find("instance-a").has_value());
 
-    command.advertisement.definition.release.pluginId = pluginId;
-    command.advertisement.definition.displayName.clear();
+    command.advertisement.contract.release.pluginId = pluginId;
+    command.advertisement.displayName.clear();
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     const auto registered = directory.Find("instance-a");
     ASSERT_TRUE(registered);
     if (!registered) {
         return;
     }
-    EXPECT_TRUE(registered->descriptor.displayName.empty());
+    EXPECT_TRUE(registered->advertisement.displayName.empty());
 }
 
 TEST(PluginDirectoryTest, HeartbeatTimeoutRemovesRuntime)
@@ -397,8 +397,8 @@ TEST(PluginDirectoryTest, IdempotentDuplicateKeepsIdentityAndRefreshesHeartbeat)
         FAIL() << "重复注册后未找到实例";
         return;
     }
-    EXPECT_EQ(before->descriptor.release.pluginId, after->descriptor.release.pluginId);
-    EXPECT_EQ(before->descriptor, after->descriptor);
+    EXPECT_EQ(before->advertisement.contract.release.pluginId, after->advertisement.contract.release.pluginId);
+    EXPECT_EQ(before->advertisement, after->advertisement);
     EXPECT_EQ(before->instanceId, after->instanceId);
     EXPECT_GT(after->heartbeatDeadline, before->heartbeatDeadline);
 }
@@ -411,7 +411,7 @@ TEST(PluginDirectoryTest, SameReleaseDifferentDigestIsRejectedWithoutMutation)
     );
 
     auto conflicting = MakeCommand("instance-b", "127.0.0.1:9201");
-    conflicting.advertisement.definition.release.version += "+other";
+    conflicting.advertisement.contract.release.version += "+other";
     EXPECT_EQ(RegisterStatus::kConflict, directory.RegisterPlugin(test::EnabledRegistration(conflicting)).status);
 
     const auto instance = directory.Find("instance-a");
@@ -419,7 +419,7 @@ TEST(PluginDirectoryTest, SameReleaseDifferentDigestIsRejectedWithoutMutation)
         FAIL() << "摘要冲突错误地删除了原实例";
         return;
     }
-    EXPECT_EQ("Bellhop 声场模型", instance->descriptor.displayName);
+    EXPECT_EQ("Bellhop 声场模型", instance->advertisement.displayName);
     EXPECT_FALSE(directory.Find("instance-b").has_value());
 }
 
@@ -520,12 +520,12 @@ TEST(PluginDirectoryTest, AdvertisesAndSelectsOnlyInputsAcceptedByWorkerTranspor
     options.maxInputSize = 16 * 1024 * 1024;
     PluginDirectory directory(options);
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");
-    command.advertisement.definition.limits.maxInputSize = 64 * 1024 * 1024;
+    command.advertisement.publishedLimits.maxInputBytes = 64 * 1024 * 1024;
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     const auto projection = directory.Capture();
     ASSERT_EQ(projection.plugins.size(), 1U);
-    EXPECT_EQ(projection.plugins.front().descriptor.limits.maxInputSize, 64U * 1024 * 1024);
-    EXPECT_EQ(projection.plugins.front().policy.enabledOperations.front().maxInputSize, options.maxInputSize);
+    EXPECT_EQ(projection.plugins.front().advertisement.publishedLimits.maxInputBytes, 64U * 1024 * 1024);
+    EXPECT_EQ(projection.plugins.front().advertisement.enabledOperations.front().maxInputBytes, options.maxInputSize);
     EXPECT_TRUE(directory.Reserve(Route("model/acoustic/12"), options.maxInputSize));
     EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), options.maxInputSize + 1));
     EXPECT_EQ(directory.RegisterPlugin(test::EnabledRegistration(command)).status, RegisterStatus::kIdempotent);
@@ -537,8 +537,8 @@ TEST(PluginDirectoryTest, InputClampCannotHideInvalidCapabilityDeclaration)
     options.maxInputSize = 8;
     dcp::PluginDirectory directory(options);
     auto command = dcp::test::EnabledRegistration(MakeCommand("instance-invalid", "127.0.0.1:9200"));
-    command.advertisement.definition.limits.maxInputSize = 16;
-    command.advertisement.capabilities.enabledOperations.front().maxInputSize = 32;
+    command.advertisement.publishedLimits.maxInputBytes = 16;
+    command.advertisement.enabledOperations.front().maxInputBytes = 32;
     EXPECT_EQ(directory.RegisterPlugin(std::move(command)).status, dcp::RegisterStatus::kInvalid);
     EXPECT_EQ(directory.Count(), 0U);
 }

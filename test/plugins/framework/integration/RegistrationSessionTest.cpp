@@ -1,4 +1,4 @@
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 /**
  * @file RegistrationSessionTest.cpp
  * @brief Plugin v3 注册与心跳会话集成测试
@@ -139,16 +139,15 @@ RegistrationSessionOptions MakeOptions()
 RegistrationTransport MakeTransport(const std::string& nodeEndpoint)
 {
     const PluginRegistrationClientOptions client{nodeEndpoint, 1000};
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = "model.bellhop";
+    PluginAdvertisement descriptor;
+    descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
+    descriptor.contract.release.pluginId = "model.bellhop";
     descriptor.displayName = "Bellhop 声场模型";
-    descriptor.release.version = "1.5";
-    descriptor.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+    descriptor.contract.release.version = "1.5";
+    descriptor.contract.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     return PreparePluginRegistration(
-        client, {"123e4567-e89b-42d3-a456-426614174000",
-                 "127.0.0.1:9001",
-                 "bellhop-test",
-                 {descriptor, test::EnabledCapabilities(descriptor)}}
+        client, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9001", "bellhop-test",
+                 test::EnableAllOperations(descriptor)}
     );
 }
 

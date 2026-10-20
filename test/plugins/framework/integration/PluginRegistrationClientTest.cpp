@@ -1,4 +1,4 @@
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 /**
  * @file PluginRegistrationClientTest.cpp
  * @brief Plugin v12 注册与 Heartbeat 客户端集成测试
@@ -82,13 +82,14 @@ private:
     brpc::Server m_server;
 };
 
-PluginDefinition MakePluginDefinition()
+PluginAdvertisement MakePluginAdvertisement()
 {
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = "model.bellhop";
+    PluginAdvertisement descriptor;
+    descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
+    descriptor.contract.release.pluginId = "model.bellhop";
     descriptor.displayName = "Bellhop 声场模型";
-    descriptor.release.version = "1.5";
-    descriptor.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+    descriptor.contract.release.version = "1.5";
+    descriptor.contract.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     return descriptor;
 }
 
@@ -100,14 +101,12 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     const PluginRegistrationClientOptions client{server.Endpoint(), 1000};
 
     auto instance = PluginInstanceAdvertisement{
-        "123e4567-e89b-42d3-a456-426614174000",
-        "127.0.0.1:9200",
-        "bellhop-1",
-        {MakePluginDefinition(), test::EnabledCapabilities(MakePluginDefinition())}
+        "123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "bellhop-1",
+        test::EnableAllOperations(MakePluginAdvertisement())
     };
     const auto transport = PreparePluginRegistration(client, instance);
     instance.instanceName = "原值已改变";
-    instance.advertisement.definition.release.version += "+other";
+    instance.advertisement.contract.release.version += "+other";
     const auto result = transport.registerPlugin();
     ASSERT_TRUE(transport.registerPlugin().accepted);
 
@@ -135,11 +134,10 @@ TEST(PluginRegistrationClientTest, HeartbeatReturnsRegisteredState)
     const PluginRegistrationClientOptions client{server.Endpoint(), 1000};
 
     const auto result = PreparePluginRegistration(
-                            client, {"123e4567-e89b-42d3-a456-426614174000",
-                                     "127.0.0.1:9200",
-                                     "续租测试",
-                                     {MakePluginDefinition(), test::EnabledCapabilities(MakePluginDefinition())}}
-    ).heartbeat();
+                            client, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "续租测试",
+                                     test::EnableAllOperations(MakePluginAdvertisement())}
+    )
+                            .heartbeat();
 
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
@@ -157,11 +155,10 @@ TEST(PluginRegistrationClientTest, PeerRejectionKeepsTransportSuccess)
     const PluginRegistrationClientOptions client{server.Endpoint(), 1000};
 
     const auto result = PreparePluginRegistration(
-                            client, {"123e4567-e89b-42d3-a456-426614174000",
-                                     "127.0.0.1:9200",
-                                     "bellhop-1",
-                                     {MakePluginDefinition(), dcp::test::EnabledCapabilities(MakePluginDefinition())}}
-    ).registerPlugin();
+                            client, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "bellhop-1",
+                                     test::EnableAllOperations(MakePluginAdvertisement())}
+    )
+                            .registerPlugin();
 
     EXPECT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
@@ -173,11 +170,10 @@ TEST(PluginRegistrationClientTest, TransportFailureIsDistinctFromPeerRejection)
     const PluginRegistrationClientOptions client{"127.0.0.1:1", 10};
 
     const auto result = PreparePluginRegistration(
-                            client, {"123e4567-e89b-42d3-a456-426614174000",
-                                     "127.0.0.1:9200",
-                                     "bellhop-1",
-                                     {MakePluginDefinition(), dcp::test::EnabledCapabilities(MakePluginDefinition())}}
-    ).registerPlugin();
+                            client, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "bellhop-1",
+                                     test::EnableAllOperations(MakePluginAdvertisement())}
+    )
+                            .registerPlugin();
 
     EXPECT_FALSE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);

@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 
 namespace dcp::node_execution {
 
@@ -23,18 +23,16 @@ struct PluginInstance
     std::string instanceId;
     std::string rpcEndpoint;
     TimePoint heartbeatDeadline;
-    PluginDefinition descriptor{};
+    PluginAdvertisement advertisement{};
     std::string instanceName{};
     std::size_t activeInvocations = 0;
-    PluginCapabilities policy;
 };
 
 struct PluginTarget
 {
     std::string instanceId;
     std::string rpcEndpoint;
-    PluginDefinition descriptor{};
-    PluginCapabilities capabilities;
+    PluginAdvertisement advertisement{};
 };
 
 struct RuntimeToken

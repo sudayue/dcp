@@ -7,7 +7,7 @@
 #include <string>
 
 #include "RegistrationSession.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 
 namespace dcp {
 

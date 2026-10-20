@@ -13,11 +13,12 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/delivery/PluginRuntimeRpc.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "support/ExecutionFixture.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp::plugin {
@@ -66,18 +67,18 @@ protected:
         auto executor = std::make_unique<GatedExecutor>();
         m_executor = executor.get();
         PluginRuntimeOptions runtime;
-        runtime.configuration.advertisement.definition = m_descriptor;
+        runtime.configuration.execution = test_fixture::Configuration(m_descriptor);
         runtime.configuration.instanceId = options.instanceId;
         runtime.configuration.instanceName = "echo-test-1";
-        runtime.configuration.advertisement.capabilities = test::EnabledCapabilities(m_descriptor);
-        runtime.configuration.advertisement.capabilities.maxLiveSessions = 2;
-        runtime.configuration.limits = m_descriptor.limits;
-        runtime.configuration.limits.maxQueued = 1;
-        runtime.configuration.executionTimeout = 0ms;
-        runtime.configuration.maxRetainedInputSize = 128 * 1024 * 1024;
+        runtime.configuration.execution.maxLiveSessions = 2;
+        runtime.configuration.execution.maxQueuedTasks = 1;
+        runtime.configuration.execution.executionTimeout = 0ms;
+        runtime.configuration.execution.maxRetainedInputBytes = 128 * 1024 * 1024;
         runtime.shutdown = options.shutdown;
         runtime.authorize = [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; };
-        m_runtime = std::make_unique<PluginRuntime>(std::move(executor), nullptr, std::move(runtime));
+        m_runtime = std::make_unique<PluginRuntime>(
+            std::make_shared<test_fixture::PluginEntity>(m_descriptor, std::move(executor)), std::move(runtime)
+        );
         m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime, nullptr);
         ASSERT_TRUE(m_rpc->RegisterServices(m_server));
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);
@@ -130,7 +131,7 @@ protected:
     std::string StartLocal()
     {
         execution_contract::ExecutionAssignment metadata;
-        metadata.selection = {m_descriptor.release, "echo.copy"};
+        metadata.selection = {m_descriptor.contract.release, "echo.copy"};
         const auto task = GenerateUuidV4();
         metadata.binding = {task, task, GenerateUuidV4(), GenerateUuidV4(), m_runtime->InstanceId()};
         metadata.requestId = GenerateUuidV4();
@@ -149,7 +150,7 @@ protected:
         }
         return task;
     }
-    PluginDefinition m_descriptor;
+    PluginAdvertisement m_descriptor;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::unique_ptr<PluginRuntimeRpc> m_rpc;
     GatedExecutor* m_executor = nullptr;
@@ -164,7 +165,7 @@ TEST_F(PluginRuntimeRpcTest, LocalSnapshotAndAdvertisementRemainAvailable)
     const auto snapshot = m_runtime->Snapshot();
     EXPECT_TRUE(IsValidUuid(m_runtime->InstanceId()));
     EXPECT_EQ(m_runtime->InstanceName(), "echo-test-1");
-    EXPECT_EQ(m_runtime->Advertisement().definition, m_descriptor);
+    EXPECT_EQ(m_runtime->Advertisement().contract, m_descriptor.contract);
     EXPECT_FALSE(snapshot.stopping);
     EXPECT_EQ(snapshot.activity, 0U);
 }

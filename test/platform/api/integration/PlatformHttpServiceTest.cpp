@@ -28,10 +28,12 @@
 
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/api/PluginExecutor.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/JobTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "support/PortUtils.h"
 
 namespace dcp {
@@ -242,11 +244,12 @@ struct EchoGate
     std::string lastOperation;
     std::atomic<int> calls{0};
 };
-class HttpEchoExecutor final : public plugin::PluginExecutor
+class HttpEchoPlugin final : public plugin::Plugin, public plugin::PluginExecutor
 {
 public:
-    explicit HttpEchoExecutor(std::shared_ptr<EchoGate> gate)
-        : m_gate(std::move(gate))
+    HttpEchoPlugin(PluginAdvertisement publication, std::shared_ptr<EchoGate> gate)
+        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
+        , m_gate(std::move(gate))
     {
     }
     dcp::plugin::ExecutorOutcome Execute(
@@ -312,8 +315,8 @@ protected:
         ASSERT_TRUE(m_worker->Start());
         m_client = std::make_unique<dcp::test::HttpClient>("127.0.0.1", masterOptions.httpPort);
         m_descriptor = test::MakeJobDescriptor();
-        m_descriptor.operations = m_operations;
-        m_descriptor.limits = {1, 0, 0, 2 * 1024 * 1024, 2 * 1024 * 1024};
+        m_descriptor.contract.operations = m_operations;
+        m_descriptor.publishedLimits = {1, 0, 0, 2 * 1024 * 1024, 2 * 1024 * 1024};
         plugin::PluginProcessOptions pluginOptions;
         pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         pluginOptions.advertiseEndpoint = pluginOptions.listenEndpoint;
@@ -321,10 +324,7 @@ protected:
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
         m_plugin = std::make_unique<plugin::PluginHostApp>(pluginOptions, [this](std::string&) {
-            return std::optional<plugin::LoadedPlugin>{
-                {{m_descriptor.release, m_descriptor.displayName, m_descriptor.operations, m_descriptor.limits},
-                 std::make_unique<HttpEchoExecutor>(m_gate)}
-            };
+            return std::make_unique<HttpEchoPlugin>(m_descriptor, m_gate);
         });
         std::string error;
         ASSERT_TRUE(m_plugin->Start(error)) << error;
@@ -410,19 +410,17 @@ protected:
             EXPECT_NE(normalized.rfind("dcp-", 0), 0U) << name << ": " << value;
         }
     }
-    std::unique_ptr<plugin::PluginHostApp> StartPublication(PluginDefinition definition)
+    std::unique_ptr<plugin::PluginHostApp> StartPublication(PluginAdvertisement definition)
     {
         plugin::PluginProcessOptions options;
         options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.advertiseEndpoint = options.listenEndpoint;
         options.platformEndpoint = m_workerEndpoint;
         options.heartbeatInterval = 100ms;
-        const auto version = definition.release.version;
+        const auto version = definition.contract.release.version;
         auto host = std::make_unique<plugin::PluginHostApp>(
-            options,
-            [definition = std::move(definition), gate = m_gate](std::string&) {
-                return std::optional<plugin::LoadedPlugin>{{definition, std::make_unique<HttpEchoExecutor>(gate)}};
-            }
+            options, [definition = std::move(definition),
+                      gate = m_gate](std::string&) { return std::make_unique<HttpEchoPlugin>(definition, gate); }
         );
         std::string error;
         if (!host->Start(error)) {
@@ -449,7 +447,7 @@ protected:
     std::chrono::milliseconds m_invocationTimeout{120000};
     std::string m_workerEndpoint;
     std::filesystem::path m_directory;
-    PluginDefinition m_descriptor;
+    PluginAdvertisement m_descriptor;
     std::vector<PluginOperation> m_operations{
         {"binary.copy", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf},
         {"json.binary", PayloadEncoding::kJson, PayloadEncoding::kBinary},
@@ -778,9 +776,9 @@ TEST_F(PlatformHttpServiceTest, ContentTypeAndUnknownTargetsAreRejectedBeforeAlg
 TEST_F(PlatformHttpServiceTest, HighestPublicationWithoutDefaultRejectsAmbiguousPublicOperations)
 {
     auto newest = m_descriptor;
-    newest.release.version = "2.0.0";
-    newest.release.version += "+other";
-    newest.operations.pop_back();
+    newest.contract.release.version = "2.0.0";
+    newest.contract.release.version += "+other";
+    newest.contract.operations.pop_back();
     auto host = StartPublication(std::move(newest));
     const auto response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input", "application/x-protobuf"
@@ -793,9 +791,9 @@ TEST_F(PlatformHttpServiceTest, HighestPublicationWithoutDefaultRejectsAmbiguous
 TEST_F(PlatformHttpServiceTest, HighestPublicationInsufficientCapacityDoesNotExecuteOlderVersion)
 {
     auto newest = m_descriptor;
-    newest.release.version = "2.0.0";
-    newest.release.version += "+other";
-    newest.limits.maxInputSize = 1;
+    newest.contract.release.version = "2.0.0";
+    newest.contract.release.version += "+other";
+    newest.publishedLimits.maxInputBytes = 1;
     auto host = StartPublication(std::move(newest));
     const auto response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input", "application/x-protobuf"

@@ -18,7 +18,7 @@
 #include <google/protobuf/descriptor.pb.h>
 #include <gtest/gtest.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "execution/ExecutionPublication.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
@@ -29,7 +29,7 @@
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "support/RootCallTestSupport.h"
 #include "support/ScopeExit.h"
 #include "task/TaskControlRpc.h"
@@ -60,21 +60,20 @@ class PluginInvocationRpcTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_descriptor.release.pluginId = "test.workflow";
+        m_descriptor.publishedLimits = test::kTestPublishedLimits;
+        m_descriptor.contract.release.pluginId = "test.workflow";
         m_descriptor.displayName = "子调用边界测试";
-        m_descriptor.release.version = "1.0.0";
-        m_descriptor.operations = {
+        m_descriptor.contract.release.version = "1.0.0";
+        m_descriptor.contract.operations = {
             {"run", execution_contract::PayloadEncoding::kJson, execution_contract::PayloadEncoding::kJson,
              PluginOperationKind::kWorkflow}
         };
         ASSERT_TRUE(m_plugins.Start());
-        ASSERT_TRUE(
-            m_directory
-                .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
-                    m_pluginId, "127.0.0.1:9999", "测试", {m_descriptor, test::EnabledCapabilities(m_descriptor)}
-                }))
-                .IsSuccess()
-        );
+        ASSERT_TRUE(m_directory
+                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                            m_pluginId, "127.0.0.1:9999", "测试", test::EnableAllOperations(m_descriptor)
+                        }))
+                        .IsSuccess());
         m_tasks.ConfigureTasks(
             m_nodeId, [this] { return m_controlId; },
             [](const execution_contract::ExecutionAssignment&, auto&) -> std::optional<ExecutionOutcome> {
@@ -110,7 +109,9 @@ protected:
     dcp::BoundExecution Invocation()
     {
         dcp::BoundExecution invocation;
-        invocation.assignment.selection.release = {m_descriptor.release.pluginId, m_descriptor.release.version};
+        invocation.assignment.selection.release = {
+            m_descriptor.contract.release.pluginId, m_descriptor.contract.release.version
+        };
         invocation.assignment.requestId = GenerateUuidV4();
         invocation.assignment.selection.operation = "run";
         invocation.input = payload::Payload(std::string{});
@@ -122,7 +123,7 @@ protected:
     {
         TaskStreamChildRequest child;
         child.request = {GenerateUuidV4(), 0, 1024, 0, std::chrono::steady_clock::now() + 2s};
-        child.operation = {m_descriptor.release.pluginId, "run"};
+        child.operation = {m_descriptor.contract.release.pluginId, "run"};
         child.caller = {m_taskId, m_pluginId, m_nodeId};
         child.controlInstanceId = m_controlId;
         return child;
@@ -189,7 +190,7 @@ protected:
         EXPECT_EQ(callbacks->load(), 1);
         return outcome;
     }
-    PluginDefinition m_descriptor;
+    PluginAdvertisement m_descriptor;
     std::string m_nodeId = GenerateUuidV4();
     std::string m_controlId = GenerateUuidV4();
     std::string m_pluginId = GenerateUuidV4();
@@ -375,15 +376,18 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
 {
     PluginDirectory directory;
     const auto pluginId = GenerateUuidV4();
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = "test.monitor";
+    PluginAdvertisement descriptor;
+    descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
+    descriptor.contract.release.pluginId = "test.monitor";
     descriptor.displayName = "退出收敛测试";
-    descriptor.release.version = "1.0.0";
-    descriptor.limits.maxQueued = 128;
-    descriptor.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}};
+    descriptor.contract.release.version = "1.0.0";
+    descriptor.publishedLimits.maxQueuedTasks = 128;
+    descriptor.contract.operations = {
+        {"run", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}
+    };
     ASSERT_TRUE(directory
                     .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
-                        pluginId, "127.0.0.1:9998", "测试", {descriptor, test::EnabledCapabilities(descriptor)}
+                        pluginId, "127.0.0.1:9998", "测试", test::EnableAllOperations(descriptor)
                     }))
                     .IsSuccess());
     std::vector<std::shared_ptr<NodeExecutionService::Task>> calls;
@@ -424,7 +428,9 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     for (std::size_t index = 0; index < 65; ++index) {
         const auto rootId = GenerateUuidV4();
         dcp::BoundExecution invocation;
-        invocation.assignment.selection.release = {descriptor.release.pluginId, descriptor.release.version};
+        invocation.assignment.selection.release = {
+            descriptor.contract.release.pluginId, descriptor.contract.release.version
+        };
         invocation.assignment.requestId = GenerateUuidV4();
         invocation.assignment.selection.operation = "run";
         invocation.input = payload::Payload(std::string{});
@@ -735,12 +741,10 @@ TEST(TaskControlRpcTest, EmptyOrWrongReportAndCancellationSourcesCannotBypassTas
     const auto pluginId = GenerateUuidV4();
     const auto rootId = GenerateUuidV4();
     const std::string endpoint = "127.0.0.1:9510";
-    const PluginDefinition definition{
-        {"test.control", "1.0"},
-        "控制引用测试",
-        {{"parent", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}},
-        {}
-    };
+    const auto definition = test::MakePublication(
+        {"test.control", "1.0"}, "控制引用测试",
+        {{"parent", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}}
+    );
     NodeService nodes;
     ASSERT_TRUE(nodes.Start());
     ASSERT_TRUE(nodes.RegisterNode(endpoint, nodeId, 1).accepted);
@@ -771,7 +775,7 @@ TEST(TaskControlRpcTest, EmptyOrWrongReportAndCancellationSourcesCannotBypassTas
     });
     PreparedRootCall root;
     root.requestId = GenerateUuidV4();
-    root.selected.selection = {definition.release, "parent"};
+    root.selected.selection = {definition.contract.release, "parent"};
     root.selected.maxResultSize = 1024;
     root.deadline = std::chrono::steady_clock::now() + 10s;
     const auto prepared = test::PrepareRootCall(nodes, root, root.deadline);
@@ -854,8 +858,7 @@ TEST_F(PluginInvocationRpcTest, RegistrationRejectsInvalidAdvertisementsBeforeUp
     PluginRegistrationRpc service(m_plugins);
     common::v12::PluginInstanceAdvertisement valid;
     protocol::v12::WriteInstanceAdvertisement(
-        {GenerateUuidV4(), "192.0.2.2:9200", "登记测试", {m_descriptor, test::EnabledCapabilities(m_descriptor)}},
-        &valid
+        {GenerateUuidV4(), "192.0.2.2:9200", "登记测试", test::EnableAllOperations(m_descriptor)}, &valid
     );
     const auto initialCount = m_plugins.InstanceAdvertisements().size();
     const std::vector<std::function<void(common::v12::PluginInstanceAdvertisement&)>> changes{

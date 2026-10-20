@@ -1,14 +1,20 @@
 #ifndef DCP_PLUGINS_FAST_ACOUSTIC_PLUGIN_H
 #define DCP_PLUGINS_FAST_ACOUSTIC_PLUGIN_H
 
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <string>
 
-#include "contracts/PluginContract.h"
+#include "plugins/framework/api/Plugin.h"
+#include "plugins/framework/api/PluginExecutor.h"
+
+class ThreadPool;
 
 namespace dcp::plugin {
-struct LoadedPlugin;
+class InputSnapshotWriter;
 }
 
 namespace dcp::fast_acoustic_plugin {
@@ -20,20 +26,31 @@ struct Configuration
     std::filesystem::path snapshotDirectory;
 };
 
-/** @brief 形成单断面 calculate 的 JSON → Binary 公开 Compute 发布。
- * 未核验静态身份的描述仅供配置展示，正式启动由加载器核验身份。
+/**
+ * @brief Bellhop 单断面插件实体，拥有发布合同、求解行为及本代后台资源。
+ * @note 构造只建立发布属性和部署值；宿主取得所有权并冻结执行预算后才初始化资源。
  */
-PluginDefinition Descriptor();
+class FastAcousticPlugin final : public plugin::Plugin, public plugin::PluginExecutor
+{
+public:
+    explicit FastAcousticPlugin(Configuration configuration, std::string displayName = "Bellhop 已准备断面");
+    ~FastAcousticPlugin() override;
 
-/** @brief 装配独占执行器、常驻求解池及原文快照写入器。
- * @param descriptor 已由加载器核验静态身份的声学发布。
- * @param configuration 求解线程数及已解析的实例独占快照目录，按值接管。
- * @return 拥有执行器的加载结果；排空闭包借用同代执行器，仅在 Runtime 实际退出后调用。
- * @throws std::invalid_argument 线程数不在 1–8 范围或快照目录为空。
- * @note 执行器只接收正式入口已校对发布选择和固定输入预算的请求，继续检查物理字段与真实工作内存。
- *       排空失败时宿主须保留本代资源；资源创建异常由进程装配边界处理。
- */
-plugin::LoadedPlugin CreatePlugin(PluginDefinition descriptor, Configuration configuration);
+    /** @brief 创建常驻求解池及原文快照写入器；部分失败的资源仍由本对象拥有并可排空。 */
+    bool InitializeResources(const plugin::PluginExecutionConfig& configuration, std::string& error) override;
+    /** @brief 按同一绝对期限关闭并排空求解池和快照 IO；不允许重新初始化已关闭对象。 */
+    bool DrainResourcesUntil(std::chrono::steady_clock::time_point deadline) override;
+    /** @brief 执行已准备断面；维护物理输入、实际工作内存和 BTL1 结果合同。 */
+    plugin::ExecutorOutcome Execute(
+        const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext& context
+    ) override;
+
+private:
+    Configuration m_configuration;
+    std::unique_ptr<ThreadPool> m_threadPool;
+    std::unique_ptr<plugin::InputSnapshotWriter> m_snapshots;
+    std::mutex m_executionMutex;
+};
 
 }  // namespace dcp::fast_acoustic_plugin
 

@@ -28,7 +28,7 @@
 #include "support/ExecutionResultTestSupport.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "support/ScopeExit.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -70,7 +70,7 @@ protected:
         registration.instanceId = test::kTestInstanceId;
         registration.instanceName = "生命周期测试";
         registration.rpcEndpoint = "127.0.0.1:9201";
-        registration.advertisement.definition = test::TestDescriptor();
+        registration.advertisement = test::TestDescriptor();
         ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
         m_taskId = GenerateUuidV4();
         m_nodeId = GenerateUuidV4();
@@ -499,7 +499,7 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
     const auto slowId = GenerateUuidV4();
     const auto fastId = GenerateUuidV4();
     auto command = PluginInstanceAdvertisement{};
-    command.advertisement.definition = test::TestDescriptor();
+    command.advertisement = test::TestDescriptor();
     command.instanceId = slowId;
     command.instanceName = "慢实例";
     command.rpcEndpoint = "127.0.0.1:9201";
@@ -625,7 +625,7 @@ TEST(TaskPreparationTest, StandardAndNonStandardPortExceptionsReturnFailureWitho
             registration.instanceId = test::kTestInstanceId;
             registration.instanceName = "准备失败回滚测试";
             registration.rpcEndpoint = "127.0.0.1:9201";
-            registration.advertisement.definition = test::TestDescriptor();
+            registration.advertisement = test::TestDescriptor();
             ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
             NodeExecutionService tasks({1, 1, 1, std::chrono::milliseconds(50)}, plugins);
             const auto nodeId = GenerateUuidV4();
@@ -695,7 +695,7 @@ TEST(TaskPreparationTest, ShutdownDuringControlConfirmationRejectsBeforePublishi
     registration.instanceId = test::kTestInstanceId;
     registration.instanceName = "准备提交关闭测试";
     registration.rpcEndpoint = "127.0.0.1:9201";
-    registration.advertisement.definition = test::TestDescriptor();
+    registration.advertisement = test::TestDescriptor();
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
     NodeExecutionService tasks({1, 1, 1, std::chrono::milliseconds(50)}, plugins);
     const auto nodeId = GenerateUuidV4();
@@ -729,9 +729,9 @@ protected:
         m_registration.instanceId = test::kTestInstanceId;
         m_registration.instanceName = "直接交付实例";
         m_registration.rpcEndpoint = "127.0.0.1:9201";
-        m_registration.advertisement.definition = test::TestDescriptor();
-        m_registration.advertisement.definition.limits.maxRunning = 8;
-        m_registration.advertisement.definition.limits.maxQueued = 8;
+        m_registration.advertisement = test::TestDescriptor();
+        m_registration.advertisement.publishedLimits.maxActiveExecutions = 8;
+        m_registration.advertisement.publishedLimits.maxQueuedTasks = 8;
         ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(m_registration)).IsSuccess());
         m_tasks.ConfigureTasks(
             m_node, [this] { return m_control; },
@@ -842,7 +842,7 @@ TEST_F(TaskDeliveryTest, DirectDeliveryStartsOnceBeforeTheOneExecutionGrant)
     ASSERT_TRUE(metadata);
     EXPECT_EQ(metadata->selection, task->Metadata().selection);
     EXPECT_EQ(task->Contract().request.inputSize, std::optional<std::size_t>{2});
-    EXPECT_EQ(task->Contract().request.maxResultSize, m_registration.advertisement.definition.limits.maxResultSize);
+    EXPECT_EQ(task->Contract().request.maxResultSize, m_registration.advertisement.publishedLimits.maxResultBytes);
     EXPECT_FALSE(m_tasks.QueryTask(id, GenerateUuidV4()));
 }
 

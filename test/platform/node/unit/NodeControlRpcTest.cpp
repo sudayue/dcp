@@ -7,7 +7,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeControlRpc.h"
 #include "node/NodeDirectory.h"
@@ -36,10 +36,11 @@ protected:
         m_db.Initialize(getpid());
         m_instanceId = GenerateUuidV4();
         m_probe = {true, m_instanceId, 4, {}};
-        m_descriptor.release.pluginId = "test.echo";
+        m_descriptor.publishedLimits = test::kTestPublishedLimits;
+        m_descriptor.contract.release.pluginId = "test.echo";
         m_descriptor.displayName = "测试计算";
-        m_descriptor.release.version = "1.0";
-        m_descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+        m_descriptor.contract.release.version = "1.0";
+        m_descriptor.contract.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     }
     ~NodeControlRpcTest() override
     {
@@ -81,7 +82,7 @@ protected:
     NodeControlRpc m_rpc;
     NodeProbeResult m_probe;
     std::string m_instanceId;
-    PluginDefinition m_descriptor;
+    PluginAdvertisement m_descriptor;
     int m_probes = 0;
     mutable std::uint64_t m_reportSequence = 0;
 };
@@ -141,24 +142,26 @@ TEST_F(NodeControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapshot)
 TEST_F(NodeControlRpcTest, CapacityProfilesAreNeverCombined)
 {
     ASSERT_TRUE(Register());
-    m_descriptor.limits.maxInputSize = 16;
-    m_descriptor.limits.maxResultSize = 4096;
+    m_descriptor.publishedLimits.maxInputBytes = 16;
+    m_descriptor.publishedLimits.maxResultBytes = 4096;
     auto request = MakeReport();
     auto second = m_descriptor;
     second.displayName = "另一展示名称";
-    second.limits.maxInputSize = 1024;
-    second.limits.maxResultSize = 16;
+    second.publishedLimits.maxInputBytes = 1024;
+    second.publishedLimits.maxResultBytes = 16;
     protocol::v12::WriteInstanceAdvertisement(test::AdvertisePlugin(second, m_instanceId, 1), request.add_plugins());
     node::v12::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
-    const PluginSelection selection{{m_descriptor.release.pluginId, m_descriptor.release.version}, "echo.copy"};
+    const PluginSelection selection{
+        {m_descriptor.contract.release.pluginId, m_descriptor.contract.release.version}, "echo.copy"
+    };
     const auto unavailable = m_service.ReserveNode(selection, 1025);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(unavailable));
     EXPECT_EQ(std::get<ReserveFailure>(unavailable), ReserveFailure::kNotFound);
     auto reserved = m_service.ReserveNode(selection, 100);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
-    EXPECT_EQ(std::get<NodeReservation>(reserved).Target().descriptor.limits.maxResultSize, 16U);
+    EXPECT_EQ(std::get<NodeReservation>(reserved).Target().advertisement.publishedLimits.maxResultBytes, 16U);
 }
 
 TEST_F(NodeControlRpcTest, ReplacementRejectsOldHeartbeatAndFullReport)
@@ -189,7 +192,9 @@ TEST_F(NodeControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRout
     node::v12::ReportPluginsResponse response;
     m_rpc.ReportPlugins(MakeReport(), &response);
     ASSERT_TRUE(response.success()) << response.message();
-    const PluginSelection selection{{m_descriptor.release.pluginId, m_descriptor.release.version}, "echo.copy"};
+    const PluginSelection selection{
+        {m_descriptor.contract.release.pluginId, m_descriptor.contract.release.version}, "echo.copy"
+    };
     EXPECT_TRUE(std::holds_alternative<NodeReservation>(m_service.ReserveNode(selection, 10)));
 }
 

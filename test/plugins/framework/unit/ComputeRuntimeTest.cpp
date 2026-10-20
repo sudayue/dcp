@@ -934,7 +934,9 @@ TEST(ComputeRuntimeTest, FixedOperationResultLimitAndInvalidCapacityAreEnforced)
     auto executor = std::make_unique<ResultExecutor>();
     auto* observer = executor.get();
     auto fixed = MakeOptions();
-    fixed.enabledOperations = {{"model.invoke", fixed.maxPayloadSize, 5}};
+    fixed.enabledOperations = {
+        {{"model.invoke", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}, fixed.maxPayloadSize, 5}
+    };
     ComputeRuntime runtime(std::move(executor), fixed);
     observer->result = ExecutionOutcome::Succeeded(std::string(6, 'x'));
     const auto oversized = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1))).get();
@@ -961,7 +963,9 @@ TEST(ComputeRuntimeTest, LateOversizedCandidateIsCountedOnceAfterCallerTimeout)
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 0, std::chrono::milliseconds::zero());
-    options.enabledOperations = {{"model.invoke", options.maxPayloadSize, 5}};
+    options.enabledOperations = {
+        {{"model.invoke", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}, options.maxPayloadSize, 5}
+    };
     ComputeRuntime runtime(std::move(executor), options);
     test::ScopeExit release([&] { observer->Release(); });
     auto result = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::milliseconds(100)));

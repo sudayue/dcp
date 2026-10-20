@@ -43,7 +43,7 @@ NodePluginReport MakeReport(
     report.session = {endpoint, instanceId};
     auto descriptor = test::TestDescriptor("test.model." + std::to_string(pluginId));
     descriptor.displayName = name;
-    descriptor.limits.maxRunning = 4;
+    descriptor.publishedLimits.maxActiveExecutions = 4;
     report.instances.push_back(test::AdvertisePlugin(std::move(descriptor), instanceId));
     return report;
 }
@@ -312,7 +312,7 @@ TEST_F(NodeServiceTest, ReleaseDiscoveryAndContractConflictUseCompleteIdentity)
     ASSERT_TRUE(service.RegisterNode("worker-b", "instance-b", 2).accepted);
     EXPECT_TRUE(service.ApplyReleaseReport(MakeReport("worker-b", "instance-b", 7, "模型B")).accepted);
     auto conflicting = MakeReport("worker-b", "instance-b", 7);
-    conflicting.instances.front().advertisement.definition.release.version += "+other";
+    conflicting.instances.front().advertisement.contract.release.version += "+other";
     EXPECT_FALSE(service.ApplyReleaseReport(conflicting).accepted);
     const auto plugins = service.ListPluginPublications();
     ASSERT_EQ(1U, plugins.size());

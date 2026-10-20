@@ -1,5 +1,56 @@
 # DCP 验证约定
 
+## 2026-10-20：插件实体与发布模型整改验证
+
+本轮基线为 afd38b72，启动时工作区干净；范围包括公共合同、v12 Codec、Platform 消费者、插件框架及两个正式插件。
+实现与目录见[本轮方案](remediation/platform-plugins-architecture-reorganization-2026-10-20.md#插件实体与发布模型整改本轮执行)。
+证据独立保存在 build/verification/plugin-object-redesign-20261020；JSON 记录实际命令、起止时间、退出码与选择时的源码摘要。
+不复用前轮通过结论。以下同时保留初次失败及修正后的通过证据。
+
+- Debug/Release 生产程序编译通过；Debug 首轮缺少 PluginRegistration 直接头，修正后增量构建通过。
+- 插件相关正式入口首轮 23/24；唯一失败为 Model CLI 的详细覆盖诊断被简化，已恢复原字段及两个数值。
+- Debug 全量首轮完成 115 个目标，107 通过、8 失败。五项是迁移夹具漏填原发布上限，已显式补齐；
+  一项是上述 CLI 旧二进制；watchdog 和 package_install 两项因本次验证 TMPDIR 过长触发 AF_UNIX 路径限制。
+  修正只作用于夹具、诊断和验证环境，不降低生产合同校验。
+- Release 首轮全量在消费者编译阶段因新增 std::reverse 回归缺少 algorithm 头失败，已补齐；
+  该次未进入运行测试，不计为测试通过。
+- 首轮 LLVM18 分析在公共头并发改写期间报告空字符读取；磁盘实际文件与生产源码全量检查均无 NUL。
+  已冻结源码重新分析，不把首轮带阻断输出当作通过。
+- LLVM18 对本轮现存改动/新增的 101 个手写 C++ 文件格式检查通过；不扩大到全仓格式整改。
+
+新增完整行为回归覆盖：发布上限与实际容量分离、完整合同与启用子集一致、同版不同 profile、空展示名、
+queue=0 保留非零字节字段、发现顺序兼容、初始化 false/throw 的无 Runtime 清理、超时后完整 Plugin 保活、
+首次停止期限、干净重启创建新实体，以及父操作 IO 较小时通过真实 Workflow 流接管较大子结果。
+v12 的 definition.limits 仍是发布上限，actual active/session 和启用 IO 分别使用原字段；Proto 没有改动。
+
+| 最终检查与实际范围 | 结果及证据 |
+|---|---|
+| DCP_BUILD_JOBS=3 ./scripts/build.sh debug / release，Debug 随后 cmake --build 增量修复 | 两模式生产通过；debug-production-initial/recheck、release-production 日志与 JSON |
+| Debug 全量正式入口及最终消费者重编 | 首轮 107/115；冻结后全部测试消费者及两个目录基准编译通过；debug-all、debug-consumers-final |
+| Debug 正式入口按 regex 选择原 8 个失败项与 5 个新增/相关目标 | 13/13 通过，CTest 33.00 秒；覆盖 package_install/watchdog/CLI、五个夹具目标、Host/Runtime、发现顺序、Codec 与声学；debug-final-recheck |
+| Release 正式入口 --suite all 及定向修正 | 全量 114/115，唯一剩余为广告比较夹具；修正为完整预期广告，相关两目标 2/2 通过，CTest 2.63 秒；release-all-final、release-final-recheck |
+| ASan/UBSan 38 个精确消费者 | 首轮 36/38；修正广告断言与日志测试后台借用后，两目标 2/2 通过，CTest 6.75 秒；asan-targets、asan-build-final、asan-tests、asan-last-consumers、asan-final-recheck |
+| ASan 日志捕获时序重复 | 20/20 轮通过；asan-logger-repeat |
+| 两模式 check-target-dependencies.py --build-dir build/<mode> | 实际依赖、未编译头、独立值消费者链接与动态库禁链通过；debug-dependencies、release-dependencies |
+| LLVM 18 对全部 28 个变动生产 cpp 分析 | 冻结源码后退出 0；tidy-production-final。提示分类 50 条见 tidy-warnings.json |
+| LLVM 18 格式与 diff | 101 个现存手写文件通过；最终 diff 检查通过，见 quality-final |
+
+Debug、Release 的全部 115 个目标均取得通过结果，明确是全量运行加失败项定向复验，不宣称某次完整运行直接 115/115。
+ASan 的 38 个目标同样按首轮与两项复验合并覆盖，不用旧二进制或空选择冒充通过。
+新增共享缓存回归在 HostLifecycle 中通过真实 Workflow/TaskStream 接收大于父 IO 的子结果，三配置均通过。
+
+ASan/UBSan 使用原 build/fast-acoustic-asan 配置，地址与未定义行为检查、泄漏和 halt_on_error 保持开启；
+只使用既有 test/sanitizers/BrpcLeak.supp，没有增加抑制。Conan 第三方库未重新插桩。
+日志捕获的 stack-use-after-return 属于测试观察资源寿命：临时 ostream 被后台快照日志借用，
+现在所有出口先证明后台排空再恢复日志器，读取日志也在排空之后；没有通过静默禁用检查规避。
+其余 50 条提示已分类：旧复杂度/按值拥有参数/初始化及命名建议不机械整改；
+新增 Plugin 的 const 私有成员遵循仓库 m_ 命名；optional 的已判定值转回可选字段与 bthread 成功启动后的 unique_ptr::release
+均保留原明确行为，不引入包装或改变所有权交付。
+
+网络/进程验证使用 UID 1000、全零 capabilities 和独立网络命名空间；TMPDIR 使用 /tmp 下独立短路径，避开 Unix socket 长度限制。
+未覆盖 TSan、aarch64 实机、多机实网、性能压测和进程 RSS 硬上限。未部署或发布；
+安装与进程测试只作用于专用临时目录。
+
 ## 2026-10-20：整体架构重审后的执行验证
 
 基线仍为90fb241a，本轮在已有未提交架构改动上继续整改，保留起点清单与文件摘要。

@@ -10,7 +10,7 @@
 #include <unordered_map>
 
 #include "NodeTypes.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 
 namespace dcp {
 /** @brief 单节点一次完整报告的插件实例上限；接收端在复制前检查，本地目录在接纳时检查。 */
@@ -69,7 +69,7 @@ public:
     NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputSize, NodeServiceTimePoint now)
         const;
     /** @brief 聚合在线实例实际启用的注册操作，保留独立发布及容量配置。 */
-    std::vector<PluginDefinition> ListPluginPublications(NodeServiceTimePoint now) const;
+    std::vector<AvailablePluginPublication> ListPluginPublications(NodeServiceTimePoint now) const;
     /** @brief 按实时租约取得最高发布；相同内容复用不可变快照，绝不按操作或容量回退。 */
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases(NodeServiceTimePoint now) const;
     /** @brief 同一显式时点冻结版本、选择默认操作并计算支持本次输入的实例结果预算。 */

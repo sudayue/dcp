@@ -18,13 +18,13 @@
 #include "infra/log/Log.h"
 
 namespace dcp::plugin {
-PluginHostApp::PluginHostApp(PluginProcessOptions options, PluginLoader loader)
+PluginHostApp::PluginHostApp(PluginProcessOptions options, PluginCreator creator)
     : m_options(std::move(options))
-    , m_loader(std::move(loader))
+    , m_creator(std::move(creator))
 {
     ValidatePluginProcessOptions(m_options);
-    if (!m_loader) {
-        throw std::invalid_argument("插件加载回调不得为空");
+    if (!m_creator) {
+        throw std::invalid_argument("插件创建规则不得为空");
     }
 }
 
@@ -75,7 +75,7 @@ bool PluginHostApp::Start(std::string& error)
     bool clean = true;
     std::string failure;
     try {
-        built = std::make_unique<PluginHostGeneration>(m_options, m_loader, signal);
+        built = std::make_unique<PluginHostGeneration>(m_options, m_creator, signal);
         succeeded = built->Start(failure);
     } catch (const std::exception& exception) {
         failure = "插件启动异常：" + std::string(exception.what());

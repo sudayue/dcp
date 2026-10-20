@@ -4,13 +4,15 @@
 
 - `ModelPackage` 读取外部名称、版本、函数 ABI、容量和算法路径。
 - `ModelLibrary` 独占动态库，支持 `string_ref` 与 `cstr`；隔离异常并释放 `malloc/strdup` 输出。
-- `ModelExecutor` 将模型调用适配到平台执行合同。
+- `ModelPlugin` 是完整插件实体，拥有发布属性、业务执行及动态库。
 
-正式入口从已校验 ModelPackage 构造发布描述，再加载执行器。加载期间只借用包，返回后包可以销毁。
-ModelExecutor 成功加载后直接拥有执行需要的输入/结果上限与 ModelLibrary，
-ModelLibrary 直接拥有动态库句柄、导出函数和 ABI；释放实现留在 `.cpp`，不向公开头传播动态加载接口。
-两者不重复保存包元数据或提供转发式元数据 getter。
-名称、版本和容量的解析合同通过 ModelPackage 验证，执行器验证业务字节和结果合同。
+正式入口读取并核验 ModelPackage 和静态身份，构造 ModelPlugin；对象构造不加载动态库。
+宿主先接管本代插件、冻结执行配置，再调用 InitializeResources 加载 ModelLibrary。
+成功后丢弃待初始化的包，只保留发布属性和执行所需动态库。ModelLibrary 直接拥有动态库句柄、
+导出函数和 ABI；释放实现留在 .cpp，不向作者接口传播动态加载实现。
+ModelPlugin 同时继承 Plugin 和 PluginExecutor，直接实现业务 JSON、期限及 ABI 结果校验。
+运行机制与本代插件共享生命周期，超时或停止尚未实际退出时不会提前卸载动态库。
+清洁重启重新构造插件并装载动态库，不复用已停止的一代。
 
 发布按逻辑插件身份和包版本登记；加载时校验实际算法路径、架构、ABI 和导出符号。
 

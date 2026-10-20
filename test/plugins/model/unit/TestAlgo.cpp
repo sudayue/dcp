@@ -1,8 +1,8 @@
 /**
  * @file TestAlgo.cpp
- * @brief 测试用极小算法 .so：实现 ModelExecutor 正式支持的 string_ref / cstr 调用约定
+ * @brief 测试用极小算法 .so：实现 ModelPlugin 正式支持的 string_ref / cstr 调用约定
  *
- * 构建为 libtest_algo.so，供 ModelExecutor 与 ModelHost 测试加载。
+ * 构建为 libtest_algo.so，供 ModelPlugin 与 ModelHost 测试加载。
  */
 
 #include <chrono>

@@ -19,6 +19,7 @@
 #include "RuntimeAdmission.h"
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionOutcome.h"
+#include "contracts/PluginRegistration.h"
 #include "plugins/framework/api/PluginExecutor.h"
 #include "transport/TaskExecution.h"
 
@@ -49,7 +50,7 @@ struct ComputeRuntimeOptions : PluginExecutionLimits
 {
     std::string instanceId;
     /// 生产装配的固定操作容量；独立机制消费者为空时使用本机制固定总上限。
-    std::vector<PluginOperationCapability> enabledOperations;
+    std::vector<EnabledOperation> enabledOperations;
     std::size_t allowedThreads = 1;
     /// 0 表示禁用执行看门狗；执行仍由持有共享所有权的线程管理。
     std::chrono::milliseconds executionTimeout{120000};
@@ -66,7 +67,7 @@ class ComputeRuntime final
 public:
     using Outcome = ExecutorOutcome;
 
-    ComputeRuntime(std::unique_ptr<PluginExecutor> executor, ComputeRuntimeOptions options);
+    ComputeRuntime(std::shared_ptr<PluginExecutor> executor, ComputeRuntimeOptions options);
     ~ComputeRuntime();
 
     ComputeRuntime(const ComputeRuntime&) = delete;

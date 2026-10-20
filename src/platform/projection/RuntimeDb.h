@@ -19,7 +19,7 @@
 
 #include <bthread/mutex.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 
 struct sqlite3;
 struct sqlite3_stmt;

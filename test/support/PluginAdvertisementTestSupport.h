@@ -7,25 +7,26 @@
 #include <sstream>
 #include <string>
 
-#include "PluginCapabilitiesTestSupport.h"
-#include "contracts/PluginContract.h"
+#include "PluginRegistrationTestSupport.h"
+#include "contracts/PluginRegistration.h"
 
 namespace dcp::test {
-PluginAdvertisement AdvertisePublication(
-    PluginDefinition definition, const std::optional<PluginCapabilities>& configured = std::nullopt
-)
+inline PluginAdvertisement AdvertisePublication(PluginAdvertisement advertisement)
 {
-    auto capabilities = configured ? *configured : EnabledCapabilities(definition);
-    return {std::move(definition), std::move(capabilities)};
+    if (advertisement.maxLiveSessions == 0) {
+        return EnableAllOperations(std::move(advertisement));
+    }
+    return advertisement;
 }
 
 inline PluginInstanceAdvertisement AdvertisePlugin(
-    PluginDefinition descriptor, const std::string& identity, std::size_t index = 0
+    PluginAdvertisement descriptor, const std::string& identity, std::size_t index = 0
 )
 {
-    const auto processIdentity = identity + ":" + std::to_string(index) + ":" + descriptor.release.pluginId + ":" +
-                                 descriptor.release.version + ":" + std::to_string(descriptor.limits.maxInputSize) +
-                                 ":" + std::to_string(descriptor.limits.maxResultSize);
+    const auto processIdentity = identity + ":" + std::to_string(index) + ":" + descriptor.contract.release.pluginId +
+                                 ":" + descriptor.contract.release.version + ":" +
+                                 std::to_string(descriptor.publishedLimits.maxInputBytes) + ":" +
+                                 std::to_string(descriptor.publishedLimits.maxResultBytes);
     const auto hash = std::hash<std::string>{}(processIdentity);
     std::ostringstream uuid;
     uuid << std::hex << std::setfill('0') << std::setw(8) << static_cast<std::uint32_t>(hash) << "-0000-4000-8000-"

@@ -16,8 +16,7 @@ namespace {
 bool MatchesRegistration(const node_execution::PluginInstance& instance, const PluginInstanceAdvertisement& command)
 {
     return instance.rpcEndpoint == command.rpcEndpoint && instance.instanceName == command.instanceName &&
-           instance.descriptor == command.advertisement.definition &&
-           instance.policy == command.advertisement.capabilities;
+           instance.advertisement == command.advertisement;
 }
 }  // namespace
 
@@ -51,8 +50,8 @@ RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command
         return {RegisterStatus::kConflict, "该插件进程已被新实例替换，不能重新登记", {}};
     }
     // 完整原声明先校验，随后仅收紧实际输入能力，不能用钳制掩盖越界声明。
-    for (auto& capability : command.advertisement.capabilities.enabledOperations) {
-        capability.maxInputSize = std::min(capability.maxInputSize, m_options.maxInputSize);
+    for (auto& capability : command.advertisement.enabledOperations) {
+        capability.maxInputBytes = std::min(capability.maxInputBytes, m_options.maxInputSize);
     }
     const auto existing = m_instances.find(command.instanceId);
     if (existing != m_instances.end()) {
@@ -69,14 +68,14 @@ RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command
     for (const auto& [instanceId, record] : m_instances) {
         const auto& instance = record.instance;
         const bool live = record.registered && instance.heartbeatDeadline > now;
-        const auto& descriptor = instance.descriptor;
-        if (live && descriptor.release.pluginId == command.advertisement.definition.release.pluginId &&
-            ComparePluginVersions(descriptor.release.version, command.advertisement.definition.release.version) == 0 &&
-            !descriptor.HasSameReleaseContract(command.advertisement.definition)) {
+        const auto& descriptor = instance.advertisement.contract;
+        if (live && descriptor.release.pluginId == command.advertisement.contract.release.pluginId &&
+            ComparePluginVersions(descriptor.release.version, command.advertisement.contract.release.version) == 0 &&
+            !(descriptor == command.advertisement.contract)) {
             return {RegisterStatus::kConflict, "同语义版本的发布文本或业务合同不一致", {}};
         }
         if (instanceId != command.instanceId && instance.rpcEndpoint == command.rpcEndpoint) {
-            if (live && descriptor.release.pluginId != command.advertisement.definition.release.pluginId) {
+            if (live && descriptor.release.pluginId != command.advertisement.contract.release.pluginId) {
                 return {RegisterStatus::kConflict, "端点已由其他插件占用", {}};
             }
             replacedInstanceId = instanceId;
@@ -89,8 +88,7 @@ RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command
         return {RegisterStatus::kConflict, "插件端点身份容量已满", {}};
     }
     node_execution::PluginInstance instance;
-    instance.descriptor = std::move(command.advertisement.definition);
-    instance.policy = std::move(command.advertisement.capabilities);
+    instance.advertisement = std::move(command.advertisement);
     instance.instanceId = std::move(command.instanceId);
     instance.instanceName = std::move(command.instanceName);
     instance.rpcEndpoint = std::move(command.rpcEndpoint);
@@ -113,7 +111,9 @@ RegisterResult PluginCatalog::CommitRegistration(
     // 只准备本次涉及的至多两个发布桶；容器节点和返回值均在修改权威目录之前建立。
     decltype(m_pluginsByRelease) preparedRoutes;
     const auto prepareRoute = [&](const node_execution::PluginInstance& target) -> PluginRouteBucket& {
-        const auto key = std::make_pair(target.descriptor.release.pluginId, target.descriptor.release.version);
+        const auto key = std::make_pair(
+            target.advertisement.contract.release.pluginId, target.advertisement.contract.release.version
+        );
         const auto current = m_pluginsByRelease.find(key);
         return preparedRoutes.emplace(key, current == m_pluginsByRelease.end() ? PluginRouteBucket{} : current->second)
             .first->second;
@@ -230,11 +230,11 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
         auto& record = m_instances.at(bucket.instanceIds[(start + offset) % count]);
         auto& instance = record.instance;
         if (!record.registered || (!expectedInstanceId.empty() && instance.instanceId != expectedInstanceId) ||
-            instance.heartbeatDeadline <= now || !instance.descriptor.Supports(instance.policy, selection, inputSize) ||
-            instance.activeInvocations >= instance.policy.maxLiveSessions) {
+            instance.heartbeatDeadline <= now || !instance.advertisement.Supports(selection, inputSize) ||
+            instance.activeInvocations >= instance.advertisement.maxLiveSessions) {
             continue;
         }
-        const auto load = static_cast<long double>(instance.activeInvocations) / instance.policy.maxLiveSessions;
+        const auto load = static_cast<long double>(instance.activeInvocations) / instance.advertisement.maxLiveSessions;
         if (load < lowestLoad) {
             lowestLoad = load;
             selected = &instance;
@@ -243,9 +243,7 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
     if (!selected) {
         return std::nullopt;
     }
-    node_execution::PluginTarget target{
-        selected->instanceId, selected->rpcEndpoint, selected->descriptor, selected->policy
-    };
+    node_execution::PluginTarget target{selected->instanceId, selected->rpcEndpoint, selected->advertisement};
     ++selected->activeInvocations;
     return target;
 }
@@ -362,8 +360,9 @@ void PluginCatalog::RemoveInstance(const std::string& instanceId)
 
 void PluginCatalog::RemoveRouteMember(const node_execution::PluginInstance& instance)
 {
-    const auto found =
-        m_pluginsByRelease.find({instance.descriptor.release.pluginId, instance.descriptor.release.version});
+    const auto found = m_pluginsByRelease.find(
+        {instance.advertisement.contract.release.pluginId, instance.advertisement.contract.release.version}
+    );
     if (found == m_pluginsByRelease.end()) {
         return;
     }

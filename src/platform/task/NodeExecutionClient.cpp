@@ -335,8 +335,8 @@ void NodeExecutionClient::ExecuteTaskAsync(
             ));
             return;
         }
-        const auto* operation = FindPluginOperation(target.descriptor.operations, metadata.selection.operation);
-        if (!operation || !target.descriptor.Matches(metadata.selection)) {
+        const auto* enabled = target.advertisement.FindOperation(metadata.selection.operation);
+        if (!enabled || target.advertisement.contract.release != metadata.selection.release) {
             completion->Complete(TaskOutcome::Failed(
                 ExecutionCode::kNotFound, "任务流目的合同不符", execution_contract::ExecutionFact::kNotStarted
             ));
@@ -360,13 +360,12 @@ void NodeExecutionClient::ExecuteTaskAsync(
         TaskStreamContract contract;
         contract.request.requestId = metadata.requestId;
         contract.selection = metadata.selection;
-        contract.inputEncoding = operation->inputEncoding;
-        contract.outputEncoding = operation->outputEncoding;
+        contract.inputEncoding = enabled->operation.inputEncoding;
+        contract.outputEncoding = enabled->operation.outputEncoding;
         contract.pluginInstanceId = metadata.binding.pluginInstanceId;
         contract.request.inputSize = execution.input.ByteSize();
-        const auto& capability = *target.capabilities.FindOperation(metadata.selection.operation);
-        contract.request.maxInputSize = capability.maxInputSize;
-        contract.request.maxResultSize = capability.maxResultSize;
+        contract.request.maxInputSize = enabled->maxInputBytes;
+        contract.request.maxResultSize = enabled->maxResultBytes;
         contract.request.deadline = deadline;
         TaskStreamSourceCallbacks callbacks;
         callbacks.receiveResult = std::move(receiveResult);

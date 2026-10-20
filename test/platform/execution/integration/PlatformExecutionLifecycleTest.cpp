@@ -1,4 +1,4 @@
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "transport/TaskExecution.h"
 /**
  * @file PlatformExecutionLifecycleTest.cpp
@@ -25,11 +25,12 @@
 #include <gtest/gtest.h>
 
 #include "application/PlatformApp.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "node_control_v12.pb.h"
 #include "node_execution_v12.pb.h"
 #include "plugin_registration_service.pb.h"
+#include "plugins/framework/api/PluginExecutor.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionResultTestSupport.h"
@@ -68,15 +69,16 @@ std::string FreeWorkerEndpoint()
     return endpoint;
 }
 
-PluginDefinition MakeDescriptor(const std::string& displayName)
+PluginAdvertisement MakeDescriptor(const std::string& displayName)
 {
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = "test.lifecycle";
+    PluginAdvertisement descriptor;
+    descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
+    descriptor.contract.release.pluginId = "test.lifecycle";
     descriptor.displayName = displayName;
-    descriptor.release.version = "1.0";
-    descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
-    descriptor.limits.maxInputSize = 1024;
-    descriptor.limits.maxResultSize = 1024;
+    descriptor.contract.release.version = "1.0";
+    descriptor.contract.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+    descriptor.publishedLimits.maxInputBytes = 1024;
+    descriptor.publishedLimits.maxResultBytes = 1024;
     return descriptor;
 }
 
@@ -255,11 +257,12 @@ struct ExecutionBarrier
     }
 };
 
-class LifecycleExecutor final : public plugin::PluginExecutor
+class LifecyclePlugin final : public plugin::Plugin, public plugin::PluginExecutor
 {
 public:
-    explicit LifecycleExecutor(std::shared_ptr<ExecutionBarrier> barrier)
-        : m_barrier(std::move(barrier))
+    LifecyclePlugin(PluginAdvertisement publication, std::shared_ptr<ExecutionBarrier> barrier)
+        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
+        , m_barrier(std::move(barrier))
     {
     }
     plugin::ExecutorOutcome
@@ -284,7 +287,7 @@ TaskOutcome PublishNative(
 {
     const auto id = GenerateUuidV4();
     dcp::BoundExecution invocation;
-    invocation.assignment.selection.release = plugin.descriptor.release;
+    invocation.assignment.selection.release = plugin.advertisement.contract.release;
     invocation.assignment.requestId = GenerateUuidV4();
     invocation.assignment.selection.operation = "echo.copy";
     invocation.input = payload::Payload("{}");
@@ -297,8 +300,7 @@ TaskOutcome PublishNative(
     auto completed = std::make_shared<std::promise<TaskOutcome>>();
     auto ready = completed->get_future();
     client.ExecuteTaskAsync(
-        {options.rpcEndpoint, app.InstanceId(), plugin.descriptor, plugin.instanceId,
-         test::EnabledCapabilities(plugin.descriptor)},
+        {options.rpcEndpoint, app.InstanceId(), test::EnableAllOperations(plugin.advertisement), plugin.instanceId},
         std::move(invocation), streams, {},
         [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
     );
@@ -327,7 +329,7 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     process.maxQueued = 0;
     process.payloadDirectory = m_directory / "plugin-payload";
     plugin::PluginHostApp host(process, [barrier](std::string&) {
-        return plugin::LoadedPlugin{MakeDescriptor("满载测试插件"), std::make_unique<LifecycleExecutor>(barrier)};
+        return std::make_unique<LifecyclePlugin>(MakeDescriptor("满载测试插件"), barrier);
     });
     std::string error;
     ASSERT_TRUE(host.Start(error)) << error;
@@ -571,7 +573,7 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
     process.executionTimeout = std::chrono::milliseconds::zero();
     process.payloadDirectory = m_directory / "churn-plugin-payload";
     plugin::PluginHostApp host(process, [barrier](std::string&) {
-        return plugin::LoadedPlugin{MakeDescriptor("替换测试插件"), std::make_unique<LifecycleExecutor>(barrier)};
+        return std::make_unique<LifecyclePlugin>(MakeDescriptor("替换测试插件"), barrier);
     });
     storage::FileStoreOptions storage;
     storage.directory = m_directory / "churn-source-payload";
@@ -593,11 +595,10 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
         // 准确新实例登记的 ACK 包含旧实例移除通知；下一任务前必须已经淘汰旧代次通道。
         const PluginRegistrationClientOptions registration{options.rpcEndpoint, 1000};
         const auto registered = PreparePluginRegistration(
-                                    registration, {registeredPlugin.instanceId,
-                                                   process.advertiseEndpoint,
-                                                   registeredPlugin.instanceName,
-                                                   {registeredPlugin.descriptor, registeredPlugin.policy}}
-        ).registerPlugin();
+                                    registration, {registeredPlugin.instanceId, process.advertiseEndpoint,
+                                                   registeredPlugin.instanceName, registeredPlugin.advertisement}
+        )
+                                    .registerPlugin();
         ASSERT_TRUE(registered.transportSucceeded) << registered.message;
         ASSERT_TRUE(registered.accepted) << registered.message;
         EXPECT_EQ(app.PluginChannelCount(), 0U);

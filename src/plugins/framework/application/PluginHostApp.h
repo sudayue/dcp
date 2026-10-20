@@ -14,7 +14,7 @@
 
 #include "PluginProcessOptions.h"
 #include "contracts/PluginContract.h"
-#include "plugins/framework/api/PluginExecutor.h"
+#include "plugins/framework/api/Plugin.h"
 #include "plugins/framework/api/WorkflowContext.h"
 #include "plugins/framework/execution/PluginShutdown.h"
 
@@ -22,36 +22,22 @@ namespace dcp::plugin {
 
 class PluginHostGeneration;
 
-/** @brief 具体加载器交付的有效实现描述与独占执行器。 */
-struct LoadedPlugin
-{
-    PluginDefinition descriptor;
-    std::unique_ptr<PluginExecutor> executor;
-    std::unique_ptr<PluginWorkflowExecutor> workflow{};
-    /** @brief 随执行器交给运行时的后台资源排空操作；false 保留运行时及整代。
-     * 回调须共享拥有实际后台资源，不能借用执行器裸指针、反向拥有运行时或等待自身执行。
-     * 空值表示没有独立后台资源，首次截止和失败重试由拥有执行器的运行时维护。
-     */
-    std::function<bool(std::chrono::steady_clock::time_point)> drainOwnedResources{};
-};
-
-/** @brief 当前已启动进程的发布及实例事实；不参与外部 Model ABI。 */
+/** @brief 当前运行代的注册事实与实例身份；不保存第二份配置。 */
 struct PluginHostStatus
 {
-    PluginDefinition descriptor;
+    PluginAdvertisement advertisement;
     std::string instanceId;
     std::string instanceName;
-    PluginCapabilities policy;
 };
 
-/** @brief 初始化资源的拥有型回调；失败填写 error，不得重入本 App 的 Start/Stop。 */
-using PluginLoader = std::function<std::optional<LoadedPlugin>(std::string& error)>;
+/** @brief 为每次干净启动创建全新插件实体；资源由实体 InitializeResources 初始化。 */
+using PluginCreator = std::function<std::unique_ptr<Plugin>(std::string& error)>;
 
 /** @brief Main 选择具体加载器；本类不扫描包、不拉起其他进程、不识别算法 ABI。 */
 class PluginHostApp final
 {
 public:
-    PluginHostApp(PluginProcessOptions options, PluginLoader loader);
+    PluginHostApp(PluginProcessOptions options, PluginCreator creator);
     ~PluginHostApp();
 
     PluginHostApp(const PluginHostApp&) = delete;
@@ -89,7 +75,7 @@ private:
     };
 
     PluginProcessOptions m_options;
-    PluginLoader m_loader;
+    PluginCreator m_creator;
     mutable std::mutex m_mutex;
     std::condition_variable m_condition;
     State m_state = State::kStopped;

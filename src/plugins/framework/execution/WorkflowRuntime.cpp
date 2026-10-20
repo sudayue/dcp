@@ -926,7 +926,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
     };
 
     Impl(
-        std::unique_ptr<PluginWorkflowExecutor> handler, std::shared_ptr<RuntimeActivity> gate,
+        std::shared_ptr<PluginWorkflowExecutor> handler, std::shared_ptr<RuntimeActivity> gate,
         WorkflowRuntimeOptions limits
     )
         : executor(std::move(handler))
@@ -950,9 +950,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
     {
         const auto found =
             std::find_if(options.enabledOperations.begin(), options.enabledOperations.end(), [&](const auto& enabled) {
-                return enabled.operation == operation;
+                return enabled.operation.name == operation;
             });
-        return found == options.enabledOperations.end() ? options.maxResultSize : found->maxResultSize;
+        return found == options.enabledOperations.end() ? options.maxResultSize : found->maxResultBytes;
     }
 
     void CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done)
@@ -1038,7 +1038,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         condition.notify_all();
     }
 
-    std::unique_ptr<PluginWorkflowExecutor> executor;
+    std::shared_ptr<PluginWorkflowExecutor> executor;
     std::shared_ptr<RuntimeActivity> activity;
     WorkflowRuntimeOptions options;
     RuntimeActivity cleanup;
@@ -1048,7 +1048,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
 };
 
 WorkflowRuntime::WorkflowRuntime(
-    std::unique_ptr<PluginWorkflowExecutor> executor, std::shared_ptr<RuntimeActivity> activity,
+    std::shared_ptr<PluginWorkflowExecutor> executor, std::shared_ptr<RuntimeActivity> activity,
     WorkflowRuntimeOptions options
 )
     : m_impl(std::make_shared<Impl>(std::move(executor), std::move(activity), std::move(options)))

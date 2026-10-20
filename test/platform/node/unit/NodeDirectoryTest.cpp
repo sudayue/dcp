@@ -1,6 +1,7 @@
 /** @file NodeDirectoryTest.cpp
  * @brief 精确发布和独立容量 profile 的 Master 核心调度验证。
  */
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -15,7 +16,7 @@
 
 #include <gtest/gtest.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "node/NodeDirectory.h"
 #include "support/PluginAdvertisementTestSupport.h"
 
@@ -105,19 +106,20 @@ static_assert(!std::is_copy_assignable_v<NodeDirectory>);
 static_assert(!std::is_move_constructible_v<NodeDirectory>);
 static_assert(!std::is_move_assignable_v<NodeDirectory>);
 
-PluginDefinition Descriptor()
+PluginAdvertisement Descriptor()
 {
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = "test.echo";
+    PluginAdvertisement descriptor;
+    descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
+    descriptor.contract.release.pluginId = "test.echo";
     descriptor.displayName = "测试能力";
-    descriptor.release.version = "1.0";
-    descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
-    descriptor.limits.maxInputSize = 1024;
-    descriptor.limits.maxResultSize = 4096;
+    descriptor.contract.release.version = "1.0";
+    descriptor.contract.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+    descriptor.publishedLimits.maxInputBytes = 1024;
+    descriptor.publishedLimits.maxResultBytes = 4096;
     return descriptor;
 }
 
-NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<PluginDefinition>& descriptors)
+NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<PluginAdvertisement>& descriptors)
 {
     static std::atomic<std::uint64_t> sequence{0};
     NodePluginReport report;
@@ -129,9 +131,9 @@ NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<Pl
     return report;
 }
 
-PluginSelection Selection(const PluginDefinition& descriptor)
+PluginSelection Selection(const PluginAdvertisement& descriptor)
 {
-    return {{descriptor.release.pluginId, descriptor.release.version}, "echo.copy"};
+    return {{descriptor.contract.release.pluginId, descriptor.contract.release.version}, "echo.copy"};
 }
 
 TEST(WorkerReleaseDirectory, SelectionUsesInputAndFixedLimitsFromTheSameInstance)
@@ -141,25 +143,25 @@ TEST(WorkerReleaseDirectory, SelectionUsesInputAndFixedLimitsFromTheSameInstance
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 2, now).result.accepted);
     auto first = Descriptor();
-    first.limits.maxInputSize = 16;
+    first.publishedLimits.maxInputBytes = 16;
     auto second = Descriptor();
-    second.limits.maxResultSize = 16;
+    second.publishedLimits.maxResultBytes = 16;
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).accepted);
     auto largeInput = directory.ReserveNode(Selection(first), 512, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(largeInput));
     const auto smallOutputTarget = std::get<NodeLease>(largeInput).Target();
-    const auto* smallOutput = smallOutputTarget.capabilities.FindOperation("echo.copy");
+    const auto* smallOutput = smallOutputTarget.advertisement.FindOperation("echo.copy");
     ASSERT_NE(smallOutput, nullptr);
-    EXPECT_EQ(smallOutput->maxInputSize, 1024U);
-    EXPECT_EQ(smallOutput->maxResultSize, 16U);
+    EXPECT_EQ(smallOutput->maxInputBytes, 1024U);
+    EXPECT_EQ(smallOutput->maxResultBytes, 16U);
     // 第二实例的计算名额已占用，只能选择输入较小但结果上限较大的第一实例。
     auto smallInput = directory.ReserveNode(Selection(first), 16, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(smallInput));
     const auto largeOutputTarget = std::get<NodeLease>(smallInput).Target();
-    const auto* largeOutput = largeOutputTarget.capabilities.FindOperation("echo.copy");
+    const auto* largeOutput = largeOutputTarget.advertisement.FindOperation("echo.copy");
     ASSERT_NE(largeOutput, nullptr);
-    EXPECT_EQ(largeOutput->maxInputSize, 16U);
-    EXPECT_EQ(largeOutput->maxResultSize, 4096U);
+    EXPECT_EQ(largeOutput->maxInputBytes, 16U);
+    EXPECT_EQ(largeOutput->maxResultBytes, 4096U);
     EXPECT_EQ(std::get<ReserveFailure>(directory.ReserveNode(Selection(first), 1025, now)), ReserveFailure::kNotFound);
     directory.Release(std::move(std::get<NodeLease>(largeInput)));
     directory.Release(std::move(std::get<NodeLease>(smallInput)));
@@ -172,7 +174,7 @@ TEST(WorkerReleaseDirectory, FullReportLimitPreservesSnapshotAndHeldCreditWhenEx
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-limit"};
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now, 1).result.accepted);
     const auto descriptor = Descriptor();
-    auto report = Report(session, std::vector<PluginDefinition>(kMaxReportedPluginInstances - 1, descriptor));
+    auto report = Report(session, std::vector<PluginAdvertisement>(kMaxReportedPluginInstances - 1, descriptor));
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     ++report.reportSequence;
     report.instances.push_back(test::AdvertisePlugin(descriptor, session.instanceId, kMaxReportedPluginInstances - 1));
@@ -208,22 +210,22 @@ TEST(WorkerReleaseDirectory, ReservationKeepsOriginalInstanceFixedLimitsAfterDir
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 2, now).result.accepted);
     constexpr std::size_t kMiB = 1024 * 1024;
     auto small = Descriptor();
-    small.limits.maxResultSize = 16 * kMiB;
+    small.publishedLimits.maxResultBytes = 16 * kMiB;
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {small}), now).accepted);
     auto reserved = directory.ReserveNode(Selection(small), 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(reserved));
     auto lease = std::get<NodeLease>(std::move(reserved));
     const auto instance = lease.Target().pluginInstanceId;
     auto large = small;
-    large.limits.maxResultSize = 32 * kMiB;
+    large.publishedLimits.maxResultBytes = 32 * kMiB;
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {large}), now).accepted);
     const auto oldTarget = lease.Target();
-    EXPECT_EQ(oldTarget.capabilities.FindOperation("echo.copy")->maxResultSize, 16 * kMiB);
+    EXPECT_EQ(oldTarget.advertisement.FindOperation("echo.copy")->maxResultBytes, 16 * kMiB);
     EXPECT_EQ(oldTarget.pluginInstanceId, instance);
     auto next = directory.ReserveNode(Selection(large), 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(next));
     const auto nextTarget = std::get<NodeLease>(next).Target();
-    EXPECT_EQ(nextTarget.capabilities.FindOperation("echo.copy")->maxResultSize, 32 * kMiB);
+    EXPECT_EQ(nextTarget.advertisement.FindOperation("echo.copy")->maxResultBytes, 32 * kMiB);
     EXPECT_NE(nextTarget.pluginInstanceId, instance);
     directory.Release(std::move(lease));
     directory.Release(std::move(std::get<NodeLease>(next)));
@@ -236,9 +238,9 @@ TEST(WorkerReleaseDirectory, EqualLoadProfilesRotateWithoutResultCapacityPrefere
     const NodeSessionIdentity node{"127.0.0.1:1", "node-1"};
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 4, now).result.accepted);
     auto inputSmall = Descriptor();
-    inputSmall.limits.maxInputSize = 16;
+    inputSmall.publishedLimits.maxInputBytes = 16;
     auto outputSmall = Descriptor();
-    outputSmall.limits.maxResultSize = 16;
+    outputSmall.publishedLimits.maxResultBytes = 16;
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {inputSmall, outputSmall}), now).accepted);
     auto first = directory.ReserveNode(Selection(inputSmall), 16, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(first));
@@ -250,8 +252,8 @@ TEST(WorkerReleaseDirectory, EqualLoadProfilesRotateWithoutResultCapacityPrefere
     for (auto* result : {&first, &second}) {
         auto& lease = std::get<NodeLease>(*result);
         const auto target = lease.Target();
-        const auto* limits = target.capabilities.FindOperation("echo.copy");
-        EXPECT_EQ(limits->maxResultSize, target.descriptor.limits.maxResultSize);
+        const auto* limits = target.advertisement.FindOperation("echo.copy");
+        EXPECT_EQ(limits->maxResultBytes, target.advertisement.publishedLimits.maxResultBytes);
         directory.Release(std::move(lease));
     }
     EXPECT_EQ(
@@ -266,7 +268,7 @@ TEST(WorkerReleaseDirectory, WithdrawalAndSameUuidReappearanceKeepTheOutstanding
     const NodeSessionIdentity node{"127.0.0.1:1", "node-1"};
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 2, now).result.accepted);
     auto report = Report(node, {Descriptor()});
-    report.instances.front().advertisement.capabilities.maxLiveSessions = 1;
+    report.instances.front().advertisement.maxLiveSessions = 1;
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     auto held = directory.ReserveNode(Selection(Descriptor()), 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(held));
@@ -287,7 +289,7 @@ TEST(WorkerReleaseDirectory, SameInstanceReportRequiresFrozenMetadataAndKeepsHel
     const NodeSessionIdentity node{"127.0.0.1:1", "node-1"};
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 2, now).result.accepted);
     auto report = Report(node, {Descriptor()});
-    report.instances.front().advertisement.capabilities.maxLiveSessions = 1;
+    report.instances.front().advertisement.maxLiveSessions = 1;
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     auto held = directory.ReserveNode(Selection(Descriptor()), 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(held));
@@ -299,7 +301,7 @@ TEST(WorkerReleaseDirectory, SameInstanceReportRequiresFrozenMetadataAndKeepsHel
     const std::vector<std::function<void(PluginInstanceAdvertisement&)>> changes{
         [](auto& instance) { instance.instanceName = "另一个展示名"; },
         [](auto& instance) { instance.rpcEndpoint = "127.0.0.1:20001"; },
-        [](auto& instance) { instance.advertisement.capabilities.enabledOperations.front().maxInputSize = 512; },
+        [](auto& instance) { instance.advertisement.enabledOperations.front().maxInputBytes = 512; },
     };
     for (const auto& change : changes) {
         auto changed = report;
@@ -325,10 +327,10 @@ TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExi
     auto descriptor = Descriptor();
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {descriptor}), now).accepted);
     auto changed = descriptor;
-    changed.release.version += "+other";
+    changed.contract.release.version += "+other";
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(second, {changed}), now).accepted);
     changed = descriptor;
-    changed.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
+    changed.contract.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(first, {descriptor, changed}), now).accepted);
     auto result = directory.ReserveNode(Selection(descriptor), 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(result));
@@ -351,7 +353,7 @@ TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWh
     auto renamed = original;
     renamed.displayName = "Alpha";
     auto anotherVersion = original;
-    anotherVersion.release.version = "2.0";
+    anotherVersion.contract.release.version = "2.0";
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {original, anotherVersion}), now).accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(second, {renamed}), now).accepted);
     const auto available = directory.ListPluginPublications(now);
@@ -361,7 +363,7 @@ TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWh
     ASSERT_TRUE(std::holds_alternative<NodeLease>(result));
     if (auto* lease = std::get_if<NodeLease>(&result)) {
         EXPECT_EQ(lease->Target().endpoint, first.endpoint);
-        EXPECT_EQ(lease->Target().descriptor.release.version, "2.0");
+        EXPECT_EQ(lease->Target().advertisement.contract.release.version, "2.0");
         directory.Release(std::move(*lease));
     }
 }
@@ -461,9 +463,9 @@ TEST(WorkerReleaseDirectory, NarrowAdmissionPreservesSeparateCapacityAndExpiredS
     const NodeServiceTimePoint now{};
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     auto first = Descriptor();
-    first.limits.maxInputSize = 16;
+    first.publishedLimits.maxInputBytes = 16;
     auto second = Descriptor();
-    second.limits.maxResultSize = 16;
+    second.publishedLimits.maxResultBytes = 16;
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 2, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).accepted);
     const auto invalid = directory.CheckAdmission(Selection(first), 1025, now);
@@ -471,7 +473,7 @@ TEST(WorkerReleaseDirectory, NarrowAdmissionPreservesSeparateCapacityAndExpiredS
     EXPECT_EQ(std::get<NodeAdmissionFailure>(invalid), NodeAdmissionFailure::kCapacityUnsupported);
     const auto valid = directory.CheckAdmission(Selection(first), 16, now);
     ASSERT_TRUE(std::holds_alternative<PluginOperation>(valid));
-    EXPECT_EQ(std::get<PluginOperation>(valid), first.operations.front());
+    EXPECT_EQ(std::get<PluginOperation>(valid), first.contract.operations.front());
     const auto expired = directory.CheckAdmission(Selection(first), 1, now + std::chrono::milliseconds(11));
     ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(expired));
     EXPECT_EQ(std::get<NodeAdmissionFailure>(expired), NodeAdmissionFailure::kContractNotFound);
@@ -483,10 +485,10 @@ TEST(WorkerReleaseDirectory, AdmissionDistinguishesMissingContractFromDisabledOp
     const NodeServiceTimePoint now{};
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     auto descriptor = Descriptor();
-    descriptor.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    descriptor.contract.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
     auto report = Report(session, {descriptor});
-    report.instances.front().advertisement.capabilities.enabledOperations.erase(
-        report.instances.front().advertisement.capabilities.enabledOperations.begin()
+    report.instances.front().advertisement.enabledOperations.erase(
+        report.instances.front().advertisement.enabledOperations.begin()
     );
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
@@ -530,7 +532,7 @@ TEST(WorkerReleaseDirectory, EquivalentVersionTextConflictPreservesPublishedRout
     ASSERT_TRUE(directory.RegisterNode(second.endpoint, second.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {original}), now).accepted);
     auto alias = original;
-    alias.release.version = "1.0.0";
+    alias.contract.release.version = "1.0.0";
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(second, {alias}), now).accepted);
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(second, {original, alias}), now).accepted);
     auto reserved = directory.ReserveNode(Selection(original), 1, now);
@@ -548,14 +550,15 @@ TEST(WorkerReleaseDirectory, InvalidVersionReportCannotReplaceValidatedFrozenSna
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
     const auto frozen = directory.FreezeReleases(now);
-    ASSERT_EQ(frozen->at(descriptor.release.pluginId), descriptor.release);
+    ASSERT_EQ(frozen->at(descriptor.contract.release.pluginId), descriptor.contract.release);
     auto invalid = descriptor;
-    invalid.release.version = "not-a-version";
+    invalid.contract.release.version = "not-a-version";
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(session, {invalid}), now).accepted);
     EXPECT_EQ(directory.FreezeReleases(now), frozen);
-    const auto prepared = directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
+    const auto prepared =
+        directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
     ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
-    EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, descriptor.release);
+    EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, descriptor.contract.release);
 }
 
 TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOrCapacity)
@@ -563,10 +566,10 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
     NodeDirectory directory(std::chrono::seconds(10));
     const NodeServiceTimePoint now{};
     auto lower = Descriptor();
-    lower.release.version = "1.9.0";
+    lower.contract.release.version = "1.9.0";
     auto higher = lower;
-    higher.release.version = "1.10.0";
-    higher.operations.front().name = "echo.other";
+    higher.contract.release.version = "1.10.0";
+    higher.contract.operations.front().name = "echo.other";
     const NodeSessionIdentity lowerSession{"127.0.0.1:1", "lower-node"};
     const NodeSessionIdentity higherSession{"127.0.0.1:2", "higher-node"};
     ASSERT_TRUE(directory.RegisterNode(lowerSession.endpoint, lowerSession.instanceId, 1, now).result.accepted);
@@ -575,34 +578,34 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(higherSession, {higher}), now).accepted);
     const auto frozen = directory.FreezeReleases(now);
     ASSERT_TRUE(frozen);
-    ASSERT_EQ(frozen->at(lower.release.pluginId).version, "1.10.0");
-    const PluginSelection selection{frozen->at(lower.release.pluginId), "echo.copy"};
+    ASSERT_EQ(frozen->at(lower.contract.release.pluginId).version, "1.10.0");
+    const PluginSelection selection{frozen->at(lower.contract.release.pluginId), "echo.copy"};
     const auto missing = directory.CheckAdmission(selection, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(missing));
     EXPECT_EQ(std::get<NodeAdmissionFailure>(missing), NodeAdmissionFailure::kContractNotFound);
-    const auto prepared = directory.PrepareRoot(lower.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
+    const auto prepared = directory.PrepareRoot(lower.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
     ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
-    EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, higher.release);
+    EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, higher.contract.release);
 
     auto newest = lower;
-    newest.release.version = "2.0.0";
-    newest.limits.maxInputSize = 1;
+    newest.contract.release.version = "2.0.0";
+    newest.publishedLimits.maxInputBytes = 1;
     const NodeSessionIdentity newestSession{"127.0.0.1:3", "newest-node"};
     ASSERT_TRUE(directory.RegisterNode(newestSession.endpoint, newestSession.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(newestSession, {newest}), now).accepted);
     const auto current = directory.FreezeReleases(now);
-    ASSERT_EQ(current->at(lower.release.pluginId).version, "2.0.0");
-    const PluginSelection tooLarge{current->at(lower.release.pluginId), "echo.copy"};
+    ASSERT_EQ(current->at(lower.contract.release.pluginId).version, "2.0.0");
+    const PluginSelection tooLarge{current->at(lower.contract.release.pluginId), "echo.copy"};
     const auto unsupported = directory.CheckAdmission(tooLarge, 2, now);
     ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(unsupported));
     EXPECT_EQ(std::get<NodeAdmissionFailure>(unsupported), NodeAdmissionFailure::kCapacityUnsupported);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PrepareRoot(lower.release.pluginId, PayloadEncoding::kJson, 2, 4096, now)
+            directory.PrepareRoot(lower.contract.release.pluginId, PayloadEncoding::kJson, 2, 4096, now)
         ),
         RootSelectionFailure::kCapacityUnsupported
     );
-    EXPECT_EQ(frozen->at(lower.release.pluginId).version, "1.10.0");
+    EXPECT_EQ(frozen->at(lower.contract.release.pluginId).version, "1.10.0");
 }
 
 TEST(WorkerReleaseDirectory, PrepareRootReturnsSoleRegisteredOperationAcrossInstances)
@@ -612,15 +615,16 @@ TEST(WorkerReleaseDirectory, PrepareRootReturnsSoleRegisteredOperationAcrossInst
         const NodeServiceTimePoint now{};
         const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
         auto descriptor = Descriptor();
-        descriptor.operations.front().name = operationName;
+        descriptor.contract.operations.front().name = operationName;
         auto report = Report(session, {descriptor, descriptor});
         ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
         ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
-        const auto prepared = directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
+        const auto prepared =
+            directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
         ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
         const auto& selected = std::get<RootSelection>(prepared);
-        EXPECT_EQ(selected.operation, descriptor.operations.front());
-        EXPECT_EQ(selected.releases->at(descriptor.release.pluginId), selected.selection.release);
+        EXPECT_EQ(selected.operation, descriptor.contract.operations.front());
+        EXPECT_EQ(selected.releases->at(descriptor.contract.release.pluginId), selected.selection.release);
     }
 }
 
@@ -630,11 +634,15 @@ TEST(WorkerReleaseDirectory, DiscoveryIncludesEveryEnabledRegisteredOperationAcr
     const NodeServiceTimePoint now{};
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     auto descriptor = Descriptor();
-    descriptor.operations.push_back({"solve", PayloadEncoding::kJson, PayloadEncoding::kJson});
-    descriptor.operations.push_back({"disabled", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    descriptor.contract.operations.push_back({"solve", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    descriptor.contract.operations.push_back({"disabled", PayloadEncoding::kJson, PayloadEncoding::kJson});
     auto report = Report(session, {descriptor, descriptor});
-    report.instances[0].advertisement.capabilities.enabledOperations = {{"echo.copy", 1024, 2048}};
-    report.instances[1].advertisement.capabilities.enabledOperations = {{"solve", 1024, 2048}};
+    report.instances[0].advertisement.enabledOperations = {
+        {*FindPluginOperation(report.instances[0].advertisement.contract.operations, "echo.copy"), 1024, 2048}
+    };
+    report.instances[1].advertisement.enabledOperations = {
+        {*FindPluginOperation(report.instances[1].advertisement.contract.operations, "solve"), 1024, 2048}
+    };
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     const auto discovered = directory.ListPluginPublications(now);
@@ -646,13 +654,36 @@ TEST(WorkerReleaseDirectory, DiscoveryIncludesEveryEnabledRegisteredOperationAcr
     const auto snapshot = directory.CaptureSnapshot();
     ASSERT_EQ(snapshot.size(), 1U);
     ASSERT_EQ(snapshot.front().instances.size(), 2U);
-    EXPECT_EQ(snapshot.front().instances.front().advertisement.definition.operations, descriptor.operations);
-    EXPECT_TRUE(
-        std::holds_alternative<NodeAdmissionFailure>(directory.CheckAdmission({descriptor.release, "disabled"}, 1, now))
-    );
+    EXPECT_EQ(snapshot.front().instances.front().advertisement.contract.operations, descriptor.contract.operations);
     EXPECT_TRUE(std::holds_alternative<NodeAdmissionFailure>(
-        directory.CheckAdmission({descriptor.release, "unregistered"}, 1, now)
+        directory.CheckAdmission({descriptor.contract.release, "disabled"}, 1, now)
     ));
+    EXPECT_TRUE(std::holds_alternative<NodeAdmissionFailure>(
+        directory.CheckAdmission({descriptor.contract.release, "unregistered"}, 1, now)
+    ));
+}
+
+TEST(WorkerReleaseDirectory, DiscoveryPreservesContractOrderDespiteDifferentEnabledConfigurationOrder)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
+    auto publication = Descriptor();
+    publication.contract.operations.push_back(
+        {"solve", PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute}
+    );
+    auto report = Report(session, {publication});
+    auto& enabled = report.instances.front().advertisement.enabledOperations;
+    std::reverse(enabled.begin(), enabled.end());
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    const auto discovered = directory.ListPluginPublications(now);
+    ASSERT_EQ(discovered.size(), 1U);
+    EXPECT_EQ(discovered.front().operations, publication.contract.operations);
+    const auto snapshot = directory.CaptureSnapshot();
+    ASSERT_EQ(snapshot.size(), 1U);
+    EXPECT_EQ(snapshot.front().instances.front().advertisement.enabledOperations, enabled);
+    EXPECT_EQ(snapshot.front().instances.front().advertisement.contract, publication.contract);
 }
 
 TEST(WorkerReleaseDirectory, PrepareRootPrefersCanonicalContractEvenWhenDisabled)
@@ -661,20 +692,20 @@ TEST(WorkerReleaseDirectory, PrepareRootPrefersCanonicalContractEvenWhenDisabled
     const NodeServiceTimePoint now{};
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     auto descriptor = Descriptor();
-    descriptor.operations.push_back(
+    descriptor.contract.operations.push_back(
         {"calculate", PayloadEncoding::kBinary, PayloadEncoding::kBinary, PluginOperationKind::kWorkflow}
     );
     auto report = Report(session, {descriptor});
-    report.instances.front().advertisement.capabilities.enabledOperations.pop_back();
+    report.instances.front().advertisement.enabledOperations.pop_back();
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kBinary, 1, 4096, now)
+            directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kBinary, 1, 4096, now)
         ),
         RootSelectionFailure::kCapacityUnsupported
     );
-    const auto admission = directory.CheckAdmission({descriptor.release, "calculate"}, 1, now);
+    const auto admission = directory.CheckAdmission({descriptor.contract.release, "calculate"}, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(admission));
     EXPECT_EQ(std::get<NodeAdmissionFailure>(admission), NodeAdmissionFailure::kOperationDisabled);
 }
@@ -685,17 +716,17 @@ TEST(WorkerReleaseDirectory, PrepareRootRejectsMultipleNamesDespiteDisjointEnabl
     const NodeServiceTimePoint now{};
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     auto descriptor = Descriptor();
-    descriptor.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kBinary});
+    descriptor.contract.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kBinary});
     auto report = Report(session, {descriptor, descriptor});
-    report.instances.front().advertisement.capabilities.enabledOperations.pop_back();
-    report.instances.back().advertisement.capabilities.enabledOperations.erase(
-        report.instances.back().advertisement.capabilities.enabledOperations.begin()
+    report.instances.front().advertisement.enabledOperations.pop_back();
+    report.instances.back().advertisement.enabledOperations.erase(
+        report.instances.back().advertisement.enabledOperations.begin()
     );
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
+            directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
         ),
         RootSelectionFailure::kNoDefaultOperation
     );
@@ -707,15 +738,15 @@ TEST(WorkerReleaseDirectory, PrepareRootAcceptsRegisteredOperationAndRejectsUnav
     const NodeServiceTimePoint now{};
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     auto descriptor = Descriptor();
-    descriptor.operations.front().name = "calculate";
+    descriptor.contract.operations.front().name = "calculate";
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
     EXPECT_TRUE(std::holds_alternative<RootSelection>(
-        directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
+        directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
     ));
     EXPECT_EQ(
         std::get<RootSelectionFailure>(directory.PrepareRoot(
-            descriptor.release.pluginId, PayloadEncoding::kJson, 1, 4096, now + std::chrono::seconds(11)
+            descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now + std::chrono::seconds(11)
         )),
         RootSelectionFailure::kReleaseNotFound
     );
@@ -725,7 +756,7 @@ TEST(WorkerReleaseDirectory, PrepareRootAcceptsRegisteredOperationAndRejectsUnav
     );
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PrepareRoot(descriptor.release.pluginId, PayloadEncoding::kBinary, 1, 4096, now)
+            directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kBinary, 1, 4096, now)
         ),
         RootSelectionFailure::kEncodingMismatch
     );
@@ -739,27 +770,28 @@ TEST(WorkerReleaseDirectory, PrepareRootDoesNotFallBackFromSelectedOrExpiredRele
     const NodeSessionIdentity higherSession{"127.0.0.1:2", "higher-node"};
     const auto lower = Descriptor();
     auto higher = lower;
-    higher.release.version = "2.0";
-    higher.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    higher.contract.release.version = "2.0";
+    higher.contract.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
     ASSERT_TRUE(directory.RegisterNode(lowerSession.endpoint, lowerSession.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.RegisterNode(higherSession.endpoint, higherSession.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(lowerSession, {lower}), now).accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(higherSession, {higher}), now).accepted);
     const auto frozen = directory.FreezeReleases(now);
-    ASSERT_EQ(frozen->at(lower.release.pluginId), higher.release);
+    ASSERT_EQ(frozen->at(lower.contract.release.pluginId), higher.contract.release);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PrepareRoot(lower.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
+            directory.PrepareRoot(lower.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
         ),
         RootSelectionFailure::kNoDefaultOperation
     );
     ASSERT_TRUE(directory.TouchNode(lowerSession, now + std::chrono::milliseconds(6)));
     const auto expired = now + std::chrono::milliseconds(11);
-    const auto prepared = directory.PrepareRoot(lower.release.pluginId, PayloadEncoding::kJson, 1, 4096, expired);
+    const auto prepared =
+        directory.PrepareRoot(lower.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, expired);
     ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
-    EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, lower.release);
-    EXPECT_EQ(frozen->at(lower.release.pluginId), higher.release);
-    EXPECT_EQ(directory.FreezeReleases(expired)->at(lower.release.pluginId), lower.release);
+    EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, lower.contract.release);
+    EXPECT_EQ(frozen->at(lower.contract.release.pluginId), higher.contract.release);
+    EXPECT_EQ(directory.FreezeReleases(expired)->at(lower.contract.release.pluginId), lower.contract.release);
 }
 
 TEST(WorkerReleaseDirectory, FrozenSnapshotSurvivesNewPublicationAndExpiredReleaseFails)
@@ -774,9 +806,9 @@ TEST(WorkerReleaseDirectory, FrozenSnapshotSurvivesNewPublicationAndExpiredRelea
     EXPECT_EQ(directory.FreezeReleases(now), frozen);
     const auto expired = now + std::chrono::milliseconds(11);
     EXPECT_TRUE(directory.FreezeReleases(expired)->empty());
-    EXPECT_EQ(frozen->at(descriptor.release.pluginId), descriptor.release);
+    EXPECT_EQ(frozen->at(descriptor.contract.release.pluginId), descriptor.contract.release);
     const auto unavailable =
-        directory.CheckAdmission({frozen->at(descriptor.release.pluginId), "echo.copy"}, 1, expired);
+        directory.CheckAdmission({frozen->at(descriptor.contract.release.pluginId), "echo.copy"}, 1, expired);
     ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(unavailable));
     EXPECT_EQ(std::get<NodeAdmissionFailure>(unavailable), NodeAdmissionFailure::kContractNotFound);
 }
@@ -788,10 +820,10 @@ TEST(WorkerReleaseDirectory, UsesActualInstanceRunningCapacityInsteadOfLiveSessi
     const NodeSessionIdentity node{"node", "node-1"};
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 64, now, 10).result.accepted);
     auto descriptor = Descriptor();
-    descriptor.limits.maxRunning = 4;
+    descriptor.publishedLimits.maxActiveExecutions = 4;
     auto report = Report(node, {descriptor, descriptor});
-    report.instances[0].advertisement.capabilities.maxRunning = 1;
-    report.instances[1].advertisement.capabilities.maxRunning = 4;
+    report.instances[0].advertisement.maxActiveExecutions = 1;
+    report.instances[1].advertisement.maxActiveExecutions = 4;
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     std::vector<NodeLease> leases;
     std::size_t small = 0;
@@ -824,7 +856,7 @@ TEST(WorkerReleaseDirectory, BusyPluginDoesNotConsumeAnotherPluginsComputeCapaci
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 64, now, 4).result.accepted);
     auto first = Descriptor();
     auto second = first;
-    second.release.pluginId = "test.other";
+    second.contract.release.pluginId = "test.other";
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {first, second}), now).accepted);
     auto busy = directory.ReserveNode(Selection(first), 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(busy));
@@ -842,17 +874,18 @@ TEST(WorkerReleaseDirectory, NodeComputeCapacityIsSeparateFromWorkflowSessions)
     const NodeSessionIdentity node{"node", "node-1"};
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 64, now, 1).result.accepted);
     auto first = Descriptor();
-    first.limits.maxRunning = 4;
-    first.operations.push_back({"flow", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}
+    first.publishedLimits.maxActiveExecutions = 4;
+    first.contract.operations.push_back(
+        {"flow", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}
     );
     auto second = Descriptor();
-    second.release.pluginId = "test.other";
-    second.limits.maxRunning = 4;
+    second.contract.release.pluginId = "test.other";
+    second.publishedLimits.maxActiveExecutions = 4;
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {first, second}), now).accepted);
     auto compute = directory.ReserveNode(Selection(first), 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(compute));
     EXPECT_EQ(std::get<ReserveFailure>(directory.ReserveNode(Selection(second), 1, now)), ReserveFailure::kUnavailable);
-    auto workflow = directory.ReserveNode({first.release, "flow"}, 1, now);
+    auto workflow = directory.ReserveNode({first.contract.release, "flow"}, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(workflow));
     directory.Release(std::move(std::get<NodeLease>(workflow)));
     directory.Release(std::move(std::get<NodeLease>(compute)));
@@ -906,9 +939,9 @@ TEST(WorkerReleaseDirectory, UnsweptRecoveryRechecksConflictingOnlineContracts)
         const auto original = Descriptor();
         auto conflicting = original;
         if (changeVersion) {
-            conflicting.release.version = "1.0.0";
+            conflicting.contract.release.version = "1.0.0";
         } else {
-            conflicting.operations.front().outputEncoding = PayloadEncoding::kBinary;
+            conflicting.contract.operations.front().outputEncoding = PayloadEncoding::kBinary;
         }
         ASSERT_TRUE(directory.RegisterNode(first.endpoint, first.instanceId, 1, now).result.accepted);
         ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {original}), now).accepted);
@@ -918,7 +951,10 @@ TEST(WorkerReleaseDirectory, UnsweptRecoveryRechecksConflictingOnlineContracts)
         EXPECT_FALSE(directory.ApplyReleaseReport(Report(first, {original}), expired).accepted);
         const auto listed = directory.ListPluginPublications(expired);
         ASSERT_EQ(listed.size(), 1U);
-        EXPECT_EQ(listed.front(), conflicting);
+        EXPECT_EQ(listed.front().release, conflicting.contract.release);
+        EXPECT_EQ(listed.front().operations, conflicting.contract.operations);
+        EXPECT_EQ(listed.front().displayName, conflicting.displayName);
+        EXPECT_EQ(listed.front().publishedLimits, conflicting.publishedLimits);
         EXPECT_FALSE(directory.CaptureSnapshot().empty());
         auto lease = directory.ReserveNode(Selection(conflicting), 1, expired);
         ASSERT_TRUE(std::holds_alternative<NodeLease>(lease));
@@ -937,7 +973,7 @@ TEST(WorkerReleaseDirectory, RecoveryBeforeOrAfterSweepKeepsOriginalCapacityCred
         NodeDirectory directory(std::chrono::milliseconds(10));
         ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 1, now).result.accepted);
         auto report = Report(node, {Descriptor()});
-        report.instances.front().advertisement.capabilities.maxLiveSessions = 1;
+        report.instances.front().advertisement.maxLiveSessions = 1;
         ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
         auto held = directory.ReserveNode(Selection(Descriptor()), 1, now);
         ASSERT_TRUE(std::holds_alternative<NodeLease>(held));
@@ -970,7 +1006,7 @@ TEST(WorkerReleaseDirectory, SweptRecoveryAppliesLowerCapacityWithoutResettingOu
     const NodeSessionIdentity node{"127.0.0.1:1", "node-a"};
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 2, now).result.accepted);
     auto descriptor = Descriptor();
-    descriptor.limits.maxRunning = 3;
+    descriptor.publishedLimits.maxActiveExecutions = 3;
     auto report = Report(node, {descriptor});
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     auto held = directory.ReserveNode(Selection(descriptor), 1, now);
@@ -1002,10 +1038,10 @@ TEST(WorkerReleaseDirectory, MovedAndConsumedLeaseCannotReturnAnotherReservation
     const NodeSessionIdentity node{"127.0.0.1:1", "node"};
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 2, now, 2).result.accepted);
     auto descriptor = Descriptor();
-    descriptor.limits.maxRunning = 2;
+    descriptor.publishedLimits.maxActiveExecutions = 2;
     auto report = Report(node, {descriptor});
-    report.instances.front().advertisement.capabilities.maxLiveSessions = 2;
-    report.instances.front().advertisement.capabilities.maxRunning = 2;
+    report.instances.front().advertisement.maxLiveSessions = 2;
+    report.instances.front().advertisement.maxActiveExecutions = 2;
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     auto first = directory.ReserveNode(Selection(Descriptor()), 1, now);
     auto second = directory.ReserveNode(Selection(Descriptor()), 1, now);
@@ -1041,13 +1077,13 @@ TEST(WorkerReleaseDirectory, EveryReportAllocationFailurePreservesSnapshotRoutes
         const NodeSessionIdentity node{"127.0.0.1:1", "node"};
         ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 1, now).result.accepted);
         auto original = Report(node, {Descriptor()});
-        original.instances.front().advertisement.capabilities.maxLiveSessions = 1;
+        original.instances.front().advertisement.maxLiveSessions = 1;
         ASSERT_TRUE(directory.ApplyReleaseReport(original, now).accepted);
         auto held = directory.ReserveNode(Selection(Descriptor()), 1, now);
         ASSERT_TRUE(std::holds_alternative<NodeLease>(held));
         const auto before = directory.CaptureSnapshot();
         auto updated = Descriptor();
-        updated.release.version = "2.0";
+        updated.contract.release.version = "2.0";
         const auto replacement = Report(node, {updated});
         bool failed = false;
         bool accepted = false;
@@ -1068,8 +1104,8 @@ TEST(WorkerReleaseDirectory, EveryReportAllocationFailurePreservesSnapshotRoutes
         EXPECT_EQ(after.front().sequence, before.front().sequence);
         EXPECT_EQ(after.front().instances, original.instances);
         const auto frozen = directory.FreezeReleases(now);
-        ASSERT_NE(frozen->find(updated.release.pluginId), frozen->end());
-        EXPECT_EQ(frozen->at(updated.release.pluginId).version, "1.0");
+        ASSERT_NE(frozen->find(updated.contract.release.pluginId), frozen->end());
+        EXPECT_EQ(frozen->at(updated.contract.release.pluginId).version, "1.0");
         EXPECT_EQ(
             std::get<ReserveFailure>(directory.ReserveNode(Selection(Descriptor()), 1, now)), ReserveFailure::kCapacity
         );

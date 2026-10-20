@@ -1,6 +1,117 @@
 # Platform 与 Plugins 架构重整实施方案
 
-> 状态：整体重审方案R0—R6已实施并完成本轮验证。以下架构图与目录说明对应当前工作区实现；验证边界见本轮执行记录。此前五项 Control Runtime、PluginNodeConnection 等包装不继续作为架构前提。旧方案与前轮记录保留在文末，仅供对照。
+> 状态：插件实体与发布模型整改已实施并完成验证，当前架构见本轮章节。此前整体重审 R0—R6 已完成，其记录与图中未更新的插件局部仅作前轮对照；本轮实体、配置和资源所有权约定覆盖旧 R4。历史计划不作为本轮完成证据。
+
+## 插件实体与发布模型整改（本轮执行）
+
+状态：P0—P4 已完成。起点为提交 afd38b72，启动时工作区干净。下方 R0—R6 是前轮完成记录，不作为本轮新模型的完成证据。
+
+目标：让一个具体 Plugin 对象拥有发布属性、Compute/Workflow 行为和作者资源；唯一有效实例配置驱动内部机制，广告仅作登记投影。
+非目标：不调整 Global 数值算法，不新增操作注册框架或运行时依赖，不部署或发布；提交仅按用户明确指令执行。
+兼容边界：HTTP v4、RPC v12、数据库 Schema 10、Model ABI、BTL1 和现有 CLI/YAML 保持。
+v12 definition.operations 是完整发布合同，definition.limits 是发布上限，enabled_operations 是实际启用和 IO 限额，
+max_running/max_live_sessions 是实际实例容量；远端不据缺失字段推算实际队列配置。同版本允许不同资源 profile。
+
+| 阶段 | 范围、依赖和完整行为 | 风险与验收 |
+|---|---|---|
+| P0 | 固定接口、所有权和基线；续写本计划 | 保留已有工作；本轮证据独立保存 |
+| P1 | contracts、codec、Platform 和目录消费者：合同/发布上限/启用项分离 | 完整合同一致性、同版多 profile、启用子集、容量筛选、v12 字段原义 |
+| P2 | framework 作者实体、有效配置、Runtime 和 Generation | 同控制块持有能力；共享活动槽；部分初始化失败与固定停止期限；失败保留整代 |
+| P3 | FastAcousticPlugin、ModelPlugin、混合系统插件及消费者 | 资源由实体直接拥有；删除 LoadedPlugin/独立 Executor 拼装和资源闭包；动态库保活到真实返回 |
+| P4 | 目标职责、依赖守卫、现行文档和统一验证 | Debug/Release 消费者及全量；相关 ASan/UBSan；LLVM 18 格式/分析；真实依赖闭包 |
+
+P1 与 P2/P3 按冻结的公共类型并行实施；P2/P3 共享作者接口，P4 统一编译验收。
+公开 C++ 接口有意迁移，不保留旧 DTO 别名。PluginContract 仅含 release 和完整 operations；
+PluginPublishedLimits 约束允许配置达到的五项上限；EnabledOperation 携带完整操作和实际 IO；
+PluginExecutionConfig 唯一保存有效预算与启用项；PluginAdvertisement 由这些事实投影。
+maxActiveExecutions 约束 Compute 与 Workflow 共用的业务活动，等待子调用的 Workflow 仍占 live session，按既有规则让出并重取活动槽。
+排队数为零时排队字节字段不参与准入，不强制归零。
+
+Generation 先持有完整 Plugin，再初始化资源；构造不启动后台工作。内部机制通过同一共享控制块持有相应能力，
+不得用裸借用替换原有超时保活。请求/执行/报告排空后再排空 Plugin 资源，所有阶段共用首次停止的绝对期限。
+未排空保留整代且拒绝重启；干净重启重新创建完整 Plugin。Runtime 不再维护作者排空闭包。
+
+证据目录：build/verification/plugin-object-redesign-20261020。实际命令、初次失败、修正与未覆盖边界见 docs/verification.md 本轮记录。
+本轮实现与验证没有部署或发布；Git 提交由用户另行授权。
+
+### 本轮完成与整体复核
+
+- P1：删除旧四类核心 DTO，完整发布合同不含展示/容量；Platform 路由直接使用完整启用行，
+  目录展示使用 AvailablePluginPublication，保持原操作顺序与同版本资源 profile。
+- P2：新增实体与作者有效配置，Runtime 不再消费登记广告作为配置。
+  Generation 先拥有实体再初始化，Compute/Workflow 使用同一控制块，资源清理由实体方法承担。
+- P3：FastAcousticPlugin 直接拥有求解池/快照器；ModelPlugin 合并原独立执行器并直接拥有动态库；
+  M1 一个实体实现两个行为接口。删除 LoadedPlugin/Loader、作者资源盒和排空闭包。
+- P4：同步全部消费者、目标归属、依赖守卫与现行文档。两模式全部 115 个测试目标都有通过证据，
+  ASan/UBSan 38 个目标均经全量选择和必要复验覆盖；日志资源时序另重复 20 轮通过。
+  101 个手写文件格式、28 个变动生产 cpp 分析及两模式实际依赖检查通过。
+
+| 原问题和代码证据 | 最终改善与抽象影响 | 行为验收 |
+|---|---|---|
+| 旧 PluginDefinition 把稳定 release/operations 与展示、五项容量混装 | PluginContract 仅保留真正发布合同；上限单独维护，广告仅投影；无兼容别名 | 同版本不同 profile、空展示名、完整合同冲突、v12 字段原义 |
+| 旧 capabilities 只含操作名，Runtime 与 Platform 要跨表关联 kind/codec 和 IO | EnabledOperation 是完整有效行；实际预算只有一份 PluginExecutionConfig | 禁用项、编码/种类一致、实际容量、未知操作错误码和发现顺序 |
+| LoadedPlugin 返回两个执行器及资源盒/闭包，实体、业务与资源相互分离 | 同一 Plugin 派生对象拥有属性、行为与独占资源；保留两个真实行为接口，不新增应用壳/Factory 类 | Compute/Workflow/混合、正式声学、Model ABI 与真实拓扑 |
+| 作者资源在初始化交付与 Runtime 停止之间跨所有者 | Generation 先取得完整实体；内部机制共享保活，停止后由代调用实体资源排空 | 部分初始化 false/throw、超期保活、固定期限、失败保代、新代重建及动态库真实返回 |
+| 共享缓存若从父启用 IO 取额度，会误约束独立子结果 | FileStore 使用独立缓存预算，各操作仍在自身边界约束；无新配置或 DTO | 父 1KiB IO、通过真实流接收较大子结果、父最终输出仍受限 |
+
+本轮没有按流程步骤新增转发类，发布合同、实例配置和运行账本各自只有明确维护位置；
+业务终态、实际返回、报告 ACK、作者资源和通信关闭保持独立。
+剩余事项仅为记录的未覆盖环境与性能范围，不留待迁移的生产接口或未处理的本轮失败。
+
+### 本轮插件架构与目录
+
+```mermaid
+flowchart TB
+    Main["具体进程 Main<br/>解析输入与每代创建规则"] --> Gen["PluginHostGeneration<br/>先拥有实体，再初始化与装配；固定停止期限"]
+    Gen --> Entity["一个具体 Plugin 实体<br/>不可变发布属性 + 业务行为 + 独占作者资源"]
+    Gen --> Setup["PreparePluginInstance<br/>发布上限 + 部署输入 → 唯一有效配置"]
+    Entity --> Setup
+    Setup --> Config["PluginExecutionConfig<br/>完整启用行 + 实际共享预算"]
+    Gen --> Runtime["PluginRuntime<br/>统一任务入口、状态与最终提交"]
+    Config --> Runtime
+    Entity -->|"同一共享控制块持有相应能力"| Compute["Compute 内部机制"]
+    Entity -->|"同一共享控制块持有相应能力"| Workflow["Workflow 内部机制"]
+    Runtime --> Compute
+    Runtime --> Workflow
+    Compute --> Activity["共享 RuntimeActivity<br/>Compute 与 Workflow 业务活动槽"]
+    Workflow --> Activity
+    Entity -.-> Ad["登记投影 PluginAdvertisement"]
+    Config -.-> Ad
+    Ad -.-> Catalog["Platform 实时目录与路由"]
+    Runtime -.->|"算法、请求与报告排空后"| Drain["Generation 调用实体资源排空<br/>完成后释放端点与连接"]
+```
+
+图中实线表示使用或持有关系，虚线表示投影或停止阶段；Compute/Workflow 按实际启用项创建。
+发布合同不承载生命周期，登记投影不反向控制 Runtime。实体内部直接持有资源，不再设置独立资源包和排空闭包。
+
+```text
+src/contracts/
+├── PluginContract.h/.cpp          # 发布身份、完整操作合同与纯选择规则
+└── PluginRegistration.h/.cpp      # 发布上限、完整启用行、登记投影与校验
+src/plugins/framework/
+├── api/
+│   ├── Plugin.h/.cpp              # 作者实体、属性与资源生命周期接口
+│   ├── PluginExecutionConfig.h    # 冻结有效配置，作者无需依赖 Runtime
+│   ├── PluginExecutor.h           # Compute 行为
+│   ├── WorkflowContext.h/.cpp     # Workflow 行为与调用上下文
+│   ├── PluginExecutionContext.h
+│   └── ExecutorOutcome.h
+├── application/                   # 进程输入、实例配置、整代与端点装配
+├── execution/                     # 统一执行、共享准入/活动、独立退出及报告
+├── delivery/                      # 入站任务与结果交付协议
+├── registration/                  # 登记值传递、租约恢复与 RPC 适配
+└── input/                         # 可选 JSON 解析和输入快照窄目标
+src/plugins/FastAcoustic/
+├── FastAcousticMain.cpp           # 输入及每代实体创建
+└── FastAcousticPlugin.h/.cpp       # 发布、声学执行、池及快照资源
+src/plugins/model/
+├── ModelMain.cpp                  # 包路径、静态身份与每代实体创建
+├── ModelPlugin.h/.cpp             # 发布、ABI 执行与动态库所有权
+├── ModelPackage.h/.cpp            # 包解析及元数据校验
+├── ModelLibrary.h/.cpp            # 动态库 RAII 与 ABI 调用
+└── ModelContract.h                # 模型包约定
+```
+
 
 ## 整体重审后的实施方案
 

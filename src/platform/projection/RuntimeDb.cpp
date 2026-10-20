@@ -20,7 +20,7 @@
 #include <sys/file.h>
 #include <unistd.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/file/UniqueFileDescriptor.h"
 #include "infra/log/Log.h"
 #include "node/NodeDirectory.h"
@@ -340,21 +340,21 @@ bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instanc
 {
     constexpr const char* kInsert = "INSERT INTO operation_runtime VALUES(?,?,?,?,?,?,?,?)";
     const auto& advertisement = instance.advertisement;
-    for (const auto& operation : advertisement.definition.operations) {
+    for (const auto& operation : advertisement.contract.operations) {
         const auto enabled = std::find_if(
-            advertisement.capabilities.enabledOperations.begin(), advertisement.capabilities.enabledOperations.end(),
-            [&](const auto& capability) { return capability.operation == operation.name; }
+            advertisement.enabledOperations.begin(), advertisement.enabledOperations.end(),
+            [&](const auto& capability) { return capability.operation.name == operation.name; }
         );
-        const bool isEnabled = enabled != advertisement.capabilities.enabledOperations.end();
+        const bool isEnabled = enabled != advertisement.enabledOperations.end();
         auto insert = Prepare(m_db, kInsert);
         if (!insert || !BindText(insert.get(), 1, instance.instanceId) || !BindText(insert.get(), 2, operation.name) ||
             !BindText(insert.get(), 3, operation.kind == PluginOperationKind::kWorkflow ? "Workflow" : "Compute") ||
             !BindText(insert.get(), 4, EncodingName(operation.inputEncoding)) ||
             !BindText(insert.get(), 5, EncodingName(operation.outputEncoding)) ||
             sqlite3_bind_int(insert.get(), 6, isEnabled ? 1 : 0) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 7, static_cast<sqlite3_int64>(isEnabled ? enabled->maxInputSize : 0)) !=
+            sqlite3_bind_int64(insert.get(), 7, static_cast<sqlite3_int64>(isEnabled ? enabled->maxInputBytes : 0)) !=
                 SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 8, static_cast<sqlite3_int64>(isEnabled ? enabled->maxResultSize : 0)) !=
+            sqlite3_bind_int64(insert.get(), 8, static_cast<sqlite3_int64>(isEnabled ? enabled->maxResultBytes : 0)) !=
                 SQLITE_OK ||
             !StepDoneLocked(insert.get(), "写入操作能力")) {
             return false;
@@ -369,7 +369,7 @@ bool RuntimeDb::WritePluginsLocked(
     constexpr const char* kInsertSql = "INSERT INTO plugin_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
     for (const auto& instance : instances) {
         const auto& advertisement = instance.advertisement;
-        const auto& descriptor = advertisement.definition;
+        const auto& descriptor = advertisement.contract;
         nlohmann::json operations = nlohmann::json::array();
         nlohmann::json enabled = nlohmann::json::array();
         for (const auto& operation : descriptor.operations) {
@@ -380,31 +380,30 @@ bool RuntimeDb::WritePluginsLocked(
                  {"kind", operation.kind == PluginOperationKind::kWorkflow ? "Workflow" : "Compute"}}
             );
         }
-        for (const auto& capability : advertisement.capabilities.enabledOperations) {
+        for (const auto& capability : advertisement.enabledOperations) {
             enabled.push_back(
-                {{"operation", capability.operation},
-                 {"max_input_bytes", capability.maxInputSize},
-                 {"max_result_bytes", capability.maxResultSize}}
+                {{"operation", capability.operation.name},
+                 {"max_input_bytes", capability.maxInputBytes},
+                 {"max_result_bytes", capability.maxResultBytes}}
             );
         }
         const auto operationsText = operations.dump();
         const auto enabledText = enabled.dump();
-        const auto& limits = descriptor.limits;
+        const auto& limits = advertisement.publishedLimits;
         auto insert = Prepare(m_db, kInsertSql);
         if (!insert || !BindText(insert.get(), 1, endpoint) ||
             !BindText(insert.get(), 2, descriptor.release.pluginId) ||
             !BindText(insert.get(), 3, descriptor.release.version) || !BindText(insert.get(), 4, instance.instanceId) ||
             !BindText(insert.get(), 5, instance.rpcEndpoint) || !BindText(insert.get(), 6, instance.instanceName) ||
-            !BindText(insert.get(), 7, descriptor.displayName) || !BindText(insert.get(), 8, operationsText) ||
+            !BindText(insert.get(), 7, advertisement.displayName) || !BindText(insert.get(), 8, operationsText) ||
             !BindText(insert.get(), 9, enabledText) ||
-            sqlite3_bind_int64(
-                insert.get(), 10, static_cast<sqlite3_int64>(advertisement.capabilities.maxLiveSessions)
-            ) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 11, static_cast<sqlite3_int64>(limits.maxRunning)) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 12, static_cast<sqlite3_int64>(limits.maxQueued)) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 13, static_cast<sqlite3_int64>(limits.maxQueuedSize)) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 14, static_cast<sqlite3_int64>(limits.maxInputSize)) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 15, static_cast<sqlite3_int64>(limits.maxResultSize)) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 10, static_cast<sqlite3_int64>(advertisement.maxLiveSessions)) !=
+                SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 11, static_cast<sqlite3_int64>(limits.maxActiveExecutions)) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 12, static_cast<sqlite3_int64>(limits.maxQueuedTasks)) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 13, static_cast<sqlite3_int64>(limits.maxQueuedInputBytes)) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 14, static_cast<sqlite3_int64>(limits.maxInputBytes)) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 15, static_cast<sqlite3_int64>(limits.maxResultBytes)) != SQLITE_OK ||
             !StepDoneLocked(insert.get(), "写入插件实例") || !WriteOperationsLocked(instance)) {
             return false;
         }

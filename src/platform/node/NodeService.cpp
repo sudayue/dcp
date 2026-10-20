@@ -11,7 +11,7 @@
 #include <utility>
 
 #include "NodeDirectoryOwner.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/log/Log.h"
 
 namespace dcp {
@@ -201,7 +201,7 @@ NodeAdmission NodeService::CheckAdmission(const PluginSelection& selection, std:
     return m_owner->directory.CheckAdmission(selection, inputSize, m_options.clockNow());
 }
 
-std::vector<PluginDefinition> NodeService::ListPluginPublications() const
+std::vector<AvailablePluginPublication> NodeService::ListPluginPublications() const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     return m_owner->directory.ListPluginPublications(m_options.clockNow());

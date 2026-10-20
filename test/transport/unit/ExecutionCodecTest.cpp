@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "task_execution.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskExecution.h"
@@ -98,13 +99,13 @@ TEST(ExecutionCodecTest, EnumWritersRejectUnknownValuesRatherThanInventingAValid
         std::invalid_argument
     );
     PluginInstanceAdvertisement instance;
-    instance.advertisement.definition.operations.push_back({"solve", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    instance.advertisement.contract.operations.push_back({"solve", PayloadEncoding::kJson, PayloadEncoding::kJson});
     common::v12::PluginInstanceAdvertisement wire;
     for (const auto kind : {PluginOperationKind::kCompute, PluginOperationKind::kWorkflow}) {
-        instance.advertisement.definition.operations.front().kind = kind;
+        instance.advertisement.contract.operations.front().kind = kind;
         EXPECT_NO_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire));
     }
-    instance.advertisement.definition.operations.front().kind = static_cast<PluginOperationKind>(77);
+    instance.advertisement.contract.operations.front().kind = static_cast<PluginOperationKind>(77);
     EXPECT_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire), std::invalid_argument);
 }
 
@@ -140,12 +141,13 @@ execution_contract::ExecutionAssignment Assignment()
 
 common::v12::PluginInstanceAdvertisement InstanceAdvertisement()
 {
-    const PluginDefinition definition{
-        {"test.plugin", "1.0"}, "测试插件", {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}}, {}
-    };
+    const auto definition = test::MakePublication(
+        {"test.plugin", "1.0"}, "测试插件", {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}}
+    );
     common::v12::PluginInstanceAdvertisement wire;
     protocol::v12::WriteInstanceAdvertisement(
-        {GenerateUuidV4(), "127.0.0.1:9200", "编解码测试", {definition, {{{"solve", 1, 1}}, 1}}}, &wire
+        {GenerateUuidV4(), "127.0.0.1:9200", "编解码测试", test::ConfigureSingleOperation(definition, "solve", 1, 1)},
+        &wire
     );
     return wire;
 }
@@ -310,15 +312,13 @@ TEST(ExecutionCodecTest, ChildHeaderCarriesOnlyTargetParentReferenceAndDeadline)
 
 TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
 {
-    const PluginDefinition definition{
-        {"test.plugin", "1.0"}, "测试插件", {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}}, {}
-    };
+    const auto definition = test::MakePublication(
+        {"test.plugin", "1.0"}, "测试插件", {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}}
+    );
     common::v12::PluginInstanceAdvertisement wire;
     protocol::v12::WriteInstanceAdvertisement(
-        {Assignment().binding.pluginInstanceId,
-         "127.0.0.1:9200",
-         "编解码测试",
-         {definition, {{{definition.operations.front().name, 1, 1}}, 1}}},
+        {Assignment().binding.pluginInstanceId, "127.0.0.1:9200", "编解码测试",
+         test::ConfigureSingleOperation(definition, definition.contract.operations.front().name, 1, 1)},
         &wire
     );
     const auto* descriptor = wire.plugin().definition().GetDescriptor();
@@ -332,11 +332,53 @@ TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
     if (!decoded) {
         return;
     }
-    EXPECT_EQ(decoded->advertisement.definition, definition);
+    EXPECT_EQ(decoded->advertisement, test::ConfigureSingleOperation(definition, "solve", 1, 1));
     wire.mutable_plugin()->mutable_definition()->add_operations()->CopyFrom(wire.plugin().definition().operations(0));
     const auto duplicate = protocol::v12::ReadInstanceAdvertisement(wire, error);
     ASSERT_TRUE(duplicate);
     EXPECT_TRUE(duplicate->advertisement.Validate());
+}
+
+TEST(ExecutionCodecTest, RegistrationSeparatesPublishedProfileFromActualEnabledConfiguration)
+{
+    auto advertisement = test::MakePublication(
+        {"test.mixed", "1.0"}, "",
+        {{"calculate", PayloadEncoding::kProtobuf, PayloadEncoding::kBinary, PluginOperationKind::kCompute},
+         {"orchestrate", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}},
+        {8, 64, 1024 * 1024, 4096, 8192}
+    );
+    advertisement = test::ConfigureSingleOperation(std::move(advertisement), "orchestrate", 16, 32, 7);
+    advertisement.maxActiveExecutions = 2;
+    ASSERT_FALSE(advertisement.Validate());
+    const PluginInstanceAdvertisement original{GenerateUuidV4(), "127.0.0.1:9200", "实际能力测试", advertisement};
+    common::v12::PluginInstanceAdvertisement wire;
+    protocol::v12::WriteInstanceAdvertisement(original, &wire);
+    EXPECT_EQ(wire.plugin().definition().limits().max_running(), 8U);
+    EXPECT_EQ(wire.plugin().max_running(), 2U);
+    EXPECT_EQ(wire.plugin().max_live_sessions(), 7U);
+    EXPECT_EQ(wire.plugin().definition().operations_size(), 2);
+    ASSERT_EQ(wire.plugin().enabled_operations_size(), 1);
+    EXPECT_EQ(wire.plugin().enabled_operations(0).max_input_size(), 16U);
+    EXPECT_EQ(wire.plugin().enabled_operations(0).max_result_size(), 32U);
+    std::string error;
+    const auto decoded = protocol::v12::ReadInstanceAdvertisement(wire, error);
+    ASSERT_TRUE(decoded) << error;
+    ASSERT_FALSE(decoded->advertisement.Validate());
+    EXPECT_EQ(*decoded, original);
+    const auto* enabled = decoded->advertisement.FindOperation("orchestrate");
+    ASSERT_NE(enabled, nullptr);
+    EXPECT_EQ(enabled->operation.kind, PluginOperationKind::kWorkflow);
+    EXPECT_EQ(enabled->operation.inputEncoding, PayloadEncoding::kJson);
+    EXPECT_EQ(decoded->advertisement.FindOperation("calculate"), nullptr);
+}
+
+TEST(ExecutionCodecTest, EnabledNameMustResolveToOneCompletePublishedOperationDuringDecoding)
+{
+    auto wire = InstanceAdvertisement();
+    wire.mutable_plugin()->mutable_enabled_operations(0)->set_operation("not_published");
+    std::string error;
+    EXPECT_FALSE(protocol::v12::ReadInstanceAdvertisement(wire, error));
+    EXPECT_NE(error.find("完整发布合同"), std::string::npos);
 }
 
 TEST(ExecutionCodecTest, AdvertisementRejectsOversizedStringsBeforeConstructingBusinessValues)
@@ -382,7 +424,7 @@ TEST(ExecutionCodecTest, AdvertisementAcceptsMetadataAtEveryLengthLimit)
     const auto decoded = protocol::v12::ReadInstanceAdvertisement(wire, error);
     ASSERT_TRUE(decoded) << error;
     EXPECT_FALSE(decoded->advertisement.Validate());
-    EXPECT_EQ(decoded->advertisement.definition.displayName, definition->display_name());
+    EXPECT_EQ(decoded->advertisement.displayName, definition->display_name());
     EXPECT_EQ(decoded->rpcEndpoint, wire.endpoint());
     wire.set_endpoint(hostname + ":065535");
     EXPECT_FALSE(protocol::v12::ReadInstanceAdvertisement(wire, error));

@@ -471,7 +471,7 @@ void TaskCoordinator::Impl::BindCall(
     const auto& target = call->target;
     const std::string taskId = child ? child->taskId : root.rootTaskId;
     const auto task = root.tree.Find(taskId);
-    const auto& selectedRelease = target.descriptor.release;
+    const auto& selectedRelease = target.advertisement.contract.release;
     if (task == root.tree.End() || task->release != selectedRelease ||
         task->operation != platform::TaskOperation{operation.name, operation.kind}) {
         throw std::runtime_error("选择的发布和操作与已准入任务不符");
@@ -930,15 +930,14 @@ TaskStreamContract TaskCoordinator::Task::Contract() const
 {
     const auto& target = m_call->target;
     const auto& selected = m_call->boundMetadata.selection;
-    const auto* operation = FindPluginOperation(target.descriptor.operations, selected.operation);
-    const auto* capability = target.capabilities.FindOperation(selected.operation);
+    const auto* capability = target.advertisement.FindOperation(selected.operation);
     // Task 只能由目录成功预留创建；操作和能力在同一次选择中已经核对并冻结。
     return {
-        {m_call->boundMetadata.requestId, m_call->inputSize, capability->maxInputSize, capability->maxResultSize,
+        {m_call->boundMetadata.requestId, m_call->inputSize, capability->maxInputBytes, capability->maxResultBytes,
          m_call->deadline},
         selected,
-        operation->inputEncoding,
-        operation->outputEncoding,
+        capability->operation.inputEncoding,
+        capability->operation.outputEncoding,
         target.pluginInstanceId
     };
 }
@@ -1082,7 +1081,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
         const auto& selectedReservation = *call->reservation;
         call->target = selectedReservation.Target();
         call->inputSize = *inputSize;
-        const auto& operation = *FindPluginOperation(call->target.descriptor.operations, selected.operation);
+        const auto& operation = call->target.advertisement.FindOperation(selected.operation)->operation;
         {
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
             if (!parentFailure) {

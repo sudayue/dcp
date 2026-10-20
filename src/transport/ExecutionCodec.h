@@ -15,7 +15,7 @@
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionOutcome.h"
 #include "contracts/ExecutionState.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "plugin_registration_messages.pb.h"
 #include "task_execution.pb.h"
 #include "task_lifecycle.pb.h"

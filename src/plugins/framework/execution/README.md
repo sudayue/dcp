@@ -5,7 +5,7 @@ WorkflowRuntime 管理工作流会话、等待和恢复；两者共享 admission
 正式子调用由 TaskInvocationClient 和共用 TaskStream 交付本地结果，PluginTaskDelivery 接收直接指派任务并建立接收端。
 delivery 目录中的 PluginRuntimeRpc 注册任务接收、取消及真实执行状态查询服务。
 
-PluginRuntime 接管两类作者执行器并建立同实例唯一的 RuntimeAdmission、RuntimeActivity 和 ExecutionTracker，
+PluginRuntime 共享拥有完整 Plugin，使用同一控制块取得 Compute/Workflow 行为接口并建立同实例唯一的 RuntimeAdmission、RuntimeActivity 和 ExecutionTracker，
 向 Compute/Workflow 注入同一状态；宿主只提供冻结配置、停止信号及外部通信端口。通过 PrepareTask/Task::Execute 接管任务，
 完成统一交付 TaskOutcome。Workflow 子调用只使用 invokeTask，测试也通过同一接收工厂预留结果槽位。
 ExecutionTracker 只维护任务记录，退出租约由请求及真实尾部直接共享持有，不另建租约查询索引。
@@ -35,7 +35,7 @@ RequestStop 只关闭接纳并请求结束；WaitStopped 的成功才确认所�
 Compute 的等待包含其算法、完成捕获和线程；统一入口还等待请求尾部和退出事实被上游接管。
 宿主仍须独立排空流、子调用通信和作者后台资源；不能在算法或完成通知内等待自身。
 
-Compute/Workflow 从静态 enabledOperations 配置取得当前操作的固定结果上限，PluginExecutionBudget 只维护期限、绑定和生命周期。
+Compute/Workflow 从有效 EnabledOperation 配置取得当前操作的固定结果上限，PluginExecutionBudget 只维护期限、绑定和生命周期。
 子调用不携带结果接收预算；远端按自身固定操作上限返回，中间结果不受父最终结果上限限制。
 工作流结果槽在就绪时拥有 TaskOutcome，普通集合在父 activity 消费后保留完整 ExecutionOutcome，
 直至集合结果交还调用者。惰性窗口在同一派发和等待循环内逐项消费，消费者返回后先销毁剩余正文，
@@ -54,8 +54,9 @@ Compute/Workflow 从静态 enabledOperations 配置取得当前操作的固定�
 只有实际启用操作决定机制、会话上限、子调用窗口及连接要求；HostStatus 和登记从该配置投影。
 Runtime 建立同一状态并直接注入内部机制，不在自行装配后再用 SharesState/Supports 反推配置。
 Compute/Workflow 是 execution 内部机制，独立消费者测试仍可验证各自算法；独立机制入口的局部资源检查
-不定义另一套正式实例政策。作者后台资源排空操作和执行器一起由 Runtime 拥有，报告与算法排空后
-才按首次绝对期限执行；失败及异常保留对象，成功后不重复调用。
+不定义另一套正式实例政策。Runtime 共享拥有 Plugin 实体；后台资源直接由实体维护，
+报告与算法排空后 Generation 才调用 Plugin::DrainResourcesUntil，失败及异常保留整代。
+有效配置只保存在 PluginInstanceConfiguration.execution，登记广告不参与运行准入。
 
 Compute Finish、Workflow Run 各自规范化一次作者候选；上层根据冻结合同建立成功值，正文所有权转换直接移动字段。
 Workflow 在异常与结果规范化之后统一合并已观察到的子执行可能继续事实；父失败不能抹去该事实，

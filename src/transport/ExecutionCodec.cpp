@@ -308,12 +308,12 @@ ExecutionStateReadResult ReadExecutionStateResponse(
 }
 
 namespace {
-void WritePublication(const PluginDefinition& publication, common::v12::PluginPublication* output)
+void WritePublication(const PluginAdvertisement& publication, common::v12::PluginPublication* output)
 {
-    const auto& release = publication.release;
+    const auto& release = publication.contract.release;
 
-    const auto& operations = publication.operations;
-    const auto& capacity = publication.limits;
+    const auto& operations = publication.contract.operations;
+    const auto& capacity = publication.publishedLimits;
 
     output->Clear();
     output->set_plugin_id(release.pluginId);
@@ -336,14 +336,16 @@ void WritePublication(const PluginDefinition& publication, common::v12::PluginPu
         }
     }
     auto* limits = output->mutable_limits();
-    limits->set_max_running(capacity.maxRunning);
-    limits->set_max_queued(capacity.maxQueued);
-    limits->set_max_queued_size(capacity.maxQueuedSize);
-    limits->set_max_input_size(capacity.maxInputSize);
-    limits->set_max_result_size(capacity.maxResultSize);
+    limits->set_max_running(capacity.maxActiveExecutions);
+    limits->set_max_queued(capacity.maxQueuedTasks);
+    limits->set_max_queued_size(capacity.maxQueuedInputBytes);
+    limits->set_max_input_size(capacity.maxInputBytes);
+    limits->set_max_result_size(capacity.maxResultBytes);
 }
 
-std::optional<PluginDefinition> ReadPublicationFields(const common::v12::PluginPublication& input, std::string& error)
+std::optional<PluginAdvertisement> ReadPublicationFields(
+    const common::v12::PluginPublication& input, std::string& error
+)
 {
     error.clear();
     if (!input.has_limits() || static_cast<std::size_t>(input.operations_size()) > kMaxPluginOperationCount ||
@@ -365,16 +367,16 @@ std::optional<PluginDefinition> ReadPublicationFields(const common::v12::PluginP
             return std::nullopt;
         }
     }
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = input.plugin_id();
+    PluginAdvertisement descriptor;
+    descriptor.contract.release.pluginId = input.plugin_id();
     descriptor.displayName = input.display_name();
-    descriptor.release.version = input.version();
-    descriptor.limits.maxRunning = input.limits().max_running();
-    descriptor.limits.maxQueued = input.limits().max_queued();
-    descriptor.limits.maxQueuedSize = static_cast<std::size_t>(input.limits().max_queued_size());
-    descriptor.limits.maxInputSize = static_cast<std::size_t>(input.limits().max_input_size());
-    descriptor.limits.maxResultSize = static_cast<std::size_t>(input.limits().max_result_size());
-    descriptor.operations.reserve(static_cast<std::size_t>(input.operations_size()));
+    descriptor.contract.release.version = input.version();
+    descriptor.publishedLimits.maxActiveExecutions = input.limits().max_running();
+    descriptor.publishedLimits.maxQueuedTasks = input.limits().max_queued();
+    descriptor.publishedLimits.maxQueuedInputBytes = static_cast<std::size_t>(input.limits().max_queued_size());
+    descriptor.publishedLimits.maxInputBytes = static_cast<std::size_t>(input.limits().max_input_size());
+    descriptor.publishedLimits.maxResultBytes = static_cast<std::size_t>(input.limits().max_result_size());
+    descriptor.contract.operations.reserve(static_cast<std::size_t>(input.operations_size()));
     for (const auto& operation : input.operations()) {
         const auto inputEncoding = ReadPayloadEncoding(operation.input_encoding());
         const auto outputEncoding = ReadPayloadEncoding(operation.output_encoding());
@@ -389,7 +391,7 @@ std::optional<PluginDefinition> ReadPublicationFields(const common::v12::PluginP
             error = "插件操作执行类别未知";
             return std::nullopt;
         }
-        descriptor.operations.push_back(std::move(decoded));
+        descriptor.contract.operations.push_back(std::move(decoded));
     }
     return descriptor;
 }
@@ -397,17 +399,17 @@ std::optional<PluginDefinition> ReadPublicationFields(const common::v12::PluginP
 void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v12::PluginAdvertisement* output)
 {
     output->Clear();
-    WritePublication(advertisement.definition, output->mutable_definition());
-    const auto& operations = advertisement.capabilities.enabledOperations;
-    const auto maxLiveSessions = advertisement.capabilities.maxLiveSessions;
+    WritePublication(advertisement, output->mutable_definition());
+    const auto& operations = advertisement.enabledOperations;
+    const auto maxLiveSessions = advertisement.maxLiveSessions;
 
     output->set_max_live_sessions(maxLiveSessions);
-    output->set_max_running(advertisement.capabilities.maxRunning);
+    output->set_max_running(advertisement.maxActiveExecutions);
     for (const auto& capability : operations) {
         auto* encoded = output->add_enabled_operations();
-        encoded->set_operation(capability.operation);
-        encoded->set_max_input_size(capability.maxInputSize);
-        encoded->set_max_result_size(capability.maxResultSize);
+        encoded->set_operation(capability.operation.name);
+        encoded->set_max_input_size(capability.maxInputBytes);
+        encoded->set_max_result_size(capability.maxResultBytes);
     }
 }
 std::optional<PluginAdvertisement> ReadAdvertisement(const common::v12::PluginAdvertisement& input, std::string& error)
@@ -422,9 +424,9 @@ std::optional<PluginAdvertisement> ReadAdvertisement(const common::v12::PluginAd
         return std::nullopt;
     }
     PluginAdvertisement advertisement;
-    advertisement.definition = std::move(*definition);
-    advertisement.capabilities.maxLiveSessions = input.max_live_sessions();
-    advertisement.capabilities.maxRunning = input.max_running();
+    advertisement = std::move(*definition);
+    advertisement.maxLiveSessions = input.max_live_sessions();
+    advertisement.maxActiveExecutions = input.max_running();
     for (const auto& capability : input.enabled_operations()) {
         if (capability.operation().size() > kMaxPluginOperationNameBytes ||
             capability.max_input_size() > std::numeric_limits<std::size_t>::max() ||
@@ -432,8 +434,13 @@ std::optional<PluginAdvertisement> ReadAdvertisement(const common::v12::PluginAd
             error = "实例操作名称或容量超出本平台范围";
             return std::nullopt;
         }
-        advertisement.capabilities.enabledOperations.push_back(
-            {capability.operation(), static_cast<std::size_t>(capability.max_input_size()),
+        const auto* operation = FindPluginOperation(advertisement.contract.operations, capability.operation());
+        if (!operation) {
+            error = "实例启用操作不属于完整发布合同：" + capability.operation();
+            return std::nullopt;
+        }
+        advertisement.enabledOperations.push_back(
+            {*operation, static_cast<std::size_t>(capability.max_input_size()),
              static_cast<std::size_t>(capability.max_result_size())}
         );
     }

@@ -15,12 +15,13 @@
 #include <nlohmann/json.hpp>
 
 #include "ModelContract.h"
-#include "ModelExecutor.h"
 #include "ModelPackage.h"
+#include "ModelPlugin.h"
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
+#include "plugins/framework/api/PluginExecutionConfig.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
 #include "plugins/framework/application/PluginProcessMain.h"
@@ -40,7 +41,6 @@ DEFINE_int64(max_running, -1, "执行槽上限，-1 继承包声明；只能降�
 DEFINE_string(log_file, "plugins/model/logs/model.log", "运行日志文件路径");
 
 namespace {
-using dcp::plugin::LoadedPlugin;
 using dcp::plugin::ModelPackage;
 using nlohmann::json;
 
@@ -73,45 +73,33 @@ json PackageDescription(const ModelPackage& package)
     };
 }
 
-std::optional<LoadedPlugin> LoadModel(
+std::unique_ptr<dcp::plugin::ModelPlugin> CreateModel(
     const std::filesystem::path& modelDirectory, const std::filesystem::path& databasePath, const std::string& pluginId,
     std::string& error
 )
 {
     auto package = ModelPackage::Read(modelDirectory, error);
     if (!package) {
-        return std::nullopt;
+        return nullptr;
     }
     if (package->declaredIdentity && *package->declaredIdentity != pluginId) {
         error = "Model 包声明与明确选择的目录组合身份不一致";
-        return std::nullopt;
+        return nullptr;
     }
     auto identity = dcp::plugin::ResolvePluginRelease(databasePath, pluginId, package->externalVersion);
     if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
         error = "Model 发布身份解析失败：" + identity.message;
-        return std::nullopt;
+        return nullptr;
     }
     if (identity.release->adapter != "model") {
         error = "Model 宿主只允许装载 adapter=model 的登记发布";
-        return std::nullopt;
+        return nullptr;
     }
     auto& release = *identity.release;
-    dcp::PluginDefinition descriptor;
-    descriptor.release.pluginId = std::move(release.pluginId);
-    descriptor.displayName = std::move(release.displayName);
-    descriptor.release.version = std::move(release.version);
-    descriptor.operations = {
-        {std::string(dcp::plugin::kModelOperation), dcp::plugin::ModelEncoding(), dcp::plugin::ModelEncoding()}
-    };
-    descriptor.limits.maxRunning = package->maxRunning;
-    descriptor.limits.maxQueued = package->maxQueued;
-    descriptor.limits.maxInputSize = package->maxPayloadSize;
-    descriptor.limits.maxResultSize = package->maxResultSize;
-    auto executor = dcp::plugin::ModelExecutor::Load(*package, error);
-    if (!executor) {
-        return std::nullopt;
-    }
-    return LoadedPlugin{std::move(descriptor), std::move(executor)};
+    dcp::PluginRelease selected{std::move(release.pluginId), std::move(release.version)};
+    return std::make_unique<dcp::plugin::ModelPlugin>(
+        std::move(*package), std::move(selected), std::move(release.displayName)
+    );
 }
 
 dcp::plugin::PluginProcessOptions ProcessOptions()
@@ -192,15 +180,20 @@ int Run()
     const std::string pluginId(FLAGS_plugin_id);
     const std::filesystem::path database(FLAGS_plugin_db);
     if (FLAGS_verify) {
-        const auto loaded = LoadModel(directory, database, pluginId, error);
+        auto loaded = CreateModel(directory, database, pluginId, error);
         if (!loaded) {
             std::cerr << error << '\n';
             return 1;
         }
-        const auto& descriptor = loaded->descriptor;
+        dcp::plugin::PluginExecutionConfig configuration;
+        if (!loaded->InitializeResources(configuration, error)) {
+            std::cerr << error << '\n';
+            return 1;
+        }
+        const auto& contract = loaded->Contract();
         std::cout << json{{"valid", true},
-                          {"plugin_id", descriptor.release.pluginId},
-                          {"version", descriptor.release.version},
+                          {"plugin_id", contract.release.pluginId},
+                          {"version", contract.release.version},
                           {"adapter", "model"}}
                          .dump()
                   << '\n';
@@ -210,7 +203,7 @@ int Run()
     return dcp::plugin::RunPluginProcess(
         std::move(options),
         [directory, database, pluginId](std::string& failure) {
-            return LoadModel(directory, database, pluginId, failure);
+            return CreateModel(directory, database, pluginId, failure);
         },
         FLAGS_log_file
     );

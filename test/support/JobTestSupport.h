@@ -7,21 +7,22 @@
 
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionOutcome.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "platform/job/JobTypes.h"
 
 namespace dcp::test {
-inline PluginDefinition MakeJobDescriptor()
+inline PluginAdvertisement MakeJobDescriptor()
 {
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = "test.binary";
+    PluginAdvertisement descriptor;
+    descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
+    descriptor.contract.release.pluginId = "test.binary";
     descriptor.displayName = "二进制作业验证";
-    descriptor.release.version = "1.0";
-    descriptor.operations = {
+    descriptor.contract.release.version = "1.0";
+    descriptor.contract.operations = {
         {"binary.copy", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
     };
-    descriptor.limits.maxInputSize = 1024;
-    descriptor.limits.maxResultSize = 1024;
+    descriptor.publishedLimits.maxInputBytes = 1024;
+    descriptor.publishedLimits.maxResultBytes = 1024;
     return descriptor;
 }
 inline dcp::PreparedRootCall MakeJobInvocation(std::string bytes = "input", std::size_t budget = 32)
@@ -32,10 +33,10 @@ inline dcp::PreparedRootCall MakeJobInvocation(std::string bytes = "input", std:
     value.inputData = std::move(bytes);
     value.selected = {
         std::make_shared<const PluginReleaseSnapshot>(
-            PluginReleaseSnapshot{{descriptor.release.pluginId, descriptor.release}}
+            PluginReleaseSnapshot{{descriptor.contract.release.pluginId, descriptor.contract.release}}
         ),
-        {descriptor.release, "binary.copy"},
-        descriptor.operations.front(),
+        {descriptor.contract.release, "binary.copy"},
+        descriptor.contract.operations.front(),
         budget
     };
     value.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);

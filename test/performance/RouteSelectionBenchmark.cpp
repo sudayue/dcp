@@ -17,7 +17,7 @@
 #include "execution/PluginDirectory.h"
 #include "support/BenchmarkArguments.h"
 #include "support/ExecutionFixture.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 
 namespace {
 
@@ -26,7 +26,7 @@ using Clock = std::chrono::steady_clock;
 dcp::PluginInstanceAdvertisement MakeCommand(std::size_t instanceNumber, std::int64_t pluginId)
 {
     dcp::PluginInstanceAdvertisement command;
-    command.advertisement.definition = dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId));
+    command.advertisement = dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId));
     command.instanceId = "instance-" + std::to_string(instanceNumber);
     command.instanceName = "路由基准-" + std::to_string(instanceNumber);
     command.rpcEndpoint = "127.0.0.1:" + std::to_string(10000 + instanceNumber);

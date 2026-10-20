@@ -2,7 +2,7 @@
 add_library(dcp_model_adapter STATIC
     ModelPackage.cpp
     ModelLibrary.cpp
-    ModelExecutor.cpp
+    ModelPlugin.cpp
 )
 target_include_directories(dcp_model_adapter PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_model_adapter PUBLIC dcp_plugin_api

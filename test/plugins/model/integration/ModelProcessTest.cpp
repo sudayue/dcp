@@ -28,7 +28,7 @@
 
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "execution/ExecutionControlClient.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
@@ -44,7 +44,7 @@
 #include "plugins/model/ModelPackage.h"
 #include "projection/RuntimeDb.h"
 #include "support/InvocationTestSupport.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "support/PortUtils.h"
 #include "support/RootCallTestSupport.h"
 #include "task/TaskControlRpc.h"
@@ -479,13 +479,13 @@ protected:
         );
         const std::string sql = "INSERT INTO plugin_release VALUES('model.test.1','1.5','进程测试模型','1.5');";
         ASSERT_EQ(sqlite3_exec(database.get(), sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
-        m_descriptor.release = {"model.test.1", "1.5"};
-        m_descriptor.displayName = "进程测试模型";
-        m_descriptor.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
-        m_descriptor.limits.maxRunning = package->maxRunning;
-        m_descriptor.limits.maxQueued = package->maxQueued;
-        m_descriptor.limits.maxInputSize = package->maxPayloadSize;
-        m_descriptor.limits.maxResultSize = package->maxResultSize;
+        m_advertisement.contract.release = {"model.test.1", "1.5"};
+        m_advertisement.displayName = "进程测试模型";
+        m_advertisement.contract.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+        m_advertisement.publishedLimits.maxActiveExecutions = package->maxRunning;
+        m_advertisement.publishedLimits.maxQueuedTasks = package->maxQueued;
+        m_advertisement.publishedLimits.maxInputBytes = package->maxPayloadSize;
+        m_advertisement.publishedLimits.maxResultBytes = package->maxResultSize;
     }
 
     void Start(
@@ -617,7 +617,9 @@ protected:
     BoundExecution Invocation(std::string input) const
     {
         BoundExecution invocation;
-        invocation.assignment.selection.release = {m_descriptor.release.pluginId, m_descriptor.release.version};
+        invocation.assignment.selection.release = {
+            m_advertisement.contract.release.pluginId, m_advertisement.contract.release.version
+        };
         invocation.assignment.requestId = GenerateUuidV4();
         invocation.assignment.selection.operation = "model.invoke";
         invocation.input = payload::Payload(std::move(input));
@@ -657,7 +659,7 @@ protected:
     std::filesystem::path m_database;
     std::string m_endpoint;
     std::string m_instanceId;
-    PluginDefinition m_descriptor;
+    PluginAdvertisement m_advertisement;
     brpc::Channel m_channel;
     std::unique_ptr<ModelWorker> m_ownedWorker;
     ModelProcess m_process;
@@ -668,8 +670,8 @@ TEST_F(ModelProcessTest, StringRefExecutesThroughFormalBinaryWithExpectedPublica
 {
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestStringRef", "string_ref"));
     ASSERT_NO_FATAL_FAILURE(Start());
-    EXPECT_EQ(m_descriptor.release.pluginId, "model.test.1");
-    EXPECT_EQ(m_descriptor.release.version, "1.5");
+    EXPECT_EQ(m_advertisement.contract.release.pluginId, "model.test.1");
+    EXPECT_EQ(m_advertisement.contract.release.version, "1.5");
     const auto result = Execute(Invocation(R"({"value":7})"), m_instanceId);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(std::get<ExecutorSuccess>(result.value).result, R"({"echo":{"value":7}})");
@@ -680,7 +682,7 @@ TEST_F(ModelProcessTest, CstrExecutesThroughFormalBinary)
 {
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestCstr", "cstr"));
     ASSERT_NO_FATAL_FAILURE(Start());
-    EXPECT_EQ(m_descriptor.limits.maxQueued, 64U);
+    EXPECT_EQ(m_advertisement.publishedLimits.maxQueuedTasks, 64U);
     EXPECT_EQ(std::get<ExecutorSuccess>(Execute(Invocation("{}"), m_instanceId).value).result, R"({"echo":{}})");
 }
 

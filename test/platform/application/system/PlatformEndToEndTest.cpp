@@ -20,11 +20,12 @@
 
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 #include "node_control_v12.pb.h"
 #include "node_execution_v12.pb.h"
+#include "plugins/framework/api/PluginExecutor.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -118,7 +119,7 @@ public:
     }
     std::uint64_t reportSequence = 0;
     std::chrono::milliseconds probeDelay{0};
-    PluginDefinition descriptor = test::MakeJobDescriptor();
+    PluginAdvertisement descriptor = test::MakeJobDescriptor();
     std::string instanceId = GenerateUuidV4();
     std::string pluginInstanceId = GenerateUuidV4();
 
@@ -241,9 +242,16 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
     executionOptions.registration.heartbeatInterval = 100ms;
     PlatformApp execution(executionOptions);
     ASSERT_TRUE(execution.Start());
-    class Echo final : public plugin::PluginExecutor
+    class Echo final : public plugin::Plugin, public plugin::PluginExecutor
     {
     public:
+        Echo()
+            : plugin::Plugin(
+                  test::MakeJobDescriptor().contract, test::MakeJobDescriptor().displayName,
+                  test::MakeJobDescriptor().publishedLimits
+              )
+        {
+        }
         plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
             override
         {
@@ -255,9 +263,7 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
     options.advertiseEndpoint = options.listenEndpoint;
     options.platformEndpoint = executionOptions.rpcEndpoint;
     options.heartbeatInterval = 100ms;
-    plugin::PluginHostApp host(options, [](std::string&) {
-        return std::optional<plugin::LoadedPlugin>{{test::MakeJobDescriptor(), std::make_unique<Echo>()}};
-    });
+    plugin::PluginHostApp host(options, [](std::string&) { return std::make_unique<Echo>(); });
     std::string error;
     ASSERT_TRUE(host.Start(error)) << error;
     dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);

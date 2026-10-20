@@ -236,15 +236,15 @@ int *Build(int &value) {return &value;}
 
     def test_long_parameters_use_block_indent_and_preserve_short_signatures(self):
         source = """namespace dcp {
-execution_contract::ExecutionOutcome ModelExecutor::Execute(const ExecutionRequest& request, const PluginExecutionContext& context);
-execution_contract::ExecutionOutcome ModelExecutor::Execute(const ExecutionRequest& request, const PluginExecutionContext& context) { return Invoke(request, context); }
+execution_contract::ExecutionOutcome ModelPlugin::Execute(const ExecutionRequest& request, const PluginExecutionContext& context);
+execution_contract::ExecutionOutcome ModelPlugin::Execute(const ExecutionRequest& request, const PluginExecutionContext& context) { return Invoke(request, context); }
 void Run() { Dispatch(longRequestIdentity, longExecutionContext, maximumAcceptedInputByteBudget, maximumAcceptedResultByteBudget, configuredTotalDeadline); auto values = std::vector<std::string>{firstLongConfigurationEntry, secondLongConfigurationEntry, thirdLongConfigurationEntry, fourthLongConfigurationEntry}; }
 int Add(int a, int b) { return a+b; }
 }
 """
         command = ["clang-format-18", f"--style=file:{ROOT / '.clang-format'}"]
         result = subprocess.run(command, input=source, capture_output=True, text=True, check=True).stdout
-        signature = ("execution_contract::ExecutionOutcome ModelExecutor::Execute(\n"
+        signature = ("execution_contract::ExecutionOutcome ModelPlugin::Execute(\n"
                      "    const ExecutionRequest& request, const PluginExecutionContext& context\n")
         self.assertIn(signature + ");", result)
         self.assertIn(signature + ")\n{", result)

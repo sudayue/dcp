@@ -15,13 +15,14 @@
 
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/api/PluginExecutor.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "support/PortUtils.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
@@ -36,9 +37,13 @@ namespace {
 using namespace std::chrono_literals;
 using Json = nlohmann::json;
 
-class Echo final : public plugin::PluginExecutor
+class Echo final : public plugin::Plugin, public plugin::PluginExecutor
 {
 public:
+    explicit Echo(PluginAdvertisement publication)
+        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
+    {
+    }
     dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
         override
     {
@@ -60,11 +65,12 @@ struct BlockedCompute
         }
     }
 };
-class NonCooperativeEcho final : public plugin::PluginExecutor
+class NonCooperativeEcho final : public plugin::Plugin, public plugin::PluginExecutor
 {
 public:
-    explicit NonCooperativeEcho(std::shared_ptr<BlockedCompute> blocked)
-        : m_blocked(std::move(blocked))
+    NonCooperativeEcho(PluginAdvertisement publication, std::shared_ptr<BlockedCompute> blocked)
+        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
+        , m_blocked(std::move(blocked))
     {
     }
     dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
@@ -103,11 +109,12 @@ protected:
 
     void Exercise(PlatformApp& control, const PlatformOptions& options, const std::string& executionEndpoint)
     {
-        PluginDefinition descriptor;
-        descriptor.release.pluginId = "test.platform";
+        PluginAdvertisement descriptor;
+        descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
+        descriptor.contract.release.pluginId = "test.platform";
         descriptor.displayName = "平台行为测试";
-        descriptor.release.version = "1.0";
-        descriptor.operations = {
+        descriptor.contract.release.version = "1.0";
+        descriptor.contract.operations = {
             {"echo", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
         };
         plugin::PluginProcessOptions pluginOptions;
@@ -117,7 +124,7 @@ protected:
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
         plugin::PluginHostApp host(pluginOptions, [descriptor](std::string&) {
-            return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<Echo>()}};
+            return std::make_unique<Echo>(descriptor);
         });
         std::string error;
         ASSERT_TRUE(host.Start(error)) << error;
@@ -170,11 +177,12 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     std::string error;
     ASSERT_TRUE(app.Start(error));
     const auto firstInstance = app.InstanceId();
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = "test.blocked";
+    PluginAdvertisement descriptor;
+    descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
+    descriptor.contract.release.pluginId = "test.blocked";
     descriptor.displayName = "实际退出测试";
-    descriptor.release.version = "1.0.0";
-    descriptor.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+    descriptor.contract.release.version = "1.0.0";
+    descriptor.contract.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     plugin::PluginProcessOptions process;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.advertiseEndpoint = process.listenEndpoint;
@@ -183,7 +191,7 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     process.executionTimeout = 0ms;
     auto blocked = std::make_shared<BlockedCompute>();
     plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) {
-        return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<NonCooperativeEcho>(blocked)}};
+        return std::make_unique<NonCooperativeEcho>(descriptor, blocked);
     });
     struct ReleaseGate
     {
@@ -246,11 +254,12 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     auto executionOptions = Options(PlatformRole::kExecution);
     executionOptions.controlEndpoint = controlOptions.rpcEndpoint;
     executionOptions.shutdownTimeout = 50ms;
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = "test.start.rollback";
+    PluginAdvertisement descriptor;
+    descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
+    descriptor.contract.release.pluginId = "test.start.rollback";
     descriptor.displayName = "启动回滚实际退出测试";
-    descriptor.release.version = "1.0.0";
-    descriptor.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+    descriptor.contract.release.version = "1.0.0";
+    descriptor.contract.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     plugin::PluginProcessOptions process;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.advertiseEndpoint = process.listenEndpoint;
@@ -259,7 +268,7 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     process.executionTimeout = 0ms;
     auto blocked = std::make_shared<BlockedCompute>();
     plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) {
-        return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<NonCooperativeEcho>(blocked)}};
+        return std::make_unique<NonCooperativeEcho>(descriptor, blocked);
     });
     bool entered = false;
     std::future<test::HttpCallResult> invocation;
@@ -419,11 +428,12 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
 
 TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDeclarationChanges)
 {
-    PluginDefinition definition;
-    definition.release = {"test.registration", "1.0"};
+    PluginAdvertisement definition;
+    definition.publishedLimits = test::kTestPublishedLimits;
+    definition.contract.release = {"test.registration", "1.0"};
     definition.displayName = "主动登记";
-    definition.operations = {{"echo", PayloadEncoding::kJson, PayloadEncoding::kJson}};
-    const PluginCapabilities capabilities{{{"echo", 1024, 1024}}, 1};
+    definition.contract.operations = {{"echo", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+    const auto capabilities = test::ConfigureSingleOperation(definition, "echo", 1024, 1024);
     const auto pluginInstance = GenerateUuidV4();
     // 端点没有监听程序；登记只能依据声明提交，不能向插件发起反向核验。
     const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -434,8 +444,7 @@ TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDe
     ASSERT_TRUE(app.Start(error)) << error;
     const auto platformInstance = app.InstanceId();
     const PluginRegistrationClientOptions client{options.rpcEndpoint, 2000};
-    const auto transport =
-        PreparePluginRegistration(client, {pluginInstance, endpoint, "主动登记", {definition, capabilities}});
+    const auto transport = PreparePluginRegistration(client, {pluginInstance, endpoint, "主动登记", capabilities});
     const auto registered = transport.registerPlugin();
     ASSERT_TRUE(registered.transportSucceeded) << registered.message;
     ASSERT_TRUE(registered.accepted) << registered.message;
@@ -446,16 +455,17 @@ TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDe
 
     auto changed = definition;
     changed.displayName = "改变冻结描述";
-    const auto rejected = PreparePluginRegistration(
-                              client, {pluginInstance, endpoint, "主动登记", {changed, capabilities}}
-    ).registerPlugin();
+    const auto rejected =
+        PreparePluginRegistration(
+            client, {pluginInstance, endpoint, "主动登记", test::ConfigureSingleOperation(changed, "echo", 1024, 1024)}
+        )
+            .registerPlugin();
     ASSERT_TRUE(rejected.transportSucceeded) << rejected.message;
     EXPECT_FALSE(rejected.accepted);
     EXPECT_FALSE(rejected.message.empty());
     const auto heartbeat =
-        PreparePluginRegistration(
-            client, {pluginInstance, endpoint, "续租测试", {definition, test::EnabledCapabilities(definition)}}
-        ).heartbeat();
+        PreparePluginRegistration(client, {pluginInstance, endpoint, "续租测试", test::EnableAllOperations(definition)})
+            .heartbeat();
     EXPECT_TRUE(heartbeat.transportSucceeded);
     EXPECT_TRUE(heartbeat.accepted);
 

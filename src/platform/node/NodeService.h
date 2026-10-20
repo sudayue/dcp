@@ -28,7 +28,7 @@
 #include "NodeOptions.h"
 #include "NodeReservation.h"
 #include "NodeTypes.h"
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 
 namespace dcp {
 
@@ -38,7 +38,7 @@ namespace dcp {
  * @brief Master 侧 Worker 状态权威
  *
  * 收敛 Worker 目录（instance_id fencing、心跳 TTL、路由索引）、路由选择策略和实例失效。
- * 维护精确发布的实时可用性与负载，并聚合完整 PluginDefinition 供发现和选择。
+ * 维护精确发布的实时可用性与负载，并聚合完整 PluginContract 供发现和选择。
  */
 class NodeService final
 {
@@ -89,7 +89,7 @@ public:
     /** @brief 查询精确合同及单实例输入容量；不预留执行槽位。 */
     NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputSize) const;
     /** @brief 聚合在线实例实际启用的注册操作，保留独立发布及容量配置。 */
-    std::vector<PluginDefinition> ListPluginPublications() const;
+    std::vector<AvailablePluginPublication> ListPluginPublications() const;
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases() const;
     /** @brief 同一同步边界准备根选择与结果预算，不预留资源。 */
     std::variant<RootSelection, RootSelectionFailure> PrepareRoot(

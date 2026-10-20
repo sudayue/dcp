@@ -19,10 +19,10 @@
 
 namespace dcp::plugin {
 PluginHostGeneration::PluginHostGeneration(
-    const PluginProcessOptions& options, const PluginLoader& loader, std::shared_ptr<PluginShutdown> shutdown
+    const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
 )
     : m_options(options)
-    , m_loader(loader)
+    , m_creator(creator)
     , m_shutdown(std::move(shutdown))
 {
 }
@@ -37,21 +37,30 @@ PluginHostGeneration::~PluginHostGeneration()
 }
 bool PluginHostGeneration::Start(std::string& error)
 {
-    auto loaded = m_loader(error);
-    if (!loaded || (!loaded->executor && !loaded->workflow)) {
+    m_plugin = m_creator(error);
+    if (!m_plugin) {
         if (error.empty()) {
-            error = "插件加载器未交付执行器";
+            error = "插件创建规则未交付实体";
         }
         return false;
     }
-    auto configuration = PreparePluginInstance(std::move(loaded->descriptor), m_options, GenerateUuidV4());
-    const bool enablesWorkflow = configuration.Enables(PluginOperationKind::kWorkflow);
-    const auto& limits = configuration.limits;
+    auto configuration = PreparePluginInstance(*m_plugin, m_options, GenerateUuidV4());
+    // 从这一刻开始，初始化失败或抛出也由本代保存并排空部分资源。
+    if (!m_plugin->InitializeResources(configuration.execution, error)) {
+        if (error.empty()) {
+            error = "插件资源初始化失败";
+        }
+        return false;
+    }
+    const auto& execution = configuration.execution;
+    const bool enablesWorkflow = execution.Enables(PluginOperationKind::kWorkflow);
     storage::FileStoreOptions fileOptions;
     fileOptions.directory = m_options.payloadDirectory / configuration.instanceId;
     fileOptions.cleanupInactiveGenerations = true;
     fileOptions.maxTotalSize = m_options.maxPayloadCacheSize;
-    fileOptions.maxFileSize = std::max(limits.maxInputSize, limits.maxResultSize);
+    // 同一缓存还接管远端子操作结果，不能用父操作的输入/最终结果预算限制它。
+    // 每次根/子结果接纳仍按所属操作及集合预算检查，共享缓存另受总额约束。
+    fileOptions.maxFileSize = m_options.maxPayloadCacheSize;
     m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
     TaskStreamOptions streamOptions;
     streamOptions.files = m_files;
@@ -59,9 +68,9 @@ bool PluginHostGeneration::Start(std::string& error)
     // 最终配置已限定窗口为 1024、会话为 65536；支持平台的 size_t 可容纳该乘积。
     std::size_t streamsPerTask = 1;
     if (enablesWorkflow) {
-        streamsPerTask += configuration.maxCallWindow;
+        streamsPerTask += execution.maxCallWindow;
     }
-    streamOptions.maxSessions = configuration.advertisement.capabilities.maxLiveSessions * streamsPerTask;
+    streamOptions.maxSessions = execution.maxLiveSessions * streamsPerTask;
     streamOptions.maxOutgoingSize = m_options.maxPayloadCacheSize;
     m_streams = std::make_shared<TaskStream>(std::move(streamOptions));
     if (!m_options.platformEndpoint.empty()) {
@@ -73,7 +82,6 @@ bool PluginHostGeneration::Start(std::string& error)
     runtime.configuration = std::move(configuration);
     runtime.shutdown = m_shutdown;
     runtime.files = m_files;
-    runtime.drainOwnedResources = std::move(loaded->drainOwnedResources);
     if (m_nodeClient) {
         runtime.authorize = [client = m_nodeClient](
                                 const execution_contract::ExecutionReference& reference, auto& deadline
@@ -90,8 +98,7 @@ bool PluginHostGeneration::Start(std::string& error)
             );
         };
     }
-    m_runtime =
-        std::make_unique<PluginRuntime>(std::move(loaded->executor), std::move(loaded->workflow), std::move(runtime));
+    m_runtime = std::make_unique<PluginRuntime>(m_plugin, std::move(runtime));
     m_endpoint = std::make_unique<PluginTaskEndpoint>(*m_runtime, m_streams, m_options, m_shutdown);
     if (!m_endpoint->Start(error)) {
         return false;
@@ -106,7 +113,7 @@ bool PluginHostGeneration::Start(std::string& error)
         instance.instanceId = frozen.instanceId;
         instance.rpcEndpoint = m_options.advertiseEndpoint;
         instance.instanceName = frozen.instanceName;
-        instance.advertisement = frozen.advertisement;
+        instance.advertisement = m_runtime->Advertisement();
         auto transport = PreparePluginRegistration(std::move(client), std::move(instance));
         RegistrationSessionOptions registration;
         registration.heartbeatInterval = m_options.heartbeatInterval;
@@ -156,6 +163,14 @@ bool PluginHostGeneration::Drain()
     };
     bool clean = !m_streams || m_streams->WaitDrained(remaining());
     clean = (!m_runtime || m_runtime->WaitStopped()) && clean;
+    if (clean && m_plugin && !m_pluginResourcesDrained) {
+        try {
+            m_pluginResourcesDrained = m_plugin->DrainResourcesUntil(deadline);
+        } catch (...) {
+            m_pluginResourcesDrained = false;
+        }
+        clean = m_pluginResourcesDrained;
+    }
     clean = (!m_endpoint || m_endpoint->WaitDrained(remaining())) && clean;
     if (m_nodeClient) {
         if (clean) {
@@ -207,9 +222,6 @@ bool PluginHostGeneration::Drain()
 PluginHostStatus PluginHostGeneration::Status() const
 {
     const auto& configuration = m_runtime->Configuration();
-    return {
-        configuration.advertisement.definition, configuration.instanceId, configuration.instanceName,
-        configuration.advertisement.capabilities
-    };
+    return {m_runtime->Advertisement(), configuration.instanceId, configuration.instanceName};
 }
 }  // namespace dcp::plugin

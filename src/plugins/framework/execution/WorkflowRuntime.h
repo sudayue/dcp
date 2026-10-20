@@ -15,6 +15,7 @@
 #include "RuntimeActivity.h"
 #include "RuntimeAdmission.h"
 #include "contracts/ExecutionCall.h"
+#include "contracts/PluginRegistration.h"
 #include "plugins/framework/api/WorkflowContext.h"
 #include "transport/TaskExecution.h"
 
@@ -28,7 +29,7 @@ struct WorkflowRuntimeOptions
         invokeTask;
     std::shared_ptr<storage::FileStore> files;
     /// 生产装配的固定操作容量；独立机制消费者为空时使用本机制固定总上限。
-    std::vector<PluginOperationCapability> enabledOperations;
+    std::vector<EnabledOperation> enabledOperations;
     std::size_t maxLiveSessions = 64;
     std::shared_ptr<RuntimeAdmission> admission;
     std::size_t maxInputSize = 16 * 1024 * 1024;  ///< 单次根输入容量上限，单位字节。
@@ -62,7 +63,7 @@ public:
 
     /** @brief app 在注册前注入调用端口；activity 与同步 Compute Runtime 共享。 */
     WorkflowRuntime(
-        std::unique_ptr<PluginWorkflowExecutor> executor, std::shared_ptr<RuntimeActivity> activity,
+        std::shared_ptr<PluginWorkflowExecutor> executor, std::shared_ptr<RuntimeActivity> activity,
         WorkflowRuntimeOptions options
     );
     ~WorkflowRuntime();

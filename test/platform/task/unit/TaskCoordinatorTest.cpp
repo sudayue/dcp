@@ -22,7 +22,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeService.h"
 #include "platform/task/TaskTypes.h"
@@ -89,12 +89,13 @@ protected:
         m_nodes = std::make_unique<NodeService>(NodeServiceOptions{});
         ASSERT_TRUE(m_nodes->Start());
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kDirectoryStarted) << "故意中断夹具装配";
-        m_descriptor.release.pluginId = "test.task";
+        m_descriptor.publishedLimits = test::kTestPublishedLimits;
+        m_descriptor.contract.release.pluginId = "test.task";
         m_descriptor.displayName = "任务授权测试";
-        m_descriptor.release.version = "1.0.0";
-        m_descriptor.limits.maxRunning = 64;
+        m_descriptor.contract.release.version = "1.0.0";
+        m_descriptor.publishedLimits.maxActiveExecutions = 64;
         constexpr auto schema = execution_contract::PayloadEncoding::kJson;
-        m_descriptor.operations = {
+        m_descriptor.contract.operations = {
             {"workflow", schema, schema, PluginOperationKind::kWorkflow},
             {"compute", schema, schema, PluginOperationKind::kCompute},
             {"compute_other", schema, schema, PluginOperationKind::kCompute}
@@ -143,7 +144,9 @@ protected:
     RootInput Invocation(const std::string& operation)
     {
         RootInput value;
-        value.selected.selection.release = {m_descriptor.release.pluginId, m_descriptor.release.version};
+        value.selected.selection.release = {
+            m_descriptor.contract.release.pluginId, m_descriptor.contract.release.version
+        };
         value.requestId = GenerateUuidV4();
         value.selected.selection.operation = operation;
         value.selected.maxResultSize = 64 * 1024 * 1024;
@@ -200,7 +203,7 @@ protected:
         ExecuteRoot(id, std::move(invocation), [](ExecutionOutcome) {});
         ASSERT_EQ(m_issued.size(), 1U);
     }
-    void RegisterExternal(const PluginDefinition& descriptor, std::uint64_t sequence = 1)
+    void RegisterExternal(const PluginAdvertisement& descriptor, std::uint64_t sequence = 1)
     {
         const std::string endpoint = "127.0.0.1:9502";
         const std::string node = "00000000-0000-4000-8000-000000000010";
@@ -235,7 +238,7 @@ protected:
     bool LimitInstanceComputeCapacity()
     {
         auto advertisement = test::AdvertisePublication(m_descriptor);
-        advertisement.capabilities.maxRunning = 1;
+        advertisement.maxActiveExecutions = 1;
         // 运行能力在进程实例内冻结，测试较小配置时登记一个新的实例。
         m_pluginId = GenerateUuidV4();
         return m_nodes
@@ -247,7 +250,9 @@ protected:
     TaskReport DeliveredChild()
     {
         return {
-            TaskDelivered{execution_contract::PayloadEncoding::kJson, 1, {m_descriptor.release, "compute", m_pluginId}},
+            TaskDelivered{
+                execution_contract::PayloadEncoding::kJson, 1, {m_descriptor.contract.release, "compute", m_pluginId}
+            },
             "子结果已交付"
         };
     }
@@ -259,7 +264,7 @@ protected:
     std::string m_endpoint = "127.0.0.1:9500";
     std::string m_nodeId = GenerateUuidV4();
     std::string m_pluginId = GenerateUuidV4();
-    PluginDefinition m_descriptor;
+    PluginAdvertisement m_descriptor;
     std::filesystem::path m_directory;
     std::unique_ptr<NodeService> m_nodes;
     std::unique_ptr<TaskCoordinator> m_tasks;
@@ -310,7 +315,7 @@ TEST_F(TaskCoordinatorTest, RootMetadataAdmissionRechecksInputLengthBeforeCreati
     auto admission = PrepareRootAdmission(*m_nodes, input, TaskTimePoint::clock::now() + 2s);
     const auto id = GenerateUuidV4();
     // 不构造超大正文；任务边界必须使用调用方已拥有正文的准确长度。
-    admission.inputSize = m_descriptor.limits.maxInputSize + 1;
+    admission.inputSize = m_descriptor.publishedLimits.maxInputBytes + 1;
     const auto failure = m_tasks->AdmitRoot(id, admission);
     ASSERT_TRUE(failure);
     EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kUnavailable);
@@ -388,7 +393,8 @@ TEST_F(TaskCoordinatorTest, AdmissionCancellationAfterReservationPreventsBinding
     EXPECT_TRUE(m_issued.empty());
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 0U);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
-    EXPECT_TRUE(std::holds_alternative<NodeReservation>(m_nodes->ReserveNode({m_descriptor.release, "compute_other"}, 0)
+    EXPECT_TRUE(std::holds_alternative<NodeReservation>(
+        m_nodes->ReserveNode({m_descriptor.contract.release, "compute_other"}, 0)
     ));
     m_tasks->FinishRoot(id);
 }
@@ -423,8 +429,8 @@ TEST_F(TaskCoordinatorTest, WorkflowSessionHardLimitRejectsChildInsteadOfWaiting
 {
     auto advertisement = test::AdvertisePublication(m_descriptor);
     m_pluginId = GenerateUuidV4();
-    advertisement.capabilities.maxRunning = 1;
-    advertisement.capabilities.maxLiveSessions = 2;
+    advertisement.maxActiveExecutions = 1;
+    advertisement.maxLiveSessions = 2;
     ASSERT_TRUE(
         m_nodes
             ->ApplyReleaseReport(
@@ -516,10 +522,10 @@ TEST_F(TaskCoordinatorTest, CancellingRootBeforePreparedChildBeginsCannotForward
 TEST_F(TaskCoordinatorTest, ChildUsesFixedInstanceLimitsDespiteSmallerParentFinalResultReservation)
 {
     auto advertisement = test::AdvertisePublication(m_descriptor);
-    for (auto& operation : advertisement.capabilities.enabledOperations) {
-        if (operation.operation == "compute") {
-            operation.maxInputSize = 128;
-            operation.maxResultSize = 1024;
+    for (auto& operation : advertisement.enabledOperations) {
+        if (operation.operation.name == "compute") {
+            operation.maxInputBytes = 128;
+            operation.maxResultBytes = 1024;
         }
     }
     m_pluginId = GenerateUuidV4();
@@ -546,10 +552,10 @@ TEST_F(TaskCoordinatorTest, ChildUsesFixedInstanceLimitsDespiteSmallerParentFina
     EXPECT_EQ(contract.request.inputSize, 64U);
     EXPECT_EQ(contract.request.maxInputSize, 128U);
     EXPECT_EQ(contract.request.maxResultSize, 1024U);
-    EXPECT_EQ(task->Target().descriptor.limits.maxResultSize, 64U * 1024 * 1024);
+    EXPECT_EQ(task->Target().advertisement.publishedLimits.maxResultBytes, 64U * 1024 * 1024);
     ASSERT_TRUE(task->Begin());
     task->Complete(
-        {TaskDelivered{PayloadEncoding::kJson, 512, {m_descriptor.release, "compute", m_pluginId}},
+        {TaskDelivered{PayloadEncoding::kJson, 512, {m_descriptor.contract.release, "compute", m_pluginId}},
          "子结果大于父最终结果预留，仍符合自己的固定操作容量"}
     );
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 2U);
@@ -584,16 +590,16 @@ TEST_F(TaskCoordinatorTest, RegisteredComputeCanBeRootAndStillCannotCreateChildr
 TEST_F(TaskCoordinatorTest, RegisteredCrossPluginOperationsNeedNoDependencyDeclaration)
 {
     auto external = m_descriptor;
-    external.release.pluginId = "test.other";
+    external.contract.release.pluginId = "test.other";
     RegisterExternal(external);
     StartRoot();
     for (const auto* operation : {"compute", "compute_other"}) {
         auto child = ChildMetadata();
-        child.operation = {external.release.pluginId, operation};
+        child.operation = {external.contract.release.pluginId, operation};
         auto prepared = m_tasks->PrepareChildTask(child);
         ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
         const auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
-        EXPECT_EQ(task->Metadata().selection.release, external.release);
+        EXPECT_EQ(task->Metadata().selection.release, external.contract.release);
         EXPECT_EQ(task->Metadata().selection.operation, operation);
     }
     EXPECT_EQ(m_issued.size(), 1U);
@@ -602,19 +608,19 @@ TEST_F(TaskCoordinatorTest, RegisteredCrossPluginOperationsNeedNoDependencyDecla
 TEST_F(TaskCoordinatorTest, CrossPluginOperationReusesRootSnapshotWithoutVersionFallback)
 {
     auto external = m_descriptor;
-    external.release.pluginId = "test.other";
+    external.contract.release.pluginId = "test.other";
     RegisterExternal(external);
     StartRoot();
     auto child = ChildMetadata();
-    child.operation = {external.release.pluginId, "compute"};
+    child.operation = {external.contract.release.pluginId, "compute"};
     auto prepared = m_tasks->PrepareChildTask(child);
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
-    EXPECT_EQ(task->Metadata().selection.release, external.release);
+    EXPECT_EQ(task->Metadata().selection.release, external.contract.release);
     task.reset();
     auto changed = external;
-    changed.release.version = "2.0.0";
-    changed.release.version += "+other";
+    changed.contract.release.version = "2.0.0";
+    changed.contract.release.version += "+other";
     RegisterExternal(changed, 2);
     auto unavailable = m_tasks->PrepareChildTask(child);
     ASSERT_TRUE(std::holds_alternative<TaskReport>(unavailable));

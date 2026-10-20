@@ -363,13 +363,13 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
             );
             release = std::prev(releases.end());
         }
-        const auto& limits = descriptor.limits;
+        const auto& limits = descriptor.publishedLimits;
         (*release)["capacity_profiles"].push_back(
-            {{"max_running", limits.maxRunning},
-             {"max_queued", limits.maxQueued},
-             {"max_queued_size", limits.maxQueuedSize},
-             {"max_input_size", limits.maxInputSize},
-             {"max_result_size", limits.maxResultSize}}
+            {{"max_running", limits.maxActiveExecutions},
+             {"max_queued", limits.maxQueuedTasks},
+             {"max_queued_size", limits.maxQueuedInputBytes},
+             {"max_input_size", limits.maxInputBytes},
+             {"max_result_size", limits.maxResultBytes}}
         );
     }
     if (!pluginId.empty()) {

@@ -1,6 +1,6 @@
 #include "infra/identity/Uuid.h"
 #include "support/PluginAuthorizationTestNode.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "transport/TaskExecution.h"
 /** @file PluginHostLifecycleTest.cpp
  * @brief 组合宿主的真实 RPC、容量覆盖、失败回滚与停止重入验证。
@@ -24,12 +24,16 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "../PluginTestFixture.h"
 #include "contracts/PluginContract.h"
 #include "plugin_registration_service.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
+#include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
+#include "transport/TaskStream.h"
+#include "workflow.pb.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
@@ -65,15 +69,15 @@ PluginProcessOptions Options()
     return options;
 }
 
-PluginDefinition Descriptor()
+PluginAdvertisement Descriptor()
 {
-    PluginDefinition descriptor;
-    descriptor.release.pluginId = "test.echo";
+    PluginAdvertisement descriptor;
+    descriptor.contract.release.pluginId = "test.echo";
     descriptor.displayName = "回显插件";
 
-    descriptor.release.version = "1.0";
-    descriptor.operations = {{"echo.copy", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
-    descriptor.limits = {1, 8, 8192, 1024, 1024};
+    descriptor.contract.release.version = "1.0";
+    descriptor.contract.operations = {{"echo.copy", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
+    descriptor.publishedLimits = {1, 8, 8192, 1024, 1024};
     return descriptor;
 }
 
@@ -116,20 +120,22 @@ private:
     std::shared_ptr<ExecutionGate> m_gate;
 };
 
-PluginLoader Loader(
-    std::atomic<int>& loads, PluginDefinition descriptor = Descriptor(), std::shared_ptr<ExecutionGate> gate = {}
+PluginCreator Loader(
+    std::atomic<int>& loads, PluginAdvertisement descriptor = Descriptor(), std::shared_ptr<ExecutionGate> gate = {}
 )
 {
     return [&loads, descriptor = std::move(descriptor), gate = std::move(gate)](std::string&) {
         ++loads;
-        return std::optional<LoadedPlugin>(LoadedPlugin{descriptor, std::make_unique<HostEchoExecutor>(gate)});
+        return std::make_unique<test_fixture::PluginEntity>(descriptor, std::make_shared<HostEchoExecutor>(gate));
     };
 }
 
 ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostStatus& status)
 {
     dcp::BoundExecution invocation;
-    invocation.assignment.selection.release = {status.descriptor.release.pluginId, status.descriptor.release.version};
+    invocation.assignment.selection.release = {
+        status.advertisement.contract.release.pluginId, status.advertisement.contract.release.version
+    };
     invocation.assignment.requestId = "host-request";
     invocation.assignment.selection.operation = "echo.copy";
     invocation.input = payload::Payload("opaque");
@@ -150,7 +156,7 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     }
     EXPECT_TRUE(AuthorizationNode().WaitReported(reports));
     auto& success = std::get<TaskSuccess>(outcome.value);
-    auto bytes = std::move(success.result).TakeBytes(status.policy.enabledOperations.front().maxResultSize);
+    auto bytes = std::move(success.result).TakeBytes(status.advertisement.enabledOperations.front().maxResultBytes);
     if (const auto* failure = std::get_if<storage::FileFailure>(&bytes)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
     }
@@ -196,20 +202,21 @@ TEST(PluginHostLifecycleTest, DisabledLoadedWorkflowDoesNotChangeStandaloneCompu
     std::atomic<int> unusedDestroyed{0};
     PluginHostApp app(options, [&](std::string&) {
         auto definition = Descriptor();
-        definition.operations.push_back(
+        definition.contract.operations.push_back(
             {"echo.workflow", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf, PluginOperationKind::kWorkflow}
         );
-        LoadedPlugin loaded{std::move(definition), std::make_unique<HostEchoExecutor>()};
-        loaded.workflow = std::make_unique<UnusedWorkflow>(unusedDestroyed);
-        return std::optional<LoadedPlugin>(std::move(loaded));
+        return std::make_unique<test_fixture::PluginEntity>(
+            std::move(definition), std::make_shared<HostEchoExecutor>(),
+            std::make_shared<UnusedWorkflow>(unusedDestroyed)
+        );
     });
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
     ASSERT_TRUE(app.Status());
-    EXPECT_EQ(app.Status()->policy.maxLiveSessions, 9U);
-    EXPECT_EQ(app.Status()->policy.enabledOperations.size(), 1U);
-    EXPECT_EQ(app.Status()->descriptor.operations.size(), 2U);
-    EXPECT_EQ(unusedDestroyed.load(), 1);
+    EXPECT_EQ(app.Status()->advertisement.maxLiveSessions, 9U);
+    EXPECT_EQ(app.Status()->advertisement.enabledOperations.size(), 1U);
+    EXPECT_EQ(app.Status()->advertisement.contract.operations.size(), 2U);
+    EXPECT_EQ(unusedDestroyed.load(), 0);
     EXPECT_TRUE(app.WaitForReady(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
     EXPECT_TRUE(app.Stop());
 }
@@ -242,7 +249,7 @@ TEST(PluginHostLifecycleTest, RuntimeRpcCreatesNewInstanceOnRestart)
     if (!second) {
         return;
     }
-    EXPECT_EQ(second->descriptor, first->descriptor);
+    EXPECT_EQ(second->advertisement, first->advertisement);
     EXPECT_NE(second->instanceId, first->instanceId);
     EXPECT_EQ(loads.load(), 2);
     EXPECT_TRUE(app.Stop());
@@ -350,12 +357,12 @@ TEST(PluginHostLifecycleTest, ExplicitZeroDisablesQueueAndCapacityCannotExceedRe
     if (!status) {
         return;
     }
-    EXPECT_EQ(status->descriptor.limits.maxQueued, 8);
-    EXPECT_EQ(status->descriptor.limits.maxQueuedSize, 8192);
-    EXPECT_EQ(status->descriptor.limits.maxResultSize, 1024);
-    EXPECT_EQ(status->policy.maxRunning, 1U);
-    EXPECT_EQ(status->policy.maxLiveSessions, 1U);
-    EXPECT_EQ(status->policy.enabledOperations.front().maxResultSize, 32U);
+    EXPECT_EQ(status->advertisement.publishedLimits.maxQueuedTasks, 8);
+    EXPECT_EQ(status->advertisement.publishedLimits.maxQueuedInputBytes, 8192);
+    EXPECT_EQ(status->advertisement.publishedLimits.maxResultBytes, 1024);
+    EXPECT_EQ(status->advertisement.maxActiveExecutions, 1U);
+    EXPECT_EQ(status->advertisement.maxLiveSessions, 1U);
+    EXPECT_EQ(status->advertisement.enabledOperations.front().maxResultBytes, 32U);
     EXPECT_TRUE(Invoke(options, *status).IsSucceeded());
     EXPECT_TRUE(app.Stop());
     options.maxRunning = 2;
@@ -371,7 +378,7 @@ TEST(PluginHostLifecycleTest, AdvertisementUsesConfiguredRunningCapacityWithinTh
     options.maxRunning = 2;
     options.maxQueued = 0;
     auto descriptor = Descriptor();
-    descriptor.limits.maxRunning = 4;
+    descriptor.publishedLimits.maxActiveExecutions = 4;
     std::atomic<int> loads{0};
     PluginHostApp app(options, Loader(loads, std::move(descriptor)));
     std::string error;
@@ -381,9 +388,9 @@ TEST(PluginHostLifecycleTest, AdvertisementUsesConfiguredRunningCapacityWithinTh
     if (!status) {
         return;
     }
-    EXPECT_EQ(status->descriptor.limits.maxRunning, 4U);
-    EXPECT_EQ(status->policy.maxRunning, 2U);
-    EXPECT_EQ(status->policy.maxLiveSessions, 2U);
+    EXPECT_EQ(status->advertisement.publishedLimits.maxActiveExecutions, 4U);
+    EXPECT_EQ(status->advertisement.maxActiveExecutions, 2U);
+    EXPECT_EQ(status->advertisement.maxLiveSessions, 2U);
     EXPECT_TRUE(Invoke(options, *status).IsSucceeded());
     EXPECT_TRUE(app.Stop());
 }
@@ -393,7 +400,7 @@ TEST(PluginHostLifecycleTest, OperationCapabilityUsesSmallerInstanceBudgetAndRej
     auto options = Options();
     options.maxInputSize = 128;
     options.maxResultSize = 768;
-    options.operationCapabilities = {{"echo.copy", 256, 512}};
+    options.operationLimits = {{Descriptor().contract.operations.front(), 256, 512}};
     std::atomic<int> loads{0};
     PluginHostApp app(options, Loader(loads));
     std::string error;
@@ -403,15 +410,17 @@ TEST(PluginHostLifecycleTest, OperationCapabilityUsesSmallerInstanceBudgetAndRej
     if (!status) {
         return;
     }
-    EXPECT_EQ(status->descriptor.limits.maxInputSize, 1024U);
-    EXPECT_EQ(status->policy.enabledOperations.front().maxInputSize, 128U);
-    EXPECT_EQ(status->policy.enabledOperations.front().maxResultSize, 512U);
+    EXPECT_EQ(status->advertisement.publishedLimits.maxInputBytes, 1024U);
+    EXPECT_EQ(status->advertisement.enabledOperations.front().maxInputBytes, 128U);
+    EXPECT_EQ(status->advertisement.enabledOperations.front().maxResultBytes, 512U);
     EXPECT_TRUE(Invoke(options, *status).IsSucceeded());
     EXPECT_TRUE(app.Stop());
-    for (const auto& capabilities : std::vector<std::vector<PluginOperationCapability>>{
-             {{"unknown", 64, 64}}, {{"echo.copy", 1025, 64}}, {{"echo.copy", 64, 64}, {"echo.copy", 64, 64}}
+    for (const auto& capabilities : std::vector<std::vector<EnabledOperation>>{
+             {{{"unknown", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}, 64, 64}},
+             {{Descriptor().contract.operations.front(), 1025, 64}},
+             {{Descriptor().contract.operations.front(), 64, 64}, {Descriptor().contract.operations.front(), 64, 64}}
          }) {
-        options.operationCapabilities = capabilities;
+        options.operationLimits = capabilities;
         PluginHostApp invalid(options, Loader(loads));
         EXPECT_FALSE(invalid.Start(error));
         EXPECT_FALSE(invalid.Status());
@@ -425,18 +434,18 @@ TEST(PluginHostLifecycleTest, InvalidFrozenAdvertisementIsRejectedBeforePayloadR
         std::filesystem::temp_directory_path() / ("dcp-invalid-advertisement-" + GenerateUuidV4());
     ASSERT_FALSE(std::filesystem::exists(options.payloadDirectory));
     std::atomic<int> loads{0};
-    std::vector<PluginDefinition> definitions;
+    std::vector<PluginAdvertisement> definitions;
     auto definition = Descriptor();
-    definition.release.version = "invalid";
+    definition.contract.release.version = "invalid";
     definitions.push_back(definition);
     definition = Descriptor();
-    definition.operations.push_back(definition.operations.front());
+    definition.contract.operations.push_back(definition.contract.operations.front());
     definitions.push_back(definition);
     definition = Descriptor();
-    definition.operations.front().outputEncoding = PayloadEncoding::kUnspecified;
+    definition.contract.operations.front().outputEncoding = PayloadEncoding::kUnspecified;
     definitions.push_back(definition);
     definition = Descriptor();
-    definition.release.pluginId = "含\n换行";
+    definition.contract.release.pluginId = "含\n换行";
     definitions.push_back(definition);
     for (const auto& candidate : definitions) {
         auto gate = std::make_shared<ExecutionGate>();
@@ -445,7 +454,6 @@ TEST(PluginHostLifecycleTest, InvalidFrozenAdvertisementIsRejectedBeforePayloadR
         EXPECT_FALSE(app.Start(error));
         EXPECT_FALSE(error.empty());
         EXPECT_FALSE(app.Status());
-        EXPECT_EQ(gate->destroyed.load(), 1);
         EXPECT_FALSE(std::filesystem::exists(options.payloadDirectory));
         EXPECT_TRUE(app.Stop());
     }
@@ -454,12 +462,12 @@ TEST(PluginHostLifecycleTest, InvalidFrozenAdvertisementIsRejectedBeforePayloadR
 TEST(PluginHostLifecycleTest, LoadFailureIsReportedAndLeavesAppRestartable)
 {
     std::atomic<int> loads{0};
-    PluginHostApp app(Options(), [&](std::string& error) -> std::optional<LoadedPlugin> {
+    PluginHostApp app(Options(), [&](std::string& error) -> std::unique_ptr<Plugin> {
         if (++loads == 1) {
             error = "模拟包摘要不一致";
-            return std::nullopt;
+            return nullptr;
         }
-        return LoadedPlugin{Descriptor(), std::make_unique<HostEchoExecutor>()};
+        return std::make_unique<test_fixture::PluginEntity>(Descriptor(), std::make_shared<HostEchoExecutor>());
     });
     std::string error;
     EXPECT_FALSE(app.Start(error));
@@ -680,8 +688,8 @@ TEST(PluginHostLifecycleTest, ConcurrentStopWaitsForCurrentRetryAfterUncleanAtte
     auto options = Options();
     options.shutdownTimeout = std::chrono::milliseconds(30);
     PluginHostApp app(options, [execution, destruction](std::string&) {
-        return std::optional<LoadedPlugin>(
-            LoadedPlugin{Descriptor(), std::make_unique<TailBlockingExecutor>(execution, destruction)}
+        return std::make_unique<test_fixture::PluginEntity>(
+            Descriptor(), std::make_shared<TailBlockingExecutor>(execution, destruction)
         );
     });
     std::string error;
@@ -720,8 +728,9 @@ TEST(PluginHostLifecycleTest, OwnedResourcesFailureRetainsExecutorAndOriginalDea
     int drains = 0;
     std::optional<std::chrono::steady_clock::time_point> firstDeadline;
     PluginHostApp app(options, [&](std::string&) {
-        LoadedPlugin loaded{Descriptor(), std::make_unique<HostEchoExecutor>(gate)};
-        loaded.drainOwnedResources = [&](std::chrono::steady_clock::time_point deadline) {
+        auto entity =
+            std::make_unique<test_fixture::PluginEntity>(Descriptor(), std::make_shared<HostEchoExecutor>(gate));
+        entity->drain = [&](std::chrono::steady_clock::time_point deadline) {
             ++drains;
             EXPECT_EQ(gate->destroyed.load(), 0);
             if (firstDeadline) {
@@ -731,7 +740,7 @@ TEST(PluginHostLifecycleTest, OwnedResourcesFailureRetainsExecutorAndOriginalDea
             }
             return ready;
         };
-        return std::optional<LoadedPlugin>(std::move(loaded));
+        return entity;
     });
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
@@ -753,14 +762,15 @@ TEST(PluginHostLifecycleTest, OwnedResourcesExceptionCanBeRetriedWithoutDestruct
     const auto gate = std::make_shared<ExecutionGate>();
     bool fail = true;
     PluginHostApp app(Options(), [&](std::string&) {
-        LoadedPlugin loaded{Descriptor(), std::make_unique<HostEchoExecutor>(gate)};
-        loaded.drainOwnedResources = [&](std::chrono::steady_clock::time_point) {
+        auto entity =
+            std::make_unique<test_fixture::PluginEntity>(Descriptor(), std::make_shared<HostEchoExecutor>(gate));
+        entity->drain = [&](std::chrono::steady_clock::time_point) {
             if (fail) {
                 throw std::runtime_error("测试资源尚未退出");
             }
             return true;
         };
-        return std::optional<LoadedPlugin>(std::move(loaded));
+        return entity;
     });
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
@@ -769,6 +779,289 @@ TEST(PluginHostLifecycleTest, OwnedResourcesExceptionCanBeRetriedWithoutDestruct
     fail = false;
     EXPECT_TRUE(WaitUntil([&] { return app.Stop(); }));
     EXPECT_EQ(gate->destroyed.load(), 1);
+}
+TEST(PluginHostLifecycleTest, FailedInitializationDrainsOwnedPartialResourcesBeforeRuntimeExists)
+{
+    auto options = Options();
+    options.platformEndpoint.clear();
+    std::atomic<int> creations{0};
+    std::atomic<int> initialized{0};
+    std::atomic<int> drains{0};
+    bool clean = false;
+    std::optional<std::chrono::steady_clock::time_point> firstDeadline;
+    auto gate = std::make_shared<ExecutionGate>();
+    PluginHostApp app(options, [&](std::string&) {
+        ++creations;
+        auto entity =
+            std::make_unique<test_fixture::PluginEntity>(Descriptor(), std::make_shared<HostEchoExecutor>(gate));
+        entity->initialize = [&](const PluginExecutionConfig&, std::string& error) {
+            ++initialized;
+            error = "模拟部分初始化失败";
+            return false;
+        };
+        entity->drain = [&](std::chrono::steady_clock::time_point deadline) {
+            ++drains;
+            if (firstDeadline) {
+                EXPECT_EQ(deadline, *firstDeadline);
+            } else {
+                firstDeadline = deadline;
+            }
+            return clean;
+        };
+        return entity;
+    });
+    std::string error;
+    EXPECT_FALSE(app.Start(error));
+    EXPECT_EQ(error, "模拟部分初始化失败");
+    EXPECT_EQ(initialized.load(), 1);
+    EXPECT_EQ(drains.load(), 1);
+    EXPECT_EQ(gate->destroyed.load(), 0);
+    EXPECT_FALSE(app.Status());
+    EXPECT_FALSE(app.Start(error));
+    EXPECT_EQ(creations.load(), 1);
+    clean = true;
+    EXPECT_TRUE(WaitUntil([&] { return app.Stop(); }));
+    EXPECT_EQ(gate->destroyed.load(), 1);
+    EXPECT_GE(drains.load(), 2);
+}
+
+TEST(PluginHostLifecycleTest, ThrowingInitializationDrainsAndCleanRetryCreatesNewEntity)
+{
+    auto options = Options();
+    options.platformEndpoint.clear();
+    std::atomic<int> creations{0};
+    std::atomic<int> drains{0};
+    auto gate = std::make_shared<ExecutionGate>();
+    PluginHostApp app(options, [&](std::string&) {
+        const int generation = ++creations;
+        auto entity =
+            std::make_unique<test_fixture::PluginEntity>(Descriptor(), std::make_shared<HostEchoExecutor>(gate));
+        entity->initialize = [generation](const PluginExecutionConfig&, std::string&) {
+            if (generation == 1) {
+                throw std::runtime_error("模拟资源初始化异常");
+            }
+            return true;
+        };
+        entity->drain = [&](std::chrono::steady_clock::time_point) {
+            ++drains;
+            return true;
+        };
+        return entity;
+    });
+    std::string error;
+    EXPECT_FALSE(app.Start(error));
+    EXPECT_NE(error.find("模拟资源初始化异常"), std::string::npos);
+    EXPECT_EQ(drains.load(), 1);
+    EXPECT_EQ(gate->destroyed.load(), 1);
+    EXPECT_TRUE(app.Start(error)) << error;
+    EXPECT_EQ(creations.load(), 2);
+    EXPECT_TRUE(app.Stop());
+    EXPECT_EQ(drains.load(), 2);
+    EXPECT_EQ(gate->destroyed.load(), 2);
+}
+
+/** @brief 保留正式根交付替身，子操作通过真实流返回超过父预算的独立结果。 */
+class LargeChildResultService final : public task::v12::PluginTaskService,
+                                      public node::v12::PluginRegistrationService,
+                                      public execution::v12::ExecutionReportService,
+                                      public workflow::v12::WorkflowService
+{
+public:
+    LargeChildResultService(test::DirectDeliveryNode& node, TaskStream& streams, std::string bytes)
+        : m_node(node)
+        , m_streams(streams)
+        , m_bytes(std::move(bytes))
+        , m_childInstance(GenerateUuidV4())
+    {
+    }
+    void RegisterPlugin(
+        google::protobuf::RpcController* controller, const common::v12::PluginInstanceAdvertisement* request,
+        common::v12::RegisterPluginResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        m_node.RegisterPlugin(controller, request, response, done);
+    }
+    void PluginHeartbeat(
+        google::protobuf::RpcController* controller, const common::v12::PluginHeartbeatRequest* request,
+        common::v12::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        m_node.PluginHeartbeat(controller, request, response, done);
+    }
+    void ClaimExecution(
+        google::protobuf::RpcController* controller, const task::v12::TaskReference* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        m_node.ClaimExecution(controller, request, response, done);
+    }
+    void QueryTaskDelivery(
+        google::protobuf::RpcController* controller, const task::v12::QueryTaskDeliveryRequest* request,
+        task::v12::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        m_node.QueryTaskDelivery(controller, request, response, done);
+    }
+    void ReportTaskResult(
+        google::protobuf::RpcController* controller, const task::v12::ReportTaskResultRequest* request,
+        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        m_node.ReportTaskResult(controller, request, response, done);
+    }
+    void ReportExecutionState(
+        google::protobuf::RpcController* controller, const execution::v12::ExecutionStateReport* request,
+        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        m_node.ReportExecutionState(controller, request, response, done);
+    }
+    void CancelChild(
+        google::protobuf::RpcController* controller, const workflow::v12::CancelChildRequest* request,
+        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        m_node.CancelChild(controller, request, response, done);
+    }
+    void InvokeChildStream(
+        google::protobuf::RpcController* raw, const workflow::v12::ChildTaskHeader* request,
+        workflow::v12::ChildTaskResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        auto& controller = *static_cast<brpc::Controller*>(raw);
+        std::string error;
+        const auto inputSize = TaskStream::ReadInputSize(controller, 1024, error);
+        if (!inputSize) {
+            controller.SetFailed(error);
+            return;
+        }
+        TaskStreamContract contract;
+        contract.request.requestId = request->request_id();
+        contract.selection = {{request->plugin_id(), "1.0"}, request->operation()};
+        contract.inputEncoding = PayloadEncoding::kProtobuf;
+        contract.outputEncoding = PayloadEncoding::kProtobuf;
+        contract.pluginInstanceId = m_childInstance;
+        contract.request.inputSize = *inputSize;
+        contract.request.maxInputSize = 1024;
+        contract.request.maxResultSize = m_bytes.size();
+        contract.request.deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
+        const execution_contract::ExecutionReceipt receipt{
+            contract.selection.release, contract.selection.operation, m_childInstance
+        };
+        TaskStreamExecutorCallbacks callbacks;
+        callbacks.execute = [bytes = m_bytes, receipt](TaskRequest, TaskDone completion) {
+            completion(TaskOutcome::Succeeded(PayloadEncoding::kProtobuf, payload::Payload(bytes), "", receipt));
+        };
+        if (!m_streams.Accept(controller, contract, std::move(callbacks))) {
+            controller.SetFailed("子结果测试流接纳失败");
+            return;
+        }
+        auto* selected = response->mutable_selected();
+        selected->mutable_target()->set_plugin_id(contract.selection.release.pluginId);
+        selected->mutable_target()->set_exact_version(contract.selection.release.version);
+        selected->mutable_target()->set_operation(contract.selection.operation);
+        selected->set_input_encoding(execution::v12::PROTOBUF);
+        selected->set_output_encoding(execution::v12::PROTOBUF);
+        selected->set_plugin_instance_id(m_childInstance);
+        selected->set_remaining_timeout(request->remaining_timeout());
+        selected->set_max_result_size(m_bytes.size());
+    }
+
+private:
+    test::DirectDeliveryNode& m_node;
+    TaskStream& m_streams;
+    const std::string m_bytes;
+    const std::string m_childInstance;
+};
+
+class LargeChildWorkflow final : public PluginWorkflowExecutor
+{
+public:
+    explicit LargeChildWorkflow(std::size_t expectedSize)
+        : m_expectedSize(expectedSize)
+    {
+    }
+    ExecutorOutcome ExecuteWorkflow(const ExecutionRequest&, const WorkflowContext& context) override
+    {
+        auto result = context.ForPlugin("test.child").Call("child.large", "{}");
+        if (!result.IsSucceeded()) {
+            return {std::get<execution_contract::ExecutionFailure>(std::move(result.value)), std::move(result.message)};
+        }
+        const auto& bytes = std::get<ExecutionSuccess>(result.value).resultData;
+        if (bytes.size() != m_expectedSize || bytes.front() != 'x' || bytes.back() != 'x') {
+            return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "子结果没有完整接管");
+        }
+        return ExecutorOutcome::Succeeded("ok");
+    }
+
+private:
+    const std::size_t m_expectedSize;
+};
+
+TEST(PluginHostLifecycleTest, SharedCacheAcceptsChildResultLargerThanParentOperationLimits)
+{
+    const auto directory = std::filesystem::temp_directory_path() / ("dcp-host-child-cache-" + GenerateUuidV4());
+    const std::string childBytes(payload::kInlineBytes + 1, 'x');
+    storage::FileStoreOptions sourceFiles;
+    sourceFiles.directory = directory / "source";
+    sourceFiles.minFreeSize = 0;
+    auto files = std::make_shared<storage::FileStore>(sourceFiles);
+    auto streams = std::make_shared<TaskStream>(TaskStreamOptions{files});
+    test::DirectDeliveryNode node(streams);
+    LargeChildResultService service(node, *streams, childBytes);
+    brpc::Server proxy;
+    ASSERT_EQ(
+        proxy.AddService(static_cast<task::v12::PluginTaskService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE), 0
+    );
+    ASSERT_EQ(
+        proxy.AddService(static_cast<node::v12::PluginRegistrationService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE),
+        0
+    );
+    ASSERT_EQ(
+        proxy.AddService(
+            static_cast<execution::v12::ExecutionReportService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE
+        ),
+        0
+    );
+    ASSERT_EQ(
+        proxy.AddService(static_cast<workflow::v12::WorkflowService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE), 0
+    );
+    ASSERT_EQ(proxy.Start("127.0.0.1:0", nullptr), 0);
+    auto options = Options();
+    options.platformEndpoint = "127.0.0.1:" + std::to_string(proxy.listen_address().port);
+    options.payloadDirectory = directory / "plugin";
+    options.maxPayloadCacheSize = 4 * childBytes.size();
+    auto publication = Descriptor();
+    publication.contract.operations.front().kind = PluginOperationKind::kWorkflow;
+    PluginHostApp app(options, [publication, size = childBytes.size()](std::string&) {
+        return std::make_unique<test_fixture::PluginEntity>(
+            publication, nullptr, std::make_shared<LargeChildWorkflow>(size)
+        );
+    });
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    ASSERT_TRUE(app.WaitForReady(std::chrono::steady_clock::now() + std::chrono::seconds(2)));
+    const auto status = app.Status();
+    ASSERT_TRUE(status);
+    auto invocation = test::TestInvocation("opaque");
+    const auto taskId = GenerateUuidV4();
+    invocation.assignment.binding = {taskId, taskId, GenerateUuidV4(), node.instanceId, status->instanceId};
+    auto result = node.result->get_future();
+    node.Publish(invocation.assignment, "opaque");
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    auto outcome = result.get();
+    EXPECT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    EXPECT_TRUE(node.Wait([&] { return node.reports.load() != 0; }));
+    EXPECT_TRUE(app.Stop());
+    proxy.Stop(0);
+    proxy.Join();
+    node.Close();
+    streams->Close();
+    test::RequireTestDrain(streams->WaitDrained(std::chrono::seconds(2)), "大子结果测试流");
+    test::RequireTestDrain(node.WaitDrained(std::chrono::seconds(2)), "大子结果测试来源");
+    std::filesystem::remove_all(directory);
 }
 }  // namespace
 }  // namespace dcp::plugin

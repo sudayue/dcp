@@ -25,7 +25,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeDirectory.h"
 #include "projection/RuntimeDb.h"
@@ -128,7 +128,7 @@ protected:
     }
 
     static NodeSnapshot MakeWorker(
-        const std::string& endpoint, std::uint64_t sequence, std::vector<PluginDefinition> descriptors = {},
+        const std::string& endpoint, std::uint64_t sequence, std::vector<PluginAdvertisement> descriptors = {},
         bool online = false
     )
     {
@@ -142,7 +142,7 @@ protected:
         return {{endpoint, "test-worker-instance"}, sequence, std::move(instances), online};
     }
 
-    static PluginDefinition MakePlugin(std::int64_t id)
+    static PluginAdvertisement MakePlugin(std::int64_t id)
     {
         auto plugin = test::TestDescriptor("test.model." + std::to_string(id));
         plugin.displayName = "模型" + std::to_string(id);
@@ -250,18 +250,20 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
     auto descriptor = MakePlugin(1);
-    descriptor.operations[0].kind = PluginOperationKind::kWorkflow;
-    descriptor.operations[0].inputEncoding = PayloadEncoding::kJson;
-    descriptor.operations[0].outputEncoding = PayloadEncoding::kBinary;
-    auto compute = descriptor.operations[0];
+    descriptor.contract.operations[0].kind = PluginOperationKind::kWorkflow;
+    descriptor.contract.operations[0].inputEncoding = PayloadEncoding::kJson;
+    descriptor.contract.operations[0].outputEncoding = PayloadEncoding::kBinary;
+    auto compute = descriptor.contract.operations[0];
     compute.name = "solve";
     compute.kind = PluginOperationKind::kCompute;
 
     compute.inputEncoding = PayloadEncoding::kBinary;
-    descriptor.operations.push_back(compute);
+    descriptor.contract.operations.push_back(compute);
     auto worker = MakeWorker("worker-a", 1, {descriptor}, true);
-    worker.instances[0].advertisement.capabilities.enabledOperations = {{"solve", 1024, 2048}};
-    worker.instances[0].advertisement.capabilities.maxLiveSessions = 64;
+    worker.instances[0].advertisement.enabledOperations = {
+        {*FindPluginOperation(worker.instances[0].advertisement.contract.operations, "solve"), 1024, 2048}
+    };
+    worker.instances[0].advertisement.maxLiveSessions = 64;
     ASSERT_TRUE(db.ReconcileNodes({worker}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM operation_runtime"), 2);
@@ -617,16 +619,17 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
-    PluginDefinition first;
-    first.release.pluginId = "test.echo";
+    PluginAdvertisement first;
+    first.publishedLimits = test::kTestPublishedLimits;
+    first.contract.release.pluginId = "test.echo";
     first.displayName = "字节计算";
-    first.release.version = "1.0";
-    first.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kProtobuf}};
-    first.limits.maxInputSize = 16;
-    first.limits.maxResultSize = 4096;
+    first.contract.release.version = "1.0";
+    first.contract.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kProtobuf}};
+    first.publishedLimits.maxInputBytes = 16;
+    first.publishedLimits.maxResultBytes = 4096;
     auto second = first;
-    second.limits.maxInputSize = 1024;
-    second.limits.maxResultSize = 16;
+    second.publishedLimits.maxInputBytes = 1024;
+    second.publishedLimits.maxResultBytes = 16;
     auto snapshot = MakeWorker("worker-a", 1, {first, second}, true);
     snapshot.session.instanceId = "worker-instance-a";
     const auto firstInstance = snapshot.instances[0].instanceId;
@@ -673,11 +676,12 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
-    PluginDefinition valid;
-    valid.release.pluginId = "test.echo";
+    PluginAdvertisement valid;
+    valid.publishedLimits = test::kTestPublishedLimits;
+    valid.contract.release.pluginId = "test.echo";
     valid.displayName = "原数据";
-    valid.release.version = "1.0";
-    valid.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+    valid.contract.release.version = "1.0";
+    valid.contract.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     auto original = MakeWorker("worker-a", 1, {valid}, true);
     original.session.instanceId = "original-instance";
     ASSERT_TRUE(db.ReconcileNodes({original}));
@@ -712,7 +716,7 @@ TEST_F(RuntimeDbTest, SerializationExceptionRollsBackAndNextSnapshotCommits)
     auto original = MakeWorker("worker-a", 1, {MakePlugin(1)}, true);
     ASSERT_TRUE(db.ReconcileNodes({original}));
     auto invalid = MakePlugin(2);
-    invalid.operations.front().name = std::string(1, static_cast<char>(0xFF));
+    invalid.contract.operations.front().name = std::string(1, static_cast<char>(0xFF));
     const auto replacement = MakeWorker("worker-a", 2, {MakePlugin(3), invalid}, true);
     // dump 遇到无效 UTF-8 会在事务已更新节点和第一项插件之后抛出 C++ 异常。
     EXPECT_THROW(db.ReconcileNodes({replacement}), std::exception);
@@ -731,11 +735,11 @@ TEST_F(RuntimeDbTest, InvalidEncodingRollsBackEntireProjection)
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
     auto valid = MakePlugin(1);
-    valid.operations[0].inputEncoding = PayloadEncoding::kJson;
+    valid.contract.operations[0].inputEncoding = PayloadEncoding::kJson;
     ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker-a", 1, {valid}, true)}));
     for (const auto encoding : {PayloadEncoding::kUnspecified, static_cast<PayloadEncoding>(100)}) {
         auto invalid = valid;
-        invalid.operations[0].inputEncoding = encoding;
+        invalid.contract.operations[0].inputEncoding = encoding;
         EXPECT_FALSE(db.ReconcileNodes({MakeWorker("worker-a", 2, {invalid}, true)}));
         ReadOnlyDb reader(m_dbPath);
         EXPECT_EQ(reader.Int64("SELECT projection_sequence FROM worker_runtime"), 1);

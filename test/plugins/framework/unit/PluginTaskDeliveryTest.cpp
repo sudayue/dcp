@@ -18,6 +18,7 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/delivery/PluginRuntimeRpc.h"
 #include "plugins/framework/delivery/PluginTaskDelivery.h"
@@ -92,7 +93,9 @@ protected:
         m_calls = std::make_shared<std::atomic<int>>(0);
         m_gate = std::make_shared<ExecutionGate>();
         m_descriptor = test::TestDescriptor();
-        m_descriptor.limits = {1, 1, 4 * payload::kChunkBytes, 4 * payload::kChunkBytes, 4 * payload::kChunkBytes};
+        m_descriptor.publishedLimits = {
+            1, 1, 4 * payload::kChunkBytes, 4 * payload::kChunkBytes, 4 * payload::kChunkBytes
+        };
         ConfigureRuntime(4 * payload::kChunkBytes);
     }
     void ConfigureRuntime(std::size_t resultLimit)
@@ -105,23 +108,22 @@ protected:
         m_shutdown = std::make_shared<PluginShutdown>();
         m_node->maxResultSize = resultLimit;
         PluginRuntimeOptions runtime;
-        runtime.configuration.advertisement.definition = m_descriptor;
+        runtime.configuration.execution = test_fixture::Configuration(m_descriptor);
         runtime.configuration.instanceId = m_instance;
         runtime.configuration.instanceName = "直接交付测试";
-        runtime.configuration.limits = m_descriptor.limits;
-        runtime.configuration.executionTimeout = 0ms;
-        runtime.configuration.advertisement.capabilities.maxRunning = runtime.configuration.limits.maxRunning;
-        runtime.configuration.advertisement.capabilities.maxLiveSessions = 2;
-        runtime.configuration.advertisement.capabilities.enabledOperations = {
-            {"echo.copy", runtime.configuration.limits.maxInputSize, resultLimit}
-        };
-        runtime.configuration.maxRetainedInputSize = 8 * payload::kChunkBytes;
+        runtime.configuration.execution.executionTimeout = 0ms;
+        runtime.configuration.execution.maxLiveSessions = 2;
+        runtime.configuration.execution.operations.front().maxResultBytes = resultLimit;
+        runtime.configuration.execution.maxRetainedInputBytes = 8 * payload::kChunkBytes;
         runtime.shutdown = m_shutdown;
         runtime.authorize = [client = m_client](
                                 const execution_contract::ExecutionReference& reference, auto& deadline
                             ) { return client->ClaimExecution(reference, deadline); };
         m_runtime = std::make_unique<PluginRuntime>(
-            std::make_unique<DeliveryExecutor>(m_calls, m_gate), nullptr, std::move(runtime)
+            std::make_shared<test_fixture::PluginEntity>(
+                m_descriptor, std::make_shared<DeliveryExecutor>(m_calls, m_gate)
+            ),
+            std::move(runtime)
         );
     }
     void TearDown() override
@@ -178,7 +180,7 @@ protected:
     execution_contract::ExecutionAssignment Publish(std::string bytes, std::uint64_t timeout = 3000)
     {
         execution_contract::ExecutionAssignment metadata;
-        metadata.selection = {m_descriptor.release, "echo.copy"};
+        metadata.selection = {m_descriptor.contract.release, "echo.copy"};
         const auto task = GenerateUuidV4();
         metadata.binding = {task, task, GenerateUuidV4(), m_node->instanceId, m_instance};
         metadata.requestId = GenerateUuidV4();
@@ -219,9 +221,9 @@ protected:
         contract.outputEncoding = PayloadEncoding::kProtobuf;
         contract.pluginInstanceId = assignment.binding.pluginInstanceId;
         contract.request.inputSize = bytes.size();
-        contract.request.maxInputSize = m_descriptor.limits.maxInputSize;
+        contract.request.maxInputSize = m_descriptor.publishedLimits.maxInputBytes;
         contract.request.maxResultSize =
-            m_runtime->Advertisement().capabilities.FindOperation(assignment.selection.operation)->maxResultSize;
+            m_runtime->Configuration().execution.FindOperation(assignment.selection.operation)->maxResultBytes;
         contract.request.deadline = Clock::now() + 1s;
         BoundExecution execution{std::move(assignment), payload::Payload(std::move(bytes)), contract.request.deadline};
         TaskStreamSourceCallbacks callbacks;
@@ -241,7 +243,7 @@ protected:
     std::shared_ptr<std::atomic<int>> m_calls;
     std::shared_ptr<ExecutionGate> m_gate;
     std::string m_instance;
-    PluginDefinition m_descriptor;
+    PluginAdvertisement m_descriptor;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::unique_ptr<PluginTaskDelivery> m_delivery;
     std::unique_ptr<PluginRuntimeRpc> m_rpc;
@@ -429,7 +431,7 @@ TEST_F(PluginTaskDeliveryTest, ClosingTheNodeWaitsItsOwnAcknowledgementTailAndKe
     brpc::Controller independentController;
     TaskStreamContract contract;
     contract.request = {GenerateUuidV4(), 0, 1, 1, Clock::now() + 1s};
-    contract.selection = {m_descriptor.release, "echo.copy"};
+    contract.selection = {m_descriptor.contract.release, "echo.copy"};
     contract.inputEncoding = PayloadEncoding::kProtobuf;
     contract.outputEncoding = PayloadEncoding::kProtobuf;
     contract.pluginInstanceId = m_instance;
@@ -541,7 +543,7 @@ TEST_F(PluginTaskDeliveryTest, OrdinaryRpcWithoutBodyStreamCannotReserveOrExecut
 {
     Start();
     execution_contract::ExecutionAssignment assignment;
-    assignment.selection = {m_descriptor.release, "echo.copy"};
+    assignment.selection = {m_descriptor.contract.release, "echo.copy"};
     const auto taskId = GenerateUuidV4();
     assignment.binding = {taskId, taskId, GenerateUuidV4(), m_node->instanceId, m_instance};
     assignment.requestId = GenerateUuidV4();

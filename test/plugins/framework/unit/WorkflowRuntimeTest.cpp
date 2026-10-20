@@ -527,7 +527,10 @@ TEST(WorkflowRuntimeTest, StandaloneResultPolicyAndAdvertisedOperationLimitsAgre
 {
     dcp::plugin::WorkflowRuntimeOptions options;
     options.maxResultSize = 128 * 1024;
-    options.enabledOperations = {{"exact", options.maxInputSize, 5}, {"oversized", options.maxInputSize, 5}};
+    options.enabledOperations = {
+        {{"exact", dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf}, options.maxInputSize, 5},
+        {{"oversized", dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf}, options.maxInputSize, 5}
+    };
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest& request, const WorkflowContext&) -> ExecutionOutcome {
             if (request.operation == "exact") {
@@ -1666,7 +1669,10 @@ TEST(WorkflowRuntimeTest, ParentFinalResultLimitDoesNotRestrictTheChildIntermedi
 {
     dcp::plugin::WorkflowRuntimeOptions options;
     options.maxResultSize = 128;
-    options.enabledOperations = {{"root", 1024, 2}, {"overflow", 1024, 2}};
+    options.enabledOperations = {
+        {{"root", dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf}, 1024, 2},
+        {{"overflow", dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf}, 1024, 2}
+    };
     options.maxBatchResultSize = 64;
     auto files = std::make_shared<WorkflowFiles>();
     options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());

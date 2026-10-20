@@ -20,7 +20,7 @@
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "task/TaskControlRpc.h"
 #include "task/TaskControlRpcBinding.h"
 #include "task/TaskCoordinator.h"
@@ -62,13 +62,13 @@ public:
         contract.outputEncoding = PayloadEncoding::kProtobuf;
         contract.pluginInstanceId = metadata->binding.pluginInstanceId;
         contract.request.inputSize =
-            TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), capability.maxInputSize, error);
+            TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), capability.maxInputBytes, error);
         if (!contract.request.inputSize) {
             raw->SetFailed(error);
             return;
         }
-        contract.request.maxInputSize = capability.maxInputSize;
-        contract.request.maxResultSize = capability.maxResultSize;
+        contract.request.maxInputSize = capability.maxInputBytes;
+        contract.request.maxResultSize = capability.maxResultBytes;
         contract.request.deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
         const execution_contract::ExecutionReceipt receipt{
@@ -88,7 +88,11 @@ public:
             response->mutable_error()->set_code(execution::v12::ExecutionError::UNAVAILABLE);
         }
     }
-    PluginOperationCapability capability{"child", 4 * payload::kChunkBytes, 2 * payload::kChunkBytes};
+    EnabledOperation capability{
+        {"child", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf},
+        4 * payload::kChunkBytes,
+        2 * payload::kChunkBytes
+    };
     TaskStream& streams;
     std::atomic<int> calls{0};
     std::atomic<bool> inputWasFile{false};
@@ -127,19 +131,17 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     const auto pluginId = GenerateUuidV4();
     const std::string endpoint = "127.0.0.1:9990";
     constexpr auto schema = execution_contract::PayloadEncoding::kProtobuf;
-    const PluginDefinition definition{
-        {"test.child", "1.0"},
-        "子任务交付测试",
+    const auto definition = test::MakePublication(
+        {"test.child", "1.0"}, "子任务交付测试",
         {{"parent", schema, schema, PluginOperationKind::kWorkflow},
-         {"child", schema, schema, PluginOperationKind::kCompute}},
-        {}
-    };
+         {"child", schema, schema, PluginOperationKind::kCompute}}
+    );
     NodeService nodes({});
     ASSERT_TRUE(nodes.Start());
     ASSERT_TRUE(nodes.RegisterNode(endpoint, nodeId, 64).accepted);
     auto advertised = test::AdvertisePublication(definition);
-    advertised.capabilities.enabledOperations.at(0).maxResultSize = payload::kInlineBytes;
-    advertised.capabilities.enabledOperations.at(1) = worker.capability;
+    advertised.enabledOperations.at(0).maxResultBytes = payload::kInlineBytes;
+    advertised.enabledOperations.at(1) = worker.capability;
     ASSERT_TRUE(
         nodes.ApplyReleaseReport({{endpoint, nodeId}, {{pluginId, endpoint, "测试实例", advertised}}, 1}).accepted
     );
@@ -152,7 +154,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     };
     TaskCoordinator tasks(controlId, nodes, std::move(port));
     RootTaskAdmission root;
-    root.selected.selection.release = definition.release;
+    root.selected.selection.release = definition.contract.release;
     root.requestId = GenerateUuidV4();
     root.selected.selection.operation = "parent";
     root.selected.maxResultSize = 4 * payload::kChunkBytes;
@@ -172,9 +174,9 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     PluginService pluginService({}, pluginDirectory);
     ASSERT_TRUE(pluginService.Start());
     ASSERT_TRUE(pluginDirectory
-                    .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
-                        pluginId, endpoint, "父调用测试", {definition, advertised.capabilities}
-                    }))
+                    .RegisterPlugin(test::EnabledRegistration(
+                        PluginInstanceAdvertisement{pluginId, endpoint, "父调用测试", advertised}
+                    ))
                     .IsSuccess());
     NodeExecutionService nodeTasks({64}, pluginService);
     nodeTasks.ConfigureTasks(
@@ -212,13 +214,13 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
                       TaskStreamContract contract
                   ) -> std::variant<TaskStreamContract, TaskReport> {
         childTaskId = metadata.binding.taskId;
-        const auto* capability = advertised.capabilities.FindOperation("child");
+        const auto* capability = advertised.FindOperation("child");
         if (!capability) {
             ADD_FAILURE() << "选中实例缺少冻结的 child 操作配置";
             return TaskReport::Failed(execution_contract::ExecutionCode::kInternal, "测试选择缺少实例配置");
         }
-        EXPECT_EQ(capability->maxResultSize, 2 * payload::kChunkBytes);
-        EXPECT_EQ(contract.request.maxResultSize, capability->maxResultSize);
+        EXPECT_EQ(capability->maxResultBytes, 2 * payload::kChunkBytes);
+        EXPECT_EQ(contract.request.maxResultSize, capability->maxResultBytes);
         EXPECT_GT(contract.request.maxResultSize, payload::kInlineBytes);
         brpc::Controller controller;
         controller.set_timeout_ms(2000);
@@ -289,7 +291,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     const std::string body(payload::kChunkBytes + 77, 'x');
     const TaskStreamChildRequest child{
         {GenerateUuidV4(), std::nullopt, 4 * payload::kChunkBytes, 0, deadline},
-        {definition.release.pluginId, "child"},
+        {definition.contract.release.pluginId, "child"},
         {parent.assignment.binding.taskId, pluginId, nodeId},
         controlId
     };

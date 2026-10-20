@@ -39,7 +39,7 @@ void ApplyPluginProcessConfig(
     }
 }
 
-int RunPluginProcess(PluginProcessOptions options, PluginLoader loader, const std::string& logFile)
+int RunPluginProcess(PluginProcessOptions options, PluginCreator creator, const std::string& logFile)
 {
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     process::StartupReadiness readiness;
@@ -49,7 +49,7 @@ int RunPluginProcess(PluginProcessOptions options, PluginLoader loader, const st
     const auto logging = options.logging;
     int exitCode = 0;
     {
-        PluginHostApp app(std::move(options), std::move(loader));
+        PluginHostApp app(std::move(options), std::move(creator));
         log::Init(logging, logFile);
         // 初始加载失败也可能产生在途借用，启动之前即挂接独立退出保障。
         HostProcessExitGuard exitGuard(app.ShutdownSignal());
@@ -69,8 +69,8 @@ int RunPluginProcess(PluginProcessOptions options, PluginLoader loader, const st
                 if (status) {
                     INFOLOG(
                         "插件已启动：plugin_id=%s version=%s instance_id=%s",
-                        status->descriptor.release.pluginId.c_str(), status->descriptor.release.version.c_str(),
-                        status->instanceId.c_str()
+                        status->advertisement.contract.release.pluginId.c_str(),
+                        status->advertisement.contract.release.version.c_str(), status->instanceId.c_str()
                     );
                 }
                 if (!app.RunUntilAskedToQuit()) {

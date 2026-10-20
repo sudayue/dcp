@@ -1,6 +1,6 @@
 #include "execution/ExecutionControlClient.h"
 #include "execution/PluginInvocationRpc.h"
-#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "transport/TaskExecution.h"
 /** @file PluginExecutionTest.cpp
  * @brief 真实执行节点与通用插件运行组件的 v12 订阅消费测试。
@@ -20,12 +20,13 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "execution/ExecutionPublication.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/api/PluginExecutor.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
@@ -43,9 +44,13 @@ using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 using execution_contract::PayloadEncoding;
 
-class ByteExecutor final : public plugin::PluginExecutor
+class BytePlugin final : public plugin::Plugin, public plugin::PluginExecutor
 {
 public:
+    explicit BytePlugin(PluginAdvertisement publication)
+        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
+    {
+    }
     dcp::plugin::ExecutorOutcome
     Execute(const execution_contract::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
     {
@@ -94,14 +99,15 @@ class PluginExecutionTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_descriptor.release.pluginId = "test.echo";
+        m_descriptor.publishedLimits = test::kTestPublishedLimits;
+        m_descriptor.contract.release.pluginId = "test.echo";
         m_descriptor.displayName = "字节测试插件";
-        m_descriptor.release.version = "1.0";
-        m_descriptor.operations = {{"echo.copy", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
-        m_descriptor.limits.maxQueued = 0;
-        m_descriptor.limits.maxQueuedSize = 0;
-        m_descriptor.limits.maxInputSize = 1024;
-        m_descriptor.limits.maxResultSize = 1024;
+        m_descriptor.contract.release.version = "1.0";
+        m_descriptor.contract.operations = {{"echo.copy", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
+        m_descriptor.publishedLimits.maxQueuedTasks = 0;
+        m_descriptor.publishedLimits.maxQueuedInputBytes = 0;
+        m_descriptor.publishedLimits.maxInputBytes = 1024;
+        m_descriptor.publishedLimits.maxResultBytes = 1024;
         m_workerId = GenerateUuidV4();
         m_directory = std::make_unique<PluginDirectory>(PluginDirectoryOptions{std::chrono::milliseconds(60), {}});
         m_filesDirectory = std::filesystem::temp_directory_path() / ("dcp-plugin-execution-" + GenerateUuidV4());
@@ -155,9 +161,9 @@ protected:
         process.payloadDirectory = m_filesDirectory / "plugin";
         m_pluginEndpoint = process.listenEndpoint;
         m_app = std::make_unique<plugin::PluginHostApp>(std::move(process), [this](std::string&) {
-            auto executor = std::make_unique<ByteExecutor>();
+            auto executor = std::make_unique<BytePlugin>(m_descriptor);
             m_observer = executor.get();
-            return plugin::LoadedPlugin{m_descriptor, std::move(executor)};
+            return executor;
         });
         std::string error;
         ASSERT_TRUE(m_app->Start(error)) << error;
@@ -218,7 +224,9 @@ protected:
     BoundExecution Invocation(std::string input) const
     {
         BoundExecution invocation;
-        invocation.assignment.selection.release = {m_descriptor.release.pluginId, m_descriptor.release.version};
+        invocation.assignment.selection.release = {
+            m_descriptor.contract.release.pluginId, m_descriptor.contract.release.version
+        };
         invocation.assignment.requestId = "test.request-1";
         invocation.assignment.selection.operation = "echo.copy";
         invocation.input = payload::Payload(std::move(input));
@@ -243,8 +251,8 @@ protected:
         auto ready = completed->get_future();
         const auto deadline = suppliedDeadline.value_or(invocation.deadline);
         m_nodeClient.ExecuteTaskAsync(
-            {m_platformEndpoint, workerId.empty() ? m_workerId : workerId, m_descriptor,
-             invocation.assignment.binding.pluginInstanceId, test::EnabledCapabilities(m_descriptor)},
+            {m_platformEndpoint, workerId.empty() ? m_workerId : workerId, test::EnableAllOperations(m_descriptor),
+             invocation.assignment.binding.pluginInstanceId},
             BoundExecution{metadata, payload::Payload(test::PayloadBytes(invocation.input)), deadline}, *m_streams, {},
             [completed](TaskOutcome result) { completed->set_value(std::move(result)); }
         );
@@ -258,7 +266,7 @@ protected:
             };
         }
         auto& success = std::get<TaskSuccess>(outcome.value);
-        auto body = std::move(success.result).TakeBytes(m_descriptor.limits.maxResultSize);
+        auto body = std::move(success.result).TakeBytes(m_descriptor.publishedLimits.maxResultBytes);
         if (const auto* failure = std::get_if<storage::FileFailure>(&body)) {
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
         }
@@ -268,7 +276,7 @@ protected:
         );
     }
 
-    PluginDefinition m_descriptor;
+    PluginAdvertisement m_descriptor;
     std::string m_controlId = GenerateUuidV4();
     std::string m_workerId;
     std::string m_pluginId;
@@ -283,7 +291,7 @@ protected:
     std::unique_ptr<PluginInvocationRpc> m_invocationRpc;
     brpc::Server m_server;
     std::unique_ptr<plugin::PluginHostApp> m_app;
-    ByteExecutor* m_observer = nullptr;
+    BytePlugin* m_observer = nullptr;
     NodeExecutionClient m_nodeClient;
     std::filesystem::path m_filesDirectory;
     std::unique_ptr<TaskStream> m_streams;
@@ -311,15 +319,15 @@ TEST_F(PluginExecutionTest, RegistrationAndHeartbeatUseCompleteVerifiedDescripti
     const auto instance = m_directory->Find(m_pluginId);
     ASSERT_TRUE(instance);
     if (instance) {
-        EXPECT_EQ(instance->descriptor, m_descriptor);
+        // 此 Compute 实例未覆盖部署选项：冻结广告应含完整发布与由发布上限派生的实际启用配置。
+        EXPECT_EQ(instance->advertisement, test::EnableAllOperations(m_descriptor));
         EXPECT_EQ(instance->instanceName, "echo-node");
     }
     const PluginRegistrationClientOptions client{m_platformEndpoint, 500};
     auto forged = m_descriptor;
-    forged.operations.front().outputEncoding = PayloadEncoding::kJson;
+    forged.contract.operations.front().outputEncoding = PayloadEncoding::kJson;
     EXPECT_FALSE(PreparePluginRegistration(
-                     client,
-                     {m_pluginId, m_pluginEndpoint, "echo-node", {forged, dcp::test::EnabledCapabilities(forged)}}
+                     client, {m_pluginId, m_pluginEndpoint, "echo-node", dcp::test::EnableAllOperations(forged)}
     )
                      .registerPlugin()
                      .accepted);
@@ -378,9 +386,8 @@ TEST_F(PluginExecutionTest, AcceptedExecutionKeepsTaskDeadlineAfterRpcWaitEnds)
     auto completed = std::make_shared<std::promise<TaskOutcome>>();
     auto result = completed->get_future();
     client.ExecuteTaskAsync(
-        {m_platformEndpoint, m_workerId, m_descriptor, m_pluginId, test::EnabledCapabilities(m_descriptor)},
-        std::move(invocation), *m_streams, {},
-        [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
+        {m_platformEndpoint, m_workerId, test::EnableAllOperations(m_descriptor), m_pluginId}, std::move(invocation),
+        *m_streams, {}, [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
     );
     ASSERT_TRUE(WaitUntil([this] { return m_observer->calls.load() == 1; }));
     EXPECT_EQ(result.wait_for(std::chrono::milliseconds(250)), std::future_status::timeout);
@@ -426,9 +433,7 @@ TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceA
     EXPECT_NE(m_pluginId, oldInstance);
     const PluginRegistrationClientOptions registration{m_platformEndpoint, 500};
     EXPECT_FALSE(PreparePluginRegistration(
-                     registration,
-                     {oldInstance, m_pluginEndpoint, "续租测试", {m_descriptor, test::EnabledCapabilities(m_descriptor)}
-                     }
+                     registration, {oldInstance, m_pluginEndpoint, "续租测试", test::EnableAllOperations(m_descriptor)}
     )
                      .heartbeat()
                      .accepted);

@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/log/LogConfig.h"
 
 namespace dcp {
@@ -44,7 +44,7 @@ struct PluginProcessOptions
     /// 空列表表示启用完整定义；非空列表须为发布的有效非重复子集。
     std::vector<std::string> enabledOperations;
     /// 具体程序的操作资源合同，可低于完整发布总额；宿主按实例覆盖取更小值并登记实际能力。
-    std::vector<PluginOperationCapability> operationCapabilities;
+    std::vector<EnabledOperation> operationLimits;
     /// 缺失表示继承发布声明；显式值仅能降低容量，maxQueued=0 表示不排队。
     std::optional<std::size_t> maxRunning;
     std::optional<std::size_t> maxQueued;

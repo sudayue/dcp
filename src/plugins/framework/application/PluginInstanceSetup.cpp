@@ -3,101 +3,106 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
+#include "plugins/framework/api/PluginExecutor.h"
+#include "plugins/framework/api/WorkflowContext.h"
+
 namespace dcp::plugin {
 namespace {
-void ApplyLimit(const char* field, const std::optional<std::size_t>& overrideValue, std::size_t& declared)
+void ApplyLimit(const char* field, const std::optional<std::size_t>& overrideValue, std::size_t& effective)
 {
     if (overrideValue) {
-        if (*overrideValue > declared) {
+        if (*overrideValue > effective) {
             throw std::invalid_argument(
                 std::string(field) + " 实例容量覆盖 " + std::to_string(*overrideValue) + " 不得超过发布声明 " +
-                std::to_string(declared)
+                std::to_string(effective)
             );
         }
-        declared = *overrideValue;
+        effective = *overrideValue;
     }
 }
-
-PluginCapacity ConfigureLimits(const PluginDefinition& descriptor, const PluginProcessOptions& options)
-{
-    auto limits = descriptor.limits;
-    ApplyLimit("maxRunning", options.maxRunning, limits.maxRunning);
-    ApplyLimit("maxQueued", options.maxQueued, limits.maxQueued);
-    ApplyLimit("maxQueuedSize", options.maxQueuedSize, limits.maxQueuedSize);
-    ApplyLimit("maxInputSize", options.maxInputSize, limits.maxInputSize);
-    ApplyLimit("maxResultSize", options.maxResultSize, limits.maxResultSize);
-    return limits;
-}
-
 }  // namespace
 
 PluginInstanceConfiguration PreparePluginInstance(
-    PluginDefinition definition, const PluginProcessOptions& options, std::string instanceId
+    const Plugin& plugin, const PluginProcessOptions& options, std::string instanceId
 )
 {
-    PluginInstanceConfiguration setup;
-    setup.advertisement.definition = std::move(definition);
-    setup.instanceId = std::move(instanceId);
-    setup.instanceName =
-        options.instanceName.empty() ? setup.advertisement.definition.release.pluginId : options.instanceName;
-    const auto limits = ConfigureLimits(setup.advertisement.definition, options);
-    setup.advertisement.capabilities.maxRunning = limits.maxRunning;
-    if (limits.maxRunning > std::numeric_limits<std::size_t>::max() - limits.maxQueued) {
-        throw std::invalid_argument("运行数与排队数之和超出实例支持范围");
-    }
-    auto enabled = options.enabledOperations;
-    if (enabled.empty()) {
-        for (const auto& operation : setup.advertisement.definition.operations) {
-            enabled.push_back(operation.name);
-        }
-    }
-    std::map<std::string, PluginOperationCapability> capabilities;
-    for (const auto& capability : options.operationCapabilities) {
-        if (!FindPluginOperation(setup.advertisement.definition.operations, capability.operation) ||
-            capability.maxInputSize == 0 || capability.maxResultSize == 0 ||
-            capability.maxInputSize > setup.advertisement.definition.limits.maxInputSize ||
-            capability.maxResultSize > setup.advertisement.definition.limits.maxResultSize ||
-            !capabilities.emplace(capability.operation, capability).second) {
-            throw std::invalid_argument("操作资源合同未知、重复或超过完整发布总额");
-        }
-    }
-    for (const auto& operation : enabled) {
-        PluginOperationCapability capability{operation, limits.maxInputSize, limits.maxResultSize};
-        const auto declared = capabilities.find(operation);
-        if (declared != capabilities.end()) {
-            capability.maxInputSize = std::min(capability.maxInputSize, declared->second.maxInputSize);
-            capability.maxResultSize = std::min(capability.maxResultSize, declared->second.maxResultSize);
-        }
-        setup.advertisement.capabilities.enabledOperations.push_back(std::move(capability));
-    }
-    const bool enablesWorkflow = setup.Enables(PluginOperationKind::kWorkflow);
-    setup.advertisement.capabilities.maxLiveSessions =
-        enablesWorkflow ? options.maxLiveSessions
-                        : std::min(options.maxLiveSessions, limits.maxRunning + limits.maxQueued);
-
-    if (const auto error = setup.advertisement.Validate()) {
+    const auto& contract = plugin.Contract();
+    const auto& published = plugin.PublishedLimits();
+    auto limits = published;
+    ApplyLimit("maxRunning", options.maxRunning, limits.maxActiveExecutions);
+    ApplyLimit("maxQueued", options.maxQueued, limits.maxQueuedTasks);
+    ApplyLimit("maxQueuedSize", options.maxQueuedSize, limits.maxQueuedInputBytes);
+    ApplyLimit("maxInputSize", options.maxInputSize, limits.maxInputBytes);
+    ApplyLimit("maxResultSize", options.maxResultSize, limits.maxResultBytes);
+    if (const auto error = limits.Validate()) {
         throw std::invalid_argument(*error);
     }
-    // 名称可由 plugin_id 派生，最终值在创建资源前接纳一次。
-    if ((setup.instanceName.empty() || setup.instanceName.size() > kMaxPluginInstanceNameBytes ||
-         std::any_of(setup.instanceName.begin(), setup.instanceName.end(), [](unsigned char value) {
-             return value < 32 || value == 127;
-         }))) {
+    if (limits.maxActiveExecutions > std::numeric_limits<std::size_t>::max() - limits.maxQueuedTasks) {
+        throw std::invalid_argument("活动数与排队数之和超出实例支持范围");
+    }
+    PluginInstanceConfiguration setup;
+    setup.instanceId = std::move(instanceId);
+    setup.instanceName = options.instanceName.empty() ? contract.release.pluginId : options.instanceName;
+    auto& execution = setup.execution;
+    execution.maxActiveExecutions = limits.maxActiveExecutions;
+    execution.maxQueuedTasks = limits.maxQueuedTasks;
+    execution.maxQueuedInputBytes = limits.maxQueuedInputBytes;
+    std::map<std::string, EnabledOperation> operationLimits;
+    for (const auto& enabled : options.operationLimits) {
+        const auto* operation = FindPluginOperation(contract.operations, enabled.operation.name);
+        if (!operation || !(*operation == enabled.operation) || enabled.maxInputBytes == 0 ||
+            enabled.maxResultBytes == 0 || enabled.maxInputBytes > published.maxInputBytes ||
+            enabled.maxResultBytes > published.maxResultBytes ||
+            !operationLimits.emplace(operation->name, enabled).second) {
+            throw std::invalid_argument("操作资源合同未知、重复或超过发布上限");
+        }
+    }
+    auto names = options.enabledOperations;
+    if (names.empty()) {
+        for (const auto& operation : contract.operations) {
+            names.push_back(operation.name);
+        }
+    }
+    std::set<std::string> unique;
+    for (const auto& name : names) {
+        const auto* operation = FindPluginOperation(contract.operations, name);
+        if (!operation || !unique.insert(name).second) {
+            throw std::invalid_argument("启用操作未知或重复");
+        }
+        EnabledOperation enabled{*operation, limits.maxInputBytes, limits.maxResultBytes};
+        const auto specific = operationLimits.find(name);
+        if (specific != operationLimits.end()) {
+            enabled.maxInputBytes = std::min(enabled.maxInputBytes, specific->second.maxInputBytes);
+            enabled.maxResultBytes = std::min(enabled.maxResultBytes, specific->second.maxResultBytes);
+        }
+        execution.operations.push_back(std::move(enabled));
+    }
+    const bool workflow = execution.Enables(PluginOperationKind::kWorkflow);
+    execution.maxLiveSessions =
+        workflow ? options.maxLiveSessions
+                 : std::min(options.maxLiveSessions, limits.maxActiveExecutions + limits.maxQueuedTasks);
+    execution.maxRetainedInputBytes = options.maxRetainedInputSize;
+    execution.allowedThreads = options.allowedThreads;
+    execution.maxCallInputBytes = options.maxCallInputSize;
+    execution.maxCallWindow = options.maxCallWindow;
+    execution.executionTimeout = options.executionTimeout;
+    execution.shutdownTimeout = options.shutdownTimeout;
+    if (const auto error = plugin.ValidateConfiguration(execution)) {
+        throw std::invalid_argument(*error);
+    }
+    if (setup.instanceName.empty() || setup.instanceName.size() > kMaxPluginInstanceNameBytes ||
+        std::any_of(setup.instanceName.begin(), setup.instanceName.end(), [](unsigned char value) {
+            return value < 32 || value == 127;
+        })) {
         throw std::invalid_argument("实例名称为空、过长或含控制字符");
     }
-    if (enablesWorkflow && options.platformEndpoint.empty()) {
+    if (workflow && options.platformEndpoint.empty()) {
         throw std::invalid_argument("Workflow 宿主必须配置本机 Platform endpoint");
     }
-    setup.limits = limits;
-    setup.maxRetainedInputSize = options.maxRetainedInputSize;
-    setup.allowedThreads = options.allowedThreads;
-    setup.maxCallInputSize = options.maxCallInputSize;
-    setup.maxCallWindow = options.maxCallWindow;
-    setup.executionTimeout = options.executionTimeout;
-    setup.shutdownTimeout = options.shutdownTimeout;
     return setup;
 }
 }  // namespace dcp::plugin

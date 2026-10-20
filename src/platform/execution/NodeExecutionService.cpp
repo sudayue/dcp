@@ -185,7 +185,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             , deadline(expiry)
             , selection(metadata.selection)
             , requestId(metadata.requestId)
-            , maxResultSize(target.capabilities.FindOperation(metadata.selection.operation)->maxResultSize)
+            , maxResultSize(target.advertisement.FindOperation(metadata.selection.operation)->maxResultBytes)
             , outputEncoding(operation.outputEncoding)
         {
         }
@@ -925,8 +925,8 @@ std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecut
         }
         auto reservation = std::make_shared<PluginReservation>(std::move(*reserved));
         const auto& target = reservation->Target();
-        const auto* operation = FindPluginOperation(target.descriptor.operations, metadata.selection.operation);
-        if (!operation) {
+        const auto* enabled = target.advertisement.FindOperation(metadata.selection.operation);
+        if (!enabled) {
             return reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行操作或调用封装非法"));
         }
         if (metadata.binding.nodeInstanceId != nodeInstanceId ||
@@ -956,8 +956,8 @@ std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecut
             std::make_shared<Call>(shared_from_this(), std::move(*permit), std::move(metadata), inputSize, deadline);
         call->reservation = std::move(reservation);
         auto task = std::shared_ptr<Task>(new Task(call));
-        LocalTask record(call->metadata, target, *operation, deadline);
-        const bool compute = operation->kind == PluginOperationKind::kCompute;
+        LocalTask record(call->metadata, target, enabled->operation, deadline);
+        const bool compute = enabled->operation.kind == PluginOperationKind::kCompute;
         record.RetainReservation(call->reservation, compute);
         bool registered = false;
         {
@@ -1234,15 +1234,14 @@ TaskStreamContract NodeExecutionService::Task::Contract() const
 {
     const auto& metadata = Metadata();
     const auto& target = Target();
-    const auto* operation = FindPluginOperation(target.descriptor.operations, metadata.selection.operation);
-    const auto& capability = *target.capabilities.FindOperation(metadata.selection.operation);
+    const auto& capability = *target.advertisement.FindOperation(metadata.selection.operation);
     TaskStreamContract contract;
     contract.request = {
-        metadata.requestId, m_call->inputSize, capability.maxInputSize, capability.maxResultSize, Deadline()
+        metadata.requestId, m_call->inputSize, capability.maxInputBytes, capability.maxResultBytes, Deadline()
     };
     contract.selection = metadata.selection;
-    contract.inputEncoding = operation->inputEncoding;
-    contract.outputEncoding = operation->outputEncoding;
+    contract.inputEncoding = capability.operation.inputEncoding;
+    contract.outputEncoding = capability.operation.outputEncoding;
     contract.pluginInstanceId = target.instanceId;
     return contract;
 }

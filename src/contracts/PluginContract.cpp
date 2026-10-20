@@ -53,52 +53,13 @@ std::optional<std::string> ValidatePluginOperation(const PluginOperation& operat
     }
     return std::nullopt;
 }
-/** 实际启用与字节预算由同一规则判断，发布/编码匹配仍由定义维护。 */
-std::optional<PluginCapabilityFailure> CheckOperationCapability(
-    const std::vector<PluginOperationCapability>& enabled, std::string_view name, std::size_t inputSize
-) noexcept
-{
-    const auto capability =
-        std::find_if(enabled.begin(), enabled.end(), [name](const auto& value) { return value.operation == name; });
-    if (capability == enabled.end()) {
-        return PluginCapabilityFailure::kOperationDisabled;
-    }
-    if (inputSize > capability->maxInputSize) {
-        return PluginCapabilityFailure::kInputTooLarge;
-    }
-    return std::nullopt;
-}
 }  // namespace
-const PluginOperationCapability* PluginCapabilities::FindOperation(std::string_view name) const noexcept
-{
-    const auto found = std::find_if(enabledOperations.begin(), enabledOperations.end(), [name](const auto& value) {
-        return value.operation == name;
-    });
-    return found == enabledOperations.end() ? nullptr : &*found;
-}
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept
 {
     return left.name == right.name && left.inputEncoding == right.inputEncoding &&
            left.outputEncoding == right.outputEncoding && left.kind == right.kind;
 }
 
-bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcept
-{
-    return std::tie(left.maxRunning, left.maxQueued, left.maxQueuedSize, left.maxInputSize, left.maxResultSize) ==
-           std::tie(right.maxRunning, right.maxQueued, right.maxQueuedSize, right.maxInputSize, right.maxResultSize);
-}
-
-bool operator==(const PluginOperationCapability& left, const PluginOperationCapability& right) noexcept
-{
-    return left.operation == right.operation && left.maxInputSize == right.maxInputSize &&
-           left.maxResultSize == right.maxResultSize;
-}
-
-bool operator==(const PluginCapabilities& left, const PluginCapabilities& right) noexcept
-{
-    return left.maxLiveSessions == right.maxLiveSessions && left.maxRunning == right.maxRunning &&
-           left.enabledOperations == right.enabledOperations;
-}
 bool operator==(const PluginOperationRef& left, const PluginOperationRef& right) noexcept
 {
     return left.pluginId == right.pluginId && left.operation == right.operation;
@@ -142,37 +103,19 @@ const PluginOperation* FindPluginOperation(
     }
     return &*found;
 }
-bool operator==(const PluginDefinition& left, const PluginDefinition& right) noexcept
+bool operator==(const PluginContract& left, const PluginContract& right) noexcept
 {
-    return std::tie(left.release, left.displayName, left.operations, left.limits) ==
-           std::tie(right.release, right.displayName, right.operations, right.limits);
+    return left.release == right.release && left.operations == right.operations;
 }
-bool operator!=(const PluginDefinition& left, const PluginDefinition& right) noexcept
-{
-    return !(left == right);
-}
-bool operator==(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept
-{
-    return left.definition == right.definition && left.capabilities == right.capabilities;
-}
-bool operator==(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept
-{
-    return std::tie(left.instanceId, left.rpcEndpoint, left.instanceName, left.advertisement) ==
-           std::tie(right.instanceId, right.rpcEndpoint, right.instanceName, right.advertisement);
-}
-bool operator!=(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept
+bool operator!=(const PluginContract& left, const PluginContract& right) noexcept
 {
     return !(left == right);
 }
-std::optional<std::string> PluginDefinition::Validate() const
+std::optional<std::string> PluginContract::Validate() const
 {
     if (auto error = ValidatePluginRelease(release)) {
         return error;
     }
-    if (displayName.size() > kMaxPluginDisplayNameBytes) {
-        return "display_name 超过 512 字节";
-    }
-
     if (operations.empty() || operations.size() > kMaxPluginOperationCount) {
         return "operations 必须包含 1～64 个操作";
     }
@@ -185,85 +128,10 @@ std::optional<std::string> PluginDefinition::Validate() const
             return "重复操作：" + operation.name;
         }
     }
-    if (limits.maxRunning == 0 || (limits.maxQueued != 0 && limits.maxQueuedSize == 0) || limits.maxInputSize == 0 ||
-        limits.maxResultSize == 0) {
-        return "资源上限的运行数、排队字节或输入/输出预算非法";
-    }
     return std::nullopt;
 }
-
-bool PluginDefinition::Matches(const PluginSelection& selection) const noexcept
+bool PluginContract::Matches(const PluginSelection& selection) const noexcept
 {
-    if (release != selection.release) {
-        return false;
-    }
-    const auto* operation = FindPluginOperation(operations, selection.operation);
-    return operation != nullptr;
+    return release == selection.release && FindPluginOperation(operations, selection.operation) != nullptr;
 }
-
-PluginCapabilityMatch PluginDefinition::CheckCapabilities(
-    const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputSize
-) const noexcept
-{
-    if (release != selection.release) {
-        return PluginCapabilityFailure::kContractNotFound;
-    }
-    const auto* operation = FindPluginOperation(operations, selection.operation);
-    if (!operation) {
-        return PluginCapabilityFailure::kContractNotFound;
-    }
-    if (auto failure = CheckOperationCapability(enabled, selection.operation, inputSize)) {
-        return *failure;
-    }
-    return operation;
-}
-
-bool PluginDefinition::Supports(
-    const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputSize
-) const noexcept
-{
-    return std::holds_alternative<const PluginOperation*>(
-        CheckCapabilities(capabilities.enabledOperations, selection, inputSize)
-    );
-}
-
-bool PluginDefinition::HasSameReleaseContract(const PluginDefinition& other) const noexcept
-{
-    return release == other.release && operations == other.operations;
-}
-
-std::optional<std::string> PluginAdvertisement::Validate() const
-{
-    if (auto error = definition.Validate()) {
-        return error;
-    }
-    if (capabilities.maxLiveSessions == 0 || capabilities.maxRunning == 0 ||
-        capabilities.maxRunning > definition.limits.maxRunning || capabilities.enabledOperations.empty() ||
-        capabilities.enabledOperations.size() > definition.operations.size()) {
-        return "实例启用操作或逻辑会话容量非法";
-    }
-    std::set<std::string_view> names;
-    for (const auto& capability : capabilities.enabledOperations) {
-        if (!FindPluginOperation(definition.operations, capability.operation) ||
-            !names.insert(capability.operation).second || capability.maxInputSize == 0 ||
-            capability.maxResultSize == 0 || capability.maxInputSize > definition.limits.maxInputSize ||
-            capability.maxResultSize > definition.limits.maxResultSize) {
-            return "启用操作重复、不属于发布或字节预算越界：" + capability.operation;
-        }
-    }
-    return std::nullopt;
-}
-
-bool PluginAdvertisement::Supports(const PluginSelection& selection, std::size_t inputSize) const noexcept
-{
-    return std::holds_alternative<const PluginOperation*>(
-        definition.CheckCapabilities(capabilities.enabledOperations, selection, inputSize)
-    );
-}
-
-bool PluginAdvertisement::AllowsOperation(std::string_view name, std::size_t inputSize) const noexcept
-{
-    return !CheckOperationCapability(capabilities.enabledOperations, name, inputSize);
-}
-
 }  // namespace dcp

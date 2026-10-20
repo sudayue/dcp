@@ -4,18 +4,32 @@ Platform、插件、通信适配共享同一份业务值，按完整功能集中
 
 | 入口 | 职责 |
 |---|---|
-| PluginContract | 发布身份、operation、编码、完整定义、实际能力、广告、Model 组合键和共同匹配规则 |
+| PluginContract | 纯发布身份、完整 operation/编码合同、Model 组合键和精确选择 |
+| PluginRegistration | 发布部署上限、完整启用操作、实例冻结广告及共同匹配规则 |
 | ExecutionCall | 正式输入、完整绑定、首次下发 Assignment 和后续 Reference |
 | ExecutionOutcome | 正式结果、失败构造/事实、实际回执和只含元数据的 TaskReport |
 | ExecutionState | 返回/退出阶段、停止原因、有限进度及版本规则 |
 | PluginVersion | 发布版本排序规则 |
 
-PluginDefinition 由 release、displayName、operations、limits 组成；PluginAdvertisement 组合定义与
-PluginCapabilities。displayName 是可空的展示元数据，仅限 512 字节，不影响选择或授权；
-instanceName 仍是部署和运维定位名称，维持其独立规则。宿主、平台及 Codec 直接使用这些值。
-共同 Validate、完整相等和能力匹配只在这里维护；操作规则仅作为完整定义的私有辅助实现，
-不提供独立 ValidatePluginOperation 公共入口。完整相等包含展示与容量，HasSameReleaseContract
-只比较发布身份和有序操作合同。目录租约、路由、负载、授权及冲突处理由业务服务维护。
+PluginContract 只保存 release 和完整 operations，Validate 不依赖展示、部署预算或运行状态。
+同版本的业务合同一致性只比较完整合同；发布上限和展示不同的实例可以共存。
+
+PluginPublishedLimits 表达发布或模型包允许部署达到的上限，包含 maxActiveExecutions、
+maxQueuedTasks、maxQueuedInputBytes、maxInputBytes 和 maxResultBytes，默认全零并在可信边界校验。
+它不表示实例实际配置，也不参与同版本业务合同判等。maxQueuedTasks 为零允许关闭排队，
+此时保留非零字节预算仍合法；允许排队时对应字节上限必须为正。
+
+EnabledOperation 直接持有完整 PluginOperation 和实际单次输入/结果字节上限。
+PluginAdvertisement 保存完整 contract、可空 displayName、publishedLimits、enabledOperations
+以及实际 maxActiveExecutions/maxLiveSessions，是一次实例的注册事实。启用项的名称、种类与编码
+必须与完整发布的同名操作相等，实际配置不能超过发布上限。Runtime 的有效配置由宿主独立维护；
+广告只从插件属性和有效配置生成，不反向充当作者定义或执行配置。
+
+displayName 最多 512 字节，不影响选择或授权；instanceName 维持独立实例展示规则。
+FindOperation 直接返回完整启用项；CheckCapabilities 区分不存在合同、未启用操作和输入越界，
+不由调用者重新关联两张操作表。完整广告相等覆盖展示、发布上限、启用顺序及实际活动/会话容量。
+目录租约、路由、实时负载、授权和实例冲突由业务服务维护。发现列表使用独立投影表达在线启用子集，
+不能剪裁 PluginContract 后继续宣称它是完整合同。
 来源分类已删除；adapter 仅用于静态身份和具体加载，不进入公共合同、RPC、HTTP 或运维投影。
 
 逻辑身份使用拥有型 std::string；登记维护名称的非空和字节上限，调用按目录中的身份精确匹配。
@@ -45,9 +59,11 @@ ExecutionReceipt、ExecutionFailure、TaskDelivered 和 TaskReport 的完整相�
 冻结合同匹配、容量、错误码归一化及通配规则仍属于各自业务入口。
 任务树、状态更新、线程和生命周期不进入公共合同。
 
-数据成员不含单位后缀。inputSize、maxInputSize、maxQueuedSize 和 maxResultSize 使用字节，
-线上 remaining_timeout 使用毫秒，由协议适配器从本地绝对期限计算；公共调用不保存逐次时长。
-maxQueued 仍表示任务数量，与 maxQueuedSize 的排队输入容量分别约束。
+新发布/注册值中的 *Bytes 明确使用字节，maxQueuedTasks 使用任务数量；调用合同既有 inputSize、
+maxInputSize 和 maxResultSize 同样使用字节。线上 remaining_timeout 使用毫秒，由协议适配器从本地
+绝对期限计算；公共调用不保存逐次时长。v12 现有 definition.limits 继续映射发布部署上限，
+enabled_operations 映射完整启用项的名称和实际字节预算，max_running 映射实例实际活动容量。
+编码不改变线上字段、版本或顺序；解码在协议边界一次关联完整发布合同，随后业务直接消费完整启用项。
 
 所有值仍属于单一 dcp_execution_contract 目标，不依赖 payload、transport 或宿主实现。
 公共 Proto 在 protocol 按登记、任务执行、生命周期和 Workflow 独立生成 RPC v12；Codec 属于 transport，生成头不传播到插件作者接口。
@@ -57,6 +73,6 @@ ExecutionFailure::Create 与 ConfirmNotStarted 集中维护失败码/执行事�
 ExecutionOutcome、TaskReport、transport 的 TaskOutcome 和 framework 的 ExecutorOutcome 直接组合该失败值，
 各自保留成功正文/交付元数据的所有权，不能互相冒充。RPC 错误直接读写 ExecutionError。
 
-当前共 8 个 C++ 文件；调用和状态只有声明/值内联，无额外 cpp。唯一实现目标仍为 dcp_execution_contract，
+合同与注册拆分为各自头和实现，调用和状态只有声明/值内联。唯一实现目标仍为 dcp_execution_contract，
 ExecutionCall 只依赖 PluginContract；ExecutionState 复用 ExecutionOutcome 的 ExecutionCode。
 没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。保留六个公共 Proto 文件，包与服务统一为 v12。

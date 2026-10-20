@@ -4,6 +4,7 @@
 #include <string>
 
 #include "PluginProcessOptions.h"
+#include "plugins/framework/api/Plugin.h"
 #include "plugins/framework/execution/PluginInstanceConfiguration.h"
 
 namespace dcp::plugin {
@@ -11,7 +12,7 @@ namespace dcp::plugin {
  * @throws std::invalid_argument 容量覆盖、操作能力、派生名称或 Workflow 连接关系无效。
  */
 PluginInstanceConfiguration PreparePluginInstance(
-    PluginDefinition definition, const PluginProcessOptions& options, std::string instanceId
+    const Plugin& plugin, const PluginProcessOptions& options, std::string instanceId
 );
 }  // namespace dcp::plugin
 #endif

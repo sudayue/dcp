@@ -63,10 +63,13 @@ acoustic::Configuration ReadConfiguration(
     return result;
 }
 
-bool VerifyIdentity(const std::filesystem::path& databasePath, dcp::PluginDefinition& descriptor, std::string& error)
+bool VerifyIdentity(
+    const std::filesystem::path& databasePath, const dcp::PluginContract& contract, std::string& displayName,
+    std::string& error
+)
 {
     const auto identity =
-        dcp::plugin::ResolvePluginRelease(databasePath, descriptor.release.pluginId, descriptor.release.version);
+        dcp::plugin::ResolvePluginRelease(databasePath, contract.release.pluginId, contract.release.version);
     if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
         error = "内置声学发布身份校验失败：" + identity.message;
         return false;
@@ -75,21 +78,26 @@ bool VerifyIdentity(const std::filesystem::path& databasePath, dcp::PluginDefini
         error = "内置声学的加载适配器不匹配";
         return false;
     }
-    descriptor.displayName = identity.release->displayName;
+    displayName = identity.release->displayName;
     return true;
 }
-std::optional<dcp::plugin::LoadedPlugin> Load(
-    const std::filesystem::path& databasePath, dcp::PluginDefinition descriptor,
-    const acoustic::Configuration& configuration, std::string& error
+
+std::unique_ptr<dcp::plugin::Plugin> CreateAcoustic(
+    const std::filesystem::path& databasePath, const acoustic::Configuration& configuration, std::string& error
 )
 {
-    if (!VerifyIdentity(databasePath, descriptor, error)) {
-        return std::nullopt;
+    // 临时对象只提供发布属性，构造阶段不创建后台资源。
+    const acoustic::FastAcousticPlugin publication(configuration);
+    std::string displayName;
+    if (!VerifyIdentity(databasePath, publication.Contract(), displayName, error)) {
+        return nullptr;
     }
-    return acoustic::CreatePlugin(std::move(descriptor), configuration);
+    return std::make_unique<acoustic::FastAcousticPlugin>(configuration, std::move(displayName));
 }
 int Run()
 {
+    const acoustic::FastAcousticPlugin publication({});
+    const auto& contract = publication.Contract();
     dcp::plugin::PluginProcessOptions options;
     options.payloadDirectory = "plugins/acoustic/data/cache";
     // 无实例配置的 inspect/verify 只处理发布身份，正常缺失部署策略。
@@ -111,12 +119,11 @@ int Run()
         if (FLAGS_config.empty()) {
             throw std::invalid_argument("describe_config 必须指定实例 config");
         }
-        const auto descriptor = acoustic::Descriptor();
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
-                                    {"plugin_id", descriptor.release.pluginId},
+                                    {"plugin_id", contract.release.pluginId},
                                     {"endpoint", options.advertiseEndpoint},
                                     {"platform_endpoint", options.platformEndpoint},
-                                    {"enabled_operations", {descriptor.operations.front().name}},
+                                    {"enabled_operations", {contract.operations.front().name}},
                                     {"shutdown_timeout", options.shutdownTimeout.count()},
                                     {"log_file", FLAGS_log_file}}
                          .dump()
@@ -126,11 +133,10 @@ int Run()
     if (FLAGS_inspect && FLAGS_verify) {
         throw std::invalid_argument("inspect 与 verify 不能同时启用");
     }
-    auto descriptor = acoustic::Descriptor();
     if (FLAGS_inspect) {
-        const auto& limits = descriptor.limits;
+        const auto& limits = publication.PublishedLimits();
         nlohmann::json operations = nlohmann::json::array();
-        for (const auto& operation : descriptor.operations) {
+        for (const auto& operation : contract.operations) {
             operations.push_back(
                 {{"name", operation.name},
                  {"kind", operation.kind == dcp::PluginOperationKind::kWorkflow ? "Workflow" : "Compute"},
@@ -138,17 +144,17 @@ int Run()
                  {"output_encoding", "binary"}}
             );
         }
-        std::cout << nlohmann::json{{"plugin_id", descriptor.release.pluginId},
-                                    {"display_name", descriptor.displayName},
+        std::cout << nlohmann::json{{"plugin_id", contract.release.pluginId},
+                                    {"display_name", publication.DisplayName()},
                                     {"adapter", ""},
-                                    {"version", descriptor.release.version},
+                                    {"version", contract.release.version},
                                     {"operations", std::move(operations)},
                                     {"limits",
-                                     {{"max_running", limits.maxRunning},
-                                      {"max_queued", limits.maxQueued},
-                                      {"max_queued_size", limits.maxQueuedSize},
-                                      {"max_input_size", limits.maxInputSize},
-                                      {"max_result_size", limits.maxResultSize}}}}
+                                     {{"max_running", limits.maxActiveExecutions},
+                                      {"max_queued", limits.maxQueuedTasks},
+                                      {"max_queued_size", limits.maxQueuedInputBytes},
+                                      {"max_input_size", limits.maxInputBytes},
+                                      {"max_result_size", limits.maxResultBytes}}}}
                          .dump()
                   << '\n';
         return 0;
@@ -159,11 +165,12 @@ int Run()
     const std::filesystem::path databasePath(FLAGS_plugin_db);
     std::string error;
     if (FLAGS_verify) {
-        if (!VerifyIdentity(databasePath, descriptor, error)) {
+        std::string displayName;
+        if (!VerifyIdentity(databasePath, contract, displayName, error)) {
             std::cerr << error << '\n';
             return 1;
         }
-        const auto& release = descriptor;
+        const auto& release = contract;
         std::cout << nlohmann::json{{"valid", true},
                                     {"plugin_id", release.release.pluginId},
                                     {"version", release.release.version},
@@ -184,14 +191,10 @@ int Run()
         configuration = ReadConfiguration(options, {});
     }
     options.allowedThreads = configuration->solverThreads;
-    options.operationCapabilities = {
-        {descriptor.operations.front().name, descriptor.limits.maxInputSize, descriptor.limits.maxResultSize}
+    auto creator = [databasePath, configuration = std::move(*configuration)](std::string& failure) {
+        return CreateAcoustic(databasePath, configuration, failure);
     };
-    auto loader = [databasePath, descriptor = std::move(descriptor),
-                   configuration = std::move(*configuration)](std::string& failure) {
-        return Load(databasePath, descriptor, configuration, failure);
-    };
-    return dcp::plugin::RunPluginProcess(std::move(options), std::move(loader), FLAGS_log_file);
+    return dcp::plugin::RunPluginProcess(std::move(options), std::move(creator), FLAGS_log_file);
 }
 }  // namespace
 int main(int argc, char** argv)

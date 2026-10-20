@@ -1,6 +1,6 @@
 /**
- * @file ModelExecutorTest.cpp
- * @brief ModelExecutor 单元测试
+ * @file ModelPluginTest.cpp
+ * @brief ModelPlugin 单元测试
  */
 
 #include <chrono>
@@ -17,9 +17,10 @@
 
 #include <gtest/gtest.h>
 
+#include "plugins/framework/api/PluginExecutionConfig.h"
 #include "plugins/framework/execution/ComputeRuntime.h"
 #include "plugins/framework/execution/PluginRuntime.h"
-#include "plugins/model/ModelExecutor.h"
+#include "plugins/model/ModelPlugin.h"
 #include "support/AsyncExecution.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginRequest.h"
@@ -29,7 +30,7 @@ using dcp::execution_contract::ExecutionFailure;
 using ExecutionSuccess = dcp::plugin::ExecutorSuccess;
 namespace {
 
-ExecutorOutcome Execute(ModelExecutor& executor, std::string payload)
+ExecutorOutcome Execute(ModelPlugin& executor, std::string payload)
 {
     return executor.Execute(test::MakePluginRequest(std::move(payload)), {});
 }
@@ -58,20 +59,31 @@ ExecutorOutcome Execute(ComputeRuntime& runtime, std::string payload)
 
 namespace fs = std::filesystem;
 
-std::unique_ptr<ModelExecutor> LoadExecutor(const fs::path& directory, std::string& error)
+std::unique_ptr<ModelPlugin> CreateInitializedPlugin(const ModelPackage& package, std::string& error)
+{
+    auto plugin = std::make_unique<ModelPlugin>(
+        package, PluginRelease{"model.propogation.1", package.externalVersion}, package.externalName
+    );
+    if (!plugin->InitializeResources(PluginExecutionConfig{}, error)) {
+        return nullptr;
+    }
+    return plugin;
+}
+
+std::unique_ptr<ModelPlugin> LoadPlugin(const fs::path& directory, std::string& error)
 {
     auto package = ModelPackage::Read(directory, error);
     if (!package) {
         return nullptr;
     }
-    return ModelExecutor::Load(*package, error);
+    return CreateInitializedPlugin(*package, error);
 }
 
 #ifndef DCP_TEST_ALGO_SO_PATH
 #define DCP_TEST_ALGO_SO_PATH "libtest_algo.so"
 #endif
 
-class ModelExecutorTest : public ::testing::Test
+class ModelPluginTest : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -117,16 +129,48 @@ protected:
     fs::path m_libDir;
 };
 
-TEST_F(ModelExecutorTest, LoadsValidatedPackageAndLibrary)
+TEST_F(ModelPluginTest, LoadsValidatedPackageAndLibrary)
 {
     WriteModelInfo();
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
 
     ASSERT_NE(executor, nullptr) << error;
 }
 
-TEST_F(ModelExecutorTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageLifetime)
+TEST_F(ModelPluginTest, EntityOwnsPublicationBeforeLoadingAndResourceInitializationCanFail)
+{
+    WriteModelInfo("MissingFunction");
+    std::string error;
+    auto package = ModelPackage::Read(m_modelDir, error);
+    ASSERT_TRUE(package) << error;
+    ModelPlugin plugin(*package, {"model.propogation.1", package->externalVersion}, "模型实体");
+    EXPECT_EQ(plugin.Contract().release.pluginId, "model.propogation.1");
+    EXPECT_EQ(plugin.DisplayName(), "模型实体");
+    EXPECT_EQ(plugin.PublishedLimits().maxInputBytes, package->maxPayloadSize);
+    EXPECT_EQ(Execute(plugin, "{}").Code(), execution_contract::ExecutionCode::kUnavailable);
+    EXPECT_FALSE(plugin.InitializeResources(PluginExecutionConfig{}, error));
+    EXPECT_NE(error.find("dlsym"), std::string::npos);
+    EXPECT_TRUE(plugin.DrainResourcesUntil(std::chrono::steady_clock::now()));
+}
+
+TEST_F(ModelPluginTest, InitializedEntityKeepsPublishedLimitsAndRejectsDuplicateInitialization)
+{
+    WriteModelInfo();
+    std::string error;
+    auto package = ModelPackage::Read(m_modelDir, error);
+    ASSERT_TRUE(package) << error;
+    package->maxQueued = 0;
+    ModelPlugin plugin(*package, {"model.propogation.1", package->externalVersion}, package->externalName);
+    ASSERT_TRUE(plugin.InitializeResources(PluginExecutionConfig{}, error)) << error;
+    EXPECT_EQ(plugin.PublishedLimits().maxQueuedTasks, 0U);
+    EXPECT_EQ(plugin.PublishedLimits().maxQueuedInputBytes, 64U * 1024 * 1024);
+    EXPECT_FALSE(plugin.InitializeResources(PluginExecutionConfig{}, error));
+    EXPECT_EQ(error, "Model 本代动态库已初始化");
+    EXPECT_TRUE(Execute(plugin, "{}").IsSucceeded());
+}
+
+TEST_F(ModelPluginTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageLifetime)
 {
     WriteModelInfo("SolveTestStringRef", "string_ref", true, 16, 24);
     std::string error;
@@ -135,7 +179,7 @@ TEST_F(ModelExecutorTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageL
     if (!package) {
         return;
     }
-    auto executor = ModelExecutor::Load(*package, error);
+    auto executor = CreateInitializedPlugin(*package, error);
     ASSERT_NE(executor, nullptr) << error;
     const auto options = ComputeOptions(*package);
     package->maxPayloadSize = 1;
@@ -150,7 +194,7 @@ TEST_F(ModelExecutorTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageL
     EXPECT_EQ(Execute(runtime, R"({"value":123456})").message, "模型结果超过大小限制");
 }
 
-TEST_F(ModelExecutorTest, LoadFailsForLibraryPathEscape)
+TEST_F(ModelPluginTest, LoadFailsForLibraryPathEscape)
 {
     // dynamic_link_lib_name 含 .. 组件：必须在加载前拒绝，不允许 dlopen 包外任意 .so
     WriteModelInfo();
@@ -169,26 +213,26 @@ TEST_F(ModelExecutorTest, LoadFailsForLibraryPathEscape)
              << "}\n";
     }
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
 
     EXPECT_EQ(executor, nullptr);
     EXPECT_FALSE(error.empty());
 }
 
-TEST_F(ModelExecutorTest, LoadFailsForMissingModelInfo)
+TEST_F(ModelPluginTest, LoadFailsForMissingModelInfo)
 {
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
 
     EXPECT_EQ(executor, nullptr);
     EXPECT_FALSE(error.empty());
 }
 
-TEST_F(ModelExecutorTest, ExecuteWithStringRef)
+TEST_F(ModelPluginTest, ExecuteWithStringRef)
 {
     WriteModelInfo();
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
     const auto result = Execute(*executor, R"({"value":42})");
@@ -196,22 +240,22 @@ TEST_F(ModelExecutorTest, ExecuteWithStringRef)
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"echo":{"value":42}})");
 }
 
-TEST_F(ModelExecutorTest, FixedCstrResultLimitRejectsOversizedOutput)
+TEST_F(ModelPluginTest, FixedCstrResultLimitRejectsOversizedOutput)
 {
     WriteModelInfo("SolveTestCstr", "cstr", true, 16, 10);
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
     const auto result = Execute(*executor, "{}");
     EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);
     EXPECT_EQ(result.message, "模型结果超过大小限制");
 }
 
-TEST_F(ModelExecutorTest, ExecuteWithCstr)
+TEST_F(ModelPluginTest, ExecuteWithCstr)
 {
     WriteModelInfo("SolveTestCstr", "cstr");
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
     const auto result = Execute(*executor, R"({"value":42})");
@@ -219,21 +263,21 @@ TEST_F(ModelExecutorTest, ExecuteWithCstr)
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"echo":{"value":42}})");
 }
 
-TEST_F(ModelExecutorTest, MissingSignatureDefaultsToStringRef)
+TEST_F(ModelPluginTest, MissingSignatureDefaultsToStringRef)
 {
     WriteModelInfo("SolveTestStringRef", "", false);
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
     EXPECT_TRUE(Execute(*executor, R"({"value":1})").IsSucceeded());
 }
 
-TEST_F(ModelExecutorTest, FunctionNameIsResolvedFromModelInfo)
+TEST_F(ModelPluginTest, FunctionNameIsResolvedFromModelInfo)
 {
     WriteModelInfo("SolveAlternateStringRef");
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
     const auto result = Execute(*executor, R"({"value":1})");
@@ -241,27 +285,27 @@ TEST_F(ModelExecutorTest, FunctionNameIsResolvedFromModelInfo)
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"alternate":{"value":1}})");
 }
 
-TEST_F(ModelExecutorTest, LoadFailsForUnknownFunction)
+TEST_F(ModelPluginTest, LoadFailsForUnknownFunction)
 {
     WriteModelInfo("MissingFunction");
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
 
     EXPECT_EQ(executor, nullptr);
     EXPECT_NE(error.find("dlsym"), std::string::npos);
 }
 
-TEST_F(ModelExecutorTest, LoadFailsForUnknownSignature)
+TEST_F(ModelPluginTest, LoadFailsForUnknownSignature)
 {
     WriteModelInfo("SolveTestStringRef", "unknown");
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
 
     EXPECT_EQ(executor, nullptr);
     EXPECT_EQ(error, "不支持的 calc_func_signature: unknown");
 }
 
-TEST_F(ModelExecutorTest, ComputeRejectsOversizedPayloadBeforeActualModelExecutor)
+TEST_F(ModelPluginTest, ComputeRejectsOversizedPayloadBeforeActualModelPlugin)
 {
     WriteModelInfo("SolveTestStringRef", "string_ref", true, 8);
     std::string error;
@@ -270,7 +314,7 @@ TEST_F(ModelExecutorTest, ComputeRejectsOversizedPayloadBeforeActualModelExecuto
     if (!package) {
         return;
     }
-    auto executor = ModelExecutor::Load(*package, error);
+    auto executor = CreateInitializedPlugin(*package, error);
     ASSERT_NE(executor, nullptr) << error;
     ComputeRuntime runtime(std::move(executor), ComputeOptions(*package));
 
@@ -281,11 +325,11 @@ TEST_F(ModelExecutorTest, ComputeRejectsOversizedPayloadBeforeActualModelExecuto
     EXPECT_TRUE(Execute(runtime, "{}").IsSucceeded());
 }
 
-TEST_F(ModelExecutorTest, ExecuteRejectsOversizedResult)
+TEST_F(ModelPluginTest, ExecuteRejectsOversizedResult)
 {
     WriteModelInfo("SolveLargeStringRef", "string_ref", true, 16 * 1024 * 1024, 32);
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
     const auto result = Execute(*executor, "{}");
@@ -293,11 +337,11 @@ TEST_F(ModelExecutorTest, ExecuteRejectsOversizedResult)
     EXPECT_EQ(result.message, "模型结果超过大小限制");
 }
 
-TEST_F(ModelExecutorTest, ExecuteReturnsAlgorithmError)
+TEST_F(ModelPluginTest, ExecuteReturnsAlgorithmError)
 {
     WriteModelInfo("SolveErrorStringRef");
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
     const auto result = Execute(*executor, "{}");
@@ -307,11 +351,11 @@ TEST_F(ModelExecutorTest, ExecuteReturnsAlgorithmError)
     EXPECT_FALSE(result.IsSucceeded());
 }
 
-TEST_F(ModelExecutorTest, ExecuteContainsAlgorithmException)
+TEST_F(ModelPluginTest, ExecuteContainsAlgorithmException)
 {
     WriteModelInfo("SolveThrowingStringRef");
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
     const auto result = Execute(*executor, "{}");
@@ -319,7 +363,7 @@ TEST_F(ModelExecutorTest, ExecuteContainsAlgorithmException)
     EXPECT_EQ(result.message, "模型执行异常");
 }
 
-TEST_F(ModelExecutorTest, RuntimeRejectsUnsupportedOperationBeforeActualModelExecutor)
+TEST_F(ModelPluginTest, RuntimeRejectsUnsupportedOperationBeforeActualModelPlugin)
 {
     WriteModelInfo();
     std::string error;
@@ -328,29 +372,24 @@ TEST_F(ModelExecutorTest, RuntimeRejectsUnsupportedOperationBeforeActualModelExe
     if (!package) {
         return;
     }
-    auto executor = ModelExecutor::Load(*package, error);
+    auto executor = CreateInitializedPlugin(*package, error);
     ASSERT_NE(executor, nullptr) << error;
-    auto compute = ComputeOptions(*package);
-    compute.maxQueued = 0;
-    compute.maxQueuedSize = 0;
     PluginRuntimeOptions options;
-    options.configuration.instanceId = compute.instanceId;
-    auto& definition = options.configuration.advertisement.definition;
-    definition.release = {"model.propogation.1", "1.5"};
-    definition.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
-    definition.limits = {1, 0, 0, package->maxPayloadSize, package->maxResultSize};
-    options.configuration.advertisement.capabilities = {
-        {{"model.invoke", package->maxPayloadSize, package->maxResultSize}}, 1
-    };
-    ASSERT_FALSE(options.configuration.advertisement.Validate());
-    options.configuration.limits = definition.limits;
-    options.configuration.maxRetainedInputSize = package->maxPayloadSize;
-    options.configuration.executionTimeout = compute.executionTimeout;
-    options.shutdown = compute.shutdown;
+    options.shutdown = std::make_shared<PluginShutdown>();
+    options.configuration.instanceId = test::kTestInstanceId;
+    auto& execution = options.configuration.execution;
+    execution.operations = {{executor->Contract().operations.front(), package->maxPayloadSize, package->maxResultSize}};
+    execution.maxActiveExecutions = 1;
+    execution.maxLiveSessions = 1;
+    execution.maxQueuedTasks = 0;
+    execution.maxQueuedInputBytes = 0;
+    execution.maxRetainedInputBytes = package->maxPayloadSize;
+    execution.executionTimeout = std::chrono::milliseconds(0);
     options.authorize = [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; };
-    PluginRuntime runtime(std::move(executor), nullptr, options);
+    const auto release = executor->Contract().release;
+    PluginRuntime runtime(std::move(executor), options);
     execution_contract::ExecutionAssignment metadata;
-    metadata.selection = {definition.release, "acoustic.tl.section"};
+    metadata.selection = {release, "acoustic.tl.section"};
     metadata.binding = {"task", "task", "control", "node", options.configuration.instanceId};
     metadata.requestId = "unsupported-operation";
     const auto prepared =
@@ -364,11 +403,11 @@ TEST_F(ModelExecutorTest, RuntimeRejectsUnsupportedOperationBeforeActualModelExe
     EXPECT_TRUE(runtime.WaitStopped());
 }
 
-TEST_F(ModelExecutorTest, RejectsExpiredAndStoppedCallsBeforeInvokingAlgorithm)
+TEST_F(ModelPluginTest, RejectsExpiredAndStoppedCallsBeforeInvokingAlgorithm)
 {
     WriteModelInfo();
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
     auto request = test::MakePluginRequest("{}");
     PluginExecutionContext context;
@@ -379,22 +418,22 @@ TEST_F(ModelExecutorTest, RejectsExpiredAndStoppedCallsBeforeInvokingAlgorithm)
     EXPECT_EQ(executor->Execute(request, context).Code(), execution_contract::ExecutionCode::kUnavailable);
 }
 
-TEST_F(ModelExecutorTest, ValidatesJsonInModelBoundary)
+TEST_F(ModelPluginTest, ValidatesJsonInModelBoundary)
 {
     WriteModelInfo();
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
     for (const auto* payload : {"", "   ", "invalid", "{\"a\":}", "{}extra", "{}{}", "[1,]"}) {
         EXPECT_EQ(Execute(*executor, payload).Code(), execution_contract::ExecutionCode::kInvalidArgument) << payload;
     }
 }
 
-TEST_F(ModelExecutorTest, AcceptsAnyValidJsonInputAndSuccessfulOutput)
+TEST_F(ModelPluginTest, AcceptsAnyValidJsonInputAndSuccessfulOutput)
 {
     WriteModelInfo("SolvePassthroughStringRef");
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
     for (const auto* payload : {"{}", "[]", "[1,2,3]", "42", "\"str\"", "true", "false", "null", "  [1]\r\n"}) {
         const auto result = Execute(*executor, payload);
@@ -403,11 +442,11 @@ TEST_F(ModelExecutorTest, AcceptsAnyValidJsonInputAndSuccessfulOutput)
     }
 }
 
-TEST_F(ModelExecutorTest, RejectsAlgorithmSuccessContainingNonJsonOutput)
+TEST_F(ModelPluginTest, RejectsAlgorithmSuccessContainingNonJsonOutput)
 {
     WriteModelInfo("SolveLargeStringRef");
     std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
+    auto executor = LoadPlugin(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
     const auto result = Execute(*executor, "{}");
     EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);

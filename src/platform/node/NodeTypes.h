@@ -19,7 +19,7 @@
 #include <variant>
 #include <vector>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 
 namespace dcp {
 
@@ -78,14 +78,22 @@ struct NodeSessionIdentityHash
 
 using NodeSessionIdentitySet = std::unordered_set<NodeSessionIdentity, NodeSessionIdentityHash>;
 
+/** @brief 对外发现投影；operations 仅包含在线启用操作，不冒充完整发布合同。 */
+struct AvailablePluginPublication
+{
+    PluginRelease release;
+    std::string displayName;
+    std::vector<PluginOperation> operations;
+    PluginPublishedLimits publishedLimits;
+};
+
 /** @brief 一次 Worker 调用的固定目标 */
 struct NodeDispatchTarget
 {
     std::string endpoint;
     std::string nodeInstanceId;
-    PluginDefinition descriptor{};
+    PluginAdvertisement advertisement{};
     std::string pluginInstanceId{};
-    PluginCapabilities capabilities{};  ///< 与准确插件实例一起冻结的实际配置。
 };
 
 /** @brief 精确发布的调度预留失败原因。 */

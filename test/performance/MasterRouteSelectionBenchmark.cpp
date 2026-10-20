@@ -96,9 +96,9 @@ int main(int argc, char** argv)
             } else {
                 bool found = false;
                 for (const auto& descriptor : service.ListPluginPublications()) {
-                    if (descriptor.Matches(selection)) {
+                    if (descriptor.release == selection.release) {
                         const auto* schema = dcp::FindPluginOperation(descriptor.operations, selection.operation);
-                        if (schema && descriptor.limits.maxInputSize >= 1) {
+                        if (schema && descriptor.publishedLimits.maxInputBytes >= 1) {
                             checksum += static_cast<std::size_t>(schema->outputEncoding);
                             found = true;
                             break;

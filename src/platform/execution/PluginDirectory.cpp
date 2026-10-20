@@ -67,8 +67,9 @@ RegisterResult PluginDirectory::RegisterPlugin(PluginInstanceAdvertisement comma
     if (result.IsChanged()) {
         INFOLOG(
             "插件实例已注册：plugin_id=%s version=%s instance_id=%s endpoint=%s",
-            result.instance.descriptor.release.pluginId.c_str(), result.instance.descriptor.release.version.c_str(),
-            result.instance.instanceId.c_str(), result.instance.rpcEndpoint.c_str()
+            result.instance.advertisement.contract.release.pluginId.c_str(),
+            result.instance.advertisement.contract.release.version.c_str(), result.instance.instanceId.c_str(),
+            result.instance.rpcEndpoint.c_str()
         );
     }
     return result;

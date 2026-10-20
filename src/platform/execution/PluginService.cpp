@@ -14,7 +14,7 @@
 
 #include <bthread/bthread.h>
 
-#include "contracts/PluginContract.h"
+#include "contracts/PluginRegistration.h"
 #include "infra/log/Log.h"
 
 namespace dcp {
@@ -149,8 +149,7 @@ std::vector<PluginInstanceAdvertisement> PluginService::InstanceAdvertisements()
     std::vector<PluginInstanceAdvertisement> result;
     for (auto& instance : CaptureProjection().plugins) {
         result.push_back(
-            {instance.instanceId, instance.rpcEndpoint, instance.instanceName,
-             PluginAdvertisement{std::move(instance.descriptor), std::move(instance.policy)}}
+            {instance.instanceId, instance.rpcEndpoint, instance.instanceName, std::move(instance.advertisement)}
         );
     }
     return result;
