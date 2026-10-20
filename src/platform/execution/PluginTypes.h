@@ -32,7 +32,8 @@ struct PluginTarget
 {
     std::string instanceId;
     std::string rpcEndpoint;
-    PluginAdvertisement advertisement{};
+    PluginRelease release{};
+    EnabledOperation operation{};
 };
 
 struct RuntimeToken

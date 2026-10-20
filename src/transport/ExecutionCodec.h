@@ -75,6 +75,16 @@ std::optional<dcp::TaskStreamChildRequest> ReadChildMetadata(
     const workflow::v12::ChildTaskHeader& input, std::chrono::steady_clock::time_point receivedAt, std::string& error
 );
 
+/** @brief 解码子调用所选合同并核对原请求；失败保留可能继续事实，不证明未启动。
+ * startedAt/receivedAt 由调用边界采样，requestedTimeout 为实际发出的毫秒窗口。
+ * 返回合同只收紧原期限；会话阶段及并发提交仍由流自身在锁内复核。
+ */
+std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
+    const workflow::v12::SelectedOperation& selected, const TaskStreamChildRequest& child,
+    std::chrono::steady_clock::time_point startedAt, std::chrono::steady_clock::time_point receivedAt,
+    std::uint64_t requestedTimeout
+);
+
 /** @brief 转换已经确认的交付元数据，不复制正文或重扫回执。
  * 成功报告由流精确校对冻结合同，确认恢复沿用同一报告；未知编码仍在枚举转换时拒绝。
  */

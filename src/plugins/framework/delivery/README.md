@@ -3,6 +3,8 @@
 本目录由 `dcp_plugin_rpc` 提供正式 v12 任务交付、取消和状态查询协议。
 PluginTaskDelivery 先保留运行资源并完整接收输入，再领取一次执行权；结果沿同一流发送，
 有限结果确认恢复只查询原任务，不重发正文、不重执行算法。
+PrepareTask 已核对并持有本次完整操作；Delivery 使用 Task::Contract 的冻结流投影，
+不再通过操作名回查 Runtime 配置，也不把准备成功当作取得执行权。
 
 结果确认线程、RPC 服务和 Server 由 application 的 PluginTaskEndpoint 统一拥有。
 停止准入后仍保留确认通道至真实尾部；共享 TaskStream 的关闭与排空由整代协调。

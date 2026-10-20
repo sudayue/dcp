@@ -15,7 +15,6 @@
 #include "JobOptions.h"
 #include "JobResultStore.h"
 #include "JobTable.h"
-#include "contracts/ExecutionState.h"
 #include "transport/TaskExecution.h"
 
 namespace dcp {
@@ -57,7 +56,6 @@ public:
     std::optional<ResultStoreFailure> CreatePendingJob(const std::string& jobId, const PreparedRootCall& prepared);
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId);
-    bool UpdateProgress(const std::string& jobId, execution_contract::ExecutionProgress progress);
     /** @brief 为已接纳根任务接收结果，复用最终文件预留；不领取业务终态完成权。 */
     std::variant<payload::PayloadReceiver, ResultStoreFailure> ReceiveResult(
         const std::string& jobId, PayloadEncoding encoding, std::size_t bytes

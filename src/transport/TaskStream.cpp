@@ -192,19 +192,6 @@ public:
         std::atomic_store(&m_value, std::make_shared<const Value>(std::move(bound)));
         return true;
     }
-    /** @brief 拥有型握手只能收紧原期限；身份、编码和容量沿用同一绑定规则后整体发布。 */
-    bool FinishHandshake(TaskStreamContract bound, Clock::time_point startedAt, std::uint64_t remaining)
-    {
-        const auto deadline = Request().deadline;
-        bound.request.deadline = deadline;
-        if (!CanBind(bound, Clock::now())) {
-            return false;
-        }
-        bound.request.deadline = TightenTaskDeadline(deadline, startedAt, remaining);
-        std::atomic_store(&m_value, std::make_shared<const Value>(std::move(bound)));
-        return true;
-    }
-
     /** @brief 中转适配器已完成本跳期限换算；仅期限可收紧，其余沿用既有绑定约束。 */
     bool BindHandshake(TaskStreamContract bound, Clock::time_point now)
     {
@@ -1527,30 +1514,29 @@ struct TaskStream::Handshake
             session->FailHandshake("握手缺少有效剩余期限或延长了原期限");
             return;
         }
-        auto bound = selected ? TaskStreamContract{} : contract.Bound();
+        TaskStreamContract bound;
         if (selected) {
-            const auto inputEncoding = protocol::v12::ReadPayloadEncoding(selected->input_encoding());
-            const auto outputEncoding = protocol::v12::ReadPayloadEncoding(selected->output_encoding());
-            if (!inputEncoding || !outputEncoding || selected->max_result_size() == 0 ||
-                selected->max_result_size() > std::numeric_limits<std::size_t>::max()) {
-                session->FailHandshake("子调用握手编码或实例固定结果上限无效");
+            auto decoded = protocol::v12::ReadSelectedOperation(
+                *selected, std::get<TaskStreamChildRequest>(contract.Copy()), startedAt, Clock::now(), requestedTimeout
+            );
+            if (auto* failure = std::get_if<TaskReport>(&decoded)) {
+                TaskOutcome outcome;
+                outcome.value = std::get<ExecutionFailure>(std::move(failure->value));
+                outcome.message = std::move(failure->message);
+                session->RejectHandshake(std::move(outcome));
                 return;
             }
-            bound.request = contract.Request();
-            bound.request.maxResultSize = static_cast<std::size_t>(selected->max_result_size());
-            bound.selection = {
-                {selected->target().plugin_id(), selected->target().exact_version()}, selected->target().operation()
-            };
-            bound.inputEncoding = *inputEncoding;
-            bound.outputEncoding = *outputEncoding;
-            bound.pluginInstanceId = selected->plugin_instance_id();
+            bound = std::get<TaskStreamContract>(std::move(decoded));
+        } else {
+            bound = contract.Bound();
+            bound.request.deadline = TightenTaskDeadline(bound.request.deadline, startedAt, remaining);
         }
         bool installed;
         {
             auto& impl = *session->m_impl;
             std::lock_guard<std::mutex> lock(impl.mutex);
             installed = std::get<Session::Impl::ClientCall>(impl.call).IsHandshaking() && !impl.IsClosing() &&
-                        impl.contract.FinishHandshake(std::move(bound), startedAt, remaining);
+                        impl.contract.BindHandshake(std::move(bound), Clock::now());
         }
         if (!installed) {
             session->FailHandshake("握手合同与原请求或流阶段不一致");

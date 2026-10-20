@@ -119,9 +119,10 @@ GatewayHttpResponse InvocationError(const JobRecord& record, int status, Json er
     return Reply(status, {{"job_id", record.jobId}, {"request_id", record.requestId}, {"error", error}});
 }
 
-GatewayHttpResponse JobFailure(const JobRecord& record)
+GatewayHttpResponse ReplyJobFailure(const JobRecord& record)
 {
-    const auto code = record.executionCode.value_or(ExecutionCode::kInternal);
+    const auto& failure = *record.Failure();
+    const auto code = failure.execution.code;
     int status = 500;
     switch (code) {
         case ExecutionCode::kInvalidArgument:
@@ -150,18 +151,18 @@ GatewayHttpResponse JobFailure(const JobRecord& record)
     }
     Json error{
         {"code", CodeName(code)},
-        {"message", record.errorMessage},
-        {"stage", FailureStageName(record.failureStage)},
-        {"execution_may_continue", record.executionMayContinue}
+        {"message", failure.message},
+        {"stage", FailureStageName(failure.stage)},
+        {"execution_may_continue", record.ExecutionMayContinue()}
     };
-    if (record.failureStage == JobFailureStage::kStorage) {
+    if (failure.stage == JobFailureStage::kStorage) {
         status = 500;
     }
-    if (record.externalCode) {
-        error["external_code"] = *record.externalCode;
+    if (failure.execution.externalCode) {
+        error["external_code"] = *failure.execution.externalCode;
     }
-    if (!record.diagnostics.empty()) {
-        error["diagnostics"] = record.diagnostics;
+    if (!failure.execution.diagnostics.empty()) {
+        error["diagnostics"] = failure.execution.diagnostics;
     }
     return InvocationError(record, status, std::move(error));
 }
@@ -169,7 +170,7 @@ GatewayHttpResponse JobFailure(const JobRecord& record)
 GatewayHttpResponse RootInvocationError(const RootInvocationFailure& failure)
 {
     if (failure.code == RootInvocationFailureCode::kExecution && failure.job) {
-        return JobFailure(*failure.job);
+        return ReplyJobFailure(*failure.job);
     }
     int status = 500;
     std::string_view code = "internal_error";
@@ -209,7 +210,7 @@ GatewayHttpResponse RootInvocationError(const RootInvocationFailure& failure)
         {"code", code},
         {"message", failure.message},
         {"stage", FailureStageName(failure.stage)},
-        {"execution_may_continue", failure.job->executionMayContinue}
+        {"execution_may_continue", failure.job->ExecutionMayContinue()}
     };
     return InvocationError(*failure.job, status, std::move(error));
 }

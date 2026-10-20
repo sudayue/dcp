@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "JobTypes.h"
-#include "contracts/ExecutionState.h"
 
 namespace dcp {
 struct JobTableOptions
@@ -41,17 +40,10 @@ public:
     bool CreatePendingJob(const std::string& jobId, const PreparedRootCall& prepared, JobTimePoint now);
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId, JobTimePoint now);
-    /** @brief 保存已由作者入口或线上解码接纳的进度；不接纳Publishing/终态，也不允许业务宣称最终发布完成。 */
-    bool UpdateProgress(const std::string& jobId, execution_contract::ExecutionProgress progress);
-    /** @brief 领取唯一完成权；发布期间仍受期限约束；返回有限记录副本，缺失或已终态返回空。 */
-    std::optional<JobRecord> BeginCompletion(const std::string& jobId);
-    /** @brief 提交完整交付报告与存储元数据，从提交时刻按本代固定策略计算保留期限。
-     * 只接纳已领取完成权的记录；值目标不接收或保管正文。
-     */
-    bool CompleteJob(
-        const std::string& jobId, const TaskReport& report, std::optional<JobResultMetadata> result,
-        JobFailureStage stage, JobTimePoint now
-    );
+    /** @brief 原子领取唯一完成权并冻结无正文证据；缺失、已发布或已终态返回空。 */
+    std::optional<JobRecord> BeginCompletion(const std::string& jobId, TaskReport evidence);
+    /** @brief 提交完整发布结果；成功摘要须匹配已登记证据，TTL 从本次提交按固定策略计算。 */
+    bool CompleteJob(const std::string& jobId, JobCompletion completion, JobTimePoint now);
     bool FailPendingJob(const std::string& jobId, JobTimePoint now);
     /** @brief 仅按取消、超时或停止终止非终态；Publishing 同样受约束，既有终态保持原样。 */
     bool CancelJob(
@@ -65,10 +57,9 @@ public:
 
 private:
     using IndexKey = std::pair<JobTimePoint, std::string>;
-    void CommitTerminal(
-        JobRecord record, const TaskReport& outcome, std::optional<JobResultMetadata> result, JobFailureStage stage,
-        JobTimePoint now
-    );
+    void CommitTerminal(JobRecord record, JobCompletion completion, JobTimePoint now);
+    /** @brief 各终止入口共用证据规则；业务结果与实际执行排空仍是不同事实。 */
+    static execution_contract::ExecutionFact TerminationFact(const JobRecord& record);
     JobTableOptions m_options;
     std::unordered_map<std::string, JobRecord> m_jobs;
     std::set<IndexKey> m_deadlines;

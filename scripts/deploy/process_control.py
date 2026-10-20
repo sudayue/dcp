@@ -94,22 +94,48 @@ def positive_seconds(text):
 
 
 def runtime_rows(prefix, database):
-    path = database if database else prefix / "data/platform_runtime_v10.db"
+    path = database if database else prefix / "data/platform_runtime_v11.db"
+    if database is None and not path.is_file():
+        path = prefix / "data/platform_runtime_v10.db"
     if not path.is_file():
         return [], "missing"
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as connection:
             connection.row_factory = sqlite3.Row
-            if connection.execute("PRAGMA user_version").fetchone()[0] != 10:
-                return [], "unavailable: 运维投影schema必须为10，旧库保持原样"
+            # plugin/operation 属于同一投影快照；WAL 写者可在多次 SELECT 之间提交新版本。
+            connection.execute("BEGIN")
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (10, 11):
+                return [], "unavailable: 运维投影 schema 必须为 10 或 11，旧库保持原样"
             marker = connection.execute("SELECT projection_kind FROM runtime_meta WHERE singleton=1").fetchone()
-            if marker is None or marker[0] != "dcp.platform.runtime.v10":
+            if marker is None or marker[0] != "dcp.platform.runtime.v" + str(version):
                 return [], "unavailable: 运维投影受管标记不匹配"
             rows = [dict(row) for row in connection.execute("SELECT * FROM plugin_runtime ORDER BY plugin_id,version,worker_endpoint")]
             for row in rows:
-                row["enabled_operations"] = json.loads(row.pop("enabled_operations_json"))
                 row["operations"] = [dict(operation) for operation in connection.execute(
                     "SELECT * FROM operation_runtime WHERE plugin_instance_id=? ORDER BY operation", (row["plugin_instance_id"],))]
+                if version == 10:
+                    row["enabled_operations"] = json.loads(row.pop("enabled_operations_json"))
+                    # v10 的 max_running 是发布上限，实际并发未被旧投影保存。
+                    for old, current in (
+                        ("max_running", "published_max_active_executions"),
+                        ("max_queued", "published_max_queued_tasks"),
+                        ("max_queued_bytes", "published_max_queued_input_bytes"),
+                        ("max_input_bytes", "published_max_input_bytes"),
+                        ("max_result_bytes", "published_max_result_bytes"),
+                    ):
+                        row[current] = row.get(old)
+                    row["effective_max_active_executions"] = None
+                    row["effective_max_live_sessions"] = row.get("max_live_sessions")
+                    row["effective_max_queued_tasks"] = None
+                    row["effective_max_queued_input_bytes"] = None
+                else:
+                    row["enabled_operations"] = [
+                        {"operation": operation["operation"],
+                         "max_input_bytes": operation["max_input_bytes"],
+                         "max_result_bytes": operation["max_result_bytes"]}
+                        for operation in row["operations"] if operation["enabled"]
+                    ]
         return rows, "available"
     except (sqlite3.Error, ValueError) as error:
         return [], "unavailable: " + str(error)

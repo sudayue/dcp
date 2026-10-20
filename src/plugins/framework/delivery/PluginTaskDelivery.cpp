@@ -425,9 +425,6 @@ void PluginTaskDelivery::ExecuteTask(
             return;
         }
         auto task = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(prepared));
-        // Runtime 已核对发布和操作，编码直接取该不可变操作定义，不再重复执行接纳校验。
-        const auto* enabled = execution.FindOperation(metadata->selection.operation);
-        const auto& operation = enabled->operation;
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(task->Deadline() - Clock::now()).count();
         if (remaining <= 0) {
@@ -435,16 +432,7 @@ void PluginTaskDelivery::ExecuteTask(
             reject(TaskOutcome::Failed(ExecutionCode::kTimeout, "插件接纳任务时期限已到", ExecutionFact::kNotStarted));
             return;
         }
-        TaskStreamContract contract;
-        contract.request.requestId = metadata->requestId;
-        contract.selection = metadata->selection;
-        contract.inputEncoding = operation.inputEncoding;
-        contract.outputEncoding = operation.outputEncoding;
-        contract.pluginInstanceId = state->options.instanceId;
-        contract.request.inputSize = *inputSize;
-        contract.request.maxInputSize = enabled->maxInputBytes;
-        contract.request.maxResultSize = enabled->maxResultBytes;
-        contract.request.deadline = task->Deadline();
+        auto contract = task->Contract();
         TaskStreamExecutorCallbacks callbacks;
         callbacks.resultConfirmed = [state, transfer] { state->Acknowledged(transfer); };
         callbacks.resultReady = [state, transfer](TaskReport report) { state->Returned(transfer, std::move(report)); };

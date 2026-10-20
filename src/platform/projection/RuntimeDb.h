@@ -39,7 +39,7 @@ enum class RuntimeDbInitResult
 /**
  * @brief 本机运行状态投影数据库
  *
- * 单个 SQLite 连接由内部互斥量串行使用。Initialize仅重建版本与受管标记匹配的格式7/8/9/10投影，并以
+ * 单个 SQLite 连接由内部互斥量串行使用。Initialize仅重建版本与受管标记匹配的格式7/8/9/10/11投影，并以
  * ready=0 重建；调用方在全部核心服务启动后设置 ready=1，在开始停止时先
  * 设置 ready=0。写失败会将投影标记为不可用，但不会影响业务状态。
  */
@@ -54,7 +54,7 @@ public:
     RuntimeDb(const RuntimeDb&) = delete;
     RuntimeDb& operator=(const RuntimeDb&) = delete;
 
-    /** @brief 核验格式7/8/9/10与受管标记后重建为格式10、ready=0；未知或标记不匹配的文件保持原样。 */
+    /** @brief 核验格式7/8/9/10/11与受管标记后重建为格式11、ready=0；未知或标记不匹配的文件保持原样。 */
     RuntimeDbInitResult Initialize(int ownerPid);
 
     /** @brief 更新进程就绪状态 */

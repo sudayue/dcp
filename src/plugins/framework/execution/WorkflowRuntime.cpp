@@ -456,8 +456,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 return false;
             }
             std::lock_guard<std::mutex> lock(runtime->mutex);
-            if (runtime->snapshot.stopping ||
-                additional > runtime->options.maxRetainedInputSize - runtime->snapshot.inputSize) {
+            if (runtime->snapshot.stopping) {
                 return false;
             }
             sharedLeases.push_back(std::move(lease));
@@ -485,7 +484,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
     struct Session
     {
         Session(
-            std::shared_ptr<Impl> runtime, TaskRequest input, PluginExecutionBudget limits, ExecutorDone done,
+            std::shared_ptr<Impl> runtime, PluginExecutionTask input, PluginExecutionBudget limits, ExecutorDone done,
             std::shared_ptr<RuntimeAdmissionLease> admitted
         )
             : executionLease(limits.executionLease)
@@ -837,7 +836,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "文件输入转为工作流字节的容量不足");
                 }
             }
-            auto input = std::move(request.input).TakeBytes(owner->options.maxInputSize);
+            auto input = std::move(request.input).TakeBytes(request.operation.maxInputBytes);
             if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
                 return ExecutorOutcome::Failed(
                     ExecutionCode::kExecutionFailed, "读取工作流输入失败：" + failure->message
@@ -847,7 +846,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 Terminate();
             }
             ExecutionRequest algorithmRequest{
-                request.requestId, request.operation, std::get<std::string>(std::move(input))
+                request.requestId, request.operation.operation.name, std::get<std::string>(std::move(input))
             };
             auto callChildren = [this](
                                     std::vector<WorkflowCall> invocations, CallOptions options,
@@ -901,7 +900,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             } catch (...) {
                 result = ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "工作流发生未知异常");
             }
-            result = BoundCandidateResult(std::move(result), owner->ResultLimit(request.operation));
+            result = BoundCandidateResult(std::move(result), request.operation.maxResultBytes);
             // 异常和结果超额也会形成新的失败；所有出口共同保留已经观察到的子执行事实。
             if (auto* failure = std::get_if<ExecutionFailure>(&result.value); failure && childExecutionMayContinue) {
                 failure->fact = execution_contract::ExecutionFact::kMayContinue;
@@ -916,7 +915,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         std::shared_ptr<ExecutionExitLease> executionLease;
         std::shared_ptr<RuntimeAdmissionLease> admissionLease;
         std::shared_ptr<Impl> owner;
-        TaskRequest request;
+        PluginExecutionTask request;
         PluginExecutionBudget budget;
         ExecutorDone completion;
         bool hasActivity = false;
@@ -935,32 +934,18 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         , cleanup(1)
     {
         if (!executor || !options.invokeTask || !options.files || !activity || !options.shutdown ||
-            options.maxLiveSessions == 0 || options.maxInputSize == 0 || options.maxRetainedInputSize == 0 ||
-            options.maxCallInputSize == 0 || options.maxResultSize == 0 || options.maxBatchCalls == 0 ||
+            !options.admission || options.maxCallInputSize == 0 || options.maxBatchCalls == 0 ||
             options.maxCallWindow == 0 || options.maxBatchResultSize == 0 || options.shutdownTimeout.count() <= 0) {
             throw std::invalid_argument("工作流执行器、调用端口与容量必须有效");
         }
-        if (!options.admission) {
-            options.admission =
-                std::make_shared<RuntimeAdmission>(options.maxLiveSessions, options.maxRetainedInputSize);
-        }
     }
 
-    std::size_t ResultLimit(std::string_view operation) const
-    {
-        const auto found =
-            std::find_if(options.enabledOperations.begin(), options.enabledOperations.end(), [&](const auto& enabled) {
-                return enabled.operation.name == operation;
-            });
-        return found == options.enabledOperations.end() ? options.maxResultSize : found->maxResultBytes;
-    }
-
-    void CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done)
+    void CalculateTaskAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done)
     {
         if (!done) {
             throw std::invalid_argument("工作流完成函数不得为空");
         }
-        if (request.input.ByteSize() > options.maxInputSize) {
+        if (request.input.ByteSize() > request.operation.maxInputBytes) {
             Deliver(
                 std::move(done), ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "工作流输入超过固定容量")
             );
@@ -981,8 +966,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         bool accepted = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (!snapshot.stopping && snapshot.liveSessions < options.maxLiveSessions &&
-                session->request.input.ByteSize() <= options.maxRetainedInputSize - snapshot.inputSize) {
+            if (!snapshot.stopping) {
                 ++snapshot.liveSessions;
                 snapshot.inputSize += session->request.input.ByteSize();
                 accepted = true;
@@ -1061,15 +1045,7 @@ WorkflowRuntime::~WorkflowRuntime()
     WaitStopped();
 }
 
-void WorkflowRuntime::CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done)
-{
-    TaskRequest task{
-        std::move(request.requestId), std::move(request.operation), payload::Payload(std::move(request.inputData))
-    };
-    CalculateTaskAsync(std::move(task), std::move(budget), std::move(done));
-}
-
-void WorkflowRuntime::CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done)
+void WorkflowRuntime::CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done)
 {
     m_impl->CalculateTaskAsync(std::move(request), std::move(budget), std::move(done));
 }

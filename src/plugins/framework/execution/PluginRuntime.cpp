@@ -26,11 +26,9 @@ struct PluginRuntime::Request
     std::shared_ptr<ExecutionExitLease> executionLease;
     std::shared_ptr<RuntimeAdmissionLease> inputLease;
     std::shared_ptr<ExecutionTracker> executions;
-    std::string taskId;
-    std::string nodeInstanceId;
-    PayloadEncoding outputEncoding;
-    PluginSelection selected;
-    std::string instanceId;
+    execution_contract::ExecutionAssignment assignment;
+    EnabledOperation operation;
+    std::size_t inputSize = 0;
     std::chrono::steady_clock::time_point deadline;
     TaskDone done;
     std::mutex mutex;
@@ -41,9 +39,7 @@ struct PluginRuntime::Request
         kCompleted
     };
     Phase phase = Phase::kPrepared;
-    std::string requestId;
     PluginExecutionBudget budget;
-    PluginOperationKind operationKind = PluginOperationKind::kCompute;
 
     ~Request()
     {
@@ -74,10 +70,10 @@ struct PluginRuntime::Request
             } else {
                 auto& result = std::get<ExecutorSuccess>(candidate.value).result;
                 execution_contract::ExecutionReceipt receipt{
-                    {selected.release.pluginId, selected.release.version}, selected.operation, instanceId
+                    assignment.selection.release, assignment.selection.operation, assignment.binding.pluginInstanceId
                 };
                 outcome = {
-                    ExecutionSuccess{outputEncoding, std::move(result), std::move(receipt)},
+                    ExecutionSuccess{operation.operation.outputEncoding, std::move(result), std::move(receipt)},
                     std::move(candidate.message)
                 };
             }
@@ -87,8 +83,8 @@ struct PluginRuntime::Request
             outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "输出处理发生未知异常");
         }
         if (outcome.IsSucceeded() && Clock::now() >= deadline) {
-            if (!taskId.empty()) {
-                executions->Cancel(taskId, ExecutionCode::kTimeout);
+            if (!assignment.binding.taskId.empty()) {
+                executions->Cancel(assignment.binding.taskId, ExecutionCode::kTimeout);
             }
             outcome = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "结果发布期间调用期限已过");
         }
@@ -96,7 +92,7 @@ struct PluginRuntime::Request
             const bool wasNotStarted = outcome.WasNotStarted();
             const auto finalCode = executionLease->Complete(outcome.Code());
             if (finalCode != outcome.Code()) {
-                const auto current = executions->Find(taskId);
+                const auto current = executions->Find(assignment.binding.taskId);
                 const bool mayContinue = current && current->phase < execution_contract::ExecutionPhase::kReturned;
                 outcome = ExecutionOutcome::Failed(finalCode, "执行完成前已请求结束", {}, std::nullopt, mayContinue);
                 if (wasNotStarted) {
@@ -165,22 +161,13 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
     if (enablesWorkflow && (!m_options.invokeTask || !m_options.files)) {
         throw std::invalid_argument("已启用 Workflow 缺少子调用端口或文件资源");
     }
-    std::size_t maxInputBytes = 0;
-    std::size_t maxResultBytes = 0;
-    for (const auto& enabled : execution.operations) {
-        maxInputBytes = std::max(maxInputBytes, enabled.maxInputBytes);
-        maxResultBytes = std::max(maxResultBytes, enabled.maxResultBytes);
-    }
     m_executions->SetExitReporter(std::move(m_options.reportExit));
     if (enablesCompute) {
         ComputeRuntimeOptions mechanism;
         mechanism.instanceId = m_options.configuration.instanceId;
-        mechanism.enabledOperations = execution.operations;
         mechanism.maxRunning = execution.maxActiveExecutions;
         mechanism.maxQueued = execution.maxQueuedTasks;
         mechanism.maxQueuedSize = execution.maxQueuedInputBytes;
-        mechanism.maxPayloadSize = maxInputBytes;
-        mechanism.maxResultSize = maxResultBytes;
         mechanism.allowedThreads = execution.allowedThreads;
         mechanism.executionTimeout = execution.executionTimeout;
         mechanism.shutdownTimeout = execution.shutdownTimeout;
@@ -191,11 +178,6 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
     }
     if (enablesWorkflow) {
         WorkflowRuntimeOptions mechanism;
-        mechanism.maxLiveSessions = execution.maxLiveSessions;
-        mechanism.enabledOperations = execution.operations;
-        mechanism.maxInputSize = maxInputBytes;
-        mechanism.maxResultSize = maxResultBytes;
-        mechanism.maxRetainedInputSize = execution.maxRetainedInputBytes;
         mechanism.maxCallInputSize = execution.maxCallInputBytes;
         mechanism.maxCallWindow = execution.maxCallWindow;
         mechanism.shutdownTimeout = execution.shutdownTimeout;
@@ -238,6 +220,19 @@ std::chrono::steady_clock::time_point PluginRuntime::Task::Deadline() const noex
     return m_request->deadline;
 }
 
+TaskStreamContract PluginRuntime::Task::Contract() const
+{
+    const auto& request = *m_request;
+    return {
+        {request.assignment.requestId, request.inputSize, request.operation.maxInputBytes,
+         request.operation.maxResultBytes, request.deadline},
+        request.assignment.selection,
+        request.operation.operation.inputEncoding,
+        request.operation.operation.outputEncoding,
+        request.assignment.binding.pluginInstanceId
+    };
+}
+
 void PluginRuntime::Task::Execute(payload::Payload input, TaskDone done)
 {
     if (!done) {
@@ -269,19 +264,19 @@ void PluginRuntime::PrepareRequest(
     request->deadline = deadline;
     request->executions = m_executions;
     try {
-        if (metadata.binding.pluginInstanceId != m_options.configuration.instanceId) {
+        request->assignment = std::move(metadata);
+        const auto& assignment = request->assignment;
+        if (assignment.binding.pluginInstanceId != m_options.configuration.instanceId) {
             request->Reject(ExecutionCode::kInstanceMismatch, "Plugin 执行实例失配");
             return;
         }
-        const auto& target = metadata.selection.release;
+        const auto& target = assignment.selection.release;
         if (target.pluginId != m_plugin->Contract().release.pluginId ||
             target.version != m_plugin->Contract().release.version) {
             request->Reject(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
             return;
         }
-        request->selected = metadata.selection;
-        const auto& selected = request->selected;
-        request->instanceId = m_options.configuration.instanceId;
+        const auto& selected = assignment.selection;
         const auto* enabled = m_options.configuration.execution.FindOperation(selected.operation);
         if (!enabled) {
             if (!m_plugin->Contract().Matches(selected)) {
@@ -295,13 +290,11 @@ void PluginRuntime::PrepareRequest(
             request->Reject(ExecutionCode::kUnavailable, "输入超过本实例固定容量");
             return;
         }
-        const auto& operation = enabled->operation;
-        request->outputEncoding = operation.outputEncoding;
-        request->taskId = metadata.binding.taskId;
-        request->nodeInstanceId = metadata.binding.nodeInstanceId;
-        const auto& taskId = request->taskId;
-        if (taskId.empty() || metadata.binding.rootTaskId.empty() || request->nodeInstanceId.empty() ||
-            metadata.binding.controlInstanceId.empty()) {
+        request->operation = *enabled;
+        request->inputSize = inputSize;
+        const auto& taskId = assignment.binding.taskId;
+        if (taskId.empty() || assignment.binding.rootTaskId.empty() || assignment.binding.nodeInstanceId.empty() ||
+            assignment.binding.controlInstanceId.empty()) {
             request->Reject(ExecutionCode::kInvalidArgument, "统一执行入口缺少完整控制任务绑定");
             return;
         }
@@ -310,7 +303,7 @@ void PluginRuntime::PrepareRequest(
                 request->Reject(ExecutionCode::kInvalidArgument, "插件宿主未装配本机执行确认");
                 return;
             }
-            request->executionLease = m_executions->Admit(taskId, request->nodeInstanceId);
+            request->executionLease = m_executions->Admit(taskId, assignment.binding.nodeInstanceId);
             if (!request->executionLease) {
                 request->Reject(ExecutionCode::kNotDispatched, "执行记录容量不足或任务重复");
                 return;
@@ -323,15 +316,13 @@ void PluginRuntime::PrepareRequest(
         }
         PluginExecutionBudget budget;
         budget.deadline = deadline;
-        budget.binding = metadata.binding;
+        budget.binding = assignment.binding;
         budget.executionLease = request->executionLease;
         budget.preparedSessionLease = request->inputLease;
         budget.stopRequested = [lease = request->executionLease, shutdown = m_options.shutdown] {
             return (lease && lease->StopRequested()) || shutdown->Deadline() != Clock::time_point::max();
         };
-        request->requestId = std::move(metadata.requestId);
         request->budget = std::move(budget);
-        request->operationKind = operation.kind;
     } catch (const std::exception& error) {
         request->Reject(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));
     } catch (...) {
@@ -346,7 +337,8 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
         auto budget = std::move(request->budget);
         // 输入已完整接管并核对实际长度，才向本机节点领取一次执行权。
         const execution_contract::ExecutionReference reference{
-            request->taskId, request->instanceId, request->nodeInstanceId
+            request->assignment.binding.taskId, request->assignment.binding.pluginInstanceId,
+            request->assignment.binding.nodeInstanceId
         };
         if (auto failure = m_options.authorize(reference, deadline)) {
             request->Reject(failure->Code(), failure->message);
@@ -354,17 +346,17 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
         }
         request->deadline = deadline;
         budget.deadline = deadline;
-        TaskRequest task{request->requestId, request->selected.operation, std::move(input)};
+        PluginExecutionTask task{request->assignment.requestId, request->operation, std::move(input)};
         if (Clock::now() >= deadline || budget.stopRequested()) {
             const auto code = Clock::now() >= deadline ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
             request->Reject(code, "输入准备期间已请求结束");
             return;
         }
         auto completion = [request](ExecutorOutcome result) { request->Complete(std::move(result)); };
-        if (request->operationKind == PluginOperationKind::kWorkflow) {
-            m_workflow->CalculateTaskAsync(std::move(task), std::move(budget), std::move(completion));
+        if (request->operation.operation.kind == PluginOperationKind::kWorkflow) {
+            m_workflow->CalculateAsync(std::move(task), std::move(budget), std::move(completion));
         } else {
-            m_compute->CalculateTaskAsync(std::move(task), std::move(budget), std::move(completion));
+            m_compute->CalculateAsync(std::move(task), std::move(budget), std::move(completion));
         }
     } catch (const std::exception& error) {
         request->Reject(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));

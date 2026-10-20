@@ -341,6 +341,61 @@ TEST_P(PluginRuntimeTest, PreparedTaskTransfersOneReservationAndRejectsDuplicate
     task.reset();
 }
 
+TEST_P(PluginRuntimeTest, PreparedContractCarriesTheSelectedOperationWithoutClaimingExecution)
+{
+    auto firstOperation = m_publication.contract.operations.front();
+    auto alternate = firstOperation;
+    alternate.name = "echo.large";
+    alternate.inputEncoding = PayloadEncoding::kBinary;
+    alternate.outputEncoding = PayloadEncoding::kBinary;
+    m_publication.contract.operations.push_back(alternate);
+    m_options.configuration.execution.operations = {{firstOperation, 2, 5}, {alternate, 3, 9}};
+    std::atomic<int> claims{0};
+    m_options.authorize = [&](const auto&, auto&) {
+        ++claims;
+        return std::optional<ExecutionOutcome>{};
+    };
+    BuildInput([](const ExecutionRequest&) { return ExecutorOutcome::Succeeded("123456"); });
+
+    auto first = Invocation();
+    auto second = Invocation();
+    second.assignment.selection.operation = alternate.name;
+    auto firstPrepared = m_runtime->PrepareTask(first.assignment, 2, first.deadline);
+    auto secondPrepared = m_runtime->PrepareTask(second.assignment, 2, second.deadline);
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(firstPrepared));
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(secondPrepared));
+    auto firstTask = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(firstPrepared));
+    auto secondTask = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(secondPrepared));
+    const auto firstContract = firstTask->Contract();
+    const auto secondContract = secondTask->Contract();
+    EXPECT_EQ(firstContract.selection, first.assignment.selection);
+    EXPECT_EQ(firstContract.inputEncoding, firstOperation.inputEncoding);
+    EXPECT_EQ(firstContract.outputEncoding, firstOperation.outputEncoding);
+    EXPECT_EQ(firstContract.request.maxInputSize, 2U);
+    EXPECT_EQ(firstContract.request.maxResultSize, 5U);
+    EXPECT_EQ(secondContract.selection, second.assignment.selection);
+    EXPECT_EQ(secondContract.inputEncoding, PayloadEncoding::kBinary);
+    EXPECT_EQ(secondContract.outputEncoding, PayloadEncoding::kBinary);
+    EXPECT_EQ(secondContract.request.maxInputSize, 3U);
+    EXPECT_EQ(secondContract.request.maxResultSize, 9U);
+    EXPECT_EQ(secondContract.pluginInstanceId, m_options.configuration.instanceId);
+    EXPECT_EQ(claims.load(), 0);
+
+    std::promise<TaskOutcome> firstResult;
+    auto firstReady = firstResult.get_future();
+    firstTask->Execute(payload::Payload("{}"), [&](TaskOutcome result) { firstResult.set_value(std::move(result)); });
+    EXPECT_EQ(firstReady.get().Code(), ExecutionCode::kExecutionFailed);
+    std::promise<TaskOutcome> secondResult;
+    auto secondReady = secondResult.get_future();
+    secondTask->Execute(payload::Payload("{}"), [&](TaskOutcome result) { secondResult.set_value(std::move(result)); });
+    auto outcome = secondReady.get();
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    EXPECT_EQ(std::get<TaskSuccess>(outcome.value).resultEncoding, PayloadEncoding::kBinary);
+    EXPECT_EQ(claims.load(), 2);
+    firstTask.reset();
+    secondTask.reset();
+}
+
 TEST_P(PluginRuntimeTest, StaleInstanceIsRejectedBeforeReservingOrExecuting)
 {
     std::atomic<int> executions{0};

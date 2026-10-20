@@ -131,3 +131,8 @@ SelectedOperation 把固定 max_result_size 逐跳回传；来源、中转和执
 ReadTaskReport 解码实际编码；持有冻结输出合同的消费者同时校对预期编码。
 元数据确认 RPC 交由 NodeExecutionService 在锁下对当前权威记录校对编码、回执、实际长度与唯一确认，
 不从同一报文取编码再作自比较。接收成功值改变正文所有权时不重新扫描相同元数据。
+
+子流 SelectedOperation 的编码/身份/原请求关联、实际发出窗口及接收时有效性由
+ExecutionCodec::ReadSelectedOperation 一次生成候选合同，直连来源和同步中转共用同一规则。
+Session 在自己的阶段锁下再次核对仍可提交并冻结候选；普通合同重绑精确匹配不变。
+该规则不创建执行权，也不把握手失败解释为未启动或真实退出。

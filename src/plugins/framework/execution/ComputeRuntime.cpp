@@ -64,7 +64,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             kCallExpired,
             kWatchdogExpired
         };
-        Run(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done,
+        Run(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done,
             std::shared_ptr<RuntimeAdmissionLease> admissionLease, RuntimeDrain::Lease drainLease)
             : m_drainLease(std::move(drainLease))
             , m_executionLease(budget.executionLease)
@@ -74,7 +74,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             , m_budget(std::move(budget))
         {
         }
-        const TaskRequest& Request() const { return m_request; }
+        const PluginExecutionTask& Request() const { return m_request; }
         std::variant<std::string, storage::FileFailure> TakeInput(std::size_t maxBytes)
         {
             return std::move(m_request.input).TakeBytes(maxBytes);
@@ -141,7 +141,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         std::shared_ptr<ExecutionExitLease> m_executionLease;
         // 预算、完成捕获及请求先释放，再归还实例准入额度；执行退出租约仍保留到最终报告。
         std::shared_ptr<RuntimeAdmissionLease> m_admissionLease;
-        TaskRequest m_request;
+        PluginExecutionTask m_request;
         ExecutorDone m_done;
         PluginExecutionBudget m_budget;
         Clock::time_point m_watchdogDeadline = Clock::time_point::max();
@@ -158,8 +158,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         , options(std::move(runtimeOptions))
     {
         constexpr auto kMaxTimeoutMs = std::numeric_limits<int>::max();
-        if (!executor || options.maxRunning == 0 || options.allowedThreads == 0 || options.maxPayloadSize == 0 ||
-            options.maxResultSize == 0 || (options.maxQueued != 0 && options.maxQueuedSize == 0)) {
+        if (!executor || options.maxRunning == 0 || options.allowedThreads == 0 || !options.admission ||
+            (options.maxQueued != 0 && options.maxQueuedSize == 0)) {
             throw std::invalid_argument("Runtime 的执行器、执行槽、线程和字节预算必须有效");
         }
         if (options.executionTimeout.count() < 0 || options.executionTimeout.count() > kMaxTimeoutMs ||
@@ -169,12 +169,6 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         }
         if (!options.activity) {
             options.activity = std::make_shared<RuntimeActivity>(options.maxRunning);
-        }
-        if (!options.admission) {
-            options.admission = std::make_shared<RuntimeAdmission>(
-                options.maxRunning + options.maxQueued,
-                options.maxRunning * options.maxPayloadSize + options.maxQueuedSize
-            );
         }
     }
 
@@ -214,42 +208,11 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
-    std::size_t ResultLimit(std::string_view operation) const noexcept
-    {
-        const auto found =
-            std::find_if(options.enabledOperations.begin(), options.enabledOperations.end(), [&](const auto& enabled) {
-                return enabled.operation.name == operation;
-            });
-        return found == options.enabledOperations.end() ? options.maxResultSize : found->maxResultBytes;
-    }
-
-    void CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done)
-    {
-        if (!done) {
-            throw std::invalid_argument("计算完成函数不得为空");
-        }
-        try {
-            TaskRequest task{
-                std::move(request.requestId), std::move(request.operation),
-                payload::Payload(std::move(request.inputData))
-            };
-            CalculateTaskAsync(std::move(task), std::move(budget), std::move(done));
-        } catch (const std::exception& error) {
-            if (done) {
-                Deliver(
-                    std::move(done), ExecutorOutcome::Failed(
-                                         ExecutionCode::kInternal, "准备本地任务输入异常：" + std::string(error.what())
-                                     )
-                );
-            }
-        }
-    }
-
-    void CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done)
+    void CalculateTaskAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done)
     {
         std::shared_ptr<Run> run;
         try {
-            if (request.input.ByteSize() > options.maxPayloadSize) {
+            if (request.input.ByteSize() > request.operation.maxInputBytes) {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     ++rejectedInputs;
@@ -374,7 +337,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 context.rootTaskId = binding->rootTaskId;
             }
             context.deadline = std::min(run->Budget().deadline, run->WatchdogDeadline());
-            context.maxResultSize = ResultLimit(run->Request().operation);
+            context.maxResultSize = run->Request().operation.maxResultBytes;
             context.allowedThreads = options.allowedThreads;
             context.stopRequested = [stopRequested, deadline = context.deadline] {
                 return Clock::now() >= deadline || stopRequested();
@@ -387,7 +350,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                     return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "文件输入转为算法字节的容量不足");
                 }
             }
-            auto input = run->TakeInput(options.maxPayloadSize);
+            auto input = run->TakeInput(run->Request().operation.maxInputBytes);
             if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
                 return ExecutorOutcome::Failed(
                     ExecutionCode::kExecutionFailed, "读取任务输入失败：" + failure->message
@@ -397,7 +360,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 return ExecutorOutcome::Failed(ExecutionCode::kCancelled, "读取任务输入后已请求结束");
             }
             ExecutionRequest algorithmRequest{
-                run->Request().requestId, run->Request().operation, std::get<std::string>(std::move(input))
+                run->Request().requestId, run->Request().operation.operation.name,
+                std::get<std::string>(std::move(input))
             };
             return executor->Execute(algorithmRequest, context);
         } catch (const std::exception& error) {
@@ -412,7 +376,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
     /** @brief 完成回调及其捕获对象清理后归还实际槽位；排队转移不刷新调用期限。 */
     std::shared_ptr<Run> Finish(const std::shared_ptr<Run>& run, ExecutorOutcome result)
     {
-        const auto maxResultSize = ResultLimit(run->Request().operation);
+        const auto maxResultSize = run->Request().operation.maxResultBytes;
         const bool oversized =
             result.IsSucceeded() && std::get<ExecutorSuccess>(result.value).result.size() > maxResultSize;
         result = BoundCandidateResult(std::move(result), maxResultSize);
@@ -748,20 +712,12 @@ ComputeRuntime::~ComputeRuntime()
     Stop();
 }
 
-void ComputeRuntime::CalculateAsync(ExecutionRequest request, ExecutorDone done)
+void ComputeRuntime::CalculateAsync(PluginExecutionTask request, ExecutorDone done)
 {
-    const auto impl = m_impl;
-    PluginExecutionBudget budget;
-    impl->CalculateAsync(std::move(request), std::move(budget), std::move(done));
+    CalculateAsync(std::move(request), PluginExecutionBudget{}, std::move(done));
 }
 
-void ComputeRuntime::CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done)
-{
-    const auto impl = m_impl;
-    impl->CalculateAsync(std::move(request), std::move(budget), std::move(done));
-}
-
-void ComputeRuntime::CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done)
+void ComputeRuntime::CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done)
 {
     if (!done) {
         throw std::invalid_argument("计算完成函数不得为空");
@@ -813,10 +769,7 @@ const PluginExecutionLimits& ComputeRuntime::Limits() const noexcept
 {
     return m_impl->options;
 }
-std::size_t ComputeRuntime::ResultLimit(std::string_view operation) const noexcept
-{
-    return m_impl->ResultLimit(operation);
-}
+
 ComputeRuntimeState ComputeRuntime::State() const
 {
     return Snapshot().state;

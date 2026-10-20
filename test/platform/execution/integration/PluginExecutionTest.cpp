@@ -251,7 +251,8 @@ protected:
         auto ready = completed->get_future();
         const auto deadline = suppliedDeadline.value_or(invocation.deadline);
         m_nodeClient.ExecuteTaskAsync(
-            {m_platformEndpoint, workerId.empty() ? m_workerId : workerId, test::EnableAllOperations(m_descriptor),
+            {m_platformEndpoint, workerId.empty() ? m_workerId : workerId, m_descriptor.contract.release,
+             test::EnableAllOperations(m_descriptor).enabledOperations.front(),
              invocation.assignment.binding.pluginInstanceId},
             BoundExecution{metadata, payload::Payload(test::PayloadBytes(invocation.input)), deadline}, *m_streams, {},
             [completed](TaskOutcome result) { completed->set_value(std::move(result)); }
@@ -386,8 +387,10 @@ TEST_F(PluginExecutionTest, AcceptedExecutionKeepsTaskDeadlineAfterRpcWaitEnds)
     auto completed = std::make_shared<std::promise<TaskOutcome>>();
     auto result = completed->get_future();
     client.ExecuteTaskAsync(
-        {m_platformEndpoint, m_workerId, test::EnableAllOperations(m_descriptor), m_pluginId}, std::move(invocation),
-        *m_streams, {}, [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
+        {m_platformEndpoint, m_workerId, m_descriptor.contract.release,
+         test::EnableAllOperations(m_descriptor).enabledOperations.front(), m_pluginId},
+        std::move(invocation), *m_streams, {},
+        [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
     );
     ASSERT_TRUE(WaitUntil([this] { return m_observer->calls.load() == 1; }));
     EXPECT_EQ(result.wait_for(std::chrono::milliseconds(250)), std::future_status::timeout);

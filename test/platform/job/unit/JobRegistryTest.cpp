@@ -28,7 +28,8 @@ enum class SlowOperation
     kNone,
     kStat,
     kUnlink,
-    kSync
+    kSync,
+    kClock
 };
 struct StorageGate
 {
@@ -193,9 +194,9 @@ TEST_F(JobRegistryTest, BinaryResultIsSeparateFromStatusAndCarriesActualReceipt)
     const auto record = m_jobs->FindJob("a");
     ASSERT_TRUE(record);
     if (record) {
-        EXPECT_EQ(record->state, JobState::kSucceeded);
-        ASSERT_TRUE(record->result);
-        const auto& metadata = record->result;
+        EXPECT_EQ(record->State(), JobState::kSucceeded);
+        ASSERT_TRUE(record->Result());
+        const auto& metadata = record->Result();
         if (metadata) {
             EXPECT_EQ(metadata->size, bytes.size());
             EXPECT_EQ(metadata->receipt.pluginInstanceId, "00000000-0000-4000-8000-000000000001");
@@ -205,6 +206,56 @@ TEST_F(JobRegistryTest, BinaryResultIsSeparateFromStatusAndCarriesActualReceipt)
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
     EXPECT_EQ(Read(std::get<JobResultLease>(result)), bytes);
     EXPECT_EQ(m_store->UsedSize(), bytes.size());
+}
+TEST_F(JobRegistryTest, PublishingTerminationRetainsKnownFailureWhileCompletionIsPaused)
+{
+    using execution_contract::ExecutionCode;
+    using execution_contract::ExecutionFact;
+    for (const auto fact : {ExecutionFact::kMayContinue, ExecutionFact::kNotStarted}) {
+        for (const bool sweep : {false, true}) {
+            auto samples = std::make_shared<std::atomic<std::size_t>>(0);
+            m_options.clockNow = [this, samples] {
+                // CompleteTask 的第二次采样在领取完成权后且在表锁外；此处固定调度窗口。
+                if (samples->fetch_add(1) == 1) {
+                    storageGate.Block(SlowOperation::kClock);
+                }
+                return JobTimePoint{} + std::chrono::milliseconds(m_elapsed.load());
+            };
+            m_jobs = std::make_unique<JobRegistry>(m_options, *m_store);
+            m_elapsed = 0;
+            ASSERT_TRUE(Create("publishing", 32, JobTimePoint{} + 1ms));
+            samples->store(100);
+            ASSERT_TRUE(m_jobs->MarkRunning("publishing"));
+            samples->store(0);
+            storageGate.Arm(SlowOperation::kClock);
+            auto completion = std::async(std::launch::async, [this, fact] {
+                return m_jobs->CompleteTask(
+                    "publishing", TaskOutcome::Failed(ExecutionCode::kTransportFailure, "执行结果未知", fact)
+                );
+            });
+            const bool paused = storageGate.Wait();
+            if (!paused) {
+                storageGate.Release();
+                completion.wait();
+                FAIL() << "完成通知未进入发布竞争窗口";
+            }
+            EXPECT_EQ(Find("publishing").State(), JobState::kPublishing);
+            m_elapsed = 1;
+            if (sweep) {
+                EXPECT_EQ(m_jobs->CleanupTerminalJobs().timedOutJobs, 1U);
+            } else {
+                EXPECT_TRUE(m_jobs->CancelJob("publishing"));
+            }
+            const auto record = Find("publishing");
+            storageGate.Release();
+            EXPECT_FALSE(completion.get());
+            ASSERT_TRUE(record.Failure());
+            EXPECT_EQ(record.Failure()->execution.fact, fact);
+            EXPECT_EQ(record.Failure()->execution.code, sweep ? ExecutionCode::kTimeout : ExecutionCode::kCancelled);
+            EXPECT_EQ(Find("publishing").Failure()->execution.fact, fact);
+            EXPECT_EQ(m_store->Snapshot().reservedSize, 0U);
+        }
+    }
 }
 TEST_F(JobRegistryTest, CapacityRefusalPreservesUnexpiredResultsAndRollsBackPendingReservations)
 {
@@ -270,7 +321,7 @@ TEST_F(JobRegistryTest, WrongEncodingOrReceiptAndOversizedSuccessBecomeFailures)
             outcome = {TaskSuccess{execution_contract::PayloadEncoding::kProtobuf, payload::Payload("ok"), {}}, {}};
         }
         EXPECT_TRUE(m_jobs->CompleteTask(id, std::move(outcome)));
-        EXPECT_EQ(Find(id).state, JobState::kFailed);
+        EXPECT_EQ(Find(id).State(), JobState::kFailed);
         EXPECT_EQ(m_store->UsedSize(), 0U);
         m_elapsed.fetch_add(10);
         m_jobs->CleanupTerminalJobs();
@@ -286,9 +337,9 @@ TEST_F(JobRegistryTest, RunningTimeoutRejectsLateSuccessAndReleasesReservation)
     m_elapsed = 1;
     EXPECT_EQ(m_jobs->CleanupTerminalJobs().timedOutJobs, 1U);
     EXPECT_EQ(m_store->UsedSize(), 6U);
-    EXPECT_TRUE(Find("a").executionMayContinue);
+    EXPECT_TRUE(Find("a").ExecutionMayContinue());
     EXPECT_FALSE(m_jobs->CompleteTask("a", std::move(outcome)));
-    EXPECT_EQ(Find("a").state, JobState::kTimedOut);
+    EXPECT_EQ(Find("a").State(), JobState::kTimedOut);
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
@@ -299,12 +350,12 @@ TEST_F(JobRegistryTest, ReservedResultCompletionRechecksDeadlineAfterFinish)
     auto receiver = ReceiveResult("a", "data");
     auto outcome = FinishResult("a", receiver);
     ASSERT_TRUE(outcome.IsSucceeded());
-    EXPECT_EQ(Find("a").state, JobState::kRunning);
+    EXPECT_EQ(Find("a").State(), JobState::kRunning);
     EXPECT_EQ(m_store->UsedSize(), 4U);
     m_elapsed.store(5);
     ASSERT_TRUE(m_jobs->CompleteTask("a", std::move(outcome)));
-    EXPECT_EQ(Find("a").state, JobState::kTimedOut);
-    EXPECT_EQ(Find("a").failureStage, JobFailureStage::kDeadline);
+    EXPECT_EQ(Find("a").State(), JobState::kTimedOut);
+    EXPECT_EQ(Find("a").Failure()->stage, JobFailureStage::kDeadline);
     EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kFailed);
 }
@@ -316,8 +367,8 @@ TEST_F(JobRegistryTest, FallbackPublicationFailureHasStorageOriginAndNoReadableS
     const auto completed = m_jobs->CompleteTask("a", MakeTaskResult());
     EXPECT_EQ(chmod(m_directory.c_str(), 0700), 0);
     ASSERT_TRUE(completed);
-    EXPECT_EQ(Find("a").state, JobState::kFailed);
-    EXPECT_EQ(Find("a").failureStage, JobFailureStage::kStorage);
+    EXPECT_EQ(Find("a").State(), JobState::kFailed);
+    EXPECT_EQ(Find("a").Failure()->stage, JobFailureStage::kStorage);
     EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kFailed);
 }
@@ -380,7 +431,7 @@ TEST_F(JobRegistryTest, SlowUnlinkDoesNotHoldJobTableLock)
     const auto record = query.get();
     ASSERT_TRUE(record);
     if (record) {
-        EXPECT_TRUE(record->resultExpired);
+        EXPECT_TRUE(record->ResultExpired());
     }
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
@@ -398,17 +449,17 @@ TEST_F(JobRegistryTest, ReceivingDeadlineIsVisibleWhileFsyncRemainsBlocked)
         accepted = m_jobs->CompleteTask("a", std::move(outcome));
     });
     EXPECT_TRUE(storageGate.Wait());
-    EXPECT_EQ(Find("a").state, JobState::kRunning);
+    EXPECT_EQ(Find("a").State(), JobState::kRunning);
     EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kNotReady);
     m_elapsed.store(10);
     EXPECT_EQ(m_jobs->CleanupTerminalJobs().timedOutJobs, 1U);
-    EXPECT_EQ(Find("a").state, JobState::kTimedOut);
-    EXPECT_EQ(Find("a").failureStage, JobFailureStage::kDeadline);
+    EXPECT_EQ(Find("a").State(), JobState::kTimedOut);
+    EXPECT_EQ(Find("a").Failure()->stage, JobFailureStage::kDeadline);
     EXPECT_EQ(m_store->UsedSize(), 32U);
     storageGate.Release();
     completion.join();
     EXPECT_FALSE(accepted);
-    EXPECT_EQ(Find("a").state, JobState::kTimedOut);
+    EXPECT_EQ(Find("a").State(), JobState::kTimedOut);
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
@@ -425,20 +476,20 @@ TEST_F(JobRegistryTest, ReceivingCancellationWinsWhileFsyncRemainsBlocked)
         accepted = m_jobs->CompleteTask("a", std::move(outcome));
     });
     EXPECT_TRUE(storageGate.Wait());
-    EXPECT_EQ(Find("a").state, JobState::kRunning);
+    EXPECT_EQ(Find("a").State(), JobState::kRunning);
     auto cancellation = std::async(std::launch::async, [&] { return m_jobs->CancelJob("a"); });
     const bool cancelledWhileBlocked = cancellation.wait_for(50ms) == std::future_status::ready;
     EXPECT_TRUE(cancelledWhileBlocked);
     if (cancelledWhileBlocked) {
-        EXPECT_EQ(Find("a").state, JobState::kCancelled);
-        EXPECT_EQ(Find("a").failureStage, JobFailureStage::kCancellation);
+        EXPECT_EQ(Find("a").State(), JobState::kCancelled);
+        EXPECT_EQ(Find("a").Failure()->stage, JobFailureStage::kCancellation);
         EXPECT_EQ(m_store->UsedSize(), 32U);
     }
     storageGate.Release();
     completion.join();
     EXPECT_TRUE(cancellation.get());
     EXPECT_FALSE(accepted);
-    EXPECT_EQ(Find("a").state, JobState::kCancelled);
+    EXPECT_EQ(Find("a").State(), JobState::kCancelled);
     EXPECT_EQ(m_store->EntryCount(), 0U);
     EXPECT_EQ(m_store->UsedSize(), 0U);
     auto result = m_jobs->AcquireResult("a");
@@ -468,11 +519,11 @@ TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSeco
         "a", TaskOutcome::Succeeded(expected.resultEncoding, std::move(body), "", expected.receipt)
     ));
     const auto completed = Find("a");
-    EXPECT_EQ(completed.state, JobState::kSucceeded);
-    if (!completed.result.has_value()) {
+    EXPECT_EQ(completed.State(), JobState::kSucceeded);
+    if (!completed.Result()) {
         FAIL() << "成功结果缺少存储元数据";
     }
-    EXPECT_EQ(completed.result->size, 4U);
+    EXPECT_EQ(completed.Result()->size, 4U);
     auto download = m_jobs->AcquireResult("a");
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(download));
     EXPECT_EQ(Read(std::get<JobResultLease>(download)), "data");
@@ -492,7 +543,7 @@ TEST_F(JobRegistryTest, CancelledRootReceiverCannotPublishLateFile)
     ASSERT_FALSE(receiver.Write("ta"));
     EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(receiver.Finish()));
     EXPECT_EQ(m_store->UsedSize(), 0U);
-    EXPECT_EQ(Find("a").state, JobState::kCancelled);
+    EXPECT_EQ(Find("a").State(), JobState::kCancelled);
 }
 
 TEST_F(JobRegistryTest, FallbackNativeResultUsesSameSchemaBudgetAndTerminalRules)
@@ -502,7 +553,7 @@ TEST_F(JobRegistryTest, FallbackNativeResultUsesSameSchemaBudgetAndTerminalRules
     const auto& success = std::get<TaskSuccess>(expected.value);
     auto task = TaskOutcome::Succeeded(success.resultEncoding, payload::Payload("data"), "", success.receipt);
     EXPECT_TRUE(m_jobs->CompleteTask("a", std::move(task)));
-    EXPECT_EQ(Find("a").state, JobState::kFailed);
+    EXPECT_EQ(Find("a").State(), JobState::kFailed);
     EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_FALSE(m_jobs->CompleteTask("a", TaskOutcome::Failed(execution_contract::ExecutionCode::kCancelled, "late")));
 }
@@ -532,7 +583,7 @@ TEST_F(JobRegistryTest, CompletionWaitReturnsOnlyAfterReservedResultFinishes)
     auto waiting = std::async(std::launch::async, [&] {
         return m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() + 2s, {});
     });
-    EXPECT_EQ(Find("a").state, JobState::kRunning);
+    EXPECT_EQ(Find("a").State(), JobState::kRunning);
     EXPECT_EQ(waiting.wait_for(50ms), std::future_status::timeout);
     storageGate.Release();
     completion.join();
@@ -540,7 +591,7 @@ TEST_F(JobRegistryTest, CompletionWaitReturnsOnlyAfterReservedResultFinishes)
     ASSERT_EQ(waiting.wait_for(500ms), std::future_status::ready);
     auto result = waiting.get();
     ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
-    EXPECT_EQ(std::get<JobRecord>(result).state, JobState::kSucceeded);
+    EXPECT_EQ(std::get<JobRecord>(result).State(), JobState::kSucceeded);
     auto published = m_jobs->AcquireResult("a");
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(published));
     EXPECT_EQ(Read(std::get<JobResultLease>(published)), "data");
@@ -555,14 +606,14 @@ TEST_F(JobRegistryTest, CompletionWaitDistinguishesMissingDeadlineAndReentrantIn
     auto timedOut = m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() + 20ms, {});
     ASSERT_TRUE(std::holds_alternative<JobWaitFailure>(timedOut));
     EXPECT_EQ(std::get<JobWaitFailure>(timedOut).code, JobWaitCode::kTimedOut);
-    EXPECT_EQ(Find("a").state, JobState::kPending);
+    EXPECT_EQ(Find("a").State(), JobState::kPending);
     auto interrupted = m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() + 1s, [&] {
-        EXPECT_EQ(Find("a").state, JobState::kPending);
+        EXPECT_EQ(Find("a").State(), JobState::kPending);
         return true;
     });
     ASSERT_TRUE(std::holds_alternative<JobWaitFailure>(interrupted));
     EXPECT_EQ(std::get<JobWaitFailure>(interrupted).code, JobWaitCode::kInterrupted);
-    EXPECT_EQ(Find("a").state, JobState::kPending);
+    EXPECT_EQ(Find("a").State(), JobState::kPending);
     auto failedCheck = m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() + 1s, []() -> bool {
         throw std::runtime_error("中断检查失败");
     });
@@ -601,7 +652,7 @@ TEST_F(JobRegistryTest, CompletionWaitReturnsExistingTerminalBeforeExpiredWaitDe
     ASSERT_TRUE(m_jobs->CompleteTask("a", FinishResult("a", receiver)));
     const auto result = m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() - 1s, [] { return true; });
     ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
-    EXPECT_EQ(std::get<JobRecord>(result).state, JobState::kSucceeded);
+    EXPECT_EQ(std::get<JobRecord>(result).State(), JobState::kSucceeded);
 }
 
 TEST_F(JobRegistryTest, CompletionWaitObservesCancellationFailureRemovalAndSweepTimeout)
@@ -645,7 +696,7 @@ TEST_F(JobRegistryTest, CompletionWaitObservesCancellationFailureRemovalAndSweep
             EXPECT_EQ(std::get<JobWaitFailure>(result).code, JobWaitCode::kNotFound);
         } else {
             ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
-            EXPECT_EQ(std::get<JobRecord>(result).state, expected);
+            EXPECT_EQ(std::get<JobRecord>(result).State(), expected);
         }
         m_elapsed.fetch_add(100);
         m_jobs->CleanupTerminalJobs();
@@ -674,19 +725,19 @@ TEST_F(JobRegistryTest, ExplicitTerminationReasonsKeepTimeoutAndShutdownFacts)
         const auto result = m_jobs->WaitForCompletion(jobId, JobTimePoint::clock::now() + 1s, {});
         ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
         const auto& record = std::get<JobRecord>(result);
-        EXPECT_EQ(record.state, expectedState);
-        EXPECT_EQ(record.executionCode, reason);
-        EXPECT_EQ(record.failureStage, expectedStage);
-        EXPECT_TRUE(record.executionMayContinue);
+        EXPECT_EQ(record.State(), expectedState);
+        EXPECT_EQ(record.Failure()->execution.code, reason);
+        EXPECT_EQ(record.Failure()->stage, expectedStage);
+        EXPECT_TRUE(record.ExecutionMayContinue());
         EXPECT_FALSE(m_jobs->CancelJob(jobId));
-        EXPECT_EQ(Find(jobId).executionCode, reason);
+        EXPECT_EQ(Find(jobId).Failure()->execution.code, reason);
         EXPECT_EQ(m_store->UsedSize(), 0U);
         m_elapsed.fetch_add(100);
         m_jobs->CleanupTerminalJobs();
     }
     ASSERT_TRUE(Create("invalid", 32, JobTimePoint{} + 1s));
     EXPECT_FALSE(m_jobs->CancelJob("invalid", ExecutionCode::kInternal));
-    EXPECT_EQ(Find("invalid").state, JobState::kPending);
+    EXPECT_EQ(Find("invalid").State(), JobState::kPending);
 }
 
 }  // namespace

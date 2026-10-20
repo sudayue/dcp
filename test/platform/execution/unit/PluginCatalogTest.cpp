@@ -92,7 +92,7 @@ TEST(PluginReleaseCatalog, ExactVersionOperationAndInputCapacityParticipateInSel
     EXPECT_FALSE(catalog.Reserve(selection, 1025, now));
     const auto fixed = catalog.Reserve(selection, 1024, now);
     ASSERT_TRUE(fixed);
-    EXPECT_EQ(fixed->advertisement.FindOperation("echo.copy")->maxResultBytes, 4096U);
+    EXPECT_EQ(fixed->operation.maxResultBytes, 4096U);
     catalog.Release(*fixed);
     selection.release.version = "2.0";
     EXPECT_FALSE(catalog.Reserve(selection, 1, now));
@@ -124,7 +124,8 @@ TEST(PluginReleaseCatalog, EnabledSubsetsRouteWithoutChangingCompleteRelease)
         return;
     }
     EXPECT_EQ(target->instanceId, "first");
-    EXPECT_EQ(target->advertisement.contract.operations.size(), 2U);
+    EXPECT_EQ(target->operation.operation.name, "echo.copy");
+    EXPECT_EQ(target->operation.maxResultBytes, 32U);
     EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now));
     auto other = Selection(first);
     other.operation = "echo.other";
@@ -391,7 +392,7 @@ TEST(PluginReleaseCatalog, ReservationsFollowHeterogeneousCapacityAndFenceLateRe
     }
     EXPECT_EQ(std::count_if(targets.begin(), targets.end(), [](const auto& t) { return t.instanceId == "first"; }), 1);
     EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now));
-    catalog.Release({first.instanceId, first.rpcEndpoint, test::EnableAllOperations(first.advertisement)});
+    catalog.Release({first.instanceId, first.rpcEndpoint, {}, {}});
     const auto available = catalog.Reserve(Selection(first), 1, now);
     ASSERT_TRUE(available);
     if (available) {
@@ -401,7 +402,7 @@ TEST(PluginReleaseCatalog, ReservationsFollowHeterogeneousCapacityAndFenceLateRe
     replacement.advertisement.publishedLimits = first.advertisement.publishedLimits;
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(replacement), now).IsSuccess());
     ASSERT_TRUE(catalog.Reserve(Selection(first), 1, now));
-    catalog.Release({first.instanceId, first.rpcEndpoint, test::EnableAllOperations(first.advertisement)});
+    catalog.Release({first.instanceId, first.rpcEndpoint, {}, {}});
     EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now));
 }
 

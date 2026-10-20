@@ -161,7 +161,7 @@ TEST_F(NodeControlRpcTest, CapacityProfilesAreNeverCombined)
     EXPECT_EQ(std::get<ReserveFailure>(unavailable), ReserveFailure::kNotFound);
     auto reserved = m_service.ReserveNode(selection, 100);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
-    EXPECT_EQ(std::get<NodeReservation>(reserved).Target().advertisement.publishedLimits.maxResultBytes, 16U);
+    EXPECT_EQ(std::get<NodeReservation>(reserved).Target().operation.maxResultBytes, 16U);
 }
 
 TEST_F(NodeControlRpcTest, ReplacementRejectsOldHeartbeatAndFullReport)

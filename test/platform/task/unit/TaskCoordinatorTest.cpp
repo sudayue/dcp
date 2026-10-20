@@ -552,7 +552,8 @@ TEST_F(TaskCoordinatorTest, ChildUsesFixedInstanceLimitsDespiteSmallerParentFina
     EXPECT_EQ(contract.request.inputSize, 64U);
     EXPECT_EQ(contract.request.maxInputSize, 128U);
     EXPECT_EQ(contract.request.maxResultSize, 1024U);
-    EXPECT_EQ(task->Target().advertisement.publishedLimits.maxResultBytes, 64U * 1024 * 1024);
+    EXPECT_EQ(task->Target().operation.maxResultBytes, 1024U);
+    EXPECT_EQ(task->Target().operation.operation.name, "compute");
     ASSERT_TRUE(task->Begin());
     task->Complete(
         {TaskDelivered{PayloadEncoding::kJson, 512, {m_descriptor.contract.release, "compute", m_pluginId}},

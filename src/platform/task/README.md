@@ -16,3 +16,8 @@ Task 值、状态、transport、RPC 支持及绑定分别编译，避免执行�
 
 相关回归位于 test/platform/task，由 platform suite 选择，覆盖接纳、根/子调度、投递、取消、通道退役与退出。
 构建目标和依赖以 cmake/DcpModules.cmake 为准，验证入口见 docs/verification.md。
+
+任务树的待绑定意图在一次绑定提交时替换为完整 TaskExecutionBinding；树、运行附件和 Call 共享该不可变描述，
+不再分别保存可变的发布、操作、assignment 和目的地副本。稳定 taskId 是树索引身份，绑定时核对一次；
+逻辑期限上界仍由树维护，本跳通信期限可继续收紧。运行附件只管理预留、取消和独立退出事实。
+退出幂等回执在绑定发布前预分配身份字符串，回收时移动至有界缓存，不修改冻结绑定，也不在析构路径分配。

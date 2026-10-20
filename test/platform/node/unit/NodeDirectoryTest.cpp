@@ -150,7 +150,7 @@ TEST(WorkerReleaseDirectory, SelectionUsesInputAndFixedLimitsFromTheSameInstance
     auto largeInput = directory.ReserveNode(Selection(first), 512, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(largeInput));
     const auto smallOutputTarget = std::get<NodeLease>(largeInput).Target();
-    const auto* smallOutput = smallOutputTarget.advertisement.FindOperation("echo.copy");
+    const auto* smallOutput = &smallOutputTarget.operation;
     ASSERT_NE(smallOutput, nullptr);
     EXPECT_EQ(smallOutput->maxInputBytes, 1024U);
     EXPECT_EQ(smallOutput->maxResultBytes, 16U);
@@ -158,7 +158,7 @@ TEST(WorkerReleaseDirectory, SelectionUsesInputAndFixedLimitsFromTheSameInstance
     auto smallInput = directory.ReserveNode(Selection(first), 16, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(smallInput));
     const auto largeOutputTarget = std::get<NodeLease>(smallInput).Target();
-    const auto* largeOutput = largeOutputTarget.advertisement.FindOperation("echo.copy");
+    const auto* largeOutput = &largeOutputTarget.operation;
     ASSERT_NE(largeOutput, nullptr);
     EXPECT_EQ(largeOutput->maxInputBytes, 16U);
     EXPECT_EQ(largeOutput->maxResultBytes, 4096U);
@@ -220,12 +220,12 @@ TEST(WorkerReleaseDirectory, ReservationKeepsOriginalInstanceFixedLimitsAfterDir
     large.publishedLimits.maxResultBytes = 32 * kMiB;
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {large}), now).accepted);
     const auto oldTarget = lease.Target();
-    EXPECT_EQ(oldTarget.advertisement.FindOperation("echo.copy")->maxResultBytes, 16 * kMiB);
+    EXPECT_EQ(oldTarget.operation.maxResultBytes, 16 * kMiB);
     EXPECT_EQ(oldTarget.pluginInstanceId, instance);
     auto next = directory.ReserveNode(Selection(large), 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(next));
     const auto nextTarget = std::get<NodeLease>(next).Target();
-    EXPECT_EQ(nextTarget.advertisement.FindOperation("echo.copy")->maxResultBytes, 32 * kMiB);
+    EXPECT_EQ(nextTarget.operation.maxResultBytes, 32 * kMiB);
     EXPECT_NE(nextTarget.pluginInstanceId, instance);
     directory.Release(std::move(lease));
     directory.Release(std::move(std::get<NodeLease>(next)));
@@ -241,7 +241,8 @@ TEST(WorkerReleaseDirectory, EqualLoadProfilesRotateWithoutResultCapacityPrefere
     inputSmall.publishedLimits.maxInputBytes = 16;
     auto outputSmall = Descriptor();
     outputSmall.publishedLimits.maxResultBytes = 16;
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {inputSmall, outputSmall}), now).accepted);
+    const auto report = Report(node, {inputSmall, outputSmall});
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     auto first = directory.ReserveNode(Selection(inputSmall), 16, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(first));
     auto second = directory.ReserveNode(Selection(inputSmall), 16, now);
@@ -252,8 +253,14 @@ TEST(WorkerReleaseDirectory, EqualLoadProfilesRotateWithoutResultCapacityPrefere
     for (auto* result : {&first, &second}) {
         auto& lease = std::get<NodeLease>(*result);
         const auto target = lease.Target();
-        const auto* limits = target.advertisement.FindOperation("echo.copy");
-        EXPECT_EQ(limits->maxResultBytes, target.advertisement.publishedLimits.maxResultBytes);
+        const auto* limits = &target.operation;
+        EXPECT_EQ(limits->operation.name, "echo.copy");
+        const auto source = std::find_if(report.instances.begin(), report.instances.end(), [&](const auto& instance) {
+            return instance.instanceId == target.pluginInstanceId;
+        });
+        ASSERT_NE(source, report.instances.end());
+        EXPECT_EQ(*limits, source->advertisement.enabledOperations.front());
+        EXPECT_EQ(target.release, source->advertisement.contract.release);
         directory.Release(std::move(lease));
     }
     EXPECT_EQ(
@@ -363,7 +370,7 @@ TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWh
     ASSERT_TRUE(std::holds_alternative<NodeLease>(result));
     if (auto* lease = std::get_if<NodeLease>(&result)) {
         EXPECT_EQ(lease->Target().endpoint, first.endpoint);
-        EXPECT_EQ(lease->Target().advertisement.contract.release.version, "2.0");
+        EXPECT_EQ(lease->Target().release.version, "2.0");
         directory.Release(std::move(*lease));
     }
 }

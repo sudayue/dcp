@@ -1,11 +1,10 @@
 
 #include "JobTable.h"
 
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
-
-#include "contracts/ExecutionState.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionFailure;
@@ -48,7 +47,7 @@ bool JobTable::CreatePendingJob(const std::string& jobId, const PreparedRootCall
 bool JobTable::RemovePendingJob(const std::string& jobId)
 {
     const auto found = m_jobs.find(jobId);
-    if (found == m_jobs.end() || found->second.state != JobState::kPending) {
+    if (found == m_jobs.end() || found->second.State() != JobState::kPending) {
         return false;
     }
     m_deadlines.erase({found->second.deadline, jobId});
@@ -58,102 +57,109 @@ bool JobTable::RemovePendingJob(const std::string& jobId)
 bool JobTable::MarkRunning(const std::string& jobId, JobTimePoint now)
 {
     const auto found = m_jobs.find(jobId);
-    if (found == m_jobs.end() || found->second.state != JobState::kPending || now >= found->second.deadline) {
+    if (found == m_jobs.end() || found->second.State() != JobState::kPending || now >= found->second.deadline) {
         return false;
     }
-    found->second.state = JobState::kRunning;
-    found->second.progress.stage = "Running";
+    found->second.m_phase = JobRecord::Running{};
     return true;
 }
-bool JobTable::UpdateProgress(const std::string& jobId, execution_contract::ExecutionProgress progress)
+std::optional<JobRecord> JobTable::BeginCompletion(const std::string& jobId, TaskReport evidence)
 {
     const auto found = m_jobs.find(jobId);
     if (found == m_jobs.end() ||
-        (found->second.state != JobState::kPending && found->second.state != JobState::kRunning) ||
-        progress.stage == "Complete" || progress.stage == "Publishing" ||
-        !execution_contract::IsNewerProgressRevision(progress, found->second.progress)) {
-        return false;
-    }
-    found->second.progress = std::move(progress);
-    return true;
-}
-std::optional<JobRecord> JobTable::BeginCompletion(const std::string& jobId)
-{
-    const auto found = m_jobs.find(jobId);
-    if (found == m_jobs.end() ||
-        (found->second.state != JobState::kPending && found->second.state != JobState::kRunning)) {
+        (found->second.State() != JobState::kPending && found->second.State() != JobState::kRunning)) {
         return std::nullopt;
     }
+    // 报告的有限文本在进入表前收口；正文从不进入阶段记录。
+    evidence.message.resize(std::min(evidence.message.size(), m_options.maxErrorMessageSize));
+    if (auto* failure = std::get_if<ExecutionFailure>(&evidence.value)) {
+        failure->diagnostics.resize(std::min(failure->diagnostics.size(), m_options.maxDiagnosticSize));
+    }
     auto record = found->second;
-    found->second.state = JobState::kPublishing;
-    found->second.progress.stage = "Publishing";
-    return record;
+    record.m_phase = JobRecord::Publishing{std::move(evidence)};
+    // 返回副本先完成全部分配，之后以无抛移动提交阶段。
+    auto claimed = record;
+    found->second = std::move(record);
+    return claimed;
 }
-void JobTable::CommitTerminal(
-    JobRecord record, const TaskReport& outcome, std::optional<JobResultMetadata> result, JobFailureStage stage,
-    JobTimePoint now
-)
+void JobTable::CommitTerminal(JobRecord record, JobCompletion completion, JobTimePoint now)
 {
     auto expiry = now + m_options.failureRetention;
-    if (result) {
-        result->expiresAt = now + m_options.resultRetention;
-        expiry = result->expiresAt;
-    }
-    record.state = JobState::kFailed;
-    record.progress.stage = "Failed";
-    if (outcome.IsSucceeded()) {
-        record.state = JobState::kSucceeded;
-        record.progress.stage = "Complete";
-        if (record.progress.total == 0) {
-            record.progress.total = 1;
-        }
-        record.progress.completed = record.progress.total;
-    } else if (outcome.Code() == ExecutionCode::kTimeout) {
-        record.state = JobState::kTimedOut;
-        record.progress.stage = "TimedOut";
-    } else if (outcome.Code() == ExecutionCode::kCancelled) {
-        record.state = JobState::kCancelled;
-        record.progress.stage = "Cancelled";
-    }
-    record.executionCode = outcome.Code();
-    record.failureStage = stage;
-    if (const auto* failure = std::get_if<ExecutionFailure>(&outcome.value)) {
-        record.errorMessage = outcome.message.substr(0, m_options.maxErrorMessageSize);
-        record.diagnostics = failure->diagnostics.substr(0, m_options.maxDiagnosticSize);
-        record.externalCode = failure->externalCode;
+    if (auto* result = std::get_if<TaskDelivered>(&completion)) {
+        JobResultMetadata metadata{
+            result->encoding, result->size, std::move(result->receipt), now + m_options.resultRetention
+        };
+        expiry = metadata.expiresAt;
+        record.m_phase = JobRecord::Succeeded{std::move(metadata)};
     } else {
-        record.errorMessage.clear();
-        record.diagnostics.clear();
-        record.externalCode = std::nullopt;
+        auto failure = std::get<JobFailure>(std::move(completion));
+        failure.message.resize(std::min(failure.message.size(), m_options.maxErrorMessageSize));
+        failure.execution.diagnostics.resize(std::min(failure.execution.diagnostics.size(), m_options.maxDiagnosticSize)
+        );
+        record.m_phase = std::move(failure);
     }
-    record.executionMayContinue = outcome.ExecutionMayContinue();
-    record.result = std::move(result);
     m_terminal.emplace(expiry, record.jobId);
     m_deadlines.erase({record.deadline, record.jobId});
     m_jobs.at(record.jobId) = std::move(record);
 }
-bool JobTable::CompleteJob(
-    const std::string& jobId, const TaskReport& outcome, std::optional<JobResultMetadata> result, JobFailureStage stage,
-    JobTimePoint now
-)
+bool JobTable::CompleteJob(const std::string& jobId, JobCompletion completion, JobTimePoint now)
 {
     const auto found = m_jobs.find(jobId);
-    if (found == m_jobs.end() || found->second.state != JobState::kPublishing ||
-        outcome.IsSucceeded() != result.has_value() || (outcome.IsSucceeded() && now >= found->second.deadline)) {
+    if (found == m_jobs.end()) {
         return false;
     }
-    CommitTerminal(found->second, outcome, std::move(result), stage, now);
+    const auto* publishing = std::get_if<JobRecord::Publishing>(&found->second.m_phase);
+    if (!publishing) {
+        return false;
+    }
+    if (const auto* success = std::get_if<TaskDelivered>(&completion)) {
+        const auto* evidence = std::get_if<TaskDelivered>(&publishing->evidence.value);
+        if (!evidence || *evidence != *success || now >= found->second.deadline) {
+            return false;
+        }
+    } else {
+        // 存储、期限等后续失败只能改终结原因，不能抹去领取完成权时已经登记的执行事实。
+        std::get<JobFailure>(completion).execution.fact = TerminationFact(found->second);
+    }
+    CommitTerminal(found->second, std::move(completion), now);
     return true;
+}
+execution_contract::ExecutionFact JobTable::TerminationFact(const JobRecord& record)
+{
+    using execution_contract::ExecutionFact;
+    if (std::holds_alternative<JobRecord::Pending>(record.m_phase)) {
+        return ExecutionFact::kNotStarted;
+    }
+    if (std::holds_alternative<JobRecord::Running>(record.m_phase)) {
+        return ExecutionFact::kMayContinue;
+    }
+    if (const auto* publishing = std::get_if<JobRecord::Publishing>(&record.m_phase)) {
+        if (const auto* failure = std::get_if<ExecutionFailure>(&publishing->evidence.value)) {
+            return failure->fact;
+        }
+        // 成功报告证明业务已返回；这里不据此释放实际执行或传输信用。
+        return ExecutionFact::kUnspecified;
+    }
+    if (const auto* failure = record.Failure()) {
+        return failure->execution.fact;
+    }
+    return ExecutionFact::kUnspecified;
 }
 bool JobTable::FailPendingJob(const std::string& jobId, JobTimePoint now)
 {
     const auto found = m_jobs.find(jobId);
-    if (found == m_jobs.end() || found->second.state != JobState::kPending) {
+    if (found == m_jobs.end() || found->second.State() != JobState::kPending) {
         return false;
     }
     CommitTerminal(
-        found->second, TaskReport::Failed(ExecutionCode::kUnavailable, "Master 停止，任务未派发"), std::nullopt,
-        JobFailureStage::kShutdown, now
+        found->second,
+        JobFailure{
+            ExecutionFailure::Create(
+                ExecutionCode::kUnavailable, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
+            ),
+            "Master 停止，任务未派发", JobFailureStage::kShutdown
+        },
+        now
     );
     return true;
 }
@@ -179,13 +185,14 @@ bool JobTable::CancelJob(const std::string& jobId, JobTimePoint now, ExecutionCo
     }
     const auto found = m_jobs.find(jobId);
     if (found == m_jobs.end() ||
-        (found->second.state != JobState::kPending && found->second.state != JobState::kRunning &&
-         found->second.state != JobState::kPublishing)) {
+        (found->second.State() != JobState::kPending && found->second.State() != JobState::kRunning &&
+         found->second.State() != JobState::kPublishing)) {
         return false;
     }
-    const bool executionMayContinue = found->second.state != JobState::kPending;
-    const auto cancelled = TaskReport::Failed(reason, std::move(message), {}, std::nullopt, executionMayContinue);
-    CommitTerminal(found->second, cancelled, std::nullopt, stage, now);
+    JobFailure failure{
+        ExecutionFailure::Create(reason, {}, std::nullopt, TerminationFact(found->second)), std::move(message), stage
+    };
+    CommitTerminal(found->second, std::move(failure), now);
     return true;
 }
 std::optional<JobRecord> JobTable::FindJob(const std::string& jobId, JobTimePoint now) const
@@ -195,8 +202,9 @@ std::optional<JobRecord> JobTable::FindJob(const std::string& jobId, JobTimePoin
         return std::nullopt;
     }
     auto record = found->second;
-    if (record.result && now >= record.result->expiresAt) {
-        record.resultExpired = true;
+    if (auto* success = std::get_if<JobRecord::Succeeded>(&record.m_phase);
+        success && now >= success->result.expiresAt) {
+        success->availability = JobRecord::ResultAvailability::kExpired;
     }
     return record;
 }
@@ -211,14 +219,9 @@ JobSweepChange JobTable::Sweep(JobTimePoint now)
     std::size_t processed = 0;
     while (!m_deadlines.empty() && m_deadlines.begin()->first <= now && processed < m_options.cleanupBatchSize) {
         const auto jobId = m_deadlines.begin()->second;
-        const auto& record = m_jobs.at(jobId);
         change.releaseResults.push_back(jobId);
         change.timedOutJobIds.push_back(jobId);
-        const bool executionMayContinue = record.state == JobState::kRunning;
-        const auto timedOut = TaskReport::Failed(
-            ExecutionCode::kTimeout, "Job 已超过接纳时的执行期限", {}, std::nullopt, executionMayContinue
-        );
-        CommitTerminal(record, timedOut, std::nullopt, JobFailureStage::kDeadline, now);
+        CancelJob(jobId, now, ExecutionCode::kTimeout);
         ++change.timedOutJobs;
         ++processed;
     }
@@ -226,9 +229,10 @@ JobSweepChange JobTable::Sweep(JobTimePoint now)
         const auto key = *m_terminal.begin();
         auto found = m_jobs.find(key.second);
         auto& record = found->second;
-        if (record.state == JobState::kSucceeded && !record.resultExpired) {
+        auto* success = std::get_if<JobRecord::Succeeded>(&record.m_phase);
+        if (success && success->availability == JobRecord::ResultAvailability::kAvailable) {
             change.releaseResults.push_back(key.second);
-            record.resultExpired = true;
+            success->availability = JobRecord::ResultAvailability::kExpired;
             const auto tombstoneExpiry = key.first + m_options.tombstoneRetention;
             if (tombstoneExpiry > now) {
                 auto node = m_terminal.extract(m_terminal.begin());

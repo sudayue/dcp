@@ -35,20 +35,21 @@ ExecutorOutcome Execute(ModelPlugin& executor, std::string payload)
     return executor.Execute(test::MakePluginRequest(std::move(payload)), {});
 }
 
-ComputeRuntimeOptions ComputeOptions(const ModelPackage& package)
+ComputeRuntimeOptions ComputeOptions()
 {
     ComputeRuntimeOptions options;
     options.instanceId = test::kTestInstanceId;
     options.maxQueued = 1;
-    options.maxPayloadSize = package.maxPayloadSize;
-    options.maxResultSize = package.maxResultSize;
+    options.admission = std::make_shared<RuntimeAdmission>(64, 64 * 1024 * 1024);
     options.executionTimeout = std::chrono::milliseconds(0);
     return options;
 }
 
-ExecutorOutcome Execute(ComputeRuntime& runtime, std::string payload)
+ExecutorOutcome Execute(ComputeRuntime& runtime, const EnabledOperation& operation, std::string payload)
 {
-    auto future = test::StartCalculate(runtime, test::MakePluginRequest(std::move(payload)));
+    auto future = test::StartCalculate(
+        runtime, PluginExecutionTask{"model-request", operation, payload::Payload(std::move(payload))}
+    );
     if (future.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
         ADD_FAILURE() << "模型 Compute 入口未在期限内交付结果";
         runtime.RequestStop();
@@ -181,17 +182,20 @@ TEST_F(ModelPluginTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageLif
     }
     auto executor = CreateInitializedPlugin(*package, error);
     ASSERT_NE(executor, nullptr) << error;
-    const auto options = ComputeOptions(*package);
+    const auto options = ComputeOptions();
+    const EnabledOperation operation{
+        executor->Contract().operations.front(), package->maxPayloadSize, package->maxResultSize
+    };
     package->maxPayloadSize = 1;
     package->maxResultSize = 1;
     package.reset();
 
     ComputeRuntime runtime(std::move(executor), options);
-    const auto result = Execute(runtime, "{}");
+    const auto result = Execute(runtime, operation, "{}");
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"echo":{}})");
-    EXPECT_EQ(Execute(runtime, R"({"value":1234567})").message, "输入载荷超过 Runtime 限制");
-    EXPECT_EQ(Execute(runtime, R"({"value":123456})").message, "模型结果超过大小限制");
+    EXPECT_EQ(Execute(runtime, operation, R"({"value":1234567})").message, "输入载荷超过 Runtime 限制");
+    EXPECT_EQ(Execute(runtime, operation, R"({"value":123456})").message, "模型结果超过大小限制");
 }
 
 TEST_F(ModelPluginTest, LoadFailsForLibraryPathEscape)
@@ -317,13 +321,16 @@ TEST_F(ModelPluginTest, ComputeRejectsOversizedPayloadBeforeActualModelPlugin)
     }
     auto executor = CreateInitializedPlugin(*package, error);
     ASSERT_NE(executor, nullptr) << error;
-    ComputeRuntime runtime(std::move(executor), ComputeOptions(*package));
+    const EnabledOperation operation{
+        executor->Contract().operations.front(), package->maxPayloadSize, package->maxResultSize
+    };
+    ComputeRuntime runtime(std::move(executor), ComputeOptions());
 
-    const auto result = Execute(runtime, R"({"value":42})");
+    const auto result = Execute(runtime, operation, R"({"value":42})");
     EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kInvalidArgument);
     EXPECT_EQ(result.message, "输入载荷超过 Runtime 限制");
     EXPECT_EQ(runtime.Snapshot().rejectedInputs, 1U);
-    EXPECT_TRUE(Execute(runtime, "{}").IsSucceeded());
+    EXPECT_TRUE(Execute(runtime, operation, "{}").IsSucceeded());
 }
 
 TEST_F(ModelPluginTest, ExecuteRejectsOversizedResult)

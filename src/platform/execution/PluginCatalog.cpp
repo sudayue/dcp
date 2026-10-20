@@ -224,13 +224,16 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
         return std::nullopt;
     }
     node_execution::PluginInstance* selected = nullptr;
+    const EnabledOperation* selectedOperation = nullptr;
     long double lowestLoad = std::numeric_limits<long double>::max();
     const auto start = bucket.roundRobinCursor++ % count;
     for (std::size_t offset = 0; offset < count; ++offset) {
         auto& record = m_instances.at(bucket.instanceIds[(start + offset) % count]);
         auto& instance = record.instance;
+        const auto matched = instance.advertisement.CheckCapabilities(selection, inputSize);
+        const auto* operation = std::get_if<const EnabledOperation*>(&matched);
         if (!record.registered || (!expectedInstanceId.empty() && instance.instanceId != expectedInstanceId) ||
-            instance.heartbeatDeadline <= now || !instance.advertisement.Supports(selection, inputSize) ||
+            instance.heartbeatDeadline <= now || !operation ||
             instance.activeInvocations >= instance.advertisement.maxLiveSessions) {
             continue;
         }
@@ -238,12 +241,15 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
         if (load < lowestLoad) {
             lowestLoad = load;
             selected = &instance;
+            selectedOperation = *operation;
         }
     }
     if (!selected) {
         return std::nullopt;
     }
-    node_execution::PluginTarget target{selected->instanceId, selected->rpcEndpoint, selected->advertisement};
+    node_execution::PluginTarget target{
+        selected->instanceId, selected->rpcEndpoint, selected->advertisement.contract.release, *selectedOperation
+    };
     ++selected->activeInvocations;
     return target;
 }

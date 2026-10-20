@@ -72,9 +72,9 @@ Model 不使用实例 YAML，已导入目录名就是运行实例名。
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
-投影采用格式 10，默认 `data/platform_runtime_v10.db`；运维读取核对格式与受管标记，不重建未知数据库。
+投影采用格式 11，默认 `data/platform_runtime_v11.db`；运维读取核对格式与受管标记，不重建未知数据库。
 生产库查看使用 `tools/sqlite3 -readonly <数据库路径>`；例如
-`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v10.db '.tables'` 查看运维投影中的表。
+`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v11.db '.tables'` 查看运维投影中的表。
 Model 组合身份来自目录中的 `function_type + id`，保留 `propogation` 拼写。包内 `model_info.json` 必须提供
 非空 function_type；导入按规范化类型、外部名称和模型版本唯一匹配数据库的 function_type、external_name、
 external_version，由目录提供 id 和 plugin_id，零条或多条匹配均失败，不接收手工插件 ID。
@@ -227,7 +227,7 @@ Schema 10 的展示名是可选字符串，缺失时保存为空字符串，仅�
 允许空白和控制字符，JSON 和终端分别沿用既有转义。外部包名称、版本及 instanceName 的原有规则保持。
 历史迁移使用固定 Schema 9 及其旧规则验收，不以新规则放行损坏的旧库；迁移只在副本完成后原子替换。
 安装和宿主只接纳当前静态 Schema 10，不在启动或安装时自动迁移已有静态库；升级组件和静态库需配套执行。
-静态 Schema 10 与运维投影格式 10 是两个独立版本域。安装归档和全量索引的文件完整性校验仍保留。
+静态 Schema 10 与运维投影格式 11 是两个独立版本域。安装归档和全量索引的文件完整性校验仍保留。
 `--purge` 显式删除整个经验证的安装根，包含上述保留内容；删除不跟随内部软链接清理根外目标。
 清除时先隔离旧安装根，后续磁盘清理失败会返回非零并给出残留目录；此时项目已停机卸载，不回滚，也不影响同路径的新安装。
 两种方式均检查服务和命令入口归属，保护其他安装，不另作交互确认。旧已安装程序没有此命令，须先用新包升级。

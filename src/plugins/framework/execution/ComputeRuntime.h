@@ -10,8 +10,6 @@
 #include <cstddef>
 #include <memory>
 #include <string>
-#include <string_view>
-#include <vector>
 
 #include "PluginExecutionLimits.h"
 #include "PluginShutdown.h"
@@ -49,8 +47,6 @@ struct ComputeRuntimeSnapshot
 struct ComputeRuntimeOptions : PluginExecutionLimits
 {
     std::string instanceId;
-    /// 生产装配的固定操作容量；独立机制消费者为空时使用本机制固定总上限。
-    std::vector<EnabledOperation> enabledOperations;
     std::size_t allowedThreads = 1;
     /// 0 表示禁用执行看门狗；执行仍由持有共享所有权的线程管理。
     std::chrono::milliseconds executionTimeout{120000};
@@ -58,6 +54,7 @@ struct ComputeRuntimeOptions : PluginExecutionLimits
     std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
     /// 与 Workflow 共用；未装配时创建本实例自己的 maxRunning 容量。
     std::shared_ptr<RuntimeActivity> activity;
+    /// 实例唯一会话/持有输入准入；包括独立机制消费者在内均须显式装配。
     std::shared_ptr<RuntimeAdmission> admission;
 };
 
@@ -74,21 +71,15 @@ public:
     ComputeRuntime& operator=(const ComputeRuntime&) = delete;
 
     /** @brief 接纳或立即拒绝计算，不等待执行槽及算法结果 */
-    void CalculateAsync(ExecutionRequest request, ExecutorDone done);
+    void CalculateAsync(PluginExecutionTask request, ExecutorDone done);
 
-    /**
-     * @brief 按单次预算接纳计算；排队过期不调用算法，运行过期只取走完成权。
-     * @note 完成函数在锁外执行，允许立即执行；不得等待自身回调排空或销毁当前 Runtime。
+    /** @brief 按本次完整操作和预算接纳内存/文件输入；文件在取得活动槽后读取。
+     * 排队过期不调用算法，运行过期只取走完成权；实际槽保留至算法和通知尾部退出。
+     * 完成允许同步发生，不能在回调中等待自身排空或销毁当前 Runtime。
      */
-    void CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done);
-    /** @brief 接纳已完整拥有的内存或文件输入；文件在取得执行槽后按预算读取。
-     * 排队按真实长度计费；任务记录持有文件至执行及通知尾部退出。
-     */
-    void CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done);
+    void CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done);
     ComputeRuntimeSnapshot Snapshot() const;
     const PluginExecutionLimits& Limits() const noexcept;
-    /** @brief 当前操作的实际固定结果上限；独立机制未配置该操作时使用总上限。 */
-    std::size_t ResultLimit(std::string_view operation) const noexcept;
     /** @brief 关闭新准入并请求结束排队及运行调用；不等待算法、通知捕获或退出报告释放。
      * 重复请求沿用共享停止信号的首次绝对期限，不延长等待预算。
      */

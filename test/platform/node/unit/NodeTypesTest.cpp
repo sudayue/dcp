@@ -62,9 +62,9 @@ TEST(NodeTypes, WorkerDispatchTargetFields)
 TEST(JobTypes, JobRecordDefaultState)
 {
     JobRecord record;
-    EXPECT_EQ(record.state, JobState::kPending);
-    EXPECT_FALSE(record.result);
-    EXPECT_FALSE(record.resultExpired);
+    EXPECT_EQ(record.State(), JobState::kPending);
+    EXPECT_FALSE(record.Result());
+    EXPECT_FALSE(record.ResultExpired());
 }
 
 TEST(JobTypes, JobStateValues)

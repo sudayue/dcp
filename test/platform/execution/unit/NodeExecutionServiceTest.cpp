@@ -844,6 +844,15 @@ TEST_F(TaskDeliveryTest, DirectDeliveryStartsOnceBeforeTheOneExecutionGrant)
     EXPECT_EQ(task->Contract().request.inputSize, std::optional<std::size_t>{2});
     EXPECT_EQ(task->Contract().request.maxResultSize, m_registration.advertisement.publishedLimits.maxResultBytes);
     EXPECT_FALSE(m_tasks.QueryTask(id, GenerateUuidV4()));
+    ASSERT_TRUE(metadata);
+    EXPECT_EQ(metadata->selection.release, task->Metadata().selection.release);
+    EXPECT_EQ(metadata->selection.operation, task->Metadata().selection.operation);
+    EXPECT_EQ(metadata->requestId, task->Metadata().requestId);
+    EXPECT_EQ(metadata->binding.taskId, task->Metadata().binding.taskId);
+    EXPECT_EQ(metadata->binding.rootTaskId, task->Metadata().binding.rootTaskId);
+    EXPECT_EQ(metadata->binding.controlInstanceId, task->Metadata().binding.controlInstanceId);
+    EXPECT_EQ(metadata->binding.nodeInstanceId, task->Metadata().binding.nodeInstanceId);
+    EXPECT_EQ(metadata->binding.pluginInstanceId, task->Metadata().binding.pluginInstanceId);
 }
 
 TEST_F(TaskDeliveryTest, DuplicatePreparationCannotCompleteOrDrainTheOriginalTask)

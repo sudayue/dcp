@@ -58,7 +58,6 @@ target_link_libraries(dcp_platform_projection
         dcp::log
         dcp::identity
         dcp::brpc
-        nlohmann_json::nlohmann_json
 )
 dcp_platform_library(dcp_platform_node
     node/NodeService.cpp

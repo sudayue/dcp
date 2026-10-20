@@ -31,12 +31,14 @@ public:
 private:
     friend class NodeDirectory;
     friend class NodeReservation;
-    NodeLease(std::shared_ptr<NodeSlot> slot, std::shared_ptr<NodePluginSlot> pluginSlot, bool compute) noexcept;
+    NodeLease(
+        std::shared_ptr<NodeSlot> slot, std::shared_ptr<NodePluginSlot> pluginSlot, EnabledOperation operation
+    ) noexcept;
     NodeLease& operator=(NodeLease&&) noexcept = default;
 
     std::shared_ptr<NodeSlot> m_slot;
     std::shared_ptr<NodePluginSlot> m_pluginSlot;
-    bool m_compute = false;
+    EnabledOperation m_operation;
 };
 struct NodeRegistrationChange
 {

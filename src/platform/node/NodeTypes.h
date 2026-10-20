@@ -92,7 +92,8 @@ struct NodeDispatchTarget
 {
     std::string endpoint;
     std::string nodeInstanceId;
-    PluginAdvertisement advertisement{};
+    PluginRelease release{};
+    EnabledOperation operation{};
     std::string pluginInstanceId{};
 };
 

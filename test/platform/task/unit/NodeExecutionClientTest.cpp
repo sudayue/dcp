@@ -227,17 +227,16 @@ public:
         ++publications;
         std::string error;
         auto metadata = protocol::v12::ReadAssignment(*request, error);
-        const auto inputSize = TaskStream::ReadInputSize(
-            *static_cast<brpc::Controller*>(raw), m_target.advertisement.publishedLimits.maxInputBytes, error
-        );
+        const auto inputSize =
+            TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), m_target.operation.maxInputBytes, error);
         if (!metadata || !inputSize) {
             raw->SetFailed("握手期限中转输入非法：" + error);
             return;
         }
         TaskStreamContract contract;
         contract.request = {
-            metadata->requestId, *inputSize, m_target.advertisement.publishedLimits.maxInputBytes,
-            m_target.advertisement.publishedLimits.maxResultBytes, m_deadline
+            metadata->requestId, *inputSize, m_target.operation.maxInputBytes, m_target.operation.maxResultBytes,
+            m_deadline
         };
         contract.selection = metadata->selection;
         contract.pluginInstanceId = metadata->binding.pluginInstanceId;
@@ -316,8 +315,8 @@ protected:
     NodeDispatchTarget Target() const
     {
         return {
-            m_server.Endpoint(), m_server.instanceId, test::EnableAllOperations(m_server.advertisement),
-            m_server.instanceId
+            m_server.Endpoint(), m_server.instanceId, m_server.advertisement.contract.release,
+            test::EnableAllOperations(m_server.advertisement).enabledOperations.front(), m_server.instanceId
         };
     }
     std::future<ExecutionOutcome> Start(NodeExecutionClient& client, std::string data = "{}")
@@ -410,8 +409,8 @@ TEST_F(NodeExecutionClientTest, OpenStreamConsumesPublicationDeadlineWithoutSend
         invocation.deadline = originalDeadline;
         TaskStreamContract contract;
         contract.request = {
-            invocation.assignment.requestId, 2U, target.advertisement.publishedLimits.maxInputBytes,
-            target.advertisement.publishedLimits.maxResultBytes, originalDeadline
+            invocation.assignment.requestId, 2U, target.operation.maxInputBytes, target.operation.maxResultBytes,
+            originalDeadline
         };
         contract.selection = invocation.assignment.selection;
         contract.pluginInstanceId = target.pluginInstanceId;
@@ -1081,7 +1080,7 @@ TEST_F(NodeExecutionClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBefore
     NodeExecutionClient client;
     auto invocation = test::TestInvocation();
     auto target = Target();
-    target.advertisement.contract.release.version += "+other";
+    target.release.version += "+other";
     std::promise<ExecutionOutcome> result;
     Publish(
         client, target, dcp::test::CloneInvocation(invocation), std::chrono::steady_clock::now() + 1s,

@@ -582,6 +582,49 @@ std::optional<TaskStreamChildRequest> ReadChildMetadata(
     return child;
 }
 
+std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
+    const workflow::v12::SelectedOperation& selected, const TaskStreamChildRequest& child,
+    std::chrono::steady_clock::time_point startedAt, std::chrono::steady_clock::time_point receivedAt,
+    std::uint64_t requestedTimeout
+)
+{
+    const auto inputEncoding = ReadPayloadEncoding(selected.input_encoding());
+    const auto outputEncoding = ReadPayloadEncoding(selected.output_encoding());
+    const PluginSelection selection{
+        {selected.target().plugin_id(), selected.target().exact_version()}, selected.target().operation()
+    };
+    if (!inputEncoding || !outputEncoding || ValidatePluginRelease(selection.release) ||
+        child.operation.pluginId != selection.release.pluginId || child.operation.operation != selection.operation ||
+        !IsValidUuid(selected.plugin_instance_id()) || selected.max_result_size() == 0 ||
+        selected.max_result_size() > std::numeric_limits<std::size_t>::max() || selected.remaining_timeout() == 0 ||
+        selected.remaining_timeout() > requestedTimeout ||
+        selected.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+        return TaskReport{
+            ExecutionFailure::Create(
+                ExecutionCode::kTransportFailure, {}, std::nullopt, execution_contract::ExecutionFact::kMayContinue
+            ),
+            "子调用握手缺少有效操作合同或扩大了期限"
+        };
+    }
+    TaskStreamContract contract;
+    contract.request = child.request;
+    contract.request.maxResultSize = static_cast<std::size_t>(selected.max_result_size());
+    contract.request.deadline = TightenTaskDeadline(child.request.deadline, startedAt, selected.remaining_timeout());
+    if (receivedAt >= contract.request.deadline) {
+        return TaskReport{
+            ExecutionFailure::Create(
+                ExecutionCode::kTimeout, {}, std::nullopt, execution_contract::ExecutionFact::kMayContinue
+            ),
+            "子调用握手完成前冻结期限已到"
+        };
+    }
+    contract.selection = selection;
+    contract.inputEncoding = *inputEncoding;
+    contract.outputEncoding = *outputEncoding;
+    contract.pluginInstanceId = selected.plugin_instance_id();
+    return contract;
+}
+
 void WriteTaskReport(std::string_view requestId, const TaskReport& report, task::v12::DeliveryOutcome* output)
 {
     output->Clear();

@@ -8,37 +8,13 @@
 #include <utility>
 
 #include <brpc/server.h>
-#include <gflags/gflags.h>
 
 #include "HostProcessExitGuard.h"
-#include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
 #include "infra/process/StartupReadiness.h"
 
 namespace dcp::plugin {
-void ApplyPluginProcessConfig(
-    const std::string& config, std::initializer_list<const char*> processFlags, std::string& pluginDb,
-    std::string& logFile
-)
-{
-    if (config.empty()) {
-        return;
-    }
-    for (const auto* name : processFlags) {
-        if (!gflags::GetCommandLineFlagInfoOrDie(name).is_default) {
-            throw std::invalid_argument("config 与单独的公共启动参数不能混用；请在实例 YAML 中修改");
-        }
-    }
-    const YamlReader reader(config);
-    if (gflags::GetCommandLineFlagInfoOrDie("plugin_db").is_default) {
-        reader.Fill("plugin_db", pluginDb);
-    }
-    if (gflags::GetCommandLineFlagInfoOrDie("log_file").is_default) {
-        reader.Fill("log_file", logFile);
-    }
-}
-
 int RunPluginProcess(PluginProcessOptions options, PluginCreator creator, const std::string& logFile)
 {
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });

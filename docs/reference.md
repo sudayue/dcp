@@ -154,7 +154,7 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
 | platform.payload_directory | 计算期间的临时载荷缓存，默认 data/cache |
 | platform.results.directory | 最终结果目录，默认安装根下 result |
-| platform.projection_path | 运维投影路径，默认 data/platform_runtime_v10.db |
+| platform.projection_path | 运维投影路径，默认 data/platform_runtime_v11.db |
 | platform.log_file | 日志位置，默认 logs/platform.log |
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
 | logging.level / console | 诊断等级和终端输出，默认 INFO / false |
@@ -369,7 +369,7 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 读取包元数据并匹配静态发布，校验架构、动态库及声明符号后执行；模型导入不新增或修改静态发布。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `db/plugin.db` 为格式 10，只读身份解析；运行 `data/platform_runtime_v10.db` 为格式 10 单向投影。
+静态 `db/plugin.db` 为格式 10，只读身份解析；运行 `data/platform_runtime_v11.db` 为格式 11 单向投影。
 Model 的全部 14 条预置目录记录和发布已写入 `resources/db/plugin_catalog.sql`。构建与安装仅使用
 `plugin_schema.sql + plugin_catalog.sql` 生成或补充静态库。源码中的 `config/plugin_catalogs.json` 显式列出目录资料，
 `scripts/generate_plugin_catalog.py` 在开发时读取这些 JSON 并生成 SQL；`--check` 核对已提交 SQL 与资料一致。
@@ -386,8 +386,12 @@ Model 的全部 14 条预置目录记录和发布已写入 `resources/db/plugin_
 匹配结果提供权威目录 id 和 plugin_id，外部名称只用于包到目录的唯一映射，不是运行路由身份。
 静态身份和发布没有 enabled；enabled_operations 属于一次运行实例的能力策略。
 worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/名称、完整发布与启用子集，
-operation_runtime保存逐操作kind/encoding和实际启用能力。显式复用路径时，仅版本和受管标记匹配的
-v7/v8/v9/v10投影允许重建；未知或混合标记库保留并降级投影，路由继续使用内存权威。
+operation_runtime是完整操作的唯一落库表示，保存逐操作kind/encoding和实际启用能力，不再双写JSON。
+plugin_runtime用published_max_*标明五项发布上限，用effective_max_active_executions/
+effective_max_live_sessions保存实际实例值；未报告的实际队列两项为NULL，禁用操作实际IO也为NULL。
+新dcpctl默认优先读取v11，缺失时只读回退v10，显式路径优先；v10 max_running只表示发布上限，
+实际active保持未知。旧dcpctl只支持v10，不能读取v11。整个读取使用同一只读事务。显式复用路径时，仅版本和受管标记匹配的
+v7/v8/v9/v10/v11投影允许重建；未知或混合标记库保留并降级投影，路由继续使用内存权威。
 执行节点的内存 PluginDirectory 是活实例/租约权威；控制节点根据在线报告的最高发布建立根冻结快照。
 投影损坏或停止写入不改变调度。NodeProjection 后台合并变化并单事务对账，失败重试；
 `/api/dcp/v4/metrics` 的 worker_projection.available 表示连接最近写入状态，
@@ -481,7 +485,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 `dcpctl` 解析自身软链接以定位实际安装根，入口目录位于 PATH 时可直接调用。
 运行包不再提供 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 等重复入口。
 生产数据库查看使用 `tools/sqlite3 -readonly <数据库路径>`；实时实例与租约仍以 PluginDirectory 为准，
-`data/platform_runtime_v10.db` 只提供非权威运维投影。
+`data/platform_runtime_v11.db` 只提供非权威运维投影。
 
 `bin/dcpctl` 同时承载交互命令和 `watchdog run` 前台监督入口，systemd 与 manual 使用同一装配。
 `tools/` 是安装和运维命令共用的五个实现模块：
@@ -715,7 +719,7 @@ CombinedTaskRpc在独立窄协议目标中处理combined共享描述符，Genera
 Platform 与 Plugin Process 使用同一 RPC v12；插件探针已移除，不提供旧协议转换层，不与旧进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
-静态身份库采用格式 10，运维投影采用格式 10，项目 VERSION 为 1.6.1。
+静态身份库采用格式 10，运维投影采用格式 11，项目 VERSION 为 1.6.1。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
 plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。
@@ -726,7 +730,7 @@ RegisterPlugin 直接接收 PluginInstanceAdvertisement，旧登记线格式不�
 combined 的 WorkflowService/ExecutionReportService 由 PlatformGeneration 单次注册并按来源借用正式角色组件，
 对应组件继续维护权限、状态和完成权。完整协议入口见 [公共协议说明](../src/contracts/protocol/README.md)。
 
-### 数据库格式 10 切换与回退
+### 静态格式 10 与运维投影格式 11 的切换和回退
 
 Platform、插件进程和运维脚本必须整套使用当前 RPC v12 和 HTTP v4，
 插件发现/运维投影不返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
@@ -739,8 +743,9 @@ v8→v9 只删除发布摘要列及其触发器，已有版本文本（包括历
 v9→v10 仅放宽展示名为空的约束，插件行、发布行和原版本文本保持；旧格式仍按各自历史规则先验收。
 未知 Model 身份通过 `--identity-map` 提供 function_type + id；未知映射、组合或外部元数据冲突均拒绝，失败保留原库。
 回退须恢复旧整套程序及对应静态库备份，不能混用不同格式的程序与身份库。
-运维投影默认路径为 `data/platform_runtime_v10.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8/v9/v10 投影。
-运维投影格式 10 删除操作可见性列及对应 JSON 字段，与静态身份库 Schema 10 属于独立版本域。
+运维投影默认路径为 `data/platform_runtime_v11.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8/v9/v10/v11 投影。
+运维投影格式 11 删除重复操作 JSON，以 operation_runtime 保存完整操作行；容量列明确区分 published/effective。
+静态身份库 Schema 10 保持独立版本，不随投影升级。
 未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
 
 公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为完整发布身份与操作，
@@ -790,4 +795,4 @@ HTTP v4、RPC v12 线上字段、BTL1 v1 和实际 Model ABI 继续使用当前�
 
 静态身份库当前为 Schema 10，展示名可缺失或为空，仅受 512 字节限制；外部包名称和版本规则保持。
 旧库须在停止相关读写并保留备份的维护窗口中显式执行 `scripts/deploy/migrate-plugin-db.py`；
-程序启动仅只读查询，拒绝旧 Schema。运行运维投影 v10 属于另一独立版本域。
+程序启动仅只读查询，拒绝旧 Schema。运行运维投影 v11 属于另一独立版本域。

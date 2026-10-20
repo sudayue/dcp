@@ -9,8 +9,11 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "contracts/ExecutionCall.h"
+#include "contracts/PluginRegistration.h"
+#include "infra/payload/Payload.h"
 
 namespace dcp::plugin {
 class ExecutionExitLease;
@@ -21,9 +24,15 @@ struct PluginExecutionLimits
 {
     std::size_t maxRunning = 1;
     std::size_t maxQueued = 64;
-    std::size_t maxQueuedSize = 64 * 1024 * 1024;   ///< 排队正文总容量上限，单位字节。
-    std::size_t maxPayloadSize = 16 * 1024 * 1024;  ///< 单次输入正文容量上限，单位字节。
-    std::size_t maxResultSize = 64 * 1024 * 1024;   ///< 单次结果容量上限，单位字节。
+    std::size_t maxQueuedSize = 64 * 1024 * 1024;  ///< 排队正文总容量上限，单位字节。
+};
+
+/** @brief 已接纳的完整操作与本地输入；机制直接使用单次固定额度，不再按名称回查目录。 */
+struct PluginExecutionTask
+{
+    std::string requestId;
+    EnabledOperation operation;
+    payload::Payload input;
 };
 
 /** @brief 单次执行上下文，期限从接纳前计时，覆盖排队与实际执行。 */

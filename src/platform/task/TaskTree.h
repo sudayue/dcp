@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "contracts/ExecutionCall.h"
 #include "contracts/PluginContract.h"
 #include "node/NodeTypes.h"
 
@@ -31,12 +32,11 @@ struct TaskOperation
     bool operator==(const TaskOperation& other) const noexcept { return name == other.name && kind == other.kind; }
     bool operator!=(const TaskOperation& other) const noexcept { return !(*this == other); }
 };
-/** @brief 控制选择后冻结的执行目的地；进程身份不能跨重启复用。 */
-struct TaskDestination
+/** @brief 一次控制绑定的不可变描述；树、通信调用和退出附件共享同一份事实。 */
+struct TaskExecutionBinding
 {
-    std::string controlInstanceId;
-    std::string nodeInstanceId;
-    std::string pluginInstanceId;
+    execution_contract::ExecutionAssignment assignment;
+    NodeDispatchTarget target;
 };
 enum class TaskAdmissionFailure
 {
@@ -92,16 +92,26 @@ public:
     using ConstIterator = Nodes::const_iterator;
     struct TaskNode
     {
-        std::string taskId;
-        std::string requestId;
-        dcp::PluginRelease release;
-        TaskOperation operation;
-        TaskTimePoint deadline;
-        std::optional<TaskDestination> destination = std::nullopt;
+        /** @brief 以下读取同时适用于待绑定意图和冻结绑定，不暴露可独立修改的字段副本。 */
+        const std::string& TaskId() const noexcept;
+        const std::string& RequestId() const noexcept;
+        const PluginRelease& Release() const noexcept;
+        const std::string& OperationName() const noexcept;
+        PluginOperationKind OperationKind() const noexcept;
+        std::shared_ptr<const TaskExecutionBinding> Binding() const noexcept;
+        TaskTimePoint deadline;  ///< 任务树逻辑期限上界，独立于每跳握手收紧后的期限。
         bool callsClosed = false;
 
     private:
         friend class TaskTree;
+        struct PendingTask
+        {
+            std::string requestId;
+            PluginRelease release;
+            TaskOperation operation;
+        };
+        std::string m_taskId;  ///< 树索引的稳定身份；冻结绑定必须与此键一致。
+        std::variant<PendingTask, std::shared_ptr<const TaskExecutionBinding>> m_binding;
         std::optional<Iterator> m_parent = std::nullopt;
         std::vector<Iterator> m_children;
     };
@@ -120,7 +130,7 @@ public:
     /** @brief 返回根接纳时冻结的发布，未知插件正常缺失；借用不越过树寿命。 */
     const PluginRelease* FrozenRelease(const std::string& pluginId) const noexcept;
     /** @brief 只为已准入、未关闭且未绑定的任务绑定一次目的地。 */
-    bool BindExecution(const std::string& taskId, TaskDestination destination);
+    bool BindExecution(std::shared_ptr<const TaskExecutionBinding> binding);
     /** @brief 回滚未绑定的非根叶节点；已交付执行、具有孩子或未知身份返回 false。 */
     bool DiscardUnboundTask(const std::string& taskId);
     /** @brief 关闭已绑定任务的调用权限；根关闭同时封口整树，记录仍保留。 */

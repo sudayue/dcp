@@ -117,13 +117,6 @@ public:
             return;
         }
         auto task = std::get<std::shared_ptr<dcp::NodeExecutionService::Task>>(std::move(prepared));
-        const auto* operation =
-            FindPluginOperation(task->Target().advertisement.contract.operations, metadata->selection.operation);
-        if (!operation) {
-            ADD_FAILURE() << "门控发布没有冻结的操作合同";
-            raw->SetFailed("门控发布没有冻结的操作合同");
-            return;
-        }
         auto contract = task->Contract();
         TaskRelayCallbacks callbacks;
         callbacks.classifyFailure = [task](TaskReport report) { return task->ClassifyFailure(std::move(report)); };
@@ -337,7 +330,9 @@ TEST(ExecutionDeadlineHandshakeTest, ZeroOrExpandedPluginDeadlineCannotOpenInput
         std::promise<TaskOutcome> completion;
         auto result = completion.get_future();
         client.ExecuteTaskAsync(
-            {endpoint, node.id, test::EnableAllOperations(definition), instance}, std::move(invocation), streams, {},
+            {endpoint, node.id, definition.contract.release,
+             test::EnableAllOperations(definition).enabledOperations.front(), instance},
+            std::move(invocation), streams, {},
             [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
         );
         ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
@@ -530,7 +525,8 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         auto completed = std::make_shared<std::promise<TaskOutcome>>();
         auto result = completed->get_future();
         client.ExecuteTaskAsync(
-            {nodeEndpoint, expectedNode, test::EnableAllOperations(definition), expectedPlugin},
+            {nodeEndpoint, expectedNode, definition.contract.release,
+             test::EnableAllOperations(definition).enabledOperations.front(), expectedPlugin},
             BoundExecution{metadata, payload::Payload("{}"), std::chrono::steady_clock::now() + 2s}, streams, {},
             [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
         );
@@ -652,8 +648,9 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     std::future<bool> stopped;
     ReleaseOnExit releaseOnExit{gate};
     client.ExecuteTaskAsync(
-        {endpoint, node.id, test::EnableAllOperations(definition), status->instanceId}, std::move(invocation), streams,
-        {},
+        {endpoint, node.id, definition.contract.release,
+         test::EnableAllOperations(definition).enabledOperations.front(), status->instanceId},
+        std::move(invocation), streams, {},
         [&completion, &completed](TaskOutcome outcome) {
             if (++completed == 1) {
                 completion.set_value(std::move(outcome));

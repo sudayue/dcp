@@ -11,15 +11,18 @@ PluginRuntime 共享拥有完整 Plugin，使用同一控制块取得 Compute/Wo
 ExecutionTracker 只维护任务记录，退出租约由请求及真实尾部直接共享持有，不另建租约查询索引。
 租约保存 taskId 和报告所需 nodeInstanceId；根身份由执行绑定和作者上下文维护。
 
-Compute 的内部任务记录现在拥有协议无关 TaskRequest，输入可以是内存或本地文件。
-内存入口转为同一任务记录；CalculateTaskAsync 接纳已完整接收的本地载荷。
+Compute 与 Workflow 的内部任务记录拥有 PluginExecutionTask：关联 ID、完整 EnabledOperation 和本地输入。
+CalculateAsync 接纳同一拥有型任务，输入可以是内存或本地文件；不再按名称从整张操作表补齐额度。
 排队按真实字节计费，取得执行槽后读取文件，并为算法内存副本单独预留额度。
 排队超时不读取输入、不调用算法；运行取消通知不释放仍在使用的文件及实际槽。
-Workflow 根会话同样拥有 TaskRequest，文件只在取得父 activity 后读取，为真实内存副本另行预留。
+Workflow 文件输入只在取得父 activity 后读取，为真实内存副本另行预留。
 PluginTaskDelivery 在建流 RPC 边界解析唯一输入头；PluginRuntime.PrepareTask 使用该长度核对实例、冻结合同和固定操作容量，保留任务名额和输入额度；
-流按已解析长度完整接收后才取得一次执行授权，并将同一份预留交给执行机制，未提交记录释放时报告 NotDispatched/Drained。
+准备任务保留完整操作，Task::Contract 直接投影编码与固定 IO，Delivery 不回查配置。
+准备不授予执行权；流按已解析长度完整接收后才取得一次执行授权，并将同一份预留交给执行机制，未提交记录释放时报告 NotDispatched/Drained。
 preparedSessionLease 同时拥有会话名额和输入额度；执行机制接管该租约，不额外申请零字节会话或重复计费。
-独立机制消费者未提供预留时，按真实输入长度申请会话；文件读取的额外内存副本仍单独计费。
+独立机制消费者同样显式装配 RuntimeAdmission，并提交完整有效任务；未提供预留时按真实输入长度申请会话。
+共享会话与持有输入总额只由 RuntimeAdmission 接纳，Workflow 局部计数只负责统计与机制排空。
+文件读取的额外内存副本仍单独计费，Activity、Compute 队列、集合窗口和结果额度保持独立。
 正式任务通过节点 PublishTask 和插件 ExecuteTask 正向交付完整输入和结果，子调用通过 InvokeChildStream 回传。
 输入完整后才申请一次执行权；授权响应丢失查询原 task，核实 Authorized 后继续同一准备好的任务并扣除总耗时。
 结果 ACK 和元数据确认恢复由 PluginTaskDelivery 的有界记录维护，不重新派发或计算。
@@ -35,7 +38,8 @@ RequestStop 只关闭接纳并请求结束；WaitStopped 的成功才确认所�
 Compute 的等待包含其算法、完成捕获和线程；统一入口还等待请求尾部和退出事实被上游接管。
 宿主仍须独立排空流、子调用通信和作者后台资源；不能在算法或完成通知内等待自身。
 
-Compute/Workflow 从有效 EnabledOperation 配置取得当前操作的固定结果上限，PluginExecutionBudget 只维护期限、绑定和生命周期。
+Compute/Workflow 直接使用 PluginExecutionTask.operation 的固定输入/结果上限，机制不保留操作目录或全局 IO 回退。
+PluginExecutionBudget 只维护期限、绑定和生命周期。
 子调用不携带结果接收预算；远端按自身固定操作上限返回，中间结果不受父最终结果上限限制。
 工作流结果槽在就绪时拥有 TaskOutcome，普通集合在父 activity 消费后保留完整 ExecutionOutcome，
 直至集合结果交还调用者。惰性窗口在同一派发和等待循环内逐项消费，消费者返回后先销毁剩余正文，
@@ -53,8 +57,8 @@ Compute/Workflow 从有效 EnabledOperation 配置取得当前操作的固定结
 最终部署标量由 App 接纳；PreparePluginInstance 在资源创建前一次派生有效实例配置。
 只有实际启用操作决定机制、会话上限、子调用窗口及连接要求；HostStatus 和登记从该配置投影。
 Runtime 建立同一状态并直接注入内部机制，不在自行装配后再用 SharesState/Supports 反推配置。
-Compute/Workflow 是 execution 内部机制，独立消费者测试仍可验证各自算法；独立机制入口的局部资源检查
-不定义另一套正式实例政策。Runtime 共享拥有 Plugin 实体；后台资源直接由实体维护，
+Compute/Workflow 是 execution 内部机制，独立消费者测试仍可验证各自算法；独立机制入口的队列、窗口、停止及副本检查
+不定义另一套共享会话/输入总额政策。Runtime 共享拥有 Plugin 实体；后台资源直接由实体维护，
 报告与算法排空后 Generation 才调用 Plugin::DrainResourcesUntil，失败及异常保留整代。
 有效配置只保存在 PluginInstanceConfiguration.execution，登记广告不参与运行准入。
 

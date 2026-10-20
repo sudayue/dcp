@@ -11,7 +11,9 @@
 #include <gtest/gtest.h>
 
 #include "application/PlatformApp.h"
+#include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
+#include "infra/log/LogConfig.h"
 
 namespace dcp {
 namespace {
@@ -44,6 +46,18 @@ TEST_F(PlatformConfigTest, LoadsDeploymentLocationsAndUserChoices)
     EXPECT_EQ(options.logFile, "/tmp/platform.log");
     EXPECT_EQ(options.results.directory, "/tmp/results");
     EXPECT_EQ(options.http.listenAddress, "127.0.0.1");
+}
+
+TEST_F(PlatformConfigTest, StartupAndLoggingReadTheSameSnapshotAfterFileReplacement)
+{
+    std::ofstream(m_path) << "platform:\n  role: control\n  log_file: first.log\nlogging:\n  level: WARN\n";
+    const YamlReader snapshot(m_path);
+    std::ofstream(m_path) << "platform:\n  role: execution\n  log_file: second.log\nlogging:\n  level: ERROR\n";
+    const auto options = LoadPlatformOptions(snapshot);
+    const auto logging = log::LoadLogConfig(snapshot);
+    EXPECT_EQ(options.role, PlatformRole::kControl);
+    EXPECT_EQ(options.logFile, "first.log");
+    EXPECT_EQ(logging.level, "WARN");
 }
 
 TEST_F(PlatformConfigTest, LoadsMinimalConfigForEveryRoleWithFixedPolicies)

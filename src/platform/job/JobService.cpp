@@ -252,7 +252,7 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
                 RootInvocationFailureCode::kInternal, failure->message, {}, JobFailureStage::kNone
             };
         }
-        if (cancelled->state != JobState::kSucceeded || reason == ExecutionCode::kTimeout) {
+        if (cancelled->State() != JobState::kSucceeded || reason == ExecutionCode::kTimeout) {
             return ReadRootResult(std::move(*cancelled));
         }
         return RootInvocationFailure{
@@ -277,9 +277,9 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
 
 RootInvocationResult JobService::ReadRootResult(JobRecord record)
 {
-    if (record.state != JobState::kSucceeded) {
+    if (record.State() != JobState::kSucceeded) {
         return RootInvocationFailure{
-            RootInvocationFailureCode::kExecution, record.errorMessage, std::move(record), JobFailureStage::kNone
+            RootInvocationFailureCode::kExecution, record.Failure()->message, std::move(record), JobFailureStage::kNone
         };
     }
     auto read = GetResult(record.jobId);
@@ -287,11 +287,6 @@ RootInvocationResult JobService::ReadRootResult(JobRecord record)
         const auto code = failure->code == JobResultCode::kUnavailable ? RootInvocationFailureCode::kUnavailable
                                                                        : RootInvocationFailureCode::kStorage;
         return RootInvocationFailure{code, failure->message, std::move(record), JobFailureStage::kStorage};
-    }
-    if (!record.result) {
-        return RootInvocationFailure{
-            RootInvocationFailureCode::kStorage, "成功 Job 缺少结果元数据", std::move(record), JobFailureStage::kStorage
-        };
     }
     return RootInvocationSuccess{std::move(record), std::get<JobResultLease>(std::move(read))};
 }
@@ -409,11 +404,8 @@ void JobService::NotifyCapacityChanged()
 {
     m_executor.Wake();
 }
-std::optional<JobRecord> JobService::GetJob(const std::string& jobId)
+std::optional<JobRecord> JobService::GetJob(const std::string& jobId) const
 {
-    if (auto progress = m_coordinator.RootProgress(jobId)) {
-        m_jobRegistry.UpdateProgress(jobId, std::move(*progress));
-    }
     return m_jobRegistry.FindJob(jobId);
 }
 JobResultReadResult JobService::GetResult(const std::string& jobId)

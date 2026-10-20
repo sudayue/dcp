@@ -1,9 +1,12 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <thread>
 
 #include <brpc/channel.h>
 #include <brpc/closure_guard.h>
@@ -21,6 +24,7 @@
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PluginRegistrationTestSupport.h"
+#include "support/ScopeExit.h"
 #include "task/TaskControlRpc.h"
 #include "task/TaskControlRpcBinding.h"
 #include "task/TaskCoordinator.h"
@@ -96,6 +100,201 @@ public:
     TaskStream& streams;
     std::atomic<int> calls{0};
     std::atomic<bool> inputWasFile{false};
+};
+
+enum class SelectedResponseFault
+{
+    kWrongOperation,
+    kZeroResultLimit,
+    kZeroRemaining,
+    kExtendedRemaining,
+    kExpiredRemaining
+};
+
+/** @brief 保留接收端真实合同，只破坏线上握手响应，观察来源是否在正文之前拒绝。 */
+class SelectedResponseWorker final : public workflow::v12::WorkflowService
+{
+public:
+    SelectedResponseWorker(TaskStream& streams, SelectedResponseFault fault)
+        : m_streams(streams)
+        , m_fault(fault)
+    {
+    }
+    ~SelectedResponseWorker() override
+    {
+        m_streams.Close();
+        test::RequireTestDrain(m_streams.WaitDrained(2s), "所选操作故障接收流");
+    }
+    void InvokeChildStream(
+        google::protobuf::RpcController* raw, const workflow::v12::ChildTaskHeader* request,
+        workflow::v12::ChildTaskResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard completion(done);
+        auto& controller = *static_cast<brpc::Controller*>(raw);
+        std::string error;
+        const auto bytes = TaskStream::ReadInputSize(controller, 1024, error);
+        if (!bytes) {
+            controller.SetFailed(error);
+            return;
+        }
+        TaskStreamContract contract;
+        contract.request = {
+            request->request_id(), *bytes, 1024, 1024,
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout())
+        };
+        contract.selection = {{request->plugin_id(), "1.0"}, request->operation()};
+        contract.inputEncoding = PayloadEncoding::kProtobuf;
+        contract.outputEncoding = PayloadEncoding::kProtobuf;
+        contract.pluginInstanceId = m_instanceId;
+        const execution_contract::ExecutionReceipt receipt{
+            contract.selection.release, contract.selection.operation, m_instanceId
+        };
+        TaskStreamExecutorCallbacks callbacks;
+        callbacks.execute = [this, receipt](TaskRequest input, TaskDone complete) {
+            ++executions;
+            complete(TaskOutcome::Succeeded(PayloadEncoding::kProtobuf, std::move(input.input), {}, receipt));
+        };
+        if (!m_streams.Accept(controller, contract, std::move(callbacks))) {
+            controller.SetFailed("所选操作故障测试流接纳失败");
+            return;
+        }
+        auto& selected = *response->mutable_selected();
+        selected.mutable_target()->set_plugin_id(contract.selection.release.pluginId);
+        selected.mutable_target()->set_exact_version(contract.selection.release.version);
+        selected.mutable_target()->set_operation(contract.selection.operation);
+        selected.set_input_encoding(execution::v12::PROTOBUF);
+        selected.set_output_encoding(execution::v12::PROTOBUF);
+        selected.set_plugin_instance_id(m_instanceId);
+        selected.set_max_result_size(contract.request.maxResultSize);
+        selected.set_remaining_timeout(request->remaining_timeout());
+        switch (m_fault) {
+            case SelectedResponseFault::kWrongOperation:
+                selected.mutable_target()->set_operation("unrequested");
+                break;
+            case SelectedResponseFault::kZeroResultLimit:
+                selected.set_max_result_size(0);
+                break;
+            case SelectedResponseFault::kZeroRemaining:
+                selected.set_remaining_timeout(0);
+                break;
+            case SelectedResponseFault::kExtendedRemaining:
+                selected.set_remaining_timeout(request->remaining_timeout() + 1);
+                break;
+            case SelectedResponseFault::kExpiredRemaining:
+                // 返回的1毫秒窗口按调用发起时刻换算；至少20毫秒的本跳等待确保它已经过去。
+                selected.set_remaining_timeout(1);
+                std::this_thread::sleep_for(20ms);
+                break;
+        }
+    }
+    std::atomic<int> executions{0};
+
+private:
+    TaskStream& m_streams;
+    const SelectedResponseFault m_fault;
+    const std::string m_instanceId = GenerateUuidV4();
+};
+
+/** @brief 真实中转会话调用正式同步客户端；错误沿握手返回，不能启动正文。 */
+class SelectedResponseProxy final : public workflow::v12::WorkflowService
+{
+public:
+    explicit SelectedResponseProxy(const std::string& downstream)
+        : m_client(downstream, BindTaskControlRpc(), GenerateUuidV4())
+    {
+    }
+    ~SelectedResponseProxy() override { test::RequireTestDrain(CloseAndDrain(), "所选操作故障中转"); }
+    void InvokeChildStream(
+        google::protobuf::RpcController* raw, const workflow::v12::ChildTaskHeader* request,
+        workflow::v12::ChildTaskResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard completion(done);
+        auto& controller = *static_cast<brpc::Controller*>(raw);
+        std::string error;
+        auto child = protocol::v12::ReadChildMetadata(*request, std::chrono::steady_clock::now(), error);
+        const auto bytes = TaskStream::ReadInputSize(controller, 1024, error);
+        if (!child || !bytes) {
+            controller.SetFailed(error);
+            return;
+        }
+        child->request.inputSize = *bytes;
+        child->request.maxInputSize = 1024;
+        TaskRelayCallbacks callbacks;
+        callbacks.complete = [this](TaskReport) { ++notifications; };
+        auto session = m_relay.AcceptChild(controller, *child, std::move(callbacks));
+        if (!session) {
+            controller.SetFailed("所选操作故障测试中转接纳失败");
+            return;
+        }
+        auto opened = m_client.OpenChildStream(*child, *session);
+        if (auto* failure = std::get_if<TaskReport>(&opened)) {
+            session->RejectHandshake(*failure);
+            protocol::v12::WriteExecutionError(
+                std::get<execution_contract::ExecutionFailure>(failure->value), failure->message,
+                response->mutable_error()
+            );
+            return;
+        }
+        ++acceptedSelections;
+        // 若线上非法响应被误接纳，测试同时观察这一事实；正常转发不掩盖客户端的错误返回。
+        const auto& contract = std::get<TaskStreamContract>(opened);
+        if (!session->BindHandshakeContract(contract) || !session->ConfirmHandshake()) {
+            controller.SetFailed("所选操作故障测试中转合同提交失败");
+            session->Cancel();
+            return;
+        }
+        auto& selected = *response->mutable_selected();
+        selected.mutable_target()->set_plugin_id(contract.selection.release.pluginId);
+        selected.mutable_target()->set_exact_version(contract.selection.release.version);
+        selected.mutable_target()->set_operation(contract.selection.operation);
+        selected.set_input_encoding(protocol::v12::WritePayloadEncoding(contract.inputEncoding));
+        selected.set_output_encoding(protocol::v12::WritePayloadEncoding(contract.outputEncoding));
+        selected.set_plugin_instance_id(contract.pluginInstanceId);
+        selected.set_max_result_size(contract.request.maxResultSize);
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   contract.request.deadline - std::chrono::steady_clock::now()
+        )
+                                   .count();
+        selected.set_remaining_timeout(static_cast<std::uint64_t>(std::max<std::int64_t>(0, remaining)));
+    }
+    bool CloseAndDrain()
+    {
+        m_relay.Close();
+        m_client.Close();
+        const bool relayDrained = m_relay.WaitDrained(2s);
+        const bool clientDrained = m_client.WaitDrained(2s);
+        return relayDrained && clientDrained;
+    }
+    std::atomic<int> acceptedSelections{0};
+    std::atomic<int> notifications{0};
+
+private:
+    TaskInvocationClient m_client;
+    TaskRelay m_relay;
+};
+
+/** @brief 保证测试提前返回也先停止Server，再释放其借用的服务与流。 */
+class WorkflowTestServer final
+{
+public:
+    explicit WorkflowTestServer(workflow::v12::WorkflowService& service)
+    {
+        if (m_server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
+            m_server.Start("127.0.0.1:0", nullptr) != 0) {
+            throw std::runtime_error("所选操作握手测试监听失败");
+        }
+    }
+    ~WorkflowTestServer()
+    {
+        m_server.Stop(0);
+        m_server.Join();
+    }
+    std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
+
+private:
+    brpc::Server m_server;
 };
 
 class TaskDeliveryTest : public ::testing::TestWithParam<bool>
@@ -402,6 +601,78 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     EXPECT_EQ(std::get<std::string>(std::move(success.result).TakeBytes(body.size())), body);
     nodes.Stop();
 }
+TEST_P(TaskDeliveryTest, BothSelectedOperationConsumersRejectInvalidWireContractsBeforeInput)
+{
+    using execution_contract::ExecutionCode;
+    for (const auto fault :
+         {SelectedResponseFault::kWrongOperation, SelectedResponseFault::kZeroResultLimit,
+          SelectedResponseFault::kZeroRemaining, SelectedResponseFault::kExtendedRemaining,
+          SelectedResponseFault::kExpiredRemaining}) {
+        SCOPED_TRACE(static_cast<int>(fault));
+        const auto directory = std::filesystem::temp_directory_path() / ("dcp-selected-response-" + GenerateUuidV4());
+        struct Cleanup
+        {
+            std::filesystem::path directory;
+            ~Cleanup() { std::filesystem::remove_all(directory); }
+        } cleanup{directory};
+        storage::FileStoreOptions options;
+        options.directory = directory / "source";
+        options.minFreeSize = 0;
+        auto sourceFiles = std::make_shared<storage::FileStore>(options);
+        options.directory = directory / "worker";
+        auto workerFiles = std::make_shared<storage::FileStore>(options);
+        TaskStream sources({sourceFiles});
+        TaskStream workers({workerFiles});
+        SelectedResponseWorker worker(workers, fault);
+        WorkflowTestServer downstream(worker);
+        SelectedResponseProxy proxy(downstream.Endpoint());
+        WorkflowTestServer intermediate(proxy);
+        TaskInvocationClient client(
+            GetParam() ? intermediate.Endpoint() : downstream.Endpoint(), plugin::BindPluginTaskRpc(), GenerateUuidV4()
+        );
+        TaskStreamChildRequest child{
+            {GenerateUuidV4(), std::nullopt, 1024, 0, std::chrono::steady_clock::now() + 2s},
+            {"test.child", "child"},
+            {GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4()},
+            GenerateUuidV4()
+        };
+        auto completion = std::make_shared<std::promise<TaskOutcome>>();
+        auto result = completion->get_future();
+        auto notifications = std::make_shared<std::atomic<int>>(0);
+        auto cancellation = client.InvokeTaskAsync(
+            std::move(child), payload::Payload("input"), sources, {},
+            [completion, notifications](TaskOutcome outcome) {
+                if (++*notifications == 1) {
+                    completion->set_value(std::move(outcome));
+                }
+            }
+        );
+        ASSERT_TRUE(cancellation);
+        ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+        const auto outcome = result.get();
+        EXPECT_EQ(
+            outcome.Code(), fault == SelectedResponseFault::kExpiredRemaining ? ExecutionCode::kTimeout
+                                                                              : ExecutionCode::kTransportFailure
+        ) << outcome.message;
+        EXPECT_TRUE(outcome.ExecutionMayContinue());
+        EXPECT_EQ(worker.executions.load(), 0);
+        sources.Close();
+        workers.Close();
+        client.Close();
+        EXPECT_TRUE(sources.WaitDrained(2s));
+        EXPECT_TRUE(workers.WaitDrained(2s));
+        EXPECT_TRUE(client.WaitDrained(2s));
+        EXPECT_TRUE(proxy.CloseAndDrain());
+        EXPECT_EQ(client.ActiveCalls(), 0U);
+        EXPECT_EQ(sources.Snapshot().sessions, 0U);
+        EXPECT_EQ(workers.Snapshot().sessions, 0U);
+        EXPECT_EQ(worker.executions.load(), 0);
+        EXPECT_EQ(notifications->load(), 1);
+        EXPECT_EQ(proxy.acceptedSelections.load(), 0);
+        EXPECT_EQ(proxy.notifications.load(), GetParam() ? 1 : 0);
+    }
+}
+
 INSTANTIATE_TEST_SUITE_P(LocalAndRemoteControl, TaskDeliveryTest, ::testing::Bool());
 }  // namespace
 }  // namespace dcp

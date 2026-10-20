@@ -1,6 +1,6 @@
 /**
  * @file RuntimeDbTest.cpp
- * @brief RuntimeDb 格式10只写运维投影测试
+ * @brief RuntimeDb 格式11只写运维投影测试
  */
 
 #include <array>
@@ -152,7 +152,7 @@ protected:
     std::filesystem::path m_dbPath;
 };
 
-TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionTen)
+TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionEleven)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
@@ -160,8 +160,8 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionTen)
 
     ReadOnlyDb reader(m_dbPath);
     ASSERT_TRUE(reader.IsOpen());
-    EXPECT_EQ(10, reader.Int64("PRAGMA user_version"));
-    EXPECT_EQ("dcp.platform.runtime.v10", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
+    EXPECT_EQ(11, reader.Int64("PRAGMA user_version"));
+    EXPECT_EQ("dcp.platform.runtime.v11", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(getpid(), reader.Int64("SELECT owner_pid FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ("master", reader.Text("SELECT mode FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(0, reader.Int64("SELECT ready FROM runtime_meta WHERE singleton=1"));
@@ -172,7 +172,7 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionTen)
 
 TEST_F(RuntimeDbTest, RebuildsManagedVersionsOnlyWithMatchingMarker)
 {
-    for (const int version : {7, 8, 9, 10}) {
+    for (const int version : {7, 8, 9, 10, 11}) {
         RemoveFiles();
         sqlite3* raw = nullptr;
         ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &raw));
@@ -189,8 +189,8 @@ TEST_F(RuntimeDbTest, RebuildsManagedVersionsOnlyWithMatchingMarker)
         RuntimeDb projection(MakeOptions());
         ASSERT_EQ(RuntimeDbInitResult::kReady, projection.Initialize(getpid()));
         ReadOnlyDb reader(m_dbPath);
-        EXPECT_EQ(10, reader.Int64("PRAGMA user_version"));
-        EXPECT_EQ("dcp.platform.runtime.v10", reader.Text("SELECT projection_kind FROM runtime_meta"));
+        EXPECT_EQ(11, reader.Int64("PRAGMA user_version"));
+        EXPECT_EQ("dcp.platform.runtime.v11", reader.Text("SELECT projection_kind FROM runtime_meta"));
         EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM sqlite_master WHERE name='stale_data'"));
     }
 }
@@ -224,6 +224,48 @@ TEST_F(RuntimeDbTest, PreservesMismatchedAndUnknownProjectionMarkers)
         EXPECT_EQ(version, reader.Int64("PRAGMA user_version"));
         EXPECT_EQ(marker, reader.Text("SELECT projection_kind FROM runtime_meta"));
         EXPECT_EQ("保留数据", reader.Text("SELECT value FROM user_data"));
+    }
+}
+
+TEST_F(RuntimeDbTest, PreservesProjectionMarkerWithEmbeddedNullSuffix)
+{
+    for (const int version : {10, 11}) {
+        RemoveFiles();
+        std::string marker = "dcp.platform.runtime.v" + std::to_string(version);
+        marker.push_back('\0');
+        marker.append("foreign");
+        {
+            sqlite3* raw = nullptr;
+            ASSERT_EQ(sqlite3_open(m_dbPath.c_str(), &raw), SQLITE_OK);
+            const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database(raw, &sqlite3_close);
+            const auto setup = "PRAGMA user_version=" + std::to_string(version) +
+                               ";CREATE TABLE runtime_meta(singleton INTEGER,projection_kind TEXT);"
+                               "CREATE TABLE user_data(value TEXT);INSERT INTO user_data VALUES('保留数据');";
+            ASSERT_EQ(sqlite3_exec(raw, setup.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+            sqlite3_stmt* prepared = nullptr;
+            ASSERT_EQ(
+                sqlite3_prepare_v2(raw, "INSERT INTO runtime_meta VALUES(1,?)", -1, &prepared, nullptr), SQLITE_OK
+            );
+            const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> insert(prepared, &sqlite3_finalize);
+            ASSERT_EQ(
+                sqlite3_bind_text(prepared, 1, marker.data(), static_cast<int>(marker.size()), SQLITE_TRANSIENT),
+                SQLITE_OK
+            );
+            ASSERT_EQ(sqlite3_step(prepared), SQLITE_DONE);
+        }
+        RuntimeDb projection(MakeOptions());
+        EXPECT_EQ(projection.Initialize(getpid()), RuntimeDbInitResult::kProjectionUnavailable);
+        EXPECT_FALSE(projection.IsAvailable());
+        ReadOnlyDb reader(m_dbPath);
+        EXPECT_EQ(reader.Int64("PRAGMA user_version"), version);
+        EXPECT_EQ(
+            reader.Int64("SELECT length(CAST(projection_kind AS BLOB)) FROM runtime_meta"),
+            static_cast<std::int64_t>(marker.size())
+        );
+        EXPECT_EQ(
+            reader.Text("SELECT hex(substr(CAST(projection_kind AS BLOB),-8)) FROM runtime_meta"), "00666F726569676E"
+        );
+        EXPECT_EQ(reader.Text("SELECT value FROM user_data"), "保留数据");
     }
 }
 
@@ -270,11 +312,32 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     EXPECT_EQ(reader.Int64("SELECT enabled FROM operation_runtime WHERE operation='solve'"), 1);
     EXPECT_EQ(reader.Int64("SELECT max_result_bytes FROM operation_runtime WHERE operation='solve'"), 2048);
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM operation_runtime WHERE enabled=0"), 1);
+    EXPECT_EQ(
+        reader.Int64("SELECT COUNT(*) FROM operation_runtime WHERE enabled=0 AND "
+                     "max_input_bytes IS NULL AND max_result_bytes IS NULL"),
+        1
+    );
     EXPECT_EQ(reader.Text("SELECT plugin_instance_id FROM plugin_runtime"), worker.instances[0].instanceId);
-    EXPECT_EQ(reader.Int64("SELECT max_live_sessions FROM plugin_runtime"), 64);
+    EXPECT_EQ(reader.Int64("SELECT effective_max_live_sessions FROM plugin_runtime"), 64);
     EXPECT_EQ(reader.Text("SELECT input_encoding FROM operation_runtime WHERE operation='solve'"), "binary");
     EXPECT_EQ(reader.Text("SELECT output_encoding FROM operation_runtime WHERE operation='solve'"), "binary");
 }
+TEST_F(RuntimeDbTest, PublishedAndEffectiveCapacityAreDistinctAndUnreportedQueuesStayUnknown)
+{
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    auto snapshot = MakeWorker("worker-a", 1, {MakePlugin(1)}, true);
+    auto& advertisement = snapshot.instances.front().advertisement;
+    advertisement.publishedLimits.maxActiveExecutions = 8;
+    advertisement.maxActiveExecutions = 2;
+    ASSERT_TRUE(db.ReconcileNodes({snapshot}));
+    ReadOnlyDb reader(m_dbPath);
+    EXPECT_EQ(reader.Int64("SELECT published_max_active_executions FROM plugin_runtime"), 8);
+    EXPECT_EQ(reader.Int64("SELECT effective_max_active_executions FROM plugin_runtime"), 2);
+    EXPECT_EQ(reader.Int64("SELECT effective_max_queued_tasks IS NULL FROM plugin_runtime"), 1);
+    EXPECT_EQ(reader.Int64("SELECT effective_max_queued_input_bytes IS NULL FROM plugin_runtime"), 1);
+}
+
 TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfiles)
 {
     RuntimeDb db(MakeOptions());
@@ -291,8 +354,10 @@ TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfile
     EXPECT_EQ(
         (std::set<std::string>{
             "worker_endpoint", "plugin_id", "version", "plugin_instance_id", "plugin_endpoint", "instance_name",
-            "display_name", "operations_json", "max_running", "max_queued", "max_queued_bytes", "max_input_bytes",
-            "max_result_bytes", "enabled_operations_json", "max_live_sessions"
+            "display_name", "published_max_active_executions", "published_max_queued_tasks",
+            "published_max_queued_input_bytes", "published_max_input_bytes", "published_max_result_bytes",
+            "effective_max_active_executions", "effective_max_live_sessions", "effective_max_queued_tasks",
+            "effective_max_queued_input_bytes"
         }),
         std::set(pluginColumns.begin(), pluginColumns.end())
     );
@@ -339,7 +404,7 @@ TEST_F(RuntimeDbTest, OptionalDisplayMetadataIsPreservedWithoutChangingProjectio
     control.displayName = std::string("显\0示\n\r\x1b", 10);
     ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker-a", 1, {empty, control}, true)}));
     ReadOnlyDb reader(m_dbPath);
-    EXPECT_EQ(reader.Int64("PRAGMA user_version"), 10);
+    EXPECT_EQ(reader.Int64("PRAGMA user_version"), 11);
     EXPECT_EQ(reader.Text("SELECT display_name FROM plugin_runtime WHERE plugin_id='test.model.1'"), "");
     EXPECT_EQ(
         reader.Text("SELECT hex(display_name) FROM plugin_runtime WHERE plugin_id='test.model.2'"),
@@ -652,20 +717,24 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
     );
 
     EXPECT_EQ(
-        reader.Int64("SELECT max_input_bytes FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"), 16
-    );
-    EXPECT_EQ(
-        reader.Int64("SELECT max_result_bytes FROM plugin_runtime WHERE plugin_instance_id='" + secondInstance + "'"),
+        reader.Int64(
+            "SELECT published_max_input_bytes FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"
+        ),
         16
     );
     EXPECT_EQ(
-        reader.Text("SELECT json_extract(operations_json, '$[0].input_encoding') FROM plugin_runtime LIMIT 1"), "json"
+        reader.Int64(
+            "SELECT published_max_result_bytes FROM plugin_runtime WHERE plugin_instance_id='" + secondInstance + "'"
+        ),
+        16
     );
+    EXPECT_EQ(reader.Text("SELECT input_encoding FROM operation_runtime LIMIT 1"), "json");
+    EXPECT_EQ(reader.Text("SELECT output_encoding FROM operation_runtime LIMIT 1"), "protobuf");
     EXPECT_EQ(
-        reader.Text("SELECT json_extract(operations_json, '$[0].output_encoding') FROM plugin_runtime LIMIT 1"),
-        "protobuf"
+        reader.Int64("SELECT COUNT(*) FROM pragma_table_info('plugin_runtime') "
+                     "WHERE name IN ('operations_json','enabled_operations_json')"),
+        0
     );
-    EXPECT_EQ(reader.Int64("SELECT json_type(operations_json, '$[0].input') IS NULL FROM plugin_runtime LIMIT 1"), 1);
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
     ASSERT_TRUE(db.ReconcileNodes({{{"worker-a", "worker-instance-a"}, 2, {}, false}}));
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 0);
@@ -709,17 +778,29 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
     EXPECT_EQ(reader.Text("SELECT display_name FROM plugin_runtime"), "原数据");
 }
 
-TEST_F(RuntimeDbTest, SerializationExceptionRollsBackAndNextSnapshotCommits)
+TEST_F(RuntimeDbTest, OperationFailureRollsBackAndNextSnapshotCommits)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
     auto original = MakeWorker("worker-a", 1, {MakePlugin(1)}, true);
     ASSERT_TRUE(db.ReconcileNodes({original}));
+    sqlite3* raw = nullptr;
+    ASSERT_EQ(sqlite3_open(m_dbPath.c_str(), &raw), SQLITE_OK);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(raw, &sqlite3_close);
+    ASSERT_EQ(
+        sqlite3_exec(
+            raw,
+            "CREATE TRIGGER reject_operation BEFORE INSERT ON operation_runtime "
+            "WHEN NEW.operation='reject-operation' BEGIN SELECT RAISE(ABORT,'拒绝操作行'); END;",
+            nullptr, nullptr, nullptr
+        ),
+        SQLITE_OK
+    );
     auto invalid = MakePlugin(2);
-    invalid.contract.operations.front().name = std::string(1, static_cast<char>(0xFF));
+    invalid.contract.operations.front().name = "reject-operation";
     const auto replacement = MakeWorker("worker-a", 2, {MakePlugin(3), invalid}, true);
-    // dump 遇到无效 UTF-8 会在事务已更新节点和第一项插件之后抛出 C++ 异常。
-    EXPECT_THROW(db.ReconcileNodes({replacement}), std::exception);
+    // 操作行失败发生于节点、前一个插件和当前插件行之后，仍须回滚整个快照。
+    EXPECT_FALSE(db.ReconcileNodes({replacement}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(reader.Int64("SELECT projection_sequence FROM worker_runtime"), 1);
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 1);

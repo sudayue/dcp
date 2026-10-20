@@ -28,16 +28,9 @@ struct WorkflowRuntimeOptions
         WorkflowCancellation(dcp::TaskStreamChildRequest, payload::Payload, TaskPayloadReceiverFactory, TaskDone)>
         invokeTask;
     std::shared_ptr<storage::FileStore> files;
-    /// 生产装配的固定操作容量；独立机制消费者为空时使用本机制固定总上限。
-    std::vector<EnabledOperation> enabledOperations;
-    std::size_t maxLiveSessions = 64;
     std::shared_ptr<RuntimeAdmission> admission;
-    std::size_t maxInputSize = 16 * 1024 * 1024;  ///< 单次根输入容量上限，单位字节。
-    /// 全部根请求及集合调用仍持有的输入总额，单位字节，包括尚未结束的调用捕获。
-    std::size_t maxRetainedInputSize = 64 * 1024 * 1024;
-    /// 单次集合输入上限，单位字节；仍须在 maxRetainedInputSize 中取得实际预留。
+    /// 单次集合输入上限，单位字节；仍须在共享 admission 中取得实际预留。
     std::size_t maxCallInputSize = 64 * 1024 * 1024;
-    std::size_t maxResultSize = 256 * 1024 * 1024;  ///< 单次结果容量上限，单位字节。
     /// 当前仍保留完整正文的结果总长度上限，单位字节；文件结果也按完整长度计费。
     std::size_t maxBatchResultSize = 256 * 1024 * 1024;
     std::size_t maxBatchCalls = 1024;
@@ -70,10 +63,10 @@ public:
     WorkflowRuntime(const WorkflowRuntime&) = delete;
     WorkflowRuntime& operator=(const WorkflowRuntime&) = delete;
 
-    /** @brief 接纳后在 bthread 执行；回调在锁外，实际退出与回调尾部排空后释放会话。 */
-    void CalculateAsync(execution_contract::ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done);
-    /** @brief 拥有本地输入；文件只在取得父 activity 后读取，内存副本另外计费。 */
-    void CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done);
+    /** @brief 接纳完整操作及拥有型输入，在 bthread 执行；文件在取得父 activity 后读取。
+     * 完成回调在锁外，实际退出和回调尾部结束后释放会话；输入副本单独取得额度。
+     */
+    void CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done);
     void RequestStop();
     /** @brief 只在 RequestStop 后等待本运行时会话与非空输入预留排空；超时返回 false。
      * 零字节调用捕获及完整 RPC 尾部由调用端口的拥有者独立排空，不能由字节数推断其已退出。

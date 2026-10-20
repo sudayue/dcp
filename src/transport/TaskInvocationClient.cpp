@@ -426,38 +426,10 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
             }
             return TaskReport{std::move(failure), std::move(message)};
         }
-        const auto& selected = call.response.selected();
-        const auto outputEncoding = protocol::v12::ReadPayloadEncoding(selected.output_encoding());
-        const auto inputEncoding = protocol::v12::ReadPayloadEncoding(selected.input_encoding());
-        const PluginSelection selection{
-            {selected.target().plugin_id(), selected.target().exact_version()}, selected.target().operation()
-        };
-        if (!outputEncoding || !inputEncoding || ValidatePluginRelease(selection.release) ||
-            (child.operation.pluginId != selection.release.pluginId || child.operation.operation != selection.operation
-            ) ||
-            !IsValidUuid(selected.plugin_instance_id()) || selected.remaining_timeout() == 0 ||
-            selected.max_result_size() == 0 || selected.max_result_size() > std::numeric_limits<std::size_t>::max() ||
-            selected.remaining_timeout() > static_cast<std::uint64_t>(remaining)) {
-            return rejected(
-                ExecutionCode::kTransportFailure, "子调用握手缺少有效输出选择或扩大了期限",
-                execution_contract::ExecutionFact::kMayContinue
-            );
-        }
-        TaskStreamContract contract;
-        contract.request = std::move(child.request);
-        contract.request.maxResultSize = static_cast<std::size_t>(selected.max_result_size());
-        contract.request.deadline =
-            TightenTaskDeadline(contract.request.deadline, startedAt, selected.remaining_timeout());
-        if (std::chrono::steady_clock::now() >= contract.request.deadline) {
-            return rejected(
-                ExecutionCode::kTimeout, "子调用握手完成前冻结期限已到", execution_contract::ExecutionFact::kMayContinue
-            );
-        }
-        contract.selection = selection;
-        contract.inputEncoding = *inputEncoding;
-        contract.outputEncoding = *outputEncoding;
-        contract.pluginInstanceId = selected.plugin_instance_id();
-        return contract;
+        return protocol::v12::ReadSelectedOperation(
+            call.response.selected(), child, startedAt, std::chrono::steady_clock::now(),
+            call.request.remaining_timeout()
+        );
     } catch (const std::exception& error) {
         return rejected(
             ExecutionCode::kInternal, "子调用中转握手异常：" + std::string(error.what()),

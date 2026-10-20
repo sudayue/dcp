@@ -32,3 +32,8 @@ UUID 本身没有顺序，目录不把晚到登记视为较新的进程，也不
 ExecutionPublication是本机正式发布入口，管理就绪、准确插件通道、一次交付权和通信捕获；
 本地直接交付和NodeExecutionRpc均使用相同PrepareTask/OpenTask行为。NodeExecutionRpc拥有入站Relay和协议校验。
 关闭就绪、结果确认和实际退出继续分别表达，不能以流握手或取消成功提前释放槽位。
+
+PluginCatalog 在预留边界解析一次完整 EnabledOperation，PluginTarget 仅携带准确实例、发布和所选操作。
+NodeExecutionService 将一次接纳的 assignment、目标合同和授权期限上界保存在共享不可变描述中；
+LocalTask 与通信 Call 共同延续其生命周期，QueryTask 返回同一来源的完整 assignment。
+执行账本的授权、结果确认、真实退出和通信完成权继续独立维护；握手和 Claim 可按原期限上界继续收紧本跳期限。

@@ -35,7 +35,7 @@ namespace {
 namespace acoustic = dcp::fast_acoustic_plugin;
 
 acoustic::Configuration ReadConfiguration(
-    const dcp::plugin::PluginProcessOptions& options, const std::filesystem::path& configPath
+    const dcp::plugin::PluginProcessOptions& options, const dcp::YamlReader* reader
 )
 {
     acoustic::Configuration result;
@@ -49,10 +49,9 @@ acoustic::Configuration ReadConfiguration(
         options.maxResultSize || !options.enabledOperations.empty()) {
         throw std::invalid_argument("FastAcoustic 的操作、并发和输入/结果额度固定在代码，不接受实例覆盖");
     }
-    if (!configPath.empty()) {
-        const dcp::YamlReader reader(configPath);
-        reader.Fill("solver_threads", result.solverThreads);
-        result.snapshotDirectory = reader.GetOr<std::string>("snapshot_directory", result.snapshotDirectory.string());
+    if (reader != nullptr) {
+        reader->Fill("solver_threads", result.solverThreads);
+        result.snapshotDirectory = reader->GetOr<std::string>("snapshot_directory", result.snapshotDirectory.string());
     }
     if (result.solverThreads < 1 || result.solverThreads > 8) {
         throw std::invalid_argument("solver_threads 必须在 1 至 8 范围内");
@@ -96,6 +95,8 @@ std::unique_ptr<dcp::plugin::Plugin> CreateAcoustic(
 }
 int Run()
 {
+    auto pluginDb = FLAGS_plugin_db;
+    auto logFile = FLAGS_log_file;
     const acoustic::FastAcousticPlugin publication({});
     const auto& contract = publication.Contract();
     dcp::plugin::PluginProcessOptions options;
@@ -103,13 +104,21 @@ int Run()
     // 无实例配置的 inspect/verify 只处理发布身份，正常缺失部署策略。
     std::optional<acoustic::Configuration> configuration;
     if (!FLAGS_config.empty()) {
-        dcp::plugin::ApplyPluginProcessConfig(
-            FLAGS_config,
-            {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "solver_threads"},
-            FLAGS_plugin_db, FLAGS_log_file
-        );
-        options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config), options.payloadDirectory);
-        configuration = ReadConfiguration(options, FLAGS_config);
+        for (const auto* name :
+             {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "solver_threads"}) {
+            if (!gflags::GetCommandLineFlagInfoOrDie(name).is_default) {
+                throw std::invalid_argument("config 与单独的公共启动参数不能混用；请在实例 YAML 中修改");
+            }
+        }
+        const dcp::YamlReader reader(FLAGS_config);
+        if (gflags::GetCommandLineFlagInfoOrDie("plugin_db").is_default) {
+            reader.Fill("plugin_db", pluginDb);
+        }
+        if (gflags::GetCommandLineFlagInfoOrDie("log_file").is_default) {
+            reader.Fill("log_file", logFile);
+        }
+        options = dcp::plugin::ReadPluginProcessOptions(reader, options.payloadDirectory);
+        configuration = ReadConfiguration(options, &reader);
         options.allowedThreads = configuration->solverThreads;
         if (FLAGS_describe_config || FLAGS_inspect || FLAGS_verify) {
             dcp::plugin::ValidatePluginProcessOptions(options);
@@ -126,7 +135,7 @@ int Run()
                                     {"platform_endpoint", options.platformEndpoint},
                                     {"enabled_operations", {contract.operations.front().name}},
                                     {"shutdown_timeout", options.shutdownTimeout.count()},
-                                    {"log_file", FLAGS_log_file}}
+                                    {"log_file", logFile}}
                          .dump()
                   << '\n';
         return 0;
@@ -160,10 +169,10 @@ int Run()
                   << '\n';
         return 0;
     }
-    if (FLAGS_plugin_db.empty()) {
+    if (pluginDb.empty()) {
         throw std::invalid_argument("必须指定 Schema 10 的 plugin_db");
     }
-    const std::filesystem::path databasePath(FLAGS_plugin_db);
+    const std::filesystem::path databasePath(pluginDb);
     std::string error;
     if (FLAGS_verify) {
         std::string displayName;
@@ -189,13 +198,13 @@ int Run()
         options.platformEndpoint = FLAGS_platform_endpoint;
         options.instanceName = FLAGS_instance_name;
         options.allowedThreads = static_cast<std::size_t>(FLAGS_solver_threads);
-        configuration = ReadConfiguration(options, {});
+        configuration = ReadConfiguration(options, nullptr);
     }
     options.allowedThreads = configuration->solverThreads;
     auto creator = [databasePath, configuration = std::move(*configuration)](std::string& failure) {
         return CreateAcoustic(databasePath, configuration, failure);
     };
-    return dcp::plugin::RunPluginProcess(std::move(options), std::move(creator), FLAGS_log_file);
+    return dcp::plugin::RunPluginProcess(std::move(options), std::move(creator), logFile);
 }
 }  // namespace
 int main(int argc, char** argv)

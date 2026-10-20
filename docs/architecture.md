@@ -8,7 +8,7 @@
 环境准备、观测修正、来源回退和最终业务合成仍由原 CalTL/Scjs 负责。
 本轮实施范围是协议、固定外部原核和 DCP 插件，Global 调用端后续接入；当前验证证据见
 [实施记录](prepared-field-implementation.md) 与 [verification.md](verification.md)，不复用历史通过结论。
-静态身份库采用格式 10，受管运维投影采用格式 10，操作定义不再区分可见性，默认路径为 data/platform_runtime_v10.db。
+静态身份库采用格式 10，受管运维投影采用格式 11，操作定义不再区分可见性，默认路径为 data/platform_runtime_v11.db。
 发布使用一个全量运行包。格式 4 根索引独占构建信息及完整文件摘要、权限、相对链接；格式 2 的
 platform/acoustic/model 清单仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
 安装器兼容旧格式 2/3 的全量包。框架正文位于 bin/lib/tools/conf/share，共用工具和运行依赖只保存一份，
@@ -115,7 +115,7 @@ Compute 的 RuntimeDrain 租约覆盖预算、输入、完成捕获及退出报�
 惰性 Call、本地结果槽与最终流式提交已经接线，HTTP v4 支持整树取消。
 声学改为单公开 Compute 操作 calculate，原物理 JSON 输入、BTL1 完整 TL 输出。
 原核在具体 acoustic 进程中通过固定外部源码构建，Platform 和通用插件框架不链接它。
-HTTP 进度及格式 10 实例/操作投影继续使用通用合同，投影扩展 binary 编码。
+插件执行进度及格式 11 实例/操作投影继续使用通用合同，投影扩展 binary 编码。
 前置功能迁移的历史证据见 [实施记录](remediation/platform-4.0-functional.md)，本轮完成情况见统一计划和验证记录。
 
 ExecutionRequest 的 inputData 和 ExecutionSuccess 的 resultData 是拥有型 std::string，编码分别保存于
@@ -243,8 +243,15 @@ Job Registry 的磁盘水位检查与物理删除位于表锁外，时间在取�
 返回完整操作或明确失败（合同不存在、实例容量不支持），不构造全量能力目录，不预留执行槽位。
 根/子任务共用 TaskCoordinator 的绑定入口；在同一同步边界内安装任务绑定与准确实例预留，
 各入口仍独立完成授权和期限复核，真实执行退出与本地调用尾部共同决定资源归还。
+NodeDispatchTarget/PluginTarget 携带准确实例及完整所选操作。TaskTree 将待绑定意图一次转换为冻结描述，
+Call 与运行附件共享该描述；执行端 LocalTask/Call 同样共享一次接纳描述，查询只投影，不重建平行字段。
+原逻辑期限作为上界，每跳有效期限仍可收紧；退出回执在绑定前准备，最终退役不增加分配。
 
 Job 状态为 Pending → Running → Publishing → Succeeded/Failed/TimedOut/Cancelled。
+JobRecord 用互斥阶段保存合法事实：Publishing 原子持有完成报告证据，成功终态必有结果元数据，
+失败终态集中持有 ExecutionFailure、说明与失败阶段。取消、停止和期限清扫共用终结规则，
+包括后续存储失败都保留该证据中的执行事实；Job 终态不证明真实执行/通信已排空。
+Job 不再保存 Task 执行进度副本；GetJob 仅查询生命周期与结果，不在查询时回写状态。
 Publishing 是内部结果完成提交状态，内部查询显示 running，仍保留期限索引。
 生产根结果的预留接收与 Finish 可以在 Running 期间写入并同步最终文件；进入 Publishing 后核对元数据并提交，
 非预留正文的 Publish 回退仍可在此阶段写入。两阶段的取消和超时都可先提交终态，写入者保留物理资源到退出，
@@ -343,7 +350,9 @@ Drained 记录只有在上游确认后才能回收，报告失败由 ExecutionTr
 ExecutionTracker 只索引任务记录，不通过弱引用表查询退出租约；请求与通信捕获直接共享租约到真实尾部。
 退出租约只保存 taskId 和报告所需节点身份，rootTaskId 留在执行绑定和作者只读上下文中。
 两种机制各在最终交付处应用一次 ExecutorResultPolicy 的候选字节、有限诊断和消息规则；
-统一入口与机制的每操作实际结果上限来自同一冻结配置，最终发布仍由统一入口提交。
+PrepareTask 从本实例配置解析完整 EnabledOperation 并冻结于 Request；Task::Contract 向 Delivery 提供接收合同，
+机制消费 PluginExecutionTask 的单次操作行，不持有整张启用表或用全局默认额度补洞，最终发布仍由统一入口提交。
+Workflow 的本地计数只用于持有量、统计和排空，同一会话/输入总额仅由 RuntimeAdmission 接纳。
 进度阶段必须非空且至多 128 字节，作者上下文接纳值；网络状态由 Codec 接纳，账本维护终态和版本。
 
 WorkflowRuntime 协调子输入交付、来源保活、取消复核、调用与结果读取。业务 codec、惰性准备及消费继续
@@ -418,7 +427,7 @@ FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方�
 - plugin.db 格式 10 保存静态组合身份与发布；resources/db/plugin_catalog.sql 预置全部 14 条 Model。
   开发生成器读取显式目录资料 JSON 更新 SQL，--check 核对一致性；构建与部署只执行 Schema/catalog SQL。
   Model 导入和启动按包元数据唯一匹配已登记发布，导入不写库；静态身份没有 enabled，实例启用策略由实时广告提供。
-- 控制/执行实时目录在内存中拥有状态。platform_runtime_v10.db 仅为格式 10 单向运维投影。
+- 控制/执行实时目录在内存中拥有状态。platform_runtime_v11.db 仅为格式 11 单向运维投影。
 - NodeProjection 消费 NodeService 的完整拥有型快照；使用变化合并、后台 SQLite 对账及每秒检查，失败退避重试，缺失会话转为离线。NodeService 不引用数据库或投影实现，控制/执行应答不等待 SQLite。连接可用与投影已收敛分别通过指标报告。运维投影故障不回滚注册、路由或计算。独占 owner 冲突须在写入前拒绝第二个控制实例。
 - application 装配业务服务与通信；状态目标管理同步和生命周期，协议目标负责边界转换，值目标保持无状态。
 - 公共合同和业务值目标不拥有锁、线程、后台任务，不依赖 brpc/bthread/butil、protobuf 或上层组件。
@@ -634,7 +643,7 @@ HTTP 调用含排队、计算和正文传输，不称为纯网络耗时；不作
 - JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。
 - ComputeRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
 
-HTTP 为 v4、平台及插件 RPC 为 v12，配置使用 platform_endpoint；静态身份格式 10、运维投影格式 10，Model ABI 保持。
+HTTP 为 v4、平台及插件 RPC 为 v12，配置使用 platform_endpoint；静态身份格式 10、运维投影格式 11，Model ABI 保持。
 
 声学物理选项与原核数值规则在受控 fastAfModel 副本维护，接收网格和 BTL1 结果边界由 FastAcoustic 维护。
 
@@ -730,7 +739,7 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 
 公共与平台内部 RPC 一并采用 v12，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
 声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 10 保留加载侧 adapter、
-组合身份和实际发布信息；运维投影格式 10 保存实时实例和操作编码，默认使用 platform_runtime_v10.db。
+组合身份和实际发布信息；运维投影格式 11 保存实时实例、操作编码及发布/实际容量，默认使用 platform_runtime_v11.db。
 
 完整根调用由JobService::InvokeRoot维护；目录准备规则由NodeService/NodeDirectory负责：PrepareRoot 在同一同步边界和时间点
 选择最高在线发布、默认操作及支持输入的实例，并计算平台根结果所需存储预算。PreparedRootCall 保持同一冻结表和绝对期限，
@@ -809,3 +818,13 @@ HostGeneration 先形成并验证完整广告，再创建运行资源；Runtime 
 Resolver 只读接纳 10，不自动迁移。运行投影继续是独立的 v10，instanceName 的部署定位规则保持。
 元数据阈值在 contracts 按字段含义集中；4096 分别限制节点报告实例、执行目录端点历史和已替换 UUID 历史，
 它们属于独立集合，不代表同一个在线实例容量，也不宣称当前数值已完成性能调优。
+
+### 业务事实归属整改后的配置与运维边界
+
+Platform 与 FastAcoustic 的公共/专属配置和日志使用同一个 YamlReader 快照；
+CLI 全局值只在输入边界读取，不再通过改写 FLAGS 隐含传递部署参数。Model 保持当前纯 CLI 入口。
+子流 SelectedOperation 的解码、原请求关联和候选合同生成共用 ExecutionCodec::ReadSelectedOperation；
+会话仍在阶段锁下复核后提交，准备合同不授予执行权，正文完整后才 Claim 同一任务。
+运维投影格式 11 仅在 operation_runtime 保存完整操作行，published/effective 容量分别命名；
+未报告的实际队列配置与禁用操作 IO 用 NULL 表示。新工具只读兼容 v10/v11，旧 v10 的 max_running
+保持发布含义，实际并发未知。插件/操作读取共用一个只读事务；投影从不反向控制调度。

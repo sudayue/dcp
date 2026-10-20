@@ -13,3 +13,14 @@ PreparedRootCall 保留在 JobTypes，包含正文、冻结选择和绝对期限
 
 值、状态与结果存储目标的职责以 cmake/DcpModules.cmake 为准；协议类型不进入 Job 值对象。
 相关回归位于 test/platform/job，并由 platform suite 选择；跨模块完整投递回归位于 test/platform/task。
+
+JobRecord 由 JobTable 维护互斥的待派发、运行、发布、成功和失败分支；State 只投影展示状态。
+成功分支必有完整结果元数据；失败分支集中保存 ExecutionFailure、有限说明和失败阶段，不能混入成功结果。
+BeginCompletion 在同一同步边界登记无正文完成证据，之后 Registry 才在锁外操作文件。
+取消、停止和期限清扫从同一已知证据保留 NotStarted/MayContinue，不根据 Publishing 名称反推执行事实。
+成功交付只证明业务返回；Task 的实际执行退出、传输排空和信用归还仍独立维护。
+结果 TTL 从提交时刻起算，过期仅影响可下载性；已有读取租约继续覆盖实际发送尾部。
+
+GetJob 是只读的 Job 生命周期/结果观察，不再查询 Task 后回写执行进度。
+执行进度由 Task 的准确绑定维护，Job 不保留另一份进度或把 Publishing/Complete 写入执行器的 stage 字符串。
+当前没有任务回收后持久保留最后进度的业务需求，因而不新增完成消息字段或进度同步机制。

@@ -91,6 +91,19 @@ private:
     bool m_entered = false;
 };
 
+/** @brief 显式建立本次测试任务的完整操作，不依赖机制中的操作目录或默认额度。 */
+PluginExecutionTask PreparedTask(
+    ExecutionRequest request, std::size_t maxInputBytes = 64, std::size_t maxResultBytes = 128
+)
+{
+    EnabledOperation operation{
+        {std::move(request.operation), PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf},
+        maxInputBytes,
+        maxResultBytes
+    };
+    return {std::move(request.requestId), std::move(operation), payload::Payload(std::move(request.inputData))};
+}
+
 ComputeRuntimeOptions MakeOptions(
     std::size_t maxRunning = 1, std::size_t maxQueued = 1,
     std::chrono::milliseconds executionTimeout = std::chrono::milliseconds(120000)
@@ -100,20 +113,22 @@ ComputeRuntimeOptions MakeOptions(
     options.instanceId = "plugin-instance";
     options.maxRunning = maxRunning;
     options.maxQueued = maxQueued;
-    options.maxPayloadSize = 64;
-    options.maxResultSize = 128;
+    options.admission =
+        std::make_shared<RuntimeAdmission>(maxRunning + maxQueued, maxRunning * 64 + options.maxQueuedSize);
     options.executionTimeout = executionTimeout;
     return options;
 }
 
-std::future<ExecutionOutcome> StartCalculate(ComputeRuntime& runtime, std::string data)
+std::future<ExecutionOutcome> StartCalculate(
+    ComputeRuntime& runtime, std::string data, std::size_t maxResultBytes = 128
+)
 {
-    return test::StartCalculate(runtime, test::MakePluginRequest(std::move(data)));
+    return test::StartCalculate(runtime, PreparedTask(test::MakePluginRequest(std::move(data)), 64, maxResultBytes));
 }
 
-ExecutionOutcome Calculate(ComputeRuntime& runtime, std::string data)
+ExecutionOutcome Calculate(ComputeRuntime& runtime, std::string data, std::size_t maxResultBytes = 128)
 {
-    auto result = StartCalculate(runtime, std::move(data));
+    auto result = StartCalculate(runtime, std::move(data), maxResultBytes);
     if (result.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
         ADD_FAILURE() << "ComputeRuntime没有在测试期限内交付完成通知";
         runtime.RequestStop();
@@ -127,12 +142,9 @@ TEST(ComputeRuntimeTest, EachInputEntryRejectsMissingCompletionBeforeAdmission)
     auto executor = std::make_unique<FakeExecutor>();
     auto* observer = executor.get();
     ComputeRuntime runtime(std::move(executor), MakeOptions());
-    EXPECT_THROW(runtime.CalculateAsync(test::MakePluginRequest("{}"), {}), std::invalid_argument);
+    EXPECT_THROW(runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("{}")), {}), std::invalid_argument);
     EXPECT_THROW(
-        runtime.CalculateAsync(test::MakePluginRequest("{}"), PluginExecutionBudget{}, {}), std::invalid_argument
-    );
-    EXPECT_THROW(
-        runtime.CalculateTaskAsync({"task", "model.invoke", payload::Payload(std::string("{}"))}, {}, {}),
+        runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("{}")), PluginExecutionBudget{}, {}),
         std::invalid_argument
     );
     EXPECT_EQ(observer->calls.load(), 0);
@@ -147,7 +159,7 @@ TEST(ComputeRuntimeTest, CancelledNonCooperatingExecutionRetainsSlotAndExitLease
     ComputeRuntime runtime(std::move(executor), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
     auto tracker = std::make_shared<ExecutionTracker>();
     const std::string taskId{"root"};
-    auto request = test::MakePluginRequest("{}");
+    auto request = PreparedTask(test::MakePluginRequest("{}"));
     PluginExecutionBudget budget;
     budget.executionLease = tracker->Admit(taskId);
     budget.stopRequested = [tracker, taskId] {
@@ -214,7 +226,7 @@ TEST(ComputeRuntimeDeathTest, ThrowingStopQueryReturnsFailureWithoutTerminatingO
                     throw 17;
                 };
                 runtime.CalculateAsync(
-                    test::MakePluginRequest("{}"), budget,
+                    PreparedTask(test::MakePluginRequest("{}")), budget,
                     [promise, &completions](ExecutionOutcome outcome) {
                         ++completions;
                         promise->set_value(std::move(outcome));
@@ -402,7 +414,7 @@ TEST(ComputeRuntimeTest, StoppingCannotDeliverLateSuccessWhileQueuedCallbackDrai
     budget.deadline = std::chrono::steady_clock::now() + 500ms;
     std::promise<ExecutionOutcome> completed;
     auto result = completed.get_future();
-    runtime.CalculateAsync(test::MakePluginRequest("running"), budget, [&](ExecutionOutcome outcome) {
+    runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("running")), budget, [&](ExecutionOutcome outcome) {
         completed.set_value(std::move(outcome));
     });
     const bool executing = observer->WaitEntered();
@@ -413,7 +425,7 @@ TEST(ComputeRuntimeTest, StoppingCannotDeliverLateSuccessWhileQueuedCallbackDrai
     std::promise<void> queuedCallback;
     std::promise<void> releaseCallback;
     auto release = releaseCallback.get_future().share();
-    runtime.CalculateAsync(test::MakePluginRequest("queued"), [&](ExecutionOutcome outcome) {
+    runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("queued")), [&](ExecutionOutcome outcome) {
         EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
         queuedCallback.set_value();
         release.wait();
@@ -574,7 +586,7 @@ TEST(ComputeRuntimeTest, StopWaitsForCompletionTail)
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
-    runtime.CalculateAsync(test::MakePluginRequest("{}"), [&](ExecutionOutcome) {
+    runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("{}")), [&](ExecutionOutcome) {
         entered.set_value();
         released.wait();
     });
@@ -610,7 +622,7 @@ TEST(ComputeRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainCompletes)
         return true;
     });
     const std::string taskId{"root"};
-    auto request = test::MakePluginRequest("{}");
+    auto request = PreparedTask(test::MakePluginRequest("{}"));
     PluginExecutionBudget budget;
     budget.deadline = std::chrono::steady_clock::now() + 50ms;
     budget.executionLease = tracker->Admit(taskId);
@@ -671,7 +683,7 @@ TEST(ComputeRuntimeTest, StopCallbackCanRequestStopAgainAndDrainWaitsForItsTail)
     std::promise<void> releaseCallback;
     auto callbackReleased = releaseCallback.get_future().share();
     std::atomic<int> callbackCount{0};
-    runtime.CalculateAsync(test::MakePluginRequest("{}"), [&](ExecutionOutcome outcome) {
+    runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("{}")), [&](ExecutionOutcome outcome) {
         EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
         EXPECT_FALSE(outcome.ExecutionMayContinue());
         ++callbackCount;
@@ -717,22 +729,21 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
     auto executor = std::make_unique<ResultExecutor>();
     auto* observer = executor.get();
     auto options = MakeOptions();
-    options.maxResultSize = 64;
     ComputeRuntime runtime(std::move(executor), options);
     for (const auto& result :
          {std::string("{}"), std::string("[]"), std::string(""), std::string("x"), std::string(64, 'x')}) {
         observer->result = ExecutionOutcome::Succeeded(result);
-        EXPECT_EQ(result, std::get<ExecutionSuccess>(Calculate(runtime, "{}").value).result);
+        EXPECT_EQ(result, std::get<ExecutionSuccess>(Calculate(runtime, "{}", 64).value).result);
     }
     observer->result = ExecutionOutcome::Succeeded(std::string(65, 'x'));
-    EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}").Code());
+    EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}", 64).Code());
     EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
     observer->result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", R"({"converged":false})");
-    EXPECT_EQ(R"({"converged":false})", std::get<ExecutionFailure>(Calculate(runtime, "{}").value).diagnostics);
+    EXPECT_EQ(R"({"converged":false})", std::get<ExecutionFailure>(Calculate(runtime, "{}", 64).value).diagnostics);
     for (const auto& result : {std::string("not-json"), std::string(65, 'x')}) {
         observer->result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", result);
-        const auto outcome = Calculate(runtime, "{}");
-        if (result.size() <= options.maxResultSize) {
+        const auto outcome = Calculate(runtime, "{}", 64);
+        if (result.size() <= 64) {
             EXPECT_EQ(result, std::get<ExecutionFailure>(outcome.value).diagnostics);
         } else {
             EXPECT_TRUE(std::get<ExecutionFailure>(outcome.value).diagnostics.empty());
@@ -746,20 +757,19 @@ TEST(ComputeRuntimeTest, NormalizesRawCandidateFailureAndDiagnosticBounds)
     auto executor = std::make_unique<ResultExecutor>();
     auto* observer = executor.get();
     auto options = MakeOptions();
-    options.maxResultSize = 128 * 1024;
     ComputeRuntime runtime(std::move(executor), options);
     observer->result = {ExecutionFailure{ExecutionCode::kSucceeded, {}, {}}, "非法作者失败码"};
-    const auto malformed = Calculate(runtime, "{}");
+    const auto malformed = Calculate(runtime, "{}", 128 * 1024);
     EXPECT_EQ(malformed.Code(), ExecutionCode::kInternal);
     EXPECT_FALSE(malformed.IsSucceeded());
     observer->result =
         ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, std::string(4097, 'm'), std::string(64 * 1024, 'd'));
-    const auto bounded = Calculate(runtime, "{}");
+    const auto bounded = Calculate(runtime, "{}", 128 * 1024);
     EXPECT_EQ(bounded.message.size(), 4096U);
     EXPECT_EQ(std::get<ExecutionFailure>(bounded.value).diagnostics.size(), 64U * 1024U);
     observer->result =
         ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "诊断超限", std::string(64 * 1024 + 1, 'd'));
-    EXPECT_TRUE(std::get<ExecutionFailure>(Calculate(runtime, "{}").value).diagnostics.empty());
+    EXPECT_TRUE(std::get<ExecutionFailure>(Calculate(runtime, "{}", 128 * 1024).value).diagnostics.empty());
     EXPECT_EQ(runtime.Snapshot().rejectedResults, 0U);
 }
 
@@ -770,9 +780,13 @@ PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining)
     return budget;
 }
 
-std::future<ExecutionOutcome> StartWithBudget(ComputeRuntime& runtime, std::string data, PluginExecutionBudget budget)
+std::future<ExecutionOutcome> StartWithBudget(
+    ComputeRuntime& runtime, std::string data, PluginExecutionBudget budget, std::size_t maxResultBytes = 128
+)
 {
-    return test::StartCalculate(runtime, test::MakePluginRequest(std::move(data)), budget);
+    return test::StartCalculate(
+        runtime, PreparedTask(test::MakePluginRequest(std::move(data)), 64, maxResultBytes), budget
+    );
 }
 
 TEST(ComputeRuntimeTest, ExpiredBudgetDoesNotInvokeAlgorithmOrFaultRuntime)
@@ -795,7 +809,7 @@ TEST(ComputeRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgorit
     observer->Block();
     auto options = MakeOptions(1, 1, std::chrono::milliseconds::zero());
     options.maxQueuedSize = 2;
-    options.admission = std::make_shared<RuntimeAdmission>(2, options.maxPayloadSize + options.maxQueuedSize);
+    options.admission = std::make_shared<RuntimeAdmission>(2, 64 + options.maxQueuedSize);
     ComputeRuntime runtime(std::move(executor), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
@@ -841,7 +855,7 @@ TEST(ComputeRuntimeTest, CallerTimeoutKeepsActualSlotAndCompletesOnlyOnce)
     auto result = completed.get_future();
     std::atomic<int> completions{0};
     runtime.CalculateAsync(
-        test::MakePluginRequest("{}"), MakeBudget(std::chrono::milliseconds(100)),
+        PreparedTask(test::MakePluginRequest("{}")), MakeBudget(std::chrono::milliseconds(100)),
         [&](ExecutionOutcome outcome) {
             if (++completions == 1) {
                 completed.set_value(std::move(outcome));
@@ -934,20 +948,15 @@ TEST(ComputeRuntimeTest, FixedOperationResultLimitAndInvalidCapacityAreEnforced)
     auto executor = std::make_unique<ResultExecutor>();
     auto* observer = executor.get();
     auto fixed = MakeOptions();
-    fixed.enabledOperations = {
-        {{"model.invoke", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}, fixed.maxPayloadSize, 5}
-    };
     ComputeRuntime runtime(std::move(executor), fixed);
     observer->result = ExecutionOutcome::Succeeded(std::string(6, 'x'));
-    const auto oversized = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1))).get();
+    const auto oversized = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1)), 5).get();
     EXPECT_EQ(oversized.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_FALSE(oversized.IsSucceeded());
     EXPECT_EQ(observer->observedLimit, 5U);
-    EXPECT_EQ(runtime.ResultLimit("model.invoke"), 5U);
-    EXPECT_EQ(runtime.ResultLimit("standalone"), fixed.maxResultSize);
     EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
     observer->result = ExecutionOutcome::Succeeded(std::string(5, 'x'));
-    EXPECT_TRUE(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1))).get().IsSucceeded());
+    EXPECT_TRUE(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1)), 5).get().IsSucceeded());
     EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
     auto options = MakeOptions();
     options.maxQueuedSize = 0;
@@ -963,12 +972,9 @@ TEST(ComputeRuntimeTest, LateOversizedCandidateIsCountedOnceAfterCallerTimeout)
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 0, std::chrono::milliseconds::zero());
-    options.enabledOperations = {
-        {{"model.invoke", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}, options.maxPayloadSize, 5}
-    };
     ComputeRuntime runtime(std::move(executor), options);
     test::ScopeExit release([&] { observer->Release(); });
-    auto result = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::milliseconds(100)));
+    auto result = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::milliseconds(100)), 5);
     ASSERT_TRUE(observer->WaitEntered());
     ASSERT_EQ(result.wait_for(std::chrono::seconds(1)), std::future_status::ready);
     EXPECT_EQ(result.get().Code(), ExecutionCode::kTimeout);
@@ -992,7 +998,7 @@ TEST(ComputeRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
     auto released = release.get_future().share();
     auto tracker = std::make_shared<ExecutionTracker>();
     const std::string taskId{"root"};
-    auto request = test::MakePluginRequest("{}");
+    auto request = PreparedTask(test::MakePluginRequest("{}"));
     auto budget = MakeBudget(30ms);
     budget.executionLease = tracker->Admit(taskId);
     runtime.CalculateAsync(std::move(request), std::move(budget), [&](ExecutionOutcome outcome) {
@@ -1045,11 +1051,14 @@ TEST(ComputeRuntimeTest, BlockedTimeoutNotificationDoesNotPauseOtherDeadlineOrWa
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
-    runtime.CalculateAsync(test::MakePluginRequest("{}"), MakeBudget(30ms), [&](ExecutionOutcome outcome) {
-        EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
-        entered.set_value();
-        released.wait();
-    });
+    runtime.CalculateAsync(
+        PreparedTask(test::MakePluginRequest("{}")), MakeBudget(30ms),
+        [&](ExecutionOutcome outcome) {
+            EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
+            entered.set_value();
+            released.wait();
+        }
+    );
     EXPECT_TRUE(observer->WaitEntered());
     EXPECT_EQ(entered.get_future().wait_for(1s), std::future_status::ready);
     auto second = StartWithBudget(runtime, "{}", MakeBudget(60ms));
@@ -1078,11 +1087,14 @@ TEST(ComputeRuntimeTest, ExpiredQueuedCallbackStillConsumesQueueCountAndBytesUnt
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
-    runtime.CalculateAsync(test::MakePluginRequest("xxxx"), MakeBudget(30ms), [&](ExecutionOutcome outcome) {
-        EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
-        entered.set_value();
-        released.wait();
-    });
+    runtime.CalculateAsync(
+        PreparedTask(test::MakePluginRequest("xxxx")), MakeBudget(30ms),
+        [&](ExecutionOutcome outcome) {
+            EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
+            entered.set_value();
+            released.wait();
+        }
+    );
     EXPECT_EQ(entered.get_future().wait_for(1s), std::future_status::ready);
     EXPECT_EQ(runtime.Snapshot().queued, 1U);
     EXPECT_EQ(runtime.Snapshot().queuedSize, 4U);
@@ -1113,7 +1125,7 @@ protected:
         m_files.reset();
         std::filesystem::remove_all(m_directory);
     }
-    TaskRequest MakeTask(std::string bytes)
+    PluginExecutionTask MakeTask(std::string bytes)
     {
         const auto id = GenerateUuidV4();
         EXPECT_FALSE(m_files->Reserve(id, std::max<std::size_t>(1, bytes.size())));
@@ -1122,13 +1134,19 @@ protected:
         EXPECT_FALSE(writer.Write(bytes));
         EXPECT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
         auto file = writer.TakeFile();
-        return {id, "compute", payload::Payload(std::get<storage::FileLease>(std::move(file)))};
+        return {
+            id,
+            {{"compute", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}, 64, 128},
+            payload::Payload(std::get<storage::FileLease>(std::move(file)))
+        };
     }
-    std::future<ExecutionOutcome> StartTask(ComputeRuntime& runtime, TaskRequest request, PluginExecutionBudget budget)
+    std::future<ExecutionOutcome> StartTask(
+        ComputeRuntime& runtime, PluginExecutionTask request, PluginExecutionBudget budget
+    )
     {
         auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
         auto future = promise->get_future();
-        runtime.CalculateTaskAsync(std::move(request), std::move(budget), [promise](ExecutionOutcome outcome) {
+        runtime.CalculateAsync(std::move(request), std::move(budget), [promise](ExecutionOutcome outcome) {
             promise->set_value(std::move(outcome));
         });
         return future;

@@ -43,6 +43,67 @@ TEST(TaskValueTest, DeadlineConversionUsesOnlyTheRequestOriginAndCannotExtendOrO
     EXPECT_EQ(TightenTaskDeadline(startedAt - 1ms, startedAt, 1000), startedAt - 1ms);
 }
 
+TEST(TaskValueTest, SelectedOperationKeepsChildLimitsAndOnlyTightensDeadline)
+{
+    using namespace std::chrono_literals;
+    const auto started = std::chrono::steady_clock::time_point(10s);
+    TaskStreamChildRequest child;
+    child.request = {"child-request", 0, 1024, 1, started + 1s};
+    child.operation = {"test.plugin", "solve"};
+    workflow::v12::SelectedOperation selected;
+    selected.mutable_target()->set_plugin_id("test.plugin");
+    selected.mutable_target()->set_exact_version("1.0");
+    selected.mutable_target()->set_operation("solve");
+    selected.set_plugin_instance_id(GenerateUuidV4());
+    selected.set_input_encoding(execution::v12::JSON);
+    selected.set_output_encoding(execution::v12::BINARY);
+    selected.set_max_result_size(4096);
+    selected.set_remaining_timeout(500);
+    auto decoded = protocol::v12::ReadSelectedOperation(selected, child, started, started + 100ms, 1000);
+    ASSERT_TRUE(std::holds_alternative<TaskStreamContract>(decoded));
+    const auto& contract = std::get<TaskStreamContract>(decoded);
+    EXPECT_EQ(contract.request.maxResultSize, 4096U);
+    EXPECT_EQ(contract.request.inputSize, 0U);
+    EXPECT_EQ(contract.request.deadline, started + 500ms);
+    EXPECT_EQ(contract.selection, (PluginSelection{{"test.plugin", "1.0"}, "solve"}));
+    EXPECT_EQ(contract.pluginInstanceId, selected.plugin_instance_id());
+
+    const auto invalid = [&](workflow::v12::SelectedOperation candidate) {
+        const auto result = protocol::v12::ReadSelectedOperation(candidate, child, started, started + 100ms, 1000);
+        ASSERT_TRUE(std::holds_alternative<TaskReport>(result));
+        EXPECT_EQ(std::get<TaskReport>(result).Code(), execution_contract::ExecutionCode::kTransportFailure);
+        EXPECT_TRUE(std::get<TaskReport>(result).ExecutionMayContinue());
+    };
+    auto changed = selected;
+    changed.mutable_target()->set_plugin_id("other.plugin");
+    invalid(changed);
+    changed = selected;
+    changed.mutable_target()->set_operation("other");
+    invalid(changed);
+    changed = selected;
+    changed.mutable_target()->set_exact_version("");
+    invalid(changed);
+    changed = selected;
+    changed.set_plugin_instance_id("bad-instance");
+    invalid(changed);
+    changed = selected;
+    changed.set_input_encoding(static_cast<execution::v12::PayloadEncoding>(0));
+    invalid(changed);
+    changed = selected;
+    changed.set_max_result_size(0);
+    invalid(changed);
+    changed = selected;
+    changed.set_remaining_timeout(0);
+    invalid(changed);
+    changed = selected;
+    changed.set_remaining_timeout(1001);
+    invalid(changed);
+    const auto late = protocol::v12::ReadSelectedOperation(selected, child, started, started + 500ms, 1000);
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(late));
+    EXPECT_EQ(std::get<TaskReport>(late).Code(), execution_contract::ExecutionCode::kTimeout);
+    EXPECT_TRUE(std::get<TaskReport>(late).ExecutionMayContinue());
+}
+
 TEST(TaskValueTest, CompleteStreamEqualityIncludesMissingLengthDeadlineAndFrozenSelection)
 {
     TaskStreamContract original;

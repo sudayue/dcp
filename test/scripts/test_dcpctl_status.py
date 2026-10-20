@@ -47,6 +47,91 @@ class StatusContractTest(unittest.TestCase):
         self.assertEqual(rows[0]["plugin_id"], "test.native")
         self.assertEqual((self.database.read_bytes(), self.database.stat().st_mtime_ns), original)
 
+    def create_current_projection(self):
+        current = self.prefix / "data/platform_runtime_v11.db"
+        current.parent.mkdir(exist_ok=True)
+        with closing(sqlite3.connect(current)) as connection, connection:
+            connection.execute("PRAGMA user_version=11")
+            connection.execute("CREATE TABLE runtime_meta(singleton INTEGER,projection_kind TEXT)")
+            connection.execute("INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v11')")
+            connection.execute("CREATE TABLE plugin_runtime(plugin_instance_id TEXT,plugin_id TEXT,version TEXT,"
+                               "worker_endpoint TEXT,published_max_active_executions INTEGER,"
+                               "effective_max_active_executions INTEGER,effective_max_queued_tasks INTEGER)")
+            connection.execute("INSERT INTO plugin_runtime VALUES('instance','test.native','1.0','node',8,2,NULL)")
+            connection.execute("CREATE TABLE operation_runtime(plugin_instance_id TEXT,operation TEXT,enabled INTEGER,"
+                               "max_input_bytes INTEGER,max_result_bytes INTEGER)")
+            connection.execute("INSERT INTO operation_runtime VALUES('instance','run',1,1024,4096)")
+            connection.execute("INSERT INTO operation_runtime VALUES('instance','disabled',0,NULL,NULL)")
+        return current
+
+    def test_v11_projection_keeps_effective_capacity_and_complete_operation_rows(self):
+        current = self.create_current_projection()
+        original = current.read_bytes(), current.stat().st_mtime_ns
+        rows, state = control.runtime_rows(self.prefix, None)
+        self.assertEqual(state, "available")
+        self.assertEqual(rows[0]["published_max_active_executions"], 8)
+        self.assertEqual(rows[0]["effective_max_active_executions"], 2)
+        self.assertIsNone(rows[0]["effective_max_queued_tasks"])
+        self.assertEqual(rows[0]["enabled_operations"],
+                         [{"operation": "run", "max_input_bytes": 1024, "max_result_bytes": 4096}])
+        self.assertEqual(len(rows[0]["operations"]), 2)
+        self.assertIsNone(rows[0]["operations"][0]["max_result_bytes"])
+        self.assertEqual((current.read_bytes(), current.stat().st_mtime_ns), original)
+
+    def test_reader_observes_one_snapshot_while_writer_replaces_profiles(self):
+        current = self.create_current_projection()
+        real_connect = sqlite3.connect
+        with closing(real_connect(current)) as writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+        changed = []
+
+        class SnapshotConnection:
+            def __init__(self, connection):
+                self.connection = connection
+
+            @property
+            def row_factory(self):
+                return self.connection.row_factory
+
+            @row_factory.setter
+            def row_factory(self, value):
+                self.connection.row_factory = value
+
+            def execute(self, sql, *parameters):
+                if sql.startswith("SELECT * FROM operation_runtime") and not changed:
+                    with closing(real_connect(current)) as writer, writer:
+                        writer.execute("UPDATE plugin_runtime SET published_max_active_executions=16,"
+                                       "effective_max_active_executions=4")
+                        writer.execute("UPDATE operation_runtime SET max_result_bytes=8192 WHERE enabled=1")
+                    changed.append(True)
+                return self.connection.execute(sql, *parameters)
+
+            def close(self):
+                self.connection.close()
+
+        with mock.patch.object(control.sqlite3, "connect",
+                               side_effect=lambda *args, **kwargs: SnapshotConnection(real_connect(*args, **kwargs))):
+            rows, state = control.runtime_rows(self.prefix, None)
+        self.assertEqual(state, "available")
+        self.assertTrue(changed)
+        self.assertEqual(rows[0]["published_max_active_executions"], 8)
+        self.assertEqual(rows[0]["effective_max_active_executions"], 2)
+        self.assertEqual(rows[0]["enabled_operations"][0]["max_result_bytes"], 4096)
+        with closing(real_connect(current)) as writer:
+            self.assertEqual(writer.execute("SELECT effective_max_active_executions FROM plugin_runtime").fetchone(),
+                             (4,))
+
+    def test_legacy_projection_does_not_guess_actual_capacity_from_published_limit(self):
+        self.create_projection()
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("ALTER TABLE plugin_runtime ADD COLUMN max_running INTEGER")
+            connection.execute("UPDATE plugin_runtime SET max_running=8")
+        rows, state = control.runtime_rows(self.prefix, None)
+        self.assertEqual(state, "available")
+        self.assertEqual(rows[0]["published_max_active_executions"], 8)
+        self.assertIsNone(rows[0]["effective_max_active_executions"])
+        self.assertIsNone(rows[0]["effective_max_queued_tasks"])
+
     def test_invalid_schema_is_unavailable_and_never_rebuilt(self):
         self.database.parent.mkdir()
         with closing(sqlite3.connect(self.database)) as connection, connection: connection.execute("CREATE TABLE old_schema(id INTEGER)")

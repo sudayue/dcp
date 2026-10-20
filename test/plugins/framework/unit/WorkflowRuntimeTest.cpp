@@ -97,10 +97,31 @@ struct WorkflowFiles
     }
 };
 
+/** @brief 独立机制测试显式建立实例准入；不是另一套机制内默认策略。 */
+dcp::plugin::WorkflowRuntimeOptions WorkflowOptions()
+{
+    dcp::plugin::WorkflowRuntimeOptions options;
+    options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
+    return options;
+}
+
+dcp::plugin::PluginExecutionTask PreparedTask(
+    ExecutionRequest request, dcp::PluginOperationKind kind = dcp::PluginOperationKind::kWorkflow
+)
+{
+    return {
+        std::move(request.requestId),
+        {{std::move(request.operation), dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf, kind},
+         16 * 1024 * 1024,
+         256 * 1024 * 1024},
+        dcp::payload::Payload(std::move(request.inputData))
+    };
+}
+
 /** @brief 子调用桩继续使用业务字节，结果必须先通过正式接收工厂取得额度。 */
 dcp::plugin::WorkflowRuntimeOptions WithChildCalls(
     std::function<dcp::plugin::WorkflowCancellation(BoundExecution, ExecutionDone)> invoke,
-    dcp::plugin::WorkflowRuntimeOptions options = {}
+    dcp::plugin::WorkflowRuntimeOptions options = WorkflowOptions()
 )
 {
     if (!options.files) {
@@ -159,12 +180,14 @@ private:
     std::function<ExecutionOutcome()> m_handler;
 };
 
-ExecutionRequest Request(std::string operation)
+dcp::plugin::PluginExecutionTask Request(
+    std::string operation, dcp::PluginOperationKind kind = dcp::PluginOperationKind::kWorkflow
+)
 {
     ExecutionRequest request;
     request.operation = std::move(operation);
     request.requestId = "root";
-    return request;
+    return PreparedTask(std::move(request), kind);
 }
 
 PluginExecutionBudget Budget()
@@ -178,12 +201,15 @@ PluginExecutionBudget Budget()
 }
 
 std::future<ExecutorOutcome> Submit(
-    WorkflowRuntime& runtime, std::string operation, PluginExecutionBudget budget = Budget()
+    WorkflowRuntime& runtime, std::string operation, PluginExecutionBudget budget = Budget(),
+    std::size_t maxResultBytes = 256 * 1024 * 1024
 )
 {
     auto promise = std::make_shared<std::promise<ExecutorOutcome>>();
     auto result = promise->get_future();
-    runtime.CalculateAsync(Request(std::move(operation)), std::move(budget), [promise](ExecutorOutcome outcome) {
+    auto request = Request(std::move(operation));
+    request.operation.maxResultBytes = maxResultBytes;
+    runtime.CalculateAsync(std::move(request), std::move(budget), [promise](ExecutorOutcome outcome) {
         promise->set_value(std::move(outcome));
     });
     return result;
@@ -457,7 +483,7 @@ TEST(WorkflowContextTest, AcceptedProgressGetsMonotonicRevisionAndCannotChangeTe
 TEST(WorkflowRuntimeTest, StandaloneProgressIsObservedWithoutExecutionLease)
 {
     std::vector<dcp::plugin::WorkflowProgress> observed;
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     options.progress = [&](const std::string& requestId, dcp::plugin::WorkflowProgress progress) {
         EXPECT_EQ(requestId, "root");
         observed.push_back(std::move(progress));
@@ -489,7 +515,7 @@ TEST(WorkflowRuntimeTest, InvalidProgressPrecedesCancellationAndValidProgressDoe
     std::atomic<bool> stopped{false};
     std::size_t observed = 0;
     bool invalidRejected = false;
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     options.progress = [&](const std::string&, const dcp::plugin::WorkflowProgress&) { ++observed; };
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
@@ -525,12 +551,7 @@ TEST(WorkflowRuntimeTest, InvalidProgressPrecedesCancellationAndValidProgressDoe
 
 TEST(WorkflowRuntimeTest, StandaloneResultPolicyAndAdvertisedOperationLimitsAgree)
 {
-    dcp::plugin::WorkflowRuntimeOptions options;
-    options.maxResultSize = 128 * 1024;
-    options.enabledOperations = {
-        {{"exact", dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf}, options.maxInputSize, 5},
-        {{"oversized", dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf}, options.maxInputSize, 5}
-    };
+    auto options = WorkflowOptions();
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest& request, const WorkflowContext&) -> ExecutionOutcome {
             if (request.operation == "exact") {
@@ -556,15 +577,15 @@ TEST(WorkflowRuntimeTest, StandaloneResultPolicyAndAdvertisedOperationLimitsAgre
             [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
         )
     );
-    const auto exact = Submit(runtime, "exact").get();
+    const auto exact = Submit(runtime, "exact", Budget(), 5).get();
     ASSERT_TRUE(exact.IsSucceeded());
     EXPECT_EQ(Bytes(exact).size(), 5U);
-    EXPECT_EQ(Submit(runtime, "oversized").get().Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_EQ(Submit(runtime, "malformed").get().Code(), ExecutionCode::kInternal);
-    const auto bounded = Submit(runtime, "diagnostic-bound").get();
+    EXPECT_EQ(Submit(runtime, "oversized", Budget(), 5).get().Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(Submit(runtime, "malformed", Budget(), 128 * 1024).get().Code(), ExecutionCode::kInternal);
+    const auto bounded = Submit(runtime, "diagnostic-bound", Budget(), 128 * 1024).get();
     EXPECT_EQ(bounded.message.size(), 4096U);
     EXPECT_EQ(std::get<dcp::execution_contract::ExecutionFailure>(bounded.value).diagnostics.size(), 64U * 1024U);
-    const auto oversized = Submit(runtime, "diagnostic-oversized").get();
+    const auto oversized = Submit(runtime, "diagnostic-oversized", Budget(), 128 * 1024).get();
     EXPECT_TRUE(std::get<dcp::execution_contract::ExecutionFailure>(oversized.value).diagnostics.empty());
 }
 
@@ -624,7 +645,7 @@ PreparedDeadlineObservation ObservePreparedDeadlines(
     dcp::storage::FileStoreOptions fileOptions;
     fileOptions.directory = directory;
     fileOptions.minFreeSize = 0;
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     options.files = std::make_shared<dcp::storage::FileStore>(fileOptions);
     PreparedDeadlineObservation observation;
     options.invokeTask = [&observation](
@@ -716,7 +737,7 @@ TEST(WorkflowRuntimeTest, InlineFailureKeepsPreparedUnsentItemNotDispatched)
                 done(ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "首项失败"));
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     EXPECT_TRUE(Submit(runtime, "inline-failure").get().IsSucceeded());
@@ -773,7 +794,7 @@ TEST(WorkflowRuntimeTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
                 ));
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     EXPECT_TRUE(Submit(runtime, "lazy").get().IsSucceeded());
@@ -786,7 +807,7 @@ TEST(WorkflowRuntimeTest, LazyPreparationReservesBytesBeforeNextItemAndRollsBack
     auto admission = std::make_shared<dcp::plugin::RuntimeAdmission>(16, 8);
     std::size_t prepared = 0;
     std::size_t dispatched = 0;
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     options.admission = admission;
     auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
         const auto summary = context.ForPlugin(std::string("test.integer"))
@@ -829,7 +850,7 @@ TEST(WorkflowRuntimeTest, LazyCollectAllPreservesOutOfOrderReceiptsWithoutAccumu
     auto gate = std::make_shared<RuntimeActivity>(1);
     std::vector<std::pair<int, ExecutionDone>> pending;
     std::size_t issued = 0;
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     options.maxBatchResultSize = 2;
     auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
         std::vector<int> values(6, 0);
@@ -919,7 +940,7 @@ TEST_P(LazyResultRetentionTest, ConsumedItemReleasesItsBytesBeforeAnotherWindowR
     auto consumed = firstConsumed.get_future();
     std::atomic<int> consumptions{0};
     std::atomic<int> cancellations{0};
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     options.maxBatchResultSize = 1;
     auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
         const auto summary =
@@ -1061,7 +1082,7 @@ TEST(WorkflowRuntimeTest, LazyCallTerminationDoesNotLendStackCallbacksToLateRepl
                 callback->set_value(std::move(done));
                 return dcp::plugin::WorkflowCancellation{[&cancelled] { ++cancelled; }};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto budget = Budget();
@@ -1090,7 +1111,7 @@ TEST(WorkflowRuntimeTest, ResultReceptionBeforeActivityResumeRetainsZeroByteTask
     auto released = release.get_future().share();
     std::promise<std::function<void()>> submitted;
     auto callback = submitted.get_future();
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     auto files = std::make_shared<WorkflowFiles>();
     options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
     options.invokeTask = [activity, &entered, released, &submitted](
@@ -1152,6 +1173,7 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     dcp::plugin::ComputeRuntimeOptions options;
+    options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     options.activity = gate;
     options.executionTimeout = 0ms;
     dcp::plugin::ComputeRuntime compute(
@@ -1185,7 +1207,10 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
                         invocation.assignment.selection.release, invocation.assignment.selection.operation
                     };
                     compute.CalculateAsync(
-                        dcp::test::AlgorithmRequest(std::move(invocation)), std::move(budget),
+                        PreparedTask(
+                            dcp::test::AlgorithmRequest(std::move(invocation)), dcp::PluginOperationKind::kCompute
+                        ),
+                        std::move(budget),
                         [done = std::move(done), selection](ExecutorOutcome result) mutable {
                             done(dcp::test::CompleteExecutorResult(
                                 std::move(result), selection, dcp::PayloadEncoding::kJson,
@@ -1198,7 +1223,7 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
                         invocation.assignment.selection.release, invocation.assignment.selection.operation
                     };
                     current->CalculateAsync(
-                        dcp::test::AlgorithmRequest(std::move(invocation)), std::move(budget),
+                        PreparedTask(dcp::test::AlgorithmRequest(std::move(invocation))), std::move(budget),
                         [done = std::move(done), selection](ExecutorOutcome result) mutable {
                             done(dcp::test::CompleteExecutorResult(
                                 std::move(result), selection, dcp::PayloadEncoding::kJson,
@@ -1209,7 +1234,7 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
                 }
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     current = &runtime;
@@ -1255,7 +1280,7 @@ TEST(WorkflowRuntimeTest, ChildCallerBindingComesFromCurrentSession)
                 done(Success("bound"));
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto promise = std::make_shared<std::promise<ExecutorOutcome>>();
@@ -1291,7 +1316,7 @@ TEST(WorkflowRuntimeTest, InlineCompletionAndChildFailureAreOrdinaryResults)
                 done(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "子操作不存在"));
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto result = Submit(runtime, "root");
@@ -1326,7 +1351,7 @@ TEST(WorkflowRuntimeTest, CollectionCallUsesSingleInvokeAndPreservesInputOrder)
                 }
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto result = Submit(runtime, "root");
@@ -1354,7 +1379,7 @@ TEST(WorkflowRuntimeTest, StopPendingDoesNotSubmitAfterInlineFailure)
                 done(ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "物理结果非法"));
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto result = Submit(runtime, "root");
@@ -1365,8 +1390,8 @@ TEST(WorkflowRuntimeTest, StopPendingDoesNotSubmitAfterInlineFailure)
 
 TEST(WorkflowRuntimeTest, SessionExhaustionRejectsNestedCallWithoutDeadlock)
 {
-    dcp::plugin::WorkflowRuntimeOptions options;
-    options.maxLiveSessions = 1;
+    auto options = WorkflowOptions();
+    options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(1, 64 * 1024 * 1024);
     WorkflowRuntime* current = nullptr;
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
@@ -1378,7 +1403,7 @@ TEST(WorkflowRuntimeTest, SessionExhaustionRejectsNestedCallWithoutDeadlock)
         WithChildCalls(
             [&current](BoundExecution invocation, ExecutionDone done) {
                 current->CalculateAsync(
-                    dcp::test::AlgorithmRequest(std::move(invocation)), Budget(),
+                    PreparedTask(dcp::test::AlgorithmRequest(std::move(invocation))), Budget(),
                     [done = std::move(done)](ExecutorOutcome result) mutable {
                         if (result.IsSucceeded()) {
                             done(Success(std::move(result).TakeResultData()));
@@ -1411,6 +1436,7 @@ TEST(WorkflowRuntimeTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivi
     auto computing = entered->get_future();
     auto unwound = std::make_shared<std::atomic<bool>>(false);
     dcp::plugin::ComputeRuntimeOptions options;
+    options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     options.activity = gate;
     options.executionTimeout = 0ms;
     dcp::plugin::ComputeRuntime compute(
@@ -1437,7 +1463,10 @@ TEST(WorkflowRuntimeTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivi
         WithChildCalls(
             [&compute](BoundExecution invocation, ExecutionDone done) {
                 compute.CalculateAsync(
-                    dcp::test::AlgorithmRequest(std::move(invocation)), Budget(),
+                    PreparedTask(
+                        dcp::test::AlgorithmRequest(std::move(invocation)), dcp::PluginOperationKind::kCompute
+                    ),
+                    Budget(),
                     [done = std::move(done)](ExecutorOutcome result) mutable {
                         if (result.IsSucceeded()) {
                             done(Success(std::move(result).TakeResultData()));
@@ -1451,7 +1480,7 @@ TEST(WorkflowRuntimeTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivi
                 );
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto result = Submit(runtime, "root");
@@ -1493,7 +1522,7 @@ TEST(WorkflowRuntimeTest, DeadlineCancelsWaitAndLateCallbackOnlyOwnsCompletionCe
                 callback->set_value(std::move(done));
                 return [cancelled] { cancelled->store(true); };
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto budget = Budget();
@@ -1535,7 +1564,7 @@ TEST(WorkflowRuntimeTest, RawCallPreparesAndChecksBusinessResultWithActivity)
                 done(Success("encoded-result"));
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto result = Submit(runtime, "root");
@@ -1571,7 +1600,7 @@ TEST(WorkflowRuntimeTest, RawCallPreservesChildFailureAndSkipsBusinessDecode)
                 done(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子执行尚未退出", "保留原始诊断", 17, true));
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     EXPECT_TRUE(Submit(runtime, "typed-failure").get().IsSucceeded());
@@ -1584,8 +1613,7 @@ TEST(WorkflowRuntimeTest, FinalFailurePreservesChildContinuationAfterExceptionsA
         SCOPED_TRACE(childMayContinue);
         for (const auto* operation : {"returned-failure", "exception", "unknown-exception", "oversized-success"}) {
             SCOPED_TRACE(operation);
-            dcp::plugin::WorkflowRuntimeOptions options;
-            options.maxResultSize = 2;
+            auto options = WorkflowOptions();
             WorkflowRuntime runtime(
                 std::make_unique<Workflow>(
                     [childMayContinue](
@@ -1616,7 +1644,7 @@ TEST(WorkflowRuntimeTest, FinalFailurePreservesChildContinuationAfterExceptionsA
                     options
                 )
             );
-            auto result = Submit(runtime, operation).get();
+            auto result = Submit(runtime, operation, Budget(), 2).get();
             EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
             EXPECT_EQ(result.ExecutionMayContinue(), childMayContinue);
         }
@@ -1642,7 +1670,7 @@ TEST(WorkflowRuntimeTest, CompletionTailRetainsActivityAndLogicalSession)
                 done(Success("unused"));
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     runtime.CalculateAsync(Request("first"), Budget(), [entered, released](ExecutorOutcome) {
@@ -1667,12 +1695,7 @@ TEST(WorkflowRuntimeTest, CompletionTailRetainsActivityAndLogicalSession)
 
 TEST(WorkflowRuntimeTest, ParentFinalResultLimitDoesNotRestrictTheChildIntermediateResult)
 {
-    dcp::plugin::WorkflowRuntimeOptions options;
-    options.maxResultSize = 128;
-    options.enabledOperations = {
-        {{"root", dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf}, 1024, 2},
-        {{"overflow", dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf}, 1024, 2}
-    };
+    auto options = WorkflowOptions();
     options.maxBatchResultSize = 64;
     auto files = std::make_shared<WorkflowFiles>();
     options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
@@ -1697,13 +1720,13 @@ TEST(WorkflowRuntimeTest, ParentFinalResultLimitDoesNotRestrictTheChildIntermedi
         }),
         std::make_shared<RuntimeActivity>(1), options
     );
-    EXPECT_TRUE(Submit(runtime, "root").get().IsSucceeded());
-    EXPECT_EQ(Submit(runtime, "overflow").get().Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_TRUE(Submit(runtime, "root", Budget(), 2).get().IsSucceeded());
+    EXPECT_EQ(Submit(runtime, "overflow", Budget(), 2).get().Code(), ExecutionCode::kExecutionFailed);
 }
 
 TEST(WorkflowRuntimeTest, RejectsChildResultBeyondBatchCapacityAndOversizedBatchInput)
 {
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     options.maxCallInputSize = 3;
     options.maxBatchResultSize = 2;
     auto files = std::make_shared<WorkflowFiles>();
@@ -1741,7 +1764,7 @@ TEST(WorkflowRuntimeTest, RejectsChildResultBeyondBatchCapacityAndOversizedBatch
 
 TEST(WorkflowRuntimeTest, BoundsAllRetainedBatchResultsTogether)
 {
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     options.maxBatchResultSize = 3;
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
@@ -1767,8 +1790,8 @@ TEST(WorkflowRuntimeTest, BoundsAllRetainedBatchResultsTogether)
 
 TEST(WorkflowRuntimeTest, RootAndChildInputsShareOneRetainedInputBudget)
 {
-    dcp::plugin::WorkflowRuntimeOptions options;
-    options.maxRetainedInputSize = 6;
+    auto options = WorkflowOptions();
+    options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 6);
     auto invoked = std::make_shared<std::atomic<int>>(0);
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
@@ -1787,7 +1810,7 @@ TEST(WorkflowRuntimeTest, RootAndChildInputsShareOneRetainedInputBudget)
     auto promise = std::make_shared<std::promise<ExecutorOutcome>>();
     auto result = promise->get_future();
     auto request = Request("root");
-    request.inputData = "rr";
+    request.input = dcp::payload::Payload(std::string("rr"));
     runtime.CalculateAsync(std::move(request), Budget(), [promise](ExecutorOutcome outcome) {
         promise->set_value(std::move(outcome));
     });
@@ -1801,8 +1824,8 @@ TEST(WorkflowRuntimeTest, RootAndChildInputsShareOneRetainedInputBudget)
 
 TEST(WorkflowRuntimeTest, WaitingParentAndNewRootCannotEachSpendTheSameInputQuota)
 {
-    dcp::plugin::WorkflowRuntimeOptions options;
-    options.maxRetainedInputSize = 6;
+    auto options = WorkflowOptions();
+    options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 6);
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
     auto invoked = std::make_shared<std::atomic<int>>(0);
@@ -1828,7 +1851,7 @@ TEST(WorkflowRuntimeTest, WaitingParentAndNewRootCannotEachSpendTheSameInputQuot
         auto promise = std::make_shared<std::promise<ExecutorOutcome>>();
         auto result = promise->get_future();
         auto request = Request(std::move(operation));
-        request.inputData = "rr";
+        request.input = dcp::payload::Payload(std::string("rr"));
         runtime.CalculateAsync(std::move(request), Budget(), [promise](ExecutorOutcome outcome) {
             promise->set_value(std::move(outcome));
         });
@@ -1853,8 +1876,8 @@ TEST(WorkflowRuntimeTest, WaitingParentAndNewRootCannotEachSpendTheSameInputQuot
 
 TEST(WorkflowRuntimeTest, ChildInputReservationSurvivesParentTimeoutUntilCallbackCaptureIsReleased)
 {
-    dcp::plugin::WorkflowRuntimeOptions options;
-    options.maxRetainedInputSize = 3;
+    auto options = WorkflowOptions();
+    options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 3);
     options.shutdownTimeout = 30ms;
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
@@ -1874,7 +1897,7 @@ TEST(WorkflowRuntimeTest, ChildInputReservationSurvivesParentTimeoutUntilCallbac
     auto promise = std::make_shared<std::promise<ExecutorOutcome>>();
     auto result = promise->get_future();
     auto request = Request("root");
-    request.inputData = "r";
+    request.input = dcp::payload::Payload(std::string("r"));
     auto budget = Budget();
     budget.deadline = std::chrono::steady_clock::now() + 100ms;
     runtime.CalculateAsync(std::move(request), budget, [promise](ExecutorOutcome outcome) {
@@ -1919,7 +1942,7 @@ TEST(WorkflowRuntimeTest, StopQueryFailureWhileWaitingUnwindsInsteadOfContinuing
                 queried->store(true);
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto budget = Budget();
@@ -1965,7 +1988,7 @@ TEST(WorkflowRuntimeTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAn
                 callback->set_value(std::move(done));
                 return dcp::plugin::WorkflowCancellation{[cancelled] { ++*cancelled; }};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto result = Submit(runtime, "root");
@@ -1994,6 +2017,45 @@ TEST(WorkflowRuntimeTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAn
     EXPECT_EQ(runtime.Snapshot().resumeQueued, 0U);
 }
 
+TEST(WorkflowRuntimeTest, SharedAdmissionAloneDefinesTheMechanismSessionCapacity)
+{
+    constexpr std::size_t kSessionCount = 65;
+    auto options = WorkflowOptions();
+    options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(kSessionCount, 1);
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    WorkflowRuntime runtime(
+        std::make_unique<Workflow>([released](const ExecutionRequest&, const WorkflowContext&) {
+            released.wait();
+            return Success("ok");
+        }),
+        std::make_shared<RuntimeActivity>(1),
+        WithChildCalls([](BoundExecution, ExecutionDone) { return dcp::plugin::WorkflowCancellation{}; }, options)
+    );
+    bool wasReleased = false;
+    dcp::test::ScopeExit unblock([&] {
+        if (!wasReleased) {
+            release.set_value();
+        }
+    });
+    std::vector<std::future<ExecutorOutcome>> results;
+    results.reserve(kSessionCount);
+    for (std::size_t index = 0; index < kSessionCount; ++index) {
+        results.push_back(Submit(runtime, "root"));
+    }
+    EXPECT_EQ(runtime.Snapshot().liveSessions, kSessionCount);
+    EXPECT_EQ(options.admission->Snapshot().sessions, kSessionCount);
+    release.set_value();
+    wasReleased = true;
+    for (auto& result : results) {
+        ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+        EXPECT_TRUE(result.get().IsSucceeded());
+    }
+    runtime.RequestStop();
+    EXPECT_TRUE(runtime.WaitStopped());
+    EXPECT_EQ(options.admission->Snapshot().sessions, 0U);
+}
+
 TEST(WorkflowRuntimeTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInputs)
 {
     auto activity = std::make_shared<RuntimeActivity>(1);
@@ -2016,6 +2078,7 @@ TEST(WorkflowRuntimeTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInput
         )
     );
     dcp::plugin::ComputeRuntimeOptions computeOptions;
+    computeOptions.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     computeOptions.admission = admission;
     computeOptions.activity = activity;
     computeOptions.executionTimeout = 0ms;
@@ -2023,7 +2086,7 @@ TEST(WorkflowRuntimeTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInput
     auto finished = std::make_shared<std::promise<ExecutorOutcome>>();
     auto result = finished->get_future();
     auto request = Request("root");
-    request.inputData = "root";
+    request.input = dcp::payload::Payload(std::string("root"));
     workflow.CalculateAsync(std::move(request), Budget(), [finished](ExecutorOutcome outcome) {
         finished->set_value(std::move(outcome));
     });
@@ -2033,9 +2096,10 @@ TEST(WorkflowRuntimeTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInput
     EXPECT_EQ(admission->Snapshot().inputSize, 7U);
     // 等待祖先仍占逻辑会话，虽然 activity 已归还；零字节 Compute 也不能绕过实例会话上限。
     std::optional<ExecutorOutcome> rejected;
-    compute.CalculateAsync(Request("compute"), Budget(), [&](ExecutorOutcome outcome) {
-        rejected = std::move(outcome);
-    });
+    compute.CalculateAsync(
+        PreparedTask(ExecutionRequest{"root", "compute", {}}, dcp::PluginOperationKind::kCompute), Budget(),
+        [&](ExecutorOutcome outcome) { rejected = std::move(outcome); }
+    );
     EXPECT_TRUE(rejected);
     if (rejected) {
         EXPECT_EQ(rejected->Code(), ExecutionCode::kUnavailable);
@@ -2080,7 +2144,7 @@ TEST(WorkflowRuntimeTest, RawCollectionPreservesIndicesWithInlineOutOfOrderCompl
                 }
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto result = Submit(runtime, "root");
@@ -2121,7 +2185,7 @@ TEST(WorkflowRuntimeTest, BusinessDecodeFailureStopsFollowingLazyDispatch)
                 done(Success("invalid"));
                 return dcp::plugin::WorkflowCancellation{};
             },
-            dcp::plugin::WorkflowRuntimeOptions{}
+            WorkflowOptions()
         )
     );
     auto result = Submit(runtime, "root");
@@ -2150,6 +2214,7 @@ TEST(WorkflowRuntimeTest, SharedAdmissionCoversBudgetCaptureDestruction)
     cleanup->release = release.get_future().share();
     auto admission = std::make_shared<dcp::plugin::RuntimeAdmission>(1, 8);
     dcp::plugin::ComputeRuntimeOptions options;
+    options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     options.admission = admission;
     options.executionTimeout = 0ms;
     options.shutdownTimeout = 20ms;
@@ -2157,8 +2222,8 @@ TEST(WorkflowRuntimeTest, SharedAdmissionCoversBudgetCaptureDestruction)
     auto budget = Budget();
     budget.stopRequested = [cleanup] { return false; };
     cleanup.reset();
-    auto request = Request("compute");
-    request.inputData = "held";
+    auto request = Request("compute", dcp::PluginOperationKind::kCompute);
+    request.input = dcp::payload::Payload(std::string("held"));
     std::promise<ExecutorOutcome> complete;
     auto result = complete.get_future();
     runtime.CalculateAsync(std::move(request), std::move(budget), [&complete](ExecutorOutcome value) {
@@ -2238,7 +2303,7 @@ TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessCo
         }
         ~ReleaseOnExit() { Complete(); }
     };
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     options.files = files;
     options.invokeTask = [activity, &bytes, &received, released](
                              dcp::TaskStreamChildRequest metadata, dcp::payload::Payload input,
@@ -2300,7 +2365,7 @@ TEST(WorkflowRuntimeTest, NativeResultCapacityIsRejectedBeforeReceiverAllocation
     fileOptions.directory = directory;
     fileOptions.minFreeSize = 0;
     auto files = std::make_shared<dcp::storage::FileStore>(fileOptions);
-    dcp::plugin::WorkflowRuntimeOptions options;
+    auto options = WorkflowOptions();
     options.files = files;
     options.maxBatchResultSize = 3;
     options.invokeTask = [](dcp::TaskStreamChildRequest, dcp::payload::Payload, dcp::TaskPayloadReceiverFactory receive,

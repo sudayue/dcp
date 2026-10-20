@@ -31,10 +31,12 @@ class NodePluginSlot
     std::size_t m_computeActive = 0;
 };
 
-NodeLease::NodeLease(std::shared_ptr<NodeSlot> slot, std::shared_ptr<NodePluginSlot> pluginSlot, bool compute) noexcept
+NodeLease::NodeLease(
+    std::shared_ptr<NodeSlot> slot, std::shared_ptr<NodePluginSlot> pluginSlot, EnabledOperation operation
+) noexcept
     : m_slot(std::move(slot))
     , m_pluginSlot(std::move(pluginSlot))
-    , m_compute(compute)
+    , m_operation(std::move(operation))
 {
 }
 
@@ -44,7 +46,7 @@ NodeDispatchTarget NodeLease::Target() const
         return {};
     }
     return {
-        m_slot->m_endpoint, m_slot->m_instanceId, m_pluginSlot->m_instance.advertisement,
+        m_slot->m_endpoint, m_slot->m_instanceId, m_pluginSlot->m_instance.advertisement.contract.release, m_operation,
         m_pluginSlot->m_instance.instanceId
     };
 }
@@ -237,7 +239,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
     {
         std::shared_ptr<NodeSlot> node;
         std::shared_ptr<NodePluginSlot> plugin;
-        bool compute;
+        const EnabledOperation* operation;
     };
     std::vector<Candidate> candidates;
     bool eligible = false;
@@ -250,7 +252,9 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
         }
         for (const auto& plugin : worker->second.reportedInstances) {
             const auto& advertisement = plugin->m_instance.advertisement;
-            if (!advertisement.Supports(selection, inputSize)) {
+            const auto matched = advertisement.CheckCapabilities(selection, inputSize);
+            const auto* capability = std::get_if<const EnabledOperation*>(&matched);
+            if (!capability) {
                 continue;
             }
             eligible = true;
@@ -258,8 +262,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                 continue;
             }
             hasSessionCapacity = true;
-            const bool compute =
-                advertisement.FindOperation(selection.operation)->operation.kind == PluginOperationKind::kCompute;
+            const bool compute = (*capability)->operation.kind == PluginOperationKind::kCompute;
             if (compute && (node->m_computeActive >= node->m_computeCapacity ||
                             plugin->m_computeActive >= advertisement.maxActiveExecutions)) {
                 continue;
@@ -296,7 +299,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                     }
                 }
             }
-            candidates.push_back({node, plugin, compute});
+            candidates.push_back({node, plugin, *capability});
         }
     }
     if (candidates.empty()) {
@@ -306,13 +309,15 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
         return hasSessionCapacity ? ReserveFailure::kUnavailable : ReserveFailure::kCapacity;
     }
     auto selected = std::move(candidates[bucket.roundRobinCursor++ % candidates.size()]);
+    // 操作复制可分配；先完成复制再提交信用，异常不泄露容量。
+    auto operation = *selected.operation;
     ++selected.node->m_active;
     ++selected.plugin->m_active;
-    if (selected.compute) {
+    if (operation.operation.kind == PluginOperationKind::kCompute) {
         ++selected.node->m_computeActive;
         ++selected.plugin->m_computeActive;
     }
-    return NodeLease(std::move(selected.node), std::move(selected.plugin), selected.compute);
+    return NodeLease(std::move(selected.node), std::move(selected.plugin), std::move(operation));
 }
 
 NodeAdmission NodeDirectory::CheckAdmission(
@@ -708,7 +713,7 @@ void NodeDirectory::Release(NodeLease&& lease) noexcept
     if (!lease.m_slot || !lease.m_pluginSlot) {
         return;
     }
-    if (lease.m_compute) {
+    if (lease.m_operation.operation.kind == PluginOperationKind::kCompute) {
         --lease.m_slot->m_computeActive;
         --lease.m_pluginSlot->m_computeActive;
     }

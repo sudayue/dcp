@@ -227,6 +227,17 @@ TEST_F(PluginProcessOptionsTest, LoadsDiagnosticLoggingWithoutReadingRollingPoli
         EXPECT_EQ(defaults.logging.maxFiles, 5U);
     }
 }
+TEST_F(PluginProcessOptionsTest, CommonAndConcreteOptionsShareTheAcceptedFileSnapshot)
+{
+    Read("solver_threads: 2\nplugin_db: first.db\nlogging:\n  level: WARN\n");
+    const YamlReader snapshot(m_path);
+    Read("solver_threads: 8\nplugin_db: second.db\nlogging:\n  level: ERROR\n");
+    const auto options = ReadPluginProcessOptions(snapshot);
+    EXPECT_EQ(options.logging.level, "WARN");
+    EXPECT_EQ(snapshot.Get<std::size_t>("solver_threads"), 2U);
+    EXPECT_EQ(snapshot.Get<std::string>("plugin_db"), "first.db");
+}
+
 TEST_F(PluginProcessOptionsTest, RejectsMissingRequiredIdentityAndEndpoint)
 {
     std::ofstream(m_path) << "listen_endpoint: 127.0.0.1:9000\n";

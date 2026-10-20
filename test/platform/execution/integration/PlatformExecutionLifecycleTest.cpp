@@ -300,7 +300,8 @@ TaskOutcome PublishNative(
     auto completed = std::make_shared<std::promise<TaskOutcome>>();
     auto ready = completed->get_future();
     client.ExecuteTaskAsync(
-        {options.rpcEndpoint, app.InstanceId(), test::EnableAllOperations(plugin.advertisement), plugin.instanceId},
+        {options.rpcEndpoint, app.InstanceId(), plugin.advertisement.contract.release,
+         test::EnableAllOperations(plugin.advertisement).enabledOperations.front(), plugin.instanceId},
         std::move(invocation), streams, {},
         [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
     );

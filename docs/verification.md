@@ -1,5 +1,55 @@
 # DCP 验证约定
 
+## 2026-10-20：业务事实归属八组整改
+
+本轮在 HEAD d34f94a0 及已有 Model/部署/文档未提交改动上实施，保留原改动。
+方案与逐项证据见[业务事实归属整改记录](remediation/business-fact-ownership-review-2026-10-20.md#9-整改执行记录)。
+验证期间，并行 Model 任务提交了 498d99de（预置 SQL 目录并自动匹配模型身份），当前 HEAD 因此推进；本任务未创建提交。本轮最终源码摘要与通过检查时一致，工作区保留本轮整改变更。
+不复用历史验证结果；独立证据根为 build/verification/fact-ownership-20261020，record.py 保存完整 argv、
+起止时间、退出码、HEAD、工作区状态及执行前源码摘要。
+
+实际实现：Job 互斥阶段与完整完成证据；所选 EnabledOperation 沿预留/绑定/执行链完整交付；
+Task/执行节点/插件 Request 共享或拥有同源 assignment；查询不回写进度；
+Workflow 共享 session/input 不重复决策；两个 SelectedOperation 消费者使用同一规则；
+Platform/FastAcoustic 单次配置快照；运维投影格式 11 的单操作来源与 published/effective/NULL 语义。
+
+| 实际命令/范围 | 结果及证据 |
+|---|---|
+| DCP_BUILD_JOBS=3 DCP_OFFLINE=1 bash scripts/build.sh debug / release；最终 -j1 同入口重链接 | 两模式正式程序通过，初次 79.791/79.190 秒，冻结后 47.128/45.246 秒；*-production* |
+| DCP_BUILD_JOBS=3 python3 scripts/run_tests.py debug --suite all -- --parallel 3 | 115/115；含消费者构建 344.488 秒，CTest 245.05 秒；debug-all |
+| DCP_BUILD_JOBS=2 python3 scripts/run_tests.py release --suite all -- --parallel 3 | 115/115；含消费者构建 333.220 秒，CTest 192.20 秒；release-all |
+| Debug 四个投影/目录/真实子握手/读取脚本最终消费者；两模式最后 Request 收口后的 11 个消费者 | 4/4、11/11、11/11；包含重编、真实根/子和四种 nested 拓扑；debug-final-recheck、debug/release-runtime-final |
+| 重编现有 build/fast-acoustic-asan 的准确消费者，再运行 28 项 | ASan/UBSan 28/28，CTest 19.43 秒；asan-build-resume、asan-tests、asan-results.xml；清单见 asan-targets.json 与 asan-build-targets.json |
+| python3 scripts/verify.py format 的 59 个实际涉及手写 C++ 文件；tidy --mode debug 的 20 个生产 cpp | LLVM18 退出 0；66 条唯一提示已分类；format、tidy-production、tidy-warnings.json |
+| python3 scripts/ci/check-target-dependencies.py --build-dir build/debug 及 build/release | 两模式实际禁链、头闭包、独立消费者链接与动态库检查通过；dependencies-debug/release |
+| 最终正式 Platform + FastAcoustic 登记 + process_control.runtime_rows 读取 | 真实 v11 writer/reader 联通，发布与实际容量来源明确，未报告队列为 NULL；writer-reader-production-final |
+| 两个修改 Python 的 AST、git diff --check、公共/内部 Proto 对照、最终代码漂移检查 | 通过；10 个 Proto 与 HEAD 字节相同，最终检查后代码无漂移；source-closure.json |
+
+新增回归验证 Publishing 已知 MayContinue/NotStarted/Unspecified 在取消、停止、期限清扫、存储失败中保留；
+成功摘要完整且不能被替换；Job 查询只读；精确实例完整操作、冻结绑定错配拒绝/查询投影、原代信用与无分配退役；
+准备不 Claim、不同操作 IO/编码、65 会话共享准入、两种真实握手消费者的五类非法线上合同；
+配置 reader 建立后替换文件仍使用同一快照；published=8/effective=2、禁用 IO/实际队列未知、
+WAL 读事务快照与含 NUL 标记库保护。既有文件发布、TTL/读取租约、零字节捕获、真实退出和确认回归继续通过。
+
+初次 ASan 辅助脚本把脚本测试名当作 CMake 目标，尚未编译即失败；已改用正式 DCP_BUILD_TARGETS 映射。
+随后构建在消息到达时中断，恢复后完成；只把成功构建与 28 项实际运行计为通过。
+联通探针初次漏登记 builtin 发布而失败，补用正式 inspect/register_release 建立临时库后通过；
+未修改生产身份拒绝规则。相关失败日志保留，没有将失败或未编译的测试当作通过。
+
+最终阶段有一次 PluginRuntime.cpp 的 assignment 收口，发生在全量选择之后，因此用两模式各 11 项复验补充；
+Debug 的投影/读事务/标记补充以另四项复验覆盖。全量加必要复验组成最终证据，不宣称一次全量运行覆盖后续源码。
+正式程序最后也按同一冻结源码重新链接。
+
+静态提示分为：复杂度/规模 17、命名/初始化/声明参数名 27、按值拥有或无效移动 20、bthread 启动后 unique_ptr::release 的所有权交接提示 2。
+保留必要拥有与排空语义，不机械拆类、改命名或降低门禁，没有新增抑制。
+Sanitizer 开启 ASAN detect_leaks/halt_on_error/strict_string_checks、UBSAN halt_on_error/print_stacktrace，
+仅沿用既有 BrpcLeak.supp 上游精确抑制；Conan 第三方库未重新插桩。
+
+网络/进程验证使用独立 user/network namespace、UID1000、零 capabilities 与独立短 TMPDIR；
+真实探针只使用临时静态库/载荷/结果目录并停止自己的进程，不操作原有服务。
+未覆盖 TSan、aarch64 实机、多机实网、性能/RSS 压测；无部署、发布、推送或提交。
+
+
 ## 2026-10-20：Model 预置 SQL 与自动身份绑定
 
 本轮目标是部署只从 SQL 初始化静态目录，模型导入从实际包匹配身份，取消 Model 实例 YAML 和手工 plugin_id。

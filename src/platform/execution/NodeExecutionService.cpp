@@ -163,6 +163,13 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         node_execution::TimePoint deadline;
         bool executionClaimed;
     };
+    /** @brief 同一次接纳形成的冻结绑定；通信捕获与执行账本共享，不持有正文或运行资源。 */
+    struct AcceptedTask
+    {
+        execution_contract::ExecutionAssignment assignment;
+        node_execution::PluginTarget target;
+        node_execution::TimePoint authorizationDeadline;
+    };
     struct LocalTask
     {
         enum class ResultConfirmation
@@ -172,23 +179,13 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             kConfirmed,
         };
 
-        LocalTask() = default;
-        LocalTask(
-            const execution_contract::ExecutionAssignment& metadata, const node_execution::PluginTarget& target,
-            const PluginOperation& operation, node_execution::TimePoint expiry
-        )
-            : taskId(metadata.binding.taskId)
-            , controlInstanceId(metadata.binding.controlInstanceId)
-            , rootTaskId(metadata.binding.rootTaskId)
-            , kind(operation.kind)
-            , token{target.rpcEndpoint, target.instanceId}
-            , deadline(expiry)
-            , selection(metadata.selection)
-            , requestId(metadata.requestId)
-            , maxResultSize(target.advertisement.FindOperation(metadata.selection.operation)->maxResultBytes)
-            , outputEncoding(operation.outputEncoding)
+        explicit LocalTask(std::shared_ptr<const AcceptedTask> binding)
+            : m_binding(std::move(binding))
         {
         }
+        const execution_contract::ExecutionAssignment& Metadata() const { return m_binding->assignment; }
+        const node_execution::PluginTarget& Target() const { return m_binding->target; }
+        node_execution::TimePoint Deadline() const { return m_binding->authorizationDeadline; }
         void RetainReservation(std::shared_ptr<PluginReservation> reservation, bool compute)
         {
             m_reservation = std::move(reservation);
@@ -337,47 +334,47 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             if (m_phase == execution_contract::ExecutionPhase::kDrained && !m_transportDrained) {
                 visiblePhase = execution_contract::ExecutionPhase::kReturned;
             }
-            return {taskId, visiblePhase, m_terminalCode, m_stopReason, m_progress};
+            return {Metadata().binding.taskId, visiblePhase, m_terminalCode, m_stopReason, m_progress};
         }
         execution_contract::ExecutionState ReportState() const
         {
             // 向控制端报告真实执行事实；本机通信尾部仍由 IsDrained 独立约束资源回收。
-            return {taskId, m_phase, m_terminalCode, m_stopReason, m_progress};
+            return {Metadata().binding.taskId, m_phase, m_terminalCode, m_stopReason, m_progress};
         }
         void LogPending() const
         {
             ERRLOG(
                 "待排空任务 task=%s raw_phase=%d transport_drained=%d plugin_exit=%d report_ack=%d "
                 "delivery=%d task_expired=%d task_owners=%ld",
-                taskId, static_cast<int>(m_phase), m_transportDrained, m_pluginReportedExit, m_reportAcknowledged,
-                static_cast<int>(m_delivery), m_task.expired(), m_task.use_count()
+                Metadata().binding.taskId, static_cast<int>(m_phase), m_transportDrained, m_pluginReportedExit,
+                m_reportAcknowledged, static_cast<int>(m_delivery), m_task.expired(), m_task.use_count()
             );
         }
         ExecutionObservation Observation() const
         {
-            return {taskId, token, controlInstanceId, m_phase, m_stopReason, deadline, m_executionClaimed};
+            return {
+                Metadata().binding.taskId,
+                {Target().rpcEndpoint, Target().instanceId},
+                Metadata().binding.controlInstanceId,
+                m_phase,
+                m_stopReason,
+                Deadline(),
+                m_executionClaimed
+            };
         }
 
-        std::string taskId;
-        std::string controlInstanceId;
-        std::string rootTaskId;
-        PluginOperationKind kind = PluginOperationKind::kCompute;
-        node_execution::RuntimeToken token;
-        node_execution::TimePoint deadline;
-        PluginSelection selection;
-        std::string requestId;
-        std::size_t maxResultSize = 0;
-        PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
         node_execution::TimePoint lastChecked = node_execution::TimePoint::min();
 
     private:
+        std::shared_ptr<const AcceptedTask> m_binding;
         bool MatchesResult(const TaskReport& result) const
         {
             if (const auto* delivered = std::get_if<TaskDelivered>(&result.value)) {
-                return delivered->encoding == outputEncoding && delivered->size <= maxResultSize &&
-                       delivered->receipt.target == selection.release &&
-                       delivered->receipt.operation == selection.operation &&
-                       delivered->receipt.pluginInstanceId == token.instanceId;
+                return delivered->encoding == Target().operation.operation.outputEncoding &&
+                       delivered->size <= Target().operation.maxResultBytes &&
+                       delivered->receipt.target == Metadata().selection.release &&
+                       delivered->receipt.operation == Metadata().selection.operation &&
+                       delivered->receipt.pluginInstanceId == Target().instanceId;
             }
             return result.Code() != ExecutionCode::kSucceeded;
         }
@@ -425,8 +422,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 }
                 return;
             }
-            expectedControlInstanceId = found->second.controlInstanceId;
-            expectedPlugin = found->second.token;
+            expectedControlInstanceId = found->second.Metadata().binding.controlInstanceId;
+            expectedPlugin = {found->second.Target().rpcEndpoint, found->second.Target().instanceId};
         }
         bool acknowledged = false;
         try {
@@ -439,10 +436,10 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         }
         std::lock_guard<bthread::Mutex> lock(mutex);
         const auto current = tasks.find(state.taskId);
-        if (current == tasks.end() || current->second.taskId != state.taskId ||
-            current->second.controlInstanceId != expectedControlInstanceId ||
-            current->second.token.instanceId != expectedPlugin.instanceId ||
-            current->second.token.rpcEndpoint != expectedPlugin.rpcEndpoint) {
+        if (current == tasks.end() || current->second.Metadata().binding.taskId != state.taskId ||
+            current->second.Metadata().binding.controlInstanceId != expectedControlInstanceId ||
+            current->second.Target().instanceId != expectedPlugin.instanceId ||
+            current->second.Target().rpcEndpoint != expectedPlugin.rpcEndpoint) {
             return;
         }
         if (acknowledged) {
@@ -488,7 +485,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             executionExited = record.Phase() == execution_contract::ExecutionPhase::kDrained;
             record.RequestCancel(reason);
             record.Complete(reason, wasNotStarted);
-            token = record.token;
+            token = {record.Target().rpcEndpoint, record.Target().instanceId};
             task = record.LockTask();
             cancelDelivery = record.TakeDeliveryCancel();
             condition.notify_all();
@@ -524,7 +521,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         {
             std::lock_guard<bthread::Mutex> lock(mutex);
             const auto found = tasks.find(observed.taskId);
-            if (found == tasks.end() || found->second.taskId != observed.taskId) {
+            if (found == tasks.end() || found->second.Metadata().binding.taskId != observed.taskId) {
                 if (!reporterInstanceId || reporterInstanceId->empty() ||
                     observed.phase != execution_contract::ExecutionPhase::kDrained) {
                     return false;
@@ -534,7 +531,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             }
             auto& record = found->second;
             if (reporterInstanceId) {
-                if (!reporterInstanceId->empty() && record.token.instanceId != *reporterInstanceId) {
+                if (!reporterInstanceId->empty() && record.Target().instanceId != *reporterInstanceId) {
                     return false;
                 }
                 if (observed.phase == execution_contract::ExecutionPhase::kDrained) {
@@ -557,12 +554,12 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             return;
         }
         try {
-            if (retiredPluginReports.find(record.taskId) != retiredPluginReports.end()) {
+            if (retiredPluginReports.find(record.Metadata().binding.taskId) != retiredPluginReports.end()) {
                 return;
             }
-            retiredPluginReportOrder.emplace_back(record.taskId, record.token.instanceId);
+            retiredPluginReportOrder.emplace_back(record.Metadata().binding.taskId, record.Target().instanceId);
             try {
-                retiredPluginReports.emplace(record.taskId, record.token.instanceId);
+                retiredPluginReports.emplace(record.Metadata().binding.taskId, record.Target().instanceId);
             } catch (...) {
                 retiredPluginReportOrder.pop_back();
                 throw;
@@ -600,7 +597,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             {
                 std::lock_guard<bthread::Mutex> lock(mutex);
                 const auto found = tasks.find(taskId);
-                if (found == tasks.end() || found->second.taskId != taskId) {
+                if (found == tasks.end() || found->second.Metadata().binding.taskId != taskId) {
                     return;
                 }
                 auto& record = found->second;
@@ -623,7 +620,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             std::lock_guard<bthread::Mutex> lock(mutex);
             const auto current = tasks.find(record.taskId);
             if (monitorStopped || current == tasks.end() ||
-                current->second.token.instanceId != record.token.instanceId) {
+                current->second.Target().instanceId != record.token.instanceId) {
                 return;
             }
         }
@@ -632,8 +629,9 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         if (IsValidUuid(currentControl) && currentControl != record.controlInstanceId) {
             std::lock_guard<bthread::Mutex> lock(mutex);
             const auto current = tasks.find(record.taskId);
-            if (current == tasks.end() || current->second.controlInstanceId != record.controlInstanceId ||
-                current->second.token.instanceId != record.token.instanceId) {
+            if (current == tasks.end() ||
+                current->second.Metadata().binding.controlInstanceId != record.controlInstanceId ||
+                current->second.Target().instanceId != record.token.instanceId) {
                 return;
             }
             current->second.RetireControl();
@@ -673,7 +671,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         {
             std::lock_guard<bthread::Mutex> lock(mutex);
             const auto found = tasks.find(record.taskId);
-            if (found != tasks.end() && found->second.taskId == record.taskId) {
+            if (found != tasks.end() && found->second.Metadata().binding.taskId == record.taskId) {
                 currentState = found->second.ReportState();
             }
         }
@@ -734,14 +732,15 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                     for (auto& [id, record] : tasks) {
                         (void)id;
                         if (!record.NeedsObservation() || (!report && record.IsDrained()) ||
-                            observingPlugins.count(record.token.instanceId) != 0 ||
+                            observingPlugins.count(record.Target().instanceId) != 0 ||
                             record.lastChecked + std::chrono::milliseconds(20) > now) {
                             continue;
                         }
-                        const auto candidate = perPlugin.emplace(record.token.instanceId, &record);
+                        const auto candidate = perPlugin.emplace(record.Target().instanceId, &record);
                         auto& earliest = candidate.first->second;
                         if (record.lastChecked < earliest->lastChecked ||
-                            (record.lastChecked == earliest->lastChecked && record.taskId < earliest->taskId)) {
+                            (record.lastChecked == earliest->lastChecked &&
+                             record.Metadata().binding.taskId < earliest->Metadata().binding.taskId)) {
                             earliest = &record;
                         }
                     }
@@ -757,7 +756,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                             if (left->lastChecked != right->lastChecked) {
                                 return left->lastChecked < right->lastChecked;
                             }
-                            return left->taskId < right->taskId;
+                            return left->Metadata().binding.taskId < right->Metadata().binding.taskId;
                         }
                     );
                     for (std::size_t index = 0; index < count; ++index) {
@@ -766,7 +765,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                         try {
                             observations.push_back(std::move(observation));
                         } catch (...) {
-                            observingPlugins.erase(candidates[index]->token.instanceId);
+                            observingPlugins.erase(candidates[index]->Target().instanceId);
                             throw;
                         }
                         candidates[index]->lastChecked = now;
@@ -821,14 +820,13 @@ struct NodeExecutionService::Call
         kCompleted,
     };
     Call(
-        std::shared_ptr<Impl> service, Impl::Permit admitted, execution_contract::ExecutionAssignment assignment,
-        std::size_t bytes, node_execution::TimePoint expiry
+        std::shared_ptr<Impl> service, Impl::Permit admitted, std::shared_ptr<const Impl::AcceptedTask> accepted,
+        std::size_t bytes
     )
         : permit(std::move(admitted))
         , owner(std::move(service))
-        , metadata(std::move(assignment))
+        , binding(std::move(accepted))
         , inputSize(bytes)
-        , deadline(expiry)
     {
     }
     ~Call()
@@ -843,7 +841,7 @@ struct NodeExecutionService::Call
                 );
             }
             reservation.reset();
-            owner->DrainTransport(metadata.binding.taskId);
+            owner->DrainTransport(binding->assignment.binding.taskId);
         }
     }
     void CompleteReport(TaskReport report)
@@ -856,7 +854,7 @@ struct NodeExecutionService::Call
                 return;
             }
             stage = DispatchStage::kCompleted;
-            const auto found = owner->tasks.find(metadata.binding.taskId);
+            const auto found = owner->tasks.find(binding->assignment.binding.taskId);
             if (found != owner->tasks.end()) {
                 if (!found->second.ExecutionClaimed() && !report.IsSucceeded()) {
                     // 本机账本证明从未授予执行权，流失联也不能保留可能运行的事实。
@@ -888,9 +886,8 @@ struct NodeExecutionService::Call
     Impl::Permit permit;
     std::shared_ptr<Impl> owner;
     std::shared_ptr<PluginReservation> reservation;
-    execution_contract::ExecutionAssignment metadata;
+    std::shared_ptr<const Impl::AcceptedTask> binding;
     std::size_t inputSize;  ///< 唯一流头的本地缓存，用于下游建流，不作为第二份输入声明。
-    node_execution::TimePoint deadline;
     // 同一账本锁维护本跳派发/完成权；执行授权、结果接管和实际退出由 LocalTask 独立维护。
     DispatchStage stage = DispatchStage::kUnpublished;
 };
@@ -925,8 +922,8 @@ std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecut
         }
         auto reservation = std::make_shared<PluginReservation>(std::move(*reserved));
         const auto& target = reservation->Target();
-        const auto* enabled = target.advertisement.FindOperation(metadata.selection.operation);
-        if (!enabled) {
+        const auto& enabled = target.operation;
+        if (enabled.operation.name != metadata.selection.operation || target.release != metadata.selection.release) {
             return reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行操作或调用封装非法"));
         }
         if (metadata.binding.nodeInstanceId != nodeInstanceId ||
@@ -952,19 +949,19 @@ std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecut
         }
         // 任务句柄、固定元数据和记录中的可分配字段全部在发布前建立。
         // emplace 成功后只提交无异常的共享所有权、标记和计数，不再补写字符串身份。
-        auto call =
-            std::make_shared<Call>(shared_from_this(), std::move(*permit), std::move(metadata), inputSize, deadline);
+        auto binding = std::make_shared<const AcceptedTask>(AcceptedTask{std::move(metadata), target, deadline});
+        auto call = std::make_shared<Call>(shared_from_this(), std::move(*permit), binding, inputSize);
         call->reservation = std::move(reservation);
         auto task = std::shared_ptr<Task>(new Task(call));
-        LocalTask record(call->metadata, target, enabled->operation, deadline);
-        const bool compute = enabled->operation.kind == PluginOperationKind::kCompute;
+        LocalTask record(binding);
+        const bool compute = enabled.operation.kind == PluginOperationKind::kCompute;
         record.RetainReservation(call->reservation, compute);
         bool registered = false;
         {
             std::lock_guard<bthread::Mutex> lock(mutex);
             if (admission.State() == NodeExecutionState::kRunning && tasks.size() < limits.maxTaskRecords &&
                 (!compute || computeInvocations < limits.maxComputeTasks)) {
-                registered = tasks.emplace(call->metadata.binding.taskId, std::move(record)).second;
+                registered = tasks.emplace(call->binding->assignment.binding.taskId, std::move(record)).second;
                 if (registered) {
                     call->stage = Call::DispatchStage::kPrepared;
                     if (compute) {
@@ -1030,17 +1027,16 @@ std::variant<execution_contract::ExecutionBinding, ExecutionOutcome> NodeExecuti
         std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
         const auto found = m_impl->tasks.find(taskId);
         if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
-            found->second.IsClosed() || found->second.kind != PluginOperationKind::kWorkflow ||
+            found->second.IsClosed() ||
+            found->second.Target().operation.operation.kind != PluginOperationKind::kWorkflow ||
             !found->second.ExecutionClaimed() ||
-            (!requesterInstanceId.empty() && requesterInstanceId != found->second.token.instanceId)) {
+            (!requesterInstanceId.empty() && requesterInstanceId != found->second.Target().instanceId)) {
             return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "本机父任务未登记、已关闭或调用实例不符");
         }
         const auto& record = found->second;
-        snapshot.binding = {
-            record.taskId, record.rootTaskId, record.controlInstanceId, m_impl->nodeInstanceId, record.token.instanceId
-        };
-        snapshot.token = record.token;
-        snapshot.deadline = record.deadline;
+        snapshot.binding = record.Metadata().binding;
+        snapshot.token = {record.Target().rpcEndpoint, record.Target().instanceId};
+        snapshot.deadline = record.Deadline();
     }
     if (node_execution::TimePoint::clock::now() >= snapshot.deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "本机父执行期限已到");
@@ -1066,20 +1062,21 @@ std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(dcp::TaskStre
         return ExecutionOutcome::Failed(ExecutionCode::kCancelled, "父任务在准备转发期间关闭");
     }
     if (!invocation.caller.pluginInstanceId.empty() &&
-        invocation.caller.pluginInstanceId != found->second.token.instanceId) {
+        invocation.caller.pluginInstanceId != found->second.Target().instanceId) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子调用来源插件与父绑定不符");
     }
-    if ((!invocation.controlInstanceId.empty() && invocation.controlInstanceId != found->second.controlInstanceId) ||
+    if ((!invocation.controlInstanceId.empty() &&
+         invocation.controlInstanceId != found->second.Metadata().binding.controlInstanceId) ||
         (!invocation.caller.nodeInstanceId.empty() && invocation.caller.nodeInstanceId != m_impl->nodeInstanceId)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子调用父节点或所属控制代次不符");
     }
-    invocation.request.deadline = std::min(invocation.request.deadline, found->second.deadline);
+    invocation.request.deadline = std::min(invocation.request.deadline, found->second.Deadline());
     if (node_execution::TimePoint::clock::now() >= invocation.request.deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用准备结束前父期限已到");
     }
-    invocation.controlInstanceId = found->second.controlInstanceId;
+    invocation.controlInstanceId = found->second.Metadata().binding.controlInstanceId;
     invocation.caller.nodeInstanceId = m_impl->nodeInstanceId;
-    invocation.caller.pluginInstanceId = found->second.token.instanceId;
+    invocation.caller.pluginInstanceId = found->second.Target().instanceId;
     return std::nullopt;
 }
 
@@ -1095,11 +1092,11 @@ std::optional<ExecutionOutcome> NodeExecutionService::ClaimExecution(
         const auto found = m_impl->tasks.find(taskId);
         if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
             found->second.IsClosed() || reference.nodeInstanceId != m_impl->nodeInstanceId ||
-            reference.pluginInstanceId != found->second.token.instanceId) {
+            reference.pluginInstanceId != found->second.Target().instanceId) {
             return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行引用没有当前本机任务绑定");
         }
-        token = found->second.token;
-        control = found->second.controlInstanceId;
+        token = {found->second.Target().rpcEndpoint, found->second.Target().instanceId};
+        control = found->second.Metadata().binding.controlInstanceId;
     }
     if (!m_impl->controlInstanceId || control != m_impl->controlInstanceId() || !m_impl->plugins.IsCurrent(token)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行所属控制或插件实例代次已失效");
@@ -1111,7 +1108,7 @@ std::optional<ExecutionOutcome> NodeExecutionService::ClaimExecution(
         current->second.IsClosed() || current->second.ExecutionClaimed()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行任务已关闭或执行权已领取");
     }
-    deadline = std::min(deadline, current->second.deadline);
+    deadline = std::min(deadline, current->second.Deadline());
     if (node_execution::TimePoint::clock::now() >= deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "领取执行权前绑定期限已到");
     }
@@ -1174,7 +1171,7 @@ std::optional<execution_contract::ExecutionState> NodeExecutionService::QueryExe
 {
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     const auto found = m_impl->tasks.find(taskId);
-    if (found == m_impl->tasks.end() || found->second.taskId != taskId) {
+    if (found == m_impl->tasks.end() || found->second.Metadata().binding.taskId != taskId) {
         return std::nullopt;
     }
     return found->second.State();
@@ -1220,21 +1217,21 @@ NodeExecutionService::Task::Task(std::shared_ptr<Call> call)
 }
 const node_execution::PluginTarget& NodeExecutionService::Task::Target() const noexcept
 {
-    return m_call->reservation->Target();
+    return m_call->binding->target;
 }
 const execution_contract::ExecutionAssignment& NodeExecutionService::Task::Metadata() const noexcept
 {
-    return m_call->metadata;
+    return m_call->binding->assignment;
 }
 node_execution::TimePoint NodeExecutionService::Task::Deadline() const noexcept
 {
-    return m_call->deadline;
+    return m_call->binding->authorizationDeadline;
 }
 TaskStreamContract NodeExecutionService::Task::Contract() const
 {
     const auto& metadata = Metadata();
     const auto& target = Target();
-    const auto& capability = *target.advertisement.FindOperation(metadata.selection.operation);
+    const auto& capability = target.operation;
     TaskStreamContract contract;
     contract.request = {
         metadata.requestId, m_call->inputSize, capability.maxInputBytes, capability.maxResultBytes, Deadline()
@@ -1311,8 +1308,8 @@ bool NodeExecutionService::BeginDelivery(std::shared_ptr<Task> task, std::functi
     const auto found = m_impl->tasks.find(metadata.binding.taskId);
     if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
         found->second.IsClosed() || found->second.Delivery() != TaskDeliveryState::kPrepared ||
-        found->second.token.instanceId != target.instanceId ||
-        node_execution::TimePoint::clock::now() >= found->second.deadline) {
+        found->second.Target().instanceId != target.instanceId ||
+        node_execution::TimePoint::clock::now() >= found->second.Deadline()) {
         return false;
     }
     const bool deliveryStarted = task->Begin();
@@ -1329,7 +1326,7 @@ std::optional<NodeExecutionService::TaskDeliveryState> NodeExecutionService::Que
 {
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     const auto found = m_impl->tasks.find(taskId);
-    if (found == m_impl->tasks.end() || found->second.token.instanceId != pluginInstanceId) {
+    if (found == m_impl->tasks.end() || found->second.Target().instanceId != pluginInstanceId) {
         return std::nullopt;
     }
     return found->second.Delivery();
@@ -1345,7 +1342,7 @@ bool NodeExecutionService::ReportTaskResult(
     {
         std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
         const auto found = m_impl->tasks.find(taskId);
-        if (found == m_impl->tasks.end() || found->second.token.instanceId != pluginInstanceId) {
+        if (found == m_impl->tasks.end() || found->second.Target().instanceId != pluginInstanceId) {
             return false;
         }
         auto& record = found->second;
@@ -1378,15 +1375,10 @@ std::optional<execution_contract::ExecutionAssignment> NodeExecutionService::Que
 {
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     const auto found = m_impl->tasks.find(taskId);
-    if (found == m_impl->tasks.end() || found->second.token.instanceId != pluginInstanceId) {
+    if (found == m_impl->tasks.end() || found->second.Target().instanceId != pluginInstanceId) {
         return std::nullopt;
     }
-    const auto& record = found->second;
-    return execution_contract::ExecutionAssignment{
-        record.selection,
-        {record.taskId, record.rootTaskId, record.controlInstanceId, m_impl->nodeInstanceId, record.token.instanceId},
-        record.requestId
-    };
+    return found->second.Metadata();
 }
 
 bool NodeExecutionService::OwnsExecutionReport(const std::string& taskId, const std::string& pluginInstanceId) const
@@ -1396,7 +1388,7 @@ bool NodeExecutionService::OwnsExecutionReport(const std::string& taskId, const 
     }
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     const auto active = m_impl->tasks.find(taskId);
-    if (active != m_impl->tasks.end() && active->second.token.instanceId == pluginInstanceId) {
+    if (active != m_impl->tasks.end() && active->second.Target().instanceId == pluginInstanceId) {
         return true;
     }
     const auto retired = m_impl->retiredPluginReports.find(taskId);

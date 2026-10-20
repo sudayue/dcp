@@ -7,9 +7,9 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <variant>
 
 #include "contracts/ExecutionOutcome.h"
-#include "contracts/ExecutionState.h"
 #include "node/NodeTypes.h"
 
 namespace dcp {
@@ -56,25 +56,95 @@ struct JobResultMetadata
     execution_contract::ExecutionReceipt receipt;
     JobTimePoint expiresAt;
 };
-struct JobRecord
+/** @brief 完整失败结论；执行事实与失败原因属于同一分支，不携带成功结果。 */
+struct JobFailure
 {
+    execution_contract::ExecutionFailure execution;
+    std::string message;
+    JobFailureStage stage = JobFailureStage::kExecution;
+};
+
+/** @brief 已完成发布的候选；成功摘要与失败互斥，TTL 只由 JobTable 提交时建立。 */
+using JobCompletion = std::variant<TaskDelivered, JobFailure>;
+
+/** @brief 有限 Job 观察值；阶段由唯一互斥分支维护，不拥有正文或执行资源。 */
+class JobRecord
+{
+public:
     std::string jobId;
     std::string requestId;
     PluginSelection selection;
-    PayloadEncoding expectedOutputEncoding;
-    JobState state = JobState::kPending;
+    PayloadEncoding expectedOutputEncoding = PayloadEncoding::kUnspecified;
     JobTimePoint deadline;
     /// 接纳时冻结的完整结果上限，单位字节。
     std::size_t maxResultSize = 0;
-    std::optional<JobResultMetadata> result;
-    bool resultExpired = false;
-    std::optional<execution_contract::ExecutionCode> executionCode;
-    JobFailureStage failureStage = JobFailureStage::kNone;
-    std::string errorMessage;
-    std::string diagnostics;
-    std::optional<int> externalCode;
-    bool executionMayContinue = false;
-    execution_contract::ExecutionProgress progress{"Accepted", 0, 0};
+
+    /** @brief 从阶段及完整终态推导展示状态；不保存另一份成功或失败标志。 */
+    JobState State() const noexcept
+    {
+        if (std::holds_alternative<Pending>(m_phase)) {
+            return JobState::kPending;
+        }
+        if (std::holds_alternative<Running>(m_phase)) {
+            return JobState::kRunning;
+        }
+        if (std::holds_alternative<Publishing>(m_phase)) {
+            return JobState::kPublishing;
+        }
+        if (std::holds_alternative<Succeeded>(m_phase)) {
+            return JobState::kSucceeded;
+        }
+        const auto& failure = std::get<JobFailure>(m_phase);
+        if (failure.execution.code == execution_contract::ExecutionCode::kTimeout) {
+            return JobState::kTimedOut;
+        }
+        if (failure.execution.code == execution_contract::ExecutionCode::kCancelled) {
+            return JobState::kCancelled;
+        }
+        return JobState::kFailed;
+    }
+    /** @brief 成功必有完整元数据，过期只改变读取可用性；其他阶段正常缺失。 */
+    const JobResultMetadata* Result() const noexcept
+    {
+        const auto* success = std::get_if<Succeeded>(&m_phase);
+        return success ? &success->result : nullptr;
+    }
+    const JobFailure* Failure() const noexcept { return std::get_if<JobFailure>(&m_phase); }
+    bool ResultExpired() const noexcept
+    {
+        const auto* success = std::get_if<Succeeded>(&m_phase);
+        return success && success->availability == ResultAvailability::kExpired;
+    }
+    bool ExecutionMayContinue() const noexcept
+    {
+        const auto* failure = Failure();
+        return failure && failure->execution.fact == execution_contract::ExecutionFact::kMayContinue;
+    }
+
+private:
+    friend class JobTable;
+    struct Pending
+    {
+    };
+    struct Running
+    {
+    };
+    /** @brief 完成权领取时登记的无正文证据；期限清扫不再从 Publishing 名称反推执行事实。 */
+    struct Publishing
+    {
+        TaskReport evidence;
+    };
+    enum class ResultAvailability
+    {
+        kAvailable,
+        kExpired
+    };
+    struct Succeeded
+    {
+        JobResultMetadata result;
+        ResultAvailability availability = ResultAvailability::kAvailable;
+    };
+    std::variant<Pending, Running, Publishing, Succeeded, JobFailure> m_phase{Pending{}};
 };
 enum class JobStartCode
 {

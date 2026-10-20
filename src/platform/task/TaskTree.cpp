@@ -6,6 +6,46 @@
 #include <utility>
 
 namespace dcp::platform {
+const std::string& TaskTree::TaskNode::TaskId() const noexcept
+{
+    return m_taskId;
+}
+const std::string& TaskTree::TaskNode::RequestId() const noexcept
+{
+    if (const auto* pending = std::get_if<PendingTask>(&m_binding)) {
+        return pending->requestId;
+    }
+    return std::get<std::shared_ptr<const TaskExecutionBinding>>(m_binding)->assignment.requestId;
+}
+const PluginRelease& TaskTree::TaskNode::Release() const noexcept
+{
+    if (const auto* pending = std::get_if<PendingTask>(&m_binding)) {
+        return pending->release;
+    }
+    return std::get<std::shared_ptr<const TaskExecutionBinding>>(m_binding)->assignment.selection.release;
+}
+const std::string& TaskTree::TaskNode::OperationName() const noexcept
+{
+    if (const auto* pending = std::get_if<PendingTask>(&m_binding)) {
+        return pending->operation.name;
+    }
+    return std::get<std::shared_ptr<const TaskExecutionBinding>>(m_binding)->target.operation.operation.name;
+}
+PluginOperationKind TaskTree::TaskNode::OperationKind() const noexcept
+{
+    if (const auto* pending = std::get_if<PendingTask>(&m_binding)) {
+        return pending->operation.kind;
+    }
+    return std::get<std::shared_ptr<const TaskExecutionBinding>>(m_binding)->target.operation.operation.kind;
+}
+std::shared_ptr<const TaskExecutionBinding> TaskTree::TaskNode::Binding() const noexcept
+{
+    if (const auto* binding = std::get_if<std::shared_ptr<const TaskExecutionBinding>>(&m_binding)) {
+        return *binding;
+    }
+    return {};
+}
+
 TaskTree::TaskTree(
     RootTaskRequest request, std::shared_ptr<const PluginReleaseSnapshot> releases, TaskTreeLimits limits
 )
@@ -26,13 +66,12 @@ TaskTree::TaskTree(
         throw std::invalid_argument("根发布不在冻结快照内");
     }
     TaskNode root;
-    root.taskId = std::move(request.taskId);
-    root.requestId = std::move(request.requestId);
-    root.release = std::move(request.release);
-    root.operation = std::move(request.operation);
+    root.m_taskId = std::move(request.taskId);
+    root.m_binding =
+        TaskNode::PendingTask{std::move(request.requestId), std::move(request.release), std::move(request.operation)};
     root.deadline = request.deadline;
     m_nodes.push_back(std::move(root));
-    m_tasks.emplace(m_nodes.front().taskId, m_nodes.begin());
+    m_tasks.emplace(m_nodes.front().TaskId(), m_nodes.begin());
 }
 TaskTree::ConstIterator TaskTree::Find(const std::string& taskId) const
 {
@@ -49,33 +88,49 @@ TaskTree::ConstIterator TaskTree::Begin() const noexcept
 }
 const std::string& TaskTree::RootTaskId() const noexcept
 {
-    return m_nodes.front().taskId;
+    return m_nodes.front().TaskId();
 }
 const PluginRelease* TaskTree::FrozenRelease(const std::string& pluginId) const noexcept
 {
     const auto found = m_releases->find(pluginId);
     return found == m_releases->end() ? nullptr : &found->second;
 }
-bool TaskTree::BindExecution(const std::string& taskId, TaskDestination destination)
+bool TaskTree::BindExecution(std::shared_ptr<const TaskExecutionBinding> binding)
 {
-    const auto found = m_tasks.find(taskId);
-    if (m_closed || found == m_tasks.end() || found->second->callsClosed || found->second->destination ||
+    if (!binding) {
+        return false;
+    }
+    const auto& assignment = binding->assignment;
+    const auto& destination = assignment.binding;
+    const auto& target = binding->target;
+    const auto found = m_tasks.find(destination.taskId);
+    if (m_closed || found == m_tasks.end() || found->second->callsClosed || found->second->Binding() ||
         destination.controlInstanceId.empty() || destination.nodeInstanceId.empty() ||
-        destination.pluginInstanceId.empty()) {
+        destination.pluginInstanceId.empty() || destination.rootTaskId != RootTaskId()) {
         return false;
     }
-    const auto& root = m_nodes.front();
+    const auto& pending = *found->second;
+    if (assignment.requestId != pending.RequestId() || assignment.selection.release != pending.Release() ||
+        assignment.selection.operation != pending.OperationName() || target.release != pending.Release() ||
+        target.operation.operation.name != pending.OperationName() ||
+        target.operation.operation.kind != pending.OperationKind() ||
+        target.nodeInstanceId != destination.nodeInstanceId ||
+        target.pluginInstanceId != destination.pluginInstanceId) {
+        return false;
+    }
+    const auto root = m_nodes.front().Binding();
     if (found->second != m_nodes.begin() &&
-        (!root.destination || root.destination->controlInstanceId != destination.controlInstanceId)) {
+        (!root || root->assignment.binding.controlInstanceId != destination.controlInstanceId)) {
         return false;
     }
-    found->second->destination = std::move(destination);
+    // 所有分配由调用方在发布前完成；这里只用无抛共享指针接管并销毁待绑定意图。
+    found->second->m_binding.emplace<std::shared_ptr<const TaskExecutionBinding>>(std::move(binding));
     return true;
 }
 bool TaskTree::CloseTask(const std::string& taskId)
 {
     const auto found = m_tasks.find(taskId);
-    if (found == m_tasks.end() || found->second->callsClosed || !found->second->destination) {
+    if (found == m_tasks.end() || found->second->callsClosed || !found->second->Binding()) {
         return false;
     }
     found->second->callsClosed = true;
@@ -87,7 +142,7 @@ bool TaskTree::CloseTask(const std::string& taskId)
 bool TaskTree::DiscardUnboundTask(const std::string& taskId)
 {
     const auto found = m_tasks.find(taskId);
-    if (found == m_tasks.end() || found->second == m_nodes.begin() || found->second->destination ||
+    if (found == m_tasks.end() || found->second == m_nodes.begin() || found->second->Binding() ||
         !found->second->m_children.empty()) {
         return false;
     }
@@ -111,7 +166,7 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateTask(const std::string& ta
         return TaskAdmissionFailure::kDeadline;
     }
     const auto node = Find(taskId);
-    if (node == End() || node->callsClosed || !node->destination) {
+    if (node == End() || node->callsClosed || !node->Binding()) {
         return TaskAdmissionFailure::kInvalidCaller;
     }
     if (now >= node->deadline) {
@@ -124,7 +179,7 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateCaller(const std::string& 
     if (const auto failure = ValidateTask(taskId, now)) {
         return failure;
     }
-    if (Find(taskId)->operation.kind != PluginOperationKind::kWorkflow) {
+    if (Find(taskId)->OperationKind() != PluginOperationKind::kWorkflow) {
         return TaskAdmissionFailure::kComputeCannotInvoke;
     }
     return std::nullopt;
@@ -149,7 +204,8 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateExecution(
         return failure;
     }
     const auto node = Find(taskId);
-    if (node->release != release || node->operation != operation) {
+    if (node->Release() != release || node->OperationName() != operation.name ||
+        node->OperationKind() != operation.kind) {
         return TaskAdmissionFailure::kReleaseMismatch;
     }
     return std::nullopt;
@@ -192,17 +248,15 @@ std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(Chil
     }
     ChildTaskAdmission admitted{taskId, *frozen};
     TaskNode node;
-    node.taskId = std::move(taskId);
-    node.requestId = std::move(requestId);
-    node.release = *frozen;
-    node.operation = std::move(operation);
+    node.m_taskId = std::move(taskId);
+    node.m_binding = TaskNode::PendingTask{std::move(requestId), *frozen, std::move(operation)};
     node.deadline = deadline;
     node.m_parent = parent;
     parent->m_children.reserve(parent->m_children.size() + 1);
     m_nodes.push_back(std::move(node));
     const auto child = std::prev(m_nodes.end());
     try {
-        m_tasks.emplace(child->taskId, child);
+        m_tasks.emplace(child->TaskId(), child);
     } catch (...) {
         m_nodes.erase(child);
         throw;
@@ -220,7 +274,7 @@ std::vector<std::string> TaskTree::Subtree(const std::string& taskId) const
     std::vector<std::string> result;
     for (std::size_t index = 0; index < pending.size(); ++index) {
         const auto node = pending[index];
-        result.push_back(node->taskId);
+        result.push_back(node->TaskId());
         pending.insert(pending.end(), node->m_children.begin(), node->m_children.end());
     }
     return result;
@@ -238,15 +292,15 @@ std::variant<std::vector<std::string>, TaskAdmissionFailure> TaskTree::CancelChi
     }
     std::vector<std::string> pending;
     for (const auto child : m_tasks.at(callerTaskId)->m_children) {
-        if (child->requestId == requestId) {
-            auto descendants = Subtree(child->taskId);
+        if (child->RequestId() == requestId) {
+            auto descendants = Subtree(child->TaskId());
             pending.insert(pending.end(), descendants.begin(), descendants.end());
         }
     }
     std::vector<std::string> bound;
     bound.reserve(pending.size());
     for (const auto& id : pending) {
-        if (m_tasks.at(id)->destination) {
+        if (m_tasks.at(id)->Binding()) {
             bound.push_back(id);
         }
     }
@@ -267,7 +321,7 @@ std::size_t TaskTree::CreatedTasks() const noexcept
 std::size_t TaskTree::OpenTasks() const noexcept
 {
     return static_cast<std::size_t>(std::count_if(m_nodes.begin(), m_nodes.end(), [](const TaskNode& node) {
-        return node.destination && !node.callsClosed;
+        return node.Binding() && !node.callsClosed;
     }));
 }
 }  // namespace dcp::platform

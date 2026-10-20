@@ -22,10 +22,12 @@ int main(int argc, char* argv[])
         }
         dcp::process::StartupReadiness readiness;
         const auto& path = command.configPath;
-        auto options = dcp::LoadPlatformOptions(path);
+        const dcp::YamlReader reader(path);
+        auto options = dcp::LoadPlatformOptions(reader);
+        const auto logging = dcp::log::LoadLogConfig(reader);
         const auto logFile = options.logFile;
         dcp::PlatformApp app(std::move(options));
-        dcp::log::Init(dcp::log::LoadLogConfig(dcp::YamlReader(path)), logFile);
+        dcp::log::Init(logging, logFile);
         std::string error;
         if (!app.Start(error)) {
             std::cerr << "Platform 启动失败：" << error << '\n';

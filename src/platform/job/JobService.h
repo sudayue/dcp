@@ -66,7 +66,7 @@ struct RootInvocationFailure
     JobFailureStage stage = JobFailureStage::kNone;
 };
 
-/** @brief 只有完整发布成功才返回；job.result 必有值，读取租约独立持有至实际消费尾部。 */
+/** @brief 只有完整发布成功才返回；JobRecord::Result() 必有值，读取租约独立持有至实际消费尾部。 */
 struct RootInvocationSuccess
 {
     JobRecord job;
@@ -93,7 +93,8 @@ public:
      * 精确合同的内部消费者使用此低层入口；公开根调用使用 InvokeRoot。
      */
     JobStartResult StartJob(PreparedRootCall prepared);
-    std::optional<JobRecord> GetJob(const std::string& jobId);
+    /** @brief 只读观察 Job 生命周期与结果；执行进度仍由 Task 维护，不在查询时回写。 */
+    std::optional<JobRecord> GetJob(const std::string& jobId) const;
     /** @brief 按取消、超时或停止原因终止整树，保留已终态；未知 Job 返回空，实际退出另行收敛。 */
     std::optional<JobRecord> CancelJob(
         const std::string& jobId,
