@@ -1099,28 +1099,4 @@ WorkflowRuntimeSnapshot WorkflowRuntime::Snapshot() const
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     return m_impl->snapshot;
 }
-bool WorkflowRuntime::SharesState(
-    const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown
-) const noexcept
-{
-    return m_impl->options.admission.get() == &admission && m_impl->activity.get() == &activity &&
-           m_impl->options.shutdown.get() == &shutdown;
-}
-bool WorkflowRuntime::Supports(const PluginDefinition& definition, const PluginCapabilities& capabilities) const
-{
-    if (capabilities.maxLiveSessions > m_impl->options.maxLiveSessions) {
-        return false;
-    }
-    for (const auto& capability : capabilities.enabledOperations) {
-        const auto* operation = FindPluginOperation(definition.operations, capability.operation);
-        if (operation && operation->kind == PluginOperationKind::kWorkflow &&
-            (capability.maxInputSize > m_impl->options.maxInputSize ||
-             capability.maxResultSize > m_impl->options.maxResultSize ||
-             capability.maxResultSize != m_impl->ResultLimit(capability.operation))) {
-            return false;
-        }
-    }
-    return true;
-}
-
 }  // namespace dcp::plugin

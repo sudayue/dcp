@@ -1,6 +1,6 @@
 /**
  * @file ComputeRuntime.h
- * @brief Plugin 进程有界异步计算运行时
+ * @brief 插件 execution 内部的有界计算机制，正式装配由 PluginRuntime 完成
  */
 
 #ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_COMPUTE_RUNTIME_H
@@ -19,7 +19,7 @@
 #include "RuntimeAdmission.h"
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionOutcome.h"
-#include "plugins/framework/PluginExecutor.h"
+#include "plugins/framework/api/PluginExecutor.h"
 #include "transport/TaskExecution.h"
 
 namespace dcp::plugin {
@@ -88,9 +88,6 @@ public:
     const PluginExecutionLimits& Limits() const noexcept;
     /** @brief 当前操作的实际固定结果上限；独立机制未配置该操作时使用总上限。 */
     std::size_t ResultLimit(std::string_view operation) const noexcept;
-    /** @brief 核对机制与统一入口借用同一实例的准入、活动与停止对象。 */
-    bool SharesState(const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown)
-        const noexcept;
     /** @brief 关闭新准入并请求结束排队及运行调用；不等待算法、通知捕获或退出报告释放。
      * 重复请求沿用共享停止信号的首次绝对期限，不延长等待预算。
      */

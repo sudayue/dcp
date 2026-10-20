@@ -123,8 +123,13 @@ dcp_add_gtest(dcp_plugin_process_options_test
 dcp_add_gtest(dcp_plugin_json_input_test
     MODULE plugin_framework LAYER unit
     SOURCES unit/JsonInputTest.cpp
-    LIBS dcp_plugin_runtime)
+    LIBS dcp_plugin_json_input)
 dcp_add_gtest(dcp_plugin_input_snapshot_writer_test
     MODULE plugin_framework LAYER integration
     SOURCES integration/InputSnapshotWriterTest.cpp
-    LIBS dcp_plugin_runtime dcp::log Threads::Threads)
+    LIBS dcp_plugin_input_snapshot dcp::log Threads::Threads)
+
+dcp_add_gtest(dcp_plugin_instance_setup_test
+    MODULE plugin_framework LAYER unit
+    SOURCES unit/PluginInstanceSetupTest.cpp
+    LIBS dcp_plugin_application)

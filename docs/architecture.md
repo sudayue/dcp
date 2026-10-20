@@ -177,7 +177,8 @@ Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v12--> Platform -
 | 位置 | 职责 |
 |---|---|
 | src/platform/application | 唯一进程装配与整代生命周期 |
-| src/platform/job | Job、结果、任务树及统一根/子调度 |
+| src/platform/job | Job 请求、排队、结果预留与发布 |
+| src/platform/task | 任务树、统一根/子调度及所属通信适配 |
 | src/platform/node | 节点目录、租约、登记会话及所属通信适配 |
 | src/platform/execution | 本机 任务绑定、准入、插件实例、转发与真实退出 |
 | src/platform/api | HTTP v4 适配与按职责直接查询 |
@@ -210,7 +211,10 @@ FastAcoustic 的单操作和 max_running=1 固定，实例不开放操作或并�
 - JobTable 维护作业纯值元数据；JobRegistry 维护完成权、取消、最终文件接收、原子提交及下载。
 - TaskTree 维护冻结发布、父子关系、绑定和作用域；TaskCoordinator 统一根/子选择、预留和退出信用。
   准备记录拥有绑定及预留，未转发放弃时归还；转发只能领取一次，取消不提前释放真实尾部。
-- PrepareRoot 先冻结根合同并计算结果预算，JobService 经 JobRegistry 真实预留结果空间后接纳任务树；TaskExecutionPort 是接管本地载荷的单个函数端口，装配本地或远端任务发布。
+- JobService::InvokeRoot拥有完整根用例：冻结合同、结果预留、任务树接纳、排队、等待、取消竞争和结果读取。
+  HTTP适配协议、传递断连信号、交接正文预算并持有真实发送租约，不组织上述业务步骤。
+- TaskPublication拥有出站流、准确节点通道及子流准备；ExecutionPublication拥有本机接纳、一次投递权与准确插件交付。
+  本地与RPC共用正式发布行为，入站RPC适配器各自拥有入站Relay，不作为本地业务调用入口。
 - NodeSession 管理登记、恢复、序号和退避，NodeControlClient 提供远程适配。
 - payload 管理本地正文，transport 管理绑定流和通信账本；共同模块不链接 Platform/插件装配。
 
@@ -226,7 +230,7 @@ cmake/DcpModules.cmake 声明所有生产源文件及公开/私有头的唯一�
 ### 准入和派发
 
 1. HTTP 适配层校验 URI 的 PluginId/operation 和唯一 Content-Type，拥有原始字节，并记录入口的绝对单调期限。
-2. PrepareRoot 在目录中确认至少一个实例支持完整输入，冻结发布与输出合同并计算根结果存储预算；预算不参与实例筛选，不向插件下发。
+2. JobService::InvokeRoot调用PrepareRoot，在目录中确认至少一个实例支持完整输入，冻结发布与输出合同并计算根结果存储预算；预算不参与实例筛选，不向插件下发。
 3. JobRegistry 在接纳前真实预留元数据名额、输出总额和磁盘水位；随后复核目录事实并接纳任务树，队列数量或字节满时回滚预留。
 4. Executor 保留有界待调度队列，逐轮尝试原子预留；计算或会话暂满的根任务保持 Pending，跳过它继续尝试其他目标。
    容量释放和目录变化合并唤醒，无可派发项时休眠。成功预留后才 MarkRunning、移动正文并交付，不为等待项创建执行线程。
@@ -305,8 +309,11 @@ PluginReservation；NodeExecutionService 在上游捕获和发起尾部退出后
 
 ### 插件统一执行入口及所有权
 
-插件框架按 application/execution/registration 组织。作者接口独立编译，不引用 RPC、数据库或内部账本。
-原计算运行时为 ComputeRuntime；PluginRuntime 拥有 Compute/Workflow 机制及同实例共享账本，统一业务流程：
+插件保留 framework 作为框架边界，按 api/application/execution/delivery/registration/input 组织。
+api 放置作者合同和 WorkflowContext 实现，不引用 RPC、数据库或内部账本；delivery 负责入站任务交付及 RPC。
+input 的 JSON 解析和输入快照分别编译为可选窄目标，核心运行机制不链接它们；具体插件不暴露 Platform 的 include 根。
+ComputeRuntime/WorkflowRuntime 仍是 execution 内的执行机制。PluginRuntime 接收作者执行器，唯一创建同实例共享的
+RuntimeAdmission、RuntimeActivity 和 ExecutionTracker，再注入两种机制，统一业务流程：
 
 ```text
 执行节点 ExecuteTask → PluginTaskDelivery（直接接纳、有界结果确认记录）
@@ -329,8 +336,8 @@ PluginRuntime 请求和 ComputeRuntime 调用分别拥有 RuntimeDrain 排空账
 因此最终报告仍在执行时，WaitStopped 不能宣告成功；每次等待继续使用首次停止的绝对期限。
 Drained 记录只有在上游确认后才能回收，报告失败由 ExecutionTracker 拥有的后台线程重试，
 不重新执行业务。无业务输入的借用也必须归还退出租约，报告排空等待同时核对所有记录的真实退出。
-统一入口核对注入的 Compute/Workflow 使用相同 admission/activity/shutdown，实际容量支持冻结广告。
-PluginRuntime 只有机制与共享账本的装配入口，任务统一经 PrepareTask/Task::Execute 提交，完成交付 TaskOutcome。
+统一入口内部装配 Compute/Workflow，保证二者使用同一 admission/activity/shutdown，实际容量支持冻结广告。
+任务统一经 PrepareTask/Task::Execute 提交，完成交付 TaskOutcome；机制仍保留自身的独立测试入口。
 接收前的 preparedSessionLease 同时预留逻辑名额和输入额度，机制取得后不重复准入；文件读取的内存副本另行计费。
 ExecutionTracker 只索引任务记录，不通过弱引用表查询退出租约；请求与通信捕获直接共享租约到真实尾部。
 退出租约只保存 taskId 和报告所需节点身份，rootTaskId 留在执行绑定和作者只读上下文中。
@@ -347,8 +354,13 @@ kind 选择 Compute/Workflow 机制，enabledOperations 约束实例实际能力
 CallBatch 将每个子调用的结果、阶段和保留字节放在同一槽位，在锁外消费结果。
 父会话独占取消责任，异步回复只保活 Replies，不持有取消闭包，避免客户端与回复状态形成拥有环。
 
-PluginHostGeneration 拥有整代执行器、动态库、运行机制、RPC、数据、客户端和登记会话。
+PluginHostGeneration 拥有整代运行机制、数据、连接、任务端点和收尾线程；运行机制接管作者执行器及其动态库。
+PreparePluginInstance按实际enabledOperations一次派生PluginInstanceConfiguration；完整发布定义与实际启用能力分别保留。
+PluginHostGeneration直接拥有出站TaskInvocationClient与RegistrationSession；HostStatus从同一配置只读投影，不保存另一份策略。
+PluginTaskEndpoint拥有入站交付、RPC服务和Server，只在完整服务组启动后公布READY。端点后构造、先析构，运行机制与报告连接保留到真实尾部结束。
 停止先关闭业务准入并请求取消，在同一首次期限内等待真实借用；失败保留整代并拒绝重启。
+PluginRuntime在算法、请求捕获和退出报告排空后执行作者资源排空钩子，随后才允许销毁执行器与动态库。
+未启用的Workflow不创建机制、不要求节点连接，也不增加活动窗口或逻辑会话预算。
 状态/取消/退出报告能力保留到相关排空阶段结束，析构未排空时在任何组件析构之前失败退出。
 RegistrationSession 只维护冻结身份和能力的登记恢复；ResolvePluginRelease 由独立窄目标编译，每次调用只读查询静态 plugin.db，不维护解析器对象。
 
@@ -373,7 +385,7 @@ PluginTaskDelivery 在登记公布前启动，接收端先就绪，避免节点�
 
 PluginExecutor 的唯一内部执行接口是同步 `Execute(request, context)`。
 请求在调用期间借用，返回结果拥有载荷；异常在 Runtime 边界隔离。
-PluginHostApp 协调独立启动/停止尝试，PluginHostGeneration 组合加载器、Runtime、RPC 与登记会话，
+PluginHostApp 协调独立启动/停止尝试，PluginHostGeneration 组合加载器、Runtime、节点连接与任务端点，
 负责失败回滚和停止排空；通信收尾线程随整代保留，并发 Stop 等待所参与尝试的完成事实。
 PluginProcessMain 维护两种正式进程的公共配置混用规则、日志/信号和退出保障；
 具体 Main 选择实现并保留 inspect/verify/describe_config，ModelContract 统一 Model 操作及 JSON 编码。
@@ -492,13 +504,17 @@ KillMode=mixed，启动/停止外层期限分别 150/90 秒；看门狗自身也
 PlatformApp 只维护整代所有权、准入事实及并发 Start/Close/Stop 协调；PlatformGeneration 维护公共数据资源、
 RPC server 与跨能力绑定及排空顺序。ControlRuntime 完整拥有控制侧节点、任务协调、Job/结果、HTTP 和投影；
 ExecutionRuntime 完整拥有插件目录/客户端、本机执行及节点会话，execution 角色另拥有远端控制客户端和子调用代理。
-能力对象留在 application 装配目标，内部必要组件直接拥有。PlatformGeneration 用 variant 拥有一个完整的
+ControlRuntime直接拥有正式目录、投影、任务发布/协调、Job和HTTP组件；不建立五个纯转发Runtime包装。
+所有通知接收者完整构造后才绑定；NodeService扫描运行时禁止更换目录通知。
+节点目录停止并清除容量通知后，才允许任务/Job/投影接收者释放；部分构造失败由 RAII 释放已建立的投影所有权。
+MakeLocalExecutionPorts 在 control-only 返回回调前拒绝误用。能力对象留在 application 装配目标。PlatformGeneration 用 variant 拥有一个完整的
 control、execution 或 combined 角色；准备期间的空状态仅表示角色尚未构造完成。combined 直接组合执行与
-控制能力，控制端仅借用同一 ExecutionRuntime 组合，不能半配置本机执行和发布端口。
+控制能力，双方通过完整LocalExecutionPorts/ExecutionControlPorts借用具体正式能力，不借整个对方Runtime。
 构造时完成本地端口绑定；完整角色进入整代所有权后才注册 RPC，注册失败仍保留所有服务借用。
 三角色各自完整表达启动与排空顺序，生命周期不逐项判断可空能力；缺失能力仅在查询时返回既有默认值。
 combined 的共享 WorkflowService 与 ExecutionReportService 由两个独立的单继承适配器组成，单次注册，
-按调用/取消的来源身份和报告的准确任务来源借用 ControlRuntime 或 ExecutionRuntime 的正式 RPC 适配器。
+CombinedTaskRpc属于独立dcp_platform_role_rpc协议目标，按调用/取消来源及准确报告归属选择正式RPC处理器。
+Generation不解释protobuf字段；共享适配器仅借用生成服务接口和准确归属查询端口。
 共享服务所有者使用组合，仅协议适配器实现对应的生成服务基类。适配器只负责来源分发；绑定校验、状态、
 完成权和业务仍由所属组件维护，单角色继续直接注册本角色服务。
 PlatformGeneration 首次停止冻结绝对期限，并拥有完整收尾线程。Job、任务树、执行、RPC/HTTP、会话和投影
@@ -641,9 +657,9 @@ TaskInvocationRpcSupport 构造时固定实例身份及授权端口，单次方�
 维护共同协议格式、请求关联与一次回复；授权仍由 TaskCoordinator/NodeExecutionService 决定。
 本机节点绑定父作用域校验，控制端由 TaskCoordinator 的子调用入口校验；异步回复不借用原请求或适配对象。
 
-NodeSession 拥有登记身份、容量、心跳及恢复；NodeControlClient 仅拥有控制地址和 RPC/connect 期限。
+NodeSession拥有登记身份、容量、心跳及恢复；NodeSessionOptions/Ports归NodeTypes值合同，NodeControlClient仅拥有控制地址和RPC/connect期限，不依赖会话实现。
 application 从代码中的默认策略装配会话与通信期限；YAML 只提供 control_endpoint 等部署参数。
-HTTP 的任务、数据、结果存储和投影健康通过所属对象只读端口获取，同步完整结果仍由 JobService/Registry 校验。
+HTTP的任务、数据、结果存储和投影健康通过所属对象只读端口获取，完整根调用及同步结果由JobService/Registry处理。
 
 ## 共同运行能力与专用通信边界
 
@@ -694,7 +710,7 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 10 保留加载侧 adapter、
 组合身份和实际发布信息；运维投影格式 10 保存实时实例和操作编码，默认使用 platform_runtime_v10.db。
 
-根调用准备由 Platform 的 NodeService/NodeDirectory 维护：PrepareRoot 在同一同步边界和时间点
+完整根调用由JobService::InvokeRoot维护；目录准备规则由NodeService/NodeDirectory负责：PrepareRoot 在同一同步边界和时间点
 选择最高在线发布、默认操作及支持输入的实例，并计算平台根结果所需存储预算。PreparedRootCall 保持同一冻结表和绝对期限，
 JobRegistry 按该预算执行真实存储预留，Job 不再次解析公开入口；结果预留之后及实际派发前分别复核可变目录事实和实例槽位。
 

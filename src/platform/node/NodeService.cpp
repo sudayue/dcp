@@ -50,6 +50,18 @@ void NodeService::SetCapacityChanged(std::function<void()> notify)
     m_owner->capacityChanged = std::move(notify);
 }
 
+void NodeService::ConfigureNotifications(
+    std::function<void(const NodeSessionIdentity&)> removed, std::function<void()> changed
+)
+{
+    std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
+    if (m_sweepStarted) {
+        throw std::logic_error("节点目录运行时不能更换通知接收者");
+    }
+    m_options.sessionRemovedCallback = std::move(removed);
+    m_options.directoryChangedCallback = std::move(changed);
+}
+
 bool NodeService::Start()
 {
     std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);

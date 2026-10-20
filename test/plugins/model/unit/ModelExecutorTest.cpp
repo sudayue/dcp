@@ -334,25 +334,24 @@ TEST_F(ModelExecutorTest, RuntimeRejectsUnsupportedOperationBeforeActualModelExe
     compute.maxQueued = 0;
     compute.maxQueuedSize = 0;
     PluginRuntimeOptions options;
-    options.instanceId = compute.instanceId;
-    auto& definition = options.advertisement.definition;
+    options.configuration.instanceId = compute.instanceId;
+    auto& definition = options.configuration.advertisement.definition;
     definition.release = {"model.propogation.1", "1.5"};
     definition.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     definition.limits = {1, 0, 0, package->maxPayloadSize, package->maxResultSize};
-    options.advertisement.capabilities = {{{"model.invoke", package->maxPayloadSize, package->maxResultSize}}, 1};
-    ASSERT_FALSE(options.advertisement.Validate());
-    options.executions = std::make_shared<ExecutionTracker>();
-    options.admission = std::make_shared<RuntimeAdmission>(1, package->maxPayloadSize);
-    options.activity = std::make_shared<RuntimeActivity>(1);
+    options.configuration.advertisement.capabilities = {
+        {{"model.invoke", package->maxPayloadSize, package->maxResultSize}}, 1
+    };
+    ASSERT_FALSE(options.configuration.advertisement.Validate());
+    options.configuration.limits = definition.limits;
+    options.configuration.maxRetainedInputSize = package->maxPayloadSize;
+    options.configuration.executionTimeout = compute.executionTimeout;
     options.shutdown = compute.shutdown;
     options.authorize = [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; };
-    compute.admission = options.admission;
-    compute.activity = options.activity;
-    compute.enabledOperations = options.advertisement.capabilities.enabledOperations;
-    PluginRuntime runtime(std::make_unique<ComputeRuntime>(std::move(executor), compute), nullptr, options);
+    PluginRuntime runtime(std::move(executor), nullptr, options);
     execution_contract::ExecutionAssignment metadata;
     metadata.selection = {definition.release, "acoustic.tl.section"};
-    metadata.binding = {"task", "task", "control", "node", options.instanceId};
+    metadata.binding = {"task", "task", "control", "node", options.configuration.instanceId};
     metadata.requestId = "unsupported-operation";
     const auto prepared =
         runtime.PrepareTask(std::move(metadata), 2, std::chrono::steady_clock::now() + std::chrono::seconds(2));

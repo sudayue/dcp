@@ -13,7 +13,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "job/JobService.h"
 #include "node/NodeService.h"
@@ -167,20 +166,66 @@ GatewayHttpResponse JobFailure(const JobRecord& record)
     return InvocationError(record, status, std::move(error));
 }
 
+GatewayHttpResponse RootInvocationError(const RootInvocationFailure& failure)
+{
+    if (failure.code == RootInvocationFailureCode::kExecution && failure.job) {
+        return JobFailure(*failure.job);
+    }
+    int status = 500;
+    std::string_view code = "internal_error";
+    switch (failure.code) {
+        case RootInvocationFailureCode::kInvalidArgument:
+            status = 400;
+            code = "invalid_argument";
+            break;
+        case RootInvocationFailureCode::kNotFound:
+            status = 404;
+            code = "not_found";
+            break;
+        case RootInvocationFailureCode::kUnavailable:
+            status = 503;
+            code = "resource_exhausted";
+            break;
+        case RootInvocationFailureCode::kEncodingMismatch:
+            status = 415;
+            code = "unsupported_media_type";
+            break;
+        case RootInvocationFailureCode::kStorage:
+            status = failure.job ? 500 : 503;
+            code = "storage_error";
+            break;
+        case RootInvocationFailureCode::kCancelled:
+            status = 503;
+            code = "cancelled";
+            break;
+        case RootInvocationFailureCode::kInternal:
+        case RootInvocationFailureCode::kExecution:
+            break;
+    }
+    if (!failure.job) {
+        return Error(status, std::string(code), failure.message);
+    }
+    Json error{
+        {"code", code},
+        {"message", failure.message},
+        {"stage", FailureStageName(failure.stage)},
+        {"execution_may_continue", failure.job->executionMayContinue}
+    };
+    return InvocationError(*failure.job, status, std::move(error));
+}
+
 }  // namespace
 
 HttpGateway::HttpGateway(
-    NodeService& nodes, JobService& jobs, HttpGatewayQueries queries, std::chrono::milliseconds timeout,
-    std::size_t maxResultSize
+    NodeService& nodes, JobService& jobs, HttpGatewayQueries queries, std::chrono::milliseconds timeout
 )
     : m_nodeService(nodes)
     , m_jobService(jobs)
     , m_queries(std::move(queries))
     , m_timeout(timeout)
-    , m_maxResultSize(maxResultSize)
 {
-    if (timeout.count() <= 0 || maxResultSize == 0) {
-        throw std::invalid_argument("HTTP 调用期限和结果上限必须为正数");
+    if (timeout.count() <= 0) {
+        throw std::invalid_argument("HTTP 调用期限必须为正数");
     }
 }
 GatewayHttpResponse HttpGateway::Handle(GatewayHttpRequest request)
@@ -267,126 +312,19 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
     if (!request.inputEncoding) {
         return Error(400, "invalid_argument", "提交缺少输入编码");
     }
-    auto selection =
-        m_nodeService.PrepareRoot(request.route.pluginId, *request.inputEncoding, request.body.size(), m_maxResultSize);
-    if (const auto* failure = std::get_if<RootSelectionFailure>(&selection)) {
-        switch (*failure) {
-            case RootSelectionFailure::kReleaseNotFound:
-                return Error(404, "not_found", "没有该插件的在线发布");
-            case RootSelectionFailure::kNoDefaultOperation:
-                return Error(400, "invalid_argument", "最高在线发布没有可确定的默认计算入口");
-            case RootSelectionFailure::kCapacityUnsupported:
-                return Error(503, "resource_exhausted", "最高在线发布的操作未启用或不支持输入容量");
-            case RootSelectionFailure::kEncodingMismatch:
-                return Error(415, "unsupported_media_type", "Content-Type 与操作输入编码不匹配");
-        }
+    RootInvocationRequest invocation{request.route.pluginId,           *request.inputEncoding,
+                                     std::move(request.body),          request.receivedAt + m_timeout,
+                                     std::move(request.stopRequested), std::move(request.inputTransferred)};
+    auto result = m_jobService.InvokeRoot(std::move(invocation));
+    if (const auto* failure = std::get_if<RootInvocationFailure>(&result)) {
+        return RootInvocationError(*failure);
     }
-    PreparedRootCall prepared;
-    prepared.selected = std::get<RootSelection>(std::move(selection));
-    prepared.requestId = GenerateUuidV4();
-    prepared.inputData = std::move(request.body);
-    prepared.deadline = request.receivedAt + m_timeout;
-    return ExecuteInvocation(std::move(prepared), request);
-}
-
-GatewayHttpResponse HttpGateway::ExecuteInvocation(PreparedRootCall prepared, GatewayHttpRequest& request)
-{
-    if (request.stopRequested && request.stopRequested()) {
-        return Error(503, "cancelled", "HTTP 请求已断连或正在停止，未接纳计算");
-    }
-    const auto deadline = prepared.deadline;
-    const auto started = m_jobService.StartJob(std::move(prepared));
-    // StartJob 已接管正文或销毁接纳失败的输入；同步等待只占入口许可，不再重复预留正文。
-    if (request.inputTransferred) {
-        request.inputTransferred();
-    }
-    if (started.code != JobStartCode::kOk) {
-        switch (started.code) {
-            case JobStartCode::kInvalidArgument:
-                return Error(400, "invalid_argument", started.message);
-            case JobStartCode::kNotFound:
-                return Error(404, "not_found", started.message);
-            case JobStartCode::kUnavailable:
-                return Error(503, "resource_exhausted", started.message);
-            case JobStartCode::kStorageError:
-                return Error(503, "storage_error", started.message);
-            case JobStartCode::kInternalError:
-                return Error(500, "internal_error", started.message);
-            case JobStartCode::kOk:
-                break;
-        }
-    }
-    try {
-        auto waited = m_jobService.WaitForCompletion(started.jobId, deadline, request.stopRequested);
-        const auto* failure = std::get_if<JobWaitFailure>(&waited);
-        if (!failure) {
-            const auto& record = std::get<JobRecord>(waited);
-            if (record.state != JobState::kSucceeded) {
-                return JobFailure(record);
-            }
-            return ReadResult(record);
-        }
-        const auto reason =
-            failure->code == JobWaitCode::kTimedOut ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
-        const auto cancelled = m_jobService.CancelJob(started.jobId, reason);
-        if (!cancelled) {
-            return Error(500, "internal_error", failure->message);
-        }
-        if (cancelled->state != JobState::kSucceeded) {
-            return JobFailure(*cancelled);
-        }
-        if (reason == ExecutionCode::kTimeout) {
-            return ReadResult(*cancelled);
-        }
-        Json error{
-            {"code", "cancelled"},
-            {"message", "HTTP 同步等待已断连或正在停止"},
-            {"stage", "cancellation"},
-            {"execution_may_continue", false}
-        };
-        return InvocationError(*cancelled, 503, std::move(error));
-    } catch (...) {
-        // HTTP 处理失败也撤销整树；逻辑取消不授权提前释放实际执行资源。
-        const auto cancelled = m_jobService.CancelJob(started.jobId);
-        if (cancelled) {
-            Json error{
-                {"code", "internal_error"},
-                {"message", "HTTP 同步调用处理失败"},
-                {"stage", "shutdown"},
-                {"execution_may_continue", cancelled->executionMayContinue}
-            };
-            return InvocationError(*cancelled, 500, std::move(error));
-        }
-        throw;
-    }
-}
-
-GatewayHttpResponse HttpGateway::ReadResult(const JobRecord& record)
-{
-    auto read = m_jobService.GetResult(record.jobId);
-    if (const auto* failure = std::get_if<JobResultFailure>(&read)) {
-        const bool unavailable = failure->code == JobResultCode::kUnavailable;
-        const auto status = unavailable ? 503 : 500;
-        const auto code = unavailable ? "resource_exhausted" : "storage_error";
-        Json error{
-            {"code", code}, {"message", failure->message}, {"stage", "storage"}, {"execution_may_continue", false}
-        };
-        return InvocationError(record, status, std::move(error));
-    }
-    if (!record.result) {
-        Json error{
-            {"code", "storage_error"},
-            {"message", "成功 Job 缺少结果元数据"},
-            {"stage", "storage"},
-            {"execution_may_continue", false}
-        };
-        return InvocationError(record, 500, std::move(error));
-    }
-    const auto& result = *record.result;
+    auto success = std::get<RootInvocationSuccess>(std::move(result));
     GatewayHttpResponse response;
-    response.contentType = ContentType(result.encoding);
-    response.invocation = HttpInvocationContext{record.jobId, record.requestId};
-    response.result = std::make_unique<JobResultLease>(std::get<JobResultLease>(std::move(read)));
+    // 成功结果已由 JobRegistry 核对冻结输出编码，HTTP 直接投影同一合同。
+    response.contentType = ContentType(success.job.expectedOutputEncoding);
+    response.invocation = HttpInvocationContext{success.job.jobId, success.job.requestId};
+    response.result = std::make_unique<JobResultLease>(std::move(success.result));
     return response;
 }
 GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)

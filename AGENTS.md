@@ -33,7 +33,8 @@ Platform(combined) <--Claim/Report v12-- Plugin Process
 | 位置 | 职责与阅读入口 |
 |---|---|
 | `src/platform/application/` | 唯一 PlatformApp，装配 combined/control/execution |
-| `src/platform/job/` | Job、结果与任务树；统一根/子目标预留和执行协调 |
+| `src/platform/job/` | Job 请求、排队、结果预留与发布；单向调用 Task |
+| `src/platform/task/` | 任务树、统一根/子目标预留、执行协调及所属通信适配 |
 | `src/platform/node/` | 节点目录、租约、登记会话及所属通信适配 |
 | `src/platform/execution/` | 本机准入、scope、插件目录、转发和真实退出 |
 | `src/platform/api/`、`projection/` | HTTP v4；非权威运维快照投影 |

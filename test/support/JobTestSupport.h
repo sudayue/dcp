@@ -8,7 +8,7 @@
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionOutcome.h"
 #include "contracts/PluginContract.h"
-#include "platform/job/TaskTypes.h"
+#include "platform/job/JobTypes.h"
 
 namespace dcp::test {
 inline PluginDefinition MakeJobDescriptor()

@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "JobTypes.h"
-#include "TaskTypes.h"
 #include "contracts/ExecutionState.h"
 
 namespace dcp {

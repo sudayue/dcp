@@ -19,10 +19,10 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/delivery/PluginRuntimeRpc.h"
+#include "plugins/framework/delivery/PluginTaskDelivery.h"
+#include "plugins/framework/delivery/PluginTaskRpcBinding.h"
 #include "plugins/framework/execution/PluginRuntime.h"
-#include "plugins/framework/execution/PluginRuntimeRpc.h"
-#include "plugins/framework/execution/PluginTaskDelivery.h"
-#include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/DirectDeliveryNode.h"
 #include "support/ExecutionFixture.h"
 #include "support/ScopeExit.h"
@@ -104,34 +104,25 @@ protected:
         }
         m_shutdown = std::make_shared<PluginShutdown>();
         m_node->maxResultSize = resultLimit;
-        ComputeRuntimeOptions options;
-        options.instanceId = m_instance;
-        options.maxRunning = 1;
-        options.maxQueued = 1;
-        options.maxQueuedSize = m_descriptor.limits.maxQueuedSize;
-        options.maxPayloadSize = m_descriptor.limits.maxInputSize;
-        options.maxResultSize = m_descriptor.limits.maxResultSize;
-        options.shutdown = m_shutdown;
-        options.executionTimeout = 0ms;
         PluginRuntimeOptions runtime;
-        runtime.advertisement.definition = m_descriptor;
-        runtime.instanceId = m_instance;
-        runtime.instanceName = "直接交付测试";
-        runtime.advertisement.capabilities.maxRunning = options.maxRunning;
-        runtime.advertisement.capabilities.maxLiveSessions = 2;
-        runtime.advertisement.capabilities.enabledOperations = {{"echo.copy", options.maxPayloadSize, resultLimit}};
-        options.enabledOperations = runtime.advertisement.capabilities.enabledOperations;
-        runtime.executions = std::make_shared<ExecutionTracker>();
-        runtime.admission = std::make_shared<RuntimeAdmission>(2, 8 * payload::kChunkBytes);
-        runtime.activity = std::make_shared<RuntimeActivity>(1);
+        runtime.configuration.advertisement.definition = m_descriptor;
+        runtime.configuration.instanceId = m_instance;
+        runtime.configuration.instanceName = "直接交付测试";
+        runtime.configuration.limits = m_descriptor.limits;
+        runtime.configuration.executionTimeout = 0ms;
+        runtime.configuration.advertisement.capabilities.maxRunning = runtime.configuration.limits.maxRunning;
+        runtime.configuration.advertisement.capabilities.maxLiveSessions = 2;
+        runtime.configuration.advertisement.capabilities.enabledOperations = {
+            {"echo.copy", runtime.configuration.limits.maxInputSize, resultLimit}
+        };
+        runtime.configuration.maxRetainedInputSize = 8 * payload::kChunkBytes;
         runtime.shutdown = m_shutdown;
         runtime.authorize = [client = m_client](
                                 const execution_contract::ExecutionReference& reference, auto& deadline
                             ) { return client->ClaimExecution(reference, deadline); };
-        options.admission = runtime.admission;
-        options.activity = runtime.activity;
-        auto compute = std::make_unique<ComputeRuntime>(std::make_unique<DeliveryExecutor>(m_calls, m_gate), options);
-        m_runtime = std::make_unique<PluginRuntime>(std::move(compute), nullptr, std::move(runtime));
+        m_runtime = std::make_unique<PluginRuntime>(
+            std::make_unique<DeliveryExecutor>(m_calls, m_gate), nullptr, std::move(runtime)
+        );
     }
     void TearDown() override
     {

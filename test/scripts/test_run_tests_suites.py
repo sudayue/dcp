@@ -250,11 +250,11 @@ class SuiteContractTest(unittest.TestCase):
             self.assertEqual(hits, [], f"{relative}: {hits}")
 
     def test_current_task_coordinator_is_documented_and_built(self) -> None:
-        runtime = self.source_dir / "src/platform/job/TaskCoordinator.cpp"
+        runtime = self.source_dir / "src/platform/task/TaskCoordinator.cpp"
         self.assertTrue(runtime.is_file())
         cmake = (self.source_dir / "src/platform/CMakeLists.txt").read_text(encoding="utf-8")
         architecture = (self.source_dir / "docs/architecture.md").read_text(encoding="utf-8")
-        self.assertIn("job/TaskCoordinator.cpp", cmake)
+        self.assertIn("task/TaskCoordinator.cpp", cmake)
         self.assertIn("TaskCoordinator", architecture)
 
 

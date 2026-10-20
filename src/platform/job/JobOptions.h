@@ -26,6 +26,8 @@ struct JobServiceOptions
     JobExecutorOptions executor;
     /// 单次根输入上限，单位字节。
     std::size_t maxPayloadSize = 16 * 1024 * 1024;
+    /// 根结果预留上限，装配与结果存储的单文件上限保持一致，单位字节。
+    std::size_t maxResultSize = 128 * 1024 * 1024;
 };
 }  // namespace dcp
 

@@ -5,12 +5,14 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <variant>
 
 #include "ComputeRuntime.h"
 #include "ExecutionTracker.h"
+#include "PluginInstanceConfiguration.h"
 #include "RuntimeDrain.h"
 #include "WorkflowRuntime.h"
 #include "contracts/ExecutionCall.h"
@@ -21,9 +23,7 @@
 namespace dcp::plugin {
 struct PluginRuntimeOptions
 {
-    PluginAdvertisement advertisement;
-    std::string instanceId;
-    std::string instanceName;
+    PluginInstanceConfiguration configuration;
     /** @brief 完整输入接管后领取一次执行权；空值为成功，非空为明确失败。
      * deadline 只能缩短原绝对期限；响应丢失只查询同一任务的原授权，不重新领取或重执行。
      * 恢复原授权成功也不刷新期限。回调在运行时锁外执行，不得等待本任务自身排空。
@@ -32,11 +32,15 @@ struct PluginRuntimeOptions
         execution_contract::
             ExecutionOutcome>(const execution_contract::ExecutionReference&, std::chrono::steady_clock::time_point&)>
         authorize;
-    std::shared_ptr<ExecutionTracker> executions;
-    std::shared_ptr<RuntimeAdmission> admission;
-    std::shared_ptr<RuntimeActivity> activity;
+    /// 出站子调用和退出报告端口；捕获须覆盖运行时及报告真实尾部。
+    decltype(WorkflowRuntimeOptions::invokeTask) invokeTask;
+    std::function<bool(execution_contract::ExecutionState, const std::string&)> reportExit;
     std::shared_ptr<PluginShutdown> shutdown;
     std::shared_ptr<storage::FileStore> files;
+    /** @brief 与执行器共享拥有后台资源的有界排空操作；不得借用执行器裸指针或反向拥有运行时。
+     * 在算法、请求及报告排空后调用，失败保留本入口和执行器，重试沿用首次绝对期限。
+     */
+    std::function<bool(std::chrono::steady_clock::time_point)> drainOwnedResources;
 };
 
 struct PluginRuntimeSnapshot
@@ -82,11 +86,12 @@ public:
         execution_contract::ExecutionAssignment metadata, std::size_t inputSize,
         std::chrono::steady_clock::time_point deadline
     );
-    /** @brief 接管运行机制；options 的冻结广告及实例身份已在宿主装配入口接纳。
-     * 核对机制与广告的实际容量、同一实例及共享账本关系。
+    /** @brief 接管作者执行器并建立实例唯一的准入、活动和退出账本，再装配 Compute/Workflow。
+     * options 的冻结广告及实例身份已在宿主装配入口接纳；各机制只借用同一组实例状态。
      */
     PluginRuntime(
-        std::unique_ptr<ComputeRuntime> compute, std::unique_ptr<WorkflowRuntime> workflow, PluginRuntimeOptions options
+        std::unique_ptr<PluginExecutor> compute, std::unique_ptr<PluginWorkflowExecutor> workflow,
+        PluginRuntimeOptions options
     );
     ~PluginRuntime();
     PluginRuntime(const PluginRuntime&) = delete;
@@ -94,6 +99,7 @@ public:
 
     bool Cancel(const std::string& taskId, execution_contract::ExecutionCode reason);
     std::optional<execution_contract::ExecutionState> Find(const std::string& taskId) const;
+    const PluginInstanceConfiguration& Configuration() const noexcept;
     const PluginAdvertisement& Advertisement() const noexcept;
     const std::string& InstanceId() const noexcept;
     const std::string& InstanceName() const noexcept;
@@ -114,11 +120,15 @@ private:
         std::size_t inputSize, std::chrono::steady_clock::time_point deadline
     );
     void DispatchInput(const std::shared_ptr<Request>& request, payload::Payload input);
-    void ValidateMechanisms() const;
+    PluginRuntimeOptions m_options;
+    std::shared_ptr<RuntimeAdmission> m_admission;
+    std::shared_ptr<RuntimeActivity> m_activity;
+    std::shared_ptr<ExecutionTracker> m_executions;
     std::unique_ptr<ComputeRuntime> m_compute;
     std::unique_ptr<WorkflowRuntime> m_workflow;
-    PluginRuntimeOptions m_options;
     RuntimeDrain m_drain;
+    std::mutex m_stopMutex;
+    bool m_ownedResourcesDrained = false;
 };
 }  // namespace dcp::plugin
 #endif

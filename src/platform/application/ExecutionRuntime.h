@@ -6,10 +6,13 @@
 #include <string>
 #include <vector>
 
+#include "CombinedTaskRpc.h"
+#include "ExecutionPorts.h"
 #include "PlatformOptions.h"
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionState.h"
 #include "execution/ExecutionControlClient.h"
+#include "execution/ExecutionPublication.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginDirectory.h"
@@ -25,17 +28,6 @@ class Server;
 }
 namespace dcp {
 
-/** @brief 同一控制端提供的登记、授权、执行报告和子调用能力；借用覆盖整代排空。 */
-struct ExecutionControlPorts
-{
-    NodeSessionPorts registration;
-    std::function<std::string()> controlIdentity;
-    TaskBindingConfirmer authorize;
-    NodeExecutionService::ExecutionReportPort report;
-    PluginInvocationRpc::PrepareChildStream prepareChildStream;
-    std::function<bool(const std::string&, const std::string&)> cancelChild;
-};
-
 /** @brief application 内部的执行能力组合；先绑定控制端，随后才允许启动或注册 RPC 服务。
  * 所有方法由整代所有者串行调用。任务和端口的借用覆盖真实排空，停止失败时必须保留本对象。
  */
@@ -50,7 +42,7 @@ public:
     void BindRemoteControl(const PlatformOptions& options);
     void RegisterServices(brpc::Server& server, bool registerSharedTaskServices = true);
     /** @brief 控制绑定完成后的装配借用，寿命覆盖整代通信排空。 */
-    PluginInvocationRpc& TaskTransport() noexcept;
+    TaskRpcHandlers SharedTaskHandlers() noexcept;
     void StartPlugins();
     void StartTasks();
     void SetReady();
@@ -66,7 +58,7 @@ public:
     /** @brief 装配借用；调用方不得在绑定完成及启动前执行任务。 */
     NodeExecutionService& Tasks() noexcept;
     /** @brief combined 的进程内转发装配借用，寿命覆盖控制任务及全部流尾部。 */
-    NodeExecutionRpc& PublicationTransport() noexcept;
+    LocalExecutionPorts MakeLocalPorts();
     /** @brief 远端控制绑定的生产者解析端口；本地控制角色由控制能力提供解析。 */
     std::size_t PluginChannelCount() const;
     std::vector<execution_contract::ExecutionState> ExecutionStates() const;
@@ -88,6 +80,7 @@ private:
     PluginService m_pluginService;
     NodeExecutionService m_tasks;
     PluginRegistrationRpc m_registrationRpc;
+    ExecutionPublication m_publication;
     NodeExecutionRpc m_executionRpc;
     std::unique_ptr<PluginInvocationRpc> m_childRpc;
 };

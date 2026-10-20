@@ -4,7 +4,7 @@
 
 #include <gtest/gtest.h>
 
-#include "plugins/framework/execution/JsonInput.h"
+#include "plugins/framework/input/JsonInput.h"
 
 namespace dcp::plugin {
 namespace {

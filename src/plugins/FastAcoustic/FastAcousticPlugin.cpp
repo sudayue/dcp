@@ -19,8 +19,8 @@
 #include "ThreadPool.h"
 #include "infra/log/Log.h"
 #include "plugins/framework/application/PluginHostApp.h"
-#include "plugins/framework/execution/InputSnapshotWriter.h"
-#include "plugins/framework/execution/JsonInput.h"
+#include "plugins/framework/input/InputSnapshotWriter.h"
+#include "plugins/framework/input/JsonInput.h"
 
 namespace dcp::fast_acoustic_plugin {
 namespace {
@@ -283,28 +283,42 @@ struct Timings
     }
 };
 
+// 执行器和排空操作共享拥有同一组后台资源，排空不再借用执行器地址。
+struct ExecutorResources final
+{
+    explicit ExecutorResources(const Configuration& configuration)
+        : threadPool(configuration.solverThreads)
+        , snapshots(MakeSnapshotOptions(configuration))
+    {
+    }
+    bool Drain(std::chrono::steady_clock::time_point deadline)
+    {
+        const bool poolDrained = threadPool.CloseAndDrainUntil(deadline);
+        const bool snapshotsDrained = snapshots.Drain(deadline);
+        return poolDrained && snapshotsDrained;
+    }
+    ThreadPool threadPool;
+    InputSnapshotWriter snapshots;
+};
+
 /** @brief 单断面 Compute；正式入口已校对选择及固定输入预算，这里负责业务解析、工作内存、求解与编码。 */
 class Executor final : public PluginExecutor
 {
 public:
-    explicit Executor(Configuration configuration);
+    Executor(Configuration configuration, std::shared_ptr<ExecutorResources> resources);
     ~Executor() override;
     ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override;
-    /** @brief Runtime 实际退出后关闭池及 IO；失败时本代对象须继续保活。 */
-    bool Drain(std::chrono::steady_clock::time_point deadline);
 
 private:
     Configuration m_configuration;
-    std::unique_ptr<ThreadPool> m_threadPool;
-    InputSnapshotWriter m_snapshots;
+    std::shared_ptr<ExecutorResources> m_resources;
     std::mutex m_executionMutex;
 };
 
-Executor::Executor(Configuration configuration)
+Executor::Executor(Configuration configuration, std::shared_ptr<ExecutorResources> resources)
     : m_configuration(std::move(configuration))
-    , m_snapshots(MakeSnapshotOptions(m_configuration))
+    , m_resources(std::move(resources))
 {
-    m_threadPool = std::make_unique<ThreadPool>(m_configuration.solverThreads);
 }
 
 Executor::~Executor() = default;
@@ -324,7 +338,7 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
     if (receivedBytes >= kMaxWorkBytes) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "收到正文 capacity 耗尽工作额度");
     }
-    static_cast<void>(m_snapshots.TrySubmit(request.requestId, request.inputData, PayloadEncoding::kJson));
+    static_cast<void>(m_resources->snapshots.TrySubmit(request.requestId, request.inputData, PayloadEncoding::kJson));
     try {
         timings.Start(Timings::Stage::kParse);
         const auto remainingWorkBytes = kMaxWorkBytes - receivedBytes;
@@ -358,7 +372,7 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
         control.maxWorkBytes = remainingWorkBytes;
         FastAcousticLocalResult result;
         std::string message;
-        const auto status = FastAcousticLocal(input, *m_threadPool, control, result, message);
+        const auto status = FastAcousticLocal(input, m_resources->threadPool, control, result, message);
         if (status != FastAcousticStatus::kSucceeded) {
             return ExecutorOutcome::Failed(SolverCode(status), std::move(message));
         }
@@ -404,12 +418,6 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
     }
 }
 
-bool Executor::Drain(std::chrono::steady_clock::time_point deadline)
-{
-    const auto poolDrained = m_threadPool->CloseAndDrainUntil(deadline);
-    const auto snapshotsDrained = m_snapshots.Drain(deadline);
-    return poolDrained && snapshotsDrained;
-}
 }  // namespace
 
 PluginDefinition Descriptor()
@@ -436,10 +444,10 @@ plugin::LoadedPlugin CreatePlugin(PluginDefinition descriptor, Configuration con
     if (configuration.snapshotDirectory.empty()) {
         throw std::invalid_argument("snapshot_directory 必须为非空的实例独占目录");
     }
-    auto executor = std::make_unique<Executor>(std::move(configuration));
-    auto* ownedExecutor = executor.get();
-    auto drainOwnedResources = [ownedExecutor](std::chrono::steady_clock::time_point deadline) {
-        return ownedExecutor->Drain(deadline);
+    auto resources = std::make_shared<ExecutorResources>(configuration);
+    auto executor = std::make_unique<Executor>(std::move(configuration), resources);
+    auto drainOwnedResources = [resources = std::move(resources)](std::chrono::steady_clock::time_point deadline) {
+        return resources->Drain(deadline);
     };
     plugin::LoadedPlugin loaded;
     loaded.descriptor = std::move(descriptor);

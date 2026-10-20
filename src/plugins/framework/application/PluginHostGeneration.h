@@ -9,21 +9,16 @@
 
 #include "PluginHostApp.h"
 
-namespace brpc {
-class Server;
-}
 namespace dcp {
-class TaskInvocationClient;
 class TaskStream;
+class TaskInvocationClient;
 class RegistrationSession;
 namespace storage {
 class FileStore;
 }
 namespace plugin {
 class PluginRuntime;
-class PluginRuntimeRpc;
-class ExecutionTracker;
-class PluginTaskDelivery;
+class PluginTaskEndpoint;
 
 /** @brief 插件一次启动的稳定资源所有者，维护装配、退出确认和通信收尾。
  * 借用 App 的 options/loader 至整代析构；Start/Drain 由 App 串行协调。
@@ -44,8 +39,8 @@ public:
     bool WaitForReady(std::chrono::steady_clock::time_point deadline, std::function<bool()> interrupted);
     /** @brief 保留报告通道至退出确认，按首次绝对期限排空；false 保留整代。 */
     bool Drain();
-    /** @brief 借用本代冻结状态；App 在生命周期锁内复制，不跨代保存引用。 */
-    const PluginHostStatus& Status() const noexcept;
+    /** @brief 从本代唯一配置投影展示状态；不保存另一份装配事实。 */
+    PluginHostStatus Status() const;
 
 private:
     enum class CommunicationStop
@@ -59,18 +54,11 @@ private:
     const PluginLoader& m_loader;
     std::shared_ptr<storage::FileStore> m_files;
     std::shared_ptr<TaskStream> m_streams;
-    std::unique_ptr<PluginRuntime> m_runtime;
-    std::shared_ptr<TaskInvocationClient> m_subtasks;
-    std::shared_ptr<ExecutionTracker> m_executions;
-    std::unique_ptr<PluginRuntimeRpc> m_rpc;
+    std::shared_ptr<TaskInvocationClient> m_nodeClient;
     std::unique_ptr<RegistrationSession> m_registration;
-    std::unique_ptr<PluginTaskDelivery> m_delivery;
-    std::unique_ptr<brpc::Server> m_server;
-    PluginHostStatus m_status;
+    std::unique_ptr<PluginRuntime> m_runtime;
+    std::unique_ptr<PluginTaskEndpoint> m_endpoint;
     std::shared_ptr<PluginShutdown> m_shutdown;
-    std::function<bool(std::chrono::steady_clock::time_point)> m_drainOwnedResources;
-    bool m_ownedResourcesDrained = false;
-    bool m_serverStarted = false;
     std::mutex m_communicationMutex;
     std::condition_variable m_communicationCondition;
     CommunicationStop m_communicationStop = CommunicationStop::kNotStarted;

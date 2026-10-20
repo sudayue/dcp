@@ -14,12 +14,11 @@
 #include "contracts/PluginContract.h"
 #include "execution/ExecutionTypes.h"
 #include "job/JobResultStore.h"
-#include "job/TaskTypes.h"
+#include "task/TaskTypes.h"
 
 namespace dcp {
 class JobService;
 class NodeService;
-struct JobRecord;
 /** @brief 本地任务载荷缓存的运维值，不参与任务准入或路由。 */
 struct PlatformPayloadStatistics
 {
@@ -43,12 +42,10 @@ class HttpGateway final
 {
 public:
     /** @brief 借用正式服务和只读端口；同步调用等待完整发布并持有结果读取租约。
-     * @param maxResultSize 完整成功结果的字节上限。
      */
     HttpGateway(
         NodeService& nodes, JobService& jobs, HttpGatewayQueries queries = {},
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(120000),
-        std::size_t maxResultSize = 256 * 1024 * 1024
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(120000)
     );
     /** @brief 处理已通过 HTTP 边界路由和编码校验的拥有型请求；公开调用移交正文并等待终态。
      * @details request.route 由 ResolveHttpRoute 建立，Gateway 不重复拆分路径或校验 HTTP 方法。
@@ -60,14 +57,11 @@ private:
     /** @brief 汇总各模块的只读运维指标；未装配查询时返回零值或 false，不参与调度。 */
     GatewayHttpResponse GetMetrics();
     GatewayHttpResponse InvokePlugin(GatewayHttpRequest& request);
-    GatewayHttpResponse ExecuteInvocation(PreparedRootCall prepared, GatewayHttpRequest& request);
-    GatewayHttpResponse ReadResult(const JobRecord& record);
     GatewayHttpResponse ListPlugins(const std::string& pluginId);
     NodeService& m_nodeService;
     JobService& m_jobService;
     HttpGatewayQueries m_queries;
     std::chrono::milliseconds m_timeout;
-    std::size_t m_maxResultSize;
 };
 }  // namespace dcp
 

@@ -4,12 +4,12 @@ add_library(dcp_model_adapter STATIC
     ModelLibrary.cpp
     ModelExecutor.cpp
 )
-target_include_directories(dcp_model_adapter PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/platform)
+target_include_directories(dcp_model_adapter PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_model_adapter PUBLIC dcp_plugin_api
     PRIVATE dcp::warnings nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 
 add_executable(dcp_model ModelMain.cpp)
-target_include_directories(dcp_model PRIVATE ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(dcp_model PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_model PRIVATE dcp_model_adapter dcp_plugin_application dcp_plugin_identity_resolver
     dcp::brpc dcp::log dcp::config gflags::gflags nlohmann_json::nlohmann_json dcp::warnings)
 set_target_properties(dcp_model PROPERTIES

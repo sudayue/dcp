@@ -21,17 +21,18 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
+#include "execution/ExecutionPublication.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
-#include "job/NodeExecutionClient.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PortUtils.h"
 #include "support/ScopeExit.h"
+#include "task/NodeExecutionClient.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -128,7 +129,8 @@ protected:
             },
             [](const execution_contract::ExecutionState&, const std::string&) { return true; }
         );
-        m_rpc = std::make_unique<NodeExecutionRpc>(*m_tasks, m_workerId, 4096);
+        m_publication = std::make_unique<ExecutionPublication>(*m_tasks);
+        m_rpc = std::make_unique<NodeExecutionRpc>(*m_tasks, *m_publication, m_workerId, 4096);
         m_invocationRpc = std::make_unique<PluginInvocationRpc>(
             *m_tasks, m_workerId, 4096, std::function<bool(const std::string&, const std::string&)>{},
             PluginInvocationRpc::PrepareChildStream{}
@@ -140,7 +142,7 @@ protected:
         ASSERT_TRUE(m_invocationRpc->RegisterServices(m_server));
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);
         m_platformEndpoint = "127.0.0.1:" + std::to_string(m_server.listen_address().port);
-        m_rpc->SetReady(true);
+        m_publication->SetReady(true);
         const auto port = test::AllocateAvailablePort();
         ASSERT_GT(port, 0);
         plugin::PluginProcessOptions process;
@@ -178,7 +180,7 @@ protected:
             m_observer = nullptr;
         }
         if (m_rpc) {
-            m_rpc->SetReady(false);
+            m_publication->SetReady(false);
         }
         if (m_tasks) {
             m_tasks->Close();
@@ -276,6 +278,7 @@ protected:
     std::unique_ptr<PluginService> m_plugins;
     std::unique_ptr<PluginRegistrationRpc> m_registration;
     std::unique_ptr<NodeExecutionService> m_tasks;
+    std::unique_ptr<ExecutionPublication> m_publication;
     std::unique_ptr<NodeExecutionRpc> m_rpc;
     std::unique_ptr<PluginInvocationRpc> m_invocationRpc;
     brpc::Server m_server;
@@ -339,7 +342,7 @@ TEST_F(PluginExecutionTest, ExactTargetAndInputBudgetsRejectBeforeAlgorithmExecu
 TEST_F(PluginExecutionTest, StaleWorkerInstanceAndClosedAdmissionNeverExecute)
 {
     EXPECT_EQ(Execute(Invocation("{}"), GenerateUuidV4()).Code(), ExecutionCode::kInstanceMismatch);
-    m_rpc->SetReady(false);
+    m_publication->SetReady(false);
     EXPECT_EQ(Execute(Invocation("{}")).Code(), ExecutionCode::kUnavailable);
     EXPECT_EQ(m_observer->calls.load(), 0);
 }

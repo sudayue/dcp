@@ -15,7 +15,6 @@
 #include "JobOptions.h"
 #include "JobResultStore.h"
 #include "JobTable.h"
-#include "TaskTypes.h"
 #include "contracts/ExecutionState.h"
 #include "transport/TaskExecution.h"
 

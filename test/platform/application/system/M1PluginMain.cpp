@@ -25,7 +25,7 @@
 #include "node_execution_v12.pb.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
-#include "plugins/framework/execution/PluginTaskRpcBinding.h"
+#include "plugins/framework/delivery/PluginTaskRpcBinding.h"
 #include "task_execution.pb.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"

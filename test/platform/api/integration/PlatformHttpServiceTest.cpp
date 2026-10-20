@@ -296,9 +296,10 @@ protected:
         masterOptions.jobs.resultRetention = 500ms;
         masterOptions.jobs.tombstoneRetention = 1s;
         masterOptions.dispatch.sweepInterval = 10ms;
-        masterOptions.dispatch.maxPayloadSize = 2 * 1024 * 1024;
+        masterOptions.dispatch.maxPayloadSize = m_httpPayloadMaxLength;
         masterOptions.invocationTimeout = m_invocationTimeout;
-        masterOptions.http.payloadMaxLength = 2 * 1024 * 1024;
+        masterOptions.http.payloadMaxLength = m_httpPayloadMaxLength;
+        masterOptions.http.maxBufferedPayloadSize = m_httpBodyBudget;
         m_master = std::make_unique<PlatformApp>(masterOptions);
         ASSERT_TRUE(m_master->Start());
         PlatformOptions workerOptions;
@@ -443,6 +444,8 @@ protected:
         throw std::runtime_error("新发布未到达控制目录");
     }
     int m_httpPort = 0;
+    std::size_t m_httpPayloadMaxLength = 2 * 1024 * 1024;
+    std::size_t m_httpBodyBudget = 256 * 1024 * 1024;
     std::chrono::milliseconds m_invocationTimeout{120000};
     std::string m_workerEndpoint;
     std::filesystem::path m_directory;
@@ -459,6 +462,63 @@ protected:
     std::unique_ptr<plugin::PluginHostApp> m_plugin;
     std::unique_ptr<dcp::test::HttpClient> m_client;
 };
+class PlatformHttpInputBudgetTest : public PlatformHttpServiceTest
+{
+protected:
+    void SetUp() override
+    {
+        m_httpPayloadMaxLength = 5;
+        m_httpBodyBudget = 5;
+        PlatformHttpServiceTest::SetUp();
+    }
+};
+
+TEST_F(PlatformHttpInputBudgetTest, JobInputTransferReturnsHttpBudgetBeforeRootInvocationCompletes)
+{
+    RawHttpUpload first(m_httpPort);
+    first.Send(
+        "POST /api/dcp/v4/plugins/test.binary/calculate HTTP/1.1\r\nHost: localhost\r\n"
+        "Content-Type: application/x-protobuf\r\nContent-Length: 5\r\nConnection: close\r\n\r\nblock"
+    );
+    ASSERT_TRUE(WaitCalls(1));
+    EXPECT_FALSE(first.HasIncomingData(50ms));
+    RawHttpUpload second(m_httpPort);
+    second.Send(
+        "POST /api/dcp/v4/plugins/test.binary/calculate HTTP/1.1\r\nHost: localhost\r\n"
+        "Content-Type: application/x-protobuf\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail"
+    );
+    // 五字节预算无法同时持有两个输入；只有首个输入在Job接管后立即归还预算，第二根树才会接纳。
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    bool bothAccepted = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto metrics = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
+        if (metrics.response && metrics.response->statusCode == 200 &&
+            Json::parse(metrics.response->body).at("tasks").at("records") == 2) {
+            bothAccepted = true;
+            break;
+        }
+        if (second.HasIncomingData(2ms)) {
+            break;
+        }
+    }
+    EXPECT_TRUE(bothAccepted);
+    EXPECT_EQ(m_gate->calls.load(), 1);
+    {
+        std::lock_guard<std::mutex> lock(m_gate->mutex);
+        m_gate->release = true;
+    }
+    m_gate->condition.notify_all();
+    const auto firstResponse = first.ReadResponse();
+    EXPECT_NE(firstResponse.find(" 200 "), std::string::npos) << firstResponse;
+    EXPECT_EQ(RawHttpUpload::ResponseBody(firstResponse), "block");
+    const auto secondResponse = second.ReadResponse();
+    EXPECT_NE(secondResponse.find(" 502 "), std::string::npos) << secondResponse;
+    const auto failure = Json::parse(RawHttpUpload::ResponseBody(secondResponse));
+    EXPECT_EQ(failure.at("error").at("code"), "execution_failed");
+    EXPECT_EQ(failure.at("error").at("external_code"), 17);
+    EXPECT_EQ(m_gate->calls.load(), 2);
+}
+
 TEST_F(PlatformHttpServiceTest, MissingContentTypeIsRejectedBeforeBody)
 {
     RawHttpUpload connection(m_httpPort);

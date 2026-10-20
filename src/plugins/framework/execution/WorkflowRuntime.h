@@ -1,5 +1,5 @@
 /** @file WorkflowRuntime.h
- * @brief 保留普通函数栈的有界工作流会话，与 Compute 共用 activity。
+ * @brief 插件 execution 内部的工作流机制，正式装配和共享状态由 PluginRuntime 负责。
  */
 #ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_WORKFLOW_RUNTIME_H
 #define DCP_PLUGINS_FRAMEWORK_EXECUTION_WORKFLOW_RUNTIME_H
@@ -15,7 +15,7 @@
 #include "RuntimeActivity.h"
 #include "RuntimeAdmission.h"
 #include "contracts/ExecutionCall.h"
-#include "plugins/framework/WorkflowContext.h"
+#include "plugins/framework/api/WorkflowContext.h"
 #include "transport/TaskExecution.h"
 
 namespace dcp::plugin {
@@ -80,11 +80,6 @@ public:
      */
     bool WaitStopped();
     WorkflowRuntimeSnapshot Snapshot() const;
-    /** @brief 核对同一实例共享状态及本机制实际支持的 Workflow 广告容量；装配期间不运行业务。 */
-    bool SharesState(const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown)
-        const noexcept;
-    /** @brief 广告输入不超机制容量，且每个 Workflow 操作的结果上限与机制实际生效值相等。 */
-    bool Supports(const PluginDefinition& definition, const PluginCapabilities& capabilities) const;
 
 private:
     struct Impl;

@@ -12,10 +12,10 @@
 #include "api/HttpServerOptions.h"
 #include "job/JobOptions.h"
 #include "job/JobResultStore.h"
-#include "job/TaskCoordinatorOptions.h"
 #include "node/NodeControlClientOptions.h"
 #include "node/NodeOptions.h"
 #include "projection/RuntimeDbOptions.h"
+#include "task/TaskCoordinatorOptions.h"
 
 namespace dcp {
 class YamlReader;

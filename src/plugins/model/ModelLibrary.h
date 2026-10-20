@@ -10,7 +10,7 @@
 #include <string>
 
 #include "ModelPackage.h"
-#include "plugins/framework/ExecutorOutcome.h"
+#include "plugins/framework/api/ExecutorOutcome.h"
 
 namespace dcp::plugin {
 

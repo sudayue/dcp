@@ -817,14 +817,6 @@ std::size_t ComputeRuntime::ResultLimit(std::string_view operation) const noexce
 {
     return m_impl->ResultLimit(operation);
 }
-bool ComputeRuntime::SharesState(
-    const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown
-) const noexcept
-{
-    return m_impl->options.admission.get() == &admission && m_impl->options.activity.get() == &activity &&
-           m_impl->options.shutdown.get() == &shutdown;
-}
-
 ComputeRuntimeState ComputeRuntime::State() const
 {
     return Snapshot().state;

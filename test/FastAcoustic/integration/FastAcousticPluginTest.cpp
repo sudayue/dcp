@@ -58,10 +58,12 @@ protected:
             m_runtime->RequestStop();
             test::RequireTestDrain(m_runtime->WaitStopped(), "声学正式运行时");
         }
-        test::RequireTestDrain(
-            m_plugin.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(5)),
-            "声学执行器后台资源"
-        );
+        if (m_plugin.drainOwnedResources) {
+            test::RequireTestDrain(
+                m_plugin.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+                "声学执行器后台资源"
+            );
+        }
         m_runtime.reset();
         m_plugin = {};
         std::filesystem::remove_all(m_directory);
@@ -79,25 +81,20 @@ protected:
         compute.allowedThreads = 2;
         compute.executionTimeout = std::chrono::milliseconds(0);
         plugin::PluginRuntimeOptions options;
-        options.instanceId = compute.instanceId;
-        options.advertisement.definition = definition;
-        options.advertisement.capabilities = {
+        options.configuration.instanceId = compute.instanceId;
+        options.configuration.advertisement.definition = definition;
+        options.configuration.advertisement.capabilities = {
             {{"calculate", definition.limits.maxInputSize, definition.limits.maxResultSize}}, 64
         };
-        ASSERT_FALSE(options.advertisement.Validate());
-        options.executions = std::make_shared<plugin::ExecutionTracker>();
-        options.admission = std::make_shared<plugin::RuntimeAdmission>(
-            64, definition.limits.maxInputSize + definition.limits.maxQueuedSize
-        );
-        options.activity = std::make_shared<plugin::RuntimeActivity>(1);
+        ASSERT_FALSE(options.configuration.advertisement.Validate());
+        options.configuration.limits = definition.limits;
+        options.configuration.maxRetainedInputSize = definition.limits.maxInputSize + definition.limits.maxQueuedSize;
+        options.configuration.allowedThreads = 2;
+        options.configuration.executionTimeout = std::chrono::milliseconds(0);
         options.shutdown = compute.shutdown;
+        options.drainOwnedResources = std::move(m_plugin.drainOwnedResources);
         options.authorize = [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; };
-        compute.admission = options.admission;
-        compute.activity = options.activity;
-        compute.enabledOperations = options.advertisement.capabilities.enabledOperations;
-        m_runtime = std::make_unique<plugin::PluginRuntime>(
-            std::make_unique<plugin::ComputeRuntime>(std::move(m_plugin.executor), compute), nullptr, options
-        );
+        m_runtime = std::make_unique<plugin::PluginRuntime>(std::move(m_plugin.executor), nullptr, options);
     }
     execution_contract::ExecutionAssignment Metadata(std::string operation) const
     {

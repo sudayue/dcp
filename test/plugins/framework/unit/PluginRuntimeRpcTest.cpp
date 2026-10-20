@@ -14,8 +14,8 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/delivery/PluginRuntimeRpc.h"
 #include "plugins/framework/execution/PluginRuntime.h"
-#include "plugins/framework/execution/PluginRuntimeRpc.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "transport/ExecutionCodec.h"
@@ -66,21 +66,18 @@ protected:
         auto executor = std::make_unique<GatedExecutor>();
         m_executor = executor.get();
         PluginRuntimeOptions runtime;
-        runtime.advertisement.definition = m_descriptor;
-        runtime.instanceId = options.instanceId;
-        runtime.instanceName = "echo-test-1";
-        runtime.advertisement.capabilities = test::EnabledCapabilities(m_descriptor);
-        runtime.advertisement.capabilities.maxLiveSessions = 2;
-        runtime.executions = std::make_shared<ExecutionTracker>();
-        runtime.admission = std::make_shared<RuntimeAdmission>(2, 128 * 1024 * 1024);
-        runtime.activity = std::make_shared<RuntimeActivity>(1);
+        runtime.configuration.advertisement.definition = m_descriptor;
+        runtime.configuration.instanceId = options.instanceId;
+        runtime.configuration.instanceName = "echo-test-1";
+        runtime.configuration.advertisement.capabilities = test::EnabledCapabilities(m_descriptor);
+        runtime.configuration.advertisement.capabilities.maxLiveSessions = 2;
+        runtime.configuration.limits = m_descriptor.limits;
+        runtime.configuration.limits.maxQueued = 1;
+        runtime.configuration.executionTimeout = 0ms;
+        runtime.configuration.maxRetainedInputSize = 128 * 1024 * 1024;
         runtime.shutdown = options.shutdown;
         runtime.authorize = [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; };
-        options.admission = runtime.admission;
-        options.activity = runtime.activity;
-        m_runtime = std::make_unique<PluginRuntime>(
-            std::make_unique<ComputeRuntime>(std::move(executor), options), nullptr, std::move(runtime)
-        );
+        m_runtime = std::make_unique<PluginRuntime>(std::move(executor), nullptr, std::move(runtime));
         m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime, nullptr);
         ASSERT_TRUE(m_rpc->RegisterServices(m_server));
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);

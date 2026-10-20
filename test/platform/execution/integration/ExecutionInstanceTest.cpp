@@ -20,12 +20,12 @@
 #include <gtest/gtest.h>
 
 #include "execution/ExecutionControlClient.h"
+#include "execution/ExecutionPublication.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginInvocationRpc.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
-#include "job/NodeExecutionClient.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
@@ -33,6 +33,7 @@
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
 #include "support/ScopeExit.h"
+#include "task/NodeExecutionClient.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 
@@ -196,7 +197,8 @@ public:
         , plugins({}, directory)
         , tasks({}, plugins)
         , registration(plugins)
-        , rpc(tasks, this->id)
+        , publication(tasks)
+        , rpc(tasks, publication, this->id)
         , invocation(tasks, this->id, 1024 * 1024)
     {
         tasks.ConfigureTasks(
@@ -229,7 +231,7 @@ public:
         }
         EXPECT_TRUE(invocation.RegisterServices(server));
         EXPECT_EQ(server.Start(endpoint.c_str(), nullptr), 0);
-        rpc.SetReady(true);
+        publication.SetReady(true);
     }
     ~NativeNode()
     {
@@ -251,6 +253,7 @@ public:
     PluginService plugins;
     NodeExecutionService tasks;
     PluginRegistrationRpc registration;
+    ExecutionPublication publication;
     NodeExecutionRpc rpc;
     PluginInvocationRpc invocation;
     std::unique_ptr<GatedPublication> gatedPublication;

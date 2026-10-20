@@ -19,20 +19,22 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
+#include "execution/ExecutionPublication.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginInvocationRpc.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
-#include "job/TaskControlRpc.h"
-#include "job/TaskCoordinator.h"
 #include "node/NodeService.h"
-#include "plugins/framework/execution/PluginTaskRpcBinding.h"
+#include "plugins/framework/delivery/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/RootCallTestSupport.h"
 #include "support/ScopeExit.h"
+#include "task/TaskControlRpc.h"
+#include "task/TaskCoordinator.h"
+#include "task/TaskPublication.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskExecution.h"
 #include "transport/TaskInvocationClient.h"
@@ -523,7 +525,8 @@ TEST_F(PluginInvocationRpcTest, ExistingReferencesUseExactLookupAndInstanceCompa
     delivery.QueryTaskDelivery(nullptr, nullptr, &response, nullptr);
     EXPECT_EQ(response.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
 
-    NodeExecutionRpc state(m_tasks, m_nodeId, 1024);
+    ExecutionPublication publication(m_tasks);
+    NodeExecutionRpc state(m_tasks, publication, m_nodeId, 1024);
     execution::v12::QueryExecutionStateRequest stateRequest;
     stateRequest.set_task_id(m_taskId);
     stateRequest.set_expected_instance_id(m_nodeId);
@@ -562,7 +565,8 @@ TEST_F(PluginInvocationRpcTest, ExistingReferencesUseExactLookupAndInstanceCompa
 
 TEST_F(PluginInvocationRpcTest, NodeCancellationRejectsUnknownReferencesAndUnsupportedReasons)
 {
-    NodeExecutionRpc service(m_tasks, m_nodeId, 1024);
+    ExecutionPublication publication(m_tasks);
+    NodeExecutionRpc service(m_tasks, publication, m_nodeId, 1024);
     execution::v12::CancelExecutionRequest request;
     request.set_expected_instance_id(m_nodeId);
     request.set_reason(execution::v12::ExecutionError::CANCELLED);
@@ -721,6 +725,11 @@ TEST_F(PluginInvocationRpcTest, InvalidChildCancellationIdsNeverReachBusinessPor
 
 TEST(TaskControlRpcTest, EmptyOrWrongReportAndCancellationSourcesCannotBypassTaskBinding)
 {
+    storage::FileStoreOptions fileOptions;
+    fileOptions.directory = std::filesystem::temp_directory_path() / ("dcp-control-reference-" + GenerateUuidV4());
+    fileOptions.minFreeSize = 0;
+    test::ScopeExit removeFiles([directory = fileOptions.directory] { std::filesystem::remove_all(directory); });
+    auto files = std::make_shared<storage::FileStore>(fileOptions);
     const auto controlId = GenerateUuidV4();
     const auto nodeId = GenerateUuidV4();
     const auto pluginId = GenerateUuidV4();
@@ -749,6 +758,8 @@ TEST(TaskControlRpcTest, EmptyOrWrongReportAndCancellationSourcesCannotBypassTas
             executionDone = std::move(done);
         }
     );
+    TaskPublication publication(nodes, TaskPublicationOptions{{endpoint, nodeId}, TaskStreamOptions{files}, {}});
+    publication.BindCoordinator(tasks);
     test::ScopeExit cleanup([&] {
         tasks.Close();
         if (executionDone) {
@@ -763,11 +774,15 @@ TEST(TaskControlRpcTest, EmptyOrWrongReportAndCancellationSourcesCannotBypassTas
     root.selected.selection = {definition.release, "parent"};
     root.selected.maxResultSize = 1024;
     root.deadline = std::chrono::steady_clock::now() + 10s;
-    ASSERT_FALSE(tasks.AdmitRoot(rootId, test::PrepareRootCall(nodes, root, root.deadline)));
+    const auto prepared = test::PrepareRootCall(nodes, root, root.deadline);
+    const RootTaskAdmission admission{
+        prepared.requestId, prepared.selected, prepared.deadline, prepared.inputData.size()
+    };
+    ASSERT_FALSE(tasks.AdmitRoot(rootId, admission));
     payload::Payload input(std::string{});
-    ASSERT_TRUE(tasks.TryExecuteRoot(rootId, input, {}, [](TaskOutcome) {}));
+    ASSERT_TRUE(tasks.TryExecuteRoot(rootId, input, {{}, [](TaskOutcome) {}, {}}));
     ASSERT_TRUE(executionDone);
-    TaskControlRpc service(tasks, controlId, 1024);
+    TaskControlRpc service(tasks, publication, controlId, 1024);
     auto& reports = static_cast<execution::v12::ExecutionReportService&>(service);
     execution::v12::ExecutionStateReport report;
     report.set_expected_instance_id(controlId);

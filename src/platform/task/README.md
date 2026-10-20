@@ -1,0 +1,18 @@
+# Task：任务树与执行协调
+
+TaskTree 维护根/子关联、冻结发布、期限和取消规则；TaskCoordinator 维护节点绑定、预留及执行与传输退出事实。
+根和子任务共用目标预留及发布入口。节点执行客户端、TaskControlRpc、RPC 支持、绑定和内部 Proto 同归本模块。
+
+RootTaskAdmission 仅保存 requestId、冻结 RootSelection、绝对期限和输入长度，不拥有 Job 请求或结果存储。
+TaskCoordinator 接纳后从自己的记录取得执行合同；TryExecuteRoot 接收正文及 RootExecutionCallbacks。
+回调可同步完成，完成捕获与结果接收工厂的寿命保持到真实调用尾部；派发失败仍按原规则回滚。
+
+Task依赖Node目录和TaskExecutionPort，不引用Job。TaskPublication拥有出站正文流、准确实例通道和子流准备完成权；
+本地和RPC调用共同使用PrepareChildStream，不经TaskControlRpc调用业务。TaskControlRpc保留入站Relay和协议适配。
+combined使用完整LocalTaskExecutionPorts调用ExecutionPublication，control经NodeExecutionClient发布。
+协调器在启动前绑定一次；取消异常按目的地隔离，不能跳过其他目标或从失败推导执行已经退出。
+Task 值、状态、transport、RPC 支持及绑定分别编译，避免执行侧使用协议绑定时引入控制任务状态。
+公开 RPC v12、字段和错误语义不随目录迁移变化；公共合同仍位于 contracts/protocol。
+
+相关回归位于 test/platform/task，由 platform suite 选择，覆盖接纳、根/子调度、投递、取消、通道退役与退出。
+构建目标和依赖以 cmake/DcpModules.cmake 为准，验证入口见 docs/verification.md。

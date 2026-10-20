@@ -13,7 +13,7 @@
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 
-#include "plugins/framework/execution/InputSnapshotWriter.h"
+#include "plugins/framework/input/InputSnapshotWriter.h"
 
 namespace dcp::plugin {
 namespace {

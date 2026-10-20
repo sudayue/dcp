@@ -169,6 +169,51 @@ bool WaitUntil(const std::function<bool()>& predicate)
     return predicate();
 }
 
+class UnusedWorkflow final : public PluginWorkflowExecutor
+{
+public:
+    explicit UnusedWorkflow(std::atomic<int>& destroyed)
+        : m_destroyed(destroyed)
+    {
+    }
+    ~UnusedWorkflow() override { ++m_destroyed; }
+    ExecutorOutcome ExecuteWorkflow(const ExecutionRequest&, const WorkflowContext&) override
+    {
+        ADD_FAILURE() << "未启用的 Workflow 不应进入执行机制";
+        return ExecutorOutcome::Failed(ExecutionCode::kInternal, "未启用操作");
+    }
+
+private:
+    std::atomic<int>& m_destroyed;
+};
+
+TEST(PluginHostLifecycleTest, DisabledLoadedWorkflowDoesNotChangeStandaloneComputeConfiguration)
+{
+    auto options = Options();
+    options.platformEndpoint.clear();
+    options.enabledOperations = {"echo.copy"};
+    options.maxLiveSessions = 48;
+    std::atomic<int> unusedDestroyed{0};
+    PluginHostApp app(options, [&](std::string&) {
+        auto definition = Descriptor();
+        definition.operations.push_back(
+            {"echo.workflow", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf, PluginOperationKind::kWorkflow}
+        );
+        LoadedPlugin loaded{std::move(definition), std::make_unique<HostEchoExecutor>()};
+        loaded.workflow = std::make_unique<UnusedWorkflow>(unusedDestroyed);
+        return std::optional<LoadedPlugin>(std::move(loaded));
+    });
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    ASSERT_TRUE(app.Status());
+    EXPECT_EQ(app.Status()->policy.maxLiveSessions, 9U);
+    EXPECT_EQ(app.Status()->policy.enabledOperations.size(), 1U);
+    EXPECT_EQ(app.Status()->descriptor.operations.size(), 2U);
+    EXPECT_EQ(unusedDestroyed.load(), 1);
+    EXPECT_TRUE(app.WaitForReady(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
+    EXPECT_TRUE(app.Stop());
+}
+
 TEST(PluginHostLifecycleTest, RuntimeRpcCreatesNewInstanceOnRestart)
 {
     auto options = Options();

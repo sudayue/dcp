@@ -8,7 +8,7 @@
 #include <brpc/server.h>
 
 #include "execution/ExecutionControlClient.h"
-#include "node/TaskControlRpcBinding.h"
+#include "task/TaskControlRpcBinding.h"
 
 namespace dcp {
 namespace {
@@ -51,7 +51,8 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
           m_pluginService
       )
     , m_registrationRpc(m_pluginService)
-    , m_executionRpc(m_tasks, instanceId, options.maxInputSize)
+    , m_publication(m_tasks)
+    , m_executionRpc(m_tasks, m_publication, instanceId, options.maxInputSize)
 {
     m_registrationRpc.SetAllowedEndpointHosts(options.allowedPluginEndpointHosts);
 }
@@ -143,9 +144,9 @@ void ExecutionRuntime::ConfigureControl(ExecutionControlPorts ports)
     );
 }
 
-PluginInvocationRpc& ExecutionRuntime::TaskTransport() noexcept
+TaskRpcHandlers ExecutionRuntime::SharedTaskHandlers() noexcept
 {
-    return *m_childRpc;
+    return {*m_childRpc, *m_childRpc};
 }
 
 void ExecutionRuntime::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
@@ -178,7 +179,7 @@ void ExecutionRuntime::StartTasks()
 
 void ExecutionRuntime::SetReady()
 {
-    m_executionRpc.SetReady(true);
+    m_publication.SetReady(true);
 }
 
 void ExecutionRuntime::StartSession()
@@ -194,7 +195,7 @@ void ExecutionRuntime::CloseAdmissions()
     if (m_childRpc) {
         m_childRpc->CloseStreams();
     }
-    m_executionRpc.SetReady(false);
+    m_publication.SetReady(false);
     m_tasks.Close();
 }
 
@@ -237,9 +238,25 @@ void ExecutionRuntime::StopServices()
     m_pluginService.Stop();
 }
 
-NodeExecutionRpc& ExecutionRuntime::PublicationTransport() noexcept
+LocalExecutionPorts ExecutionRuntime::MakeLocalPorts()
 {
-    return m_executionRpc;
+    LocalExecutionPorts ports;
+    ports.identity = m_sessionOptions.session;
+    ports.capacity = static_cast<std::uint32_t>(m_tasks.MaxTaskCount());
+    ports.computeCapacity = static_cast<std::uint32_t>(m_tasks.MaxComputeTaskCount());
+    ports.tasks.execute =
+        [publication = &m_publication](
+            BoundExecution execution, TaskStream& streams, TaskPayloadReceiverFactory receive, TaskDone done
+        ) { publication->ExecuteLocal(std::move(execution), streams, std::move(receive), std::move(done)); };
+    ports.tasks.relay = [publication = &m_publication](
+                            execution_contract::ExecutionAssignment assignment, TaskRelay::Session& relay,
+                            TaskStreamContract contract
+                        ) { return publication->ExecuteRelay(std::move(assignment), relay, contract); };
+    ports.tasks.cancel = [tasks = &m_tasks](const std::string& taskId, execution_contract::ExecutionCode reason) {
+        return tasks->CancelExecution(taskId, reason);
+    };
+    ports.deliverySnapshot = [tasks = &m_tasks] { return tasks->CaptureDeliverySnapshot(); };
+    return ports;
 }
 
 NodeExecutionService& ExecutionRuntime::Tasks() noexcept

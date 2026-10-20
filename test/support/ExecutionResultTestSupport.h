@@ -1,7 +1,7 @@
 /** @brief RPC 测试替身按自身冻结合同建立正式回复；不参与生产结果处理。 */
 #ifndef DCP_TEST_SUPPORT_EXECUTION_RESULT_TEST_SUPPORT_H
 #define DCP_TEST_SUPPORT_EXECUTION_RESULT_TEST_SUPPORT_H
-#include "plugins/framework/ExecutorOutcome.h"
+#include "plugins/framework/api/ExecutorOutcome.h"
 namespace dcp::test {
 inline execution_contract::ExecutionOutcome CompleteExecutorResult(
     plugin::ExecutorOutcome candidate, const PluginSelection& selected, PayloadEncoding output,

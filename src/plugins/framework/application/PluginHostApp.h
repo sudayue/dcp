@@ -14,8 +14,8 @@
 
 #include "PluginProcessOptions.h"
 #include "contracts/PluginContract.h"
-#include "plugins/framework/PluginExecutor.h"
-#include "plugins/framework/WorkflowContext.h"
+#include "plugins/framework/api/PluginExecutor.h"
+#include "plugins/framework/api/WorkflowContext.h"
 #include "plugins/framework/execution/PluginShutdown.h"
 
 namespace dcp::plugin {
@@ -28,8 +28,9 @@ struct LoadedPlugin
     PluginDefinition descriptor;
     std::unique_ptr<PluginExecutor> executor;
     std::unique_ptr<PluginWorkflowExecutor> workflow{};
-    /** @brief 运行时实际退出后按宿主首次截止排空后台资源；false 保留整代。
-     * 回调可以借用本代执行器，但不得拥有宿主或等待自身执行；空值表示没有独立后台资源。
+    /** @brief 随执行器交给运行时的后台资源排空操作；false 保留运行时及整代。
+     * 回调须共享拥有实际后台资源，不能借用执行器裸指针、反向拥有运行时或等待自身执行。
+     * 空值表示没有独立后台资源，首次截止和失败重试由拥有执行器的运行时维护。
      */
     std::function<bool(std::chrono::steady_clock::time_point)> drainOwnedResources{};
 };

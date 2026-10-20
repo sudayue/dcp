@@ -10,9 +10,25 @@
 
 #include "contracts/ExecutionOutcome.h"
 #include "contracts/ExecutionState.h"
+#include "node/NodeTypes.h"
 
 namespace dcp {
 using JobTimePoint = std::chrono::steady_clock::time_point;
+
+/** @brief 根调用准备结果；拥有原始输入，尚未预留结果空间、任务树或执行槽位。 */
+struct PreparedRootCall
+{
+    std::string requestId;
+    std::string inputData;
+    RootSelection selected;
+    std::chrono::steady_clock::time_point deadline;
+
+    PreparedRootCall() = default;
+    PreparedRootCall(PreparedRootCall&&) noexcept = default;
+    PreparedRootCall& operator=(PreparedRootCall&&) noexcept = default;
+    PreparedRootCall(const PreparedRootCall&) = delete;
+    PreparedRootCall& operator=(const PreparedRootCall&) = delete;
+};
 
 enum class JobState
 {

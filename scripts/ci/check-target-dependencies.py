@@ -53,14 +53,18 @@ SHARED_PROTOCOL = {
     "dcp_protocol_task_execution", "dcp_protocol_task_lifecycle", "dcp_protocol_workflow",
 }
 PLATFORM = PLATFORM_PROTOCOL | {target for target, record in MODULE_ROLES.items() if record["module"].startswith("platform.")}
-GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"] == "plugins.framework"}
+GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"].startswith("plugins.framework")}
 PLUGIN = GENERIC_PLUGIN | {"dcp_fast_acoustic_plugin", "dcp_model", "dcp_model_adapter"}
+JOB = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.job"}
+TASK = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.task"}
+NODE_SESSION = {"dcp_platform_node_session", "dcp_platform_node_client"}
+PLUGIN_INPUT = {"dcp_plugin_json_input", "dcp_plugin_input_snapshot"}
 FOUNDATIONS = {"dcp_file", "dcp_crypto", "dcp_storage", "dcp_payload"}
 DATA = FOUNDATIONS | { "dcp_task_runtime", "dcp_task_stream", "dcp_execution_contract", "dcp_execution_codec", "dcp_execution_client"}
-CORES = {"dcp_execution_contract", "dcp_platform_job_values", "dcp_platform_node_values", "dcp_platform_execution_values"}
+CORES = {"dcp_execution_contract", "dcp_platform_job_values", "dcp_platform_task_values", "dcp_platform_node_values", "dcp_platform_execution_values"}
 # 输入/结果字节与编码由完整执行及插件合同消费者覆盖，不再要求已删除的载荷包装测试。
 CORE_TESTS = {"dcp_contracts_execution_contract_test", "dcp_contracts_plugin_contract_test",
-              "dcp_platform_job_values_test", "dcp_platform_execution_admission_test", "dcp_platform_job_task_tree_test",
+              "dcp_platform_job_values_test", "dcp_platform_execution_admission_test", "dcp_platform_task_tree_test",
               "dcp_platform_node_directory_test", "dcp_platform_node_types_test", "dcp_platform_execution_plugin_release_catalog_test"}
 FAST_ACOUSTIC_CORE = {"dcp_fast_acoustic_core"}
 FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor_test"}
@@ -126,6 +130,17 @@ def is_module_link(target, module):
             or re.search(r"(?:^|/)libdcp_" + module + r"[^/]*\.(?:a|so|dylib)(?:\.|$)", target) is not None)
 
 
+def is_target_link(target, names):
+    """识别明确目标及其别名、链接参数和库文件，不误伤相同前缀的窄目标。"""
+    for name in names:
+        module = name.removeprefix("dcp_")
+        if target in {name, "dcp::" + module, "-l" + name}:
+            return True
+        if re.fullmatch(r"lib" + re.escape(name) + r"\.(?:a|so|dylib)(?:\..*)?", Path(target).name):
+            return True
+    return False
+
+
 def is_acoustic_io(target):
     """数值层禁止的文件、传输和准备依赖，覆盖别名、Conan 和直接库路径。"""
     return (is_rpc(target) or target in MASTER | WORKER | PLATFORM | PLUGIN
@@ -140,6 +155,25 @@ def is_acoustic_business(target):
 
 
 def forbidden(source, target):
+    if source == "dcp_platform_node_client" and is_target_link(target, {"dcp_platform_node_session"}):
+        return True
+    if source == "dcp_platform_role_rpc" and is_target_link(
+            target, PLATFORM - PLATFORM_PROTOCOL - {"dcp_platform_role_rpc"}):
+        return True
+    if source in TASK and is_target_link(target, JOB):
+        return True
+    if source in JOB and is_target_link(target, {"dcp_platform_task_transport", "dcp_platform_task_rpc_support",
+                                               "dcp_platform_task_rpc_binding"}):
+        return True
+    if source in NODE_SESSION and is_target_link(target, {"dcp_platform_node"}):
+        return True
+    if source == "dcp_plugin_api" and (is_rpc(target) or is_sqlite(target) or
+            is_target_link(target, STATE | TRANSPORT | ASSEMBLY | (GENERIC_PLUGIN - {"dcp_plugin_api"}))):
+        return True
+    if source == "dcp_plugin_runtime" and is_target_link(target, PLUGIN_INPUT):
+        return True
+    if source in PLUGIN_INPUT and is_target_link(target, {"dcp_plugin_runtime"}):
+        return True
     if source in FAST_ACOUSTIC_CORE and is_acoustic_io(target):
         return True
     if source in PLATFORM | GENERIC_PLUGIN and target in FAST_ACOUSTIC_CORE:
@@ -155,9 +189,9 @@ def forbidden(source, target):
         return True
     if source == "dcp_platform_node" and target in {"dcp_platform_execution", "dcp_platform_projection"}:
         return True
-    if source == "dcp_platform_job" and target == "dcp_platform_execution":
+    if source in {"dcp_platform_job", "dcp_platform_task"} and target == "dcp_platform_execution":
         return True
-    if source == "dcp_platform_projection" and target in {"dcp_platform_node", "dcp_platform_execution", "dcp_platform_job"}:
+    if source == "dcp_platform_projection" and target in {"dcp_platform_node", "dcp_platform_execution", "dcp_platform_job", "dcp_platform_task"}:
         return True
     if source in PLATFORM and target in GENERIC_PLUGIN:
         return True
@@ -189,7 +223,7 @@ def check_graph(graph):
               "dcp_platform_core", "dcp_platform_runtime", "dcp_platform_rpc", "dcp_platform_app", "dcp_plugin_app",
               "dcp_data_core", "dcp_data_runtime", "dcp_data_rpc", "dcp_protocol_node_v4",
               "dcp_environment_types", "dcp_environment", "dcp_prepared_field",
-              "dcp_fastaf_bellhop_core"}
+              "dcp_fastaf_bellhop_core", "dcp_platform_job_transport"}
     # FastAcoustic 是唯一声场实现；环境、旧库和对照目标均不得重新进入构建。
     retired_acoustic_prefixes = ("dcp_acoustic_", "dcp_reference_acoustic_", "dcp_protocol_acoustic_", "dcp_test_protocol_acoustic_", "dcp_environment_", "dcp_prepared_field_")
     errors.extend(f"正式构建包含已移除目标：{name}" for name in sorted(graph)
@@ -281,14 +315,26 @@ def layer_source_errors(path, source):
     errors = source_errors(path, source) if role == "values" else []
     without_comments = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
     includes = re.findall(r'^\s*#\s*include\s*[<"]([^>"\n]+)', without_comments, re.M)
+    generation = role == "assembly" and Path(name).stem.endswith("Generation")
+    local_ports = name.endswith("/src/platform/application/ExecutionPorts.h")
+    # 只限制整代装配的协议解释，普通业务身份值及传输 Publication 仍可通过端口组合。
+    if generation:
+        code = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", without_comments)
+        if (re.search(r"\b(?:protocol|execution|workflow|task|node)\s*::\s*v[0-9]+\s*::", code)
+                or re.search(r"(?:\.|->)\s*(?:set_)?(?:expected|requester|reporter|caller_node|caller_plugin|plugin|node|control)_instance_id\s*\(", code)):
+            errors.append(f"整代装配禁止解释协议身份：{path}")
     for include in includes:
         candidates = [Path(path).parent / include, ROOT / "src" / include,
                       ROOT / "src/platform" / include, ROOT / "src/modules" / include,
                       ROOT / "src/plugins/FastAcoustic" / include]
         dependency = next((header_owner(candidate) for candidate in candidates if header_owner(candidate)), None)
         dep_role = MODULE_ROLES.get(dependency, {}).get("role")
-        if owner in FOUNDATIONS and dependency and forbidden(owner, dependency):
-            errors.append(f"基础设施禁止包含业务或通信实现：{path}: {include}")
+        if generation and (include.endswith(".pb.h") or include.startswith("google/protobuf/")):
+            errors.append(f"整代装配禁止包含生成协议：{path}: {include}")
+        if local_ports and re.search(r"(?:Runtime|Rpc)\.(?:h|hpp)$", Path(include).name):
+            errors.append(f"本地执行端口禁止包含角色或RPC实现：{path}: {include}")
+        if owner and dependency and forbidden(owner, dependency):
+            errors.append(f"文件职责禁止依赖：{path}: {include}")
         if role == "values" and dep_role in {"state", "transport", "assembly"}:
             errors.append(f"值规则禁止包含有状态或传输实现：{path}: {include}")
         if role == "state" and (include.endswith(".pb.h") or include.startswith(("brpc/", "google/protobuf/")) or
@@ -443,12 +489,16 @@ def check_acoustic_headers(records, build_dir, configured_targets=()):
 
 def runtime_header_errors(target, headers):
     """检查运行时实际头闭包，允许 bthread/butil 同步设施，拒绝传输类型和上层实现。"""
-    if target not in STATE:
+    guarded_transport = {"dcp_platform_node_client", "dcp_platform_role_rpc"}
+    if target not in STATE | guarded_transport:
         return []
     errors = []
     for header in headers:
         name = str(header).replace("\\", "/")
-        if (name.endswith(".pb.h") or "/google/protobuf/" in name or "/brpc/" in name or
+        dependency = header_owner(Path(header))
+        if dependency and forbidden(target, dependency):
+            errors.append(f"运行时实际头闭包违反模块依赖：{target} -> {name}")
+        if target in STATE and (name.endswith(".pb.h") or "/google/protobuf/" in name or "/brpc/" in name or
                 re.search(r"/src/platform/(?:rpc|app)/|/common/(?:Data/rpc|Protocol)/|/plugin/(?:Rpc|App)/", name) or
                 header_owner(Path(header)) in TRANSPORT | ASSEMBLY):
             errors.append(f"运行时实际头闭包含协议或上层实现：{target} -> {name}")
@@ -459,7 +509,7 @@ def check_runtime_headers(records, build_dir):
     """以已编译对象验证运行时，不能用空选择或只有源码规则证明分层。"""
     errors = []
     for record in records:
-        if record.target not in STATE:
+        if record.target not in STATE | {"dcp_platform_node_client", "dcp_platform_role_rpc"}:
             continue
         output = record.object_path
         if not output.is_file():
@@ -571,6 +621,8 @@ def check_declared_build(records, build_dir):
                 relative_header = header.resolve().relative_to(ROOT).as_posix()
             except ValueError:
                 relative_header = ""
+            if dependency and forbidden(target, dependency):
+                errors.append(f"生产实际头闭包违反模块依赖：{target} -> {relative_header}")
             if relative_header in private and private[relative_header] != target:
                 errors.append(f"生产目标包含另一目标私有头：{target} -> {relative_header}")
             if MODULE_ROLES[target]["role"] == "values" and (

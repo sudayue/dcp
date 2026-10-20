@@ -679,7 +679,13 @@ TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾�
 ## 数据与协议开发归属
 
 公共 C++ 值合同及独立公共 Proto 位于 contracts；正文与文件事务位于 infra/payload、infra/storage，公共通信位于 transport。
-Platform 内部协议及 RPC 支持归所属业务，插件绑定归 framework/execution。
+Platform 内部协议及 RPC 支持归所属业务；任务协调、节点发布和 task_control_v12.proto 归 platform/task，Job 单向依赖 Task。
+NodeSession与NodeControlClient独立窄目标，共用NodeTypes中的值端口；客户端不依赖会话实现，使用登记会话不会引入控制侧任务状态。
+JobService::InvokeRoot是完整根调用入口；HTTP不逐项调用准备、等待、取消和结果读取。
+TaskPublication/ExecutionPublication是本地与RPC共用的正式发布入口，不能把RPC对象作为本地业务入口。
+CombinedTaskRpc在独立窄协议目标中处理combined共享描述符，Generation只负责装配与整代顺序。
+插件作者头从 plugins/framework/api 引用，入站绑定归 framework/delivery，Compute/Workflow 机制归 framework/execution。
+可选输入支持分别链接 dcp_plugin_json_input、dcp_plugin_input_snapshot；作者和核心执行目标不传播 JSON 或快照后台 IO 依赖。
 测试入口使用 infra、transport suite，旧 payload suite 已合并到 infra；
 生成入口必须显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名配置失败。
 

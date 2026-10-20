@@ -21,10 +21,10 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/delivery/PluginRuntimeRpc.h"
+#include "plugins/framework/delivery/PluginTaskDelivery.h"
+#include "plugins/framework/delivery/PluginTaskRpcBinding.h"
 #include "plugins/framework/execution/PluginRuntime.h"
-#include "plugins/framework/execution/PluginRuntimeRpc.h"
-#include "plugins/framework/execution/PluginTaskDelivery.h"
-#include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -80,9 +80,7 @@ private:
 struct FailingPlugin
 {
     std::shared_ptr<TaskStream> streams;
-    std::shared_ptr<plugin::ExecutionTracker> tracker;
     std::shared_ptr<TaskInvocationClient> lifecycle;
-    std::shared_ptr<plugin::RuntimeAdmission> admission;
     std::shared_ptr<plugin::PluginShutdown> shutdown = std::make_shared<plugin::PluginShutdown>();
     std::unique_ptr<plugin::PluginRuntime> runtime;
     std::unique_ptr<plugin::PluginRuntimeRpc> rpc;
@@ -147,43 +145,30 @@ protected:
         m_plugin.lifecycle = std::make_shared<TaskInvocationClient>(
             worker.rpcEndpoint, plugin::BindPluginTaskRpc(), m_plugin.instanceId
         );
-        m_plugin.tracker = std::make_shared<plugin::ExecutionTracker>();
-        m_plugin.tracker->SetExitReporter([client = m_plugin.lifecycle](auto state, const auto& node) {
-            return client->Report(state, node);
-        });
         const auto policy = test::EnabledCapabilities(m_plugin.descriptor);
-        m_plugin.admission = std::make_shared<plugin::RuntimeAdmission>(policy.maxLiveSessions, 1024 * 1024);
-        auto activity = std::make_shared<plugin::RuntimeActivity>(m_plugin.descriptor.limits.maxRunning);
-        plugin::ComputeRuntimeOptions compute;
-        compute.instanceId = m_plugin.instanceId;
-        compute.maxRunning = m_plugin.descriptor.limits.maxRunning;
-        compute.maxQueued = m_plugin.descriptor.limits.maxQueued;
-        compute.maxQueuedSize = m_plugin.descriptor.limits.maxQueuedSize;
-        compute.maxPayloadSize = m_plugin.descriptor.limits.maxInputSize;
-        compute.maxResultSize = m_plugin.descriptor.limits.maxResultSize;
-        compute.executionTimeout = 0ms;
-        compute.shutdownTimeout = 1s;
-        compute.activity = activity;
-        compute.admission = m_plugin.admission;
-        compute.shutdown = m_plugin.shutdown;
         plugin::PluginRuntimeOptions runtime;
-        runtime.advertisement.definition = m_plugin.descriptor;
-        runtime.instanceId = m_plugin.instanceId;
-        runtime.instanceName = "failure-test";
-        runtime.advertisement.capabilities = policy;
-        runtime.executions = m_plugin.tracker;
-        runtime.activity = activity;
-        runtime.admission = m_plugin.admission;
+        runtime.configuration.advertisement.definition = m_plugin.descriptor;
+        runtime.configuration.instanceId = m_plugin.instanceId;
+        runtime.configuration.instanceName = "failure-test";
+        runtime.configuration.advertisement.capabilities = policy;
+        runtime.configuration.limits = m_plugin.descriptor.limits;
+        runtime.configuration.maxRetainedInputSize = 1024 * 1024;
+        if (scenario.rejectBeforeExecution) {
+            // 保留建流和退出报告能力，以小于请求正文的预算产生正式准入拒绝。
+            runtime.configuration.maxRetainedInputSize = 1;
+        }
+        runtime.configuration.executionTimeout = 0ms;
+        runtime.configuration.shutdownTimeout = 1s;
+        runtime.reportExit = [client = m_plugin.lifecycle](auto state, const auto& node) {
+            return client->Report(state, node);
+        };
         runtime.shutdown = m_plugin.shutdown;
         runtime.files = files;
         runtime.authorize = [client = m_plugin.lifecycle](const auto& metadata, auto& deadline) {
             return client->ClaimExecution(metadata, deadline);
         };
         m_plugin.runtime = std::make_unique<plugin::PluginRuntime>(
-            std::make_unique<plugin::ComputeRuntime>(
-                std::make_unique<FailingExecutor>(m_plugin.scenario, m_plugin.calls), compute
-            ),
-            nullptr, std::move(runtime)
+            std::make_unique<FailingExecutor>(m_plugin.scenario, m_plugin.calls), nullptr, std::move(runtime)
         );
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kRuntime) << "故意中断夹具装配";
         plugin::PluginTaskDeliveryOptions delivery;
@@ -257,7 +242,6 @@ protected:
         m_plugin.delivery.reset();
         m_plugin.runtime.reset();
         m_plugin.lifecycle.reset();
-        m_plugin.tracker.reset();
         m_plugin.streams.reset();
         std::filesystem::remove_all(m_directory);
     }
@@ -327,10 +311,6 @@ TEST(ExecutionOutcomeFlowSetupTest, EveryConstructedPrefixCanFailAndReleaseItsRe
 TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFailedPluginInstance)
 {
     const auto& scenario = GetParam();
-    if (scenario.rejectBeforeExecution) {
-        // 保留建流服务，通过正式准入账本明确拒绝任务，避免网络断开竞争改变错误语义。
-        m_plugin.admission->Close();
-    }
     const auto response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input", "application/x-protobuf"
     );

@@ -1,0 +1,9 @@
+# 插件任务交付
+
+本目录由 `dcp_plugin_rpc` 提供正式 v12 任务交付、取消和状态查询协议。
+PluginTaskDelivery 先保留运行资源并完整接收输入，再领取一次执行权；结果沿同一流发送，
+有限结果确认恢复只查询原任务，不重发正文、不重执行算法。
+
+结果确认线程、RPC 服务和 Server 由 application 的 PluginTaskEndpoint 统一拥有。
+停止准入后仍保留确认通道至真实尾部；共享 TaskStream 的关闭与排空由整代协调。
+协议适配仅使用公共合同，不包含或链接 Platform 内部协议。

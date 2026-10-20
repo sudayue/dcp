@@ -3,9 +3,10 @@
 PluginRuntime 是唯一业务入口和最终结果提交者。ComputeRuntime 管理有界计算队列与真实线程尾部，
 WorkflowRuntime 管理工作流会话、等待和恢复；两者共享 admission/activity/tracker。
 正式子调用由 TaskInvocationClient 和共用 TaskStream 交付本地结果，PluginTaskDelivery 接收直接指派任务并建立接收端。
-PluginRuntimeRpc 注册任务接收、取消及真实执行状态查询服务。
+delivery 目录中的 PluginRuntimeRpc 注册任务接收、取消及真实执行状态查询服务。
 
-PluginRuntime 只通过 Compute/Workflow 机制及共享账本装配，通过 PrepareTask/Task::Execute 接管任务，
+PluginRuntime 接管两类作者执行器并建立同实例唯一的 RuntimeAdmission、RuntimeActivity 和 ExecutionTracker，
+向 Compute/Workflow 注入同一状态；宿主只提供冻结配置、停止信号及外部通信端口。通过 PrepareTask/Task::Execute 接管任务，
 完成统一交付 TaskOutcome。Workflow 子调用只使用 invokeTask，测试也通过同一接收工厂预留结果槽位。
 ExecutionTracker 只维护任务记录，退出租约由请求及真实尾部直接共享持有，不另建租约查询索引。
 租约保存 taskId 和报告所需 nodeInstanceId；根身份由执行绑定和作者上下文维护。
@@ -49,8 +50,13 @@ Compute/Workflow 从静态 enabledOperations 配置取得当前操作的固定�
 调用者获得结果早于远端真实尾部结束时，下一次子调用在正文准入前等待同树已返回任务交还信用，
 受原期限与父取消约束。运行中容量不足仍拒绝，不增加执行节点积压队列，不重试执行。
 
-最终进程配置由 App 接纳；HostGeneration 在资源创建前形成并接纳完整广告。
-Runtime 不重新扫描冻结广告或内部 UUID，只校对共享机制、实例及每操作实际结果上限相等。
+最终部署标量由 App 接纳；PreparePluginInstance 在资源创建前一次派生有效实例配置。
+只有实际启用操作决定机制、会话上限、子调用窗口及连接要求；HostStatus 和登记从该配置投影。
+Runtime 建立同一状态并直接注入内部机制，不在自行装配后再用 SharesState/Supports 反推配置。
+Compute/Workflow 是 execution 内部机制，独立消费者测试仍可验证各自算法；独立机制入口的局部资源检查
+不定义另一套正式实例政策。作者后台资源排空操作和执行器一起由 Runtime 拥有，报告与算法排空后
+才按首次绝对期限执行；失败及异常保留对象，成功后不重复调用。
+
 Compute Finish、Workflow Run 各自规范化一次作者候选；上层根据冻结合同建立成功值，正文所有权转换直接移动字段。
 Workflow 在异常与结果规范化之后统一合并已观察到的子执行可能继续事实；父失败不能抹去该事实，
 真实退出仍由原有租约和排空机制独立确认。

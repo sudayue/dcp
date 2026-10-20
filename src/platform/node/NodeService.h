@@ -75,6 +75,11 @@ public:
      */
     void SetCapacityChanged(std::function<void()> notify);
 
+    /** @brief 在启动前或停止后绑定目录通知；调用者须先排空所有目录入口。
+     * 完整组件构造后接线，禁止扫描运行时更换；回调在目录锁外执行且捕获覆盖清空前所有调用。
+     */
+    void ConfigureNotifications(std::function<void(const NodeSessionIdentity&)> removed, std::function<void()> changed);
+
     // ==================== 路由选择 ====================
 
     /** @brief 精确匹配 Worker 会话后，原子替换完整发布及其独立容量配置。 */

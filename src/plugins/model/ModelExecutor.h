@@ -12,7 +12,7 @@
 
 #include "ModelPackage.h"
 #include "contracts/ExecutionCall.h"
-#include "plugins/framework/PluginExecutor.h"
+#include "plugins/framework/api/PluginExecutor.h"
 
 namespace dcp::plugin {
 

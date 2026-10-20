@@ -10,7 +10,6 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
-#include "NodeSession.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"

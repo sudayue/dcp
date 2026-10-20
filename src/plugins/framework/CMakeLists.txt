@@ -1,6 +1,6 @@
 # 作者接口、执行、登记、静态身份与进程装配分别编译。
 find_package(Threads REQUIRED)
-add_library(dcp_plugin_api STATIC execution/WorkflowContext.cpp)
+add_library(dcp_plugin_api STATIC api/WorkflowContext.cpp)
 target_include_directories(dcp_plugin_api PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_plugin_api PUBLIC dcp_execution_contract PRIVATE dcp::warnings)
 
@@ -16,22 +16,29 @@ add_library(dcp_plugin_runtime STATIC
     execution/RuntimeActivity.cpp
     execution/RuntimeAdmission.cpp
     execution/RuntimeDrain.cpp
-    execution/JsonInput.cpp
-    execution/InputSnapshotWriter.cpp
 )
 target_link_libraries(dcp_plugin_runtime
     PUBLIC
         dcp_plugin_api
         dcp_task_runtime
-        nlohmann_json::nlohmann_json
     PRIVATE
         dcp::log
         dcp::brpc
         dcp::identity
-        dcp::crypto
         Threads::Threads
         dcp::warnings
 )
+
+# 可选输入解析与后台快照分别链接，不扩散到核心执行机制。
+add_library(dcp_plugin_json_input STATIC input/JsonInput.cpp)
+target_link_libraries(dcp_plugin_json_input
+    PUBLIC dcp_plugin_api nlohmann_json::nlohmann_json
+    PRIVATE dcp::warnings)
+
+add_library(dcp_plugin_input_snapshot STATIC input/InputSnapshotWriter.cpp)
+target_link_libraries(dcp_plugin_input_snapshot
+    PUBLIC dcp_execution_contract
+    PRIVATE dcp::crypto dcp::log Threads::Threads dcp::warnings)
 
 add_library(dcp_plugin_registration STATIC registration/RegistrationSession.cpp)
 target_link_libraries(dcp_plugin_registration PUBLIC dcp_execution_contract PRIVATE dcp::log dcp::warnings)
@@ -50,9 +57,9 @@ target_link_libraries(dcp_plugin_registration_rpc
 )
 
 add_library(dcp_plugin_rpc STATIC
-    execution/PluginRuntimeRpc.cpp
-    execution/PluginTaskRpcBinding.cpp
-    execution/PluginTaskDelivery.cpp
+    delivery/PluginRuntimeRpc.cpp
+    delivery/PluginTaskRpcBinding.cpp
+    delivery/PluginTaskDelivery.cpp
 )
 target_link_libraries(dcp_plugin_rpc
     PUBLIC
@@ -73,6 +80,8 @@ target_link_libraries(dcp_plugin_rpc
 add_library(dcp_plugin_application STATIC
     application/PluginHostApp.cpp
     application/PluginHostGeneration.cpp
+    application/PluginInstanceSetup.cpp
+    application/PluginTaskEndpoint.cpp
     application/PluginProcessMain.cpp
     application/PluginProcessOptions.cpp
 )

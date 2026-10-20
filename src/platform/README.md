@@ -9,14 +9,15 @@ PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装
 | 目录 | 维护入口与职责 |
 |---|---|
 | application | PlatformApp 串行生命周期；PlatformGeneration 拥有整代资源，ControlRuntime/ExecutionRuntime 封装角色能力 |
-| job | JobTable/Registry/Service/Executor 与结果存储；TaskTree/Coordinator 统一根/子目标选择和退出跟踪 |
+| job | JobTable/Registry/Service/Executor 与结果存储，单向依赖 Task |
+| task | TaskTree/Coordinator 统一根/子目标选择和退出跟踪，拥有任务发布及协议适配 |
 | node | NodeDirectory 的纯值规则，NodeService 的同步/租约，NodeSession 的登记恢复和完整报告 |
 | execution | NodeExecutionService 的绑定、直接交付/一次执行权、结果确认及真实退出；PluginDirectory/Service 管理本机插件实例 |
 | api | HttpServer/HttpGateway 处理 HTTP v4，直接读取各职责的只读快照 |
 | projection | NodeProjection 消费完整节点快照并重试 RuntimeDb 运维写入，数据库不参与调度 |
 
 北向 HTTP 使用独立 brpc HTTP Server，与内部 RPC 保持两端口和各自监听生命周期。
-HttpServer 拥有按值请求/响应处理器，借用 ControlRuntime 中先构造、后析构的 HttpGateway；
+ControlHttpRuntime 拥有 HttpGateway 和后构造、先析构的 HttpServer；Server 按值保存借用 Gateway 的处理器；
 空服务 Proto 仅在 api/protocol 适配层用于注册，Gateway 只处理业务值与 JSON。
 采用 brpc 1.18 普通服务注册和渐进接收，不增加协议代理。同一个 HTTP Server 登记 api/status 两个 default_method 入口，
 DCP 按原始 URL 分派，客户端 HTTP v4 路径不变，不使用 REST 映射。
@@ -34,9 +35,9 @@ Plugins 许可覆盖接收、Job 等待、完整结果准备及实际发送尾�
 原始正文直接构建并移动交付，无新增业务解析或格式转换；业务期限完整接收后起算。完整结果在预算内准备，使用标准 Content-Length 返回。
 读取租约与下载许可覆盖真实发送尾部，停止仍等待实际尾部，不能以 brpc 完成回调证明下载排空。
 
-HTTP 通过 NodeService.PrepareRoot 在同一目录锁和时点冻结版本、选择默认操作合同及计算根结果存储预算；
+JobService通过NodeService.PrepareRoot 在同一目录锁和时点冻结版本、选择默认操作合同及计算根结果存储预算；
 PreparedRootCall 由 Platform 拥有，携带同一冻结映射、输入、操作与绝对期限。
-Job 预留结果空间后复核可变目录事实、接纳任务树，最后入队，不再重复 InspectRoot。JobService 直接调用同域 TaskCoordinator。
+Job 预留结果空间后复核可变目录事实、接纳任务树，最后入队，不再重复 InspectRoot。JobService 单向调用 TaskCoordinator；Task 不引用 Job 请求类型或结果存储。
 合同查询明确返回完整操作、合同不存在或实例容量不支持；不预留槽位，也不把暂时忙碌解释为合同缺失。
 根/子任务共用目标绑定入口，统一建立 任务绑定、节点预留及 Compute 信用，预留都由任务 Binding 持有；
 准确执行退出与本地传输尾部均结束才释放，明确未启动证明可以收敛。
@@ -46,11 +47,12 @@ Job 仅保存实际消费的单调执行期限与结果到期点；保留策略�
 不再复制到每条 Job 或接纳结果。拥有型完成只经 CompleteTask，值表只接收有限 TaskReport；
 实际退出统一经带准确来源的 ReportExecutionState，业务完成与通信句柄释放都不能替代退出证明。
 
-TaskExecutionPort 是接管本地载荷的单个函数端口。combined 经它直接调用本机 ExecuteLocal；
+TaskExecutionPort是接管本地载荷的单个函数端口。TaskPublication统一本地与远端派发及子流准备，combined经端口调用ExecutionPublication；
 control 通过 NodeExecutionClient 的正式 PublishTask 发往节点，根/子任务都使用同一发布和完整结果机制。
 端口接收目标、BoundExecution、结果接收工厂和完成回调。BoundExecution 组合首次 Assignment、Payload 与本地期限。
 TaskTree 维护任务关联、父子关系、冻结发布、操作和期限；Coordinator 绑定记录维护目的地、固定实例能力与资源事实，流调用缓存已解析的唯一输入头长度。
-根执行只提交 Job 身份和正文，从已接纳记录取得合同。根子任务统一 ReserveNode，在同一目录锁内按输入和执行容量冻结实例、槽位及其固定操作配置；
+Task 接纳只接收根标识和 RootTaskAdmission（requestId、冻结选择、期限、输入长度），不接收 PreparedRootCall。
+根执行接收正文与 RootExecutionCallbacks，从已接纳记录取得合同。根子任务统一 ReserveNode，在同一目录锁内按输入和执行容量冻结实例、槽位及其固定操作配置；
 结果不继承父上限，不参与实例预算筛选。平台存储及 Workflow 集合按真实字节独立接纳结果。
 RPC v12 首次下发 TaskAssignment 只含选择、绑定、关联及剩余期限；输入长度只在建流附件 PayloadHeader 中声明。
 完整接收后领取执行权使用 TaskReference；HTTP v4、Model ABI 和正文格式保持。
@@ -70,13 +72,15 @@ Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭�
 投递记录只保存有限元数据和通信端口，Prepared/Receiving/Authorized/ResultReceived/Reported/Cancelled
 与业务终态及真实退出分别维护。流完成不再次调用自己的取消端口，避免拒绝回复被提前断流覆盖。
 授权后失联不自动重投；结果确认丢失查询原任务，迟到回报不改写已有终态。
-ControlRuntime 拥有节点、任务协调、Job/结果、HTTP 和投影，ExecutionRuntime 拥有插件、本机执行和节点会话。
+ControlRuntime直接拥有节点、投影、正式任务发布、任务协调、Job和HTTP组件；完整构造后绑定目录通知。
+节点通知源先停止，再允许通知接收者和目录逆序析构；部分构造失败由成员 RAII 回收投影所有权。
+ExecutionRuntime 拥有插件、本机执行和节点会话。
 能力内部组件在构造时完整建立。PlatformGeneration 用 variant 只拥有一个完整角色；combined 在同一对象中
 组合执行、控制和共享 RPC，构造时绑定本地端口。远端控制绑定整体拥有通信目标及客户端，
 回调借用具体服务或所属能力，不持有整代组件清单。
 combined 的本地会话也在启动前建立，插件变化通知直接使用同代稳定会话，不再晚绑定原子指针。
 完整角色建立后才注册 RPC，部分注册失败时仍由整代保活。combined 的共享服务组合两个单继承适配器并单次注册；
-适配器按来源借用 ControlRuntime/ExecutionRuntime 的正式适配组件，权限、状态和业务仍由所属组件维护。
+CombinedTaskRpc在独立窄协议目标中按来源选择正式协议处理器；Generation不解释协议字段，权限、状态和业务仍由所属组件维护。
 PlatformGeneration 分别完整表达三角色启动与排空顺序，关闭准入并按依赖排空 Job、真实执行、RPC/HTTP 和客户端尾部，
 随后停止会话、目录和投影；不以零散的能力判空决定生命周期，缺失能力的查询仍返回既有默认值。
 Close 只关闭北向及本机执行准入；Stop 另行关闭任务树、数据和代理准入，退出报告在实际执行排空前保持可用。
@@ -112,7 +116,7 @@ NodeExecutionClient 的发布通道在缓存查找和锁外初始化后的安装
 OpenStream 异常恢复时，诊断文本分配失败仍返回内部失败码及准确执行事实。
 ExecutionControlClient 直接独占前置声明的 brpc::Channel，析构实现留在 `.cpp`，无需单字段 Impl。
 NodeSession 拥有节点身份、容量、心跳与恢复；NodeControlClient 只拥有控制端地址和通信期限。
-HTTP 结果统计使用只读端口，同步结果经 JobService 等待完整发布并领取读取租约。NodeProjection 只依赖节点快照值，
+HTTP只映射协议、传递断连信号并持有收发资源；JobService::InvokeRoot完整拥有准备、接纳、等待、取消竞争及结果领取。NodeProjection 只依赖节点快照值，
 内部目录规则不暴露给投影；RuntimeDb 仍负责现有受管 Schema 的非权威对账。
 
 NodeDirectory 维护语义版本索引，根接纳冻结最高在线发布快照，整树共享。最高发布缺操作、容量不足或失效明确失败，不回退。
@@ -120,7 +124,7 @@ NodeDirectory 维护语义版本索引，根接纳冻结最高在线发布快照
 全部注册操作共用根和子调用规则，同插件与跨插件调用均复用整树冻结的发布，无需依赖授权。
 
 Platform 的内部节点/执行/TaskControl 协议各归所属业务；RPC 支持窄目标不链接状态服务。
-node/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
+task/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
 插件侧绑定 ClaimExecution、共享 Workflow/Report 方法及 QueryTaskDelivery；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
 静态身份采用 Schema 10，运维投影采用独立版本域的格式 10，投影默认路径为 data/platform_runtime_v10.db；投影不参与发布选择。
@@ -145,3 +149,8 @@ NodeDirectory 在新的完整节点报告入口校验广告及报告关系，投
 子任务标识在任务安装前由已初始化的 UUID 生成器产生，正常运行不逐次读取系统熵。
 生成器初始化、随机源回退及进程派生规则由 infra/identity 维护；准备记录和目录信用仍由原 RAII 归还，
 深度及任务树约束保留原错误映射。
+
+TaskPublication拥有出站正文流及准确节点通道，TaskControlRpc只拥有入站中转与协议适配。
+ExecutionPublication统一本机与RPC的接纳、一次投递权和准确插件通道；NodeExecutionRpc仅处理入站通信。
+两侧Publication均为实际执行交付和资源所有者，不能退化为仅转发调用的装配包装。
+NodeSessionOptions/Ports位于NodeTypes，NodeControlClient不链接NodeSession实现。

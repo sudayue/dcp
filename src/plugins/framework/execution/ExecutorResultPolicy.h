@@ -3,7 +3,7 @@
 
 #include <cstddef>
 
-#include "plugins/framework/ExecutorOutcome.h"
+#include "plugins/framework/api/ExecutorOutcome.h"
 
 namespace dcp::plugin {
 /** @brief 约束候选成功字节、失败码和诊断保留；不建立回执、不发布数据、不提交终态。

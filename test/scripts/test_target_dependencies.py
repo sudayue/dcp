@@ -75,14 +75,142 @@ class TargetDependenciesTest(unittest.TestCase):
                         (source, "bridge"), ("bridge", target)])))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_platform_job", "dcp_payload"), ("dcp_platform_job", "dcp_platform_job_values"),
-            ("dcp_platform_job_transport", "dcp_platform_job"), ("dcp_platform_job", "dcp::brpc")])))
+            ("dcp_platform_task_transport", "dcp_platform_task"), ("dcp_platform_job", "dcp::brpc")])))
+
+    def test_job_task_session_and_optional_input_keep_one_way_dependencies(self):
+        pairs = [(source, target) for source in CHECKER.TASK for target in CHECKER.JOB]
+        pairs += [(source, "dcp_platform_task_transport") for source in CHECKER.JOB]
+        pairs += [("dcp_platform_task", "dcp_platform_execution")]
+        pairs += [("dcp_platform_node_client", "dcp_platform_node_session")]
+        pairs += [(source, "dcp_platform_node") for source in CHECKER.NODE_SESSION]
+        pairs += [("dcp_plugin_runtime", target) for target in CHECKER.PLUGIN_INPUT]
+        pairs += [(source, "dcp_plugin_runtime") for source in CHECKER.PLUGIN_INPUT]
+        pairs += [("dcp_plugin_api", target) for target in
+                  ("dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_storage", "SQLite::SQLite3", "protobuf::libprotobuf")]
+        for source, target in pairs:
+            for transitive in (False, True):
+                with self.subTest(source=source, target=target, transitive=transitive):
+                    edges = [(source, "bridge"), ("bridge", target)] if transitive else [(source, target)]
+                    self.assertTrue(CHECKER.check_graph(graph_with_edges(edges)))
+        for target in ("dcp::platform_node", "-ldcp_platform_node", "/opt/lib/libdcp_platform_node.so.1"):
+            with self.subTest(target=target):
+                self.assertTrue(CHECKER.check_graph(graph_with_edges([("dcp_platform_node_client", target)])))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_platform_job", "dcp_platform_task"),
+            ("dcp_platform_task", "dcp_platform_node"),
+            ("dcp_platform_node_session", "dcp_platform_node_values"),
+            ("dcp_platform_node_client", "dcp_platform_node_values"),
+            ("dcp_plugin_application", "dcp_plugin_rpc"),
+            ("dcp_plugin_application", "dcp_plugin_input_snapshot"),
+            ("dcp_plugin_json_input", "dcp_plugin_api")
+        ])))
+
+    def test_node_client_cannot_reintroduce_session_implementation_through_alias_or_headers(self):
+        for target in ("dcp_platform_node_session", "dcp::platform_node_session",
+                       "-ldcp_platform_node_session", "/opt/lib/libdcp_platform_node_session.a"):
+            for transitive in (False, True):
+                with self.subTest(target=target, transitive=transitive):
+                    edges = [("dcp_platform_node_client", "bridge"), ("bridge", target)] if transitive else [
+                        ("dcp_platform_node_client", target)]
+                    self.assertTrue(CHECKER.check_graph(graph_with_edges(edges)))
+        source = ROOT / "src/platform/node/NodeControlClient.cpp"
+        self.assertTrue(CHECKER.layer_source_errors(source, '#include "node/NodeSession.h"'))
+        self.assertTrue(CHECKER.runtime_header_errors(
+            "dcp_platform_node_client", [ROOT / "src/platform/node/NodeSession.h"]))
+        self.assertEqual([], CHECKER.runtime_header_errors(
+            "dcp_platform_node_client", [ROOT / "src/platform/node/NodeTypes.h",
+                                        ROOT / "build/generated/node_control_v12.pb.h"]))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_platform_node_client", "dcp_platform_node_values"),
+            ("dcp_platform_node_session", "dcp_platform_node_values")])))
+
+    def test_role_rpc_only_links_protocol_and_infrastructure(self):
+        forbidden = ("dcp_platform_node", "dcp_platform_task", "dcp_platform_execution",
+                     "dcp_platform_application", "dcp_platform_task_values", "dcp_platform_task_transport")
+        for target in forbidden:
+            for transitive in (False, True):
+                with self.subTest(target=target, transitive=transitive):
+                    edges = [("dcp_platform_role_rpc", "bridge"), ("bridge", target)] if transitive else [
+                        ("dcp_platform_role_rpc", target)]
+                    self.assertTrue(CHECKER.check_graph(graph_with_edges(edges)))
+        for target in ("dcp::platform_execution", "-ldcp_platform_application",
+                       "/opt/lib/libdcp_platform_task.so.1"):
+            self.assertTrue(CHECKER.check_graph(graph_with_edges([("dcp_platform_role_rpc", target)])))
+        source = ROOT / "src/platform/application/CombinedTaskRpc.cpp"
+        for header in ("execution/NodeExecutionService.h", "application/ExecutionRuntime.h"):
+            with self.subTest(header=header):
+                self.assertTrue(CHECKER.layer_source_errors(source, f'#include "{header}"'))
+                self.assertTrue(CHECKER.runtime_header_errors(
+                    "dcp_platform_role_rpc", [ROOT / "src/platform" / header]))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_platform_role_rpc", "dcp_protocol_workflow"),
+            ("dcp_platform_role_rpc", "dcp_protocol_task_lifecycle"),
+            ("dcp_platform_role_rpc", "dcp::brpc"), ("dcp_platform_role_rpc", "dcp_log")])))
+        self.assertEqual([], CHECKER.layer_source_errors(source,
+                         '#include "workflow.pb.h"\n#include "infra/log/Log.h"'))
+        self.assertEqual([], CHECKER.runtime_header_errors(
+            "dcp_platform_role_rpc", [ROOT / "build/generated/workflow.pb.h"]))
+
+    def test_generation_cannot_interpret_protocol_and_local_ports_keep_value_boundaries(self):
+        for relative in ("src/platform/application/PlatformGeneration.cpp",
+                         "src/plugins/framework/application/PluginHostGeneration.cpp"):
+            source = ROOT / relative
+            for content in ('#include "workflow.pb.h"', 'request->requester_instance_id();',
+                            'request->state().reporter_instance_id();',
+                            'dcp::workflow::v12::ChildTaskHeader request;',
+                            'protocol::v12::ReadTaskReport(request);'):
+                with self.subTest(source=relative, content=content):
+                    self.assertTrue(CHECKER.layer_source_errors(source, content))
+            self.assertEqual([], CHECKER.layer_source_errors(source,
+                             'auto id = ports.identity.instanceId;\n'
+                             '// request->requester_instance_id();\n'
+                             'const char* note = "requester_instance_id()";'))
+        ports = ROOT / "src/platform/application/ExecutionPorts.h"
+        for header in ("application/ExecutionRuntime.h", "ControlRuntime.h", "task/TaskControlRpc.h"):
+            with self.subTest(header=header):
+                self.assertTrue(CHECKER.layer_source_errors(ports, f'#include "{header}"'))
+        self.assertEqual([], CHECKER.layer_source_errors(ports,
+                         '#include "task/TaskPublication.h"\n#include "transport/TaskStream.h"\n'
+                         '#include "execution/ExecutionTypes.h"'))
+        # Publication 本身拥有传输职责，不能套用仅限本地端口文件的实现头限制。
+        self.assertEqual([], CHECKER.layer_source_errors(
+            ROOT / "src/platform/task/TaskPublication.cpp", '#include "task/TaskControlRpc.h"'))
+
+    def test_framework_child_modules_and_task_value_consumer_remain_guarded(self):
+        targets = {target for target, record in CHECKER.MODULE_ROLES.items()
+                   if record["module"].startswith("plugins.framework.")}
+        self.assertEqual(targets, CHECKER.GENERIC_PLUGIN)
+        self.assertTrue(CHECKER.PLUGIN_INPUT <= targets)
+        self.assertIn("dcp_platform_task_values", CHECKER.CORES)
+        self.assertIn("dcp_platform_task_tree_test", CHECKER.CORE_TESTS)
+        for target in targets:
+            self.assertTrue(CHECKER.check_graph(graph_with_edges([(target, "dcp_platform_task_values")])))
+        self.assertTrue(CHECKER.check_graph(graph_with_edges([("custom", "dcp_platform_job_transport")])))
+
+    def test_module_dependency_rules_cover_explicit_headers_and_runtime_closure(self):
+        for source, header in (("src/platform/task/TaskCoordinator.cpp", "job/JobTypes.h"),
+                               ("src/platform/node/NodeSession.cpp", "node/NodeService.h"),
+                               ("src/plugins/framework/execution/PluginRuntime.cpp",
+                                "plugins/framework/input/JsonInput.h"),
+                               ("src/plugins/framework/input/JsonInput.cpp",
+                                "plugins/framework/execution/PluginRuntime.h")):
+            with self.subTest(source=source, header=header):
+                self.assertTrue(CHECKER.layer_source_errors(ROOT / source, f'#include "{header}"'))
+        self.assertTrue(CHECKER.runtime_header_errors(
+            "dcp_platform_task", [ROOT / "src/platform/job/JobTypes.h"]))
+        self.assertTrue(CHECKER.runtime_header_errors(
+            "dcp_platform_node_session", [ROOT / "src/platform/node/NodeService.h"]))
+        self.assertTrue(CHECKER.runtime_header_errors(
+            "dcp_plugin_runtime", [ROOT / "src/plugins/framework/input/InputSnapshotWriter.h"]))
+        self.assertEqual([], CHECKER.runtime_header_errors(
+            "dcp_platform_node_session", [ROOT / "src/platform/node/NodeTypes.h"]))
 
     def test_layer_sources_reject_ownership_inversions_and_allow_value_ports(self):
         for path, include in (("src/platform/job/JobTypes.h", "job/JobService.h"),
                               ("src/platform/job/JobRegistry.h", "transport/TaskStream.h"),
                               ("src/platform/execution/NodeExecutionService.cpp", "task_execution.pb.h"),
-                              ("src/plugins/framework/execution/ComputeRuntime.h", "plugins/framework/execution/PluginRuntimeRpc.h"),
-                              ("src/platform/execution/PluginInvocationRpc.h", "plugins/framework/PluginExecutor.h")):
+                              ("src/plugins/framework/execution/ComputeRuntime.h", "plugins/framework/delivery/PluginRuntimeRpc.h"),
+                              ("src/platform/execution/PluginInvocationRpc.h", "plugins/framework/api/PluginExecutor.h")):
             with self.subTest(path=path, include=include):
                 self.assertTrue(CHECKER.layer_source_errors(ROOT / path, f'#include "{include}"'))
         self.assertEqual([], CHECKER.layer_source_errors(ROOT / "src/platform/job/JobRegistry.h",
@@ -148,7 +276,7 @@ class TargetDependenciesTest(unittest.TestCase):
                         (source, "bridge"), ("bridge", dependency)]))
                     self.assertTrue(errors)
         for source in ("src/transport/TaskInvocationClient.cpp", "src/transport/TaskStream.cpp",
-                       "src/plugins/framework/execution/PluginRuntimeRpc.cpp"):
+                       "src/plugins/framework/delivery/PluginRuntimeRpc.cpp"):
             for header in ("node_control_v12.pb.h", "node_execution_v12.pb.h", "task_control_v12.pb.h", "http_gateway.pb.h"):
                 with self.subTest(source=source, header=header):
                     self.assertTrue(CHECKER.layer_source_errors(ROOT / source, f'#include "{header}"'))
@@ -177,7 +305,7 @@ class TargetDependenciesTest(unittest.TestCase):
                 self.assertTrue(CHECKER.check_graph(graph_with_edges([
                     ("dcp_platform_application", "bridge"), ("bridge", dependency)])))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
-            ("dcp_platform_application", "dcp_platform_job_transport"), ("dcp_platform_application", "dcp_platform_job"),
+            ("dcp_platform_application", "dcp_platform_task_transport"), ("dcp_platform_application", "dcp_platform_job"),
             ("dcp_platform_job_values", "dcp::execution_contract")])))
         self.assertTrue(CHECKER.check_graph(graph_with_edges([
             ("dcp_platform_job_values", "dcp_platform_application")])))
@@ -195,7 +323,7 @@ class TargetDependenciesTest(unittest.TestCase):
                     self.assertTrue(any(expected in error for error in errors), errors)
 
     def test_retired_protocols_cannot_reenter_any_build(self):
-        for source in ("dcp_platform_job_transport", "dcp_plugin_application"):
+        for source in ("dcp_platform_task_transport", "dcp_plugin_application"):
             for target in ("dcp_protocol_acoustic_v2", "dcp_test_protocol_acoustic_v1"):
                 for transitive in (False, True):
                     with self.subTest(source=source, target=target, transitive=transitive):

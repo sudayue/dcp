@@ -134,9 +134,10 @@ protected:
         JobServiceOptions options;
         options.executor = {4, 64};
         options.maxPayloadSize = 64;
+        options.maxResultSize = storeOptions.maxFileSize;
         options.sweepInterval = 1ms;
         m_coordinator = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_workers, std::move(port));
-        m_service = std::make_unique<JobService>(*m_jobs, *m_coordinator, options);
+        m_service = std::make_unique<JobService>(*m_jobs, *m_coordinator, *m_workers, options);
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kCoordinator) << "故意中断夹具装配";
         m_workers->SetCapacityChanged([this] {
             m_coordinator->NotifyCapacityChanged();
@@ -197,6 +198,15 @@ protected:
         return m_service->StartJob(test::PrepareRootCall(
             *m_workers, test::MakeJobInvocation(std::move(bytes)), JobTimePoint::clock::now() + timeout
         ));
+    }
+    RootInvocationRequest RootRequest(std::string bytes = "input", std::chrono::milliseconds timeout = 3s)
+    {
+        RootInvocationRequest request;
+        request.pluginId = "test.binary";
+        request.inputEncoding = PayloadEncoding::kProtobuf;
+        request.inputData = std::move(bytes);
+        request.deadline = JobTimePoint::clock::now() + timeout;
+        return request;
     }
     JobRecord WaitState(const std::string& id, JobState state)
     {
@@ -284,6 +294,199 @@ TEST(JobServiceTestSetupTest, EveryConstructedPrefixCanFailAndReleaseItsRealReso
         cleanup.Run();
         EXPECT_TRUE(fixture.IsClean());
     }
+}
+
+TEST_F(JobServiceTest, InvokeRootOwnsOpaqueInputAndReleasesCallerBudgetBeforeWaiting)
+{
+    const std::string bytes(
+        "\0\xff"
+        "abc",
+        5
+    );
+    auto request = RootRequest(bytes);
+    std::atomic<int> transfers{0};
+    std::promise<void> inputTransferred;
+    auto transferred = inputTransferred.get_future();
+    request.inputTransferred = [&] {
+        ++transfers;
+        inputTransferred.set_value();
+    };
+    auto invoked = std::async(std::launch::async, [this, request = std::move(request)]() mutable {
+        return m_service->InvokeRoot(std::move(request));
+    });
+    auto call = WaitCall();
+    ASSERT_EQ(transferred.wait_for(3s), std::future_status::ready);
+    EXPECT_EQ(transfers.load(), 1);
+    EXPECT_EQ(invoked.wait_for(0ms), std::future_status::timeout);
+    EXPECT_EQ(test::PayloadBytes(call.invocation.input), bytes);
+    EXPECT_EQ(m_store->UsedSize(), 1024U);
+    EXPECT_TRUE(IsValidUuid(call.invocation.assignment.requestId));
+    Finish(call, test::MakeJobResult(bytes));
+
+    auto result = invoked.get();
+    ASSERT_TRUE(std::holds_alternative<RootInvocationSuccess>(result));
+    const auto& success = std::get<RootInvocationSuccess>(result);
+    EXPECT_EQ(success.job.state, JobState::kSucceeded);
+    EXPECT_EQ(success.job.jobId, call.invocation.assignment.binding.taskId);
+    ASSERT_TRUE(success.job.result);
+    EXPECT_EQ(success.job.result->encoding, PayloadEncoding::kProtobuf);
+    std::string body(success.result.Size(), '\0');
+    std::size_t received = 0;
+    std::string error;
+    ASSERT_TRUE(success.result.Read(0, body.data(), body.size(), received, error)) << error;
+    EXPECT_EQ(received, bytes.size());
+    EXPECT_EQ(body, bytes);
+    EXPECT_EQ(m_calls.load(), 1);
+}
+
+TEST_F(JobServiceTest, InvokeRootRejectsUnknownEncodingAndAmbiguousOrUnsupportedContractsBeforeAdmission)
+{
+    auto unknown = RootRequest();
+    unknown.pluginId = "missing.plugin";
+    auto result = m_service->InvokeRoot(std::move(unknown));
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    EXPECT_EQ(std::get<RootInvocationFailure>(result).code, RootInvocationFailureCode::kNotFound);
+    EXPECT_FALSE(std::get<RootInvocationFailure>(result).job);
+
+    auto mismatch = RootRequest();
+    mismatch.inputEncoding = PayloadEncoding::kJson;
+    result = m_service->InvokeRoot(std::move(mismatch));
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    EXPECT_EQ(std::get<RootInvocationFailure>(result).code, RootInvocationFailureCode::kEncodingMismatch);
+
+    auto descriptor = test::MakeJobDescriptor();
+    descriptor.release.version = "2.0";
+    descriptor.operations.push_back({"binary.other", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf});
+    Report({descriptor});
+    result = m_service->InvokeRoot(RootRequest());
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    EXPECT_EQ(std::get<RootInvocationFailure>(result).code, RootInvocationFailureCode::kInvalidArgument);
+
+    descriptor = test::MakeJobDescriptor();
+    descriptor.release.version = "3.0";
+    descriptor.limits.maxInputSize = 1;
+    Report({descriptor});
+    result = m_service->InvokeRoot(RootRequest());
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    EXPECT_EQ(std::get<RootInvocationFailure>(result).code, RootInvocationFailureCode::kUnavailable);
+    EXPECT_EQ(m_service->JobCount(), 0U);
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+    EXPECT_EQ(m_coordinator->Snapshot().rootTrees, 0U);
+    EXPECT_EQ(m_calls.load(), 0);
+}
+
+TEST_F(JobServiceTest, InvokeRootDistinguishesPreAdmissionStopAndRejectedInputOwnership)
+{
+    std::atomic<int> transfers{0};
+    auto stopped = RootRequest();
+    stopped.stopRequested = [] { return true; };
+    stopped.inputTransferred = [&] { ++transfers; };
+    auto result = m_service->InvokeRoot(std::move(stopped));
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    EXPECT_EQ(std::get<RootInvocationFailure>(result).code, RootInvocationFailureCode::kCancelled);
+    EXPECT_FALSE(std::get<RootInvocationFailure>(result).job);
+    EXPECT_EQ(transfers.load(), 0);
+
+    auto expired = RootRequest("input", 0ms);
+    expired.inputTransferred = [&] { ++transfers; };
+    result = m_service->InvokeRoot(std::move(expired));
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    EXPECT_EQ(std::get<RootInvocationFailure>(result).code, RootInvocationFailureCode::kInvalidArgument);
+    EXPECT_EQ(transfers.load(), 1);
+    EXPECT_EQ(m_service->JobCount(), 0U);
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+    EXPECT_EQ(m_calls.load(), 0);
+}
+
+TEST_F(JobServiceTest, InvokeRootCancellationReturnsBusinessFailureBeforeActualExecutionDrain)
+{
+    std::atomic<bool> stop{false};
+    auto request = RootRequest();
+    request.stopRequested = [&] { return stop.load(); };
+    auto invoked = std::async(std::launch::async, [this, request = std::move(request)]() mutable {
+        return m_service->InvokeRoot(std::move(request));
+    });
+    auto call = WaitCall();
+    stop.store(true);
+    auto result = invoked.get();
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    const auto& failure = std::get<RootInvocationFailure>(result);
+    EXPECT_EQ(failure.code, RootInvocationFailureCode::kExecution);
+    ASSERT_TRUE(failure.job);
+    EXPECT_EQ(failure.job->state, JobState::kCancelled);
+    EXPECT_TRUE(failure.job->executionMayContinue);
+    EXPECT_EQ(m_coordinator->Snapshot().activeCalls, 1U);
+    EXPECT_EQ(m_coordinator->Snapshot().awaitingExecutionExit, 1U);
+    EXPECT_EQ(m_calls.load(), 1);
+    Finish(call, ExecutionOutcome::Failed(ExecutionCode::kCancelled, "执行实际退出", {}, std::nullopt, true));
+    EXPECT_EQ(m_coordinator->Snapshot().rootTrees, 0U);
+}
+
+TEST_F(JobServiceTest, InvokeRootDeadlineCancelsWithoutRetryOrPrematurelyReleasingExecution)
+{
+    auto request = RootRequest("input", 200ms);
+    auto invoked = std::async(std::launch::async, [this, request = std::move(request)]() mutable {
+        return m_service->InvokeRoot(std::move(request));
+    });
+    auto call = WaitCall();
+    auto result = invoked.get();
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    const auto& failure = std::get<RootInvocationFailure>(result);
+    ASSERT_TRUE(failure.job);
+    EXPECT_EQ(failure.job->state, JobState::kTimedOut);
+    EXPECT_TRUE(failure.job->executionMayContinue);
+    EXPECT_EQ(m_coordinator->Snapshot().awaitingExecutionExit, 1U);
+    EXPECT_EQ(m_calls.load(), 1);
+    Finish(call, ExecutionOutcome::Failed(ExecutionCode::kTimeout, "执行实际退出", {}, std::nullopt, true));
+    EXPECT_EQ(m_coordinator->Snapshot().rootTrees, 0U);
+}
+
+TEST_F(JobServiceTest, InvokeRootAlreadyPublishedSuccessWinsStopObservationWithoutHoldingRegistryLock)
+{
+    std::atomic<int> checks{0};
+    std::promise<void> waiting;
+    auto reachedWait = waiting.get_future();
+    std::promise<void> resume;
+    auto released = resume.get_future().share();
+    auto request = RootRequest();
+    request.stopRequested = [&] {
+        const auto check = ++checks;
+        if (check == 1) {
+            return false;
+        }
+        if (check == 2) {
+            waiting.set_value();
+        }
+        released.wait();
+        return true;
+    };
+    auto invoked = std::async(std::launch::async, [this, request = std::move(request)]() mutable {
+        return m_service->InvokeRoot(std::move(request));
+    });
+    test::ScopeExit resumeWait([&] { resume.set_value(); });
+    auto call = WaitCall();
+    ASSERT_EQ(reachedWait.wait_for(3s), std::future_status::ready);
+    const auto id = call.invocation.assignment.binding.taskId;
+    Finish(call, test::MakeJobResult());
+    EXPECT_EQ(WaitState(id, JobState::kSucceeded).state, JobState::kSucceeded);
+    resumeWait.Run();
+    auto result = invoked.get();
+    ASSERT_TRUE(std::holds_alternative<RootInvocationSuccess>(result));
+    EXPECT_EQ(std::get<RootInvocationSuccess>(result).job.jobId, id);
+}
+
+TEST_F(JobServiceTest, InvokeRootInputOwnershipCallbackFailureCancelsAcceptedRoot)
+{
+    auto request = RootRequest();
+    request.inputTransferred = [] { throw std::runtime_error("调用方输入预算通知失败"); };
+    auto result = m_service->InvokeRoot(std::move(request));
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    const auto& failure = std::get<RootInvocationFailure>(result);
+    EXPECT_EQ(failure.code, RootInvocationFailureCode::kInternal);
+    EXPECT_EQ(failure.stage, JobFailureStage::kShutdown);
+    ASSERT_TRUE(failure.job);
+    EXPECT_EQ(failure.job->state, JobState::kCancelled);
+    EXPECT_EQ(m_store->EntryCount(), 0U);
 }
 
 TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)

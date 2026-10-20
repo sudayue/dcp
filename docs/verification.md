@@ -1,5 +1,38 @@
 # DCP 验证约定
 
+## 2026-10-20：整体架构重审后的执行验证
+
+基线仍为90fb241a，本轮在已有未提交架构改动上继续整改，保留起点清单与文件摘要。
+完整方案、九张架构图和新目录归属见[架构整改方案](remediation/platform-plugins-architecture-reorganization-2026-10-20.md)。
+此前五个Control包装和PluginNodeConnection已撤销；本轮验证覆盖完整根用例、正式发布、跨角色接线和插件有效配置，
+没有改动HTTP v4、RPC v12、Model ABI、BTL1或数据库合同，未提交、推送或部署。
+
+| 实际命令或检查 | 结果与证据 |
+|---|---|
+| DCP_BUILD_JOBS=3 ./scripts/build.sh debug及release | 两模式生产构建通过；debug-build.log、release-build.log |
+| DCP_BUILD_JOBS=3 python3 scripts/run_tests.py debug --suite all -- --parallel 3 | 115/115，退出0；含消费者构建360.287秒，CTest 287.27秒；debug-all-final.log/json |
+| 同上release --suite all | 115/115，退出0；含消费者构建276.48秒，CTest 217.51秒；release-all.log/json |
+| ASan/UBSan配置、重新编译35个精确生命周期消费者及ctest | 35/35，退出0，CTest 48.54秒；asan-configure、asan-build-recheck、asan-build-supplement、asan-tests日志/JSON/XML |
+| LLVM18 clang-format --dry-run --Werror及git diff --check | 109个当前涉及手写文件通过，diff检查通过；quality-final.json及对应日志 |
+| python3 scripts/ci/check-target-dependencies.py --build-dir build/debug及build/release；python3 test/scripts/test_target_dependencies.py | 两模式实际生产图、对象/头闭包/链接及动态库检查通过；40项守卫正反例通过；dependencies-*.log、debug-all-final中的脚本测试 |
+| python3 scripts/verify.py tidy --mode debug（精确30个生产cpp） | 完整覆盖30/30，首轮唯一HTTP可选值访问阻断修正后单文件复验退出0；55条提示级告警保留分类；tidy.log/json、tidy-http-recheck.log/json |
+| 最终HTTP编码读取调整后的官方精确复验 | Debug 3/3、Release 3/3、ASan/UBSan 3/3，均退出0；各自的http-recheck.log/json |
+| 公共/内部Proto对照 | 唯一Proto迁移为job→task，task_control_v12.proto与HEAD原文件逐字节相同；protocol-compatibility.json |
+
+证据根为build/verification/architecture-redesign-20261020/，不复用前轮architecture-reorganization的通过结论。
+最初旧Model/PluginExecution测试构造接口编译失败、新增Job广告UUID与HTTP5字节配置夹具失败均保留原日志；
+修正后重新构建消费者并通过完整测试，不把旧二进制或失败选择算作通过。
+全量回归后，静态检查要求消除HTTP对成功结果可选元数据的未检查访问；现改为读取已由JobRegistry验证的冻结输出编码。
+没有新增状态或重复校验，错误编码仍在Registry拒绝；最终三种配置分别精确复验api_service、job_registry与execution_outcome_flow。
+其余29个静态分析编译单元和不受影响测试未重复执行。本轮新增验证覆盖：根输入与结果原字节、等待前一次预算移交、合同失败、断连/成功竞争、取消异常逐目的地隔离、
+未知退出仍占信用、通知完整构造后接线和运行中拒绝重配、禁用Workflow不要求连接、退出报告阻塞时作者资源不提前排空。
+
+网络测试使用独立user/network namespace、原UID1000与零capabilities、独立TMPDIR，不操作用户现有服务。
+Sanitizer启用ASan detect_leaks/halt_on_error/strict_string_checks及UBSan halt_on_error/print_stacktrace；
+仅沿用test/sanitizers/BrpcLeak.supp，未增加DCP抑制，Conan第三方依赖未重新插桩。
+未执行TSan、ARM实机、性能/RSS压力验证或生产部署；此次结论限于已列构建、行为回归、静态依赖和定向Sanitizer范围。
+
+
 ## 2026-10-20：UUID 可用性与八项整改的异常收尾补充
 
 前一轮八项整改后，故障注入发现 Workflow 在第二次 UUID 生成失败时跳过批次收尾，

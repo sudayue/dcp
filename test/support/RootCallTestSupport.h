@@ -5,7 +5,7 @@
 
 #include "InvocationTestSupport.h"
 #include "contracts/ExecutionCall.h"
-#include "platform/job/TaskTypes.h"
+#include "platform/job/JobTypes.h"
 #include "platform/node/NodeService.h"
 namespace dcp::test {
 inline PreparedRootCall CloneInvocation(const PreparedRootCall& value)

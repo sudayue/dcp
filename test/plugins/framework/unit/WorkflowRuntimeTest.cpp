@@ -553,16 +553,6 @@ TEST(WorkflowRuntimeTest, StandaloneResultPolicyAndAdvertisedOperationLimitsAgre
             [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
         )
     );
-    dcp::PluginDefinition definition;
-    definition.operations = {
-        {"exact", dcp::PayloadEncoding::kJson, dcp::PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow}
-    };
-    dcp::PluginCapabilities capabilities{{{"exact", options.maxInputSize, 5}}, 1};
-    EXPECT_TRUE(runtime.Supports(definition, capabilities));
-    capabilities.enabledOperations.front().maxResultSize = 4;
-    EXPECT_FALSE(runtime.Supports(definition, capabilities));
-    capabilities.enabledOperations.front().maxResultSize = 6;
-    EXPECT_FALSE(runtime.Supports(definition, capabilities));
     const auto exact = Submit(runtime, "exact").get();
     ASSERT_TRUE(exact.IsSucceeded());
     EXPECT_EQ(Bytes(exact).size(), 5U);

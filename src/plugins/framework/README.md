@@ -5,7 +5,10 @@
 
 | 目录 | 职责 |
 |---|---|
-| application | PluginHostApp 协调启动/停止尝试，PluginHostGeneration 拥有加载器、数据/通信和整代收尾；ResolvePluginRelease 通过独立窄目标只读查询静态身份 |
+| api | PluginExecutor、PluginExecutionContext、WorkflowContext 与 ExecutorOutcome 作者合同；WorkflowContext 的普通函数实现独立编译 |
+| application | PluginHostApp 协调启动/停止，PluginHostGeneration 拥有本代资源和整代收尾；PreparePluginInstance 纯值接纳广告与容量；真实任务客户端和登记由整代直接拥有，入站端点维护完整服务组就绪 |
+| delivery | PluginTaskDelivery、PluginRuntimeRpc 与 PluginTaskRpcBinding 维护输入交付、结果确认和公共 v12 协议适配 |
+| input | JSON 解析与后台原始输入快照分别为可选窄目标，不进入核心运行库 |
 | execution | PluginRuntime 统一授权、输入准备、分派、输出发布与最终结果；Compute/Workflow 维护不同运行机制 |
 | registration | RegistrationSession 维护登记/续租/失租恢复，PreparePluginRegistration 一次准备不可变登记/续租消息 |
 
@@ -18,18 +21,21 @@ RegistrationSession 首次登记成功后才发送 READY；等待绑定当前代
 实例 YAML 只描述身份、端点、数据/日志位置、算法线程预算和开放操作；logging.level/console 可选择诊断输出。
 具体进程自行读取专属部署字段。Reader 仅解析，正常启动由 App 在全部覆盖完成后验证最终配置；
 独立 describe/check 输出入口验证最终候选。App 构造通过后才初始化日志。
-HostGeneration 形成最终发布与实例能力后验证广告，再创建文件、流和执行资源；Runtime 只核对新增的机制关系，
+PreparePluginInstance 在资源创建前根据实际启用操作建立唯一 PluginInstanceConfiguration；
+完整发布声明、实例实际能力/容量和运行计数分别表达。HostStatus 只从该配置投影；
+Runtime、登记广告和入站/子调用共享流池预算消费同一冻结值，额外已加载执行器不改变实例政策。
 登记发送端复用该冻结广告，远端目录独立接纳网络输入。
 Model 可按机器资源用 max_running 降低包并发，排队和输入/结果容量继承模型包合同。
 RPC 线程、登记心跳、期限、会话、集合及缓存额度由代码定义；内部 PluginProcessOptions 仍支持装配与测试注入。
 未列出的配置字段不读取；旧策略字段不会改变代码默认值，应从部署文件中删除以保持含义清晰。
 
-execution 的 `ParseJsonInput` 与 `InputSnapshotWriter` 是供具体插件使用的公共输入支持，编入现有
-`dcp_plugin_runtime`，不新增目标。前者先做 SAX DOM 预留，再仅构建一次 JSON，统一语法、嵌套、容量、
-取消和截止边界，不解释业务字段；后者有界拥有 JSON/protobuf/Binary 原始正文并异步原子写入，支持额度、
-保留期和停止排空，不依赖声学配置或算法。作者在代码中选择额度与是否使用快照，实例目录由部署确定。
-使用者拥有写入器，在本代 `drainOwnedResources` 中等待真实 IO 退出；超时保留资源。
-公共能力不会自动改变外部 Model ABI 的原始参数或启动额外 IO 线程。纯作者值接口仍只依赖 contracts。
+input 的 `ParseJsonInput` 与 `InputSnapshotWriter` 分别编入 `dcp_plugin_json_input`、
+`dcp_plugin_input_snapshot`，具体插件按需显式链接。前者先做 SAX DOM 预留，再仅构建一次 JSON，
+统一语法、嵌套、容量、取消和截止边界，不解释业务字段；后者有界拥有 JSON/protobuf/Binary 原始正文
+并异步原子写入，支持额度、保留期和停止排空，不依赖声学配置或算法。核心运行库不公开传播 JSON
+或快照加密依赖。使用者与 `drainOwnedResources` 共享拥有写入器等具体后台资源，不通过裸执行器指针借用。
+Runtime 在算法、请求捕获和退出报告排空后，用首次绝对期限等待该操作；失败保留执行器及整代。
+公共支持不会自动改变 Model ABI 的原始参数或启动额外 IO 线程。
 
 PluginRuntimeRpc 提供准确实例的 CancelExecution/QueryExecutionState；PluginTaskDelivery 接收执行节点直接指派的输入流，先预留运行资源，
 输入长度仅从建流 RPC attachment 中的 PayloadHeader 解析，正文只发送字节和完成标记；完整接收后才向本机节点领取一次执行权。结果沿同一流交付，ReportTaskResult 只确认有限元数据。
@@ -57,12 +63,20 @@ PluginRuntime 请求和 ComputeRuntime 调用各自使用 RuntimeDrain 租约等
 Compute Finish 与 Workflow Run 各规范化一次作者候选，PluginRuntime 从冻结操作建立编码和实际回执并提交唯一终态，
 再交付同一结果。发布期间取消与最终提交在账本同步边界内竞争，迟到成功不覆盖取消。
 两种机制共用候选结果规则：成功字节受当前操作固定结果上限限制，诊断超额释放，消息保留至多4KiB。
-机制注入入口核对共享准入、活动和停止对象，要求每操作实际结果上限与广告相等；统一入口只接纳完整任务绑定。
+正式 PluginRuntime 接收两类可用作者执行器，仅为有效配置实际启用的操作建立机制，
+独立建立唯一准入、活动和执行账本，再将同一状态注入机制；
+每操作实际结果上限直接来自冻结广告。机制消费者测试直接验证内部对象，不构成另一套正式实例入口；
+统一入口只接纳完整任务绑定。
 作者进度由上下文接纳非空、128字节阶段名及完成量；账本只维护记录、终态和版本。
 WorkflowRuntime 协调子输入交付、来源保活、取消复核与结果获取；codec、准备及消费仍在父工作流活动期间。
 零字节子调用同样持有父退出租约，完成通知之后的通信捕获仍参与排空。
 
 PluginHostApp 串行协调每次启动/停止尝试，PluginHostGeneration 完整拥有装配和收尾资源。
+Generation 直接拥有 TaskInvocationClient 与 RegistrationSession，明确业务准入、报告及登记的不同停止阶段。
+PluginTaskEndpoint 一次接纳监听配置，拥有 Delivery、RPC 和 Server；只有监听和确认线程都可用才进入 Ready，
+部分启动失败继续保留已建立的服务，直到本代实际收尾。
+先使任务服务 Ready，再开始登记；进程 READY 观察本代登记会话，不复用旧代结果。
+
 先关闭准入并请求取消，排空执行/数据/通信借用后逆序释放。
 失败保留整代、拒绝重启，重复停止不延长首次期限；析构未排空时在组件析构之前失败退出。
 状态、取消和真实退出能力保留到对应排空阶段结束，正式 Main 继续使用 HostProcessExitGuard。

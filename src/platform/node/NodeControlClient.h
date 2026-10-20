@@ -4,7 +4,7 @@
 #include <memory>
 
 #include "NodeControlClientOptions.h"
-#include "NodeSession.h"
+#include "NodeTypes.h"
 namespace dcp {
 class NodeControlClient final
 {

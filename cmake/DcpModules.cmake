@@ -117,6 +117,10 @@ dcp_register_module(dcp_platform_api platform.api transport
         src/platform/api/HttpServerOptions.h
         src/platform/api/HttpTypes.h
 )
+dcp_register_module(dcp_platform_role_rpc platform.application transport
+    SOURCES src/platform/application/CombinedTaskRpc.cpp
+    HEADERS src/platform/application/CombinedTaskRpc.h
+)
 dcp_register_module(dcp_platform_application platform.application assembly
     SOURCES
         src/platform/application/ControlRuntime.cpp
@@ -133,6 +137,7 @@ dcp_register_module(dcp_platform_application platform.application assembly
         src/platform/application/ControlRuntime.h
         src/platform/application/ExecutionRuntime.h
         src/platform/application/PlatformGeneration.h
+        src/platform/application/ExecutionPorts.h
 )
 dcp_register_module(dcp_platform_execution platform.execution state
     SOURCES
@@ -147,10 +152,12 @@ dcp_register_module(dcp_platform_execution platform.execution state
 dcp_register_module(dcp_platform_execution_transport platform.execution transport
     SOURCES
         src/platform/execution/NodeExecutionRpc.cpp
+        src/platform/execution/ExecutionPublication.cpp
         src/platform/execution/PluginInvocationRpc.cpp
         src/platform/execution/PluginRegistrationRpc.cpp
     HEADERS
         src/platform/execution/NodeExecutionRpc.h
+        src/platform/execution/ExecutionPublication.h
         src/platform/execution/PluginInvocationRpc.h
         src/platform/execution/PluginRegistrationRpc.h
 )
@@ -170,60 +177,39 @@ dcp_register_module(dcp_platform_job platform.job state
         src/platform/job/JobExecutor.cpp
         src/platform/job/JobRegistry.cpp
         src/platform/job/JobService.cpp
-        src/platform/job/TaskCoordinator.cpp
     HEADERS
         src/platform/job/JobExecutor.h
         src/platform/job/JobRegistry.h
         src/platform/job/JobResultStore.h
         src/platform/job/JobService.h
-        src/platform/job/TaskCoordinator.h
-        src/platform/job/TaskExecutionPort.h
-)
-dcp_register_module(dcp_platform_job_transport platform.job transport
-    SOURCES
-        src/platform/job/NodeExecutionClient.cpp
-        src/platform/job/TaskControlRpc.cpp
-    HEADERS
-        src/platform/job/NodeExecutionClient.h
-        src/platform/job/TaskControlRpc.h
 )
 dcp_register_module(dcp_platform_job_values platform.job values
     SOURCES
         src/platform/job/JobTable.cpp
-        src/platform/job/TaskTree.cpp
     HEADERS
         src/platform/job/JobOptions.h
         src/platform/job/JobTable.h
         src/platform/job/JobTypes.h
-        src/platform/job/TaskCoordinatorOptions.h
-        src/platform/job/TaskTree.h
-        src/platform/job/TaskTypes.h
 )
 dcp_register_module(dcp_platform_node platform.node state
     SOURCES
         src/platform/node/NodeRegistration.cpp
         src/platform/node/NodeReservation.cpp
         src/platform/node/NodeService.cpp
-        src/platform/node/NodeSession.cpp
     HEADERS
         src/platform/node/NodeRegistration.h
         src/platform/node/NodeReservation.h
         src/platform/node/NodeService.h
-        src/platform/node/NodeSession.h
     PRIVATE_HEADERS
         src/platform/node/NodeDirectoryOwner.h
 )
 dcp_register_module(dcp_platform_node_transport platform.node transport
     SOURCES
-        src/platform/node/NodeControlClient.cpp
         src/platform/node/NodeControlRpc.cpp
         src/platform/node/NodeProbeClient.cpp
-        src/platform/node/TaskControlRpcBinding.cpp
     HEADERS
-        src/platform/node/NodeControlClient.h
         src/platform/node/NodeControlRpc.h
         src/platform/node/NodeProbeClient.h
-        src/platform/node/TaskControlRpcBinding.h
 )
 dcp_register_module(dcp_platform_node_values platform.node values
     SOURCES
@@ -243,21 +229,23 @@ dcp_register_module(dcp_platform_projection platform.projection state
         src/platform/projection/RuntimeDb.h
         src/platform/projection/RuntimeDbOptions.h
 )
-dcp_register_module(dcp_plugin_api plugins.framework values
+dcp_register_module(dcp_plugin_api plugins.framework.api values
     SOURCES
-        src/plugins/framework/execution/WorkflowContext.cpp
+        src/plugins/framework/api/WorkflowContext.cpp
     HEADERS
-        src/plugins/framework/PluginExecutionContext.h
-        src/plugins/framework/PluginExecutor.h
-        src/plugins/framework/ExecutorOutcome.h
-        src/plugins/framework/WorkflowContext.h
+        src/plugins/framework/api/PluginExecutionContext.h
+        src/plugins/framework/api/PluginExecutor.h
+        src/plugins/framework/api/ExecutorOutcome.h
+        src/plugins/framework/api/WorkflowContext.h
 )
-dcp_register_module(dcp_plugin_application plugins.framework assembly
+dcp_register_module(dcp_plugin_application plugins.framework.application assembly
     SOURCES
         src/plugins/framework/application/PluginHostApp.cpp
         src/plugins/framework/application/PluginHostGeneration.cpp
         src/plugins/framework/application/PluginProcessMain.cpp
         src/plugins/framework/application/PluginProcessOptions.cpp
+        src/plugins/framework/application/PluginInstanceSetup.cpp
+        src/plugins/framework/application/PluginTaskEndpoint.cpp
     HEADERS
         src/plugins/framework/application/HostProcessExitGuard.h
         src/plugins/framework/application/PluginHostApp.h
@@ -265,59 +253,58 @@ dcp_register_module(dcp_plugin_application plugins.framework assembly
         src/plugins/framework/application/PluginProcessMain.h
     PRIVATE_HEADERS
         src/plugins/framework/application/PluginHostGeneration.h
+        src/plugins/framework/application/PluginInstanceSetup.h
+        src/plugins/framework/application/PluginTaskEndpoint.h
 )
-dcp_register_module(dcp_plugin_identity_resolver plugins.framework domain
+dcp_register_module(dcp_plugin_identity_resolver plugins.framework.application domain
     SOURCES
         src/plugins/framework/application/PluginIdentityResolver.cpp
     HEADERS
         src/plugins/framework/application/PluginIdentityResolver.h
 )
-dcp_register_module(dcp_plugin_registration plugins.framework state
+dcp_register_module(dcp_plugin_registration plugins.framework.registration state
     SOURCES
         src/plugins/framework/registration/RegistrationSession.cpp
     HEADERS
         src/plugins/framework/registration/RegistrationSession.h
 )
-dcp_register_module(dcp_plugin_registration_rpc plugins.framework transport
+dcp_register_module(dcp_plugin_registration_rpc plugins.framework.registration transport
     SOURCES
         src/plugins/framework/registration/PluginRegistrationClient.cpp
     HEADERS
         src/plugins/framework/registration/PluginRegistrationClient.h
 )
-dcp_register_module(dcp_plugin_rpc plugins.framework transport
+dcp_register_module(dcp_plugin_rpc plugins.framework.delivery transport
     SOURCES
-        src/plugins/framework/execution/PluginRuntimeRpc.cpp
-        src/plugins/framework/execution/PluginTaskRpcBinding.cpp
-        src/plugins/framework/execution/PluginTaskDelivery.cpp
+        src/plugins/framework/delivery/PluginRuntimeRpc.cpp
+        src/plugins/framework/delivery/PluginTaskRpcBinding.cpp
+        src/plugins/framework/delivery/PluginTaskDelivery.cpp
     HEADERS
-        src/plugins/framework/execution/PluginRuntimeRpc.h
-        src/plugins/framework/execution/PluginTaskDelivery.h
-        src/plugins/framework/execution/PluginTaskRpcBinding.h
+        src/plugins/framework/delivery/PluginRuntimeRpc.h
+        src/plugins/framework/delivery/PluginTaskDelivery.h
+        src/plugins/framework/delivery/PluginTaskRpcBinding.h
 )
-dcp_register_module(dcp_plugin_runtime plugins.framework state
+dcp_register_module(dcp_plugin_runtime plugins.framework.execution state
     SOURCES
-        src/plugins/framework/execution/JsonInput.cpp
-        src/plugins/framework/execution/InputSnapshotWriter.cpp
         src/plugins/framework/execution/ComputeRuntime.cpp
         src/plugins/framework/execution/ExecutionTracker.cpp
-        src/plugins/framework/execution/ExecutorResultPolicy.cpp
         src/plugins/framework/execution/PluginRuntime.cpp
         src/plugins/framework/execution/RuntimeActivity.cpp
         src/plugins/framework/execution/RuntimeAdmission.cpp
         src/plugins/framework/execution/RuntimeDrain.cpp
         src/plugins/framework/execution/WorkflowRuntime.cpp
+        src/plugins/framework/execution/ExecutorResultPolicy.cpp
     HEADERS
-        src/plugins/framework/execution/JsonInput.h
-        src/plugins/framework/execution/InputSnapshotWriter.h
         src/plugins/framework/execution/ComputeRuntime.h
         src/plugins/framework/execution/ExecutionTracker.h
-        src/plugins/framework/execution/PluginExecutionLimits.h
         src/plugins/framework/execution/PluginRuntime.h
-        src/plugins/framework/execution/PluginShutdown.h
+        src/plugins/framework/execution/PluginInstanceConfiguration.h
         src/plugins/framework/execution/RuntimeActivity.h
         src/plugins/framework/execution/RuntimeAdmission.h
         src/plugins/framework/execution/RuntimeDrain.h
         src/plugins/framework/execution/WorkflowRuntime.h
+        src/plugins/framework/execution/PluginExecutionLimits.h
+        src/plugins/framework/execution/PluginShutdown.h
     PRIVATE_HEADERS
         src/plugins/framework/execution/ExecutorResultPolicy.h
 )
@@ -326,7 +313,72 @@ dcp_register_module(dcp_platform_execution_rpc_support platform.execution transp
     SOURCES src/platform/execution/ExecutionControlClient.cpp src/platform/execution/ExecutionTransportFailure.cpp
     HEADERS src/platform/execution/ExecutionControlClient.h src/platform/execution/ExecutionTransportFailure.h
 )
-dcp_register_module(dcp_platform_task_rpc_support platform.job transport
-    SOURCES src/platform/job/TaskInvocationRpcSupport.cpp
-    HEADERS src/platform/job/TaskInvocationRpcSupport.h
+dcp_register_module(dcp_platform_task_rpc_support platform.task transport
+    SOURCES
+        src/platform/task/TaskInvocationRpcSupport.cpp
+    HEADERS
+        src/platform/task/TaskInvocationRpcSupport.h
+)
+
+dcp_register_module(dcp_platform_task_values platform.task values
+    SOURCES
+        src/platform/task/TaskTree.cpp
+    HEADERS
+        src/platform/task/TaskCoordinatorOptions.h
+        src/platform/task/TaskTree.h
+        src/platform/task/TaskTypes.h
+)
+
+dcp_register_module(dcp_platform_task platform.task state
+    SOURCES
+        src/platform/task/TaskCoordinator.cpp
+    HEADERS
+        src/platform/task/TaskCoordinator.h
+        src/platform/task/TaskExecutionPort.h
+)
+
+dcp_register_module(dcp_platform_task_transport platform.task transport
+    SOURCES
+        src/platform/task/NodeExecutionClient.cpp
+        src/platform/task/TaskControlRpc.cpp
+        src/platform/task/TaskPublication.cpp
+    HEADERS
+        src/platform/task/NodeExecutionClient.h
+        src/platform/task/TaskControlRpc.h
+        src/platform/task/TaskPublication.h
+)
+
+dcp_register_module(dcp_platform_task_rpc_binding platform.task transport
+    SOURCES
+        src/platform/task/TaskControlRpcBinding.cpp
+    HEADERS
+        src/platform/task/TaskControlRpcBinding.h
+)
+
+dcp_register_module(dcp_platform_node_session platform.node.session state
+    SOURCES
+        src/platform/node/NodeSession.cpp
+    HEADERS
+        src/platform/node/NodeSession.h
+)
+
+dcp_register_module(dcp_platform_node_client platform.node.session transport
+    SOURCES
+        src/platform/node/NodeControlClient.cpp
+    HEADERS
+        src/platform/node/NodeControlClient.h
+)
+
+dcp_register_module(dcp_plugin_json_input plugins.framework.input domain
+    SOURCES
+        src/plugins/framework/input/JsonInput.cpp
+    HEADERS
+        src/plugins/framework/input/JsonInput.h
+)
+
+dcp_register_module(dcp_plugin_input_snapshot plugins.framework.input state
+    SOURCES
+        src/plugins/framework/input/InputSnapshotWriter.cpp
+    HEADERS
+        src/plugins/framework/input/InputSnapshotWriter.h
 )

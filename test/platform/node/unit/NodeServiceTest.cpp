@@ -544,6 +544,38 @@ TEST_F(NodeServiceTest, ProjectionRetriesLatestFullSnapshotWithoutAnotherReport)
     sqlite3_close(external);
 }
 
+TEST(NodeNotificationsTest, ConnectsBeforeStartRejectsRunningReplacementAndDisconnectsAfterStop)
+{
+    std::size_t changed = 0;
+    std::vector<NodeSessionIdentity> removed;
+    NodeService service;
+    service.ConfigureNotifications(
+        [&](const NodeSessionIdentity& session) { removed.push_back(session); },
+        [&] {
+            ++changed;
+            // 通知必须在目录锁外，允许接收者读取权威快照。
+            static_cast<void>(service.CaptureSnapshot());
+        }
+    );
+    ASSERT_TRUE(service.RegisterNode("worker-a", "instance-a", 2).accepted);
+    EXPECT_EQ(changed, 1U);
+    ASSERT_TRUE(service.RegisterNode("worker-a", "instance-b", 2).accepted);
+    ASSERT_EQ(removed.size(), 1U);
+    EXPECT_EQ(removed.front(), (NodeSessionIdentity{"worker-a", "instance-a"}));
+    EXPECT_EQ(changed, 2U);
+    ASSERT_TRUE(service.Start());
+    EXPECT_THROW(service.ConfigureNotifications({}, {}), std::logic_error);
+    ASSERT_TRUE(service.RegisterNode("worker-a", "instance-c", 2).accepted);
+    EXPECT_EQ(changed, 3U);
+    ASSERT_EQ(removed.size(), 2U);
+    EXPECT_EQ(removed.back(), (NodeSessionIdentity{"worker-a", "instance-b"}));
+    service.Stop();
+    service.ConfigureNotifications({}, {});
+    ASSERT_TRUE(service.RegisterNode("worker-a", "instance-d", 2).accepted);
+    EXPECT_EQ(changed, 3U);
+    EXPECT_EQ(removed.size(), 2U);
+}
+
 TEST_F(NodeServiceTest, CapacityNotificationsRunOutsideDirectoryLockAndCanBeDisconnected)
 {
     NodeService service;

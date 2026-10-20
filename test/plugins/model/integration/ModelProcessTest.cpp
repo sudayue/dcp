@@ -35,14 +35,11 @@
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
 #include "job/JobExecutor.h"
-#include "job/NodeExecutionClient.h"
-#include "job/TaskControlRpc.h"
-#include "job/TaskCoordinator.h"
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
-#include "plugins/framework/ExecutorOutcome.h"
-#include "plugins/framework/execution/PluginTaskRpcBinding.h"
+#include "plugins/framework/api/ExecutorOutcome.h"
+#include "plugins/framework/delivery/PluginTaskRpcBinding.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/model/ModelPackage.h"
 #include "projection/RuntimeDb.h"
@@ -50,6 +47,9 @@
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
 #include "support/RootCallTestSupport.h"
+#include "task/TaskControlRpc.h"
+#include "task/TaskCoordinator.h"
+#include "task/TaskPublication.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskExecution.h"
@@ -289,22 +289,23 @@ public:
         storage::FileStoreOptions storage;
         storage.directory = database.parent_path() / ("model-source-" + GenerateUuidV4());
         storage.minFreeSize = 0;
-        m_streams = std::make_unique<TaskStream>(TaskStreamOptions{std::make_shared<storage::FileStore>(storage)});
+        TaskPublicationOptions publication;
+        publication.streams.files = std::make_shared<storage::FileStore>(storage);
+        m_publication = std::make_unique<TaskPublication>(m_workers, std::move(publication));
         TaskExecutionPort port = [this](
                                      NodeDispatchTarget target, BoundExecution invocation,
                                      TaskPayloadReceiverFactory receiveResult, TaskDone done
                                  ) {
-            m_client.ExecuteTaskAsync(
-                target, std::move(invocation), *m_streams, std::move(receiveResult), std::move(done)
-            );
+            m_publication->Execute(target, std::move(invocation), std::move(receiveResult), std::move(done));
         };
         m_tasks = std::make_unique<TaskCoordinator>(m_controlId, m_workers, std::move(port));
-        m_tasks->ConfigureLifecycle([](const NodeDispatchTarget& target, const std::string& taskId,
-                                       ExecutionCode reason) {
-            ExecutionControlClient control(target.endpoint);
-            return control.Cancel(taskId, reason, target.nodeInstanceId);
-        });
-        m_taskRpc = std::make_unique<TaskControlRpc>(*m_tasks, m_controlId, 1024 * 1024);
+        m_tasks->ConfigureLifecycle(
+            [this](const NodeDispatchTarget& target, const std::string& taskId, ExecutionCode reason) {
+                return m_publication->Cancel(target, taskId, reason);
+            }
+        );
+        m_publication->BindCoordinator(*m_tasks);
+        m_taskRpc = std::make_unique<TaskControlRpc>(*m_tasks, *m_publication, m_controlId, 1024 * 1024);
         m_workers.SetCapacityChanged([this] {
             m_tasks->NotifyCapacityChanged();
             m_executor.Wake();
@@ -314,8 +315,11 @@ public:
     {
         m_executor.Close();
         m_tasks->Close();
-        m_streams->Close();
-        EXPECT_TRUE(m_streams->WaitDrained(std::chrono::seconds(2)));
+        m_taskRpc->CloseStreams();
+        m_publication->Close();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        EXPECT_TRUE(m_taskRpc->WaitStreamsDrained(std::chrono::seconds(2)));
+        EXPECT_TRUE(m_publication->WaitDrainedUntil(deadline));
         EXPECT_TRUE(m_tasks->WaitDrained(std::chrono::seconds(2)));
         m_executor.Stop();
         m_server.Stop(0);
@@ -362,7 +366,10 @@ public:
         auto call = test::Call(std::move(invocation));
         const auto rootId = GenerateUuidV4();
         const auto deadline = call.deadline;
-        if (auto failure = m_tasks->AdmitRoot(rootId, test::PrepareRootCall(m_workers, call, deadline))) {
+        const auto prepared = test::PrepareRootCall(m_workers, call, deadline);
+        if (auto failure = m_tasks->AdmitRoot(
+                rootId, {prepared.requestId, prepared.selected, deadline, prepared.inputData.size()}
+            )) {
             return std::move(*failure);
         }
         auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
@@ -371,7 +378,7 @@ public:
         auto input = std::make_shared<payload::Payload>(std::move(call.inputData));
         const bool accepted = m_executor.TrySubmit(
             [this, rootId, input](TaskDone done) {
-                return m_tasks->TryExecuteRoot(rootId, *input, {}, std::move(done));
+                return m_tasks->TryExecuteRoot(rootId, *input, {{}, std::move(done), {}});
             },
             [this, promise, rootId, maxResultSize](TaskOutcome outcome) {
                 promise->set_value(ConsumeTask(std::move(outcome), maxResultSize));
@@ -399,11 +406,10 @@ private:
     NodeService m_workers;
     NodeProbeClient m_probe;
     NodeControlRpc m_rpc;
-    NodeExecutionClient m_client;
+    std::unique_ptr<TaskPublication> m_publication;
     std::unique_ptr<TaskCoordinator> m_tasks;
     JobExecutor m_executor;
     std::unique_ptr<TaskControlRpc> m_taskRpc;
-    std::unique_ptr<TaskStream> m_streams;
     brpc::Server m_server;
 };
 

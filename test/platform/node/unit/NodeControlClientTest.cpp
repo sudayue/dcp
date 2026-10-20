@@ -26,6 +26,7 @@
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeControlClient.h"
+#include "node/NodeSession.h"
 #include "node_control_v12.pb.h"
 
 namespace dcp {

@@ -11,7 +11,7 @@ target_link_libraries(dcp_fast_acoustic_local_reference PRIVATE dcp_fast_acousti
 dcp_add_gtest(dcp_fast_acoustic_executor_test MODULE fast_acoustic LAYER integration
     SOURCES integration/FastAcousticPluginTest.cpp ${DCP_FAST_ACOUSTIC_IMPLEMENTATION_SOURCES}
     INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/FastAcoustic
-    LIBS dcp_fast_acoustic_core dcp_plugin_application dcp::config dcp::crypto dcp::log
+    LIBS dcp_fast_acoustic_core dcp_plugin_json_input dcp_plugin_input_snapshot dcp_plugin_application dcp::config dcp::crypto dcp::log
          nlohmann_json::nlohmann_json)
 target_compile_definitions(dcp_fast_acoustic_executor_test PRIVATE
     DCP_FAST_ACOUSTIC_PLUGIN_VERSION="${PROJECT_VERSION}"
