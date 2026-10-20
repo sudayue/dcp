@@ -10,9 +10,9 @@
 
 | 文件 | 职责 |
 |---|---|
-| component_manager.py | 组件文件、共享资产、Model 导入和静态登记的安装事务，配置 `.new` 与失败回滚 |
+| component_manager.py | 组件文件、共享资产、Model 包复制和部署端口事务，配置 `.new` 与失败回滚 |
 | deployment_state.py | 安装意图、PID 身份、安装根资产访问与短文件事务锁；各状态保留独立结构 |
-| plugin_registry.py | Schema 10 静态身份目录、发布登记及 generate/register 工具入口 |
+| plugin_registry.py | Schema 10 预置 SQL 目录、只读 Model 匹配、发布登记及 generate/register 工具入口 |
 | process_control.py | 命令解析、配置发现、状态查询、角色/组件维护及看门狗装配 |
 | watchdog.py | 常驻监督、受权限保护的本地 IPC、真实退出与有限重启 |
 
@@ -20,23 +20,24 @@
 格式 2 的 `manifests/{platform,acoustic,model}.json` 仅保留组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
 安装器兼容旧格式 2/3 的全量包。安装后的组件清单只保存组件名、实际文件归属及插件程序、配置根定位，
 不保存构建、登记或 ABI 信息。框架正文位于 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
-插件程序、配置、数据和 DCP 日志聚合于 `plugins/<组件>/`，Model 包与身份目录也归 Model 插件。
+插件程序、配置、数据和 DCP 日志聚合于 `plugins/<组件>/`，Model 包位于 `plugins/model/models/`。
+Schema 与预置目录 SQL 位于 `share/dcp/`，运行包不交付目录 JSON 或 Model 实例模板。
 共用工具和依赖库按内容共享。正式程序使用相对 RPATH 查找集中在 `lib/` 的运行依赖。
 实体库权限为 `0755`，使用真实版本文件与运行所需的 SONAME 相对软链接，正文只保存一份；不补开发链接使用的
 无版本别名，例如 `libfmt.so.10` 指向唯一的 `libfmt.so.10.2.1`。
 `tools/sqlite3` 是生产数据库查询使用的原生 CLI，通过 `$ORIGIN/../lib` 的 DT_RPATH
 与正式程序共用唯一的 `lib/libsqlite3.so`，其运行依赖一并纳入最小闭包。
 最终结果默认写入根目录 `result/`；Platform 的处理临时文件位于 `data/cache/`。
-插件模板使用 `plugins/<组件>/data/<实例名>/cache/`，声学复现用的原始输入副本位于同实例的
-`input_snapshots/`，模型包导入到 `plugins/model/models/`，Model 身份目录位于 `plugins/model/share/catalog/`。
+声学模板与 Model 部署装配使用 `plugins/<组件>/data/<实例名>/cache/`，声学复现用的原始输入副本位于同实例的
+`input_snapshots/`，模型包导入到 `plugins/model/models/`。
 缓存中的 UUID 子目录只是一次启动的隔离空间，不是任务目录；旧代无持有者后清理受管文件和空目录。
 顶层 `manifests/` 和 `db/plugin.db` 仍由框架维护，记录全局组件归属和插件静态身份。
 
-DCP 文件日志保留原有 spdlog 写入及轮转：Platform 默认 `logs/platform.log`，插件模板使用
+DCP 文件日志保留原有 spdlog 写入及轮转：Platform 默认 `logs/platform.log`，声学模板与 Model 部署装配使用
 `plugins/<组件>/logs/<实例名>.log`。stdout/stderr 单独追加到顶层 `log/<进程>.console.log`，
 看门狗自身输出为 `log/watchdog.console.log`，manual 与 systemd 一致。console 捕获文件不使用
 spdlog 轮转；`logging.console` 默认 false，显式开启时 DCP 日志也会出现在 console 捕获文件中。
-保留 `conf/platform.yaml`、声学/Model 实例配置及初装、重装需要的 Schema/catalog；角色变更由原生配置工具处理。
+保留 `conf/platform.yaml`、声学实例模板及初装、重装需要的 Schema/catalog SQL；角色变更由原生配置工具处理。
 开发文档、HTTP 示例、外部原核维护源码与修改清单、旧数据库迁移工具和数据不进入运行包。
 这些资料仍可在源码仓库使用；旧库迁移从仓库显式调用 `scripts/deploy/migrate-plugin-db.py`，先在副本演练。
 安装包不交付 `share/licenses/`，源码与依赖缓存中的许可原文保留。安装后的卸载、启停和登记操作统一使用
@@ -55,7 +56,7 @@ dcpctl plugin enable acoustic_node01
 ~~~
 
 首次默认安装要求 root，创建并开机启用唯一 `dcp-watchdog.service`，安装完成立即启动。首次安装全部组件，
-默认 combined，生成并启用 acoustic_node01。Model 宿主已安装时仍需导入实际模型并准备实例，不启动空实例。
+默认 combined，生成并启用 acoustic_node01。Model 宿主已安装时仍需导入实际模型，不启动空实例。
 root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
 `--command-dir <目录>` 可指定入口目录。已有其他程序或指向其他安装根的入口会触发冲突错误，升级沿用已有入口。
 `dcpctl` 解析自身软链接以定位安装根；入口目录位于 PATH 时可直接运行命令。
@@ -64,17 +65,44 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 
 组件 install/uninstall 管理程序文件，实例 enable/disable 持久保存启动意图；start/stop/restart
 只改变当前运行状态。control 不运行本机插件，但保留启用偏好。插件类型由实际程序可见；
-运维实例名在各插件 conf 中全局唯一，不参与业务路由。
-源码 `config/plugins/{acoustic,model}/example.yaml` 和包内 `plugins/{acoustic,model}/conf/example.yaml` 仅为模板，
-不计入实例；实例文件使用 `acoustic_node01.yaml` 等唯一名称。已有 `plugin.yaml` 仍按旧模板兼容处理。
+运维实例名在安装根内全局唯一，不参与业务路由。
+源码 `config/plugins/acoustic/example.yaml` 和包内 `plugins/acoustic/conf/example.yaml` 仅为声学模板，
+不计入实例；声学实例文件使用 `acoustic_node01.yaml` 等唯一名称。已有 `plugin.yaml` 仍按旧模板兼容处理。
+Model 不使用实例 YAML，已导入目录名就是运行实例名。
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
 投影采用格式 10，默认 `data/platform_runtime_v10.db`；运维读取核对格式与受管标记，不重建未知数据库。
 生产库查看使用 `tools/sqlite3 -readonly <数据库路径>`；例如
 `/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v10.db '.tables'` 查看运维投影中的表。
-Model 组合身份来自 `function_type + id`，保留目录中的 `propogation` 拼写；包导入明确提供插件 ID。
-模型 import 保留原包内容与 model_info.json，动态库 ABI 检查交给 dcp_plugin_model。
+Model 组合身份来自目录中的 `function_type + id`，保留 `propogation` 拼写。包内 `model_info.json` 必须提供
+非空 function_type；导入按规范化类型、外部名称和模型版本唯一匹配数据库的 function_type、external_name、
+external_version，由目录提供 id 和 plugin_id，零条或多条匹配均失败，不接收手工插件 ID。
+外部名称只用于包到目录的唯一映射，运行路由仍使用规范 plugin_id 和 version。
+模型 import 保留原包内容与 model_info.json，只复制包并在 `.dcp-installation.json` 的 model_ports 中记录固定端口，
+不写 plugin.db、不生成 YAML、不自动启用。动态库 ABI 检查交给 dcp_plugin_model。
+
+预置 Model 身份和发布保存在源码 `resources/db/plugin_catalog.sql`，部署只执行 Schema/catalog SQL。
+`PROPOGATION.json` 等仍为源码目录资料；开发时修改显式清单与资料后，生成并提交 SQL：
+
+~~~bash
+python3 scripts/generate_plugin_catalog.py
+python3 scripts/generate_plugin_catalog.py --check
+~~~
+
+导入名即实例名，同一模型可用不同名称重复导入：
+
+~~~bash
+dcpctl plugin import ocean_model --source /path/to/original-package
+dcpctl plugin verify ocean_model
+dcpctl plugin enable ocean_model
+dcpctl plugin import ocean_model02 --source /path/to/original-package
+dcpctl plugin enable ocean_model02
+~~~
+
+Model 监听与发布地址为 `127.0.0.1:<model_ports 中的固定端口>`；缓存和日志分别位于
+`plugins/model/data/<导入名>/cache` 与 `plugins/model/logs/<导入名>.log`。
+每次启动从当前节点配置读取 Platform RPC 地址，部署状态不复制模型身份。
 状态另行显示组件安装、实例启用、实际运行和失败/重启额度。组件与实例未运行时不伪造在线发布。
 唯一 systemd 服务启动独立看门狗；旧 platform/plugin 服务模板不再正式交付。
 完整配置、组件升级、发布元数据冲突及运维命令见 [reference.md](../../docs/reference.md)。
@@ -97,7 +125,8 @@ sudo dcpctl start --format json
 ~~~
 
 实例表固定列为“实例名、组件、插件 ID、启用、状态、PID”。同一个 `plugin_id` 的多个 Model 实例分别列行，
-不同 ID 不按组件合并。ID 取自正式程序 `--describe_config` 的当前配置选择，不从实例名、PID 或运维投影推测；
+不同 ID 不按组件合并。声学 ID 取自正式程序 `--describe_config`，Model 则由 `--inspect` 读取包并匹配静态目录，
+不从实例名、PID 或运维投影推测；
 配置错误、组件已卸载或旧程序不能描述 ID 时显示“未知”并给出原因。Platform 的插件 ID 和启用列显示 `-`。
 表格按中文及全角字符的显示宽度动态对齐，文本左对齐、PID 右对齐，列间两空格，不截断身份，不使用 Tab 或颜色。
 路径、启动额度和长错误在表外展开，剩余额度表达“当前窗口剩余启动次数”，包含首次启动。
@@ -118,7 +147,7 @@ model_node02     model     model.propogation.1  是    就绪    311575
 
 | 命令 | 默认显示 |
 |---|---|
-| `status [all/platform/plugin <实例>/plugins]` | 安装目录、监督器在线情况、项目状态、角色、选定实例表；全量查询附 Model 待配置说明 |
+| `status [all/platform/plugin <实例>/plugins]` | 安装目录、监督器在线情况、项目状态、角色、选定实例表；全量查询附 Model 待导入说明 |
 | `watchdog status` | 监督器在线情况、项目状态、角色、期望运行及启用实例，再列受管实例表 |
 | `plugin list` | 组件安装状态表、实例身份及启用/运行状态表 |
 | `role show` | 角色、本机 RPC、控制节点、HTTP；execution 的 HTTP 显示未启用 |
@@ -153,7 +182,8 @@ ComponentInstallation 在原组件管理工具内拥有安装计划、数据库�
 不改变安装状态、PID 文件或 CLI/IPC JSON，终端展示的未知属性仍保持缺失。
 
 ProcessRecord 由安装和进程控制工具共用。PID、Linux 启动时间和实际程序路径共同验证允许操作的进程。
-安装意图与 PID 记录在 `deployment_state.py` 中分别维护；不把进程事实写入安装意图，既有持久化结构保持不变。
+安装意图与 PID 记录在 `deployment_state.py` 中分别维护；model_ports 只保存固定部署端口，
+不把进程事实或模型身份写入安装意图。
 看门狗持有子进程句柄并等待实际退出后回收记录，迟到退出不删除新代记录；旧记录仍存活时拒绝重复启动。
 离线组件维护仍须检查遗留受管进程，socket 不存在不能证明程序已经退出。
 打包检查 ELF 架构与相对 RPATH；包元数据的 RPC 版本直接取自公共执行 Proto 的带版本 package。
@@ -206,7 +236,8 @@ role set 使用原生 yaml-cpp 配置工具生成并校验候选，不用 Python
 停止旧代后原子提交并启动；停止失败不改配置，启动失败恢复旧配置和启用集合并尝试恢复旧部署。
 配置恢复逐文件尽力执行，某项替换或时间戳恢复失败仍继续其余项；仅从待恢复记录中删除完全成功项。
 失败诊断保留各路径和原因，仍有未恢复项时不启动混合配置，也不宣称已恢复原部署。
-已取消任务不恢复。修改本机 RPC 地址时同步更新原来绑定该地址的实例，显式远端绑定保留。
+已取消任务不恢复。修改本机 RPC 地址时同步更新原来绑定该地址的声学实例，显式远端绑定保留。
+Model 每次装配从当前节点配置读取 Platform 地址，角色切换无需同步模型实例配置或改写模型包。
 项目未运行时仅保存配置，下次启动生效。
 
 ## 停止期限和退出政策
@@ -244,11 +275,13 @@ python3 test/scripts/test_watchdog_systemd.py --build-image \
 
 插件实例使用 `platform_endpoint` 连接节点。FastAcoustic 在代码中
 固定公开 `calculate` 和单求解并发，输入为已准备物理 JSON，不配置环境数据集。
-它的实例 YAML 配置身份、三个 endpoint、求解线程、载荷/日志/快照路径，快照路径使用
+它的实例 YAML 配置实例名、三个 endpoint、身份库、求解线程、载荷/日志/快照路径，快照路径使用
 `snapshot_directory`；内部额度和期限由代码维护。
 公共路径相对安装根；快照目录按实例配置与启动工作目录解析，默认值见声学插件 README。
 
 Platform 实例 YAML 只配置角色、地址、名称、HTTP 端口、数据/日志路径及插件 endpoint 主机允许列表。
 全部注册操作共用根与 Workflow 子调用规则，同插件与跨插件调用无需依赖授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
-由代码维护，不提供部署配置覆盖。Model 保留 `model_dir`、`plugin_id`、`enabled_operations` 和
-环境并发上限 `max_running`，后者不得超过模型包发布合同；发布合同的输入、结果与排队容量仍来自模型包。
+由代码维护，不提供部署配置覆盖。Model 原生入口使用 `--model_dir`、`--plugin_db` 匹配模型身份，
+`--inspect` 输出描述，`--verify` 加载库检查 ABI；没有 config、describe_config 或手工 plugin_id 入口。
+正常启动由看门狗传入 endpoint、instance_name、payload_directory、log_file；开发启动器和容器入口透传同一组参数。
+原生环境并发上限 `max_running` 不得超过模型包发布合同；输入、结果与排队容量仍来自模型包。

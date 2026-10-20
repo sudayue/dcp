@@ -447,13 +447,10 @@ protected:
     {
         std::ofstream metadata(m_package / "model_info.json");
         metadata << nlohmann::json{
-            {"name", "进程测试模型"},
-            {"model_version", "V1.5"},
-            {"dynamic_link_lib_name", "libtest_algo.so"},
-            {"calc_function_name", function},
-            {"calc_func_signature", abi},
-            {"max_result_bytes", resultSize},
-            {"max_queue_depth", queueDepth}
+            {"name", "进程测试模型"},         {"function_type", "TEST"},
+            {"model_version", "V1.5"},        {"dynamic_link_lib_name", "libtest_algo.so"},
+            {"calc_function_name", function}, {"calc_func_signature", abi},
+            {"max_result_bytes", resultSize}, {"max_queue_depth", queueDepth}
         }.dump();
         metadata.close();
         std::string error;
@@ -495,7 +492,6 @@ protected:
         std::vector<std::string> arguments{
             DCP_MODEL_PATH,
             "--model_dir=" + m_package.string(),
-            "--plugin_id=model.test.1",
             "--plugin_db=" + m_database.string(),
             "--listen_endpoint=" + m_endpoint,
             "--advertise_endpoint=" + m_endpoint,

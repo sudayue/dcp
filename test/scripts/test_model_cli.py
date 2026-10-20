@@ -29,17 +29,18 @@ class ModelCliTest(unittest.TestCase):
         shutil.copy2(ARGS.test_algorithm, self.package / "lib/libtest_algo.so")
         self.database = self.root / "plugin.db"
         self.metadata = {
-            "name": "外部测试模型", "model_version": "V1.5", "version": "V1.1",
+            "name": "外部测试模型", "model_version": "V1.5", "version": "V1.1", "function_type": "TEST",
             "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": "SolveTestStringRef",
             "calc_func_signature": "string_ref",
         }
         self.write_metadata()
+        self.register()
 
     def write_metadata(self):
         (self.package / "model_info.json").write_text(json.dumps(self.metadata, ensure_ascii=False), encoding="utf-8")
 
     def run_model(self, *arguments):
-        return subprocess.run([ARGS.model, "--plugin_id=model.test.1", f"--model_dir={self.package}",
+        return subprocess.run([ARGS.model, f"--plugin_db={self.database}", f"--model_dir={self.package}",
                                f"--log_file={self.root / 'logs/model.log'}", *map(str, arguments)],
                               cwd=self.root, capture_output=True, text=True, timeout=5, check=False)
 
@@ -49,20 +50,13 @@ class ModelCliTest(unittest.TestCase):
         return json.loads(result.stdout)
 
     def register(self):
-        descriptor = self.inspect()
-        descriptor["plugin_id"] = "model.test.1"
-        # 原模型版本与 DCP 发布版本明确区分，验证进程使用登记值。
-        descriptor["version"] = "1.5"
-        path = self.root / "descriptor.json"
-        path.write_text(json.dumps(descriptor, ensure_ascii=False), encoding="utf-8")
+        if self.database.exists():
+            self.database.unlink()
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
             connection.execute("INSERT INTO plugin VALUES('model.test.1','测试','model','test','1')")
-        result = subprocess.run(["python3", str(ROOT / "scripts/deploy/plugin_registry.py"), "register",
-                                 "--database", str(self.database), "--descriptor", str(path)],
-                                capture_output=True, text=True, timeout=5, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return descriptor
+            connection.execute("INSERT INTO plugin_release VALUES('model.test.1','1.5','外部测试模型','1.5')")
+        return {"plugin_id": "model.test.1", "version": "1.5"}
 
     def verify(self):
         return self.run_model(f"--plugin_db={self.database}", "--verify")
@@ -73,49 +67,39 @@ class ModelCliTest(unittest.TestCase):
         self.assertEqual(descriptor["external_name"], "外部测试模型")
         self.assertEqual(descriptor["external_version"], "1.5")
         self.assertEqual(descriptor["runtime_version"], "1.1")
-        self.assertFalse(self.database.exists())
+        self.assertEqual(descriptor["plugin_id"], "model.test.1")
+        self.assertEqual(descriptor["function_type"], "test")
+        self.assertEqual(descriptor["model_id"], "1")
         (self.package / "dependency.txt").write_text("依赖变化")
         self.assertEqual(self.inspect()["version"], descriptor["version"])
 
-    def test_describe_config_reports_selected_plugin_id_for_each_instance_without_database(self):
-        for index, identity in enumerate(("model.propogation.1", "model.propogation.20"), 1):
-            with self.subTest(plugin_id=identity):
-                config = self.root / f"model_{index}.yaml"
-                config.write_text(f"instance_name: model_{index}\nplugin_id: {identity}\n"
-                                  "listen_endpoint: 127.0.0.1:8740\nadvertise_endpoint: 127.0.0.1:8740\n"
-                                  "platform_endpoint: 127.0.0.1:8720\n")
-                result = subprocess.run([ARGS.model, f"--config={config}", "--describe_config"],
-                                        cwd=self.root, capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                description = json.loads(result.stdout)
-                self.assertEqual(description["instance_name"], f"model_{index}")
-                self.assertEqual(description["plugin_id"], identity)
-                self.assertFalse(self.database.exists())
-
-    def test_describe_rejects_invalid_final_deployment_without_creating_runtime_files(self):
-        config = self.root / "invalid-instance.json"
-        source = {"instance_name": "node", "listen_endpoint": "127.0.0.1:9000",
-                  "advertise_endpoint": "127.0.0.1:9000", "log_file": str(self.root / "logs/model.log")}
-        for override in ({"advertise_endpoint": "0.0.0.0:9000"}, {"max_running": 0},
-                         {"payload_directory": ""}):
-            with self.subTest(override=override):
-                config.write_text(json.dumps({**source, **override}), encoding="utf-8")
-                result = self.run_model(f"--config={config}", "--describe_config")
+    def test_removed_instance_yaml_and_manual_identity_flags_are_rejected(self):
+        before = self.database.read_bytes()
+        for argument in ("--config=instance.yaml", "--describe_config", "--plugin_id=model.test.1"):
+            with self.subTest(argument=argument):
+                result = self.run_model(argument)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(result.stdout)
-                self.assertFalse((self.root / "logs").exists())
-                self.assertFalse((self.root / "data").exists())
-                self.assertFalse(self.database.exists())
+                self.assertEqual(self.database.read_bytes(), before)
 
-    def test_inspect_and_verify_without_deployment_options_keep_identity_only_scope(self):
-        self.register()
-        config = self.root / "identity-only.json"
-        config.write_text(json.dumps({"plugin_id": "model.test.1", "model_dir": str(self.package)}),
-                          encoding="utf-8")
+    def test_function_type_is_required_without_package_id(self):
+        for value in (None, "", "invalid type", 12):
+            with self.subTest(value=value):
+                self.metadata["function_type"] = value
+                if value is None:
+                    self.metadata.pop("function_type")
+                self.write_metadata()
+                result = self.run_model("--inspect")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("function_type", result.stderr)
+                self.assertFalse((self.root / "logs").exists())
+
+    def test_inspect_and_verify_need_no_deployment_options(self):
+        before = self.database.read_bytes()
         for mode in ("--inspect", "--verify"):
             with self.subTest(mode=mode):
-                result = self.run_model(f"--config={config}", f"--plugin_db={self.database}", mode)
+                result = self.run_model(mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.database.read_bytes(), before)
 
     def test_register_then_verify_both_abis_preserves_readonly_database(self):
         for abi, function in [("string_ref", "SolveTestStringRef"), ("cstr", "SolveTestCstr")]:
@@ -142,12 +126,12 @@ class ModelCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.database.read_bytes(), before)
 
-    def test_declared_combination_must_match_selected_identity(self):
-        self.metadata.update({"function_type": "OTHER", "id": 1})
+    def test_package_id_if_present_must_match_catalogue(self):
+        self.metadata["id"] = 2
         self.write_metadata()
         result = self.run_model("--inspect")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("组合身份不一致", result.stderr)
+        self.assertIn("身份", result.stderr)
 
     def test_model_host_rejects_other_adapters_before_loading_the_library(self):
         # 旧入口可将模型动态库登记为 builtin/其它 adapter；错误应先于动态库符号装载。
@@ -162,13 +146,14 @@ class ModelCliTest(unittest.TestCase):
                     connection.execute("INSERT INTO plugin VALUES('test.native','测试',?,NULL,NULL)", (adapter,))
                     connection.execute("INSERT INTO plugin_release VALUES('test.native','1.5',NULL,NULL)")
                 before = self.database.read_bytes()
-                result = self.run_model("--plugin_id=test.native", f"--plugin_db={self.database}", "--verify")
+                result = self.run_model("--verify")
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("adapter=model", result.stderr)
+                self.assertIn("匹配", result.stderr)
                 self.assertNotIn("MissingExport", result.stderr)
                 self.assertEqual(self.database.read_bytes(), before)
 
     def test_unknown_model_does_not_create_missing_database(self):
+        self.database.unlink()
         result = self.verify()
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.database.exists())
@@ -206,18 +191,15 @@ class ModelCliTest(unittest.TestCase):
                 self.assertIn(key, result.stderr)
                 self.metadata[key] = original
 
-    def test_yaml_common_flags_never_silently_ignore_cli_overrides(self):
-        config = self.root / "instance.yaml"
-        config.write_text("instance_name: node\nlisten_endpoint: 127.0.0.1:9000\n"
-                          "advertise_endpoint: 127.0.0.1:9000\n")
-        valid = self.run_model(f"--config={config}", "--describe_config")
-        self.assertEqual(valid.returncode, 0, valid.stderr)
-        for argument in ["--max_running=1", "--instance_name=override",
-                         "--platform_endpoint=127.0.0.1:9001"]:
-            with self.subTest(argument=argument):
-                result = self.run_model(f"--config={config}", "--describe_config", argument)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("公共启动参数不能混用", result.stderr)
+    def test_ambiguous_catalogue_mapping_is_rejected(self):
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("INSERT INTO plugin VALUES('model.test.2','同名','model','test','2')")
+            connection.execute("INSERT INTO plugin_release VALUES('model.test.2','1.5','外部测试模型','1.5')")
+        before = self.database.read_bytes()
+        result = self.run_model("--inspect")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertFalse(result.stdout)
 
     def test_removed_runtime_flags_are_rejected(self):
         for name in ("solver_threads", "rpc_threads", "max_live_sessions", "max_retained_input_size", "max_call_input_size",
@@ -225,7 +207,7 @@ class ModelCliTest(unittest.TestCase):
                      "max_result_size", "heartbeat_interval", "registration_timeout", "registration_retry_backoff",
                      "execution_timeout", "shutdown_timeout"):
             with self.subTest(flag=name):
-                result = self.run_model("--describe_config", f"--{name}=1")
+                result = self.run_model(f"--{name}=1")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(name, result.stderr)
 

@@ -34,6 +34,7 @@ protected:
         fs::copy_file(DCP_TEST_ALGO_SO_PATH, m_directory / "lib/libtest_algo.so");
         m_metadata = {
             {"name", "测试模型"},
+            {"function_type", "PROPOGATION"},
             {"model_version", "V1.5"},
             {"version", "v1.1"},
             {"dynamic_link_lib_name", "libtest_algo.so"},
@@ -89,7 +90,39 @@ TEST_F(ModelPackageTest, PreservesExternalNameAndNormalizesActualVersions)
     EXPECT_EQ(package->externalName, "测试模型");
     EXPECT_EQ(package->externalVersion, "1.5");
     EXPECT_EQ(package->runtimeVersion, "1.1");
+    EXPECT_EQ(package->functionType, "propogation");
+    EXPECT_FALSE(package->declaredIdentity);
     EXPECT_EQ(package->maxQueued, 0U);
+}
+
+TEST_F(ModelPackageTest, RequiresValidFunctionTypeWithoutPackageId)
+{
+    m_metadata.erase("function_type");
+    WriteMetadata();
+    std::string error;
+    EXPECT_FALSE(ModelPackage::Read(m_directory, error));
+    EXPECT_NE(error.find("function_type"), std::string::npos);
+    for (const nlohmann::json& type :
+         {nlohmann::json(""), nlohmann::json(1), nlohmann::json("OTHER/TYPE"), nlohmann::json("9type")}) {
+        m_metadata["function_type"] = type;
+        WriteMetadata();
+        EXPECT_FALSE(ModelPackage::Read(m_directory, error));
+        EXPECT_NE(error.find("function_type"), std::string::npos);
+    }
+}
+
+TEST_F(ModelPackageTest, OptionalPackageIdOnlyDeclaresCombinationForDirectoryCrossCheck)
+{
+    m_metadata["id"] = "0001";
+    WriteMetadata();
+    std::string error;
+    const auto package = ModelPackage::Read(m_directory, error);
+    ASSERT_TRUE(package) << error;
+    EXPECT_EQ(package->declaredIdentity, "model.propogation.1");
+    m_metadata["id"] = 0;
+    WriteMetadata();
+    EXPECT_FALSE(ModelPackage::Read(m_directory, error));
+    EXPECT_NE(error.find("组合身份"), std::string::npos);
 }
 
 TEST_F(ModelPackageTest, ParsedMetadataOwnsNameVersionAndCapacity)

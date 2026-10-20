@@ -122,6 +122,7 @@ int Run()
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
                                     {"plugin_id", contract.release.pluginId},
                                     {"endpoint", options.advertiseEndpoint},
+                                    {"listen_endpoint", options.listenEndpoint},
                                     {"platform_endpoint", options.platformEndpoint},
                                     {"enabled_operations", {contract.operations.front().name}},
                                     {"shutdown_timeout", options.shutdownTimeout.count()},

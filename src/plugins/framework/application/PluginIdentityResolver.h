@@ -19,6 +19,7 @@ enum class IdentityResolveStatus
 {
     kFound,
     kNotFound,
+    kAmbiguous,
     kDatabaseError,
     kInvalidArgument,
 };
@@ -30,6 +31,16 @@ struct PluginReleaseIdentity
     std::string displayName;  ///< 可选运维元数据，原值保留；缺失为空字符串。
     std::string adapter;
     std::string version;
+    std::string functionType;  ///< Model 的规范类型；其它 adapter 为空。
+    std::string modelId;       ///< Model 的权威目录 ID；其它 adapter 为空。
+};
+
+/** @brief 外部 Model 包提供的匹配事实；类型和版本已按包规则规范化。 */
+struct ModelReleaseMatch
+{
+    std::string functionType;
+    std::string externalName;
+    std::string externalVersion;
 };
 
 struct PluginReleaseResolveResult
@@ -51,6 +62,17 @@ struct PluginReleaseResolveResult
  */
 PluginReleaseResolveResult ResolvePluginRelease(
     const std::filesystem::path& databasePath, std::string_view pluginId, std::string_view version
+);
+
+/**
+ * @brief 按规范类型、外部名称和外部版本匹配 Schema 10 中唯一的 Model 发布。
+ * @param databasePath 静态身份目录路径，缺失时不创建数据库。
+ * @param match 包元数据提供的精确匹配字段，不接受人工指定的 plugin_id。
+ * @return 唯一匹配为 kFound，未匹配为 kNotFound，多条匹配为 kAmbiguous；非法输入及目录错误独立返回。
+ * @note 返回目录的 plugin_id、model_id 与 DCP 发布版本；包内可选 id 由加载入口核对，不参与选择。
+ */
+PluginReleaseResolveResult ResolveModelRelease(
+    const std::filesystem::path& databasePath, const ModelReleaseMatch& match
 );
 
 }  // namespace dcp::plugin

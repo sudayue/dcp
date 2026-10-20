@@ -14,29 +14,37 @@ ModelPlugin 同时继承 Plugin 和 PluginExecutor，直接实现业务 JSON、�
 运行机制与本代插件共享生命周期，超时或停止尚未实际退出时不会提前卸载动态库。
 清洁重启重新构造插件并装载动态库，不复用已停止的一代。
 
-发布按逻辑插件身份和包版本登记；加载时校验实际算法路径、架构、ABI 和导出符号。
+发布身份由静态目录的外部包映射确定；加载时校验实际算法路径、架构、ABI 和导出符号。
 
-当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 v12 RPC 接收 Platform 执行节点正向交付的任务；静态身份由 ResolvePluginRelease 从 Schema 10 plugin.db 只读查询。
-实例 YAML 明确 model_dir、plugin_id、instance_name 和端点；plugin_id 必须选择权威目录组合身份，包版本来自实际元数据，instance_name 只用于展示。
-`--describe_config` 返回当前配置选择的 `plugin_id` 和 `instance_name`，不加载模型或访问静态登记库；运维表据此区分同插件多实例。
-其余公开设置只有 plugin_db、payload_directory、log_file、enabled_operations 和 max_running。
-可选 logging.level/console 选择日志等级和终端输出，日志滚动容量与归档数量使用代码策略。
-安装模板位于 `plugins/model/conf/`，模型导入到 `plugins/model/models/`，Model 身份目录位于
-`plugins/model/share/catalog/`。实例临时载荷缓存位于 `plugins/model/data/model_node01/cache/`，
-DCP 滚动日志位于 `plugins/model/logs/model_node01.log`；stdout/stderr 由看门狗单独捕获到顶层 `log/`。
+当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 v12 RPC 接收 Platform 执行节点正向交付的任务。
+Model 宿主没有预置的具体模型身份，不读取实例 YAML，也不接受人工指定的 `plugin_id`。
+部署时从仓库 SQL 基线生成 Schema 10 `plugin.db`；导入、检查和启动均由 ModelPackage 读取包内
+必填 `function_type`、`name` 和模型版本，再由 ResolveModelRelease 只读匹配数据库的
+`function_type + external_name + external_version`。类型转为 ASCII 小写，包版本去除前导 `V/v`；
+名称精确匹配，不猜测目录 ID。仅唯一匹配成功才取得权威 `plugin_id`、`model_id` 和 DCP 发布版本，
+缺失、类型不符或多条匹配均失败。包若额外提供 `id`，只核对其与已匹配身份一致，不参与选择。
+`inspect` 输出已匹配身份和实际包摘要，不加载算法；`verify` 使用同一解析并检查动态库 ABI。
+
+运行参数由统一部署流程通过 CLI 提供：model_dir、plugin_db、instance_name、listen_endpoint、
+advertise_endpoint、platform_endpoint、payload_directory、log_file 和 max_running。
+模型导入到 `plugins/model/models/`；每个实际导入模型独立分配端点、缓存与日志位置。
+stdout/stderr 由看门狗单独捕获到顶层 `log/`。
 Model 的外部 ABI 不接收线程预算，实例不使用 solver_threads；max_running 可按机器资源降低包声明的并发。
 排队、输入和结果容量继承模型包合同，
-RPC 线程、心跳、执行/停止期限及宿主会话、集合和缓存额度使用代码策略，不接受 YAML 或 CLI 覆盖。
-未列出的 YAML 字段不读取；旧策略字段应从实例配置中删除。CLI 保留部署参数与 inspect、verify、describe_config 工具动作。
-目录来自显式清单中的 JSON，Model 身份为规范化 function_type + id，例如 model.propogation.1。名称允许重复且不参与身份；包若同时声明 function_type/id，必须与选择一致。
+RPC 线程、心跳、执行/停止期限及宿主会话、集合和缓存额度使用代码策略，不接受 CLI 覆盖。
+Model 身份为目录中规范化的 function_type + id，例如 model.propogation.1。
+目录名称可以重复，但类型、外部名称和外部版本必须唯一匹配，不能用包内 id 消除歧义。
 model.invoke 的描述及 JSON 执行校验共用 ModelContract；包格式和 string_ref/cstr ABI 保持。
 
 输入和成功输出都允许任意合法 JSON 值（对象、数组、字符串、数字、布尔值或 null），使用 kJson；外部函数宣告成功但返回非法 JSON 时映射为 execution_failed，不冒充成功。运行容量、期限和 Stop 由通用 Runtime 约束，ModelLibrary 的所有权覆盖实际执行尾部。
 
 ~~~bash
-./build/debug/bin/dcp_plugin_model --config=/path/to/model-instance.yaml --describe_config
-./build/debug/bin/dcp_plugin_model --config=/path/to/model-instance.yaml --verify
-./build/debug/bin/dcp_plugin_model --config=/path/to/model-instance.yaml
+./build/debug/bin/dcp_plugin_model --model_dir=/path/to/model --plugin_db=db/plugin.db --inspect
+./build/debug/bin/dcp_plugin_model --model_dir=/path/to/model --plugin_db=db/plugin.db --verify
+./build/debug/bin/dcp_plugin_model --model_dir=/path/to/model --plugin_db=db/plugin.db \
+  --instance_name=model_node01 --listen_endpoint=127.0.0.1:8740 \
+  --advertise_endpoint=127.0.0.1:8740 --platform_endpoint=127.0.0.1:8720 \
+  --payload_directory=plugins/model/data/model_node01/cache --log_file=plugins/model/logs/model_node01.log
 ~~~
 
 实际包的登记、导入和安装见 [接口参考](../../../docs/reference.md)。历史 P2 计划保留在整改归档，不作为当前设计依据。

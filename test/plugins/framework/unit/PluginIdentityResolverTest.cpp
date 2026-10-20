@@ -133,6 +133,71 @@ TEST_F(PluginReleaseResolverTest, SameExternalMetadataAcrossTypesIsNotAnIdentity
     );
 }
 
+TEST_F(PluginReleaseResolverTest, ResolvesModelFromTypeNameAndExternalVersionReadOnly)
+{
+    WriteSql(
+        "INSERT INTO plugin VALUES('model.other.1','同名模型','model','other','1');"
+        "INSERT INTO plugin_release VALUES('model.other.1','9.0','外部模型 Bellhop','1.5');"
+    );
+    const auto before = ReadBytes();
+    const auto result = ResolveModelRelease(m_releaseDatabasePath, {"propogation", "外部模型 Bellhop", "1.5"});
+    ASSERT_EQ(result.status, IdentityResolveStatus::kFound) << result.message;
+    ASSERT_TRUE(result.release);
+    EXPECT_EQ(result.release->pluginId, "model.propogation.1");
+    EXPECT_EQ(result.release->version, "2026.10");
+    EXPECT_EQ(result.release->functionType, "propogation");
+    EXPECT_EQ(result.release->modelId, "1");
+    EXPECT_EQ(before, ReadBytes());
+}
+
+TEST_F(PluginReleaseResolverTest, RejectsMissingOrAmbiguousModelMapping)
+{
+    for (const auto& match : std::vector<ModelReleaseMatch>{
+             {"other", "外部模型 Bellhop", "1.5"},
+             {"propogation", "不存在", "1.5"},
+             {"propogation", "外部模型 Bellhop", "2.0"},
+         }) {
+        EXPECT_EQ(ResolveModelRelease(m_releaseDatabasePath, match).status, IdentityResolveStatus::kNotFound);
+    }
+    WriteSql(
+        "INSERT INTO plugin VALUES('model.propogation.2','同名同版','model','propogation','2');"
+        "INSERT INTO plugin_release VALUES('model.propogation.2','2026.10','外部模型 Bellhop','1.5');"
+    );
+    const auto result = ResolveModelRelease(m_releaseDatabasePath, {"propogation", "外部模型 Bellhop", "1.5"});
+    EXPECT_EQ(result.status, IdentityResolveStatus::kAmbiguous);
+    EXPECT_FALSE(result.release);
+}
+
+TEST_F(PluginReleaseResolverTest, RejectsMalformedModelMatchBeforeOpeningDatabase)
+{
+    const auto missing = m_releaseTempDir / "absent.db";
+    for (const auto& match : std::vector<ModelReleaseMatch>{
+             {"", "外部模型 Bellhop", "1.5"},
+             {"PROPOGATION", "外部模型 Bellhop", "1.5"},
+             {"other/type", "外部模型 Bellhop", "1.5"},
+             {"propogation", "", "1.5"},
+             {"propogation", std::string("name\0other", 10), "1.5"},
+             {"propogation", "外部模型 Bellhop", "bad version"},
+         }) {
+        EXPECT_EQ(ResolveModelRelease(missing, match).status, IdentityResolveStatus::kInvalidArgument);
+    }
+    EXPECT_FALSE(fs::exists(missing));
+    EXPECT_EQ(
+        ResolveModelRelease(missing, {"propogation", "外部模型 Bellhop", "1.5"}).status,
+        IdentityResolveStatus::kDatabaseError
+    );
+    EXPECT_FALSE(fs::exists(missing));
+}
+
+TEST_F(PluginReleaseResolverTest, RejectsInvalidStoredDcpVersionWhenMatchingModelMetadata)
+{
+    WriteSql("UPDATE plugin_release SET version='invalid' WHERE plugin_id='model.propogation.1';");
+    const auto result = ResolveModelRelease(m_releaseDatabasePath, {"propogation", "外部模型 Bellhop", "1.5"});
+    EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);
+    EXPECT_FALSE(result.release);
+    EXPECT_NE(result.message.find("发布版本非法"), std::string::npos);
+}
+
 TEST_F(PluginReleaseResolverTest, RejectsInvalidExternalInputBeforeOpeningDatabase)
 {
     const auto missing = m_releaseTempDir / "absent.db";

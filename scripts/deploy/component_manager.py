@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -21,7 +22,7 @@ from deployment_state import (
     COMPONENTS, CONFIG_TEMPLATE_NAMES, STATE_FILE, alive_record, instance_name, lifecycle_lock, load_state,
     manifests, safe_path, save_state, write_json,
 )
-from plugin_registry import RegistryError, register_release, validate_registry, import_catalogs, catalog_paths, valid_id
+from plugin_registry import RegistryError, import_catalog, register_release, validate_registry
 from watchdog import singleton
 
 PROTECTED = {"conf", "db", "data", "result", "models", "log", "logs", "run"}
@@ -412,13 +413,9 @@ class ComponentInstallation:
         self._connection.execute("BEGIN IMMEDIATE")
         validate_registry(self._connection)
         for source, package in packages:
-            # 兼容旧包的公共目录；新包只由 Model 组件交付身份目录。
-            for name in ("plugins/model/share/catalog/plugin_catalogs.json",
-                         "share/dcp/catalog/plugin_catalogs.json"):
-                manifest = source / name
-                if any(entry["path"] == name for entry in package["files"]):
-                    import_catalogs(self._connection, catalog_paths(manifest))
-                    break
+            name = "share/dcp/plugin_catalog.sql"
+            if any(entry["path"] == name for entry in package["files"]):
+                import_catalog(self._connection, source / name)
         for _, manifest in packages:
             if "registration" in manifest:
                 register_release(self._connection, manifest["registration"])
@@ -469,6 +466,8 @@ class ComponentInstallation:
             path.write_bytes(content)
             path.chmod(0o644)
         if self._state is not None:
+            # 新程序和生成配置已落盘，端口分配读取本次部署的实际监听设置。
+            assign_model_ports(self._prefix, self._state)
             self._install_command_entry(plan)
             self._remember(safe_path(self._prefix, STATE_FILE))
             save_state(self._prefix, self._state)
@@ -1017,6 +1016,7 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None):
             # 旧部署没有启用意图文件，以已存在的实例配置建立首次迁移偏好。
             state["enabled_instances"] = sorted({path.stem for component in selected
                 for path in (prefix / old.get(component, {}).get("config_root", f"plugins/{component}/conf")).glob("*.yaml")
+                if component != "model"
                 if path.name not in CONFIG_TEMPLATE_NAMES})
         state["bundle_id"] = identity
         state["bundle_components"] = {entry["component"]: entry["manifest_sha256"] for entry in index["components"]}
@@ -1049,10 +1049,89 @@ def bundle_install_root(parent):
     return parent / "dcp"
 
 
-def import_model(prefix, source, name, plugin_id, offline=False):
+def _configured_listener_ports(prefix):
+    """读取现行配置的真实监听端口；无实例时保留安装默认端口，描述失败阻止分配。"""
+    ports = {8710, 8720, 8730}
+    descriptions = []
+    platform_config = safe_path(prefix, "conf/platform.yaml")
+    if platform_config.exists() or platform_config.is_symlink():
+        descriptions.append((prefix / "bin/dcp_platform", platform_config, ("rpc_endpoint",), ("http_port",)))
+    acoustic = manifests(prefix).get("acoustic")
+    if acoustic is not None:
+        directory = safe_path(prefix, acoustic["config_root"])
+        program = safe_path(prefix, acoustic["plugin_executable"])
+        for config in sorted(directory.glob("*.yaml")):
+            if config.name not in CONFIG_TEMPLATE_NAMES:
+                descriptions.append((program, config, ("listen_endpoint",), ()))
+    for program, config, endpoint_fields, port_fields in descriptions:
+        safe_path(prefix, config.relative_to(prefix).as_posix())
+        if config.is_symlink() or not config.is_file():
+            raise ValueError("监听端口配置必须是受管普通文件：" + str(config))
+        try:
+            output = subprocess.check_output([str(program), "--describe_config", "--config=" + str(config)],
+                                             cwd=prefix, timeout=10, text=True)
+            description = json.loads(output)
+            for field in endpoint_fields:
+                endpoint = description[field]
+                if not isinstance(endpoint, str) or ":" not in endpoint:
+                    raise ValueError("端点字段必须包含监听地址和端口：" + field)
+                port_text = endpoint.rsplit(":", 1)[1]
+                if not port_text.isascii() or not port_text.isdecimal():
+                    raise ValueError("端点的监听端口非法：" + field)
+                port = int(port_text)
+                if not 1 <= port <= 65535:
+                    raise ValueError("监听端口超出范围：" + field)
+                ports.add(port)
+            for field in port_fields:
+                port = description[field]
+                if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+                    raise ValueError("监听端口超出范围：" + field)
+                # execution 节点可关闭 HTTP，此时描述中的 0 不占用监听端口。
+                if port:
+                    ports.add(port)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+            raise ValueError("无法读取部署配置的监听端口：" + str(config) + "；" + str(error)) from error
+    return ports
+
+
+def assign_model_ports(prefix, state, additional_name=None):
+    """在安装锁内为实际导入的模型分配固定本机端口；记录部署事实，不复制模型身份。"""
+    assigned = dict(state.get("model_ports", {}))
+    names = {path.name for path in (prefix / "plugins/model/models").glob("*")
+             if not path.name.startswith(".") and path.is_dir() and (path / "model_info.json").is_file()}
+    if additional_name is not None:
+        names.add(additional_name)
+    pending_names = names - assigned.keys()
+    if not pending_names:
+        state["model_ports"] = assigned
+        return
+    reserved = _configured_listener_ports(prefix)
+    if any(port in reserved for port in assigned.values()):
+        raise ValueError("已分配模型端口与部署配置的监听端口冲突")
+    used = set(assigned.values()) | reserved
+    for name in sorted(pending_names):
+        instance_name(name)
+        for port in range(8740, 65536):
+            if port in used:
+                continue
+            with socket.socket() as listener:
+                try:
+                    listener.bind(("127.0.0.1", port))
+                except OSError as error:
+                    if error.errno == errno.EADDRINUSE:
+                        continue
+                    raise
+            assigned[name] = port
+            used.add(port)
+            break
+        else:
+            raise ValueError("没有可分配的模型本机监听端口")
+    state["model_ports"] = assigned
+
+
+def import_model(prefix, source, name, offline=False):
+    """匹配预置发布并原子导入模型；实例来自实际导入目录，不生成 YAML 或改写静态身份。"""
     instance_name(name)
-    if not valid_id(plugin_id):
-        raise ValueError("plugin_id 非法")
     destination = safe_path(prefix, f"plugins/model/models/{name}")
     if destination.exists() or destination.is_symlink():
         raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
@@ -1065,11 +1144,11 @@ def import_model(prefix, source, name, plugin_id, offline=False):
         pending = Path(temporary) / "model"
         shutil.copytree(source, pending)
         program = prefix / "plugins/model/bin/dcp_plugin_model"
-        inspect_command = [str(program), "--inspect", "--plugin_id=" + plugin_id, "--model_dir=" + str(pending)]
+        inspect_command = [str(program), "--inspect", "--model_dir=" + str(pending),
+                           "--plugin_db=" + str(prefix / "db/plugin.db")]
         description_output = subprocess.check_output(inspect_command, cwd=prefix, text=True, timeout=10)
         description = json.loads(description_output)
-        description["plugin_id"] = plugin_id
-        # 复制和原生 inspect 不持文件锁；只在最终目录/登记提交时保护安装资产。
+        # 复制和原生 inspect 不持文件锁；提交前复核目录，防止检查期间组件升级改变匹配结果。
         with lifecycle_lock(prefix):
             if offline:
                 active = alive_record(prefix)
@@ -1077,17 +1156,29 @@ def import_model(prefix, source, name, plugin_id, offline=False):
                     raise ValueError("仍有受管进程存活，不能离线修改安装：" + str(active))
             if destination.exists() or destination.is_symlink():
                 raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
-            with closing(sqlite3.connect(prefix / "db/plugin.db", timeout=.1)) as connection, connection:
-                connection.execute("PRAGMA foreign_keys=ON")
-                connection.execute("BEGIN IMMEDIATE")
-                validate_registry(connection)
-                register_release(connection, description)
+            for component in manifests(prefix).values():
+                root = component.get("config_root")
+                if component.get("component") != "model" and root and (safe_path(prefix, root) / (name + ".yaml")).exists():
+                    raise ValueError("模型导入名与已有插件实例重名")
+            database = (prefix / "db/plugin.db").resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(database, uri=True, timeout=.1)) as connection:
+                if connection.execute("PRAGMA user_version").fetchone()[0] != 10:
+                    raise ValueError("模型导入要求 Schema 10 静态目录")
+                matches = connection.execute(
+                    "SELECT p.plugin_id,r.version FROM plugin p JOIN plugin_release r USING(plugin_id) "
+                    "WHERE p.adapter='model' AND p.function_type=? AND r.external_name=? AND r.external_version=?",
+                    (description["function_type"], description["external_name"], description["external_version"])).fetchall()
+                if matches != [(description["plugin_id"], description["version"])]:
+                    raise ValueError("模型静态目录在导入检查期间发生变化，或匹配不唯一")
+                state = load_state(prefix)
+                assign_model_ports(prefix, state, name)
                 pending.replace(destination)
                 try:
-                    connection.commit()
+                    save_state(prefix, state)
                 except Exception:
                     destination.replace(pending)
                     raise
+        return description
 
 
 def main():

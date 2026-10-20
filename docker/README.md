@@ -60,7 +60,7 @@ docker compose -f docker/docker-compose.platform.yml config --quiet
 docker compose -f docker/docker-compose.platform.yml up -d
 ```
 
-独立插件镜像入口仅接收 `dcp_plugin_model|dcp_plugin_acoustic` 和实例 YAML，通过 `exec` 转交信号。没有实例配置时明确失败。静态身份库与 Model 目录由调用者准备和挂载。
+独立插件镜像入口通过 `exec` 转交信号。声学仍接收实例 YAML；Model 透传 `--model_dir`、`--plugin_db`、端点等原生参数，根据包元数据匹配预置身份，不接收实例 YAML 或手工 `plugin_id`。静态身份库与 Model 目录由调用者准备和挂载，跨容器执行须明确设置可达的 advertise/platform 端点。
 
 ## 已准备断面求解验证
 

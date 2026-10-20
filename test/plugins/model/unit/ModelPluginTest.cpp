@@ -205,6 +205,7 @@ TEST_F(ModelPluginTest, LoadFailsForLibraryPathEscape)
              << "  \"model_version\": \"V1.5\",\n"
              << "  \"version\": \"V1.1\",\n"
              << "  \"dynamic_link_lib_name\": \"../../libtest_algo.so\",\n"
+             << "  \"function_type\": \"PROPOGATION\",\n"
              << "  \"calc_function_name\": \"SolveTestStringRef\",\n"
              << "  \"calc_func_signature\": \"string_ref\",\n"
              << "  \"max_payload_bytes\": 16777216,\n"

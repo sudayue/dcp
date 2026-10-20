@@ -2,6 +2,7 @@
 """通过正式进程验证统一 Platform 的同步 HTTP 调用、发布身份与原始结果。"""
 
 import argparse
+from contextlib import closing
 import json
 from pathlib import Path
 import random
@@ -86,22 +87,25 @@ def prepare_package(options, root, plugin_id, abi, function):
     package = root / plugin_id
     (package / "lib").mkdir(parents=True)
     shutil.copy2(library, package / "lib/libtest_algo.so")
+    function_type = plugin_id.split(".")[1]
+    model_id = plugin_id.rsplit(".", 1)[1]
     metadata = {"name": plugin_id, "model_version": "V1.5", "version": "V1.1",
+                "function_type": function_type.upper(),
                 "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": function,
                 "calc_func_signature": abi}
     (package / "model_info.json").write_text(json.dumps(metadata), encoding="utf-8")
-    checked = subprocess.run([str(model), f"--model_dir={package}", "--inspect"],
+    # 夹具预置权威映射，正式宿主只按包类型、名称和版本匹配，不接受调用方指定身份。
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("INSERT INTO plugin VALUES(?,?, 'model',?, ?)",
+                           (plugin_id, plugin_id, function_type, model_id))
+        connection.execute("INSERT INTO plugin_release VALUES(?,?,?,?)", (plugin_id, "1.5", plugin_id, "1.5"))
+    before = database.read_bytes()
+    checked = subprocess.run([str(model), f"--model_dir={package}", f"--plugin_db={database}", "--inspect"],
                              cwd=root, capture_output=True, text=True, timeout=5, check=True)
     descriptor = json.loads(checked.stdout)
-    descriptor.update(plugin_id=plugin_id, version="1.5")
-    with sqlite3.connect(database) as connection:
-        connection.execute("INSERT INTO plugin VALUES(?,?, 'model',?, '1')",
-                           (plugin_id, plugin_id, plugin_id.split(".")[1]))
-    path = root / (plugin_id + ".json")
-    path.write_text(json.dumps(descriptor), encoding="utf-8")
-    subprocess.run(["python3", str(ROOT / "scripts/deploy/plugin_registry.py"), "register",
-                    "--database", str(database), "--descriptor", str(path)],
-                   cwd=root, capture_output=True, text=True, timeout=5, check=True)
+    assert descriptor["plugin_id"] == plugin_id and descriptor["version"] == "1.5", descriptor
+    assert descriptor["function_type"] == function_type and descriptor["model_id"] == model_id, descriptor
+    assert database.read_bytes() == before, "原生包检查不应改写静态目录"
     return package, descriptor
 
 
@@ -220,7 +224,7 @@ def run(args, root):
         wait_until(ready, deadline, processes)
         for index, current_endpoint in enumerate(platform_endpoints):
             for (package, descriptor), port in zip(fixtures, plugin_ports[index]):
-                command = [str(model), f"--plugin_id={descriptor['plugin_id']}", f"--model_dir={package}", f"--plugin_db={database}",
+                command = [str(model), f"--model_dir={package}", f"--plugin_db={database}",
                       f"--listen_endpoint=127.0.0.1:{port}", f"--advertise_endpoint=127.0.0.1:{port}",
                       f"--platform_endpoint={current_endpoint}"]
                 running = start(descriptor["plugin_id"] + str(index), command, [port])
@@ -263,10 +267,13 @@ def run(args, root):
         metadata_path.write_text(json.dumps(metadata))
         # 未知身份必须在监听前拒绝，不能让测试自己的端口预留成为失败原因。
         port_reservations.pop(unknown).close()
-        rejected = subprocess.run([str(model), "--plugin_id=model.unknown.1", f"--model_dir={unknown_package}", f"--plugin_db={database}",
+        rejected_log = root / "unknown-model.log"
+        rejected = subprocess.run([str(model), f"--model_dir={unknown_package}", f"--plugin_db={database}",
                     f"--listen_endpoint=127.0.0.1:{unknown}", f"--advertise_endpoint=127.0.0.1:{unknown}",
-                    f"--platform_endpoint={endpoint}"], cwd=root, capture_output=True, timeout=5, check=False)
+                    f"--platform_endpoint={endpoint}", f"--log_file={rejected_log}"],
+                    cwd=root, capture_output=True, timeout=5, check=False)
         assert rejected.returncode != 0, "未知模型未在监听前拒绝"
+        assert "未匹配登记发布" in rejected_log.read_text(), rejected_log.read_text()
         with socket.socket() as listener_probe:
             assert listener_probe.connect_ex(("127.0.0.1", unknown)) != 0
         for index, (_, descriptor) in enumerate(fixtures):

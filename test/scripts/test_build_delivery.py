@@ -370,7 +370,7 @@ class BuildDeliveryTest(unittest.TestCase):
                 self.assertIn("用法" if status == 0 else "错误", output.getvalue())
                 package_action.assert_not_called()
 
-    def test_plugin_entrypoint_executes_formal_binary_with_config_and_working_root(self):
+    def test_plugin_entrypoint_keeps_model_native_options_and_acoustic_yaml(self):
         config = self.root / "instance.yaml"
         config.touch()
         output = self.root / "invocation.json"
@@ -380,13 +380,16 @@ class BuildDeliveryTest(unittest.TestCase):
             binary.write_text('#!/usr/bin/env python3\nimport json, os, sys\n'
                               'with open(os.environ["RECORD"], "w") as f: json.dump([os.getcwd(), sys.argv[1:]], f)\n')
             binary.chmod(0o755)
-            result = subprocess.run(["bash", str(ROOT / "docker/scripts/plugin-entrypoint.sh"), program, str(config)],
+            arguments = ["--model_dir=models/example", "--plugin_db=db/plugin.db", "--inspect"] if component == "model" else [str(config)]
+            result = subprocess.run(["bash", str(ROOT / "docker/scripts/plugin-entrypoint.sh"), program, *arguments],
                                     env=dict(os.environ, DCP_INSTALL_ROOT=str(self.root), RECORD=str(output)),
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(output.read_text()), [str(self.root), [f"--config={config}"]])
+            expected = arguments if component == "model" else [f"--config={config}"]
+            self.assertEqual(json.loads(output.read_text()), [str(self.root), expected])
         for program in ("dcp_model_host", "dcp_acoustic", "dcp_model"):
-            result = subprocess.run(["bash", str(ROOT / "docker/scripts/plugin-entrypoint.sh"), program, str(config)],
+            arguments = ["--model_dir=models/example", "--plugin_db=db/plugin.db", "--inspect"] if component == "model" else [str(config)]
+            result = subprocess.run(["bash", str(ROOT / "docker/scripts/plugin-entrypoint.sh"), program, *arguments],
                                     env=dict(os.environ, DCP_INSTALL_ROOT=str(self.root)), capture_output=True)
             self.assertEqual(result.returncode, 2)
 

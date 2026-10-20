@@ -1,4 +1,4 @@
-"""Schema v10 静态目录的值校验、权威 JSON 导入与发布登记。"""
+"""Schema v10 静态目录的值校验、预置 SQL 导入与发布登记。"""
 import argparse
 from contextlib import closing
 import json
@@ -150,63 +150,26 @@ def validate_registry(connection):
             raise RegistryError("加载适配器与外部包元数据不一致")
     validate_constraints(connection)
 
-def catalog_paths(manifest):
-    manifest = Path(manifest)
-    document = json.loads(manifest.read_text(encoding="utf-8"))
-    names = document.get("catalogs")
-    if not isinstance(names, list) or not names or len(names) != len(set(names)):
-        raise RegistryError("权威目录清单必须非空且没有重复文件")
-    result = []
-    for name in names:
-        if not isinstance(name, str) or Path(name).name != name or name in {".", ".."}:
-            raise RegistryError("目录清单只接受同目录的显式文件名")
-        result.append(manifest.parent / name)
-    return result
-
-def import_catalogs(connection, paths):
-    records = []
-    seen = set()
-    for path in paths:
-        models = json.loads(Path(path).read_text(encoding="utf-8")).get("models")
-        if not isinstance(models, list):
-            raise RegistryError("权威目录缺少 models 数组")
-        for value in models:
-            identity, function_type, model_id = model_identity(value["function_type"], value["id"])
-            if identity in seen:
-                raise RegistryError(f"权威目录归一化后组合键冲突：{identity}")
-            seen.add(identity)
-            plugin = (identity, value["name"], "model", function_type, model_id)
-            version = normalize_version(value["model_version"])
-            release = (identity, version, value["name"], version)
-            validate_plugin(plugin)
-            validate_release(release)
-            records.append((plugin, release))
+def import_catalog(connection, catalog_path):
+    """在调用方事务内执行预置目录 SQL，任何失败均回滚本次目录导入。"""
+    catalog_sql = Path(catalog_path).read_text(encoding="utf-8")
     connection.execute("SAVEPOINT catalog_import")
     try:
-        for plugin, release in records:
-            plugin_id, _, requested_adapter, requested_function_type, requested_model_id = plugin
-            existing = connection.execute(
-                "SELECT plugin_id,display_name,adapter,function_type,model_id FROM plugin WHERE plugin_id=?",
-                (plugin_id,)).fetchone()
-            if existing:
-                _, _, existing_adapter, existing_function_type, existing_model_id = existing
-                existing_loading_identity = (existing_adapter, existing_function_type, existing_model_id)
-                requested_loading_identity = (requested_adapter, requested_function_type, requested_model_id)
-                if existing_loading_identity != requested_loading_identity:
-                    raise RegistryError("权威目录与已有逻辑身份组合冲突")
-            connection.execute(
-                "INSERT INTO plugin(plugin_id,display_name,adapter,function_type,model_id) VALUES(?,?,?,?,?) "
-                "ON CONFLICT(plugin_id) DO UPDATE SET display_name=excluded.display_name", plugin)
-            # 目录只补充缺失发布，已有发布元数据保持原样。
-            connection.execute(
-                "INSERT OR IGNORE INTO plugin_release(plugin_id,version,external_name,external_version) "
-                "VALUES(?,?,?,?)", release)
+        # executescript 会先提交现有事务；逐条执行才能保留安装器的整体回滚边界。
+        statement = ""
+        for line in catalog_sql.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                connection.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RegistryError("预置目录 SQL 存在未结束的语句")
         connection.execute("RELEASE catalog_import")
     except Exception:
         connection.execute("ROLLBACK TO catalog_import")
         connection.execute("RELEASE catalog_import")
         raise
-    return len(records)
+
 
 def register_release(connection, descriptor):
     if not isinstance(descriptor, dict) or "source" in descriptor or not {"plugin_id", "adapter", "version"} <= descriptor.keys():
@@ -278,7 +241,7 @@ def fsync_directory(path):
         os.close(descriptor)
 
 
-def generate(schema_path, catalog_manifest, output_path, manifests=()):
+def generate(schema_path, catalog_path, output_path, manifests=()):
     schema_sql = Path(schema_path).read_text(encoding="utf-8")
     output = Path(output_path).absolute()
     if output.is_symlink() or (output.exists() and not output.is_file()):
@@ -295,7 +258,7 @@ def generate(schema_path, catalog_manifest, output_path, manifests=()):
                 validate_registry(connection)
             else:
                 connection.executescript(schema_sql)
-            import_catalogs(connection, catalog_paths(catalog_manifest))
+            import_catalog(connection, catalog_path)
             for manifest in manifests:
                 document = json.loads(Path(manifest).read_text(encoding="utf-8"))
                 register_release(connection, document.get("registration", document))
@@ -331,7 +294,7 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     generation = commands.add_parser("generate", help="原子生成目录并保留已有发布")
     generation.add_argument("--schema", required=True)
-    generation.add_argument("--catalog-manifest", required=True)
+    generation.add_argument("--catalog", required=True, help="预置身份及发布目录 SQL")
     generation.add_argument("--manifest", action="append", default=[])
     generation.add_argument("--output", required=True)
     registration = commands.add_parser("register", help="将实际包描述绑定到现有目录")
@@ -340,7 +303,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "generate":
-            generate(args.schema, args.catalog_manifest, args.output, args.manifest)
+            generate(args.schema, args.catalog, args.output, args.manifest)
             print(f"plugin.db Schema v10 生成成功: {args.output}；权威目录身份已导入，发布按逻辑身份和版本登记")
         else:
             changed = register(args.database, args.descriptor)

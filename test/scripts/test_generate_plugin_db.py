@@ -6,14 +6,19 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "resources/db/plugin_schema.sql"
 MANIFEST = ROOT / "config/plugin_catalogs.json"
+CATALOG = ROOT / "resources/db/plugin_catalog.sql"
+CATALOG_GENERATOR = ROOT / "scripts/generate_plugin_catalog.py"
 REGISTRY = ROOT / "scripts/deploy/plugin_registry.py"
 MIGRATOR = ROOT / "scripts/deploy/migrate-plugin-db.py"
 MIGRATIONS = ROOT / "resources/db/migrations"
+sys.path.insert(0, str(ROOT / "scripts/deploy"))
+from plugin_registry import import_catalog, validate_registry
 SCHEMA_V9 = MIGRATIONS / "schema_009.sql"
 
 def run_tool(path, *args):
@@ -153,8 +158,14 @@ class PluginRegistryTest(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def generate(self, manifest=MANIFEST):
-        return run_tool(REGISTRY, "generate", "--schema", SCHEMA, "--catalog-manifest", manifest, "--output", self.database)
+    def generate(self, catalog=CATALOG):
+        if Path(catalog).suffix == ".json":
+            generated = self.directory / "catalog.sql"
+            result = run_tool(CATALOG_GENERATOR, "--manifest", catalog, "--output", generated)
+            if result.returncode:
+                return result
+            catalog = generated
+        return run_tool(REGISTRY, "generate", "--schema", SCHEMA, "--catalog", catalog, "--output", self.database)
 
     def release(self, **changes):
         descriptor = {"plugin_id": "model.propogation.1", "display_name": "目录模型", "adapter": "model",
@@ -392,7 +403,7 @@ class PluginRegistryTest(unittest.TestCase):
                 self.assertFalse(self.database.exists())
 
     def test_generate_cli_binds_each_explicit_component_manifest(self):
-        arguments = ["generate", "--schema", SCHEMA, "--catalog-manifest", MANIFEST,
+        arguments = ["generate", "--schema", SCHEMA, "--catalog", CATALOG,
                      "--output", self.database]
         for index in (1, 2):
             descriptor = {"plugin_id": f"test.builtin.{index}", "adapter": "", "version": "1.0"}
@@ -463,13 +474,13 @@ class PluginRegistryTest(unittest.TestCase):
                 self.assertIn(error, result.stderr)
                 self.assertEqual(before, self.database.read_bytes())
 
-    def test_cmake_component_install_includes_only_listed_catalog_sources(self):
+    def test_cmake_component_install_includes_sql_without_model_instance_or_json(self):
         source = self.directory / "source"
         build = self.directory / "build"
         installed = self.directory / "installed"
         for relative in ("cmake/DcpBuildMetadata.json.in", "cmake/InstallComponentRuntime.cmake.in",
                          "cmake/InstallSqliteCli.cmake.in", "scripts/deploy/plugin_registry.py",
-                         "config/plugins/model/example.yaml", "resources/db/plugin_schema.sql",
+                         "resources/db/plugin_catalog.sql", "resources/db/plugin_schema.sql",
                          "src/contracts/protocol/execution_types.proto"):
             destination = source / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -488,21 +499,21 @@ class PluginRegistryTest(unittest.TestCase):
             "endforeach()\n"
             f'include("{(ROOT / "cmake/DcpInstall.cmake").as_posix()}")\n')
         catalogs = source / "config"
-        for name in ("first.json", "second.json", "unlisted.json"):
-            (catalogs / name).write_text(json.dumps({"models": []}))
-        (catalogs / "plugin_catalogs.json").write_text(
-            '{"catalogs": ["first.json", "second.json"]}\n')
+        catalogs.mkdir()
+        (catalogs / "plugin_catalogs.json").write_text('{"catalogs": ["missing.json"]}\n')
         commands = (["cmake", "-S", str(source), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release"],
                     ["cmake", "--build", str(build), "--target", "dcp_model", "--parallel", "2"],
                     ["cmake", "--install", str(build), "--prefix", str(installed), "--component", "model"])
         for command in commands:
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, f"{command}\n{result.stdout}\n{result.stderr}")
-        catalog_directory = installed / "plugins/model/share/catalog"
-        expected = {"plugin_catalogs.json", "first.json", "second.json"}
+        catalog_directory = installed / "share/dcp"
+        expected = {"plugin_schema.sql", "plugin_catalog.sql"}
         self.assertEqual({path.name for path in catalog_directory.iterdir()}, expected)
         for name in expected:
-            self.assertEqual((catalog_directory / name).read_bytes(), (catalogs / name).read_bytes())
+            self.assertEqual((catalog_directory / name).read_bytes(), (ROOT / "resources/db" / name).read_bytes())
+        self.assertFalse((installed / "plugins/model/conf").exists())
+        self.assertEqual(list(installed.rglob("*.json")), [])
         metadata = build / "dcp-build-metadata.json"
         self.assertEqual(json.loads(metadata.read_text())["rpc_version"], 12)
         protocol = source / "src/contracts/protocol/execution_types.proto"
@@ -514,6 +525,78 @@ class PluginRegistryTest(unittest.TestCase):
         result = subprocess.run(commands[0], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("公共执行合同缺少唯一的带版本 package", result.stdout + result.stderr)
+
+    def test_checked_in_catalog_sql_is_current_and_developer_check_detects_drift(self):
+        result = run_tool(CATALOG_GENERATOR, "--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = self.directory / "catalog.sql"
+        generated.write_text(CATALOG.read_text() + "-- 已漂移\n")
+        before = generated.read_bytes()
+        result = run_tool(CATALOG_GENERATOR, "--check", "--output", generated)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("不一致", result.stderr)
+        self.assertEqual(generated.read_bytes(), before)
+
+    def test_sql_catalog_is_self_contained_and_preserves_existing_release_metadata(self):
+        copied = self.directory / "catalog.sql"
+        copied.write_bytes(CATALOG.read_bytes())
+        self.assertEqual(self.generate(copied).returncode, 0)
+        with sqlite3.connect(self.database) as connection:
+            connection.execute("UPDATE plugin_release SET external_name='已登记包' "
+                               "WHERE plugin_id='model.propogation.1'")
+        self.assertEqual(self.generate(copied).returncode, 0)
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT external_name FROM plugin_release "
+                                                "WHERE plugin_id='model.propogation.1'").fetchone(), ("已登记包",))
+
+    def test_sql_identity_conflict_and_partial_failure_preserve_existing_database(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.executescript(SCHEMA.read_text())
+            connection.execute("INSERT INTO plugin VALUES('model.propogation.2','本地实现','',NULL,NULL)")
+        before = self.database.read_bytes()
+        result = self.generate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("逻辑身份组合冲突", result.stderr)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.database.unlink()
+        self.assertEqual(self.generate().returncode, 0)
+        before = self.database.read_bytes()
+        broken = self.directory / "broken.sql"
+        for tail in ("SELECT * FROM missing_catalog_table;\n", "SELECT '未结束'"):
+            with self.subTest(tail=tail):
+                broken.write_text(CATALOG.read_text() + tail)
+                self.assertNotEqual(self.generate(broken).returncode, 0)
+                self.assertEqual(self.database.read_bytes(), before)
+        self.assertEqual(list(self.directory.glob(".plugin_db_v10_*")), [])
+
+    def test_catalog_import_keeps_caller_transaction_and_rolls_back_partial_sql(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.executescript(SCHEMA.read_text())
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("INSERT INTO plugin VALUES('test.local','本地实现','',NULL,NULL)")
+            import_catalog(connection, CATALOG)
+            self.assertTrue(connection.in_transaction)
+            connection.rollback()
+            self.assertEqual(connection.execute("SELECT count(*) FROM plugin").fetchone(), (0,))
+            broken = self.directory / "broken.sql"
+            broken.write_text(CATALOG.read_text() + "SELECT * FROM missing_catalog_table;\n")
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("INSERT INTO plugin VALUES('test.local','本地实现','',NULL,NULL)")
+            with self.assertRaises(sqlite3.OperationalError):
+                import_catalog(connection, broken)
+            self.assertTrue(connection.in_transaction)
+            self.assertEqual(connection.execute("SELECT plugin_id FROM plugin").fetchall(), [("test.local",)])
+            self.assertEqual(connection.execute("SELECT name FROM sqlite_temp_master").fetchall(), [])
+            import_catalog(connection, CATALOG)
+            validate_registry(connection)
+            self.assertEqual(connection.execute("SELECT count(*) FROM plugin").fetchone(), (15,))
+
+    def test_catalog_sql_escapes_apostrophes_in_external_names(self):
+        row = {"id": "1", "function_type": "TYPE", "name": "模型 O'Brien", "model_version": "V1.5"}
+        result = self.generate(self.custom_catalog([row]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT external_name FROM plugin_release").fetchone(), (row["name"],))
 
     def test_same_name_and_id_across_types_and_new_types_are_allowed(self):
         rows = [{"id": "1", "function_type": kind, "name": "重复名称", "model_version": "V1.5"}

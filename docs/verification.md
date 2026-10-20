@@ -1,5 +1,34 @@
 # DCP 验证约定
 
+## 2026-10-20：Model 预置 SQL 与自动身份绑定
+
+本轮目标是部署只从 SQL 初始化静态目录，模型导入从实际包匹配身份，取消 Model 实例 YAML 和手工 plugin_id。
+涉及 Model 包读取、静态身份解析、安装/导入事务、进程装配、打包以及直接消费者；保留工作区其它在途改动。
+不修改 Schema 10 表结构、HTTP v4、RPC v12、Model 两种 ABI、任务执行和停止合同，不提交或部署到现有环境。
+外部类型、名称和版本只有唯一匹配才接纳；Model 导入不新增或改写发布，目录 ID 仍由静态库提供。
+
+阶段已完成：预置 SQL 与事务初始化、必填类型及唯一匹配、无 YAML 多实例装配、运维/开发/容器调用者同步、统一验收。
+CLI 兼容性变化为 Model 不再接受 config、describe_config、plugin_id；Acoustic 的 YAML 启动方式保持。
+每个实际导入名对应运行实例，安装状态 model_ports 记录自动分配的本机端口，不保存模型身份副本。
+端口分配避开已配置而未运行的 Platform/Acoustic 监听；关闭 HTTP 的 execution 节点不保留 0 端口。
+
+证据目录：`build/verification/model-catalog-sql-20261020/`。最终代码验证后仅补充本节记录。
+
+| 实际命令 / 范围 | 结果与证据 |
+|---|---|
+| `DCP_OFFLINE=1 DCP_BUILD_JOBS=3 bash scripts/build.sh debug` 及 `release` | 两模式生产程序通过；`build-debug.log`、`build-release.log`。新增声学监听描述后 Debug 精确重编通过，见 `build-acoustic-final.log` |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py debug --regex '^(dcp_scripts_.*\|dcp_model_.*\|dcp_plugin_identity_resolver_test)$' -- --parallel 2` | 最终非空选择 22/22，CTest 203.70 秒；`selection-debug.txt`、`tests-debug-final.log`。覆盖全部 17 个脚本目标、4 个 Model 目标和身份解析器 |
+| 完整包消费（上述 CTest 内） | 真实 SQL 初始化、未知模型零半导入、DB 字节保持、自动身份导入与执行、多模型独立端口、组件卸载/重装、节点地址/角色变更、整套卸载与复装通过；未创建 Model YAML |
+| `python3 scripts/generate_plugin_catalog.py --check` | 14 条目录身份及发布的预置 SQL 与显式 JSON 源一致；生成工具的多源、冲突、引号、失败及选择范围由 plugin_db 脚本测试覆盖 |
+| `python3 scripts/verify.py tidy --mode debug` 精确选择 ModelMain、ModelPackage、PluginIdentityResolver、FastAcousticMain | 通过；`tidy.log`。保留既有头命名/初始化提示及已判定成功的 optional 直接值返回提示，不新增抑制 |
+| LLVM18 对本次 10 个 C++ 手写文件的格式检查、相关范围 `git diff --check`、三个启动脚本 `bash -n` | 通过；其它在途修改未纳入本次格式调整 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 生产禁链、实际头依赖、独立测试链接及动态库检查通过；`dependencies-debug.log` |
+
+首轮统一测试为 20/22；旧开发启动器测试仍传 Model YAML，真实包消费者内的旧端到端脚本仍先 inspect 后登记。
+同步这些调用者及预置数据库夹具后重新执行完整选择取得 22/22，不把首轮失败算作通过。
+网络与进程验证由 `run-debug.sh` 创建独立 user/net namespace，保留 UID 1000，启用回环后撤销 capabilities；
+安装、命令入口和算法进程只作用于测试临时目录。未执行 Release 测试全套、Sanitizer、ARM 实机或生产环境部署。
+
 ## 2026-10-20：插件实体与发布模型整改验证
 
 本轮基线为 afd38b72，启动时工作区干净；范围包括公共合同、v12 Codec、Platform 消费者、插件框架及两个正式插件。

@@ -29,17 +29,24 @@ from watchdog import Watchdog, WatchdogError, request
 
 def plugin_config(prefix, name):
     instance_name(name)
-    candidates = []
-    for manifest in manifests(prefix).values():
-        if "plugin_executable" not in manifest:
-            continue
-        config = safe_path(prefix, manifest["config_root"]) / (name + ".yaml")
-        if config.is_file():
-            program = safe_path(prefix, manifest["plugin_executable"])
-            candidates.append((program, config))
-    if len(candidates) != 1:
-        raise ValueError("实例配置缺失或同名配置存在于多个组件；实例名必须唯一")
-    program, config = candidates[0]
+    selected = configured_instances(prefix).get(name)
+    if selected is None:
+        raise ValueError("实例配置或已导入模型缺失；实例名必须唯一")
+    component, config = selected
+    program = safe_path(prefix, manifests(prefix)[component]["plugin_executable"])
+    if component == "model":
+        port = load_state(prefix)["model_ports"].get(name)
+        if port is None:
+            raise ValueError("已导入模型缺少部署端口，请重新安装 Model 组件恢复端口记录：" + name)
+        endpoint = "127.0.0.1:" + str(port)
+        command = [str(program), "--inspect", "--model_dir=" + str(config.parent),
+                   "--plugin_db=" + str(prefix / "db/plugin.db")]
+        description_output = subprocess.check_output(command, cwd=prefix, timeout=10, text=True)
+        description = json.loads(description_output)
+        description.update(instance_name=name, endpoint=endpoint,
+                           platform_endpoint=platform_description(prefix)["rpc_endpoint"],
+                           log_file=str(prefix / "plugins/model/logs" / (name + ".log")))
+        return program, config, description
     describe_command = [str(program), "--config=" + str(config), "--describe_config"]
     description_output = subprocess.check_output(describe_command, cwd=prefix, timeout=5, text=True)
     description = json.loads(description_output)
@@ -52,7 +59,17 @@ def target(prefix, kind, name=None):
     if kind == "plugin":
         program, config, description = plugin_config(prefix, name)
         key = "plugin-" + name
-        command = [str(program), "--config=" + str(config)]
+        if config.name == "model_info.json":
+            command = [str(program), "--model_dir=" + str(config.parent),
+                       "--plugin_db=" + str(prefix / "db/plugin.db"),
+                       "--listen_endpoint=" + description["endpoint"],
+                       "--advertise_endpoint=" + description["endpoint"],
+                       "--platform_endpoint=" + description["platform_endpoint"],
+                       "--instance_name=" + name,
+                       "--payload_directory=" + str(prefix / "plugins/model/data" / name / "cache"),
+                       "--log_file=" + description["log_file"]]
+        else:
+            command = [str(program), "--config=" + str(config)]
     else:
         if kind != "platform":
             raise ValueError("服务目标非法")
@@ -108,15 +125,7 @@ def status(prefix, kind, name, database=None):
         if name:
             requests.append(("plugin", name))
         else:
-            seen = set()
-            for manifest in manifests(prefix).values():
-                if "config_root" not in manifest:
-                    continue
-                for config in safe_path(prefix, manifest["config_root"]).glob("*.yaml"):
-                    if config.name in CONFIG_TEMPLATE_NAMES or config.stem in seen:
-                        continue
-                    requests.append(("plugin", config.stem))
-                    seen.add(config.stem)
+            requests.extend(("plugin", instance) for instance in configured_instances(prefix))
     for key, current in requests:
         try:
             selected_target = target(prefix, key, current)
@@ -148,13 +157,26 @@ def platform_description(prefix):
 
 
 def configured_instances(prefix, include_removed=False):
-    """组件清单发现实例；卸载后的配置仅在管理展示中保留，不自动恢复执行。"""
+    """发现 YAML 部署实例和已导入模型；卸载后仅保留管理展示，不自动恢复执行。"""
     installed = manifests(prefix)
     result = {}
     components = {"acoustic", "model"} if include_removed else set(installed)
     for component in sorted(components):
         manifest = installed.get(component, {})
         if "plugin_executable" not in manifest and not include_removed:
+            continue
+        if component == "model":
+            directory = safe_path(prefix, "plugins/model/models/.directory-check").parent
+            paths = sorted(directory.glob("*/model_info.json"))
+            for path in paths:
+                safe_path(prefix, path.relative_to(prefix).as_posix())
+                if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+                    raise ValueError("已导入模型必须是受管普通目录：" + str(path.parent))
+                name = path.parent.name
+                instance_name(name)
+                if name in result:
+                    raise ValueError("插件实例名在安装根内重复：" + name)
+                result[name] = (component, path)
             continue
         directory = safe_path(prefix, manifest.get("config_root", "plugins/" + component + "/conf"))
         for path in sorted(directory.glob("*.yaml")):
@@ -360,6 +382,8 @@ def prepare_role_change(prefix, arguments):
         if selected["rpc_endpoint"] != current["rpc_endpoint"]:
             installed = manifests(prefix)
             for name, (component, path) in configured_instances(prefix, include_removed=True).items():
+                if component == "model":
+                    continue
                 content = subprocess.check_output(
                     [str(program), "--configure_plugin_endpoint=" + selected["rpc_endpoint"],
                      "--expected_plugin_endpoint=" + current["rpc_endpoint"],
@@ -397,7 +421,7 @@ def plugin_list(prefix, runtime=None):
                           "error": current.get("error", "")})
     for component in components:
         if component["component"] == "model" and not any(item["component"] == "model" for item in instances):
-            component["message"] = "宿主已安装，待导入并配置模型实例" if component["installed"] else "宿主未安装"
+            component["message"] = "宿主已安装，待导入模型" if component["installed"] else "宿主未安装"
     return {"components": components, "instances": instances}
 
 
@@ -502,12 +526,14 @@ async def handle_operation(supervisor, operation, arguments):
     if operation in {"plugin_verify", "plugin_import"}:
         def execute():
             if operation == "plugin_import":
-                if not arguments.get("source") or not arguments.get("plugin_id"):
-                    raise ValueError("Model 导入必须指定 source 和 plugin_id")
-                import_model(prefix, Path(arguments["source"]), arguments.get("name"), arguments["plugin_id"])
+                if not arguments.get("source"):
+                    raise ValueError("Model 导入必须指定 source")
+                if "plugin_id" in arguments:
+                    raise ValueError("Model 身份由包元数据匹配静态目录，不接受 plugin_id")
+                import_model(prefix, Path(arguments["source"]), arguments.get("name"))
             else:
-                program, config, _ = plugin_config(prefix, arguments.get("name"))
-                subprocess.run([str(program), "--config=" + str(config), "--verify"],
+                selected = target(prefix, "plugin", arguments.get("name"))
+                subprocess.run([*selected.command, "--verify"],
                                cwd=prefix, check=True, timeout=10, stdout=subprocess.DEVNULL)
         await asyncio.to_thread(execute)
         return {"completed": True}
@@ -521,10 +547,12 @@ def offline_operation(prefix, operation, arguments):
     if operation == "plugin_list":
         return plugin_list(prefix)
     if operation == "plugin_import":
-        if not arguments.get("source") or not arguments.get("plugin_id"):
-            raise ValueError("Model 导入必须指定 --source 和 --plugin-id")
+        if not arguments.get("source"):
+            raise ValueError("Model 导入必须指定 --source")
+        if "plugin_id" in arguments:
+            raise ValueError("Model 身份由包元数据匹配静态目录，不接受 plugin_id")
         ensure_offline(prefix)
-        import_model(prefix, Path(arguments["source"]), arguments.get("name"), arguments["plugin_id"], offline=True)
+        import_model(prefix, Path(arguments["source"]), arguments.get("name"), offline=True)
         return {"completed": True}
     change = prepare_role_change(prefix, arguments) if operation == "role_set" else None
     with lifecycle_lock(prefix):
@@ -549,8 +577,8 @@ def offline_operation(prefix, operation, arguments):
                 raise ValueError("组件卸载必须指定 acoustic/model")
             uninstall(name, prefix)
         elif operation == "plugin_verify":
-            program, config, _ = plugin_config(prefix, name)
-            subprocess.run([str(program), "--config=" + str(config), "--verify"],
+            selected = target(prefix, "plugin", name)
+            subprocess.run([*selected.command, "--verify"],
                            cwd=prefix, check=True, timeout=10, stdout=subprocess.DEVNULL)
         elif operation == "stop":
             return {"phase": "stopped", "children": [], "error": ""}
@@ -747,7 +775,7 @@ def display_instances(arguments, result, display):
 
 
 def instance_details(prefix, rows):
-    """从正式程序的只读配置描述取得选择的 plugin_id，不用运维投影或实例名猜身份。"""
+    """从正式程序取得身份；Model 通过包元数据匹配静态目录，不用实例名猜身份。"""
     details = {row.instance_name: {"program": str(prefix / "bin/dcp_platform"),
                                      "config": str(prefix / "conf/platform.yaml")}
                for row in rows if row.kind == "platform"}
@@ -769,7 +797,7 @@ def instance_details(prefix, rows):
             detail.update(description, program=str(program), config=str(config))
             if not valid_id(detail.get("plugin_id")):
                 detail.pop("plugin_id", None)
-                detail["identity_error"] = "配置描述未提供有效的 plugin_id"
+                detail["identity_error"] = "程序描述未提供有效的 plugin_id"
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             detail["identity_error"] = str(error)
         details[name] = detail
@@ -955,7 +983,6 @@ def main():
     command.add_argument("operation", choices=("verify", "import", "install", "uninstall", "enable", "disable", "list"))
     command.add_argument("name", nargs="?")
     command.add_argument("--source", type=Path)
-    command.add_argument("--plugin-id")
     add_output_arguments(command, detailed=True)
     command = commands.add_parser("watchdog")
     command.add_argument("operation", choices=("start", "stop", "restart", "status", "run"))

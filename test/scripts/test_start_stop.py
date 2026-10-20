@@ -104,6 +104,16 @@ class ProcessControlTest(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(argparse.ArgumentTypeError):
                 control.positive_seconds(text)
 
+    def test_import_cli_rejects_manual_plugin_id(self):
+        arguments = ["dcpctl", "--prefix", str(self.prefix), "plugin", "import", "ram_01", "--source", "/tmp/ram",
+                     "--plugin-id", "model.propogation.1"]
+        with mock.patch.object(sys, "argv", arguments), \
+             mock.patch.object(control, "run_cli") as dispatch, \
+             mock.patch.object(sys, "stderr"), self.assertRaises(SystemExit) as exit_status:
+            control.main()
+        self.assertEqual(exit_status.exception.code, 2)
+        dispatch.assert_not_called()
+
     def test_systemd_deadline_and_foreground_entry_match_supervisor_contract(self):
         unit = (ROOT / "scripts/deploy/systemd/dcp-watchdog.service").read_text()
         for setting in ("Type=notify", "User=root", "KillMode=mixed", "TimeoutStartSec=150", "RestartSec=3",

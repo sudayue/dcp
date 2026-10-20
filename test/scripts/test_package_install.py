@@ -44,10 +44,11 @@ class ComponentContractTest(unittest.TestCase):
         root = self.root / (component + "-" + text)
         root.mkdir()
         assets = {f"plugins/{component}/bin/algorithm": text,
-                  "tools/shared.txt": "相同公共资产", f"plugins/{component}/conf/example.yaml": text,
+                  "tools/shared.txt": "相同公共资产",
                   "share/dcp/plugin_schema.sql": (ROOT / "resources/db/plugin_schema.sql").read_text(),
-                  "plugins/model/share/catalog/plugin_catalogs.json": (ROOT / "config/plugin_catalogs.json").read_text(),
-                  "plugins/model/share/catalog/PROPOGATION.json": (ROOT / "config/PROPOGATION.json").read_text()}
+                  "share/dcp/plugin_catalog.sql": (ROOT / "resources/db/plugin_catalog.sql").read_text()}
+        if component != "model":
+            assets[f"plugins/{component}/conf/example.yaml"] = text
         files = []
         for name, value in assets.items():
             path = root / name
@@ -58,6 +59,7 @@ class ComponentContractTest(unittest.TestCase):
                     "build": {"system": platform.system(), "arch": platform.machine().lower()}, "files": files}
         if component in {"acoustic", "model"}:
             manifest["plugin_executable"] = f"plugins/{component}/bin/algorithm"
+        if component == "acoustic":
             manifest["config_root"] = f"plugins/{component}/conf"
         if registration: manifest["registration"] = registration
         (root / "package.json").write_text(json.dumps(manifest))
@@ -585,6 +587,187 @@ class ComponentContractTest(unittest.TestCase):
         self.assertIsNotNone(process_stat(os.getpid()))
 
 
+class ModelImportContractTest(unittest.TestCase):
+    package = ComponentContractTest.package
+
+    def setUp(self):
+        ComponentContractTest.setUp(self)
+        manager.install(self.package("model"), self.prefix)
+        self.source = self.root / "external-model"
+        self.source.mkdir()
+        (self.source / "lib").mkdir()
+        (self.source / "lib/model.so").write_bytes("外部动态库".encode())
+        self.metadata = {"name": "am_bellhop_kylin_lib_IOA", "version": "V1.5",
+                         "function_type": "PROPOGATION"}
+        (self.source / "model_info.json").write_text(json.dumps(self.metadata))
+        self.description = {"plugin_id": "model.propogation.1", "adapter": "model", "version": "1.5",
+                            "function_type": "propogation", "external_name": "am_bellhop_kylin_lib_IOA",
+                            "external_version": "1.5"}
+        self.database = self.prefix / "db/plugin.db"
+
+    def inspect(self):
+        return mock.patch.object(manager.subprocess, "check_output", return_value=json.dumps(self.description))
+
+    def assert_no_import(self, name):
+        models = self.prefix / "plugins/model/models"
+        self.assertFalse((models / name).exists())
+        self.assertEqual(list(models.glob(".import-*")), [])
+        self.assertFalse((self.prefix / "plugins/model/conf").exists())
+
+    def test_import_uses_native_database_match_without_yaml_or_manual_identity(self):
+        before = self.database.read_bytes()
+        original_connect = sqlite3.connect
+        with self.inspect() as inspect, mock.patch.object(manager.sqlite3, "connect", wraps=original_connect) as connect:
+            result = manager.import_model(self.prefix, self.source, "bellhop")
+        self.assertEqual(result, self.description)
+        command = inspect.call_args.args[0]
+        self.assertEqual(command[:2], [str(self.prefix / "plugins/model/bin/dcp_plugin_model"), "--inspect"])
+        self.assertIn("--plugin_db=" + str(self.database), command)
+        self.assertTrue(any(argument.startswith("--model_dir=") for argument in command))
+        self.assertFalse(any(argument.startswith(("--config", "--plugin_id")) for argument in command))
+        self.assertEqual(connect.call_count, 1)
+        self.assertIn("?mode=ro", connect.call_args.args[0])
+        self.assertTrue(connect.call_args.kwargs["uri"])
+        destination = self.prefix / "plugins/model/models/bellhop"
+        self.assertEqual((destination / "model_info.json").read_bytes(), (self.source / "model_info.json").read_bytes())
+        self.assertEqual((destination / "lib/model.so").read_bytes(), (self.source / "lib/model.so").read_bytes())
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertFalse((self.prefix / "plugins/model/conf").exists())
+        state = manager.load_state(self.prefix)
+        self.assertEqual(set(state["model_ports"]), {"bellhop"})
+        self.assertGreaterEqual(state["model_ports"]["bellhop"], 8740)
+        self.assertEqual(state["enabled_instances"], [])
+
+    def test_multiple_model_imports_allocate_unique_stable_ports(self):
+        with self.inspect():
+            manager.import_model(self.prefix, self.source, "first")
+            first = manager.load_state(self.prefix)["model_ports"]["first"]
+            manager.import_model(self.prefix, self.source, "second")
+        ports = manager.load_state(self.prefix)["model_ports"]
+        self.assertEqual(ports["first"], first)
+        self.assertEqual(set(ports), {"first", "second"})
+        self.assertEqual(len(set(ports.values())), 2)
+
+    def test_stopped_platform_and_acoustic_configurations_reserve_actual_listener_ports(self):
+        manager.install(self.package("acoustic"), self.prefix)
+        platform_config = self.prefix / "conf/platform.yaml"
+        platform_config.parent.mkdir()
+        platform_config.write_text("由原生程序解析的平台配置")
+        acoustic_config = self.prefix / "plugins/acoustic/conf/custom.yaml"
+        acoustic_config.write_text("由原生程序解析的声学配置")
+        def describe(command, **kwargs):
+            if "--inspect" in command:
+                return json.dumps(self.description)
+            self.assertIn("--describe_config", command)
+            if "--config=" + str(platform_config) in command:
+                return json.dumps({"rpc_endpoint": "127.0.0.1:8740", "http_port": 8741})
+            self.assertIn("--config=" + str(acoustic_config), command)
+            return json.dumps({"listen_endpoint": "0.0.0.0:8742", "endpoint": "127.0.0.1:9876"})
+        with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
+            manager.import_model(self.prefix, self.source, "first")
+            first = manager.load_state(self.prefix)["model_ports"]["first"]
+            manager.import_model(self.prefix, self.source, "second")
+        ports = manager.load_state(self.prefix)["model_ports"]
+        self.assertEqual(ports["first"], first)
+        self.assertEqual(len(set(ports.values())), 2)
+        self.assertTrue(all(port >= 8743 for port in ports.values()))
+
+    def test_execution_node_with_http_disabled_still_allocates_model_port(self):
+        config = self.prefix / "conf/platform.yaml"
+        config.parent.mkdir()
+        config.write_text("execution 节点不启用 HTTP")
+        def describe(command, **kwargs):
+            if "--inspect" in command:
+                return json.dumps(self.description)
+            return json.dumps({"rpc_endpoint": "127.0.0.1:8740", "http_port": 0})
+        with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
+            manager.import_model(self.prefix, self.source, "execution_model")
+        self.assertNotEqual(manager.load_state(self.prefix)["model_ports"]["execution_model"], 8740)
+
+    def test_listener_description_failure_does_not_publish_model_or_port_state(self):
+        platform_config = self.prefix / "conf/platform.yaml"
+        platform_config.parent.mkdir()
+        platform_config.write_text("现行配置")
+        database_before = self.database.read_bytes()
+        def describe(command, **kwargs):
+            if "--inspect" in command:
+                return json.dumps(self.description)
+            raise subprocess.CalledProcessError(1, command)
+        with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
+            with self.assertRaisesRegex(ValueError, "无法读取部署配置的监听端口"):
+                manager.import_model(self.prefix, self.source, "failed")
+        self.assert_no_import("failed")
+        self.assertFalse((self.prefix / manager.STATE_FILE).exists())
+        self.assertEqual(self.database.read_bytes(), database_before)
+
+    def test_uninstall_and_reinstall_keep_existing_ports_without_reallocating(self):
+        with self.inspect():
+            manager.import_model(self.prefix, self.source, "kept")
+        before = manager.load_state(self.prefix)
+        manager.uninstall("model", self.prefix)
+        manager.install(self.package("model", "v2"), self.prefix)
+        state = manager.load_state(self.prefix)
+        self.assertEqual(state["model_ports"], before["model_ports"])
+        with mock.patch.object(manager.subprocess, "check_output") as describe:
+            manager.assign_model_ports(self.prefix, state)
+        describe.assert_not_called()
+        self.assertEqual(state["model_ports"], before["model_ports"])
+
+    def test_duplicate_and_acoustic_instance_names_do_not_replace_existing_data(self):
+        with self.inspect():
+            manager.import_model(self.prefix, self.source, "existing")
+        state_before = (self.prefix / manager.STATE_FILE).read_bytes()
+        metadata = self.prefix / "plugins/model/models/existing/model_info.json"
+        before = metadata.read_bytes()
+        with self.inspect() as inspect, self.assertRaisesRegex(ValueError, "目录已经存在"):
+            manager.import_model(self.prefix, self.source, "existing")
+        inspect.assert_not_called()
+        self.assertEqual(metadata.read_bytes(), before)
+        manager.install(self.package("acoustic"), self.prefix)
+        acoustic = self.prefix / "plugins/acoustic/conf/acoustic.yaml"
+        acoustic.write_text("instance_name: acoustic\n")
+        with self.inspect(), self.assertRaisesRegex(ValueError, "已有插件实例重名"):
+            manager.import_model(self.prefix, self.source, "acoustic")
+        self.assert_no_import("acoustic")
+        self.assertEqual((self.prefix / manager.STATE_FILE).read_bytes(), state_before)
+        self.assertEqual(acoustic.read_text(), "instance_name: acoustic\n")
+
+    def test_state_write_failure_rolls_back_model_directory_and_preserves_database(self):
+        manager.save_state(self.prefix, manager.load_state(self.prefix))
+        state_before = (self.prefix / manager.STATE_FILE).read_bytes()
+        database_before = self.database.read_bytes()
+        with self.inspect(), mock.patch.object(manager, "save_state", side_effect=OSError("注入状态写入失败")):
+            with self.assertRaisesRegex(OSError, "状态写入失败"):
+                manager.import_model(self.prefix, self.source, "failed")
+        self.assert_no_import("failed")
+        self.assertEqual((self.prefix / manager.STATE_FILE).read_bytes(), state_before)
+        self.assertEqual(self.database.read_bytes(), database_before)
+
+    def test_native_inspection_failure_leaves_no_model_or_installation_state(self):
+        before = self.database.read_bytes()
+        with mock.patch.object(manager.subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "inspect")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                manager.import_model(self.prefix, self.source, "invalid")
+        self.assert_no_import("invalid")
+        self.assertFalse((self.prefix / manager.STATE_FILE).exists())
+        self.assertEqual(self.database.read_bytes(), before)
+
+    def test_database_match_is_rechecked_before_publishing_import(self):
+        def changed(*args, **kwargs):
+            with sqlite3.connect(self.database) as connection:
+                connection.execute("UPDATE plugin_release SET external_name='升级后的包' "
+                                   "WHERE plugin_id='model.propogation.1'")
+            return json.dumps(self.description)
+        with mock.patch.object(manager.subprocess, "check_output", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "静态目录.*变化"):
+                manager.import_model(self.prefix, self.source, "raced")
+        self.assert_no_import("raced")
+        self.assertFalse((self.prefix / manager.STATE_FILE).exists())
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT external_name FROM plugin_release "
+                                                "WHERE plugin_id='model.propogation.1'").fetchone(), ("升级后的包",))
+
+
 class FullBundleContractTest(unittest.TestCase):
     setUp = ComponentContractTest.setUp
     package = ComponentContractTest.package
@@ -598,20 +781,21 @@ class FullBundleContractTest(unittest.TestCase):
         shared = {}
         for component in ("platform", "acoustic", "model"):
             source = self.package(component, tag)
-            if component == "platform":
-                config_name, config = "conf/platform.yaml", ROOT / "config/platform.yaml"
-            else:
-                config_name = f"plugins/{component}/conf/{template_name}"
-                config = ROOT / f"config/plugins/{component}/example.yaml"
-                if template_name != "example.yaml":
-                    (source / f"plugins/{component}/conf/example.yaml").unlink()
-            path = source / config_name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(config, path)
             manifest = json.loads((source / "package.json").read_text())
-            manifest["files"] = [entry for entry in manifest["files"]
-                                 if entry["path"] not in {config_name, f"plugins/{component}/conf/example.yaml"}]
-            manifest["files"].append({"path": config_name, "sha256": manager.hash_file(path), "mode": 0o644})
+            if component != "model":
+                if component == "platform":
+                    config_name, config = "conf/platform.yaml", ROOT / "config/platform.yaml"
+                else:
+                    config_name = f"plugins/{component}/conf/{template_name}"
+                    config = ROOT / f"config/plugins/{component}/example.yaml"
+                    if template_name != "example.yaml":
+                        (source / f"plugins/{component}/conf/example.yaml").unlink()
+                path = source / config_name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(config, path)
+                manifest["files"] = [entry for entry in manifest["files"]
+                                     if entry["path"] not in {config_name, f"plugins/{component}/conf/example.yaml"}]
+                manifest["files"].append({"path": config_name, "sha256": manager.hash_file(path), "mode": 0o644})
             library = source / "lib/libshared.so.1"
             library.parent.mkdir()
             library.write_text("相同运行库")
@@ -701,7 +885,9 @@ class FullBundleContractTest(unittest.TestCase):
         for component, manifest in manager.manifests(self.prefix).items():
             expected = {"component", "files"}
             if component != "platform":
-                expected.update({"plugin_executable", "config_root"})
+                expected.add("plugin_executable")
+            if component == "acoustic":
+                expected.add("config_root")
             self.assertEqual(set(manifest), expected)
         manager.uninstall("acoustic", self.prefix)
         self.assertTrue((self.prefix / "lib/libshared.so").exists())
@@ -831,7 +1017,8 @@ class FullBundleContractTest(unittest.TestCase):
         self.assertEqual((self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml").read_bytes(),
                          (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
         self.assertIn("role: combined", (self.prefix / "conf/platform.yaml").read_text())
-        self.assertEqual([path.stem for path in (self.prefix / "plugins/model/conf").glob("*.yaml")], ["example"])
+        self.assertFalse((self.prefix / "plugins/model/conf").exists())
+        self.assertEqual(state["model_ports"], {})
 
     def test_first_install_accepts_legacy_plugin_template(self):
         self.install_bundle(self.bundle(template_name="plugin.yaml"))
@@ -966,7 +1153,9 @@ class FullBundleContractTest(unittest.TestCase):
     def test_legacy_intent_migration_ignores_both_configuration_template_names(self):
         self.install_bundle(self.bundle(format_version=3))
         (self.prefix / manager.STATE_FILE).unlink()
-        (self.prefix / "plugins/model/conf/plugin.yaml").write_text("模板")
+        legacy_model_conf = self.prefix / "plugins/model/conf/plugin.yaml"
+        legacy_model_conf.parent.mkdir(parents=True)
+        legacy_model_conf.write_text("模板")
         self.install_bundle(self.bundle("v2"))
         self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
 

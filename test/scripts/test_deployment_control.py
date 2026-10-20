@@ -91,6 +91,57 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(path.read_bytes(), content)
         self.assertEqual((root / "acoustic_node01.yaml").read_text(), "instance_name: acoustic_node01\n")
 
+    def test_role_change_does_not_rewrite_imported_model_metadata(self):
+        metadata = self.prefix / "plugins/model/models/ram_01/model_info.json"
+        metadata.parent.mkdir(parents=True)
+        metadata.write_text('{"function_type":"PROPOGATION","name":"ram"}')
+        original = metadata.read_bytes()
+        with mock.patch.object(deployment, "platform_description", return_value={"rpc_endpoint": "127.0.0.1:8720"}), \
+             mock.patch.object(deployment, "configured_instances", return_value={"ram_01": ("model", metadata)}), \
+             mock.patch.object(deployment.subprocess, "run"), \
+             mock.patch.object(deployment.subprocess, "check_output", side_effect=[
+                 b"new configuration\n", '{"rpc_endpoint":"127.0.0.1:8820"}']) as native:
+            change = deployment.prepare_role_change(self.prefix, {"role": "combined", "rpc_endpoint": "127.0.0.1:8820"})
+        self.assertEqual(set(change.replacements), {self.config})
+        self.assertEqual(native.call_count, 2)
+        self.assertEqual(metadata.read_bytes(), original)
+
+    async def test_import_dispatch_does_not_accept_or_forward_manual_identity(self):
+        source = self.prefix / "external-model"
+        with mock.patch.object(deployment, "import_model") as importer, \
+             mock.patch.object(deployment, "ensure_offline"):
+            deployment.offline_operation(self.prefix, "plugin_import", {"name": "ram_01", "source": str(source)})
+            importer.assert_called_once_with(self.prefix, source, "ram_01", offline=True)
+            importer.reset_mock()
+            await deployment.handle_operation(
+                self.supervisor(), "plugin_import", {"name": "ram_02", "source": str(source)})
+            importer.assert_called_once_with(self.prefix, source, "ram_02")
+            importer.reset_mock()
+            arguments = {"name": "ram_01", "source": str(source), "plugin_id": "model.propogation.1"}
+            with self.assertRaisesRegex(ValueError, "不接受 plugin_id"):
+                deployment.offline_operation(self.prefix, "plugin_import", arguments)
+            with self.assertRaisesRegex(ValueError, "不接受 plugin_id"):
+                await deployment.handle_operation(self.supervisor(), "plugin_import", arguments)
+            importer.assert_not_called()
+
+    async def test_model_verify_reuses_native_target_without_yaml(self):
+        program = self.prefix / "plugins/model/bin/dcp_plugin_model"
+        metadata = self.prefix / "plugins/model/models/ram_01/model_info.json"
+        command = [str(program), "--model_dir=" + str(metadata.parent),
+                   "--plugin_db=" + str(self.prefix / "db/plugin.db"), "--instance_name=ram_01"]
+        selected = deployment.ProcessTarget(program=program, command=command,
+                                            record_path=self.prefix / "run/plugin-ram_01.pid",
+                                            config_path=metadata, description={"instance_name": "ram_01"})
+        with mock.patch.object(deployment, "target", return_value=selected) as resolver, \
+             mock.patch.object(deployment.subprocess, "run") as verify, \
+             mock.patch.object(deployment, "ensure_offline"):
+            deployment.offline_operation(self.prefix, "plugin_verify", {"name": "ram_01"})
+            await deployment.handle_operation(self.supervisor(), "plugin_verify", {"name": "ram_01"})
+        self.assertEqual(resolver.call_count, 2)
+        self.assertEqual(verify.call_count, 2)
+        for call in verify.call_args_list:
+            self.assertEqual(call.args[0], [*command, "--verify"])
+
     def test_configuration_commit_failure_restores_all_previous_files(self):
         plugin = self.prefix / "conf/plugin.yaml"
         plugin.write_bytes(b"old plugin\n")

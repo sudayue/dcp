@@ -1,6 +1,7 @@
 
 #include "ModelPackage.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <limits>
@@ -41,6 +42,28 @@ std::string NormalizeVersion(std::string version)
         version.erase(0, 1);
     }
     return version;
+}
+
+std::string ReadFunctionType(const nlohmann::json& metadata)
+{
+    const auto found = metadata.find("function_type");
+    if (found == metadata.end() || !found->is_string()) {
+        throw std::invalid_argument("model_info.json 必须提供字符串 function_type");
+    }
+    auto type = found->get<std::string>();
+    for (char& character : type) {
+        if (character >= 'A' && character <= 'Z') {
+            character = static_cast<char>(character - 'A' + 'a');
+        }
+    }
+    if (type.empty() || type.size() > kMaxModelFunctionTypeBytes || type.front() < 'a' || type.front() > 'z' ||
+        !std::all_of(type.begin(), type.end(), [](char character) {
+            return (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') ||
+                   character == '.' || character == '_' || character == '-';
+        })) {
+        throw std::invalid_argument("model_info.json function_type 非法");
+    }
+    return type;
 }
 
 std::string ReadVersion(const nlohmann::json& metadata, const char* key)
@@ -114,10 +137,11 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         ModelPackage package;
         const auto packageDirectory = fs::canonical(directory);
         const auto metadata = nlohmann::json::parse(ReadMetadata(packageDirectory / "model_info.json"));
-        if (metadata.contains("function_type") && metadata.contains("id")) {
+        package.functionType = ReadFunctionType(metadata);
+        if (metadata.contains("id")) {
             const auto id =
                 metadata.at("id").is_string() ? metadata.at("id").get<std::string>() : metadata.at("id").dump();
-            package.declaredIdentity = MakeModelPluginId(metadata.at("function_type").get<std::string>(), id);
+            package.declaredIdentity = MakeModelPluginId(package.functionType, id);
             if (!package.declaredIdentity) {
                 throw std::invalid_argument("Model 包声明的组合身份非法");
             }

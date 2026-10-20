@@ -23,7 +23,7 @@ enum class ModelAbi
 
 /**
  * @brief 已通过元数据与包内路径校验的 Model 包。
- * @note 仅记录包明确声明的组合身份，不选择登记发布或维护实例；发布后的包应保持只读。
+ * @note 类型为必填包事实，可选 id 仅用于与目录核对；不选择登记发布或维护实例，发布后的包应保持只读。
  */
 struct ModelPackage
 {
@@ -31,6 +31,7 @@ struct ModelPackage
     std::string externalName;
     std::string externalVersion;
     std::string runtimeVersion;
+    std::string functionType;
     std::optional<std::string> declaredIdentity;
     std::string functionName;
     ModelAbi abi = ModelAbi::kStringRef;

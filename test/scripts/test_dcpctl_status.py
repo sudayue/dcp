@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/deploy"))
 import component_manager as manager
 import process_control as control
+from deployment_state import load_state, save_state
 
 
 class StatusContractTest(unittest.TestCase):
@@ -151,6 +152,83 @@ class StatusContractTest(unittest.TestCase):
         target.assert_called_once_with(self.prefix, "plugin", "node")
         self.assertEqual([row["instance_name"] for row in rows], ["node"])
         self.assertEqual(rows[0]["status"], "stopped")
+
+    def imported_model(self, name="ram_01", port=8740):
+        manager.write_json(self.prefix / "manifests/model.json", {
+            "plugin_executable": "plugins/model/bin/dcp_plugin_model"})
+        program = self.prefix / "plugins/model/bin/dcp_plugin_model"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        metadata = self.prefix / "plugins/model/models" / name / "model_info.json"
+        metadata.parent.mkdir(parents=True)
+        metadata.write_text('{"function_type":"PROPOGATION","name":"ram"}')
+        state = load_state(self.prefix)
+        state["model_ports"][name] = port
+        save_state(self.prefix, state)
+        return program, metadata
+
+    def test_imported_models_are_discovered_without_yaml_and_use_database_identity(self):
+        program, metadata = self.imported_model()
+        _, second = self.imported_model("ram_02", 8741)
+        old_yaml = self.prefix / "plugins/model/conf/legacy.yaml"
+        old_yaml.parent.mkdir()
+        old_yaml.write_text("plugin_id: model.wrong.1\n")
+        expected = {"ram_01": ("model", metadata), "ram_02": ("model", second)}
+        self.assertEqual(control.configured_instances(self.prefix), expected)
+        description = {"plugin_id": "model.propogation.4", "function_type": "PROPOGATION", "model_id": 4}
+        with mock.patch.object(control.subprocess, "check_output", return_value=json.dumps(description)) as inspect, \
+             mock.patch.object(control, "platform_description", return_value={"rpc_endpoint": "127.0.0.1:8800"}):
+            selected = control.target(self.prefix, "plugin", "ram_01")
+        inspect.assert_called_once_with(
+            [str(program), "--inspect", "--model_dir=" + str(metadata.parent),
+             "--plugin_db=" + str(self.prefix / "db/plugin.db")], cwd=self.prefix, timeout=10, text=True)
+        self.assertEqual(selected.config_path, metadata)
+        self.assertEqual(selected.description["plugin_id"], "model.propogation.4")
+        self.assertEqual(selected.command, [
+            str(program), "--model_dir=" + str(metadata.parent), "--plugin_db=" + str(self.prefix / "db/plugin.db"),
+            "--listen_endpoint=127.0.0.1:8740", "--advertise_endpoint=127.0.0.1:8740",
+            "--platform_endpoint=127.0.0.1:8800", "--instance_name=ram_01",
+            "--payload_directory=" + str(self.prefix / "plugins/model/data/ram_01/cache"),
+            "--log_file=" + str(self.prefix / "plugins/model/logs/ram_01.log")])
+        self.assertEqual(old_yaml.read_text(), "plugin_id: model.wrong.1\n")
+
+    def test_model_status_uses_assigned_endpoint_and_never_describes_yaml(self):
+        _, metadata = self.imported_model()
+        with mock.patch.object(control.subprocess, "check_output", return_value='{"plugin_id":"model.propogation.1"}'), \
+             mock.patch.object(control, "platform_description", return_value={"rpc_endpoint": "127.0.0.1:8720"}):
+            rows = control.status(self.prefix, "plugins", None)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["instance_name"], "ram_01")
+        self.assertEqual(rows[0]["config"], str(metadata))
+        self.assertEqual(rows[0]["endpoint"], "127.0.0.1:8740")
+        self.assertEqual(rows[0]["platform_endpoint"], "127.0.0.1:8720")
+        self.assertEqual(rows[0]["status"], "stopped")
+
+    def test_missing_model_port_reports_error_and_removed_host_does_not_resume(self):
+        _, metadata = self.imported_model()
+        state = load_state(self.prefix)
+        state["model_ports"] = {}
+        save_state(self.prefix, state)
+        with mock.patch.object(control.subprocess, "check_output") as inspect:
+            rows = control.status(self.prefix, "plugin", "ram_01")
+        inspect.assert_not_called()
+        self.assertEqual(rows[0]["status"], "configuration_error")
+        self.assertIn("缺少部署端口", rows[0]["error"])
+        (self.prefix / "manifests/model.json").unlink()
+        self.assertEqual(control.configured_instances(self.prefix), {})
+        self.assertEqual(control.configured_instances(self.prefix, include_removed=True),
+                         {"ram_01": ("model", metadata)})
+
+    def test_imported_model_and_yaml_instance_names_cannot_collide(self):
+        self.imported_model()
+        manager.write_json(self.prefix / "manifests/acoustic.json", {
+            "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "plugins/acoustic/conf"})
+        config = self.prefix / "plugins/acoustic/conf/ram_01.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text("instance_name: ram_01\n")
+        with self.assertRaisesRegex(ValueError, "实例名在安装根内重复"):
+            control.configured_instances(self.prefix)
 
 
 if __name__ == "__main__":

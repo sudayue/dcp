@@ -130,7 +130,7 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
     external_link.symlink_to(outside, target_is_directory=True)
     unmanaged = prefix / "operator-notes.txt"
     unmanaged.write_bytes(b"operator notes\n")
-    changed = prefix / "plugins/model/share/catalog/PROPOGATION.json"
+    changed = prefix / "share/dcp/plugin_catalog.sql"
     changed.write_bytes(changed.read_bytes() + b"\n ")
     retained = {changed: changed.read_bytes(), unmanaged: unmanaged.read_bytes()}
     for directory in ("conf", "db", "data", "result", "models", "log", "logs", "run",
@@ -140,8 +140,8 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
         sentinel.write_bytes((directory + " preserved\n").encode())
         retained[sentinel] = sentinel.read_bytes()
     for name in ("conf/platform.yaml", "plugins/acoustic/conf/acoustic_node01.yaml",
-                 "plugins/model/conf/model_node.yaml", "db/plugin.db",
-                 "plugins/model/models/external_model/model_info.json", "plugins/model/models/external_model/lib/libtest_algo.so"):
+                 "db/plugin.db",
+                 "plugins/model/models/model_node/model_info.json", "plugins/model/models/model_node/lib/libtest_algo.so"):
         path = prefix / name
         retained[path] = path.read_bytes()
     records = [json.loads(path.read_text()) for path in (prefix / "run").glob("*.pid")]
@@ -266,13 +266,11 @@ def run(args, temporary):
     assert len(library_hashes) == len(set(library_hashes)), "运行库正文不能重复"
     print(f"最小包内容验收通过：{len(assets)} 项资产，{len(library_hashes)} 个运行库实体，"
           f"{len(library_targets)} 个 SONAME 链接，归档 {archive.stat().st_size} 字节")
-    for component in ("acoustic", "model"):
-        assert f"plugins/{component}/conf/example.yaml" in assets
-        assert f"plugins/{component}/conf/plugin.yaml" not in assets
-    catalog = "plugins/model/share/catalog/plugin_catalogs.json"
-    assert catalog in packages["model"]["files"]
-    assert all(catalog not in manifest["files"] for name, manifest in packages.items() if name != "model")
-    assert not any(name.startswith(("conf/plugins/", "share/dcp/catalog/")) for name in assets)
+    assert "plugins/acoustic/conf/example.yaml" in assets
+    assert not any(name.startswith("plugins/model/conf/") for name in assets)
+    catalog = "share/dcp/plugin_catalog.sql"
+    assert all(catalog in manifest["files"] for manifest in packages.values())
+    assert not any(name.endswith("PROPOGATION.json") or name.endswith("plugin_catalogs.json") for name in assets)
     config = prefix / "conf/platform.yaml"
     acoustic_config = prefix / "plugins/acoustic/conf/acoustic_node01.yaml"
     ctl = prefix / "bin/dcpctl"
@@ -401,48 +399,29 @@ def run(args, temporary):
         external = temporary / "original-model"
         (external / "lib").mkdir(parents=True)
         shutil.copy2(build / "test/plugins/model/libtest_algo.so", external / "lib/libtest_algo.so")
-        original = {"name": "安装验证模型", "model_version": "V1.5", "version": "V1.1",
+        original = {"name": "未匹配模型", "function_type": "PROPOGATION",
+                    "model_version": "V1.5", "version": "V1.1",
                     "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": "SolveTestCstr", "calc_func_signature": "cstr"}
         (external / "model_info.json").write_text(json.dumps(original))
-        with sqlite3.connect(database) as connection:
-            existing_releases = set(connection.execute(
-                "SELECT version,external_name,external_version FROM plugin_release WHERE plugin_id=?",
-                ("model.propogation.1",)))
-        assert any(version == "1.5" and name != original["name"]
-                   for version, name, _ in existing_releases), existing_releases
-        # 权威目录的既有发布不能被测试包覆盖；失败不得安装目录或更改任何原发布元数据。
+        database_before = database.read_bytes()
         conflict = subprocess.run([str(ctl), "plugin", "import", "conflicting_model", "--source", str(external),
-                                   "--plugin-id", "model.propogation.1", "--format=json"],
-                                  capture_output=True, text=True, timeout=150)
-        assert conflict.returncode != 0 and "同一发布的外部包元数据不同" in conflict.stderr, conflict
+                                   "--format=json"], capture_output=True, text=True, timeout=150)
+        assert conflict.returncode != 0, conflict
         assert not (prefix / "plugins/model/models/conflicting_model").exists()
+        assert database.read_bytes() == database_before
         with sqlite3.connect(database) as connection:
-            assert set(connection.execute(
-                "SELECT version,external_name,external_version FROM plugin_release WHERE plugin_id=?",
-                ("model.propogation.1",))) == existing_releases
-        # 安装流程验证使用独立新发布，不把更换外部包元数据伪装为覆盖既有发布。
-        imported_version = "999.0.0"
-        assert all(version != imported_version for version, _, _ in existing_releases), existing_releases
-        original["model_version"] = "V" + imported_version
+            original["name"], original["model_version"] = connection.execute(
+                "SELECT external_name,external_version FROM plugin_release WHERE plugin_id='model.propogation.1'"
+            ).fetchone()
         (external / "model_info.json").write_text(json.dumps(original))
-        imported = json_command(ctl, "plugin", "import", "external_model", "--source", external,
-                                "--plugin-id", "model.propogation.1", "--format=json")
+        imported = json_command(ctl, "plugin", "import", "model_node", "--source", external, "--format=json")
         assert imported == {"completed": True}
-        assert json.loads((prefix / "plugins/model/models/external_model/model_info.json").read_text()) == original
-        with sqlite3.connect(database) as connection:
-            assert set(connection.execute(
-                "SELECT version,external_name,external_version FROM plugin_release WHERE plugin_id=?",
-                ("model.propogation.1",))) == existing_releases | {(imported_version, original["name"], imported_version)}
-        model_config = prefix / "plugins/model/conf/model_node.yaml"
-        model_config.write_text(f"""instance_name: model_node
-plugin_id: model.propogation.1
-model_dir: plugins/model/models/external_model
-plugin_db: db/plugin.db
-listen_endpoint: 127.0.0.1:{model_port}
-advertise_endpoint: 127.0.0.1:{model_port}
-platform_endpoint: 127.0.0.1:{worker}
-log_file: plugins/model/logs/model_node.log
-""")
+        assert database.read_bytes() == database_before
+        model_config = prefix / "plugins/model/models/model_node/model_info.json"
+        assert json.loads(model_config.read_text()) == original
+        assert not (prefix / "plugins/model/conf/model_node.yaml").exists()
+        assigned_port = json.loads(state_path.read_text())["model_ports"]["model_node"]
+        assert 1024 <= assigned_port <= 65535
         assert json_command(ctl, "plugin", "verify", "model_node", "--format=json") == {"completed": True}
         execute([ctl, "plugin", "enable", "model_node"], timeout=90)
         wait(lambda: request(base + "/api/dcp/v4/plugins/model.propogation.1")[0] == 200)
@@ -462,17 +441,17 @@ log_file: plugins/model/logs/model_node.log
         assert child_status(ctl, "acoustic_node01")["phase"] == "stopped"
         execute([ctl, "plugin", "uninstall", "model"], timeout=90)
         assert not (prefix / "plugins/model/bin/dcp_plugin_model").exists()
-        assert (prefix / "plugins/model/models/external_model/model_info.json").is_file()
+        assert (prefix / "plugins/model/models/model_node/model_info.json").is_file()
         config_before = config.read_bytes()
         acoustic_before = acoustic_config.read_bytes()
         model_before = model_config.read_bytes()
-        imported_before = (prefix / "plugins/model/models/external_model/model_info.json").read_bytes()
+        imported_before = (prefix / "plugins/model/models/model_node/model_info.json").read_bytes()
         # 用同一完整来源升级，不能补装显式卸载组件或重置实例启用选择。
         execute(["bash", package / "install.sh", "--prefix", prefix.parent], timeout=150)
         assert command_link.is_symlink() and command_link.resolve() == ctl
         assert config.read_bytes() == config_before and config.with_suffix(".yaml.new").exists()
         assert acoustic_config.read_bytes() == acoustic_before and model_config.read_bytes() == model_before
-        assert (prefix / "plugins/model/models/external_model/model_info.json").read_bytes() == imported_before
+        assert (prefix / "plugins/model/models/model_node/model_info.json").read_bytes() == imported_before
         upgraded = json.loads(state_path.read_text())
         assert upgraded["service_manager"] == "manual"
         assert upgraded["removed_components"] == ["model"] and upgraded["enabled_instances"] == ["model_node"]
@@ -481,14 +460,12 @@ log_file: plugins/model/logs/model_node.log
         running = json_command(ctl, "status", "all", "--format=json")["watchdog"]
         assert running["phase"] == "running" and child_status(ctl, "platform")["phase"] == "ready", running
         assert not any(item["phase"] == "ready" for item in running["children"] if item["kind"] == "plugin")
-        # 卸载保留的 Model 配置也须迁移原本的本机绑定；重装后不能指向旧 RPC 地址。
+        # Model 从节点配置取得当前 RPC 地址；重装后不能指向旧地址。
         worker = ports(1)[0]
         execute([ctl, "role", "set", "combined", "--rpc-endpoint", f"127.0.0.1:{worker}"], timeout=150)
         execute([ctl, "plugin", "install", "model", "--source", package], timeout=90)
         assert child_status(ctl, "model_node")["phase"] == "ready"
-        model_description = json.loads(execute([prefix / "plugins/model/bin/dcp_plugin_model", "--describe_config",
-                                               "--config=" + str(model_config)], cwd=prefix, timeout=10))
-        assert model_description["platform_endpoint"] == f"127.0.0.1:{worker}"
+        assert json.loads(state_path.read_text())["model_ports"]["model_node"] == assigned_port
         check_model_result(base)
         execute([ctl, "restart", "all"], timeout=150)
         execute([ctl, "role", "set", "control"], timeout=150)
@@ -498,10 +475,9 @@ log_file: plugins/model/logs/model_node.log
         assert child_status(ctl, "model_node")["phase"] == "ready"
         check_model_result(base)
         # 既有计算/维护验收后独立检查多实例显示，再由整套卸载验证全部进程退出。
-        second_config = prefix / "plugins/model/conf/model_node02.yaml"
-        second_port = ports(1)[0]
-        second_config.write_text(model_config.read_text().replace("model_node", "model_node02")
-                                 .replace(f":{model_port}", f":{second_port}"))
+        json_command(ctl, "plugin", "import", "model_node02", "--source", external, "--format=json")
+        model_ports = json.loads(state_path.read_text())["model_ports"]
+        assert model_ports["model_node02"] != model_ports["model_node"]
         execute([ctl, "plugin", "enable", "model_node02"], timeout=90)
         human = execute([ctl, "status", "plugins"], timeout=30)
         assert "插件 ID" in human and human.count("model.propogation.1") == 2, human

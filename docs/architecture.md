@@ -12,7 +12,8 @@
 发布使用一个全量运行包。格式 4 根索引独占构建信息及完整文件摘要、权限、相对链接；格式 2 的
 platform/acoustic/model 清单仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
 安装器兼容旧格式 2/3 的全量包。框架正文位于 bin/lib/tools/conf/share，共用工具和运行依赖只保存一份，
-插件程序、配置、数据与 DCP 日志聚合于 plugins/<组件>，Model 包和身份目录也位于该插件目录下。
+插件程序、配置、数据与 DCP 日志聚合于 plugins/<组件>，Model 包位于 plugins/model/models/。
+预置静态身份和发布由 share/dcp/ 下的 Schema/catalog SQL 初始化，不交付目录 JSON 或 Model 实例模板。
 顶层 manifests 是全局组件安装归属索引，db/plugin.db 是共用静态身份库，继续由框架管理。
 最终结果默认位于根目录 result，Platform 临时载荷位于 data/cache，各插件缓存和输入快照归各自 data。
 stdout/stderr 由看门狗直接捕获到顶层 log/*.console.log；DCP 文件日志仍由各进程的 spdlog 写入和轮转，
@@ -195,10 +196,10 @@ Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v12--> Platform -
 
 ### 运行配置边界
 
-YAML 只保存确需按部署环境改变的地址、名称、文件路径、求解线程，以及用户选择的角色、插件操作子集、
-Model 并发上限和日志诊断开关。Platform 和通用宿主的心跳、通信/执行/停止期限、
+Platform/声学 YAML 只保存确需按部署环境改变的地址、名称、文件路径、求解线程、角色和日志诊断开关。
+Model 无实例 YAML，导入包和安装状态提供运行装配信息。Platform 和通用宿主的心跳、通信/执行/停止期限、
 扫描周期、RPC 线程和各项资源额度由代码默认策略维护；Options 保留进程装配与测试注入能力，不等于部署配置接口。
-Model 包的操作、ABI、编码和发布容量属于外部算法合同，继续保留；实例 max_running 仅能按机器资源降低包并发。
+Model 包的操作、ABI、编码和发布容量属于外部算法合同，继续保留；原生 max_running 仅能按机器资源降低包并发。
 FastAcoustic 的单操作和 max_running=1 固定，实例不开放操作或并发覆盖。日志滚动固定为每文件 50 MiB、5 份归档。
 配置文件只写必要运行字段，加载器仅按路径读取这些值，未读取的键不影响静态策略。
 修改静态策略须修改所属代码并验证相关行为；升级旧模板时删除不再读取的策略项。完整字段见 reference.md。
@@ -392,10 +393,12 @@ PluginExecutor 的唯一内部执行接口是同步 `Execute(request, context)`�
 PluginHostApp 协调独立启动/停止尝试，PluginHostGeneration 组合完整 Plugin、Runtime、节点连接与任务端点，
 负责失败回滚和停止排空；通信收尾线程随整代保留，并发 Stop 等待所参与尝试的完成事实。
 PluginProcessMain 维护两种正式进程的公共配置混用规则、日志/信号和退出保障；
-具体 Main 选择实现并保留 inspect/verify/describe_config，ModelContract 统一 Model 操作及 JSON 编码。
+具体 Main 选择实现并提供 inspect/verify；声学保留 describe_config，Model 无配置描述入口。
+ModelContract 统一 Model 操作及 JSON 编码。
 逻辑身份由拥有型 std::string 表达；登记维护名称的非空和字节上限，调用按目录精确匹配，Model 组合身份由 MakeModelPluginId 归一化。
 内置声学为 `dcp.acoustic`，HTTP acoustic 别名由入口归一化；Model 为 `model.{function_type}.{id}`，
-function_type 按规范小写，保留权威目录中的 `propogation` 拼写。名称仅供展示，不参与身份选择。
+function_type 按规范小写，保留权威目录中的 `propogation` 拼写。外部包名称仅用于包到目录的唯一映射，
+运行时选择与路由仍使用 plugin_id、version 和 operation，运维展示名不参与路由。
 内置声学发布版本直接使用工程 VERSION；Model 发布使用实际模型包版本。
 发布身份为 pluginId + version，同版本内容一致性由发布流程维护。
 实时目录仍拒绝同语义版本的不同版本文本或操作合同，展示名和实例容量不构成发布合同冲突。
@@ -404,13 +407,17 @@ Runtime 同时限制真实运行数、排队数和输入字节。完成权只能
 RPC/Job 超时只结束等待，不能证明算法停止；实际执行槽、请求资源和动态库保留至真实算法退出。
 外部 Model 支持 string_ref/cstr，加载器校验算法路径、架构、ABI 和导出符号。
 
-ModelPackage 的元数据由具体入口构造发布描述；执行器只保存输入/结果限制和库所有者。
+ModelPackage 强制读取非空 function_type，包名与模型版本分别作为 external_name/external_version。
+具体入口按规范化类型、外部名称和版本在静态目录中唯一匹配发布，零条或多条匹配均拒绝；
+目录提供权威 model_id 和 plugin_id，包无需重复提供 id。元数据与匹配结果构造发布描述，
+执行器只保存输入/结果限制和库所有者。
 FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方向、角色和统计合成。
 
 ## 5. 数据与依赖边界
 
-- plugin.db 格式 10 保存静态组合身份与发布；权威 JSON 导入全部 14 条 Model，构建与安装共用事务规则。
-  Model 按明确身份与包版本读取，不按名称反查；静态身份没有 enabled，实例启用策略由实时广告提供。
+- plugin.db 格式 10 保存静态组合身份与发布；resources/db/plugin_catalog.sql 预置全部 14 条 Model。
+  开发生成器读取显式目录资料 JSON 更新 SQL，--check 核对一致性；构建与部署只执行 Schema/catalog SQL。
+  Model 导入和启动按包元数据唯一匹配已登记发布，导入不写库；静态身份没有 enabled，实例启用策略由实时广告提供。
 - 控制/执行实时目录在内存中拥有状态。platform_runtime_v10.db 仅为格式 10 单向运维投影。
 - NodeProjection 消费 NodeService 的完整拥有型快照；使用变化合并、后台 SQLite 对账及每秒检查，失败退避重试，缺失会话转为离线。NodeService 不引用数据库或投影实现，控制/执行应答不等待 SQLite。连接可用与投影已收敛分别通过指标报告。运维投影故障不回滚注册、路由或计算。独占 owner 冲突须在写入前拒绝第二个控制实例。
 - application 装配业务服务与通信；状态目标管理同步和生命周期，协议目标负责边界转换，值目标保持无状态。
@@ -462,8 +469,9 @@ combined 直接登记本地节点，execution 向 control 登记；控制角色�
 监督模块只依赖 `deployment_state.py` 的共享状态规则，不反向依赖命令模块。
 `component_manager.py` 管理文件、组件和 Model 包导入事务，`plugin_registry.py` 管理静态身份登记。
 交互 CLI 的结果展示集中在命令出口：默认中文摘要和按终端显示宽度对齐的实例表，显式 `--format json`
-保留业务结果结构且独占 stdout，展示参数不进入 IPC。实例表分别显示实例名与插件 ID，ID 通过原生
-`--describe_config` 取得当前配置选择，不参与实时路由或替代 PluginDirectory；同插件多实例不合并。
+保留业务结果结构且独占 stdout，展示参数不进入 IPC。实例表分别显示实例名与插件 ID；声学通过原生
+`--describe_config` 取得身份，Model 通过 `--inspect --model_dir=... --plugin_db=...` 匹配静态目录取得身份。
+展示不参与实时路由或替代 PluginDirectory；同插件多实例不合并。
 CLI 区分监督器在线、项目运行、实例启用与实际执行，离线未知事实不由默认字段推断；权限策略保持不变。
 安装意图与 PID 记录保留各自格式和生命周期，归并共享代码不合并持久化状态。
 看门狗持有真实子进程句柄，先启动 Platform，
@@ -479,16 +487,20 @@ Unix socket 请求，不直接启动算法，不持文件事务锁等待 IPC。�
 `install.sh --prefix` 指定安装父目录，默认 `/opt`，实际安装根为 `<prefix>/dcp`。root 默认将
 `/usr/local/bin/dcpctl` 软链接到实际安装根的 `bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
 `--command-dir` 可定制入口目录，升级沿用已有入口，冲突保护不覆盖其他程序或其他安装根。
-`dcpctl` 解析自身软链接后定位安装根。源码 `config/plugins/{acoustic,model}/example.yaml` 和包内
-`plugins/{acoustic,model}/conf/example.yaml` 是模板，旧 `plugin.yaml` 仍按模板兼容；实际实例使用独立 YAML 名称。
-角色、地址以 YAML 为准，组件文件归属以 manifests 为准，完整包身份与启用/卸载意图由
+`dcpctl` 解析自身软链接后定位安装根。源码 `config/plugins/acoustic/example.yaml` 和包内
+`plugins/acoustic/conf/example.yaml` 是声学模板，旧 `plugin.yaml` 仍按模板兼容；实际声学实例使用独立 YAML 名称。
+Model 导入把包复制到 plugins/model/models/<导入名>/，导入名即实例名，不生成 YAML、不接受手工 plugin_id。
+同模型可重复导入不同名称；导入不启用实例，在既有安装状态的 model_ports 中记录每个实例的固定本机端口。
+看门狗使用 127.0.0.1:<端口> 监听与发布，按实例名推导缓存和日志，每次从当前节点配置读取 Platform 地址。
+角色与节点地址以 Platform YAML 为准，组件文件归属以 manifests 为准，完整包身份、启用/卸载意图及模型端口由
 `.dcp-installation.json` 保存；运行事实来自真实进程与启动身份。control 保留启用偏好但不运行本机算法；
 多台默认 combined 仍分别管理自己的任务，组成当前集群时显式配置 execution 的 control_endpoint。
 安装后的组件清单只保存组件名、实际文件归属及插件程序、配置根定位，不保存 build、registration 或 ABI 信息。
 
 角色切换先使用现有配置读取与校验生成候选，再暂停重启、停止旧代，确认真实退出后原子提交并启动新代。
 停止失败不修改配置；新代启动失败恢复配置和启用意图并尝试恢复旧部署，已取消的任务不恢复。
-本机 RPC 地址变更同步更新原本绑定该地址的实例，显式连接其他节点的配置保留。
+本机 RPC 地址变更同步更新原本绑定该地址的声学实例，显式连接其他节点的配置保留；
+Model 下次装配直接读取当前节点地址，角色变更无需同步模型实例配置或改写模型包。
 全量升级先停止旧看门狗和子进程，保留管理员配置、禁用和显式卸载；未指定服务管理方式时沿用已有选择。
 显式 systemd→manual 只停用属于当前安装根的看门狗服务；组件装卸在文件与状态事务内维护共享归属。
 

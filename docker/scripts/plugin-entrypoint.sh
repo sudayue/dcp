@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 仅启动显式选择的正式程序和实例配置，身份登记由运维入口独立完成。
+# 启动正式插件；Model 根据外部包匹配静态身份，声学读取实例配置。
 set -euo pipefail
-[[ $# -le 2 ]] || { echo "用法：plugin-entrypoint.sh dcp_plugin_model|dcp_plugin_acoustic <实例.yaml>" >&2; exit 2; }
 root="${DCP_INSTALL_ROOT:-/opt/dcp}"
 if [[ -n "${1:-}" ]]; then
     program="$1"
+    shift
 else
     program="${DCP_PLUGIN_PROGRAM:-dcp_plugin_model}"
 fi
@@ -13,14 +13,21 @@ case "${program}" in
     dcp_plugin_acoustic) component=acoustic ;;
     *) echo "错误：不支持的插件程序：${program}" >&2; exit 2 ;;
 esac
-if [[ -n "${2:-}" ]]; then
-    config="$2"
+binary="${root}/plugins/${component}/bin/${program}"
+[[ -x "${binary}" ]] || { echo "错误：缺少正式程序" >&2; exit 1; }
+if [[ "${component}" == model ]]; then
+    [[ $# -ge 1 && "$1" == --* ]] || { echo "错误：Model 必须提供 model_dir、plugin_db 等原生参数" >&2; exit 2; }
+    cd "${root}"
+    exec "${binary}" "$@"
+fi
+[[ $# -le 1 ]] || { echo "错误：声学插件只接受一个实例配置" >&2; exit 2; }
+if [[ -n "${1:-}" ]]; then
+    config="$1"
 elif [[ -n "${DCP_PLUGIN_CONFIG:-}" ]]; then
     config="${DCP_PLUGIN_CONFIG}"
 else
     config="${root}/conf/plugins/${component}/instance.yaml"
 fi
-binary="${root}/plugins/${component}/bin/${program}"
 [[ -x "${binary}" && -f "${config}" ]] || { echo "错误：缺少正式程序或实例配置" >&2; exit 1; }
 cd "${root}"
 exec "${binary}" "--config=${config}"

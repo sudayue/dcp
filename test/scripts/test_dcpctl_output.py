@@ -253,7 +253,7 @@ class OutputContractTest(unittest.TestCase):
         request.assert_called_once_with(self.prefix, "plugin_list", timeout=240)
 
     def test_permission_error_keeps_json_stdout_empty_and_quotes_exact_sudo_command(self):
-        words = ["plugin", "import", "model_01", "--source", "/tmp/model source", "--plugin-id", "model.test.1", "--format=json"]
+        words = ["plugin", "import", "model_01", "--source", "/tmp/model source", "--format=json"]
         with mock.patch.object(sys, "argv", ["dcpctl", "--prefix", str(self.prefix), *words]), \
              mock.patch.object(control, "run_cli", side_effect=PermissionError(errno.EACCES, "拒绝访问")), \
              mock.patch.object(control.os, "geteuid", return_value=1000), \
@@ -271,7 +271,7 @@ class OutputContractTest(unittest.TestCase):
         offline.assert_not_called()
 
     def test_instance_ids_come_from_native_description_even_for_many_instances(self):
-        configured = {row["instance_name"]: ("model", self.prefix / (row["instance_name"] + ".yaml"))
+        configured = {row["instance_name"]: ("model", self.prefix / row["instance_name"] / "model_info.json")
                       for row in self.instances}
         def describe(prefix, name):
             return prefix / "bin/model", configured[name][1], {"plugin_id": self.details[name]["plugin_id"]}
