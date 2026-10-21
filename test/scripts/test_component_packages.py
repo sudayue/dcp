@@ -237,10 +237,9 @@ def run(args, temporary):
     assert not installed_paths & {"bin/dcp_master", "bin/dcp_worker", "bin/dcp_standalone"}
     assets = {entry["path"] for entry in index["files"]}
     assert not any(name.startswith(("docs/", "examples/", "components/", "conf/examples/", "share/dcp/build/",
-                                    "share/dcp/fastaf/", "share/dcp/migrations/", "share/dcp/protocol/"))
+                                    "share/dcp/fastaf/", "share/dcp/protocol/"))
                    for name in assets)
-    assert not assets & {"uninstall.sh", "bin/start.sh", "bin/stop.sh", "tools/register-plugin.py",
-                         "tools/legacy_registry_v7.py", "tools/migrate-plugin-db.py"}
+    assert not assets & {"uninstall.sh", "bin/start.sh", "bin/stop.sh", "tools/register-plugin.py"}
     assert not any(name.startswith("share/licenses/") for name in assets)
     library_paths = {name for name in assets if name.startswith("lib/")}
     assert library_paths and all(len(PurePosixPath(name).parts) == 2 for name in library_paths)

@@ -39,8 +39,7 @@ DCP 文件日志保留原有 spdlog 写入及轮转：Platform 默认 `logs/plat
 看门狗自身输出为 `log/watchdog.console.log`，manual 与 systemd 一致。console 捕获文件不使用
 spdlog 轮转；`logging.console` 默认 false，显式开启时 DCP 日志也会出现在 console 捕获文件中。
 保留 `conf/platform.yaml`、声学实例模板及初装、重装需要的 Schema/catalog SQL；角色变更由原生配置工具处理。
-开发文档、HTTP 示例、外部原核维护源码与修改清单、旧数据库迁移工具和数据不进入运行包。
-这些资料仍可在源码仓库使用；旧库迁移从仓库显式调用 `scripts/deploy/migrate-plugin-db.py`，先在副本演练。
+开发文档、HTTP 示例、外部原核维护源码与修改清单不进入运行包，仍可在源码仓库使用。
 安装包不交付 `share/licenses/`，源码与依赖缓存中的许可原文保留。安装后的卸载、启停和登记操作统一使用
 `dcpctl`，不另外交付 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 入口。
 
@@ -233,14 +232,10 @@ sudo dcpctl uninstall --purge
 删除安装清单和安装状态，生命周期锁与看门狗单例锁可能保留为空文件。之后可重新安装并继续使用保留的配置与数据库。
 内置声学发布版本直接使用工程 `VERSION`；`--inspect`、清单登记、`--verify` 和运行登记使用同一版本。
 Model 使用自身包版本。发布只按 `plugin_id + version` 登记，不计算或绑定包内容摘要。
-已有静态库先使用 `migrate-plugin-db.py --check-only` 预检，再显式升级到 Schema 12 并保留备份。
-历史结构和校验规则冻结；v10 直接迁移到 v12，将每个 Model 的稳定 external_name 移入 plugin 并删除发布表，
-多个合法版本或内外版本文本不同均可迁移。v11 完整保留 plugin 行后删除 plugin_release，不要求存在发布行。
-缺少可提取包名或同一身份对应多个包名时拒绝迁移并保留原库；迁移只在副本完成后原子替换。
-原始发布版本数据保存在备份中，历史 v10→v11 的版本相等限制不参与现行迁移链。
+项目尚未上线，不维护历史静态库迁移。开发环境需要重建时，使用当前 Schema/catalog SQL 生成新库，
+并按需重新登记自定义插件身份；安装和宿主只接纳当前静态 Schema 12，拒绝其它格式。
 展示名仍可缺失或为空，仅受 512 个 UTF-8 字节限制；允许空白和控制字符，JSON 和终端分别沿用既有转义。
 Model 包名为非空身份匹配字段，非 Model 不保存包名；instanceName 的既有规则保持。
-安装和宿主只接纳当前静态 Schema 12，不在启动或安装时自动迁移已有静态库；升级组件和静态库需配套执行。
 静态 Schema 12 与运维投影格式 11 是两个独立版本域。安装归档和全量索引的文件完整性校验仍保留。
 `--purge` 显式删除整个经验证的安装根，包含上述保留内容；删除不跟随内部软链接清理根外目标。
 清除时先隔离旧安装根，后续磁盘清理失败会返回非零并给出残留目录；此时项目已停机卸载，不回滚，也不影响同路径的新安装。

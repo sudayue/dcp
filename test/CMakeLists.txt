@@ -64,11 +64,6 @@ if(DCP_PYTHON3_EXECUTABLE)
         MODULE scripts LAYER unit TIMEOUT 60
     )
     dcp_add_script_test(
-        NAME dcp_scripts_plugin_db_migration_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_migrate_plugin_db.py
-        MODULE scripts LAYER unit TIMEOUT 60
-    )
-    dcp_add_script_test(
         NAME dcp_scripts_dcpctl_status_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_status.py
         BUILD_TARGETS dcp_platform dcp_model dcp_fast_acoustic_plugin

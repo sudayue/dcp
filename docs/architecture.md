@@ -21,7 +21,7 @@ stdout/stderr 由看门狗直接捕获到顶层 log/*.console.log；DCP 文件�
 库集中在 lib 并保持相对 RPATH；实体库权限为 0755，保留真实版本文件与运行必需的 SONAME 相对软链接，
 正文只保存一份，不补开发链接使用的无版本别名。原生 tools/sqlite3 通过 `$ORIGIN/../lib` 的 DT_RPATH 复用唯一 SQLite 共享库。
 包内保留运行配置与初装、重装需要的 Schema/catalog，安装使用根 install.sh，启停和组件装卸使用 dcpctl。
-开发文档、HTTP 示例、外部原核源码与迁移资料留在源码仓库；不交付客户端 SDK 或 share/licenses 目录，
+开发文档、HTTP 示例与外部原核源码留在源码仓库；不交付客户端 SDK 或 share/licenses 目录，
 源码与依赖缓存中的许可原文保留。
 HTTP 计算统一为一次同步 POST /api/dcp/v4/plugins/{plugin_id}/calculate，目录与详情定义保留。
 成功直接返回原始正文和标准 Content-Length，无 DCP-* 业务响应头；旧 Job HTTP 路由退役。
@@ -834,8 +834,9 @@ HostGeneration 在创建运行资源前接纳完整实体合同并建立有效�
 这些结果不授予执行权、不触发重放，也不证明实际退出。
 
 展示名是至多 512 字节的可空运维元数据，允许控制字符；Proto/HTTP 保留该字段，JSON 转义、终端 cell_text 转义，
-不将展示值用于路由、路径或命令。静态身份库 Schema 10 只放宽该列，旧库通过固定历史规则验收后的显式副本迁移升级；
-Resolver 只读接纳 10，不自动迁移。运行投影为独立的 v11，新运维读取工具只读兼容 v10/v11；instanceName 的部署定位规则保持。
+不将展示值用于路由、路径或命令。静态身份库采用 Schema 12，Resolver 只读接纳当前格式。
+项目尚未上线，不维护历史静态库迁移；开发环境使用当前 Schema/catalog SQL 重新建库并按需登记自定义身份。
+运行投影为独立的 v11，新运维读取工具只读兼容 v10/v11；instanceName 的部署定位规则保持。
 元数据阈值在 contracts 按字段含义集中；4096 分别限制节点报告实例、执行目录端点历史和已替换 UUID 历史，
 它们属于独立集合，不代表同一个在线实例容量，也不宣称当前数值已完成性能调优。
 

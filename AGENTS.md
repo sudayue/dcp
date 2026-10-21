@@ -46,7 +46,7 @@ Platform(combined) <--Claim/Report v12-- Plugin Process
 | `src/plugins/FastAcoustic/`、`model/` | 两个正式独立插件进程及具体加载器 |
 | `src/infra/` | 配置、日志、身份和网络基础工具 |
 | `test/` | 模块级 unit/integration/system、脚本合同测试和性能探针 |
-| `resources/db/` | 静态身份库 Schema、基线数据和迁移 |
+| `resources/db/` | 当前静态身份库 Schema 与基线数据 |
 | `scripts/` | 构建、测试、质量检查、打包与部署入口 |
 | `docs/architecture.md` | 当前架构、身份/路由、依赖和生命周期合同 |
 | `docs/reference.md` | 开发、接口、配置与部署参考 |

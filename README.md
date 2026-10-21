@@ -117,7 +117,7 @@ config/       共享配置模板
 cmake/        CMake 模块
 conan/        Conan profile 与自建 recipe
 docs/         架构、参考、发布说明与整改归档
-resources/    plugin.db Schema 与迁移 SQL
+resources/    plugin.db 当前 Schema 与基线 SQL
 scripts/      构建、测试、CI 与部署脚本
 src/          contracts、infra、platform、plugins、transport
 test/         unit/integration/system 与脚本测试

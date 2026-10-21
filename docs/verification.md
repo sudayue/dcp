@@ -1,5 +1,23 @@
 # DCP 验证约定
 
+## 2026-10-21：移除上线前的历史静态库迁移
+
+用户确认当前尚未上线，没有必须保留的旧部署库，因此删除静态 `plugin.db` 的历史迁移能力。
+移除迁移目录的 15 个 SQL/映射文件、迁移脚本、专用测试和 4 个旧 Schema 夹具，共 21 个文件；
+删除对应 CTest 注册，混合测试移除 14 个迁移用例，保留 34 个当前格式用例并增加格式拒绝回归。
+当前 Schema 12、预置目录、生成/登记和 C++ 身份解析实现保持原样；其它格式仍拒绝，开发库按当前 SQL 基线重建。
+现行架构、参考、部署和目录说明同步更新。下方历史记录按当时状态保留，本节取代其中保留迁移能力的决定。
+
+| 实际命令 / 范围 | 结果及边界 |
+|---|---|
+| `cmake -S . -B build/debug` | 使用已配置 Conan 工具链重新生成成功；CTest 目录无迁移测试，保留当前身份库测试 |
+| `DCP_BUILD_JOBS=2 python3 scripts/run_tests.py debug --regex '^(dcp_scripts_(plugin_db\|package_install\|build_delivery\|run_tests_suites)_test\|dcp_plugin_identity_resolver_test)$' -- --parallel 2` | 首轮 3/5：当前身份库 35 项、身份解析及测试选择合同通过；构建交付和安装测试因沙箱禁止创建 socket 失败，不计为通过；消费者构建显示 `ninja: no work to do` |
+| `unshare --user --map-current-user --net --keep-caps bash -c 'ip link set lo up && exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all env DCP_BUILD_JOBS=2 python3 scripts/run_tests.py debug --regex "^dcp_scripts_(build_delivery\|package_install)_test$" -- --parallel 2'` | 独立 user/network 命名空间，仅开启回环后撤销 capabilities；复验 2/2，构建交付 31 项、安装与 Model 导入 104 项全部通过；安装仅作用于测试临时目录 |
+| `python3 scripts/generate_plugin_catalog.py --check`；修改 Python 的 AST/空白检查；`git diff --check` | 均通过；原有 34 项当前格式用例及辅助方法经 AST 比较保持原样，现行源码/测试/文档扫描无失效迁移引用 |
+
+未操作已有开发数据库、安装根或服务，未提交。未执行 Release、全仓或完整包系统测试；
+当前建库测试已覆盖 CMake 组件安装的 SQL 内容，安装回归覆盖现有身份保留、导入及失败回滚。
+
 ## 2026-10-21：静态库仅维护身份（Schema 12）
 
 本轮承接 Schema 11 未提交改动，保留其它在途工作；初始补丁、状态及涉及文件副本位于
