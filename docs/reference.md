@@ -260,7 +260,9 @@ Model 原生入口使用 `--model_dir` 和 `--plugin_db` 读取包与静态目�
 instance_name、payload_directory、log_file 等原生参数；没有 config、describe_config 或手工身份选择入口。
 部署看门狗按导入名装配这些参数，地址和路径来自安装布局、端口记录及当前 Platform 配置。
 Model 的外部 ABI 不接收线程预算，原生 max_running 可降低包声明。开发启动器和容器入口直接透传 Model 参数。
-声学使用 config 时禁止混入单独的公共启动参数，避免 CLI 覆盖被忽略。
+每个导入模型独立一个进程，model_dir 和 plugin_db 是其唯一配置入口中的必要输入。
+声学正常启动统一使用 config，不再提供单独部署参数；verify 的 YAML 只需 plugin_db，
+不读取实例端点或求解线程。inspect 只描述编译发布，不接受 config；三个检查模式互斥。
 监听必须是固定端口；advertise/platform 端点须可反连，不能用通配地址。
 
 ## 4. HTTP v4 接口

@@ -81,21 +81,45 @@ def check_configuration(plugin, directory, config):
     assert description["plugin_id"] == "dcp.acoustic" and description["shutdown_timeout"] == 5000
     path.write_text(json.dumps({**config, "solver_threads": 8}), encoding="utf-8")
     checked([plugin, f"--config={path}", "--describe_config"], directory)
+    for arguments in (("--plugin_db=other.db",), ("--plugin_db=",), ("--inspect",),
+                      ("--describe_config", "--inspect"), ("--describe_config", "--verify"),
+                      ("--inspect", "--verify")):
+        result = subprocess.run([str(plugin), f"--config={path}", *arguments], cwd=directory,
+                                capture_output=True, text=True, timeout=20, check=False)
+        assert result.returncode != 0 and not result.stdout, (arguments, result)
+    for argument in ("--listen_endpoint=127.0.0.1:1", "--advertise_endpoint=127.0.0.1:1",
+                     "--platform_endpoint=127.0.0.1:1", "--instance_name=acoustic", "--solver_threads=1",
+                     "--log_file=acoustic.log"):
+        result = subprocess.run([str(plugin), "--inspect", argument], cwd=directory,
+                                capture_output=True, text=True, timeout=20, check=False)
+        assert result.returncode != 0 and not result.stdout, (argument, result)
+    for arguments in ((), ("--verify",), ("--describe_config",)):
+        result = subprocess.run([str(plugin), *arguments], cwd=directory,
+                                capture_output=True, text=True, timeout=20, check=False)
+        assert result.returncode != 0 and "config" in result.stderr, result
     for override, message in (({"solver_threads": 0}, "solver_threads"),
                               ({"solver_threads": 9}, "solver_threads"),
                               ({"snapshot_directory": ""}, "snapshot_directory"),
                               ({"max_running": 2}, "不接受实例覆盖"),
+                              ({"max_running": 0}, "不接受实例覆盖"),
+                              ({"max_running": None}, "不接受实例覆盖"),
                               ({"enabled_operations": [OPERATION]}, "不接受实例覆盖")):
         path.write_text(json.dumps({**config, **override}), encoding="utf-8")
         result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and message in result.stderr, (override, result)
-    for mode in ("--describe_config", "--inspect", "--verify"):
-        for override in ({"advertise_endpoint": "0.0.0.0:9000"}, {"payload_directory": ""}):
-            path.write_text(json.dumps({**config, **override}), encoding="utf-8")
-            result = subprocess.run([str(plugin), f"--config={path}", mode], cwd=directory,
-                                    capture_output=True, text=True, timeout=20, check=False)
-            assert result.returncode != 0 and not result.stdout, (mode, override, result)
+    for override in ({"advertise_endpoint": "0.0.0.0:9000"}, {"payload_directory": ""}):
+        path.write_text(json.dumps({**config, **override}), encoding="utf-8")
+        result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
+                                capture_output=True, text=True, timeout=20, check=False)
+        assert result.returncode != 0 and not result.stdout, (override, result)
+    path.write_text(json.dumps({"plugin_db": config["plugin_db"], "solver_threads": 0}), encoding="utf-8")
+    checked([plugin, f"--config={path}", "--verify"], directory)
+    for value in (None, "", str(directory / "missing.db")):
+        path.write_text(json.dumps({"plugin_db": value}), encoding="utf-8")
+        result = subprocess.run([str(plugin), f"--config={path}", "--verify"], cwd=directory,
+                                capture_output=True, text=True, timeout=20, check=False)
+        assert result.returncode != 0 and not result.stdout, (value, result)
 
 
 def run(args):
@@ -122,7 +146,9 @@ def run(args):
         metadata.write_text(json.dumps(descriptor), encoding="utf-8")
         checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register", "--database", database,
                  "--descriptor", metadata], root)
-        verified = json.loads(checked([plugin, "--verify", f"--plugin_db={database}"], root))
+        verify_config = root / "verify.yaml"
+        verify_config.write_text(json.dumps({"plugin_db": str(database)}), encoding="utf-8")
+        verified = json.loads(checked([plugin, "--verify", f"--config={verify_config}"], root))
         assert verified["valid"] and "package_digest" not in verified
 
         def wait(predicate, timeout=20):

@@ -33,7 +33,9 @@ def run(args):
                                            "input_encoding": "json", "output_encoding": "binary"}]
     checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register",
              "--database", database, "--descriptor", descriptor], root)
-    assert json.loads(checked([plugin, "--verify", f"--plugin_db={database}"], root))["valid"]
+    verify_config = root / "verify.yaml"
+    verify_config.write_text(json.dumps({"plugin_db": str(database)}), encoding="utf-8")
+    assert json.loads(checked([plugin, "--verify", f"--config={verify_config}"], root))["valid"]
     processes, logs, evidence = [], [], []
 
     def start(name, executable, config):

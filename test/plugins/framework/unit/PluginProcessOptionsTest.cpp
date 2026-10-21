@@ -34,6 +34,7 @@ TEST_F(PluginProcessOptionsTest, LoadsPayloadLocationWithoutReadingOldDataKeys)
 {
     const auto options = Read("payload_directory: /tmp/payload\nplugin_db: db/plugin.db\nlog_file: model.log\n");
     EXPECT_EQ(options.payloadDirectory, "/tmp/payload");
+    EXPECT_EQ(options.logFile, "model.log");
     EXPECT_EQ(options.maxPayloadCacheSize, 1024U * 1024 * 1024);
     EXPECT_EQ(Read("temporary_data_directory: /tmp/old\n").payloadDirectory, "data/cache");
     EXPECT_EQ(Read("max_temporary_data_bytes: 33554432\n").maxPayloadCacheSize, 1024U * 1024 * 1024);
@@ -52,6 +53,17 @@ TEST_F(PluginProcessOptionsTest, UsesPluginCacheDefaultAndKeepsExplicitConfigura
     );
 }
 
+TEST_F(PluginProcessOptionsTest, KeepsConcreteLogDefaultAndExplicitFileSelection)
+{
+    Read();
+    EXPECT_EQ(
+        ReadPluginProcessOptions(YamlReader(m_path), "data/cache", "plugins/acoustic/logs/acoustic.log").logFile,
+        "plugins/acoustic/logs/acoustic.log"
+    );
+    EXPECT_EQ(Read("log_file: /custom/model.log\n").logFile, "/custom/model.log");
+    EXPECT_TRUE(Read("log_file: ''\n").logFile.empty());
+}
+
 TEST_F(PluginProcessOptionsTest, ExplicitEmptyOrNullEnabledOperationsFail)
 {
     EXPECT_THROW(Read("enabled_operations: []\n"), std::invalid_argument);
@@ -64,27 +76,27 @@ TEST_F(PluginProcessOptionsTest, KeepsPlatformEndpointWhenOldWorkerEndpointIsPre
 {
     EXPECT_EQ(Read("worker_endpoint: 127.0.0.1:9999\n").platformEndpoint, "127.0.0.1:8000");
 }
-TEST_F(PluginProcessOptionsTest, LoadsMachineRunningBudgetWithoutReadingSolverThreads)
+TEST_F(PluginProcessOptionsTest, LeavesMachineRunningBudgetAndSolverThreadsToConcreteProgram)
 {
     const auto value = Read("solver_threads: 2\nmax_running: 1\n");
     EXPECT_EQ(value.instanceName, "node01");
     EXPECT_EQ(value.allowedThreads, 1U);
-    EXPECT_EQ(value.maxRunning, 1U);
+    EXPECT_FALSE(value.maxRunning);
     EXPECT_FALSE(value.maxQueued);
     EXPECT_FALSE(value.maxInputSize);
     EXPECT_EQ(value.executionTimeout, std::chrono::seconds(120));
 }
-TEST_F(PluginProcessOptionsTest, RejectsInvalidMachineBudgets)
+TEST_F(PluginProcessOptionsTest, DoesNotParseMachineBudgetFromYaml)
 {
     for (const auto* extra : {"max_running: -1\n", "max_running: null\n", "max_running: 9223372036854775808\n"}) {
         SCOPED_TRACE(extra);
-        EXPECT_THROW(Read(extra), std::exception);
+        EXPECT_FALSE(Read(extra).maxRunning);
     }
 }
-TEST_F(PluginProcessOptionsTest, FinalValidationRejectsZeroBudgetAfterParsing)
+TEST_F(PluginProcessOptionsTest, FinalValidationRejectsZeroProgramBudget)
 {
-    auto options = Read("max_running: 0\n");
-    EXPECT_EQ(options.maxRunning, 0U);
+    auto options = Read();
+    options.maxRunning = 0;
     EXPECT_THROW(ValidatePluginProcessOptions(options), std::invalid_argument);
     options.maxRunning = 1;
     EXPECT_NO_THROW(ValidatePluginProcessOptions(options));
@@ -157,6 +169,7 @@ TEST_F(PluginProcessOptionsTest, KeepsStaticDefaultsWhenUnusedPolicyKeysArePrese
 {
     for (const auto* key :
          {"solver_threads",
+          "max_running",
           "rpc_threads",
           "max_live_sessions",
           "max_retained_input_size",
@@ -203,6 +216,7 @@ TEST_F(PluginProcessOptionsTest, KeepsStaticDefaultsWhenUnusedPolicyKeysArePrese
             EXPECT_EQ(options.executionTimeout, std::chrono::seconds(120));
             EXPECT_EQ(options.shutdownTimeout, std::chrono::seconds(5));
             EXPECT_FALSE(options.maxQueued);
+            EXPECT_FALSE(options.maxRunning);
             EXPECT_FALSE(options.maxQueuedSize);
             EXPECT_FALSE(options.maxInputSize);
             EXPECT_FALSE(options.maxResultSize);
@@ -229,11 +243,12 @@ TEST_F(PluginProcessOptionsTest, LoadsDiagnosticLoggingWithoutReadingRollingPoli
 }
 TEST_F(PluginProcessOptionsTest, CommonAndConcreteOptionsShareTheAcceptedFileSnapshot)
 {
-    Read("solver_threads: 2\nplugin_db: first.db\nlogging:\n  level: WARN\n");
+    Read("solver_threads: 2\nplugin_db: first.db\nlog_file: first.log\nlogging:\n  level: WARN\n");
     const YamlReader snapshot(m_path);
-    Read("solver_threads: 8\nplugin_db: second.db\nlogging:\n  level: ERROR\n");
+    Read("solver_threads: 8\nplugin_db: second.db\nlog_file: second.log\nlogging:\n  level: ERROR\n");
     const auto options = ReadPluginProcessOptions(snapshot);
     EXPECT_EQ(options.logging.level, "WARN");
+    EXPECT_EQ(options.logFile, "first.log");
     EXPECT_EQ(snapshot.Get<std::size_t>("solver_threads"), 2U);
     EXPECT_EQ(snapshot.Get<std::string>("plugin_db"), "first.db");
 }

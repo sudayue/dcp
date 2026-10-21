@@ -83,7 +83,10 @@ FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参
 物理请求的 `NumThreads` 仍按实例和本次 Runtime 配额限幅。
 具体入口只建立一次 Configuration，将同一 solver_threads 交给宿主执行预算与常驻求解池。
 每代创建规则捕获该配置值并构造 FastAcousticPlugin，装配期间不再读取实例 YAML；快照目录仍由实例名与监听地址派生，或使用显式部署目录。
-静态身份库路径在 CLI 解析后显式传入 verify 和加载器；仅确认逻辑身份、adapter 与展示名，不从数据库取得版本。
+正常启动只接受 `--config`，部署字段统一从 YAML 读取，不再提供单独 CLI 覆盖。
+独立 `--inspect` 描述编译发布，不接受 config；`--config=... --verify` 只读取 YAML 的 plugin_db，
+核验身份库，不要求实例名、端点、线程等部署字段。describe_config、inspect、verify 互斥。
+静态身份库路径显式传入 verify 和加载器；仅确认逻辑身份、adapter 与展示名，不从数据库取得版本。
 inspect 不查询身份库，加载过程不读取 CLI 全局变量。
 
 插件耗时日志使用单调时钟，包含：

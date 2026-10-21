@@ -1,5 +1,33 @@
 # DCP 验证约定
 
+## 2026-10-21：插件入口与公共配置冗余清理
+
+最终方案覆盖两个正式 Main 和公共框架。FastAcoustic 自有参数由 11 项减至 config、describe_config、inspect、verify 四项。
+正常启动和配置描述读取实例 YAML，verify 只读取其中的 plugin_db，inspect 直接输出编译发布并拒绝 config。
+删除独立部署参数、CLI 覆盖及无 YAML 启动分支；检查模式互斥。
+
+Model 继续保持每个导入模型一个独立进程，无实例 YAML；model_dir、plugin_db 和各实例原生部署参数保留。
+用户明确该边界后，已逐项撤回本轮 Model YAML、生成逻辑、安装模板及调用者变更；
+Model 不引入 YAML，原有部署与安装规则保持。进一步删除 Model 的 ReadLimit、ProcessOptions 两段间接组装，
+在服务分支直接形成完整 PluginProcessOptions；-1 的继承语义只在原生 CLI 边界解释，公共校验接纳有效并发。
+日志路径与诊断配置归入同一份选项，两个 Main 及 RunPluginProcess 同步移除独立日志路径传参。
+公共 YAML 删除无生产用途的 max_running 解析，声学明确拒绝覆盖；内部容量装配与测试注入继续保留。
+文档补充两个插件配置来源不同的原因，模型包格式、Schema 12、HTTP v4、RPC v13、BTL1 和 Model ABI 保持。
+
+证据位于 `build/verification/plugin-cli-20261021/`；framework-* 对应本次最终源码，scope-corrected-* 仅为前阶段证据。
+
+| 命令与范围 | 结果 |
+|---|---|
+| `DCP_BUILD_JOBS=3 DCP_OFFLINE=1 bash scripts/build.sh release` | 正式生产构建通过；framework-build.log |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --regex '(^dcp_plugin_\|^dcp_model_\|^dcp_fast_acoustic_http_\|^dcp_scripts_(component_packages\|dcpctl_status\|deployment_control\|build_delivery\|dev_entrypoints\|package_install)_test$\|^dcp_platform_m1_\|^dcp_(http_e2e\|platform_(combined_e2e\|multi_node_e2e))_test$)' -- --parallel 2` | 35/35，157.95 秒；14 个公共框架目标、Model 原生 CLI/进程、M1 消费者、两种插件及平台链路和安装/打包；framework-tests.log |
+| `python3 scripts/verify.py format`，显式选择本轮 7 个手写 C++ 文件 | LLVM 18 格式通过；framework-format.log |
+| `python3 scripts/verify.py tidy --mode release`，显式选择两个 Main、两个框架实现及选项测试 | 全部退出 0；既有命名、复杂度与 optional 转换提示保留，未新增抑制；framework-tidy.log |
+| 三个修改的 Python 脚本 AST、`git diff --check`、公共运行入口调用者扫描 | 全部通过；两种正式 Main 均使用收敛后的二参数运行入口 |
+
+测试在独立 user/network 命名空间内运行：`unshare -Un --map-current-user --keep-caps`，只开启新命名空间的 loopback，
+安装与运行只作用于测试临时目录。打包所需 patchelf 仅下载解包至既有约定的 build/package-tools，没有系统安装。
+未执行 Debug、全仓检查、Sanitizer、ARM 实机或 Docker 镜像构建；未提交、部署、推送或发布。
+
 ## 2026-10-21：统一插件执行模型整体验收
 
 插件实体只有 `Plugin::Execute(request, context)`，FastAcoustic、Model 和测试插件采用单继承。

@@ -12,8 +12,10 @@
 | execution | PluginRuntime 统一授权及结果；ExecutionRuntime 维护排队、原生线程、期限和真实尾部；ChildCallSession 维护当前栈的子调用窗口 |
 | registration | RegistrationSession 维护登记/续租/失租恢复，PreparePluginRegistration 一次准备不可变登记/续租消息 |
 
-具体 Main 保留实体创建规则与 inspect/verify/describe_config，公共配置混用政策和正式服务启动归 PluginProcessMain。
+具体 Main 维护实体创建规则和各自输入边界：声学读取 YAML，Model 读取每个进程的原生部署参数。
+inspect/verify 及声学的 describe_config 由具体 Main 提供，公共服务启动归 PluginProcessMain。
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
+日志路径和诊断配置一起由 PluginProcessOptions 交付，RunPluginProcess 不再单独接收日志路径。
 正式部署的独立看门狗通过 DCP_READY_FD 观察本次启动。宿主服务启动完成，且连接 Platform 的
 RegistrationSession 首次登记成功后才发送 READY；等待绑定当前代次，最多 60 秒并响应停止。
 未设置该变量时保留原生入口原有的异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
@@ -28,6 +30,7 @@ Plugin 的不可变属性包括 PluginContract、展示名和 PluginPublishedLim
 PluginAdvertisement 仅从实体属性与有效配置生成登记/展示投影；Runtime 与流池直接消费有效配置，
 HostStatus 不保存第二份 policy。远端目录独立接纳网络输入。
 Model 可按机器资源用 max_running 降低包并发，排队和输入/结果容量继承模型包合同。
+机器并发只从 Model 原生 CLI 装配，不再通过公共 YAML 读取；声学入口明确拒绝该覆盖字段。
 RPC 线程、登记心跳、期限、会话、集合及缓存额度由代码定义；内部 PluginProcessOptions 仍支持装配与测试注入。
 未列出的配置字段不读取；旧策略字段不会改变代码默认值，应从部署文件中删除以保持含义清晰。
 

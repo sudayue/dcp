@@ -15,7 +15,7 @@
 #include "infra/process/StartupReadiness.h"
 
 namespace dcp::plugin {
-int RunPluginProcess(PluginProcessOptions options, PluginCreator creator, const std::string& logFile)
+int RunPluginProcess(PluginProcessOptions options, PluginCreator creator)
 {
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     process::StartupReadiness readiness;
@@ -23,6 +23,7 @@ int RunPluginProcess(PluginProcessOptions options, PluginCreator creator, const 
     constexpr std::uint64_t kRpcMaxBodyBytes = 512ULL * 1024 * 1024;
     brpc::FLAGS_max_body_size = kRpcMaxBodyBytes;
     const auto logging = options.logging;
+    const auto logFile = options.logFile;
     int exitCode = 0;
     {
         PluginHostApp app(std::move(options), std::move(creator));

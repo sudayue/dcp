@@ -408,8 +408,12 @@ Plugin 的唯一内部执行接口是同步 `Execute(request, context)`。
 请求在调用期间借用，返回结果拥有载荷；异常在 Runtime 边界隔离。
 PluginHostApp 协调独立启动/停止尝试，PluginHostGeneration 组合完整 Plugin、Runtime、节点连接与任务端点，
 负责失败回滚和停止排空；通信收尾线程随整代保留，并发 Stop 等待所参与尝试的完成事实。
-PluginProcessMain 维护两种正式进程的公共配置混用规则、日志/信号和退出保障；
+PluginProcessMain 维护两种正式进程的日志/信号和退出保障；配置输入边界由具体 Main 维护。
 具体 Main 选择实现并提供 inspect/verify；声学保留 describe_config，Model 无配置描述入口。
+声学部署输入统一来自 config；verify 只读取 YAML 的 plugin_db，inspect 不读取配置。
+Model 以原生 CLI 选择每个独立进程的模型包和静态身份库，不引入实例 YAML。
+两种 Main 的日志路径和诊断配置通过同一份 PluginProcessOptions 交付正式服务入口；
+公共 YAML 不读取机器并发，Model 的原生值由公共标量及发布容量约束接纳。
 ModelContract 统一 Model 操作及 JSON 编码。
 逻辑身份由拥有型 std::string 表达；登记维护名称的非空和字节上限，调用按目录精确匹配，Model 组合身份由 MakeModelPluginId 归一化。
 内置声学为 `dcp.acoustic`，HTTP acoustic 别名由入口归一化；Model 为 `model.{function_type}.{id}`，

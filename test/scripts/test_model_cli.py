@@ -176,6 +176,15 @@ class ModelCliTest(unittest.TestCase):
         self.assertIn("maxRunning 实例容量覆盖 2 不得超过发布声明 1",
                       result.stderr + (self.root / "logs/model.log").read_text())
 
+    def test_native_machine_budget_rejects_invalid_values_before_log_resources(self):
+        for value, field in ((-2, "max_running"), (0, "maxRunning"), (2147483648, "maxRunning")):
+            with self.subTest(value=value):
+                result = self.run_model("--listen_endpoint=127.0.0.1:1", "--advertise_endpoint=127.0.0.1:1",
+                                        f"--max_running={value}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(field, result.stderr)
+                self.assertFalse((self.root / "logs").exists())
+
     def test_metadata_embedded_nul_rejected_without_loading_prefix_path_or_symbol(self):
         for key, value in [("name", "模型\0别名"), ("model_version", "V1.5\0别名"),
                            ("dynamic_link_lib_name", "libtest_algo.so\0额外路径"),

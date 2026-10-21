@@ -30,6 +30,10 @@ Model 宿主没有预置的具体模型身份，不读取实例 YAML，也不接
 
 运行参数由统一部署流程通过 CLI 提供：model_dir、plugin_db、instance_name、listen_endpoint、
 advertise_endpoint、platform_endpoint、payload_directory、log_file 和 max_running。
+每个导入模型独立运行一个进程，通用 Model 程序通过 model_dir 选择该实例的实际包，
+通过 plugin_db 匹配静态身份。它们是该进程的必要输入，继续使用 CLI，不增加实例 YAML 或第二套配置入口。
+服务分支直接建立 PluginProcessOptions，包含原生部署参数与日志路径，统一交给公共进程入口。
+max_running 的 -1 在该边界表示继承包声明；非负值交由公共标量校验及发布容量约束接纳。
 模型导入到 `plugins/model/models/`；每个实际导入模型独立分配端点、缓存与日志位置。
 stdout/stderr 由看门狗单独捕获到顶层 `log/`。
 Model 的外部 ABI 不接收线程预算，实例不使用 solver_threads；max_running 可按机器资源降低包声明的并发。

@@ -28,6 +28,7 @@ struct PluginProcessOptions
     std::string platformEndpoint;
     std::string instanceName;
     log::LogConfig logging;
+    std::string logFile;  ///< 进程日志路径，与 logging 一起交给正式服务入口；空值表示不创建文件 sink。
     std::size_t rpcThreads = 4;
     std::size_t allowedThreads = 1;
     std::chrono::milliseconds heartbeatInterval{5000};
@@ -56,15 +57,17 @@ struct PluginProcessOptions
 /** @brief 读取实例 YAML 的身份、地址、目录与操作选择。
  * @param reader 实例配置。
  * @param defaultPayloadDirectory 具体插件提供的默认临时载荷缓存目录，显式 YAML 路径优先。
- * @throws std::invalid_argument 显式操作选择为空、YAML 实例名为空或有符号容量不能表示。
+ * @param defaultLogFile 具体插件提供的默认日志路径，显式 YAML 路径优先。
+ * @throws std::invalid_argument 显式操作选择为空或 YAML 实例名为空。
  * @throws std::runtime_error 必需字段缺失或字段类型错误。
- * @note max_running 仅供 Model 按机器资源降低包并发。
+ * @note 机器并发由 Model 的原生 CLI 装配，不从 YAML 读取。
  * 心跳、期限、RPC 线程和会话、输入、结果、缓存、排队额度不能通过 YAML 覆盖。
  * 其他字段不读取；具体进程自行读取专属部署参数，最终配置由 PluginHostApp 接纳时校验。
  * 独立描述或检查命令在完成覆盖后自行调用 ValidatePluginProcessOptions。
  */
 PluginProcessOptions ReadPluginProcessOptions(
-    const YamlReader& reader, const std::filesystem::path& defaultPayloadDirectory = "data/cache"
+    const YamlReader& reader, const std::filesystem::path& defaultPayloadDirectory = "data/cache",
+    const std::string& defaultLogFile = {}
 );
 
 /** @brief 校验独立标量和固定端点；与发布容量的关系由宿主装配时验证。 */

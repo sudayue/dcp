@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -18,12 +17,13 @@
 namespace dcp::plugin {
 
 PluginProcessOptions ReadPluginProcessOptions(
-    const YamlReader& reader, const std::filesystem::path& defaultPayloadDirectory
+    const YamlReader& reader, const std::filesystem::path& defaultPayloadDirectory, const std::string& defaultLogFile
 )
 {
     PluginProcessOptions options;
     options.payloadDirectory = defaultPayloadDirectory;
     options.logging = log::LoadLogConfig(reader);
+    options.logFile = reader.GetOr<std::string>("log_file", defaultLogFile);
     options.listenEndpoint = reader.Get<std::string>("listen_endpoint");
     options.advertiseEndpoint = reader.Get<std::string>("advertise_endpoint");
     reader.Fill("platform_endpoint", options.platformEndpoint);
@@ -39,13 +39,6 @@ PluginProcessOptions ReadPluginProcessOptions(
         if (options.enabledOperations.empty()) {
             throw std::invalid_argument("enabled_operations 显式配置必须为非空操作子集");
         }
-    }
-    if (reader.Contains("max_running")) {
-        const auto number = reader.Get<std::int64_t>("max_running");
-        if (number < 0 || static_cast<std::uint64_t>(number) > std::numeric_limits<std::size_t>::max()) {
-            throw std::invalid_argument("max_running 必须为本平台支持的正整数");
-        }
-        options.maxRunning = static_cast<std::size_t>(number);
     }
     return options;
 }

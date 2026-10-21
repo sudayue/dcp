@@ -2,10 +2,8 @@
  * @brief 外部 Model 包的正式 v13 插件进程入口。
  */
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
 #include <iostream>
-#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -14,7 +12,6 @@
 #include <gflags/gflags.h>
 #include <nlohmann/json.hpp>
 
-#include "ModelContract.h"
 #include "ModelPackage.h"
 #include "ModelPlugin.h"
 #include "contracts/PluginContract.h"
@@ -39,17 +36,6 @@ DEFINE_string(payload_directory, "plugins/model/data/cache", "本实例临时载
 namespace {
 using dcp::plugin::ModelPackage;
 using nlohmann::json;
-
-std::optional<std::size_t> ReadLimit(std::int64_t value)
-{
-    if (value == -1) {
-        return std::nullopt;
-    }
-    if (value < 0 || static_cast<std::uint64_t>(value) > std::numeric_limits<std::size_t>::max()) {
-        throw std::invalid_argument("容量覆盖仅支持 -1 或本平台非负字节/数量范围");
-    }
-    return static_cast<std::size_t>(value);
-}
 
 json PackageDescription(const ModelPackage& package, const dcp::plugin::PluginIdentity& identity)
 {
@@ -105,18 +91,6 @@ std::unique_ptr<dcp::plugin::ModelPlugin> CreateModel(
     );
 }
 
-dcp::plugin::PluginProcessOptions ProcessOptions()
-{
-    dcp::plugin::PluginProcessOptions options;
-    options.payloadDirectory = FLAGS_payload_directory;
-    options.listenEndpoint = FLAGS_listen_endpoint;
-    options.advertiseEndpoint = FLAGS_advertise_endpoint;
-    options.platformEndpoint = FLAGS_platform_endpoint;
-    options.instanceName = FLAGS_instance_name;
-    options.maxRunning = ReadLimit(FLAGS_max_running);
-    return options;
-}
-
 int Run()
 {
     if (FLAGS_model_dir.empty() || FLAGS_plugin_db.empty() || (FLAGS_inspect && FLAGS_verify)) {
@@ -160,12 +134,22 @@ int Run()
                   << '\n';
         return 0;
     }
-    auto options = ProcessOptions();
-    return dcp::plugin::RunPluginProcess(
-        std::move(options),
-        [directory, database](std::string& failure) { return CreateModel(directory, database, failure); },
-        FLAGS_log_file
-    );
+    dcp::plugin::PluginProcessOptions options;
+    options.payloadDirectory = FLAGS_payload_directory;
+    options.listenEndpoint = FLAGS_listen_endpoint;
+    options.advertiseEndpoint = FLAGS_advertise_endpoint;
+    options.platformEndpoint = FLAGS_platform_endpoint;
+    options.instanceName = FLAGS_instance_name;
+    options.logFile = FLAGS_log_file;
+    if (FLAGS_max_running < -1) {
+        throw std::invalid_argument("max_running 仅支持 -1 继承包声明或正整数并发上限");
+    }
+    if (FLAGS_max_running >= 0) {
+        options.maxRunning = static_cast<std::size_t>(FLAGS_max_running);
+    }
+    return dcp::plugin::RunPluginProcess(std::move(options), [directory, database](std::string& failure) {
+        return CreateModel(directory, database, failure);
+    });
 }
 
 }  // namespace
