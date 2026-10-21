@@ -1,9 +1,13 @@
 #include <array>
+#include <chrono>
 #include <exception>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "AcousticHttpBridge.h"
 #include "DcpFastAcoustic.h"
@@ -14,6 +18,27 @@ int main(int argc, char** argv)
         return 2;
     }
     const std::string mode = argv[2];
+    if (mode == "capacity") {
+        constexpr std::size_t kCells = 4000000;
+        std::vector<double> field(kCells + 1, -999);
+        int depths = -7;
+        int ranges = -8;
+        try {
+            const auto code = DcpFastAcoustic(argv[1], field.data(), depths, ranges, 0);
+            if (code != 0 || depths != 1 || ranges != static_cast<int>(kCells) || field.back() != -999) {
+                return 1;
+            }
+            for (std::size_t index = 0; index < kCells; ++index) {
+                if (field[index] != 42.5) {
+                    return 1;
+                }
+            }
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
     if (mode == "bridge-timeout" || mode == "bridge-large") {
         std::ifstream file(argv[1]);
         acoustic_http_bridge::HttpRequestOptions options;
@@ -27,7 +52,7 @@ int main(int argc, char** argv)
         }
         return !response.transportOk && std::chrono::steady_clock::now() - started < std::chrono::seconds(1) ? 0 : 1;
     }
-    const bool failureExpected = std::string(argv[2]) == "failure";
+    const bool failureExpected = mode == "failure";
     const auto call = [&] {
         std::array<double, 8> field;
         field.fill(-999);
@@ -57,7 +82,7 @@ int main(int argc, char** argv)
             return true;
         }
     };
-    if (std::string(argv[2]) == "parallel") {
+    if (mode == "parallel") {
         std::array<int, 8> results{};
         std::vector<std::thread> threads;
         for (std::size_t index = 0; index < results.size(); ++index) {

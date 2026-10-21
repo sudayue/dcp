@@ -56,14 +56,14 @@ def checked(arguments, directory, timeout=20):
 
 
 def decode_field(body):
-    assert 32 <= len(body) <= 32 * 1024 * 1024
-    magic, version, size, nrz, nrr, threads, scalar, flags, payload = struct.unpack("<4sHHIIIHHQ", body[:32])
-    assert (magic, version, size, scalar, flags) == (b"BTL1", 1, 32, 1, 0)
-    assert nrz > 0 and nrr > 0 and 1 <= threads <= 8 and nrz * nrr <= 4000000
-    assert payload == nrz * nrr * 8 and len(body) == 32 + payload
-    values = struct.unpack(f"<{nrz * nrr}d", body[32:])
+    assert 12 <= len(body) <= 32 * 1024 * 1024
+    magic, nrz, nrr = struct.unpack_from("<4sII", body)
+    assert magic == b"BTL1"
+    assert nrz > 0 and nrr > 0 and nrz * nrr <= 4000000
+    assert len(body) == 12 + nrz * nrr * 8
+    values = struct.unpack(f"<{nrz * nrr}d", memoryview(body)[12:])
     assert all(math.isfinite(value) for value in values)
-    return {"NRz": nrz, "NRr": nrr, "NumThreads": threads, "TLout": values}
+    return {"NRz": nrz, "NRr": nrr, "TLout": values}
 
 
 def check_configuration(plugin, directory, config):
@@ -223,6 +223,22 @@ def run(args):
             return "\n".join((work / "acoustic.log").read_text(errors="replace")
                              for work in plugin_work if (work / "acoustic.log").exists())
 
+        def plugin_log_positions():
+            positions = {}
+            for work in plugin_work:
+                path = work / "acoustic.log"
+                positions[path] = path.stat().st_size if path.exists() else 0
+            return positions
+
+        def plugin_logs_after(positions):
+            additions = []
+            for path, offset in positions.items():
+                if path.exists():
+                    with path.open("rb") as stream:
+                        stream.seek(offset)
+                        additions.append(stream.read().decode(errors="replace"))
+            return "\n".join(additions)
+
         try:
             role = "combined" if args.topology == "combined" else "control"
             start("control", platform, platform_config(role, control_endpoint))
@@ -248,8 +264,10 @@ def run(args):
             discovery = json.loads(request(base, "/api/dcp/v4/plugins/dcp.acoustic")[2])
             assert discovery["releases"][0]["operations"] == [
                 {"name": OPERATION, "input_encoding": "json", "output_encoding": "binary"}]
+            baseline_log_positions = plugin_log_positions()
             _, baseline_bytes = solve(raw_input)
             baseline_field = decode_field(baseline_bytes)
+            wait(lambda: "requested_threads=1 actual_threads=1" in plugin_logs_after(baseline_log_positions))
             # 一个真实 TCP socket 上混合探针、目录和重复声学求解；不允许重连掩盖断连。
             with closing(HTTPConnection("127.0.0.1", http, timeout=5)) as persistent:
                 persistent.connect()
@@ -271,10 +289,11 @@ def run(args):
 
             assert baseline_field["NRz"] == physical["RecvDepth"]["NRz"]
             assert baseline_field["NRr"] == physical["RecvRange"]["NRr"]
-            assert baseline_field["NumThreads"] == 1
             if args.topology == "combined":
                 threaded = dict(physical, NumThreads=8)
-                assert decode_field(solve(json.dumps(threaded).encode())[1])["NumThreads"] == 2
+                threaded_log_positions = plugin_log_positions()
+                decode_field(solve(json.dumps(threaded).encode())[1])
+                wait(lambda: "requested_threads=8 actual_threads=2" in plugin_logs_after(threaded_log_positions))
             if args.topology == "multi_node":
                 assert len({path.name for path in snapshot_directories.values()}) == len(nodes), \
                     "相同展示名的不同 endpoint 必须派生不同快照子目录"
@@ -303,7 +322,7 @@ def run(args):
             for name in ("input_read_ms", "call_ms", "decode_ms", "total_ms"):
                 assert math.isfinite(consumed[name]) and consumed[name] >= 0
             assert consumed["input_bytes"] == len(raw_input) and consumed["result_bytes"] == len(baseline_bytes)
-            assert "job_id" not in consumed and "request_id" not in consumed
+            assert not any(name in consumed for name in ("job_id", "request_id", "NumThreads"))
             wait(lambda: plugin_logs().count("result_encode_ms=") > completed_before_consumer)
 
             expected_failure(b"{", 400, "invalid_argument")
@@ -324,7 +343,9 @@ def run(args):
             long_input["Angles"]["NumRays"] = 1000000
             long_body = json.dumps(long_input).encode()
             # 客户端不需要知道内部 Job ID；关闭仍在等待求解的连接由服务端取消。
-            existing_snapshots = {path for work in plugin_work for path in snapshot_directory(work).glob("input-*.json")}
+            existing_snapshots = {
+                path for work in plugin_work for path in snapshot_directory(work).glob("input-*.json")
+            }
             long_connection = socket.create_connection(("127.0.0.1", http), timeout=5)
             request_head = (f"POST {CALCULATE_PATH} HTTP/1.1\r\n"
                             f"Host: 127.0.0.1:{http}\r\nContent-Type: application/json\r\n"
@@ -346,8 +367,10 @@ def run(args):
             snapshot = wait(lambda: next((path for work in plugin_work
                 for path in snapshot_directory(work).glob("input-*.json") if path.read_bytes() == raw_input), None))
             assert snapshot.read_bytes() == raw_input, "异步快照必须保存原始 JSON 正文"
-            assert all(name in plugin_logs() for name in ("request_id=", "input_parse_ms=", "solve_ms=", "result_encode_ms=",
-                       "total_ms=", "input_bytes=", "result_bytes=", "requested_threads=", "actual_threads="))
+            assert all(name in plugin_logs() for name in (
+                "request_id=", "input_parse_ms=", "solve_ms=", "result_encode_ms=", "total_ms=", "input_bytes=",
+                "result_bytes=", "requested_threads=", "actual_threads="
+            ))
             # 所有路径属于本测试临时目录；阻断调试写入后计算仍使用收到的内存正文。
             for work in plugin_work:
                 snapshots = snapshot_directory(work)

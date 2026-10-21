@@ -19,29 +19,46 @@ def run_case(consumer, mode, root):
     path = root / mode
     path.mkdir()
     source, output = path / "request.json", path / "result.btl"
-    raw_input = b' { "NumThreads" : 1, "Boudnary" : {} }\n'
+    grid = {"valid_2x3": (2, 3), "valid_3x5": (3, 5), "swapped_grid": (2, 3),
+            "max_cells": (4000000, 1)}.get(mode, (1, 1))
+    physical = {"NumThreads": 1, "Boudnary": {},
+                "RecvDepth": {"NRz": grid[0]}, "RecvRange": {"NRr": grid[1]}}
+    if mode == "valid_arrays":
+        physical.update(RecvDepth=[10], RecvRange=[100])
+    raw_input = (" " + json.dumps(physical) + "\n").encode()
     if mode == "input_nonfinite":
         raw_input = b'{"frequency":NaN}'
     elif mode == "input_overflow":
         raw_input = b'{"frequency":1e400}'
+    elif mode == "invalid_input_grid":
+        physical["RecvDepth"]["NRz"] = 0
+        raw_input = json.dumps(physical).encode()
     source.write_bytes(raw_input)
+    previous_result = "保留已有结果".encode()
+    output.write_bytes(previous_result)
     state = {"paths": [], "body": None}
-    field = struct.pack("<4sHHIIIHHQd", b"BTL1", 1, 32, 1, 1, 1, 1, 0, 8, 42.5)
-    if mode == "bad_wire":
-        field = field[:22] + b"\x01\x00" + field[24:]
-    elif mode == "nonfinite":
-        field = field[:32] + struct.pack("<d", float("inf"))
+    field = struct.pack("<4sII", b"BTL1", *grid) + struct.pack("<d", 42.5) * (grid[0] * grid[1])
+    if mode == "old_header":
+        field = struct.pack("<4sHHIIIHHQd", b"BTL1", 1, 32, 1, 1, 1, 1, 0, 8, 42.5)
+    elif mode == "short_header":
+        field = field[:11]
+    elif mode in ("nan", "positive_infinity", "negative_infinity"):
+        value = {"nan": float("nan"), "positive_infinity": float("inf"),
+                 "negative_infinity": -float("inf")}[mode]
+        field = field[:12] + struct.pack("<d", value)
     elif mode == "truncated":
         field = field[:-1]
-    elif mode == "invalid_threads":
-        field = field[:16] + struct.pack("<I", 9) + field[20:]
     elif mode == "oversized_grid":
-        field = field[:8] + struct.pack("<II", 2001, 2001) + field[16:]
+        field = struct.pack("<4sII", b"BTL1", 2001, 2001) + field[12:]
+    elif mode == "over_max_cells":
+        field = struct.pack("<4sII", b"BTL1", 4000001, 1) + field[12:]
+    elif mode == "extreme_dimensions":
+        field = struct.pack("<4sII", b"BTL1", 0xffffffff, 0xffffffff) + field[12:]
+    elif mode == "swapped_grid":
+        field = struct.pack("<4sII", b"BTL1", 3, 2) + field[12:]
     malformed_wire = {
-        "bad_magic": (0, b"OTHER"[:4]), "bad_version": (4, struct.pack("<H", 2)),
-        "bad_header_size": (6, struct.pack("<H", 31)), "zero_depth": (8, struct.pack("<I", 0)),
-        "zero_range": (12, struct.pack("<I", 0)), "zero_threads": (16, struct.pack("<I", 0)),
-        "bad_scalar": (20, struct.pack("<H", 2)), "wrong_payload": (24, struct.pack("<Q", 16)),
+        "bad_magic": (0, b"BAD!"), "zero_depth": (4, struct.pack("<I", 0)),
+        "zero_range": (8, struct.pack("<I", 0)),
     }
     if mode in malformed_wire:
         offset, replacement = malformed_wire[mode]
@@ -127,26 +144,31 @@ def run_case(consumer, mode, root):
     try:
         started = time.monotonic()
         timeout_ms = "200" if mode in ("slow_headers", "slow_body") else "2000"
+        if mode == "max_cells":
+            timeout_ms = "10000"
         result = subprocess.run([sys.executable, "-I", "-S", str(consumer),
             "--endpoint", f"http://127.0.0.1:{server.server_port}",
             "--input", str(source), "--output", str(output), "--timeout-ms", timeout_ms],
-            capture_output=True, text=True, timeout=5, check=False)
+            capture_output=True, text=True, timeout=15 if mode == "max_cells" else 5, check=False)
         elapsed = time.monotonic() - started
-        if mode in ("input_nonfinite", "input_overflow"):
+        if mode in ("input_nonfinite", "input_overflow", "invalid_input_grid"):
             assert state["body"] is None and not state["paths"], (mode, state)
         else:
             assert state["body"] == raw_input and state["paths"] == [("POST", POST_PATH)], (mode, state)
-        if mode == "valid":
+        if mode in ("valid", "valid_2x3", "valid_3x5", "valid_arrays", "max_cells"):
             assert result.returncode == 0, (result.stdout, result.stderr)
             assert output.read_bytes() == field
             summary = json.loads(result.stdout)
-            assert (summary["NRz"], summary["NRr"], summary["NumThreads"]) == (1, 1, 1)
+            assert (summary["NRz"], summary["NRr"]) == grid
+            assert "NumThreads" not in summary
+            if mode == "valid_3x5":
+                assert len(field) == 132
             assert all(math.isfinite(summary[key]) and summary[key] >= 0 for key in
                        ("input_read_ms", "call_ms", "decode_ms", "total_ms"))
             assert not any(key in summary for key in ("job_id", "request_id", "submit_ms", "wait_ms", "download_ms"))
         else:
             assert result.returncode == 1 and json.loads(result.stderr)["error"], (mode, result.stdout, result.stderr)
-            assert not output.exists(), mode
+            assert output.read_bytes() == previous_result, mode
             if mode in ("slow_headers", "slow_body"):
                 assert elapsed < 1.2 and "超时" in json.loads(result.stderr)["error"], (mode, elapsed, result.stderr)
     finally:
@@ -160,13 +182,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--consumer", type=Path, required=True)
     args = parser.parse_args()
-    cases = ("valid", "bad_magic", "bad_version", "bad_header_size", "zero_depth", "zero_range", "zero_threads",
-             "bad_scalar", "wrong_payload", "trailing_body", "missing_length", "invalid_length", "duplicate_length",
-             "duplicate_media", "short_body", "bad_wire", "nonfinite", "truncated", "invalid_threads", "oversized_grid",
+    cases = ("valid", "valid_2x3", "valid_3x5", "valid_arrays", "max_cells", "bad_magic", "short_header", "old_header",
+             "zero_depth", "zero_range", "swapped_grid", "trailing_body", "missing_length", "invalid_length",
+             "duplicate_length", "duplicate_media", "short_body", "nan", "positive_infinity", "negative_infinity",
+             "truncated", "oversized_grid", "over_max_cells", "extreme_dimensions",
              "wrong_media", "oversized_result", "oversized_error", "invalid_argument", "not_found",
              "execution_failed", "unavailable", "server_timeout",
              "slow_headers", "slow_body", "lost_response", "redirect", "oversized_chunked", "obsolete_acceptance",
-             "input_nonfinite", "input_overflow")
+             "input_nonfinite", "input_overflow", "invalid_input_grid")
     with tempfile.TemporaryDirectory(prefix="dcp-http-consumer-contract-") as directory:
         for case in cases:
             run_case(args.consumer.resolve(), case, Path(directory))

@@ -37,7 +37,15 @@ constexpr std::size_t kMaxInputBytes = 60 * 1024 * 1024;
 constexpr std::size_t kMaxResultBytes = 32 * 1024 * 1024;
 constexpr std::size_t kMaxWorkBytes = 256 * 1024 * 1024;
 constexpr std::size_t kMaxFieldCells = 4000000;
-constexpr std::size_t kFieldHeaderSize = 32;
+constexpr std::string_view kFieldMagic = "BTL1";
+// BTL1 头只包含格式标识和两个维度；正文为深度主序的小端 binary64，不使用 C++ 对象布局序列化。
+constexpr std::size_t kDepthCountOffset = kFieldMagic.size();
+constexpr std::size_t kRangeCountOffset = kDepthCountOffset + sizeof(std::uint32_t);
+constexpr std::size_t kFieldHeaderSize = kRangeCountOffset + sizeof(std::uint32_t);
+constexpr std::size_t kScalarSize = sizeof(double);
+// 编译时分别检查本机 double 的宽度和浮点表示，避免 sizeof 改变线上合同。
+static_assert(sizeof(double) == sizeof(std::uint64_t), "BTL1：double 必须为 64 位");
+static_assert(std::numeric_limits<double>::is_iec559, "BTL1：double 必须采用 IEEE754 浮点表示");
 
 plugin::InputSnapshotOptions MakeSnapshotOptions(const Configuration& configuration)
 {
@@ -50,39 +58,28 @@ plugin::InputSnapshotOptions MakeSnapshotOptions(const Configuration& configurat
     return options;
 }
 
-constexpr std::uint16_t kWireVersion = 1;
-constexpr std::uint16_t kScalarBinary64 = 1;
-constexpr std::size_t kScalarSize = 8;
-// BTL1 固定小端头布局；保留字段按线上合同写零，不使用 C++ 对象布局序列化。
-constexpr std::size_t kMagicOffset = 0;
-constexpr std::size_t kMagicSize = 4;
-constexpr std::size_t kWireVersionOffset = 4;
-constexpr std::size_t kHeaderSizeOffset = 6;
-constexpr std::size_t kDepthCountOffset = 8;
-constexpr std::size_t kRangeCountOffset = 12;
-constexpr std::size_t kThreadCountOffset = 16;
-constexpr std::size_t kScalarTypeOffset = 20;
-constexpr std::size_t kFlagsOffset = 22;
-constexpr std::size_t kPayloadSizeOffset = 24;
-constexpr std::size_t kUint16Size = 2;
-constexpr std::size_t kUint32Size = 4;
-constexpr std::size_t kUint64Size = 8;
-static_assert(
-    sizeof(double) == kScalarSize && std::numeric_limits<double>::is_iec559, "BTL1 需要 IEEE754 binary64 double"
-);
-
-void WriteUnsigned(std::string& bytes, std::size_t offset, std::uint64_t value, std::size_t width)
+void WriteUint32LittleEndian(std::string& bytes, std::size_t offset, std::uint32_t value)
 {
-    for (std::size_t index = 0; index < width; ++index) {
+    for (std::size_t index = 0; index < sizeof(value); ++index) {
         bytes[offset + index] = static_cast<char>(value & 0xffU);
         value >>= 8U;
+    }
+}
+
+void WriteBinary64LittleEndian(std::string& bytes, std::size_t offset, double value)
+{
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, kScalarSize);
+    for (std::size_t index = 0; index < kScalarSize; ++index) {
+        bytes[offset + index] = static_cast<char>(bits & 0xffU);
+        bits >>= 8U;
     }
 }
 
 ExecutorOutcome EncodeResult(const FastAcousticLocalResult& result, std::size_t maxBytes)
 {
     if (result.NRz == 0 || result.NRr == 0 || result.NumThreads == 0) {
-        return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "BTL1 维度及实际线程数必须为正");
+        return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "原核维度及实际线程数必须为正");
     }
     const auto cells = static_cast<std::uint64_t>(result.NRz) * result.NRr;
     if (cells > kMaxFieldCells) {
@@ -92,28 +89,18 @@ ExecutorOutcome EncodeResult(const FastAcousticLocalResult& result, std::size_t 
     if (totalBytes > std::min(maxBytes, kMaxResultBytes)) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "BTL1 完整正文超过结果字节额度");
     }
-    if (result.TLout.size() != (totalBytes - kFieldHeaderSize) / kScalarSize) {
+    if (result.TLout.size() != cells) {
         return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "BTL1 TLout 长度与网格维度不一致");
     }
     if (!std::all_of(result.TLout.begin(), result.TLout.end(), [](double value) { return std::isfinite(value); })) {
         return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "BTL1 TLout 含非有限数值");
     }
     std::string bytes(totalBytes, '\0');
-    bytes.replace(kMagicOffset, kMagicSize, "BTL1");
-    WriteUnsigned(bytes, kWireVersionOffset, kWireVersion, kUint16Size);
-    WriteUnsigned(bytes, kHeaderSizeOffset, kFieldHeaderSize, kUint16Size);
-    WriteUnsigned(bytes, kDepthCountOffset, result.NRz, kUint32Size);
-    WriteUnsigned(bytes, kRangeCountOffset, result.NRr, kUint32Size);
-    WriteUnsigned(bytes, kThreadCountOffset, result.NumThreads, kUint32Size);
-    WriteUnsigned(bytes, kScalarTypeOffset, kScalarBinary64, kUint16Size);
-    constexpr std::uint16_t kReservedFlags = 0;
-    WriteUnsigned(bytes, kFlagsOffset, kReservedFlags, kUint16Size);
-    const auto payloadBytes = totalBytes - kFieldHeaderSize;
-    WriteUnsigned(bytes, kPayloadSizeOffset, payloadBytes, kUint64Size);
+    bytes.replace(0, kFieldMagic.size(), kFieldMagic);
+    WriteUint32LittleEndian(bytes, kDepthCountOffset, result.NRz);
+    WriteUint32LittleEndian(bytes, kRangeCountOffset, result.NRr);
     for (std::size_t index = 0; index < result.TLout.size(); ++index) {
-        std::uint64_t bits = 0;
-        std::memcpy(&bits, &result.TLout[index], kScalarSize);
-        WriteUnsigned(bytes, kFieldHeaderSize + index * kScalarSize, bits, kScalarSize);
+        WriteBinary64LittleEndian(bytes, kFieldHeaderSize + index * kScalarSize, result.TLout[index]);
     }
     return ExecutorOutcome::Succeeded(std::move(bytes));
 }
@@ -242,7 +229,7 @@ struct Timings
     std::uint32_t requestedThreads = 1;
     std::uint32_t actualThreads = 0;
     Stage activeStage = Stage::kNone;
-    std::chrono::steady_clock::time_point stageStarted{};
+    std::chrono::steady_clock::time_point stageStarted = started;
 
     void Start(Stage stage)
     {

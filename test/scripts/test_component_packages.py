@@ -10,6 +10,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import tarfile
@@ -102,10 +103,11 @@ def check_acoustic_result(consumer, base, temporary, label):
     prepared = json.loads(request_file.read_text())
     assert result["NRz"] == prepared["RecvDepth"]["NRz"]
     assert result["NRr"] == prepared["RecvRange"]["NRr"]
-    assert result["NumThreads"] == 1
-    assert output.read_bytes().startswith(b"BTL1")
-    assert output.stat().st_size == 32 + result["NRz"] * result["NRr"] * 8
-    return output.read_bytes()
+    assert "NumThreads" not in result
+    body = output.read_bytes()
+    assert len(body) == 12 + result["NRz"] * result["NRr"] * 8
+    assert struct.unpack_from("<4sII", body) == (b"BTL1", result["NRz"], result["NRr"])
+    return body
 
 
 def process_alive(record):

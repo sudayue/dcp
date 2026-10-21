@@ -407,6 +407,9 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。
 `POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，Content-Type 为 application/json。
 正文直接为原 FastAcoustic 物理 JSON；一个水平方位返回完整二维 TL。原 CalTL 负责环境、观测和业务合成。
 成功响应正文为 application/octet-stream、BTL1 v1，详细格式见 [协议说明](prepared-field-protocol.md)。
+BTL1 为 12 字节固定头（标识、深度数、距离数）和小端 binary64 TL 数组，单位 dB，按深度主序排列。
+完整长度为 `12 + NRz × NRr × 8`，默认 3 × 5 网格为 132 字节；实际线程数在服务端日志中记录，不进入响应。
+当前尚未发布，BTL1 v1 原地采用此布局，消费者不接纳旧 32 字节头。
 一次同步 POST 直接返回完整 BTL1，失败使用第4节错误合同，不提供状态/下载/取消接口或业务响应头。
 非法物理参数在同次响应返回400，完整发布后的200才表示计算成功。
 

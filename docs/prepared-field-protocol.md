@@ -1,6 +1,6 @@
 # 已准备 Bellhop 断面协议 v1
 
-注册操作：`dcp.acoustic/calculate`，Compute，JSON → Binary。
+注册操作：`dcp.acoustic/calculate`，JSON → Binary。
 HTTP 入口为 `POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，只需一次同步调用；服务端等待完整结果发布，成功返回 200 和 BTL1 响应正文。
 不返回 202，不需要查询、下载或取消接口；旧 `/api/dcp/v4/jobs/*` 路径返回 404。
 输入正文为原 fastAfModel 物理 JSON，不包装 plan/task，不更名 `Boudnary` 等原字段。
@@ -19,25 +19,24 @@ TL 模式为 Coherent、Incoherent、SemiCoherent；不支持的模型和事件�
 ## 成功结果
 
 `Content-Type: application/octet-stream`；正文直接为 BTL1，不包装 JSON，不添加 DCP-* 响应头。
-标准 Content-Length 标识完整正文长度，调用端核对 HTTP 长度与 BTL1 自身的网格和载荷长度。
-头部与标量均为小端；32 字节头后连续存放 IEEE754 binary64。
+标准 Content-Length 标识完整正文长度，调用端根据 BTL1 网格计算预期长度，并核对实际收到的完整字节数。
+头部与标量均为小端；12 字节头后连续存放 IEEE754 binary64，单位为 dB。
 
 | 偏移 | 名称 | 类型和含义 |
 | ---: | --- | --- |
 | 0 | Magic | 四字节 ASCII BTL1 |
-| 4 | Version | uint16，1 |
-| 6 | HeaderSize | uint16，32 |
-| 8 | NRz | uint32，深度数量 |
-| 12 | NRr | uint32，距离数量 |
-| 16 | NumThreads | uint32，实际线程数 1–8 |
-| 20 | ScalarFormat | uint16，1＝IEEE754 binary64 |
-| 22 | Flags | uint16，0 |
-| 24 | PayloadBytes | uint64，NRz × NRr × 8 |
-| 32 | TLout | double64，索引 depthIndex × NRr + rangeIndex |
+| 4 | NRz | uint32，深度数量 |
+| 8 | NRr | uint32，距离数量 |
+| 12 | TLout | binary64，索引 depthIndex × NRr + rangeIndex |
 
+BTL1 标识同时确定固定头长、标量编码和排列，完整正文长度为 `12 + NRz × NRr × 8`；默认 3 × 5 网格为 132 字节。
+不传输独立版本、头长、标量类型、flags、载荷长度或实际线程数。实际线程数只通过服务端执行日志记录，
+输入 NumThreads 仍受实例和运行配额限幅。
 距离/深度轴来自请求，结果不重复传输。不能使用 C++ struct 内存布局作为线上格式。
-解码先检查版本、头长、类型、flags、正维度、线程数、乘法溢出、额度及精确正文长度。
-所有 TL 必须有限；截断、尾随字节和未知格式拒绝。客户端确认网格和缓冲容量后才能交付数组。
+解码先检查最小头长与标识，再确认两个维度为正且乘积不超过 400 万；通过容量检查后才计算长度和分配数组。
+实际正文长度必须精确匹配；已有请求网格上下文的消费者逐维核对，不能只比较维度乘积。
+所有 TL 必须有限；截断、尾随字节和未知格式拒绝。全部校验成功后才能交付数组或替换输出文件。
+本协议尚未发布，BTL1 v1 原地采用上述布局；旧 32 字节头不再接纳，不提供双格式兼容。
 请求与发布/实例关联沿用现有 DCP 元数据，不向物理 JSON 或 BTL1 头加入任务身份或计时。
 
 ## 失败与耗时
@@ -53,6 +52,6 @@ HTTP 请求包含服务端等待，不能称为纯网络耗时；不跨机器时
 
 ## 交付边界
 
-当前 DCP 使用 HTTP v4、公共 RPC v10（新增 BINARY=3）和 BTL1 v1。
+当前 DCP 使用 HTTP v4、公共 RPC v13 和 BTL1 v1。
 不提供客户端 SDK 或声学业务 protobuf。旧完整业务协议及 solve_section 已退出新生产接口，不能混用请求正文。
 Global 正式接入属于后续阶段；原核在 resources/fastaf 直接维护，C++ HTTP 适配示例在 examples/FastAcoustic。

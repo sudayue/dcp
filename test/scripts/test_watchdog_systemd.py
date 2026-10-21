@@ -89,13 +89,14 @@ def acoustic_calculate(prefix, request):
         assert response.headers.get_all("Content-Length") == [str(len(body))], response.headers
         assert response.headers["Content-Type"] == "application/octet-stream", response.headers
         assert not any(name.lower().startswith("dcp-") for name in response.headers), response.headers
-    assert 32 <= len(body) <= 32 * 1024 * 1024, len(body)
-    magic, version, size, nrz, nrr, threads, scalar, flags, payload = struct.unpack("<4sHHIIIHHQ", body[:32])
-    assert (magic, version, size, scalar, flags) == (b"BTL1", 1, 32, 1, 0)
+    assert 12 <= len(body) <= 32 * 1024 * 1024, len(body)
+    magic, nrz, nrr = struct.unpack_from("<4sII", body)
+    assert magic == b"BTL1", magic
     physical = json.loads(request.read_bytes())
-    assert (nrz, nrr, threads) == (physical["RecvDepth"]["NRz"], physical["RecvRange"]["NRr"], 1)
-    assert payload == nrz * nrr * 8 and len(body) == 32 + payload
-    assert all(math.isfinite(value) for (value,) in struct.iter_unpack("<d", body[32:]))
+    assert (nrz, nrr) == (physical["RecvDepth"]["NRz"], physical["RecvRange"]["NRr"])
+    assert nrz > 0 and nrr > 0 and nrz * nrr <= 4000000
+    assert len(body) == 12 + nrz * nrr * 8
+    assert all(math.isfinite(value) for (value,) in struct.iter_unpack("<d", memoryview(body)[12:]))
     output = prefix / "systemd-consumer.btl"
     output.write_bytes(body)
     return {"bytes": len(body), "nrz": nrz, "nrr": nrr, "sha256": hashlib.sha256(body).hexdigest()}

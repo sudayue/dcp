@@ -1,4 +1,3 @@
-#include <array>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -6,16 +5,32 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "FastAcoustic.h"
 #include "ThreadPool.h"
 
 namespace {
-void WriteLittleEndian(std::ostream& output, std::uint64_t value, int width)
+constexpr std::string_view kFieldMagic = "BTL1";
+static_assert(sizeof(double) == sizeof(std::uint64_t), "BTL1：double 必须为 64 位");
+static_assert(std::numeric_limits<double>::is_iec559, "BTL1：double 必须采用 IEEE754 浮点表示");
+
+void WriteUint32LittleEndian(std::ostream& output, std::uint32_t value)
 {
-    for (int index = 0; index < width; ++index) {
+    for (std::size_t index = 0; index < sizeof(value); ++index) {
         output.put(static_cast<char>(value & 0xffU));
         value >>= 8U;
+    }
+}
+
+void WriteBinary64LittleEndian(std::ostream& output, double value)
+{
+    // 参考工具独立编码 binary64，不复用插件编码器，保留按位数值比较的独立性。
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    for (std::size_t index = 0; index < sizeof(bits); ++index) {
+        output.put(static_cast<char>(bits & 0xffU));
+        bits >>= 8U;
     }
 }
 }  // namespace
@@ -40,20 +55,11 @@ int main(int argc, char** argv)
             return 1;
         }
         std::ofstream output(argv[2], std::ios::binary);
-        output.write("BTL1", 4);
-        WriteLittleEndian(output, 1, 2);
-        WriteLittleEndian(output, 32, 2);
-        WriteLittleEndian(output, field.NRz, 4);
-        WriteLittleEndian(output, field.NRr, 4);
-        WriteLittleEndian(output, field.NumThreads, 4);
-        WriteLittleEndian(output, 1, 2);
-        WriteLittleEndian(output, 0, 2);
-        WriteLittleEndian(output, field.TLout.size() * 8U, 8);
-        static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
+        output.write(kFieldMagic.data(), kFieldMagic.size());
+        WriteUint32LittleEndian(output, field.NRz);
+        WriteUint32LittleEndian(output, field.NRr);
         for (double value : field.TLout) {
-            std::uint64_t bits = 0;
-            std::memcpy(&bits, &value, sizeof(bits));
-            WriteLittleEndian(output, bits, 8);
+            WriteBinary64LittleEndian(output, value);
         }
         if (!output) {
             throw std::runtime_error("写入原核参考结果失败");

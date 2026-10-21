@@ -42,7 +42,7 @@ using execution_contract::PayloadEncoding;
 using plugin::ExecutionRequest;
 using plugin::PluginExecutionContext;
 
-constexpr std::size_t kFieldHeaderSize = 32;
+constexpr std::size_t kFieldHeaderSize = 12;
 
 class FastAcousticPluginTest : public ::testing::Test
 {
@@ -114,10 +114,19 @@ protected:
     std::unique_ptr<plugin::PluginRuntime> m_runtime;
 };
 
-std::uint64_t ReadUnsigned(std::string_view bytes, std::size_t offset, std::size_t width)
+std::uint32_t ReadUint32LittleEndian(std::string_view bytes, std::size_t offset)
+{
+    std::uint32_t value = 0;
+    for (std::size_t index = 0; index < sizeof(value); ++index) {
+        value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[offset + index])) << (index * 8);
+    }
+    return value;
+}
+
+std::uint64_t ReadUint64LittleEndian(std::string_view bytes, std::size_t offset)
 {
     std::uint64_t value = 0;
-    for (std::size_t index = 0; index < width; ++index) {
+    for (std::size_t index = 0; index < sizeof(value); ++index) {
         value |= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[offset + index])) << (index * 8);
     }
     return value;
@@ -126,16 +135,12 @@ std::uint64_t ReadUnsigned(std::string_view bytes, std::size_t offset, std::size
 void ExpectHeader(std::string_view bytes, const FastAcousticLocalResult& expected)
 {
     ASSERT_EQ(bytes.size(), kFieldHeaderSize + expected.TLout.size() * 8);
-    const std::array<unsigned char, 8> prefix{'B', 'T', 'L', '1', 1, 0, 32, 0};
+    const std::array<unsigned char, 4> prefix{'B', 'T', 'L', '1'};
     for (std::size_t index = 0; index < prefix.size(); ++index) {
         EXPECT_EQ(static_cast<unsigned char>(bytes[index]), prefix[index]);
     }
-    EXPECT_EQ(ReadUnsigned(bytes, 8, 4), expected.NRz);
-    EXPECT_EQ(ReadUnsigned(bytes, 12, 4), expected.NRr);
-    EXPECT_EQ(ReadUnsigned(bytes, 16, 4), expected.NumThreads);
-    EXPECT_EQ(ReadUnsigned(bytes, 20, 2), 1U);
-    EXPECT_EQ(ReadUnsigned(bytes, 22, 2), 0U);
-    EXPECT_EQ(ReadUnsigned(bytes, 24, 8), expected.TLout.size() * 8);
+    EXPECT_EQ(ReadUint32LittleEndian(bytes, 4), expected.NRz);
+    EXPECT_EQ(ReadUint32LittleEndian(bytes, 8), expected.NRr);
 }
 
 nlohmann::json ReadFixture()
@@ -154,10 +159,7 @@ ExecutionRequest MakeRequest(std::string body)
 
 double ReadFieldValue(std::string_view bytes, std::size_t offset)
 {
-    std::uint64_t bits = 0;
-    for (std::size_t index = 0; index < sizeof(bits); ++index) {
-        bits |= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[offset + index])) << (index * 8);
-    }
+    const auto bits = ReadUint64LittleEndian(bytes, offset);
     double value;
     std::memcpy(&value, &bits, sizeof(value));
     return value;
@@ -183,6 +185,35 @@ TEST_F(FastAcousticPluginTest, UsesProjectVersionAsReleaseVersion)
     EXPECT_FALSE(descriptor.Validate());
     EXPECT_EQ(descriptor.release.pluginId, "dcp.acoustic");
     EXPECT_EQ(descriptor.release.version, DCP_FAST_ACOUSTIC_PLUGIN_VERSION);
+}
+
+TEST_F(FastAcousticPluginTest, EncodesIndependentTwelveByteHeadersForSmallGrids)
+{
+    const std::array<std::pair<std::uint32_t, std::uint32_t>, 3> grids{{{1, 1}, {2, 3}, {3, 5}}};
+    for (const auto& [depthCount, rangeCount] : grids) {
+        SCOPED_TRACE(std::to_string(depthCount) + "x" + std::to_string(rangeCount));
+        auto input = ReadFixture();
+        input["RecvDepth"] = nlohmann::json::array();
+        input["RecvRange"] = nlohmann::json::array();
+        for (std::uint32_t index = 0; index < depthCount; ++index) {
+            input["RecvDepth"].push_back(20.0 + 10.0 * index);
+        }
+        for (std::uint32_t index = 0; index < rangeCount; ++index) {
+            input["RecvRange"].push_back(100.0 + 100.0 * index);
+        }
+        auto outcome = m_plugin->Execute(MakeRequest(input.dump()), {});
+        ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+        const auto bytes = std::move(outcome).TakeResultData();
+        ASSERT_EQ(bytes.size(), 12U + depthCount * rangeCount * 8U);
+        // 独立字节期望固定小网格的线上布局，不从生产布局常量或编码器生成。
+        const std::array<unsigned char, 12> expected{
+            'B', 'T', 'L', '1', static_cast<unsigned char>(depthCount), 0, 0, 0, static_cast<unsigned char>(rangeCount),
+            0,   0,   0
+        };
+        for (std::size_t index = 0; index < expected.size(); ++index) {
+            EXPECT_EQ(static_cast<unsigned char>(bytes[index]), expected[index]) << index;
+        }
+    }
 }
 
 TEST_F(FastAcousticPluginTest, RejectsMalformedAndUnsupportedPhysicalMode)
@@ -363,7 +394,7 @@ TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumerics
                     if (threads == 1) {
                         std::uint64_t bits = 0;
                         std::memcpy(&bits, &expected.TLout[index], sizeof(bits));
-                        EXPECT_EQ(ReadUnsigned(encoded, offset, 8), bits) << index;
+                        EXPECT_EQ(ReadUint64LittleEndian(encoded, offset), bits) << index;
                     } else {
                         const auto value = ReadFieldValue(encoded, offset);
                         EXPECT_TRUE(std::isfinite(value));
@@ -466,19 +497,58 @@ TEST_F(FastAcousticPluginTest, ClosedResourcesRequireANewPluginGeneration)
 
 TEST_F(FastAcousticPluginTest, RestrictsRequestedThreadsToInstanceAndRuntimeBudgets)
 {
+    std::ostringstream captured;
+    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(captured);
+    auto logger = std::make_shared<spdlog::logger>("thread-budget-test", sink);
+    const auto previous = spdlog::default_logger();
+    // 日志流被 sink 借用；后台资源退出后才恢复 logger 并读取本次执行记录。
+    test::ScopeExit restoreLogger([&] {
+        test::RequireTestDrain(
+            m_plugin->DrainResourcesUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+            "线程配额日志捕获期间的声学插件后台资源"
+        );
+        spdlog::set_default_logger(previous);
+    });
+    spdlog::set_default_logger(logger);
     auto input = ReadFixture();
     input["NumThreads"] = 8;
     PluginExecutionContext context;
     for (const auto allowed : {1U, 2U, 8U}) {
         context.allowedThreads = allowed;
-        auto outcome = m_plugin->Execute(MakeRequest(input.dump()), context);
+        auto request = MakeRequest(input.dump());
+        request.requestId = "thread-budget-" + std::to_string(allowed);
+        auto outcome = m_plugin->Execute(request, context);
         ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
         const auto bytes = std::move(outcome).TakeResultData();
-        ASSERT_GE(bytes.size(), kFieldHeaderSize);
-        EXPECT_EQ(ReadUnsigned(bytes, 16, 4), std::min(allowed, 2U));
+        EXPECT_EQ(bytes.size(), 132U);
     }
     context.allowedThreads = 0;
-    EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
+    auto request = MakeRequest(input.dump());
+    request.requestId = "thread-budget-zero";
+    EXPECT_EQ(m_plugin->Execute(request, context).Code(), ExecutionCode::kUnavailable);
+    restoreLogger.Run();
+    const auto text = captured.str();
+    for (const auto allowed : {1U, 2U, 8U}) {
+        SCOPED_TRACE(allowed);
+        const auto marker = "request_id=thread-budget-" + std::to_string(allowed) + " ";
+        std::istringstream lines(text);
+        std::string executionLine;
+        for (std::string line; std::getline(lines, line);) {
+            if (line.find(marker) != std::string::npos && line.find("Bellhop 断面耗时：") != std::string::npos) {
+                executionLine = std::move(line);
+                break;
+            }
+        }
+        ASSERT_FALSE(executionLine.empty()) << marker;
+        EXPECT_NE(executionLine.find("requested_threads=8 "), std::string::npos);
+        constexpr std::string_view kActualThreadsField = "actual_threads=";
+        const auto actualThreadsOffset = executionLine.find(kActualThreadsField);
+        ASSERT_NE(actualThreadsOffset, std::string::npos);
+        EXPECT_EQ(
+            executionLine.substr(actualThreadsOffset),
+            std::string(kActualThreadsField) + std::to_string(std::min(allowed, 2U))
+        );
+    }
 }
 
 }  // namespace

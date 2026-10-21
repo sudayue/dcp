@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 METADATA_BYTES = 64 * 1024
 INPUT_BYTES = 60 * 1024 * 1024
 RESULT_BYTES = 32 * 1024 * 1024
-HEADER_BYTES = 32
+FIELD_HEADER = struct.Struct("<4sII")
 MAX_CELLS = 4000000
 CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 
@@ -117,31 +117,50 @@ def read_input(path):
         body = stream.read(INPUT_BYTES + 1)
     if not body or len(body) > INPUT_BYTES:
         raise ValueError("输入 JSON 文件为空或超过 60 MiB")
-    parse_json(body)
-    return body
+    physical = parse_json(body)
+    if not isinstance(physical, dict):
+        raise ValueError("物理 JSON 根节点必须为对象")
+    counts = []
+    for axis, count_name in (("RecvDepth", "NRz"), ("RecvRange", "NRr")):
+        values = physical.get(axis)
+        if isinstance(values, list):
+            count = len(values)
+        elif isinstance(values, dict):
+            count = values.get(count_name)
+        else:
+            raise ValueError(f"{axis} 必须为接收坐标数组或网格对象")
+        if type(count) is not int or not 1 <= count <= MAX_CELLS:
+            raise ValueError(f"{axis} 网格数量必须在 1 至 {MAX_CELLS} 范围内")
+        counts.append(count)
+    if counts[0] * counts[1] > MAX_CELLS:
+        raise ValueError("请求 TL 网格超过 4000000 个值")
+    return body, tuple(counts)
 
 
-def decode_field(body, deadline):
-    if not HEADER_BYTES <= len(body) <= RESULT_BYTES:
-        raise ValueError("BTL1 头不完整或容量无效")
-    magic, version, header_bytes, nrz, nrr, threads, scalar_type, flags, payload_bytes = struct.unpack_from(
-        "<4sHHIIIHHQ", body
-    )
-    if (magic, version, header_bytes, scalar_type, flags) != (b"BTL1", 1, HEADER_BYTES, 1, 0):
-        raise ValueError("BTL1 头不支持")
+def decode_field(body, deadline, expected_grid):
+    if len(body) < FIELD_HEADER.size:
+        raise ValueError("BTL1 头不完整")
+    if len(body) > RESULT_BYTES:
+        raise ValueError("BTL1 正文超过结果额度")
+    magic, nrz, nrr = FIELD_HEADER.unpack_from(body)
+    if magic != b"BTL1":
+        raise ValueError("BTL1 格式标识无效")
     cells = nrz * nrr
-    if not nrz or not nrr or not 1 <= threads <= 8 or cells > MAX_CELLS:
-        raise ValueError("BTL1 网格、线程数或完整场长度无效")
-    expected_payload_bytes = cells * 8
-    if payload_bytes != expected_payload_bytes or len(body) != header_bytes + payload_bytes:
-        raise ValueError("BTL1 网格、线程数或完整场长度无效")
-    for index, (value,) in enumerate(struct.iter_unpack("<d", memoryview(body)[HEADER_BYTES:])):
+    if not nrz or not nrr:
+        raise ValueError("BTL1 网格维度必须为正")
+    if cells > MAX_CELLS:
+        raise ValueError("BTL1 网格超过 4000000 个值")
+    if len(body) != FIELD_HEADER.size + cells * 8:
+        raise ValueError("BTL1 正文长度与网格不一致")
+    if (nrz, nrr) != expected_grid:
+        raise ValueError("BTL1 返回网格与请求不一致")
+    for index, (value,) in enumerate(struct.iter_unpack("<d", memoryview(body)[FIELD_HEADER.size:])):
         if not math.isfinite(value):
             raise ValueError("BTL1 场含非有限数值")
         if index % 4096 == 0:
             remaining_seconds(deadline)
     remaining_seconds(deadline)
-    return {"NRz": nrz, "NRr": nrr, "NumThreads": threads}
+    return {"NRz": nrz, "NRr": nrr}
 
 
 def save_result(path, body):
@@ -159,7 +178,7 @@ def save_result(path, body):
 def solve(options):
     started = time.monotonic()
     deadline = started + options.timeout_ms / 1000
-    body = read_input(options.input)
+    body, expected_grid = read_input(options.input)
     input_ready = time.monotonic()
     client = HttpSession(options.endpoint, deadline)
     code, headers, result = client.call("POST", CALCULATE_PATH, body, RESULT_BYTES)
@@ -168,7 +187,7 @@ def solve(options):
     received = time.monotonic()
     if headers.get_all("Content-Type", []) != ["application/octet-stream"]:
         raise ValueError("结果媒体类型无效")
-    field = decode_field(result, deadline)
+    field = decode_field(result, deadline, expected_grid)
     decoded = time.monotonic()
     save_result(options.output, result)
     return {**field,

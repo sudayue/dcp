@@ -36,7 +36,8 @@ def main():
     includes = [f"-I{ROOT / 'examples/FastAcoustic'}", f"-I{bridge}", f"-I{json_include}"]
     common = [args.compiler, "-std=c++17", "-pthread", "-Wall", "-Wextra", *includes]
     # 外部原文件保留其既有告警；DCP 示例和入口桩仍按 -Werror 编译，不屏蔽项目告警。
-    run([*common, "-c", bridge / "AcousticHttpBridge.cpp", "-o", output / "bridge.o"], ROOT, output / "bridge-build.log")
+    run([*common, "-c", bridge / "AcousticHttpBridge.cpp", "-o", output / "bridge.o"],
+        ROOT, output / "bridge-build.log")
     run([*common, "-Werror", "-c", ROOT / "examples/FastAcoustic/DcpFastAcoustic.cpp",
          "-o", output / "client.o"], ROOT, output / "client-build.log")
     for source, name in (("DcpFastAcousticClientTest.cpp", "protocol-client"),

@@ -1,5 +1,48 @@
 # DCP 验证约定
 
+## 2026-10-21：BTL1 头部简化与 FastAcoustic 模块整理
+
+尚未发布的 BTL1 v1 原地改为 12 字节头：`BTL1`、两个小端 uint32 维度，随后为深度主序 binary64 TL 数组。
+删除独立版本、头长、标量类型、flags、载荷长度和实际线程数字段；默认 3 × 5 网格从 152 字节变为 132 字节。
+编码与 C++ 解码根据标识长度和字段类型的 sizeof 连续推导偏移、头长与标量步长；编译期分别确认 double 为
+64 位和 IEEE754 表示。黄金测试独立保留 12/8 字节期望，不依赖生产布局常量。
+
+C++ 示例通过内部 TlField 和 DecodeBtl1Field 组织完整结果，依次检查头部、容量、精确长度、请求逐维匹配
+和有限数值，全部成功后才更新输出。Python 在原有一次 JSON 解析中提取请求网格，不复制完整 TL 数组。
+摘要和 Postman 展示删除实际线程数，线程配额通过同次执行日志验证；多节点日志分别记录字节位置。
+模块全部 11 个手写 C++ 文件通过 LLVM 18 格式检查，8 个相关 Python 脚本通过语法检查。
+Main、初始化、快照和停止流程保持；阶段时刻初始值改为已有请求开始时刻，未增加时钟采样。
+本次未修改 resources/fastaf、外部 Global 源码、公共框架、物理输入、HTTP v4、RPC v13 或项目依赖。
+
+证据目录为 `build/verification/btl1-simplification-20261021/`，数值和集合汇总见 `final-summary.json`。
+起点 Linux Git 工作区干净，`preexisting.diff` 保存了实施前差异。以下均为本次实际结果。
+
+| 命令与范围 | 结果及证据 |
+|---|---|
+| 修改前构建参考工具，同一请求分别设 Coherent/Incoherent/SemiCoherent、NumThreads=1 | 保存三组旧 152 字节结果；`*-before.btl` 和对应 JSON |
+| `DCP_BUILD_JOBS=2 DCP_OFFLINE=1 bash scripts/build.sh debug`，以及 release | 两模式正式构建通过；`debug-build.log`、`release-build-1.log` |
+| `python3 scripts/run_tests.py debug --suite fast_acoustic -- --parallel 1` | 首轮 6/7；新线程日志断言误匹配同请求快照行，失败保存在 `debug-tests.log` |
+| 修正后正式入口选择 Debug executor 与三种 HTTP 拓扑 | 4/4；`debug-affected-recheck.log`。与首轮未受影响的 core、thread_pool 和消费者合同测试共同覆盖全部 7 项 |
+| `python3 scripts/run_tests.py release --suite fast_acoustic -- --parallel 1` | 7/7，63.02 秒；`release-tests.log` |
+| 最终 sizeof 调整后，底层 CMake 重建两模式正式插件和参考工具，再由正式测试入口选择 executor | Debug、Release 各 1/1；`*-sizeof-build.log`、`*-sizeof-executor.log`。此后未改生产代码 |
+| `python3 scripts/run_tests.py release --suite scripts --regex '^dcp_scripts_component_packages_test$' -- --parallel 1` | 1/1，106.84 秒；`package-tests.log`，覆盖临时安装和实际声学响应 |
+| `run_external_acoustic_tests.py`，指定实际 Global 桥、Release 编译数据库中的 JSON include 根及新证据目录 | 最终重编适配和两个消费者通过，协议客户端 12 项测试通过，combined/control_execution 两拓扑各 13 场景通过；`external-tests-1.log`、`external-1/` |
+| Python 独立消费者合同测试 | 41 场景通过，含 400 万值成功、超限、旧布局、短头、相同乘积维度交换、NaN/±Inf、失败保留原文件 |
+| 最终参考工具重算三种单线程模式，分别比较旧正文 `[32:]` 与新正文 `[12:]` | 三组数据区逐字节一致，新结果均为 132 字节；`*-after.btl`、`final-summary.json` |
+| Newman 对两份原集合运行正常链路、错误边界和连接模式 | 每份 11 请求、24 断言，失败 0；每份两次声学响应均为 132 字节；`postman-live-2/*-report.json` |
+| 两集合 4 个声学脚本的局部功能验证与结构核对 | 76 用例通过，含深度主序、坐标和值、40×40 截取及导出无 NumThreads；请求正文、URL 和变量保持 |
+| `python3 scripts/verify.py format`，显式选择模块 C++；`verify.py tidy --mode release`，选择两个正式实现 | 格式及最终 tidy 通过；保留 4 条公共框架既有命名提示；`format-final.log`、`tidy-sizeof-final.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` | 首轮缺少 8 个独立核心测试对象；补构建后通过，最终源码再次通过；`dependency-prerequisites.log`、`dependencies-1.log` |
+| 8 个 Python 文件 AST 检查、两集合 JSON/脚本检查、`git diff --check` | 通过 |
+
+网络测试运行于独立 user/network 命名空间，仅开启 loopback 后撤销 capabilities；未停止既有服务。
+CLI 和 Newman 仅临时放在忽略的构建证据目录，未增加项目依赖、登录账号或上传运行结果。
+官方 Postman CLI 的报告选项要求登录，初次尝试未通过；随后改用 Newman，清除本地测试子进程的代理设置后
+完成真实请求。相关失败日志保留，不作为通过证据。
+
+未执行 systemd 专项环境、ARM 实机、多机器实网、Sanitizer 或桌面 Visualize 人工查看；
+systemd 消费脚本通过语法检查，表格数据及截取行为通过脚本验证。未提交、部署、推送或发布。
+
 ## 2026-10-21：插件入口与公共配置冗余清理
 
 最终方案覆盖两个正式 Main 和公共框架。FastAcoustic 自有参数由 11 项减至 config、describe_config、inspect、verify 四项。

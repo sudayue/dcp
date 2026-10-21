@@ -614,6 +614,8 @@ RAM/KRAKENC 保持 Global 本地路径。旧完整业务协议及 solve_section 
 声场生产目标只有 dcp_fast_acoustic_plugin 和 dcp_fast_acoustic_core；前者产物名为 dcp_plugin_acoustic。
 声学 Main 只解析进程输入并提供每代创建规则；FastAcousticPlugin 是拥有发布属性、执行业务和资源的完整实体。
 FastAcousticPlugin 直接使用原核结果编码 BTL1，拥有常驻池及快照写入器；原核只依赖 Eigen/JSON/Threads。
+BTL1 v1 使用 12 字节固定头（BTL1 标识、两个小端 uint32 网格数量），后续为深度主序的 binary64 TL（dB）。
+完整长度由 `12 + NRz × NRr × 8` 确定；实际线程数只属于执行日志，尚未发布的旧 32 字节布局不再接纳。
 有界 JSON 输入解析和原始正文快照属于框架的可选 input 目标，不扩散到通用 Runtime。
 解析统一语法、容量、嵌套、取消和截止；快照支持 JSON/protobuf/Binary，只保存拥有的原文。
 它们不依赖 FastAcoustic，声学执行器协调交付网格、原核控制及数值工作预算，耗时阶段仍反映具体求解。

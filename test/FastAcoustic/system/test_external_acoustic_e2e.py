@@ -111,7 +111,7 @@ def run(args):
         b = json.loads((root / "active-second-result.json").read_text())["TLout"]
         direct_a = decode_field((root / "active-first-reference.btl").read_bytes())["TLout"]
         direct_b = decode_field((root / "active-second-reference.btl").read_bytes())["TLout"]
-        assert [(x+y)/2 for x, y in zip(a, b)] == [(x+y)/2 for x, y in zip(direct_a, direct_b)]
+        assert [(x + y) / 2 for x, y in zip(a, b)] == [(x + y) / 2 for x, y in zip(direct_a, direct_b)]
         evidence.extend([first, second, {"case": "active-average", "exact_match": True}])
         bad = copy.deepcopy(physical)
         bad["freq"] = -1

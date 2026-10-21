@@ -17,10 +17,9 @@ OPTIONS = None
 
 
 def field(**changes):
-    header = dict(magic=b"BTL1", version=1, size=32, nz=2, nr=3, threads=1,
-                  scalar=1, flags=0, payload=48)
+    header = dict(magic=b"BTL1", nz=2, nr=3)
     header.update(changes)
-    return struct.pack("<4sHHIIIHHQ", *header.values()) + struct.pack("<6d", *range(10, 16))
+    return struct.pack("<4sII", *header.values()) + struct.pack("<6d", *range(10, 16))
 
 
 class ClientTest(unittest.TestCase):
@@ -107,19 +106,27 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(self.calls, 1)
 
     def test_wire_headers_and_finite_values(self):
-        for changes in ({"magic": b"BAD!"}, {"version": 2}, {"size": 31}, {"nz": 3},
-                        {"nr": 2}, {"threads": 0}, {"threads": 9}, {"scalar": 2},
-                        {"flags": 1}, {"payload": 40}):
+        for changes in ({"magic": b"BAD!"}, {"nz": 3, "nr": 2}, {"nz": 0}, {"nr": 0},
+                        {"nz": 2001, "nr": 2001}, {"nz": 0xffffffff, "nr": 0xffffffff}):
             with self.subTest(changes=changes):
                 self.reply = field(**changes)
                 self.run_client()
-        for value in (float("nan"), float("inf")):
+        for value in (float("nan"), float("inf"), float("-inf")):
             with self.subTest(value=value):
-                self.reply = field()[:32] + struct.pack("<6d", 10, 11, 12, 13, 14, value)
+                self.reply = field()[:12] + struct.pack("<6d", 10, 11, 12, 13, 14, value)
+                self.run_client()
+
+    def test_short_headers_and_obsolete_layout(self):
+        obsolete = struct.pack("<4sHHIIIHHQ", b"BTL1", 1, 32, 2, 3, 1, 1, 0, 48)
+        obsolete += struct.pack("<6d", *range(10, 16))
+        for reply in (b"", b"BTL1", field()[:11], obsolete):
+            with self.subTest(length=len(reply)):
+                self.reply = reply
                 self.run_client()
 
     def test_truncated_trailing_and_wrong_http_headers(self):
-        for headers, reply in (({"Content-Length": "80"}, field()[:-1]),
+        for headers, reply in (({"Content-Length": str(len(field()))}, field()[:-1]),
+                               ({}, field()[:-8]),
                                ({}, field() + b"x"),
                                ({"Content-Type": "application/json"}, field()),
                                ({"Content-Length": None}, field()),
@@ -150,6 +157,24 @@ class ClientTest(unittest.TestCase):
                 self.input.write_text(json.dumps(value))
                 self.run_client()
         self.assertEqual(self.calls, 0)
+
+    def test_explicit_axes_preserve_request_grid(self):
+        value = json.loads(self.body)
+        value.update(RecvDepth=[10, 20], RecvRange=[100, 200, 300])
+        self.input.write_text(json.dumps(value))
+        self.run_client("success")
+
+    def test_maximum_grid_succeeds_and_next_cell_fails_locally(self):
+        value = json.loads(self.body)
+        value.update(RecvDepth={"NRz": 1}, RecvRange={"NRr": 4000000})
+        self.input.write_text(json.dumps(value))
+        self.reply = struct.pack("<4sII", b"BTL1", 1, 4000000) + struct.pack("<d", 42.5) * 4000000
+        self.run_client("capacity")
+        self.assertEqual(self.calls, 1)
+        value["RecvRange"]["NRr"] += 1
+        self.input.write_text(json.dumps(value))
+        self.run_client()
+        self.assertEqual(self.calls, 1)
 
     def test_bridge_total_timeout(self):
         self.delay = 0.2

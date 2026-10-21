@@ -118,12 +118,14 @@ Content-Type: application/json
 ```
 
 请求正文已内嵌 [Request.json](../FastAcoustic/Request.json) 的完整物理 JSON，无需上传文件，也不需要额外鉴权或业务请求头。
-默认请求为 3 × 5 接收网格、单求解线程。可以在 Body 中修改物理输入；成功断言从当前请求读取 `NRz`、`NRr`、
-`NumThreads`，而非只接受固定样例维度。修改必须保持物理输入与求解容量合法。
+默认请求为 3 × 5 接收网格、单求解线程。可以在 Body 中修改物理输入；成功断言从当前请求读取两个接收网格，
+支持数量对象和坐标数组，而非只接受固定样例维度。修改必须保持物理输入与求解容量合法。
+请求 NumThreads 仍由服务端按实例和运行配额限幅，实际线程数只在服务端日志中记录。
 
 **一次 POST 同步返回完整结果**，成功应为 HTTP `200`、`Content-Type: application/octet-stream`，
-并包含精确的 `Content-Length`；正文是 BTL1 二进制场，默认样例为 **152 字节**（32 字节头 + 15 个双精度数）。
-集合校验响应长度、BTL1 头、网格、线程数和有限数值。Raw 中的二进制显示为乱码属正常现象；发送后点击响应区 **Visualize**，查看深度（m）×距离（m）的 TL（dB）数值表及可复制 JSON。
+并包含精确的 `Content-Length`；正文是 BTL1 二进制场，默认样例为 **132 字节**（12 字节头 + 15 个双精度数）。
+头部仅包含 BTL1 标识及两个小端 uint32 网格数量，后续为深度主序 binary64 TL（dB）。
+集合校验响应长度、BTL1 标识、请求网格和有限数值。Raw 中的二进制显示为乱码属正常现象；发送后点击响应区 **Visualize**，查看深度（m）×距离（m）的 TL（dB）数值表及可复制 JSON。
 默认 3×5 网格完整显示；大网格仅预览前 40 行×前 40 列，并明确标注截取范围。完整原始响应可保存为 `Result.btl`。
 当前接口无需再轮询 Job 或调用结果下载接口。
 响应脚本使用 Postman 的 [pm.response](https://learning.postman.com/docs/tests-and-scripts/write-scripts/postman-sandbox-reference/pm-response)
@@ -154,7 +156,7 @@ python3 -I -S "$DCP_REPO/examples/FastAcoustic/HttpClientMain.py" \
   --timeout-ms 130000
 ```
 
-默认输入成功时输出一行 JSON，含 `NRz: 3`、`NRr: 5`、`NumThreads: 1`、`result_bytes: 152` 及耗时，
+默认输入成功时输出一行 JSON，含 `NRz: 3`、`NRr: 5`、`result_bytes: 132` 及耗时，不含实际线程数，
 并在完成格式、长度与有限数值校验后保存结果。systemd 安装也可使用相同客户端和输出路径，只需保证输出目录存在且当前用户可写。
 
 ## 7. 测试结束后的启停
