@@ -1,8 +1,8 @@
-# DCP 统一节点入口，HTTP v4 / RPC v12；任务由 Platform 按授权直接派发。
+# DCP 统一节点入口，HTTP v4 / RPC v13；任务由 Platform 按授权直接派发。
 platform:
   role: combined
   rpc_endpoint: 127.0.0.1:8720
   http_port: 8710
-  projection_path: data/platform_runtime_v11.db
+  projection_path: data/platform_runtime_v12.db
   results:
     directory: result

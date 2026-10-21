@@ -39,7 +39,7 @@ JobService通过NodeService.PrepareRoot 在同一目录锁和时点冻结版本�
 PreparedRootCall 由 Platform 拥有，携带同一冻结映射、输入、操作与绝对期限。
 Job 预留结果空间后复核可变目录事实、接纳任务树，最后入队，不再重复 InspectRoot。JobService 单向调用 TaskCoordinator；Task 不引用 Job 请求类型或结果存储。
 合同查询明确返回完整操作、合同不存在或实例容量不支持；不预留槽位，也不把暂时忙碌解释为合同缺失。
-根/子任务共用目标绑定入口，统一建立 任务绑定、节点预留及 Compute 信用，预留都由任务 Binding 持有；
+根/子任务共用目标绑定入口，统一建立任务绑定及节点/实例存活会话预留，预留都由任务 Binding 持有；
 准确执行退出与本地传输尾部均结束才释放，明确未启动证明可以收敛。
 Job 完成捕获保持到真实调用尾部，结果写入由 JobRegistry 直接协调原子发布与终态提交；
 存储操作在表锁外执行，发布后重新核对期限和取消，已写入最终预留的正文不重复发布。
@@ -52,9 +52,9 @@ control 通过 NodeExecutionClient 的正式 PublishTask 发往节点，根/子�
 端口接收目标、BoundExecution、结果接收工厂和完成回调。BoundExecution 组合首次 Assignment、Payload 与本地期限。
 TaskTree 维护任务关联、父子关系、冻结发布、操作和期限；Coordinator 绑定记录维护目的地、固定实例能力与资源事实，流调用缓存已解析的唯一输入头长度。
 Task 接纳只接收根标识和 RootTaskAdmission（requestId、冻结选择、期限、输入长度），不接收 PreparedRootCall。
-根执行接收正文与 RootExecutionCallbacks，从已接纳记录取得合同。根子任务统一 ReserveNode，在同一目录锁内按输入和执行容量冻结实例、槽位及其固定操作配置；
-结果不继承父上限，不参与实例预算筛选。平台存储及 Workflow 集合按真实字节独立接纳结果。
-RPC v12 首次下发 TaskAssignment 只含选择、绑定、关联及剩余期限；输入长度只在建流附件 PayloadHeader 中声明。
+根执行接收正文与 RootExecutionCallbacks，从已接纳记录取得合同。根子任务统一 ReserveNode，在同一目录锁内按输入和存活会话容量冻结实例、槽位及其固定操作配置；
+结果不继承父上限，不参与实例预算筛选。平台存储及子调用集合按真实字节独立接纳结果。
+RPC v13 首次下发 TaskAssignment 只含选择、绑定、关联及剩余期限；输入长度只在建流附件 PayloadHeader 中声明。
 完整接收后领取执行权使用 TaskReference；HTTP v4、Model ABI 和正文格式保持。
 流请求、已绑定合同和角色回调分别表达；控制端准备完整 TaskStreamContract，远端子代理保留
 TaskStreamChildRequest。握手按值返回合同或失败，适配器通过 BindContract 冻结合同后确认正文开放，
@@ -92,14 +92,14 @@ PlatformApp、NodeSession、NodeProjection 和 ExecutionControlChannels 直接�
 通信客户端仍在实现侧隔离协议依赖，异步调用通过实际共享状态保持资源至回调结束。
 
 启动/停止串行，失败回滚保留未排空整代，关闭新准入并拒绝重启；停止中保留取消、状态与退出报告接口。
-节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议为 HTTP v4/RPC v12。
+节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议为 HTTP v4/RPC v13。
 插件主动登记经字段与完整广告校验后提交实时目录，冻结声明变化拒绝；没有插件反向 Probe。
 内部 WorkerProbe 保留，用于节点管理，其通信期限由代码维护。
 目录平铺不合并构建角色：每个域按实际需要拥有 values、状态和 transport 目标；application 装配所有端口。
 
 公共执行/身份/编码合同来自 contracts，纯正文与读取权来自 infra/payload、infra/storage，
 公共线上合同来自 contracts/protocol，共同通信来自 transport；本目录不再保留 common/Protocol。
-完整发布、执行选择和实例广告按各自值合同比较；任务权限按 taskId 查询绑定记录，操作名称与种类共同组成操作值。
+完整发布、执行选择和实例广告按各自值合同比较；任务权限按 taskId 查询绑定记录，操作名称及输入/输出编码共同组成操作值。
 请求中的省略发布字段、回执与选择之间的匹配仍遵循各自规则，不替换为完整值相等。
 PluginCatalog 的同 UUID 重登记只比较冻结登记信息，心跳期限与在途计数独立维护。
 租约已过期但尚未清扫的同 UUID 重登记先复核在线发布和端点冲突；拒绝时不续租，也不替换新端点持有者。
@@ -126,9 +126,9 @@ NodeDirectory 维护语义版本索引，根接纳冻结最高在线发布快照
 Platform 的内部节点/执行/TaskControl 协议各归所属业务。TaskControlRpc 在任务通信目标内直接适配
 绑定确认、执行状态报告及子取消，授权和状态变更仍由 TaskCoordinator 维护。
 task/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
-插件侧绑定 ClaimExecution、共享 Workflow/Report 方法及 QueryTaskDelivery；公共客户端逐项核对固定服务、方法和消息类型。
+插件侧绑定 ClaimExecution、共享 Workflow/Report 方法、QueryTaskDelivery 及活动许可申请/查询/释放；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
-静态身份采用 Schema 12，运维投影采用独立版本域的格式 11，投影默认路径为 data/platform_runtime_v11.db；投影不参与发布选择。
+静态身份采用 Schema 12，运维投影采用独立版本域的格式 12，投影默认路径为 data/platform_runtime_v12.db；投影不参与发布选择。
 
 正式部署由独立看门狗拥有 Platform 进程。DCP_READY_FD 存在时，Main 在 PlatformApp 正式启动完成后
 通过本次继承管道发送 READY；停止信号在启动阶段即可撤销就绪交付。没有该变量时保留原生直接运行方式。
@@ -144,9 +144,10 @@ NodeDirectory 在新的完整节点报告入口校验广告及报告关系，投
 返回通知、结果确认和真实退出仍独立维护；未覆盖所有外部变化的有界复核等待继续保留。
 
 待调度根任务保留在数量/字节有界的 JobExecutor；尝试预留暂满时保持 Pending，扫描继续尝试其他目标，容量事件合并唤醒。
-移除全局根在途窗口和跨节点Compute硬上限，根记录存活量仍受原Job/任务树额度约束。
-目录预留同时核对节点compute_capacity、实例实际maxRunning与会话硬上限；结果返回不提前归还未退出的槽。
-子调用计算暂满只等待有界准备元数据，会话/记录硬满明确失败；父取消、父节点换代及期限唤醒后复核。
+根记录存活量受 Job/任务树额度约束；目录预留同时核对节点与准确插件实例的存活会话上限。
+执行节点在同一账本原子授予节点总活动额度与实例 maxActiveExecutions 额度；控制端不静态预留活动槽。
+活动暂满由既有任务记录承载许可等待，等待子调用的父任务归还活动许可、保留会话和输入，恢复前申请下一序号。
+会话/记录硬满明确失败；父取消、父节点换代及期限唤醒后复核，结果返回不提前归还真实执行仍占用的额度。
 子任务标识在任务安装前由已初始化的 UUID 生成器产生，正常运行不逐次读取系统熵。
 生成器初始化、随机源回退及进程派生规则由 infra/identity 维护；准备记录和目录信用仍由原 RAII 归还，
 深度及任务树约束保留原错误映射。

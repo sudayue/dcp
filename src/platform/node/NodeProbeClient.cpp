@@ -1,6 +1,6 @@
 /**
  * @file NodeProbeClient.cpp
- * @brief 控制反向探测节点 v12 执行服务客户端实现
+ * @brief 控制反向探测节点 v13 执行服务客户端实现
  */
 
 #include "NodeProbeClient.h"
@@ -13,7 +13,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "node_execution_v12.pb.h"
+#include "node_execution_v13.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -41,10 +41,10 @@ NodeProbeResult NodeProbeClient::Probe(const std::string& endpoint) const
     if (channel.Init(endpoint.c_str(), &options) != 0) {
         return {false, {}, 0, "Worker Probe 通道初始化失败"};
     }
-    node::v12::NodeExecutionService_Stub stub(&channel);
-    node::v12::WorkerProbeRequest request;
+    node::v13::NodeExecutionService_Stub stub(&channel);
+    node::v13::WorkerProbeRequest request;
 
-    node::v12::WorkerProbeResponse response;
+    node::v13::WorkerProbeResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.timeout);
     controller.set_max_retry(0);
@@ -52,10 +52,10 @@ NodeProbeResult NodeProbeClient::Probe(const std::string& endpoint) const
     if (controller.Failed()) {
         return {false, {}, 0, "Worker Probe RPC 失败：" + controller.ErrorText()};
     }
-    if (!IsValidUuid(response.instance_id()) || response.capacity() == 0 || response.compute_capacity() == 0) {
+    if (!IsValidUuid(response.instance_id()) || response.capacity() == 0) {
         return {false, {}, 0, "Worker Probe 响应版本、实例或容量无效"};
     }
-    return {true, response.instance_id(), response.capacity(), {}, response.compute_capacity()};
+    return {true, response.instance_id(), response.capacity(), {}};
 }
 
 }  // namespace dcp

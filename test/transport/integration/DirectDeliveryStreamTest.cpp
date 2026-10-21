@@ -149,7 +149,7 @@ private:
     TaskStreamExecutorCallbacks m_callbacks;
 };
 
-class OwnedHandshakeService final : public task::v12::PluginExecutionService
+class OwnedHandshakeService final : public task::v13::PluginExecutionService
 {
 public:
     OwnedHandshakeService(TaskStream& streams, TaskStreamContract contract)
@@ -165,8 +165,8 @@ public:
         test::RequireTestDrain(m_streams.WaitDrained(2s), "拥有型握手测试流");
     }
     void ExecuteTask(
-        google::protobuf::RpcController* raw, const task::v12::TaskAssignment* request,
-        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v13::TaskAssignment* request,
+        task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -214,7 +214,7 @@ public:
 };
 
 /** @brief 正式拥有型来源的拒绝对端，可分别门控领取完成权前和写回复前的真实尾部。 */
-class HandshakeRejectingRelay final : public task::v12::PluginExecutionService
+class HandshakeRejectingRelay final : public task::v13::PluginExecutionService
 {
 public:
     explicit HandshakeRejectingRelay(TaskStreamContract contract)
@@ -227,7 +227,7 @@ public:
         test::RequireTestDrain(relay.WaitDrained(2s), "握手拒绝中转");
     }
     void ExecuteTask(
-        google::protobuf::RpcController* raw, const task::v12::TaskAssignment*, task::v12::BoundTaskResponse* response,
+        google::protobuf::RpcController* raw, const task::v13::TaskAssignment*, task::v13::BoundTaskResponse* response,
         google::protobuf::Closure* done
     ) override
     {
@@ -250,7 +250,7 @@ public:
         auto normalized = session->RejectHandshake(original);
         EXPECT_FALSE(session->RejectHandshake(original).has_value());
         const auto& reply = normalized ? *normalized : original;
-        protocol::v12::WriteExecutionError(
+        protocol::v13::WriteExecutionError(
             std::get<execution_contract::ExecutionFailure>(reply.value), reply.message, response->mutable_error()
         );
         encodedResponse = *response;
@@ -265,7 +265,7 @@ public:
     std::shared_ptr<TaskRelay::Session> session;
     std::promise<void> opened;
     std::promise<std::optional<TaskReport>> rejected;
-    task::v12::BoundTaskResponse encodedResponse;
+    task::v13::BoundTaskResponse encodedResponse;
     std::shared_future<void> beforeRejection;
     std::shared_future<void> beforeResponse;
 };
@@ -352,7 +352,7 @@ protected:
         };
         execution.input = payload::Payload("{}");
         execution.deadline = contract.request.deadline;
-        const auto* method = task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask");
+        const auto* method = task::v13::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask");
         return m_source->Invoke(std::move(channel), *method, std::move(execution), contract, std::move(callbacks));
     }
     TaskStreamExecutorCallbacks Echo(
@@ -578,7 +578,7 @@ TEST_F(DirectDeliveryStreamTest, CancelledRelayHandshakeEncodesLateFailureWithou
     ASSERT_TRUE(service.encodedResponse.has_error());
     execution_contract::ExecutionFailure encodedFailure;
     std::string encodedMessage;
-    ASSERT_TRUE(protocol::v12::ReadExecutionError(service.encodedResponse.error(), encodedFailure, encodedMessage));
+    ASSERT_TRUE(protocol::v13::ReadExecutionError(service.encodedResponse.error(), encodedFailure, encodedMessage));
     EXPECT_EQ(encodedFailure.code, ExecutionCode::kTransportFailure);
     EXPECT_EQ(encodedFailure.fact, execution_contract::ExecutionFact::kNotStarted);
     EXPECT_EQ(encodedMessage, "握手原失败");
@@ -729,7 +729,7 @@ public:
             if (bytes.empty() || bytes.front() != 1) {
                 continue;
             }
-            task::v12::TaskStreamFrame frame;
+            task::v13::TaskStreamFrame frame;
             if (!frame.ParseFromArray(bytes.data() + 1, static_cast<int>(bytes.size() - 1))) {
                 continue;
             }
@@ -737,7 +737,7 @@ public:
                 ++acknowledgements;
             }
             if (frame.has_input_finished() && frame.input_finished()) {
-                task::v12::TaskStreamFrame accepted;
+                task::v13::TaskStreamFrame accepted;
                 accepted.set_input_accepted(true);
                 Write(stream, std::move(accepted));
                 inputAccepted.set_value();
@@ -749,18 +749,18 @@ public:
                     continue;
                 }
                 if (m_kind == ResponseKind::kMalformedFailure) {
-                    task::v12::TaskStreamFrame outcome;
+                    task::v13::TaskStreamFrame outcome;
                     outcome.mutable_outcome()->set_request_id(m_context.request.requestId);
                     outcome.mutable_outcome()->mutable_error()->set_code(
-                        execution::v12::ExecutionError::CODE_UNSPECIFIED
+                        execution::v13::ExecutionError::CODE_UNSPECIFIED
                     );
                     outcome.mutable_outcome()->mutable_error()->set_message("模拟非法下游失败报告");
                     Write(stream, std::move(outcome));
                     continue;
                 }
                 if (m_kind == ResponseKind::kRepeatedFailure) {
-                    task::v12::TaskStreamFrame outcome;
-                    protocol::v12::WriteTaskReport(
+                    task::v13::TaskStreamFrame outcome;
+                    protocol::v13::WriteTaskReport(
                         m_context.request.requestId,
                         TaskReport::Failed(ExecutionCode::kTransportFailure, "原始下游失败"), outcome.mutable_outcome()
                     );
@@ -768,7 +768,7 @@ public:
                     Write(stream, std::move(outcome));
                     continue;
                 }
-                task::v12::TaskStreamFrame header;
+                task::v13::TaskStreamFrame header;
                 header.mutable_result()->set_length(2);
                 Write(stream, std::move(header));
                 butil::IOBuf body;
@@ -779,7 +779,7 @@ public:
                 if (brpc::StreamWrite(stream, body) != 0) {
                     ++writeFailures;
                 }
-                task::v12::TaskStreamFrame outcome;
+                task::v13::TaskStreamFrame outcome;
                 auto receipt = execution_contract::ExecutionReceipt{
                     m_context.selection.release, m_context.selection.operation, m_context.pluginInstanceId
                 };
@@ -789,7 +789,7 @@ public:
                 const auto encoding =
                     m_kind == ResponseKind::kWrongEncoding ? PayloadEncoding::kBinary : m_context.outputEncoding;
                 const auto reportSize = m_kind == ResponseKind::kWrongReportLength ? 3U : 2U;
-                protocol::v12::WriteTaskReport(
+                protocol::v13::WriteTaskReport(
                     m_context.request.requestId, {TaskDelivered{encoding, reportSize, receipt}, "模拟损坏结果"},
                     outcome.mutable_outcome()
                 );
@@ -806,7 +806,7 @@ public:
     std::atomic<int> writeFailures{0};
 
 private:
-    void Write(brpc::StreamId stream, task::v12::TaskStreamFrame frame)
+    void Write(brpc::StreamId stream, task::v13::TaskStreamFrame frame)
     {
         const unsigned char controlTag = 1;
         butil::IOBuf packet;

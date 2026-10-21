@@ -37,10 +37,10 @@ namespace dcp::test {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using execution_contract::ExecutionCode;
-class DirectDeliveryNode final : public task::v12::PluginTaskService,
-                                 public node::v12::PluginRegistrationService,
-                                 public execution::v12::ExecutionReportService,
-                                 public workflow::v12::WorkflowService
+class DirectDeliveryNode final : public task::v13::PluginTaskService,
+                                 public node::v13::PluginRegistrationService,
+                                 public execution::v13::ExecutionReportService,
+                                 public workflow::v13::WorkflowService
 {
     struct OutgoingTail;
 
@@ -49,14 +49,14 @@ public:
         : streams(std::move(streams))
     {
         instanceId = std::move(nodeId);
-        if (server.AddService(static_cast<task::v12::PluginTaskService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
+        if (server.AddService(static_cast<task::v13::PluginTaskService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             server.AddService(
-                static_cast<node::v12::PluginRegistrationService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<node::v13::PluginRegistrationService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) != 0 ||
             server.AddService(
-                static_cast<execution::v12::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<execution::v13::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) != 0 ||
-            server.AddService(static_cast<workflow::v12::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
+            server.AddService(static_cast<workflow::v13::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
                 0 ||
             server.Start("127.0.0.1:0", nullptr) != 0) {
             throw std::runtime_error("测试直接交付节点启动失败");
@@ -120,6 +120,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex);
             metadata = std::move(value);
+            m_activityRecords[metadata.binding.taskId] = ActivityRecord{metadata.binding.pluginInstanceId};
             taskDeadline = Clock::now() + taskTimeout;
             bytes = std::move(body);
             published = true;
@@ -134,8 +135,8 @@ public:
         DeliverPending();
     }
     void RegisterPlugin(
-        google::protobuf::RpcController*, const common::v12::PluginInstanceAdvertisement* request,
-        common::v12::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const common::v13::PluginInstanceAdvertisement* request,
+        common::v13::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -147,8 +148,8 @@ public:
         DeliverPending();
     }
     void PluginHeartbeat(
-        google::protobuf::RpcController*, const common::v12::PluginHeartbeatRequest*,
-        common::v12::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const common::v13::PluginHeartbeatRequest*,
+        common::v13::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -156,8 +157,8 @@ public:
         response->set_registered(true);
     }
     void ReportExecutionState(
-        google::protobuf::RpcController*, const execution::v12::ExecutionStateReport*,
-        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v13::ExecutionStateReport*,
+        execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -165,8 +166,8 @@ public:
         response->set_accepted(true);
     }
     void CancelChild(
-        google::protobuf::RpcController*, const workflow::v12::CancelChildRequest*,
-        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const workflow::v13::CancelChildRequest*,
+        execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -266,7 +267,7 @@ public:
         }
         BoundExecution execution{std::move(wireAssignment), payload::Payload(std::move(body)), taskDeadline};
         auto session = streams->Invoke(
-            std::move(channel), *task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
+            std::move(channel), *task::v13::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
             std::move(execution), std::move(contract), std::move(callbacks)
         );
         if (session) {
@@ -284,8 +285,8 @@ public:
     }
 
     void ClaimExecution(
-        google::protobuf::RpcController* controller, const task::v12::TaskReference* request,
-        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v13::TaskReference* request,
+        task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -295,6 +296,9 @@ public:
             std::lock_guard<std::mutex> lock(mutex);
             allowed = connected && !authorized && !denyAuthorization && request->task_id() == metadata.binding.taskId;
             authorized = authorized || allowed;
+            if (allowed) {
+                m_activityRecords.at(metadata.binding.taskId).authorized = true;
+            }
         }
         EXPECT_EQ(request->plugin_instance_id(), metadata.binding.pluginInstanceId);
         EXPECT_EQ(request->expected_node_instance_id(), instanceId);
@@ -307,13 +311,37 @@ public:
             controller->SetFailed("模拟授权响应丢失");
         }
         if (!allowed) {
-            response->mutable_error()->set_code(execution::v12::ExecutionError::NOT_DISPATCHED);
-            response->mutable_error()->set_fact(execution::v12::ExecutionError::NOT_STARTED);
+            response->mutable_error()->set_code(execution::v13::ExecutionError::NOT_DISPATCHED);
+            response->mutable_error()->set_fact(execution::v13::ExecutionError::NOT_STARTED);
         }
     }
+    void AcquireExecutionActivity(
+        google::protobuf::RpcController*, const task::v13::ExecutionActivityRequest* request,
+        task::v13::ExecutionActivityResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        ReplyActivity(*request, *response, task::v13::ExecutionActivityState::ACQUIRED);
+    }
+    void QueryExecutionActivity(
+        google::protobuf::RpcController*, const task::v13::ExecutionActivityRequest* request,
+        task::v13::ExecutionActivityResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        ReplyActivity(*request, *response, std::nullopt);
+    }
+    void ReleaseExecutionActivity(
+        google::protobuf::RpcController*, const task::v13::ExecutionActivityRequest* request,
+        task::v13::ExecutionActivityResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        ReplyActivity(*request, *response, task::v13::ExecutionActivityState::RELEASED);
+    }
     void ReportTaskResult(
-        google::protobuf::RpcController* controller, const task::v12::ReportTaskResultRequest* request,
-        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v13::ReportTaskResultRequest* request,
+        execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -324,7 +352,7 @@ public:
             EXPECT_EQ(request->task_id(), metadata.binding.taskId);
             EXPECT_EQ(request->plugin_instance_id(), metadata.binding.pluginInstanceId);
             EXPECT_EQ(request->expected_node_instance_id(), instanceId);
-            const auto decoded = protocol::v12::ReadTaskReport(
+            const auto decoded = protocol::v13::ReadTaskReport(
                 request->outcome(), metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf
             );
             const auto* report = std::get_if<TaskReport>(&decoded);
@@ -353,8 +381,8 @@ public:
         response->set_accepted(true);
     }
     void QueryTaskDelivery(
-        google::protobuf::RpcController*, const task::v12::QueryTaskDeliveryRequest* request,
-        task::v12::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v13::QueryTaskDeliveryRequest* request,
+        task::v13::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -364,7 +392,7 @@ public:
 
         std::lock_guard<std::mutex> lock(mutex);
         if (queryError.load()) {
-            protocol::v12::WriteExecutionError(
+            protocol::v13::WriteExecutionError(
                 {execution_contract::ExecutionCode::kInstanceMismatch,
                  {},
                  {},
@@ -374,13 +402,13 @@ public:
             changed.notify_all();
             return;
         }
-        auto state = authorized ? task::v12::AUTHORIZED : task::v12::NOT_AUTHORIZED;
+        auto state = authorized ? task::v13::AUTHORIZED : task::v13::NOT_AUTHORIZED;
         if (reported) {
-            state = task::v12::RESULT_CONFIRMED;
+            state = task::v13::RESULT_CONFIRMED;
         } else if (deliveryCancelled) {
-            state = task::v12::DELIVERY_CANCELLED;
+            state = task::v13::DELIVERY_CANCELLED;
         } else if (received) {
-            state = task::v12::RESULT_RECEIVED;
+            state = task::v13::RESULT_RECEIVED;
         }
         response->set_state(state);
         changed.notify_all();
@@ -405,6 +433,40 @@ public:
     std::atomic<bool> queryError{false};
 
 private:
+    struct ActivityRecord
+    {
+        std::string pluginInstanceId;
+        bool authorized = false;
+        std::uint64_t sequence = 0;
+        task::v13::ExecutionActivityState::Phase phase = task::v13::ExecutionActivityState::RELEASED;
+    };
+    /** @brief 测试来源只提供准确许可回执；双层容量由正式节点测试覆盖。 */
+    void ReplyActivity(
+        const task::v13::ExecutionActivityRequest& request, task::v13::ExecutionActivityResponse& response,
+        std::optional<task::v13::ExecutionActivityState::Phase> change
+    )
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found = m_activityRecords.find(request.execution().task_id());
+        if (found == m_activityRecords.end() || !found->second.authorized || request.sequence() == 0 ||
+            found->second.pluginInstanceId != request.execution().plugin_instance_id() ||
+            request.execution().expected_node_instance_id() != instanceId) {
+            response.mutable_error()->set_code(execution::v13::ExecutionError::INVALID_ARGUMENT);
+            response.mutable_error()->set_message("测试活动许可引用或授权非法");
+            return;
+        }
+        auto& record = found->second;
+        const auto sequence = request.sequence();
+        if (change && sequence >= record.sequence) {
+            if (sequence > record.sequence || *change == task::v13::ExecutionActivityState::RELEASED) {
+                record.sequence = sequence;
+                record.phase = *change;
+            }
+        }
+        auto* state = response.mutable_state();
+        state->set_sequence(sequence);
+        state->set_phase(sequence < record.sequence ? task::v13::ExecutionActivityState::RELEASED : record.phase);
+    }
     struct OutgoingTail
     {
         explicit OutgoingTail(DirectDeliveryNode& node)
@@ -469,6 +531,7 @@ private:
     bool authorizationResponseDropped = false;
     std::string pluginEndpoint;
     std::unordered_map<std::string, std::string> pluginEndpoints;
+    std::unordered_map<std::string, ActivityRecord> m_activityRecords;
 };
 
 }  // namespace dcp::test

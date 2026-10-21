@@ -20,10 +20,10 @@
 namespace dcp {
 bool NodeExecutionRpc::RegisterServices(brpc::Server& server)
 {
-    return server.AddService(static_cast<node::v12::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+    return server.AddService(static_cast<node::v13::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                0 &&
            server.AddService(
-               static_cast<execution::v12::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+               static_cast<execution::v13::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
            ) == 0;
 }
 
@@ -45,9 +45,8 @@ NodeExecutionRpc::NodeExecutionRpc(
     , m_maxInputSize(maxInputSize)
 {
     if (!IsValidUuid(m_nodeInstanceId) || tasks.MaxTaskCount() > std::numeric_limits<std::uint32_t>::max() ||
-        tasks.MaxComputeTaskCount() > std::numeric_limits<std::uint32_t>::max() || maxInputSize == 0 ||
-        maxInputSize > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw std::invalid_argument("Worker 实例、计算容量或输入字节上限无效");
+        maxInputSize == 0 || maxInputSize > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("节点实例、会话容量或输入字节上限无效");
     }
 }
 
@@ -61,8 +60,8 @@ bool NodeExecutionRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
 }
 
 void NodeExecutionRpc::PublishTask(
-    google::protobuf::RpcController* controller, const task::v12::TaskAssignment* request,
-    task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v13::TaskAssignment* request,
+    task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -85,7 +84,7 @@ void NodeExecutionRpc::PublishTask(
                 return;
             }
         }
-        protocol::v12::WriteExecutionError(
+        protocol::v13::WriteExecutionError(
             std::get<execution_contract::ExecutionFailure>(rejected.value), rejected.message, response->mutable_error()
         );
     };
@@ -98,7 +97,7 @@ void NodeExecutionRpc::PublishTask(
         );
     };
     std::string error;
-    auto metadata = request ? protocol::v12::ReadAssignment(*request, error) : std::nullopt;
+    auto metadata = request ? protocol::v13::ReadAssignment(*request, error) : std::nullopt;
     if (!transport || !request || !metadata) {
         fail(ExecutionCode::kInvalidArgument, "交付协议、身份或绑定非法：" + error);
         return;
@@ -153,7 +152,7 @@ void NodeExecutionRpc::PublishTask(
 }
 
 void NodeExecutionRpc::WorkerProbe(
-    google::protobuf::RpcController*, const node::v12::WorkerProbeRequest*, node::v12::WorkerProbeResponse* response,
+    google::protobuf::RpcController*, const node::v13::WorkerProbeRequest*, node::v13::WorkerProbeResponse* response,
     google::protobuf::Closure* done
 )
 {
@@ -161,17 +160,16 @@ void NodeExecutionRpc::WorkerProbe(
 
     response->set_instance_id(m_nodeInstanceId);
     response->set_capacity(static_cast<std::uint32_t>(m_tasks.MaxTaskCount()));
-    response->set_compute_capacity(static_cast<std::uint32_t>(m_tasks.MaxComputeTaskCount()));
 }
 
 void NodeExecutionRpc::CancelExecution(
-    google::protobuf::RpcController*, const execution::v12::CancelExecutionRequest* request,
-    execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v13::CancelExecutionRequest* request,
+    execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
-    const auto reason = request ? protocol::v12::ReadExecutionCode(request->reason()) : std::nullopt;
+    const auto reason = request ? protocol::v13::ReadExecutionCode(request->reason()) : std::nullopt;
     if (!request || !reason || request->expected_instance_id() != m_nodeInstanceId) {
         return;
     }
@@ -179,21 +177,21 @@ void NodeExecutionRpc::CancelExecution(
 }
 
 void NodeExecutionRpc::QueryExecutionState(
-    google::protobuf::RpcController*, const execution::v12::QueryExecutionStateRequest* request,
-    execution::v12::ExecutionStateResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v13::QueryExecutionStateRequest* request,
+    execution::v13::ExecutionStateResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
     if (!request || request->task_id().empty() || request->expected_instance_id().empty()) {
-        protocol::v12::WriteExecutionError(
+        protocol::v13::WriteExecutionError(
             {ExecutionCode::kInvalidArgument, {}, {}, execution_contract::ExecutionFact::kMayContinue},
             "执行状态查询缺少任务或实例引用", response->mutable_error()
         );
         return;
     }
     if (request->expected_instance_id() != m_nodeInstanceId) {
-        protocol::v12::WriteExecutionError(
+        protocol::v13::WriteExecutionError(
             {ExecutionCode::kInstanceMismatch, {}, {}, execution_contract::ExecutionFact::kMayContinue},
             "执行状态查询的接收节点实例不匹配", response->mutable_error()
         );
@@ -204,7 +202,7 @@ void NodeExecutionRpc::QueryExecutionState(
         response->set_unknown(true);
     }
     if (state) {
-        protocol::v12::WriteExecutionState(*state, response->mutable_state());
+        protocol::v13::WriteExecutionState(*state, response->mutable_state());
     }
 }
 }  // namespace dcp

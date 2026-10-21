@@ -61,10 +61,9 @@ public:
     /** @brief 停止 TTL 过期扫描线程 */
     void Stop();
 
-    /** @brief 登记已由节点 Probe 验证的 v12 执行节点实例及固定 capacity。 */
+    /** @brief 登记已由节点 Probe 验证的 v13 执行节点实例及固定 capacity。 */
     NodeRegisterResult RegisterNode(
-        const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity,
-        std::uint32_t computeCapacity = 4
+        const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity
     );
 
     /** @brief 精确匹配当前实例时刷新 Worker 心跳 */
@@ -126,8 +125,7 @@ public:
 private:
     friend class NodeRegistration;
     NodeRegistrationChange CommitRegistration(
-        const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity,
-        std::uint32_t computeCapacity
+        const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
     );
     void PublishRegistration(const NodeRegistrationChange& change);
     void NotifyDirectoryChanged() const;

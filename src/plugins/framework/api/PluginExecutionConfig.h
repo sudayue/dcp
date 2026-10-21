@@ -33,15 +33,6 @@ struct PluginExecutionConfig
         }
         return nullptr;
     }
-    bool Enables(PluginOperationKind kind) const noexcept
-    {
-        for (const auto& enabled : operations) {
-            if (enabled.operation.kind == kind) {
-                return true;
-            }
-        }
-        return false;
-    }
 };
 }  // namespace dcp::plugin
 #endif

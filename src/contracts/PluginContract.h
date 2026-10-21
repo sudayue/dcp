@@ -44,20 +44,12 @@ std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding);
  */
 std::optional<std::string> MakeModelPluginId(std::string_view functionType, std::string_view modelId);
 
-/** @brief 可被路由的业务操作及其输入输出合同。 */
-enum class PluginOperationKind
-{
-    kCompute,
-    kWorkflow,
-};
-
-/** @brief 注册即允许根调用和 Workflow 子调用；实例启用能力独立维护。 */
+/** @brief 可被路由的业务操作；注册即允许根调用和合法父任务的子调用。 */
 struct PluginOperation
 {
     std::string name;
     PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
     PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
-    PluginOperationKind kind = PluginOperationKind::kCompute;
 };
 
 /** @brief 精确发布身份，不包含展示、实例配置或运行负载。 */

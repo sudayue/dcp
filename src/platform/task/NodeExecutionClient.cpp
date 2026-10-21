@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionClient.cpp
- * @brief 控制到执行节点的 v12 任务发布客户端实现
+ * @brief 控制到执行节点的 v13 任务发布客户端实现
  */
 
 #include "NodeExecutionClient.h"
@@ -21,7 +21,7 @@
 #include <bthread/mutex.h>
 
 #include "infra/log/Log.h"
-#include "node_execution_v12.pb.h"
+#include "node_execution_v13.pb.h"
 #include "platform/execution/ExecutionTransportFailure.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -123,7 +123,7 @@ std::shared_ptr<brpc::Channel> NodeExecutionClient::GetChannel(const NodeDispatc
     options.timeout_ms = m_impl->m_options.timeout;
     options.max_retry = 0;
     if (entry->Init(target.endpoint.c_str(), &options) != 0) {
-        ERRLOG("无法初始化节点 v12 Channel: endpoint=%s", target.endpoint.c_str());
+        ERRLOG("无法初始化节点 v13 Channel: endpoint=%s", target.endpoint.c_str());
         return nullptr;
     }
 
@@ -162,22 +162,22 @@ TaskReport NodeExecutionClient::ConfirmFailedPublication(
         return failure;
     }
     try {
-        execution::v12::QueryExecutionStateRequest request;
+        execution::v13::QueryExecutionStateRequest request;
 
         request.set_task_id(taskId);
         request.set_expected_instance_id(nodeInstanceId);
-        execution::v12::ExecutionStateResponse response;
+        execution::v13::ExecutionStateResponse response;
         brpc::Controller controller;
         const auto confirmationTimeoutMs = static_cast<int>(std::min<std::int64_t>(remaining, kConfirmationTimeoutMs));
         controller.set_timeout_ms(confirmationTimeoutMs);
         controller.set_max_retry(0);
         controller.set_backup_request_ms(-1);
-        execution::v12::ExecutionControlService_Stub stub(channel.get());
+        execution::v13::ExecutionControlService_Stub stub(channel.get());
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
             return failure;
         }
-        const auto result = protocol::v12::ReadExecutionStateResponse(response, taskId);
+        const auto result = protocol::v13::ReadExecutionStateResponse(response, taskId);
         if (const auto* error = std::get_if<std::string>(&result)) {
             WARNLOG("发布确认状态查询失败：taskId=%s，%s", taskId.c_str(), error->c_str());
         }
@@ -238,10 +238,10 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                 ExecutionCode::kTimeout, "执行节点流握手前期限已过", execution_contract::ExecutionFact::kNotStarted
             );
         }
-        task::v12::TaskAssignment request;
+        task::v13::TaskAssignment request;
 
-        protocol::v12::WriteAssignment(metadata, deadline, &request);
-        task::v12::BoundTaskResponse response;
+        protocol::v13::WriteAssignment(metadata, deadline, &request);
+        task::v13::BoundTaskResponse response;
         brpc::Controller controller;
         const auto handshakeTimeoutMs =
             static_cast<int>(std::min(remaining, static_cast<std::int64_t>(m_impl->m_options.timeout)));
@@ -254,7 +254,7 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                 execution_contract::ExecutionFact::kNotStarted
             );
         }
-        const auto* method = node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask");
+        const auto* method = node::v13::NodeExecutionService::descriptor()->FindMethodByName("PublishTask");
         // Bind 只安装流；从实际调用 RPC 起，异常不能证明请求尚未到达远端。
         publicationAttempted = true;
         channel->CallMethod(method, &controller, &request, &response, nullptr);
@@ -284,7 +284,7 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
         if (response.has_error()) {
             execution_contract::ExecutionFailure rejected;
             std::string message;
-            if (!protocol::v12::ReadExecutionError(response.error(), rejected, message)) {
+            if (!protocol::v13::ReadExecutionError(response.error(), rejected, message)) {
                 auto publicationFailure = failure(
                     ExecutionCode::kInstanceMismatch, "发布握手返回非法错误",
                     execution_contract::ExecutionFact::kMayContinue
@@ -400,7 +400,7 @@ void NodeExecutionClient::ExecuteTaskAsync(
         callbacks.handshakeFailure = std::move(handshakeFailure);
         auto channel = entry;
         streams.Invoke(
-            std::move(channel), *node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"),
+            std::move(channel), *node::v13::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"),
             std::move(execution), std::move(contract), std::move(callbacks)
         );
     } catch (const std::exception& error) {

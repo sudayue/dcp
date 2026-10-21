@@ -75,13 +75,13 @@ class StatusContractTest(unittest.TestCase):
         self.assertEqual(rows[0]["plugin_id"], "test.native")
         self.assertEqual((self.database.read_bytes(), self.database.stat().st_mtime_ns), original)
 
-    def create_current_projection(self):
-        current = self.prefix / "data/platform_runtime_v11.db"
+    def create_current_projection(self, version=12):
+        current = self.prefix / f"data/platform_runtime_v{version}.db"
         current.parent.mkdir(exist_ok=True)
         with closing(sqlite3.connect(current)) as connection, connection:
-            connection.execute("PRAGMA user_version=11")
+            connection.execute(f"PRAGMA user_version={version}")
             connection.execute("CREATE TABLE runtime_meta(singleton INTEGER,projection_kind TEXT)")
-            connection.execute("INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v11')")
+            connection.execute("INSERT INTO runtime_meta VALUES(1,?)", (f"dcp.platform.runtime.v{version}",))
             connection.execute("CREATE TABLE plugin_runtime(plugin_instance_id TEXT,plugin_id TEXT,version TEXT,"
                                "worker_endpoint TEXT,published_max_active_executions INTEGER,"
                                "effective_max_active_executions INTEGER,effective_max_queued_tasks INTEGER)")
@@ -92,7 +92,7 @@ class StatusContractTest(unittest.TestCase):
             connection.execute("INSERT INTO operation_runtime VALUES('instance','disabled',0,NULL,NULL)")
         return current
 
-    def test_v11_projection_keeps_effective_capacity_and_complete_operation_rows(self):
+    def test_v12_projection_keeps_effective_capacity_and_complete_operation_rows(self):
         current = self.create_current_projection()
         original = current.read_bytes(), current.stat().st_mtime_ns
         rows, state = control.runtime_rows(self.prefix, None)
@@ -105,6 +105,20 @@ class StatusContractTest(unittest.TestCase):
         self.assertEqual(len(rows[0]["operations"]), 2)
         self.assertIsNone(rows[0]["operations"][0]["max_result_bytes"])
         self.assertEqual((current.read_bytes(), current.stat().st_mtime_ns), original)
+
+    def test_v11_read_only_fallback_and_v12_priority(self):
+        previous = self.create_current_projection(11)
+        original = previous.read_bytes(), previous.stat().st_mtime_ns
+        rows, state = control.runtime_rows(self.prefix, None)
+        self.assertEqual(state, "available")
+        self.assertEqual(rows[0]["effective_max_active_executions"], 2)
+        current = self.create_current_projection()
+        with closing(sqlite3.connect(current)) as connection, connection:
+            connection.execute("UPDATE plugin_runtime SET effective_max_active_executions=3")
+        rows, state = control.runtime_rows(self.prefix, None)
+        self.assertEqual(state, "available")
+        self.assertEqual(rows[0]["effective_max_active_executions"], 3)
+        self.assertEqual((previous.read_bytes(), previous.stat().st_mtime_ns), original)
 
     def test_reader_observes_one_snapshot_while_writer_replaces_profiles(self):
         current = self.create_current_projection()

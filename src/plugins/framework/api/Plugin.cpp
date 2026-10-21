@@ -4,9 +4,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "PluginExecutor.h"
-#include "WorkflowContext.h"
-
 namespace dcp::plugin {
 Plugin::Plugin(PluginContract contract, std::string displayName, PluginPublishedLimits limits)
     : m_contract(std::move(contract))
@@ -46,12 +43,6 @@ bool Plugin::DrainResourcesUntil(std::chrono::steady_clock::time_point)
 }
 std::optional<std::string> Plugin::ValidateConfiguration(const PluginExecutionConfig& configuration) const
 {
-    for (const auto& operation : m_contract.operations) {
-        if ((operation.kind == PluginOperationKind::kCompute && !dynamic_cast<const PluginExecutor*>(this)) ||
-            (operation.kind == PluginOperationKind::kWorkflow && !dynamic_cast<const PluginWorkflowExecutor*>(this))) {
-            return "完整发布合同缺少对应业务接口";
-        }
-    }
     if (const auto error = Advertise(configuration).Validate()) {
         return error;
     }
@@ -65,11 +56,10 @@ std::optional<std::string> Plugin::ValidateConfiguration(const PluginExecutionCo
         configuration.allowedThreads == 0) {
         return "实际会话、输入总额或线程预算无效";
     }
-    if (configuration.Enables(PluginOperationKind::kWorkflow) &&
-        (configuration.maxCallInputBytes == 0 ||
+    if ((configuration.maxCallInputBytes == 0 ||
          configuration.maxCallInputBytes > configuration.maxRetainedInputBytes || configuration.maxCallWindow == 0 ||
          configuration.maxCallWindow > 1024)) {
-        return "Workflow 子调用输入或窗口预算无效";
+        return "子调用输入或窗口预算无效";
     }
     if (configuration.executionTimeout.count() < 0 || configuration.shutdownTimeout.count() <= 0) {
         return "执行或停止期限无效";

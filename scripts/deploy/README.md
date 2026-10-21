@@ -72,9 +72,9 @@ Model 不使用实例 YAML，已导入目录名就是运行实例名。
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
-投影采用格式 11，默认 `data/platform_runtime_v11.db`；运维读取核对格式与受管标记，不重建未知数据库。
+投影采用格式 12，默认 `data/platform_runtime_v12.db`；运维读取核对格式与受管标记，缺失时只读回退 v11/v10，不重建未知数据库。
 生产库查看使用 `tools/sqlite3 -readonly <数据库路径>`；例如
-`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v11.db '.tables'` 查看运维投影中的表。
+`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v12.db '.tables'` 查看运维投影中的表。
 Model 组合身份来自目录中的 `function_type + id`，保留 `propogation` 拼写。包内 `model_info.json` 必须提供
 非空 function_type；导入先按规范化类型和包名匹配 plugin 的 function_type + external_name，
 通过同一只读快照确认唯一权威 model_id 和 plugin_id；身份缺失或歧义均失败，不接收手工插件 ID。
@@ -289,7 +289,7 @@ python3 test/scripts/test_watchdog_systemd.py --build-image \
 公共路径相对安装根；快照目录按实例配置与启动工作目录解析，默认值见声学插件 README。
 
 Platform 实例 YAML 只配置角色、地址、名称、HTTP 端口、数据/日志路径及插件 endpoint 主机允许列表。
-全部注册操作共用根与 Workflow 子调用规则，同插件与跨插件调用无需依赖授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
+全部注册操作共用根与子调用规则，同插件与跨插件调用无需依赖授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
 由代码维护，不提供部署配置覆盖。Model 原生入口使用 `--model_dir`、`--plugin_db` 匹配模型身份，
 `--inspect` 输出描述，`--verify` 加载库检查 ABI；没有 config、describe_config 或手工 plugin_id 入口。
 正常启动由看门狗传入 endpoint、instance_name、payload_directory、log_file；开发启动器和容器入口透传同一组参数。

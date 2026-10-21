@@ -65,8 +65,7 @@ protected:
         m_descriptor.displayName = "子调用边界测试";
         m_descriptor.contract.release.version = "1.0.0";
         m_descriptor.contract.operations = {
-            {"run", execution_contract::PayloadEncoding::kJson, execution_contract::PayloadEncoding::kJson,
-             PluginOperationKind::kWorkflow}
+            {"run", execution_contract::PayloadEncoding::kJson, execution_contract::PayloadEncoding::kJson}
         };
         ASSERT_TRUE(m_plugins.Start());
         ASSERT_TRUE(m_directory
@@ -210,6 +209,46 @@ TEST_F(PluginInvocationRpcTest, ExecutionScopeCanBeClaimedOnlyOnce)
     EXPECT_TRUE(Claim(m_tasks, duplicate));
 }
 
+TEST_F(PluginInvocationRpcTest, ActivityRpcPreservesSequenceAndRejectsWrongInstance)
+{
+    PluginInvocationRpc service(m_tasks, m_nodeId, 1024);
+    task::v13::ExecutionActivityRequest request;
+    request.mutable_execution()->set_task_id(m_taskId);
+    request.mutable_execution()->set_plugin_instance_id(m_pluginId);
+    request.mutable_execution()->set_expected_node_instance_id(m_nodeId);
+    request.set_sequence(1);
+    task::v13::ExecutionActivityResponse response;
+    service.AcquireExecutionActivity(nullptr, &request, &response, nullptr);
+    ASSERT_TRUE(response.has_state());
+    EXPECT_EQ(response.state().phase(), task::v13::ExecutionActivityState::ACQUIRED);
+    EXPECT_EQ(response.state().sequence(), 1U);
+    response.Clear();
+    service.QueryExecutionActivity(nullptr, &request, &response, nullptr);
+    ASSERT_TRUE(response.has_state());
+    EXPECT_EQ(response.state().phase(), task::v13::ExecutionActivityState::ACQUIRED);
+    auto wrong = request;
+    wrong.mutable_execution()->set_plugin_instance_id(GenerateUuidV4());
+    service.ReleaseExecutionActivity(nullptr, &wrong, &response, nullptr);
+    EXPECT_TRUE(response.has_error());
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 1U);
+    service.ReleaseExecutionActivity(nullptr, &request, &response, nullptr);
+    ASSERT_TRUE(response.has_state());
+    EXPECT_EQ(response.state().phase(), task::v13::ExecutionActivityState::RELEASED);
+    request.set_sequence(2);
+    service.AcquireExecutionActivity(nullptr, &request, &response, nullptr);
+    ASSERT_TRUE(response.has_state());
+    EXPECT_EQ(response.state().sequence(), 2U);
+    request.set_sequence(1);
+    service.ReleaseExecutionActivity(nullptr, &request, &response, nullptr);
+    ASSERT_TRUE(response.has_state());
+    EXPECT_EQ(response.state().sequence(), 1U);
+    EXPECT_EQ(response.state().phase(), task::v13::ExecutionActivityState::RELEASED);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 1U);
+    request.set_sequence(2);
+    service.ReleaseExecutionActivity(nullptr, &request, &response, nullptr);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 0U);
+}
+
 TEST_F(PluginInvocationRpcTest, StreamPreparationExceptionCompletesTheZeroByteCallerOnce)
 {
     const auto outcome = InvokeStream([](auto) -> std::variant<TaskRelay::Dispatch, TaskReport> {
@@ -256,7 +295,7 @@ TEST_F(PluginInvocationRpcTest, InlineStreamRejectionThenExceptionCannotComplete
 
 TEST_F(PluginInvocationRpcTest, InvalidReferenceCannotClaimExecution)
 {
-    const std::vector<std::function<void(task::v12::TaskReference&)>> changes{
+    const std::vector<std::function<void(task::v13::TaskReference&)>> changes{
         [](auto& request) { request.clear_task_id(); },
         [](auto& request) { request.set_task_id("非法任务标识"); },
         [](auto& request) { request.set_task_id(GenerateUuidV4()); },
@@ -269,31 +308,31 @@ TEST_F(PluginInvocationRpcTest, InvalidReferenceCannotClaimExecution)
     };
     PluginInvocationRpc service(m_tasks, m_nodeId, 1024);
     for (const auto& change : changes) {
-        task::v12::TaskReference request;
+        task::v13::TaskReference request;
         request.set_task_id(m_taskId);
         request.set_plugin_instance_id(m_pluginId);
         request.set_expected_node_instance_id(m_nodeId);
         change(request);
-        task::v12::BoundTaskResponse response;
+        task::v13::BoundTaskResponse response;
         brpc::Controller controller;
         service.ClaimExecution(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed());
         ASSERT_TRUE(response.has_error());
         if (request.task_id().empty() || request.plugin_instance_id().empty() ||
             request.expected_node_instance_id().empty()) {
-            EXPECT_EQ(response.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+            EXPECT_EQ(response.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
         } else {
-            EXPECT_EQ(response.error().code(), execution::v12::ExecutionError::INSTANCE_MISMATCH);
+            EXPECT_EQ(response.error().code(), execution::v13::ExecutionError::INSTANCE_MISMATCH);
         }
         EXPECT_EQ(m_tasks.QueryDelivery(m_taskId, m_pluginId), NodeExecutionService::TaskDeliveryState::kAuthorized);
     }
-    task::v12::BoundTaskResponse missing;
+    task::v13::BoundTaskResponse missing;
     service.ClaimExecution(nullptr, nullptr, &missing, nullptr);
     ASSERT_TRUE(missing.has_error());
-    EXPECT_EQ(missing.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(missing.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
 }
 
-TEST_F(PluginInvocationRpcTest, RetiredV11ServiceCannotReachTaskCommands)
+TEST_F(PluginInvocationRpcTest, RetiredV12ServiceCannotReachTaskCommands)
 {
     PluginInvocationRpc service(m_tasks, m_nodeId, 1024);
     brpc::Server server;
@@ -302,24 +341,24 @@ TEST_F(PluginInvocationRpcTest, RetiredV11ServiceCannotReachTaskCommands)
     google::protobuf::DescriptorPool descriptors(google::protobuf::DescriptorPool::generated_pool());
     google::protobuf::FileDescriptorProto retired;
     retired.set_name("retired_task_test.proto");
-    retired.set_package("dcp.task.v11");
+    retired.set_package("dcp.task.v12");
     retired.set_syntax("proto3");
     retired.add_dependency("task_execution.proto");
     auto* method = retired.add_service();
     method->set_name("PluginTaskService");
     auto* claim = method->add_method();
     claim->set_name("ClaimExecution");
-    claim->set_input_type(".dcp.task.v12.TaskReference");
-    claim->set_output_type(".dcp.task.v12.BoundTaskResponse");
+    claim->set_input_type(".dcp.task.v13.TaskReference");
+    claim->set_output_type(".dcp.task.v13.BoundTaskResponse");
     const auto* file = descriptors.BuildFile(retired);
     ASSERT_NE(file, nullptr);
     brpc::Channel channel;
     ASSERT_EQ(channel.Init(("127.0.0.1:" + std::to_string(server.listen_address().port)).c_str(), nullptr), 0);
-    task::v12::TaskReference request;
+    task::v13::TaskReference request;
     request.set_task_id(m_taskId);
     request.set_plugin_instance_id(m_pluginId);
     request.set_expected_node_instance_id(m_nodeId);
-    task::v12::BoundTaskResponse response;
+    task::v13::BoundTaskResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(1000);
     controller.set_max_retry(0);
@@ -334,15 +373,15 @@ TEST_F(PluginInvocationRpcTest, RetiredV11ServiceCannotReachTaskCommands)
 TEST_F(PluginInvocationRpcTest, ReportFromAnotherPluginCannotChangeKnownTask)
 {
     PluginInvocationRpc service(m_tasks, m_nodeId, 1024);
-    execution::v12::ExecutionStateReport request;
+    execution::v13::ExecutionStateReport request;
     request.set_expected_instance_id(m_nodeId);
-    protocol::v12::WriteExecutionState(
+    protocol::v13::WriteExecutionState(
         {m_taskId, execution_contract::ExecutionPhase::kReturned, {}, {}, {}}, request.mutable_state()
     );
-    auto& reports = static_cast<execution::v12::ExecutionReportService&>(service);
+    auto& reports = static_cast<execution::v13::ExecutionReportService&>(service);
     for (const auto& reporter : {std::string{}, std::string("非法报告实例"), GenerateUuidV4()}) {
         request.set_reporter_instance_id(reporter);
-        execution::v12::ExecutionControlResponse response;
+        execution::v13::ExecutionControlResponse response;
         reports.ReportExecutionState(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.accepted());
         const auto unchanged = m_tasks.QueryExecutionState(m_taskId);
@@ -356,7 +395,7 @@ TEST_F(PluginInvocationRpcTest, ReportFromAnotherPluginCannotChangeKnownTask)
     request.mutable_state()->set_progress_stage("invalid");
     request.mutable_state()->set_progress_completed(2);
     request.mutable_state()->set_progress_total(1);
-    execution::v12::ExecutionControlResponse response;
+    execution::v13::ExecutionControlResponse response;
     reports.ReportExecutionState(nullptr, &request, &response, nullptr);
     EXPECT_FALSE(response.accepted());
     request.mutable_state()->clear_progress_stage();
@@ -382,9 +421,7 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     descriptor.displayName = "退出收敛测试";
     descriptor.contract.release.version = "1.0.0";
     descriptor.publishedLimits.maxQueuedTasks = 128;
-    descriptor.contract.operations = {
-        {"run", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}
-    };
+    descriptor.contract.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     ASSERT_TRUE(directory
                     .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
                         pluginId, "127.0.0.1:9998", "测试", test::EnableAllOperations(descriptor)
@@ -481,25 +518,25 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
 TEST_F(PluginInvocationRpcTest, ExistingReferencesUseExactLookupAndInstanceComparison)
 {
     PluginInvocationRpc delivery(m_tasks, m_nodeId, 1024);
-    task::v12::QueryTaskDeliveryRequest request;
+    task::v13::QueryTaskDeliveryRequest request;
     request.set_task_id(m_taskId);
     request.set_plugin_instance_id(m_pluginId);
     request.set_expected_node_instance_id(m_nodeId);
-    task::v12::QueryTaskDeliveryResponse response;
+    task::v13::QueryTaskDeliveryResponse response;
     delivery.QueryTaskDelivery(nullptr, &request, &response, nullptr);
     ASSERT_TRUE(response.has_state());
-    EXPECT_EQ(response.state(), task::v12::AUTHORIZED);
+    EXPECT_EQ(response.state(), task::v13::AUTHORIZED);
     for (const auto& taskId : {std::string{}, std::string("非法任务标识"), GenerateUuidV4()}) {
         request.set_task_id(taskId);
         response.Clear();
         delivery.QueryTaskDelivery(nullptr, &request, &response, nullptr);
         if (taskId.empty()) {
             ASSERT_TRUE(response.has_error());
-            EXPECT_EQ(response.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+            EXPECT_EQ(response.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
             continue;
         }
         ASSERT_TRUE(response.has_state());
-        EXPECT_EQ(response.state(), task::v12::UNKNOWN);
+        EXPECT_EQ(response.state(), task::v13::UNKNOWN);
     }
     request.set_task_id(m_taskId);
     for (const auto& pluginId : {std::string{}, std::string("非法插件实例"), GenerateUuidV4()}) {
@@ -508,11 +545,11 @@ TEST_F(PluginInvocationRpcTest, ExistingReferencesUseExactLookupAndInstanceCompa
         delivery.QueryTaskDelivery(nullptr, &request, &response, nullptr);
         if (pluginId.empty()) {
             ASSERT_TRUE(response.has_error());
-            EXPECT_EQ(response.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+            EXPECT_EQ(response.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
             continue;
         }
         ASSERT_TRUE(response.has_state());
-        EXPECT_EQ(response.state(), task::v12::UNKNOWN);
+        EXPECT_EQ(response.state(), task::v13::UNKNOWN);
     }
     request.set_plugin_instance_id(m_pluginId);
     for (const auto& nodeId : {std::string{}, std::string("非法节点实例"), GenerateUuidV4()}) {
@@ -521,22 +558,22 @@ TEST_F(PluginInvocationRpcTest, ExistingReferencesUseExactLookupAndInstanceCompa
         delivery.QueryTaskDelivery(nullptr, &request, &response, nullptr);
         ASSERT_TRUE(response.has_error());
         if (nodeId.empty()) {
-            EXPECT_EQ(response.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+            EXPECT_EQ(response.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
         } else {
-            EXPECT_EQ(response.error().code(), execution::v12::ExecutionError::INSTANCE_MISMATCH);
+            EXPECT_EQ(response.error().code(), execution::v13::ExecutionError::INSTANCE_MISMATCH);
         }
-        EXPECT_EQ(response.error().fact(), execution::v12::ExecutionError::MAY_CONTINUE);
+        EXPECT_EQ(response.error().fact(), execution::v13::ExecutionError::MAY_CONTINUE);
     }
     response.Clear();
     delivery.QueryTaskDelivery(nullptr, nullptr, &response, nullptr);
-    EXPECT_EQ(response.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(response.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
 
     ExecutionPublication publication(m_tasks);
     NodeExecutionRpc state(m_tasks, publication, m_nodeId, 1024);
-    execution::v12::QueryExecutionStateRequest stateRequest;
+    execution::v13::QueryExecutionStateRequest stateRequest;
     stateRequest.set_task_id(m_taskId);
     stateRequest.set_expected_instance_id(m_nodeId);
-    execution::v12::ExecutionStateResponse stateResponse;
+    execution::v13::ExecutionStateResponse stateResponse;
     state.QueryExecutionState(nullptr, &stateRequest, &stateResponse, nullptr);
     EXPECT_TRUE(stateResponse.has_state());
     for (const auto& nodeId : {std::string{}, std::string("非法节点实例"), GenerateUuidV4()}) {
@@ -545,9 +582,9 @@ TEST_F(PluginInvocationRpcTest, ExistingReferencesUseExactLookupAndInstanceCompa
         state.QueryExecutionState(nullptr, &stateRequest, &stateResponse, nullptr);
         ASSERT_TRUE(stateResponse.has_error());
         if (nodeId.empty()) {
-            EXPECT_EQ(stateResponse.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+            EXPECT_EQ(stateResponse.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
         } else {
-            EXPECT_EQ(stateResponse.error().code(), execution::v12::ExecutionError::INSTANCE_MISMATCH);
+            EXPECT_EQ(stateResponse.error().code(), execution::v13::ExecutionError::INSTANCE_MISMATCH);
         }
     }
     stateRequest.set_expected_instance_id(m_nodeId);
@@ -557,7 +594,7 @@ TEST_F(PluginInvocationRpcTest, ExistingReferencesUseExactLookupAndInstanceCompa
         state.QueryExecutionState(nullptr, &stateRequest, &stateResponse, nullptr);
         if (taskId.empty()) {
             ASSERT_TRUE(stateResponse.has_error());
-            EXPECT_EQ(stateResponse.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+            EXPECT_EQ(stateResponse.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
             continue;
         }
         EXPECT_TRUE(stateResponse.has_unknown());
@@ -565,7 +602,7 @@ TEST_F(PluginInvocationRpcTest, ExistingReferencesUseExactLookupAndInstanceCompa
     }
     stateResponse.Clear();
     state.QueryExecutionState(nullptr, nullptr, &stateResponse, nullptr);
-    EXPECT_EQ(stateResponse.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(stateResponse.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
     EXPECT_EQ(m_tasks.QueryDelivery(m_taskId, m_pluginId), NodeExecutionService::TaskDeliveryState::kAuthorized);
 }
 
@@ -573,34 +610,34 @@ TEST_F(PluginInvocationRpcTest, NodeCancellationRejectsUnknownReferencesAndUnsup
 {
     ExecutionPublication publication(m_tasks);
     NodeExecutionRpc service(m_tasks, publication, m_nodeId, 1024);
-    execution::v12::CancelExecutionRequest request;
+    execution::v13::CancelExecutionRequest request;
     request.set_expected_instance_id(m_nodeId);
-    request.set_reason(execution::v12::ExecutionError::CANCELLED);
+    request.set_reason(execution::v13::ExecutionError::CANCELLED);
     for (const auto& taskId : {std::string{}, std::string("非法任务标识"), GenerateUuidV4()}) {
         request.set_task_id(taskId);
-        execution::v12::ExecutionControlResponse response;
+        execution::v13::ExecutionControlResponse response;
         service.CancelExecution(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.accepted());
     }
     request.set_task_id(m_taskId);
     for (const auto& nodeId : {std::string{}, std::string("非法节点实例"), GenerateUuidV4()}) {
         request.set_expected_instance_id(nodeId);
-        execution::v12::ExecutionControlResponse response;
+        execution::v13::ExecutionControlResponse response;
         service.CancelExecution(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.accepted());
     }
     request.set_expected_instance_id(m_nodeId);
     for (const auto reason :
-         {execution::v12::ExecutionError::SUCCEEDED, execution::v12::ExecutionError::EXECUTION_FAILED}) {
+         {execution::v13::ExecutionError::SUCCEEDED, execution::v13::ExecutionError::EXECUTION_FAILED}) {
         request.set_reason(reason);
-        execution::v12::ExecutionControlResponse response;
+        execution::v13::ExecutionControlResponse response;
         service.CancelExecution(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.accepted());
     }
     const auto* reasonField = request.GetDescriptor()->FindFieldByName("reason");
     ASSERT_NE(reasonField, nullptr);
     request.GetReflection()->SetEnumValue(&request, reasonField, 999);
-    execution::v12::ExecutionControlResponse unknownReason;
+    execution::v13::ExecutionControlResponse unknownReason;
     service.CancelExecution(nullptr, &request, &unknownReason, nullptr);
     EXPECT_FALSE(unknownReason.accepted());
     const auto unchanged = m_tasks.QueryExecutionState(m_taskId);
@@ -616,7 +653,7 @@ TEST_F(PluginInvocationRpcTest, NodeCancellationRejectsUnknownReferencesAndUnsup
 TEST_F(PluginInvocationRpcTest, WrongResultReferenceCannotConfirmOrChangeAuthorizedTask)
 {
     PluginInvocationRpc service(m_tasks, m_nodeId, 1024);
-    const std::vector<std::function<void(task::v12::ReportTaskResultRequest&)>> changes{
+    const std::vector<std::function<void(task::v13::ReportTaskResultRequest&)>> changes{
         [](auto& request) { request.clear_task_id(); },
         [](auto& request) { request.set_task_id("非法任务标识"); },
         [](auto& request) { request.set_task_id(GenerateUuidV4()); },
@@ -627,16 +664,16 @@ TEST_F(PluginInvocationRpcTest, WrongResultReferenceCannotConfirmOrChangeAuthori
         [](auto& request) { request.set_expected_node_instance_id(GenerateUuidV4()); },
     };
     for (const auto& change : changes) {
-        task::v12::ReportTaskResultRequest request;
+        task::v13::ReportTaskResultRequest request;
         request.set_task_id(m_taskId);
         request.set_plugin_instance_id(m_pluginId);
         request.set_expected_node_instance_id(m_nodeId);
-        protocol::v12::WriteTaskReport(
+        protocol::v13::WriteTaskReport(
             m_metadata.requestId, TaskReport::Failed(ExecutionCode::kExecutionFailed, "没有对应结果"),
             request.mutable_outcome()
         );
         change(request);
-        execution::v12::ExecutionControlResponse response;
+        execution::v13::ExecutionControlResponse response;
         service.ReportTaskResult(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.accepted());
         EXPECT_EQ(m_tasks.QueryDelivery(m_taskId, m_pluginId), NodeExecutionService::TaskDeliveryState::kAuthorized);
@@ -649,20 +686,20 @@ TEST_F(PluginInvocationRpcTest, MalformedResultReportCannotConfirmDeliveredRemot
     const auto report = TaskReport::Failed(ExecutionCode::kExecutionFailed, "算法报告失败", "原诊断", 17);
     m_parentTask->RecordDelivery(report);
     m_parentTask->Complete(report);
-    task::v12::ReportTaskResultRequest original;
+    task::v13::ReportTaskResultRequest original;
     original.set_task_id(m_taskId);
     original.set_plugin_instance_id(m_pluginId);
     original.set_expected_node_instance_id(m_nodeId);
-    protocol::v12::WriteTaskReport(m_metadata.requestId, report, original.mutable_outcome());
+    protocol::v13::WriteTaskReport(m_metadata.requestId, report, original.mutable_outcome());
 
-    const std::vector<std::function<void(task::v12::DeliveryOutcome&)>> corruptions{
+    const std::vector<std::function<void(task::v13::DeliveryOutcome&)>> corruptions{
         [](auto& outcome) { outcome.clear_request_id(); }, [](auto& outcome) { outcome.set_request_id("其他请求"); },
-        [](auto& outcome) { outcome.mutable_error()->set_code(execution::v12::ExecutionError::SUCCEEDED); }
+        [](auto& outcome) { outcome.mutable_error()->set_code(execution::v13::ExecutionError::SUCCEEDED); }
     };
     for (const auto& corrupt : corruptions) {
         auto request = original;
         corrupt(*request.mutable_outcome());
-        execution::v12::ExecutionControlResponse response;
+        execution::v13::ExecutionControlResponse response;
         service.ReportTaskResult(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.accepted());
         EXPECT_EQ(
@@ -670,10 +707,10 @@ TEST_F(PluginInvocationRpcTest, MalformedResultReportCannotConfirmDeliveredRemot
         );
     }
 
-    execution::v12::ExecutionControlResponse confirmed;
+    execution::v13::ExecutionControlResponse confirmed;
     service.ReportTaskResult(nullptr, &original, &confirmed, nullptr);
     EXPECT_TRUE(confirmed.accepted());
-    execution::v12::ExecutionControlResponse repeated;
+    execution::v13::ExecutionControlResponse repeated;
     service.ReportTaskResult(nullptr, &original, &repeated, nullptr);
     EXPECT_TRUE(repeated.accepted());
     const auto state = m_tasks.QueryExecutionState(m_taskId);
@@ -688,42 +725,42 @@ TEST_F(PluginInvocationRpcTest, InvalidChildCancellationIdsNeverReachBusinessPor
         ++cancellations;
         return true;
     });
-    workflow::v12::CancelChildRequest request;
+    workflow::v13::CancelChildRequest request;
     request.set_caller_task_id(m_taskId);
     request.set_requester_instance_id(m_pluginId);
     request.set_caller_plugin_instance_id(m_pluginId);
     request.set_expected_instance_id(m_nodeId);
     for (const auto& id : std::vector<std::string>{"", std::string(129, 'a')}) {
         request.set_child_request_id(id);
-        execution::v12::ExecutionControlResponse response;
-        static_cast<workflow::v12::WorkflowService&>(service).CancelChild(nullptr, &request, &response, nullptr);
+        execution::v13::ExecutionControlResponse response;
+        static_cast<workflow::v13::WorkflowService&>(service).CancelChild(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.accepted());
     }
     EXPECT_EQ(cancellations, 0);
     request.set_child_request_id("valid-child");
     for (const auto& id : std::vector<std::string>{"", "非法实例", GenerateUuidV4()}) {
         request.set_requester_instance_id(id);
-        execution::v12::ExecutionControlResponse rejected;
-        static_cast<workflow::v12::WorkflowService&>(service).CancelChild(nullptr, &request, &rejected, nullptr);
+        execution::v13::ExecutionControlResponse rejected;
+        static_cast<workflow::v13::WorkflowService&>(service).CancelChild(nullptr, &request, &rejected, nullptr);
         EXPECT_FALSE(rejected.accepted());
     }
     request.set_requester_instance_id(m_pluginId);
     for (const auto& id : std::vector<std::string>{"", "非法任务", GenerateUuidV4()}) {
         request.set_caller_task_id(id);
-        execution::v12::ExecutionControlResponse rejected;
-        static_cast<workflow::v12::WorkflowService&>(service).CancelChild(nullptr, &request, &rejected, nullptr);
+        execution::v13::ExecutionControlResponse rejected;
+        static_cast<workflow::v13::WorkflowService&>(service).CancelChild(nullptr, &request, &rejected, nullptr);
         EXPECT_FALSE(rejected.accepted());
     }
     request.set_caller_task_id(m_taskId);
     EXPECT_EQ(cancellations, 0);
-    execution::v12::ExecutionControlResponse response;
-    static_cast<workflow::v12::WorkflowService&>(service).CancelChild(nullptr, &request, &response, nullptr);
+    execution::v13::ExecutionControlResponse response;
+    static_cast<workflow::v13::WorkflowService&>(service).CancelChild(nullptr, &request, &response, nullptr);
     EXPECT_TRUE(response.accepted());
     EXPECT_EQ(cancellations, 1);
     for (const auto& id : std::vector<std::string>{"has space", std::string("a\0b", 3), "关联编号"}) {
         request.set_child_request_id(id);
         response.Clear();
-        static_cast<workflow::v12::WorkflowService&>(service).CancelChild(nullptr, &request, &response, nullptr);
+        static_cast<workflow::v13::WorkflowService&>(service).CancelChild(nullptr, &request, &response, nullptr);
         EXPECT_TRUE(response.accepted());
     }
     EXPECT_EQ(cancellations, 4);
@@ -742,8 +779,7 @@ TEST(TaskControlRpcTest, EmptyOrWrongReportAndCancellationSourcesCannotBypassTas
     const auto rootId = GenerateUuidV4();
     const std::string endpoint = "127.0.0.1:9510";
     const auto definition = test::MakePublication(
-        {"test.control", "1.0"}, "控制引用测试",
-        {{"parent", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}}
+        {"test.control", "1.0"}, "控制引用测试", {{"parent", PayloadEncoding::kJson, PayloadEncoding::kJson}}
     );
     NodeService nodes;
     ASSERT_TRUE(nodes.Start());
@@ -787,10 +823,10 @@ TEST(TaskControlRpcTest, EmptyOrWrongReportAndCancellationSourcesCannotBypassTas
     ASSERT_TRUE(tasks.TryExecuteRoot(rootId, input, {{}, [](TaskOutcome) {}, {}}));
     ASSERT_TRUE(executionDone);
     TaskControlRpc service(tasks, publication, controlId, 1024);
-    auto& reports = static_cast<execution::v12::ExecutionReportService&>(service);
-    execution::v12::ExecutionStateReport report;
+    auto& reports = static_cast<execution::v13::ExecutionReportService&>(service);
+    execution::v13::ExecutionStateReport report;
     report.set_expected_instance_id(controlId);
-    protocol::v12::WriteExecutionState(
+    protocol::v13::WriteExecutionState(
         {rootId,
          execution_contract::ExecutionPhase::kAccepted,
          {},
@@ -800,13 +836,13 @@ TEST(TaskControlRpcTest, EmptyOrWrongReportAndCancellationSourcesCannotBypassTas
     );
     for (const auto& reporter : {std::string{}, std::string("非法报告实例"), GenerateUuidV4()}) {
         report.set_reporter_instance_id(reporter);
-        execution::v12::ExecutionControlResponse response;
+        execution::v13::ExecutionControlResponse response;
         reports.ReportExecutionState(nullptr, &report, &response, nullptr);
         EXPECT_FALSE(response.accepted());
         EXPECT_FALSE(tasks.RootProgress(rootId));
     }
     report.set_reporter_instance_id(nodeId);
-    execution::v12::ExecutionControlResponse accepted;
+    execution::v13::ExecutionControlResponse accepted;
     reports.ReportExecutionState(nullptr, &report, &accepted, nullptr);
     EXPECT_TRUE(accepted.accepted());
     const auto progress = tasks.RootProgress(rootId);
@@ -816,29 +852,29 @@ TEST(TaskControlRpcTest, EmptyOrWrongReportAndCancellationSourcesCannotBypassTas
     }
     EXPECT_EQ(progress->stage, "working");
 
-    workflow::v12::CancelChildRequest request;
+    workflow::v13::CancelChildRequest request;
     request.set_caller_task_id(rootId);
     request.set_child_request_id("cancelled-child");
     request.set_requester_instance_id(nodeId);
     request.set_caller_plugin_instance_id(pluginId);
     request.set_expected_instance_id(controlId);
-    auto& cancellations = static_cast<workflow::v12::WorkflowService&>(service);
+    auto& cancellations = static_cast<workflow::v13::WorkflowService&>(service);
     for (const auto& requester : {std::string{}, std::string("非法请求实例"), GenerateUuidV4()}) {
         request.set_requester_instance_id(requester);
-        execution::v12::ExecutionControlResponse response;
+        execution::v13::ExecutionControlResponse response;
         cancellations.CancelChild(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.accepted());
     }
     request.set_requester_instance_id(nodeId);
     for (const auto& caller : {std::string{}, std::string("非法任务标识"), GenerateUuidV4()}) {
         request.set_caller_task_id(caller);
-        execution::v12::ExecutionControlResponse response;
+        execution::v13::ExecutionControlResponse response;
         cancellations.CancelChild(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.accepted());
     }
     request.set_caller_task_id(rootId);
     request.set_caller_plugin_instance_id(GenerateUuidV4());
-    execution::v12::ExecutionControlResponse wrongPlugin;
+    execution::v13::ExecutionControlResponse wrongPlugin;
     cancellations.CancelChild(nullptr, &request, &wrongPlugin, nullptr);
     EXPECT_FALSE(wrongPlugin.accepted());
     request.set_caller_plugin_instance_id(pluginId);
@@ -856,12 +892,12 @@ TEST(TaskControlRpcTest, EmptyOrWrongReportAndCancellationSourcesCannotBypassTas
 TEST_F(PluginInvocationRpcTest, RegistrationRejectsInvalidAdvertisementsBeforeUpdatingDirectory)
 {
     PluginRegistrationRpc service(m_plugins);
-    common::v12::PluginInstanceAdvertisement valid;
-    protocol::v12::WriteInstanceAdvertisement(
+    common::v13::PluginInstanceAdvertisement valid;
+    protocol::v13::WriteInstanceAdvertisement(
         {GenerateUuidV4(), "192.0.2.2:9200", "登记测试", test::EnableAllOperations(m_descriptor)}, &valid
     );
     const auto initialCount = m_plugins.InstanceAdvertisements().size();
-    const std::vector<std::function<void(common::v12::PluginInstanceAdvertisement&)>> changes{
+    const std::vector<std::function<void(common::v13::PluginInstanceAdvertisement&)>> changes{
         [](auto& request) { request.clear_plugin(); }, [](auto& request) { request.set_instance_id("invalid"); },
         [](auto& request) { request.set_endpoint("invalid"); },
         [](auto& request) { request.set_instance_name("has\nnewline"); },
@@ -870,18 +906,18 @@ TEST_F(PluginInvocationRpcTest, RegistrationRejectsInvalidAdvertisementsBeforeUp
     for (const auto& change : changes) {
         auto request = valid;
         change(request);
-        common::v12::RegisterPluginResponse response;
+        common::v13::RegisterPluginResponse response;
         service.RegisterPlugin(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.success());
         EXPECT_EQ(m_plugins.InstanceAdvertisements().size(), initialCount);
     }
     service.SetAllowedEndpointHosts({"192.0.2.1"});
-    common::v12::RegisterPluginResponse denied;
+    common::v13::RegisterPluginResponse denied;
     service.RegisterPlugin(nullptr, &valid, &denied, nullptr);
     EXPECT_FALSE(denied.success());
     EXPECT_EQ(m_plugins.InstanceAdvertisements().size(), initialCount);
     service.SetAllowedEndpointHosts({});
-    common::v12::RegisterPluginResponse accepted;
+    common::v13::RegisterPluginResponse accepted;
     service.RegisterPlugin(nullptr, &valid, &accepted, nullptr);
     EXPECT_TRUE(accepted.success()) << accepted.message();
     EXPECT_EQ(m_plugins.InstanceAdvertisements().size(), initialCount + 1);

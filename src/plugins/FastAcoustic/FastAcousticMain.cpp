@@ -148,7 +148,6 @@ int Run()
         for (const auto& operation : contract.operations) {
             operations.push_back(
                 {{"name", operation.name},
-                 {"kind", operation.kind == dcp::PluginOperationKind::kWorkflow ? "Workflow" : "Compute"},
                  {"input_encoding", operation.inputEncoding == dcp::PayloadEncoding::kJson ? "json" : "protobuf"},
                  {"output_encoding", "binary"}}
             );

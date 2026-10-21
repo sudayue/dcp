@@ -9,7 +9,6 @@
 #include <string>
 
 #include "plugins/framework/api/Plugin.h"
-#include "plugins/framework/api/PluginExecutor.h"
 
 class ThreadPool;
 
@@ -30,7 +29,7 @@ struct Configuration
  * @brief Bellhop 单断面插件实体，拥有发布合同、求解行为及本代后台资源。
  * @note 构造只建立发布属性和部署值；宿主取得所有权并冻结执行预算后才初始化资源。
  */
-class FastAcousticPlugin final : public plugin::Plugin, public plugin::PluginExecutor
+class FastAcousticPlugin final : public plugin::Plugin
 {
 public:
     explicit FastAcousticPlugin(Configuration configuration, std::string displayName = "Bellhop 已准备断面");

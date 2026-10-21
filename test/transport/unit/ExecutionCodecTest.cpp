@@ -50,16 +50,16 @@ TEST(TaskValueTest, SelectedOperationKeepsChildLimitsAndOnlyTightensDeadline)
     TaskStreamChildRequest child;
     child.request = {"child-request", 0, 1024, 1, started + 1s};
     child.operation = {"test.plugin", "solve"};
-    workflow::v12::SelectedOperation selected;
+    workflow::v13::SelectedOperation selected;
     selected.mutable_target()->set_plugin_id("test.plugin");
     selected.mutable_target()->set_exact_version("1.0");
     selected.mutable_target()->set_operation("solve");
     selected.set_plugin_instance_id(GenerateUuidV4());
-    selected.set_input_encoding(execution::v12::JSON);
-    selected.set_output_encoding(execution::v12::BINARY);
+    selected.set_input_encoding(execution::v13::JSON);
+    selected.set_output_encoding(execution::v13::BINARY);
     selected.set_max_result_size(4096);
     selected.set_remaining_timeout(500);
-    auto decoded = protocol::v12::ReadSelectedOperation(selected, child, started, started + 100ms, 1000);
+    auto decoded = protocol::v13::ReadSelectedOperation(selected, child, started, started + 100ms, 1000);
     ASSERT_TRUE(std::holds_alternative<TaskStreamContract>(decoded));
     const auto& contract = std::get<TaskStreamContract>(decoded);
     EXPECT_EQ(contract.request.maxResultSize, 4096U);
@@ -68,8 +68,8 @@ TEST(TaskValueTest, SelectedOperationKeepsChildLimitsAndOnlyTightensDeadline)
     EXPECT_EQ(contract.selection, (PluginSelection{{"test.plugin", "1.0"}, "solve"}));
     EXPECT_EQ(contract.pluginInstanceId, selected.plugin_instance_id());
 
-    const auto invalid = [&](workflow::v12::SelectedOperation candidate) {
-        const auto result = protocol::v12::ReadSelectedOperation(candidate, child, started, started + 100ms, 1000);
+    const auto invalid = [&](workflow::v13::SelectedOperation candidate) {
+        const auto result = protocol::v13::ReadSelectedOperation(candidate, child, started, started + 100ms, 1000);
         ASSERT_TRUE(std::holds_alternative<TaskReport>(result));
         EXPECT_EQ(std::get<TaskReport>(result).Code(), execution_contract::ExecutionCode::kTransportFailure);
         EXPECT_TRUE(std::get<TaskReport>(result).ExecutionMayContinue());
@@ -87,7 +87,7 @@ TEST(TaskValueTest, SelectedOperationKeepsChildLimitsAndOnlyTightensDeadline)
     changed.set_plugin_instance_id("bad-instance");
     invalid(changed);
     changed = selected;
-    changed.set_input_encoding(static_cast<execution::v12::PayloadEncoding>(0));
+    changed.set_input_encoding(static_cast<execution::v13::PayloadEncoding>(0));
     invalid(changed);
     changed = selected;
     changed.set_max_result_size(0);
@@ -98,7 +98,7 @@ TEST(TaskValueTest, SelectedOperationKeepsChildLimitsAndOnlyTightensDeadline)
     changed = selected;
     changed.set_remaining_timeout(1001);
     invalid(changed);
-    const auto late = protocol::v12::ReadSelectedOperation(selected, child, started, started + 500ms, 1000);
+    const auto late = protocol::v13::ReadSelectedOperation(selected, child, started, started + 500ms, 1000);
     ASSERT_TRUE(std::holds_alternative<TaskReport>(late));
     EXPECT_EQ(std::get<TaskReport>(late).Code(), execution_contract::ExecutionCode::kTimeout);
     EXPECT_TRUE(std::get<TaskReport>(late).ExecutionMayContinue());
@@ -139,54 +139,48 @@ TEST(TaskValueTest, CompleteStreamEqualityIncludesMissingLengthDeadlineAndFrozen
     EXPECT_NE(original, otherInstance);
 }
 
-TEST(ExecutionCodecTest, BinaryEncodingRoundTripsThroughThePublicV12Contract)
+TEST(ExecutionCodecTest, BinaryEncodingRoundTripsThroughThePublicV13Contract)
 {
-    EXPECT_EQ(protocol::v12::WritePayloadEncoding(PayloadEncoding::kBinary), execution::v12::BINARY);
-    EXPECT_EQ(protocol::v12::ReadPayloadEncoding(execution::v12::BINARY), PayloadEncoding::kBinary);
+    EXPECT_EQ(protocol::v13::WritePayloadEncoding(PayloadEncoding::kBinary), execution::v13::BINARY);
+    EXPECT_EQ(protocol::v13::ReadPayloadEncoding(execution::v13::BINARY), PayloadEncoding::kBinary);
 }
 
 TEST(ExecutionCodecTest, EnumWritersRejectUnknownValuesRatherThanInventingAValidDefault)
 {
     for (const auto encoding : {PayloadEncoding::kJson, PayloadEncoding::kProtobuf, PayloadEncoding::kBinary}) {
-        EXPECT_EQ(protocol::v12::ReadPayloadEncoding(protocol::v12::WritePayloadEncoding(encoding)), encoding);
+        EXPECT_EQ(protocol::v13::ReadPayloadEncoding(protocol::v13::WritePayloadEncoding(encoding)), encoding);
     }
-    EXPECT_THROW(protocol::v12::WritePayloadEncoding(PayloadEncoding::kUnspecified), std::invalid_argument);
-    EXPECT_THROW(protocol::v12::WritePayloadEncoding(static_cast<PayloadEncoding>(77)), std::invalid_argument);
-    execution::v12::ExecutionState state;
+    EXPECT_THROW(protocol::v13::WritePayloadEncoding(PayloadEncoding::kUnspecified), std::invalid_argument);
+    EXPECT_THROW(protocol::v13::WritePayloadEncoding(static_cast<PayloadEncoding>(77)), std::invalid_argument);
+    execution::v13::ExecutionState state;
     EXPECT_THROW(
-        protocol::v12::WriteExecutionState(
+        protocol::v13::WriteExecutionState(
             {GenerateUuidV4(), static_cast<execution_contract::ExecutionPhase>(77), {}, {}, {}}, &state
         ),
         std::invalid_argument
     );
-    PluginInstanceAdvertisement instance;
-    instance.advertisement.contract.operations.push_back({"solve", PayloadEncoding::kJson, PayloadEncoding::kJson});
-    common::v12::PluginInstanceAdvertisement wire;
-    for (const auto kind : {PluginOperationKind::kCompute, PluginOperationKind::kWorkflow}) {
-        instance.advertisement.contract.operations.front().kind = kind;
-        EXPECT_NO_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire));
-    }
-    instance.advertisement.contract.operations.front().kind = static_cast<PluginOperationKind>(77);
-    EXPECT_THROW(protocol::v12::WriteInstanceAdvertisement(instance, &wire), std::invalid_argument);
 }
 
 TEST(ExecutionCodecTest, RegisteredOperationsHaveNoVisibilityField)
 {
-    const auto* operation = common::v12::PluginOperation::descriptor();
+    const auto* operation = common::v13::PluginOperation::descriptor();
     EXPECT_EQ(operation->FindFieldByName("visibility"), nullptr);
     EXPECT_TRUE(operation->IsReservedNumber(5));
     EXPECT_TRUE(operation->IsReservedName("visibility"));
+    EXPECT_EQ(operation->FindFieldByName("kind"), nullptr);
+    EXPECT_TRUE(operation->IsReservedNumber(4));
+    EXPECT_TRUE(operation->IsReservedName("kind"));
 }
 
-TEST(ExecutionCodecTest, PublicV12RetiresReleaseAndBodyDigestFields)
+TEST(ExecutionCodecTest, PublicV13RetiresReleaseAndBodyDigestFields)
 {
-    const auto* target = execution::v12::ExecutionTarget::descriptor();
+    const auto* target = execution::v13::ExecutionTarget::descriptor();
     EXPECT_EQ(target->FindFieldByName("package_digest"), nullptr);
     EXPECT_TRUE(target->IsReservedNumber(3));
-    const auto* publication = common::v12::PluginPublication::descriptor();
+    const auto* publication = common::v13::PluginPublication::descriptor();
     EXPECT_EQ(publication->FindFieldByName("package_digest"), nullptr);
     EXPECT_TRUE(publication->IsReservedNumber(6));
-    const auto* body = task::v12::PayloadHeader::descriptor();
+    const auto* body = task::v13::PayloadHeader::descriptor();
     EXPECT_EQ(body->FindFieldByName("sha256"), nullptr);
     EXPECT_TRUE(body->IsReservedNumber(3));
 }
@@ -200,13 +194,13 @@ execution_contract::ExecutionAssignment Assignment()
     };
 }
 
-common::v12::PluginInstanceAdvertisement InstanceAdvertisement()
+common::v13::PluginInstanceAdvertisement InstanceAdvertisement()
 {
     const auto definition = test::MakePublication(
         {"test.plugin", "1.0"}, "测试插件", {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}}
     );
-    common::v12::PluginInstanceAdvertisement wire;
-    protocol::v12::WriteInstanceAdvertisement(
+    common::v13::PluginInstanceAdvertisement wire;
+    protocol::v13::WriteInstanceAdvertisement(
         {GenerateUuidV4(), "127.0.0.1:9200", "编解码测试", test::ConfigureSingleOperation(definition, "solve", 1, 1)},
         &wire
     );
@@ -222,13 +216,13 @@ TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsTargetMismatch)
     const TaskReport report{
         TaskDelivered{encoding, 1024 * 1024 + 3, {selection.release, selection.operation, instance}}, "已交付"
     };
-    task::v12::DeliveryOutcome wire;
-    protocol::v12::WriteTaskReport(bound.requestId, report, &wire);
+    task::v13::DeliveryOutcome wire;
+    protocol::v13::WriteTaskReport(bound.requestId, report, &wire);
     const auto* fields = wire.delivered().GetDescriptor();
     EXPECT_EQ(fields->FindFieldByName("data"), nullptr);
     EXPECT_EQ(fields->FindFieldByName("output"), nullptr);
     EXPECT_EQ(fields->FindFieldByName("reference"), nullptr);
-    auto decodedResult = protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding);
+    auto decodedResult = protocol::v13::ReadTaskReport(wire, bound.requestId, selection, encoding);
     ASSERT_TRUE(std::holds_alternative<TaskReport>(decodedResult));
     const auto& decoded = std::get<TaskReport>(decodedResult);
     ASSERT_TRUE(decoded.IsSucceeded());
@@ -237,19 +231,19 @@ TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsTargetMismatch)
     const auto valid = wire;
     wire.set_request_id("different-request");
     EXPECT_TRUE(
-        std::holds_alternative<std::string>(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding))
+        std::holds_alternative<std::string>(protocol::v13::ReadTaskReport(wire, bound.requestId, selection, encoding))
     );
     wire = valid;
     wire.mutable_delivered()->set_plugin_instance_id("invalid-instance");
     EXPECT_TRUE(
-        std::holds_alternative<std::string>(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding))
+        std::holds_alternative<std::string>(protocol::v13::ReadTaskReport(wire, bound.requestId, selection, encoding))
     );
     wire = valid;
-    wire.mutable_delivered()->set_encoding(execution::v12::BINARY);
+    wire.mutable_delivered()->set_encoding(execution::v13::BINARY);
     EXPECT_TRUE(
-        std::holds_alternative<std::string>(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding))
+        std::holds_alternative<std::string>(protocol::v13::ReadTaskReport(wire, bound.requestId, selection, encoding))
     );
-    auto withoutExpectedResult = protocol::v12::ReadTaskReport(wire, bound.requestId, selection, std::nullopt);
+    auto withoutExpectedResult = protocol::v13::ReadTaskReport(wire, bound.requestId, selection, std::nullopt);
     ASSERT_TRUE(std::holds_alternative<TaskReport>(withoutExpectedResult));
     const auto& withoutExpected = std::get<TaskReport>(withoutExpectedResult);
     ASSERT_TRUE(withoutExpected.IsSucceeded());
@@ -257,31 +251,31 @@ TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsTargetMismatch)
     auto* delivered = wire.mutable_delivered();
     delivered->GetReflection()->SetEnumValue(delivered, delivered->GetDescriptor()->FindFieldByName("encoding"), 999);
     EXPECT_TRUE(std::holds_alternative<std::string>(
-        protocol::v12::ReadTaskReport(wire, bound.requestId, selection, std::nullopt)
+        protocol::v13::ReadTaskReport(wire, bound.requestId, selection, std::nullopt)
     ));
     wire = valid;
     wire.mutable_delivered()->mutable_target()->set_operation("different");
     EXPECT_TRUE(
-        std::holds_alternative<std::string>(protocol::v12::ReadTaskReport(wire, bound.requestId, selection, encoding))
+        std::holds_alternative<std::string>(protocol::v13::ReadTaskReport(wire, bound.requestId, selection, encoding))
     );
 }
 
 TEST(ExecutionCodecTest, DeliveryProtocolHasNoSecondBodyOrLegacyExecutionMethods)
 {
-    const auto* report = task::v12::DeliveryOutcome::descriptor();
+    const auto* report = task::v13::DeliveryOutcome::descriptor();
     EXPECT_EQ(report->FindFieldByName("data"), nullptr);
     EXPECT_EQ(report->FindFieldByName("input"), nullptr);
     EXPECT_EQ(report->FindFieldByName("protocol_version"), nullptr);
-    EXPECT_EQ(task::v12::TaskStreamFrame::descriptor()->FindFieldByName("request_id"), nullptr);
-    EXPECT_EQ(task::v12::PayloadHeader::descriptor()->FindFieldByName("encoding"), nullptr);
-    EXPECT_EQ(task::v12::PluginTaskService::descriptor()->FindMethodByName("InvokeChild"), nullptr);
-    EXPECT_EQ(task::v12::PluginTaskService::descriptor()->FindMethodByName("FetchTask"), nullptr);
-    EXPECT_NE(task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), nullptr);
+    EXPECT_EQ(task::v13::TaskStreamFrame::descriptor()->FindFieldByName("request_id"), nullptr);
+    EXPECT_EQ(task::v13::PayloadHeader::descriptor()->FindFieldByName("encoding"), nullptr);
+    EXPECT_EQ(task::v13::PluginTaskService::descriptor()->FindMethodByName("InvokeChild"), nullptr);
+    EXPECT_EQ(task::v13::PluginTaskService::descriptor()->FindMethodByName("FetchTask"), nullptr);
+    EXPECT_NE(task::v13::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), nullptr);
 }
 
 TEST(ExecutionCodecTest, DeliveryFailurePreservesFactsAndRejectsUnknownFact)
 {
-    task::v12::DeliveryOutcome wire;
+    task::v13::DeliveryOutcome wire;
     const TaskReport report{
         execution_contract::ExecutionFailure{
             execution_contract::ExecutionCode::kUnavailable, "独立诊断", 17,
@@ -289,8 +283,8 @@ TEST(ExecutionCodecTest, DeliveryFailurePreservesFactsAndRejectsUnknownFact)
         },
         "接纳前拒绝"
     };
-    protocol::v12::WriteTaskReport("request", report, &wire);
-    auto decodedResult = protocol::v12::ReadTaskReport(wire, "request", {}, {});
+    protocol::v13::WriteTaskReport("request", report, &wire);
+    auto decodedResult = protocol::v13::ReadTaskReport(wire, "request", {}, {});
     ASSERT_TRUE(std::holds_alternative<TaskReport>(decodedResult));
     const auto& decoded = std::get<TaskReport>(decodedResult);
     EXPECT_EQ(decoded.Code(), execution_contract::ExecutionCode::kUnavailable);
@@ -300,7 +294,7 @@ TEST(ExecutionCodecTest, DeliveryFailurePreservesFactsAndRejectsUnknownFact)
     wire.mutable_error()->GetReflection()->SetEnumValue(
         wire.mutable_error(), wire.error().GetDescriptor()->FindFieldByName("fact"), 77
     );
-    const auto invalid = protocol::v12::ReadTaskReport(wire, "request", {}, {});
+    const auto invalid = protocol::v13::ReadTaskReport(wire, "request", {}, {});
     ASSERT_TRUE(std::holds_alternative<std::string>(invalid));
     EXPECT_FALSE(std::get<std::string>(invalid).empty());
 }
@@ -308,21 +302,21 @@ TEST(ExecutionCodecTest, DeliveryFailurePreservesFactsAndRejectsUnknownFact)
 TEST(ExecutionCodecTest, AssignmentCarriesOnlyFrozenTaskFactsAndRejectsInvalidBoundaries)
 {
     auto bound = Assignment();
-    task::v12::TaskAssignment wire;
-    protocol::v12::WriteAssignment(bound, std::chrono::steady_clock::now() + std::chrono::seconds(1), &wire);
+    task::v13::TaskAssignment wire;
+    protocol::v13::WriteAssignment(bound, std::chrono::steady_clock::now() + std::chrono::seconds(1), &wire);
     std::string error;
-    const auto decoded = protocol::v12::ReadAssignment(wire, error);
+    const auto decoded = protocol::v13::ReadAssignment(wire, error);
     ASSERT_TRUE(decoded) << error;
     EXPECT_EQ(decoded->selection, bound.selection);
     EXPECT_EQ(decoded->binding.taskId, bound.binding.taskId);
     const std::string opaqueRequestId("请求\0编号", 13);
     wire.set_request_id(opaqueRequestId);
-    const auto opaque = protocol::v12::ReadAssignment(wire, error);
+    const auto opaque = protocol::v13::ReadAssignment(wire, error);
     ASSERT_TRUE(opaque) << error;
     EXPECT_EQ(opaque->requestId, opaqueRequestId);
     for (const auto& requestId : {std::string{}, std::string(129, 'a')}) {
         wire.set_request_id(requestId);
-        EXPECT_FALSE(protocol::v12::ReadAssignment(wire, error));
+        EXPECT_FALSE(protocol::v13::ReadAssignment(wire, error));
     }
     wire.set_request_id(bound.requestId);
     for (const auto* field :
@@ -331,10 +325,10 @@ TEST(ExecutionCodecTest, AssignmentCarriesOnlyFrozenTaskFactsAndRejectsInvalidBo
         EXPECT_EQ(wire.GetDescriptor()->FindFieldByName(field), nullptr);
     }
     wire.set_remaining_timeout(0);
-    EXPECT_FALSE(protocol::v12::ReadAssignment(wire, error));
-    protocol::v12::WriteAssignment(bound, std::chrono::steady_clock::now() + std::chrono::seconds(1), &wire);
+    EXPECT_FALSE(protocol::v13::ReadAssignment(wire, error));
+    protocol::v13::WriteAssignment(bound, std::chrono::steady_clock::now() + std::chrono::seconds(1), &wire);
     wire.mutable_binding()->set_plugin_instance_id("无效实例");
-    EXPECT_FALSE(protocol::v12::ReadAssignment(wire, error));
+    EXPECT_FALSE(protocol::v13::ReadAssignment(wire, error));
 }
 
 TEST(ExecutionCodecTest, ChildHeaderCarriesOnlyTargetParentReferenceAndDeadline)
@@ -344,11 +338,11 @@ TEST(ExecutionCodecTest, ChildHeaderCarriesOnlyTargetParentReferenceAndDeadline)
     child.operation = {bound.selection.release.pluginId, bound.selection.operation};
     child.caller = {bound.binding.taskId, bound.binding.pluginInstanceId, bound.binding.nodeInstanceId};
     child.request = {bound.requestId, 4096, 4096, 8192, std::chrono::steady_clock::now() + std::chrono::seconds(1)};
-    workflow::v12::ChildTaskHeader wire;
-    protocol::v12::WriteChildMetadata(child, child.caller.pluginInstanceId, child.caller.nodeInstanceId, &wire);
+    workflow::v13::ChildTaskHeader wire;
+    protocol::v13::WriteChildMetadata(child, child.caller.pluginInstanceId, child.caller.nodeInstanceId, &wire);
     const auto receivedAt = std::chrono::steady_clock::now();
     std::string error;
-    const auto decoded = protocol::v12::ReadChildMetadata(wire, receivedAt, error);
+    const auto decoded = protocol::v13::ReadChildMetadata(wire, receivedAt, error);
     ASSERT_TRUE(decoded) << error;
     EXPECT_EQ(decoded->operation, child.operation);
     EXPECT_FALSE(decoded->request.inputSize);
@@ -359,16 +353,16 @@ TEST(ExecutionCodecTest, ChildHeaderCarriesOnlyTargetParentReferenceAndDeadline)
     EXPECT_EQ(decoded->caller.pluginInstanceId, child.caller.pluginInstanceId);
     const std::string opaqueRequestId("child\0request", 13);
     wire.set_request_id(opaqueRequestId);
-    const auto opaque = protocol::v12::ReadChildMetadata(wire, receivedAt, error);
+    const auto opaque = protocol::v13::ReadChildMetadata(wire, receivedAt, error);
     ASSERT_TRUE(opaque) << error;
     EXPECT_EQ(opaque->request.requestId, opaqueRequestId);
     for (const auto& requestId : {std::string{}, std::string(129, 'a')}) {
         wire.set_request_id(requestId);
-        EXPECT_FALSE(protocol::v12::ReadChildMetadata(wire, receivedAt, error));
+        EXPECT_FALSE(protocol::v13::ReadChildMetadata(wire, receivedAt, error));
     }
     wire.set_request_id(child.request.requestId);
     wire.set_caller_task_id("非法身份");
-    EXPECT_FALSE(protocol::v12::ReadChildMetadata(wire, receivedAt, error));
+    EXPECT_FALSE(protocol::v13::ReadChildMetadata(wire, receivedAt, error));
 }
 
 TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
@@ -376,8 +370,8 @@ TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
     const auto definition = test::MakePublication(
         {"test.plugin", "1.0"}, "测试插件", {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}}
     );
-    common::v12::PluginInstanceAdvertisement wire;
-    protocol::v12::WriteInstanceAdvertisement(
+    common::v13::PluginInstanceAdvertisement wire;
+    protocol::v13::WriteInstanceAdvertisement(
         {Assignment().binding.pluginInstanceId, "127.0.0.1:9200", "编解码测试",
          test::ConfigureSingleOperation(definition, definition.contract.operations.front().name, 1, 1)},
         &wire
@@ -388,14 +382,14 @@ TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
     EXPECT_EQ(descriptor->FindFieldByNumber(3), nullptr);
     EXPECT_EQ(descriptor->FindFieldByNumber(4), nullptr);
     std::string error;
-    const auto decoded = protocol::v12::ReadInstanceAdvertisement(wire, error);
+    const auto decoded = protocol::v13::ReadInstanceAdvertisement(wire, error);
     ASSERT_TRUE(decoded) << error;
     if (!decoded) {
         return;
     }
     EXPECT_EQ(decoded->advertisement, test::ConfigureSingleOperation(definition, "solve", 1, 1));
     wire.mutable_plugin()->mutable_definition()->add_operations()->CopyFrom(wire.plugin().definition().operations(0));
-    const auto duplicate = protocol::v12::ReadInstanceAdvertisement(wire, error);
+    const auto duplicate = protocol::v13::ReadInstanceAdvertisement(wire, error);
     ASSERT_TRUE(duplicate);
     EXPECT_TRUE(duplicate->advertisement.Validate());
 }
@@ -404,16 +398,16 @@ TEST(ExecutionCodecTest, RegistrationSeparatesPublishedProfileFromActualEnabledC
 {
     auto advertisement = test::MakePublication(
         {"test.mixed", "1.0"}, "",
-        {{"calculate", PayloadEncoding::kProtobuf, PayloadEncoding::kBinary, PluginOperationKind::kCompute},
-         {"orchestrate", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}},
+        {{"calculate", PayloadEncoding::kProtobuf, PayloadEncoding::kBinary},
+         {"orchestrate", PayloadEncoding::kJson, PayloadEncoding::kJson}},
         {8, 64, 1024 * 1024, 4096, 8192}
     );
     advertisement = test::ConfigureSingleOperation(std::move(advertisement), "orchestrate", 16, 32, 7);
     advertisement.maxActiveExecutions = 2;
     ASSERT_FALSE(advertisement.Validate());
     const PluginInstanceAdvertisement original{GenerateUuidV4(), "127.0.0.1:9200", "实际能力测试", advertisement};
-    common::v12::PluginInstanceAdvertisement wire;
-    protocol::v12::WriteInstanceAdvertisement(original, &wire);
+    common::v13::PluginInstanceAdvertisement wire;
+    protocol::v13::WriteInstanceAdvertisement(original, &wire);
     EXPECT_EQ(wire.plugin().definition().limits().max_running(), 8U);
     EXPECT_EQ(wire.plugin().max_running(), 2U);
     EXPECT_EQ(wire.plugin().max_live_sessions(), 7U);
@@ -422,13 +416,12 @@ TEST(ExecutionCodecTest, RegistrationSeparatesPublishedProfileFromActualEnabledC
     EXPECT_EQ(wire.plugin().enabled_operations(0).max_input_size(), 16U);
     EXPECT_EQ(wire.plugin().enabled_operations(0).max_result_size(), 32U);
     std::string error;
-    const auto decoded = protocol::v12::ReadInstanceAdvertisement(wire, error);
+    const auto decoded = protocol::v13::ReadInstanceAdvertisement(wire, error);
     ASSERT_TRUE(decoded) << error;
     ASSERT_FALSE(decoded->advertisement.Validate());
     EXPECT_EQ(*decoded, original);
     const auto* enabled = decoded->advertisement.FindOperation("orchestrate");
     ASSERT_NE(enabled, nullptr);
-    EXPECT_EQ(enabled->operation.kind, PluginOperationKind::kWorkflow);
     EXPECT_EQ(enabled->operation.inputEncoding, PayloadEncoding::kJson);
     EXPECT_EQ(decoded->advertisement.FindOperation("calculate"), nullptr);
 }
@@ -438,7 +431,7 @@ TEST(ExecutionCodecTest, EnabledNameMustResolveToOneCompletePublishedOperationDu
     auto wire = InstanceAdvertisement();
     wire.mutable_plugin()->mutable_enabled_operations(0)->set_operation("not_published");
     std::string error;
-    EXPECT_FALSE(protocol::v12::ReadInstanceAdvertisement(wire, error));
+    EXPECT_FALSE(protocol::v13::ReadInstanceAdvertisement(wire, error));
     EXPECT_NE(error.find("完整发布合同"), std::string::npos);
 }
 
@@ -460,7 +453,7 @@ TEST(ExecutionCodecTest, AdvertisementRejectsOversizedStringsBeforeConstructingB
         auto original = *field;
         *field = std::string(maxBytes + 1, 'x');
         std::string error;
-        EXPECT_FALSE(protocol::v12::ReadInstanceAdvertisement(wire, error));
+        EXPECT_FALSE(protocol::v13::ReadInstanceAdvertisement(wire, error));
         EXPECT_FALSE(error.empty());
         *field = std::move(original);
     }
@@ -482,35 +475,35 @@ TEST(ExecutionCodecTest, AdvertisementAcceptsMetadataAtEveryLengthLimit)
     wire.set_endpoint(hostname + ":65535");
     ASSERT_EQ(wire.endpoint().size(), 259U);
     std::string error;
-    const auto decoded = protocol::v12::ReadInstanceAdvertisement(wire, error);
+    const auto decoded = protocol::v13::ReadInstanceAdvertisement(wire, error);
     ASSERT_TRUE(decoded) << error;
     EXPECT_FALSE(decoded->advertisement.Validate());
     EXPECT_EQ(decoded->advertisement.displayName, definition->display_name());
     EXPECT_EQ(decoded->rpcEndpoint, wire.endpoint());
     wire.set_endpoint(hostname + ":065535");
-    EXPECT_FALSE(protocol::v12::ReadInstanceAdvertisement(wire, error));
+    EXPECT_FALSE(protocol::v13::ReadInstanceAdvertisement(wire, error));
 }
 
 TEST(ExecutionCodecTest, ChildWireDoesNotEncodeLocalLengthCacheOrInstanceResultLimit)
 {
     TaskStreamChildRequest child;
-    workflow::v12::ChildTaskHeader wire;
-    EXPECT_NO_THROW(protocol::v12::WriteChildMetadata(child, {}, {}, &wire));
+    workflow::v13::ChildTaskHeader wire;
+    EXPECT_NO_THROW(protocol::v13::WriteChildMetadata(child, {}, {}, &wire));
     const auto first = wire.SerializeAsString();
     child.request.inputSize = 1234;
     child.request.maxResultSize = 5678;
-    protocol::v12::WriteChildMetadata(child, {}, {}, &wire);
+    protocol::v13::WriteChildMetadata(child, {}, {}, &wire);
     EXPECT_EQ(wire.SerializeAsString(), first);
 }
 
 TEST(ExecutionCodecTest, ExistingTaskCommandsContainOnlyReferences)
 {
-    const auto* fields = task::v12::TaskReference::descriptor();
+    const auto* fields = task::v13::TaskReference::descriptor();
     EXPECT_EQ(fields->field_count(), 3);
     EXPECT_NE(fields->FindFieldByName("task_id"), nullptr);
     EXPECT_NE(fields->FindFieldByName("plugin_instance_id"), nullptr);
     EXPECT_NE(fields->FindFieldByName("expected_node_instance_id"), nullptr);
-    const auto* service = task::v12::PluginTaskService::descriptor();
+    const auto* service = task::v13::PluginTaskService::descriptor();
     EXPECT_EQ(service->FindMethodByName("FetchTaskStream"), nullptr);
     EXPECT_EQ(service->FindMethodByName("ClaimExecution")->input_type(), fields);
 }
@@ -524,43 +517,43 @@ TEST(ExecutionCodecTest, ProgressPreservesRevisionAndRejectsInvalidStage)
         {},
         execution_contract::ExecutionProgress{"Calculating", 2, 3, 17}
     };
-    execution::v12::ExecutionState wire;
-    protocol::v12::WriteExecutionState(state, &wire);
-    auto decoded = protocol::v12::ReadExecutionState(wire);
+    execution::v13::ExecutionState wire;
+    protocol::v13::WriteExecutionState(state, &wire);
+    auto decoded = protocol::v13::ReadExecutionState(wire);
     ASSERT_TRUE(decoded && decoded->progress);
     if (!decoded || !decoded->progress) {
         return;
     }
     EXPECT_EQ(decoded->progress->revision, 17U);
     wire.set_progress_stage("");
-    EXPECT_FALSE(protocol::v12::ReadExecutionState(wire));
+    EXPECT_FALSE(protocol::v13::ReadExecutionState(wire));
     wire.set_progress_stage(std::string(129, 'x'));
-    EXPECT_FALSE(protocol::v12::ReadExecutionState(wire));
+    EXPECT_FALSE(protocol::v13::ReadExecutionState(wire));
     wire.set_progress_stage("Calculating");
     wire.set_progress_completed(4);
     wire.set_progress_total(3);
-    EXPECT_FALSE(protocol::v12::ReadExecutionState(wire));
+    EXPECT_FALSE(protocol::v13::ReadExecutionState(wire));
 }
 TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecutionFacts)
 {
-    task::v12::QueryTaskDeliveryResponse response;
-    auto empty = protocol::v12::ReadTaskDeliveryResponse(response);
+    task::v13::QueryTaskDeliveryResponse response;
+    auto empty = protocol::v13::ReadTaskDeliveryResponse(response);
     ASSERT_TRUE(std::holds_alternative<TaskReport>(empty));
     EXPECT_TRUE(std::get<TaskReport>(empty).ExecutionMayContinue());
     EXPECT_EQ(std::get<TaskReport>(empty).Code(), execution_contract::ExecutionCode::kTransportFailure);
-    response.set_state(task::v12::AUTHORIZED);
-    auto authorized = protocol::v12::ReadTaskDeliveryResponse(response);
-    ASSERT_TRUE(std::holds_alternative<task::v12::TaskDeliveryState>(authorized));
-    EXPECT_EQ(std::get<task::v12::TaskDeliveryState>(authorized), task::v12::AUTHORIZED);
-    for (const auto state : {task::v12::DELIVERY_UNSPECIFIED, static_cast<task::v12::TaskDeliveryState>(77)}) {
+    response.set_state(task::v13::AUTHORIZED);
+    auto authorized = protocol::v13::ReadTaskDeliveryResponse(response);
+    ASSERT_TRUE(std::holds_alternative<task::v13::TaskDeliveryState>(authorized));
+    EXPECT_EQ(std::get<task::v13::TaskDeliveryState>(authorized), task::v13::AUTHORIZED);
+    for (const auto state : {task::v13::DELIVERY_UNSPECIFIED, static_cast<task::v13::TaskDeliveryState>(77)}) {
         response.set_state(state);
-        EXPECT_TRUE(std::holds_alternative<TaskReport>(protocol::v12::ReadTaskDeliveryResponse(response)));
+        EXPECT_TRUE(std::holds_alternative<TaskReport>(protocol::v13::ReadTaskDeliveryResponse(response)));
     }
-    protocol::v12::WriteExecutionError(
+    protocol::v13::WriteExecutionError(
         {execution_contract::ExecutionCode::kInstanceMismatch, {}, 17, execution_contract::ExecutionFact::kNotStarted},
         "旧接收实例", response.mutable_error()
     );
-    auto rejected = protocol::v12::ReadTaskDeliveryResponse(response);
+    auto rejected = protocol::v13::ReadTaskDeliveryResponse(response);
     ASSERT_TRUE(std::holds_alternative<TaskReport>(rejected));
     const auto& report = std::get<TaskReport>(rejected);
     EXPECT_EQ(report.Code(), execution_contract::ExecutionCode::kInstanceMismatch);
@@ -571,54 +564,54 @@ TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecuti
     std::string message;
     const auto valid = response.error();
     for (const auto code :
-         {execution::v12::ExecutionError::SUCCEEDED, execution::v12::ExecutionError::CODE_UNSPECIFIED,
-          static_cast<execution::v12::ExecutionError::Code>(77)}) {
+         {execution::v13::ExecutionError::SUCCEEDED, execution::v13::ExecutionError::CODE_UNSPECIFIED,
+          static_cast<execution::v13::ExecutionError::Code>(77)}) {
         *response.mutable_error() = valid;
         response.mutable_error()->set_code(code);
-        EXPECT_FALSE(protocol::v12::ReadExecutionError(response.error(), failure, message));
+        EXPECT_FALSE(protocol::v13::ReadExecutionError(response.error(), failure, message));
     }
     *response.mutable_error() = valid;
-    response.mutable_error()->set_message(std::string(protocol::v12::kMaxMessageBytes + 1, 'm'));
-    EXPECT_FALSE(protocol::v12::ReadExecutionError(response.error(), failure, message));
+    response.mutable_error()->set_message(std::string(protocol::v13::kMaxMessageBytes + 1, 'm'));
+    EXPECT_FALSE(protocol::v13::ReadExecutionError(response.error(), failure, message));
     *response.mutable_error() = valid;
-    response.mutable_error()->set_diagnostics(std::string(protocol::v12::kMaxDiagnosticBytes + 1, 'd'));
-    EXPECT_FALSE(protocol::v12::ReadExecutionError(response.error(), failure, message));
+    response.mutable_error()->set_diagnostics(std::string(protocol::v13::kMaxDiagnosticBytes + 1, 'd'));
+    EXPECT_FALSE(protocol::v13::ReadExecutionError(response.error(), failure, message));
 }
 
 TEST(ExecutionCodecTest, StateQueriesDistinguishUnknownErrorsAndMalformedResponses)
 {
     const auto taskId = GenerateUuidV4();
-    execution::v12::ExecutionStateResponse response;
-    EXPECT_TRUE(std::holds_alternative<std::string>(protocol::v12::ReadExecutionStateResponse(response, taskId)));
+    execution::v13::ExecutionStateResponse response;
+    EXPECT_TRUE(std::holds_alternative<std::string>(protocol::v13::ReadExecutionStateResponse(response, taskId)));
     response.set_unknown(false);
-    EXPECT_TRUE(std::holds_alternative<std::string>(protocol::v12::ReadExecutionStateResponse(response, taskId)));
+    EXPECT_TRUE(std::holds_alternative<std::string>(protocol::v13::ReadExecutionStateResponse(response, taskId)));
     response.set_unknown(true);
-    EXPECT_TRUE(std::holds_alternative<std::monostate>(protocol::v12::ReadExecutionStateResponse(response, taskId)));
-    protocol::v12::WriteExecutionError(
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(protocol::v13::ReadExecutionStateResponse(response, taskId)));
+    protocol::v13::WriteExecutionError(
         {execution_contract::ExecutionCode::kInstanceMismatch, {}, {}, execution_contract::ExecutionFact::kMayContinue},
         "实例已换代", response.mutable_error()
     );
-    auto rejected = protocol::v12::ReadExecutionStateResponse(response, taskId);
+    auto rejected = protocol::v13::ReadExecutionStateResponse(response, taskId);
     ASSERT_TRUE(std::holds_alternative<std::string>(rejected));
     EXPECT_NE(std::get<std::string>(rejected).find("INSTANCE_MISMATCH"), std::string::npos);
-    protocol::v12::WriteExecutionState(
+    protocol::v13::WriteExecutionState(
         {taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, response.mutable_state()
     );
-    auto known = protocol::v12::ReadExecutionStateResponse(response, taskId);
+    auto known = protocol::v13::ReadExecutionStateResponse(response, taskId);
     ASSERT_TRUE(std::holds_alternative<execution_contract::ExecutionState>(known));
     EXPECT_EQ(std::get<execution_contract::ExecutionState>(known).phase, execution_contract::ExecutionPhase::kDrained);
     response.mutable_state()->set_task_id(GenerateUuidV4());
-    EXPECT_TRUE(std::holds_alternative<std::string>(protocol::v12::ReadExecutionStateResponse(response, taskId)));
+    EXPECT_TRUE(std::holds_alternative<std::string>(protocol::v13::ReadExecutionStateResponse(response, taskId)));
 }
 }  // namespace
 TEST(ExecutionCodecTest, ErrorWriterRejectsUnknownCodeWithoutEnumRoundTrip)
 {
-    execution::v12::ExecutionError wire;
+    execution::v13::ExecutionError wire;
     execution_contract::ExecutionFailure invalid;
     invalid.code = static_cast<execution_contract::ExecutionCode>(999);
-    EXPECT_THROW(protocol::v12::WriteExecutionError(invalid, "错误", &wire), std::invalid_argument);
+    EXPECT_THROW(protocol::v13::WriteExecutionError(invalid, "错误", &wire), std::invalid_argument);
     invalid.code = execution_contract::ExecutionCode::kSucceeded;
-    EXPECT_THROW(protocol::v12::WriteExecutionError(invalid, "错误", &wire), std::invalid_argument);
+    EXPECT_THROW(protocol::v13::WriteExecutionError(invalid, "错误", &wire), std::invalid_argument);
 }
 
 }  // namespace dcp

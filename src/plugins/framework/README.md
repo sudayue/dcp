@@ -1,15 +1,15 @@
 # 插件公共框架
 
-作者入口是拥有发布属性、资源与业务实现的 Plugin 实体，以及 PluginExecutor、PluginExecutionContext 和 WorkflowContext；不暴露 RPC、数据库、账本或线程实现。
-作者接口独立编译 Plugin 的属性合同与 WorkflowContext 实现，具体插件不需要链接执行运行库。
+作者入口是拥有发布属性、资源与唯一 Execute 实现的 Plugin 实体，以及统一 PluginExecutionContext；不暴露 RPC、数据库、账本或线程实现。
+作者接口独立编译 Plugin 的属性合同与上下文实现，具体插件不需要链接执行运行库。
 
 | 目录 | 职责 |
 |---|---|
-| api | Plugin、PluginExecutionConfig 与 Compute/Workflow 行为接口；实体发布属性、初始化和排空合同独立编译 |
+| api | Plugin、PluginExecutionConfig 与统一执行上下文；实体发布属性、初始化和排空合同独立编译 |
 | application | PluginHostApp 协调启动/停止，PluginHostGeneration 拥有本代资源和整代收尾；PreparePluginInstance 接纳完整实体接口与唯一有效配置；真实任务客户端和登记由整代直接拥有，入站端点维护完整服务组就绪 |
-| delivery | PluginTaskDelivery、PluginRuntimeRpc 与 PluginTaskRpcBinding 维护输入交付、结果确认和公共 v12 协议适配 |
+| delivery | PluginTaskDelivery、PluginRuntimeRpc 与 PluginTaskRpcBinding 维护输入交付、结果确认和公共 v13 协议适配 |
 | input | JSON 解析与后台原始输入快照分别为可选窄目标，不进入核心运行库 |
-| execution | PluginRuntime 统一授权、输入准备、分派、输出发布与最终结果；Compute/Workflow 维护不同运行机制 |
+| execution | PluginRuntime 统一授权及结果；ExecutionRuntime 维护排队、原生线程、期限和真实尾部；ChildCallSession 维护当前栈的子调用窗口 |
 | registration | RegistrationSession 维护登记/续租/失租恢复，PreparePluginRegistration 一次准备不可变登记/续租消息 |
 
 具体 Main 保留实体创建规则与 inspect/verify/describe_config，公共配置混用政策和正式服务启动归 PluginProcessMain。
@@ -22,9 +22,9 @@ RegistrationSession 首次登记成功后才发送 READY；等待绑定当前代
 具体进程自行读取专属部署字段。Reader 仅解析，正常启动由 App 在全部覆盖完成后验证最终配置；
 独立 describe/check 输出入口验证最终候选。App 构造通过后才初始化日志。
 Plugin 的不可变属性包括 PluginContract、展示名和 PluginPublishedLimits；合同只维护 release 与完整操作，
-发布上限允许实例配置降低，实时占用由运行账本维护。PreparePluginInstance 在资源初始化前核对完整合同的
-Compute/Workflow 接口，并建立唯一 PluginInstanceConfiguration.execution。每条 EnabledOperation 已包含
-完整 kind、编码和实际输入/结果字节上限，Runtime 不再关联定义表与能力表。
+发布上限允许实例配置降低，实时占用由运行账本维护。PreparePluginInstance 在资源初始化前核对完整合同与
+有效预算，并建立唯一 PluginInstanceConfiguration.execution。每条 EnabledOperation 已包含
+完整操作、编码和实际输入/结果字节上限，Runtime 不再关联定义表与能力表。
 PluginAdvertisement 仅从实体属性与有效配置生成登记/展示投影；Runtime 与流池直接消费有效配置，
 HostStatus 不保存第二份 policy。远端目录独立接纳网络输入。
 Model 可按机器资源用 max_running 降低包并发，排队和输入/结果容量继承模型包合同。
@@ -56,22 +56,23 @@ resultConfirmed 推进有限结果确认，closed 只推进通信关闭。
 RESULT_RECEIVED 可恢复丢失确认，AUTHORIZED 或通信关闭不证明完整接管，也不触发自动计算重放。
 已接管结果的元数据确认独立于计算期限，继续占用有界槽位直到确认或宿主停止期限；不重发正文或执行。
 
-ComputeRuntime 保留有界队列、线程、期限通知和真实返回尾部；WorkflowRuntime 保留工作流栈和调用窗口，
-等待归还 RuntimeActivity，恢复前重新获取。RuntimeAdmission 维护共享会话和输入，ExecutionTracker
+ExecutionRuntime 保留有界队列、原生线程、期限通知和真实返回尾部；ChildCallSession 只保留当前执行栈的调用窗口，
+等待归还节点活动许可，恢复前重新取得。许可由节点原子约束节点与实例双层活动上限。
+未取得初始许可的任务由固定调度线程维护，不为排队任务创建业务等待线程。RuntimeAdmission 维护共享会话和输入，ExecutionTracker
 分别记录取消、最终结果、Returned 与 Drained。超时和完成通知不证明实际资源已经退出。
 ExecutionTracker 直接维护账本与报告线程；ExecutionExitLease 共享持有账本对象，实际资源释放后才确认 Drained。
-PluginRuntime 请求和 ComputeRuntime 调用各自使用 RuntimeDrain 租约等待真实尾部；成员逆序释放保证
+PluginRuntime 请求和 ExecutionRuntime 调用各自使用 RuntimeDrain 租约等待真实尾部；成员逆序释放保证
 完成捕获、输入及执行退出报告先结束，最后归还排空租约。该租约不代替准入、活动信用或执行状态账本。
 
-Compute Finish 与 Workflow Run 各规范化一次作者候选，PluginRuntime 从冻结操作建立编码和实际回执并提交唯一终态，
+ExecutionRuntime 统一规范化作者候选，PluginRuntime 从冻结操作建立编码和实际回执并提交唯一终态，
 再交付同一结果。发布期间取消与最终提交在账本同步边界内竞争，迟到成功不覆盖取消。
-两种机制共用候选结果规则：成功字节受当前操作固定结果上限限制，诊断超额释放，消息保留至多4KiB。
-正式 PluginRuntime 共享拥有一个完整 Plugin，通过同一控制块取得 Compute/Workflow 接口，
-仅为有效配置实际启用的操作建立机制。它建立唯一准入、活动和执行账本，再将同一状态注入机制；
+候选结果规则：成功字节受当前操作固定结果上限限制，诊断超额释放，消息保留至多4KiB。
+正式 PluginRuntime 共享拥有一个完整 Plugin，直接调用同一实体的 Execute，
+为实际启用操作建立同一运行机制。它建立唯一准入和执行账本，活动许可由已授权节点授予；
 每操作实际结果上限直接来自 PluginExecutionConfig。共享拥有实体保证超期真实线程仍保活其资源和动态库。机制消费者测试直接验证内部对象，不构成另一套正式实例入口；
 统一入口只接纳完整任务绑定。
 作者进度由上下文接纳非空、128字节阶段名及完成量；账本只维护记录、终态和版本。
-WorkflowRuntime 协调子输入交付、来源保活、取消复核与结果获取；codec、准备及消费仍在父工作流活动期间。
+ChildCallSession 协调子输入交付、来源保活、取消复核与结果获取；codec、准备及消费仍在父执行活动期间。
 零字节子调用同样持有父退出租约，完成通知之后的通信捕获仍参与排空。
 
 PluginHostApp 串行协调每次启动/停止尝试，PluginHostGeneration 完整拥有装配和收尾资源。
@@ -88,14 +89,14 @@ PluginTaskEndpoint 一次接纳监听配置，拥有 Delivery、RPC 和 Server�
 退出账本分别维护本机 Drained 与上游接管确认；确认失败保留事实并重试，未确认事实占满容量时拒绝新准入。
 运行时确认报告排空后，整代所有者才关闭报告通道；确认不等待控制端整树回收。
 
-同一 Plugin 实体可以实现 Compute、Workflow 或两个行为接口。每次干净重启通过 PluginCreator 创建新实体；登记使用冻结注册投影直接续租，恢复不重放业务计算。
-完整发布的每种 kind 都必须有对应业务接口；实际 operations 子集选择运行机制与固定字节上限。禁用 Workflow 不要求连接或创建子调用机制。
-所有注册操作均可作为根入口或有效 Workflow 父任务的子调用，同插件与跨插件遵循同一准入规则。
+同一 Plugin 实体只有 Execute，内部可以直接计算或发起子调用。每次干净重启通过 PluginCreator 创建新实体；登记使用冻结注册投影直接续租，恢复不重放业务计算。
+实际 operations 子集决定可调用操作与固定字节上限，所有操作共用同一机制。
+所有注册操作均可作为根入口或有效父任务的子调用，同插件与跨插件遵循同一准入规则。
 未注册的业务步骤属于插件内部实现，不作为可路由操作；跨插件调用不需要依赖授权配置。
 登记协议保留原 visibility 字段编号但不再读写该字段；旧宿主要求该字段，Platform 与插件须使用一致的新合同重新构建。
-公共 RPC 为 v12，插件反向 Probe 和跨进程运行统计已移除；本机诊断继续使用所属对象的必要快照。
-WorkflowContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
-业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过工作流返回。
+公共 RPC 为 v13，旧协议服务不再注册；Platform 与插件同步重编切换。本机诊断使用所属对象的必要快照。
+PluginExecutionContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
+业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过 Execute 返回。
 普通、集合与惰性调用只继承父执行期限；各子操作使用自身固定结果上限，不继承父结果限制，也不提供按次覆盖参数。CallOptions 只控制窗口与失败策略。
 惰性准备直接返回原始正文；准备、排队和窗口等待消耗同一父期限，不创建默认的子调用执行窗口。
 期限结束可以完成失败通知，真实子调用和通信捕获仍按既有排空合同释放。
@@ -105,7 +106,7 @@ WorkflowContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借�
 不要求等待整窗返回。消费者移走的正文由其自行管理。普通集合仍保留完整结果并累计计算总额度。
 CallBatch 维护提交/完成、结果槽位与真实字节预算；异步回复只持有独立回复状态。
 取消闭包由父会话独占，避免“取消闭包→客户端Call→回复回调→集合”的拥有环；消费及捕获释放在锁外。
-上下文不能跨线程共享，不得持有业务锁跨 Call，也不得依赖等待期间保持 OS 线程局部状态。
+上下文不能跨线程共享，不得持有业务锁跨 Call；等待与恢复保持同一原生线程上的执行栈。
 
 公共值合同来自 contracts；PluginRuntime 根据冻结操作建立输出编码并提供实际实例回执。
 RPC 编码失败作为传输事实报告，不改变已提交的业务结果。TaskInvocationClient 共享子调用与退出报告账本，
@@ -113,14 +114,14 @@ RPC 编码失败作为传输事实报告，不改变已提交的业务结果。T
 子调用 Call 直接拥有业务 done；Source 完成回调只持有 Call，通知后保持业务捕获，Permit 在捕获析构后最后归还。
 握手返回完整合同或失败，由 BindContract 核对原请求约束并安装；通信和算法运行时各自等待真实尾部。
 
-PluginTaskRpcBinding 只依赖公共 v12 合同，分别绑定 PluginTaskService 的 ClaimExecution/QueryTaskDelivery、
+PluginTaskRpcBinding 只依赖公共 v13 合同，分别绑定 PluginTaskService 的 ClaimExecution/QueryTaskDelivery 及活动许可申请、查询、释放、
 WorkflowService 的 InvokeChildStream/CancelChild 和 ExecutionReportService 的 ReportExecutionState，接收方为本机节点 UUID。
 执行权领取与控制侧 ConfirmTaskBinding 采用独立方法，公共客户端逐项验证服务、方法及请求/响应。
 共同通信账本归 transport，
 本地正文载荷及文件缓存归 infra/payload、infra/storage；插件不包含/链接 Platform 内部协议或 RPC 支持。
 宿主收尾读取必要订阅与通信快照，观测不修改任务、调度或退出事实。
 
-WorkflowContext 的 WorkflowCall 只拥有逻辑操作和输入字节，不能伪造缺版本的 PluginRelease。
+PluginExecutionContext 的子调用描述只拥有逻辑操作和输入字节，不能伪造缺版本的 PluginRelease。
 控制端以根冻结表选择完整发布；ExecutionRequest 仅用于已选择的实际执行。
 
 PreparePluginRegistration 在装配边界编码宿主已接纳的完整实例广告和固定消息，返回已有 RegistrationTransport。
@@ -129,5 +130,5 @@ RegistrationSession 重登记和续租复用这些端口，单次通信仍有独
 执行授权端口空值表示成功、非空携带失败，且只能缩短原期限；响应丢失仅查询原授权，不能刷新期限或重执行。
 
 统一运行时只保存一份 PluginExecutionConfig，登记广告按需投影，不反向作为实例配置。
-`WorkflowContext::TaskIdentity` 只表达作者可见的根/当前任务关联；节点、插件和控制授权绑定留在机制层。
+`PluginExecutionContext::TaskIdentity` 只表达作者可见的根/当前任务关联；节点、插件和控制授权绑定留在机制层。
 准备与正文移交使用有效领域对象；与来源无关的临时字段不保存到长期 Request。

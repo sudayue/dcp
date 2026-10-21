@@ -45,7 +45,7 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
     , m_pluginService(MakeServiceOptions(), m_plugins)
     , m_tasks(
           NodeExecutionOptions{
-              options.maxLiveSessions, options.maxComputeTasks, options.taskLimits.maxTaskRecords,
+              options.maxLiveSessions, options.maxActiveExecutions, options.taskLimits.maxTaskRecords,
               options.shutdownTimeout
           },
           m_pluginService
@@ -243,7 +243,6 @@ LocalExecutionPorts ExecutionRuntime::MakeLocalPorts()
     LocalExecutionPorts ports;
     ports.identity = m_sessionOptions.session;
     ports.capacity = static_cast<std::uint32_t>(m_tasks.MaxTaskCount());
-    ports.computeCapacity = static_cast<std::uint32_t>(m_tasks.MaxComputeTaskCount());
     ports.tasks.execute =
         [publication = &m_publication](
             BoundExecution execution, TaskStream& streams, TaskPayloadReceiverFactory receive, TaskDone done

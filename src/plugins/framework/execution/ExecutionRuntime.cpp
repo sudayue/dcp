@@ -1,8 +1,8 @@
-/** @file ComputeRuntime.cpp
+/** @file ExecutionRuntime.cpp
  * @brief Plugin 有界排队、算法执行与完成通知。
  */
 
-#include "ComputeRuntime.h"
+#include "ExecutionRuntime.h"
 
 #include <algorithm>
 #include <array>
@@ -50,7 +50,7 @@ ExecutorOutcome CallExpired(bool executionMayContinue)
 
 }  // namespace
 
-struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
+struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
 {
     /** @brief 单次执行状态；所有可变状态由 Runtime 的 mutex 保护，不拥有线程或锁。
      * 完成权可先于算法返回交付；running 仍持有对象，直到执行和回调尾部全部退出。
@@ -85,6 +85,24 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         bool IsDrained() const { return m_executionReturned && !m_callbackPending; }
         bool IsExecuting() const { return m_executing; }
         bool IsTimedOut() const { return m_timedOut; }
+        bool ChildMayContinue() const { return m_childMayContinue; }
+        void ObserveChildContinuation(bool mayContinue) { m_childMayContinue = m_childMayContinue || mayContinue; }
+        bool IsSuspended() const { return m_suspended; }
+        void SetSuspended(bool suspended) { m_suspended = suspended; }
+        bool IsResuming() const { return m_resuming; }
+        void SetResuming(bool resuming) { m_resuming = resuming; }
+        bool BeginRelease()
+        {
+            if (!IsDrained() || m_releasing) {
+                return false;
+            }
+            m_releasing = true;
+            return true;
+        }
+        execution_contract::ExecutionActivityRequest& Activity() { return m_activity; }
+        bool HasNodeActivity() const { return m_nodeActivity; }
+        void SetNodeActivity(bool held) { m_nodeActivity = held; }
+        const std::shared_ptr<RuntimeActivity::Lease>& Cleanup() const { return m_cleanup; }
         void RetainActivity(RuntimeActivity::Lease lease) { m_activityLease = std::move(lease); }
         void ReleaseActivity() { m_activityLease.Reset(); }
         Clock::time_point WatchdogDeadline() const { return m_watchdogDeadline; }
@@ -149,11 +167,18 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         bool m_timedOut = false;
         bool m_executionReturned = false;
         bool m_callbackPending = false;
+        bool m_suspended = false;
+        bool m_resuming = false;
+        bool m_releasing = false;
+        bool m_nodeActivity = false;
+        bool m_childMayContinue = false;
+        execution_contract::ExecutionActivityRequest m_activity;
+        std::shared_ptr<RuntimeActivity::Lease> m_cleanup = std::make_shared<RuntimeActivity::Lease>();
         RuntimeActivity::Lease m_activityLease;
         std::optional<ExecutorOutcome> m_notification;
     };
 
-    Impl(std::shared_ptr<PluginExecutor> runtimeExecutor, ComputeRuntimeOptions runtimeOptions)
+    Impl(std::shared_ptr<Plugin> runtimeExecutor, ExecutionRuntimeOptions runtimeOptions)
         : executor(std::move(runtimeExecutor))
         , options(std::move(runtimeOptions))
     {
@@ -167,8 +192,15 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             !options.shutdown) {
             throw std::invalid_argument("Runtime 的看门狗或停止期限超出支持范围，或缺少停止通知对象");
         }
-        if (!options.activity) {
+        if (!options.acquireActivity && !options.activity) {
             options.activity = std::make_shared<RuntimeActivity>(options.maxRunning);
+        }
+        options.children.admission = options.admission;
+        options.children.shutdown = options.shutdown;
+        options.children.allowedThreads = options.allowedThreads;
+        options.children.retainTail = [this] { return std::make_shared<RuntimeDrain::Lease>(drain.Acquire()); };
+        if (!options.children.cleanup) {
+            options.children.cleanup = std::make_shared<RuntimeActivity>(1);
         }
     }
 
@@ -186,6 +218,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             }
         };
         releaseThread(monitor);
+        releaseThread(dispatcher);
         for (auto& thread : notificationWorkers) {
             releaseThread(thread);
         }
@@ -200,9 +233,13 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 thread = std::thread([self = shared_from_this()] { self->RunNotifications(); });
             }
             monitor = std::thread([self = shared_from_this()] { self->Monitor(); });
+            if (options.acquireActivity) {
+                dispatcher =
+                    std::thread([self = shared_from_this(), lease = drain.Acquire()] { self->DispatchStarts(); });
+            }
         } catch (...) {
             std::lock_guard<std::mutex> lock(mutex);
-            state = ComputeRuntimeState::kStopping;
+            state = ExecutionRuntimeState::kStopping;
             condition.notify_all();
             throw;
         }
@@ -245,8 +282,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             bool accepted = false;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                if (state == ComputeRuntimeState::kRunning) {
-                    if (running.size() < options.maxRunning) {
+                if (state == ExecutionRuntimeState::kRunning) {
+                    if (ActiveRuns() < options.maxRunning) {
                         running.push_back(run);
                         launch = true;
                         accepted = true;
@@ -288,12 +325,27 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
 
     void Launch(std::shared_ptr<Run> run)
     {
+        if (options.acquireActivity) {
+            std::lock_guard<std::mutex> lock(mutex);
+            starting.push_back(std::move(run));
+            condition.notify_all();
+            return;
+        }
+        LaunchWorker(std::move(run));
+    }
+
+    void LaunchWorker(std::shared_ptr<Run> run)
+    {
         while (run) {
             try {
                 std::thread worker([self = shared_from_this(), run]() mutable {
                     // 一个实际执行线程连续消费下一项；排队请求不各自创建等待线程。
                     while (run) {
                         run = self->Finish(run, self->Execute(run));
+                        if (run && self->options.acquireActivity) {
+                            self->Launch(std::move(run));
+                            return;
+                        }
                     }
                 });
                 worker.detach();
@@ -303,35 +355,241 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                     run,
                     ExecutorOutcome::Failed(ExecutionCode::kInternal, "无法启动执行线程：" + std::string(error.what()))
                 );
+                if (run && options.acquireActivity) {
+                    Launch(std::move(run));
+                    return;
+                }
             }
+        }
+    }
+
+    std::size_t ActiveRuns() const
+    {
+        return std::count_if(running.begin(), running.end(), [](const auto& run) { return !run->IsSuspended(); });
+    }
+
+    /** @brief 未取得初始活动许可的任务仅保留记录，不为排队任务创建业务等待线程。 */
+    void DispatchStarts()
+    {
+        while (true) {
+            std::shared_ptr<Run> run;
+            bool cancelled = false;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                condition.wait(lock, [this] { return !starting.empty() || state != ExecutionRuntimeState::kRunning; });
+                if (starting.empty()) {
+                    if (running.empty()) {
+                        return;
+                    }
+                    // 已接纳记录可能尚在锁外转交 Launch；停止不能越过这段接管尾部。
+                    condition.wait_for(lock, std::chrono::milliseconds(10));
+                    continue;
+                }
+                run = starting.front();
+                starting.pop_front();
+                cancelled = !run->HasCompletion() || state != ExecutionRuntimeState::kRunning;
+            }
+            bool waiting = false;
+            auto result = ExecutorOutcome::Rejected(ExecutionCode::kUnavailable, "初始活动许可等待已结束");
+            if (!cancelled) {
+                try {
+                    auto& request = run->Activity();
+                    execution_contract::ExecutionActivityResult response;
+                    if (request.sequence == 0) {
+                        const auto& binding = run->Budget().binding;
+                        if (!binding) {
+                            throw std::invalid_argument("初始活动许可缺少准确任务绑定");
+                        }
+                        request.execution = {binding->taskId, binding->pluginInstanceId, binding->nodeInstanceId};
+                        request.sequence = 1;
+                        response = options.acquireActivity(request);
+                    } else {
+                        response = options.queryActivity(request);
+                    }
+                    const auto* activity = std::get_if<execution_contract::ExecutionActivityState>(&response);
+                    if (activity && activity->sequence == request.sequence) {
+                        if (activity->phase == execution_contract::ExecutionActivityPhase::kAcquired) {
+                            {
+                                std::lock_guard<std::mutex> lock(mutex);
+                                run->SetNodeActivity(true);
+                            }
+                            LaunchWorker(std::move(run));
+                            continue;
+                        }
+                        waiting = activity->phase == execution_contract::ExecutionActivityPhase::kWaiting;
+                    }
+                } catch (...) {
+                    result = ExecutorOutcome::Rejected(ExecutionCode::kUnavailable, "初始活动许可服务异常");
+                }
+            }
+            if (waiting) {
+                std::unique_lock<std::mutex> lock(mutex);
+                starting.push_back(std::move(run));
+                condition.wait_for(lock, std::chrono::milliseconds(10));
+                continue;
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                run->ScheduleNotification(std::move(result));
+                run->MarkExecutionReturned();
+                if (run->Budget().executionLease) {
+                    run->Budget().executionLease->Returned();
+                }
+                condition.notify_all();
+            }
+            auto next = ReleaseRun(run);
+            if (next) {
+                Launch(std::move(next));
+            }
+        }
+    }
+
+    bool AcquireNodeActivity(const std::shared_ptr<Run>& run, const std::function<bool()>& stopRequested)
+    {
+        if (!options.acquireActivity) {
+            return true;
+        }
+        const auto& binding = run->Budget().binding;
+        if (!binding) {
+            return false;
+        }
+        auto& request = run->Activity();
+        request.execution = {binding->taskId, binding->pluginInstanceId, binding->nodeInstanceId};
+        ++request.sequence;
+        auto response = options.acquireActivity(request);
+        while (!stopRequested()) {
+            const auto* activity = std::get_if<execution_contract::ExecutionActivityState>(&response);
+            if (!activity || activity->sequence != request.sequence ||
+                activity->phase == execution_contract::ExecutionActivityPhase::kReleased) {
+                return false;
+            }
+            if (activity->phase == execution_contract::ExecutionActivityPhase::kAcquired) {
+                std::lock_guard<std::mutex> lock(mutex);
+                run->SetNodeActivity(true);
+                return true;
+            }
+            std::unique_lock<std::mutex> lock(mutex);
+            condition.wait_for(lock, std::chrono::milliseconds(10));
+            lock.unlock();
+            response = options.queryActivity(request);
+        }
+        return false;
+    }
+
+    bool ReleaseNodeActivity(const std::shared_ptr<Run>& run)
+    {
+        if (!options.releaseActivity || run->Activity().sequence == 0) {
+            return true;
+        }
+        try {
+            const auto response = options.releaseActivity(run->Activity());
+            const auto* activity = std::get_if<execution_contract::ExecutionActivityState>(&response);
+            const bool released = activity && activity->sequence == run->Activity().sequence &&
+                                  activity->phase == execution_contract::ExecutionActivityPhase::kReleased;
+            if (released) {
+                std::lock_guard<std::mutex> lock(mutex);
+                run->SetNodeActivity(false);
+            }
+            return released;
+        } catch (...) {
+            // 释放不确定时仍保留准确任务账本，后续 Drained 报告提供实际退出证明。
+            return false;
+        }
+    }
+
+    void Suspend(const std::shared_ptr<Run>& run)
+    {
+        if (!ReleaseNodeActivity(run)) {
+            throw ExecutionInterrupted{ExecutionCode::kUnavailable, true};
+        }
+        std::shared_ptr<Run> next;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            run->ReleaseActivity();
+            run->SetSuspended(true);
+            if (state == ExecutionRuntimeState::kRunning && !pending.empty() && ActiveRuns() < options.maxRunning) {
+                next = pending.front();
+                queuedSize -= next->Request().input.ByteSize();
+                running.splice(running.end(), pending, pending.begin());
+            }
+        }
+        if (next) {
+            Launch(std::move(next));
         }
     }
 
     ExecutorOutcome Execute(const std::shared_ptr<Run>& run)
     {
+        std::unique_ptr<ChildCallSession> children;
         try {
             const auto stopRequested = [shutdown = options.shutdown, budget = run->Budget()] {
                 return Clock::now() >= budget.deadline || shutdown->Deadline() != Clock::time_point::max() ||
                        (budget.stopRequested && budget.stopRequested());
             };
-            auto activityLease = options.activity->Acquire(stopRequested);
-            if (!activityLease) {
-                return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "取得执行容量前调用已停止或过期");
+            RuntimeActivity::Lease activityLease;
+            if (!options.acquireActivity) {
+                activityLease = options.activity->Acquire(stopRequested);
+                if (!activityLease) {
+                    return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "取得执行容量前调用已停止或过期");
+                }
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 run->RetainActivity(std::move(activityLease));
-                if (state != ComputeRuntimeState::kRunning || !run->HasCompletion()) {
+                if (state != ExecutionRuntimeState::kRunning || !run->HasCompletion()) {
                     return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "执行启动前 Runtime 已停止接纳");
                 }
                 const auto now = Clock::now();
                 if (run->EvaluateDeadline(now) != Run::DeadlineState::kAvailable) {
                     return CallExpired(false);
                 }
-                run->BeginExecution(now, options.executionTimeout);
                 condition.notify_all();
             }
-            PluginExecutionContext context;
+            if (!run->HasNodeActivity() && !AcquireNodeActivity(run, stopRequested)) {
+                return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "无法取得节点和实例活动许可");
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                run->BeginExecution(Clock::now(), options.executionTimeout);
+                condition.notify_all();
+            }
+            auto executionBudget = run->Budget();
+            executionBudget.deadline = std::min(executionBudget.deadline, run->WatchdogDeadline());
+            auto resume = [this, run, stopRequested] {
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    run->SetSuspended(false);
+                    run->SetResuming(true);
+                }
+                bool acquired = false;
+                try {
+                    if (!options.acquireActivity) {
+                        auto lease = options.activity->Acquire(stopRequested);
+                        if (lease) {
+                            std::lock_guard<std::mutex> lock(mutex);
+                            run->RetainActivity(std::move(lease));
+                            acquired = true;
+                        }
+                    } else {
+                        acquired = AcquireNodeActivity(run, stopRequested);
+                    }
+                } catch (...) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    run->SetResuming(false);
+                    throw;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    run->SetResuming(false);
+                }
+                return acquired;
+            };
+            children = std::make_unique<ChildCallSession>(
+                run->Request(), std::move(executionBudget), options.children,
+                ChildCallHooks{[this, run] { Suspend(run); }, std::move(resume), run->Cleanup()}
+            );
+            auto ownedContext = children->MakeContext();
+            auto& context = *ownedContext;
             const auto& binding = run->Budget().binding;
             if (binding) {
                 context.taskId = binding->taskId;
@@ -364,13 +622,31 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 run->Request().requestId, run->Request().operation.operation.name,
                 std::get<std::string>(std::move(input))
             };
-            return executor->Execute(algorithmRequest, context);
-        } catch (const std::exception& error) {
+            auto result = executor->Execute(algorithmRequest, context);
+            run->ObserveChildContinuation(children->ExecutionMayContinue());
+            if (!result.IsSucceeded() && children->ExecutionMayContinue()) {
+                std::get<ExecutionFailure>(result.value).fact = execution_contract::ExecutionFact::kMayContinue;
+            }
+            return result;
+        } catch (const ExecutionInterrupted& terminal) {
+            const bool executionMayContinue =
+                terminal.executionMayContinue || (children && children->ExecutionMayContinue());
+            run->ObserveChildContinuation(executionMayContinue);
             return ExecutorOutcome::Failed(
-                ExecutionCode::kExecutionFailed, "执行过程异常：" + std::string(error.what())
+                terminal.code, "执行在受控等待边界结束", {}, std::nullopt, executionMayContinue
+            );
+        } catch (const std::exception& error) {
+            run->ObserveChildContinuation(children && children->ExecutionMayContinue());
+            return ExecutorOutcome::Failed(
+                ExecutionCode::kExecutionFailed, "执行过程异常：" + std::string(error.what()), {}, std::nullopt,
+                children && children->ExecutionMayContinue()
             );
         } catch (...) {
-            return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "执行过程发生未知异常");
+            run->ObserveChildContinuation(children && children->ExecutionMayContinue());
+            return ExecutorOutcome::Failed(
+                ExecutionCode::kExecutionFailed, "执行过程发生未知异常", {}, std::nullopt,
+                children && children->ExecutionMayContinue()
+            );
         }
     }
 
@@ -390,19 +666,22 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             }
             const auto now = Clock::now();
             const auto deadlineState = run->EvaluateDeadline(now);
-            fault = state == ComputeRuntimeState::kRunning && deadlineState == Run::DeadlineState::kWatchdogExpired;
+            fault = state == ExecutionRuntimeState::kRunning && deadlineState == Run::DeadlineState::kWatchdogExpired;
             run->MarkExecutionReturned();
             if (run->Budget().executionLease) {
                 run->Budget().executionLease->Returned();
             }
             if (fault) {
-                state = ComputeRuntimeState::kFaulted;
+                state = ExecutionRuntimeState::kFaulted;
                 result = ExecutorOutcome::Failed(ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态");
             } else if (deadlineState != Run::DeadlineState::kAvailable) {
                 // 停止已接管 Runtime 时仍须交付过期结果，不能让看门狗分类掩盖调用超时。
                 result = CallExpired(false);
             }
             if (!result.IsSucceeded()) {
+                if (run->ChildMayContinue()) {
+                    std::get<ExecutionFailure>(result.value).fact = execution_contract::ExecutionFact::kMayContinue;
+                }
                 recentError = result.message.substr(0, 4096);
             }
             if (run->HasCompletion()) {
@@ -421,15 +700,25 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         if (fault) {
             FailOutstanding();
         }
-        std::lock_guard<std::mutex> lock(mutex);
-        if (completionDelivered) {
-            run->MarkCompletionReturned();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (completionDelivered) {
+                run->MarkCompletionReturned();
+            }
         }
         return ReleaseRun(run);
     }
 
     std::shared_ptr<Run> ReleaseRun(const std::shared_ptr<Run>& run)
     {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!run->BeginRelease()) {
+                return nullptr;
+            }
+        }
+        ReleaseNodeActivity(run);
+        std::lock_guard<std::mutex> lock(mutex);
         const auto found = std::find(running.begin(), running.end(), run);
         if (found == running.end() || !run->IsDrained()) {
             condition.notify_all();
@@ -438,7 +727,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         running.erase(found);
         run->ReleaseActivity();
         std::shared_ptr<Run> next;
-        if (state == ComputeRuntimeState::kRunning && !pending.empty()) {
+        if (state == ExecutionRuntimeState::kRunning && !pending.empty() && ActiveRuns() < options.maxRunning) {
             next = pending.front();
             queuedSize -= next->Request().input.ByteSize();
             running.splice(running.end(), pending, pending.begin());
@@ -488,7 +777,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 const bool undelivered =
                     !pending.empty() ||
                     std::any_of(running.begin(), running.end(), [](const auto& run) { return run->HasCompletion(); });
-                if (state != ComputeRuntimeState::kRunning && !undelivered) {
+                if (state != ExecutionRuntimeState::kRunning && !undelivered) {
                     return;
                 }
                 condition.wait(lock);
@@ -505,7 +794,9 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 queuedSize -= notification->Request().input.ByteSize();
                 completingQueued.remove(notification);
             } else {
+                lock.unlock();
                 next = ReleaseRun(notification);
+                lock.lock();
             }
             condition.notify_all();
             lock.unlock();
@@ -521,7 +812,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
     void Monitor()
     {
         std::unique_lock<std::mutex> lock(mutex);
-        while (state == ComputeRuntimeState::kRunning) {
+        while (state == ExecutionRuntimeState::kRunning) {
             const auto now = Clock::now();
             auto deadline = Clock::time_point::max();
             std::shared_ptr<Run> expired;
@@ -569,7 +860,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 recentError = "调用已超时，实际算法仍未退出";
             }
             if (fault) {
-                state = ComputeRuntimeState::kFaulted;
+                state = ExecutionRuntimeState::kFaulted;
             }
             if (hasCompletion) {
                 auto result = CallExpired(executionMayContinue);
@@ -602,10 +893,10 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         options.admission->Close();
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (state == ComputeRuntimeState::kStopped || state == ComputeRuntimeState::kStopping) {
+            if (state == ExecutionRuntimeState::kStopped || state == ExecutionRuntimeState::kStopping) {
                 return;
             }
-            state = ComputeRuntimeState::kStopping;
+            state = ExecutionRuntimeState::kStopping;
             ++stopDrains;
             options.shutdown->Request(options.shutdownTimeout);
             condition.notify_all();
@@ -650,7 +941,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         std::lock_guard<std::mutex> stopLock(stopMutex);
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (state == ComputeRuntimeState::kRunning) {
+            if (state == ExecutionRuntimeState::kRunning) {
                 return false;
             }
         }
@@ -668,8 +959,11 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         if (monitor.joinable()) {
             monitor.join();
         }
+        if (dispatcher.joinable()) {
+            dispatcher.join();
+        }
         lock.lock();
-        state = ComputeRuntimeState::kStopped;
+        state = ExecutionRuntimeState::kStopped;
         condition.notify_all();
         lock.unlock();
         // 排空后必须等待通知线程释放其 Impl 借用，宿主才能同步销毁执行器与动态库。
@@ -681,42 +975,44 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         return true;
     }
 
-    std::shared_ptr<PluginExecutor> executor;
+    std::shared_ptr<Plugin> executor;
     RuntimeDrain drain;
-    ComputeRuntimeOptions options;
+    ExecutionRuntimeOptions options;
     mutable std::mutex mutex;
     std::condition_variable condition;
     std::list<std::shared_ptr<Run>> pending;
     std::list<std::shared_ptr<Run>> running;
     std::list<std::shared_ptr<Run>> completingQueued;
+    std::list<std::shared_ptr<Run>> starting;
     std::size_t queuedSize = 0;
     std::size_t rejectedInputs = 0;
     std::size_t rejectedResults = 0;
     std::string recentError;
-    ComputeRuntimeState state = ComputeRuntimeState::kRunning;
+    ExecutionRuntimeState state = ExecutionRuntimeState::kRunning;
     std::size_t stopDrains = 0;
     std::mutex stopMutex;
     std::thread monitor;
+    std::thread dispatcher;
     std::array<std::thread, 2> notificationWorkers;
 };
 
-ComputeRuntime::ComputeRuntime(std::shared_ptr<PluginExecutor> executor, ComputeRuntimeOptions options)
+ExecutionRuntime::ExecutionRuntime(std::shared_ptr<Plugin> executor, ExecutionRuntimeOptions options)
     : m_impl(std::make_shared<Impl>(std::move(executor), std::move(options)))
 {
     m_impl->StartMonitor();
 }
 
-ComputeRuntime::~ComputeRuntime()
+ExecutionRuntime::~ExecutionRuntime()
 {
     Stop();
 }
 
-void ComputeRuntime::CalculateAsync(PluginExecutionTask request, ExecutorDone done)
+void ExecutionRuntime::CalculateAsync(PluginExecutionTask request, ExecutorDone done)
 {
     CalculateAsync(std::move(request), PluginExecutionBudget{}, std::move(done));
 }
 
-void ComputeRuntime::CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done)
+void ExecutionRuntime::CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done)
 {
     if (!done) {
         throw std::invalid_argument("计算完成函数不得为空");
@@ -725,34 +1021,34 @@ void ComputeRuntime::CalculateAsync(PluginExecutionTask request, PluginExecution
     impl->CalculateTaskAsync(std::move(request), std::move(budget), std::move(done));
 }
 
-void ComputeRuntime::Stop()
+void ExecutionRuntime::Stop()
 {
     RequestStop();
     WaitStopped();
 }
 
-void ComputeRuntime::RequestStop()
+void ExecutionRuntime::RequestStop()
 {
     m_impl->RequestStop();
 }
 
-bool ComputeRuntime::WaitStopped()
+bool ExecutionRuntime::WaitStopped()
 {
     return m_impl->WaitStopped();
 }
 
-bool ComputeRuntime::Cancel(const std::string& taskId, ExecutionCode reason)
+bool ExecutionRuntime::Cancel(const std::string& taskId, ExecutionCode reason)
 {
     return m_impl->Cancel(taskId, reason);
 }
 
-ComputeRuntimeSnapshot ComputeRuntime::Snapshot() const
+ExecutionRuntimeSnapshot ExecutionRuntime::Snapshot() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto timedOut = std::count_if(m_impl->running.begin(), m_impl->running.end(), [](const auto& run) {
         return run->IsExecuting() && run->IsTimedOut();
     });
-    return {
+    ExecutionRuntimeSnapshot result{
         m_impl->state,
         m_impl->running.size(),
         m_impl->pending.size() + m_impl->completingQueued.size(),
@@ -762,19 +1058,34 @@ ComputeRuntimeSnapshot ComputeRuntime::Snapshot() const
         m_impl->rejectedResults,
         m_impl->recentError
     };
+    result.liveSessions = m_impl->running.size() + m_impl->pending.size() + m_impl->completingQueued.size();
+    result.waiting = std::count_if(m_impl->running.begin(), m_impl->running.end(), [](const auto& run) {
+        return run->IsSuspended();
+    });
+    result.resumeQueued = std::count_if(m_impl->running.begin(), m_impl->running.end(), [](const auto& run) {
+        return run->IsResuming();
+    });
+    result.inputSize = m_impl->options.admission->Snapshot().inputSize;
+    result.active =
+        m_impl->options.acquireActivity
+            ? static_cast<std::size_t>(std::count_if(
+                  m_impl->running.begin(), m_impl->running.end(), [](const auto& run) { return run->HasNodeActivity(); }
+              ))
+            : m_impl->options.activity->Active();
+    return result;
 }
 
-const PluginExecutionLimits& ComputeRuntime::Limits() const noexcept
+const PluginExecutionLimits& ExecutionRuntime::Limits() const noexcept
 {
     return m_impl->options;
 }
 
-ComputeRuntimeState ComputeRuntime::State() const
+ExecutionRuntimeState ExecutionRuntime::State() const
 {
     return Snapshot().state;
 }
 
-const std::string& ComputeRuntime::InstanceId() const noexcept
+const std::string& ExecutionRuntime::InstanceId() const noexcept
 {
     return m_impl->options.instanceId;
 }

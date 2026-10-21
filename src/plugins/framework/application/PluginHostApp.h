@@ -15,7 +15,7 @@
 #include "PluginProcessOptions.h"
 #include "contracts/PluginContract.h"
 #include "plugins/framework/api/Plugin.h"
-#include "plugins/framework/api/WorkflowContext.h"
+#include "plugins/framework/api/PluginExecutionContext.h"
 #include "plugins/framework/execution/PluginShutdown.h"
 
 namespace dcp::plugin {

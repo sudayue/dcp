@@ -93,7 +93,6 @@ NodeProbeFunction ControlRuntime::MakeProbePort()
             result.succeeded = true;
             result.instanceId = local->identity.instanceId;
             result.capacity = local->capacity;
-            result.computeCapacity = local->computeCapacity;
             return result;
         }
         return probe->Probe(endpoint);
@@ -183,11 +182,10 @@ ExecutionControlPorts ControlRuntime::MakeLocalExecutionPorts()
         throw std::logic_error("控制角色没有可绑定的本地执行能力");
     }
     ExecutionControlPorts ports;
-    ports.registration.registerNode = [nodes = &m_nodes, computeCapacity = m_local->computeCapacity,
-                                       instanceId = m_instanceId](
+    ports.registration.registerNode = [nodes = &m_nodes, instanceId = m_instanceId](
                                           const NodeSessionIdentity& identity, std::uint32_t capacity
                                       ) -> std::optional<std::string> {
-        if (!nodes->RegisterNode(identity.endpoint, identity.instanceId, capacity, computeCapacity).accepted) {
+        if (!nodes->RegisterNode(identity.endpoint, identity.instanceId, capacity).accepted) {
             return std::nullopt;
         }
         return instanceId;

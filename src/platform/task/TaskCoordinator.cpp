@@ -91,13 +91,10 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
                 , retirementTaskId(execution->assignment.binding.taskId)
             {
             }
-            void RetainCall(
-                const std::shared_ptr<Call>& call, std::shared_ptr<NodeReservation> reservation, bool compute
-            )
+            void RetainCall(const std::shared_ptr<Call>& call, std::shared_ptr<NodeReservation> reservation)
             {
                 m_call = call;
                 m_reservation = std::move(reservation);
-                m_computeCredit = compute;
             }
             void RecordExecutionExit()
             {
@@ -127,14 +124,6 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             std::optional<ExecutionCode> StopReason() const { return m_stopReason; }
             const std::optional<execution_contract::ExecutionProgress>& Progress() const { return m_progress; }
             std::shared_ptr<Call> BorrowCall() const { return m_call.lock(); }
-            bool ReleaseComputeCredit()
-            {
-                if (IsDrained() && m_computeCredit) {
-                    m_computeCredit = false;
-                    return true;
-                }
-                return false;
-            }
             std::shared_ptr<NodeReservation> TakeReleasedReservation()
             {
                 if (IsDrained()) {
@@ -152,7 +141,6 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             bool IsDrained() const { return m_executionExited && m_transportDrained; }
             bool m_executionExited = false;
             bool m_transportDrained = false;
-            bool m_computeCredit = false;
             std::weak_ptr<Call> m_call;
             std::optional<ExecutionCode> m_stopReason;
             std::shared_ptr<NodeReservation> m_reservation;
@@ -170,7 +158,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
                   {id,
                    admission.requestId,
                    admission.selected.selection.release,
-                   {admission.selected.operation.name, admission.selected.operation.kind},
+                   {admission.selected.operation.name},
                    admission.deadline},
                   admission.selected.releases
               )
@@ -267,12 +255,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         condition.notify_all();
     }
 
-    std::shared_ptr<NodeReservation> ReleaseCompute(Root::Binding& binding)
+    std::shared_ptr<NodeReservation> ReleaseReservation(Root::Binding& binding)
     {
-        if (binding.ReleaseComputeCredit()) {
-            --computeInvocations;
-            condition.notify_all();
-        }
         return binding.TakeReleasedReservation();
     }
 
@@ -308,7 +292,6 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     std::size_t nextRetiredExit = 0;
     std::size_t taskRecords = 0;
     std::size_t preparingChildren = 0;
-    std::size_t computeInvocations = 0;
     ExecutionCancelPort cancel;
     bool closed = false;
 };
@@ -357,7 +340,7 @@ struct TaskCoordinator::Call
                         binding->second.RecordExecutionExit();
                     }
                     binding->second.RecordTransportDrain();
-                    releasing = owner->ReleaseCompute(binding->second);
+                    releasing = owner->ReleaseReservation(binding->second);
                 }
                 owner->ReclaimRoot(*root);
             }
@@ -470,7 +453,7 @@ void TaskCoordinator::Impl::BindCall(
     const std::string taskId = child ? child->taskId : root.tree.RootTaskId();
     const auto task = root.tree.Find(taskId);
     if (task == root.tree.End() || task->Release() != target.release || task->OperationName() != operation.name ||
-        task->OperationKind() != operation.kind || !(target.operation.operation == operation)) {
+        !(target.operation.operation == operation)) {
         throw std::runtime_error("选择的发布和操作与已准入任务不符");
     }
     auto execution = std::make_shared<const platform::TaskExecutionBinding>(platform::TaskExecutionBinding{
@@ -482,7 +465,7 @@ void TaskCoordinator::Impl::BindCall(
     call->binding = execution;
     call->deadline = task->deadline;
     Root::Binding attachment(execution);
-    attachment.RetainCall(call, call->reservation, operation.kind == PluginOperationKind::kCompute);
+    attachment.RetainCall(call, call->reservation);
     const auto [installed, inserted] = root.destinations.emplace(taskId, std::move(attachment));
     if (!inserted) {
         throw std::runtime_error("任务已经持有执行资源");
@@ -494,9 +477,6 @@ void TaskCoordinator::Impl::BindCall(
     } catch (...) {
         root.destinations.erase(installed);
         throw;
-    }
-    if (operation.kind == PluginOperationKind::kCompute) {
-        ++computeInvocations;
     }
     ++root.activeCalls;
     call->ownsCall = true;
@@ -567,7 +547,6 @@ TaskCoordinatorSnapshot TaskCoordinator::Snapshot() const
     TaskCoordinatorSnapshot result;
     result.rootTrees = m_impl->roots.size();
     result.taskRecords = m_impl->taskRecords;
-    result.computeInvocations = m_impl->computeInvocations;
     for (const auto& [id, root] : m_impl->roots) {
         (void)id;
         result.activeCalls += root->activeCalls;
@@ -670,7 +649,7 @@ bool TaskCoordinator::ReportExecutionState(
                     if (state.phase == execution_contract::ExecutionPhase::kDrained) {
                         // 观察到真实退出、退出账本和信用交还在同一同步边界内维护，避免两次加锁间的半更新状态。
                         binding->second.RecordExecutionExit();
-                        releasing = m_impl->ReleaseCompute(binding->second);
+                        releasing = m_impl->ReleaseReservation(binding->second);
                         m_impl->ReclaimRoot(*root);
                     }
                 }
@@ -803,8 +782,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(
     }
     auto& root = *activeRoot;
     if (auto failure = root.tree.ValidateExecution(
-            taskId, metadata.selection.release, {metadata.selection.operation, root.tree.Find(taskId)->OperationKind()},
-            TaskTimePoint::clock::now()
+            taskId, metadata.selection.release, {metadata.selection.operation}, TaskTimePoint::clock::now()
         )) {
         return AdmissionFailure(*failure);
     }
@@ -1035,29 +1013,18 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
         ReserveResult reserved{ReserveFailure::kUnavailable};
         {
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
-            for (;;) {
-                parentFailure =
-                    root->ValidateChildCall(caller, metadata.request.requestId, TaskTimePoint::clock::now());
-                if (!parentFailure && m_impl->closed) {
-                    parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kStopping, "子任务准备期间控制端关闭");
-                }
-                if (!parentFailure && TaskTimePoint::clock::now() >= deadline) {
-                    parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kTimeout, "子任务等待计算槽时期限已到");
-                }
-                if (!parentFailure && !m_impl->nodes.IsCurrent({parentTarget.endpoint, parentTarget.nodeInstanceId})) {
-                    parentFailure =
-                        ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "等待期间父执行节点代次已失效");
-                }
-                if (parentFailure) {
-                    break;
-                }
+            parentFailure = root->ValidateChildCall(caller, metadata.request.requestId, TaskTimePoint::clock::now());
+            if (!parentFailure && m_impl->closed) {
+                parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kStopping, "子任务准备期间控制端关闭");
+            }
+            if (!parentFailure && TaskTimePoint::clock::now() >= deadline) {
+                parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kTimeout, "子任务准备时期限已到");
+            }
+            if (!parentFailure && !m_impl->nodes.IsCurrent({parentTarget.endpoint, parentTarget.nodeInstanceId})) {
+                parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "父执行节点代次已失效");
+            }
+            if (!parentFailure) {
                 reserved = m_impl->nodes.ReserveNode(selected, *inputSize);
-                const auto* failure = std::get_if<ReserveFailure>(&reserved);
-                if (!failure || *failure != ReserveFailure::kUnavailable) {
-                    break;
-                }
-                // 选择和进入等待都持有本账本锁，容量通知也先取本锁，避免丢失释放唤醒。
-                m_impl->condition.wait_until(lock, WallDeadline(deadline));
             }
         }
         if (parentFailure) {
@@ -1091,7 +1058,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
                     ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子选择期间父节点代次已失效");
             }
             if (!parentFailure && m_impl->taskRecords >= m_impl->options.maxTaskRecords) {
-                parentFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "任务记录或Compute信用容量已满");
+                parentFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "任务记录容量已满");
             }
             if (parentFailure) {
                 return parentFailure;
@@ -1107,7 +1074,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
                 childRequest.taskId = childId;
                 childRequest.requestId = metadata.request.requestId;
                 childRequest.release = selected.release;
-                childRequest.operation = {operation.name, operation.kind};
+                childRequest.operation = {operation.name};
                 childRequest.deadline = deadline;
                 admitted = root->tree.AdmitChild(std::move(childRequest), TaskTimePoint::clock::now());
                 if (auto* failure = std::get_if<platform::TaskAdmissionFailure>(&admitted)) {

@@ -233,7 +233,7 @@ TEST(PluginContractTest, EnabledOperationMustCarryTheExactPublishedContract)
 {
     const auto original = test::AdvertisePublication(MakeDescriptor());
     auto advertisement = original;
-    advertisement.enabledOperations.front().operation.kind = PluginOperationKind::kWorkflow;
+    advertisement.enabledOperations.front().operation.inputEncoding = PayloadEncoding::kProtobuf;
     EXPECT_TRUE(advertisement.Validate());
     advertisement = original;
     advertisement.enabledOperations.front().operation.outputEncoding = PayloadEncoding::kBinary;

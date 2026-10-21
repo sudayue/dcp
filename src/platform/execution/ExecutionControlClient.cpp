@@ -64,18 +64,18 @@ std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
     const std::string& taskId, const std::string& expectedInstanceId
 ) const
 {
-    execution::v12::QueryExecutionStateRequest request;
+    execution::v13::QueryExecutionStateRequest request;
     request.set_task_id(taskId);
 
     request.set_expected_instance_id(expectedInstanceId);
-    execution::v12::ExecutionStateResponse response;
+    execution::v13::ExecutionStateResponse response;
     brpc::Controller controller;
-    execution::v12::ExecutionControlService_Stub stub(m_channel.get());
+    execution::v13::ExecutionControlService_Stub stub(m_channel.get());
     stub.QueryExecutionState(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return std::nullopt;
     }
-    auto result = protocol::v12::ReadExecutionStateResponse(response, taskId);
+    auto result = protocol::v13::ReadExecutionStateResponse(response, taskId);
     if (auto* state = std::get_if<execution_contract::ExecutionState>(&result)) {
         return std::move(*state);
     }
@@ -89,14 +89,14 @@ bool ExecutionControlClient::Cancel(
     const std::string& taskId, execution_contract::ExecutionCode reason, const std::string& expectedInstanceId
 ) const
 {
-    execution::v12::CancelExecutionRequest request;
+    execution::v13::CancelExecutionRequest request;
     request.set_task_id(taskId);
 
     request.set_expected_instance_id(expectedInstanceId);
-    request.set_reason(protocol::v12::WriteExecutionCode(reason));
-    execution::v12::ExecutionControlResponse response;
+    request.set_reason(protocol::v13::WriteExecutionCode(reason));
+    execution::v13::ExecutionControlResponse response;
     brpc::Controller controller;
-    execution::v12::ExecutionControlService_Stub stub(m_channel.get());
+    execution::v13::ExecutionControlService_Stub stub(m_channel.get());
     stub.CancelExecution(&controller, &request, &response, nullptr);
     return !controller.Failed() && response.accepted();
 }

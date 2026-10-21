@@ -1,15 +1,16 @@
 syntax = "proto3";
-package dcp.node.v12;
+package dcp.node.v13;
 import "task_execution.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 service NodeExecutionService {
     rpc WorkerProbe(WorkerProbeRequest) returns (WorkerProbeResponse);
-    rpc PublishTask(dcp.task.v12.TaskAssignment) returns (dcp.task.v12.BoundTaskResponse);
+    rpc PublishTask(dcp.task.v13.TaskAssignment) returns (dcp.task.v13.BoundTaskResponse);
 }
 message WorkerProbeRequest {}
 message WorkerProbeResponse {
     string instance_id = 1;
     uint32 capacity = 2;
-    uint32 compute_capacity = 3;
+    reserved 3;
+    reserved "compute_capacity";
 }

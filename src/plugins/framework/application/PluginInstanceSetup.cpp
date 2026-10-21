@@ -7,9 +7,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "plugins/framework/api/PluginExecutor.h"
-#include "plugins/framework/api/WorkflowContext.h"
-
 namespace dcp::plugin {
 namespace {
 void ApplyLimit(const char* field, const std::optional<std::size_t>& overrideValue, std::size_t& effective)
@@ -81,10 +78,7 @@ PluginInstanceConfiguration PreparePluginInstance(
         }
         execution.operations.push_back(std::move(enabled));
     }
-    const bool workflow = execution.Enables(PluginOperationKind::kWorkflow);
-    execution.maxLiveSessions =
-        workflow ? options.maxLiveSessions
-                 : std::min(options.maxLiveSessions, limits.maxActiveExecutions + limits.maxQueuedTasks);
+    execution.maxLiveSessions = options.maxLiveSessions;
     execution.maxRetainedInputBytes = options.maxRetainedInputSize;
     execution.allowedThreads = options.allowedThreads;
     execution.maxCallInputBytes = options.maxCallInputSize;
@@ -99,9 +93,6 @@ PluginInstanceConfiguration PreparePluginInstance(
             return value < 32 || value == 127;
         })) {
         throw std::invalid_argument("实例名称为空、过长或含控制字符");
-    }
-    if (workflow && options.platformEndpoint.empty()) {
-        throw std::invalid_argument("Workflow 宿主必须配置本机 Platform endpoint");
     }
     return setup;
 }

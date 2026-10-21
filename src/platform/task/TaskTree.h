@@ -28,8 +28,7 @@ struct TaskTreeLimits
 struct TaskOperation
 {
     std::string name;
-    PluginOperationKind kind = PluginOperationKind::kCompute;
-    bool operator==(const TaskOperation& other) const noexcept { return name == other.name && kind == other.kind; }
+    bool operator==(const TaskOperation& other) const noexcept { return name == other.name; }
     bool operator!=(const TaskOperation& other) const noexcept { return !(*this == other); }
 };
 /** @brief 一次控制绑定的不可变描述；树、通信调用和退出附件共享同一份事实。 */
@@ -42,7 +41,6 @@ enum class TaskAdmissionFailure
 {
     kClosed,
     kInvalidCaller,
-    kComputeCannotInvoke,
     kDeadline,
     kDepth,
     kCapacity,
@@ -97,7 +95,6 @@ public:
         const std::string& RequestId() const noexcept;
         const PluginRelease& Release() const noexcept;
         const std::string& OperationName() const noexcept;
-        PluginOperationKind OperationKind() const noexcept;
         std::shared_ptr<const TaskExecutionBinding> Binding() const noexcept;
         TaskTimePoint deadline;  ///< 任务树逻辑期限上界，独立于每跳握手收紧后的期限。
         bool callsClosed = false;
@@ -135,7 +132,7 @@ public:
     bool DiscardUnboundTask(const std::string& taskId);
     /** @brief 关闭已绑定任务的调用权限；根关闭同时封口整树，记录仍保留。 */
     bool CloseTask(const std::string& taskId);
-    /** @brief 从记录校验已绑定的 Workflow；阻塞边界后必须再次验证。 */
+    /** @brief 从记录校验已绑定且仍允许子调用的任务；阻塞边界后必须再次验证。 */
     std::optional<TaskAdmissionFailure> ValidateCaller(const std::string& taskId, TaskTimePoint now) const;
     std::optional<TaskAdmissionFailure> ValidateChildCall(
         const std::string& taskId, const std::string& requestId, TaskTimePoint now

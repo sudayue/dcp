@@ -1,20 +1,14 @@
 syntax = "proto3";
-package dcp.common.v12;
+package dcp.common.v13;
 import "execution_types.proto";
 option cc_enable_arenas = true;
 
 message PluginOperation {
-    enum Kind {
-        KIND_UNSPECIFIED = 0;
-        COMPUTE = 1;
-        WORKFLOW = 2;
-    }
     string name = 1;
-    dcp.execution.v12.PayloadEncoding input_encoding = 6;
-    dcp.execution.v12.PayloadEncoding output_encoding = 7;
-    Kind kind = 4;
-    reserved 5;
-    reserved "visibility";
+    dcp.execution.v13.PayloadEncoding input_encoding = 6;
+    dcp.execution.v13.PayloadEncoding output_encoding = 7;
+    reserved 4, 5;
+    reserved "kind", "visibility";
 }
 
 message PluginCapacity {

@@ -94,7 +94,9 @@ def positive_seconds(text):
 
 
 def runtime_rows(prefix, database):
-    path = database if database else prefix / "data/platform_runtime_v11.db"
+    path = database if database else prefix / "data/platform_runtime_v12.db"
+    if database is None and not path.is_file():
+        path = prefix / "data/platform_runtime_v11.db"
     if database is None and not path.is_file():
         path = prefix / "data/platform_runtime_v10.db"
     if not path.is_file():
@@ -105,8 +107,8 @@ def runtime_rows(prefix, database):
             # plugin/operation 属于同一投影快照；WAL 写者可在多次 SELECT 之间提交新版本。
             connection.execute("BEGIN")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (10, 11):
-                return [], "unavailable: 运维投影 schema 必须为 10 或 11，旧库保持原样"
+            if version not in (10, 11, 12):
+                return [], "unavailable: 运维投影 schema 必须为 10、11 或 12，旧库保持原样"
             marker = connection.execute("SELECT projection_kind FROM runtime_meta WHERE singleton=1").fetchone()
             if marker is None or marker[0] != "dcp.platform.runtime.v" + str(version):
                 return [], "unavailable: 运维投影受管标记不匹配"

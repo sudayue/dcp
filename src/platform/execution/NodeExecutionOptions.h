@@ -6,11 +6,11 @@
 
 #include "contracts/PluginContract.h"
 namespace dcp {
-/** @brief 执行运行时的容量与停止等待策略；核心准入只消费实际任务容量。 */
+/** @brief 节点通信、业务活动和退出记录分别限额，停止沿用同一整代期限。 */
 struct NodeExecutionOptions
 {
     std::size_t maxTasks = 4;
-    std::size_t maxComputeTasks = 4;
+    std::size_t maxActiveExecutions = 4;
     std::size_t maxTaskRecords = 65536;
     std::chrono::milliseconds shutdownTimeout{5000};
 };

@@ -17,7 +17,6 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/api/PluginExecutor.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
@@ -37,7 +36,7 @@ namespace {
 using namespace std::chrono_literals;
 using Json = nlohmann::json;
 
-class Echo final : public plugin::Plugin, public plugin::PluginExecutor
+class Echo final : public plugin::Plugin
 {
 public:
     explicit Echo(PluginAdvertisement publication)
@@ -65,7 +64,7 @@ struct BlockedCompute
         }
     }
 };
-class NonCooperativeEcho final : public plugin::Plugin, public plugin::PluginExecutor
+class NonCooperativeEcho final : public plugin::Plugin
 {
 public:
     NonCooperativeEcho(PluginAdvertisement publication, std::shared_ptr<BlockedCompute> blocked)
@@ -742,7 +741,7 @@ TEST_F(PlatformAppTest, ReadsDeploymentConfigurationAndUsesCodePolicies)
     EXPECT_EQ(options.controlEndpoint, "127.0.0.1:8721");
     EXPECT_EQ(options.maxLiveSessions, 64U);
     EXPECT_EQ(options.jobs.resultRetention, 1h);
-    EXPECT_EQ(options.maxComputeTasks, 4U);
+    EXPECT_EQ(options.maxActiveExecutions, 4U);
     EXPECT_EQ(options.projection.mode, "platform");
     {
         std::ofstream output(path);

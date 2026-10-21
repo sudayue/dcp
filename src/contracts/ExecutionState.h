@@ -9,10 +9,35 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 
+#include "ExecutionCall.h"
 #include "ExecutionOutcome.h"
 
 namespace dcp::execution_contract {
+/** @brief 同一准确任务的一次活动许可；与执行权和实际退出分别表达。 */
+enum class ExecutionActivityPhase
+{
+    kWaiting,
+    kAcquired,
+    kReleased,
+};
+
+struct ExecutionActivityRequest
+{
+    ExecutionReference execution;
+    std::uint64_t sequence = 0;
+};
+
+struct ExecutionActivityState
+{
+    std::uint64_t sequence = 0;
+    ExecutionActivityPhase phase = ExecutionActivityPhase::kWaiting;
+};
+
+/** @brief 成功返回许可事实；ExecutionOutcome 分支只携带失败。 */
+using ExecutionActivityResult = std::variant<ExecutionActivityState, ExecutionOutcome>;
+
 /** @brief Returned只证明业务返回，Drained另证明请求和完成捕获已销毁。 */
 enum class ExecutionPhase
 {

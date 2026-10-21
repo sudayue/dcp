@@ -48,7 +48,6 @@ struct NodeProbeResult
     std::string instanceId;
     std::uint32_t capacity = 0;
     std::string message;
-    std::uint32_t computeCapacity = 4;
 };
 
 /** @brief 由 endpoint 和不可复用 instanceId 共同标识的 Worker 会话 */
@@ -101,7 +100,7 @@ struct NodeDispatchTarget
 enum class ReserveFailure
 {
     kNotFound,
-    kUnavailable,  ///< 计算槽暂满，未建立执行可等待。
+    kUnavailable,  ///< 暂时不可用；不表示远端实际业务已经退出。
     kCapacity,     ///< 会话等硬接纳额度已满，子任务不可盲等。
 };
 
@@ -112,7 +111,7 @@ struct NodeRegisterResult
     std::optional<NodeSessionIdentity> replacedSession;
 };
 
-/** @brief 执行节点 v12 控制面提交的完整发布描述及独立容量配置。 */
+/** @brief 执行节点 v13 控制面提交的完整发布描述及独立容量配置。 */
 struct NodePluginReport
 {
     NodeSessionIdentity session;

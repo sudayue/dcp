@@ -48,16 +48,13 @@ std::optional<std::string> ValidatePluginOperation(const PluginOperation& operat
     if (auto error = ValidatePayloadEncoding(operation.outputEncoding)) {
         return "operation " + operation.name + " 输出：" + *error;
     }
-    if (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow) {
-        return "operation.kind 未知";
-    }
     return std::nullopt;
 }
 }  // namespace
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept
 {
     return left.name == right.name && left.inputEncoding == right.inputEncoding &&
-           left.outputEncoding == right.outputEncoding && left.kind == right.kind;
+           left.outputEncoding == right.outputEncoding;
 }
 
 bool operator==(const PluginOperationRef& left, const PluginOperationRef& right) noexcept

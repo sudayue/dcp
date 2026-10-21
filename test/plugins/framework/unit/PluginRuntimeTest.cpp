@@ -25,7 +25,7 @@ using namespace std::chrono_literals;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 
-class Compute final : public PluginExecutor
+class Compute final : public dcp::plugin::test_fixture::TestPlugin
 {
 public:
     explicit Compute(std::function<ExecutorOutcome(const ExecutionRequest&)> run)
@@ -40,14 +40,14 @@ public:
 private:
     std::function<ExecutorOutcome(const ExecutionRequest&)> m_run;
 };
-class Workflow final : public PluginWorkflowExecutor
+class Workflow final : public dcp::plugin::test_fixture::TestPlugin
 {
 public:
     explicit Workflow(std::function<ExecutorOutcome(const ExecutionRequest&)> run)
         : m_run(std::move(run))
     {
     }
-    dcp::plugin::ExecutorOutcome ExecuteWorkflow(const ExecutionRequest& request, const WorkflowContext&) override
+    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
     {
         return m_run(request);
     }
@@ -56,14 +56,13 @@ private:
     std::function<ExecutorOutcome(const ExecutionRequest&)> m_run;
 };
 
-class PluginRuntimeTest : public ::testing::TestWithParam<bool>
+class PluginRuntimeTest : public ::testing::Test
 {
 protected:
     void SetUp() override
     {
+        test_fixture::ConfigureActivity(m_options);
         m_publication = test::TestDescriptor();
-        m_publication.contract.operations.front().kind =
-            GetParam() ? PluginOperationKind::kWorkflow : PluginOperationKind::kCompute;
         m_options.configuration.execution = test_fixture::Configuration(m_publication);
         m_options.configuration.instanceId = GenerateUuidV4();
         m_options.configuration.instanceName = "统一入口测试";
@@ -105,14 +104,8 @@ protected:
             done(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试未装配子调用"));
             return WorkflowCancellation{};
         };
-        std::shared_ptr<PluginExecutor> compute;
-        std::shared_ptr<PluginWorkflowExecutor> workflow;
-        if (GetParam()) {
-            workflow = std::make_shared<Workflow>(std::move(run));
-        } else {
-            compute = std::make_shared<Compute>(std::move(run));
-        }
-        m_plugin = std::make_shared<test_fixture::PluginEntity>(m_publication, std::move(compute), std::move(workflow));
+        m_plugin =
+            std::make_shared<test_fixture::PluginEntity>(m_publication, std::make_shared<Compute>(std::move(run)));
         m_runtime = std::make_unique<PluginRuntime>(m_plugin, std::move(options));
     }
     dcp::BoundExecution Invocation()
@@ -177,12 +170,11 @@ protected:
     std::string m_taskId;
 };
 
-TEST_P(PluginRuntimeTest, MixedExecutorsUseOnePreparedInputAndSessionBudget)
+TEST_F(PluginRuntimeTest, MixedExecutorsUseOnePreparedInputAndSessionBudget)
 {
     auto& definition = m_publication;
     auto alternate = definition.contract.operations.front();
     alternate.name = "echo.alternate";
-    alternate.kind = GetParam() ? PluginOperationKind::kCompute : PluginOperationKind::kWorkflow;
     definition.contract.operations.push_back(alternate);
     auto& configuration = m_options.configuration.execution;
     configuration.operations.push_back(
@@ -220,7 +212,7 @@ TEST_P(PluginRuntimeTest, MixedExecutorsUseOnePreparedInputAndSessionBudget)
     EXPECT_EQ(m_runtime->Snapshot().admission.inputSize, 0U);
 }
 
-TEST_P(PluginRuntimeTest, NativeLargeResultBelongsToCallerWithoutPublication)
+TEST_F(PluginRuntimeTest, NativeLargeResultBelongsToCallerWithoutPublication)
 {
     const std::string bytes(payload::kInlineBytes + 1, 'r');
     Build([bytes] { return ExecutorOutcome::Succeeded(bytes); });
@@ -239,7 +231,7 @@ TEST_P(PluginRuntimeTest, NativeLargeResultBelongsToCallerWithoutPublication)
     EXPECT_EQ(std::get<std::string>(body), bytes);
 }
 
-TEST_P(PluginRuntimeTest, NativeFileInputIsOwnedByTheUnifiedMechanism)
+TEST_F(PluginRuntimeTest, NativeFileInputIsOwnedByTheUnifiedMechanism)
 {
     const std::string bytes(payload::kInlineBytes + 1, 'i');
     BuildInput([&bytes](const ExecutionRequest& request) {
@@ -254,7 +246,7 @@ TEST_P(PluginRuntimeTest, NativeFileInputIsOwnedByTheUnifiedMechanism)
     EXPECT_TRUE(result.IsSucceeded()) << result.message;
 }
 
-TEST_P(PluginRuntimeTest, ParsedInputLengthAboveFixedOperationLimitNeverReservesOrExecutes)
+TEST_F(PluginRuntimeTest, ParsedInputLengthAboveFixedOperationLimitNeverReservesOrExecutes)
 {
     std::atomic<int> executions{0};
     Build([&] {
@@ -275,7 +267,7 @@ TEST_P(PluginRuntimeTest, ParsedInputLengthAboveFixedOperationLimitNeverReserves
     EXPECT_EQ(executions.load(), 0);
 }
 
-TEST_P(PluginRuntimeTest, NativeFileMaterializationMustReserveTheAdditionalMemory)
+TEST_F(PluginRuntimeTest, NativeFileMaterializationMustReserveTheAdditionalMemory)
 {
     std::atomic<int> executions{0};
     const std::string bytes(payload::kInlineBytes + 1, 'i');
@@ -293,7 +285,7 @@ TEST_P(PluginRuntimeTest, NativeFileMaterializationMustReserveTheAdditionalMemor
     EXPECT_EQ(executions.load(), 0);
 }
 
-TEST_P(PluginRuntimeTest, PreparedTaskReservesInputAndSessionBeforeReceivingAndReturnsThemOnAbandon)
+TEST_F(PluginRuntimeTest, PreparedTaskReservesInputAndSessionBeforeReceivingAndReturnsThemOnAbandon)
 {
     Build([] { return ExecutorOutcome::Succeeded("{}"); });
     auto invocation = Invocation();
@@ -315,7 +307,7 @@ TEST_P(PluginRuntimeTest, PreparedTaskReservesInputAndSessionBeforeReceivingAndR
     EXPECT_EQ(state->terminalCode, ExecutionCode::kNotDispatched);
 }
 
-TEST_P(PluginRuntimeTest, PreparationCapacityFailureDrainsOnlyItsOwnExecutionRecord)
+TEST_F(PluginRuntimeTest, PreparationCapacityFailureDrainsOnlyItsOwnExecutionRecord)
 {
     m_options.configuration.execution.maxRetainedInputBytes = 2;
     m_options.configuration.execution.maxCallInputBytes = 2;
@@ -369,7 +361,7 @@ TEST_P(PluginRuntimeTest, PreparationCapacityFailureDrainsOnlyItsOwnExecutionRec
     EXPECT_EQ(abandoned->terminalCode, ExecutionCode::kNotDispatched);
 }
 
-TEST_P(PluginRuntimeTest, DuplicatePreparationDoesNotCompleteOrReleaseTheOriginalTask)
+TEST_F(PluginRuntimeTest, DuplicatePreparationDoesNotCompleteOrReleaseTheOriginalTask)
 {
     std::atomic<int> executions{0};
     Build([&] {
@@ -401,7 +393,7 @@ TEST_P(PluginRuntimeTest, DuplicatePreparationDoesNotCompleteOrReleaseTheOrigina
     original.reset();
 }
 
-TEST_P(PluginRuntimeTest, PreparedTaskTransfersOneReservationAndRejectsDuplicateInput)
+TEST_F(PluginRuntimeTest, PreparedTaskTransfersOneReservationAndRejectsDuplicateInput)
 {
     std::atomic<int> executions{0};
     BuildInput([&](const ExecutionRequest& request) {
@@ -427,7 +419,7 @@ TEST_P(PluginRuntimeTest, PreparedTaskTransfersOneReservationAndRejectsDuplicate
     task.reset();
 }
 
-TEST_P(PluginRuntimeTest, PreparedContractCarriesTheSelectedOperationWithoutClaimingExecution)
+TEST_F(PluginRuntimeTest, PreparedContractCarriesTheSelectedOperationWithoutClaimingExecution)
 {
     auto firstOperation = m_publication.contract.operations.front();
     auto alternate = firstOperation;
@@ -482,7 +474,7 @@ TEST_P(PluginRuntimeTest, PreparedContractCarriesTheSelectedOperationWithoutClai
     secondTask.reset();
 }
 
-TEST_P(PluginRuntimeTest, StaleInstanceIsRejectedBeforeReservingOrExecuting)
+TEST_F(PluginRuntimeTest, StaleInstanceIsRejectedBeforeReservingOrExecuting)
 {
     std::atomic<int> executions{0};
     Build([&] {
@@ -503,7 +495,7 @@ TEST_P(PluginRuntimeTest, StaleInstanceIsRejectedBeforeReservingOrExecuting)
     EXPECT_FALSE(m_runtime->Find(metadata.binding.taskId));
 }
 
-TEST_P(PluginRuntimeTest, ThrowingCompletionStillReleasesThePreparedSession)
+TEST_F(PluginRuntimeTest, ThrowingCompletionStillReleasesThePreparedSession)
 {
     Build([] { return ExecutorOutcome::Succeeded("{}"); });
     auto prepared = m_runtime->PrepareTask(Invocation().assignment, 2, std::chrono::steady_clock::now() + 1s);
@@ -527,7 +519,7 @@ TEST_P(PluginRuntimeTest, ThrowingCompletionStillReleasesThePreparedSession)
     EXPECT_EQ(m_runtime->Snapshot().admission.inputSize, 0U);
 }
 
-TEST_P(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData)
+TEST_F(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData)
 {
     const std::string bytes(payload::kInlineBytes, 'x');
     Build([bytes] { return ExecutorOutcome::Succeeded(bytes, "内联结果消息"); });
@@ -549,7 +541,7 @@ TEST_P(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData
     EXPECT_EQ(m_options.files->Snapshot().usedSize, 0U);
 }
 
-TEST_P(PluginRuntimeTest, LargeOwnedResultAndTrackerCommitTheSameFinalResult)
+TEST_F(PluginRuntimeTest, LargeOwnedResultAndTrackerCommitTheSameFinalResult)
 {
     Build([] { return ExecutorOutcome::Succeeded(std::string(payload::kInlineBytes + 1, 'x')); });
     auto invocation = Invocation();
@@ -566,7 +558,7 @@ TEST_P(PluginRuntimeTest, LargeOwnedResultAndTrackerCommitTheSameFinalResult)
     EXPECT_EQ(m_options.files->Snapshot().usedSize, 0U);
 }
 
-TEST_P(PluginRuntimeTest, CandidateBytesUseTheRegisteredOutputEncoding)
+TEST_F(PluginRuntimeTest, CandidateBytesUseTheRegisteredOutputEncoding)
 {
     Build([] { return ExecutorOutcome::Succeeded("{}"); });
     const auto result = Execute(Invocation());
@@ -576,7 +568,7 @@ TEST_P(PluginRuntimeTest, CandidateBytesUseTheRegisteredOutputEncoding)
     EXPECT_EQ(m_options.files->Snapshot().entries, 0U);
 }
 
-TEST_P(PluginRuntimeTest, CandidateFailureRetentionIsSharedByBothMechanisms)
+TEST_F(PluginRuntimeTest, CandidateFailureRetentionIsSharedByBothMechanisms)
 {
     Build([] {
         return ExecutorOutcome::Failed(
@@ -589,7 +581,7 @@ TEST_P(PluginRuntimeTest, CandidateFailureRetentionIsSharedByBothMechanisms)
     EXPECT_TRUE(std::get<execution_contract::ExecutionFailure>(outcome.value).diagnostics.empty());
 }
 
-TEST_P(PluginRuntimeTest, FixedOperationResultLimitIsAppliedByBothMechanisms)
+TEST_F(PluginRuntimeTest, FixedOperationResultLimitIsAppliedByBothMechanisms)
 {
     auto options = m_options;
     for (auto& capability : options.configuration.execution.operations) {
@@ -599,12 +591,12 @@ TEST_P(PluginRuntimeTest, FixedOperationResultLimitIsAppliedByBothMechanisms)
     EXPECT_EQ(Execute(Invocation()).Code(), ExecutionCode::kExecutionFailed);
 }
 
-TEST_P(PluginRuntimeTest, EnabledOperationRequiresItsExecutor)
+TEST_F(PluginRuntimeTest, EnabledOperationRequiresItsExecutor)
 {
     EXPECT_THROW(PluginRuntime(nullptr, m_options), std::invalid_argument);
 }
 
-TEST_P(PluginRuntimeTest, EmptyMandatoryBindingNeverEntersBusiness)
+TEST_F(PluginRuntimeTest, EmptyMandatoryBindingNeverEntersBusiness)
 {
     std::atomic<int> executions{0};
     Build([&] {
@@ -620,10 +612,10 @@ TEST_P(PluginRuntimeTest, EmptyMandatoryBindingNeverEntersBusiness)
     EXPECT_EQ(executions.load(), 0);
 }
 
-TEST(WorkflowContextTest, ProgressUsesTheSameBoundedContractAsTheTracker)
+TEST(PluginExecutionContextTest, ProgressUsesTheSameBoundedContractAsTheTracker)
 {
     std::size_t delivered = 0;
-    WorkflowContext context(
+    PluginExecutionContext context(
         [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; }, [] { return false; },
         [&](WorkflowProgress) { ++delivered; }
     );
@@ -646,7 +638,7 @@ TEST(ExecutionTrackerTest, ReturnedLeaseDoesNotAllowClosingTheReportChannel)
     EXPECT_TRUE(tracker->WaitReportsDrained(std::chrono::steady_clock::now()));
 }
 
-TEST_P(PluginRuntimeTest, TheOriginalExpiredDeadlineNeverEntersBusiness)
+TEST_F(PluginRuntimeTest, TheOriginalExpiredDeadlineNeverEntersBusiness)
 {
     auto calls = std::make_shared<std::atomic<int>>(0);
     Build([calls] {
@@ -662,7 +654,7 @@ TEST_P(PluginRuntimeTest, TheOriginalExpiredDeadlineNeverEntersBusiness)
     EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 0U);
 }
 
-TEST_P(PluginRuntimeTest, AuthorizationShortenedDeadlineNeverEntersBusiness)
+TEST_F(PluginRuntimeTest, AuthorizationShortenedDeadlineNeverEntersBusiness)
 {
     std::atomic<int> calls{0};
     m_options.authorize = [](const auto&, auto& deadline) {
@@ -687,7 +679,7 @@ TEST_P(PluginRuntimeTest, AuthorizationShortenedDeadlineNeverEntersBusiness)
     EXPECT_EQ(state->terminalCode, result.Code());
 }
 
-TEST_P(PluginRuntimeTest, StopWaitsForFinalExitReportAndKeepsFirstDeadline)
+TEST_F(PluginRuntimeTest, StopWaitsForFinalExitReportAndKeepsFirstDeadline)
 {
     std::promise<void> reportEntered;
     auto entered = reportEntered.get_future();
@@ -730,7 +722,7 @@ TEST_P(PluginRuntimeTest, StopWaitsForFinalExitReportAndKeepsFirstDeadline)
     m_options.reportExit = {};
 }
 
-TEST_P(PluginRuntimeTest, RejectedRequestRetainsCompletionCaptureUntilItIsDestroyed)
+TEST_F(PluginRuntimeTest, RejectedRequestRetainsCompletionCaptureUntilItIsDestroyed)
 {
     struct CompletionCapture
     {
@@ -785,7 +777,6 @@ TEST_P(PluginRuntimeTest, RejectedRequestRetainsCompletionCaptureUntilItIsDestro
     EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 0U);
     EXPECT_EQ(m_runtime->Snapshot().executions.accepted, 0U);
 }
-INSTANTIATE_TEST_SUITE_P(ComputeAndWorkflow, PluginRuntimeTest, ::testing::Bool());
 
 TEST(ExecutionTrackerTest, UnknownTaskCannotCancelOrInspectCurrentTask)
 {
@@ -858,7 +849,7 @@ TEST(ExecutionTrackerTest, FailedExitReportRetainsCapacityUntilAcknowledged)
     EXPECT_TRUE(tracker->Admit("second"));
 }
 
-TEST_P(PluginRuntimeTest, FailedFinalReportRetriesWithoutReexecutingBusiness)
+TEST_F(PluginRuntimeTest, FailedFinalReportRetriesWithoutReexecutingBusiness)
 {
     std::atomic<bool> acknowledge{false};
     std::atomic<int> executions{0};
@@ -898,6 +889,7 @@ TEST(PluginRuntimeOwnershipTest, TimedOutRuntimeKeepsTheCompletePluginAliveUntil
     std::weak_ptr<Plugin> lifetime = plugin;
     compute.reset();
     PluginRuntimeOptions options;
+    test_fixture::ConfigureActivity(options);
     options.configuration.execution = test_fixture::Configuration(publication);
     options.configuration.execution.executionTimeout = 0ms;
     options.configuration.execution.shutdownTimeout = 10ms;
@@ -938,6 +930,7 @@ TEST(PluginRuntimeConfigurationTest, DirectEntryRejectsAlteredOperationAndQueueE
     auto compute = std::make_shared<Compute>([](const ExecutionRequest&) { return ExecutorOutcome::Succeeded("{}"); });
     auto plugin = std::make_shared<test_fixture::PluginEntity>(publication, compute);
     PluginRuntimeOptions options;
+    test_fixture::ConfigureActivity(options);
     options.configuration.execution = test_fixture::Configuration(publication);
     options.shutdown = std::make_shared<PluginShutdown>();
     options.configuration.execution.operations.front().operation.outputEncoding = PayloadEncoding::kBinary;

@@ -56,8 +56,7 @@ public:
     NodeDirectory& operator=(NodeDirectory&&) = delete;
     /** @brief 同 UUID 失租重登记先撤旧广告并保留在途槽位；须新完整报告校验后恢复路由。 */
     NodeRegistrationChange RegisterNode(
-        const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity,
-        NodeServiceTimePoint now, std::uint32_t computeCapacity = 4
+        const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity, NodeServiceTimePoint now
     );
     /** @brief 仅为未失租的准确会话续租；失租后须重新登记并提交完整报告。 */
     bool TouchNode(const NodeSessionIdentity& session, NodeServiceTimePoint now);
@@ -113,8 +112,7 @@ private:
     bool IsExpired(const WorkerState& state, NodeServiceTimePoint now) const;
     static bool HasElapsed(NodeServiceTimePoint start, std::chrono::milliseconds timeout, NodeServiceTimePoint now);
     std::shared_ptr<NodeSlot> MakeWorkerSlot(
-        const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity,
-        std::uint32_t computeCapacity
+        const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
     );
     std::chrono::milliseconds m_heartbeatTimeout;
     std::unordered_map<std::string, WorkerState> m_workers;

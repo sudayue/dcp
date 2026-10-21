@@ -31,13 +31,6 @@ const std::string& TaskTree::TaskNode::OperationName() const noexcept
     }
     return std::get<std::shared_ptr<const TaskExecutionBinding>>(m_binding)->target.operation.operation.name;
 }
-PluginOperationKind TaskTree::TaskNode::OperationKind() const noexcept
-{
-    if (const auto* pending = std::get_if<PendingTask>(&m_binding)) {
-        return pending->operation.kind;
-    }
-    return std::get<std::shared_ptr<const TaskExecutionBinding>>(m_binding)->target.operation.operation.kind;
-}
 std::shared_ptr<const TaskExecutionBinding> TaskTree::TaskNode::Binding() const noexcept
 {
     if (const auto* binding = std::get_if<std::shared_ptr<const TaskExecutionBinding>>(&m_binding)) {
@@ -52,10 +45,8 @@ TaskTree::TaskTree(
     : m_releases(std::move(releases))
     , m_limits(limits)
 {
-    if (request.taskId.empty() ||
-        (request.operation.kind != PluginOperationKind::kCompute &&
-         request.operation.kind != PluginOperationKind::kWorkflow) ||
-        m_limits.maxDepth > 8 || m_limits.maxTasks == 0 || m_limits.maxTasks > 1024) {
+    if (request.taskId.empty() || request.operation.name.empty() || m_limits.maxDepth > 8 || m_limits.maxTasks == 0 ||
+        m_limits.maxTasks > 1024) {
         throw std::invalid_argument("任务树根身份、深度或数量上限无效");
     }
     if (!m_releases) {
@@ -113,7 +104,6 @@ bool TaskTree::BindExecution(std::shared_ptr<const TaskExecutionBinding> binding
     if (assignment.requestId != pending.RequestId() || assignment.selection.release != pending.Release() ||
         assignment.selection.operation != pending.OperationName() || target.release != pending.Release() ||
         target.operation.operation.name != pending.OperationName() ||
-        target.operation.operation.kind != pending.OperationKind() ||
         target.nodeInstanceId != destination.nodeInstanceId ||
         target.pluginInstanceId != destination.pluginInstanceId) {
         return false;
@@ -179,9 +169,6 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateCaller(const std::string& 
     if (const auto failure = ValidateTask(taskId, now)) {
         return failure;
     }
-    if (Find(taskId)->OperationKind() != PluginOperationKind::kWorkflow) {
-        return TaskAdmissionFailure::kComputeCannotInvoke;
-    }
     return std::nullopt;
 }
 std::optional<TaskAdmissionFailure> TaskTree::ValidateChildCall(
@@ -204,8 +191,7 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateExecution(
         return failure;
     }
     const auto node = Find(taskId);
-    if (node->Release() != release || node->OperationName() != operation.name ||
-        node->OperationKind() != operation.kind) {
+    if (node->Release() != release || node->OperationName() != operation.name) {
         return TaskAdmissionFailure::kReleaseMismatch;
     }
     return std::nullopt;
@@ -235,8 +221,7 @@ std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(Chil
         return TaskAdmissionFailure::kCapacity;
     }
     const auto* frozen = FrozenRelease(requestedRelease.pluginId);
-    if (!frozen || requestedRelease != *frozen ||
-        (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow)) {
+    if (!frozen || requestedRelease != *frozen || operation.name.empty()) {
         return TaskAdmissionFailure::kReleaseMismatch;
     }
     if (taskId.empty() || m_tasks.count(taskId) != 0) {

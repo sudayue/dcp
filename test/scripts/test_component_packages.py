@@ -199,7 +199,7 @@ def run(args, temporary):
     package = temporary / "packages" / name
     index = json.loads((package / "package.json").read_text())
     assert index["format_version"] == 4 and index["build"]["build_mode"] == mode
-    assert index["build"]["cxx_standard"] == 17 and index["build"]["rpc_version"] == 12
+    assert index["build"]["cxx_standard"] == 17 and index["build"]["rpc_version"] == 13
     assert index["build"]["acoustic_schema_version"] == 1
     assert index["build"]["acoustic_schema_encoding"] == "binary"
     assert index["build"]["acoustic_schema_magic"] == "BTL1"

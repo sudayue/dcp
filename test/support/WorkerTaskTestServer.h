@@ -18,38 +18,37 @@
 #include "ScopeExit.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
-#include "node_execution_v12.pb.h"
+#include "node_execution_v13.pb.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"
 
 namespace dcp::test {
-class WorkerTaskTestServer final : public dcp::node::v12::NodeExecutionService
+class WorkerTaskTestServer final : public dcp::node::v13::NodeExecutionService
 {
 public:
     ~WorkerTaskTestServer() override { Stop(); }
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v12::WorkerProbeRequest*,
-        node::v12::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const node::v13::WorkerProbeRequest*,
+        node::v13::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
 
         response->set_instance_id(instanceId);
         response->set_capacity(4);
-        response->set_compute_capacity(4);
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task::v12::TaskAssignment* request,
-        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v13::TaskAssignment* request,
+        task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         ++calls;
         auto* controller = static_cast<brpc::Controller*>(raw);
         std::string error;
-        const auto metadata = protocol::v12::ReadAssignment(*request, error);
+        const auto metadata = protocol::v13::ReadAssignment(*request, error);
         if (!metadata) {
             controller->SetFailed(error);
             return;
@@ -118,7 +117,7 @@ public:
         if (session) {
             response->set_remaining_timeout(request->remaining_timeout());
         } else {
-            response->mutable_error()->set_code(execution::v12::ExecutionError::UNAVAILABLE);
+            response->mutable_error()->set_code(execution::v13::ExecutionError::UNAVAILABLE);
         }
     }
     bool Start()

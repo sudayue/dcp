@@ -119,7 +119,7 @@ class TargetDependenciesTest(unittest.TestCase):
             "dcp_platform_node_client", [ROOT / "src/platform/node/NodeSession.h"]))
         self.assertEqual([], CHECKER.runtime_header_errors(
             "dcp_platform_node_client", [ROOT / "src/platform/node/NodeTypes.h",
-                                        ROOT / "build/generated/node_control_v12.pb.h"]))
+                                        ROOT / "build/generated/node_control_v13.pb.h"]))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_platform_node_client", "dcp_platform_node_values"),
             ("dcp_platform_node_session", "dcp_platform_node_values")])))
@@ -157,8 +157,8 @@ class TargetDependenciesTest(unittest.TestCase):
             source = ROOT / relative
             for content in ('#include "workflow.pb.h"', 'request->requester_instance_id();',
                             'request->state().reporter_instance_id();',
-                            'dcp::workflow::v12::ChildTaskHeader request;',
-                            'protocol::v12::ReadTaskReport(request);'):
+                            'dcp::workflow::v13::ChildTaskHeader request;',
+                            'protocol::v13::ReadTaskReport(request);'):
                 with self.subTest(source=relative, content=content):
                     self.assertTrue(CHECKER.layer_source_errors(source, content))
             self.assertEqual([], CHECKER.layer_source_errors(source,
@@ -229,8 +229,8 @@ class TargetDependenciesTest(unittest.TestCase):
         for path, include in (("src/platform/job/JobTypes.h", "job/JobService.h"),
                               ("src/platform/job/JobRegistry.h", "transport/TaskStream.h"),
                               ("src/platform/execution/NodeExecutionService.cpp", "task_execution.pb.h"),
-                              ("src/plugins/framework/execution/ComputeRuntime.h", "plugins/framework/delivery/PluginRuntimeRpc.h"),
-                              ("src/platform/execution/PluginInvocationRpc.h", "plugins/framework/api/PluginExecutor.h")):
+                              ("src/plugins/framework/execution/ExecutionRuntime.h", "plugins/framework/delivery/PluginRuntimeRpc.h"),
+                              ("src/platform/execution/PluginInvocationRpc.h", "plugins/framework/api/Plugin.h")):
             with self.subTest(path=path, include=include):
                 self.assertTrue(CHECKER.layer_source_errors(ROOT / path, f'#include "{include}"'))
         self.assertEqual([], CHECKER.layer_source_errors(ROOT / "src/platform/job/JobRegistry.h",
@@ -297,13 +297,13 @@ class TargetDependenciesTest(unittest.TestCase):
                     self.assertTrue(errors)
         for source in ("src/transport/TaskInvocationClient.cpp", "src/transport/TaskStream.cpp",
                        "src/plugins/framework/delivery/PluginRuntimeRpc.cpp"):
-            for header in ("node_control_v12.pb.h", "node_execution_v12.pb.h", "task_control_v12.pb.h", "http_gateway.pb.h"):
+            for header in ("node_control_v13.pb.h", "node_execution_v13.pb.h", "task_control_v13.pb.h", "http_gateway.pb.h"):
                 with self.subTest(source=source, header=header):
                     self.assertTrue(CHECKER.layer_source_errors(ROOT / source, f'#include "{header}"'))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_execution_client", "dcp_protocol_task_execution"),
             ("dcp_plugin_rpc", "dcp_protocol_task_execution"),
-            ("dcp_platform_node_transport", "dcp_protocol_task_control_v12")
+            ("dcp_platform_node_transport", "dcp_protocol_task_control_v13")
         ])))
 
     def test_http_service_registration_proto_stays_private_to_platform_api(self):

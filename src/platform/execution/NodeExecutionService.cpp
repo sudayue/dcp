@@ -1,5 +1,5 @@
 /** @file NodeExecutionService.cpp
- * @brief Worker 异步计算与请求生命周期准入
+ * @brief 节点任务准入、统一活动许可与真实执行生命周期。
  */
 #include "NodeExecutionService.h"
 
@@ -8,6 +8,7 @@
 #include <ctime>
 #include <deque>
 #include <exception>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -80,6 +81,9 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         , admission(options.maxTasks)
         , limits(options)
     {
+        if (limits.maxActiveExecutions == 0) {
+            throw std::invalid_argument("节点活动额度必须大于零");
+        }
         retiredPluginReports.reserve(limits.maxTaskRecords);
     }
 
@@ -169,6 +173,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         execution_contract::ExecutionAssignment assignment;
         node_execution::PluginTarget target;
         node_execution::TimePoint authorizationDeadline;
+        std::size_t activityLimit;
     };
     struct LocalTask
     {
@@ -186,14 +191,14 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         const execution_contract::ExecutionAssignment& Metadata() const { return m_binding->assignment; }
         const node_execution::PluginTarget& Target() const { return m_binding->target; }
         node_execution::TimePoint Deadline() const { return m_binding->authorizationDeadline; }
-        void RetainReservation(std::shared_ptr<PluginReservation> reservation, bool compute)
+        void RetainReservation(std::shared_ptr<PluginReservation> reservation)
         {
             m_reservation = std::move(reservation);
-            m_computeCredit = compute;
         }
         void Complete(ExecutionCode code, bool wasNotStarted)
         {
             m_logicalClosed = true;
+            WithdrawWaitingActivity();
             if (!m_terminalCode) {
                 m_terminalCode = code;
             }
@@ -207,6 +212,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         void RequestCancel(ExecutionCode reason)
         {
             m_logicalClosed = true;
+            WithdrawWaitingActivity();
             CancelDelivery();
             if (m_phase != execution_contract::ExecutionPhase::kDrained && !m_stopReason) {
                 m_stopReason = reason;
@@ -313,13 +319,33 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             }
         }
         bool IsDrained() const { return m_phase == execution_contract::ExecutionPhase::kDrained && m_transportDrained; }
-        bool ReleaseComputeCredit()
+        const std::optional<execution_contract::ExecutionActivityState>& Activity() const { return m_activity; }
+        std::uint64_t ActivityTicket() const { return m_activityTicket; }
+        std::size_t ActivityLimit() const { return m_binding->activityLimit; }
+        void WaitForActivity(std::uint64_t sequence, std::uint64_t ticket)
         {
-            if (IsDrained() && m_computeCredit) {
-                m_computeCredit = false;
-                return true;
+            m_activity = execution_contract::ExecutionActivityState{
+                sequence, execution_contract::ExecutionActivityPhase::kWaiting
+            };
+            m_activityTicket = ticket;
+        }
+        void GrantActivity()
+        {
+            if (m_activity) {
+                m_activity->phase = execution_contract::ExecutionActivityPhase::kAcquired;
             }
-            return false;
+        }
+        void WithdrawWaitingActivity()
+        {
+            if (m_activity && m_activity->phase == execution_contract::ExecutionActivityPhase::kWaiting) {
+                m_activity->phase = execution_contract::ExecutionActivityPhase::kReleased;
+            }
+        }
+        void ReleaseActivity(std::uint64_t sequence)
+        {
+            m_activity = execution_contract::ExecutionActivityState{
+                sequence, execution_contract::ExecutionActivityPhase::kReleased
+            };
         }
         std::shared_ptr<PluginReservation> TakeReleasedReservation()
         {
@@ -382,7 +408,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         // 账本锁维护以下独立事实，不能按投递阶段推导真实执行退出：
         // delivery：授权前可取消，取消后仍可接管完整报告；Reported 只表示原报告确认。
         // logicalClosed：业务调用权限关闭，迟到确认不能改写已确定的 terminalCode。
-        // phase / transportDrained：两者均退出才释放预留和 Compute 信用。
+        // phase / transportDrained：两者均退出才释放投递预留；活动额度在明确释放或真实 Drained 时归还。
         // reportAcknowledged / controlRetired：原控制端确认，或可信会话已确认另一控制代次；两者不是同一事实。
         // 插件主动退出、结果确认及真实排空始终独立满足后才能回收已授权记录。
         bool m_executionClaimed = false;
@@ -391,7 +417,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         bool m_controlRetired = false;
         bool m_logicalClosed = false;
         bool m_transportDrained = false;
-        bool m_computeCredit = false;
+        std::optional<execution_contract::ExecutionActivityState> m_activity;
+        std::uint64_t m_activityTicket = 0;
         execution_contract::ExecutionPhase m_phase = execution_contract::ExecutionPhase::kAccepted;
         std::optional<ExecutionCode> m_terminalCode;
         std::optional<ExecutionCode> m_stopReason;
@@ -455,10 +482,149 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     // 调用方持有账本锁；独立的执行和传输事实均确认后才领取资源，析构仍在锁外。
     std::shared_ptr<PluginReservation> ReleaseDrainedResources(LocalTask& record)
     {
-        if (record.ReleaseComputeCredit()) {
-            --computeInvocations;
+        if (record.Phase() == execution_contract::ExecutionPhase::kDrained && record.Activity()) {
+            ReleaseActivityCredit(record);
         }
         return record.TakeReleasedReservation();
+    }
+
+    // 调用方持有账本锁；准确任务同时拥有节点与实例活动额度，归还责任只能消费一次。
+    void ReleaseActivityCredit(LocalTask& record)
+    {
+        const auto& activity = record.Activity();
+        if (!activity) {
+            return;
+        }
+        if (activity->phase == execution_contract::ExecutionActivityPhase::kAcquired) {
+            --activeExecutions;
+            const auto instance = activeByInstance.find(record.Target().instanceId);
+            if (instance != activeByInstance.end() && --instance->second == 0) {
+                activeByInstance.erase(instance);
+            }
+        }
+        record.ReleaseActivity(activity->sequence);
+    }
+
+    // 在可运行候选中按申请顺序授予；某实例满额不能挡住其他实例。
+    void GrantActivities()
+    {
+        const auto now = node_execution::TimePoint::clock::now();
+        // 满额时也要收口已过期或关闭的等待申请；它们没有活动额度可保留。
+        for (auto& [taskId, record] : tasks) {
+            static_cast<void>(taskId);
+            if (record.IsClosed() || now >= record.Deadline() || admission.State() != NodeExecutionState::kRunning) {
+                record.WithdrawWaitingActivity();
+            }
+        }
+        while (activeExecutions < limits.maxActiveExecutions) {
+            LocalTask* selected = nullptr;
+            for (auto& [taskId, record] : tasks) {
+                static_cast<void>(taskId);
+                const auto& activity = record.Activity();
+                if (!activity || activity->phase != execution_contract::ExecutionActivityPhase::kWaiting) {
+                    continue;
+                }
+                const auto instance = activeByInstance.find(record.Target().instanceId);
+                const auto instanceActive = instance == activeByInstance.end() ? 0 : instance->second;
+                if (instanceActive >= record.ActivityLimit()) {
+                    continue;
+                }
+                if (!selected || record.ActivityTicket() < selected->ActivityTicket()) {
+                    selected = &record;
+                }
+            }
+            if (!selected) {
+                return;
+            }
+            // 可能分配的实例计数节点先建立，随后状态及两层计数在同一锁内无异常提交。
+            auto& instanceActive = activeByInstance.try_emplace(selected->Target().instanceId, 0).first->second;
+            ++instanceActive;
+            ++activeExecutions;
+            selected->GrantActivity();
+        }
+    }
+
+    enum class ActivityAction
+    {
+        kAcquire,
+        kQuery,
+        kRelease,
+    };
+
+    execution_contract::ExecutionActivityResult UpdateActivity(
+        const execution_contract::ExecutionActivityRequest& request, ActivityAction action
+    )
+    {
+        using execution_contract::ExecutionActivityPhase;
+        using execution_contract::ExecutionActivityState;
+        const auto failure = [](ExecutionCode code, const char* message) {
+            return ExecutionOutcome::Failed(code, message);
+        };
+        if (request.sequence == 0 || request.execution.taskId.empty() || request.execution.pluginInstanceId.empty() ||
+            request.execution.nodeInstanceId.empty()) {
+            return failure(ExecutionCode::kInvalidArgument, "活动许可缺少准确任务引用或有效序号");
+        }
+        std::lock_guard<bthread::Mutex> lock(mutex);
+        if (request.execution.nodeInstanceId != nodeInstanceId) {
+            return failure(ExecutionCode::kInstanceMismatch, "活动许可的节点代次不匹配");
+        }
+        const auto found = tasks.find(request.execution.taskId);
+        if (found == tasks.end()) {
+            const auto retired = retiredPluginReports.find(request.execution.taskId);
+            if (action != ActivityAction::kAcquire && retired != retiredPluginReports.end() &&
+                retired->second == request.execution.pluginInstanceId) {
+                return ExecutionActivityState{request.sequence, ExecutionActivityPhase::kReleased};
+            }
+            return failure(ExecutionCode::kNotFound, "活动许可对应任务未知");
+        }
+        auto& record = found->second;
+        if (record.Target().instanceId != request.execution.pluginInstanceId || !record.ExecutionClaimed()) {
+            return failure(ExecutionCode::kInstanceMismatch, "活动许可的插件实例或执行授权不匹配");
+        }
+        const auto& activity = record.Activity();
+        if (activity && request.sequence < activity->sequence) {
+            return ExecutionActivityState{request.sequence, ExecutionActivityPhase::kReleased};
+        }
+        if (action == ActivityAction::kQuery) {
+            if (!activity || request.sequence != activity->sequence) {
+                return failure(ExecutionCode::kNotFound, "活动许可序号尚未建立");
+            }
+            GrantActivities();
+            return *record.Activity();
+        }
+        const auto previousSequence = activity ? activity->sequence : 0;
+        const bool isNext =
+            previousSequence < std::numeric_limits<std::uint64_t>::max() && request.sequence == previousSequence + 1;
+        if (request.sequence != previousSequence &&
+            (!isNext || (activity && activity->phase != ExecutionActivityPhase::kReleased))) {
+            return failure(ExecutionCode::kInvalidArgument, "活动许可必须先归还原序号再顺序申请");
+        }
+        if (action == ActivityAction::kRelease) {
+            if (activity && request.sequence == activity->sequence) {
+                ReleaseActivityCredit(record);
+            } else {
+                // 释放先于申请到达时留下墓碑，迟到申请只能观察 Released。
+                record.ReleaseActivity(request.sequence);
+            }
+            GrantActivities();
+            condition.notify_all();
+            return *record.Activity();
+        }
+        if (admission.State() != NodeExecutionState::kRunning || record.IsClosed()) {
+            return failure(ExecutionCode::kStopping, "活动许可所属执行已经关闭");
+        }
+        if (node_execution::TimePoint::clock::now() >= record.Deadline()) {
+            record.WithdrawWaitingActivity();
+            return failure(ExecutionCode::kTimeout, "活动许可申请前任务期限已到");
+        }
+        if (isNext) {
+            if (activityTicket == std::numeric_limits<std::uint64_t>::max()) {
+                return failure(ExecutionCode::kUnavailable, "活动许可申请顺序已耗尽");
+            }
+            record.WaitForActivity(request.sequence, ++activityTicket);
+        }
+        GrantActivities();
+        return *record.Activity();
     }
 
     bool CancelTask(const std::string& taskId, ExecutionCode reason, bool onlyBeforeAuthorization = false)
@@ -794,7 +960,9 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     bthread::ConditionVariable condition;
     ExecutionAdmission admission;
     NodeExecutionOptions limits;
-    std::size_t computeInvocations = 0;
+    std::size_t activeExecutions = 0;
+    std::uint64_t activityTicket = 0;
+    std::unordered_map<std::string, std::size_t> activeByInstance;
     ExecutionQueryPort query;
     ExecutionCancelPort cancel;
     ExecutionReportPort report;
@@ -949,24 +1117,24 @@ std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecut
         }
         // 任务句柄、固定元数据和记录中的可分配字段全部在发布前建立。
         // emplace 成功后只提交无异常的共享所有权、标记和计数，不再补写字符串身份。
-        auto binding = std::make_shared<const AcceptedTask>(AcceptedTask{std::move(metadata), target, deadline});
+        const auto activityLimit = plugins.ActivityLimit({target.rpcEndpoint, target.instanceId});
+        if (!activityLimit || *activityLimit == 0) {
+            return reject(ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "插件活动容量所属实例已失效"));
+        }
+        auto binding =
+            std::make_shared<const AcceptedTask>(AcceptedTask{std::move(metadata), target, deadline, *activityLimit});
         auto call = std::make_shared<Call>(shared_from_this(), std::move(*permit), binding, inputSize);
         call->reservation = std::move(reservation);
         auto task = std::shared_ptr<Task>(new Task(call));
         LocalTask record(binding);
-        const bool compute = enabled.operation.kind == PluginOperationKind::kCompute;
-        record.RetainReservation(call->reservation, compute);
+        record.RetainReservation(call->reservation);
         bool registered = false;
         {
             std::lock_guard<bthread::Mutex> lock(mutex);
-            if (admission.State() == NodeExecutionState::kRunning && tasks.size() < limits.maxTaskRecords &&
-                (!compute || computeInvocations < limits.maxComputeTasks)) {
+            if (admission.State() == NodeExecutionState::kRunning && tasks.size() < limits.maxTaskRecords) {
                 registered = tasks.emplace(call->binding->assignment.binding.taskId, std::move(record)).second;
                 if (registered) {
                     call->stage = Call::DispatchStage::kPrepared;
-                    if (compute) {
-                        ++computeInvocations;
-                    }
                 }
             }
         }
@@ -1027,9 +1195,7 @@ std::variant<execution_contract::ExecutionBinding, ExecutionOutcome> NodeExecuti
         std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
         const auto found = m_impl->tasks.find(taskId);
         if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
-            found->second.IsClosed() ||
-            found->second.Target().operation.operation.kind != PluginOperationKind::kWorkflow ||
-            !found->second.ExecutionClaimed() ||
+            found->second.IsClosed() || !found->second.ExecutionClaimed() ||
             (!requesterInstanceId.empty() && requesterInstanceId != found->second.Target().instanceId)) {
             return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "本机父任务未登记、已关闭或调用实例不符");
         }
@@ -1116,6 +1282,41 @@ std::optional<ExecutionOutcome> NodeExecutionService::ClaimExecution(
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行权已经被领取或作用域已关闭");
     }
     return std::nullopt;
+}
+
+execution_contract::ExecutionActivityResult NodeExecutionService::AcquireActivity(
+    const execution_contract::ExecutionActivityRequest& request
+)
+{
+    auto caller = ResolveCaller(request.execution.taskId, request.execution.pluginInstanceId);
+    if (auto* failure = std::get_if<ExecutionOutcome>(&caller)) {
+        return std::move(*failure);
+    }
+    return m_impl->UpdateActivity(request, Impl::ActivityAction::kAcquire);
+}
+
+execution_contract::ExecutionActivityResult NodeExecutionService::QueryActivity(
+    const execution_contract::ExecutionActivityRequest& request
+)
+{
+    auto result = m_impl->UpdateActivity(request, Impl::ActivityAction::kQuery);
+    const auto* state = std::get_if<execution_contract::ExecutionActivityState>(&result);
+    if (state && state->phase == execution_contract::ExecutionActivityPhase::kAcquired) {
+        // 查询恢复也可能交付首次可用许可，必须复核准确父作用域仍允许进入业务。
+        // 失效只拒绝恢复，不推导已授予的活动已经退出；收尾仍须明确 Release/Drained。
+        auto caller = ResolveCaller(request.execution.taskId, request.execution.pluginInstanceId);
+        if (auto* failure = std::get_if<ExecutionOutcome>(&caller)) {
+            return std::move(*failure);
+        }
+    }
+    return result;
+}
+
+execution_contract::ExecutionActivityResult NodeExecutionService::ReleaseActivity(
+    const execution_contract::ExecutionActivityRequest& request
+)
+{
+    return m_impl->UpdateActivity(request, Impl::ActivityAction::kRelease);
 }
 
 bool NodeExecutionService::Start()
@@ -1409,9 +1610,9 @@ std::size_t NodeExecutionService::MaxTaskCount() const
 {
     return m_impl->admission.Capacity();
 }
-std::size_t NodeExecutionService::MaxComputeTaskCount() const
+std::size_t NodeExecutionService::MaxActiveExecutionCount() const
 {
-    return m_impl->limits.maxComputeTasks;
+    return m_impl->limits.maxActiveExecutions;
 }
 NodeTaskDeliverySnapshot NodeExecutionService::CaptureDeliverySnapshot() const
 {
@@ -1421,6 +1622,18 @@ NodeTaskDeliverySnapshot NodeExecutionService::CaptureDeliverySnapshot() const
         static_cast<void>(id);
         if (record.ExecutionClaimed()) {
             ++snapshot.executionClaimed;
+        }
+        if (record.Activity()) {
+            switch (record.Activity()->phase) {
+                case execution_contract::ExecutionActivityPhase::kAcquired:
+                    ++snapshot.activeExecutions;
+                    break;
+                case execution_contract::ExecutionActivityPhase::kWaiting:
+                    ++snapshot.waitingForActivity;
+                    break;
+                case execution_contract::ExecutionActivityPhase::kReleased:
+                    break;
+            }
         }
         if (record.Delivery() == TaskDeliveryState::kResultReceived && record.DeliveredReport()) {
             ++snapshot.pendingConfirmations;

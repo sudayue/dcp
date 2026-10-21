@@ -234,14 +234,12 @@ dcp_register_module(dcp_platform_projection platform.projection state
 dcp_register_module(dcp_plugin_api plugins.framework.api values
     SOURCES
         src/plugins/framework/api/Plugin.cpp
-        src/plugins/framework/api/WorkflowContext.cpp
+        src/plugins/framework/api/PluginExecutionContext.cpp
     HEADERS
         src/plugins/framework/api/Plugin.h
         src/plugins/framework/api/PluginExecutionConfig.h
         src/plugins/framework/api/PluginExecutionContext.h
-        src/plugins/framework/api/PluginExecutor.h
         src/plugins/framework/api/ExecutorOutcome.h
-        src/plugins/framework/api/WorkflowContext.h
 )
 dcp_register_module(dcp_plugin_application plugins.framework.application assembly
     SOURCES
@@ -291,23 +289,23 @@ dcp_register_module(dcp_plugin_rpc plugins.framework.delivery transport
 )
 dcp_register_module(dcp_plugin_runtime plugins.framework.execution state
     SOURCES
-        src/plugins/framework/execution/ComputeRuntime.cpp
+        src/plugins/framework/execution/ExecutionRuntime.cpp
         src/plugins/framework/execution/ExecutionTracker.cpp
         src/plugins/framework/execution/PluginRuntime.cpp
         src/plugins/framework/execution/RuntimeActivity.cpp
         src/plugins/framework/execution/RuntimeAdmission.cpp
         src/plugins/framework/execution/RuntimeDrain.cpp
-        src/plugins/framework/execution/WorkflowRuntime.cpp
+        src/plugins/framework/execution/ChildCallSession.cpp
         src/plugins/framework/execution/ExecutorResultPolicy.cpp
     HEADERS
-        src/plugins/framework/execution/ComputeRuntime.h
+        src/plugins/framework/execution/ExecutionRuntime.h
         src/plugins/framework/execution/ExecutionTracker.h
         src/plugins/framework/execution/PluginRuntime.h
         src/plugins/framework/execution/PluginInstanceConfiguration.h
         src/plugins/framework/execution/RuntimeActivity.h
         src/plugins/framework/execution/RuntimeAdmission.h
         src/plugins/framework/execution/RuntimeDrain.h
-        src/plugins/framework/execution/WorkflowRuntime.h
+        src/plugins/framework/execution/ChildCallSession.h
         src/plugins/framework/execution/PluginExecutionLimits.h
         src/plugins/framework/execution/PluginShutdown.h
     PRIVATE_HEADERS

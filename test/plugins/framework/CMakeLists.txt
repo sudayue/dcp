@@ -17,21 +17,21 @@ target_compile_definitions(dcp_plugin_identity_resolver_test PRIVATE
     DCP_PLUGIN_SCHEMA_PATH="${PROJECT_SOURCE_DIR}/resources/db/plugin_schema.sql"
 )
 
-dcp_add_gtest(dcp_plugin_compute_runtime_test
+dcp_add_gtest(dcp_plugin_execution_runtime_test
     MODULE plugin_framework LAYER unit
-    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/ComputeRuntimeTest.cpp
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/ExecutionRuntimeTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
     LIBS dcp_plugin_runtime dcp_plugin_registration pthread
 )
 
-set_tests_properties(dcp_plugin_compute_runtime_test PROPERTIES TIMEOUT 30)
+set_tests_properties(dcp_plugin_execution_runtime_test PROPERTIES TIMEOUT 30)
 
-dcp_add_gtest(dcp_plugin_workflow_runtime_test
+dcp_add_gtest(dcp_plugin_child_calls_test
     MODULE plugin_framework LAYER unit
-    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/WorkflowRuntimeTest.cpp
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/ChildCallsTest.cpp
     LIBS dcp_plugin_runtime dcp_plugin_registration pthread
 )
-set_tests_properties(dcp_plugin_workflow_runtime_test PROPERTIES TIMEOUT 30)
+set_tests_properties(dcp_plugin_child_calls_test PROPERTIES TIMEOUT 30)
 
 dcp_add_gtest(dcp_plugin_runtime_rpc_test
     MODULE plugin_framework LAYER unit
@@ -133,3 +133,10 @@ dcp_add_gtest(dcp_plugin_instance_setup_test
     MODULE plugin_framework LAYER unit
     SOURCES unit/PluginInstanceSetupTest.cpp
     LIBS dcp_plugin_application)
+
+dcp_add_gtest(dcp_plugin_unified_execution_test
+    MODULE plugin_framework LAYER integration
+    SOURCES integration/UnifiedExecutionTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test/support ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_platform_application dcp_plugin_application dcp_test_http_client dcp::identity dcp::brpc nlohmann_json::nlohmann_json pthread)
+set_tests_properties(dcp_plugin_unified_execution_test PROPERTIES TIMEOUT 60)

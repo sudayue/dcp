@@ -152,7 +152,7 @@ protected:
     std::filesystem::path m_dbPath;
 };
 
-TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionEleven)
+TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionTwelve)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
@@ -160,8 +160,8 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionEleven)
 
     ReadOnlyDb reader(m_dbPath);
     ASSERT_TRUE(reader.IsOpen());
-    EXPECT_EQ(11, reader.Int64("PRAGMA user_version"));
-    EXPECT_EQ("dcp.platform.runtime.v11", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
+    EXPECT_EQ(12, reader.Int64("PRAGMA user_version"));
+    EXPECT_EQ("dcp.platform.runtime.v12", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(getpid(), reader.Int64("SELECT owner_pid FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ("master", reader.Text("SELECT mode FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(0, reader.Int64("SELECT ready FROM runtime_meta WHERE singleton=1"));
@@ -172,7 +172,7 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionEleven)
 
 TEST_F(RuntimeDbTest, RebuildsManagedVersionsOnlyWithMatchingMarker)
 {
-    for (const int version : {7, 8, 9, 10, 11}) {
+    for (const int version : {7, 8, 9, 10, 11, 12}) {
         RemoveFiles();
         sqlite3* raw = nullptr;
         ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &raw));
@@ -189,8 +189,8 @@ TEST_F(RuntimeDbTest, RebuildsManagedVersionsOnlyWithMatchingMarker)
         RuntimeDb projection(MakeOptions());
         ASSERT_EQ(RuntimeDbInitResult::kReady, projection.Initialize(getpid()));
         ReadOnlyDb reader(m_dbPath);
-        EXPECT_EQ(11, reader.Int64("PRAGMA user_version"));
-        EXPECT_EQ("dcp.platform.runtime.v11", reader.Text("SELECT projection_kind FROM runtime_meta"));
+        EXPECT_EQ(12, reader.Int64("PRAGMA user_version"));
+        EXPECT_EQ("dcp.platform.runtime.v12", reader.Text("SELECT projection_kind FROM runtime_meta"));
         EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM sqlite_master WHERE name='stale_data'"));
     }
 }
@@ -229,7 +229,7 @@ TEST_F(RuntimeDbTest, PreservesMismatchedAndUnknownProjectionMarkers)
 
 TEST_F(RuntimeDbTest, PreservesProjectionMarkerWithEmbeddedNullSuffix)
 {
-    for (const int version : {10, 11}) {
+    for (const int version : {10, 11, 12}) {
         RemoveFiles();
         std::string marker = "dcp.platform.runtime.v" + std::to_string(version);
         marker.push_back('\0');
@@ -292,12 +292,10 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
     auto descriptor = MakePlugin(1);
-    descriptor.contract.operations[0].kind = PluginOperationKind::kWorkflow;
     descriptor.contract.operations[0].inputEncoding = PayloadEncoding::kJson;
     descriptor.contract.operations[0].outputEncoding = PayloadEncoding::kBinary;
     auto compute = descriptor.contract.operations[0];
     compute.name = "solve";
-    compute.kind = PluginOperationKind::kCompute;
 
     compute.inputEncoding = PayloadEncoding::kBinary;
     descriptor.contract.operations.push_back(compute);
@@ -363,8 +361,8 @@ TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfile
     );
     EXPECT_EQ(
         (std::set<std::string>{
-            "plugin_instance_id", "operation", "kind", "input_encoding", "output_encoding", "enabled",
-            "max_input_bytes", "max_result_bytes"
+            "plugin_instance_id", "operation", "input_encoding", "output_encoding", "enabled", "max_input_bytes",
+            "max_result_bytes"
         }),
         std::set(operationColumns.begin(), operationColumns.end())
     );
@@ -404,7 +402,7 @@ TEST_F(RuntimeDbTest, OptionalDisplayMetadataIsPreservedWithoutChangingProjectio
     control.displayName = std::string("显\0示\n\r\x1b", 10);
     ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker-a", 1, {empty, control}, true)}));
     ReadOnlyDb reader(m_dbPath);
-    EXPECT_EQ(reader.Int64("PRAGMA user_version"), 11);
+    EXPECT_EQ(reader.Int64("PRAGMA user_version"), 12);
     EXPECT_EQ(reader.Text("SELECT display_name FROM plugin_runtime WHERE plugin_id='test.model.1'"), "");
     EXPECT_EQ(
         reader.Text("SELECT hex(display_name) FROM plugin_runtime WHERE plugin_id='test.model.2'"),

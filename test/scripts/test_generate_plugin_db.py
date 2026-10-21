@@ -386,12 +386,12 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertFalse((installed / "plugins/model/conf").exists())
         self.assertEqual(list(installed.rglob("*.json")), [])
         metadata = build / "dcp-build-metadata.json"
-        self.assertEqual(json.loads(metadata.read_text())["rpc_version"], 12)
+        self.assertEqual(json.loads(metadata.read_text())["rpc_version"], 13)
         protocol = source / "src/contracts/protocol/execution_types.proto"
-        protocol.write_text(protocol.read_text().replace("package dcp.execution.v12;", "package dcp.execution.v13;"))
+        protocol.write_text(protocol.read_text().replace("package dcp.execution.v13;", "package dcp.execution.v14;"))
         result = subprocess.run(commands[0], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(json.loads(metadata.read_text())["rpc_version"], 13)
+        self.assertEqual(json.loads(metadata.read_text())["rpc_version"], 14)
         protocol.write_text('syntax = "proto3";\n')
         result = subprocess.run(commands[0], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)

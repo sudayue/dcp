@@ -23,7 +23,6 @@ struct LocalExecutionPorts
 {
     NodeSessionIdentity identity;
     std::uint32_t capacity = 0;
-    std::uint32_t computeCapacity = 0;
     LocalTaskExecutionPorts tasks;
     std::function<NodeTaskDeliverySnapshot()> deliverySnapshot;
 };

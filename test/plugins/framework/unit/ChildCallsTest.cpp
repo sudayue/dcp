@@ -23,10 +23,10 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 
+#include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/execution/ComputeRuntime.h"
+#include "plugins/framework/execution/ExecutionRuntime.h"
 #include "plugins/framework/execution/ExecutionTracker.h"
-#include "plugins/framework/execution/WorkflowRuntime.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "support/InvocationTestSupport.h"
 #include "support/NativeTaskTestSupport.h"
@@ -47,6 +47,15 @@ using dcp::plugin::ExecutorOutcome;
 using dcp::plugin::PluginExecutionBudget;
 using dcp::plugin::RuntimeActivity;
 using dcp::plugin::WorkflowCall;
+
+bool WaitUntil(const std::function<bool()>& condition)
+{
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (!condition() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    return condition();
+}
 ExecutionOutcome Success(dcp::PayloadEncoding encoding, std::string bytes, std::string message = {})
 {
     return ExecutionOutcome::Succeeded(
@@ -73,8 +82,8 @@ std::string Bytes(const ExecutorOutcome& result)
     return std::get<dcp::plugin::ExecutorSuccess>(result.value).result;
 }
 
-using dcp::plugin::WorkflowContext;
-using dcp::plugin::WorkflowRuntime;
+using dcp::plugin::ExecutionRuntime;
+using dcp::plugin::PluginExecutionContext;
 
 /** @brief 为测试拥有独立正文目录，接收工厂的最后一个借用结束后再清理。 */
 struct WorkflowFiles
@@ -98,20 +107,29 @@ struct WorkflowFiles
 };
 
 /** @brief 独立机制测试显式建立实例准入；不是另一套机制内默认策略。 */
-dcp::plugin::WorkflowRuntimeOptions WorkflowOptions()
+dcp::plugin::ExecutionRuntimeOptions WorkflowOptions()
 {
-    dcp::plugin::WorkflowRuntimeOptions options;
+    dcp::plugin::ExecutionRuntimeOptions options;
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
+    // 本组专门验证父调用期限；统一执行看门狗由 ExecutionRuntimeTest 独立覆盖。
+    options.executionTimeout = 0ms;
     return options;
 }
 
-dcp::plugin::PluginExecutionTask PreparedTask(
-    ExecutionRequest request, dcp::PluginOperationKind kind = dcp::PluginOperationKind::kWorkflow
+dcp::plugin::ExecutionRuntimeOptions WithActivity(
+    dcp::plugin::ExecutionRuntimeOptions options, std::shared_ptr<RuntimeActivity> activity
 )
+{
+    options.maxRunning = activity->Capacity();
+    options.activity = std::move(activity);
+    return options;
+}
+
+dcp::plugin::PluginExecutionTask PreparedTask(ExecutionRequest request)
 {
     return {
         std::move(request.requestId),
-        {{std::move(request.operation), dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf, kind},
+        {{std::move(request.operation), dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf},
          16 * 1024 * 1024,
          256 * 1024 * 1024},
         dcp::payload::Payload(std::move(request.inputData))
@@ -119,18 +137,18 @@ dcp::plugin::PluginExecutionTask PreparedTask(
 }
 
 /** @brief 子调用桩继续使用业务字节，结果必须先通过正式接收工厂取得额度。 */
-dcp::plugin::WorkflowRuntimeOptions WithChildCalls(
+dcp::plugin::ExecutionRuntimeOptions WithChildCalls(
     std::function<dcp::plugin::WorkflowCancellation(BoundExecution, ExecutionDone)> invoke,
-    dcp::plugin::WorkflowRuntimeOptions options = WorkflowOptions()
+    dcp::plugin::ExecutionRuntimeOptions options = WorkflowOptions()
 )
 {
-    if (!options.files) {
+    if (!options.children.files) {
         auto files = std::make_shared<WorkflowFiles>();
-        options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
+        options.children.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
     }
-    options.invokeTask = [invoke = std::move(invoke
-                          )](dcp::TaskStreamChildRequest child, dcp::payload::Payload input,
-                             dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done) {
+    options.children.invokeTask = [invoke = std::move(invoke
+                                   )](dcp::TaskStreamChildRequest child, dcp::payload::Payload input,
+                                      dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done) {
         dcp::execution_contract::ExecutionAssignment assignment{
             {{child.operation.pluginId, "1.0"}, child.operation.operation},
             {child.caller.taskId,
@@ -146,15 +164,15 @@ dcp::plugin::WorkflowRuntimeOptions WithChildCalls(
     return options;
 }
 
-class Workflow final : public dcp::plugin::PluginWorkflowExecutor
+class Workflow final : public dcp::plugin::test_fixture::TestPlugin
 {
 public:
-    using Handler = std::function<ExecutionOutcome(const ExecutionRequest&, const WorkflowContext&)>;
+    using Handler = std::function<ExecutionOutcome(const ExecutionRequest&, const PluginExecutionContext&)>;
     explicit Workflow(Handler handler)
         : m_handler(std::move(handler))
     {
     }
-    dcp::plugin::ExecutorOutcome ExecuteWorkflow(const ExecutionRequest& request, const WorkflowContext& context)
+    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
         override
     {
         return Candidate(m_handler(request, context));
@@ -164,7 +182,7 @@ private:
     Handler m_handler;
 };
 
-class Compute final : public dcp::plugin::PluginExecutor
+class Compute final : public dcp::plugin::test_fixture::TestPlugin
 {
 public:
     explicit Compute(std::function<ExecutionOutcome()> handler)
@@ -180,14 +198,12 @@ private:
     std::function<ExecutionOutcome()> m_handler;
 };
 
-dcp::plugin::PluginExecutionTask Request(
-    std::string operation, dcp::PluginOperationKind kind = dcp::PluginOperationKind::kWorkflow
-)
+dcp::plugin::PluginExecutionTask Request(std::string operation)
 {
     ExecutionRequest request;
     request.operation = std::move(operation);
     request.requestId = "root";
-    return PreparedTask(std::move(request), kind);
+    return PreparedTask(std::move(request));
 }
 
 PluginExecutionBudget Budget()
@@ -201,7 +217,7 @@ PluginExecutionBudget Budget()
 }
 
 std::future<ExecutorOutcome> Submit(
-    WorkflowRuntime& runtime, std::string operation, PluginExecutionBudget budget = Budget(),
+    ExecutionRuntime& runtime, std::string operation, PluginExecutionBudget budget = Budget(),
     std::size_t maxResultBytes = 256 * 1024 * 1024
 )
 {
@@ -253,8 +269,8 @@ void ExpectChildDispatchFailureCleanup(ChildDispatchFault fault)
     auto cancelled = std::make_shared<std::atomic<bool>>(false);
     auto dispatched = std::make_shared<std::atomic<int>>(0);
     auto activity = std::make_shared<RuntimeActivity>(1);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             CallOptions options{2, CallFailurePolicy::kStopPending};
             const auto results =
                 context.ForPlugin("test.integer").Call("double", std::vector<std::string>{"7", "8"}, options);
@@ -262,22 +278,25 @@ void ExpectChildDispatchFailureCleanup(ChildDispatchFault fault)
             EXPECT_EQ(results.at(1).Code(), ExecutionCode::kInternal);
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, "集合中有子调用派发失败");
         }),
-        activity, WithChildCalls([firstDone, cancelled, dispatched, fault](BoundExecution, ExecutionDone done) {
-            if (++*dispatched == 2) {
-                if (fault == ChildDispatchFault::kStandardException) {
-                    throw std::runtime_error("子调用派发标准异常");
+        WithActivity(
+            WithChildCalls([firstDone, cancelled, dispatched, fault](BoundExecution, ExecutionDone done) {
+                if (++*dispatched == 2) {
+                    if (fault == ChildDispatchFault::kStandardException) {
+                        throw std::runtime_error("子调用派发标准异常");
+                    }
+                    throw 17;
                 }
-                throw 17;
-            }
-            *firstDone = std::move(done);
-            return dcp::plugin::WorkflowCancellation([firstDone, cancelled] {
-                if (!cancelled->exchange(true)) {
-                    (*firstDone)(ExecutionOutcome::Failed(
-                        ExecutionCode::kCancelled, "子调用已取消，真实尾部仍由完成捕获持有", {}, std::nullopt, true
-                    ));
-                }
-            });
-        })
+                *firstDone = std::move(done);
+                return dcp::plugin::WorkflowCancellation([firstDone, cancelled] {
+                    if (!cancelled->exchange(true)) {
+                        (*firstDone)(ExecutionOutcome::Failed(
+                            ExecutionCode::kCancelled, "子调用已取消，真实尾部仍由完成捕获持有", {}, std::nullopt, true
+                        ));
+                    }
+                });
+            }),
+            activity
+        )
     );
     dcp::test::ScopeExit releaseCapture([firstDone] { *firstDone = {}; });
     auto pending = Submit(runtime, "dispatch-failure");
@@ -308,8 +327,8 @@ void ExpectDispatchWithoutOperatingSystemEntropy()
     auto firstRequestId = std::make_shared<std::string>();
     auto dispatched = std::make_shared<std::atomic<int>>(0);
     auto activity = std::make_shared<RuntimeActivity>(1);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             const auto results =
                 context.ForPlugin("test.integer")
                     .Call("double", std::vector<std::string>{"7", "8"}, CallOptions{2, CallFailurePolicy::kCollectAll});
@@ -318,20 +337,22 @@ void ExpectDispatchWithoutOperatingSystemEntropy()
             EXPECT_TRUE(results.at(1).IsSucceeded());
             return Success("正常完成");
         }),
-        activity,
-        WithChildCalls([firstDone, firstRequestId, dispatched](BoundExecution invocation, ExecutionDone done) {
-            EXPECT_TRUE(dcp::IsValidUuid(invocation.assignment.requestId));
-            if (++*dispatched == 1) {
-                *firstRequestId = invocation.assignment.requestId;
-                *firstDone = std::move(done);
-                RejectOperatingSystemEntropy();
-            } else {
-                EXPECT_NE(invocation.assignment.requestId, *firstRequestId);
-                done(Success("第二项"));
-                (*firstDone)(Success("第一项"));
-            }
-            return dcp::plugin::WorkflowCancellation{};
-        })
+        WithActivity(
+            WithChildCalls([firstDone, firstRequestId, dispatched](BoundExecution invocation, ExecutionDone done) {
+                EXPECT_TRUE(dcp::IsValidUuid(invocation.assignment.requestId));
+                if (++*dispatched == 1) {
+                    *firstRequestId = invocation.assignment.requestId;
+                    *firstDone = std::move(done);
+                    RejectOperatingSystemEntropy();
+                } else {
+                    EXPECT_NE(invocation.assignment.requestId, *firstRequestId);
+                    done(Success("第二项"));
+                    (*firstDone)(Success("第一项"));
+                }
+                return dcp::plugin::WorkflowCancellation{};
+            }),
+            activity
+        )
     );
     dcp::test::ScopeExit releaseCapture([firstDone] { *firstDone = {}; });
     auto pending = Submit(runtime, "without-os-entropy");
@@ -347,7 +368,7 @@ void ExpectDispatchWithoutOperatingSystemEntropy()
     EXPECT_EQ(activity->Active(), 0U);
 }
 
-TEST(WorkflowRuntimeDeathTest, InitializedUuidSourceDispatchesWithoutOperatingSystemEntropy)
+TEST(ChildCallsDeathTest, InitializedUuidSourceDispatchesWithoutOperatingSystemEntropy)
 {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     ASSERT_EXIT(
@@ -359,21 +380,21 @@ TEST(WorkflowRuntimeDeathTest, InitializedUuidSourceDispatchesWithoutOperatingSy
     );
 }
 
-TEST(WorkflowRuntimeTest, StandardDispatchExceptionStillClosesTheBatch)
+TEST(ChildCallsTest, StandardDispatchExceptionStillClosesTheBatch)
 {
     ExpectChildDispatchFailureCleanup(ChildDispatchFault::kStandardException);
 }
 
-TEST(WorkflowRuntimeTest, UnknownDispatchExceptionStillClosesTheBatch)
+TEST(ChildCallsTest, UnknownDispatchExceptionStillClosesTheBatch)
 {
     ExpectChildDispatchFailureCleanup(ChildDispatchFault::kUnknownException);
 }
 
-TEST(WorkflowContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelectionToPlatform)
+TEST(PluginExecutionContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelectionToPlatform)
 {
     std::size_t calls = 0;
-    WorkflowContext context(
-        [&calls](std::vector<WorkflowCall> invocations, CallOptions options, WorkflowContext::CallObserver) {
+    PluginExecutionContext context(
+        [&calls](std::vector<WorkflowCall> invocations, CallOptions options, PluginExecutionContext::CallObserver) {
             EXPECT_EQ(options.maxInFlight, 1U);
             EXPECT_EQ(invocations.size(), 1U);
             auto& invocation = invocations.front();
@@ -393,10 +414,10 @@ TEST(WorkflowContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelection
     EXPECT_EQ(calls, 1U);
 }
 
-TEST(WorkflowContextTest, InvalidCallOptionsDoNotReachEitherHostPort)
+TEST(PluginExecutionContextTest, InvalidCallOptionsDoNotReachEitherHostPort)
 {
     std::size_t calls = 0;
-    WorkflowContext context(
+    PluginExecutionContext context(
         [&](auto, auto, auto) {
             ++calls;
             return std::vector<ExecutionOutcome>{};
@@ -425,10 +446,10 @@ TEST(WorkflowContextTest, InvalidCallOptionsDoNotReachEitherHostPort)
     EXPECT_EQ(calls, 0U);
 }
 
-TEST(WorkflowContextTest, InvalidProgressThrowsWithoutObserverOrBeforeStopCheck)
+TEST(PluginExecutionContextTest, InvalidProgressThrowsWithoutObserverOrBeforeStopCheck)
 {
     std::size_t stopChecks = 0;
-    WorkflowContext context(
+    PluginExecutionContext context(
         [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; },
         [&] {
             ++stopChecks;
@@ -443,12 +464,12 @@ TEST(WorkflowContextTest, InvalidProgressThrowsWithoutObserverOrBeforeStopCheck)
     EXPECT_EQ(stopChecks, 0U);
 }
 
-TEST(WorkflowContextTest, AcceptedProgressGetsMonotonicRevisionAndCannotChangeTerminalTask)
+TEST(PluginExecutionContextTest, AcceptedProgressGetsMonotonicRevisionAndCannotChangeTerminalTask)
 {
     auto tracker = std::make_shared<dcp::plugin::ExecutionTracker>();
     auto lease = tracker->Admit("progress-task");
     ASSERT_TRUE(lease);
-    WorkflowContext context(
+    PluginExecutionContext context(
         [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; }, [] { return false; },
         [lease](dcp::plugin::WorkflowProgress progress) {
             lease->Progress({std::move(progress.stage), progress.completed, progress.total});
@@ -480,22 +501,24 @@ TEST(WorkflowContextTest, AcceptedProgressGetsMonotonicRevisionAndCannotChangeTe
     lease->Returned();
 }
 
-TEST(WorkflowRuntimeTest, StandaloneProgressIsObservedWithoutExecutionLease)
+TEST(ChildCallsTest, StandaloneProgressIsObservedWithoutExecutionLease)
 {
     std::vector<dcp::plugin::WorkflowProgress> observed;
     auto options = WorkflowOptions();
-    options.progress = [&](const std::string& requestId, dcp::plugin::WorkflowProgress progress) {
+    options.children.progress = [&](const std::string& requestId, dcp::plugin::WorkflowProgress progress) {
         EXPECT_EQ(requestId, "root");
         observed.push_back(std::move(progress));
     };
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             context.ReportProgress({"working", 2, 0});
             return Success("");
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
+        WithActivity(
+            WithChildCalls(
+                [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     auto budget = Budget();
@@ -507,7 +530,7 @@ TEST(WorkflowRuntimeTest, StandaloneProgressIsObservedWithoutExecutionLease)
     EXPECT_EQ(observed.front().total, 0U);
 }
 
-TEST(WorkflowRuntimeTest, InvalidProgressPrecedesCancellationAndValidProgressDoesNotReachObserver)
+TEST(ChildCallsTest, InvalidProgressPrecedesCancellationAndValidProgressDoesNotReachObserver)
 {
     auto tracker = std::make_shared<dcp::plugin::ExecutionTracker>();
     auto lease = tracker->Admit("cancelled-progress");
@@ -516,9 +539,9 @@ TEST(WorkflowRuntimeTest, InvalidProgressPrecedesCancellationAndValidProgressDoe
     std::size_t observed = 0;
     bool invalidRejected = false;
     auto options = WorkflowOptions();
-    options.progress = [&](const std::string&, const dcp::plugin::WorkflowProgress&) { ++observed; };
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+    options.children.progress = [&](const std::string&, const dcp::plugin::WorkflowProgress&) { ++observed; };
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
             EXPECT_TRUE(tracker->Cancel("cancelled-progress", ExecutionCode::kCancelled));
             stopped = true;
             try {
@@ -529,9 +552,11 @@ TEST(WorkflowRuntimeTest, InvalidProgressPrecedesCancellationAndValidProgressDoe
             context.ReportProgress({"valid", 1, 1});
             return Success("unreachable");
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
+        WithActivity(
+            WithChildCalls(
+                [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     auto budget = Budget();
@@ -549,32 +574,36 @@ TEST(WorkflowRuntimeTest, InvalidProgressPrecedesCancellationAndValidProgressDoe
     EXPECT_FALSE(state->progress);
 }
 
-TEST(WorkflowRuntimeTest, StandaloneResultPolicyAndAdvertisedOperationLimitsAgree)
+TEST(ChildCallsTest, StandaloneResultPolicyAndAdvertisedOperationLimitsAgree)
 {
     auto options = WorkflowOptions();
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest& request, const WorkflowContext&) -> ExecutionOutcome {
-            if (request.operation == "exact") {
-                return Success(std::string(5, 'x'));
-            }
-            if (request.operation == "oversized") {
-                return Success(std::string(6, 'x'));
-            }
-            if (request.operation == "malformed") {
-                return {dcp::execution_contract::ExecutionFailure{ExecutionCode::kSucceeded, {}, {}}, "非法失败码"};
-            }
-            if (request.operation == "diagnostic-bound") {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>(
+            [](const ExecutionRequest& request, const PluginExecutionContext&) -> ExecutionOutcome {
+                if (request.operation == "exact") {
+                    return Success(std::string(5, 'x'));
+                }
+                if (request.operation == "oversized") {
+                    return Success(std::string(6, 'x'));
+                }
+                if (request.operation == "malformed") {
+                    return {dcp::execution_contract::ExecutionFailure{ExecutionCode::kSucceeded, {}, {}}, "非法失败码"};
+                }
+                if (request.operation == "diagnostic-bound") {
+                    return ExecutionOutcome::Failed(
+                        ExecutionCode::kExecutionFailed, std::string(4097, 'm'), std::string(64 * 1024, 'd')
+                    );
+                }
                 return ExecutionOutcome::Failed(
-                    ExecutionCode::kExecutionFailed, std::string(4097, 'm'), std::string(64 * 1024, 'd')
+                    ExecutionCode::kExecutionFailed, "诊断超限", std::string(64 * 1024 + 1, 'd')
                 );
             }
-            return ExecutionOutcome::Failed(
-                ExecutionCode::kExecutionFailed, "诊断超限", std::string(64 * 1024 + 1, 'd')
-            );
-        }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
+        ),
+        WithActivity(
+            WithChildCalls(
+                [](const BoundExecution&, const ExecutionDone&) { return dcp::plugin::WorkflowCancellation{}; }, options
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     const auto exact = Submit(runtime, "exact", Budget(), 5).get();
@@ -589,15 +618,15 @@ TEST(WorkflowRuntimeTest, StandaloneResultPolicyAndAdvertisedOperationLimitsAgre
     EXPECT_TRUE(std::get<dcp::execution_contract::ExecutionFailure>(oversized.value).diagnostics.empty());
 }
 
-TEST(WorkflowContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainResultBody)
+TEST(PluginExecutionContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainResultBody)
 {
-    WorkflowContext context(
-        [](std::vector<WorkflowCall>, CallOptions, WorkflowContext::CallObserver) {
+    PluginExecutionContext context(
+        [](std::vector<WorkflowCall>, CallOptions, PluginExecutionContext::CallObserver) {
             return std::vector<ExecutionOutcome>{};
         },
         [] { return false; }, {},
-        [](std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions,
-           WorkflowContext::CallObserver consume) {
+        [](std::size_t count, PluginExecutionContext::InputPreparer prepare, CallOptions,
+           PluginExecutionContext::CallObserver consume) {
             EXPECT_EQ(count, 2U);
             auto prepared = prepare(0);
             EXPECT_TRUE(std::holds_alternative<WorkflowCall>(prepared));
@@ -646,12 +675,12 @@ PreparedDeadlineObservation ObservePreparedDeadlines(
     fileOptions.directory = directory;
     fileOptions.minFreeSize = 0;
     auto options = WorkflowOptions();
-    options.files = std::make_shared<dcp::storage::FileStore>(fileOptions);
+    options.children.files = std::make_shared<dcp::storage::FileStore>(fileOptions);
     PreparedDeadlineObservation observation;
-    options.invokeTask = [&observation](
-                             dcp::TaskStreamChildRequest metadata, dcp::payload::Payload,
-                             dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
-                         ) {
+    options.children.invokeTask = [&observation](
+                                      dcp::TaskStreamChildRequest metadata, dcp::payload::Payload,
+                                      dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
+                                  ) {
         observation.deadlines.push_back(metadata.request.deadline);
         observation.remaining.push_back(
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -662,21 +691,21 @@ PreparedDeadlineObservation ObservePreparedDeadlines(
         done(dcp::test::DeliverTaskResult(Success("子结果"), receive));
         return dcp::plugin::WorkflowCancellation{};
     };
-    auto handler =
-        std::make_unique<Workflow>([&observation, prepare = std::move(prepare),
-                                    failurePolicy](const ExecutionRequest&, const WorkflowContext& context) mutable {
-            auto summary = context.ForPlugin("test.workflow")
-                               .Call(
-                                   "solve", 2, std::move(prepare),
-                                   [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
-                                       return std::nullopt;
-                                   },
-                                   CallOptions{2, failurePolicy}
-                               );
-            observation.items = std::move(summary);
-            return Success("完成");
-        });
-    WorkflowRuntime runtime(std::move(handler), std::make_shared<RuntimeActivity>(1), options);
+    auto handler = std::make_unique<Workflow>([&observation, prepare = std::move(prepare), failurePolicy](
+                                                  const ExecutionRequest&, const PluginExecutionContext& context
+                                              ) mutable {
+        auto summary = context.ForPlugin("test.workflow")
+                           .Call(
+                               "solve", 2, std::move(prepare),
+                               [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
+                                   return std::nullopt;
+                               },
+                               CallOptions{2, failurePolicy}
+                           );
+        observation.items = std::move(summary);
+        return Success("完成");
+    });
+    ExecutionRuntime runtime(std::move(handler), WithActivity(options, std::make_shared<RuntimeActivity>(1)));
     auto result = Submit(runtime, "prepared-deadline", std::move(budget));
     if (result.wait_for(2s) != std::future_status::ready) {
         throw std::runtime_error("期限回归未在父任务期限内完成");
@@ -688,7 +717,7 @@ PreparedDeadlineObservation ObservePreparedDeadlines(
     return observation;
 }
 
-TEST(WorkflowRuntimeTest, LazyPreparationInheritsOneParentDeadlineWithoutDefaultTimeout)
+TEST(ChildCallsTest, LazyPreparationInheritsOneParentDeadlineWithoutDefaultTimeout)
 {
     auto budget = Budget();
     budget.deadline = std::chrono::steady_clock::now() + 130s;
@@ -710,11 +739,11 @@ TEST(WorkflowRuntimeTest, LazyPreparationInheritsOneParentDeadlineWithoutDefault
     EXPECT_LE(result.remaining.back(), result.remaining.front());
 }
 
-TEST(WorkflowRuntimeTest, InlineFailureKeepsPreparedUnsentItemNotDispatched)
+TEST(ChildCallsTest, InlineFailureKeepsPreparedUnsentItemNotDispatched)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     std::size_t issued = 0;
-    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
         const auto summary =
             context.ForPlugin(std::string("test.integer"))
                 .Call(
@@ -729,28 +758,30 @@ TEST(WorkflowRuntimeTest, InlineFailureKeepsPreparedUnsentItemNotDispatched)
         EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[1]));
         return Success("完成");
     });
-    WorkflowRuntime runtime(
-        std::move(handler), gate,
-        WithChildCalls(
-            [&](BoundExecution, ExecutionDone done) {
-                ++issued;
-                done(ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "首项失败"));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
-        )
+    ExecutionRuntime runtime(
+        std::move(handler), WithActivity(
+                                WithChildCalls(
+                                    [&](BoundExecution, ExecutionDone done) {
+                                        ++issued;
+                                        done(ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "首项失败"));
+                                        return dcp::plugin::WorkflowCancellation{};
+                                    },
+                                    WorkflowOptions()
+                                ),
+                                gate
+                            )
     );
     EXPECT_TRUE(Submit(runtime, "inline-failure").get().IsSucceeded());
     EXPECT_EQ(issued, 1U);
 }
 
-TEST(WorkflowRuntimeTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
+TEST(ChildCallsTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     std::vector<int> prepared;
     std::vector<std::size_t> consumed;
     std::size_t issued = 0;
-    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
         const std::vector<int> workItems{1, 2, 3, 4, 5, 6};
         const auto summary =
             context.ForPlugin(std::string("test.integer"))
@@ -779,29 +810,32 @@ TEST(WorkflowRuntimeTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
         EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[2]));
         return Success("完成");
     });
-    WorkflowRuntime runtime(
-        std::move(handler), gate,
-        WithChildCalls(
-            [&](BoundExecution invocation, ExecutionDone done) {
-                EXPECT_EQ(gate->Active(), 0U);
-                ++issued;
-                const int value = std::stoi(dcp::test::PayloadBytes(invocation.input));
-                done(ExecutionOutcome::Succeeded(
-                    dcp::execution_contract::PayloadEncoding::kJson, std::to_string(value * 2), {},
-                    dcp::execution_contract::ExecutionReceipt{
-                        kIntegerRelease, "double", "11111111-1111-4111-8111-111111111111"
-                    }
-                ));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+    ExecutionRuntime runtime(
+        std::move(handler),
+        WithActivity(
+            WithChildCalls(
+                [&](BoundExecution invocation, ExecutionDone done) {
+                    EXPECT_EQ(gate->Active(), 0U);
+                    ++issued;
+                    const int value = std::stoi(dcp::test::PayloadBytes(invocation.input));
+                    done(ExecutionOutcome::Succeeded(
+                        dcp::execution_contract::PayloadEncoding::kJson, std::to_string(value * 2), {},
+                        dcp::execution_contract::ExecutionReceipt{
+                            kIntegerRelease, "double", "11111111-1111-4111-8111-111111111111"
+                        }
+                    ));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            gate
         )
     );
     EXPECT_TRUE(Submit(runtime, "lazy").get().IsSucceeded());
     EXPECT_EQ(issued, 2U);
 }
 
-TEST(WorkflowRuntimeTest, LazyPreparationReservesBytesBeforeNextItemAndRollsBackFirstFailure)
+TEST(ChildCallsTest, LazyPreparationReservesBytesBeforeNextItemAndRollsBackFirstFailure)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     auto admission = std::make_shared<dcp::plugin::RuntimeAdmission>(16, 8);
@@ -809,7 +843,7 @@ TEST(WorkflowRuntimeTest, LazyPreparationReservesBytesBeforeNextItemAndRollsBack
     std::size_t dispatched = 0;
     auto options = WorkflowOptions();
     options.admission = admission;
-    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
         const auto summary = context.ForPlugin(std::string("test.integer"))
                                  .Call(
                                      "double", 4,
@@ -829,15 +863,17 @@ TEST(WorkflowRuntimeTest, LazyPreparationReservesBytesBeforeNextItemAndRollsBack
         EXPECT_EQ(admission->Snapshot().inputSize, 0U);
         return Success("rollback");
     });
-    WorkflowRuntime runtime(
-        std::move(handler), gate,
-        WithChildCalls(
-            [&](BoundExecution, ExecutionDone) {
-                ++dispatched;
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            options
-        )
+    ExecutionRuntime runtime(
+        std::move(handler), WithActivity(
+                                WithChildCalls(
+                                    [&](BoundExecution, ExecutionDone) {
+                                        ++dispatched;
+                                        return dcp::plugin::WorkflowCancellation{};
+                                    },
+                                    options
+                                ),
+                                gate
+                            )
     );
     auto result = Submit(runtime, "lazy");
     ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
@@ -845,14 +881,14 @@ TEST(WorkflowRuntimeTest, LazyPreparationReservesBytesBeforeNextItemAndRollsBack
     EXPECT_EQ(dispatched, 0U);
 }
 
-TEST(WorkflowRuntimeTest, LazyCollectAllPreservesOutOfOrderReceiptsWithoutAccumulatingResultBytes)
+TEST(ChildCallsTest, LazyCollectAllPreservesOutOfOrderReceiptsWithoutAccumulatingResultBytes)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     std::vector<std::pair<int, ExecutionDone>> pending;
     std::size_t issued = 0;
     auto options = WorkflowOptions();
-    options.maxBatchResultSize = 2;
-    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+    options.children.maxBatchResultSize = 2;
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
         std::vector<int> values(6, 0);
         const auto summary =
             context.ForPlugin(std::string("test.integer"))
@@ -882,30 +918,33 @@ TEST(WorkflowRuntimeTest, LazyCollectAllPreservesOutOfOrderReceiptsWithoutAccumu
         EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(summary[5]));
         return Success("ordered");
     });
-    WorkflowRuntime runtime(
-        std::move(handler), gate,
-        WithChildCalls(
-            [&](BoundExecution invocation, ExecutionDone done) {
-                EXPECT_EQ(gate->Active(), 0U);
-                const auto value = std::stoi(dcp::test::PayloadBytes(invocation.input));
-                ++issued;
-                pending.emplace_back(value, std::move(done));
-                if (pending.size() == 2 || value == 4) {
-                    while (!pending.empty()) {
-                        auto item = std::move(pending.back());
-                        pending.pop_back();
-                        item.second(ExecutionOutcome::Succeeded(
-                            dcp::execution_contract::PayloadEncoding::kJson, std::to_string(item.first), {},
-                            dcp::execution_contract::ExecutionReceipt{
-                                kIntegerRelease, "double",
-                                "11111111-1111-4111-8111-11111111111" + std::to_string(item.first)
-                            }
-                        ));
+    ExecutionRuntime runtime(
+        std::move(handler),
+        WithActivity(
+            WithChildCalls(
+                [&](BoundExecution invocation, ExecutionDone done) {
+                    EXPECT_EQ(gate->Active(), 0U);
+                    const auto value = std::stoi(dcp::test::PayloadBytes(invocation.input));
+                    ++issued;
+                    pending.emplace_back(value, std::move(done));
+                    if (pending.size() == 2 || value == 4) {
+                        while (!pending.empty()) {
+                            auto item = std::move(pending.back());
+                            pending.pop_back();
+                            item.second(ExecutionOutcome::Succeeded(
+                                dcp::execution_contract::PayloadEncoding::kJson, std::to_string(item.first), {},
+                                dcp::execution_contract::ExecutionReceipt{
+                                    kIntegerRelease, "double",
+                                    "11111111-1111-4111-8111-11111111111" + std::to_string(item.first)
+                                }
+                            ));
+                        }
                     }
-                }
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            options
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                options
+            ),
+            gate
         )
     );
     auto result = Submit(runtime, "lazy");
@@ -941,8 +980,8 @@ TEST_P(LazyResultRetentionTest, ConsumedItemReleasesItsBytesBeforeAnotherWindowR
     std::atomic<int> consumptions{0};
     std::atomic<int> cancellations{0};
     auto options = WorkflowOptions();
-    options.maxBatchResultSize = 1;
-    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+    options.children.maxBatchResultSize = 1;
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
         const auto summary =
             context.ForPlugin("test.workflow")
                 .Call(
@@ -980,19 +1019,21 @@ TEST_P(LazyResultRetentionTest, ConsumedItemReleasesItsBytesBeforeAnotherWindowR
         EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(summary[1]));
         return Success("已逐项归还额度");
     });
-    WorkflowRuntime runtime(
-        std::move(handler), activity,
-        WithChildCalls(
-            [&](BoundExecution invocation, ExecutionDone done) {
-                if (dcp::test::PayloadBytes(invocation.input) == "0") {
-                    firstReply.set_value(std::move(done));
-                } else {
-                    secondReply.set_value(std::move(done));
-                }
-                return dcp::plugin::WorkflowCancellation{[&cancellations] { ++cancellations; }};
-            },
-            options
-        )
+    ExecutionRuntime runtime(
+        std::move(handler), WithActivity(
+                                WithChildCalls(
+                                    [&](BoundExecution invocation, ExecutionDone done) {
+                                        if (dcp::test::PayloadBytes(invocation.input) == "0") {
+                                            firstReply.set_value(std::move(done));
+                                        } else {
+                                            secondReply.set_value(std::move(done));
+                                        }
+                                        return dcp::plugin::WorkflowCancellation{[&cancellations] { ++cancellations; }};
+                                    },
+                                    options
+                                ),
+                                activity
+                            )
     );
     dcp::test::ScopeExit drain([&] {
         runtime.RequestStop();
@@ -1025,7 +1066,7 @@ TEST_P(LazyResultRetentionTest, ConsumedItemReleasesItsBytesBeforeAnotherWindowR
         ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
         EXPECT_EQ(result.get().Code(), ExecutionCode::kUnavailable);
         EXPECT_EQ(consumptions.load(), 1);
-        EXPECT_GT(cancellations.load(), 0);
+        EXPECT_TRUE(WaitUntil([&] { return cancellations.load() > 0; }));
         // 父业务已退出，未返回调用的捕获仍拥有两项输入预留；迟到回复只接触独立回复状态。
         EXPECT_EQ(runtime.Snapshot().inputSize, 2U);
         second(Success("2"));
@@ -1052,14 +1093,14 @@ INSTANTIATE_TEST_SUITE_P(
     )
 );
 
-TEST(WorkflowRuntimeTest, LazyCallTerminationDoesNotLendStackCallbacksToLateReply)
+TEST(ChildCallsTest, LazyCallTerminationDoesNotLendStackCallbacksToLateReply)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
     std::atomic<int> consumed{0};
     std::atomic<int> cancelled{0};
-    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
         const std::vector<int> stackItems{1, 2};
         context.ForPlugin(std::string("test.integer"))
             .Call(
@@ -1075,15 +1116,17 @@ TEST(WorkflowRuntimeTest, LazyCallTerminationDoesNotLendStackCallbacksToLateRepl
             );
         return Success("unexpected");
     });
-    WorkflowRuntime runtime(
-        std::move(handler), gate,
-        WithChildCalls(
-            [callback, &cancelled](BoundExecution, ExecutionDone done) {
-                callback->set_value(std::move(done));
-                return dcp::plugin::WorkflowCancellation{[&cancelled] { ++cancelled; }};
-            },
-            WorkflowOptions()
-        )
+    ExecutionRuntime runtime(
+        std::move(handler), WithActivity(
+                                WithChildCalls(
+                                    [callback, &cancelled](BoundExecution, ExecutionDone done) {
+                                        callback->set_value(std::move(done));
+                                        return dcp::plugin::WorkflowCancellation{[&cancelled] { ++cancelled; }};
+                                    },
+                                    WorkflowOptions()
+                                ),
+                                gate
+                            )
     );
     auto budget = Budget();
     budget.deadline = std::chrono::steady_clock::now() + 50ms;
@@ -1092,7 +1135,7 @@ TEST(WorkflowRuntimeTest, LazyCallTerminationDoesNotLendStackCallbacksToLateRepl
     auto late = pending.get();
     ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
     EXPECT_EQ(result.get().Code(), ExecutionCode::kTimeout);
-    EXPECT_EQ(cancelled.load(), 1);
+    EXPECT_TRUE(WaitUntil([&] { return cancelled.load() == 1; }));
     late(Success("late"));
     late = {};
     runtime.RequestStop();
@@ -1100,7 +1143,7 @@ TEST(WorkflowRuntimeTest, LazyCallTerminationDoesNotLendStackCallbacksToLateRepl
     EXPECT_EQ(consumed.load(), 0);
 }
 
-TEST(WorkflowRuntimeTest, ResultReceptionBeforeActivityResumeRetainsZeroByteTaskTail)
+TEST(ChildCallsTest, ResultReceptionBeforeActivityResumeRetainsZeroByteTaskTail)
 {
     auto activity = std::make_shared<RuntimeActivity>(1);
     auto tracker = std::make_shared<dcp::plugin::ExecutionTracker>();
@@ -1113,11 +1156,11 @@ TEST(WorkflowRuntimeTest, ResultReceptionBeforeActivityResumeRetainsZeroByteTask
     auto callback = submitted.get_future();
     auto options = WorkflowOptions();
     auto files = std::make_shared<WorkflowFiles>();
-    options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
-    options.invokeTask = [activity, &entered, released, &submitted](
-                             dcp::TaskStreamChildRequest, dcp::payload::Payload input,
-                             dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
-                         ) {
+    options.children.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
+    options.children.invokeTask = [activity, &entered, released, &submitted](
+                                      dcp::TaskStreamChildRequest, dcp::payload::Payload input,
+                                      dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
+                                  ) {
         EXPECT_EQ(input.ByteSize(), 0U);
         submitted.set_value([activity, &entered, released, receive = std::move(receive), done = std::move(done)] {
             EXPECT_EQ(activity->Active(), 0U);
@@ -1129,11 +1172,11 @@ TEST(WorkflowRuntimeTest, ResultReceptionBeforeActivityResumeRetainsZeroByteTask
         });
         return dcp::plugin::WorkflowCancellation{};
     };
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             return context.ForPlugin(std::string("test.workflow")).Call("compute", std::string{});
         }),
-        activity, options
+        WithActivity(options, activity)
     );
     auto budget = Budget();
     budget.deadline = std::chrono::steady_clock::now() + 100ms;
@@ -1149,6 +1192,10 @@ TEST(WorkflowRuntimeTest, ResultReceptionBeforeActivityResumeRetainsZeroByteTask
     ASSERT_EQ(transportEntered.wait_for(2s), std::future_status::ready);
     ASSERT_EQ(finished.wait_for(2s), std::future_status::ready);
     EXPECT_EQ(finished.get().Code(), ExecutionCode::kTimeout);
+    EXPECT_TRUE(WaitUntil([&] {
+        const auto state = tracker->Find(taskId);
+        return state && state->phase >= dcp::execution_contract::ExecutionPhase::kReturned;
+    }));
     const auto before = tracker->Find(taskId);
     ASSERT_TRUE(before);
     if (!before) {
@@ -1159,6 +1206,10 @@ TEST(WorkflowRuntimeTest, ResultReceptionBeforeActivityResumeRetainsZeroByteTask
     EXPECT_EQ(before->phase, dcp::execution_contract::ExecutionPhase::kReturned);
     release.set_value();
     receiver.get();
+    EXPECT_TRUE(WaitUntil([&] {
+        const auto state = tracker->Find(taskId);
+        return state && state->phase == dcp::execution_contract::ExecutionPhase::kDrained;
+    }));
     const auto after = tracker->Find(taskId);
     ASSERT_TRUE(after);
     if (!after) {
@@ -1169,72 +1220,73 @@ TEST(WorkflowRuntimeTest, ResultReceptionBeforeActivityResumeRetainsZeroByteTask
     EXPECT_TRUE(runtime.WaitStopped());
 }
 
-TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
+TEST(ChildCallsTest, NestedSameInstanceWithOneActivity)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
-    dcp::plugin::ComputeRuntimeOptions options;
+    dcp::plugin::ExecutionRuntimeOptions options;
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     options.activity = gate;
     options.executionTimeout = 0ms;
-    dcp::plugin::ComputeRuntime compute(
+    dcp::plugin::ExecutionRuntime compute(
         std::make_unique<Compute>([gate] {
             EXPECT_EQ(gate->Active(), 1U);
             return Success("leaf");
         }),
         options
     );
-    WorkflowRuntime* current = nullptr;
-    auto handler = std::make_unique<Workflow>([gate](const ExecutionRequest& request, const WorkflowContext& context) {
-        EXPECT_EQ(gate->Active(), 1U);
-        std::string child = "compute";
-        if (request.operation == "root") {
-            child = "nested";
-        }
-        auto result = context.ForPlugin(std::string("test.workflow")).Call(child, std::string{});
-        EXPECT_EQ(gate->Active(), 1U);
-        return result;
-    });
-    WorkflowRuntime runtime(
-        std::move(handler), gate,
-        WithChildCalls(
-            [&compute, &current](BoundExecution invocation, ExecutionDone done) {
-                // 模拟控制端在根冻结目录中将逻辑插件选择为正式发布。
-                invocation.assignment.selection.release = {"test.workflow", "1.0"};
-                auto budget = Budget();
-                budget.deadline = invocation.deadline;
-                if (invocation.assignment.selection.operation == "compute") {
-                    const auto selection = dcp::PluginSelection{
-                        invocation.assignment.selection.release, invocation.assignment.selection.operation
-                    };
-                    compute.CalculateAsync(
-                        PreparedTask(
-                            dcp::test::AlgorithmRequest(std::move(invocation)), dcp::PluginOperationKind::kCompute
-                        ),
-                        std::move(budget),
-                        [done = std::move(done), selection](ExecutorOutcome result) mutable {
-                            done(dcp::test::CompleteExecutorResult(
-                                std::move(result), selection, dcp::PayloadEncoding::kJson,
-                                "11111111-1111-4111-8111-111111111111"
-                            ));
-                        }
-                    );
-                } else {
-                    const auto selection = dcp::PluginSelection{
-                        invocation.assignment.selection.release, invocation.assignment.selection.operation
-                    };
-                    current->CalculateAsync(
-                        PreparedTask(dcp::test::AlgorithmRequest(std::move(invocation))), std::move(budget),
-                        [done = std::move(done), selection](ExecutorOutcome result) mutable {
-                            done(dcp::test::CompleteExecutorResult(
-                                std::move(result), selection, dcp::PayloadEncoding::kJson,
-                                "11111111-1111-4111-8111-111111111111"
-                            ));
-                        }
-                    );
-                }
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+    ExecutionRuntime* current = nullptr;
+    auto handler =
+        std::make_unique<Workflow>([gate](const ExecutionRequest& request, const PluginExecutionContext& context) {
+            EXPECT_EQ(gate->Active(), 1U);
+            std::string child = "compute";
+            if (request.operation == "root") {
+                child = "nested";
+            }
+            auto result = context.ForPlugin(std::string("test.workflow")).Call(child, std::string{});
+            EXPECT_EQ(gate->Active(), 1U);
+            return result;
+        });
+    ExecutionRuntime runtime(
+        std::move(handler),
+        WithActivity(
+            WithChildCalls(
+                [&compute, &current](BoundExecution invocation, ExecutionDone done) {
+                    // 模拟控制端在根冻结目录中将逻辑插件选择为正式发布。
+                    invocation.assignment.selection.release = {"test.workflow", "1.0"};
+                    auto budget = Budget();
+                    budget.deadline = invocation.deadline;
+                    if (invocation.assignment.selection.operation == "compute") {
+                        const auto selection = dcp::PluginSelection{
+                            invocation.assignment.selection.release, invocation.assignment.selection.operation
+                        };
+                        compute.CalculateAsync(
+                            PreparedTask(dcp::test::AlgorithmRequest(std::move(invocation))), std::move(budget),
+                            [done = std::move(done), selection](ExecutorOutcome result) mutable {
+                                done(dcp::test::CompleteExecutorResult(
+                                    std::move(result), selection, dcp::PayloadEncoding::kJson,
+                                    "11111111-1111-4111-8111-111111111111"
+                                ));
+                            }
+                        );
+                    } else {
+                        const auto selection = dcp::PluginSelection{
+                            invocation.assignment.selection.release, invocation.assignment.selection.operation
+                        };
+                        current->CalculateAsync(
+                            PreparedTask(dcp::test::AlgorithmRequest(std::move(invocation))), std::move(budget),
+                            [done = std::move(done), selection](ExecutorOutcome result) mutable {
+                                done(dcp::test::CompleteExecutorResult(
+                                    std::move(result), selection, dcp::PayloadEncoding::kJson,
+                                    "11111111-1111-4111-8111-111111111111"
+                                ));
+                            }
+                        );
+                    }
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            gate
         )
     );
     current = &runtime;
@@ -1248,7 +1300,7 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
     EXPECT_EQ(runtime.Snapshot().liveSessions, 0U);
 }
 
-TEST(WorkflowRuntimeTest, ActivityStopQueryRunsOutsideGateLock)
+TEST(ChildCallsTest, ActivityStopQueryRunsOutsideGateLock)
 {
     RuntimeActivity gate(1);
     auto active = gate.Acquire([&gate] {
@@ -1265,7 +1317,7 @@ TEST(WorkflowRuntimeTest, ActivityStopQueryRunsOutsideGateLock)
     EXPECT_EQ(gate.Active(), 0U);
 }
 
-TEST(WorkflowRuntimeTest, ActivityLeaseMoveKeepsCreditUntilTheNewOwnerReleasesIt)
+TEST(ChildCallsTest, ActivityLeaseMoveKeepsCreditUntilTheNewOwnerReleasesIt)
 {
     RuntimeActivity gate(1);
     RuntimeActivity::Lease owner;
@@ -1297,7 +1349,7 @@ TEST(WorkflowRuntimeTest, ActivityLeaseMoveKeepsCreditUntilTheNewOwnerReleasesIt
     EXPECT_EQ(gate.Active(), 0U);
 }
 
-TEST(WorkflowRuntimeTest, ActivityLeaseAssignmentReturnsThePreviousCreditAndCanOutliveTheGate)
+TEST(ChildCallsTest, ActivityLeaseAssignmentReturnsThePreviousCreditAndCanOutliveTheGate)
 {
     RuntimeActivity first(1);
     RuntimeActivity second(1);
@@ -1321,7 +1373,7 @@ TEST(WorkflowRuntimeTest, ActivityLeaseAssignmentReturnsThePreviousCreditAndCanO
     EXPECT_FALSE(surviving);
 }
 
-TEST(WorkflowRuntimeTest, ThrowingActivityStopQueryDoesNotReserveCredit)
+TEST(ChildCallsTest, ThrowingActivityStopQueryDoesNotReserveCredit)
 {
     RuntimeActivity gate(1);
     EXPECT_THROW(gate.Acquire([]() -> bool { throw std::runtime_error("停止查询失败"); }), std::runtime_error);
@@ -1331,23 +1383,25 @@ TEST(WorkflowRuntimeTest, ThrowingActivityStopQueryDoesNotReserveCredit)
     EXPECT_EQ(gate.Active(), 1U);
 }
 
-TEST(WorkflowRuntimeTest, ChildCallerBindingComesFromCurrentSession)
+TEST(ChildCallsTest, ChildCallerBindingComesFromCurrentSession)
 {
     const std::string taskId = "current-taskId";
     auto seen = std::make_shared<std::promise<std::string>>();
     auto actualCaller = seen->get_future();
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             return context.ForPlugin(std::string("test.workflow")).Call("child", std::string{});
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [seen](BoundExecution invocation, ExecutionDone done) {
-                seen->set_value(invocation.assignment.binding.taskId);
-                done(Success("bound"));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+        WithActivity(
+            WithChildCalls(
+                [seen](BoundExecution invocation, ExecutionDone done) {
+                    seen->set_value(invocation.assignment.binding.taskId);
+                    done(Success("bound"));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     auto promise = std::make_shared<std::promise<ExecutorOutcome>>();
@@ -1367,23 +1421,25 @@ TEST(WorkflowRuntimeTest, ChildCallerBindingComesFromCurrentSession)
     EXPECT_EQ(actualCaller.get(), "current-taskId");
 }
 
-TEST(WorkflowRuntimeTest, InlineCompletionAndChildFailureAreOrdinaryResults)
+TEST(ChildCallsTest, InlineCompletionAndChildFailureAreOrdinaryResults)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             auto result = context.ForPlugin(std::string("test.workflow")).Call("missing", std::string{});
             EXPECT_EQ(result.Code(), ExecutionCode::kNotFound);
             context.ReportProgress({"处理子错误", 1, 1});
             return Success("handled");
         }),
-        gate,
-        WithChildCalls(
-            [](BoundExecution, ExecutionDone done) {
-                done(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "子操作不存在"));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+        WithActivity(
+            WithChildCalls(
+                [](BoundExecution, ExecutionDone done) {
+                    done(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "子操作不存在"));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            gate
         )
     );
     auto result = Submit(runtime, "root");
@@ -1391,12 +1447,12 @@ TEST(WorkflowRuntimeTest, InlineCompletionAndChildFailureAreOrdinaryResults)
     EXPECT_EQ(Bytes(result.get()), "handled");
 }
 
-TEST(WorkflowRuntimeTest, CollectionCallUsesSingleInvokeAndPreservesInputOrder)
+TEST(ChildCallsTest, CollectionCallUsesSingleInvokeAndPreservesInputOrder)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     auto completions = std::make_shared<std::vector<ExecutionDone>>();
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             auto results =
                 context.ForPlugin(std::string("test.workflow"))
                     .Call("child", std::vector<std::string>(3), CallOptions{3, CallFailurePolicy::kCollectAll});
@@ -1406,19 +1462,22 @@ TEST(WorkflowRuntimeTest, CollectionCallUsesSingleInvokeAndPreservesInputOrder)
             EXPECT_EQ(std::get<ExecutionSuccess>(results[2].value).resultData, "2");
             return Success("ordered");
         }),
-        gate,
-        WithChildCalls(
-            [completions, gate](BoundExecution, ExecutionDone done) {
-                EXPECT_EQ(gate->Active(), 0U);
-                completions->push_back(std::move(done));
-                if (completions->size() == 3) {
-                    for (std::size_t index = 3; index > 0; --index) {
-                        (*completions)[index - 1](Success(std::to_string(index - 1)));
+        WithActivity(
+            WithChildCalls(
+                [completions, gate](BoundExecution, ExecutionDone done) {
+                    EXPECT_EQ(gate->Active(), 0U);
+                    completions->push_back(std::move(done));
+                    if (completions->size() == 3) {
+                        for (std::size_t index = 3; index > 0; --index) {
+                            (*completions)[index - 1](Success(std::to_string(index - 1)));
+                        }
+                        completions->clear();
                     }
-                }
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            gate
         )
     );
     auto result = Submit(runtime, "root");
@@ -1426,11 +1485,11 @@ TEST(WorkflowRuntimeTest, CollectionCallUsesSingleInvokeAndPreservesInputOrder)
     EXPECT_EQ(Bytes(result.get()), "ordered");
 }
 
-TEST(WorkflowRuntimeTest, StopPendingDoesNotSubmitAfterInlineFailure)
+TEST(ChildCallsTest, StopPendingDoesNotSubmitAfterInlineFailure)
 {
     auto calls = std::make_shared<std::atomic<std::size_t>>(0);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             auto results =
                 context.ForPlugin(std::string("test.workflow"))
                     .Call("child", std::vector<std::string>(5), CallOptions{4, CallFailurePolicy::kStopPending});
@@ -1439,14 +1498,16 @@ TEST(WorkflowRuntimeTest, StopPendingDoesNotSubmitAfterInlineFailure)
             EXPECT_EQ(results[1].Code(), ExecutionCode::kNotDispatched);
             return Success("stopped");
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [calls](BoundExecution, ExecutionDone done) {
-                ++*calls;
-                done(ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "物理结果非法"));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+        WithActivity(
+            WithChildCalls(
+                [calls](BoundExecution, ExecutionDone done) {
+                    ++*calls;
+                    done(ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "物理结果非法"));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     auto result = Submit(runtime, "root");
@@ -1455,36 +1516,38 @@ TEST(WorkflowRuntimeTest, StopPendingDoesNotSubmitAfterInlineFailure)
     EXPECT_EQ(calls->load(), 1U);
 }
 
-TEST(WorkflowRuntimeTest, SessionExhaustionRejectsNestedCallWithoutDeadlock)
+TEST(ChildCallsTest, SessionExhaustionRejectsNestedCallWithoutDeadlock)
 {
     auto options = WorkflowOptions();
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(1, 64 * 1024 * 1024);
-    WorkflowRuntime* current = nullptr;
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime* current = nullptr;
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             auto result = context.ForPlugin(std::string("test.workflow")).Call("nested", std::string{});
             EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
             return Success("capacity-rejected");
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [&current](BoundExecution invocation, ExecutionDone done) {
-                current->CalculateAsync(
-                    PreparedTask(dcp::test::AlgorithmRequest(std::move(invocation))), Budget(),
-                    [done = std::move(done)](ExecutorOutcome result) mutable {
-                        if (result.IsSucceeded()) {
-                            done(Success(std::move(result).TakeResultData()));
-                        } else {
-                            done(
-                                {std::get<dcp::execution_contract::ExecutionFailure>(result.value),
-                                 std::move(result.message)}
-                            );
+        WithActivity(
+            WithChildCalls(
+                [&current](BoundExecution invocation, ExecutionDone done) {
+                    current->CalculateAsync(
+                        PreparedTask(dcp::test::AlgorithmRequest(std::move(invocation))), Budget(),
+                        [done = std::move(done)](ExecutorOutcome result) mutable {
+                            if (result.IsSucceeded()) {
+                                done(Success(std::move(result).TakeResultData()));
+                            } else {
+                                done(
+                                    {std::get<dcp::execution_contract::ExecutionFailure>(result.value),
+                                     std::move(result.message)}
+                                );
+                            }
                         }
-                    }
-                );
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            options
+                    );
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                options
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     current = &runtime;
@@ -1493,7 +1556,7 @@ TEST(WorkflowRuntimeTest, SessionExhaustionRejectsNestedCallWithoutDeadlock)
     EXPECT_TRUE(result.get().IsSucceeded());
 }
 
-TEST(WorkflowRuntimeTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivity)
+TEST(ChildCallsTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivity)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     std::mutex mutex;
@@ -1502,11 +1565,11 @@ TEST(WorkflowRuntimeTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivi
     auto entered = std::make_shared<std::promise<void>>();
     auto computing = entered->get_future();
     auto unwound = std::make_shared<std::atomic<bool>>(false);
-    dcp::plugin::ComputeRuntimeOptions options;
+    dcp::plugin::ExecutionRuntimeOptions options;
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     options.activity = gate;
     options.executionTimeout = 0ms;
-    dcp::plugin::ComputeRuntime compute(
+    dcp::plugin::ExecutionRuntime compute(
         std::make_unique<Compute>([&mutex, &condition, &release, entered] {
             entered->set_value();
             std::unique_lock<std::mutex> lock(mutex);
@@ -1515,8 +1578,8 @@ TEST(WorkflowRuntimeTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivi
         }),
         options
     );
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([unwound](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([unwound](const ExecutionRequest&, const PluginExecutionContext& context) {
             struct Scope
             {
                 std::shared_ptr<std::atomic<bool>> unwound;
@@ -1526,35 +1589,34 @@ TEST(WorkflowRuntimeTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivi
             ADD_FAILURE() << "根停止后不得恢复普通业务代码";
             return result;
         }),
-        gate,
-        WithChildCalls(
-            [&compute](BoundExecution invocation, ExecutionDone done) {
-                compute.CalculateAsync(
-                    PreparedTask(
-                        dcp::test::AlgorithmRequest(std::move(invocation)), dcp::PluginOperationKind::kCompute
-                    ),
-                    Budget(),
-                    [done = std::move(done)](ExecutorOutcome result) mutable {
-                        if (result.IsSucceeded()) {
-                            done(Success(std::move(result).TakeResultData()));
-                        } else {
-                            done(
-                                {std::get<dcp::execution_contract::ExecutionFailure>(result.value),
-                                 std::move(result.message)}
-                            );
+        WithActivity(
+            WithChildCalls(
+                [&compute](BoundExecution invocation, ExecutionDone done) {
+                    compute.CalculateAsync(
+                        PreparedTask(dcp::test::AlgorithmRequest(std::move(invocation))), Budget(),
+                        [done = std::move(done)](ExecutorOutcome result) mutable {
+                            if (result.IsSucceeded()) {
+                                done(Success(std::move(result).TakeResultData()));
+                            } else {
+                                done(
+                                    {std::get<dcp::execution_contract::ExecutionFailure>(result.value),
+                                     std::move(result.message)}
+                                );
+                            }
                         }
-                    }
-                );
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+                    );
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            gate
         )
     );
     auto result = Submit(runtime, "root");
     const auto computingStatus = computing.wait_for(2s);
     runtime.RequestStop();
     const auto parentStatus = result.wait_for(500ms);
-    const bool cleaned = unwound->load();
+    const bool cleaned = WaitUntil([&] { return unwound->load(); });
     const auto active = gate->Active();
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -1573,23 +1635,27 @@ TEST(WorkflowRuntimeTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivi
     EXPECT_EQ(gate->Active(), 0U);
 }
 
-TEST(WorkflowRuntimeTest, DeadlineCancelsWaitAndLateCallbackOnlyOwnsCompletionCell)
+TEST(ChildCallsTest, DeadlineCancelsWaitAndLateCallbackOnlyOwnsCompletionCell)
 {
+    auto options = WorkflowOptions();
+    options.shutdownTimeout = 30ms;
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto invoked = callback->get_future();
     auto cancelled = std::make_shared<std::atomic<bool>>(false);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             return context.ForPlugin(std::string("test.workflow")).Call("slow", std::string{});
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [callback, cancelled](BoundExecution invocation, ExecutionDone done) {
-                EXPECT_LE(invocation.deadline, std::chrono::steady_clock::now() + 50ms);
-                callback->set_value(std::move(done));
-                return [cancelled] { cancelled->store(true); };
-            },
-            WorkflowOptions()
+        WithActivity(
+            WithChildCalls(
+                [callback, cancelled](BoundExecution invocation, ExecutionDone done) {
+                    EXPECT_LE(invocation.deadline, std::chrono::steady_clock::now() + 50ms);
+                    callback->set_value(std::move(done));
+                    return [cancelled] { cancelled->store(true); };
+                },
+                options
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     auto budget = Budget();
@@ -1601,18 +1667,21 @@ TEST(WorkflowRuntimeTest, DeadlineCancelsWaitAndLateCallbackOnlyOwnsCompletionCe
     const auto timedOut = result.get();
     EXPECT_EQ(timedOut.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(timedOut.ExecutionMayContinue());
-    EXPECT_TRUE(cancelled->load());
+    EXPECT_TRUE(WaitUntil([&] { return cancelled->load(); }));
     runtime.RequestStop();
-    EXPECT_TRUE(runtime.WaitStopped());
+    EXPECT_FALSE(runtime.WaitStopped());
+    EXPECT_EQ(runtime.Snapshot().waiting, 0U);
     late(Success("late"));
+    late = {};
+    EXPECT_TRUE(runtime.WaitStopped());
     EXPECT_EQ(runtime.Snapshot().liveSessions, 0U);
 }
 
-TEST(WorkflowRuntimeTest, RawCallPreparesAndChecksBusinessResultWithActivity)
+TEST(ChildCallsTest, RawCallPreparesAndChecksBusinessResultWithActivity)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([gate](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([gate](const ExecutionRequest&, const PluginExecutionContext& context) {
             EXPECT_EQ(gate->Active(), 1U);
             const auto parameters = std::to_string(7);
             auto result = context.ForPlugin(std::string("test.integer")).Call("typed", parameters);
@@ -1624,14 +1693,16 @@ TEST(WorkflowRuntimeTest, RawCallPreparesAndChecksBusinessResultWithActivity)
             EXPECT_EQ(std::get<ExecutionSuccess>(result.value).resultData, "encoded-result");
             return Success("checked");
         }),
-        gate,
-        WithChildCalls(
-            [](BoundExecution invocation, ExecutionDone done) {
-                EXPECT_EQ(dcp::test::PayloadBytes(invocation.input), "7");
-                done(Success("encoded-result"));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+        WithActivity(
+            WithChildCalls(
+                [](BoundExecution invocation, ExecutionDone done) {
+                    EXPECT_EQ(dcp::test::PayloadBytes(invocation.input), "7");
+                    done(Success("encoded-result"));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            gate
         )
     );
     auto result = Submit(runtime, "root");
@@ -1639,12 +1710,12 @@ TEST(WorkflowRuntimeTest, RawCallPreparesAndChecksBusinessResultWithActivity)
     EXPECT_TRUE(result.get().IsSucceeded());
 }
 
-TEST(WorkflowRuntimeTest, RawCallPreservesChildFailureAndSkipsBusinessDecode)
+TEST(ChildCallsTest, RawCallPreservesChildFailureAndSkipsBusinessDecode)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     bool decoded = false;
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
             const auto result = context.ForPlugin(std::string("test.integer")).Call("double", std::to_string(7));
             if (result.IsSucceeded()) {
                 decoded = true;
@@ -1661,30 +1732,32 @@ TEST(WorkflowRuntimeTest, RawCallPreservesChildFailureAndSkipsBusinessDecode)
             }
             return Success("已处理子失败");
         }),
-        gate,
-        WithChildCalls(
-            [](BoundExecution, ExecutionDone done) {
-                done(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子执行尚未退出", "保留原始诊断", 17, true));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+        WithActivity(
+            WithChildCalls(
+                [](BoundExecution, ExecutionDone done) {
+                    done(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子执行尚未退出", "保留原始诊断", 17, true));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            gate
         )
     );
     EXPECT_TRUE(Submit(runtime, "typed-failure").get().IsSucceeded());
     EXPECT_FALSE(decoded);
 }
 
-TEST(WorkflowRuntimeTest, FinalFailurePreservesChildContinuationAfterExceptionsAndResultPolicy)
+TEST(ChildCallsTest, FinalFailurePreservesChildContinuationAfterExceptionsAndResultPolicy)
 {
     for (const bool childMayContinue : {false, true}) {
         SCOPED_TRACE(childMayContinue);
         for (const auto* operation : {"returned-failure", "exception", "unknown-exception", "oversized-success"}) {
             SCOPED_TRACE(operation);
             auto options = WorkflowOptions();
-            WorkflowRuntime runtime(
+            ExecutionRuntime runtime(
                 std::make_unique<Workflow>(
                     [childMayContinue](
-                        const ExecutionRequest& request, const WorkflowContext& context
+                        const ExecutionRequest& request, const PluginExecutionContext& context
                     ) -> ExecutionOutcome {
                         const auto child = context.ForPlugin("test.integer").Call("double", "7");
                         EXPECT_EQ(child.ExecutionMayContinue(), childMayContinue);
@@ -1700,15 +1773,17 @@ TEST(WorkflowRuntimeTest, FinalFailurePreservesChildContinuationAfterExceptionsA
                         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "子调用后的业务合成失败");
                     }
                 ),
-                std::make_shared<RuntimeActivity>(1),
-                WithChildCalls(
-                    [childMayContinue](BoundExecution, ExecutionDone done) {
-                        done(ExecutionOutcome::Failed(
-                            ExecutionCode::kTimeout, "子执行尚未退出", {}, std::nullopt, childMayContinue
-                        ));
-                        return dcp::plugin::WorkflowCancellation{};
-                    },
-                    options
+                WithActivity(
+                    WithChildCalls(
+                        [childMayContinue](BoundExecution, ExecutionDone done) {
+                            done(ExecutionOutcome::Failed(
+                                ExecutionCode::kTimeout, "子执行尚未退出", {}, std::nullopt, childMayContinue
+                            ));
+                            return dcp::plugin::WorkflowCancellation{};
+                        },
+                        options
+                    ),
+                    std::make_shared<RuntimeActivity>(1)
                 )
             );
             auto result = Submit(runtime, operation, Budget(), 2).get();
@@ -1718,7 +1793,7 @@ TEST(WorkflowRuntimeTest, FinalFailurePreservesChildContinuationAfterExceptionsA
     }
 }
 
-TEST(WorkflowRuntimeTest, CompletionTailRetainsActivityAndLogicalSession)
+TEST(ChildCallsTest, CompletionTailRetainsActivityAndLogicalSession)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     auto entered = std::make_shared<std::promise<void>>();
@@ -1726,18 +1801,20 @@ TEST(WorkflowRuntimeTest, CompletionTailRetainsActivityAndLogicalSession)
     std::promise<void> release;
     auto released = release.get_future().share();
     auto bodies = std::make_shared<std::atomic<int>>(0);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([bodies](const ExecutionRequest&, const WorkflowContext&) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([bodies](const ExecutionRequest&, const PluginExecutionContext&) {
             ++*bodies;
             return Success("done");
         }),
-        gate,
-        WithChildCalls(
-            [](BoundExecution, ExecutionDone done) {
-                done(Success("unused"));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+        WithActivity(
+            WithChildCalls(
+                [](BoundExecution, ExecutionDone done) {
+                    done(Success("unused"));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            gate
         )
     );
     runtime.CalculateAsync(Request("first"), Budget(), [entered, released](ExecutorOutcome) {
@@ -1760,20 +1837,20 @@ TEST(WorkflowRuntimeTest, CompletionTailRetainsActivityAndLogicalSession)
     EXPECT_TRUE(second.get().IsSucceeded());
 }
 
-TEST(WorkflowRuntimeTest, ParentFinalResultLimitDoesNotRestrictTheChildIntermediateResult)
+TEST(ChildCallsTest, ParentFinalResultLimitDoesNotRestrictTheChildIntermediateResult)
 {
     auto options = WorkflowOptions();
-    options.maxBatchResultSize = 64;
+    options.children.maxBatchResultSize = 64;
     auto files = std::make_shared<WorkflowFiles>();
-    options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
-    options.invokeTask = [](dcp::TaskStreamChildRequest child, dcp::payload::Payload,
-                            dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done) {
+    options.children.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
+    options.children.invokeTask = [](dcp::TaskStreamChildRequest child, dcp::payload::Payload,
+                                     dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done) {
         EXPECT_EQ(child.request.maxResultSize, 0U);
         dcp::test::TaskResultAdapter(std::move(done), std::move(receive))(Success(std::string(40, 'x')));
         return dcp::plugin::WorkflowCancellation{};
     };
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest& request, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest& request, const PluginExecutionContext& context) {
             if (request.operation == "overflow") {
                 return Success("bad");
             }
@@ -1785,23 +1862,23 @@ TEST(WorkflowRuntimeTest, ParentFinalResultLimitDoesNotRestrictTheChildIntermedi
             EXPECT_EQ(std::get<ExecutionSuccess>(intermediate.value).resultData.size(), 40U);
             return Success("ok");
         }),
-        std::make_shared<RuntimeActivity>(1), options
+        WithActivity(options, std::make_shared<RuntimeActivity>(1))
     );
     EXPECT_TRUE(Submit(runtime, "root", Budget(), 2).get().IsSucceeded());
     EXPECT_EQ(Submit(runtime, "overflow", Budget(), 2).get().Code(), ExecutionCode::kExecutionFailed);
 }
 
-TEST(WorkflowRuntimeTest, RejectsChildResultBeyondBatchCapacityAndOversizedBatchInput)
+TEST(ChildCallsTest, RejectsChildResultBeyondBatchCapacityAndOversizedBatchInput)
 {
     auto options = WorkflowOptions();
-    options.maxCallInputSize = 3;
-    options.maxBatchResultSize = 2;
+    options.children.maxCallInputSize = 3;
+    options.children.maxBatchResultSize = 2;
     auto files = std::make_shared<WorkflowFiles>();
-    options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
-    options.invokeTask = [files](
-                             dcp::TaskStreamChildRequest metadata, dcp::payload::Payload,
-                             dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
-                         ) {
+    options.children.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
+    options.children.invokeTask = [files](
+                                      dcp::TaskStreamChildRequest metadata, dcp::payload::Payload,
+                                      dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
+                                  ) {
         EXPECT_EQ(metadata.request.maxResultSize, 0U);
         dcp::payload::Payload result(std::string("123"));
         auto begun = receive(dcp::PayloadEncoding::kJson, result.ByteSize());
@@ -1813,15 +1890,15 @@ TEST(WorkflowRuntimeTest, RejectsChildResultBeyondBatchCapacityAndOversizedBatch
         ));
         return dcp::plugin::WorkflowCancellation{};
     };
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             const auto caller = context.ForPlugin(std::string("test.workflow"));
             EXPECT_EQ(caller.Call("large-result", std::string{}).Code(), ExecutionCode::kUnavailable);
             EXPECT_THROW(caller.Call("large-input", std::string("1234")), std::invalid_argument);
             EXPECT_THROW(caller.Call("empty", std::vector<std::string>{}, CallOptions{0}), std::invalid_argument);
             return Success("ok");
         }),
-        std::make_shared<RuntimeActivity>(1), options
+        WithActivity(options, std::make_shared<RuntimeActivity>(1))
     );
     auto budget = Budget();
     auto result = Submit(runtime, "root", budget);
@@ -1829,25 +1906,27 @@ TEST(WorkflowRuntimeTest, RejectsChildResultBeyondBatchCapacityAndOversizedBatch
     EXPECT_TRUE(result.get().IsSucceeded());
 }
 
-TEST(WorkflowRuntimeTest, BoundsAllRetainedBatchResultsTogether)
+TEST(ChildCallsTest, BoundsAllRetainedBatchResultsTogether)
 {
     auto options = WorkflowOptions();
-    options.maxBatchResultSize = 3;
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    options.children.maxBatchResultSize = 3;
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             auto results = context.ForPlugin(std::string("test.workflow"))
                                .Call("child", std::vector<std::string>(2), CallOptions{2});
             EXPECT_EQ(std::get<ExecutionSuccess>(results[0].value).resultData, "12");
             EXPECT_EQ(results[1].Code(), ExecutionCode::kUnavailable);
             return Success("bounded");
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [](BoundExecution, ExecutionDone done) {
-                done(Success("12"));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            options
+        WithActivity(
+            WithChildCalls(
+                [](BoundExecution, ExecutionDone done) {
+                    done(Success("12"));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                options
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     auto result = Submit(runtime, "root");
@@ -1855,23 +1934,25 @@ TEST(WorkflowRuntimeTest, BoundsAllRetainedBatchResultsTogether)
     EXPECT_TRUE(result.get().IsSucceeded());
 }
 
-TEST(WorkflowRuntimeTest, RootAndChildInputsShareOneRetainedInputBudget)
+TEST(ChildCallsTest, RootAndChildInputsShareOneRetainedInputBudget)
 {
     auto options = WorkflowOptions();
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 6);
     auto invoked = std::make_shared<std::atomic<int>>(0);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             return context.ForPlugin(std::string("test.workflow")).Call("child", std::string("12345"));
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [invoked](BoundExecution, ExecutionDone done) {
-                ++*invoked;
-                done(Success("unexpected"));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            options
+        WithActivity(
+            WithChildCalls(
+                [invoked](BoundExecution, ExecutionDone done) {
+                    ++*invoked;
+                    done(Success("unexpected"));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                options
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     auto promise = std::make_shared<std::promise<ExecutorOutcome>>();
@@ -1889,29 +1970,31 @@ TEST(WorkflowRuntimeTest, RootAndChildInputsShareOneRetainedInputBudget)
     EXPECT_EQ(runtime.Snapshot().inputSize, 0U);
 }
 
-TEST(WorkflowRuntimeTest, WaitingParentAndNewRootCannotEachSpendTheSameInputQuota)
+TEST(ChildCallsTest, WaitingParentAndNewRootCannotEachSpendTheSameInputQuota)
 {
     auto options = WorkflowOptions();
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 6);
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
     auto invoked = std::make_shared<std::atomic<int>>(0);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest& request, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest& request, const PluginExecutionContext& context) {
             return context.ForPlugin(std::string("test.workflow")).Call(request.operation, std::string("cc"));
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [callback, invoked](BoundExecution invocation, ExecutionDone done) {
-                ++*invoked;
-                if (invocation.assignment.selection.operation == "first") {
-                    callback->set_value(std::move(done));
-                } else {
-                    done(Success("unexpected"));
-                }
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            options
+        WithActivity(
+            WithChildCalls(
+                [callback, invoked](BoundExecution invocation, ExecutionDone done) {
+                    ++*invoked;
+                    if (invocation.assignment.selection.operation == "first") {
+                        callback->set_value(std::move(done));
+                    } else {
+                        done(Success("unexpected"));
+                    }
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                options
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     auto start = [&runtime](std::string operation) {
@@ -1941,24 +2024,26 @@ TEST(WorkflowRuntimeTest, WaitingParentAndNewRootCannotEachSpendTheSameInputQuot
     EXPECT_EQ(runtime.Snapshot().inputSize, 0U);
 }
 
-TEST(WorkflowRuntimeTest, ChildInputReservationSurvivesParentTimeoutUntilCallbackCaptureIsReleased)
+TEST(ChildCallsTest, ChildInputReservationSurvivesParentTimeoutUntilCallbackCaptureIsReleased)
 {
     auto options = WorkflowOptions();
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 3);
     options.shutdownTimeout = 30ms;
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             return context.ForPlugin(std::string("test.workflow")).Call("slow", std::string("cc"));
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls(
-            [callback](BoundExecution, ExecutionDone done) {
-                callback->set_value(std::move(done));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            options
+        WithActivity(
+            WithChildCalls(
+                [callback](BoundExecution, ExecutionDone done) {
+                    callback->set_value(std::move(done));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                options
+            ),
+            std::make_shared<RuntimeActivity>(1)
         )
     );
     auto promise = std::make_shared<std::promise<ExecutorOutcome>>();
@@ -1985,14 +2070,16 @@ TEST(WorkflowRuntimeTest, ChildInputReservationSurvivesParentTimeoutUntilCallbac
     EXPECT_EQ(runtime.Snapshot().inputSize, 0U);
 }
 
-TEST(WorkflowRuntimeTest, StopQueryFailureWhileWaitingUnwindsInsteadOfContinuingWithoutActivity)
+TEST(ChildCallsTest, StopQueryFailureWhileWaitingUnwindsInsteadOfContinuingWithoutActivity)
 {
+    auto options = WorkflowOptions();
+    options.shutdownTimeout = 30ms;
     auto queried = std::make_shared<std::atomic<bool>>(false);
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
     auto gate = std::make_shared<RuntimeActivity>(1);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             try {
                 auto result = context.ForPlugin(std::string("test.workflow")).Call("slow", std::string{});
                 ADD_FAILURE() << "停止查询故障后不能恢复普通业务代码";
@@ -2002,14 +2089,16 @@ TEST(WorkflowRuntimeTest, StopQueryFailureWhileWaitingUnwindsInsteadOfContinuing
                 return Success("unsafe");
             }
         }),
-        gate,
-        WithChildCalls(
-            [queried, callback](BoundExecution, ExecutionDone done) {
-                callback->set_value(std::move(done));
-                queried->store(true);
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+        WithActivity(
+            WithChildCalls(
+                [queried, callback](BoundExecution, ExecutionDone done) {
+                    callback->set_value(std::move(done));
+                    queried->store(true);
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                options
+            ),
+            gate
         )
     );
     auto budget = Budget();
@@ -2025,39 +2114,43 @@ TEST(WorkflowRuntimeTest, StopQueryFailureWhileWaitingUnwindsInsteadOfContinuing
     ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
     EXPECT_EQ(result.get().Code(), ExecutionCode::kExecutionFailed);
     runtime.RequestStop();
-    EXPECT_TRUE(runtime.WaitStopped());
+    EXPECT_FALSE(runtime.WaitStopped());
     EXPECT_EQ(runtime.Snapshot().waiting, 0U);
     EXPECT_EQ(runtime.Snapshot().resumeQueued, 0U);
     EXPECT_EQ(gate->Active(), 0U);
     late(Success("late"));
+    late = {};
+    EXPECT_TRUE(runtime.WaitStopped());
 }
 
-TEST(WorkflowRuntimeTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAndReportsContinuation)
+TEST(ChildCallsTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAndReportsContinuation)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
     auto childActivity = std::make_shared<RuntimeActivity::Lease>();
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
     auto cancelled = std::make_shared<std::atomic<int>>(0);
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             auto outcomes = context.ForPlugin(std::string("test.workflow"))
                                 .Call("child", std::vector<std::string>{"first", "second"}, CallOptions{2});
             return std::move(outcomes.front());
         }),
-        gate,
-        WithChildCalls(
-            [gate, childActivity, callback, cancelled](BoundExecution invocation, ExecutionDone done) {
-                if (dcp::test::PayloadBytes(invocation.input) == "first") {
-                    done(Success("first-done"));
-                    return dcp::plugin::WorkflowCancellation{};
-                }
-                *childActivity = gate->Acquire({});
-                EXPECT_TRUE(*childActivity);
-                callback->set_value(std::move(done));
-                return dcp::plugin::WorkflowCancellation{[cancelled] { ++*cancelled; }};
-            },
-            WorkflowOptions()
+        WithActivity(
+            WithChildCalls(
+                [gate, childActivity, callback, cancelled](BoundExecution invocation, ExecutionDone done) {
+                    if (dcp::test::PayloadBytes(invocation.input) == "first") {
+                        done(Success("first-done"));
+                        return dcp::plugin::WorkflowCancellation{};
+                    }
+                    *childActivity = gate->Acquire({});
+                    EXPECT_TRUE(*childActivity);
+                    callback->set_value(std::move(done));
+                    return dcp::plugin::WorkflowCancellation{[cancelled] { ++*cancelled; }};
+                },
+                WorkflowOptions()
+            ),
+            gate
         )
     );
     auto result = Submit(runtime, "root");
@@ -2070,6 +2163,7 @@ TEST(WorkflowRuntimeTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAn
     const auto queued = runtime.Snapshot().resumeQueued;
     runtime.RequestStop();
     const auto stopped = result.wait_for(500ms);
+    EXPECT_TRUE(WaitUntil([&] { return cancelled->load() == 1; }));
     const auto requested = cancelled->load();
     const auto stillActive = gate->Active();
     childActivity->Reset();
@@ -2086,20 +2180,22 @@ TEST(WorkflowRuntimeTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAn
     EXPECT_EQ(runtime.Snapshot().resumeQueued, 0U);
 }
 
-TEST(WorkflowRuntimeTest, SharedAdmissionAloneDefinesTheMechanismSessionCapacity)
+TEST(ChildCallsTest, SharedAdmissionAloneDefinesTheMechanismSessionCapacity)
 {
     constexpr std::size_t kSessionCount = 65;
     auto options = WorkflowOptions();
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(kSessionCount, 1);
     std::promise<void> release;
     auto released = release.get_future().share();
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([released](const ExecutionRequest&, const WorkflowContext&) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([released](const ExecutionRequest&, const PluginExecutionContext&) {
             released.wait();
             return Success("ok");
         }),
-        std::make_shared<RuntimeActivity>(1),
-        WithChildCalls([](BoundExecution, ExecutionDone) { return dcp::plugin::WorkflowCancellation{}; }, options)
+        WithActivity(
+            WithChildCalls([](BoundExecution, ExecutionDone) { return dcp::plugin::WorkflowCancellation{}; }, options),
+            std::make_shared<RuntimeActivity>(1)
+        )
     );
     bool wasReleased = false;
     dcp::test::ScopeExit unblock([&] {
@@ -2125,33 +2221,35 @@ TEST(WorkflowRuntimeTest, SharedAdmissionAloneDefinesTheMechanismSessionCapacity
     EXPECT_EQ(options.admission->Snapshot().sessions, 0U);
 }
 
-TEST(WorkflowRuntimeTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInputs)
+TEST(ChildCallsTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInputs)
 {
     auto activity = std::make_shared<RuntimeActivity>(1);
     auto admission = std::make_shared<dcp::plugin::RuntimeAdmission>(1, 8);
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
-    dcp::plugin::WorkflowRuntimeOptions workflowOptions;
+    dcp::plugin::ExecutionRuntimeOptions workflowOptions;
     workflowOptions.admission = admission;
-    WorkflowRuntime workflow(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime workflow(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             return context.ForPlugin(std::string("test.workflow")).Call("compute", std::string("abc"));
         }),
-        activity,
-        WithChildCalls(
-            [callback](BoundExecution, ExecutionDone done) {
-                callback->set_value(std::move(done));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            workflowOptions
+        WithActivity(
+            WithChildCalls(
+                [callback](BoundExecution, ExecutionDone done) {
+                    callback->set_value(std::move(done));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                workflowOptions
+            ),
+            activity
         )
     );
-    dcp::plugin::ComputeRuntimeOptions computeOptions;
+    dcp::plugin::ExecutionRuntimeOptions computeOptions;
     computeOptions.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     computeOptions.admission = admission;
     computeOptions.activity = activity;
     computeOptions.executionTimeout = 0ms;
-    dcp::plugin::ComputeRuntime compute(std::make_unique<Compute>([] { return Success("leaf"); }), computeOptions);
+    dcp::plugin::ExecutionRuntime compute(std::make_unique<Compute>([] { return Success("leaf"); }), computeOptions);
     auto finished = std::make_shared<std::promise<ExecutorOutcome>>();
     auto result = finished->get_future();
     auto request = Request("root");
@@ -2166,7 +2264,7 @@ TEST(WorkflowRuntimeTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInput
     // 等待祖先仍占逻辑会话，虽然 activity 已归还；零字节 Compute 也不能绕过实例会话上限。
     std::optional<ExecutorOutcome> rejected;
     compute.CalculateAsync(
-        PreparedTask(ExecutionRequest{"root", "compute", {}}, dcp::PluginOperationKind::kCompute), Budget(),
+        PreparedTask(ExecutionRequest{"root", "compute", {}}), Budget(),
         [&](ExecutorOutcome outcome) { rejected = std::move(outcome); }
     );
     EXPECT_TRUE(rejected);
@@ -2185,12 +2283,12 @@ TEST(WorkflowRuntimeTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInput
     EXPECT_EQ(admission->Snapshot().inputSize, 0U);
 }
 
-TEST(WorkflowRuntimeTest, RawCollectionPreservesIndicesWithInlineOutOfOrderCompletion)
+TEST(ChildCallsTest, RawCollectionPreservesIndicesWithInlineOutOfOrderCompletion)
 {
     auto activity = std::make_shared<RuntimeActivity>(1);
     std::vector<std::pair<std::string, ExecutionDone>> pending;
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([activity](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([activity](const ExecutionRequest&, const PluginExecutionContext& context) {
             EXPECT_EQ(activity->Active(), 1U);
             const auto values = context.ForPlugin(std::string("test.integer"))
                                     .Call("double", std::vector<std::string>{"2", "1", "3"}, {3});
@@ -2200,20 +2298,22 @@ TEST(WorkflowRuntimeTest, RawCollectionPreservesIndicesWithInlineOutOfOrderCompl
             EXPECT_EQ(std::stoi(std::get<ExecutionSuccess>(values[2].value).resultData), 6);
             return Success("ordered");
         }),
-        activity,
-        WithChildCalls(
-            [&](BoundExecution invocation, ExecutionDone done) {
-                EXPECT_EQ(activity->Active(), 0U);
-                pending.emplace_back(dcp::test::PayloadBytes(invocation.input), std::move(done));
-                if (pending.size() == 3) {
-                    for (const auto index : {2U, 0U, 1U}) {
-                        pending[index].second(Success(std::to_string(std::stoi(pending[index].first) * 2)));
-                        pending[index].second = {};
+        WithActivity(
+            WithChildCalls(
+                [&](BoundExecution invocation, ExecutionDone done) {
+                    EXPECT_EQ(activity->Active(), 0U);
+                    pending.emplace_back(dcp::test::PayloadBytes(invocation.input), std::move(done));
+                    if (pending.size() == 3) {
+                        for (const auto index : {2U, 0U, 1U}) {
+                            pending[index].second(Success(std::to_string(std::stoi(pending[index].first) * 2)));
+                            pending[index].second = {};
+                        }
                     }
-                }
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            activity
         )
     );
     auto result = Submit(runtime, "root");
@@ -2223,12 +2323,12 @@ TEST(WorkflowRuntimeTest, RawCollectionPreservesIndicesWithInlineOutOfOrderCompl
     EXPECT_TRUE(runtime.WaitStopped());
 }
 
-TEST(WorkflowRuntimeTest, BusinessDecodeFailureStopsFollowingLazyDispatch)
+TEST(ChildCallsTest, BusinessDecodeFailureStopsFollowingLazyDispatch)
 {
     auto activity = std::make_shared<RuntimeActivity>(1);
     std::atomic<int> dispatched{0};
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([activity](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([activity](const ExecutionRequest&, const PluginExecutionContext& context) {
             const auto summary =
                 context.ForPlugin(std::string("test.integer"))
                     .Call(
@@ -2247,14 +2347,16 @@ TEST(WorkflowRuntimeTest, BusinessDecodeFailureStopsFollowingLazyDispatch)
             EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[2]));
             return Success("checked");
         }),
-        activity,
-        WithChildCalls(
-            [&dispatched](BoundExecution, ExecutionDone done) {
-                ++dispatched;
-                done(Success("invalid"));
-                return dcp::plugin::WorkflowCancellation{};
-            },
-            WorkflowOptions()
+        WithActivity(
+            WithChildCalls(
+                [&dispatched](BoundExecution, ExecutionDone done) {
+                    ++dispatched;
+                    done(Success("invalid"));
+                    return dcp::plugin::WorkflowCancellation{};
+                },
+                WorkflowOptions()
+            ),
+            activity
         )
     );
     auto result = Submit(runtime, "root");
@@ -2265,7 +2367,7 @@ TEST(WorkflowRuntimeTest, BusinessDecodeFailureStopsFollowingLazyDispatch)
     EXPECT_TRUE(runtime.WaitStopped());
 }
 
-TEST(WorkflowRuntimeTest, SharedAdmissionCoversBudgetCaptureDestruction)
+TEST(ChildCallsTest, SharedAdmissionCoversBudgetCaptureDestruction)
 {
     struct Cleanup
     {
@@ -2282,16 +2384,16 @@ TEST(WorkflowRuntimeTest, SharedAdmissionCoversBudgetCaptureDestruction)
     std::promise<void> release;
     cleanup->release = release.get_future().share();
     auto admission = std::make_shared<dcp::plugin::RuntimeAdmission>(1, 8);
-    dcp::plugin::ComputeRuntimeOptions options;
+    dcp::plugin::ExecutionRuntimeOptions options;
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     options.admission = admission;
     options.executionTimeout = 0ms;
     options.shutdownTimeout = 20ms;
-    dcp::plugin::ComputeRuntime runtime(std::make_unique<Compute>([] { return Success("done"); }), options);
+    dcp::plugin::ExecutionRuntime runtime(std::make_unique<Compute>([] { return Success("done"); }), options);
     auto budget = Budget();
     budget.stopRequested = [cleanup] { return false; };
     cleanup.reset();
-    auto request = Request("compute", dcp::PluginOperationKind::kCompute);
+    auto request = Request("compute");
     request.input = dcp::payload::Payload(std::string("held"));
     std::promise<ExecutorOutcome> complete;
     auto result = complete.get_future();
@@ -2338,7 +2440,7 @@ TEST(WorkflowRuntimeTest, SharedAdmissionCoversBudgetCaptureDestruction)
     EXPECT_EQ(admission->Snapshot().inputSize, 0U);
 }
 
-TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessConsumption)
+TEST(ChildCallsTest, NativeFileResultWaitsForParentActivityBeforeBusinessConsumption)
 {
     const auto directory = std::filesystem::temp_directory_path() / ("dcp-workflow-file-" + dcp::GenerateUuidV4());
     struct Cleanup
@@ -2373,11 +2475,11 @@ TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessCo
         ~ReleaseOnExit() { Complete(); }
     };
     auto options = WorkflowOptions();
-    options.files = files;
-    options.invokeTask = [activity, &bytes, &received, released](
-                             dcp::TaskStreamChildRequest metadata, dcp::payload::Payload input,
-                             dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
-                         ) {
+    options.children.files = files;
+    options.children.invokeTask = [activity, &bytes, &received, released](
+                                      dcp::TaskStreamChildRequest metadata, dcp::payload::Payload input,
+                                      dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
+                                  ) {
         EXPECT_EQ(activity->Active(), 0U);
         EXPECT_EQ((*metadata.request.inputSize), input.ByteSize());
         dcp::payload::Payload candidate(bytes);
@@ -2399,15 +2501,15 @@ TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessCo
         childActivity.Reset();
         return dcp::plugin::WorkflowCancellation{};
     };
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([activity, &bytes](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([activity, &bytes](const ExecutionRequest&, const PluginExecutionContext& context) {
             auto result = context.ForPlugin(std::string("test.workflow")).Call("solve", std::string{});
             EXPECT_TRUE(result.IsSucceeded()) << result.message;
             EXPECT_EQ(activity->Active(), 1U);
             EXPECT_EQ(std::get<ExecutionSuccess>(result.value).resultData, bytes);
             return Success("父业务已消费");
         }),
-        activity, options
+        WithActivity(options, activity)
     );
     // 测试线程独占放行责任；提前退出先放行，再让 Runtime 析构排空。
     ReleaseOnExit releaseOnExit{release};
@@ -2423,7 +2525,7 @@ TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessCo
     EXPECT_EQ(files->Snapshot().usedSize, 0U);
 }
 
-TEST(WorkflowRuntimeTest, NativeResultCapacityIsRejectedBeforeReceiverAllocation)
+TEST(ChildCallsTest, NativeResultCapacityIsRejectedBeforeReceiverAllocation)
 {
     const auto directory = std::filesystem::temp_directory_path() / ("dcp-workflow-capacity-" + dcp::GenerateUuidV4());
     struct Cleanup
@@ -2436,10 +2538,10 @@ TEST(WorkflowRuntimeTest, NativeResultCapacityIsRejectedBeforeReceiverAllocation
     fileOptions.minFreeSize = 0;
     auto files = std::make_shared<dcp::storage::FileStore>(fileOptions);
     auto options = WorkflowOptions();
-    options.files = files;
-    options.maxBatchResultSize = 3;
-    options.invokeTask = [](dcp::TaskStreamChildRequest, dcp::payload::Payload, dcp::TaskPayloadReceiverFactory receive,
-                            dcp::TaskDone done) {
+    options.children.files = files;
+    options.children.maxBatchResultSize = 3;
+    options.children.invokeTask = [](dcp::TaskStreamChildRequest, dcp::payload::Payload,
+                                     dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done) {
         const auto encoding = dcp::PayloadEncoding::kJson;
         dcp::payload::Payload result(std::string("1234"));
         auto started = receive(encoding, 4);
@@ -2447,13 +2549,13 @@ TEST(WorkflowRuntimeTest, NativeResultCapacityIsRejectedBeforeReceiverAllocation
         done(dcp::TaskOutcome::Failed(ExecutionCode::kTransportFailure, "接收端拒绝后关闭"));
         return dcp::plugin::WorkflowCancellation{};
     };
-    WorkflowRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
             auto result = context.ForPlugin(std::string("test.workflow")).Call("solve", std::string{});
             EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
             return Success("容量拒绝已处理");
         }),
-        std::make_shared<RuntimeActivity>(1), options
+        WithActivity(options, std::make_shared<RuntimeActivity>(1))
     );
     auto result = Submit(runtime, "root");
     ASSERT_EQ(result.wait_for(2s), std::future_status::ready);

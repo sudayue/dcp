@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionClient.h
- * @brief 控制到执行节点的 v12 任务发布客户端
+ * @brief 控制到执行节点的 v13 任务发布客户端
  */
 
 #ifndef DCP_PLATFORM_TASK_NODE_EXECUTION_CLIENT_H
@@ -24,7 +24,7 @@ class Channel;
 
 namespace dcp {
 
-/** @brief 节点 v12 客户端配置。 */
+/** @brief 节点 v13 客户端配置。 */
 struct NodeExecutionClientOptions
 {
     /// 建立连接及单次请求的最长等待，单位毫秒。

@@ -32,9 +32,9 @@ RegistrationTransport PreparePluginRegistration(
     PluginRegistrationClientOptions options, PluginInstanceAdvertisement instance
 )
 {
-    common::v12::PluginInstanceAdvertisement registration;
-    protocol::v12::WriteInstanceAdvertisement(instance, &registration);
-    common::v12::PluginHeartbeatRequest heartbeat;
+    common::v13::PluginInstanceAdvertisement registration;
+    protocol::v13::WriteInstanceAdvertisement(instance, &registration);
+    common::v13::PluginHeartbeatRequest heartbeat;
     heartbeat.set_endpoint(instance.rpcEndpoint);
     heartbeat.set_instance_id(instance.instanceId);
     RegistrationTransport transport;
@@ -45,10 +45,10 @@ RegistrationTransport PreparePluginRegistration(
             attempt.message = "初始化 Platform 注册 Channel 失败";
             return attempt;
         }
-        common::v12::RegisterPluginResponse response;
+        common::v13::RegisterPluginResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(options.timeout);
-        node::v12::PluginRegistrationService_Stub stub(&channel);
+        node::v13::PluginRegistrationService_Stub stub(&channel);
         stub.RegisterPlugin(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
             RegistrationAttempt attempt;
@@ -58,7 +58,7 @@ RegistrationTransport PreparePluginRegistration(
         RegistrationAttempt attempt;
         attempt.transportSucceeded = true;
         attempt.accepted = response.success();
-        attempt.message = response.message().substr(0, protocol::v12::kMaxMessageBytes);
+        attempt.message = response.message().substr(0, protocol::v13::kMaxMessageBytes);
         return attempt;
     };
     transport.heartbeat = [options = std::move(options), request = std::move(heartbeat)] {
@@ -68,10 +68,10 @@ RegistrationTransport PreparePluginRegistration(
             attempt.message = "初始化 Platform 续租 Channel 失败";
             return attempt;
         }
-        common::v12::PluginHeartbeatResponse response;
+        common::v13::PluginHeartbeatResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(options.timeout);
-        node::v12::PluginRegistrationService_Stub stub(&channel);
+        node::v13::PluginRegistrationService_Stub stub(&channel);
         stub.PluginHeartbeat(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
             RegistrationAttempt attempt;

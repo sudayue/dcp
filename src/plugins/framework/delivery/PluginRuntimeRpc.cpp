@@ -22,23 +22,23 @@ PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, PluginTaskDelivery* d
 bool PluginRuntimeRpc::RegisterServices(brpc::Server& server)
 {
     if (server.AddService(
-            static_cast<execution::v12::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+            static_cast<execution::v13::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
         ) != 0) {
         return false;
     }
     return !m_delivery ||
-           server.AddService(static_cast<task::v12::PluginExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+           server.AddService(static_cast<task::v13::PluginExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                0;
 }
 void PluginRuntimeRpc::ExecuteTask(
-    google::protobuf::RpcController* controller, const task::v12::TaskAssignment* request,
-    task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v13::TaskAssignment* request,
+    task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
     auto* transport = dynamic_cast<brpc::Controller*>(controller);
     if (!m_delivery || !transport || !request) {
-        protocol::v12::WriteExecutionError(
+        protocol::v13::WriteExecutionError(
             {execution_contract::ExecutionCode::kInvalidArgument, {}, {}, execution_contract::ExecutionFact::kNotStarted
             },
             "插件未装配任务交付或接收协议非法", response->mutable_error()
@@ -48,27 +48,27 @@ void PluginRuntimeRpc::ExecuteTask(
     m_delivery->ExecuteTask(*transport, *request, *response);
 }
 void PluginRuntimeRpc::CancelExecution(
-    google::protobuf::RpcController*, const execution::v12::CancelExecutionRequest* request,
-    execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v13::CancelExecutionRequest* request,
+    execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
-    const auto reason = request ? protocol::v12::ReadExecutionCode(request->reason()) : std::nullopt;
+    const auto reason = request ? protocol::v13::ReadExecutionCode(request->reason()) : std::nullopt;
     if (!request || !reason || request->expected_instance_id() != m_runtime.InstanceId()) {
         return;
     }
     response->set_accepted(m_runtime.Cancel(request->task_id(), *reason));
 }
 void PluginRuntimeRpc::QueryExecutionState(
-    google::protobuf::RpcController*, const execution::v12::QueryExecutionStateRequest* request,
-    execution::v12::ExecutionStateResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v13::QueryExecutionStateRequest* request,
+    execution::v13::ExecutionStateResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
     if (!request || request->task_id().empty() || request->expected_instance_id().empty()) {
-        protocol::v12::WriteExecutionError(
+        protocol::v13::WriteExecutionError(
             {execution_contract::ExecutionCode::kInvalidArgument,
              {},
              {},
@@ -78,7 +78,7 @@ void PluginRuntimeRpc::QueryExecutionState(
         return;
     }
     if (request->expected_instance_id() != m_runtime.InstanceId()) {
-        protocol::v12::WriteExecutionError(
+        protocol::v13::WriteExecutionError(
             {execution_contract::ExecutionCode::kInstanceMismatch,
              {},
              {},
@@ -92,7 +92,7 @@ void PluginRuntimeRpc::QueryExecutionState(
         response->set_unknown(true);
     }
     if (state) {
-        protocol::v12::WriteExecutionState(*state, response->mutable_state());
+        protocol::v13::WriteExecutionState(*state, response->mutable_state());
     }
 }
 }  // namespace dcp::plugin

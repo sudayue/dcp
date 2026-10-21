@@ -1,7 +1,7 @@
 # DCP Docker 交付
 
 镜像使用正式 platform 组件安装清单。相同 `dcp_platform` 按配置启用 combined/control/execution，
-combined 本地直接派发；计算仍在独立的 `dcp_plugin_acoustic` 或 `dcp_plugin_model` 容器中通过 RPC v12 完成。
+combined 本地直接派发；计算仍在独立的 `dcp_plugin_acoustic` 或 `dcp_plugin_model` 容器中通过 RPC v13 完成。
 容器不扫描 ZIP、不拉起子插件，也不创建路由旁路。
 
 ## 构建

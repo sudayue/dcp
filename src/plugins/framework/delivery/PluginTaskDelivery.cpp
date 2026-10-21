@@ -164,37 +164,37 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
         brpc::Controller controller;
         controller.set_timeout_ms(Timeout(options.rpcTimeout));
         BeginRpc();
-        task::v12::PluginTaskService_Stub stub(&channel);
+        task::v13::PluginTaskService_Stub stub(&channel);
         if (pending == Delivery::kReportPending) {
             if (!result) {
                 throw std::logic_error("结果确认记录缺少已返回的有限元数据");
             }
-            task::v12::ReportTaskResultRequest request;
+            task::v13::ReportTaskResultRequest request;
 
             request.set_task_id(transfer->binding.taskId);
             request.set_plugin_instance_id(options.instanceId);
             request.set_expected_node_instance_id(transfer->binding.nodeInstanceId);
             // 原报告来自流发送前的精确合同检查；恢复只重发该快照，备用报告只含传输失败。
-            protocol::v12::WriteTaskReport(transfer->requestId, *result, request.mutable_outcome());
-            execution::v12::ExecutionControlResponse response;
+            protocol::v13::WriteTaskReport(transfer->requestId, *result, request.mutable_outcome());
+            execution::v13::ExecutionControlResponse response;
             stub.ReportTaskResult(&controller, &request, &response, nullptr);
             resolved = !controller.Failed() && response.accepted();
             reportRejected = !controller.Failed() && !response.accepted();
         } else {
-            task::v12::QueryTaskDeliveryRequest request;
+            task::v13::QueryTaskDeliveryRequest request;
 
             request.set_task_id(transfer->binding.taskId);
             request.set_plugin_instance_id(options.instanceId);
             request.set_expected_node_instance_id(transfer->binding.nodeInstanceId);
-            task::v12::QueryTaskDeliveryResponse response;
+            task::v13::QueryTaskDeliveryResponse response;
             stub.QueryTaskDelivery(&controller, &request, &response, nullptr);
             if (!controller.Failed()) {
-                const auto result = protocol::v12::ReadTaskDeliveryResponse(response);
-                if (const auto* state = std::get_if<task::v12::TaskDeliveryState>(&result)) {
-                    resolved = *state == task::v12::UNKNOWN || *state == task::v12::RESULT_CONFIRMED ||
-                               *state == task::v12::DELIVERY_CANCELLED;
+                const auto result = protocol::v13::ReadTaskDeliveryResponse(response);
+                if (const auto* state = std::get_if<task::v13::TaskDeliveryState>(&result)) {
+                    resolved = *state == task::v13::UNKNOWN || *state == task::v13::RESULT_CONFIRMED ||
+                               *state == task::v13::DELIVERY_CANCELLED;
                     retryReport =
-                        *state == task::v12::RESULT_RECEIVED || (*state == task::v12::AUTHORIZED && acknowledged);
+                        *state == task::v13::RESULT_RECEIVED || (*state == task::v13::AUTHORIZED && acknowledged);
                 } else {
                     const auto& failure = std::get<TaskReport>(result);
                     WARNLOG(
@@ -329,7 +329,7 @@ bool PluginTaskDelivery::Start()
     }
 }
 void PluginTaskDelivery::ExecuteTask(
-    brpc::Controller& controller, const task::v12::TaskAssignment& request, task::v12::BoundTaskResponse& response
+    brpc::Controller& controller, const task::v13::TaskAssignment& request, task::v13::BoundTaskResponse& response
 )
 {
     using execution_contract::ExecutionCode;
@@ -365,13 +365,13 @@ void PluginTaskDelivery::ExecuteTask(
                 return;
             }
         }
-        protocol::v12::WriteExecutionError(
+        protocol::v13::WriteExecutionError(
             std::get<execution_contract::ExecutionFailure>(failure.value), failure.message, response.mutable_error()
         );
     };
     std::string error;
     const auto& execution = state->runtime.Configuration().execution;
-    auto metadata = protocol::v12::ReadAssignment(request, error);
+    auto metadata = protocol::v13::ReadAssignment(request, error);
     if (!metadata) {
         reject(TaskOutcome::Failed(
             ExecutionCode::kInvalidArgument, "直接交付任务合同非法：" + error, ExecutionFact::kNotStarted

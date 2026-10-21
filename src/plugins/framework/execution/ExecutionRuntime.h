@@ -1,29 +1,31 @@
 /**
- * @file ComputeRuntime.h
- * @brief 插件 execution 内部的有界计算机制，正式装配由 PluginRuntime 完成
+ * @file ExecutionRuntime.h
+ * @brief 插件 execution 内部的统一执行机制，正式装配由 PluginRuntime 完成
  */
 
-#ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_COMPUTE_RUNTIME_H
-#define DCP_PLUGINS_FRAMEWORK_EXECUTION_COMPUTE_RUNTIME_H
+#ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_RUNTIME_H
+#define DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_RUNTIME_H
 
 #include <chrono>
 #include <cstddef>
 #include <memory>
 #include <string>
 
+#include "ChildCallSession.h"
 #include "PluginExecutionLimits.h"
 #include "PluginShutdown.h"
 #include "RuntimeActivity.h"
 #include "RuntimeAdmission.h"
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionOutcome.h"
+#include "contracts/ExecutionState.h"
 #include "contracts/PluginRegistration.h"
-#include "plugins/framework/api/PluginExecutor.h"
+#include "plugins/framework/api/Plugin.h"
 #include "transport/TaskExecution.h"
 
 namespace dcp::plugin {
 
-enum class ComputeRuntimeState
+enum class ExecutionRuntimeState
 {
     kRunning,
     kFaulted,
@@ -32,9 +34,9 @@ enum class ComputeRuntimeState
 };
 
 /** @brief 同一同步边界内取得的槽位、排队输入和状态；running 包含尚未排空的完成回调。 */
-struct ComputeRuntimeSnapshot
+struct ExecutionRuntimeSnapshot
 {
-    ComputeRuntimeState state;
+    ExecutionRuntimeState state;
     std::size_t running;
     std::size_t queued;
     std::size_t queuedSize;  ///< 排队正文占用容量，单位字节。
@@ -42,9 +44,14 @@ struct ComputeRuntimeSnapshot
     std::size_t rejectedInputs = 0;
     std::size_t rejectedResults = 0;
     std::string recentError;
+    std::size_t liveSessions = 0;
+    std::size_t waiting = 0;
+    std::size_t resumeQueued = 0;
+    std::size_t inputSize = 0;
+    std::size_t active = 0;
 };
 
-struct ComputeRuntimeOptions : PluginExecutionLimits
+struct ExecutionRuntimeOptions : PluginExecutionLimits
 {
     std::string instanceId;
     std::size_t allowedThreads = 1;
@@ -52,23 +59,30 @@ struct ComputeRuntimeOptions : PluginExecutionLimits
     std::chrono::milliseconds executionTimeout{120000};
     std::chrono::milliseconds shutdownTimeout{5000};
     std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
-    /// 与 Workflow 共用；未装配时创建本实例自己的 maxRunning 容量。
+    /// 仅供独立机制消费者装配本地额度；正式宿主使用执行节点的原子双层许可。
     std::shared_ptr<RuntimeActivity> activity;
     /// 实例唯一会话/持有输入准入；包括独立机制消费者在内均须显式装配。
     std::shared_ptr<RuntimeAdmission> admission;
+    ChildCallOptions children;
+    std::function<execution_contract::ExecutionActivityResult(const execution_contract::ExecutionActivityRequest&)>
+        acquireActivity;
+    std::function<execution_contract::ExecutionActivityResult(const execution_contract::ExecutionActivityRequest&)>
+        queryActivity;
+    std::function<execution_contract::ExecutionActivityResult(const execution_contract::ExecutionActivityRequest&)>
+        releaseActivity;
 };
 
 /** @brief 拥有排队输入、实际执行和完成责任；超时回包不释放真实执行槽 */
-class ComputeRuntime final
+class ExecutionRuntime final
 {
 public:
     using Outcome = ExecutorOutcome;
 
-    ComputeRuntime(std::shared_ptr<PluginExecutor> executor, ComputeRuntimeOptions options);
-    ~ComputeRuntime();
+    ExecutionRuntime(std::shared_ptr<Plugin> executor, ExecutionRuntimeOptions options);
+    ~ExecutionRuntime();
 
-    ComputeRuntime(const ComputeRuntime&) = delete;
-    ComputeRuntime& operator=(const ComputeRuntime&) = delete;
+    ExecutionRuntime(const ExecutionRuntime&) = delete;
+    ExecutionRuntime& operator=(const ExecutionRuntime&) = delete;
 
     /** @brief 接纳或立即拒绝计算，不等待执行槽及算法结果 */
     void CalculateAsync(PluginExecutionTask request, ExecutorDone done);
@@ -78,7 +92,7 @@ public:
      * 完成允许同步发生，不能在回调中等待自身排空或销毁当前 Runtime。
      */
     void CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done);
-    ComputeRuntimeSnapshot Snapshot() const;
+    ExecutionRuntimeSnapshot Snapshot() const;
     const PluginExecutionLimits& Limits() const noexcept;
     /** @brief 关闭新准入并请求结束排队及运行调用；不等待算法、通知捕获或退出报告释放。
      * 重复请求沿用共享停止信号的首次绝对期限，不延长等待预算。
@@ -95,7 +109,7 @@ public:
      * 超期请求仍保活实际执行资源；调用方借用的依赖须覆盖真实尾部，不能因本方法返回而提前销毁。
      */
     void Stop();
-    ComputeRuntimeState State() const;
+    ExecutionRuntimeState State() const;
     const std::string& InstanceId() const noexcept;
 
 private:
@@ -105,4 +119,4 @@ private:
 
 }  // namespace dcp::plugin
 
-#endif  // DCP_PLUGINS_FRAMEWORK_EXECUTION_COMPUTE_RUNTIME_H
+#endif  // DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_RUNTIME_H

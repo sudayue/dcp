@@ -13,7 +13,7 @@
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "node_control_v12.pb.h"
+#include "node_control_v13.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -46,7 +46,7 @@ struct NodeControlClient::Impl
         if (channel.Init(options.controlEndpoint.c_str(), &channelOptions) != 0) {
             return false;
         }
-        stub = std::make_unique<node::v12::NodeControlService_Stub>(&channel);
+        stub = std::make_unique<node::v13::NodeControlService_Stub>(&channel);
         return true;
     }
 
@@ -55,12 +55,12 @@ struct NodeControlClient::Impl
         if (!InitChannel()) {
             return std::nullopt;
         }
-        node::v12::RegisterWorkerRequest request;
+        node::v13::RegisterWorkerRequest request;
 
         request.set_endpoint(identity.endpoint);
         request.set_instance_id(identity.instanceId);
         request.set_capacity(capacity);
-        node::v12::RegisterWorkerResponse response;
+        node::v13::RegisterWorkerResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(options.rpcTimeout);
         controller.set_max_retry(0);
@@ -74,11 +74,11 @@ struct NodeControlClient::Impl
 
     bool Heartbeat(const NodeSessionIdentity& identity)
     {
-        node::v12::WorkerHeartbeatRequest request;
+        node::v13::WorkerHeartbeatRequest request;
 
         request.set_endpoint(identity.endpoint);
         request.set_instance_id(identity.instanceId);
-        node::v12::WorkerHeartbeatResponse response;
+        node::v13::WorkerHeartbeatResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(options.rpcTimeout);
         controller.set_max_retry(0);
@@ -88,15 +88,15 @@ struct NodeControlClient::Impl
 
     bool Report(const NodePluginReport& report)
     {
-        node::v12::ReportPluginsRequest request;
+        node::v13::ReportPluginsRequest request;
 
         request.set_endpoint(report.session.endpoint);
         request.set_instance_id(report.session.instanceId);
         request.set_report_sequence(report.reportSequence);
         for (const auto& instance : report.instances) {
-            protocol::v12::WriteInstanceAdvertisement(instance, request.add_plugins());
+            protocol::v13::WriteInstanceAdvertisement(instance, request.add_plugins());
         }
-        node::v12::ReportPluginsResponse response;
+        node::v13::ReportPluginsResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(options.rpcTimeout);
         controller.set_max_retry(0);
@@ -106,7 +106,7 @@ struct NodeControlClient::Impl
 
     NodeControlClientOptions options;
     brpc::Channel channel;
-    std::unique_ptr<node::v12::NodeControlService_Stub> stub;
+    std::unique_ptr<node::v13::NodeControlService_Stub> stub;
 };
 
 NodeControlClient::NodeControlClient(NodeControlClientOptions options)

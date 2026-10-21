@@ -24,10 +24,10 @@ DCP 使用 C++17、CMake 3.16+、Ninja、Conan 2、brpc、protobuf、gflags、ya
 版本以 `VERSION` 为准，依赖以 `conanfile.py` 和 `cmake/DcpDependencies.cmake` 为准。
 
 ```text
-Client --HTTP v4--> Platform(control) --PublishTask v12--> Platform(execution) --ExecuteTask v12--> Plugin Process
-Platform(execution) <--Claim/Report v12-- Plugin Process
-Client --HTTP v4--> Platform(combined) --ExecuteTask v12--> Plugin Process
-Platform(combined) <--Claim/Report v12-- Plugin Process
+Client --HTTP v4--> Platform(control) --PublishTask v13--> Platform(execution) --ExecuteTask v13--> Plugin Process
+Platform(execution) <--Claim/Activity/Report v13-- Plugin Process
+Client --HTTP v4--> Platform(combined) --ExecuteTask v13--> Plugin Process
+Platform(combined) <--Claim/Activity/Report v13-- Plugin Process
 ```
 
 | 位置 | 职责与阅读入口 |
@@ -41,8 +41,8 @@ Platform(combined) <--Claim/Report v12-- Plugin Process
 | `src/infra/storage/`、`payload/` | 文件事务与读取权、纯正文载荷及完整接收 |
 | `src/transport/` | 公共执行 codec、任务通信与请求保活 |
 | `src/contracts/` | Platform 与插件共同遵循的业务值合同，不管理运行生命周期 |
-| `src/contracts/protocol/` | 跨 Platform/插件的公共 v12 线上合同（独立生成目标） |
-| `src/plugins/framework/` | 作者接口、统一执行、Compute/Workflow、登记与进程装配 |
+| `src/contracts/protocol/` | 跨 Platform/插件的公共 v13 线上合同（独立生成目标） |
+| `src/plugins/framework/` | 作者接口、统一执行及子调用、登记与进程装配 |
 | `src/plugins/FastAcoustic/`、`model/` | 两个正式独立插件进程及具体加载器 |
 | `src/infra/` | 配置、日志、身份和网络基础工具 |
 | `test/` | 模块级 unit/integration/system、脚本合同测试和性能探针 |
@@ -80,7 +80,7 @@ Platform(combined) <--Claim/Report v12-- Plugin Process
 - `plugin_id` 是逻辑实现身份，`version + operation/encoding` 确定执行选择，
   `instance_id` 是一次进程实例身份，`instance_name` 仅用于运维展示。
   旧实例的延迟回调不得修改同 endpoint 上的新实例。
-- `PluginDirectory` 是执行节点实时实例/租约/路由的权威；受管`platform_runtime_v11.db`仅是单向运维投影。
+- `PluginDirectory` 是执行节点实时实例/租约/路由的权威；受管`platform_runtime_v12.db`仅是单向运维投影。
   Schema 12 `plugin.db` 的静态身份访问集中在 `PluginIdentityResolver`，不得用运维投影参与调度。
 - CMake 使用目标级依赖和告警；手写目标保持 `dcp::warnings`，不得全局关闭 `-Werror`。
   生成 Proto 的豁免只作用于生成目标。目标平台以 `CMAKE_SYSTEM_PROCESSOR` 为准，支持 x86_64/aarch64。

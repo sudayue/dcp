@@ -1,6 +1,6 @@
 # 插件任务交付
 
-本目录由 `dcp_plugin_rpc` 提供正式 v12 任务交付、取消和状态查询协议。
+本目录由 `dcp_plugin_rpc` 提供正式 v13 任务交付、取消和状态查询协议。
 PluginTaskDelivery 先保留运行资源并完整接收输入，再领取一次执行权；结果沿同一流发送，
 有限结果确认恢复只查询原任务，不重发正文、不重执行算法。
 PrepareTask 已核对并持有本次完整操作；Delivery 使用 Task::Contract 的冻结流投影，

@@ -6,8 +6,10 @@
 #include <string_view>
 
 #include "PluginExecutionConfig.h"
+#include "PluginExecutionContext.h"
 
 namespace dcp::plugin {
+using ExecutionRequest = execution_contract::ExecutionRequest;
 /** @brief 一代插件实体，集中拥有发布属性、业务实现及作者资源。
  * 派生类构造只建立安全属性；后台资源由 InitializeResources 创建，失败也须允许按期限排空。
  * 运行机制与本实体共享生命周期，业务返回、完成通知和资源排空分别确认。
@@ -16,6 +18,8 @@ class Plugin
 {
 public:
     virtual ~Plugin() = default;
+    /** @brief 执行已授权操作；上下文及请求只借用到返回，子调用等待由宿主管理。 */
+    virtual ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) = 0;
     Plugin(const Plugin&) = delete;
     Plugin& operator=(const Plugin&) = delete;
     Plugin(Plugin&&) = delete;

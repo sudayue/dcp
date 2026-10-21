@@ -17,14 +17,14 @@
 namespace dcp {
 bool TaskControlRpc::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
 {
-    if (server.AddService(static_cast<task::v12::TaskControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (server.AddService(static_cast<task::v13::TaskControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         return false;
     }
     return !registerSharedTaskServices ||
-           (server.AddService(static_cast<workflow::v12::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+           (server.AddService(static_cast<workflow::v13::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                 0 &&
             server.AddService(
-                static_cast<execution::v12::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<execution::v13::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) == 0);
 }
 
@@ -50,8 +50,8 @@ bool TaskControlRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
     return m_relay.WaitDrained(timeout);
 }
 void TaskControlRpc::InvokeChildStream(
-    google::protobuf::RpcController* controller, const workflow::v12::ChildTaskHeader* request,
-    workflow::v12::ChildTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const workflow::v13::ChildTaskHeader* request,
+    workflow::v13::ChildTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -81,7 +81,7 @@ void TaskControlRpc::InvokeChildStream(
                 return;
             }
         }
-        protocol::v12::WriteExecutionError(
+        protocol::v13::WriteExecutionError(
             std::get<execution_contract::ExecutionFailure>(report.value), std::move(report.message),
             response->mutable_error()
         );
@@ -93,7 +93,7 @@ void TaskControlRpc::InvokeChildStream(
             return;
         }
         std::string error;
-        auto metadata = protocol::v12::ReadChildMetadata(*request, receivedAt, error);
+        auto metadata = protocol::v13::ReadChildMetadata(*request, receivedAt, error);
         if (!metadata) {
             reject(failure(execution_contract::ExecutionCode::kInvalidArgument, std::move(error)));
             return;
@@ -136,8 +136,8 @@ void TaskControlRpc::InvokeChildStream(
         response->mutable_selected()->mutable_target()->set_plugin_id(contract.selection.release.pluginId);
         response->mutable_selected()->mutable_target()->set_exact_version(contract.selection.release.version);
         response->mutable_selected()->mutable_target()->set_operation(contract.selection.operation);
-        response->mutable_selected()->set_input_encoding(protocol::v12::WritePayloadEncoding(contract.inputEncoding));
-        response->mutable_selected()->set_output_encoding(protocol::v12::WritePayloadEncoding(contract.outputEncoding));
+        response->mutable_selected()->set_input_encoding(protocol::v13::WritePayloadEncoding(contract.inputEncoding));
+        response->mutable_selected()->set_output_encoding(protocol::v13::WritePayloadEncoding(contract.outputEncoding));
         response->mutable_selected()->set_plugin_instance_id(contract.pluginInstanceId);
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    contract.request.deadline - TaskTimePoint::clock::now()
@@ -155,8 +155,8 @@ void TaskControlRpc::InvokeChildStream(
 }
 
 void TaskControlRpc::ConfirmTaskBinding(
-    google::protobuf::RpcController* controller, const task::v12::TaskAssignment* request,
-    task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v13::TaskAssignment* request,
+    task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -164,13 +164,13 @@ void TaskControlRpc::ConfirmTaskBinding(
     try {
         const auto receivedAt = TaskTimePoint::clock::now();
         const auto reject = [response](execution_contract::ExecutionOutcome failure) {
-            protocol::v12::WriteExecutionError(
+            protocol::v13::WriteExecutionError(
                 std::get<execution_contract::ExecutionFailure>(failure.value), std::move(failure.message),
                 response->mutable_error()
             );
         };
         std::string error;
-        auto metadata = request ? protocol::v12::ReadAssignment(*request, error) : std::nullopt;
+        auto metadata = request ? protocol::v13::ReadAssignment(*request, error) : std::nullopt;
         if (!metadata) {
             reject(execution_contract::ExecutionOutcome::Failed(
                 execution_contract::ExecutionCode::kInvalidArgument, "任务确认元数据非法：" + error
@@ -206,13 +206,13 @@ void TaskControlRpc::ConfirmTaskBinding(
 }
 
 void TaskControlRpc::ReportExecutionState(
-    google::protobuf::RpcController*, const execution::v12::ExecutionStateReport* request,
-    execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v13::ExecutionStateReport* request,
+    execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
-    const auto state = request ? protocol::v12::ReadExecutionState(request->state()) : std::nullopt;
+    const auto state = request ? protocol::v13::ReadExecutionState(request->state()) : std::nullopt;
     if (!state || request->reporter_instance_id().empty() || request->expected_instance_id() != m_controlInstanceId) {
         return;
     }
@@ -220,8 +220,8 @@ void TaskControlRpc::ReportExecutionState(
 }
 
 void TaskControlRpc::CancelChild(
-    google::protobuf::RpcController*, const workflow::v12::CancelChildRequest* request,
-    execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const workflow::v13::CancelChildRequest* request,
+    execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);

@@ -113,7 +113,7 @@ def run(args):
         control_endpoint = f"127.0.0.1:{control}"
         descriptor = json.loads(checked([plugin, "--inspect"], root))
         assert descriptor["plugin_id"] == "dcp.acoustic" and "package_digest" not in descriptor
-        assert descriptor["operations"] == [{"name": OPERATION, "kind": "Compute",
+        assert descriptor["operations"] == [{"name": OPERATION,
                                              "input_encoding": "json", "output_encoding": "binary"}]
         database = root / "plugin.db"
         with sqlite3.connect(database) as connection:

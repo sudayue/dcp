@@ -31,7 +31,6 @@ using plugin::ExecutorOutcome;
 using plugin::InputSnapshotWriter;
 using plugin::JsonInputError;
 using plugin::PluginExecutionContext;
-using plugin::PluginExecutor;
 
 constexpr std::string_view kOperation = "calculate";
 constexpr std::size_t kMaxInputBytes = 60 * 1024 * 1024;
@@ -287,7 +286,7 @@ PluginContract MakeContract()
 {
     return {
         {"dcp.acoustic", DCP_FAST_ACOUSTIC_PLUGIN_VERSION},
-        {{std::string(kOperation), PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute}}
+        {{std::string(kOperation), PayloadEncoding::kJson, PayloadEncoding::kBinary}}
     };
 }
 

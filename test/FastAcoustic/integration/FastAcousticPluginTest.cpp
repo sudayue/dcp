@@ -27,8 +27,9 @@
 #include "FastAcoustic.h"
 #include "FastAcousticPlugin.h"
 #include "ThreadPool.h"
+#include "plugins/framework/PluginTestFixture.h"
 #include "plugins/framework/api/PluginExecutionConfig.h"
-#include "plugins/framework/api/WorkflowContext.h"
+#include "plugins/framework/api/PluginExecutionContext.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "support/ExecutionFixture.h"
 #include "support/ScopeExit.h"
@@ -90,6 +91,7 @@ protected:
     void BuildRuntime()
     {
         plugin::PluginRuntimeOptions options;
+        plugin::test_fixture::ConfigureActivity(options);
         options.shutdown = std::make_shared<plugin::PluginShutdown>();
         options.configuration.instanceId = test::kTestInstanceId;
         options.configuration.execution = ExecutionConfiguration();
@@ -168,7 +170,6 @@ TEST_F(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
     ASSERT_EQ(descriptor.operations.size(), 1);
     const auto& operation = descriptor.operations.front();
     EXPECT_EQ(operation.name, "calculate");
-    EXPECT_EQ(operation.kind, PluginOperationKind::kCompute);
     EXPECT_EQ(operation.inputEncoding, PayloadEncoding::kJson);
     EXPECT_EQ(operation.outputEncoding, PayloadEncoding::kBinary);
     EXPECT_EQ(m_plugin->PublishedLimits().maxActiveExecutions, 1);
@@ -214,7 +215,7 @@ TEST_F(FastAcousticPluginTest, RuntimeOwnsOperationAndFixedInputCapacityChecks)
     ASSERT_TRUE(std::holds_alternative<TaskOutcome>(oversized));
     EXPECT_EQ(std::get<TaskOutcome>(oversized).Code(), ExecutionCode::kUnavailable);
     EXPECT_TRUE(std::get<TaskOutcome>(oversized).WasNotStarted());
-    EXPECT_EQ(m_runtime->Snapshot().compute.running, 0U);
+    EXPECT_EQ(m_runtime->Snapshot().execution.running, 0U);
 
     const auto body = ReadFixture().dump();
     auto prepared = m_runtime->PrepareTask(Metadata("calculate"), body.size(), deadline);
@@ -434,7 +435,6 @@ TEST_F(FastAcousticPluginTest, LogsMonotonicStagesAndRequestIdentity)
 
 TEST_F(FastAcousticPluginTest, EntityDefersResourceInitializationAndRejectsInvalidDeployment)
 {
-    EXPECT_EQ(dynamic_cast<plugin::PluginWorkflowExecutor*>(static_cast<plugin::Plugin*>(m_plugin.get())), nullptr);
     for (const auto threads : {0U, 9U}) {
         EXPECT_THROW(FastAcousticPlugin((Configuration{threads, m_directory})), std::invalid_argument);
     }

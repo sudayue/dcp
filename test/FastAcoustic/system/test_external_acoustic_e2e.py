@@ -29,7 +29,7 @@ def run(args):
     descriptor = root / "descriptor.json"
     descriptor.write_text(checked([plugin, "--inspect"], root))
     description = json.loads(descriptor.read_text())
-    assert description["operations"] == [{"name": "calculate", "kind": "Compute",
+    assert description["operations"] == [{"name": "calculate",
                                            "input_encoding": "json", "output_encoding": "binary"}]
     checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register",
              "--database", database, "--descriptor", descriptor], root)

@@ -30,7 +30,7 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/api/PluginExecutor.h"
+#include "plugins/framework/api/Plugin.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginRegistrationTestSupport.h"
@@ -244,7 +244,7 @@ struct EchoGate
     std::string lastOperation;
     std::atomic<int> calls{0};
 };
-class HttpEchoPlugin final : public plugin::Plugin, public plugin::PluginExecutor
+class HttpEchoPlugin final : public plugin::Plugin
 {
 public:
     HttpEchoPlugin(PluginAdvertisement publication, std::shared_ptr<EchoGate> gate)
@@ -316,7 +316,7 @@ protected:
         m_client = std::make_unique<dcp::test::HttpClient>("127.0.0.1", masterOptions.httpPort);
         m_descriptor = test::MakeJobDescriptor();
         m_descriptor.contract.operations = m_operations;
-        m_descriptor.publishedLimits = {1, 0, 0, 2 * 1024 * 1024, 2 * 1024 * 1024};
+        m_descriptor.publishedLimits = m_publishedLimits;
         plugin::PluginProcessOptions pluginOptions;
         pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         pluginOptions.advertiseEndpoint = pluginOptions.listenEndpoint;
@@ -389,7 +389,7 @@ protected:
             const auto response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
             if (response.response && response.response->statusCode == 200) {
                 const auto tasks = Json::parse(response.response->body).at("tasks");
-                if (tasks.at("records") == 0 && tasks.at("compute_invocations") == 0) {
+                if (tasks.at("records") == 0 && tasks.at("active_calls") == 0) {
                     return true;
                 }
             }
@@ -445,6 +445,7 @@ protected:
     std::size_t m_httpPayloadMaxLength = 2 * 1024 * 1024;
     std::size_t m_httpBodyBudget = 256 * 1024 * 1024;
     std::chrono::milliseconds m_invocationTimeout{120000};
+    PluginPublishedLimits m_publishedLimits{1, 0, 0, 2 * 1024 * 1024, 2 * 1024 * 1024};
     std::string m_workerEndpoint;
     std::filesystem::path m_directory;
     PluginAdvertisement m_descriptor;
@@ -467,6 +468,9 @@ protected:
     {
         m_httpPayloadMaxLength = 5;
         m_httpBodyBudget = 5;
+        // 第二根任务验证 HTTP 预算已归还，需显式容纳其输入等待首个业务执行退出。
+        m_publishedLimits.maxQueuedTasks = 1;
+        m_publishedLimits.maxQueuedInputBytes = 5;
         PlatformHttpServiceTest::SetUp();
     }
 };
@@ -510,7 +514,7 @@ TEST_F(PlatformHttpInputBudgetTest, JobInputTransferReturnsHttpBudgetBeforeRootI
     EXPECT_NE(firstResponse.find(" 200 "), std::string::npos) << firstResponse;
     EXPECT_EQ(RawHttpUpload::ResponseBody(firstResponse), "block");
     const auto secondResponse = second.ReadResponse();
-    EXPECT_NE(secondResponse.find(" 502 "), std::string::npos) << secondResponse;
+    ASSERT_NE(secondResponse.find(" 502 "), std::string::npos) << secondResponse;
     const auto failure = Json::parse(RawHttpUpload::ResponseBody(secondResponse));
     EXPECT_EQ(failure.at("error").at("code"), "execution_failed");
     EXPECT_EQ(failure.at("error").at("external_code"), 17);

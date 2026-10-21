@@ -7,12 +7,15 @@ namespace dcp::plugin {
 TaskRpcBinding BindPluginTaskRpc()
 {
     TaskRpcBinding binding;
-    binding.claimExecution = task::v12::PluginTaskService::descriptor()->FindMethodByName("ClaimExecution");
+    binding.claimExecution = task::v13::PluginTaskService::descriptor()->FindMethodByName("ClaimExecution");
     binding.reportExecutionState =
-        execution::v12::ExecutionReportService::descriptor()->FindMethodByName("ReportExecutionState");
-    binding.cancelChild = workflow::v12::WorkflowService::descriptor()->FindMethodByName("CancelChild");
-    binding.invokeChildStream = workflow::v12::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
-    binding.queryTaskDelivery = task::v12::PluginTaskService::descriptor()->FindMethodByName("QueryTaskDelivery");
+        execution::v13::ExecutionReportService::descriptor()->FindMethodByName("ReportExecutionState");
+    binding.cancelChild = workflow::v13::WorkflowService::descriptor()->FindMethodByName("CancelChild");
+    binding.invokeChildStream = workflow::v13::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
+    binding.queryTaskDelivery = task::v13::PluginTaskService::descriptor()->FindMethodByName("QueryTaskDelivery");
+    binding.acquireActivity = task::v13::PluginTaskService::descriptor()->FindMethodByName("AcquireExecutionActivity");
+    binding.queryActivity = task::v13::PluginTaskService::descriptor()->FindMethodByName("QueryExecutionActivity");
+    binding.releaseActivity = task::v13::PluginTaskService::descriptor()->FindMethodByName("ReleaseExecutionActivity");
     return binding;
 }
 }  // namespace dcp::plugin

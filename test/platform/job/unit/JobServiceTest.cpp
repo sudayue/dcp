@@ -108,7 +108,8 @@ protected:
         NodeServiceOptions workerOptions;
         workerOptions.heartbeatTimeout = 10s;
         m_workers = std::make_unique<NodeService>(workerOptions);
-        ASSERT_TRUE(m_workers->RegisterNode(m_session.endpoint, m_session.instanceId, 64, 1).accepted);
+        // 目录只预留存活会话；本夹具用单会话容量验证 Job 等待真实容量归还。
+        ASSERT_TRUE(m_workers->RegisterNode(m_session.endpoint, m_session.instanceId, 1).accepted);
         Report({test::MakeJobDescriptor()});
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kWorkers) << "故意中断夹具装配";
         TaskExecutionPort port;

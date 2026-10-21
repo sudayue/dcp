@@ -1,5 +1,5 @@
 /** @file ModelMain.cpp
- * @brief 外部 Model 包的正式 v12 插件进程入口。
+ * @brief 外部 Model 包的正式 v13 插件进程入口。
  */
 #include <cstddef>
 #include <cstdint>
@@ -172,7 +172,7 @@ int Run()
 
 int main(int argc, char** argv)
 {
-    gflags::SetUsageMessage("外部 Model v12 插件：从包元数据匹配静态目录身份，再 inspect、verify 或启动服务。");
+    gflags::SetUsageMessage("外部 Model v13 插件：从包元数据匹配静态目录身份，再 inspect、verify 或启动服务。");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
     try {
         return Run();

@@ -13,10 +13,10 @@ class Controller;
 }
 namespace dcp {
 class TaskStream;
-namespace task::v12 {
+namespace task::v13 {
 class TaskAssignment;
 class BoundTaskResponse;
-}  // namespace task::v12
+}  // namespace task::v13
 namespace plugin {
 class PluginRuntime;
 class PluginShutdown;
@@ -60,7 +60,7 @@ public:
      * 不保存 Controller 或 response 的指针，角色捕获覆盖实际通信尾部。
      */
     void ExecuteTask(
-        brpc::Controller& controller, const task::v12::TaskAssignment& request, task::v12::BoundTaskResponse& response
+        brpc::Controller& controller, const task::v13::TaskAssignment& request, task::v13::BoundTaskResponse& response
     );
     /** @brief 停止接纳新任务；既有结果确认继续运行至实际尾部结束。 */
     void CloseAdmission();

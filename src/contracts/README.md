@@ -41,7 +41,7 @@ ExecutionRequest 的 inputData 及 ExecutionSuccess 的 resultEncoding/resultDat
 PluginVersion 维护简写、预发布及构建标记的语义排序。
 requestId 由 DCP 生成，内部按不透明值关联；RPC 入站只检查必填和 128 字节上限，不再逐字节扫描字符格式。
 PluginOperation 唯一维护 inputEncoding/outputEncoding，缺失与未知编码拒绝；Payload 不拥有编码。
-operation.kind 选择 Compute/Workflow；注册操作均允许根调用和 Workflow 子调用，跨插件调用无需依赖授权。
+操作统一通过插件实体的 Execute 执行；注册操作均允许根调用和合法父任务的子调用，跨插件调用无需依赖授权。
 实例 enabledOperations 单独维护实际启用能力；不提供调用的业务步骤保留为未注册的内部实现。
 PluginSelection 只保存完整发布与操作。最高在线发布的冻结映射及 PreparedRootCall 属于 Platform，
 公共调用不携带任务树策略；HTTP 准备到树接纳使用同一份映射。
@@ -61,12 +61,12 @@ ExecutionReceipt、ExecutionFailure、TaskDelivered 和 TaskReport 的完整相�
 
 新发布/注册值中的 *Bytes 明确使用字节，maxQueuedTasks 使用任务数量；调用合同既有 inputSize、
 maxInputSize 和 maxResultSize 同样使用字节。线上 remaining_timeout 使用毫秒，由协议适配器从本地
-绝对期限计算；公共调用不保存逐次时长。v12 现有 definition.limits 继续映射发布部署上限，
+绝对期限计算；公共调用不保存逐次时长。v13 的 definition.limits 继续映射发布部署上限，
 enabled_operations 映射完整启用项的名称和实际字节预算，max_running 映射实例实际活动容量。
-编码不改变线上字段、版本或顺序；解码在协议边界一次关联完整发布合同，随后业务直接消费完整启用项。
+解码在协议边界一次关联完整发布合同，随后业务直接消费完整启用项。
 
 所有值仍属于单一 dcp_execution_contract 目标，不依赖 payload、transport 或宿主实现。
-公共 Proto 在 protocol 按登记、任务执行、生命周期和 Workflow 独立生成 RPC v12；Codec 属于 transport，生成头不传播到插件作者接口。
+公共 Proto 在 protocol 按登记、任务执行、生命周期和子调用独立生成 RPC v13；Codec 属于 transport，生成头不传播到插件作者接口。
 不新增可安装 C++ SDK，不保留旧头文件或兼容别名。
 
 ExecutionFailure::Create 与 ConfirmNotStarted 集中维护失败码/执行事实的构造和冲突规则。
@@ -75,4 +75,7 @@ ExecutionOutcome、TaskReport、transport 的 TaskOutcome 和 framework 的 Exec
 
 合同与注册拆分为各自头和实现，调用和状态只有声明/值内联。唯一实现目标仍为 dcp_execution_contract，
 ExecutionCall 只依赖 PluginContract；ExecutionState 复用 ExecutionOutcome 的 ExecutionCode。
-没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。保留六个公共 Proto 文件，包与服务统一为 v12。
+没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。保留六个公共 Proto 文件，包与服务统一为 v13。
+
+ExecutionActivityRequest 将准确任务引用与非零递增序号关联，ExecutionActivityState 表达等待、取得或释放的许可事实。
+许可申请、查询和释放属于任务控制合同；单次执行权、活动许可和真实退出分别确认，不使用许可状态推断业务终态。

@@ -1,5 +1,5 @@
 /** @file RuntimeActivity.h
- * @brief 实例内 Compute 与 Workflow 共享的实际业务执行容量。
+ * @brief 运行时内部的有界清理容量，以及独立机制测试的本地业务容量。
  */
 #ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_RUNTIME_ACTIVITY_H
 #define DCP_PLUGINS_FRAMEWORK_EXECUTION_RUNTIME_ACTIVITY_H

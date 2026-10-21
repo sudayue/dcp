@@ -148,7 +148,6 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
     , m_admission(std::make_shared<RuntimeAdmission>(
           m_options.configuration.execution.maxLiveSessions, m_options.configuration.execution.maxRetainedInputBytes
       ))
-    , m_activity(std::make_shared<RuntimeActivity>(m_options.configuration.execution.maxActiveExecutions))
     , m_executions(std::make_shared<ExecutionTracker>())
 {
     if (!m_plugin || !m_options.shutdown) {
@@ -159,19 +158,15 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
     if (const auto error = m_plugin->ValidateConfiguration(execution)) {
         throw std::invalid_argument(*error);
     }
-    auto compute = std::dynamic_pointer_cast<PluginExecutor>(m_plugin);
-    auto workflow = std::dynamic_pointer_cast<PluginWorkflowExecutor>(m_plugin);
-    const bool enablesCompute = execution.Enables(PluginOperationKind::kCompute);
-    const bool enablesWorkflow = execution.Enables(PluginOperationKind::kWorkflow);
-    if ((!enablesCompute && !enablesWorkflow) || (enablesCompute && !compute) || (enablesWorkflow && !workflow)) {
-        throw std::invalid_argument("已启用操作缺少对应业务接口");
+    if (execution.operations.empty()) {
+        throw std::invalid_argument("插件至少启用一个操作");
     }
-    if (enablesWorkflow && (!m_options.invokeTask || !m_options.files)) {
-        throw std::invalid_argument("已启用 Workflow 缺少子调用端口或文件资源");
+    if (!m_options.acquireActivity || !m_options.queryActivity || !m_options.releaseActivity) {
+        throw std::invalid_argument("统一执行入口必须装配节点活动许可端口");
     }
     m_executions->SetExitReporter(std::move(m_options.reportExit));
-    if (enablesCompute) {
-        ComputeRuntimeOptions mechanism;
+    {
+        ExecutionRuntimeOptions mechanism;
         mechanism.instanceId = m_options.configuration.instanceId;
         mechanism.maxRunning = execution.maxActiveExecutions;
         mechanism.maxQueued = execution.maxQueuedTasks;
@@ -180,20 +175,15 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
         mechanism.executionTimeout = execution.executionTimeout;
         mechanism.shutdownTimeout = execution.shutdownTimeout;
         mechanism.shutdown = m_options.shutdown;
-        mechanism.activity = m_activity;
         mechanism.admission = m_admission;
-        m_compute = std::make_unique<ComputeRuntime>(std::move(compute), std::move(mechanism));
-    }
-    if (enablesWorkflow) {
-        WorkflowRuntimeOptions mechanism;
-        mechanism.maxCallInputSize = execution.maxCallInputBytes;
-        mechanism.maxCallWindow = execution.maxCallWindow;
-        mechanism.shutdownTimeout = execution.shutdownTimeout;
-        mechanism.shutdown = m_options.shutdown;
-        mechanism.admission = m_admission;
-        mechanism.files = m_options.files;
-        mechanism.invokeTask = std::move(m_options.invokeTask);
-        m_workflow = std::make_unique<WorkflowRuntime>(std::move(workflow), m_activity, std::move(mechanism));
+        mechanism.children.maxCallInputSize = execution.maxCallInputBytes;
+        mechanism.children.maxCallWindow = execution.maxCallWindow;
+        mechanism.children.files = m_options.files;
+        mechanism.children.invokeTask = std::move(m_options.invokeTask);
+        mechanism.acquireActivity = m_options.acquireActivity;
+        mechanism.queryActivity = m_options.queryActivity;
+        mechanism.releaseActivity = m_options.releaseActivity;
+        m_execution = std::make_unique<ExecutionRuntime>(m_plugin, std::move(mechanism));
     }
 }
 
@@ -345,11 +335,7 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
             return;
         }
         auto completion = [request](ExecutorOutcome result) { request->Complete(std::move(result)); };
-        if (request->operation.operation.kind == PluginOperationKind::kWorkflow) {
-            m_workflow->CalculateAsync(std::move(task), std::move(budget), std::move(completion));
-        } else {
-            m_compute->CalculateAsync(std::move(task), std::move(budget), std::move(completion));
-        }
+        m_execution->CalculateAsync(std::move(task), std::move(budget), std::move(completion));
     } catch (const std::exception& error) {
         request->Reject(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));
     } catch (...) {
@@ -360,8 +346,8 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
 bool PluginRuntime::Cancel(const std::string& taskId, ExecutionCode reason)
 {
     const bool accepted = m_executions->Cancel(taskId, reason);
-    if (accepted && m_compute) {
-        m_compute->Cancel(taskId, reason);
+    if (accepted && m_execution) {
+        m_execution->Cancel(taskId, reason);
     }
     return accepted;
 }
@@ -388,40 +374,31 @@ const std::string& PluginRuntime::InstanceName() const noexcept
 PluginRuntimeSnapshot PluginRuntime::Snapshot() const
 {
     PluginRuntimeSnapshot result;
-    if (m_compute) {
-        result.compute = m_compute->Snapshot();
-    }
-    if (m_workflow) {
-        result.workflow = m_workflow->Snapshot();
+    if (m_execution) {
+        result.execution = m_execution->Snapshot();
     }
     result.admission = m_admission->Snapshot();
     result.executions = m_executions->Snapshot();
     if (m_options.files) {
         result.payload = m_options.files->Snapshot();
     }
-    result.activity = m_activity->Active();
+    result.activity = result.execution.active;
     result.stopping = result.admission.stopping;
     return result;
 }
 void PluginRuntime::RequestStop()
 {
     m_admission->Close();
-    if (m_compute) {
-        m_compute->RequestStop();
-    }
-    if (m_workflow) {
-        m_workflow->RequestStop();
+    if (m_execution) {
+        m_execution->RequestStop();
     }
 }
 bool PluginRuntime::WaitStopped()
 {
     std::lock_guard<std::mutex> stopLock(m_stopMutex);
     bool clean = true;
-    if (m_workflow) {
-        clean = m_workflow->WaitStopped();
-    }
-    if (m_compute) {
-        clean = m_compute->WaitStopped() && clean;
+    if (m_execution) {
+        clean = m_execution->WaitStopped() && clean;
     }
     const auto deadline = m_options.shutdown->Deadline();
     clean = m_drain.WaitUntil(deadline) && clean;

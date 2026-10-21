@@ -4,7 +4,7 @@ TaskExecution 是不依赖 brpc/protobuf 的任务交付接口，TaskRequest 拥
 它通过独立目标 dcp_task_runtime 供计算运行时和 JobRegistry 使用，不将本地文件句柄引入 contracts。
 TaskStream 实现有界输入推送、结果回传和完整接收确认，TaskRelay 按块双向中转并传播背压。
 根任务通过 PublishTask 交给执行节点，再由执行节点调用插件 ExecuteTask 直接交付。
-子调用使用 InvokeChildStream，父节点/控制端逐块中转；公共及内部服务统一使用 RPC v12。
+子调用使用 InvokeChildStream，父节点/控制端逐块中转；公共及内部服务统一使用 RPC v13。
 正式宿主和父结果槽保有完整输入/结果；旧领取与反向正文连接已移除。
 
 TaskStreamRequest 保存 requestId、本地输入长度缓存、接收上限、已选实例固定结果上限和本地绝对 deadline；
@@ -66,11 +66,14 @@ handshakeFailure 属于 SourceCallbacks，由拥有型握手单独持有；发�
 原报告一旦写出，不因随后关闭而再次分类；缺失 ACK 仅结束首次有限确认尾部，不再建立第二个通知窗口。
 握手拒绝仍保留原错误回复至对端处理或原截止时间，不与主动关闭混成同一阶段。
 
-ExecutionCodec 负责 contracts 普通值与公共 RPC v12 线上合同之间的字段转换和线上边界校验。
+ExecutionCodec 负责 contracts 普通值与公共 RPC v13 线上合同之间的字段转换和线上边界校验。
+
+TaskInvocationClient 的活动许可申请、查询和释放共享同一通信账本；申请响应丢失时查询原序号，
+不自动再次申请或重执行业务。CloseInvocations 关闭申请，仍保留许可查询、释放和退出报告，完整 Close 才关闭全部通信。
 WriteTaskReport 只转换已确认报告的字段和枚举，不重复扫描回执；流在发送前精确校对冻结合同，
 确认恢复复用该已确认快照，不为失败填充假成功合同。
 持有冻结合同的流在发送成功前校验发布、编码和准确实例；接收边界独立核对同一冻结合同。
-枚举编码显式映射并拒绝未知值，不能把非法值降为 Compute/未指定阶段。
+枚举编码显式映射并拒绝未知编码或阶段。
 结果报告只解码长度、身份、编码与有限诊断，不重复决定结果容量；流头及节点权威记录按固定实例配置校验。
 错误编解码共用失败码、执行事实和有界说明/诊断校验。三个读取结果使用明确 variant：
 ReadTaskReport 返回 TaskReport 或本地拒绝诊断；合法远端失败仍是报告，可以被完整接管，本地协议拒绝不发送 ACK。
@@ -94,7 +97,7 @@ ClaimExecution 响应丢失时查询原任务、插件和节点；仅线上状�
 允许继续同一已准备任务，领取及查询耗时从原期限扣除，不重发领取或新建计算。
 descriptor 来自进程生命周期稳定的生成协议；客户端固定发送方 UUID，每次调用显式提供绑定的接收方 UUID。
 
-插件的 PluginTaskRpcBinding 使用公共 PluginTaskService 的 ClaimExecution/QueryTaskDelivery、
+插件的 PluginTaskRpcBinding 使用公共 PluginTaskService 的 ClaimExecution/QueryTaskDelivery 及活动许可申请/查询/释放、
 WorkflowService 的 InvokeChildStream/CancelChild、ExecutionReportService 的 ReportExecutionState 和节点 UUID。
 Platform 的 TaskControlRpcBinding 使用内部 TaskControlService 的 ConfirmTaskBinding、公共 Workflow/Report 方法和控制 UUID。
 公共实现不包含平台内部协议或角色专用实现。

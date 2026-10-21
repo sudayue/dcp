@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <string>
 
-#include "task_control_v12.pb.h"
+#include "task_control_v13.pb.h"
 #include "task_lifecycle.pb.h"
 #include "transport/TaskStream.h"
 #include "workflow.pb.h"
@@ -15,9 +15,9 @@ class Server;
 namespace dcp {
 class TaskCoordinator;
 class TaskPublication;
-class TaskControlRpc final : public task::v12::TaskControlService,
-                             public workflow::v12::WorkflowService,
-                             public execution::v12::ExecutionReportService
+class TaskControlRpc final : public task::v13::TaskControlService,
+                             public workflow::v13::WorkflowService,
+                             public execution::v13::ExecutionReportService
 {
 public:
     /** @brief 注册功能服务，Server 不接管对象；combined 的共享功能由装配层统一注册。 */
@@ -28,8 +28,8 @@ public:
     );
     /** @brief 正文前完成父校验及子任务绑定，正文和结果逐块中转给直接调用者。 */
     void InvokeChildStream(
-        google::protobuf::RpcController* controller, const workflow::v12::ChildTaskHeader* request,
-        workflow::v12::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const workflow::v13::ChildTaskHeader* request,
+        workflow::v13::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override;
     void CloseStreams();
     bool WaitStreamsDrained(std::chrono::milliseconds timeout);
@@ -37,18 +37,18 @@ public:
      * 返回前运行 done；协议或业务异常由 controller 报告，借用资源不越过本次调用。
      */
     void ConfirmTaskBinding(
-        google::protobuf::RpcController* controller, const task::v12::TaskAssignment* request,
-        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v13::TaskAssignment* request,
+        task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override;
 
 private:
     void ReportExecutionState(
-        google::protobuf::RpcController* controller, const execution::v12::ExecutionStateReport* request,
-        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v13::ExecutionStateReport* request,
+        execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
     void CancelChild(
-        google::protobuf::RpcController* controller, const workflow::v12::CancelChildRequest* request,
-        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const workflow::v13::CancelChildRequest* request,
+        execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
 
     TaskCoordinator& m_tasks;

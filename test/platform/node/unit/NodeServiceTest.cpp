@@ -584,13 +584,13 @@ TEST_F(NodeServiceTest, CapacityNotificationsRunOutsideDirectoryLockAndCanBeDisc
         EXPECT_EQ(service.NodeCount(), 1U);
         ++notifications;
     });
-    ASSERT_TRUE(service.RegisterNode("worker-a", "instance-a", 64, 1).accepted);
+    ASSERT_TRUE(service.RegisterNode("worker-a", "instance-a", 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a")).accepted);
     const auto before = notifications.load();
     auto reservation = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reservation));
     EXPECT_EQ(notifications.load(), before);
-    EXPECT_EQ(std::get<ReserveFailure>(service.ReserveNode(Route("model/7"), 1)), ReserveFailure::kUnavailable);
+    EXPECT_EQ(std::get<ReserveFailure>(service.ReserveNode(Route("model/7"), 1)), ReserveFailure::kCapacity);
     reservation = ReserveFailure::kUnavailable;
     EXPECT_EQ(notifications.load(), before + 1);
     auto next = service.ReserveNode(Route("model/7"), 1);
@@ -603,11 +603,11 @@ TEST_F(NodeServiceTest, CapacityNotificationsRunOutsideDirectoryLockAndCanBeDisc
 TEST_F(NodeServiceTest, OldReservationReleaseNotifiesWithoutFreeingNewInstanceSlot)
 {
     NodeService service;
-    ASSERT_TRUE(service.RegisterNode("worker-a", "old", 1, 1).accepted);
+    ASSERT_TRUE(service.RegisterNode("worker-a", "old", 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "old")).accepted);
     auto old = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(old));
-    ASSERT_TRUE(service.RegisterNode("worker-a", "new", 1, 1).accepted);
+    ASSERT_TRUE(service.RegisterNode("worker-a", "new", 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "new")).accepted);
     auto current = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(current));

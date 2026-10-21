@@ -17,8 +17,9 @@
 
 #include <gtest/gtest.h>
 
+#include "../../framework/PluginTestFixture.h"
 #include "plugins/framework/api/PluginExecutionConfig.h"
-#include "plugins/framework/execution/ComputeRuntime.h"
+#include "plugins/framework/execution/ExecutionRuntime.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/model/ModelPlugin.h"
 #include "support/AsyncExecution.h"
@@ -35,9 +36,9 @@ ExecutorOutcome Execute(ModelPlugin& executor, std::string payload)
     return executor.Execute(test::MakePluginRequest(std::move(payload)), {});
 }
 
-ComputeRuntimeOptions ComputeOptions()
+ExecutionRuntimeOptions ComputeOptions()
 {
-    ComputeRuntimeOptions options;
+    ExecutionRuntimeOptions options;
     options.instanceId = test::kTestInstanceId;
     options.maxQueued = 1;
     options.admission = std::make_shared<RuntimeAdmission>(64, 64 * 1024 * 1024);
@@ -45,7 +46,7 @@ ComputeRuntimeOptions ComputeOptions()
     return options;
 }
 
-ExecutorOutcome Execute(ComputeRuntime& runtime, const EnabledOperation& operation, std::string payload)
+ExecutorOutcome Execute(ExecutionRuntime& runtime, const EnabledOperation& operation, std::string payload)
 {
     auto future = test::StartCalculate(
         runtime, PluginExecutionTask{"model-request", operation, payload::Payload(std::move(payload))}
@@ -190,7 +191,7 @@ TEST_F(ModelPluginTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageLif
     package->maxResultSize = 1;
     package.reset();
 
-    ComputeRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(std::move(executor), options);
     const auto result = Execute(runtime, operation, "{}");
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"echo":{}})");
@@ -324,7 +325,7 @@ TEST_F(ModelPluginTest, ComputeRejectsOversizedPayloadBeforeActualModelPlugin)
     const EnabledOperation operation{
         executor->Contract().operations.front(), package->maxPayloadSize, package->maxResultSize
     };
-    ComputeRuntime runtime(std::move(executor), ComputeOptions());
+    ExecutionRuntime runtime(std::move(executor), ComputeOptions());
 
     const auto result = Execute(runtime, operation, R"({"value":42})");
     EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kInvalidArgument);
@@ -383,6 +384,7 @@ TEST_F(ModelPluginTest, RuntimeRejectsUnsupportedOperationBeforeActualModelPlugi
     auto executor = CreateInitializedPlugin(*package, error);
     ASSERT_NE(executor, nullptr) << error;
     PluginRuntimeOptions options;
+    test_fixture::ConfigureActivity(options);
     options.shutdown = std::make_shared<PluginShutdown>();
     options.configuration.instanceId = test::kTestInstanceId;
     auto& execution = options.configuration.execution;
@@ -392,6 +394,7 @@ TEST_F(ModelPluginTest, RuntimeRejectsUnsupportedOperationBeforeActualModelPlugi
     execution.maxQueuedTasks = 0;
     execution.maxQueuedInputBytes = 0;
     execution.maxRetainedInputBytes = package->maxPayloadSize;
+    execution.maxCallInputBytes = package->maxPayloadSize;
     execution.executionTimeout = std::chrono::milliseconds(0);
     options.authorize = [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; };
     const auto release = executor->Contract().release;
@@ -406,7 +409,7 @@ TEST_F(ModelPluginTest, RuntimeRejectsUnsupportedOperationBeforeActualModelPlugi
     const auto& rejected = std::get<TaskOutcome>(prepared);
     EXPECT_EQ(rejected.Code(), execution_contract::ExecutionCode::kInvalidArgument);
     EXPECT_TRUE(rejected.WasNotStarted());
-    EXPECT_EQ(runtime.Snapshot().compute.running, 0U);
+    EXPECT_EQ(runtime.Snapshot().execution.running, 0U);
     runtime.RequestStop();
     EXPECT_TRUE(runtime.WaitStopped());
 }

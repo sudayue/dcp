@@ -47,7 +47,7 @@ struct ExecutionGate
     bool throwOnExecution = false;
 };
 
-class DeliveryExecutor final : public PluginExecutor
+class DeliveryExecutor final : public dcp::plugin::test_fixture::TestPlugin
 {
 public:
     DeliveryExecutor(std::shared_ptr<std::atomic<int>> calls, std::shared_ptr<ExecutionGate> gate)
@@ -108,6 +108,7 @@ protected:
         m_shutdown = std::make_shared<PluginShutdown>();
         m_node->maxResultSize = resultLimit;
         PluginRuntimeOptions runtime;
+        test_fixture::ConfigureActivity(runtime);
         runtime.configuration.execution = test_fixture::Configuration(m_descriptor);
         runtime.configuration.instanceId = m_instance;
         runtime.configuration.instanceName = "直接交付测试";
@@ -115,6 +116,7 @@ protected:
         runtime.configuration.execution.maxLiveSessions = 2;
         runtime.configuration.execution.operations.front().maxResultBytes = resultLimit;
         runtime.configuration.execution.maxRetainedInputBytes = 8 * payload::kChunkBytes;
+        runtime.configuration.execution.maxCallInputBytes = runtime.configuration.execution.maxRetainedInputBytes;
         runtime.shutdown = m_shutdown;
         runtime.authorize = [client = m_client](
                                 const execution_contract::ExecutionReference& reference, auto& deadline
@@ -229,7 +231,7 @@ protected:
         TaskStreamSourceCallbacks callbacks;
         callbacks.complete = [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); };
         m_sourceStreams->Invoke(
-            m_channel, *task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
+            m_channel, *task::v13::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
             std::move(execution), std::move(contract), std::move(callbacks)
         );
         return result;
@@ -547,16 +549,16 @@ TEST_F(PluginTaskDeliveryTest, OrdinaryRpcWithoutBodyStreamCannotReserveOrExecut
     const auto taskId = GenerateUuidV4();
     assignment.binding = {taskId, taskId, GenerateUuidV4(), m_node->instanceId, m_instance};
     assignment.requestId = GenerateUuidV4();
-    task::v12::TaskAssignment request;
-    protocol::v12::WriteAssignment(assignment, Clock::now() + 1s, &request);
-    task::v12::BoundTaskResponse response;
+    task::v13::TaskAssignment request;
+    protocol::v13::WriteAssignment(assignment, Clock::now() + 1s, &request);
+    task::v13::BoundTaskResponse response;
     brpc::Controller controller;
-    task::v12::PluginExecutionService_Stub stub(m_channel.get());
+    task::v13::PluginExecutionService_Stub stub(m_channel.get());
     stub.ExecuteTask(&controller, &request, &response, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
     ASSERT_TRUE(response.has_error());
-    EXPECT_EQ(response.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
-    EXPECT_EQ(response.error().fact(), execution::v12::ExecutionError::NOT_STARTED);
+    EXPECT_EQ(response.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(response.error().fact(), execution::v13::ExecutionError::NOT_STARTED);
     EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 0U);
     EXPECT_EQ(m_delivery->Snapshot().liveTransfers, 0U);
     EXPECT_EQ(m_calls->load(), 0);
@@ -653,10 +655,10 @@ TEST_F(PluginTaskDeliveryTest, DeadlineClosesCommunicationButKeepsNonCooperative
     const auto outcome = result.get();
     EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(outcome.ExecutionMayContinue());
-    EXPECT_EQ(m_runtime->Snapshot().compute.running, 1U);
+    EXPECT_EQ(m_runtime->Snapshot().execution.running, 1U);
     EXPECT_GT(m_runtime->Snapshot().admission.sessions, 0U);
     EXPECT_TRUE(m_streams->WaitDrained(2s));
-    EXPECT_EQ(m_runtime->Snapshot().compute.running, 1U);
+    EXPECT_EQ(m_runtime->Snapshot().execution.running, 1U);
     EXPECT_GT(m_runtime->Snapshot().admission.sessions, 0U);
     {
         std::lock_guard<std::mutex> lock(m_gate->mutex);

@@ -53,7 +53,6 @@ bool PluginHostGeneration::Start(std::string& error)
         return false;
     }
     const auto& execution = configuration.execution;
-    const bool enablesWorkflow = execution.Enables(PluginOperationKind::kWorkflow);
     storage::FileStoreOptions fileOptions;
     fileOptions.directory = m_options.payloadDirectory / configuration.instanceId;
     fileOptions.cleanupInactiveGenerations = true;
@@ -66,10 +65,7 @@ bool PluginHostGeneration::Start(std::string& error)
     streamOptions.files = m_files;
     // 同一流池覆盖入站任务及其同时在途的子调用窗口，字节账本和文件缓存仍只有一份。
     // 最终配置已限定窗口为 1024、会话为 65536；支持平台的 size_t 可容纳该乘积。
-    std::size_t streamsPerTask = 1;
-    if (enablesWorkflow) {
-        streamsPerTask += execution.maxCallWindow;
-    }
+    const std::size_t streamsPerTask = 1 + execution.maxCallWindow;
     streamOptions.maxSessions = execution.maxLiveSessions * streamsPerTask;
     streamOptions.maxOutgoingSize = m_options.maxPayloadCacheSize;
     m_streams = std::make_shared<TaskStream>(std::move(streamOptions));
@@ -82,7 +78,22 @@ bool PluginHostGeneration::Start(std::string& error)
     runtime.configuration = std::move(configuration);
     runtime.shutdown = m_shutdown;
     runtime.files = m_files;
+    const auto unavailableActivity = [](const auto&) -> execution_contract::ExecutionActivityResult {
+        return execution_contract::ExecutionOutcome::Failed(
+            execution_contract::ExecutionCode::kUnavailable, "宿主未连接执行节点活动许可服务"
+        );
+    };
+    runtime.acquireActivity = unavailableActivity;
+    runtime.queryActivity = unavailableActivity;
+    runtime.releaseActivity = unavailableActivity;
     if (m_nodeClient) {
+        runtime.acquireActivity = [client = m_nodeClient](const auto& request) {
+            return client->AcquireActivity(request);
+        };
+        runtime.queryActivity = [client = m_nodeClient](const auto& request) { return client->QueryActivity(request); };
+        runtime.releaseActivity = [client = m_nodeClient](const auto& request) {
+            return client->ReleaseActivity(request);
+        };
         runtime.authorize = [client = m_nodeClient](
                                 const execution_contract::ExecutionReference& reference, auto& deadline
                             ) { return client->ClaimExecution(reference, deadline); };

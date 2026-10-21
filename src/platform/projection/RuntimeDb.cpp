@@ -1,6 +1,6 @@
 /**
  * @file RuntimeDb.cpp
- * @brief Schema11 节点、插件实例与操作能力单向投影，不参与路由。
+ * @brief Schema12 节点、插件实例与操作能力单向投影，不参与路由。
  */
 
 #include "RuntimeDb.h"
@@ -27,7 +27,7 @@ namespace dcp {
 namespace {
 
 constexpr const char* kSchemaSql = R"(
-PRAGMA user_version = 11;
+PRAGMA user_version = 12;
 PRAGMA foreign_keys = ON;
 -- WAL 模式：本进程单写 + dcpctl 等外部工具只读，读写不再互斥，
 -- 避免外部慢查询阻塞写入触发 BUSY 永久降级
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS runtime_meta (
     owner_pid INTEGER NOT NULL CHECK (owner_pid > 0),
     mode TEXT NOT NULL CHECK (mode IN ('master', 'standalone', 'platform')),
     ready INTEGER NOT NULL CHECK (ready IN (0, 1)),
-    projection_kind TEXT NOT NULL DEFAULT 'dcp.platform.runtime.v11' CHECK (projection_kind='dcp.platform.runtime.v11')
+    projection_kind TEXT NOT NULL DEFAULT 'dcp.platform.runtime.v12' CHECK (projection_kind='dcp.platform.runtime.v12')
 );
 
 CREATE TABLE IF NOT EXISTS worker_runtime (
@@ -71,7 +71,6 @@ CREATE TABLE IF NOT EXISTS plugin_runtime (
 CREATE TABLE IF NOT EXISTS operation_runtime (
     plugin_instance_id TEXT NOT NULL REFERENCES plugin_runtime(plugin_instance_id) ON DELETE CASCADE,
     operation TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ('Workflow','Compute')),
     input_encoding TEXT NOT NULL CHECK(input_encoding IN ('json','protobuf','binary')),
     output_encoding TEXT NOT NULL CHECK(output_encoding IN ('json','protobuf','binary')),
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
@@ -203,7 +202,8 @@ bool CanReplaceProjection(const std::filesystem::path& path)
            (schemaVersion == 8 && projectionKind == "dcp.platform.runtime.v8") ||
            (schemaVersion == 9 && projectionKind == "dcp.platform.runtime.v9") ||
            (schemaVersion == 10 && projectionKind == "dcp.platform.runtime.v10") ||
-           (schemaVersion == 11 && projectionKind == "dcp.platform.runtime.v11");
+           (schemaVersion == 11 && projectionKind == "dcp.platform.runtime.v11") ||
+           (schemaVersion == 12 && projectionKind == "dcp.platform.runtime.v12");
 }
 
 }  // namespace
@@ -279,7 +279,7 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
 
     if (!CanReplaceProjection(m_options.dbPath)) {
         WARNLOG(
-            "保留未知库或标记不匹配的库，不重建投影：%s；请配置新的platform_runtime_v11.db路径",
+            "保留未知库或标记不匹配的库，不重建投影：%s；请配置新的platform_runtime_v12.db路径",
             m_options.dbPath.c_str()
         );
         return RuntimeDbInitResult::kProjectionUnavailable;
@@ -342,21 +342,20 @@ bool RuntimeDb::SetReady(bool ready)
 
 bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instance)
 {
-    constexpr const char* kInsert = "INSERT INTO operation_runtime VALUES(?,?,?,?,?,?,?,?)";
+    constexpr const char* kInsert = "INSERT INTO operation_runtime VALUES(?,?,?,?,?,?,?)";
     const auto& advertisement = instance.advertisement;
     for (const auto& operation : advertisement.contract.operations) {
         const auto* enabled = advertisement.FindOperation(operation.name);
         const bool isEnabled = enabled != nullptr;
         auto insert = Prepare(m_db, kInsert);
         if (!insert || !BindText(insert.get(), 1, instance.instanceId) || !BindText(insert.get(), 2, operation.name) ||
-            !BindText(insert.get(), 3, operation.kind == PluginOperationKind::kWorkflow ? "Workflow" : "Compute") ||
-            !BindText(insert.get(), 4, EncodingName(operation.inputEncoding)) ||
-            !BindText(insert.get(), 5, EncodingName(operation.outputEncoding)) ||
-            sqlite3_bind_int(insert.get(), 6, isEnabled ? 1 : 0) != SQLITE_OK ||
-            (isEnabled ? sqlite3_bind_int64(insert.get(), 7, static_cast<sqlite3_int64>(enabled->maxInputBytes))
+            !BindText(insert.get(), 3, EncodingName(operation.inputEncoding)) ||
+            !BindText(insert.get(), 4, EncodingName(operation.outputEncoding)) ||
+            sqlite3_bind_int(insert.get(), 5, isEnabled ? 1 : 0) != SQLITE_OK ||
+            (isEnabled ? sqlite3_bind_int64(insert.get(), 6, static_cast<sqlite3_int64>(enabled->maxInputBytes))
+                       : sqlite3_bind_null(insert.get(), 6)) != SQLITE_OK ||
+            (isEnabled ? sqlite3_bind_int64(insert.get(), 7, static_cast<sqlite3_int64>(enabled->maxResultBytes))
                        : sqlite3_bind_null(insert.get(), 7)) != SQLITE_OK ||
-            (isEnabled ? sqlite3_bind_int64(insert.get(), 8, static_cast<sqlite3_int64>(enabled->maxResultBytes))
-                       : sqlite3_bind_null(insert.get(), 8)) != SQLITE_OK ||
             !StepDoneLocked(insert.get(), "写入操作能力")) {
             return false;
         }
@@ -387,7 +386,7 @@ bool RuntimeDb::WritePluginsLocked(
                 SQLITE_OK ||
             sqlite3_bind_int64(insert.get(), 14, static_cast<sqlite3_int64>(advertisement.maxLiveSessions)) !=
                 SQLITE_OK ||
-            // 公共 v12 不报告实例实际队列配置，不能用发布上限代替。
+            // 公共 v13 不报告实例实际队列配置，不能用发布上限代替。
             sqlite3_bind_null(insert.get(), 15) != SQLITE_OK || sqlite3_bind_null(insert.get(), 16) != SQLITE_OK ||
             !StepDoneLocked(insert.get(), "写入插件实例") || !WriteOperationsLocked(instance)) {
             return false;

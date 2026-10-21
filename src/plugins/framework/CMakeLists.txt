@@ -1,6 +1,6 @@
 # 作者接口、执行、登记、静态身份与进程装配分别编译。
 find_package(Threads REQUIRED)
-add_library(dcp_plugin_api STATIC api/Plugin.cpp api/WorkflowContext.cpp)
+add_library(dcp_plugin_api STATIC api/Plugin.cpp api/PluginExecutionContext.cpp)
 target_include_directories(dcp_plugin_api PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_plugin_api PUBLIC dcp_execution_contract PRIVATE dcp::warnings)
 
@@ -9,8 +9,8 @@ target_link_libraries(dcp_plugin_identity_resolver PUBLIC dcp_execution_contract
 
 add_library(dcp_plugin_runtime STATIC
     execution/PluginRuntime.cpp
-    execution/ComputeRuntime.cpp
-    execution/WorkflowRuntime.cpp
+    execution/ExecutionRuntime.cpp
+    execution/ChildCallSession.cpp
     execution/ExecutionTracker.cpp
     execution/ExecutorResultPolicy.cpp
     execution/RuntimeActivity.cpp

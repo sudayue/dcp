@@ -1,5 +1,6 @@
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 
 #include <gtest/gtest.h>
 
@@ -26,28 +27,27 @@ TEST(PluginInstanceSetupTest, FreezesEffectiveLimitsAndAdvertisesTheSmallerOpera
     EXPECT_EQ(advertisement.publishedLimits.maxActiveExecutions, 4U);
     EXPECT_EQ(setup.execution.maxActiveExecutions, 2U);
     EXPECT_EQ(advertisement.maxActiveExecutions, 2U);
-    EXPECT_EQ(advertisement.maxLiveSessions, 10U);
+    EXPECT_EQ(advertisement.maxLiveSessions, options.maxLiveSessions);
     ASSERT_EQ(setup.execution.operations.size(), 1U);
     EXPECT_EQ(setup.execution.operations.front().maxInputBytes, 512U);
     EXPECT_EQ(setup.execution.operations.front().maxResultBytes, 256U);
 }
 
-TEST(PluginInstanceSetupTest, DisabledWorkflowDoesNotRequireConnectionOrSpendWorkflowWindow)
+TEST(PluginInstanceSetupTest, EnabledSubsetKeepsTheIndependentSessionLimit)
 {
     auto publication = test::TestDescriptor();
     publication.publishedLimits.maxQueuedTasks = 2;
     auto workflow = publication.contract.operations.front();
     workflow.name = "echo.workflow";
-    workflow.kind = PluginOperationKind::kWorkflow;
     publication.contract.operations.push_back(workflow);
     test_fixture::PluginEntity plugin(publication);
     PluginProcessOptions options;
     options.enabledOperations = {"echo.copy"};
     options.maxLiveSessions = 48;
     const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);
-    EXPECT_TRUE(setup.execution.Enables(PluginOperationKind::kCompute));
-    EXPECT_FALSE(setup.execution.Enables(PluginOperationKind::kWorkflow));
-    EXPECT_EQ(setup.execution.maxLiveSessions, 3U);
+    EXPECT_NE(setup.execution.FindOperation("echo.copy"), nullptr);
+    EXPECT_EQ(setup.execution.FindOperation("echo.workflow"), nullptr);
+    EXPECT_EQ(setup.execution.maxLiveSessions, 48U);
     EXPECT_EQ(plugin.Contract().operations.size(), 2U);
 }
 
@@ -65,23 +65,22 @@ TEST(PluginInstanceSetupTest, RejectsCapacityExpansionBeforeAnyResourceIsCreated
     EXPECT_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId), std::invalid_argument);
 }
 
-TEST(PluginInstanceSetupTest, WorkflowRequiresNodeConnectionAndKeepsItsLogicalSessionLimit)
+TEST(PluginInstanceSetupTest, DeploymentEndpointDoesNotChangeTheLogicalSessionLimit)
 {
     auto publication = test::TestDescriptor();
-    publication.contract.operations.front().kind = PluginOperationKind::kWorkflow;
     test_fixture::PluginEntity plugin(publication);
     PluginProcessOptions options;
     options.maxLiveSessions = 48;
-    EXPECT_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId), std::invalid_argument);
+    EXPECT_EQ(PreparePluginInstance(plugin, options, test::kTestInstanceId).execution.maxLiveSessions, 48U);
     options.platformEndpoint = "127.0.0.1:9000";
     const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);
     EXPECT_EQ(setup.execution.maxLiveSessions, 48U);
 }
 
-class MissingInterfacePlugin final : public Plugin, public PluginExecutor
+class UnifiedPlugin final : public Plugin
 {
 public:
-    explicit MissingInterfacePlugin(const PluginAdvertisement& publication)
+    explicit UnifiedPlugin(const PluginAdvertisement& publication)
         : Plugin(publication.contract, publication.displayName, publication.publishedLimits)
     {
     }
@@ -90,18 +89,25 @@ public:
         return ExecutorOutcome::Succeeded("{}");
     }
 };
-TEST(PluginInstanceSetupTest, CompletePublicationRequiresItsInterfaceEvenWhenOperationIsDisabled)
+TEST(PluginInstanceSetupTest, CompletePublicationUsesOneExecutionContractWithDisabledOperations)
 {
     auto publication = test::TestDescriptor();
     auto workflow = publication.contract.operations.front();
     workflow.name = "echo.workflow";
-    workflow.kind = PluginOperationKind::kWorkflow;
     publication.contract.operations.push_back(workflow);
-    MissingInterfacePlugin plugin(publication);
+    UnifiedPlugin plugin(publication);
     PluginProcessOptions options;
     options.enabledOperations = {"echo.copy"};
-    EXPECT_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId), std::invalid_argument);
+    const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);
+    EXPECT_EQ(setup.execution.operations.size(), 1U);
+    EXPECT_EQ(plugin.Contract().operations.size(), 2U);
+    EXPECT_TRUE(plugin.Execute({}, {}).IsSucceeded());
 }
+
+class MissingExecutionPlugin : public test_fixture::TestPlugin
+{
+};
+static_assert(std::is_abstract_v<MissingExecutionPlugin>, "插件必须实现唯一执行入口才能实例化");
 
 TEST(PluginInstanceSetupTest, EmptyDisplayNameAndDisabledQueueByteBudgetRemainValid)
 {

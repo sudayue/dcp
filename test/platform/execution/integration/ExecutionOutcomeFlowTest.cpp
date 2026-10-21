@@ -22,7 +22,6 @@
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/api/Plugin.h"
-#include "plugins/framework/api/PluginExecutor.h"
 #include "plugins/framework/delivery/PluginRuntimeRpc.h"
 #include "plugins/framework/delivery/PluginTaskDelivery.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
@@ -54,7 +53,7 @@ struct ExecutionFlowScenario
     bool executorException = false;
     bool combined = false;
 };
-class FailingAlgorithmPlugin final : public plugin::Plugin, public plugin::PluginExecutor
+class FailingAlgorithmPlugin final : public plugin::Plugin
 {
 public:
     FailingAlgorithmPlugin(
@@ -161,6 +160,7 @@ protected:
         execution.maxQueuedTasks = policy.publishedLimits.maxQueuedTasks;
         execution.maxQueuedInputBytes = policy.publishedLimits.maxQueuedInputBytes;
         execution.maxRetainedInputBytes = scenario.rejectBeforeExecution ? 1 : 1024 * 1024;
+        execution.maxCallInputBytes = execution.maxRetainedInputBytes;
         execution.executionTimeout = 0ms;
         execution.shutdownTimeout = 1s;
         runtime.reportExit = [client = m_plugin.lifecycle](auto state, const auto& node) {
@@ -170,6 +170,15 @@ protected:
         runtime.files = files;
         runtime.authorize = [client = m_plugin.lifecycle](const auto& metadata, auto& deadline) {
             return client->ClaimExecution(metadata, deadline);
+        };
+        runtime.acquireActivity = [client = m_plugin.lifecycle](const auto& request) {
+            return client->AcquireActivity(request);
+        };
+        runtime.queryActivity = [client = m_plugin.lifecycle](const auto& request) {
+            return client->QueryActivity(request);
+        };
+        runtime.releaseActivity = [client = m_plugin.lifecycle](const auto& request) {
+            return client->ReleaseActivity(request);
         };
         m_plugin.runtime = std::make_unique<plugin::PluginRuntime>(
             std::make_shared<FailingAlgorithmPlugin>(m_plugin.advertisement, m_plugin.scenario, m_plugin.calls),

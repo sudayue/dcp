@@ -1,12 +1,12 @@
 # FastAcoustic 已准备断面插件
 
-`dcp_plugin_acoustic` 是独立插件进程，逻辑身份仍为 `dcp.acoustic`。当前仅提供公开 Compute 操作
+`dcp_plugin_acoustic` 是独立插件进程，逻辑身份仍为 `dcp.acoustic`。当前仅提供公开操作
 `calculate`：输入为原 fastAfModel 物理 JSON，输出为 BTL1 二进制完整 TL 场。
 
 源码统一在本目录。声场只有 `dcp_fast_acoustic_plugin` 和 `dcp_fast_acoustic_core` 两个生产目标，
 插件产物名为 `dcp_plugin_acoustic`。DCP 已删除 environment、NetCDF/HDF5 和独立结果模块。
 生产源码只有 `FastAcousticMain.cpp`、`FastAcousticPlugin.h/.cpp` 三个文件，统一使用
-`dcp::fast_acoustic_plugin`。Main 解析部署配置并启动公共宿主；FastAcousticPlugin 同时继承 Plugin 和 PluginExecutor，
+`dcp::fast_acoustic_plugin`。Main 解析部署配置并启动公共宿主；FastAcousticPlugin 只继承 Plugin 并实现 Execute，
 集中拥有发布合同、展示名、发布上限、求解行为及本代后台资源。
 编码直接借用原核完整结果，不再建立重复结果类型；解码由普通 HTTP 消费者负责。
 公开输入校验返回 ValidatedGrid，深度数、距离数与完整编码字节数在同一处建立；求解后按该值核对维度和容量，

@@ -22,10 +22,8 @@
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
-#include "node_execution_v12.pb.h"
+#include "node_execution_v13.pb.h"
 #include "plugins/framework/api/Plugin.h"
-#include "plugins/framework/api/PluginExecutor.h"
-#include "plugins/framework/api/WorkflowContext.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
@@ -61,9 +59,7 @@ struct M1Configuration
     std::string workflowTarget;
 };
 
-class M1Plugin final : public dcp::plugin::Plugin,
-                       public dcp::plugin::PluginExecutor,
-                       public dcp::plugin::PluginWorkflowExecutor
+class M1Plugin final : public dcp::plugin::Plugin
 {
 public:
     M1Plugin(dcp::PluginContract contract, M1Configuration configuration)
@@ -78,6 +74,9 @@ public:
         const dcp::plugin::ExecutionRequest& request, const dcp::plugin::PluginExecutionContext& context
     ) override
     {
+        if (request.operation != "double") {
+            return ExecuteChildren(request, context);
+        }
         const auto inputDocument = Json::parse(request.inputData);
         const auto input = inputDocument.is_object() ? inputDocument.at("value").get<int>() : inputDocument.get<int>();
         if (input < -1000000 || input > 1000000) {
@@ -109,9 +108,9 @@ public:
         return dcp::plugin::ExecutorOutcome::Succeeded(result.dump());
     }
 
-    dcp::plugin::ExecutorOutcome ExecuteWorkflow(
-        const dcp::execution_contract::ExecutionRequest& request, const dcp::plugin::WorkflowContext& context
-    ) override
+    dcp::plugin::ExecutorOutcome ExecuteChildren(
+        const dcp::execution_contract::ExecutionRequest& request, const dcp::plugin::PluginExecutionContext& context
+    )
     {
         auto input = Json::parse(request.inputData);
         std::string padding;
@@ -213,10 +212,10 @@ int VerifyRejection(const dcp::YamlReader& reader)
         if (channel.Init(endpoint.c_str(), nullptr) != 0) {
             throw std::runtime_error("节点探测通道失败");
         }
-        dcp::node::v12::NodeExecutionService_Stub stub(&channel);
-        dcp::node::v12::WorkerProbeRequest request;
+        dcp::node::v13::NodeExecutionService_Stub stub(&channel);
+        dcp::node::v13::WorkerProbeRequest request;
 
-        dcp::node::v12::WorkerProbeResponse response;
+        dcp::node::v13::WorkerProbeResponse response;
         brpc::Controller controller;
         stub.WorkerProbe(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
@@ -246,23 +245,23 @@ int VerifyRejection(const dcp::YamlReader& reader)
     if (channel.Init(nodeEndpoint.c_str(), &options) != 0) {
         throw std::runtime_error("拒绝测试无法连接正式节点");
     }
-    dcp::task::v12::TaskAssignment publish;
+    dcp::task::v13::TaskAssignment publish;
 
-    dcp::protocol::v12::WriteAssignment(metadata, invocation.deadline, &publish);
-    dcp::task::v12::BoundTaskResponse published;
+    dcp::protocol::v13::WriteAssignment(metadata, invocation.deadline, &publish);
+    dcp::task::v13::BoundTaskResponse published;
     brpc::Controller publication;
     publication.set_max_retry(0);
-    dcp::node::v12::NodeExecutionService_Stub node(&channel);
+    dcp::node::v13::NodeExecutionService_Stub node(&channel);
     node.PublishTask(&publication, &publish, &published, nullptr);
     const bool nodeRejected = !publication.Failed() && published.has_error();
-    dcp::task::v12::TaskReference request;
+    dcp::task::v13::TaskReference request;
     request.set_task_id(metadata.binding.taskId);
     request.set_plugin_instance_id(metadata.binding.pluginInstanceId);
     request.set_expected_node_instance_id(metadata.binding.nodeInstanceId);
-    dcp::task::v12::BoundTaskResponse response;
+    dcp::task::v13::BoundTaskResponse response;
     brpc::Controller execution;
     execution.set_max_retry(0);
-    dcp::task::v12::PluginTaskService_Stub taskControl(&channel);
+    dcp::task::v13::PluginTaskService_Stub taskControl(&channel);
     taskControl.ClaimExecution(&execution, &request, &response, nullptr);
     const bool pluginRejected = !execution.Failed() && response.has_error();
     if (duplicate) {
@@ -327,10 +326,10 @@ int main(int argc, char* argv[])
         contract.release.pluginId = reader.Get<std::string>("plugin_id");
         contract.release.version = "1.0.0";
         contract.operations = {
-            {"data_roundtrip", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow},
-            {"nested_sum", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow},
-            {"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow},
-            {"double", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kCompute}
+            {"data_roundtrip", PayloadEncoding::kJson, PayloadEncoding::kJson},
+            {"nested_sum", PayloadEncoding::kJson, PayloadEncoding::kJson},
+            {"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson},
+            {"double", PayloadEncoding::kJson, PayloadEncoding::kJson}
         };
         const auto computeId = reader.GetOr<std::string>("compute_plugin_id", contract.release.pluginId);
         const auto marker = reader.GetOr<std::string>("gate_marker", {});

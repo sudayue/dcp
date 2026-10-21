@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -1090,7 +1091,7 @@ TEST_F(TaskDeliveryTest, FinalResultConfirmationCollectsAlreadyDrainedAndAcknowl
     EXPECT_TRUE(m_tasks.Stop());
 }
 
-TEST_F(TaskDeliveryTest, AbandonedPreparedTaskReturnsPermitReservationAndComputeCredit)
+TEST_F(TaskDeliveryTest, AbandonedPreparedTaskReturnsPermitAndReservation)
 {
     auto task = Prepare();
     ASSERT_TRUE(task);
@@ -1290,6 +1291,213 @@ TEST_F(TaskDeliveryTest, ClassifiedFailureConfirmationCannotReviveCancelledBusin
     m_owned.clear();
     EXPECT_TRUE(m_tasks.Stop());
     EXPECT_FALSE(m_tasks.QueryExecutionState(id));
+}
+
+class ActivityPermitTest : public ::testing::Test
+{
+protected:
+    using Phase = execution_contract::ExecutionActivityPhase;
+    using ActivityRequest = execution_contract::ExecutionActivityRequest;
+
+    void SetUp() override
+    {
+        for (std::size_t index = 0; index < 3; ++index) {
+            PluginInstanceAdvertisement registration;
+            registration.instanceId = GenerateUuidV4();
+            registration.instanceName = "活动额度测试";
+            registration.rpcEndpoint = "127.0.0.1:" + std::to_string(9401 + index);
+            registration.advertisement = test::TestDescriptor();
+            registration.advertisement.publishedLimits.maxActiveExecutions = index == 0 ? 1 : 2;
+            registration = test::EnabledRegistration(std::move(registration));
+            ASSERT_TRUE(m_directory.RegisterPlugin(registration).IsSuccess());
+            m_instances.push_back(std::move(registration));
+        }
+        m_tasks.ConfigureTasks(
+            m_node, [this] { return m_control; },
+            [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
+        );
+        m_tasks.ConfigureLifecycle({}, {}, [](const auto&, const auto&) { return true; });
+        ASSERT_TRUE(m_tasks.Start());
+    }
+
+    void TearDown() override
+    {
+        m_tasks.Close();
+        for (const auto& task : m_owned) {
+            task->Complete(TaskReport::Failed(ExecutionCode::kCancelled, "活动测试结束"));
+            EXPECT_TRUE(m_tasks.ReportExecutionState(
+                {task->Metadata().binding.taskId,
+                 execution_contract::ExecutionPhase::kDrained,
+                 ExecutionCode::kCancelled,
+                 {},
+                 {}},
+                task->Target().instanceId
+            ));
+        }
+        m_owned.clear();
+        EXPECT_TRUE(m_tasks.Stop());
+    }
+
+    ActivityRequest Prepare(std::size_t instance, node_execution::TimePoint deadline = Deadline())
+    {
+        auto invocation = test::TestInvocation("{}");
+        const auto id = GenerateUuidV4();
+        invocation.assignment.binding = {id, id, m_control, m_node, m_instances[instance].instanceId};
+        auto prepared = m_tasks.PrepareTask(invocation.assignment, 2, deadline);
+        if (const auto* failure = std::get_if<TaskReport>(&prepared)) {
+            ADD_FAILURE() << failure->message;
+            return {};
+        }
+        auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
+        EXPECT_TRUE(m_tasks.BeginDelivery(task));
+        EXPECT_FALSE(Claim(m_tasks, task->Metadata()));
+        m_owned.push_back(task);
+        return {{id, task->Target().instanceId, m_node}, 1};
+    }
+
+    void ExpectPhase(execution_contract::ExecutionActivityResult result, Phase phase, std::uint64_t sequence = 1)
+    {
+        const auto* state = std::get_if<execution_contract::ExecutionActivityState>(&result);
+        if (!state) {
+            ADD_FAILURE() << std::get<execution_contract::ExecutionOutcome>(result).message;
+            return;
+        }
+        EXPECT_EQ(state->phase, phase);
+        EXPECT_EQ(state->sequence, sequence);
+    }
+
+    PluginDirectory m_directory;
+    PluginService m_plugins{{}, m_directory};
+    NodeExecutionService m_tasks{{16, 2, 32, std::chrono::milliseconds(50)}, m_plugins};
+    std::vector<PluginInstanceAdvertisement> m_instances;
+    std::vector<std::shared_ptr<NodeExecutionService::Task>> m_owned;
+    std::string m_node = GenerateUuidV4();
+    std::string m_control = GenerateUuidV4();
+};
+
+TEST_F(ActivityPermitTest, NodeAndInstanceLimitsAreAtomicAndFullInstanceDoesNotBlockOtherCandidates)
+{
+    const auto first = Prepare(0);
+    const auto sameInstance = Prepare(0);
+    const auto second = Prepare(1);
+    const auto third = Prepare(2);
+    ExpectPhase(m_tasks.AcquireActivity(first), Phase::kAcquired);
+    ExpectPhase(m_tasks.AcquireActivity(sameInstance), Phase::kWaiting);
+    ExpectPhase(m_tasks.AcquireActivity(second), Phase::kAcquired);
+    ExpectPhase(m_tasks.AcquireActivity(third), Phase::kWaiting);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 2U);
+    ExpectPhase(m_tasks.ReleaseActivity(second), Phase::kReleased);
+    ExpectPhase(m_tasks.QueryActivity(third), Phase::kAcquired);
+    ExpectPhase(m_tasks.QueryActivity(sameInstance), Phase::kWaiting);
+    ExpectPhase(m_tasks.ReleaseActivity(first), Phase::kReleased);
+    ExpectPhase(m_tasks.QueryActivity(sameInstance), Phase::kAcquired);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 2U);
+}
+
+TEST_F(ActivityPermitTest, DuplicateLostReplyAndReleaseBeforeAcquireKeepOnlyTheCurrentPermit)
+{
+    auto request = Prepare(0);
+    ExpectPhase(m_tasks.ReleaseActivity(request), Phase::kReleased);
+    ExpectPhase(m_tasks.AcquireActivity(request), Phase::kReleased);
+    request.sequence = 2;
+    ExpectPhase(m_tasks.AcquireActivity(request), Phase::kAcquired, 2);
+    ExpectPhase(m_tasks.AcquireActivity(request), Phase::kAcquired, 2);
+    ExpectPhase(m_tasks.QueryActivity(request), Phase::kAcquired, 2);
+    auto old = request;
+    old.sequence = 1;
+    ExpectPhase(m_tasks.ReleaseActivity(old), Phase::kReleased);
+    ExpectPhase(m_tasks.QueryActivity(request), Phase::kAcquired, 2);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 1U);
+    auto skipped = request;
+    skipped.sequence = 4;
+    EXPECT_TRUE(std::holds_alternative<execution_contract::ExecutionOutcome>(m_tasks.AcquireActivity(skipped)));
+    ExpectPhase(m_tasks.ReleaseActivity(request), Phase::kReleased, 2);
+    request.sequence = 3;
+    ExpectPhase(m_tasks.AcquireActivity(request), Phase::kAcquired, 3);
+}
+
+TEST_F(ActivityPermitTest, CancellationAndReturnedDoNotReleaseAcquiredCreditButDrainedDoes)
+{
+    const auto first = Prepare(0);
+    const auto second = Prepare(1);
+    const auto waiting = Prepare(2);
+    ExpectPhase(m_tasks.AcquireActivity(first), Phase::kAcquired);
+    ExpectPhase(m_tasks.AcquireActivity(second), Phase::kAcquired);
+    ExpectPhase(m_tasks.AcquireActivity(waiting), Phase::kWaiting);
+    ASSERT_TRUE(m_tasks.CancelExecution(first.execution.taskId, ExecutionCode::kCancelled));
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 2U);
+    ASSERT_TRUE(m_tasks.ReportExecutionState(
+        {first.execution.taskId, execution_contract::ExecutionPhase::kReturned, ExecutionCode::kCancelled, {}, {}},
+        first.execution.pluginInstanceId
+    ));
+    ExpectPhase(m_tasks.QueryActivity(waiting), Phase::kWaiting);
+    ASSERT_TRUE(m_tasks.ReportExecutionState(
+        {first.execution.taskId, execution_contract::ExecutionPhase::kDrained, ExecutionCode::kCancelled, {}, {}},
+        first.execution.pluginInstanceId
+    ));
+    ExpectPhase(m_tasks.QueryActivity(waiting), Phase::kAcquired);
+    ExpectPhase(m_tasks.ReleaseActivity(first), Phase::kReleased);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 2U);
+}
+
+TEST_F(ActivityPermitTest, CancelledWaitingRequestCannotResumeAndCleanupRemainsAvailableAfterClose)
+{
+    const auto first = Prepare(0);
+    const auto second = Prepare(1);
+    const auto waiting = Prepare(2);
+    ExpectPhase(m_tasks.AcquireActivity(first), Phase::kAcquired);
+    ExpectPhase(m_tasks.AcquireActivity(second), Phase::kAcquired);
+    ExpectPhase(m_tasks.AcquireActivity(waiting), Phase::kWaiting);
+    ASSERT_TRUE(m_tasks.CancelExecution(waiting.execution.taskId, ExecutionCode::kCancelled));
+    ExpectPhase(m_tasks.QueryActivity(waiting), Phase::kReleased);
+    m_tasks.Close();
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 2U);
+    ExpectPhase(m_tasks.ReleaseActivity(first), Phase::kReleased);
+    ExpectPhase(m_tasks.ReleaseActivity(second), Phase::kReleased);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 0U);
+}
+
+TEST_F(ActivityPermitTest, OldInstanceReleaseCannotModifyTheReplacementPermit)
+{
+    const auto old = Prepare(0);
+    ExpectPhase(m_tasks.AcquireActivity(old), Phase::kAcquired);
+    m_instances[0].instanceId = GenerateUuidV4();
+    ASSERT_TRUE(m_directory.RegisterPlugin(m_instances[0]).IsSuccess());
+    EXPECT_TRUE(std::holds_alternative<execution_contract::ExecutionOutcome>(m_tasks.AcquireActivity(old)));
+    const auto replacement = Prepare(0);
+    ExpectPhase(m_tasks.AcquireActivity(replacement), Phase::kAcquired);
+    ExpectPhase(m_tasks.ReleaseActivity(old), Phase::kReleased);
+    ExpectPhase(m_tasks.QueryActivity(replacement), Phase::kAcquired);
+    ExpectPhase(m_tasks.ReleaseActivity(old), Phase::kReleased);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 1U);
+}
+
+TEST_F(ActivityPermitTest, SameInstanceCannotChangeItsFrozenActivityBudget)
+{
+    auto changed = m_instances[1];
+    changed.advertisement.maxActiveExecutions = 1;
+    const auto rejected = m_directory.RegisterPlugin(std::move(changed));
+    EXPECT_FALSE(rejected.IsSuccess());
+    const auto first = Prepare(1);
+    const auto second = Prepare(1);
+    ExpectPhase(m_tasks.AcquireActivity(first), Phase::kAcquired);
+    ExpectPhase(m_tasks.AcquireActivity(second), Phase::kAcquired);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 2U);
+}
+
+TEST_F(ActivityPermitTest, WaitingDeadlineIsWithdrawnEvenWhileNodeActivitiesRemainFull)
+{
+    const auto first = Prepare(0);
+    const auto second = Prepare(1);
+    const auto deadline = node_execution::TimePoint::clock::now() + std::chrono::milliseconds(200);
+    const auto waiting = Prepare(2, deadline);
+    ExpectPhase(m_tasks.AcquireActivity(first), Phase::kAcquired);
+    ExpectPhase(m_tasks.AcquireActivity(second), Phase::kAcquired);
+    ExpectPhase(m_tasks.AcquireActivity(waiting), Phase::kWaiting);
+    std::this_thread::sleep_until(deadline);
+    ExpectPhase(m_tasks.QueryActivity(waiting), Phase::kReleased);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 2U);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().waitingForActivity, 0U);
 }
 
 TEST(ExecutionControlChannelsTest, CurrentInstanceReuseAndRetirementPreserveBorrowedOwnership)

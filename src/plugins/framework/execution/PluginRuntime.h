@@ -10,11 +10,10 @@
 #include <string>
 #include <variant>
 
-#include "ComputeRuntime.h"
+#include "ExecutionRuntime.h"
 #include "ExecutionTracker.h"
 #include "PluginInstanceConfiguration.h"
 #include "RuntimeDrain.h"
-#include "WorkflowRuntime.h"
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionOutcome.h"
 #include "contracts/ExecutionState.h"
@@ -33,7 +32,10 @@ struct PluginRuntimeOptions
             ExecutionOutcome>(const execution_contract::ExecutionReference&, std::chrono::steady_clock::time_point&)>
         authorize;
     /// 出站子调用和退出报告端口；捕获须覆盖运行时及报告真实尾部。
-    decltype(WorkflowRuntimeOptions::invokeTask) invokeTask;
+    decltype(ChildCallOptions::invokeTask) invokeTask;
+    decltype(ExecutionRuntimeOptions::acquireActivity) acquireActivity;
+    decltype(ExecutionRuntimeOptions::queryActivity) queryActivity;
+    decltype(ExecutionRuntimeOptions::releaseActivity) releaseActivity;
     std::function<bool(execution_contract::ExecutionState, const std::string&)> reportExit;
     std::shared_ptr<PluginShutdown> shutdown;
     std::shared_ptr<storage::FileStore> files;
@@ -41,8 +43,7 @@ struct PluginRuntimeOptions
 
 struct PluginRuntimeSnapshot
 {
-    ComputeRuntimeSnapshot compute{ComputeRuntimeState::kRunning, 0, 0, 0, 0, 0, 0, {}};
-    WorkflowRuntimeSnapshot workflow;
+    ExecutionRuntimeSnapshot execution{ExecutionRuntimeState::kRunning, 0, 0, 0, 0, 0, 0, {}};
     RuntimeAdmissionSnapshot admission;
     ExecutionTrackerSnapshot executions;
     storage::FileStoreSnapshot payload;
@@ -84,8 +85,8 @@ public:
         execution_contract::ExecutionAssignment metadata, std::size_t inputSize,
         std::chrono::steady_clock::time_point deadline
     );
-    /** @brief 共享拥有插件实体并建立实例唯一的准入、活动和退出账本，再装配 Compute/Workflow。
-     * options 的有效配置及实例身份已在宿主装配入口接纳；各机制只借用同一组实例状态。
+    /** @brief 共享拥有插件实体并建立实例唯一的准入和退出账本，装配统一执行机制。
+     * options 的有效配置及实例身份已在宿主装配入口接纳；业务活动由节点许可端口管理。
      */
     PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOptions options);
     ~PluginRuntime();
@@ -99,7 +100,7 @@ public:
     const std::string& InstanceId() const noexcept;
     const std::string& InstanceName() const noexcept;
     PluginRuntimeSnapshot Snapshot() const;
-    /** @brief 关闭共享准入并请求 Compute/Workflow 停止；不等待执行和通信借用退出。 */
+    /** @brief 关闭共享准入并请求统一执行机制停止；不等待执行和通信借用退出。 */
     void RequestStop();
     /** @brief 停止请求后按首次绝对期限等待机制、请求捕获及退出事实被上游接管。
      * true 确认本入口的实际尾部排空；false 不授予释放借用依赖或重启的许可。
@@ -118,10 +119,8 @@ private:
     std::shared_ptr<Plugin> m_plugin;
     PluginRuntimeOptions m_options;
     std::shared_ptr<RuntimeAdmission> m_admission;
-    std::shared_ptr<RuntimeActivity> m_activity;
     std::shared_ptr<ExecutionTracker> m_executions;
-    std::unique_ptr<ComputeRuntime> m_compute;
-    std::unique_ptr<WorkflowRuntime> m_workflow;
+    std::unique_ptr<ExecutionRuntime> m_execution;
     RuntimeDrain m_drain;
     std::mutex m_stopMutex;
 };

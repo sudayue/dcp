@@ -53,8 +53,8 @@ public:
         std::shared_ptr<Call> m_call;
     };
     /** @brief 正文前核对父来源、选择并绑定子任务；失败不保留新任务或预留。
-     * 计算槽暂满时在父期限内等待容量通知；会话和记录硬上限不足仍明确拒绝。
-     * 等待只占有界准备记录，不绑定任务、不接收正文或重试执行。
+     * 会话和记录硬上限不足时明确拒绝；活动额度在插件取得执行权后由执行节点授予。
+     * 准备只占有界记录，不接收正文或重试执行。
      * 准备失败直接返回；绑定后的取消由记录自身承接，Begin 会拒绝已完成的记录。
      */
     std::variant<std::shared_ptr<Task>, TaskReport> PrepareChildTask(dcp::TaskStreamChildRequest metadata);
@@ -109,7 +109,7 @@ public:
      * true 表示已派发或终结；完成对象继续覆盖实际执行和传输借用的整个使用期。
      */
     bool TryExecuteRoot(const std::string& rootTaskId, payload::Payload& input, RootExecutionCallbacks callbacks);
-    /** @brief 可用目录或计算槽变化后唤醒尚未绑定的子调用准备。 */
+    /** @brief 目录容量变化后唤醒排空观察者。 */
     void NotifyCapacityChanged();
     void Close();
 

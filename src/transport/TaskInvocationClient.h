@@ -1,4 +1,4 @@
-/** @brief 本机子调用及节点代理共用的拥有型 v12 客户端，关闭与字节数无关。 */
+/** @brief 本机子调用及节点代理共用的拥有型 v13 客户端，关闭与字节数无关。 */
 #ifndef DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 #define DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 
@@ -52,6 +52,18 @@ public:
      */
     std::optional<execution_contract::ExecutionOutcome> ClaimExecution(
         const execution_contract::ExecutionReference& reference, std::chrono::steady_clock::time_point& deadline
+    );
+    /** @brief 申请同一任务/序号的活动许可；响应丢失时只查询该许可，不执行或重放业务。 */
+    execution_contract::ExecutionActivityResult AcquireActivity(
+        const execution_contract::ExecutionActivityRequest& request
+    );
+    /** @brief 查询原许可；关闭新调用后仍允许用于收尾核对。 */
+    execution_contract::ExecutionActivityResult QueryActivity(
+        const execution_contract::ExecutionActivityRequest& request
+    );
+    /** @brief 幂等释放准确许可；允许先于迟到的申请到达，关闭新调用后继续可用。 */
+    execution_contract::ExecutionActivityResult ReleaseActivity(
+        const execution_contract::ExecutionActivityRequest& request
     );
     /** @brief 报告准确执行事实；短 RPC 和通信尾部计入排空，不重试或重放执行。 */
     bool Report(const execution_contract::ExecutionState& state, const std::string& expectedInstanceId) const;

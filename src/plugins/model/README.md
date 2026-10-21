@@ -10,13 +10,13 @@
 宿主先接管本代插件、冻结执行配置，再调用 InitializeResources 加载 ModelLibrary。
 成功后丢弃待初始化的包，只保留发布属性和执行所需动态库。ModelLibrary 直接拥有动态库句柄、
 导出函数和 ABI；释放实现留在 .cpp，不向作者接口传播动态加载实现。
-ModelPlugin 同时继承 Plugin 和 PluginExecutor，直接实现业务 JSON、期限及 ABI 结果校验。
+ModelPlugin 只继承 Plugin，通过唯一 Execute 入口实现业务 JSON、期限及 ABI 结果校验。
 运行机制与本代插件共享生命周期，超时或停止尚未实际退出时不会提前卸载动态库。
 清洁重启重新构造插件并装载动态库，不复用已停止的一代。
 
 插件身份由静态目录的类型与稳定外部名称确定，运行发布由该身份与实际模型包版本组成；加载时校验算法路径、架构、ABI 和导出符号。
 
-当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 v12 RPC 接收 Platform 执行节点正向交付的任务。
+当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 v13 RPC 接收 Platform 执行节点正向交付的任务。
 Model 宿主没有预置的具体模型身份，不读取实例 YAML，也不接受人工指定的 `plugin_id`。
 部署时从仓库 SQL 基线生成 Schema 12 `plugin.db`，其中仅保留六列 `plugin` 身份表，不保存发布表或版本。
 导入、检查和启动均由 ModelPackage 读取包内必填 `function_type`、`name` 和模型版本，

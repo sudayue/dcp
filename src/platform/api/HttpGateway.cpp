@@ -265,13 +265,14 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"root_trees", tasks.rootTrees},
         {"records", tasks.taskRecords},
         {"active_calls", tasks.activeCalls},
-        {"compute_invocations", tasks.computeInvocations},
         {"awaiting_execution_exit", tasks.awaitingExecutionExit},
         {"unknown_executions", tasks.unknownExecutions},
         {"returned_executions", tasks.returnedExecutions},
         {"cancelling_executions", tasks.cancellingExecutions}
     };
     Json deliveryMetrics{
+        {"active_executions", delivery.activeExecutions},
+        {"waiting_for_activity", delivery.waitingForActivity},
         {"receiving", delivery.receiving},
         {"authorized", delivery.authorized},
         {"execution_claimed", delivery.executionClaimed},

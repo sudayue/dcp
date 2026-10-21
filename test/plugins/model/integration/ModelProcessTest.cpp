@@ -1,5 +1,5 @@
 /** @file ModelProcessTest.cpp
- * @brief 正式 Model 子进程的 v12 直接交付、实际实例和停止行为。
+ * @brief 正式 Model 子进程的 v13 直接交付、实际实例和停止行为。
  */
 #include <algorithm>
 #include <cerrno>
@@ -427,7 +427,7 @@ class ModelProcessTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_root = std::filesystem::temp_directory_path() / ("dcp-model-v12-" + GenerateUuidV4());
+        m_root = std::filesystem::temp_directory_path() / ("dcp-model-v13-" + GenerateUuidV4());
         m_package = m_root / "model";
         m_database = m_root / "plugin.db";
         std::filesystem::create_directories(m_package / "lib");
@@ -529,12 +529,12 @@ protected:
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 continue;
             }
-            execution::v12::QueryExecutionStateRequest request;
+            execution::v13::QueryExecutionStateRequest request;
             request.set_task_id(GenerateUuidV4());
             request.set_expected_instance_id(*observedInstance);
-            execution::v12::ExecutionStateResponse response;
+            execution::v13::ExecutionStateResponse response;
             brpc::Controller controller;
-            execution::v12::ExecutionControlService_Stub stub(&m_channel);
+            execution::v13::ExecutionControlService_Stub stub(&m_channel);
             stub.QueryExecutionState(&controller, &request, &response, nullptr);
             startupDiagnostic = controller.Failed() ? controller.ErrorText() : response.DebugString();
             if (!controller.Failed() && response.has_unknown() && response.unknown()) {
@@ -766,10 +766,13 @@ TEST_F(ModelProcessTest, CallerTimeoutKeepsActualSlotUntilAlgorithmFinishes)
     const auto timedOut = running.get();
     EXPECT_EQ(timedOut.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(timedOut.ExecutionMayContinue());
-    auto pending = std::async(std::launch::async, [&] { return Execute(slow, m_instanceId); });
-    EXPECT_EQ(pending.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+    // 统一执行不在控制端静态预留计算槽；禁用排队时忙实例明确拒绝新的任务。
+    const auto busy = Execute(slow, m_instanceId);
+    EXPECT_EQ(busy.Code(), ExecutionCode::kUnavailable) << busy.message;
     std::ofstream(gatePath.string() + ".release") << "退出\n";
-    EXPECT_TRUE(pending.get().IsSucceeded());
+    ASSERT_TRUE(m_ownedWorker->WaitForTaskDrain());
+    const auto resumed = Execute(slow, m_instanceId);
+    EXPECT_TRUE(resumed.IsSucceeded()) << resumed.message;
     ASSERT_TRUE(m_ownedWorker->WaitForTaskDrain());
 }
 
@@ -896,9 +899,21 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     const auto timeout = master.Execute(dcp::test::CloneInvocation(invocation));
     EXPECT_EQ(timeout.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(timeout.ExecutionMayContinue());
-    auto pending = std::async(std::launch::async, [&] { return master.Execute(Invocation(R"({"sleep_ms":1})")); });
-    EXPECT_EQ(pending.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
-    EXPECT_TRUE(pending.get().IsSucceeded());
+    const auto busy = master.Execute(Invocation(R"({"sleep_ms":1})"));
+    EXPECT_EQ(busy.Code(), ExecutionCode::kUnavailable) << busy.message;
+    const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    const auto drained = [&] {
+        const auto states = worker.ExecutionStates();
+        return std::all_of(states.begin(), states.end(), [](const auto& state) {
+            return state.phase == execution_contract::ExecutionPhase::kDrained;
+        });
+    };
+    while (!drained() && std::chrono::steady_clock::now() < drainDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    ASSERT_TRUE(drained());
+    const auto resumed = master.Execute(Invocation(R"({"sleep_ms":1})"));
+    EXPECT_TRUE(resumed.IsSucceeded()) << resumed.message;
     m_process.Stop();
     worker.Stop();
 }

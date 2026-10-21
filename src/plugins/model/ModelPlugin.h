@@ -7,7 +7,6 @@
 
 #include "ModelPackage.h"
 #include "plugins/framework/api/Plugin.h"
-#include "plugins/framework/api/PluginExecutor.h"
 
 namespace dcp::plugin {
 class ModelLibrary;
@@ -17,7 +16,7 @@ class ModelLibrary;
  * @note 发布身份由入口核验；本对象拥有冻结的发布属性、业务执行和实际调用尾部所需动态库。
  *       构造不加载动态库，初始化失败仍保留本代对象，重新启动须构造新对象。
  */
-class ModelPlugin final : public Plugin, public PluginExecutor
+class ModelPlugin final : public Plugin
 {
 public:
     ModelPlugin(ModelPackage package, PluginRelease release, std::string displayName);

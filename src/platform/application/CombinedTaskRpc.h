@@ -10,17 +10,17 @@ namespace brpc {
 class Server;
 }
 namespace dcp {
-namespace workflow::v12 {
+namespace workflow::v13 {
 class WorkflowService;
 }
-namespace execution::v12 {
+namespace execution::v13 {
 class ExecutionReportService;
 }
 /** @brief 借用同一角色的两个协议处理器，不转移服务所有权。 */
 struct TaskRpcHandlers
 {
-    workflow::v12::WorkflowService& workflow;
-    execution::v12::ExecutionReportService& reports;
+    workflow::v13::WorkflowService& workflow;
+    execution::v13::ExecutionReportService& reports;
 };
 class CombinedTaskRpc final
 {

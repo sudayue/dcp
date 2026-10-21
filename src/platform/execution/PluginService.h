@@ -82,6 +82,8 @@ public:
     );
     PluginServiceState GetState() const;
     bool IsCurrent(const node_execution::RuntimeToken& token) const;
+    /** @brief 读取准确在线实例的活动上限；缺失、旧实例或租约失效返回缺失。 */
+    std::optional<std::size_t> ActivityLimit(const node_execution::RuntimeToken& token) const;
     std::size_t PluginCount();
 
 private:

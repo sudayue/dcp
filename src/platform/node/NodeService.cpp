@@ -146,20 +146,20 @@ void* NodeService::ExpiryRoutine(void* argument)
 }
 
 NodeRegisterResult NodeService::RegisterNode(
-    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity, std::uint32_t computeCapacity
+    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
 )
 {
-    auto change = CommitRegistration(endpoint, instanceId, capacity, computeCapacity);
+    auto change = CommitRegistration(endpoint, instanceId, capacity);
     PublishRegistration(change);
     return change.result;
 }
 
 NodeRegistrationChange NodeService::CommitRegistration(
-    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity, std::uint32_t computeCapacity
+    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
 )
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.RegisterNode(endpoint, instanceId, capacity, m_options.clockNow(), computeCapacity);
+    return m_owner->directory.RegisterNode(endpoint, instanceId, capacity, m_options.clockNow());
 }
 
 void NodeService::PublishRegistration(const NodeRegistrationChange& change)

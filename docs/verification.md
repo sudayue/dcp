@@ -1,5 +1,69 @@
 # DCP 验证约定
 
+## 2026-10-21：统一插件执行模型整体验收
+
+插件实体只有 `Plugin::Execute(request, context)`，FastAcoustic、Model 和测试插件采用单继承。
+原 Compute/Workflow 能力接口、RTTI 查询和操作种类已删除；统一上下文在同一次原生线程执行中支持
+本地计算、单次/集合/惰性子调用和结果消费。上下文及调用句柄只借用当前执行，不跨线程共享或越过返回。
+
+ExecutionRuntime 统一维护初始有界队列、看门狗、通知和真实退出；ChildCallSession 只维护当前栈的子调用。
+会话、持有输入和业务活动分别计费，子调用等待让出活动，恢复不重新进入初始队列。
+执行节点同锁授予节点及准确实例的活动许可；递增序号、重复/乱序、释放墓碑和原许可查询共同防止重复扣减或执行。
+取消和 Returned 不归还仍可能执行的额度，明确释放或真实 Drained 才提供归还依据。
+
+公共及相关内部 RPC 已切换为 v13，移除操作 kind 和节点 compute_capacity，并将原字段编号及名称设为 reserved。
+控制目录仅按存活会话选择目标；运维投影为格式 12，默认 `platform_runtime_v12.db`，工具保留旧投影只读回退和未知库保护。
+HTTP v4 业务入口、原始正文、BTL1、Model ABI 和静态身份库 Schema 12 保持；Platform 与插件须同步重新构建。
+
+证据目录为 `build/verification/unified-execution-20261021/`。下表只记录本轮实际执行，不把历史验收当作当前证据。
+
+| 命令与范围 | 实际结果及证据 |
+|---|---|
+| `DCP_BUILD_JOBS=2 DCP_OFFLINE=1 ./scripts/build.sh debug` 与同命令 `release` | 两模式正式生产构建通过；最后删除无用本地活动账本后再次增量通过，见 `debug-build-cleanup.log`、`release-runtime-build-final.log` |
+| `DCP_BUILD_JOBS=2 python3 scripts/run_tests.py <debug或release> --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic --suite scripts -- --parallel 3` | 两模式均选择并重编 108 项；普通网络环境中完整运行分别 107/108，157.31 秒和 114.04 秒。唯一失败均为打包测试绑定固定 8720 端口时遇到既有监听，见 `debug-suites-final.log`、`release-suites-final.log` |
+| 夹具修正后，在独立 user/network 命名空间内使用上述相同正式入口完整执行七套件，`DCP_BUILD_JOBS=2 DCP_OFFLINE=1`、`--parallel 3` | **Debug 108/108，245.82 秒；Release 108/108，194.38 秒**，两模式同轮完整通过且退出 0；`debug-suites-isolated-complete-attempt2.log`、`release-suites-isolated-complete-attempt2.log` 及对应退出码文件 |
+| 独立 user/network 命名空间中的正式 `run_tests.py`，准确选择 `dcp_scripts_component_packages_test` 及 plugin 的 runtime、execution_runtime、host_lifecycle、unified_execution 四目标 | Debug **5/5，137.02 秒**；Release **5/5，91.36 秒**。打包失败项及最后运行时清理均完成复验，见 `debug-isolated-recheck.log`、`release-isolated-runtime-recheck.log`；未停止或修改既有服务 |
+| 正式入口准确重编 `dcp_platform_api_service_test`，再按 `--gtest_filter=PlatformHttpInputBudgetTest.JobInputTransferReturnsHttpBudgetBeforeRootInvocationCompletes --gtest_repeat=50` 重复具体用例 | 两模式完整 API 目标通过，预算用例各连续 **50 次通过**；`debug-http-budget-build.log`、`debug-http-budget-repeat.log`、`release-api-budget-stability.log` |
+| ASan/UBSan，重配并重建 `build/fast-acoustic-asan`，CTest 精确选择执行、子调用、统一集成、Host、交付、活动客户端、TaskStream、直接流、节点许可/RPC及错误贯通共 11 目标 | 最后源码复验 **11/11，8.78 秒**；`asan-configure-cleanup.log`、`asan-build-cleanup.log`、`asan-tests-cleanup.log` |
+| `python3 scripts/verify.py format`，显式选择本轮仍存在的手写 C++ 文件 | LLVM 18，**129 个文件通过**；清单 `format-files.txt`，输出 `format.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` 及同命令 `build/release` | 两模式的生产禁链、核心源码、实际头依赖、独立测试链接及动态库检查通过；`debug-dependencies.log`、`release-dependencies-final.log` |
+| `git diff --check`；生产、测试、配置及构建文件的旧接口/操作种类扫描 | 通过；仅保留故意构造 v12 服务描述符以验证拒绝旧协议的测试，历史验证文档保留原始语境 |
+
+新增集成回归在节点和实例活动上限均为 1 时运行两个竞争根任务，覆盖同实例及跨实例的
+本地计算→子调用→本地计算→子调用→结果处理，核对实际活动峰值、准确父子身份及原线程恢复。
+许可账本和真实 RPC 回归覆盖双层额度、某实例满额不阻塞其它实例、旧代隔离、重复/乱序、响应丢失及关闭后查询/释放。
+取消、看门狗、非协作执行、回调重入、原生线程阻塞、零字节尾部、惰性结果释放与部分初始化失败的现有有效回归已迁移。
+
+本轮还修正了启动/停止接管竞态、异常路径丢失子继续事实、迟到子输入捕获提前排空、恢复查询之间的通信尾部空窗，
+以及许可边界失败绕过有界清理的问题。故障回归先占住清理额度，确认作者栈不会提前展开，且普通异常捕获不能在未恢复正常许可时继续业务。
+初轮构建/测试失败日志保留，不用后续复验结果覆盖失败历史。
+
+继续完整隔离复验时，Debug 首轮 108/108（246.21 秒），Release 首轮 107/108（195.61 秒）。
+Release 暴露 HTTP 输入预算夹具仍将初始队列设为 0，却要求第二请求等待；此前通过依赖于任务记录可见与运行时拒绝的调度时序。
+仅为该预算测试明确设置 1 个队列名额、5 字节排队输入预算，其余 API 测试保留零队列。
+保留首输入阻塞、第二任务被接纳、首响应未完成时 HTTP 预算已归还，以及两次实际业务调用及原错误码的断言。
+第二响应的状态断言改为致命断言，避免错误响应缺失 external_code 时产生无关异常；生产实现保持。
+修正后的完整隔离复验两模式均 108/108，原失败日志和各 50 次预算用例稳定性日志保留。
+
+隔离复验只在新命名空间开启 loopback，再撤销 bounding/inheritable/ambient capabilities；安装仅作用于测试临时目录。
+Sanitizer 保持 `detect_leaks=1:halt_on_error=1:strict_string_checks=1` 和 `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，
+只使用既有 `test/sanitizers/BrpcLeak.supp`。未重新插桩的 Conan 依赖、全量 TSan、ARM 实机和多机器实网不在覆盖范围。
+验收完成时未提交、部署或发布；后续提交按用户授权执行。
+
+## 2026-10-21：统一执行模型的控制目录与运维投影专项
+
+控制目录只预留存活会话；任务树允许所有合法已绑定操作发起子调用。控制端原有操作种类和静态计算信用已删除，
+活动额度由执行节点授予。运维投影采用格式 12，删除操作种类列，默认路径为 `data/platform_runtime_v12.db`；
+只读工具依次兼容 v12、v11、v10，并保留受管标记及未知数据库保护。
+
+- `python3 scripts/run_tests.py debug --regex '^dcp_platform_(task_tree|node_directory|node_service|task_coordinator|projection_runtime_db|node_control_rpc|node_control_client)_test$' -- --parallel 2`：七个消费者准确重编成功，首轮 6/7；投影测试 28 项中唯一失败为遗漏的旧格式 11 断言，其余消费者全部通过。
+- 修正该断言为格式 12 后，`python3 scripts/run_tests.py debug --regex '^dcp_platform_projection_runtime_db_test$' -- --parallel 2`：准确重编并通过 1/1，内部 28 项全部通过。修正不影响已通过的其余六个消费者。
+- `python3 test/scripts/test_dcpctl_status.py`：19 项通过，包含 v12 优先、v11/v10 只读回退、同一事务快照和读取不修改字节/mtime。
+- 上述生产、测试及现行架构文档的 `git diff --check` 通过。
+
+本专项未执行 Release、完整进程系统测试或 Sanitizer；统一运行时、活动许可及插件的验证由整体验收另行记录。
+测试只操作临时数据库与回环服务，未提交、部署或发布。
+
 ## 2026-10-21：移除上线前的历史静态库迁移
 
 用户确认当前尚未上线，没有必须保留的旧部署库，因此删除静态 `plugin.db` 的历史迁移能力。

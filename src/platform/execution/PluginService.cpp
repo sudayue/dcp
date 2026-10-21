@@ -144,6 +144,15 @@ std::size_t PluginService::PluginCount()
     return m_directory.Count();
 }
 
+std::optional<std::size_t> PluginService::ActivityLimit(const node_execution::RuntimeToken& token) const
+{
+    const auto instance = m_directory.Find(token.instanceId);
+    if (!instance || instance->rpcEndpoint != token.rpcEndpoint || !m_directory.Contains(token)) {
+        return std::nullopt;
+    }
+    return instance->advertisement.maxActiveExecutions;
+}
+
 std::vector<PluginInstanceAdvertisement> PluginService::InstanceAdvertisements()
 {
     std::vector<PluginInstanceAdvertisement> result;

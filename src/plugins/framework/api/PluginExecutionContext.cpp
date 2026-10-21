@@ -1,4 +1,4 @@
-#include "WorkflowContext.h"
+#include "PluginExecutionContext.h"
 
 #include <exception>
 #include <stdexcept>
@@ -9,29 +9,29 @@
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
 
-WorkflowContext::WorkflowContext(
+PluginExecutionContext::PluginExecutionContext(
     CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
     LazyCallPort lazyCall, TaskIdentity identity
 )
-    : m_rootTaskId(std::move(identity.rootTaskId))
-    , m_taskId(std::move(identity.taskId))
+    : taskId(std::move(identity.taskId))
+    , rootTaskId(std::move(identity.rootTaskId))
+    , stopRequested(std::move(stopRequested))
     , m_call(std::move(call))
     , m_lazyCall(std::move(lazyCall))
-    , m_stopRequested(std::move(stopRequested))
     , m_progress(std::move(progress))
 {
-    if (!m_call || !m_stopRequested) {
+    if (!m_call || !this->stopRequested) {
         throw std::invalid_argument("工作流调用与停止入口不得为空");
     }
 }
 
-PluginCaller::PluginCaller(const WorkflowContext& context, std::string pluginId)
+PluginCaller::PluginCaller(const PluginExecutionContext& context, std::string pluginId)
     : m_context(context)
     , m_pluginId(std::move(pluginId))
 {
 }
 
-PluginCaller WorkflowContext::ForPlugin(std::string_view pluginId) const
+PluginCaller PluginExecutionContext::ForPlugin(std::string_view pluginId) const
 {
     return PluginCaller(*this, std::string(pluginId));
 }
@@ -92,7 +92,7 @@ CallSummary PluginCaller::Call(
         if (outcome.IsSucceeded()) {
             summary[index] = std::get<execution_contract::ExecutionSuccess>(outcome.value).receipt;
         } else {
-            summary[index] = WorkflowContext::Failure(outcome);
+            summary[index] = PluginExecutionContext::Failure(outcome);
         }
         try {
             if (auto failure = consumeResult(index, std::move(outcome))) {
@@ -117,13 +117,13 @@ CallSummary PluginCaller::Call(
     return summary;
 }
 
-CallFailure WorkflowContext::Failure(const execution_contract::ExecutionOutcome& outcome)
+CallFailure PluginExecutionContext::Failure(const execution_contract::ExecutionOutcome& outcome)
 {
     const auto& failure = std::get<ExecutionFailure>(outcome.value);
     return {failure.code, outcome.message, failure.diagnostics, failure.externalCode, outcome.ExecutionMayContinue()};
 }
 
-std::vector<execution_contract::ExecutionOutcome> WorkflowContext::CallImpl(
+std::vector<execution_contract::ExecutionOutcome> PluginExecutionContext::CallImpl(
     std::vector<WorkflowCall> invocations, CallOptions options, CallObserver observer
 ) const
 {
@@ -132,7 +132,10 @@ std::vector<execution_contract::ExecutionOutcome> WorkflowContext::CallImpl(
         throw std::invalid_argument("Call 集合窗口或失败策略非法");
     }
     const auto count = invocations.size();
-    auto results = m_call(std::move(invocations), options, std::move(observer));
+    std::vector<execution_contract::ExecutionOutcome> results;
+    if (m_call) {
+        results = m_call(std::move(invocations), options, std::move(observer));
+    }
     if (results.size() != count) {
         results.clear();
         for (std::size_t index = 0; index < count; ++index) {
@@ -144,12 +147,12 @@ std::vector<execution_contract::ExecutionOutcome> WorkflowContext::CallImpl(
     return results;
 }
 
-bool WorkflowContext::StopRequested() const
+bool PluginExecutionContext::StopRequested() const
 {
-    return m_stopRequested();
+    return stopRequested && stopRequested();
 }
 
-void WorkflowContext::ReportProgress(WorkflowProgress progress) const
+void PluginExecutionContext::ReportProgress(WorkflowProgress progress) const
 {
     if (!execution_contract::IsValidExecutionProgress(progress.stage, progress.completed, progress.total)) {
         throw std::invalid_argument("工作流进度超出长度或数量范围");

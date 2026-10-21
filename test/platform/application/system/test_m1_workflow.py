@@ -248,7 +248,7 @@ def run(options):
             uuid.UUID(running["request_id"])
             assert running["task"] != held_job
             held_metrics = json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]
-            assert held_metrics["compute_invocations"] >= 1 and held_metrics["records"] >= 2, held_metrics
+            assert held_metrics["active_calls"] >= 1 and held_metrics["records"] >= 2, held_metrics
             duplicate_plugin, duplicate_node = plugin_locations[running["pid"]]
             with sqlite3.connect(f"file:{root / 'control' / 'projection.db'}?mode=ro", uri=True) as database:
                 row = database.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE plugin_endpoint=? "
@@ -268,13 +268,13 @@ def run(options):
                 held_connection.sock.shutdown(socket.SHUT_RDWR)
                 held_connection.close()
                 held_connection = None
-                # HTTP 完成等待退出后，非协作 Compute 的实际槽仍需等 gate 释放才回收。
+                # HTTP 完成等待退出后，非协作执行仍需等 gate 释放才归还任务预留。
                 wait(lambda: json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]["awaiting_execution_exit"] >= 1)
                 held_metrics = json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]
-                assert held_metrics["compute_invocations"] >= 1 and held_metrics["records"] >= 2, held_metrics
+                assert held_metrics["active_calls"] >= 1 and held_metrics["records"] >= 2, held_metrics
                 gate_release.touch()
                 wait(lambda: (tasks := json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"])
-                    and tasks["compute_invocations"] == 0 and tasks["records"] == 0)
+                    and tasks["active_calls"] == 0 and tasks["records"] == 0)
             else:
                 gate_release.touch()
                 response = held_connection.getresponse()
@@ -286,7 +286,7 @@ def run(options):
                 held_connection = None
             if options.verify_nested:
                 for levels in (3, 8, 9):
-                    wait(lambda: json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]["compute_invocations"] == 0)
+                    wait(lambda: json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]["active_calls"] == 0)
                     status, nested_headers, body = request(base, "/api/dcp/v4/plugins/test.m1/calculate",
                         json.dumps({"levels": levels, "numbers": [1, 2, 3]}).encode(), headers, timeout=12)
                     if levels == 9:
@@ -320,7 +320,7 @@ def run(options):
                 uuid.UUID(data_result["workflow"]["request_id"])
                 assert all(child["trace"]["root"] == data_job for child in data_result["children"])
                 wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v4/metrics")[2]))
-                    and metrics["tasks"]["compute_invocations"] == 0 and metrics["tasks"]["records"] == 0
+                    and metrics["tasks"]["active_calls"] == 0 and metrics["tasks"]["records"] == 0
                     and metrics["payload"]["cached_size"] == 0 and metrics["payload"]["active_reads"] == 0)
                 after = json.loads(request(base, "/api/dcp/v4/metrics")[2])
                 assert "data" not in after, after

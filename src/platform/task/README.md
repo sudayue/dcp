@@ -12,7 +12,8 @@ Task依赖Node目录和TaskExecutionPort，不引用Job。TaskPublication拥有�
 combined使用完整LocalTaskExecutionPorts调用ExecutionPublication，control经NodeExecutionClient发布。
 协调器在启动前绑定一次；取消异常按目的地隔离，不能跳过其他目标或从失败推导执行已经退出。
 Task 值、状态、transport、RPC 支持及绑定分别编译，避免执行侧使用协议绑定时引入控制任务状态。
-公开 RPC v12、字段和错误语义不随目录迁移变化；公共合同仍位于 contracts/protocol。
+公开 RPC v13；公共合同位于 contracts/protocol。操作不区分计算与编排，合法已绑定且未关闭的父任务都可发起子调用。
+根/子派发只预留存活会话及有界任务记录；子调用硬容量不足明确失败，活动许可由执行节点在执行权领取后授予。
 
 相关回归位于 test/platform/task，由 platform suite 选择，覆盖接纳、根/子调度、投递、取消、通道退役与退出。
 构建目标和依赖以 cmake/DcpModules.cmake 为准，验证入口见 docs/verification.md。

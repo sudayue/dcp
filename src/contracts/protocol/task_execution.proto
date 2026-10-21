@@ -1,12 +1,12 @@
 syntax = "proto3";
-package dcp.task.v12;
+package dcp.task.v13;
 import "execution_types.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 message TaskAssignment {
-    dcp.execution.v12.ExecutionTarget target = 1;
-    dcp.execution.v12.ExecutionBinding binding = 2;
+    dcp.execution.v13.ExecutionTarget target = 1;
+    dcp.execution.v13.ExecutionBinding binding = 2;
     string request_id = 3;
     reserved 4;
     uint64 remaining_timeout = 5; // 毫秒。
@@ -19,14 +19,37 @@ message TaskReference {
     string expected_node_instance_id = 3;
 }
 
+message ExecutionActivityRequest {
+    TaskReference execution = 1;
+    uint64 sequence = 2;
+}
+
+message ExecutionActivityState {
+    enum Phase {
+        PHASE_UNSPECIFIED = 0;
+        WAITING = 1;
+        ACQUIRED = 2;
+        RELEASED = 3;
+    }
+    uint64 sequence = 1;
+    Phase phase = 2;
+}
+
+message ExecutionActivityResponse {
+    oneof result {
+        ExecutionActivityState state = 1;
+        dcp.execution.v13.ExecutionError error = 2;
+    }
+}
+
 message PayloadHeader {
     uint64 length = 2;
     reserved 3;
 }
 
 message DeliveredResult {
-    dcp.execution.v12.ExecutionTarget target = 1;
-    dcp.execution.v12.PayloadEncoding encoding = 6;
+    dcp.execution.v13.ExecutionTarget target = 1;
+    dcp.execution.v13.PayloadEncoding encoding = 6;
     uint64 length = 3;
     string plugin_instance_id = 4;
     string message = 5;
@@ -36,7 +59,7 @@ message DeliveryOutcome {
     string request_id = 1;
     oneof result {
         DeliveredResult delivered = 2;
-        dcp.execution.v12.ExecutionError error = 3;
+        dcp.execution.v13.ExecutionError error = 3;
     }
 }
 
@@ -54,7 +77,7 @@ message TaskStreamFrame {
 message BoundTaskResponse {
     oneof result {
         uint64 remaining_timeout = 1; // 毫秒。
-        dcp.execution.v12.ExecutionError error = 2;
+        dcp.execution.v13.ExecutionError error = 2;
     }
 }
 
@@ -74,7 +97,7 @@ message QueryTaskDeliveryRequest {
 message QueryTaskDeliveryResponse {
     oneof result {
         TaskDeliveryState state = 1;
-        dcp.execution.v12.ExecutionError error = 2;
+        dcp.execution.v13.ExecutionError error = 2;
     }
 }
 
@@ -89,8 +112,11 @@ enum TaskDeliveryState {
 }
 
 service PluginTaskService {
+    rpc AcquireExecutionActivity(ExecutionActivityRequest) returns (ExecutionActivityResponse);
+    rpc QueryExecutionActivity(ExecutionActivityRequest) returns (ExecutionActivityResponse);
+    rpc ReleaseExecutionActivity(ExecutionActivityRequest) returns (ExecutionActivityResponse);
     rpc ClaimExecution(TaskReference) returns (BoundTaskResponse);
-    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.v12.ExecutionControlResponse);
+    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.v13.ExecutionControlResponse);
     rpc QueryTaskDelivery(QueryTaskDeliveryRequest) returns (QueryTaskDeliveryResponse);
 }
 

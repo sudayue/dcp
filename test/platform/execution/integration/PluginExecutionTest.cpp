@@ -3,7 +3,7 @@
 #include "support/PluginRegistrationTestSupport.h"
 #include "transport/TaskExecution.h"
 /** @file PluginExecutionTest.cpp
- * @brief 真实执行节点与通用插件运行组件的 v12 订阅消费测试。
+ * @brief 真实执行节点与通用插件运行组件的 v13 消费测试。
  */
 #include <atomic>
 #include <chrono>
@@ -26,7 +26,7 @@
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/api/PluginExecutor.h"
+#include "plugins/framework/api/PluginExecutionConfig.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
@@ -44,7 +44,7 @@ using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 using execution_contract::PayloadEncoding;
 
-class BytePlugin final : public plugin::Plugin, public plugin::PluginExecutor
+class BytePlugin final : public plugin::Plugin
 {
 public:
     explicit BytePlugin(PluginAdvertisement publication)
@@ -320,8 +320,10 @@ TEST_F(PluginExecutionTest, RegistrationAndHeartbeatUseCompleteVerifiedDescripti
     const auto instance = m_directory->Find(m_pluginId);
     ASSERT_TRUE(instance);
     if (instance) {
-        // 此 Compute 实例未覆盖部署选项：冻结广告应含完整发布与由发布上限派生的实际启用配置。
-        EXPECT_EQ(instance->advertisement, test::EnableAllOperations(m_descriptor));
+        // 操作预算和活动上限取自发布；独立的存活会话容量采用未覆盖的默认配置。
+        auto expected = test::EnableAllOperations(m_descriptor);
+        expected.maxLiveSessions = plugin::PluginExecutionConfig{}.maxLiveSessions;
+        EXPECT_EQ(instance->advertisement, expected);
         EXPECT_EQ(instance->instanceName, "echo-node");
     }
     const PluginRegistrationClientOptions client{m_platformEndpoint, 500};
