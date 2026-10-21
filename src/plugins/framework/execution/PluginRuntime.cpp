@@ -12,10 +12,9 @@
 #include "infra/log/Log.h"
 
 namespace dcp::plugin {
-using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionOutcome;
+using execution_contract::ExecutionFact;
 using Clock = std::chrono::steady_clock;
 }  // namespace
 
@@ -39,7 +38,6 @@ struct PluginRuntime::Request
         kCompleted
     };
     Phase phase = Phase::kPrepared;
-    PluginExecutionBudget budget;
 
     ~Request()
     {
@@ -49,9 +47,8 @@ struct PluginRuntime::Request
         }
     }
 
-    explicit Request(RuntimeDrain::Lease lease, TaskDone completion)
+    explicit Request(RuntimeDrain::Lease lease)
         : drainLease(std::move(lease))
-        , done(std::move(completion))
     {
     }
     void Complete(ExecutorOutcome candidate)
@@ -63,65 +60,24 @@ struct PluginRuntime::Request
             }
             phase = Phase::kCompleted;
         }
-        auto outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未建立正式执行结果");
-        try {
-            if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.value)) {
-                outcome = {*failure, std::move(candidate.message)};
-            } else {
-                auto& result = std::get<ExecutorSuccess>(candidate.value).result;
-                execution_contract::ExecutionReceipt receipt{
-                    assignment.selection.release, assignment.selection.operation, assignment.binding.pluginInstanceId
-                };
-                outcome = {
-                    ExecutionSuccess{operation.operation.outputEncoding, std::move(result), std::move(receipt)},
-                    std::move(candidate.message)
-                };
-            }
-        } catch (const std::exception& error) {
-            outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "输出处理异常：" + std::string(error.what()));
-        } catch (...) {
-            outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "输出处理发生未知异常");
-        }
-        if (outcome.IsSucceeded() && Clock::now() >= deadline) {
-            if (!assignment.binding.taskId.empty()) {
-                executions->Cancel(assignment.binding.taskId, ExecutionCode::kTimeout);
-            }
-            outcome = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "结果发布期间调用期限已过");
-        }
-        if (executionLease) {
-            const bool wasNotStarted = outcome.WasNotStarted();
-            const auto finalCode = executionLease->Complete(outcome.Code());
-            if (finalCode != outcome.Code()) {
-                const auto current = executions->Find(assignment.binding.taskId);
-                const bool mayContinue = current && current->phase < execution_contract::ExecutionPhase::kReturned;
-                outcome = ExecutionOutcome::Failed(finalCode, "执行完成前已请求结束", {}, std::nullopt, mayContinue);
-                if (wasNotStarted) {
-                    outcome.ConfirmNotStarted();
-                }
-            }
-        }
         // 完成权在输出处理之前已领取，任何回调异常都不能再次交付。
         try {
-            if (!done) {
-                return;
-            }
-            if (auto* success = std::get_if<ExecutionSuccess>(&outcome.value)) {
-                done(
-                    {TaskSuccess{
-                         success->resultEncoding, payload::Payload(std::move(success->resultData)),
-                         std::move(success->receipt)
-                     },
-                     std::move(outcome.message)}
-                );
-            } else {
-                done(
-                    {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)),
-                     std::move(outcome.message)}
-                );
+            auto outcome = BuildOutcome(std::move(candidate));
+            if (done) {
+                done(std::move(outcome));
             }
         } catch (...) {
             ERRLOG("插件统一执行入口完成通知异常");
         }
+    }
+    /** @brief 准备记录尚未公开，不存在执行提交；直接返回拒绝并完成已有账本记录。 */
+    TaskOutcome FailPreparation(ExecutorOutcome candidate)
+    {
+        if (executionLease) {
+            executionLease->Returned();
+        }
+        phase = Phase::kCompleted;
+        return BuildOutcome(BoundCandidateResult(std::move(candidate), 0));
     }
     void Reject(ExecutionCode code, std::string message)
     {
@@ -131,6 +87,58 @@ struct PluginRuntime::Request
         }
         // 本入口新形成的拒绝尚未经过执行机制；只在这里约束诊断消息。
         Complete(BoundCandidateResult(std::move(outcome), 0));
+    }
+
+private:
+    /** @brief 完成权领取后转换候选并提交唯一终态；同步准备与异步执行共用取消竞争规则。 */
+    TaskOutcome BuildOutcome(ExecutorOutcome candidate)
+    {
+        auto outcome =
+            TaskOutcome::Failed(ExecutionCode::kInternal, "尚未建立正式执行结果", ExecutionFact::kUnspecified);
+        try {
+            if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.value)) {
+                outcome = {*failure, std::move(candidate.message)};
+            } else {
+                auto& result = std::get<ExecutorSuccess>(candidate.value).result;
+                execution_contract::ExecutionReceipt receipt{
+                    assignment.selection.release, assignment.selection.operation, assignment.binding.pluginInstanceId
+                };
+                outcome = {
+                    TaskSuccess{
+                        operation.operation.outputEncoding, payload::Payload(std::move(result)), std::move(receipt)
+                    },
+                    std::move(candidate.message)
+                };
+            }
+        } catch (const std::exception& error) {
+            outcome = TaskOutcome::Failed(
+                ExecutionCode::kInternal, "输出处理异常：" + std::string(error.what()), ExecutionFact::kUnspecified
+            );
+        } catch (...) {
+            outcome =
+                TaskOutcome::Failed(ExecutionCode::kInternal, "输出处理发生未知异常", ExecutionFact::kUnspecified);
+        }
+        if (outcome.IsSucceeded() && Clock::now() >= deadline) {
+            if (!assignment.binding.taskId.empty()) {
+                executions->Cancel(assignment.binding.taskId, ExecutionCode::kTimeout);
+            }
+            outcome =
+                TaskOutcome::Failed(ExecutionCode::kTimeout, "结果发布期间调用期限已过", ExecutionFact::kUnspecified);
+        }
+        if (executionLease) {
+            const bool wasNotStarted = outcome.WasNotStarted();
+            const auto finalCode = executionLease->Complete(outcome.Code());
+            if (finalCode != outcome.Code()) {
+                const auto current = executions->Find(assignment.binding.taskId);
+                const bool mayContinue = current && current->phase < execution_contract::ExecutionPhase::kReturned;
+                const auto fact = mayContinue ? ExecutionFact::kMayContinue : ExecutionFact::kUnspecified;
+                outcome = TaskOutcome::Failed(finalCode, "执行完成前已请求结束", fact);
+                if (wasNotStarted) {
+                    outcome.ConfirmNotStarted();
+                }
+            }
+        }
+        return outcome;
     }
 };
 
@@ -196,16 +204,10 @@ std::variant<std::shared_ptr<PluginRuntime::Task>, TaskOutcome> PluginRuntime::P
     std::chrono::steady_clock::time_point deadline
 )
 {
-    auto rejected = std::make_shared<std::optional<TaskOutcome>>();
-    auto request = std::make_shared<Request>(m_drain.Acquire(), TaskDone{[rejected](TaskOutcome result) {
-                                                 rejected->emplace(std::move(result));
-                                             }});
-    PrepareRequest(request, std::move(metadata), inputSize, deadline);
-    auto& rejection = *rejected;
-    if (rejection) {
-        return std::move(*rejection);
+    auto request = std::make_shared<Request>(m_drain.Acquire());
+    if (auto rejection = PrepareRequest(request, std::move(metadata), inputSize, deadline)) {
+        return request->FailPreparation(std::move(*rejection));
     }
-    request->done = TaskDone{};
     return std::shared_ptr<Task>(new Task(*this, std::move(request)));
 }
 
@@ -256,7 +258,7 @@ void PluginRuntime::Task::Execute(payload::Payload input, TaskDone done)
     m_owner.DispatchInput(m_request, std::move(input));
 }
 
-void PluginRuntime::PrepareRequest(
+std::optional<ExecutorOutcome> PluginRuntime::PrepareRequest(
     const std::shared_ptr<Request>& request, execution_contract::ExecutionAssignment metadata, std::size_t inputSize,
     std::chrono::steady_clock::time_point deadline
 )
@@ -267,74 +269,64 @@ void PluginRuntime::PrepareRequest(
         request->assignment = std::move(metadata);
         const auto& assignment = request->assignment;
         if (assignment.binding.pluginInstanceId != m_options.configuration.instanceId) {
-            request->Reject(ExecutionCode::kInstanceMismatch, "Plugin 执行实例失配");
-            return;
+            return ExecutorOutcome::Rejected(ExecutionCode::kInstanceMismatch, "Plugin 执行实例失配");
         }
         const auto& target = assignment.selection.release;
         if (target.pluginId != m_plugin->Contract().release.pluginId ||
             target.version != m_plugin->Contract().release.version) {
-            request->Reject(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
-            return;
+            return ExecutorOutcome::Rejected(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
         }
         const auto& selected = assignment.selection;
         const auto* enabled = m_options.configuration.execution.FindOperation(selected.operation);
         if (!enabled) {
             if (!m_plugin->Contract().Matches(selected)) {
-                request->Reject(ExecutionCode::kInvalidArgument, "操作与登记合同不一致");
-            } else {
-                request->Reject(ExecutionCode::kUnavailable, "操作未启用");
+                return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "操作与登记合同不一致");
             }
-            return;
+            return ExecutorOutcome::Rejected(ExecutionCode::kUnavailable, "操作未启用");
         }
         if (inputSize > enabled->maxInputBytes) {
-            request->Reject(ExecutionCode::kUnavailable, "输入超过本实例固定容量");
-            return;
+            return ExecutorOutcome::Rejected(ExecutionCode::kUnavailable, "输入超过本实例固定容量");
         }
         request->operation = *enabled;
         request->inputSize = inputSize;
         const auto& taskId = assignment.binding.taskId;
         if (taskId.empty() || assignment.binding.rootTaskId.empty() || assignment.binding.nodeInstanceId.empty() ||
             assignment.binding.controlInstanceId.empty()) {
-            request->Reject(ExecutionCode::kInvalidArgument, "统一执行入口缺少完整控制任务绑定");
-            return;
+            return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "统一执行入口缺少完整控制任务绑定");
         }
         {
             if (!m_options.authorize) {
-                request->Reject(ExecutionCode::kInvalidArgument, "插件宿主未装配本机执行确认");
-                return;
+                return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "插件宿主未装配本机执行确认");
             }
             request->executionLease = m_executions->Admit(taskId, assignment.binding.nodeInstanceId);
             if (!request->executionLease) {
-                request->Reject(ExecutionCode::kNotDispatched, "执行记录容量不足或任务重复");
-                return;
+                return ExecutorOutcome::Rejected(ExecutionCode::kNotDispatched, "执行记录容量不足或任务重复");
             }
         }
         request->inputLease = m_admission->AcquireSession(inputSize);
         if (!request->inputLease) {
-            request->Reject(ExecutionCode::kUnavailable, "插件输入真实副本容量不足或正在停止");
-            return;
+            return ExecutorOutcome::Rejected(ExecutionCode::kUnavailable, "插件输入真实副本容量不足或正在停止");
         }
-        PluginExecutionBudget budget;
-        budget.deadline = deadline;
-        budget.binding = assignment.binding;
-        budget.executionLease = request->executionLease;
-        budget.preparedSessionLease = request->inputLease;
-        budget.stopRequested = [lease = request->executionLease, shutdown = m_options.shutdown] {
-            return (lease && lease->StopRequested()) || shutdown->Deadline() != Clock::time_point::max();
-        };
-        request->budget = std::move(budget);
     } catch (const std::exception& error) {
-        request->Reject(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));
+        return ExecutorOutcome::Rejected(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));
     } catch (...) {
-        request->Reject(ExecutionCode::kInternal, "插件执行边界发生未知异常");
+        return ExecutorOutcome::Rejected(ExecutionCode::kInternal, "插件执行边界发生未知异常");
     }
+    return std::nullopt;
 }
 
 void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, payload::Payload input)
 {
     try {
         auto deadline = request->deadline;
-        auto budget = std::move(request->budget);
+        PluginExecutionBudget budget;
+        budget.deadline = deadline;
+        budget.binding = request->assignment.binding;
+        budget.executionLease = request->executionLease;
+        budget.preparedSessionLease = request->inputLease;
+        budget.stopRequested = [lease = request->executionLease, shutdown = m_options.shutdown] {
+            return (lease && lease->StopRequested()) || shutdown->Deadline() != Clock::time_point::max();
+        };
         // 输入已完整接管并核对实际长度，才向本机节点领取一次执行权。
         const execution_contract::ExecutionReference reference{
             request->assignment.binding.taskId, request->assignment.binding.pluginInstanceId,

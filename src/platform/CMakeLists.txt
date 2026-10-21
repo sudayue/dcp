@@ -122,18 +122,6 @@ target_link_libraries(dcp_platform_execution_rpc_support
         dcp::log
         dcp::warnings
 )
-dcp_platform_library(dcp_platform_task_rpc_support task/TaskInvocationRpcSupport.cpp)
-target_link_libraries(dcp_platform_task_rpc_support
-    PUBLIC
-        dcp_execution_contract
-        dcp_protocol_task_execution
-    PRIVATE
-        dcp_execution_codec
-        dcp::brpc
-        dcp::log
-        dcp::warnings
-)
-
 dcp_platform_library(dcp_platform_node_transport
     node/NodeControlRpc.cpp
     node/NodeProbeClient.cpp
@@ -170,7 +158,6 @@ target_link_libraries(dcp_platform_task_transport
         dcp_protocol_workflow
         dcp_protocol_task_lifecycle
         dcp_execution_client
-        dcp_platform_task_rpc_support
         dcp_platform_execution_rpc_support
         dcp_task_stream
     PRIVATE
@@ -195,7 +182,6 @@ target_link_libraries(dcp_platform_execution_transport
         dcp_protocol_workflow
         dcp_protocol_task_lifecycle
         dcp_execution_client
-        dcp_platform_task_rpc_support
         dcp_platform_execution_rpc_support
         dcp_task_stream
     PRIVATE

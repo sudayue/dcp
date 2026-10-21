@@ -97,9 +97,8 @@ class OutputContractTest(unittest.TestCase):
                   "watchdog": {"children": [{"kind": "plugin", "instance_name": "model_01", "phase": "ready"}]}}
         original = copy.deepcopy(result)
         arguments = argparse.Namespace(action="status", kind="all", name=None)
-        rows = control.display_instances(arguments, result, {"online": True})
+        rows = control.display_instances(arguments, result)
         self.assertEqual(len(rows), 1)
-        self.assertTrue(rows[0].runtime_known)
         self.assertEqual(rows[0].attributes, {"installed": True, "phase": "ready"})
         for field in ("pid", "error", "enabled", "remaining_start_budget"):
             self.assertNotIn(field, rows[0].attributes)
@@ -108,7 +107,7 @@ class OutputContractTest(unittest.TestCase):
     def test_display_rows_preserve_explicit_none_and_source_kind_precedence(self):
         instance = {"instance_name": "model_01", "kind": "platform", "pid": None, "projection": None}
         arguments = argparse.Namespace(action="plugin", operation="list", kind="all", name=None)
-        rows = control.display_instances(arguments, {"instances": [instance]}, {"online": False})
+        rows = control.display_instances(arguments, {"instances": [instance]})
         self.assertEqual(rows[0].kind, "plugin")
         self.assertIn("pid", rows[0].attributes)
         self.assertIsNone(rows[0].attributes["pid"])
@@ -118,13 +117,11 @@ class OutputContractTest(unittest.TestCase):
         arguments.action = "status"
         result = {"plugins": {"instances": [instance]},
                   "watchdog": {"children": [{"instance_name": "model_01", "kind": "platform", "phase": "ready"}]}}
-        rows = control.display_instances(arguments, result, {"online": True})
+        rows = control.display_instances(arguments, result)
         self.assertEqual(rows[0].kind, "platform")
-        self.assertTrue(rows[0].runtime_known)
         result["processes"] = [{"instance_name": "model_01", "kind": "platform", "status": None, "pid": None}]
-        rows = control.display_instances(arguments, result, {"online": False})
+        rows = control.display_instances(arguments, result)
         self.assertEqual(rows[0].kind, "plugin")
-        self.assertFalse(rows[0].runtime_known)
         self.assertIn("phase", rows[0].attributes)
         self.assertIsNone(rows[0].attributes["phase"])
 
@@ -151,9 +148,14 @@ class OutputContractTest(unittest.TestCase):
         self.assertIn("当前窗口剩余启动次数：0", detailed)
         self.assertIn("最近退出码：2", detailed)
 
-    def test_offline_runtime_is_not_invented_from_plugin_list_defaults(self):
+    def test_offline_process_fact_does_not_supply_unknown_supervisor_budget(self):
+        plugins = copy.deepcopy(self.plugins)
+        for row in plugins["instances"]:
+            row.update(phase="unknown", pid=None, starts_in_window=None, remaining_start_budget=None,
+                       budget_exhausted=None)
+            row.pop("desired_running")
         offline = {"watchdog": {"phase": "unavailable", "children": [], "error": "仍有存活记录"},
-                   "plugins": self.plugins, "processes": [{"instance_name": "model_01", "status": "running", "pid": 101}]}
+                   "plugins": plugins, "processes": [{"instance_name": "model_01", "status": "running", "pid": 101}]}
         code, output, _, _ = self.invoke(["status", "--verbose"], offline, online=False)
         self.assertEqual(code, 0)
         self.assertIn("监督器：不可用", output)
@@ -162,6 +164,34 @@ class OutputContractTest(unittest.TestCase):
         self.assertIn("当前窗口剩余启动次数：未知", output)
         self.assertIn("运行中", output)
         self.assertIn("未知", output)
+
+    def test_stopped_plugin_without_pid_displays_known_zero_and_false_budget_fields(self):
+        plugins = copy.deepcopy(self.plugins)
+        plugins["instances"] = [plugins["instances"][0]]
+        plugins["instances"][0].update(phase="stopped", pid=None, starts_in_window=0,
+                                        remaining_start_budget=3, budget_exhausted=False)
+        code, output, _, _ = self.invoke(["plugin", "list", "--verbose"], plugins)
+        self.assertEqual(code, 0)
+        self.assertIn("已停止", output)
+        self.assertIn("当前窗口启动次数：0", output)
+        self.assertIn("当前窗口剩余启动次数：3", output)
+        self.assertIn("启动额度耗尽：否", output)
+
+    def test_unknown_plugin_runtime_is_shared_by_json_and_human_output(self):
+        plugins = copy.deepcopy(self.plugins)
+        for row in plugins["instances"]:
+            row.update(phase="unknown", pid=None, starts_in_window=None, remaining_start_budget=None,
+                       budget_exhausted=None)
+            row.pop("desired_running")
+        original = copy.deepcopy(plugins)
+        code, output, _, _ = self.invoke(["plugin", "list", "--verbose"], plugins, online=False)
+        self.assertEqual(code, 0)
+        self.assertIn("当前窗口启动次数：未知", output)
+        self.assertIn("当前窗口剩余启动次数：未知", output)
+        self.assertIn("启动额度耗尽：未知", output)
+        _, encoded, _, _ = self.invoke(["plugin", "list", "--format=json", "--verbose"], plugins, online=False)
+        self.assertEqual(json.loads(encoded), original)
+        self.assertEqual(plugins, original)
 
     def test_project_stopped_does_not_mean_supervisor_offline(self):
         runtime = {**self.runtime, "phase": "stopped", "desired_running": False}

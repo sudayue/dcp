@@ -315,6 +315,92 @@ TEST_P(PluginRuntimeTest, PreparedTaskReservesInputAndSessionBeforeReceivingAndR
     EXPECT_EQ(state->terminalCode, ExecutionCode::kNotDispatched);
 }
 
+TEST_P(PluginRuntimeTest, PreparationCapacityFailureDrainsOnlyItsOwnExecutionRecord)
+{
+    m_options.configuration.execution.maxRetainedInputBytes = 2;
+    m_options.configuration.execution.maxCallInputBytes = 2;
+    std::atomic<int> executions{0};
+    std::atomic<int> claims{0};
+    m_options.authorize = [&](const auto&, auto&) {
+        ++claims;
+        return std::optional<ExecutionOutcome>{};
+    };
+    Build([&] {
+        ++executions;
+        return ExecutorOutcome::Succeeded("{}");
+    });
+    auto first = Invocation();
+    auto prepared = m_runtime->PrepareTask(first.assignment, 2, first.deadline);
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(prepared));
+    auto retained = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(prepared));
+    auto second = Invocation();
+    auto rejected = m_runtime->PrepareTask(second.assignment, 1, second.deadline);
+    ASSERT_TRUE(std::holds_alternative<TaskOutcome>(rejected));
+    const auto& failure = std::get<TaskOutcome>(rejected);
+    EXPECT_EQ(failure.Code(), ExecutionCode::kUnavailable);
+    EXPECT_TRUE(failure.WasNotStarted());
+    EXPECT_EQ(claims.load(), 0);
+    EXPECT_EQ(executions.load(), 0);
+    EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 1U);
+    EXPECT_EQ(m_runtime->Snapshot().admission.inputSize, 2U);
+    const auto failedState = m_runtime->Find(second.assignment.binding.taskId);
+    if (!failedState) {
+        ADD_FAILURE() << "准备拒绝未保留执行记录";
+        return;
+    }
+    EXPECT_EQ(failedState->phase, execution_contract::ExecutionPhase::kDrained);
+    EXPECT_EQ(failedState->terminalCode, ExecutionCode::kUnavailable);
+    const auto retainedState = m_runtime->Find(first.assignment.binding.taskId);
+    if (!retainedState) {
+        ADD_FAILURE() << "另一任务的准备拒绝丢失了原记录";
+        return;
+    }
+    EXPECT_EQ(retainedState->phase, execution_contract::ExecutionPhase::kAccepted);
+    EXPECT_FALSE(retainedState->terminalCode);
+    retained.reset();
+    EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 0U);
+    EXPECT_EQ(m_runtime->Snapshot().admission.inputSize, 0U);
+    const auto abandoned = m_runtime->Find(first.assignment.binding.taskId);
+    if (!abandoned) {
+        ADD_FAILURE() << "准备放弃未保留执行退出记录";
+        return;
+    }
+    EXPECT_EQ(abandoned->phase, execution_contract::ExecutionPhase::kDrained);
+    EXPECT_EQ(abandoned->terminalCode, ExecutionCode::kNotDispatched);
+}
+
+TEST_P(PluginRuntimeTest, DuplicatePreparationDoesNotCompleteOrReleaseTheOriginalTask)
+{
+    std::atomic<int> executions{0};
+    Build([&] {
+        ++executions;
+        return ExecutorOutcome::Succeeded("{}");
+    });
+    auto invocation = Invocation();
+    auto prepared = m_runtime->PrepareTask(invocation.assignment, 2, invocation.deadline);
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(prepared));
+    auto original = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(prepared));
+    auto duplicate = m_runtime->PrepareTask(invocation.assignment, 2, invocation.deadline);
+    ASSERT_TRUE(std::holds_alternative<TaskOutcome>(duplicate));
+    EXPECT_EQ(std::get<TaskOutcome>(duplicate).Code(), ExecutionCode::kNotDispatched);
+    EXPECT_TRUE(std::get<TaskOutcome>(duplicate).WasNotStarted());
+    EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 1U);
+    EXPECT_EQ(m_runtime->Snapshot().admission.inputSize, 2U);
+    const auto state = m_runtime->Find(invocation.assignment.binding.taskId);
+    if (!state) {
+        ADD_FAILURE() << "重复准备丢失了原执行记录";
+        return;
+    }
+    EXPECT_EQ(state->phase, execution_contract::ExecutionPhase::kAccepted);
+    EXPECT_FALSE(state->terminalCode);
+    std::promise<TaskOutcome> completion;
+    auto result = completion.get_future();
+    original->Execute(payload::Payload("{}"), [&](TaskOutcome outcome) { completion.set_value(std::move(outcome)); });
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(executions.load(), 1);
+    original.reset();
+}
+
 TEST_P(PluginRuntimeTest, PreparedTaskTransfersOneReservationAndRejectsDuplicateInput)
 {
     std::atomic<int> executions{0};

@@ -1251,17 +1251,84 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
 TEST(WorkflowRuntimeTest, ActivityStopQueryRunsOutsideGateLock)
 {
     RuntimeActivity gate(1);
-    ASSERT_TRUE(gate.Enter([&gate] {
+    auto active = gate.Acquire([&gate] {
         EXPECT_EQ(gate.Active(), 0U);
         return false;
-    }));
-    EXPECT_FALSE(gate.Enter([&gate] {
+    });
+    ASSERT_TRUE(active);
+    EXPECT_FALSE(gate.Acquire([&gate] {
         EXPECT_EQ(gate.Active(), 1U);
         return true;
     }));
     EXPECT_EQ(gate.Active(), 1U);
-    gate.Leave();
+    active.Reset();
     EXPECT_EQ(gate.Active(), 0U);
+}
+
+TEST(WorkflowRuntimeTest, ActivityLeaseMoveKeepsCreditUntilTheNewOwnerReleasesIt)
+{
+    RuntimeActivity gate(1);
+    RuntimeActivity::Lease owner;
+    {
+        auto original = gate.Acquire({});
+        owner = RuntimeActivity::Lease(std::move(original));
+    }
+    EXPECT_TRUE(owner);
+    EXPECT_EQ(gate.Active(), 1U);
+    std::atomic<bool> cancelWait{false};
+    std::promise<void> waiting;
+    auto entered = waiting.get_future();
+    auto next = std::async(std::launch::async, [&] {
+        waiting.set_value();
+        return gate.Acquire([&] { return cancelWait.load(); });
+    });
+    entered.wait();
+    const auto beforeRelease = next.wait_for(20ms);
+    owner.Reset();
+    owner.Reset();
+    const auto afterRelease = next.wait_for(1s);
+    EXPECT_EQ(beforeRelease, std::future_status::timeout);
+    EXPECT_EQ(afterRelease, std::future_status::ready);
+    cancelWait = true;
+    auto resumed = next.get();
+    EXPECT_TRUE(resumed);
+    EXPECT_EQ(gate.Active(), 1U);
+    resumed.Reset();
+    EXPECT_EQ(gate.Active(), 0U);
+}
+
+TEST(WorkflowRuntimeTest, ActivityLeaseAssignmentReturnsThePreviousCreditAndCanOutliveTheGate)
+{
+    RuntimeActivity first(1);
+    RuntimeActivity second(1);
+    auto replaced = second.Acquire({});
+    {
+        auto transferred = first.Acquire({});
+        replaced = std::move(transferred);
+    }
+    EXPECT_EQ(first.Active(), 1U);
+    EXPECT_EQ(second.Active(), 0U);
+    replaced.Reset();
+    EXPECT_EQ(first.Active(), 0U);
+
+    RuntimeActivity::Lease surviving;
+    {
+        RuntimeActivity temporary(1);
+        surviving = temporary.Acquire({});
+    }
+    EXPECT_TRUE(surviving);
+    surviving.Reset();
+    EXPECT_FALSE(surviving);
+}
+
+TEST(WorkflowRuntimeTest, ThrowingActivityStopQueryDoesNotReserveCredit)
+{
+    RuntimeActivity gate(1);
+    EXPECT_THROW(gate.Acquire([]() -> bool { throw std::runtime_error("停止查询失败"); }), std::runtime_error);
+    EXPECT_EQ(gate.Active(), 0U);
+    auto accepted = gate.Acquire({});
+    EXPECT_TRUE(accepted);
+    EXPECT_EQ(gate.Active(), 1U);
 }
 
 TEST(WorkflowRuntimeTest, ChildCallerBindingComesFromCurrentSession)
@@ -1968,6 +2035,7 @@ TEST(WorkflowRuntimeTest, StopQueryFailureWhileWaitingUnwindsInsteadOfContinuing
 TEST(WorkflowRuntimeTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAndReportsContinuation)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
+    auto childActivity = std::make_shared<RuntimeActivity::Lease>();
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
     auto cancelled = std::make_shared<std::atomic<int>>(0);
@@ -1979,12 +2047,13 @@ TEST(WorkflowRuntimeTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAn
         }),
         gate,
         WithChildCalls(
-            [gate, callback, cancelled](BoundExecution invocation, ExecutionDone done) {
+            [gate, childActivity, callback, cancelled](BoundExecution invocation, ExecutionDone done) {
                 if (dcp::test::PayloadBytes(invocation.input) == "first") {
                     done(Success("first-done"));
                     return dcp::plugin::WorkflowCancellation{};
                 }
-                EXPECT_TRUE(gate->Enter({}));
+                *childActivity = gate->Acquire({});
+                EXPECT_TRUE(*childActivity);
                 callback->set_value(std::move(done));
                 return dcp::plugin::WorkflowCancellation{[cancelled] { ++*cancelled; }};
             },
@@ -2003,7 +2072,7 @@ TEST(WorkflowRuntimeTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAn
     const auto stopped = result.wait_for(500ms);
     const auto requested = cancelled->load();
     const auto stillActive = gate->Active();
-    gate->Leave();
+    childActivity->Reset();
     late(Success("late"));
     late = {};
     EXPECT_EQ(queued, 1U);
@@ -2319,14 +2388,15 @@ TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessCo
         auto result = receiver.Finish();
         auto resultPayload = std::get<dcp::payload::Payload>(std::move(result));
         EXPECT_FALSE(resultPayload.IsMemory());
-        EXPECT_TRUE(activity->Enter([] { return false; }));
+        auto childActivity = activity->Acquire([] { return false; });
+        EXPECT_TRUE(childActivity);
         done(dcp::TaskOutcome::Succeeded(
             encoding, std::move(resultPayload), "子任务已交付",
             {{"test.workflow", "1.0"}, metadata.operation.operation, "11111111-1111-4111-8111-111111111111"}
         ));
         received.set_value();
         released.wait();
-        activity->Leave();
+        childActivity.Reset();
         return dcp::plugin::WorkflowCancellation{};
     };
     WorkflowRuntime runtime(

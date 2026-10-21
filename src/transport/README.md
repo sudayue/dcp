@@ -86,6 +86,10 @@ TaskRpcBinding 按角色选择 ConfirmTaskBinding 或 ClaimExecution，并绑定
 公共插件绑定显式提供可选 QueryTaskDelivery 描述符，内部控制绑定省略它，不通过服务名推测角色。
 发布确认丢失在原期限内仅查询原 taskId 和节点实例，未知不推导退出；不重新发布计算。
 Source 与 Relay 在锁外应用装配的失败政策；本地子发布在正文开放前冻结一次政策，合法 ACK 与政策结果分别维护。
+Source 的原始握手错误回调只返回失败值，完成权领取后再执行已安装的实例政策。
+Relay 的 RejectHandshake 返回本次领取并规范化的可选报告，适配器用它编码拒绝回复；完成观察者收到同一报告。
+未领取时不重复分类或通知，适配器仍编码传入的合法失败，不能让空 RPC 响应把已知拒绝变成非法握手。
+拒绝继续保留上游读取具体回复的尾部，下游立即关闭；分类或报告复制异常不免除已领取的完成及收尾责任。
 ClaimExecution 响应丢失时查询原任务、插件和节点；仅线上状态 AUTHORIZED
 允许继续同一已准备任务，领取及查询耗时从原期限扣除，不重发领取或新建计算。
 descriptor 来自进程生命周期稳定的生成协议；客户端固定发送方 UUID，每次调用显式提供绑定的接收方 UUID。
@@ -103,7 +107,8 @@ Platform 的 TaskControlRpcBinding 使用内部 TaskControlService 的 ConfirmTa
 发起失败使用同一完成权交付，发起者、角色快照和拥有型握手分别覆盖其真实使用期。
 
 公共 Proto 在 contracts/protocol，Platform 内部 Proto 在所属业务的 protocol 子目录，全部使用 DcpProto.cmake。
-ExecutionControlClient、ExecutionTransportFailure、TaskInvocationRpcSupport 分别归 Platform 执行/任务通信。
+ExecutionControlClient、ExecutionTransportFailure 归 Platform 执行通信；绑定确认、状态报告及子取消的
+控制侧协议适配直接由任务通信目标内的 TaskControlRpc 维护。
 本模块不维护调度、登记恢复、授权或业务终态，不链接 Platform、插件宿主或声学实现。
 
 完整接管确认丢失时查询原任务的 RESULT_RECEIVED/RESULT_CONFIRMED 事实，只重确认有限结果元数据，不重放算法。

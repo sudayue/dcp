@@ -4,7 +4,7 @@
 import argparse
 import asyncio
 from contextlib import closing, redirect_stdout
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import errno
 import json
 import math
@@ -440,10 +440,10 @@ def plugin_list(prefix, runtime=None):
         current = running.get(name, {})
         instances.append({"instance_name": name, "component": component, "installed": component in installed,
                           "enabled": name in state["enabled_instances"], "config": str(path),
-                          "phase": current.get("phase", "stopped"), "pid": current.get("pid"),
-                          "starts_in_window": current.get("starts_in_window", 0),
-                          "budget_exhausted": current.get("budget_exhausted", False),
-                          "remaining_start_budget": current.get("remaining_start_budget", 3),
+                          "phase": current.get("phase", "unknown"), "pid": current.get("pid"),
+                          "starts_in_window": current.get("starts_in_window"),
+                          "budget_exhausted": current.get("budget_exhausted"),
+                          "remaining_start_budget": current.get("remaining_start_budget"),
                           "error": current.get("error", "")})
     for component in components:
         if component["component"] == "model" and not any(item["component"] == "model" for item in instances):
@@ -452,14 +452,17 @@ def plugin_list(prefix, runtime=None):
 
 
 def _write_enabled(prefix, name, enabled):
+    """调用方持短文件锁；原子提交目标启用值后返回其原值，其他安装事实保留。"""
     state = load_state(prefix)
     selected = set(state["enabled_instances"])
+    previous = name in selected
     if enabled:
         selected.add(name)
     else:
         selected.discard(name)
     state["enabled_instances"] = sorted(selected)
     save_state(prefix, state)
+    return previous
 
 
 async def handle_operation(supervisor, operation, arguments):
@@ -473,20 +476,7 @@ async def handle_operation(supervisor, operation, arguments):
         change = await asyncio.to_thread(prepare_role_change, prefix, arguments)
         if all(content == change.original[path].content for path, content in change.replacements.items()):
             return supervisor.status()
-        snapshot = await supervisor.pause_for_maintenance(include_platform=True)
-        try:
-            with lifecycle_lock(prefix):
-                change.apply()
-            return await supervisor.restore_after_maintenance(snapshot)
-        except Exception as error:
-            try:
-                await supervisor.pause_for_maintenance(include_platform=True)
-                with lifecycle_lock(prefix):
-                    change.rollback()
-                await supervisor.restore_after_maintenance(snapshot)
-            except Exception as recovery:
-                raise WatchdogError(f"角色切换失败：{error}；原配置恢复运行失败：{recovery}", "recovery_failed") from error
-            raise WatchdogError("角色切换失败，已恢复原配置：" + str(error), "operation_failed") from error
+        return await supervisor.change_role(change.apply, change.rollback)
     if operation in {"plugin_enable", "plugin_disable"}:
         name = arguments.get("name")
         instance_name(name)
@@ -494,61 +484,26 @@ async def handle_operation(supervisor, operation, arguments):
             await asyncio.to_thread(plugin_config, prefix, name)
         elif name not in configured_instances(prefix, include_removed=True):
             raise ValueError("实例配置缺失，不能修改启用意图")
-        old_state = load_state(prefix)
-        current = next((child for child in supervisor.status().get("children", [])
-                        if child["instance_name"] == name), {})
-        if operation == "plugin_enable" and name in old_state["enabled_instances"] and current.get("phase") == "ready":
-            return supervisor.status()
-        if operation == "plugin_disable" and name not in old_state["enabled_instances"] and not current.get("pid"):
-            return supervisor.status()
-        snapshot = await supervisor.pause_for_maintenance(instances=[name])
-        original_snapshot = replace(snapshot, desired_instances=list(snapshot.desired_instances),
-                                    paused_instances=list(snapshot.paused_instances))
-        if operation == "plugin_disable":
-            desired_instances = [item for item in snapshot.desired_instances if item != name]
-            snapshot = replace(snapshot, desired_instances=desired_instances,
-                               paused_instances=list(snapshot.paused_instances))
-        try:
-            with lifecycle_lock(prefix):
-                _write_enabled(prefix, name, operation == "plugin_enable")
-            await supervisor.restore_after_maintenance(snapshot)
-            if operation == "plugin_enable":
-                return await supervisor.start_instance(name)
-            return supervisor.status()
-        except Exception:
-            await supervisor.pause_for_maintenance(instances=[name])
-            with lifecycle_lock(prefix):
-                save_state(prefix, old_state)
-            await supervisor.restore_after_maintenance(original_snapshot)
-            raise
+        enabled = operation == "plugin_enable"
+        return await supervisor.set_instance_enabled(
+            name, enabled, lambda value: _write_enabled(prefix, name, value))
     if operation in {"plugin_install", "plugin_uninstall"}:
         component = arguments.get("name")
         if component not in {"acoustic", "model"}:
             raise ValueError("插件组件必须是 acoustic/model")
         names = [name for name, (owner, _) in configured_instances(prefix, include_removed=True).items()
                  if owner == component]
-        snapshot = await supervisor.pause_for_maintenance(instances=names)
         def commit_component():
-            with lifecycle_lock(prefix):
-                if operation == "plugin_install":
-                    if not arguments.get("source"):
-                        raise ValueError("组件安装必须指定 --source 全量包解包目录")
-                    install_component(Path(arguments["source"]), prefix, component)
-                else:
-                    uninstall(component, prefix)
-        try:
-            await asyncio.to_thread(commit_component)
-        except Exception:
-            await supervisor.restore_after_maintenance(snapshot)
-            raise
-        if operation == "plugin_install" and snapshot.project_running:
-            enabled = set(load_state(prefix)["enabled_instances"])
-            restored = [name for name, (owner, _) in configured_instances(prefix).items()
-                        if owner == component and name in enabled]
-            desired_instances = sorted(set(snapshot.desired_instances) | set(restored))
-            snapshot = replace(snapshot, desired_instances=desired_instances,
-                               paused_instances=list(snapshot.paused_instances))
-        return await supervisor.restore_after_maintenance(snapshot)
+            if operation == "plugin_install":
+                if not arguments.get("source"):
+                    raise ValueError("组件安装必须指定 --source 全量包解包目录")
+                install_component(Path(arguments["source"]), prefix, component)
+                enabled = set(load_state(prefix)["enabled_instances"])
+                return tuple(name for name, (owner, _) in configured_instances(prefix).items()
+                             if owner == component and name in enabled)
+            uninstall(component, prefix)
+            return ()
+        return await supervisor.change_component(names, commit_component)
     if operation in {"plugin_verify", "plugin_import"}:
         def execute():
             if operation == "plugin_import":
@@ -739,17 +694,16 @@ class InstanceDisplayRow:
 
     instance_name: str
     kind: str | None
-    runtime_known: bool
     attributes: dict
 
     @classmethod
-    def from_attributes(cls, value, *, kind=None, runtime_known=False):
+    def from_attributes(cls, value, *, kind=None):
         attributes = {key: item for key, item in value.items() if key not in {"instance_name", "kind"}}
         return cls(instance_name=value["instance_name"], kind=value.get("kind", kind),
-                   runtime_known=runtime_known, attributes=attributes)
+                   attributes=attributes)
 
 
-def display_instances(arguments, result, display):
+def display_instances(arguments, result):
     """只构造人类视图，不修改 JSON 原结果；离线运行事实来自 PID 身份检查。"""
     action = arguments.action
     operation = getattr(arguments, "operation", None)
@@ -761,23 +715,16 @@ def display_instances(arguments, result, display):
     if action == "plugin":
         plugins = result
     runtime = result.get("watchdog", {}) if action == "status" else result
-    online = display.get("online", False)
     rows = {}
     for item in plugins.get("instances", []):
         attributes = {**item, "kind": "plugin"}
-        runtime_known = False
-        if not online:
-            attributes["phase"] = "unknown" if item.get("installed", True) else "not_installed"
-        elif action == "plugin":
-            runtime_known = item.get("pid") is not None or item.get("phase") not in {None, "stopped"}
-        rows[item["instance_name"]] = InstanceDisplayRow.from_attributes(
-            attributes, kind="plugin", runtime_known=runtime_known)
+        rows[item["instance_name"]] = InstanceDisplayRow.from_attributes(attributes, kind="plugin")
     for item in runtime.get("children", []):
         name = item["instance_name"]
         previous = rows.get(name)
         attributes = {**(previous.attributes if previous is not None else {}), **item}
         previous_kind = previous.kind if previous is not None else None
-        rows[name] = InstanceDisplayRow.from_attributes(attributes, kind=previous_kind, runtime_known=True)
+        rows[name] = InstanceDisplayRow.from_attributes(attributes, kind=previous_kind)
     for item in result.get("processes", []):
         name = item["instance_name"]
         previous = rows.get(name)
@@ -785,7 +732,7 @@ def display_instances(arguments, result, display):
         process_kind = "platform" if name == "platform" else "plugin"
         # 离线 PID 可确定进程事实，不能提供监督器的启动额度。
         attributes["kind"] = process_kind
-        rows[name] = InstanceDisplayRow.from_attributes(attributes, runtime_known=False)
+        rows[name] = InstanceDisplayRow.from_attributes(attributes)
     kind = getattr(arguments, "kind", "all")
     name = getattr(arguments, "name", None)
     selected = []
@@ -864,17 +811,17 @@ def verbose_instances(rows, details):
     lines = []
     for row in rows:
         detail = details.get(row.instance_name, {})
-        known = row.runtime_known
         lines.extend(["", "实例：" + cell_text(row.instance_name),
                       "配置：" + cell_text(row.attributes.get("config", detail.get("config"))),
                       "程序：" + cell_text(row.attributes.get("program", detail.get("program")))])
         for key, label in (("endpoint", "实例地址"), ("platform_endpoint", "平台地址")):
             lines.append(label + "：" + cell_text(row.attributes.get(key, detail.get(key))))
-        lines.append("期望运行：" + (yes_no(row.attributes.get("desired_running")) if known else "未知"))
+        lines.append("期望运行：" + yes_no(row.attributes.get("desired_running")))
         for key, label in (("starts_in_window", "当前窗口启动次数"),
                            ("remaining_start_budget", "当前窗口剩余启动次数"), ("last_exit_code", "最近退出码")):
-            lines.append(label + "：" + (cell_text(row.attributes.get(key)) if known else "未知"))
-        lines.append("启动额度耗尽：" + (yes_no(row.attributes.get("budget_exhausted")) if known else "未知"))
+            value = row.attributes.get(key)
+            lines.append(label + "：" + ("未知" if value is None else cell_text(value)))
+        lines.append("启动额度耗尽：" + yes_no(row.attributes.get("budget_exhausted")))
         if "projection" in row.attributes:
             lines.append("运维投影：" + cell_text(row.attributes["projection"]))
         for release in row.attributes.get("releases", []):
@@ -1042,7 +989,7 @@ def main():
         with redirect_stdout(sys.stderr):
             result = run_cli(args, display)
             if args.format != "json":
-                rows = display_instances(args, result, display)
+                rows = display_instances(args, result)
                 details = instance_details(args.prefix, rows)
                 output = render_result(args, result, display, (rows, details))
         if args.format == "json":

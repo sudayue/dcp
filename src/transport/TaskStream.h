@@ -40,7 +40,7 @@ struct TaskStreamOptions
 struct TaskStreamSourceCallbacks
 {
     TaskDone complete;
-    /// 单次握手失败政策；领取本次完成权后才调用，不重试任务，捕获保持到握手真实尾部。
+    /// 单次握手 RPC/非法应答的值分类；领取完成权后才调用，不重试，捕获保持到握手真实尾部。
     std::function<TaskOutcome(int, std::string)> handshakeFailure;
     /// 根结果可装配已有预留；为空时完整结果进入调用方的本地缓存。
     TaskPayloadReceiverFactory receiveResult;
@@ -249,7 +249,12 @@ public:
     bool BindHandshakeContract(TaskStreamContract contract);
     /** @brief 两端握手建立后开放正文转发；握手失败由适配器先写拒绝回复再关闭。 */
     bool ConfirmHandshake();
-    void RejectHandshake(TaskReport failure);
+    /** @brief 领取一次握手拒绝完成权后，在锁外应用失败政策并交付同一报告。
+     * 返回规范化失败供适配器编码；已有终结者时不再分类或通知，返回空。
+     * 无法保留回复副本时也返回空，但已领取的通知与关闭仍执行；空结果的适配器仍须回复合法原失败。
+     * 保留上游拒绝回复尾部至实际关闭或原期限，不开放正文；政策异常保留原失败。
+     */
+    std::optional<TaskReport> RejectHandshake(TaskReport failure);
     void Cancel();
     /** @brief 返回不延长会话寿命的取消端口，允许 RPC 返回后安全请求停止。 */
     std::function<void()> Cancellation() const;

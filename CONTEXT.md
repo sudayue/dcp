@@ -20,9 +20,9 @@ DCP 采用 HTTP v4、Platform/插件 RPC v12；算法在独立 Plugin Process �
 
 ## 权威与容量
 
-- **静态身份库 plugin.db**：Schema 10 的只读身份、组合键、加载 adapter 和发布登记；不保存实时租约或参与调度。
+- **静态身份库 plugin.db**：Schema 12 的只读身份、组合键和加载 adapter；仅 plugin 维护身份与外部包名，实际发布版本来自程序或模型包；不保存实时租约或参与调度。
   构建与部署执行 resources/db/plugin_schema.sql 和预置 plugin_catalog.sql；目录 JSON 仅为源码资料，
-  开发生成器更新 SQL 并用 --check 核对。Model 导入只匹配既有发布并复制包，不写数据库。
+  开发生成器更新 SQL 并用 --check 核对。Model 导入按既有静态身份匹配并复制包，不写数据库。
 - **运维投影 platform_runtime_v11.db**：独立格式 11，NodeProjection 将完整快照单向投影到 SQLite；
   投影失败不回滚实时目录或任务状态，也不能用于选择和授权。
 - **PluginDirectory / NodeDirectory**：内存中的实时实例、租约、发布与容量权威；服务管理同步和生命周期。

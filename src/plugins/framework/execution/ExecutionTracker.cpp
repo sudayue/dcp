@@ -71,9 +71,7 @@ ExecutionTrackerSnapshot ExecutionTracker::Snapshot() const
 
 std::shared_ptr<ExecutionExitLease> ExecutionTracker::Admit(std::string taskId, std::string nodeInstanceId)
 {
-    auto lease = std::shared_ptr<ExecutionExitLease>(
-        new ExecutionExitLease(shared_from_this(), taskId, std::move(nodeInstanceId))
-    );
+    auto lease = std::shared_ptr<ExecutionExitLease>(new ExecutionExitLease(shared_from_this(), taskId));
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_records.count(taskId) != 0) {
         lease->m_owner.reset();
@@ -94,7 +92,7 @@ std::shared_ptr<ExecutionExitLease> ExecutionTracker::Admit(std::string taskId, 
     }
     try {
         m_records.emplace(
-            taskId, Record{ExecutionState{taskId, ExecutionPhase::kAccepted, {}, {}, {}}, lease->NodeInstanceId()}
+            taskId, Record{ExecutionState{taskId, ExecutionPhase::kAccepted, {}, {}, {}}, std::move(nodeInstanceId)}
         );
     } catch (...) {
         lease->m_owner.reset();
@@ -305,12 +303,9 @@ void ExecutionTracker::Progress(const std::string& taskId, ExecutionProgress pro
     found->second.execution.progress = std::move(progress);
 }
 
-ExecutionExitLease::ExecutionExitLease(
-    std::shared_ptr<ExecutionTracker> owner, std::string taskId, std::string nodeInstanceId
-)
+ExecutionExitLease::ExecutionExitLease(std::shared_ptr<ExecutionTracker> owner, std::string taskId)
     : m_owner(std::move(owner))
     , m_taskId(std::move(taskId))
-    , m_nodeInstanceId(std::move(nodeInstanceId))
 {
 }
 ExecutionExitLease::~ExecutionExitLease()

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 
 #include <brpc/closure_guard.h>
@@ -10,6 +11,7 @@
 
 #include "TaskCoordinator.h"
 #include "TaskPublication.h"
+#include "infra/identity/Uuid.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -32,14 +34,11 @@ TaskControlRpc::TaskControlRpc(
     : m_tasks(tasks)
     , m_publication(publication)
     , m_controlInstanceId(std::move(controlInstanceId))
-    , m_invocationRpc(
-          m_controlInstanceId,
-          [&tasks](const execution_contract::ExecutionAssignment& metadata, TaskTimePoint& deadline) {
-              return tasks.ConfirmTaskBinding(metadata, deadline);
-          }
-      )
     , m_maxInputSize(maxInputSize)
 {
+    if (!IsValidUuid(m_controlInstanceId)) {
+        throw std::invalid_argument("执行授权 RPC 的进程身份无效");
+    }
 }
 
 void TaskControlRpc::CloseStreams()
@@ -70,7 +69,10 @@ void TaskControlRpc::InvokeChildStream(
     };
     const auto reject = [&](TaskReport report) {
         if (session) {
-            session->RejectHandshake(report);
+            if (auto classified = session->RejectHandshake(report)) {
+                report = std::move(*classified);
+            }
+            // 取消已领取完成权时不再运行政策，但仍须提供合法的握手失败回复。
         } else if (auto* stream = dynamic_cast<brpc::Controller*>(controller); stream && stream->has_remote_stream()) {
             const auto budget = request ? request->remaining_timeout() : 1000;
             const auto remaining = std::max<std::uint64_t>(1, std::min<std::uint64_t>(budget, 120000));
@@ -123,9 +125,6 @@ void TaskControlRpc::InvokeChildStream(
         }
         auto opened = dispatch.open(*session);
         if (auto* rejected = std::get_if<TaskReport>(&opened)) {
-            if (dispatch.callbacks.classifyFailure) {
-                *rejected = dispatch.callbacks.classifyFailure(std::move(*rejected));
-            }
             reject(std::move(*rejected));
             return;
         }
@@ -160,7 +159,50 @@ void TaskControlRpc::ConfirmTaskBinding(
     task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
-    m_invocationRpc.ConfirmTaskBinding(controller, request, response, done);
+    brpc::ClosureGuard guard(done);
+    response->Clear();
+    try {
+        const auto receivedAt = TaskTimePoint::clock::now();
+        const auto reject = [response](execution_contract::ExecutionOutcome failure) {
+            protocol::v12::WriteExecutionError(
+                std::get<execution_contract::ExecutionFailure>(failure.value), std::move(failure.message),
+                response->mutable_error()
+            );
+        };
+        std::string error;
+        auto metadata = request ? protocol::v12::ReadAssignment(*request, error) : std::nullopt;
+        if (!metadata) {
+            reject(execution_contract::ExecutionOutcome::Failed(
+                execution_contract::ExecutionCode::kInvalidArgument, "任务确认元数据非法：" + error
+            ));
+            return;
+        }
+        if (metadata->binding.controlInstanceId != m_controlInstanceId) {
+            reject(execution_contract::ExecutionOutcome::Failed(
+                execution_contract::ExecutionCode::kInstanceMismatch, "任务确认目的进程已更换"
+            ));
+            return;
+        }
+        auto deadline = receivedAt + std::chrono::milliseconds(request->remaining_timeout());
+        auto failure = m_tasks.ConfirmTaskBinding(*metadata, deadline);
+        const auto left =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - TaskTimePoint::clock::now()).count();
+        if (failure) {
+            reject(std::move(*failure));
+            return;
+        }
+        if (left <= 0) {
+            reject(execution_contract::ExecutionOutcome::Failed(
+                execution_contract::ExecutionCode::kTimeout, "绑定确认返回前期限已到"
+            ));
+            return;
+        }
+        response->set_remaining_timeout(static_cast<std::uint64_t>(left));
+    } catch (...) {
+        if (controller) {
+            controller->SetFailed("任务确认边界异常");
+        }
+    }
 }
 
 void TaskControlRpc::ReportExecutionState(

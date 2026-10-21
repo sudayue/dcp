@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""通过正式 Model 进程公开接口验证包登记和启动前校验。"""
+"""通过正式 Model 进程公开接口验证身份匹配、包版本和启动前校验。"""
 
 import argparse
 from contextlib import closing
@@ -34,7 +34,7 @@ class ModelCliTest(unittest.TestCase):
             "calc_func_signature": "string_ref",
         }
         self.write_metadata()
-        self.register()
+        self.prepare_identity_database()
 
     def write_metadata(self):
         (self.package / "model_info.json").write_text(json.dumps(self.metadata, ensure_ascii=False), encoding="utf-8")
@@ -49,23 +49,22 @@ class ModelCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
-    def register(self):
+    def prepare_identity_database(self):
         if self.database.exists():
             self.database.unlink()
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
-            connection.execute("INSERT INTO plugin VALUES('model.test.1','测试','model','test','1')")
-            connection.execute("INSERT INTO plugin_release VALUES('model.test.1','1.5','外部测试模型','1.5')")
-        return {"plugin_id": "model.test.1", "version": "1.5"}
+            connection.execute("INSERT INTO plugin VALUES('model.test.1','测试','model','test','1','外部测试模型')")
 
     def verify(self):
         return self.run_model(f"--plugin_db={self.database}", "--verify")
 
-    def test_inspect_has_release_and_separate_versions(self):
+    def test_inspect_has_one_release_version_and_separate_runtime_format(self):
         descriptor = self.inspect()
         self.assertNotIn("package_digest", descriptor)
         self.assertEqual(descriptor["external_name"], "外部测试模型")
-        self.assertEqual(descriptor["external_version"], "1.5")
+        self.assertEqual(descriptor["version"], "1.5")
+        self.assertNotIn("external_version", descriptor)
         self.assertEqual(descriptor["runtime_version"], "1.1")
         self.assertEqual(descriptor["plugin_id"], "model.test.1")
         self.assertEqual(descriptor["function_type"], "test")
@@ -101,14 +100,14 @@ class ModelCliTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.database.read_bytes(), before)
 
-    def test_register_then_verify_both_abis_preserves_readonly_database(self):
+    def test_identity_match_then_verify_both_abis_preserves_readonly_database(self):
         for abi, function in [("string_ref", "SolveTestStringRef"), ("cstr", "SolveTestCstr")]:
             with self.subTest(abi=abi):
                 if self.database.exists():
                     self.database.unlink()
                 self.metadata.update(calc_func_signature=abi, calc_function_name=function)
                 self.write_metadata()
-                descriptor = self.register()
+                self.prepare_identity_database()
                 before = self.database.read_bytes()
                 result = self.verify()
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -119,7 +118,7 @@ class ModelCliTest(unittest.TestCase):
                 self.assertEqual(self.database.read_bytes(), before)
 
     def test_changed_non_library_content_does_not_require_reregistration(self):
-        self.register()
+        self.prepare_identity_database()
         (self.package / "changed.txt").write_text("内容变化")
         before = self.database.read_bytes()
         result = self.verify()
@@ -143,8 +142,7 @@ class ModelCliTest(unittest.TestCase):
                     self.database.unlink()
                 with closing(sqlite3.connect(self.database)) as connection, connection:
                     connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
-                    connection.execute("INSERT INTO plugin VALUES('test.native','测试',?,NULL,NULL)", (adapter,))
-                    connection.execute("INSERT INTO plugin_release VALUES('test.native','1.5',NULL,NULL)")
+                    connection.execute("INSERT INTO plugin VALUES('test.native','测试',?,NULL,NULL,NULL)", (adapter,))
                 before = self.database.read_bytes()
                 result = self.run_model("--verify")
                 self.assertNotEqual(result.returncode, 0)
@@ -158,16 +156,16 @@ class ModelCliTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.database.exists())
 
-    def test_missing_symbol_fails_verify_after_explicit_registration(self):
+    def test_missing_symbol_fails_verify_after_identity_match(self):
         self.metadata["calc_function_name"] = "MissingExport"
         self.write_metadata()
-        self.register()
+        self.prepare_identity_database()
         result = self.verify()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("MissingExport", result.stderr)
 
     def test_dynamic_endpoint_and_capacity_increase_rejected(self):
-        self.register()
+        self.prepare_identity_database()
         result = self.run_model(f"--plugin_db={self.database}", "--listen_endpoint=127.0.0.1:0",
                                 "--advertise_endpoint=127.0.0.1:1")
         self.assertNotEqual(result.returncode, 0)
@@ -191,15 +189,34 @@ class ModelCliTest(unittest.TestCase):
                 self.assertIn(key, result.stderr)
                 self.metadata[key] = original
 
-    def test_ambiguous_catalogue_mapping_is_rejected(self):
+    def test_model_version_cannot_disambiguate_duplicate_identities(self):
         with closing(sqlite3.connect(self.database)) as connection, connection:
-            connection.execute("INSERT INTO plugin VALUES('model.test.2','同名','model','test','2')")
-            connection.execute("INSERT INTO plugin_release VALUES('model.test.2','1.5','外部测试模型','1.5')")
+            connection.execute("INSERT INTO plugin VALUES('model.test.2','同名','model','test','2','外部测试模型')")
         before = self.database.read_bytes()
         result = self.run_model("--inspect")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.database.read_bytes(), before)
         self.assertFalse(result.stdout)
+
+    def test_same_model_identity_accepts_multiple_package_versions_without_database_changes(self):
+        before = self.database.read_bytes()
+        for version in ("V1.5", "V2.0", "V9.0"):
+            with self.subTest(version=version):
+                self.metadata["model_version"] = version
+                self.write_metadata()
+                self.assertEqual(self.inspect()["version"], version[1:])
+        self.assertEqual(self.database.read_bytes(), before)
+
+    def test_known_identity_with_new_package_version_passes_inspect_and_abi_verify(self):
+        self.metadata["model_version"] = "V9.0"
+        self.write_metadata()
+        before = self.database.read_bytes()
+        for mode in ("--inspect", "--verify"):
+            with self.subTest(mode=mode):
+                result = self.run_model(mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["version"], "9.0")
+                self.assertEqual(self.database.read_bytes(), before)
 
     def test_removed_runtime_flags_are_rejected(self):
         for name in ("solver_threads", "rpc_threads", "max_live_sessions", "max_retained_input_size", "max_call_input_size",

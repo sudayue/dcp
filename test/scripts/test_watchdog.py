@@ -2,12 +2,14 @@
 """以真实仿真子进程验证 READY、监督、IPC 与实际退出，不启动 DCP 或部署服务。"""
 
 import asyncio
+import io
 import json
 from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -263,13 +265,12 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item["remaining_start_budget"], 0)
         async def manage(supervisor, operation, arguments):
             if operation == "enable_fixture":
-                return await supervisor.start_instance(child.name)
+                return await supervisor.set_instance_enabled(child.name, True, lambda enabled: True)
             if operation == "role_fixture":
-                snapshot = await supervisor.pause_for_maintenance(include_platform=True)
-                self.role = arguments["role"]
-            else:
-                snapshot = await supervisor.pause_for_maintenance(instances=[child.name])
-            return await supervisor.restore_after_maintenance(snapshot)
+                previous = self.role
+                return await supervisor.change_role(lambda: setattr(self, "role", arguments["role"]),
+                                                    lambda: setattr(self, "role", previous))
+            return await supervisor.change_component([child.name], lambda: ())
         self.supervisor._operation_handler = manage
         with self.assertRaises(watchdog.WatchdogError) as error:
             await self.call("enable_fixture")
@@ -493,9 +494,8 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     async def test_maintenance_hook_preserves_temporary_intent_and_serializes_change(self):
         await self.start()
         async def manage(supervisor, operation, arguments):
-            snapshot = await supervisor.pause_for_maintenance(include_platform=True)
-            self.role = "control"
-            return await supervisor.restore_after_maintenance(snapshot)
+            return await supervisor.change_role(lambda: setattr(self, "role", "control"),
+                                                lambda: setattr(self, "role", "combined"))
         self.supervisor._operation_handler = manage
         status = await self.call("set_role")
         self.assertEqual(status["role"], "control")
@@ -506,11 +506,11 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.enabled.append("model_node01")
         await self.start()
         async def manage(supervisor, operation, arguments):
-            snapshot = await supervisor.pause_for_maintenance(include_platform=True)
-            for name in self.enabled:
-                (self.prefix / (name + ".started")).unlink()
-            self.barriers = {"acoustic_node01": "model_node01", "model_node01": "acoustic_node01"}
-            return await supervisor.restore_after_maintenance(snapshot)
+            def update():
+                for name in self.enabled:
+                    (self.prefix / (name + ".started")).unlink()
+                self.barriers = {"acoustic_node01": "model_node01", "model_node01": "acoustic_node01"}
+            return await supervisor.change_role(update, lambda: None)
         self.supervisor._operation_handler = manage
         status = await self.call("maintenance_fixture")
         self.assertEqual(status["phase"], "running")
@@ -525,17 +525,12 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         platform = self.supervisor._children["platform"]
         self.supervisor._retry_delay = .08
         async def manage(supervisor, operation, arguments):
-            snapshot = await supervisor.pause_for_maintenance(include_platform=True)
-            self.modes["platform"] = "exit_before_ready"
-            try:
-                await supervisor.restore_after_maintenance(snapshot)
-            except watchdog.WatchdogError:
-                await supervisor.pause_for_maintenance(include_platform=True)
-                self.modes.pop("platform")
-                return await supervisor.restore_after_maintenance(snapshot)
-            self.fail("候选角色应启动失败")
+            return await supervisor.change_role(lambda: self.modes.update(platform="exit_before_ready"),
+                                                lambda: self.modes.pop("platform"))
         self.supervisor._operation_handler = manage
-        status = await self.call("role_fixture")
+        with self.assertRaisesRegex(watchdog.WatchdogError, "已恢复原配置"):
+            await self.call("role_fixture")
+        status = await self.call("status")
         self.assertEqual(status["phase"], "running")
         self.assertEqual(platform.phase, "ready")
         self.assertEqual(len(platform.starts), 3)
@@ -547,9 +542,9 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     async def test_maintenance_backoff_wait_responds_to_shutdown(self):
         await self.start()
         async def manage(supervisor, operation, arguments):
-            snapshot = await supervisor.pause_for_maintenance(include_platform=True)
-            supervisor._children["platform"].retry_at = time.monotonic() + 1
-            return await supervisor.restore_after_maintenance(snapshot)
+            def update():
+                supervisor._children["platform"].retry_at = time.monotonic() + 1
+            return await supervisor.change_role(update, lambda: None)
         self.supervisor._operation_handler = manage
         operation = asyncio.create_task(self.call("maintenance_fixture"))
         await self.wait(lambda: self.supervisor._children["platform"].process is None)
@@ -615,6 +610,120 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(child.process is not None for child in self.supervisor._children.values()))
         self.assertFalse((self.prefix / "run/watchdog.pid").exists())
 
+    async def test_cancelled_component_wait_keeps_file_thread_owned_and_commands_serial(self):
+        await self.start()
+        entered, verified = asyncio.Event(), asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        committed = self.prefix / "component-committed"
+
+        async def manage(supervisor, operation, arguments):
+            if operation == "plugin_verify":
+                verified.set()
+                return {"completed": True}
+
+            def update():
+                loop.call_soon_threadsafe(entered.set)
+                if not release.wait(2):
+                    raise AssertionError("文件事务未获准结束")
+                committed.touch()
+                return ()
+            return await supervisor.change_component(["acoustic_node01"], update)
+
+        self.supervisor._operation_handler = manage
+        operation = asyncio.create_task(self.supervisor.handle_operation("component_fixture", {}))
+        await asyncio.wait_for(entered.wait(), 1)
+        verifying = asyncio.create_task(self.supervisor.handle_operation("plugin_verify", {}))
+        try:
+            operation.cancel()
+            await asyncio.sleep(0)
+            operation.cancel()
+            await asyncio.sleep(0)
+            self.assertFalse(operation.done())
+            self.assertTrue(self.supervisor._operation_lock.locked())
+            self.assertTrue(self.supervisor._supervision_lock.locked())
+            self.assertFalse(verified.is_set())
+            self.assertFalse(committed.exists())
+            self.assertEqual((await self.call("status"))["phase"], "running")
+        finally:
+            release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await operation
+        await verifying
+        self.assertTrue(committed.is_file())
+        self.assertTrue(verified.is_set())
+        self.assertEqual(self.supervisor._children["plugin-acoustic_node01"].phase, "ready")
+
+    async def test_shutdown_during_role_commit_rolls_back_without_starting_new_generation(self):
+        await self.start()
+        entered = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        configuration = self.prefix / "role-configuration"
+        configuration.write_text("combined")
+
+        def apply():
+            configuration.write_text("control")
+            self.role = "control"
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(2):
+                raise AssertionError("角色配置事务未获准结束")
+
+        def rollback():
+            configuration.write_text("combined")
+            self.role = "combined"
+
+        async def manage(supervisor, operation, arguments):
+            return await supervisor.change_role(apply, rollback)
+
+        self.supervisor._operation_handler = manage
+        starts = [event for event in self.events() if event["event"] == "started"]
+        operation = asyncio.create_task(self.supervisor.handle_operation("role_fixture", {}))
+        await asyncio.wait_for(entered.wait(), 1)
+        try:
+            self.supervisor.shutdown()
+            await asyncio.sleep(0)
+            self.assertFalse(operation.done())
+            self.assertFalse(self.task.done())
+            self.assertTrue((self.prefix / "run/watchdog.pid").exists())
+        finally:
+            release.set()
+        with self.assertRaises(watchdog.WatchdogError) as error:
+            await operation
+        self.assertEqual(error.exception.code, "stopping")
+        await self.task
+        self.assertEqual(configuration.read_text(), "combined")
+        self.assertEqual([event for event in self.events() if event["event"] == "started"], starts)
+        self.assertFalse(any(child.process is not None for child in self.supervisor._children.values()))
+
+    async def test_cancelled_wait_reports_commit_failure_after_thread_and_recovery_finish(self):
+        await self.start()
+        entered = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def update():
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(2):
+                raise AssertionError("失败事务未获准结束")
+            raise OSError("注入组件写入失败")
+
+        async def manage(supervisor, operation, arguments):
+            return await supervisor.change_component(["acoustic_node01"], update)
+
+        self.supervisor._operation_handler = manage
+        operation = asyncio.create_task(self.supervisor.handle_operation("component_fixture", {}))
+        await asyncio.wait_for(entered.wait(), 1)
+        with mock.patch.object(watchdog.sys, "stderr", new_callable=io.StringIO) as errors:
+            operation.cancel()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError) as cancelled:
+                await operation
+        self.assertIn("取消等待的运维操作失败：注入组件写入失败", errors.getvalue())
+        self.assertIsInstance(cancelled.exception.__cause__, OSError)
+        self.assertIn("注入组件写入失败", str(cancelled.exception.__cause__))
+        self.assertEqual(self.supervisor._children["plugin-acoustic_node01"].phase, "ready")
+
     async def test_long_import_keeps_background_restart_active_and_user_commands_serial(self):
         await self.start()
         entered, release, verified = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -642,6 +751,47 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(importing, verifying)
         self.assertTrue(verified.is_set())
 
+    async def test_cancelled_import_wait_keeps_file_thread_and_command_order_owned(self):
+        await self.start()
+        entered, verified = asyncio.Event(), asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        committed = self.prefix / "model-import-committed"
+
+        async def manage(supervisor, operation, arguments):
+            if operation == "plugin_verify":
+                verified.set()
+                return {"completed": True}
+
+            def importing():
+                with watchdog.lifecycle_lock(self.prefix):
+                    loop.call_soon_threadsafe(entered.set)
+                    if not release.wait(2):
+                        raise AssertionError("模型导入未获准结束")
+                    committed.touch()
+            await asyncio.to_thread(importing)
+            return {"completed": True}
+
+        self.supervisor._operation_handler = manage
+        operation = asyncio.create_task(self.supervisor.handle_operation("plugin_import", {}))
+        await asyncio.wait_for(entered.wait(), 1)
+        verifying = asyncio.create_task(self.supervisor.handle_operation("plugin_verify", {}))
+        try:
+            operation.cancel()
+            await asyncio.sleep(0)
+            self.assertFalse(operation.done())
+            self.assertTrue(self.supervisor._operation_lock.locked())
+            self.assertFalse(self.supervisor._supervision_lock.locked())
+            self.assertFalse(verified.is_set())
+            self.assertEqual((await self.call("status"))["phase"], "running")
+        finally:
+            release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await operation
+        await verifying
+        self.assertTrue(committed.is_file())
+        self.assertTrue(verified.is_set())
+
     async def test_socket_close_failure_still_reaps_children_before_daemon_exit(self):
         await self.start()
         original = self.supervisor._close_server
@@ -665,8 +815,7 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         original_retry = unrelated.retry_at
         original_process = unrelated.process
         async def manage(supervisor, operation, arguments):
-            snapshot = await supervisor.pause_for_maintenance(instances=["acoustic_node01"])
-            return await supervisor.restore_after_maintenance(snapshot)
+            return await supervisor.change_component(["acoustic_node01"], lambda: ())
         self.supervisor._operation_handler = manage
         await self.call("maintain_acoustic")
         self.assertNotIn(unrelated.name, self.supervisor._enabled_instances)
@@ -674,7 +823,7 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(unrelated.process, original_process)
         self.assertEqual(list(unrelated.starts), original_budget)
         self.assertEqual(unrelated.retry_at, original_retry)
-        await self.supervisor.start_instance(unrelated.name)
+        await self.call("start", kind="plugin", name=unrelated.name)
         self.assertIs(unrelated.process, original_process)
         self.assertEqual(list(unrelated.starts), original_budget)
 
@@ -686,8 +835,7 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         await self.wait(lambda: unrelated.phase == "blocked")
         original_budget = list(unrelated.starts)
         async def manage(supervisor, operation, arguments):
-            snapshot = await supervisor.pause_for_maintenance(instances=["acoustic_node01"])
-            return await supervisor.restore_after_maintenance(snapshot)
+            return await supervisor.change_component(["acoustic_node01"], lambda: ())
         self.supervisor._operation_handler = manage
         await self.call("maintain_acoustic")
         self.assertEqual(unrelated.phase, "blocked")
@@ -700,15 +848,97 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.supervisor._state_reader = lambda _: {"enabled_instances": list(self.enabled),
                                                    "available_instances": list(available)}
         async def manage(supervisor, operation, arguments):
-            snapshot = await supervisor.pause_for_maintenance(instances=["acoustic_node01"])
-            available.clear()
-            return await supervisor.restore_after_maintenance(snapshot)
+            def uninstall():
+                available.clear()
+                return ()
+            return await supervisor.change_component(["acoustic_node01"], uninstall)
         self.supervisor._operation_handler = manage
         await self.call("uninstall_fixture")
         child = self.supervisor._children["plugin-acoustic_node01"]
         self.assertIn(child.name, self.enabled)
         self.assertFalse(child.desired_running)
         self.assertIsNone(child.process)
+
+    async def test_enable_disable_keeps_unrelated_temporary_process_and_actual_budget(self):
+        await self.start()
+        await self.call("start", kind="plugin", name="temporary_model")
+        unrelated = self.supervisor._children["plugin-temporary_model"]
+        original_process = unrelated.process
+        original_budget = list(unrelated.starts)
+
+        async def manage(supervisor, operation, arguments):
+            enabled = arguments["enabled"]
+
+            def write_enabled(value):
+                previous = "acoustic_node01" in self.enabled
+                if value and not previous:
+                    self.enabled.append("acoustic_node01")
+                elif not value and previous:
+                    self.enabled.remove("acoustic_node01")
+                return previous
+
+            return await supervisor.set_instance_enabled("acoustic_node01", enabled, write_enabled)
+
+        self.supervisor._operation_handler = manage
+        await self.call("enable_fixture", enabled=False)
+        target = self.supervisor._children["plugin-acoustic_node01"]
+        self.assertEqual(self.enabled, [])
+        self.assertFalse(target.desired_running)
+        self.assertIsNone(target.process)
+        await self.call("enable_fixture", enabled=True)
+        self.assertEqual(self.enabled, ["acoustic_node01"])
+        self.assertEqual(target.phase, "ready")
+        self.assertEqual(len(target.starts), 2)
+        self.assertNotIn(unrelated.name, self.enabled)
+        self.assertTrue(unrelated.desired_running)
+        self.assertIs(unrelated.process, original_process)
+        self.assertEqual(list(unrelated.starts), original_budget)
+
+    async def test_component_install_starts_newly_available_enabled_instance(self):
+        await self.start()
+
+        async def manage(supervisor, operation, arguments):
+            def install():
+                self.enabled.append("model_node01")
+                return ("acoustic_node01", "model_node01")
+            return await supervisor.change_component(["acoustic_node01"], install)
+
+        self.supervisor._operation_handler = manage
+        await self.call("install_fixture")
+        self.assertEqual(self.supervisor._children["plugin-model_node01"].phase, "ready")
+        self.assertEqual(self.supervisor._children["plugin-acoustic_node01"].phase, "ready")
+
+    async def test_cancelled_role_wait_keeps_restoration_inside_command_lock(self):
+        await self.start()
+        entered, release = asyncio.Event(), asyncio.Event()
+        restore = self.supervisor._start_after_backoff
+
+        async def delayed(child, deadline):
+            if child.kind == "platform":
+                entered.set()
+                await release.wait()
+            await restore(child, deadline)
+
+        async def manage(supervisor, operation, arguments):
+            return await supervisor.change_role(lambda: None, lambda: None)
+
+        self.supervisor._operation_handler = manage
+        with mock.patch.object(self.supervisor, "_start_after_backoff", side_effect=delayed):
+            operation = asyncio.create_task(self.supervisor.handle_operation("role_fixture", {}))
+            await asyncio.wait_for(entered.wait(), 1)
+            try:
+                operation.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(operation.done())
+                self.assertTrue(self.supervisor._operation_lock.locked())
+                self.assertTrue(self.supervisor._supervision_lock.locked())
+                self.assertIsNone(self.supervisor._children["platform"].process)
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await operation
+        self.assertEqual(self.supervisor._children["platform"].phase, "ready")
+        self.assertEqual(self.supervisor._children["plugin-acoustic_node01"].phase, "ready")
 
     async def test_per_operation_timeout_is_validated_and_does_not_start_duplicate_on_restart(self):
         self.modes["acoustic_node01"] = "stubborn"

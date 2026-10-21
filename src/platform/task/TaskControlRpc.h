@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <string>
 
-#include "TaskInvocationRpcSupport.h"
 #include "task_control_v12.pb.h"
 #include "task_lifecycle.pb.h"
 #include "transport/TaskStream.h"
@@ -23,6 +22,7 @@ class TaskControlRpc final : public task::v12::TaskControlService,
 public:
     /** @brief 注册功能服务，Server 不接管对象；combined 的共享功能由装配层统一注册。 */
     bool RegisterServices(brpc::Server& server, bool registerSharedTaskServices = true);
+    /** @brief 借用协调器和发布入口至全部 RPC 及流尾部结束；控制实例不是 UUID 时抛出 invalid_argument。 */
     TaskControlRpc(
         TaskCoordinator& tasks, TaskPublication& publication, std::string controlInstanceId, std::size_t maxInputSize
     );
@@ -33,6 +33,9 @@ public:
     ) override;
     void CloseStreams();
     bool WaitStreamsDrained(std::chrono::milliseconds timeout);
+    /** @brief 校验元数据及控制实例后同步确认冻结绑定，按原期限或任务树期限中较早者回复。
+     * 返回前运行 done；协议或业务异常由 controller 报告，借用资源不越过本次调用。
+     */
     void ConfirmTaskBinding(
         google::protobuf::RpcController* controller, const task::v12::TaskAssignment* request,
         task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
@@ -51,7 +54,6 @@ private:
     TaskCoordinator& m_tasks;
     TaskPublication& m_publication;
     std::string m_controlInstanceId;
-    task_rpc::TaskInvocationRpcSupport m_invocationRpc;
     std::size_t m_maxInputSize;
     TaskRelay m_relay;
 };

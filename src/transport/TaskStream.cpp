@@ -1471,16 +1471,26 @@ struct TaskStream::Handshake
             }
         } finishTail{session};
         if (controller.Failed()) {
-            if (Clock::now() >= contract.Request().deadline) {
+            const bool deadlineExpired = Clock::now() >= contract.Request().deadline;
+            if (deadlineExpired && !handshakeFailure) {
                 session->RejectHandshake(TaskOutcome::Failed(ExecutionCode::kTimeout, "任务流握手超过冻结期限"));
             } else {
                 session->m_impl->CompleteHandshakeFailure(
-                    handshakeFailure, controller.ErrorCode(), controller.ErrorText()
+                    handshakeFailure, deadlineExpired ? brpc::ERPCTIMEDOUT : controller.ErrorCode(),
+                    deadlineExpired ? "任务流握手超过冻结期限" : controller.ErrorText()
                 );
                 session->m_impl->Close();
             }
             return;
         }
+        const auto failResponse = [this](std::string message) {
+            if (handshakeFailure) {
+                session->m_impl->CompleteHandshakeFailure(handshakeFailure, brpc::EREQUEST, std::move(message));
+                session->m_impl->Close();
+            } else {
+                session->FailHandshake(std::move(message));
+            }
+        };
         const execution::v12::ExecutionError* error = nullptr;
         const workflow::v12::SelectedOperation* selected = nullptr;
         std::uint64_t remaining = 0;
@@ -1503,7 +1513,7 @@ struct TaskStream::Handshake
             ExecutionFailure failure;
             std::string message;
             if (!protocol::v12::ReadExecutionError(*error, failure, message)) {
-                session->FailHandshake("任务流握手返回非法错误");
+                failResponse("任务流握手返回非法错误");
                 return;
             }
             session->RejectHandshake({std::move(failure), std::move(message)});
@@ -1511,7 +1521,7 @@ struct TaskStream::Handshake
         }
         if (remaining == 0 || remaining > requestedTimeout ||
             remaining > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
-            session->FailHandshake("握手缺少有效剩余期限或延长了原期限");
+            failResponse("握手缺少有效剩余期限或延长了原期限");
             return;
         }
         TaskStreamContract bound;
@@ -1539,7 +1549,7 @@ struct TaskStream::Handshake
                         impl.contract.BindHandshake(std::move(bound), Clock::now());
         }
         if (!installed) {
-            session->FailHandshake("握手合同与原请求或流阶段不一致");
+            failResponse("握手合同与原请求或流阶段不一致");
             return;
         }
         session->StartInput();
@@ -2433,14 +2443,14 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
         }
         Close();
     }
-    void RejectHandshake(TaskReport failure)
+    std::optional<TaskReport> RejectHandshake(TaskReport failure)
     {
         Tail tail(*this);
         brpc::StreamId closing = brpc::INVALID_STREAM_ID;
         {
             std::lock_guard<bthread::Mutex> lock(mutex);
             if (phase == Phase::kClosing || phase == Phase::kDraining || delivery != Delivery::kWaiting) {
-                return;
+                return std::nullopt;
             }
             phase = Phase::kRejected;
             delivery = Delivery::kReported;
@@ -2450,13 +2460,27 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
                 closing = downstream.stream;
             }
         }
-        if (const auto* callbacks = tail.Callbacks()) {
+        if (failure.IsSucceeded()) {
+            failure = {ExecutionFailure{ExecutionCode::kInternal, {}, std::nullopt, ExecutionFact::kNotStarted}, {}};
+        }
+        const auto* callbacks = tail.Callbacks();
+        std::optional<TaskReport> response;
+        try {
+            // 参数复制也在边界内，政策失败时仍保有原报告及已领取的通知责任。
+            failure = ClassifyFailure(failure, callbacks);
+            response.emplace(failure);
+        } catch (...) {
+            // 回复副本分配失败也不能丢失已经领取的完成权或跳过真实关闭；适配器保留原失败回复。
+            ERRLOG("中转握手拒绝报告复制失败，仍交付已领取的失败并关闭下游");
+        }
+        if (callbacks) {
             Deliver(callbacks->complete, std::move(failure));
         }
         if (closing != brpc::INVALID_STREAM_ID) {
             brpc::StreamClose(closing);
         }
         Retire();
+        return response;
     }
     /** @brief 已建立流只保留有限的停止事实发送尾部，绝不等待原业务期限。 */
     void Abort(std::string message, ExecutionCode code)
@@ -2905,10 +2929,10 @@ bool TaskRelay::Session::ConfirmHandshake()
     Impl::Tail tail(*m_impl);
     return m_impl->ConfirmHandshake();
 }
-void TaskRelay::Session::RejectHandshake(TaskReport failure)
+std::optional<TaskReport> TaskRelay::Session::RejectHandshake(TaskReport failure)
 {
     Impl::Tail tail(*m_impl);
-    m_impl->RejectHandshake(std::move(failure));
+    return m_impl->RejectHandshake(std::move(failure));
 }
 void TaskRelay::Session::Cancel()
 {

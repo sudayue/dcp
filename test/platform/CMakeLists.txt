@@ -319,10 +319,10 @@ dcp_add_gtest(dcp_platform_application_combined_lifecycle_test
     INCLUDES ${PROJECT_SOURCE_DIR}/test/support
     LIBS dcp_platform_application dcp_test_http_client)
 
-dcp_add_gtest(dcp_platform_task_rpc_support_test
-    MODULE platform LAYER unit
-    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/task/unit/TaskInvocationRpcSupportTest.cpp
-    LIBS dcp_platform_task_rpc_support dcp_execution_codec dcp::brpc dcp::identity)
+dcp_add_gtest(dcp_platform_task_control_rpc_test
+    MODULE platform LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/task/integration/TaskControlRpcTest.cpp
+    LIBS dcp_platform_task_transport dcp_execution_codec dcp::brpc dcp::identity)
 
 dcp_add_gtest(dcp_platform_task_rpc_binding_test
     MODULE platform LAYER integration

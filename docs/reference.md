@@ -72,7 +72,7 @@ source scripts/dev/setup-host-env.sh debug
 启动器只创建 logs/data/run，
 保留已有文件和链接，不扫描算法包、不登记数据库、不重启进程。安装后批量运维按明确实例名调用 `dcpctl`。
 
-Schema 10 规则、静态库生成和发布登记集中在 `scripts/deploy/plugin_registry.py`。预置 Model 身份与发布保存在
+Schema 12 规则、静态库生成和身份登记集中在 `scripts/deploy/plugin_registry.py`。预置 Model 身份保存在
 `resources/db/plugin_catalog.sql`；源码目录 JSON 变更后由开发生成器更新并提交 SQL，部署不读取 JSON：
 
 ```bash
@@ -83,7 +83,8 @@ python3 scripts/deploy/plugin_registry.py generate --schema resources/db/plugin_
 python3 scripts/deploy/plugin_registry.py register --database runtime/db/plugin.db --descriptor checked-package.json
 ```
 
-register 用于显式登记其他真实产物的发布描述；Model 导入直接匹配预置发布，不执行登记写入。
+register 用于显式登记或核对其他真实产物的身份；只消费 plugin_id、展示名、adapter 和必要 Model 匹配字段。
+Model 导入直接匹配预置身份，不执行登记写入；实际版本来自模型包，Builtin 实际版本来自程序编译合同。
 
 插件链路专项验证直接组合正式入口；需要全部 Debug 回归时将中间测试命令替换为 `run_tests.py debug`：
 
@@ -366,11 +367,11 @@ plugins/model 接收原 `model_info.json + lib/` 包，不要求改写外部元�
 `calc_function_name` 指定实际导出符号，`calc_func_signature` 为 string_ref 或 cstr（缺省 string_ref）。
 签名 string_ref 为 `int(const std::string&, std::string&)`；cstr 为 `int(const char*, char**)`，
 cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查点，不承诺强制取消。
-读取包元数据并匹配静态发布，校验架构、动态库及声明符号后执行；模型导入不新增或修改静态发布。
+读取包元数据并匹配静态身份，校验架构、动态库及声明符号后执行；模型导入不新增或修改静态身份。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `db/plugin.db` 为格式 10，只读身份解析；运行 `data/platform_runtime_v11.db` 为格式 11 单向投影。
-Model 的全部 14 条预置目录记录和发布已写入 `resources/db/plugin_catalog.sql`。构建与安装仅使用
+静态 `db/plugin.db` 为格式 12，只读身份解析；运行 `data/platform_runtime_v11.db` 为格式 11 单向投影。
+Model 的全部 14 条预置目录身份已写入 `resources/db/plugin_catalog.sql`。构建与安装仅使用
 `plugin_schema.sql + plugin_catalog.sql` 生成或补充静态库。源码中的 `config/plugin_catalogs.json` 显式列出目录资料，
 `scripts/generate_plugin_catalog.py` 在开发时读取这些 JSON 并生成 SQL；`--check` 核对已提交 SQL 与资料一致。
 清单的 `catalogs` 数组支持多个同目录 JSON 文件，多源写法示例：
@@ -381,10 +382,11 @@ Model 的全部 14 条预置目录记录和发布已写入 `resources/db/plugin_
 
 `MODEL_EXTRA.json` 是示意文件名，实际增加来源时须先准备同目录中的权威文件并显式加入清单；
 当前清单仍只使用 `PROPOGATION.json`。文件名和归一化组合键均不得重复，不扫描其他 JSON。
-组合键 function_type + id 形成逻辑身份，保留 propogation 拼写。导入与启动按规范化类型、包名和模型版本，
-精确匹配数据库的 function_type、external_name 和 external_version；零条或多条匹配均拒绝。
-匹配结果提供权威目录 id 和 plugin_id，外部名称只用于包到目录的唯一映射，不是运行路由身份。
-静态身份和发布没有 enabled；enabled_operations 属于一次运行实例的能力策略。
+组合键 function_type + id 形成逻辑身份，保留 propogation 拼写。导入与启动在同一只读快照中按规范化类型和包名匹配 plugin 的 function_type + external_name，
+取得唯一权威 model_id、plugin_id；身份缺失或歧义均拒绝，包内可选 id 只核对，不参与选择。
+静态库仅有 plugin 身份表，不保存版本；实际模型版本取 model_version，缺失时取 version，规范化并校验后用于运行发布。
+同一身份的新版本无需更新 SQL 或数据库，可以用不同导入名同时运行。外部名称仅用于包匹配，运行选择仍使用 plugin_id + version。
+静态身份没有 enabled；enabled_operations 属于一次运行实例的能力策略。
 worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/名称、完整发布与启用子集，
 operation_runtime是完整操作的唯一落库表示，保存逐操作kind/encoding和实际启用能力，不再双写JSON。
 plugin_runtime用published_max_*标明五项发布上限，用effective_max_active_executions/
@@ -446,7 +448,7 @@ python3 scripts/build/package.py release
 安装器兼容旧格式 2/3 的全量包；安装后的组件清单仅记录组件名、实际文件归属与插件定位，
 不保存 build、registration 或 ABI 信息。
 内置 acoustic 的发布版本直接使用工程 VERSION，Model 使用模型包提供的版本。
-重复安装相同发布幂等，已有版本文本和静态身份保留；不计算、绑定或核对发布摘要。
+重复安装相同身份幂等，已有静态身份保留；版本随实际程序或包提供，不写入身份库。
 `lib/` 仅包含正式程序和随包运维工具所需的运行依赖闭包，实体库权限为 `0755`，保留真实版本文件、运行必需的
 SONAME 相对软链接与 RPATH；例如 `libfmt.so.10 -> libfmt.so.10.2.1`，仅有一份正文，不补开发链接使用的无版本
 别名。不要求配置全局 LD_LIBRARY_PATH。包内 `tools/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
@@ -494,7 +496,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 |---|---|
 | component_manager.py | 文件、共享资产、组件清单及 Model 包导入的事务 |
 | deployment_state.py | 安装意图、资产访问与 PID 身份的共享规则；各持久结构保持独立 |
-| plugin_registry.py | 预置 SQL 目录初始化、静态目录校验与不可变发布登记 |
+| plugin_registry.py | 预置 SQL 身份目录初始化、静态目录校验与身份登记 |
 | process_control.py | 命令/配置/状态处理、部署维护编排与看门狗装配 |
 | watchdog.py | 常驻进程监督、本地 IPC、退出回收与有限重启；配置和维护行为由装配注入 |
 
@@ -526,6 +528,11 @@ JSON 始终完整，不受详细模式影响。`watchdog run` 使用守护进程
 无法描述时显示未知及原因，Platform 的插件 ID 为 `-`。按实际终端显示宽度排版，文本左对齐、PID 右对齐，
 列间固定两空格，完整保留长身份，路径和错误移到表外。详细模式增加配置、地址、启动额度及退出码等已有信息。
 监督器是否在线与项目是否运行分别表达；离线时不把未知状态或缺省额度当作运行事实。
+CLI/IPC JSON 保留原字段与层级；没有对应监督器快照时，插件列表的 phase 为 unknown，pid、
+starts_in_window、remaining_start_budget 和 budget_exhausted 为 null。有实际快照时保留 stopped、0、false。
+表格逐字段显示同一来源的值，未知额度显示“未知”；可信 PID 诊断只能补充进程事实，不能补造监督器预算。
+启用/禁用只原子修改目标实例；提交成功后，启动或恢复失败仅还原该实例的原启用值，保留其他实例、
+端口和安装字段的当前值。首次写入失败不执行回滚写入，临时运行意图与持久启用继续分别维护。
 
 root 安装仍需管理员权限；权限不足给出对应 sudo 命令，不自动提权、不绕过受保护 IPC。
 运行错误退出 1、参数错误退出 2。依赖默认 JSON 的脚本须显式加格式参数；各操作文本及用法见部署 README。
@@ -570,7 +577,7 @@ sudo dcpctl uninstall --purge
 
 原格式 Model 导入接收解压后的包目录，`--source` 必须直接包含 `model_info.json` 和 `lib/`，
 不接收 ZIP/TAR 压缩文件。源目录可放在安装根之外，导入后复制到 `<安装根>/plugins/model/models/<导入名>/`。
-Model 宿主程序不包含实际算法；导入先匹配预置静态发布，再复制包并记录部署端口，不写 plugin.db。
+Model 宿主程序不包含实际算法；导入先匹配预置静态身份，再复制包并记录部署端口，不写 plugin.db。
 导入名即实例名，不生成实例 YAML，也不自动启用。同一模型需要多个运行实例时，用不同名称重复导入。
 
 在安装根目录执行：
@@ -613,7 +620,7 @@ UUID v4 首次使用时充分读取系统熵作为进程根种子，getrandom �
 首次初始化时两个熵源均不可用则回滚启动，不以时间或 PID 替代随机种子。UUID 不用于安全凭证。
 工作流仍在单个子调用边界处理构造或派发异常，执行原批次失败策略并保留在途子执行事实。
 内部实例广告在复制业务字段前执行元数据长度检查；线上端点最多 259 字节，拒绝超长前导零端口。
-Platform 与插件的公共及内部 RPC v12 要整套切换；当前 HTTP v4，静态格式 10，不能与旧宿主/旧 RPC 混用。
+Platform 与插件的公共及内部 RPC v12 要整套切换；当前 HTTP v4，静态格式 12，不能与旧宿主/旧 RPC 混用。
 旧静态库使用源码仓库的 `scripts/deploy/migrate-plugin-db.py` 将已支持的历史 schema 显式迁移到 10；`--check-only` 在副本演练，
 未知 Model 站点身份要求显式组合映射。迁移工具和历史迁移数据不进入运行包，升级前停止静态库写入并保留备份。
 首期 Job 不持久恢复，控制节点重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
@@ -696,7 +703,7 @@ contracts 的纯 C++ 目标包含跨 Platform/插件的业务值合同，公共 
 NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；YAML 仅保留部署地址，心跳和通信策略由代码装配。
 公共身份采用 std::string，Model 组合归一化由 MakeModelPluginId 维护；ExecutionRequest/ExecutionSuccess
 直接保存编码和拥有型输入/结果字节，仅可移动。ForPlugin 接收 std::string_view 并在句柄内拥有插件 ID。
-名称按目录原值精确匹配，普通插件和操作名不共用字符语法；静态 Model 组合身份由格式 10 维护，历史格式 9 的验收规则独立冻结。
+名称按目录原值精确匹配，普通插件和操作名不共用字符语法；静态 Model 组合身份由格式 12 维护，历史格式 9 的验收规则独立冻结。
 requestId 由 DCP 生成并按原值关联；RPC 接收时检查必填和 128 字节上限，内部任务树不重复扫描文本格式。
 TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾部退出后再 Close/WaitDrained；
 禁止在自身完成回调中等待排空。编码失败通过传输错误暴露，不改写已提交的业务结果。
@@ -708,8 +715,11 @@ Platform 内部协议及 RPC 支持归所属业务；任务协调、节点发布
 NodeSession与NodeControlClient独立窄目标，共用NodeTypes中的值端口；客户端不依赖会话实现，使用登记会话不会引入控制侧任务状态。
 JobService::InvokeRoot是完整根调用入口；HTTP不逐项调用准备、等待、取消和结果读取。
 TaskPublication/ExecutionPublication是本地与RPC共用的正式发布入口，不能把RPC对象作为本地业务入口。
+TaskControlRpc 在任务通信目标内直接处理绑定确认、执行状态报告和子取消，业务授权及状态变更归 TaskCoordinator。
 CombinedTaskRpc在独立窄协议目标中处理combined共享描述符，Generation只负责装配与整代顺序。
 插件作者头从 plugins/framework/api 引用，入站绑定归 framework/delivery，Compute/Workflow 机制归 framework/execution。
+PluginRuntime::Request 不持久保存执行预算；完整输入交付后在授权前局部构造，按授权结果收紧期限后交给机制。
+退出租约只保存 taskId 并保活账本，退出报告的节点身份只保存在 ExecutionTracker::Record。
 可选输入支持分别链接 dcp_plugin_json_input、dcp_plugin_input_snapshot；作者和核心执行目标不传播 JSON 或快照后台 IO 依赖。
 测试入口使用 infra、transport suite，旧 payload suite 已合并到 infra；
 生成入口必须显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名配置失败。
@@ -719,7 +729,7 @@ CombinedTaskRpc在独立窄协议目标中处理combined共享描述符，Genera
 Platform 与 Plugin Process 使用同一 RPC v12；插件探针已移除，不提供旧协议转换层，不与旧进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
-静态身份库采用格式 10，运维投影采用格式 11，项目 VERSION 为 1.6.1。
+静态身份库采用格式 12，运维投影采用格式 11，项目 VERSION 为 1.6.1。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
 plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。
@@ -730,22 +740,26 @@ RegisterPlugin 直接接收 PluginInstanceAdvertisement，旧登记线格式不�
 combined 的 WorkflowService/ExecutionReportService 由 PlatformGeneration 单次注册并按来源借用正式角色组件，
 对应组件继续维护权限、状态和完成权。完整协议入口见 [公共协议说明](../src/contracts/protocol/README.md)。
 
-### 静态格式 10 与运维投影格式 11 的切换和回退
+### 静态格式 12 与运维投影格式 11 的切换和回退
 
 Platform、插件进程和运维脚本必须整套使用当前 RPC v12 和 HTTP v4，
 插件发现/运维投影不返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
 新登记 JSON 拒绝 source 字段。声学业务使用 BTL1 v1，Model 算法 ABI 保持。
 
 停止修改静态库的进程后，从源码仓库对 plugin.db 执行 `scripts/deploy/migrate-plugin-db.py --check-only`，
-再执行显式迁移并保存自动创建的备份；v2～v6 先按既有迁移链到 7，再经过固定格式 9 组合身份验收，最终迁移到格式 10。
+再执行显式迁移并保存自动创建的备份；v2～v6 先按既有迁移链到 7，再经过固定格式 9 和 10 验收后直接迁移到格式 12。
 v7 转录保留展示名、适配器和外部名称/版本，删除静态 enabled 与发布摘要。
 v8→v9 只删除发布摘要列及其触发器，已有版本文本（包括历史构建元数据）原样保留。
 v9→v10 仅放宽展示名为空的约束，插件行、发布行和原版本文本保持；旧格式仍按各自历史规则先验收。
+v10→v12 将每个 Model 的唯一稳定 external_name 移入 plugin，删除静态发布表；同一身份多个合法版本或内外版本文本不同均可迁移。
+v11→v12 完整保留 plugin 行并删除 plugin_release，即使该身份没有发布行也保留。
+旧版本仍按冻结历史规则验收；缺少可提取包名、同一身份对应多个包名等无法确认身份的数据会拒绝迁移，原库保持。
+原始版本数据保存在自动备份中，历史 v10→v11 的内外版本相等限制不参与现行迁移链。
 未知 Model 身份通过 `--identity-map` 提供 function_type + id；未知映射、组合或外部元数据冲突均拒绝，失败保留原库。
 回退须恢复旧整套程序及对应静态库备份，不能混用不同格式的程序与身份库。
 运维投影默认路径为 `data/platform_runtime_v11.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8/v9/v10/v11 投影。
 运维投影格式 11 删除重复操作 JSON，以 operation_runtime 保存完整操作行；容量列明确区分 published/effective。
-静态身份库 Schema 10 保持独立版本，不随投影升级。
+静态身份库 Schema 12 与运维投影格式 11 属于两个独立版本域。
 未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
 
 公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为完整发布身份与操作，
@@ -785,14 +799,15 @@ Job/任务记录容量与执行能力分开：控制端不再有全局4根/4计�
 HTTP v4、RPC v12 线上字段、BTL1 v1 和实际 Model ABI 继续使用当前合同，升级仍按整套组件执行。
 
 - 元数据 RPC 共用拥有型 RpcCall；发布 Channel 由一次调用拥有。期限统一按本跳发起时刻加远端剩余窗口仅收紧。
-- PluginRuntimeOptions 使用唯一 PluginAdvertisement；WorkflowContext 作者只接收根/当前 TaskIdentity。
+- PluginRuntimeOptions 保存唯一 PluginInstanceConfiguration，广告从实体属性与有效配置派生；WorkflowContext 作者只接收根/当前 TaskIdentity。
 - Job 只保留真实业务元数据与单调期限；成功 TTL 在完整终态提交处计算。NodeLease 不透明且不可复制，释放消费令牌。
-- Model 宿主仅加载 adapter=model 的静态发布；包读取期路径和派生名称不进入长期对象。
+- Model 宿主仅加载 adapter=model 的静态身份；包读取期路径和派生名称不进入长期对象。
 - resources/fastaf是外部模型copy，沿用既有导入实现和FastAcousticLocal入口；本轮不重构其数学API、对象布局或内部算法。
   DCP侧维护宿主装配、输入/输出边界、取消与资源排空及HTTP适配。内部候选问题转外部上游待办，不用适配层改写科学规则。
 
 逐项问题、当前代码证据、取舍与验收见 [全域设计整改计划](DCP_1018_全域数据结构与API设计审查及整改计划.md)。
 
-静态身份库当前为 Schema 10，展示名可缺失或为空，仅受 512 字节限制；外部包名称和版本规则保持。
+静态身份库当前为 Schema 12：仅 plugin 维护身份、加载 adapter 和外部包名，版本不进入静态库。
+展示名可缺失或为空，仅受 512 字节限制；Model 的规范化包版本和 Builtin 的程序版本直接用于运行发布。
 旧库须在停止相关读写并保留备份的维护窗口中显式执行 `scripts/deploy/migrate-plugin-db.py`；
 程序启动仅只读查询，拒绝旧 Schema。运行运维投影 v11 属于另一独立版本域。

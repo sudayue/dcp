@@ -8,12 +8,12 @@
 环境准备、观测修正、来源回退和最终业务合成仍由原 CalTL/Scjs 负责。
 本轮实施范围是协议、固定外部原核和 DCP 插件，Global 调用端后续接入；当前验证证据见
 [实施记录](prepared-field-implementation.md) 与 [verification.md](verification.md)，不复用历史通过结论。
-静态身份库采用格式 10，受管运维投影采用格式 11，操作定义不再区分可见性，默认路径为 data/platform_runtime_v11.db。
+静态身份库采用格式 12，受管运维投影采用格式 11，操作定义不再区分可见性，默认路径为 data/platform_runtime_v11.db。
 发布使用一个全量运行包。格式 4 根索引独占构建信息及完整文件摘要、权限、相对链接；格式 2 的
 platform/acoustic/model 清单仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
 安装器兼容旧格式 2/3 的全量包。框架正文位于 bin/lib/tools/conf/share，共用工具和运行依赖只保存一份，
 插件程序、配置、数据与 DCP 日志聚合于 plugins/<组件>，Model 包位于 plugins/model/models/。
-预置静态身份和发布由 share/dcp/ 下的 Schema/catalog SQL 初始化，不交付目录 JSON 或 Model 实例模板。
+预置静态身份由 share/dcp/ 下的 Schema/catalog SQL 初始化，不交付目录 JSON 或 Model 实例模板。
 顶层 manifests 是全局组件安装归属索引，db/plugin.db 是共用静态身份库，继续由框架管理。
 最终结果默认位于根目录 result，Platform 临时载荷位于 data/cache，各插件缓存和输入快照归各自 data。
 stdout/stderr 由看门狗直接捕获到顶层 log/*.console.log；DCP 文件日志仍由各进程的 spdlog 写入和轮转，
@@ -348,11 +348,19 @@ Drained 记录只有在上游确认后才能回收，报告失败由 ExecutionTr
 任务统一经 PrepareTask/Task::Execute 提交，完成交付 TaskOutcome；机制仍保留自身的独立测试入口。
 接收前的 preparedSessionLease 同时预留逻辑名额和输入额度，机制取得后不重复准入；文件读取的内存副本另行计费。
 ExecutionTracker 只索引任务记录，不通过弱引用表查询退出租约；请求与通信捕获直接共享租约到真实尾部。
-退出租约只保存 taskId 和报告所需节点身份，rootTaskId 留在执行绑定和作者只读上下文中。
+退出租约只保存 taskId 并保活账本；退出报告的 nodeInstanceId 由 ExecutionTracker::Record 唯一维护，
+rootTaskId 留在执行绑定和作者只读上下文中。
 两种机制各在最终交付处应用一次 ExecutorResultPolicy 的候选字节、有限诊断和消息规则；
 PrepareTask 从本实例配置解析完整 EnabledOperation 并冻结于 Request；Task::Contract 向 Delivery 提供接收合同，
 机制消费 PluginExecutionTask 的单次操作行，不持有整张启用表或用全局默认额度补洞，最终发布仍由统一入口提交。
 Workflow 的本地计数只用于持有量、统计和排空，同一会话/输入总额仅由 RuntimeAdmission 接纳。
+RuntimeActivity::Acquire 返回不可复制的活动租约，租约只保活计数状态，不反向拥有 Runtime。
+Compute 在算法与完成通知均退出后由 ReleaseRun 释放活动租约；Workflow 等待前释放、恢复前重取，
+终止清理使用独立 cleanup 租约，完成通知期间仍保留对应信用。停止查询在活动锁外执行。
+PrepareRequest 直接返回同步失败，不借临时 TaskDone 回传接纳结果；真实完成回调只在 Execute 安装。
+Request 保留绑定、操作、期限和预留，不持久保存 PluginExecutionBudget；完整输入交付后，DispatchInput
+在授权前局部构造执行预算，授权返回的较短期限同步写回请求和该预算，再移交执行机制。
+准备失败仍维护已接纳执行记录的 Returned、唯一终态及最后资源释放后的 Drained；准备不授予执行权。
 进度阶段必须非空且至多 128 字节，作者上下文接纳值；网络状态由 Codec 接纳，账本维护终态和版本。
 
 WorkflowRuntime 协调子输入交付、来源保活、取消复核、调用与结果读取。业务 codec、惰性准备及消费继续
@@ -376,7 +384,7 @@ PluginRuntime 只证明算法、请求捕获和退出报告排空；随后 Gener
 资源未排空保留整代，干净重启通过创建规则产生新 Plugin，不重用已关闭的资源。
 未启用的Workflow不创建机制、不要求节点连接，也不增加活动窗口或逻辑会话预算。
 状态/取消/退出报告能力保留到相关排空阶段结束，析构未排空时在任何组件析构之前失败退出。
-RegistrationSession 只维护冻结身份和能力的登记恢复；ResolvePluginRelease 由独立窄目标编译，每次调用只读查询静态 plugin.db，不维护解析器对象。
+RegistrationSession 只维护冻结身份和能力的登记恢复；PluginIdentityResolver 由独立窄目标编译，每次调用只读查询静态 plugin.db，不维护解析器对象。
 
 PluginRuntimeRpc 注册直接接收 ExecuteTask，以及准确实例取消 CancelExecution、真实执行状态查询 QueryExecutionState。
 插件反向探测、dcp_plugin_probe 和跨进程运行统计已移除，必要内部快照由所属对象维护。
@@ -416,17 +424,18 @@ Runtime 同时限制真实运行数、排队数和输入字节。完成权只能
 RPC/Job 超时只结束等待，不能证明算法停止；实际执行槽、请求资源和动态库保留至真实算法退出。
 外部 Model 支持 string_ref/cstr，加载器校验算法路径、架构、ABI 和导出符号。
 
-ModelPackage 强制读取非空 function_type，包名与模型版本分别作为 external_name/external_version。
-具体入口按规范化类型、外部名称和版本在静态目录中唯一匹配发布，零条或多条匹配均拒绝；
-目录提供权威 model_id 和 plugin_id，包无需重复提供 id。元数据与匹配结果构造发布描述，
-执行器只保存输入/结果限制和库所有者。
+ModelPackage 强制读取非空 function_type；包名用于匹配 plugin.external_name，规范化模型版本就是发布 version。
+具体入口在同一只读快照中按规范化类型和外部名称确认唯一 plugin 身份，目录提供权威 model_id 和 plugin_id；
+身份缺失或歧义均拒绝，包内可选 id 只核对、不参与选择。实际版本来自 model_version，缺失时使用 version，
+校验格式后直接构造运行发布，不在静态库预登记。执行器只保存输入/结果限制和库所有者。
 FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方向、角色和统计合成。
 
 ## 5. 数据与依赖边界
 
-- plugin.db 格式 10 保存静态组合身份与发布；resources/db/plugin_catalog.sql 预置全部 14 条 Model。
-  开发生成器读取显式目录资料 JSON 更新 SQL，--check 核对一致性；构建与部署只执行 Schema/catalog SQL。
-  Model 导入和启动按包元数据唯一匹配已登记发布，导入不写库；静态身份没有 enabled，实例启用策略由实时广告提供。
+- plugin.db 格式 12 只有 plugin 表，保存静态组合身份、展示名、加载 adapter 和外部包匹配名。
+  resources/db/plugin_catalog.sql 预置全部 14 条 Model 身份；开发生成器只读取显式目录资料的身份字段，
+  --check 核对 SQL 一致性，构建与部署只执行 Schema/catalog SQL。Model 导入不写库。
+  Model 版本来自实际包，Builtin 版本来自程序编译合同；版本和实例启用策略由实时广告提供。
 - 控制/执行实时目录在内存中拥有状态。platform_runtime_v11.db 仅为格式 11 单向运维投影。
 - NodeProjection 消费 NodeService 的完整拥有型快照；使用变化合并、后台 SQLite 对账及每秒检查，失败退避重试，缺失会话转为离线。NodeService 不引用数据库或投影实现，控制/执行应答不等待 SQLite。连接可用与投影已收敛分别通过指标报告。运维投影故障不回滚注册、路由或计算。独占 owner 冲突须在写入前拒绝第二个控制实例。
 - application 装配业务服务与通信；状态目标管理同步和生命周期，协议目标负责边界转换，值目标保持无状态。
@@ -474,14 +483,23 @@ combined 直接登记本地节点，execution 向 control 登记；控制角色�
 
 部署生命周期由独立 Python 看门狗维护，PlatformApp 不拥有其他进程。systemd 只启动一个
 `dcp-watchdog.service`；systemd 与 manual 均通过 `dcpctl watchdog run` 装配同一看门狗。
-`process_control.py` 维护命令、配置与部署编排，向 `watchdog.py` 注入配置读取、目标解析与维护操作；
+`process_control.py` 维护命令、配置与组件文件事务，向 `watchdog.py` 注入配置读取、目标解析与文件变更操作；
 监督模块只依赖 `deployment_state.py` 的共享状态规则，不反向依赖命令模块。
+Watchdog 的 change_role、set_instance_enabled、change_component 由已持命令及监督锁的 hook 调用，维护暂停、
+临时意图、恢复与失败回滚；维护快照仅在监督器内部保存，不由命令层改写。短文件锁不覆盖进程等待。
+启用入口只接收一个写入端口：在短文件锁内原子更新目标实例并返回原 bool；成功提交后才保留旧值用于
+失败回滚，首次写入失败不回滚写入。恢复只修改目标 enabled，其他实例、端口及安装事实保留当前值。
+已接纳 hook 取消后等待文件线程及恢复实际结束，再释放所持串行锁；导入、校验和查询只持命令锁，
+进程维护另持监督锁。关闭期间不启动新代。组件提交成功后的
+启动失败保留已提交文件事实，不冒充组件事务已经回滚。
 `component_manager.py` 管理文件、组件和 Model 包导入事务，`plugin_registry.py` 管理静态身份登记。
 交互 CLI 的结果展示集中在命令出口：默认中文摘要和按终端显示宽度对齐的实例表，显式 `--format json`
 保留业务结果结构且独占 stdout，展示参数不进入 IPC。实例表分别显示实例名与插件 ID；声学通过原生
 `--describe_config` 取得身份，Model 通过 `--inspect --model_dir=... --plugin_db=...` 匹配静态目录取得身份。
 展示不参与实时路由或替代 PluginDirectory；同插件多实例不合并。
 CLI 区分监督器在线、项目运行、实例启用与实际执行，离线未知事实不由默认字段推断；权限策略保持不变。
+插件列表缺少运行快照时保留 JSON 字段，phase 为 unknown，PID 和启动额度为 null；真实快照中的
+stopped、0、false 原样保留。JSON 与表格逐字段消费同一事实，PID 诊断不能补造监督器预算。
 安装意图与 PID 记录保留各自格式和生命周期，归并共享代码不合并持久化状态。
 看门狗持有真实子进程句柄，先启动 Platform，
 原生就绪管道确认正式启动完成后，再并发启动角色允许的启用实例；连接平台的插件就绪还要求首次登记成功。
@@ -643,7 +661,7 @@ HTTP 调用含排队、计算和正文传输，不称为纯网络耗时；不作
 - JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。
 - ComputeRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
 
-HTTP 为 v4、平台及插件 RPC 为 v12，配置使用 platform_endpoint；静态身份格式 10、运维投影格式 11，Model ABI 保持。
+HTTP 为 v4、平台及插件 RPC 为 v12，配置使用 platform_endpoint；静态身份格式 12、运维投影格式 11，Model ABI 保持。
 
 声学物理选项与原核数值规则在受控 fastAfModel 副本维护，接收网格和 BTL1 结果边界由 FastAcoustic 维护。
 
@@ -681,8 +699,8 @@ ExecutionControlClient 只查询/取消 Node/Plugin 的实际执行；TaskInvoca
 SourceCallbacks.complete 只捕获 Call，通知后仍保留 done；业务捕获析构、同步资源及通信尾部退出后 Permit 最后归还。
 发起异常使用同一完成权交付，保持一次通知；外部保留已关闭 Session 不会延长业务捕获的寿命。
 CloseInvocations 关闭业务发起，保持报告/取消通道；执行和最终退出报告结束后 Close 并 WaitDrained。
-TaskInvocationRpcSupport 构造时固定实例身份及授权端口，单次方法只接收标准 RPC 参数，
-维护共同协议格式、请求关联与一次回复；授权仍由 TaskCoordinator/NodeExecutionService 决定。
+TaskControlRpc 直接适配绑定确认、执行状态报告与子取消，拥有控制实例身份并维护协议校验、请求关联及一次回复；
+控制侧授权和状态变更由 TaskCoordinator 决定，节点执行权领取由 NodeExecutionService 决定。
 本机节点绑定父作用域校验，控制端由 TaskCoordinator 的子调用入口校验；异步回复不借用原请求或适配对象。
 
 NodeSession拥有登记身份、容量、心跳及恢复；NodeSessionOptions/Ports归NodeTypes值合同，NodeControlClient仅拥有控制地址和RPC/connect期限，不依赖会话实现。
@@ -698,13 +716,13 @@ task_execution、task_lifecycle、workflow。文件及生成目标不带版本�
 RegisterPlugin 直接接收实例广告，与节点报告复用编解码；旧登记请求线格式不兼容，所有组件同批升级。
 投递和执行状态查询显式表达非法输入及接收实例失配，正常缺失独立表达；任何查询错误不证明真实退出。
 子调用和取消共用公共关联 ID 格式规则，非法取消不占用任务树的取消记录。
-平台内部 node_control/node_execution/task_control 同步 v12，分别归 node/execution/job。
+平台内部 node_control/node_execution/task_control 同步 v12，分别归 node/execution/task。
 内部 TaskControlService 的 ConfirmTaskBinding 确认已有绑定；公共 PluginTaskService 的 ClaimExecution 领取一次执行权。
 PluginTaskRpcBinding 和 TaskControlRpcBinding 分别选择本跳服务 descriptor 及节点/控制 UUID，公共客户端
 在构造逐项验证固定服务、方法全名及请求/响应类型后使用 CallMethod；不同职责的方法属于不同服务。
 生成 descriptor 覆盖进程寿命，实例规则返回拥有字符串。
 各 RPC 的请求/响应、Controller、Channel、完成权及零字节尾部仍由一个账本管理；关闭/排空和不重试政策不变。
-ExecutionControlClient、ExecutionTransportFailure、TaskInvocationRpcSupport 属于 Platform 专用窄通信目标；
+ExecutionControlClient、ExecutionTransportFailure 属于 Platform 执行通信目标，TaskControlRpc 属于任务通信目标；
 共同模块及插件不能包含或传递链接平台内部协议。
 载荷存储与通信组件提供自身快照，application 组合 HTTP 运维视图；运维采样不参与授权、调度或排空判断。
 
@@ -738,8 +756,8 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 返回通知、执行退出、通信尾部和物理文件释放保持独立。
 
 公共与平台内部 RPC 一并采用 v12，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
-声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 10 保留加载侧 adapter、
-组合身份和实际发布信息；运维投影格式 11 保存实时实例、操作编码及发布/实际容量，默认使用 platform_runtime_v11.db。
+声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 12 只由 plugin 保留加载侧 adapter、
+组合身份和外部包名；实际版本由包或程序提供。运维投影格式 11 保存实时实例、操作编码及发布/实际容量，默认使用 platform_runtime_v11.db。
 
 完整根调用由JobService::InvokeRoot维护；目录准备规则由NodeService/NodeDirectory负责：PrepareRoot 在同一同步边界和时间点
 选择最高在线发布、默认操作及支持输入的实例，并计算平台根结果所需存储预算。PreparedRootCall 保持同一冻结表和绝对期限，
@@ -792,20 +810,22 @@ TaskCoordinator 排空同时等待准备中的子调用；不轮询计算负载�
 - 元数据 RPC 的请求、响应、Controller 和最后归还的 Permit 共用 RpcCall<Request, Response>；固定描述符在构造验证一次。
 - 绑定确认、执行权领取和流握手共用仅收紧规则：min(原期限，本跳发起时刻 + 远端剩余毫秒)，不重复扣本跳耗时，不接受溢出或延长。
 - Source 裸关闭、Fail 和主动取消先领取同一完成权，再在锁外通过回调快照应用一次失败政策；政策异常保留原失败。实际远端结果接管记录与本地失败政策分别维护。完整合法结果接管在外部观察回调之前提交完成权，迟到取消和 ACK 写失败不能改写原结果。
+- 插件出站 Source/Relay 复用握手错误分类：容量拒绝、RPC 超时和服务内部错误不摘除实例；真实连接故障及实例失配按准确实例执行政策。只有插件正文尚未开放的可信握手边界才能保留 NotStarted，其他跳不由握手失败推导未启动。
+- Relay::RejectHandshake 领取完成权后锁外分类并返回规范化报告，RPC 与完成观察者消费同一报告。已被其他终结者抢先完成时不再分类或通知，适配器仍编码传入的合法拒绝，不能返回空握手响应或改用原始 RPC 错误覆盖。
 - Relay 主动停止不等待原业务期限：下游立即关，已建立上游至多保留 50 毫秒停止事实发送尾部；未握手/已拒绝时直接关两端。本地合成失败共用该有限尾部。原握手拒绝保留具体错误至对端处理或原截止时间，不能与主动停止合并。合法终态后，从本端实际处理下游 on_closed 起保留最多 50 毫秒的上游 ACK 入口。缺失 ACK 不产生真实接管事实；已写出的合法失败保持原规范化报告，尚未完成的成功交付按确认超时收口，不能摘除健康插件。重复停止不刷新尾部；同一 Endpoint 的分类门控会阻塞该 consumer 的关闭回调，外部 Close 请求不代表关闭已经被观察。
 - WriteTaskReport 仅编码自身有效的报告；发送流持有冻结合同并核对成功发布/编码/准确实例，接收端独立校验。未知枚举明确拒绝，不能隐式生成 Compute 或未指定阶段。
 - 发布流每次持有准确实例 Channel，底层复用 brpc 的同实例连接池；控制端节点发布缓存只保留当前目录代次，
   已退役目标只能临时持有，清理通知后的迟到创建不能复活缓存。共享调用持有到真实尾部结束。
-- PluginRuntimeOptions 只保存一份 PluginAdvertisement，定义与实际能力共同冻结；作者 WorkflowContext 只取得根/当前 TaskIdentity，执行授权完整绑定仍由运行时维护。
+- PluginRuntimeOptions 保存 PluginInstanceConfiguration，运行机制直接消费唯一有效 execution 配置；登记广告从实体属性和有效配置派生。作者 WorkflowContext 只取得根/当前 TaskIdentity，执行授权完整绑定仍由运行时维护。
 - HTTP 只将已解析路由、拥有型正文、编码、单调时间和停止/移交能力交给 Gateway，原方法/路径/头仅在边界使用。
-- Model 宿主在加载库前要求静态发布 adapter=model；包读取期目录/派生名/旧算法列表不进入长期包对象。Model 原有两种 ABI 和实际动态库执行能力保留。
+- Model 宿主在加载库前要求静态身份 adapter=model；包读取期目录/派生名/旧算法列表不进入长期包对象。Model 原有两种 ABI 和实际动态库执行能力保留。
 
 以上是当前设计合同，实际验证范围和未完成项以本轮整改计划及 docs/verification.md 最新记录为准。
 
 ### 校验维护位置
 
 配置 Reader 负责解析及不可表示转换，App 在最后一次覆盖后接纳最终配置，独立检查或描述命令验证最终候选。
-HostGeneration 先形成并验证完整广告，再创建运行资源；Runtime 和登记发送端消费该冻结广告。
+HostGeneration 在创建运行资源前接纳完整实体合同并建立有效实例配置；Runtime 消费该配置，登记发送端消费从实体与配置派生的冻结广告。
 网络广告解码在复制字段前按合同限制身份、展示名、版本、操作名和启用操作名；实例身份与名称先校验，
 线上端点最多 259 字节（253 字节主机、冒号、5 位端口），超长前导零端口不作为规范广告接纳。
 远端目录独立接纳网络广告，发布冲突、实例归属、租约、代次、实时容量、取消和期限仍由对应有状态服务维护。
@@ -815,7 +835,7 @@ HostGeneration 先形成并验证完整广告，再创建运行资源；Runtime 
 
 展示名是至多 512 字节的可空运维元数据，允许控制字符；Proto/HTTP 保留该字段，JSON 转义、终端 cell_text 转义，
 不将展示值用于路由、路径或命令。静态身份库 Schema 10 只放宽该列，旧库通过固定历史规则验收后的显式副本迁移升级；
-Resolver 只读接纳 10，不自动迁移。运行投影继续是独立的 v10，instanceName 的部署定位规则保持。
+Resolver 只读接纳 10，不自动迁移。运行投影为独立的 v11，新运维读取工具只读兼容 v10/v11；instanceName 的部署定位规则保持。
 元数据阈值在 contracts 按字段含义集中；4096 分别限制节点报告实例、执行目录端点历史和已替换 UUID 历史，
 它们属于独立集合，不代表同一个在线实例容量，也不宣称当前数值已完成性能调优。
 

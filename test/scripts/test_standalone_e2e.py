@@ -94,11 +94,10 @@ def prepare_package(options, root, plugin_id, abi, function):
                 "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": function,
                 "calc_func_signature": abi}
     (package / "model_info.json").write_text(json.dumps(metadata), encoding="utf-8")
-    # 夹具预置权威映射，正式宿主只按包类型、名称和版本匹配，不接受调用方指定身份。
+    # 夹具预置权威映射，正式宿主只按包类型和名称匹配身份，版本取实际包，不接受调用方指定身份。
     with closing(sqlite3.connect(database)) as connection, connection:
-        connection.execute("INSERT INTO plugin VALUES(?,?, 'model',?, ?)",
-                           (plugin_id, plugin_id, function_type, model_id))
-        connection.execute("INSERT INTO plugin_release VALUES(?,?,?,?)", (plugin_id, "1.5", plugin_id, "1.5"))
+        connection.execute("INSERT INTO plugin VALUES(?,?, 'model',?, ?,?)",
+                           (plugin_id, plugin_id, function_type, model_id, plugin_id))
     before = database.read_bytes()
     checked = subprocess.run([str(model), f"--model_dir={package}", f"--plugin_db={database}", "--inspect"],
                              cwd=root, capture_output=True, text=True, timeout=5, check=True)
@@ -273,7 +272,8 @@ def run(args, root):
                     f"--platform_endpoint={endpoint}", f"--log_file={rejected_log}"],
                     cwd=root, capture_output=True, timeout=5, check=False)
         assert rejected.returncode != 0, "未知模型未在监听前拒绝"
-        assert "未匹配登记发布" in rejected_log.read_text(), rejected_log.read_text()
+        rejection = rejected_log.read_text()
+        assert "Model 静态身份解析失败" in rejection and "未匹配" in rejection, rejection
         with socket.socket() as listener_probe:
             assert listener_probe.connect_ex(("127.0.0.1", unknown)) != 0
         for index, (_, descriptor) in enumerate(fixtures):

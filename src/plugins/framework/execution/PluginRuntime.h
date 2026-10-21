@@ -110,7 +110,7 @@ public:
     void Stop();
 
 private:
-    void PrepareRequest(
+    std::optional<ExecutorOutcome> PrepareRequest(
         const std::shared_ptr<Request>& request, execution_contract::ExecutionAssignment metadata,
         std::size_t inputSize, std::chrono::steady_clock::time_point deadline
     );

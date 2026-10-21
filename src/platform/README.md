@@ -17,7 +17,7 @@ PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装
 | projection | NodeProjection 消费完整节点快照并重试 RuntimeDb 运维写入，数据库不参与调度 |
 
 北向 HTTP 使用独立 brpc HTTP Server，与内部 RPC 保持两端口和各自监听生命周期。
-ControlHttpRuntime 拥有 HttpGateway 和后构造、先析构的 HttpServer；Server 按值保存借用 Gateway 的处理器；
+ControlRuntime 拥有 HttpGateway 和后构造、先析构的 HttpServer；Server 按值保存借用 Gateway 的处理器；
 空服务 Proto 仅在 api/protocol 适配层用于注册，Gateway 只处理业务值与 JSON。
 采用 brpc 1.18 普通服务注册和渐进接收，不增加协议代理。同一个 HTTP Server 登记 api/status 两个 default_method 入口，
 DCP 按原始 URL 分派，客户端 HTTP v4 路径不变，不使用 REST 映射。
@@ -123,11 +123,12 @@ NodeDirectory 维护语义版本索引，根接纳冻结最高在线发布快照
 同一逻辑版本的所有在线实例保持相同发布版本文本；排序相等但文本不同的别名同时在线时拒绝。
 全部注册操作共用根和子调用规则，同插件与跨插件调用均复用整树冻结的发布，无需依赖授权。
 
-Platform 的内部节点/执行/TaskControl 协议各归所属业务；RPC 支持窄目标不链接状态服务。
+Platform 的内部节点/执行/TaskControl 协议各归所属业务。TaskControlRpc 在任务通信目标内直接适配
+绑定确认、执行状态报告及子取消，授权和状态变更仍由 TaskCoordinator 维护。
 task/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
 插件侧绑定 ClaimExecution、共享 Workflow/Report 方法及 QueryTaskDelivery；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
-静态身份采用 Schema 10，运维投影采用独立版本域的格式 10，投影默认路径为 data/platform_runtime_v10.db；投影不参与发布选择。
+静态身份采用 Schema 12，运维投影采用独立版本域的格式 11，投影默认路径为 data/platform_runtime_v11.db；投影不参与发布选择。
 
 正式部署由独立看门狗拥有 Platform 进程。DCP_READY_FD 存在时，Main 在 PlatformApp 正式启动完成后
 通过本次继承管道发送 READY；停止信号在启动阶段即可撤销就绪交付。没有该变量时保留原生直接运行方式。

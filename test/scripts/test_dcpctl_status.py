@@ -39,6 +39,34 @@ class StatusContractTest(unittest.TestCase):
         self.assertEqual(control.runtime_rows(self.prefix, None), ([], "missing"))
         self.assertFalse(self.database.exists())
 
+    def test_plugin_list_keeps_unknown_runtime_fields_without_a_child_snapshot(self):
+        name = "model_node01"
+        config = self.prefix / "plugins/model/models" / name / "model_info.json"
+        for runtime in (None, {"children": []}, {"children": [{"instance_name": "unrelated", "phase": "ready"}]}):
+            with self.subTest(runtime=runtime), \
+                 mock.patch.object(control, "configured_instances", return_value={name: ("model", config)}), \
+                 mock.patch.object(control, "manifests", return_value={"model": {}}):
+                row = control.plugin_list(self.prefix, runtime)["instances"][0]
+            self.assertEqual(set(row), {"instance_name", "component", "installed", "enabled", "config", "phase",
+                                       "pid", "starts_in_window", "budget_exhausted", "remaining_start_budget", "error"})
+            self.assertEqual(row["phase"], "unknown")
+            for field in ("pid", "starts_in_window", "budget_exhausted", "remaining_start_budget"):
+                self.assertIsNone(row[field])
+            self.assertTrue(row["installed"])
+            self.assertFalse(row["enabled"])
+
+    def test_plugin_list_preserves_stopped_zero_and_exhausted_runtime_facts(self):
+        name = "model_node01"
+        config = self.prefix / "plugins/model/models" / name / "model_info.json"
+        for phase, exhausted, remaining in (("stopped", False, 3), ("blocked", True, 0)):
+            child = {"instance_name": name, "phase": phase, "pid": None, "starts_in_window": 0,
+                     "budget_exhausted": exhausted, "remaining_start_budget": remaining, "error": ""}
+            with self.subTest(phase=phase), \
+                 mock.patch.object(control, "configured_instances", return_value={name: ("model", config)}), \
+                 mock.patch.object(control, "manifests", return_value={"model": {}}):
+                row = control.plugin_list(self.prefix, {"children": [child]})["instances"][0]
+            self.assertEqual({field: row[field] for field in child}, child)
+
     def test_projection_read_does_not_change_bytes_or_mtime(self):
         self.create_projection()
         original = self.database.read_bytes(), self.database.stat().st_mtime_ns

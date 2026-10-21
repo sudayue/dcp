@@ -187,9 +187,12 @@ private:
 class NativeNode
 {
 public:
-    NativeNode(std::string id, const std::string& endpoint, std::shared_ptr<ReceivedAcknowledgementGate> gate = {})
+    NativeNode(
+        std::string id, const std::string& endpoint, std::shared_ptr<ReceivedAcknowledgementGate> gate = {},
+        PluginServiceOptions pluginOptions = {}
+    )
         : id(std::move(id))
-        , plugins({}, directory)
+        , plugins(std::move(pluginOptions), directory)
         , tasks({}, plugins)
         , registration(plugins)
         , publication(tasks)
@@ -255,6 +258,264 @@ public:
     brpc::Server server;
 };
 
+/** @brief 只在正式插件握手入口注入错误，不接收正文或领取执行权。 */
+class HandshakeFailurePlugin final : public task::v12::PluginExecutionService
+{
+public:
+    void ExecuteTask(
+        google::protobuf::RpcController* raw, const task::v12::TaskAssignment* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        auto* controller = static_cast<brpc::Controller*>(raw);
+        if (++calls == 1) {
+            entered.set_value();
+        }
+        if (release.valid()) {
+            release.wait();
+        }
+        if (rpcError != 0) {
+            controller->SetFailed(rpcError, "注入插件握手 RPC 失败");
+            return;
+        }
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
+        if (!rejected.AcceptRejected(*controller, deadline)) {
+            controller->SetFailed(brpc::EOVERCROWDED, "注入拒绝流容量不足");
+            return;
+        }
+        protocol::v12::WriteExecutionError(
+            execution_contract::ExecutionFailure::Create(
+                businessError, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
+            ),
+            "注入插件握手业务拒绝", response->mutable_error()
+        );
+    }
+    int rpcError = 0;
+    ExecutionCode businessError = ExecutionCode::kUnavailable;
+    std::atomic<int> calls{0};
+    std::promise<void> entered;
+    std::shared_future<void> release;
+    TaskRelay rejected;
+};
+
+class PublicationHandshakeTest : public ::testing::TestWithParam<bool>
+{
+};
+
+TEST_P(PublicationHandshakeTest, RpcAndBusinessFailuresKeepTheirPolicyAndNeverGrantExecution)
+{
+    struct Scenario
+    {
+        const char* name;
+        int rpcError;
+        ExecutionCode businessError;
+        ExecutionCode expected;
+        bool removed;
+    };
+    const std::array<Scenario, 9> scenarios{{
+        {"RPC准入满", brpc::ELIMIT, ExecutionCode::kInternal, ExecutionCode::kUnavailable, false},
+        {"RPC拥塞", brpc::EOVERCROWDED, ExecutionCode::kInternal, ExecutionCode::kUnavailable, false},
+        {"RPC超时", brpc::ERPCTIMEDOUT, ExecutionCode::kInternal, ExecutionCode::kTimeout, false},
+        {"RPC内部错误", brpc::EINTERNAL, ExecutionCode::kInternal, ExecutionCode::kInternal, false},
+        {"连接关闭", brpc::EEOF, ExecutionCode::kInternal, ExecutionCode::kUnavailable, true},
+        {"未建立流", brpc::EREQUEST, ExecutionCode::kInternal, ExecutionCode::kUnavailable, true},
+        {"业务容量拒绝", 0, ExecutionCode::kUnavailable, ExecutionCode::kUnavailable, false},
+        {"业务输入拒绝", 0, ExecutionCode::kInvalidArgument, ExecutionCode::kInvalidArgument, false},
+        {"实例失配", 0, ExecutionCode::kInstanceMismatch, ExecutionCode::kUnavailable, true},
+    }};
+    for (const auto& scenario : scenarios) {
+        SCOPED_TRACE(scenario.name);
+        SCOPED_TRACE(GetParam() ? "Source" : "Relay");
+        const auto directory = std::filesystem::temp_directory_path() / ("dcp-handshake-policy-" + GenerateUuidV4());
+        test::ScopeExit removeFiles([&] { std::filesystem::remove_all(directory); });
+        storage::FileStoreOptions options;
+        options.directory = directory;
+        options.minFreeSize = 0;
+        auto files = std::make_shared<storage::FileStore>(options);
+        TaskStream source(TaskStreamOptions{files});
+        std::atomic<int> removals{0};
+        PluginServiceOptions pluginOptions;
+        pluginOptions.removedCallback = [&](const auto&) { ++removals; };
+        const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        NativeNode node(GenerateUuidV4(), endpoint, {}, std::move(pluginOptions));
+        HandshakeFailurePlugin plugin;
+        plugin.rpcError = scenario.rpcError;
+        plugin.businessError = scenario.businessError;
+        brpc::Server server;
+        ASSERT_EQ(server.AddService(&plugin, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
+        test::ScopeExit drain([&] {
+            source.Close();
+            node.rpc.CloseStreams();
+            plugin.rejected.Close();
+            server.Stop(0);
+            server.Join();
+            test::RequireTestDrain(source.WaitDrained(2s), "握手失败来源");
+            test::RequireTestDrain(node.rpc.WaitStreamsDrained(2s), "握手失败中转");
+            test::RequireTestDrain(plugin.rejected.WaitDrained(2s), "握手失败插件拒绝尾部");
+            EXPECT_TRUE(node.tasks.Stop());
+        });
+        const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
+        const auto instance = GenerateUuidV4();
+        const auto definition = test::TestDescriptor();
+        ASSERT_TRUE(node.directory
+                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                            instance, pluginEndpoint, "握手失败实例", test::EnableAllOperations(definition)
+                        }))
+                        .IsSuccess());
+        auto invocation = test::TestInvocation("{}");
+        const auto taskId = GenerateUuidV4();
+        invocation.assignment.binding = {taskId, taskId, node.control, node.id, instance};
+        invocation.deadline = std::chrono::steady_clock::now() + 2s;
+        auto completion = std::make_shared<std::promise<TaskOutcome>>();
+        auto result = completion->get_future();
+        auto notifications = std::make_shared<std::atomic<int>>(0);
+        const auto done = [completion, notifications](TaskOutcome outcome) {
+            if (++*notifications == 1) {
+                completion->set_value(std::move(outcome));
+            }
+        };
+        NodeExecutionClient client;
+        if (GetParam()) {
+            node.publication.ExecuteLocal(std::move(invocation), source, {}, done);
+        } else {
+            client.ExecuteTaskAsync(
+                {endpoint, node.id, definition.contract.release,
+                 test::EnableAllOperations(definition).enabledOperations.front(), instance},
+                std::move(invocation), source, {}, done
+            );
+        }
+        ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+        const auto outcome = result.get();
+        EXPECT_EQ(outcome.Code(), scenario.expected) << outcome.message;
+        EXPECT_TRUE(outcome.WasNotStarted()) << outcome.message;
+        EXPECT_EQ(node.plugins.IsCurrent({pluginEndpoint, instance}), !scenario.removed);
+        EXPECT_EQ(removals.load(), scenario.removed ? 1 : 0);
+        EXPECT_EQ(plugin.calls.load(), 1);
+        EXPECT_EQ(node.tasks.CaptureDeliverySnapshot().executionClaimed, 0U);
+        drain.Run();
+        EXPECT_EQ(notifications->load(), 1);
+        EXPECT_EQ(node.tasks.ActiveTaskCount(), 0U);
+        EXPECT_EQ(source.Snapshot().sessions, 0U);
+        EXPECT_EQ(files->UsedSize(), 0U);
+    }
+}
+
+TEST_P(PublicationHandshakeTest, LateHandshakeFailureCannotRemoveAReplacementOrReplaceCancellation)
+{
+    for (const bool cancelFirst : {false, true}) {
+        SCOPED_TRACE(cancelFirst);
+        const auto directory = std::filesystem::temp_directory_path() / ("dcp-handshake-race-" + GenerateUuidV4());
+        test::ScopeExit removeFiles([&] { std::filesystem::remove_all(directory); });
+        storage::FileStoreOptions options;
+        options.directory = directory;
+        options.minFreeSize = 0;
+        auto files = std::make_shared<storage::FileStore>(options);
+        TaskStream source(TaskStreamOptions{files});
+        std::atomic<int> removals{0};
+        PluginServiceOptions pluginOptions;
+        pluginOptions.removedCallback = [&](const auto&) { ++removals; };
+        const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        NativeNode node(GenerateUuidV4(), endpoint, {}, std::move(pluginOptions));
+        HandshakeFailurePlugin plugin;
+        plugin.rpcError = brpc::EEOF;
+        std::promise<void> release;
+        plugin.release = release.get_future().share();
+        auto entered = plugin.entered.get_future();
+        brpc::Server server;
+        ASSERT_EQ(server.AddService(&plugin, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
+        bool released = false;
+        test::ScopeExit drain([&] {
+            if (!released) {
+                release.set_value();
+            }
+            source.Close();
+            node.rpc.CloseStreams();
+            plugin.rejected.Close();
+            server.Stop(0);
+            server.Join();
+            test::RequireTestDrain(source.WaitDrained(2s), "迟到握手来源");
+            test::RequireTestDrain(node.rpc.WaitStreamsDrained(2s), "迟到握手中转");
+            test::RequireTestDrain(plugin.rejected.WaitDrained(2s), "迟到握手插件尾部");
+            EXPECT_TRUE(node.tasks.Stop());
+        });
+        const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
+        const auto instance = GenerateUuidV4();
+        const auto definition = test::TestDescriptor();
+        ASSERT_TRUE(node.directory
+                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                            instance, pluginEndpoint, "原握手实例", test::EnableAllOperations(definition)
+                        }))
+                        .IsSuccess());
+        auto invocation = test::TestInvocation("{}");
+        const auto taskId = GenerateUuidV4();
+        invocation.assignment.binding = {taskId, taskId, node.control, node.id, instance};
+        invocation.deadline = std::chrono::steady_clock::now() + 2s;
+        auto completion = std::make_shared<std::promise<TaskOutcome>>();
+        auto result = completion->get_future();
+        auto notifications = std::make_shared<std::atomic<int>>(0);
+        const auto done = [completion, notifications](TaskOutcome outcome) {
+            if (++*notifications == 1) {
+                completion->set_value(std::move(outcome));
+            }
+        };
+        NodeExecutionClient client;
+        if (GetParam()) {
+            node.publication.ExecuteLocal(std::move(invocation), source, {}, done);
+        } else {
+            client.ExecuteTaskAsync(
+                {endpoint, node.id, definition.contract.release,
+                 test::EnableAllOperations(definition).enabledOperations.front(), instance},
+                std::move(invocation), source, {}, done
+            );
+        }
+        ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
+        if (cancelFirst) {
+            ASSERT_TRUE(node.tasks.CancelExecution(taskId, ExecutionCode::kCancelled));
+            // 取消可内联完成并真实退役未授权记录；仍可见的快照必须保持取消终态。
+            if (const auto state = node.tasks.QueryExecutionState(taskId)) {
+                EXPECT_EQ(state->terminalCode, ExecutionCode::kCancelled);
+            }
+        }
+        const auto replacement = GenerateUuidV4();
+        ASSERT_TRUE(node.directory
+                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                            replacement, pluginEndpoint, "替换实例", test::EnableAllOperations(definition)
+                        }))
+                        .IsSuccess());
+        // 直接目录替换没有服务移除通知；迟到的旧实例故障也不能移除新实例。
+        EXPECT_EQ(removals.load(), 0);
+        release.set_value();
+        released = true;
+        ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+        const auto outcome = result.get();
+        if (cancelFirst && GetParam()) {
+            EXPECT_EQ(outcome.Code(), ExecutionCode::kCancelled);
+        } else if (!cancelFirst) {
+            // 目录观察器可先于旧 RPC 失败撤销未授权调用，两者都不能影响替换实例。
+            EXPECT_TRUE(outcome.Code() == ExecutionCode::kUnavailable || outcome.Code() == ExecutionCode::kCancelled);
+        }
+        if (cancelFirst) {
+            if (const auto state = node.tasks.QueryExecutionState(taskId)) {
+                EXPECT_EQ(state->terminalCode, ExecutionCode::kCancelled);
+            }
+        }
+        EXPECT_TRUE(node.plugins.IsCurrent({pluginEndpoint, replacement}));
+        EXPECT_EQ(removals.load(), 0);
+        EXPECT_EQ(plugin.calls.load(), 1);
+        EXPECT_EQ(node.tasks.CaptureDeliverySnapshot().executionClaimed, 0U);
+        drain.Run();
+        EXPECT_EQ(notifications->load(), 1);
+        EXPECT_EQ(node.tasks.ActiveTaskCount(), 0U);
+        EXPECT_EQ(files->UsedSize(), 0U);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(SourceAndRelay, PublicationHandshakeTest, ::testing::Values(true, false));
+
 /** @brief 只应答握手期限并注入本跳耗时，不读取正文或建立执行事实。 */
 class DeadlineReplyPlugin final : public task::v12::PluginExecutionService
 {
@@ -306,48 +567,66 @@ TEST(ExecutionDeadlineHandshakeTest, ZeroOrExpandedPluginDeadlineCannotOpenInput
     storage::FileStoreOptions files;
     files.directory = directory;
     files.minFreeSize = 0;
-    TaskStream streams(TaskStreamOptions{std::make_shared<storage::FileStore>(files)});
-    NodeExecutionClient client;
-    for (const bool enlarge : {false, true}) {
-        const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-        NativeNode node(GenerateUuidV4(), endpoint);
-        DeadlineReplyPlugin plugin(enlarge);
-        brpc::Server server;
-        ASSERT_EQ(server.AddService(&plugin, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
-        ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
-        const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
-        const auto instance = GenerateUuidV4();
-        const auto definition = test::TestDescriptor();
-        ASSERT_TRUE(node.directory
-                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
-                            instance, pluginEndpoint, "错误握手期限", test::EnableAllOperations(definition)
-                        }))
-                        .IsSuccess());
-        auto invocation = test::TestInvocation("{}");
-        const auto id = GenerateUuidV4();
-        invocation.assignment.binding = {id, id, node.control, node.id, instance};
-        invocation.deadline = std::chrono::steady_clock::now() + 2s;
-        std::promise<TaskOutcome> completion;
-        auto result = completion.get_future();
-        client.ExecuteTaskAsync(
-            {endpoint, node.id, definition.contract.release,
-             test::EnableAllOperations(definition).enabledOperations.front(), instance},
-            std::move(invocation), streams, {},
-            [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
-        );
-        ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-        const auto rejected = result.get();
-        EXPECT_FALSE(rejected.IsSucceeded());
-        EXPECT_TRUE(rejected.WasNotStarted());
-        EXPECT_EQ(plugin.calls.load(), 1);
-        EXPECT_EQ(node.tasks.CaptureDeliverySnapshot().executionClaimed, 0U);
-        plugin.relay.Close();
-        EXPECT_TRUE(plugin.relay.WaitDrained(2s));
-        server.Stop(0);
-        server.Join();
+    auto store = std::make_shared<storage::FileStore>(files);
+    for (const bool local : {false, true}) {
+        for (const bool enlarge : {false, true}) {
+            SCOPED_TRACE(local ? "Source" : "Relay");
+            SCOPED_TRACE(enlarge);
+            TaskStream streams(TaskStreamOptions{store});
+            NodeExecutionClient client;
+            const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+            NativeNode node(GenerateUuidV4(), endpoint);
+            DeadlineReplyPlugin plugin(enlarge);
+            brpc::Server server;
+            ASSERT_EQ(server.AddService(&plugin, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+            ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
+            test::ScopeExit drain([&] {
+                streams.Close();
+                node.rpc.CloseStreams();
+                plugin.relay.Close();
+                server.Stop(0);
+                server.Join();
+                test::RequireTestDrain(streams.WaitDrained(2s), "非法插件握手来源");
+                test::RequireTestDrain(node.rpc.WaitStreamsDrained(2s), "非法插件握手中转");
+                test::RequireTestDrain(plugin.relay.WaitDrained(2s), "非法插件握手拒绝尾部");
+                EXPECT_TRUE(node.tasks.Stop());
+            });
+            const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
+            const auto instance = GenerateUuidV4();
+            const auto definition = test::TestDescriptor();
+            ASSERT_TRUE(node.directory
+                            .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                                instance, pluginEndpoint, "错误握手期限", test::EnableAllOperations(definition)
+                            }))
+                            .IsSuccess());
+            auto invocation = test::TestInvocation("{}");
+            const auto id = GenerateUuidV4();
+            invocation.assignment.binding = {id, id, node.control, node.id, instance};
+            invocation.deadline = std::chrono::steady_clock::now() + 2s;
+            std::promise<TaskOutcome> completion;
+            auto result = completion.get_future();
+            const auto done = [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); };
+            if (local) {
+                node.publication.ExecuteLocal(std::move(invocation), streams, {}, done);
+            } else {
+                client.ExecuteTaskAsync(
+                    {endpoint, node.id, definition.contract.release,
+                     test::EnableAllOperations(definition).enabledOperations.front(), instance},
+                    std::move(invocation), streams, {}, done
+                );
+            }
+            ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+            const auto rejected = result.get();
+            EXPECT_EQ(rejected.Code(), ExecutionCode::kUnavailable) << rejected.message;
+            EXPECT_TRUE(rejected.WasNotStarted());
+            EXPECT_EQ(plugin.calls.load(), 1);
+            EXPECT_EQ(node.tasks.CaptureDeliverySnapshot().executionClaimed, 0U);
+            EXPECT_FALSE(node.plugins.IsCurrent({pluginEndpoint, instance}));
+            drain.Run();
+            EXPECT_EQ(node.tasks.ActiveTaskCount(), 0U);
+            EXPECT_EQ(store->UsedSize(), 0U);
+        }
     }
-    streams.Close();
-    EXPECT_TRUE(streams.WaitDrained(2s));
 }
 
 TEST(ExecutionDeadlineHandshakeTest, PluginDeadlineIsPropagatedBeforeInputAndNeverGrantsExecution)
@@ -731,7 +1010,9 @@ TEST(ExecutionResultConfirmationTest, ExecutorClosePreservesTheReceiversInFlight
     std::string error;
     ASSERT_TRUE(host.Start(error)) << error;
     const auto status = host.Status();
-    ASSERT_TRUE(status);
+    if (!status.has_value()) {
+        FAIL() << "已启动宿主应提供本代实例状态";
+    }
     ASSERT_TRUE(node.plugins.IsCurrent({options.advertiseEndpoint, status->instanceId}));
     auto channel = std::make_shared<brpc::Channel>();
     brpc::ChannelOptions channelOptions;

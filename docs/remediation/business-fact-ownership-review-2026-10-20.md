@@ -3,6 +3,7 @@
 > 状态：S0—S6 已完成实施与本轮验证。第 1—8 节保留审查基线与目标，第 9 节记录本轮执行。审查基线：`d34f94a0`，分支 `v2.0.0`，审查开始时工作区干净。
 > 审查阶段仅阅读代码、现行文档并编写方案；当时未修改生产代码或运行测试。后续实施与实际验证见第 9 节。
 > 审查交付复查时出现其他并行改动，主要涉及 Model 身份/CLI 与部署工具。本任务未修改或回退这些文件；F07 已按移除 Model YAML 的现状收窄，影响见第 8 节。其余源码行号以基线提交为准。
+> 2026-10-21 后续架构与实现优化以 `23e6d167` 的干净工作区开始；范围、进度和独立验证见第 10 节，不以第 9 节历史结果代替本轮证据。
 
 ## 1. 结论与审查口径
 
@@ -424,3 +425,166 @@ HTTP v4、公共 RPC v12、Model ABI、BTL1 业务合同保持；运维 Schema 1
 边界：未执行 TSan、aarch64 实机、多机实网或性能/RSS 压测。ASan/UBSan 沿用现有
 test/sanitizers/BrpcLeak.supp 的精确上游抑制，不新增抑制；第三方 Conan 库未重新插桩。
 没有留下待迁移生产接口或已知本轮失败；额外环境覆盖不算已验证。未提交、推送、部署或发布。
+
+## 10. 2026-10-21：架构与实现优化
+
+### 目标、边界与证据
+
+用户已授权实施本节方案，起点 HEAD 为 `23e6d167`，工作区干净。目标是集中同义失败政策、以拥有型资源
+表达活动信用、同步返回准备结果，并由监督器完整维护部署恢复行为。保留现有模块和独立生命周期，
+不引入通用 Manager、事务框架、依赖或新协议；HTTP v4、RPC v12、Model ABI、Schema 10/11 和业务正文保持。
+
+| 编号 | 原问题与代码证据 | 修改后的维护入口 | 状态 |
+|---|---|---|---|
+| S1 | ExecutionPublication 把插件握手错误统一为 TransportFailure；Relay 适配器在领取完成权前运行政策 | 共用握手分类器；Source 完成权后分类；Relay::RejectHandshake 领取后返回规范化拒绝，迟到回复保留合法失败 | 完成 |
+| S2a | RuntimeActivity::Enter/Leave 与 Compute/Workflow 的外部 bool 手工配对 | RuntimeActivity::Lease 独占信用；Compute 在 ReleaseRun 释放，Workflow 等待/恢复和 cleanup 分别持有 | 完成 |
+| S2b | PluginRuntime 同步准备通过临时 TaskDone 写回共享 optional，再清空回调 | PrepareRequest 返回 optional<ExecutorOutcome> 失败候选；PrepareTask 单次 FailPreparation 共用结果转换和终态提交，真实 done 仅 Execute 安装 | 完成 |
+| S3a | process_control 改写监督器维护快照并编排多次暂停、恢复、回滚 | Watchdog 三个具体业务维护入口；原文件事务继续由命令/组件模块提供 | 完成 |
+| S3b | plugin_list 缺快照补 stopped/0/false/3，展示层再猜测并纠偏 | 查询组装直接表达 unknown/null，真实 stopped/0/false 保留，JSON 与表格消费同一事实 | 完成 |
+| S4 | TaskCoordinator 同时点重复节点期限判断；现行文档残留旧对象、广告配置关系和 v10 投影 | 期限归 TaskTree，保留附件检查；文档同步实际职责、有效配置及 v11 投影 | 完成 |
+
+S1 不将其他跳的通信失败解释为未启动；只有插件正文未开放的可信握手边界保留 NotStarted。
+RejectHandshake 未领取完成权时不分类、不通知，但适配器仍编码原合法失败，防止空响应变成非法握手。
+握手拒绝与主动关闭保持不同尾部，报告确认、业务完成和真实退出不合并。
+
+S2 的活动租约只保活计数状态，不反向拥有运行时；停止查询在活动锁外，获取不逐次分配。
+准备失败与准备后放弃均保留既有执行账本及最后资源释放后的 Drained，不能提前归还实际线程或回调信用。
+私有 PrepareRequest 返回失败候选，在其异常捕获边界外单次提交终态，避免终态提交自身抛异常时被当作准备
+错误再提交；这是对原方案私有返回类型的局部细化，公开 PrepareTask 类型与外部行为不变。
+
+S3 保留持久启用、临时运行意图、真实进程和启动预算的不同含义。已接纳 hook 取消后必须等待文件线程及恢复
+实际结束才释放所持串行锁；导入等只持命令锁，进程维护另持监督锁。关闭期间不启动新代。
+角色/启用操作按原规则回滚，组件成功提交后的启动失败保留文件提交事实。
+用户明确选择修正 JSON 未知语义：字段及层级保留，缺运行快照用 unknown/null；可信遗留 PID 只补进程诊断。
+
+### 复杂度取舍
+
+本轮同时包含职责收拢和故障修复，不把生产代码行数增加表述为全面简化。收益在于调用者不再维护
+Enter/Leave 与布尔量配对、不再伪造同步完成回调、不再改写恢复快照；代价是资源租约和取消等待边界
+需要显式实现。交叉审查后删除握手拒绝的局部收尾类，改为统一异常边界后的顺序收尾；删除部署流程的
+单调用者启动包装、未使用展示参数和无必要的共享错误状态写入。同步结果直接构造最终 TaskOutcome，
+不保留只用于再次转换的中间 ExecutionOutcome。活动租约只共享计数状态，仍按既定方案表达所有权。
+
+### 验证与剩余事项
+
+本轮独立证据根为 `build/verification/architecture-20261021`；record.py 保存实际 argv、起止时间、
+退出码、HEAD、工作区状态及执行前源码摘要。网络验证使用独立 user/network namespace、UID 1000、
+全零 capabilities 和短 TMPDIR，不停止原有占用 8710/8720/8730 的服务。
+
+验收覆盖：正式 Publication Source/Relay 原始错误矩阵和取消/换代；活动租约移动及真实尾部；同步准备拒绝、
+重复和放弃；维护停止/启动/回滚失败、提交中取消和关闭；离线/在线/真实 stopped 的 JSON 与表格同义。
+每阶段先验证相关消费者，最终执行计划指定的 Debug/Release 构建、六个相关 suite、LLVM 18 格式与 tidy、
+两配置依赖检查及流/Compute/Workflow/PluginRuntime 的 ASan/UBSan。测试数量从实际选择记录，不预设通过数。
+
+实施和最终统一验收产生以下实际结果，完整日志及源码摘要保留，不复用历史记录：
+
+| 验证 | 当前结果与证据 |
+|---|---|
+| Debug/Release 正式构建 | 并行迁移稳定后均退出 0，32.269/31.016 秒；debug/release-production-stable |
+| TaskTree/TaskCoordinator、插件六个消费者 | 2/2、6/6；debug-task-rules、debug-framework |
+| 四组部署精确脚本 | 45+28+18+19，共 110 项通过；s3-simplified-* |
+| ASan/UBSan 16 个流、执行实例及插件消费者 | 最终 16/16，CTest 15.87 秒；asan-build-complete、asan-tests-complete、asan-results.xml；仅沿用既有 BrpcLeak.supp，第三方 Conan 库未重新插桩 |
+| 两配置目标依赖 | 稳定源码均退出 0；dependencies-debug/release-stable |
+| 格式、Python/Proto | 最终 17 个手写 C++ LLVM 18 格式退出 0；AST、diff 空白及 Proto 字节检查通过；format-close、source-closure.json |
+| LLVM18 tidy 的 14 个编译单元 | 首轮 21 个阻断均在测试的 optional/移后对象检查，修正后四个测试退出 0，最后执行实例再退出 0；tidy、tidy-tests-final、tidy-instance-final。生产 41 条、测试 114 条唯一提示已评估，无新增抑制 |
+| Debug/Release 六集合最终 | 实际各选 105 项，Debug 105/105，CTest 250.32 秒；Release 105/105，194.63 秒，最后仅执行实例测试修正并精确重编 1/1、10.78 秒；debug-six-suites-complete、release-six-suites-stable、release-handshake-final |
+| 最终源码闭合 | 最终完整选择、精确复验、Sanitizer、格式的摘要一致；较早记录仅执行实例测试文件变化，由最终三配置消费者覆盖；source-closure.json |
+
+S1 首次消费者构建发现测试夹具把 protobuf Controller 当成 brpc Controller 调用双参 SetFailed，修正后编译通过。
+随后一个取消测试错误要求已关闭流仍能交付迟到拒绝；已按既有关闭合同同时断言服务端合法失败编码及客户端
+保守执行事实，未延长已取消流或改变生产政策。自然拒绝仍必须收到同一规范化失败。
+
+六集合首轮期间，另一个任务在同工作区实施静态 Schema 10→11：测试先改六列插入、Schema 与解析器随后改动，
+产生五列/六值、external_name 位置及版本断言不一致；本轮不修改或回退该任务文件。用户选择等待迁移完成再统一复验。
+这项持久结构变化不属于本轮整改；迁移稳定前的构建和 Sanitizer 不能代表迁移后源码，已使用上表最终结果收口。
+记录器随后把 resources/db、顶层 CMake/Conan/VERSION 加入摘要，避免遗漏静态资产来源。
+
+首轮两模式各选 104 项，仅 102/104、98/104；迁移后新增脚本目标，选择变为 105 项。稳定后的 Debug 曾为
+104/105，原因是新增测试把取消后的正常立即退役当成错误；修正后重新完整执行获得 105/105。
+Release 完整选择后只有该测试变化，最终单消费者复验覆盖，不宣称一次完整运行覆盖后续所有测试源码调整。
+
+本轮各阶段已完成，无遗留本轮生产接口或失败项。未覆盖 TSan、aarch64 实机、多机实网、性能/RSS 压测。
+未提交、推送、部署或发布；CMake 双清单、类型别名与科学算法均不在本轮范围。
+
+## 11. 2026-10-21：继续收敛状态归属与浅封装
+
+### 目标、取舍和边界
+
+用户要求重新判断第 10 节改动是否保留，并继续实现“模块更清楚、数据更集中、浅封装更少”。
+保留已验证的错误分类、取消保活、同步准备、未知值和活动信用所有权，不整体回退。
+本阶段只选择能够实际删除重复字段、调用方协议或独立转发层的改动，不把测试通过、类数量或文件长度作为收益。
+在 HEAD `23e6d167` 的已有未提交改动上继续，保留并行静态身份库、Model 和打包修改，不提交、发布或部署。
+
+| 项目 | 原代码证据 | 最终归属与实际删减 | 验收 |
+|---|---|---|---|
+| 控制 RPC 去除单消费者辅助层 | TaskInvocationRpcSupport 只有 TaskControlRpc 一个生产消费者，却再存控制 UUID 并经 std::function 调回同一 TaskCoordinator | 协议解码、目的实例校验、期限和回复留在 TaskControlRpc；删除辅助类、两个文件、重复身份、回调桥与独立目标，测试迁到真实协调器消费者 | 非法输入/目的实例、绑定授权、缩短期限、失败和 done 一次；所有正式 RPC/三角色消费者 |
+| 准备记录只保存原始依据 | Request::budget 提前复制 assignment.binding、deadline、两种租约和停止闭包，唯一读取者 DispatchInput 随后又修改期限 | 删除持久 budget 成员；完整输入后、授权前局部组装交付值，准备期只有 Request 的原始记录 | 准备后取消/放弃、授权缩短、唯一准入、失败终态及资源实际释放 |
+| 报告节点身份只存账本 | ExecutionExitLease 的 NodeInstanceId 唯一消费者是 Admit 把其复制回 Record；所有报告读取 Record | 节点身份直接移入 Record，删除租约字符串、getter 和私有构造参数；租约仍以 taskId 关联退出 | 重复/满额/失败准入、Returned/Drained、准确节点报告与后台重试 |
+| 启用操作只回滚目标事实 | process_control 捕获整份 old_state，并要求调用者配对保存/恢复闭包；单实例失败可覆盖无关安装字段 | 单个写入端口在短文件锁内原子提交并返回原 bool；监督器保存本次旧值，只恢复目标 enabled，删除整库快照和第二闭包 | 原 False、首次写失败、启动/回滚失败、无关实例/端口/服务字段保持；取消、预算及临时意图 |
+
+不合并真实不同的生命周期。Compute/Workflow 的活动、输入准入、请求尾部及退出账本分别保留。
+显式 enable 与维护恢复的退避政策不同，不能为删除分支机械统一。TaskPublication 的通信行为和
+ControlRuntime 的装配职责保持，不把独立协议或业务规则再次堆回 application。
+HTTP v4、RPC v12、Proto、Model ABI 不变；静态 Schema 12 的并行迁移不属于本阶段。
+
+### 阶段、依赖与验证
+
+三组文件边界分别实施，最后统一核对：控制 RPC 与所属 CMake/依赖检查；PluginRuntime/ExecutionTracker；
+Watchdog/process_control 及直接测试。协议辅助层删除必须同步正式调用者、独立目标和测试，不能留下兼容空壳。
+预算组装若分配失败仍须发生在授权前；节点身份移交保持失败租约撤销与报告重试顺序。
+启用写入只有原子提交成功才返回旧值，首次失败不做错误回滚，False 不与“尚未提交”混同。
+
+验证优先覆盖新正式 TaskControlRpc、插件六个消费者和部署两组脚本，再扩到两模式正式构建、平台/传输/插件
+消费者、两模式目标依赖和相关 Sanitizer。只对本阶段实际涉及的手写 C++ 做 LLVM 18 格式与 tidy；
+已有通过结果不替代本阶段消费者证据。等待并行迁移稳定后统一复验，避免混合源码结果。
+证据放在 `build/verification/architecture-20261021/structure/`；启用端口精确脚本保存在同父目录 `enable-port/`。
+
+### 最终实施与验证结果
+
+四项实现均已完成。控制 RPC 本次归并自身约净删 80 行生产代码，删除一个生产类、两个生产文件、
+一个库目标、两条无用链接依赖和授权回调桥；新正式组件测试替换原可注入辅助对象的测试，
+测试代码增加用于真实建树、冻结绑定和排空，不把测试增加误计为生产层级增加。
+Request 删除持久执行预算，退出租约删除节点身份字符串、getter 和构造参数；
+启用接口从两个成对闭包改为单个写入端口，恢复只修改目标布尔值，没有新增策略类、框架或依赖。
+
+保留第 10 节的修复，原因分别是避免瞬时拒绝误摘除、领取完成权后才运行政策、真实尾部占用信用、
+准备结果直接返回、文件线程取消保活和未知值准确。它们是局部正确性与所有权收益，
+不能据此宣称整个项目已经结构简化；本节以实际删除的状态副本、调用层和调用方协议补齐结构收益。
+
+并行静态 Schema 12 / Model 任务已完成后，才执行下列统一复验。该任务的格式、打包和身份解析改动完整保留，
+测试使用共同源码；本节不把静态格式变更归入结构优化，也不操作现有部署数据库。
+
+| 实际命令 / 范围 | 结果与证据 |
+|---|---|
+| `DCP_BUILD_JOBS=2 DCP_OFFLINE=1 bash scripts/build.sh debug`、`release` | 两模式退出 0，27.077/35.593 秒；debug/release-production |
+| 官方 `run_tests.py <mode> --regex` 选择新 TaskControlRpc、插件六消费者、Watchdog 和 deployment_control | 两模式均实际 9/9；debug/release-targeted。退出报告重试测试属于 PluginRuntimeTest |
+| `DCP_BUILD_JOBS=2 python3 scripts/run_tests.py debug --suite transport --suite platform --suite plugin_framework --suite scripts --suite model --suite fast_acoustic -- --parallel 3` | 105/105，CTest 293.40 秒，含消费者构建 339.603 秒；debug-six-suites |
+| 同上 Release | 105/105，CTest 230.24 秒，含构建 272.845 秒；release-six-suites |
+| 最终 `--regex '^dcp_platform_task_control_rpc_test$'` | 两模式精确重编各 1/1；debug/release-rpc-final。只补充最后的测试常量命名修正 |
+| 现有 ASan/UBSan 配置重生成并按准确 DCP_BUILD_TARGETS 构建，隔离网络中运行 | 17/17，CTest 14.79 秒；asan-configure、asan-build、asan-build-final、asan-tests、asan-selection.json、asan-results.xml |
+| `python3 scripts/verify.py format` 六个手写文件；`tidy --mode debug` 四个 cpp | LLVM18 均退出 0；format、tidy；最终测试单文件 format-test-final、tidy-test-final。最终 16 条提示已分类，无阻断、新抑制或门禁放宽 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`、`build/release` | 两模式实际头、生产禁链、独立消费者及动态库检查通过，32.919/46.201 秒；dependencies-debug/release |
+| 两模式 `ninja -C build/<mode> -t targets all` | 旧辅助库目标实际消失，新正式测试目标存在；target-removal.json |
+| 精确启用脚本、AST、旧引用零及空白检查 | Watchdog 45/45、部署 31/31（新增 3 项），证据在 enable-port；static 与 git diff --check 通过 |
+| 最终实现、测试、静态资产和文档摘要核对 | source-closure.json；通过记录与当前代码闭合，Proto/Conan/VERSION 未变 |
+
+新部署回归分别证明：首次原子提交失败不回滚写入且原运行意图恢复；旧值 False 合法恢复；
+提交后新增的其他实例、端口和服务管理字段不被单实例回滚覆盖。正式控制 RPC 五个测试覆盖目的代次、
+非法请求、真实绑定错误、短期限、关闭拒绝和 done 一次；准备放弃、重复准入、授权缩短、取消及报告尾部由原消费者验证。
+
+静态分析首轮 17 条提示中的新测试常量名已修正；最终 16 条包括既有头初始化 8、既有头命名 3、
+拥有型值参数 3、既有子流 optional 转换 1、GTest 展开复杂度 1。后者不通过拆分生产职责消除。
+完整六集合的消费者构建后仅该测试命名文本变化，两个模式的精确重编复验及 Sanitizer 覆盖最终文本；
+不声称完整运行本身发生在此文本调整之后。
+
+验证保留现有服务，使用独立 user/network namespace、UID 1000、零 capabilities 和短 TMPDIR。
+Sanitizer 仅沿用既有 BrpcLeak.supp，第三方 Conan 库未重新插桩。未覆盖 TSan、aarch64 实机、
+多机实网或性能/RSS 压测；不承诺未经测量的吞吐或内存百分比。没有遗留本轮接口迁移或失败项。
+现行架构、参考及所属 README 已同步。未提交、推送、部署或发布。
+
+提交前补充复核：新增历史快照 resources/db/migrations/schema_010.sql 的 CRLF 已统一为仓库规定的 LF，
+SQL 逐行内容保持一致。官方命令 python3 scripts/run_tests.py debug --regex '^dcp_scripts_plugin_db_migration_test$'
+-- --parallel 1 实际选择并通过 1/1（CTest 2.77 秒），证据为 structure/migration-lf-final。
+此前完整选择和 Sanitizer 对应换行调整前的静态资产，最终迁移消费者补充覆盖；其余实现和测试未变。
+提交前源码与暂存摘要核对见 structure/commit-source-closure.json。同步修正上下文的静态身份描述及
+现行架构中 task_control 归属 task 的旧文字，不涉及生产行为变化。

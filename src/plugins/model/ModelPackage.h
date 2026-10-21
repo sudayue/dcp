@@ -23,14 +23,14 @@ enum class ModelAbi
 
 /**
  * @brief 已通过元数据与包内路径校验的 Model 包。
- * @note 类型为必填包事实，可选 id 仅用于与目录核对；不选择登记发布或维护实例，发布后的包应保持只读。
+ * @note 类型为必填包事实，可选 id 仅用于与目录核对；不查询静态身份或维护实例，模型版本用于运行发布。
  */
 struct ModelPackage
 {
     std::filesystem::path libraryPath;
     std::string externalName;
-    std::string externalVersion;
-    std::string runtimeVersion;
+    std::string modelVersion;    ///< 规范化模型版本，用于运行发布。
+    std::string runtimeVersion;  ///< 包内运行库版本，仅用于描述，不参与静态身份匹配。
     std::string functionType;
     std::optional<std::string> declaredIdentity;
     std::string functionName;

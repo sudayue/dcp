@@ -4,7 +4,7 @@
 import asyncio
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 import fcntl
 import json
 import math
@@ -119,13 +119,13 @@ class ChildProcess:
 
 
 @dataclass(frozen=True)
-class MaintenanceSnapshot:
-    """已交付维护权时保存的临时运行意图；不写入安装状态或 IPC JSON。"""
+class _MaintenanceSnapshot:
+    """监督器内部的原运行意图；维护调用方不能改写恢复依据。"""
 
     project_running: bool
-    desired_instances: list[str]
+    desired_instances: tuple[str, ...]
     platform_paused: bool
-    paused_instances: list[str]
+    paused_instances: tuple[str, ...]
 
 
 class Watchdog:
@@ -409,7 +409,7 @@ class Watchdog:
             if operation in {"plugin_import", "plugin_verify", "role_show", "plugin_list"}:
                 if self._operation_handler is None:
                     raise WatchdogError("看门狗不支持此运维操作", "invalid_argument")
-                return await self._operation_handler(self, operation, arguments)
+                return await self._finish_maintenance(self._operation_handler(self, operation, arguments))
             async with self._supervision_lock:
                 if self._closing.is_set():
                     raise WatchdogError("看门狗正在停止", "busy")
@@ -420,7 +420,7 @@ class Watchdog:
         if operation not in {"start", "stop", "restart"}:
             if self._operation_handler is None:
                 raise WatchdogError("看门狗不支持此运维操作", "invalid_argument")
-            return await self._operation_handler(self, operation, arguments)
+            return await self._finish_maintenance(self._operation_handler(self, operation, arguments))
         kind = arguments.get("kind", "all")
         name = arguments.get("name")
         limit = arguments.get("operation_timeout", arguments.get("timeout"))
@@ -727,14 +727,134 @@ class Watchdog:
                         self._error = str(error)
                 self._update_phase()
 
-    async def pause_for_maintenance(self, include_platform=False, instances=None):
+    async def _finish_maintenance(self, operation):
+        """维护 hook 保持串行锁直到文件线程和恢复真正结束，再交付等待方的取消。
+
+        取消等待不能撤走正在提交的文件线程，也不能让恢复在变更锁外启动新代。
+        shutdown 仍通过独立的 closing 事实阻止恢复启动，不需要取消本协程。
+        """
+        work = asyncio.create_task(operation)
+        cancellation = None
+        while not work.done():
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError as error:
+                cancellation = error
+            except Exception:
+                break
+        try:
+            result = work.result()
+        except Exception as error:
+            if cancellation is not None:
+                diagnostic = "取消等待的运维操作失败：" + str(error)
+                print(diagnostic, file=sys.stderr, flush=True)
+                raise cancellation from error
+            raise
+        if cancellation is not None:
+            raise cancellation
+        return result
+
+    async def _change_files(self, operation):
+        """文件写入只持短文件锁，在工作线程执行；调用者拥有整次维护协程。"""
+        def execute():
+            with lifecycle_lock(self.prefix):
+                return operation()
+        return await asyncio.to_thread(execute)
+
+    async def change_role(self, apply_configuration, rollback_configuration):
+        """hook 已持命令及监督锁；停止旧代后改配置，失败恢复原配置和临时意图。"""
+        snapshot = await self._pause_for_maintenance(include_platform=True)
+        try:
+            await self._change_files(apply_configuration)
+            return await self._restore_after_maintenance(snapshot)
+        except Exception as error:
+            try:
+                await self._pause_for_maintenance(include_platform=True)
+                await self._change_files(rollback_configuration)
+                if not self._closing.is_set():
+                    await self._restore_after_maintenance(snapshot)
+            except Exception as recovery:
+                message = f"角色切换失败：{error}；原配置恢复运行失败：{recovery}"
+                self._error = message
+                raise WatchdogError(message, "recovery_failed") from error
+            if self._closing.is_set():
+                raise
+            raise WatchdogError("角色切换失败，已恢复原配置：" + str(error), "operation_failed") from error
+
+    async def set_instance_enabled(self, name, enabled, write_enabled):
+        """hook 已持两把串行锁；写入端口原子提交目标值并返回其原 bool。
+
+        首次写入失败不改变持久意图；成功后才允许用原值回滚同一目标，不清理启动预算。
+        """
+        child = self._child("plugin", name)
+        if enabled and name in self._enabled_instances and child.phase == "ready":
+            return self.status()
+        if not enabled and name not in self._enabled_instances and child.process is None:
+            return self.status()
+        snapshot = await self._pause_for_maintenance(instances=(name,))
+        desired = set(snapshot.desired_instances)
+        if not enabled:
+            desired.discard(name)
+        previous_enabled = None  # None 表示首次原子提交未成功；False 是需要恢复的合法原值。
+        try:
+            previous_enabled = await self._change_files(lambda: write_enabled(enabled))
+            await self._restore_after_maintenance(snapshot, desired)
+            if enabled:
+                if self._closing.is_set():
+                    raise WatchdogError("项目恢复被停止", "stopping")
+                if self._role == "control" or not self._project_desired:
+                    child.desired_running = self._project_desired
+                    child.phase = "paused"
+                else:
+                    if self._children["platform"].phase != "ready":
+                        raise WatchdogError("本机 Platform 尚未就绪", "unavailable")
+                    child.desired_running = True
+                    startup_deadline = time.monotonic() + self._phase_timeout
+                    await self._start_child(child, startup_deadline)
+            return self.status()
+        except Exception as error:
+            try:
+                if previous_enabled is not None:
+                    await self._pause_for_maintenance(instances=(name,))
+                    await self._change_files(lambda: write_enabled(previous_enabled))
+                if not self._closing.is_set():
+                    await self._restore_after_maintenance(snapshot)
+            except Exception as recovery:
+                message = f"实例启用意图修改失败：{error}；原意图恢复运行失败：{recovery}"
+                self._error = message
+                raise WatchdogError(message, "recovery_failed") from error
+            raise
+
+    async def change_component(self, affected_instances, update_component):
+        """hook 已持两把串行锁；组件事务返回本组件当前已安装且启用的实例名。
+
+        文件事务自行回滚提交失败；成功提交后只恢复可用实例，不承诺回退旧程序。
+        """
+        snapshot = await self._pause_for_maintenance(instances=affected_instances)
+        try:
+            enabled_installed = await self._change_files(update_component)
+        except Exception as error:
+            if not self._closing.is_set():
+                try:
+                    await self._restore_after_maintenance(snapshot)
+                except Exception as recovery:
+                    message = f"组件修改失败：{error}；原部署恢复运行失败：{recovery}"
+                    self._error = message
+                    raise WatchdogError(message, "recovery_failed") from error
+            raise
+        desired = set(snapshot.desired_instances)
+        if snapshot.project_running:
+            desired.update(enabled_installed)
+        return await self._restore_after_maintenance(snapshot, desired)
+
+    async def _pause_for_maintenance(self, include_platform=False, instances=None):
         """管理 hook 已持变更锁；保存临时运行意图后排空，失败时不授权覆盖文件。"""
-        desired_instances = [child.name for child in self._children.values()
-                             if child.kind == "plugin" and child.desired_running]
-        paused_instances = list(instances) if instances is not None else [
-            child.name for child in self._children.values() if child.kind == "plugin"]
-        snapshot = MaintenanceSnapshot(project_running=self._project_desired, desired_instances=desired_instances,
-                                       platform_paused=include_platform, paused_instances=paused_instances)
+        desired_instances = tuple(child.name for child in self._children.values()
+                                  if child.kind == "plugin" and child.desired_running)
+        paused_instances = tuple(instances) if instances is not None else tuple(
+            child.name for child in self._children.values() if child.kind == "plugin")
+        snapshot = _MaintenanceSnapshot(project_running=self._project_desired, desired_instances=desired_instances,
+                                        platform_paused=include_platform, paused_instances=paused_instances)
         try:
             if include_platform:
                 await self._stop_project()
@@ -756,25 +876,11 @@ class Watchdog:
             raise
         return snapshot
 
-    async def start_instance(self, name):
-        """管理 hook 已持变更锁；持久启用可以因 control 角色或暂停项目而延后运行。"""
-        child = self._child("plugin", name)
-        if self._role == "control" or not self._project_desired:
-            child.desired_running = self._project_desired
-            child.phase = "paused"
-            return self.status()
-        if self._children["platform"].phase != "ready":
-            raise WatchdogError("本机 Platform 尚未就绪", "unavailable")
-        child.desired_running = True
-        startup_deadline = time.monotonic() + self._phase_timeout
-        await self._start_child(child, startup_deadline)
-        return self.status()
-
-    async def restore_after_maintenance(self, snapshot):
-        """重读角色及持久启用集；恢复操作前的临时意图，新增启用实例由管理端显式启动。"""
-        snapshot = replace(snapshot, desired_instances=list(snapshot.desired_instances),
-                           paused_instances=list(snapshot.paused_instances))
+    async def _restore_after_maintenance(self, snapshot, desired_instances=None):
+        """重读持久事实，按本次维护内部决定的临时意图恢复；关闭不创建新代。"""
         await self.refresh_state()
+        if self._closing.is_set():
+            raise WatchdogError("项目恢复被停止", "stopping")
         self._project_desired = snapshot.project_running
         if not self._project_desired:
             return self.status()
@@ -783,12 +889,13 @@ class Watchdog:
         deadline = time.monotonic() + self._initial_timeout
         if snapshot.platform_paused:
             await self._start_after_backoff(platform, deadline)
-        paused = set(snapshot.paused_instances)
+        desired = set(snapshot.desired_instances) if desired_instances is None else desired_instances
+        paused = set(snapshot.paused_instances) | (desired - set(snapshot.desired_instances))
         plugins = []
         for child in self._children.values():
             if child.kind != "plugin":
                 continue
-            child.desired_running = child.name in snapshot.desired_instances and \
+            child.desired_running = child.name in desired and \
                                     (self._available_instances is None or child.name in self._available_instances)
             if not child.desired_running:
                 continue

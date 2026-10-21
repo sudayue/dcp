@@ -136,8 +136,7 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual(manifest_path.read_bytes(), before)
 
     def registration(self):
-        return {"plugin_id": "test.acoustic", "display_name": "声场测试", "adapter": "",
-                "version": "1.0"}
+        return {"plugin_id": "test.acoustic", "display_name": "声场测试", "adapter": ""}
 
     def test_install_accepts_missing_or_control_character_display_name(self):
         registration = self.registration()
@@ -169,18 +168,30 @@ class ComponentContractTest(unittest.TestCase):
         manager.install(self.package("model"), self.prefix)
         database = self.prefix / "db/plugin.db"
         with closing(sqlite3.connect(database)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (10,))
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (12,))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (14,))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE plugin_id='model.propogation.1'").fetchone(), (1,))
             columns = {row[1] for row in connection.execute("PRAGMA table_info(plugin)")}
             self.assertNotIn("enabled", columns)
-            connection.execute("INSERT INTO plugin VALUES('test.other','用户身份','',NULL,NULL)")
-            before = connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version").fetchall()
+            connection.execute("INSERT INTO plugin VALUES('test.other','用户身份','',NULL,NULL,NULL)")
+            before = connection.execute("SELECT * FROM plugin ORDER BY plugin_id").fetchall()
         manager.install(self.package("model", "v2"), self.prefix)
         with closing(sqlite3.connect(database)) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (14,))
             self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id='test.other'").fetchone(), ("用户身份",))
-            self.assertEqual(connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version").fetchall(), before)
+            self.assertEqual(connection.execute("SELECT * FROM plugin ORDER BY plugin_id").fetchall(), before)
+
+    def test_program_version_upgrade_does_not_create_static_version_records(self):
+        manager.install(self.package(registration={**self.registration(), "version": "1.0"}), self.prefix)
+        database = self.prefix / "db/plugin.db"
+        with closing(sqlite3.connect(database)) as connection:
+            before = connection.execute("SELECT * FROM plugin ORDER BY plugin_id").fetchall()
+        manager.install(self.package(text="v2", registration={**self.registration(), "version": "2.0"}), self.prefix)
+        with closing(sqlite3.connect(database)) as connection:
+            self.assertEqual(connection.execute("SELECT * FROM plugin ORDER BY plugin_id").fetchall(), before)
+            self.assertEqual(connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(),
+                             [("plugin",)])
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v2")
 
     def test_upgrade_retires_legacy_assets_and_preserves_user_state(self):
         old = self.package("acoustic_tl")
@@ -252,12 +263,12 @@ class ComponentContractTest(unittest.TestCase):
         self.assertTrue(config.exists())
         self.assertTrue((self.prefix / "db/plugin.db").exists())
 
-    def test_conflicting_release_rolls_back_and_preserves_unrelated_registration(self):
+    def test_conflicting_identity_rolls_back_and_preserves_unrelated_registration(self):
         manager.install(self.package(registration=self.registration()), self.prefix)
         database = self.prefix / "db/plugin.db"
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("UPDATE plugin SET display_name='用户登记展示名' WHERE plugin_id='test.acoustic'")
-            connection.execute("INSERT INTO plugin VALUES('test.other','其他','',NULL,NULL)")
+            connection.execute("INSERT INTO plugin VALUES('test.other','其他','',NULL,NULL,NULL)")
         with self.assertRaises(manager.RegistryError):
             manager.install(self.package(text="v2", registration={**self.registration(), "adapter": "other"}), self.prefix)
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
@@ -289,7 +300,7 @@ class ComponentContractTest(unittest.TestCase):
         manager.install(self.package(registration=self.registration()), self.prefix)
         original = (self.prefix / "manifests/acoustic.json").read_bytes()
         registration = self.registration()
-        registration["version"] = "2.0"
+        registration["plugin_id"] = "test.updated"
         package = self.package(text="v2", registration=registration)
         with mock.patch.object(manager, "write_json", side_effect=OSError("注入清单写入失败")):
             with self.assertRaises(OSError):
@@ -298,13 +309,13 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         self.assertEqual(list(self.prefix.rglob("*.pending")), [])
         with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection, connection:
-            self.assertEqual(connection.execute("SELECT version FROM plugin_release WHERE plugin_id='test.acoustic'").fetchall(), [("1.0",)])
+            self.assertEqual(connection.execute("SELECT plugin_id FROM plugin WHERE plugin_id LIKE 'test.%' ORDER BY plugin_id").fetchall(), [("test.acoustic",)])
 
     def test_commit_failure_restores_manifest_assets_and_database(self):
         manager.install(self.package(registration=self.registration()), self.prefix)
         original = (self.prefix / "manifests/acoustic.json").read_bytes()
         registration = self.registration()
-        registration["version"] = "2.0"
+        registration["plugin_id"] = "test.updated"
         package = self.package(text="v2", registration=registration)
         connect = sqlite3.connect
         class FailingCommit(sqlite3.Connection):
@@ -317,7 +328,7 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         self.assertFalse((self.prefix / "plugins/acoustic/conf/example.yaml.new").exists())
         with closing(connect(self.prefix / "db/plugin.db")) as connection, connection:
-            self.assertEqual(connection.execute("SELECT version FROM plugin_release WHERE plugin_id='test.acoustic'").fetchall(), [("1.0",)])
+            self.assertEqual(connection.execute("SELECT plugin_id FROM plugin WHERE plugin_id LIKE 'test.%' ORDER BY plugin_id").fetchall(), [("test.acoustic",)])
 
     def test_existing_staging_directory_is_preserved_and_does_not_block_upgrade(self):
         manager.install(self.package(), self.prefix)
@@ -333,7 +344,7 @@ class ComponentContractTest(unittest.TestCase):
         manager.install(self.package(registration=self.registration()), self.prefix)
         original = (self.prefix / "manifests/acoustic.json").read_bytes()
         registration = self.registration()
-        registration["version"] = "2.0"
+        registration["plugin_id"] = "test.updated"
         package = self.package(text="v2", registration=registration)
         staging = self.prefix / "tools/shared.txt.pending"
         copy_file, unlink = shutil.copy2, Path.unlink
@@ -353,7 +364,7 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
         self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection:
-            self.assertEqual(connection.execute("SELECT version FROM plugin_release WHERE plugin_id='test.acoustic'").fetchall(), [("1.0",)])
+            self.assertEqual(connection.execute("SELECT plugin_id FROM plugin WHERE plugin_id LIKE 'test.%' ORDER BY plugin_id").fetchall(), [("test.acoustic",)])
 
     def change_shared(self, package, text):
         path = package / "tools/shared.txt"
@@ -404,7 +415,7 @@ class ComponentContractTest(unittest.TestCase):
         old = {component: (self.prefix / "manifests" / (component + ".json")).read_bytes()
                for component in ("acoustic", "model")}
         registration = self.registration()
-        registration["version"] = "2.0"
+        registration["plugin_id"] = "test.updated"
         first = self.package("acoustic", "v2", registration)
         second = self.package("model", "v2")
         for package in (first, second): self.change_shared(package, "新公共资产")
@@ -419,7 +430,7 @@ class ComponentContractTest(unittest.TestCase):
             self.assertEqual((self.prefix / "manifests" / (component + ".json")).read_bytes(), manifest)
             self.assertEqual((self.prefix / "plugins" / component / "bin/algorithm").read_text(), "v1")
         with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection:
-            self.assertEqual(connection.execute("SELECT version FROM plugin_release WHERE plugin_id='test.acoustic'").fetchall(), [("1.0",)])
+            self.assertEqual(connection.execute("SELECT plugin_id FROM plugin WHERE plugin_id LIKE 'test.%' ORDER BY plugin_id").fetchall(), [("test.acoustic",)])
 
     def test_batch_disagreement_and_omitted_owner_fail_before_any_write(self):
         manager.install(self.package("acoustic"), self.prefix)
@@ -602,7 +613,7 @@ class ModelImportContractTest(unittest.TestCase):
         (self.source / "model_info.json").write_text(json.dumps(self.metadata))
         self.description = {"plugin_id": "model.propogation.1", "adapter": "model", "version": "1.5",
                             "function_type": "propogation", "external_name": "am_bellhop_kylin_lib_IOA",
-                            "external_version": "1.5"}
+                            "model_id": "1"}
         self.database = self.prefix / "db/plugin.db"
 
     def inspect(self):
@@ -755,7 +766,7 @@ class ModelImportContractTest(unittest.TestCase):
     def test_database_match_is_rechecked_before_publishing_import(self):
         def changed(*args, **kwargs):
             with sqlite3.connect(self.database) as connection:
-                connection.execute("UPDATE plugin_release SET external_name='升级后的包' "
+                connection.execute("UPDATE plugin SET external_name='升级后的包' "
                                    "WHERE plugin_id='model.propogation.1'")
             return json.dumps(self.description)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=changed):
@@ -764,8 +775,33 @@ class ModelImportContractTest(unittest.TestCase):
         self.assert_no_import("raced")
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
         with sqlite3.connect(self.database) as connection:
-            self.assertEqual(connection.execute("SELECT external_name FROM plugin_release "
+            self.assertEqual(connection.execute("SELECT external_name FROM plugin "
                                                 "WHERE plugin_id='model.propogation.1'").fetchone(), ("升级后的包",))
+
+    def test_new_model_version_import_does_not_require_static_registration(self):
+        before = self.database.read_bytes()
+        self.metadata["model_version"] = "V9.0"
+        (self.source / "model_info.json").write_text(json.dumps(self.metadata))
+        self.description["version"] = "9.0"
+        with self.inspect():
+            result = manager.import_model(self.prefix, self.source, "new_version")
+        self.assertEqual(result["version"], "9.0")
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertEqual(json.loads((self.prefix / "plugins/model/models/new_version/model_info.json").read_text()),
+                         self.metadata)
+
+    def test_new_duplicate_identity_is_rejected_before_publishing_import(self):
+        def changed(*args, **kwargs):
+            with sqlite3.connect(self.database) as connection:
+                connection.execute(
+                    "INSERT INTO plugin VALUES(?,?,'model','propogation',?,?)",
+                    ("model.propogation.99", "另一个身份", "99", self.description["external_name"]))
+            return json.dumps(self.description)
+        with mock.patch.object(manager.subprocess, "check_output", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "静态目录.*匹配不唯一"):
+                manager.import_model(self.prefix, self.source, "raced")
+        self.assert_no_import("raced")
+        self.assertFalse((self.prefix / manager.STATE_FILE).exists())
 
 
 class FullBundleContractTest(unittest.TestCase):

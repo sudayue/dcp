@@ -63,7 +63,7 @@ namespace fs = std::filesystem;
 std::unique_ptr<ModelPlugin> CreateInitializedPlugin(const ModelPackage& package, std::string& error)
 {
     auto plugin = std::make_unique<ModelPlugin>(
-        package, PluginRelease{"model.propogation.1", package.externalVersion}, package.externalName
+        package, PluginRelease{"model.propogation.1", package.modelVersion}, package.externalName
     );
     if (!plugin->InitializeResources(PluginExecutionConfig{}, error)) {
         return nullptr;
@@ -145,7 +145,7 @@ TEST_F(ModelPluginTest, EntityOwnsPublicationBeforeLoadingAndResourceInitializat
     std::string error;
     auto package = ModelPackage::Read(m_modelDir, error);
     ASSERT_TRUE(package) << error;
-    ModelPlugin plugin(*package, {"model.propogation.1", package->externalVersion}, "模型实体");
+    ModelPlugin plugin(*package, {"model.propogation.1", package->modelVersion}, "模型实体");
     EXPECT_EQ(plugin.Contract().release.pluginId, "model.propogation.1");
     EXPECT_EQ(plugin.DisplayName(), "模型实体");
     EXPECT_EQ(plugin.PublishedLimits().maxInputBytes, package->maxPayloadSize);
@@ -162,7 +162,7 @@ TEST_F(ModelPluginTest, InitializedEntityKeepsPublishedLimitsAndRejectsDuplicate
     auto package = ModelPackage::Read(m_modelDir, error);
     ASSERT_TRUE(package) << error;
     package->maxQueued = 0;
-    ModelPlugin plugin(*package, {"model.propogation.1", package->externalVersion}, package->externalName);
+    ModelPlugin plugin(*package, {"model.propogation.1", package->modelVersion}, package->externalName);
     ASSERT_TRUE(plugin.InitializeResources(PluginExecutionConfig{}, error)) << error;
     EXPECT_EQ(plugin.PublishedLimits().maxQueuedTasks, 0U);
     EXPECT_EQ(plugin.PublishedLimits().maxQueuedInputBytes, 64U * 1024 * 1024);

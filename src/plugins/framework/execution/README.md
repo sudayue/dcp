@@ -9,7 +9,8 @@ PluginRuntime 共享拥有完整 Plugin，使用同一控制块取得 Compute/Wo
 向 Compute/Workflow 注入同一状态；宿主只提供冻结配置、停止信号及外部通信端口。通过 PrepareTask/Task::Execute 接管任务，
 完成统一交付 TaskOutcome。Workflow 子调用只使用 invokeTask，测试也通过同一接收工厂预留结果槽位。
 ExecutionTracker 只维护任务记录，退出租约由请求及真实尾部直接共享持有，不另建租约查询索引。
-租约保存 taskId 和报告所需 nodeInstanceId；根身份由执行绑定和作者上下文维护。
+租约只保存 taskId 并保活账本；报告节点的 nodeInstanceId 只由 ExecutionTracker::Record 保存，
+根身份由执行绑定和作者上下文维护。
 
 Compute 与 Workflow 的内部任务记录拥有 PluginExecutionTask：关联 ID、完整 EnabledOperation 和本地输入。
 CalculateAsync 接纳同一拥有型任务，输入可以是内存或本地文件；不再按名称从整张操作表补齐额度。
@@ -22,6 +23,14 @@ PluginTaskDelivery 在建流 RPC 边界解析唯一输入头；PluginRuntime.Pre
 preparedSessionLease 同时拥有会话名额和输入额度；执行机制接管该租约，不额外申请零字节会话或重复计费。
 独立机制消费者同样显式装配 RuntimeAdmission，并提交完整有效任务；未提供预留时按真实输入长度申请会话。
 共享会话与持有输入总额只由 RuntimeAdmission 接纳，Workflow 局部计数只负责统计与机制排空。
+RuntimeActivity::Acquire 返回独占活动信用的可移动 Lease；空租约表示停止前未取得信用，Reset 幂等归还。
+租约只共享保活内部计数状态，不反向拥有运行时；停止查询在活动锁外执行，获取不逐次分配堆对象。
+Compute 将租约移入 Run 后才复核停止和期限，并在 IsDrained 后的 ReleaseRun 释放；算法返回不能提前归还。
+Workflow 在等待前释放活动租约、恢复前重新取得，根终止通过独立 cleanup 租约展开栈，完成通知仍持有相应信用。
+PrepareRequest 同步返回准备失败；真正 TaskDone 只在 Execute 安装，不经过临时回调或共享 optional。
+Request 保存完整绑定、操作、期限及预留，不保留执行预算。完整输入交付后，DispatchInput 在授权前局部构造
+PluginExecutionBudget；授权收紧的期限同时更新请求和预算，随后将预算移交实际机制。
+准备拒绝仍对已有退出租约报告 Returned 并提交唯一终态，资源尾部析构后才 Drained；重复准备不修改原记录。
 文件读取的额外内存副本仍单独计费，Activity、Compute 队列、集合窗口和结果额度保持独立。
 正式任务通过节点 PublishTask 和插件 ExecuteTask 正向交付完整输入和结果，子调用通过 InvokeChildStream 回传。
 输入完整后才申请一次执行权；授权响应丢失查询原 task，核实 Authorized 后继续同一准备好的任务并扣除总耗时。

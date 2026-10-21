@@ -38,7 +38,6 @@ public:
     void Returned();
     /** @brief 借用本租约已经固定的准确任务身份。 */
     const std::string& TaskId() const noexcept { return m_taskId; }
-    const std::string& NodeInstanceId() const noexcept { return m_nodeInstanceId; }
     /** @brief 唯一最终提交边界；已有取消事实在同一锁内胜出，返回实际提交的结果。 */
     execution_contract::ExecutionCode Complete(execution_contract::ExecutionCode code);
     bool StopRequested() const;
@@ -47,10 +46,9 @@ public:
 
 private:
     friend class ExecutionTracker;
-    ExecutionExitLease(std::shared_ptr<ExecutionTracker> owner, std::string taskId, std::string nodeInstanceId);
+    ExecutionExitLease(std::shared_ptr<ExecutionTracker> owner, std::string taskId);
     std::shared_ptr<ExecutionTracker> m_owner;
     std::string m_taskId;
-    std::string m_nodeInstanceId;
 };
 
 class ExecutionTracker final : public std::enable_shared_from_this<ExecutionTracker>

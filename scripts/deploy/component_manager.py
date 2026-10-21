@@ -22,7 +22,7 @@ from deployment_state import (
     COMPONENTS, CONFIG_TEMPLATE_NAMES, STATE_FILE, alive_record, instance_name, lifecycle_lock, load_state,
     manifests, safe_path, save_state, write_json,
 )
-from plugin_registry import RegistryError, import_catalog, register_release, validate_registry
+from plugin_registry import CURRENT_SCHEMA_VERSION, RegistryError, import_catalog, register_identity, validate_registry
 from watchdog import singleton
 
 PROTECTED = {"conf", "db", "data", "result", "models", "log", "logs", "run"}
@@ -418,7 +418,7 @@ class ComponentInstallation:
                 import_catalog(self._connection, source / name)
         for _, manifest in packages:
             if "registration" in manifest:
-                register_release(self._connection, manifest["registration"])
+                register_identity(self._connection, manifest["registration"])
 
     def _apply(self, plan):
         for planned in plan.files:
@@ -590,7 +590,7 @@ def uninstall(component, prefix):
             if failures:
                 raise OSError("卸载回滚未完成：" + "; ".join(failures))
             raise
-    # 静态历史登记保留；实际路由由在线实例报告，卸载不会制造在线实例。
+    # 静态身份保留；实际路由由在线实例报告，卸载不会制造在线实例。
 
 
 class BundleUninstallation:
@@ -1130,7 +1130,7 @@ def assign_model_ports(prefix, state, additional_name=None):
 
 
 def import_model(prefix, source, name, offline=False):
-    """匹配预置发布并原子导入模型；实例来自实际导入目录，不生成 YAML 或改写静态身份。"""
+    """匹配预置身份并原子导入模型；版本来自包，实例来自导入目录，不生成 YAML 或改写静态身份。"""
     instance_name(name)
     destination = safe_path(prefix, f"plugins/model/models/{name}")
     if destination.exists() or destination.is_symlink():
@@ -1162,13 +1162,13 @@ def import_model(prefix, source, name, offline=False):
                     raise ValueError("模型导入名与已有插件实例重名")
             database = (prefix / "db/plugin.db").resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(database, uri=True, timeout=.1)) as connection:
-                if connection.execute("PRAGMA user_version").fetchone()[0] != 10:
-                    raise ValueError("模型导入要求 Schema 10 静态目录")
+                connection.execute("BEGIN")
+                if connection.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
+                    raise ValueError(f"模型导入要求 Schema {CURRENT_SCHEMA_VERSION} 静态目录")
                 matches = connection.execute(
-                    "SELECT p.plugin_id,r.version FROM plugin p JOIN plugin_release r USING(plugin_id) "
-                    "WHERE p.adapter='model' AND p.function_type=? AND r.external_name=? AND r.external_version=?",
-                    (description["function_type"], description["external_name"], description["external_version"])).fetchall()
-                if matches != [(description["plugin_id"], description["version"])]:
+                    "SELECT plugin_id FROM plugin WHERE adapter='model' AND function_type=? AND external_name=?",
+                    (description["function_type"], description["external_name"])).fetchall()
+                if matches != [(description["plugin_id"],)]:
                     raise ValueError("模型静态目录在导入检查期间发生变化，或匹配不唯一")
                 state = load_state(prefix)
                 assign_model_ports(prefix, state, name)

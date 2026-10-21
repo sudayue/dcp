@@ -213,6 +213,63 @@ public:
     }
 };
 
+/** @brief 正式拥有型来源的拒绝对端，可分别门控领取完成权前和写回复前的真实尾部。 */
+class HandshakeRejectingRelay final : public task::v12::PluginExecutionService
+{
+public:
+    explicit HandshakeRejectingRelay(TaskStreamContract contract)
+        : contract(std::move(contract))
+    {
+    }
+    ~HandshakeRejectingRelay() override
+    {
+        relay.Close();
+        test::RequireTestDrain(relay.WaitDrained(2s), "握手拒绝中转");
+    }
+    void ExecuteTask(
+        google::protobuf::RpcController* raw, const task::v12::TaskAssignment*, task::v12::BoundTaskResponse* response,
+        google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        session = relay.Accept(*static_cast<brpc::Controller*>(raw), contract, callbacks);
+        if (!session) {
+            raw->SetFailed("握手拒绝中转无法接纳来源");
+            return;
+        }
+        opened.set_value();
+        if (beforeRejection.valid()) {
+            beforeRejection.wait();
+        }
+        TaskReport original{
+            execution_contract::ExecutionFailure{
+                ExecutionCode::kTransportFailure, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
+            },
+            "握手原失败"
+        };
+        auto normalized = session->RejectHandshake(original);
+        EXPECT_FALSE(session->RejectHandshake(original).has_value());
+        const auto& reply = normalized ? *normalized : original;
+        protocol::v12::WriteExecutionError(
+            std::get<execution_contract::ExecutionFailure>(reply.value), reply.message, response->mutable_error()
+        );
+        encodedResponse = *response;
+        rejected.set_value(std::move(normalized));
+        if (beforeResponse.valid()) {
+            beforeResponse.wait();
+        }
+    }
+    TaskStreamContract contract;
+    TaskRelayCallbacks callbacks;
+    TaskRelay relay;
+    std::shared_ptr<TaskRelay::Session> session;
+    std::promise<void> opened;
+    std::promise<std::optional<TaskReport>> rejected;
+    task::v12::BoundTaskResponse encodedResponse;
+    std::shared_future<void> beforeRejection;
+    std::shared_future<void> beforeResponse;
+};
+
 class DirectDeliveryStreamTest : public ::testing::Test
 {
 protected:
@@ -394,6 +451,203 @@ TEST_F(DirectDeliveryStreamTest, CancelledOwnedHandshakeDoesNotRunLateRpcFailure
     EXPECT_TRUE(m_source->WaitDrained(1s));
     EXPECT_TRUE(m_consumer->WaitDrained(1s));
     EXPECT_EQ(policies->load(), 0);
+    EXPECT_EQ(completion.notifications->load(), 1);
+}
+
+TEST_F(DirectDeliveryStreamTest, RelayHandshakeRejectionNormalizesOnceAndPreservesItsRpcReplyTail)
+{
+    enum class PolicyMode
+    {
+        kAbsent,
+        kRewrite,
+        kThrow,
+        kSuccess
+    };
+    for (const auto mode : {PolicyMode::kAbsent, PolicyMode::kRewrite, PolicyMode::kThrow, PolicyMode::kSuccess}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+        HandshakeRejectingRelay service(context);
+        auto policies = std::make_shared<std::atomic<int>>(0);
+        if (mode != PolicyMode::kAbsent) {
+            service.callbacks.classifyFailure = [policies, mode, context](TaskReport report) {
+                ++*policies;
+                if (mode == PolicyMode::kThrow) {
+                    throw std::runtime_error("模拟握手失败政策异常");
+                }
+                if (mode == PolicyMode::kSuccess) {
+                    return TaskReport{
+                        TaskDelivered{
+                            context.outputEncoding,
+                            0,
+                            {context.selection.release, context.selection.operation, context.pluginInstanceId}
+                        },
+                        "失败政策不能制造成功"
+                    };
+                }
+                std::get<execution_contract::ExecutionFailure>(report.value).code = ExecutionCode::kUnavailable;
+                return report;
+            };
+        }
+        auto complete = std::make_shared<std::promise<TaskReport>>();
+        auto completed = complete->get_future();
+        auto notifications = std::make_shared<std::atomic<int>>(0);
+        service.callbacks.complete = [complete, notifications](TaskReport report) {
+            if (++*notifications == 1) {
+                complete->set_value(std::move(report));
+            }
+            throw std::runtime_error("模拟拒绝观察者异常");
+        };
+        std::promise<void> release;
+        service.beforeResponse = release.get_future().share();
+        auto rejected = service.rejected.get_future();
+        TestListener listener(service);
+        ReleaseOnExit releaseOnExit{release};
+        Completion completion;
+        auto result = completion.outcome->get_future();
+        auto source = InvokeOwned(listener.Endpoint(), context, completion.Callbacks());
+        ASSERT_TRUE(source);
+        ASSERT_EQ(rejected.wait_for(1s), std::future_status::ready);
+        const auto canonical = rejected.get();
+        if (!canonical.has_value()) {
+            FAIL() << "首次握手拒绝应交付规范化报告";
+        }
+        ASSERT_EQ(completed.wait_for(1s), std::future_status::ready);
+        EXPECT_EQ(completed.get(), *canonical);
+        const auto expected =
+            mode == PolicyMode::kRewrite ? ExecutionCode::kUnavailable : ExecutionCode::kTransportFailure;
+        EXPECT_EQ(canonical->Code(), expected);
+        EXPECT_TRUE(canonical->WasNotStarted());
+        EXPECT_FALSE(service.relay.WaitDrained(20ms));
+        EXPECT_EQ(result.wait_for(0ms), std::future_status::timeout);
+        releaseOnExit.Complete();
+        ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+        const auto outcome = result.get();
+        EXPECT_EQ(outcome.Code(), expected);
+        EXPECT_EQ(outcome.message, canonical->message);
+        EXPECT_TRUE(outcome.WasNotStarted());
+        EXPECT_TRUE(service.relay.WaitDrained(2s));
+        EXPECT_TRUE(m_source->WaitDrained(2s));
+        EXPECT_EQ(policies->load(), mode == PolicyMode::kAbsent ? 0 : 1);
+        EXPECT_EQ(notifications->load(), 1);
+        EXPECT_EQ(completion.notifications->load(), 1);
+        EXPECT_EQ(service.relay.Snapshot().outgoingSize, 0U);
+    }
+}
+
+TEST_F(DirectDeliveryStreamTest, CancelledRelayHandshakeEncodesLateFailureWithoutReclassifying)
+{
+    const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    HandshakeRejectingRelay service(context);
+    auto policies = std::make_shared<std::atomic<int>>(0);
+    auto transportPolicies = std::make_shared<std::atomic<int>>(0);
+    service.callbacks.classifyFailure = [policies, transportPolicies](TaskReport report) {
+        ++*policies;
+        if (report.Code() == ExecutionCode::kTransportFailure) {
+            ++*transportPolicies;
+        }
+        return report;
+    };
+    auto complete = std::make_shared<std::promise<TaskReport>>();
+    auto completed = complete->get_future();
+    auto notifications = std::make_shared<std::atomic<int>>(0);
+    service.callbacks.complete = [complete, notifications](TaskReport report) {
+        if (++*notifications == 1) {
+            complete->set_value(std::move(report));
+        }
+    };
+    std::promise<void> release;
+    service.beforeRejection = release.get_future().share();
+    auto opened = service.opened.get_future();
+    auto rejected = service.rejected.get_future();
+    TestListener listener(service);
+    ReleaseOnExit releaseOnExit{release};
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto source = InvokeOwned(listener.Endpoint(), context, completion.Callbacks());
+    ASSERT_TRUE(source);
+    ASSERT_EQ(opened.wait_for(1s), std::future_status::ready);
+    service.session->Cancel();
+    ASSERT_EQ(completed.wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(completed.get().Code(), ExecutionCode::kCancelled);
+    // 未握手的主动取消直接关闭两端，不为尚未返回的 RPC 延长流寿命。
+    EXPECT_TRUE(service.relay.WaitDrained(500ms));
+    EXPECT_FALSE(m_source->WaitDrained(20ms));
+    releaseOnExit.Complete();
+    ASSERT_EQ(rejected.wait_for(1s), std::future_status::ready);
+    EXPECT_FALSE(rejected.get().has_value());
+    ASSERT_TRUE(service.encodedResponse.has_error());
+    execution_contract::ExecutionFailure encodedFailure;
+    std::string encodedMessage;
+    ASSERT_TRUE(protocol::v12::ReadExecutionError(service.encodedResponse.error(), encodedFailure, encodedMessage));
+    EXPECT_EQ(encodedFailure.code, ExecutionCode::kTransportFailure);
+    EXPECT_EQ(encodedFailure.fact, execution_contract::ExecutionFact::kNotStarted);
+    EXPECT_EQ(encodedMessage, "握手原失败");
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    const auto outcome = result.get();
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kTransportFailure);
+    // brpc 已关闭绑定流，不能再发送这份业务拒绝；来源不得把未收到的证明当作已知事实。
+    EXPECT_TRUE(outcome.ExecutionMayContinue());
+    EXPECT_FALSE(outcome.WasNotStarted());
+    EXPECT_TRUE(service.relay.WaitDrained(2s));
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_EQ(policies->load(), 1);
+    EXPECT_EQ(transportPolicies->load(), 0);
+    EXPECT_EQ(notifications->load(), 1);
+    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_EQ(m_sourceFiles->UsedSize(), 0U);
+    EXPECT_EQ(m_source->Snapshot().sessions, 0U);
+}
+
+TEST_F(DirectDeliveryStreamTest, ClaimedRelayHandshakeKeepsItsPolicyDuringCancellation)
+{
+    const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    HandshakeRejectingRelay service(context);
+    auto policies = std::make_shared<std::atomic<int>>(0);
+    auto entered = std::make_shared<std::promise<void>>();
+    auto policyEntered = entered->get_future();
+    std::promise<void> release;
+    auto allowed = release.get_future().share();
+    service.callbacks.classifyFailure = [policies, entered, allowed](TaskReport report) {
+        if (++*policies == 1) {
+            entered->set_value();
+            allowed.wait();
+        }
+        std::get<execution_contract::ExecutionFailure>(report.value).code = ExecutionCode::kUnavailable;
+        return report;
+    };
+    auto complete = std::make_shared<std::promise<TaskReport>>();
+    auto completed = complete->get_future();
+    auto notifications = std::make_shared<std::atomic<int>>(0);
+    service.callbacks.complete = [complete, notifications](TaskReport report) {
+        if (++*notifications == 1) {
+            complete->set_value(std::move(report));
+        }
+    };
+    auto rejected = service.rejected.get_future();
+    TestListener listener(service);
+    ReleaseOnExit releaseOnExit{release};
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto source = InvokeOwned(listener.Endpoint(), context, completion.Callbacks());
+    ASSERT_TRUE(source);
+    ASSERT_EQ(policyEntered.wait_for(1s), std::future_status::ready);
+    service.session->Cancel();
+    EXPECT_FALSE(service.relay.WaitDrained(20ms));
+    releaseOnExit.Complete();
+    ASSERT_EQ(rejected.wait_for(1s), std::future_status::ready);
+    const auto canonical = rejected.get();
+    if (!canonical.has_value()) {
+        FAIL() << "已领取政策权的握手拒绝应保留规范化报告";
+    }
+    ASSERT_EQ(completed.wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(completed.get(), *canonical);
+    EXPECT_EQ(canonical->Code(), ExecutionCode::kUnavailable);
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_FALSE(result.get().IsSucceeded());
+    EXPECT_TRUE(service.relay.WaitDrained(2s));
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_EQ(policies->load(), 1);
+    EXPECT_EQ(notifications->load(), 1);
     EXPECT_EQ(completion.notifications->load(), 1);
 }
 

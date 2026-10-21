@@ -291,19 +291,17 @@ def run(args, temporary):
         assert json.loads((failed_prefix / ".dcp-installation.json").read_text())["enabled_instances"] == ["acoustic_node01"]
         assert not any(process_alive(json.loads(path.read_text())) for path in (failed_prefix / "run").glob("*.pid"))
         print("真实默认端口冲突验收通过：非零退出、安装状态保留、受管进程全部退出")
-        # 模拟旧版本默认卸载后保留的静态库：旧发布文本及用户身份都不可被覆盖。
+        # 默认卸载后保留的静态库只维护身份；重装程序不需要登记其版本。
         database = prefix / "db/plugin.db"
         database.parent.mkdir(parents=True)
         registration = packages["acoustic"]["registration"]
-        assert "package_digest" not in registration
-        assert registration["version"] == metadata["version"]
-        old_version = "0.1.0+sha256." + "a" * 64
+        assert set(registration) == {"plugin_id", "display_name", "adapter"}, registration
+        description = json.loads(execute([package / packages["acoustic"]["plugin_executable"], "--inspect"]))
+        assert description["version"] == metadata["version"], description
         with sqlite3.connect(database) as connection:
             connection.executescript((package / "share/dcp/plugin_schema.sql").read_text())
             connection.execute("INSERT INTO plugin(plugin_id,display_name,adapter) VALUES(?,?,?)",
-                               ("dcp.acoustic", "旧声学发布", ""))
-            connection.execute("INSERT INTO plugin_release(plugin_id,version) VALUES(?,?)",
-                               ("dcp.acoustic", old_version))
+                               ("dcp.acoustic", "遗留声学身份", ""))
             connection.execute("INSERT INTO plugin(plugin_id,display_name,adapter) VALUES(?,?,?)",
                                ("site.retained", "现场保留身份", ""))
         # 安装直接运行正式默认配置，不预写安装状态或跳过看门狗启动。
@@ -316,12 +314,12 @@ def run(args, temporary):
         assert (prefix / "log/plugin-acoustic_node01.console.log").is_file()
         assert (prefix / "plugins/acoustic/logs/acoustic_node01.log").is_file()
         with sqlite3.connect(database) as connection:
-            releases = set(connection.execute("SELECT version FROM plugin_release WHERE plugin_id=?",
-                                               ("dcp.acoustic",)))
-            assert releases == {(old_version,), (registration["version"],)}, releases
+            assert connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("plugin",)]
+            assert connection.execute("SELECT display_name FROM plugin WHERE plugin_id='dcp.acoustic'").fetchone() == (
+                "遗留声学身份",)
             assert connection.execute("SELECT display_name FROM plugin WHERE plugin_id='site.retained'").fetchone() == (
                 "现场保留身份",)
-        print("旧库重装验收通过：旧版本文本、现场身份完整保留，当前发布登记且原生插件启动就绪")
+        print("身份库重装验收通过：现场身份完整保留，原生插件使用程序版本启动就绪")
         command_link = command_dir / "dcpctl"
         assert command_link.is_symlink() and command_link.resolve() == ctl
         command_environment = {**os.environ, "PATH": str(command_dir) + os.pathsep + os.environ.get("PATH", "")}
@@ -348,7 +346,7 @@ def run(args, temporary):
         clean_environment = {**os.environ, "LD_LIBRARY_PATH": ""}
         query = "PRAGMA user_version; SELECT plugin_id FROM plugin WHERE plugin_id = 'dcp.acoustic';"
         assert execute([sqlite, "-readonly", prefix / "db/plugin.db", query],
-                       env=clean_environment, cwd=temporary, timeout=5).splitlines() == ["10", "dcp.acoustic"]
+                       env=clean_environment, cwd=temporary, timeout=5).splitlines() == ["12", "dcp.acoustic"]
         missing_database = temporary / "missing.db"
         failure = subprocess.run([sqlite, "-readonly", missing_database, ".tables"],
                                  env=clean_environment, cwd=temporary, capture_output=True, timeout=5)
@@ -410,9 +408,10 @@ def run(args, temporary):
         assert not (prefix / "plugins/model/models/conflicting_model").exists()
         assert database.read_bytes() == database_before
         with sqlite3.connect(database) as connection:
-            original["name"], original["model_version"] = connection.execute(
-                "SELECT external_name,external_version FROM plugin_release WHERE plugin_id='model.propogation.1'"
-            ).fetchone()
+            original["name"] = connection.execute(
+                "SELECT external_name FROM plugin WHERE plugin_id='model.propogation.1'"
+            ).fetchone()[0]
+            assert connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("plugin",)]
         (external / "model_info.json").write_text(json.dumps(original))
         imported = json_command(ctl, "plugin", "import", "model_node", "--source", external, "--format=json")
         assert imported == {"completed": True}
@@ -474,11 +473,24 @@ def run(args, temporary):
         execute([ctl, "role", "set", "combined"], timeout=150)
         assert child_status(ctl, "model_node")["phase"] == "ready"
         check_model_result(base)
-        # 既有计算/维护验收后独立检查多实例显示，再由整套卸载验证全部进程退出。
+        # 第二实例使用同一身份的新包版本；静态身份库无需更新，两个实际发布同时登记。
+        original["model_version"] = "V1.6"
+        (external / "model_info.json").write_text(json.dumps(original))
+        database_before_second_import = database.read_bytes()
         json_command(ctl, "plugin", "import", "model_node02", "--source", external, "--format=json")
+        assert database.read_bytes() == database_before_second_import
         model_ports = json.loads(state_path.read_text())["model_ports"]
         assert model_ports["model_node02"] != model_ports["model_node"]
         execute([ctl, "plugin", "enable", "model_node02"], timeout=90)
+        def both_versions_registered():
+            code, _, body = request(base + "/api/dcp/v4/plugins")
+            if code != 200:
+                return False
+            model = next((item for item in json.loads(body)["plugins"]
+                          if item["plugin_id"] == "model.propogation.1"), None)
+            return model is not None and {release["version"] for release in model["releases"]} == {"1.5", "1.6"}
+        wait(both_versions_registered)
+        check_model_result(base)
         human = execute([ctl, "status", "plugins"], timeout=30)
         assert "插件 ID" in human and human.count("model.propogation.1") == 2, human
         assert "model_node02" in human and "model_node" in human, human

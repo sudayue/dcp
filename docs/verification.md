@@ -1,5 +1,162 @@
 # DCP 验证约定
 
+## 2026-10-21：静态库仅维护身份（Schema 12）
+
+本轮承接 Schema 11 未提交改动，保留其它在途工作；初始补丁、状态及涉及文件副本位于
+`build/verification/plugin-identity-only-20261021/`。目标是删除静态 plugin_release 表，plugin 六列身份保持，
+Model 实际版本取包元数据，Builtin 实际版本取程序编译合同。新版本不需要预登记 SQL。
+
+阶段：SQL/生成/登记仅维护身份；宿主及安装导入只查询身份；显式迁移与直接消费者、现行文档同步；统一验证。
+涉及静态库、插件 application、Model/FastAcoustic 入口、打包/部署工具和对应测试；
+运行时 PluginRelease、HTTP v4、RPC v12、ABI、任务执行和生命周期合同保持，不操作实际部署库，不提交。
+静态格式变更为 12，程序及工具拒绝旧格式；运维投影格式 11 属于独立版本域。
+
+验收：同一模型新版本无需改静态库；不同版本可同时登记、执行；身份缺失、歧义、adapter 或包内 ID 错配仍拒绝；
+导入和原生查询不改库，安装/导入失败保留事务回滚。v11 全身份行保留；v10 及旧链绕过已取消的版本相等政策，
+先按冻结历史规则验收，再保留唯一稳定包名并删除发布行；有损身份合并仍拒绝。预检、备份、权限及原库保护保持。
+
+实现及直接消费者已完成，当前预置 SQL 每模型仅一条身份登记；包清单 registration 仅投影身份字段。
+ResolvePluginIdentity/ResolveModelIdentity 只返回身份，Model 从包版本构造运行 PluginRelease，
+FastAcoustic 保持编译版本；ModelPackage 的模型版本字段命名为 modelVersion。
+
+| 实际命令 / 范围 | 结果及证据 |
+|---|---|
+| `DCP_OFFLINE=1 DCP_BUILD_JOBS=3 bash scripts/build.sh debug` 及 `release` | 两模式正式程序通过；`build-debug.log`、`build-release.log` |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py debug --regex '^(dcp_scripts_.*\|dcp_model_.*\|dcp_plugin_identity_resolver_test)$' -- --parallel 2` | 非空选择 23 项，首轮 22/23；`selection-debug.txt`、`tests-debug.log`。完整包消费者修正测试快照后单独通过，合计覆盖全部 23 项 |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py debug --regex '^dcp_scripts_component_packages_test$' -- --parallel 1` | 最终 1/1，CTest 138.66 秒；`tests-debug-component-final.log`。真实包 SQL 初始化、只读导入、两种 ABI、三拓扑、角色切换、重装和卸载通过；同身份 1.5/1.6 两版本同时在线登记并计算 |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --regex '^(dcp_model_.*\|dcp_plugin_identity_resolver_test)$' -- --parallel 2` | 5/5，CTest 4.09 秒；`tests-release.log`。实际包 9.7 的 HTTP 发布版本和计算、静态库字节不变均通过 |
+| 统一 Debug 内的 `test_generate_plugin_db.py`、`test_migrate_plugin_db.py`、`test_package_install.py` | 48、15、104 项回归通过；含版本缺失/变化不影响静态登记、历史不同版本可迁移、只读库预检与备份、安装/导入失败回滚；安装直接检查另见 `package-install.log` |
+| `python3 scripts/generate_plugin_catalog.py --check` | 14 条预置身份 SQL 与显式 JSON 源一致，不消费版本；`catalog-check.log` |
+| `python3 scripts/verify.py format` 精确十个手写 C++ 文件，最后 ModelProcess 断言再精确检查；`tidy --mode debug` 精确 Resolver、ModelMain、ModelPackage、FastAcousticMain | LLVM18 通过；`format.log`、`format-final-consumer.log`、`tidy.log`。六条唯一提示为既有 API 头命名/初始化和已检查成功的 optional 值返回模式，未新增抑制 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 生产禁链、实际头依赖、独立消费者链接及动态库检查通过；`dependencies-debug.log` |
+| 十一个修改 Python 的 AST、相关范围 `git diff --check`、29 个实现/测试文件的 SHA256 闭包检查 | 通过；`diff-check.log`、`source-snapshot.json`、`source-closure.json` |
+
+首轮完整包测试把第二次导入后的数据库字节与早期快照比较，中间合法的组件重装已写过库，因此断言失败。
+快照改为紧邻第二次导入之前获取，再通过完整包复验；不修改生产实现、不放宽只读导入要求，首轮失败日志保留。
+其余 22 项及 Release 通过后只改了该测试断言取点；最后的原生 9.7 发布版本断言已由两个模式重编并执行。
+工作区存在其它任务的 CMake/Platform 在途改动，保留其内容；本轮闭包检查和格式选择仅覆盖上述身份整改文件。
+
+网络/进程验证由保存的 run-debug.sh、run-release.sh、run-component-final.sh 创建独立 user/network namespace，
+保留 UID 1000，开启回环后撤销 capabilities；静态库、安装根、命令入口、载荷和算法进程仅作用于测试临时目录。
+未执行全仓测试、Sanitizer、aarch64 实机、多机实网或生产部署；运行时协议和生命周期不属于本轮变更。
+
+## 2026-10-21：状态归属与浅封装继续收敛
+
+承接本日架构整改，针对用户提出的结构收益不足继续实施四项删减：控制 RPC 删除单消费者辅助类、
+两生产文件和独立库目标；准备记录不再持有预算副本；退出报告节点身份只存账本；
+实例启用用单写入端口返回旧值，失败只回滚目标值。没有新抽象、依赖或协议变化。
+前轮缺陷和所有权修复保留，不用其通过结果代替本阶段结构验收。
+问题证据、最终维护入口、删减数量和全部命令见
+[整改记录第 11 节](remediation/business-fact-ownership-review-2026-10-20.md#11-2026-10-21继续收敛状态归属与浅封装)。
+
+等待并行 Schema 12 / Model 任务完成后，以共同源码执行本阶段验证；该格式变化不属于本轮。
+独立证据根为 `build/verification/architecture-20261021/structure/`，启用精确脚本在同父目录 `enable-port/`。
+
+| 实际命令 / 范围 | 结果及证据 |
+|---|---|
+| `DCP_BUILD_JOBS=2 DCP_OFFLINE=1 bash scripts/build.sh debug` 及 `release` | 两模式正式构建通过；debug/release-production |
+| 官方 `run_tests.py <mode> --regex` 选择新控制 RPC、插件六消费者及部署两组 | 两模式各 9/9，重编后通过；debug/release-targeted |
+| `DCP_BUILD_JOBS=2 python3 scripts/run_tests.py <mode> --suite transport --suite platform --suite plugin_framework --suite scripts --suite model --suite fast_acoustic -- --parallel 3` | Debug/Release 各 105/105；CTest 293.40/230.24 秒；debug/release-six-suites |
+| 最终 `--regex '^dcp_platform_task_control_rpc_test$'` | 最后仅测试常量改名，两个模式各精确重编 1/1；debug/release-rpc-final |
+| ASan/UBSan 准确重编并实际运行 17 个流、执行、任务及插件消费者 | 17/17、14.79 秒；asan-build-final、asan-tests、asan-selection.json、asan-results.xml |
+| 六文件 LLVM18 format，四 cpp 官方 tidy，最终测试文件精确补查 | 均退出 0；format、tidy、format-test-final、tidy-test-final，最终 16 条提示已评估，未新增抑制 |
+| 两模式 `check-target-dependencies.py` 及真实 Ninja 目标图 | 实际头、链接、动态库与独立消费者通过；旧辅助库目标不存在；dependencies-debug/release、target-removal.json |
+| 两组精确脚本、AST、旧引用零、diff 及源码摘要闭合 | 45/45、31/31（新增 3）；enable-port、static、source-closure.json，Proto/Conan/VERSION 不变 |
+
+全选择、补充精确消费者与插桩记录共同覆盖最终源码，未将测试标识符调整前的完整运行说成最终文本的一次全量。
+网络/进程验证使用独立 namespace，未停止现有服务。Sanitizer 沿用 BrpcLeak.supp，第三方 Conan 库未重新插桩。
+未覆盖 TSan、aarch64 实机、多机实网和性能/RSS 压测；未提交、部署、推送或发布。
+
+提交前补充复核：新增历史快照 resources/db/migrations/schema_010.sql 的 CRLF 已统一为仓库规定的 LF，
+SQL 逐行内容保持一致。官方命令 python3 scripts/run_tests.py debug --regex '^dcp_scripts_plugin_db_migration_test$'
+-- --parallel 1 实际选择并通过 1/1（CTest 2.77 秒），证据为 structure/migration-lf-final。
+此前完整选择和 Sanitizer 对应换行调整前的静态资产，最终迁移消费者补充覆盖；其余实现和测试未变。
+提交前源码与暂存摘要核对见 structure/commit-source-closure.json。同步修正上下文的静态身份描述及
+现行架构中 task_control 归属 task 的旧文字，不涉及生产行为变化。
+
+## 2026-10-21：架构与实现优化
+
+起点 HEAD 为 `23e6d167`，实施开始时工作区干净。完成握手分类与完成权、活动租约、同步准备结果、
+Watchdog 维护入口及运维未知值整改，删除 TaskCoordinator 重复期限判断并校正现行文档。
+问题、最终维护入口及复杂度取舍见[整改执行记录第 10 节](remediation/business-fact-ownership-review-2026-10-20.md#10-2026-10-21架构与实现优化)。
+没有新增 Manager、通用事务框架或依赖；HTTP v4、RPC v12、Proto 和 Model ABI 保持。
+
+验证期间另一任务在同一工作区实施静态 Schema 10→11，曾造成脚本、Schema 与二进制瞬时不一致。
+用户选择等待该任务完成后统一复验；这项数据库格式变化不属于本轮整改，相关文件完整保留。
+最终检查包含该迁移完成后的共同源码，不用迁移中的失败或早期通过替代最终证据。
+独立证据根为 `build/verification/architecture-20261021/`；record.py 保存实际 argv、起止时间、退出码、
+HEAD、工作区状态和源码摘要。发现并行迁移后，摘要范围补入 resources/db 与顶层构建、版本合同。
+
+| 实际命令 / 范围 | 结果及证据 |
+|---|---|
+| `DCP_BUILD_JOBS=2 DCP_OFFLINE=1 bash scripts/build.sh debug` 及 `release` | 共同源码正式构建退出 0，32.269/31.016 秒；debug/release-production-stable |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py debug --suite transport --suite platform --suite plugin_framework --suite scripts --suite model --suite fast_acoustic -- --parallel 3` | 最终 105/105，含构建 259.842 秒，CTest 250.32 秒；debug-six-suites-complete |
+| 同上 Release，消费者构建 `DCP_BUILD_JOBS=2` | 105/105，CTest 194.63 秒；release-six-suites-stable。随后只有执行实例测试修正退役假设，按同入口 `--regex '^dcp_platform_execution_instance_test$'` 精确重编复验 1/1，10.78 秒；release-handshake-final |
+| ASan/UBSan 准确重编 16 个消费者，隔离环境中 CTest `--parallel 2` | 最终 16/16，15.87 秒；asan-build-complete、asan-tests-complete、asan-selection.json、asan-results.xml；覆盖 Source/Relay、流、Compute/Workflow、Runtime/RPC/宿主及任务消费者 |
+| `python3 scripts/verify.py format` 的本轮 17 个手写 C++ 文件 | LLVM18 退出 0；format-close、quality-files.json，未扩大到并行任务的 C++ 文件 |
+| `python3 scripts/verify.py tidy --mode debug` 的 10 个生产、4 个测试 cpp | 全部实际分析；首轮测试阻断修正后四文件退出 0，最后执行实例测试再单独退出 0；tidy、tidy-tests-final、tidy-instance-final。生产无阻断，提示分类见下 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` 及 `build/release` | 共同源码生产禁链、实际头依赖、独立消费者链接及动态库检查通过，34.932/35.265 秒；dependencies-debug/release-stable |
+| 最终 Python AST、`git diff --check`、Proto/工具规则/Conan 合同及源码摘要闭合 | 通过；source-closure.json。最终 Debug 全选择、Release 执行实例复验、Sanitizer 与格式检查的实现、测试及静态资产摘要一致；早期记录仅执行实例测试变化，由三配置消费者覆盖。验证后的 README 说明单独登记文档摘要 |
+
+新增行为回归通过正式 ExecutionPublication 的 Source、Relay 两条路径注入容量、超时、内部、连接及非法握手；
+核对准确实例摘除、零授权、完成一次、取消与换代及真实排空。插件消费者验证租约移动/覆盖/重复释放/唤醒，
+非协作执行和回调尾部占槽、Workflow 等待/恢复/cleanup，以及准备容量拒绝、重复 taskId、放弃和重复执行。
+部署精确四组 45+28+18+19 共 110 项先通过，最终集合继续包含真实安装、运维和三种拓扑包消费；
+未知值按字段核对，真实 stopped、0、false 与离线可信 PID 不被展示猜测覆盖。
+
+首轮握手夹具误用 protobuf Controller 的双参数 SetFailed，修为 brpc Controller 后编译通过。
+一个取消测试曾要求已主动关闭的流仍能交付迟到回复，已分开验证服务端合法编码与客户端保守执行事实；
+另一个测试曾要求取消后记录必须保留，正式实现可同步退役，已保留可见终态、最终结果及资源归还断言。
+没有延长取消尾部、增加等待/重试或改变生产退役规则来迎合测试。
+LLVM18 首轮的 21 个阻断均在测试：optional 检查改为显式控制流，移动测试通过源析构后的信用状态验证所有权，
+不读工具无法识别的移后对象；未新增抑制。失败日志全部保留，不计为通过。
+
+迁移中两模式各选 104 项，只有 102/104、98/104；迁移稳定后 Debug 曾为 104/105，唯一失败是上述退役假设。
+Release 的完整 105 项与最终单消费者复验共同组成最终证据，不声称一次完整运行覆盖其后的测试源码调整。
+生产静态提示共 41 条：规模/复杂度 10、命名/初始化 15、按值拥有 11、已判定 optional 转换 2、
+枚举分支同体 1、bthread 所有权交接的 release 返回值 2。测试提示共 114 条，主要为回调按值持有和 GTest 宏复杂度；
+分类清单为 tidy-production-warnings.json、tidy-tests-warnings.json。不为消除指标机械拆分或关闭门禁。
+
+网络/进程验证使用独立 user/network namespace、UID 1000、全零 capabilities 和短 TMPDIR，不停止现有服务。
+Sanitizer 沿用 BrpcLeak.supp，ASAN 开启 detect_leaks/halt_on_error/strict_string_checks，UBSAN 开启
+halt_on_error/print_stacktrace；没有新增 DCP 豁免，第三方 Conan 库未重新插桩。
+未覆盖 TSan、aarch64 实机、多机实网、性能/RSS 压测；未提交、推送、发布或部署到现有环境。
+
+## 2026-10-21：静态身份与发布版本职责收敛
+
+目标是由 `plugin` 维护身份、加载 adapter、目录组合键和稳定外部包名，`plugin_release` 仅维护
+`plugin_id + version`；删除发布表的外部名称和重复外部版本。静态库升级为 Schema 11。
+修改覆盖 SQL 基线和生成器、登记工具、C++ 身份解析、Model 摘要、导入提交复核、显式迁移及直接消费者。
+不修改 HTTP v4、RPC v12、Model ABI 或任务执行合同，不操作现有部署数据库，不提交；保留其它在途改动。
+
+阶段完成：表结构与预置 SQL、先身份后版本的同快照查询、历史迁移规则冻结与无损转换、相关消费者同步。
+验收要求同一身份支持多个版本；同类型同包名跨身份即使版本不同也拒绝；导入不改库，目录变化时不留下半导入。
+旧库一身份多包名、无包名、内外版本文本不同或旧字段损坏时拒绝迁移；预检不改原库，成功迁移保留备份和权限。
+
+本轮证据目录为 `build/verification/plugin-identity-schema11-20261021/`；初始状态和改动补丁保存在
+`initial-status.txt`、`initial-worktree.patch`。构建与测试使用当前源码，不复用历史结果。
+
+| 实际命令 / 范围 | 结果及证据 |
+|---|---|
+| `DCP_OFFLINE=1 DCP_BUILD_JOBS=3 bash scripts/build.sh debug` 及 `release` | 两模式正式程序通过；`build-debug.log`、`build-release.log` |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py debug --regex '^(dcp_scripts_.*\|dcp_model_.*\|dcp_plugin_identity_resolver_test)$' -- --parallel 2` | 非空选择 23 项，首轮 22/23；`selection-debug.txt`、`tests-debug.log`。唯一未通过的完整包消费者单独复验见下 |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py debug --regex '^dcp_scripts_component_packages_test$' -- --parallel 1` | 最终 1/1 通过，CTest 151.10 秒；与其余 22 项共同覆盖完整 23 项选择。真实 SQL 初始化、Model 自动导入/执行、三拓扑、多实例及卸载/重装流程通过；`tests-debug-component-final.log` |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --regex '^(dcp_model_.*\|dcp_plugin_identity_resolver_test)$' -- --parallel 2` | 5/5，CTest 4.34 秒；`selection-release.txt`、`tests-release.log` |
+| `python3 test/scripts/test_generate_plugin_db.py`、`test_migrate_plugin_db.py`、`test_package_install.py` | 45/45、12/12、103/103；`catalog-tests.log`、`migration.log`、`package-install.log` |
+| `python3 scripts/generate_plugin_catalog.py --check` | 14 条预置 Model 的 SQL 与显式权威 JSON 一致；`catalog-check.log` |
+| `python3 scripts/verify.py format` 精确六个手写 C++ 文件；`tidy --mode debug` 精确 Resolver、ModelMain、FastAcousticMain | LLVM18 通过；`format.log`、`tidy.log`。六条唯一提示为既有 API 头命名/初始化和已判定成功的 optional 值返回，未新增抑制 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 生产禁链、实际头依赖、独立消费者链接及动态库检查通过；`dependencies-debug.log` |
+| 十个修改 Python 的 AST、相关范围 `git diff --check`、21 个实现/测试文件的 SHA256 闭包检查 | 通过；`diff-check.log`、`source-snapshot.json`、`source-closure.json` |
+
+首轮完整包消费者残留静态库版本 10 断言，改为 11 后继续发现未知模型错误的旧文本断言；
+新实现已按先身份后版本报告身份缺失，同步端到端断言后复验，不放宽生产校验。
+首轮失败保存在 `tests-debug.log`、`tests-debug-component-old-diagnostic.log`，不计为通过。
+其余 22 项消费者及 Release 五项之后未修改对应生产源码；后续仅修改完整包消费链中的两处测试断言。
+
+网络/进程测试使用独立 user/network namespace，保留 UID 1000，开启回环后撤销 capabilities；
+安装、命令入口、静态库及算法进程均位于测试临时目录。静态 Schema 11 与运维投影格式 11 是独立版本域。
+未执行全仓测试、Sanitizer、aarch64 实机、多机实网或生产部署；生命周期和协议实现不属于本轮变更。
+
 ## 2026-10-20：业务事实归属八组整改
 
 本轮在 HEAD d34f94a0 及已有 Model/部署/文档未提交改动上实施，保留原改动。

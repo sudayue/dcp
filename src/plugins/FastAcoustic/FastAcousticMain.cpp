@@ -5,6 +5,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <gflags/gflags.h>
@@ -21,9 +22,9 @@
 
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
-DEFINE_string(plugin_db, "", "schema 10 静态身份库文件");
+DEFINE_string(plugin_db, "", "schema 12 静态身份库文件");
 DEFINE_bool(inspect, false, "输出插件登记描述");
-DEFINE_bool(verify, false, "核验固定发布与静态登记后退出");
+DEFINE_bool(verify, false, "核验插件静态身份后退出，版本来自编译合同");
 DEFINE_string(listen_endpoint, "", "本进程固定监听 endpoint");
 DEFINE_string(advertise_endpoint, "", "Platform 执行节点可以访问的实例 endpoint");
 DEFINE_string(platform_endpoint, "", "接收注册和续租的 Platform 执行节点 endpoint");
@@ -63,21 +64,19 @@ acoustic::Configuration ReadConfiguration(
 }
 
 bool VerifyIdentity(
-    const std::filesystem::path& databasePath, const dcp::PluginContract& contract, std::string& displayName,
-    std::string& error
+    const std::filesystem::path& databasePath, std::string_view pluginId, std::string& displayName, std::string& error
 )
 {
-    const auto identity =
-        dcp::plugin::ResolvePluginRelease(databasePath, contract.release.pluginId, contract.release.version);
-    if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
-        error = "内置声学发布身份校验失败：" + identity.message;
+    const auto resolved = dcp::plugin::ResolvePluginIdentity(databasePath, pluginId);
+    if (resolved.status != dcp::plugin::IdentityResolveStatus::kFound || !resolved.identity) {
+        error = "内置声学静态身份校验失败：" + resolved.message;
         return false;
     }
-    if (!identity.release->adapter.empty()) {
+    if (!resolved.identity->adapter.empty()) {
         error = "内置声学的加载适配器不匹配";
         return false;
     }
-    displayName = identity.release->displayName;
+    displayName = resolved.identity->displayName;
     return true;
 }
 
@@ -88,7 +87,7 @@ std::unique_ptr<dcp::plugin::Plugin> CreateAcoustic(
     // 临时对象只提供发布属性，构造阶段不创建后台资源。
     const acoustic::FastAcousticPlugin publication(configuration);
     std::string displayName;
-    if (!VerifyIdentity(databasePath, publication.Contract(), displayName, error)) {
+    if (!VerifyIdentity(databasePath, publication.Contract().release.pluginId, displayName, error)) {
         return nullptr;
     }
     return std::make_unique<acoustic::FastAcousticPlugin>(configuration, std::move(displayName));
@@ -101,7 +100,7 @@ int Run()
     const auto& contract = publication.Contract();
     dcp::plugin::PluginProcessOptions options;
     options.payloadDirectory = "plugins/acoustic/data/cache";
-    // 无实例配置的 inspect/verify 只处理发布身份，正常缺失部署策略。
+    // 无实例配置时 inspect 描述编译发布，verify 只核验静态身份，不要求部署策略。
     std::optional<acoustic::Configuration> configuration;
     if (!FLAGS_config.empty()) {
         for (const auto* name :
@@ -170,23 +169,21 @@ int Run()
         return 0;
     }
     if (pluginDb.empty()) {
-        throw std::invalid_argument("必须指定 Schema 10 的 plugin_db");
+        throw std::invalid_argument("必须指定 Schema 12 的 plugin_db");
     }
     const std::filesystem::path databasePath(pluginDb);
     std::string error;
     if (FLAGS_verify) {
         std::string displayName;
-        if (!VerifyIdentity(databasePath, contract, displayName, error)) {
+        if (!VerifyIdentity(databasePath, contract.release.pluginId, displayName, error)) {
             std::cerr << error << '\n';
             return 1;
         }
-        const auto& release = contract;
-        std::cout << nlohmann::json{{"valid", true},
-                                    {"plugin_id", release.release.pluginId},
-                                    {"version", release.release.version},
-}
-                         .dump()
-                  << '\n';
+        std::cout
+            << nlohmann::
+                   json{{"valid", true}, {"plugin_id", contract.release.pluginId}, {"version", contract.release.version}}
+                       .dump()
+            << '\n';
         return 0;
     }
     if (!configuration) {

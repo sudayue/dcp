@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "deploy"))
-from plugin_registry import RegistryError, model_identity, normalize_version, validate_plugin, validate_release
+from plugin_registry import RegistryError, model_identity, validate_plugin
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,33 +40,28 @@ def generate_catalog(manifest):
             if identity in seen:
                 raise RegistryError(f"权威目录归一化后组合键冲突：{identity}")
             seen.add(identity)
-            plugin = (identity, value["name"], "model", function_type, model_id)
-            version = normalize_version(value["model_version"])
-            release = (identity, version, value["name"], version)
+            plugin = (identity, value["name"], "model", function_type, model_id, value["name"])
             validate_plugin(plugin)
-            validate_release(release)
-            records.append((plugin, release))
+            records.append(plugin)
     lines = [
-        "-- DCP Schema v10 预置插件目录；由 scripts/generate_plugin_catalog.py 生成。",
+        "-- DCP Schema v12 预置插件目录；由 scripts/generate_plugin_catalog.py 生成。",
         "-- 修改权威 JSON 后重新生成并提交；部署不读取 JSON。",
-        "-- 调用方负责事务；只更新展示名、补充缺失发布，不覆盖已登记发布。",
+        "-- 调用方负责事务；只补充稳定身份并更新展示名，不改变已有身份绑定。",
         "CREATE TEMP TRIGGER dcp_catalog_identity_guard",
         "BEFORE INSERT ON main.plugin",
         "WHEN EXISTS (SELECT 1 FROM plugin WHERE plugin_id = NEW.plugin_id",
         "    AND (adapter IS NOT NEW.adapter OR function_type IS NOT NEW.function_type",
-        "        OR model_id IS NOT NEW.model_id))",
+        "        OR model_id IS NOT NEW.model_id OR external_name IS NOT NEW.external_name))",
         "BEGIN",
         "    SELECT RAISE(ABORT, '权威目录与已有逻辑身份组合冲突');",
         "END;",
         "",
     ]
-    for plugin, release in records:
+    for plugin in records:
         lines.extend([
-            "INSERT INTO plugin(plugin_id,display_name,adapter,function_type,model_id)",
+            "INSERT INTO plugin(plugin_id,display_name,adapter,function_type,model_id,external_name)",
             "VALUES(" + ",".join(map(sql_text, plugin)) + ")",
             "ON CONFLICT(plugin_id) DO UPDATE SET display_name=excluded.display_name;",
-            "INSERT OR IGNORE INTO plugin_release(plugin_id,version,external_name,external_version)",
-            "VALUES(" + ",".join(map(sql_text, release)) + ");",
             "",
         ])
     lines.append("DROP TRIGGER dcp_catalog_identity_guard;")

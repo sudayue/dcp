@@ -85,8 +85,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         bool IsDrained() const { return m_executionReturned && !m_callbackPending; }
         bool IsExecuting() const { return m_executing; }
         bool IsTimedOut() const { return m_timedOut; }
-        bool HasActivity() const { return m_hasActivity; }
-        void MarkActivityAcquired() { m_hasActivity = true; }
+        void RetainActivity(RuntimeActivity::Lease lease) { m_activityLease = std::move(lease); }
+        void ReleaseActivity() { m_activityLease.Reset(); }
         Clock::time_point WatchdogDeadline() const { return m_watchdogDeadline; }
         void BeginExecution(Clock::time_point now, std::chrono::milliseconds timeout)
         {
@@ -149,7 +149,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         bool m_timedOut = false;
         bool m_executionReturned = false;
         bool m_callbackPending = false;
-        bool m_hasActivity = false;
+        RuntimeActivity::Lease m_activityLease;
         std::optional<ExecutorOutcome> m_notification;
     };
 
@@ -314,12 +314,13 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 return Clock::now() >= budget.deadline || shutdown->Deadline() != Clock::time_point::max() ||
                        (budget.stopRequested && budget.stopRequested());
             };
-            if (!options.activity->Enter(stopRequested)) {
+            auto activityLease = options.activity->Acquire(stopRequested);
+            if (!activityLease) {
                 return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "取得执行容量前调用已停止或过期");
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                run->MarkActivityAcquired();
+                run->RetainActivity(std::move(activityLease));
                 if (state != ComputeRuntimeState::kRunning || !run->HasCompletion()) {
                     return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "执行启动前 Runtime 已停止接纳");
                 }
@@ -435,9 +436,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             return nullptr;
         }
         running.erase(found);
-        if (run->HasActivity()) {
-            options.activity->Leave();
-        }
+        run->ReleaseActivity();
         std::shared_ptr<Run> next;
         if (state == ComputeRuntimeState::kRunning && !pending.empty()) {
             next = pending.front();

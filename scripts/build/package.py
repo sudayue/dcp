@@ -71,7 +71,8 @@ def prepare_component(component, build, stage, metadata):
     if component == "acoustic":
         result = subprocess.run([str(stage / manifest["plugin_executable"]), "--inspect"],
                                 check=True, text=True, capture_output=True)
-        manifest["registration"] = json.loads(result.stdout)
+        description = json.loads(result.stdout)
+        manifest["registration"] = {field: description[field] for field in ("plugin_id", "display_name", "adapter")}
     for path in sorted(stage.rglob("*")):
         # 安装入口只属于包根引导资产，不作为运行组件安装到目标根。
         if path.relative_to(stage).as_posix() == "install.sh":

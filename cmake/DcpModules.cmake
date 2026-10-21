@@ -318,13 +318,6 @@ dcp_register_module(dcp_platform_execution_rpc_support platform.execution transp
     SOURCES src/platform/execution/ExecutionControlClient.cpp src/platform/execution/ExecutionTransportFailure.cpp
     HEADERS src/platform/execution/ExecutionControlClient.h src/platform/execution/ExecutionTransportFailure.h
 )
-dcp_register_module(dcp_platform_task_rpc_support platform.task transport
-    SOURCES
-        src/platform/task/TaskInvocationRpcSupport.cpp
-    HEADERS
-        src/platform/task/TaskInvocationRpcSupport.h
-)
-
 dcp_register_module(dcp_platform_task_values platform.task values
     SOURCES
         src/platform/task/TaskTree.cpp

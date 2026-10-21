@@ -12,14 +12,15 @@
 |---|---|
 | component_manager.py | 组件文件、共享资产、Model 包复制和部署端口事务，配置 `.new` 与失败回滚 |
 | deployment_state.py | 安装意图、PID 身份、安装根资产访问与短文件事务锁；各状态保留独立结构 |
-| plugin_registry.py | Schema 10 预置 SQL 目录、只读 Model 匹配、发布登记及 generate/register 工具入口 |
-| process_control.py | 命令解析、配置发现、状态查询、角色/组件维护及看门狗装配 |
-| watchdog.py | 常驻监督、受权限保护的本地 IPC、真实退出与有限重启 |
+| plugin_registry.py | Schema 12 预置 SQL 目录校验、身份登记及 generate/register 工具入口 |
+| process_control.py | 命令解析、配置发现、状态查询、配置/组件文件事务及看门狗装配 |
+| watchdog.py | 常驻监督、受权限保护的本地 IPC、真实退出、有限重启及维护期间运行意图恢复 |
 
 全量包的格式 4 `package.json` 独占构建信息和完整文件摘要、权限、相对链接，并索引三个组件清单。
 格式 2 的 `manifests/{platform,acoustic,model}.json` 仅保留组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
 安装器兼容旧格式 2/3 的全量包。安装后的组件清单只保存组件名、实际文件归属及插件程序、配置根定位，
-不保存构建、登记或 ABI 信息。框架正文位于 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
+不保存构建、登记或 ABI 信息。源包的 registration 仅包含 plugin_id、display_name 和 adapter，
+实际版本由程序或模型包提供。框架正文位于 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
 插件程序、配置、数据和 DCP 日志聚合于 `plugins/<组件>/`，Model 包位于 `plugins/model/models/`。
 Schema 与预置目录 SQL 位于 `share/dcp/`，运行包不交付目录 JSON 或 Model 实例模板。
 共用工具和依赖库按内容共享。正式程序使用相对 RPATH 查找集中在 `lib/` 的运行依赖。
@@ -76,13 +77,14 @@ Model 不使用实例 YAML，已导入目录名就是运行实例名。
 生产库查看使用 `tools/sqlite3 -readonly <数据库路径>`；例如
 `/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v11.db '.tables'` 查看运维投影中的表。
 Model 组合身份来自目录中的 `function_type + id`，保留 `propogation` 拼写。包内 `model_info.json` 必须提供
-非空 function_type；导入按规范化类型、外部名称和模型版本唯一匹配数据库的 function_type、external_name、
-external_version，由目录提供 id 和 plugin_id，零条或多条匹配均失败，不接收手工插件 ID。
+非空 function_type；导入先按规范化类型和包名匹配 plugin 的 function_type + external_name，
+通过同一只读快照确认唯一权威 model_id 和 plugin_id；身份缺失或歧义均失败，不接收手工插件 ID。
+静态库只有 plugin 身份表，实际版本取包的 model_version，缺失时取 version；新包版本不需要修改 SQL 或数据库。
 外部名称只用于包到目录的唯一映射，运行路由仍使用规范 plugin_id 和 version。
 模型 import 保留原包内容与 model_info.json，只复制包并在 `.dcp-installation.json` 的 model_ports 中记录固定端口，
 不写 plugin.db、不生成 YAML、不自动启用。动态库 ABI 检查交给 dcp_plugin_model。
 
-预置 Model 身份和发布保存在源码 `resources/db/plugin_catalog.sql`，部署只执行 Schema/catalog SQL。
+预置 Model 身份保存在源码 `resources/db/plugin_catalog.sql`，部署只执行 Schema/catalog SQL。
 `PROPOGATION.json` 等仍为源码目录资料；开发时修改显式清单与资料后，生成并提交 SQL：
 
 ~~~bash
@@ -140,6 +142,9 @@ model_node02     model     model.propogation.1  是    就绪    311575
 
 监督器在线和项目运行分别显示；`stop` 停止项目但保留监督器，`watchdog stop` 才退出监督器。
 离线状态依据已有 PID 身份检查，不凭配置默认值宣称进程已停止；无法确认的额度和运行事实显示未知。
+JSON 保留原字段和层级；插件列表没有对应运行快照时 phase 为 unknown，pid、starts_in_window、
+remaining_start_budget、budget_exhausted 为 null。真实快照中的 stopped、0、false 保持原值。
+表格按字段读取相同事实，不以 PID 或 phase 推断整行可信度；可信遗留 PID 不提供监督器启动额度。
 权限模型保持不变：root 安装需管理员操作，权限不足时提示准确的 sudo 命令，不绕过 IPC 执行离线维护。
 运行错误退出 1、参数错误退出 2；失败不输出成功 JSON。旧脚本依赖默认 JSON 的，升级前需补格式参数。
 
@@ -177,9 +182,16 @@ ComponentInstallation 在原组件管理工具内拥有安装计划、数据库�
 已执行文件和备份仍由安装事务维护。整套卸载每次校验返回新的 `UninstallationPlan`，锁前、短文件锁内及
 停机后的双锁内继续分别复核；重新取得计划不重置已经执行的服务或文件回滚记录。
 
-`ProcessTarget` 将程序、命令、PID 文件、配置路径与原生描述一起交付看门狗；`MaintenanceSnapshot` 仅保存
+`ProcessTarget` 将程序、命令、PID 文件、配置路径与原生描述一起交付看门狗；`_MaintenanceSnapshot` 仅保存
 维护期间的临时运行意图。配置回滚使用 `OriginalConfiguration` 保存正文、权限和纳秒时间戳。这些内部记录
-不改变安装状态、PID 文件或 CLI/IPC JSON，终端展示的未知属性仍保持缺失。
+不进入安装状态、PID 文件或 CLI/IPC JSON；终端按实际来源表达未知属性。
+维护快照仅由 Watchdog 内部保存，实例序列不可改写。change_role、set_instance_enabled、change_component
+统一暂停、恢复及失败处理；命令层只提供原有文件事务，不修改临时运行意图快照。
+启用变更只提供一个写入端口，在短文件锁内原子修改目标实例并返回其原 bool。Watchdog 仅在提交成功后
+保留旧值用于失败恢复；首次写入失败不执行回滚写入，回滚只修改该实例的 enabled，保留其他实例、端口和安装事实。
+已接纳 hook 取消后等待文件线程及恢复实际结束，再释放所持串行锁；导入、校验和查询只持命令锁，
+进程维护另持监督锁。关闭期间不启动新代。角色或启用变更失败按原意图恢复；
+组件提交成功后启动失败保留提交事实，不声称已恢复旧组件文件。临时运行意图与持久启用仍分别维护。
 
 ProcessRecord 由安装和进程控制工具共用。PID、Linux 启动时间和实际程序路径共同验证允许操作的进程。
 安装意图与 PID 记录在 `deployment_state.py` 中分别维护；model_ports 只保存固定部署端口，
@@ -221,13 +233,15 @@ sudo dcpctl uninstall --purge
 删除安装清单和安装状态，生命周期锁与看门狗单例锁可能保留为空文件。之后可重新安装并继续使用保留的配置与数据库。
 内置声学发布版本直接使用工程 `VERSION`；`--inspect`、清单登记、`--verify` 和运行登记使用同一版本。
 Model 使用自身包版本。发布只按 `plugin_id + version` 登记，不计算或绑定包内容摘要。
-已有静态库先使用 `migrate-plugin-db.py --check-only` 预检，再显式升级到 Schema 10 并保留备份；
-v8 先删除摘要列与触发器到达固定 Schema 9，再无损迁移到 Schema 10；旧版本文本与外部映射保持。
-Schema 10 的展示名是可选字符串，缺失时保存为空字符串，仅保留 512 个 UTF-8 字节的规模限制；
-允许空白和控制字符，JSON 和终端分别沿用既有转义。外部包名称、版本及 instanceName 的原有规则保持。
-历史迁移使用固定 Schema 9 及其旧规则验收，不以新规则放行损坏的旧库；迁移只在副本完成后原子替换。
-安装和宿主只接纳当前静态 Schema 10，不在启动或安装时自动迁移已有静态库；升级组件和静态库需配套执行。
-静态 Schema 10 与运维投影格式 11 是两个独立版本域。安装归档和全量索引的文件完整性校验仍保留。
+已有静态库先使用 `migrate-plugin-db.py --check-only` 预检，再显式升级到 Schema 12 并保留备份。
+历史结构和校验规则冻结；v10 直接迁移到 v12，将每个 Model 的稳定 external_name 移入 plugin 并删除发布表，
+多个合法版本或内外版本文本不同均可迁移。v11 完整保留 plugin 行后删除 plugin_release，不要求存在发布行。
+缺少可提取包名或同一身份对应多个包名时拒绝迁移并保留原库；迁移只在副本完成后原子替换。
+原始发布版本数据保存在备份中，历史 v10→v11 的版本相等限制不参与现行迁移链。
+展示名仍可缺失或为空，仅受 512 个 UTF-8 字节限制；允许空白和控制字符，JSON 和终端分别沿用既有转义。
+Model 包名为非空身份匹配字段，非 Model 不保存包名；instanceName 的既有规则保持。
+安装和宿主只接纳当前静态 Schema 12，不在启动或安装时自动迁移已有静态库；升级组件和静态库需配套执行。
+静态 Schema 12 与运维投影格式 11 是两个独立版本域。安装归档和全量索引的文件完整性校验仍保留。
 `--purge` 显式删除整个经验证的安装根，包含上述保留内容；删除不跟随内部软链接清理根外目标。
 清除时先隔离旧安装根，后续磁盘清理失败会返回非零并给出残留目录；此时项目已停机卸载，不回滚，也不影响同路径的新安装。
 两种方式均检查服务和命令入口归属，保护其他安装，不另作交互确认。旧已安装程序没有此命令，须先用新包升级。

@@ -88,7 +88,7 @@ TEST_F(ModelPackageTest, PreservesExternalNameAndNormalizesActualVersions)
     }
     EXPECT_TRUE(error.empty());
     EXPECT_EQ(package->externalName, "测试模型");
-    EXPECT_EQ(package->externalVersion, "1.5");
+    EXPECT_EQ(package->modelVersion, "1.5");
     EXPECT_EQ(package->runtimeVersion, "1.1");
     EXPECT_EQ(package->functionType, "propogation");
     EXPECT_FALSE(package->declaredIdentity);
@@ -154,8 +154,19 @@ TEST_F(ModelPackageTest, DependencyContentDoesNotChangeReleaseVersion)
     std::ofstream(m_directory / "lib/dependency.dat") << "new-content";
     const auto changed = ModelPackage::Read(m_directory, error);
     ASSERT_TRUE(changed) << error;
-    EXPECT_EQ(first->externalVersion, changed->externalVersion);
+    EXPECT_EQ(first->modelVersion, changed->modelVersion);
     EXPECT_EQ(first->libraryPath, changed->libraryPath);
+}
+
+TEST_F(ModelPackageTest, RejectsMalformedModelVersionBeforePublication)
+{
+    for (const auto* version : {"not-a-version", "V1.2/3", "1.5 bad"}) {
+        m_metadata["model_version"] = version;
+        WriteMetadata();
+        std::string error;
+        EXPECT_FALSE(ModelPackage::Read(m_directory, error));
+        EXPECT_NE(error.find("模型版本"), std::string::npos);
+    }
 }
 
 TEST_F(ModelPackageTest, RejectsParentLibraryPath)

@@ -202,6 +202,15 @@ public:
         const auto response = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/model.test.1");
         return response.response && response.response->statusCode == 200 ? 1 : 0;
     }
+    std::optional<std::string> ReadPublishedVersion() const
+    {
+        dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);
+        const auto response = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/model.test.1");
+        if (!response.response || response.response->statusCode != 200) {
+            return std::nullopt;
+        }
+        return nlohmann::json::parse(response.response->body).at("releases").at(0).at("version").get<std::string>();
+    }
     bool WaitForPlugin() const
     {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -469,14 +478,13 @@ protected:
         ASSERT_EQ(sqlite3_exec(database.get(), schema.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
         ASSERT_EQ(
             sqlite3_exec(
-                database.get(), "INSERT INTO plugin VALUES('model.test.1','进程测试','model','test','1');", nullptr,
+                database.get(),
+                "INSERT INTO plugin VALUES('model.test.1','进程测试','model','test','1','进程测试模型');", nullptr,
                 nullptr, nullptr
             ),
             SQLITE_OK
         );
-        const std::string sql = "INSERT INTO plugin_release VALUES('model.test.1','1.5','进程测试模型','1.5');";
-        ASSERT_EQ(sqlite3_exec(database.get(), sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
-        m_advertisement.contract.release = {"model.test.1", "1.5"};
+        m_advertisement.contract.release = {"model.test.1", package->modelVersion};
         m_advertisement.displayName = "进程测试模型";
         m_advertisement.contract.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
         m_advertisement.publishedLimits.maxActiveExecutions = package->maxRunning;
@@ -680,6 +688,30 @@ TEST_F(ModelProcessTest, CstrExecutesThroughFormalBinary)
     ASSERT_NO_FATAL_FAILURE(Start());
     EXPECT_EQ(m_advertisement.publishedLimits.maxQueuedTasks, 64U);
     EXPECT_EQ(std::get<ExecutorSuccess>(Execute(Invocation("{}"), m_instanceId).value).result, R"({"echo":{}})");
+}
+
+TEST_F(ModelProcessTest, UpdatedPackageVersionPublishesWithoutChangingStaticIdentity)
+{
+    ASSERT_NO_FATAL_FAILURE(Register("SolveTestStringRef", "string_ref"));
+    std::ifstream databaseBefore(m_database, std::ios::binary);
+    const std::string original((std::istreambuf_iterator<char>(databaseBefore)), std::istreambuf_iterator<char>());
+    databaseBefore.close();
+    {
+        std::ifstream input(m_package / "model_info.json");
+        auto metadata = nlohmann::json::parse(input);
+        input.close();
+        metadata["model_version"] = "V9.7";
+        std::ofstream(m_package / "model_info.json") << metadata.dump();
+    }
+    m_advertisement.contract.release.version = "9.7";
+    ASSERT_NO_FATAL_FAILURE(Start());
+    EXPECT_EQ(m_ownedWorker->ReadPublishedVersion(), "9.7");
+    const auto result = Execute(Invocation(R"({"value":9})"), m_instanceId);
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(std::get<ExecutorSuccess>(result.value).result, R"({"echo":{"value":9}})");
+    std::ifstream databaseAfter(m_database, std::ios::binary);
+    const std::string actual((std::istreambuf_iterator<char>(databaseAfter)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(actual, original);
 }
 
 TEST_F(ModelProcessTest, ExternalErrorRetainsCodeAndDiagnosticsOutsideSuccessfulResult)

@@ -151,16 +151,19 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         if (package.externalName.empty()) {
             throw std::invalid_argument("model_info.json 缺少 name 字段");
         }
-        package.externalVersion = ReadVersion(metadata, "model_version");
+        package.modelVersion = ReadVersion(metadata, "model_version");
         package.runtimeVersion = ReadVersion(metadata, "version");
-        if (package.externalVersion.empty()) {
-            package.externalVersion = package.runtimeVersion;
+        if (package.modelVersion.empty()) {
+            package.modelVersion = package.runtimeVersion;
         }
-        if (package.externalVersion.empty()) {
+        if (package.modelVersion.empty()) {
             throw std::invalid_argument("model_info.json 缺少 model_version/version 字段");
         }
+        if (!IsValidPluginVersion(package.modelVersion)) {
+            throw std::invalid_argument("model_info.json 模型版本必须为合法语义版本");
+        }
         if (package.runtimeVersion.empty()) {
-            package.runtimeVersion = package.externalVersion;
+            package.runtimeVersion = package.modelVersion;
         }
         const auto libraryText = metadata.value("dynamic_link_lib_name", "");
         ValidateMetadataText(libraryText, "dynamic_link_lib_name");

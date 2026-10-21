@@ -68,7 +68,10 @@ void PluginInvocationRpc::InvokeChildStream(
     };
     const auto reject = [&](TaskReport report) {
         if (session) {
-            session->RejectHandshake(report);
+            if (auto classified = session->RejectHandshake(report)) {
+                report = std::move(*classified);
+            }
+            // 取消已领取完成权时不再运行政策，但仍须提供合法的握手失败回复。
         } else if (auto* stream = dynamic_cast<brpc::Controller*>(controller); stream && stream->has_remote_stream()) {
             const auto budget = request ? request->remaining_timeout() : 1000;
             const auto remaining = std::max<std::uint64_t>(1, std::min<std::uint64_t>(budget, 120000));
@@ -133,9 +136,6 @@ void PluginInvocationRpc::InvokeChildStream(
         }
         auto opened = dispatch.open(*session);
         if (auto* rejected = std::get_if<TaskReport>(&opened)) {
-            if (dispatch.callbacks.classifyFailure) {
-                *rejected = dispatch.callbacks.classifyFailure(std::move(*rejected));
-            }
             reject(std::move(*rejected));
             return;
         }
@@ -306,8 +306,7 @@ void PluginInvocationRpc::CancelChild(
 {
     brpc::ClosureGuard guard(done);
 
-    const auto taskId = request
-        ? std::optional<std::string>(request->caller_task_id()) : std::nullopt;
+    const auto taskId = request ? std::optional<std::string>(request->caller_task_id()) : std::nullopt;
 
     if (!taskId || request->child_request_id().empty() || request->child_request_id().size() > 128 ||
         request->requester_instance_id().empty() || request->expected_instance_id() != m_nodeInstanceId) {

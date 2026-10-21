@@ -83,7 +83,8 @@ FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参
 物理请求的 `NumThreads` 仍按实例和本次 Runtime 配额限幅。
 具体入口只建立一次 Configuration，将同一 solver_threads 交给宿主执行预算与常驻求解池。
 每代创建规则捕获该配置值并构造 FastAcousticPlugin，装配期间不再读取实例 YAML；快照目录仍由实例名与监听地址派生，或使用显式部署目录。
-静态身份库路径在 CLI 解析后显式传入 verify 和加载器；inspect 不查询身份库，加载过程不读取 CLI 全局变量。
+静态身份库路径在 CLI 解析后显式传入 verify 和加载器；仅确认逻辑身份、adapter 与展示名，不从数据库取得版本。
+inspect 不查询身份库，加载过程不读取 CLI 全局变量。
 
 插件耗时日志使用单调时钟，包含：
 
@@ -100,8 +101,9 @@ resources/fastaf 是外部 fastAfModel 的导入副本，直接参与编译；Gl
 DCP 尽量不修改副本内部算法、数学 API 或对象布局，只维护必要接入能力；内部问题交由上游处理。原核通过 Eigen、JSON、Threads
 窄目标依赖构建。Platform 不链接算法。正式产物只有 `dcp_plugin_acoustic`，未新增 execution 库或 DCP 客户端 SDK。
 
-`--inspect` 输出单操作 JSON/Binary 发布；`--verify` 核对 Schema 10 静态身份。
-发布版本直接使用工程 VERSION；同版本内容一致性由发布流程维护。
+`--inspect` 输出单操作 JSON/Binary 发布；`--verify` 只核对 Schema 12 静态身份及 adapter。
+静态数据库只有身份表，不保留发布版本；运行发布版本直接使用工程 VERSION，新程序版本无需修改静态目录。
+同版本内容一致性由发布流程维护。
 构造描述统一维护此规则，检查、核验和实际运行的版本一致；全量包版本仍由 VERSION 决定。
 `--describe_config` 校验实例策略。配置模板见 `config/plugins/acoustic/example.yaml`。
 描述包含固定发布的 `plugin_id` 和配置的 `instance_name`，供运维表分别展示逻辑身份与进程实例。

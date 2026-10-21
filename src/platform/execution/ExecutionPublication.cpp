@@ -11,6 +11,7 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
+#include "ExecutionTransportFailure.h"
 #include "task_execution.pb.h"
 #include "transport/ExecutionCodec.h"
 
@@ -33,6 +34,18 @@ bool ExecutionPublication::IsReady() const noexcept
 }
 
 namespace {
+TaskReport ClassifyPluginHandshakeFailure(int code, std::string message)
+{
+    auto failure = ClassifyStreamHandshakeFailure(code, std::move(message), "插件任务流");
+    // 尚未开放输入正文，插件不能取得完整输入或执行权；本跳有可信的未启动证明。
+    std::get<execution_contract::ExecutionFailure>(failure.outcome.value).fact =
+        execution_contract::ExecutionFact::kNotStarted;
+    return {
+        std::get<execution_contract::ExecutionFailure>(std::move(failure.outcome.value)),
+        std::move(failure.outcome.message)
+    };
+}
+
 // 发起 RPC 与安装会话取消端口可能交错；取消先到时记住事实，安装后立即关闭同一会话。
 struct DeliveryCancellation
 {
@@ -148,23 +161,21 @@ std::variant<TaskStreamContract, TaskReport> ExecutionPublication::OpenTask(
     );
     // 上游握手尚未开放正文，插件不能取得完整输入或执行权，失败具有未启动证明。
     if (controller.Failed()) {
-        return task->ClassifyFailure(
-            reject(ExecutionCode::kTransportFailure, "插件任务握手失败：" + controller.ErrorText())
-        );
+        return ClassifyPluginHandshakeFailure(controller.ErrorCode(), controller.ErrorText());
     }
     if (response.has_error() == response.has_remaining_timeout()) {
-        return task->ClassifyFailure(reject(ExecutionCode::kTransportFailure, "插件任务握手响应组合非法"));
+        return reject(ExecutionCode::kTransportFailure, "插件任务握手响应组合非法");
     }
     if (response.has_error()) {
         execution_contract::ExecutionFailure failure;
         std::string message;
         if (!protocol::v12::ReadExecutionError(response.error(), failure, message)) {
-            return task->ClassifyFailure(reject(ExecutionCode::kTransportFailure, "插件任务握手错误非法"));
+            return reject(ExecutionCode::kTransportFailure, "插件任务握手错误非法");
         }
         return TaskReport{std::move(failure), std::move(message)};
     }
     if (response.remaining_timeout() == 0 || response.remaining_timeout() > request.remaining_timeout()) {
-        return task->ClassifyFailure(reject(ExecutionCode::kTransportFailure, "插件任务握手期限非法"));
+        return reject(ExecutionCode::kTransportFailure, "插件任务握手期限非法");
     }
     const auto boundDeadline = std::min(contract.request.deadline, task->Deadline());
     contract.request.deadline = TightenTaskDeadline(boundDeadline, started, response.remaining_timeout());
@@ -189,6 +200,12 @@ void ExecutionPublication::ExecuteLocal(
     auto task = std::get<std::shared_ptr<dcp::NodeExecutionService::Task>>(std::move(prepared));
     TaskStreamSourceCallbacks callbacks;
     callbacks.receiveResult = std::move(receiveResult);
+    callbacks.handshakeFailure = [](int code, std::string message) {
+        auto failure = ClassifyPluginHandshakeFailure(code, std::move(message));
+        return TaskOutcome{
+            std::get<execution_contract::ExecutionFailure>(std::move(failure.value)), std::move(failure.message)
+        };
+    };
     callbacks.classifyFailure = [task](TaskReport report) { return task->ClassifyFailure(std::move(report)); };
     callbacks.resultReceived = [task](TaskReport report) { task->RecordDelivery(std::move(report)); };
     callbacks.complete = [task, done = std::move(done)](TaskOutcome outcome) {

@@ -183,7 +183,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             if (auto failure = tree.ValidateCaller(caller, now)) {
                 return AdmissionFailure(*failure);
             }
-            return ValidateParentDestination(caller, now);
+            return ValidateParentDestination(caller);
         }
         std::optional<ExecutionOutcome> ValidateChildCall(
             const std::string& caller, const std::string& requestId, TaskTimePoint now
@@ -192,16 +192,13 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             if (auto failure = tree.ValidateChildCall(caller, requestId, now)) {
                 return AdmissionFailure(*failure);
             }
-            return ValidateParentDestination(caller, now);
+            return ValidateParentDestination(caller);
         }
-        std::optional<ExecutionOutcome> ValidateParentDestination(const std::string& caller, TaskTimePoint now) const
+        std::optional<ExecutionOutcome> ValidateParentDestination(const std::string& caller) const
         {
             const auto bound = destinations.find(caller);
             if (bound == destinations.end()) {
                 return ExecutionOutcome::Failed(ExecutionCode::kInternal, "父任务缺少已绑定目的地");
-            }
-            if (now >= tree.Find(caller)->deadline) {
-                return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "父任务的较短期限已到");
             }
             return std::nullopt;
         }

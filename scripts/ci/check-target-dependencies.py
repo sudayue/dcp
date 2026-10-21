@@ -162,8 +162,7 @@ def forbidden(source, target):
         return True
     if source in TASK and is_target_link(target, JOB):
         return True
-    if source in JOB and is_target_link(target, {"dcp_platform_task_transport", "dcp_platform_task_rpc_support",
-                                               "dcp_platform_task_rpc_binding"}):
+    if source in JOB and is_target_link(target, {"dcp_platform_task_transport", "dcp_platform_task_rpc_binding"}):
         return True
     if source in NODE_SESSION and is_target_link(target, {"dcp_platform_node"}):
         return True

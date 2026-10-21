@@ -495,16 +495,6 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             , completion(std::move(done))
         {
         }
-        ~Session()
-        {
-            if (hasActivity) {
-                owner->activity->Leave();
-            }
-            if (hasCleanup) {
-                owner->cleanup.Leave();
-            }
-        }
-
         bool StopRequested()
         {
             if (stopQueryFailed || Clock::now() >= budget.deadline ||
@@ -522,13 +512,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
 
         [[noreturn]] void Terminate()
         {
-            if (hasActivity) {
-                owner->activity->Leave();
-                hasActivity = false;
-            }
+            activityLease.Reset();
             // 根终止只进入独立的有界清理通道。非协作子 Compute 持有正常 activity 时也能展开父栈。
-            if (!hasCleanup) {
-                hasCleanup = owner->cleanup.Enter({});
+            if (!cleanupLease) {
+                cleanupLease = owner->cleanup.Acquire({});
             }
             ExecutionCode code = ExecutionCode::kUnavailable;
             if (stopQueryFailed) {
@@ -547,12 +534,12 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 std::lock_guard<std::mutex> lock(owner->mutex);
                 ++owner->snapshot.resumeQueued;
             }
-            hasActivity = owner->activity->Enter([this] { return StopRequested(); });
+            activityLease = owner->activity->Acquire([this] { return StopRequested(); });
             if (resume) {
                 std::lock_guard<std::mutex> lock(owner->mutex);
                 --owner->snapshot.resumeQueued;
             }
-            if (!hasActivity || StopRequested()) {
+            if (!activityLease || StopRequested()) {
                 Terminate();
             }
         }
@@ -608,8 +595,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             const auto completionState = batch.CompletionState();
             bool stopPending = false;
             while (batch.IsPending(stopPending)) {
-                owner->activity->Leave();
-                hasActivity = false;
+                activityLease.Reset();
                 {
                     std::lock_guard<std::mutex> lock(owner->mutex);
                     ++owner->snapshot.waiting;
@@ -918,10 +904,11 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         PluginExecutionTask request;
         PluginExecutionBudget budget;
         ExecutorDone completion;
-        bool hasActivity = false;
-        bool hasCleanup = false;
         bool childExecutionMayContinue = false;
         bool stopQueryFailed = false;
+        // 对应原会话析构入口的释放时机；业务完成回调返回后才归还活动或清理信用。
+        RuntimeActivity::Lease cleanupLease;
+        RuntimeActivity::Lease activityLease;
     };
 
     Impl(
