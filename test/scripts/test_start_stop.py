@@ -52,6 +52,19 @@ class ProcessControlTest(unittest.TestCase):
         self.assertTrue(value.is_managed())
         self.assertEqual(value.as_dict(), expected)
 
+    def test_spawn_identity_is_optional_for_old_records_and_validated_when_present(self):
+        record = self.prefix / "run/process.pid"
+        identity = "12345678-1234-4567-89ab-123456789abc"
+        expected = {"pid": os.getpid(), "start_ticks": state.process_stat(os.getpid()),
+                    "executable": str(Path(sys.executable).resolve()), "name": "current", "instance_id": identity}
+        state.write_json(record, expected)
+        value = state.ProcessRecord.read(record)
+        self.assertEqual(value.instance_id, identity)
+        self.assertEqual(value.as_dict(), expected)
+        for invalid in ("old", None, [], "12345678-1234-1567-89ab-123456789abc"):
+            state.write_json(record, {**expected, "instance_id": invalid})
+            self.assertIsNone(state.ProcessRecord.read(record))
+
     def test_program_identity_mismatch_is_alive_but_not_signal_target(self):
         record = self.prefix / "run/plugin-other.pid"
         state.write_json(record, {"pid": os.getpid(), "start_ticks": state.process_stat(os.getpid()),

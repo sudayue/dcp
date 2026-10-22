@@ -99,7 +99,8 @@ protected:
         options.role = role;
         options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.httpPort = test::AllocateAvailablePort();
-        options.projection.dbPath = m_directory / "projection.db";
+        options.projection.dbPath =
+            m_directory / (options.rpcEndpoint.substr(options.rpcEndpoint.rfind(':') + 1) + ".db");
         options.results.directory = m_directory / "results";
         options.payloadDirectory = m_directory / "temporary";
         options.results.minFreeSize = 0;
@@ -331,11 +332,13 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
 
 TEST_F(PlatformAppTest, CombinedDispatchesLocallyAndRestartsWithNewIdentity)
 {
-    const auto options = Options();
+    auto options = Options();
+    options.initialInstanceId = "12345678-1234-4567-89ab-123456789abc";
     PlatformApp app(options);
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
     const auto first = app.InstanceId();
+    EXPECT_EQ(first, *options.initialInstanceId);
     Exercise(app, options, options.rpcEndpoint);
     EXPECT_EQ(app.LocalDispatchCount(), 1U);
     app.Stop();

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <brpc/server.h>
+#include <unistd.h>
 
 #include "CombinedTaskRpc.h"
 #include "ControlRuntime.h"
@@ -18,9 +19,11 @@
 namespace dcp {
 namespace {
 /** @brief 为控制端 HTTP 提供本代载荷统计；按值捕获存储所有权，避免回调借用整代对象。 */
-HttpGatewayQueries MakePayloadQueries(const std::shared_ptr<storage::FileStore>& files)
+HttpGatewayQueries MakePayloadQueries(const std::shared_ptr<storage::FileStore>& files, NodeProjection& projection)
 {
     HttpGatewayQueries queries;
+    queries.projectionAvailable = [&projection] { return projection.IsAvailable(); };
+    queries.projectionConverged = [&projection] { return projection.IsConverged(); };
     queries.payload = [files] {
         const auto stored = files->Snapshot();
         return PlatformPayloadStatistics{stored.usedSize, stored.reservedSize, stored.entries, stored.activeReaders};
@@ -37,10 +40,11 @@ HttpGatewayQueries MakePayloadQueries(const std::shared_ptr<storage::FileStore>&
 struct PlatformGeneration::CombinedRuntime
 {
     CombinedRuntime(
-        const PlatformOptions& options, const std::string& instanceId, const std::shared_ptr<storage::FileStore>& files
+        const PlatformOptions& options, const std::string& instanceId, const std::shared_ptr<storage::FileStore>& files,
+        NodeProjection& projection
     )
         : execution(options, instanceId)
-        , control(options, instanceId, files, MakePayloadQueries(files), execution.MakeLocalPorts())
+        , control(options, instanceId, files, MakePayloadQueries(files, projection), execution.MakeLocalPorts())
     {
         // 控制能力已完整构造，才能把登记、授权、报告和子调用端口绑定到执行能力。
         execution.BindControl(control.MakeLocalExecutionPorts());
@@ -75,9 +79,23 @@ struct PlatformGeneration::CombinedRuntime
     std::unique_ptr<CombinedTaskRpc> sharedTasks;
 };
 
-PlatformGeneration::PlatformGeneration(const PlatformOptions& options)
+PlatformGeneration::PlatformGeneration(const PlatformOptions& options, std::string initialInstanceId)
     : m_options(options)
-    , m_instanceId(GenerateUuidV4())
+    , m_instanceId(initialInstanceId.empty() ? GenerateUuidV4() : std::move(initialInstanceId))
+    , m_database(options.projection)
+    , m_projection(
+          [this] {
+              RuntimeSnapshot snapshot;
+              if (auto* control = FindControl()) {
+                  snapshot.cluster = control->CaptureSnapshot();
+              }
+              if (auto* execution = FindExecution()) {
+                  snapshot.local = execution->CaptureSnapshot();
+              }
+              return snapshot;
+          },
+          m_database
+      )
     , m_rpc(std::make_unique<brpc::Server>())
 {
 }
@@ -112,7 +130,7 @@ void PlatformGeneration::Prepare()
         case PlatformRole::kControl:
             // 控制角色没有本机执行能力，通过正式 RPC 派发到执行节点。
             m_role = std::make_unique<ControlRuntime>(
-                m_options, m_instanceId, m_files, MakePayloadQueries(m_files), std::nullopt
+                m_options, m_instanceId, m_files, MakePayloadQueries(m_files, m_projection), std::nullopt
             );
             break;
         case PlatformRole::kExecution: {
@@ -124,10 +142,16 @@ void PlatformGeneration::Prepare()
         }
         case PlatformRole::kCombined:
             // combined 的本地端口绑定在组合对象构造内完成，不经过本机控制 RPC。
-            m_role = std::make_unique<CombinedRuntime>(m_options, m_instanceId, m_files);
+            m_role = std::make_unique<CombinedRuntime>(m_options, m_instanceId, m_files, m_projection);
             break;
         default:
             throw std::logic_error("Platform 角色无效");
+    }
+    if (auto* control = FindControl()) {
+        control->ConfigureProjection([this] { m_projection.Changed(); });
+    }
+    if (auto* execution = FindExecution()) {
+        execution->ConfigureProjection([this] { m_projection.Changed(); });
     }
     // std::visit 会为 variant 的每种类型编译这段代码；monostate 没有服务，须用 if constexpr 排除。
     // 其余分支都已经进入 m_role，AddService 即使部分成功，借用对象也持续保活至 Server 析构。
@@ -144,6 +168,16 @@ void PlatformGeneration::Prepare()
 
 void PlatformGeneration::Start()
 {
+    const char* roleName = "combined";
+    if (m_options.role == PlatformRole::kControl) {
+        roleName = "control";
+    } else if (m_options.role == PlatformRole::kExecution) {
+        roleName = "execution";
+    }
+    if (m_database.Initialize(static_cast<int>(getpid()), {m_instanceId, roleName, m_options.rpcEndpoint}) ==
+        RuntimeDbInitResult::kOwnerConflict) {
+        throw std::runtime_error("Platform 投影目录已有活跃 owner");
+    }
     Prepare();
     CheckStartStage(PlatformStartStage::kBindings);
     // role 的具体类型选择对应的 StartRole 重载，每种角色的完整启动次序在一个函数内可见。
@@ -156,6 +190,8 @@ void PlatformGeneration::Start()
         },
         m_role
     );
+    m_database.SetReady(true);
+    m_projection.Start();
 }
 
 void PlatformGeneration::StartRole(ControlRuntime& control)
@@ -240,6 +276,7 @@ void PlatformGeneration::CheckStartStage(PlatformStartStage stage) const
 
 void PlatformGeneration::CloseAdmissions()
 {
+    m_database.SetReady(false);
     // Close 只撤销新的业务准入，不启动收尾线程；构造角色之前调用则没有需要关闭的入口。
     std::visit(
         [](auto& role) {
@@ -301,7 +338,9 @@ bool PlatformGeneration::Drain()
 
 bool PlatformGeneration::DrainUntil(std::chrono::steady_clock::time_point deadline)
 {
-    return std::visit(
+    m_database.SetReady(false);
+    m_projection.Stop();
+    const bool drained = std::visit(
         [this, deadline](auto& role) {
             using Role = std::decay_t<decltype(role)>;
             if constexpr (std::is_same_v<Role, std::monostate>) {
@@ -313,6 +352,10 @@ bool PlatformGeneration::DrainUntil(std::chrono::steady_clock::time_point deadli
         },
         m_role
     );
+    if (drained) {
+        m_database.Close();
+    }
+    return drained;
 }
 
 bool PlatformGeneration::DrainRole(ControlRuntime& control, std::chrono::steady_clock::time_point deadline)

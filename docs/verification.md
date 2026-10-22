@@ -1,5 +1,42 @@
 # DCP 验证约定
 
+## 2026-10-22：每节点运行投影与启动确认
+
+目标是单一控制节点（control 或 combined）配合 execution 节点；每个 Platform 代次唯一拥有本机
+RuntimeDb/NodeProjection。格式 13 区分 local 与 cluster，元数据和两种范围在完整快照事务中提交。
+watchdog 以本次 spawn UUID、PID、角色、端点及新鲜投影确认启动，替换子进程 READY 管道；
+运行期继续观察真实子进程退出。Model 保持每个导入模型一个进程，不使用实例 YAML。
+本轮不增加多控制副本、运行期健康探测、HTTP/RPC 接口或静态身份库迁移。
+
+验收覆盖首次 UUID 消费及重启换代、三角色启动回滚/排空、投影双范围/事务回滚/恢复/所有权、
+启动确认的旧身份/陈旧快照/取消/退出/超时回收、在线离线状态，以及真实 Model 和声学消费者。
+静态身份库仍为 Schema 12，HTTP v4、RPC v13、Model ABI 和声学 BTL1 不变。
+
+证据目录：`build/verification/runtime-startup-20261022/`。
+
+| 实际命令与范围 | 结果 |
+|---|---|
+| `DCP_BUILD_JOBS=3 DCP_OFFLINE=1 bash scripts/build.sh release` | 正式生产构建通过；`build.log` |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 2` | 86 个目标覆盖，84 项首轮通过；2 项权限用例受命名空间能力影响，撤销能力后均复验通过；`tests.log`、`permission-tests.log` |
+| `run_tests.py release --regex '^dcp_(platform_job_(registry\|result_store)\|infra_startup_identity)_test$' -- --parallel 2` | 3/3，含新的环境 UUID 校验目标；`permission-tests.log` |
+| `run_tests.py release --regex '^dcp_platform_projection_runtime_db_test$'` | 1/1，补充双范围及元数据一起回滚、恢复提交，以及初始化路径故障恢复；`atomic-tests.log` |
+| `run_tests.py release --regex '^dcp_scripts_(watchdog\|dcpctl_status\|dcpctl_output\|deployment_control\|start_stop\|component_packages\|package_install\|build_delivery\|target_dependencies)_test$' -- --parallel 2` | 9/9；完整包手工安装、角色切换、Model 两实例和两个版本、重启重装及卸载均通过；`scripts.log` |
+| `python3 test/scripts/test_dcpctl_status.py`；`python3 test/scripts/test_watchdog.py` | 24/24 与 49/49；最终路径解析、旧格式只读、新鲜度、同快照展示、同名旧代不冒充本次登记，以及启动交付前停止竞争复验；`status-final.log`、`python-final.log` |
+| `python3 scripts/verify.py format`，显式选择本轮 C++ 文件 | 34 个文件通过；`format.log` |
+| `python3 scripts/verify.py tidy --mode release`，选择投影、身份和生命周期编译单元 | 检查通过；仍有 Initialize 复杂度、项目命名及公共头等提示，不扩大为无关重构；`tidy.log`、`tidy-final.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` | 生产禁链、源码归属、实际头依赖、独立测试链接及动态库检查通过；`dependencies.log` |
+| 修改的 Python 文件 AST 与 `git diff --check` | 通过；`source-check.log` |
+
+新增正式 `dcp_platform_combined_remote_e2e_test` 验证 combined 加 execution 的两种 Model ABI、
+真实调用、插件换代与重新登记；原 control 加多个 execution 和 combined 单节点链路同步验证每节点
+元数据和本机插件 UUID。声学 combined/control_execution/multi_node 链路继续通过。
+
+网络测试使用独立 user/network 命名空间，不停止宿主既有服务。权限用例在开启 loopback 后使用
+`setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all` 撤销能力，避免绕过文件权限导致错误结论。
+首次失败日志保留，不记为通过；投影与脚本的中间合同断言、夹具竞争均修复后复验。
+本轮未运行真实 systemd/cgroup 专项环境、多机器实网、ARM 或 Sanitizer；systemd READY=1 保留并通过
+watchdog 通知合同验证。未部署、发布、推送或提交。
+
 ## 2026-10-21：BTL1 头部简化与 FastAcoustic 模块整理
 
 尚未发布的 BTL1 v1 原地改为 12 字节头：`BTL1`、两个小端 uint32 维度，随后为深度主序 binary64 TL 数组。

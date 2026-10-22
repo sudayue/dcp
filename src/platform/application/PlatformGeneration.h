@@ -14,6 +14,8 @@
 
 #include "PlatformOptions.h"
 #include "contracts/ExecutionState.h"
+#include "projection/NodeProjection.h"
+#include "projection/RuntimeDb.h"
 
 namespace brpc {
 class Server;
@@ -39,10 +41,10 @@ class FileStore;
 class PlatformGeneration final
 {
 public:
-    /** @brief 生成本代身份并创建 RPC Server；此时不构造角色能力、不开放监听。
+    /** @brief 采用初始身份或生成新身份，创建投影与 RPC Server；此时不构造角色能力、不开放监听。
      * @param options App 持有的稳定配置，本对象只借用，不延长其生命周期。
      */
-    explicit PlatformGeneration(const PlatformOptions& options);
+    explicit PlatformGeneration(const PlatformOptions& options, std::string initialInstanceId = {});
     /** @brief 成功排空后回收收尾线程和整代资源；已创建收尾线程却未完成时终止进程，防止借用悬空。 */
     ~PlatformGeneration();
     PlatformGeneration(const PlatformGeneration&) = delete;
@@ -132,7 +134,9 @@ private:
         std::monostate, std::unique_ptr<ControlRuntime>, std::unique_ptr<ExecutionRuntime>,
         std::unique_ptr<CombinedRuntime>>
         m_role;
-    // 成员逆序析构：先 Server，再角色，最后载荷存储。Server 注册服务时不接管服务对象。
+    RuntimeDb m_database;
+    NodeProjection m_projection;
+    // 成员逆序析构：Server → 投影线程/连接 → 角色 → 载荷；角色通知源在 Drain 中先停止。
     std::unique_ptr<brpc::Server> m_rpc;
     // 仅表示 RPC Server::Start 成功，即使整代后续启动失败，也必须履行 Stop/Join 责任。
     bool m_rpcStarted = false;

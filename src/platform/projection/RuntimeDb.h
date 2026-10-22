@@ -2,8 +2,8 @@
  * @file RuntimeDb.h
  * @brief Platform 本机只写运维投影。
  *
- * RuntimeDb 只把 Worker 与 Plugin 的当前运行状态投影到 SQLite，供 dcpctl 等
- * 外部工具只读查询。内存中的 NodeService 才是业务权威；任何投影失败都不得
+ * RuntimeDb 把本机 PluginDirectory 与控制侧 NodeDirectory 的状态分别投影到 SQLite，供运维
+ * 工具只读查询。内存目录才是业务权威；任何投影失败都不得
  * 回滚注册、快照、路由或 Job 状态。
  */
 
@@ -14,12 +14,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <bthread/mutex.h>
 
 #include "contracts/PluginRegistration.h"
+#include "node/NodeTypes.h"
 
 struct sqlite3;
 struct sqlite3_stmt;
@@ -39,11 +41,23 @@ enum class RuntimeDbInitResult
 /**
  * @brief 本机运行状态投影数据库
  *
- * 单个 SQLite 连接由内部互斥量串行使用。Initialize仅重建版本与受管标记匹配的格式7/8/9/10/11/12投影，并以
+ * 单个 SQLite 连接由内部互斥量串行使用。Initialize 仅重建版本与受管标记匹配的格式 7 至 13 投影，并以
  * ready=0 重建；调用方在全部核心服务启动后设置 ready=1，在开始停止时先
  * 设置 ready=0。写失败会将投影标记为不可用，但不会影响业务状态。
  */
-struct NodeSnapshot;
+struct RuntimeDbIdentity
+{
+    std::string instanceId;
+    std::string role = "control";
+    std::string endpoint;
+};
+
+/** @brief 两种独立来源的运维快照；local 直接取自本机 PluginDirectory。 */
+struct RuntimeSnapshot
+{
+    std::vector<NodeSnapshot> cluster;
+    std::optional<NodeSnapshot> local;
+};
 
 class RuntimeDb final
 {
@@ -54,14 +68,16 @@ public:
     RuntimeDb(const RuntimeDb&) = delete;
     RuntimeDb& operator=(const RuntimeDb&) = delete;
 
-    /** @brief 核验格式7/8/9/10/11与受管标记后重建为格式11、ready=0；未知或标记不匹配的文件保持原样。 */
-    RuntimeDbInitResult Initialize(int ownerPid);
+    /** @brief 核验格式与受管标记后重建格式 13、ready=0；未知或标记不匹配的文件保持原样。 */
+    RuntimeDbInitResult Initialize(int ownerPid, RuntimeDbIdentity identity = {});
 
-    /** @brief 更新进程就绪状态 */
+    /** @brief 请求就绪随下次完整快照提交；撤销就绪立即写入，失败保留请求供后台重试。 */
     bool SetReady(bool ready);
 
     /** @brief 单事务对账权威快照，缺失会话标记离线；未提交退出（含异常）回滚，失败可重试。 */
-    bool ReconcileNodes(const std::vector<NodeSnapshot>& workers);
+    bool ReconcileNodes(
+        const std::vector<NodeSnapshot>& workers, const std::optional<NodeSnapshot>& local = std::nullopt
+    );
 
     /** @brief 关闭连接；可重复调用 */
     void Close();
@@ -70,8 +86,11 @@ public:
     bool IsAvailable() const;
 
 private:
-    bool WritePluginsLocked(const std::string& endpoint, const std::vector<PluginInstanceAdvertisement>& instances);
-    bool WriteOperationsLocked(const PluginInstanceAdvertisement& instance);
+    bool WriteNodeLocked(const NodeSnapshot& node, const std::string& scope);
+    bool WritePluginsLocked(
+        const std::string& endpoint, const std::vector<PluginInstanceAdvertisement>& instances, const std::string& scope
+    );
+    bool WriteOperationsLocked(const PluginInstanceAdvertisement& instance, const std::string& scope);
     bool CreateSchemaLocked();
     bool ExecuteLocked(const char* sql);
     bool BeginLocked();
@@ -87,6 +106,7 @@ private:
     sqlite3* m_db = nullptr;
     std::atomic<bool> m_available{false};
     int m_ownerPid = 0;
+    RuntimeDbIdentity m_identity;
     bool m_requestedReady = false;
 };
 

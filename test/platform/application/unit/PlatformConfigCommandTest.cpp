@@ -66,7 +66,11 @@ TEST_F(PlatformConfigCommandTest, DescribeAndCheckUseOfficialValidationWithoutCh
     EXPECT_EQ(
         description,
         (nlohmann::json{
-            {"role", "combined"}, {"rpc_endpoint", "127.0.0.1:8720"}, {"http_port", 8710}, {"control_endpoint", ""}
+            {"role", "combined"},
+            {"rpc_endpoint", "127.0.0.1:8720"},
+            {"projection_path", std::filesystem::absolute(kDefaultRuntimeDbPath).lexically_normal().string()},
+            {"http_port", 8710},
+            {"control_endpoint", ""}
         })
     );
     EXPECT_TRUE(Run({"--check_config"}).empty());

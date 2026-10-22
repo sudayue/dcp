@@ -217,13 +217,13 @@ TEST(PluginHostLifecycleTest, DisabledLoadedWorkflowDoesNotChangeStandaloneCompu
     EXPECT_EQ(app.Status()->advertisement.enabledOperations.size(), 1U);
     EXPECT_EQ(app.Status()->advertisement.contract.operations.size(), 2U);
     EXPECT_EQ(unusedDestroyed.load(), 0);
-    EXPECT_TRUE(app.WaitForReady(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
     EXPECT_TRUE(app.Stop());
 }
 
 TEST(PluginHostLifecycleTest, RuntimeRpcCreatesNewInstanceOnRestart)
 {
     auto options = Options();
+    options.initialInstanceId = "12345678-1234-4567-89ab-123456789abc";
     std::atomic<int> loads{0};
     PluginHostApp app(options, Loader(loads, Descriptor()));
     EXPECT_TRUE(app.Stop());
@@ -235,6 +235,7 @@ TEST(PluginHostLifecycleTest, RuntimeRpcCreatesNewInstanceOnRestart)
     if (!first) {
         return;
     }
+    EXPECT_EQ(first->instanceId, *options.initialInstanceId);
     EXPECT_EQ(first->instanceName, options.instanceName);
     const auto result = Invoke(options, *first);
     EXPECT_TRUE(result.IsSucceeded()) << result.message;
@@ -252,72 +253,6 @@ TEST(PluginHostLifecycleTest, RuntimeRpcCreatesNewInstanceOnRestart)
     EXPECT_EQ(second->advertisement, first->advertisement);
     EXPECT_NE(second->instanceId, first->instanceId);
     EXPECT_EQ(loads.load(), 2);
-    EXPECT_TRUE(app.Stop());
-}
-
-TEST(PluginHostLifecycleTest, ReadinessOfStandaloneComputeUsesListenerAndCurrentGeneration)
-{
-    auto options = Options();
-    options.platformEndpoint.clear();
-    std::atomic<int> loads{0};
-    PluginHostApp app(options, Loader(loads));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    EXPECT_FALSE(app.WaitForReady(deadline));
-    std::string error;
-    ASSERT_TRUE(app.Start(error)) << error;
-    EXPECT_TRUE(app.WaitForReady(deadline));
-    EXPECT_FALSE(app.WaitForReady(std::chrono::steady_clock::now()));
-    EXPECT_FALSE(app.WaitForReady(deadline, [&] {
-        EXPECT_TRUE(app.Status());
-        return true;
-    }));
-    EXPECT_THROW(
-        app.WaitForReady(deadline, []() -> bool { throw std::runtime_error("模拟观察失败"); }), std::runtime_error
-    );
-    // 异常观察也必须归还代次借用，不能阻止 Stop。
-    EXPECT_TRUE(app.Stop());
-    EXPECT_FALSE(app.WaitForReady(deadline));
-    EXPECT_TRUE(app.Start(error)) << error;
-    EXPECT_TRUE(app.WaitForReady(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
-    EXPECT_TRUE(app.Stop());
-}
-
-TEST(PluginHostLifecycleTest, StopInterruptsRegistrationReadinessAndProtectsBorrowedGeneration)
-{
-    auto options = Options();
-    options.platformEndpoint = FreeEndpoint();
-    options.registrationTimeout = std::chrono::milliseconds(20);
-    options.registrationRetryBackoff = std::chrono::milliseconds(10);
-    std::atomic<int> loads{0};
-    PluginHostApp app(options, Loader(loads));
-    std::string error;
-    // 普通 Start 不要求控制节点在线，等待只由观察者显式请求。
-    ASSERT_TRUE(app.Start(error)) << error;
-    EXPECT_FALSE(app.WaitForReady(std::chrono::steady_clock::now() + std::chrono::milliseconds(30)));
-    std::promise<void> entered;
-    std::promise<void> release;
-    const auto released = release.get_future().share();
-    std::atomic<bool> observed{false};
-    auto waiting = std::async(std::launch::async, [&] {
-        return app.WaitForReady(std::chrono::steady_clock::now() + std::chrono::seconds(5), [&] {
-            EXPECT_TRUE(app.Status());
-            if (!observed.exchange(true)) {
-                entered.set_value();
-                released.wait();
-            }
-            return false;
-        });
-    });
-    EXPECT_EQ(entered.get_future().wait_for(std::chrono::seconds(1)), std::future_status::ready);
-    auto stopping = std::async(std::launch::async, [&] { return app.Stop(); });
-    EXPECT_TRUE(WaitUntil([&] { return !app.Status(); }));
-    EXPECT_EQ(stopping.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
-    EXPECT_FALSE(app.Start(error));
-    release.set_value();
-    EXPECT_EQ(waiting.wait_for(std::chrono::seconds(1)), std::future_status::ready);
-    EXPECT_FALSE(waiting.get());
-    EXPECT_TRUE(stopping.get());
-    EXPECT_TRUE(app.Start(error)) << error;
     EXPECT_TRUE(app.Stop());
 }
 
@@ -1062,7 +997,6 @@ TEST(PluginHostLifecycleTest, SharedCacheAcceptsChildResultLargerThanParentOpera
     });
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
-    ASSERT_TRUE(app.WaitForReady(std::chrono::steady_clock::now() + std::chrono::seconds(2)));
     const auto status = app.Status();
     ASSERT_TRUE(status);
     auto invocation = test::TestInvocation("opaque");

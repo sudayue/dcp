@@ -15,9 +15,9 @@ dcp_register_module(dcp_config infra.config utility
 dcp_register_module(dcp_file infra.file utility
     HEADERS src/infra/file/UniqueFileDescriptor.h
 )
-dcp_register_module(dcp_startup_readiness infra.process utility
-    SOURCES src/infra/process/StartupReadiness.cpp
-    HEADERS src/infra/process/StartupReadiness.h
+dcp_register_module(dcp_startup_identity infra.process utility
+    SOURCES src/infra/process/StartupIdentity.cpp
+    HEADERS src/infra/process/StartupIdentity.h
 )
 dcp_register_module(dcp_crypto infra.crypto utility
     SOURCES src/infra/crypto/Sha256.cpp

@@ -7,6 +7,8 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -15,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/deploy"))
 import component_manager as manager
 import process_control as control
-from deployment_state import load_state, save_state
+from deployment_state import load_state, save_state, runtime_snapshot
 
 
 class StatusContractTest(unittest.TestCase):
@@ -24,6 +26,93 @@ class StatusContractTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.prefix = Path(self.temporary.name)
         self.database = self.prefix / "data/platform_runtime_v10.db"
+
+    def create_v13_projection(self):
+        path = self.prefix / "custom-runtime.db"
+        # 直接消费正式表定义，下面只构造本用例的业务快照。
+        source = (ROOT / "src/platform/projection/RuntimeDb.cpp").read_text()
+        schema = source.split('kSchemaSql = R"(', 1)[1].split(')";', 1)[0]
+        identity = "12345678-1234-4567-89ab-123456789abc"
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.executescript(schema)
+            connection.execute("INSERT INTO runtime_meta(singleton,owner_pid,mode,ready,owner_instance_id,role,"
+                               "node_endpoint,snapshot_sequence,committed_at_ms,committed_monotonic_ms) "
+                               "VALUES(1,1,'platform',1,?,'combined','node',1,?,?)",
+                               (identity, int(time.time()*1000), int(time.monotonic()*1000)))
+            for scope in ("local", "cluster"):
+                connection.execute("INSERT INTO worker_runtime VALUES(?,'node',?,1,'ONLINE')", (scope, identity))
+                connection.execute("INSERT INTO plugin_runtime VALUES(?,'node','test.native','1.0',?,"
+                                   "'plugin','shared-name','展示名',1,0,0,1024,4096,1,1,NULL,NULL)", (scope, identity))
+                connection.execute("INSERT INTO operation_runtime VALUES(?,?,'run','json','binary',1,1024,4096)",
+                                   (scope, identity))
+        return path
+
+    def test_current_projection_keeps_scopes_owner_and_operations_in_one_snapshot(self):
+        path = self.create_v13_projection()
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        snapshot = runtime_snapshot(self.prefix, path, current_only=True)
+        self.assertEqual(snapshot["state"], "available")
+        self.assertTrue(snapshot["fresh"])
+        self.assertEqual({row["scope"] for row in snapshot["plugins"]}, {"local", "cluster"})
+        self.assertEqual(len(snapshot["nodes"]), 2)
+        for row in snapshot["plugins"]:
+            self.assertEqual(row["worker_instance_id"], snapshot["meta"]["owner_instance_id"])
+            self.assertEqual(len(row["operations"]), 1)
+            self.assertEqual(row["operations"][0]["scope"], row["scope"])
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+
+    def test_stale_future_and_uncommitted_snapshots_do_not_prove_startup(self):
+        path = self.create_v13_projection()
+        for sequence, committed in ((1, int(time.monotonic()*1000)-6000),
+                                    (1, int(time.monotonic()*1000)+6000), (0, int(time.monotonic()*1000))):
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.execute("UPDATE runtime_meta SET snapshot_sequence=?,committed_monotonic_ms=?",
+                                   (sequence, committed))
+            snapshot = runtime_snapshot(self.prefix, path, current_only=True)
+            self.assertEqual(snapshot["state"], "stale")
+            self.assertFalse(snapshot["fresh"])
+
+    def test_startup_never_falls_back_to_legacy_projection(self):
+        self.create_current_projection(12)
+        snapshot = runtime_snapshot(self.prefix, self.prefix / "new.db", current_only=True)
+        self.assertEqual(snapshot["state"], "missing")
+        snapshot = runtime_snapshot(self.prefix, current_only=True)
+        self.assertEqual(snapshot["state"], "missing")
+        snapshot = runtime_snapshot(self.prefix, self.prefix / "data/platform_runtime_v12.db", current_only=True)
+        self.assertTrue(snapshot["state"].startswith("unavailable:"))
+
+    def test_status_reads_explicit_projection_both_online_and_offline(self):
+        path = self.create_v13_projection()
+        arguments = SimpleNamespace(prefix=self.prefix, action="status", kind="all", name=None, runtime_db=path)
+        for online in (None, {"children": []}):
+            with mock.patch.object(control, "online_status", return_value=online), \
+                 mock.patch.object(control, "watchdog_status", return_value={}), \
+                 mock.patch.object(control, "plugin_list", return_value={}), \
+                 mock.patch.object(control, "status", return_value=[]) as processes:
+                result = control.run_cli(arguments)
+            self.assertEqual(result["runtime"]["path"], str(path))
+            self.assertTrue(result["runtime"]["fresh"])
+            processes.assert_called_once_with(self.prefix, "all", None, path, result["runtime"])
+
+    def test_live_process_does_not_claim_same_name_old_generation_registration(self):
+        snapshot = runtime_snapshot(self.prefix, self.create_v13_projection())
+        target = SimpleNamespace(program=Path("program"), config_path=Path("config"), record_path=Path("pid"),
+                                 description={"instance_name": "shared-name", "endpoint": "plugin",
+                                              "platform_endpoint": "node"})
+        record = mock.Mock()
+        record.is_managed.return_value = True
+        current = "87654321-1234-4567-89ab-123456789abc"
+        with mock.patch.object(control, "target", return_value=target), \
+             mock.patch.object(control.ProcessRecord, "read", return_value=record):
+            record.as_dict.return_value = {"pid": 123, "instance_id": current}
+            row = control.status(self.prefix, "plugin", "shared-name", snapshot=snapshot)[0]
+            self.assertEqual(row["status"], "running")
+            self.assertEqual(row["instance_id"], current)
+            self.assertEqual(row["releases"], [])
+            record.as_dict.return_value["instance_id"] = snapshot["meta"]["owner_instance_id"]
+            row = control.status(self.prefix, "plugin", "shared-name", snapshot=snapshot)[0]
+            self.assertEqual(len(row["releases"]), 1)
+            self.assertEqual(row["releases"][0]["scope"], "local")
 
     def create_projection(self):
         self.database.parent.mkdir()
@@ -71,7 +160,7 @@ class StatusContractTest(unittest.TestCase):
         self.create_projection()
         original = self.database.read_bytes(), self.database.stat().st_mtime_ns
         rows, state = control.runtime_rows(self.prefix, None)
-        self.assertEqual(state, "available")
+        self.assertEqual(state, "historical")
         self.assertEqual(rows[0]["plugin_id"], "test.native")
         self.assertEqual((self.database.read_bytes(), self.database.stat().st_mtime_ns), original)
 
@@ -96,7 +185,7 @@ class StatusContractTest(unittest.TestCase):
         current = self.create_current_projection()
         original = current.read_bytes(), current.stat().st_mtime_ns
         rows, state = control.runtime_rows(self.prefix, None)
-        self.assertEqual(state, "available")
+        self.assertEqual(state, "historical")
         self.assertEqual(rows[0]["published_max_active_executions"], 8)
         self.assertEqual(rows[0]["effective_max_active_executions"], 2)
         self.assertIsNone(rows[0]["effective_max_queued_tasks"])
@@ -110,13 +199,13 @@ class StatusContractTest(unittest.TestCase):
         previous = self.create_current_projection(11)
         original = previous.read_bytes(), previous.stat().st_mtime_ns
         rows, state = control.runtime_rows(self.prefix, None)
-        self.assertEqual(state, "available")
+        self.assertEqual(state, "historical")
         self.assertEqual(rows[0]["effective_max_active_executions"], 2)
         current = self.create_current_projection()
         with closing(sqlite3.connect(current)) as connection, connection:
             connection.execute("UPDATE plugin_runtime SET effective_max_active_executions=3")
         rows, state = control.runtime_rows(self.prefix, None)
-        self.assertEqual(state, "available")
+        self.assertEqual(state, "historical")
         self.assertEqual(rows[0]["effective_max_active_executions"], 3)
         self.assertEqual((previous.read_bytes(), previous.stat().st_mtime_ns), original)
 
@@ -154,7 +243,7 @@ class StatusContractTest(unittest.TestCase):
         with mock.patch.object(control.sqlite3, "connect",
                                side_effect=lambda *args, **kwargs: SnapshotConnection(real_connect(*args, **kwargs))):
             rows, state = control.runtime_rows(self.prefix, None)
-        self.assertEqual(state, "available")
+        self.assertEqual(state, "historical")
         self.assertTrue(changed)
         self.assertEqual(rows[0]["published_max_active_executions"], 8)
         self.assertEqual(rows[0]["effective_max_active_executions"], 2)
@@ -169,7 +258,7 @@ class StatusContractTest(unittest.TestCase):
             connection.execute("ALTER TABLE plugin_runtime ADD COLUMN max_running INTEGER")
             connection.execute("UPDATE plugin_runtime SET max_running=8")
         rows, state = control.runtime_rows(self.prefix, None)
-        self.assertEqual(state, "available")
+        self.assertEqual(state, "historical")
         self.assertEqual(rows[0]["published_max_active_executions"], 8)
         self.assertIsNone(rows[0]["effective_max_active_executions"])
         self.assertIsNone(rows[0]["effective_max_queued_tasks"])
@@ -236,7 +325,7 @@ class StatusContractTest(unittest.TestCase):
         self.assertEqual(rows[0]["config"], str(config))
         self.assertEqual(rows[0]["endpoint"], description["endpoint"])
         self.assertEqual(rows[0]["platform_endpoint"], description["platform_endpoint"])
-        self.assertEqual(rows[0]["projection"], "available")
+        self.assertEqual(rows[0]["projection"], "historical")
         self.assertNotIn("runtime", rows[0])
         self.assertEqual(len(rows[0]["releases"]), 1)
         self.assertEqual(rows[0]["releases"][0]["plugin_id"], "test.native")

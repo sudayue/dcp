@@ -28,15 +28,14 @@ class PluginHostGeneration final
 {
 public:
     PluginHostGeneration(
-        const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
+        const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown,
+        std::string initialInstanceId
     );
     ~PluginHostGeneration();
     PluginHostGeneration(const PluginHostGeneration&) = delete;
     PluginHostGeneration& operator=(const PluginHostGeneration&) = delete;
     /** @brief 新代装配、启动监听及登记；失败仍须 Drain，error 保存具体原因。 */
     bool Start(std::string& error);
-    /** @brief 监听已启动后等待本代登记；无 Platform 连接时即就绪，中断或期限返回 false。 */
-    bool WaitForReady(std::chrono::steady_clock::time_point deadline, std::function<bool()> interrupted);
     /** @brief 保留报告通道至退出确认，按首次绝对期限排空；false 保留整代。 */
     bool Drain();
     /** @brief 从本代唯一配置投影展示状态；不保存另一份装配事实。 */
@@ -52,6 +51,7 @@ private:
     };
     const PluginProcessOptions& m_options;
     const PluginCreator& m_creator;
+    const std::string m_instanceId;
     std::shared_ptr<storage::FileStore> m_files;
     std::shared_ptr<TaskStream> m_streams;
     std::shared_ptr<TaskInvocationClient> m_nodeClient;

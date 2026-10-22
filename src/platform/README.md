@@ -72,8 +72,8 @@ Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭�
 投递记录只保存有限元数据和通信端口，Prepared/Receiving/Authorized/ResultReceived/Reported/Cancelled
 与业务终态及真实退出分别维护。流完成不再次调用自己的取消端口，避免拒绝回复被提前断流覆盖。
 授权后失联不自动重投；结果确认丢失查询原任务，迟到回报不改写已有终态。
-ControlRuntime直接拥有节点、投影、正式任务发布、任务协调、Job和HTTP组件；完整构造后绑定目录通知。
-节点通知源先停止，再允许通知接收者和目录逆序析构；部分构造失败由成员 RAII 回收投影所有权。
+ControlRuntime直接拥有节点、正式任务发布、任务协调、Job和HTTP组件；完整构造后绑定目录通知。
+PlatformGeneration 唯一拥有投影线程与连接，先停止投影归还目录借用；目录通知源停止后再允许通知接收者析构。
 ExecutionRuntime 拥有插件、本机执行和节点会话。
 能力内部组件在构造时完整建立。PlatformGeneration 用 variant 只拥有一个完整角色；combined 在同一对象中
 组合执行、控制和共享 RPC，构造时绑定本地端口。远端控制绑定整体拥有通信目标及客户端，
@@ -82,7 +82,7 @@ combined 的本地会话也在启动前建立，插件变化通知直接使用�
 完整角色建立后才注册 RPC，部分注册失败时仍由整代保活。combined 的共享服务组合两个单继承适配器并单次注册；
 CombinedTaskRpc在独立窄协议目标中按来源选择正式协议处理器；Generation不解释协议字段，权限、状态和业务仍由所属组件维护。
 PlatformGeneration 分别完整表达三角色启动与排空顺序，关闭准入并按依赖排空 Job、真实执行、RPC/HTTP 和客户端尾部，
-随后停止会话、目录和投影；不以零散的能力判空决定生命周期，缺失能力的查询仍返回既有默认值。
+投影在排空开始时停止，会话和目录在通信排空后停止；不以零散的能力判空决定生命周期，缺失能力的查询仍返回既有默认值。
 Close 只关闭北向及本机执行准入；Stop 另行关闭任务树、数据和代理准入，退出报告在实际执行排空前保持可用。
 整代首次 Stop 建立绝对期限，业务、通信、HTTP 和会话收尾共用该期限。
 阻塞收尾由整代拥有线程，超期保留线程及被借用组件；后续 Stop 观察同一收尾或复核已退出事实，不刷新预算。
@@ -128,10 +128,13 @@ Platform 的内部节点/执行/TaskControl 协议各归所属业务。TaskContr
 task/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
 插件侧绑定 ClaimExecution、共享 Workflow/Report 方法、QueryTaskDelivery 及活动许可申请/查询/释放；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
-静态身份采用 Schema 12，运维投影采用独立版本域的格式 12，投影默认路径为 data/platform_runtime_v12.db；投影不参与发布选择。
+静态身份采用 Schema 12，运维投影采用独立版本域的格式 12，投影默认路径为 data/platform_runtime_v13.db；投影不参与发布选择。
 
-正式部署由独立看门狗拥有 Platform 进程。DCP_READY_FD 存在时，Main 在 PlatformApp 正式启动完成后
-通过本次继承管道发送 READY；停止信号在启动阶段即可撤销就绪交付。没有该变量时保留原生直接运行方式。
+正式部署由独立看门狗拥有 Platform 进程。Main 在启动线程前读取、校验并清除 DCP_INSTANCE_ID，
+交付 App 第一次启动尝试；缺省和后续重启生成新 UUID。每代唯一拥有 RuntimeDb/NodeProjection，三角色均
+提交本机格式 13 投影；local 直接读取 PluginDirectory，cluster 读取控制端接受的节点报告，combined 同时包含两者。
+全部角色启动完成后才在完整快照事务发布 ready=1。watchdog 只在启动阶段读取本机投影确认本次身份；
+正常运行仍通过子进程 wait() 监控退出，服务自身不发送 READY 管道消息。
 配置描述、校验与候选生成由 PlatformConfigCommand 使用既有 yaml-cpp 和 Platform 校验规则完成，
 不启动业务服务或修改原文件。角色配置由部署事务在旧代真实退出后提交；插件绑定候选支持预期旧端点，
 只迁移原来连接本机 RPC 的配置，包含卸载保留的实例配置，显式远端或独立运行的正文保持原样。

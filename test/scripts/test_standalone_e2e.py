@@ -4,6 +4,7 @@
 import argparse
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import random
 import shutil
@@ -150,7 +151,7 @@ def run(args, root):
                 [("model.string_ref.1", "string_ref", "SolveTestStringRef"),
                  ("model.cstr.1", "cstr", "SolveTestCstr"),
                  ("model.error.1", "cstr", "SolveErrorCstr")]]
-    extra_workers = args.workers - 1 if args.mode == "separated" else 0
+    extra_workers = args.workers - 1 if args.mode != "combined" else 0
     port_reservations = reserve_ports(7 + 4 * extra_workers, args.port)
     http, control, worker, first, second, error_port, unknown, *additional = port_reservations
     worker_ports = [worker] + [additional[index * 4] for index in range(extra_workers)]
@@ -159,7 +160,7 @@ def run(args, root):
     base = f"http://127.0.0.1:{http}"
     endpoint = f"127.0.0.1:{worker}"
     config = root / "dcp.yaml"
-    role = "combined" if args.mode == "combined" else "control"
+    role = "control" if args.mode == "separated" else "combined"
     node_endpoint = endpoint if role == "combined" else f"127.0.0.1:{control}"
     configuration = f'''platform:
   role: {role}
@@ -173,13 +174,18 @@ def run(args, root):
     processes = []
     primary_failure = None
     route_processes = {}
+    identities = {}
+    platform_processes = {}
 
     def start(name, command, listen_ports):
         stream = (root / (name + ".log")).open("wb")
         try:
             for port in listen_ports:
                 port_reservations.pop(port).close()
-            process = subprocess.Popen(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT)
+            identity = str(uuid.uuid4())
+            identities[name] = identity
+            process = subprocess.Popen(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT,
+                                       env={**os.environ, "DCP_INSTANCE_ID": identity})
         except Exception:
             stream.close()
             raise
@@ -189,38 +195,59 @@ def run(args, root):
     try:
         config.write_text(configuration, encoding="utf-8")
         platform_endpoints = [endpoint]
-        if args.mode == "combined":
-            start("combined", [str(platform), "--config=" + str(config)], [http, worker])
-            deadline = time.monotonic() + args.timeout
+        if role == "combined":
+            platform_processes[endpoint] = ("combined", root / "runtime.db", start(
+                "combined", [str(platform), "--config=" + str(config)], [http, worker])[0])
         else:
-            start("control", [str(platform), "--config=" + str(config)], [http, control])
-            wait_until(lambda: request(base, "/status")[0] == 200, time.monotonic() + args.timeout, processes)
-            deadline = time.monotonic() + args.timeout
-            for index, port in enumerate(worker_ports):
-                current_endpoint = f"127.0.0.1:{port}"
-                if index: platform_endpoints.append(current_endpoint)
-                worker_config = root / f"worker{index}.yaml"
-                worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{current_endpoint}"\n  control_endpoint: "127.0.0.1:{control}"\n  log_file: "{root}/worker{index}.process.log"\n')
-                start(f"worker{index}", [str(platform), "--config=" + str(worker_config)], [port])
+            platform_processes[node_endpoint] = ("control", root / "runtime.db", start(
+                "control", [str(platform), "--config=" + str(config)], [http, control])[0])
+        wait_until(lambda: request(base, "/status")[0] == 200, time.monotonic() + args.timeout, processes)
+        deadline = time.monotonic() + args.timeout
+        remote_ports = worker_ports if role == "control" else worker_ports[1:]
+        for index, port in enumerate(remote_ports):
+            current_endpoint = f"127.0.0.1:{port}"
+            if current_endpoint not in platform_endpoints:
+                platform_endpoints.append(current_endpoint)
+            worker_config = root / f"worker{index}.yaml"
+            worker_database = root / f"worker{index}.runtime.db"
+            worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{current_endpoint}"\n'
+                                     f'  control_endpoint: "{node_endpoint}"\n  projection_path: "{worker_database}"\n'
+                                     f'  log_file: "{root}/worker{index}.process.log"\n')
+            name = f"worker{index}"
+            platform_processes[current_endpoint] = (name, worker_database, start(
+                name, [str(platform), "--config=" + str(worker_config)], [port])[0])
 
-                def worker_registered():
-                    with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
-                        return connection.execute("SELECT 1 FROM worker_runtime WHERE worker_endpoint=? "
-                                                  "AND status='ONLINE'", (current_endpoint,)).fetchone() is not None
-
-                wait_until(worker_registered, deadline, processes)
+            def worker_registered():
+                with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
+                    return connection.execute("SELECT 1 FROM worker_runtime WHERE scope='cluster' "
+                                              "AND worker_endpoint=? AND status='ONLINE'",
+                                              (current_endpoint,)).fetchone() is not None
+            wait_until(worker_registered, deadline, processes)
 
         def ready():
             status, _, _ = request(base, "/status")
             if status != 200:
                 return False
             with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
-                worker_row = connection.execute("SELECT worker_endpoint FROM worker_runtime WHERE worker_endpoint=?",
+                worker_row = connection.execute("SELECT worker_endpoint FROM worker_runtime WHERE scope='cluster' AND worker_endpoint=?",
                                                 (endpoint,)).fetchone()
                 ready_row = connection.execute("SELECT ready FROM runtime_meta WHERE singleton=1").fetchone()
-                return worker_row and ready_row and ready_row[0] == 1 and connection.execute("SELECT count(*) FROM worker_runtime").fetchone()[0] == len(platform_endpoints)
+                return worker_row and ready_row and ready_row[0] == 1 and connection.execute("SELECT count(*) FROM worker_runtime WHERE scope='cluster'").fetchone()[0] == len(platform_endpoints)
 
         wait_until(ready, deadline, processes)
+        for current_endpoint, (name, runtime_path, process) in platform_processes.items():
+            with sqlite3.connect(runtime_path.as_uri() + "?mode=ro", uri=True) as connection:
+                connection.row_factory = sqlite3.Row
+                meta = dict(connection.execute("SELECT * FROM runtime_meta").fetchone())
+                assert connection.execute("PRAGMA user_version").fetchone()[0] == 13
+                assert meta["owner_instance_id"] == identities[name] and meta["owner_pid"] == process.pid, meta
+                assert meta["node_endpoint"] == current_endpoint and meta["ready"] == 1, meta
+                assert meta["snapshot_sequence"] > 0 and 0 <= int(time.monotonic()*1000)-meta["committed_monotonic_ms"] <= 5000
+                expected_role = role if runtime_path == root / "runtime.db" else "execution"
+                assert meta["role"] == expected_role, meta
+                scopes = {row[0] for row in connection.execute("SELECT DISTINCT scope FROM worker_runtime")}
+                assert scopes == ({"cluster", "local"} if expected_role == "combined" else
+                                  ({"cluster"} if expected_role == "control" else {"local"})), scopes
         for index, current_endpoint in enumerate(platform_endpoints):
             for (package, descriptor), port in zip(fixtures, plugin_ports[index]):
                 command = [str(model), f"--model_dir={package}", f"--plugin_db={database}",
@@ -232,10 +259,20 @@ def run(args, root):
 
                 def plugin_registered():
                     with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
-                        row = connection.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE worker_endpoint=? "
+                        row = connection.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE scope='cluster' AND worker_endpoint=? "
                                                  "AND plugin_endpoint=? AND plugin_id=?",
                                                  (current_endpoint, f"127.0.0.1:{port}", descriptor["plugin_id"])).fetchone()
                         if row is None:
+                            return False
+                    expected_identity = identities[descriptor["plugin_id"] + str(index)]
+                    if row[0] != expected_identity:
+                        return False
+                    _, runtime_path, _ = platform_processes[current_endpoint]
+                    with sqlite3.connect(runtime_path.as_uri() + "?mode=ro", uri=True) as connection:
+                        local = connection.execute("SELECT plugin_instance_id FROM plugin_runtime "
+                                                   "WHERE scope='local' AND plugin_instance_id=?",
+                                                   (expected_identity,)).fetchone()
+                        if local is None:
                             return False
                     return request(base, "/api/dcp/v4/plugins/" + descriptor["plugin_id"])[0] == 200
 
@@ -243,7 +280,7 @@ def run(args, root):
 
         def discovered():
             with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
-                count = connection.execute("SELECT count(*) FROM plugin_runtime").fetchone()[0]
+                count = connection.execute("SELECT count(*) FROM plugin_runtime WHERE scope='cluster'").fetchone()[0]
                 if count != len(fixtures) * len(platform_endpoints): return False
             status, _, body = request(base, "/api/dcp/v4/plugins")
             assert status == 200, (status, body)
@@ -295,8 +332,8 @@ def run(args, root):
                 def only_candidate():
                     with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
                         rows = connection.execute("SELECT p.worker_endpoint,p.plugin_instance_id FROM plugin_runtime p "
-                            "JOIN worker_runtime w ON p.worker_endpoint=w.worker_endpoint "
-                            "WHERE p.plugin_id=? AND w.status='ONLINE'",
+                            "JOIN worker_runtime w ON p.scope=w.scope AND p.worker_endpoint=w.worker_endpoint "
+                            "WHERE p.scope='cluster' AND p.plugin_id=? AND w.status='ONLINE'",
                             (fixtures[0][1]["plugin_id"],)).fetchall()
                         return rows[0] if len(rows) == 1 and rows[0][0] != platform_endpoints[excluded] else None
 
@@ -314,8 +351,8 @@ def run(args, root):
                 def both_candidates():
                     with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
                         return connection.execute("SELECT count(DISTINCT p.worker_endpoint) FROM plugin_runtime p "
-                            "JOIN worker_runtime w ON p.worker_endpoint=w.worker_endpoint "
-                            "WHERE p.plugin_id=? AND w.status='ONLINE'",
+                            "JOIN worker_runtime w ON p.scope=w.scope AND p.worker_endpoint=w.worker_endpoint "
+                            "WHERE p.scope='cluster' AND p.plugin_id=? AND w.status='ONLINE'",
                             (fixtures[0][1]["plugin_id"],)).fetchone()[0] == len(platform_endpoints)
 
                 wait_until(both_candidates, time.monotonic() + args.timeout, processes)
@@ -369,7 +406,7 @@ def main():
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build/debug")
     parser.add_argument("--platform-bin", type=Path, help="验证安装后的唯一 Platform 程序")
     parser.add_argument("--model-bin", type=Path, help="验证安装后的 Model 程序")
-    parser.add_argument("--mode", choices=("combined", "separated"), default="combined")
+    parser.add_argument("--mode", choices=("combined", "separated", "combined_remote"), default="combined")
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--port", type=int)
     parser.add_argument("--timeout", type=float, default=30)

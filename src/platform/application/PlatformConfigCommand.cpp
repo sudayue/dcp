@@ -125,6 +125,7 @@ bool RunPlatformConfigCommand(const PlatformConfigCommand& command, std::ostream
         ValidatePlatformOptions(options);
         if (command.mode == PlatformCommandMode::kDescribe) {
             output << nlohmann::json{{"role", RoleName(options.role)}, {"rpc_endpoint", options.rpcEndpoint},
+                                    {"projection_path", std::filesystem::absolute(options.projection.dbPath).lexically_normal().string()},
                                     {"http_port", options.httpPort}, {"control_endpoint", options.controlEndpoint}}
                           .dump()
                    << '\n';

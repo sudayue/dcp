@@ -16,8 +16,9 @@
 inspect/verify 及声学的 describe_config 由具体 Main 提供，公共服务启动归 PluginProcessMain。
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
 日志路径和诊断配置一起由 PluginProcessOptions 交付，RunPluginProcess 不再单独接收日志路径。
-正式部署的独立看门狗通过 DCP_READY_FD 观察本次启动。宿主服务启动完成，且连接 Platform 的
-RegistrationSession 首次登记成功后才发送 READY；等待绑定当前代次，最多 60 秒并响应停止。
+正式部署的独立看门狗为每次实际 spawn 生成 DCP_INSTANCE_ID，公共入口在启动线程前读取、校验并清除环境。
+App 只在第一次启动尝试消费该 UUID；缺省和后续代次生成新身份。宿主异步维护 RegistrationSession，
+不再向父进程发送 READY；watchdog 从执行节点本机投影的 local 范围确认本次插件 UUID 与所属 Platform UUID。
 未设置该变量时保留原生入口原有的异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
 执行整代停止，不把就绪通知失败当作算法或通信已经退出。
 实例 YAML 只描述身份、端点、数据/日志位置、算法线程预算和开放操作；logging.level/console 可选择诊断输出。
@@ -82,7 +83,7 @@ PluginHostApp 串行协调每次启动/停止尝试，PluginHostGeneration 完�
 Generation 直接拥有 TaskInvocationClient 与 RegistrationSession，明确业务准入、报告及登记的不同停止阶段。
 PluginTaskEndpoint 一次接纳监听配置，拥有 Delivery、RPC 和 Server；只有监听和确认线程都可用才进入 Ready，
 部分启动失败继续保留已建立的服务，直到本代实际收尾。
-先使任务服务 Ready，再开始登记；进程 READY 观察本代登记会话，不复用旧代结果。
+先使任务服务 Ready，再开始登记；本机 PluginDirectory 接受本次 UUID 后，其快照由 Platform 投影供启动确认。
 
 先关闭准入与来源，排空执行、请求及报告，再排空 Plugin 自有资源、结果确认和出站通信，最后停止登记与 Server。
 失败保留整代、拒绝重启，重复停止不延长首次期限；析构未排空时在组件析构之前失败退出。

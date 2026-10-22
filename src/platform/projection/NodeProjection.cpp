@@ -74,7 +74,7 @@ void NodeProjection::Run()
         bool succeeded = false;
         try {
             const auto snapshot = m_capture();
-            succeeded = m_database.ReconcileNodes(snapshot);
+            succeeded = m_database.ReconcileNodes(snapshot.cluster, snapshot.local);
         } catch (const std::exception& error) {
             WARNLOG("Worker 运维对账异常：%s", error.what());
         } catch (...) {

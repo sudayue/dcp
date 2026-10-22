@@ -12,13 +12,6 @@ namespace dcp {
 namespace {
 constexpr std::size_t kMaxConcurrentTransfers = 4;
 
-RuntimeDb& InitializeProjection(RuntimeDb& database)
-{
-    if (database.Initialize(static_cast<int>(getpid())) == RuntimeDbInitResult::kOwnerConflict) {
-        throw std::runtime_error("Platform 投影目录已有活跃 owner");
-    }
-    return database;
-}
 JobServiceOptions MakeJobOptions(const PlatformOptions& options)
 {
     auto jobs = options.dispatch;
@@ -37,8 +30,6 @@ ControlRuntime::ControlRuntime(
           NodeProbeClientOptions{options.nodeRpc.connectTimeout, static_cast<int>(options.nodeRpc.probeTimeout.count())}
       )
     , m_nodes(options.nodes)
-    , m_database(options.projection)
-    , m_projection([nodes = &m_nodes] { return nodes->CaptureSnapshot(); }, InitializeProjection(m_database))
     , m_publication(
           m_nodes,
           TaskPublicationOptions{
@@ -72,8 +63,7 @@ ControlRuntime::ControlRuntime(
                                          execution_contract::ExecutionCode reason
                                      ) { return publication->Cancel(target, taskId, reason); });
     m_nodes.ConfigureNotifications(
-        [publication = &m_publication](const NodeSessionIdentity& session) { publication->RetireNode(session); },
-        [projection = &m_projection] { projection->Changed(); }
+        [publication = &m_publication](const NodeSessionIdentity& session) { publication->RetireNode(session); }, {}
     );
     m_nodes.SetCapacityChanged([tasks = &m_coordinator, jobs = &m_dispatcher] {
         tasks->NotifyCapacityChanged();
@@ -105,8 +95,6 @@ HttpGatewayQueries ControlRuntime::MakeQueries(HttpGatewayQueries queries)
     if (m_local) {
         queries.delivery = m_local->deliverySnapshot;
     }
-    queries.projectionAvailable = [projection = &m_projection] { return projection->IsAvailable(); };
-    queries.projectionConverged = [projection = &m_projection] { return projection->IsConverged(); };
     return queries;
 }
 TaskRpcHandlers ControlRuntime::SharedTaskHandlers() noexcept
@@ -122,7 +110,6 @@ void ControlRuntime::RegisterServices(brpc::Server& server, bool registerSharedT
 }
 void ControlRuntime::Start()
 {
-    m_projection.Start();
     if (!m_nodes.Start() || !m_dispatcher.Start()) {
         throw std::runtime_error("Platform 控制能力启动失败");
     }
@@ -136,11 +123,9 @@ void ControlRuntime::StartHttp(int port)
 void ControlRuntime::SetReady()
 {
     m_http.SetReady(true);
-    m_database.SetReady(true);
 }
 void ControlRuntime::CloseAdmissions()
 {
-    m_database.SetReady(false);
     m_http.SetReady(false);
     m_http.Stop();
     m_dispatcher.Close();
@@ -173,8 +158,6 @@ void ControlRuntime::StopServices()
     m_nodes.Stop();
     m_nodes.SetCapacityChanged({});
     m_nodes.ConfigureNotifications({}, {});
-    m_projection.Stop();
-    m_database.Close();
 }
 ExecutionControlPorts ControlRuntime::MakeLocalExecutionPorts()
 {
@@ -218,5 +201,16 @@ bool ControlRuntime::IsNodeRegistered(const std::string& endpoint) const
 std::uint64_t ControlRuntime::LocalDispatchCount() const
 {
     return m_publication.LocalDispatchCount();
+}
+std::vector<NodeSnapshot> ControlRuntime::CaptureSnapshot() const
+{
+    return m_nodes.CaptureSnapshot();
+}
+void ControlRuntime::ConfigureProjection(std::function<void()> changed)
+{
+    m_nodes.ConfigureNotifications(
+        [publication = &m_publication](const NodeSessionIdentity& session) { publication->RetireNode(session); },
+        std::move(changed)
+    );
 }
 }  // namespace dcp

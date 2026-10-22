@@ -8,6 +8,9 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import tempfile
+import sqlite3
+import time
+from contextlib import closing
 
 STATE_FILE = ".dcp-installation.json"
 COMPONENTS = {"platform", "acoustic", "model"}
@@ -110,6 +113,7 @@ class ProcessRecord:
     start_ticks: str
     executable: str
     name: str = ""
+    instance_id: str = ""
 
     @classmethod
     def read(cls, path):
@@ -120,7 +124,10 @@ class ProcessRecord:
             executable = value["executable"]
             if pid <= 0 or not ticks.isdecimal() or not isinstance(executable, str) or not executable:
                 return None
-            return cls(pid, ticks, executable, value.get("name", ""))
+            identity = value.get("instance_id", "")
+            if not isinstance(identity, str) or (identity and not valid_instance_id(identity)):
+                return None
+            return cls(pid, ticks, executable, value.get("name", ""), identity)
         except (OSError, ValueError, TypeError, KeyError):
             return None
 
@@ -136,8 +143,11 @@ class ProcessRecord:
             return False
 
     def as_dict(self):
-        return {"pid": self.pid, "start_ticks": self.start_ticks,
-                "executable": self.executable, "name": self.name}
+        value = {"pid": self.pid, "start_ticks": self.start_ticks,
+                 "executable": self.executable, "name": self.name}
+        if self.instance_id:
+            value["instance_id"] = self.instance_id
+        return value
 
 
 @contextmanager
@@ -206,3 +216,88 @@ def instance_name(name):
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) is None:
         raise ValueError("实例名只能包含字母、数字、点、下划线和连字符")
     return name
+
+
+def valid_instance_id(value):
+    return isinstance(value, str) and re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", value) is not None
+
+
+def runtime_snapshot(prefix, database=None, *, current_only=False):
+    """只读事务取得同一投影快照；历史格式只用于展示，不能证明启动成功。
+
+    startup 传入原生描述的确定路径，不搜索旧路径。单调时间与 Linux CLOCK_MONOTONIC 同源。
+    """
+    prefix = Path(prefix).resolve()
+    path = Path(database) if database is not None else prefix / "data/platform_runtime_v13.db"
+    path = path.resolve()
+    if database is None and not current_only and not path.is_file():
+        for version in (12, 11, 10):
+            candidate = prefix / f"data/platform_runtime_v{version}.db"
+            if candidate.is_file():
+                path = candidate
+                break
+    result = {"path": str(path), "state": "missing", "version": None, "historical": False,
+              "fresh": False, "meta": {}, "nodes": [], "plugins": []}
+    if not path.is_file():
+        return result
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only=ON")
+            connection.execute("BEGIN")
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            result["version"] = version
+            if version not in ((13,) if current_only else (10, 11, 12, 13)):
+                raise ValueError("运维投影格式不匹配，需要格式 13" if current_only else "不支持的运维投影格式")
+            meta_row = connection.execute("SELECT * FROM runtime_meta WHERE singleton=1").fetchone()
+            if meta_row is None or meta_row["projection_kind"] != f"dcp.platform.runtime.v{version}":
+                raise ValueError("运维投影受管标记不匹配")
+            meta = dict(meta_row)
+            rows = [dict(row) for row in connection.execute(
+                "SELECT * FROM plugin_runtime ORDER BY plugin_id,version,worker_endpoint")]
+            for row in rows:
+                if version == 13:
+                    row["operations"] = [dict(operation) for operation in connection.execute(
+                        "SELECT * FROM operation_runtime WHERE scope=? AND plugin_instance_id=? ORDER BY operation",
+                        (row["scope"], row["plugin_instance_id"]))]
+                else:
+                    row["operations"] = [dict(operation) for operation in connection.execute(
+                        "SELECT * FROM operation_runtime WHERE plugin_instance_id=? ORDER BY operation",
+                        (row["plugin_instance_id"],))]
+                if version == 10:
+                    row["enabled_operations"] = json.loads(row.pop("enabled_operations_json"))
+                    # v10 的 max_running 是发布上限，实际并发未被旧投影保存。
+                    for old, current in (
+                        ("max_running", "published_max_active_executions"),
+                        ("max_queued", "published_max_queued_tasks"),
+                        ("max_queued_bytes", "published_max_queued_input_bytes"),
+                        ("max_input_bytes", "published_max_input_bytes"),
+                        ("max_result_bytes", "published_max_result_bytes"),
+                    ):
+                        row[current] = row.get(old)
+                    row["effective_max_active_executions"] = None
+                    row["effective_max_live_sessions"] = row.get("max_live_sessions")
+                    row["effective_max_queued_tasks"] = None
+                    row["effective_max_queued_input_bytes"] = None
+                else:
+                    row["enabled_operations"] = [
+                        {"operation": operation["operation"],
+                         "max_input_bytes": operation["max_input_bytes"],
+                         "max_result_bytes": operation["max_result_bytes"]}
+                        for operation in row["operations"] if operation["enabled"]
+                    ]
+            nodes = [dict(row) for row in connection.execute("SELECT * FROM worker_runtime")] if version == 13 else []
+        historical = version != 13
+        fresh = False
+        if not historical:
+            age_ms = time.monotonic_ns() // 1_000_000 - meta["committed_monotonic_ms"]
+            fresh = meta["snapshot_sequence"] > 0 and 0 <= age_ms <= 5000
+            node_sessions = {(node["scope"], node["worker_endpoint"]): node["worker_instance_id"] for node in nodes}
+            for row in rows:
+                row["worker_instance_id"] = node_sessions.get((row["scope"], row["worker_endpoint"]))
+        state = "historical" if historical else ("available" if fresh else "stale")
+        result.update(state=state, historical=historical, fresh=fresh, meta=meta, nodes=nodes, plugins=rows)
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as error:
+        result["state"] = "unavailable: " + str(error)
+    return result

@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "infra/config/YamlReader.h"
+#include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 
 namespace dcp::plugin {
@@ -45,6 +46,9 @@ PluginProcessOptions ReadPluginProcessOptions(
 
 void ValidatePluginProcessOptions(const PluginProcessOptions& options)
 {
+    if (options.initialInstanceId && !IsValidUuid(*options.initialInstanceId)) {
+        throw std::invalid_argument("初始实例身份必须是规范化小写 UUID v4");
+    }
     constexpr bool kAllowWildcardListenAddress = true;
     net::RequireFixed("plugin.listen_endpoint", options.listenEndpoint, kAllowWildcardListenAddress);
     net::RequireFixed("plugin.advertise_endpoint", options.advertiseEndpoint);

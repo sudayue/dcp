@@ -45,10 +45,6 @@ public:
 
     /** @brief 启动、失败回滚且幂等；停止正在进行时返回失败，成功时清空 error。 */
     bool Start(std::string& error);
-    /** @brief 有界观察本代监听和登记就绪；中断查询须有界返回，在锁外执行，不能重入 Start/Stop。
-     * 停止会中断观察并等待其借用结束，普通 Start 仍保留异步登记语义。
-     */
-    bool WaitForReady(std::chrono::steady_clock::time_point deadline, std::function<bool()> interrupted = {});
     /** @brief 关闭接纳并排空 RPC/算法；回调不得调用本方法或销毁 App，排空失败后拒绝重启。 */
     bool Stop();
     /** @brief 等待进程退出请求或运行时故障，不持有生命周期锁。 */
@@ -80,7 +76,6 @@ private:
     std::condition_variable m_condition;
     State m_state = State::kStopped;
     bool m_cleanupSucceeded = true;
-    std::size_t m_readinessWaiters = 0;
     std::shared_ptr<Transition> m_transition;
     std::shared_ptr<Transition> m_stopTransition;
     std::shared_ptr<PluginShutdown> m_shutdown = std::make_shared<PluginShutdown>();

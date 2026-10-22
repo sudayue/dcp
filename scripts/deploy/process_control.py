@@ -3,7 +3,7 @@
 
 import argparse
 import asyncio
-from contextlib import closing, redirect_stdout
+from contextlib import redirect_stdout
 from dataclasses import dataclass
 import errno
 import json
@@ -22,7 +22,7 @@ import unicodedata
 from component_manager import import_model, install_component, uninstall, uninstall_bundle
 from deployment_state import (
     CONFIG_TEMPLATE_NAMES, ProcessRecord, ProcessTarget, alive_record, instance_name, lifecycle_lock, load_state,
-    manifests, safe_path, save_state,
+    manifests, safe_path, save_state, runtime_snapshot,
 )
 from plugin_registry import RegistryError, valid_id
 from watchdog import Watchdog, WatchdogError, request
@@ -94,57 +94,29 @@ def positive_seconds(text):
 
 
 def runtime_rows(prefix, database):
-    path = database if database else prefix / "data/platform_runtime_v12.db"
-    if database is None and not path.is_file():
-        path = prefix / "data/platform_runtime_v11.db"
-    if database is None and not path.is_file():
-        path = prefix / "data/platform_runtime_v10.db"
-    if not path.is_file():
-        return [], "missing"
+    snapshot = runtime_snapshot(prefix, database)
+    return snapshot["plugins"], snapshot["state"]
+
+
+def runtime_path(prefix, database=None):
+    if database is not None:
+        return database
+    if not (prefix / "bin/dcp_platform").is_file():
+        return None
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as connection:
-            connection.row_factory = sqlite3.Row
-            # plugin/operation 属于同一投影快照；WAL 写者可在多次 SELECT 之间提交新版本。
-            connection.execute("BEGIN")
-            version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (10, 11, 12):
-                return [], "unavailable: 运维投影 schema 必须为 10、11 或 12，旧库保持原样"
-            marker = connection.execute("SELECT projection_kind FROM runtime_meta WHERE singleton=1").fetchone()
-            if marker is None or marker[0] != "dcp.platform.runtime.v" + str(version):
-                return [], "unavailable: 运维投影受管标记不匹配"
-            rows = [dict(row) for row in connection.execute("SELECT * FROM plugin_runtime ORDER BY plugin_id,version,worker_endpoint")]
-            for row in rows:
-                row["operations"] = [dict(operation) for operation in connection.execute(
-                    "SELECT * FROM operation_runtime WHERE plugin_instance_id=? ORDER BY operation", (row["plugin_instance_id"],))]
-                if version == 10:
-                    row["enabled_operations"] = json.loads(row.pop("enabled_operations_json"))
-                    # v10 的 max_running 是发布上限，实际并发未被旧投影保存。
-                    for old, current in (
-                        ("max_running", "published_max_active_executions"),
-                        ("max_queued", "published_max_queued_tasks"),
-                        ("max_queued_bytes", "published_max_queued_input_bytes"),
-                        ("max_input_bytes", "published_max_input_bytes"),
-                        ("max_result_bytes", "published_max_result_bytes"),
-                    ):
-                        row[current] = row.get(old)
-                    row["effective_max_active_executions"] = None
-                    row["effective_max_live_sessions"] = row.get("max_live_sessions")
-                    row["effective_max_queued_tasks"] = None
-                    row["effective_max_queued_input_bytes"] = None
-                else:
-                    row["enabled_operations"] = [
-                        {"operation": operation["operation"],
-                         "max_input_bytes": operation["max_input_bytes"],
-                         "max_result_bytes": operation["max_result_bytes"]}
-                        for operation in row["operations"] if operation["enabled"]
-                    ]
-        return rows, "available"
-    except (sqlite3.Error, ValueError) as error:
-        return [], "unavailable: " + str(error)
+        described = platform_description(prefix).get("projection_path")
+        if described:
+            path = Path(described)
+            return path if path.is_absolute() else prefix / path
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
+    return None
 
 
-def status(prefix, kind, name, database=None):
-    rows, projection = runtime_rows(prefix, database)
+def status(prefix, kind, name, database=None, snapshot=None):
+    if snapshot is None:
+        snapshot = runtime_snapshot(prefix, runtime_path(prefix, database))
+    rows, projection = snapshot["plugins"], snapshot["state"]
     output = []
     requests = []
     if kind in {"all", "platform"} and (prefix / "bin/dcp_platform").is_file():
@@ -162,14 +134,18 @@ def status(prefix, kind, name, database=None):
             value = current_record.as_dict() if current_record is not None and current_record.is_managed() else None
             item = {"instance_name": description["instance_name"], "program": selected_target.program.name,
                     "status": "running" if value else "stopped", "pid": value["pid"] if value else None,
+                    "instance_id": value.get("instance_id") if value else None,
                     "config": str(selected_target.config_path),
                     "endpoint": description["endpoint"], "platform_endpoint": description["platform_endpoint"],
                     "projection": projection}
             # 运维投影按实例端点和名称展示；本地进程状态和非权威目录信息分别展示。
             item["releases"] = [row for row in rows if
+                row.get("scope", "local") == "local" and
                 row["worker_endpoint"] == description["platform_endpoint"] and
                 row["plugin_endpoint"] == description["endpoint"] and
-                row["instance_name"] == description["instance_name"]] if key == "plugin" else []
+                row["instance_name"] == description["instance_name"] and
+                (not value or not value.get("instance_id") or
+                 row["plugin_instance_id"] == value["instance_id"])] if key == "plugin" else []
             output.append(item)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             output.append({"instance_name": current or key, "status": "configuration_error", "error": str(error)})
@@ -273,6 +249,7 @@ def watchdog_command(prefix, action):
         environment = dict(os.environ)
         environment.pop("NOTIFY_SOCKET", None)
         environment.pop("DCP_READY_FD", None)
+        environment.pop("DCP_INSTANCE_ID", None)
         with (prefix / "log/watchdog.console.log").open("ab") as output:
             process = subprocess.Popen([str(program), "watchdog", "run"], cwd=prefix, stdin=subprocess.DEVNULL, stdout=output,
                                        stderr=subprocess.STDOUT, env=environment, start_new_session=True)
@@ -581,16 +558,19 @@ def run_cli(arguments, display=None):
         return result
     if arguments.action == "status":
         current = online_status(prefix)
+        snapshot = runtime_snapshot(prefix, runtime_path(prefix, arguments.runtime_db))
+        processes = status(prefix, arguments.kind, arguments.name, arguments.runtime_db, snapshot)
         if display is not None:
             display["online"] = current is not None
         if current is None:
-            return {"watchdog": watchdog_status(prefix), "processes": status(
-                prefix, arguments.kind, arguments.name, arguments.runtime_db), "plugins": plugin_list(prefix)}
+            return {"watchdog": watchdog_status(prefix), "processes": processes, "plugins": plugin_list(prefix),
+                    "runtime": snapshot}
         if arguments.kind not in {"all", "plugins"}:
             current = dict(current)
             current["children"] = [item for item in current["children"] if item["kind"] == arguments.kind
                                    and (not arguments.name or item["instance_name"] == arguments.name)]
-        return {"watchdog": current, "plugins": plugin_list(prefix, current)}
+        return {"watchdog": current, "processes": processes, "plugins": plugin_list(prefix, current),
+                "runtime": snapshot}
     values = {key: value for key, value in vars(arguments).items()
               if key not in {"prefix", "action", "operation", "format", "verbose", "foreground"} and value is not None}
     if "source" in values:
@@ -730,7 +710,10 @@ def display_instances(arguments, result):
     for item in result.get("processes", []):
         name = item["instance_name"]
         previous = rows.get(name)
-        attributes = {**(previous.attributes if previous is not None else {}), **item, "phase": item.get("status")}
+        attributes = {**(previous.attributes if previous is not None else {}), **item}
+        attributes["process_status"] = item.get("status")
+        if previous is None or previous.attributes.get("phase", "unknown") == "unknown":
+            attributes["phase"] = item.get("status")
         process_kind = "platform" if name == "platform" else "plugin"
         # 离线 PID 可确定进程事实，不能提供监督器的启动额度。
         attributes["kind"] = process_kind
@@ -847,6 +830,24 @@ def render_result(arguments, result, display, instances):
             lines.extend(["项目期望运行：" + yes_no(runtime.get("desired_running")),
                           "启用实例：" + cell_text("、".join(runtime.get("enabled_instances", [])))])
         lines.extend(["", instance_table(rows, details)])
+        projection = result.get("runtime")
+        if action == "status" and projection is not None:
+            lines.extend(["", "运行投影：" + cell_text(projection["state"]),
+                          "投影文件：" + cell_text(projection["path"])])
+            meta = projection.get("meta", {})
+            if meta:
+                lines.append("Platform 实例：" + cell_text(meta.get("owner_instance_id")))
+                lines.append("Platform 启动完成：" + yes_no(meta.get("ready") == 1))
+            nodes = projection.get("nodes", [])
+            if nodes:
+                lines.extend(["", render_table(["范围", "节点", "状态", "节点实例"], [
+                    [row["scope"], row["worker_endpoint"], row["status"], row["worker_instance_id"]]
+                    for row in nodes])])
+            releases = projection.get("plugins", [])
+            if releases:
+                lines.extend(["", render_table(["范围", "节点", "实例名", "插件 ID", "版本", "登记实例"], [
+                    [row.get("scope", "历史"), row["worker_endpoint"], row.get("instance_name"),
+                     row["plugin_id"], row["version"], row["plugin_instance_id"]] for row in releases])])
         if action == "status" and arguments.kind == "all":
             for component in result.get("plugins", {}).get("components", []):
                 if component.get("message"):

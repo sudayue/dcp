@@ -10,7 +10,7 @@
 #include "PlatformConfigCommand.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/LogConfig.h"
-#include "infra/process/StartupReadiness.h"
+#include "infra/process/StartupIdentity.h"
 
 int main(int argc, char* argv[])
 {
@@ -20,10 +20,10 @@ int main(int argc, char* argv[])
         if (dcp::RunPlatformConfigCommand(command, std::cout)) {
             return 0;
         }
-        dcp::process::StartupReadiness readiness;
         const auto& path = command.configPath;
         const dcp::YamlReader reader(path);
         auto options = dcp::LoadPlatformOptions(reader);
+        options.initialInstanceId = dcp::process::TakeInitialInstanceId();
         const auto logging = dcp::log::LoadLogConfig(reader);
         const auto logFile = options.logFile;
         dcp::PlatformApp app(std::move(options));
@@ -32,9 +32,6 @@ int main(int argc, char* argv[])
         if (!app.Start(error)) {
             std::cerr << "Platform 启动失败：" << error << '\n';
             return 1;
-        }
-        if (!brpc::IsAskedToQuit()) {
-            readiness.Notify();
         }
         if (!app.RunUntilAskedToQuit()) {
             std::cerr << "Platform停止期限内仍未实际排空，进程以失败状态退出\n";

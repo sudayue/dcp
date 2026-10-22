@@ -63,12 +63,17 @@ public:
     std::size_t PluginChannelCount() const;
     std::vector<execution_contract::ExecutionState> ExecutionStates() const;
     TaskInvocationClient& ChildProxy();
+    /** @brief 直接捕获本机存活插件，不等待节点报告被控制端接收。 */
+    NodeSnapshot CaptureSnapshot();
+    /** @brief 启动前绑定运维变化通知，回调寿命覆盖插件目录停止。 */
+    void ConfigureProjection(std::function<void()> changed);
 
 private:
     struct RemoteControl;
     PluginServiceOptions MakeServiceOptions();
     void ConfigureControl(ExecutionControlPorts ports);
 
+    std::function<void()> m_projectionChanged;
     const std::string m_instanceId;
     const NodeSessionOptions m_sessionOptions;
     const std::size_t m_maxInputSize;

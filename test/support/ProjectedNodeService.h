@@ -21,7 +21,9 @@ public:
             }
         };
         m_nodes = std::make_unique<NodeService>(std::move(options));
-        m_projection = std::make_unique<NodeProjection>([this] { return m_nodes->CaptureSnapshot(); }, database);
+        m_projection = std::make_unique<NodeProjection>(
+            [this] { return RuntimeSnapshot{m_nodes->CaptureSnapshot(), std::nullopt}; }, database
+        );
         m_projection->Start();
     }
     ~ProjectedNodeService()

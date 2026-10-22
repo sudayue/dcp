@@ -8,7 +8,7 @@
 环境准备、观测修正、来源回退和最终业务合成仍由原 CalTL/Scjs 负责。
 本轮实施范围是协议、固定外部原核和 DCP 插件，Global 调用端后续接入；当前验证证据见
 [实施记录](prepared-field-implementation.md) 与 [verification.md](verification.md)，不复用历史通过结论。
-静态身份库采用格式 12，受管运维投影采用格式 12，操作定义不再区分可见性，默认路径为 data/platform_runtime_v12.db。
+静态身份库采用格式 12，受管运维投影采用格式 13，操作定义不再区分可见性，默认路径为 data/platform_runtime_v13.db。
 发布使用一个全量运行包。格式 4 根索引独占构建信息及完整文件摘要、权限、相对链接；格式 2 的
 platform/acoustic/model 清单仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
 安装器兼容旧格式 2/3 的全量包。框架正文位于 bin/lib/tools/conf/share，共用工具和运行依赖只保存一份，
@@ -115,7 +115,7 @@ InvokeChildStream 先经本机验证当前任务绑定和插件 token；combined
 惰性 Call、本地结果槽与最终流式提交已经接线，HTTP v4 支持整树取消。
 声学只公开操作 calculate，原物理 JSON 输入、BTL1 完整 TL 输出。
 原核在具体 acoustic 进程中通过固定外部源码构建，Platform 和通用插件框架不链接它。
-插件执行进度及格式 12 实例/操作投影继续使用通用合同，投影扩展 binary 编码。
+插件执行进度及格式 13 实例/操作投影继续使用通用合同，投影扩展 binary 编码。
 前置功能迁移的历史证据见 [实施记录](remediation/platform-4.0-functional.md)，本轮完成情况见统一计划和验证记录。
 
 ExecutionRequest 的 inputData 和 ExecutionSuccess 的 resultData 是拥有型 std::string，编码分别保存于
@@ -439,8 +439,9 @@ FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方�
   resources/db/plugin_catalog.sql 预置全部 14 条 Model 身份；开发生成器只读取显式目录资料的身份字段，
   --check 核对 SQL 一致性，构建与部署只执行 Schema/catalog SQL。Model 导入不写库。
   Model 版本来自实际包，Builtin 版本来自程序编译合同；版本和实例启用策略由实时广告提供。
-- 控制/执行实时目录在内存中拥有状态。platform_runtime_v12.db 仅为格式 12 单向运维投影。
-- NodeProjection 消费 NodeService 的完整拥有型快照；使用变化合并、后台 SQLite 对账及每秒检查，失败退避重试，缺失会话转为离线。NodeService 不引用数据库或投影实现，控制/执行应答不等待 SQLite。连接可用与投影已收敛分别通过指标报告。运维投影故障不回滚注册、路由或计算。独占 owner 冲突须在写入前拒绝第二个控制实例。
+- 控制/执行实时目录在内存中拥有状态。platform_runtime_v13.db 仅为格式 13 单向运维投影。
+- PlatformGeneration 每代持有一个数据库和一个投影线程，三角色均写本机格式 13 投影。control 保存 cluster，execution 保存 local，combined 保存两个范围。local 取自 PluginDirectory，cluster 取自控制端接受的节点报告。scope 进入节点、插件、操作主外键。
+- NodeProjection 合并变化、每秒重读并提交完整快照。元数据、节点、插件和操作在同一事务内发布，推进提交序号、UTC 和本机单调时间。初始化 ready=0，全部角色启动阶段完成后才随完整快照发布 ready=1。停止先撤销 ready，停止投影线程后才释放所借用的目录。投影故障不回滚注册、路由或计算；owner 冲突拒绝第二个使用同一投影路径的 Platform 实例。
 - application 装配业务服务与通信；状态目标管理同步和生命周期，协议目标负责边界转换，值目标保持无状态。
 - 公共合同和业务值目标不拥有锁、线程、后台任务，不依赖 brpc/bthread/butil、protobuf 或上层组件。
 - 公共 Proto 归 contracts/protocol，平台内部 Proto 归所属业务，使用同一 DcpProto.cmake 规则且每个文件只生成一次；protobuf 类型停留在协议适配层。api/protocol 的空消息仅用于 brpc HTTP 服务注册，不是北向业务正文合同。声学业务 BTL1 codec 只使用 STL。
@@ -505,8 +506,17 @@ CLI 区分监督器在线、项目运行、实例启用与实际执行，离线�
 stopped、0、false 原样保留。JSON 与表格逐字段消费同一事实，PID 诊断不能补造监督器预算。
 安装意图与 PID 记录保留各自格式和生命周期，归并共享代码不合并持久化状态。
 看门狗持有真实子进程句柄，先启动 Platform，
-原生就绪管道确认正式启动完成后，再并发启动角色允许的启用实例；连接平台的插件就绪还要求首次登记成功。
+读取本机运行投影确认本次 Platform 实例启动完成后，再并发启动角色允许的启用实例；
+插件启动确认读取 local 范围的本次插件 UUID、所属 Platform UUID、端点和实例名。
 就绪绑定本次启动代次，单阶段 60 秒、项目首次启动总期限 120 秒；只有实际就绪后才向 systemd 发送 READY。
+
+每次实际服务 spawn 前，watchdog 生成 UUID v4 并通过 DCP_INSTANCE_ID 交付；原生入口校验并清除环境，
+App 只在第一次启动尝试消费该身份。inspect/verify/describe 不分配服务身份，同进程重启生成新 UUID。
+PID 记录另外保留该 UUID，并继续以 PID/start_ticks/executable 证明本次进程所有权。
+启动确认不再使用 READY 管道；唯一保留的 READY=1 是 watchdog 向 systemd 的项目就绪通知。
+确认读取固定配置路径的格式 13 本机投影：匹配 owner PID、Platform UUID、角色、节点端点和 ready=1，
+插件匹配 local 范围的本次 UUID 与所属 Platform UUID。只接受最近 5 秒的单调提交时间；100ms 采样共用只读事务，
+缺失、忙碌、旧身份或陈旧数据重试到期限；失败回收本次持有的进程，不将旧记录解释为成功。
 
 看门狗在单事件循环中拥有进程状态，维护命令串行，退出和计时事件独立推进。`dcpctl` 经安装根受权限保护的
 Unix socket 请求，不直接启动算法，不持文件事务锁等待 IPC。每个进程异常退出后间隔 3 秒，300 秒内包括
@@ -548,11 +558,12 @@ KillMode=mixed，启动/停止外层期限分别 150/90 秒；看门狗自身也
 最终残留进程由 systemd 对本服务 cgroup 收敛；manual 模式没有 systemd 对看门狗自身的恢复和最终回收。
 
 PlatformApp 只维护整代所有权、准入事实及并发 Start/Close/Stop 协调；PlatformGeneration 维护公共数据资源、
-RPC server 与跨能力绑定及排空顺序。ControlRuntime 完整拥有控制侧节点、任务协调、Job/结果、HTTP 和投影；
+RPC server 与跨能力绑定及排空顺序。PlatformGeneration 另外唯一拥有 RuntimeDb 和 NodeProjection，三种角色均写本机投影。
+ControlRuntime 完整拥有控制侧节点、任务协调、Job/结果和 HTTP；
 ExecutionRuntime 完整拥有插件目录/客户端、本机执行及节点会话，execution 角色另拥有远端控制客户端和子调用代理。
-ControlRuntime直接拥有正式目录、投影、任务发布/协调、Job和HTTP组件；不建立五个纯转发Runtime包装。
+ControlRuntime直接拥有正式目录、任务发布/协调、Job和HTTP组件；不建立五个纯转发Runtime包装。
 所有通知接收者完整构造后才绑定；NodeService扫描运行时禁止更换目录通知。
-节点目录停止并清除容量通知后，才允许任务/Job/投影接收者释放；部分构造失败由 RAII 释放已建立的投影所有权。
+投影线程先停止并归还目录借用；节点目录停止并清除容量通知后，才允许任务/Job 接收者释放；部分构造失败由 RAII 释放已建立的投影所有权。
 MakeLocalExecutionPorts 在 control-only 返回回调前拒绝误用。能力对象留在 application 装配目标。PlatformGeneration 用 variant 拥有一个完整的
 control、execution 或 combined 角色；准备期间的空状态仅表示角色尚未构造完成。combined 直接组合执行与
 控制能力，双方通过完整LocalExecutionPorts/ExecutionControlPorts借用具体正式能力，不借整个对方Runtime。
@@ -566,14 +577,14 @@ Generation不解释protobuf字段；共享适配器仅借用生成服务接口�
 PlatformGeneration 首次停止冻结绝对期限，并拥有完整收尾线程。Job、任务树、执行、RPC/HTTP、会话和投影
 共用该期限；超期保留线程与借用组件，重试不刷新预算。App 启动、收尾及组件析构在生命周期锁外运行，
 并发等待者只读取所等待尝试的完成结果。
-所有本地/远端控制端口和登记会话均在节点/插件扫描、报告线程及监听启动前绑定，投影线程由控制能力显式启动。
+所有本地/远端控制端口和登记会话均在节点/插件扫描、报告线程及监听启动前绑定，投影线程在整代各角色启动完成后由 PlatformGeneration 显式启动。
 回调只借用具体服务或所属能力，稳定会话持续到插件通知源退出，不使用晚绑定 reportTarget。
 RPC server 在整代成员中晚声明，成功排空后先析构 Server，再释放被其借用的 RPC 服务对象。
 Close 撤销北向及本机执行准入；Drain 追加任务树、数据和代理准入关闭，不提前关闭最终退出报告通道。
 
 停止先撤销投影和HTTP ready、关闭HTTP/Job/执行准入并取消根树；先排空Job写入和NodeExecutionService，
 期间保留准确任务绑定状态报告与查询监听，随后停止RPC并等待RPC/HTTP尾部，停止远程或本地报告，
-再停止插件/节点目录，最后释放投影和组件。Stop失败保留组件与状态监听并拒绝重启，
+再停止插件/节点目录，最后释放组件；投影线程在排空开始时已停止。Stop失败保留组件与状态监听并拒绝重启，
 允许实际执行退出后重试；并发Stop按本次尝试完成事实等待，不以旧失败结果证明新尝试结束。
 NodeExecutionService的主动报告、轮询及传输退出共用事实合并与资源领取判定；原控制代次仍有效时，最终报告确认前保留记录。
 轮询先取得插件 Drained 时，节点分别保留上游接管和插件主动报告确认，直到两项均完成才删除记录；
@@ -666,7 +677,7 @@ HTTP 调用含排队、计算和正文传输，不称为纯网络耗时；不作
 - JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。
 - ExecutionRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
 
-HTTP 为 v4、平台及插件 RPC 为 v13，配置使用 platform_endpoint；静态身份格式 12、运维投影格式 12，Model ABI 保持。
+HTTP 为 v4、平台及插件 RPC 为 v13，配置使用 platform_endpoint；静态身份格式 12、运维投影格式 13，Model ABI 保持。
 
 声学物理选项与原核数值规则在受控 fastAfModel 副本维护，接收网格和 BTL1 结果边界由 FastAcoustic 维护。
 
@@ -762,7 +773,7 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 
 公共与平台内部 RPC 一并采用 v13，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
 声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 12 只由 plugin 保留加载侧 adapter、
-组合身份和外部包名；实际版本由包或程序提供。运维投影格式 12 保存实时实例、操作编码及发布/实际容量，默认使用 platform_runtime_v12.db。
+组合身份和外部包名；实际版本由包或程序提供。运维投影格式 13 保存实时实例、操作编码及发布/实际容量，默认使用 platform_runtime_v13.db。
 
 完整根调用由JobService::InvokeRoot维护；目录准备规则由NodeService/NodeDirectory负责：PrepareRoot 在同一同步边界和时间点
 选择最高在线发布、默认操作及支持输入的实例，并计算平台根结果所需存储预算。PreparedRootCall 保持同一冻结表和绝对期限，
@@ -841,7 +852,7 @@ HostGeneration 在创建运行资源前接纳完整实体合同并建立有效�
 展示名是至多 512 字节的可空运维元数据，允许控制字符；Proto/HTTP 保留该字段，JSON 转义、终端 cell_text 转义，
 不将展示值用于路由、路径或命令。静态身份库采用 Schema 12，Resolver 只读接纳当前格式。
 项目尚未上线，不维护历史静态库迁移；开发环境使用当前 Schema/catalog SQL 重新建库并按需登记自定义身份。
-运行投影为独立的 v12，新运维读取工具只读兼容 v10/v11/v12；instanceName 的部署定位规则保持。
+运行投影为独立的 v13，新运维读取工具只读兼容 v10/v11/v12/v13；instanceName 的部署定位规则保持。
 元数据阈值在 contracts 按字段含义集中；4096 分别限制节点报告实例、执行目录端点历史和已替换 UUID 历史，
 它们属于独立集合，不代表同一个在线实例容量，也不宣称当前数值已完成性能调优。
 
@@ -851,6 +862,6 @@ Platform 与 FastAcoustic 的公共/专属配置和日志使用同一个 YamlRea
 CLI 全局值只在输入边界读取，不再通过改写 FLAGS 隐含传递部署参数。Model 保持当前纯 CLI 入口。
 子流 SelectedOperation 的解码、原请求关联和候选合同生成共用 ExecutionCodec::ReadSelectedOperation；
 会话仍在阶段锁下复核后提交，准备合同不授予执行权，正文完整后才 Claim 同一任务。
-运维投影格式 12 仅在 operation_runtime 保存完整操作行，published/effective 容量分别命名；
-未报告的实际队列配置与禁用操作 IO 用 NULL 表示。新工具只读兼容 v10/v11/v12，旧 v10 的 max_running
+运维投影格式 13 仅在 operation_runtime 保存完整操作行，published/effective 容量分别命名；
+未报告的实际队列配置与禁用操作 IO 用 NULL 表示。新工具只读兼容 v10/v11/v12/v13，旧 v10 的 max_running
 保持发布含义，实际并发未知。插件/操作读取共用一个只读事务；投影从不反向控制调度。

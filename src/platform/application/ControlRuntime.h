@@ -15,8 +15,6 @@
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
-#include "projection/NodeProjection.h"
-#include "projection/RuntimeDb.h"
 #include "task/TaskControlRpc.h"
 #include "task/TaskCoordinator.h"
 #include "task/TaskPublication.h"
@@ -44,12 +42,16 @@ public:
     void DrainJobs();
     bool WaitTasksDrained(TaskTimePoint deadline);
     void JoinHttp();
-    /** @brief RPC、HTTP和最终报告排空后停止目录通知与投影。 */
+    /** @brief RPC、HTTP和最终报告排空后停止目录通知。 */
     void StopServices();
     /** @brief 仅用于 combined；control-only 在交付回调前抛出 logic_error。 */
     ExecutionControlPorts MakeLocalExecutionPorts();
     bool IsNodeRegistered(const std::string& endpoint) const;
     std::uint64_t LocalDispatchCount() const;
+    /** @brief 捕获控制端接受的节点及插件报告；不读取本机插件目录。 */
+    std::vector<NodeSnapshot> CaptureSnapshot() const;
+    /** @brief 启动前绑定运维变化通知，回调寿命覆盖节点目录停止。 */
+    void ConfigureProjection(std::function<void()> changed);
 
 private:
     NodeProbeFunction MakeProbePort();
@@ -59,8 +61,6 @@ private:
     // 声明顺序维持正式组件的借用寿命；通知在所有接收者构造后绑定。
     NodeProbeClient m_probe;
     NodeService m_nodes;
-    RuntimeDb m_database;
-    NodeProjection m_projection;
     TaskPublication m_publication;
     TaskCoordinator m_coordinator;
     JobResultStore m_results;

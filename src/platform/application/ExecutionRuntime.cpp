@@ -66,7 +66,12 @@ PluginServiceOptions ExecutionRuntime::MakeServiceOptions()
         m_controlChannels.Retire(removed.instance.rpcEndpoint, removed.instance.instanceId);
     };
     // 服务在控制绑定完成后才启动；会话地址固定，并持续到插件服务及其通知尾部结束。
-    service.pluginsChangedCallback = [this] { m_nodeSession->NotifyPluginsChanged(); };
+    service.pluginsChangedCallback = [this] {
+        m_nodeSession->NotifyPluginsChanged();
+        if (m_projectionChanged) {
+            m_projectionChanged();
+        }
+    };
     return service;
 }
 
@@ -279,5 +284,13 @@ TaskInvocationClient& ExecutionRuntime::ChildProxy()
         throw std::logic_error("当前节点没有子调用代理");
     }
     return m_remoteControl->tasks;
+}
+NodeSnapshot ExecutionRuntime::CaptureSnapshot()
+{
+    return {m_sessionOptions.session, 1, m_pluginService.InstanceAdvertisements(), true};
+}
+void ExecutionRuntime::ConfigureProjection(std::function<void()> changed)
+{
+    m_projectionChanged = std::move(changed);
 }
 }  // namespace dcp

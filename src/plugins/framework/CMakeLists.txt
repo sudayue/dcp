@@ -99,7 +99,7 @@ target_link_libraries(dcp_plugin_application
         dcp::identity
         dcp::net
         dcp::log
-        dcp::startup_readiness
+        dcp::startup_identity
         nlohmann_json::nlohmann_json
         dcp::warnings
 )

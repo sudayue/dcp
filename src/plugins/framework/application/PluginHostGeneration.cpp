@@ -19,10 +19,12 @@
 
 namespace dcp::plugin {
 PluginHostGeneration::PluginHostGeneration(
-    const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
+    const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown,
+    std::string initialInstanceId
 )
     : m_options(options)
     , m_creator(creator)
+    , m_instanceId(initialInstanceId.empty() ? GenerateUuidV4() : std::move(initialInstanceId))
     , m_shutdown(std::move(shutdown))
 {
 }
@@ -44,7 +46,7 @@ bool PluginHostGeneration::Start(std::string& error)
         }
         return false;
     }
-    auto configuration = PreparePluginInstance(*m_plugin, m_options, GenerateUuidV4());
+    auto configuration = PreparePluginInstance(*m_plugin, m_options, m_instanceId);
     // 从这一刻开始，初始化失败或抛出也由本代保存并排空部分资源。
     if (!m_plugin->InitializeResources(configuration.execution, error)) {
         if (error.empty()) {
@@ -136,19 +138,6 @@ bool PluginHostGeneration::Start(std::string& error)
         }
     }
     return true;
-}
-
-bool PluginHostGeneration::WaitForReady(
-    std::chrono::steady_clock::time_point deadline, std::function<bool()> interrupted
-)
-{
-    const auto cancelled = [this, &interrupted] {
-        return m_shutdown->Deadline() != std::chrono::steady_clock::time_point::max() || (interrupted && interrupted());
-    };
-    if (!m_endpoint || !m_endpoint->IsReady() || cancelled() || std::chrono::steady_clock::now() >= deadline) {
-        return false;
-    }
-    return !m_registration || m_registration->WaitUntilRegistered(deadline, cancelled);
 }
 
 bool PluginHostGeneration::Drain()

@@ -257,7 +257,7 @@ def run(args):
             def advertised():
                 with sqlite3.connect(f"file:{root / 'control/projection.db'}?mode=ro", uri=True) as connection:
                     count = connection.execute("SELECT count(*) FROM plugin_runtime p JOIN worker_runtime w "
-                        "ON p.worker_endpoint=w.worker_endpoint WHERE p.plugin_id='dcp.acoustic' "
+                        "ON p.scope=w.scope AND p.worker_endpoint=w.worker_endpoint WHERE p.scope='cluster' AND p.plugin_id='dcp.acoustic' "
                         "AND w.status='ONLINE'").fetchone()[0]
                     return count == len(nodes)
             wait(advertised)

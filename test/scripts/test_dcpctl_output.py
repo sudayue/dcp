@@ -123,7 +123,8 @@ class OutputContractTest(unittest.TestCase):
         rows = control.display_instances(arguments, result)
         self.assertEqual(rows[0].kind, "plugin")
         self.assertIn("phase", rows[0].attributes)
-        self.assertIsNone(rows[0].attributes["phase"])
+        self.assertEqual(rows[0].attributes["phase"], "ready")
+        self.assertIsNone(rows[0].attributes["process_status"])
 
     def test_target_filters_do_not_leak_unrelated_instances(self):
         for words, wanted, excluded in ((["status", "platform"], "platform", "model_01"),

@@ -8,14 +8,14 @@
 #include <thread>
 #include <vector>
 
-#include "node/NodeTypes.h"
+#include "RuntimeDb.h"
 namespace dcp {
 class RuntimeDb;
 /** @brief 拥有投影线程；调用者串行调用 Start/Stop，数据库和快照读取器借用的资源须覆盖本对象寿命。 */
 class NodeProjection final
 {
 public:
-    using SnapshotReader = std::function<std::vector<NodeSnapshot>()>;
+    using SnapshotReader = std::function<RuntimeSnapshot()>;
     NodeProjection(SnapshotReader capture, RuntimeDb& database);
     ~NodeProjection();
     NodeProjection(const NodeProjection&) = delete;
@@ -40,7 +40,7 @@ private:
     mutable std::condition_variable m_condition;
     std::thread m_thread;
     bool m_stopping = false;
-    bool m_dirty = false;
+    bool m_dirty = true;
     bool m_active = false;
 };
 }  // namespace dcp

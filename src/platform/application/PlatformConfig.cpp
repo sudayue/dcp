@@ -6,6 +6,7 @@
 
 #include "PlatformOptions.h"
 #include "infra/config/YamlReader.h"
+#include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 
 namespace dcp {
@@ -20,6 +21,9 @@ void ValidateReceiveTimeout(std::chrono::milliseconds receiveTimeout)
 
 void ValidatePlatformOptions(const PlatformOptions& options)
 {
+    if (options.initialInstanceId && !IsValidUuid(*options.initialInstanceId)) {
+        throw std::invalid_argument("初始实例身份必须是规范化小写 UUID v4");
+    }
     if (options.shutdownTimeout.count() <= 0) {
         throw std::invalid_argument("shutdownTimeout 必须为正毫秒数");
     }
@@ -59,6 +63,9 @@ void ValidatePlatformOptions(const PlatformOptions& options)
     }
     if (HasControl(options.role) && (options.httpPort <= 0 || options.httpPort > 65535)) {
         throw std::invalid_argument("Platform HTTP 端口无效");
+    }
+    if (options.projection.dbPath.empty()) {
+        throw std::invalid_argument("projection.dbPath 不能为空");
     }
     if (HasControl(options.role)) {
         const auto& channel = options.nodeRpc;
@@ -147,9 +154,6 @@ void ValidatePlatformOptions(const PlatformOptions& options)
                 "http.maxBufferedPayloadSize 必须不小于 http.payloadMaxLength，且不超过 INT_MAX 字节"
             );
         }
-        if (options.projection.dbPath.empty()) {
-            throw std::invalid_argument("projection.dbPath 不能为空");
-        }
         if (http.idleTimeout.count() <= 0 || http.idleTimeout.count() > std::numeric_limits<int>::max() ||
             http.idleTimeout.count() % 1000 != 0) {
             throw std::invalid_argument("http.idleTimeout 必须为 1 至 INT_MAX 毫秒，且为整数秒");
@@ -163,6 +167,9 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         if (options.controlEndpoint == options.rpcEndpoint) {
             throw std::invalid_argument("execution 节点的控制地址不能指向自身");
         }
+    }
+    if (options.projection.dbPath.empty()) {
+        throw std::invalid_argument("projection.dbPath 不能为空");
     }
     if (HasControl(options.role)) {
         if (options.nodes.heartbeatTimeout.count() <= 0) {

@@ -174,6 +174,14 @@ if(GTest_FOUND)
         MODULE platform LAYER system TIMEOUT 60
     )
 
+    dcp_add_script_test(
+        NAME dcp_platform_combined_remote_e2e_test
+        COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
+            --mode combined_remote --workers 2
+        BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
+        MODULE platform LAYER system TIMEOUT 120
+    )
+
     add_subdirectory(contracts)
     add_subdirectory(infra)
     add_subdirectory(transport)

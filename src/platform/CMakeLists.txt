@@ -252,7 +252,7 @@ target_link_libraries(dcp_platform
         dcp::config
         dcp::log
         dcp::brpc
-        dcp::startup_readiness
+        dcp::startup_identity
         dcp::warnings
 )
 set_target_properties(dcp_platform PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

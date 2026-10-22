@@ -12,14 +12,13 @@
 #include "HostProcessExitGuard.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
-#include "infra/process/StartupReadiness.h"
+#include "infra/process/StartupIdentity.h"
 
 namespace dcp::plugin {
 int RunPluginProcess(PluginProcessOptions options, PluginCreator creator)
 {
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
-    process::StartupReadiness readiness;
-    const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    options.initialInstanceId = process::TakeInitialInstanceId();
     constexpr std::uint64_t kRpcMaxBodyBytes = 512ULL * 1024 * 1024;
     brpc::FLAGS_max_body_size = kRpcMaxBodyBytes;
     const auto logging = options.logging;
@@ -35,13 +34,7 @@ int RunPluginProcess(PluginProcessOptions options, PluginCreator creator)
             if (!app.Start(error)) {
                 ERRLOG("插件启动失败：%s", error.c_str());
                 exitCode = 1;
-            } else if (readiness.Enabled() && !app.WaitForReady(readyDeadline, [] { return brpc::IsAskedToQuit(); })) {
-                ERRLOG("插件未在启动期限内完成登记，或启动已被中断");
-                exitCode = brpc::IsAskedToQuit() ? 0 : 1;
             } else {
-                if (!brpc::IsAskedToQuit()) {
-                    readiness.Notify();
-                }
                 const auto status = app.Status();
                 if (status) {
                     INFOLOG(
@@ -61,7 +54,7 @@ int RunPluginProcess(PluginProcessOptions options, PluginCreator creator)
             ERRLOG("插件启动观察或运行发生未知异常");
             exitCode = 1;
         }
-        // 即使就绪管道失败或装配回滚未排空，也在独立退出保障仍有效时完成停止。
+        // 即使装配回滚未排空，也在独立退出保障仍有效时完成停止。
         if (!app.Stop()) {
             HostProcessExitGuard::Fail();
         }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""以真实仿真子进程验证 READY、监督、IPC 与实际退出，不启动 DCP 或部署服务。"""
+"""以真实仿真子进程验证投影启动确认、监督、IPC 与实际退出，不启动 DCP 或部署服务。"""
 
 import asyncio
+import copy
 import io
 import json
 from pathlib import Path
@@ -32,11 +33,13 @@ from pathlib import Path
 import signal
 import sys
 import time
+import sqlite3
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--root", type=Path, required=True)
 parser.add_argument("--name", required=True)
 parser.add_argument("--mode", default="normal")
+parser.add_argument("--role", default="combined")
 parser.add_argument("--ready-delay", type=float, default=0.01)
 parser.add_argument("--barrier", default="")
 parser.add_argument("--verify", action="store_true")
@@ -73,11 +76,53 @@ if args.mode != "no_ready":
     while args.barrier and not (args.root / (args.barrier + ".started")).exists():
         time.sleep(0.005)
     event("ready")
-    descriptor = int(os.environ["DCP_READY_FD"])
-    os.write(descriptor, b"READY\n" if args.mode not in {"bad_ready", "bad_ready_stubborn"} else b"BAD\n")
-    os.close(descriptor)
+    identity = os.environ["DCP_INSTANCE_ID"]
+    if args.mode in {"bad_ready", "bad_ready_stubborn"}:
+        identity = "12345678-1234-4567-89ab-123456789abc"
+    if args.name != "platform":
+        # 测试登记通道只向假 Platform 提交记录；数据库仅有 Platform 一个写者。
+        registration = args.root / (args.name + ".registration")
+        temporary = registration.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"instance_id": identity, "name": args.name, "pid": os.getpid()}))
+        temporary.replace(registration)
+    else:
+        database = sqlite3.connect(args.root / "runtime.db")
+        database.executescript("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA user_version=13;
+            DROP TABLE IF EXISTS runtime_meta;
+            DROP TABLE IF EXISTS worker_runtime;
+            DROP TABLE IF EXISTS plugin_runtime;
+            DROP TABLE IF EXISTS operation_runtime;
+            CREATE TABLE runtime_meta(singleton INTEGER,projection_kind TEXT,owner_pid INTEGER,
+                owner_instance_id TEXT,role TEXT,node_endpoint TEXT,ready INTEGER,snapshot_sequence INTEGER,
+                committed_at_ms INTEGER,committed_monotonic_ms INTEGER);
+            CREATE TABLE worker_runtime(scope TEXT,worker_endpoint TEXT,worker_instance_id TEXT);
+            CREATE TABLE plugin_runtime(scope TEXT,plugin_instance_id TEXT,plugin_id TEXT,version TEXT,
+                worker_endpoint TEXT,plugin_endpoint TEXT,instance_name TEXT);
+            CREATE TABLE operation_runtime(scope TEXT,plugin_instance_id TEXT,operation TEXT,enabled INTEGER,
+                max_input_bytes INTEGER,max_result_bytes INTEGER);
+        """)
+        database.execute("INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v13',?,?,?,'node',1,0,0,0)",
+                         (os.getpid(), identity, args.role))
+        database.execute("INSERT INTO worker_runtime VALUES('local','node',?)", (identity,))
+        database.commit()
 
 while True:
+    if args.name == "platform" and args.mode != "no_ready":
+        with database:
+            database.execute("DELETE FROM plugin_runtime")
+            for registration in args.root.glob("*.registration"):
+                value = json.loads(registration.read_text())
+                try:
+                    os.kill(value["pid"], 0)
+                except ProcessLookupError:
+                    continue
+                database.execute("INSERT INTO plugin_runtime VALUES('local',?,'test.fake','1.0','node',?,?)",
+                                 (value["instance_id"], value["name"], value["name"]))
+            database.execute("UPDATE runtime_meta SET snapshot_sequence=snapshot_sequence+1, "
+                             "committed_at_ms=?,committed_monotonic_ms=?",
+                             (int(time.time()*1000), int(time.monotonic()*1000)))
     flag = args.root / (args.name + ".crash")
     if flag.exists():
         time.sleep(0.03)
@@ -115,10 +160,11 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     def target(self, prefix, kind, name):
         name = "platform" if kind == "platform" else name
         command = [sys.executable, str(self.program), "--root", str(prefix), "--name", name,
-                   "--mode", self.modes.get(name, "normal"), "--barrier", self.barriers.get(name, "")]
+                   "--mode", self.modes.get(name, "normal"), "--role", self.role, "--barrier", self.barriers.get(name, "")]
         path = prefix / "run" / ("platform.pid" if kind == "platform" else "plugin-" + name + ".pid")
         return ProcessTarget(program=Path(sys.executable).resolve(), command=command, record_path=path,
-                                      config_path=self.program, description={"instance_name": name, "role": self.role})
+                                      config_path=self.program, description={"instance_name": name, "role": self.role, "rpc_endpoint": "node",
+                                      "endpoint": name, "projection_path": str(prefix / "runtime.db")})
 
     async def asyncTearDown(self):
         self.supervisor.shutdown()
@@ -178,6 +224,79 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(status["children"]), 3)
         self.assertEqual(stat.S_IMODE((self.prefix / "run/watchdog.sock").stat().st_mode), 0o600)
         self.notify.assert_any_call("READY=1\nSTATUS=DCP 项目已就绪")
+
+    async def test_startup_requires_exact_owner_plugin_and_local_scope(self):
+        await self.start()
+        snapshot = watchdog.runtime_snapshot(self.prefix, self.prefix / "runtime.db", current_only=True)
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        self.assertTrue(self.supervisor._startup_matches(snapshot, child)[0])
+        for field, value in (("owner_pid", 0), ("owner_instance_id", "old"), ("role", "control"),
+                             ("node_endpoint", "other-node"), ("ready", 0)):
+            candidate = copy.deepcopy(snapshot)
+            candidate["meta"][field] = value
+            self.assertFalse(self.supervisor._startup_matches(candidate, child)[0], field)
+        for field in ("scope", "worker_instance_id", "worker_endpoint", "plugin_instance_id", "plugin_endpoint",
+                      "instance_name"):
+            candidate = copy.deepcopy(snapshot)
+            candidate["plugins"][0][field] = "other"
+            self.assertFalse(self.supervisor._startup_matches(candidate, child)[0], field)
+        snapshot["fresh"] = False
+        self.assertFalse(self.supervisor._startup_matches(snapshot, child)[0])
+        record = ProcessRecord.read(child.record_path)
+        self.assertEqual(record.instance_id, child.instance_id)
+
+    async def test_parallel_startup_waiters_share_read_and_cancellation_keeps_other_waiters(self):
+        await self.start()
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+        def capture(*arguments, **options):
+            calls.append(arguments)
+            entered.set()
+            release.wait(1)
+            return {"state": "test-snapshot"}
+        self.supervisor._projection_read = None
+        with mock.patch.object(watchdog, "runtime_snapshot", side_effect=capture):
+            waiting = [asyncio.create_task(self.supervisor._read_startup_projection()) for _ in range(8)]
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                waiting[0].cancel()
+                await asyncio.gather(waiting[0], return_exceptions=True)
+                release.set()
+                results = await asyncio.gather(*waiting[1:])
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(all(result == {"state": "test-snapshot"} for result in results))
+            finally:
+                release.set()
+                await asyncio.gather(*waiting, return_exceptions=True)
+
+    async def test_old_platform_snapshot_is_retried_until_current_record_arrives(self):
+        capture = watchdog.runtime_snapshot
+        accepted = threading.Event()
+        def delayed(*arguments, **options):
+            snapshot = capture(*arguments, **options)
+            if not accepted.is_set() and snapshot["meta"]:
+                snapshot["meta"]["owner_instance_id"] = "12345678-1234-4567-89ab-123456789abc"
+            return snapshot
+        with mock.patch.object(watchdog, "runtime_snapshot", side_effect=delayed):
+            self.task = asyncio.create_task(self.supervisor.serve())
+            await self.wait(lambda: (self.prefix / "platform.started").exists())
+            await asyncio.sleep(0.12)
+            self.assertEqual(self.supervisor._children["platform"].phase, "starting")
+            self.assertFalse((self.prefix / "acoustic_node01.started").exists())
+            accepted.set()
+            await self.wait(lambda: self.supervisor.status()["phase"] == "running")
+
+    async def test_shutdown_during_successful_snapshot_read_cannot_deliver_ready(self):
+        await self.start()
+        platform = self.supervisor._children["platform"]
+        snapshot = watchdog.runtime_snapshot(self.prefix, self.prefix / "runtime.db", current_only=True)
+        async def capture():
+            self.supervisor.shutdown()
+            return snapshot
+        with mock.patch.object(self.supervisor, "_read_startup_projection", side_effect=capture):
+            with self.assertRaises(watchdog.WatchdogError) as error:
+                await self.supervisor._wait_startup_projection(platform, platform.process, time.monotonic()+1)
+        self.assertEqual(error.exception.code, "stopping")
 
     async def test_control_role_keeps_enabled_plugins_paused(self):
         self.role = "control"

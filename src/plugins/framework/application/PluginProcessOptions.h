@@ -23,6 +23,8 @@ namespace dcp::plugin {
 /** @brief 宿主内部装配策略；YAML 仅覆盖部署参数，容量和期限默认由代码或发布声明确定。 */
 struct PluginProcessOptions
 {
+    /// 仅第一次启动尝试使用；入口读取环境后显式交付，重启不复用。
+    std::optional<std::string> initialInstanceId;
     std::string listenEndpoint;
     std::string advertiseEndpoint;
     std::string platformEndpoint;

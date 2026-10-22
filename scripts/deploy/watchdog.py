@@ -16,8 +16,9 @@ import stat
 import struct
 import sys
 import time
+import uuid
 
-from deployment_state import ProcessRecord, lifecycle_lock, process_stat, write_json
+from deployment_state import ProcessRecord, lifecycle_lock, process_stat, write_json, runtime_snapshot
 
 kRequestLimit = 64 * 1024
 kPhaseTimeout = 60.0
@@ -72,7 +73,7 @@ def singleton(prefix):
 
 
 def notify_systemd(message):
-    """仅 daemon 向 systemd 通知就绪；子进程使用独立 READY 管道。"""
+    """仅 daemon 在项目启动确认后向 systemd 通知就绪。"""
     address = os.environ.get("NOTIFY_SOCKET")
     if not address:
         return
@@ -86,7 +87,7 @@ def notify_systemd(message):
 class ChildProcess:
     """期望运行与实际进程分别表达；进程记录只覆盖同一次被监督的子进程。
 
-    starting 尚未收到 READY，ready 已正式就绪；stopping 仍可持有进程句柄。
+    starting 尚未完成启动确认，ready 表示启动时已确认登记；stopping 仍可持有进程句柄。
     failed 在排空失败时也可持有句柄，只有退出观察发布真实退出后才清空 process/record。
     monitor 可以在进程退出后继续清理旧记录，清理不能改变新一代状态。
     """
@@ -105,6 +106,8 @@ class ChildProcess:
     retry_at: float = 0.0
     error: str = ""
     last_exit_code: object = None
+    instance_id: str = ""
+    description: dict = field(default_factory=dict)
 
     def expire_start_attempts(self, now, window):
         """窗口流逝只清理尝试记录，不解除已经锁存的额度耗尽。"""
@@ -162,6 +165,10 @@ class Watchdog:
         self._retry_delay = kRetryDelay
         self._start_window = kStartWindow
         self._max_starts = kMaxStarts
+        self._projection_path = None
+        self._projection_read = None
+        self._projection_read_key = None
+        self._projection_read_at = 0.0
 
     def status(self):
         self._update_phase()
@@ -174,7 +181,7 @@ class Watchdog:
             children.append({
                 "kind": child.kind, "instance_name": child.name, "desired_running": child.desired_running,
                 "enabled": child.kind == "platform" or child.name in self._enabled_instances,
-                "phase": child.phase, "pid": pid, "starts_in_window": len(child.starts),
+                "phase": child.phase, "pid": pid, "instance_id": child.instance_id, "starts_in_window": len(child.starts),
                 "budget_exhausted": child.budget_exhausted,
                 "remaining_start_budget": remaining_start_budget,
                 "last_exit_code": child.last_exit_code, "error": child.error,
@@ -514,9 +521,6 @@ class Watchdog:
         child.error = ""
         child.expected_stop = False
         phase_deadline = min(deadline, time.monotonic() + self._phase_timeout)
-        read_descriptor = None
-        write_descriptor = None
-        transport = None
         try:
             target_name = None if child.kind == "platform" else child.name
             target_resolution = asyncio.to_thread(self._target_resolver, self.prefix, child.kind, target_name)
@@ -542,26 +546,31 @@ class Watchdog:
                 if checked.returncode != 0:
                     raise WatchdogError("插件配置校验失败：" + error.decode(errors="replace")[-2048:],
                                         "invalid_configuration")
-            read_descriptor, write_descriptor = os.pipe()
+            child.instance_id = str(uuid.uuid4())
+            child.description = dict(target.description)
+            if child.kind == "platform":
+                projection_path = target.description.get("projection_path")
+                if not projection_path:
+                    raise WatchdogError("Platform 描述缺少 projection_path，请配套升级程序和部署工具", "invalid_configuration")
+                path = Path(projection_path)
+                self._projection_path = path if path.is_absolute() else self.prefix / path
             environment = dict(os.environ)
             environment.pop("NOTIFY_SOCKET", None)
-            environment["DCP_READY_FD"] = str(write_descriptor)
+            environment.pop("DCP_READY_FD", None)
+            environment["DCP_INSTANCE_ID"] = child.instance_id
             log = self.prefix / "log" / (Path(record_path).stem + ".console.log")
             log.parent.mkdir(parents=True, exist_ok=True)
             with log.open("ab") as output:
                 process = await self._spawn_owned(command, cwd=self.prefix, env=environment,
-                                                 pass_fds=(write_descriptor,),
                                                  stdin=asyncio.subprocess.DEVNULL, stdout=output,
                                                  stderr=asyncio.subprocess.STDOUT)
-            os.close(write_descriptor)
-            write_descriptor = None
             child.process = process
             child.record_path = record_path
             child.monitor = asyncio.create_task(self._monitor_child(child, process))
             started = process_stat(process.pid)
             if started is None:
                 raise WatchdogError("子进程在登记 PID 前已退出：" + child.name, "startup_failed")
-            child.record = ProcessRecord(process.pid, started, str(program), child.name)
+            child.record = ProcessRecord(process.pid, started, str(program), child.name, child.instance_id)
             record = child.record
             def write_owned_record():
                 if child.process is not process or process.returncode is not None:
@@ -569,25 +578,7 @@ class Watchdog:
                 write_json(child.record_path, record.as_dict())
             await self._locked_record_operation(
                 write_owned_record, phase_deadline)
-            reader = asyncio.StreamReader(limit=32)
-            pipe = os.fdopen(read_descriptor, "rb", buffering=0)
-            read_descriptor = None
-            transport, _ = await asyncio.get_running_loop().connect_read_pipe(
-                lambda: asyncio.StreamReaderProtocol(reader), pipe)
-            ready = asyncio.create_task(reader.readline())
-            closing = asyncio.create_task(self._closing.wait())
-            try:
-                remaining_seconds = max(0, phase_deadline - time.monotonic())
-                done, _ = await asyncio.wait({ready, closing}, timeout=remaining_seconds,
-                                             return_when=asyncio.FIRST_COMPLETED)
-                if closing in done:
-                    raise WatchdogError("项目启动被停止", "stopping")
-                if ready not in done or ready.result() != b"READY\n" or process.returncode is not None:
-                    raise WatchdogError("子进程未在期限内正式就绪：" + child.name, "startup_failed")
-            finally:
-                ready.cancel()
-                closing.cancel()
-                await asyncio.gather(ready, closing, return_exceptions=True)
+            await self._wait_startup_projection(child, process, phase_deadline)
             child.phase = "ready"
             self._update_phase()
             print("子进程已就绪：" + child.name + "，PID=" + str(process.pid), flush=True)
@@ -602,13 +593,70 @@ class Watchdog:
             child.phase = "failed"
             self._changed.set()
             raise
-        finally:
-            if write_descriptor is not None:
-                os.close(write_descriptor)
-            if read_descriptor is not None:
-                os.close(read_descriptor)
-            if transport is not None:
-                transport.close()
+
+    async def _read_startup_projection(self):
+        """同一 Platform 代的并发启动等待共享每 100ms 一次读库，不阻塞事件循环。"""
+        platform = self._children["platform"]
+        key = (self._projection_path, platform.instance_id)
+        now = time.monotonic()
+        if self._projection_read is None or self._projection_read_key != key or (
+                self._projection_read.done() and now - self._projection_read_at >= 0.1):
+            self._projection_read_key = key
+            self._projection_read_at = now
+            self._projection_read = asyncio.create_task(asyncio.to_thread(
+                runtime_snapshot, self.prefix, self._projection_path, current_only=True))
+        return await asyncio.shield(self._projection_read)
+
+    def _startup_matches(self, snapshot, child):
+        if not snapshot["fresh"]:
+            return False, snapshot["state"]
+        platform = self._children["platform"]
+        meta = snapshot["meta"]
+        expected = {"owner_pid": platform.process.pid if platform.process else None,
+                    "owner_instance_id": platform.instance_id, "role": self._role,
+                    "node_endpoint": platform.description.get("rpc_endpoint"), "ready": 1}
+        for key, value in expected.items():
+            if meta.get(key) != value:
+                return False, "Platform 元数据未匹配：" + key
+        if child.kind == "platform":
+            return True, ""
+        for row in snapshot["plugins"]:
+            if (row.get("scope") == "local" and row.get("worker_instance_id") == platform.instance_id and
+                row.get("worker_endpoint") == expected["node_endpoint"] and
+                row.get("plugin_instance_id") == child.instance_id and
+                row.get("plugin_endpoint") == child.description.get("endpoint") and
+                row.get("instance_name") == child.description.get("instance_name")):
+                return True, ""
+        return False, "本机目录尚未记录本次插件实例"
+
+    async def _wait_startup_projection(self, child, process, deadline):
+        diagnostic = "尚未取得运行投影"
+        while time.monotonic() < deadline:
+            if self._closing.is_set():
+                raise WatchdogError("项目启动被停止", "stopping")
+            if child.process is not process or process.returncode is not None:
+                raise WatchdogError("启动确认前子进程已退出：" + child.name, "startup_failed")
+            try:
+                snapshot = await asyncio.wait_for(self._read_startup_projection(),
+                                                  max(0.001, deadline - time.monotonic()))
+                matched, diagnostic = self._startup_matches(snapshot, child)
+                if matched and not self._closing.is_set() and time.monotonic() < deadline and (
+                        child.process is process and process.returncode is None) and (
+                        child.record is not None and child.record.is_same_process()):
+                    platform = self._children["platform"]
+                    if platform.process is not None and platform.process.returncode is None and (
+                            platform.record is not None and platform.record.is_same_process()):
+                        return
+            except asyncio.TimeoutError:
+                break
+            closing = asyncio.create_task(self._closing.wait())
+            try:
+                await asyncio.wait({closing, child.monitor}, timeout=min(0.1, max(0, deadline-time.monotonic())),
+                                   return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                closing.cancel()
+                await asyncio.gather(closing, return_exceptions=True)
+        raise WatchdogError("启动确认超时：" + child.name + "；" + diagnostic, "startup_failed")
 
     async def _monitor_child(self, child, process):
         code = await process.wait()

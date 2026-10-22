@@ -39,6 +39,7 @@ PluginHostApp::~PluginHostApp()
 bool PluginHostApp::Start(std::string& error)
 {
     std::shared_ptr<Transition> starting;
+    std::string initialInstanceId;
     std::shared_ptr<PluginShutdown> signal;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -69,13 +70,15 @@ bool PluginHostApp::Start(std::string& error)
         m_stopTransition = std::move(preparedStop);
         m_transition = starting;
         m_state = State::kStarting;
+        initialInstanceId = std::move(m_options.initialInstanceId).value_or(std::string{});
+        m_options.initialInstanceId.reset();
     }
     std::unique_ptr<PluginHostGeneration> built;
     bool succeeded = false;
     bool clean = true;
     std::string failure;
     try {
-        built = std::make_unique<PluginHostGeneration>(m_options, m_creator, signal);
+        built = std::make_unique<PluginHostGeneration>(m_options, m_creator, signal, std::move(initialInstanceId));
         succeeded = built->Start(failure);
     } catch (const std::exception& exception) {
         failure = "插件启动异常：" + std::string(exception.what());
@@ -101,40 +104,6 @@ bool PluginHostApp::Start(std::string& error)
         m_condition.notify_all();
     }
     return succeeded;
-}
-
-bool PluginHostApp::WaitForReady(std::chrono::steady_clock::time_point deadline, std::function<bool()> interrupted)
-{
-    PluginHostGeneration* current;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_state != State::kRunning) {
-            return false;
-        }
-        current = m_components.get();
-        ++m_readinessWaiters;
-    }
-    const auto finish = [this] {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        --m_readinessWaiters;
-        m_condition.notify_all();
-    };
-    try {
-        const bool ready = current->WaitForReady(deadline, [this, &interrupted] {
-            {
-                std::lock_guard<std::mutex> lock(m_mutex);
-                if (m_state != State::kRunning) {
-                    return true;
-                }
-            }
-            return interrupted && interrupted();
-        });
-        finish();
-        return ready;
-    } catch (...) {
-        finish();
-        throw;
-    }
 }
 
 bool PluginHostApp::Stop()
@@ -167,7 +136,6 @@ bool PluginHostApp::Stop()
         m_transition = stopping;
         m_state = State::kStopping;
         m_condition.notify_all();
-        m_condition.wait(lock, [this] { return m_readinessWaiters == 0; });
         signal = m_shutdown;
         closing = std::move(m_components);
     }

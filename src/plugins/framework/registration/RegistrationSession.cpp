@@ -152,31 +152,6 @@ bool RegistrationSession::IsStopping() const
     return m_state == State::kStopping;
 }
 
-bool RegistrationSession::WaitUntilRegistered(
-    std::chrono::steady_clock::time_point deadline, std::function<bool()> interrupted
-)
-{
-    std::unique_lock<std::mutex> lock(m_mutex);
-    const auto generation = m_transition;
-    while (true) {
-        lock.unlock();
-        const bool cancelled = interrupted && interrupted();
-        lock.lock();
-        if (cancelled || !generation || generation != m_transition || m_state == State::kStopped ||
-            m_state == State::kStopping) {
-            return false;
-        }
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) {
-            return false;
-        }
-        if (m_registered && m_state == State::kRunning) {
-            return true;
-        }
-        m_condition.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(50)));
-    }
-}
-
 bool RegistrationSession::WaitFor(std::chrono::milliseconds duration)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
