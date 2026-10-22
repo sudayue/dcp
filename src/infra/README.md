@@ -24,8 +24,8 @@ logging 仅读取 level（DEBUG/INFO/WARN/WARNING/ERROR，大小写不敏感）�
 infra/payload 的 Payload 仅持有字节或文件读取权，不携带业务格式，复用 storage/crypto/identity。
 公共业务值与线上合同归 contracts，格式元数据由任务和交付接口维护，共同执行通信归 transport。
 
-process/StartupIdentity 是独立窄目标，在创建线程前读取、校验并移除 DCP_INSTANCE_ID。
-该 UUID 只交付 App 第一次启动尝试；缺省和后续清洁重启仍生成新 UUID。
+process/ProcessIdentity 是独立窄目标，从操作系统采集本进程 PID 和 /proc/self/stat 的启动 tick；
+解析保留原始单位并处理 comm 内的空格、换行和括号。读取或解析失败抛异常，不生成替代身份。
 无管道时不改变运行行为；管道类型、写端权限、非阻塞写入及 SIGPIPE 保护在边界处理。
 何时达到正式启动与登记完成由 Platform 和插件装配决定，infra 不监督进程或管理角色。
 YamlReader::FromNode 让原生候选 YAML 复用既有配置校验，不引入 Python YAML 运行依赖。

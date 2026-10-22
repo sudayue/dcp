@@ -28,8 +28,7 @@ class PluginHostGeneration final
 {
 public:
     PluginHostGeneration(
-        const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown,
-        std::string initialInstanceId
+        const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
     );
     ~PluginHostGeneration();
     PluginHostGeneration(const PluginHostGeneration&) = delete;

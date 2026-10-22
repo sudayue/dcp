@@ -34,6 +34,7 @@ import signal
 import sys
 import time
 import sqlite3
+import uuid
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--root", type=Path, required=True)
@@ -76,35 +77,37 @@ if args.mode != "no_ready":
     while args.barrier and not (args.root / (args.barrier + ".started")).exists():
         time.sleep(0.005)
     event("ready")
-    identity = os.environ["DCP_INSTANCE_ID"]
+    assert "DCP_INSTANCE_ID" not in os.environ
+    identity = str(uuid.uuid4())
+    start_ticks = int(Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19])
     if args.mode in {"bad_ready", "bad_ready_stubborn"}:
-        identity = "12345678-1234-4567-89ab-123456789abc"
+        start_ticks += 1
     if args.name != "platform":
         # 测试登记通道只向假 Platform 提交记录；数据库仅有 Platform 一个写者。
         registration = args.root / (args.name + ".registration")
         temporary = registration.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"instance_id": identity, "name": args.name, "pid": os.getpid()}))
+        temporary.write_text(json.dumps({"instance_id": identity, "name": args.name, "pid": os.getpid(), "start_ticks": start_ticks}))
         temporary.replace(registration)
     else:
         database = sqlite3.connect(args.root / "runtime.db")
         database.executescript("""
             PRAGMA journal_mode=WAL;
-            PRAGMA user_version=13;
+            PRAGMA user_version=14;
             DROP TABLE IF EXISTS runtime_meta;
             DROP TABLE IF EXISTS worker_runtime;
             DROP TABLE IF EXISTS plugin_runtime;
             DROP TABLE IF EXISTS operation_runtime;
             CREATE TABLE runtime_meta(singleton INTEGER,projection_kind TEXT,owner_pid INTEGER,
                 owner_instance_id TEXT,role TEXT,node_endpoint TEXT,ready INTEGER,snapshot_sequence INTEGER,
-                committed_at_ms INTEGER,committed_monotonic_ms INTEGER);
+                committed_at_ms INTEGER,committed_monotonic_ms INTEGER,owner_start_ticks INTEGER);
             CREATE TABLE worker_runtime(scope TEXT,worker_endpoint TEXT,worker_instance_id TEXT);
             CREATE TABLE plugin_runtime(scope TEXT,plugin_instance_id TEXT,plugin_id TEXT,version TEXT,
-                worker_endpoint TEXT,plugin_endpoint TEXT,instance_name TEXT);
+                worker_endpoint TEXT,plugin_endpoint TEXT,instance_name TEXT,process_id INTEGER,process_start_ticks INTEGER);
             CREATE TABLE operation_runtime(scope TEXT,plugin_instance_id TEXT,operation TEXT,enabled INTEGER,
                 max_input_bytes INTEGER,max_result_bytes INTEGER);
         """)
-        database.execute("INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v13',?,?,?,'node',1,0,0,0)",
-                         (os.getpid(), identity, args.role))
+        database.execute("INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v14',?,?,?,'node',1,0,0,0,?)",
+                         (os.getpid(), identity, args.role, start_ticks))
         database.execute("INSERT INTO worker_runtime VALUES('local','node',?)", (identity,))
         database.commit()
 
@@ -118,8 +121,8 @@ while True:
                     os.kill(value["pid"], 0)
                 except ProcessLookupError:
                     continue
-                database.execute("INSERT INTO plugin_runtime VALUES('local',?,'test.fake','1.0','node',?,?)",
-                                 (value["instance_id"], value["name"], value["name"]))
+                database.execute("INSERT INTO plugin_runtime VALUES('local',?,'test.fake','1.0','node',?,?,?,?)",
+                                 (value["instance_id"], value["name"], value["name"], value["pid"], value["start_ticks"]))
             database.execute("UPDATE runtime_meta SET snapshot_sequence=snapshot_sequence+1, "
                              "committed_at_ms=?,committed_monotonic_ms=?",
                              (int(time.time()*1000), int(time.monotonic()*1000)))
@@ -230,20 +233,32 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         snapshot = watchdog.runtime_snapshot(self.prefix, self.prefix / "runtime.db", current_only=True)
         child = self.supervisor._children["plugin-acoustic_node01"]
         self.assertTrue(self.supervisor._startup_matches(snapshot, child)[0])
-        for field, value in (("owner_pid", 0), ("owner_instance_id", "old"), ("role", "control"),
+        for field, value in (("owner_pid", 0), ("owner_start_ticks", 0), ("role", "control"),
                              ("node_endpoint", "other-node"), ("ready", 0)):
             candidate = copy.deepcopy(snapshot)
             candidate["meta"][field] = value
             self.assertFalse(self.supervisor._startup_matches(candidate, child)[0], field)
-        for field in ("scope", "worker_instance_id", "worker_endpoint", "plugin_instance_id", "plugin_endpoint",
+        for field in ("scope", "worker_instance_id", "worker_endpoint", "process_id", "process_start_ticks", "plugin_endpoint",
                       "instance_name"):
             candidate = copy.deepcopy(snapshot)
             candidate["plugins"][0][field] = "other"
             self.assertFalse(self.supervisor._startup_matches(candidate, child)[0], field)
+        reused_pid = copy.deepcopy(snapshot)
+        reused_pid["plugins"][0]["process_start_ticks"] += 1
+        self.assertFalse(self.supervisor._startup_matches(reused_pid, child)[0])
+        unknown_process = copy.deepcopy(snapshot)
+        unknown_process["plugins"][0].update(process_id=None, process_start_ticks=None)
+        self.assertFalse(self.supervisor._startup_matches(unknown_process, child)[0])
+        # 业务 UUID 由服务产生；watchdog 不需要预知或注入它。
+        other_uuid = copy.deepcopy(snapshot)
+        other_uuid["plugins"][0]["plugin_instance_id"] = "12345678-1234-4567-89ab-123456789abc"
+        self.assertTrue(self.supervisor._startup_matches(other_uuid, child)[0])
         snapshot["fresh"] = False
         self.assertFalse(self.supervisor._startup_matches(snapshot, child)[0])
         record = ProcessRecord.read(child.record_path)
-        self.assertEqual(record.instance_id, child.instance_id)
+        self.assertEqual(record.pid, child.process.pid)
+        self.assertEqual(record.start_ticks, process_stat(child.process.pid))
+        self.assertEqual(record.instance_id, "")
 
     async def test_parallel_startup_waiters_share_read_and_cancellation_keeps_other_waiters(self):
         await self.start()
@@ -275,7 +290,7 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         def delayed(*arguments, **options):
             snapshot = capture(*arguments, **options)
             if not accepted.is_set() and snapshot["meta"]:
-                snapshot["meta"]["owner_instance_id"] = "12345678-1234-4567-89ab-123456789abc"
+                snapshot["meta"]["owner_start_ticks"] += 1
             return snapshot
         with mock.patch.object(watchdog, "runtime_snapshot", side_effect=delayed):
             self.task = asyncio.create_task(self.supervisor.serve())

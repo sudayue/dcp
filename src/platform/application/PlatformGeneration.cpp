@@ -7,13 +7,13 @@
 #include <utility>
 
 #include <brpc/server.h>
-#include <unistd.h>
 
 #include "CombinedTaskRpc.h"
 #include "ControlRuntime.h"
 #include "ExecutionRuntime.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
+#include "infra/process/ProcessIdentity.h"
 #include "infra/storage/FileStore.h"
 
 namespace dcp {
@@ -79,9 +79,9 @@ struct PlatformGeneration::CombinedRuntime
     std::unique_ptr<CombinedTaskRpc> sharedTasks;
 };
 
-PlatformGeneration::PlatformGeneration(const PlatformOptions& options, std::string initialInstanceId)
+PlatformGeneration::PlatformGeneration(const PlatformOptions& options)
     : m_options(options)
-    , m_instanceId(initialInstanceId.empty() ? GenerateUuidV4() : std::move(initialInstanceId))
+    , m_instanceId(GenerateUuidV4())
     , m_database(options.projection)
     , m_projection(
           [this] {
@@ -174,7 +174,8 @@ void PlatformGeneration::Start()
     } else if (m_options.role == PlatformRole::kExecution) {
         roleName = "execution";
     }
-    if (m_database.Initialize(static_cast<int>(getpid()), {m_instanceId, roleName, m_options.rpcEndpoint}) ==
+    const auto process = process::ReadCurrentProcessIdentity();
+    if (m_database.Initialize(process.pid, {m_instanceId, roleName, m_options.rpcEndpoint, process.startTicks}) ==
         RuntimeDbInitResult::kOwnerConflict) {
         throw std::runtime_error("Platform 投影目录已有活跃 owner");
     }

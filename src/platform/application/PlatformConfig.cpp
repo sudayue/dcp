@@ -6,7 +6,6 @@
 
 #include "PlatformOptions.h"
 #include "infra/config/YamlReader.h"
-#include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 
 namespace dcp {
@@ -21,9 +20,6 @@ void ValidateReceiveTimeout(std::chrono::milliseconds receiveTimeout)
 
 void ValidatePlatformOptions(const PlatformOptions& options)
 {
-    if (options.initialInstanceId && !IsValidUuid(*options.initialInstanceId)) {
-        throw std::invalid_argument("初始实例身份必须是规范化小写 UUID v4");
-    }
     if (options.shutdownTimeout.count() <= 0) {
         throw std::invalid_argument("shutdownTimeout 必须为正毫秒数");
     }

@@ -155,7 +155,7 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
 | platform.payload_directory | 计算期间的临时载荷缓存，默认 data/cache |
 | platform.results.directory | 最终结果目录，默认安装根下 result |
-| platform.projection_path | 运维投影路径，默认 data/platform_runtime_v13.db |
+| platform.projection_path | 运维投影路径，默认 data/platform_runtime_v14.db |
 | platform.log_file | 日志位置，默认 logs/platform.log |
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
 | logging.level / console | 诊断等级和终端输出，默认 INFO / false |
@@ -372,7 +372,7 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 读取包元数据并匹配静态身份，校验架构、动态库及声明符号后执行；模型导入不新增或修改静态身份。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `db/plugin.db` 为格式 12，只读身份解析；运行 `data/platform_runtime_v13.db` 为格式 13 单向投影。
+静态 `db/plugin.db` 为格式 12，只读身份解析；运行 `data/platform_runtime_v14.db` 为格式 14 单向投影。
 Model 的全部 14 条预置目录身份已写入 `resources/db/plugin_catalog.sql`。构建与安装仅使用
 `plugin_schema.sql + plugin_catalog.sql` 生成或补充静态库。源码中的 `config/plugin_catalogs.json` 显式列出目录资料，
 `scripts/generate_plugin_catalog.py` 在开发时读取这些 JSON 并生成 SQL；`--check` 核对已提交 SQL 与资料一致。
@@ -393,9 +393,9 @@ worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/�
 operation_runtime是完整操作的唯一落库表示，保存逐操作encoding和实际启用能力，不再保存种类或双写JSON。
 plugin_runtime用published_max_*标明五项发布上限，用effective_max_active_executions/
 effective_max_live_sessions保存实际实例值；未报告的实际队列两项为NULL，禁用操作实际IO也为NULL。
-新 dcpctl 显式路径优先，否则按原生配置描述读取；无描述时优先 v13，缺失依次只读回退 v12/v11/v10 并标为 historical。v10 max_running 只表示发布上限，
+新 dcpctl 显式路径优先，否则按原生配置描述读取；无描述时优先 v14，缺失依次只读回退 v13/v12/v11/v10 并标为 historical。v10 max_running 只表示发布上限，
 实际active保持未知。整个读取使用同一只读事务。显式复用路径时，仅版本和受管标记匹配的
-v7/v8/v9/v10/v11/v12/v13投影允许重建；未知或混合标记库保留并降级投影，路由继续使用内存权威。
+v7/v8/v9/v10/v11/v12/v13/v14投影允许重建；未知或混合标记库保留并降级投影，路由继续使用内存权威。
 执行节点的内存 PluginDirectory 是活实例/租约权威；控制节点根据在线报告的最高发布建立根冻结快照。
 投影损坏或停止写入不改变调度。NodeProjection 后台合并变化并单事务对账，失败重试；
 `/api/dcp/v4/metrics` 的 worker_projection.available 表示连接最近写入状态，
@@ -492,7 +492,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 `dcpctl` 解析自身软链接以定位实际安装根，入口目录位于 PATH 时可直接调用。
 运行包不再提供 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 等重复入口。
 生产数据库查看使用 `tools/sqlite3 -readonly <数据库路径>`；实时实例与租约仍以 PluginDirectory 为准，
-`data/platform_runtime_v13.db` 只提供非权威运维投影。
+`data/platform_runtime_v14.db` 只提供非权威运维投影。
 
 `bin/dcpctl` 同时承载交互命令和 `watchdog run` 前台监督入口，systemd 与 manual 使用同一装配。
 `tools/` 是安装和运维命令共用的五个实现模块：
@@ -733,7 +733,7 @@ PluginRuntime::Request 不持久保存执行预算；完整输入交付后在授
 Platform 与 Plugin Process 使用同一 RPC v13；插件探针已移除，不提供旧协议转换层，不与旧进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
-静态身份库采用格式 12，运维投影采用格式 13，项目 VERSION 为 1.6.1。
+静态身份库采用格式 12，运维投影采用格式 14，项目 VERSION 为 1.6.1。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
 plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。
@@ -744,7 +744,7 @@ RegisterPlugin 直接接收 PluginInstanceAdvertisement，旧登记线格式不�
 combined 的 WorkflowService/ExecutionReportService 由 PlatformGeneration 单次注册并按来源借用正式角色组件，
 对应组件继续维护权限、状态和完成权。完整协议入口见 [公共协议说明](../src/contracts/protocol/README.md)。
 
-### 静态格式 12 与运维投影格式 13
+### 静态格式 12 与运维投影格式 14
 
 Platform、插件进程和运维脚本必须整套使用当前 RPC v13 和 HTTP v4，
 插件发现/运维投影不返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
@@ -753,9 +753,9 @@ Platform、插件进程和运维脚本必须整套使用当前 RPC v13 和 HTTP 
 静态身份库只维护当前 Schema 12，使用 `resources/db/plugin_schema.sql` 和 `plugin_catalog.sql` 建库，
 生成命令见前文。现存当前格式库的生成操作保留已登记的自定义身份；其它格式会拒绝，不转换或覆盖原库。
 项目尚未上线，不提供历史静态库迁移；开发旧库需要使用当前 SQL 基线重新建库，并按需重新登记自定义身份。
-运维投影默认路径为 `data/platform_runtime_v13.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8/v9/v10/v11/v12/v13 投影。
-运维投影格式 13 删除重复操作 JSON，以 operation_runtime 保存完整操作行；容量列明确区分 published/effective。
-静态身份库 Schema 12 与运维投影格式 13 属于两个独立版本域。
+运维投影默认路径为 `data/platform_runtime_v14.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8/v9/v10/v11/v12/v13/v14 投影。
+运维投影格式 14 删除重复操作 JSON，以 operation_runtime 保存完整操作行；容量列明确区分 published/effective。
+静态身份库 Schema 12 与运维投影格式 14 属于两个独立版本域。
 未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
 
 公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为完整发布身份与操作，
@@ -815,19 +815,25 @@ HTTP v4、RPC v13 线上字段、BTL1 v1 和实际 Model ABI 继续使用当前�
 运行运维投影 v12 属于另一独立版本域。
 
 
-### 本机运行投影与启动确认（格式 13）
+### 本机运行投影与启动确认（格式 14）
 
 集群当前采用一个具有控制能力的 control 或 combined 节点，其余为 execution；combined 保留正式集群能力。
-每个节点配置 platform.projection_path，默认 data/platform_runtime_v13.db，不使用独立 plugin_runtime.db。
+每个节点配置 platform.projection_path，默认 data/platform_runtime_v14.db，不使用独立 plugin_runtime.db。
 控制端库的 cluster 范围保存节点报告汇总，执行端库的 local 范围保存本机实时目录；combined 同时保存两者。
 这些记录仅供运维展示及启动确认，调度始终读取内存目录，不共享或远程访问 SQLite 文件。
 
 --describe_config 输出解析后的绝对 projection_path。watchdog 在工作线程用只读事务读取该路径，每 100ms 采样；
-同一次启动的并发插件共享快照，100ms SQLite busy_timeout 不阻塞事件循环。5 秒内的新鲜提交、准确的本次 UUID
-和 Platform 元数据共同确认就绪；缺失或无法读取时重试到现有启动期限，失败后回收本次进程。
-DCP_INSTANCE_ID 是 watchdog 交付的一次性 UUID 环境变量，不是二进制参数或 YAML 字段。
+同一次启动的并发插件共享快照，100ms SQLite busy_timeout 不阻塞事件循环。Platform 的 PID/start_ticks、
+ready=1 和 5 秒内的新鲜提交共同确认平台就绪；插件再匹配 local 的 process_id/process_start_ticks、节点归属、
+端点及名称，并在成功交付前复核双方进程未退出。缺失或无法读取时重试到原期限，失败后回收本次进程。
+服务自行生成业务 UUID；没有初始身份注入或 DCP_INSTANCE_ID 启动协议。
+start_ticks 为 Linux /proc/pid/stat 第 22 字段的原始时钟 tick，不转换为毫秒或墙钟时间。
+插件与其 watchdog 必须处于同一本机 PID 命名空间；远端 PID 只在其所属节点内有意义。
+登记 RPC v13 新增 process_id/process_start_ticks 字段，旧发送方 0/0 表示未知，部分值或溢出值拒绝。
+运行投影格式 14 为插件增加可空的同名列、为元数据增加 owner_start_ticks；未知身份不会满足启动确认。
+升级须配套更新正式程序和部署工具，旧格式 10 至 13 只读标为 historical，不能用于启动确认。
 服务进程不接收 READY 管道；watchdog→systemd 的 READY=1 保留。
 
 dcpctl status 在监督器在线和离线时均展示运行投影；--runtime-db 可以显式指定只读路径。
-格式 10/11/12 标为 historical，格式 13 的过期提交标为 stale；进程存活、启动已确认和登记快照分别展示。
+格式 10/11/12/13 标为 historical，格式 14 的过期提交标为 stale；进程存活、启动已确认和登记快照分别展示。
 启动后没有新增周期健康探测或数据库驱动的重启策略。升级时配套更新程序与工具；静态 plugin.db 仍为 Schema 12。

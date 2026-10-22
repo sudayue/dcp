@@ -146,7 +146,7 @@ class BuildDeliveryTest(unittest.TestCase):
             path.touch()
         arguments = driver.argparse.Namespace(build_dir=build, platform_bin=None, model_bin=None,
                                              mode="combined", workers=1, port=None, timeout=30)
-        process = mock.Mock(args=["dcp_platform"], returncode=None)
+        process = mock.Mock(args=["dcp_platform"], returncode=None, pid=os.getpid())
         process.poll.return_value = None
         process.wait.side_effect = OSError("模拟清理失败")
         with mock.patch.object(driver, "prepare_package", return_value=(self.root / "model", {})), \

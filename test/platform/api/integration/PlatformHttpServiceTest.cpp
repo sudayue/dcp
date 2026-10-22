@@ -306,6 +306,7 @@ protected:
         m_master = std::make_unique<PlatformApp>(masterOptions);
         ASSERT_TRUE(m_master->Start());
         PlatformOptions workerOptions;
+        workerOptions.projection.dbPath = m_directory / "worker-runtime.db";
         workerOptions.role = PlatformRole::kExecution;
         workerOptions.controlEndpoint = masterOptions.rpcEndpoint;
         workerOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());

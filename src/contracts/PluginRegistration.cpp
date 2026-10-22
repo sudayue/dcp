@@ -46,8 +46,14 @@ bool operator!=(const PluginAdvertisement& left, const PluginAdvertisement& righ
 }
 bool operator==(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept
 {
-    return std::tie(left.instanceId, left.rpcEndpoint, left.instanceName, left.advertisement) ==
-           std::tie(right.instanceId, right.rpcEndpoint, right.instanceName, right.advertisement);
+    return std::tie(
+               left.instanceId, left.rpcEndpoint, left.instanceName, left.advertisement, left.processId,
+               left.processStartTicks
+           ) ==
+           std::tie(
+               right.instanceId, right.rpcEndpoint, right.instanceName, right.advertisement, right.processId,
+               right.processStartTicks
+           );
 }
 bool operator!=(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept
 {

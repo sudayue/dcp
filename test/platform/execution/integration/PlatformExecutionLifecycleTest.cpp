@@ -27,6 +27,7 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
+#include "infra/process/ProcessIdentity.h"
 #include "node_control_v13.pb.h"
 #include "node_execution_v13.pb.h"
 #include "plugin_registration_service.pb.h"
@@ -217,6 +218,7 @@ protected:
         options.registration.heartbeatInterval = std::chrono::milliseconds(20);
         options.nodeControlRpc.rpcTimeout = 200;
         options.payloadDirectory = m_directory / "node-payload";
+        options.projection.dbPath = m_directory / "node-runtime.db";
         return options;
     }
 
@@ -594,11 +596,14 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
         EXPECT_TRUE(instances.insert(registeredPlugin.instanceId).second);
         // 准确新实例登记的 ACK 包含旧实例移除通知；下一任务前必须已经淘汰旧代次通道。
         const PluginRegistrationClientOptions registration{options.rpcEndpoint, 1000};
-        const auto registered = PreparePluginRegistration(
-                                    registration, {registeredPlugin.instanceId, process.advertiseEndpoint,
-                                                   registeredPlugin.instanceName, registeredPlugin.advertisement}
-        )
-                                    .registerPlugin();
+        const auto operatingProcess = dcp::process::ReadCurrentProcessIdentity();
+        const auto registered =
+            PreparePluginRegistration(
+                registration, {registeredPlugin.instanceId, process.advertiseEndpoint, registeredPlugin.instanceName,
+                               registeredPlugin.advertisement, static_cast<std::uint32_t>(operatingProcess.pid),
+                               operatingProcess.startTicks}
+            )
+                .registerPlugin();
         ASSERT_TRUE(registered.transportSucceeded) << registered.message;
         ASSERT_TRUE(registered.accepted) << registered.message;
         EXPECT_EQ(app.PluginChannelCount(), 0U);

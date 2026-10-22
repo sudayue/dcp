@@ -134,18 +134,20 @@ def status(prefix, kind, name, database=None, snapshot=None):
             value = current_record.as_dict() if current_record is not None and current_record.is_managed() else None
             item = {"instance_name": description["instance_name"], "program": selected_target.program.name,
                     "status": "running" if value else "stopped", "pid": value["pid"] if value else None,
-                    "instance_id": value.get("instance_id") if value else None,
+                    "start_ticks": value["start_ticks"] if value else None,
                     "config": str(selected_target.config_path),
                     "endpoint": description["endpoint"], "platform_endpoint": description["platform_endpoint"],
                     "projection": projection}
             # 运维投影按实例端点和名称展示；本地进程状态和非权威目录信息分别展示。
-            item["releases"] = [row for row in rows if
+            releases = [row for row in rows if
                 row.get("scope", "local") == "local" and
                 row["worker_endpoint"] == description["platform_endpoint"] and
                 row["plugin_endpoint"] == description["endpoint"] and
-                row["instance_name"] == description["instance_name"] and
-                (not value or not value.get("instance_id") or
-                 row["plugin_instance_id"] == value["instance_id"])] if key == "plugin" else []
+                row["instance_name"] == description["instance_name"]] if key == "plugin" else []
+            if value and snapshot["version"] == 14:
+                releases = [row for row in releases if row.get("process_id") == value["pid"] and
+                            row.get("process_start_ticks") == int(value["start_ticks"])]
+            item["releases"] = releases
             output.append(item)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             output.append({"instance_name": current or key, "status": "configuration_error", "error": str(error)})

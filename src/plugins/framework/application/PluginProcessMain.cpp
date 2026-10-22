@@ -12,13 +12,11 @@
 #include "HostProcessExitGuard.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
-#include "infra/process/StartupIdentity.h"
 
 namespace dcp::plugin {
 int RunPluginProcess(PluginProcessOptions options, PluginCreator creator)
 {
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
-    options.initialInstanceId = process::TakeInitialInstanceId();
     constexpr std::uint64_t kRpcMaxBodyBytes = 512ULL * 1024 * 1024;
     brpc::FLAGS_max_body_size = kRpcMaxBodyBytes;
     const auto logging = options.logging;

@@ -39,7 +39,6 @@ PluginHostApp::~PluginHostApp()
 bool PluginHostApp::Start(std::string& error)
 {
     std::shared_ptr<Transition> starting;
-    std::string initialInstanceId;
     std::shared_ptr<PluginShutdown> signal;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -70,15 +69,13 @@ bool PluginHostApp::Start(std::string& error)
         m_stopTransition = std::move(preparedStop);
         m_transition = starting;
         m_state = State::kStarting;
-        initialInstanceId = std::move(m_options.initialInstanceId).value_or(std::string{});
-        m_options.initialInstanceId.reset();
     }
     std::unique_ptr<PluginHostGeneration> built;
     bool succeeded = false;
     bool clean = true;
     std::string failure;
     try {
-        built = std::make_unique<PluginHostGeneration>(m_options, m_creator, signal, std::move(initialInstanceId));
+        built = std::make_unique<PluginHostGeneration>(m_options, m_creator, signal);
         succeeded = built->Start(failure);
     } catch (const std::exception& exception) {
         failure = "插件启动异常：" + std::string(exception.what());

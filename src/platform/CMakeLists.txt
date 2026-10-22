@@ -224,6 +224,7 @@ target_link_libraries(dcp_platform_application
         dcp_platform_node_values
     PRIVATE
         dcp_platform_role_rpc
+        dcp::process_identity
         dcp_platform_job
         dcp_platform_node
         dcp_platform_execution
@@ -252,7 +253,6 @@ target_link_libraries(dcp_platform
         dcp::config
         dcp::log
         dcp::brpc
-        dcp::startup_identity
         dcp::warnings
 )
 set_target_properties(dcp_platform PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

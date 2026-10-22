@@ -10,7 +10,6 @@
 #include "PlatformConfigCommand.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/LogConfig.h"
-#include "infra/process/StartupIdentity.h"
 
 int main(int argc, char* argv[])
 {
@@ -23,7 +22,6 @@ int main(int argc, char* argv[])
         const auto& path = command.configPath;
         const dcp::YamlReader reader(path);
         auto options = dcp::LoadPlatformOptions(reader);
-        options.initialInstanceId = dcp::process::TakeInitialInstanceId();
         const auto logging = dcp::log::LoadLogConfig(reader);
         const auto logFile = options.logFile;
         dcp::PlatformApp app(std::move(options));

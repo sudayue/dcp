@@ -16,9 +16,9 @@
 inspect/verify 及声学的 describe_config 由具体 Main 提供，公共服务启动归 PluginProcessMain。
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
 日志路径和诊断配置一起由 PluginProcessOptions 交付，RunPluginProcess 不再单独接收日志路径。
-正式部署的独立看门狗为每次实际 spawn 生成 DCP_INSTANCE_ID，公共入口在启动线程前读取、校验并清除环境。
-App 只在第一次启动尝试消费该 UUID；缺省和后续代次生成新身份。宿主异步维护 RegistrationSession，
-不再向父进程发送 READY；watchdog 从执行节点本机投影的 local 范围确认本次插件 UUID 与所属 Platform UUID。
+正式宿主自行生成业务 UUID，并从操作系统采集 PID 与原始 start_ticks，随登记冻结到实例广告。
+watchdog 已保有它创建的 Process 对象及相同 PID/tick，从执行节点 local 投影匹配本次进程并确认登记。
+宿主异步维护 RegistrationSession；不接收初始 UUID 注入，也不向父进程发送 READY。
 未设置该变量时保留原生入口原有的异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
 执行整代停止，不把就绪通知失败当作算法或通信已经退出。
 实例 YAML 只描述身份、端点、数据/日志位置、算法线程预算和开放操作；logging.level/console 可选择诊断输出。

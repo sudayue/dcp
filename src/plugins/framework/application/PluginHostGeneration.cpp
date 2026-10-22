@@ -9,6 +9,7 @@
 #include "PluginInstanceSetup.h"
 #include "PluginTaskEndpoint.h"
 #include "infra/identity/Uuid.h"
+#include "infra/process/ProcessIdentity.h"
 #include "infra/storage/FileStore.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
 #include "plugins/framework/execution/PluginRuntime.h"
@@ -19,12 +20,11 @@
 
 namespace dcp::plugin {
 PluginHostGeneration::PluginHostGeneration(
-    const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown,
-    std::string initialInstanceId
+    const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
 )
     : m_options(options)
     , m_creator(creator)
-    , m_instanceId(initialInstanceId.empty() ? GenerateUuidV4() : std::move(initialInstanceId))
+    , m_instanceId(GenerateUuidV4())
     , m_shutdown(std::move(shutdown))
 {
 }
@@ -122,7 +122,10 @@ bool PluginHostGeneration::Start(std::string& error)
         PluginRegistrationClientOptions client;
         client.platformEndpoint = m_options.platformEndpoint;
         client.timeout = static_cast<int>(m_options.registrationTimeout.count());
+        const auto process = process::ReadCurrentProcessIdentity();
         PluginInstanceAdvertisement instance;
+        instance.processId = static_cast<std::uint32_t>(process.pid);
+        instance.processStartTicks = process.startTicks;
         instance.instanceId = frozen.instanceId;
         instance.rpcEndpoint = m_options.advertiseEndpoint;
         instance.instanceName = frozen.instanceName;

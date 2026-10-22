@@ -1,5 +1,38 @@
 # DCP 验证约定
 
+## 2026-10-22：按 PID 与启动 tick 确认本次服务登记
+
+将启动确认改为操作系统进程身份，删除 DCP_INSTANCE_ID 注入、StartupIdentity、initialInstanceId 及其测试。
+服务自行生成每代业务 UUID，继续用于登记、租约、路由和迟到回调隔离；watchdog 直接持有 Process、PID 和
+从 /proc/pid/stat 读取的第 22 字段 start_ticks。C++ 与 Python 均保留原始 tick，不做墙钟或毫秒转换。
+本轮不改变 READY=1 的 systemd 通知、运行期退出监督、单一控制节点拓扑、Model 无实例 YAML 或业务调度规则。
+
+登记公共值和 RPC v13 增加 process_id/process_start_ticks，沿 PluginDirectory、节点报告及控制端汇总保留。
+进程字段随实例冻结，重复登记不得更改；旧发送方的 0/0 可登记，部分值或超出支持整数范围的值拒绝。
+运行投影升为格式 14，默认 data/platform_runtime_v14.db；元数据新增 owner_start_ticks，插件行新增可空
+process_id/process_start_ticks。静态身份库 Schema 12、HTTP v4、RPC v13 和 Model ABI 保持不变。
+旧投影 10 至 13 只读标为 historical，不能证明启动完成；程序与部署工具须配套升级。
+
+验收要求：本次 PID/tick、Platform ready、local 节点归属、端点/名称和新鲜快照同时匹配；返回成功前再次确认
+双方子进程仍存活、未停止且未超期。PID/tick 只解释本机同一 PID 命名空间内的进程，不替代业务 UUID。
+
+证据目录为 `build/verification/process-startup-20261022/`。实际命令与结果如下：
+
+| 命令及范围 | 结果 |
+|---|---|
+| `DCP_BUILD_JOBS=3 DCP_OFFLINE=1 bash scripts/build.sh release` | 正式生产构建通过；`build.log` |
+| `DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --suite contracts --suite infra --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 2` | 101 个目标覆盖，首轮 98 项通过；三项夹具遗漏进程字段或共用投影路径，修正后复验通过；`tests.log`、`recheck.log` |
+| `run_tests.py release --regex '^dcp_(infra_process_identity\|transport_execution_codec\|platform_(projection_runtime_db\|execution_plugin_directory\|execution_lifecycle\|api_service\|execution_instance))_test$' -- --parallel 2` | 最终源码 7/7；覆盖进程 stat 解析、可选/部分/溢出字段、冻结重登、双范围投影及真实退出；`focused-final.log` |
+| `run_tests.py release --regex '^dcp_scripts_(watchdog\|dcpctl_status\|dcpctl_output\|deployment_control\|start_stop\|component_packages\|package_install\|build_delivery\|target_dependencies)_test$' -- --parallel 2` | 首轮 8/9，交付测试的 Popen mock 补齐 PID 后剩余目标复验通过；包含真实安装包、Model 多实例、角色切换及重装；`scripts.log`、`delivery-final.log` |
+| `python3 test/scripts/test_dcpctl_status.py`、watchdog 脚本目标 | 状态读取 24/24；watchdog 49/49，含 PID 相同但启动 tick 不同、未知进程字段、陈旧快照、退出、取消、超时回收及不预知服务 UUID；`status.log`、`watchdog.log`、`scripts.log` |
+| `python3 scripts/verify.py format`，显式选择本轮手写 C++；修改 Python 文件 AST；`git diff --check` | 32 个 C++ 文件、Python 语法及差异检查通过；`format.log`、`source-check.log` |
+| `python3 scripts/verify.py tidy --mode release`，选择进程采集、编解码、投影和装配 | 通过；仍有既有复杂度、命名等提示，不为指标扩大重构；`tidy.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` | 生产禁链、源码归属、实际头依赖、独立链接和动态库检查通过；`dependencies.log` |
+
+核心及部署验证在独立 user/network 命名空间开启 loopback 后撤销 capabilities，避免绕过文件权限；未停止宿主服务。
+control 加多个 execution、combined、combined 加 execution 的真实 Model 和声学链路均覆盖 PID/tick 落库及原始任务结果。
+初轮夹具失败保留原日志，不作为通过结果。未运行真实 systemd/cgroup、ARM、多机器实网或 Sanitizer；未提交、推送或部署。
+
 ## 2026-10-22：每节点运行投影与启动确认
 
 目标是单一控制节点（control 或 combined）配合 execution 节点；每个 Platform 代次唯一拥有本机

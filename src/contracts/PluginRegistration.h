@@ -6,6 +6,7 @@
 #define DCP_CONTRACTS_PLUGIN_REGISTRATION_H
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -65,6 +66,9 @@ struct PluginInstanceAdvertisement
     std::string rpcEndpoint;
     std::string instanceName;
     PluginAdvertisement advertisement;
+    /// 本机 PID 命名空间内的运维身份；两项均为 0 表示旧发送方未报告，不作为就绪凭据。
+    std::uint32_t processId = 0;
+    std::uint64_t processStartTicks = 0;
 };
 bool operator==(const PluginPublishedLimits& left, const PluginPublishedLimits& right) noexcept;
 bool operator==(const EnabledOperation& left, const EnabledOperation& right) noexcept;

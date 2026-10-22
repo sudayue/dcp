@@ -128,11 +128,11 @@ Platform 的内部节点/执行/TaskControl 协议各归所属业务。TaskContr
 task/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
 插件侧绑定 ClaimExecution、共享 Workflow/Report 方法、QueryTaskDelivery 及活动许可申请/查询/释放；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
-静态身份采用 Schema 12，运维投影采用独立版本域的格式 12，投影默认路径为 data/platform_runtime_v13.db；投影不参与发布选择。
+静态身份采用 Schema 12，运维投影采用独立版本域的格式 12，投影默认路径为 data/platform_runtime_v14.db；投影不参与发布选择。
 
-正式部署由独立看门狗拥有 Platform 进程。Main 在启动线程前读取、校验并清除 DCP_INSTANCE_ID，
-交付 App 第一次启动尝试；缺省和后续重启生成新 UUID。每代唯一拥有 RuntimeDb/NodeProjection，三角色均
-提交本机格式 13 投影；local 直接读取 PluginDirectory，cluster 读取控制端接受的节点报告，combined 同时包含两者。
+正式部署由独立看门狗拥有 Platform 进程，直接保有 Process 对象、PID 和 start_ticks。
+Platform 自行生成每代业务 UUID，同时把本进程 PID/start_ticks 写入元数据；每代唯一拥有 RuntimeDb/NodeProjection，三角色均
+提交本机格式 14 投影；local 直接读取 PluginDirectory，cluster 读取控制端接受的节点报告，combined 同时包含两者。
 全部角色启动完成后才在完整快照事务发布 ready=1。watchdog 只在启动阶段读取本机投影确认本次身份；
 正常运行仍通过子进程 wait() 监控退出，服务自身不发送 READY 管道消息。
 配置描述、校验与候选生成由 PlatformConfigCommand 使用既有 yaml-cpp 和 Platform 校验规则完成，

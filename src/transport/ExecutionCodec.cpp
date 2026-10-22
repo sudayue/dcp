@@ -440,6 +440,8 @@ void WriteInstanceAdvertisement(
     output->set_instance_id(instance.instanceId);
     output->set_endpoint(instance.rpcEndpoint);
     output->set_instance_name(instance.instanceName);
+    output->set_process_id(instance.processId);
+    output->set_process_start_ticks(instance.processStartTicks);
     WriteAdvertisement(instance.advertisement, output->mutable_plugin());
 }
 
@@ -456,13 +458,18 @@ std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
         error = "插件实例广告的身份、端点或展示名称无效";
         return std::nullopt;
     }
+    if ((input.process_id() == 0) != (input.process_start_ticks() == 0) ||
+        input.process_id() > static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
+        input.process_start_ticks() > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        error = "插件进程 PID 与启动 tick 必须同时报告，且在本机整数范围内";
+        return std::nullopt;
+    }
     auto advertisement = ReadAdvertisement(input.plugin(), error);
     if (!advertisement) {
         return std::nullopt;
     }
-    return PluginInstanceAdvertisement{
-        input.instance_id(), input.endpoint(), input.instance_name(), std::move(*advertisement)
-    };
+    return PluginInstanceAdvertisement{input.instance_id(),       input.endpoint(),   input.instance_name(),
+                                       std::move(*advertisement), input.process_id(), input.process_start_ticks()};
 }
 
 namespace {

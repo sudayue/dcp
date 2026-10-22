@@ -182,14 +182,14 @@ def run(args, root):
         try:
             for port in listen_ports:
                 port_reservations.pop(port).close()
-            identity = str(uuid.uuid4())
-            identities[name] = identity
             process = subprocess.Popen(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT,
-                                       env={**os.environ, "DCP_INSTANCE_ID": identity})
+                                       env={key: value for key, value in os.environ.items() if key != "DCP_INSTANCE_ID"})
         except Exception:
             stream.close()
             raise
         processes.append((process, stream))
+        ticks = Path(f"/proc/{process.pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        identities[name] = (process.pid, int(ticks))
         return process, stream
 
     try:
@@ -239,8 +239,9 @@ def run(args, root):
             with sqlite3.connect(runtime_path.as_uri() + "?mode=ro", uri=True) as connection:
                 connection.row_factory = sqlite3.Row
                 meta = dict(connection.execute("SELECT * FROM runtime_meta").fetchone())
-                assert connection.execute("PRAGMA user_version").fetchone()[0] == 13
-                assert meta["owner_instance_id"] == identities[name] and meta["owner_pid"] == process.pid, meta
+                assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
+                uuid.UUID(meta["owner_instance_id"])
+                assert (meta["owner_pid"], meta["owner_start_ticks"]) == identities[name], meta
                 assert meta["node_endpoint"] == current_endpoint and meta["ready"] == 1, meta
                 assert meta["snapshot_sequence"] > 0 and 0 <= int(time.monotonic()*1000)-meta["committed_monotonic_ms"] <= 5000
                 expected_role = role if runtime_path == root / "runtime.db" else "execution"
@@ -259,19 +260,19 @@ def run(args, root):
 
                 def plugin_registered():
                     with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
-                        row = connection.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE scope='cluster' AND worker_endpoint=? "
+                        row = connection.execute("SELECT plugin_instance_id,process_id,process_start_ticks FROM plugin_runtime WHERE scope='cluster' AND worker_endpoint=? "
                                                  "AND plugin_endpoint=? AND plugin_id=?",
                                                  (current_endpoint, f"127.0.0.1:{port}", descriptor["plugin_id"])).fetchone()
                         if row is None:
                             return False
                     expected_identity = identities[descriptor["plugin_id"] + str(index)]
-                    if row[0] != expected_identity:
+                    if tuple(row[1:]) != expected_identity:
                         return False
                     _, runtime_path, _ = platform_processes[current_endpoint]
                     with sqlite3.connect(runtime_path.as_uri() + "?mode=ro", uri=True) as connection:
                         local = connection.execute("SELECT plugin_instance_id FROM plugin_runtime "
-                                                   "WHERE scope='local' AND plugin_instance_id=?",
-                                                   (expected_identity,)).fetchone()
+                                                   "WHERE scope='local' AND process_id=? AND process_start_ticks=?",
+                                                   expected_identity).fetchone()
                         if local is None:
                             return False
                     return request(base, "/api/dcp/v4/plugins/" + descriptor["plugin_id"])[0] == 200

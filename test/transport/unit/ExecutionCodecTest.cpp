@@ -405,7 +405,8 @@ TEST(ExecutionCodecTest, RegistrationSeparatesPublishedProfileFromActualEnabledC
     advertisement = test::ConfigureSingleOperation(std::move(advertisement), "orchestrate", 16, 32, 7);
     advertisement.maxActiveExecutions = 2;
     ASSERT_FALSE(advertisement.Validate());
-    const PluginInstanceAdvertisement original{GenerateUuidV4(), "127.0.0.1:9200", "实际能力测试", advertisement};
+    const PluginInstanceAdvertisement original{GenerateUuidV4(), "127.0.0.1:9200", "实际能力测试", advertisement, 123,
+                                               987654321ULL};
     common::v13::PluginInstanceAdvertisement wire;
     protocol::v13::WriteInstanceAdvertisement(original, &wire);
     EXPECT_EQ(wire.plugin().definition().limits().max_running(), 8U);
@@ -424,6 +425,27 @@ TEST(ExecutionCodecTest, RegistrationSeparatesPublishedProfileFromActualEnabledC
     ASSERT_NE(enabled, nullptr);
     EXPECT_EQ(enabled->operation.inputEncoding, PayloadEncoding::kJson);
     EXPECT_EQ(decoded->advertisement.FindOperation("calculate"), nullptr);
+}
+
+TEST(ExecutionCodecTest, ProcessIdentityIsOptionalForOldSendersButMustBeACompleteBoundedPair)
+{
+    auto wire = InstanceAdvertisement();
+    std::string error;
+    ASSERT_TRUE(protocol::v13::ReadInstanceAdvertisement(wire, error));
+    wire.set_process_id(123);
+    EXPECT_FALSE(protocol::v13::ReadInstanceAdvertisement(wire, error));
+    wire.set_process_start_ticks(456);
+    auto decoded = protocol::v13::ReadInstanceAdvertisement(wire, error);
+    ASSERT_TRUE(decoded) << error;
+    EXPECT_EQ(decoded->processId, 123U);
+    EXPECT_EQ(decoded->processStartTicks, 456U);
+    wire.set_process_id(0);
+    EXPECT_FALSE(protocol::v13::ReadInstanceAdvertisement(wire, error));
+    wire.set_process_id(std::numeric_limits<std::uint32_t>::max());
+    EXPECT_FALSE(protocol::v13::ReadInstanceAdvertisement(wire, error));
+    wire.set_process_id(123);
+    wire.set_process_start_ticks(std::numeric_limits<std::uint64_t>::max());
+    EXPECT_FALSE(protocol::v13::ReadInstanceAdvertisement(wire, error));
 }
 
 TEST(ExecutionCodecTest, EnabledNameMustResolveToOneCompletePublishedOperationDuringDecoding)

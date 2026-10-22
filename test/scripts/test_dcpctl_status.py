@@ -27,7 +27,7 @@ class StatusContractTest(unittest.TestCase):
         self.prefix = Path(self.temporary.name)
         self.database = self.prefix / "data/platform_runtime_v10.db"
 
-    def create_v13_projection(self):
+    def create_v14_projection(self):
         path = self.prefix / "custom-runtime.db"
         # 直接消费正式表定义，下面只构造本用例的业务快照。
         source = (ROOT / "src/platform/projection/RuntimeDb.cpp").read_text()
@@ -36,19 +36,19 @@ class StatusContractTest(unittest.TestCase):
         with closing(sqlite3.connect(path)) as connection, connection:
             connection.executescript(schema)
             connection.execute("INSERT INTO runtime_meta(singleton,owner_pid,mode,ready,owner_instance_id,role,"
-                               "node_endpoint,snapshot_sequence,committed_at_ms,committed_monotonic_ms) "
-                               "VALUES(1,1,'platform',1,?,'combined','node',1,?,?)",
+                               "node_endpoint,snapshot_sequence,committed_at_ms,committed_monotonic_ms,owner_start_ticks) "
+                               "VALUES(1,1,'platform',1,?,'combined','node',1,?,?,456)",
                                (identity, int(time.time()*1000), int(time.monotonic()*1000)))
             for scope in ("local", "cluster"):
                 connection.execute("INSERT INTO worker_runtime VALUES(?,'node',?,1,'ONLINE')", (scope, identity))
                 connection.execute("INSERT INTO plugin_runtime VALUES(?,'node','test.native','1.0',?,"
-                                   "'plugin','shared-name','展示名',1,0,0,1024,4096,1,1,NULL,NULL)", (scope, identity))
+                                   "'plugin','shared-name','展示名',1,0,0,1024,4096,1,1,NULL,NULL,123,456)", (scope, identity))
                 connection.execute("INSERT INTO operation_runtime VALUES(?,?,'run','json','binary',1,1024,4096)",
                                    (scope, identity))
         return path
 
     def test_current_projection_keeps_scopes_owner_and_operations_in_one_snapshot(self):
-        path = self.create_v13_projection()
+        path = self.create_v14_projection()
         before = path.read_bytes(), path.stat().st_mtime_ns
         snapshot = runtime_snapshot(self.prefix, path, current_only=True)
         self.assertEqual(snapshot["state"], "available")
@@ -62,7 +62,7 @@ class StatusContractTest(unittest.TestCase):
         self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
 
     def test_stale_future_and_uncommitted_snapshots_do_not_prove_startup(self):
-        path = self.create_v13_projection()
+        path = self.create_v14_projection()
         for sequence, committed in ((1, int(time.monotonic()*1000)-6000),
                                     (1, int(time.monotonic()*1000)+6000), (0, int(time.monotonic()*1000))):
             with closing(sqlite3.connect(path)) as connection, connection:
@@ -82,7 +82,7 @@ class StatusContractTest(unittest.TestCase):
         self.assertTrue(snapshot["state"].startswith("unavailable:"))
 
     def test_status_reads_explicit_projection_both_online_and_offline(self):
-        path = self.create_v13_projection()
+        path = self.create_v14_projection()
         arguments = SimpleNamespace(prefix=self.prefix, action="status", kind="all", name=None, runtime_db=path)
         for online in (None, {"children": []}):
             with mock.patch.object(control, "online_status", return_value=online), \
@@ -95,21 +95,20 @@ class StatusContractTest(unittest.TestCase):
             processes.assert_called_once_with(self.prefix, "all", None, path, result["runtime"])
 
     def test_live_process_does_not_claim_same_name_old_generation_registration(self):
-        snapshot = runtime_snapshot(self.prefix, self.create_v13_projection())
+        snapshot = runtime_snapshot(self.prefix, self.create_v14_projection())
         target = SimpleNamespace(program=Path("program"), config_path=Path("config"), record_path=Path("pid"),
                                  description={"instance_name": "shared-name", "endpoint": "plugin",
                                               "platform_endpoint": "node"})
         record = mock.Mock()
         record.is_managed.return_value = True
-        current = "87654321-1234-4567-89ab-123456789abc"
         with mock.patch.object(control, "target", return_value=target), \
              mock.patch.object(control.ProcessRecord, "read", return_value=record):
-            record.as_dict.return_value = {"pid": 123, "instance_id": current}
+            record.as_dict.return_value = {"pid": 123, "start_ticks": "455"}
             row = control.status(self.prefix, "plugin", "shared-name", snapshot=snapshot)[0]
             self.assertEqual(row["status"], "running")
-            self.assertEqual(row["instance_id"], current)
+            self.assertEqual(row["start_ticks"], "455")
             self.assertEqual(row["releases"], [])
-            record.as_dict.return_value["instance_id"] = snapshot["meta"]["owner_instance_id"]
+            record.as_dict.return_value["start_ticks"] = "456"
             row = control.status(self.prefix, "plugin", "shared-name", snapshot=snapshot)[0]
             self.assertEqual(len(row["releases"]), 1)
             self.assertEqual(row["releases"][0]["scope"], "local")
@@ -338,7 +337,7 @@ class StatusContractTest(unittest.TestCase):
         command = [str(program), "--config=" + str(config)]
         current_record = mock.Mock()
         current_record.is_managed.return_value = True
-        current_record.as_dict.return_value = {"pid": 123}
+        current_record.as_dict.return_value = {"pid": 123, "start_ticks": "456"}
         selected_target = control.ProcessTarget(program=program, command=command, record_path=record,
                                                 config_path=config, description=description)
         with mock.patch.object(control, "target", return_value=selected_target), \

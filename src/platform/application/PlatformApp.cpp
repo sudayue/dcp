@@ -83,7 +83,6 @@ bool PlatformApp::Start(std::string& error)
         }
     });
     std::shared_ptr<StartAttempt> attempt;
-    std::string initialInstanceId;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
         m_condition.wait(lock, [this] { return !m_stopping; });
@@ -104,13 +103,11 @@ bool PlatformApp::Start(std::string& error)
         attempt = std::make_shared<StartAttempt>();
         m_startAttempt = attempt;
         m_starting = true;
-        initialInstanceId = std::move(m_options.initialInstanceId).value_or(std::string{});
-        m_options.initialInstanceId.reset();
     }
     std::unique_ptr<PlatformGeneration> runtime;
     bool started = false;
     try {
-        runtime = std::make_unique<PlatformGeneration>(m_options, std::move(initialInstanceId));
+        runtime = std::make_unique<PlatformGeneration>(m_options);
         runtime->Start();
         started = true;
     } catch (const std::exception& failure) {

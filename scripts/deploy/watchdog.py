@@ -16,7 +16,6 @@ import stat
 import struct
 import sys
 import time
-import uuid
 
 from deployment_state import ProcessRecord, lifecycle_lock, process_stat, write_json, runtime_snapshot
 
@@ -106,7 +105,6 @@ class ChildProcess:
     retry_at: float = 0.0
     error: str = ""
     last_exit_code: object = None
-    instance_id: str = ""
     description: dict = field(default_factory=dict)
 
     def expire_start_attempts(self, now, window):
@@ -181,7 +179,7 @@ class Watchdog:
             children.append({
                 "kind": child.kind, "instance_name": child.name, "desired_running": child.desired_running,
                 "enabled": child.kind == "platform" or child.name in self._enabled_instances,
-                "phase": child.phase, "pid": pid, "instance_id": child.instance_id, "starts_in_window": len(child.starts),
+                "phase": child.phase, "pid": pid, "start_ticks": child.record.start_ticks if child.record else None, "starts_in_window": len(child.starts),
                 "budget_exhausted": child.budget_exhausted,
                 "remaining_start_budget": remaining_start_budget,
                 "last_exit_code": child.last_exit_code, "error": child.error,
@@ -546,7 +544,6 @@ class Watchdog:
                 if checked.returncode != 0:
                     raise WatchdogError("插件配置校验失败：" + error.decode(errors="replace")[-2048:],
                                         "invalid_configuration")
-            child.instance_id = str(uuid.uuid4())
             child.description = dict(target.description)
             if child.kind == "platform":
                 projection_path = target.description.get("projection_path")
@@ -557,7 +554,7 @@ class Watchdog:
             environment = dict(os.environ)
             environment.pop("NOTIFY_SOCKET", None)
             environment.pop("DCP_READY_FD", None)
-            environment["DCP_INSTANCE_ID"] = child.instance_id
+            environment.pop("DCP_INSTANCE_ID", None)
             log = self.prefix / "log" / (Path(record_path).stem + ".console.log")
             log.parent.mkdir(parents=True, exist_ok=True)
             with log.open("ab") as output:
@@ -570,7 +567,7 @@ class Watchdog:
             started = process_stat(process.pid)
             if started is None:
                 raise WatchdogError("子进程在登记 PID 前已退出：" + child.name, "startup_failed")
-            child.record = ProcessRecord(process.pid, started, str(program), child.name, child.instance_id)
+            child.record = ProcessRecord(process.pid, started, str(program), child.name)
             record = child.record
             def write_owned_record():
                 if child.process is not process or process.returncode is not None:
@@ -597,7 +594,7 @@ class Watchdog:
     async def _read_startup_projection(self):
         """同一 Platform 代的并发启动等待共享每 100ms 一次读库，不阻塞事件循环。"""
         platform = self._children["platform"]
-        key = (self._projection_path, platform.instance_id)
+        key = (self._projection_path, platform.record)
         now = time.monotonic()
         if self._projection_read is None or self._projection_read_key != key or (
                 self._projection_read.done() and now - self._projection_read_at >= 0.1):
@@ -613,7 +610,7 @@ class Watchdog:
         platform = self._children["platform"]
         meta = snapshot["meta"]
         expected = {"owner_pid": platform.process.pid if platform.process else None,
-                    "owner_instance_id": platform.instance_id, "role": self._role,
+                    "owner_start_ticks": int(platform.record.start_ticks) if platform.record else None, "role": self._role,
                     "node_endpoint": platform.description.get("rpc_endpoint"), "ready": 1}
         for key, value in expected.items():
             if meta.get(key) != value:
@@ -621,9 +618,10 @@ class Watchdog:
         if child.kind == "platform":
             return True, ""
         for row in snapshot["plugins"]:
-            if (row.get("scope") == "local" and row.get("worker_instance_id") == platform.instance_id and
+            if (row.get("scope") == "local" and row.get("worker_instance_id") == meta.get("owner_instance_id") and
                 row.get("worker_endpoint") == expected["node_endpoint"] and
-                row.get("plugin_instance_id") == child.instance_id and
+                child.record is not None and row.get("process_id") == child.record.pid and
+                row.get("process_start_ticks") == int(child.record.start_ticks) and
                 row.get("plugin_endpoint") == child.description.get("endpoint") and
                 row.get("instance_name") == child.description.get("instance_name")):
                 return True, ""

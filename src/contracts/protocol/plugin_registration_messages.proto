@@ -46,6 +46,8 @@ message PluginInstanceAdvertisement {
     string endpoint = 2;
     string instance_name = 3;
     PluginAdvertisement plugin = 4;
+    uint32 process_id = 5; // 节点本机 PID，不用于跨节点路由。
+    uint64 process_start_ticks = 6; // Linux /proc/pid/stat 第 22 字段的原始 tick；0/0 为未报告。
 }
 
 message RegisterPluginResponse {

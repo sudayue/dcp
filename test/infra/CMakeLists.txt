@@ -1,10 +1,10 @@
 # Common 模块测试构建配置
 # 测试通用模块：协议和 YAML 基础读取
 
-dcp_add_gtest(dcp_infra_startup_identity_test
+dcp_add_gtest(dcp_infra_process_identity_test
     MODULE infra LAYER unit
-    SOURCES ${PROJECT_SOURCE_DIR}/test/infra/process/unit/StartupIdentityTest.cpp
-    LIBS dcp::startup_identity)
+    SOURCES ${PROJECT_SOURCE_DIR}/test/infra/process/unit/ProcessIdentityTest.cpp
+    LIBS dcp::process_identity)
 
 dcp_add_gtest(dcp_infra_payload_test
     MODULE infra LAYER unit

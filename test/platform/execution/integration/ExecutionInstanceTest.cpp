@@ -26,6 +26,7 @@
 #include "execution/PluginInvocationRpc.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
+#include "infra/process/ProcessIdentity.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
@@ -905,9 +906,11 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
         return;
     }
     const PluginRegistrationClientOptions registration{endpoint, 1000};
+    const auto operatingProcess = dcp::process::ReadCurrentProcessIdentity();
     const auto registered =
         PreparePluginRegistration(
-            registration, {status->instanceId, process.advertiseEndpoint, status->instanceName, status->advertisement}
+            registration, {status->instanceId, process.advertiseEndpoint, status->instanceName, status->advertisement,
+                           static_cast<std::uint32_t>(operatingProcess.pid), operatingProcess.startTicks}
         )
             .registerPlugin();
     ASSERT_TRUE(registered.accepted) << registered.message;

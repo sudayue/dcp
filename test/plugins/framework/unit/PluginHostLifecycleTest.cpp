@@ -223,7 +223,6 @@ TEST(PluginHostLifecycleTest, DisabledLoadedWorkflowDoesNotChangeStandaloneCompu
 TEST(PluginHostLifecycleTest, RuntimeRpcCreatesNewInstanceOnRestart)
 {
     auto options = Options();
-    options.initialInstanceId = "12345678-1234-4567-89ab-123456789abc";
     std::atomic<int> loads{0};
     PluginHostApp app(options, Loader(loads, Descriptor()));
     EXPECT_TRUE(app.Stop());
@@ -235,7 +234,6 @@ TEST(PluginHostLifecycleTest, RuntimeRpcCreatesNewInstanceOnRestart)
     if (!first) {
         return;
     }
-    EXPECT_EQ(first->instanceId, *options.initialInstanceId);
     EXPECT_EQ(first->instanceName, options.instanceName);
     const auto result = Invoke(options, *first);
     EXPECT_TRUE(result.IsSucceeded()) << result.message;

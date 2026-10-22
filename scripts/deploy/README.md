@@ -72,9 +72,9 @@ Model 不使用实例 YAML，已导入目录名就是运行实例名。
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
-投影采用格式 13，默认 `data/platform_runtime_v13.db`；运维读取核对格式与受管标记，无配置描述且缺失时只读回退 v12/v11/v10，并标为 historical，不重建未知数据库。
+投影采用格式 14，默认 `data/platform_runtime_v14.db`；运维读取核对格式与受管标记，无配置描述且缺失时只读回退 v13/v12/v11/v10，并标为 historical，不重建未知数据库。
 生产库查看使用 `tools/sqlite3 -readonly <数据库路径>`；例如
-`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v13.db '.tables'` 查看运维投影中的表。
+`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v14.db '.tables'` 查看运维投影中的表。
 Model 组合身份来自目录中的 `function_type + id`，保留 `propogation` 拼写。包内 `model_info.json` 必须提供
 非空 function_type；导入先按规范化类型和包名匹配 plugin 的 function_type + external_name，
 通过同一只读快照确认唯一权威 model_id 和 plugin_id；身份缺失或歧义均失败，不接收手工插件 ID。
@@ -236,7 +236,7 @@ Model 使用自身包版本。发布只按 `plugin_id + version` 登记，不计
 并按需重新登记自定义插件身份；安装和宿主只接纳当前静态 Schema 12，拒绝其它格式。
 展示名仍可缺失或为空，仅受 512 个 UTF-8 字节限制；允许空白和控制字符，JSON 和终端分别沿用既有转义。
 Model 包名为非空身份匹配字段，非 Model 不保存包名；instanceName 的既有规则保持。
-静态 Schema 12 与运维投影格式 13 是两个独立版本域。安装归档和全量索引的文件完整性校验仍保留。
+静态 Schema 12 与运维投影格式 14 是两个独立版本域。安装归档和全量索引的文件完整性校验仍保留。
 `--purge` 显式删除整个经验证的安装根，包含上述保留内容；删除不跟随内部软链接清理根外目标。
 清除时先隔离旧安装根，后续磁盘清理失败会返回非零并给出残留目录；此时项目已停机卸载，不回滚，也不影响同路径的新安装。
 两种方式均检查服务和命令入口归属，保护其他安装，不另作交互确认。旧已安装程序没有此命令，须先用新包升级。
@@ -296,8 +296,8 @@ Platform 实例 YAML 只配置角色、地址、名称、HTTP 端口、数据/�
 原生环境并发上限 `max_running` 不得超过模型包发布合同；输入、结果与排队容量仍来自模型包。
 
 
-启动确认改为读取本机格式 13 运行投影。原生 Platform 描述提供 projection_path；watchdog 为每次 spawn
-生成 DCP_INSTANCE_ID，先确认 Platform 的 UUID/PID/角色/端点/ready，再等待插件在 local 范围登记。
+启动确认改为读取本机格式 14 运行投影。原生 Platform 描述提供 projection_path；watchdog 创建子进程后
+保存 PID 和 /proc 启动 tick，先确认 Platform 的 PID/tick/角色/端点/ready，再匹配 local 中的插件 PID/tick 登记。
 读取每 100ms 合并采样，提交单调年龄最多 5 秒；缺失、旧身份、陈旧或忙碌重试至原有 60/120 秒期限，
 超时视为启动失败并回收本次子进程。子进程不继承 NOTIFY_SOCKET，只有 watchdog 在项目启动确认后发送 READY=1。
 进程运行后继续用 wait() 观察退出，不以运行投影的变化触发重启。

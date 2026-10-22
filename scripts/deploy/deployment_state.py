@@ -229,10 +229,10 @@ def runtime_snapshot(prefix, database=None, *, current_only=False):
     startup 传入原生描述的确定路径，不搜索旧路径。单调时间与 Linux CLOCK_MONOTONIC 同源。
     """
     prefix = Path(prefix).resolve()
-    path = Path(database) if database is not None else prefix / "data/platform_runtime_v13.db"
+    path = Path(database) if database is not None else prefix / "data/platform_runtime_v14.db"
     path = path.resolve()
     if database is None and not current_only and not path.is_file():
-        for version in (12, 11, 10):
+        for version in (13, 12, 11, 10):
             candidate = prefix / f"data/platform_runtime_v{version}.db"
             if candidate.is_file():
                 path = candidate
@@ -248,8 +248,8 @@ def runtime_snapshot(prefix, database=None, *, current_only=False):
             connection.execute("BEGIN")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             result["version"] = version
-            if version not in ((13,) if current_only else (10, 11, 12, 13)):
-                raise ValueError("运维投影格式不匹配，需要格式 13" if current_only else "不支持的运维投影格式")
+            if version not in ((14,) if current_only else (10, 11, 12, 13, 14)):
+                raise ValueError("运维投影格式不匹配，需要格式 14" if current_only else "不支持的运维投影格式")
             meta_row = connection.execute("SELECT * FROM runtime_meta WHERE singleton=1").fetchone()
             if meta_row is None or meta_row["projection_kind"] != f"dcp.platform.runtime.v{version}":
                 raise ValueError("运维投影受管标记不匹配")
@@ -257,7 +257,7 @@ def runtime_snapshot(prefix, database=None, *, current_only=False):
             rows = [dict(row) for row in connection.execute(
                 "SELECT * FROM plugin_runtime ORDER BY plugin_id,version,worker_endpoint")]
             for row in rows:
-                if version == 13:
+                if version >= 13:
                     row["operations"] = [dict(operation) for operation in connection.execute(
                         "SELECT * FROM operation_runtime WHERE scope=? AND plugin_instance_id=? ORDER BY operation",
                         (row["scope"], row["plugin_instance_id"]))]
@@ -287,8 +287,8 @@ def runtime_snapshot(prefix, database=None, *, current_only=False):
                          "max_result_bytes": operation["max_result_bytes"]}
                         for operation in row["operations"] if operation["enabled"]
                     ]
-            nodes = [dict(row) for row in connection.execute("SELECT * FROM worker_runtime")] if version == 13 else []
-        historical = version != 13
+            nodes = [dict(row) for row in connection.execute("SELECT * FROM worker_runtime")] if version >= 13 else []
+        historical = version != 14
         fresh = False
         if not historical:
             age_ms = time.monotonic_ns() // 1_000_000 - meta["committed_monotonic_ms"]

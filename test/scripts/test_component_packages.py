@@ -495,7 +495,7 @@ def run(args, temporary):
         human = execute([ctl, "status", "plugins"], timeout=30)
         assert "插件 ID" in human and human.split("运行投影：", 1)[0].count("model.propogation.1") == 2, human
         runtime = json_command(ctl, "status", "plugins", "--format=json")["runtime"]
-        assert runtime["version"] == 13 and runtime["fresh"], runtime
+        assert runtime["version"] == 14 and runtime["fresh"], runtime
         assert {row["scope"] for row in runtime["plugins"]} == {"local", "cluster"}, runtime
         assert "model_node02" in human and "model_node" in human, human
         print("多 Model 实例实际显示：\n" + human)

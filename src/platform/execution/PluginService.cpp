@@ -158,7 +158,8 @@ std::vector<PluginInstanceAdvertisement> PluginService::InstanceAdvertisements()
     std::vector<PluginInstanceAdvertisement> result;
     for (auto& instance : CaptureProjection().plugins) {
         result.push_back(
-            {instance.instanceId, instance.rpcEndpoint, instance.instanceName, std::move(instance.advertisement)}
+            {instance.instanceId, instance.rpcEndpoint, instance.instanceName, std::move(instance.advertisement),
+             instance.processId, instance.processStartTicks}
         );
     }
     return result;

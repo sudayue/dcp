@@ -333,12 +333,10 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
 TEST_F(PlatformAppTest, CombinedDispatchesLocallyAndRestartsWithNewIdentity)
 {
     auto options = Options();
-    options.initialInstanceId = "12345678-1234-4567-89ab-123456789abc";
     PlatformApp app(options);
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
     const auto first = app.InstanceId();
-    EXPECT_EQ(first, *options.initialInstanceId);
     Exercise(app, options, options.rpcEndpoint);
     EXPECT_EQ(app.LocalDispatchCount(), 1U);
     app.Stop();

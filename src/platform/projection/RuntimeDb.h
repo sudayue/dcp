@@ -41,7 +41,7 @@ enum class RuntimeDbInitResult
 /**
  * @brief 本机运行状态投影数据库
  *
- * 单个 SQLite 连接由内部互斥量串行使用。Initialize 仅重建版本与受管标记匹配的格式 7 至 13 投影，并以
+ * 单个 SQLite 连接由内部互斥量串行使用。Initialize 仅重建版本与受管标记匹配的格式 7 至 14 投影，并以
  * ready=0 重建；调用方在全部核心服务启动后设置 ready=1，在开始停止时先
  * 设置 ready=0。写失败会将投影标记为不可用，但不会影响业务状态。
  */
@@ -50,6 +50,7 @@ struct RuntimeDbIdentity
     std::string instanceId;
     std::string role = "control";
     std::string endpoint;
+    std::uint64_t startTicks = 0;
 };
 
 /** @brief 两种独立来源的运维快照；local 直接取自本机 PluginDirectory。 */
@@ -68,7 +69,7 @@ public:
     RuntimeDb(const RuntimeDb&) = delete;
     RuntimeDb& operator=(const RuntimeDb&) = delete;
 
-    /** @brief 核验格式与受管标记后重建格式 13、ready=0；未知或标记不匹配的文件保持原样。 */
+    /** @brief 核验格式与受管标记后重建格式 14、ready=0；未知或标记不匹配的文件保持原样。 */
     RuntimeDbInitResult Initialize(int ownerPid, RuntimeDbIdentity identity = {});
 
     /** @brief 请求就绪随下次完整快照提交；撤销就绪立即写入，失败保留请求供后台重试。 */

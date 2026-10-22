@@ -6,7 +6,6 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -63,8 +62,6 @@ struct PlatformRpcOptions
 
 struct PlatformOptions
 {
-    /// 仅第一次启动尝试使用；入口读取环境后显式交付，重启不复用。
-    std::optional<std::string> initialInstanceId;
     /// YAML 只覆盖部署位置和用户选择；期限与资源策略由下列代码默认值统一维护。
     PlatformRole role = PlatformRole::kCombined;
     std::string rpcEndpoint = "127.0.0.1:8720";

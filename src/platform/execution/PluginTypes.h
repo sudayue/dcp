@@ -26,6 +26,8 @@ struct PluginInstance
     PluginAdvertisement advertisement{};
     std::string instanceName{};
     std::size_t activeInvocations = 0;
+    std::uint32_t processId = 0;
+    std::uint64_t processStartTicks = 0;
 };
 
 struct PluginTarget

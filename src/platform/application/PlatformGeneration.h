@@ -41,10 +41,10 @@ class FileStore;
 class PlatformGeneration final
 {
 public:
-    /** @brief 采用初始身份或生成新身份，创建投影与 RPC Server；此时不构造角色能力、不开放监听。
+    /** @brief 生成本代业务身份，创建投影与 RPC Server；此时不构造角色能力、不开放监听。
      * @param options App 持有的稳定配置，本对象只借用，不延长其生命周期。
      */
-    explicit PlatformGeneration(const PlatformOptions& options, std::string initialInstanceId = {});
+    explicit PlatformGeneration(const PlatformOptions& options);
     /** @brief 成功排空后回收收尾线程和整代资源；已创建收尾线程却未完成时终止进程，防止借用悬空。 */
     ~PlatformGeneration();
     PlatformGeneration(const PlatformGeneration&) = delete;

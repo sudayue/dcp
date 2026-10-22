@@ -16,7 +16,8 @@ namespace {
 bool MatchesRegistration(const node_execution::PluginInstance& instance, const PluginInstanceAdvertisement& command)
 {
     return instance.rpcEndpoint == command.rpcEndpoint && instance.instanceName == command.instanceName &&
-           instance.advertisement == command.advertisement;
+           instance.advertisement == command.advertisement && instance.processId == command.processId &&
+           instance.processStartTicks == command.processStartTicks;
 }
 }  // namespace
 
@@ -57,7 +58,7 @@ RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command
     if (existing != m_instances.end()) {
         auto& record = existing->second;
         if (!MatchesRegistration(record.instance, command)) {
-            return {RegisterStatus::kConflict, "同一实例不能更换发布描述、容量或端点", record.instance};
+            return {RegisterStatus::kConflict, "同一实例不能更换发布描述、容量、端点或进程身份", record.instance};
         }
         if (record.registered && record.instance.heartbeatDeadline > now) {
             record.instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
@@ -91,6 +92,8 @@ RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command
     instance.advertisement = std::move(command.advertisement);
     instance.instanceId = std::move(command.instanceId);
     instance.instanceName = std::move(command.instanceName);
+    instance.processId = command.processId;
+    instance.processStartTicks = command.processStartTicks;
     instance.rpcEndpoint = std::move(command.rpcEndpoint);
     instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
     if (existing != m_instances.end()) {

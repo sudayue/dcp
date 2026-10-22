@@ -53,6 +53,25 @@ std::size_t ActiveInvocations(PluginDirectory& directory, const std::string& ins
     return instance->activeInvocations;
 }
 
+TEST(PluginDirectoryTest, RegistrationFreezesProcessIdentityWithinBusinessInstance)
+{
+    PluginDirectory directory;
+    auto command = test::EnabledRegistration(MakeCommand("instance", "127.0.0.1:9200"));
+    command.processId = 123;
+    command.processStartTicks = 456;
+    ASSERT_TRUE(directory.RegisterPlugin(command).IsSuccess());
+    auto current = directory.Find(command.instanceId);
+    ASSERT_TRUE(current);
+    EXPECT_EQ(current->processId, 123U);
+    EXPECT_EQ(current->processStartTicks, 456U);
+    EXPECT_TRUE(directory.RegisterPlugin(command).IsSuccess());
+    ++command.processStartTicks;
+    EXPECT_EQ(directory.RegisterPlugin(command).status, RegisterStatus::kConflict);
+    command.processStartTicks = 456;
+    ++command.processId;
+    EXPECT_EQ(directory.RegisterPlugin(command).status, RegisterStatus::kConflict);
+}
+
 TEST(PluginDirectoryTest, ReservationMovesReleaseOnceAndFenceReplacement)
 {
     static_assert(!std::is_copy_constructible_v<PluginReservation>);

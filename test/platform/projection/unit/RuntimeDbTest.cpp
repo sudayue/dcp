@@ -152,7 +152,7 @@ protected:
     std::filesystem::path m_dbPath;
 };
 
-TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionThirteen)
+TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionFourteen)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
@@ -160,8 +160,8 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionThirteen)
 
     ReadOnlyDb reader(m_dbPath);
     ASSERT_TRUE(reader.IsOpen());
-    EXPECT_EQ(13, reader.Int64("PRAGMA user_version"));
-    EXPECT_EQ("dcp.platform.runtime.v13", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
+    EXPECT_EQ(14, reader.Int64("PRAGMA user_version"));
+    EXPECT_EQ("dcp.platform.runtime.v14", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(getpid(), reader.Int64("SELECT owner_pid FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ("master", reader.Text("SELECT mode FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(0, reader.Int64("SELECT ready FROM runtime_meta WHERE singleton=1"));
@@ -172,7 +172,7 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionThirteen)
 
 TEST_F(RuntimeDbTest, RebuildsManagedVersionsOnlyWithMatchingMarker)
 {
-    for (const int version : {7, 8, 9, 10, 11, 12, 13}) {
+    for (const int version : {7, 8, 9, 10, 11, 12, 13, 14}) {
         RemoveFiles();
         sqlite3* raw = nullptr;
         ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &raw));
@@ -189,8 +189,8 @@ TEST_F(RuntimeDbTest, RebuildsManagedVersionsOnlyWithMatchingMarker)
         RuntimeDb projection(MakeOptions());
         ASSERT_EQ(RuntimeDbInitResult::kReady, projection.Initialize(getpid()));
         ReadOnlyDb reader(m_dbPath);
-        EXPECT_EQ(13, reader.Int64("PRAGMA user_version"));
-        EXPECT_EQ("dcp.platform.runtime.v13", reader.Text("SELECT projection_kind FROM runtime_meta"));
+        EXPECT_EQ(14, reader.Int64("PRAGMA user_version"));
+        EXPECT_EQ("dcp.platform.runtime.v14", reader.Text("SELECT projection_kind FROM runtime_meta"));
         EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM sqlite_master WHERE name='stale_data'"));
     }
 }
@@ -355,7 +355,7 @@ TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfile
             "instance_name", "display_name", "published_max_active_executions", "published_max_queued_tasks",
             "published_max_queued_input_bytes", "published_max_input_bytes", "published_max_result_bytes",
             "effective_max_active_executions", "effective_max_live_sessions", "effective_max_queued_tasks",
-            "effective_max_queued_input_bytes"
+            "effective_max_queued_input_bytes", "process_id", "process_start_ticks"
         }),
         std::set(pluginColumns.begin(), pluginColumns.end())
     );
@@ -429,7 +429,7 @@ TEST_F(RuntimeDbTest, OptionalDisplayMetadataIsPreservedWithoutChangingProjectio
     control.displayName = std::string("显\0示\n\r\x1b", 10);
     ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker-a", 1, {empty, control}, true)}));
     ReadOnlyDb reader(m_dbPath);
-    EXPECT_EQ(reader.Int64("PRAGMA user_version"), 13);
+    EXPECT_EQ(reader.Int64("PRAGMA user_version"), 14);
     EXPECT_EQ(reader.Text("SELECT display_name FROM plugin_runtime WHERE plugin_id='test.model.1'"), "");
     EXPECT_EQ(
         reader.Text("SELECT hex(display_name) FROM plugin_runtime WHERE plugin_id='test.model.2'"),
@@ -860,15 +860,19 @@ TEST_F(RuntimeDbTest, LocalAndClusterScopesShareOneAtomicFreshSnapshot)
 {
     RuntimeDb db(MakeOptions());
     const auto identity = GenerateUuidV4();
-    ASSERT_EQ(db.Initialize(getpid(), {identity, "combined", "local-node"}), RuntimeDbInitResult::kReady);
+    ASSERT_EQ(db.Initialize(getpid(), {identity, "combined", "local-node", 789}), RuntimeDbInitResult::kReady);
     ASSERT_TRUE(db.SetReady(true));
     auto local = MakeWorker("local-node", 1, {MakePlugin(1)}, true);
     local.session.instanceId = identity;
+    local.instances.front().processId = 123;
+    local.instances.front().processStartTicks = 456;
     ASSERT_TRUE(db.ReconcileNodes({local}, local));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(2, reader.Int64("SELECT COUNT(*) FROM plugin_runtime"));
     EXPECT_EQ(2, reader.Int64("SELECT COUNT(*) FROM operation_runtime"));
     EXPECT_EQ(identity, reader.Text("SELECT owner_instance_id FROM runtime_meta"));
+    EXPECT_EQ(789, reader.Int64("SELECT owner_start_ticks FROM runtime_meta"));
+    EXPECT_EQ(2, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE process_id=123 AND process_start_ticks=456"));
     EXPECT_EQ("combined", reader.Text("SELECT role FROM runtime_meta"));
     EXPECT_EQ(1, reader.Int64("SELECT ready FROM runtime_meta"));
     EXPECT_EQ(1, reader.Int64("SELECT snapshot_sequence FROM runtime_meta"));

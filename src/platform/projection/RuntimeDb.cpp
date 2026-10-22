@@ -1,6 +1,6 @@
 /**
  * @file RuntimeDb.cpp
- * @brief 格式13 节点、插件实例与操作能力单向投影，不参与路由。
+ * @brief 格式14 节点、插件实例与操作能力单向投影，不参与路由。
  */
 
 #include "RuntimeDb.h"
@@ -28,7 +28,7 @@ namespace dcp {
 namespace {
 
 constexpr const char* kSchemaSql = R"(
-PRAGMA user_version = 13;
+PRAGMA user_version = 14;
 PRAGMA foreign_keys = ON;
 -- WAL 模式：本进程单写 + dcpctl 等外部工具只读，读写不再互斥，
 -- 避免外部慢查询阻塞写入触发 BUSY 永久降级
@@ -37,9 +37,10 @@ PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS runtime_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     owner_pid INTEGER NOT NULL CHECK (owner_pid > 0),
+    owner_start_ticks INTEGER CHECK(owner_start_ticks > 0),
     mode TEXT NOT NULL CHECK (mode IN ('master', 'standalone', 'platform')),
     ready INTEGER NOT NULL CHECK (ready IN (0, 1)),
-    projection_kind TEXT NOT NULL DEFAULT 'dcp.platform.runtime.v13' CHECK (projection_kind='dcp.platform.runtime.v13'),
+    projection_kind TEXT NOT NULL DEFAULT 'dcp.platform.runtime.v14' CHECK (projection_kind='dcp.platform.runtime.v14'),
     owner_instance_id TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('control','execution','combined')),
     node_endpoint TEXT NOT NULL,
@@ -75,6 +76,9 @@ CREATE TABLE IF NOT EXISTS plugin_runtime (
     effective_max_live_sessions INTEGER NOT NULL CHECK (effective_max_live_sessions > 0),
     effective_max_queued_tasks INTEGER CHECK (effective_max_queued_tasks >= 0),
     effective_max_queued_input_bytes INTEGER CHECK (effective_max_queued_input_bytes >= 0),
+    process_id INTEGER CHECK(process_id > 0),
+    process_start_ticks INTEGER CHECK(process_start_ticks > 0),
+    CHECK ((process_id IS NULL) = (process_start_ticks IS NULL)),
     PRIMARY KEY(scope, worker_endpoint, plugin_instance_id),
     UNIQUE(scope, plugin_instance_id),
     FOREIGN KEY(scope, worker_endpoint) REFERENCES worker_runtime(scope, worker_endpoint) ON DELETE CASCADE
@@ -217,7 +221,8 @@ bool CanReplaceProjection(const std::filesystem::path& path)
            (schemaVersion == 10 && projectionKind == "dcp.platform.runtime.v10") ||
            (schemaVersion == 11 && projectionKind == "dcp.platform.runtime.v11") ||
            (schemaVersion == 12 && projectionKind == "dcp.platform.runtime.v12") ||
-           (schemaVersion == 13 && projectionKind == "dcp.platform.runtime.v13");
+           (schemaVersion == 13 && projectionKind == "dcp.platform.runtime.v13") ||
+           (schemaVersion == 14 && projectionKind == "dcp.platform.runtime.v14");
 }
 
 }  // namespace
@@ -247,8 +252,8 @@ RuntimeDb::~RuntimeDb()
 RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid, RuntimeDbIdentity identity)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const bool requestedReady =
-        m_ownerPid == ownerPid && m_identity.instanceId == identity.instanceId && !m_available && m_requestedReady;
+    const bool requestedReady = m_ownerPid == ownerPid && m_identity.instanceId == identity.instanceId &&
+                                m_identity.startTicks == identity.startTicks && !m_available && m_requestedReady;
     CloseLocked();
 
     if (ownerPid <= 0 || m_options.dbPath.empty() ||
@@ -296,7 +301,7 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid, RuntimeDbIdentity identi
 
     if (!CanReplaceProjection(m_options.dbPath)) {
         WARNLOG(
-            "保留未知库或标记不匹配的库，不重建投影：%s；请配置新的platform_runtime_v13.db路径",
+            "保留未知库或标记不匹配的库，不重建投影：%s；请配置新的platform_runtime_v14.db路径",
             m_options.dbPath.c_str()
         );
         return RuntimeDbInitResult::kProjectionUnavailable;
@@ -376,7 +381,7 @@ bool RuntimeDb::WritePluginsLocked(
     const std::string& endpoint, const std::vector<PluginInstanceAdvertisement>& instances, const std::string& scope
 )
 {
-    constexpr const char* kInsertSql = "INSERT INTO plugin_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    constexpr const char* kInsertSql = "INSERT INTO plugin_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
     for (const auto& instance : instances) {
         const auto& advertisement = instance.advertisement;
         const auto& descriptor = advertisement.contract;
@@ -398,6 +403,11 @@ bool RuntimeDb::WritePluginsLocked(
                 SQLITE_OK ||
             // 公共 v13 不报告实例实际队列配置，不能用发布上限代替。
             sqlite3_bind_null(insert.get(), 16) != SQLITE_OK || sqlite3_bind_null(insert.get(), 17) != SQLITE_OK ||
+            (instance.processId ? sqlite3_bind_int64(insert.get(), 18, instance.processId)
+                                : sqlite3_bind_null(insert.get(), 18)) != SQLITE_OK ||
+            (instance.processStartTicks
+                 ? sqlite3_bind_int64(insert.get(), 19, static_cast<sqlite3_int64>(instance.processStartTicks))
+                 : sqlite3_bind_null(insert.get(), 19)) != SQLITE_OK ||
             !StepDoneLocked(insert.get(), "写入插件实例") || !WriteOperationsLocked(instance, scope)) {
             return false;
         }
@@ -498,12 +508,16 @@ bool RuntimeDb::CreateSchemaLocked()
     if (m_ownerPid > 0) {
         auto metadata = Prepare(
             m_db,
-            "INSERT OR IGNORE INTO runtime_meta(singleton,owner_pid,mode,ready,owner_instance_id,role,node_endpoint) "
-            "VALUES(1,?,?,0,?,?,?)"
+            "INSERT OR IGNORE INTO "
+            "runtime_meta(singleton,owner_pid,mode,ready,owner_instance_id,role,node_endpoint,owner_start_ticks) "
+            "VALUES(1,?,?,0,?,?,?,?)"
         );
         if (!metadata || sqlite3_bind_int(metadata.get(), 1, m_ownerPid) != SQLITE_OK ||
             !BindText(metadata.get(), 2, m_options.mode) || !BindText(metadata.get(), 3, m_identity.instanceId) ||
             !BindText(metadata.get(), 4, m_identity.role) || !BindText(metadata.get(), 5, m_identity.endpoint) ||
+            (m_identity.startTicks
+                 ? sqlite3_bind_int64(metadata.get(), 6, static_cast<sqlite3_int64>(m_identity.startTicks))
+                 : sqlite3_bind_null(metadata.get(), 6)) != SQLITE_OK ||
             !StepDoneLocked(metadata.get(), "恢复受管投影元数据")) {
             return false;
         }
