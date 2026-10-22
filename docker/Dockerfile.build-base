@@ -3,7 +3,7 @@ FROM ubuntu:20.04
 ENV DEBIAN_FRONTEND=noninteractive
 COPY conan/CONAN_VERSION /tmp/CONAN_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential ninja-build ca-certificates python3 python3-pip python3-venv unzip \
+    build-essential ninja-build ca-certificates python3 python3-pip python3-venv unzip patchelf \
     && rm -rf /var/lib/apt/lists/*
 RUN pip3 install --timeout 180 --retries 5 --no-cache-dir "conan==$(cat /tmp/CONAN_VERSION)" cmake
 RUN conan profile detect --force

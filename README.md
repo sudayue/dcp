@@ -92,6 +92,10 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 
 ## 打包与安装
 
+打包机还需安装 `binutils`（提供 `readelf`、`strip`）和 `patchelf`；后者为随包的原生 sqlite3 CLI
+设置相对 RPATH，使其使用包内 SQLite 共享库。Ubuntu/Debian 可执行 `sudo apt-get install binutils patchelf`。
+离线环境可将匹配打包机架构的 `patchelf` 放入 PATH 或 `build/package-tools/usr/bin/`。
+
 ```bash
 ./scripts/build/package.py release   # 省略模式时也是 release
 ```

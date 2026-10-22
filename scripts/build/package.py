@@ -51,6 +51,21 @@ def inspect_elf(path, architecture):
                 raise ValueError(f"安装文件含非相对 RPATH：{path.name}")
 
 
+def check_package_tools():
+    """创建暂存目录前检查工具；patchelf 兼容 CMake 安装脚本的仓库内工具目录。"""
+    missing = []
+    for name in ("cmake", "readelf", "patchelf"):
+        if shutil.which(name):
+            continue
+        if name == "patchelf" and shutil.which(name, path=str(ROOT / "build/package-tools/usr/bin")):
+            continue
+        missing.append(name)
+    if missing:
+        raise ValueError(f"缺少打包工具：{', '.join(missing)}。"
+                         "Ubuntu/Debian 可执行 sudo apt-get install cmake binutils patchelf；"
+                         "离线环境可将 patchelf 放入 PATH 或 build/package-tools/usr/bin。")
+
+
 def prepare_component(component, build, stage, metadata):
     command = ["cmake", "--install", str(build), "--prefix", str(stage), "--component", component]
     if metadata["build_mode"] == "release":
@@ -93,6 +108,7 @@ def package(mode):
     metadata["build_mode"] = mode
     if metadata["system"] != "Linux" or metadata["arch"] not in {"x86_64", "aarch64"}:
         raise ValueError("发布包只接受已配置的 Linux x86_64/aarch64 目标")
+    check_package_tools()
     name = f"dcp-{metadata['version']}-linux-{metadata['arch']}-{mode}"
     output = ROOT / "build/dist"
     output.mkdir(parents=True, exist_ok=True)

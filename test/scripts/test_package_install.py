@@ -1323,6 +1323,7 @@ class FullBundleContractTest(unittest.TestCase):
                 manifest["files"].append({"path": name, "sha256": manager.hash_file(path), "mode": 0o644})
             return manifest
         with mock.patch.object(packaging, "ROOT", workspace), \
+             mock.patch.object(packaging, "check_package_tools"), \
              mock.patch.object(packaging, "prepare_component", side_effect=prepare):
             archive = packaging.package("release")
         self.assertEqual(calls, ["platform", "acoustic", "model"])
@@ -1376,6 +1377,7 @@ class FullBundleContractTest(unittest.TestCase):
                                        "mode": mode}]}
 
                 with mock.patch.object(packaging, "ROOT", workspace), \
+                     mock.patch.object(packaging, "check_package_tools"), \
                      mock.patch.object(packaging, "prepare_component", side_effect=prepare):
                     with self.assertRaisesRegex(ValueError, "共享资产内容不一致"):
                         packaging.package("release")
@@ -1829,6 +1831,51 @@ class SqliteCliInstallContractTest(unittest.TestCase):
         self.assertEqual(json.loads(marker.read_text()),
                          ["--force-rpath", "--set-rpath", "$ORIGIN/../lib", str(cli)])
         self.assertEqual(cli.read_bytes(), original)
+
+
+class PackageToolsContractTest(unittest.TestCase):
+    setUp = ComponentContractTest.setUp
+
+    def test_missing_patchelf_fails_before_component_install_and_staging(self):
+        workspace = self.root / "workspace"
+        build = workspace / "build/release"
+        build.mkdir(parents=True)
+        (build / "dcp-build-metadata.json").write_text(json.dumps(
+            {"version": "1.6.1", "system": "Linux", "arch": "x86_64"}))
+        tools = self.root / "isolated-tools"
+        tools.mkdir()
+        for name in ("cmake", "readelf"):
+            tool = tools / name
+            tool.write_text("#!/bin/sh\nexit 0\n")
+            tool.chmod(0o755)
+        with mock.patch.object(packaging, "ROOT", workspace), \
+             mock.patch.dict(os.environ, {"PATH": str(tools)}), \
+             mock.patch.object(packaging, "prepare_component") as prepare:
+            with self.assertRaisesRegex(ValueError, "缺少打包工具：patchelf.*apt-get install"):
+                packaging.package("release")
+            prepare.assert_not_called()
+        self.assertFalse((workspace / "build/dist").exists())
+
+    def test_tools_accept_path_and_local_patchelf_but_reject_non_executable(self):
+        tools = self.root / "isolated-tools"
+        tools.mkdir()
+        for name in ("cmake", "readelf", "patchelf"):
+            tool = tools / name
+            tool.write_text("#!/bin/sh\nexit 0\n")
+            tool.chmod(0o755)
+        local = self.root / "build/package-tools/usr/bin/patchelf"
+        local.parent.mkdir(parents=True)
+        with mock.patch.object(packaging, "ROOT", self.root), \
+             mock.patch.dict(os.environ, {"PATH": str(tools)}):
+            packaging.check_package_tools()
+            (tools / "patchelf").rename(local)
+            packaging.check_package_tools()
+            local.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "缺少打包工具：patchelf"):
+                packaging.check_package_tools()
+            (tools / "readelf").unlink()
+            with self.assertRaisesRegex(ValueError, "缺少打包工具：readelf, patchelf"):
+                packaging.check_package_tools()
 
 
 if __name__ == "__main__":

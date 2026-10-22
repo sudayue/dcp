@@ -96,6 +96,10 @@ python3 scripts/ci/check-target-dependencies.py --build-dir build/debug
 ```
 
 跨 Debug/Release 的完整质量检查使用 `./scripts/verify.py full`，打包使用 `./scripts/build/package.py release`。
+打包机需具备 CMake、binutils（readelf/strip）及 patchelf；Ubuntu/Debian 可用
+`sudo apt-get install cmake binutils patchelf` 补齐。patchelf 只在打包时为原生 `tools/sqlite3`
+设置 `$ORIGIN/../lib` 的 DT_RPATH；离线时可将其放入 PATH 或 `build/package-tools/usr/bin/`。
+打包入口在准备组件前检查工具，缺失时直接列出安装办法。
 
 ## 2. 运行与源码
 
