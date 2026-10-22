@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -105,15 +106,23 @@ class ClientTest(unittest.TestCase):
         self.run_client("success")
         self.assertEqual(self.calls, 1)
 
-    def test_wire_headers_and_finite_values(self):
+    def test_binary64_bit_patterns_are_preserved(self):
+        values = (-0.0, -42.5, sys.float_info.max, sys.float_info.min, float.fromhex("0x0.0000000000001p-1022"),
+                  1.0 / 3.0)
+        self.reply = field()[:12] + struct.pack("<6d", *values)
+        self.run_client("binary64")
+
+    def test_nonfinite_payload_does_not_shift_following_values(self):
+        # 人工正文只验证固定宽度解码；正式服务端负责数值兜底及有限值校验。
+        self.reply = field()[:12] + struct.pack(
+            "<dQ4d", 10, 0x7ff8000000000042, float("inf"), float("-inf"), 14, 15)
+        self.run_client("nonfinite")
+
+    def test_wire_headers(self):
         for changes in ({"magic": b"BAD!"}, {"nz": 3, "nr": 2}, {"nz": 0}, {"nr": 0},
                         {"nz": 2001, "nr": 2001}, {"nz": 0xffffffff, "nr": 0xffffffff}):
             with self.subTest(changes=changes):
                 self.reply = field(**changes)
-                self.run_client()
-        for value in (float("nan"), float("inf"), float("-inf")):
-            with self.subTest(value=value):
-                self.reply = field()[:12] + struct.pack("<6d", 10, 11, 12, 13, 14, value)
                 self.run_client()
 
     def test_short_headers_and_obsolete_layout(self):

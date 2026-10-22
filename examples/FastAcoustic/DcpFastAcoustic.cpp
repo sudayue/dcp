@@ -1,7 +1,5 @@
 #include "DcpFastAcoustic.h"
 
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -9,7 +7,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -30,12 +27,17 @@ constexpr std::size_t kMaxErrorBytes = 64 * 1024;
 static_assert(sizeof(double) == sizeof(std::uint64_t), "BTL1：double 必须为 64 位");
 static_assert(std::numeric_limits<double>::is_iec559, "BTL1：double 必须采用 IEEE754 浮点表示");
 
-struct TlField
+struct TlGrid
 {
     std::uint32_t depthCount;
     std::uint32_t rangeCount;
-    std::vector<double> values;  // 单位 dB，索引为 depthIndex * rangeCount + rangeIndex。
 };
+
+bool IsLittleEndian()
+{
+    const std::uint16_t byteOrder = 1;
+    return *reinterpret_cast<const unsigned char*>(&byteOrder) == 1;
+}
 
 // 调用方先确认固定头完整；协议按小端显式读取，不依赖 C++ 结构体布局。
 std::uint32_t ReadUint32LittleEndian(std::string_view bytes, std::size_t offset)
@@ -47,9 +49,14 @@ std::uint32_t ReadUint32LittleEndian(std::string_view bytes, std::size_t offset)
     return value;
 }
 
-// 调用方先确认完整数据区；memcpy 仅用于已还原位模式的整数与 double 之间转换。
+// 调用方先确认完整数据区；memcpy 允许正文未按 double 对齐，且不违反类型别名规则。
 double ReadBinary64LittleEndian(std::string_view bytes, std::size_t offset)
 {
+    if (IsLittleEndian()) {
+        double value;
+        std::memcpy(&value, bytes.data() + offset, sizeof(value));
+        return value;
+    }
     std::uint64_t bits = 0;
     for (std::size_t index = 0; index < kScalarBytes; ++index) {
         bits |= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[offset + index])) << (8 * index);
@@ -59,8 +66,14 @@ double ReadBinary64LittleEndian(std::string_view bytes, std::size_t offset)
     return value;
 }
 
-/** @brief 解码完整 BTL1 场并核对请求网格；格式、容量或数值无效时抛异常，不交付部分结果。 */
-TlField DecodeBtl1Field(std::string_view bytes, std::size_t expectedDepthCount, std::size_t expectedRangeCount)
+/**
+ * @brief 校验 BTL1 结构及请求网格后回填 tlOut；失败时抛异常且不改输出，数值有效性由服务端保证。
+ * @param tlOut 调用者按请求网格分配的可写缓冲区，不得与 bytes 重叠。
+ * @return 已交付 TL 场的两个网格维度。
+ */
+TlGrid DecodeBtl1Field(
+    std::string_view bytes, std::size_t expectedDepthCount, std::size_t expectedRangeCount, double* tlOut
+)
 {
     if (bytes.size() < kHeaderBytes) {
         throw std::runtime_error("DCP：BTL1 头部不足 12 字节");
@@ -68,32 +81,34 @@ TlField DecodeBtl1Field(std::string_view bytes, std::size_t expectedDepthCount, 
     if (bytes.substr(0, kFieldMagic.size()) != kFieldMagic) {
         throw std::runtime_error("DCP：BTL1 格式标识无效");
     }
-    TlField field{
-        ReadUint32LittleEndian(bytes, kDepthCountOffset), ReadUint32LittleEndian(bytes, kRangeCountOffset), {}
+    const TlGrid grid{
+        ReadUint32LittleEndian(bytes, kDepthCountOffset), ReadUint32LittleEndian(bytes, kRangeCountOffset)
     };
-    if (field.depthCount == 0 || field.rangeCount == 0) {
+    if (grid.depthCount == 0 || grid.rangeCount == 0) {
         throw std::runtime_error("DCP：BTL1 网格维度必须为正");
     }
-    const auto cells = static_cast<std::uint64_t>(field.depthCount) * field.rangeCount;
+    const auto cells = static_cast<std::uint64_t>(grid.depthCount) * grid.rangeCount;
     if (cells > kMaxFieldCells || bytes.size() > kMaxResultBytes) {
         throw std::length_error("DCP：BTL1 网格或结果超过容量上限");
     }
-    const auto expectedBytes = kHeaderBytes + static_cast<std::size_t>(cells) * kScalarBytes;
+    const auto cellCount = static_cast<std::size_t>(cells);
+    const auto scalarBytes = cellCount * kScalarBytes;
+    const auto expectedBytes = kHeaderBytes + scalarBytes;
     if (bytes.size() != expectedBytes) {
         throw std::runtime_error("DCP：BTL1 正文长度与网格不一致");
     }
-    if (field.depthCount != expectedDepthCount || field.rangeCount != expectedRangeCount) {
+    if (grid.depthCount != expectedDepthCount || grid.rangeCount != expectedRangeCount) {
         throw std::runtime_error("DCP：BTL1 返回网格与请求不一致");
     }
-    field.values.resize(static_cast<std::size_t>(cells));
-    for (std::size_t index = 0; index < field.values.size(); ++index) {
-        const auto value = ReadBinary64LittleEndian(bytes, kHeaderBytes + index * kScalarBytes);
-        if (!std::isfinite(value)) {
-            throw std::runtime_error("DCP：BTL1 TL 包含非有限数值");
+    // 服务端负责数值兜底与有限值校验；客户端只检查结构，小端数据整块交付。
+    if (IsLittleEndian()) {
+        std::memcpy(tlOut, bytes.data() + kHeaderBytes, scalarBytes);
+    } else {
+        for (std::size_t index = 0; index < cellCount; ++index) {
+            tlOut[index] = ReadBinary64LittleEndian(bytes, kHeaderBytes + index * kScalarBytes);
         }
-        field.values[index] = value;
     }
-    return field;
+    return grid;
 }
 }  // namespace
 
@@ -161,10 +176,8 @@ size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, in
     if (contentTypes != 1 || contentLengths != 1) {
         throw std::runtime_error("DCP：响应缺少唯一类型或长度头");
     }
-    const auto field = DecodeBtl1Field(response.body, depths, ranges);
-    // 调用者须按同一 JSON 网格分配容量。全部成功后再交付，失败不改输出。
-    std::copy(field.values.begin(), field.values.end(), tlOut);
-    depthCount = static_cast<int>(field.depthCount);
-    rangeCount = static_cast<int>(field.rangeCount);
+    const auto grid = DecodeBtl1Field(response.body, depths, ranges, tlOut);
+    depthCount = static_cast<int>(grid.depthCount);
+    rangeCount = static_cast<int>(grid.rangeCount);
     return 0;
 }

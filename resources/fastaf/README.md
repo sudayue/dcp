@@ -33,6 +33,8 @@ JSON 库、分配及原核自身的标准异常在此收口；构造诊断自身
 Box.z、RecvRange/RecvDepth 和边界距离为 m。保留 float 声强、Gaussian、float TL 转 double 顺序；
 不增加业务平均或额外 160 dB 裁剪。支持单频矩形 Coherent/Incoherent/SemiCoherent TL、垂直阵和粗糙海面；
 不增加 RAM/KRAKENC、Ray、Arrivals、HFM 根入口。
+TL 后处理将非有限幅值替换为 1e-6，得到 120 dB；将小于 1e-8 的有限幅值设为 1e-8，得到 160 dB。
+这是预期的数值兜底策略：中间 NaN/Inf 不作为求解失败或抛异常的理由，兜底后的完整有限 TL 场正常返回成功。
 RunType 缺省为 Coherent；TL 内存入口统一解析并显式设置实际模式，不改变通用原核的 Ray 默认。
 Surface 的 InputType 仅支持 None、Curve、Linear，LinearLong 明确返回参数错误；Bottom 保留 LinearLong。
 Surface 分段材料尚未完整实现，不以忽略 Geo 的方式接纳请求。

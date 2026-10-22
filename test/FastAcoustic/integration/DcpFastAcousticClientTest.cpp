@@ -1,8 +1,11 @@
 #include <array>
 #include <chrono>
+#include <cstdint>
+#include <cstring>
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -52,6 +55,21 @@ int main(int argc, char** argv)
         }
         return !response.transportOk && std::chrono::steady_clock::now() - started < std::chrono::seconds(1) ? 0 : 1;
     }
+    std::array<double, 6> expected{10, 11, 12, 13, 14, 15};
+    if (mode == "binary64") {
+        expected = {
+            -0.0,
+            -42.5,
+            std::numeric_limits<double>::max(),
+            std::numeric_limits<double>::min(),
+            std::numeric_limits<double>::denorm_min(),
+            1.0 / 3.0
+        };
+    } else if (mode == "nonfinite") {
+        expected = {10, 0, std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 14, 15};
+        const std::uint64_t nanBits = 0x7ff8000000000042ULL;
+        std::memcpy(&expected[1], &nanBits, sizeof(nanBits));
+    }
     const bool failureExpected = mode == "failure";
     const auto call = [&] {
         std::array<double, 8> field;
@@ -63,10 +81,8 @@ int main(int argc, char** argv)
             if (failureExpected || code != 0 || depths != 2 || ranges != 3 || field[6] != -999 || field[7] != -999) {
                 return false;
             }
-            for (std::size_t index = 0; index < 6; ++index) {
-                if (field[index] != 10.0 + index) {
-                    return false;
-                }
+            if (std::memcmp(field.data(), expected.data(), expected.size() * sizeof(double)) != 0) {
+                return false;
             }
             return true;
         } catch (const std::exception& error) {

@@ -12,7 +12,7 @@
  * @param outputMode 当前只接受 0（完整 TL）。
  * @return 成功返回 0；配置、输入、HTTP 或 BTL1 失败抛异常，保持输出不变。
  * @note 固定调用同机 http://127.0.0.1:8710，复用 AcousticHttpBridge；默认总网络期限 120 秒。
- *       RAM/KRAKENC 仍使用原本地入口；并发由调用者控制。
+ *       BTL1 数值由服务端保证，本端只校验结构及请求网格；RAM/KRAKENC 仍使用原本地入口，并发由调用者控制。
  */
 size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, int& rangeCount, int outputMode);
 

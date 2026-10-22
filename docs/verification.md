@@ -1,5 +1,108 @@
 # DCP 验证约定
 
+## 2026-10-22：C++ BTL1 消费者移除重复有限值扫描
+
+正式原核按既定策略将非有限幅值映射为 120 dB，插件编码前再次确认 TL 全部有限。
+本次 C++ 示例依赖该数值保证，删除解码时的逐值 isfinite 扫描，仅校验 HTTP/BTL1 结构、容量、
+完整长度和请求逐维匹配后交付；小端机器直接 memcpy，大端机器保留逐值转换。
+NaN/±Inf 仍是固定 8 字节 binary64 位模式，不影响后续标量偏移。消费者不再拒绝人工构造正文中的
+非有限数值，生产者有限值合同及算法数值兜底不变。Python 独立消费者保持其既有有限值检查。
+同步更新协议说明、C++ 头文件和示例 README，不修改服务端算法、编码器或线上布局。
+
+证据目录为 `build/verification/btl1-no-client-scan-20261022/`。探针将删除扫描前后的源码快照编入
+同一可执行文件，使用与前次相同的数值生成规则；GCC 15.2、C++17、`-O3 -DNDEBUG`，未开启 fast-math。
+预热后轮换测量顺序，两次独立运行各取九轮中位数，包含结构校验和回填，不包含 HTTP、求解或输入构建。
+本次只对照是否扫描，未混入 JSON 解析工作负载；因此不与前次测量的绝对时间直接比较。
+
+| TL 数量 | 保留扫描 | 删除扫描 |
+|---:|---:|---:|
+| 100,000 | 0.0364–0.0408 ms | 0.0103–0.0105 ms |
+| 1,000,000 | 0.708–0.760 ms | 0.335–0.356 ms |
+| 4,000,000 | 4.03–4.11 ms | 1.62–1.71 ms |
+
+最大网格耗时减少 57.6%–60.5%。完整样本与编译参数为 `benchmark-{1,2}.json`、
+`benchmark-command.json`，探针为 `DecodeScanBenchmark.cpp`；两版源码均保存在同一证据目录。
+绝对耗时仅反映本机工作负载，不作为 CI 阈值或端到端性能承诺。
+
+| 实际命令及范围 | 结果 |
+|---|---|
+| `python3 test/FastAcoustic/system/run_external_acoustic_tests.py --global-root /home/ss/workspace/Global/models/fastAfModel --json-include .offline-env/conan-home-v2/p/b/nlohme3b2989fe57fd/p/include --build-dir build/release --output build/verification/btl1-no-client-scan-20261022/external` | 实际桥、适配及两消费者重新编译；协议 14/14，combined 和 control_execution 各 13 场景通过；`external/*-tests.log` |
+| 证据目录内强制逐值转换分支的 GCC `-O3` 消费者，运行 `test_dcp_fast_acoustic_client.py --client build/verification/btl1-no-client-scan-20261022/protocol-portable -v` | 14/14，含 NaN payload 和 ±Inf 的按位保留；`portable-command.json`、`portable-build.log`、`portable-tests.log`。不等同于大端硬件测试 |
+| `python3 scripts/verify.py format examples/FastAcoustic/DcpFastAcoustic.cpp examples/FastAcoustic/DcpFastAcoustic.h test/FastAcoustic/integration/DcpFastAcousticClientTest.cpp`；修改 Python 文件 AST；`git diff --check` | 通过 |
+
+新增人工正文包含保留自定义 payload 的 NaN、+Inf、-Inf 及前后有限值，按位验证完整数组、维度及缓冲区尾部，
+证明不改变位模式或后续数值位置；正式服务链仍返回经过兜底与有限值检查的结果。
+网络测试使用独立 user/network 命名空间和 loopback，撤销 capabilities，不影响宿主服务；未部署或提交。
+
+## 2026-10-22：FastAcoustic 非有限数值生成与兜底审计
+
+本次只核对原核输入、声压/声强、Gaussian、TL 后处理及 BTL1 编码，不修改算法或取消消费者校验。
+证据为 `build/verification/fastaf-numeric-audit-20261022/`。在当前 FastAcoustic.cpp 的证据目录副本
+加入计数，链接当前 Release 原核其余对象；同一输入再调用未插桩的正式参考工具核对最终 BTL1 数组。
+`NumericAudit.cpp`、`FastAcousticInstrumented.cpp`、`compile-command.json` 与 `instrumented-results.json`
+记录探针、完整编译命令和各阶段计数；未将探针加入生产构建。
+
+原核先以 complex<float> 声压计算 float 声强平方，Gaussian 使用 double 缓冲；随后 sqrt 转回 float。
+非有限幅值被替换为 1e-6，最终得到 120 dB；小于 1e-8 的有限幅值被设为 1e-8，最终得到 160 dB。
+上述替换是已确认的预期数值策略；中间 NaN/Inf 经兜底后应继续成功返回，不据此抛异常或报告求解失败。
+编码器在写入 BTL1 前另有 all_of/isfinite 检查；消费者的有限值检查用于最终字节的协议校验，
+不用于判定或拒绝已经按约定生成的 120 dB 结果。
+
+基于正式 3×5 请求夹具，除所述字段外保持原值，实测如下；各行均返回成功且 message 为空：
+
+| 场景 | 中间结果 | 最终 TL |
+|---|---|---|
+| RecvRange={Start:0,End:0,NRr:1}，接收深度仍为 20/50/80 m，声源为 50 m | 3 个声压中 1 个含 NaN；Gaussian 后 3 个声强全部非有限 | 3 个值全部为 120 dB |
+| SBP.theta=[-180,180]、pat=[1e22,1e22]，Coherent | 声压全部有限；15 个 float 声强平方中 8 个溢出为 +Inf；Gaussian 后 15 个全部非有限 | 15 个值全部为 120 dB |
+| 同一 SBP，Incoherent 或 SemiCoherent | 15 个声压全部包含 -Inf | 15 个值全部为 120 dB |
+| freq=1e308，其余为默认值 | 15 个声压全部包含 NaN | 15 个值全部为 120 dB |
+
+1e22 幅值和 1e308 Hz 属于极端输入，但均为有限数值且通过当前校验；不据此推断普通工况的发生频率。
+本轮 15 个场景中，14 个成功场景的最终数组与未插桩参考工具逐值一致；零频率场景均拒绝。
+零幅值、界外源等可得到现有约定的 160 dB 地板，不能仅凭 160 dB 判为失败。
+原核还显式用 NaN 表示二维无定义的方位角等内部占位，这些值不属于 BTL1 TL 数组。
+
+`cmake --build build/release --target dcp_fast_acoustic_local_reference --parallel 2` 确认参考工具无需重建；
+`python3 scripts/run_tests.py release --regex '^dcp_fast_acoustic_(core|executor)_test$' -- --parallel 1`
+重新编译并通过 2/2，完整输出见 `focused-tests.log`。探针观察到的中间非有限数值与最终 120 dB
+成功结果符合上述兜底合同；不将此行为列为缺陷，也不建议改为异常或失败。本次按用户确认修正审计解释，
+算法及既有验证结果不变。
+
+## 2026-10-22：C++ BTL1 消费者取消中间 TL 数组
+
+范围为 `examples/FastAcoustic/DcpFastAcoustic.cpp` 及其外部桥消费者回归；HTTP v4、BTL1 布局和五参接口不变。
+有限值检查直接读取已完整接收的正文，小端机器以固定长度 memcpy 读取未对齐标量，全部校验成功后
+整块复制至调用方缓冲区；大端机器保留逐值转换。删除中间 vector 的分配、初始化和逐值填充，
+最大网格少一份 32,000,000 字节 TL 数组；不将此数值等同于进程 RSS 降幅。失败仍不修改输出与维度。
+
+证据目录为 `build/verification/btl1-decode-20261022/`。性能探针直接编入修改前源码快照与当前源码，
+同一数组采用 `40 + (index % 1234567) * 0.000013`，对照 nlohmann/json 数组 parse、提取 vector、
+有限值检查和回填；不计文本生成、HTTP 或求解。环境为 x86_64 WSL、Core Ultra 9 285H、
+GCC 15.2、C++17、`-O3 -DNDEBUG`，未开启 fast-math；预热后轮换测量顺序，两次独立运行各取九轮中位数。
+
+| TL 数量 | 原实现 | 当前实现 | nlohmann/json 数组 |
+|---:|---:|---:|---:|
+| 100,000 | 0.120–0.126 ms | 0.042–0.043 ms | 9.92–10.11 ms |
+| 1,000,000 | 2.22–2.42 ms | 1.68–1.74 ms | 104.25–104.35 ms |
+| 4,000,000 | 8.27–8.40 ms | 5.41–5.58 ms | 412.68–417.12 ms |
+
+最大网格耗时减少 32.5%–35.6%；仅把逐值写入换成中间数组的 memcpy，在该规模未得到稳定收益，
+因此最终同时移除了中间数组。结果限于本机与上述工作负载，不作为 CI 时间阈值或端到端性能结论。
+完整样本、编译命令及探针见 `benchmark-final-{1,2}.json`、`benchmark-command.txt`、`DecodeBenchmark.cpp`。
+
+| 实际命令及范围 | 结果 |
+|---|---|
+| `cmake --build build/release --target dcp_fast_acoustic_local_reference --parallel 2` | 参考工具构建通过；示例不在默认生产构建内，由下述显式入口重新编译 |
+| `python3 test/FastAcoustic/system/run_external_acoustic_tests.py --global-root /home/ss/workspace/Global/models/fastAfModel --json-include .offline-env/conan-home-v2/p/b/nlohme3b2989fe57fd/p/include --build-dir build/release --output build/verification/btl1-decode-20261022/external` | 实际外部桥、适配和两个消费者重新编译；协议 13/13，combined 与 control_execution 各 13 场景通过；`external/*-tests.log` |
+| 证据目录内强制逐值转换分支的 GCC `-O3` 消费者，运行 `test_dcp_fast_acoustic_client.py --client build/verification/btl1-decode-20261022/protocol-portable -v` | 13/13；`portable-build.log`、`portable-tests.log`。只替换本机字节序探针返回值，验证转换逻辑，不等同于大端硬件验收 |
+| Clang 18 `-O3 -DNDEBUG -Wall -Wextra -Werror` 编译当前适配和消费者，运行 `test_dcp_fast_acoustic_client.py --client build/verification/btl1-decode-20261022/protocol-clang -v` | 13/13；`clang-toolchain-build.log`、`clang-tests.log`；通过 `--gcc-install-dir` 指向现有 GCC 标准库，完整编译命令为 `clang-command.txt` |
+| `python3 scripts/verify.py format examples/FastAcoustic/DcpFastAcoustic.cpp test/FastAcoustic/integration/DcpFastAcousticClientTest.cpp`；修改 Python 文件 AST；`git diff --check` | 通过 |
+
+网络测试在独立 user/network 命名空间开启 loopback 后撤销 capabilities，不占用宿主测试端口。
+新增位模式回归包含负零、负有限值、最大有限值、最小正规数、最小次正规数及 1/3；
+NaN/±Inf 分别位于首、中、尾时均拒绝且不修改输出；400 万值、截断、尾随字节和并发合同继续覆盖。
+未运行全仓检查、Sanitizer、ARM 或大端硬件测试；未改服务端实现、部署或提交。
+
 ## 2026-10-22：按 PID 与启动 tick 确认本次服务登记
 
 将启动确认改为操作系统进程身份，删除 DCP_INSTANCE_ID 注入、StartupIdentity、initialInstanceId 及其测试。
