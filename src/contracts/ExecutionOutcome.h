@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <functional>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
@@ -76,7 +75,7 @@ struct ExecutionFailure
     std::string diagnostics;
     std::optional<int> externalCode = std::nullopt;
     ExecutionFact fact = ExecutionFact::kUnspecified;
-    /** @brief 建立失败分支；成功码或未知执行事实抛出 std::invalid_argument。 */
+    /** @brief 建立失败分支；成功码、未知状态码或未知执行事实抛出 std::invalid_argument。 */
     static ExecutionFailure Create(
         ExecutionCode code, std::string diagnostics = {}, std::optional<int> externalCode = std::nullopt,
         ExecutionFact fact = ExecutionFact::kUnspecified
@@ -138,23 +137,8 @@ struct TaskReport
     static TaskReport Failed(
         execution_contract::ExecutionCode code, std::string message, std::string diagnostics = {},
         std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false
-    )
-    {
-        const auto fact = executionMayContinue ? execution_contract::ExecutionFact::kMayContinue
-                                               : execution_contract::ExecutionFact::kUnspecified;
-        return {
-            execution_contract::ExecutionFailure::Create(code, std::move(diagnostics), externalCode, fact),
-            std::move(message)
-        };
-    }
-    void ConfirmNotStarted()
-    {
-        auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value);
-        if (!failure) {
-            throw std::invalid_argument("已交付或可能继续的任务不能证明未启动");
-        }
-        failure->ConfirmNotStarted();
-    }
+    );
+    void ConfirmNotStarted();
     std::variant<TaskDelivered, execution_contract::ExecutionFailure> value = execution_contract::ExecutionFailure{};
     std::string message;
     bool IsSucceeded() const noexcept { return std::holds_alternative<TaskDelivered>(value); }

@@ -272,10 +272,8 @@ void PluginInvocationRpc::HandleActivity(
             }
             return;
         }
-        auto& failure = std::get<execution_contract::ExecutionOutcome>(result);
-        protocol::v13::WriteExecutionError(
-            std::get<execution_contract::ExecutionFailure>(failure.value), failure.message, response->mutable_error()
-        );
+        const auto& error = std::get<execution_contract::ExecutionActivityError>(result);
+        protocol::v13::WriteExecutionError(error.failure, error.message, response->mutable_error());
     } catch (const std::exception& error) {
         protocol::v13::WriteExecutionError(
             execution_contract::ExecutionFailure::Create(ExecutionCode::kInternal),

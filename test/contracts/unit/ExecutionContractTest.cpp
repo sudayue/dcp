@@ -16,6 +16,7 @@
 
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionOutcome.h"
+#include "contracts/ExecutionState.h"
 
 namespace {
 using dcp::execution_contract::ExecutionFact;
@@ -102,10 +103,11 @@ TEST(ExecutionContract, SuccessfulOutcomeOwnsOnlySuccessfulResult)
 
 TEST(ExecutionContract, FailedOutcomesRejectSuccessCodeAndNeverCarryResult)
 {
-    const std::array<ExecutionCode, 8> failureCodes{
-        ExecutionCode::kInvalidArgument,  ExecutionCode::kNotFound, ExecutionCode::kUnavailable,
-        ExecutionCode::kExecutionFailed,  ExecutionCode::kTimeout,  ExecutionCode::kTransportFailure,
-        ExecutionCode::kInstanceMismatch, ExecutionCode::kInternal,
+    const std::array<ExecutionCode, 11> failureCodes{
+        ExecutionCode::kInvalidArgument,  ExecutionCode::kNotFound,      ExecutionCode::kUnavailable,
+        ExecutionCode::kExecutionFailed,  ExecutionCode::kTimeout,       ExecutionCode::kTransportFailure,
+        ExecutionCode::kInstanceMismatch, ExecutionCode::kInternal,      ExecutionCode::kCancelled,
+        ExecutionCode::kStopping,         ExecutionCode::kNotDispatched,
     };
 
     for (const auto code : failureCodes) {
@@ -178,13 +180,81 @@ TEST(ExecutionContractTest, FailureConstructionPreservesDiagnosticsAndRejectsCon
     EXPECT_THROW(failure.ConfirmNotStarted(), std::invalid_argument);
     EXPECT_EQ(failure.fact, ExecutionFact::kMayContinue);
     EXPECT_THROW(ExecutionFailure::Create(ExecutionCode::kSucceeded), std::invalid_argument);
+    // 刻意构造边界之外的枚举，验证失败事实不会被静默接受。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto unknownFact = static_cast<ExecutionFact>(999);
     EXPECT_THROW(
-        ExecutionFailure::Create(ExecutionCode::kInternal, {}, std::nullopt, static_cast<ExecutionFact>(999)),
-        std::invalid_argument
+        ExecutionFailure::Create(ExecutionCode::kInternal, {}, std::nullopt, unknownFact), std::invalid_argument
     );
     auto rejected = ExecutionFailure::Create(ExecutionCode::kCancelled);
     rejected.ConfirmNotStarted();
     EXPECT_EQ(rejected.fact, ExecutionFact::kNotStarted);
+}
+
+TEST(ExecutionContractTest, FailureFactoriesRejectUnknownCodes)
+{
+    for (const auto number : {-1, 999}) {
+        // 信任边界之外的显式枚举转换也不能建立正式失败值。
+        // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+        const auto code = static_cast<ExecutionCode>(number);
+        EXPECT_THROW(ExecutionFailure::Create(code), std::invalid_argument);
+        EXPECT_THROW(ExecutionOutcome::Failed(code, "未知状态"), std::invalid_argument);
+        EXPECT_THROW(ExecutionOutcome::Rejected(code, "未知状态"), std::invalid_argument);
+        EXPECT_THROW(dcp::TaskReport::Failed(code, "未知状态"), std::invalid_argument);
+    }
+}
+
+TEST(ExecutionContractTest, ReceiptOperationHasTheSameByteBoundaryAsPublishedOperations)
+{
+    auto receipt = std::get<ExecutionSuccess>(Success("").value).receipt;
+    receipt.operation.assign(128, 'o');
+    EXPECT_FALSE(dcp::execution_contract::ValidateExecutionReceipt(receipt));
+    auto outcome = ExecutionOutcome::Succeeded(dcp::PayloadEncoding::kJson, "", "", receipt);
+    EXPECT_TRUE(outcome.IsSucceeded());
+    EXPECT_TRUE(std::get<ExecutionSuccess>(outcome.value).resultData.empty());
+    for (const auto size : {0U, 129U}) {
+        receipt.operation.assign(size, 'o');
+        EXPECT_TRUE(dcp::execution_contract::ValidateExecutionReceipt(receipt));
+        EXPECT_THROW(ExecutionOutcome::Succeeded(dcp::PayloadEncoding::kJson, "", "", receipt), std::invalid_argument);
+    }
+}
+
+TEST(ExecutionContractTest, ActivityResultsOnlyCarryPermitStateOrFailureMetadata)
+{
+    using dcp::execution_contract::ExecutionActivityError;
+    using dcp::execution_contract::ExecutionActivityResult;
+    using dcp::execution_contract::ExecutionActivityState;
+    static_assert(!std::is_constructible_v<ExecutionActivityResult, ExecutionOutcome>);
+    static_assert(!std::is_constructible_v<ExecutionActivityResult, ExecutionSuccess>);
+    static_assert(std::is_constructible_v<ExecutionActivityResult, ExecutionActivityState>);
+    const auto failure =
+        ExecutionFailure::Create(ExecutionCode::kTimeout, std::string("A\0Z", 3), 17, ExecutionFact::kMayContinue);
+    const ExecutionActivityResult result = ExecutionActivityError{failure, "活动许可超时"};
+    const auto& error = std::get<ExecutionActivityError>(result);
+    EXPECT_EQ(error.failure, failure);
+    EXPECT_EQ(error.message, "活动许可超时");
+}
+
+TEST(ExecutionContractTest, TaskReportPreservesFailureFactsAndRejectsConflictingProof)
+{
+    auto report = dcp::TaskReport::Failed(ExecutionCode::kCancelled, "取消", "诊断", 42);
+    report.ConfirmNotStarted();
+    EXPECT_EQ(report.Code(), ExecutionCode::kCancelled);
+    EXPECT_TRUE(report.WasNotStarted());
+    EXPECT_FALSE(report.ExecutionMayContinue());
+    const auto& failure = std::get<ExecutionFailure>(report.value);
+    EXPECT_EQ(failure.diagnostics, "诊断");
+    EXPECT_EQ(failure.externalCode, 42);
+    auto continuing = dcp::TaskReport::Failed(ExecutionCode::kTimeout, "超时", {}, std::nullopt, true);
+    EXPECT_THROW(continuing.ConfirmNotStarted(), std::invalid_argument);
+    EXPECT_TRUE(continuing.ExecutionMayContinue());
+    dcp::TaskReport delivered{
+        dcp::TaskDelivered{dcp::PayloadEncoding::kJson, 0, std::get<ExecutionSuccess>(Success("").value).receipt},
+        "完成"
+    };
+    EXPECT_TRUE(delivered.IsSucceeded());
+    EXPECT_EQ(delivered.Code(), ExecutionCode::kSucceeded);
+    EXPECT_THROW(delivered.ConfirmNotStarted(), std::invalid_argument);
 }
 
 }  // namespace

@@ -4663,3 +4663,36 @@ LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp c
 边界：当前检查覆盖上述模块与脚本合同，未运行全量安装/部署、全部性能探针或跨机压测；未修改用户静态数据库，不停止已有 `/opt/dcp` 服务，不推送或发布。等待队列按数量/字节有界；根记录与执行容量分开；子调用计算暂满等待，会话/记录硬满明确失败。调度基于真实配置和未归还预留，不声称采集远端瞬时CPU负载。
 
 公共及内部继续使用现有v12包名，删除旧Fetch接口并新增直接ExecuteTask，组件必须整套更新。自动审批拒绝额外v13迁移及修改AGENTS.md，两者未执行；现行设计已同步 architecture/reference 和模块README。
+
+
+## 2026-10-23：contracts 合同与实现整改
+
+本次基于 `45aa35b5` 加原有工作区改动，完成失败构造与回执上限、活动许可失败类型、版本规则测试，
+以及查询、身份构造、头依赖、判等和启用项去重的局部实现优化。
+HTTP v4/RPC v13、Model ABI、正文所有权和执行生命周期语义保持；实施验证阶段未执行提交、部署或发布。
+完整范围、基线摘要、性能取舍及实际命令见 [整改记录](remediation/contracts-remediation-2026-10-22.md)。
+证据目录为 `build/verification/contracts-remediation-20261022/`。
+
+| 实际命令与范围 | 结果 |
+|---|---|
+| `DCP_BUILD_JOBS=2 DCP_OFFLINE=1 bash scripts/build.sh debug` 及 `release` | 两模式生产构建通过；最后字符串修正后另用 `cmake --build build/<mode> --parallel 2` 增量编译并重链三个程序通过 |
+| `DCP_BUILD_JOBS=2 python3 scripts/run_tests.py <mode> --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 2` | Debug/Release 各 93/93；含编译 251.98/426.05 秒，CTest 110.40/100.30 秒；`*-six-suites.json/log` |
+| 静态诊断修正后的合同、节点许可、客户端、统一执行和脚本守卫复验 | 两模式各 7/7；`*-affected-recheck.json/log`。41 个架构脚本合同用例通过 |
+| 长类型构造微基准修正后的合同、Model 与身份解析复验 | 两模式各 8/8；`*-identity-recheck.json/log` |
+| Codec 测试静态诊断修正后的定向复验 | 两模式各 1/1；`*-codec-recheck.json/log` |
+| `python3 scripts/verify.py format <22个本轮手写文件>`；限定差异检查 | 通过；`format-final.json/log`、`diff-check-final.log` |
+| `python3 scripts/verify.py tidy --mode release <17个相关编译单元>`，另补查 Codec 测试单元 | 合计 18 单元。首轮有 24 处阻断；局部修正后 6 单元通过，另补查 Codec 测试单元修正同类 24 处诊断后复验通过，最后字符串单单元再次通过。`tidy*.json/log`、`identity-tidy.json/log`、`codec-include-tidy*.json/log`；提示级诊断保留 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/<mode>` | Debug/Release 实际头闭包、核心测试链接、动态库与生产禁链通过；`*-dependencies-final.json/log` |
+| `python3 build/verification/contracts-remediation-20261022/benchmark/run_benchmark.py --mode compare` | 38场景指纹一致；双方2预热、7轮交错测量；`benchmark/comparison.json/md` |
+
+新失败码及回执边界先在原实现产生两项失败，再由同一目标验证修复；新版本目标注册后明确重选合同集合，
+不把首次只选择旧两目标算作版本测试通过。网络测试在独立 user/network 命名空间启用 loopback 后撤销 capabilities，
+没有占用或停止既有服务。
+
+最终微基准：64项末项命中 281.20→151.91 ns；有效广告分配128→64次；长类型身份分配3→1次、
+耗时67.30→48.96 ns。保留的代价包括64项不存在操作145.26→298.73 ns、未启用281.82→307.43 ns及
+全零ID拒绝49.20→64.38 ns。首轮逐字符追加的长类型退化已修正，旧候选证据保留在 `comparison-initial.*`。
+这是局部函数及分配对照，不代表全面或端到端性能改善；完整范围与测量噪声见基准报告。
+
+未执行全仓测试、Sanitizer、TSan、ARM实机或部署验证。首次回归失败和首次静态阻断日志保留，
+不以随后通过覆盖历史失败，也不把用户原有改动归为本轮整改。

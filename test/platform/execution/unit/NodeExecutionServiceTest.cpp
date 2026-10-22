@@ -840,12 +840,14 @@ TEST_F(TaskDeliveryTest, DirectDeliveryStartsOnceBeforeTheOneExecutionGrant)
     EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId), Delivery::kAuthorized);
     EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().executionClaimed, 1U);
     const auto metadata = m_tasks.QueryTask(id, test::kTestInstanceId);
-    ASSERT_TRUE(metadata);
+    if (!metadata) {
+        FAIL() << "已授权任务必须保留准确下发元数据";
+        return;
+    }
     EXPECT_EQ(metadata->selection, task->Metadata().selection);
     EXPECT_EQ(task->Contract().request.inputSize, std::optional<std::size_t>{2});
     EXPECT_EQ(task->Contract().request.maxResultSize, m_registration.advertisement.publishedLimits.maxResultBytes);
     EXPECT_FALSE(m_tasks.QueryTask(id, GenerateUuidV4()));
-    ASSERT_TRUE(metadata);
     EXPECT_EQ(metadata->selection.release, task->Metadata().selection.release);
     EXPECT_EQ(metadata->selection.operation, task->Metadata().selection.operation);
     EXPECT_EQ(metadata->requestId, task->Metadata().requestId);
@@ -872,7 +874,10 @@ TEST_F(TaskDeliveryTest, DuplicatePreparationCannotCompleteOrDrainTheOriginalTas
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
     EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId), Delivery::kAuthorized);
     const auto state = m_tasks.QueryExecutionState(id);
-    ASSERT_TRUE(state);
+    if (!state) {
+        FAIL() << "重复准备不能删除原任务状态";
+        return;
+    }
     EXPECT_EQ(state->phase, execution_contract::ExecutionPhase::kAccepted);
     EXPECT_FALSE(state->terminalCode);
     EXPECT_FALSE(state->stopReason);
@@ -1359,7 +1364,7 @@ protected:
     {
         const auto* state = std::get_if<execution_contract::ExecutionActivityState>(&result);
         if (!state) {
-            ADD_FAILURE() << std::get<execution_contract::ExecutionOutcome>(result).message;
+            ADD_FAILURE() << std::get<execution_contract::ExecutionActivityError>(result).message;
             return;
         }
         EXPECT_EQ(state->phase, phase);
@@ -1410,7 +1415,12 @@ TEST_F(ActivityPermitTest, DuplicateLostReplyAndReleaseBeforeAcquireKeepOnlyTheC
     EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 1U);
     auto skipped = request;
     skipped.sequence = 4;
-    EXPECT_TRUE(std::holds_alternative<execution_contract::ExecutionOutcome>(m_tasks.AcquireActivity(skipped)));
+    const auto skippedResult = m_tasks.AcquireActivity(skipped);
+    ASSERT_TRUE(std::holds_alternative<execution_contract::ExecutionActivityError>(skippedResult));
+    EXPECT_EQ(
+        std::get<execution_contract::ExecutionActivityError>(skippedResult).failure.code,
+        ExecutionCode::kInvalidArgument
+    );
     ExpectPhase(m_tasks.ReleaseActivity(request), Phase::kReleased, 2);
     request.sequence = 3;
     ExpectPhase(m_tasks.AcquireActivity(request), Phase::kAcquired, 3);
@@ -1463,7 +1473,11 @@ TEST_F(ActivityPermitTest, OldInstanceReleaseCannotModifyTheReplacementPermit)
     ExpectPhase(m_tasks.AcquireActivity(old), Phase::kAcquired);
     m_instances[0].instanceId = GenerateUuidV4();
     ASSERT_TRUE(m_directory.RegisterPlugin(m_instances[0]).IsSuccess());
-    EXPECT_TRUE(std::holds_alternative<execution_contract::ExecutionOutcome>(m_tasks.AcquireActivity(old)));
+    const auto oldResult = m_tasks.AcquireActivity(old);
+    ASSERT_TRUE(std::holds_alternative<execution_contract::ExecutionActivityError>(oldResult));
+    EXPECT_EQ(
+        std::get<execution_contract::ExecutionActivityError>(oldResult).failure.code, ExecutionCode::kInstanceMismatch
+    );
     const auto replacement = Prepare(0);
     ExpectPhase(m_tasks.AcquireActivity(replacement), Phase::kAcquired);
     ExpectPhase(m_tasks.ReleaseActivity(old), Phase::kReleased);
@@ -1483,6 +1497,41 @@ TEST_F(ActivityPermitTest, SameInstanceCannotChangeItsFrozenActivityBudget)
     ExpectPhase(m_tasks.AcquireActivity(first), Phase::kAcquired);
     ExpectPhase(m_tasks.AcquireActivity(second), Phase::kAcquired);
     EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 2U);
+}
+
+TEST_F(ActivityPermitTest, InvalidReferenceAndClosedScopeKeepErrorsSeparateFromActivityAndExit)
+{
+    const auto request = Prepare(0);
+    ExpectPhase(m_tasks.AcquireActivity(request), Phase::kAcquired);
+    const auto expectError = [](const auto& result, ExecutionCode code) {
+        const auto* error = std::get_if<execution_contract::ExecutionActivityError>(&result);
+        ASSERT_NE(error, nullptr);
+        EXPECT_EQ(error->failure.code, code);
+        EXPECT_EQ(error->failure.fact, execution_contract::ExecutionFact::kUnspecified);
+        EXPECT_TRUE(error->failure.diagnostics.empty());
+        EXPECT_FALSE(error->failure.externalCode);
+        EXPECT_FALSE(error->message.empty());
+    };
+    auto invalidSequence = request;
+    invalidSequence.sequence = 0;
+    expectError(m_tasks.AcquireActivity(invalidSequence), ExecutionCode::kInvalidArgument);
+    expectError(m_tasks.QueryActivity(invalidSequence), ExecutionCode::kInvalidArgument);
+    expectError(m_tasks.ReleaseActivity(invalidSequence), ExecutionCode::kInvalidArgument);
+    auto wrongNode = request;
+    wrongNode.execution.nodeInstanceId = GenerateUuidV4();
+    expectError(m_tasks.ReleaseActivity(wrongNode), ExecutionCode::kInstanceMismatch);
+    const auto control = m_control;
+    m_control = GenerateUuidV4();
+    expectError(m_tasks.AcquireActivity(request), ExecutionCode::kInstanceMismatch);
+    expectError(m_tasks.QueryActivity(request), ExecutionCode::kInstanceMismatch);
+    m_control = control;
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 1U);
+    m_tasks.Close();
+    expectError(m_tasks.AcquireActivity(request), ExecutionCode::kInvalidArgument);
+    expectError(m_tasks.QueryActivity(request), ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 1U);
+    ExpectPhase(m_tasks.ReleaseActivity(request), Phase::kReleased);
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().activeExecutions, 0U);
 }
 
 TEST_F(ActivityPermitTest, WaitingDeadlineIsWithdrawnEvenWhileNodeActivitiesRemainFull)

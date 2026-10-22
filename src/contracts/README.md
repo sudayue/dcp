@@ -21,13 +21,15 @@ maxQueuedTasks、maxQueuedInputBytes、maxInputBytes 和 maxResultBytes，默认
 
 EnabledOperation 直接持有完整 PluginOperation 和实际单次输入/结果字节上限。
 PluginAdvertisement 保存完整 contract、可空 displayName、publishedLimits、enabledOperations
-以及实际 maxActiveExecutions/maxLiveSessions，是一次实例的注册事实。启用项的名称、种类与编码
+以及实际 maxActiveExecutions/maxLiveSessions，是一次实例的注册事实。启用项的名称与编码
 必须与完整发布的同名操作相等，实际配置不能超过发布上限。Runtime 的有效配置由宿主独立维护；
 广告只从插件属性和有效配置生成，不反向充当作者定义或执行配置。
 
 displayName 最多 512 字节，不影响选择或授权；instanceName 维持独立实例展示规则。
-FindOperation 直接返回完整启用项；CheckCapabilities 区分不存在合同、未启用操作和输入越界，
-不由调用者重新关联两张操作表。完整广告相等覆盖展示、发布上限、启用顺序及实际活动/会话容量。
+FindOperation 直接返回完整启用项；CheckCapabilities 消费已经 Validate 的广告，区分不存在合同、
+未启用操作和输入越界。成功查询只扫描启用表，缺少启用项时才查询完整合同以确定失败原因，
+不由调用者重新关联两张操作表。广告校验复用发布操作位置记录启用项去重，不建立持久索引。
+完整广告相等覆盖展示、发布上限、启用顺序及实际活动/会话容量。
 目录租约、路由、实时负载、授权和实例冲突由业务服务维护。发现列表使用独立投影表达在线启用子集，
 不能剪裁 PluginContract 后继续宣称它是完整合同。
 来源分类已删除；adapter 仅用于静态身份和具体加载，不进入公共合同、RPC、HTTP 或运维投影。
@@ -69,7 +71,9 @@ enabled_operations 映射完整启用项的名称和实际字节预算，max_run
 公共 Proto 在 protocol 按登记、任务执行、生命周期和子调用独立生成 RPC v13；Codec 属于 transport，生成头不传播到插件作者接口。
 不新增可安装 C++ SDK，不保留旧头文件或兼容别名。
 
-ExecutionFailure::Create 与 ConfirmNotStarted 集中维护失败码/执行事实的构造和冲突规则。
+ExecutionFailure::Create 与 ConfirmNotStarted 集中维护失败码/执行事实的构造和冲突规则；
+Create 只接受明确的合法失败码，成功码、未知状态码和未知执行事实均拒绝。
+正式成功回执的操作名与发布操作统一限制为 1～128 字节。
 ExecutionOutcome、TaskReport、transport 的 TaskOutcome 和 framework 的 ExecutorOutcome 直接组合该失败值，
 各自保留成功正文/交付元数据的所有权，不能互相冒充。RPC 错误直接读写 ExecutionError。
 
@@ -78,4 +82,6 @@ ExecutionCall 只依赖 PluginContract；ExecutionState 复用 ExecutionOutcome 
 没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。保留六个公共 Proto 文件，包与服务统一为 v13。
 
 ExecutionActivityRequest 将准确任务引用与非零递增序号关联，ExecutionActivityState 表达等待、取得或释放的许可事实。
+ExecutionActivityResult 只包含许可状态或 ExecutionActivityError；后者组合 ExecutionFailure 与说明，
+不接受拥有业务成功正文的 ExecutionOutcome。协议适配仍读写现有 ExecutionError，完整保留错误元数据。
 许可申请、查询和释放属于任务控制合同；单次执行权、活动许可和真实退出分别确认，不使用许可状态推断业务终态。

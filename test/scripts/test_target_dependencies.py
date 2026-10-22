@@ -438,7 +438,10 @@ class TargetDependenciesTest(unittest.TestCase):
         contracts_cmake = (ROOT / "test/contracts/CMakeLists.txt").read_text(encoding="utf-8")
         consumers = set(re.findall(r"dcp_add_gtest\((dcp_contracts_\w+)", contracts_cmake))
         self.assertEqual({name for name in CHECKER.CORE_TESTS if name.startswith("dcp_contracts_")}, consumers)
-        self.assertEqual(consumers, {"dcp_contracts_execution_contract_test", "dcp_contracts_plugin_contract_test"})
+        self.assertEqual(consumers, {
+            "dcp_contracts_execution_contract_test", "dcp_contracts_plugin_contract_test",
+            "dcp_contracts_plugin_version_test",
+        })
 
     def test_sqlite_alias_and_direct_library_links(self):
         for sqlite in ("SQLite::SQLite3", "sqlite3", "CONAN_LIB::sqlite3_SQLite_SQLite3_sqlite3_RELEASE",

@@ -708,6 +708,9 @@ PluginAdvertisement 仅是属性和有效配置的登记投影，不作为 Runti
 完整发布身份、执行选择和实例广告的相等规则由对应值类型维护，消费者直接使用
 `==/!=` 或容器比较。发布定义兼容、实例启用容量和绑定兼容仍是明确的匹配规则，不能替代完整值相等。
 合同可以使用 UUID 格式等无状态基础校验，不依赖 payload、transport 或业务运行实现。
+失败构造入口仅接纳合法失败码和执行事实；正式成功回执的操作名与发布操作使用同一字节上限。
+活动许可结果只表达 ExecutionActivityState 或只含失败元数据的 ExecutionActivityError，不能携带业务成功正文；
+RPC v13 继续使用既有 ExecutionError。目录先校验完整广告，后续能力查询复用启用项属于发布合同的不变量。
 infra/file、crypto、storage、payload 均不依赖业务合同、通信或宿主；FD 为 INTERFACE，其他三个为 STATIC，
 均保留目标告警，Crypto 启用 PIC。公共流校验复用合同格式规则，通信目标按职责显式依赖合同。
 目标分别为 dcp_file、dcp_crypto、dcp_storage、dcp_payload，并提供对应 `dcp::file`、`dcp::crypto`、

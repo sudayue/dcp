@@ -63,9 +63,12 @@ FOUNDATIONS = {"dcp_file", "dcp_crypto", "dcp_storage", "dcp_payload"}
 DATA = FOUNDATIONS | { "dcp_task_runtime", "dcp_task_stream", "dcp_execution_contract", "dcp_execution_codec", "dcp_execution_client"}
 CORES = {"dcp_execution_contract", "dcp_platform_job_values", "dcp_platform_task_values", "dcp_platform_node_values", "dcp_platform_execution_values"}
 # 输入/结果字节与编码由完整执行及插件合同消费者覆盖，不再要求已删除的载荷包装测试。
-CORE_TESTS = {"dcp_contracts_execution_contract_test", "dcp_contracts_plugin_contract_test",
-              "dcp_platform_job_values_test", "dcp_platform_execution_admission_test", "dcp_platform_task_tree_test",
-              "dcp_platform_node_directory_test", "dcp_platform_node_types_test", "dcp_platform_execution_plugin_release_catalog_test"}
+CORE_TESTS = {
+    "dcp_contracts_execution_contract_test", "dcp_contracts_plugin_contract_test", "dcp_contracts_plugin_version_test",
+    "dcp_platform_job_values_test", "dcp_platform_execution_admission_test", "dcp_platform_task_tree_test",
+    "dcp_platform_node_directory_test", "dcp_platform_node_types_test",
+    "dcp_platform_execution_plugin_release_catalog_test",
+}
 FAST_ACOUSTIC_CORE = {"dcp_fast_acoustic_core"}
 FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor_test"}
 HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_PLUGIN_CONSUMERS

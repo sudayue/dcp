@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -183,9 +184,19 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
     {
         using execution_contract::ExecutionActivityPhase;
         using execution_contract::ExecutionActivityState;
+        const auto failure = [](ExecutionCode code, std::string message,
+                                execution_contract::ExecutionFact fact =
+                                    execution_contract::ExecutionFact::kUnspecified) {
+            return execution_contract::ExecutionActivityError{
+                execution_contract::ExecutionFailure::Create(code, {}, std::nullopt, fact), std::move(message)
+            };
+        };
         if (!method || request.sequence == 0 || request.execution.taskId.empty() ||
             request.execution.nodeInstanceId.empty() || request.execution.pluginInstanceId != callerInstanceId) {
-            return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "活动许可端口、任务引用或序号非法");
+            return failure(
+                ExecutionCode::kInvalidArgument, "活动许可端口、任务引用或序号非法",
+                execution_contract::ExecutionFact::kNotStarted
+            );
         }
         RpcCall<task::v13::ExecutionActivityRequest, task::v13::ExecutionActivityResponse> call;
         call.permit.state = shared_from_this();
@@ -197,7 +208,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         call.controller.set_timeout_ms(std::min(timeout, kControlTimeoutMs));
         call.controller.set_max_retry(0);
         if (!Track(call.permit, call.controller.call_id(), kind)) {
-            return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "活动许可通信已关闭");
+            return failure(ExecutionCode::kUnavailable, "活动许可通信已关闭");
         }
         channel.CallMethod(method, &call.controller, &call.request, &call.response, nullptr);
         if (call.controller.Failed()) {
@@ -205,24 +216,22 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
                 // 原请求仍覆盖发起尾部，恢复查询完成后才允许整体排空。
                 return ActivityCall(request, binding.queryActivity, CallKind::kControl);
             }
-            return ExecutionOutcome::Failed(
-                ExecutionCode::kTransportFailure, "活动许可 RPC 失败：" + call.controller.ErrorText()
-            );
+            return failure(ExecutionCode::kTransportFailure, "活动许可 RPC 失败：" + call.controller.ErrorText());
         }
         if (call.response.has_state() == call.response.has_error()) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInternal, "活动许可响应分支非法");
+            return failure(ExecutionCode::kInternal, "活动许可响应分支非法");
         }
         if (call.response.has_error()) {
-            execution_contract::ExecutionFailure failure;
+            execution_contract::ExecutionFailure decodedFailure;
             std::string message;
-            if (!protocol::v13::ReadExecutionError(call.response.error(), failure, message)) {
-                return ExecutionOutcome::Failed(ExecutionCode::kInternal, "活动许可错误响应非法");
+            if (!protocol::v13::ReadExecutionError(call.response.error(), decodedFailure, message)) {
+                return failure(ExecutionCode::kInternal, "活动许可错误响应非法");
             }
-            return ExecutionOutcome{std::move(failure), std::move(message)};
+            return execution_contract::ExecutionActivityError{std::move(decodedFailure), std::move(message)};
         }
         const auto& state = call.response.state();
         if (state.sequence() != request.sequence) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInternal, "活动许可响应序号不匹配");
+            return failure(ExecutionCode::kInternal, "活动许可响应序号不匹配");
         }
         switch (state.phase()) {
             case task::v13::ExecutionActivityState::WAITING:
@@ -232,7 +241,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
             case task::v13::ExecutionActivityState::RELEASED:
                 return ExecutionActivityState{request.sequence, ExecutionActivityPhase::kReleased};
             default:
-                return ExecutionOutcome::Failed(ExecutionCode::kInternal, "活动许可响应阶段未知");
+                return failure(ExecutionCode::kInternal, "活动许可响应阶段未知");
         }
     }
 

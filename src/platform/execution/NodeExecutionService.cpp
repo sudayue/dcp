@@ -558,7 +558,9 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         using execution_contract::ExecutionActivityPhase;
         using execution_contract::ExecutionActivityState;
         const auto failure = [](ExecutionCode code, const char* message) {
-            return ExecutionOutcome::Failed(code, message);
+            return execution_contract::ExecutionActivityError{
+                execution_contract::ExecutionFailure::Create(code), message
+            };
         };
         if (request.sequence == 0 || request.execution.taskId.empty() || request.execution.pluginInstanceId.empty() ||
             request.execution.nodeInstanceId.empty()) {
@@ -590,7 +592,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 return failure(ExecutionCode::kNotFound, "活动许可序号尚未建立");
             }
             GrantActivities();
-            return *record.Activity();
+            return *activity;
         }
         const auto previousSequence = activity ? activity->sequence : 0;
         const bool isNext =
@@ -1290,7 +1292,9 @@ execution_contract::ExecutionActivityResult NodeExecutionService::AcquireActivit
 {
     auto caller = ResolveCaller(request.execution.taskId, request.execution.pluginInstanceId);
     if (auto* failure = std::get_if<ExecutionOutcome>(&caller)) {
-        return std::move(*failure);
+        return execution_contract::ExecutionActivityError{
+            std::get<execution_contract::ExecutionFailure>(std::move(failure->value)), std::move(failure->message)
+        };
     }
     return m_impl->UpdateActivity(request, Impl::ActivityAction::kAcquire);
 }
@@ -1306,7 +1310,9 @@ execution_contract::ExecutionActivityResult NodeExecutionService::QueryActivity(
         // 失效只拒绝恢复，不推导已授予的活动已经退出；收尾仍须明确 Release/Drained。
         auto caller = ResolveCaller(request.execution.taskId, request.execution.pluginInstanceId);
         if (auto* failure = std::get_if<ExecutionOutcome>(&caller)) {
-            return std::move(*failure);
+            return execution_contract::ExecutionActivityError{
+                std::get<execution_contract::ExecutionFailure>(std::move(failure->value)), std::move(failure->message)
+            };
         }
     }
     return result;
@@ -1623,8 +1629,8 @@ NodeTaskDeliverySnapshot NodeExecutionService::CaptureDeliverySnapshot() const
         if (record.ExecutionClaimed()) {
             ++snapshot.executionClaimed;
         }
-        if (record.Activity()) {
-            switch (record.Activity()->phase) {
+        if (const auto& activity = record.Activity()) {
+            switch (activity->phase) {
                 case execution_contract::ExecutionActivityPhase::kAcquired:
                     ++snapshot.activeExecutions;
                     break;

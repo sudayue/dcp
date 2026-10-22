@@ -13,3 +13,9 @@ dcp_add_gtest(dcp_contracts_plugin_contract_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/contracts/unit/PluginContractTest.cpp
     LIBS dcp::execution_contract
 )
+
+dcp_add_gtest(dcp_contracts_plugin_version_test
+    MODULE contracts LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/contracts/unit/PluginVersionTest.cpp
+    LIBS dcp::execution_contract
+)

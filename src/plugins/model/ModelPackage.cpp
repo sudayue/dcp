@@ -10,6 +10,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "contracts/PluginVersion.h"
+
 namespace dcp::plugin {
 namespace {
 

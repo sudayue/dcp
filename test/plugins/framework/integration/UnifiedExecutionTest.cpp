@@ -224,8 +224,14 @@ TEST_P(UnifiedExecutionTest, MixedExecutionResumesOnOriginalThreadWithinNodeAndI
     }
     auto firstReply = first.get();
     auto secondReply = second.get();
-    ASSERT_TRUE(firstReply.response) << firstReply.transportError;
-    ASSERT_TRUE(secondReply.response) << secondReply.transportError;
+    if (!firstReply.response) {
+        FAIL() << firstReply.transportError;
+        return;
+    }
+    if (!secondReply.response) {
+        FAIL() << secondReply.transportError;
+        return;
+    }
     ASSERT_EQ(firstReply.response->statusCode, 200) << firstReply.response->body;
     ASSERT_EQ(secondReply.response->statusCode, 200) << secondReply.response->body;
     EXPECT_EQ(Json::parse(firstReply.response->body).at("value"), 55);
@@ -316,12 +322,13 @@ private:
 
 TEST(UnifiedExecutionFaultTest, ActivityBoundaryFailuresCancelPendingChildrenAndPreserveContinuation)
 {
+    using execution_contract::ExecutionActivityError;
     using execution_contract::ExecutionActivityPhase;
     using execution_contract::ExecutionActivityRequest;
     using execution_contract::ExecutionActivityResult;
     using execution_contract::ExecutionActivityState;
     using execution_contract::ExecutionCode;
-    using execution_contract::ExecutionOutcome;
+    using execution_contract::ExecutionFailure;
 
     for (const bool throwDuringResume : {false, true}) {
         SCOPED_TRACE(throwDuringResume ? "恢复端口异常" : "第二次释放结果不确定");
@@ -367,7 +374,9 @@ TEST(UnifiedExecutionFaultTest, ActivityBoundaryFailuresCancelPendingChildrenAnd
         };
         options.releaseActivity = [&](const ExecutionActivityRequest& request) -> ExecutionActivityResult {
             if (++releases == 2 && !throwDuringResume) {
-                return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "释放及原许可查询均未得到响应");
+                return ExecutionActivityError{
+                    ExecutionFailure::Create(ExecutionCode::kTransportFailure), "释放及原许可查询均未得到响应"
+                };
             }
             return ExecutionActivityState{request.sequence, ExecutionActivityPhase::kReleased};
         };

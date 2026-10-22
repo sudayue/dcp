@@ -35,8 +35,15 @@ struct ExecutionActivityState
     ExecutionActivityPhase phase = ExecutionActivityPhase::kWaiting;
 };
 
-/** @brief 成功返回许可事实；ExecutionOutcome 分支只携带失败。 */
-using ExecutionActivityResult = std::variant<ExecutionActivityState, ExecutionOutcome>;
+/** @brief 活动许可错误只携带失败事实与说明，不拥有业务成功正文。 */
+struct ExecutionActivityError
+{
+    ExecutionFailure failure;
+    std::string message;
+};
+
+/** @brief 返回许可事实或活动许可错误；两者均不表示业务完成或真实退出。 */
+using ExecutionActivityResult = std::variant<ExecutionActivityState, ExecutionActivityError>;
 
 /** @brief Returned只证明业务返回，Drained另证明请求和完成捕获已销毁。 */
 enum class ExecutionPhase

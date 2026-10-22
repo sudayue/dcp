@@ -4,6 +4,8 @@
 #include <set>
 #include <tuple>
 
+#include "PluginVersion.h"
+
 namespace dcp {
 std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding)
 {
@@ -20,20 +22,30 @@ std::optional<std::string> MakeModelPluginId(std::string_view functionType, std:
         !std::all_of(modelId.begin(), modelId.end(), [](char digit) { return digit >= '0' && digit <= '9'; })) {
         return std::nullopt;
     }
-    std::string type(functionType);
-    for (char& character : type) {
-        if (character >= 'A' && character <= 'Z') {
-            character = static_cast<char>(character - 'A' + 'a');
-        }
-    }
     const auto firstDigit = modelId.find_first_not_of('0');
     if (firstDigit == std::string_view::npos) {
         return std::nullopt;
     }
-    std::string identity = "model." + type + "." + std::string(modelId.substr(firstDigit));
-    if (identity.size() > kMaxPluginIdBytes) {
+    const auto normalizedId = modelId.substr(firstDigit);
+    const std::string_view prefix = "model.";
+    const auto identitySize = prefix.size() + functionType.size() + 1 + normalizedId.size();
+    if (identitySize > kMaxPluginIdBytes) {
         return std::nullopt;
     }
+    std::string identity;
+    identity.reserve(identitySize);
+    identity.append(prefix);
+    const auto typeBegin = identity.size();
+    identity.append(functionType);
+    const auto typeEnd = identity.size();
+    for (auto index = typeBegin; index < typeEnd; ++index) {
+        auto& character = identity[index];
+        if (character >= 'A' && character <= 'Z') {
+            character = static_cast<char>(character - 'A' + 'a');
+        }
+    }
+    identity.push_back('.');
+    identity.append(normalizedId);
     return identity;
 }
 namespace {

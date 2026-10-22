@@ -1,8 +1,7 @@
 #include "PluginRegistration.h"
 
 #include <algorithm>
-#include <set>
-#include <tuple>
+#include <array>
 
 namespace dcp {
 std::optional<std::string> PluginPublishedLimits::Validate() const
@@ -15,14 +14,9 @@ std::optional<std::string> PluginPublishedLimits::Validate() const
 }
 bool operator==(const PluginPublishedLimits& left, const PluginPublishedLimits& right) noexcept
 {
-    return std::tie(
-               left.maxActiveExecutions, left.maxQueuedTasks, left.maxQueuedInputBytes, left.maxInputBytes,
-               left.maxResultBytes
-           ) ==
-           std::tie(
-               right.maxActiveExecutions, right.maxQueuedTasks, right.maxQueuedInputBytes, right.maxInputBytes,
-               right.maxResultBytes
-           );
+    return left.maxActiveExecutions == right.maxActiveExecutions && left.maxQueuedTasks == right.maxQueuedTasks &&
+           left.maxQueuedInputBytes == right.maxQueuedInputBytes && left.maxInputBytes == right.maxInputBytes &&
+           left.maxResultBytes == right.maxResultBytes;
 }
 bool operator==(const EnabledOperation& left, const EnabledOperation& right) noexcept
 {
@@ -31,14 +25,9 @@ bool operator==(const EnabledOperation& left, const EnabledOperation& right) noe
 }
 bool operator==(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept
 {
-    return std::tie(
-               left.contract, left.displayName, left.publishedLimits, left.enabledOperations, left.maxLiveSessions,
-               left.maxActiveExecutions
-           ) ==
-           std::tie(
-               right.contract, right.displayName, right.publishedLimits, right.enabledOperations, right.maxLiveSessions,
-               right.maxActiveExecutions
-           );
+    return left.contract == right.contract && left.displayName == right.displayName &&
+           left.publishedLimits == right.publishedLimits && left.enabledOperations == right.enabledOperations &&
+           left.maxLiveSessions == right.maxLiveSessions && left.maxActiveExecutions == right.maxActiveExecutions;
 }
 bool operator!=(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept
 {
@@ -46,14 +35,9 @@ bool operator!=(const PluginAdvertisement& left, const PluginAdvertisement& righ
 }
 bool operator==(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept
 {
-    return std::tie(
-               left.instanceId, left.rpcEndpoint, left.instanceName, left.advertisement, left.processId,
-               left.processStartTicks
-           ) ==
-           std::tie(
-               right.instanceId, right.rpcEndpoint, right.instanceName, right.advertisement, right.processId,
-               right.processStartTicks
-           );
+    return left.instanceId == right.instanceId && left.rpcEndpoint == right.rpcEndpoint &&
+           left.instanceName == right.instanceName && left.advertisement == right.advertisement &&
+           left.processId == right.processId && left.processStartTicks == right.processStartTicks;
 }
 bool operator!=(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept
 {
@@ -74,15 +58,20 @@ std::optional<std::string> PluginAdvertisement::Validate() const
         enabledOperations.empty() || enabledOperations.size() > contract.operations.size()) {
         return "实例启用操作、活动数或逻辑会话容量非法";
     }
-    std::set<std::string_view> names;
+    // 完整合同已保证操作数有界且名称唯一；匹配位置同时确定启用项的去重位置。
+    std::array<bool, kMaxPluginOperationCount> seen{};
     for (const auto& enabled : enabledOperations) {
         const auto* operation = FindPluginOperation(contract.operations, enabled.operation.name);
-        if (!operation || !(*operation == enabled.operation) || !names.insert(enabled.operation.name).second ||
-            enabled.maxInputBytes == 0 || enabled.maxResultBytes == 0 ||
-            enabled.maxInputBytes > publishedLimits.maxInputBytes ||
-            enabled.maxResultBytes > publishedLimits.maxResultBytes) {
-            return "启用操作重复、合同不属于发布或字节预算越界：" + enabled.operation.name;
+        if (operation && *operation == enabled.operation) {
+            const auto operationIndex = static_cast<std::size_t>(operation - contract.operations.data());
+            if (!seen[operationIndex] && enabled.maxInputBytes != 0 && enabled.maxResultBytes != 0 &&
+                enabled.maxInputBytes <= publishedLimits.maxInputBytes &&
+                enabled.maxResultBytes <= publishedLimits.maxResultBytes) {
+                seen[operationIndex] = true;
+                continue;
+            }
         }
+        return "启用操作重复、合同不属于发布或字节预算越界：" + enabled.operation.name;
     }
     return std::nullopt;
 }
@@ -96,11 +85,14 @@ const EnabledOperation* PluginAdvertisement::FindOperation(std::string_view name
 PluginCapabilityMatch PluginAdvertisement::CheckCapabilities(const PluginSelection& selection, std::size_t inputSize)
     const noexcept
 {
-    if (!contract.Matches(selection)) {
+    if (contract.release != selection.release) {
         return PluginCapabilityFailure::kContractNotFound;
     }
     const auto* operation = FindOperation(selection.operation);
     if (!operation) {
+        if (!FindPluginOperation(contract.operations, selection.operation)) {
+            return PluginCapabilityFailure::kContractNotFound;
+        }
         return PluginCapabilityFailure::kOperationDisabled;
     }
     if (inputSize > operation->maxInputBytes) {

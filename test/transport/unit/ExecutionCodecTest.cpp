@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include "contracts/PluginVersion.h"
 #include "infra/identity/Uuid.h"
 #include "support/PluginRegistrationTestSupport.h"
 #include "task_execution.pb.h"
@@ -151,13 +152,16 @@ TEST(ExecutionCodecTest, EnumWritersRejectUnknownValuesRatherThanInventingAValid
         EXPECT_EQ(protocol::v13::ReadPayloadEncoding(protocol::v13::WritePayloadEncoding(encoding)), encoding);
     }
     EXPECT_THROW(protocol::v13::WritePayloadEncoding(PayloadEncoding::kUnspecified), std::invalid_argument);
-    EXPECT_THROW(protocol::v13::WritePayloadEncoding(static_cast<PayloadEncoding>(77)), std::invalid_argument);
+    // 故意构造未知编码，验证写入边界拒绝非法枚举。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto unknownEncoding = static_cast<PayloadEncoding>(77);
+    EXPECT_THROW(protocol::v13::WritePayloadEncoding(unknownEncoding), std::invalid_argument);
     execution::v13::ExecutionState state;
+    // 故意构造未知阶段，验证写入边界拒绝非法枚举。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto unknownPhase = static_cast<execution_contract::ExecutionPhase>(77);
     EXPECT_THROW(
-        protocol::v13::WriteExecutionState(
-            {GenerateUuidV4(), static_cast<execution_contract::ExecutionPhase>(77), {}, {}, {}}, &state
-        ),
-        std::invalid_argument
+        protocol::v13::WriteExecutionState({GenerateUuidV4(), unknownPhase, {}, {}, {}}, &state), std::invalid_argument
     );
 }
 
@@ -306,13 +310,19 @@ TEST(ExecutionCodecTest, AssignmentCarriesOnlyFrozenTaskFactsAndRejectsInvalidBo
     protocol::v13::WriteAssignment(bound, std::chrono::steady_clock::now() + std::chrono::seconds(1), &wire);
     std::string error;
     const auto decoded = protocol::v13::ReadAssignment(wire, error);
-    ASSERT_TRUE(decoded) << error;
+    if (!decoded) {
+        FAIL() << error;
+        return;
+    }
     EXPECT_EQ(decoded->selection, bound.selection);
     EXPECT_EQ(decoded->binding.taskId, bound.binding.taskId);
     const std::string opaqueRequestId("请求\0编号", 13);
     wire.set_request_id(opaqueRequestId);
     const auto opaque = protocol::v13::ReadAssignment(wire, error);
-    ASSERT_TRUE(opaque) << error;
+    if (!opaque) {
+        FAIL() << error;
+        return;
+    }
     EXPECT_EQ(opaque->requestId, opaqueRequestId);
     for (const auto& requestId : {std::string{}, std::string(129, 'a')}) {
         wire.set_request_id(requestId);
@@ -343,7 +353,10 @@ TEST(ExecutionCodecTest, ChildHeaderCarriesOnlyTargetParentReferenceAndDeadline)
     const auto receivedAt = std::chrono::steady_clock::now();
     std::string error;
     const auto decoded = protocol::v13::ReadChildMetadata(wire, receivedAt, error);
-    ASSERT_TRUE(decoded) << error;
+    if (!decoded) {
+        FAIL() << error;
+        return;
+    }
     EXPECT_EQ(decoded->operation, child.operation);
     EXPECT_FALSE(decoded->request.inputSize);
     EXPECT_EQ(decoded->request.maxResultSize, 0U);
@@ -354,7 +367,10 @@ TEST(ExecutionCodecTest, ChildHeaderCarriesOnlyTargetParentReferenceAndDeadline)
     const std::string opaqueRequestId("child\0request", 13);
     wire.set_request_id(opaqueRequestId);
     const auto opaque = protocol::v13::ReadChildMetadata(wire, receivedAt, error);
-    ASSERT_TRUE(opaque) << error;
+    if (!opaque) {
+        FAIL() << error;
+        return;
+    }
     EXPECT_EQ(opaque->request.requestId, opaqueRequestId);
     for (const auto& requestId : {std::string{}, std::string(129, 'a')}) {
         wire.set_request_id(requestId);
@@ -383,14 +399,17 @@ TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
     EXPECT_EQ(descriptor->FindFieldByNumber(4), nullptr);
     std::string error;
     const auto decoded = protocol::v13::ReadInstanceAdvertisement(wire, error);
-    ASSERT_TRUE(decoded) << error;
     if (!decoded) {
+        FAIL() << error;
         return;
     }
     EXPECT_EQ(decoded->advertisement, test::ConfigureSingleOperation(definition, "solve", 1, 1));
     wire.mutable_plugin()->mutable_definition()->add_operations()->CopyFrom(wire.plugin().definition().operations(0));
     const auto duplicate = protocol::v13::ReadInstanceAdvertisement(wire, error);
-    ASSERT_TRUE(duplicate);
+    if (!duplicate) {
+        FAIL() << error;
+        return;
+    }
     EXPECT_TRUE(duplicate->advertisement.Validate());
 }
 
@@ -418,7 +437,10 @@ TEST(ExecutionCodecTest, RegistrationSeparatesPublishedProfileFromActualEnabledC
     EXPECT_EQ(wire.plugin().enabled_operations(0).max_result_size(), 32U);
     std::string error;
     const auto decoded = protocol::v13::ReadInstanceAdvertisement(wire, error);
-    ASSERT_TRUE(decoded) << error;
+    if (!decoded) {
+        FAIL() << error;
+        return;
+    }
     ASSERT_FALSE(decoded->advertisement.Validate());
     EXPECT_EQ(*decoded, original);
     const auto* enabled = decoded->advertisement.FindOperation("orchestrate");
@@ -436,7 +458,10 @@ TEST(ExecutionCodecTest, ProcessIdentityIsOptionalForOldSendersButMustBeAComplet
     EXPECT_FALSE(protocol::v13::ReadInstanceAdvertisement(wire, error));
     wire.set_process_start_ticks(456);
     auto decoded = protocol::v13::ReadInstanceAdvertisement(wire, error);
-    ASSERT_TRUE(decoded) << error;
+    if (!decoded) {
+        FAIL() << error;
+        return;
+    }
     EXPECT_EQ(decoded->processId, 123U);
     EXPECT_EQ(decoded->processStartTicks, 456U);
     wire.set_process_id(0);
@@ -498,7 +523,10 @@ TEST(ExecutionCodecTest, AdvertisementAcceptsMetadataAtEveryLengthLimit)
     ASSERT_EQ(wire.endpoint().size(), 259U);
     std::string error;
     const auto decoded = protocol::v13::ReadInstanceAdvertisement(wire, error);
-    ASSERT_TRUE(decoded) << error;
+    if (!decoded) {
+        FAIL() << error;
+        return;
+    }
     EXPECT_FALSE(decoded->advertisement.Validate());
     EXPECT_EQ(decoded->advertisement.displayName, definition->display_name());
     EXPECT_EQ(decoded->rpcEndpoint, wire.endpoint());
@@ -542,8 +570,8 @@ TEST(ExecutionCodecTest, ProgressPreservesRevisionAndRejectsInvalidStage)
     execution::v13::ExecutionState wire;
     protocol::v13::WriteExecutionState(state, &wire);
     auto decoded = protocol::v13::ReadExecutionState(wire);
-    ASSERT_TRUE(decoded && decoded->progress);
     if (!decoded || !decoded->progress) {
+        FAIL() << "执行状态应包含完整进度";
         return;
     }
     EXPECT_EQ(decoded->progress->revision, 17U);
@@ -567,7 +595,10 @@ TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecuti
     auto authorized = protocol::v13::ReadTaskDeliveryResponse(response);
     ASSERT_TRUE(std::holds_alternative<task::v13::TaskDeliveryState>(authorized));
     EXPECT_EQ(std::get<task::v13::TaskDeliveryState>(authorized), task::v13::AUTHORIZED);
-    for (const auto state : {task::v13::DELIVERY_UNSPECIFIED, static_cast<task::v13::TaskDeliveryState>(77)}) {
+    // 故意构造未知交付状态，验证查询边界不会将它解释为已授权。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto unknownDeliveryState = static_cast<task::v13::TaskDeliveryState>(77);
+    for (const auto state : {task::v13::DELIVERY_UNSPECIFIED, unknownDeliveryState}) {
         response.set_state(state);
         EXPECT_TRUE(std::holds_alternative<TaskReport>(protocol::v13::ReadTaskDeliveryResponse(response)));
     }
@@ -585,9 +616,12 @@ TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecuti
     execution_contract::ExecutionFailure failure;
     std::string message;
     const auto valid = response.error();
+    // 故意构造未知线上错误码，验证错误解码边界拒绝非法枚举。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto unknownErrorCode = static_cast<execution::v13::ExecutionError::Code>(77);
     for (const auto code :
-         {execution::v13::ExecutionError::SUCCEEDED, execution::v13::ExecutionError::CODE_UNSPECIFIED,
-          static_cast<execution::v13::ExecutionError::Code>(77)}) {
+         {execution::v13::ExecutionError::SUCCEEDED, execution::v13::ExecutionError::CODE_UNSPECIFIED, unknownErrorCode
+         }) {
         *response.mutable_error() = valid;
         response.mutable_error()->set_code(code);
         EXPECT_FALSE(protocol::v13::ReadExecutionError(response.error(), failure, message));
@@ -630,7 +664,10 @@ TEST(ExecutionCodecTest, ErrorWriterRejectsUnknownCodeWithoutEnumRoundTrip)
 {
     execution::v13::ExecutionError wire;
     execution_contract::ExecutionFailure invalid;
-    invalid.code = static_cast<execution_contract::ExecutionCode>(999);
+    // 故意绕过正式构造入口，验证错误写入边界拒绝未知状态码。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto unknownCode = static_cast<execution_contract::ExecutionCode>(999);
+    invalid.code = unknownCode;
     EXPECT_THROW(protocol::v13::WriteExecutionError(invalid, "错误", &wire), std::invalid_argument);
     invalid.code = execution_contract::ExecutionCode::kSucceeded;
     EXPECT_THROW(protocol::v13::WriteExecutionError(invalid, "错误", &wire), std::invalid_argument);

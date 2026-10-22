@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "contracts/PluginVersion.h"
+
 namespace dcp {
 namespace {
 // 已由实例 UUID 索引定位；登记一致性只比较冻结信息，不包含心跳或在途数量。

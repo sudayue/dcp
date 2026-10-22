@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -7,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginRegistration.h"
+#include "contracts/PluginVersion.h"
 #include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
@@ -246,6 +248,58 @@ TEST(PluginContractTest, EnabledOperationMustCarryTheExactPublishedContract)
     EXPECT_TRUE(advertisement.Validate());
 }
 
+TEST(PluginContractTest, CapabilityChecksPreserveFailuresForBoundedAndReorderedOperations)
+{
+    for (const auto operationCount : {1U, 64U}) {
+        SCOPED_TRACE(operationCount);
+        auto publication = MakeDescriptor();
+        publication.contract.operations.clear();
+        for (std::size_t index = 0; index < operationCount; ++index) {
+            publication.contract.operations.push_back(
+                {"operation." + std::to_string(index), PayloadEncoding::kJson, PayloadEncoding::kBinary}
+            );
+        }
+        auto advertisement = test::AdvertisePublication(publication);
+        std::reverse(advertisement.enabledOperations.begin(), advertisement.enabledOperations.end());
+        ASSERT_FALSE(advertisement.Validate());
+        const PluginSelection selected{advertisement.contract.release, "operation.0"};
+        const auto maximumInput = advertisement.enabledOperations.back().maxInputBytes;
+        const auto matched = advertisement.CheckCapabilities(selected, maximumInput);
+        ASSERT_TRUE(std::holds_alternative<const EnabledOperation*>(matched));
+        EXPECT_EQ(std::get<const EnabledOperation*>(matched), &advertisement.enabledOperations.back());
+        EXPECT_EQ(
+            std::get<PluginCapabilityFailure>(advertisement.CheckCapabilities(selected, maximumInput + 1)),
+            PluginCapabilityFailure::kInputTooLarge
+        );
+        EXPECT_EQ(
+            std::get<PluginCapabilityFailure>(advertisement.CheckCapabilities({selected.release, "missing"}, 0)),
+            PluginCapabilityFailure::kContractNotFound
+        );
+        auto otherRelease = selected;
+        otherRelease.release.version = "99.0";
+        EXPECT_EQ(
+            std::get<PluginCapabilityFailure>(advertisement.CheckCapabilities(otherRelease, 0)),
+            PluginCapabilityFailure::kContractNotFound
+        );
+        if (operationCount > 1) {
+            advertisement.enabledOperations.pop_back();
+            ASSERT_FALSE(advertisement.Validate());
+            EXPECT_EQ(
+                std::get<PluginCapabilityFailure>(advertisement.CheckCapabilities(selected, 0)),
+                PluginCapabilityFailure::kOperationDisabled
+            );
+            advertisement.enabledOperations.back() = advertisement.enabledOperations.front();
+            EXPECT_TRUE(advertisement.Validate());
+        }
+        advertisement = test::AdvertisePublication(publication);
+        advertisement.enabledOperations.back().maxInputBytes = 0;
+        EXPECT_TRUE(advertisement.Validate());
+        advertisement = test::AdvertisePublication(publication);
+        advertisement.enabledOperations.back().maxResultBytes = advertisement.publishedLimits.maxResultBytes + 1;
+        EXPECT_TRUE(advertisement.Validate());
+    }
+}
+
 TEST(PluginContractTest, FullInstanceAdvertisementsIncludeProfileAndOrderedEnabledOperations)
 {
     auto publication = MakeDescriptor();
@@ -284,6 +338,26 @@ TEST(PluginContractTest, ModelCombinationIsNormalizedAndTypesRemainDistinct)
     EXPECT_FALSE(MakeModelPluginId("TYPE", "0"));
     EXPECT_FALSE(MakeModelPluginId("TYPE", "-1"));
     EXPECT_FALSE(MakeModelPluginId("TYPE", "1.0"));
+}
+
+TEST(PluginContractTest, ModelIdentityChecksNormalizedLengthBeforeConstruction)
+{
+    const std::string type(120, 'T');
+    const auto maximum = MakeModelPluginId(type, "0001");
+    if (!maximum) {
+        FAIL() << "归一化后恰好 128 字节的 Model 身份必须合法";
+        return;
+    }
+    EXPECT_EQ(*maximum, "model." + std::string(120, 't') + ".1");
+    EXPECT_EQ(maximum->size(), 128U);
+    EXPECT_FALSE(MakeModelPluginId(type + "T", "0001"));
+    EXPECT_FALSE(MakeModelPluginId(std::string(129, 'T'), "1"));
+    const std::string paddedId = std::string(127, '0') + "1";
+    EXPECT_EQ(MakeModelPluginId("TYPE", paddedId), "model.type.1");
+    EXPECT_FALSE(MakeModelPluginId("TYPE", "0" + paddedId));
+    EXPECT_FALSE(MakeModelPluginId("TYPE", std::string(128, '0')));
+    EXPECT_FALSE(MakeModelPluginId("", "1"));
+    EXPECT_FALSE(MakeModelPluginId("TYPE", ""));
 }
 
 }  // namespace dcp

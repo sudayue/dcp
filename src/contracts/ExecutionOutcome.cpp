@@ -33,7 +33,8 @@ bool operator!=(const ExecutionFailure& left, const ExecutionFailure& right) noe
 
 std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& receipt)
 {
-    if (ValidatePluginRelease(receipt.target) || receipt.operation.empty() || !IsValidUuid(receipt.pluginInstanceId)) {
+    if (ValidatePluginRelease(receipt.target) || receipt.operation.empty() ||
+        receipt.operation.size() > kMaxPluginOperationNameBytes || !IsValidUuid(receipt.pluginInstanceId)) {
         return "实际执行回执必须具有有效发布、操作及进程身份";
     }
     return std::nullopt;
@@ -42,8 +43,23 @@ ExecutionFailure ExecutionFailure::Create(
     ExecutionCode code, std::string diagnostics, std::optional<int> externalCode, ExecutionFact fact
 )
 {
-    if (code == ExecutionCode::kSucceeded) {
-        throw std::invalid_argument("失败结果不能使用成功状态码");
+    switch (code) {
+        case ExecutionCode::kInvalidArgument:
+        case ExecutionCode::kNotFound:
+        case ExecutionCode::kUnavailable:
+        case ExecutionCode::kExecutionFailed:
+        case ExecutionCode::kTimeout:
+        case ExecutionCode::kTransportFailure:
+        case ExecutionCode::kInstanceMismatch:
+        case ExecutionCode::kInternal:
+        case ExecutionCode::kCancelled:
+        case ExecutionCode::kStopping:
+        case ExecutionCode::kNotDispatched:
+            break;
+        case ExecutionCode::kSucceeded:
+            throw std::invalid_argument("失败结果不能使用成功状态码");
+        default:
+            throw std::invalid_argument("失败结果状态码无效");
     }
     if (fact != ExecutionFact::kUnspecified && fact != ExecutionFact::kNotStarted &&
         fact != ExecutionFact::kMayContinue) {
@@ -119,6 +135,26 @@ std::string ExecutionOutcome::TakeResultData() &&
 }  // namespace dcp::execution_contract
 
 namespace dcp {
+TaskReport TaskReport::Failed(
+    execution_contract::ExecutionCode code, std::string message, std::string diagnostics,
+    std::optional<int> externalCode, bool executionMayContinue
+)
+{
+    const auto fact = executionMayContinue ? execution_contract::ExecutionFact::kMayContinue
+                                           : execution_contract::ExecutionFact::kUnspecified;
+    return {
+        execution_contract::ExecutionFailure::Create(code, std::move(diagnostics), externalCode, fact),
+        std::move(message)
+    };
+}
+void TaskReport::ConfirmNotStarted()
+{
+    auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value);
+    if (!failure) {
+        throw std::invalid_argument("已交付或可能继续的任务不能证明未启动");
+    }
+    failure->ConfirmNotStarted();
+}
 bool operator==(const TaskDelivered& left, const TaskDelivered& right) noexcept
 {
     return left.encoding == right.encoding && left.size == right.size && left.receipt == right.receipt;

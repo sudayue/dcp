@@ -5,15 +5,10 @@
 #define DCP_CONTRACTS_PLUGIN_CONTRACT_H
 
 #include <cstddef>
-#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <variant>
 #include <vector>
-
-#include "PluginVersion.h"
 
 namespace dcp::execution_contract {
 /** @brief 输入输出的业务编码；未绑定调用可待定，正式执行不得使用未指定值。 */

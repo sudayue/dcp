@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "contracts/PluginVersion.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 

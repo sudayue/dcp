@@ -81,9 +81,10 @@ bool PluginHostGeneration::Start(std::string& error)
     runtime.shutdown = m_shutdown;
     runtime.files = m_files;
     const auto unavailableActivity = [](const auto&) -> execution_contract::ExecutionActivityResult {
-        return execution_contract::ExecutionOutcome::Failed(
-            execution_contract::ExecutionCode::kUnavailable, "宿主未连接执行节点活动许可服务"
-        );
+        return execution_contract::ExecutionActivityError{
+            execution_contract::ExecutionFailure::Create(execution_contract::ExecutionCode::kUnavailable),
+            "宿主未连接执行节点活动许可服务"
+        };
     };
     runtime.acquireActivity = unavailableActivity;
     runtime.queryActivity = unavailableActivity;

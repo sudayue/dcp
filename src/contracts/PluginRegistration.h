@@ -54,7 +54,7 @@ struct PluginAdvertisement
     std::optional<std::string> Validate() const;
     /** @brief 借用完整启用项，借用不越过当前注册投影生命周期。 */
     const EnabledOperation* FindOperation(std::string_view name) const noexcept;
-    /** @brief 核对冻结发布、启用状态及实际输入预算，不判断目录租约和实时负载。 */
+    /** @brief 消费已通过 Validate 的广告，核对冻结发布、启用状态及实际输入预算；不判断租约和负载。 */
     PluginCapabilityMatch CheckCapabilities(const PluginSelection& selection, std::size_t inputSize) const noexcept;
     bool Supports(const PluginSelection& selection, std::size_t inputSize) const noexcept;
     /** @brief 已核对发布后，只判断实际启用项与输入预算。 */

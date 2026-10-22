@@ -1,7 +1,9 @@
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -13,16 +15,19 @@
 #include "infra/identity/Uuid.h"
 #include "task_execution.pb.h"
 #include "task_lifecycle.pb.h"
+#include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 #include "workflow.pb.h"
 
 namespace dcp {
 namespace {
+using execution_contract::ExecutionActivityError;
 using execution_contract::ExecutionActivityPhase;
 using execution_contract::ExecutionActivityRequest;
 using execution_contract::ExecutionActivityState;
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionOutcome;
+using execution_contract::ExecutionFact;
+using execution_contract::ExecutionFailure;
 
 class ActivityService final : public task::v13::PluginTaskService
 {
@@ -34,6 +39,7 @@ public:
     {
         brpc::ClosureGuard completion(done);
         ++acquisitions;
+        acquisitionSequence = request->sequence();
         Reply(*request, *response);
         if (loseAcquisition) {
             controller->SetFailed("模拟活动许可申请响应丢失");
@@ -46,6 +52,7 @@ public:
     {
         brpc::ClosureGuard completion(done);
         ++queries;
+        querySequence = request->sequence();
         if (queryObserved) {
             queryObserved();
         }
@@ -61,6 +68,7 @@ public:
     {
         brpc::ClosureGuard completion(done);
         ++releases;
+        releaseSequence = request->sequence();
         phase = task::v13::ExecutionActivityState::RELEASED;
         Reply(*request, *response);
         if (loseRelease) {
@@ -71,6 +79,9 @@ public:
     std::atomic<int> acquisitions{0};
     std::atomic<int> queries{0};
     std::atomic<int> releases{0};
+    std::atomic<std::uint64_t> acquisitionSequence{0};
+    std::atomic<std::uint64_t> querySequence{0};
+    std::atomic<std::uint64_t> releaseSequence{0};
     std::atomic<task::v13::ExecutionActivityState::Phase> phase{task::v13::ExecutionActivityState::ACQUIRED};
     bool loseAcquisition = false;
     bool loseRelease = false;
@@ -78,10 +89,15 @@ public:
     bool wrongSequence = false;
     bool emptyResponse = false;
     std::function<void()> queryObserved;
+    std::optional<ExecutionActivityError> error;
 
 private:
     void Reply(const task::v13::ExecutionActivityRequest& request, task::v13::ExecutionActivityResponse& response)
     {
+        if (error) {
+            protocol::v13::WriteExecutionError(error->failure, error->message, response.mutable_error());
+            return;
+        }
         if (emptyResponse) {
             return;
         }
@@ -149,6 +165,8 @@ TEST_F(TaskInvocationClientTest, LostAcquisitionResponseQueriesTheSamePermitWith
     EXPECT_EQ(state.phase, ExecutionActivityPhase::kAcquired);
     EXPECT_EQ(service.acquisitions, 1);
     EXPECT_EQ(service.queries, 1);
+    EXPECT_EQ(service.acquisitionSequence, request.sequence);
+    EXPECT_EQ(service.querySequence, request.sequence);
     EXPECT_EQ(client->ActiveCalls(), 0U);
     EXPECT_TRUE(client->WaitDrained(std::chrono::milliseconds(0)));
 }
@@ -168,8 +186,8 @@ TEST_F(TaskInvocationClientTest, LostRecoveryQueryDoesNotRepeatEitherRequest)
     service.loseAcquisition = true;
     service.loseQuery = true;
     const auto result = client->AcquireActivity(request);
-    ASSERT_TRUE(std::holds_alternative<ExecutionOutcome>(result));
-    EXPECT_EQ(std::get<ExecutionOutcome>(result).Code(), ExecutionCode::kTransportFailure);
+    ASSERT_TRUE(std::holds_alternative<ExecutionActivityError>(result));
+    EXPECT_EQ(std::get<ExecutionActivityError>(result).failure.code, ExecutionCode::kTransportFailure);
     EXPECT_EQ(service.acquisitions, 1);
     EXPECT_EQ(service.queries, 1);
     EXPECT_EQ(client->ActiveCalls(), 0U);
@@ -188,6 +206,8 @@ TEST_F(TaskInvocationClientTest, LostReleaseResponseQueriesTheOriginalReleasedPe
     EXPECT_EQ(std::get<ExecutionActivityState>(result).phase, ExecutionActivityPhase::kReleased);
     EXPECT_EQ(service.releases, 1);
     EXPECT_EQ(service.queries, 1);
+    EXPECT_EQ(service.releaseSequence, request.sequence);
+    EXPECT_EQ(service.querySequence, request.sequence);
     EXPECT_EQ(client->ActiveCalls(), 0U);
     EXPECT_TRUE(client->WaitDrained(std::chrono::milliseconds(0)));
 }
@@ -196,40 +216,44 @@ TEST_F(TaskInvocationClientTest, ClosingInvocationsKeepsQueryAndReleaseOpenUntil
 {
     client->CloseInvocations();
     auto acquisition = client->AcquireActivity(request);
-    ASSERT_TRUE(std::holds_alternative<ExecutionOutcome>(acquisition));
-    EXPECT_EQ(std::get<ExecutionOutcome>(acquisition).Code(), ExecutionCode::kUnavailable);
+    ASSERT_TRUE(std::holds_alternative<ExecutionActivityError>(acquisition));
+    EXPECT_EQ(std::get<ExecutionActivityError>(acquisition).failure.code, ExecutionCode::kUnavailable);
     EXPECT_EQ(service.acquisitions, 0);
     EXPECT_TRUE(std::holds_alternative<ExecutionActivityState>(client->QueryActivity(request)));
     EXPECT_TRUE(std::holds_alternative<ExecutionActivityState>(client->ReleaseActivity(request)));
     client->Close();
     auto query = client->QueryActivity(request);
-    ASSERT_TRUE(std::holds_alternative<ExecutionOutcome>(query));
-    EXPECT_EQ(std::get<ExecutionOutcome>(query).Code(), ExecutionCode::kUnavailable);
+    ASSERT_TRUE(std::holds_alternative<ExecutionActivityError>(query));
+    EXPECT_EQ(std::get<ExecutionActivityError>(query).failure.code, ExecutionCode::kUnavailable);
 }
 
 TEST_F(TaskInvocationClientTest, RejectsWrongSequenceUnknownPhaseAndMissingResponse)
 {
     service.wrongSequence = true;
     auto result = client->QueryActivity(request);
-    ASSERT_TRUE(std::holds_alternative<ExecutionOutcome>(result));
-    EXPECT_EQ(std::get<ExecutionOutcome>(result).Code(), ExecutionCode::kInternal);
+    ASSERT_TRUE(std::holds_alternative<ExecutionActivityError>(result));
+    EXPECT_EQ(std::get<ExecutionActivityError>(result).failure.code, ExecutionCode::kInternal);
     service.wrongSequence = false;
-    service.phase = static_cast<task::v13::ExecutionActivityState::Phase>(77);
+    // 刻意发送未知枚举，验证协议适配明确拒绝未知许可阶段。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto unknownPhase = static_cast<task::v13::ExecutionActivityState::Phase>(77);
+    service.phase = unknownPhase;
     result = client->QueryActivity(request);
-    ASSERT_TRUE(std::holds_alternative<ExecutionOutcome>(result));
-    EXPECT_EQ(std::get<ExecutionOutcome>(result).Code(), ExecutionCode::kInternal);
+    ASSERT_TRUE(std::holds_alternative<ExecutionActivityError>(result));
+    EXPECT_EQ(std::get<ExecutionActivityError>(result).failure.code, ExecutionCode::kInternal);
     service.emptyResponse = true;
     result = client->QueryActivity(request);
-    ASSERT_TRUE(std::holds_alternative<ExecutionOutcome>(result));
-    EXPECT_EQ(std::get<ExecutionOutcome>(result).Code(), ExecutionCode::kInternal);
+    ASSERT_TRUE(std::holds_alternative<ExecutionActivityError>(result));
+    EXPECT_EQ(std::get<ExecutionActivityError>(result).failure.code, ExecutionCode::kInternal);
 }
 
 TEST_F(TaskInvocationClientTest, InvalidReferenceDoesNotSendAndBindingChecksTheExactMethod)
 {
     request.sequence = 0;
     auto result = client->AcquireActivity(request);
-    ASSERT_TRUE(std::holds_alternative<ExecutionOutcome>(result));
-    EXPECT_EQ(std::get<ExecutionOutcome>(result).Code(), ExecutionCode::kInvalidArgument);
+    ASSERT_TRUE(std::holds_alternative<ExecutionActivityError>(result));
+    EXPECT_EQ(std::get<ExecutionActivityError>(result).failure.code, ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(std::get<ExecutionActivityError>(result).failure.fact, ExecutionFact::kNotStarted);
     EXPECT_EQ(service.acquisitions, 0);
     auto binding = PluginBinding();
     binding.acquireActivity = binding.queryActivity;
@@ -237,6 +261,37 @@ TEST_F(TaskInvocationClientTest, InvalidReferenceDoesNotSendAndBindingChecksTheE
     binding = PluginBinding();
     binding.releaseActivity = nullptr;
     EXPECT_THROW(TaskInvocationClient(endpoint, binding, request.execution.pluginInstanceId), std::invalid_argument);
+}
+
+TEST_F(TaskInvocationClientTest, ErrorMetadataSurvivesEveryActivityResponseAndLostReplyRecovery)
+{
+    for (const auto fact : {ExecutionFact::kUnspecified, ExecutionFact::kNotStarted, ExecutionFact::kMayContinue}) {
+        SCOPED_TRACE(static_cast<int>(fact));
+        service.error = ExecutionActivityError{
+            ExecutionFailure::Create(ExecutionCode::kExecutionFailed, "原始诊断", 37, fact), "活动许可拒绝说明"
+        };
+        const auto expectError = [&](const auto& result) {
+            const auto* error = std::get_if<ExecutionActivityError>(&result);
+            ASSERT_NE(error, nullptr);
+            EXPECT_EQ(error->failure, service.error->failure);
+            EXPECT_EQ(error->message, service.error->message);
+        };
+        expectError(client->AcquireActivity(request));
+        expectError(client->QueryActivity(request));
+        expectError(client->ReleaseActivity(request));
+        service.loseAcquisition = true;
+        expectError(client->AcquireActivity(request));
+        service.loseAcquisition = false;
+        service.loseRelease = true;
+        expectError(client->ReleaseActivity(request));
+        service.loseRelease = false;
+        EXPECT_EQ(service.acquisitionSequence, request.sequence);
+        EXPECT_EQ(service.releaseSequence, request.sequence);
+        EXPECT_EQ(service.querySequence, request.sequence);
+    }
+    EXPECT_EQ(service.acquisitions, 6);
+    EXPECT_EQ(service.releases, 6);
+    EXPECT_EQ(service.queries, 9);
 }
 }  // namespace
 }  // namespace dcp
