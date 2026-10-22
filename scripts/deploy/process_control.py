@@ -618,7 +618,7 @@ async def run_watchdog(prefix):
 def add_output_arguments(parser, detailed=False):
     parser.add_argument("--format", choices=("table", "json"), help="输出格式，默认 table；脚本请显式选择 json")
     if detailed:
-        parser.add_argument("--verbose", action="store_true", help="展开配置路径、启动额度和错误详情")
+        parser.add_argument("--verbose", action="store_true", help="展开配置路径、启动额度、投影来源和差异详情")
 
 
 def cell_text(value):
@@ -816,6 +816,141 @@ def verbose_instances(rows, details):
     return lines
 
 
+def runtime_table(headers, fields, rows, *, show_sources=False):
+    """普通视图合并相同显示行，详细视图保留每个来源；不修改原始快照。"""
+    values = []
+    labels = {"cluster": "集群汇总", "local": "本机目录", "historical": "历史记录"}
+    for row in rows:
+        value = [row.get(field) for field in fields]
+        if show_sources:
+            scope = row.get("scope", "historical")
+            value.insert(0, labels.get(scope, "未知（" + cell_text(scope) + "）"))
+        values.append(value)
+    if show_sources:
+        return render_table(["数据来源", *headers], values)
+    unique = list(dict.fromkeys(tuple(value) for value in values))
+    return render_table(headers, unique)
+
+
+def projection_differences(kind, local, cluster):
+    """比较目录内容；来源和报告序号不属于节点或插件的业务差异。"""
+    records = []
+    for rows in (local, cluster):
+        normalized = {}
+        for row in rows:
+            value = {key: item for key, item in row.items() if key not in {"scope", "projection_sequence"}}
+            if "operations" in value:
+                value["operations"] = [{key: item for key, item in operation.items() if key != "scope"}
+                                       for operation in value["operations"]]
+            identity = row.get("plugin_instance_id", row["worker_endpoint"])
+            normalized[identity] = value
+        records.append(normalized)
+    local_records, cluster_records = records
+    differences = []
+    for identity in sorted(local_records.keys() | cluster_records.keys()):
+        local_value = local_records.get(identity)
+        cluster_value = cluster_records.get(identity)
+        if local_value == cluster_value:
+            continue
+        if local_value is None or cluster_value is None:
+            source = "集群汇总" if local_value is None else "本机目录"
+            differences.append(kind + " " + identity + "：仅见于" + source)
+            continue
+        for field in sorted(local_value.keys() | cluster_value.keys()):
+            if local_value.get(field) != cluster_value.get(field):
+                differences.append(kind + " " + identity + " 的 " + field + "：本机="
+                                   + json.dumps(local_value.get(field), ensure_ascii=False)
+                                   + "；集群=" + json.dumps(cluster_value.get(field), ensure_ascii=False))
+    return differences
+
+
+def projection_view(projection):
+    """combined 的本机节点采用本机完整目录，远端采用集群汇总；差异保留供诊断。"""
+    nodes = projection.get("nodes", [])
+    plugins = projection.get("plugins", [])
+    differences = []
+    if projection.get("meta", {}).get("role") != "combined":
+        return nodes, plugins, differences
+    local_endpoints = {row["worker_endpoint"] for row in nodes if row.get("scope") == "local"}
+    selected = []
+    for kind, rows in (("节点", nodes), ("插件", plugins)):
+        for endpoint in sorted(local_endpoints):
+            local = [row for row in rows if row.get("scope") == "local" and row["worker_endpoint"] == endpoint]
+            cluster = [row for row in rows if row.get("scope") == "cluster" and row["worker_endpoint"] == endpoint]
+            differences.extend(projection_differences(kind, local, cluster))
+        selected.append([row for row in rows if row.get("scope") != "cluster"
+                         or row["worker_endpoint"] not in local_endpoints])
+    node_rows, plugin_rows = selected
+    return node_rows, plugin_rows, differences
+
+
+def render_projection(projection, role, endpoint, *, verbose=False):
+    """按当前角色展示登记目录；异常在普通视图可见，来源与完整差异仅在详细视图展开。"""
+    meta = projection.get("meta", {})
+    state = projection["state"]
+    state_labels = {"available": "可用", "stale": "快照陈旧", "historical": "历史格式", "missing": "缺失"}
+    state_text = state_labels.get(state, state)
+    if state.startswith("unavailable:"):
+        state_text = "不可用：" + state.removeprefix("unavailable:").strip()
+    ready = meta.get("ready")
+    ready_text = yes_no(ready == 1 if ready is not None else None)
+    lines = []
+    if state != "available":
+        lines.append("运行投影：" + cell_text(state_text))
+    if ready is not None and ready != 1:
+        lines.append("Platform 启动完成：" + ready_text)
+    view_role = role
+    if role is not None and meta.get("role") and meta["role"] != role:
+        lines.append("提示：投影记录角色与当前节点角色不一致，以下为投影快照记录。")
+        view_role = None
+    if state == "historical":
+        view_role = None
+    nodes, plugins, differences = projection_view(projection)
+    if differences:
+        lines.append("提示：本机与集群记录不一致；当前列表采用本机目录，使用 --verbose 查看来源差异。")
+    node_fields = ["worker_endpoint", "status", "worker_instance_id"]
+    plugin_fields = ["worker_endpoint", "instance_name", "plugin_id", "version", "plugin_instance_id"]
+    if view_role == "execution":
+        for node in nodes:
+            if node.get("status") != "ONLINE":
+                lines.append("本机节点状态：" + cell_text(node.get("status")))
+    if state != "missing" and not state.startswith("unavailable:"):
+        if view_role != "execution":
+            title = "集群执行节点" if view_role in {"control", "combined"} else "投影节点记录"
+            node_rows = nodes
+            if view_role == "combined":
+                node_rows = [{**row, "worker_endpoint": row["worker_endpoint"]}
+                             if row["worker_endpoint"] == endpoint
+                             and row.get("worker_instance_id") == meta.get("owner_instance_id") else row
+                             for row in nodes]
+            lines.extend(["", title, runtime_table(["节点地址", "状态", "节点实例"], node_fields, node_rows)
+                          if nodes else "无登记记录。"])
+        if view_role == "execution":
+            title = "本机插件登记"
+            fields = plugin_fields[1:]
+            headers = ["实例名", "插件 ID", "版本", "插件实例"]
+        else:
+            title = "集群插件登记" if view_role in {"control", "combined"} else "投影插件登记"
+            fields = plugin_fields
+            headers = ["所属节点", "实例名", "插件 ID", "版本", "插件实例"]
+        lines.extend(["", title, runtime_table(headers, fields, plugins) if plugins else "无登记记录。"])
+    if verbose:
+        lines.extend(["", "投影详情", "运行投影：" + cell_text(state_text),
+                      "投影文件：" + cell_text(projection["path"]),
+                      "投影记录角色：" + cell_text(meta.get("role")),
+                      "Platform 实例：" + cell_text(meta.get("owner_instance_id")),
+                      "Platform 启动完成：" + ready_text])
+        if projection.get("nodes"):
+            lines.extend(["", "节点来源记录", runtime_table(["节点地址", "状态", "节点实例"], node_fields,
+                          projection["nodes"], show_sources=True)])
+        if projection.get("plugins"):
+            lines.extend(["", "插件来源记录", runtime_table(["所属节点", "实例名", "插件 ID", "版本", "插件实例"],
+                          plugin_fields, projection["plugins"], show_sources=True)])
+        if differences:
+            lines.extend(["", "来源差异", *differences])
+    return lines
+
+
 def render_result(arguments, result, display, instances):
     rows, details = instances
     action = arguments.action
@@ -826,30 +961,40 @@ def render_result(arguments, result, display, instances):
         online = "在线" if display.get("online") else "离线"
         if not display.get("online") and runtime.get("phase") == "unavailable":
             online = "不可用"
-        lines = ["安装目录：" + cell_text(arguments.prefix), "监督器：" + online,
-                 "项目：" + phase_text(runtime.get("phase")), "角色：" + cell_text(runtime.get("role", "未知"))]
-        if action == "watchdog":
+        if action == "status":
+            described = display.get("platform", {})
+            roles = {"control": "控制节点", "execution": "执行节点", "combined": "控制兼执行节点"}
+            role = runtime.get("role")
+            if role not in roles:
+                role = described.get("role", described.get("platform_role"))
+            if role not in roles:
+                role = None
+            role_text = roles[role] + "（" + role + "）" if role in roles else "未知"
+            endpoint = described.get("rpc_endpoint")
+            if not endpoint:
+                endpoint = next((item.get("endpoint") for item in result.get("processes", [])
+                                 if item["instance_name"] == "platform"), None)
+            lines = ["安装目录：" + cell_text(arguments.prefix), "当前节点：" + role_text,
+                     "本机地址：" + (cell_text(endpoint) if endpoint else "未知")]
+            if role == "execution":
+                lines.append("控制节点：" + (cell_text(described.get("control_endpoint"))
+                                          if described.get("control_endpoint") else "未知"))
+            lines.extend(["监督器：" + online, "项目：" + phase_text(runtime.get("phase"))])
+            projection = result.get("runtime")
+            if role == "execution" and projection and projection.get("meta", {}).get("owner_instance_id"):
+                lines.append("Platform 实例：" + cell_text(projection["meta"]["owner_instance_id"]))
+            if display.get("platform_error"):
+                lines.append("节点配置：" + cell_text(display["platform_error"]))
+            lines.extend(["", "本机实例", instance_table(rows, details)])
+            if projection is not None:
+                lines.extend(render_projection(
+                    projection, role, endpoint, verbose=getattr(arguments, "verbose", False)))
+        else:
+            lines = ["安装目录：" + cell_text(arguments.prefix), "监督器：" + online,
+                     "项目：" + phase_text(runtime.get("phase")), "角色：" + cell_text(runtime.get("role", "未知"))]
             lines.extend(["项目期望运行：" + yes_no(runtime.get("desired_running")),
                           "启用实例：" + cell_text("、".join(runtime.get("enabled_instances", [])))])
-        lines.extend(["", instance_table(rows, details)])
-        projection = result.get("runtime")
-        if action == "status" and projection is not None:
-            lines.extend(["", "运行投影：" + cell_text(projection["state"]),
-                          "投影文件：" + cell_text(projection["path"])])
-            meta = projection.get("meta", {})
-            if meta:
-                lines.append("Platform 实例：" + cell_text(meta.get("owner_instance_id")))
-                lines.append("Platform 启动完成：" + yes_no(meta.get("ready") == 1))
-            nodes = projection.get("nodes", [])
-            if nodes:
-                lines.extend(["", render_table(["范围", "节点", "状态", "节点实例"], [
-                    [row["scope"], row["worker_endpoint"], row["status"], row["worker_instance_id"]]
-                    for row in nodes])])
-            releases = projection.get("plugins", [])
-            if releases:
-                lines.extend(["", render_table(["范围", "节点", "实例名", "插件 ID", "版本", "登记实例"], [
-                    [row.get("scope", "历史"), row["worker_endpoint"], row.get("instance_name"),
-                     row["plugin_id"], row["version"], row["plugin_instance_id"]] for row in releases])])
+            lines.extend(["", instance_table(rows, details)])
         if action == "status" and arguments.kind == "all":
             for component in result.get("plugins", {}).get("components", []):
                 if component.get("message"):
@@ -994,6 +1139,11 @@ def main():
         with redirect_stdout(sys.stderr):
             result = run_cli(args, display)
             if args.format != "json":
+                if args.action == "status":
+                    try:
+                        display["platform"] = platform_description(args.prefix)
+                    except (OSError, ValueError, subprocess.SubprocessError) as error:
+                        display["platform_error"] = str(error)
                 rows = display_instances(args, result)
                 details = instance_details(args.prefix, rows)
                 output = render_result(args, result, display, (rows, details))

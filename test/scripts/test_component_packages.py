@@ -470,6 +470,10 @@ def run(args, temporary):
         execute([ctl, "restart", "all"], timeout=150)
         execute([ctl, "role", "set", "control"], timeout=150)
         assert child_status(ctl, "model_node")["phase"] == "paused"
+        control_output = execute([ctl, "status"], timeout=30)
+        assert "当前节点：控制节点（control）" in control_output, control_output
+        assert "集群执行节点" in control_output and "集群插件登记" in control_output, control_output
+        assert "model_node" in control_output and "暂停" in control_output, control_output
         assert json.loads(state_path.read_text())["enabled_instances"] == ["model_node"]
         execute([ctl, "role", "set", "combined"], timeout=150)
         assert child_status(ctl, "model_node")["phase"] == "ready"
@@ -493,7 +497,9 @@ def run(args, temporary):
         wait(both_versions_registered)
         check_model_result(base)
         human = execute([ctl, "status", "plugins"], timeout=30)
-        assert "插件 ID" in human and human.split("运行投影：", 1)[0].count("model.propogation.1") == 2, human
+        assert "当前节点：控制兼执行节点（combined）" in human and "（本机）" in human, human
+        instances = human.split("本机实例\n", 1)[1].split("\n\n", 1)[0]
+        assert "插件 ID" in instances and instances.count("model.propogation.1") == 2, human
         runtime = json_command(ctl, "status", "plugins", "--format=json")["runtime"]
         assert runtime["version"] == 14 and runtime["fresh"], runtime
         assert {row["scope"] for row in runtime["plugins"]} == {"local", "cluster"}, runtime

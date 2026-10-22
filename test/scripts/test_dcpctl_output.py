@@ -42,6 +42,19 @@ class OutputContractTest(unittest.TestCase):
             self.details[name] = {"plugin_id": identity, "component": "model"}
         self.plugins = {"components": [{"component": "model", "installed": True}], "instances": self.instances}
         self.status = {"watchdog": self.runtime, "plugins": self.plugins}
+        self.describe_node = mock.Mock(return_value={"role": "combined", "rpc_endpoint": "127.0.0.1:8720",
+                                                     "control_endpoint": "192.0.2.10:8720"})
+        self.projection = {"state": "available", "path": str(self.prefix / "data/platform_runtime_v14.db"),
+                           "meta": {"role": "combined", "owner_instance_id": "node-instance", "ready": 1},
+                           "nodes": [], "plugins": []}
+        for scope in ("cluster", "local"):
+            self.projection["nodes"].append({"scope": scope, "worker_endpoint": "127.0.0.1:8720",
+                                             "worker_instance_id": "node-instance", "status": "ONLINE"})
+            self.projection["plugins"].append({"scope": scope, "worker_endpoint": "127.0.0.1:8720",
+                                               "worker_instance_id": "node-instance",
+                                               "instance_name": "acoustic_node01",
+                                               "plugin_id": "dcp.acoustic", "version": "1.6.1",
+                                               "plugin_instance_id": "plugin-instance"})
 
     def invoke(self, words, result, online=True, diagnostic=False):
         def execute(arguments, display):
@@ -51,6 +64,7 @@ class OutputContractTest(unittest.TestCase):
             return result
         with mock.patch.object(sys, "argv", ["dcpctl", "--prefix", str(self.prefix), *words]), \
              mock.patch.object(control, "run_cli", side_effect=execute), \
+             mock.patch.object(control, "platform_description", self.describe_node), \
              mock.patch.object(control, "instance_details", return_value=self.details) as describe, \
              mock.patch.object(sys, "stdout", new_callable=io.StringIO) as output, \
              mock.patch.object(sys, "stderr", new_callable=io.StringIO) as errors:
@@ -104,6 +118,194 @@ class OutputContractTest(unittest.TestCase):
             self.assertNotIn(field, rows[0].attributes)
         self.assertEqual(result, original)
 
+    def test_combined_projection_merges_identical_rows_and_preserves_json_online_and_offline(self):
+        for online in (True, False):
+            for reverse in (False, True):
+                with self.subTest(online=online, reverse=reverse):
+                    result = copy.deepcopy(self.status)
+                    result["runtime"] = copy.deepcopy(self.projection)
+                    if not online:
+                        result["watchdog"]["role"] = "unknown"
+                    if reverse:
+                        result["runtime"]["nodes"].reverse()
+                        result["runtime"]["plugins"].reverse()
+                    original = copy.deepcopy(result)
+                    code, output, errors, _ = self.invoke(["status"], result, online=online)
+                    self.assertEqual((code, errors), (0, ""))
+                    self.assertIn("当前节点：控制兼执行节点（combined）", output)
+                    self.assertIn("本机地址：127.0.0.1:8720", output)
+                    self.assertIn(["127.0.0.1:8720（本机）", "ONLINE", "node-instance"],
+                                  [line.split() for line in output.splitlines()])
+                    self.assertEqual(output.count("plugin-instance"), 1)
+                    self.assertEqual(output.count("node-instance"), 1)
+                    for hidden in ("所属范围", "数据来源", "投影文件", "运行投影", "记录不一致"):
+                        self.assertNotIn(hidden, output)
+                    self.assertNotIn("cluster", output)
+                    self.assertNotIn("local", output)
+                    self.describe_node.reset_mock()
+                    _, encoded, _, _ = self.invoke(["status", "--format=json"], result, online=online)
+                    self.describe_node.assert_not_called()
+                    self.assertEqual(json.loads(encoded), original)
+                    self.assertEqual(result, original)
+
+    def test_combined_projection_warns_on_differences_and_exposes_sources_in_verbose_output(self):
+        for table, fields in (("nodes", ("worker_endpoint", "worker_instance_id", "status")),
+                              ("plugins", ("worker_endpoint", "worker_instance_id", "instance_name", "plugin_id",
+                                           "version", "plugin_instance_id"))):
+            for field in fields:
+                with self.subTest(table=table, field=field):
+                    result = copy.deepcopy(self.status)
+                    result["runtime"] = copy.deepcopy(self.projection)
+                    result["runtime"][table][1][field] = "OFFLINE" if field == "status" else "other-instance"
+                    code, output, errors, _ = self.invoke(["status"], result)
+                    self.assertEqual((code, errors), (0, ""))
+                    self.assertIn("本机与集群记录不一致", output)
+                    self.assertNotIn("数据来源", output)
+                    _, detailed, _, _ = self.invoke(["status", "--verbose"], result)
+                    self.assertIn("来源差异", detailed)
+                    self.assertIn("集群汇总", detailed)
+                    self.assertIn("本机目录", detailed)
+                    self.assertIn("OFFLINE" if field == "status" else "other-instance", detailed)
+
+    def test_combined_projection_keeps_remote_nodes_and_distinct_plugin_instances(self):
+        result = copy.deepcopy(self.status)
+        result["runtime"] = copy.deepcopy(self.projection)
+        remote = {**self.projection["nodes"][0], "worker_endpoint": "192.0.2.1:8720",
+                  "worker_instance_id": "remote-node"}
+        result["runtime"]["nodes"].append(remote)
+        result["runtime"]["plugins"].extend([
+            {**self.projection["plugins"][0], **remote, "plugin_instance_id": "remote-plugin"},
+            {**self.projection["plugins"][0], "instance_name": "acoustic_node02",
+             "plugin_instance_id": "second-plugin"},
+        ])
+        code, output, errors, _ = self.invoke(["status"], result)
+        self.assertEqual((code, errors), (0, ""))
+        lines = [line.split() for line in output.splitlines()]
+        self.assertIn(["192.0.2.1:8720", "ONLINE", "remote-node"], lines)
+        self.assertIn(["192.0.2.1:8720", "acoustic_node01", "dcp.acoustic", "1.6.1", "remote-plugin"], lines)
+        # 本机插件以本机完整目录为准，尚未出现在本机目录的集群旧记录只在详细视图保留。
+        self.assertNotIn("second-plugin", output)
+        self.assertIn("本机与集群记录不一致", output)
+        _, detailed, _, _ = self.invoke(["status", "--verbose"], result)
+        self.assertIn("second-plugin", detailed)
+
+    def test_status_uses_role_specific_sections_and_keeps_configured_control_plugins(self):
+        for role, scope, label in (("control", "cluster", "控制节点"), ("execution", "local", "执行节点")):
+            with self.subTest(role=role):
+                result = copy.deepcopy(self.status)
+                projection = copy.deepcopy(self.projection)
+                projection["meta"]["role"] = role
+                result["watchdog"]["role"] = role
+                for table in ("nodes", "plugins"):
+                    projection[table] = [row for row in projection[table] if row["scope"] == scope]
+                result["runtime"] = projection
+                if role == "control":
+                    result["watchdog"]["children"][1].update(phase="paused", pid=None)
+                code, output, errors, _ = self.invoke(["status"], result)
+                self.assertEqual((code, errors), (0, ""))
+                self.assertIn("当前节点：" + label + "（" + role + "）", output)
+                self.assertIn("本机实例", output)
+                if role == "execution":
+                    self.assertIn("控制节点：192.0.2.10:8720", output)
+                    self.assertIn("Platform 实例：node-instance", output)
+                    self.assertIn("本机插件登记", output)
+                    self.assertNotIn("集群执行节点", output)
+                    self.assertNotIn("所属节点", output)
+                    self.assertEqual(output.count("127.0.0.1:8720"), 1)
+                else:
+                    self.assertIn("集群执行节点", output)
+                    self.assertIn("集群插件登记", output)
+                    self.assertIn("model_01", output)
+                    self.assertIn("暂停", output)
+                    self.assertNotIn("（本机）", output)
+
+    def test_legacy_projection_is_explicitly_historical_and_preserves_registration(self):
+        result = copy.deepcopy(self.status)
+        plugin = {key: value for key, value in self.projection["plugins"][0].items() if key != "scope"}
+        result["runtime"] = {"state": "historical", "path": "legacy.db", "plugins": [plugin]}
+        code, output, errors, _ = self.invoke(["status"], result)
+        self.assertEqual((code, errors), (0, ""))
+        self.assertIn("运行投影：历史格式", output)
+        self.assertIn("投影插件登记", output)
+        self.assertIn(["127.0.0.1:8720", "acoustic_node01", "dcp.acoustic", "1.6.1", "plugin-instance"],
+                      [line.split() for line in output.splitlines()])
+        _, detailed, _, _ = self.invoke(["status", "--verbose"], result)
+        self.assertIn("历史记录", detailed)
+
+    def test_projection_ignores_source_and_report_sequence_but_reports_capacity_and_operation_differences(self):
+        result = copy.deepcopy(self.status)
+        result["runtime"] = copy.deepcopy(self.projection)
+        for index, node in enumerate(result["runtime"]["nodes"]):
+            node["projection_sequence"] = index + 1
+        for plugin in result["runtime"]["plugins"]:
+            plugin["operations"] = [{"scope": plugin["scope"], "operation": "run", "enabled": 1}]
+            plugin["effective_max_live_sessions"] = 8
+        _, output, _, _ = self.invoke(["status"], result)
+        self.assertNotIn("记录不一致", output)
+        for field, value in (("effective_max_live_sessions", 4),
+                             ("operations", [{"scope": "local", "operation": "run", "enabled": 0}])):
+            with self.subTest(field=field):
+                changed = copy.deepcopy(result)
+                changed["runtime"]["plugins"][1][field] = value
+                _, output, _, _ = self.invoke(["status"], changed)
+                self.assertIn("本机与集群记录不一致", output)
+                _, detailed, _, _ = self.invoke(["status", "--verbose"], changed)
+                self.assertIn(field, detailed)
+
+    def test_projection_errors_empty_directories_and_unconfirmed_startup_remain_visible(self):
+        for state in ("missing", "stale", "unavailable: 数据库受损"):
+            with self.subTest(state=state):
+                result = copy.deepcopy(self.status)
+                result["runtime"] = {"state": state, "path": "runtime.db"}
+                _, output, _, _ = self.invoke(["status"], result)
+                self.assertIn("运行投影：", output)
+                self.assertNotIn("投影文件：", output)
+                if state.startswith("unavailable:"):
+                    self.assertIn("数据库受损", output)
+        result["runtime"] = {"state": "available", "path": "runtime.db",
+                             "meta": {"role": "combined", "ready": 0}}
+        _, output, _, _ = self.invoke(["status"], result)
+        self.assertIn("Platform 启动完成：否", output)
+        self.assertEqual(output.count("无登记记录。"), 2)
+
+    def test_execution_keeps_abnormal_local_node_status_visible_without_a_node_table(self):
+        result = copy.deepcopy(self.status)
+        result["watchdog"]["role"] = "execution"
+        result["runtime"] = copy.deepcopy(self.projection)
+        result["runtime"]["meta"]["role"] = "execution"
+        result["runtime"]["nodes"] = [{**self.projection["nodes"][1], "status": "OFFLINE"}]
+        result["runtime"]["plugins"] = []
+        _, output, _, _ = self.invoke(["status"], result)
+        self.assertIn("本机节点状态：OFFLINE", output)
+        self.assertIn("本机插件登记", output)
+        self.assertNotIn("节点实例", output)
+
+    def test_combined_never_marks_an_old_node_at_the_same_endpoint_as_local(self):
+        result = copy.deepcopy(self.status)
+        result["runtime"] = copy.deepcopy(self.projection)
+        result["runtime"]["meta"]["owner_instance_id"] = "new-generation"
+        _, output, _, _ = self.invoke(["status"], result)
+        self.assertNotIn("（本机）", output)
+        self.assertIn("node-instance", output)
+
+    def test_current_node_uses_supervisor_then_configuration_and_never_assumes_snapshot_role(self):
+        result = copy.deepcopy(self.status)
+        result["runtime"] = copy.deepcopy(self.projection)
+        result["watchdog"]["role"] = "control"
+        self.describe_node.return_value["role"] = "execution"
+        _, output, _, _ = self.invoke(["status"], result)
+        self.assertIn("当前节点：控制节点（control）", output)
+        self.assertIn("投影记录角色与当前节点角色不一致", output)
+        self.assertIn("投影节点记录", output)
+        result["watchdog"]["role"] = "unknown"
+        _, output, _, _ = self.invoke(["status"], result, online=False)
+        self.assertIn("当前节点：执行节点（execution）", output)
+        self.describe_node.side_effect = OSError("无法读取节点配置")
+        _, output, _, _ = self.invoke(["status"], result, online=False)
+        self.assertIn("当前节点：未知", output)
+        self.assertIn("本机地址：未知", output)
+        self.assertIn("无法读取节点配置", output)
+
     def test_display_rows_preserve_explicit_none_and_source_kind_precedence(self):
         instance = {"instance_name": "model_01", "kind": "platform", "pid": None, "projection": None}
         arguments = argparse.Namespace(action="plugin", operation="list", kind="all", name=None)
@@ -150,6 +352,7 @@ class OutputContractTest(unittest.TestCase):
         self.assertIn("最近退出码：2", detailed)
 
     def test_offline_process_fact_does_not_supply_unknown_supervisor_budget(self):
+        self.describe_node.return_value = {}
         plugins = copy.deepcopy(self.plugins)
         for row in plugins["instances"]:
             row.update(phase="unknown", pid=None, starts_in_window=None, remaining_start_budget=None,
@@ -161,7 +364,7 @@ class OutputContractTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("监督器：不可用", output)
         self.assertIn("仍有存活记录", output)
-        self.assertIn("角色：未知", output)
+        self.assertIn("当前节点：未知", output)
         self.assertIn("当前窗口剩余启动次数：未知", output)
         self.assertIn("运行中", output)
         self.assertIn("未知", output)
