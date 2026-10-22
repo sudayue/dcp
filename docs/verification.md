@@ -41,6 +41,8 @@
 调度快照期间释放并取得下一序号，以及窄身份返回、空目录预算和活动上限准确身份读取。
 活动夹具关闭无关后台观察，用闸门和受控时钟确定竞争顺序；测试中的可选值缺失采用显式致命失败分支。
 
+以下首轮验证在包含其他既有改动的组合工作区执行；隔离候选补验单独列出。
+
 | 实际验证 | 最终结果与证据 |
 |---|---|
 | `cmake --build build/release --parallel 2 --target ... dcp_platform`，完整 17 消费者目标列表保存在日志首行 | 正式程序及 17 目标构建通过；`build/verification/execution-remediation-20261023/consumer-build-final.log` |
@@ -58,7 +60,33 @@
 没有调整生产期限或放宽断言，编译完成后单并行复验 17/17 和依赖检查均通过。
 首轮静态检查还包含编辑期间不完整头文件及可选值访问诊断，源码稳定后修正并复查，未降低检查规则。
 未执行全仓完整套件、Debug 全套、TSan、ARM 实机或大规模吞吐/峰值压测；不将算法复杂度改善当作已测性能指标。
-未提交、部署或发布。
+上述组合验证完成时尚未提交、部署或发布。随后完成以下隔离候选补验与提交核对。
+
+### 隔离提交候选补验
+
+经用户确认，提交范围为本轮整改及最小必要前置依赖。候选以
+`26518bf231811a2ee1e4a7ff7e1ac7ea9de92040` 为基准，抽取 22 个文件的选定内容，
+包括目录预算所需的 `MemoryBudget`、纯值内存估算、构建登记和回归；
+`PluginService::InstanceAdvertisements` 保持既有 vector 端口，目录独立提供带预算的共享快照。
+独立源码位于证据目录的 `commit-scope/source/`，复用现有 Conan 依赖工具链，单独配置 `commit-scope/release/`。
+
+| 隔离候选实际验证 | 结果与证据（相对 `commit-scope/`） |
+|---|---|
+| `cmake -S source -B release -G Ninja ...`；`cmake --build release --parallel 2 --target ...`，完整参数见 `commands.json` | 配置、正式 Platform 与 18 个消费者构建通过；`configure.log`、`build.log`、`build-final.log` |
+| `ctest --test-dir release --output-on-failure --no-tests=error --parallel 1 -R ...`，选择式见 `commands.json` | **18/18**，28.03 秒，无跳过；`tests.log` |
+| `release/test/platform/dcp_platform_execution_service_test --gtest_filter=ActivityPermitTest.* --gtest_repeat=10` | 每轮 14 用例，**10/10**，共 140 次通过；`activity-repeat.log` |
+| 显式 15 个手写文件的 `clang-format-18 --dry-run --Werror` | 通过；`format.log` |
+| 独立源码的 `python3 scripts/verify.py tidy --mode release`，显式全部 9 个候选实现/测试单元 | 退出 0，无阻断，提示级诊断保留；`tidy-candidate.log` |
+| 独立源码的 `python3 scripts/ci/check-target-dependencies.py --build-dir .../commit-scope/release` | 补齐守卫要求的插件与核心测试产物后通过；`dependency-build.log`、`dependencies-candidate-final.log`；首次产物缺失失败保留在 `dependencies-candidate.log` |
+| 独立暂存索引的 `git diff --cached --check` | 通过；隔离候选差异相对上述基准保存在 `candidate-final.patch` |
+
+本次隔离补验未重跑 Sanitizer、全仓完整套件或 ARM 实机；上方组合工作区的 ASan/UBSan 结果保持其原覆盖边界。
+
+验证期间共享仓库新增提交 `a8bcd752cdf88fe0642aa87e9de3cc5d03e257e8`，已包含本轮整改代码及前置依赖。
+核对原组合工作区的 13 项源码摘要后，差异仅为补齐标准头与显式目标依赖，均已通过上述独立构建；
+最终仅追加预算条件说明和本验证记录，保留该提交中的组合实现。隔离候选与最终组合提交的接口范围分别如上，
+不将两棵源码树的验证结果混为同一次全仓验收。
+
 
 ## 2026-10-23：内存整改的库复用与配置边界补审
 

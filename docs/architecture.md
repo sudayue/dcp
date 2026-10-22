@@ -338,7 +338,7 @@ PlatformOptions 统一维护代码中的执行准入及广告容量，NodeSessio
 这些策略不从 YAML 读取；runtime 构造继续验证内部装配及测试注入的数值，不静默修正。PluginCatalog 只有 Reserve 选择算法，PluginDirectory 将预留封装为 move-only
 PluginReservation；NodeExecutionService 在上游捕获和发起尾部退出后释放预留，再归还节点准入额度。
 预留借用目录，因此应用必须先排空 NodeExecutionService 再销毁目录；旧实例迟到释放不会修改新实例。
-登记结果与实例移除事件只返回 endpoint + instanceId，不再复制完整广告；目录的冻结广告仍独立持有预算。
+登记结果与实例移除事件只返回 endpoint + instanceId，不再复制完整广告；目录配置预算时由冻结广告独立持有预留。
 完整在线广告快照按同一时刻的在线实例估算并预留，容器只按在线数量分配，冻结的离线广告不重复计入快照。
 准确插件的活动上限由目录一次加锁校验并读取，不经完整广告副本传递。
 
