@@ -1,23 +1,35 @@
+#include <chrono>
 #include <filesystem>
+#include <future>
 #include <string>
 #include <variant>
+#include <vector>
 
+#include <brpc/channel.h>
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
+#include <gflags/gflags.h>
 #include <gtest/gtest.h>
 #include <unistd.h>
 
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
+#include "node/NodeControlClient.h"
 #include "node/NodeControlRpc.h"
 #include "node/NodeDirectory.h"
 #include "node/NodeProbeClient.h"
+#include "node/NodeReportLimits.h"
 #include "node/NodeService.h"
 #include "node_execution_v13.pb.h"
 #include "projection/RuntimeDb.h"
 #include "support/PluginAdvertisementTestSupport.h"
+#include "support/ScopeExit.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
+
+namespace brpc {
+DECLARE_uint64(max_body_size);
+}  // namespace brpc
 
 namespace dcp {
 namespace {
@@ -28,10 +40,14 @@ protected:
         : m_path("/tmp/dcp_master_control_" + GenerateUuidV4() + ".db")
         , m_db(RuntimeDbOptions{m_path, "master"})
         , m_service({})
-        , m_rpc(m_service, [this](const std::string&) {
-            ++m_probes;
-            return m_probe;
-        })
+        , m_rpc(
+              m_service,
+              [this](const std::string&) {
+                  ++m_probes;
+                  return m_probe;
+              },
+              {}, [this] { return m_reportNow; }
+          )
     {
         m_db.Initialize(getpid());
         m_instanceId = GenerateUuidV4();
@@ -64,9 +80,9 @@ protected:
         m_rpc.RegisterWorker(MakeRegister(), &response);
         return response.success();
     }
-    node::v13::ReportPluginsRequest MakeReport() const
+    node::v13::ReportPluginsChunkRequest MakeReport() const
     {
-        node::v13::ReportPluginsRequest request;
+        node::v13::ReportPluginsChunkRequest request;
         request.set_report_sequence(++m_reportSequence);
 
         request.set_endpoint("127.0.0.1:19001");
@@ -74,11 +90,14 @@ protected:
         protocol::v13::WriteInstanceAdvertisement(
             test::AdvertisePlugin(m_descriptor, m_instanceId), request.add_plugins()
         );
+        request.set_total_plugins(1);
+        request.set_finish(true);
         return request;
     }
     std::string m_path;
     RuntimeDb m_db;
     NodeService m_service;
+    std::chrono::steady_clock::time_point m_reportNow = std::chrono::steady_clock::now();
     NodeControlRpc m_rpc;
     NodeProbeResult m_probe;
     std::string m_instanceId;
@@ -120,21 +139,22 @@ TEST_F(NodeControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapshot)
 {
     ASSERT_TRUE(Register());
     auto request = MakeReport();
-    node::v13::ReportPluginsResponse response;
-    m_rpc.ReportPlugins(request, &response);
+    node::v13::ReportPluginsChunkResponse response;
+    m_rpc.ReportPluginsChunk(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     request.mutable_plugins(0)->mutable_plugin()->mutable_definition()->set_version("2.0");
-    m_rpc.ReportPlugins(request, &response);
+    m_rpc.ReportPluginsChunk(request, &response);
     EXPECT_FALSE(response.success());
     request = MakeReport();
     request.mutable_plugins(0)->mutable_plugin()->mutable_definition()->clear_operations();
-    m_rpc.ReportPlugins(request, &response);
+    m_rpc.ReportPluginsChunk(request, &response);
     EXPECT_FALSE(response.success());
     const auto current = m_service.ListPluginPublications();
     ASSERT_EQ(current.size(), 1U);
     request = MakeReport();
     request.clear_plugins();
-    m_rpc.ReportPlugins(request, &response);
+    request.set_total_plugins(0);
+    m_rpc.ReportPluginsChunk(request, &response);
     EXPECT_TRUE(response.success());
     EXPECT_TRUE(m_service.ListPluginPublications().empty());
 }
@@ -150,8 +170,9 @@ TEST_F(NodeControlRpcTest, CapacityProfilesAreNeverCombined)
     second.publishedLimits.maxInputBytes = 1024;
     second.publishedLimits.maxResultBytes = 16;
     protocol::v13::WriteInstanceAdvertisement(test::AdvertisePlugin(second, m_instanceId, 1), request.add_plugins());
-    node::v13::ReportPluginsResponse response;
-    m_rpc.ReportPlugins(request, &response);
+    request.set_total_plugins(2);
+    node::v13::ReportPluginsChunkResponse response;
+    m_rpc.ReportPluginsChunk(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
         {m_descriptor.contract.release.pluginId, m_descriptor.contract.release.version}, "echo.copy"
@@ -179,8 +200,8 @@ TEST_F(NodeControlRpcTest, ReplacementRejectsOldHeartbeatAndFullReport)
     node::v13::WorkerHeartbeatResponse heartbeat;
     m_rpc.WorkerHeartbeat(request, &heartbeat);
     EXPECT_FALSE(heartbeat.registered());
-    node::v13::ReportPluginsResponse response;
-    m_rpc.ReportPlugins(oldReport, &response);
+    node::v13::ReportPluginsChunkResponse response;
+    m_rpc.ReportPluginsChunk(oldReport, &response);
     EXPECT_FALSE(response.success());
     EXPECT_TRUE(m_service.ListPluginPublications().empty());
 }
@@ -189,8 +210,8 @@ TEST_F(NodeControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRout
 {
     m_db.Close();
     ASSERT_TRUE(Register());
-    node::v13::ReportPluginsResponse response;
-    m_rpc.ReportPlugins(MakeReport(), &response);
+    node::v13::ReportPluginsChunkResponse response;
+    m_rpc.ReportPluginsChunk(MakeReport(), &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
         {m_descriptor.contract.release.pluginId, m_descriptor.contract.release.version}, "echo.copy"
@@ -202,17 +223,18 @@ TEST_F(NodeControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
 {
     ASSERT_TRUE(Register());
     auto oldReport = MakeReport();
-    node::v13::ReportPluginsResponse response;
-    m_rpc.ReportPlugins(oldReport, &response);
+    node::v13::ReportPluginsChunkResponse response;
+    m_rpc.ReportPluginsChunk(oldReport, &response);
     ASSERT_TRUE(response.success());
     auto latest = MakeReport();
     latest.clear_plugins();
-    m_rpc.ReportPlugins(latest, &response);
+    latest.set_total_plugins(0);
+    m_rpc.ReportPluginsChunk(latest, &response);
     ASSERT_TRUE(response.success());
-    m_rpc.ReportPlugins(oldReport, &response);
+    m_rpc.ReportPluginsChunk(oldReport, &response);
     EXPECT_FALSE(response.success());
     latest.set_report_sequence(0);
-    m_rpc.ReportPlugins(latest, &response);
+    m_rpc.ReportPluginsChunk(latest, &response);
     EXPECT_FALSE(response.success());
     EXPECT_TRUE(m_service.ListPluginPublications().empty());
 }
@@ -222,28 +244,259 @@ TEST_F(NodeControlRpcTest, FullReportLimitIsSharedWithDirectoryAndRejectsWholeOv
     ASSERT_TRUE(Register());
     auto request = MakeReport();
     request.clear_plugins();
-    for (std::size_t index = 0; index < kMaxReportedPluginInstances; ++index) {
-        protocol::v13::WriteInstanceAdvertisement(
-            test::AdvertisePlugin(m_descriptor, m_instanceId, index), request.add_plugins()
-        );
+    node::v13::ReportPluginsChunkResponse response;
+    request.set_total_plugins(static_cast<std::uint32_t>(kMaxReportedPluginInstances));
+    for (std::size_t offset = 0; offset < kMaxReportedPluginInstances; offset += 128) {
+        request.clear_plugins();
+        request.set_offset(static_cast<std::uint32_t>(offset));
+        for (std::size_t index = offset; index < offset + 128; ++index) {
+            protocol::v13::WriteInstanceAdvertisement(
+                test::AdvertisePlugin(m_descriptor, m_instanceId, index), request.add_plugins()
+            );
+        }
+        request.set_finish(offset + 128 == kMaxReportedPluginInstances);
+        m_rpc.ReportPluginsChunk(request, &response);
+        ASSERT_TRUE(response.success()) << response.message();
+        EXPECT_EQ(response.committed(), request.finish());
     }
-    node::v13::ReportPluginsResponse response;
-    m_rpc.ReportPlugins(request, &response);
-    ASSERT_TRUE(response.success()) << response.message();
     const auto snapshot = m_service.CaptureSnapshot();
     ASSERT_EQ(snapshot.size(), 1U);
     ASSERT_EQ(snapshot.front().instances.size(), kMaxReportedPluginInstances);
-    protocol::v13::WriteInstanceAdvertisement(
-        test::AdvertisePlugin(m_descriptor, m_instanceId, kMaxReportedPluginInstances), request.add_plugins()
-    );
+    request = MakeReport();
+    request.set_total_plugins(static_cast<std::uint32_t>(kMaxReportedPluginInstances + 1));
+    request.set_finish(false);
     request.set_report_sequence(request.report_sequence() + 1);
-    m_rpc.ReportPlugins(request, &response);
+    m_rpc.ReportPluginsChunk(request, &response);
     EXPECT_FALSE(response.success());
     const auto unchanged = m_service.CaptureSnapshot();
     ASSERT_EQ(unchanged.size(), 1U);
     EXPECT_EQ(unchanged.front().sequence, snapshot.front().sequence);
     EXPECT_EQ(unchanged.front().instances.size(), kMaxReportedPluginInstances);
     EXPECT_FALSE(m_service.ListPluginPublications().empty());
+}
+
+TEST_F(NodeControlRpcTest, OnlyCompleteOrderedChunksReplaceTheDirectoryAndPreserveReservations)
+{
+    ASSERT_TRUE(Register());
+    node::v13::ReportPluginsChunkResponse response;
+    m_rpc.ReportPluginsChunk(MakeReport(), &response);
+    ASSERT_TRUE(response.committed());
+    const auto oldSnapshot = m_service.CaptureSnapshot();
+    const PluginSelection selection{
+        {m_descriptor.contract.release.pluginId, m_descriptor.contract.release.version}, "echo.copy"
+    };
+    auto reserved = m_service.ReserveNode(selection, 10);
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
+    const auto reservedInstance = std::get<NodeReservation>(reserved).Target().pluginInstanceId;
+
+    auto first = MakeReport();
+    first.set_total_plugins(2);
+    first.set_finish(false);
+    m_rpc.ReportPluginsChunk(first, &response);
+    ASSERT_TRUE(response.success());
+    EXPECT_FALSE(response.committed());
+    EXPECT_EQ(m_service.CaptureSnapshot().front().sequence, oldSnapshot.front().sequence);
+    EXPECT_EQ(m_service.CaptureSnapshot().front().instances.size(), 1U);
+    m_rpc.ReportPluginsChunk(first, &response);
+    EXPECT_FALSE(response.success());
+
+    auto last = first;
+    last.clear_plugins();
+    protocol::v13::WriteInstanceAdvertisement(test::AdvertisePlugin(m_descriptor, m_instanceId, 1), last.add_plugins());
+    last.set_offset(1);
+    last.set_total_plugins(3);
+    m_rpc.ReportPluginsChunk(last, &response);
+    EXPECT_FALSE(response.success());
+    last.set_offset(2);
+    last.set_finish(true);
+    m_rpc.ReportPluginsChunk(last, &response);
+    EXPECT_FALSE(response.success());
+    EXPECT_EQ(m_service.CaptureSnapshot().front().sequence, oldSnapshot.front().sequence);
+
+    last.set_offset(1);
+    last.set_total_plugins(2);
+    m_rpc.ReportPluginsChunk(last, &response);
+    ASSERT_TRUE(response.success()) << response.message();
+    ASSERT_TRUE(response.committed());
+    const auto complete = m_service.CaptureSnapshot();
+    EXPECT_EQ(complete.front().instances.size(), 2U);
+    EXPECT_GT(complete.front().sequence, oldSnapshot.front().sequence);
+    EXPECT_EQ(std::get<NodeReservation>(reserved).Target().pluginInstanceId, reservedInstance);
+    last.set_report_sequence(last.report_sequence() + 1);
+    m_rpc.ReportPluginsChunk(last, &response);
+    EXPECT_FALSE(response.success());
+    EXPECT_EQ(m_service.CaptureSnapshot().front().sequence, complete.front().sequence);
+}
+
+TEST_F(NodeControlRpcTest, PartialReportDeadlineIsAbsoluteAndDoesNotRefreshOnEachChunk)
+{
+    ASSERT_TRUE(Register());
+    node::v13::ReportPluginsChunkResponse response;
+    m_rpc.ReportPluginsChunk(MakeReport(), &response);
+    ASSERT_TRUE(response.committed());
+    const auto sequence = m_service.CaptureSnapshot().front().sequence;
+    auto chunk = MakeReport();
+    chunk.set_total_plugins(3);
+    chunk.set_finish(false);
+    m_rpc.ReportPluginsChunk(chunk, &response);
+    ASSERT_TRUE(response.success());
+    m_reportNow += std::chrono::seconds(10);
+    chunk.set_offset(1);
+    chunk.clear_plugins();
+    protocol::v13::WriteInstanceAdvertisement(
+        test::AdvertisePlugin(m_descriptor, m_instanceId, 1), chunk.add_plugins()
+    );
+    m_rpc.ReportPluginsChunk(chunk, &response);
+    ASSERT_TRUE(response.success());
+    m_reportNow += std::chrono::seconds(6);
+    chunk.set_offset(2);
+    chunk.set_finish(true);
+    m_rpc.ReportPluginsChunk(chunk, &response);
+    EXPECT_FALSE(response.success());
+    EXPECT_FALSE(response.committed());
+    EXPECT_EQ(m_service.CaptureSnapshot().front().sequence, sequence);
+    EXPECT_EQ(m_service.CaptureSnapshot().front().instances.size(), 1U);
+}
+
+TEST_F(NodeControlRpcTest, PartialReportAdmissionAndPreciseSessionCleanupAreBounded)
+{
+    std::vector<node::v13::ReportPluginsChunkRequest> reports;
+    node::v13::ReportPluginsChunkResponse response;
+    for (std::size_t index = 0; index <= kMaxPendingNodeReports; ++index) {
+        auto report = MakeReport();
+        report.set_endpoint("127.0.0.1:" + std::to_string(19001 + index));
+        report.set_instance_id(GenerateUuidV4());
+        ASSERT_TRUE(m_service.RegisterNode(report.endpoint(), report.instance_id(), 4).accepted);
+        report.set_total_plugins(2);
+        report.set_finish(false);
+        m_rpc.ReportPluginsChunk(report, &response);
+        EXPECT_EQ(response.success(), index < kMaxPendingNodeReports);
+        reports.push_back(std::move(report));
+    }
+    const NodeSessionIdentity oldSession{reports.front().endpoint(), reports.front().instance_id()};
+    m_rpc.DiscardReport(oldSession);
+    m_rpc.ReportPluginsChunk(reports.back(), &response);
+    ASSERT_TRUE(response.success());
+    // 延迟的旧实例清理不能删掉新实例已经开始的报告。
+    auto replacement = reports.back();
+    replacement.set_instance_id(GenerateUuidV4());
+    ASSERT_TRUE(m_service.RegisterNode(replacement.endpoint(), replacement.instance_id(), 4).accepted);
+    m_rpc.ReportPluginsChunk(replacement, &response);
+    ASSERT_TRUE(response.success());
+    m_rpc.DiscardReport({reports.back().endpoint(), reports.back().instance_id()});
+    replacement.clear_plugins();
+    protocol::v13::WriteInstanceAdvertisement(
+        test::AdvertisePlugin(m_descriptor, replacement.instance_id(), 1), replacement.add_plugins()
+    );
+    replacement.set_offset(1);
+    replacement.set_finish(true);
+    m_rpc.ReportPluginsChunk(replacement, &response);
+    EXPECT_TRUE(response.committed()) << response.message();
+}
+
+TEST_F(NodeControlRpcTest, LargeDirectoryCrossesFourMiBFrameworkLimitUsingBoundedRpcChunks)
+{
+    const auto oldLimit = brpc::FLAGS_max_body_size;
+    const test::ScopeExit restoreLimit([oldLimit] { brpc::FLAGS_max_body_size = oldLimit; });
+    brpc::FLAGS_max_body_size = 4U * 1024 * 1024;
+    m_descriptor.contract.operations.clear();
+    for (std::size_t index = 0; index < 64; ++index) {
+        auto name = "operation." + std::to_string(index);
+        name.append(128 - name.size(), 'x');
+        m_descriptor.contract.operations.push_back({std::move(name), PayloadEncoding::kJson, PayloadEncoding::kJson});
+    }
+    NodePluginReport report;
+    report.session = {MakeRegister().endpoint(), m_instanceId};
+    report.reportSequence = 1;
+    std::size_t encodedBytes = 0;
+    for (std::size_t index = 0; index < 512; ++index) {
+        auto instance = test::AdvertisePlugin(m_descriptor, m_instanceId, index);
+        common::v13::PluginInstanceAdvertisement encoded;
+        protocol::v13::WriteInstanceAdvertisement(instance, &encoded);
+        encodedBytes += encoded.ByteSizeLong();
+        report.instances.push_back(std::move(instance));
+    }
+    ASSERT_GT(encodedBytes, 4U * 1024 * 1024);
+    brpc::Server server;
+    ASSERT_EQ(server.AddService(&m_rpc, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
+    const test::ScopeExit stopServer([&server] {
+        server.Stop(0);
+        server.Join();
+    });
+    const auto endpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
+    NodeControlClient client({endpoint, 10000, 1000});
+    const auto ports = client.Ports();
+    ASSERT_TRUE(ports.registerNode(report.session, 4));
+    ASSERT_TRUE(ports.report(report));
+    const auto snapshot = m_service.CaptureSnapshot();
+    ASSERT_EQ(snapshot.size(), 1U);
+    EXPECT_EQ(snapshot.front().instances.size(), report.instances.size());
+    EXPECT_GT(snapshot.front().sequence, 0U);
+    report.instances.clear();
+    ++report.reportSequence;
+    ASSERT_TRUE(ports.report(report));
+    EXPECT_TRUE(m_service.CaptureSnapshot().front().instances.empty());
+}
+
+TEST_F(NodeControlRpcTest, CompleteReportRetainsAdmissionUntilDirectoryNotificationReturns)
+{
+    std::vector<node::v13::ReportPluginsChunkRequest> reports;
+    node::v13::ReportPluginsChunkResponse response;
+    for (std::size_t index = 0; index <= kMaxPendingNodeReports; ++index) {
+        auto report = MakeReport();
+        report.set_endpoint("127.0.0.1:" + std::to_string(19001 + index));
+        report.set_instance_id(GenerateUuidV4());
+        ASSERT_TRUE(m_service.RegisterNode(report.endpoint(), report.instance_id(), 4).accepted);
+        report.set_total_plugins(2);
+        report.set_finish(false);
+        if (index < kMaxPendingNodeReports) {
+            m_rpc.ReportPluginsChunk(report, &response);
+            ASSERT_TRUE(response.success());
+        }
+        reports.push_back(std::move(report));
+    }
+    std::promise<void> entered;
+    auto enteredFuture = entered.get_future();
+    std::promise<void> release;
+    auto releaseFuture = release.get_future().share();
+    m_service.ConfigureNotifications({}, [&] {
+        entered.set_value();
+        releaseFuture.wait();
+    });
+    auto last = reports.front();
+    last.clear_plugins();
+    protocol::v13::WriteInstanceAdvertisement(
+        test::AdvertisePlugin(m_descriptor, last.instance_id(), 1), last.add_plugins()
+    );
+    last.set_offset(1);
+    last.set_finish(true);
+    auto completed = std::async(std::launch::async, [&] {
+        node::v13::ReportPluginsChunkResponse result;
+        m_rpc.ReportPluginsChunk(last, &result);
+        return result;
+    });
+    bool released = false;
+    const test::ScopeExit unblock([&] {
+        if (!released) {
+            release.set_value();
+        }
+        if (completed.valid()) {
+            completed.wait();
+        }
+        m_service.ConfigureNotifications({}, {});
+    });
+    ASSERT_EQ(enteredFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    m_rpc.DiscardReport({last.endpoint(), last.instance_id()});
+    m_rpc.ReportPluginsChunk(reports.back(), &response);
+    EXPECT_FALSE(response.success());
+    release.set_value();
+    released = true;
+    ASSERT_EQ(completed.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_TRUE(completed.get().committed());
+    m_service.ConfigureNotifications({}, {});
+    m_rpc.ReportPluginsChunk(reports.back(), &response);
+    EXPECT_TRUE(response.success());
 }
 
 class ProbeWorker final : public node::v13::NodeExecutionService

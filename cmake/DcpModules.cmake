@@ -40,6 +40,7 @@ dcp_register_module(dcp_task_stream transport transport
     SOURCES
         src/transport/TaskStream.cpp
     HEADERS
+        src/transport/RpcLimits.h
         src/transport/TaskStream.h
 )
 dcp_register_module(dcp_execution_client transport transport
@@ -220,6 +221,7 @@ dcp_register_module(dcp_platform_node_values platform.node values
         src/platform/node/NodeControlClientOptions.h
         src/platform/node/NodeDirectory.h
         src/platform/node/NodeOptions.h
+        src/platform/node/NodeReportLimits.h
         src/platform/node/NodeTypes.h
 )
 dcp_register_module(dcp_platform_projection platform.projection state

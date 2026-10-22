@@ -63,7 +63,11 @@ ControlRuntime::ControlRuntime(
                                          execution_contract::ExecutionCode reason
                                      ) { return publication->Cancel(target, taskId, reason); });
     m_nodes.ConfigureNotifications(
-        [publication = &m_publication](const NodeSessionIdentity& session) { publication->RetireNode(session); }, {}
+        [publication = &m_publication, reports = &m_controlRpc](const NodeSessionIdentity& session) {
+            reports->DiscardReport(session);
+            publication->RetireNode(session);
+        },
+        {}
     );
     m_nodes.SetCapacityChanged([tasks = &m_coordinator, jobs = &m_dispatcher] {
         tasks->NotifyCapacityChanged();

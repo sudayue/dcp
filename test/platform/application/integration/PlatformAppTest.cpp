@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include <brpc/protocol.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -176,6 +177,7 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     PlatformApp app(options);
     std::string error;
     ASSERT_TRUE(app.Start(error));
+    EXPECT_EQ(brpc::FLAGS_max_body_size, 4ULL * 1024 * 1024);
     const auto firstInstance = app.InstanceId();
     PluginAdvertisement descriptor;
     descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};

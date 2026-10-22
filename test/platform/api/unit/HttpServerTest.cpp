@@ -468,6 +468,9 @@ TEST_F(HttpServerTest, InvalidResourcePoliciesAreRejectedBeforeListening)
     options.payloadMaxLength = 0;
     EXPECT_THROW(dcp::HttpServer server(options), std::invalid_argument);
     options = Options();
+    options.payloadMaxLength = 4U * 1024 * 1024 + 1;
+    EXPECT_THROW(dcp::HttpServer server(options), std::invalid_argument);
+    options = Options();
     options.maxBufferedPayloadSize = options.payloadMaxLength - 1;
     EXPECT_THROW(dcp::HttpServer server(options), std::invalid_argument);
     options = Options();
@@ -712,7 +715,8 @@ TEST_F(HttpServerTest, ActivityRefreshesConnectionIdleDeadline)
 
 TEST_F(HttpServerTest, ClientProgressiveResponsesRetainPooledAndShortLifecycles)
 {
-    const std::string body(128 * 1024, 'p');
+    BodyParserLimit parserLimit(4U * 1024 * 1024);
+    const std::string body(5U * 1024 * 1024, 'p');
     dcp::HttpServer server(Options(), [&body](GatewayHttpRequest) { return Reply(body); });
     ASSERT_TRUE(server.Start(m_port));
     class ResponseReader final : public brpc::ProgressiveReader
@@ -876,6 +880,60 @@ TEST_F(HttpServerTest, KnownLengthAndChunkedOversizeDoNotReachHandler)
     EXPECT_EQ(result.response->statusCode, 200);
     EXPECT_EQ(result.response->body, std::string(64, 'z'));
     EXPECT_EQ(calls.load(), 1);
+}
+
+TEST_F(HttpServerTest, NorthboundFourMiBLimitAppliesToWholeKnownAndChunkedBodies)
+{
+    constexpr std::size_t kInputLimit = 4U * 1024 * 1024;
+    BodyParserLimit parserLimit(kInputLimit);
+    auto options = Options();
+    ASSERT_EQ(options.payloadMaxLength, kInputLimit);
+    options.maxBufferedPayloadSize = kInputLimit;
+    const std::string body(kInputLimit, 'p');
+    const std::string chunk = "100000\r\n" + std::string(1024 * 1024, 'p') + "\r\n";
+    std::atomic<int> calls{0};
+    dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
+        EXPECT_EQ(request.body, body);
+        ++calls;
+        return Reply("complete");
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    int expectedCalls = 0;
+    for (const bool chunked : {false, true}) {
+        SCOPED_TRACE(chunked);
+        {
+            RawHttpConnection rejected(m_port);
+            if (chunked) {
+                rejected.Send(ChunkedHeaders());
+                for (int index = 0; index < 4; ++index) {
+                    rejected.Send(chunk);
+                }
+                // 总正文已到 4 MiB；下一字节必须触发拒绝，无须等到最后的零长度块。
+                rejected.Send("1\r\nx\r\n");
+                EXPECT_EQ(rejected.ReadUntilClosed().find(" 200 "), std::string::npos);
+            } else {
+                rejected.Send(SubmitHeaders(kInputLimit + 1));
+                EXPECT_NE(rejected.ReadResponse().find(" 413 "), std::string::npos);
+            }
+            EXPECT_EQ(calls.load(), expectedCalls);
+        }
+        RawHttpConnection accepted(m_port);
+        if (chunked) {
+            accepted.Send(ChunkedHeaders());
+            for (int index = 0; index < 4; ++index) {
+                accepted.Send(chunk);
+            }
+            EXPECT_EQ(calls.load(), expectedCalls);
+            accepted.Send("0\r\n\r\n");
+        } else {
+            accepted.Send(SubmitHeaders(kInputLimit));
+            accepted.Send(body);
+        }
+        const auto response = accepted.ReadResponse();
+        EXPECT_NE(response.find(" 200 "), std::string::npos);
+        EXPECT_NE(response.find("complete"), std::string::npos);
+        EXPECT_EQ(calls.load(), ++expectedCalls);
+    }
 }
 
 TEST_F(HttpServerTest, BrpcParserRejectsOversizeBodiesAndReturnsApplicationCapacity)
@@ -1268,6 +1326,7 @@ TEST_F(HttpServerTest, IncompleteUploadConsumesAdmissionAndKeepsOtherGroupsAvail
 
 TEST_F(HttpServerTest, IncompleteKnownLengthReservesDeclaredBudgetBeforeBodyArrives)
 {
+    BodyParserLimit parserLimit(4U * 1024 * 1024);
     auto options = Options();
     options.maxConcurrency = 2;
     options.payloadMaxLength = 4;
@@ -1300,6 +1359,7 @@ TEST_F(HttpServerTest, IncompleteKnownLengthReservesDeclaredBudgetBeforeBodyArri
 
 TEST_F(HttpServerTest, ReceiveDeadlineIsAbsoluteAndReleasesAdmissionAndBudget)
 {
+    BodyParserLimit parserLimit(4U * 1024 * 1024);
     auto options = Options();
     options.maxConcurrency = 1;
     options.payloadMaxLength = 4;
@@ -1600,7 +1660,7 @@ TEST_F(HttpServerTest, ResultBodyBudgetFailureReturnsDiagnosticBodyWithoutBusine
 TEST_F(HttpServerTest, StopRetainsBackpressuredResponseUntilSocketActuallyDrains)
 {
     SocketWriteLimits writeLimits;
-    const std::string body(4 * 1024 * 1024, 'r');
+    const std::string body(5 * 1024 * 1024, 'r');
     auto resultOptions = ResultOptions();
     resultOptions.maxFileSize = 8 * 1024 * 1024;
     resultOptions.maxTotalSize = 16 * 1024 * 1024;
@@ -1609,7 +1669,6 @@ TEST_F(HttpServerTest, StopRetainsBackpressuredResponseUntilSocketActuallyDrains
     ASSERT_FALSE(store.Reserve("result", body.size()));
     ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(store.Publish("result", body)));
     auto options = Options();
-    options.payloadMaxLength = body.size();
     options.maxBufferedPayloadSize = body.size();
     dcp::HttpServer server(options, [&](GatewayHttpRequest) {
         auto read = store.Acquire("result");

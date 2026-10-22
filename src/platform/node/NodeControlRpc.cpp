@@ -2,11 +2,16 @@
 #include "NodeControlRpc.h"
 
 #include <exception>
+#include <iterator>
+#include <mutex>
+#include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include <brpc/closure_guard.h>
+#include <butil/memory/scope_guard.h>
 
-#include "NodeDirectory.h"
+#include "NodeReportLimits.h"
 #include "NodeService.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
@@ -30,11 +35,17 @@ bool ValidateSession(const std::string& endpoint, const std::string& instanceId,
 }
 }  // namespace
 
-NodeControlRpc::NodeControlRpc(NodeService& workerService, NodeProbeFunction probeWorker, std::string controlInstanceId)
+NodeControlRpc::NodeControlRpc(
+    NodeService& workerService, NodeProbeFunction probeWorker, std::string controlInstanceId, ReportClock reportClock
+)
     : m_nodeService(workerService)
     , m_registration(workerService, std::move(probeWorker))
     , m_controlInstanceId(controlInstanceId.empty() ? GenerateUuidV4() : std::move(controlInstanceId))
+    , m_reportClock(std::move(reportClock))
 {
+    if (!m_reportClock) {
+        throw std::invalid_argument("节点报告缺少单调时钟");
+    }
 }
 
 void NodeControlRpc::RegisterWorker(
@@ -63,6 +74,7 @@ void NodeControlRpc::WorkerHeartbeat(
     const node::v13::WorkerHeartbeatRequest& request, node::v13::WorkerHeartbeatResponse* response
 )
 {
+    ExpireReports(m_reportClock());
     response->set_registered(false);
     std::string error;
     if (!ValidateSession(request.endpoint(), request.instance_id(), error)) {
@@ -71,33 +83,157 @@ void NodeControlRpc::WorkerHeartbeat(
     response->set_registered(m_nodeService.TouchNode({request.endpoint(), request.instance_id()}));
 }
 
-void NodeControlRpc::ReportPlugins(
-    const node::v13::ReportPluginsRequest& request, node::v13::ReportPluginsResponse* response
+void NodeControlRpc::DiscardReport(const NodeSessionIdentity& session)
+{
+    std::lock_guard<bthread::Mutex> lock(m_reportMutex);
+    const auto found = m_reports.find(session.endpoint);
+    if (found != m_reports.end() && found->second.report.session == session &&
+        found->second.phase == PendingReport::Phase::kReceiving) {
+        m_reportBytes -= found->second.encodedBytes;
+        m_reports.erase(found);
+    }
+}
+
+void NodeControlRpc::ExpireReports(std::chrono::steady_clock::time_point now)
+{
+    std::lock_guard<bthread::Mutex> lock(m_reportMutex);
+    for (auto entry = m_reports.begin(); entry != m_reports.end();) {
+        if (entry->second.phase == PendingReport::Phase::kReceiving && entry->second.deadline <= now) {
+            m_reportBytes -= entry->second.encodedBytes;
+            entry = m_reports.erase(entry);
+        } else {
+            ++entry;
+        }
+    }
+}
+
+void NodeControlRpc::ReleaseCommittedReport(const NodeSessionIdentity& session, std::uint64_t reportSequence)
+{
+    std::lock_guard<bthread::Mutex> lock(m_reportMutex);
+    const auto found = m_reports.find(session.endpoint);
+    if (found != m_reports.end() && found->second.report.session == session &&
+        found->second.report.reportSequence == reportSequence &&
+        found->second.phase == PendingReport::Phase::kCommitting) {
+        m_reportBytes -= found->second.encodedBytes;
+        m_reports.erase(found);
+    }
+}
+
+void NodeControlRpc::ReportPluginsChunk(
+    const node::v13::ReportPluginsChunkRequest& request, node::v13::ReportPluginsChunkResponse* response
 )
 {
     response->set_success(false);
+    response->set_committed(false);
+    const auto receivedAt = m_reportClock();
     std::string error;
+    const auto chunkSize = static_cast<std::size_t>(request.plugins_size());
+    const auto encodedBytes = request.ByteSizeLong();
     if (!ValidateSession(request.endpoint(), request.instance_id(), error) ||
-        static_cast<std::size_t>(request.plugins_size()) > kMaxReportedPluginInstances ||
-        request.report_sequence() == 0) {
-        response->set_message(error.empty() ? "插件容量报告超过 4096 条或源序号为零" : error);
+        request.total_plugins() > kMaxReportedPluginInstances || request.report_sequence() == 0 ||
+        encodedBytes > kNodeReportChunkBytes || request.offset() > request.total_plugins() ||
+        chunkSize > request.total_plugins() - request.offset() ||
+        request.finish() != (request.offset() + chunkSize == request.total_plugins()) ||
+        (!request.finish() && chunkSize == 0)) {
+        response->set_message(error.empty() ? "插件报告块长度、总数、偏移、结束标记或源序号无效" : error);
         return;
     }
+    const NodeSessionIdentity session{request.endpoint(), request.instance_id()};
     try {
-        NodePluginReport report;
-        report.session = {request.endpoint(), request.instance_id()};
-        report.reportSequence = request.report_sequence();
-        report.instances.reserve(static_cast<std::size_t>(request.plugins_size()));
+        if (!m_nodeService.IsCurrent(session)) {
+            response->set_message("插件报告不属于当前在线节点实例");
+            return;
+        }
+        ExpireReports(receivedAt);
+        std::vector<PluginInstanceAdvertisement> decoded;
+        decoded.reserve(chunkSize);
         for (const auto& source : request.plugins()) {
             auto instance = protocol::v13::ReadInstanceAdvertisement(source, error);
             if (!instance) {
                 response->set_message(error);
                 return;
             }
-            report.instances.push_back(std::move(*instance));
+            decoded.push_back(std::move(*instance));
         }
-        const auto result = m_nodeService.ApplyReleaseReport(report);
+        NodePluginReport report;
+        {
+            std::lock_guard<bthread::Mutex> lock(m_reportMutex);
+            // 复制块期间可能换代；失效通知也在此同步边界清理，不能在通知完成后重新暂存旧实例。
+            if (!m_nodeService.IsCurrent(session)) {
+                response->set_message("插件报告接收期间节点已失租或换代");
+                return;
+            }
+            // 时钟必须在块复制及同步等待后重采样，不能用进入回调时的旧时间放行过期块。
+            const auto now = m_reportClock();
+            auto found = m_reports.find(session.endpoint);
+            if (found != m_reports.end() && found->second.phase == PendingReport::Phase::kCommitting) {
+                response->set_message("该节点的完整报告仍在提交");
+                return;
+            }
+            if (request.offset() == 0) {
+                if (found != m_reports.end() && found->second.report.session == session &&
+                    request.report_sequence() <= found->second.report.reportSequence) {
+                    response->set_message("插件报告首块重复或源序号已过期");
+                    return;
+                }
+                if (found == m_reports.end() && m_reports.size() >= kMaxPendingNodeReports) {
+                    response->set_message("未完成插件报告数量已满");
+                    return;
+                }
+                const auto replacedBytes = found == m_reports.end() ? 0 : found->second.encodedBytes;
+                if (encodedBytes > kMaxPendingNodeReportBytes - (m_reportBytes - replacedBytes)) {
+                    response->set_message("未完成插件报告字节预算不足");
+                    return;
+                }
+                PendingReport pending;
+                pending.report.session = session;
+                pending.report.reportSequence = request.report_sequence();
+                pending.total = request.total_plugins();
+                pending.deadline = receivedAt + kNodeReportReceiveTimeout;
+                if (found == m_reports.end()) {
+                    found = m_reports.emplace(session.endpoint, std::move(pending)).first;
+                } else {
+                    m_reportBytes -= found->second.encodedBytes;
+                    found->second = std::move(pending);
+                }
+            }
+            if (found == m_reports.end() || found->second.report.session != session ||
+                found->second.report.reportSequence != request.report_sequence() ||
+                found->second.total != request.total_plugins() ||
+                found->second.report.instances.size() != request.offset() || found->second.deadline <= now) {
+                response->set_message("插件报告块缺失、错序、声明不一致或接收已超期");
+                return;
+            }
+            auto& pending = found->second;
+            if (encodedBytes > kMaxPendingNodeReportBytes - m_reportBytes) {
+                response->set_message("未完成插件报告字节预算不足");
+                return;
+            }
+            pending.report.instances.reserve(pending.report.instances.size() + decoded.size());
+            pending.report.instances.insert(
+                pending.report.instances.end(), std::make_move_iterator(decoded.begin()),
+                std::make_move_iterator(decoded.end())
+            );
+            pending.encodedBytes += encodedBytes;
+            m_reportBytes += encodedBytes;
+            if (!request.finish()) {
+                response->set_success(true);
+                return;
+            }
+            report.session = pending.report.session;
+            report.reportSequence = pending.report.reportSequence;
+            report.instances = std::move(pending.report.instances);
+            pending.phase = PendingReport::Phase::kCommitting;
+        }
+        // 完整报告移出暂存锁后才调用目录；目录校验和源序号 fencing 再决定是否一次提交。
+        const auto result = [&] {
+            // 先声明守卫，确保正常或异常退出时都先释放正文，再归还接收和提交共用的额度。
+            auto release = butil::MakeScopeGuard([&] { ReleaseCommittedReport(session, request.report_sequence()); });
+            auto committingReport = std::move(report);
+            return m_nodeService.ApplyReleaseReport(committingReport);
+        }();
         response->set_success(result.accepted);
+        response->set_committed(result.accepted);
         response->set_message(result.message);
     } catch (const std::exception& exception) {
         response->set_message("插件报告异常：" + std::string(exception.what()));
@@ -124,12 +260,12 @@ void NodeControlRpc::WorkerHeartbeat(
     WorkerHeartbeat(*request, response);
 }
 
-void NodeControlRpc::ReportPlugins(
-    google::protobuf::RpcController*, const node::v13::ReportPluginsRequest* request,
-    node::v13::ReportPluginsResponse* response, google::protobuf::Closure* done
+void NodeControlRpc::ReportPluginsChunk(
+    google::protobuf::RpcController*, const node::v13::ReportPluginsChunkRequest* request,
+    node::v13::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
-    ReportPlugins(*request, response);
+    ReportPluginsChunk(*request, response);
 }
 }  // namespace dcp

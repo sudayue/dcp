@@ -26,8 +26,11 @@
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeControlClient.h"
+#include "node/NodeReportLimits.h"
 #include "node/NodeSession.h"
 #include "node_control_v13.pb.h"
+#include "support/PluginAdvertisementTestSupport.h"
+#include "support/ScopeExit.h"
 
 namespace dcp {
 namespace {
@@ -79,9 +82,9 @@ public:
         m_registered = true;
     }
 
-    void ReportPlugins(
-        google::protobuf::RpcController*, const dcp::node::v13::ReportPluginsRequest* request,
-        dcp::node::v13::ReportPluginsResponse* response, google::protobuf::Closure* done
+    void ReportPluginsChunk(
+        google::protobuf::RpcController*, const dcp::node::v13::ReportPluginsChunkRequest* request,
+        dcp::node::v13::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -99,6 +102,7 @@ public:
             }
 
             response->set_success(!m_rejectReports);
+            response->set_committed(!m_rejectReports && request->finish());
             response->set_message(m_rejectReports ? "暂不可用" : "ok");
             callback = std::move(m_onReport);
         }
@@ -514,6 +518,75 @@ TEST_F(NodeControlClientTest, ReportsAllActualInstancesEvenWithIdenticalDescript
         );
     }
     session.Stop();
+}
+
+class DelayedChunkControl final : public node::v13::NodeControlService
+{
+public:
+    void RegisterWorker(
+        google::protobuf::RpcController*, const node::v13::RegisterWorkerRequest*,
+        node::v13::RegisterWorkerResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        response->set_success(true);
+        response->set_control_instance_id(controlInstanceId);
+    }
+    void ReportPluginsChunk(
+        google::protobuf::RpcController*, const node::v13::ReportPluginsChunkRequest* request,
+        node::v13::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        ++chunks;
+        EXPECT_LE(request->ByteSizeLong(), kNodeReportChunkBytes);
+        EXPECT_FALSE(request->finish());
+        // 单块耗时明显小于整份期限；三个块的累计耗时则超过期限。
+        std::this_thread::sleep_for(std::chrono::milliseconds(350));
+        if (request->finish()) {
+            published = true;
+        }
+        response->set_success(true);
+        response->set_committed(request->finish());
+    }
+    const std::string controlInstanceId = GenerateUuidV4();
+    int chunks = 0;
+    bool published = false;
+};
+
+TEST(NodeControlChunkDeadlineTest, WholeReportDeadlineIsNotRenewedForEachRpcChunk)
+{
+    DelayedChunkControl service;
+    brpc::Server server;
+    ASSERT_EQ(server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
+    test::ScopeExit stopServer([&] {
+        server.Stop(0);
+        server.Join();
+    });
+    const auto endpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
+    NodeControlClient client({endpoint, 1000, 1000});
+    const auto ports = client.Ports();
+    NodePluginReport report;
+    report.session = {"127.0.0.1:19001", GenerateUuidV4()};
+    report.reportSequence = 1;
+    ASSERT_TRUE(ports.registerNode(report.session, 4));
+    PluginAdvertisement descriptor;
+    descriptor.contract.release = {"test.report.deadline", "1.0"};
+    descriptor.publishedLimits = test::kTestPublishedLimits;
+    for (std::size_t index = 0; index < 64; ++index) {
+        auto name = "operation." + std::to_string(index);
+        name.append(128 - name.size(), 'x');
+        descriptor.contract.operations.push_back({std::move(name), PayloadEncoding::kJson, PayloadEncoding::kJson});
+    }
+    for (std::size_t index = 0; index < 320; ++index) {
+        report.instances.push_back(test::AdvertisePlugin(descriptor, report.session.instanceId, index));
+    }
+    EXPECT_FALSE(ports.report(report));
+    stopServer.Run();
+    EXPECT_GE(service.chunks, 2);
+    EXPECT_LE(service.chunks, 3);
+    EXPECT_FALSE(service.published);
 }
 
 TEST(NodeControlClientOptionsTest, RejectsInvalidTransportAndSessionBudgetsAtTheirOwners)

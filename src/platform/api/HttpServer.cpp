@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include <brpc/callback.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/progressive_reader.h>
@@ -125,8 +126,8 @@ void ValidateOptions(const HttpServerOptions& options)
     if (options.maxConcurrency == 0 || options.maxConcurrency > INT_MAX) {
         throw std::invalid_argument("HTTP maxConcurrency 必须在 1 至 INT_MAX 之间");
     }
-    if (options.payloadMaxLength == 0 || options.payloadMaxLength > INT_MAX) {
-        throw std::invalid_argument("HTTP payloadMaxLength 必须在 1 至 INT_MAX 字节之间");
+    if (options.payloadMaxLength == 0 || options.payloadMaxLength > kMaxHttpInputBytes) {
+        throw std::invalid_argument("HTTP payloadMaxLength 必须在 1 字节至 4 MiB 之间");
     }
     if (options.maxBufferedPayloadSize < options.payloadMaxLength || options.maxBufferedPayloadSize > INT_MAX) {
         throw std::invalid_argument("HTTP maxBufferedPayloadSize 必须不小于 payloadMaxLength，且不超过 INT_MAX 字节");
@@ -294,10 +295,9 @@ struct HttpServer::Impl
                 Finish(Outcome::kTimedOut);
                 return butil::Status(ETIMEDOUT, "HTTP 接收超过绝对期限");
             }
-            if (length > m_limits.maxLength - m_body.size() ||
-                (m_limits.expectedLength && length > *m_limits.expectedLength - m_body.size())) {
+            if (length > m_limits.maxLength - m_body.size()) {
                 Finish(Outcome::kFailed);
-                return butil::Status(EFBIG, "HTTP 实际正文超过容量或声明长度");
+                return butil::Status(EFBIG, "HTTP 实际正文超过单请求容量");
             }
             if (!m_limits.expectedLength && !m_admission->Reserve(length)) {
                 Finish(Outcome::kFailed);
@@ -314,7 +314,6 @@ struct HttpServer::Impl
         void End(const butil::Status& status)
         {
             std::lock_guard<bthread::Mutex> lock(m_mutex);
-            m_readerEnded = true;
             if (m_outcome != Outcome::kReceiving) {
                 return;
             }
@@ -322,7 +321,8 @@ struct HttpServer::Impl
                 Finish(Outcome::kTimedOut);
                 return;
             }
-            if (!status.ok() || (m_limits.expectedLength && m_body.size() != *m_limits.expectedLength)) {
+            // brpc 只在 Content-Length 或 chunked 分帧完整时报告成功；截断和解析错误沿 status 交付。
+            if (!status.ok()) {
                 Finish(Outcome::kFailed);
                 return;
             }
@@ -362,7 +362,7 @@ struct HttpServer::Impl
                 // bthread 等待使用微秒；短周期复核单调截止点，不受持续低速上传延长。
                 m_changed.wait_for(lock, static_cast<long>(std::min<std::int64_t>(remaining.count(), 100000)));
             }
-            if (m_outcome != Outcome::kComplete || !m_readerEnded) {
+            if (m_outcome != Outcome::kComplete) {
                 return false;
             }
             output = std::move(m_body);
@@ -382,27 +382,7 @@ struct HttpServer::Impl
         bthread::Mutex m_mutex;
         bthread::ConditionVariable m_changed;
         Outcome m_outcome = Outcome::kReceiving;
-        bool m_readerEnded = false;
         bool m_stopRequested = false;
-    };
-
-    class ReceiveCancelled final : public google::protobuf::Closure
-    {
-    public:
-        explicit ReceiveCancelled(std::weak_ptr<ReceiveState> state)
-            : m_state(std::move(state))
-        {
-        }
-        void Run() override
-        {
-            if (auto state = m_state.lock()) {
-                state->Cancel();
-            }
-            delete this;
-        }
-
-    private:
-        std::weak_ptr<ReceiveState> m_state;
     };
 
     class Reader final : public brpc::ProgressiveReader
@@ -647,7 +627,15 @@ struct HttpServer::Impl
             }
             controller->request_will_be_read_progressively();
             // socket 失败时 Controller 仍保活 RPA，不能只等读取器析构通知接收结束。
-            controller->NotifyOnCancel(new ReceiveCancelled(receive));
+            controller->NotifyOnCancel(brpc::NewCallback<std::weak_ptr<ReceiveState>>(
+                // NOLINTNEXTLINE(performance-unnecessary-value-param): NewCallback 要求按值接收绑定参数。
+                [](std::weak_ptr<ReceiveState> state) {
+                    if (auto receiving = state.lock()) {
+                        receiving->Cancel();
+                    }
+                },
+                receive
+            ));
             // 安装可同步触发 OnEndOfMessage；读取器只记录状态，完成权仍在本回调。
             controller->ReadProgressiveAttachmentBy(new Reader(receive, ingress));
             if (!receive->Wait(request.body)) {

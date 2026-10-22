@@ -1,6 +1,7 @@
 
 #include "NodeControlClient.h"
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -10,6 +11,7 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
+#include "NodeReportLimits.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
@@ -40,6 +42,7 @@ struct NodeControlClient::Impl
         net::RequireFixed("控制节点endpoint", options.controlEndpoint);
         brpc::ChannelOptions channelOptions;
         channelOptions.protocol = "baidu_std";
+        // Controller 继承通道的单次期限和禁重试策略；报告块仅按整份剩余期限收紧超时。
         channelOptions.timeout_ms = options.rpcTimeout;
         channelOptions.connect_timeout_ms = options.connectTimeout;
         channelOptions.max_retry = 0;
@@ -62,8 +65,6 @@ struct NodeControlClient::Impl
         request.set_capacity(capacity);
         node::v13::RegisterWorkerResponse response;
         brpc::Controller controller;
-        controller.set_timeout_ms(options.rpcTimeout);
-        controller.set_max_retry(0);
         stub->RegisterWorker(&controller, &request, &response, nullptr);
         if (controller.Failed() || !response.success()) {
             WARNLOG("节点登记RPC失败：%s", response.message().c_str());
@@ -80,28 +81,59 @@ struct NodeControlClient::Impl
         request.set_instance_id(identity.instanceId);
         node::v13::WorkerHeartbeatResponse response;
         brpc::Controller controller;
-        controller.set_timeout_ms(options.rpcTimeout);
-        controller.set_max_retry(0);
         stub->WorkerHeartbeat(&controller, &request, &response, nullptr);
         return !controller.Failed() && response.registered();
     }
 
     bool Report(const NodePluginReport& report)
     {
-        node::v13::ReportPluginsRequest request;
-
-        request.set_endpoint(report.session.endpoint);
-        request.set_instance_id(report.session.instanceId);
-        request.set_report_sequence(report.reportSequence);
-        for (const auto& instance : report.instances) {
-            protocol::v13::WriteInstanceAdvertisement(instance, request.add_plugins());
+        using Clock = std::chrono::steady_clock;
+        const auto deadline = Clock::now() + std::chrono::milliseconds(options.rpcTimeout);
+        if (!stub || report.reportSequence == 0 || report.instances.size() > kMaxReportedPluginInstances) {
+            return false;
         }
-        node::v13::ReportPluginsResponse response;
-        brpc::Controller controller;
-        controller.set_timeout_ms(options.rpcTimeout);
-        controller.set_max_retry(0);
-        stub->ReportPlugins(&controller, &request, &response, nullptr);
-        return !controller.Failed() && response.success();
+        std::size_t offset = 0;
+        do {
+            node::v13::ReportPluginsChunkRequest request;
+            request.set_endpoint(report.session.endpoint);
+            request.set_instance_id(report.session.instanceId);
+            request.set_report_sequence(report.reportSequence);
+            request.set_total_plugins(static_cast<std::uint32_t>(report.instances.size()));
+            request.set_offset(static_cast<std::uint32_t>(offset));
+            while (offset + static_cast<std::size_t>(request.plugins_size()) < report.instances.size()) {
+                if (Clock::now() >= deadline) {
+                    return false;
+                }
+                const auto index = offset + static_cast<std::size_t>(request.plugins_size());
+                protocol::v13::WriteInstanceAdvertisement(report.instances[index], request.add_plugins());
+                request.set_finish(index + 1 == report.instances.size());
+                if (request.ByteSizeLong() > kNodeReportChunkBytes) {
+                    request.mutable_plugins()->RemoveLast();
+                    request.set_finish(false);
+                    if (request.plugins().empty()) {
+                        WARNLOG("单个插件描述超过报告块上限");
+                        return false;
+                    }
+                    break;
+                }
+            }
+            const auto next = offset + static_cast<std::size_t>(request.plugins_size());
+            request.set_finish(next == report.instances.size());
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+            if (remaining.count() <= 0 || request.ByteSizeLong() > kNodeReportChunkBytes) {
+                return false;
+            }
+            node::v13::ReportPluginsChunkResponse response;
+            brpc::Controller controller;
+            controller.set_timeout_ms(static_cast<int>(remaining.count()));
+            stub->ReportPluginsChunk(&controller, &request, &response, nullptr);
+            if (controller.Failed() || !response.success() || response.committed() != request.finish() ||
+                Clock::now() >= deadline) {
+                return false;
+            }
+            offset = next;
+        } while (offset < report.instances.size());
+        return true;
     }
 
     NodeControlClientOptions options;

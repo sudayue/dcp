@@ -6,10 +6,14 @@
 #ifndef DCP_PLATFORM_NODE_NODE_CONTROL_RPC_H
 #define DCP_PLATFORM_NODE_NODE_CONTROL_RPC_H
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <unordered_map>
+
+#include <bthread/mutex.h>
 
 #include "NodeRegistration.h"
 #include "node_control_v13.pb.h"
@@ -22,7 +26,11 @@ class NodeService;
 class NodeControlRpc final : public dcp::node::v13::NodeControlService
 {
 public:
-    NodeControlRpc(NodeService& workerService, NodeProbeFunction probeWorker, std::string controlInstanceId = {});
+    using ReportClock = std::function<std::chrono::steady_clock::time_point()>;
+    NodeControlRpc(
+        NodeService& workerService, NodeProbeFunction probeWorker, std::string controlInstanceId = {},
+        ReportClock reportClock = [] { return std::chrono::steady_clock::now(); }
+    );
 
     void RegisterWorker(
         google::protobuf::RpcController* controller, const dcp::node::v13::RegisterWorkerRequest* request,
@@ -32,9 +40,9 @@ public:
         google::protobuf::RpcController* controller, const dcp::node::v13::WorkerHeartbeatRequest* request,
         dcp::node::v13::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
     ) override;
-    void ReportPlugins(
-        google::protobuf::RpcController* controller, const dcp::node::v13::ReportPluginsRequest* request,
-        dcp::node::v13::ReportPluginsResponse* response, google::protobuf::Closure* done
+    void ReportPluginsChunk(
+        google::protobuf::RpcController* controller, const dcp::node::v13::ReportPluginsChunkRequest* request,
+        dcp::node::v13::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
     ) override;
 
     /** @brief 无 RPC 控制器版本，供单元测试直接调用 */
@@ -44,14 +52,35 @@ public:
     void WorkerHeartbeat(
         const dcp::node::v13::WorkerHeartbeatRequest& request, dcp::node::v13::WorkerHeartbeatResponse* response
     );
-    void ReportPlugins(
-        const dcp::node::v13::ReportPluginsRequest& request, dcp::node::v13::ReportPluginsResponse* response
+    void ReportPluginsChunk(
+        const dcp::node::v13::ReportPluginsChunkRequest& request, dcp::node::v13::ReportPluginsChunkResponse* response
     );
+    /** @brief 精确释放失租或被替换实例的未完成报告，不影响同端点的新实例。 */
+    void DiscardReport(const NodeSessionIdentity& session);
 
 private:
+    struct PendingReport
+    {
+        enum class Phase
+        {
+            kReceiving,
+            kCommitting,
+        };
+        NodePluginReport report;
+        std::uint32_t total = 0;
+        std::size_t encodedBytes = 0;
+        std::chrono::steady_clock::time_point deadline;
+        Phase phase = Phase::kReceiving;
+    };
+    void ExpireReports(std::chrono::steady_clock::time_point now);
+    void ReleaseCommittedReport(const NodeSessionIdentity& session, std::uint64_t reportSequence);
     NodeService& m_nodeService;
     NodeRegistration m_registration;
     std::string m_controlInstanceId;
+    ReportClock m_reportClock;
+    bthread::Mutex m_reportMutex;
+    std::unordered_map<std::string, PendingReport> m_reports;
+    std::size_t m_reportBytes = 0;
 };
 
 }  // namespace dcp

@@ -14,6 +14,7 @@
 
 #include "PlatformGeneration.h"
 #include "infra/log/Log.h"
+#include "transport/RpcLimits.h"
 
 namespace dcp {
 PlatformApp::PlatformApp(PlatformOptions options)
@@ -76,12 +77,7 @@ void PlatformApp::Close()
 bool PlatformApp::Start(std::string& error)
 {
     static std::once_flag transportConfigured;
-    std::call_once(transportConfigured, [] {
-        constexpr auto kMaxBodyBytes = 512ULL * 1024 * 1024;
-        if (brpc::FLAGS_max_body_size < kMaxBodyBytes) {
-            brpc::FLAGS_max_body_size = kMaxBodyBytes;
-        }
-    });
+    std::call_once(transportConfigured, [] { brpc::FLAGS_max_body_size = kMaxRpcMessageBodyBytes; });
     std::shared_ptr<StartAttempt> attempt;
     {
         std::unique_lock<std::mutex> lock(m_mutex);

@@ -142,8 +142,8 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         if (http.listenAddress.empty()) {
             throw std::invalid_argument("http.listenAddress 不能为空");
         }
-        if (http.payloadMaxLength == 0 || http.payloadMaxLength > kMaxIntSize) {
-            throw std::invalid_argument("http.payloadMaxLength 必须在 1 至 INT_MAX 字节之间");
+        if (http.payloadMaxLength == 0 || http.payloadMaxLength > kMaxHttpInputBytes) {
+            throw std::invalid_argument("http.payloadMaxLength 必须在 1 字节至 4 MiB 之间");
         }
         if (http.maxBufferedPayloadSize < http.payloadMaxLength || http.maxBufferedPayloadSize > kMaxIntSize) {
             throw std::invalid_argument(

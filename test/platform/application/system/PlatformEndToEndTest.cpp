@@ -99,21 +99,23 @@ public:
         if (controller.Failed() || !response.success()) {
             return false;
         }
-        node::v13::ReportPluginsRequest report;
+        node::v13::ReportPluginsChunkRequest report;
 
         report.set_report_sequence(++reportSequence);
         report.set_endpoint(Endpoint());
         report.set_instance_id(instanceId);
+        report.set_total_plugins(1);
+        report.set_finish(true);
         protocol::v13::WriteInstanceAdvertisement(
             PluginInstanceAdvertisement{
                 pluginInstanceId, Endpoint(), "投影测试插件", dcp::test::AdvertisePublication(descriptor)
             },
             report.add_plugins()
         );
-        node::v13::ReportPluginsResponse reportResponse;
+        node::v13::ReportPluginsChunkResponse reportResponse;
         brpc::Controller reportController;
-        stub.ReportPlugins(&reportController, &report, &reportResponse, nullptr);
-        return !reportController.Failed() && reportResponse.success();
+        stub.ReportPluginsChunk(&reportController, &report, &reportResponse, nullptr);
+        return !reportController.Failed() && reportResponse.success() && reportResponse.committed();
     }
     std::uint64_t reportSequence = 0;
     std::chrono::milliseconds probeDelay{0};

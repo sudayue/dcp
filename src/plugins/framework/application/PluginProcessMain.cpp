@@ -2,7 +2,6 @@
 
 #include <chrono>
 #include <csignal>
-#include <cstdint>
 #include <exception>
 #include <stdexcept>
 #include <utility>
@@ -12,13 +11,13 @@
 #include "HostProcessExitGuard.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
+#include "transport/RpcLimits.h"
 
 namespace dcp::plugin {
 int RunPluginProcess(PluginProcessOptions options, PluginCreator creator)
 {
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
-    constexpr std::uint64_t kRpcMaxBodyBytes = 512ULL * 1024 * 1024;
-    brpc::FLAGS_max_body_size = kRpcMaxBodyBytes;
+    brpc::FLAGS_max_body_size = kMaxRpcMessageBodyBytes;
     const auto logging = options.logging;
     const auto logFile = options.logFile;
     int exitCode = 0;

@@ -1,5 +1,119 @@
 # DCP 验证约定
 
+## 2026-10-22：brpc 既有能力复用审查
+
+审查当前固定的 brpc 1.18.0 及本地 recipe 补丁源码，按现有合同保留等价行为：
+
+| 能力 | 审查与整改 |
+|---|---|
+| 单条消息 4 MiB、连接空闲超时 | 已使用 max_body_size、idle_timeout_sec 配置，没有另写传输解析器或空闲计时器。 |
+| 单次 RPC 超时与禁重试 | 删除 Controller 重复设置，统一继承 ChannelOptions；整份报告跨多个 RPC 的剩余期限仍由 DCP 收紧。依据 channel.cpp::CallMethod 的默认值继承及每次调用重新计时。 |
+| 提交后额度释放 | 复用 butil::MakeScopeGuard，移除 ownsCommit 及成功/异常分支的手动重复清理；先销毁完整报告，再归还额度。 |
+| 断连回调生命周期 | 在使用点直接用 brpc::NewCallback 替代 ReceiveCancelled Closure，不增加转发函数；保留 weak_ptr，不额外延长接收状态或预算寿命。 |
+| HTTP 分帧完整性 | 信任 http_parser.cpp、HttpMessage::OnMessageComplete 和错误结束通知，删除接收过程和结束时的重复声明长度检查及重复结束状态；头阶段长度转换仍供容量预留使用。 |
+| 渐进输入累计上限与总预算 | 保留；HttpMessage::OnBody 的渐进分支不检查全局 max_body_size，框架并发或 socket 未写字节限制也不覆盖应用持有的跨连接输入/结果。 |
+| 绝对期限及目录原子提交 | 保留；单次 RPC 超时和 Stream 空闲超时均不覆盖整份报告；框架不了解完整目录事务、实例换代、提交确认和提交尾部配额。 |
+
+Stream 能提供按序消息及传输窗口，但消息交给回调后窗口可归还，已解码的目录仍存活；
+改用 Stream 仍需多条消息、完整性/提交协议、接收对象和关闭生命周期，不能通过配置消除这些业务规则。
+HTTP 继续使用原生 ProgressiveReader；set_progressive_read_timeout_ms 只约束客户端渐进响应的空闲间隔，
+不能替代从请求头起算的绝对接收期限。Server/Method 并发额度不能替代头阶段业务分组及共享字节预算。
+
+本轮仅简化三处手写实现，不新增转发层、包装类型或依赖；既有协议及资源边界不变。
+实际验证命令：
+
+```bash
+DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --regex '^(dcp_platform_node_control_rpc_test|dcp_platform_node_control_client_test)$' --xml -- --parallel 2
+DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --regex '^dcp_platform_api_server_test$' --xml -- --parallel 1
+cmake --build build/release --target dcp_platform --parallel 3
+python3 scripts/verify.py format src/platform/api/HttpServer.cpp src/platform/node/NodeControlClient.cpp src/platform/node/NodeControlRpc.cpp
+python3 scripts/verify.py tidy --mode release src/platform/api/HttpServer.cpp src/platform/node/NodeControlClient.cpp src/platform/node/NodeControlRpc.cpp
+```
+
+三个目标 **3/3** 通过，共 **72** 个 GTest 用例，无失败或跳过；节点控制测试耗时 2.50 秒，HTTP 测试耗时 12.03 秒。
+覆盖大目录分块/完整提交、提交尾部名额、整份报告期限，以及 HTTP 声明长度/chunked 完整性、截断、超限、断连和停止。
+正式 dcp_platform 增量构建、三个手写文件的 LLVM 18 格式检查通过。
+tidy 退出 0；HTTP Dispatch 的既有大小提示及 NodeTypes.h 三项既有冗余初始化提示仍保留，
+未为消除函数大小指标机械拆分；NewCallback 的形参必须按值绑定，对该参数注明精确的检查例外。
+日志在 `build/verification/brpc-reuse-audit/`，GTest XML 在 `test_reports/release/`。
+本轮未重跑完整套件、Sanitizer、打包或部署；上一轮完整验证记录仍见下一节。
+
+## 2026-10-22：插件目录分块提交与统一 4 MiB 框架消息上限
+
+目标已完成：远端插件目录通过 `ReportPluginsChunk` 顺序分块，收齐并校验后一次替换目录；
+Platform 与插件进程共用 `kMaxRpcMessageBodyBytes`，启动时精确设置为 4 MiB。
+本轮保留北向 HTTP 渐进接收及其 4 MiB 累计检查、头阶段准入、共享预算和接收绝对期限。
+计算正文和结果仍沿用既有 1 MiB Stream 消息；不涉及热数据调度、结果跨重启留存或安装部署。
+
+实际命令：
+
+```bash
+DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic --xml -- --parallel 3
+python3 scripts/run_tests.py release --suite scripts --regex '^dcp_scripts_(proto_generation|target_dependencies|run_tests_suites)_test$' -- --parallel 2
+cmake --build build/release --target dcp_platform dcp_model dcp_fast_acoustic_plugin --parallel 3
+python3 scripts/ci/check-target-dependencies.py --build-dir build/release
+python3 scripts/verify.py tidy --mode release src/platform/node/NodeControlRpc.cpp src/platform/node/NodeControlClient.cpp
+```
+
+六个相关套件 **92/92** 目标通过，CTest 总耗时 79.34 秒；三个脚本合同 **3/3** 通过。
+覆盖 combined、control/execution、多节点、登记重连、根/子调用、取消、停止与正式 Model/声学插件进程。
+生产三个目标构建通过，实际生产禁链、头依赖、独立测试链接与动态库检查通过。
+21 个修改的手写 C++ 文件通过 LLVM 18 格式检查，选择清单位于 `build/verification/rpc-report-chunks/format-files.json`。
+两处报告实现的 tidy 退出 0；保留完整接收/提交状态迁移的一项函数大小提示（104 条语句），
+以及 `NodeTypes.h` 三项既有冗余初始化提示，未为消除指标机械拆分状态规则。`git diff --check` 通过。
+
+| 行为 | 验证证据 |
+|---|---|
+| 大目录分块 | 全局 4 MiB 条件下，真实 NodeControlClient/Rpc 上报 512 实例、每实例 64 个长名称操作，完整编码总量超过 4 MiB；独立块不超过 1 MiB，最终目录完整，随后空报告可清空。 |
+| 完整提交与信用 | 4096 实例按块接纳；末块前原目录不变；重复、缺块、错序、声明不符及冲突报告不提交，原有预留保持；完整成功才返回 committed。 |
+| 接收与提交配额 | 每端点最多一份、总共四份、累计编码字节最多 512 MiB；阻塞目录通知期间仍占名额，失租清理不能提前释放提交中的额度，正文释放后才归还。该编码字节预算不是 RSS 上限。 |
+| 期限与恢复 | 首块起固定 15 秒，后续块不延长；客户端每块延迟小于 rpcTimeout、累计超过整份期限时仍失败，不发送完成块。准确实例换代、旧报告、心跳失租及既有退避恢复均覆盖。 |
+| HTTP 重评 | 全局 4 MiB 下，未完成接收先占额度、已知长度预留、低速上传绝对超时及正好 4 MiB/超出一字节仍正确；渐进响应客户端在复用/短连接模式均完整接收 5 MiB 结果。 |
+
+HTTP 保留的依据：brpc 1.18 普通模式完整收包后才交付服务，并发准入也发生在此之后，不能替代
+完整缓冲前的共享预算；持续读写会刷新 idle，不能替代固定接收期限。渐进分支绕过普通路径的
+max_body_size 累计检查，所以 DCP 的整个正文累计检查仍不可删除。配置为 4 MiB 的 brpc 普通客户端
+会拒收更大的响应，应使用渐进响应及独立结果限额；其他 HTTP 客户端不受 DCP 进程内 gflags 约束。
+
+兼容性：旧全量 `ReportPlugins` wire 方法已退出，新旧控制/执行节点必须同步升级，混用明确失败，
+不会把一个块当成完整目录。本地 combined 的值端口继续调用同一个完整目录接纳规则。
+
+证据位于 `build/verification/rpc-report-chunks/`：`release-suites.log`、`http-tests.log`、
+`node-tests-recheck.log`、`tidy.log`；GTest XML 位于 `test_reports/release/`。
+首次定向构建曾因新增头职责登记及 RPC 测试缺少客户端链接而失败，补齐 CMake 后重编、复验通过；
+失败日志 `node-tests.log` 不作为通过证据。未运行 Debug、Sanitizer、完整打包或安装部署。
+
+## 2026-10-22：北向输入硬上限 4 MiB 与内部消息大小核对
+
+北向 HTTP 正文与正式装配的根输入上限统一为 4 MiB（4,194,304 字节）；
+直接构造 HTTP/Platform 选项也不能放大上限。非计算入口仍只接收空正文，内部执行输入与结果额度分别维护。
+本轮保留现有渐进读取、共享字节预算和绝对接收期限，不修改全局 `max_body_size`、协议或部署环境。
+
+实际验证命令：
+
+```bash
+DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --regex '^(dcp_platform_api_server_test|dcp_platform_api_service_test|dcp_platform_application_config_test)$' --xml -- --parallel 2
+DCP_BUILD_JOBS=3 python3 scripts/run_tests.py release --regex '^(dcp_transport_task_stream_test|dcp_transport_direct_delivery_stream_test|dcp_platform_application_config_command_test)$' --xml -- --parallel 2
+cmake --build build/release --target dcp_platform --parallel 3
+```
+
+两组各 3/3 目标通过，共 151 个 GTest 用例，无失败或跳过；XML 位于 `test_reports/release/` 对应目标文件。
+正式 `build/release/bin/dcp_platform` 增量构建通过，未安装到运行环境。
+本轮 7 个手写 C++ 文件通过 `python3 scripts/verify.py format <文件清单>` 的 LLVM 18 格式检查；`git diff --check` 通过。
+
+| 核对项 | 实际证据与结论 |
+|---|---|
+| 北向正文边界 | 新增真实 4 MiB 边界回归：Content-Length/chunked 均允许正好 4 MiB；声明 4 MiB + 1 在头阶段返回 413；四个 1 MiB chunk 后再发送一字节，在终止块前断连且不调用业务；后续合法请求可成功，额度已归还。 |
+| 输入与结果分别限额 | 既有响应背压回归扩展为 5 MiB 结果，使用默认 4 MiB 输入策略，完整响应及发送尾部资源释放通过。 |
+| Stream 单消息与总正文 | 新增 `FourMiBMessageLimitAllowsLargerCompleteInputAndResultAcrossChunks`：临时全局上限 4 MiB，通过现有 1 MiB 独立消息完整传输并逐字节回显 5 MiB + 17 字节二进制正文，检查一次完成与实际资源归还，排空后恢复全局值。 |
+| HTTP chunked / TCP 分片 | DCP 接收器累计整个正文；固定版 brpc 普通 HTTP 同样累计正文，Stream continuation 也限制重组后的单条逻辑消息。分块上传或 TCP 分片均不能绕过对应总量限制。 |
+| 普通 RPC | 单实例登记、节点心跳及执行控制消息是受限短元数据；`NodeControlClient::Report` 仍将全量实例放入一次 `ReportPlugins`。最多 4096 实例、每实例最多 64 个操作及启用操作、各名称最多 128 字节，仅名称字段的合法上限组合即可约 64 MiB，不能直接下调全局上限。 |
+
+边界：目录尺寸结论来自现行协议与容量校验的静态推导，没有运行 4096 实例报告负载。
+`NodeDirectory` 完整校验后一次提交并替换目录，不能直接拆成多次现有 `ReportPlugins`；后续整改需保留完整接收与原子提交语义。
+4 MiB 全局上限的新回归覆盖直接 TaskStream；多跳 Relay 保持分块边界的结论来自源码核对与既有集成回归，未另加全局 4 MiB 专项。
+未执行全量测试、Sanitizer 或安装部署；本轮不涉及结果跨重启留存和热数据调度。
+
 ## 2026-10-22：C++ BTL1 消费者移除重复有限值扫描
 
 正式原核按既定策略将非有限幅值映射为 120 dB，插件编码前再次确认 TL 全部有限。

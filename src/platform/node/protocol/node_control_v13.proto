@@ -7,7 +7,8 @@ option cc_generic_services = true;
 service NodeControlService {
     rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
     rpc WorkerHeartbeat(WorkerHeartbeatRequest) returns (WorkerHeartbeatResponse);
-    rpc ReportPlugins(ReportPluginsRequest) returns (ReportPluginsResponse);
+    // 新方法名使混用旧全量协议时明确失败，避免把首块误提交成完整目录。
+    rpc ReportPluginsChunk(ReportPluginsChunkRequest) returns (ReportPluginsChunkResponse);
 }
 
 message RegisterWorkerRequest {
@@ -27,14 +28,20 @@ message WorkerHeartbeatRequest {
 message WorkerHeartbeatResponse {
     bool registered = 1;
 }
-message ReportPluginsRequest {
+message ReportPluginsChunkRequest {
     string endpoint = 1;
     string instance_id = 2;
     repeated dcp.common.v13.PluginInstanceAdvertisement plugins = 3;
-    // 同一进程实例每次发送递增，重试也使用新序号；零值无效。
+    // 同一进程实例每份完整报告递增，各块共用；整份重试使用新序号，零值无效。
     uint64 report_sequence = 4;
+    uint32 total_plugins = 5;
+    uint32 offset = 6;
+    // 仅最后一块为 true；空目录由 offset=total_plugins=0 的空结束块提交。
+    bool finish = 7;
 }
-message ReportPluginsResponse {
+message ReportPluginsChunkResponse {
     bool success = 1;
     string message = 2;
+    // success 仅确认本块；只有收齐、完整校验并原子替换目录后 committed 才为 true。
+    bool committed = 3;
 }

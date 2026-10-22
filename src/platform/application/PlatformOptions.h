@@ -95,7 +95,7 @@ struct PlatformOptions
     }();
     JobServiceOptions dispatch = [] {
         JobServiceOptions value;
-        value.maxPayloadSize = 64 * 1024 * 1024;
+        value.maxPayloadSize = kMaxHttpInputBytes;
         return value;
     }();
     NodeServiceOptions nodes;

@@ -17,6 +17,7 @@
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <brpc/stream.h>
+#include <gflags/gflags.h>
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
@@ -25,6 +26,10 @@
 #include "task_stream_test.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"
+
+namespace brpc {
+DECLARE_uint64(max_body_size);
+}  // namespace brpc
 
 namespace dcp {
 namespace {
@@ -724,6 +729,39 @@ TEST_F(TaskStreamTest, LargeInputAndResultUseOwnedFilesAcrossChunks)
     EXPECT_TRUE(m_client->WaitDrained(2s));
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
     EXPECT_EQ(m_serverFiles->UsedSize(), 0U);
+    EXPECT_EQ(m_client->Snapshot().outgoingSize, 0U);
+    EXPECT_EQ(m_client->Snapshot().receivers, 0U);
+}
+
+TEST_F(TaskStreamTest, FourMiBMessageLimitAllowsLargerCompleteInputAndResultAcrossChunks)
+{
+    const auto previousLimit = brpc::FLAGS_max_body_size;
+    const test::ScopeExit restoreLimit([&] {
+        // 失败路径同样先排空流，避免仍在接收时恢复进程全局解析上限。
+        m_client->Close();
+        m_serverStreams->Close();
+        test::RequireTestDrain(m_client->WaitDrained(2s), "消息上限测试客户端");
+        test::RequireTestDrain(m_serverStreams->WaitDrained(2s), "消息上限测试服务端");
+        brpc::FLAGS_max_body_size = previousLimit;
+    });
+    brpc::FLAGS_max_body_size = 4U * 1024 * 1024;
+    std::string bytes(5U * 1024 * 1024 + 17, '\0');
+    for (std::size_t index = 0; index < bytes.size(); ++index) {
+        bytes[index] = static_cast<char>(index % 251);
+    }
+    auto call = Open(bytes);
+    ASSERT_TRUE(call.session);
+    call.session->StartInput();
+    ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
+    auto result = call.result.get();
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(Bytes(std::move(result)), bytes);
+    EXPECT_EQ(m_service->calls.load(), 1);
+    EXPECT_EQ(call.notifications->load(), 1);
+    EXPECT_TRUE(m_client->WaitDrained(2s));
+    EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
+    EXPECT_EQ(m_serverFiles->UsedSize(), 0U);
+    EXPECT_EQ(m_clientFiles->UsedSize(), 0U);
     EXPECT_EQ(m_client->Snapshot().outgoingSize, 0U);
     EXPECT_EQ(m_client->Snapshot().receivers, 0U);
 }

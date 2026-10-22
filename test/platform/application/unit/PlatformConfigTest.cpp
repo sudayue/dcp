@@ -70,7 +70,8 @@ TEST_F(PlatformConfigTest, LoadsMinimalConfigForEveryRoleWithFixedPolicies)
         EXPECT_EQ(options.jobs.resultRetention, std::chrono::hours(1));
         EXPECT_EQ(options.results.maxFileSize, 256U * 1024 * 1024);
         EXPECT_EQ(options.maxActiveExecutions, 4U);
-        EXPECT_EQ(options.dispatch.maxPayloadSize, options.maxInputSize);
+        EXPECT_EQ(options.dispatch.maxPayloadSize, 4U * 1024 * 1024);
+        EXPECT_EQ(options.http.payloadMaxLength, options.dispatch.maxPayloadSize);
         EXPECT_EQ(options.projection.mode, "platform");
         EXPECT_EQ(options.invocationTimeout, std::chrono::milliseconds(120000));
         EXPECT_EQ(options.registration.heartbeatInterval, std::chrono::seconds(5));
@@ -205,6 +206,7 @@ TEST_F(PlatformConfigTest, DirectOptionsRejectInvalidHttpPolicyForControlRoles)
         [](auto& value) { value.maxConcurrency = 0; },
         [](auto& value) { value.listenAddress.clear(); },
         [](auto& value) { value.payloadMaxLength = 0; },
+        [](auto& value) { value.payloadMaxLength = 4U * 1024 * 1024 + 1; },
         [](auto& value) { value.maxBufferedPayloadSize = value.payloadMaxLength - 1; },
         [](auto& value) { value.idleTimeout = std::chrono::milliseconds(1001); },
         [](auto& value) { value.downloadTimeout = std::chrono::milliseconds(0); }
@@ -263,7 +265,8 @@ TEST_F(PlatformConfigTest, DiagnosticsIdentifyTheFirstInvalidPolicyAndCrossField
         {[](auto& options) { options.dispatch.executor.queueMaxPayloadSize = options.dispatch.maxPayloadSize - 1; },
          "dispatch.executor.queueMaxPayloadSize", "dispatch.maxPayloadSize"},
         {[](auto& options) { options.http.maxBufferedPayloadSize = options.http.payloadMaxLength - 1; },
-         "http.maxBufferedPayloadSize", "http.payloadMaxLength"}
+         "http.maxBufferedPayloadSize", "http.payloadMaxLength"},
+        {[](auto& options) { options.http.payloadMaxLength = 4U * 1024 * 1024 + 1; }, "http.payloadMaxLength", "4 MiB"}
     };
     for (const auto& policy : policies) {
         SCOPED_TRACE(policy.field);

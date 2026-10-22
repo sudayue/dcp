@@ -142,7 +142,7 @@ dcp_add_gtest(dcp_platform_node_control_rpc_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/node/unit/NodeControlRpcTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_node_transport dcp_platform_projection dcp::identity dcp::brpc
+    LIBS dcp_platform_node_transport dcp_platform_node_client dcp_platform_projection dcp::identity dcp::brpc
 )
 
 dcp_add_gtest(dcp_platform_job_result_store_test

@@ -120,14 +120,15 @@ public:
         response->set_registered(m_knownToMaster.load(std::memory_order_acquire));
     }
 
-    void ReportPlugins(
-        google::protobuf::RpcController*, const dcp::node::v13::ReportPluginsRequest*,
-        dcp::node::v13::ReportPluginsResponse* response, google::protobuf::Closure* done
+    void ReportPluginsChunk(
+        google::protobuf::RpcController*, const dcp::node::v13::ReportPluginsChunkRequest* request,
+        dcp::node::v13::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
 
         response->set_success(true);
+        response->set_committed(request->finish());
     }
 
     void ConfirmTaskBinding(
