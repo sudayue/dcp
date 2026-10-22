@@ -34,6 +34,7 @@ struct TaskStreamOptions
     std::size_t maxTransfers = 4;
     /// 全部流发送队列共用的容量，单位字节。
     std::size_t maxOutgoingSize = 256 * 1024 * 1024;
+    std::shared_ptr<memory::MemoryBudget> memoryBudget{};
 };
 
 /** @brief 发送输入并接管结果的来源责任；所有捕获由会话保持至真实关闭尾部。 */

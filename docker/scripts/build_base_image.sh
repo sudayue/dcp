@@ -9,6 +9,7 @@
 # 用法:
 #   ./docker/scripts/build_base_image.sh              # 默认构建 + 导出
 #   ./docker/scripts/build_base_image.sh --no-cache   # 全量重新构建
+#   ./docker/scripts/build_base_image.sh --output /path/to/new-image.tar.gz
 #
 # 输出（docker/images/ 目录下）:
 #   dcp-build-base-20.04-amd64.tar.gz          # x86_64
@@ -42,7 +43,13 @@ CACHE_ARGS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --tag)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "错误：--tag 需要镜像标签" >&2; exit 2; }
             TAG="$2"
+            shift 2
+            ;;
+        --output)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "错误：--output 需要归档路径" >&2; exit 2; }
+            OUTPUT="$(realpath -m -- "$2")"
             shift 2
             ;;
         --no-cache)
@@ -60,9 +67,15 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# 在下载、缓存准备和镜像构建前拒绝占用；归档入口仍须复核后续竞争。
+[[ ! -e "${OUTPUT}" && ! -L "${OUTPUT}" ]] || {
+    echo "错误：输出归档已存在，请用 --output 指定新路径：${OUTPUT}" >&2
+    exit 1
+}
+
 echo "=== DCP 构建基础镜像 ==="
 echo "  镜像标签: ${TAG}"
-echo "  输出文件: dcp-build-base-20.04-${PKG_ARCH}.tar.gz"
+echo "  输出文件: ${OUTPUT}"
 echo "  架构:     ${ARCH} (${PKG_ARCH})"
 echo ""
 
@@ -144,13 +157,12 @@ docker images "${TAG}"
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- 导出 tar.gz ---"
-mkdir -p "$(dirname "${OUTPUT}")"
-docker save "${TAG}" | gzip > "${OUTPUT}"
+bash "${SCRIPT_DIR}/package.sh" "${TAG}" "${OUTPUT}"
 echo "  ${OUTPUT}"
 echo "  大小: $(du -h "${OUTPUT}" | cut -f1)"
 
 echo ""
 echo "=== 完成 ==="
-echo "离线机器上加载: gunzip -c dcp-build-base-20.04-${PKG_ARCH}.tar.gz | docker load"
+echo "离线机器上加载: gunzip -c '${OUTPUT}' | docker load"
 
 # 保留输入缓存归档，后续构建和离线交付可复用。

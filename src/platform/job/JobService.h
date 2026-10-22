@@ -32,6 +32,7 @@ using JobIdGenerator = std::function<std::string()>;
 /** @brief 完整根调用的拥有型输入；调用期限由接收边界建立，不随排队或重试刷新。 */
 struct RootInvocationRequest
 {
+    memory::MemoryLease inputMemory;
     std::string pluginId;
     PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
     std::string inputData;
@@ -92,7 +93,7 @@ public:
     /** @brief 预留输出与元数据后接纳拥有输入的任务；不重试执行，requestId 不表示幂等。
      * 精确合同的内部消费者使用此低层入口；公开根调用使用 InvokeRoot。
      */
-    JobStartResult StartJob(PreparedRootCall prepared);
+    JobStartResult StartJob(PreparedRootCall prepared, memory::MemoryLease inputMemory = {});
     /** @brief 只读观察 Job 生命周期与结果；执行进度仍由 Task 维护，不在查询时回写。 */
     std::optional<JobRecord> GetJob(const std::string& jobId) const;
     /** @brief 按取消、超时或停止原因终止整树，保留已终态；未知 Job 返回空，实际退出另行收敛。 */
@@ -116,7 +117,6 @@ public:
 
 private:
     class ResultWriter;
-    class AdmissionGuard;
     enum class State
     {
         kStopped,

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <bthread/mutex.h>
+#include <butil/memory/scope_guard.h>
 
 #include "NodeService.h"
 
@@ -28,7 +29,6 @@ struct NodeRegistration::Impl
 };
 NodeRegistrationResult NodeRegistration::Impl::Register(const NodeRegistrationRequest& request)
 {
-    NodeRegistrationResult result;
     if (!m_probeWorker || request.endpoint.empty() || request.instanceId.empty() || request.capacity == 0) {
         return {false, "Worker 注册参数无效"};
     }
@@ -38,40 +38,29 @@ NodeRegistrationResult NodeRegistration::Impl::Register(const NodeRegistrationRe
         ticket = ++m_registrationSeq;
         m_latestTicket[request.endpoint] = ticket;
     }
-    const auto discardTicket = [this, &request, ticket]() {
+    // 票号覆盖探测、诊断构造及目录提交；清理时只撤销本次登记，不删除后来者。
+    auto discardTicket = butil::MakeScopeGuard([this, &request, ticket]() {
         std::lock_guard<bthread::Mutex> registrationLock(m_registrationMutex);
         const auto ticketIterator = m_latestTicket.find(request.endpoint);
         if (ticketIterator != m_latestTicket.end() && ticketIterator->second == ticket) {
             m_latestTicket.erase(ticketIterator);
         }
-    };
+    });
 
     // Probe 必须在锁外执行，避免一个慢 Worker 阻塞其他 endpoint 的注册。
     NodeProbeResult probeResult;
     try {
         probeResult = m_probeWorker(request.endpoint);
     } catch (const std::exception& error) {
-        result.accepted = false;
-        result.message = "Worker Probe 异常：" + std::string(error.what());
-        discardTicket();
-        return result;
+        return {false, "Worker Probe 异常：" + std::string(error.what())};
     } catch (...) {
-        result.accepted = false;
-        result.message = "Worker Probe 发生未知异常";
-        discardTicket();
-        return result;
+        return {false, "Worker Probe 发生未知异常"};
     }
     if (!probeResult.succeeded) {
-        result.accepted = false;
-        result.message = probeResult.message.empty() ? "Worker Probe 失败" : probeResult.message;
-        discardTicket();
-        return result;
+        return {false, probeResult.message.empty() ? "Worker Probe 失败" : std::move(probeResult.message)};
     }
     if (probeResult.instanceId != request.instanceId || probeResult.capacity != request.capacity) {
-        result.accepted = false;
-        result.message = "Worker Probe 身份或 capacity 不匹配";
-        discardTicket();
-        return result;
+        return {false, "Worker Probe 身份或 capacity 不匹配"};
     }
 
     NodeRegistrationChange change;
@@ -83,12 +72,11 @@ NodeRegistrationResult NodeRegistration::Impl::Register(const NodeRegistrationRe
         }
         change = m_nodeService.CommitRegistration(request.endpoint, request.instanceId, request.capacity);
         m_latestTicket.erase(ticketIterator);
+        discardTicket.dismiss();
     }
     // 顺序投影与会话移除回调都在票号锁外；过时投影由单调 sequence 拒绝。
     m_nodeService.PublishRegistration(change);
-    result.accepted = change.result.accepted;
-    result.message = change.result.accepted ? "Worker 登记成功" : "Worker 实例登记失败";
-    return result;
+    return {change.result.accepted, change.result.accepted ? "Worker 登记成功" : "Worker 实例登记失败"};
 }
 
 NodeRegistration::NodeRegistration(NodeService& service, NodeProbeFunction probe)

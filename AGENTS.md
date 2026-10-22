@@ -70,7 +70,8 @@ Platform(combined) <--Claim/Activity/Report v13-- Plugin Process
   同一个 HTTP Server 普通注册 api/status 两个 default_method 入口，由 DCP 按原始 URL 分派 HTTP v4，
   不使用 REST 映射；请求头阶段按入口组接纳并安装渐进读取器，正文完整成功后才进入业务。
   已知正文长度在头阶段校验并预留，共享字节预算覆盖接收预留与 DCP 正文处理尾部；chunked 按实际增量申请。
-  框架解析上限由进程 max_body_size 控制，至少 512 MiB 以兼顾内部 RPC，不等同于 HTTP 的 64 MiB 应用上限；
+  框架解析上限由进程 max_body_size 控制，Platform 与插件进程统一设为 4 MiB；HTTP 应用正文上限同为 4 MiB，
+  两者职责独立，内部较大正文通过不超过框架上限的独立 Stream 消息分块传输；
   接收绝对期限从请求头进入 DCP 起算，读中超限、接收超时或停止断连且不提交部分正文；预算不是进程 RSS 硬上限。
   原始正文直接构建并移动交付，不增加业务正文解析、格式转换或重新序列化；下载租约保留到实际发送尾部。
 - Platform与Plugin宿主不互相链接实现；combined在同一PlatformApp装配正式控制/执行组件，本地直接派发。

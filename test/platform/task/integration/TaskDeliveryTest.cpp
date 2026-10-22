@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -37,6 +38,7 @@
 
 namespace dcp {
 namespace {
+constexpr std::size_t kParentResultLimitBytes = 64 * 1024;
 using namespace std::chrono_literals;
 
 class ChildWorker final : public node::v13::NodeExecutionService
@@ -316,8 +318,15 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     auto callerFiles = std::make_shared<storage::FileStore>(options);
     options.directory = directory / "worker";
     auto workerFiles = std::make_shared<storage::FileStore>(options);
-    TaskStream callerStreams({callerFiles});
-    TaskStream workerStreams({workerFiles});
+    // 每端普通正文预算为 1 MiB，另留关键传输额度，验证大正文确实经过文件接收与发送。
+    auto makeStreamOptions = [](const auto& files) {
+        TaskStreamOptions streamOptions{files};
+        streamOptions.memoryBudget =
+            std::make_shared<memory::MemoryBudget>(4 * payload::kChunkBytes, 3 * payload::kChunkBytes);
+        return streamOptions;
+    };
+    TaskStream callerStreams(makeStreamOptions(callerFiles));
+    TaskStream workerStreams(makeStreamOptions(workerFiles));
     ChildWorker worker(workerStreams);
     brpc::Server workerServer;
     ASSERT_EQ(workerServer.AddService(&worker, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
@@ -337,7 +346,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     ASSERT_TRUE(nodes.Start());
     ASSERT_TRUE(nodes.RegisterNode(endpoint, nodeId, 64).accepted);
     auto advertised = test::AdvertisePublication(definition);
-    advertised.enabledOperations.at(0).maxResultBytes = payload::kInlineBytes;
+    advertised.enabledOperations.at(0).maxResultBytes = kParentResultLimitBytes;
     advertised.enabledOperations.at(1) = worker.capability;
     ASSERT_TRUE(
         nodes.ApplyReleaseReport({{endpoint, nodeId}, {{pluginId, endpoint, "测试实例", advertised}}, 1}).accepted
@@ -418,7 +427,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
         }
         EXPECT_EQ(capability->maxResultBytes, 2 * payload::kChunkBytes);
         EXPECT_EQ(contract.request.maxResultSize, capability->maxResultBytes);
-        EXPECT_GT(contract.request.maxResultSize, payload::kInlineBytes);
+        EXPECT_GT(contract.request.maxResultSize, kParentResultLimitBytes);
         brpc::Controller controller;
         controller.set_timeout_ms(2000);
         if (!relay.Bind(controller)) {

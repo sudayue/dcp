@@ -17,7 +17,7 @@ struct NodeDirectoryOwner;
 class NodeReservation
 {
 public:
-    NodeReservation(NodeReservation&& other) noexcept;
+    NodeReservation(NodeReservation&&) noexcept = default;
     NodeReservation& operator=(NodeReservation&& other) noexcept;
     ~NodeReservation() noexcept;
 

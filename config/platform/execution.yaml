@@ -4,3 +4,6 @@ platform:
   projection_path: "data/platform_runtime_v14.db"
   rpc_endpoint: 127.0.0.1:8721
   control_endpoint: 127.0.0.1:8720
+  resources:
+    memory_max_bytes: 2147483648
+    managed_memory_bytes: 1073741824

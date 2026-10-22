@@ -13,6 +13,7 @@
 #include <utility>
 #include <variant>
 
+#include <butil/sys_byteorder.h>
 #include <nlohmann/json.hpp>
 
 #include "FastAcoustic.h"
@@ -60,20 +61,16 @@ plugin::InputSnapshotOptions MakeSnapshotOptions(const Configuration& configurat
 
 void WriteUint32LittleEndian(std::string& bytes, std::size_t offset, std::uint32_t value)
 {
-    for (std::size_t index = 0; index < sizeof(value); ++index) {
-        bytes[offset + index] = static_cast<char>(value & 0xffU);
-        value >>= 8U;
-    }
+    const auto littleEndian = butil::ByteSwapToLE32(value);
+    std::memcpy(bytes.data() + offset, &littleEndian, sizeof(littleEndian));
 }
 
 void WriteBinary64LittleEndian(std::string& bytes, std::size_t offset, double value)
 {
     std::uint64_t bits = 0;
     std::memcpy(&bits, &value, kScalarSize);
-    for (std::size_t index = 0; index < kScalarSize; ++index) {
-        bytes[offset + index] = static_cast<char>(bits & 0xffU);
-        bits >>= 8U;
-    }
+    const auto littleEndian = butil::ByteSwapToLE64(bits);
+    std::memcpy(bytes.data() + offset, &littleEndian, sizeof(littleEndian));
 }
 
 ExecutorOutcome EncodeResult(const FastAcousticLocalResult& result, std::size_t maxBytes)
@@ -107,7 +104,7 @@ ExecutorOutcome EncodeResult(const FastAcousticLocalResult& result, std::size_t 
 
 bool StopRequested(const PluginExecutionContext& context)
 {
-    return std::chrono::steady_clock::now() >= context.deadline || (context.stopRequested && context.stopRequested());
+    return std::chrono::steady_clock::now() >= context.deadline || context.StopRequested();
 }
 
 ExecutionCode StopCode(const PluginExecutionContext& context)
@@ -225,6 +222,7 @@ struct Timings
     double parseMs = 0;
     double solveMs = 0;
     double encodeMs = 0;
+    std::size_t inputBytes = request.Input().size();
     std::size_t resultBytes = 0;
     std::uint32_t requestedThreads = 1;
     std::uint32_t actualThreads = 0;
@@ -264,7 +262,7 @@ struct Timings
             "input_parse_ms=%.3f solve_ms=%.3f result_encode_ms=%.3f total_ms=%.3f "
             "input_bytes=%zu result_bytes=%zu requested_threads=%u actual_threads=%u",
             request.requestId.c_str(), context.taskId.c_str(), context.rootTaskId.c_str(), parseMs, solveMs, encodeMs,
-            ElapsedMs(started), request.inputData.size(), resultBytes, requestedThreads, actualThreads
+            ElapsedMs(started), inputBytes, resultBytes, requestedThreads, actualThreads
         );
     }
 };
@@ -294,7 +292,7 @@ FastAcousticPlugin::FastAcousticPlugin(Configuration configuration, std::string 
 
 FastAcousticPlugin::~FastAcousticPlugin() = default;
 
-bool FastAcousticPlugin::InitializeResources(const plugin::PluginExecutionConfig&, std::string& error)
+bool FastAcousticPlugin::InitializeResources(const plugin::PluginExecutionConfig& configuration, std::string& error)
 {
     error.clear();
     if (m_threadPool || m_snapshots) {
@@ -306,7 +304,9 @@ bool FastAcousticPlugin::InitializeResources(const plugin::PluginExecutionConfig
         return false;
     }
     m_threadPool = std::make_unique<ThreadPool>(m_configuration.solverThreads);
-    m_snapshots = std::make_unique<InputSnapshotWriter>(MakeSnapshotOptions(m_configuration));
+    auto snapshots = MakeSnapshotOptions(m_configuration);
+    snapshots.memoryBudget = configuration.memoryBudget;
+    m_snapshots = std::make_unique<InputSnapshotWriter>(snapshots);
     return true;
 }
 
@@ -331,15 +331,16 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
     if (StopRequested(context)) {
         return ExecutorOutcome::Failed(StopCode(context), "断面解析前已停止");
     }
-    const auto receivedBytes = request.inputData.capacity() + 1;
+    const auto receivedBytes = request.Input().capacity() + 1;
     if (receivedBytes >= kMaxWorkBytes) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "收到正文 capacity 耗尽工作额度");
     }
-    static_cast<void>(m_snapshots->TrySubmit(request.requestId, request.inputData, PayloadEncoding::kJson));
+    static_cast<void>(m_snapshots->TrySubmit(request.requestId, request.Input(), PayloadEncoding::kJson));
     try {
         timings.Start(Timings::Stage::kParse);
         const auto remainingWorkBytes = kMaxWorkBytes - receivedBytes;
-        auto parsed = ParseJsonInput(request.inputData, remainingWorkBytes, context);
+        auto parsed = ParseJsonInput(request.Input(), remainingWorkBytes, context);
+        request.ReleaseInput();
         auto& input = parsed.value;
         const auto publicationMaximum = std::min(context.maxResultSize, kMaxResultBytes);
         auto checkedGrid = CheckPublicInput(input, publicationMaximum);
@@ -388,13 +389,18 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
         if (result.NRz != grid.depthCount || result.NRr != grid.rangeCount) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "原核返回维度与请求不一致");
         }
+        const auto encodingCapacity = grid.resultBytes + 1;
+        const auto encodingEnvelope = parsed.reservedBytes + resultCapacity + encodingCapacity;
+        if (!context.ReduceWorkingMemoryTo(encodingEnvelope)) {
+            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "编码阶段剩余工作及结果超过执行预留");
+        }
         auto encoded = EncodeResult(result, publicationMaximum);
         if (!encoded.IsSucceeded()) {
             return encoded;
         }
         auto bytes = std::move(encoded).TakeResultData();
-        if (bytes.capacity() + 1 > remainingWorkBytes - parsed.reservedBytes - resultCapacity) {
-            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "最终编码 capacity 超过实际剩余工作额度");
+        if (bytes.capacity() + 1 > encodingCapacity) {
+            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "最终编码 capacity 超过编码阶段预留");
         }
         if (bytes.size() != grid.resultBytes) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "原核返回网格与请求不一致");

@@ -356,7 +356,7 @@ public:
                 request->outcome(), metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf
             );
             const auto* report = std::get_if<TaskReport>(&decoded);
-            if (!report || !receivedReport || !SameReport(receivedReport.value(), *report)) {
+            if (!report || !receivedReport || receivedReport.value() != *report) {
                 ++mismatchedReports;
                 changed.notify_all();
                 return;
@@ -485,23 +485,6 @@ private:
         bool tracked = false;
         std::function<void()> cancel;
     };
-    static bool SameReport(const TaskReport& left, const TaskReport& right)
-    {
-        if (left.value.index() != right.value.index() || left.message != right.message) {
-            return false;
-        }
-        if (const auto* delivered = std::get_if<TaskDelivered>(&left.value)) {
-            const auto& repeated = std::get<TaskDelivered>(right.value);
-            return delivered->encoding == repeated.encoding && delivered->size == repeated.size &&
-                   delivered->receipt.target == repeated.receipt.target &&
-                   delivered->receipt.operation == repeated.receipt.operation &&
-                   delivered->receipt.pluginInstanceId == repeated.receipt.pluginInstanceId;
-        }
-        const auto& failure = std::get<execution_contract::ExecutionFailure>(left.value);
-        const auto& repeated = std::get<execution_contract::ExecutionFailure>(right.value);
-        return failure.code == repeated.code && failure.fact == repeated.fact &&
-               failure.diagnostics == repeated.diagnostics && failure.externalCode == repeated.externalCode;
-    }
     std::uint64_t RemainingTimeout() const
     {
         const auto remaining =

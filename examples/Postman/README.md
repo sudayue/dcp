@@ -10,7 +10,7 @@ Windows 的 Postman 可连接 WSL 内的服务；若 `127.0.0.1` 无法访问，
 
 ## 1. 编译
 
-完整流程建议使用 Python 3.12+（安装测试使用较新的标准库接口）。
+完整流程需要 Python 3.10+，并包含 tarfile 安全解包补丁（3.10 系列至少 3.10.12）。
 构建工具还需要 CMake 3.16+、Ninja、GCC/G++ 9+、GNU make、Perl 5.10+ 和完整 C/C++ 开发工具链。
 Conan 固定为 2.29.1，默认由仓库受控源码包离线恢复依赖；Linux x86_64 缺少匹配 Conan 时的 wheels 回退需要 `python3 -m pip`。
 详见 [离线构建环境](../../.offline-env/README.md)。运行安装包不需要 Conan 或 CMake。
@@ -27,17 +27,20 @@ DCP_BUILD_JOBS=4 bash scripts/build.sh release
 ## 2. 先运行自动测试
 
 **在人工安装和启动服务之前执行**。安装端到端测试会在临时目录安装正式发布包、启动看门狗和实际程序，随后发起 HTTP 声学请求。
-测试要求本机默认端口 **8710 / 8720 / 8730** 空闲；已有安装服务占用时，应先通过其 `dcpctl` 停止，再运行测试。
+测试要求本机默认端口 **8710 / 8720 / 8730** 空闲；已有服务占用时可在独立网络命名空间中运行，保持现有服务运行。
+正式进程测试还需要独占的 cgroup v2 委派根；下面复用仓库入口创建临时测试子树，退出时仅回收该子树。
 临时安装不会代替后面的人工安装。
 
 ```bash
 cd "$DCP_REPO"
 
 # 推荐：当前 Release 构建目录的全部 CTest
-python3 scripts/run_tests.py release -- --parallel 1
+sudo python3 test/scripts/run_cgroup_tests.py --user "$(id -un)" -- \
+  python3 scripts/run_tests.py release -- --parallel 1
 
 # 如只需聚焦“打包 → 临时安装 → HTTP 请求 → 结果校验”，单独运行：
-python3 scripts/run_tests.py release --suite scripts \
+sudo python3 test/scripts/run_cgroup_tests.py --user "$(id -un)" -- \
+  python3 scripts/run_tests.py release --suite scripts \
   --regex '^dcp_scripts_component_packages_test$' -- --parallel 1
 ```
 
@@ -70,15 +73,20 @@ SHA-256 命令必须在归档所在目录执行，校验成功应显示 `OK`。
 
 ### 推荐：普通用户测试安装
 
-在刚才解包的目录执行，`$HOME/dcp-test` 应为本次测试的新安装目录。
+在刚才解包的目录执行，`--prefix` 指定安装父目录，实际安装根为其下的 `dcp/`。
+先由管理员准备独占、可写且提供 memory controller 的 cgroup v2 委派目录，并将其绝对路径设置为
+`DCP_CGROUP_ROOT`；具体前置条件见[部署说明](../../scripts/deploy/README.md#停止期限和退出政策)。
 安装器会立即启动看门狗、Platform 和默认声学实例，不需要再手动启动程序。
 
 ```bash
-bash install.sh --prefix "$HOME/dcp-test" --service-manager manual
+DCP_INSTALL_PARENT="$HOME/dcp-test"
+DCP_INSTALL_ROOT="$DCP_INSTALL_PARENT/dcp"
+bash install.sh --prefix "$DCP_INSTALL_PARENT" --service-manager manual \
+  --cgroup-root "${DCP_CGROUP_ROOT:?请先指定本次安装独占的 cgroup v2 委派根}"
 
-"$HOME/dcp-test/bin/dcpctl" status all --format=json
-"$HOME/dcp-test/bin/dcpctl" role show
-"$HOME/dcp-test/bin/dcpctl" plugin list
+"$DCP_INSTALL_ROOT/bin/dcpctl" status all --format=json
+"$DCP_INSTALL_ROOT/bin/dcpctl" role show
+"$DCP_INSTALL_ROOT/bin/dcpctl" plugin list
 ```
 
 预期角色为 `combined`，Platform 与 `acoustic_node01` 的实际运行状态为就绪，HTTP 地址为 `http://127.0.0.1:8710`。
@@ -153,7 +161,7 @@ Content-Type: application/json
 python3 -I -S "$DCP_REPO/examples/FastAcoustic/HttpClientMain.py" \
   --endpoint http://127.0.0.1:8710 \
   --input "$DCP_REPO/examples/FastAcoustic/Request.json" \
-  --output "$HOME/dcp-test/Result.btl" \
+  --output "$DCP_INSTALL_ROOT/Result.btl" \
   --timeout-ms 130000
 ```
 
@@ -165,13 +173,13 @@ python3 -I -S "$DCP_REPO/examples/FastAcoustic/HttpClientMain.py" \
 普通用户 manual 安装使用：
 
 ```bash
-"$HOME/dcp-test/bin/dcpctl" stop all
-"$HOME/dcp-test/bin/dcpctl" status all --format=json
+"$DCP_INSTALL_ROOT/bin/dcpctl" stop all
+"$DCP_INSTALL_ROOT/bin/dcpctl" status all --format=json
 
 # 下次继续使用：
-"$HOME/dcp-test/bin/dcpctl" start all
+"$DCP_INSTALL_ROOT/bin/dcpctl" start all
 ```
 
 `stop all` / `start all` 改变本次实际运行状态，不改变插件实例的持久启用意图。
-如果要停止 manual 看门狗本身及其受管进程，使用 `"$HOME/dcp-test/bin/dcpctl" watchdog stop`。
+如果要停止 manual 看门狗本身及其受管进程，使用 `"$DCP_INSTALL_ROOT/bin/dcpctl" watchdog stop`。
 systemd 安装对应使用 `sudo /opt/dcp/bin/dcpctl ...`。

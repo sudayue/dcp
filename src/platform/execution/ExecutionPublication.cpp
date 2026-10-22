@@ -96,6 +96,7 @@ std::shared_ptr<brpc::Channel> ExecutionPublication::CreateChannel(
     options.connect_timeout_ms = 1000;
     options.timeout_ms = 3000;
     options.max_retry = 0;
+    options.backup_request_ms = -1;
     if (channel->Init(endpoint.c_str(), &options) != 0) {
         return {};
     }
@@ -142,8 +143,6 @@ std::variant<TaskStreamContract, TaskReport> ExecutionPublication::OpenTask(
     }
     const auto handshakeTimeoutMs = static_cast<int>(std::min<std::int64_t>(remaining, 3000));
     controller.set_timeout_ms(handshakeTimeoutMs);
-    controller.set_max_retry(0);
-    controller.set_backup_request_ms(-1);
     const bool streamBound = relay.Bind(controller);
     if (!streamBound || !m_ready.load(std::memory_order_acquire)) {
         return reject(ExecutionCode::kNotDispatched, "任务已取消、关闭或已交付");

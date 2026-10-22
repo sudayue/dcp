@@ -1,4 +1,4 @@
-/** @brief Job 最终结果使用本地 FileStore；TTL 与 Job 状态由 JobRegistry 维护。 */
+/** @brief Job 最终结果使用本地 FileStore；绝对 UTC 留存期限由结果索引维护，任务表不跨重启恢复。 */
 #ifndef DCP_PLATFORM_JOB_JOB_RESULT_STORE_H
 #define DCP_PLATFORM_JOB_JOB_RESULT_STORE_H
 

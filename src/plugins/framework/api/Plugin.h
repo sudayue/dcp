@@ -7,9 +7,10 @@
 
 #include "PluginExecutionConfig.h"
 #include "PluginExecutionContext.h"
+#include "PluginExecutionRequest.h"
 
 namespace dcp::plugin {
-using ExecutionRequest = execution_contract::ExecutionRequest;
+using ExecutionRequest = PluginExecutionRequest;
 /** @brief 一代插件实体，集中拥有发布属性、业务实现及作者资源。
  * 派生类构造只建立安全属性；后台资源由 InitializeResources 创建，失败也须允许按期限排空。
  * 运行机制与本实体共享生命周期，业务返回、完成通知和资源排空分别确认。

@@ -45,8 +45,6 @@ HttpCallResult HttpClient::Request(
 )
 {
     brpc::Controller controller;
-    controller.set_max_retry(0);
-    controller.set_backup_request_ms(-1);
     controller.http_request().set_method(method);
     controller.http_request().uri() = path;
     if (!contentType.empty()) {

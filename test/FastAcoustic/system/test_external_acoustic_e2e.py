@@ -9,12 +9,15 @@ from pathlib import Path
 import signal
 import sqlite3
 import subprocess
+import sys
 import time
 
 from test_fast_acoustic_http import ROOT, ports, request, checked, decode_field
+from cgroup_process import ProcessBoundaries, kTestLimits
 
 
 def run(args):
+    boundaries = ProcessBoundaries()
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
     platform, plugin, client, reference = (getattr(args, name).resolve()
@@ -34,18 +37,23 @@ def run(args):
     checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register",
              "--database", database, "--descriptor", descriptor], root)
     verify_config = root / "verify.yaml"
-    verify_config.write_text(json.dumps({"plugin_db": str(database)}), encoding="utf-8")
+    verify_config.write_text(json.dumps({**kTestLimits, "plugin_db": str(database)}), encoding="utf-8")
     assert json.loads(checked([plugin, "--verify", f"--config={verify_config}"], root))["valid"]
     processes, logs, evidence = [], [], []
 
     def start(name, executable, config):
+        if executable == platform:
+            config["platform"]["resources"] = dict(kTestLimits)
+        else:
+            config.update(kTestLimits)
         work = root / name
         work.mkdir()
         path = work / "config.json"
         path.write_text(json.dumps(config))
         log = (work / "process.log").open("w")
         logs.append(log)
-        processes.append(subprocess.Popen([str(executable), f"--config={path}"], cwd=work, stdout=log, stderr=log))
+        processes.append(subprocess.Popen(boundaries.command([str(executable), f"--config={path}"]),
+                                          cwd=work, stdout=log, stderr=log))
 
     def wait_ready(predicate):
         deadline = time.monotonic() + 20
@@ -132,6 +140,7 @@ def run(args):
                     process.wait()
         for log in logs:
             log.close()
+        boundaries.close()
     assert all(process.returncode == 0 for process in processes), "真实进程未正常排空退出"
     summary = {"topology": args.topology, "real_platform": True, "real_acoustic": True,
                "external_entry_stub": True, "cases": evidence, "processes_exit_zero": True}

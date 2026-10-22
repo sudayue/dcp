@@ -89,18 +89,24 @@ CallSummary PluginCaller::Call(
         return MakeCall(operation, std::get<std::string>(std::move(parameters)));
     };
     const auto consume = [&](std::size_t index, execution_contract::ExecutionOutcome& outcome) {
+        const bool childMayContinue = outcome.ExecutionMayContinue();
         if (outcome.IsSucceeded()) {
             summary[index] = std::get<execution_contract::ExecutionSuccess>(outcome.value).receipt;
         } else {
-            summary[index] = PluginExecutionContext::Failure(outcome);
+            summary[index] = PluginExecutionContext::SummarizeFailure(outcome);
         }
         try {
             if (auto failure = consumeResult(index, std::move(outcome))) {
+                failure->executionMayContinue = failure->executionMayContinue || childMayContinue;
                 summary[index] = std::move(*failure);
             }
         } catch (const std::exception& error) {
             summary[index] = CallFailure{
-                execution_contract::ExecutionCode::kExecutionFailed, "结果消费异常：" + std::string(error.what()), {}
+                execution_contract::ExecutionCode::kExecutionFailed,
+                "结果消费异常：" + std::string(error.what()),
+                {},
+                std::nullopt,
+                childMayContinue
             };
         }
         return std::holds_alternative<execution_contract::ExecutionReceipt>(summary[index]);
@@ -117,7 +123,7 @@ CallSummary PluginCaller::Call(
     return summary;
 }
 
-CallFailure PluginExecutionContext::Failure(const execution_contract::ExecutionOutcome& outcome)
+CallFailure PluginExecutionContext::SummarizeFailure(const execution_contract::ExecutionOutcome& outcome)
 {
     const auto& failure = std::get<ExecutionFailure>(outcome.value);
     return {failure.code, outcome.message, failure.diagnostics, failure.externalCode, outcome.ExecutionMayContinue()};
@@ -160,6 +166,11 @@ void PluginExecutionContext::ReportProgress(WorkflowProgress progress) const
     if (m_progress) {
         m_progress(std::move(progress));
     }
+}
+
+bool PluginExecutionContext::ReduceWorkingMemoryTo(std::size_t bytes) const
+{
+    return !m_reduceWorkingMemory || m_reduceWorkingMemory(bytes);
 }
 
 }  // namespace dcp::plugin

@@ -99,13 +99,14 @@ private:
             if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.value)) {
                 outcome = {*failure, std::move(candidate.message)};
             } else {
-                auto& result = std::get<ExecutorSuccess>(candidate.value).result;
+                auto& success = std::get<ExecutorSuccess>(candidate.value);
                 execution_contract::ExecutionReceipt receipt{
                     assignment.selection.release, assignment.selection.operation, assignment.binding.pluginInstanceId
                 };
                 outcome = {
                     TaskSuccess{
-                        operation.operation.outputEncoding, payload::Payload(std::move(result)), std::move(receipt)
+                        operation.operation.outputEncoding,
+                        payload::Payload(std::move(success.result), std::move(success.memory)), std::move(receipt)
                     },
                     std::move(candidate.message)
                 };
@@ -172,6 +173,9 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
         mechanism.maxQueued = execution.maxQueuedTasks;
         mechanism.maxQueuedSize = execution.maxQueuedInputBytes;
         mechanism.allowedThreads = execution.allowedThreads;
+        mechanism.memoryBudget = execution.memoryBudget;
+        mechanism.workingMemoryBytes = execution.workingMemoryBytes;
+        mechanism.workingMemoryIncludesInputAndResult = execution.workingMemoryIncludesInputAndResult;
         mechanism.executionTimeout = execution.executionTimeout;
         mechanism.shutdownTimeout = execution.shutdownTimeout;
         mechanism.shutdown = m_options.shutdown;
@@ -262,8 +266,7 @@ std::optional<ExecutorOutcome> PluginRuntime::PrepareRequest(
             return ExecutorOutcome::Rejected(ExecutionCode::kInstanceMismatch, "Plugin 执行实例失配");
         }
         const auto& target = assignment.selection.release;
-        if (target.pluginId != m_plugin->Contract().release.pluginId ||
-            target.version != m_plugin->Contract().release.version) {
+        if (target != m_plugin->Contract().release) {
             return ExecutorOutcome::Rejected(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
         }
         const auto& selected = assignment.selection;

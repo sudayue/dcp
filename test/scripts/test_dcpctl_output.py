@@ -288,6 +288,19 @@ class OutputContractTest(unittest.TestCase):
         self.assertNotIn("（本机）", output)
         self.assertIn("node-instance", output)
 
+    def test_combined_never_infers_local_identity_from_matching_missing_values(self):
+        for identity in (None, ""):
+            with self.subTest(identity=identity):
+                result = copy.deepcopy(self.status)
+                result["runtime"] = copy.deepcopy(self.projection)
+                result["runtime"]["meta"]["owner_instance_id"] = identity
+                for row in result["runtime"]["nodes"]:
+                    row["worker_instance_id"] = identity
+                original = copy.deepcopy(result)
+                _, output, _, _ = self.invoke(["status"], result)
+                self.assertNotIn("（本机）", output)
+                self.assertEqual(result, original)
+
     def test_current_node_uses_supervisor_then_configuration_and_never_assumes_snapshot_role(self):
         result = copy.deepcopy(self.status)
         result["runtime"] = copy.deepcopy(self.projection)

@@ -14,6 +14,8 @@
 #include <utility>
 #include <variant>
 
+#include <butil/memory/scope_guard.h>
+
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "node/NodeService.h"
@@ -117,31 +119,6 @@ private:
     bool m_accepting = false;
 };
 
-/** @brief Pending 预留仅在队列接纳后提交；借用 jobId 的生命周期覆盖守卫。 */
-class JobService::AdmissionGuard
-{
-public:
-    AdmissionGuard(JobRegistry& registry, const std::string& jobId) noexcept
-        : m_registry(registry)
-        , m_jobId(jobId)
-    {
-    }
-    ~AdmissionGuard()
-    {
-        if (!m_committed) {
-            m_registry.RemovePendingJob(m_jobId);
-        }
-    }
-    AdmissionGuard(const AdmissionGuard&) = delete;
-    AdmissionGuard& operator=(const AdmissionGuard&) = delete;
-    void Commit() noexcept { m_committed = true; }
-
-private:
-    JobRegistry& m_registry;
-    const std::string& m_jobId;
-    bool m_committed = false;
-};
-
 JobService::JobService(
     JobRegistry& jobs, TaskCoordinator& coordinator, NodeService& nodes, JobServiceOptions options,
     JobIdGenerator idGenerator
@@ -212,7 +189,7 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
                 RootInvocationFailureCode::kCancelled, "根调用已断连或正在停止，未接纳计算", {}, JobFailureStage::kNone
             };
         }
-        auto started = StartJob(std::move(prepared));
+        auto started = StartJob(std::move(prepared), std::move(request.inputMemory));
         jobId = std::move(started.jobId);
         // StartJob 已接管正文，或已销毁拒绝接纳的正文；通知不延后到等待完成。
         if (request.inputTransferred) {
@@ -300,7 +277,7 @@ std::optional<JobRecord> JobService::CancelJob(const std::string& jobId, Executi
     return m_jobRegistry.FindJob(jobId);
 }
 
-JobStartResult JobService::StartJob(PreparedRootCall prepared)
+JobStartResult JobService::StartJob(PreparedRootCall prepared, memory::MemoryLease inputMemory)
 {
     const auto deadline = prepared.deadline;
     if (prepared.inputData.size() > m_options.maxPayloadSize || deadline <= JobTimePoint::clock::now()) {
@@ -311,6 +288,24 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
         if (m_state != State::kRunning) {
             return {JobStartCode::kUnavailable, "Job 服务尚未启动或正在停止", {}};
         }
+    }
+    if (m_options.memoryBudget && inputMemory &&
+        (!m_options.memoryBudget->Owns(inputMemory) || inputMemory.Size() < prepared.inputData.capacity() + 1)) {
+        return {JobStartCode::kInvalidArgument, "根输入租约必须属于当前进程预算并覆盖正文容量", {}};
+    }
+    if (m_options.memoryBudget && !inputMemory) {
+        auto acquired = m_options.memoryBudget->TryAcquire(prepared.inputData.capacity() + 1);
+        if (!acquired) {
+            return {JobStartCode::kUnavailable, "进程受管内存不足，根任务未接纳", {}};
+        }
+        inputMemory = std::move(*acquired);
+    }
+    const auto inputSize = prepared.inputData.size();
+    std::shared_ptr<payload::Payload> pendingInput;
+    try {
+        pendingInput = std::make_shared<payload::Payload>(std::move(prepared.inputData), std::move(inputMemory));
+    } catch (...) {
+        return {JobStartCode::kInternalError, "无法建立根输入所有权", {}};
     }
     constexpr std::size_t kMaxIdAttempts = 3;
     for (std::size_t attempt = 0; attempt < kMaxIdAttempts; ++attempt) {
@@ -330,12 +325,11 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
             }
             return {code, failure->message, {}};
         }
-        AdmissionGuard pendingAdmission(m_jobRegistry, jobId);
+        // jobId 覆盖守卫寿命；仅在队列接纳后取消回滚，其他退出释放 Pending 及结果预留。
+        auto pendingAdmission = butil::MakeScopeGuard([&] { m_jobRegistry.RemovePendingJob(jobId); });
         {
             try {
-                const RootTaskAdmission admission{
-                    prepared.requestId, prepared.selected, prepared.deadline, prepared.inputData.size()
-                };
+                const RootTaskAdmission admission{prepared.requestId, prepared.selected, prepared.deadline, inputSize};
                 if (auto failure = m_coordinator.AdmitRoot(jobId, admission)) {
                     return {
                         failure->Code() == ExecutionCode::kNotFound ? JobStartCode::kNotFound
@@ -349,11 +343,9 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
                 return {JobStartCode::kInternalError, "无法冻结根任务树", {}};
             }
         }
-        const auto inputSize = prepared.inputData.size();
         bool accepted = false;
         try {
-            auto pendingInput = std::make_shared<payload::Payload>(std::move(prepared.inputData));
-            JobExecutor::TaskStart startTask = [this, jobId, pending = std::move(pendingInput)](TaskDone done) mutable {
+            JobExecutor::TaskStart startTask = [this, jobId, pending = pendingInput](TaskDone done) mutable {
                 // 一个完成对象同时覆盖结果写入与实际执行回调尾部。只共享对象，
                 // 不复制函数，也不因逻辑终态已写入而提前释放 JobExecutor 的在途凭证。
                 auto completion = std::make_shared<const TaskDone>(std::move(done));
@@ -375,7 +367,8 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
                 m_coordinator.FinishRoot(jobId);
             };
             accepted = m_executor.TrySubmit(
-                std::move(startTask), std::move(completeTask), std::move(cancelPendingTask), inputSize, jobId
+                {std::move(startTask), std::move(completeTask), std::move(cancelPendingTask), inputSize, jobId,
+                 std::move(pendingInput)}
             );
         } catch (...) {
             m_coordinator.FinishRoot(jobId);
@@ -385,7 +378,7 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
             m_coordinator.FinishRoot(jobId);
             return {JobStartCode::kUnavailable, "Job 队列数量或字节容量已满，任务未接纳", {}};
         }
-        pendingAdmission.Commit();
+        pendingAdmission.dismiss();
         return {JobStartCode::kOk, "Job 已接纳", jobId};
     }
     return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}};

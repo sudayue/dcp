@@ -108,9 +108,18 @@ bool InputSnapshotWriter::TrySubmit(
             WARNLOG("跳过异步正文快照：request_id=%s 队列关闭或额度不足", requestId.c_str());
             return false;
         }
-        Snapshot snapshot{requestId, inputData, encoding, 0, ++m_sequence};
+        // 快照是可选复制；先取得进程余量，失败不分配正文，也不等待活动任务退额。
+        auto memory = m_configuration.memoryBudget ? m_configuration.memoryBudget->TryAcquire(required)
+                                                   : std::optional<memory::MemoryLease>{};
+        if (m_configuration.memoryBudget && !memory) {
+            return false;
+        }
+        Snapshot snapshot{
+            memory ? std::move(*memory) : memory::MemoryLease{}, requestId, inputData, encoding, 0, ++m_sequence
+        };
         snapshot.reservedBytes = snapshot.inputData.capacity() + snapshot.requestId.capacity() + 2 + kSnapshotOverhead;
-        if (snapshot.reservedBytes > limit - m_retainedBytes) {
+        if (snapshot.reservedBytes > limit - m_retainedBytes ||
+            (snapshot.memory && !snapshot.memory.Resize(snapshot.reservedBytes))) {
             lock.unlock();
             WARNLOG("跳过异步正文快照：request_id=%s 实际 capacity 超过队列额度", requestId.c_str());
             return false;
@@ -247,10 +256,9 @@ void InputSnapshotWriter::PrepareDirectory(std::size_t incomingBytes)
 void InputSnapshotWriter::Write(const Snapshot& snapshot)
 {
     PrepareDirectory(snapshot.inputData.size());
-    crypto::Sha256 digest;
-    digest.Update(snapshot.requestId.data(), snapshot.requestId.size());
+    const auto digest = crypto::Sha256::Calculate(snapshot.requestId);
     const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto stem = std::string(kSnapshotPrefix) + digest.Finish() + "-" + std::to_string(timestamp) + "-" +
+    const auto stem = std::string(kSnapshotPrefix) + digest + "-" + std::to_string(timestamp) + "-" +
                       std::to_string(snapshot.sequence);
     const auto finalPath = m_configuration.directory / (stem + std::string(SnapshotExtension(snapshot.encoding)));
     const auto temporaryPath = m_configuration.directory / (stem + ".tmp");

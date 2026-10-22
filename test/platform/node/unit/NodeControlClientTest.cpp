@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <mutex>
@@ -31,9 +32,63 @@
 #include "node_control_v13.pb.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/ScopeExit.h"
+#include "transport/ExecutionCodec.h"
 
 namespace dcp {
 namespace {
+
+PluginInstanceAdvertisement WireSizedInstance(std::size_t targetSize)
+{
+    PluginInstanceAdvertisement candidate;
+    const std::size_t operationCount = targetSize < 1024 ? 1 : 64;
+    for (std::size_t nameBytes = 4; nameBytes <= kMaxPluginOperationNameBytes; ++nameBytes) {
+        PluginAdvertisement descriptor;
+        descriptor.contract.release = {"p", "1"};
+        descriptor.publishedLimits = {1, 0, 0, 1, 1};
+        for (std::size_t index = 0; index < operationCount; ++index) {
+            auto name = "op." + std::to_string(index);
+            if (name.size() < nameBytes) {
+                name.append(nameBytes - name.size(), 'x');
+            }
+            descriptor.contract.operations.push_back({std::move(name), PayloadEncoding::kJson, PayloadEncoding::kJson});
+        }
+        auto instance = test::AdvertisePlugin(std::move(descriptor), "11111111-1111-4111-8111-111111111111");
+        instance.instanceName = "i";
+        common::v13::PluginInstanceAdvertisement encoded;
+        protocol::v13::WriteInstanceAdvertisement(instance, &encoded);
+        if (encoded.ByteSizeLong() > targetSize) {
+            break;
+        }
+        candidate = std::move(instance);
+    }
+    // 一个额外展示字符覆盖长度前缀变化跳过的单字节，所有字段仍满足正式元数据上限。
+    for (std::size_t instanceNameBytes : {1, 2}) {
+        candidate.instanceName.assign(instanceNameBytes, 'i');
+        for (std::size_t displayBytes = 0; displayBytes <= kMaxPluginDisplayNameBytes; ++displayBytes) {
+            candidate.advertisement.displayName.assign(displayBytes, 'x');
+            common::v13::PluginInstanceAdvertisement encoded;
+            protocol::v13::WriteInstanceAdvertisement(candidate, &encoded);
+            if (encoded.ByteSizeLong() == targetSize) {
+                return candidate;
+            }
+        }
+    }
+    throw std::logic_error("测试无法构造指定编码长度的有效实例广告");
+}
+
+node::v13::ReportPluginsChunkRequest CompleteWireRequest(const NodePluginReport& report)
+{
+    node::v13::ReportPluginsChunkRequest request;
+    request.set_endpoint(report.session.endpoint);
+    request.set_instance_id(report.session.instanceId);
+    request.set_report_sequence(report.reportSequence);
+    request.set_total_plugins(static_cast<std::uint32_t>(report.instances.size()));
+    request.set_finish(true);
+    for (const auto& instance : report.instances) {
+        protocol::v13::WriteInstanceAdvertisement(instance, request.add_plugins());
+    }
+    return request;
+}
 
 bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds timeout = std::chrono::seconds(2))
 {
@@ -92,8 +147,13 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             ++m_pluginReportCalls;
-            EXPECT_GT(request->report_sequence(), m_lastReportSequence);
+            if (request->offset() == 0) {
+                EXPECT_GT(request->report_sequence(), m_lastReportSequence);
+            } else {
+                EXPECT_EQ(request->report_sequence(), m_lastReportSequence);
+            }
             m_lastReportSequence = request->report_sequence();
+            m_reportChunks.push_back(*request);
             m_reportTimes.push_back(std::chrono::steady_clock::now());
             m_lastPluginCount = request->plugins_size();
             m_lastProfiles.assign(request->plugins().begin(), request->plugins().end());
@@ -204,6 +264,11 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_lastProfiles;
     }
+    std::vector<node::v13::ReportPluginsChunkRequest> ReportChunks() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_reportChunks;
+    }
 
     bool m_acceptRegister = true;
 
@@ -214,6 +279,7 @@ private:
     bool m_blockRegister = false;
     std::string m_controlInstanceId = "11111111-1111-4111-8111-111111111111";
     std::vector<common::v13::PluginInstanceAdvertisement> m_lastProfiles;
+    std::vector<node::v13::ReportPluginsChunkRequest> m_reportChunks;
     bool m_registered = true;
     bool m_rejectReports = false;
     int m_registerCalls = 0;
@@ -282,6 +348,115 @@ TEST_F(NodeControlClientTest, RegistersAndReportsEmptyProjection)
     EXPECT_GE(m_master.PluginReportCalls(), 1);
     EXPECT_EQ(0, m_master.LastPluginCount());
     session.Stop();
+}
+
+TEST_F(NodeControlClientTest, SingleItemLengthPrefixesPreserve127And128ByteMessages)
+{
+    NodeControlClient client(Options());
+    const auto ports = client.Ports();
+    NodePluginReport report;
+    report.session = SessionOptions().session;
+    report.reportSequence = 1;
+    report.instances = {WireSizedInstance(127), WireSizedInstance(128)};
+    ASSERT_TRUE(ports.registerNode(report.session, 4));
+    ASSERT_TRUE(ports.report(report));
+    const auto chunks = m_master.ReportChunks();
+    ASSERT_EQ(chunks.size(), 1U);
+    ASSERT_EQ(chunks.front().plugins_size(), 2);
+    EXPECT_EQ(chunks.front().plugins(0).ByteSizeLong(), 127U);
+    EXPECT_EQ(chunks.front().plugins(1).ByteSizeLong(), 128U);
+    EXPECT_EQ(chunks.front().SerializeAsString(), CompleteWireRequest(report).SerializeAsString());
+}
+
+TEST_F(NodeControlClientTest, ExactChunkLimitAndTerminalFlagSplitPreserveAllInstances)
+{
+    auto options = Options();
+    options.rpcTimeout = 5000;
+    NodeControlClient client(options);
+    const auto ports = client.Ports();
+    NodePluginReport report;
+    report.session = SessionOptions().session;
+    ASSERT_TRUE(ports.registerNode(report.session, 4));
+    const auto prototype = WireSizedInstance(kNodeReportChunkBytes / 128 - 4);
+    for (std::size_t noFinishGap : {2, 1}) {
+        SCOPED_TRACE(noFinishGap);
+        ++report.reportSequence;
+        report.instances.assign(128, prototype);
+        auto expected = CompleteWireRequest(report);
+        expected.set_finish(false);
+        ASSERT_LT(expected.ByteSizeLong(), kNodeReportChunkBytes - noFinishGap);
+        const auto growth = kNodeReportChunkBytes - noFinishGap - expected.ByteSizeLong();
+        const auto lastSize = expected.plugins(127).ByteSizeLong() + growth;
+        report.instances.back() = WireSizedInstance(lastSize);
+        for (std::size_t index = 0; index < report.instances.size(); ++index) {
+            report.instances[index].instanceId = GenerateUuidV4();
+            report.instances[index].rpcEndpoint = "127.0.0.1:" + std::to_string(20000 + index);
+        }
+        expected = CompleteWireRequest(report);
+        ASSERT_EQ(expected.ByteSizeLong(), kNodeReportChunkBytes + 2 - noFinishGap);
+        const auto previousChunks = m_master.ReportChunks().size();
+        ASSERT_TRUE(ports.report(report));
+        const auto chunks = m_master.ReportChunks();
+        const auto newChunks = chunks.size() - previousChunks;
+        ASSERT_EQ(newChunks, noFinishGap == 2 ? 1U : 2U);
+        const auto& first = chunks[previousChunks];
+        EXPECT_EQ(first.offset(), 0U);
+        if (noFinishGap == 2) {
+            EXPECT_EQ(first.ByteSizeLong(), kNodeReportChunkBytes);
+        } else {
+            EXPECT_EQ(first.plugins_size(), 127);
+            EXPECT_FALSE(first.finish());
+            EXPECT_EQ(chunks.back().offset(), 127U);
+        }
+        std::size_t index = 0;
+        for (std::size_t chunk = previousChunks; chunk < chunks.size(); ++chunk) {
+            EXPECT_LE(chunks[chunk].ByteSizeLong(), kNodeReportChunkBytes);
+            for (const auto& instance : chunks[chunk].plugins()) {
+                EXPECT_EQ(instance.SerializeAsString(), expected.plugins(static_cast<int>(index)).SerializeAsString());
+                ++index;
+            }
+        }
+        EXPECT_EQ(index, report.instances.size());
+        EXPECT_TRUE(chunks.back().finish());
+    }
+}
+
+TEST_F(NodeControlClientTest, Offset128UsesItsActualHeaderLength)
+{
+    auto options = Options();
+    options.rpcTimeout = 5000;
+    NodeControlClient client(options);
+    const auto ports = client.Ports();
+    NodePluginReport report;
+    report.session = SessionOptions().session;
+    report.reportSequence = 1;
+    report.instances.assign(128, WireSizedInstance(kNodeReportChunkBytes / 128 - 4));
+    auto firstChunk = CompleteWireRequest(report);
+    firstChunk.set_total_plugins(256);
+    firstChunk.set_finish(false);
+    ASSERT_LT(firstChunk.ByteSizeLong(), kNodeReportChunkBytes);
+    const auto growth = kNodeReportChunkBytes - firstChunk.ByteSizeLong();
+    report.instances.back() = WireSizedInstance(firstChunk.plugins(127).ByteSizeLong() + growth);
+    const auto repeated = report.instances;
+    report.instances.insert(report.instances.end(), repeated.begin(), repeated.end());
+    for (std::size_t index = 0; index < report.instances.size(); ++index) {
+        report.instances[index].instanceId = GenerateUuidV4();
+        report.instances[index].rpcEndpoint = "127.0.0.1:" + std::to_string(20000 + index);
+    }
+    ASSERT_TRUE(ports.registerNode(report.session, 4));
+    ASSERT_TRUE(ports.report(report));
+    const auto chunks = m_master.ReportChunks();
+    ASSERT_EQ(chunks.size(), 3U);
+    EXPECT_EQ(chunks.front().plugins_size(), 128);
+    EXPECT_EQ(chunks.front().ByteSizeLong(), kNodeReportChunkBytes);
+    EXPECT_FALSE(chunks.front().finish());
+    EXPECT_EQ(chunks[1].offset(), 128U);
+    EXPECT_EQ(chunks[1].plugins_size(), 127);
+    EXPECT_FALSE(chunks[1].finish());
+    EXPECT_EQ(chunks.back().offset(), 255U);
+    EXPECT_EQ(chunks.back().plugins_size(), 1);
+    EXPECT_TRUE(chunks.back().finish());
+    EXPECT_LE(chunks.back().ByteSizeLong(), kNodeReportChunkBytes);
 }
 
 TEST_F(NodeControlClientTest, PluginChangeTriggersFullReport)

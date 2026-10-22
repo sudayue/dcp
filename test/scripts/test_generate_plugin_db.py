@@ -351,6 +351,7 @@ class PluginRegistryTest(unittest.TestCase):
         installed = self.directory / "installed"
         for relative in ("cmake/DcpBuildMetadata.json.in", "cmake/InstallComponentRuntime.cmake.in",
                          "cmake/InstallSqliteCli.cmake.in", "scripts/deploy/plugin_registry.py",
+                         "scripts/deploy/resource_control.py",
                          "resources/db/plugin_catalog.sql", "resources/db/plugin_schema.sql",
                          "src/contracts/protocol/execution_types.proto"):
             destination = source / relative

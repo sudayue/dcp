@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <ctime>
 #include <mutex>
 #include <stdexcept>
 #include <type_traits>
@@ -13,6 +12,7 @@
 
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
+#include <butil/time.h>
 
 #include "TaskTree.h"
 #include "contracts/ExecutionState.h"
@@ -57,19 +57,6 @@ void DeliverRoot(TaskDone done, ExecutionOutcome failure) noexcept
             std::get<execution_contract::ExecutionFailure>(std::move(failure.value)), std::move(failure.message)
         }
     );
-}
-}  // namespace
-
-namespace {
-timespec WallDeadline(TaskTimePoint deadline)
-{
-    const auto remaining = std::max(deadline - TaskTimePoint::clock::now(), TaskTimePoint::duration::zero());
-    const auto due = std::chrono::system_clock::now() + remaining;
-    const auto seconds = std::chrono::time_point_cast<std::chrono::seconds>(due);
-    return {
-        static_cast<time_t>(seconds.time_since_epoch().count()),
-        static_cast<long>(std::chrono::duration_cast<std::chrono::nanoseconds>(due - seconds).count())
-    };
 }
 }  // namespace
 
@@ -577,10 +564,12 @@ bool TaskCoordinator::WaitDrainedUntil(TaskTimePoint deadline)
 {
     std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
     while (!m_impl->roots.empty() || m_impl->preparingChildren != 0) {
-        if (TaskTimePoint::clock::now() >= deadline) {
+        const auto now = TaskTimePoint::clock::now();
+        if (now >= deadline) {
             return false;
         }
-        m_impl->condition.wait_until(lock, WallDeadline(deadline));
+        const auto remainingNs = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count();
+        m_impl->condition.wait_until(lock, butil::nanoseconds_from_now(remainingNs));
     }
     return true;
 }

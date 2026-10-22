@@ -38,6 +38,7 @@
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
 namespace {
+constexpr std::size_t kSampleBytes = 64 * 1024;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 using execution_contract::PayloadEncoding;
@@ -61,6 +62,8 @@ test::PluginAuthorizationTestNode& AuthorizationNode()
 PluginProcessOptions Options()
 {
     PluginProcessOptions options;
+    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    options.managedMemoryBytes = 1536ULL * 1024 * 1024;
     options.platformEndpoint = AuthorizationNode().Endpoint();
     options.listenEndpoint = FreeEndpoint();
     options.advertiseEndpoint = options.listenEndpoint;
@@ -113,7 +116,7 @@ public:
                 m_gate->observeApp();
             }
         }
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.inputData);
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.Input());
     }
 
 private:
@@ -602,7 +605,7 @@ public:
     {
         m_execution->entered.set_value();
         m_execution->release.wait();
-        return ExecutorOutcome::Succeeded(request.inputData);
+        return ExecutorOutcome::Succeeded(request.Input());
     }
 
 private:
@@ -957,7 +960,7 @@ private:
 TEST(PluginHostLifecycleTest, SharedCacheAcceptsChildResultLargerThanParentOperationLimits)
 {
     const auto directory = std::filesystem::temp_directory_path() / ("dcp-host-child-cache-" + GenerateUuidV4());
-    const std::string childBytes(payload::kInlineBytes + 1, 'x');
+    const std::string childBytes(kSampleBytes + 1, 'x');
     storage::FileStoreOptions sourceFiles;
     sourceFiles.directory = directory / "source";
     sourceFiles.minFreeSize = 0;

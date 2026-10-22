@@ -6,7 +6,6 @@
 #ifndef DCP_PLATFORM_NODE_NODE_PROBE_CLIENT_H
 #define DCP_PLATFORM_NODE_NODE_PROBE_CLIENT_H
 
-#include <cstdint>
 #include <string>
 
 #include "NodeTypes.h"
@@ -27,7 +26,7 @@ class NodeProbeClient final
 public:
     explicit NodeProbeClient(NodeProbeClientOptions options = {});
 
-    /** @brief 校验 v13 版本、实际 UUID 与容量；每次探测禁用自动重试。 */
+    /** @brief 调用 v13 Probe 并校验实际 UUID 与容量；每次探测禁用自动重试。 */
     NodeProbeResult Probe(const std::string& endpoint) const;
 
 private:

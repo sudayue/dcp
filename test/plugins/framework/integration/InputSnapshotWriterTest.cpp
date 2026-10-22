@@ -171,6 +171,28 @@ TEST(InputSnapshotWriterTest, WritesOriginalBytesWithSafeFilenameAndStopsIdempot
     EXPECT_EQ(written, 1);
 }
 
+TEST(InputSnapshotWriterTest, OptionalSnapshotUsesOnlyUnprotectedProcessMemoryUntilActualIoTail)
+{
+    SnapshotDirectory directory;
+    PausedWriteLogger logger;
+    InputSnapshotOptions options;
+    options.directory = directory.Path();
+    options.memoryBudget = std::make_shared<memory::MemoryBudget>(2048, 1024);
+    InputSnapshotWriter writer(options);
+    ASSERT_TRUE(writer.TrySubmit("first", std::string(512, 'x'), PayloadEncoding::kBinary));
+    const bool writing = logger.Sink().AwaitWrite(std::chrono::steady_clock::now() + std::chrono::seconds(1));
+    if (!writing) {
+        logger.Sink().Release();
+    }
+    ASSERT_TRUE(writing);
+    EXPECT_GT(options.memoryBudget->Snapshot().usedBytes, 512U);
+    EXPECT_FALSE(writer.TrySubmit("second", std::string(512, 'x'), PayloadEncoding::kBinary));
+    EXPECT_LE(options.memoryBudget->Snapshot().peakBytes, 1024U);
+    logger.Sink().Release();
+    EXPECT_TRUE(writer.Drain(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+}
+
 TEST(InputSnapshotWriterTest, SkipsOverBudgetAndDisabledRequestsWithoutFiles)
 {
     SnapshotDirectory directory;

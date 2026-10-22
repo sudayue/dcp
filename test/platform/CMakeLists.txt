@@ -79,6 +79,7 @@ dcp_add_gtest(dcp_platform_api_server_test
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
     LIBS dcp_platform_api dcp_test_http_client
 )
+set_tests_properties(dcp_platform_api_server_test PROPERTIES TIMEOUT 90)
 
 dcp_add_gtest(dcp_platform_api_dependency_test
     MODULE platform LAYER unit
@@ -149,7 +150,7 @@ dcp_add_gtest(dcp_platform_job_result_store_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/JobResultStoreTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp::identity)
+    LIBS dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp::identity SQLite::SQLite3)
 
 set_tests_properties(dcp_platform_node_service_test PROPERTIES TIMEOUT 30)
 

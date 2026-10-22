@@ -14,7 +14,6 @@
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 #include "node_execution_v13.pb.h"
-#include "transport/ExecutionCodec.h"
 
 namespace dcp {
 
@@ -46,8 +45,6 @@ NodeProbeResult NodeProbeClient::Probe(const std::string& endpoint) const
 
     node::v13::WorkerProbeResponse response;
     brpc::Controller controller;
-    controller.set_timeout_ms(m_options.timeout);
-    controller.set_max_retry(0);
     stub.WorkerProbe(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return {false, {}, 0, "Worker Probe RPC 失败：" + controller.ErrorText()};

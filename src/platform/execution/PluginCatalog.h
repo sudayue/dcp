@@ -35,7 +35,7 @@ struct RegisterResult
 {
     RegisterResult() = default;
     RegisterResult(
-        RegisterStatus resultStatus, std::string resultMessage, node_execution::PluginInstance resultInstance,
+        RegisterStatus resultStatus, std::string resultMessage, node_execution::RuntimeToken resultInstance,
         std::optional<node_execution::PluginRemoved> replacedInstance = std::nullopt
     )
         : status(resultStatus)
@@ -47,7 +47,8 @@ struct RegisterResult
 
     RegisterStatus status = RegisterStatus::kInvalid;
     std::string message;
-    node_execution::PluginInstance instance;
+    /// 登记结果只携带准确身份；完整广告由目录或拥有预算的快照提供。
+    node_execution::RuntimeToken instance;
     /// 本次首次撤销的旧实例；旧身份已由 Remove/Expire/Clear 撤销时不重复通知。
     std::optional<node_execution::PluginRemoved> replaced;
 
@@ -95,8 +96,16 @@ public:
     std::optional<node_execution::PluginInstance> Find(std::string_view instanceId, node_execution::TimePoint now)
         const;
 
+    /** @brief 不复制广告地读取准确在线实例的冻结活动上限。 */
+    std::optional<std::size_t> ActivityLimit(const node_execution::RuntimeToken& token, node_execution::TimePoint now)
+        const;
+    /** @brief 当前在线广告快照的值内存估算；溢出返回 size_t 最大值。 */
+    std::size_t AdvertisementSnapshotBytes(node_execution::TimePoint now) const;
+
     std::vector<node_execution::PluginRemoved> Expire(node_execution::TimePoint now);
     node_execution::PluginProjection Capture(node_execution::TimePoint now) const;
+    /** @brief 只复制当前在线广告，不复制活动计数/期限或生成第二份中间投影。 */
+    std::vector<PluginInstanceAdvertisement> CaptureAdvertisements(node_execution::TimePoint now) const;
     /** @brief 撤销所有可见实例，不清冻结端点身份、替换隔离或未归还信用。
      * 身份容量只能在外围停止通信并排空后，销毁整个目录、建立新节点代次时重新取得。
      */

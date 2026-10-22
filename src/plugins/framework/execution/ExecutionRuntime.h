@@ -39,7 +39,7 @@ struct ExecutionRuntimeSnapshot
     ExecutionRuntimeState state;
     std::size_t running;
     std::size_t queued;
-    std::size_t queuedSize;  ///< 排队正文占用容量，单位字节。
+    std::size_t queuedSize;  ///< 排队输入逻辑长度合计，文件与内存同样计数，单位字节。
     std::size_t timedOutRunning = 0;
     std::size_t rejectedInputs = 0;
     std::size_t rejectedResults = 0;
@@ -53,6 +53,9 @@ struct ExecutionRuntimeSnapshot
 
 struct ExecutionRuntimeOptions : PluginExecutionLimits
 {
+    std::shared_ptr<memory::MemoryBudget> memoryBudget;
+    std::size_t workingMemoryBytes = 0;
+    bool workingMemoryIncludesInputAndResult = false;
     std::string instanceId;
     std::size_t allowedThreads = 1;
     /// 0 表示禁用执行看门狗；执行仍由持有共享所有权的线程管理。

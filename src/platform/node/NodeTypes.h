@@ -14,14 +14,16 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include "contracts/PluginRegistration.h"
 
 namespace dcp {
+
+using NodeServiceTimePoint = std::chrono::steady_clock::time_point;
 
 /** @brief 控制端在根准备时冻结最高在线发布；整树共享，不属于插件公共合同。 */
 using PluginReleaseSnapshot = std::map<std::string, PluginRelease>;
@@ -139,9 +141,26 @@ struct NodeSessionPorts
 
 struct NodeSnapshot
 {
+    NodeSnapshot() = default;
+    NodeSnapshot(
+        NodeSessionIdentity identity, std::uint64_t projectionSequence,
+        std::vector<PluginInstanceAdvertisement> instances, bool isOnline
+    )
+        : session(std::move(identity))
+        , sequence(projectionSequence)
+        , instanceSnapshot(std::make_shared<const std::vector<PluginInstanceAdvertisement>>(std::move(instances)))
+        , online(isOnline)
+    {
+    }
+    /** @brief 不可变报告的只读共享视图；快照持有来源正文至消费者退出，不复制大广告。 */
+    const std::vector<PluginInstanceAdvertisement>& Instances() const
+    {
+        static const std::vector<PluginInstanceAdvertisement> empty;
+        return instanceSnapshot ? *instanceSnapshot : empty;
+    }
     NodeSessionIdentity session;
     std::uint64_t sequence = 0;
-    std::vector<PluginInstanceAdvertisement> instances{};
+    std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> instanceSnapshot;
     bool online = false;
 };
 /** @brief 精确合同查询失败；操作未启用与输入容量不支持分别表达，不表示当前执行槽位已满。 */

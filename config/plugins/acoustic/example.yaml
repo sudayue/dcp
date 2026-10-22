@@ -1,5 +1,8 @@
 # 插件配置模板；将 example.yaml 复制为唯一实例名的 YAML，路径相对进程启动工作目录。
-# 操作、单求解并发、期限、工作/传输/快照额度固定在代码；物理参数由原 CalTL 准备。
+# 操作、单求解并发、期限、算法工作/传输/快照策略固定在代码；物理参数由原 CalTL 准备。
+# 本模板显式选择 H=1 GiB、M=512 MiB 的部署 profile，不是缺失字段的默认值。
+memory_max_bytes: 1073741824
+managed_memory_bytes: 536870912
 instance_name: acoustic_node01
 plugin_db: db/plugin.db
 listen_endpoint: 127.0.0.1:8730

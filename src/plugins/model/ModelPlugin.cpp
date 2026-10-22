@@ -56,18 +56,18 @@ ExecutorOutcome ModelPlugin::Execute(const ExecutionRequest& request, const Plug
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "模型插件资源尚未初始化");
     }
 
-    if (!nlohmann::json::accept(request.inputData)) {
+    if (!nlohmann::json::accept(request.Input())) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "模型输入必须是合法 JSON");
     }
     if (std::chrono::steady_clock::now() >= context.deadline) {
         return ExecutorOutcome::Failed(ExecutionCode::kTimeout, "模型调用前期限已耗尽");
     }
-    if (context.stopRequested && context.stopRequested()) {
+    if (context.StopRequested()) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "模型调用前已请求停止");
     }
     // 包上限与实例启用操作上限均为固定配置；较小实例配置也约束 cstr 的扫描范围。
-    auto result =
-        m_library->Invoke(request.inputData, std::min(PublishedLimits().maxResultBytes, context.maxResultSize));
+    auto result = m_library->Invoke(request.Input(), std::min(PublishedLimits().maxResultBytes, context.maxResultSize));
+    request.ReleaseInput();
     if (!result.IsSucceeded()) {
         return result;
     }

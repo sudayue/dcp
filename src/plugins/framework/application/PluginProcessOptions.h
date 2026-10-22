@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -16,13 +17,22 @@
 
 namespace dcp {
 class YamlReader;
+namespace memory {
+class MemoryBudget;
 }
+}  // namespace dcp
 
 namespace dcp::plugin {
 
-/** @brief 宿主内部装配策略；YAML 仅覆盖部署参数，容量和期限默认由代码或发布声明确定。 */
+/** @brief 宿主启动参数与装配策略；进程 H/M 必填，其余容量和期限由代码或发布声明确定。 */
 struct PluginProcessOptions
 {
+    /// 进程启动固定的 H/M；workingMemoryBytes 是该实例每次执行预留的 W，调用者不能逐请求改写。
+    std::size_t memoryMaxBytes = 0;
+    std::size_t managedMemoryBytes = 0;
+    std::size_t workingMemoryBytes = 0;
+    bool workingMemoryIncludesInputAndResult = false;
+    std::shared_ptr<memory::MemoryBudget> memoryBudget;
     std::string listenEndpoint;
     std::string advertiseEndpoint;
     std::string platformEndpoint;
@@ -54,7 +64,7 @@ struct PluginProcessOptions
     std::optional<std::size_t> maxResultSize;  ///< 单次结果容量上限，单位字节。
 };
 
-/** @brief 读取实例 YAML 的身份、地址、目录与操作选择。
+/** @brief 读取实例 YAML 的进程 H/M、身份、地址、目录与操作选择。
  * @param reader 实例配置。
  * @param defaultPayloadDirectory 具体插件提供的默认临时载荷缓存目录，显式 YAML 路径优先。
  * @param defaultLogFile 具体插件提供的默认日志路径，显式 YAML 路径优先。

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -17,6 +18,7 @@
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <brpc/stream.h>
+#include <butil/iobuf.h>
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
 
@@ -33,6 +35,9 @@ DECLARE_uint64(max_body_size);
 
 namespace dcp {
 namespace {
+constexpr std::size_t kSampleBytes = 64 * 1024;
+constexpr std::size_t kBodyMemoryBytes = payload::kChunkBytes;
+constexpr std::size_t kStreamMemoryBytes = 4 * payload::kChunkBytes;
 using namespace std::chrono_literals;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionFact;
@@ -107,6 +112,13 @@ public:
                 done(TaskOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message));
                 return;
             }
+            if (inspectInput) {
+                inspectInput(std::get<std::string>(bytes));
+            }
+            if (resultFailure) {
+                done({*resultFailure, resultMessage});
+                return;
+            }
             auto actualReceipt = receipt;
             if (wrongInstance) {
                 actualReceipt.pluginInstanceId = GenerateUuidV4();
@@ -114,7 +126,7 @@ public:
             auto makeResult = [&] {
                 return TaskOutcome::Succeeded(
                     wrongEncoding ? PayloadEncoding::kBinary : encoding, payload::Payload(std::get<std::string>(bytes)),
-                    "完成", actualReceipt
+                    resultMessage, actualReceipt
                 );
             };
             done(makeResult());
@@ -152,6 +164,9 @@ public:
     bool wrongInstance = false;
     bool wrongEncoding = false;
     bool denyInput = false;
+    std::function<void(const std::string&)> inspectInput;
+    std::optional<execution_contract::ExecutionFailure> resultFailure;
+    std::string resultMessage = "完成";
     PayloadEncoding encoding = PayloadEncoding::kJson;
 
 private:
@@ -307,8 +322,18 @@ protected:
         };
         m_clientFiles = files("client");
         m_serverFiles = files("server");
-        m_client = std::make_unique<TaskStream>(TaskStreamOptions{m_clientFiles});
-        m_serverStreams = std::make_unique<TaskStream>(TaskStreamOptions{m_serverFiles});
+        // 每端保留 1 MiB 普通正文额度；其余供文件发送缓冲等关键传输使用。
+        m_clientBudget =
+            std::make_shared<memory::MemoryBudget>(kStreamMemoryBytes, kStreamMemoryBytes - kBodyMemoryBytes);
+        m_serverBudget =
+            std::make_shared<memory::MemoryBudget>(kStreamMemoryBytes, kStreamMemoryBytes - kBodyMemoryBytes);
+        auto makeOptions = [](const auto& store, const auto& budget) {
+            TaskStreamOptions options{store};
+            options.memoryBudget = budget;
+            return options;
+        };
+        m_client = std::make_unique<TaskStream>(makeOptions(m_clientFiles, m_clientBudget));
+        m_serverStreams = std::make_unique<TaskStream>(makeOptions(m_serverFiles, m_serverBudget));
         m_instance = GenerateUuidV4();
         m_service = std::make_unique<EchoService>(*m_serverStreams, m_instance);
         ASSERT_EQ(m_server.AddService(m_service.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
@@ -489,6 +514,8 @@ protected:
     std::filesystem::path m_directory;
     std::shared_ptr<storage::FileStore> m_clientFiles;
     std::shared_ptr<storage::FileStore> m_serverFiles;
+    std::shared_ptr<memory::MemoryBudget> m_clientBudget;
+    std::shared_ptr<memory::MemoryBudget> m_serverBudget;
     std::unique_ptr<TaskStream> m_client;
     std::unique_ptr<TaskStream> m_serverStreams;
     std::unique_ptr<EchoService> m_service;
@@ -520,6 +547,35 @@ TEST(TaskStreamInputHeaderTest, MissingMalformedAndOversizedHeaderAreDistinctFro
     controller.request_attachment().clear();
     controller.request_attachment().append(header.SerializeAsString());
     EXPECT_FALSE(TaskStream::ReadInputSize(controller, 16, error));
+}
+
+TEST(TaskStreamInputHeaderTest, FragmentedHeaderPreservesAttachmentAndRejectsTruncatedOrTrailingBytes)
+{
+    task::v13::TaskStreamFrame header;
+    header.mutable_input()->set_length(65536);
+    const auto bytes = header.SerializeAsString();
+    brpc::Controller controller;
+    auto& attachment = controller.request_attachment();
+    for (const char byte : bytes) {
+        auto fragment = std::make_unique<char>(byte);
+        ASSERT_EQ(
+            attachment.append_user_data(fragment.get(), 1, [](void* data) { delete static_cast<char*>(data); }), 0
+        );
+        fragment.release();
+    }
+    ASSERT_EQ(attachment.backing_block_num(), bytes.size());
+    std::string error;
+    EXPECT_EQ(TaskStream::ReadInputSize(controller, 65536, error), 65536U);
+    EXPECT_TRUE(error.empty());
+    EXPECT_EQ(attachment.to_string(), bytes);
+    EXPECT_EQ(attachment.backing_block_num(), bytes.size());
+    attachment.pop_back(1);
+    EXPECT_FALSE(TaskStream::ReadInputSize(controller, 65536, error));
+    EXPECT_FALSE(error.empty());
+    attachment.clear();
+    attachment.append(bytes);
+    attachment.append("\x80", 1);
+    EXPECT_FALSE(TaskStream::ReadInputSize(controller, 65536, error));
 }
 
 TEST_F(TaskStreamTest, BinaryEncodingTransfersOpaqueInputAndResultAndReleasesSession)
@@ -766,16 +822,22 @@ TEST_F(TaskStreamTest, FourMiBMessageLimitAllowsLargerCompleteInputAndResultAcro
     EXPECT_EQ(m_client->Snapshot().receivers, 0U);
 }
 
-TEST_F(TaskStreamTest, EmptyAndThresholdInputsHaveDistinctValidStates)
+TEST_F(TaskStreamTest, EmptyInputAndMemoryReservationBoundaryPreserveCompleteBodies)
 {
-    const std::array<std::size_t, 3> sizes{0, payload::kInlineBytes, payload::kInlineBytes + 1};
+    // 正文还需一个结束字节；相同 1 MiB 预算恰好接纳 length = limit - 1，下一字节改为落盘。
+    const std::array<std::size_t, 3> sizes{0, kBodyMemoryBytes - 1, kBodyMemoryBytes};
     for (const auto size : sizes) {
+        SCOPED_TRACE(size);
         auto call = Open(std::string(size, 'x'));
+        ASSERT_TRUE(call.session);
         call.session->StartInput();
         ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
+        EXPECT_EQ(m_service->inputWasMemory.load(), size < kBodyMemoryBytes);
         EXPECT_EQ(Bytes(call.result.get()), std::string(size, 'x'));
         EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
         EXPECT_TRUE(m_client->WaitDrained(2s));
+        EXPECT_EQ(m_serverBudget->Snapshot().usedBytes, 0U);
+        EXPECT_EQ(m_clientBudget->Snapshot().usedBytes, 0U);
     }
 }
 
@@ -831,11 +893,14 @@ TEST_F(TaskStreamTest, InputFileReservationFailureKeepsItsDiagnosticWithoutExecu
     storage::FileStoreOptions options;
     options.directory = m_directory / "limited";
     options.minFreeSize = 0;
-    options.maxTotalSize = payload::kInlineBytes + 1;
+    options.maxTotalSize = kSampleBytes + 1;
     options.maxFileSize = options.maxTotalSize;
     auto files = std::make_shared<storage::FileStore>(options);
     ASSERT_FALSE(files->Reserve("occupied", options.maxFileSize));
-    TaskStream streams(TaskStreamOptions{files});
+    TaskStreamOptions streamOptions{files};
+    streamOptions.memoryBudget =
+        std::make_shared<memory::MemoryBudget>(2 * payload::kChunkBytes, 2 * payload::kChunkBytes);
+    TaskStream streams(std::move(streamOptions));
     int executions = 0;
     int reports = 0;
     TaskStreamExecutorCallbacks callbacks;
@@ -844,7 +909,7 @@ TEST_F(TaskStreamTest, InputFileReservationFailureKeepsItsDiagnosticWithoutExecu
     brpc::Controller controller;
     TaskReport rejection;
     auto session = streams.Accept(
-        controller, Contract(GenerateUuidV4(), m_instance, payload::kInlineBytes + 1), std::move(callbacks), &rejection
+        controller, Contract(GenerateUuidV4(), m_instance, kSampleBytes + 1), std::move(callbacks), &rejection
     );
     EXPECT_FALSE(session);
     EXPECT_EQ(rejection.Code(), ExecutionCode::kUnavailable);
@@ -861,6 +926,9 @@ TEST_F(TaskStreamTest, InputFileReservationFailureKeepsItsDiagnosticWithoutExecu
 
 TEST_F(TaskStreamTest, InputFileCreationFailureKeepsItsCodeAndReleasesReservation)
 {
+    TaskStreamOptions options{m_serverFiles};
+    options.memoryBudget = std::make_shared<memory::MemoryBudget>(2 * payload::kChunkBytes, 2 * payload::kChunkBytes);
+    TaskStream streams(std::move(options));
     // 存储仍持有目录 FD；移除本测试专属空目录，使后续 openat 确定失败，不依赖执行用户权限。
     ASSERT_TRUE(std::filesystem::remove(m_directory / "server" / ".DcpResultOwner"));
     ASSERT_TRUE(std::filesystem::remove(m_directory / "server"));
@@ -871,8 +939,8 @@ TEST_F(TaskStreamTest, InputFileCreationFailureKeepsItsCodeAndReleasesReservatio
     callbacks.resultReady = [&](TaskReport) { ++reports; };
     brpc::Controller controller;
     TaskReport rejection;
-    auto session = m_serverStreams->Accept(
-        controller, Contract(GenerateUuidV4(), m_instance, payload::kInlineBytes + 1), std::move(callbacks), &rejection
+    auto session = streams.Accept(
+        controller, Contract(GenerateUuidV4(), m_instance, kSampleBytes + 1), std::move(callbacks), &rejection
     );
     EXPECT_FALSE(session);
     EXPECT_EQ(rejection.Code(), ExecutionCode::kExecutionFailed);
@@ -884,21 +952,24 @@ TEST_F(TaskStreamTest, InputFileCreationFailureKeepsItsCodeAndReleasesReservatio
     EXPECT_EQ(snapshot.usedSize, 0U);
     EXPECT_EQ(snapshot.reservedSize, 0U);
     EXPECT_EQ(snapshot.entries, 0U);
-    EXPECT_EQ(m_serverStreams->Snapshot().receivers, 0U);
-    EXPECT_TRUE(m_serverStreams->WaitDrained(20ms));
+    EXPECT_EQ(streams.Snapshot().receivers, 0U);
+    EXPECT_TRUE(streams.WaitDrained(20ms));
 }
 
 TEST_F(TaskStreamTest, CancelKeepsLateCallbackSafeAndDoesNotRepeatCompletion)
 {
     m_service->deferResult = true;
     auto entered = m_service->Entered();
-    auto call = Open(std::string(payload::kInlineBytes + 1, 'x'));
+    auto call = Open(std::string(kBodyMemoryBytes, 'x'));
     call.session->StartInput();
     ASSERT_EQ(entered.wait_for(2s), std::future_status::ready);
+    EXPECT_FALSE(m_service->inputWasMemory.load());
+    EXPECT_EQ(m_serverFiles->UsedSize(), kBodyMemoryBytes);
     call.session->Cancel();
     ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
     EXPECT_EQ(call.result.get().Code(), ExecutionCode::kCancelled);
     EXPECT_TRUE(m_client->WaitDrained(2s));
+    EXPECT_EQ(m_serverFiles->UsedSize(), kBodyMemoryBytes);
     m_service->ReleaseResult();
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
     EXPECT_EQ(call.notifications->load(), 1);
@@ -1232,9 +1303,10 @@ TEST_F(TaskStreamTest, RelayCancellationClosesBothDirectionsAndKeepsLateBusiness
     options.max_retry = 0;
     m_channel = std::make_unique<brpc::Channel>();
     ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
-    auto call = Open(std::string(payload::kInlineBytes + 1, 'c'));
+    auto call = Open(std::string(kBodyMemoryBytes, 'c'));
     call.session->StartInput();
     ASSERT_EQ(entered.wait_for(2s), std::future_status::ready);
+    EXPECT_FALSE(m_service->inputWasMemory.load());
     call.session->Cancel();
     ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
     EXPECT_FALSE(call.result.get().IsSucceeded());
@@ -1242,8 +1314,10 @@ TEST_F(TaskStreamTest, RelayCancellationClosesBothDirectionsAndKeepsLateBusiness
     const auto reports = hop.service.Reports();
     ASSERT_EQ(reports.size(), 1U);
     EXPECT_FALSE(reports.front().IsSucceeded());
+    EXPECT_EQ(m_serverFiles->UsedSize(), kBodyMemoryBytes);
     m_service->ReleaseResult();
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
+    EXPECT_EQ(m_serverFiles->UsedSize(), 0U);
     EXPECT_EQ(call.notifications->load(), 1);
 }
 
@@ -1372,6 +1446,113 @@ TEST_F(TaskStreamTest, RelayCancellationDrainsBothEndpointsWhenUpstreamNeverAckn
     m_service->ReleaseResult();
 }
 
+TEST_F(TaskStreamTest, FragmentedBodyWithSeparateTagAndEmptyFramePreservesCompleteInput)
+{
+    auto received = std::make_shared<std::promise<std::string>>();
+    auto input = received->get_future();
+    m_service->inspectInput = [received](const std::string& bytes) { received->set_value(bytes); };
+    const std::array<std::string, 4> fragments{
+        std::string(1, '\0'), "正文首段", std::string(payload::kChunkBytes / 2, 'x'), std::string("\0tail", 5)
+    };
+    const auto expected = fragments[1] + fragments[2] + fragments[3];
+    auto call = OpenRaw(expected.size());
+    RawData(call, {});
+    butil::IOBuf packet;
+    for (const auto& fragment : fragments) {
+        auto block = std::make_unique<char[]>(fragment.size());
+        std::copy(fragment.begin(), fragment.end(), block.get());
+        ASSERT_EQ(
+            packet.append_user_data(
+                block.get(), fragment.size(), [](void* data) { delete[] static_cast<char*>(data); }
+            ),
+            0
+        );
+        block.release();
+    }
+    ASSERT_EQ(packet.backing_block_num(), fragments.size());
+    ASSERT_EQ(brpc::StreamWrite(call.id, packet), 0);
+    EXPECT_EQ(packet.to_string(), fragments[0] + expected);
+    task::v13::TaskStreamFrame finished;
+    finished.set_input_finished(true);
+    RawControl(call, std::move(finished));
+    ASSERT_EQ(input.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(input.get(), expected);
+    EXPECT_EQ(m_service->calls.load(), 1);
+    brpc::StreamClose(call.id);
+    EXPECT_EQ(call.closed.wait_for(2s), std::future_status::ready);
+    EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
+    EXPECT_EQ(m_serverFiles->UsedSize(), 0U);
+}
+
+TEST_F(TaskStreamTest, MemorySendAndFileReceiveDoNotRequireASecondBodyBuffer)
+{
+    std::string bytes(payload::kChunkBytes + 17, 'x');
+    auto budget = std::make_shared<memory::MemoryBudget>(bytes.capacity() + 1);
+    TaskStreamOptions options{m_clientFiles};
+    options.memoryBudget = budget;
+    m_client = std::make_unique<TaskStream>(std::move(options));
+    bytes.front() = '\0';
+    bytes[payload::kChunkBytes - 1] = 'a';
+    bytes[payload::kChunkBytes] = 'b';
+    bytes.back() = '\0';
+    auto call = Open(bytes, 2s, [this](PayloadEncoding, std::size_t length) {
+        return payload::PayloadReceiver::Begin(length, length, *m_clientFiles, {}, payload::PayloadResidence::kCold);
+    });
+    ASSERT_TRUE(call.session);
+    call.session->StartInput();
+    ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
+    auto outcome = call.result.get();
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    EXPECT_FALSE(std::get<TaskSuccess>(outcome.value).result.IsMemory());
+    EXPECT_EQ(Bytes(std::move(outcome)), bytes);
+    EXPECT_TRUE(m_client->WaitDrained(2s));
+    EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
+    EXPECT_EQ(call.notifications->load(), 1);
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(budget->Snapshot().peakBytes, bytes.capacity() + 1);
+    EXPECT_EQ(m_clientFiles->UsedSize(), 0U);
+}
+
+TEST_F(TaskStreamTest, BoundedResultMessagesKeepCompleteUtf8CharactersForSuccessAndFailure)
+{
+    const auto diagnostics = std::string(protocol::v13::kMaxDiagnosticBytes - 1, 'd') + "中";
+    for (const bool failed : {false, true}) {
+        for (const std::size_t prefixBytes :
+             {protocol::v13::kMaxMessageBytes - 2, protocol::v13::kMaxMessageBytes - 3}) {
+            const auto prefix = std::string(prefixBytes, 'm');
+            m_service->resultMessage = prefix + "中文";
+            if (failed) {
+                m_service->resultFailure = execution_contract::ExecutionFailure::Create(
+                    ExecutionCode::kExecutionFailed, diagnostics, std::nullopt, ExecutionFact::kMayContinue
+                );
+            } else {
+                m_service->resultFailure.reset();
+            }
+            auto call = Open("正文");
+            ASSERT_TRUE(call.session);
+            call.session->StartInput();
+            ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
+            auto outcome = call.result.get();
+            EXPECT_EQ(outcome.IsSucceeded(), !failed) << outcome.message;
+            const auto expected =
+                prefixBytes + std::string("中").size() <= protocol::v13::kMaxMessageBytes ? prefix + "中" : prefix;
+            EXPECT_EQ(outcome.message, expected);
+            if (failed) {
+                ASSERT_TRUE(std::holds_alternative<execution_contract::ExecutionFailure>(outcome.value));
+                EXPECT_EQ(
+                    std::get<execution_contract::ExecutionFailure>(outcome.value).diagnostics,
+                    diagnostics.substr(0, protocol::v13::kMaxDiagnosticBytes)
+                );
+            } else {
+                EXPECT_EQ(Bytes(std::move(outcome)), "正文");
+            }
+            EXPECT_TRUE(m_client->WaitDrained(2s));
+            EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
+            EXPECT_EQ(call.notifications->load(), 1);
+        }
+    }
+}
+
 TEST_F(TaskStreamTest, ShortInputNeverExecutesOrPublishesPartialInput)
 {
     auto call = OpenRaw(3);
@@ -1387,8 +1568,9 @@ TEST_F(TaskStreamTest, ShortInputNeverExecutesOrPublishesPartialInput)
 
 TEST_F(TaskStreamTest, DuplicateInputHeaderDoesNotCreateAnotherReceiver)
 {
-    const auto bytes = payload::kInlineBytes + 1;
+    const auto bytes = kBodyMemoryBytes;
     auto call = OpenRaw(bytes);
+    EXPECT_EQ(m_serverFiles->UsedSize(), bytes);
     RawHeader(call, bytes);
     ASSERT_EQ(call.closed.wait_for(2s), std::future_status::ready);
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));

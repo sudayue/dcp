@@ -47,10 +47,7 @@ public:
         if (outcome.IsSucceeded()) {
             return std::get<ExecutionSuccess>(outcome.value).receipt;
         }
-        const auto& failure = std::get<ExecutionFailure>(outcome.value);
-        return CallFailure{
-            failure.code, outcome.message, failure.diagnostics, failure.externalCode, outcome.ExecutionMayContinue()
-        };
+        return PluginExecutionContext::SummarizeFailure(outcome);
     }
 
     struct Snapshot
@@ -73,9 +70,10 @@ public:
             std::size_t index;
             TaskOutcome outcome;
         };
-        Replies(std::size_t count, std::size_t resultLimit)
+        Replies(std::size_t count, std::size_t resultLimit, std::shared_ptr<memory::MemoryBudget> memoryBudget)
             : m_slots(count)
             , m_maxResultSize(resultLimit)
+            , m_memoryBudget(std::move(memoryBudget))
         {
         }
         Admission AdmitResult(std::size_t index, std::size_t bytes)
@@ -150,6 +148,13 @@ public:
                 slot.memorySize = bytes;
                 m_memorySize += bytes;
             }
+            if (auto failure = success.result.MakeHot(m_memoryBudget)) {
+                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, failure->message);
+            }
+            {
+                std::lock_guard<bthread::Mutex> lock(m_mutex);
+                m_slots[index].memory = success.result.TakeMemoryLease();
+            }
             auto contents = std::move(success.result).TakeBytes(m_maxResultSize);
             if (auto* failure = std::get_if<storage::FileFailure>(&contents)) {
                 return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message);
@@ -177,8 +182,9 @@ public:
             std::lock_guard<bthread::Mutex> lock(m_mutex);
             auto& slot = ReleaseConsumed(index);
             slot.value = std::move(summary);
+            slot.memory.Reset();
         }
-        std::vector<ExecutionOutcome> Finish()
+        std::vector<ExecutionOutcome> Finish(std::vector<memory::MemoryLease>& retained)
         {
             std::vector<ExecutionOutcome> result;
             result.reserve(m_slots.size());
@@ -186,6 +192,9 @@ public:
             for (auto& slot : m_slots) {
                 if (auto* consumed = std::get_if<ExecutionOutcome>(&slot.value)) {
                     result.push_back(std::move(*consumed));
+                    if (slot.memory) {
+                        retained.push_back(std::move(slot.memory));
+                    }
                 } else {
                     result.push_back(ExecutionOutcome::Failed(ExecutionCode::kNotDispatched, "前序子调用失败，未派发"));
                 }
@@ -233,6 +242,7 @@ public:
         };
         struct Slot
         {
+            memory::MemoryLease memory;
             // 普通集合保留完整业务值；惰性消费结束后只保留摘要，两者不同时拥有正文。
             std::variant<Phase, TaskOutcome, ExecutionOutcome, CallItemSummary> value = Phase::kWaiting;
             std::size_t retainedSize = 0;  ///< 此槽位仍持有的完整结果容量，单位字节。
@@ -313,16 +323,20 @@ public:
         bthread::ConditionVariable m_condition;
         std::vector<Slot> m_slots;
         const std::size_t m_maxResultSize;  ///< 本集合结果总容量上限，单位字节。
-        std::size_t m_resultSize = 0;       ///< 仍持有的结果总容量，单位字节。
-        std::size_t m_memorySize = 0;       ///< 仍持有的结果内存容量，单位字节。
+        std::shared_ptr<memory::MemoryBudget> m_memoryBudget;
+        std::size_t m_resultSize = 0;  ///< 仍持有的结果总容量，单位字节。
+        std::size_t m_memorySize = 0;  ///< 仍持有的结果内存容量，单位字节。
         std::size_t m_completed = 0;
         bool m_failed = false;
         bool m_executionMayContinue = false;
         bool m_abandoned = false;
     };
 
-    CallBatch(std::size_t count, std::size_t resultLimit, Retention retention)
-        : m_replies(std::make_shared<Replies>(count, resultLimit))
+    CallBatch(
+        std::size_t count, std::size_t resultLimit, Retention retention,
+        const std::shared_ptr<memory::MemoryBudget>& memoryBudget
+    )
+        : m_replies(std::make_shared<Replies>(count, resultLimit, memoryBudget))
         , m_cancellations(count)
         , m_retention(retention)
     {
@@ -389,12 +403,12 @@ public:
         return accepted;
     }
     void Abandon() { m_replies->Abandon(); }
-    Results Finish()
+    Results Finish(std::vector<memory::MemoryLease>& retained)
     {
         if (m_retention == Retention::kConsumedSummary) {
             return m_replies->FinishSummaries();
         }
-        return m_replies->Finish();
+        return m_replies->Finish(retained);
     }
 
 private:
@@ -415,7 +429,7 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
     struct InputReservation
     {
         InputReservation(const std::shared_ptr<ChildCallState>& runtime, std::shared_ptr<ExecutionExitLease> lease)
-            : drainLease(runtime->options.retainTail ? runtime->options.retainTail() : nullptr)
+            : drainLease(runtime->options->retainTail ? runtime->options->retainTail() : nullptr)
             , executionLease(std::move(lease))
             , owner(runtime)
         {
@@ -428,13 +442,13 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
                 }
             }
         }
-        bool Extend(std::size_t additional)
+        bool Extend(std::size_t additional, memory::MemoryLease preparedMemory = {})
         {
             const auto runtime = owner.lock();
             if (!runtime) {
                 return false;
             }
-            auto lease = runtime->options.admission->AcquireInputs(additional);
+            auto lease = runtime->options->admission->AcquireInputs(additional);
             if (!lease) {
                 return false;
             }
@@ -443,10 +457,41 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
                 return false;
             }
             sharedLeases.push_back(std::move(lease));
+            leaseSizes.push_back(additional);
+            if (preparedMemory && !memory.Merge(std::move(preparedMemory))) {
+                throw std::logic_error("子输入内存不属于当前进程预算");
+            }
             runtime->snapshot.inputSize += additional;
             size += additional;
             reserved = true;
             return true;
+        }
+        std::shared_ptr<InputReservation> Take(std::size_t bytes, std::size_t capacity)
+        {
+            const auto runtime = owner.lock();
+            if (!runtime || bytes > size) {
+                throw std::logic_error("子输入预留转交超过已取得额度");
+            }
+            if (memory && capacity > memory.Size()) {
+                throw std::logic_error("转交子输入容量超过已预留内存");
+            }
+            auto transferred = std::make_shared<InputReservation>(runtime, executionLease);
+            while (transferred->size < bytes) {
+                // 每次 Extend 可能覆盖一个窗口；按当前可用长度拆分，不延续其它子输入。
+                const auto piece = std::min(bytes - transferred->size, leaseSizes[transferredLeases]);
+                transferred->sharedLeases.push_back(sharedLeases[transferredLeases]->SplitInputs(piece));
+                leaseSizes[transferredLeases] -= piece;
+                transferred->size += piece;
+                if (leaseSizes[transferredLeases] == 0) {
+                    ++transferredLeases;
+                }
+            }
+            size -= bytes;
+            transferred->reserved = true;
+            if (memory) {
+                transferred->memory = memory.Split(capacity);
+            }
+            return transferred;
         }
         // 计数属于当前实例；回调不能通过调用端口反向形成 Impl 的拥有环。
         // 准确退出租约最后归还，零字节出站回调也延续父任务的真实排空。
@@ -456,6 +501,9 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
         std::size_t size = 0;  ///< 本集合已取得且仍持有的输入预留总容量，单位字节。
         bool reserved = false;
         std::vector<std::shared_ptr<RuntimeAdmissionLease>> sharedLeases;
+        memory::MemoryLease memory;
+        std::vector<std::size_t> leaseSizes;
+        std::size_t transferredLeases = 0;
     };
 
     /** @brief 先销毁未派发输入，再释放预留；已派发输入的借用由回调捕获延续。 */
@@ -465,434 +513,7 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
         std::vector<WorkflowCall> invocations;
     };
 
-    struct Session
-    {
-        Session(
-            std::shared_ptr<ChildCallState> runtime, const PluginExecutionTask& input, PluginExecutionBudget limits,
-            ChildCallHooks activity
-        )
-            : executionLease(limits.executionLease)
-            , owner(std::move(runtime))
-            , request(input)
-            , budget(std::move(limits))
-            , hooks(std::move(activity))
-        {
-        }
-        bool StopRequested()
-        {
-            if (terminating || stopQueryFailed || Clock::now() >= budget.deadline ||
-                owner->options.shutdown->Deadline() != Clock::time_point::max()) {
-                return true;
-            }
-            try {
-                return budget.stopRequested && budget.stopRequested();
-            } catch (...) {
-                // 将停止查询故障转为黏性的根终止事实，不能让异常越过已释放 activity 的等待边界。
-                stopQueryFailed = true;
-                return true;
-            }
-        }
-
-        void EnterCleanup()
-        {
-            const bool wasTerminating = terminating;
-            terminating = true;
-            if (!wasTerminating) {
-                try {
-                    hooks.suspend();
-                } catch (const ExecutionInterrupted& terminal) {
-                    childExecutionMayContinue = childExecutionMayContinue || terminal.executionMayContinue;
-                } catch (...) {
-                    // 原异常由外层保留；收尾仍必须接管同一个清理额度。
-                }
-            }
-            // 释放响应不确定时，节点仍保守持有原许可直到明确释放或 Drained。
-            // 终止后不再取得正常活动许可，清理通道不存在反向等待正常许可的路径。
-            if (!*hooks.cleanup) {
-                *hooks.cleanup = owner->options.cleanup->Acquire({});
-            }
-        }
-
-        [[noreturn]] void Terminate()
-        {
-            ExecutionCode code = ExecutionCode::kUnavailable;
-            if (stopQueryFailed) {
-                code = ExecutionCode::kExecutionFailed;
-            } else if (Clock::now() >= budget.deadline) {
-                code = ExecutionCode::kTimeout;
-            } else if (executionLease && executionLease->StopRequested()) {
-                code = ExecutionCode::kCancelled;
-            }
-            EnterCleanup();
-            throw ExecutionInterrupted{code, childExecutionMayContinue};
-        }
-
-        void EnterActivity(bool resume)
-        {
-            if (StopRequested()) {
-                Terminate();
-            }
-            if (resume) {
-                std::lock_guard<std::mutex> lock(owner->mutex);
-                ++owner->snapshot.resumeQueued;
-            }
-            bool acquired = false;
-            try {
-                acquired = hooks.resume();
-            } catch (...) {
-                if (resume) {
-                    std::lock_guard<std::mutex> lock(owner->mutex);
-                    --owner->snapshot.resumeQueued;
-                }
-                throw;
-            }
-            if (resume) {
-                std::lock_guard<std::mutex> lock(owner->mutex);
-                --owner->snapshot.resumeQueued;
-            }
-            if (!acquired || StopRequested()) {
-                Terminate();
-            }
-        }
-
-        [[noreturn]] void TerminateCall(CallBatch& batch, ExecutionCode code, bool executionMayContinue)
-        {
-            const auto state = batch.CompletionState()->State();
-            childExecutionMayContinue = childExecutionMayContinue || executionMayContinue ||
-                                        state.executionMayContinue || state.completed < batch.Submitted();
-            batch.CancelPending();
-            batch.Abandon();
-            EnterCleanup();
-            // 已让出正常许可的内部异常不能交给作者的 std::exception 恢复路径继续业务。
-            throw ExecutionInterrupted{code, childExecutionMayContinue};
-        }
-
-        CallBatch::Results Call(
-            std::vector<WorkflowCall> invocations, CallOptions options, PluginExecutionContext::CallObserver consume,
-            std::shared_ptr<InputReservation> preparedReservation = {},
-            CallBatch::Retention retention = CallBatch::Retention::kFullResult
-        )
-        {
-            if (StopRequested()) {
-                Terminate();
-            }
-            const auto window = options.maxInFlight;
-            const auto policy = options.failurePolicy;
-            if (invocations.size() > owner->options.maxBatchCalls || window > owner->options.maxCallWindow) {
-                throw std::invalid_argument("Call 集合数量或窗口超出会话限制");
-            }
-            std::size_t inputSize = 0;
-            for (const auto& invocation : invocations) {
-                if (invocation.inputData.size() > owner->options.maxCallInputSize - inputSize) {
-                    throw std::invalid_argument("Call 集合持有的输入超过单次调用限制");
-                }
-                inputSize += invocation.inputData.size();
-            }
-            const bool alreadyReserved = static_cast<bool>(preparedReservation);
-            InputBatch inputs{
-                alreadyReserved ? std::move(preparedReservation)
-                                : std::make_shared<InputReservation>(owner, executionLease),
-                std::move(invocations)
-            };
-            if (!alreadyReserved && !inputs.reservation->Extend(inputSize)) {
-                if (StopRequested()) {
-                    Terminate();
-                }
-                std::vector<ExecutionOutcome> rejected;
-                rejected.reserve(inputs.invocations.size());
-                for (std::size_t index = 0; index < inputs.invocations.size(); ++index) {
-                    rejected.push_back(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "工作流输入保留总额已满"));
-                }
-                if (retention == CallBatch::Retention::kConsumedSummary) {
-                    CallSummary summaries;
-                    summaries.reserve(rejected.size());
-                    for (const auto& outcome : rejected) {
-                        summaries.push_back(CallBatch::Summarize(outcome));
-                    }
-                    return summaries;
-                }
-                return rejected;
-            }
-            auto& calls = inputs.invocations;
-            CallBatch batch(calls.size(), owner->options.maxBatchResultSize, retention);
-            const auto completionState = batch.CompletionState();
-            bool stopPending = false;
-            try {
-                while (batch.IsPending(stopPending)) {
-                    hooks.suspend();
-                    {
-                        std::lock_guard<std::mutex> lock(owner->mutex);
-                        ++owner->snapshot.waiting;
-                    }
-                    while (!stopPending && batch.CanSubmit(window)) {
-                        if (StopRequested()) {
-                            break;
-                        }
-                        auto invocation = std::move(calls[batch.Submitted()]);
-                        const auto index = batch.Submit();
-                        const auto dispatchTime = Clock::now();
-                        const auto limit = budget.deadline;
-                        const auto remaining =
-                            std::chrono::duration_cast<std::chrono::milliseconds>(limit - dispatchTime);
-                        if (remaining.count() <= 0) {
-                            completionState->Complete(
-                                index, ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用或父调用期限已过")
-                            );
-                            stopPending = policy == CallFailurePolicy::kStopPending;
-                            continue;
-                        }
-                        if (!budget.binding) {
-                            completionState->Complete(
-                                index,
-                                ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用缺少父任务绑定")
-                            );
-                            continue;
-                        }
-                        const auto receiveCapacity = owner->options.maxBatchResultSize;
-                        const auto callDeadline = budget.deadline;
-                        try {
-                            TaskStreamChildRequest child;
-                            child.operation = invocation.target;
-                            child.caller = {
-                                budget.binding->taskId, budget.binding->pluginInstanceId, budget.binding->nodeInstanceId
-                            };
-                            child.controlInstanceId = budget.binding->controlInstanceId;
-                            // 身份构造与派发共用失败边界，资源异常仍走集合原有的取消、等待与恢复流程。
-                            child.request.requestId = GenerateUuidV4();
-                            child.request.inputSize = invocation.inputData.size();
-                            child.request.maxInputSize = std::max<std::size_t>(1, invocation.inputData.size());
-                            // 目标操作尚未选择，固定结果上限由握手绑定，不能继承父结果上限。
-                            child.request.maxResultSize = 0;
-                            child.request.deadline = callDeadline;
-                            TaskPayloadReceiverFactory receive =
-                                [completionState, index, receiveCapacity, files = owner->options.files](
-                                    PayloadEncoding, std::size_t bytes
-                                ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
-                                const auto admitted = completionState->AdmitResult(index, bytes);
-                                if (admitted == CallBatch::Replies::Admission::kDuplicate) {
-                                    return storage::FileFailure{
-                                        storage::FileCode::kDuplicate, "结果槽已完成或父集合已关闭"
-                                    };
-                                }
-                                if (admitted == CallBatch::Replies::Admission::kCapacity) {
-                                    completionState->CompleteClaimed(
-                                        index,
-                                        TaskOutcome::Failed(ExecutionCode::kUnavailable, "Call 结果真实字节容量已满")
-                                    );
-                                    return storage::FileFailure{storage::FileCode::kCapacity, "结果槽容量不足"};
-                                }
-                                return payload::PayloadReceiver::Begin(bytes, receiveCapacity, *files);
-                            };
-                            auto completeChild = [completionState, index,
-                                                  inputReservation = inputs.reservation](TaskOutcome result) {
-                                completionState->CompleteDelivered(index, std::move(result));
-                            };
-                            auto cancel = owner->options.invokeTask(
-                                std::move(child), payload::Payload(std::move(invocation.inputData)), std::move(receive),
-                                std::move(completeChild)
-                            );
-                            batch.RegisterCancellation(index, std::move(cancel));
-                        } catch (const std::exception& error) {
-                            completionState->Complete(
-                                index, ExecutionOutcome::Failed(
-                                           ExecutionCode::kInternal, "无法发起子调用：" + std::string(error.what())
-                                       )
-                            );
-                        } catch (...) {
-                            completionState->Complete(
-                                index, ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起子调用")
-                            );
-                        }
-                        stopPending = policy == CallFailurePolicy::kStopPending && completionState->State().failed;
-                    }
-                    if (stopPending) {
-                        batch.CancelPending();
-                    }
-                    while (!StopRequested() && !batch.WaitForChange()) {
-                    }
-                    const auto state = batch.Observe();
-                    stopPending = stopPending || (policy == CallFailurePolicy::kStopPending && state.failed);
-                    childExecutionMayContinue = childExecutionMayContinue || state.executionMayContinue;
-                    {
-                        std::lock_guard<std::mutex> lock(owner->mutex);
-                        --owner->snapshot.waiting;
-                    }
-                    if (StopRequested()) {
-                        childExecutionMayContinue = childExecutionMayContinue || state.completed < batch.Submitted();
-                        batch.CancelPending();
-                        batch.Abandon();
-                        Terminate();
-                    }
-                    if (stopPending) {
-                        batch.CancelPending();
-                    }
-                    try {
-                        constexpr bool kResumeWorkflow = true;
-                        EnterActivity(kResumeWorkflow);
-                    } catch (const ExecutionInterrupted& terminal) {
-                        bool executionMayContinue = terminal.executionMayContinue;
-                        const auto current = completionState->State();
-                        executionMayContinue = executionMayContinue || current.completed < batch.Submitted() ||
-                                               current.executionMayContinue;
-                        // 恢复排队也属于集合等待边界；终止不能绕过未收敛子调用的取消责任。
-                        batch.CancelPending();
-                        batch.Abandon();
-                        throw ExecutionInterrupted{terminal.code, executionMayContinue};
-                    }
-                    {
-                        try {
-                            const bool accepted = batch.ConsumeReady([&](std::size_t index, ExecutionOutcome& result) {
-                                if (StopRequested()) {
-                                    batch.CancelPending();
-                                    Terminate();
-                                }
-                                return !consume || consume(index, result);
-                            });
-                            stopPending = stopPending || (!accepted && policy == CallFailurePolicy::kStopPending);
-                        } catch (...) {
-                            batch.CancelPending();
-                            batch.Abandon();
-                            throw;
-                        }
-                        if (stopPending) {
-                            batch.CancelPending();
-                        }
-                    }
-                }
-                return batch.Finish();
-            } catch (const ExecutionInterrupted& terminal) {
-                TerminateCall(batch, terminal.code, terminal.executionMayContinue);
-            } catch (...) {
-                TerminateCall(batch, ExecutionCode::kExecutionFailed, false);
-            }
-        }
-
-        std::vector<CallItemSummary> CallLazy(
-            std::size_t count, PluginExecutionContext::InputPreparer prepare, CallOptions options,
-            PluginExecutionContext::CallObserver consume
-        )
-        {
-            if (count > owner->options.maxBatchCalls || options.maxInFlight > owner->options.maxCallWindow) {
-                throw std::invalid_argument("惰性Call数量或窗口超出会话限制");
-            }
-            std::vector<CallItemSummary> results;
-            results.reserve(count);
-            for (std::size_t index = 0; index < count; ++index) {
-                results.emplace_back(CallNotDispatched{});
-            }
-            std::size_t next = 0;
-            bool stopped = false;
-            while (next < count && !stopped) {
-                if (StopRequested()) {
-                    Terminate();
-                }
-                std::vector<WorkflowCall> inputs;
-                std::vector<std::size_t> indices;
-                auto reservation = std::make_shared<InputReservation>(owner, executionLease);
-                const auto end = std::min(count, next + options.maxInFlight);
-                for (; next < end; ++next) {
-                    if (StopRequested()) {
-                        Terminate();
-                    }
-                    auto prepared = [&]() -> CallResult<WorkflowCall> {
-                        try {
-                            return prepare(next);
-                        } catch (const std::exception& error) {
-                            return CallFailure{
-                                ExecutionCode::kExecutionFailed, "输入准备异常：" + std::string(error.what()), {}
-                            };
-                        }
-                    }();
-                    if (auto* input = std::get_if<WorkflowCall>(&prepared)) {
-                        const auto bytes = input->inputData.size();
-                        if (bytes > owner->options.maxCallInputSize - reservation->size ||
-                            !reservation->Extend(bytes)) {
-                            prepared = CallFailure{ExecutionCode::kUnavailable, "惰性Call当前窗口输入容量已满", {}};
-                        }
-                    }
-                    if (auto* failure = std::get_if<CallFailure>(&prepared)) {
-                        results[next] = std::move(*failure);
-                        stopped = options.failurePolicy == CallFailurePolicy::kStopPending;
-                        if (stopped) {
-                            break;
-                        }
-                        continue;
-                    }
-                    inputs.push_back(std::get<WorkflowCall>(std::move(prepared)));
-                    indices.push_back(next);
-                }
-                if (stopped) {
-                    break;
-                }
-                const auto consumeWindowResult = [&](std::size_t index, ExecutionOutcome& outcome) {
-                    const bool accepted = consume(indices[index], outcome);
-                    stopped = stopped || (!accepted && options.failurePolicy == CallFailurePolicy::kStopPending);
-                    return accepted;
-                };
-                auto outcomes = std::get<CallSummary>(Call(
-                    std::move(inputs), options, consumeWindowResult, std::move(reservation),
-                    CallBatch::Retention::kConsumedSummary
-                ));
-                for (std::size_t index = 0; index < outcomes.size(); ++index) {
-                    stopped = stopped || (std::holds_alternative<CallFailure>(outcomes[index]) &&
-                                          options.failurePolicy == CallFailurePolicy::kStopPending);
-                    results[indices[index]] = std::move(outcomes[index]);
-                }
-            }
-            return results;
-        }
-
-        std::unique_ptr<PluginExecutionContext> MakeContext()
-        {
-            auto callChildren = [this](
-                                    std::vector<WorkflowCall> invocations, CallOptions options,
-                                    PluginExecutionContext::CallObserver consume
-                                ) {
-                return std::get<std::vector<ExecutionOutcome>>(Call(std::move(invocations), options, std::move(consume))
-                );
-            };
-            auto queryStop = [this] { return StopRequested(); };
-            auto reportProgress = [this](WorkflowProgress progress) {
-                if (StopRequested()) {
-                    Terminate();
-                }
-                if (executionLease) {
-                    executionLease->Progress({progress.stage, progress.completed, progress.total});
-                }
-                if (owner->options.progress) {
-                    owner->options.progress(request.requestId, std::move(progress));
-                }
-            };
-            auto callLazyChildren = [this](
-                                        std::size_t count, PluginExecutionContext::InputPreparer prepare,
-                                        CallOptions options, PluginExecutionContext::CallObserver consume
-                                    ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); };
-            PluginExecutionContext::TaskIdentity identity;
-            identity.rootTaskId = budget.binding ? budget.binding->rootTaskId : request.requestId;
-            identity.taskId = budget.binding ? budget.binding->taskId : request.requestId;
-            auto context = std::make_unique<PluginExecutionContext>(
-                std::move(callChildren), std::move(queryStop), std::move(reportProgress), std::move(callLazyChildren),
-                std::move(identity)
-            );
-            context->deadline = budget.deadline;
-            context->maxResultSize = request.operation.maxResultBytes;
-            context->allowedThreads = owner->options.allowedThreads;
-            return context;
-        }
-
-        // 最后析构，覆盖请求和所有完成/停止捕获清理。
-        std::shared_ptr<ExecutionExitLease> executionLease;
-        std::shared_ptr<ChildCallState> owner;
-        const PluginExecutionTask& request;
-        PluginExecutionBudget budget;
-        ChildCallHooks hooks;
-        bool childExecutionMayContinue = false;
-        bool stopQueryFailed = false;
-        bool terminating = false;
-        // 对应原会话析构入口的释放时机；业务完成回调返回后才归还活动或清理信用。
-    };
-
-    explicit ChildCallState(ChildCallOptions configuration)
+    explicit ChildCallState(std::shared_ptr<const ChildCallOptions> configuration)
         : options(std::move(configuration))
     {
     }
@@ -901,7 +522,7 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
         std::lock_guard<std::mutex> lock(mutex);
         snapshot.inputSize -= bytes;
     }
-    ChildCallOptions options;
+    const std::shared_ptr<const ChildCallOptions> options;
     std::mutex mutex;
     struct Snapshot
     {
@@ -914,26 +535,471 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
 
 struct ChildCallSession::Impl
 {
-    std::shared_ptr<ChildCallState> state;
-    std::unique_ptr<ChildCallState::Session> session;
+    Impl(
+        std::shared_ptr<ChildCallState> runtime, const PluginExecutionTask& input, PluginExecutionBudget limits,
+        ChildCallHooks activity
+    )
+        : executionLease(limits.executionLease)
+        , owner(std::move(runtime))
+        , request(input)
+        , budget(std::move(limits))
+        , hooks(std::move(activity))
+    {
+    }
+    bool StopRequested()
+    {
+        if (terminating || stopQueryFailed || Clock::now() >= budget.deadline ||
+            owner->options->shutdown->Deadline() != Clock::time_point::max()) {
+            return true;
+        }
+        try {
+            return budget.stopRequested && budget.stopRequested();
+        } catch (...) {
+            // 将停止查询故障转为黏性的根终止事实，不能让异常越过已释放 activity 的等待边界。
+            stopQueryFailed = true;
+            return true;
+        }
+    }
+
+    void EnterCleanup()
+    {
+        const bool wasTerminating = terminating;
+        terminating = true;
+        if (!wasTerminating) {
+            try {
+                hooks.suspend();
+            } catch (const ExecutionInterrupted& terminal) {
+                childExecutionMayContinue = childExecutionMayContinue || terminal.executionMayContinue;
+            } catch (...) {
+                // 原异常由外层保留；收尾仍必须接管同一个清理额度。
+                WARNLOG("子调用收尾让出活动许可异常，继续接管清理额度");
+            }
+        }
+        // 释放响应不确定时，节点仍保守持有原许可直到明确释放或 Drained。
+        // 终止后不再取得正常活动许可，清理通道不存在反向等待正常许可的路径。
+        if (!*hooks.cleanup) {
+            *hooks.cleanup = owner->options->cleanup->Acquire({});
+        }
+    }
+
+    [[noreturn]] void Terminate()
+    {
+        ExecutionCode code = ExecutionCode::kUnavailable;
+        if (stopQueryFailed) {
+            code = ExecutionCode::kExecutionFailed;
+        } else if (Clock::now() >= budget.deadline) {
+            code = ExecutionCode::kTimeout;
+        } else if (executionLease && executionLease->StopRequested()) {
+            code = ExecutionCode::kCancelled;
+        }
+        EnterCleanup();
+        throw ExecutionInterrupted{code, childExecutionMayContinue};
+    }
+
+    void EnterActivity(bool resume)
+    {
+        if (StopRequested()) {
+            Terminate();
+        }
+        if (resume) {
+            std::lock_guard<std::mutex> lock(owner->mutex);
+            ++owner->snapshot.resumeQueued;
+        }
+        bool acquired = false;
+        try {
+            acquired = hooks.resume();
+        } catch (...) {
+            if (resume) {
+                std::lock_guard<std::mutex> lock(owner->mutex);
+                --owner->snapshot.resumeQueued;
+            }
+            throw;
+        }
+        if (resume) {
+            std::lock_guard<std::mutex> lock(owner->mutex);
+            --owner->snapshot.resumeQueued;
+        }
+        if (!acquired || StopRequested()) {
+            Terminate();
+        }
+    }
+
+    [[noreturn]] void TerminateCall(CallBatch& batch, ExecutionCode code, bool executionMayContinue)
+    {
+        const auto state = batch.CompletionState()->State();
+        childExecutionMayContinue = childExecutionMayContinue || executionMayContinue || state.executionMayContinue ||
+                                    state.completed < batch.Submitted();
+        batch.CancelPending();
+        batch.Abandon();
+        EnterCleanup();
+        // 已让出正常许可的内部异常不能交给作者的 std::exception 恢复路径继续业务。
+        throw ExecutionInterrupted{code, childExecutionMayContinue};
+    }
+
+    CallBatch::Results Call(
+        std::vector<WorkflowCall> invocations, CallOptions options, PluginExecutionContext::CallObserver consume,
+        std::shared_ptr<ChildCallState::InputReservation> preparedReservation = {},
+        CallBatch::Retention retention = CallBatch::Retention::kFullResult
+    )
+    {
+        if (StopRequested()) {
+            Terminate();
+        }
+        const auto window = options.maxInFlight;
+        const auto policy = options.failurePolicy;
+        if (invocations.size() > owner->options->maxBatchCalls || window > owner->options->maxCallWindow) {
+            throw std::invalid_argument("Call 集合数量或窗口超出会话限制");
+        }
+        std::size_t inputSize = 0;
+        std::size_t inputCapacity = 0;
+        for (const auto& invocation : invocations) {
+            if (invocation.inputData.size() > owner->options->maxCallInputSize - inputSize) {
+                throw std::invalid_argument("Call 集合持有的输入超过单次调用限制");
+            }
+            inputSize += invocation.inputData.size();
+            if (invocation.inputData.capacity() >= std::numeric_limits<std::size_t>::max() - inputCapacity) {
+                throw std::invalid_argument("Call 输入 capacity 总和溢出");
+            }
+            inputCapacity += invocation.inputData.capacity() + 1;
+        }
+        const bool alreadyReserved = static_cast<bool>(preparedReservation);
+        ChildCallState::InputBatch inputs{
+            alreadyReserved ? std::move(preparedReservation)
+                            : std::make_shared<ChildCallState::InputReservation>(owner, executionLease),
+            std::move(invocations)
+        };
+        auto inputMemory = !alreadyReserved && owner->options->memoryBudget
+                               ? owner->options->memoryBudget->TryAcquire(inputCapacity)
+                               : std::optional<memory::MemoryLease>{};
+        if (!alreadyReserved &&
+            ((owner->options->memoryBudget && !inputMemory) ||
+             !inputs.reservation->Extend(inputSize, inputMemory ? std::move(*inputMemory) : memory::MemoryLease{}))) {
+            if (StopRequested()) {
+                Terminate();
+            }
+            std::vector<ExecutionOutcome> rejected;
+            rejected.reserve(inputs.invocations.size());
+            for (std::size_t index = 0; index < inputs.invocations.size(); ++index) {
+                rejected.push_back(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "工作流输入保留总额已满"));
+            }
+            if (retention == CallBatch::Retention::kConsumedSummary) {
+                CallSummary summaries;
+                summaries.reserve(rejected.size());
+                for (const auto& outcome : rejected) {
+                    summaries.push_back(CallBatch::Summarize(outcome));
+                }
+                return summaries;
+            }
+            return rejected;
+        }
+        auto& calls = inputs.invocations;
+        CallBatch batch(calls.size(), owner->options->maxBatchResultSize, retention, owner->options->memoryBudget);
+        const auto completionState = batch.CompletionState();
+        bool stopPending = false;
+        try {
+            while (batch.IsPending(stopPending)) {
+                hooks.suspend();
+                {
+                    std::lock_guard<std::mutex> lock(owner->mutex);
+                    ++owner->snapshot.waiting;
+                }
+                while (!stopPending && batch.CanSubmit(window)) {
+                    if (StopRequested()) {
+                        break;
+                    }
+                    auto invocation = std::move(calls[batch.Submitted()]);
+                    const auto index = batch.Submit();
+                    const auto dispatchTime = Clock::now();
+                    const auto limit = budget.deadline;
+                    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(limit - dispatchTime);
+                    if (remaining.count() <= 0) {
+                        completionState->Complete(
+                            index, ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用或父调用期限已过")
+                        );
+                        stopPending = policy == CallFailurePolicy::kStopPending;
+                        continue;
+                    }
+                    if (!budget.binding) {
+                        completionState->Complete(
+                            index, ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用缺少父任务绑定")
+                        );
+                        continue;
+                    }
+                    const auto receiveCapacity = owner->options->maxBatchResultSize;
+                    const auto callDeadline = budget.deadline;
+                    try {
+                        TaskStreamChildRequest child;
+                        child.operation = invocation.target;
+                        child.caller = {
+                            budget.binding->taskId, budget.binding->pluginInstanceId, budget.binding->nodeInstanceId
+                        };
+                        child.controlInstanceId = budget.binding->controlInstanceId;
+                        // 身份构造与派发共用失败边界，资源异常仍走集合原有的取消、等待与恢复流程。
+                        child.request.requestId = GenerateUuidV4();
+                        child.request.inputSize = invocation.inputData.size();
+                        child.request.maxInputSize = std::max<std::size_t>(1, invocation.inputData.size());
+                        // 目标操作尚未选择，固定结果上限由握手绑定，不能继承父结果上限。
+                        child.request.maxResultSize = 0;
+                        child.request.deadline = callDeadline;
+                        TaskPayloadReceiverFactory receive =
+                            [completionState, index, receiveCapacity, files = owner->options->files,
+                             memoryBudget = owner->options->memoryBudget,
+                             residence = retention == CallBatch::Retention::kConsumedSummary
+                                             ? payload::PayloadResidence::kHot
+                                             : payload::PayloadResidence::kCold](
+                                PayloadEncoding, std::size_t bytes
+                            ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+                            const auto admitted = completionState->AdmitResult(index, bytes);
+                            if (admitted == CallBatch::Replies::Admission::kDuplicate) {
+                                return storage::FileFailure{
+                                    storage::FileCode::kDuplicate, "结果槽已完成或父集合已关闭"
+                                };
+                            }
+                            if (admitted == CallBatch::Replies::Admission::kCapacity) {
+                                completionState->CompleteClaimed(
+                                    index, TaskOutcome::Failed(ExecutionCode::kUnavailable, "Call 结果真实字节容量已满")
+                                );
+                                return storage::FileFailure{storage::FileCode::kCapacity, "结果槽容量不足"};
+                            }
+                            return payload::PayloadReceiver::Begin(
+                                bytes, receiveCapacity, *files, memoryBudget, residence
+                            );
+                        };
+                        auto inputReservation =
+                            inputs.reservation->Take(invocation.inputData.size(), invocation.inputData.capacity() + 1);
+                        auto transferredMemory = std::move(inputReservation->memory);
+                        auto completeChild = [completionState, index,
+                                              inputReservation = std::move(inputReservation)](TaskOutcome result) {
+                            completionState->CompleteDelivered(index, std::move(result));
+                        };
+                        auto cancel = owner->options->invokeTask(
+                            std::move(child),
+                            payload::Payload(std::move(invocation.inputData), std::move(transferredMemory)),
+                            std::move(receive), std::move(completeChild)
+                        );
+                        batch.RegisterCancellation(index, std::move(cancel));
+                    } catch (const std::exception& error) {
+                        completionState->Complete(
+                            index, ExecutionOutcome::Failed(
+                                       ExecutionCode::kInternal, "无法发起子调用：" + std::string(error.what())
+                                   )
+                        );
+                    } catch (...) {
+                        completionState->Complete(
+                            index, ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起子调用")
+                        );
+                    }
+                    stopPending = policy == CallFailurePolicy::kStopPending && completionState->State().failed;
+                }
+                if (stopPending) {
+                    batch.CancelPending();
+                }
+                while (!StopRequested() && !batch.WaitForChange()) {
+                }
+                const auto state = batch.Observe();
+                stopPending = stopPending || (policy == CallFailurePolicy::kStopPending && state.failed);
+                childExecutionMayContinue = childExecutionMayContinue || state.executionMayContinue;
+                {
+                    std::lock_guard<std::mutex> lock(owner->mutex);
+                    --owner->snapshot.waiting;
+                }
+                if (StopRequested()) {
+                    childExecutionMayContinue = childExecutionMayContinue || state.completed < batch.Submitted();
+                    batch.CancelPending();
+                    batch.Abandon();
+                    Terminate();
+                }
+                if (stopPending) {
+                    batch.CancelPending();
+                }
+                try {
+                    constexpr bool kResumeWorkflow = true;
+                    EnterActivity(kResumeWorkflow);
+                } catch (const ExecutionInterrupted& terminal) {
+                    bool executionMayContinue = terminal.executionMayContinue;
+                    const auto current = completionState->State();
+                    executionMayContinue =
+                        executionMayContinue || current.completed < batch.Submitted() || current.executionMayContinue;
+                    // 恢复排队也属于集合等待边界；终止不能绕过未收敛子调用的取消责任。
+                    batch.CancelPending();
+                    batch.Abandon();
+                    throw ExecutionInterrupted{terminal.code, executionMayContinue};
+                }
+                {
+                    try {
+                        const bool accepted = batch.ConsumeReady([&](std::size_t index, ExecutionOutcome& result) {
+                            if (StopRequested()) {
+                                batch.CancelPending();
+                                Terminate();
+                            }
+                            return !consume || consume(index, result);
+                        });
+                        stopPending = stopPending || (!accepted && policy == CallFailurePolicy::kStopPending);
+                    } catch (...) {
+                        batch.CancelPending();
+                        batch.Abandon();
+                        throw;
+                    }
+                    if (stopPending) {
+                        batch.CancelPending();
+                    }
+                }
+            }
+            return batch.Finish(retainedResults);
+        } catch (const ExecutionInterrupted& terminal) {
+            TerminateCall(batch, terminal.code, terminal.executionMayContinue);
+        } catch (...) {
+            TerminateCall(batch, ExecutionCode::kExecutionFailed, false);
+        }
+    }
+
+    std::vector<CallItemSummary> CallLazy(
+        std::size_t count, PluginExecutionContext::InputPreparer prepare, CallOptions options,
+        PluginExecutionContext::CallObserver consume
+    )
+    {
+        if (count > owner->options->maxBatchCalls || options.maxInFlight > owner->options->maxCallWindow) {
+            throw std::invalid_argument("惰性Call数量或窗口超出会话限制");
+        }
+        std::vector<CallItemSummary> results;
+        results.reserve(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            results.emplace_back(CallNotDispatched{});
+        }
+        std::size_t next = 0;
+        bool stopped = false;
+        while (next < count && !stopped) {
+            if (StopRequested()) {
+                Terminate();
+            }
+            std::vector<WorkflowCall> inputs;
+            std::vector<std::size_t> indices;
+            auto reservation = std::make_shared<ChildCallState::InputReservation>(owner, executionLease);
+            const auto end = std::min(count, next + options.maxInFlight);
+            for (; next < end; ++next) {
+                if (StopRequested()) {
+                    Terminate();
+                }
+                auto preparedMemory = owner->options->memoryBudget
+                                          ? owner->options->memoryBudget->TryAcquire(
+                                                owner->options->maxCallInputSize - reservation->size + 1
+                                            )
+                                          : std::optional<memory::MemoryLease>{};
+                auto prepared = [&]() -> CallResult<WorkflowCall> {
+                    if (owner->options->memoryBudget && !preparedMemory) {
+                        return CallFailure{ExecutionCode::kUnavailable, "准备子输入前进程预算不足", {}};
+                    }
+                    try {
+                        return prepare(next);
+                    } catch (const std::exception& error) {
+                        return CallFailure{
+                            ExecutionCode::kExecutionFailed, "输入准备异常：" + std::string(error.what()), {}
+                        };
+                    }
+                }();
+                if (auto* input = std::get_if<WorkflowCall>(&prepared)) {
+                    const auto bytes = input->inputData.size();
+                    if (bytes > owner->options->maxCallInputSize - reservation->size ||
+                        (preparedMemory && !preparedMemory->Resize(input->inputData.capacity() + 1)) ||
+                        !reservation->Extend(
+                            bytes, preparedMemory ? std::move(*preparedMemory) : memory::MemoryLease{}
+                        )) {
+                        prepared = CallFailure{ExecutionCode::kUnavailable, "惰性Call当前窗口输入容量已满", {}};
+                    }
+                }
+                if (auto* failure = std::get_if<CallFailure>(&prepared)) {
+                    results[next] = std::move(*failure);
+                    stopped = options.failurePolicy == CallFailurePolicy::kStopPending;
+                    if (stopped) {
+                        break;
+                    }
+                    continue;
+                }
+                inputs.push_back(std::get<WorkflowCall>(std::move(prepared)));
+                indices.push_back(next);
+            }
+            if (stopped) {
+                break;
+            }
+            const auto consumeWindowResult = [&](std::size_t index, ExecutionOutcome& outcome) {
+                const bool accepted = consume(indices[index], outcome);
+                stopped = stopped || (!accepted && options.failurePolicy == CallFailurePolicy::kStopPending);
+                return accepted;
+            };
+            auto outcomes = std::get<CallSummary>(Call(
+                std::move(inputs), options, consumeWindowResult, std::move(reservation),
+                CallBatch::Retention::kConsumedSummary
+            ));
+            for (std::size_t index = 0; index < outcomes.size(); ++index) {
+                stopped = stopped || (std::holds_alternative<CallFailure>(outcomes[index]) &&
+                                      options.failurePolicy == CallFailurePolicy::kStopPending);
+                results[indices[index]] = std::move(outcomes[index]);
+            }
+        }
+        return results;
+    }
+
+    PluginExecutionContext MakeContext(std::function<bool()> stopRequested)
+    {
+        auto callChildren = [this](
+                                std::vector<WorkflowCall> invocations, CallOptions options,
+                                PluginExecutionContext::CallObserver consume
+                            ) {
+            return std::get<std::vector<ExecutionOutcome>>(Call(std::move(invocations), options, std::move(consume)));
+        };
+        auto reportProgress = [this](WorkflowProgress progress) {
+            if (StopRequested()) {
+                Terminate();
+            }
+            if (executionLease) {
+                executionLease->Progress({progress.stage, progress.completed, progress.total});
+            }
+            if (owner->options->progress) {
+                owner->options->progress(request.requestId, std::move(progress));
+            }
+        };
+        auto callLazyChildren = [this](
+                                    std::size_t count, PluginExecutionContext::InputPreparer prepare,
+                                    CallOptions options, PluginExecutionContext::CallObserver consume
+                                ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); };
+        PluginExecutionContext::TaskIdentity identity;
+        identity.rootTaskId = budget.binding ? budget.binding->rootTaskId : request.requestId;
+        identity.taskId = budget.binding ? budget.binding->taskId : request.requestId;
+        return PluginExecutionContext(
+            std::move(callChildren), std::move(stopRequested), std::move(reportProgress), std::move(callLazyChildren),
+            std::move(identity)
+        );
+    }
+
+    // 最后析构，覆盖请求和所有完成/停止捕获清理。
+    std::shared_ptr<ExecutionExitLease> executionLease;
+    std::shared_ptr<ChildCallState> owner;
+    const PluginExecutionTask& request;
+    PluginExecutionBudget budget;
+    ChildCallHooks hooks;
+    std::vector<memory::MemoryLease> retainedResults;
+    bool childExecutionMayContinue = false;
+    bool stopQueryFailed = false;
+    bool terminating = false;
+    // 对应原会话析构入口的释放时机；业务完成回调返回后才归还活动或清理信用。
 };
 
 ChildCallSession::ChildCallSession(
-    const PluginExecutionTask& request, PluginExecutionBudget budget, ChildCallOptions options, ChildCallHooks hooks
+    const PluginExecutionTask& request, PluginExecutionBudget budget, std::shared_ptr<const ChildCallOptions> options,
+    ChildCallHooks hooks
 )
-    : m_impl(std::make_unique<Impl>())
+    : m_impl(std::make_unique<Impl>(
+          std::make_shared<ChildCallState>(std::move(options)), request, std::move(budget), std::move(hooks)
+      ))
 {
-    m_impl->state = std::make_shared<ChildCallState>(std::move(options));
-    m_impl->session =
-        std::make_unique<ChildCallState::Session>(m_impl->state, request, std::move(budget), std::move(hooks));
 }
 ChildCallSession::~ChildCallSession() = default;
-std::unique_ptr<PluginExecutionContext> ChildCallSession::MakeContext()
+PluginExecutionContext ChildCallSession::MakeContext(std::function<bool()> stopRequested)
 {
-    return m_impl->session->MakeContext();
+    return m_impl->MakeContext(std::move(stopRequested));
 }
 bool ChildCallSession::ExecutionMayContinue() const noexcept
 {
-    return m_impl->session->childExecutionMayContinue;
+    return m_impl->childExecutionMayContinue;
 }
 }  // namespace dcp::plugin

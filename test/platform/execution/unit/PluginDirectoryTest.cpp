@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -61,7 +62,10 @@ TEST(PluginDirectoryTest, RegistrationFreezesProcessIdentityWithinBusinessInstan
     command.processStartTicks = 456;
     ASSERT_TRUE(directory.RegisterPlugin(command).IsSuccess());
     auto current = directory.Find(command.instanceId);
-    ASSERT_TRUE(current);
+    if (!current) {
+        FAIL() << "缺少预期的实例、替换身份或预算预留";
+        return;
+    }
     EXPECT_EQ(current->processId, 123U);
     EXPECT_EQ(current->processStartTicks, 456U);
     EXPECT_TRUE(directory.RegisterPlugin(command).IsSuccess());
@@ -70,6 +74,124 @@ TEST(PluginDirectoryTest, RegistrationFreezesProcessIdentityWithinBusinessInstan
     command.processStartTicks = 456;
     ++command.processId;
     EXPECT_EQ(directory.RegisterPlugin(command).status, RegisterStatus::kConflict);
+}
+
+TEST(PluginDirectoryTest, DirectoryBudgetAndSharedSnapshotPreserveOldReservationOwnership)
+{
+    auto budget = std::make_shared<memory::MemoryBudget>(256 * 1024);
+    PluginDirectoryOptions options;
+    options.memoryBudget = budget;
+    auto directory = std::make_unique<PluginDirectory>(options);
+    auto command = test::EnabledRegistration(MakeCommand("old", "127.0.0.1:9200"));
+    ASSERT_TRUE(directory->RegisterPlugin(command).IsSuccess());
+    const auto oldBytes = budget->Snapshot().usedBytes;
+    ASSERT_GT(oldBytes, 0U);
+    auto reserved = directory->Reserve(Route("model/acoustic/12"), 1);
+    ASSERT_TRUE(reserved);
+    command.instanceId = "new";
+    ASSERT_TRUE(directory->RegisterPlugin(command).IsSuccess());
+    const auto withOldTail = budget->Snapshot().usedBytes;
+    EXPECT_GT(withOldTail, oldBytes);
+    reserved.reset();
+    EXPECT_EQ(budget->Snapshot().usedBytes, withOldTail - oldBytes);
+    auto snapshot = directory->CaptureAdvertisements();
+    ASSERT_EQ(snapshot->size(), 1U);
+    EXPECT_EQ(snapshot->front().instanceId, "new");
+    directory.reset();
+    EXPECT_GT(budget->Snapshot().usedBytes, 0U);
+    snapshot.reset();
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+}
+
+TEST(PluginDirectoryTest, RegistrationAndSnapshotBudgetFailureKeepExistingFrozenIdentity)
+{
+    auto budget = std::make_shared<memory::MemoryBudget>(64 * 1024);
+    PluginDirectoryOptions options;
+    options.memoryBudget = budget;
+    PluginDirectory directory(options);
+    auto command = test::EnabledRegistration(MakeCommand("current", "127.0.0.1:9200"));
+    ASSERT_TRUE(directory.RegisterPlugin(command).IsSuccess());
+    const auto resident = budget->Snapshot().usedBytes;
+    auto blocker = budget->TryAcquire(budget->Limit() - resident);
+    ASSERT_TRUE(blocker);
+    command.instanceId = "replacement";
+    EXPECT_FALSE(directory.RegisterPlugin(command).IsSuccess());
+    EXPECT_TRUE(directory.Contains({command.rpcEndpoint, "current"}));
+    EXPECT_THROW(directory.CaptureAdvertisements(), std::runtime_error);
+    blocker.reset();
+    EXPECT_TRUE(directory.RegisterPlugin(command).IsSuccess());
+    EXPECT_FALSE(directory.Contains({command.rpcEndpoint, "current"}));
+    EXPECT_TRUE(directory.Contains({command.rpcEndpoint, "replacement"}));
+}
+
+TEST(PluginDirectoryTest, RegistrationAndRemovalReturnIdentityWithoutRetainingFullAdvertisements)
+{
+    auto budget = std::make_shared<memory::MemoryBudget>(256 * 1024);
+    PluginDirectoryOptions options;
+    options.memoryBudget = budget;
+    auto directory = std::make_unique<PluginDirectory>(options);
+    auto command = test::EnabledRegistration(MakeCommand("old", "127.0.0.1:9200"));
+    auto original = directory->RegisterPlugin(command);
+    ASSERT_TRUE(original.IsSuccess());
+    command.instanceId = "new";
+    auto replacement = directory->RegisterPlugin(command);
+    ASSERT_TRUE(replacement.IsChanged());
+    if (!replacement.replaced) {
+        FAIL() << "缺少预期的实例、替换身份或预算预留";
+        return;
+    }
+    auto removed = directory->Clear(node_execution::PluginRemovalReason::kWorkerStopping);
+    ASSERT_EQ(removed.size(), 1U);
+    directory.reset();
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(original.instance.instanceId, "old");
+    EXPECT_EQ(original.instance.rpcEndpoint, command.rpcEndpoint);
+    EXPECT_EQ(replacement.instance.instanceId, "new");
+    EXPECT_EQ(replacement.replaced->instance.instanceId, "old");
+    EXPECT_EQ(removed.front().instance.instanceId, "new");
+}
+
+TEST(PluginDirectoryTest, EmptyOnlineSnapshotDoesNotReserveTheFrozenCatalogAgain)
+{
+    auto budget = std::make_shared<memory::MemoryBudget>(64 * 1024);
+    PluginDirectoryOptions options;
+    options.memoryBudget = budget;
+    PluginDirectory directory(options);
+    auto command = test::EnabledRegistration(MakeCommand("current", "127.0.0.1:9200"));
+    ASSERT_TRUE(directory.RegisterPlugin(command).IsSuccess());
+    ASSERT_TRUE(directory.Remove(
+        {command.rpcEndpoint, command.instanceId}, node_execution::PluginRemovalReason::kWorkerStopping
+    ));
+    ASSERT_EQ(directory.Count(), 0U);
+    const auto frozen = budget->Snapshot().usedBytes;
+    auto otherWork = budget->TryAcquire(budget->Limit() - frozen - 1024);
+    if (!otherWork) {
+        FAIL() << "缺少预期的实例、替换身份或预算预留";
+        return;
+    }
+    auto snapshot = directory.CaptureAdvertisements();
+    EXPECT_TRUE(snapshot->empty());
+    EXPECT_LT(budget->Snapshot().usedBytes - frozen - otherWork->Size(), 1024U);
+}
+
+TEST(PluginDirectoryTest, ActivityLimitChecksExactLiveIdentityWithoutCreatingAdvertisementCopies)
+{
+    node_execution::TimePoint now{};
+    PluginDirectoryOptions options;
+    options.clockNow = [&now] { return now; };
+    PluginDirectory directory(options);
+    auto command = test::EnabledRegistration(MakeCommand("old", "127.0.0.1:9200"));
+    ASSERT_TRUE(directory.RegisterPlugin(command).IsSuccess());
+    const node_execution::RuntimeToken original{command.rpcEndpoint, command.instanceId};
+    EXPECT_EQ(directory.ActivityLimit(original), command.advertisement.maxActiveExecutions);
+    EXPECT_FALSE(directory.ActivityLimit({"127.0.0.1:9201", command.instanceId}));
+    command.instanceId = "new";
+    ASSERT_TRUE(directory.RegisterPlugin(command).IsSuccess());
+    EXPECT_FALSE(directory.ActivityLimit(original));
+    const node_execution::RuntimeToken current{command.rpcEndpoint, command.instanceId};
+    EXPECT_EQ(directory.ActivityLimit(current), command.advertisement.maxActiveExecutions);
+    now += options.heartbeatTimeout;
+    EXPECT_FALSE(directory.ActivityLimit(current));
 }
 
 TEST(PluginDirectoryTest, ReservationMovesReleaseOnceAndFenceReplacement)

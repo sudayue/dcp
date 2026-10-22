@@ -122,6 +122,7 @@ std::shared_ptr<brpc::Channel> NodeExecutionClient::GetChannel(const NodeDispatc
     options.connect_timeout_ms = m_impl->m_options.connectTimeout;
     options.timeout_ms = m_impl->m_options.timeout;
     options.max_retry = 0;
+    options.backup_request_ms = -1;
     if (entry->Init(target.endpoint.c_str(), &options) != 0) {
         ERRLOG("无法初始化节点 v13 Channel: endpoint=%s", target.endpoint.c_str());
         return nullptr;
@@ -170,8 +171,6 @@ TaskReport NodeExecutionClient::ConfirmFailedPublication(
         brpc::Controller controller;
         const auto confirmationTimeoutMs = static_cast<int>(std::min<std::int64_t>(remaining, kConfirmationTimeoutMs));
         controller.set_timeout_ms(confirmationTimeoutMs);
-        controller.set_max_retry(0);
-        controller.set_backup_request_ms(-1);
         execution::v13::ExecutionControlService_Stub stub(channel.get());
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
@@ -246,8 +245,6 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
         const auto handshakeTimeoutMs =
             static_cast<int>(std::min(remaining, static_cast<std::int64_t>(m_impl->m_options.timeout)));
         controller.set_timeout_ms(handshakeTimeoutMs);
-        controller.set_max_retry(0);
-        controller.set_backup_request_ms(-1);
         if (!relay.Bind(controller)) {
             return failure(
                 ExecutionCode::kUnavailable, "执行节点流已关闭或重复绑定",

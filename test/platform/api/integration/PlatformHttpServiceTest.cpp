@@ -262,19 +262,19 @@ public:
             m_gate->lastJobId = context.rootTaskId;
             m_gate->lastOperation = request.operation;
         }
-        if (request.inputData == "block") {
+        if (request.Input() == "block") {
             std::unique_lock<std::mutex> lock(m_gate->mutex);
             m_gate->condition.wait(lock, [this] { return m_gate->release; });
         }
-        if (request.inputData == "fail") {
+        if (request.Input() == "fail") {
             return dcp::plugin::ExecutorOutcome::Failed(
                 ExecutionCode::kExecutionFailed, "模拟算法失败", "外部有限诊断", 17
             );
         }
         if (request.operation == "json.binary") {
-            return dcp::plugin::ExecutorOutcome::Succeeded(std::string("BTL1\0", 5) + request.inputData);
+            return dcp::plugin::ExecutorOutcome::Succeeded(std::string("BTL1\0", 5) + request.Input());
         }
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.inputData);
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.Input());
     }
 
 private:
@@ -287,6 +287,8 @@ protected:
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-http-v2-" + GenerateUuidV4());
         PlatformOptions masterOptions;
+        masterOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        masterOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
         masterOptions.role = PlatformRole::kControl;
         masterOptions.httpPort = test::AllocateAvailablePort();
         m_httpPort = masterOptions.httpPort;
@@ -306,6 +308,8 @@ protected:
         m_master = std::make_unique<PlatformApp>(masterOptions);
         ASSERT_TRUE(m_master->Start());
         PlatformOptions workerOptions;
+        workerOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        workerOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
         workerOptions.projection.dbPath = m_directory / "worker-runtime.db";
         workerOptions.role = PlatformRole::kExecution;
         workerOptions.controlEndpoint = masterOptions.rpcEndpoint;
@@ -319,6 +323,8 @@ protected:
         m_descriptor.contract.operations = m_operations;
         m_descriptor.publishedLimits = m_publishedLimits;
         plugin::PluginProcessOptions pluginOptions;
+        pluginOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        pluginOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
         pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         pluginOptions.advertiseEndpoint = pluginOptions.listenEndpoint;
         pluginOptions.platformEndpoint = workerOptions.rpcEndpoint;
@@ -414,6 +420,8 @@ protected:
     std::unique_ptr<plugin::PluginHostApp> StartPublication(PluginAdvertisement definition)
     {
         plugin::PluginProcessOptions options;
+        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
         options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.advertiseEndpoint = options.listenEndpoint;
         options.platformEndpoint = m_workerEndpoint;

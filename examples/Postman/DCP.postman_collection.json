@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "9c917ee0-d398-47fd-a6d2-06d154eedcef",
     "name": "DCP HTTP v4 安装后验收",
-    "description": "用于 DCP 1.6.1 安装后的真实 HTTP 验收。先运行 01 正常链路，再运行 02 错误边界。安装默认 combined + acoustic_node01，baseUrl 默认为 http://127.0.0.1:8710；远程部署修改 baseUrl。声学 POST 内嵌仓库 examples/FastAcoustic/Request.json 的完整物理请求，默认 3 × 5 网格、单线程，成功返回 132 字节 BTL1。Boudnary 为既有业务字段拼写。Box.r 单位 km，Box.z/RecvRange/RecvDepth/Shape.Distance 单位 m，Angles 为度。所有计算在同次响应返回结果；无需 Job 查询或额外下载。Model 默认等待导入真实模型，本集合不包含未配置 Model 的计算请求。建议客户端请求超时 130000 ms；超时/断连不自动重试。运行环境和操作顺序见同目录 README.md。 计算完成后点击响应区 Visualize 查看 TL 数值表；Raw 仍是原始二进制。 每个请求显式使用 Connection: close，兼容当前安装的渐进接收短连接策略，避免复用已结束的 socket。\nHTTP/1.1 默认复用，空闲 5 秒关闭；03 连接模式提供显式短连接。需更新服务端后使用。",
+    "description": "用于 DCP 1.6.1 安装后的真实 HTTP 验收。先运行 01 正常链路，再运行 02 错误边界。安装默认 combined + acoustic_node01，baseUrl 默认为 http://127.0.0.1:8710；远程部署修改 baseUrl。声学 POST 内嵌仓库 examples/FastAcoustic/Request.json 的完整物理请求，默认 3 × 5 网格、单线程，成功返回 132 字节 BTL1。Boudnary 为既有业务字段拼写。Box.r 单位 km，Box.z/RecvRange/RecvDepth/Shape.Distance 单位 m，Angles 为度。所有计算在同次响应返回结果；无需 Job 查询或额外下载。Model 默认等待导入真实模型，本集合不包含未配置 Model 的计算请求。建议客户端请求超时 130000 ms；超时/断连不自动重试。运行环境和操作顺序见同目录 README.md。 计算完成后点击响应区 Visualize 查看 TL 数值表；Raw 仍是原始二进制。\nHTTP/1.1 默认复用，空闲 5 秒关闭；03 连接模式提供显式短连接。需更新服务端后使用。",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {

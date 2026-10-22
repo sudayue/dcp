@@ -17,6 +17,9 @@ import urllib.error
 import urllib.request
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "support"))
+from cgroup_process import ProcessBoundaries, kTestLimits
+
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -54,6 +57,7 @@ def request(base, path, data=None, headers=None, timeout=2):
 
 
 def run(options):
+    boundaries = ProcessBoundaries()
     platform = options.platform.resolve()
     plugin = options.plugin.resolve()
     topology = options.topology
@@ -76,10 +80,12 @@ def run(options):
             work.mkdir()
             ready_marker = work / "ready"
             if executable == plugin:
+                config.update(kTestLimits)
                 config["ready_marker"] = str(ready_marker)
                 listen_ports = [int(config["listen_endpoint"].rsplit(":", 1)[1])]
             else:
                 settings = config["platform"]
+                settings["resources"] = dict(kTestLimits)
                 listen_ports = [int(settings["rpc_endpoint"].rsplit(":", 1)[1])]
                 if settings["role"] != "execution":
                     listen_ports.append(settings["http_port"])
@@ -89,7 +95,8 @@ def run(options):
             logs.append(log)
             for port in listen_ports:
                 port_reservations.pop(port).close()
-            process = subprocess.Popen([str(executable), f"--config={path}"], cwd=work, stdout=log, stderr=log)
+            process = subprocess.Popen(boundaries.command([str(executable), f"--config={path}"]),
+                                       cwd=work, stdout=log, stderr=log)
             processes.append(process)
             if executable == plugin:
                 plugin_locations[process.pid] = (config["advertise_endpoint"], config["platform_endpoint"])
@@ -363,6 +370,7 @@ def run(options):
                 listener.close()
             for log in logs:
                 log.close()
+            boundaries.close()
             if cleanup_failures:
                 cleanup_error = "\n".join(cleanup_failures)
                 if primary_failure is not None:

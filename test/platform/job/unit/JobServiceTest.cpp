@@ -133,7 +133,9 @@ protected:
             m_condition.notify_all();
         };
         JobServiceOptions options;
-        options.executor = {4, 64};
+        options.memoryBudget = m_memoryBudget;
+        options.executor.queueCapacity = 4;
+        options.executor.queueMaxPayloadSize = 64;
         options.maxPayloadSize = 64;
         options.maxResultSize = storeOptions.maxFileSize;
         options.sweepInterval = 1ms;
@@ -250,6 +252,7 @@ protected:
     std::unique_ptr<NodeService> m_workers;
     std::unique_ptr<TaskCoordinator> m_coordinator;
     std::unique_ptr<JobService> m_service;
+    std::shared_ptr<memory::MemoryBudget> m_memoryBudget = std::make_shared<memory::MemoryBudget>(4096);
     std::atomic<int> m_calls{0};
     std::mutex m_mutex;
     std::condition_variable m_condition;
@@ -510,6 +513,22 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     EXPECT_LE(record.Result()->expiresAt, JobTimePoint::clock::now() + 1s);
     EXPECT_EQ(m_store->UsedSize(), bytes.size());
     EXPECT_TRUE(std::holds_alternative<JobResultLease>(m_service->GetResult(accepted.jobId)));
+}
+
+TEST_F(JobServiceTest, RejectsForeignOrUndersizedInputLeaseBeforeResultReservation)
+{
+    memory::MemoryBudget foreign(4096);
+    auto reject = [&](memory::MemoryLease lease) {
+        auto prepared =
+            test::PrepareRootCall(*m_workers, test::MakeJobInvocation("input"), JobTimePoint::clock::now() + 3s);
+        const auto started = m_service->StartJob(std::move(prepared), std::move(lease));
+        EXPECT_EQ(started.code, JobStartCode::kInvalidArgument);
+        EXPECT_EQ(m_store->UsedSize(), 0U);
+        EXPECT_EQ(m_calls.load(), 0);
+    };
+    reject(std::move(*foreign.TryAcquire(64)));
+    reject(std::move(*m_memoryBudget->TryAcquire(0)));
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
 }
 TEST_F(JobServiceTest, JobObservationLeavesTaskProgressAndJobLifecycleIndependent)
 {

@@ -4,15 +4,19 @@
 import argparse
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "test/support"))
+from cgroup_process import kModelLimits, run_bounded
 PARSER = argparse.ArgumentParser(add_help=False)
 PARSER.add_argument("--model", required=True)
 PARSER.add_argument("--test-algorithm", required=True)
@@ -40,9 +44,20 @@ class ModelCliTest(unittest.TestCase):
         (self.package / "model_info.json").write_text(json.dumps(self.metadata, ensure_ascii=False), encoding="utf-8")
 
     def run_model(self, *arguments):
-        return subprocess.run([ARGS.model, f"--plugin_db={self.database}", f"--model_dir={self.package}",
-                               f"--log_file={self.root / 'logs/model.log'}", *map(str, arguments)],
-                              cwd=self.root, capture_output=True, text=True, timeout=5, check=False)
+        command = [ARGS.model, f"--plugin_db={self.database}", f"--model_dir={self.package}",
+                   f"--log_file={self.root / 'logs/model.log'}"]
+        if "--inspect" in arguments:
+            runner = subprocess.run
+        elif "--describe_config" in arguments:
+            command.extend(f"--{name}={value}" for name, value in kModelLimits.items())
+            runner = subprocess.run
+        else:
+            if not os.environ.get("DCP_TEST_CGROUP_ROOT"):
+                self.skipTest("真实 Model verify/run 需要独立 cgroup v2 委派根")
+            command.extend(f"--{name}={value}" for name, value in kModelLimits.items())
+            runner = run_bounded
+        return runner([*command, *map(str, arguments)], cwd=self.root, capture_output=True, text=True,
+                      timeout=10, check=False)
 
     def inspect(self):
         result = self.run_model("--inspect")
@@ -72,9 +87,54 @@ class ModelCliTest(unittest.TestCase):
         (self.package / "dependency.txt").write_text("依赖变化")
         self.assertEqual(self.inspect()["version"], descriptor["version"])
 
+    def test_inspect_ignores_startup_resources_and_keeps_package_description_pure(self):
+        descriptor = self.inspect()
+        before = (self.package / "model_info.json").read_bytes()
+        for values in (kModelLimits, dict(kModelLimits, managed_memory_bytes=0, working_memory_bytes=0)):
+            with self.subTest(resources=values):
+                result = self.run_model("--inspect", *(f"--{name}={value}" for name, value in values.items()),
+                                        "--max_running=0", "--instance_name=another-deployment")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), descriptor)
+        for field in (*kModelLimits, "instance_name", "endpoint"):
+            self.assertNotIn(field, descriptor)
+        self.assertEqual((self.package / "model_info.json").read_bytes(), before)
+        self.assertFalse((self.root / "logs").exists())
+
+    def test_describe_validates_startup_profile_and_effective_capacity_without_loading_library(self):
+        self.metadata["max_concurrency"] = 3
+        self.write_metadata()
+        (self.package / "lib/libtest_algo.so").write_bytes(b"not a shared library")
+        before = self.database.read_bytes()
+        result = self.run_model("--describe_config", "--max_running=2", "--instance_name=described")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        description = json.loads(result.stdout)
+        self.assertEqual(description["adapter"], "model")
+        self.assertEqual(description["plugin_id"], "model.test.1")
+        self.assertEqual(description["instance_name"], "described")
+        self.assertEqual(description["limits"]["max_running"], 2)
+        for field, value in kModelLimits.items():
+            self.assertEqual(description[field], value)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertFalse((self.root / "logs").exists())
+
+    def test_describe_rejects_invalid_startup_limits_without_kernel_delegation(self):
+        for argument in ("--managed_memory_bytes=0", "--memory_max_bytes=1", "--working_memory_bytes=0",
+                         "--max_running=0", "--max_running=2"):
+            with self.subTest(argument=argument):
+                result = self.run_model("--describe_config", argument)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+                self.assertFalse((self.root / "logs").exists())
+        result = subprocess.run([ARGS.model, f"--plugin_db={self.database}", f"--model_dir={self.package}",
+                                 "--describe_config"], cwd=self.root, capture_output=True, text=True,
+                                timeout=5, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("memory_max_bytes", result.stderr)
+
     def test_removed_instance_yaml_and_manual_identity_flags_are_rejected(self):
         before = self.database.read_bytes()
-        for argument in ("--config=instance.yaml", "--describe_config", "--plugin_id=model.test.1"):
+        for argument in ("--config=instance.yaml", "--plugin_id=model.test.1"):
             with self.subTest(argument=argument):
                 result = self.run_model(argument)
                 self.assertNotEqual(result.returncode, 0)
@@ -92,13 +152,34 @@ class ModelCliTest(unittest.TestCase):
                 self.assertIn("function_type", result.stderr)
                 self.assertFalse((self.root / "logs").exists())
 
-    def test_inspect_and_verify_need_no_deployment_options(self):
+    def test_inspect_and_bounded_verify_need_no_endpoint_options(self):
         before = self.database.read_bytes()
         for mode in ("--inspect", "--verify"):
             with self.subTest(mode=mode):
                 result = self.run_model(mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.database.read_bytes(), before)
+
+    def test_native_gflags_verify_boolean_forms_and_last_value_control_the_mode(self):
+        for mode in ("--verify", "--verify=true"):
+            with self.subTest(mode=mode):
+                result = self.run_model(mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(json.loads(result.stdout)["valid"])
+        (self.package / "lib/libtest_algo.so").write_bytes(b"not a shared library")
+        for mode in ("--verify", "--verify=true", "--verify=false"):
+            with self.subTest(describe_after=mode):
+                result = self.run_model(mode, "--verify=false", "--describe_config")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["adapter"], "model")
+                self.assertNotIn("valid", json.loads(result.stdout))
+        self.assertFalse((self.root / "logs").exists())
+
+    def test_verify_rejects_missing_explicit_memory_profile(self):
+        result = subprocess.run([ARGS.model, f"--plugin_db={self.database}", f"--model_dir={self.package}",
+                                 "--verify"], cwd=self.root, capture_output=True, text=True, timeout=5, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("memory_max_bytes", result.stderr)
 
     def test_identity_match_then_verify_both_abis_preserves_readonly_database(self):
         for abi, function in [("string_ref", "SolveTestStringRef"), ("cstr", "SolveTestCstr")]:
@@ -237,8 +318,11 @@ class ModelCliTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(name, result.stderr)
 
-    def test_inspect_and_verify_are_exclusive(self):
-        self.assertNotEqual(self.run_model("--inspect", "--verify").returncode, 0)
+    def test_readonly_description_and_verify_modes_are_exclusive(self):
+        for modes in (("--inspect", "--verify"), ("--inspect", "--describe_config"),
+                      ("--describe_config", "--verify")):
+            with self.subTest(modes=modes):
+                self.assertNotEqual(self.run_model(*modes).returncode, 0)
 
 
 if __name__ == "__main__":

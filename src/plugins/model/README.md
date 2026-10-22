@@ -47,14 +47,29 @@ model.invoke 的描述及 JSON 执行校验共用 ModelContract；包格式和 s
 
 ~~~bash
 ./build/debug/bin/dcp_plugin_model --model_dir=/path/to/model --plugin_db=db/plugin.db --inspect
-./build/debug/bin/dcp_plugin_model --model_dir=/path/to/model --plugin_db=db/plugin.db --verify
+profile=(--memory_max_bytes=2147483648 --managed_memory_bytes=1073741824 --working_memory_bytes=268435456)
 ./build/debug/bin/dcp_plugin_model --model_dir=/path/to/model --plugin_db=db/plugin.db \
-  --instance_name=model_node01 --listen_endpoint=127.0.0.1:8740 \
+  --describe_config "${profile[@]}"
+# verify/run 通过相同启动器入组；DCP_CGROUP_ROOT 必须指向本次可写委派根。
+./scripts/dev/run.sh dcp_plugin_model debug --model_dir=/path/to/model --plugin_db=db/plugin.db \
+  --verify "${profile[@]}"
+./scripts/dev/run.sh dcp_plugin_model debug --model_dir=/path/to/model --plugin_db=db/plugin.db \
+  "${profile[@]}" --instance_name=model_node01 --listen_endpoint=127.0.0.1:8740 \
   --advertise_endpoint=127.0.0.1:8740 --platform_endpoint=127.0.0.1:8720 \
   --payload_directory=plugins/model/data/model_node01/cache --log_file=plugins/model/logs/model_node01.log
 ~~~
 
 实际包的登记、导入和安装见 [接口参考](../../../docs/reference.md)。历史 P2 计划保留在整改归档，不作为当前设计依据。
 
+`--inspect` 仅输出包与静态身份元数据，传入 H/M/W、并发或实例名不改变其输出；不要求部署额度。
+`--describe_config` 使用与 verify/run 同一组原生 flags 装配启动配置，校验显式 H/M/W 和实际并发不得超过
+包发布能力，输出本实例资源摘要；不会加载动态库、创建服务线程或要求当前执行 cgroup。
+verify/run 仍先验证内核硬边界。前台启动器对三类程序统一调用 `--describe_config`，不自行解析原生 flags。
+H/M/W 为进程启动配置，其中 W 是每次执行采用的固定声明，任务请求不能覆盖；这些值不写入 model_info.json 或 v13。
+
 Model 宿主在加载动态库前要求静态身份的 `adapter=model`；其它合法身份不能借用该宿主装载。
 包对象只保留实际加载/发布所需事实，目录是读取时局部变量，不保存派生名称或无消费者算法列表。
+
+每个实例显式声明 memory_max_bytes、managed_memory_bytes 和 working_memory_bytes。单次 W 不含输入
+与结果；执行前另覆盖输入与两份最大 ABI 结果短暂共存的峰值。模型返回后立即消费原文，
+结果预算随正文继续保留；动态库和不可精确计费的分配仍由 cgroup v2 硬边界约束。

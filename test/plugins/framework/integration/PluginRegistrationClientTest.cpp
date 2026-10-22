@@ -4,8 +4,10 @@
  * @brief Plugin v13 注册与 Heartbeat 客户端集成测试
  */
 
+#include <chrono>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
@@ -29,6 +31,7 @@ public:
         brpc::ClosureGuard doneGuard(done);
         lastRegisterRequest.CopyFrom(*request);
         ++registerCalls;
+        std::this_thread::sleep_for(responseDelay);
 
         response->set_success(registerSuccess);
         response->set_message(registerMessage);
@@ -41,6 +44,8 @@ public:
     {
         brpc::ClosureGuard doneGuard(done);
         lastHeartbeatRequest.CopyFrom(*request);
+        ++heartbeatCalls;
+        std::this_thread::sleep_for(responseDelay);
 
         response->set_registered(heartbeatRegistered);
     }
@@ -48,6 +53,8 @@ public:
     dcp::common::v13::PluginInstanceAdvertisement lastRegisterRequest;
     dcp::common::v13::PluginHeartbeatRequest lastHeartbeatRequest;
     int registerCalls = 0;
+    int heartbeatCalls = 0;
+    std::chrono::milliseconds responseDelay{0};
     bool registerSuccess = true;
     std::string registerMessage = "注册成功";
     bool heartbeatRegistered = true;
@@ -178,6 +185,32 @@ TEST(PluginRegistrationClientTest, TransportFailureIsDistinctFromPeerRejection)
     EXPECT_FALSE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
     EXPECT_FALSE(result.message.empty());
+}
+
+TEST(PluginRegistrationClientTest, RegistrationAndHeartbeatInheritChannelTimeoutWithoutRetry)
+{
+    RegistrationServiceFake service;
+    service.responseDelay = std::chrono::milliseconds(150);
+    RegistrationServer server;
+    ASSERT_TRUE(server.Start(&service));
+    const PluginRegistrationClientOptions client{server.Endpoint(), 50};
+    const auto transport = PreparePluginRegistration(
+        client, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "超时测试",
+                 test::EnableAllOperations(MakePluginAdvertisement())}
+    );
+
+    const auto registration = transport.registerPlugin();
+    const auto heartbeat = transport.heartbeat();
+    server.Stop();
+
+    EXPECT_FALSE(registration.transportSucceeded);
+    EXPECT_FALSE(registration.accepted);
+    EXPECT_FALSE(registration.message.empty());
+    EXPECT_FALSE(heartbeat.transportSucceeded);
+    EXPECT_FALSE(heartbeat.accepted);
+    EXPECT_FALSE(heartbeat.message.empty());
+    EXPECT_EQ(service.registerCalls, 1);
+    EXPECT_EQ(service.heartbeatCalls, 1);
 }
 
 TEST(PluginRegistrationClientTest, RegistrationMessagesDoNotCarryLegacyProtocolVersion)

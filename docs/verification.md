@@ -1,5 +1,168 @@
 # DCP 验证约定
 
+## 2026-10-23：全仓再次审查与最终复用整改
+
+本阶段在当前主工作区补审全部 219 项生产 C++/头/Proto，连同测试、构建、配置及原核接入边界，
+546 项清单均有逐文件审查记录；560 条阅读记录已校验现行 SHA。新增 C01～C23 的问题、复用接口、
+完整行为和保留理由见[全仓再次审查](remediation/third-party-reuse-2026-10-23.md#全仓再次审查逐文件补盲与完整行为复核)。
+用户确认保留现行 4 MiB 策略，已修正 AGENTS.md 旧上限说明，没有改变接纳范围。
+
+| 本阶段实际验收 | 结果 |
+|---|---|
+| 主区正式 Release 生产构建、真实独占 cgroup、正式入口全部 122 项 | 构建成功；单次 **119 通过/3 脚本超时/0 目标跳过**，681.27 秒；保留原全套失败结果 |
+| 三脚本原超时/原断言下专项复验 | **3/3 通过**，37.01/29.19/23.05 秒，共89.26秒；不将资源竞争推测写成已证实根因 |
+| 最后接口/辅助变化后的七模块104项消费者 | **103 通过/1 测试同步失败**；C23 明确启动通知与回调返回后扣账时序，修正后完整 JobExecutor 14 用例连续 **50 轮通过**；生产未改 |
+| ASan/UBSan/LSan：原核核心/构造分配失败/声学执行器，以及TaskStream/direct/ChildCalls | 两组分别 **3/3**，66.70秒及11.11秒；只复用既有精确 brpc 抑制 |
+| 全仓 format、49 Python AST、17 Shell语法、差异空白、真实 Release 依赖守卫 | 通过；不把选定 TU tidy 通过当作全仓静态检查清零 |
+| 最终新增回归/辅助静态复验 | 三组共11个完整TU通过，含ChildCalls、TaskStream、JobExecutor及HttpClient；提示级诊断保留，无新增抑制 |
+| 角色配置、真实 CTest 属性、Compose 及容器资源启动器 | control/execution `--check_config`成功，HTTP测试 TIMEOUT=90生效；Compose配置及独占cgroup真实探针通过，未构建正式业务镜像 |
+
+证据目录为 `build/verification/reuse-full-audit-20261023/`，完整命令、失败日志和版本差异见上述记录。
+前阶段依赖守卫失败与缺少真实进程环境的跳过不能作为本阶段结论；当前守卫已通过，真实进程场景实际运行。
+同时更正前阶段跨PowerShell shell循环可能空跑造成的主区全量一致性声明：快照内SHA和测试仍有效，
+本阶段改为实际Python枚举/逐文件比对，不据空循环宣布一致。
+未跑完整Debug、全仓tidy、ARM、Python3.10实机、真实断电、Postman桌面、正式Docker业务镜像或托管CI；
+端口释放后竞争窗口和跨Store全盘配额仍按独立问题记录。未提交、部署或发布。
+
+## 2026-10-23：execution 活动许可与目录实现整改
+
+本轮在已有工作区改动上完成 execution 审查发现的五项整改：准确实例失效后撤销尚未授予的活动等待，
+登记结果与移除通知改为窄身份，在线广告快照按实际在线内容预留，活动调度只扫描等待索引，
+准确活动上限一次加锁读取；同时移除 execution 未使用的 JSON 依赖。RPC v13 和真实执行/通信尾部释放合同保持。
+现行行为见 [模块 README](../src/platform/execution/README.md) 和 [架构](architecture.md)。
+
+活动授予在锁外采样控制代次和候选资格，重锁后复核准确票号、等待状态与两层额度；
+按账本 -> 目录的单向锁序再次核对准确实例，并在目录查询返回后重新检查任务期限，再提交活动额度。
+已取得的额度仍须准确 Release 或真实 Drained 才能归还；换代、取消和失联不证明执行已退出。
+登记返回值/移除事件不再持有完整广告副本，冻结目录与旧调用尾部的预算继续保留；
+在线快照估算和复制使用同一目录锁及时间点，空在线目录不再次预留全部冻结广告。
+
+新增 9 个正式回归，覆盖换代/撤销/控制变更的等待申请、最终提交前失租、目录等待期间到期、
+调度快照期间释放并取得下一序号，以及窄身份返回、空目录预算和活动上限准确身份读取。
+活动夹具关闭无关后台观察，用闸门和受控时钟确定竞争顺序；测试中的可选值缺失采用显式致命失败分支。
+
+| 实际验证 | 最终结果与证据 |
+|---|---|
+| `cmake --build build/release --parallel 2 --target ... dcp_platform`，完整 17 消费者目标列表保存在日志首行 | 正式程序及 17 目标构建通过；`build/verification/execution-remediation-20261023/consumer-build-final.log` |
+| `DCP_BUILD_JOBS=2 python3 scripts/run_tests.py release --xml --regex '^(dcp_platform_(execution_.*\|application_combined_lifecycle\|task_coordinator\|node_session)\|dcp_plugin_(runtime\|runtime_rpc)\|dcp_contracts_plugin_contract)_test$' -- --parallel 1` | **17/17**，28.65 秒，无失败或跳过；`consumers-release-final.log`。之后只有目录测试显式缺失分支调整，正式入口精确复验目录 **1/1**；`directory-release-final.log` |
+| `build/release/test/platform/dcp_platform_execution_service_test --gtest_filter=ActivityPermitTest.* --gtest_repeat=30` | 每轮 14 用例，连续 **30/30**，共 420 次通过；`activity-repeat-final.log` |
+| 既有 `build/payload-asan` 中重建 service、plugin_directory、plugin_release_catalog 三目标，再运行 `ctest --test-dir build/payload-asan --output-on-failure --parallel 1 -R '^dcp_platform_execution_(service\|plugin_directory\|plugin_release_catalog)_test$'` | ASan/UBSan **3/3**，25.58 秒；开启 `ASAN_OPTIONS=detect_leaks=1`，沿用 `test/sanitizers/BrpcLeak.supp`；`asan-build-final.log`、`asan-tests-final.log`。目录测试最后调整后重编并精确复验 **1/1**；`directory-asan-build-final.log`、`directory-asan-tests-final.log` |
+| `python3 scripts/verify.py format`，显式 12 文件，清单为 `sources.json` | LLVM 18 通过；`format-last.log` |
+| `python3 scripts/verify.py tidy --mode release`，首轮所选 7 单元及最终受影响单元复查 | 所有阻断诊断已关闭；NodeExecutionService/其测试最终复查、目录测试最终复查分别退出 0；`tidy-final.log`、`tidy-directory-final.log`。其他单元在完整巡检中无阻断；保留函数大小/复杂度等提示，不机械拆分 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` | 生产禁链、核心源码、实际头依赖、独立测试链接及动态库检查通过；`dependencies-final.log` |
+| `git diff --check --` 本轮涉及路径 | 通过；只核对限定差异，不回退用户已有修改 |
+
+证据统一位于 `build/verification/execution-remediation-20261023/`，包含起始文件快照、
+本轮限定差异 `own-changes.patch`、最终源码摘要及完整命令/输出；各阶段初次失败日志均保留。
+并行消费者复验曾出现 60 ms 测试租约下无可用插件、测试程序临时权限拒绝，依赖目标图生成也曾 120 秒超时；
+没有调整生产期限或放宽断言，编译完成后单并行复验 17/17 和依赖检查均通过。
+首轮静态检查还包含编辑期间不完整头文件及可选值访问诊断，源码稳定后修正并复查，未降低检查规则。
+未执行全仓完整套件、Debug 全套、TSan、ARM 实机或大规模吞吐/峰值压测；不将算法复杂度改善当作已测性能指标。
+未提交、部署或发布。
+
+## 2026-10-23：内存整改的库复用与配置边界补审
+
+本次集中审查参数/结果/内存整改新增代码：直接使用 SQLite 标准 RAII，删除重复身份判断及会话堆包装，
+冻结启动端口和资源策略，Model 分离包 inspect 与启动 describe_config。H/M/W 不进入逐次任务消息；
+现有 HTTP/Stream 原生接口继续复用，跨组件内存准入和持久 UTC 留存仍由 DCP 维护。
+具体发现、保留理由、启动/逐次归属表及源代码证据见
+[整改记录的追加审查](remediation/payload-memory-retention-2026-10-23.md#追加审查既有库复用与启动配置归属)。
+本次基线和证据为 `build/verification/payload-reuse-config-20261023/`，以下结果不覆盖或改写先前历史记录。
+
+| 本次实际验证 | 结果与边界 |
+|---|---|
+| 官方 `build.sh debug` / `release` | 最终均退出 0；`build-debug-final.log`、`build-release-final.log`。共享脚本编辑中间态及同目录构建调度冲突的初次失败保留 |
+| Release 官方七个 C++ 套件、真实独占 cgroup | **103/103**，91.45 秒，无跳过；`tests-release.log` |
+| Debug 官方相同七套件、真实独占 cgroup | **103/104**，148.91 秒；包含期间并行新增的声学分配回归。唯一失败是 Relay 实例失配握手的业务拒绝被 E1003 流错误覆盖；`tests-debug-complete.log`。本轮内存/配置、Model、修正后的投影测试均通过，不将总结果写成通过 |
+| 上述 Relay 子用例独立重复 | **20/20**，真实 cgroup；`handshake-repeat.log`。未修改协议实现或断言，不凭独立重复通过关闭全套中的失败 |
+| GCC ASan/UBSan 与 leak 检查 | **13/13**，26.15 秒；增加 JobRegistry/Table，保留原正文/子调用/存储/HTTP/Stream/声学覆盖；`asan-build.log`、`asan-selection.json`、`asan-tests.log`。只复用既有精确 brpc suppression |
+| Release fresh 组件包官方测试 | **1/1**，184.88 秒；`component-packages.log`。完成真实临时安装、Model 导入、三拓扑、组件事务和卸载；未放宽显示断言、未用诊断副本替代 |
+| 受影响脚本官方八项选择 | **6/8**；`tests-scripts.log`。watchdog 的短时序断言失败和 build_delivery 的 90 秒超时保留 |
+| 上述两个原脚本分别复验 | watchdog **49/49**，25.646 秒；build_delivery **32/32**，198.260 秒，均退出 0；`review-retention/{watchdog,build-delivery}-isolated.log`。未改源、断言或时限；原 CTest 超时仍未解决，未据此把八项总结果改报成功 |
+| 完整 TU 静态分析 | 十个生产单元、六个测试单元无剩余阻断；记录见整改文档。初次 JobTable/E2E optional 阻断用明确缺失分支修正，保留全部业务断言，无新增抑制 |
+| 组合区格式、语法与实际依赖守卫 | 交付检查 162 个 C++、25 个 Python AST、4 个 shell 通过；`format-syntax-delivery.log`、`quality-selection.json`。Debug/Release 目标、头和链接守卫均通过；`dependencies-*.log`，不把并行新增代码全部归为本次实现 |
+
+真实 cgroup 的 18 个资源专项、开发入口 9 项和先前构建接线 31 项也在工具回执中通过；这些回执没有
+补造 stdout 日志，不以旧日志替代。正式进程、组件包及专项测试均使用临时目录和独占委派子树；
+没有修改宿主安装、部署、发布或提交。握手生命周期与临时 CMake 负例配置耗时作为独立剩余问题记录，
+不扩大本次内存/配置整改到协议完成权或构建性能重构。
+
+## 2026-10-23：参数热度、进程预算与持久结果
+
+本轮组合工作区落实一进程一份 M、启动前 cgroup v2 硬上限 H、作者显式消费原文与声学阶段收缩，
+以及独立 SQLite 留存索引和原 UTC 到期清理。HTTP v4、内部 v13、Model ABI 保持。
+问题、最终所有权、配置升级、故障边界及完整命令见
+[整改记录](remediation/payload-memory-retention-2026-10-23.md)。证据目录为
+`build/verification/payload-memory-retention-20261023/`，最初差异保存在其中 baseline.patch。
+保留并行 contracts 和第三方复用改动，不将工作区全部差异归为本轮新增。
+
+| 最终验证 | 实际结果与证据 |
+|---|---|
+| 官方 `build.sh debug` / `release`；官方七个 C++ 套件 | 生产构建通过；包含所有最终修复的 Debug **103/103，101.20 秒**，Release **103/103，95.46 秒**，无跳过；`tests-cpp-last-debug.log`、`tests-cpp-last-release.log` |
+| 真实委派 cgroup 与正式进程 | 全套通过真实 UUID 委派子树以 ss 执行；边界专项 **14/14**，含启动前 PID/归属、verify、祖先限制、派生进程、真实 OOM/有限重启及看门狗存活；`../payload-memory-retention/cgroup/real-cgroup.log` |
+| GCC address/undefined、leak 检查 | 精确构建并运行 **11/11**，16.07 秒；覆盖内存账、载荷、Runtime/子调用、快照、FileStore/JobExecutor、HTTP、Stream/direct delivery 和正式声学执行器；`asan-selection.json`、`asan-tests-last.log`。仅复用既有精确 brpc leak suppression |
+| 官方 scripts 全套 | **16/18**；失败为原有状态输出的四个“（本机）”断言，以及组件包末尾同一断言；HEAD 原模块/测试可重现，未放宽官方测试；`tests-scripts-final.log`、`../payload-memory-retention/cgroup/baseline-dcpctl-output.log` |
+| 冻结后的 fresh 组件包 | 完成声学三拓扑、HTTP41、多节点取消恢复、Model 导入和角色切换，仍仅由上述基线断言阻断；`component-packages-last.log`，官方结果不能记为通过 |
+| 组件包受阻后的尾部补验 | 同一包的独立忽略副本仅将已证实的单条 HEAD 断言记为告警，其余断言保留；多 Model 显示、卸载保留、复装 purge 与外链边界通过，不计入官方成功数；`component-packages-tail-supplement.log`、`component-tail-diagnostic.diff` |
+| 小负载四并发 HTTP 内存采样 | combined/control_execution/multi_node 均满足 Platform M 当前≤峰值≤上限，各实例 cgroup 无 OOM kill；`concurrent-memory-release.json`。不是满容量压测，也不声称插件 M 与 kernel 指标相等 |
+| 当前改动文件格式/语法 | 146 个 C++、24 个 Python AST 和 2 个 shell 通过；`quality-selection.json`、`format-delivery.log` |
+| 生产静态检查 | 11 个实现单元，加最后变化的 FileStore/ResultPolicy/Runtime/Context/FA 复验通过；`tidy.log`、`tidy-last.log`；提示级复杂度、拥有参数和旧命名保留，无新增抑制 |
+| 七个关键回归单元静态检查 | 首轮在五个单元出现 62 项阻断；明确 optional 缺失分支后，五个修改 TU 完整复验通过；另两个无阻断且未改动。`tidy-tests.log`、`tidy-test-*-final.log`、`tidy-job-executor-test-final.log`；两个移后接口测试与分配故障注入的三个精确单行例外有原因说明，不关闭整文件/生产规则 |
+| 静态修正后的五个测试消费者 | 保留全部断言并重新构建；Debug、Release、ASan 各 **5/5**；`tests-static-complete-{debug,release,asan}.log`。此后未改生产源码，不把旧失败日志改写为成功 |
+| 两配置实际目标/头/链接守卫；守卫回归 | Debug/Release 均通过，包含新 memory 技术基础目标，**44/44**；`dependencies-complete-debug.log`、`dependencies-complete-release.log`、`target-dependencies-regressions-last.log` |
+
+早先第三方复用独立快照中“依赖检查未通过”的记录保留其当时边界；本轮已同步存储私有 SQLite、
+作者 API 的有状态职责及正式 verify 入口公开头归属，并通过上述两配置实际守卫，没有给值目标开放资源实现。
+持久回归包括正常重启、文件/索引/待删提交边界 SIGKILL、unlink 后索引删除失败与恢复、
+活跃读取和删除失败保额；未做真实断电、介质/fsync 故障、systemd PID 1 容器或 ARM 实机验收。
+同文件系统跨 Store 的磁盘硬边界仍是后续独立问题。未部署、发布或自动提交。
+
+## 2026-10-23：业务路径补审与遗漏整改
+
+首轮八类机制整改不足以证明业务实现已充分审查。继续补审并落实 B01～B16：节点票号回滚/操作选择/
+分块报告、任务流正文直接借用/分块接收/UTF-8 截断、等待期限、Job 终态、预留边界与统一响应编码，
+以及插件发布比较/失败摘要/停止查询/摘要、载荷物化和内存正文直接发布。具体问题、保留行为及源码依据见
+[补审与整改记录](remediation/third-party-reuse-2026-10-23.md#业务路径补审与遗漏整改)。
+
+| 本阶段实际验证 | 结果与边界 |
+|---|---|
+| 独立快照正式 `build.sh release`，最终正式 `run_tests.py release` 七套件 | 185 步生产构建及最终 34 步相关增量编译成功；103 个 CTest 目标中 **80 个通过、23 个跳过、0 个失败**，40.17 秒。缺少受限进程测试环境的场景没有计为通过。 |
+| 19 个生产单元 tidy 巡检；FileStore/ChildCallSession 修正后完整复查 | 初次两项阻断已复查关闭；提示级诊断保留。FastAcoustic 含两个编译消费者。 |
+| 9 个回归单元 tidy 巡检；PayloadTest/TaskCoordinatorTest 修正后完整复查 | 初次 14 项阻断已复查关闭；包括有意验证消费失败保留及接收器移后拒绝行为的精确行级解释。 |
+| 首轮 HTTP/RuntimeDb 两项维护问题的完整 tidy 复查 | 通过；显式致命失败分支、移除未使用捕获，及单行非法枚举故障注入说明。 |
+| 显式 48 个手写 C++ 文件格式；49 项源码摘要；限定差异检查 | 通过；生产清单各文件交付前均与主区逐字节一致。清单包含并行任务已完成的测试适配，不全部归为本轮新增修改。 |
+| 实际目标依赖与头职责检查 | **未通过**：存储新增 SQLite 依赖、插件 API 归属及 Model 私有头依赖尚未满足当前职责规则，须由对应并行整改核对。没有放宽规则或沿用首轮通过结果。 |
+
+证据为 `build/verification/third-party-reuse-20261023/followup/`。初次组合的 14 个失败/23 个跳过、
+中间编译与静态失败日志全部保留。同步当前已完成的夹具、内存合同和配置校验顺序后才重跑；没有回退主区
+并行改动。完整命令、日志映射和不适用的替换见上述记录。未重跑 Debug 全套、脚本全套、Sanitizer、ARM 实机，
+未提交、部署或发布。当前代码复用漏项已整改，整库验收仍受依赖检查及受限进程场景未覆盖两项限制。
+
+## 2026-10-23：首轮逐模块既有库复用审查
+
+按本轮起始模块边界审查并完成八类整改：stduuid 随机生成、Channel 固定配置继承、brpc 原生完成回调、
+IOBuf/protobuf 控制帧直接编解码、SQLite 语句复用、BTL1 原生端序转换、Job 接纳作用域回滚和 HTTP ASCII 转换。
+未新增依赖、协议或数值公式；逐模块保留理由、源码依据及精确命令见
+[本轮审查与整改记录](remediation/third-party-reuse-2026-10-23.md)。
+
+| 当前实际验证 | 结果 |
+|---|---|
+| 正式 `build.sh debug` 与七个 C++ 套件 | 生产构建通过，102/102，CTest 112.85 秒；在并行内存整改扩展前完成 |
+| 独立源码快照的正式 `build.sh release` 与相同七套件 | 生产构建通过，102/102，CTest 104.17 秒 |
+| 快照显式 17 文件 format；11 个生产及 3 个测试单元 tidy | 通过；提示级诊断保留，不代表其他文件全量静态检查通过 |
+| 快照实际头依赖、独立测试链接、动态库与生产禁链检查 | 通过；含 FastAcoustic 正式源码测试消费者新增的显式 brpc 依赖 |
+| 快照 18 项源码/构建摘要与本轮限定差异检查 | 通过 |
+
+证据目录为 `build/verification/third-party-reuse-20261023/`。最终 Release 快照基于
+`26518bf231811a2ee1e4a7ff7e1ac7ea9de92040 + reviewed-source.patch`，没有纳入同时进行的载荷内存保留整改。
+共享工作区的该项整改曾造成 CMake 职责未登记和静态读取中间状态；没有覆盖其文件，也没有把快照通过
+当作 MemoryLease/Payload/插件请求新接口组合已通过。JobService/FastAcoustic 上的本轮复用代码仍保留。
+
+首轮控制帧编译失败、ASCII 命名空间修正、共享区配置阻断与静态失败日志均保留。HTTP 测试的 optional
+断言识别/未使用捕获和投影测试的非法枚举注入仍有既有静态阻断，两个测试文件未计为 tidy 通过；
+对应运行消费者当时已通过。这两项静态维护问题在上述业务补审中已关闭；此处保留首轮证据边界。
+未执行脚本全套、Sanitizer、ARM 实机、提交、部署或发布。
+
 ## 2026-10-22：brpc 既有能力复用审查
 
 审查当前固定的 brpc 1.18.0 及本地 recipe 补丁源码，按现有合同保留等价行为：
@@ -4696,3 +4859,35 @@ HTTP v4/RPC v13、Model ABI、正文所有权和执行生命周期语义保持�
 
 未执行全仓测试、Sanitizer、TSan、ARM实机或部署验证。首次回归失败和首次静态阻断日志保留，
 不以随后通过覆盖历史失败，也不把用户原有改动归为本轮整改。
+
+
+## 2026-10-23：node 模块功能与实现整改
+
+实施基线 `26518bf2` 加冻结的原有工作区，完成发现合同顺序、确定性准入失败聚合、会话实际清理尾部、
+登记异常清理复核、接收失败计费，以及报告准备/快照物化/局部借用/头依赖优化。
+保留并行任务的共享报告与 MemoryBudget，不将这些已有改动重复归因。本轮新增18项正式回归，扩充1项既有测试。
+完整问题、改法、兼容边界和性能代价见 [整改记录](remediation/node-remediation-2026-10-23.md)。
+独立证据：`build/verification/node-remediation-20261023/run-01/`。
+
+| 命令与覆盖 | 最终结果 |
+|---|---|
+| `DCP_BUILD_JOBS=2 DCP_OFFLINE=1 bash scripts/build.sh <mode>` | Debug/Release 均通过；`debug-build-deps-recheck.*`、`release-build-recheck.*` |
+| `DCP_BUILD_JOBS=2 python3 scripts/run_tests.py <mode> --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 2` | Debug/Release 各94/94，无跳过；CTest 121.43/112.28秒，含构建164.69/136.75秒；`debug-six-suites-delivery.*`、`release-six-suites-cgroup.*` |
+| 正式入口 node 七目标；冻结原实现的两项正式缺口测试 | 两模式各7/7；N01/N02 在原实现0/2、当前2/2，`directory-formal-red/` |
+| LLVM18 format/tidy、限定 `git diff --check` | 20个本轮C++文件格式通过；15个相关编译单元经修正/最终变动复查后无阻断；`format-final.*`、`tidy*.json/log`、`diff-check-final.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/<mode>` | 两模式实际头依赖、独立链接与生产禁链通过；`release-dependencies-final.*`、`debug-dependencies-recheck.*` |
+| 正式目录 ASan/UBSan；独立真实 NodeSession/std 消费者 TSan、ASan/UBSan | 目录1/1；会话两配置各四组行为通过，无抑制、泄漏检查启用；`directory-asan.json`、`sanitizers/`。std消费者不链接brpc/bthread |
+| 微基准、分块算长与接收扩容独立探针 | 59场景指纹一致，2预热+5轮交错；转换N、子消息算长2N、每块整块算长2次；4096项/32块为初始分配1次+扩容5次，三阶段全字段指纹相同；`benchmark/`、`chunk-probe/`、`receive-growth-probe/` |
+
+系统测试通过仓库已有 cgroup 封装创建本次独占 UUID 子树，以普通用户运行；网络命名空间另行隔离，未停止既有服务。
+首次缺少委派环境的23项跳过、Release工具启动失败、并行构建期间脚本读取失败、RPC测试私有API编译失败及静态阻断均保留。
+Debug首次依赖记录有6个生成对象为零头依赖，保存诊断后仅重建这些对象，最终检查通过，未清理源文件。
+
+Debug首次集合有一项 InstanceMismatch 固定 `execution_may_continue=true` 的断言失败；
+相关客户端与夹具相对基线未修改，源码允许真实 Drained 先到后收口为 false。相同环境全目标连续10轮和最终集合通过，
+但未取得当次时序跟踪，因此保留为范围外P2偶发测试风险；建议单独固定夹具真实退出顺序，不放宽生产事实规则。
+
+局部分配例：4096×64发现9→3、报告282673→274445，八插件稳定快照8→1，长身份快照48→17。
+保留代价：单操作发现约49.00→51.20ns，四版本128×64报告中位约+11.8%；完整分布见基准报告。
+主机负载及频率未固定，前段可能与只读依赖检查重叠，不将小幅耗时差或分配下降外推成全面性能承诺。
+未运行全仓脚本集合、全服务TSan、ARM或跨机实网；未提交、部署或发布。

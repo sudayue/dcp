@@ -21,6 +21,8 @@ PluginProcessOptions ReadPluginProcessOptions(
 )
 {
     PluginProcessOptions options;
+    options.memoryMaxBytes = reader.Get<std::size_t>("memory_max_bytes");
+    options.managedMemoryBytes = reader.Get<std::size_t>("managed_memory_bytes");
     options.payloadDirectory = defaultPayloadDirectory;
     options.logging = log::LoadLogConfig(reader);
     options.logFile = reader.GetOr<std::string>("log_file", defaultLogFile);
@@ -45,6 +47,9 @@ PluginProcessOptions ReadPluginProcessOptions(
 
 void ValidatePluginProcessOptions(const PluginProcessOptions& options)
 {
+    if (options.managedMemoryBytes == 0 || options.memoryMaxBytes <= options.managedMemoryBytes) {
+        throw std::invalid_argument("插件必须显式配置 0 < managed_memory_bytes < memory_max_bytes");
+    }
     constexpr bool kAllowWildcardListenAddress = true;
     net::RequireFixed("plugin.listen_endpoint", options.listenEndpoint, kAllowWildcardListenAddress);
     net::RequireFixed("plugin.advertise_endpoint", options.advertiseEndpoint);

@@ -66,6 +66,29 @@ class TargetDependenciesTest(unittest.TestCase):
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_storage", "dcp_file"), ("dcp_storage", "dcp_crypto"), ("dcp_crypto", "OpenSSL::Crypto")])))
 
+    def test_persistent_storage_sqlite_remains_a_private_implementation_dependency(self):
+        sqlite = "SQLite::SQLite3"
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_payload", "dcp_storage"), ("dcp_storage", sqlite),
+            (sqlite, "CONAN_LIB::sqlite3_SQLite_SQLite3_sqlite3_DEBUG")])))
+        # 合法分支不能让另一条未经过 storage 的相同 SQLite 目标免检。
+        self.assertTrue(CHECKER.check_graph(graph_with_edges([
+            ("dcp_payload", "dcp_storage"), ("dcp_storage", sqlite),
+            ("dcp_payload", "another_bridge"), ("another_bridge", sqlite)])))
+        for source in CHECKER.FOUNDATIONS - {"dcp_storage"}:
+            with self.subTest(source=source):
+                self.assertTrue(CHECKER.check_graph(graph_with_edges([(source, sqlite)])))
+
+    def test_stateful_plugin_author_api_may_include_its_own_headers_and_memory_only(self):
+        self.assertEqual(CHECKER.MODULE_ROLES["dcp_plugin_api"]["role"], "state")
+        self.assertFalse(CHECKER.forbidden("dcp_plugin_api", "dcp_plugin_api"))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_plugin_api", "dcp_memory")])))
+        source = ROOT / "src/plugins/framework/api/PluginExecutionContext.cpp"
+        self.assertEqual([], CHECKER.layer_source_errors(source, '#include "PluginExecutionContext.h"'))
+        self.assertTrue(CHECKER.forbidden("dcp_plugin_api", "dcp_plugin_runtime"))
+        self.assertTrue(CHECKER.forbidden("dcp_plugin_api", "dcp_storage"))
+
     def test_runtime_rejects_direct_and_transitive_transport_dependencies(self):
         for source in ("dcp_platform_job", "dcp_payload", "dcp_plugin_runtime"):
             for target in ("dcp_task_stream", "dcp_protocol_task_execution", "dcp_execution_client", "dcp_execution_codec",
@@ -76,6 +99,13 @@ class TargetDependenciesTest(unittest.TestCase):
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_platform_job", "dcp_payload"), ("dcp_platform_job", "dcp_platform_job_values"),
             ("dcp_platform_task_transport", "dcp_platform_task"), ("dcp_platform_job", "dcp::brpc")])))
+
+    def test_memory_budget_is_a_guarded_technical_foundation(self):
+        for target in ("dcp_storage", "dcp_payload", "dcp_platform_job", "dcp_plugin_api", "SQLite::SQLite3"):
+            with self.subTest(target=target):
+                self.assertTrue(CHECKER.check_graph(graph_with_edges([
+                    ("dcp_memory", "bridge"), ("bridge", target)])))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([("dcp_memory", "Threads::Threads")])))
 
     def test_job_task_session_and_optional_input_keep_one_way_dependencies(self):
         pairs = [(source, target) for source in CHECKER.TASK for target in CHECKER.JOB]

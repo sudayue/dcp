@@ -153,14 +153,9 @@ void PluginInvocationRpc::InvokeChildStream(
             reject(failure(ExecutionCode::kTimeout, "父节点子调用握手完成前已超期"));
             return;
         }
-        response->mutable_selected()->mutable_target()->set_plugin_id(contract.selection.release.pluginId);
-        response->mutable_selected()->mutable_target()->set_exact_version(contract.selection.release.version);
-        response->mutable_selected()->mutable_target()->set_operation(contract.selection.operation);
-        response->mutable_selected()->set_input_encoding(protocol::v13::WritePayloadEncoding(contract.inputEncoding));
-        response->mutable_selected()->set_output_encoding(protocol::v13::WritePayloadEncoding(contract.outputEncoding));
-        response->mutable_selected()->set_plugin_instance_id(contract.pluginInstanceId);
-        response->mutable_selected()->set_remaining_timeout(static_cast<std::uint64_t>(remaining));
-        response->mutable_selected()->set_max_result_size(contract.request.maxResultSize);
+        protocol::v13::WriteSelectedOperation(
+            contract, static_cast<std::uint64_t>(remaining), response->mutable_selected()
+        );
     } catch (...) {
         reject(failure(ExecutionCode::kInternal, "父节点子调用流握手发生异常"));
     }

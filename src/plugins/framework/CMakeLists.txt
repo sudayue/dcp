@@ -2,12 +2,13 @@
 find_package(Threads REQUIRED)
 add_library(dcp_plugin_api STATIC api/Plugin.cpp api/PluginExecutionContext.cpp)
 target_include_directories(dcp_plugin_api PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dcp_plugin_api PUBLIC dcp_execution_contract PRIVATE dcp::warnings)
+target_link_libraries(dcp_plugin_api PUBLIC dcp_execution_contract dcp::memory PRIVATE dcp::warnings)
 
 add_library(dcp_plugin_identity_resolver STATIC application/PluginIdentityResolver.cpp)
 target_link_libraries(dcp_plugin_identity_resolver PUBLIC dcp_execution_contract PRIVATE SQLite::SQLite3 dcp::warnings)
 
 add_library(dcp_plugin_runtime STATIC
+    execution/PluginExecutionRequest.cpp
     execution/PluginRuntime.cpp
     execution/ExecutionRuntime.cpp
     execution/ChildCallSession.cpp
@@ -37,7 +38,7 @@ target_link_libraries(dcp_plugin_json_input
 
 add_library(dcp_plugin_input_snapshot STATIC input/InputSnapshotWriter.cpp)
 target_link_libraries(dcp_plugin_input_snapshot
-    PUBLIC dcp_execution_contract
+    PUBLIC dcp_execution_contract dcp::memory
     PRIVATE dcp::crypto dcp::log Threads::Threads dcp::warnings)
 
 add_library(dcp_plugin_registration STATIC registration/RegistrationSession.cpp)

@@ -55,7 +55,7 @@ public:
 
 private:
     NodeProbeFunction MakeProbePort();
-    HttpGatewayQueries MakeQueries(HttpGatewayQueries queries);
+    HttpGatewayQueries MakeQueries(HttpGatewayQueries queries, std::shared_ptr<memory::MemoryBudget> budget);
     const std::string m_instanceId;
     const std::optional<LocalExecutionPorts> m_local;
     // 声明顺序维持正式组件的借用寿命；通知在所有接收者构造后绑定。

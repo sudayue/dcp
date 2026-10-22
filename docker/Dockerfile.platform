@@ -13,5 +13,5 @@ COPY --from=builder /opt/dcp /opt/dcp
 WORKDIR /opt/dcp
 EXPOSE 8710
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["/opt/dcp/bin/dcp_platform"]
+ENTRYPOINT ["python3", "-B", "/opt/dcp/tools/resource_control.py", "--run-configured", "--", "/opt/dcp/bin/dcp_platform"]
 CMD ["--config=/opt/dcp/conf/platform.yaml"]

@@ -10,15 +10,12 @@
 #define DCP_PLATFORM_NODE_NODE_SERVICE_H
 
 #include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <string>
-#include <string_view>
-#include <utility>
+#include <variant>
 #include <vector>
 
 #include <bthread/bthread.h>
@@ -38,7 +35,7 @@ namespace dcp {
  * @brief Master 侧 Worker 状态权威
  *
  * 收敛 Worker 目录（instance_id fencing、心跳 TTL、路由索引）、路由选择策略和实例失效。
- * 维护精确发布的实时可用性与负载，并聚合完整 PluginContract 供发现和选择。
+ * 维护精确发布的实时可用性与负载；发现只投影在线启用操作，完整合同用于冻结选择。
  */
 class NodeService final
 {
@@ -85,7 +82,7 @@ public:
     NodePluginReportResult ApplyReleaseReport(const NodePluginReport& report);
     /** @brief 原子预留支持实际输入的实例；固定结果上限随所选实例能力返回。 */
     ReserveResult ReserveNode(const PluginSelection& selection, std::size_t inputSize);
-    /** @brief 查询精确合同及单实例输入容量；不预留执行槽位。 */
+    /** @brief 查询精确合同及单实例输入容量；不预留执行槽位，失败优先表达已启用实例的输入容量不足。 */
     NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputSize) const;
     /** @brief 聚合在线实例实际启用的注册操作，保留独立发布及容量配置。 */
     std::vector<AvailablePluginPublication> ListPluginPublications() const;
@@ -111,7 +108,7 @@ public:
 
     // ==================== 查询 ====================
 
-    /** @brief 同一同步边界取得完整拥有型快照，供登记与投影消费。 */
+    /** @brief 同一同步边界取得不可变报告的共享快照，供登记与投影消费并保活来源。 */
     std::vector<NodeSnapshot> CaptureSnapshot() const;
 
     /** @brief 当前 Worker 会话数 */

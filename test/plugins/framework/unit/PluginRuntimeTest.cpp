@@ -21,6 +21,7 @@
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
 namespace {
+constexpr std::size_t kSampleBytes = 64 * 1024;
 using namespace std::chrono_literals;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
@@ -156,7 +157,8 @@ protected:
         options.directory = m_directory / "input";
         options.minFreeSize = 0;
         storage::FileStore files(options);
-        auto received = payload::PayloadReceiver::Begin(bytes.size(), bytes.size(), files);
+        auto received =
+            payload::PayloadReceiver::Begin(bytes.size(), bytes.size(), files, {}, payload::PayloadResidence::kCold);
         auto& receiver = std::get<payload::PayloadReceiver>(received);
         EXPECT_FALSE(receiver.Write(bytes));
         auto result = receiver.Finish();
@@ -214,7 +216,7 @@ TEST_F(PluginRuntimeTest, MixedExecutorsUseOnePreparedInputAndSessionBudget)
 
 TEST_F(PluginRuntimeTest, NativeLargeResultBelongsToCallerWithoutPublication)
 {
-    const std::string bytes(payload::kInlineBytes + 1, 'r');
+    const std::string bytes(kSampleBytes + 1, 'r');
     Build([bytes] { return ExecutorOutcome::Succeeded(bytes); });
     auto invocation = Invocation();
     auto metadata = invocation.assignment;
@@ -233,9 +235,9 @@ TEST_F(PluginRuntimeTest, NativeLargeResultBelongsToCallerWithoutPublication)
 
 TEST_F(PluginRuntimeTest, NativeFileInputIsOwnedByTheUnifiedMechanism)
 {
-    const std::string bytes(payload::kInlineBytes + 1, 'i');
+    const std::string bytes(kSampleBytes + 1, 'i');
     BuildInput([&bytes](const ExecutionRequest& request) {
-        EXPECT_EQ(request.inputData, bytes);
+        EXPECT_EQ(request.Input(), bytes);
         return ExecutorOutcome::Succeeded("ok");
     });
     auto invocation = Invocation();
@@ -267,10 +269,10 @@ TEST_F(PluginRuntimeTest, ParsedInputLengthAboveFixedOperationLimitNeverReserves
     EXPECT_EQ(executions.load(), 0);
 }
 
-TEST_F(PluginRuntimeTest, NativeFileMaterializationMustReserveTheAdditionalMemory)
+TEST_F(PluginRuntimeTest, NativeFileMaterializationDoesNotChargeFileLengthAsMemoryTwice)
 {
     std::atomic<int> executions{0};
-    const std::string bytes(payload::kInlineBytes + 1, 'i');
+    const std::string bytes(kSampleBytes + 1, 'i');
     m_options.configuration.execution.maxRetainedInputBytes = bytes.size();
     m_options.configuration.execution.maxCallInputBytes = bytes.size();
     Build([&] {
@@ -281,8 +283,8 @@ TEST_F(PluginRuntimeTest, NativeFileMaterializationMustReserveTheAdditionalMemor
     auto metadata = invocation.assignment;
     auto input = FileInput(bytes);
     const auto result = ExecuteTask(metadata, std::move(input), invocation.deadline);
-    EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
-    EXPECT_EQ(executions.load(), 0);
+    EXPECT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(executions.load(), 1);
 }
 
 TEST_F(PluginRuntimeTest, PreparedTaskReservesInputAndSessionBeforeReceivingAndReturnsThemOnAbandon)
@@ -398,7 +400,7 @@ TEST_F(PluginRuntimeTest, PreparedTaskTransfersOneReservationAndRejectsDuplicate
     std::atomic<int> executions{0};
     BuildInput([&](const ExecutionRequest& request) {
         EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 1U);
-        EXPECT_EQ(m_runtime->Snapshot().admission.inputSize, request.inputData.size());
+        EXPECT_EQ(m_runtime->Snapshot().admission.inputSize, request.Input().size());
         ++executions;
         return ExecutorOutcome::Succeeded("{}");
     });
@@ -521,7 +523,7 @@ TEST_F(PluginRuntimeTest, ThrowingCompletionStillReleasesThePreparedSession)
 
 TEST_F(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData)
 {
-    const std::string bytes(payload::kInlineBytes, 'x');
+    const std::string bytes(kSampleBytes, 'x');
     Build([bytes] { return ExecutorOutcome::Succeeded(bytes, "内联结果消息"); });
     auto invocation = Invocation();
     const auto target = invocation.assignment.selection.release;
@@ -543,12 +545,12 @@ TEST_F(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData
 
 TEST_F(PluginRuntimeTest, LargeOwnedResultAndTrackerCommitTheSameFinalResult)
 {
-    Build([] { return ExecutorOutcome::Succeeded(std::string(payload::kInlineBytes + 1, 'x')); });
+    Build([] { return ExecutorOutcome::Succeeded(std::string(kSampleBytes + 1, 'x')); });
     auto invocation = Invocation();
     const auto taskId = m_taskId;
     const auto result = Execute(std::move(invocation));
     EXPECT_TRUE(result.IsSucceeded());
-    EXPECT_GT(std::get<ExecutionSuccess>(result.value).resultData.size(), payload::kInlineBytes);
+    EXPECT_GT(std::get<ExecutionSuccess>(result.value).resultData.size(), kSampleBytes);
     const auto state = m_runtime->Find(taskId);
     ASSERT_TRUE(state);
     if (!state) {

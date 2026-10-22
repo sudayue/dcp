@@ -117,12 +117,12 @@ public:
         // 第二项注册失败时第一项可能已被 Server 借用，不能在这里销毁或替换任何适配器。
         auto result = server.AddService(&m_workflow, brpc::SERVER_DOESNT_OWN_SERVICE);
         if (result != 0) {
-            ERRLOG("WorkflowService 服务注册失败, result: {}", result);
+            ERRLOG("WorkflowService 服务注册失败, result: %d", result);
             throw std::runtime_error("Platform combined 共享任务服务注册失败");
         }
         result = server.AddService(&m_reports, brpc::SERVER_DOESNT_OWN_SERVICE);
         if (result != 0) {
-            ERRLOG("ExecutionReportService 服务注册失败, result: {}", result);
+            ERRLOG("ExecutionReportService 服务注册失败, result: %d", result);
             throw std::runtime_error("Platform combined 共享任务服务注册失败");
         }
     }

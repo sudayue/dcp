@@ -59,7 +59,7 @@ JOB = {target for target, record in MODULE_ROLES.items() if record["module"] == 
 TASK = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.task"}
 NODE_SESSION = {"dcp_platform_node_session", "dcp_platform_node_client"}
 PLUGIN_INPUT = {"dcp_plugin_json_input", "dcp_plugin_input_snapshot"}
-FOUNDATIONS = {"dcp_file", "dcp_crypto", "dcp_storage", "dcp_payload"}
+FOUNDATIONS = {"dcp_file", "dcp_crypto", "dcp_memory", "dcp_storage", "dcp_payload"}
 DATA = FOUNDATIONS | { "dcp_task_runtime", "dcp_task_stream", "dcp_execution_contract", "dcp_execution_codec", "dcp_execution_client"}
 CORES = {"dcp_execution_contract", "dcp_platform_job_values", "dcp_platform_task_values", "dcp_platform_node_values", "dcp_platform_execution_values"}
 # 输入/结果字节与编码由完整执行及插件合同消费者覆盖，不再要求已删除的载荷包装测试。
@@ -158,6 +158,9 @@ def is_acoustic_business(target):
 
 
 def forbidden(source, target):
+    # 当前目标自己的源码和公共头不是跨模块依赖；职责改为 state 后也应成立。
+    if source == target:
+        return False
     if source == "dcp_platform_node_client" and is_target_link(target, {"dcp_platform_node_session"}):
         return True
     if source == "dcp_platform_role_rpc" and is_target_link(
@@ -170,7 +173,8 @@ def forbidden(source, target):
     if source in NODE_SESSION and is_target_link(target, {"dcp_platform_node"}):
         return True
     if source == "dcp_plugin_api" and (is_rpc(target) or is_sqlite(target) or
-            is_target_link(target, STATE | TRANSPORT | ASSEMBLY | (GENERIC_PLUGIN - {"dcp_plugin_api"}))):
+            is_target_link(target, (STATE - {"dcp_memory"}) | TRANSPORT | ASSEMBLY |
+                           (GENERIC_PLUGIN - {"dcp_plugin_api"}))):
         return True
     if source == "dcp_plugin_runtime" and is_target_link(target, PLUGIN_INPUT):
         return True
@@ -180,9 +184,10 @@ def forbidden(source, target):
         return True
     if source in PLATFORM | GENERIC_PLUGIN and target in FAST_ACOUSTIC_CORE:
         return True
-    if source in FOUNDATIONS and (target in CORES | TRANSPORT | ASSEMBLY or is_rpc(target) or is_sqlite(target)):
+    if source in FOUNDATIONS and (target in CORES | TRANSPORT | ASSEMBLY or is_rpc(target) or
+                                 (is_sqlite(target) and source != "dcp_storage")):
         return True
-    if source in {"dcp_file", "dcp_crypto"} and target in STATE:
+    if source in {"dcp_file", "dcp_crypto", "dcp_memory"} and target in STATE:
         return True
     if source in STATE and (
             target in TRANSPORT | ASSEMBLY or target.startswith("dcp_protocol_") or
@@ -232,7 +237,7 @@ def check_graph(graph):
                   if name in legacy or name.startswith(retired_acoustic_prefixes) or re.fullmatch(r"dcp_protocol_.*_v[34]", name))
     for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | CORE_TESTS | DATA | SHARED_PROTOCOL | FAST_ACOUSTIC_CORE) & graph.keys()):
         pending = deque([(source, [source])])
-        visited = {(source, False)}
+        visited = {(source, False, source == "dcp_storage")}
         while pending:
             current, path = pending.popleft()
             for target in sorted(graph[current]):
@@ -243,7 +248,10 @@ def check_graph(graph):
                 uses_bthread_provider = source in STATE and any(
                     re.search(r"(?:^|::)brpc(?:$|::)", step) for step in target_path
                 )
-                visit_key = (target, uses_bthread_provider)
+                uses_storage_provider = source in FOUNDATIONS and any(
+                    is_target_link(step, {"dcp_storage"}) for step in target_path
+                )
+                visit_key = (target, uses_bthread_provider, uses_storage_provider)
                 if visit_key in visited:
                     continue
                 visited.add(visit_key)
@@ -253,7 +261,9 @@ def check_graph(graph):
                     target in {"-lprotobuf", "-lprotobuf-lite"} or
                     re.fullmatch(r"libprotobuf(?:-lite)?\.(?:a|so|dylib)(?:\..*)?", Path(target).name)
                 )
-                if forbidden(source, target) and not bundled_protobuf:
+                # FileStore 的持久索引是 storage 私有实现；只允许经该实现到 SQLite 的链接闭包。
+                storage_sqlite = uses_storage_provider and is_sqlite(target)
+                if forbidden(source, target) and not bundled_protobuf and not storage_sqlite:
                     errors.append("禁止的依赖链：" + " -> ".join(target_path))
                 pending.append((target, target_path))
     return errors

@@ -1,14 +1,18 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <variant>
 
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -19,6 +23,42 @@
 
 namespace dcp {
 namespace {
+using namespace std::chrono_literals;
+
+// 复用 SQLite 原生自动扩展，在作用域内借用实际 Store 连接；不向生产接口增加测试入口。
+class SqliteConnectionCapture
+{
+public:
+    SqliteConnectionCapture()
+    {
+        if (m_current) {
+            throw std::runtime_error("测试 SQLite 连接捕获不能嵌套");
+        }
+        m_current = this;
+        if (sqlite3_auto_extension(EntryPoint()) != SQLITE_OK) {
+            m_current = nullptr;
+            throw std::runtime_error("测试 SQLite 自动扩展登记失败");
+        }
+    }
+    ~SqliteConnectionCapture()
+    {
+        sqlite3_cancel_auto_extension(EntryPoint());
+        m_current = nullptr;
+    }
+    sqlite3* database = nullptr;
+
+private:
+    static int Capture(sqlite3* connection, char**, const sqlite3_api_routines*)
+    {
+        if (m_current) {
+            m_current->database = connection;
+        }
+        return SQLITE_OK;
+    }
+    static void (*EntryPoint())() { return reinterpret_cast<void (*)()>(Capture); }
+    inline static thread_local SqliteConnectionCapture* m_current = nullptr;
+};
+
 class JobResultStoreTest : public ::testing::Test
 {
 protected:
@@ -65,10 +105,403 @@ protected:
         }
         return {};
     }
+    void EnablePersistence()
+    {
+        m_store.reset();
+        m_options.retentionMode = storage::FileRetentionMode::kPersistent;
+        m_options.utcNow = [this] { return m_utcNow; };
+        m_store = std::make_unique<JobResultStore>(m_options);
+    }
+    storage::FileRetention Retain(const std::string& id, std::chrono::milliseconds lifetime = 1h)
+    {
+        const auto token = m_store->ReservationToken(id);
+        if (!token) {
+            throw std::runtime_error("测试对象未预留");
+        }
+        auto retained = m_store->Retain(id, *token, lifetime);
+        if (const auto* failure = std::get_if<ResultStoreFailure>(&retained)) {
+            throw std::runtime_error(failure->message);
+        }
+        return std::get<storage::FileRetention>(retained);
+    }
     std::filesystem::path m_directory;
     JobResultStoreOptions m_options;
     std::unique_ptr<JobResultStore> m_store;
+    storage::FileTimePoint m_utcNow{std::chrono::seconds(1700000000)};
 };
+
+TEST_F(JobResultStoreTest, PersistentActualConnectionUsesExtraSynchronousForJournalDirectoryDurability)
+{
+    SqliteConnectionCapture capture;
+    EnablePersistence();
+    ASSERT_NE(capture.database, nullptr);
+    sqlite3_stmt* rawStatement = nullptr;
+    ASSERT_EQ(sqlite3_prepare_v2(capture.database, "PRAGMA synchronous", -1, &rawStatement, nullptr), SQLITE_OK);
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement(rawStatement, sqlite3_finalize);
+    ASSERT_EQ(sqlite3_step(statement.get()), SQLITE_ROW);
+    EXPECT_EQ(sqlite3_column_int(statement.get(), 0), 3);
+    ASSERT_TRUE(Publish("kept", "result"));
+    Retain("kept");
+    EXPECT_TRUE(m_store->Release("kept"));
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+}
+
+TEST_F(JobResultStoreTest, PersistentRestartRestoresBytesAndOriginalAbsoluteExpiryWithoutRenewal)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Publish("kept", "result"));
+    const auto retention = Retain("kept");
+    const auto path = PublishedPath();
+    m_store.reset();
+    ASSERT_TRUE(std::filesystem::exists(path));
+    m_utcNow += 30min;
+    m_store = std::make_unique<JobResultStore>(m_options);
+    EXPECT_EQ(m_store->UsedSize(), 6U);
+    const auto restoredRetention = m_store->Retention("kept");
+    if (!restoredRetention.has_value()) {
+        FAIL() << "重启后结果缺少留存元数据";
+    }
+    EXPECT_EQ(restoredRetention.value().committedAtUtc, retention.committedAtUtc);
+    EXPECT_EQ(restoredRetention.value().expiresAtUtc, retention.expiresAtUtc);
+    auto read = m_store->Acquire("kept");
+    ASSERT_TRUE(std::holds_alternative<JobResultLease>(read));
+    EXPECT_EQ(Read(std::get<JobResultLease>(read)), "result");
+    read = ResultStoreFailure{};
+    m_store.reset();
+    m_utcNow = retention.expiresAtUtc;
+    m_store = std::make_unique<JobResultStore>(m_options);
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+}
+
+TEST_F(JobResultStoreTest, PersistentExpiryRefusesNewReadersAndKeepsQuotaThroughExistingLeaseTail)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Publish("kept", "result"));
+    const auto retention = Retain("kept");
+    const auto path = PublishedPath();
+    auto read = m_store->Acquire("kept");
+    ASSERT_TRUE(std::holds_alternative<JobResultLease>(read));
+    m_utcNow = retention.expiresAtUtc;
+    m_store->SweepExpired();
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_store->Acquire("kept")));
+    EXPECT_EQ(m_store->UsedSize(), 6U);
+    EXPECT_TRUE(std::filesystem::exists(path));
+    EXPECT_EQ(Read(std::get<JobResultLease>(read)), "result");
+    read = ResultStoreFailure{};
+    m_store->SweepExpired();
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST_F(JobResultStoreTest, PersistentDeleteFailureRetriesAfterPermissionRecoveryWithoutRestart)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Publish("kept", "result"));
+    Retain("kept");
+    auto read = m_store->Acquire("kept");
+    ASSERT_TRUE(std::holds_alternative<JobResultLease>(read));
+    ASSERT_TRUE(m_store->Release("kept"));
+    const auto path = PublishedPath();
+    ASSERT_EQ(chmod(m_directory.c_str(), 0500), 0);
+    read = ResultStoreFailure{};
+    m_store->SweepExpired();
+    EXPECT_EQ(m_store->UsedSize(), 6U);
+    EXPECT_TRUE(std::filesystem::exists(path));
+    EXPECT_GT(m_store->Snapshot().cleanupFailures, 0U);
+    EXPECT_TRUE(m_store->Reserve("new", 1));
+    ASSERT_EQ(chmod(m_directory.c_str(), 0700), 0);
+    m_store->SweepExpired();
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_FALSE(m_store->Reserve("new", 1));
+}
+
+TEST_F(JobResultStoreTest, PersistentRetentionCommitFailureNeverGrantsDurability)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Publish("candidate", "result"));
+    const auto token = m_store->ReservationToken("candidate");
+    if (!token.has_value()) {
+        FAIL() << "候选结果缺少精确预留身份";
+    }
+    ASSERT_EQ(chmod(m_directory.c_str(), 0500), 0);
+    auto retained = m_store->Retain("candidate", token.value(), 1h);
+    ASSERT_EQ(chmod(m_directory.c_str(), 0700), 0);
+    ASSERT_TRUE(std::holds_alternative<ResultStoreFailure>(retained));
+    EXPECT_FALSE(m_store->Retention("candidate"));
+    const auto path = PublishedPath();
+    m_store.reset();
+    EXPECT_FALSE(std::filesystem::exists(path));
+    m_store = std::make_unique<JobResultStore>(m_options);
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+}
+
+TEST_F(JobResultStoreTest, PersistentIndexDeleteFailureAfterUnlinkKeepsQuotaAcrossRestartUntilRetrySucceeds)
+{
+    SqliteConnectionCapture capture;
+    EnablePersistence();
+    ASSERT_TRUE(Publish("kept", "result"));
+    const auto retention = Retain("kept");
+    const auto path = PublishedPath();
+    // 精确拒绝索引 DELETE；待删 UPDATE、真实 unlink 和目录同步仍正常执行。
+    ASSERT_EQ(
+        sqlite3_exec(
+            capture.database,
+            "CREATE TRIGGER deny_result_delete BEFORE DELETE ON results "
+            "BEGIN SELECT RAISE(ABORT,'测试拒绝索引删除'); END",
+            nullptr, nullptr, nullptr
+        ),
+        SQLITE_OK
+    );
+    ASSERT_TRUE(m_store->Release("kept"));
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_EQ(m_store->UsedSize(), 6U);
+    EXPECT_EQ(m_store->EntryCount(), 1U);
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_store->Acquire("kept")));
+    EXPECT_TRUE(m_store->Reserve("new", 1));
+
+    m_store.reset();
+    // 已持久待删的缺失文件可恢复，容量仍保持到索引 DELETE 真正成功。
+    m_store = std::make_unique<JobResultStore>(m_options);
+    EXPECT_EQ(m_store->UsedSize(), 6U);
+    EXPECT_EQ(m_store->EntryCount(), 1U);
+    const auto restoredRetention = m_store->Retention("kept");
+    if (!restoredRetention.has_value()) {
+        FAIL() << "重启后待删结果缺少留存元数据";
+    }
+    EXPECT_EQ(restoredRetention.value().expiresAtUtc, retention.expiresAtUtc);
+    ASSERT_EQ(sqlite3_exec(capture.database, "DROP TRIGGER deny_result_delete", nullptr, nullptr, nullptr), SQLITE_OK);
+    m_store->SweepExpired();
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+    EXPECT_FALSE(m_store->Reserve("new", 1));
+}
+
+TEST_F(JobResultStoreTest, PersistentLateTokenCannotPublishRetainOrReleaseAReplacement)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Publish("same", "old"));
+    const auto oldToken = m_store->ReservationToken("same");
+    if (!oldToken.has_value()) {
+        FAIL() << "旧结果缺少精确预留身份";
+    }
+    ASSERT_TRUE(m_store->Release("same", oldToken.value()));
+    ASSERT_FALSE(m_store->Reserve("same", 16));
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_store->Publish("same", "late", oldToken.value())));
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_store->Retain("same", oldToken.value(), 1h)));
+    EXPECT_FALSE(m_store->Release("same", oldToken.value()));
+    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(m_store->Publish("same", "new")));
+    Retain("same");
+    m_store.reset();
+    m_store = std::make_unique<JobResultStore>(m_options);
+    auto read = m_store->Acquire("same");
+    ASSERT_TRUE(std::holds_alternative<JobResultLease>(read));
+    EXPECT_EQ(Read(std::get<JobResultLease>(read)), "new");
+}
+
+TEST_F(JobResultStoreTest, PersistentRecoveryOverNewByteAndEntryQuotasNeverEvictsUnexpiredFiles)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Publish("first", "123456"));
+    Retain("first");
+    ASSERT_TRUE(Publish("second", "789", 8));
+    Retain("second");
+    m_store.reset();
+    m_options.maxTotalSize = 5;
+    m_options.maxFileSize = 5;
+    m_options.maxEntries = 1;
+    m_store = std::make_unique<JobResultStore>(m_options);
+    EXPECT_EQ(m_store->UsedSize(), 9U);
+    EXPECT_EQ(m_store->EntryCount(), 2U);
+    const auto rejected = m_store->Reserve("new", 1);
+    if (!rejected.has_value()) {
+        FAIL() << "恢复量超过新额度时未拒绝接纳";
+    }
+    EXPECT_EQ(rejected.value().code, ResultStoreCode::kCapacity);
+    auto read = m_store->Acquire("first");
+    ASSERT_TRUE(std::holds_alternative<JobResultLease>(read));
+    EXPECT_EQ(Read(std::get<JobResultLease>(read)), "123456");
+}
+
+TEST_F(JobResultStoreTest, PersistentEntryQuotaIncludesZeroByteFiles)
+{
+    EnablePersistence();
+    m_store.reset();
+    m_options.maxEntries = 1;
+    m_store = std::make_unique<JobResultStore>(m_options);
+    ASSERT_TRUE(Publish("empty", "", 1));
+    Retain("empty");
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_TRUE(m_store->Reserve("other", 1));
+}
+
+TEST_F(JobResultStoreTest, PersistentMissingIndexOrCorruptionPreservesFilesAndRefusesStartup)
+{
+    m_store.reset();
+    m_options.retentionMode = storage::FileRetentionMode::kPersistent;
+    const auto orphan = m_directory / ("Result-" + GenerateUuidV4() + ".bin");
+    std::ofstream(orphan) << "unknown";
+    EXPECT_THROW(JobResultStore{m_options}, std::runtime_error);
+    EXPECT_TRUE(std::filesystem::exists(orphan));
+    EXPECT_FALSE(std::filesystem::exists(m_directory / "results.sqlite3"));
+    std::filesystem::remove(orphan);
+    m_store = std::make_unique<JobResultStore>(m_options);
+    ASSERT_TRUE(Publish("kept", "result"));
+    Retain("kept");
+    const auto path = PublishedPath();
+    m_store.reset();
+    std::ofstream(m_directory / "results.sqlite3", std::ios::trunc) << "damaged index";
+    std::ofstream(orphan) << "candidate";
+    EXPECT_THROW(JobResultStore{m_options}, std::runtime_error);
+    EXPECT_TRUE(std::filesystem::exists(path));
+    EXPECT_TRUE(std::filesystem::exists(orphan));
+}
+
+TEST_F(JobResultStoreTest, PersistentIndexCreationRequiresAnEmptyDirectoryIncludingUnknownFiles)
+{
+    m_store.reset();
+    m_options.retentionMode = storage::FileRetentionMode::kPersistent;
+    const auto unknown = m_directory / "legacy-result.dat";
+    std::ofstream(unknown) << "legacy";
+    EXPECT_THROW(JobResultStore{m_options}, std::runtime_error);
+    EXPECT_TRUE(std::filesystem::exists(unknown));
+    EXPECT_FALSE(std::filesystem::exists(m_directory / "results.sqlite3"));
+}
+
+TEST_F(JobResultStoreTest, PersistentValidIndexCleansOnlyUnregisteredCandidates)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Publish("kept", "result"));
+    Retain("kept");
+    const auto path = PublishedPath();
+    m_store.reset();
+    const auto orphan = m_directory / ("Result-" + GenerateUuidV4() + ".bin");
+    std::ofstream(orphan) << "candidate";
+    m_store = std::make_unique<JobResultStore>(m_options);
+    EXPECT_TRUE(std::filesystem::exists(path));
+    EXPECT_FALSE(std::filesystem::exists(orphan));
+}
+
+TEST_F(JobResultStoreTest, PersistentRecoveryRejectsMissingOrTruncatedRetainedFilesWithoutErasingIndex)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Publish("kept", "result"));
+    Retain("kept");
+    const auto path = PublishedPath();
+    m_store.reset();
+    std::filesystem::resize_file(path, 2);
+    EXPECT_THROW(JobResultStore{m_options}, std::runtime_error);
+    EXPECT_TRUE(std::filesystem::exists(path));
+    EXPECT_TRUE(std::filesystem::exists(m_directory / "results.sqlite3"));
+    std::filesystem::remove(path);
+    EXPECT_THROW(JobResultStore{m_options}, std::runtime_error);
+    EXPECT_TRUE(std::filesystem::exists(m_directory / "results.sqlite3"));
+}
+
+TEST_F(JobResultStoreTest, PersistentSigkillRecoversOnlyIndexedCommitAcrossPublicationBoundaries)
+{
+    m_store.reset();
+    for (const int boundary : {0, 1, 2}) {
+        auto options = m_options;
+        options.directory /= "crash-" + std::to_string(boundary);
+        options.retentionMode = storage::FileRetentionMode::kPersistent;
+        const auto child = fork();
+        ASSERT_GE(child, 0);
+        if (child == 0) {
+            try {
+                JobResultStore store(options);
+                if (store.Reserve("crashed", 16)) {
+                    _exit(1);
+                }
+                auto write = store.BeginWrite("crashed", 6);
+                auto* writer = std::get_if<storage::FileWriter>(&write);
+                if (!writer || writer->Write("res")) {
+                    _exit(2);
+                }
+                if (boundary >= 1) {
+                    if (writer->Write("ult")) {
+                        _exit(3);
+                    }
+                    auto publication = writer->Commit();
+                    const auto* published = std::get_if<storage::FilePublication>(&publication);
+                    if (!published) {
+                        _exit(4);
+                    }
+                    if (boundary == 2 &&
+                        !std::holds_alternative<storage::FileRetention>(store.Retain("crashed", published->token, 1h)
+                        )) {
+                        _exit(5);
+                    }
+                }
+                kill(getpid(), SIGKILL);
+                _exit(6);
+            } catch (...) {
+                _exit(7);
+            }
+        }
+        int status = 0;
+        ASSERT_EQ(waitpid(child, &status, 0), child);
+        ASSERT_TRUE(WIFSIGNALED(status));
+        ASSERT_EQ(WTERMSIG(status), SIGKILL);
+        m_store = std::make_unique<JobResultStore>(options);
+        if (boundary == 2) {
+            EXPECT_EQ(m_store->UsedSize(), 6U);
+            auto read = m_store->Acquire("crashed");
+            ASSERT_TRUE(std::holds_alternative<JobResultLease>(read));
+            EXPECT_EQ(Read(std::get<JobResultLease>(read)), "result");
+        } else {
+            EXPECT_EQ(m_store->UsedSize(), 0U);
+            EXPECT_EQ(m_store->EntryCount(), 0U);
+        }
+        m_store.reset();
+    }
+}
+
+TEST_F(JobResultStoreTest, PersistentSigkillAfterPendingMarkNeverRestoresNewReadability)
+{
+    m_store.reset();
+    m_options.retentionMode = storage::FileRetentionMode::kPersistent;
+    const auto child = fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+        try {
+            JobResultStore store(m_options);
+            if (store.Reserve("kept", 16)) {
+                _exit(1);
+            }
+            auto publication = store.Publish("kept", "result");
+            const auto* published = std::get_if<storage::FilePublication>(&publication);
+            if (!published ||
+                !std::holds_alternative<storage::FileRetention>(store.Retain("kept", published->token, 1h))) {
+                _exit(2);
+            }
+            auto activeRead = store.Acquire("kept");
+            if (!std::holds_alternative<JobResultLease>(activeRead) || !store.Release("kept", published->token) ||
+                store.UsedSize() != 6 || store.EntryCount() != 1 ||
+                !std::holds_alternative<ResultStoreFailure>(store.Acquire("kept"))) {
+                _exit(3);
+            }
+            // 活跃租约迫使文件仍在；SIGKILL 发生于待删事务已提交、实际删除尚未开始的精确边界。
+            kill(getpid(), SIGKILL);
+            _exit(4);
+        } catch (...) {
+            _exit(5);
+        }
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFSIGNALED(status));
+    ASSERT_EQ(WTERMSIG(status), SIGKILL);
+    ASSERT_FALSE(PublishedPath().empty());
+    m_store = std::make_unique<JobResultStore>(m_options);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+    EXPECT_TRUE(PublishedPath().empty());
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_store->Acquire("kept")));
+    EXPECT_FALSE(m_store->Reserve("kept", 16));
+}
 
 TEST_F(JobResultStoreTest, BinaryBytesAndOffsetsRemainExactAfterAtomicPublication)
 {
@@ -253,10 +686,10 @@ TEST_F(JobResultStoreTest, FailedPhysicalCleanupRetainsQuotaAndStopsNewAdmission
     EXPECT_GT(m_store->Snapshot().cleanupFailures, 0U);
     EXPECT_EQ(m_store->Snapshot().cleanupFailures, 1U);
     const auto rejected = m_store->Reserve("new", 1);
-    ASSERT_TRUE(rejected);
-    if (rejected) {
-        EXPECT_EQ(rejected->code, ResultStoreCode::kStorageError);
+    if (!rejected.has_value()) {
+        FAIL() << "物理清理失败后未拒绝接纳";
     }
+    EXPECT_EQ(rejected.value().code, ResultStoreCode::kStorageError);
     m_store.reset();
     m_store = std::make_unique<JobResultStore>(m_options);
     EXPECT_FALSE(std::filesystem::exists(path));

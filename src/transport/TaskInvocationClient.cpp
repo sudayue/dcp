@@ -206,7 +206,6 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         execution->set_expected_node_instance_id(request.execution.nodeInstanceId);
         call.request.set_sequence(request.sequence);
         call.controller.set_timeout_ms(std::min(timeout, kControlTimeoutMs));
-        call.controller.set_max_retry(0);
         if (!Track(call.permit, call.controller.call_id(), kind)) {
             return failure(ExecutionCode::kUnavailable, "活动许可通信已关闭");
         }
@@ -477,8 +476,6 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
         protocol::v13::WriteChildMetadata(child, m_state->callerInstanceId, child.controlInstanceId, &call.request);
 
         call.controller.set_timeout_ms(static_cast<int>(rpcTimeout));
-        call.controller.set_max_retry(0);
-        call.controller.set_backup_request_ms(-1);
         if (!m_state->Track(call.permit, call.controller.call_id()) || !relay.Bind(call.controller)) {
             return rejected(ExecutionCode::kUnavailable, "子调用流已关闭或重复绑定");
         }
@@ -563,7 +560,6 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ConfirmTaskBinding(
     const auto rpcTimeoutMs =
         static_cast<int>(std::min(static_cast<std::uint64_t>(remaining), static_cast<std::uint64_t>(m_state->timeout)));
     call->controller.set_timeout_ms(rpcTimeoutMs);
-    call->controller.set_max_retry(0);
     if (!m_state->Track(call->permit, call->controller.call_id())) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "绑定确认客户端已关闭");
     }
@@ -612,7 +608,6 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
     call->request.set_expected_node_instance_id(reference.nodeInstanceId);
     const auto rpcTimeoutMs = static_cast<int>(std::min(remaining, static_cast<std::int64_t>(m_state->timeout)));
     call->controller.set_timeout_ms(rpcTimeoutMs);
-    call->controller.set_max_retry(0);
     if (!m_state->Track(call->permit, call->controller.call_id())) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行权领取客户端已关闭");
     }

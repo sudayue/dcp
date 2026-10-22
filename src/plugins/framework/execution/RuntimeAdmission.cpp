@@ -81,4 +81,15 @@ RuntimeAdmissionLease::~RuntimeAdmissionLease()
         --m_state->snapshot.sessions;
     }
 }
+std::shared_ptr<RuntimeAdmissionLease> RuntimeAdmissionLease::SplitInputs(std::size_t bytes)
+{
+    std::lock_guard<std::mutex> lock(m_state->mutex);
+    if (bytes > m_size) {
+        throw std::invalid_argument("转交输入长度超过当前租约");
+    }
+    auto lease = std::shared_ptr<RuntimeAdmissionLease>(new RuntimeAdmissionLease(m_state, bytes, false));
+    lease->m_reserved = true;
+    m_size -= bytes;
+    return lease;
+}
 }  // namespace dcp::plugin

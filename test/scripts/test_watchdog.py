@@ -5,6 +5,7 @@ import asyncio
 import copy
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -44,7 +45,10 @@ parser.add_argument("--role", default="combined")
 parser.add_argument("--ready-delay", type=float, default=0.01)
 parser.add_argument("--barrier", default="")
 parser.add_argument("--verify", action="store_true")
+parser.add_argument("--group-record", type=Path)
 args = parser.parse_args()
+if args.group_record:
+    args.group_record.write_text(str(os.getpid()))
 if args.verify:
     if args.mode == "verify_hangs":
         (args.root / "verifier.pid").write_text(str(os.getpid()))
@@ -137,6 +141,45 @@ while True:
 '''
 
 
+class SimulatedGroup:
+    """只替代内核资源控制；真实进程监督合同仍由原事件循环执行。"""
+
+    def __init__(self, path):
+        self.path = path
+
+    def command(self, command):
+        return [*command, "--group-record=" + str(self.path)]
+
+    def populated(self):
+        if not self.path.exists():
+            return False
+        pid = int(self.path.read_text())
+        try:
+            return Path("/proc", str(pid), "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except FileNotFoundError:
+            return False
+
+    def kill(self):
+        if self.populated():
+            os.kill(int(self.path.read_text()), 9)
+
+    def snapshot(self):
+        return {"memory_max_bytes": 128 * 1024 * 1024, "memory_events": {"oom_kill": 0}}
+
+    def remove(self):
+        self.path.unlink(missing_ok=True)
+
+
+class SimulatedResources:
+    def __init__(self, prefix):
+        self.prefix = prefix
+        self.sequence = 0
+
+    def create(self, name, description):
+        self.sequence += 1
+        return SimulatedGroup(self.prefix / (name + ".group-" + str(self.sequence)))
+
+
 class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self._temporary = tempfile.TemporaryDirectory(prefix="dcp-watchdog-test-")
@@ -152,7 +195,8 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.notify = mock.patch.object(watchdog, "notify_systemd").start()
 
     def make_supervisor(self):
-        supervisor = watchdog.Watchdog(self.prefix, lambda _: {"enabled_instances": list(self.enabled)}, self.target)
+        supervisor = watchdog.Watchdog(self.prefix, lambda _: {"enabled_instances": list(self.enabled)}, self.target,
+                                       resources=SimulatedResources(self.prefix))
         supervisor._phase_timeout = 0.6
         supervisor._initial_timeout = 1.5
         supervisor._shutdown_timeout = 0.5
@@ -167,7 +211,9 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         path = prefix / "run" / ("platform.pid" if kind == "platform" else "plugin-" + name + ".pid")
         return ProcessTarget(program=Path(sys.executable).resolve(), command=command, record_path=path,
                                       config_path=self.program, description={"instance_name": name, "role": self.role, "rpc_endpoint": "node",
-                                      "endpoint": name, "projection_path": str(prefix / "runtime.db")})
+                                      "endpoint": name, "projection_path": str(prefix / "runtime.db"),
+                                      "memory_max_bytes": 128 * 1024 * 1024,
+                                      "managed_memory_bytes": 64 * 1024 * 1024})
 
     async def asyncTearDown(self):
         self.supervisor.shutdown()
@@ -604,26 +650,17 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(process_stat(pid))
         self.assertFalse(any(child.process is not None for child in self.supervisor._children.values()))
 
-    async def test_stopping_timeout_keeps_owned_process_and_rejects_duplicate_start(self):
+    async def test_stopping_timeout_kills_only_the_owned_resource_group(self):
         self.modes["acoustic_node01"] = "stubborn"
         await self.start()
         child = self.supervisor._children["plugin-acoustic_node01"]
         old_pid = child.process.pid
-        with mock.patch.object(child.process, "kill") as kill:
-            with self.assertRaises(watchdog.WatchdogError) as error:
-                await self.call("stop", kind="plugin", name=child.name)
-            kill.assert_not_called()
-        self.assertEqual(error.exception.code, "not_drained")
-        self.assertEqual(child.process.pid, old_pid)
-        self.assertEqual(child.phase, "stopping")
-        with self.assertRaises(watchdog.WatchdogError):
-            await self.call("start", kind="plugin", name=child.name)
-        self.assertEqual(child.process.pid, old_pid)
+        await self.call("stop", kind="plugin", name=child.name)
+        self.assertIsNone(process_stat(old_pid))
+        self.assertEqual(child.phase, "stopped")
         self.assertFalse(child.desired_running)
-        child.process.kill()
-        await child.monitor
-        await asyncio.sleep(0.08)
         self.assertIsNone(child.process)
+        self.assertEqual(self.supervisor._children["platform"].phase, "ready")
 
     async def test_maintenance_hook_preserves_temporary_intent_and_serializes_change(self):
         await self.start()
@@ -1087,13 +1124,11 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         before = time.monotonic()
         with self.assertRaises(watchdog.WatchdogError) as error:
             await self.call("restart", kind="plugin", name=child.name, operation_timeout=.03)
-        self.assertEqual(error.exception.code, "not_drained")
+        self.assertEqual(error.exception.code, "startup_failed")
         self.assertLess(time.monotonic() - before, .3)
-        self.assertIs(child.process, old_process)
-        self.assertEqual(child.phase, "stopping")
+        self.assertIsNone(child.process)
+        self.assertIsNone(process_stat(old_process.pid))
         self.assertEqual(self.supervisor._shutdown_timeout, .5)
-        old_process.kill()
-        await child.monitor
 
     async def test_start_operation_honors_custom_deadline(self):
         await self.start()

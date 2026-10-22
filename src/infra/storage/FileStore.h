@@ -4,6 +4,7 @@
 #ifndef DCP_INFRA_STORAGE_FILE_STORE_H
 #define DCP_INFRA_STORAGE_FILE_STORE_H
 
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <functional>
@@ -14,6 +15,13 @@
 #include <variant>
 
 namespace dcp::storage {
+using FileTimePoint = std::chrono::system_clock::time_point;
+
+enum class FileRetentionMode
+{
+    kTemporary,
+    kPersistent
+};
 enum class FileCode
 {
     kNotFound,
@@ -36,6 +44,10 @@ struct FileStoreOptions
     std::size_t maxFileSize = 128 * 1024 * 1024;    ///< 单文件容量上限，单位字节。
     std::size_t minFreeSize = 256 * 1024 * 1024;    ///< 必须保留的磁盘空闲容量，单位字节。
     std::size_t maxReaders = 16;
+    FileRetentionMode retentionMode = FileRetentionMode::kTemporary;
+    std::size_t maxEntries = 10000;
+    /// 持久结果绝对 UTC 的唯一时钟；捕获资源须覆盖 Store 与既有租约。
+    std::function<FileTimePoint()> utcNow = [] { return std::chrono::system_clock::now(); };
     /// 用于 UUID 代次缓存目录；清理同级已无独占持有者的受管文件及空代次目录，不恢复任务。
     bool cleanupInactiveGenerations = false;
 };
@@ -44,8 +56,16 @@ struct FileStoreOptions
 struct FilePublication
 {
     std::size_t length;
+    std::string token;
 };
 using FilePublishResult = std::variant<FilePublication, FileFailure>;
+
+struct FileRetention
+{
+    FileTimePoint committedAtUtc;
+    FileTimePoint expiresAtUtc;
+};
+using FileRetainResult = std::variant<FileRetention, FileFailure>;
 
 /** @brief 同一同步边界采样的存储运维值；usedSize 包含预留和下载持有的逻辑过期文件。 */
 struct FileStoreSnapshot
@@ -131,19 +151,31 @@ public:
     /** @brief 接管已预留的对象并开始增量写入；同一对象只能有一个写入者。
      * 写入者可独立于 Store 存活，持有目录和预算至提交或回滚。
      */
-    FileWriteResult BeginWrite(const std::string& objectId, std::size_t length);
+    FileWriteResult BeginWrite(const std::string& objectId, std::size_t length, std::string_view expectedToken = {});
     /** @brief 同步写入、长度核对与原子发布；失败释放本次预留，不覆盖新的同名登记。 */
-    FilePublishResult Publish(const std::string& objectId, std::string_view bytes);
+    FilePublishResult Publish(const std::string& objectId, std::string_view bytes, std::string_view expectedToken = {});
     /** @brief 按已知长度读取并原子发布；读取失败或撤销预留时不发布。
      * 读函数不得重入本对象的发布方法。
      */
-    FilePublishResult Publish(const std::string& objectId, std::size_t length, const FileReadPort& read);
+    FilePublishResult Publish(
+        const std::string& objectId, std::size_t length, const FileReadPort& read, std::string_view expectedToken = {}
+    );
+    /** @brief 取得当前预留的精确身份，供接纳时冻结；后续写入和留存须携带此身份。 */
+    std::optional<std::string> ReservationToken(const std::string& objectId) const;
     /** @brief 删除逻辑引用；正在写入或下载的文件占用保留到最后使用者退出。 */
-    bool Release(const std::string& objectId);
+    bool Release(const std::string& objectId, std::string_view expectedToken = {});
     /** @brief 获取有界读取租约；业务有效期限由调用方在其同步边界内判断。 */
     FileReadResult Acquire(const std::string& objectId);
-    /** @brief 核对读取权是否属于当前已提交对象；旧对象不匹配随后同名的预留。 */
-    bool Owns(const std::string& objectId, const FileLease& lease) const;
+    /** @brief 返回该租约对应的精确发布身份；已撤销或同名替换返回空。 */
+    std::optional<std::string> PublicationToken(const std::string& objectId, const FileLease& lease) const;
+    /** @brief 精确候选取得跨重启留存权；先持久提交再返回，不恢复已撤销对象。
+     * 临时 Store 只建立同样的进程内期限，便于消费者沿用同一提交路径。
+     */
+    FileRetainResult Retain(const std::string& objectId, const std::string& token, std::chrono::milliseconds lifetime);
+    /** @brief 有界标记到期并重试待删除结果；活跃租约退出且物理删除同步成功后才退额。 */
+    void SweepExpired(std::size_t batchSize = 256);
+    std::optional<FileRetention> Retention(const std::string& objectId) const;
+    FileTimePoint UtcNow() const;
     /** @brief 实际保留文件及未结束的输出预留总额，包括已逻辑删除但仍在下载的文件。 */
     std::size_t UsedSize() const;
     std::size_t EntryCount() const;

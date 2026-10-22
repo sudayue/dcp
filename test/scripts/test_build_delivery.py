@@ -150,6 +150,7 @@ class BuildDeliveryTest(unittest.TestCase):
         process.poll.return_value = None
         process.wait.side_effect = OSError("模拟清理失败")
         with mock.patch.object(driver, "prepare_package", return_value=(self.root / "model", {})), \
+             mock.patch.object(driver, "ProcessBoundaries"), \
              mock.patch.object(driver.subprocess, "Popen", return_value=process), \
              mock.patch.object(driver, "wait_until", side_effect=RuntimeError("首次启动失败")), \
              mock.patch.object(driver.sys, "stderr") as errors:
@@ -371,6 +372,11 @@ class BuildDeliveryTest(unittest.TestCase):
                 package_action.assert_not_called()
 
     def test_plugin_entrypoint_keeps_model_native_options_and_acoustic_yaml(self):
+        runner = self.root / "tools/resource_control.py"
+        runner.parent.mkdir()
+        runner.write_text('import os,sys\nassert sys.argv[1] == "--run-configured"\nassert sys.argv[2] == "--"\n'
+                          'command=sys.argv[sys.argv.index("--")+1:]\n'
+                          'os.execvpe(command[0],command,os.environ)\n')
         config = self.root / "instance.yaml"
         config.touch()
         output = self.root / "invocation.json"
@@ -518,6 +524,24 @@ else:
         self.assertIn("CONAN_WARNING_install", log)
         self.assertIn("DEPENDENCY_COMPILER_WARNING", log)
         self.assertNotIn("CONAN_INFO_install", log)
+
+    def test_existing_cache_missing_or_disabled_backend_rebuilds_but_conan_cache_is_preserved(self):
+        build = self.root / "build/debug"
+        for setting, preserved in (("CMAKE_BUILD_TYPE:STRING=Debug\n", False),
+                                   ("DCP_USE_CONAN:BOOL=OFF\n", False),
+                                   ("DCP_USE_CONAN:BOOL=ON\n", True)):
+            with self.subTest(setting=setting):
+                build.mkdir(parents=True, exist_ok=True)
+                (build / "CMakeCache.txt").write_text(setting)
+                marker = build / "existing-artifact"
+                marker.write_text("只在既有 Conan 配置下保留")
+                self.record.unlink(missing_ok=True)
+                result = self.run_build()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(marker.exists(), preserved)
+                self.assertEqual("检测到非 Conan 旧 cache" in result.stdout, not preserved)
+                self.assertTrue(any(call["arguments"][:1] == ["install"] for call in self.calls()))
+                self.assertTrue(any("--build" in call["arguments"] for call in self.calls()))
 
     def test_prod_options_and_offline_flag_are_individual_argv_entries(self):
         self.env["DCP_OFFLINE"] = "1"

@@ -55,7 +55,7 @@ public:
         if (fail) {
             return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模拟执行失败");
         }
-        return dcp::plugin::ExecutorOutcome::Succeeded(arrayResult ? "[]" : R"({"echo":)" + request.inputData + "}");
+        return dcp::plugin::ExecutorOutcome::Succeeded(arrayResult ? "[]" : R"({"echo":)" + request.Input() + "}");
     }
 
     void Block()
@@ -102,7 +102,7 @@ PluginExecutionTask PreparedTask(
         maxInputBytes,
         maxResultBytes
     };
-    return {std::move(request.requestId), std::move(operation), payload::Payload(std::move(request.inputData))};
+    return {std::move(request.requestId), std::move(operation), std::move(request).TakeInput()};
 }
 
 ExecutionRuntimeOptions MakeOptions(
@@ -717,7 +717,7 @@ public:
     dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext& context) override
     {
         observedLimit = context.maxResultSize;
-        return result;
+        return std::move(result);
     }
     ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未配置结果");
     std::size_t observedLimit = 0;
@@ -770,8 +770,74 @@ TEST(ExecutionRuntimeTest, NormalizesRawCandidateFailureAndDiagnosticBounds)
     EXPECT_EQ(std::get<ExecutionFailure>(bounded.value).diagnostics.size(), 64U * 1024U);
     observer->result =
         ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "诊断超限", std::string(64 * 1024 + 1, 'd'));
-    EXPECT_TRUE(std::get<ExecutionFailure>(Calculate(runtime, "{}", 128 * 1024).value).diagnostics.empty());
+    const auto oversized = Calculate(runtime, "{}", 128 * 1024);
+    EXPECT_TRUE(std::get<ExecutionFailure>(oversized.value).diagnostics.empty());
+    EXPECT_EQ(std::get<ExecutionFailure>(oversized.value).diagnostics.capacity(), std::string{}.capacity());
     EXPECT_EQ(runtime.Snapshot().rejectedResults, 0U);
+}
+
+TEST(ExecutionRuntimeTest, BoundedCandidateMessagesPreserveCompleteUtf8Characters)
+{
+    auto executor = std::make_unique<ResultExecutor>();
+    auto* observer = executor.get();
+    ExecutionRuntime runtime(std::move(executor), MakeOptions());
+    const std::string diagnostics("\xff\0\x80", 3);
+    // 分别覆盖中文恰好结束于 4096 字节，以及中文跨过字节边界；期望独立构造。
+    for (const std::size_t prefixSize : {4093U, 4094U, 4095U}) {
+        SCOPED_TRACE(prefixSize);
+        const auto message = std::string(prefixSize, 'm') + "中";
+        const auto expected = prefixSize == 4093U ? message : std::string(prefixSize, 'm');
+        for (const bool succeeded : {false, true}) {
+            SCOPED_TRACE(succeeded);
+            observer->result = succeeded
+                                   ? ExecutionOutcome::Succeeded("{}", message)
+                                   : ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, message, diagnostics);
+            const auto outcome = Calculate(runtime, "{}", 128);
+            EXPECT_EQ(outcome.IsSucceeded(), succeeded);
+            EXPECT_EQ(outcome.message, expected);
+            EXPECT_LE(outcome.message.capacity(), 4096U);
+            if (!succeeded) {
+                EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).diagnostics, diagnostics);
+            }
+        }
+    }
+}
+
+TEST(ExecutionRuntimeTest, CandidateMetadataKeepsOnlyBoundedCapacityWhenTheExecutionEnvelopeReturns)
+{
+    auto executor = std::make_unique<ResultExecutor>();
+    auto* observer = executor.get();
+    auto options = MakeOptions();
+    options.memoryBudget = std::make_shared<memory::MemoryBudget>(1024 * 1024, 512 * 1024);
+    options.workingMemoryBytes = 512 * 1024;
+    options.workingMemoryIncludesInputAndResult = true;
+    ExecutionRuntime runtime(std::move(executor), options);
+    std::string message = "计算失败";
+    std::string diagnostics = "诊断正文";
+    message.reserve(128 * 1024);
+    diagnostics.reserve(128 * 1024);
+    observer->result =
+        ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, std::move(message), std::move(diagnostics));
+
+    const auto failure = Calculate(runtime, "{}", 128 * 1024);
+
+    EXPECT_EQ(failure.message, "计算失败");
+    EXPECT_EQ(std::get<ExecutionFailure>(failure.value).diagnostics, "诊断正文");
+    EXPECT_LE(failure.message.capacity(), 4096U);
+    EXPECT_LE(std::get<ExecutionFailure>(failure.value).diagnostics.capacity(), 64U * 1024U);
+
+    std::string successMessage = "完成";
+    successMessage.reserve(128 * 1024);
+    observer->result = ExecutionOutcome::Succeeded("{}", std::move(successMessage));
+    {
+        const auto success = Calculate(runtime, "{}", 128 * 1024);
+        EXPECT_TRUE(success.IsSucceeded());
+        EXPECT_EQ(success.message, "完成");
+        EXPECT_LE(success.message.capacity(), 4096U);
+        EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, std::get<ExecutorSuccess>(success.value).memory.Size());
+    }
+    runtime.Stop();
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining)
@@ -1117,7 +1183,8 @@ protected:
         storage::FileStoreOptions options;
         options.directory = m_directory;
         options.maxTotalSize = payload::kChunkBytes;
-        options.maxFileSize = payload::kChunkBytes;
+        options.maxFileSize = 64 * payload::kChunkBytes;
+        options.maxTotalSize = 192 * payload::kChunkBytes;
         options.minFreeSize = 0;
         m_files = std::make_unique<storage::FileStore>(options);
     }
@@ -1132,12 +1199,14 @@ protected:
         EXPECT_FALSE(m_files->Reserve(id, std::max<std::size_t>(1, bytes.size())));
         auto started = m_files->BeginWrite(id, bytes.size());
         auto writer = std::get<storage::FileWriter>(std::move(started));
-        EXPECT_FALSE(writer.Write(bytes));
+        for (std::size_t offset = 0; offset < bytes.size(); offset += payload::kChunkBytes) {
+            EXPECT_FALSE(writer.Write(std::string_view(bytes).substr(offset, payload::kChunkBytes)));
+        }
         EXPECT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
         auto file = writer.TakeFile();
         return {
             id,
-            {{"compute", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}, 64, 128},
+            {{"compute", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}, 64 * payload::kChunkBytes, 128},
             payload::Payload(std::get<storage::FileLease>(std::move(file)))
         };
     }
@@ -1208,7 +1277,7 @@ TEST_F(CachedTaskInputTest, ExpiredQueuedFileNeverCallsAlgorithm)
     EXPECT_EQ(m_files->UsedSize(), 0U);
 }
 
-TEST_F(CachedTaskInputTest, FileInputMemoryCopyRequiresSeparateBudget)
+TEST_F(CachedTaskInputTest, FileLengthAndMemoryCopyShareOneInputAdmission)
 {
     auto executor = std::make_unique<FakeExecutor>();
     auto* observer = executor.get();
@@ -1216,14 +1285,14 @@ TEST_F(CachedTaskInputTest, FileInputMemoryCopyRequiresSeparateBudget)
     options.admission = std::make_shared<RuntimeAdmission>(1, 1);
     ExecutionRuntime runtime(std::move(executor), options);
     auto result = StartTask(runtime, MakeTask("1"), MakeBudget(std::chrono::seconds(1))).get();
-    EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
-    EXPECT_EQ(observer->calls.load(), 0);
+    EXPECT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(observer->calls.load(), 1);
     runtime.Stop();
     EXPECT_EQ(m_files->UsedSize(), 0U);
     EXPECT_EQ(options.admission->Snapshot().inputSize, 0U);
 }
 
-TEST_F(CachedTaskInputTest, CancellationNotificationRetainsFileUntilAlgorithmReallyExits)
+TEST_F(CachedTaskInputTest, CancellationRetainsExecutionSlotAfterConsumedTemporaryFileIsDeleted)
 {
     auto executor = std::make_unique<FakeExecutor>();
     auto* observer = executor.get();
@@ -1244,13 +1313,155 @@ TEST_F(CachedTaskInputTest, CancellationNotificationRetainsFileUntilAlgorithmRea
     if (ready == std::future_status::ready) {
         EXPECT_EQ(result.get().Code(), ExecutionCode::kCancelled);
         EXPECT_EQ(runtime.Snapshot().running, 1U);
-        EXPECT_EQ(m_files->UsedSize(), 1U);
+        EXPECT_EQ(m_files->UsedSize(), 0U);
     }
     observer->Release();
     ASSERT_EQ(ready, std::future_status::ready);
     runtime.Stop();
     EXPECT_EQ(m_files->UsedSize(), 0U);
     EXPECT_EQ(observer->calls.load(), 1);
+}
+
+TEST_F(CachedTaskInputTest, LargeFileInputsUseOneResidentReservationAndReleaseTheFileBeforeExecution)
+{
+    for (const auto size : {32U * payload::kChunkBytes, 32U * payload::kChunkBytes + 1, 60U * payload::kChunkBytes}) {
+        auto executor = std::make_unique<FakeExecutor>();
+        auto* observer = executor.get();
+        observer->arrayResult = true;
+        auto options = MakeOptions(1, 0);
+        options.admission = std::make_shared<RuntimeAdmission>(1, 64 * payload::kChunkBytes);
+        options.memoryBudget = std::make_shared<memory::MemoryBudget>(68 * payload::kChunkBytes);
+        ExecutionRuntime runtime(std::move(executor), options);
+        auto result = StartTask(runtime, MakeTask(std::string(size, 'i')), MakeBudget(std::chrono::seconds(2))).get();
+        EXPECT_TRUE(result.IsSucceeded()) << result.message;
+        EXPECT_EQ(observer->calls.load(), 1);
+        EXPECT_EQ(m_files->UsedSize(), 0U);
+        EXPECT_LE(options.memoryBudget->Snapshot().peakBytes, size + 2 * 128 + 32);
+        result = ExecutionOutcome::Failed(ExecutionCode::kCancelled, "测试结果已消费");
+        runtime.Stop();
+        EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+    }
+}
+
+TEST_F(CachedTaskInputTest, OnlyTheNextExecutionBatchIsHotAndFarSmallInputSpills)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    auto options = MakeOptions(1, 3);
+    options.children.files = std::shared_ptr<storage::FileStore>(m_files.get(), [](auto*) {});
+    options.memoryBudget = std::make_shared<memory::MemoryBudget>(1024 * 1024, 512 * 1024);
+    options.workingMemoryBytes = 512 * 1024;
+    options.workingMemoryIncludesInputAndResult = true;
+    ExecutionRuntime runtime(std::move(executor), options);
+    auto first = StartCalculate(runtime, "{}");
+    const bool entered = observer->WaitEntered();
+    if (!entered) {
+        observer->Release();
+    }
+    ASSERT_TRUE(entered);
+    auto next = StartCalculate(runtime, "next");
+    auto cold = StartCalculate(runtime, "cold");
+    EXPECT_EQ(runtime.Snapshot().queued, 2U);
+    EXPECT_EQ(m_files->UsedSize(), 4U);
+    EXPECT_LE(options.memoryBudget->Snapshot().normalBytes, 32U);
+    observer->Release();
+    EXPECT_TRUE(first.get().IsSucceeded());
+    EXPECT_TRUE(next.get().IsSucceeded());
+    EXPECT_TRUE(cold.get().IsSucceeded());
+    runtime.Stop();
+    EXPECT_EQ(m_files->UsedSize(), 0U);
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+}
+
+TEST(PluginExecutionRequestTest, ReleaseInputSynchronouslyDestroysBytesAndReturnsTheirLease)
+{
+    auto budget = std::make_shared<memory::MemoryBudget>(1024);
+    std::string input(128, 'x');
+    auto lease = budget->TryAcquire(input.capacity() + 1);
+    if (!lease.has_value()) {
+        FAIL() << "测试输入必须先取得内存租约";
+    }
+    const ExecutionRequest request("task", "compute", std::move(input), std::move(lease.value()));
+    EXPECT_GE(budget->Snapshot().usedBytes, 129U);
+    EXPECT_EQ(request.Input().size(), 128U);
+    request.ReleaseInput();
+    EXPECT_TRUE(request.Input().empty());
+    EXPECT_EQ(request.Input().capacity(), std::string{}.capacity());
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+    request.ReleaseInput();
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+}
+
+TEST(ExecutorOutcomeTest, MoveAssignmentDestroysPreviousBufferBeforeReplacingItsLease)
+{
+    auto budget = std::make_shared<memory::MemoryBudget>(4096);
+    auto previous = ExecutorOutcome::Succeeded(std::string(512, 'x'));
+    auto replacement = ExecutorOutcome::Succeeded("a");
+    auto& previousSuccess = std::get<ExecutorSuccess>(previous.value);
+    auto& replacementSuccess = std::get<ExecutorSuccess>(replacement.value);
+    auto previousLease = budget->TryAcquire(previousSuccess.result.capacity() + 1);
+    auto replacementLease = budget->TryAcquire(replacementSuccess.result.capacity() + 1);
+    if (!previousLease.has_value()) {
+        FAIL() << "被替换的结果必须先取得内存租约";
+    }
+    if (!replacementLease.has_value()) {
+        FAIL() << "替换结果必须先取得独立内存租约";
+    }
+    previousSuccess.memory = std::move(previousLease.value());
+    replacementSuccess.memory = std::move(replacementLease.value());
+    const auto replacementCapacity = replacementSuccess.result.capacity();
+
+    previous = std::move(replacement);
+
+    EXPECT_EQ(previousSuccess.result, "a");
+    EXPECT_EQ(previousSuccess.result.capacity(), replacementCapacity);
+    EXPECT_EQ(budget->Snapshot().usedBytes, replacementCapacity + 1);
+}
+
+TEST(ExecutionRuntimeTest, WorkingMemoryCanOnlyShrinkAndTheFinalResultKeepsItsOwnLease)
+{
+    class ReducingExecutor final : public test_fixture::TestPlugin
+    {
+    public:
+        explicit ReducingExecutor(std::shared_ptr<memory::MemoryBudget> budget)
+            : m_budget(std::move(budget))
+        {
+        }
+        ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override
+        {
+            const auto inputCapacity = request.Input().capacity() + 1;
+            EXPECT_EQ(m_budget->Snapshot().usedBytes, 2048U);
+            EXPECT_TRUE(context.ReduceWorkingMemoryTo(64));
+            EXPECT_EQ(m_budget->Snapshot().usedBytes, inputCapacity + 64);
+            EXPECT_FALSE(context.ReduceWorkingMemoryTo(65));
+            EXPECT_EQ(m_budget->Snapshot().usedBytes, inputCapacity + 64);
+            request.ReleaseInput();
+            EXPECT_EQ(m_budget->Snapshot().usedBytes, 64U);
+            return ExecutorOutcome::Succeeded(std::string(32, 'r'));
+        }
+
+    private:
+        std::shared_ptr<memory::MemoryBudget> m_budget;
+    };
+    auto options = MakeOptions();
+    options.memoryBudget = std::make_shared<memory::MemoryBudget>(4096, 2048);
+    options.workingMemoryBytes = 2048;
+    options.workingMemoryIncludesInputAndResult = true;
+    ExecutionRuntime runtime(std::make_unique<ReducingExecutor>(options.memoryBudget), options);
+    auto pending = test::StartCalculate(
+        runtime, PreparedTask(test::MakePluginRequest(std::string(128, 'i')), 256, 128),
+        MakeBudget(std::chrono::seconds(1))
+    );
+    auto outcome = pending.get();
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    const auto& success = std::get<ExecutorSuccess>(outcome.value);
+    EXPECT_EQ(success.result, std::string(32, 'r'));
+    EXPECT_EQ(success.memory.Size(), success.result.capacity() + 1);
+    runtime.Stop();
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, success.memory.Size());
+    outcome = ExecutorOutcome::Failed(ExecutionCode::kCancelled, "测试结果已消费");
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 }  // namespace
 }  // namespace dcp::plugin

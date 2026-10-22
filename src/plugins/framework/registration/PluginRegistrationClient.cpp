@@ -1,5 +1,5 @@
 /** @file PluginRegistrationClient.cpp
- * @brief v12 登记广告、续租消息的线上适配及有限响应读取。
+ * @brief v13 登记广告、续租消息的线上适配及有限响应读取。
  */
 
 #include "PluginRegistrationClient.h"
@@ -47,7 +47,6 @@ RegistrationTransport PreparePluginRegistration(
         }
         common::v13::RegisterPluginResponse response;
         brpc::Controller controller;
-        controller.set_timeout_ms(options.timeout);
         node::v13::PluginRegistrationService_Stub stub(&channel);
         stub.RegisterPlugin(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
@@ -70,7 +69,6 @@ RegistrationTransport PreparePluginRegistration(
         }
         common::v13::PluginHeartbeatResponse response;
         brpc::Controller controller;
-        controller.set_timeout_ms(options.timeout);
         node::v13::PluginRegistrationService_Stub stub(&channel);
         stub.PluginHeartbeat(&controller, &request, &response, nullptr);
         if (controller.Failed()) {

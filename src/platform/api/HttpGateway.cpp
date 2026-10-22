@@ -260,6 +260,7 @@ GatewayHttpResponse HttpGateway::GetMetrics()
     const auto tasks = m_queries.tasks ? m_queries.tasks() : TaskCoordinatorSnapshot{};
     const auto payload = m_queries.payload ? m_queries.payload() : PlatformPayloadStatistics{};
     const auto delivery = m_queries.delivery ? m_queries.delivery() : NodeTaskDeliverySnapshot{};
+    const auto memory = m_queries.memory ? m_queries.memory() : memory::MemorySnapshot{};
 
     Json taskMetrics{
         {"root_trees", tasks.rootTrees},
@@ -301,6 +302,12 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"cleanup_failed", storage.cleanupFailures > 0}
     };
     const Json message{
+        {"managed_memory",
+         {{"limit_bytes", memory.limit},
+          {"used_bytes", memory.usedBytes},
+          {"peak_bytes", memory.peakBytes},
+          {"protected_bytes", memory.protectedBytes},
+          {"rejected_requests", memory.rejectedRequests}}},
         {"tasks", std::move(taskMetrics)},
         {"delivery", std::move(deliveryMetrics)},
         {"payload", std::move(payloadMetrics)},
@@ -314,9 +321,14 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
     if (!request.inputEncoding) {
         return Error(400, "invalid_argument", "提交缺少输入编码");
     }
-    RootInvocationRequest invocation{request.route.pluginId,           *request.inputEncoding,
-                                     std::move(request.body),          request.receivedAt + m_timeout,
-                                     std::move(request.stopRequested), std::move(request.inputTransferred)};
+    RootInvocationRequest invocation;
+    invocation.inputMemory = std::move(request.inputMemory);
+    invocation.pluginId = request.route.pluginId;
+    invocation.inputEncoding = *request.inputEncoding;
+    invocation.inputData = std::move(request.body);
+    invocation.deadline = request.receivedAt + m_timeout;
+    invocation.stopRequested = std::move(request.stopRequested);
+    invocation.inputTransferred = std::move(request.inputTransferred);
     auto result = m_jobService.InvokeRoot(std::move(invocation));
     if (const auto* failure = std::get_if<RootInvocationFailure>(&result)) {
         return RootInvocationError(*failure);

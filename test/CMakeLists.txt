@@ -25,6 +25,7 @@ function(dcp_add_script_test)
         message(FATAL_ERROR "dcp_add_script_test requires NAME, COMMAND, MODULE and LAYER")
     endif()
     add_test(NAME ${DCP_SCRIPT_NAME} COMMAND ${DCP_SCRIPT_COMMAND})
+    set_tests_properties(${DCP_SCRIPT_NAME} PROPERTIES SKIP_RETURN_CODE 77)
     dcp_label_test(${DCP_SCRIPT_NAME} ${DCP_SCRIPT_MODULE} ${DCP_SCRIPT_LAYER})
     if(DCP_SCRIPT_BUILD_TARGETS)
         set_tests_properties(${DCP_SCRIPT_NAME} PROPERTIES DCP_BUILD_TARGETS "${DCP_SCRIPT_BUILD_TARGETS}")
@@ -102,6 +103,11 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_watchdog_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_watchdog.py
+        MODULE scripts LAYER integration TIMEOUT 90
+    )
+    dcp_add_script_test(
+        NAME dcp_scripts_resource_control_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_resource_control.py
         MODULE scripts LAYER integration TIMEOUT 90
     )
     dcp_add_script_test(

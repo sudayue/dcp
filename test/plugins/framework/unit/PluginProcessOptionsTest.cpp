@@ -21,7 +21,8 @@ protected:
     PluginProcessOptions Read(const std::string& extra = {})
     {
         std::ofstream stream(m_path);
-        stream << "instance_name: node01\nlisten_endpoint: 127.0.0.1:9000\nadvertise_endpoint: 127.0.0.1:9000\n"
+        stream << "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: "
+                  "node01\nlisten_endpoint: 127.0.0.1:9000\nadvertise_endpoint: 127.0.0.1:9000\n"
                   "platform_endpoint: 127.0.0.1:8000\n"
                << extra;
         stream.close();
@@ -137,9 +138,12 @@ TEST_F(PluginProcessOptionsTest, ReportsSpecificFieldsInExistingValidationOrder)
 TEST_F(PluginProcessOptionsTest, FinalValidationRejectsUnusableDeploymentValues)
 {
     for (const auto* source :
-         {"instance_name: node01\nlisten_endpoint: 127.0.0.1:0\nadvertise_endpoint: 127.0.0.1:9000\n",
-          "instance_name: node01\nlisten_endpoint: 127.0.0.1:9000\nadvertise_endpoint: 0.0.0.0:9000\n",
-          "instance_name: node01\nlisten_endpoint: 127.0.0.1:9000\nadvertise_endpoint: 127.0.0.1:9000\n"
+         {"memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: node01\nlisten_endpoint: "
+          "127.0.0.1:0\nadvertise_endpoint: 127.0.0.1:9000\n",
+          "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: node01\nlisten_endpoint: "
+          "127.0.0.1:9000\nadvertise_endpoint: 0.0.0.0:9000\n",
+          "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: node01\nlisten_endpoint: "
+          "127.0.0.1:9000\nadvertise_endpoint: 127.0.0.1:9000\n"
           "payload_directory: ''\n"}) {
         SCOPED_TRACE(source);
         std::ofstream(m_path) << source;
@@ -225,7 +229,8 @@ TEST_F(PluginProcessOptionsTest, KeepsStaticDefaultsWhenUnusedPolicyKeysArePrese
 }
 TEST_F(PluginProcessOptionsTest, LeavesProcessSpecificFieldsToConcreteProgram)
 {
-    std::ofstream(m_path) << "instance_name: node01\nlisten_endpoint: 127.0.0.1:9000\n"
+    std::ofstream(m_path) << "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: "
+                             "node01\nlisten_endpoint: 127.0.0.1:9000\n"
                              "advertise_endpoint: 127.0.0.1:9000\nplugin_id: model.test.1\nmodel_dir: models/test\n";
     EXPECT_EQ(ReadPluginProcessOptions(YamlReader(m_path)).instanceName, "node01");
 }

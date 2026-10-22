@@ -5,11 +5,11 @@
 #include <string>
 #include <utility>
 
-#include "contracts/ExecutionCall.h"
+#include "plugins/framework/api/PluginExecutionRequest.h"
 
 namespace dcp::test {
 
-inline execution_contract::ExecutionRequest MakePluginRequest(std::string data)
+inline plugin::PluginExecutionRequest MakePluginRequest(std::string data)
 {
     return {"test-request", "model.invoke", std::move(data)};
 }

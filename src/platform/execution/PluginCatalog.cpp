@@ -10,10 +10,16 @@
 #include <stdexcept>
 #include <utility>
 
+#include "contracts/PluginMemory.h"
 #include "contracts/PluginVersion.h"
 
 namespace dcp {
 namespace {
+node_execution::RuntimeToken InstanceToken(const node_execution::PluginInstance& instance)
+{
+    return {instance.rpcEndpoint, instance.instanceId};
+}
+
 // 已由实例 UUID 索引定位；登记一致性只比较冻结信息，不包含心跳或在途数量。
 bool MatchesRegistration(const node_execution::PluginInstance& instance, const PluginInstanceAdvertisement& command)
 {
@@ -60,11 +66,14 @@ RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command
     if (existing != m_instances.end()) {
         auto& record = existing->second;
         if (!MatchesRegistration(record.instance, command)) {
-            return {RegisterStatus::kConflict, "同一实例不能更换发布描述、容量、端点或进程身份", record.instance};
+            return {
+                RegisterStatus::kConflict, "同一实例不能更换发布描述、容量、端点或进程身份",
+                InstanceToken(record.instance)
+            };
         }
         if (record.registered && record.instance.heartbeatDeadline > now) {
             record.instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
-            return {RegisterStatus::kIdempotent, "幂等重复注册", record.instance};
+            return {RegisterStatus::kIdempotent, "幂等重复注册", InstanceToken(record.instance)};
         }
     }
     std::optional<std::string> replacedInstanceId;
@@ -119,6 +128,10 @@ RegisterResult PluginCatalog::CommitRegistration(
         const auto key = std::make_pair(
             target.advertisement.contract.release.pluginId, target.advertisement.contract.release.version
         );
+        const auto prepared = preparedRoutes.find(key);
+        if (prepared != preparedRoutes.end()) {
+            return prepared->second;
+        }
         const auto current = m_pluginsByRelease.find(key);
         return preparedRoutes.emplace(key, current == m_pluginsByRelease.end() ? PluginRouteBucket{} : current->second)
             .first->second;
@@ -137,7 +150,8 @@ RegisterResult PluginCatalog::CommitRegistration(
     }
     ids.insert(std::lower_bound(ids.begin(), ids.end(), instance.instanceId), instance.instanceId);
     decltype(m_instances) preparedInstances;
-    preparedInstances.emplace(instance.instanceId, InstanceRecord{instance});
+    auto token = InstanceToken(instance);
+    preparedInstances.emplace(token.instanceId, InstanceRecord{std::move(instance)});
     decltype(m_retiredInstances) preparedRetired;
     if (previous && previous->instance.activeInvocations != 0) {
         preparedRetired.emplace(
@@ -152,10 +166,11 @@ RegisterResult PluginCatalog::CommitRegistration(
     // 冻结身份接管始终隔离旧 UUID；只有尚未撤销的登记产生一次移除事件。
     std::optional<node_execution::PluginRemoved> replaced;
     if (previous && previous->registered) {
-        replaced =
-            node_execution::PluginRemoved{previous->instance, node_execution::PluginRemovalReason::kRuntimeReplaced};
+        replaced = node_execution::PluginRemoved{
+            InstanceToken(previous->instance), node_execution::PluginRemovalReason::kRuntimeReplaced
+        };
     }
-    RegisterResult result{RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
+    RegisterResult result{RegisterStatus::kRegistered, "注册成功", std::move(token), std::move(replaced)};
     m_instances.reserve(m_instances.size() + 1);
     m_retiredInstances.reserve(m_retiredInstances.size() + preparedRetired.size());
     m_replacedInstanceIds.reserve(m_replacedInstanceIds.size() + preparedReplaced.size());
@@ -208,7 +223,7 @@ std::optional<node_execution::PluginRemoved> PluginCatalog::Remove(
         return std::nullopt;
     }
     node_execution::PluginRemoved removed;
-    removed.instance = instanceIterator->second.instance;
+    removed.instance = InstanceToken(instanceIterator->second.instance);
     removed.reason = reason;
     RemoveInstance(instanceIterator->first);
     return removed;
@@ -315,13 +330,64 @@ node_execution::PluginProjection PluginCatalog::Capture(node_execution::TimePoin
     return projection;
 }
 
+std::optional<std::size_t> PluginCatalog::ActivityLimit(
+    const node_execution::RuntimeToken& token, node_execution::TimePoint now
+) const
+{
+    const auto found = m_instances.find(token.instanceId);
+    if (found == m_instances.end() || !found->second.registered || found->second.instance.heartbeatDeadline <= now ||
+        !MatchesToken(found->second.instance, token)) {
+        return std::nullopt;
+    }
+    return found->second.instance.advertisement.maxActiveExecutions;
+}
+
+std::size_t PluginCatalog::AdvertisementSnapshotBytes(node_execution::TimePoint now) const
+{
+    std::size_t bytes = sizeof(std::vector<PluginInstanceAdvertisement>);
+    for (const auto& [id, record] : m_instances) {
+        static_cast<void>(id);
+        const auto& instance = record.instance;
+        if (!record.registered || instance.heartbeatDeadline <= now) {
+            continue;
+        }
+        const auto instanceBytes = PluginInstanceMemoryBytes(
+            instance.advertisement, instance.instanceId, instance.rpcEndpoint, instance.instanceName
+        );
+        if (instanceBytes > std::numeric_limits<std::size_t>::max() - bytes) {
+            return std::numeric_limits<std::size_t>::max();
+        }
+        bytes += instanceBytes;
+    }
+    return bytes;
+}
+
+std::vector<PluginInstanceAdvertisement> PluginCatalog::CaptureAdvertisements(node_execution::TimePoint now) const
+{
+    std::vector<PluginInstanceAdvertisement> result;
+    result.reserve(Count(now));
+    for (const auto& [instanceId, record] : m_instances) {
+        if (record.registered && record.instance.heartbeatDeadline > now) {
+            const auto& instance = record.instance;
+            result.push_back(
+                {instanceId, instance.rpcEndpoint, instance.instanceName, instance.advertisement, instance.processId,
+                 instance.processStartTicks}
+            );
+        }
+    }
+    std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
+        return left.instanceId < right.instanceId;
+    });
+    return result;
+}
+
 std::vector<node_execution::PluginRemoved> PluginCatalog::Clear(node_execution::PluginRemovalReason reason)
 {
     std::vector<node_execution::PluginRemoved> removed;
     removed.reserve(m_instances.size());
     for (const auto& entry : m_instances) {
         if (entry.second.registered) {
-            removed.push_back({entry.second.instance, reason});
+            removed.push_back({InstanceToken(entry.second.instance), reason});
         }
     }
     for (auto& entry : m_instances) {
@@ -352,7 +418,8 @@ std::vector<node_execution::PluginRemoved> PluginCatalog::Expire(node_execution:
     std::vector<node_execution::PluginRemoved> removed;
     removed.reserve(expiredInstanceIds.size());
     for (const auto& instanceId : expiredInstanceIds) {
-        removed.push_back({m_instances.at(instanceId).instance, node_execution::PluginRemovalReason::kHeartbeatTimeout}
+        removed.push_back(
+            {InstanceToken(m_instances.at(instanceId).instance), node_execution::PluginRemovalReason::kHeartbeatTimeout}
         );
         RemoveInstance(instanceId);
     }

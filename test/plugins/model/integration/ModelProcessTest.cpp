@@ -26,6 +26,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "CgroupTestSupport.h"
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
@@ -114,6 +115,7 @@ public:
         if (m_processId > 0 || arguments.empty()) {
             return false;
         }
+        arguments = test::WithProcessBoundary(std::move(arguments));
         std::vector<char*> argv;
         for (auto& argument : arguments) {
             argv.push_back(argument.data());
@@ -283,7 +285,12 @@ public:
 
 private:
     std::filesystem::path m_root;
-    PlatformOptions m_options;
+    PlatformOptions m_options = [] {
+        PlatformOptions profile;
+        profile.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        profile.managedMemoryBytes = 1024ULL * 1024 * 1024;
+        return profile;
+    }();
     std::unique_ptr<PlatformApp> m_app;
 };
 
@@ -350,7 +357,7 @@ public:
             if (!node.online) {
                 continue;
             }
-            for (const auto& plugin : node.instances) {
+            for (const auto& plugin : node.Instances()) {
                 if (plugin.rpcEndpoint == endpoint) {
                     return plugin.instanceId;
                 }
@@ -386,18 +393,18 @@ public:
         const auto maxResultSize = call.selected.maxResultSize;
         auto input = std::make_shared<payload::Payload>(std::move(call.inputData));
         const bool accepted = m_executor.TrySubmit(
-            [this, rootId, input](TaskDone done) {
-                return m_tasks->TryExecuteRoot(rootId, *input, {{}, std::move(done), {}});
-            },
-            [this, promise, rootId, maxResultSize](TaskOutcome outcome) {
-                promise->set_value(ConsumeTask(std::move(outcome), maxResultSize));
-                m_tasks->FinishRoot(rootId);
-            },
-            [this, promise, rootId] {
-                promise->set_value(ExecutionOutcome::Rejected(ExecutionCode::kStopping, "测试调度停止"));
-                m_tasks->FinishRoot(rootId);
-            },
-            input->ByteSize(), rootId
+            {[this, rootId, input](TaskDone done) {
+                 return m_tasks->TryExecuteRoot(rootId, *input, {{}, std::move(done), {}});
+             },
+             [this, promise, rootId, maxResultSize](TaskOutcome outcome) {
+                 promise->set_value(ConsumeTask(std::move(outcome), maxResultSize));
+                 m_tasks->FinishRoot(rootId);
+             },
+             [this, promise, rootId] {
+                 promise->set_value(ExecutionOutcome::Rejected(ExecutionCode::kStopping, "测试调度停止"));
+                 m_tasks->FinishRoot(rootId);
+             },
+             input->ByteSize(), rootId}
         );
         if (!accepted) {
             m_tasks->FinishRoot(rootId);
@@ -427,6 +434,9 @@ class ModelProcessTest : public ::testing::Test
 protected:
     void SetUp() override
     {
+        if (!test::HasCgroupDelegation()) {
+            GTEST_SKIP() << "正式 Model 进程测试需要 DCP_TEST_CGROUP_ROOT 独立委派子树";
+        }
         m_root = std::filesystem::temp_directory_path() / ("dcp-model-v13-" + GenerateUuidV4());
         m_package = m_root / "model";
         m_database = m_root / "plugin.db";
@@ -501,6 +511,9 @@ protected:
             DCP_MODEL_PATH,
             "--model_dir=" + m_package.string(),
             "--plugin_db=" + m_database.string(),
+            "--memory_max_bytes=1073741824",
+            "--managed_memory_bytes=805306368",
+            "--working_memory_bytes=67108864",
             "--listen_endpoint=" + m_endpoint,
             "--advertise_endpoint=" + m_endpoint,
             "--log_file=" + (m_root / "model.log").string()
@@ -553,6 +566,8 @@ protected:
     {
         ASSERT_NO_FATAL_FAILURE(Register(function, abi));
         PlatformOptions masterOptions;
+        masterOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        masterOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
         masterOptions.role = PlatformRole::kControl;
         masterOptions.httpPort = test::AllocateAvailablePort();
         masterOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -563,6 +578,8 @@ protected:
         PlatformApp master(masterOptions);
         ASSERT_TRUE(master.Start());
         PlatformOptions workerOptions;
+        workerOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        workerOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
         workerOptions.role = PlatformRole::kExecution;
         workerOptions.controlEndpoint = masterOptions.rpcEndpoint;
         workerOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -828,6 +845,8 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     ModelMaster master(m_root / "runtime.db");
     ASSERT_TRUE(master.Start());
     PlatformOptions options;
+    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    options.managedMemoryBytes = 1024ULL * 1024 * 1024;
     options.role = PlatformRole::kExecution;
     options.controlEndpoint = master.Endpoint();
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -861,6 +880,8 @@ TEST_F(ModelProcessTest, ExternalErrorAndDiagnosticSurviveBothRpcHops)
     ModelMaster master(m_root / "runtime.db");
     ASSERT_TRUE(master.Start());
     PlatformOptions options;
+    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    options.managedMemoryBytes = 1024ULL * 1024 * 1024;
     options.role = PlatformRole::kExecution;
     options.controlEndpoint = master.Endpoint();
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -885,6 +906,8 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     ModelMaster master(m_root / "runtime.db");
     ASSERT_TRUE(master.Start());
     PlatformOptions options;
+    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    options.managedMemoryBytes = 1024ULL * 1024 * 1024;
     options.role = PlatformRole::kExecution;
     options.controlEndpoint = master.Endpoint();
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());

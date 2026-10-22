@@ -27,6 +27,10 @@ dcp_register_module(dcp_storage infra.storage state
     SOURCES src/infra/storage/FileStore.cpp
     HEADERS src/infra/storage/FileStore.h
 )
+dcp_register_module(dcp_memory infra.memory state
+    SOURCES src/infra/memory/MemoryBudget.cpp src/infra/memory/ProcessMemoryBoundary.cpp
+    HEADERS src/infra/memory/MemoryBudget.h
+)
 dcp_register_module(dcp_payload infra.payload state
     SOURCES src/infra/payload/Payload.cpp
     HEADERS src/infra/payload/Payload.h
@@ -68,6 +72,7 @@ dcp_register_module(dcp_execution_contract contracts values
         src/contracts/ExecutionState.h
         src/contracts/PluginContract.h
         src/contracts/PluginRegistration.h
+        src/contracts/PluginMemory.h
         src/contracts/PluginVersion.h
 )
 dcp_register_module(dcp_identity infra.identity utility
@@ -203,6 +208,7 @@ dcp_register_module(dcp_platform_node platform.node state
         src/platform/node/NodeRegistration.h
         src/platform/node/NodeReservation.h
         src/platform/node/NodeService.h
+        src/platform/node/NodeOptions.h
     PRIVATE_HEADERS
         src/platform/node/NodeDirectoryOwner.h
 )
@@ -218,9 +224,7 @@ dcp_register_module(dcp_platform_node_values platform.node values
     SOURCES
         src/platform/node/NodeDirectory.cpp
     HEADERS
-        src/platform/node/NodeControlClientOptions.h
         src/platform/node/NodeDirectory.h
-        src/platform/node/NodeOptions.h
         src/platform/node/NodeReportLimits.h
         src/platform/node/NodeTypes.h
 )
@@ -233,7 +237,7 @@ dcp_register_module(dcp_platform_projection platform.projection state
         src/platform/projection/RuntimeDb.h
         src/platform/projection/RuntimeDbOptions.h
 )
-dcp_register_module(dcp_plugin_api plugins.framework.api values
+dcp_register_module(dcp_plugin_api plugins.framework.api state
     SOURCES
         src/plugins/framework/api/Plugin.cpp
         src/plugins/framework/api/PluginExecutionContext.cpp
@@ -242,6 +246,7 @@ dcp_register_module(dcp_plugin_api plugins.framework.api values
         src/plugins/framework/api/PluginExecutionConfig.h
         src/plugins/framework/api/PluginExecutionContext.h
         src/plugins/framework/api/ExecutorOutcome.h
+        src/plugins/framework/api/PluginExecutionRequest.h
 )
 dcp_register_module(dcp_plugin_application plugins.framework.application assembly
     SOURCES
@@ -256,9 +261,9 @@ dcp_register_module(dcp_plugin_application plugins.framework.application assembl
         src/plugins/framework/application/PluginHostApp.h
         src/plugins/framework/application/PluginProcessOptions.h
         src/plugins/framework/application/PluginProcessMain.h
+        src/plugins/framework/application/PluginInstanceSetup.h
     PRIVATE_HEADERS
         src/plugins/framework/application/PluginHostGeneration.h
-        src/plugins/framework/application/PluginInstanceSetup.h
         src/plugins/framework/application/PluginTaskEndpoint.h
 )
 dcp_register_module(dcp_plugin_identity_resolver plugins.framework.application domain
@@ -292,6 +297,7 @@ dcp_register_module(dcp_plugin_rpc plugins.framework.delivery transport
 dcp_register_module(dcp_plugin_runtime plugins.framework.execution state
     SOURCES
         src/plugins/framework/execution/ExecutionRuntime.cpp
+        src/plugins/framework/execution/PluginExecutionRequest.cpp
         src/plugins/framework/execution/ExecutionTracker.cpp
         src/plugins/framework/execution/PluginRuntime.cpp
         src/plugins/framework/execution/RuntimeActivity.cpp
@@ -365,6 +371,7 @@ dcp_register_module(dcp_platform_node_client platform.node.session transport
         src/platform/node/NodeControlClient.cpp
     HEADERS
         src/platform/node/NodeControlClient.h
+        src/platform/node/NodeControlClientOptions.h
 )
 
 dcp_register_module(dcp_plugin_json_input plugins.framework.input domain

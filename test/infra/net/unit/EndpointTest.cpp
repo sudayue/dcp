@@ -38,5 +38,20 @@ TEST(EndpointTest, EnforcesLoopbackWhenRequested)
     EXPECT_THROW(RequireFixed("standalone.worker_endpoint", "192.0.2.10:8720", false, true), std::runtime_error);
 }
 
+TEST(EndpointTest, AdvertisedDnsLabelsRejectEdgeHyphensAndPreserveValidHosts)
+{
+    for (const auto* endpoint :
+         {"-worker.example:9200", "worker-.example:9200", "worker.-example:9200", "worker.example-:9200",
+          "-.example:9200"}) {
+        SCOPED_TRACE(endpoint);
+        EXPECT_FALSE(IsValidAdvertisedEndpoint(endpoint));
+    }
+    for (const auto* endpoint :
+         {"w:1", "worker-1.example:65535", "Worker.EXAMPLE:9200", "127.0.0.1:9200", "[::1]:9200"}) {
+        SCOPED_TRACE(endpoint);
+        EXPECT_TRUE(IsValidAdvertisedEndpoint(endpoint));
+    }
+}
+
 }  // namespace
 }  // namespace dcp::net

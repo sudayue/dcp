@@ -51,7 +51,7 @@ jobs:
         run: ./scripts/build.sh ${{ matrix.build_type }}
 
       - name: Run tests
-        run: ./scripts/run_tests.py ${{ matrix.build_type }}
+        run: sudo python3 test/scripts/run_cgroup_tests.py --user "$(id -un)" -- python3 scripts/run_tests.py ${{ matrix.build_type }}
 
       - name: Check all Debug compilation units with clang-tidy 18
         if: matrix.build_type == 'debug'
@@ -91,7 +91,7 @@ jobs:
         run: cmake --build build/debug -j$(nproc)
 
       - name: Run tests
-        run: ./scripts/run_tests.py debug
+        run: sudo python3 test/scripts/run_cgroup_tests.py --user "$(id -un)" -- python3 scripts/run_tests.py debug
 
       - name: Generate coverage report
         run: cmake --build build/debug --target coverage-report

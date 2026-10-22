@@ -84,7 +84,7 @@ bool IsValidDnsHostname(const std::string& host)
     for (std::size_t i = 0; i <= host.size(); ++i) {
         if (i == host.size() || host[i] == '.') {
             const std::size_t labelLength = i - labelStart;
-            if (labelLength == 0 || labelLength > 63) {
+            if (labelLength == 0 || labelLength > 63 || host[labelStart] == '-' || host[i - 1] == '-') {
                 return false;
             }
             labelStart = i + 1;

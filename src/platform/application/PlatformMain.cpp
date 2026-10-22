@@ -10,6 +10,7 @@
 #include "PlatformConfigCommand.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/LogConfig.h"
+#include "infra/memory/MemoryBudget.h"
 
 int main(int argc, char* argv[])
 {
@@ -22,6 +23,7 @@ int main(int argc, char* argv[])
         const auto& path = command.configPath;
         const dcp::YamlReader reader(path);
         auto options = dcp::LoadPlatformOptions(reader);
+        dcp::memory::VerifyProcessMemoryBoundary(options.memoryMaxBytes);
         const auto logging = dcp::log::LoadLogConfig(reader);
         const auto logFile = options.logFile;
         dcp::PlatformApp app(std::move(options));

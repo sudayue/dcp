@@ -11,18 +11,19 @@ using dcp::execution_contract::ExecutionFailure;
 using execution_contract::ExecutionCode;
 
 JobTable::JobTable(JobTableOptions options)
-    : m_options(std::move(options))
+    : m_options(options)
 {
     const auto maxRetention = std::chrono::hours(24 * 365);
-    if (m_options.resultRetention.count() <= 0 || m_options.resultRetention > maxRetention ||
-        m_options.failureRetention.count() <= 0 || m_options.failureRetention > maxRetention ||
+    if (m_options.failureRetention.count() <= 0 || m_options.failureRetention > maxRetention ||
         m_options.tombstoneRetention.count() <= 0 || m_options.tombstoneRetention > maxRetention ||
         m_options.maxAdmittedJobs == 0 || m_options.maxErrorMessageSize == 0 || m_options.maxDiagnosticSize == 0 ||
         m_options.cleanupBatchSize == 0) {
         throw std::invalid_argument("Job 保留期限必须显式配置为正值，期限及元数据容量必须有界");
     }
 }
-bool JobTable::CreatePendingJob(const std::string& jobId, const PreparedRootCall& prepared, JobTimePoint now)
+bool JobTable::CreatePendingJob(
+    const std::string& jobId, const PreparedRootCall& prepared, JobTimePoint now, std::string resultToken
+)
 {
     if (jobId.empty() || m_jobs.count(jobId) != 0 || m_jobs.size() >= m_options.maxAdmittedJobs ||
         prepared.deadline <= now) {
@@ -35,6 +36,7 @@ bool JobTable::CreatePendingJob(const std::string& jobId, const PreparedRootCall
     record.expectedOutputEncoding = prepared.selected.operation.outputEncoding;
     record.deadline = prepared.deadline;
     record.maxResultSize = prepared.selected.maxResultSize;
+    record.resultToken = std::move(resultToken);
     const auto inserted = m_deadlines.emplace(prepared.deadline, jobId);
     try {
         m_jobs.emplace(jobId, std::move(record));
@@ -82,14 +84,20 @@ std::optional<JobRecord> JobTable::BeginCompletion(const std::string& jobId, Tas
     found->second = std::move(record);
     return claimed;
 }
-void JobTable::CommitTerminal(JobRecord record, JobCompletion completion, JobTimePoint now)
+void JobTable::CommitTerminal(
+    JobRecord record, JobCompletion completion, JobTimePoint now, std::optional<JobResultExpiry> resultExpiry
+)
 {
     auto expiry = now + m_options.failureRetention;
     if (auto* result = std::get_if<TaskDelivered>(&completion)) {
+        if (!resultExpiry.has_value()) {
+            throw std::logic_error("成功 Job 缺少已持久提交的结果到期时间");
+        }
         JobResultMetadata metadata{
-            result->encoding, result->size, std::move(result->receipt), now + m_options.resultRetention
+            result->encoding, result->size, std::move(result->receipt), resultExpiry->observedExpiry,
+            resultExpiry->expiresAtUtc
         };
-        expiry = metadata.expiresAt;
+        m_results.emplace(metadata.expiresAtUtc, record.jobId);
         record.m_phase = JobRecord::Succeeded{std::move(metadata)};
     } else {
         auto failure = std::get<JobFailure>(std::move(completion));
@@ -98,14 +106,19 @@ void JobTable::CommitTerminal(JobRecord record, JobCompletion completion, JobTim
         );
         record.m_phase = std::move(failure);
     }
-    m_terminal.emplace(expiry, record.jobId);
+    if (!resultExpiry) {
+        m_terminal.emplace(expiry, record.jobId);
+    }
     m_deadlines.erase({record.deadline, record.jobId});
     m_jobs.at(record.jobId) = std::move(record);
 }
-bool JobTable::CompleteJob(const std::string& jobId, JobCompletion completion, JobTimePoint now)
+bool JobTable::CompleteJob(
+    const std::string& jobId, JobCompletion completion, JobTimePoint now, std::optional<JobResultExpiry> resultExpiry,
+    std::string_view expectedToken
+)
 {
     const auto found = m_jobs.find(jobId);
-    if (found == m_jobs.end()) {
+    if (found == m_jobs.end() || (!expectedToken.empty() && found->second.resultToken != expectedToken)) {
         return false;
     }
     const auto* publishing = std::get_if<JobRecord::Publishing>(&found->second.m_phase);
@@ -114,14 +127,15 @@ bool JobTable::CompleteJob(const std::string& jobId, JobCompletion completion, J
     }
     if (const auto* success = std::get_if<TaskDelivered>(&completion)) {
         const auto* evidence = std::get_if<TaskDelivered>(&publishing->evidence.value);
-        if (!evidence || *evidence != *success || now >= found->second.deadline) {
+        if (!evidence || *evidence != *success || now >= found->second.deadline || !resultExpiry) {
             return false;
         }
     } else {
         // 存储、期限等后续失败只能改终结原因，不能抹去领取完成权时已经登记的执行事实。
         std::get<JobFailure>(completion).execution.fact = TerminationFact(found->second);
+        resultExpiry.reset();
     }
-    CommitTerminal(found->second, std::move(completion), now);
+    CommitTerminal(found->second, std::move(completion), now, resultExpiry);
     return true;
 }
 execution_contract::ExecutionFact JobTable::TerminationFact(const JobRecord& record)
@@ -195,7 +209,7 @@ bool JobTable::CancelJob(const std::string& jobId, JobTimePoint now, ExecutionCo
     CommitTerminal(found->second, std::move(failure), now);
     return true;
 }
-std::optional<JobRecord> JobTable::FindJob(const std::string& jobId, JobTimePoint now) const
+std::optional<JobRecord> JobTable::FindJob(const std::string& jobId, JobUtcTimePoint utcNow) const
 {
     const auto found = m_jobs.find(jobId);
     if (found == m_jobs.end()) {
@@ -203,7 +217,7 @@ std::optional<JobRecord> JobTable::FindJob(const std::string& jobId, JobTimePoin
     }
     auto record = found->second;
     if (auto* success = std::get_if<JobRecord::Succeeded>(&record.m_phase);
-        success && now >= success->result.expiresAt) {
+        success && utcNow >= success->result.expiresAtUtc) {
         success->availability = JobRecord::ResultAvailability::kExpired;
     }
     return record;
@@ -212,36 +226,35 @@ std::size_t JobTable::JobCount() const
 {
     return m_jobs.size();
 }
-JobSweepChange JobTable::Sweep(JobTimePoint now)
+JobSweepChange JobTable::Sweep(JobTimePoint now, JobUtcTimePoint utcNow)
 {
     JobSweepChange change;
     change.releaseResults.reserve(m_options.cleanupBatchSize);
     std::size_t processed = 0;
     while (!m_deadlines.empty() && m_deadlines.begin()->first <= now && processed < m_options.cleanupBatchSize) {
         const auto jobId = m_deadlines.begin()->second;
+        change.releaseTokens.emplace_back(jobId, m_jobs.at(jobId).resultToken);
         change.releaseResults.push_back(jobId);
         change.timedOutJobIds.push_back(jobId);
         CancelJob(jobId, now, ExecutionCode::kTimeout);
         ++change.timedOutJobs;
         ++processed;
     }
+    while (!m_results.empty() && m_results.begin()->first <= utcNow && processed < m_options.cleanupBatchSize) {
+        const auto key = *m_results.begin();
+        auto& record = m_jobs.at(key.second);
+        auto& success = std::get<JobRecord::Succeeded>(record.m_phase);
+        change.releaseResults.push_back(key.second);
+        change.releaseTokens.emplace_back(key.second, record.resultToken);
+        success.availability = JobRecord::ResultAvailability::kExpired;
+        const auto elapsed = std::chrono::duration_cast<JobTimePoint::duration>(utcNow - key.first);
+        m_terminal.emplace(now - elapsed + m_options.tombstoneRetention, key.second);
+        m_results.erase(m_results.begin());
+        ++processed;
+    }
     while (!m_terminal.empty() && m_terminal.begin()->first <= now && processed < m_options.cleanupBatchSize) {
         const auto key = *m_terminal.begin();
         auto found = m_jobs.find(key.second);
-        auto& record = found->second;
-        auto* success = std::get_if<JobRecord::Succeeded>(&record.m_phase);
-        if (success && success->availability == JobRecord::ResultAvailability::kAvailable) {
-            change.releaseResults.push_back(key.second);
-            success->availability = JobRecord::ResultAvailability::kExpired;
-            const auto tombstoneExpiry = key.first + m_options.tombstoneRetention;
-            if (tombstoneExpiry > now) {
-                auto node = m_terminal.extract(m_terminal.begin());
-                node.value().first = tombstoneExpiry;
-                m_terminal.insert(std::move(node));
-                ++processed;
-                continue;
-            }
-        }
         m_jobs.erase(found);
         m_terminal.erase(m_terminal.begin());
         ++change.removedRecords;

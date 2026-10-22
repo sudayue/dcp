@@ -5,6 +5,7 @@
 
 #include "NodeReservation.h"
 
+#include <mutex>
 #include <utility>
 
 #include "NodeDirectoryOwner.h"
@@ -14,12 +15,6 @@ namespace dcp {
 NodeReservation::NodeReservation(std::shared_ptr<NodeDirectoryOwner> owner, NodeLease lease) noexcept
     : m_owner(std::move(owner))
     , m_lease(std::move(lease))
-{
-}
-
-NodeReservation::NodeReservation(NodeReservation&& other) noexcept
-    : m_owner(std::move(other.m_owner))
-    , m_lease(std::move(other.m_lease))
 {
 }
 

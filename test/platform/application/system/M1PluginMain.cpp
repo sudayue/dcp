@@ -40,9 +40,7 @@ using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionOutcome;
 using dcp::execution_contract::PayloadEncoding;
 
-Json TaskJson(
-    const dcp::execution_contract::ExecutionRequest& request, const std::string& rootTaskId, const std::string& taskId
-)
+Json TaskJson(const dcp::plugin::ExecutionRequest& request, const std::string& rootTaskId, const std::string& taskId)
 {
     if (taskId.empty()) {
         throw std::runtime_error("测试计算未收到任务身份");
@@ -77,7 +75,7 @@ public:
         if (request.operation != "double") {
             return ExecuteChildren(request, context);
         }
-        const auto inputDocument = Json::parse(request.inputData);
+        const auto inputDocument = Json::parse(request.Input());
         const auto input = inputDocument.is_object() ? inputDocument.at("value").get<int>() : inputDocument.get<int>();
         if (input < -1000000 || input > 1000000) {
             return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "测试整数超出范围");
@@ -109,10 +107,10 @@ public:
     }
 
     dcp::plugin::ExecutorOutcome ExecuteChildren(
-        const dcp::execution_contract::ExecutionRequest& request, const dcp::plugin::PluginExecutionContext& context
+        const dcp::plugin::ExecutionRequest& request, const dcp::plugin::PluginExecutionContext& context
     )
     {
-        auto input = Json::parse(request.inputData);
+        auto input = Json::parse(request.Input());
         std::string padding;
         if (request.operation == "data_roundtrip" ||
             (request.operation == "calculate" && input.is_object() && input.contains("padding"))) {

@@ -18,6 +18,7 @@ import sys
 import time
 
 from deployment_state import ProcessRecord, lifecycle_lock, process_stat, write_json, runtime_snapshot
+from resource_control import validate_memory_limits
 
 kRequestLimit = 64 * 1024
 kPhaseTimeout = 60.0
@@ -106,6 +107,8 @@ class ChildProcess:
     error: str = ""
     last_exit_code: object = None
     description: dict = field(default_factory=dict)
+    resource_group: object = None
+    resource_status: dict = field(default_factory=dict)
 
     def expire_start_attempts(self, now, window):
         """窗口流逝只清理尝试记录，不解除已经锁存的额度耗尽。"""
@@ -132,11 +135,12 @@ class _MaintenanceSnapshot:
 class Watchdog:
     """单个事件循环拥有子进程状态；变更串行，status 不等待长时间排空。"""
 
-    def __init__(self, prefix, state_reader, target_resolver, operation_handler=None):
+    def __init__(self, prefix, state_reader, target_resolver, operation_handler=None, *, resources):
         self.prefix = Path(prefix).resolve()
         self._state_reader = state_reader
         self._target_resolver = target_resolver
         self._operation_handler = operation_handler
+        self._resources = resources
         self._children = {"platform": ChildProcess("platform", "platform")}
         self._enabled_instances = set()
         self._available_instances = None
@@ -176,6 +180,7 @@ class Watchdog:
             child.expire_start_attempts(now, self._start_window)
             pid = child.process.pid if child.process is not None else None
             remaining_start_budget = 0 if child.budget_exhausted else max(0, self._max_starts - len(child.starts))
+            resources = child.resource_group.snapshot() if child.resource_group else dict(child.resource_status)
             children.append({
                 "kind": child.kind, "instance_name": child.name, "desired_running": child.desired_running,
                 "enabled": child.kind == "platform" or child.name in self._enabled_instances,
@@ -183,6 +188,7 @@ class Watchdog:
                 "budget_exhausted": child.budget_exhausted,
                 "remaining_start_budget": remaining_start_budget,
                 "last_exit_code": child.last_exit_code, "error": child.error,
+                "resources": resources,
             })
         return {"phase": self._phase, "role": self._role, "desired_running": self._project_desired,
                 "enabled_instances": sorted(self._enabled_instances), "children": children, "error": self._error}
@@ -524,23 +530,30 @@ class Watchdog:
             target_resolution = asyncio.to_thread(self._target_resolver, self.prefix, child.kind, target_name)
             remaining_seconds = max(0.001, phase_deadline - time.monotonic())
             target = await asyncio.wait_for(target_resolution, remaining_seconds)
+            validate_memory_limits(target.description,
+                                   model=target.config_path.name == "model_info.json")
             # 领取进程之后只安装退出观察；路径转换等可失败准备留在创建进程之前。
             program = target.program.resolve()
             command = target.command
             record_path = target.record_path
             if child.kind == "plugin":
-                checked = await self._spawn_owned([*command, "--verify"], cwd=self.prefix,
-                                                  stdout=asyncio.subprocess.DEVNULL,
-                                                  stderr=asyncio.subprocess.PIPE)
+                verification_group = self._resources.create("verify-" + child.name, target.description)
+                checked = None
                 try:
+                    checked = await self._spawn_owned(verification_group.command([*command, "--verify"]),
+                                                      cwd=self.prefix, stdout=asyncio.subprocess.DEVNULL,
+                                                      stderr=asyncio.subprocess.PIPE)
                     verification_output = checked.communicate()
                     remaining_seconds = max(0.001, phase_deadline - time.monotonic())
                     _, error = await asyncio.wait_for(verification_output, remaining_seconds)
                 except BaseException:
-                    if checked.returncode is None:
-                        checked.kill()
-                    await checked.wait()
+                    verification_group.kill()
+                    if checked is not None:
+                        await checked.wait()
                     raise
+                finally:
+                    verification_group.kill()
+                    await self._drain_group(verification_group, time.monotonic() + 5)
                 if checked.returncode != 0:
                     raise WatchdogError("插件配置校验失败：" + error.decode(errors="replace")[-2048:],
                                         "invalid_configuration")
@@ -557,13 +570,20 @@ class Watchdog:
             environment.pop("DCP_INSTANCE_ID", None)
             log = self.prefix / "log" / (Path(record_path).stem + ".console.log")
             log.parent.mkdir(parents=True, exist_ok=True)
-            with log.open("ab") as output:
-                process = await self._spawn_owned(command, cwd=self.prefix, env=environment,
-                                                 stdin=asyncio.subprocess.DEVNULL, stdout=output,
-                                                 stderr=asyncio.subprocess.STDOUT)
+            group = self._resources.create(Path(record_path).stem, target.description)
+            try:
+                with log.open("ab") as output:
+                    process = await self._spawn_owned(group.command(command), cwd=self.prefix, env=environment,
+                                                     stdin=asyncio.subprocess.DEVNULL, stdout=output,
+                                                     stderr=asyncio.subprocess.STDOUT)
+            except BaseException:
+                group.kill()
+                await self._drain_group(group, time.monotonic() + 5)
+                raise
             child.process = process
+            child.resource_group = group
             child.record_path = record_path
-            child.monitor = asyncio.create_task(self._monitor_child(child, process))
+            child.monitor = asyncio.create_task(self._monitor_child(child, process, group))
             started = process_stat(process.pid)
             if started is None:
                 raise WatchdogError("子进程在登记 PID 前已退出：" + child.name, "startup_failed")
@@ -656,11 +676,37 @@ class Watchdog:
                 await asyncio.gather(closing, return_exceptions=True)
         raise WatchdogError("启动确认超时：" + child.name + "；" + diagnostic, "startup_failed")
 
-    async def _monitor_child(self, child, process):
+    async def _drain_group(self, group, deadline):
+        """主进程退出不能代表派生进程已退出；只收敛同一代受限叶。"""
+        while group.populated() and time.monotonic() < deadline:
+            await asyncio.sleep(.01)
+        if group.populated():
+            group.kill()
+            kill_deadline = time.monotonic() + 5
+            while group.populated() and time.monotonic() < kill_deadline:
+                await asyncio.sleep(.01)
+        if group.populated():
+            raise WatchdogError("cgroup 强制收尾后仍有进程：" + str(group.path), "not_drained")
+        status = group.snapshot()
+        group.remove()
+        return status
+
+    async def _monitor_child(self, child, process, group):
         code = await process.wait()
+        if child.process is process:
+            child.last_exit_code = code
+            child.phase = "stopping" if child.expected_stop else "failed"
+            if not child.expected_stop:
+                child.error = "主进程意外退出，正在收敛本代 cgroup，退出码 " + str(code)
+                if child.kind == "platform":
+                    self._platform_failed = True
+            self._changed.set()
+            self._update_phase()
+        resources = await self._drain_group(group, time.monotonic() + self._shutdown_timeout)
         if child.process is not process:
             return
-        child.last_exit_code = code
+        child.resource_status = resources
+        child.resource_group = None
         child.process = None
         record = child.record
         child.record = None
@@ -670,8 +716,6 @@ class Watchdog:
             child.phase = "failed"
             child.error = "子进程意外退出，退出码 " + str(code)
             child.retry_at = time.monotonic() + self._retry_delay
-            if child.kind == "platform":
-                self._platform_failed = True
         self._changed.set()
         self._update_phase()
         # 先发布完整退出事实，再等待短事务锁；旧清理任务不能覆盖随后启动的新一代状态。
@@ -696,7 +740,15 @@ class Watchdog:
             remaining_seconds = max(0, deadline - time.monotonic())
             _, unfinished = await asyncio.wait(pending, timeout=remaining_seconds)
             if unfinished:
-                raise WatchdogError("停止期限已到，仍有子进程尚未实际退出", "not_drained")
+                for child in children:
+                    if child.monitor in unfinished and child.resource_group is not None:
+                        child.resource_group.kill()
+                _, unfinished = await asyncio.wait(unfinished, timeout=5)
+                if unfinished:
+                    raise WatchdogError("停止期限后 cgroup 强制收尾仍未完成", "not_drained")
+            for monitor in pending:
+                if monitor.done():
+                    monitor.result()
 
     async def _stop_project(self, deadline=None):
         self._project_desired = False
@@ -726,8 +778,8 @@ class Watchdog:
         except WatchdogError:
             # 初始启动未交付就绪：只回收本次持有的子进程，不能留给下一次启动成为孤儿。
             for child in self._children.values():
-                if child.process is not None and child.process.returncode is None:
-                    child.process.kill()
+                if child.resource_group is not None:
+                    child.resource_group.kill()
             await self._wait_remaining()
 
     async def _reconcile(self):

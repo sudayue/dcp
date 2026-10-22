@@ -44,6 +44,38 @@ TEST(TaskValueTest, DeadlineConversionUsesOnlyTheRequestOriginAndCannotExtendOrO
     EXPECT_EQ(TightenTaskDeadline(startedAt - 1ms, startedAt, 1000), startedAt - 1ms);
 }
 
+TEST(TaskValueTest, SelectedOperationWriterReplacesCompleteWireContractAndRoundTripsItsFrozenFields)
+{
+    using namespace std::chrono_literals;
+    const auto started = std::chrono::steady_clock::time_point(10s);
+    TaskStreamContract contract;
+    contract.selection = {{"test.plugin", "1.2.3"}, "solve"};
+    contract.pluginInstanceId = GenerateUuidV4();
+    contract.inputEncoding = PayloadEncoding::kJson;
+    contract.outputEncoding = PayloadEncoding::kBinary;
+    contract.request = {"child-request", 0, 1024, 8192, started + 1s};
+    workflow::v13::SelectedOperation selected;
+    selected.GetReflection()->MutableUnknownFields(&selected)->AddVarint(1000, 42);
+    protocol::v13::WriteSelectedOperation(contract, 500, &selected);
+    EXPECT_EQ(selected.target().plugin_id(), "test.plugin");
+    EXPECT_EQ(selected.target().exact_version(), "1.2.3");
+    EXPECT_EQ(selected.target().operation(), "solve");
+    EXPECT_EQ(selected.input_encoding(), execution::v13::JSON);
+    EXPECT_EQ(selected.output_encoding(), execution::v13::BINARY);
+    EXPECT_EQ(selected.plugin_instance_id(), contract.pluginInstanceId);
+    EXPECT_EQ(selected.max_result_size(), 8192U);
+    EXPECT_EQ(selected.remaining_timeout(), 500U);
+    EXPECT_EQ(selected.GetReflection()->GetUnknownFields(selected).field_count(), 0);
+    TaskStreamChildRequest child;
+    child.request = contract.request;
+    child.operation = {"test.plugin", "solve"};
+    const auto decoded = protocol::v13::ReadSelectedOperation(selected, child, started, started + 100ms, 1000);
+    ASSERT_TRUE(std::holds_alternative<TaskStreamContract>(decoded));
+    auto expected = contract;
+    expected.request.deadline = started + 500ms;
+    EXPECT_EQ(std::get<TaskStreamContract>(decoded), expected);
+}
+
 TEST(TaskValueTest, SelectedOperationKeepsChildLimitsAndOnlyTightensDeadline)
 {
     using namespace std::chrono_literals;
@@ -532,6 +564,22 @@ TEST(ExecutionCodecTest, AdvertisementAcceptsMetadataAtEveryLengthLimit)
     EXPECT_EQ(decoded->rpcEndpoint, wire.endpoint());
     wire.set_endpoint(hostname + ":065535");
     EXPECT_FALSE(protocol::v13::ReadInstanceAdvertisement(wire, error));
+}
+
+TEST(ExecutionCodecTest, AdvertisementRejectsDnsLabelsWithLeadingOrTrailingHyphens)
+{
+    auto wire = InstanceAdvertisement();
+    for (const auto* endpoint :
+         {"-worker.example:9200", "worker-.example:9200", "worker.-example:9200", "worker.example-:9200"}) {
+        SCOPED_TRACE(endpoint);
+        wire.set_endpoint(endpoint);
+        std::string error;
+        EXPECT_FALSE(protocol::v13::ReadInstanceAdvertisement(wire, error));
+        EXPECT_FALSE(error.empty());
+    }
+    wire.set_endpoint("worker-1.example:9200");
+    std::string error;
+    EXPECT_TRUE(protocol::v13::ReadInstanceAdvertisement(wire, error));
 }
 
 TEST(ExecutionCodecTest, ChildWireDoesNotEncodeLocalLengthCacheOrInstanceResultLimit)

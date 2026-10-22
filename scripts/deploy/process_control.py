@@ -26,6 +26,7 @@ from deployment_state import (
 )
 from plugin_registry import RegistryError, valid_id
 from watchdog import Watchdog, WatchdogError, request
+from resource_control import prepare_watchdog_root, verify_process
 
 def plugin_config(prefix, name):
     instance_name(name)
@@ -43,6 +44,8 @@ def plugin_config(prefix, name):
                    "--plugin_db=" + str(prefix / "db/plugin.db")]
         description_output = subprocess.check_output(command, cwd=prefix, timeout=10, text=True)
         description = json.loads(description_output)
+        resources = load_state(prefix)["model_resources"].get(name, {})
+        description.update(resources)
         description.update(instance_name=name, endpoint=endpoint,
                            platform_endpoint=platform_description(prefix)["rpc_endpoint"],
                            log_file=str(prefix / "plugins/model/logs" / (name + ".log")))
@@ -68,6 +71,8 @@ def target(prefix, kind, name=None):
                        "--instance_name=" + name,
                        "--payload_directory=" + str(prefix / "plugins/model/data" / name / "cache"),
                        "--log_file=" + description["log_file"]]
+            command.extend("--" + key + "=" + str(description[key]) for key in
+                           ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes") if key in description)
         else:
             command = [str(program), "--config=" + str(config)]
     else:
@@ -492,11 +497,12 @@ async def handle_operation(supervisor, operation, arguments):
                     raise ValueError("Model 导入必须指定 source")
                 if "plugin_id" in arguments:
                     raise ValueError("Model 身份由包元数据匹配静态目录，不接受 plugin_id")
-                import_model(prefix, Path(arguments["source"]), arguments.get("name"))
+                resources = {key: arguments.get(key) for key in
+                             ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes")}
+                import_model(prefix, Path(arguments["source"]), arguments.get("name"), resources=resources)
             else:
                 selected = target(prefix, "plugin", arguments.get("name"))
-                subprocess.run([*selected.command, "--verify"],
-                               cwd=prefix, check=True, timeout=10, stdout=subprocess.DEVNULL)
+                verify_process(selected.command, selected.description, load_state(prefix), cwd=prefix)
         await asyncio.to_thread(execute)
         return {"completed": True}
     raise WatchdogError("看门狗不支持此运维操作：" + operation, "invalid_argument")
@@ -514,7 +520,9 @@ def offline_operation(prefix, operation, arguments):
         if "plugin_id" in arguments:
             raise ValueError("Model 身份由包元数据匹配静态目录，不接受 plugin_id")
         ensure_offline(prefix)
-        import_model(prefix, Path(arguments["source"]), arguments.get("name"), offline=True)
+        resources = {key: arguments.get(key) for key in
+                     ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes")}
+        import_model(prefix, Path(arguments["source"]), arguments.get("name"), offline=True, resources=resources)
         return {"completed": True}
     change = prepare_role_change(prefix, arguments) if operation == "role_set" else None
     with lifecycle_lock(prefix):
@@ -540,8 +548,7 @@ def offline_operation(prefix, operation, arguments):
             uninstall(name, prefix)
         elif operation == "plugin_verify":
             selected = target(prefix, "plugin", name)
-            subprocess.run([*selected.command, "--verify"],
-                           cwd=prefix, check=True, timeout=10, stdout=subprocess.DEVNULL)
+            verify_process(selected.command, selected.description, load_state(prefix), cwd=prefix)
         elif operation == "stop":
             return {"phase": "stopped", "children": [], "error": ""}
         else:
@@ -606,9 +613,9 @@ def daemon_state(prefix):
     return selected
 
 
-async def run_watchdog(prefix):
+async def run_watchdog(prefix, resources):
     """在当前前台进程装配监督器；systemd 与 manual 使用同一完成和信号合同。"""
-    supervisor = Watchdog(prefix, daemon_state, target, handle_operation)
+    supervisor = Watchdog(prefix, daemon_state, target, handle_operation, resources=resources)
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, supervisor.shutdown)
@@ -809,6 +816,15 @@ def verbose_instances(rows, details):
             value = row.attributes.get(key)
             lines.append(label + "：" + ("未知" if value is None else cell_text(value)))
         lines.append("启动额度耗尽：" + yes_no(row.attributes.get("budget_exhausted")))
+        resources = row.attributes.get("resources", {})
+        if resources:
+            lines.append("进程 cgroup：" + cell_text(resources.get("path")))
+            lines.append("系统内存上限（字节）：" + cell_text(resources.get("effective_memory_max_bytes")))
+            lines.append("受管预算（字节）：" + cell_text(resources.get("managed_memory_bytes")))
+            lines.append("cgroup 当前内存（字节）：" + cell_text(resources.get("memory_current_bytes")))
+            lines.append("本代内存峰值（字节）：" + cell_text(resources.get("memory_peak_bytes")))
+            lines.append("本代 OOM 次数：" + cell_text(resources.get("memory_events", {}).get("oom", 0)))
+            lines.append("本代 OOM 退出数：" + cell_text(resources.get("memory_events", {}).get("oom_kill", 0)))
         if "projection" in row.attributes:
             lines.append("运维投影：" + cell_text(row.attributes["projection"]))
         for release in row.attributes.get("releases", []):
@@ -919,8 +935,9 @@ def render_projection(projection, role, endpoint, *, verbose=False):
             title = "集群执行节点" if view_role in {"control", "combined"} else "投影节点记录"
             node_rows = nodes
             if view_role == "combined":
-                node_rows = [{**row, "worker_endpoint": row["worker_endpoint"]}
+                node_rows = [{**row, "worker_endpoint": row["worker_endpoint"] + "（本机）"}
                              if row["worker_endpoint"] == endpoint
+                             and meta.get("owner_instance_id")
                              and row.get("worker_instance_id") == meta.get("owner_instance_id") else row
                              for row in nodes]
             lines.extend(["", title, runtime_table(["节点地址", "状态", "节点实例"], node_fields, node_rows)
@@ -1098,7 +1115,7 @@ def main():
         if action in {"start", "restart"}:
             command.add_argument("--foreground", action="store_true")
         if action in {"start", "stop", "restart"}:
-            command.add_argument("--timeout", type=positive_seconds, help="等待正常退出的秒数；届满报错并保留记录，不发 SIGKILL")
+            command.add_argument("--timeout", type=positive_seconds, help="正常退出期限；届满仅强制收敛本代 cgroup")
         if action == "status":
             command.add_argument("--runtime-db", type=Path)
         add_output_arguments(command, detailed=action == "status")
@@ -1106,6 +1123,9 @@ def main():
     command.add_argument("operation", choices=("verify", "import", "install", "uninstall", "enable", "disable", "list"))
     command.add_argument("name", nargs="?")
     command.add_argument("--source", type=Path)
+    command.add_argument("--memory-max-bytes", type=int, help="Model 实例系统硬上限 H，导入时必填")
+    command.add_argument("--managed-memory-bytes", type=int, help="Model 实例受管预算 M，导入时必填")
+    command.add_argument("--working-memory-bytes", type=int, help="Model 单次工作额度 W，导入时必填")
     add_output_arguments(command, detailed=True)
     command = commands.add_parser("watchdog")
     command.add_argument("operation", choices=("start", "stop", "restart", "status", "run"))
@@ -1126,13 +1146,17 @@ def main():
         parser.error("watchdog run 使用守护进程日志，不接受 --format")
     if args.action == "plugin" and args.operation != "list" and not args.name:
         parser.error("插件操作必须指定组件或实例名")
+    if args.action == "plugin" and args.operation != "import" and any(getattr(args, key) is not None for key in
+            ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes")):
+        parser.error("内存额度参数只用于 Model 导入；既有实例从部署状态读取额度")
     if args.action == "role" and args.operation == "set" and not args.role:
         parser.error("role set 必须指定目标角色")
     if args.action in {"start", "stop", "restart"} and args.kind == "plugin" and not args.name:
         parser.error("插件进程操作必须指定实例名")
     try:
         if args.action == "watchdog" and args.operation == "run":
-            asyncio.run(run_watchdog(args.prefix))
+            resources = prepare_watchdog_root(load_state(args.prefix))
+            asyncio.run(run_watchdog(args.prefix, resources))
             return 0
         display = {}
         # 底层提示不占用结果通道；JSON 成功时 stdout 只有一个完整文档。

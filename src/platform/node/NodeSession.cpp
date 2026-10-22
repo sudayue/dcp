@@ -11,13 +11,17 @@
 #include <utility>
 #include <vector>
 
+#include "contracts/PluginMemory.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 
 namespace dcp {
-NodeSession::NodeSession(NodeSessionOptions options, NodeSessionPorts ports)
+NodeSession::NodeSession(
+    NodeSessionOptions options, NodeSessionPorts ports, std::shared_ptr<memory::MemoryBudget> memoryBudget
+)
     : m_options(std::move(options))
+    , m_memoryBudget(std::move(memoryBudget))
     , m_ports(std::move(ports))
 {
     if (m_options.session.endpoint.empty() || !IsValidUuid(m_options.session.instanceId) || m_options.capacity == 0 ||
@@ -39,12 +43,11 @@ bool NodeSession::Start(InstanceSnapshotReader capture)
         if (m_phase != Phase::kCreated) {
             return m_phase == Phase::kRunning;
         }
-        m_phase = Phase::kStarting;
-        m_stopRequested = false;
         if (!capture) {
-            m_phase = Phase::kCreated;
             throw std::invalid_argument("节点会话缺少实例快照端口");
         }
+        m_phase = Phase::kStarting;
+        m_stopRequested = false;
         m_instances = std::move(capture);
     }
     bool registered = false;
@@ -53,18 +56,27 @@ bool NodeSession::Start(InstanceSnapshotReader capture)
     } catch (...) {
         ERRLOG("节点初始登记异常，回滚会话启动");
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (registered && !m_stopRequested) {
-        try {
-            m_phase = Phase::kRunning;
-            m_thread = std::thread([this] { Run(); });
-            m_condition.notify_all();
-            return true;
-        } catch (...) {
-            ERRLOG("节点会话报告线程启动失败");
+    InstanceSnapshotReader retired;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (registered && !m_stopRequested) {
+            try {
+                m_phase = Phase::kRunning;
+                m_thread = std::thread([this] { Run(); });
+                m_condition.notify_all();
+                return true;
+            } catch (...) {
+                m_phase = Phase::kStarting;
+                ERRLOG("节点会话报告线程启动失败");
+            }
         }
+        retired = std::move(m_instances);
+        m_controlInstanceId.clear();
     }
-    m_instances = {};
+    m_lastReport.reset();
+    retired = {};
+    // 回调捕获的最后一个资源可能重入查询；清理完成前仍由本次 Start 拥有完成权。
+    std::lock_guard<std::mutex> lock(m_mutex);
     m_phase = m_stopRequested ? Phase::kStopped : Phase::kCreated;
     m_condition.notify_all();
     return false;
@@ -94,8 +106,16 @@ void NodeSession::Stop()
     if (m_thread.joinable()) {
         m_thread.join();
     }
+    InstanceSnapshotReader retired;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        retired = std::move(m_instances);
+        m_controlInstanceId.clear();
+    }
+    m_lastReport.reset();
+    retired = {};
+    // 其他 Stop 继续等待 kStopping，不能越过共享快照与捕获资源的实际释放尾部。
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_instances = {};
     m_phase = Phase::kStopped;
     m_condition.notify_all();
 }
@@ -130,10 +150,12 @@ bool NodeSession::RecoverRegistration()
     if (!control || !IsValidUuid(*control)) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_controlInstanceId = *control;
-    m_reportDirty = true;
-    ++m_reportGeneration;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_controlInstanceId = *control;
+        m_reportDirty = true;
+        ++m_reportGeneration;
+    }
     m_lastReport.reset();
     return true;
 }
@@ -148,27 +170,37 @@ bool NodeSession::ReportPlugins()
         }
         generation = m_reportGeneration;
     }
+    const auto instances = m_instances();
+    if (!instances) {
+        return false;
+    }
+    if (m_lastReport && *instances == *m_lastReport) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (generation == m_reportGeneration) {
+            m_reportDirty = false;
+        }
+        return true;
+    }
+    memory::MemoryLease held;
+    if (m_memoryBudget) {
+        const auto bytes = PluginInstancesMemoryBytes(*instances);
+        auto acquired = m_memoryBudget->TryAcquire(bytes);
+        if (!acquired) {
+            return false;
+        }
+        held = std::move(*acquired);
+    }
     NodePluginReport report;
     report.session = m_options.session;
-    report.instances = m_instances();
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        const bool unchanged = m_lastReport && report.instances == *m_lastReport;
-        if (unchanged) {
-            if (generation == m_reportGeneration) {
-                m_reportDirty = false;
-            }
-            return true;
-        }
-        report.reportSequence = ++m_reportSequence;
-    }
+    report.instances = *instances;
+    report.reportSequence = ++m_reportSequence;
     if (!m_ports.report(report)) {
         // 报告拒绝可能表示登记已丢失；立即恢复控制会话，原报告仍按退避重试。
         RecoverRegistration();
         return false;
     }
+    m_lastReport = instances;
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_lastReport = std::move(report.instances);
     if (generation == m_reportGeneration) {
         m_reportDirty = false;
     }
@@ -187,9 +219,8 @@ void NodeSession::Run() noexcept
                 return;
             }
         }
-        bool succeeded = false;
+        bool succeeded = true;
         try {
-            succeeded = true;
             if (std::chrono::steady_clock::now() >= heartbeatDeadline) {
                 succeeded = m_ports.heartbeat(m_options.session) || RecoverRegistration();
                 if (succeeded) {

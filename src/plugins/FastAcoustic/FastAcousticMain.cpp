@@ -12,8 +12,10 @@
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/crypto/Sha256.h"
+#include "infra/identity/Uuid.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
+#include "plugins/framework/application/PluginInstanceSetup.h"
 #include "plugins/framework/application/PluginProcessMain.h"
 
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
@@ -125,11 +127,21 @@ int Run()
     const std::filesystem::path databasePath(pluginDb);
     std::string error;
     if (FLAGS_verify) {
-        std::string displayName;
-        if (!VerifyIdentity(databasePath, contract.release.pluginId, displayName, error)) {
+        dcp::plugin::PluginProcessOptions resources;
+        resources.memoryMaxBytes = reader.Get<std::size_t>("memory_max_bytes");
+        resources.managedMemoryBytes = reader.Get<std::size_t>("managed_memory_bytes");
+        if (resources.managedMemoryBytes == 0 || resources.memoryMaxBytes <= resources.managedMemoryBytes) {
+            throw std::invalid_argument("声学校验必须显式提供 0 < managed_memory_bytes < memory_max_bytes");
+        }
+        resources.workingMemoryBytes = 256 * 1024 * 1024;
+        resources.workingMemoryIncludesInputAndResult = true;
+        dcp::memory::VerifyProcessMemoryBoundary(resources.memoryMaxBytes);
+        auto candidate = CreateAcoustic(databasePath, acoustic::Configuration{}, error);
+        if (!candidate) {
             std::cerr << error << '\n';
             return 1;
         }
+        (void)dcp::plugin::PreparePluginInstance(*candidate, resources, dcp::GenerateUuidV4());
         std::cout
             << nlohmann::
                    json{{"valid", true}, {"plugin_id", contract.release.pluginId}, {"version", contract.release.version}}
@@ -141,10 +153,14 @@ int Run()
         reader, "plugins/acoustic/data/cache", "plugins/acoustic/logs/acoustic.log"
     );
     auto configuration = ReadConfiguration(options, reader);
+    options.workingMemoryBytes = 256 * 1024 * 1024;
+    options.workingMemoryIncludesInputAndResult = true;
     options.allowedThreads = configuration.solverThreads;
     if (FLAGS_describe_config) {
         dcp::plugin::ValidatePluginProcessOptions(options);
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
+                                    {"memory_max_bytes", options.memoryMaxBytes},
+                                    {"managed_memory_bytes", options.managedMemoryBytes},
                                     {"plugin_id", contract.release.pluginId},
                                     {"endpoint", options.advertiseEndpoint},
                                     {"listen_endpoint", options.listenEndpoint},
@@ -159,6 +175,7 @@ int Run()
     auto creator = [databasePath, configuration = std::move(configuration)](std::string& failure) {
         return CreateAcoustic(databasePath, configuration, failure);
     };
+    dcp::memory::VerifyProcessMemoryBoundary(options.memoryMaxBytes);
     return dcp::plugin::RunPluginProcess(std::move(options), std::move(creator));
 }
 }  // namespace

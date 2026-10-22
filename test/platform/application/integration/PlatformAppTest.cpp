@@ -47,7 +47,7 @@ public:
     dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
         override
     {
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.inputData);
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.Input());
     }
 };
 
@@ -78,7 +78,7 @@ public:
     {
         m_blocked->entered.set_value();
         m_blocked->released.wait();
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.inputData);
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.Input());
     }
 
 private:
@@ -97,6 +97,8 @@ protected:
     PlatformOptions Options(PlatformRole role = PlatformRole::kCombined)
     {
         PlatformOptions options;
+        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
         options.role = role;
         options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.httpPort = test::AllocateAvailablePort();
@@ -119,6 +121,8 @@ protected:
             {"echo", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
         };
         plugin::PluginProcessOptions pluginOptions;
+        pluginOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        pluginOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
         pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         pluginOptions.advertiseEndpoint = pluginOptions.listenEndpoint;
         pluginOptions.platformEndpoint = executionEndpoint;
@@ -186,6 +190,8 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     descriptor.contract.release.version = "1.0.0";
     descriptor.contract.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     plugin::PluginProcessOptions process;
+    process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    process.managedMemoryBytes = 1024ULL * 1024 * 1024;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.advertiseEndpoint = process.listenEndpoint;
     process.platformEndpoint = options.rpcEndpoint;
@@ -263,6 +269,8 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     descriptor.contract.release.version = "1.0.0";
     descriptor.contract.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     plugin::PluginProcessOptions process;
+    process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    process.managedMemoryBytes = 1024ULL * 1024 * 1024;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.advertiseEndpoint = process.listenEndpoint;
     process.platformEndpoint = executionOptions.rpcEndpoint;
@@ -737,6 +745,7 @@ TEST_F(PlatformAppTest, ReadsDeploymentConfigurationAndUsesCodePolicies)
     {
         std::ofstream output(path);
         output << "platform:\n  role: execution\n  rpc_endpoint: 127.0.0.1:8720\n"
+                  "  resources:\n    memory_max_bytes: 2147483648\n    managed_memory_bytes: 1073741824\n"
                   "  control_endpoint: 127.0.0.1:8721\n";
     }
     const auto options = LoadPlatformOptions(path);
@@ -748,7 +757,9 @@ TEST_F(PlatformAppTest, ReadsDeploymentConfigurationAndUsesCodePolicies)
     EXPECT_EQ(options.projection.mode, "platform");
     {
         std::ofstream output(path);
-        output << "platform:\n  role: combined\nworker:\n  endpoint: 127.0.0.1:8720\n";
+        output << "platform:\n  role: combined\n"
+                  "  resources:\n    memory_max_bytes: 2147483648\n    managed_memory_bytes: 1073741824\n"
+                  "worker:\n  endpoint: 127.0.0.1:8720\n";
     }
     EXPECT_EQ(LoadPlatformOptions(path).role, PlatformRole::kCombined);
 }

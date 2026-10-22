@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -18,11 +19,14 @@
 #include <sqlite3.h>
 #include <unistd.h>
 
+#include "infra/memory/MemoryBudget.h"
+#include "node/NodeRegistration.h"
 #include "node/NodeService.h"
 #include "projection/RuntimeDb.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/ProjectedNodeService.h"
+#include "support/ScopeExit.h"
 
 namespace dcp {
 namespace {
@@ -69,12 +73,241 @@ protected:
     std::unique_ptr<RuntimeDb> m_runtimeDb;
 };
 
+TEST_F(NodeServiceTest, SharedDirectoryReportKeepsBudgetThroughSnapshotAndOldReservationTail)
+{
+    auto budget = std::make_shared<memory::MemoryBudget>(128 * 1024);
+    NodeServiceOptions options;
+    options.memoryBudget = budget;
+    NodeService service(options);
+    const std::string endpoint = "127.0.0.1:19001";
+    ASSERT_TRUE(service.RegisterNode(endpoint, "old", 2).accepted);
+    auto report = MakeReport(endpoint, "old");
+    ASSERT_TRUE(service.ApplyReleaseReport(report).accepted);
+    const auto resident = budget->Snapshot().usedBytes;
+    ASSERT_GT(resident, 0U);
+    auto snapshot = service.CaptureSnapshot();
+    EXPECT_EQ(budget->Snapshot().usedBytes, resident);
+    auto reserved = service.ReserveNode(test::TestSelection("test.model.7"), 1);
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
+    std::optional<NodeReservation> credit(std::get<NodeReservation>(std::move(reserved)));
+    EXPECT_TRUE(service.InvalidateSession({endpoint, "old"}));
+    EXPECT_EQ(budget->Snapshot().usedBytes, resident);
+    snapshot.clear();
+    EXPECT_EQ(budget->Snapshot().usedBytes, resident);
+    credit.reset();
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+}
+
+TEST_F(NodeServiceTest, ReportBudgetFailurePreservesThePreviouslyCommittedDirectory)
+{
+    auto budget = std::make_shared<memory::MemoryBudget>(128 * 1024);
+    NodeServiceOptions options;
+    options.memoryBudget = budget;
+    NodeService service(options);
+    const std::string endpoint = "127.0.0.1:19001";
+    ASSERT_TRUE(service.RegisterNode(endpoint, "node", 2).accepted);
+    auto first = MakeReport(endpoint, "node");
+    ASSERT_TRUE(service.ApplyReleaseReport(first).accepted);
+    const auto resident = budget->Snapshot().usedBytes;
+    auto blocker = budget->TryAcquire(budget->Limit() - resident);
+    ASSERT_TRUE(blocker);
+    auto second = MakeReport(endpoint, "node", 8);
+    EXPECT_FALSE(service.ApplyReleaseReport(second).accepted);
+    EXPECT_EQ(service.CaptureSnapshot().front().Instances(), first.instances);
+    blocker.reset();
+    ASSERT_TRUE(service.ApplyReleaseReport(second).accepted);
+    EXPECT_EQ(service.CaptureSnapshot().front().Instances(), second.instances);
+}
+
 TEST_F(NodeServiceTest, RejectsNonPositiveOrUnboundedSweepInterval)
 {
     for (const auto interval : {0LL, -1LL, 2147483648LL}) {
         NodeServiceOptions options;
         options.expirySweepInterval = std::chrono::milliseconds(interval);
         EXPECT_THROW(NodeService service(options), std::invalid_argument);
+    }
+}
+
+TEST_F(NodeServiceTest, RegistrationCommitExceptionPreservesCurrentSessionAndAllowsRetry)
+{
+    bool rejectCommit = false;
+    NodeServiceOptions options;
+    options.clockNow = [&] {
+        if (rejectCommit) {
+            throw std::runtime_error("模拟登记提交失败");
+        }
+        return std::chrono::steady_clock::now();
+    };
+    NodeService service(options);
+    const std::string endpoint = "127.0.0.1:19001";
+    ASSERT_TRUE(service.RegisterNode(endpoint, "old", 2).accepted);
+    NodeRegistration registration(service, [](const std::string&) { return NodeProbeResult{true, "new", 4, {}}; });
+    std::future<NodeRegistrationResult> attempt;
+    test::ScopeExit cleanup([&] {
+        if (attempt.valid()) {
+            test::RequireTestDrain(
+                attempt.wait_for(std::chrono::seconds(2)) == std::future_status::ready, "登记提交异常清理"
+            );
+        }
+    });
+
+    rejectCommit = true;
+    attempt = std::async(std::launch::async, [&] { return registration.Register({endpoint, "new", 4}); });
+    ASSERT_EQ(attempt.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_THROW(attempt.get(), std::runtime_error);
+    rejectCommit = false;
+    EXPECT_TRUE(service.IsCurrent({endpoint, "old"}));
+    attempt = std::async(std::launch::async, [&] { return registration.Register({endpoint, "new", 4}); });
+    ASSERT_EQ(attempt.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_TRUE(attempt.get().accepted);
+    EXPECT_TRUE(service.IsCurrent({endpoint, "new"}));
+}
+
+TEST_F(NodeServiceTest, RegistrationNotificationCanRegisterNextInstanceOnSameEndpoint)
+{
+    NodeRegistration* registration = nullptr;
+    bool replaceOnNotification = true;
+    bool replacementAccepted = false;
+    const std::string endpoint = "127.0.0.1:19001";
+    NodeServiceOptions options;
+    options.directoryChangedCallback = [&] {
+        if (replaceOnNotification) {
+            replaceOnNotification = false;
+            replacementAccepted = registration->Register({endpoint, "new", 4}).accepted;
+        }
+    };
+    NodeService service(options);
+    int probes = 0;
+    NodeRegistration registrar(service, [&](const std::string&) {
+        ++probes;
+        return NodeProbeResult{true, probes == 1 ? "old" : "new", 4, {}};
+    });
+    registration = &registrar;
+
+    EXPECT_TRUE(registrar.Register({endpoint, "old", 4}).accepted);
+    EXPECT_TRUE(replacementAccepted);
+    EXPECT_TRUE(service.IsCurrent({endpoint, "new"}));
+    EXPECT_EQ(probes, 2);
+}
+
+TEST_F(NodeServiceTest, FailedOldProbeKeepsNewTicketAndDoesNotBlockAnotherEndpoint)
+{
+    const std::string endpoint = "127.0.0.1:19001";
+    const std::string otherEndpoint = "127.0.0.1:19002";
+    std::promise<void> oldEntered;
+    auto oldObserved = oldEntered.get_future();
+    std::promise<void> newEntered;
+    auto newObserved = newEntered.get_future();
+    std::promise<void> releaseOld;
+    const auto oldReleased = releaseOld.get_future().share();
+    std::promise<void> releaseNew;
+    const auto newReleased = releaseNew.get_future().share();
+    std::atomic<int> probes{0};
+    NodeService service;
+    NodeRegistration registration(service, [&](const std::string& probingEndpoint) -> NodeProbeResult {
+        if (probingEndpoint == otherEndpoint) {
+            return {true, "other", 4, {}};
+        }
+        if (++probes == 1) {
+            oldEntered.set_value();
+            oldReleased.wait();
+            throw std::runtime_error("旧探测异常");
+        }
+        newEntered.set_value();
+        newReleased.wait();
+        return {true, "new", 4, {}};
+    });
+    std::future<NodeRegistrationResult> old;
+    std::future<NodeRegistrationResult> newer;
+    std::future<NodeRegistrationResult> other;
+    bool oldPending = true;
+    bool newPending = true;
+    test::ScopeExit cleanup([&] {
+        if (oldPending) {
+            releaseOld.set_value();
+        }
+        if (newPending) {
+            releaseNew.set_value();
+        }
+        if (old.valid()) {
+            test::RequireTestDrain(old.wait_for(std::chrono::seconds(2)) == std::future_status::ready, "旧节点探测");
+        }
+        if (newer.valid()) {
+            test::RequireTestDrain(newer.wait_for(std::chrono::seconds(2)) == std::future_status::ready, "新节点探测");
+        }
+        if (other.valid()) {
+            test::RequireTestDrain(
+                other.wait_for(std::chrono::seconds(2)) == std::future_status::ready, "独立节点探测"
+            );
+        }
+    });
+    old = std::async(std::launch::async, [&] { return registration.Register({endpoint, "old", 4}); });
+    ASSERT_EQ(oldObserved.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    other = std::async(std::launch::async, [&] { return registration.Register({otherEndpoint, "other", 4}); });
+    ASSERT_EQ(other.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_TRUE(other.get().accepted);
+    EXPECT_TRUE(service.IsCurrent({otherEndpoint, "other"}));
+    newer = std::async(std::launch::async, [&] { return registration.Register({endpoint, "new", 4}); });
+    ASSERT_EQ(newObserved.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    oldPending = false;
+    releaseOld.set_value();
+    ASSERT_EQ(old.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    const auto oldResult = old.get();
+    EXPECT_FALSE(oldResult.accepted);
+    EXPECT_EQ(oldResult.message, "Worker Probe 异常：旧探测异常");
+    newPending = false;
+    releaseNew.set_value();
+    ASSERT_EQ(newer.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_TRUE(newer.get().accepted);
+    EXPECT_TRUE(service.IsCurrent({endpoint, "new"}));
+    EXPECT_EQ(service.NodeCount(), 2U);
+}
+
+TEST_F(NodeServiceTest, FailedNewProbeDoesNotAllowOlderProbeToCommitAfterItsTicketWasRemoved)
+{
+    for (const bool throwDuringNewProbe : {false, true}) {
+        SCOPED_TRACE(throwDuringNewProbe);
+        const std::string endpoint = "127.0.0.1:19001";
+        std::promise<void> oldEntered;
+        auto oldObserved = oldEntered.get_future();
+        std::promise<void> releaseOld;
+        const auto oldReleased = releaseOld.get_future().share();
+        std::atomic<int> probes{0};
+        NodeService service;
+        NodeRegistration registration(service, [&](const std::string&) -> NodeProbeResult {
+            if (++probes == 1) {
+                oldEntered.set_value();
+                oldReleased.wait();
+                return {true, "old", 4, {}};
+            }
+            if (throwDuringNewProbe) {
+                throw std::runtime_error("新探测异常");
+            }
+            return {false, {}, 0, "新探测拒绝"};
+        });
+        auto old = std::async(std::launch::async, [&] { return registration.Register({endpoint, "old", 4}); });
+        bool oldPending = true;
+        test::ScopeExit cleanup([&] {
+            if (oldPending) {
+                releaseOld.set_value();
+            }
+            if (old.valid()) {
+                test::RequireTestDrain(
+                    old.wait_for(std::chrono::seconds(2)) == std::future_status::ready, "已被取代的旧探测"
+                );
+            }
+        });
+        ASSERT_EQ(oldObserved.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const auto rejected = registration.Register({endpoint, "new", 4});
+        EXPECT_FALSE(rejected.accepted);
+        EXPECT_EQ(rejected.message, throwDuringNewProbe ? "Worker Probe 异常：新探测异常" : "新探测拒绝");
+        oldPending = false;
+        releaseOld.set_value();
+        ASSERT_EQ(old.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const auto superseded = old.get();
+        EXPECT_FALSE(superseded.accepted);
+        EXPECT_EQ(superseded.message, "Worker 注册已被更新实例取代");
+        EXPECT_EQ(service.NodeCount(), 0U);
     }
 }
 

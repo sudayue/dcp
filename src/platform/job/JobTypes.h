@@ -14,6 +14,7 @@
 
 namespace dcp {
 using JobTimePoint = std::chrono::steady_clock::time_point;
+using JobUtcTimePoint = std::chrono::system_clock::time_point;
 
 /** @brief 根调用准备结果；拥有原始输入，尚未预留结果空间、任务树或执行槽位。 */
 struct PreparedRootCall
@@ -55,6 +56,12 @@ struct JobResultMetadata
     std::size_t size = 0;  ///< 完整结果长度，单位字节。
     execution_contract::ExecutionReceipt receipt;
     JobTimePoint expiresAt;
+    JobUtcTimePoint expiresAtUtc;  ///< 存储提交固定的绝对到期时间；读取与清理的唯一权威。
+};
+struct JobResultExpiry
+{
+    JobTimePoint observedExpiry;  ///< 仅供进程内展示的单调时钟投影，不决定文件留存。
+    JobUtcTimePoint expiresAtUtc;
 };
 /** @brief 完整失败结论；执行事实与失败原因属于同一分支，不携带成功结果。 */
 struct JobFailure
@@ -64,7 +71,7 @@ struct JobFailure
     JobFailureStage stage = JobFailureStage::kExecution;
 };
 
-/** @brief 已完成发布的候选；成功摘要与失败互斥，TTL 只由 JobTable 提交时建立。 */
+/** @brief 已完成发布的候选；成功摘要与失败互斥，成功期限由存储提交结果另行交付。 */
 using JobCompletion = std::variant<TaskDelivered, JobFailure>;
 
 /** @brief 有限 Job 观察值；阶段由唯一互斥分支维护，不拥有正文或执行资源。 */
@@ -78,6 +85,7 @@ public:
     JobTimePoint deadline;
     /// 接纳时冻结的完整结果上限，单位字节。
     std::size_t maxResultSize = 0;
+    std::string resultToken;  ///< 接纳时固定的结果预留身份，旧完成不能写入随后同名对象。
 
     /** @brief 从阶段及完整终态推导展示状态；不保存另一份成功或失败标志。 */
     JobState State() const noexcept

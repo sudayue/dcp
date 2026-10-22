@@ -90,7 +90,7 @@ public:
 
     ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override
     {
-        auto value = Json::parse(request.inputData).at("value").get<int>();
+        auto value = Json::parse(request.Input()).at("value").get<int>();
         if (request.operation == "double") {
             value = m_probe->Locally("child", context, [value] { return value * 2; });
             return ExecutorOutcome::Succeeded(Json{{"value", value}}.dump());
@@ -130,6 +130,8 @@ protected:
     PlatformOptions PlatformConfiguration()
     {
         PlatformOptions options;
+        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
         options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.httpPort = test::AllocateAvailablePort();
         options.maxActiveExecutions = 1;
@@ -146,6 +148,8 @@ protected:
     PluginProcessOptions HostConfiguration(const std::string& platformEndpoint, const std::string& name)
     {
         PluginProcessOptions options;
+        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        options.managedMemoryBytes = 1536ULL * 1024 * 1024;
         options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.advertiseEndpoint = options.listenEndpoint;
         options.platformEndpoint = platformEndpoint;

@@ -69,7 +69,7 @@ TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
     ASSERT_TRUE(target);
     EXPECT_EQ(target->Target().instanceId, "instance-a");
     EXPECT_EQ(service.CaptureProjection().plugins.size(), 1U);
-    EXPECT_EQ(service.InstanceAdvertisements().size(), 1U);
+    EXPECT_EQ(service.InstanceAdvertisements()->size(), 1U);
 }
 
 TEST(PluginServiceTest, ReplaceAndRemoveEmitChangeCallbacks)
@@ -201,11 +201,11 @@ TEST(PluginServiceTest, UnsweptSameUuidRecoveryNotifiesCompleteAdvertisementWith
     auto held = service.ReserveTarget(test::TestSelection(), 1);
     ASSERT_TRUE(held);
     now += std::chrono::milliseconds(10);
-    EXPECT_TRUE(service.InstanceAdvertisements().empty());
+    EXPECT_TRUE(service.InstanceAdvertisements()->empty());
     EXPECT_FALSE(service.Touch({command.rpcEndpoint, command.instanceId}));
     EXPECT_TRUE(service.RegisterPlugin(test::EnabledRegistration(command)).IsChanged());
     EXPECT_EQ(changed, 2);
-    EXPECT_EQ(service.InstanceAdvertisements().size(), 1U);
+    EXPECT_EQ(service.InstanceAdvertisements()->size(), 1U);
     EXPECT_FALSE(service.ReserveTarget(test::TestSelection(), 1));
     EXPECT_EQ(service.RegisterPlugin(test::EnabledRegistration(command)).status, RegisterStatus::kIdempotent);
     EXPECT_EQ(changed, 2);

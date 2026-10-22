@@ -21,8 +21,10 @@
 #include <brpc/controller.h>
 #include <brpc/progressive_reader.h>
 #include <brpc/server.h>
+#include <bthread/bthread.h>
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
+#include <butil/strings/string_util.h>
 #include <nlohmann/json.hpp>
 
 #include "HttpRoute.h"
@@ -49,11 +51,7 @@ std::string Normalize(std::string_view value)
     }
     const auto last = value.find_last_not_of(" \t");
     std::string output(value.substr(first, last - first + 1));
-    for (auto& byte : output) {
-        if (byte >= 'A' && byte <= 'Z') {
-            byte = static_cast<char>(byte - 'A' + 'a');
-        }
-    }
+    ::StringToLowerASCII(&output);
     return output;
 }
 
@@ -187,6 +185,13 @@ struct HttpServer::Impl
     /** @brief 读取器可能晚于 Controller 结束；共享准入状态独立保活，不借用 Impl。 */
     struct Ingress
     {
+        explicit Ingress(const HttpServerOptions& options)
+            : maxConcurrency(options.maxConcurrency)
+            , maxBufferedPayloadSize(options.maxBufferedPayloadSize)
+        {
+        }
+        const std::size_t maxConcurrency;
+        const std::size_t maxBufferedPayloadSize;
         std::mutex mutex;
         std::condition_variable drained;
         std::array<std::size_t, 2> counts{};
@@ -199,18 +204,16 @@ struct HttpServer::Impl
     class Admission
     {
     public:
-        Admission(
-            std::shared_ptr<Ingress> ingress, EntryGroup group, std::size_t bytes, const HttpServerOptions& options
-        )
+        Admission(std::shared_ptr<Ingress> ingress, EntryGroup group, std::size_t bytes)
             : m_ingress(std::move(ingress))
             , m_group(group)
-            , m_limit(options.maxBufferedPayloadSize)
         {
             std::lock_guard<std::mutex> lock(m_ingress->mutex);
             const bool businessGroup = m_group != EntryGroup::kProbe;
             const auto index = static_cast<std::size_t>(m_group);
-            m_granted = !m_ingress->stopping && (!businessGroup || m_ingress->counts[index] < options.maxConcurrency) &&
-                        bytes <= m_limit - m_ingress->reservedBytes;
+            m_granted = !m_ingress->stopping &&
+                        (!businessGroup || m_ingress->counts[index] < m_ingress->maxConcurrency) &&
+                        bytes <= m_ingress->maxBufferedPayloadSize - m_ingress->reservedBytes;
             if (m_granted) {
                 if (businessGroup) {
                     ++m_ingress->counts[index];
@@ -243,7 +246,7 @@ struct HttpServer::Impl
         bool Reserve(std::size_t bytes)
         {
             std::lock_guard<std::mutex> lock(m_ingress->mutex);
-            if (m_ingress->stopping || bytes > m_limit - m_ingress->reservedBytes) {
+            if (m_ingress->stopping || bytes > m_ingress->maxBufferedPayloadSize - m_ingress->reservedBytes) {
                 return false;
             }
             m_bytes += bytes;
@@ -254,7 +257,6 @@ struct HttpServer::Impl
     private:
         std::shared_ptr<Ingress> m_ingress;
         EntryGroup m_group;
-        std::size_t m_limit;
         std::size_t m_bytes = 0;
         bool m_granted = false;
     };
@@ -277,14 +279,28 @@ struct HttpServer::Impl
             kTimedOut,
             kStopped
         };
-        ReceiveState(std::shared_ptr<Admission> admission, ReceiveLimits limits)
+        ReceiveState(
+            std::shared_ptr<Admission> admission, ReceiveLimits limits,
+            const std::shared_ptr<memory::MemoryBudget>& budget
+        )
             : m_admission(std::move(admission))
             , m_limits(limits)
         {
-            if (m_limits.expectedLength) {
-                m_body.reserve(*m_limits.expectedLength);
+            const auto initialCapacity = m_limits.expectedLength.value_or(0);
+            if (budget) {
+                auto acquired = budget->TryAcquire(initialCapacity * 2 + 32);
+                if (!acquired) {
+                    m_outcome = Outcome::kFailed;
+                    return;
+                }
+                m_memory = std::move(*acquired);
+            }
+            m_body.reserve(initialCapacity);
+            if (m_memory) {
+                (void)m_memory.Resize(m_body.capacity() + 1);
             }
         }
+        bool Ready() const noexcept { return m_outcome == Outcome::kReceiving; }
         butil::Status Append(const void* data, std::size_t length) noexcept
         {
             std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -304,6 +320,19 @@ struct HttpServer::Impl
                 return butil::Status(ENOBUFS, "HTTP 共享正文预算不足");
             }
             try {
+                const auto required = m_body.size() + length;
+                if (required > m_body.capacity()) {
+                    const auto next = std::min(m_limits.maxLength, std::max(required, m_body.capacity() * 2));
+                    // reserve 时旧缓冲与新缓冲短暂共存；先覆盖峰值，再收缩到实际 capacity。
+                    if (m_memory && !m_memory.Resize(m_body.capacity() + next * 2 + 32)) {
+                        Finish(Outcome::kFailed);
+                        return butil::Status(ENOBUFS, "进程受管内存不足，停止接收正文");
+                    }
+                    m_body.reserve(next);
+                    if (m_memory) {
+                        (void)m_memory.Resize(m_body.capacity() + 1);
+                    }
+                }
                 m_body.append(static_cast<const char*>(data), length);
             } catch (...) {
                 Finish(Outcome::kFailed);
@@ -349,7 +378,7 @@ struct HttpServer::Impl
             std::lock_guard<bthread::Mutex> lock(m_mutex);
             return m_stopRequested;
         }
-        bool Wait(std::string& output)
+        bool Wait(std::string& output, memory::MemoryLease& memory)
         {
             std::unique_lock<bthread::Mutex> lock(m_mutex);
             while (m_outcome == Outcome::kReceiving) {
@@ -366,6 +395,7 @@ struct HttpServer::Impl
                 return false;
             }
             output = std::move(m_body);
+            memory = std::move(m_memory);
             return true;
         }
 
@@ -378,6 +408,7 @@ struct HttpServer::Impl
         // 正文先析构，随后许可归还；读取器可能持有最后一个接收状态引用。
         std::shared_ptr<Admission> m_admission;
         ReceiveLimits m_limits;
+        memory::MemoryLease m_memory;
         std::string m_body;
         bthread::Mutex m_mutex;
         bthread::ConditionVariable m_changed;
@@ -419,6 +450,7 @@ struct HttpServer::Impl
     {
         std::shared_ptr<Admission> admission;
         std::unique_ptr<JobResultLease> lease;
+        memory::MemoryLease memory;
         std::vector<char> bytes;
     };
 
@@ -452,18 +484,28 @@ struct HttpServer::Impl
     {
         const auto deadline = Clock::now() + options.downloadTimeout;
         const auto size = response.result->Size();
-        if (!admission->Reserve(size)) {
-            RejectResult(controller, response, 503, "HTTP 结果正文预算不足");
-            return;
-        }
         auto body = std::make_shared<ResultBody>();
         body->admission = std::move(admission);
         body->lease = std::move(response.result);
-        body->bytes.resize(size);
-        if (body->bytes.capacity() > size && !body->admission->Reserve(body->bytes.capacity() - size)) {
-            RejectResult(controller, response, 503, "HTTP 结果正文 capacity 超过预算");
-            return;
+        if (options.memoryBudget) {
+            while (true) {
+                auto acquired = options.memoryBudget->TryAcquire(size + 1, memory::MemoryPriority::kCritical);
+                if (acquired) {
+                    body->memory = std::move(*acquired);
+                    break;
+                }
+                if (receive->StopRequested()) {
+                    controller.CloseConnection("HTTP 等待发送内存时已断连或正在停止");
+                    return;
+                }
+                if (Clock::now() >= deadline) {
+                    RejectResult(controller, response, 504, "HTTP 等待完整结果发送空间超过期限");
+                    return;
+                }
+                bthread_usleep(1000);
+            }
         }
+        body->bytes.resize(size);
         std::size_t offset = 0;
         while (offset < size) {
             if (receive->StopRequested()) {
@@ -506,7 +548,7 @@ struct HttpServer::Impl
     Impl(HttpServerOptions optionsValue, Handler handlerValue)
         : options(std::move(optionsValue))
         , handler(std::move(handlerValue))
-        , ingress(std::make_shared<Ingress>())
+        , ingress(std::make_shared<Ingress>(options))
         , apiService(*this)
         , statusService(*this)
     {
@@ -613,14 +655,18 @@ struct HttpServer::Impl
                     return;
                 }
             }
-            admission = std::make_shared<Admission>(ingress, group, expectedLength.value_or(0), options);
+            admission = std::make_shared<Admission>(ingress, group, expectedLength.value_or(0));
             if (!admission->Granted()) {
                 Reject(*controller, 503, "HTTP 正在停止或应用接纳容量已满");
                 return;
             }
             const auto maxBodyLength = isSubmit ? options.payloadMaxLength : 0;
             const ReceiveLimits limits{maxBodyLength, expectedLength, deadline};
-            receive = std::make_shared<ReceiveState>(admission, limits);
+            receive = std::make_shared<ReceiveState>(admission, limits, options.memoryBudget);
+            if (!receive->Ready()) {
+                Reject(*controller, 503, "进程受管内存不足，未接纳 HTTP 正文");
+                return;
+            }
             if (!RegisterReceive(receive)) {
                 controller->CloseConnection("HTTP 已停止接收");
                 return;
@@ -638,7 +684,7 @@ struct HttpServer::Impl
             ));
             // 安装可同步触发 OnEndOfMessage；读取器只记录状态，完成权仍在本回调。
             controller->ReadProgressiveAttachmentBy(new Reader(receive, ingress));
-            if (!receive->Wait(request.body)) {
+            if (!receive->Wait(request.body, request.inputMemory)) {
                 controller->CloseConnection("HTTP 正文未完整接收、超过期限或已停止");
                 return;
             }

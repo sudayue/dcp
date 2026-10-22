@@ -574,6 +574,22 @@ std::optional<TaskStreamChildRequest> ReadChildMetadata(
     return child;
 }
 
+void WriteSelectedOperation(
+    const TaskStreamContract& contract, std::uint64_t remainingTimeout, workflow::v13::SelectedOperation* output
+)
+{
+    output->Clear();
+    auto* target = output->mutable_target();
+    target->set_plugin_id(contract.selection.release.pluginId);
+    target->set_exact_version(contract.selection.release.version);
+    target->set_operation(contract.selection.operation);
+    output->set_input_encoding(WritePayloadEncoding(contract.inputEncoding));
+    output->set_output_encoding(WritePayloadEncoding(contract.outputEncoding));
+    output->set_plugin_instance_id(contract.pluginInstanceId);
+    output->set_remaining_timeout(remainingTimeout);
+    output->set_max_result_size(contract.request.maxResultSize);
+}
+
 std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
     const workflow::v13::SelectedOperation& selected, const TaskStreamChildRequest& child,
     std::chrono::steady_clock::time_point startedAt, std::chrono::steady_clock::time_point receivedAt,

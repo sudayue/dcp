@@ -75,6 +75,10 @@ std::optional<dcp::TaskStreamChildRequest> ReadChildMetadata(
     const workflow::v13::ChildTaskHeader& input, std::chrono::steady_clock::time_point receivedAt, std::string& error
 );
 
+/** @brief 编码已冻结的子调用合同；调用方确认剩余毫秒为正，不在此采样时钟或重扫合同。 */
+void WriteSelectedOperation(
+    const TaskStreamContract& contract, std::uint64_t remainingTimeout, workflow::v13::SelectedOperation* output
+);
 /** @brief 解码子调用所选合同并核对原请求；失败保留可能继续事实，不证明未启动。
  * startedAt/receivedAt 由调用边界采样，requestedTimeout 为实际发出的毫秒窗口。
  * 返回合同只收紧原期限；会话阶段及并发提交仍由流自身在锁内复核。

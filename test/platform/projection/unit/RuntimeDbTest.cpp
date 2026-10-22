@@ -9,12 +9,14 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <poll.h>
 #include <set>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -129,7 +131,7 @@ protected:
 
     static NodeSnapshot MakeWorker(
         const std::string& endpoint, std::uint64_t sequence, std::vector<PluginAdvertisement> descriptors = {},
-        bool online = false
+        bool online = false, const std::function<void(std::vector<PluginInstanceAdvertisement>&)>& configure = {}
     )
     {
         std::vector<PluginInstanceAdvertisement> instances;
@@ -138,6 +140,9 @@ protected:
                 {GenerateUuidV4(), "127.0.0.1:" + std::to_string(9000 + index), "实例" + std::to_string(index),
                  dcp::test::AdvertisePublication(std::move(descriptors[index]))}
             );
+        }
+        if (configure) {
+            configure(instances);
         }
         return {{endpoint, "test-worker-instance"}, sequence, std::move(instances), online};
     }
@@ -299,11 +304,12 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
 
     compute.inputEncoding = PayloadEncoding::kBinary;
     descriptor.contract.operations.push_back(compute);
-    auto worker = MakeWorker("worker-a", 1, {descriptor}, true);
-    worker.instances[0].advertisement.enabledOperations = {
-        {*FindPluginOperation(worker.instances[0].advertisement.contract.operations, "solve"), 1024, 2048}
-    };
-    worker.instances[0].advertisement.maxLiveSessions = 64;
+    auto worker = MakeWorker("worker-a", 1, {descriptor}, true, [](auto& instances) {
+        instances[0].advertisement.enabledOperations = {
+            {*FindPluginOperation(instances[0].advertisement.contract.operations, "solve"), 1024, 2048}
+        };
+        instances[0].advertisement.maxLiveSessions = 64;
+    });
     ASSERT_TRUE(db.ReconcileNodes({worker}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM operation_runtime"), 2);
@@ -315,19 +321,56 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
                      "max_input_bytes IS NULL AND max_result_bytes IS NULL"),
         1
     );
-    EXPECT_EQ(reader.Text("SELECT plugin_instance_id FROM plugin_runtime"), worker.instances[0].instanceId);
+    EXPECT_EQ(reader.Text("SELECT plugin_instance_id FROM plugin_runtime"), worker.Instances()[0].instanceId);
     EXPECT_EQ(reader.Int64("SELECT effective_max_live_sessions FROM plugin_runtime"), 64);
     EXPECT_EQ(reader.Text("SELECT input_encoding FROM operation_runtime WHERE operation='solve'"), "binary");
     EXPECT_EQ(reader.Text("SELECT output_encoding FROM operation_runtime WHERE operation='solve'"), "binary");
 }
+TEST_F(RuntimeDbTest, BatchWritesKeepOptionalValuesIndependentBetweenRows)
+{
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    auto descriptor = MakePlugin(1);
+    auto disabled = descriptor.contract.operations.front();
+    disabled.name = "disabled";
+    descriptor.contract.operations.push_back(disabled);
+    auto worker = MakeWorker("worker-a", 1, {descriptor, MakePlugin(2)}, true, [](auto& instances) {
+        instances.front().processId = 1234;
+        instances.front().processStartTicks = 5678;
+        instances.front().advertisement.enabledOperations.resize(1);
+    });
+
+    ASSERT_TRUE(db.ReconcileNodes({worker}));
+    ReadOnlyDb reader(m_dbPath);
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
+    EXPECT_EQ(
+        reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE process_id=1234 AND process_start_ticks=5678"), 1
+    );
+    EXPECT_EQ(
+        reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE process_id IS NULL AND process_start_ticks IS NULL"), 1
+    );
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM operation_runtime"), 3);
+    EXPECT_EQ(
+        reader.Int64("SELECT COUNT(*) FROM operation_runtime WHERE operation='disabled' AND enabled=0 "
+                     "AND max_input_bytes IS NULL AND max_result_bytes IS NULL"),
+        1
+    );
+    EXPECT_EQ(
+        reader.Int64("SELECT COUNT(*) FROM operation_runtime WHERE enabled=1 "
+                     "AND max_input_bytes IS NOT NULL AND max_result_bytes IS NOT NULL"),
+        2
+    );
+}
+
 TEST_F(RuntimeDbTest, PublishedAndEffectiveCapacityAreDistinctAndUnreportedQueuesStayUnknown)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
-    auto snapshot = MakeWorker("worker-a", 1, {MakePlugin(1)}, true);
-    auto& advertisement = snapshot.instances.front().advertisement;
-    advertisement.publishedLimits.maxActiveExecutions = 8;
-    advertisement.maxActiveExecutions = 2;
+    auto snapshot = MakeWorker("worker-a", 1, {MakePlugin(1)}, true, [](auto& instances) {
+        auto& advertisement = instances.front().advertisement;
+        advertisement.publishedLimits.maxActiveExecutions = 8;
+        advertisement.maxActiveExecutions = 2;
+    });
     ASSERT_TRUE(db.ReconcileNodes({snapshot}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(reader.Int64("SELECT published_max_active_executions FROM plugin_runtime"), 8);
@@ -724,8 +767,8 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
     second.publishedLimits.maxResultBytes = 16;
     auto snapshot = MakeWorker("worker-a", 1, {first, second}, true);
     snapshot.session.instanceId = "worker-instance-a";
-    const auto firstInstance = snapshot.instances[0].instanceId;
-    const auto secondInstance = snapshot.instances[1].instanceId;
+    const auto firstInstance = snapshot.Instances()[0].instanceId;
+    const auto secondInstance = snapshot.Instances()[1].instanceId;
     ASSERT_TRUE(db.ReconcileNodes({snapshot}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "worker-instance-a");
@@ -845,7 +888,11 @@ TEST_F(RuntimeDbTest, InvalidEncodingRollsBackEntireProjection)
     auto valid = MakePlugin(1);
     valid.contract.operations[0].inputEncoding = PayloadEncoding::kJson;
     ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker-a", 1, {valid}, true)}));
-    for (const auto encoding : {PayloadEncoding::kUnspecified, static_cast<PayloadEncoding>(100)}) {
+    constexpr std::underlying_type_t<PayloadEncoding> kUnknownEncodingValue = 100;
+    // 故意注入底层整数可表示的未知编码，验证整批投影回滚。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto unknownEncoding = static_cast<PayloadEncoding>(kUnknownEncodingValue);
+    for (const auto encoding : {PayloadEncoding::kUnspecified, unknownEncoding}) {
         auto invalid = valid;
         invalid.contract.operations[0].inputEncoding = encoding;
         EXPECT_FALSE(db.ReconcileNodes({MakeWorker("worker-a", 2, {invalid}, true)}));
@@ -862,10 +909,11 @@ TEST_F(RuntimeDbTest, LocalAndClusterScopesShareOneAtomicFreshSnapshot)
     const auto identity = GenerateUuidV4();
     ASSERT_EQ(db.Initialize(getpid(), {identity, "combined", "local-node", 789}), RuntimeDbInitResult::kReady);
     ASSERT_TRUE(db.SetReady(true));
-    auto local = MakeWorker("local-node", 1, {MakePlugin(1)}, true);
+    auto local = MakeWorker("local-node", 1, {MakePlugin(1)}, true, [](auto& instances) {
+        instances.front().processId = 123;
+        instances.front().processStartTicks = 456;
+    });
     local.session.instanceId = identity;
-    local.instances.front().processId = 123;
-    local.instances.front().processStartTicks = 456;
     ASSERT_TRUE(db.ReconcileNodes({local}, local));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(2, reader.Int64("SELECT COUNT(*) FROM plugin_runtime"));
@@ -882,8 +930,9 @@ TEST_F(RuntimeDbTest, LocalAndClusterScopesShareOneAtomicFreshSnapshot)
     EXPECT_EQ(1, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE scope='local'"));
     EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE scope='cluster'"));
     EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM pragma_foreign_key_check"));
-    auto invalid = local;
-    invalid.instances.push_back(invalid.instances.front());
+    auto duplicated = local.Instances();
+    duplicated.push_back(duplicated.front());
+    NodeSnapshot invalid{local.session, local.sequence, std::move(duplicated), local.online};
     EXPECT_FALSE(db.ReconcileNodes({invalid}, local));
     EXPECT_EQ(2, reader.Int64("SELECT snapshot_sequence FROM runtime_meta"));
     EXPECT_EQ(1, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE scope='local'"));

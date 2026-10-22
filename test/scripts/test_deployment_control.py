@@ -39,7 +39,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         acoustic.write_text("instance_name: acoustic_node01\n")
 
     def supervisor(self):
-        supervisor = Watchdog(self.prefix, load_state, mock.Mock())
+        supervisor = Watchdog(self.prefix, load_state, mock.Mock(), resources=mock.Mock())
         supervisor._enabled_instances = {"acoustic_node01"}
         for name in ("acoustic_node01", "temporary_model"):
             supervisor._child("plugin", name).desired_running = True
@@ -111,11 +111,12 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(deployment, "import_model") as importer, \
              mock.patch.object(deployment, "ensure_offline"):
             deployment.offline_operation(self.prefix, "plugin_import", {"name": "ram_01", "source": str(source)})
-            importer.assert_called_once_with(self.prefix, source, "ram_01", offline=True)
+            resources = {"memory_max_bytes": None, "managed_memory_bytes": None, "working_memory_bytes": None}
+            importer.assert_called_once_with(self.prefix, source, "ram_01", offline=True, resources=resources)
             importer.reset_mock()
             await deployment.handle_operation(
                 self.supervisor(), "plugin_import", {"name": "ram_02", "source": str(source)})
-            importer.assert_called_once_with(self.prefix, source, "ram_02")
+            importer.assert_called_once_with(self.prefix, source, "ram_02", resources=resources)
             importer.reset_mock()
             arguments = {"name": "ram_01", "source": str(source), "plugin_id": "model.propogation.1"}
             with self.assertRaisesRegex(ValueError, "不接受 plugin_id"):
@@ -133,14 +134,15 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
                                             record_path=self.prefix / "run/plugin-ram_01.pid",
                                             config_path=metadata, description={"instance_name": "ram_01"})
         with mock.patch.object(deployment, "target", return_value=selected) as resolver, \
-             mock.patch.object(deployment.subprocess, "run") as verify, \
+             mock.patch.object(deployment, "verify_process") as verify, \
              mock.patch.object(deployment, "ensure_offline"):
             deployment.offline_operation(self.prefix, "plugin_verify", {"name": "ram_01"})
             await deployment.handle_operation(self.supervisor(), "plugin_verify", {"name": "ram_01"})
         self.assertEqual(resolver.call_count, 2)
         self.assertEqual(verify.call_count, 2)
         for call in verify.call_args_list:
-            self.assertEqual(call.args[0], [*command, "--verify"])
+            self.assertEqual(call.args[0], command)
+            self.assertEqual(call.args[1], selected.description)
 
     def test_configuration_commit_failure_restores_all_previous_files(self):
         plugin = self.prefix / "conf/plugin.yaml"
@@ -412,9 +414,10 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         loop = asyncio.get_running_loop()
         with mock.patch.object(deployment, "Watchdog", return_value=supervisor) as factory, \
              mock.patch.object(loop, "add_signal_handler") as signal_handler:
-            await deployment.run_watchdog(self.prefix)
+            resources = mock.Mock()
+            await deployment.run_watchdog(self.prefix, resources)
         factory.assert_called_once_with(self.prefix, deployment.daemon_state, deployment.target,
-                                        deployment.handle_operation)
+                                        deployment.handle_operation, resources=resources)
         supervisor.serve.assert_awaited_once()
         self.assertEqual([call.args for call in signal_handler.call_args_list],
                          [(deployment.signal.SIGTERM, supervisor.shutdown),
@@ -425,9 +428,11 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
             awaitable.close()
         with mock.patch.object(sys, "argv", ["dcpctl", "--prefix", str(self.prefix), "watchdog", "run"]), \
              mock.patch.object(deployment.asyncio, "run", side_effect=run) as runner, \
+             mock.patch.object(deployment, "prepare_watchdog_root") as prepare, \
              mock.patch.object(deployment, "run_cli") as client:
             self.assertEqual(deployment.main(), 0)
         runner.assert_called_once()
+        prepare.assert_called_once()
         client.assert_not_called()
 
     def test_manual_start_uses_same_foreground_command_and_clears_parent_ready_environment(self):

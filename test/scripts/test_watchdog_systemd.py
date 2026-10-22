@@ -116,6 +116,7 @@ def inside(args):
     # WSL 内的 Docker 可能把外层内核标识报告为 wsl；Docker 归属由外层 inspect 与 .dockerenv 确认。
     report = {"passed": False, "events": events, "detected_virtualization": virtualization}
     temporary = tempfile.TemporaryDirectory(prefix="dcp-bundle-consumer-")
+    manual_root = Path("/sys/fs/cgroup") / ("dcp-manual-test-" + uuid.uuid4().hex)
     try:
         package_root = Path(temporary.name)
         with tarfile.open(args.package) as archive:
@@ -251,8 +252,9 @@ def inside(args):
             assert properties()["ActiveState"] == "inactive" and properties()["MainPID"] == "0"
             return identifiers
 
+        manual_root.mkdir()
         installed = execute(["bash", package / "install.sh", "--prefix", prefix.parent,
-                             "--service-manager", "manual"], timeout=180)
+                             "--service-manager", "manual", "--cgroup-root", manual_root], timeout=180)
         Path("/evidence/manual-migration.log").write_text(installed.stdout)
         manual = manual_generation()
         events.append({"systemd_to_manual": "服务已停用，独立看门狗及默认实例已就绪",
@@ -301,16 +303,26 @@ def inside(args):
             ["journalctl", "-u", UNIT, "--no-pager", "--output=short-monotonic"], check=False).stdout)
         Path("/evidence/final-unit.txt").write_text(execute(["systemctl", "show", UNIT], check=False).stdout)
         Path("/evidence/report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+        if manual_root.exists():
+            (manual_root / "cgroup.kill").write_text("1")
+            wait_until(lambda: not cgroup_processes(str(manual_root.relative_to("/sys/fs/cgroup"))), seconds=5)
+            for path in sorted(manual_root.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+                if path.is_dir():
+                    path.rmdir()
+            manual_root.rmdir()
         temporary.cleanup()
 
 
 def outside(args):
+    # 容器内只复制本脚本；源码仓库的已有摘要入口仅由宿主准备阶段使用。
+    sys.path.insert(0, str(ROOT / "scripts/deploy"))
+    from component_manager import hash_file
+
     archive = args.package.resolve()
     assert archive.is_file() and archive.name.endswith(".tar.gz"), "必须提供实际完整包 .tar.gz"
     checksum = archive.with_name(archive.name + ".sha256")
     expected = checksum.read_text().split()[0]
-    with archive.open("rb") as stream:
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    actual = hash_file(archive)
     assert expected == actual, "归档 SHA-256 校验失败"
     assert execute(["docker", "info", "--format", "{{.CgroupVersion}}"]).stdout.strip() == "2"
     if args.build_image:

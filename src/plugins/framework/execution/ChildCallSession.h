@@ -25,6 +25,7 @@ struct ChildCallOptions
     std::function<WorkflowCancellation(TaskStreamChildRequest, payload::Payload, TaskPayloadReceiverFactory, TaskDone)>
         invokeTask;
     std::shared_ptr<storage::FileStore> files;
+    std::shared_ptr<memory::MemoryBudget> memoryBudget;
     std::shared_ptr<RuntimeAdmission> admission;
     std::shared_ptr<PluginShutdown> shutdown;
     std::shared_ptr<RuntimeActivity> cleanup;
@@ -33,7 +34,6 @@ struct ChildCallOptions
     std::size_t maxBatchResultSize = 256 * 1024 * 1024;
     std::size_t maxBatchCalls = 1024;
     std::size_t maxCallWindow = 4;
-    std::size_t allowedThreads = 1;
     std::function<void(const std::string&, WorkflowProgress)> progress;
 };
 
@@ -50,12 +50,14 @@ class ChildCallSession final
 {
 public:
     ChildCallSession(
-        const PluginExecutionTask& request, PluginExecutionBudget budget, ChildCallOptions options, ChildCallHooks hooks
+        const PluginExecutionTask& request, PluginExecutionBudget budget,
+        std::shared_ptr<const ChildCallOptions> options, ChildCallHooks hooks
     );
     ~ChildCallSession();
     ChildCallSession(const ChildCallSession&) = delete;
     ChildCallSession& operator=(const ChildCallSession&) = delete;
-    std::unique_ptr<PluginExecutionContext> MakeContext();
+    /** @brief 直接构造当前执行上下文；C++17 消除返回值复制，不需要额外堆分配。 */
+    PluginExecutionContext MakeContext(std::function<bool()> stopRequested);
     bool ExecutionMayContinue() const noexcept;
 
 private:

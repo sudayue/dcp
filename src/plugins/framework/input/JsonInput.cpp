@@ -12,7 +12,7 @@ void CheckStop(const PluginExecutionContext& context)
     if (std::chrono::steady_clock::now() >= context.deadline) {
         throw JsonInputError(ExecutionCode::kTimeout, "JSON 解析已超过期限");
     }
-    if (context.stopRequested && context.stopRequested()) {
+    if (context.StopRequested()) {
         throw JsonInputError(ExecutionCode::kCancelled, "JSON 解析已取消");
     }
 }

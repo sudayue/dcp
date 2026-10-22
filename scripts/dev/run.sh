@@ -24,7 +24,8 @@ case "${program}" in
         binary="${ROOT_DIR}/build/${mode}/bin/${program}"
         [[ -x "${binary}" ]] || { echo "错误：缺少已构建程序" >&2; exit 1; }
         source "${ROOT_DIR}/scripts/dev/setup-host-env.sh" "${mode}"
-        exec "${binary}" "$@"
+        exec python3 -B "${ROOT_DIR}/scripts/deploy/resource_control.py" --run-configured \
+            -- "${binary}" "$@"
         ;;
     *) echo "错误：程序名必须是 dcp_platform、dcp_plugin_acoustic 或 dcp_plugin_model" >&2; exit 2 ;;
 esac
@@ -34,4 +35,5 @@ binary="${ROOT_DIR}/build/${mode}/bin/${program}"
 config="$(realpath "${config}")"
 # shellcheck disable=SC1091
 source "${ROOT_DIR}/scripts/dev/setup-host-env.sh" "${mode}"
-exec "${binary}" "--config=${config}"
+exec python3 -B "${ROOT_DIR}/scripts/deploy/resource_control.py" --run-configured \
+    -- "${binary}" "--config=${config}"

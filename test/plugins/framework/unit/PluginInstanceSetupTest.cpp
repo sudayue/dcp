@@ -5,11 +5,34 @@
 #include <gtest/gtest.h>
 
 #include "../PluginTestFixture.h"
+#include "infra/memory/MemoryBudget.h"
 #include "plugins/framework/application/PluginInstanceSetup.h"
 #include "support/ExecutionFixture.h"
 
 namespace dcp::plugin {
 namespace {
+TEST(PluginInstanceSetupTest, FreezesOneMaximumTaskAndCommunicationReserveInTheSharedBudget)
+{
+    auto publication = test::TestDescriptor();
+    publication.publishedLimits = {1, 8, 4096, 1024, 2048};
+    test_fixture::PluginEntity plugin(publication);
+    PluginProcessOptions options;
+    options.memoryMaxBytes = 32 * 1024 * 1024;
+    options.managedMemoryBytes = 16 * 1024 * 1024;
+    options.workingMemoryBytes = 2 * 1024 * 1024;
+    auto first = PreparePluginInstance(plugin, options, test::kTestInstanceId);
+    ASSERT_TRUE(first.execution.memoryBudget);
+    EXPECT_EQ(first.execution.memoryBudget->Snapshot().protectedBytes, 6U * 1024 * 1024 + 1024 + 2 * 2048);
+    options.memoryBudget = first.execution.memoryBudget;
+    auto next = PreparePluginInstance(plugin, options, test::kTestInstanceId);
+    EXPECT_EQ(next.execution.memoryBudget, first.execution.memoryBudget);
+    options.managedMemoryBytes = 6 * 1024 * 1024;
+    EXPECT_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId), std::invalid_argument);
+    options.managedMemoryBytes = 16 * 1024 * 1024;
+    options.memoryBudget = std::make_shared<memory::MemoryBudget>(options.managedMemoryBytes);
+    EXPECT_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId), std::invalid_argument);
+}
+
 TEST(PluginInstanceSetupTest, FreezesEffectiveLimitsAndAdvertisesTheSmallerOperationCapacity)
 {
     auto publication = test::TestDescriptor();

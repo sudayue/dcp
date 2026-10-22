@@ -23,6 +23,8 @@ import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "test/support"))
+from cgroup_process import ProcessBoundaries, kTestLimits, run_bounded
 OPERATION = "calculate"
 CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -49,7 +51,8 @@ def ports(count):
 
 
 def checked(arguments, directory, timeout=20):
-    result = subprocess.run(list(map(str, arguments)), cwd=directory, capture_output=True,
+    execute = run_bounded if "--verify" in arguments else subprocess.run
+    result = execute(list(map(str, arguments)), cwd=directory, capture_output=True,
                             text=True, timeout=timeout, check=False)
     assert result.returncode == 0, (arguments, result.stdout, result.stderr)
     return result.stdout
@@ -113,16 +116,17 @@ def check_configuration(plugin, directory, config):
         result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and not result.stdout, (override, result)
-    path.write_text(json.dumps({"plugin_db": config["plugin_db"], "solver_threads": 0}), encoding="utf-8")
+    path.write_text(json.dumps({**kTestLimits, "plugin_db": config["plugin_db"], "solver_threads": 0}), encoding="utf-8")
     checked([plugin, f"--config={path}", "--verify"], directory)
     for value in (None, "", str(directory / "missing.db")):
-        path.write_text(json.dumps({"plugin_db": value}), encoding="utf-8")
+        path.write_text(json.dumps({**kTestLimits, "plugin_db": value}), encoding="utf-8")
         result = subprocess.run([str(plugin), f"--config={path}", "--verify"], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and not result.stdout, (value, result)
 
 
 def run(args):
+    boundaries = ProcessBoundaries()
     platform, plugin, consumer = (getattr(args, name).resolve() for name in ("platform", "plugin", "consumer"))
     source = args.request.resolve()
     raw_input = source.read_bytes()
@@ -140,14 +144,14 @@ def run(args):
         assert descriptor["operations"] == [{"name": OPERATION,
                                              "input_encoding": "json", "output_encoding": "binary"}]
         database = root / "plugin.db"
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection:
             connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
         metadata = root / "descriptor.json"
         metadata.write_text(json.dumps(descriptor), encoding="utf-8")
         checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register", "--database", database,
                  "--descriptor", metadata], root)
         verify_config = root / "verify.yaml"
-        verify_config.write_text(json.dumps({"plugin_db": str(database)}), encoding="utf-8")
+        verify_config.write_text(json.dumps({**kTestLimits, "plugin_db": str(database)}), encoding="utf-8")
         verified = json.loads(checked([plugin, "--verify", f"--config={verify_config}"], root))
         assert verified["valid"] and "package_digest" not in verified
 
@@ -166,6 +170,10 @@ def run(args):
             raise AssertionError("已准备断面真实链等待超时")
 
         def start(name, executable, config):
+            if executable == platform:
+                config["platform"]["resources"] = dict(kTestLimits)
+            else:
+                config.update(kTestLimits)
             work = root / name
             work.mkdir()
             path = work / "config.json"
@@ -179,7 +187,8 @@ def run(args):
                 snapshot_directories[work] = Path(config.get("snapshot_directory", default))
             log = (work / "process.log").open("w+")
             logs.append(log)
-            process = subprocess.Popen([str(executable), f"--config={path}"], cwd=work, stdout=log, stderr=log)
+            process = subprocess.Popen(boundaries.command([str(executable), f"--config={path}"]),
+                                       cwd=work, stdout=log, stderr=log)
             processes.append(process)
 
         def platform_config(role, endpoint):
@@ -189,7 +198,7 @@ def run(args):
 
         def plugin_config(endpoint, node, name):
             work = root / name
-            config = {"plugin_db": str(database), "listen_endpoint": endpoint, "advertise_endpoint": endpoint,
+            config = {**kTestLimits, "plugin_db": str(database), "listen_endpoint": endpoint, "advertise_endpoint": endpoint,
                 "platform_endpoint": node, "instance_name": "same-name" if args.topology == "multi_node" else name,
                 "solver_threads": 2 if args.topology == "combined" else 1,
                 "log_file": str(work / "acoustic.log")}
@@ -255,7 +264,7 @@ def run(args):
                 start(name, plugin, plugin_config(f"127.0.0.1:{port}", node, name))
 
             def advertised():
-                with sqlite3.connect(f"file:{root / 'control/projection.db'}?mode=ro", uri=True) as connection:
+                with closing(sqlite3.connect(f"file:{root / 'control/projection.db'}?mode=ro", uri=True)) as connection:
                     count = connection.execute("SELECT count(*) FROM plugin_runtime p JOIN worker_runtime w "
                         "ON p.scope=w.scope AND p.worker_endpoint=w.worker_endpoint WHERE p.scope='cluster' AND p.plugin_id='dcp.acoustic' "
                         "AND w.status='ONLINE'").fetchone()[0]
@@ -301,8 +310,23 @@ def run(args):
                 reference_path = root / "reference.btl"
                 checked([args.reference.resolve(), source, reference_path], root)
                 assert reference_path.read_bytes() == baseline_bytes, "HTTP 完整场与本地受控原核不一致"
+            memory_samples = []
             with ThreadPoolExecutor(max_workers=4) as pool:
-                repeated = list(pool.map(solve, [raw_input] * 4))
+                pending = [pool.submit(solve, raw_input) for _ in range(4)]
+                while True:
+                    status, _, metrics_body = request(base, "/api/dcp/v4/metrics")
+                    assert status == 200, (status, metrics_body)
+                    managed = json.loads(metrics_body)["managed_memory"]
+                    assert managed["limit_bytes"] == kTestLimits["managed_memory_bytes"]
+                    assert managed["used_bytes"] <= managed["peak_bytes"] <= managed["limit_bytes"]
+                    groups = [group.snapshot() for group in boundaries.groups]
+                    assert all(group["effective_memory_max_bytes"] == kTestLimits["memory_max_bytes"]
+                               and group["memory_events"]["oom_kill"] == 0 for group in groups), groups
+                    memory_samples.append({"managed": managed, "cgroups": groups})
+                    if all(future.done() for future in pending):
+                        break
+                    time.sleep(.01)
+                repeated = [future.result() for future in pending]
             assert all(item[1] == baseline_bytes for item in repeated), "重复或跨实例字段串用"
             if args.topology == "multi_node":
                 # 业务响应只包含结果；各正式进程的执行日志证明两节点都实际参与求解。
@@ -382,6 +406,7 @@ def run(args):
             print(json.dumps({"topology": args.topology, "instances": len(nodes), "NRz": baseline_field["NRz"],
                               "NRr": baseline_field["NRr"], "result_bytes": len(baseline_bytes),
                               "check_timing": args.check_timing,
+                              "concurrent_memory_samples": memory_samples,
                               "consumer_timings": consumed, "status": "通过"}, ensure_ascii=False))
         except Exception:
             for log in logs:
@@ -402,6 +427,7 @@ def run(args):
                         process.wait(timeout=2)
                 if process.returncode != 0:
                     failures.append((process.args, process.returncode))
+            boundaries.close()
             if failures and sys.exc_info()[0] is None:
                 for log in logs:
                     log.flush()

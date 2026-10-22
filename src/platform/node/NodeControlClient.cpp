@@ -10,10 +10,12 @@
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
+#include <google/protobuf/wire_format_lite.h>
 
 #include "NodeReportLimits.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
+#include "infra/memory/MemoryBudget.h"
 #include "infra/net/Endpoint.h"
 #include "node_control_v13.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -92,6 +94,22 @@ struct NodeControlClient::Impl
         if (!stub || report.reportSequence == 0 || report.instances.size() > kMaxReportedPluginInstances) {
             return false;
         }
+        memory::MemoryLease encodingMemory;
+        if (options.memoryBudget) {
+            // 包络覆盖当前块、待加入单项及 protobuf 字段、容器容量和字符串分配。
+            auto acquired = options.memoryBudget->TryAcquire(kNodeReportChunkBytes * 8);
+            if (!acquired) {
+                return false;
+            }
+            encodingMemory = std::move(*acquired);
+        }
+        using WireFormat = google::protobuf::internal::WireFormatLite;
+        using Chunk = node::v13::ReportPluginsChunkRequest;
+        const auto pluginTagBytes = WireFormat::TagSize(Chunk::kPluginsFieldNumber, WireFormat::TYPE_MESSAGE);
+        const auto finishBytes =
+            WireFormat::TagSize(Chunk::kFinishFieldNumber, WireFormat::TYPE_BOOL) + WireFormat::kBoolSize;
+        common::v13::PluginInstanceAdvertisement pending;
+        std::optional<std::size_t> pendingSize;
         std::size_t offset = 0;
         do {
             node::v13::ReportPluginsChunkRequest request;
@@ -100,22 +118,29 @@ struct NodeControlClient::Impl
             request.set_report_sequence(report.reportSequence);
             request.set_total_plugins(static_cast<std::uint32_t>(report.instances.size()));
             request.set_offset(static_cast<std::uint32_t>(offset));
+            auto requestSize = request.ByteSizeLong();
             while (offset + static_cast<std::size_t>(request.plugins_size()) < report.instances.size()) {
                 if (Clock::now() >= deadline) {
                     return false;
                 }
                 const auto index = offset + static_cast<std::size_t>(request.plugins_size());
-                protocol::v13::WriteInstanceAdvertisement(report.instances[index], request.add_plugins());
-                request.set_finish(index + 1 == report.instances.size());
-                if (request.ByteSizeLong() > kNodeReportChunkBytes) {
-                    request.mutable_plugins()->RemoveLast();
-                    request.set_finish(false);
+                if (!pendingSize) {
+                    protocol::v13::WriteInstanceAdvertisement(report.instances[index], &pending);
+                    pendingSize = pluginTagBytes + WireFormat::MessageSize(pending);
+                }
+                // 由 protobuf 计算单项 tag、长度前缀和正文；末项另计 finish，不重复扫描已加入前缀。
+                const auto terminalSize = index + 1 == report.instances.size() ? finishBytes : 0;
+                if (requestSize > kNodeReportChunkBytes || *pendingSize > kNodeReportChunkBytes - requestSize ||
+                    terminalSize > kNodeReportChunkBytes - requestSize - *pendingSize) {
                     if (request.plugins().empty()) {
                         WARNLOG("单个插件描述超过报告块上限");
                         return false;
                     }
                     break;
                 }
+                request.add_plugins()->Swap(&pending);
+                requestSize += *pendingSize;
+                pendingSize.reset();
             }
             const auto next = offset + static_cast<std::size_t>(request.plugins_size());
             request.set_finish(next == report.instances.size());

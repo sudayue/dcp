@@ -63,7 +63,7 @@ public:
         if (m_gate->throwOnExecution) {
             throw std::runtime_error("模拟算法异常");
         }
-        return ExecutorOutcome::Succeeded(request.inputData);
+        return ExecutorOutcome::Succeeded(request.Input());
     }
 
 private:
@@ -263,7 +263,8 @@ TEST_F(PluginTaskDeliveryTest, ReceivesCompleteLargeBodyAuthorizesOnceAndReports
     auto outcome = result.get();
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
     auto& success = std::get<TaskSuccess>(outcome.value);
-    EXPECT_FALSE(success.result.IsMemory());
+    // 完整接收后立即消费且没有预算压力，热结果可以直接留在内存。
+    EXPECT_TRUE(success.result.IsMemory());
     auto received = std::move(success.result).TakeBytes(bytes.size());
     ASSERT_TRUE(std::holds_alternative<std::string>(received));
     EXPECT_EQ(std::get<std::string>(received), bytes);

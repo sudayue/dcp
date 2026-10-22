@@ -18,7 +18,7 @@ binary="${root}/plugins/${component}/bin/${program}"
 if [[ "${component}" == model ]]; then
     [[ $# -ge 1 && "$1" == --* ]] || { echo "错误：Model 必须提供 model_dir、plugin_db 等原生参数" >&2; exit 2; }
     cd "${root}"
-    exec "${binary}" "$@"
+    exec python3 -B "${root}/tools/resource_control.py" --run-configured -- "${binary}" "$@"
 fi
 [[ $# -le 1 ]] || { echo "错误：声学插件只接受一个实例配置" >&2; exit 2; }
 if [[ -n "${1:-}" ]]; then
@@ -30,4 +30,4 @@ else
 fi
 [[ -x "${binary}" && -f "${config}" ]] || { echo "错误：缺少正式程序或实例配置" >&2; exit 1; }
 cd "${root}"
-exec "${binary}" "--config=${config}"
+exec python3 -B "${root}/tools/resource_control.py" --run-configured -- "${binary}" "--config=${config}"

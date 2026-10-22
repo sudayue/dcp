@@ -12,6 +12,7 @@
 #include <string_view>
 #include <thread>
 #include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <sys/stat.h>
@@ -111,6 +112,11 @@ protected:
         storeOptions.maxTotalSize = 64;
         storeOptions.maxFileSize = 32;
         storeOptions.minFreeSize = 0;
+        storeOptions.utcNow = [this] {
+            return storage::FileTimePoint(std::chrono::seconds(1700000000)) +
+                   std::chrono::milliseconds(m_elapsed.load());
+        };
+        m_storeOptions = storeOptions;
         m_store = std::make_unique<JobResultStore>(storeOptions);
         m_options.resultRetention = 20ms;
         m_options.failureRetention = 10ms;
@@ -159,7 +165,7 @@ protected:
             return TaskOutcome::Failed(execution_contract::ExecutionCode::kExecutionFailed, failure->message);
         }
         auto body = std::get<payload::Payload>(std::move(finished));
-        EXPECT_TRUE(body.IsStoredBy(*m_store, id));
+        EXPECT_TRUE(body.PublishedToken(*m_store, id).has_value());
         auto reference = MakeTaskResult("");
         const auto& success = std::get<TaskSuccess>(reference.value);
         return TaskOutcome::Succeeded(success.resultEncoding, std::move(body), {}, success.receipt);
@@ -173,12 +179,107 @@ protected:
         EXPECT_EQ(count, bytes.size());
         return bytes;
     }
+    void EnablePersistence()
+    {
+        m_jobs.reset();
+        m_store.reset();
+        m_storeOptions.retentionMode = storage::FileRetentionMode::kPersistent;
+        m_store = std::make_unique<JobResultStore>(m_storeOptions);
+        m_jobs = std::make_unique<JobRegistry>(m_options, *m_store);
+    }
     std::atomic<std::int64_t> m_elapsed{0};
     std::filesystem::path m_directory;
     JobRegistryOptions m_options;
+    JobResultStoreOptions m_storeOptions;
     std::unique_ptr<JobResultStore> m_store;
     std::unique_ptr<JobRegistry> m_jobs;
 };
+
+TEST_F(JobRegistryTest, StartupResultRetentionMustBeExplicitFiniteAndPositive)
+{
+    auto options = m_options;
+    options.resultRetention = 0ms;
+    EXPECT_THROW((JobRegistry{options, *m_store}), std::invalid_argument);
+    options.resultRetention = std::chrono::hours(24 * 366);
+    EXPECT_THROW((JobRegistry{options, *m_store}), std::invalid_argument);
+}
+
+TEST_F(JobRegistryTest, RestartRestoresResultRetentionAndCapacityWithoutRestoringAnyJob)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Create("retained"));
+    ASSERT_TRUE(m_jobs->MarkRunning("retained"));
+    ASSERT_TRUE(m_jobs->CompleteTask("retained", MakeTaskResult()));
+    const auto expiry = Find("retained").Result()->expiresAtUtc;
+    m_jobs.reset();
+    m_store.reset();
+    m_elapsed = 10;
+    m_store = std::make_unique<JobResultStore>(m_storeOptions);
+    m_jobs = std::make_unique<JobRegistry>(m_options, *m_store);
+    EXPECT_EQ(m_jobs->JobCount(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 6U);
+    const auto restoredRetention = m_store->Retention("retained");
+    if (!restoredRetention.has_value()) {
+        FAIL() << "重启后结果缺少已持久提交的原始到期时间";
+    }
+    EXPECT_EQ(restoredRetention.value().expiresAtUtc, expiry);
+    const auto missingJob = m_jobs->AcquireResult("retained");
+    ASSERT_TRUE(std::holds_alternative<JobResultFailure>(missingJob));
+    EXPECT_EQ(std::get<JobResultFailure>(missingJob).code, JobResultCode::kNotFound);
+    m_elapsed = 20;
+    m_jobs->CleanupTerminalJobs();
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+}
+
+TEST_F(JobRegistryTest, IndexCommitFailureCannotPublishJobSuccessForACompleteCandidate)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Create("candidate"));
+    ASSERT_TRUE(m_jobs->MarkRunning("candidate"));
+    auto receiver = ReceiveResult("candidate", "result");
+    auto outcome = FinishResult("candidate", receiver);
+    ASSERT_EQ(chmod(m_directory.c_str(), 0500), 0);
+    const bool completed = m_jobs->CompleteTask("candidate", std::move(outcome));
+    ASSERT_EQ(chmod(m_directory.c_str(), 0700), 0);
+    EXPECT_TRUE(completed);
+    const auto record = Find("candidate");
+    EXPECT_EQ(record.State(), JobState::kFailed);
+    ASSERT_TRUE(record.Failure());
+    EXPECT_EQ(record.Failure()->stage, JobFailureStage::kStorage);
+    EXPECT_FALSE(record.Result());
+    EXPECT_FALSE(m_store->Retention("candidate"));
+    m_store->SweepExpired();
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+}
+
+TEST_F(JobRegistryTest, UtcExpiryIsAuthoritativeWhenTheMonotonicProjectionHasAlreadyElapsed)
+{
+    m_jobs.reset();
+    m_store.reset();
+    std::atomic<std::int64_t> utcElapsed{0};
+    m_storeOptions.utcNow = [&utcElapsed] {
+        return storage::FileTimePoint(std::chrono::seconds(1700000000)) + std::chrono::milliseconds(utcElapsed.load());
+    };
+    m_store = std::make_unique<JobResultStore>(m_storeOptions);
+    m_jobs = std::make_unique<JobRegistry>(m_options, *m_store);
+    ASSERT_TRUE(Create("utc"));
+    ASSERT_TRUE(m_jobs->MarkRunning("utc"));
+    ASSERT_TRUE(m_jobs->CompleteTask("utc", MakeTaskResult()));
+    m_elapsed = 100;
+    EXPECT_FALSE(Find("utc").ResultExpired());
+    EXPECT_TRUE(std::holds_alternative<JobResultLease>(m_jobs->AcquireResult("utc")));
+    utcElapsed = 20;
+    EXPECT_TRUE(Find("utc").ResultExpired());
+    const auto expired = m_jobs->AcquireResult("utc");
+    ASSERT_TRUE(std::holds_alternative<JobResultFailure>(expired));
+    EXPECT_EQ(std::get<JobResultFailure>(expired).code, JobResultCode::kExpired);
+    m_jobs->CleanupTerminalJobs();
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    // 注入时钟捕获的局部对象须晚于所有 Store 方法及租约使用期销毁。
+    m_jobs.reset();
+    m_store.reset();
+}
 
 TEST_F(JobRegistryTest, BinaryResultIsSeparateFromStatusAndCarriesActualReceipt)
 {
@@ -215,8 +316,8 @@ TEST_F(JobRegistryTest, PublishingTerminationRetainsKnownFailureWhileCompletionI
         for (const bool sweep : {false, true}) {
             auto samples = std::make_shared<std::atomic<std::size_t>>(0);
             m_options.clockNow = [this, samples] {
-                // CompleteTask 的第二次采样在领取完成权后且在表锁外；此处固定调度窗口。
-                if (samples->fetch_add(1) == 1) {
+                // FindJob 不再采单调时钟；领取 Publishing 后首次期限采样在表锁外，固定此调度窗口。
+                if (samples->fetch_add(1) == 0) {
                     storageGate.Block(SlowOperation::kClock);
                 }
                 return JobTimePoint{} + std::chrono::milliseconds(m_elapsed.load());
@@ -510,7 +611,7 @@ TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSeco
     auto complete = receiver.Finish();
     ASSERT_TRUE(std::holds_alternative<payload::Payload>(complete));
     auto body = std::get<payload::Payload>(std::move(complete));
-    EXPECT_TRUE(body.IsStoredBy(*m_store, "a"));
+    EXPECT_TRUE(body.PublishedToken(*m_store, "a").has_value());
     EXPECT_FALSE(body.IsMemory());
     EXPECT_EQ(m_store->EntryCount(), 1U);
     EXPECT_EQ(m_store->UsedSize(), 4U);
@@ -556,6 +657,39 @@ TEST_F(JobRegistryTest, FallbackNativeResultUsesSameSchemaBudgetAndTerminalRules
     EXPECT_EQ(Find("a").State(), JobState::kFailed);
     EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_FALSE(m_jobs->CompleteTask("a", TaskOutcome::Failed(execution_contract::ExecutionCode::kCancelled, "late")));
+}
+
+TEST_F(JobRegistryTest, FallbackPublicationPreservesEmptyBinaryMultiChunkAndColdResults)
+{
+    m_jobs.reset();
+    m_store.reset();
+    m_storeOptions.maxFileSize = 2 * 1024 * 1024;
+    m_storeOptions.maxTotalSize = 8 * 1024 * 1024;
+    m_store = std::make_unique<JobResultStore>(m_storeOptions);
+    m_options.maxAdmittedJobs = 4;
+    m_jobs = std::make_unique<JobRegistry>(m_options, *m_store);
+    const std::vector<std::string> bodies{{}, std::string("a\0b", 3), std::string(1024 * 1024 + 17, 'm')};
+    for (std::size_t index = 0; index < bodies.size(); ++index) {
+        const auto jobId = "hot-" + std::to_string(index);
+        ASSERT_TRUE(Create(jobId, m_storeOptions.maxFileSize));
+        ASSERT_TRUE(m_jobs->CompleteTask(jobId, MakeTaskResult(bodies[index])));
+        auto result = m_jobs->AcquireResult(jobId);
+        ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
+        EXPECT_EQ(Read(std::get<JobResultLease>(result)), bodies[index]);
+    }
+    storage::FileStoreOptions sourceOptions;
+    sourceOptions.directory = m_directory / "source";
+    sourceOptions.minFreeSize = 0;
+    storage::FileStore source(sourceOptions);
+    auto outcome = MakeTaskResult(bodies.back());
+    auto& success = std::get<TaskSuccess>(outcome.value);
+    ASSERT_FALSE(success.result.Spill(source));
+    EXPECT_FALSE(success.result.IsMemory());
+    ASSERT_TRUE(Create("cold", m_storeOptions.maxFileSize));
+    ASSERT_TRUE(m_jobs->CompleteTask("cold", std::move(outcome)));
+    auto result = m_jobs->AcquireResult("cold");
+    ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
+    EXPECT_EQ(Read(std::get<JobResultLease>(result)), bodies.back());
 }
 
 TEST_F(JobRegistryTest, RootReceiverRejectsWrongSchemaLengthAndDuplicateWriter)

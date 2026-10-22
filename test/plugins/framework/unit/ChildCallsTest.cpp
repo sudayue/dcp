@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -40,9 +42,9 @@ using dcp::BoundExecution;
 using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionDone;
 using dcp::execution_contract::ExecutionOutcome;
-using dcp::execution_contract::ExecutionRequest;
 using dcp::plugin::CallFailurePolicy;
 using dcp::plugin::CallOptions;
+using dcp::plugin::ExecutionRequest;
 using dcp::plugin::ExecutorOutcome;
 using dcp::plugin::PluginExecutionBudget;
 using dcp::plugin::RuntimeActivity;
@@ -132,8 +134,14 @@ dcp::plugin::PluginExecutionTask PreparedTask(ExecutionRequest request)
         {{std::move(request.operation), dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf},
          16 * 1024 * 1024,
          256 * 1024 * 1024},
-        dcp::payload::Payload(std::move(request.inputData))
+        std::move(request).TakeInput()
     };
+}
+dcp::plugin::PluginExecutionTask PreparedTask(dcp::execution_contract::ExecutionRequest request)
+{
+    return PreparedTask(
+        ExecutionRequest{std::move(request.requestId), std::move(request.operation), std::move(request.inputData)}
+    );
 }
 
 /** @brief 子调用桩继续使用业务字节，结果必须先通过正式接收工厂取得额度。 */
@@ -239,15 +247,13 @@ enum class ChildDispatchFault
     kUnknownException
 };
 
-/** @brief 仅限制独立子进程的当前线程，阻断 getrandom 与随机设备重开，不污染后续测试。 */
+/** @brief 独立子进程阻断随机源，保留已持有缓存目录 FD 的相对 I/O，不污染后续测试。 */
 void RejectOperatingSystemEntropy()
 {
     std::vector<sock_filter> filter{
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getrandom, 0, 1),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
 #ifdef SYS_open
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_open, 0, 1),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
@@ -256,8 +262,17 @@ void RejectOperatingSystemEntropy()
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat2, 0, 1),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
 #endif
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
+    const std::array<sock_filter, 7> directoryRelativeIo{{
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 5),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<std::uint32_t>(AT_FDCWD), 0, 3),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args) + 2 * sizeof(std::uint64_t)),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, O_DIRECTORY, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    }};
+    filter.insert(filter.end(), directoryRelativeIo.begin(), directoryRelativeIo.end());
     sock_fprog program{static_cast<unsigned short>(filter.size()), filter.data()};
     ASSERT_EQ(::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
     ASSERT_EQ(::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program), 0);
@@ -306,7 +321,8 @@ void ExpectChildDispatchFailureCleanup(ChildDispatchFault fault)
     EXPECT_TRUE(result.ExecutionMayContinue());
     EXPECT_TRUE(cancelled->load());
     EXPECT_EQ(runtime.Snapshot().waiting, 0U);
-    EXPECT_EQ(runtime.Snapshot().inputSize, 2U);
+    // 派发失败项已销毁输入；只有第一项真实通信捕获继续持有一字节。
+    EXPECT_EQ(runtime.Snapshot().inputSize, 1U);
     EXPECT_EQ(dispatched->load(), 2);
     ASSERT_TRUE(*firstDone);
     // 父集合已经结束，重复迟到回调只触及独立回复状态，仍保留真实捕获直到显式释放。
@@ -530,6 +546,52 @@ TEST(ChildCallsTest, StandaloneProgressIsObservedWithoutExecutionLease)
     EXPECT_EQ(observed.front().total, 0U);
 }
 
+TEST(ChildCallsTest, StartupPortsAreSharedBySessionsWithoutCopyingTheirFrozenConfiguration)
+{
+    struct ProgressPort
+    {
+        ProgressPort(std::shared_ptr<std::atomic<bool>> frozen, std::shared_ptr<std::atomic<int>> calls)
+            : frozen(std::move(frozen))
+            , calls(std::move(calls))
+        {
+        }
+        ProgressPort(const ProgressPort& other)
+            : frozen(other.frozen)
+            , calls(other.calls)
+        {
+            if (frozen->load()) {
+                throw std::runtime_error("启动后不应为新执行会话复制固定端口");
+            }
+        }
+        void operator()(const std::string& requestId, dcp::plugin::WorkflowProgress progress) const
+        {
+            EXPECT_EQ(requestId, "root");
+            EXPECT_EQ(progress.stage, "working");
+            ++*calls;
+        }
+        std::shared_ptr<std::atomic<bool>> frozen;
+        std::shared_ptr<std::atomic<int>> calls;
+    };
+    auto frozen = std::make_shared<std::atomic<bool>>(false);
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    auto options = WorkflowOptions();
+    options.children.progress = ProgressPort(frozen, calls);
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
+            context.ReportProgress({"working", 1, 1});
+            return Success("done");
+        }),
+        options
+    );
+    frozen->store(true);
+
+    EXPECT_TRUE(Submit(runtime, "first").get().IsSucceeded());
+    EXPECT_TRUE(Submit(runtime, "second").get().IsSucceeded());
+
+    runtime.Stop();
+    EXPECT_EQ(calls->load(), 2);
+}
+
 TEST(ChildCallsTest, InvalidProgressPrecedesCancellationAndValidProgressDoesNotReachObserver)
 {
     auto tracker = std::make_shared<dcp::plugin::ExecutionTracker>();
@@ -651,6 +713,76 @@ TEST(PluginExecutionContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRe
     EXPECT_EQ(failure.code, ExecutionCode::kExecutionFailed);
     EXPECT_NE(failure.message.find("业务消费失败"), std::string::npos);
     EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[1]));
+}
+
+TEST(PluginExecutionContextTest, LazyConsumerFailuresPreserveTheChildContinuationBeforeMovingItsOutcome)
+{
+    enum class Consumption
+    {
+        kFailure,
+        kContinuingFailure,
+        kException
+    };
+    for (const bool childMayContinue : {false, true}) {
+        for (const auto consumption :
+             {Consumption::kFailure, Consumption::kContinuingFailure, Consumption::kException}) {
+            SCOPED_TRACE(childMayContinue);
+            SCOPED_TRACE(static_cast<int>(consumption));
+            PluginExecutionContext context(
+                [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; }, [] { return false; }, {},
+                [childMayContinue](
+                    std::size_t count, PluginExecutionContext::InputPreparer prepare, CallOptions,
+                    PluginExecutionContext::CallObserver consume
+                ) {
+                    EXPECT_EQ(count, 1U);
+                    EXPECT_TRUE(std::holds_alternative<WorkflowCall>(prepare(0)));
+                    auto outcome = ExecutionOutcome::Failed(
+                        ExecutionCode::kTimeout, "子调用超时", "子调用诊断", 11, childMayContinue
+                    );
+                    EXPECT_FALSE(consume(0, outcome));
+                    return std::vector<dcp::plugin::CallItemSummary>(count, dcp::plugin::CallNotDispatched{});
+                }
+            );
+            const auto summary =
+                context.ForPlugin("test.raw")
+                    .Call(
+                        "calculate", 1,
+                        [](std::size_t) -> dcp::plugin::CallResult<std::string> { return std::string("parameters"); },
+                        [childMayContinue, consumption](
+                            std::size_t, ExecutionOutcome&& outcome
+                        ) -> std::optional<dcp::plugin::CallFailure> {
+                            const auto consumed = std::move(outcome);
+                            EXPECT_EQ(consumed.ExecutionMayContinue(), childMayContinue);
+                            // 消费者可以移动并重用原槽位，摘要必须保留消费前的子执行事实。
+                            outcome = Success("replacement");
+                            if (consumption == Consumption::kException) {
+                                throw std::runtime_error("消费抛出");
+                            }
+                            return dcp::plugin::CallFailure{
+                                ExecutionCode::kInvalidArgument, "消费拒绝", std::string("A\0Z", 3), 37,
+                                consumption == Consumption::kContinuingFailure
+                            };
+                        }
+                    );
+            ASSERT_EQ(summary.size(), 1U);
+            const auto* failure = std::get_if<dcp::plugin::CallFailure>(&summary.front());
+            ASSERT_NE(failure, nullptr);
+            EXPECT_EQ(
+                failure->executionMayContinue, childMayContinue || consumption == Consumption::kContinuingFailure
+            );
+            if (consumption == Consumption::kException) {
+                EXPECT_EQ(failure->code, ExecutionCode::kExecutionFailed);
+                EXPECT_EQ(failure->message, "结果消费异常：消费抛出");
+                EXPECT_TRUE(failure->diagnostics.empty());
+                EXPECT_FALSE(failure->externalCode.has_value());
+            } else {
+                EXPECT_EQ(failure->code, ExecutionCode::kInvalidArgument);
+                EXPECT_EQ(failure->message, "消费拒绝");
+                EXPECT_EQ(failure->diagnostics, std::string("A\0Z", 3));
+                EXPECT_EQ(failure->externalCode, 37);
+            }
+        }
+    }
 }
 
 struct PreparedDeadlineObservation
@@ -1067,8 +1199,8 @@ TEST_P(LazyResultRetentionTest, ConsumedItemReleasesItsBytesBeforeAnotherWindowR
         EXPECT_EQ(result.get().Code(), ExecutionCode::kUnavailable);
         EXPECT_EQ(consumptions.load(), 1);
         EXPECT_TRUE(WaitUntil([&] { return cancellations.load() > 0; }));
-        // 父业务已退出，未返回调用的捕获仍拥有两项输入预留；迟到回复只接触独立回复状态。
-        EXPECT_EQ(runtime.Snapshot().inputSize, 2U);
+        // 首项输入随其捕获归还；未返回的第二项仍保留自己的输入预留。
+        EXPECT_EQ(runtime.Snapshot().inputSize, 1U);
         second(Success("2"));
         second = {};
         EXPECT_TRUE(runtime.WaitStopped());
@@ -1298,6 +1430,129 @@ TEST(ChildCallsTest, NestedSameInstanceWithOneActivity)
     compute.Stop();
     EXPECT_EQ(gate->Active(), 0U);
     EXPECT_EQ(runtime.Snapshot().liveSessions, 0U);
+}
+
+TEST(ChildCallsTest, ParentWorkingMemoryIsRetainedAndInsufficientLocalChildMemoryFailsWithoutWaiting)
+{
+    auto budget = std::make_shared<dcp::memory::MemoryBudget>(1536, 1024);
+    auto gate = std::make_shared<RuntimeActivity>(1);
+    auto childOptions = WorkflowOptions();
+    childOptions.memoryBudget = budget;
+    childOptions.workingMemoryBytes = 1024;
+    childOptions.workingMemoryIncludesInputAndResult = true;
+    childOptions.activity = gate;
+    std::atomic<int> calls{0};
+    ExecutionRuntime child(
+        std::make_unique<Compute>([&] {
+            ++calls;
+            return Success("leaf");
+        }),
+        childOptions
+    );
+    auto parentOptions = WithChildCalls(
+        [&](BoundExecution invocation, ExecutionDone done) {
+            auto selection = invocation.assignment.selection;
+            child.CalculateAsync(
+                PreparedTask(dcp::test::AlgorithmRequest(std::move(invocation))), Budget(),
+                [done = std::move(done), selection](ExecutorOutcome outcome) mutable {
+                    done(dcp::test::CompleteExecutorResult(
+                        std::move(outcome), selection, dcp::PayloadEncoding::kJson,
+                        "11111111-1111-4111-8111-111111111111"
+                    ));
+                }
+            );
+            return dcp::plugin::WorkflowCancellation{};
+        },
+        childOptions
+    );
+    ExecutionRuntime parent(
+        std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
+            EXPECT_GE(budget->Snapshot().usedBytes, 1024U);
+            return context.ForPlugin("test.workflow").Call("compute", std::string{});
+        }),
+        std::move(parentOptions)
+    );
+    auto result = Submit(parent, "root");
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(calls.load(), 0);
+    parent.Stop();
+    child.Stop();
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+}
+
+TEST(ChildCallsTest, ResultMemoryFailurePreservesAnAlreadyObservedChildContinuation)
+{
+    auto options = WorkflowOptions();
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1024, 512);
+    options.workingMemoryBytes = 512;
+    options.workingMemoryIncludesInputAndResult = true;
+    options = WithChildCalls(
+        [](BoundExecution, ExecutionDone done) {
+            done(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "子执行仍未退出", {}, std::nullopt, true));
+            return dcp::plugin::WorkflowCancellation{};
+        },
+        options
+    );
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
+            const auto child = context.ForPlugin("test.workflow").Call("compute", std::string{});
+            EXPECT_TRUE(child.ExecutionMayContinue());
+            std::string fallback = "ok";
+            fallback.reserve(4096);
+            return Success(std::move(fallback));
+        }),
+        options
+    );
+    auto pending = Submit(runtime, "root");
+    ASSERT_EQ(pending.wait_for(1s), std::future_status::ready);
+    const auto result = pending.get();
+    EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(result.message, "实际结果内存超过执行预留");
+    EXPECT_TRUE(result.ExecutionMayContinue());
+    runtime.Stop();
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+}
+
+TEST(ChildCallsTest, LazyInputPreparationAcquiresProcessBudgetBeforeCallingTheProducer)
+{
+    auto options = WorkflowOptions();
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1536, 1024);
+    options.workingMemoryBytes = 1024;
+    options.workingMemoryIncludesInputAndResult = true;
+    std::atomic<int> prepared{0};
+    options = WithChildCalls(
+        [](BoundExecution, ExecutionDone) {
+            ADD_FAILURE() << "预算不足时不应派发子调用";
+            return dcp::plugin::WorkflowCancellation{};
+        },
+        options
+    );
+    ExecutionRuntime runtime(
+        std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
+            const auto summary =
+                context.ForPlugin("test.workflow")
+                    .Call(
+                        "compute", 1,
+                        [&](std::size_t) -> dcp::plugin::CallResult<std::string> {
+                            ++prepared;
+                            return std::string("input");
+                        },
+                        [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
+                            return std::nullopt;
+                        }
+                    );
+            EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary.at(0)));
+            return Success("done");
+        }),
+        options
+    );
+    auto result = Submit(runtime, "root");
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(prepared.load(), 0);
+    runtime.Stop();
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST(ChildCallsTest, ActivityStopQueryRunsOutsideGateLock)
@@ -2423,7 +2678,8 @@ TEST(ChildCallsTest, SharedAdmissionCoversBudgetCaptureDestruction)
     ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
     ASSERT_EQ(entered.wait_for(2s), std::future_status::ready);
     EXPECT_EQ(admission->Snapshot().sessions, 1U);
-    EXPECT_EQ(admission->Snapshot().inputSize, 4U);
+    // 原始正文已经消费并销毁；预算回调析构只保留真实退出的会话凭证。
+    EXPECT_EQ(admission->Snapshot().inputSize, 0U);
     runtime.RequestStop();
     EXPECT_FALSE(runtime.WaitStopped());
     releaseCapture();

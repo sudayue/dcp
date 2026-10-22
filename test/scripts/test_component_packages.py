@@ -2,7 +2,6 @@
 """全量包真实安装、看门狗运维、Model 导入和同步 HTTP 消费验证。"""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -20,6 +19,10 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/deploy"))
+sys.path.insert(0, str(ROOT / "test/support"))
+from component_manager import hash_file
+from cgroup_process import kModelLimits, require_delegation
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -181,6 +184,9 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
 
 
 def run(args, temporary):
+    require_delegation()
+    model_resources = [part for key, value in kModelLimits.items()
+                       for part in ("--" + key.replace("_", "-"), str(value))]
     build = args.build_dir.resolve()
     mode = build.name
     if mode not in {"debug", "release"}: raise ValueError("实际组件测试需要 build/debug 或 build/release")
@@ -191,8 +197,7 @@ def run(args, temporary):
     name = f"dcp-{metadata['version']}-linux-{metadata['arch']}-{mode}"
     archive = ROOT / "build/dist" / (name + ".tar.gz")
     expected = (archive.parent / (archive.name + ".sha256")).read_text().split()[0]
-    with archive.open("rb") as stream:
-        assert hashlib.file_digest(stream, "sha256").hexdigest() == expected
+    assert hash_file(archive) == expected
     with tarfile.open(archive) as stream:
         for member in stream.getmembers():
             path = PurePosixPath(member.name)
@@ -222,7 +227,7 @@ def run(args, temporary):
     assert "bin/dcp_platform" in installed_paths
     assert {name for name in installed_paths if name.startswith("tools/") and name.endswith(".py")} == {
         "tools/component_manager.py", "tools/deployment_state.py", "tools/plugin_registry.py",
-        "tools/process_control.py", "tools/watchdog.py"}
+        "tools/process_control.py", "tools/watchdog.py", "tools/resource_control.py"}
     assert "bin/dcp-watchdog" not in installed_paths
     assert {"tools/sqlite3", "lib/libsqlite3.so"} <= installed_paths
     assert not (package / "bin/sqlite3").exists()
@@ -404,7 +409,7 @@ def run(args, temporary):
         (external / "model_info.json").write_text(json.dumps(original))
         database_before = database.read_bytes()
         conflict = subprocess.run([str(ctl), "plugin", "import", "conflicting_model", "--source", str(external),
-                                   "--format=json"], capture_output=True, text=True, timeout=150)
+                                   "--format=json", *model_resources], capture_output=True, text=True, timeout=150)
         assert conflict.returncode != 0, conflict
         assert not (prefix / "plugins/model/models/conflicting_model").exists()
         assert database.read_bytes() == database_before
@@ -414,7 +419,7 @@ def run(args, temporary):
             ).fetchone()[0]
             assert connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("plugin",)]
         (external / "model_info.json").write_text(json.dumps(original))
-        imported = json_command(ctl, "plugin", "import", "model_node", "--source", external, "--format=json")
+        imported = json_command(ctl, "plugin", "import", "model_node", "--source", external, "--format=json", *model_resources)
         assert imported == {"completed": True}
         assert database.read_bytes() == database_before
         model_config = prefix / "plugins/model/models/model_node/model_info.json"
@@ -482,7 +487,7 @@ def run(args, temporary):
         original["model_version"] = "V1.6"
         (external / "model_info.json").write_text(json.dumps(original))
         database_before_second_import = database.read_bytes()
-        json_command(ctl, "plugin", "import", "model_node02", "--source", external, "--format=json")
+        json_command(ctl, "plugin", "import", "model_node02", "--source", external, "--format=json", *model_resources)
         assert database.read_bytes() == database_before_second_import
         model_ports = json.loads(state_path.read_text())["model_ports"]
         assert model_ports["model_node02"] != model_ports["model_node"]

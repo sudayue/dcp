@@ -286,8 +286,15 @@ protected:
         };
         m_sourceFiles = files("source");
         m_consumerFiles = files("consumer");
-        m_source = std::make_unique<TaskStream>(TaskStreamOptions{m_sourceFiles});
-        m_consumer = std::make_unique<TaskStream>(TaskStreamOptions{m_consumerFiles});
+        // 每端普通正文额度为 1 MiB；关键传输保底覆盖文件发送缓冲，较大正文完整落盘。
+        m_sourceBudget = std::make_shared<memory::MemoryBudget>(4 * payload::kChunkBytes, 3 * payload::kChunkBytes);
+        m_consumerBudget = std::make_shared<memory::MemoryBudget>(4 * payload::kChunkBytes, 3 * payload::kChunkBytes);
+        TaskStreamOptions sourceOptions{m_sourceFiles};
+        sourceOptions.memoryBudget = m_sourceBudget;
+        TaskStreamOptions consumerOptions{m_consumerFiles};
+        consumerOptions.memoryBudget = m_consumerBudget;
+        m_source = std::make_unique<TaskStream>(std::move(sourceOptions));
+        m_consumer = std::make_unique<TaskStream>(std::move(consumerOptions));
         m_instance = GenerateUuidV4();
     }
     void TearDown() override
@@ -376,6 +383,8 @@ protected:
     std::filesystem::path m_directory;
     std::shared_ptr<storage::FileStore> m_sourceFiles;
     std::shared_ptr<storage::FileStore> m_consumerFiles;
+    std::shared_ptr<memory::MemoryBudget> m_sourceBudget;
+    std::shared_ptr<memory::MemoryBudget> m_consumerBudget;
     std::unique_ptr<TaskStream> m_source;
     std::unique_ptr<TaskStream> m_consumer;
     std::string m_instance;
@@ -672,6 +681,13 @@ TEST_F(DirectDeliveryStreamTest, DirectlyTransfersCompleteLargeInputAndResultExa
     EXPECT_EQ(std::get<std::string>(received), bytes);
     EXPECT_EQ(calls->load(), 1);
     EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_GT(m_consumerBudget->Snapshot().rejectedRequests, 0U);
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_TRUE(m_consumer->WaitDrained(2s));
+    EXPECT_EQ(m_sourceFiles->UsedSize(), 0U);
+    EXPECT_EQ(m_consumerFiles->UsedSize(), 0U);
+    EXPECT_EQ(m_sourceBudget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(m_consumerBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(DirectDeliveryStreamTest, ReceiverRejectsUnspecifiedBoundEncodingBeforeExecution)
@@ -713,6 +729,7 @@ public:
         kWrongEncoding,
         kWrongReportLength,
         kMalformedFailure,
+        kFragmentedFailure,
         kRepeatedFailure,
         kSilent,
         kCloseBeforeResult
@@ -768,6 +785,20 @@ public:
                     Write(stream, std::move(outcome));
                     continue;
                 }
+                if (m_kind == ResponseKind::kFragmentedFailure) {
+                    task::v13::TaskStreamFrame outcome;
+                    protocol::v13::WriteTaskReport(
+                        m_context.request.requestId,
+                        {execution_contract::ExecutionFailure{
+                             ExecutionCode::kExecutionFailed, std::string(protocol::v13::kMaxDiagnosticBytes, 'd'),
+                             std::nullopt, execution_contract::ExecutionFact::kMayContinue
+                         },
+                         "分片控制帧失败"},
+                        outcome.mutable_outcome()
+                    );
+                    Write(stream, std::move(outcome));
+                    continue;
+                }
                 task::v13::TaskStreamFrame header;
                 header.mutable_result()->set_length(2);
                 Write(stream, std::move(header));
@@ -811,7 +842,29 @@ private:
         const unsigned char controlTag = 1;
         butil::IOBuf packet;
         packet.append(&controlTag, 1);
-        packet.append(frame.SerializeAsString());
+        const auto bytes = frame.SerializeAsString();
+        if (m_kind == ResponseKind::kFragmentedFailure) {
+            // 独立用户块避免 append 将短片段合并；网络侧仍是一条完整控制消息。
+            const auto middle = bytes.size() / 2;
+            auto first = std::make_unique<std::string>(bytes.substr(0, middle));
+            auto second = std::make_unique<std::string>(bytes.substr(middle));
+            for (auto* fragment : {first.get(), second.get()}) {
+                if (packet.append_user_data(fragment->data(), fragment->size(), [fragment](void*) {
+                        delete fragment;
+                    }) != 0) {
+                    ++writeFailures;
+                    return;
+                }
+                if (fragment == first.get()) {
+                    first.release();
+                } else {
+                    second.release();
+                }
+            }
+            EXPECT_EQ(packet.backing_block_num(), 3U);
+        } else {
+            packet.append(bytes);
+        }
         if (brpc::StreamWrite(stream, packet) != 0) {
             ++writeFailures;
         }
@@ -1131,6 +1184,85 @@ TEST_F(DirectDeliveryStreamTest, ExecutorCloseAfterSendingTheTerminalPreservesTh
     EXPECT_TRUE(m_source->WaitDrained(2s));
 }
 
+TEST_F(DirectDeliveryStreamTest, SourceReceiptObserverCanCancelWithoutReplacingTheCommittedResult)
+{
+    const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    ExecutorService service(*m_consumer, context, Echo(context, calls));
+    TestListener listener(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    std::promise<std::function<void()>> cancellation;
+    const auto cancel = cancellation.get_future().share();
+    auto received = std::make_shared<std::atomic<int>>(0);
+    auto callbacks = completion.Callbacks();
+    callbacks.resultReceived = [cancel, received](TaskReport report) {
+        EXPECT_TRUE(report.IsSucceeded());
+        ++*received;
+        cancel.get()();
+    };
+    auto session = Send(listener.Endpoint(), context, "{}", std::move(callbacks));
+    ASSERT_TRUE(session);
+    cancellation.set_value(session->Cancellation());
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    auto outcome = result.get();
+    ASSERT_TRUE(outcome.IsSucceeded());
+    auto& body = std::get<TaskSuccess>(outcome.value).result;
+    EXPECT_EQ(std::get<std::string>(std::move(body).TakeBytes(2)), "{}");
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_TRUE(m_consumer->WaitDrained(2s));
+    EXPECT_EQ(received->load(), 1);
+    EXPECT_EQ(completion.notifications->load(), 1);
+}
+
+TEST_F(DirectDeliveryStreamTest, ConcurrentResultAndCancellationKeepReceiptAndCompletionConsistent)
+{
+    constexpr std::size_t kAttempts = 32;
+    const std::string bytes(64 * 1024, 'r');
+    for (std::size_t attempt = 0; attempt < kAttempts; ++attempt) {
+        SCOPED_TRACE(attempt);
+        const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+        std::promise<TaskDone> execution;
+        auto entered = execution.get_future();
+        TaskStreamExecutorCallbacks executorCallbacks;
+        executorCallbacks.execute = [&execution](TaskRequest, TaskDone done) { execution.set_value(std::move(done)); };
+        ExecutorService service(*m_consumer, context, std::move(executorCallbacks));
+        TestListener listener(service);
+        Completion completion;
+        auto result = completion.outcome->get_future();
+        auto received = std::make_shared<std::atomic<int>>(0);
+        auto callbacks = completion.Callbacks();
+        callbacks.resultReceived = [received](TaskReport) { ++*received; };
+        auto session = Send(listener.Endpoint(), context, "{}", std::move(callbacks));
+        ASSERT_TRUE(session);
+        ASSERT_EQ(entered.wait_for(2s), std::future_status::ready);
+        auto done = entered.get();
+        std::promise<void> start;
+        const auto ready = start.get_future().share();
+        auto cancellation = std::async(std::launch::async, [ready, session] {
+            ready.wait();
+            session->Cancel();
+        });
+        auto completionTask = std::async(std::launch::async, [ready, done = std::move(done), context, &bytes] {
+            ready.wait();
+            done(TaskOutcome::Succeeded(
+                context.outputEncoding, payload::Payload(bytes), std::string(4096, 'm'),
+                {context.selection.release, context.selection.operation, context.pluginInstanceId}
+            ));
+        });
+        start.set_value();
+        cancellation.get();
+        completionTask.get();
+        ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+        const auto outcome = result.get();
+        EXPECT_TRUE(outcome.IsSucceeded() || outcome.Code() == ExecutionCode::kCancelled);
+        ASSERT_TRUE(m_source->WaitDrained(2s));
+        ASSERT_TRUE(m_consumer->WaitDrained(2s));
+        EXPECT_EQ(received->load(), outcome.IsSucceeded() ? 1 : 0);
+        EXPECT_EQ(completion.notifications->load(), 1);
+    }
+}
+
 TEST_F(DirectDeliveryStreamTest, CompleteAcknowledgementAndRealCloseNotifyOnceDespiteCallbackExceptions)
 {
     auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
@@ -1350,12 +1482,15 @@ TEST_F(DirectDeliveryStreamTest, RelayForwardsBoundedInputAndReportsOnlyComplete
     TestListener consumer(executor);
     DirectRelay service(context, consumer.Endpoint());
     auto observers = std::make_shared<std::atomic<int>>(0);
+    auto observed = std::make_shared<std::promise<void>>();
+    auto observation = observed->get_future();
     auto capture = std::make_shared<int>(1);
     std::weak_ptr<int> observerTail = capture;
-    service.observer = [observers, capture](TaskReport report) {
+    service.observer = [observers, observed, capture](TaskReport report) {
         EXPECT_TRUE(report.IsSucceeded());
         ++*observers;
         EXPECT_EQ(*capture, 1);
+        observed->set_value();
     };
     capture.reset();
     auto report = service.delivery.get_future();
@@ -1367,17 +1502,25 @@ TEST_F(DirectDeliveryStreamTest, RelayForwardsBoundedInputAndReportsOnlyComplete
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
     auto outcome = result.get();
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    EXPECT_FALSE(std::get<TaskSuccess>(outcome.value).result.IsMemory());
     auto received = std::move(std::get<TaskSuccess>(outcome.value).result).TakeBytes(bytes.size());
     ASSERT_TRUE(std::holds_alternative<std::string>(received));
     EXPECT_EQ(std::get<std::string>(received), bytes);
     ASSERT_EQ(report.wait_for(3s), std::future_status::ready);
     EXPECT_TRUE(report.get().IsSucceeded());
+    ASSERT_EQ(observation.wait_for(3s), std::future_status::ready);
     EXPECT_EQ(service.reports.load(), 1);
     EXPECT_EQ(observers->load(), 1);
     EXPECT_EQ(calls->load(), 1);
     EXPECT_EQ(completion.notifications->load(), 1);
     service.relay.Close();
     EXPECT_TRUE(service.relay.WaitDrained(2s));
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_TRUE(m_consumer->WaitDrained(2s));
+    EXPECT_EQ(m_sourceFiles->UsedSize(), 0U);
+    EXPECT_EQ(m_consumerFiles->UsedSize(), 0U);
+    EXPECT_EQ(m_sourceBudget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(m_consumerBudget->Snapshot().usedBytes, 0U);
     EXPECT_TRUE(observerTail.expired());
     EXPECT_FALSE(service.session->ObserveDelivery([](TaskReport) {}));
     const auto snapshot = service.relay.Snapshot();
@@ -1716,6 +1859,34 @@ TEST_F(DirectDeliveryStreamTest, RelayNeverRewritesMalformedFailureIntoAConfirme
     EXPECT_TRUE(service.relay.WaitDrained(2s));
     brpc::StreamClose(executor.stream);
     EXPECT_EQ(executor.closed.wait_for(2s), std::future_status::ready);
+}
+
+TEST_F(DirectDeliveryStreamTest, FragmentedFailureControlFramePreservesDiagnosticsThroughRelay)
+{
+    const auto context = DeliveryContract(GenerateUuidV4(), m_instance, 2);
+    CorruptResultConsumer consumer(context, CorruptResultConsumer::ResponseKind::kFragmentedFailure);
+    CorruptResultService executor(consumer);
+    TestListener listener(executor);
+    DirectRelay service(context, listener.Endpoint());
+    TestListener relay(service);
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto source = Send(relay.Endpoint(), context, "{}", completion.Callbacks());
+    ASSERT_TRUE(source);
+    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+    const auto outcome = result.get();
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(outcome.message, "分片控制帧失败");
+    EXPECT_EQ(
+        std::get<execution_contract::ExecutionFailure>(outcome.value).diagnostics,
+        std::string(protocol::v13::kMaxDiagnosticBytes, 'd')
+    );
+    EXPECT_TRUE(service.relay.WaitDrained(2s));
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_EQ(executor.closed.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(consumer.acknowledgements.load(), 1);
+    EXPECT_EQ(consumer.writeFailures.load(), 0);
+    EXPECT_EQ(completion.notifications->load(), 1);
 }
 }  // namespace
 }  // namespace dcp

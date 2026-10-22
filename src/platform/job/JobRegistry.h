@@ -88,6 +88,7 @@ private:
     bthread::ConditionVariable m_changed;
     std::function<JobTimePoint()> m_clockNow;
     const std::size_t m_maxAdmittedJobs;
+    const std::chrono::milliseconds m_resultRetention;
     JobTable m_table;
     JobResultStore& m_store;
 };

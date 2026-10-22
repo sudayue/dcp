@@ -896,7 +896,7 @@ TEST_F(PluginInvocationRpcTest, RegistrationRejectsInvalidAdvertisementsBeforeUp
     protocol::v13::WriteInstanceAdvertisement(
         {GenerateUuidV4(), "192.0.2.2:9200", "登记测试", test::EnableAllOperations(m_descriptor)}, &valid
     );
-    const auto initialCount = m_plugins.InstanceAdvertisements().size();
+    const auto initialCount = m_plugins.InstanceAdvertisements()->size();
     const std::vector<std::function<void(common::v13::PluginInstanceAdvertisement&)>> changes{
         [](auto& request) { request.clear_plugin(); }, [](auto& request) { request.set_instance_id("invalid"); },
         [](auto& request) { request.set_endpoint("invalid"); },
@@ -909,18 +909,18 @@ TEST_F(PluginInvocationRpcTest, RegistrationRejectsInvalidAdvertisementsBeforeUp
         common::v13::RegisterPluginResponse response;
         service.RegisterPlugin(nullptr, &request, &response, nullptr);
         EXPECT_FALSE(response.success());
-        EXPECT_EQ(m_plugins.InstanceAdvertisements().size(), initialCount);
+        EXPECT_EQ(m_plugins.InstanceAdvertisements()->size(), initialCount);
     }
     service.SetAllowedEndpointHosts({"192.0.2.1"});
     common::v13::RegisterPluginResponse denied;
     service.RegisterPlugin(nullptr, &valid, &denied, nullptr);
     EXPECT_FALSE(denied.success());
-    EXPECT_EQ(m_plugins.InstanceAdvertisements().size(), initialCount);
+    EXPECT_EQ(m_plugins.InstanceAdvertisements()->size(), initialCount);
     service.SetAllowedEndpointHosts({});
     common::v13::RegisterPluginResponse accepted;
     service.RegisterPlugin(nullptr, &valid, &accepted, nullptr);
     EXPECT_TRUE(accepted.success()) << accepted.message();
-    EXPECT_EQ(m_plugins.InstanceAdvertisements().size(), initialCount + 1);
+    EXPECT_EQ(m_plugins.InstanceAdvertisements()->size(), initialCount + 1);
 }
 }  // namespace
 }  // namespace dcp

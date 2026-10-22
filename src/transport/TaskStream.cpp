@@ -8,9 +8,11 @@
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include <brpc/callback.h>
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <brpc/stream.h>
@@ -18,6 +20,8 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 #include <butil/iobuf.h>
+#include <butil/strings/string_util.h>
+#include <butil/time.h>
 
 #include "ExecutionCodec.h"
 #include "infra/identity/Uuid.h"
@@ -40,12 +44,37 @@ constexpr std::int64_t kDeadlinePollMs = 20;
 // 只保留失败/确认的通信尾部，不延长执行期限；重复取消不能重建尾部。
 constexpr auto kFailureDrainGrace = std::chrono::milliseconds(50);
 
+void AppendFrame(const Frame& frame, butil::IOBuf& packet)
+{
+    if (frame.ByteSizeLong() > kMaxControlBytes) {
+        throw std::invalid_argument("流控制帧超过元数据上限");
+    }
+    butil::IOBufAsZeroCopyOutputStream output(&packet);
+    if (!frame.SerializeToZeroCopyStream(&output)) {
+        throw std::runtime_error("流控制帧序列化失败");
+    }
+}
+butil::IOBuf ControlPacket(const Frame& frame)
+{
+    butil::IOBuf packet;
+    packet.append(&kControlTag, 1);
+    AppendFrame(frame, packet);
+    return packet;
+}
+bool ReadControlFrame(const butil::IOBuf& packet, Frame& frame)
+{
+    // IOBuf 副本共享底层块，只移除本地视图中的类型字节，不改动待转发的原帧。
+    auto body = packet;
+    body.pop_front(1);
+    butil::IOBufAsZeroCopyInputStream input(body);
+    return frame.ParseFromZeroCopyStream(&input);
+}
 void WriteInputHeader(brpc::Controller& controller, std::size_t size)
 {
     Frame header;
     header.mutable_input()->set_length(size);
     controller.request_attachment().clear();
-    controller.request_attachment().append(header.SerializeAsString());
+    AppendFrame(header, controller.request_attachment());
 }
 void Deliver(TaskDone done, TaskOutcome outcome) noexcept
 {
@@ -79,10 +108,9 @@ bool IsResultAcknowledgement(const butil::IOBuf& packet)
     if (tag != kControlTag) {
         return false;
     }
-    const auto bytes = packet.to_string();
     Frame confirmation;
-    return confirmation.ParseFromArray(bytes.data() + 1, static_cast<int>(bytes.size() - 1)) &&
-           confirmation.has_result_received() && confirmation.result_received();
+    return ReadControlFrame(packet, confirmation) && confirmation.has_result_received() &&
+           confirmation.result_received();
 }
 void ValidateRequest(const TaskStreamRequest& request, Clock::time_point now)
 {
@@ -233,10 +261,15 @@ private:
 };
 TaskReport Metadata(const TaskOutcome& outcome)
 {
+    std::string message;
+    if (outcome.message.size() > protocol::v13::kMaxMessageBytes) {
+        butil::TruncateUTF8ToByteSize(outcome.message, protocol::v13::kMaxMessageBytes, &message);
+    } else {
+        message = outcome.message;
+    }
     if (const auto* success = std::get_if<TaskSuccess>(&outcome.value)) {
         return {
-            TaskDelivered{success->resultEncoding, success->result.ByteSize(), success->receipt},
-            outcome.message.substr(0, protocol::v13::kMaxMessageBytes)
+            TaskDelivered{success->resultEncoding, success->result.ByteSize(), success->receipt}, std::move(message)
         };
     }
     const auto& failure = std::get<ExecutionFailure>(outcome.value);
@@ -245,18 +278,13 @@ TaskReport Metadata(const TaskOutcome& outcome)
             failure.code, failure.diagnostics.substr(0, protocol::v13::kMaxDiagnosticBytes), failure.externalCode,
             failure.fact
         ),
-        outcome.message.substr(0, protocol::v13::kMaxMessageBytes)
+        std::move(message)
     };
 }
 timespec WallDeadline(Clock::time_point deadline)
 {
     const auto remaining = std::max(deadline - Clock::now(), Clock::duration::zero());
-    const auto due = std::chrono::system_clock::now() + remaining;
-    const auto seconds = std::chrono::time_point_cast<std::chrono::seconds>(due);
-    return {
-        static_cast<time_t>(seconds.time_since_epoch().count()),
-        static_cast<long>(std::chrono::duration_cast<std::chrono::nanoseconds>(due - seconds).count())
-    };
+    return butil::nanoseconds_from_now(std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count());
 }
 }  // namespace
 
@@ -669,18 +697,10 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         }
         return false;
     }
-    butil::IOBuf Packet(const Frame& frame) const
+    bool WriteControl(const Frame& frame, bool completeResult = false)
     {
-        const auto bytes = frame.SerializeAsString();
-        if (bytes.size() > kMaxControlBytes) {
-            throw std::invalid_argument("流控制帧超过元数据上限");
-        }
-        butil::IOBuf packet;
-        packet.append(&kControlTag, 1);
-        packet.append(bytes);
-        return packet;
+        return Write(ControlPacket(frame), completeResult);
     }
-    bool WriteControl(const Frame& frame, bool completeResult = false) { return Write(Packet(frame), completeResult); }
 
     void DeliverCompletion(const TaskStreamSourceCallbacks* callbacks, TaskOutcome outcome)
     {
@@ -711,11 +731,6 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
     void FinishReceived(TaskReport report, TaskOutcome outcome)
     {
         CallbackTail tail(*this);
-        bool claimed;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            claimed = std::get<ClientCall>(call).Complete();
-        }
         ObserveReceived(std::move(report));
         try {
             Frame acknowledged;
@@ -724,9 +739,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         } catch (...) {
             ERRLOG("完整结果接管确认发送异常，仍交付已提交结果");
         }
-        if (claimed) {
-            DeliverCompletion(tail.Source(), std::move(outcome));
-        }
+        DeliverCompletion(tail.Source(), std::move(outcome));
         Close();
     }
     void CompleteHandshakeFailure(
@@ -817,7 +830,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 const auto report = Metadata(failure);
                 protocol::v13::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
                 ObserveResult(report);
-                if (brpc::StreamWrite(streamId.load(), Packet(frame)) == 0 && confirmTimeout) {
+                if (brpc::StreamWrite(streamId.load(), ControlPacket(frame)) == 0 && confirmTimeout) {
                     return;
                 }
             } catch (...) {
@@ -868,7 +881,9 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         }
         auto started = (source && source->receiveResult)
                            ? source->receiveResult(encoding, bodySize)
-                           : payload::PayloadReceiver::Begin(bodySize, receiveLimit, *state->options.files);
+                           : payload::PayloadReceiver::Begin(
+                                 bodySize, receiveLimit, *state->options.files, state->options.memoryBudget
+                             );
         if (const auto* failure = std::get_if<storage::FileFailure>(&started)) {
             const auto code = failure->code == storage::FileCode::kCapacity ? ExecutionCode::kUnavailable
                                                                             : ExecutionCode::kExecutionFailed;
@@ -939,6 +954,13 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
     }
     void Queue(payload::Payload source, std::optional<Frame> terminal = std::nullopt)
     {
+        if (source.IsMemory()) {
+            if (auto failure = source.MakeHot(state->options.memoryBudget)) {
+                if (!state->options.files || source.Spill(*state->options.files)) {
+                    throw std::runtime_error(failure->message);
+                }
+            }
+        }
         auto output = std::make_shared<Outgoing>();
         output->state = state;
         output->payload = std::move(source);
@@ -1003,22 +1025,47 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                     throw std::runtime_error("发送结果头失败");
                 }
             }
-            std::vector<char> buffer(std::min(payload::kChunkBytes, output->payload.ByteSize()));
+            const auto bufferSize =
+                output->payload.IsMemory() ? 0 : std::min(payload::kChunkBytes, output->payload.ByteSize());
+            auto bufferMemory =
+                bufferSize != 0 && state->options.memoryBudget
+                    ? state->options.memoryBudget->TryAcquire(bufferSize, memory::MemoryPriority::kCritical)
+                    : std::optional<memory::MemoryLease>{};
+            if (bufferSize != 0 && state->options.memoryBudget && !bufferMemory) {
+                throw std::runtime_error("流发送缓冲的进程内存预算不足");
+            }
+            std::vector<char> buffer(bufferSize);
             std::size_t offset = 0;
             while (offset < output->payload.ByteSize()) {
-                const auto length = std::min(buffer.size(), output->payload.ByteSize() - offset);
-                std::size_t received = 0;
-                std::string error;
-                if (!output->payload.Read(offset, buffer.data(), length, received, error) || received != length) {
-                    throw std::runtime_error("读取发送载荷失败：" + error);
+                const auto length = std::min(payload::kChunkBytes, output->payload.ByteSize() - offset);
+                std::string_view bytes;
+                if (output->payload.IsMemory()) {
+                    // Outgoing 保持正文，下面将其直接借给 IOBuf，不建立第二份正文缓冲。
+                    bytes = std::string_view(output->payload.MemoryBytes()).substr(offset, length);
+                } else {
+                    std::size_t received = 0;
+                    std::string error;
+                    if (!output->payload.Read(offset, buffer.data(), length, received, error) || received != length) {
+                        throw std::runtime_error("读取发送载荷失败：" + error);
+                    }
+                    bytes = std::string_view(buffer.data(), received);
                 }
                 butil::IOBuf packet;
                 packet.append(&kDataTag, 1);
-                packet.append(buffer.data(), received);
+                if (output->payload.IsMemory()) {
+                    // 最后一个库内 IOBuf 释放后才释放原文及租约；仅捕获发送源，不反向拥有 Session。
+                    if (packet.append_user_data(const_cast<char*>(bytes.data()), bytes.size(), [owner = output](void*) {
+                            static_cast<void>(owner);
+                        }) != 0) {
+                        throw std::runtime_error("建立零复制发送块失败");
+                    }
+                } else {
+                    packet.append(bytes.data(), bytes.size());
+                }
                 if (!Write(packet)) {
                     throw std::runtime_error("发送载荷块失败");
                 }
-                offset += received;
+                offset += bytes.size();
             }
             const auto& terminal = output->terminal;
             if (terminal) {
@@ -1088,25 +1135,32 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             if (packet.size() - 1 > payload::kChunkBytes) {
                 throw std::invalid_argument("流正文块超过上限");
             }
-            std::string bytes(packet.size() - 1, '\0');
-            packet.copy_to(bytes.data(), bytes.size(), 1);
             std::lock_guard<std::mutex> lock(mutex);
             auto* receiving = CurrentReceiving();
             if (!receiving || IsClosing()) {
                 throw std::invalid_argument("流正文没有有效载荷头或已经结束");
             }
-            if (auto failure = receiving->receiver.Write(bytes)) {
-                throw std::runtime_error(failure->message);
+            // packet 在同步 Write 返回前保持有效；本地视图去掉类型字节后直接消费原分块。
+            auto body = packet;
+            body.pop_front(1);
+            if (body.empty()) {
+                if (auto failure = receiving->receiver.Write({})) {
+                    throw std::runtime_error(failure->message);
+                }
+            }
+            for (std::size_t index = 0; index < body.backing_block_num(); ++index) {
+                const auto block = body.backing_block(index);
+                if (auto failure = receiving->receiver.Write(std::string_view(block.data(), block.size()))) {
+                    throw std::runtime_error(failure->message);
+                }
             }
             return;
         }
         if (tag != kControlTag || packet.size() - 1 > kMaxControlBytes) {
             throw std::invalid_argument("流控制帧类型或长度非法");
         }
-        std::string bytes(packet.size() - 1, '\0');
-        packet.copy_to(bytes.data(), bytes.size(), 1);
         Frame frame;
-        if (!frame.ParseFromString(bytes)) {
+        if (!ReadControlFrame(packet, frame)) {
             throw std::invalid_argument("流控制帧的版本或调用关联不匹配");
         }
         if (IsClient() && frame.has_result()) {
@@ -1188,6 +1242,12 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             auto metadata = std::get<TaskReport>(std::move(decoded));
             if (!metadata.IsSucceeded()) {
                 TaskOutcome outcome{std::get<ExecutionFailure>(metadata.value), metadata.message};
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (!std::get<ClientCall>(call).Complete()) {
+                        return;
+                    }
+                }
                 FinishReceived(std::move(metadata), std::move(outcome));
                 return;
             }
@@ -1195,18 +1255,24 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             if (!selectedInstance.empty() && receipt.pluginInstanceId != selectedInstance) {
                 throw std::invalid_argument("流结果回执与冻结插件实例不匹配");
             }
-            std::optional<payload::Payload> result;
+            TaskOutcome outcome;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                result.emplace(FinishReceiving());
-                if (result->ByteSize() != std::get<TaskDelivered>(metadata.value).size) {
+                auto result = FinishReceiving();
+                if (result.ByteSize() != std::get<TaskDelivered>(metadata.value).size) {
                     throw std::invalid_argument("交付报告长度与完整接收正文不符");
                 }
+                outcome = {
+                    TaskSuccess{
+                        std::get<TaskDelivered>(metadata.value).encoding, std::move(result), std::move(receipt)
+                    },
+                    metadata.message
+                };
+                // 完整值与完成权同锁提交；取消先赢时不能再观察或确认被丢弃的结果。
+                if (!std::get<ClientCall>(call).Complete()) {
+                    return;
+                }
             }
-            TaskOutcome outcome{
-                TaskSuccess{std::get<TaskDelivered>(metadata.value).encoding, std::move(*result), std::move(receipt)},
-                metadata.message
-            };
             FinishReceived(std::move(metadata), std::move(outcome));
             return;
         }
@@ -1562,7 +1628,8 @@ std::optional<std::size_t> TaskStream::ReadInputSize(
 {
     const auto& attachment = controller.request_attachment();
     Frame header;
-    if (attachment.empty() || attachment.size() > kMaxControlBytes || !header.ParseFromString(attachment.to_string()) ||
+    butil::IOBufAsZeroCopyInputStream input(attachment);
+    if (attachment.empty() || attachment.size() > kMaxControlBytes || !header.ParseFromZeroCopyStream(&input) ||
         !header.has_input() || header.input().length() > maxInputSize ||
         header.input().length() > std::numeric_limits<std::size_t>::max()) {
         error = "建流请求缺少合法输入头或正文长度超过接收上限";
@@ -1604,23 +1671,6 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
     std::shared_ptr<Handshake> handshake, payload::Payload input, TaskStreamSourceCallbacks callbacks
 )
 {
-    struct Completion final : google::protobuf::Closure
-    {
-        explicit Completion(std::shared_ptr<Handshake> handshake)
-            : handshake(std::move(handshake))
-        {
-        }
-        void Run() override
-        {
-            std::unique_ptr<Completion> self(this);
-            try {
-                handshake->Finish();
-            } catch (...) {
-                handshake->session->FailHandshake("任务流握手回调发生异常");
-            }
-        }
-        std::shared_ptr<Handshake> handshake;
-    };
     auto failureComplete = callbacks.complete;
     try {
         auto contractValue = handshake->contract.Copy();
@@ -1671,7 +1721,22 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
             std::get<Session::Impl::ClientCall>(handshake->session->m_impl->call)
                 .RegisterHandshake(handshake->controller.call_id());
         }
-        auto completion = std::make_unique<Completion>(handshake);
+        std::unique_ptr<google::protobuf::Closure> completion(brpc::NewCallback<std::shared_ptr<Handshake>>(
+            // NewCallback 在函数返回后自释放；所有异常必须在边界隔离，确保回调及握手尾部归还。
+            // NOLINTNEXTLINE(performance-unnecessary-value-param): NewCallback 要求按值接收绑定参数。
+            [](std::shared_ptr<Handshake> pending) noexcept {
+                try {
+                    pending->Finish();
+                } catch (...) {
+                    try {
+                        pending->session->FailHandshake("任务流握手回调发生异常");
+                    } catch (...) {
+                        ERRLOG("任务流握手异常收尾失败，仍释放握手回调");
+                    }
+                }
+            },
+            handshake
+        ));
         auto session = handshake->session;
         // 发起者与完成闭包共同覆盖可能立即执行的 RPC 及其回调尾部。
         handshake->channel->CallMethod(
@@ -1796,7 +1861,7 @@ bool TaskStream::WaitDrained(std::chrono::milliseconds timeout)
     const auto deadline = Clock::now() + timeout;
     std::unique_lock<bthread::Mutex> lock(m_state->mutex);
     while (!m_state->sessions.empty() || !m_state->handshakes.empty() || m_state->workers != 0 ||
-           m_state->callbackTails != 0) {
+           m_state->callbackTails != 0 || m_state->outgoingSize != 0) {
         if (Clock::now() >= deadline) {
             return false;
         }
@@ -2192,8 +2257,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
             throw std::invalid_argument("控制帧标记或长度无效");
         }
         Frame frame;
-        auto bytes = packet.to_string();
-        if (!frame.ParseFromArray(bytes.data() + 1, static_cast<int>(bytes.size() - 1))) {
+        if (!ReadControlFrame(packet, frame)) {
             throw std::invalid_argument("控制帧版本或关联不匹配");
         }
         if (side == Side::kUpstream) {
@@ -2351,9 +2415,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
                 frame.Clear();
                 protocol::v13::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
             }
-            butil::IOBuf packet;
-            packet.append(&kControlTag, 1);
-            packet.append(frame.SerializeAsString());
+            const auto packet = ControlPacket(frame);
             if (Forward(Side::kDownstream, packet, &report)) {
                 return;
             }
@@ -2535,9 +2597,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
                             {ExecutionFailure{code, {}, std::nullopt, ExecutionFact::kMayContinue}, message},
                             frame.mutable_outcome()
                         );
-                        butil::IOBuf packet;
-                        packet.append(&kControlTag, 1);
-                        packet.append(frame.SerializeAsString());
+                        const auto packet = ControlPacket(frame);
                         // 非阻塞写入与状态提交同锁，分类回调返回后的 Close 不能抢在停止事实之前。
                         stoppingSent = brpc::StreamWrite(upstream.stream, packet) == 0;
                     } catch (...) {
@@ -2610,9 +2670,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
             try {
                 Frame frame;
                 protocol::v13::WriteTaskReport(contract.Request().requestId, failure, frame.mutable_outcome());
-                butil::IOBuf packet;
-                packet.append(&kControlTag, 1);
-                packet.append(frame.SerializeAsString());
+                const auto packet = ControlPacket(frame);
                 sent = brpc::StreamWrite(responseStream, packet) == 0;
             } catch (...) {
                 ERRLOG("中转失败事实回传异常，仍关闭并排空");

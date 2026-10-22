@@ -3,12 +3,13 @@
  */
 #include "NodeExecutionService.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
-#include <ctime>
 #include <deque>
 #include <exception>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -19,7 +20,7 @@
 
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
-#include <nlohmann/json.hpp>
+#include <butil/time.h>
 
 #include "ExecutionAdmission.h"
 #include "ExecutionTypes.h"
@@ -31,21 +32,6 @@
 namespace dcp {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
-
-namespace {
-timespec WallDeadline(node_execution::TimePoint deadline)
-{
-    const auto remaining =
-        std::max(deadline - node_execution::TimePoint::clock::now(), node_execution::TimePoint::duration::zero());
-    const auto due = std::chrono::system_clock::now() + remaining;
-    const auto seconds = std::chrono::time_point_cast<std::chrono::seconds>(due);
-    return {
-        static_cast<time_t>(seconds.time_since_epoch().count()),
-        static_cast<long>(std::chrono::duration_cast<std::chrono::nanoseconds>(due - seconds).count())
-    };
-}
-
-}  // namespace
 
 struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
 {
@@ -133,7 +119,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                    std::all_of(tasks.begin(), tasks.end(), [](const auto& entry) { return entry.second.IsDrained(); });
         };
         while (!isClean()) {
-            if (node_execution::TimePoint::clock::now() >= deadline) {
+            const auto now = node_execution::TimePoint::clock::now();
+            if (now >= deadline) {
                 if (!stopFailureLogged) {
                     for (const auto& [id, record] : tasks) {
                         static_cast<void>(id);
@@ -143,7 +130,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 }
                 return false;
             }
-            condition.wait_until(lock, WallDeadline(deadline));
+            const auto remainingNs = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count();
+            condition.wait_until(lock, butil::nanoseconds_from_now(remainingNs));
         }
         monitorStopped = true;
         condition.notify_all();
@@ -151,6 +139,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         JoinObservers();
         lock.lock();
         observations.clear();
+        waitingActivities.clear();
         observingPlugins.clear();
         admission.FinishStop();
         return true;
@@ -174,6 +163,12 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         node_execution::PluginTarget target;
         node_execution::TimePoint authorizationDeadline;
         std::size_t activityLimit;
+    };
+    struct ActivityCandidate
+    {
+        std::uint64_t ticket;
+        std::shared_ptr<const AcceptedTask> binding;
+        bool eligible = false;
     };
     struct LocalTask
     {
@@ -320,7 +315,12 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         }
         bool IsDrained() const { return m_phase == execution_contract::ExecutionPhase::kDrained && m_transportDrained; }
         const std::optional<execution_contract::ExecutionActivityState>& Activity() const { return m_activity; }
-        std::uint64_t ActivityTicket() const { return m_activityTicket; }
+        bool IsWaitingForActivity(std::uint64_t ticket) const
+        {
+            return m_activity && m_activity->phase == execution_contract::ExecutionActivityPhase::kWaiting &&
+                   m_activityTicket == ticket;
+        }
+        ActivityCandidate CaptureActivity() const { return {m_activityTicket, m_binding}; }
         std::size_t ActivityLimit() const { return m_binding->activityLimit; }
         void WaitForActivity(std::uint64_t sequence, std::uint64_t ticket)
         {
@@ -505,43 +505,89 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         record.ReleaseActivity(activity->sequence);
     }
 
-    // 在可运行候选中按申请顺序授予；某实例满额不能挡住其他实例。
+    // 仅遍历等待索引，按申请顺序授予；控制端口在锁外读取，目录按账本 -> 目录的单向锁序复核。
     void GrantActivities()
     {
+        std::vector<ActivityCandidate> candidates;
+        {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            candidates.reserve(waitingActivities.size());
+            for (auto waiting = waitingActivities.begin(); waiting != waitingActivities.end();) {
+                const auto found = tasks.find(waiting->second);
+                if (found == tasks.end() || !found->second.IsWaitingForActivity(waiting->first)) {
+                    waiting = waitingActivities.erase(waiting);
+                    continue;
+                }
+                candidates.push_back(found->second.CaptureActivity());
+                ++waiting;
+            }
+        }
+        if (candidates.empty()) {
+            return;
+        }
+        const auto currentControl = controlInstanceId ? controlInstanceId() : std::string{};
+        for (auto& candidate : candidates) {
+            const auto& binding = *candidate.binding;
+            candidate.eligible = binding.assignment.binding.controlInstanceId == currentControl &&
+                                 plugins.IsCurrent({binding.target.rpcEndpoint, binding.target.instanceId});
+        }
+
+        std::lock_guard<bthread::Mutex> lock(mutex);
         const auto now = node_execution::TimePoint::clock::now();
-        // 满额时也要收口已过期或关闭的等待申请；它们没有活动额度可保留。
-        for (auto& [taskId, record] : tasks) {
-            static_cast<void>(taskId);
-            if (record.IsClosed() || now >= record.Deadline() || admission.State() != NodeExecutionState::kRunning) {
+        for (const auto& candidate : candidates) {
+            const auto waiting = waitingActivities.find(candidate.ticket);
+            if (waiting == waitingActivities.end()) {
+                continue;
+            }
+            const auto found = tasks.find(candidate.binding->assignment.binding.taskId);
+            if (found == tasks.end() || !found->second.IsWaitingForActivity(candidate.ticket)) {
+                waitingActivities.erase(waiting);
+                continue;
+            }
+            auto& record = found->second;
+            // 锁外检查后复核同一申请；取消/期限只撤销 Waiting，不回收已授予的额度。
+            if (!candidate.eligible || record.ControlRetired() || record.IsClosed() || now >= record.Deadline() ||
+                admission.State() != NodeExecutionState::kRunning) {
                 record.WithdrawWaitingActivity();
+                waitingActivities.erase(waiting);
+                continue;
             }
-        }
-        while (activeExecutions < limits.maxActiveExecutions) {
-            LocalTask* selected = nullptr;
-            for (auto& [taskId, record] : tasks) {
-                static_cast<void>(taskId);
-                const auto& activity = record.Activity();
-                if (!activity || activity->phase != execution_contract::ExecutionActivityPhase::kWaiting) {
-                    continue;
-                }
-                const auto instance = activeByInstance.find(record.Target().instanceId);
-                const auto instanceActive = instance == activeByInstance.end() ? 0 : instance->second;
-                if (instanceActive >= record.ActivityLimit()) {
-                    continue;
-                }
-                if (!selected || record.ActivityTicket() < selected->ActivityTicket()) {
-                    selected = &record;
-                }
+            const auto instance = activeByInstance.find(record.Target().instanceId);
+            const auto instanceActive = instance == activeByInstance.end() ? 0 : instance->second;
+            if (activeExecutions >= limits.maxActiveExecutions || instanceActive >= record.ActivityLimit()) {
+                continue;
             }
-            if (!selected) {
-                return;
+            // 节点/实例额度仍在本锁下可用；目录复核作为授予线性化点，防止锁外采样后换代。
+            // 目录不回调账本；所有目录通知在释放目录锁后交付，不能引入反向锁序。
+            const bool currentPlugin = plugins.IsCurrent({record.Target().rpcEndpoint, record.Target().instanceId});
+            // 目录查询可能等待其他目录操作；返回后不能沿用整批候选开始时的期限采样。
+            if (!currentPlugin || node_execution::TimePoint::clock::now() >= record.Deadline()) {
+                record.WithdrawWaitingActivity();
+                waitingActivities.erase(waiting);
+                continue;
             }
-            // 可能分配的实例计数节点先建立，随后状态及两层计数在同一锁内无异常提交。
-            auto& instanceActive = activeByInstance.try_emplace(selected->Target().instanceId, 0).first->second;
-            ++instanceActive;
+            // 分配先于无异常提交；实例满额只跳过本候选，不挡住其他实例。
+            auto& acquiring = activeByInstance.try_emplace(record.Target().instanceId, 0).first->second;
+            ++acquiring;
             ++activeExecutions;
-            selected->GrantActivity();
+            record.GrantActivity();
+            waitingActivities.erase(waiting);
         }
+        condition.notify_all();
+    }
+
+    // 调用方持有账本锁；锁外调度期间原申请可能释放、换序号或随已排空任务回收。
+    execution_contract::ExecutionActivityState ReadActivity(const execution_contract::ExecutionActivityRequest& request
+    ) const
+    {
+        const auto found = tasks.find(request.execution.taskId);
+        if (found != tasks.end() && found->second.Target().instanceId == request.execution.pluginInstanceId) {
+            const auto& activity = found->second.Activity();
+            if (activity && activity->sequence == request.sequence) {
+                return *activity;
+            }
+        }
+        return {request.sequence, execution_contract::ExecutionActivityPhase::kReleased};
     }
 
     enum class ActivityAction
@@ -566,7 +612,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             request.execution.nodeInstanceId.empty()) {
             return failure(ExecutionCode::kInvalidArgument, "活动许可缺少准确任务引用或有效序号");
         }
-        std::lock_guard<bthread::Mutex> lock(mutex);
+        std::unique_lock<bthread::Mutex> lock(mutex);
         if (request.execution.nodeInstanceId != nodeInstanceId) {
             return failure(ExecutionCode::kInstanceMismatch, "活动许可的节点代次不匹配");
         }
@@ -591,8 +637,13 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             if (!activity || request.sequence != activity->sequence) {
                 return failure(ExecutionCode::kNotFound, "活动许可序号尚未建立");
             }
+            if (activity->phase != ExecutionActivityPhase::kWaiting) {
+                return *activity;
+            }
+            lock.unlock();
             GrantActivities();
-            return *activity;
+            lock.lock();
+            return ReadActivity(request);
         }
         const auto previousSequence = activity ? activity->sequence : 0;
         const bool isNext =
@@ -608,9 +659,11 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 // 释放先于申请到达时留下墓碑，迟到申请只能观察 Released。
                 record.ReleaseActivity(request.sequence);
             }
-            GrantActivities();
             condition.notify_all();
-            return *record.Activity();
+            lock.unlock();
+            GrantActivities();
+            lock.lock();
+            return ReadActivity(request);
         }
         if (admission.State() != NodeExecutionState::kRunning || record.IsClosed()) {
             return failure(ExecutionCode::kStopping, "活动许可所属执行已经关闭");
@@ -623,10 +676,16 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             if (activityTicket == std::numeric_limits<std::uint64_t>::max()) {
                 return failure(ExecutionCode::kUnavailable, "活动许可申请顺序已耗尽");
             }
-            record.WaitForActivity(request.sequence, ++activityTicket);
+            // 索引分配先成功，再发布同一序号和票号；失败不会留下无索引的等待状态。
+            const auto nextTicket = activityTicket + 1;
+            waitingActivities.emplace(nextTicket, request.execution.taskId);
+            activityTicket = nextTicket;
+            record.WaitForActivity(request.sequence, nextTicket);
         }
+        lock.unlock();
         GrantActivities();
-        return *record.Activity();
+        lock.lock();
+        return ReadActivity(request);
     }
 
     bool CancelTask(const std::string& taskId, ExecutionCode reason, bool onlyBeforeAuthorization = false)
@@ -947,9 +1006,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             if (monitorStopped) {
                 return;
             }
-            condition.wait_until(
-                lock, WallDeadline(node_execution::TimePoint::clock::now() + std::chrono::milliseconds(10))
-            );
+            condition.wait_for(lock, 10000);
         }
     }
     std::string nodeInstanceId;
@@ -964,6 +1021,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     NodeExecutionOptions limits;
     std::size_t activeExecutions = 0;
     std::uint64_t activityTicket = 0;
+    std::map<std::uint64_t, std::string> waitingActivities;
     std::unordered_map<std::string, std::size_t> activeByInstance;
     ExecutionQueryPort query;
     ExecutionCancelPort cancel;
@@ -1092,10 +1150,6 @@ std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecut
         }
         auto reservation = std::make_shared<PluginReservation>(std::move(*reserved));
         const auto& target = reservation->Target();
-        const auto& enabled = target.operation;
-        if (enabled.operation.name != metadata.selection.operation || target.release != metadata.selection.release) {
-            return reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行操作或调用封装非法"));
-        }
         if (metadata.binding.nodeInstanceId != nodeInstanceId ||
             metadata.binding.pluginInstanceId != target.instanceId || !controlInstanceId ||
             metadata.binding.controlInstanceId != controlInstanceId()) {

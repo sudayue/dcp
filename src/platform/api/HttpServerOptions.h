@@ -3,9 +3,13 @@
 
 #include <chrono>
 #include <cstddef>
+#include <memory>
 #include <string>
 
 namespace dcp {
+namespace memory {
+class MemoryBudget;
+}
 /// 北向 HTTP 请求正文的硬上限；不限制响应正文或内部 RPC 消息，单位字节。
 inline constexpr std::size_t kMaxHttpInputBytes = 4 * 1024 * 1024;
 
@@ -16,13 +20,14 @@ inline constexpr std::size_t kMaxHttpInputBytes = 4 * 1024 * 1024;
  */
 struct HttpServerOptions
 {
+    std::shared_ptr<memory::MemoryBudget> memoryBudget;
     /// Plugins、Metrics 各入口组的应用接纳上限；同步调用等待期间继续占 Plugins 许可。
     std::size_t maxConcurrency = 32;
     /// 监听地址；默认绑定全部网卡，隔离部署建议 127.0.0.1 配合反向代理/防火墙
     std::string listenAddress = "0.0.0.0";
     /// 单请求正文上限，不得超过 4 MiB；已知长度在头阶段检查，chunked 按累计长度检查。
     std::size_t payloadMaxLength = kMaxHttpInputBytes;
-    /// 接收预留与拥有型请求/结果正文共用的逻辑字节预算；结果预留保持至 socket 队列释放正文。
+    /// 接收预留与仍持有请求正文的局部逻辑字节预算；结果发送只从统一进程预算取得保护空间。
     std::size_t maxBufferedPayloadSize = 256 * 1024 * 1024;
     /// 从请求头进入 DCP 回调起算的正文接收绝对期限，单位毫秒；持续收到数据不延长期限。
     std::chrono::milliseconds receiveTimeout{60000};

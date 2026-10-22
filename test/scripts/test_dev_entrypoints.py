@@ -3,6 +3,7 @@
 
 import os
 from pathlib import Path
+import gzip
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +20,14 @@ class DevEntryPointTest(unittest.TestCase):
         (self.root / "scripts/dev").mkdir(parents=True)
         for name in ("setup-host-env.sh", "run.sh"):
             shutil.copy2(ROOT / "scripts/dev" / name, self.root / "scripts/dev" / name)
+        # 本组只验证 shell 接线；内核边界由 test_resource_control 的真实专项验证。
+        runner = self.root / "scripts/deploy/resource_control.py"
+        runner.parent.mkdir()
+        runner.write_text('import os,pathlib,sys\n'
+                          'assert sys.argv[1] == "--run-configured"\nassert sys.argv[2] == "--"\n'
+                          'pathlib.Path(__file__).with_suffix(".called").touch()\n'
+                          'command=sys.argv[sys.argv.index("--")+1:]\n'
+                          'os.execvpe(command[0],command,os.environ)\n')
         self.environment = dict(os.environ, LD_LIBRARY_PATH="/existing-library")
 
     def configure(self, mode="debug"):
@@ -77,6 +86,7 @@ class DevEntryPointTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("配置=--config=" + str(config), result.stdout)
                 self.assertIn("目录=" + str(self.root / "runtime"), result.stdout)
+                self.assertTrue((self.root / "scripts/deploy/resource_control.called").exists())
         arguments = ["--model_dir=/external/package", "--plugin_db=/external/plugin.db",
                      "--instance_name=model01", "--listen_endpoint=127.0.0.1:8740",
                      "--advertise_endpoint=127.0.0.1:8740", "--platform_endpoint=127.0.0.1:8720"]
@@ -172,6 +182,75 @@ class DevEntryPointTest(unittest.TestCase):
         result = self.execute("bash", self.root / "scripts/dev/setup-host-env.sh")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(list(external.iterdir()), [external / "user.txt"])
+
+    def test_base_image_archive_reuses_atomic_publication_and_checks_before_build(self):
+        scripts = self.root / "docker/scripts"
+        scripts.mkdir(parents=True)
+        for name in ("build_base_image.sh", "package.sh"):
+            shutil.copy2(ROOT / "docker/scripts" / name, scripts / name)
+        for name in ("docker/Dockerfile.build-base", "conanfile.py", "conan/profiles/amd64",
+                     "conan/profiles/aarch64", "conan/recipes/brpc/all/conanfile.py"):
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch()
+        dependencies = self.root / "scripts/build/dependencies.py"
+        dependencies.parent.mkdir(parents=True)
+        dependencies.write_text('print("1.0.0")\n')
+        cache = self.root / ".cache/source/dcp_source_cache_v1.0.0_amd64_release.tgz"
+        cache.parent.mkdir(parents=True)
+        cache.touch()
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "uname").write_text('#!/bin/sh\nprintf "x86_64\\n"\n')
+        docker = tools / "docker"
+        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\n'
+                          'if [ "$1" = build ] && [ "${RACE_STAGE:-}" = build ]; then '
+                          'printf "foreign" > "$ARCHIVE_TARGET"; fi\n'
+                          'if [ "$1" = save ]; then\n'
+                          ' printf "image-content"\n'
+                          ' if [ "${RACE_STAGE:-}" = save ]; then printf "foreign" > "$ARCHIVE_TARGET"; fi\n'
+                          ' [ "${FAIL_STAGE:-}" != save ] || exit 7\n'
+                          'fi\n')
+        for program in (docker, tools / "uname"):
+            program.chmod(0o755)
+        calls = self.root / "docker-calls"
+        caller = self.root / "caller"
+        caller.mkdir()
+        environment = dict(self.environment, PATH=str(tools) + os.pathsep + os.environ["PATH"],
+                           DOCKER_CALLS=str(calls))
+
+        def run(*arguments, **extra):
+            return subprocess.run(["bash", str(scripts / "build_base_image.sh"), *arguments], cwd=caller,
+                                  env={**environment, **extra}, capture_output=True, text=True, timeout=5)
+
+        default = self.root / "docker/images/dcp-build-base-20.04-amd64.tar.gz"
+        default.parent.mkdir()
+        default.write_bytes(b"previous-complete-image")
+        rejected = run()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(default.read_bytes(), b"previous-complete-image")
+        self.assertFalse(calls.exists())
+        self.assertEqual(run("--output").returncode, 2)
+        output = caller / "exports/new-image.tar.gz"
+        failed = run("--output", "exports/new-image.tar.gz", FAIL_STAGE="save")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(output.parent.glob("*.pending.*")), [])
+        success = run("--tag", "custom-image", "--output", "exports/new-image.tar.gz")
+        self.assertEqual(success.returncode, 0, success.stderr)
+        with gzip.open(output, "rb") as archive:
+            self.assertEqual(archive.read(), b"image-content")
+        self.assertIn("save custom-image", calls.read_text())
+        for stage in ("build", "save"):
+            with self.subTest(race_stage=stage):
+                output.unlink()
+                calls.unlink()
+                competed = run("--output", str(output), RACE_STAGE=stage, ARCHIVE_TARGET=str(output))
+                self.assertNotEqual(competed.returncode, 0)
+                self.assertEqual(output.read_bytes(), b"foreign")
+                self.assertEqual(list(output.parent.glob("*.pending.*")), [])
+                if stage == "build":
+                    self.assertNotIn("save ", calls.read_text())
 
 
 if __name__ == "__main__":

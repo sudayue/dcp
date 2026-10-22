@@ -28,7 +28,7 @@ class PluginHostGeneration final
 {
 public:
     PluginHostGeneration(
-        const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
+        PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
     );
     ~PluginHostGeneration();
     PluginHostGeneration(const PluginHostGeneration&) = delete;
@@ -48,7 +48,7 @@ private:
         kSucceeded,
         kFailed
     };
-    const PluginProcessOptions& m_options;
+    PluginProcessOptions& m_options;
     const PluginCreator& m_creator;
     const std::string m_instanceId;
     std::shared_ptr<storage::FileStore> m_files;

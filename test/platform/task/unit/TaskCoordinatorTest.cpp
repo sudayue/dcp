@@ -155,7 +155,10 @@ protected:
     void ExecuteRoot(const std::string& id, RootInput call, execution_contract::ExecutionDone done)
     {
         payload::Payload input(std::move(call.inputData));
-        EXPECT_TRUE(m_tasks->TryExecuteRoot(id, input, {{}, test::ExecutionResultAdapter(std::move(done)), {}}));
+        TaskCoordinator::RootExecutionCallbacks callbacks;
+        callbacks.done = test::ExecutionResultAdapter(std::move(done));
+        const auto dispatched = m_tasks->TryExecuteRoot(id, input, std::move(callbacks));
+        EXPECT_TRUE(dispatched);
     }
     void InvokeChild(test::ChildInput invocation, TaskTimePoint deadline, execution_contract::ExecutionDone done)
     {
@@ -170,7 +173,7 @@ protected:
             metadata.caller.nodeInstanceId = binding.nodeInstanceId;
             metadata.controlInstanceId = binding.controlInstanceId;
         }
-        (*metadata.request.inputSize) = invocation.input.ByteSize();
+        metadata.request.inputSize = invocation.input.ByteSize();
         auto prepared = m_tasks->PrepareChildTask(std::move(metadata));
         if (auto* failure = std::get_if<TaskReport>(&prepared)) {
             done(
@@ -315,7 +318,9 @@ TEST_F(TaskCoordinatorTest, RootMetadataAdmissionRechecksInputLengthBeforeCreati
     // 不构造超大正文；任务边界必须使用调用方已拥有正文的准确长度。
     admission.inputSize = m_descriptor.publishedLimits.maxInputBytes + 1;
     const auto failure = m_tasks->AdmitRoot(id, admission);
-    ASSERT_TRUE(failure);
+    if (!failure.has_value()) {
+        FAIL() << "输入超限必须返回拒绝结果";
+    }
     EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kUnavailable);
     EXPECT_EQ(m_tasks->Snapshot().rootTrees, 0U);
     EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
@@ -1047,6 +1052,23 @@ TEST_F(TaskCoordinatorTest, RootCompletionRetainsRecordsUntilExecutionAndCallbac
     EXPECT_EQ(m_tasks->Snapshot().rootTrees, 0U);
     EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
     EXPECT_TRUE(m_tasks->WaitDrained(0ms));
+}
+
+TEST_F(TaskCoordinatorTest, MaximumDrainDeadlineWaitsForActualExitAndReleasesOnNotification)
+{
+    StartRoot();
+    const auto taskId = IssuedScope(0);
+    m_tasks->FinishRoot(m_issued[0].invocation.assignment.binding.rootTaskId);
+    m_issued[0].done(test::Succeeded("完成"));
+    auto drained = std::async(std::launch::async, [this] { return m_tasks->WaitDrainedUntil(TaskTimePoint::max()); });
+    EXPECT_EQ(drained.wait_for(10ms), std::future_status::timeout);
+    EXPECT_TRUE(
+        m_tasks->ReportExecutionState({taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, m_nodeId)
+    );
+    EXPECT_EQ(drained.wait_for(10ms), std::future_status::timeout);
+    m_issued[0].done = {};
+    EXPECT_EQ(drained.wait_for(1s), std::future_status::ready);
+    EXPECT_TRUE(drained.get());
 }
 
 TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBothExitFacts)

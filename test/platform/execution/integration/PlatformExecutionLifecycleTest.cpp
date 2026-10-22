@@ -211,6 +211,8 @@ protected:
     PlatformOptions Options(const std::string& endpoint = "", const std::string& controlEndpoint = "") const
     {
         PlatformOptions options;
+        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
         options.role = PlatformRole::kExecution;
         options.controlEndpoint = controlEndpoint.empty()
                                       ? "127.0.0.1:" + std::to_string(m_masterServer.listen_address().port)
@@ -267,15 +269,15 @@ public:
         , m_barrier(std::move(barrier))
     {
     }
-    plugin::ExecutorOutcome
-    Execute(const execution_contract::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
+    plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
+        override
     {
         ++m_barrier->calls;
         std::unique_lock<std::mutex> lock(m_barrier->mutex);
         m_barrier->entered = true;
         m_barrier->changed.notify_all();
         m_barrier->changed.wait(lock, [this] { return m_barrier->released; });
-        return plugin::ExecutorOutcome::Succeeded(request.inputData);
+        return plugin::ExecutorOutcome::Succeeded(request.Input());
     }
 
 private:
@@ -323,6 +325,8 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     ASSERT_TRUE(app.Start());
     auto barrier = std::make_shared<ExecutionBarrier>();
     plugin::PluginProcessOptions process;
+    process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    process.managedMemoryBytes = 1024ULL * 1024 * 1024;
     process.listenEndpoint = FreeWorkerEndpoint();
     process.advertiseEndpoint = process.listenEndpoint;
     process.platformEndpoint = options.rpcEndpoint;
@@ -568,6 +572,8 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
     auto barrier = std::make_shared<ExecutionBarrier>();
     barrier->Release();
     plugin::PluginProcessOptions process;
+    process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    process.managedMemoryBytes = 1024ULL * 1024 * 1024;
     process.listenEndpoint = FreeWorkerEndpoint();
     process.advertiseEndpoint = process.listenEndpoint;
     process.platformEndpoint = options.rpcEndpoint;

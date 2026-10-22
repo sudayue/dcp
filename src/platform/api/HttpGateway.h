@@ -37,6 +37,7 @@ struct HttpGatewayQueries
     std::function<NodeTaskDeliverySnapshot()> delivery;
     std::function<bool()> projectionAvailable;
     std::function<bool()> projectionConverged;
+    std::function<memory::MemorySnapshot()> memory;
 };
 class HttpGateway final
 {

@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -20,6 +22,7 @@
 
 #include "PluginCatalog.h"
 #include "contracts/PluginRegistration.h"
+#include "infra/memory/MemoryBudget.h"
 
 namespace dcp {
 class PluginDirectory;
@@ -41,18 +44,23 @@ public:
 
 private:
     friend class PluginDirectory;
-    PluginReservation(PluginDirectory& directory, node_execution::PluginTarget target) noexcept;
+    PluginReservation(
+        PluginDirectory& directory, node_execution::PluginTarget target, std::shared_ptr<memory::MemoryLease> memory
+    ) noexcept;
     void Release() noexcept;
     PluginDirectory* m_directory;
+    std::shared_ptr<memory::MemoryLease> m_memory;
     node_execution::PluginTarget m_target;
 };
 
 struct PluginDirectoryOptions
 {
     std::chrono::milliseconds heartbeatTimeout{15000};
+    /// 纯时钟采样，不得重入目录或其他服务；为空时使用 steady_clock。
     std::function<node_execution::TimePoint()> clockNow;
     /// 本节点输入上限，单位字节。
     std::size_t maxInputSize = std::numeric_limits<std::size_t>::max();
+    std::shared_ptr<memory::MemoryBudget> memoryBudget{};
 };
 
 /**
@@ -63,6 +71,7 @@ class PluginDirectory
 public:
     explicit PluginDirectory(PluginDirectoryOptions options = {});
 
+    /** @brief 校验并冻结完整登记；返回准确身份，完整广告不随返回值或移除事件复制。 */
     RegisterResult RegisterPlugin(PluginInstanceAdvertisement command);
     bool Touch(const node_execution::RuntimeToken& expected);
 
@@ -74,13 +83,19 @@ public:
     std::optional<PluginReservation> Reserve(
         const PluginSelection& selection, std::size_t inputSize, std::string_view expectedInstanceId = {}
     );
-    /** @brief 不复制描述地核对完整实例令牌及实时租约。 */
+    /** @brief 不复制描述地核对完整实例令牌及实时租约；不调用其他业务端口。
+     * 活动授予允许按账本 -> 目录的单向锁序调用；目录持锁期间不得反向取得账本锁。
+     */
     bool Contains(const node_execution::RuntimeToken& token) const;
+    /** @brief 在一个目录同步边界内校验准确在线实例并读取活动上限，不复制广告。 */
+    std::optional<std::size_t> ActivityLimit(const node_execution::RuntimeToken& token) const;
     std::optional<node_execution::PluginInstance> Find(std::string_view instanceId) const;
 
     std::vector<node_execution::PluginRemoved> Expire();
     std::vector<node_execution::PluginRemoved> Expire(node_execution::TimePoint now);
     node_execution::PluginProjection Capture() const;
+    /** @brief 复制前预留进程预算，返回拥有正文及预留的不可变共享快照。 */
+    std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> CaptureAdvertisements() const;
     std::vector<node_execution::PluginRemoved> Clear(node_execution::PluginRemovalReason reason);
 
     std::size_t Count() const;
@@ -91,6 +106,7 @@ private:
     node_execution::TimePoint Now() const;
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;
+    std::map<std::string, std::shared_ptr<memory::MemoryLease>> m_registrationMemory;
     PluginCatalog m_catalog;
 };
 

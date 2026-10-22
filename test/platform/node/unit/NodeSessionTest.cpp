@@ -6,23 +6,28 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include "contracts/PluginMemory.h"
 #include "contracts/PluginRegistration.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
+#include "infra/memory/MemoryBudget.h"
 #include "node/NodeService.h"
 #include "node/NodeSession.h"
 #include "projection/RuntimeDb.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PluginRegistrationTestSupport.h"
+#include "support/ScopeExit.h"
 
 namespace dcp {
 namespace {
@@ -269,7 +274,7 @@ TEST(NodeSessionSynchronizationTest, SuppressesEqualReportsButPublishesChangedIn
         if (++captures == 2) {
             duplicateSnapshot.set_value();
         }
-        return captured;
+        return std::make_shared<const std::vector<PluginInstanceAdvertisement>>(std::move(captured));
     }));
     ASSERT_EQ(firstReport.get_future().wait_for(2s), std::future_status::ready);
     session.NotifyPluginsChanged();
@@ -347,6 +352,217 @@ TEST(NodeSessionSynchronizationTest, ConcurrentStopsWaitForSameReportAndIgnoreDi
     second.get();
     EXPECT_TRUE(session.ControlInstanceId().empty());
     EXPECT_FALSE(session.Start([&plugins] { return plugins.InstanceAdvertisements(); }));
+}
+
+TEST(NodeSessionSynchronizationTest, ConcurrentStopsWaitForCapturedResourceCleanupOutsideSessionLock)
+{
+    std::promise<void> cleanupEntered;
+    auto cleanupObserved = cleanupEntered.get_future();
+    std::promise<void> releaseCleanup;
+    const auto cleanupReleased = releaseCleanup.get_future().share();
+    std::atomic<int> releases{0};
+    NodeSession* observedSession = nullptr;
+    const auto destroyCapture = [&] {
+        EXPECT_TRUE(observedSession->ControlInstanceId().empty());
+        ++releases;
+        cleanupEntered.set_value();
+        cleanupReleased.wait();
+    };
+    auto captured = std::make_shared<test::ScopeExit<decltype(destroyCapture)>>(destroyCapture);
+    const auto controlId = GenerateUuidV4();
+    NodeSessionPorts ports;
+    ports.registerNode = [controlId](const auto&, auto) -> std::optional<std::string> { return controlId; };
+    ports.heartbeat = [](const auto&) { return true; };
+    ports.report = [](const auto&) { return true; };
+    NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 1h}, std::move(ports));
+    observedSession = &session;
+    std::future<void> first;
+    std::future<void> second;
+    test::ScopeExit cleanup([&] {
+        releaseCleanup.set_value();
+        if (first.valid()) {
+            test::RequireTestDrain(first.wait_for(2s) == std::future_status::ready, "首次会话停止");
+        }
+        if (second.valid()) {
+            test::RequireTestDrain(second.wait_for(2s) == std::future_status::ready, "并发会话停止");
+        }
+        session.Stop();
+    });
+    ASSERT_TRUE(session.Start([resource = std::move(captured)] {
+        (void)resource;
+        return std::make_shared<const std::vector<PluginInstanceAdvertisement>>();
+    }));
+    first = std::async(std::launch::async, [&] { session.Stop(); });
+    ASSERT_EQ(cleanupObserved.wait_for(2s), std::future_status::ready);
+    second = std::async(std::launch::async, [&] { session.Stop(); });
+    EXPECT_EQ(first.wait_for(20ms), std::future_status::timeout);
+    EXPECT_EQ(second.wait_for(20ms), std::future_status::timeout);
+    session.NotifyPluginsChanged();
+    cleanup.Run();
+    first.get();
+    second.get();
+    EXPECT_EQ(releases.load(), 1);
+    EXPECT_TRUE(session.ControlInstanceId().empty());
+    EXPECT_FALSE(session.Start([] { return std::make_shared<const std::vector<PluginInstanceAdvertisement>>(); }));
+}
+
+TEST(NodeSessionSynchronizationTest, StopDuringFailedStartWaitsForCapturedResourceCleanup)
+{
+    std::promise<void> cleanupEntered;
+    auto cleanupObserved = cleanupEntered.get_future();
+    std::promise<void> releaseCleanup;
+    const auto cleanupReleased = releaseCleanup.get_future().share();
+    std::atomic<int> releases{0};
+    std::atomic<int> backgroundCalls{0};
+    NodeSession* observedSession = nullptr;
+    const auto destroyCapture = [&] {
+        EXPECT_TRUE(observedSession->ControlInstanceId().empty());
+        ++releases;
+        cleanupEntered.set_value();
+        cleanupReleased.wait();
+    };
+    auto captured = std::make_shared<test::ScopeExit<decltype(destroyCapture)>>(destroyCapture);
+    NodeSessionPorts ports;
+    ports.registerNode = [](const auto&, auto) -> std::optional<std::string> { return std::nullopt; };
+    ports.heartbeat = [&](const auto&) {
+        ++backgroundCalls;
+        return true;
+    };
+    ports.report = [&](const auto&) {
+        ++backgroundCalls;
+        return true;
+    };
+    NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 1h}, std::move(ports));
+    observedSession = &session;
+    std::future<bool> starting;
+    std::future<void> stopping;
+    test::ScopeExit cleanup([&] {
+        releaseCleanup.set_value();
+        if (starting.valid()) {
+            test::RequireTestDrain(starting.wait_for(2s) == std::future_status::ready, "失败会话启动清理");
+        }
+        if (stopping.valid()) {
+            test::RequireTestDrain(stopping.wait_for(2s) == std::future_status::ready, "启动清理期间停止");
+        }
+        session.Stop();
+    });
+    starting = std::async(std::launch::async, [&, resource = std::move(captured)]() mutable {
+        return session.Start([resource = std::move(resource)] {
+            (void)resource;
+            return std::make_shared<const std::vector<PluginInstanceAdvertisement>>();
+        });
+    });
+    ASSERT_EQ(cleanupObserved.wait_for(2s), std::future_status::ready);
+    stopping = std::async(std::launch::async, [&] { session.Stop(); });
+    EXPECT_EQ(starting.wait_for(20ms), std::future_status::timeout);
+    EXPECT_EQ(stopping.wait_for(20ms), std::future_status::timeout);
+    cleanup.Run();
+    EXPECT_FALSE(starting.get());
+    stopping.get();
+    EXPECT_EQ(releases.load(), 1);
+    EXPECT_EQ(backgroundCalls.load(), 0);
+    EXPECT_FALSE(session.Start([] { return std::make_shared<const std::vector<PluginInstanceAdvertisement>>(); }));
+}
+
+TEST(NodeSessionSynchronizationTest, EmptyCaptureAndInitialFailurePreserveRetryWithoutStaleControlIdentity)
+{
+    bool acceptRegistration = false;
+    int registrations = 0;
+    int releases = 0;
+    NodeSession* observedSession = nullptr;
+    const auto controlId = GenerateUuidV4();
+    NodeSessionPorts ports;
+    ports.registerNode = [&](const auto&, auto) -> std::optional<std::string> {
+        ++registrations;
+        return acceptRegistration ? std::optional<std::string>{controlId} : std::nullopt;
+    };
+    ports.heartbeat = [](const auto&) { return true; };
+    ports.report = [](const auto&) { return true; };
+    NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 1h}, std::move(ports));
+    observedSession = &session;
+    EXPECT_THROW(session.Start({}), std::invalid_argument);
+    EXPECT_EQ(registrations, 0);
+    const auto destroyCapture = [&] {
+        EXPECT_TRUE(observedSession->ControlInstanceId().empty());
+        ++releases;
+    };
+    auto captured = std::make_shared<test::ScopeExit<decltype(destroyCapture)>>(destroyCapture);
+    EXPECT_FALSE(session.Start([resource = std::move(captured)] {
+        (void)resource;
+        return std::make_shared<const std::vector<PluginInstanceAdvertisement>>();
+    }));
+    EXPECT_EQ(releases, 1);
+    EXPECT_TRUE(session.ControlInstanceId().empty());
+    acceptRegistration = true;
+    ASSERT_TRUE(session.Start([] { return std::make_shared<const std::vector<PluginInstanceAdvertisement>>(); }));
+    EXPECT_EQ(session.ControlInstanceId(), controlId);
+    EXPECT_TRUE(session.Start({}));
+    session.Stop();
+    EXPECT_EQ(registrations, 2);
+}
+
+TEST(NodeSessionSynchronizationTest, EqualSnapshotSkipsTemporaryCopyBudgetAndPreservesConcurrentDirtyGeneration)
+{
+    const auto snapshot = std::make_shared<const std::vector<PluginInstanceAdvertisement>>(
+        std::vector<PluginInstanceAdvertisement>{test::AdvertisePlugin(test::TestDescriptor(), "node")}
+    );
+    const auto bytes = PluginInstancesMemoryBytes(*snapshot);
+    auto budget = std::make_shared<memory::MemoryBudget>(bytes);
+    std::promise<void> reported;
+    auto reportObserved = reported.get_future();
+    std::promise<void> duplicateCaptured;
+    auto duplicateObserved = duplicateCaptured.get_future();
+    std::promise<void> releaseDuplicate;
+    const auto duplicateReleased = releaseDuplicate.get_future().share();
+    std::promise<void> latestCaptured;
+    auto latestObserved = latestCaptured.get_future();
+    std::atomic<int> reports{0};
+    int captures = 0;
+    const auto controlId = GenerateUuidV4();
+    NodeSessionPorts ports;
+    ports.registerNode = [controlId](const auto&, auto) -> std::optional<std::string> { return controlId; };
+    ports.heartbeat = [](const auto&) { return true; };
+    ports.report = [&](const auto&) {
+        if (++reports == 1) {
+            reported.set_value();
+        }
+        return true;
+    };
+    NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 1h}, std::move(ports), budget);
+    bool duplicatePending = true;
+    test::ScopeExit cleanup([&] {
+        if (duplicatePending) {
+            duplicatePending = false;
+            releaseDuplicate.set_value();
+        }
+        session.Stop();
+    });
+    ASSERT_TRUE(session.Start([&] {
+        if (++captures == 2) {
+            duplicateCaptured.set_value();
+            duplicateReleased.wait();
+        } else if (captures == 3) {
+            latestCaptured.set_value();
+        }
+        return snapshot;
+    }));
+    ASSERT_EQ(reportObserved.wait_for(2s), std::future_status::ready);
+    session.NotifyPluginsChanged();
+    ASSERT_EQ(duplicateObserved.wait_for(2s), std::future_status::ready);
+    auto occupied = budget->TryAcquire(bytes);
+    if (!occupied) {
+        FAIL() << "首份报告临时副本应已归还预算";
+        return;
+    }
+    session.NotifyPluginsChanged();
+    duplicatePending = false;
+    releaseDuplicate.set_value();
+    ASSERT_EQ(latestObserved.wait_for(2s), std::future_status::ready);
+    session.Stop();
+    EXPECT_EQ(reports.load(), 1);
+    EXPECT_EQ(budget->Snapshot().rejectedRequests, 0U);
+    occupied->Reset();
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 }  // namespace
 }  // namespace dcp

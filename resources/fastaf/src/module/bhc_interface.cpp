@@ -299,21 +299,21 @@ public:
 
 // 默认构造函数定义，不接收线程池参数
 bhc_interface::bhc_interface()
-    : params(new parameters()),
-      output(new bhc_output()),
-      impl(std::make_unique<bhc_interface_PIMPL>()),
-      threadPool(nullptr) // 没有传入线程池时设置为 nullptr
+    : params(nullptr)
+    , output(nullptr)
+    , impl(std::make_unique<bhc_interface_PIMPL>())
+    , threadPool(nullptr)  // 没有传入线程池时设置为 nullptr
 {
-    this->init(); // 初始化
+    this->init();  // 初始化
 }
 
-bhc_interface::bhc_interface(ThreadPool &pool)
-    : params(new parameters()),
-      output(new bhc_output()),
-      impl(std::make_unique<bhc_interface_PIMPL>()),
-      threadPool(&pool) // 初始化传入的线程池引用
+bhc_interface::bhc_interface(ThreadPool& pool)
+    : params(nullptr)
+    , output(nullptr)
+    , impl(std::make_unique<bhc_interface_PIMPL>())
+    , threadPool(&pool)  // 初始化传入的线程池引用
 {
-    this->init(); // 初始化
+    this->init();  // 初始化
 }
 
 bhc_interface::~bhc_interface()
@@ -344,19 +344,25 @@ bhc_interface::~bhc_interface()
 
 void bhc_interface::init() // 初始化
 {
-    if (!params)
-    {
-        std::cerr << "Error: Failed to allocate memory for parameters" << std::endl;
-        // exit(1);
-    }
-    // 初始化params的各个成员变量
-    params->freqinfo = new FreqInfo();
-    params->Pos = new Position();
-    params->Beam = new BeamStructure();
-    params->SSP = new SSPStructure();
-    params->Angles = new AnglesStructure();
-    params->Bdry = new BdryType();
-    params->SBP = new SrcBmPat();
+    // 构造尚未完成时不会调用本类析构；全部默认值建立成功前由局部 RAII 持有资源。
+    auto ownedParams = std::make_unique<parameters>();
+    auto ownedOutput = std::make_unique<bhc_output>();
+    auto frequency = std::make_unique<FreqInfo>();
+    auto position = std::make_unique<Position>();
+    auto beam = std::make_unique<BeamStructure>();
+    auto ssp = std::make_unique<SSPStructure>();
+    auto angles = std::make_unique<AnglesStructure>();
+    auto boundary = std::make_unique<BdryType>();
+    auto sourceBeam = std::make_unique<SrcBmPat>();
+    this->params = ownedParams.get();
+    this->output = ownedOutput.get();
+    this->params->freqinfo = frequency.get();
+    this->params->Pos = position.get();
+    this->params->Beam = beam.get();
+    this->params->SSP = ssp.get();
+    this->params->Angles = angles.get();
+    this->params->Bdry = boundary.get();
+    this->params->SBP = sourceBeam.get();
 
     this->NumThreads = 1; // 默认线程数为1
     this->field_size = 0; // 场大小初始化为0
@@ -389,6 +395,16 @@ void bhc_interface::init() // 初始化
     impl->OUTPUT_RAY.Init(output);
     impl->OUTPUT_FIELD.Init(output);
     impl->OUTPUT_ARR.Init(output);
+    // 保持既有公开裸指针布局与成功构造后的销毁顺序，仅在无失败操作之后交出拥有权。
+    frequency.release();
+    position.release();
+    beam.release();
+    ssp.release();
+    angles.release();
+    boundary.release();
+    sourceBeam.release();
+    ownedParams.release();
+    ownedOutput.release();
 }
 
 // 配置

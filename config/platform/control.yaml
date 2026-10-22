@@ -4,5 +4,8 @@ platform:
   rpc_endpoint: 127.0.0.1:8720
   http_port: 8710
   projection_path: data/platform_runtime_v14.db
+  resources:
+    memory_max_bytes: 2147483648
+    managed_memory_bytes: 1073741824
   results:
     directory: result

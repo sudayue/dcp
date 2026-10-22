@@ -8,8 +8,8 @@
 #include "plugins/framework/execution/PluginInstanceConfiguration.h"
 
 namespace dcp::plugin {
-/** @brief 纯值派生实际能力并校验发布关系；不创建文件、线程或通信。
- * @throws std::invalid_argument 容量覆盖、操作能力、派生名称或 Workflow 连接关系无效。
+/** @brief 派生实际能力、校验发布关系并装配或复核进程预算；不创建文件、线程或通信。
+ * @throws std::invalid_argument 内存包络、容量覆盖、操作能力、派生名称或 Workflow 连接关系无效。
  */
 PluginInstanceConfiguration PreparePluginInstance(
     const Plugin& plugin, const PluginProcessOptions& options, std::string instanceId

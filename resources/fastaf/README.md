@@ -127,6 +127,12 @@ parameters 增加 const FastAcousticControl* executionControl，默认 nullptr�
 
 ### 5. src/module/bhc_interface.cpp：按本次任务收敛完成与异常
 
+构造阶段由局部 `unique_ptr` 持有参数、输出和七个参数子对象，沿原顺序完成 Init/Default 后才交回
+既有裸指针字段及析构路径。对象分配或默认 Eigen/std 成员初始化失败时自动清理已取得资源，
+不改变公开对象布局、成功后的销毁顺序或数值公式。独立 `FastAcousticAllocationTest` 消费者逐项注入
+C++ new 失败并验证两个构造入口，使全局分配探针不影响原核数值与死亡测试。
+Eigen 内部 malloc 的独立失败注入不属于该探针覆盖范围。
+
 原来提交后调用全池 wait_completion。现在每次 run 建立自己的 TaskGroup，收集每次提交的 future；
 提交中途失败也继续等待已接收任务，收集首个异常后在全部收敛时重新抛出。
 每个工作分支与任务边界检查控制；停止时结束本任务循环，仍等待全部已接收任务。

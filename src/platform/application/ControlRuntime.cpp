@@ -12,10 +12,21 @@ namespace dcp {
 namespace {
 constexpr std::size_t kMaxConcurrentTransfers = 4;
 
-JobServiceOptions MakeJobOptions(const PlatformOptions& options)
+NodeServiceOptions MakeNodeOptions(const PlatformOptions& options)
+{
+    auto nodes = options.nodes;
+    nodes.memoryBudget = options.memoryBudget;
+    return nodes;
+}
+
+JobServiceOptions MakeJobOptions(const PlatformOptions& options, const std::shared_ptr<storage::FileStore>& files)
 {
     auto jobs = options.dispatch;
     jobs.maxResultSize = options.results.maxFileSize;
+    jobs.memoryBudget = options.memoryBudget;
+    jobs.executor.memoryBudget = options.memoryBudget;
+    jobs.executor.payloadStore = files;
+    jobs.executor.prefetchCount = options.maxActiveExecutions;
     return jobs;
 }
 }  // namespace
@@ -29,12 +40,13 @@ ControlRuntime::ControlRuntime(
     , m_probe(
           NodeProbeClientOptions{options.nodeRpc.connectTimeout, static_cast<int>(options.nodeRpc.probeTimeout.count())}
       )
-    , m_nodes(options.nodes)
+    , m_nodes(MakeNodeOptions(options))
     , m_publication(
           m_nodes,
           TaskPublicationOptions{
               {options.rpcEndpoint, instanceId},
-              {std::move(files), options.maxLiveSessions, kMaxConcurrentTransfers, options.maxPayloadCacheSize},
+              {files, options.maxLiveSessions, kMaxConcurrentTransfers, options.maxPayloadCacheSize,
+               options.memoryBudget},
               {options.nodeRpc.connectTimeout, options.nodeRpc.rpcTimeout}
           },
           m_local ? m_local->tasks : LocalTaskExecutionPorts{}
@@ -48,13 +60,15 @@ ControlRuntime::ControlRuntime(
       )
     , m_results(options.results)
     , m_jobs(options.jobs, m_results)
-    , m_dispatcher(m_jobs, m_coordinator, m_nodes, MakeJobOptions(options))
-    , m_gateway(m_nodes, m_dispatcher, MakeQueries(std::move(queries)), options.invocationTimeout)
+    , m_dispatcher(m_jobs, m_coordinator, m_nodes, MakeJobOptions(options, files))
+    , m_gateway(m_nodes, m_dispatcher, MakeQueries(std::move(queries), options.memoryBudget), options.invocationTimeout)
     , m_http(
           options.http,
           [gateway = &m_gateway](GatewayHttpRequest request) { return gateway->Handle(std::move(request)); }
       )
-    , m_controlRpc(m_nodes, MakeProbePort(), instanceId)
+    , m_controlRpc(
+          m_nodes, MakeProbePort(), instanceId, [] { return std::chrono::steady_clock::now(); }, options.memoryBudget
+      )
     , m_taskRpc(m_coordinator, m_publication, instanceId, options.maxInputSize)
 {
     m_publication.BindCoordinator(m_coordinator);
@@ -92,8 +106,11 @@ NodeProbeFunction ControlRuntime::MakeProbePort()
         return probe->Probe(endpoint);
     };
 }
-HttpGatewayQueries ControlRuntime::MakeQueries(HttpGatewayQueries queries)
+HttpGatewayQueries ControlRuntime::MakeQueries(HttpGatewayQueries queries, std::shared_ptr<memory::MemoryBudget> budget)
 {
+    if (budget) {
+        queries.memory = [budget = std::move(budget)] { return budget->Snapshot(); };
+    }
     queries.tasks = [tasks = &m_coordinator] { return tasks->Snapshot(); };
     queries.results = [results = &m_results] { return results->Snapshot(); };
     if (m_local) {
@@ -213,7 +230,10 @@ std::vector<NodeSnapshot> ControlRuntime::CaptureSnapshot() const
 void ControlRuntime::ConfigureProjection(std::function<void()> changed)
 {
     m_nodes.ConfigureNotifications(
-        [publication = &m_publication](const NodeSessionIdentity& session) { publication->RetireNode(session); },
+        [publication = &m_publication, reports = &m_controlRpc](const NodeSessionIdentity& session) {
+            reports->DiscardReport(session);
+            publication->RetireNode(session);
+        },
         std::move(changed)
     );
 }

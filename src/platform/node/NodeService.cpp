@@ -2,19 +2,27 @@
 #include "NodeService.h"
 
 #include <chrono>
-#include <condition_variable>
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 
 #include "NodeDirectoryOwner.h"
+#include "NodeReportLimits.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/log/Log.h"
+#include "infra/memory/MemoryBudget.h"
 
 namespace dcp {
+namespace {
+struct OwnedNodeReport
+{
+    memory::MemoryLease memory;
+    NodePluginReport report;
+};
+}  // namespace
 NodeService::NodeService(NodeServiceOptions options)
     : m_options(std::move(options))
     , m_owner(std::make_shared<NodeDirectoryOwner>(m_options.heartbeatTimeout))
@@ -139,7 +147,8 @@ void* NodeService::ExpiryRoutine(void* argument)
             break;
         }
         service->m_waitCondition.wait_for(
-            waitLock, static_cast<int64_t>(service->m_options.expirySweepInterval.count()) * 1000
+            waitLock,
+            std::chrono::duration_cast<std::chrono::microseconds>(service->m_options.expirySweepInterval).count()
         );
     }
     return nullptr;
@@ -174,10 +183,28 @@ void NodeService::PublishRegistration(const NodeRegistrationChange& change)
 
 NodePluginReportResult NodeService::ApplyReleaseReport(const NodePluginReport& report)
 {
+    // 一份持续目录正文加两份验证/索引准备的短时包络；先预留再复制，失败不改变权威目录。
+    const auto residentBytes = NodeReportMemoryBytes(report);
+    memory::MemoryLease held;
+    if (m_options.memoryBudget) {
+        if (residentBytes > std::numeric_limits<std::size_t>::max() / 3) {
+            return {false, "插件目录内存包络溢出"};
+        }
+        auto acquired = m_options.memoryBudget->TryAcquire(residentBytes * 3);
+        if (!acquired) {
+            return {false, "插件目录提交的进程内存预算不足"};
+        }
+        held = std::move(*acquired);
+    }
+    auto owned = std::make_shared<OwnedNodeReport>(OwnedNodeReport{std::move(held), report});
+    const std::shared_ptr<const NodePluginReport> published(owned, &owned->report);
     NodePluginReportResult result;
     {
         std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-        result = m_owner->directory.ApplyReleaseReport(report, m_options.clockNow());
+        result = m_owner->directory.ApplyReleaseReport(published, m_options.clockNow());
+    }
+    if (owned->memory) {
+        owned->memory.Resize(residentBytes);
     }
     if (result.accepted) {
         NotifyDirectoryChanged();

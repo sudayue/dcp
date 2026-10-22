@@ -35,7 +35,7 @@ public:
         entered.set_value();
         std::unique_lock<std::mutex> lock(m_mutex);
         m_changed.wait(lock, [this] { return !m_blocked; });
-        return ExecutorOutcome::Succeeded(request.inputData);
+        return ExecutorOutcome::Succeeded(request.Input());
     }
     void Block() { m_blocked = true; }
     void Release()

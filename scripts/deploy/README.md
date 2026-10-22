@@ -14,6 +14,7 @@
 | deployment_state.py | 安装意图、PID 身份、安装根资产访问与短文件事务锁；各状态保留独立结构 |
 | plugin_registry.py | Schema 12 预置 SQL 目录校验、身份登记及 generate/register 工具入口 |
 | process_control.py | 命令解析、配置发现、状态查询、配置/组件文件事务及看门狗装配 |
+| resource_control.py | cgroup v2 委派及本代硬边界，单线程入组后 exec 的内部启动入口 |
 | watchdog.py | 常驻监督、受权限保护的本地 IPC、真实退出、有限重启及维护期间运行意图恢复 |
 
 全量包的格式 4 `package.json` 独占构建信息和完整文件摘要、权限、相对链接，并索引三个组件清单。
@@ -60,7 +61,8 @@ dcpctl plugin enable acoustic_node01
 root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
 `--command-dir <目录>` 可指定入口目录。已有其他程序或指向其他安装根的入口会触发冲突错误，升级沿用已有入口。
 `dcpctl` 解析自身软链接以定位安装根；入口目录位于 PATH 时可直接运行命令。
-使用 `./install.sh --prefix <目录> --service-manager manual` 运行相同看门狗，不配置系统服务或开机启动。
+使用 `./install.sh --prefix <目录> --service-manager manual --cgroup-root <已委派的绝对目录>`
+运行相同看门狗，不配置系统服务或开机启动；显式路径保存到安装状态，不能省略并自动借用 shell 所在组。
 多台默认 combined 是独立节点；组建当前集群需将计算节点设为 execution 并指定控制地址。
 
 组件 install/uninstall 管理程序文件，实例 enable/disable 持久保存启动意图；start/stop/restart
@@ -80,7 +82,8 @@ Model 组合身份来自目录中的 `function_type + id`，保留 `propogation`
 通过同一只读快照确认唯一权威 model_id 和 plugin_id；身份缺失或歧义均失败，不接收手工插件 ID。
 静态库只有 plugin 身份表，实际版本取包的 model_version，缺失时取 version；新包版本不需要修改 SQL 或数据库。
 外部名称只用于包到目录的唯一映射，运行路由仍使用规范 plugin_id 和 version。
-模型 import 保留原包内容与 model_info.json，只复制包并在 `.dcp-installation.json` 的 model_ports 中记录固定端口，
+模型 import 保留原包内容与 model_info.json，在 `.dcp-installation.json` 的 model_ports 中记录固定端口，
+model_resources 中记录显式 H/M/W 额度，
 不写 plugin.db、不生成 YAML、不自动启用。动态库 ABI 检查交给 dcp_plugin_model。
 
 预置 Model 身份保存在源码 `resources/db/plugin_catalog.sql`，部署只执行 Schema/catalog SQL。
@@ -94,10 +97,12 @@ python3 scripts/generate_plugin_catalog.py --check
 导入名即实例名，同一模型可用不同名称重复导入：
 
 ~~~bash
-dcpctl plugin import ocean_model --source /path/to/original-package
+dcpctl plugin import ocean_model --source /path/to/original-package \
+  --memory-max-bytes 2147483648 --managed-memory-bytes 1073741824 --working-memory-bytes 268435456
 dcpctl plugin verify ocean_model
 dcpctl plugin enable ocean_model
-dcpctl plugin import ocean_model02 --source /path/to/original-package
+dcpctl plugin import ocean_model02 --source /path/to/original-package \
+  --memory-max-bytes 2147483648 --managed-memory-bytes 1073741824 --working-memory-bytes 268435456
 dcpctl plugin enable ocean_model02
 ~~~
 
@@ -192,7 +197,8 @@ remaining_start_budget、budget_exhausted 为 null。真实快照中的 stopped�
 | `uninstall --purge` | 卸载结果及实际清除的安装目录 |
 
 实例默认表头固定，中文状态和较长插件 ID 都参与列宽计算；没有 PID 时显示 `-`。
-`--verbose` 在表外逐实例显示配置、程序、端点、期望运行、当前窗口启动次数/剩余额度、退出码及投影等已有信息。
+`--verbose` 在表外逐实例显示配置、程序、端点、期望运行、当前窗口启动次数/剩余额度、退出码及投影等已有信息，
+并显示 cgroup 路径、有效系统内存上限、当前/峰值内存和本代 OOM 事件；旧内核无 memory.peak 时峰值未知。
 错误默认可见；未知运行状态、配置错误、失败和降级不会因为未指定详细模式而隐藏。
 
 ## 安装事务与进程记录
@@ -216,7 +222,7 @@ ComponentInstallation 在原组件管理工具内拥有安装计划、数据库�
 
 ProcessRecord 由安装和进程控制工具共用。PID、Linux 启动时间和实际程序路径共同验证允许操作的进程。
 安装意图与 PID 记录在 `deployment_state.py` 中分别维护；model_ports 只保存固定部署端口，
-不把进程事实或模型身份写入安装意图。
+model_resources 保存 Model 的 H/M/W，cgroup_root 保存 manual 委派根，不把进程事实或模型身份写入安装意图。
 看门狗持有子进程句柄并等待实际退出后回收记录，迟到退出不删除新代记录；旧记录仍存活时拒绝重复启动。
 离线组件维护仍须检查遗留受管进程，socket 不存在不能证明程序已经退出。
 打包检查 ELF 架构与相对 RPATH；包元数据的 RPC 版本直接取自公共执行 Proto 的带版本 package。
@@ -238,6 +244,9 @@ dcpctl role set combined --rpc-endpoint 127.0.0.1:8720 --http-port 8710
 时停用属于本安装根的服务开机启动。组件重装必须提供匹配当前完整包身份、架构与构建模式的 source；
 不缓存完整包。卸载删除、清单和卸载意图属于同一可回滚事务，在线时先暂停对应重启并确认实际退出。
 首次文件提交后的启动失败返回非零，停止本次进程和自动重启，保留安装内容及诊断。
+资源合同须配套升级：旧 Platform YAML 在 platform.resources 补 memory_max_bytes/managed_memory_bytes；
+声学平坦 YAML 补同名字段。旧 Model 停止后在部署状态 model_resources.<实例名> 补三项额度，
+manual 显式补 cgroup_root；不改模型包。安装器仍保留用户配置并提供 `.new`，不自动猜测 H/M/W。
 
 整套卸载使用 `dcpctl uninstall`；`dcpctl plugin uninstall acoustic/model` 仅卸载指定插件组件，保留整套管理能力。
 以下为两种整套卸载方式，按需要选择一条：
@@ -283,15 +292,22 @@ Model 每次装配从当前节点配置读取 Platform 地址，角色切换无�
 
 项目 stop 先通知 Platform 关闭准入、取消任务，再通知插件停止并等待真实执行与通信尾部，监督器继续在线。
 watchdog stop 或监督器自身关停时先按同一顺序排空项目，再退出监督器。
-常规停止只发 SIGTERM，stop/restart 的 `--timeout` 按秒接收有限正数；超期报错并保留有效记录，不冒充退出。
-初次启动未交付就绪时，仅可强制回收本次持有的未纳管进程。插件 Runtime 自身超出停止期限仍由
+正常停止先发 SIGTERM，stop/restart 的 `--timeout` 按秒接收有限正数；期限后只对本代业务叶执行 cgroup.kill，
+不影响看门狗或其他实例。主进程退出不等于整个叶已退出；等待 populated=0 后才回收资源叶、进程记录和代次，
+无法收敛时报错。插件 Runtime 自身超出停止期限仍由
 HostProcessExitGuard 以退出码 2 失败退出。
 
 唯一服务采用 Type=notify、User=root、KillMode=mixed、TimeoutStartSec=150、TimeoutStopSec=90，
 Restart=on-failure、RestartSec=3、StartLimitIntervalSec=300、StartLimitBurst=3。
+同时设置 Delegate=memory、MemoryAccounting=yes、OOMPolicy=continue。看门狗在创建事件循环和线程前自迁
+独立 watchdog 叶，再启用 memory 子树，兼容不支持 DelegateSubgroup 的 systemd。业务每代及 --verify 都先创建独立叶，
+写入 memory.max=H、memory.swap.max=0、memory.oom.group=1；单线程内部启动器自入组、核对实际祖先边界后
+exec 正式程序，PID 不变。缺少委派/controller/权限、cgroup.kill 或祖先上限更紧时拒启，不以无边界模式降级。
 ExecStart 使用 `bin/dcpctl watchdog run`；升级同时识别属于本安装根的旧 `bin/dcp-watchdog` 服务定义。
 systemd 先通知看门狗有序收尾，外层期限负责回收本服务 cgroup 残留；看门狗自身退出同样有限重启。
-manual 看门狗管理相同子进程，但没有 systemd 对看门狗自身的重启和最终 cgroup 回收。
+manual 看门狗使用同样的每代硬边界及派生进程收尾，但没有 systemd 对看门狗自身的重启。
+安装的 --cgroup-root 持久化到 cgroup_root；DCP_CGROUP_ROOT 可在启动和离线导入/verify 时显式覆盖。
+委派根须位于 /sys/fs/cgroup 的独立可写子树，父级开放 memory controller，不能含其他进程。
 开发部署迁移只停用服务文件明确属于当前安装根的旧平台/插件服务，不修改其他安装根。
 
 真实服务验收使用独占 Ubuntu 26.04 Docker 容器，PID 1 为 systemd，私有 cgroup v2，运行时无网络。
@@ -306,15 +322,24 @@ python3 test/scripts/test_watchdog_systemd.py --build-image \
 
 插件实例使用 `platform_endpoint` 连接节点。FastAcoustic 在代码中
 固定公开 `calculate` 和单求解并发，输入为已准备物理 JSON，不配置环境数据集。
-它的实例 YAML 配置实例名、三个 endpoint、身份库、求解线程、载荷/日志/快照路径，快照路径使用
+它的实例 YAML 显式配置 H/M、实例名、三个 endpoint、身份库、求解线程、载荷/日志/快照路径，快照路径使用
 `snapshot_directory`；内部额度和期限由代码维护。
 公共路径相对安装根；快照目录按实例配置与启动工作目录解析，默认值见声学插件 README。
 
-Platform 实例 YAML 只配置角色、地址、名称、HTTP 端口、数据/日志路径及插件 endpoint 主机允许列表。
+Platform 实例 YAML 配置 platform.resources 下的 H/M、角色、地址、名称、HTTP 端口、数据/日志路径及插件 endpoint 主机允许列表。
 全部注册操作共用根与子调用规则，同插件与跨插件调用无需依赖授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
 由代码维护，不提供部署配置覆盖。Model 原生入口使用 `--model_dir`、`--plugin_db` 匹配模型身份，
-`--inspect` 输出描述，`--verify` 加载库检查 ABI；没有 config、describe_config 或手工 plugin_id 入口。
+`--inspect` 仅输出包与静态身份元数据，`--describe_config` 校验并输出启动资源与实际并发描述，
+`--verify` 加载库检查 ABI；没有实例 YAML config 或手工 plugin_id 入口。
 正常启动由看门狗传入 endpoint、instance_name、payload_directory、log_file；开发启动器和容器入口透传同一组参数。
+Model 另传 --memory_max_bytes、--managed_memory_bytes、--working_memory_bytes。所有实例要求 0<M<H；
+W 只计工作区，输入与结果峰值另计；预算必须能兑现至少一个声明支持的任务。M 的统计不等于 RSS。
+模板显式选择 Platform H=2 GiB/M=1 GiB、声学 H=1 GiB/M=512 MiB，导入示例选择 Model H=2 GiB/M=1 GiB/W=256 MiB；
+这些是部署 profile 中明确填写的值，运行代码不为缺失配置补默认额度。
+原生 verify/run 入口也核对内核实际边界，不能通过裸启动绕过；源码 run.sh 与容器入口复用 resource_control.py，
+需要 DCP_CGROUP_ROOT 提供可写委派根。前台启动器统一调用原生 --describe_config 获取资源描述，不解析 native flags。
+inspect 不读取部署额度；describe 要求显式有效 H/M/W，但不加载算法或要求当前进程位于执行 cgroup。
+Model 的 H/M/W 只持久化在安装状态的 model_resources，不混入包描述、model_info.json 或每任务请求。
 原生环境并发上限 `max_running` 不得超过模型包发布合同；输入、结果与排队容量仍来自模型包。
 
 

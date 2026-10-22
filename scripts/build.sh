@@ -161,7 +161,7 @@ fi
 # Conan 是唯一后端；若旧 cache 残留非 Conan 配置则清理重建。
 CACHE_FILE="${BUILD_DIR}/CMakeCache.txt"
 if [ -f "${CACHE_FILE}" ]; then
-    CACHE_CONAN="$(grep -E '^DCP_USE_CONAN:BOOL=' "${CACHE_FILE}" | cut -d= -f2)"
+    CACHE_CONAN="$(sed -n 's/^DCP_USE_CONAN:BOOL=//p' "${CACHE_FILE}")"
     if [ "${CACHE_CONAN}" != "ON" ]; then
         echo "=== 检测到非 Conan 旧 cache，清理 ${BUILD_DIR} ==="
         rm -rf "${BUILD_DIR}"

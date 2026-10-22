@@ -17,6 +17,10 @@ docker build --build-arg BUILD_BASE=dcp-build-base:20.04-amd64 \
 
 aarch64 使用 `20.04-arm64` 基础镜像标签，在原生对应架构环境构建；不能用 amd64 库交付 arm64。基础缓存归档位于 `.cache/source/`，输入归档不在导出后删除。
 
+构建基础镜像默认归档到 `docker/images/dcp-build-base-20.04-<架构>.tar.gz`。
+已有归档时在构建前拒绝执行；再次构建可用 `--output /path/to/new-image.tar.gz` 指定新路径。
+导出复用 `package.sh`，失败和竞争创建目标的处理与下述归档入口一致。
+
 ## aarch64构建验收
 
 `scripts/build/verify_aarch64.Dockerfile`验证目标必须为linux/arm64，并在镜像内再次核对uname。
@@ -41,7 +45,7 @@ build/release/verification/aarch64-artifacts.json。Python 脚本不作为 ELF �
 ## 配置和身份
 
 平台配置安装于 `/opt/dcp/conf/platform.yaml`；三角色样例位于 `conf/examples/platform/`。
-插件实例配置安装于 `/opt/dcp/conf/plugins/<组件>/`。示例需复制为实例 YAML，设置稳定的监听/
+插件实例配置随正式组件安装于 `/opt/dcp/plugins/<组件>/conf/`。示例需复制为实例 YAML，设置稳定的监听/
 公告/节点端点、唯一实例名和日志路径；内部容量、心跳、执行及停止期限由代码固定。
 Model 可按机器资源设置不超过包发布合同的 `max_running`；
 Model 的输入、结果和排队容量遵循包发布合同。路径相对 `/opt/dcp`。host 网络须避免端口重复。
@@ -52,8 +56,15 @@ Model 的输入、结果和排队容量遵循包发布合同。路径相对 `/op
 `model_info.json + lib/`；发布按 `plugin_id + version` 登记，不把包摘要作为发布身份。
 登记流程见 [接口参考](../docs/reference.md)。
 
+Compose 的两个服务各需一个独占、空的 cgroup v2 委派根，由部署者预先提供 memory controller
+及写权限，并通过 `DCP_PLATFORM_CGROUP_ROOT` / `DCP_ACOUSTIC_CGROUP_ROOT` 指定。
+Compose 仅将这两个根以相同路径分别挂载到对应容器，不自动授予宿主权限或挂载整个 cgroup 树。
+
 ```bash
 # 先准备 docker/db/plugin.db 和 docker/instances/acoustic.yaml，再校验配置
+# 两个独占空目录须已由部署者委派为可写、带 memory controller 的 cgroup v2 根。
+export DCP_PLATFORM_CGROUP_ROOT=/sys/fs/cgroup/dcp-docker/platform
+export DCP_ACOUSTIC_CGROUP_ROOT=/sys/fs/cgroup/dcp-docker/acoustic
 # 此命令只校验 Compose，不启动服务。
 docker compose -f docker/docker-compose.platform.yml config --quiet
 # 用户部署时显式启动

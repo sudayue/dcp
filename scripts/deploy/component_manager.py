@@ -975,7 +975,7 @@ def command_entry_path(prefix, state, command_dir):
     return entry
 
 
-def install_bundle(source, prefix, service_manager=None, command_dir=None):
+def install_bundle(source, prefix, service_manager=None, command_dir=None, cgroup_root=None):
     """先验证并在锁外停止旧项目，再执行全量事务；启动失败保留已安装内容。"""
     source, prefix = Path(source).resolve(), Path(prefix).resolve()
     load_bundle(source)
@@ -983,6 +983,11 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None):
     if service_manager is None:
         service_manager = state["service_manager"] if state["bundle_id"] is not None else "systemd"
     _validate_service_manager(prefix, service_manager)
+    if cgroup_root is not None:
+        state["cgroup_root"] = str(Path(cgroup_root).resolve())
+    if service_manager == "manual":
+        from resource_control import ResourceController, configured_root
+        ResourceController(configured_root(state))
     old = manifests(prefix)
     state = load_state(prefix)
     if "platform" in state["removed_components"]:
@@ -1021,6 +1026,10 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None):
         state["bundle_id"] = identity
         state["bundle_components"] = {entry["component"]: entry["manifest_sha256"] for entry in index["components"]}
         state["service_manager"] = service_manager
+        if cgroup_root is not None:
+            state["cgroup_root"] = str(Path(cgroup_root).resolve())
+        elif service_manager == "manual" and os.environ.get("DCP_CGROUP_ROOT"):
+            state["cgroup_root"] = os.environ["DCP_CGROUP_ROOT"]
         state["command_entry"] = str(command_entry_path(prefix, state, command_dir))
         ComponentInstallation([sources[name] for name in ("platform", "acoustic", "model") if name in selected],
                               prefix, state=state, generated_files=generated).run()
@@ -1129,9 +1138,11 @@ def assign_model_ports(prefix, state, additional_name=None):
     state["model_ports"] = assigned
 
 
-def import_model(prefix, source, name, offline=False):
+def import_model(prefix, source, name, offline=False, *, resources=None):
     """匹配预置身份并原子导入模型；版本来自包，实例来自导入目录，不生成 YAML 或改写静态身份。"""
     instance_name(name)
+    from resource_control import validate_memory_limits, verify_process
+    validate_memory_limits(resources or {}, model=True)
     destination = safe_path(prefix, f"plugins/model/models/{name}")
     if destination.exists() or destination.is_symlink():
         raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
@@ -1148,6 +1159,11 @@ def import_model(prefix, source, name, offline=False):
                            "--plugin_db=" + str(prefix / "db/plugin.db")]
         description_output = subprocess.check_output(inspect_command, cwd=prefix, text=True, timeout=10)
         description = json.loads(description_output)
+        verification = [str(program), "--model_dir=" + str(pending),
+                        "--plugin_db=" + str(prefix / "db/plugin.db")]
+        verification.extend("--" + key + "=" + str(resources[key]) for key in
+                            ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes"))
+        verify_process(verification, resources, load_state(prefix), cwd=prefix)
         # 复制和原生 inspect 不持文件锁；提交前复核目录，防止检查期间组件升级改变匹配结果。
         with lifecycle_lock(prefix):
             if offline:
@@ -1171,6 +1187,7 @@ def import_model(prefix, source, name, offline=False):
                 if matches != [(description["plugin_id"],)]:
                     raise ValueError("模型静态目录在导入检查期间发生变化，或匹配不唯一")
                 state = load_state(prefix)
+                state["model_resources"][name] = dict(resources)
                 assign_model_ports(prefix, state, name)
                 pending.replace(destination)
                 try:
@@ -1192,6 +1209,7 @@ def main():
     target.add_argument("--prefix", type=Path, default=Path("/opt"), help="安装父目录，最终写入 <prefix>/dcp；默认 /opt")
     target.add_argument("--command-dir", type=Path, help="dcpctl 命令目录；root 默认 /usr/local/bin，普通用户默认 ~/.local/bin，升级沿用")
     target.add_argument("--service-manager", choices=("systemd", "manual"), help="首次默认 systemd，升级沿用已有选择")
+    target.add_argument("--cgroup-root", type=Path, help="manual 模式显式指定可写的 cgroup v2 委派根")
     target = commands.add_parser("uninstall")
     target.add_argument("component", help="已安装清单中的组件名，允许卸载历史组件以完成升级")
     target.add_argument("--prefix", type=Path, required=True)
@@ -1199,7 +1217,8 @@ def main():
     try:
         args.prefix = args.prefix.resolve()
         if args.action == "install-bundle":
-            install_bundle(args.source, bundle_install_root(args.prefix), args.service_manager, args.command_dir)
+            install_bundle(args.source, bundle_install_root(args.prefix), args.service_manager, args.command_dir,
+                           args.cgroup_root)
         else:
             with lifecycle_lock(args.prefix):
                 if args.action == "install":

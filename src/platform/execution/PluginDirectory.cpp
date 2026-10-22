@@ -4,18 +4,24 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
+#include <stdexcept>
 #include <utility>
 
+#include "contracts/PluginMemory.h"
 #include "infra/log/Log.h"
 
 namespace dcp {
-PluginReservation::PluginReservation(PluginDirectory& directory, node_execution::PluginTarget target) noexcept
+PluginReservation::PluginReservation(
+    PluginDirectory& directory, node_execution::PluginTarget target, std::shared_ptr<memory::MemoryLease> memory
+) noexcept
     : m_directory(&directory)
+    , m_memory(std::move(memory))
     , m_target(std::move(target))
 {
 }
 PluginReservation::PluginReservation(PluginReservation&& other) noexcept
     : m_directory(std::exchange(other.m_directory, nullptr))
+    , m_memory(std::move(other.m_memory))
     , m_target(std::move(other.m_target))
 {
 }
@@ -25,6 +31,7 @@ PluginReservation& PluginReservation::operator=(PluginReservation&& other) noexc
         Release();
         m_directory = std::exchange(other.m_directory, nullptr);
         m_target = std::move(other.m_target);
+        m_memory = std::move(other.m_memory);
     }
     return *this;
 }
@@ -59,17 +66,43 @@ node_execution::TimePoint PluginDirectory::Now() const
 
 RegisterResult PluginDirectory::RegisterPlugin(PluginInstanceAdvertisement command)
 {
+    const auto release = command.advertisement.contract.release;
+    std::shared_ptr<memory::MemoryLease> held;
+    std::size_t residentBytes = 0;
+    if (m_options.memoryBudget) {
+        residentBytes = PluginInstanceMemoryBytes(command);
+        if (residentBytes > std::numeric_limits<std::size_t>::max() / 3 - 1024) {
+            return {RegisterStatus::kInvalid, "插件登记内存包络溢出", {}};
+        }
+        residentBytes += 1024;
+        // 覆盖输入广告、准备中的冻结记录及容器临时空间；返回值和移除通知仅携带准确身份。
+        auto acquired = m_options.memoryBudget->TryAcquire(residentBytes * 3);
+        if (!acquired) {
+            return {RegisterStatus::kConflict, "插件登记的进程内存预算不足", {}};
+        }
+        held = std::make_shared<memory::MemoryLease>(std::move(*acquired));
+    }
+    decltype(m_registrationMemory) preparedMemory;
+    if (held) {
+        preparedMemory.emplace(command.rpcEndpoint, held);
+    }
     RegisterResult result;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         result = m_catalog.RegisterPlugin(std::move(command), Now());
+        if (result.IsChanged() && held) {
+            const auto old = m_registrationMemory.find(result.instance.rpcEndpoint);
+            if (old != m_registrationMemory.end()) {
+                m_registrationMemory.erase(old);
+            }
+            held->Resize(residentBytes);
+            m_registrationMemory.insert(preparedMemory.extract(preparedMemory.begin()));
+        }
     }
     if (result.IsChanged()) {
         INFOLOG(
-            "插件实例已注册：plugin_id=%s version=%s instance_id=%s endpoint=%s",
-            result.instance.advertisement.contract.release.pluginId.c_str(),
-            result.instance.advertisement.contract.release.version.c_str(), result.instance.instanceId.c_str(),
-            result.instance.rpcEndpoint.c_str()
+            "插件实例已注册：plugin_id=%s version=%s instance_id=%s endpoint=%s", release.pluginId.c_str(),
+            release.version.c_str(), result.instance.instanceId.c_str(), result.instance.rpcEndpoint.c_str()
         );
     }
     return result;
@@ -103,7 +136,8 @@ std::optional<PluginReservation> PluginDirectory::Reserve(
     if (!target) {
         return std::nullopt;
     }
-    return PluginReservation(*this, std::move(*target));
+    const auto held = m_registrationMemory.find(target->rpcEndpoint);
+    return PluginReservation(*this, std::move(*target), held == m_registrationMemory.end() ? nullptr : held->second);
 }
 void PluginDirectory::Release(const node_execution::PluginTarget& target) noexcept
 {
@@ -115,6 +149,12 @@ bool PluginDirectory::Contains(const node_execution::RuntimeToken& token) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_catalog.Contains(token, Now());
+}
+
+std::optional<std::size_t> PluginDirectory::ActivityLimit(const node_execution::RuntimeToken& token) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_catalog.ActivityLimit(token, Now());
 }
 
 std::optional<node_execution::PluginInstance> PluginDirectory::Find(std::string_view instanceId) const
@@ -133,6 +173,33 @@ node_execution::PluginProjection PluginDirectory::Capture() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_catalog.Capture(Now());
+}
+
+std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> PluginDirectory::CaptureAdvertisements() const
+{
+    struct OwnedAdvertisements
+    {
+        memory::MemoryLease memory;
+        std::vector<PluginInstanceAdvertisement> instances;
+    };
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = Now();
+    memory::MemoryLease held;
+    if (m_options.memoryBudget) {
+        const auto snapshotBytes = m_catalog.AdvertisementSnapshotBytes(now);
+        if (snapshotBytes > (std::numeric_limits<std::size_t>::max() - sizeof(OwnedAdvertisements)) / 2) {
+            throw std::runtime_error("插件目录快照内存包络溢出");
+        }
+        auto acquired = m_options.memoryBudget->TryAcquire(snapshotBytes * 2 + sizeof(OwnedAdvertisements));
+        if (!acquired) {
+            throw std::runtime_error("插件目录快照的进程内存预算不足");
+        }
+        held = std::move(*acquired);
+    }
+    auto owned =
+        std::make_shared<OwnedAdvertisements>(OwnedAdvertisements{std::move(held), m_catalog.CaptureAdvertisements(now)}
+        );
+    return std::shared_ptr<const std::vector<PluginInstanceAdvertisement>>(owned, &owned->instances);
 }
 
 std::vector<node_execution::PluginRemoved> PluginDirectory::Clear(node_execution::PluginRemovalReason reason)

@@ -10,7 +10,7 @@ class RuntimeAdmissionLease;
 struct RuntimeAdmissionSnapshot
 {
     std::size_t sessions = 0;
-    std::size_t inputSize = 0;  ///< 仍由会话或调用捕获持有的输入总容量，单位字节。
+    std::size_t inputSize = 0;  ///< 仍持有的输入逻辑长度，文件与内存只计一份，不表示驻留内存。
     bool stopping = false;
 };
 class RuntimeAdmission final
@@ -36,6 +36,8 @@ public:
     ~RuntimeAdmissionLease();
     RuntimeAdmissionLease(const RuntimeAdmissionLease&) = delete;
     RuntimeAdmissionLease& operator=(const RuntimeAdmissionLease&) = delete;
+    /** @brief 转交部分输入长度准入，不改变总占用；会话名额仍归原租约。 */
+    std::shared_ptr<RuntimeAdmissionLease> SplitInputs(std::size_t bytes);
 
 private:
     friend class RuntimeAdmission;

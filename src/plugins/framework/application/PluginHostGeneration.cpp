@@ -20,7 +20,7 @@
 
 namespace dcp::plugin {
 PluginHostGeneration::PluginHostGeneration(
-    const PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
+    PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
 )
     : m_options(options)
     , m_creator(creator)
@@ -47,6 +47,10 @@ bool PluginHostGeneration::Start(std::string& error)
         return false;
     }
     auto configuration = PreparePluginInstance(*m_plugin, m_options, m_instanceId);
+    if (!m_options.memoryBudget) {
+        // App 拥有配置，Start/Drain 串行；跨代沿用同一进程预算及峰值，不重置仍保活的租约。
+        m_options.memoryBudget = configuration.execution.memoryBudget;
+    }
     // 从这一刻开始，初始化失败或抛出也由本代保存并排空部分资源。
     if (!m_plugin->InitializeResources(configuration.execution, error)) {
         if (error.empty()) {
@@ -65,6 +69,7 @@ bool PluginHostGeneration::Start(std::string& error)
     m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
     TaskStreamOptions streamOptions;
     streamOptions.files = m_files;
+    streamOptions.memoryBudget = execution.memoryBudget;
     // 同一流池覆盖入站任务及其同时在途的子调用窗口，字节账本和文件缓存仍只有一份。
     // 最终配置已限定窗口为 1024、会话为 65536；支持平台的 size_t 可容纳该乘积。
     const std::size_t streamsPerTask = 1 + execution.maxCallWindow;

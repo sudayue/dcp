@@ -10,6 +10,7 @@
 #include <exception>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 #include <bthread/bthread.h>
 #include <bthread/execution_queue.h>
@@ -38,14 +39,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
     using Outcome = TaskOutcome;
     using Complete = std::function<void(Outcome)>;
     using StartTask = JobExecutor::TaskStart;
-    struct Task
-    {
-        StartTask start;
-        Complete complete;
-        std::function<void()> cancel;
-        std::size_t payloadSize;
-        std::string jobId{};
-    };
+    using Task = JobExecutor::Task;
     struct Flight
     {
         Flight(std::shared_ptr<Impl> executor, Task pending)
@@ -283,6 +277,13 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
 
     void Pump()
     {
+        try {
+            PrepareInputs();
+        } catch (const std::exception& error) {
+            WARNLOG("排队输入驻留调整异常，保留原正文继续派发：%s", error.what());
+        } catch (...) {
+            WARNLOG("排队输入驻留调整发生未知异常，保留原正文继续派发");
+        }
         constexpr std::size_t kMaxBatchSize = 32;
         for (std::size_t index = 0; index < kMaxBatchSize; ++index) {
             std::shared_ptr<Flight> flight;
@@ -356,6 +357,35 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         bthread_yield();
     }
 
+    void PrepareInputs()
+    {
+        if (!options.payloadStore || !options.memoryBudget) {
+            return;
+        }
+        std::vector<std::shared_ptr<payload::Payload>> next;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            next.reserve(queue.size());
+            for (const auto& pending : queue) {
+                next.push_back(pending->task.input);
+            }
+        }
+        // 先降冷，再用剩余额度预取；正在尝试或已经派发的正文不在快照内。
+        for (std::size_t index = options.prefetchCount; index < next.size(); ++index) {
+            if (next[index]) {
+                if (const auto failure = next[index]->Spill(*options.payloadStore)) {
+                    WARNLOG("排队输入落盘失败，保留原正文：%s", failure->message.c_str());
+                }
+            }
+        }
+        for (std::size_t index = 0; index < std::min(options.prefetchCount, next.size()); ++index) {
+            if (next[index]) {
+                // 预取失败仍可直接从文件发送，不能阻塞任务前进。
+                (void)next[index]->MakeHot(options.memoryBudget);
+            }
+        }
+    }
+
     static int ExecutePump(void* context, bthread::TaskIterator<int>& notifications)
     {
         if (!notifications.is_queue_stopped()) {
@@ -394,14 +424,9 @@ bool JobExecutor::Start()
 {
     return m_impl->Start();
 }
-bool JobExecutor::TrySubmit(
-    TaskStart start, TaskDone complete, std::function<void()> cancel, std::size_t payloadSize, std::string jobId
-)
+bool JobExecutor::TrySubmit(Task task)
 {
-    if (!start || !complete || !cancel) {
-        return false;
-    }
-    return m_impl->TrySubmit({std::move(start), std::move(complete), std::move(cancel), payloadSize, std::move(jobId)});
+    return m_impl->TrySubmit(std::move(task));
 }
 void JobExecutor::Wake()
 {

@@ -86,22 +86,17 @@ const RootSeed& ProcessRootSeed()
 class UuidGenerator
 {
 public:
+    UuidGenerator() = default;
+    UuidGenerator(const UuidGenerator&) = delete;
+    UuidGenerator& operator=(const UuidGenerator&) = delete;
+
     std::string Generate()
     {
         const auto processId = ::getpid();
         if (m_processId != processId) {
             Seed(processId);
         }
-        std::array<std::uint8_t, 16> bytes{};
-        for (std::size_t offset = 0; offset < bytes.size(); offset += 4) {
-            const auto word = static_cast<std::uint32_t>(m_engine());
-            for (std::size_t index = 0; index < 4; ++index) {
-                bytes[offset + index] = static_cast<std::uint8_t>(word >> (index * 8));
-            }
-        }
-        bytes[6] = static_cast<std::uint8_t>((bytes[6] & 0x0fU) | 0x40U);
-        bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3fU) | 0x80U);
-        return uuids::to_string(uuids::uuid(bytes));
+        return uuids::to_string(m_generator());
     }
 
 private:
@@ -127,6 +122,8 @@ private:
 
     pid_t m_processId = 0;
     std::mt19937 m_engine;
+    // 生成器只借用同线程引擎；原生实现负责随机字节、版本和变体，不读取系统熵。
+    uuids::uuid_random_generator m_generator{m_engine};
 };
 }  // namespace
 

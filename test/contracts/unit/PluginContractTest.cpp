@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include "contracts/PluginMemory.h"
 #include "contracts/PluginRegistration.h"
 #include "contracts/PluginVersion.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -20,6 +21,43 @@ PluginAdvertisement MakeDescriptor()
     value.displayName = "外部声场模型";
     value.publishedLimits = {8, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
     return value;
+}
+
+TEST(PluginContractTest, InstanceMemoryCountsEachVectorSlotOnceAndKeepsNestedCapacities)
+{
+    std::vector<PluginInstanceAdvertisement> instances;
+    instances.reserve(4);
+    const auto emptySlots = sizeof(instances) + instances.capacity() * sizeof(PluginInstanceAdvertisement);
+    EXPECT_EQ(PluginInstancesMemoryBytes(instances), emptySlots);
+    std::size_t expected = emptySlots;
+    for (std::size_t index = 0; index < 2; ++index) {
+        auto& instance = instances.emplace_back();
+        instance.instanceId.assign(36, 'i');
+        instance.rpcEndpoint.assign(128, 'e');
+        instance.instanceName.assign(64, 'n');
+        auto& advertisement = instance.advertisement;
+        advertisement.displayName.assign(256, 'd');
+        auto& contract = advertisement.contract;
+        contract.release.pluginId.assign(128, 'p');
+        contract.release.version.assign(64, 'v');
+        contract.operations.reserve(3);
+        contract.operations.push_back({std::string(128, 'o'), PayloadEncoding::kJson, PayloadEncoding::kBinary});
+        advertisement.enabledOperations.reserve(2);
+        advertisement.enabledOperations.push_back({contract.operations.front(), 1, 1});
+        // 独立列出实际保有的字符串和嵌套容器容量；未构造的外层槽位只计算固定结构。
+        const auto nestedCapacity = instance.instanceId.capacity() + instance.rpcEndpoint.capacity() +
+                                    instance.instanceName.capacity() + advertisement.displayName.capacity() +
+                                    contract.release.pluginId.capacity() + contract.release.version.capacity() +
+                                    contract.operations.capacity() * sizeof(PluginOperation) +
+                                    contract.operations.front().name.capacity() +
+                                    advertisement.enabledOperations.capacity() * sizeof(EnabledOperation) +
+                                    advertisement.enabledOperations.front().operation.name.capacity();
+        EXPECT_EQ(PluginInstanceMemoryBytes(instance), sizeof(PluginInstanceAdvertisement) + nestedCapacity);
+        expected += nestedCapacity;
+        EXPECT_EQ(PluginInstancesMemoryBytes(instances), expected);
+    }
+    instances.clear();
+    EXPECT_EQ(PluginInstancesMemoryBytes(instances), emptySlots);
 }
 
 TEST(PluginContractTest, BinaryIsAnExplicitSupportedPayloadEncoding)

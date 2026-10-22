@@ -11,6 +11,7 @@
 
 #include "HttpRoute.h"
 #include "contracts/PluginContract.h"
+#include "infra/memory/MemoryBudget.h"
 #include "job/JobResultStore.h"
 
 namespace dcp {
@@ -18,6 +19,8 @@ namespace dcp {
 /** @brief 已接管的 HTTP 请求；路由及编码由 HTTP 边界解析，正文独占所有权，业务入口显式记录单调时间。 */
 struct GatewayHttpRequest
 {
+    // 正文销毁后才归还统一预算；交付 Job 时随正文移动。
+    memory::MemoryLease inputMemory;
     HttpRoute route;
     std::string body;
     /// 仅提交入口有编码；非提交请求不携带正文。

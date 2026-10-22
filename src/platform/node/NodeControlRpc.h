@@ -10,12 +10,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 
 #include <bthread/mutex.h>
 
 #include "NodeRegistration.h"
+#include "infra/memory/MemoryBudget.h"
 #include "node_control_v13.pb.h"
 
 namespace dcp {
@@ -29,7 +31,8 @@ public:
     using ReportClock = std::function<std::chrono::steady_clock::time_point()>;
     NodeControlRpc(
         NodeService& workerService, NodeProbeFunction probeWorker, std::string controlInstanceId = {},
-        ReportClock reportClock = [] { return std::chrono::steady_clock::now(); }
+        ReportClock reportClock = [] { return std::chrono::steady_clock::now(); },
+        std::shared_ptr<memory::MemoryBudget> memoryBudget = {}
     );
 
     void RegisterWorker(
@@ -66,6 +69,7 @@ private:
             kReceiving,
             kCommitting,
         };
+        memory::MemoryLease memory;
         NodePluginReport report;
         std::uint32_t total = 0;
         std::size_t encodedBytes = 0;
@@ -78,6 +82,7 @@ private:
     NodeRegistration m_registration;
     std::string m_controlInstanceId;
     ReportClock m_reportClock;
+    std::shared_ptr<memory::MemoryBudget> m_memoryBudget;
     bthread::Mutex m_reportMutex;
     std::unordered_map<std::string, PendingReport> m_reports;
     std::size_t m_reportBytes = 0;

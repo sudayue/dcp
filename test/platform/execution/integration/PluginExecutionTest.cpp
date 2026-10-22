@@ -51,13 +51,13 @@ public:
         : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
     {
     }
-    dcp::plugin::ExecutorOutcome
-    Execute(const execution_contract::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
+    dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
+        override
     {
         ++calls;
         std::unique_lock<std::mutex> lock(m_mutex);
         m_condition.wait(lock, [this] { return !m_blocked; });
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.inputData);
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.Input());
     }
 
     void Block()
@@ -152,6 +152,8 @@ protected:
         const auto port = test::AllocateAvailablePort();
         ASSERT_GT(port, 0);
         plugin::PluginProcessOptions process;
+        process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        process.managedMemoryBytes = 1536ULL * 1024 * 1024;
         process.listenEndpoint = "127.0.0.1:" + std::to_string(port);
         process.advertiseEndpoint = process.listenEndpoint;
         process.platformEndpoint = m_platformEndpoint;

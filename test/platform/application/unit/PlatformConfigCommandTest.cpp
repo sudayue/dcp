@@ -36,6 +36,7 @@ protected:
     {
         m_original =
             "platform:\n  role: combined\n  rpc_endpoint: 127.0.0.1:8720\n"
+            "  resources:\n    memory_max_bytes: 2147483648\n    managed_memory_bytes: 1073741824\n"
             "  http_port: 8710\n  results:\n    directory: /var/lib/dcp/results\n"
             "logging:\n  level: warn\ncustom: {value: retained}\n";
         Write(m_original);
@@ -70,12 +71,17 @@ TEST_F(PlatformConfigCommandTest, DescribeAndCheckUseOfficialValidationWithoutCh
             {"rpc_endpoint", "127.0.0.1:8720"},
             {"projection_path", std::filesystem::absolute(kDefaultRuntimeDbPath).lexically_normal().string()},
             {"http_port", 8710},
-            {"control_endpoint", ""}
+            {"control_endpoint", ""},
+            {"memory_max_bytes", 2147483648ULL},
+            {"managed_memory_bytes", 1073741824ULL}
         })
     );
     EXPECT_TRUE(Run({"--check_config"}).empty());
     EXPECT_EQ(Read(), m_original);
-    Write("platform: {role: execution, control_endpoint: '127.0.0.1:8720'}\n");
+    Write(
+        "platform: {role: execution, control_endpoint: '127.0.0.1:8720', resources: "
+        "{memory_max_bytes: 2147483648, managed_memory_bytes: 1073741824}}\n"
+    );
     EXPECT_THROW(Run({"--check_config"}), std::invalid_argument);
     Write("platform: malformed\n");
     EXPECT_THROW(Run({"--describe_config"}), std::invalid_argument);
@@ -102,7 +108,10 @@ TEST_F(PlatformConfigCommandTest, ConfigureRoleReturnsValidatedCompleteCandidate
 
 TEST_F(PlatformConfigCommandTest, ConfigureRoleValidatesTheFinalCandidateAfterOverrides)
 {
-    Write("platform: {role: execution, rpc_endpoint: '127.0.0.1:0'}\n");
+    Write(
+        "platform: {role: execution, rpc_endpoint: '127.0.0.1:0', resources: "
+        "{memory_max_bytes: 2147483648, managed_memory_bytes: 1073741824}}\n"
+    );
     const auto candidate =
         YAML::Load(Run({"--configure_role=combined", "--rpc_endpoint=127.0.0.1:9920", "--http_port=9910"}));
     const auto options = LoadPlatformOptions(YamlReader::FromNode(candidate));
@@ -200,7 +209,10 @@ TEST(PlatformConfigCommandParseTest, DefaultsRemainOrdinaryStartup)
 
 TEST(PlatformConfigCommandParseTest, CandidateReaderOwnsAnIndependentYamlSnapshot)
 {
-    auto source = YAML::Load("platform: {role: control, rpc_endpoint: '127.0.0.1:9920', http_port: 9910}\n");
+    auto source = YAML::Load(
+        "platform: {role: control, rpc_endpoint: '127.0.0.1:9920', http_port: 9910, resources: "
+        "{memory_max_bytes: 2147483648, managed_memory_bytes: 1073741824}}\n"
+    );
     const auto reader = YamlReader::FromNode(source);
     source["platform"]["role"] = "execution";
     source["platform"]["rpc_endpoint"] = "127.0.0.1:0";

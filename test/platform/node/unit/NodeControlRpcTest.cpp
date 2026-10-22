@@ -1,7 +1,14 @@
 #include <chrono>
+#include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <future>
+#include <memory>
+#include <new>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -9,6 +16,7 @@
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
 #include <gflags/gflags.h>
+#include <google/protobuf/unknown_field_set.h>
 #include <gtest/gtest.h>
 #include <unistd.h>
 
@@ -31,8 +39,68 @@ namespace brpc {
 DECLARE_uint64(max_body_size);
 }  // namespace brpc
 
+namespace node_report_allocation_failure {
+thread_local std::size_t requestedSize = 0;
+thread_local std::size_t skippedMatches = 0;
+thread_local bool triggered = false;
+
+class Scope final
+{
+public:
+    explicit Scope(std::size_t size, std::size_t skip = 0) noexcept
+    {
+        requestedSize = size;
+        skippedMatches = skip;
+        triggered = false;
+    }
+    ~Scope() { requestedSize = 0; }
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
+};
+}  // namespace node_report_allocation_failure
+
+// 只在当前线程显式指定的容器分配尺寸上注入一次失败，不影响 brpc 后台线程。
+[[gnu::noinline]] void* operator new(std::size_t size)
+{
+    if (node_report_allocation_failure::requestedSize != 0 && size == node_report_allocation_failure::requestedSize) {
+        if (node_report_allocation_failure::skippedMatches == 0) {
+            node_report_allocation_failure::requestedSize = 0;
+            node_report_allocation_failure::triggered = true;
+            throw std::bad_alloc();
+        }
+        --node_report_allocation_failure::skippedMatches;
+    }
+    if (auto* memory = std::malloc(size == 0 ? 1 : size)) {
+        return memory;
+    }
+    throw std::bad_alloc();
+}
+[[gnu::noinline]] void* operator new[](std::size_t size)
+{
+    return ::operator new(size);
+}
+[[gnu::noinline]] void operator delete(void* memory) noexcept
+{
+    std::free(memory);
+}
+[[gnu::noinline]] void operator delete[](void* memory) noexcept
+{
+    std::free(memory);
+}
+[[gnu::noinline]] void operator delete(void* memory, std::size_t) noexcept
+{
+    std::free(memory);
+}
+[[gnu::noinline]] void operator delete[](void* memory, std::size_t) noexcept
+{
+    std::free(memory);
+}
+
 namespace dcp {
 namespace {
+static_assert(std::is_nothrow_move_constructible_v<PluginInstanceAdvertisement>);
+static_assert(std::is_nothrow_move_assignable_v<PluginInstanceAdvertisement>);
+
 class NodeControlRpcTest : public ::testing::Test
 {
 protected:
@@ -121,6 +189,254 @@ TEST_F(NodeControlRpcTest, InvalidUuidAndEndpointAreRejectedBeforeProbe)
     EXPECT_EQ(m_probes, 0);
     EXPECT_TRUE(Register());
     EXPECT_EQ(m_probes, 1);
+}
+
+TEST_F(NodeControlRpcTest, PartialReportReservesBeforeDecodeAndReleasesOnlyOnPreciseDiscardOrExpiry)
+{
+    ASSERT_TRUE(Register());
+    auto budget = std::make_shared<memory::MemoryBudget>(128 * 1024);
+    NodeControlRpc rpc(
+        m_service, [](const std::string&) { return NodeProbeResult{}; }, {}, [this] { return m_reportNow; }, budget
+    );
+    auto request = MakeReport();
+    request.set_total_plugins(2);
+    request.set_finish(false);
+    node::v13::ReportPluginsChunkResponse response;
+    rpc.ReportPluginsChunk(request, &response);
+    ASSERT_TRUE(response.success()) << response.message();
+    EXPECT_GT(budget->Snapshot().usedBytes, 0U);
+    EXPECT_TRUE(m_service.ListPluginPublications().empty());
+    rpc.DiscardReport({request.endpoint(), GenerateUuidV4()});
+    EXPECT_GT(budget->Snapshot().usedBytes, 0U);
+    rpc.DiscardReport({request.endpoint(), request.instance_id()});
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+    request.set_report_sequence(request.report_sequence() + 1);
+    rpc.ReportPluginsChunk(request, &response);
+    ASSERT_TRUE(response.success());
+    m_reportNow += std::chrono::seconds(16);
+    node::v13::WorkerHeartbeatRequest heartbeat;
+    heartbeat.set_endpoint(request.endpoint());
+    heartbeat.set_instance_id(request.instance_id());
+    node::v13::WorkerHeartbeatResponse heartbeatResponse;
+    rpc.WorkerHeartbeat(heartbeat, &heartbeatResponse);
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+    auto blocker = budget->TryAcquire(budget->Limit());
+    ASSERT_TRUE(blocker);
+    request.set_report_sequence(request.report_sequence() + 1);
+    rpc.ReportPluginsChunk(request, &response);
+    EXPECT_FALSE(response.success());
+    EXPECT_TRUE(m_service.ListPluginPublications().empty());
+}
+
+TEST_F(NodeControlRpcTest, EncodedChunkLimitIncludesUnknownFieldsAndRejectsOneExtraByte)
+{
+    ASSERT_TRUE(Register());
+    auto request = MakeReport();
+    auto* unknown = request.GetReflection()->MutableUnknownFields(&request);
+    std::string padding(kNodeReportChunkBytes, 'x');
+    unknown->AddLengthDelimited(1000, padding);
+    padding.resize(padding.size() - (request.ByteSizeLong() - kNodeReportChunkBytes));
+    unknown->mutable_field(0)->set_length_delimited(padding);
+    ASSERT_EQ(request.ByteSizeLong(), kNodeReportChunkBytes);
+    node::v13::ReportPluginsChunkResponse response;
+    m_rpc.ReportPluginsChunk(request, &response);
+    ASSERT_TRUE(response.committed()) << response.message();
+    const auto before = m_service.CaptureSnapshot();
+    request.set_report_sequence(request.report_sequence() + 1);
+    padding.push_back('x');
+    unknown->mutable_field(0)->set_length_delimited(padding);
+    ASSERT_EQ(request.ByteSizeLong(), kNodeReportChunkBytes + 1);
+    m_rpc.ReportPluginsChunk(request, &response);
+    EXPECT_FALSE(response.success());
+    EXPECT_EQ(m_service.CaptureSnapshot().front().sequence, before.front().sequence);
+}
+
+TEST_F(NodeControlRpcTest, UnknownFieldsRemainChargedUntilPartialReportIsDiscarded)
+{
+    ASSERT_TRUE(Register());
+    auto budget = std::make_shared<memory::MemoryBudget>(1024 * 1024);
+    NodeControlRpc rpc(
+        m_service, [](const std::string&) { return NodeProbeResult{}; }, {}, [this] { return m_reportNow; }, budget
+    );
+    auto request = MakeReport();
+    request.set_total_plugins(2);
+    request.set_finish(false);
+    node::v13::ReportPluginsChunkResponse response;
+    rpc.ReportPluginsChunk(request, &response);
+    ASSERT_TRUE(response.success());
+    const auto baseUsage = budget->Snapshot().usedBytes;
+    rpc.DiscardReport({request.endpoint(), request.instance_id()});
+    request.set_report_sequence(request.report_sequence() + 1);
+    request.GetReflection()->MutableUnknownFields(&request)->AddLengthDelimited(1000, std::string(4096, 'x'));
+    request.mutable_plugins(0)->GetReflection()->MutableUnknownFields(request.mutable_plugins(0))->AddVarint(1000, 128);
+    rpc.ReportPluginsChunk(request, &response);
+    ASSERT_TRUE(response.success()) << response.message();
+    EXPECT_GT(budget->Snapshot().usedBytes, baseUsage + 4096);
+    rpc.DiscardReport({request.endpoint(), request.instance_id()});
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+}
+
+TEST_F(NodeControlRpcTest, ContinuationAllocationFailureKeepsPrefixAndBothBudgetsUntilRetry)
+{
+    ASSERT_TRUE(Register());
+    auto budget = std::make_shared<memory::MemoryBudget>(128 * 1024);
+    NodeControlRpc rpc(
+        m_service, [](const std::string&) { return NodeProbeResult{}; }, {}, [this] { return m_reportNow; }, budget
+    );
+    auto first = MakeReport();
+    first.set_total_plugins(2);
+    first.set_finish(false);
+    node::v13::ReportPluginsChunkResponse response;
+    rpc.ReportPluginsChunk(first, &response);
+    ASSERT_TRUE(response.success());
+    const auto beforeUsage = budget->Snapshot().usedBytes;
+    auto last = first;
+    last.clear_plugins();
+    protocol::v13::WriteInstanceAdvertisement(test::AdvertisePlugin(m_descriptor, m_instanceId, 1), last.add_plugins());
+    last.set_offset(1);
+    last.set_finish(true);
+    {
+        node_report_allocation_failure::Scope failInsert(2 * sizeof(PluginInstanceAdvertisement));
+        rpc.ReportPluginsChunk(last, &response);
+    }
+    ASSERT_TRUE(node_report_allocation_failure::triggered);
+    EXPECT_FALSE(response.success());
+    EXPECT_EQ(budget->Snapshot().usedBytes, beforeUsage);
+    EXPECT_TRUE(m_service.ListPluginPublications().empty());
+    rpc.ReportPluginsChunk(last, &response);
+    ASSERT_TRUE(response.committed()) << response.message();
+    EXPECT_EQ(m_service.CaptureSnapshot().front().Instances().size(), 2U);
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+}
+
+TEST_F(NodeControlRpcTest, FailedReplacementFirstChunkReleasesMemoryAndRecoversWithNewSequence)
+{
+    ASSERT_TRUE(Register());
+    auto budget = std::make_shared<memory::MemoryBudget>(128 * 1024);
+    NodeControlRpc rpc(
+        m_service, [](const std::string&) { return NodeProbeResult{}; }, {}, [this] { return m_reportNow; }, budget
+    );
+    auto first = MakeReport();
+    node::v13::ReportPluginsChunkResponse response;
+    rpc.ReportPluginsChunk(first, &response);
+    ASSERT_TRUE(response.committed());
+    const auto snapshot = m_service.CaptureSnapshot();
+    first.set_report_sequence(first.report_sequence() + 1);
+    first.set_total_plugins(2);
+    first.set_finish(false);
+    rpc.ReportPluginsChunk(first, &response);
+    ASSERT_TRUE(response.success());
+    auto replacement = first;
+    replacement.set_report_sequence(replacement.report_sequence() + 1);
+    {
+        // 第一次是 decoded 的单项数组，第二次是替换后暂存数组的首次插入。
+        node_report_allocation_failure::Scope failInsert(sizeof(PluginInstanceAdvertisement), 1);
+        rpc.ReportPluginsChunk(replacement, &response);
+    }
+    ASSERT_TRUE(node_report_allocation_failure::triggered);
+    EXPECT_FALSE(response.success());
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(m_service.CaptureSnapshot().front().sequence, snapshot.front().sequence);
+    replacement.set_report_sequence(replacement.report_sequence() + 1);
+    replacement.set_total_plugins(1);
+    replacement.set_finish(true);
+    rpc.ReportPluginsChunk(replacement, &response);
+    EXPECT_TRUE(response.committed()) << response.message();
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+}
+
+TEST_F(NodeControlRpcTest, CommitExceptionReturnsAdmissionAndMemoryForNewFullReport)
+{
+    std::size_t clockCalls = 0;
+    bool failCommit = false;
+    NodeServiceOptions serviceOptions;
+    serviceOptions.clockNow = [&] {
+        if (failCommit && ++clockCalls == 3) {
+            throw std::bad_alloc();
+        }
+        return std::chrono::steady_clock::now();
+    };
+    NodeService service(serviceOptions);
+    auto request = MakeReport();
+    ASSERT_TRUE(service.RegisterNode(request.endpoint(), request.instance_id(), 4).accepted);
+    auto budget = std::make_shared<memory::MemoryBudget>(128 * 1024);
+    NodeControlRpc rpc(
+        service, [](const std::string&) { return NodeProbeResult{}; }, {},
+        [] { return std::chrono::steady_clock::now(); }, budget
+    );
+    node::v13::ReportPluginsChunkResponse response;
+    failCommit = true;
+    rpc.ReportPluginsChunk(request, &response);
+    ASSERT_EQ(clockCalls, 3U);
+    EXPECT_FALSE(response.success());
+    EXPECT_TRUE(service.ListPluginPublications().empty());
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+    failCommit = false;
+    request.set_report_sequence(request.report_sequence() + 1);
+    rpc.ReportPluginsChunk(request, &response);
+    EXPECT_TRUE(response.committed()) << response.message();
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+}
+
+TEST_F(NodeControlRpcTest, CommittingMemorySurvivesDiscardExpiryAndThrowingDirectoryNotification)
+{
+    ASSERT_TRUE(Register());
+    auto budget = std::make_shared<memory::MemoryBudget>(128 * 1024);
+    NodeControlRpc rpc(
+        m_service, [](const std::string&) { return NodeProbeResult{}; }, {}, [this] { return m_reportNow; }, budget
+    );
+    auto first = MakeReport();
+    first.set_total_plugins(2);
+    first.set_finish(false);
+    node::v13::ReportPluginsChunkResponse response;
+    rpc.ReportPluginsChunk(first, &response);
+    ASSERT_TRUE(response.success());
+    auto last = first;
+    last.clear_plugins();
+    protocol::v13::WriteInstanceAdvertisement(test::AdvertisePlugin(m_descriptor, m_instanceId, 1), last.add_plugins());
+    last.set_offset(1);
+    last.set_finish(true);
+    std::promise<void> entered;
+    auto enteredFuture = entered.get_future();
+    std::promise<void> release;
+    auto releaseFuture = release.get_future().share();
+    m_service.ConfigureNotifications({}, [&] {
+        entered.set_value();
+        releaseFuture.wait();
+        throw std::runtime_error("测试目录通知异常");
+    });
+    auto completed = std::async(std::launch::async, [&] {
+        node::v13::ReportPluginsChunkResponse result;
+        rpc.ReportPluginsChunk(last, &result);
+        return result;
+    });
+    bool released = false;
+    const test::ScopeExit unblock([&] {
+        if (!released) {
+            release.set_value();
+        }
+        if (completed.valid()) {
+            completed.wait();
+        }
+        m_service.ConfigureNotifications({}, {});
+    });
+    ASSERT_EQ(enteredFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    const auto committingBytes = budget->Snapshot().usedBytes;
+    ASSERT_GT(committingBytes, 0U);
+    rpc.DiscardReport({last.endpoint(), last.instance_id()});
+    m_reportNow += std::chrono::seconds(16);
+    node::v13::WorkerHeartbeatRequest heartbeat;
+    heartbeat.set_endpoint(last.endpoint());
+    heartbeat.set_instance_id(last.instance_id());
+    node::v13::WorkerHeartbeatResponse heartbeatResponse;
+    rpc.WorkerHeartbeat(heartbeat, &heartbeatResponse);
+    EXPECT_EQ(budget->Snapshot().usedBytes, committingBytes);
+    EXPECT_EQ(completed.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+    release.set_value();
+    released = true;
+    ASSERT_EQ(completed.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_TRUE(completed.get().committed());
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(NodeControlRpcTest, ProbeMustConfirmCurrentInstanceAndCapacity)
@@ -261,7 +577,7 @@ TEST_F(NodeControlRpcTest, FullReportLimitIsSharedWithDirectoryAndRejectsWholeOv
     }
     const auto snapshot = m_service.CaptureSnapshot();
     ASSERT_EQ(snapshot.size(), 1U);
-    ASSERT_EQ(snapshot.front().instances.size(), kMaxReportedPluginInstances);
+    ASSERT_EQ(snapshot.front().Instances().size(), kMaxReportedPluginInstances);
     request = MakeReport();
     request.set_total_plugins(static_cast<std::uint32_t>(kMaxReportedPluginInstances + 1));
     request.set_finish(false);
@@ -271,7 +587,7 @@ TEST_F(NodeControlRpcTest, FullReportLimitIsSharedWithDirectoryAndRejectsWholeOv
     const auto unchanged = m_service.CaptureSnapshot();
     ASSERT_EQ(unchanged.size(), 1U);
     EXPECT_EQ(unchanged.front().sequence, snapshot.front().sequence);
-    EXPECT_EQ(unchanged.front().instances.size(), kMaxReportedPluginInstances);
+    EXPECT_EQ(unchanged.front().Instances().size(), kMaxReportedPluginInstances);
     EXPECT_FALSE(m_service.ListPluginPublications().empty());
 }
 
@@ -296,7 +612,7 @@ TEST_F(NodeControlRpcTest, OnlyCompleteOrderedChunksReplaceTheDirectoryAndPreser
     ASSERT_TRUE(response.success());
     EXPECT_FALSE(response.committed());
     EXPECT_EQ(m_service.CaptureSnapshot().front().sequence, oldSnapshot.front().sequence);
-    EXPECT_EQ(m_service.CaptureSnapshot().front().instances.size(), 1U);
+    EXPECT_EQ(m_service.CaptureSnapshot().front().Instances().size(), 1U);
     m_rpc.ReportPluginsChunk(first, &response);
     EXPECT_FALSE(response.success());
 
@@ -319,7 +635,7 @@ TEST_F(NodeControlRpcTest, OnlyCompleteOrderedChunksReplaceTheDirectoryAndPreser
     ASSERT_TRUE(response.success()) << response.message();
     ASSERT_TRUE(response.committed());
     const auto complete = m_service.CaptureSnapshot();
-    EXPECT_EQ(complete.front().instances.size(), 2U);
+    EXPECT_EQ(complete.front().Instances().size(), 2U);
     EXPECT_GT(complete.front().sequence, oldSnapshot.front().sequence);
     EXPECT_EQ(std::get<NodeReservation>(reserved).Target().pluginInstanceId, reservedInstance);
     last.set_report_sequence(last.report_sequence() + 1);
@@ -355,7 +671,7 @@ TEST_F(NodeControlRpcTest, PartialReportDeadlineIsAbsoluteAndDoesNotRefreshOnEac
     EXPECT_FALSE(response.success());
     EXPECT_FALSE(response.committed());
     EXPECT_EQ(m_service.CaptureSnapshot().front().sequence, sequence);
-    EXPECT_EQ(m_service.CaptureSnapshot().front().instances.size(), 1U);
+    EXPECT_EQ(m_service.CaptureSnapshot().front().Instances().size(), 1U);
 }
 
 TEST_F(NodeControlRpcTest, PartialReportAdmissionAndPreciseSessionCleanupAreBounded)
@@ -431,12 +747,18 @@ TEST_F(NodeControlRpcTest, LargeDirectoryCrossesFourMiBFrameworkLimitUsingBounde
     ASSERT_TRUE(ports.report(report));
     const auto snapshot = m_service.CaptureSnapshot();
     ASSERT_EQ(snapshot.size(), 1U);
-    EXPECT_EQ(snapshot.front().instances.size(), report.instances.size());
+    EXPECT_EQ(snapshot.front().Instances().size(), report.instances.size());
     EXPECT_GT(snapshot.front().sequence, 0U);
+    const auto committedInstances = report.instances.size();
+    report.instances.resize(1);
+    report.instances.front().advertisement.displayName.assign(kNodeReportChunkBytes, 'x');
+    ++report.reportSequence;
+    EXPECT_FALSE(ports.report(report));
+    EXPECT_EQ(m_service.CaptureSnapshot().front().Instances().size(), committedInstances);
     report.instances.clear();
     ++report.reportSequence;
     ASSERT_TRUE(ports.report(report));
-    EXPECT_TRUE(m_service.CaptureSnapshot().front().instances.empty());
+    EXPECT_TRUE(m_service.CaptureSnapshot().front().Instances().empty());
 }
 
 TEST_F(NodeControlRpcTest, CompleteReportRetainsAdmissionUntilDirectoryNotificationReturns)

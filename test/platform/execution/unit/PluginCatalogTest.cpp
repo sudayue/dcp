@@ -91,7 +91,10 @@ TEST(PluginReleaseCatalog, ExactVersionOperationAndInputCapacityParticipateInSel
     }
     EXPECT_FALSE(catalog.Reserve(selection, 1025, now));
     const auto fixed = catalog.Reserve(selection, 1024, now);
-    ASSERT_TRUE(fixed);
+    if (!fixed) {
+        FAIL() << "未取得预期的实例或容量预留";
+        return;
+    }
     EXPECT_EQ(fixed->operation.maxResultBytes, 4096U);
     catalog.Release(*fixed);
     selection.release.version = "2.0";
@@ -199,8 +202,13 @@ TEST(PluginReleaseCatalog, SameProcessReregistrationKeepsOutstandingCapacity)
     }
     const auto renewed = catalog.RegisterPlugin(test::EnabledRegistration(command), now + std::chrono::milliseconds(1));
     EXPECT_EQ(renewed.status, RegisterStatus::kIdempotent);
-    EXPECT_EQ(renewed.instance.activeInvocations, 1U);
-    EXPECT_GT(renewed.instance.heartbeatDeadline, now + std::chrono::seconds(15));
+    const auto current = catalog.Find(command.instanceId, now + std::chrono::milliseconds(1));
+    if (!current) {
+        FAIL() << "未取得预期的实例或容量预留";
+        return;
+    }
+    EXPECT_EQ(current->activeInvocations, 1U);
+    EXPECT_GT(current->heartbeatDeadline, now + std::chrono::seconds(15));
     EXPECT_FALSE(catalog.Reserve(Selection(command), 1, now));
     ASSERT_TRUE(catalog.Remove(
         {command.rpcEndpoint, command.instanceId}, node_execution::PluginRemovalReason::kHeartbeatTimeout
@@ -315,8 +323,13 @@ TEST(PluginReleaseCatalog, ExpiredReregistrationWithoutConflictKeepsOutstandingC
     }
     const auto renewed = catalog.RegisterPlugin(test::EnabledRegistration(command), expired);
     EXPECT_EQ(renewed.status, RegisterStatus::kRegistered);
-    EXPECT_EQ(renewed.instance.activeInvocations, 1U);
-    EXPECT_GT(renewed.instance.heartbeatDeadline, expired);
+    const auto current = catalog.Find(command.instanceId, expired);
+    if (!current) {
+        FAIL() << "未取得预期的实例或容量预留";
+        return;
+    }
+    EXPECT_EQ(current->activeInvocations, 1U);
+    EXPECT_GT(current->heartbeatDeadline, expired);
     EXPECT_FALSE(catalog.Reserve(Selection(command), 1, expired));
     catalog.Release(*held);
     const auto available = catalog.Reserve(Selection(command), 1, expired);
@@ -454,7 +467,10 @@ TEST(PluginReleaseCatalog, DelayedReplacedUuidNeverTakesBackEndpointAfterCreditR
         second.instanceId = "new";
         ASSERT_TRUE(catalog.RegisterPlugin(second, now).IsChanged());
         auto current = catalog.Reserve(Selection(second), 1, now);
-        ASSERT_TRUE(current);
+        if (!current) {
+            FAIL() << "未取得预期的实例或容量预留";
+            return;
+        }
         EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
         if (held) {
             catalog.Release(*held);
@@ -464,7 +480,10 @@ TEST(PluginReleaseCatalog, DelayedReplacedUuidNeverTakesBackEndpointAfterCreditR
         EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, now));
         catalog.Release(*current);
         auto available = catalog.Reserve(Selection(second), 1, now);
-        ASSERT_TRUE(available);
+        if (!available) {
+            FAIL() << "未取得预期的实例或容量预留";
+            return;
+        }
         catalog.Release(*available);
         catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping);
         EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
@@ -505,7 +524,10 @@ TEST(PluginReleaseCatalog, ReplacingAlreadyRemovedIdentityKeepsFenceAndCreditWit
         first.advertisement = test::ConfigureSingleOperation(first.advertisement, "echo.copy", 1024, 4096);
         ASSERT_TRUE(catalog.RegisterPlugin(first, now).IsChanged());
         const auto held = catalog.Reserve(Selection(first), 1, now);
-        ASSERT_TRUE(held);
+        if (!held) {
+            FAIL() << "未取得预期的实例或容量预留";
+            return;
+        }
         if (removal == Removal::kExplicit) {
             ASSERT_TRUE(catalog.Remove(
                 {first.rpcEndpoint, first.instanceId}, node_execution::PluginRemovalReason::kCalculateTransportFailed
@@ -523,13 +545,19 @@ TEST(PluginReleaseCatalog, ReplacingAlreadyRemovedIdentityKeepsFenceAndCreditWit
         EXPECT_FALSE(replacement.replaced);
         EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
         const auto current = catalog.Reserve(Selection(second), 1, now);
-        ASSERT_TRUE(current);
+        if (!current) {
+            FAIL() << "未取得预期的实例或容量预留";
+            return;
+        }
         catalog.Release(*held);
         EXPECT_FALSE(catalog.Reserve(Selection(second), 1, now));
         EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, now));
         catalog.Release(*current);
         const auto available = catalog.Reserve(Selection(second), 1, now);
-        ASSERT_TRUE(available);
+        if (!available) {
+            FAIL() << "未取得预期的实例或容量预留";
+            return;
+        }
         catalog.Release(*available);
         EXPECT_TRUE(catalog.Expire(now).empty());
     }

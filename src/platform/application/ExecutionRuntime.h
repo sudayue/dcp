@@ -76,6 +76,7 @@ private:
     std::function<void()> m_projectionChanged;
     const std::string m_instanceId;
     const NodeSessionOptions m_sessionOptions;
+    const std::shared_ptr<memory::MemoryBudget> m_memoryBudget;
     const std::size_t m_maxInputSize;
     ExecutionControlChannels m_controlChannels;
     PluginDirectory m_plugins;

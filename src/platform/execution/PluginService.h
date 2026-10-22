@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -76,7 +77,7 @@ public:
 
     node_execution::PluginProjection CaptureProjection();
     /** @brief 返回完整拥有型实例能力快照，供节点登记会话报告。 */
-    std::vector<PluginInstanceAdvertisement> InstanceAdvertisements();
+    std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> InstanceAdvertisements();
     std::optional<node_execution::PluginRemoved> Remove(
         const node_execution::RuntimeToken& expected, node_execution::PluginRemovalReason reason
     );

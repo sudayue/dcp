@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <yaml-cpp/yaml.h>
 
 #include "application/PlatformApp.h"
 #include "infra/config/YamlReader.h"
@@ -22,7 +23,12 @@ class PlatformConfigTest : public ::testing::Test
 protected:
     PlatformOptions Load(const std::string& yaml)
     {
-        std::ofstream(m_path) << yaml;
+        auto fixture = YAML::Load(yaml);
+        if (fixture["platform"] && fixture["platform"].IsMap()) {
+            fixture["platform"]["resources"]["memory_max_bytes"] = 2ULL * 1024 * 1024 * 1024;
+            fixture["platform"]["resources"]["managed_memory_bytes"] = 1024ULL * 1024 * 1024;
+        }
+        std::ofstream(m_path) << fixture;
         return LoadPlatformOptions(m_path);
     }
     void TearDown() override { std::filesystem::remove(m_path); }
@@ -48,9 +54,24 @@ TEST_F(PlatformConfigTest, LoadsDeploymentLocationsAndUserChoices)
     EXPECT_EQ(options.http.listenAddress, "127.0.0.1");
 }
 
+TEST_F(PlatformConfigTest, RejectsMissingOrUnfulfillableMemoryProfile)
+{
+    std::ofstream(m_path) << "platform: {}\n";
+    EXPECT_THROW(LoadPlatformOptions(m_path), std::runtime_error);
+    auto options = Load("platform: {}\n");
+    options.managedMemoryBytes = 0;
+    EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+    options.managedMemoryBytes = options.memoryMaxBytes;
+    EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+    options.managedMemoryBytes = options.results.maxFileSize;
+    EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+}
+
 TEST_F(PlatformConfigTest, StartupAndLoggingReadTheSameSnapshotAfterFileReplacement)
 {
-    std::ofstream(m_path) << "platform:\n  role: control\n  log_file: first.log\nlogging:\n  level: WARN\n";
+    std::ofstream(m_path) << "platform:\n  role: control\n  log_file: first.log\n"
+                             "  resources:\n    memory_max_bytes: 2147483648\n    managed_memory_bytes: 1073741824\n"
+                             "logging:\n  level: WARN\n";
     const YamlReader snapshot(m_path);
     std::ofstream(m_path) << "platform:\n  role: execution\n  log_file: second.log\nlogging:\n  level: ERROR\n";
     const auto options = LoadPlatformOptions(snapshot);
@@ -149,6 +170,8 @@ TEST_F(PlatformConfigTest, FinalApplicationValidatesAfterDeploymentOverrides)
 TEST_F(PlatformConfigTest, DirectOptionsRejectLeaseShorterThanHeartbeatAndInvalidSweep)
 {
     PlatformOptions options;
+    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    options.managedMemoryBytes = 1024ULL * 1024 * 1024;
     options.nodes.heartbeatTimeout = std::chrono::seconds(2);
     EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
     options.nodes.heartbeatTimeout = options.registration.heartbeatInterval;
@@ -181,6 +204,8 @@ TEST_F(PlatformConfigTest, DirectOptionsRejectEachInvalidNumericPolicy)
     };
     for (const auto& corrupt : invalid) {
         PlatformOptions options;
+        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
         options.role = PlatformRole::kExecution;
         options.controlEndpoint = "127.0.0.1:8721";
         corrupt(options);
@@ -193,6 +218,8 @@ TEST_F(PlatformConfigTest, DirectControlOptionsRejectInvalidHttpReceiveDeadline)
     for (const auto role : {PlatformRole::kCombined, PlatformRole::kControl}) {
         for (const auto value : {0LL, -1LL, 2147483648LL}) {
             PlatformOptions options;
+            options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+            options.managedMemoryBytes = 1024ULL * 1024 * 1024;
             options.role = role;
             options.http.receiveTimeout = std::chrono::milliseconds(value);
             EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
@@ -213,6 +240,8 @@ TEST_F(PlatformConfigTest, DirectOptionsRejectInvalidHttpPolicyForControlRoles)
     };
     for (const auto& corrupt : invalid) {
         PlatformOptions options;
+        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
         corrupt(options.http);
         EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
         options.role = PlatformRole::kControl;
@@ -226,6 +255,8 @@ TEST_F(PlatformConfigTest, DirectOptionsRejectInvalidHttpPolicyForControlRoles)
 TEST_F(PlatformConfigTest, ValidatesOnlyCapabilitiesEnabledByRole)
 {
     PlatformOptions execution;
+    execution.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    execution.managedMemoryBytes = 1024ULL * 1024 * 1024;
     execution.role = PlatformRole::kExecution;
     execution.controlEndpoint = "127.0.0.1:8721";
     execution.httpPort = 0;
@@ -239,6 +270,10 @@ TEST_F(PlatformConfigTest, ValidatesOnlyCapabilitiesEnabledByRole)
     EXPECT_THROW(ValidatePlatformOptions(execution), std::invalid_argument);
 
     PlatformOptions control;
+
+    control.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+
+    control.managedMemoryBytes = 1024ULL * 1024 * 1024;
     control.role = PlatformRole::kControl;
     control.pluginHeartbeatTimeout = std::chrono::milliseconds(0);
     EXPECT_NO_THROW(ValidatePlatformOptions(control));
@@ -271,6 +306,8 @@ TEST_F(PlatformConfigTest, DiagnosticsIdentifyTheFirstInvalidPolicyAndCrossField
     for (const auto& policy : policies) {
         SCOPED_TRACE(policy.field);
         PlatformOptions options;
+        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
         policy.corrupt(options);
         try {
             ValidatePlatformOptions(options);

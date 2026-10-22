@@ -771,6 +771,8 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     std::atomic<int> calls{0};
     const auto host = [&](const PluginAdvertisement& definition) {
         plugin::PluginProcessOptions options;
+        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        options.managedMemoryBytes = 1536ULL * 1024 * 1024;
         options.listenEndpoint = pluginEndpoint;
         options.advertiseEndpoint = pluginEndpoint;
         options.platformEndpoint = nodeEndpoint;
@@ -888,6 +890,8 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     std::atomic<int> calls{0};
     const auto definition = test::TestDescriptor();
     plugin::PluginProcessOptions process;
+    process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    process.managedMemoryBytes = 1536ULL * 1024 * 1024;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.advertiseEndpoint = process.listenEndpoint;
     process.platformEndpoint = endpoint;
@@ -970,6 +974,8 @@ TEST(ExecutionResultConfirmationTest, ExecutorClosePreservesTheReceiversInFlight
     std::atomic<int> calls{0};
     const auto definition = test::TestDescriptor();
     plugin::PluginProcessOptions options;
+    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    options.managedMemoryBytes = 1536ULL * 1024 * 1024;
     options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     options.advertiseEndpoint = options.listenEndpoint;
     options.platformEndpoint = endpoint;

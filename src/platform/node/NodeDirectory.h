@@ -3,11 +3,16 @@
 #define DCP_PLATFORM_NODE_NODE_DIRECTORY_H
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 #include <unordered_map>
+#include <utility>
+#include <variant>
+#include <vector>
 
 #include "NodeReportLimits.h"
 #include "NodeTypes.h"
@@ -15,7 +20,6 @@
 #include "contracts/PluginVersion.h"
 
 namespace dcp {
-using NodeServiceTimePoint = std::chrono::steady_clock::time_point;
 class NodeSlot;
 class NodePluginSlot;
 /** @brief 外围串行使用的一次容量释放权；必须移动交给 Release 或 NodeReservation。 */
@@ -61,15 +65,15 @@ public:
     /** @brief 仅为未失租的准确会话续租；失租后须重新登记并提交完整报告。 */
     bool TouchNode(const NodeSessionIdentity& session, NodeServiceTimePoint now);
     /** @brief 仅对未失租的准确登记会话原子应用完整报告，不合并互不相容的实例容量。 */
-    NodePluginReportResult ApplyReleaseReport(const NodePluginReport& report, NodeServiceTimePoint now);
+    NodePluginReportResult ApplyReleaseReport(std::shared_ptr<const NodePluginReport> report, NodeServiceTimePoint now);
     /** @brief 原子选择支持实际输入的实例并预留容量，结果上限由该实例固定能力维护。 */
     std::variant<NodeLease, ReserveFailure> ReserveNode(
         const PluginSelection& selection, std::size_t inputSize, NodeServiceTimePoint now
     );
-    /** @brief 查询在线精确合同及单实例输入容量；不预留执行槽位。 */
+    /** @brief 查询在线精确合同及单实例输入容量；成功优先，其次容量不足、未启用、合同缺失，不预留信用。 */
     NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputSize, NodeServiceTimePoint now)
         const;
-    /** @brief 聚合在线实例实际启用的注册操作，保留独立发布及容量配置。 */
+    /** @brief 按完整合同顺序聚合在线启用操作，保留独立发布及容量配置。 */
     std::vector<AvailablePluginPublication> ListPluginPublications(NodeServiceTimePoint now) const;
     /** @brief 按实时租约取得最高发布；相同内容复用不可变快照，绝不按操作或容量回退。 */
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases(NodeServiceTimePoint now) const;
@@ -97,6 +101,7 @@ private:
         bool hasPluginReport = false;
         std::uint64_t reportSequence = 0;
         std::shared_ptr<NodeSlot> slot;
+        std::shared_ptr<const NodePluginReport> report;
     };
 
     struct WorkerRouteBucket

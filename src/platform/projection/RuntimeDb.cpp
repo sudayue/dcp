@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include <butil/memory/scope_guard.h>
 #include <fcntl.h>
 #include <sqlite3.h>
 #include <sys/file.h>
@@ -117,29 +118,6 @@ bool IsBusyCode(int resultCode)
 }
 
 using Statement = std::unique_ptr<sqlite3_stmt, StatementDeleter>;
-
-/** @brief 覆盖 SQL 失败和 C++ 异常展开；借用连接，不管理连接寿命。 */
-class TransactionRollback final
-{
-public:
-    explicit TransactionRollback(sqlite3* database) noexcept
-        : m_database(database)
-    {
-    }
-    ~TransactionRollback()
-    {
-        if (m_database != nullptr) {
-            sqlite3_exec(m_database, "ROLLBACK", nullptr, nullptr, nullptr);
-        }
-    }
-    TransactionRollback(const TransactionRollback&) = delete;
-    TransactionRollback& operator=(const TransactionRollback&) = delete;
-
-    void Disarm() noexcept { m_database = nullptr; }
-
-private:
-    sqlite3* m_database;
-};
 
 Statement Prepare(sqlite3* db, const char* sql)
 {
@@ -358,12 +336,16 @@ bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instanc
 {
     constexpr const char* kInsert = "INSERT INTO operation_runtime VALUES(?,?,?,?,?,?,?,?)";
     const auto& advertisement = instance.advertisement;
+    if (advertisement.contract.operations.empty()) {
+        return true;
+    }
+    auto insert = Prepare(m_db, kInsert);
     for (const auto& operation : advertisement.contract.operations) {
         const auto* enabled = advertisement.FindOperation(operation.name);
         const bool isEnabled = enabled != nullptr;
-        auto insert = Prepare(m_db, kInsert);
-        if (!insert || !BindText(insert.get(), 1, scope) || !BindText(insert.get(), 2, instance.instanceId) ||
-            !BindText(insert.get(), 3, operation.name) ||
+        // reset 保留编译结果；每行完整重绑八个字段，禁用项显式绑定 NULL。
+        if (!insert || sqlite3_reset(insert.get()) != SQLITE_OK || !BindText(insert.get(), 1, scope) ||
+            !BindText(insert.get(), 2, instance.instanceId) || !BindText(insert.get(), 3, operation.name) ||
             !BindText(insert.get(), 4, EncodingName(operation.inputEncoding)) ||
             !BindText(insert.get(), 5, EncodingName(operation.outputEncoding)) ||
             sqlite3_bind_int(insert.get(), 6, isEnabled ? 1 : 0) != SQLITE_OK ||
@@ -382,13 +364,16 @@ bool RuntimeDb::WritePluginsLocked(
 )
 {
     constexpr const char* kInsertSql = "INSERT INTO plugin_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    if (instances.empty()) {
+        return true;
+    }
+    auto insert = Prepare(m_db, kInsertSql);
     for (const auto& instance : instances) {
         const auto& advertisement = instance.advertisement;
         const auto& descriptor = advertisement.contract;
         const auto& limits = advertisement.publishedLimits;
-        auto insert = Prepare(m_db, kInsertSql);
-        if (!insert || !BindText(insert.get(), 1, scope) || !BindText(insert.get(), 2, endpoint) ||
-            !BindText(insert.get(), 3, descriptor.release.pluginId) ||
+        if (!insert || sqlite3_reset(insert.get()) != SQLITE_OK || !BindText(insert.get(), 1, scope) ||
+            !BindText(insert.get(), 2, endpoint) || !BindText(insert.get(), 3, descriptor.release.pluginId) ||
             !BindText(insert.get(), 4, descriptor.release.version) || !BindText(insert.get(), 5, instance.instanceId) ||
             !BindText(insert.get(), 6, instance.rpcEndpoint) || !BindText(insert.get(), 7, instance.instanceName) ||
             !BindText(insert.get(), 8, advertisement.displayName) ||
@@ -427,7 +412,7 @@ bool RuntimeDb::WriteNodeLocked(const NodeSnapshot& node, const std::string& sco
            sqlite3_bind_int64(statement.get(), 4, static_cast<sqlite3_int64>(node.sequence)) == SQLITE_OK &&
            BindText(statement.get(), 5, node.online ? "ONLINE" : "OFFLINE") &&
            StepDoneLocked(statement.get(), "对账节点") &&
-           (!node.online || WritePluginsLocked(node.session.endpoint, node.instances, scope));
+           (!node.online || WritePluginsLocked(node.session.endpoint, node.Instances(), scope));
 }
 
 bool RuntimeDb::ReconcileNodes(const std::vector<NodeSnapshot>& workers, const std::optional<NodeSnapshot>& local)
@@ -446,7 +431,8 @@ bool RuntimeDb::ReconcileNodes(const std::vector<NodeSnapshot>& workers, const s
     if (!m_db || (!m_available && !CreateSchemaLocked()) || !BeginLocked()) {
         return false;
     }
-    TransactionRollback rollback(m_db);
+    // 借用连接的回滚守卫在连接锁内析构，覆盖 SQL 失败和 C++ 异常展开。
+    auto rollback = butil::MakeScopeGuard([this] { sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr); });
     auto ready = Prepare(
         m_db,
         "UPDATE runtime_meta SET ready=?, snapshot_sequence=snapshot_sequence+1, committed_at_ms=?, "
@@ -480,7 +466,7 @@ bool RuntimeDb::ReconcileNodes(const std::vector<NodeSnapshot>& workers, const s
     if (!CommitLocked()) {
         return false;
     }
-    rollback.Disarm();
+    rollback.dismiss();
     m_available = true;
     return true;
 }

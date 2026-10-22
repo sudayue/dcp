@@ -54,6 +54,7 @@ TaskStream 的 ClientCall、ServerCall 分别维护本端阶段和完成权。�
 
 流握手 RPC 独立登记 CallId，关闭时取消，并在 Controller、消息、Channel、政策和角色快照销毁后移除。
 handshakeFailure 属于 SourceCallbacks，由拥有型握手单独持有；发起者和完成闭包共同覆盖立即/异步回调尾部。
+完成闭包复用 brpc::NewCallback，在函数返回后自动销毁；回调及异常收尾均在边界隔离异常，保证握手尾部归还。
 输入接收器在握手前建立，失败通过握手回复保留原始错误码和诊断，不触发执行或结果确认记录。
 拒绝握手同样接受并保留流身份，等待调用方处理拒绝后关闭，期限兜底回收；提前关闭会使 brpc
 将具体拒绝覆盖为 EREQUEST。TaskReport 仅报告交付事实，正文仍由最终消费者的 TaskOutcome 拥有。
@@ -67,6 +68,8 @@ handshakeFailure 属于 SourceCallbacks，由拥有型握手单独持有；发�
 握手拒绝仍保留原错误回复至对端处理或原截止时间，不与主动关闭混成同一阶段。
 
 ExecutionCodec 负责 contracts 普通值与公共 RPC v13 线上合同之间的字段转换和线上边界校验。
+建流输入头及控制帧直接通过 butil 的 IOBufAsZeroCopyInputStream/IOBufAsZeroCopyOutputStream 与 protobuf
+读写，不生成完整中间字符串；解析使用只读块视图，保留原 IOBuf 供中转，类型字节、元数据上限及字段校验仍生效。
 
 TaskInvocationClient 的活动许可申请、查询和释放共享同一通信账本；申请响应丢失时查询原序号，
 不自动再次申请或重执行业务。CloseInvocations 关闭申请，仍保留许可查询、释放和退出报告，完整 Close 才关闭全部通信。
@@ -134,6 +137,8 @@ ObserveDelivery 在握手阶段追加中转观察者，分别隔离异常；完�
 
 子任务结果上限来自实际预留实例的固定操作配置，不按父任务或来源调用裁剪。
 SelectedOperation 把固定 max_result_size 逐跳回传；来源、中转和执行端缓存同一上限。
+控制与执行节点的子调用响应共用 ExecutionCodec::WriteSelectedOperation 转换同一冻结合同；
+各 RPC 在会话握手确认后检查剩余期限并传入正毫秒数，codec 不重新采时或校验业务合同。
 本地集合与文件资源继续按真实字节独立申请，不按固定结果上限预先分配内存。
 
 ReadTaskReport 解码实际编码；持有冻结输出合同的消费者同时校对预期编码。
@@ -144,3 +149,10 @@ ReadTaskReport 解码实际编码；持有冻结输出合同的消费者同时�
 ExecutionCodec::ReadSelectedOperation 一次生成候选合同，直连来源和同步中转共用同一规则。
 Session 在自己的阶段锁下再次核对仍可提交并冻结候选；普通合同重绑精确匹配不变。
 该规则不创建执行权，也不把握手失败解释为未启动或真实退出。
+
+TaskStream 接入进程唯一 MemoryBudget：接收正文按热驻留申请普通额度，失败落盘；内存发送源
+把正文及租约交给 brpc IOBuf 用户数据块，最后一个库内引用退出后才释放。文件发送只申请一个
+1 MiB 关键读取缓冲；接收直接同步借用 IOBuf backing_block 写入载荷，不复制整块暂存。
+WaitDrained 同时等待正文 IOBuf 尾部，不能以 on_closed 代替内存源的真实退出。
+TaskRelay 直接转发 brpc 拥有的 IOBuf，沿用 Stream 的有界背压；没有第二份 DCP 正文缓存，
+其库内缓冲及有界协议元数据由系统硬边界和 H-M 余量覆盖。

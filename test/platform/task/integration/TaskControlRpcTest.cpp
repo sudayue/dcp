@@ -23,6 +23,8 @@
 
 namespace dcp {
 namespace {
+constexpr std::size_t kTestInputLimitBytes = 64 * 1024;
+constexpr std::size_t kTestRootResultLimitBytes = 64 * 1024;
 using namespace std::chrono_literals;
 using execution_contract::ExecutionCode;
 
@@ -65,13 +67,13 @@ protected:
             *m_nodes, TaskPublicationOptions{{endpoint, m_nodeId}, {std::make_shared<storage::FileStore>(files)}, {}}
         );
         m_publication->BindCoordinator(*m_tasks);
-        m_rpc = std::make_unique<TaskControlRpc>(*m_tasks, *m_publication, m_controlId, payload::kInlineBytes);
+        m_rpc = std::make_unique<TaskControlRpc>(*m_tasks, *m_publication, m_controlId, kTestInputLimitBytes);
 
         RootTaskAdmission root;
         root.requestId = GenerateUuidV4();
         root.selected.selection = {publication.contract.release, "run"};
         root.selected.releases = m_nodes->FreezeReleases();
-        root.selected.maxResultSize = payload::kInlineBytes;
+        root.selected.maxResultSize = kTestRootResultLimitBytes;
         const auto admission = m_nodes->CheckAdmission(root.selected.selection, 0);
         ASSERT_TRUE(std::holds_alternative<PluginOperation>(admission));
         root.selected.operation = std::get<PluginOperation>(admission);
@@ -133,7 +135,7 @@ protected:
 
 TEST_F(TaskControlRpcTest, InvalidControlIdentityRejectsConstruction)
 {
-    EXPECT_THROW((TaskControlRpc{*m_tasks, *m_publication, "invalid", payload::kInlineBytes}), std::invalid_argument);
+    EXPECT_THROW((TaskControlRpc{*m_tasks, *m_publication, "invalid", kTestInputLimitBytes}), std::invalid_argument);
 }
 
 TEST_F(TaskControlRpcTest, BindingConfirmationHonorsFrozenTaskAndEarlierDeadline)

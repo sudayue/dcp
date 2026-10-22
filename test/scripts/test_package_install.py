@@ -615,6 +615,11 @@ class ModelImportContractTest(unittest.TestCase):
                             "function_type": "propogation", "external_name": "am_bellhop_kylin_lib_IOA",
                             "model_id": "1"}
         self.database = self.prefix / "db/plugin.db"
+        self.resources = {"memory_max_bytes": 512 * 1024 * 1024, "managed_memory_bytes": 256 * 1024 * 1024,
+                          "working_memory_bytes": 64 * 1024 * 1024}
+        import resource_control
+        self.verifier = mock.patch.object(resource_control, "verify_process").start()
+        self.addCleanup(mock.patch.stopall)
 
     def inspect(self):
         return mock.patch.object(manager.subprocess, "check_output", return_value=json.dumps(self.description))
@@ -629,7 +634,7 @@ class ModelImportContractTest(unittest.TestCase):
         before = self.database.read_bytes()
         original_connect = sqlite3.connect
         with self.inspect() as inspect, mock.patch.object(manager.sqlite3, "connect", wraps=original_connect) as connect:
-            result = manager.import_model(self.prefix, self.source, "bellhop")
+            result = manager.import_model(self.prefix, self.source, "bellhop", resources=self.resources)
         self.assertEqual(result, self.description)
         command = inspect.call_args.args[0]
         self.assertEqual(command[:2], [str(self.prefix / "plugins/model/bin/dcp_plugin_model"), "--inspect"])
@@ -645,15 +650,23 @@ class ModelImportContractTest(unittest.TestCase):
         self.assertEqual(self.database.read_bytes(), before)
         self.assertFalse((self.prefix / "plugins/model/conf").exists())
         state = manager.load_state(self.prefix)
+        self.assertEqual(state["model_resources"]["bellhop"], self.resources)
         self.assertEqual(set(state["model_ports"]), {"bellhop"})
         self.assertGreaterEqual(state["model_ports"]["bellhop"], 8740)
         self.assertEqual(state["enabled_instances"], [])
 
+    def test_import_missing_resource_choices_does_not_load_or_publish_the_model(self):
+        with self.inspect() as inspect, self.assertRaisesRegex(ValueError, "显式配置"):
+            manager.import_model(self.prefix, self.source, "unbounded")
+        inspect.assert_not_called()
+        self.verifier.assert_not_called()
+        self.assert_no_import("unbounded")
+
     def test_multiple_model_imports_allocate_unique_stable_ports(self):
         with self.inspect():
-            manager.import_model(self.prefix, self.source, "first")
+            manager.import_model(self.prefix, self.source, "first", resources=self.resources)
             first = manager.load_state(self.prefix)["model_ports"]["first"]
-            manager.import_model(self.prefix, self.source, "second")
+            manager.import_model(self.prefix, self.source, "second", resources=self.resources)
         ports = manager.load_state(self.prefix)["model_ports"]
         self.assertEqual(ports["first"], first)
         self.assertEqual(set(ports), {"first", "second"})
@@ -675,9 +688,9 @@ class ModelImportContractTest(unittest.TestCase):
             self.assertIn("--config=" + str(acoustic_config), command)
             return json.dumps({"listen_endpoint": "0.0.0.0:8742", "endpoint": "127.0.0.1:9876"})
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
-            manager.import_model(self.prefix, self.source, "first")
+            manager.import_model(self.prefix, self.source, "first", resources=self.resources)
             first = manager.load_state(self.prefix)["model_ports"]["first"]
-            manager.import_model(self.prefix, self.source, "second")
+            manager.import_model(self.prefix, self.source, "second", resources=self.resources)
         ports = manager.load_state(self.prefix)["model_ports"]
         self.assertEqual(ports["first"], first)
         self.assertEqual(len(set(ports.values())), 2)
@@ -692,7 +705,7 @@ class ModelImportContractTest(unittest.TestCase):
                 return json.dumps(self.description)
             return json.dumps({"rpc_endpoint": "127.0.0.1:8740", "http_port": 0})
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
-            manager.import_model(self.prefix, self.source, "execution_model")
+            manager.import_model(self.prefix, self.source, "execution_model", resources=self.resources)
         self.assertNotEqual(manager.load_state(self.prefix)["model_ports"]["execution_model"], 8740)
 
     def test_listener_description_failure_does_not_publish_model_or_port_state(self):
@@ -706,14 +719,14 @@ class ModelImportContractTest(unittest.TestCase):
             raise subprocess.CalledProcessError(1, command)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
             with self.assertRaisesRegex(ValueError, "无法读取部署配置的监听端口"):
-                manager.import_model(self.prefix, self.source, "failed")
+                manager.import_model(self.prefix, self.source, "failed", resources=self.resources)
         self.assert_no_import("failed")
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
         self.assertEqual(self.database.read_bytes(), database_before)
 
     def test_uninstall_and_reinstall_keep_existing_ports_without_reallocating(self):
         with self.inspect():
-            manager.import_model(self.prefix, self.source, "kept")
+            manager.import_model(self.prefix, self.source, "kept", resources=self.resources)
         before = manager.load_state(self.prefix)
         manager.uninstall("model", self.prefix)
         manager.install(self.package("model", "v2"), self.prefix)
@@ -726,19 +739,19 @@ class ModelImportContractTest(unittest.TestCase):
 
     def test_duplicate_and_acoustic_instance_names_do_not_replace_existing_data(self):
         with self.inspect():
-            manager.import_model(self.prefix, self.source, "existing")
+            manager.import_model(self.prefix, self.source, "existing", resources=self.resources)
         state_before = (self.prefix / manager.STATE_FILE).read_bytes()
         metadata = self.prefix / "plugins/model/models/existing/model_info.json"
         before = metadata.read_bytes()
         with self.inspect() as inspect, self.assertRaisesRegex(ValueError, "目录已经存在"):
-            manager.import_model(self.prefix, self.source, "existing")
+            manager.import_model(self.prefix, self.source, "existing", resources=self.resources)
         inspect.assert_not_called()
         self.assertEqual(metadata.read_bytes(), before)
         manager.install(self.package("acoustic"), self.prefix)
         acoustic = self.prefix / "plugins/acoustic/conf/acoustic.yaml"
         acoustic.write_text("instance_name: acoustic\n")
         with self.inspect(), self.assertRaisesRegex(ValueError, "已有插件实例重名"):
-            manager.import_model(self.prefix, self.source, "acoustic")
+            manager.import_model(self.prefix, self.source, "acoustic", resources=self.resources)
         self.assert_no_import("acoustic")
         self.assertEqual((self.prefix / manager.STATE_FILE).read_bytes(), state_before)
         self.assertEqual(acoustic.read_text(), "instance_name: acoustic\n")
@@ -749,7 +762,7 @@ class ModelImportContractTest(unittest.TestCase):
         database_before = self.database.read_bytes()
         with self.inspect(), mock.patch.object(manager, "save_state", side_effect=OSError("注入状态写入失败")):
             with self.assertRaisesRegex(OSError, "状态写入失败"):
-                manager.import_model(self.prefix, self.source, "failed")
+                manager.import_model(self.prefix, self.source, "failed", resources=self.resources)
         self.assert_no_import("failed")
         self.assertEqual((self.prefix / manager.STATE_FILE).read_bytes(), state_before)
         self.assertEqual(self.database.read_bytes(), database_before)
@@ -758,7 +771,7 @@ class ModelImportContractTest(unittest.TestCase):
         before = self.database.read_bytes()
         with mock.patch.object(manager.subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "inspect")):
             with self.assertRaises(subprocess.CalledProcessError):
-                manager.import_model(self.prefix, self.source, "invalid")
+                manager.import_model(self.prefix, self.source, "invalid", resources=self.resources)
         self.assert_no_import("invalid")
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
         self.assertEqual(self.database.read_bytes(), before)
@@ -771,7 +784,7 @@ class ModelImportContractTest(unittest.TestCase):
             return json.dumps(self.description)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=changed):
             with self.assertRaisesRegex(ValueError, "静态目录.*变化"):
-                manager.import_model(self.prefix, self.source, "raced")
+                manager.import_model(self.prefix, self.source, "raced", resources=self.resources)
         self.assert_no_import("raced")
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
         with sqlite3.connect(self.database) as connection:
@@ -784,7 +797,7 @@ class ModelImportContractTest(unittest.TestCase):
         (self.source / "model_info.json").write_text(json.dumps(self.metadata))
         self.description["version"] = "9.0"
         with self.inspect():
-            result = manager.import_model(self.prefix, self.source, "new_version")
+            result = manager.import_model(self.prefix, self.source, "new_version", resources=self.resources)
         self.assertEqual(result["version"], "9.0")
         self.assertEqual(self.database.read_bytes(), before)
         self.assertEqual(json.loads((self.prefix / "plugins/model/models/new_version/model_info.json").read_text()),
@@ -799,14 +812,20 @@ class ModelImportContractTest(unittest.TestCase):
             return json.dumps(self.description)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=changed):
             with self.assertRaisesRegex(ValueError, "静态目录.*匹配不唯一"):
-                manager.import_model(self.prefix, self.source, "raced")
+                manager.import_model(self.prefix, self.source, "raced", resources=self.resources)
         self.assert_no_import("raced")
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
 
 
 class FullBundleContractTest(unittest.TestCase):
-    setUp = ComponentContractTest.setUp
     package = ComponentContractTest.package
+
+    def setUp(self):
+        ComponentContractTest.setUp(self)
+        import resource_control
+        mock.patch.object(resource_control, "configured_root", return_value=self.root).start()
+        mock.patch.object(resource_control, "ResourceController").start()
+        self.addCleanup(mock.patch.stopall)
 
     def bundle(self, tag="v1", format_version=4, template_name="example.yaml"):
         root = self.root / ("bundle-" + tag)
@@ -1071,7 +1090,7 @@ class FullBundleContractTest(unittest.TestCase):
                                                 "--command-dir", str(self.command_dir), *arguments]), \
                  mock.patch.object(manager, "install_bundle") as install:
                 self.assertEqual(manager.main(), 0)
-                install.assert_called_once_with(source, expected, None, self.command_dir)
+                install.assert_called_once_with(source, expected, None, self.command_dir, None)
         self.assertEqual(manager.bundle_install_root(self.root / "custom"), self.root / "custom/dcp")
 
     def test_existing_installation_root_is_rejected_as_parent_before_stop(self):
@@ -1393,7 +1412,7 @@ class BundleUninstallContractTest(unittest.TestCase):
     install_bundle = FullBundleContractTest.install_bundle
 
     def setUp(self):
-        ComponentContractTest.setUp(self)
+        FullBundleContractTest.setUp(self)
         self.unit = self.root / "systemd/dcp-watchdog.service"
         unit_patch = mock.patch.object(manager, "WATCHDOG_UNIT", self.unit)
         unit_patch.start()

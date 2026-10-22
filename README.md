@@ -47,11 +47,11 @@ build/<mode>/bin/dcp_plugin_acoustic
 ## 测试
 
 ```bash
-# 当前构建目录的全部 CTest
-./scripts/run_tests.py debug
+# 当前构建目录的全部 CTest；复用独占 cgroup v2 委派入口执行真实进程场景
+sudo python3 test/scripts/run_cgroup_tests.py --user "$(id -un)" -- \
+  python3 scripts/run_tests.py debug
 
 # 模块集合
-./scripts/run_tests.py debug --suite platform
 ./scripts/run_tests.py debug --suite platform
 ./scripts/run_tests.py debug --suite plugin_framework
 
@@ -71,21 +71,23 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 
 ## 本地运行
 
-核心进程推荐通过实例配置文件启动：
+开发运行复用正式资源启动器。先将 `DCP_CGROUP_ROOT` 设为独占、可写并提供 memory controller 的
+cgroup v2 委派目录；Platform 和声学实例分别读取自己的 YAML：
 
 ```bash
-./build/debug/bin/dcp_platform --config=config/platform.yaml
+./scripts/dev/run.sh dcp_platform debug config/platform.yaml
 ```
 
-具体插件由实例YAML指定监听、发布地址、`platform_endpoint`和`plugin.db`；Model还指定模型包，
-声学实例接收已准备断面，无需环境文件；常驻线程池随实例复用：
+声学实例由 YAML 指定监听、发布地址、`platform_endpoint` 和 `plugin.db`，接收已准备断面，
+无需环境文件；常驻线程池随实例复用。Model 使用原生参数指定模型包、身份库和资源额度：
 
 ```bash
-./build/debug/bin/dcp_plugin_model --config=/path/to/model-instance.yaml
-./build/debug/bin/dcp_plugin_acoustic --config=/path/to/acoustic-instance.yaml
+./scripts/dev/run.sh dcp_plugin_acoustic debug /path/to/acoustic-instance.yaml
+# Model 参数与 H/M/W 选择见配置参考，再交给同一 run.sh 入口
+# ./scripts/dev/run.sh dcp_plugin_model debug --model_dir=/path/to/model ...
 ```
 
-运行配置只保留部署地址、名称、路径和必要用户选择：Platform 的角色、Model 的开放操作和机器并发上限、
+运行配置保留实例 H/M（Model 另有工作额度 W）、部署地址、名称、路径和必要用户选择：Platform 的角色、Model 的开放操作和机器并发上限、
 声学求解线程、日志等级与终端输出。心跳、期限、RPC 线程、队列、输入/结果/缓存额度和日志滚动均由代码或模型包合同确定。
 调整静态策略应修改所属代码并验证对应行为；配置模板只写运行字段，旧模板删除不再读取的策略项。
 加载器忽略未读取的键，运行字段和固定策略见 [配置参考](docs/reference.md#3-配置)。
@@ -103,7 +105,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 在发布包目录中：
 
 ```bash
-./install.sh --prefix /opt/dcp
+sudo ./install.sh --prefix /opt
 /opt/dcp/bin/dcpctl status
 /opt/dcp/bin/dcpctl role show
 /opt/dcp/bin/dcpctl plugin list
@@ -111,7 +113,8 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 
 唯一发布包包含 platform、acoustic 和 model。首次安装默认 combined，立即启动并设置开机自启，
 运行声学实例 `acoustic_node01`；Model 宿主已安装，实际模型通过 import 导入并配置、启用实例。
-使用 `--service-manager manual` 安装时不配置系统服务。角色、组件装卸、实例启用与升级规则见
+`--prefix` 为安装父目录。manual 安装使用 `--service-manager manual --cgroup-root <已委派的绝对目录>`，
+不配置系统服务。角色、组件装卸、实例启用与升级规则见
 [部署合同](scripts/deploy/README.md)，实施和验收事实见 [实施记录](docs/full-bundle-watchdog-implementation.md)。
 
 ## 目录

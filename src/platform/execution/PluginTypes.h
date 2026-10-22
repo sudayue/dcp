@@ -55,7 +55,8 @@ enum class PluginRemovalReason
 
 struct PluginRemoved
 {
-    PluginInstance instance;
+    /// 已撤销实例的准确身份；通知不拥有完整广告。
+    RuntimeToken instance;
     PluginRemovalReason reason;
 };
 

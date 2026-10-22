@@ -156,6 +156,6 @@
 涉及异步生命周期时，至少检查立即完成、正常异步完成、失败、期限/停止竞争和回调尾部保活中与改动相关的场景。
 涉及数值或容量时，检查边界、现有参考结果与实测峰值。纯文档修改检查内容、链接和差异，不新增镜像实现的测试。
 
-现有正例包括 `JobService` 的 `AdmissionGuard`、本机 `NodeExecutionService::Call` 的释放顺序、
+现有正例包括 `JobService` 的 Job 接纳作用域回滚、本机 `NodeExecutionService::Call` 的释放顺序、
 `FileWriter` 的提交/回滚、TaskStream 的角色快照和 Model 的 C ABI 输出 RAII。这些对象隐藏了需要共同维护的
 责任，适合沿用；转发本身并不意味着抽象多余，PImpl、协议适配和生命周期隔离都有真实用途。

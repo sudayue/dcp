@@ -2,9 +2,12 @@
 #include "NodeDirectory.h"
 
 #include <algorithm>
+#include <bitset>
 #include <chrono>
+#include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace dcp {
 /** @brief 不透明容量令牌；计数只能经目录操作修改 */
@@ -23,7 +26,7 @@ class NodePluginSlot
 {
     friend class NodeDirectory;
     friend class NodeLease;
-    PluginInstanceAdvertisement m_instance;
+    std::shared_ptr<const PluginInstanceAdvertisement> m_instance;
     std::string m_nodeInstanceId;
     std::size_t m_active = 0;
 };
@@ -43,8 +46,8 @@ NodeDispatchTarget NodeLease::Target() const
         return {};
     }
     return {
-        m_slot->m_endpoint, m_slot->m_instanceId, m_pluginSlot->m_instance.advertisement.contract.release, m_operation,
-        m_pluginSlot->m_instance.instanceId
+        m_slot->m_endpoint, m_slot->m_instanceId, m_pluginSlot->m_instance->advertisement.contract.release, m_operation,
+        m_pluginSlot->m_instance->instanceId
     };
 }
 
@@ -98,6 +101,7 @@ NodeRegistrationChange NodeDirectory::RegisterNode(
             RemoveWorkerRoutes(state);
             state.hasPluginReport = false;
             state.reportedInstances.clear();
+            state.report.reset();
             ++m_projectionSequence;
         }
         state.lastHeartbeatAt = now;
@@ -138,8 +142,14 @@ bool NodeDirectory::TouchNode(const NodeSessionIdentity& session, NodeServiceTim
     return true;
 }
 
-NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport& report, NodeServiceTimePoint now)
+NodePluginReportResult NodeDirectory::ApplyReleaseReport(
+    std::shared_ptr<const NodePluginReport> ownedReport, NodeServiceTimePoint now
+)
 {
+    if (!ownedReport) {
+        return {false, "插件报告缺少拥有来源"};
+    }
+    const auto& report = *ownedReport;
     const auto worker = m_workers.find(report.session.endpoint);
     if (worker == m_workers.end() || worker->second.instanceId != report.session.instanceId ||
         IsExpired(worker->second, now)) {
@@ -158,10 +168,14 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
             ++current;
         }
     }
-    std::map<std::string, std::map<std::string, PluginContract, PluginVersionLess>> definitions;
-    std::unordered_set<std::string> instanceIds;
-    std::unordered_set<std::string> endpoints;
+    // 报告在整个接纳期间由 ownedReport 持有；临时去重与合同比较只借用其中的值。
+    std::map<std::string, std::map<std::string, const PluginContract*, PluginVersionLess>> definitions;
+    std::unordered_set<std::string_view> instanceIds;
+    std::unordered_set<std::string_view> endpoints;
     std::vector<std::shared_ptr<NodePluginSlot>> prepared;
+    instanceIds.reserve(report.instances.size());
+    endpoints.reserve(report.instances.size());
+    prepared.reserve(report.instances.size());
     for (const auto& instance : report.instances) {
         if (const auto error = instance.advertisement.Validate()) {
             return {false, *error};
@@ -172,8 +186,8 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
         }
         const auto& definition = instance.advertisement.contract;
         const auto [found, inserted] =
-            definitions[definition.release.pluginId].emplace(definition.release.version, definition);
-        if (!inserted && !(found->second == definition)) {
+            definitions[definition.release.pluginId].try_emplace(definition.release.version, &definition);
+        if (!inserted && !(*found->second == definition)) {
             return {false, "同语义版本的发布文本或业务合同不一致"};
         }
         std::shared_ptr<NodePluginSlot> slot;
@@ -181,7 +195,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
         if (existingSlot != m_pluginSlots.end()) {
             const auto previous = existingSlot->second.lock();
             if (previous) {
-                const auto& old = previous->m_instance;
+                const auto& old = *previous->m_instance;
                 if (old != instance || previous->m_nodeInstanceId != report.session.instanceId) {
                     return {false, "同一插件实例不能在线更换发布、能力或端点"};
                 }
@@ -190,7 +204,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
         }
         if (!slot) {
             slot = std::make_shared<NodePluginSlot>();
-            slot->m_instance = instance;
+            slot->m_instance = std::shared_ptr<const PluginInstanceAdvertisement>(ownedReport, &instance);
             slot->m_nodeInstanceId = report.session.instanceId;
         }
         prepared.push_back(std::move(slot));
@@ -200,7 +214,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
             continue;
         }
         for (const auto& slot : state.reportedInstances) {
-            const auto& instance = slot->m_instance;
+            const auto& instance = *slot->m_instance;
             if (endpoint != report.session.endpoint && instanceIds.count(instance.instanceId) != 0) {
                 return {false, "同一插件进程不能同时归属两个节点"};
             }
@@ -210,12 +224,16 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
                 continue;
             }
             const auto incoming = incomingPlugin->second.find(definition.release.version);
-            if (incoming != incomingPlugin->second.end() && !(incoming->second == definition)) {
+            if (incoming != incomingPlugin->second.end() && !(*incoming->second == definition)) {
                 return {false, "在线节点同语义版本的发布文本或业务合同不一致"};
             }
         }
     }
-    return CommitReport(worker->second, std::move(prepared), report.reportSequence);
+    auto result = CommitReport(worker->second, std::move(prepared), report.reportSequence);
+    if (result.accepted) {
+        worker->second.report = std::move(ownedReport);
+    }
+    return result;
 }
 
 std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
@@ -242,7 +260,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
             continue;
         }
         for (const auto& plugin : worker->second.reportedInstances) {
-            const auto& advertisement = plugin->m_instance.advertisement;
+            const auto& advertisement = plugin->m_instance->advertisement;
             const auto matched = advertisement.CheckCapabilities(selection, inputSize);
             const auto* capability = std::get_if<const EnabledOperation*>(&matched);
             if (!capability) {
@@ -257,7 +275,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                 // 目录只预留存活会话；实际节点和实例活动额度由执行节点原子授予。
                 const auto active = plugin->m_active;
                 const auto capacity = advertisement.maxLiveSessions;
-                const auto& minimumCapabilities = minimum.plugin->m_instance.advertisement;
+                const auto& minimumCapabilities = minimum.plugin->m_instance->advertisement;
                 const auto minimumActive = minimum.plugin->m_active;
                 const auto minimumCapacity = minimumCapabilities.maxLiveSessions;
                 const auto load = static_cast<long double>(active) / capacity;
@@ -314,7 +332,7 @@ NodeAdmission NodeDirectory::CheckAdmission(
             continue;
         }
         for (const auto& plugin : worker->second.reportedInstances) {
-            const auto& advertisement = plugin->m_instance.advertisement;
+            const auto& advertisement = plugin->m_instance->advertisement;
             auto matched = advertisement.CheckCapabilities(selection, inputSize);
             if (const auto* operation = std::get_if<const EnabledOperation*>(&matched)) {
                 return (*operation)->operation;
@@ -323,7 +341,9 @@ NodeAdmission NodeDirectory::CheckAdmission(
                 case PluginCapabilityFailure::kContractNotFound:
                     break;
                 case PluginCapabilityFailure::kOperationDisabled:
-                    failure = NodeAdmissionFailure::kOperationDisabled;
+                    if (failure == NodeAdmissionFailure::kContractNotFound) {
+                        failure = NodeAdmissionFailure::kOperationDisabled;
+                    }
                     break;
                 case PluginCapabilityFailure::kInputTooLarge:
                     failure = NodeAdmissionFailure::kCapacityUnsupported;
@@ -336,7 +356,8 @@ NodeAdmission NodeDirectory::CheckAdmission(
 
 std::shared_ptr<const PluginReleaseSnapshot> NodeDirectory::FreezeReleases(NodeServiceTimePoint now) const
 {
-    PluginReleaseSnapshot releases;
+    std::vector<const PluginRelease*> releases;
+    releases.reserve(m_versions.size());
     for (const auto& [pluginId, versions] : m_versions) {
         bool selected = false;
         for (auto version = versions.rbegin(); version != versions.rend() && !selected; ++version) {
@@ -351,9 +372,9 @@ std::shared_ptr<const PluginReleaseSnapshot> NodeDirectory::FreezeReleases(NodeS
                         continue;
                     }
                     for (const auto& slot : worker->second.reportedInstances) {
-                        const auto& release = slot->m_instance.advertisement.contract.release;
+                        const auto& release = slot->m_instance->advertisement.contract.release;
                         if (release.pluginId == pluginId && release.version == spelling) {
-                            releases.emplace(pluginId, release);
+                            releases.push_back(&release);
                             selected = true;
                             break;
                         }
@@ -368,9 +389,18 @@ std::shared_ptr<const PluginReleaseSnapshot> NodeDirectory::FreezeReleases(NodeS
             }
         }
     }
-    if (!m_releaseSnapshot || *m_releaseSnapshot != releases) {
-        m_releaseSnapshot = std::make_shared<const PluginReleaseSnapshot>(std::move(releases));
+    if (m_releaseSnapshot && m_releaseSnapshot->size() == releases.size() &&
+        std::equal(
+            m_releaseSnapshot->begin(), m_releaseSnapshot->end(), releases.begin(),
+            [](const auto& frozen, const auto* release) { return frozen.second == *release; }
+        )) {
+        return m_releaseSnapshot;
     }
+    PluginReleaseSnapshot snapshot;
+    for (const auto* release : releases) {
+        snapshot.emplace(release->pluginId, *release);
+    }
+    m_releaseSnapshot = std::make_shared<const PluginReleaseSnapshot>(std::move(snapshot));
     return m_releaseSnapshot;
 }
 
@@ -393,37 +423,22 @@ std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PrepareRoot(
             continue;
         }
         for (const auto& slot : worker->second.reportedInstances) {
-            const auto& advertisement = slot->m_instance.advertisement;
+            const auto& advertisement = slot->m_instance->advertisement;
             if (advertisement.contract.release != release->second) {
                 continue;
             }
             if (!selected) {
-                const PluginOperation* sole = nullptr;
-                const PluginOperation* canonical = nullptr;
-                bool multiple = false;
-                for (const auto& operation : advertisement.contract.operations) {
-                    if (operation.name == "calculate") {
-                        canonical = &operation;
-                    }
-                    if (sole) {
-                        multiple = true;
-                    } else {
-                        sole = &operation;
-                    }
+                selected = FindPluginOperation(advertisement.contract.operations, "calculate");
+                if (!selected && advertisement.contract.operations.size() == 1) {
+                    selected = &advertisement.contract.operations.front();
                 }
-                const auto* operation = canonical;
-                if (!operation && !multiple) {
-                    operation = sole;
-                }
-                if (!operation) {
+                if (!selected) {
                     return RootSelectionFailure::kNoDefaultOperation;
                 }
-                selected = operation;
             }
-            for (const auto& capability : advertisement.enabledOperations) {
-                if (capability.operation.name == selected->name && inputSize <= capability.maxInputBytes) {
-                    budget = std::max(budget, std::min(maxResultSize, capability.maxResultBytes));
-                }
+            const auto* capability = advertisement.FindOperation(selected->name);
+            if (capability && inputSize <= capability->maxInputBytes) {
+                budget = std::max(budget, std::min(maxResultSize, capability->maxResultBytes));
             }
         }
     }
@@ -440,38 +455,55 @@ std::vector<AvailablePluginPublication> NodeDirectory::ListPluginPublications(No
 {
     using ProfileKey =
         std::tuple<std::string, std::string, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t>;
-    std::map<ProfileKey, AvailablePluginPublication> profiles;
+    struct Profile
+    {
+        const PluginContract* contract = nullptr;
+        AvailablePluginPublication publication;
+        std::bitset<kMaxPluginOperationCount> enabled;
+    };
+    std::map<ProfileKey, Profile> profiles;
     for (const auto& [endpoint, state] : m_workers) {
         (void)endpoint;
         if (!state.hasPluginReport || IsExpired(state, now)) {
             continue;
         }
         for (const auto& plugin : state.reportedInstances) {
-            const auto& advertisement = plugin->m_instance.advertisement;
+            const auto& advertisement = plugin->m_instance->advertisement;
             const auto& contract = advertisement.contract;
             const auto& limits = advertisement.publishedLimits;
             ProfileKey key{contract.release.pluginId, contract.release.version,   limits.maxActiveExecutions,
                            limits.maxQueuedTasks,     limits.maxQueuedInputBytes, limits.maxInputBytes,
                            limits.maxResultBytes};
-            auto [found, inserted] = profiles.emplace(
-                std::move(key), AvailablePluginPublication{contract.release, advertisement.displayName, {}, limits}
-            );
-            // 发现列表保留完整合同中的操作顺序，实际配置的记录顺序不改变 HTTP 展示。
-            for (const auto& operation : contract.operations) {
-                if (advertisement.FindOperation(operation.name) &&
-                    !FindPluginOperation(found->second.operations, operation.name)) {
-                    found->second.operations.push_back(operation);
-                }
+            auto [found, inserted] = profiles.try_emplace(std::move(key));
+            auto& profile = found->second;
+            if (inserted) {
+                profile.contract = &contract;
+                profile.publication.release = contract.release;
+                profile.publication.displayName = advertisement.displayName;
+                profile.publication.publishedLimits = limits;
+            } else if (advertisement.displayName < profile.publication.displayName) {
+                profile.publication.displayName = advertisement.displayName;
             }
-            if (!inserted && advertisement.displayName < found->second.displayName) {
-                found->second.displayName = advertisement.displayName;
+            // 接纳已保证同发布完整合同相等且启用项属于合同，下标可在同一档位内合并。
+            for (const auto& enabled : advertisement.enabledOperations) {
+                const auto* operation = FindPluginOperation(contract.operations, enabled.operation.name);
+                const auto index = static_cast<std::size_t>(operation - contract.operations.data());
+                profile.enabled[index] = true;
             }
         }
     }
     std::vector<AvailablePluginPublication> result;
     result.reserve(profiles.size());
-    for (auto& [key, publication] : profiles) {
+    for (auto& [key, profile] : profiles) {
         (void)key;
+        auto& publication = profile.publication;
+        publication.operations.reserve(profile.enabled.count());
+        // 所有实例的启用集合已合并，此时只沿完整合同输出一次，实例排列不影响发现顺序。
+        for (std::size_t index = 0; index < profile.contract->operations.size(); ++index) {
+            if (profile.enabled[index]) {
+                publication.operations.push_back(profile.contract->operations[index]);
+            }
+        }
         result.push_back(std::move(publication));
     }
     return result;
@@ -497,13 +529,15 @@ std::vector<NodeSnapshot> NodeDirectory::CaptureSnapshot() const
     result.reserve(m_workers.size());
     for (const auto& [endpoint, state] : m_workers) {
         const bool online = state.hasPluginReport;
-        std::vector<PluginInstanceAdvertisement> instances;
-        if (online) {
-            for (const auto& plugin : state.reportedInstances) {
-                instances.push_back(plugin->m_instance);
-            }
+        NodeSnapshot snapshot;
+        snapshot.session = {endpoint, state.instanceId};
+        snapshot.sequence = m_projectionSequence;
+        if (online && state.report) {
+            snapshot.instanceSnapshot =
+                std::shared_ptr<const std::vector<PluginInstanceAdvertisement>>(state.report, &state.report->instances);
         }
-        result.push_back({{endpoint, state.instanceId}, m_projectionSequence, std::move(instances), online});
+        snapshot.online = online;
+        result.push_back(std::move(snapshot));
     }
     return result;
 }
@@ -570,17 +604,21 @@ NodePluginReportResult NodeDirectory::CommitReport(
     // 仅准备此节点旧/新报告涉及的发布桶和插件版本索引，不复制完整目录。
     decltype(m_workersByRelease) preparedRoutes;
     const auto prepareRoute = [&](const PluginRelease& release) -> WorkerRouteBucket& {
-        const auto key = std::make_pair(release.pluginId, release.version);
-        const auto current = m_workersByRelease.find(key);
-        return preparedRoutes.emplace(key, current == m_workersByRelease.end() ? WorkerRouteBucket{} : current->second)
-            .first->second;
+        const auto [prepared, inserted] = preparedRoutes.try_emplace(std::make_pair(release.pluginId, release.version));
+        if (inserted) {
+            const auto current = m_workersByRelease.find(prepared->first);
+            if (current != m_workersByRelease.end()) {
+                prepared->second = current->second;
+            }
+        }
+        return prepared->second;
     };
     for (const auto& plugin : state.reportedInstances) {
-        auto& workers = prepareRoute(plugin->m_instance.advertisement.contract.release).workers;
+        auto& workers = prepareRoute(plugin->m_instance->advertisement.contract.release).workers;
         workers.erase(std::remove(workers.begin(), workers.end(), state.slot), workers.end());
     }
     for (const auto& plugin : instances) {
-        auto& workers = prepareRoute(plugin->m_instance.advertisement.contract.release).workers;
+        auto& workers = prepareRoute(plugin->m_instance->advertisement.contract.release).workers;
         if (std::find(workers.begin(), workers.end(), state.slot) == workers.end()) {
             const auto insertion =
                 std::lower_bound(workers.begin(), workers.end(), state.slot, [](const auto& left, const auto& right) {
@@ -591,13 +629,14 @@ NodePluginReportResult NodeDirectory::CommitReport(
     }
     decltype(m_versions) preparedVersions;
     for (const auto& [release, bucket] : preparedRoutes) {
-        const auto current = m_versions.find(release.first);
-        auto& versions =
-            preparedVersions
-                .emplace(
-                    release.first, current == m_versions.end() ? decltype(m_versions)::mapped_type{} : current->second
-                )
-                .first->second;
+        const auto [prepared, inserted] = preparedVersions.try_emplace(release.first);
+        if (inserted) {
+            const auto current = m_versions.find(release.first);
+            if (current != m_versions.end()) {
+                prepared->second = current->second;
+            }
+        }
+        auto& versions = prepared->second;
         if (bucket.workers.empty()) {
             const auto equivalent = versions.find(release.second);
             if (equivalent != versions.end()) {
@@ -611,8 +650,9 @@ NodePluginReportResult NodeDirectory::CommitReport(
         }
     }
     decltype(m_pluginSlots) preparedSlots;
+    preparedSlots.reserve(instances.size());
     for (const auto& slot : instances) {
-        preparedSlots.emplace(slot->m_instance.instanceId, slot);
+        preparedSlots.emplace(slot->m_instance->instanceId, slot);
     }
     NodePluginReportResult result{true, "完整插件实例集合已应用"};
     m_pluginSlots.reserve(m_pluginSlots.size() + preparedSlots.size());

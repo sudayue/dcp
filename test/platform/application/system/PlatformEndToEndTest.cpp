@@ -147,7 +147,12 @@ protected:
         m_master.reset();
         std::filesystem::remove_all(m_directory);
     }
-    PlatformOptions m_options;
+    PlatformOptions m_options = [] {
+        PlatformOptions profile;
+        profile.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+        profile.managedMemoryBytes = 1024ULL * 1024 * 1024;
+        return profile;
+    }();
     std::filesystem::path m_directory;
     std::unique_ptr<PlatformApp> m_master;
 };
@@ -155,7 +160,14 @@ TEST_F(PlatformEndToEndTest, RuntimeProjectionTracksExactReleaseAndRejectsSecond
 {
     ASSERT_TRUE(m_master->Start());
     const auto db = m_options.projection.dbPath;
-    EXPECT_EQ(Query(db, "SELECT ready FROM runtime_meta"), "1");
+    // ready 随后台完整快照提交，启动返回不等于运维数据库已完成这次异步写入。
+    const auto readyDeadline = std::chrono::steady_clock::now() + 2s;
+    auto projectedReady = Query(db, "SELECT ready FROM runtime_meta");
+    while (projectedReady != "1" && std::chrono::steady_clock::now() < readyDeadline) {
+        std::this_thread::sleep_for(2ms);
+        projectedReady = Query(db, "SELECT ready FROM runtime_meta");
+    }
+    ASSERT_EQ(projectedReady, "1");
     EXPECT_EQ(Query(db, "SELECT owner_pid FROM runtime_meta"), std::to_string(getpid()));
     ProjectionWorker worker;
     ASSERT_TRUE(worker.Start());
@@ -194,7 +206,9 @@ TEST_F(PlatformEndToEndTest, RuntimeProjectionTracksExactReleaseAndRejectsSecond
     EXPECT_EQ(Query(db, "SELECT ready FROM runtime_meta"), "1");
     dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);
     const auto directory = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(directory.response) << directory.transportError;
+    if (!directory.response.has_value()) {
+        FAIL() << directory.transportError;
+    }
     EXPECT_EQ(directory.response->statusCode, 200);
     m_master->Stop();
     EXPECT_EQ(Query(db, "SELECT ready FROM runtime_meta"), "0");
@@ -235,6 +249,8 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
 {
     ASSERT_TRUE(m_master->Start());
     PlatformOptions executionOptions;
+    executionOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    executionOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
     executionOptions.role = PlatformRole::kExecution;
     executionOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     executionOptions.controlEndpoint = m_options.rpcEndpoint;
@@ -255,10 +271,12 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
         plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
             override
         {
-            return plugin::ExecutorOutcome::Succeeded(request.inputData);
+            return plugin::ExecutorOutcome::Succeeded(request.Input());
         }
     };
     plugin::PluginProcessOptions options;
+    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    options.managedMemoryBytes = 1024ULL * 1024 * 1024;
     options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     options.advertiseEndpoint = options.listenEndpoint;
     options.platformEndpoint = executionOptions.rpcEndpoint;
@@ -282,7 +300,9 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
     const auto submit = client.Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "bytes", "application/x-protobuf"
     );
-    ASSERT_TRUE(submit.response) << submit.transportError;
+    if (!submit.response.has_value()) {
+        FAIL() << submit.transportError;
+    }
     ASSERT_EQ(submit.response->statusCode, 200) << submit.response->body;
     EXPECT_EQ(submit.response->body, "bytes");
     EXPECT_EQ(submit.response->HeaderValue("Content-Length"), "5");
@@ -290,7 +310,9 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
     const auto job = GenerateUuidV4();
     const auto url = "/api/dcp/v4/jobs/" + job;
     const auto retired = client.Request(brpc::HTTP_METHOD_GET, url);
-    ASSERT_TRUE(retired.response) << retired.transportError;
+    if (!retired.response.has_value()) {
+        FAIL() << retired.transportError;
+    }
     EXPECT_EQ(retired.response->statusCode, 404);
     bool exited = false;
     const auto exitDeadline = std::chrono::steady_clock::now() + 3s;
@@ -309,16 +331,22 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
     m_master->Stop();
     ASSERT_TRUE(m_master->Start());
     const auto old = client.Request(brpc::HTTP_METHOD_GET, url);
-    ASSERT_TRUE(old.response) << old.transportError;
+    if (!old.response.has_value()) {
+        FAIL() << old.transportError;
+    }
     EXPECT_EQ(old.response->statusCode, 404);
     const auto oldResult = client.Request(brpc::HTTP_METHOD_GET, url + "/result");
-    ASSERT_TRUE(oldResult.response) << oldResult.transportError;
+    if (!oldResult.response.has_value()) {
+        FAIL() << oldResult.transportError;
+    }
     EXPECT_EQ(oldResult.response->statusCode, 404);
     EXPECT_TRUE(waitDiscovered());
     const auto current = client.Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "new", "application/x-protobuf"
     );
-    ASSERT_TRUE(current.response) << current.transportError;
+    if (!current.response.has_value()) {
+        FAIL() << current.transportError;
+    }
     EXPECT_EQ(current.response->statusCode, 200) << current.response->body;
     EXPECT_EQ(current.response->body, "new");
     EXPECT_EQ(current.response->HeaderValue("Content-Length"), "3");

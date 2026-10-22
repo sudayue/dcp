@@ -9,10 +9,12 @@
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include <fcntl.h>
+#include <sqlite3.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -29,6 +31,40 @@ constexpr std::size_t kMaxWriteBytes = 1024 * 1024;
 constexpr std::string_view kResultPrefix = "Result-";
 constexpr std::size_t kUuidTextBytes = 36;
 constexpr std::size_t kResultSuffixBytes = 4;
+constexpr int kRetentionSchemaVersion = 1;
+constexpr std::string_view kRetentionIndex = "results.sqlite3";
+
+using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+
+Statement Prepare(sqlite3* database, const char* sql)
+{
+    sqlite3_stmt* statement = nullptr;
+    if (sqlite3_prepare_v2(database, sql, -1, &statement, nullptr) != SQLITE_OK) {
+        throw std::runtime_error("准备结果留存索引操作失败：" + std::string(sqlite3_errmsg(database)));
+    }
+    return Statement(statement, sqlite3_finalize);
+}
+
+void Execute(sqlite3* database, const char* sql)
+{
+    if (sqlite3_exec(database, sql, nullptr, nullptr, nullptr) != SQLITE_OK) {
+        throw std::runtime_error("更新结果留存索引失败：" + std::string(sqlite3_errmsg(database)));
+    }
+}
+
+std::int64_t UtcMilliseconds(FileTimePoint instant)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(instant.time_since_epoch()).count();
+}
+
+FileTimePoint UtcFromMilliseconds(std::int64_t milliseconds)
+{
+    const auto maximum = std::chrono::duration_cast<std::chrono::milliseconds>(FileTimePoint::max().time_since_epoch());
+    if (milliseconds <= 0 || milliseconds >= maximum.count()) {
+        throw std::runtime_error("结果留存索引包含无效的 UTC 时间");
+    }
+    return FileTimePoint(std::chrono::milliseconds(milliseconds));
+}
 
 std::string StorageError(std::string_view action)
 {
@@ -45,6 +81,9 @@ struct StorageResources
     std::size_t readers = 0;
     std::size_t cleanupFailures = 0;
     std::size_t readFailures = 0;
+    bool cleanupBlocked = false;
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{nullptr, sqlite3_close};
+    bool persistent = false;
 };
 
 enum class FilePhase
@@ -58,12 +97,15 @@ struct StoredFile
     explicit StoredFile(std::shared_ptr<StorageResources> resources)
         : resources(std::move(resources))
     {
-        const auto token = GenerateUuidV4();
+        token = GenerateUuidV4();
         temporaryName = std::string(kResultPrefix) + token + ".tmp";
         publishedName = std::string(kResultPrefix) + token + ".bin";
     }
     ~StoredFile()
     {
+        if (physicallyReleased || (resources->persistent && retention)) {
+            return;
+        }
         // 物理文件先释放，容量后归还；最后一个下载结束前不释放磁盘额度。
         bool released = true;
         if (temporaryCreated && unlinkat(resources->directory.Get(), temporaryName.c_str(), 0) != 0 &&
@@ -82,10 +124,12 @@ struct StoredFile
             if (resources->cleanupFailures != std::numeric_limits<std::size_t>::max()) {
                 ++resources->cleanupFailures;
             }
+            resources->cleanupBlocked = true;
             ERRLOG("结果文件清理失败，保留占用额度并停止接纳新结果");
         }
     }
     std::shared_ptr<StorageResources> resources;
+    std::string token;
     std::string temporaryName;
     std::string publishedName;
     dev_t device = 0;
@@ -96,6 +140,10 @@ struct StoredFile
     std::size_t size = 0;
     bool temporaryCreated = false;
     bool publishedCreated = false;
+    std::optional<FileRetention> retention;
+    bool pendingDelete = false;
+    bool deletionRecorded = false;
+    bool physicallyReleased = false;
 };
 
 bool IsManagedName(std::string_view name)
@@ -109,7 +157,7 @@ bool IsManagedName(std::string_view name)
     return (suffix == ".tmp" || suffix == ".bin") && IsValidUuid(name.substr(kResultPrefix.size(), kUuidTextBytes));
 }
 
-bool CleanupOrphans(int directoryDescriptor)
+bool CleanupOrphans(int directoryDescriptor, const std::unordered_set<std::string>& retained = {})
 {
     const int duplicate = dup(directoryDescriptor);
     if (duplicate < 0) {
@@ -137,6 +185,9 @@ bool CleanupOrphans(int directoryDescriptor)
             if (name != "." && name != ".." && name != ".DcpResultOwner") {
                 onlyManagedEntries = false;
             }
+            continue;
+        }
+        if (retained.count(entry->d_name) != 0) {
             continue;
         }
         struct stat status
@@ -305,7 +356,9 @@ struct FileStore::Impl
         if (this->options.directory.empty() || this->options.maxTotalSize == 0 || this->options.maxFileSize == 0 ||
             this->options.maxFileSize > this->options.maxTotalSize ||
             this->options.maxFileSize > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) ||
-            this->options.maxReaders == 0) {
+            this->options.maxReaders == 0 || this->options.maxEntries == 0 || !this->options.utcNow ||
+            (this->options.retentionMode == FileRetentionMode::kPersistent && this->options.cleanupInactiveGenerations
+            )) {
             throw std::invalid_argument("结果存储目录、字节额度或下载容量无效");
         }
         std::filesystem::create_directories(this->options.directory);
@@ -320,9 +373,153 @@ struct FileStore::Impl
         if (resources->owner.Get() < 0 || flock(resources->owner.Get(), LOCK_EX | LOCK_NB) != 0) {
             throw std::runtime_error(StorageError("无法取得结果目录独占权"));
         }
-        CleanupOrphans(resources->directory.Get());
+        resources->persistent = this->options.retentionMode == FileRetentionMode::kPersistent;
+        if (resources->persistent) {
+            RestoreRetainedFiles();
+        } else {
+            struct stat indexStatus
+            {
+            };
+            if (fstatat(resources->directory.Get(), kRetentionIndex.data(), &indexStatus, AT_SYMLINK_NOFOLLOW) == 0 ||
+                errno != ENOENT) {
+                throw std::runtime_error("临时存储不能接管持久结果目录，保留文件并拒绝启动");
+            }
+            CleanupOrphans(resources->directory.Get());
+        }
         if (this->options.cleanupInactiveGenerations) {
             CleanupInactiveGenerations(this->options.directory);
+        }
+    }
+    void RestoreRetainedFiles()
+    {
+        const auto indexPath = options.directory / kRetentionIndex;
+        struct stat indexStatus
+        {
+        };
+        const bool hasIndex = lstat(indexPath.c_str(), &indexStatus) == 0;
+        if ((!hasIndex && errno != ENOENT) || (hasIndex && !S_ISREG(indexStatus.st_mode))) {
+            throw std::runtime_error("结果留存索引不是可用的普通文件，保留目录并拒绝接纳");
+        }
+        if (!hasIndex) {
+            for (const auto& entry : std::filesystem::directory_iterator(options.directory)) {
+                if (entry.path().filename() != ".DcpResultOwner") {
+                    throw std::runtime_error("非空结果目录缺少留存索引，须明确迁移后再启动");
+                }
+            }
+        }
+        const auto flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | (hasIndex ? 0 : SQLITE_OPEN_CREATE);
+        sqlite3* database = nullptr;
+        const auto opened = sqlite3_open_v2(indexPath.c_str(), &database, flags, nullptr);
+        resources->database.reset(database);
+        if (opened != SQLITE_OK) {
+            throw std::runtime_error("无法打开结果留存索引，保留文件并拒绝接纳");
+        }
+        sqlite3_busy_timeout(resources->database.get(), 1000);
+        // DELETE journal 的最后一次提交还须同步 journal 名称删除；直接复用 SQLite 的 EXTRA 语义。
+        Execute(resources->database.get(), "PRAGMA synchronous=EXTRA");
+        if (!hasIndex) {
+            Execute(resources->database.get(), "BEGIN IMMEDIATE");
+            Execute(
+                resources->database.get(),
+                "CREATE TABLE results (object_id TEXT PRIMARY KEY NOT NULL, token TEXT UNIQUE NOT NULL, "
+                "size INTEGER NOT NULL CHECK(size>=0), committed_utc_ms INTEGER NOT NULL, "
+                "expires_utc_ms INTEGER NOT NULL, pending_delete INTEGER NOT NULL CHECK(pending_delete IN(0,1)))"
+            );
+            Execute(resources->database.get(), "PRAGMA user_version=1");
+            Execute(resources->database.get(), "COMMIT");
+            if (fsync(resources->directory.Get()) != 0) {
+                throw std::runtime_error(StorageError("同步结果留存索引目录失败"));
+            }
+        }
+        auto version = Prepare(resources->database.get(), "PRAGMA user_version");
+        if (sqlite3_step(version.get()) != SQLITE_ROW ||
+            sqlite3_column_int(version.get(), 0) != kRetentionSchemaVersion) {
+            throw std::runtime_error("结果留存索引版本不支持，保留文件并拒绝接纳");
+        }
+        auto integrity = Prepare(resources->database.get(), "PRAGMA quick_check");
+        if (sqlite3_step(integrity.get()) != SQLITE_ROW ||
+            std::string(reinterpret_cast<const char*>(sqlite3_column_text(integrity.get(), 0))) != "ok") {
+            throw std::runtime_error("结果留存索引校验失败，保留文件并拒绝接纳");
+        }
+        auto rows = Prepare(
+            resources->database.get(),
+            "SELECT object_id,token,size,committed_utc_ms,expires_utc_ms,pending_delete FROM results"
+        );
+        std::unordered_set<std::string> retainedNames;
+        int code = SQLITE_OK;
+        while ((code = sqlite3_step(rows.get())) == SQLITE_ROW) {
+            auto file = std::make_shared<StoredFile>(resources);
+            const auto text = [&rows](int column) {
+                const auto* bytes = sqlite3_column_text(rows.get(), column);
+                return bytes
+                           ? std::string(reinterpret_cast<const char*>(bytes), sqlite3_column_bytes(rows.get(), column))
+                           : std::string{};
+            };
+            const auto objectId = text(0);
+            file->token = text(1);
+            const auto size = sqlite3_column_int64(rows.get(), 2);
+            const auto committed = UtcFromMilliseconds(sqlite3_column_int64(rows.get(), 3));
+            const auto expires = UtcFromMilliseconds(sqlite3_column_int64(rows.get(), 4));
+            const auto pending = sqlite3_column_int(rows.get(), 5);
+            if (sqlite3_column_type(rows.get(), 0) != SQLITE_TEXT ||
+                sqlite3_column_type(rows.get(), 1) != SQLITE_TEXT ||
+                sqlite3_column_type(rows.get(), 2) != SQLITE_INTEGER ||
+                sqlite3_column_type(rows.get(), 3) != SQLITE_INTEGER ||
+                sqlite3_column_type(rows.get(), 4) != SQLITE_INTEGER ||
+                sqlite3_column_type(rows.get(), 5) != SQLITE_INTEGER || objectId.empty() || objectId.size() > 128 ||
+                !IsValidUuid(file->token) || size < 0 ||
+                static_cast<std::uint64_t>(size) > std::numeric_limits<std::size_t>::max() || expires <= committed ||
+                (pending != 0 && pending != 1) ||
+                static_cast<std::size_t>(size) > std::numeric_limits<std::size_t>::max() - resources->usedSize) {
+                throw std::runtime_error("结果留存索引记录无效，保留文件并拒绝接纳");
+            }
+            file->temporaryName = std::string(kResultPrefix) + file->token + ".tmp";
+            file->publishedName = std::string(kResultPrefix) + file->token + ".bin";
+            file->retention = FileRetention{committed, expires};
+            file->pendingDelete = pending != 0;
+            file->deletionRecorded = file->pendingDelete;
+            struct stat status
+            {
+            };
+            if (fstatat(resources->directory.Get(), file->publishedName.c_str(), &status, AT_SYMLINK_NOFOLLOW) != 0) {
+                if (!file->pendingDelete || errno != ENOENT) {
+                    throw std::runtime_error("已留存结果缺失，保留索引并拒绝接纳");
+                }
+            } else {
+                if (!S_ISREG(status.st_mode) || status.st_size != size) {
+                    throw std::runtime_error("已留存结果类型或长度不符，保留文件并拒绝接纳");
+                }
+                file->device = status.st_dev;
+                file->inode = status.st_ino;
+                file->publishedCreated = true;
+            }
+            file->size = static_cast<std::size_t>(size);
+            file->accountedSize = file->size;
+            file->phase = FilePhase::kReady;
+            resources->usedSize += file->size;
+            retainedNames.insert(file->publishedName);
+            files.emplace(objectId, std::move(file));
+        }
+        if (code != SQLITE_DONE) {
+            throw std::runtime_error("读取结果留存索引失败，保留文件并拒绝接纳");
+        }
+        // 全部已登记对象通过验证之后，才允许删除崩溃遗留的未登记候选。
+        CleanupOrphans(resources->directory.Get(), retainedNames);
+        if (fsync(resources->directory.Get()) != 0) {
+            throw std::runtime_error(StorageError("同步结果孤立文件清理失败"));
+        }
+    }
+    void MarkPending(StoredFile& file)
+    {
+        // 先撤销进程内候选，索引故障也不能让同时到达的迟到提交恢复它。
+        file.pendingDelete = true;
+        if (resources->persistent && file.retention && !file.deletionRecorded) {
+            auto statement = Prepare(resources->database.get(), "UPDATE results SET pending_delete=1 WHERE token=?1");
+            sqlite3_bind_text(statement.get(), 1, file.token.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(statement.get()) != SQLITE_DONE || sqlite3_changes(resources->database.get()) != 1) {
+                throw std::runtime_error("标记结果待删除失败，保留文件与额度");
+            }
+            file.deletionRecorded = true;
         }
     }
     bool Erase(const std::string& objectId, const std::shared_ptr<StoredFile>& expected = {})
@@ -334,6 +531,17 @@ struct FileStore::Impl
             if (found == files.end() || (expected && found->second != expected)) {
                 return false;
             }
+            if (resources->persistent) {
+                try {
+                    MarkPending(*found->second);
+                } catch (const std::exception& error) {
+                    ++resources->cleanupFailures;
+                    resources->cleanupBlocked = true;
+                    ERRLOG("%s", error.what());
+                    return false;
+                }
+                return true;
+            }
             removed = std::move(found->second);
             files.erase(found);
         }
@@ -342,11 +550,15 @@ struct FileStore::Impl
     FileStoreOptions options;
     std::shared_ptr<StorageResources> resources;
     std::map<std::string, std::shared_ptr<StoredFile>> files;
+    std::string sweepCursor;
 };
 
 FileStore::FileStore(FileStoreOptions options)
     : m_impl(std::make_shared<Impl>(std::move(options)))
 {
+    if (m_impl->resources->persistent) {
+        SweepExpired(m_impl->files.size());
+    }
 }
 FileStore::~FileStore() = default;
 std::optional<FileFailure> FileStore::Reserve(const std::string& objectId, std::size_t maxFileSize)
@@ -371,10 +583,12 @@ std::optional<FileFailure> FileStore::Reserve(const std::string& objectId, std::
         return FileFailure{FileCode::kDuplicate, "结果预留标识重复"};
     }
     const auto& resources = *m_impl->resources;
-    if (resources.cleanupFailures > 0) {
-        return FileFailure{FileCode::kStorageError, "结果清理失败，需修复目录权限后重启恢复接纳"};
+    if (resources.cleanupBlocked) {
+        return FileFailure{FileCode::kStorageError, "结果清理失败，需修复存储后重试清理"};
     }
-    if (maxFileSize > m_impl->options.maxTotalSize - resources.usedSize) {
+    if (resources.usedSize > m_impl->options.maxTotalSize ||
+        maxFileSize > m_impl->options.maxTotalSize - resources.usedSize ||
+        m_impl->files.size() >= m_impl->options.maxEntries) {
         return FileFailure{FileCode::kCapacity, "结果存储总额度不足"};
     }
     if (availableBytes < m_impl->options.minFreeSize) {
@@ -392,18 +606,30 @@ std::optional<FileFailure> FileStore::Reserve(const std::string& objectId, std::
     return std::nullopt;
 }
 
-FilePublishResult FileStore::Publish(const std::string& objectId, std::string_view bytes)
+FilePublishResult FileStore::Publish(
+    const std::string& objectId, std::string_view bytes, std::string_view expectedToken
+)
 {
-    return Publish(
-        objectId, bytes.size(),
-        [bytes](std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string&) {
-            read = std::min(length, bytes.size() - offset);
-            if (read != 0) {
-                std::copy_n(bytes.data() + offset, read, buffer);
+    auto started = BeginWrite(objectId, bytes.size(), expectedToken);
+    if (const auto* failure = std::get_if<FileFailure>(&started)) {
+        return *failure;
+    }
+    auto& writer = std::get<FileWriter>(started);
+    try {
+        std::size_t offset = 0;
+        while (offset < bytes.size()) {
+            const auto length = std::min(kMaxWriteBytes, bytes.size() - offset);
+            if (auto failure = writer.Write(bytes.substr(offset, length))) {
+                return *failure;
             }
-            return true;
+            offset += length;
         }
-    );
+        return writer.Commit();
+    } catch (const std::exception& error) {
+        return FileFailure{FileCode::kStorageError, "流式载荷读取异常：" + std::string(error.what())};
+    } catch (...) {
+        return FileFailure{FileCode::kStorageError, "流式载荷读取发生未知异常"};
+    }
 }
 
 struct FileWriter::Impl
@@ -526,7 +752,7 @@ FilePublishResult FileWriter::Commit()
         file.inode = status.st_ino;
         std::lock_guard<std::mutex> lock(file.resources->mutex);
         const auto found = state.store->files.find(state.objectId);
-        if (found == state.store->files.end() || found->second != state.file) {
+        if (found == state.store->files.end() || found->second != state.file || file.pendingDelete) {
             // 不在存储锁内回滚；文件由此会话持有至析构，已经撤销的对象不会再次可见。
             state.failure = FileFailure{FileCode::kNotReady, "载荷写入期间预留已经撤销"};
             return *state.failure;
@@ -538,18 +764,19 @@ FilePublishResult FileWriter::Commit()
         file.size = state.length;
         file.phase = FilePhase::kReady;
         state.committed = true;
-        return FilePublication{file.size};
+        return FilePublication{file.size, file.token};
     } catch (const std::exception& error) {
         return state.Fail("载荷提交异常：" + std::string(error.what()));
     }
 }
-FileWriteResult FileStore::BeginWrite(const std::string& objectId, std::size_t length)
+FileWriteResult FileStore::BeginWrite(const std::string& objectId, std::size_t length, std::string_view expectedToken)
 {
     std::shared_ptr<StoredFile> file;
     {
         std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
         const auto found = m_impl->files.find(objectId);
-        if (found == m_impl->files.end() || found->second->phase != FilePhase::kReserved) {
+        if (found == m_impl->files.end() || found->second->phase != FilePhase::kReserved ||
+            found->second->pendingDelete || (!expectedToken.empty() && found->second->token != expectedToken)) {
             return FileFailure{FileCode::kNotReady, "载荷未预留、已经提交或正在写入"};
         }
         file = found->second;
@@ -600,7 +827,8 @@ FileReadResult FileWriter::TakeFile()
     {
         std::lock_guard<std::mutex> lock(state.file->resources->mutex);
         const auto found = state.store->files.find(state.objectId);
-        if (found == state.store->files.end() || found->second != state.file) {
+        if (found == state.store->files.end() || found->second != state.file || state.file->pendingDelete ||
+            state.file->retention) {
             return FileFailure{FileCode::kNotFound, "载荷文件已经撤销"};
         }
         state.store->files.erase(found);
@@ -618,27 +846,162 @@ FileReadResult FileWriter::ReadFile()
     {
         std::lock_guard<std::mutex> lock(m_impl->file->resources->mutex);
         const auto found = m_impl->store->files.find(m_impl->objectId);
-        if (found == m_impl->store->files.end() || found->second != m_impl->file) {
+        if (found == m_impl->store->files.end() || found->second != m_impl->file || m_impl->file->pendingDelete) {
             return FileFailure{FileCode::kNotFound, "已提交载荷的登记已经撤销"};
         }
     }
     return FileLease(std::move(lease));
 }
 
-bool FileStore::Owns(const std::string& objectId, const FileLease& lease) const
+std::optional<std::string> FileStore::PublicationToken(const std::string& objectId, const FileLease& lease) const
 {
     if (!lease.m_impl) {
-        return false;
+        return std::nullopt;
     }
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
     const auto found = m_impl->files.find(objectId);
-    return found != m_impl->files.end() && found->second->phase == FilePhase::kReady &&
-           found->second == lease.m_impl->file;
+    if (found == m_impl->files.end() || found->second != lease.m_impl->file ||
+        found->second->phase != FilePhase::kReady || found->second->pendingDelete) {
+        return std::nullopt;
+    }
+    return found->second->token;
 }
 
-FilePublishResult FileStore::Publish(const std::string& objectId, std::size_t length, const FileReadPort& read)
+std::optional<std::string> FileStore::ReservationToken(const std::string& objectId) const
 {
-    auto started = BeginWrite(objectId, length);
+    std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
+    const auto found = m_impl->files.find(objectId);
+    if (found == m_impl->files.end() || found->second->pendingDelete) {
+        return std::nullopt;
+    }
+    return found->second->token;
+}
+
+FileRetainResult FileStore::Retain(
+    const std::string& objectId, const std::string& token, std::chrono::milliseconds lifetime
+)
+{
+    if (lifetime.count() <= 0 || lifetime > std::chrono::hours(24 * 365)) {
+        return FileFailure{FileCode::kInvalidArgument, "结果留存期无效"};
+    }
+    std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
+    const auto found = m_impl->files.find(objectId);
+    if (found == m_impl->files.end() || found->second->token != token || found->second->phase != FilePhase::kReady ||
+        found->second->pendingDelete) {
+        return FileFailure{FileCode::kNotFound, "结果候选已撤销或发布身份不符"};
+    }
+    auto& file = *found->second;
+    if (file.retention) {
+        return *file.retention;
+    }
+    const auto committed = FileTimePoint(std::chrono::milliseconds(UtcMilliseconds(UtcNow())));
+    if (committed <= FileTimePoint{} || committed > FileTimePoint::max() - lifetime) {
+        return FileFailure{FileCode::kInvalidArgument, "结果提交 UTC 无效"};
+    }
+    const FileRetention retention{committed, committed + lifetime};
+    try {
+        if (m_impl->resources->persistent) {
+            auto statement = Prepare(
+                m_impl->resources->database.get(),
+                "INSERT INTO results(object_id,token,size,committed_utc_ms,expires_utc_ms,"
+                "pending_delete) VALUES(?1,?2,?3,?4,?5,0)"
+            );
+            sqlite3_bind_text(statement.get(), 1, objectId.data(), static_cast<int>(objectId.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_text(statement.get(), 2, token.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(statement.get(), 3, static_cast<sqlite3_int64>(file.size));
+            sqlite3_bind_int64(statement.get(), 4, UtcMilliseconds(retention.committedAtUtc));
+            sqlite3_bind_int64(statement.get(), 5, UtcMilliseconds(retention.expiresAtUtc));
+            if (sqlite3_step(statement.get()) != SQLITE_DONE) {
+                return FileFailure{
+                    FileCode::kStorageError,
+                    "提交结果留存索引失败：" + std::string(sqlite3_errmsg(m_impl->resources->database.get()))
+                };
+            }
+        }
+        file.retention = retention;
+        return retention;
+    } catch (const std::exception& error) {
+        return FileFailure{FileCode::kStorageError, error.what()};
+    }
+}
+
+std::optional<FileRetention> FileStore::Retention(const std::string& objectId) const
+{
+    std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
+    const auto found = m_impl->files.find(objectId);
+    if (found == m_impl->files.end()) {
+        return std::nullopt;
+    }
+    return found->second->retention;
+}
+
+FileTimePoint FileStore::UtcNow() const
+{
+    return m_impl->options.utcNow();
+}
+
+void FileStore::SweepExpired(std::size_t batchSize)
+{
+    const auto now = UtcNow();
+    std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
+    if (m_impl->resources->persistent) {
+        m_impl->resources->cleanupBlocked = false;
+    }
+    std::size_t processed = 0;
+    auto found = m_impl->files.upper_bound(m_impl->sweepCursor);
+    if (found == m_impl->files.end()) {
+        found = m_impl->files.begin();
+    }
+    for (; found != m_impl->files.end() && processed < batchSize;) {
+        auto& file = *found->second;
+        m_impl->sweepCursor = found->first;
+        if (!file.pendingDelete && (!file.retention || now < file.retention->expiresAtUtc)) {
+            ++found;
+            continue;
+        }
+        ++processed;
+        try {
+            m_impl->MarkPending(file);
+            // map 是唯一所有者时才可删除；写入会话、本地正文和下载租约都覆盖真实使用尾部。
+            if (found->second.use_count() != 1) {
+                ++found;
+                continue;
+            }
+            const auto directory = m_impl->resources->directory.Get();
+            if ((file.temporaryCreated && unlinkat(directory, file.temporaryName.c_str(), 0) != 0 && errno != ENOENT) ||
+                (file.publishedCreated && unlinkat(directory, file.publishedName.c_str(), 0) != 0 && errno != ENOENT) ||
+                fsync(directory) != 0) {
+                throw std::runtime_error(StorageError("物理删除结果或同步目录失败"));
+            }
+            if (m_impl->resources->persistent && file.retention) {
+                auto statement = Prepare(
+                    m_impl->resources->database.get(), "DELETE FROM results WHERE token=?1 AND pending_delete=1"
+                );
+                sqlite3_bind_text(statement.get(), 1, file.token.c_str(), -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(statement.get()) != SQLITE_DONE ||
+                    sqlite3_changes(m_impl->resources->database.get()) != 1) {
+                    throw std::runtime_error("删除结果留存索引失败，保留占用等待重试");
+                }
+            }
+            m_impl->resources->usedSize -= file.accountedSize;
+            m_impl->resources->unwrittenSize -= file.unwrittenSize;
+            file.physicallyReleased = true;
+            // 物理与索引删除完成后不再分配；physicallyReleased 使析构不重入存储锁。
+            found = m_impl->files.erase(found);
+        } catch (const std::exception& error) {
+            ++m_impl->resources->cleanupFailures;
+            m_impl->resources->cleanupBlocked = true;
+            ERRLOG("%s", error.what());
+            ++found;
+        }
+    }
+}
+
+FilePublishResult FileStore::Publish(
+    const std::string& objectId, std::size_t length, const FileReadPort& read, std::string_view expectedToken
+)
+{
+    auto started = BeginWrite(objectId, length, expectedToken);
     if (const auto* failure = std::get_if<FileFailure>(&started)) {
         return *failure;
     }
@@ -669,9 +1032,23 @@ FilePublishResult FileStore::Publish(const std::string& objectId, std::size_t le
     }
 }
 
-bool FileStore::Release(const std::string& objectId)
+bool FileStore::Release(const std::string& objectId, std::string_view expectedToken)
 {
-    return m_impl->Erase(objectId);
+    std::shared_ptr<StoredFile> expected;
+    if (!expectedToken.empty()) {
+        std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
+        const auto found = m_impl->files.find(objectId);
+        if (found == m_impl->files.end() || found->second->token != expectedToken) {
+            return false;
+        }
+        expected = found->second;
+    }
+    const bool erased = m_impl->Erase(objectId, expected);
+    expected.reset();
+    if (erased && m_impl->resources->persistent) {
+        SweepExpired();
+    }
+    return erased;
 }
 FileReadResult FileStore::Acquire(const std::string& objectId)
 {
@@ -680,6 +1057,16 @@ FileReadResult FileStore::Acquire(const std::string& objectId)
     const auto found = m_impl->files.find(objectId);
     if (found == m_impl->files.end()) {
         return FileFailure{FileCode::kNotFound, "结果未保存"};
+    }
+    if (found->second->pendingDelete) {
+        return FileFailure{FileCode::kNotFound, "结果已到期或已撤销"};
+    }
+    const auto retention = found->second->retention;
+    if (retention.has_value()) {
+        const auto expiresAtUtc = retention->expiresAtUtc;
+        if (UtcNow() >= expiresAtUtc) {
+            return FileFailure{FileCode::kNotFound, "结果已到期或已撤销"};
+        }
     }
     if (found->second->phase != FilePhase::kReady) {
         return FileFailure{FileCode::kNotReady, "结果尚未发布"};
