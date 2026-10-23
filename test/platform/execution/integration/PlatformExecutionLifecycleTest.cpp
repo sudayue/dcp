@@ -26,7 +26,7 @@
 
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
 #include "infra/process/ProcessIdentity.h"
 #include "node_control.pb.h"
@@ -83,14 +83,14 @@ PluginAdvertisement MakeDescriptor(const std::string& displayName)
     return descriptor;
 }
 
-class FakeMasterControl final : public dcp::rpc::node::NodeControlService,
-                                public rpc::task::TaskControlService,
-                                public rpc::execution::ExecutionReportService
+class FakeMasterControl final : public dcp::node::NodeControlService,
+                                public dcp::task::TaskControlService,
+                                public dcp::execution::ExecutionReportService
 {
 public:
     void RegisterWorker(
-        google::protobuf::RpcController*, const dcp::rpc::node::RegisterWorkerRequest* request,
-        dcp::rpc::node::RegisterWorkerResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::RegisterWorkerRequest* request,
+        dcp::node::RegisterWorkerResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -104,6 +104,7 @@ public:
         }
 
         response->set_success(m_acceptRegister.load(std::memory_order_acquire));
+        response->set_protocol_version(protocol::kRpcVersion);
         response->set_control_instance_id("11111111-1111-4111-8111-111111111111");
         response->set_message(response->success() ? "ok" : "注册失败");
         if (response->success()) {
@@ -112,8 +113,8 @@ public:
     }
 
     void WorkerHeartbeat(
-        google::protobuf::RpcController*, const dcp::rpc::node::WorkerHeartbeatRequest*,
-        dcp::rpc::node::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::WorkerHeartbeatRequest*,
+        dcp::node::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -122,8 +123,8 @@ public:
     }
 
     void ReportPluginsChunk(
-        google::protobuf::RpcController*, const dcp::rpc::node::ReportPluginsChunkRequest* request,
-        dcp::rpc::node::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::ReportPluginsChunkRequest* request,
+        dcp::node::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -133,8 +134,8 @@ public:
     }
 
     void ConfirmTaskBinding(
-        google::protobuf::RpcController*, const rpc::task::TaskAssignment* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::task::TaskAssignment* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -142,8 +143,8 @@ public:
         response->set_remaining_timeout(request->remaining_timeout());
     }
     void ReportExecutionState(
-        google::protobuf::RpcController*, const rpc::execution::ExecutionStateReport*,
-        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::execution::ExecutionStateReport*,
+        dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -193,10 +194,10 @@ protected:
         m_directory = std::filesystem::temp_directory_path() / ("dcp-platform-lifecycle-" + GenerateUuidV4());
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::rpc::node::NodeControlService*>(&m_master), options));
-        ASSERT_EQ(0, m_masterServer.AddService(static_cast<rpc::task::TaskControlService*>(&m_master), options));
+        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::node::NodeControlService*>(&m_master), options));
+        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::task::TaskControlService*>(&m_master), options));
         ASSERT_EQ(
-            0, m_masterServer.AddService(static_cast<rpc::execution::ExecutionReportService*>(&m_master), options)
+            0, m_masterServer.AddService(static_cast<dcp::execution::ExecutionReportService*>(&m_master), options)
         );
         ASSERT_EQ(0, m_masterServer.Start("127.0.0.1:0", nullptr));
     }
@@ -373,24 +374,24 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     channelOptions.timeout_ms = 100;
     channelOptions.max_retry = 0;
     ASSERT_EQ(channel.Init(options.rpcEndpoint.c_str(), &channelOptions), 0);
-    rpc::node::PluginRegistrationService_Stub registration(&channel);
-    rpc::node::NodeExecutionService_Stub execution(&channel);
+    dcp::node::PluginRegistrationService_Stub registration(&channel);
+    dcp::node::NodeExecutionService_Stub execution(&channel);
     if (entered) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
         do {
             brpc::Controller heartbeatController;
-            rpc::common::PluginHeartbeatRequest heartbeat;
+            dcp::common::PluginHeartbeatRequest heartbeat;
 
             heartbeat.set_endpoint(process.advertiseEndpoint);
             heartbeat.set_instance_id(registeredPlugin.instanceId);
-            rpc::common::PluginHeartbeatResponse reply;
+            dcp::common::PluginHeartbeatResponse reply;
             registration.PluginHeartbeat(&heartbeatController, &heartbeat, &reply, nullptr);
             EXPECT_FALSE(heartbeatController.Failed());
             EXPECT_TRUE(reply.registered());
             brpc::Controller probeController;
-            rpc::node::WorkerProbeRequest probe;
-
-            rpc::node::WorkerProbeResponse observed;
+            dcp::node::WorkerProbeRequest probe;
+            probe.set_protocol_version(protocol::kRpcVersion);
+            dcp::node::WorkerProbeResponse observed;
             execution.WorkerProbe(&probeController, &probe, &observed, nullptr);
             EXPECT_FALSE(probeController.Failed());
             EXPECT_EQ(observed.capacity(), 1U);
@@ -426,9 +427,7 @@ TEST_F(PlatformExecutionLifecycleTest, WorkerReregistersAfterMasterRestartOnSame
     brpc::Server firstServer;
     brpc::ServiceOptions serviceOptions;
     serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-    ASSERT_EQ(
-        0, firstServer.AddService(static_cast<dcp::rpc::node::NodeControlService*>(&firstMaster), serviceOptions)
-    );
+    ASSERT_EQ(0, firstServer.AddService(static_cast<dcp::node::NodeControlService*>(&firstMaster), serviceOptions));
     ASSERT_EQ(0, firstServer.Start(masterPort, nullptr));
 
     PlatformApp app(Options("", "127.0.0.1:" + std::to_string(masterPort)));
@@ -440,9 +439,7 @@ TEST_F(PlatformExecutionLifecycleTest, WorkerReregistersAfterMasterRestartOnSame
     firstServer.Join();
     FakeMasterControl secondMaster;
     brpc::Server secondServer;
-    ASSERT_EQ(
-        0, secondServer.AddService(static_cast<dcp::rpc::node::NodeControlService*>(&secondMaster), serviceOptions)
-    );
+    ASSERT_EQ(0, secondServer.AddService(static_cast<dcp::node::NodeControlService*>(&secondMaster), serviceOptions));
     ASSERT_EQ(0, secondServer.Start(masterPort, nullptr));
 
     ASSERT_TRUE(WaitUntil([&secondMaster]() { return secondMaster.m_registerCount.load() >= 1; }));

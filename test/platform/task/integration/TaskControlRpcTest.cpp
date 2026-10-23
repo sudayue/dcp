@@ -12,7 +12,6 @@
 #include <brpc/controller.h>
 #include <gtest/gtest.h>
 
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeService.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -114,9 +113,9 @@ protected:
         m_nodes.reset();
         std::filesystem::remove_all(m_directory);
     }
-    rpc::task::TaskAssignment Request(std::chrono::milliseconds timeout = 60s) const
+    dcp::task::TaskAssignment Request(std::chrono::milliseconds timeout = 60s) const
     {
-        rpc::task::TaskAssignment request;
+        dcp::task::TaskAssignment request;
         protocol::WriteAssignment(m_assignment, std::chrono::steady_clock::now() + timeout, &request);
         return request;
     }
@@ -144,7 +143,7 @@ TEST_F(TaskControlRpcTest, BindingConfirmationHonorsFrozenTaskAndEarlierDeadline
     for (const auto timeout : {60s, 2s}) {
         const auto request = Request(timeout);
         const auto original = request.SerializeAsString();
-        rpc::task::BoundTaskResponse response;
+        dcp::task::BoundTaskResponse response;
         response.mutable_error()->set_message("原响应必须清除");
         brpc::Controller controller;
         Completion completion;
@@ -164,23 +163,23 @@ TEST_F(TaskControlRpcTest, MalformedAssignmentAndWrongControlCannotConfirmBindin
 {
     struct InvalidAssignment
     {
-        std::function<void(rpc::task::TaskAssignment&)> change;
-        rpc::execution::ExecutionError::Code code;
+        std::function<void(dcp::task::TaskAssignment&)> change;
+        dcp::execution::ExecutionError::Code code;
     };
     const std::vector<InvalidAssignment> cases{
         {[](auto& request) { request.mutable_binding()->clear_task_id(); },
-         rpc::execution::ExecutionError::INVALID_ARGUMENT},
+         dcp::execution::ExecutionError::INVALID_ARGUMENT},
         {[](auto& request) { request.mutable_binding()->set_root_task_id("invalid"); },
-         rpc::execution::ExecutionError::INVALID_ARGUMENT},
-        {[](auto& request) { request.clear_request_id(); }, rpc::execution::ExecutionError::INVALID_ARGUMENT},
-        {[](auto& request) { request.set_remaining_timeout(0); }, rpc::execution::ExecutionError::INVALID_ARGUMENT},
+         dcp::execution::ExecutionError::INVALID_ARGUMENT},
+        {[](auto& request) { request.clear_request_id(); }, dcp::execution::ExecutionError::INVALID_ARGUMENT},
+        {[](auto& request) { request.set_remaining_timeout(0); }, dcp::execution::ExecutionError::INVALID_ARGUMENT},
         {[](auto& request) { request.mutable_binding()->set_control_instance_id(GenerateUuidV4()); },
-         rpc::execution::ExecutionError::INSTANCE_MISMATCH},
+         dcp::execution::ExecutionError::INSTANCE_MISMATCH},
     };
     for (const auto& invalid : cases) {
         auto request = Request();
         invalid.change(request);
-        rpc::task::BoundTaskResponse response;
+        dcp::task::BoundTaskResponse response;
         response.set_remaining_timeout(1000);
         brpc::Controller controller;
         Completion completion;
@@ -191,11 +190,11 @@ TEST_F(TaskControlRpcTest, MalformedAssignmentAndWrongControlCannotConfirmBindin
         EXPECT_EQ(completion.calls, 1);
         EXPECT_FALSE(controller.Failed());
     }
-    rpc::task::BoundTaskResponse response;
+    dcp::task::BoundTaskResponse response;
     Completion completion;
     m_rpc->ConfirmTaskBinding(nullptr, nullptr, &response, &completion);
     EXPECT_TRUE(response.has_error());
-    EXPECT_EQ(response.error().code(), rpc::execution::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(response.error().code(), dcp::execution::ExecutionError::INVALID_ARGUMENT);
     EXPECT_EQ(completion.calls, 1);
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 1U);
 }
@@ -204,11 +203,11 @@ TEST_F(TaskControlRpcTest, BindingFailurePreservesActualCoordinatorReason)
 {
     auto request = Request();
     request.mutable_binding()->set_plugin_instance_id(GenerateUuidV4());
-    rpc::task::BoundTaskResponse response;
+    dcp::task::BoundTaskResponse response;
     Completion completion;
     m_rpc->ConfirmTaskBinding(nullptr, &request, &response, &completion);
     ASSERT_TRUE(response.has_error());
-    EXPECT_EQ(response.error().code(), rpc::execution::ExecutionError::INSTANCE_MISMATCH);
+    EXPECT_EQ(response.error().code(), dcp::execution::ExecutionError::INSTANCE_MISMATCH);
     EXPECT_EQ(response.error().message(), "执行关联或节点代次与控制绑定不符");
     EXPECT_EQ(response.remaining_timeout(), 0U);
     EXPECT_EQ(completion.calls, 1);
@@ -219,11 +218,11 @@ TEST_F(TaskControlRpcTest, ClosedCoordinatorCannotAuthorizeAnExistingBinding)
 {
     m_tasks->Close();
     const auto request = Request();
-    rpc::task::BoundTaskResponse response;
+    dcp::task::BoundTaskResponse response;
     Completion completion;
     m_rpc->ConfirmTaskBinding(nullptr, &request, &response, &completion);
     ASSERT_TRUE(response.has_error());
-    EXPECT_EQ(response.error().code(), rpc::execution::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(response.error().code(), dcp::execution::ExecutionError::INVALID_ARGUMENT);
     EXPECT_EQ(response.error().message(), "执行 taskId 未由当前控制任务树绑定");
     EXPECT_EQ(completion.calls, 1);
 }

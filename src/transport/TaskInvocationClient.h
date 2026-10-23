@@ -1,4 +1,4 @@
-/** @brief 本机子调用及节点代理共用的拥有型 v14 客户端，关闭与字节数无关。 */
+/** @brief 本机子调用及节点代理共用的拥有型 客户端，关闭与字节数无关。 */
 #ifndef DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 #define DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 

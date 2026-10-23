@@ -11,21 +11,20 @@
 
 #include "TaskCoordinator.h"
 #include "TaskPublication.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
 bool TaskControlRpc::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
 {
-    if (server.AddService(static_cast<rpc::task::TaskControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (server.AddService(static_cast<dcp::task::TaskControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         return false;
     }
     return !registerSharedTaskServices ||
-           (server.AddService(static_cast<rpc::workflow::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+           (server.AddService(static_cast<dcp::workflow::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                 0 &&
             server.AddService(
-                static_cast<rpc::execution::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<dcp::execution::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) == 0);
 }
 
@@ -51,8 +50,8 @@ bool TaskControlRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
     return m_relay.WaitDrained(timeout);
 }
 void TaskControlRpc::InvokeChildStream(
-    google::protobuf::RpcController* controller, const rpc::workflow::ChildTaskHeader* request,
-    rpc::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const dcp::workflow::ChildTaskHeader* request,
+    dcp::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -149,8 +148,8 @@ void TaskControlRpc::InvokeChildStream(
 }
 
 void TaskControlRpc::ConfirmTaskBinding(
-    google::protobuf::RpcController* controller, const rpc::task::TaskAssignment* request,
-    rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const dcp::task::TaskAssignment* request,
+    dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -200,8 +199,8 @@ void TaskControlRpc::ConfirmTaskBinding(
 }
 
 void TaskControlRpc::ReportExecutionState(
-    google::protobuf::RpcController*, const rpc::execution::ExecutionStateReport* request,
-    rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::execution::ExecutionStateReport* request,
+    dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -214,8 +213,8 @@ void TaskControlRpc::ReportExecutionState(
 }
 
 void TaskControlRpc::CancelChild(
-    google::protobuf::RpcController*, const rpc::workflow::CancelChildRequest* request,
-    rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::workflow::CancelChildRequest* request,
+    dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);

@@ -1,5 +1,5 @@
 /** @file NodeExecutionRpc.h
- * @brief v14 节点探测、任务发布及正文流边界。
+ * @brief 节点探测、任务发布及正文流边界。
  */
 #ifndef DCP_PLATFORM_EXECUTION_NODE_EXECUTION_RPC_H
 #define DCP_PLATFORM_EXECUTION_NODE_EXECUTION_RPC_H
@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <string>
 
-#include "dcp/ProtocolNamespaces.h"
 #include "node_execution.pb.h"
 #include "task_lifecycle.pb.h"
 #include "transport/TaskStream.h"
@@ -18,7 +17,7 @@ class Server;
 namespace dcp {
 class NodeExecutionService;
 class ExecutionPublication;
-class NodeExecutionRpc final : public rpc::node::NodeExecutionService, public rpc::execution::ExecutionControlService
+class NodeExecutionRpc final : public dcp::node::NodeExecutionService, public dcp::execution::ExecutionControlService
 {
 public:
     /** @brief 注册本适配对象的功能服务，Server 不接管对象所有权。 */
@@ -29,19 +28,19 @@ public:
         std::size_t maxInputSize = 16 * 1024 * 1024
     );
     void
-    PublishTask(google::protobuf::RpcController*, const rpc::task::TaskAssignment*, rpc::task::BoundTaskResponse*, google::protobuf::Closure*)
+    PublishTask(google::protobuf::RpcController*, const dcp::task::TaskAssignment*, dcp::task::BoundTaskResponse*, google::protobuf::Closure*)
         override;
     void CloseStreams();
     bool WaitStreamsDrained(std::chrono::milliseconds timeout);
     void WorkerProbe(
-        google::protobuf::RpcController* controller, const rpc::node::WorkerProbeRequest* request,
-        rpc::node::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::node::WorkerProbeRequest* request,
+        dcp::node::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override;
     void
-    CancelExecution(google::protobuf::RpcController*, const rpc::execution::CancelExecutionRequest*, rpc::execution::ExecutionControlResponse*, google::protobuf::Closure*)
+    CancelExecution(google::protobuf::RpcController*, const dcp::execution::CancelExecutionRequest*, dcp::execution::ExecutionControlResponse*, google::protobuf::Closure*)
         override;
     void
-    QueryExecutionState(google::protobuf::RpcController*, const rpc::execution::QueryExecutionStateRequest*, rpc::execution::ExecutionStateResponse*, google::protobuf::Closure*)
+    QueryExecutionState(google::protobuf::RpcController*, const dcp::execution::QueryExecutionStateRequest*, dcp::execution::ExecutionStateResponse*, google::protobuf::Closure*)
         override;
 
 private:

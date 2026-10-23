@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.node.v@DCP_RPC_VERSION@;
+package dcp.node;
 import "plugin_registration_messages.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
@@ -15,11 +15,13 @@ message RegisterWorkerRequest {
     string endpoint = 1;
     string instance_id = 2;
     uint32 capacity = 3;
+    uint32 protocol_version = 4;
 }
 message RegisterWorkerResponse {
     bool success = 1;
     string message = 2;
     string control_instance_id = 3;
+    uint32 protocol_version = 4;
 }
 message WorkerHeartbeatRequest {
     string endpoint = 1;
@@ -31,7 +33,7 @@ message WorkerHeartbeatResponse {
 message ReportPluginsChunkRequest {
     string endpoint = 1;
     string instance_id = 2;
-    repeated dcp.common.v@DCP_RPC_VERSION@.PluginInstanceAdvertisement plugins = 3;
+    repeated dcp.common.PluginInstanceAdvertisement plugins = 3;
     // 同一进程实例每份完整报告递增，各块共用；整份重试使用新序号，零值无效。
     uint64 report_sequence = 4;
     uint32 total_plugins = 5;

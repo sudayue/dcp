@@ -1,5 +1,65 @@
 # 插件自主并发准入整改实施记录
 
+## 后续整改：简化 RPC 版本维护
+
+本节接续已提交的 `6cbd5ac6`。工作区起始无修改；本轮只简化协议版本机制，不改变插件本地并发及业务能力。
+目标：恢复九份普通 `.proto`，固定 `dcp.{common,execution,workflow,task,node}` 命名空间；
+删除 Proto 模板展开和 `dcp::rpc` 别名，仅保留单一版本定义生成的版本常量头。
+接入合同：插件登记、节点登记和反向探测均校验请求及响应版本，缺失或不相等拒绝，校验早于登记和探测副作用；
+心跳、任务消息和节点转发广告不重复携带版本。线上服务名改变，RPC 升至 15，整套同步重编切换。
+阶段：先修改合同/接入机制，再同步全部消费者与生成规则，最后完成回归和现行文档。
+验收：正确版本接入成功，缺失/高低版本请求和响应明确失败且无目录/租约副作用；
+历史版本服务名不可接入；插件/节点会话、任务交付、HTTP 三拓扑、Model 实进程及打包元数据继续工作。
+风险：固定服务名不再隔离版本，必须守住全部接入边界；自动生成头不得向纯值目标引入传输依赖。
+不涉及 HTTP v4、BTL1、Model ABI、数据库格式、部署和发布；不部署中间状态。
+实现已完成：删除九份 Proto 模板、命名空间别名头及模板依赖映射/全局版本属性；
+适配层直接使用生成类型，RPC 方法校验直接比较固定全名，不再拼接版本字符串。
+版本只位于握手外围，不进入实例广告、业务值或数据库。缺失/高低版本请求在任何登记副作用前拒绝；
+调用方也拒绝缺失/错误版本响应。测试证明拒绝不替换已有实例，不触发节点探测；
+插件会话版本不匹配期间不发心跳，远端升级后可重新登记恢复；反向探测也覆盖真实 RPC 请求拒绝。
+版本定义限制为非零 uint32；临时工程变更同一版本定义后，常量与包元数据更新，九份 Proto 内容及命名空间保持不变。
+
+本轮实际验证（日志均位于 `build/verification/rpc-simplification/`）：
+
+1. `DCP_OFFLINE=1 DCP_BUILD_JOBS=2 ./scripts/build.sh release`：最终通过，正式三个程序均链接成功
+   （`build-final.log`）。首轮 `build.log` 暴露旧别名头隐含提供类型声明，已将四个必要前置声明移回
+   CombinedTaskRpc/PluginTaskDelivery 自身头文件；`build-retry.log` 正式目标通过。
+2. `python3 scripts/run_tests.py release --suite platform --suite plugin_framework --suite model --suite transport
+   --suite scripts --suite http-e2e --output-on-failure`：101 项首轮 99 通过（`regression.log`），
+   真实 Model 进程 7.87 秒通过。新增节点客户端测试混用 TEST/TEST_F 的套件名已修正；
+   临时组件安装的浮点逐字节失败见下方范围外记录。未将本轮首轮记录表述为一次全绿。
+3. 使用相同入口按 `run-regression.sh` 中的正则选择登记/节点接入/实例/线上合同、组件安装及声学三拓扑：
+   11/11 通过（`recheck.log`）；组件安装 110.40 秒通过，HTTP combined/control_execution/multi_node 均通过。
+   最后固定方法名校验及版本 uint32 约束变化后，Proto 生成、目标依赖脚本、身份库/元数据、测试选择脚本、
+   TaskInvocationClient 和 TaskRpcBinding 消费者 6/6 通过（`final-contract-tests.log`）。
+   测试分配器修正后节点 RPC Release 1/1 通过（`node-final-tests.log`）。
+4. 系统/安装/HTTP 回归由 `systemd-run --user --wait --pipe -p Delegate=memory` 提供真实 cgroup，
+   使用 `unshare --user --map-current-user --keep-caps --net` 启动独立 loopback 后，
+   `setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all` 清空能力，EUID 仍为 ss；
+   复用 `build/verification/acoustic-concurrency/run_delegated.py` 建立测试预算，不停用宿主已有服务。
+5. ASan/UBSan 六个接入消费者首轮 5/6 通过（`asan-build.log`、`asan-tests.log`）。节点 RPC 夹具
+   原有 malloc/free 注入遗漏 nothrow new，导致 GTest 启动时 alloc-dealloc-mismatch；补齐配对重载，
+   保留故障注入及完整检查，未关闭 alloc_dealloc_mismatch 或新增抑制。修正后该测试 1/1 通过
+   （`asan-repair-build.log`、`asan-recheck.log`），六个消费者最终均已通过。
+   使用 `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1`、
+   `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，
+   `LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp:print_suppressions=1`；
+   `cmake --build build/local-admission-asan --parallel 1 --target` 选择对应六个测试目标，
+   `ctest --test-dir build/local-admission-asan --output-on-failure -R` 精确选择对应消费者，最后只复验节点 RPC。
+6. LLVM 18 格式检查覆盖本轮 60 个手写 C++ 文件（`format-final.log`），静态分析八个核心 TU 通过
+   （`tidy.log`）；最后的方法校验简化单独复检通过（`tidy-final.log`），存在既有提示级诊断。
+   `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` 通过（`dependencies.log`）。
+   未改变并发同步机制，本轮未运行 TSan；未验证 ARM 实机或性能上限。
+
+范围外发现 P2：安装回归要求相同输入跨插件重启后的 BTL1 正文逐字节一致，首轮两个输出差值分别
+为 3.814697265625e-6 和 7.62939453125e-6；头、维度及其余值相同，现场保留在
+`build/release/bundle-consumer-htjo8vy3/`，原测试复测通过。未修改的原核 `influence.cpp` 通过
+`AtomicAddCpx/AtomicAddReal` 浮点原子累加，调度顺序可能改变舍入，现象与此一致；本轮不宣称按位确定性。
+建议独立明确科学数值比较容差或确定性归约要求；已有 HTTP 原核对照使用 1e-3 容差，本轮未放宽安装断言，
+未修改任何求解实现。
+
+本轮实现与必要验证均已完成，未提交、部署或发布。旧版本须整套停机升级/回退。
+
 ## 目标、范围与验收
 
 插件每个运行时代次以冻结的 `max_running` 独立控制计算活动；初始执行与子调用恢复共用本地额度。

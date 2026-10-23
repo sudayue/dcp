@@ -13,7 +13,7 @@
 #include <google/protobuf/wire_format_lite.h>
 
 #include "NodeReportLimits.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/memory/MemoryBudget.h"
@@ -52,7 +52,7 @@ struct NodeControlClient::Impl
         if (channel.Init(options.controlEndpoint.c_str(), &channelOptions) != 0) {
             return false;
         }
-        stub = std::make_unique<rpc::node::NodeControlService_Stub>(&channel);
+        stub = std::make_unique<dcp::node::NodeControlService_Stub>(&channel);
         return true;
     }
 
@@ -61,16 +61,20 @@ struct NodeControlClient::Impl
         if (!InitChannel()) {
             return std::nullopt;
         }
-        rpc::node::RegisterWorkerRequest request;
-
+        dcp::node::RegisterWorkerRequest request;
+        request.set_protocol_version(protocol::kRpcVersion);
         request.set_endpoint(identity.endpoint);
         request.set_instance_id(identity.instanceId);
         request.set_capacity(capacity);
-        rpc::node::RegisterWorkerResponse response;
+        dcp::node::RegisterWorkerResponse response;
         brpc::Controller controller;
         stub->RegisterWorker(&controller, &request, &response, nullptr);
         if (controller.Failed() || !response.success()) {
             WARNLOG("节点登记RPC失败：%s", response.message().c_str());
+            return std::nullopt;
+        }
+        if (response.protocol_version() != protocol::kRpcVersion) {
+            WARNLOG("控制节点 RPC 协议版本不匹配");
             return std::nullopt;
         }
         return response.control_instance_id();
@@ -78,11 +82,11 @@ struct NodeControlClient::Impl
 
     bool Heartbeat(const NodeSessionIdentity& identity)
     {
-        rpc::node::WorkerHeartbeatRequest request;
+        dcp::node::WorkerHeartbeatRequest request;
 
         request.set_endpoint(identity.endpoint);
         request.set_instance_id(identity.instanceId);
-        rpc::node::WorkerHeartbeatResponse response;
+        dcp::node::WorkerHeartbeatResponse response;
         brpc::Controller controller;
         stub->WorkerHeartbeat(&controller, &request, &response, nullptr);
         return !controller.Failed() && response.registered();
@@ -105,15 +109,15 @@ struct NodeControlClient::Impl
             encodingMemory = std::move(*acquired);
         }
         using WireFormat = google::protobuf::internal::WireFormatLite;
-        using Chunk = rpc::node::ReportPluginsChunkRequest;
+        using Chunk = dcp::node::ReportPluginsChunkRequest;
         const auto pluginTagBytes = WireFormat::TagSize(Chunk::kPluginsFieldNumber, WireFormat::TYPE_MESSAGE);
         const auto finishBytes =
             WireFormat::TagSize(Chunk::kFinishFieldNumber, WireFormat::TYPE_BOOL) + WireFormat::kBoolSize;
-        rpc::common::PluginInstanceAdvertisement pending;
+        dcp::common::PluginInstanceAdvertisement pending;
         std::optional<std::size_t> pendingSize;
         std::size_t offset = 0;
         do {
-            rpc::node::ReportPluginsChunkRequest request;
+            dcp::node::ReportPluginsChunkRequest request;
             request.set_endpoint(report.session.endpoint);
             request.set_instance_id(report.session.instanceId);
             request.set_report_sequence(report.reportSequence);
@@ -149,7 +153,7 @@ struct NodeControlClient::Impl
             if (remaining.count() <= 0 || request.ByteSizeLong() > kNodeReportChunkBytes) {
                 return false;
             }
-            rpc::node::ReportPluginsChunkResponse response;
+            dcp::node::ReportPluginsChunkResponse response;
             brpc::Controller controller;
             controller.set_timeout_ms(static_cast<int>(remaining.count()));
             stub->ReportPluginsChunk(&controller, &request, &response, nullptr);
@@ -164,7 +168,7 @@ struct NodeControlClient::Impl
 
     NodeControlClientOptions options;
     brpc::Channel channel;
-    std::unique_ptr<rpc::node::NodeControlService_Stub> stub;
+    std::unique_ptr<dcp::node::NodeControlService_Stub> stub;
 };
 
 NodeControlClient::NodeControlClient(NodeControlClientOptions options)

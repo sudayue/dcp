@@ -46,16 +46,6 @@ set(DCP_PROTOC_EXECUTABLE "${CMAKE_CURRENT_SOURCE_DIR}/protoc-fixture.py")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("DEPENDS", result.stdout + result.stderr)
 
-    def test_same_template_cannot_be_generated_under_two_output_names(self):
-        with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / "first.proto.in").write_text(
-                'syntax = "proto3";\npackage dcp.test.v@DCP_RPC_VERSION@;\n', encoding="utf-8")
-            result = self.configure(directory,
-                'dcp_compile_proto(first "${CMAKE_CURRENT_SOURCE_DIR}/first.proto")\n'
-                'dcp_compile_proto(other "${CMAKE_CURRENT_SOURCE_DIR}/first.proto")')
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Proto 重复生成", result.stdout + result.stderr)
-
     def test_cross_directory_import_and_dependency_rebuild(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)

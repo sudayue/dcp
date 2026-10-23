@@ -187,9 +187,9 @@ class TargetDependenciesTest(unittest.TestCase):
             source = ROOT / relative
             for content in ('#include "workflow.pb.h"', 'request->requester_instance_id();',
                             'request->state().reporter_instance_id();',
-                            'dcp::rpc::workflow::ChildTaskHeader request;',
+                            'dcp::workflow::ChildTaskHeader request;',
                             'protocol::ReadTaskReport(request);',
-                            '#include "dcp/ProtocolNamespaces.h"'):
+                            '#include "dcp/ProtocolVersion.h"'):
                 with self.subTest(source=relative, content=content):
                     self.assertTrue(CHECKER.layer_source_errors(source, content))
             self.assertEqual([], CHECKER.layer_source_errors(source,
@@ -460,8 +460,8 @@ class TargetDependenciesTest(unittest.TestCase):
                 self.assertTrue(any(missing in error for error in CHECKER.check_graph(graph)))
 
     def test_shared_protocols_and_contract_consumers_match_current_cmake_targets(self):
-        protocols = {"dcp_protocol_" + path.name.removesuffix(".proto.in")
-                     for path in (ROOT / "src/contracts/protocol").glob("*.proto.in")}
+        protocols = {"dcp_protocol_" + path.stem
+                     for path in (ROOT / "src/contracts/protocol").glob("*.proto")}
         self.assertEqual(len(protocols), 6)
         self.assertEqual(CHECKER.SHARED_PROTOCOL, protocols)
         self.assertTrue(protocols <= CHECKER.REQUIRED)

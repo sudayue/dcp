@@ -19,7 +19,7 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "plugin_registration_service.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/framework/registration/RegistrationSession.h"
@@ -28,15 +28,16 @@
 namespace dcp {
 namespace {
 
-class FakeRegistry final : public dcp::rpc::node::PluginRegistrationService
+class FakeRegistry final : public dcp::node::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController*, const dcp::rpc::common::PluginInstanceAdvertisement*,
-        dcp::rpc::common::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::common::RegisterPluginRequest*,
+        dcp::common::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
+        response->set_protocol_version(responseVersion.load(std::memory_order_relaxed));
         m_v3RegisterCount.fetch_add(1, std::memory_order_relaxed);
         {
             std::unique_lock<std::mutex> lock(m_mutex);
@@ -59,8 +60,8 @@ public:
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController*, const dcp::rpc::common::PluginHeartbeatRequest*,
-        dcp::rpc::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::common::PluginHeartbeatRequest*,
+        dcp::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -68,6 +69,8 @@ public:
 
         response->set_registered(m_registered.exchange(true, std::memory_order_acq_rel));
     }
+
+    std::atomic<std::uint32_t> responseVersion{protocol::kRpcVersion};
 
     void LoseRegistration() { m_registered.store(false, std::memory_order_release); }
 
@@ -112,7 +115,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        return m_server.AddService(static_cast<dcp::rpc::node::PluginRegistrationService*>(&m_service), options) == 0 &&
+        return m_server.AddService(static_cast<dcp::node::PluginRegistrationService*>(&m_service), options) == 0 &&
                m_server.Start("127.0.0.1:0", nullptr) == 0;
     }
 
@@ -175,6 +178,23 @@ TEST(RegistrationSessionTest, RegistersAndSendsHeartbeats)
     EXPECT_EQ(1, registry.m_v3RegisterCount.load());
     session.Stop();
     EXPECT_FALSE(session.IsRegistered());
+}
+
+TEST(RegistrationSessionTest, VersionMismatchNeverEntersHeartbeatAndCanRecoverAfterPeerUpgrade)
+{
+    FakeRegistry registry;
+    registry.responseVersion = protocol::kRpcVersion + 1;
+    RegistryServer server(registry);
+    ASSERT_TRUE(server.Start());
+    RegistrationSession session(MakeOptions(), MakeTransport(server.Endpoint()));
+    EXPECT_TRUE(session.Start());
+    EXPECT_FALSE(session.IsRegistered());
+    ASSERT_TRUE(WaitUntil([&] { return registry.m_v3RegisterCount.load() >= 2; }, std::chrono::seconds(2)));
+    EXPECT_EQ(registry.m_heartbeatCount.load(), 0);
+    registry.responseVersion = protocol::kRpcVersion;
+    EXPECT_TRUE(WaitUntil([&] { return registry.m_heartbeatCount.load() > 0; }, std::chrono::seconds(2)));
+    EXPECT_TRUE(session.IsRegistered());
+    session.Stop();
 }
 
 TEST(RegistrationSessionTest, LostHeartbeatTriggersFullReregistration)

@@ -6,7 +6,6 @@
 #include <gtest/gtest.h>
 
 #include "application/ControlRuntime.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "infra/memory/MemoryBudget.h"
 #include "infra/storage/FileStore.h"
@@ -77,7 +76,7 @@ TEST_F(ControlRuntimeTest, ProjectionWiringPreservesPrecisePendingReportCleanupO
     ASSERT_TRUE(ports.registration.registerNode(local.identity, local.capacity));
     brpc::Server server;
     control.RegisterServices(server);
-    auto* rpc = dynamic_cast<rpc::node::NodeControlService*>(server.FindServiceByName("NodeControlService"));
+    auto* rpc = dynamic_cast<dcp::node::NodeControlService*>(server.FindServiceByName("NodeControlService"));
     ASSERT_NE(rpc, nullptr);
 
     auto instance = test::AdvertisePlugin(
@@ -87,13 +86,13 @@ TEST_F(ControlRuntimeTest, ProjectionWiringPreservesPrecisePendingReportCleanupO
         ),
         "report-cleanup"
     );
-    rpc::node::ReportPluginsChunkRequest request;
+    dcp::node::ReportPluginsChunkRequest request;
     request.set_endpoint(local.identity.endpoint);
     request.set_instance_id(local.identity.instanceId);
     request.set_report_sequence(1);
     request.set_total_plugins(2);
     protocol::WriteInstanceAdvertisement(instance, request.add_plugins());
-    rpc::node::ReportPluginsChunkResponse response;
+    dcp::node::ReportPluginsChunkResponse response;
     rpc->ReportPluginsChunk(nullptr, &request, &response, nullptr);
     ASSERT_TRUE(response.success()) << response.message();
     EXPECT_FALSE(response.committed());

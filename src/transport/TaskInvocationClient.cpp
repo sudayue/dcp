@@ -15,7 +15,6 @@
 #include <google/protobuf/descriptor.h>
 
 #include "ExecutionCodec.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
@@ -31,40 +30,39 @@ constexpr int kControlTimeoutMs = 200;
 
 void ValidateTaskRpcBinding(const TaskRpcBinding& binding)
 {
-    const auto check = [](const google::protobuf::MethodDescriptor* method, const char* package, const char* name,
+    const auto check = [](const google::protobuf::MethodDescriptor* method, const char* fullName,
                           const google::protobuf::Descriptor* input, const google::protobuf::Descriptor* output) {
-        const auto fullName = std::string(package) + "." + rpc::kVersionNamespace + "." + name;
         return method && method->full_name() == fullName && method->input_type() == input &&
                method->output_type() == output;
     };
     if ((binding.confirmTaskBinding != nullptr) == (binding.claimExecution != nullptr)) {
         throw std::invalid_argument("任务 RPC 必须明确选择绑定确认或执行权领取");
     }
-    const auto* header = rpc::task::TaskAssignment::descriptor();
-    const auto* response = rpc::task::BoundTaskResponse::descriptor();
+    const auto* header = dcp::task::TaskAssignment::descriptor();
+    const auto* response = dcp::task::BoundTaskResponse::descriptor();
     if ((binding.confirmTaskBinding &&
-         !check(binding.confirmTaskBinding, "dcp.task", "TaskControlService.ConfirmTaskBinding", header, response)) ||
+         !check(binding.confirmTaskBinding, "dcp.task.TaskControlService.ConfirmTaskBinding", header, response)) ||
         (binding.claimExecution && !check(
-                                       binding.claimExecution, "dcp.task", "PluginTaskService.ClaimExecution",
-                                       rpc::task::TaskReference::descriptor(), response
+                                       binding.claimExecution, "dcp.task.PluginTaskService.ClaimExecution",
+                                       dcp::task::TaskReference::descriptor(), response
                                    )) ||
         !check(
-            binding.reportExecutionState, "dcp.execution", "ExecutionReportService.ReportExecutionState",
-            rpc::execution::ExecutionStateReport::descriptor(), rpc::execution::ExecutionControlResponse::descriptor()
+            binding.reportExecutionState, "dcp.execution.ExecutionReportService.ReportExecutionState",
+            dcp::execution::ExecutionStateReport::descriptor(), dcp::execution::ExecutionControlResponse::descriptor()
         ) ||
         !check(
-            binding.cancelChild, "dcp.workflow", "WorkflowService.CancelChild",
-            rpc::workflow::CancelChildRequest::descriptor(), rpc::execution::ExecutionControlResponse::descriptor()
+            binding.cancelChild, "dcp.workflow.WorkflowService.CancelChild",
+            dcp::workflow::CancelChildRequest::descriptor(), dcp::execution::ExecutionControlResponse::descriptor()
         ) ||
         !check(
-            binding.invokeChildStream, "dcp.workflow", "WorkflowService.InvokeChildStream",
-            rpc::workflow::ChildTaskHeader::descriptor(), rpc::workflow::ChildTaskResponse::descriptor()
+            binding.invokeChildStream, "dcp.workflow.WorkflowService.InvokeChildStream",
+            dcp::workflow::ChildTaskHeader::descriptor(), dcp::workflow::ChildTaskResponse::descriptor()
         ) ||
         (binding.queryTaskDelivery &&
          (!binding.claimExecution ||
           !check(
-              binding.queryTaskDelivery, "dcp.task", "PluginTaskService.QueryTaskDelivery",
-              rpc::task::QueryTaskDeliveryRequest::descriptor(), rpc::task::QueryTaskDeliveryResponse::descriptor()
+              binding.queryTaskDelivery, "dcp.task.PluginTaskService.QueryTaskDelivery",
+              dcp::task::QueryTaskDeliveryRequest::descriptor(), dcp::task::QueryTaskDeliveryResponse::descriptor()
           )))) {
         throw std::invalid_argument("任务 RPC 方法所属服务或消息合同不匹配");
     }
@@ -168,7 +166,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
 
     bool Report(const execution_contract::ExecutionState& state, const std::string& expectedInstanceId)
     {
-        RpcCall<rpc::execution::ExecutionStateReport, rpc::execution::ExecutionControlResponse> call;
+        RpcCall<dcp::execution::ExecutionStateReport, dcp::execution::ExecutionControlResponse> call;
         call.permit.state = shared_from_this();
         protocol::WriteExecutionState(state, call.request.mutable_state());
         call.request.set_reporter_instance_id(callerInstanceId);
@@ -188,7 +186,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         const std::string& callerPluginInstanceId
     )
     {
-        RpcCall<rpc::workflow::CancelChildRequest, rpc::execution::ExecutionControlResponse> call;
+        RpcCall<dcp::workflow::CancelChildRequest, dcp::execution::ExecutionControlResponse> call;
         call.permit.state = shared_from_this();
         call.request.set_caller_task_id(caller);
         call.request.set_requester_instance_id(callerInstanceId);
@@ -385,7 +383,7 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
         return TaskReport{execution_contract::ExecutionFailure{code, {}, std::nullopt, fact}, std::move(message)};
     };
     try {
-        State::RpcCall<rpc::workflow::ChildTaskHeader, rpc::workflow::ChildTaskResponse> call;
+        State::RpcCall<dcp::workflow::ChildTaskHeader, dcp::workflow::ChildTaskResponse> call;
         call.permit.state = m_state;
         const auto startedAt = std::chrono::steady_clock::now();
         const auto remaining =
@@ -476,7 +474,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ConfirmTaskBinding(
     if (!m_state->binding.confirmTaskBinding || invocation.binding.nodeInstanceId != m_state->callerInstanceId) {
         return ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "绑定确认端口或实例不符");
     }
-    auto call = std::make_shared<State::RpcCall<rpc::task::TaskAssignment, rpc::task::BoundTaskResponse>>();
+    auto call = std::make_shared<State::RpcCall<dcp::task::TaskAssignment, dcp::task::BoundTaskResponse>>();
     call->permit.state = m_state;
     protocol::WriteAssignment(invocation, deadline, &call->request);
     const auto rpcTimeoutMs =
@@ -523,7 +521,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
     if (remaining <= 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "领取执行权前期限已到");
     }
-    auto call = std::make_shared<State::RpcCall<rpc::task::TaskReference, rpc::task::BoundTaskResponse>>();
+    auto call = std::make_shared<State::RpcCall<dcp::task::TaskReference, dcp::task::BoundTaskResponse>>();
     call->permit.state = m_state;
     call->request.set_task_id(reference.taskId);
     call->request.set_plugin_instance_id(reference.pluginInstanceId);
@@ -545,7 +543,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
         }
         // 查询消息和许可先销毁，再统一建立恢复失败结果；保留原资源收尾边界。
         {
-            State::RpcCall<rpc::task::QueryTaskDeliveryRequest, rpc::task::QueryTaskDeliveryResponse> query;
+            State::RpcCall<dcp::task::QueryTaskDeliveryRequest, dcp::task::QueryTaskDeliveryResponse> query;
             query.permit.state = m_state;
             query.request.set_task_id(reference.taskId);
             query.request.set_plugin_instance_id(reference.pluginInstanceId);
@@ -571,8 +569,8 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
                         std::move(failure->message)
                     };
                 }
-                const auto state = std::get<rpc::task::TaskDeliveryState>(response);
-                if (state == rpc::task::AUTHORIZED && std::chrono::steady_clock::now() < deadline) {
+                const auto state = std::get<dcp::task::TaskDeliveryState>(response);
+                if (state == dcp::task::AUTHORIZED && std::chrono::steady_clock::now() < deadline) {
                     return std::nullopt;
                 }
             }

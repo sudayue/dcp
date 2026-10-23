@@ -9,20 +9,19 @@
 #include <brpc/server.h>
 
 #include "NodeExecutionService.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
 bool PluginInvocationRpc::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
 {
-    if (server.AddService(static_cast<rpc::task::PluginTaskService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (server.AddService(static_cast<dcp::task::PluginTaskService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         return false;
     }
     return !registerSharedTaskServices ||
-           (server.AddService(static_cast<rpc::workflow::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+           (server.AddService(static_cast<dcp::workflow::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                 0 &&
             server.AddService(
-                static_cast<rpc::execution::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<dcp::execution::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) == 0);
 }
 
@@ -51,8 +50,8 @@ bool PluginInvocationRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
     return m_relay.WaitDrained(timeout);
 }
 void PluginInvocationRpc::InvokeChildStream(
-    google::protobuf::RpcController* controller, const rpc::workflow::ChildTaskHeader* request,
-    rpc::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const dcp::workflow::ChildTaskHeader* request,
+    dcp::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -161,7 +160,7 @@ void PluginInvocationRpc::InvokeChildStream(
 }
 
 void PluginInvocationRpc::ClaimExecution(
-    google::protobuf::RpcController*, const rpc::task::TaskReference* request, rpc::task::BoundTaskResponse* response,
+    google::protobuf::RpcController*, const dcp::task::TaskReference* request, dcp::task::BoundTaskResponse* response,
     google::protobuf::Closure* done
 )
 {
@@ -205,8 +204,8 @@ void PluginInvocationRpc::ClaimExecution(
 }
 
 void PluginInvocationRpc::ReportTaskResult(
-    google::protobuf::RpcController*, const rpc::task::ReportTaskResultRequest* request,
-    rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::task::ReportTaskResultRequest* request,
+    dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -230,8 +229,8 @@ void PluginInvocationRpc::ReportTaskResult(
 }
 
 void PluginInvocationRpc::QueryTaskDelivery(
-    google::protobuf::RpcController*, const rpc::task::QueryTaskDeliveryRequest* request,
-    rpc::task::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::task::QueryTaskDeliveryRequest* request,
+    dcp::task::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -254,35 +253,35 @@ void PluginInvocationRpc::QueryTaskDelivery(
 
     const auto state = m_tasks.QueryDelivery(request->task_id(), request->plugin_instance_id());
     if (!state) {
-        response->set_state(rpc::task::UNKNOWN);
+        response->set_state(dcp::task::UNKNOWN);
         return;
     }
     using State = NodeExecutionService::TaskDeliveryState;
     switch (*state) {
         case State::kPrepared:
-            response->set_state(rpc::task::NOT_AUTHORIZED);
+            response->set_state(dcp::task::NOT_AUTHORIZED);
             break;
         case State::kReceiving:
-            response->set_state(rpc::task::NOT_AUTHORIZED);
+            response->set_state(dcp::task::NOT_AUTHORIZED);
             break;
         case State::kAuthorized:
-            response->set_state(rpc::task::AUTHORIZED);
+            response->set_state(dcp::task::AUTHORIZED);
             break;
         case State::kReported:
-            response->set_state(rpc::task::RESULT_CONFIRMED);
+            response->set_state(dcp::task::RESULT_CONFIRMED);
             break;
         case State::kResultReceived:
-            response->set_state(rpc::task::RESULT_RECEIVED);
+            response->set_state(dcp::task::RESULT_RECEIVED);
             break;
         case State::kCancelled:
-            response->set_state(rpc::task::DELIVERY_CANCELLED);
+            response->set_state(dcp::task::DELIVERY_CANCELLED);
             break;
     }
 }
 
 void PluginInvocationRpc::ReportExecutionState(
-    google::protobuf::RpcController*, const rpc::execution::ExecutionStateReport* request,
-    rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::execution::ExecutionStateReport* request,
+    dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -295,8 +294,8 @@ void PluginInvocationRpc::ReportExecutionState(
 }
 
 void PluginInvocationRpc::CancelChild(
-    google::protobuf::RpcController*, const rpc::workflow::CancelChildRequest* request,
-    rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::workflow::CancelChildRequest* request,
+    dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);

@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.execution.v@DCP_RPC_VERSION@;
+package dcp.execution;
 option cc_enable_arenas = true;
 
 enum PayloadEncoding {

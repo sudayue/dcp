@@ -12,7 +12,7 @@
 | infra | 配置、日志、身份和网络基础工具 |
 
 公共 Proto 属于 contracts/protocol，平台内部 Proto 归所属业务 protocol 子目录；共用生成规则，各文件只生成一次。
-配置顺序为 infra、contracts、transport、plugins、platform。公共及内部 RPC 使用 v14；声学业务由 FastAcoustic 自己校验并直接交付原始结果。
+配置顺序为 infra、contracts、transport、plugins、platform。公共及内部 RPC 共用单一接入版本定义；声学业务由 FastAcoustic 自己校验并直接交付原始结果。
 插件主动登记并续租，节点 WorkerProbe 保留；插件反向探测与独立探针程序已移除。目录按业务组织；值规则、同步状态、
 协议和装配通过独立目标及显式文件职责清单隔离，详情见 [系统架构](../docs/architecture.md)。
 声学工况、环境准备和数值结果属于 FastAcoustic 私有业务，不进入平台公共合同。

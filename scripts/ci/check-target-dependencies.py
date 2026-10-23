@@ -339,8 +339,8 @@ def layer_source_errors(path, source):
     # 只限制整代装配的协议解释，普通业务身份值及传输 Publication 仍可通过端口组合。
     if generation:
         code = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", without_comments)
-        if (re.search(r"\b(?:protocol|execution|workflow|task|node)\s*::\s*v[0-9]+\s*::", code)
-                or re.search(r"\b(?:protocol\s*::|rpc\s*::\s*(?:common|execution|workflow|task|node)\s*::)", code)
+        if (re.search(r"\b(?:common|execution|workflow|task|node)\s*::", code)
+                or re.search(r"\bprotocol\s*::", code)
                 or re.search(r"(?:\.|->)\s*(?:set_)?(?:expected|requester|reporter|caller_node|caller_plugin|plugin|node|control)_instance_id\s*\(", code)):
             errors.append(f"整代装配禁止解释协议身份：{path}")
     for include in includes:
@@ -350,7 +350,7 @@ def layer_source_errors(path, source):
         dependency = next((header_owner(candidate) for candidate in candidates if header_owner(candidate)), None)
         dep_role = MODULE_ROLES.get(dependency, {}).get("role")
         if generation and (include.endswith(".pb.h") or include.startswith("google/protobuf/")
-                           or include == "dcp/ProtocolNamespaces.h"):
+                           or include == "dcp/ProtocolVersion.h"):
             errors.append(f"整代装配禁止包含生成协议：{path}: {include}")
         if local_ports and re.search(r"(?:Runtime|Rpc)\.(?:h|hpp)$", Path(include).name):
             errors.append(f"本地执行端口禁止包含角色或RPC实现：{path}: {include}")

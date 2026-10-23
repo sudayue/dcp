@@ -1,5 +1,5 @@
 /** @file ModelMain.cpp
- * @brief 外部 Model 包的正式 v14 插件进程入口。
+ * @brief 外部 Model 包的正式 插件进程入口。
  */
 #include <cstddef>
 #include <filesystem>

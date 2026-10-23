@@ -1,11 +1,15 @@
 # 公共线上合同
 
-Platform 与插件共同遵循 RPC v14；package 和 service 唯一确定版本，消息不重复携带 protocol_version。
-版本唯一来源为 `cmake/DcpRpcVersion.cmake`；九份正式 `.proto.in` 由 DcpProto 在构建目录展开，
-跨文件类型引用使用同一个版本。公共和内部协议文件名及生成目标不包含版本号。
-C++ 协议适配层使用生成的 `dcp/ProtocolNamespaces.h` 中 `dcp::rpc::{task,execution,workflow,common,node}`
-稳定别名；业务值和插件作者接口不引用生成协议。codec 的 C++ 命名空间固定为 `dcp::protocol`。
-升级只改版本定义及发生语义变化的接口/消费者，不再逐文件替换命名空间或修改目标名；构建元数据共用该定义。
+Platform 与插件使用固定的 `dcp.{common,execution,workflow,task,node}` package 和服务名。
+九份正式合同均为普通 `.proto`，直接交给 protoc；C++ 适配层直接使用对应命名空间，无版本别名。
+版本唯一来源为 `cmake/DcpRpcVersion.cmake`，只生成 `dcp/ProtocolVersion.h` 的 `dcp::protocol::kRpcVersion`，
+打包元数据共用该定义。升级只改版本定义及发生语义变化的接口/消费者，不修改文件名、命名空间和目标名。
+业务值和插件作者接口不引用生成协议；codec 的 C++ 命名空间为 `dcp::protocol`。
+
+插件 `RegisterPlugin`、节点 `RegisterWorker` 和反向 `WorkerProbe` 的请求及响应携带 `protocol_version`。
+双方严格检查等于本机版本；缺失值为 0，也必须拒绝。接收方在解析广告、预留登记票号、反向探测或更新目录前检查，
+发起方在接纳成功响应前检查。此规则负责版本隔离，不能以固定服务名相同或消息解码成功推断兼容。
+心跳、任务和实例广告不重复携带版本；仅已接入的准确实例通过现有会话/绑定检查继续通信。
 公共协议按功能集中维护，共六个 Proto，分别生成不带版本后缀的 dcp_protocol_<文件主名> 目标。
 共享类型独立；登记消息可单独复用，其他三个功能将消息和服务放在同一文件。
 
@@ -17,12 +21,13 @@ C++ 协议适配层使用生成的 `dcp/ProtocolNamespaces.h` 中 `dcp::rpc::{ta
 | 执行生命周期 | task_lifecycle.proto | 同文件：ExecutionControlService 的 CancelExecution/QueryExecutionState，ExecutionReportService 的 ReportExecutionState |
 | 工作流 | workflow.proto | 同文件：InvokeChildStream、CancelChild |
 
-登记直接提交冻结发布与实例能力并续租，不向插件反向探测。Platform 内部 node_control、node_execution、
-task_control 同步 v14，分别归 node/execution/task；WorkerProbe 仍属于内部节点协议。
+登记通过 `RegisterPluginRequest.instance` 提交冻结发布与实例能力，不向插件反向探测。
+Platform 内部 node_control、node_execution、task_control 与公共协议同步版本，分别归 node/execution/task；
+WorkerProbe 仍属于内部节点协议。
 ConfirmTaskBinding 由控制侧核对已有绑定，ClaimExecution 由执行节点交付一次执行权，语义和服务独立。
 所有运行组件整套升级，不混用旧公共或内部协议。
-RegisterPlugin 直接接收 PluginInstanceAdvertisement，登记与节点报告共用实例广告编解码。
-v14 不注册旧版本服务，v13 进程在登记/节点接入阶段失败；PayloadHeader 只声明正文长度，不携带或比较内容摘要。
+登记与节点报告共用实例广告编解码，版本只保留在握手外围，不进入广告或运维数据。
+不注册历史带版本的服务名，旧进程在登记/节点接入阶段失败；PayloadHeader 只声明正文长度，不携带或比较内容摘要。
 查询缺少必填字段返回 INVALID_ARGUMENT，本跳接收实例失配返回 INSTANCE_MISMATCH；非空未知 taskId 的正常缺失分别
 使用 UNKNOWN 或 unknown=true，不额外要求 taskId 符合 UUID 文本格式。查询错误保持 MAY_CONTINUE，不证明未启动、确认成功或真实退出。
 子调用及子取消的关联 ID 在 RPC 接收边界检查非空及 128 字节上限；内部按原值匹配，不限制字符集合。

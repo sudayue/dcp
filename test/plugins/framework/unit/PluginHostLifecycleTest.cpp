@@ -1,3 +1,4 @@
+#include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
 #include "support/PluginAuthorizationTestNode.h"
 #include "support/PluginRegistrationTestSupport.h"
@@ -26,7 +27,6 @@
 
 #include "../PluginTestFixture.h"
 #include "contracts/PluginContract.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "plugin_registration_service.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/ExecutionFixture.h"
@@ -505,21 +505,21 @@ TEST(PluginHostLifecycleTest, ConcurrentStartSharesOneLoadAndStopIsIdempotent)
 
 TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsListeningGeneration)
 {
-    class RegistrationGate final : public rpc::node::PluginRegistrationService
+    class RegistrationGate final : public dcp::node::PluginRegistrationService
     {
     public:
         void RegisterPlugin(
-            google::protobuf::RpcController*, const rpc::common::PluginInstanceAdvertisement*,
-            rpc::common::RegisterPluginResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const dcp::common::RegisterPluginRequest*,
+            dcp::common::RegisterPluginResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
-
+            response->set_protocol_version(protocol::kRpcVersion);
             response->set_success(true);
         }
         void PluginHeartbeat(
-            google::protobuf::RpcController*, const rpc::common::PluginHeartbeatRequest*,
-            rpc::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const dcp::common::PluginHeartbeatRequest*,
+            dcp::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
@@ -561,11 +561,11 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             EXPECT_EQ(channel.Init(options.listenEndpoint.c_str(), nullptr), 0);
             brpc::Controller controller;
             controller.set_timeout_ms(500);
-            rpc::execution::ExecutionControlService_Stub stub(&channel);
-            rpc::execution::QueryExecutionStateRequest request;
+            dcp::execution::ExecutionControlService_Stub stub(&channel);
+            dcp::execution::QueryExecutionStateRequest request;
             request.set_task_id(GenerateUuidV4());
             request.set_expected_instance_id(status ? status->instanceId : std::string{});
-            rpc::execution::ExecutionStateResponse response;
+            dcp::execution::ExecutionStateResponse response;
             stub.QueryExecutionState(&controller, &request, &response, nullptr);
             EXPECT_FALSE(controller.Failed());
             EXPECT_TRUE(response.has_unknown());
@@ -798,10 +798,10 @@ TEST(PluginHostLifecycleTest, ThrowingInitializationDrainsAndCleanRetryCreatesNe
 }
 
 /** @brief 保留正式根交付替身，子操作通过真实流返回超过父预算的独立结果。 */
-class LargeChildResultService final : public rpc::task::PluginTaskService,
-                                      public rpc::node::PluginRegistrationService,
-                                      public rpc::execution::ExecutionReportService,
-                                      public rpc::workflow::WorkflowService
+class LargeChildResultService final : public dcp::task::PluginTaskService,
+                                      public dcp::node::PluginRegistrationService,
+                                      public dcp::execution::ExecutionReportService,
+                                      public dcp::workflow::WorkflowService
 {
 public:
     LargeChildResultService(test::DirectDeliveryNode& node, TaskStream& streams, std::string bytes)
@@ -812,57 +812,57 @@ public:
     {
     }
     void RegisterPlugin(
-        google::protobuf::RpcController* controller, const rpc::common::PluginInstanceAdvertisement* request,
-        rpc::common::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::common::RegisterPluginRequest* request,
+        dcp::common::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.RegisterPlugin(controller, request, response, done);
     }
     void PluginHeartbeat(
-        google::protobuf::RpcController* controller, const rpc::common::PluginHeartbeatRequest* request,
-        rpc::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::common::PluginHeartbeatRequest* request,
+        dcp::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.PluginHeartbeat(controller, request, response, done);
     }
     void ClaimExecution(
-        google::protobuf::RpcController* controller, const rpc::task::TaskReference* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::task::TaskReference* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.ClaimExecution(controller, request, response, done);
     }
     void QueryTaskDelivery(
-        google::protobuf::RpcController* controller, const rpc::task::QueryTaskDeliveryRequest* request,
-        rpc::task::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::task::QueryTaskDeliveryRequest* request,
+        dcp::task::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.QueryTaskDelivery(controller, request, response, done);
     }
     void ReportTaskResult(
-        google::protobuf::RpcController* controller, const rpc::task::ReportTaskResultRequest* request,
-        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::task::ReportTaskResultRequest* request,
+        dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.ReportTaskResult(controller, request, response, done);
     }
     void ReportExecutionState(
-        google::protobuf::RpcController* controller, const rpc::execution::ExecutionStateReport* request,
-        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::execution::ExecutionStateReport* request,
+        dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.ReportExecutionState(controller, request, response, done);
     }
     void CancelChild(
-        google::protobuf::RpcController* controller, const rpc::workflow::CancelChildRequest* request,
-        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::workflow::CancelChildRequest* request,
+        dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.CancelChild(controller, request, response, done);
     }
     void InvokeChildStream(
-        google::protobuf::RpcController* raw, const rpc::workflow::ChildTaskHeader* request,
-        rpc::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::workflow::ChildTaskHeader* request,
+        dcp::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -899,8 +899,8 @@ public:
         selected->mutable_target()->set_plugin_id(contract.selection.release.pluginId);
         selected->mutable_target()->set_exact_version(contract.selection.release.version);
         selected->mutable_target()->set_operation(contract.selection.operation);
-        selected->set_input_encoding(rpc::execution::PROTOBUF);
-        selected->set_output_encoding(rpc::execution::PROTOBUF);
+        selected->set_input_encoding(dcp::execution::PROTOBUF);
+        selected->set_output_encoding(dcp::execution::PROTOBUF);
         selected->set_plugin_instance_id(m_childInstance);
         selected->set_remaining_timeout(request->remaining_timeout());
         selected->set_max_result_size(m_bytes.size());
@@ -950,20 +950,20 @@ TEST(PluginHostLifecycleTest, SharedCacheAcceptsChildResultLargerThanParentOpera
     LargeChildResultService service(node, *streams, childBytes);
     brpc::Server proxy;
     ASSERT_EQ(
-        proxy.AddService(static_cast<rpc::task::PluginTaskService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE), 0
+        proxy.AddService(static_cast<dcp::task::PluginTaskService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE), 0
     );
     ASSERT_EQ(
-        proxy.AddService(static_cast<rpc::node::PluginRegistrationService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE),
+        proxy.AddService(static_cast<dcp::node::PluginRegistrationService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE),
         0
     );
     ASSERT_EQ(
         proxy.AddService(
-            static_cast<rpc::execution::ExecutionReportService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE
+            static_cast<dcp::execution::ExecutionReportService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE
         ),
         0
     );
     ASSERT_EQ(
-        proxy.AddService(static_cast<rpc::workflow::WorkflowService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE), 0
+        proxy.AddService(static_cast<dcp::workflow::WorkflowService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE), 0
     );
     ASSERT_EQ(proxy.Start("127.0.0.1:0", nullptr), 0);
     auto options = Options();

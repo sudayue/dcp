@@ -4,7 +4,7 @@ TaskExecution 是不依赖 brpc/protobuf 的任务交付接口，TaskRequest 拥
 它通过独立目标 dcp_task_runtime 供计算运行时和 JobRegistry 使用，不将本地文件句柄引入 contracts。
 TaskStream 实现有界输入推送、结果回传和完整接收确认，TaskRelay 按块双向中转并传播背压。
 根任务通过 PublishTask 交给执行节点，再由执行节点调用插件 ExecuteTask 直接交付。
-子调用使用 InvokeChildStream，父节点/控制端逐块中转；公共及内部服务统一使用 RPC v14。
+子调用使用 InvokeChildStream，父节点/控制端逐块中转；公共及内部服务统一使用 RPC。
 正式宿主和父结果槽保有完整输入/结果；旧领取与反向正文连接已移除。
 
 TaskStreamRequest 保存 requestId、本地输入长度缓存、接收上限、已选实例固定结果上限和本地绝对 deadline；
@@ -67,7 +67,7 @@ handshakeFailure 属于 SourceCallbacks，由拥有型握手单独持有；发�
 原报告一旦写出，不因随后关闭而再次分类；缺失 ACK 仅结束首次有限确认尾部，不再建立第二个通知窗口。
 握手拒绝仍保留原错误回复至对端处理或原截止时间，不与主动关闭混成同一阶段。
 
-ExecutionCodec 负责 contracts 普通值与公共 RPC v14 线上合同之间的字段转换和线上边界校验。
+ExecutionCodec 负责 contracts 普通值与公共 RPC 线上合同之间的字段转换和线上边界校验。
 建流输入头及控制帧直接通过 butil 的 IOBufAsZeroCopyInputStream/IOBufAsZeroCopyOutputStream 与 protobuf
 读写，不生成完整中间字符串；解析使用只读块视图，保留原 IOBuf 供中转，类型字节、元数据上限及字段校验仍生效。
 

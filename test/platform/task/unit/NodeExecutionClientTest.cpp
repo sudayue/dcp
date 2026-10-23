@@ -19,7 +19,7 @@
 #include <bthread/bthread.h>
 #include <gtest/gtest.h>
 
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "node_execution.pb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginRegistrationTestSupport.h"
@@ -56,8 +56,8 @@ using execution_contract::ExecutionOutcome;
 using namespace std::chrono_literals;
 
 /** @brief 只注入已接纳发布的应答故障和原任务查询，不模拟调度或计算队列。 */
-class PublicationConfirmationService final : public rpc::node::NodeExecutionService,
-                                             public rpc::execution::ExecutionControlService
+class PublicationConfirmationService final : public dcp::node::NodeExecutionService,
+                                             public dcp::execution::ExecutionControlService
 {
 public:
     explicit PublicationConfirmationService(
@@ -66,10 +66,10 @@ public:
         : m_definition(std::move(definition))
         , m_streams(TaskStreamOptions{std::move(files)})
     {
-        if (m_server.AddService(static_cast<rpc::node::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
+        if (m_server.AddService(static_cast<dcp::node::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
                 0 ||
             m_server.AddService(
-                static_cast<rpc::execution::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<dcp::execution::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) != 0 ||
             m_server.Start("127.0.0.1:0", nullptr) != 0) {
             throw std::runtime_error("发布确认测试服务启动失败");
@@ -84,8 +84,8 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void PublishTask(
-        google::protobuf::RpcController* raw, const rpc::task::TaskAssignment* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::task::TaskAssignment* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -140,8 +140,8 @@ public:
         }
     }
     void QueryExecutionState(
-        google::protobuf::RpcController*, const rpc::execution::QueryExecutionStateRequest* request,
-        rpc::execution::ExecutionStateResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::execution::QueryExecutionStateRequest* request,
+        dcp::execution::ExecutionStateResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -198,7 +198,7 @@ private:
 };
 
 /** @brief 接受真实上游流后调用正式 OpenStream，只观察握手，不发送输入。 */
-class DeadlinePublicationRelay final : public rpc::node::NodeExecutionService
+class DeadlinePublicationRelay final : public dcp::node::NodeExecutionService
 {
 public:
     DeadlinePublicationRelay(
@@ -225,8 +225,8 @@ public:
     void Close() { m_relay.Close(); }
     bool WaitDrained(std::chrono::milliseconds timeout) { return m_relay.WaitDrained(timeout); }
     void PublishTask(
-        google::protobuf::RpcController* raw, const rpc::task::TaskAssignment* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::task::TaskAssignment* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
@@ -280,7 +280,7 @@ public:
     std::promise<std::variant<TaskStreamContract, TaskReport>> observed;
 
 private:
-    static void Reject(TaskRelay::Session& session, const TaskReport& failure, rpc::task::BoundTaskResponse& response)
+    static void Reject(TaskRelay::Session& session, const TaskReport& failure, dcp::task::BoundTaskResponse& response)
     {
         session.RejectHandshake(failure);
         protocol::WriteExecutionError(
@@ -463,11 +463,11 @@ TEST_F(NodeExecutionClientTest, OpenStreamConsumesPublicationDeadlineWithoutSend
         callbacks.complete = [](TaskOutcome) {};
         auto session = source.Create(controller, contract, std::move(invocation.input), std::move(callbacks));
         ASSERT_TRUE(session);
-        rpc::task::TaskAssignment request;
+        dcp::task::TaskAssignment request;
         protocol::WriteAssignment(invocation.assignment, originalDeadline, &request);
-        rpc::task::BoundTaskResponse response;
+        dcp::task::BoundTaskResponse response;
         channel.CallMethod(
-            rpc::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
+            dcp::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
             &response, nullptr
         );
         ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
@@ -657,10 +657,10 @@ TEST_F(NodeExecutionClientTest, EvictionPreservesBorrowedChannelAndLateFailureCa
     ASSERT_NE(old, replacement);
     NodeExecutionClientTestPeer::Evict(client, Target(), old);
     EXPECT_EQ(replacement, NodeExecutionClientTestPeer::Acquire(client, Target()));
-    rpc::node::NodeExecutionService_Stub stub(old.get());
-    rpc::node::WorkerProbeRequest request;
-
-    rpc::node::WorkerProbeResponse response;
+    dcp::node::NodeExecutionService_Stub stub(old.get());
+    dcp::node::WorkerProbeRequest request;
+    request.set_protocol_version(protocol::kRpcVersion);
+    dcp::node::WorkerProbeResponse response;
     brpc::Controller controller;
     controller.set_max_retry(0);
     stub.WorkerProbe(&controller, &request, &response, nullptr);

@@ -1,5 +1,5 @@
 /** @file PluginRegistrationClient.cpp
- * @brief v14 登记广告、续租消息的线上适配及有限响应读取。
+ * @brief 登记广告、续租消息的线上适配及有限响应读取。
  */
 
 #include "PluginRegistrationClient.h"
@@ -10,7 +10,7 @@
 #include <brpc/controller.h>
 
 #include "contracts/PluginContract.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "plugin_registration_service.pb.h"
 #include "transport/ExecutionCodec.h"
 
@@ -33,9 +33,10 @@ RegistrationTransport PreparePluginRegistration(
     PluginRegistrationClientOptions options, PluginInstanceAdvertisement instance
 )
 {
-    rpc::common::PluginInstanceAdvertisement registration;
-    protocol::WriteInstanceAdvertisement(instance, &registration);
-    rpc::common::PluginHeartbeatRequest heartbeat;
+    dcp::common::RegisterPluginRequest registration;
+    registration.set_protocol_version(protocol::kRpcVersion);
+    protocol::WriteInstanceAdvertisement(instance, registration.mutable_instance());
+    dcp::common::PluginHeartbeatRequest heartbeat;
     heartbeat.set_endpoint(instance.rpcEndpoint);
     heartbeat.set_instance_id(instance.instanceId);
     RegistrationTransport transport;
@@ -46,9 +47,9 @@ RegistrationTransport PreparePluginRegistration(
             attempt.message = "初始化 Platform 注册 Channel 失败";
             return attempt;
         }
-        rpc::common::RegisterPluginResponse response;
+        dcp::common::RegisterPluginResponse response;
         brpc::Controller controller;
-        rpc::node::PluginRegistrationService_Stub stub(&channel);
+        dcp::node::PluginRegistrationService_Stub stub(&channel);
         stub.RegisterPlugin(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
             RegistrationAttempt attempt;
@@ -57,6 +58,10 @@ RegistrationTransport PreparePluginRegistration(
         }
         RegistrationAttempt attempt;
         attempt.transportSucceeded = true;
+        if (response.protocol_version() != protocol::kRpcVersion) {
+            attempt.message = "Platform RPC 协议版本不匹配";
+            return attempt;
+        }
         attempt.accepted = response.success();
         attempt.message = response.message().substr(0, protocol::kMaxMessageBytes);
         return attempt;
@@ -68,9 +73,9 @@ RegistrationTransport PreparePluginRegistration(
             attempt.message = "初始化 Platform 续租 Channel 失败";
             return attempt;
         }
-        rpc::common::PluginHeartbeatResponse response;
+        dcp::common::PluginHeartbeatResponse response;
         brpc::Controller controller;
-        rpc::node::PluginRegistrationService_Stub stub(&channel);
+        dcp::node::PluginRegistrationService_Stub stub(&channel);
         stub.PluginHeartbeat(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
             RegistrationAttempt attempt;

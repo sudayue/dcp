@@ -4973,3 +4973,25 @@ max_running 默认 8（允许 1–8），统一决定任务活动容量和共享
   tsan-accepted-tests.log、format-final.log、tidy-final.log、dependencies-final.log。
 
 升级或回退须 Platform 与所有插件停机后整套切换，旧任务不重放；配置与数据保留。
+
+## 2026-10-23：固定 RPC 命名空间与接入版本校验
+
+本轮接续 `6cbd5ac6`，仅简化版本机制；实际命令、失败及范围外发现见
+[整改记录的后续章节](remediation/plugin-local-admission-2026-10-23.md#后续整改简化-rpc-版本维护)。
+版本唯一来源仍为 `cmake/DcpRpcVersion.cmake`，本轮因服务名变化升至 15；九份普通 Proto 使用固定命名空间，
+不生成 Proto 模板或 `dcp::rpc` 别名，仅生成一个接入版本常量头。插件登记、节点登记、反向探测双向校验版本，
+缺失/不匹配即拒绝，版本不进入广告、任务消息、业务值及数据库。HTTP v4、BTL1、Model ABI 和数据库格式保持。
+
+- 最终官方 Release 构建通过，正式 Platform、声学和 Model 均完成链接，`build-final.log`。
+- 101 项首轮 99 通过；一项为新增测试 TEST/TEST_F 命名冲突，已修正；一项为声学微小浮点差异导致安装按位比较失败。
+  接入、真实实例、线上合同、临时安装及声学 HTTP 三拓扑复检 11/11 通过（组件安装 110.40 秒）。
+  本轮真实 Model 进程通过；没有把首轮失败记录当作一次全绿。
+- 最终 Proto/元数据/目标依赖/测试选择及方法绑定消费者 6/6 通过；节点 RPC 夹具分配器修正后 Release 1/1 通过。
+- ASan/UBSan 首轮 5/6，通过项为插件登记客户端/会话、真实实例、节点客户端及插件 RPC；
+  节点 RPC 夹具 nothrow new/free 配对问题修正后 1/1 通过，六个消费者最终均已通过；
+  保持泄漏和 alloc_dealloc_mismatch 检查，仅使用既有 BrpcLeak.supp，未新增抑制。
+- LLVM 18 格式检查 60 文件、八个核心 TU 静态分析及最后方法校验 TU 复检、实际目标依赖守卫通过。
+  未改同步机制，未跑 TSan，未验证 ARM 或性能上限。
+
+所有本轮日志在 `build/verification/rpc-simplification/`；失败 BTL1 现场保留，未修改求解器或放宽数值断言。
+升级和回退均须整套停机切换，旧任务不重放；本轮未提交、部署或发布。

@@ -9,7 +9,6 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginRegistration.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "node_control.pb.h"
 #include "node_execution.pb.h"
 #include "plugin_registration_service.pb.h"
@@ -54,7 +53,7 @@ TaskReport SuccessfulReport(std::size_t length = 4)
 TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapacity)
 {
     const auto definition = Definition();
-    rpc::common::PluginInstanceAdvertisement encoded;
+    dcp::common::PluginInstanceAdvertisement encoded;
     WriteInstanceAdvertisement(
         {kInstanceId, "127.0.0.1:9200", "线合同测试",
          test::ConfigureSingleOperation(definition, definition.contract.operations.front().name, 1, 1)},
@@ -71,7 +70,7 @@ TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapa
     EXPECT_EQ(decoded->advertisement.contract.operations, definition.contract.operations);
     EXPECT_EQ(decoded->advertisement.publishedLimits, definition.publishedLimits);
     encoded.mutable_plugin()->mutable_definition()->mutable_operations(0)->set_input_encoding(
-        rpc::execution::PAYLOAD_ENCODING_UNSPECIFIED
+        dcp::execution::PAYLOAD_ENCODING_UNSPECIFIED
     );
     EXPECT_FALSE(ReadInstanceAdvertisement(encoded, error));
     auto* operation = encoded.mutable_plugin()->mutable_definition()->mutable_operations(0);
@@ -84,9 +83,9 @@ TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapa
 TEST(ExecutionWireContractTest, AssignmentPreservesSelectionBindingAndDeadlineWithoutPayloadMetadata)
 {
     const auto metadata = Authorization();
-    rpc::task::TaskAssignment encoded;
+    dcp::task::TaskAssignment encoded;
     WriteAssignment(metadata, std::chrono::steady_clock::now() + std::chrono::seconds(1), &encoded);
-    rpc::task::TaskAssignment parsed;
+    dcp::task::TaskAssignment parsed;
     ASSERT_TRUE(parsed.ParseFromString(encoded.SerializeAsString()));
     std::string error;
     const auto decoded = ReadAssignment(parsed, error);
@@ -98,15 +97,15 @@ TEST(ExecutionWireContractTest, AssignmentPreservesSelectionBindingAndDeadlineWi
     EXPECT_GT(parsed.remaining_timeout(), 0U);
     EXPECT_LE(parsed.remaining_timeout(), 1000U);
     EXPECT_EQ(decoded->binding.pluginInstanceId, kInstanceId);
-    EXPECT_EQ(rpc::task::TaskAssignment::descriptor()->FindFieldByName("input_size"), nullptr);
-    EXPECT_EQ(rpc::task::TaskAssignment::descriptor()->FindFieldByName("max_result_size"), nullptr);
-    EXPECT_EQ(rpc::task::TaskAssignment::descriptor()->FindFieldByName("input_payload"), nullptr);
-    EXPECT_EQ(rpc::task::TaskAssignment::descriptor()->FindFieldByName("input_schema"), nullptr);
+    EXPECT_EQ(dcp::task::TaskAssignment::descriptor()->FindFieldByName("input_size"), nullptr);
+    EXPECT_EQ(dcp::task::TaskAssignment::descriptor()->FindFieldByName("max_result_size"), nullptr);
+    EXPECT_EQ(dcp::task::TaskAssignment::descriptor()->FindFieldByName("input_payload"), nullptr);
+    EXPECT_EQ(dcp::task::TaskAssignment::descriptor()->FindFieldByName("input_schema"), nullptr);
 }
 
 TEST(ExecutionWireContractTest, InvalidCallIdentityAndRemainingDeadlineAreRejected)
 {
-    rpc::task::TaskAssignment request;
+    dcp::task::TaskAssignment request;
     WriteAssignment(Authorization(), std::chrono::steady_clock::now() + std::chrono::seconds(1), &request);
     const auto valid = request;
     std::string error;
@@ -139,20 +138,20 @@ TEST(ExecutionWireContractTest, InvalidCallIdentityAndRemainingDeadlineAreReject
 TEST(ExecutionWireContractTest, InputHeaderSeparatelyEncodesExplicitEmptyAndNonEmptyLengths)
 {
     for (const std::uint64_t length : {0U, 4U}) {
-        rpc::task::TaskStreamFrame encoded;
+        dcp::task::TaskStreamFrame encoded;
         encoded.mutable_input()->set_length(length);
-        rpc::task::TaskStreamFrame parsed;
+        dcp::task::TaskStreamFrame parsed;
         ASSERT_TRUE(parsed.ParseFromString(encoded.SerializeAsString()));
         ASSERT_TRUE(parsed.has_input());
         EXPECT_EQ(parsed.input().length(), length);
     }
-    EXPECT_EQ(rpc::task::PayloadHeader::descriptor()->FindFieldByName("max_result_size"), nullptr);
+    EXPECT_EQ(dcp::task::PayloadHeader::descriptor()->FindFieldByName("max_result_size"), nullptr);
 }
 
 TEST(ExecutionWireContractTest, DeliveredSummaryPreservesLengthEncodingAndActualReceipt)
 {
     const auto metadata = Authorization();
-    rpc::task::DeliveryOutcome response;
+    dcp::task::DeliveryOutcome response;
     WriteTaskReport(metadata.requestId, SuccessfulReport(), &response);
     EXPECT_TRUE(response.has_delivered());
     EXPECT_FALSE(response.has_error());
@@ -165,7 +164,7 @@ TEST(ExecutionWireContractTest, DeliveredSummaryPreservesLengthEncodingAndActual
     EXPECT_EQ(delivered.encoding, PayloadEncoding::kProtobuf);
     EXPECT_EQ(delivered.receipt.pluginInstanceId, kInstanceId);
     EXPECT_EQ(delivered.receipt.target, metadata.selection.release);
-    EXPECT_EQ(rpc::task::DeliveredResult::descriptor()->FindFieldByName("data"), nullptr);
+    EXPECT_EQ(dcp::task::DeliveredResult::descriptor()->FindFieldByName("data"), nullptr);
 }
 
 TEST(ExecutionWireContractTest, FailurePreservesExternalCodeUncertaintyAndBinaryDiagnostics)
@@ -176,7 +175,7 @@ TEST(ExecutionWireContractTest, FailurePreservesExternalCodeUncertaintyAndBinary
         execution_contract::ExecutionFailure{ExecutionCode::kTimeout, diagnostics, 17, ExecutionFact::kMayContinue},
         "算法仍可能继续"
     };
-    rpc::task::DeliveryOutcome response;
+    dcp::task::DeliveryOutcome response;
     WriteTaskReport(metadata.requestId, failure, &response);
     EXPECT_FALSE(response.has_delivered());
     const auto decoded = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
@@ -191,10 +190,10 @@ TEST(ExecutionWireContractTest, FailurePreservesExternalCodeUncertaintyAndBinary
 TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultEncodingAndInstanceAreRejected)
 {
     const auto metadata = Authorization();
-    rpc::task::DeliveryOutcome response;
+    dcp::task::DeliveryOutcome response;
     WriteTaskReport(metadata.requestId, SuccessfulReport(), &response);
     const auto valid = response;
-    const auto read = [&](const rpc::task::DeliveryOutcome& value) {
+    const auto read = [&](const dcp::task::DeliveryOutcome& value) {
         return ReadTaskReport(value, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
     };
     response.mutable_delivered()->mutable_target()->set_exact_version("2.0");
@@ -206,7 +205,7 @@ TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultEncodingAn
     response.clear_result();
     EXPECT_TRUE(std::holds_alternative<std::string>(read(response)));
     response = valid;
-    response.mutable_delivered()->set_encoding(rpc::execution::PAYLOAD_ENCODING_UNSPECIFIED);
+    response.mutable_delivered()->set_encoding(dcp::execution::PAYLOAD_ENCODING_UNSPECIFIED);
     EXPECT_TRUE(std::holds_alternative<std::string>(read(response)));
     response = valid;
     response.mutable_delivered()->set_plugin_instance_id("old-instance");
@@ -218,7 +217,7 @@ TEST(ExecutionWireContractTest, ReportedEncodingMustMatchTheReadersFrozenContrac
     const auto metadata = Authorization();
     auto report = SuccessfulReport();
     std::get<TaskDelivered>(report.value).encoding = PayloadEncoding::kJson;
-    rpc::task::DeliveryOutcome response;
+    dcp::task::DeliveryOutcome response;
     WriteTaskReport(metadata.requestId, report, &response);
     const auto result = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
     EXPECT_TRUE(std::holds_alternative<std::string>(result));
@@ -228,17 +227,17 @@ TEST(ExecutionWireContractTest, ReportedEncodingMustMatchTheReadersFrozenContrac
 
 TEST(ExecutionWireContractTest, PluginAcceptsDirectTasksAndNodeOwnsAuthorization)
 {
-    const auto* pluginService = rpc::execution::ExecutionControlService::descriptor();
-    const auto* nodeService = rpc::node::NodeExecutionService::descriptor();
+    const auto* pluginService = dcp::execution::ExecutionControlService::descriptor();
+    const auto* nodeService = dcp::node::NodeExecutionService::descriptor();
     EXPECT_EQ(pluginService->FindMethodByName("Execute"), nullptr);
     EXPECT_EQ(pluginService->FindMethodByName("ExecuteStream"), nullptr);
     EXPECT_EQ(nodeService->FindMethodByName("Execute"), nullptr);
     ASSERT_NE(nodeService->FindMethodByName("PublishTask"), nullptr);
-    const auto* subscriber = rpc::task::PluginTaskService::descriptor();
+    const auto* subscriber = dcp::task::PluginTaskService::descriptor();
     EXPECT_EQ(subscriber->FindMethodByName("FetchTask"), nullptr);
     EXPECT_EQ(subscriber->FindMethodByName("QueryTaskOffer"), nullptr);
     EXPECT_EQ(subscriber->FindMethodByName("FetchTaskStream"), nullptr);
-    EXPECT_NE(rpc::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), nullptr);
+    EXPECT_NE(dcp::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), nullptr);
     EXPECT_NE(subscriber->FindMethodByName("ClaimExecution"), nullptr);
     EXPECT_EQ(subscriber->FindMethodByName("AuthorizeExecution"), nullptr);
     EXPECT_NE(subscriber->FindMethodByName("ReportTaskResult"), nullptr);
@@ -251,7 +250,7 @@ TEST(ExecutionWireContractTest, PluginAcceptsDirectTasksAndNodeOwnsAuthorization
 
 TEST(ExecutionWireContractTest, UnifiedOperationReservesTheRemovedClassificationField)
 {
-    const auto* operation = rpc::common::PluginOperation::descriptor();
+    const auto* operation = dcp::common::PluginOperation::descriptor();
     EXPECT_EQ(operation->FindFieldByName("kind"), nullptr);
     EXPECT_TRUE(operation->IsReservedNumber(4));
     EXPECT_TRUE(operation->IsReservedName("kind"));
@@ -261,7 +260,7 @@ TEST(ExecutionWireContractTest, MissingReceiptIsRejectedAtTheReceivingBoundary)
 {
     const auto metadata = Authorization();
     TaskReport report{TaskDelivered{PayloadEncoding::kProtobuf, 6, {}}, "业务已返回"};
-    rpc::task::DeliveryOutcome response;
+    dcp::task::DeliveryOutcome response;
     WriteTaskReport(metadata.requestId, report, &response);
     const auto received = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
     EXPECT_TRUE(std::holds_alternative<std::string>(received));
@@ -272,35 +271,35 @@ TEST(ExecutionWireContractTest, MissingReceiptIsRejectedAtTheReceivingBoundary)
 
 TEST(ExecutionWireContractTest, RolesHaveSeparateServicesAndResponsesChooseExactlyOneBranch)
 {
-    const auto* confirmation = rpc::task::TaskControlService::descriptor();
+    const auto* confirmation = dcp::task::TaskControlService::descriptor();
     EXPECT_NE(confirmation->FindMethodByName("ConfirmTaskBinding"), nullptr);
     EXPECT_EQ(confirmation->FindMethodByName("ClaimExecution"), nullptr);
     EXPECT_EQ(confirmation->FindMethodByName("InvokeChildStream"), nullptr);
-    EXPECT_NE(rpc::workflow::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream"), nullptr);
-    EXPECT_NE(rpc::execution::ExecutionReportService::descriptor()->FindMethodByName("ReportExecutionState"), nullptr);
-    EXPECT_EQ(rpc::execution::ExecutionControlService::descriptor()->FindMethodByName("Probe"), nullptr);
-    EXPECT_EQ(rpc::task::TaskAssignment::descriptor()->FindFieldByName("protocol_version"), nullptr);
-    EXPECT_EQ(rpc::task::QueryTaskDeliveryResponse::descriptor()->FindFieldByName("execution_authorized"), nullptr);
+    EXPECT_NE(dcp::workflow::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream"), nullptr);
+    EXPECT_NE(dcp::execution::ExecutionReportService::descriptor()->FindMethodByName("ReportExecutionState"), nullptr);
+    EXPECT_EQ(dcp::execution::ExecutionControlService::descriptor()->FindMethodByName("Probe"), nullptr);
+    EXPECT_EQ(dcp::task::TaskAssignment::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(dcp::task::QueryTaskDeliveryResponse::descriptor()->FindFieldByName("execution_authorized"), nullptr);
 
-    rpc::task::BoundTaskResponse confirmationResponse;
-    EXPECT_EQ(confirmationResponse.result_case(), rpc::task::BoundTaskResponse::RESULT_NOT_SET);
+    dcp::task::BoundTaskResponse confirmationResponse;
+    EXPECT_EQ(confirmationResponse.result_case(), dcp::task::BoundTaskResponse::RESULT_NOT_SET);
     confirmationResponse.set_remaining_timeout(100);
-    confirmationResponse.mutable_error()->set_code(rpc::execution::ExecutionError::NOT_DISPATCHED);
-    EXPECT_EQ(confirmationResponse.result_case(), rpc::task::BoundTaskResponse::kError);
+    confirmationResponse.mutable_error()->set_code(dcp::execution::ExecutionError::NOT_DISPATCHED);
+    EXPECT_EQ(confirmationResponse.result_case(), dcp::task::BoundTaskResponse::kError);
     EXPECT_EQ(confirmationResponse.remaining_timeout(), 0U);
 }
-TEST(ExecutionWireContractTest, RegistrationUsesInstanceAdvertisementAndRejectsLegacyWire)
+TEST(ExecutionWireContractTest, RegistrationHandshakeSeparatesVersionFromAdvertisementAndRejectsLegacyWire)
 {
     EXPECT_EQ(
-        rpc::node::PluginRegistrationService::descriptor()->FindMethodByName("RegisterPlugin")->input_type(),
-        rpc::common::PluginInstanceAdvertisement::descriptor()
+        dcp::node::PluginRegistrationService::descriptor()->FindMethodByName("RegisterPlugin")->input_type(),
+        dcp::common::RegisterPluginRequest::descriptor()
     );
     const auto definition = Definition();
     const PluginAdvertisement advertisement = test::ConfigureSingleOperation(
         definition, "test.echo", definition.publishedLimits.maxInputBytes, definition.publishedLimits.maxResultBytes
     );
     const PluginInstanceAdvertisement instance{kInstanceId, "127.0.0.1:9200", "登记实例", advertisement};
-    rpc::common::PluginInstanceAdvertisement request;
+    dcp::common::PluginInstanceAdvertisement request;
     WriteInstanceAdvertisement(instance, &request);
     std::string error;
     ASSERT_TRUE(ReadInstanceAdvertisement(request, error)) << error;
@@ -320,7 +319,7 @@ TEST(ExecutionWireContractTest, RegistrationUsesInstanceAdvertisementAndRejectsL
         field(3, instance.instanceId);
         field(4, instance.instanceName);
     }
-    rpc::common::PluginInstanceAdvertisement oldRequest;
+    dcp::common::PluginInstanceAdvertisement oldRequest;
     if (oldRequest.ParseFromString(legacy)) {
         EXPECT_FALSE(ReadInstanceAdvertisement(oldRequest, error));
     }

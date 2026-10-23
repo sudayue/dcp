@@ -12,7 +12,6 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/log/Log.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginShutdown.h"
@@ -165,37 +164,37 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
         brpc::Controller controller;
         controller.set_timeout_ms(Timeout(options.rpcTimeout));
         BeginRpc();
-        rpc::task::PluginTaskService_Stub stub(&channel);
+        dcp::task::PluginTaskService_Stub stub(&channel);
         if (pending == Delivery::kReportPending) {
             if (!result) {
                 throw std::logic_error("结果确认记录缺少已返回的有限元数据");
             }
-            rpc::task::ReportTaskResultRequest request;
+            dcp::task::ReportTaskResultRequest request;
 
             request.set_task_id(transfer->binding.taskId);
             request.set_plugin_instance_id(options.instanceId);
             request.set_expected_node_instance_id(transfer->binding.nodeInstanceId);
             // 原报告来自流发送前的精确合同检查；恢复只重发该快照，备用报告只含传输失败。
             protocol::WriteTaskReport(transfer->requestId, *result, request.mutable_outcome());
-            rpc::execution::ExecutionControlResponse response;
+            dcp::execution::ExecutionControlResponse response;
             stub.ReportTaskResult(&controller, &request, &response, nullptr);
             resolved = !controller.Failed() && response.accepted();
             reportRejected = !controller.Failed() && !response.accepted();
         } else {
-            rpc::task::QueryTaskDeliveryRequest request;
+            dcp::task::QueryTaskDeliveryRequest request;
 
             request.set_task_id(transfer->binding.taskId);
             request.set_plugin_instance_id(options.instanceId);
             request.set_expected_node_instance_id(transfer->binding.nodeInstanceId);
-            rpc::task::QueryTaskDeliveryResponse response;
+            dcp::task::QueryTaskDeliveryResponse response;
             stub.QueryTaskDelivery(&controller, &request, &response, nullptr);
             if (!controller.Failed()) {
                 const auto result = protocol::ReadTaskDeliveryResponse(response);
-                if (const auto* state = std::get_if<rpc::task::TaskDeliveryState>(&result)) {
-                    resolved = *state == rpc::task::UNKNOWN || *state == rpc::task::RESULT_CONFIRMED ||
-                               *state == rpc::task::DELIVERY_CANCELLED;
+                if (const auto* state = std::get_if<dcp::task::TaskDeliveryState>(&result)) {
+                    resolved = *state == dcp::task::UNKNOWN || *state == dcp::task::RESULT_CONFIRMED ||
+                               *state == dcp::task::DELIVERY_CANCELLED;
                     retryReport =
-                        *state == rpc::task::RESULT_RECEIVED || (*state == rpc::task::AUTHORIZED && acknowledged);
+                        *state == dcp::task::RESULT_RECEIVED || (*state == dcp::task::AUTHORIZED && acknowledged);
                 } else {
                     const auto& failure = std::get<TaskReport>(result);
                     WARNLOG(
@@ -330,7 +329,7 @@ bool PluginTaskDelivery::Start()
     }
 }
 void PluginTaskDelivery::ExecuteTask(
-    brpc::Controller& controller, const rpc::task::TaskAssignment& request, rpc::task::BoundTaskResponse& response
+    brpc::Controller& controller, const dcp::task::TaskAssignment& request, dcp::task::BoundTaskResponse& response
 )
 {
     using execution_contract::ExecutionCode;

@@ -15,7 +15,6 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "dcp/ProtocolNamespaces.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginInvocationRpc.h"
 #include "infra/identity/Uuid.h"
@@ -42,7 +41,7 @@ namespace {
 constexpr std::size_t kParentResultLimitBytes = 64 * 1024;
 using namespace std::chrono_literals;
 
-class ChildWorker final : public rpc::node::NodeExecutionService
+class ChildWorker final : public dcp::node::NodeExecutionService
 {
 public:
     explicit ChildWorker(TaskStream& streams)
@@ -50,8 +49,8 @@ public:
     {
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const rpc::task::TaskAssignment* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::task::TaskAssignment* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
@@ -92,7 +91,7 @@ public:
         if (session) {
             response->set_remaining_timeout(request->remaining_timeout());
         } else {
-            response->mutable_error()->set_code(rpc::execution::ExecutionError::UNAVAILABLE);
+            response->mutable_error()->set_code(dcp::execution::ExecutionError::UNAVAILABLE);
         }
     }
     EnabledOperation capability{
@@ -115,7 +114,7 @@ enum class SelectedResponseFault
 };
 
 /** @brief 保留接收端真实合同，只破坏线上握手响应，观察来源是否在正文之前拒绝。 */
-class SelectedResponseWorker final : public rpc::workflow::WorkflowService
+class SelectedResponseWorker final : public dcp::workflow::WorkflowService
 {
 public:
     SelectedResponseWorker(TaskStream& streams, SelectedResponseFault fault)
@@ -129,8 +128,8 @@ public:
         test::RequireTestDrain(m_streams.WaitDrained(2s), "所选操作故障接收流");
     }
     void InvokeChildStream(
-        google::protobuf::RpcController* raw, const rpc::workflow::ChildTaskHeader* request,
-        rpc::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::workflow::ChildTaskHeader* request,
+        dcp::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
@@ -166,8 +165,8 @@ public:
         selected.mutable_target()->set_plugin_id(contract.selection.release.pluginId);
         selected.mutable_target()->set_exact_version(contract.selection.release.version);
         selected.mutable_target()->set_operation(contract.selection.operation);
-        selected.set_input_encoding(rpc::execution::PROTOBUF);
-        selected.set_output_encoding(rpc::execution::PROTOBUF);
+        selected.set_input_encoding(dcp::execution::PROTOBUF);
+        selected.set_output_encoding(dcp::execution::PROTOBUF);
         selected.set_plugin_instance_id(m_instanceId);
         selected.set_max_result_size(contract.request.maxResultSize);
         selected.set_remaining_timeout(request->remaining_timeout());
@@ -200,7 +199,7 @@ private:
 };
 
 /** @brief 真实中转会话调用正式同步客户端；错误沿握手返回，不能启动正文。 */
-class SelectedResponseProxy final : public rpc::workflow::WorkflowService
+class SelectedResponseProxy final : public dcp::workflow::WorkflowService
 {
 public:
     explicit SelectedResponseProxy(const std::string& downstream)
@@ -209,8 +208,8 @@ public:
     }
     ~SelectedResponseProxy() override { test::RequireTestDrain(CloseAndDrain(), "所选操作故障中转"); }
     void InvokeChildStream(
-        google::protobuf::RpcController* raw, const rpc::workflow::ChildTaskHeader* request,
-        rpc::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::workflow::ChildTaskHeader* request,
+        dcp::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
@@ -282,7 +281,7 @@ private:
 class WorkflowTestServer final
 {
 public:
-    explicit WorkflowTestServer(rpc::workflow::WorkflowService& service)
+    explicit WorkflowTestServer(dcp::workflow::WorkflowService& service)
     {
         if (m_server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             m_server.Start("127.0.0.1:0", nullptr) != 0) {
@@ -442,15 +441,15 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
                 "中转已关闭"
             };
         }
-        rpc::task::TaskAssignment request;
+        dcp::task::TaskAssignment request;
         protocol::WriteAssignment(metadata, contract.request.deadline, &request);
 
-        rpc::task::BoundTaskResponse response;
+        dcp::task::BoundTaskResponse response;
         channel->CallMethod(
-            rpc::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
+            dcp::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
             &response, nullptr
         );
-        if (controller.Failed() || response.result_case() != rpc::task::BoundTaskResponse::kRemainingTimeout) {
+        if (controller.Failed() || response.result_case() != dcp::task::BoundTaskResponse::kRemainingTimeout) {
             return TaskReport{
                 execution_contract::ExecutionFailure{
                     execution_contract::ExecutionCode::kTransportFailure,

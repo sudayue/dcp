@@ -17,33 +17,35 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "plugin_registration_service.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 
 namespace dcp {
 namespace {
 
-class RegistrationServiceFake final : public dcp::rpc::node::PluginRegistrationService
+class RegistrationServiceFake final : public dcp::node::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController* /*controller*/, const dcp::rpc::common::PluginInstanceAdvertisement* request,
-        dcp::rpc::common::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::common::RegisterPluginRequest* request,
+        dcp::common::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
+        EXPECT_EQ(request->protocol_version(), protocol::kRpcVersion);
         lastRegisterRequest.CopyFrom(*request);
         ++registerCalls;
         std::this_thread::sleep_for(responseDelay);
 
+        response->set_protocol_version(responseVersion);
         response->set_success(registerSuccess);
         response->set_message(registerMessage);
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController* /*controller*/, const dcp::rpc::common::PluginHeartbeatRequest* request,
-        dcp::rpc::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::common::PluginHeartbeatRequest* request,
+        dcp::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -54,12 +56,13 @@ public:
         response->set_registered(heartbeatRegistered);
     }
 
-    dcp::rpc::common::PluginInstanceAdvertisement lastRegisterRequest;
-    dcp::rpc::common::PluginHeartbeatRequest lastHeartbeatRequest;
+    dcp::common::RegisterPluginRequest lastRegisterRequest;
+    dcp::common::PluginHeartbeatRequest lastHeartbeatRequest;
     int registerCalls = 0;
     int heartbeatCalls = 0;
     std::chrono::milliseconds responseDelay{0};
     bool registerSuccess = true;
+    std::uint32_t responseVersion = protocol::kRpcVersion;
     std::string registerMessage = "注册成功";
     bool heartbeatRegistered = true;
 };
@@ -124,16 +127,17 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_TRUE(result.accepted);
     EXPECT_EQ(result.message, "注册成功");
-    EXPECT_EQ(service.lastRegisterRequest.plugin().definition().plugin_id(), "model.bellhop");
-    EXPECT_EQ(service.lastRegisterRequest.plugin().definition().version(), "1.5");
-    ASSERT_EQ(service.lastRegisterRequest.plugin().definition().operations_size(), 1);
-    EXPECT_EQ(service.lastRegisterRequest.plugin().definition().operations(0).name(), "model.invoke");
-    EXPECT_EQ(service.lastRegisterRequest.plugin().definition().limits().max_running(), 1);
-    ASSERT_EQ(service.lastRegisterRequest.plugin().enabled_operations_size(), 1);
-    EXPECT_EQ(service.lastRegisterRequest.instance_name(), "bellhop-1");
+    const auto& sent = service.lastRegisterRequest.instance();
+    EXPECT_EQ(sent.plugin().definition().plugin_id(), "model.bellhop");
+    EXPECT_EQ(sent.plugin().definition().version(), "1.5");
+    ASSERT_EQ(sent.plugin().definition().operations_size(), 1);
+    EXPECT_EQ(sent.plugin().definition().operations(0).name(), "model.invoke");
+    EXPECT_EQ(sent.plugin().definition().limits().max_running(), 1);
+    ASSERT_EQ(sent.plugin().enabled_operations_size(), 1);
+    EXPECT_EQ(sent.instance_name(), "bellhop-1");
     EXPECT_EQ(service.registerCalls, 2);
-    EXPECT_EQ(service.lastRegisterRequest.endpoint(), "127.0.0.1:9200");
-    EXPECT_EQ(service.lastRegisterRequest.instance_id(), "123e4567-e89b-42d3-a456-426614174000");
+    EXPECT_EQ(sent.endpoint(), "127.0.0.1:9200");
+    EXPECT_EQ(sent.instance_id(), "123e4567-e89b-42d3-a456-426614174000");
 }
 
 TEST(PluginRegistrationClientTest, HeartbeatReturnsRegisteredState)
@@ -156,7 +160,7 @@ TEST(PluginRegistrationClientTest, HeartbeatReturnsRegisteredState)
     EXPECT_EQ(service.lastHeartbeatRequest.instance_id(), "123e4567-e89b-42d3-a456-426614174000");
 }
 
-TEST(PluginRegistrationClientTest, V13RegistrationIsRejectedBeforeEnteringCurrentService)
+TEST(PluginRegistrationClientTest, VersionedServiceNameIsRejectedBeforeEnteringCurrentService)
 {
     RegistrationServiceFake service;
     RegistrationServer server;
@@ -164,14 +168,14 @@ TEST(PluginRegistrationClientTest, V13RegistrationIsRejectedBeforeEnteringCurren
     // 注入旧进程调用的完整服务名；正文采用线兼容类型，使失败只能来自服务版本边界。
     google::protobuf::FileDescriptorProto legacy;
     legacy.set_name("legacy_plugin_registration_test.proto");
-    legacy.set_package("dcp.node.v13");
-    legacy.add_dependency(rpc::common::PluginInstanceAdvertisement::descriptor()->file()->name());
+    legacy.set_package("dcp.node.v14");
+    legacy.add_dependency(dcp::common::RegisterPluginRequest::descriptor()->file()->name());
     auto* legacyService = legacy.add_service();
     legacyService->set_name("PluginRegistrationService");
     auto* method = legacyService->add_method();
     method->set_name("RegisterPlugin");
-    method->set_input_type("." + std::string(rpc::common::PluginInstanceAdvertisement::descriptor()->full_name()));
-    method->set_output_type("." + std::string(rpc::common::RegisterPluginResponse::descriptor()->full_name()));
+    method->set_input_type("." + std::string(dcp::common::RegisterPluginRequest::descriptor()->full_name()));
+    method->set_output_type("." + std::string(dcp::common::RegisterPluginResponse::descriptor()->full_name()));
     google::protobuf::DescriptorPool pool(google::protobuf::DescriptorPool::generated_pool());
     const auto* file = pool.BuildFile(legacy);
     ASSERT_NE(file, nullptr);
@@ -180,8 +184,9 @@ TEST(PluginRegistrationClientTest, V13RegistrationIsRejectedBeforeEnteringCurren
     options.max_retry = 0;
     options.timeout_ms = 1000;
     ASSERT_EQ(channel.Init(server.Endpoint().c_str(), &options), 0);
-    rpc::common::PluginInstanceAdvertisement request;
-    rpc::common::RegisterPluginResponse response;
+    dcp::common::RegisterPluginRequest request;
+    request.set_protocol_version(protocol::kRpcVersion);
+    dcp::common::RegisterPluginResponse response;
     brpc::Controller controller;
     channel.CallMethod(file->service(0)->method(0), &controller, &request, &response, nullptr);
     EXPECT_TRUE(controller.Failed()) << "旧版本不得进入登记处理";
@@ -252,12 +257,33 @@ TEST(PluginRegistrationClientTest, RegistrationAndHeartbeatInheritChannelTimeout
     EXPECT_EQ(service.heartbeatCalls, 1);
 }
 
-TEST(PluginRegistrationClientTest, RegistrationMessagesDoNotCarryLegacyProtocolVersion)
+TEST(PluginRegistrationClientTest, WrongOrMissingResponseVersionNeverAcceptsRegistration)
 {
-    EXPECT_EQ(rpc::common::PluginInstanceAdvertisement::descriptor()->FindFieldByName("protocol_version"), nullptr);
-    EXPECT_EQ(rpc::common::RegisterPluginResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
-    EXPECT_EQ(rpc::common::PluginHeartbeatRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
-    EXPECT_EQ(rpc::common::PluginHeartbeatResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    RegistrationServiceFake service;
+    RegistrationServer server;
+    ASSERT_TRUE(server.Start(&service));
+    const auto transport = PreparePluginRegistration(
+        {server.Endpoint(), 1000}, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "版本测试",
+                                    test::EnableAllOperations(MakePluginAdvertisement())}
+    );
+    for (const auto version : {0U, protocol::kRpcVersion - 1, protocol::kRpcVersion + 1}) {
+        service.responseVersion = version;
+        const auto result = transport.registerPlugin();
+        EXPECT_TRUE(result.transportSucceeded);
+        EXPECT_FALSE(result.accepted);
+        EXPECT_NE(result.message.find("版本不匹配"), std::string::npos);
+    }
+    service.responseVersion = protocol::kRpcVersion;
+    EXPECT_TRUE(transport.registerPlugin().accepted);
+}
+
+TEST(PluginRegistrationClientTest, OnlyRegistrationHandshakeCarriesVersion)
+{
+    EXPECT_EQ(dcp::common::PluginInstanceAdvertisement::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_NE(dcp::common::RegisterPluginRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_NE(dcp::common::RegisterPluginResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(dcp::common::PluginHeartbeatRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(dcp::common::PluginHeartbeatResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
 }
 
 }  // namespace

@@ -12,7 +12,6 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "task_execution.pb.h"
 #include "task_lifecycle.pb.h"
@@ -24,12 +23,12 @@ namespace dcp {
 namespace {
 using execution_contract::ExecutionCode;
 
-class ClaimService final : public rpc::task::PluginTaskService
+class ClaimService final : public dcp::task::PluginTaskService
 {
 public:
     void ClaimExecution(
-        google::protobuf::RpcController* controller, const rpc::task::TaskReference* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::task::TaskReference* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
@@ -41,8 +40,8 @@ public:
         }
     }
     void QueryTaskDelivery(
-        google::protobuf::RpcController* controller, const rpc::task::QueryTaskDeliveryRequest* request,
-        rpc::task::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::task::QueryTaskDeliveryRequest* request,
+        dcp::task::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
@@ -59,19 +58,19 @@ public:
     std::string queriedTask;
     bool loseClaim = false;
     bool loseQuery = false;
-    rpc::task::TaskDeliveryState phase = rpc::task::AUTHORIZED;
+    dcp::task::TaskDeliveryState phase = dcp::task::AUTHORIZED;
 };
 
 TaskRpcBinding PluginBinding()
 {
     TaskRpcBinding binding;
-    const auto* tasks = rpc::task::PluginTaskService::descriptor();
+    const auto* tasks = dcp::task::PluginTaskService::descriptor();
     binding.claimExecution = tasks->FindMethodByName("ClaimExecution");
     binding.queryTaskDelivery = tasks->FindMethodByName("QueryTaskDelivery");
     binding.reportExecutionState =
-        rpc::execution::ExecutionReportService::descriptor()->FindMethodByName("ReportExecutionState");
-    binding.cancelChild = rpc::workflow::WorkflowService::descriptor()->FindMethodByName("CancelChild");
-    binding.invokeChildStream = rpc::workflow::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
+        dcp::execution::ExecutionReportService::descriptor()->FindMethodByName("ReportExecutionState");
+    binding.cancelChild = dcp::workflow::WorkflowService::descriptor()->FindMethodByName("CancelChild");
+    binding.invokeChildStream = dcp::workflow::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
     return binding;
 }
 
@@ -130,7 +129,7 @@ TEST_F(TaskInvocationClientTest, LostClaimAndQueryCannotAuthorizeOrRepeatExecuti
 TEST_F(TaskInvocationClientTest, CancelledOriginalTaskCannotRecoverLostClaim)
 {
     service.loseClaim = true;
-    service.phase = rpc::task::DELIVERY_CANCELLED;
+    service.phase = dcp::task::DELIVERY_CANCELLED;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     EXPECT_TRUE(client->ClaimExecution(reference, deadline));
     EXPECT_EQ(service.claims, 1);

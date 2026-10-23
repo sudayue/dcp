@@ -397,30 +397,33 @@ class PluginRegistryTest(unittest.TestCase):
         result = subprocess.run(commands[0], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(metadata.read_text())["rpc_version"], version + 1)
-        version_file.write_text(version_text.replace(f"set(DCP_RPC_VERSION {version})",
-                                                     "set(DCP_RPC_VERSION invalid)"))
-        result = subprocess.run(commands[0], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("RPC 版本必须为正整数", result.stdout + result.stderr)
+        for invalid in ("invalid", "0", "-1", "4294967296"):
+            version_file.write_text(version_text.replace(f"set(DCP_RPC_VERSION {version})",
+                                                         f"set(DCP_RPC_VERSION {invalid})"))
+            result = subprocess.run(commands[0], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("RPC 版本必须为正整数", result.stdout + result.stderr)
 
-    def test_one_rpc_version_updates_all_protocol_packages_and_cpp_namespaces(self):
+    def test_one_rpc_version_updates_constant_without_changing_protocol_sources(self):
         source = self.directory / "rpc-source"
         build = self.directory / "rpc-build"
-        for name in ("DcpProto.cmake", "DcpRpcVersion.cmake", "ProtocolNamespaces.h.in"):
+        for name in ("DcpProto.cmake", "DcpRpcVersion.cmake", "ProtocolVersion.h.in"):
             destination = source / "cmake" / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / "cmake" / name, destination)
-        templates = sorted((ROOT / "src/contracts/protocol").glob("*.proto.in"))
-        templates += sorted((ROOT / "src/platform").glob("*/protocol/*.proto.in"))
-        self.assertEqual(len(templates), 9)
+        protocols = sorted((ROOT / "src/contracts/protocol").glob("*.proto"))
+        protocols += sorted((ROOT / "src/platform").glob("*/protocol/*.proto"))
+        # HTTP 空注册消息不属于执行 RPC。
+        protocols = [path for path in protocols if path.name != "http_gateway.proto"]
+        self.assertEqual(len(protocols), 9)
         commands = []
-        for template in templates:
-            relative = template.relative_to(ROOT)
+        for protocol in protocols:
+            relative = protocol.relative_to(ROOT)
             destination = source / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(template, destination)
-            name = template.name.removesuffix(".proto.in")
-            commands.append(f'dcp_compile_proto({name} "${{CMAKE_CURRENT_SOURCE_DIR}}/{relative.as_posix()[:-3]}")')
+            shutil.copyfile(protocol, destination)
+            name = protocol.stem
+            commands.append(f'dcp_compile_proto({name} "${{CMAKE_CURRENT_SOURCE_DIR}}/{relative.as_posix()}")')
         (source / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.16)\nproject(RpcVersionFixture NONE)\n"
             'include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/DcpProto.cmake")\n' + "\n".join(commands) + "\n")
@@ -432,16 +435,14 @@ class PluginRegistryTest(unittest.TestCase):
                                                       f"set(DCP_RPC_VERSION {version})"))
             result = subprocess.run(["cmake", "-S", str(source), "-B", str(build)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            generated = sorted((build / "generated/protocol").glob("*.proto"))
-            self.assertEqual(len(generated), 9)
-            for protocol in generated:
-                versions = re.findall(r"dcp\.[a-z_]+\.v([0-9]+)", protocol.read_text())
-                self.assertTrue(versions, protocol)
-                self.assertEqual(set(versions), {str(version)}, protocol)
-                self.assertNotIn("@DCP_RPC_VERSION@", protocol.read_text())
-            namespaces = (build / "generated/include/dcp/ProtocolNamespaces.h").read_text()
-            self.assertIn(f"inline constexpr int kVersion = {version};", namespaces)
-            self.assertIn(f"namespace task = dcp::task::v{version};", namespaces)
+            self.assertFalse((build / "generated/protocol").exists())
+            for protocol in protocols:
+                copied = source / protocol.relative_to(ROOT)
+                self.assertEqual(copied.read_bytes(), protocol.read_bytes())
+                self.assertRegex(copied.read_text(), r"package dcp\.[a-z_]+;")
+                self.assertNotRegex(copied.read_text(), r"\.v[0-9]+|@DCP_RPC_VERSION@")
+            header = (build / "generated/include/dcp/ProtocolVersion.h").read_text()
+            self.assertIn(f"inline constexpr std::uint32_t kRpcVersion = {version};", header)
 
     def test_checked_in_catalog_sql_is_current_and_developer_check_detects_drift(self):
         result = run_tool(CATALOG_GENERATOR, "--check")

@@ -30,7 +30,6 @@
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "execution/ExecutionControlClient.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
@@ -543,12 +542,12 @@ protected:
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 continue;
             }
-            rpc::execution::QueryExecutionStateRequest request;
+            dcp::execution::QueryExecutionStateRequest request;
             request.set_task_id(GenerateUuidV4());
             request.set_expected_instance_id(*observedInstance);
-            rpc::execution::ExecutionStateResponse response;
+            dcp::execution::ExecutionStateResponse response;
             brpc::Controller controller;
-            rpc::execution::ExecutionControlService_Stub stub(&m_channel);
+            dcp::execution::ExecutionControlService_Stub stub(&m_channel);
             stub.QueryExecutionState(&controller, &request, &response, nullptr);
             startupDiagnostic = controller.Failed() ? controller.ErrorText() : response.DebugString();
             if (!controller.Failed() && response.has_unknown() && response.unknown()) {

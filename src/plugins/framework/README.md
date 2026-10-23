@@ -7,7 +7,7 @@
 |---|---|
 | api | Plugin、PluginExecutionConfig 与统一执行上下文；实体发布属性、初始化和排空合同独立编译 |
 | application | PluginHostApp 协调启动/停止，PluginHostGeneration 拥有本代资源和整代收尾；PreparePluginInstance 接纳完整实体接口与唯一有效配置；真实任务客户端和登记由整代直接拥有，入站端点维护完整服务组就绪 |
-| delivery | PluginTaskDelivery、PluginRuntimeRpc 与 PluginTaskRpcBinding 维护输入交付、结果确认和公共 v14 协议适配 |
+| delivery | PluginTaskDelivery、PluginRuntimeRpc 与 PluginTaskRpcBinding 维护输入交付、结果确认和公共 RPC 协议适配 |
 | input | JSON 解析与后台原始输入快照分别为可选窄目标，不进入核心运行库 |
 | execution | PluginRuntime 统一授权及结果；ExecutionRuntime 维护排队、原生线程、期限和真实尾部；ChildCallSession 维护当前栈的子调用窗口 |
 | registration | RegistrationSession 维护登记/续租/失租恢复，PreparePluginRegistration 一次准备不可变登记/续租消息 |
@@ -98,7 +98,8 @@ PluginTaskEndpoint 一次接纳监听配置，拥有 Delivery、RPC 和 Server�
 所有注册操作均可作为根入口或有效父任务的子调用，同插件与跨插件遵循同一准入规则。
 未注册的业务步骤属于插件内部实现，不作为可路由操作；跨插件调用不需要依赖授权配置。
 登记协议保留原 visibility 字段编号但不再读写该字段；旧宿主要求该字段，Platform 与插件须使用一致的新合同重新构建。
-公共 RPC 为 v14，旧协议服务不再注册；Platform 与插件同步重编切换。本机诊断使用所属对象的必要快照。
+公共 RPC 使用固定服务名，版本仅在接入握手双向校验；旧带版本服务不再注册，Platform 与插件同步重编切换。
+本机诊断使用所属对象的必要快照。
 PluginExecutionContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
 业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过 Execute 返回。
 普通、集合与惰性调用只继承父执行期限；各子操作使用自身固定结果上限，不继承父结果限制，也不提供按次覆盖参数。CallOptions 只控制窗口与失败策略。
@@ -118,7 +119,7 @@ RPC 编码失败作为传输事实报告，不改变已提交的业务结果。T
 子调用 Call 直接拥有业务 done；Source 完成回调只持有 Call，通知后保持业务捕获，Permit 在捕获析构后最后归还。
 握手返回完整合同或失败，由 BindContract 核对原请求约束并安装；通信和算法运行时各自等待真实尾部。
 
-PluginTaskRpcBinding 只依赖公共 v14 合同，分别绑定 PluginTaskService 的 ClaimExecution/QueryTaskDelivery、
+PluginTaskRpcBinding 只依赖公共 RPC 合同，分别绑定 PluginTaskService 的 ClaimExecution/QueryTaskDelivery、
 WorkflowService 的 InvokeChildStream/CancelChild 和 ExecutionReportService 的 ReportExecutionState，接收方为本机节点 UUID。
 执行权领取与控制侧 ConfirmTaskBinding 采用独立方法，公共客户端逐项验证服务、方法及请求/响应。
 共同通信账本归 transport，

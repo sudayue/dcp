@@ -20,7 +20,7 @@
 #include <unistd.h>
 
 #include "contracts/PluginContract.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
 #include "node_execution.pb.h"
@@ -211,10 +211,10 @@ int VerifyRejection(const dcp::YamlReader& reader)
         if (channel.Init(endpoint.c_str(), nullptr) != 0) {
             throw std::runtime_error("节点探测通道失败");
         }
-        dcp::rpc::node::NodeExecutionService_Stub stub(&channel);
-        dcp::rpc::node::WorkerProbeRequest request;
-
-        dcp::rpc::node::WorkerProbeResponse response;
+        dcp::node::NodeExecutionService_Stub stub(&channel);
+        dcp::node::WorkerProbeRequest request;
+        request.set_protocol_version(dcp::protocol::kRpcVersion);
+        dcp::node::WorkerProbeResponse response;
         brpc::Controller controller;
         stub.WorkerProbe(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
@@ -244,23 +244,23 @@ int VerifyRejection(const dcp::YamlReader& reader)
     if (channel.Init(nodeEndpoint.c_str(), &options) != 0) {
         throw std::runtime_error("拒绝测试无法连接正式节点");
     }
-    dcp::rpc::task::TaskAssignment publish;
+    dcp::task::TaskAssignment publish;
 
     dcp::protocol::WriteAssignment(metadata, invocation.deadline, &publish);
-    dcp::rpc::task::BoundTaskResponse published;
+    dcp::task::BoundTaskResponse published;
     brpc::Controller publication;
     publication.set_max_retry(0);
-    dcp::rpc::node::NodeExecutionService_Stub node(&channel);
+    dcp::node::NodeExecutionService_Stub node(&channel);
     node.PublishTask(&publication, &publish, &published, nullptr);
     const bool nodeRejected = !publication.Failed() && published.has_error();
-    dcp::rpc::task::TaskReference request;
+    dcp::task::TaskReference request;
     request.set_task_id(metadata.binding.taskId);
     request.set_plugin_instance_id(metadata.binding.pluginInstanceId);
     request.set_expected_node_instance_id(metadata.binding.nodeInstanceId);
-    dcp::rpc::task::BoundTaskResponse response;
+    dcp::task::BoundTaskResponse response;
     brpc::Controller execution;
     execution.set_max_retry(0);
-    dcp::rpc::task::PluginTaskService_Stub taskControl(&channel);
+    dcp::task::PluginTaskService_Stub taskControl(&channel);
     taskControl.ClaimExecution(&execution, &request, &response, nullptr);
     const bool pluginRejected = !execution.Failed() && response.has_error();
     if (duplicate) {

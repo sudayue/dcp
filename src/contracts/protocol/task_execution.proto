@@ -1,12 +1,12 @@
 syntax = "proto3";
-package dcp.task.v@DCP_RPC_VERSION@;
+package dcp.task;
 import "execution_types.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 message TaskAssignment {
-    dcp.execution.v@DCP_RPC_VERSION@.ExecutionTarget target = 1;
-    dcp.execution.v@DCP_RPC_VERSION@.ExecutionBinding binding = 2;
+    dcp.execution.ExecutionTarget target = 1;
+    dcp.execution.ExecutionBinding binding = 2;
     string request_id = 3;
     reserved 4;
     uint64 remaining_timeout = 5; // 毫秒。
@@ -25,8 +25,8 @@ message PayloadHeader {
 }
 
 message DeliveredResult {
-    dcp.execution.v@DCP_RPC_VERSION@.ExecutionTarget target = 1;
-    dcp.execution.v@DCP_RPC_VERSION@.PayloadEncoding encoding = 6;
+    dcp.execution.ExecutionTarget target = 1;
+    dcp.execution.PayloadEncoding encoding = 6;
     uint64 length = 3;
     string plugin_instance_id = 4;
     string message = 5;
@@ -36,7 +36,7 @@ message DeliveryOutcome {
     string request_id = 1;
     oneof result {
         DeliveredResult delivered = 2;
-        dcp.execution.v@DCP_RPC_VERSION@.ExecutionError error = 3;
+        dcp.execution.ExecutionError error = 3;
     }
 }
 
@@ -54,7 +54,7 @@ message TaskStreamFrame {
 message BoundTaskResponse {
     oneof result {
         uint64 remaining_timeout = 1; // 毫秒。
-        dcp.execution.v@DCP_RPC_VERSION@.ExecutionError error = 2;
+        dcp.execution.ExecutionError error = 2;
     }
 }
 
@@ -74,7 +74,7 @@ message QueryTaskDeliveryRequest {
 message QueryTaskDeliveryResponse {
     oneof result {
         TaskDeliveryState state = 1;
-        dcp.execution.v@DCP_RPC_VERSION@.ExecutionError error = 2;
+        dcp.execution.ExecutionError error = 2;
     }
 }
 
@@ -90,7 +90,7 @@ enum TaskDeliveryState {
 
 service PluginTaskService {
     rpc ClaimExecution(TaskReference) returns (BoundTaskResponse);
-    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.v@DCP_RPC_VERSION@.ExecutionControlResponse);
+    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.ExecutionControlResponse);
     rpc QueryTaskDelivery(QueryTaskDeliveryRequest) returns (QueryTaskDeliveryResponse);
 }
 

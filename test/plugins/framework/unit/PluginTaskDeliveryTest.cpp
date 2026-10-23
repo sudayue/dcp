@@ -19,7 +19,6 @@
 #include <gtest/gtest.h>
 
 #include "../PluginTestFixture.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/delivery/PluginRuntimeRpc.h"
 #include "plugins/framework/delivery/PluginTaskDelivery.h"
@@ -231,7 +230,7 @@ protected:
         TaskStreamSourceCallbacks callbacks;
         callbacks.complete = [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); };
         m_sourceStreams->Invoke(
-            m_channel, *rpc::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
+            m_channel, *dcp::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
             std::move(execution), std::move(contract), std::move(callbacks)
         );
         return result;
@@ -550,16 +549,16 @@ TEST_F(PluginTaskDeliveryTest, OrdinaryRpcWithoutBodyStreamCannotReserveOrExecut
     const auto taskId = GenerateUuidV4();
     assignment.binding = {taskId, taskId, GenerateUuidV4(), m_node->instanceId, m_instance};
     assignment.requestId = GenerateUuidV4();
-    rpc::task::TaskAssignment request;
+    dcp::task::TaskAssignment request;
     protocol::WriteAssignment(assignment, Clock::now() + 1s, &request);
-    rpc::task::BoundTaskResponse response;
+    dcp::task::BoundTaskResponse response;
     brpc::Controller controller;
-    rpc::task::PluginExecutionService_Stub stub(m_channel.get());
+    dcp::task::PluginExecutionService_Stub stub(m_channel.get());
     stub.ExecuteTask(&controller, &request, &response, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
     ASSERT_TRUE(response.has_error());
-    EXPECT_EQ(response.error().code(), rpc::execution::ExecutionError::INVALID_ARGUMENT);
-    EXPECT_EQ(response.error().fact(), rpc::execution::ExecutionError::NOT_STARTED);
+    EXPECT_EQ(response.error().code(), dcp::execution::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(response.error().fact(), dcp::execution::ExecutionError::NOT_STARTED);
     EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 0U);
     EXPECT_EQ(m_delivery->Snapshot().liveTransfers, 0U);
     EXPECT_EQ(m_calls->load(), 0);

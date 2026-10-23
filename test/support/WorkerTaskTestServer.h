@@ -17,7 +17,7 @@
 #include "ExecutionFixture.h"
 #include "ScopeExit.h"
 #include "contracts/PluginRegistration.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
 #include "node_execution.pb.h"
 #include "support/ExecutionResultTestSupport.h"
@@ -26,23 +26,23 @@
 #include "transport/TaskStream.h"
 
 namespace dcp::test {
-class WorkerTaskTestServer final : public dcp::rpc::node::NodeExecutionService
+class WorkerTaskTestServer final : public dcp::node::NodeExecutionService
 {
 public:
     ~WorkerTaskTestServer() override { Stop(); }
     void WorkerProbe(
-        google::protobuf::RpcController*, const rpc::node::WorkerProbeRequest*,
-        rpc::node::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::WorkerProbeRequest*,
+        dcp::node::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-
+        response->set_protocol_version(protocol::kRpcVersion);
         response->set_instance_id(instanceId);
         response->set_capacity(4);
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const rpc::task::TaskAssignment* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::task::TaskAssignment* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -118,7 +118,7 @@ public:
         if (session) {
             response->set_remaining_timeout(request->remaining_timeout());
         } else {
-            response->mutable_error()->set_code(rpc::execution::ExecutionError::UNAVAILABLE);
+            response->mutable_error()->set_code(dcp::execution::ExecutionError::UNAVAILABLE);
         }
     }
     bool Start()

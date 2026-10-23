@@ -10,7 +10,6 @@
 #include <brpc/server.h>
 
 #include "PluginTaskDelivery.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "transport/ExecutionCodec.h"
 
@@ -23,17 +22,17 @@ PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, PluginTaskDelivery* d
 bool PluginRuntimeRpc::RegisterServices(brpc::Server& server)
 {
     if (server.AddService(
-            static_cast<rpc::execution::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+            static_cast<dcp::execution::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
         ) != 0) {
         return false;
     }
     return !m_delivery ||
-           server.AddService(static_cast<rpc::task::PluginExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+           server.AddService(static_cast<dcp::task::PluginExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                0;
 }
 void PluginRuntimeRpc::ExecuteTask(
-    google::protobuf::RpcController* controller, const rpc::task::TaskAssignment* request,
-    rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const dcp::task::TaskAssignment* request,
+    dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -49,8 +48,8 @@ void PluginRuntimeRpc::ExecuteTask(
     m_delivery->ExecuteTask(*transport, *request, *response);
 }
 void PluginRuntimeRpc::CancelExecution(
-    google::protobuf::RpcController*, const rpc::execution::CancelExecutionRequest* request,
-    rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::execution::CancelExecutionRequest* request,
+    dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -62,8 +61,8 @@ void PluginRuntimeRpc::CancelExecution(
     response->set_accepted(m_runtime.Cancel(request->task_id(), *reason));
 }
 void PluginRuntimeRpc::QueryExecutionState(
-    google::protobuf::RpcController*, const rpc::execution::QueryExecutionStateRequest* request,
-    rpc::execution::ExecutionStateResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::execution::QueryExecutionStateRequest* request,
+    dcp::execution::ExecutionStateResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);

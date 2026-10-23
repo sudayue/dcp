@@ -12,7 +12,7 @@ Task依赖Node目录和TaskExecutionPort，不引用Job。TaskPublication拥有�
 combined使用完整LocalTaskExecutionPorts调用ExecutionPublication，control经NodeExecutionClient发布。
 协调器在启动前绑定一次；取消异常按目的地隔离，不能跳过其他目标或从失败推导执行已经退出。
 Task 值、状态、transport、RPC 支持及绑定分别编译，避免执行侧使用协议绑定时引入控制任务状态。
-公开 RPC v14；公共合同位于 contracts/protocol。操作不区分计算与编排，合法已绑定且未关闭的父任务都可发起子调用。
+公开 RPC；公共合同位于 contracts/protocol。操作不区分计算与编排，合法已绑定且未关闭的父任务都可发起子调用。
 根/子派发只预留存活会话及有界任务记录；子调用硬容量不足明确失败，计算活动由插件在领取执行权后自行管理。
 NodeExecutionClient 区分已完整接管的业务结果与本地合成的发布失败；前者保留原始执行事实，
 后者才查询原任务确认实际退出。父任务 Drained 不能抹去业务错误中仍可能继续的子执行事实。

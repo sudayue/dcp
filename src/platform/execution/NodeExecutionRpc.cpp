@@ -13,7 +13,7 @@
 
 #include "ExecutionPublication.h"
 #include "NodeExecutionService.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "transport/ExecutionCodec.h"
@@ -21,10 +21,10 @@
 namespace dcp {
 bool NodeExecutionRpc::RegisterServices(brpc::Server& server)
 {
-    return server.AddService(static_cast<rpc::node::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+    return server.AddService(static_cast<dcp::node::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                0 &&
            server.AddService(
-               static_cast<rpc::execution::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+               static_cast<dcp::execution::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
            ) == 0;
 }
 
@@ -61,8 +61,8 @@ bool NodeExecutionRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
 }
 
 void NodeExecutionRpc::PublishTask(
-    google::protobuf::RpcController* controller, const rpc::task::TaskAssignment* request,
-    rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const dcp::task::TaskAssignment* request,
+    dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -153,19 +153,24 @@ void NodeExecutionRpc::PublishTask(
 }
 
 void NodeExecutionRpc::WorkerProbe(
-    google::protobuf::RpcController*, const rpc::node::WorkerProbeRequest*, rpc::node::WorkerProbeResponse* response,
-    google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const dcp::node::WorkerProbeRequest* request,
+    dcp::node::WorkerProbeResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
+    response->set_protocol_version(protocol::kRpcVersion);
+    if (request->protocol_version() != protocol::kRpcVersion) {
+        controller->SetFailed("Worker Probe RPC 协议版本不匹配");
+        return;
+    }
     response->set_instance_id(m_nodeInstanceId);
     response->set_capacity(static_cast<std::uint32_t>(m_tasks.MaxTaskCount()));
 }
 
 void NodeExecutionRpc::CancelExecution(
-    google::protobuf::RpcController*, const rpc::execution::CancelExecutionRequest* request,
-    rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::execution::CancelExecutionRequest* request,
+    dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -178,8 +183,8 @@ void NodeExecutionRpc::CancelExecution(
 }
 
 void NodeExecutionRpc::QueryExecutionState(
-    google::protobuf::RpcController*, const rpc::execution::QueryExecutionStateRequest* request,
-    rpc::execution::ExecutionStateResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::execution::QueryExecutionStateRequest* request,
+    dcp::execution::ExecutionStateResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);

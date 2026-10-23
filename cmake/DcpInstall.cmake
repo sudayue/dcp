@@ -1,7 +1,7 @@
 # 只安装运行和部署必需资产；全量包共用一份文件，组件清单维护共享归属。
 include(GNUInstallDirs)
 set(DCP_INSTALL_COMPONENTS platform acoustic model)
-# 元数据与 Proto/命名空间别名共用唯一版本定义。
+# 元数据与接入版本常量共用唯一版本定义。
 include("${PROJECT_SOURCE_DIR}/cmake/DcpRpcVersion.cmake")
 configure_file("${PROJECT_SOURCE_DIR}/cmake/DcpBuildMetadata.json.in"
     "${CMAKE_BINARY_DIR}/dcp-build-metadata.json" @ONLY)

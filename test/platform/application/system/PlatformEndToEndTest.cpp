@@ -21,7 +21,7 @@
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 #include "node_control.pb.h"
@@ -54,7 +54,7 @@ std::optional<std::string> Query(const std::filesystem::path& path, const std::s
     const auto* value = sqlite3_column_text(statement.get(), 0);
     return value ? std::optional<std::string>(reinterpret_cast<const char*>(value)) : std::nullopt;
 }
-class ProjectionWorker final : public rpc::node::NodeExecutionService
+class ProjectionWorker final : public dcp::node::NodeExecutionService
 {
 public:
     ~ProjectionWorker() override
@@ -69,13 +69,13 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void WorkerProbe(
-        google::protobuf::RpcController*, const rpc::node::WorkerProbeRequest*,
-        rpc::node::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::WorkerProbeRequest*,
+        dcp::node::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         std::this_thread::sleep_for(probeDelay);
-
+        response->set_protocol_version(protocol::kRpcVersion);
         response->set_instance_id(instanceId);
         response->set_capacity(1);
     }
@@ -88,19 +88,19 @@ public:
         if (channel.Init(("127.0.0.1:" + std::to_string(controlPort)).c_str(), &options) != 0) {
             return false;
         }
-        rpc::node::NodeControlService_Stub stub(&channel);
-        rpc::node::RegisterWorkerRequest request;
-
+        dcp::node::NodeControlService_Stub stub(&channel);
+        dcp::node::RegisterWorkerRequest request;
+        request.set_protocol_version(protocol::kRpcVersion);
         request.set_endpoint(Endpoint());
         request.set_instance_id(instanceId);
         request.set_capacity(1);
-        rpc::node::RegisterWorkerResponse response;
+        dcp::node::RegisterWorkerResponse response;
         brpc::Controller controller;
         stub.RegisterWorker(&controller, &request, &response, nullptr);
         if (controller.Failed() || !response.success()) {
             return false;
         }
-        rpc::node::ReportPluginsChunkRequest report;
+        dcp::node::ReportPluginsChunkRequest report;
 
         report.set_report_sequence(++reportSequence);
         report.set_endpoint(Endpoint());
@@ -113,7 +113,7 @@ public:
             },
             report.add_plugins()
         );
-        rpc::node::ReportPluginsChunkResponse reportResponse;
+        dcp::node::ReportPluginsChunkResponse reportResponse;
         brpc::Controller reportController;
         stub.ReportPluginsChunk(&reportController, &report, &reportResponse, nullptr);
         return !reportController.Failed() && reportResponse.success() && reportResponse.committed();

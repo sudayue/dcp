@@ -54,6 +54,6 @@ HTTP 请求包含服务端等待，不能称为纯网络耗时；不跨机器时
 
 ## 交付边界
 
-当前 DCP 使用 HTTP v4、公共 RPC v14 和 BTL1 v1。
+当前 DCP 使用 HTTP v4、公共 RPC 和 BTL1 v1。
 不提供客户端 SDK 或声学业务 protobuf。旧完整业务协议及 solve_section 已退出新生产接口，不能混用请求正文。
 Global 正式接入属于后续阶段；原核在 resources/fastaf 直接维护，C++ HTTP 适配示例在 examples/FastAcoustic。

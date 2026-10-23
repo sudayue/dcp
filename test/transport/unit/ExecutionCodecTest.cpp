@@ -12,7 +12,6 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginVersion.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "support/PluginRegistrationTestSupport.h"
 #include "task_execution.pb.h"
@@ -55,14 +54,14 @@ TEST(TaskValueTest, SelectedOperationWriterReplacesCompleteWireContractAndRoundT
     contract.inputEncoding = PayloadEncoding::kJson;
     contract.outputEncoding = PayloadEncoding::kBinary;
     contract.request = {"child-request", 0, 1024, 8192, started + 1s};
-    rpc::workflow::SelectedOperation selected;
+    dcp::workflow::SelectedOperation selected;
     selected.GetReflection()->MutableUnknownFields(&selected)->AddVarint(1000, 42);
     protocol::WriteSelectedOperation(contract, 500, &selected);
     EXPECT_EQ(selected.target().plugin_id(), "test.plugin");
     EXPECT_EQ(selected.target().exact_version(), "1.2.3");
     EXPECT_EQ(selected.target().operation(), "solve");
-    EXPECT_EQ(selected.input_encoding(), rpc::execution::JSON);
-    EXPECT_EQ(selected.output_encoding(), rpc::execution::BINARY);
+    EXPECT_EQ(selected.input_encoding(), dcp::execution::JSON);
+    EXPECT_EQ(selected.output_encoding(), dcp::execution::BINARY);
     EXPECT_EQ(selected.plugin_instance_id(), contract.pluginInstanceId);
     EXPECT_EQ(selected.max_result_size(), 8192U);
     EXPECT_EQ(selected.remaining_timeout(), 500U);
@@ -84,13 +83,13 @@ TEST(TaskValueTest, SelectedOperationKeepsChildLimitsAndOnlyTightensDeadline)
     TaskStreamChildRequest child;
     child.request = {"child-request", 0, 1024, 1, started + 1s};
     child.operation = {"test.plugin", "solve"};
-    rpc::workflow::SelectedOperation selected;
+    dcp::workflow::SelectedOperation selected;
     selected.mutable_target()->set_plugin_id("test.plugin");
     selected.mutable_target()->set_exact_version("1.0");
     selected.mutable_target()->set_operation("solve");
     selected.set_plugin_instance_id(GenerateUuidV4());
-    selected.set_input_encoding(rpc::execution::JSON);
-    selected.set_output_encoding(rpc::execution::BINARY);
+    selected.set_input_encoding(dcp::execution::JSON);
+    selected.set_output_encoding(dcp::execution::BINARY);
     selected.set_max_result_size(4096);
     selected.set_remaining_timeout(500);
     auto decoded = protocol::ReadSelectedOperation(selected, child, started, started + 100ms, 1000);
@@ -102,7 +101,7 @@ TEST(TaskValueTest, SelectedOperationKeepsChildLimitsAndOnlyTightensDeadline)
     EXPECT_EQ(contract.selection, (PluginSelection{{"test.plugin", "1.0"}, "solve"}));
     EXPECT_EQ(contract.pluginInstanceId, selected.plugin_instance_id());
 
-    const auto invalid = [&](rpc::workflow::SelectedOperation candidate) {
+    const auto invalid = [&](dcp::workflow::SelectedOperation candidate) {
         const auto result = protocol::ReadSelectedOperation(candidate, child, started, started + 100ms, 1000);
         ASSERT_TRUE(std::holds_alternative<TaskReport>(result));
         EXPECT_EQ(std::get<TaskReport>(result).Code(), execution_contract::ExecutionCode::kTransportFailure);
@@ -121,7 +120,7 @@ TEST(TaskValueTest, SelectedOperationKeepsChildLimitsAndOnlyTightensDeadline)
     changed.set_plugin_instance_id("bad-instance");
     invalid(changed);
     changed = selected;
-    changed.set_input_encoding(static_cast<rpc::execution::PayloadEncoding>(0));
+    changed.set_input_encoding(static_cast<dcp::execution::PayloadEncoding>(0));
     invalid(changed);
     changed = selected;
     changed.set_max_result_size(0);
@@ -175,8 +174,8 @@ TEST(TaskValueTest, CompleteStreamEqualityIncludesMissingLengthDeadlineAndFrozen
 
 TEST(ExecutionCodecTest, BinaryEncodingRoundTripsThroughThePublicV13Contract)
 {
-    EXPECT_EQ(protocol::WritePayloadEncoding(PayloadEncoding::kBinary), rpc::execution::BINARY);
-    EXPECT_EQ(protocol::ReadPayloadEncoding(rpc::execution::BINARY), PayloadEncoding::kBinary);
+    EXPECT_EQ(protocol::WritePayloadEncoding(PayloadEncoding::kBinary), dcp::execution::BINARY);
+    EXPECT_EQ(protocol::ReadPayloadEncoding(dcp::execution::BINARY), PayloadEncoding::kBinary);
 }
 
 TEST(ExecutionCodecTest, EnumWritersRejectUnknownValuesRatherThanInventingAValidDefault)
@@ -189,7 +188,7 @@ TEST(ExecutionCodecTest, EnumWritersRejectUnknownValuesRatherThanInventingAValid
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     const auto unknownEncoding = static_cast<PayloadEncoding>(77);
     EXPECT_THROW(protocol::WritePayloadEncoding(unknownEncoding), std::invalid_argument);
-    rpc::execution::ExecutionState state;
+    dcp::execution::ExecutionState state;
     // 故意构造未知阶段，验证写入边界拒绝非法枚举。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     const auto unknownPhase = static_cast<execution_contract::ExecutionPhase>(77);
@@ -200,7 +199,7 @@ TEST(ExecutionCodecTest, EnumWritersRejectUnknownValuesRatherThanInventingAValid
 
 TEST(ExecutionCodecTest, RegisteredOperationsHaveNoVisibilityField)
 {
-    const auto* operation = rpc::common::PluginOperation::descriptor();
+    const auto* operation = dcp::common::PluginOperation::descriptor();
     EXPECT_EQ(operation->FindFieldByName("visibility"), nullptr);
     EXPECT_TRUE(operation->IsReservedNumber(5));
     EXPECT_TRUE(operation->IsReservedName("visibility"));
@@ -211,13 +210,13 @@ TEST(ExecutionCodecTest, RegisteredOperationsHaveNoVisibilityField)
 
 TEST(ExecutionCodecTest, PublicV13RetiresReleaseAndBodyDigestFields)
 {
-    const auto* target = rpc::execution::ExecutionTarget::descriptor();
+    const auto* target = dcp::execution::ExecutionTarget::descriptor();
     EXPECT_EQ(target->FindFieldByName("package_digest"), nullptr);
     EXPECT_TRUE(target->IsReservedNumber(3));
-    const auto* publication = rpc::common::PluginPublication::descriptor();
+    const auto* publication = dcp::common::PluginPublication::descriptor();
     EXPECT_EQ(publication->FindFieldByName("package_digest"), nullptr);
     EXPECT_TRUE(publication->IsReservedNumber(6));
-    const auto* body = rpc::task::PayloadHeader::descriptor();
+    const auto* body = dcp::task::PayloadHeader::descriptor();
     EXPECT_EQ(body->FindFieldByName("sha256"), nullptr);
     EXPECT_TRUE(body->IsReservedNumber(3));
 }
@@ -231,12 +230,12 @@ execution_contract::ExecutionAssignment Assignment()
     };
 }
 
-rpc::common::PluginInstanceAdvertisement InstanceAdvertisement()
+dcp::common::PluginInstanceAdvertisement InstanceAdvertisement()
 {
     const auto definition = test::MakePublication(
         {"test.plugin", "1.0"}, "测试插件", {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}}
     );
-    rpc::common::PluginInstanceAdvertisement wire;
+    dcp::common::PluginInstanceAdvertisement wire;
     protocol::WriteInstanceAdvertisement(
         {GenerateUuidV4(), "127.0.0.1:9200", "编解码测试", test::ConfigureSingleOperation(definition, "solve", 1, 1)},
         &wire
@@ -253,7 +252,7 @@ TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsTargetMismatch)
     const TaskReport report{
         TaskDelivered{encoding, 1024 * 1024 + 3, {selection.release, selection.operation, instance}}, "已交付"
     };
-    rpc::task::DeliveryOutcome wire;
+    dcp::task::DeliveryOutcome wire;
     protocol::WriteTaskReport(bound.requestId, report, &wire);
     const auto* fields = wire.delivered().GetDescriptor();
     EXPECT_EQ(fields->FindFieldByName("data"), nullptr);
@@ -274,7 +273,7 @@ TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsTargetMismatch)
     EXPECT_TRUE(std::holds_alternative<std::string>(protocol::ReadTaskReport(wire, bound.requestId, selection, encoding)
     ));
     wire = valid;
-    wire.mutable_delivered()->set_encoding(rpc::execution::BINARY);
+    wire.mutable_delivered()->set_encoding(dcp::execution::BINARY);
     EXPECT_TRUE(std::holds_alternative<std::string>(protocol::ReadTaskReport(wire, bound.requestId, selection, encoding)
     ));
     auto withoutExpectedResult = protocol::ReadTaskReport(wire, bound.requestId, selection, std::nullopt);
@@ -295,20 +294,20 @@ TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsTargetMismatch)
 
 TEST(ExecutionCodecTest, DeliveryProtocolHasNoSecondBodyOrLegacyExecutionMethods)
 {
-    const auto* report = rpc::task::DeliveryOutcome::descriptor();
+    const auto* report = dcp::task::DeliveryOutcome::descriptor();
     EXPECT_EQ(report->FindFieldByName("data"), nullptr);
     EXPECT_EQ(report->FindFieldByName("input"), nullptr);
     EXPECT_EQ(report->FindFieldByName("protocol_version"), nullptr);
-    EXPECT_EQ(rpc::task::TaskStreamFrame::descriptor()->FindFieldByName("request_id"), nullptr);
-    EXPECT_EQ(rpc::task::PayloadHeader::descriptor()->FindFieldByName("encoding"), nullptr);
-    EXPECT_EQ(rpc::task::PluginTaskService::descriptor()->FindMethodByName("InvokeChild"), nullptr);
-    EXPECT_EQ(rpc::task::PluginTaskService::descriptor()->FindMethodByName("FetchTask"), nullptr);
-    EXPECT_NE(rpc::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), nullptr);
+    EXPECT_EQ(dcp::task::TaskStreamFrame::descriptor()->FindFieldByName("request_id"), nullptr);
+    EXPECT_EQ(dcp::task::PayloadHeader::descriptor()->FindFieldByName("encoding"), nullptr);
+    EXPECT_EQ(dcp::task::PluginTaskService::descriptor()->FindMethodByName("InvokeChild"), nullptr);
+    EXPECT_EQ(dcp::task::PluginTaskService::descriptor()->FindMethodByName("FetchTask"), nullptr);
+    EXPECT_NE(dcp::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), nullptr);
 }
 
 TEST(ExecutionCodecTest, DeliveryFailurePreservesFactsAndRejectsUnknownFact)
 {
-    rpc::task::DeliveryOutcome wire;
+    dcp::task::DeliveryOutcome wire;
     const TaskReport report{
         execution_contract::ExecutionFailure{
             execution_contract::ExecutionCode::kUnavailable, "独立诊断", 17,
@@ -335,7 +334,7 @@ TEST(ExecutionCodecTest, DeliveryFailurePreservesFactsAndRejectsUnknownFact)
 TEST(ExecutionCodecTest, AssignmentCarriesOnlyFrozenTaskFactsAndRejectsInvalidBoundaries)
 {
     auto bound = Assignment();
-    rpc::task::TaskAssignment wire;
+    dcp::task::TaskAssignment wire;
     protocol::WriteAssignment(bound, std::chrono::steady_clock::now() + std::chrono::seconds(1), &wire);
     std::string error;
     const auto decoded = protocol::ReadAssignment(wire, error);
@@ -377,7 +376,7 @@ TEST(ExecutionCodecTest, ChildHeaderCarriesOnlyTargetParentReferenceAndDeadline)
     child.operation = {bound.selection.release.pluginId, bound.selection.operation};
     child.caller = {bound.binding.taskId, bound.binding.pluginInstanceId, bound.binding.nodeInstanceId};
     child.request = {bound.requestId, 4096, 4096, 8192, std::chrono::steady_clock::now() + std::chrono::seconds(1)};
-    rpc::workflow::ChildTaskHeader wire;
+    dcp::workflow::ChildTaskHeader wire;
     protocol::WriteChildMetadata(child, child.caller.pluginInstanceId, child.caller.nodeInstanceId, &wire);
     const auto receivedAt = std::chrono::steady_clock::now();
     std::string error;
@@ -415,7 +414,7 @@ TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
     const auto definition = test::MakePublication(
         {"test.plugin", "1.0"}, "测试插件", {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}}
     );
-    rpc::common::PluginInstanceAdvertisement wire;
+    dcp::common::PluginInstanceAdvertisement wire;
     protocol::WriteInstanceAdvertisement(
         {Assignment().binding.pluginInstanceId, "127.0.0.1:9200", "编解码测试",
          test::ConfigureSingleOperation(definition, definition.contract.operations.front().name, 1, 1)},
@@ -455,7 +454,7 @@ TEST(ExecutionCodecTest, RegistrationSeparatesPublishedProfileFromActualEnabledC
     ASSERT_FALSE(advertisement.Validate());
     const PluginInstanceAdvertisement original{GenerateUuidV4(), "127.0.0.1:9200", "实际能力测试", advertisement, 123,
                                                987654321ULL};
-    rpc::common::PluginInstanceAdvertisement wire;
+    dcp::common::PluginInstanceAdvertisement wire;
     protocol::WriteInstanceAdvertisement(original, &wire);
     EXPECT_EQ(wire.plugin().definition().limits().max_running(), 8U);
     EXPECT_EQ(wire.plugin().max_running(), 2U);
@@ -582,7 +581,7 @@ TEST(ExecutionCodecTest, AdvertisementRejectsDnsLabelsWithLeadingOrTrailingHyphe
 TEST(ExecutionCodecTest, ChildWireDoesNotEncodeLocalLengthCacheOrInstanceResultLimit)
 {
     TaskStreamChildRequest child;
-    rpc::workflow::ChildTaskHeader wire;
+    dcp::workflow::ChildTaskHeader wire;
     EXPECT_NO_THROW(protocol::WriteChildMetadata(child, {}, {}, &wire));
     const auto first = wire.SerializeAsString();
     child.request.inputSize = 1234;
@@ -593,12 +592,12 @@ TEST(ExecutionCodecTest, ChildWireDoesNotEncodeLocalLengthCacheOrInstanceResultL
 
 TEST(ExecutionCodecTest, ExistingTaskCommandsContainOnlyReferences)
 {
-    const auto* fields = rpc::task::TaskReference::descriptor();
+    const auto* fields = dcp::task::TaskReference::descriptor();
     EXPECT_EQ(fields->field_count(), 3);
     EXPECT_NE(fields->FindFieldByName("task_id"), nullptr);
     EXPECT_NE(fields->FindFieldByName("plugin_instance_id"), nullptr);
     EXPECT_NE(fields->FindFieldByName("expected_node_instance_id"), nullptr);
-    const auto* service = rpc::task::PluginTaskService::descriptor();
+    const auto* service = dcp::task::PluginTaskService::descriptor();
     EXPECT_EQ(service->FindMethodByName("FetchTaskStream"), nullptr);
     EXPECT_EQ(service->FindMethodByName("ClaimExecution")->input_type(), fields);
 }
@@ -612,7 +611,7 @@ TEST(ExecutionCodecTest, ProgressPreservesRevisionAndRejectsInvalidStage)
         {},
         execution_contract::ExecutionProgress{"Calculating", 2, 3, 17}
     };
-    rpc::execution::ExecutionState wire;
+    dcp::execution::ExecutionState wire;
     protocol::WriteExecutionState(state, &wire);
     auto decoded = protocol::ReadExecutionState(wire);
     if (!decoded || !decoded->progress) {
@@ -631,19 +630,19 @@ TEST(ExecutionCodecTest, ProgressPreservesRevisionAndRejectsInvalidStage)
 }
 TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecutionFacts)
 {
-    rpc::task::QueryTaskDeliveryResponse response;
+    dcp::task::QueryTaskDeliveryResponse response;
     auto empty = protocol::ReadTaskDeliveryResponse(response);
     ASSERT_TRUE(std::holds_alternative<TaskReport>(empty));
     EXPECT_TRUE(std::get<TaskReport>(empty).ExecutionMayContinue());
     EXPECT_EQ(std::get<TaskReport>(empty).Code(), execution_contract::ExecutionCode::kTransportFailure);
-    response.set_state(rpc::task::AUTHORIZED);
+    response.set_state(dcp::task::AUTHORIZED);
     auto authorized = protocol::ReadTaskDeliveryResponse(response);
-    ASSERT_TRUE(std::holds_alternative<rpc::task::TaskDeliveryState>(authorized));
-    EXPECT_EQ(std::get<rpc::task::TaskDeliveryState>(authorized), rpc::task::AUTHORIZED);
+    ASSERT_TRUE(std::holds_alternative<dcp::task::TaskDeliveryState>(authorized));
+    EXPECT_EQ(std::get<dcp::task::TaskDeliveryState>(authorized), dcp::task::AUTHORIZED);
     // 故意构造未知交付状态，验证查询边界不会将它解释为已授权。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-    const auto unknownDeliveryState = static_cast<rpc::task::TaskDeliveryState>(77);
-    for (const auto state : {rpc::task::DELIVERY_UNSPECIFIED, unknownDeliveryState}) {
+    const auto unknownDeliveryState = static_cast<dcp::task::TaskDeliveryState>(77);
+    for (const auto state : {dcp::task::DELIVERY_UNSPECIFIED, unknownDeliveryState}) {
         response.set_state(state);
         EXPECT_TRUE(std::holds_alternative<TaskReport>(protocol::ReadTaskDeliveryResponse(response)));
     }
@@ -663,9 +662,9 @@ TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecuti
     const auto valid = response.error();
     // 故意构造未知线上错误码，验证错误解码边界拒绝非法枚举。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-    const auto unknownErrorCode = static_cast<rpc::execution::ExecutionError::Code>(77);
+    const auto unknownErrorCode = static_cast<dcp::execution::ExecutionError::Code>(77);
     for (const auto code :
-         {rpc::execution::ExecutionError::SUCCEEDED, rpc::execution::ExecutionError::CODE_UNSPECIFIED, unknownErrorCode
+         {dcp::execution::ExecutionError::SUCCEEDED, dcp::execution::ExecutionError::CODE_UNSPECIFIED, unknownErrorCode
          }) {
         *response.mutable_error() = valid;
         response.mutable_error()->set_code(code);
@@ -682,7 +681,7 @@ TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecuti
 TEST(ExecutionCodecTest, StateQueriesDistinguishUnknownErrorsAndMalformedResponses)
 {
     const auto taskId = GenerateUuidV4();
-    rpc::execution::ExecutionStateResponse response;
+    dcp::execution::ExecutionStateResponse response;
     EXPECT_TRUE(std::holds_alternative<std::string>(protocol::ReadExecutionStateResponse(response, taskId)));
     response.set_unknown(false);
     EXPECT_TRUE(std::holds_alternative<std::string>(protocol::ReadExecutionStateResponse(response, taskId)));
@@ -707,7 +706,7 @@ TEST(ExecutionCodecTest, StateQueriesDistinguishUnknownErrorsAndMalformedRespons
 }  // namespace
 TEST(ExecutionCodecTest, ErrorWriterRejectsUnknownCodeWithoutEnumRoundTrip)
 {
-    rpc::execution::ExecutionError wire;
+    dcp::execution::ExecutionError wire;
     execution_contract::ExecutionFailure invalid;
     // 故意绕过正式构造入口，验证错误写入边界拒绝未知状态码。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)

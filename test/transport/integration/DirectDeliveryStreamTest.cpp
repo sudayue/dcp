@@ -19,7 +19,6 @@
 #include <butil/iobuf.h>
 #include <gtest/gtest.h>
 
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "support/ScopeExit.h"
 #include "task_execution.pb.h"
@@ -150,7 +149,7 @@ private:
     TaskStreamExecutorCallbacks m_callbacks;
 };
 
-class OwnedHandshakeService final : public rpc::task::PluginExecutionService
+class OwnedHandshakeService final : public dcp::task::PluginExecutionService
 {
 public:
     OwnedHandshakeService(TaskStream& streams, TaskStreamContract contract)
@@ -166,8 +165,8 @@ public:
         test::RequireTestDrain(m_streams.WaitDrained(2s), "拥有型握手测试流");
     }
     void ExecuteTask(
-        google::protobuf::RpcController* raw, const rpc::task::TaskAssignment* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::task::TaskAssignment* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -215,7 +214,7 @@ public:
 };
 
 /** @brief 正式拥有型来源的拒绝对端，可分别门控领取完成权前和写回复前的真实尾部。 */
-class HandshakeRejectingRelay final : public rpc::task::PluginExecutionService
+class HandshakeRejectingRelay final : public dcp::task::PluginExecutionService
 {
 public:
     explicit HandshakeRejectingRelay(TaskStreamContract contract)
@@ -228,7 +227,7 @@ public:
         test::RequireTestDrain(relay.WaitDrained(2s), "握手拒绝中转");
     }
     void ExecuteTask(
-        google::protobuf::RpcController* raw, const rpc::task::TaskAssignment*, rpc::task::BoundTaskResponse* response,
+        google::protobuf::RpcController* raw, const dcp::task::TaskAssignment*, dcp::task::BoundTaskResponse* response,
         google::protobuf::Closure* done
     ) override
     {
@@ -266,7 +265,7 @@ public:
     std::shared_ptr<TaskRelay::Session> session;
     std::promise<void> opened;
     std::promise<std::optional<TaskReport>> rejected;
-    rpc::task::BoundTaskResponse encodedResponse;
+    dcp::task::BoundTaskResponse encodedResponse;
     std::shared_future<void> beforeRejection;
     std::shared_future<void> beforeResponse;
 };
@@ -360,7 +359,7 @@ protected:
         };
         execution.input = payload::Payload("{}");
         execution.deadline = contract.request.deadline;
-        const auto* method = rpc::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask");
+        const auto* method = dcp::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask");
         return m_source->Invoke(std::move(channel), *method, std::move(execution), contract, std::move(callbacks));
     }
     TaskStreamExecutorCallbacks Echo(
@@ -747,7 +746,7 @@ public:
             if (bytes.empty() || bytes.front() != 1) {
                 continue;
             }
-            rpc::task::TaskStreamFrame frame;
+            dcp::task::TaskStreamFrame frame;
             if (!frame.ParseFromArray(bytes.data() + 1, static_cast<int>(bytes.size() - 1))) {
                 continue;
             }
@@ -755,7 +754,7 @@ public:
                 ++acknowledgements;
             }
             if (frame.has_input_finished() && frame.input_finished()) {
-                rpc::task::TaskStreamFrame accepted;
+                dcp::task::TaskStreamFrame accepted;
                 accepted.set_input_accepted(true);
                 Write(stream, std::move(accepted));
                 inputAccepted.set_value();
@@ -767,17 +766,17 @@ public:
                     continue;
                 }
                 if (m_kind == ResponseKind::kMalformedFailure) {
-                    rpc::task::TaskStreamFrame outcome;
+                    dcp::task::TaskStreamFrame outcome;
                     outcome.mutable_outcome()->set_request_id(m_context.request.requestId);
                     outcome.mutable_outcome()->mutable_error()->set_code(
-                        rpc::execution::ExecutionError::CODE_UNSPECIFIED
+                        dcp::execution::ExecutionError::CODE_UNSPECIFIED
                     );
                     outcome.mutable_outcome()->mutable_error()->set_message("模拟非法下游失败报告");
                     Write(stream, std::move(outcome));
                     continue;
                 }
                 if (m_kind == ResponseKind::kRepeatedFailure) {
-                    rpc::task::TaskStreamFrame outcome;
+                    dcp::task::TaskStreamFrame outcome;
                     protocol::WriteTaskReport(
                         m_context.request.requestId,
                         TaskReport::Failed(ExecutionCode::kTransportFailure, "原始下游失败"), outcome.mutable_outcome()
@@ -787,7 +786,7 @@ public:
                     continue;
                 }
                 if (m_kind == ResponseKind::kFragmentedFailure) {
-                    rpc::task::TaskStreamFrame outcome;
+                    dcp::task::TaskStreamFrame outcome;
                     protocol::WriteTaskReport(
                         m_context.request.requestId,
                         {execution_contract::ExecutionFailure{
@@ -800,7 +799,7 @@ public:
                     Write(stream, std::move(outcome));
                     continue;
                 }
-                rpc::task::TaskStreamFrame header;
+                dcp::task::TaskStreamFrame header;
                 header.mutable_result()->set_length(2);
                 Write(stream, std::move(header));
                 butil::IOBuf body;
@@ -811,7 +810,7 @@ public:
                 if (brpc::StreamWrite(stream, body) != 0) {
                     ++writeFailures;
                 }
-                rpc::task::TaskStreamFrame outcome;
+                dcp::task::TaskStreamFrame outcome;
                 auto receipt = execution_contract::ExecutionReceipt{
                     m_context.selection.release, m_context.selection.operation, m_context.pluginInstanceId
                 };
@@ -838,7 +837,7 @@ public:
     std::atomic<int> writeFailures{0};
 
 private:
-    void Write(brpc::StreamId stream, rpc::task::TaskStreamFrame frame)
+    void Write(brpc::StreamId stream, dcp::task::TaskStreamFrame frame)
     {
         const unsigned char controlTag = 1;
         butil::IOBuf packet;

@@ -12,7 +12,6 @@
 #include <brpc/controller.h>
 
 #include "ExecutionTransportFailure.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "task_execution.pb.h"
 #include "transport/ExecutionCodec.h"
 
@@ -152,11 +151,11 @@ std::variant<TaskStreamContract, TaskReport> ExecutionPublication::OpenTask(
     if (!deliveryStarted) {
         return reject(ExecutionCode::kNotDispatched, "任务已取消、关闭或已交付");
     }
-    rpc::task::TaskAssignment request;
+    dcp::task::TaskAssignment request;
     protocol::WriteAssignment(task->Metadata(), task->Deadline(), &request);
-    rpc::task::BoundTaskResponse response;
+    dcp::task::BoundTaskResponse response;
     channel->CallMethod(
-        rpc::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), &controller, &request,
+        dcp::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), &controller, &request,
         &response, nullptr
     );
     // 上游握手尚未开放正文，插件不能取得完整输入或执行权，失败具有未启动证明。
@@ -239,7 +238,7 @@ void ExecutionPublication::ExecuteLocal(
     }
     execution.deadline = task->Deadline();
     auto session = streams.Invoke(
-        std::move(channel), *rpc::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
+        std::move(channel), *dcp::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
         std::move(execution), task->Contract(), std::move(callbacks)
     );
     if (session) {

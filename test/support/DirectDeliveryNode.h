@@ -25,7 +25,7 @@
 
 #include "ScopeExit.h"
 #include "contracts/ExecutionCall.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
 #include "plugin_registration_service.pb.h"
 #include "task_execution.pb.h"
@@ -38,10 +38,10 @@ namespace dcp::test {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using execution_contract::ExecutionCode;
-class DirectDeliveryNode final : public rpc::task::PluginTaskService,
-                                 public rpc::node::PluginRegistrationService,
-                                 public rpc::execution::ExecutionReportService,
-                                 public rpc::workflow::WorkflowService
+class DirectDeliveryNode final : public dcp::task::PluginTaskService,
+                                 public dcp::node::PluginRegistrationService,
+                                 public dcp::execution::ExecutionReportService,
+                                 public dcp::workflow::WorkflowService
 {
     struct OutgoingTail;
 
@@ -50,14 +50,14 @@ public:
         : streams(std::move(streams))
     {
         instanceId = std::move(nodeId);
-        if (server.AddService(static_cast<rpc::task::PluginTaskService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
+        if (server.AddService(static_cast<dcp::task::PluginTaskService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             server.AddService(
-                static_cast<rpc::node::PluginRegistrationService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<dcp::node::PluginRegistrationService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) != 0 ||
             server.AddService(
-                static_cast<rpc::execution::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<dcp::execution::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) != 0 ||
-            server.AddService(static_cast<rpc::workflow::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
+            server.AddService(static_cast<dcp::workflow::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
                 0 ||
             server.Start("127.0.0.1:0", nullptr) != 0) {
             throw std::runtime_error("测试直接交付节点启动失败");
@@ -135,21 +135,22 @@ public:
         DeliverPending();
     }
     void RegisterPlugin(
-        google::protobuf::RpcController*, const rpc::common::PluginInstanceAdvertisement* request,
-        rpc::common::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::common::RegisterPluginRequest* request,
+        dcp::common::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         {
             std::lock_guard<std::mutex> lock(mutex);
-            pluginEndpoints[request->instance_id()] = request->endpoint();
+            pluginEndpoints[request->instance().instance_id()] = request->instance().endpoint();
         }
+        response->set_protocol_version(protocol::kRpcVersion);
         response->set_success(true);
         DeliverPending();
     }
     void PluginHeartbeat(
-        google::protobuf::RpcController*, const rpc::common::PluginHeartbeatRequest*,
-        rpc::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::common::PluginHeartbeatRequest*,
+        dcp::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -157,8 +158,8 @@ public:
         response->set_registered(true);
     }
     void ReportExecutionState(
-        google::protobuf::RpcController*, const rpc::execution::ExecutionStateReport*,
-        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::execution::ExecutionStateReport*,
+        dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -166,8 +167,8 @@ public:
         response->set_accepted(true);
     }
     void CancelChild(
-        google::protobuf::RpcController*, const rpc::workflow::CancelChildRequest*,
-        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::workflow::CancelChildRequest*,
+        dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -267,7 +268,7 @@ public:
         }
         BoundExecution execution{std::move(wireAssignment), payload::Payload(std::move(body)), taskDeadline};
         auto session = streams->Invoke(
-            std::move(channel), *rpc::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
+            std::move(channel), *dcp::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
             std::move(execution), std::move(contract), std::move(callbacks)
         );
         if (session) {
@@ -285,8 +286,8 @@ public:
     }
 
     void ClaimExecution(
-        google::protobuf::RpcController* controller, const rpc::task::TaskReference* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::task::TaskReference* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -308,13 +309,13 @@ public:
             controller->SetFailed("模拟授权响应丢失");
         }
         if (!allowed) {
-            response->mutable_error()->set_code(rpc::execution::ExecutionError::NOT_DISPATCHED);
-            response->mutable_error()->set_fact(rpc::execution::ExecutionError::NOT_STARTED);
+            response->mutable_error()->set_code(dcp::execution::ExecutionError::NOT_DISPATCHED);
+            response->mutable_error()->set_fact(dcp::execution::ExecutionError::NOT_STARTED);
         }
     }
     void ReportTaskResult(
-        google::protobuf::RpcController* controller, const rpc::task::ReportTaskResultRequest* request,
-        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::task::ReportTaskResultRequest* request,
+        dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -354,8 +355,8 @@ public:
         response->set_accepted(true);
     }
     void QueryTaskDelivery(
-        google::protobuf::RpcController*, const rpc::task::QueryTaskDeliveryRequest* request,
-        rpc::task::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::task::QueryTaskDeliveryRequest* request,
+        dcp::task::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -375,13 +376,13 @@ public:
             changed.notify_all();
             return;
         }
-        auto state = authorized ? rpc::task::AUTHORIZED : rpc::task::NOT_AUTHORIZED;
+        auto state = authorized ? dcp::task::AUTHORIZED : dcp::task::NOT_AUTHORIZED;
         if (reported) {
-            state = rpc::task::RESULT_CONFIRMED;
+            state = dcp::task::RESULT_CONFIRMED;
         } else if (deliveryCancelled) {
-            state = rpc::task::DELIVERY_CANCELLED;
+            state = dcp::task::DELIVERY_CANCELLED;
         } else if (received) {
-            state = rpc::task::RESULT_RECEIVED;
+            state = dcp::task::RESULT_RECEIVED;
         }
         response->set_state(state);
         changed.notify_all();

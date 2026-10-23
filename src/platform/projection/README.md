@@ -10,7 +10,7 @@
 投影采用格式 14，默认路径为 `data/platform_runtime_v14.db`。完整操作仅保存于 operation_runtime，包含输入/输出编码、启用状态和实际 IO，不再区分操作种类。
 禁用操作保留发布合同，其实际 IO 为 NULL；不保存重复的 operations/enabled_operations JSON。
 plugin_runtime 的 published 五项容量来自发布上限，effective active/live sessions 来自实际实例；
-RPC v14 未报告的实际队列容量为 NULL，不能用发布上限代替。
+RPC 未报告的实际队列容量为 NULL，不能用发布上限代替。
 
 `Initialize` 先持有路径排他锁，再检查已有数据库的 `PRAGMA user_version` 与
 `runtime_meta.projection_kind`。只有格式 7/8/9/10/11/12/13/14 与各自 dcp.platform.runtime.vN 标记逐字节一致的受管投影允许重建为格式 14；
@@ -42,7 +42,7 @@ watchdog 通过原生 --describe_config 的 projection_path 定位本机数据�
 dcpctl status 在线与离线均展示只读投影，显式路径优先，否则使用原生配置描述；没有描述时优先 v14，
 缺失可只读回退 v13/v12/v11/v10，并标为 historical。历史格式、陈旧快照和进程存活分别展示，不作为启动确认。
 v10 的 max_running 仍解释为发布上限，实际 active 未知。读取版本、元数据、节点、插件和操作使用同一只读事务。
-静态身份库 plugin.db 保持 Schema 12；HTTP v4、RPC v14 不随运行投影版本变化。
+静态身份库 plugin.db 保持 Schema 12；HTTP v4、RPC 不随运行投影版本变化。
 
 插件进程字段随登记及节点完整报告原样传递，UUID 仍为业务实例身份。process_id 与 process_start_ticks
 是本机运维元数据，未知旧请求以 0/0 接纳并投影为 NULL/NULL，不用于就绪确认或路由。

@@ -1,0 +1,11 @@
+/** @brief RPC 接入版本；与 HTTP、Model ABI、数据库格式独立。 */
+#ifndef DCP_PROTOCOL_VERSION_H
+#define DCP_PROTOCOL_VERSION_H
+
+#include <cstdint>
+
+namespace dcp::protocol {
+inline constexpr std::uint32_t kRpcVersion = @DCP_RPC_VERSION@;
+}  // namespace dcp::protocol
+
+#endif  // DCP_PROTOCOL_VERSION_H

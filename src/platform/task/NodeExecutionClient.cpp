@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionClient.cpp
- * @brief 控制到执行节点的 v14 任务发布客户端实现
+ * @brief 控制到执行节点的 任务发布客户端实现
  */
 
 #include "NodeExecutionClient.h"
@@ -20,7 +20,6 @@
 #include <brpc/errno.pb.h>
 #include <bthread/mutex.h>
 
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/log/Log.h"
 #include "node_execution.pb.h"
 #include "platform/execution/ExecutionTransportFailure.h"
@@ -164,15 +163,15 @@ TaskReport NodeExecutionClient::ConfirmFailedPublication(
         return failure;
     }
     try {
-        rpc::execution::QueryExecutionStateRequest request;
+        dcp::execution::QueryExecutionStateRequest request;
 
         request.set_task_id(taskId);
         request.set_expected_instance_id(nodeInstanceId);
-        rpc::execution::ExecutionStateResponse response;
+        dcp::execution::ExecutionStateResponse response;
         brpc::Controller controller;
         const auto confirmationTimeoutMs = static_cast<int>(std::min<std::int64_t>(remaining, kConfirmationTimeoutMs));
         controller.set_timeout_ms(confirmationTimeoutMs);
-        rpc::execution::ExecutionControlService_Stub stub(channel.get());
+        dcp::execution::ExecutionControlService_Stub stub(channel.get());
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
             return failure;
@@ -238,10 +237,10 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                 ExecutionCode::kTimeout, "执行节点流握手前期限已过", execution_contract::ExecutionFact::kNotStarted
             );
         }
-        rpc::task::TaskAssignment request;
+        dcp::task::TaskAssignment request;
 
         protocol::WriteAssignment(metadata, deadline, &request);
-        rpc::task::BoundTaskResponse response;
+        dcp::task::BoundTaskResponse response;
         brpc::Controller controller;
         const auto handshakeTimeoutMs =
             static_cast<int>(std::min(remaining, static_cast<std::int64_t>(m_impl->m_options.timeout)));
@@ -252,7 +251,7 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                 execution_contract::ExecutionFact::kNotStarted
             );
         }
-        const auto* method = rpc::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask");
+        const auto* method = dcp::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask");
         // Bind 只安装流；从实际调用 RPC 起，异常不能证明请求尚未到达远端。
         publicationAttempted = true;
         channel->CallMethod(method, &controller, &request, &response, nullptr);
@@ -407,7 +406,7 @@ void NodeExecutionClient::ExecuteTaskAsync(
         callbacks.handshakeFailure = std::move(handshakeFailure);
         auto channel = entry;
         streams.Invoke(
-            std::move(channel), *rpc::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"),
+            std::move(channel), *dcp::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"),
             std::move(execution), std::move(contract), std::move(callbacks)
         );
     } catch (const std::exception& error) {

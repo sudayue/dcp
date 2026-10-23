@@ -8,7 +8,7 @@
 #include <brpc/closure_guard.h>
 #include <bthread/mutex.h>
 
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 #include "transport/ExecutionCodec.h"
@@ -42,7 +42,7 @@ std::shared_ptr<const std::vector<std::string>> PluginRegistrationRpc::AllowedHo
 }
 
 std::optional<PluginInstanceAdvertisement> PluginRegistrationRpc::Decode(
-    const rpc::common::PluginInstanceAdvertisement& request, std::string& error
+    const dcp::common::PluginInstanceAdvertisement& request, std::string& error
 ) const
 {
     auto instance = protocol::ReadInstanceAdvertisement(request, error);
@@ -57,12 +57,18 @@ std::optional<PluginInstanceAdvertisement> PluginRegistrationRpc::Decode(
 }
 
 void PluginRegistrationRpc::RegisterPlugin(
-    google::protobuf::RpcController*, const rpc::common::PluginInstanceAdvertisement* request,
-    rpc::common::RegisterPluginResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::common::RegisterPluginRequest* request,
+    dcp::common::RegisterPluginResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
+    response->set_success(false);
+    response->set_protocol_version(protocol::kRpcVersion);
+    if (request->protocol_version() != protocol::kRpcVersion) {
+        response->set_message("插件 RPC 协议版本不匹配");
+        return;
+    }
     try {
         const auto state = m_service.GetState();
         if (state == PluginServiceState::kStopping || state == PluginServiceState::kStopped) {
@@ -70,7 +76,7 @@ void PluginRegistrationRpc::RegisterPlugin(
             return;
         }
         std::string error;
-        auto command = Decode(*request, error);
+        auto command = Decode(request->instance(), error);
         if (!command) {
             response->set_message(error);
             return;
@@ -86,8 +92,8 @@ void PluginRegistrationRpc::RegisterPlugin(
 }
 
 void PluginRegistrationRpc::PluginHeartbeat(
-    google::protobuf::RpcController*, const rpc::common::PluginHeartbeatRequest* request,
-    rpc::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::common::PluginHeartbeatRequest* request,
+    dcp::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);

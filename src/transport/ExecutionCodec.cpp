@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "contracts/PluginVersion.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 
@@ -32,7 +31,7 @@ std::string LimitMessage(std::string message)
     return message;
 }
 
-bool MatchesTarget(const rpc::execution::ExecutionTarget& target, const PluginSelection& selection) noexcept
+bool MatchesTarget(const dcp::execution::ExecutionTarget& target, const PluginSelection& selection) noexcept
 {
     return target.plugin_id() == selection.release.pluginId && target.exact_version() == selection.release.version &&
            target.operation() == selection.operation;
@@ -40,38 +39,38 @@ bool MatchesTarget(const rpc::execution::ExecutionTarget& target, const PluginSe
 
 }  // namespace
 
-rpc::execution::PayloadEncoding WritePayloadEncoding(PayloadEncoding encoding)
+dcp::execution::PayloadEncoding WritePayloadEncoding(PayloadEncoding encoding)
 {
     switch (encoding) {
         case PayloadEncoding::kUnspecified:
             break;
         case PayloadEncoding::kJson:
-            return rpc::execution::JSON;
+            return dcp::execution::JSON;
         case PayloadEncoding::kProtobuf:
-            return rpc::execution::PROTOBUF;
+            return dcp::execution::PROTOBUF;
         case PayloadEncoding::kBinary:
-            return rpc::execution::BINARY;
+            return dcp::execution::BINARY;
     }
     throw std::invalid_argument("载荷编码未指定或非法");
 }
 
-std::optional<PayloadEncoding> ReadPayloadEncoding(rpc::execution::PayloadEncoding encoding)
+std::optional<PayloadEncoding> ReadPayloadEncoding(dcp::execution::PayloadEncoding encoding)
 {
     switch (encoding) {
-        case rpc::execution::JSON:
+        case dcp::execution::JSON:
             return PayloadEncoding::kJson;
-        case rpc::execution::PROTOBUF:
+        case dcp::execution::PROTOBUF:
             return PayloadEncoding::kProtobuf;
-        case rpc::execution::BINARY:
+        case dcp::execution::BINARY:
             return PayloadEncoding::kBinary;
         default:
             return std::nullopt;
     }
 }
 
-rpc::execution::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
+dcp::execution::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
 {
-    using Error = rpc::execution::ExecutionError;
+    using Error = dcp::execution::ExecutionError;
     switch (code) {
         case ExecutionCode::kInvalidArgument:
             return Error::INVALID_ARGUMENT;
@@ -101,9 +100,9 @@ rpc::execution::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
     throw std::invalid_argument("执行状态码无效");
 }
 
-std::optional<ExecutionCode> ReadExecutionCode(rpc::execution::ExecutionError::Code code)
+std::optional<ExecutionCode> ReadExecutionCode(dcp::execution::ExecutionError::Code code)
 {
-    using Error = rpc::execution::ExecutionError;
+    using Error = dcp::execution::ExecutionError;
     switch (code) {
         case Error::SUCCEEDED:
             return ExecutionCode::kSucceeded;
@@ -134,21 +133,21 @@ std::optional<ExecutionCode> ReadExecutionCode(rpc::execution::ExecutionError::C
     }
 }
 
-void WriteExecutionError(const ExecutionFailure& failure, std::string message, rpc::execution::ExecutionError* output)
+void WriteExecutionError(const ExecutionFailure& failure, std::string message, dcp::execution::ExecutionError* output)
 {
     if (failure.code == ExecutionCode::kSucceeded) {
         throw std::invalid_argument("错误分支必须使用合法失败码");
     }
-    rpc::execution::ExecutionError::Fact fact;
+    dcp::execution::ExecutionError::Fact fact;
     switch (failure.fact) {
         case execution_contract::ExecutionFact::kUnspecified:
-            fact = rpc::execution::ExecutionError::FACT_UNSPECIFIED;
+            fact = dcp::execution::ExecutionError::FACT_UNSPECIFIED;
             break;
         case execution_contract::ExecutionFact::kNotStarted:
-            fact = rpc::execution::ExecutionError::NOT_STARTED;
+            fact = dcp::execution::ExecutionError::NOT_STARTED;
             break;
         case execution_contract::ExecutionFact::kMayContinue:
-            fact = rpc::execution::ExecutionError::MAY_CONTINUE;
+            fact = dcp::execution::ExecutionError::MAY_CONTINUE;
             break;
         default:
             throw std::invalid_argument("错误执行事实非法");
@@ -164,18 +163,18 @@ void WriteExecutionError(const ExecutionFailure& failure, std::string message, r
     output->set_diagnostics(failure.diagnostics.data(), std::min(kMaxDiagnosticBytes, failure.diagnostics.size()));
 }
 
-bool ReadExecutionError(const rpc::execution::ExecutionError& input, ExecutionFailure& failure, std::string& message)
+bool ReadExecutionError(const dcp::execution::ExecutionError& input, ExecutionFailure& failure, std::string& message)
 {
     const auto code = ReadExecutionCode(input.code());
     if (!code || *code == ExecutionCode::kSucceeded || input.message().size() > kMaxMessageBytes ||
         input.diagnostics().size() > kMaxDiagnosticBytes ||
-        !rpc::execution::ExecutionError_Fact_IsValid(input.fact())) {
+        !dcp::execution::ExecutionError_Fact_IsValid(input.fact())) {
         return false;
     }
     auto fact = execution_contract::ExecutionFact::kUnspecified;
-    if (input.fact() == rpc::execution::ExecutionError::MAY_CONTINUE) {
+    if (input.fact() == dcp::execution::ExecutionError::MAY_CONTINUE) {
         fact = execution_contract::ExecutionFact::kMayContinue;
-    } else if (input.fact() == rpc::execution::ExecutionError::NOT_STARTED) {
+    } else if (input.fact() == dcp::execution::ExecutionError::NOT_STARTED) {
         fact = execution_contract::ExecutionFact::kNotStarted;
     }
     std::optional<int> externalCode;
@@ -187,10 +186,10 @@ bool ReadExecutionError(const rpc::execution::ExecutionError& input, ExecutionFa
     return true;
 }
 
-TaskDeliveryReadResult ReadTaskDeliveryResponse(const rpc::task::QueryTaskDeliveryResponse& input)
+TaskDeliveryReadResult ReadTaskDeliveryResponse(const dcp::task::QueryTaskDeliveryResponse& input)
 {
-    if (input.has_state() && rpc::task::TaskDeliveryState_IsValid(input.state()) &&
-        input.state() != rpc::task::DELIVERY_UNSPECIFIED) {
+    if (input.has_state() && dcp::task::TaskDeliveryState_IsValid(input.state()) &&
+        input.state() != dcp::task::DELIVERY_UNSPECIFIED) {
         return input.state();
     }
     ExecutionFailure failure{
@@ -204,19 +203,19 @@ TaskDeliveryReadResult ReadTaskDeliveryResponse(const rpc::task::QueryTaskDelive
     return TaskReport{std::move(failure), std::move(message)};
 }
 
-void WriteExecutionState(const execution_contract::ExecutionState& state, rpc::execution::ExecutionState* output)
+void WriteExecutionState(const execution_contract::ExecutionState& state, dcp::execution::ExecutionState* output)
 {
     output->Clear();
     output->set_task_id(state.taskId);
     switch (state.phase) {
         case execution_contract::ExecutionPhase::kAccepted:
-            output->set_phase(rpc::execution::ExecutionState::ACCEPTED);
+            output->set_phase(dcp::execution::ExecutionState::ACCEPTED);
             break;
         case execution_contract::ExecutionPhase::kReturned:
-            output->set_phase(rpc::execution::ExecutionState::RETURNED);
+            output->set_phase(dcp::execution::ExecutionState::RETURNED);
             break;
         case execution_contract::ExecutionPhase::kDrained:
-            output->set_phase(rpc::execution::ExecutionState::DRAINED);
+            output->set_phase(dcp::execution::ExecutionState::DRAINED);
             break;
         default:
             throw std::invalid_argument("执行阶段非法");
@@ -235,7 +234,7 @@ void WriteExecutionState(const execution_contract::ExecutionState& state, rpc::e
     }
 }
 
-std::optional<execution_contract::ExecutionState> ReadExecutionState(const rpc::execution::ExecutionState& input)
+std::optional<execution_contract::ExecutionState> ReadExecutionState(const dcp::execution::ExecutionState& input)
 {
     const auto& taskId = input.task_id();
     if (!IsValidUuid(taskId) || input.progress_stage().size() > 128 ||
@@ -249,12 +248,12 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const rpc::
     execution_contract::ExecutionState state;
     state.taskId = taskId;
     switch (input.phase()) {
-        case rpc::execution::ExecutionState::ACCEPTED:
+        case dcp::execution::ExecutionState::ACCEPTED:
             break;
-        case rpc::execution::ExecutionState::RETURNED:
+        case dcp::execution::ExecutionState::RETURNED:
             state.phase = execution_contract::ExecutionPhase::kReturned;
             break;
-        case rpc::execution::ExecutionState::DRAINED:
+        case dcp::execution::ExecutionState::DRAINED:
             state.phase = execution_contract::ExecutionPhase::kDrained;
             break;
         default:
@@ -284,7 +283,7 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const rpc::
 }
 
 ExecutionStateReadResult ReadExecutionStateResponse(
-    const rpc::execution::ExecutionStateResponse& input, std::string_view taskId
+    const dcp::execution::ExecutionStateResponse& input, std::string_view taskId
 )
 {
     if (input.has_state()) {
@@ -301,7 +300,7 @@ ExecutionStateReadResult ReadExecutionStateResponse(
         ExecutionFailure failure;
         std::string message;
         if (ReadExecutionError(input.error(), failure, message)) {
-            return "执行状态查询被拒绝，code=" + rpc::execution::ExecutionError_Code_Name(input.error().code()) + "：" +
+            return "执行状态查询被拒绝，code=" + dcp::execution::ExecutionError_Code_Name(input.error().code()) + "：" +
                    message;
         }
         return std::string("执行状态查询错误分支非法");
@@ -310,7 +309,7 @@ ExecutionStateReadResult ReadExecutionStateResponse(
 }
 
 namespace {
-void WritePublication(const PluginAdvertisement& publication, rpc::common::PluginPublication* output)
+void WritePublication(const PluginAdvertisement& publication, dcp::common::PluginPublication* output)
 {
     const auto& release = publication.contract.release;
 
@@ -336,7 +335,7 @@ void WritePublication(const PluginAdvertisement& publication, rpc::common::Plugi
 }
 
 std::optional<PluginAdvertisement> ReadPublicationFields(
-    const rpc::common::PluginPublication& input, std::string& error
+    const dcp::common::PluginPublication& input, std::string& error
 )
 {
     error.clear();
@@ -382,7 +381,7 @@ std::optional<PluginAdvertisement> ReadPublicationFields(
     return descriptor;
 }
 
-void WriteAdvertisement(const PluginAdvertisement& advertisement, rpc::common::PluginAdvertisement* output)
+void WriteAdvertisement(const PluginAdvertisement& advertisement, dcp::common::PluginAdvertisement* output)
 {
     output->Clear();
     WritePublication(advertisement, output->mutable_definition());
@@ -398,7 +397,7 @@ void WriteAdvertisement(const PluginAdvertisement& advertisement, rpc::common::P
         encoded->set_max_result_size(capability.maxResultBytes);
     }
 }
-std::optional<PluginAdvertisement> ReadAdvertisement(const rpc::common::PluginAdvertisement& input, std::string& error)
+std::optional<PluginAdvertisement> ReadAdvertisement(const dcp::common::PluginAdvertisement& input, std::string& error)
 {
     if (!input.has_definition() ||
         static_cast<std::size_t>(input.enabled_operations_size()) > kMaxPluginOperationCount) {
@@ -435,7 +434,7 @@ std::optional<PluginAdvertisement> ReadAdvertisement(const rpc::common::PluginAd
 }  // namespace
 
 void WriteInstanceAdvertisement(
-    const PluginInstanceAdvertisement& instance, rpc::common::PluginInstanceAdvertisement* output
+    const PluginInstanceAdvertisement& instance, dcp::common::PluginInstanceAdvertisement* output
 )
 {
     output->Clear();
@@ -448,7 +447,7 @@ void WriteInstanceAdvertisement(
 }
 
 std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
-    const rpc::common::PluginInstanceAdvertisement& input, std::string& error
+    const dcp::common::PluginInstanceAdvertisement& input, std::string& error
 )
 {
     if (!IsValidUuid(input.instance_id()) || input.endpoint().size() > kMaxAdvertisedEndpointBytes ||
@@ -475,7 +474,7 @@ std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
 }
 
 namespace {
-void WriteBinding(const execution_contract::ExecutionBinding& binding, rpc::execution::ExecutionBinding* output)
+void WriteBinding(const execution_contract::ExecutionBinding& binding, dcp::execution::ExecutionBinding* output)
 {
     output->set_task_id(binding.taskId);
     output->set_root_task_id(binding.rootTaskId);
@@ -483,7 +482,7 @@ void WriteBinding(const execution_contract::ExecutionBinding& binding, rpc::exec
     output->set_node_instance_id(binding.nodeInstanceId);
     output->set_plugin_instance_id(binding.pluginInstanceId);
 }
-std::optional<execution_contract::ExecutionBinding> ReadBinding(const rpc::execution::ExecutionBinding& input)
+std::optional<execution_contract::ExecutionBinding> ReadBinding(const dcp::execution::ExecutionBinding& input)
 {
     if (!IsValidUuid(input.task_id()) || !IsValidUuid(input.root_task_id()) ||
         !IsValidUuid(input.control_instance_id()) || !IsValidUuid(input.node_instance_id()) ||
@@ -499,7 +498,7 @@ std::optional<execution_contract::ExecutionBinding> ReadBinding(const rpc::execu
 
 void WriteAssignment(
     const execution_contract::ExecutionAssignment& assignment, std::chrono::steady_clock::time_point deadline,
-    rpc::task::TaskAssignment* output
+    dcp::task::TaskAssignment* output
 )
 {
     output->Clear();
@@ -516,7 +515,7 @@ void WriteAssignment(
     output->set_remaining_timeout(remainingTimeoutMs);
 }
 std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
-    const rpc::task::TaskAssignment& input, std::string& error
+    const dcp::task::TaskAssignment& input, std::string& error
 )
 {
     PluginRelease release{input.target().plugin_id(), input.target().exact_version()};
@@ -534,7 +533,7 @@ std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
 }
 void WriteChildMetadata(
     const TaskStreamChildRequest& child, std::string_view requester, std::string_view receiver,
-    rpc::workflow::ChildTaskHeader* output
+    dcp::workflow::ChildTaskHeader* output
 )
 {
     output->Clear();
@@ -553,7 +552,7 @@ void WriteChildMetadata(
     output->set_expected_instance_id(std::string(receiver));
 }
 std::optional<TaskStreamChildRequest> ReadChildMetadata(
-    const rpc::workflow::ChildTaskHeader& input, std::chrono::steady_clock::time_point receivedAt, std::string& error
+    const dcp::workflow::ChildTaskHeader& input, std::chrono::steady_clock::time_point receivedAt, std::string& error
 )
 {
     if (input.plugin_id().empty() || input.plugin_id().size() > kMaxPluginIdBytes || input.operation().empty() ||
@@ -576,7 +575,7 @@ std::optional<TaskStreamChildRequest> ReadChildMetadata(
 }
 
 void WriteSelectedOperation(
-    const TaskStreamContract& contract, std::uint64_t remainingTimeout, rpc::workflow::SelectedOperation* output
+    const TaskStreamContract& contract, std::uint64_t remainingTimeout, dcp::workflow::SelectedOperation* output
 )
 {
     output->Clear();
@@ -592,7 +591,7 @@ void WriteSelectedOperation(
 }
 
 std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
-    const rpc::workflow::SelectedOperation& selected, const TaskStreamChildRequest& child,
+    const dcp::workflow::SelectedOperation& selected, const TaskStreamChildRequest& child,
     std::chrono::steady_clock::time_point startedAt, std::chrono::steady_clock::time_point receivedAt,
     std::uint64_t requestedTimeout
 )
@@ -634,7 +633,7 @@ std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
     return contract;
 }
 
-void WriteTaskReport(std::string_view requestId, const TaskReport& report, rpc::task::DeliveryOutcome* output)
+void WriteTaskReport(std::string_view requestId, const TaskReport& report, dcp::task::DeliveryOutcome* output)
 {
     output->Clear();
 
@@ -655,7 +654,7 @@ void WriteTaskReport(std::string_view requestId, const TaskReport& report, rpc::
 }
 
 TaskReportReadResult ReadTaskReport(
-    const rpc::task::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
+    const dcp::task::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
     std::optional<PayloadEncoding> expectedOutputEncoding
 )
 {

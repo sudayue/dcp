@@ -19,7 +19,7 @@
 #include <bthread/bthread.h>
 #include <gtest/gtest.h>
 
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "execution/ExecutionControlClient.h"
 #include "execution/ExecutionPublication.h"
 #include "execution/NodeExecutionRpc.h"
@@ -72,7 +72,7 @@ struct ReceivedAcknowledgementGate
 };
 
 /** @brief 使用正式发布合同及任务服务，在接管 ACK 后、转发 ACK 前门控真实中转。 */
-class GatedPublication final : public rpc::node::NodeExecutionService
+class GatedPublication final : public dcp::node::NodeExecutionService
 {
 public:
     GatedPublication(
@@ -84,15 +84,15 @@ public:
     {
     }
     void WorkerProbe(
-        google::protobuf::RpcController* controller, const rpc::node::WorkerProbeRequest* request,
-        rpc::node::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const dcp::node::WorkerProbeRequest* request,
+        dcp::node::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_control.WorkerProbe(controller, request, response, done);
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const rpc::task::TaskAssignment* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::task::TaskAssignment* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
@@ -154,11 +154,11 @@ public:
             raw->SetFailed("门控任务已关闭或已交付");
             return;
         }
-        rpc::task::TaskAssignment assignment;
+        dcp::task::TaskAssignment assignment;
         protocol::WriteAssignment(*metadata, task->Deadline(), &assignment);
-        rpc::task::BoundTaskResponse accepted;
+        dcp::task::BoundTaskResponse accepted;
         channel.CallMethod(
-            rpc::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), &downstream, &assignment,
+            dcp::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), &downstream, &assignment,
             &accepted, nullptr
         );
         if (downstream.Failed() || !accepted.has_remaining_timeout() || !session->ConfirmHandshake()) {
@@ -221,7 +221,7 @@ public:
             EXPECT_EQ(server.AddService(gatedPublication.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
             EXPECT_EQ(
                 server.AddService(
-                    static_cast<rpc::execution::ExecutionControlService*>(&rpc), brpc::SERVER_DOESNT_OWN_SERVICE
+                    static_cast<dcp::execution::ExecutionControlService*>(&rpc), brpc::SERVER_DOESNT_OWN_SERVICE
                 ),
                 0
             );
@@ -260,12 +260,12 @@ public:
 };
 
 /** @brief 只在正式插件握手入口注入错误，不接收正文或领取执行权。 */
-class HandshakeFailurePlugin final : public rpc::task::PluginExecutionService
+class HandshakeFailurePlugin final : public dcp::task::PluginExecutionService
 {
 public:
     void ExecuteTask(
-        google::protobuf::RpcController* raw, const rpc::task::TaskAssignment* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::task::TaskAssignment* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -300,6 +300,35 @@ public:
     std::shared_future<void> release;
     TaskRelay rejected;
 };
+
+TEST(ExecutionAccessTest, ProbeRejectsMissingOrWrongRequestVersionBeforeReturningIdentity)
+{
+    NativeNode node(GenerateUuidV4(), "127.0.0.1:0");
+    brpc::Channel channel;
+    brpc::ChannelOptions options;
+    options.timeout_ms = 1000;
+    options.max_retry = 0;
+    const auto endpoint = "127.0.0.1:" + std::to_string(node.server.listen_address().port);
+    ASSERT_EQ(channel.Init(endpoint.c_str(), &options), 0);
+    dcp::node::NodeExecutionService_Stub stub(&channel);
+    for (const auto version : {0U, protocol::kRpcVersion - 1, protocol::kRpcVersion + 1, protocol::kRpcVersion}) {
+        dcp::node::WorkerProbeRequest request;
+        request.set_protocol_version(version);
+        dcp::node::WorkerProbeResponse response;
+        brpc::Controller controller;
+        stub.WorkerProbe(&controller, &request, &response, nullptr);
+        if (version == protocol::kRpcVersion) {
+            EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
+            EXPECT_EQ(response.protocol_version(), protocol::kRpcVersion);
+            EXPECT_EQ(response.instance_id(), node.id);
+            EXPECT_GT(response.capacity(), 0U);
+        } else {
+            EXPECT_TRUE(controller.Failed());
+            EXPECT_NE(controller.ErrorText().find("版本不匹配"), std::string::npos);
+            EXPECT_TRUE(response.instance_id().empty());
+        }
+    }
+}
 
 class PublicationHandshakeTest : public ::testing::TestWithParam<bool>
 {
@@ -518,7 +547,7 @@ TEST_P(PublicationHandshakeTest, LateHandshakeFailureCannotRemoveAReplacementOrR
 INSTANTIATE_TEST_SUITE_P(SourceAndRelay, PublicationHandshakeTest, ::testing::Values(true, false));
 
 /** @brief 只应答握手期限并注入本跳耗时，不读取正文或建立执行事实。 */
-class DeadlineReplyPlugin final : public rpc::task::PluginExecutionService
+class DeadlineReplyPlugin final : public dcp::task::PluginExecutionService
 {
 public:
     explicit DeadlineReplyPlugin(bool enlarge)
@@ -526,8 +555,8 @@ public:
     {
     }
     void ExecuteTask(
-        google::protobuf::RpcController* raw, const rpc::task::TaskAssignment* request,
-        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const dcp::task::TaskAssignment* request,
+        dcp::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -711,11 +740,11 @@ TEST(ExecutionDeadlineHandshakeTest, PluginDeadlineIsPropagatedBeforeInputAndNev
         callbacks.complete = [](TaskOutcome) {};
         auto session = source.Create(controller, contract, std::move(invocation.input), std::move(callbacks));
         ASSERT_TRUE(session);
-        rpc::task::TaskAssignment request;
+        dcp::task::TaskAssignment request;
         protocol::WriteAssignment(invocation.assignment, originalDeadline, &request);
-        rpc::task::BoundTaskResponse response;
+        dcp::task::BoundTaskResponse response;
         channel.CallMethod(
-            rpc::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
+            dcp::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
             &response, nullptr
         );
         ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
@@ -1056,7 +1085,7 @@ TEST(ExecutionResultConfirmationTest, ExecutorClosePreservesTheReceiversInFlight
         }
     };
     auto session = streams.Invoke(
-        std::move(channel), *rpc::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"),
+        std::move(channel), *dcp::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"),
         std::move(invocation), std::move(contract), std::move(callbacks)
     );
     ASSERT_TRUE(session);

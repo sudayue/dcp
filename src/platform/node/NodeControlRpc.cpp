@@ -13,7 +13,7 @@
 
 #include "NodeReportLimits.h"
 #include "NodeService.h"
-#include "dcp/ProtocolNamespaces.h"
+#include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 #include "transport/ExecutionCodec.h"
@@ -52,10 +52,15 @@ NodeControlRpc::NodeControlRpc(
 }
 
 void NodeControlRpc::RegisterWorker(
-    const rpc::node::RegisterWorkerRequest& request, rpc::node::RegisterWorkerResponse* response
+    const dcp::node::RegisterWorkerRequest& request, dcp::node::RegisterWorkerResponse* response
 )
 {
     response->set_success(false);
+    response->set_protocol_version(protocol::kRpcVersion);
+    if (request.protocol_version() != protocol::kRpcVersion) {
+        response->set_message("Worker RPC 协议版本不匹配");
+        return;
+    }
     response->set_control_instance_id(m_controlInstanceId);
     std::string error;
     if (!ValidateSession(request.endpoint(), request.instance_id(), error) || request.capacity() == 0) {
@@ -74,7 +79,7 @@ void NodeControlRpc::RegisterWorker(
 }
 
 void NodeControlRpc::WorkerHeartbeat(
-    const rpc::node::WorkerHeartbeatRequest& request, rpc::node::WorkerHeartbeatResponse* response
+    const dcp::node::WorkerHeartbeatRequest& request, dcp::node::WorkerHeartbeatResponse* response
 )
 {
     ExpireReports(m_reportClock());
@@ -123,7 +128,7 @@ void NodeControlRpc::ReleaseCommittedReport(const NodeSessionIdentity& session, 
 }
 
 void NodeControlRpc::ReportPluginsChunk(
-    const rpc::node::ReportPluginsChunkRequest& request, rpc::node::ReportPluginsChunkResponse* response
+    const dcp::node::ReportPluginsChunkRequest& request, dcp::node::ReportPluginsChunkResponse* response
 )
 {
     response->set_success(false);
@@ -265,8 +270,8 @@ void NodeControlRpc::ReportPluginsChunk(
 }
 
 void NodeControlRpc::RegisterWorker(
-    google::protobuf::RpcController*, const rpc::node::RegisterWorkerRequest* request,
-    rpc::node::RegisterWorkerResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::node::RegisterWorkerRequest* request,
+    dcp::node::RegisterWorkerResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
@@ -274,8 +279,8 @@ void NodeControlRpc::RegisterWorker(
 }
 
 void NodeControlRpc::WorkerHeartbeat(
-    google::protobuf::RpcController*, const rpc::node::WorkerHeartbeatRequest* request,
-    rpc::node::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::node::WorkerHeartbeatRequest* request,
+    dcp::node::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
@@ -283,8 +288,8 @@ void NodeControlRpc::WorkerHeartbeat(
 }
 
 void NodeControlRpc::ReportPluginsChunk(
-    google::protobuf::RpcController*, const rpc::node::ReportPluginsChunkRequest* request,
-    rpc::node::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const dcp::node::ReportPluginsChunkRequest* request,
+    dcp::node::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);

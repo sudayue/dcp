@@ -7,7 +7,6 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
 #include "task_lifecycle.pb.h"
@@ -65,13 +64,13 @@ std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
     const std::string& taskId, const std::string& expectedInstanceId
 ) const
 {
-    rpc::execution::QueryExecutionStateRequest request;
+    dcp::execution::QueryExecutionStateRequest request;
     request.set_task_id(taskId);
 
     request.set_expected_instance_id(expectedInstanceId);
-    rpc::execution::ExecutionStateResponse response;
+    dcp::execution::ExecutionStateResponse response;
     brpc::Controller controller;
-    rpc::execution::ExecutionControlService_Stub stub(m_channel.get());
+    dcp::execution::ExecutionControlService_Stub stub(m_channel.get());
     stub.QueryExecutionState(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return std::nullopt;
@@ -90,14 +89,14 @@ bool ExecutionControlClient::Cancel(
     const std::string& taskId, execution_contract::ExecutionCode reason, const std::string& expectedInstanceId
 ) const
 {
-    rpc::execution::CancelExecutionRequest request;
+    dcp::execution::CancelExecutionRequest request;
     request.set_task_id(taskId);
 
     request.set_expected_instance_id(expectedInstanceId);
     request.set_reason(protocol::WriteExecutionCode(reason));
-    rpc::execution::ExecutionControlResponse response;
+    dcp::execution::ExecutionControlResponse response;
     brpc::Controller controller;
-    rpc::execution::ExecutionControlService_Stub stub(m_channel.get());
+    dcp::execution::ExecutionControlService_Stub stub(m_channel.get());
     stub.CancelExecution(&controller, &request, &response, nullptr);
     return !controller.Failed() && response.accepted();
 }

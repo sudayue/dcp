@@ -24,7 +24,6 @@
 #include <butil/time.h>
 
 #include "ExecutionCodec.h"
-#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "task_execution.pb.h"
@@ -37,7 +36,7 @@ using execution_contract::ExecutionCode;
 using execution_contract::ExecutionFact;
 using execution_contract::ExecutionFailure;
 using execution_contract::ExecutionOutcome;
-using Frame = rpc::task::TaskStreamFrame;
+using Frame = dcp::task::TaskStreamFrame;
 constexpr unsigned char kDataTag = 0;
 constexpr unsigned char kControlTag = 1;
 constexpr std::size_t kMaxControlBytes = 128 * 1024;
@@ -1557,10 +1556,10 @@ struct TaskStream::Handshake
                 session->FailHandshake(std::move(message));
             }
         };
-        const rpc::execution::ExecutionError* error = nullptr;
-        const rpc::workflow::SelectedOperation* selected = nullptr;
+        const dcp::execution::ExecutionError* error = nullptr;
+        const dcp::workflow::SelectedOperation* selected = nullptr;
         std::uint64_t remaining = 0;
-        if (const auto* child = dynamic_cast<const rpc::workflow::ChildTaskResponse*>(response.get())) {
+        if (const auto* child = dynamic_cast<const dcp::workflow::ChildTaskResponse*>(response.get())) {
             if (child->has_error()) {
                 error = &child->error();
             } else if (child->has_selected()) {
@@ -1568,7 +1567,7 @@ struct TaskStream::Handshake
                 remaining = selected->remaining_timeout();
             }
         } else {
-            const auto& bound = static_cast<const rpc::task::BoundTaskResponse&>(*response);
+            const auto& bound = static_cast<const dcp::task::BoundTaskResponse&>(*response);
             if (bound.has_error()) {
                 error = &bound.error();
             } else if (bound.has_remaining_timeout()) {
@@ -1648,7 +1647,7 @@ std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
     auto handshake = std::make_shared<Handshake>(std::move(contract));
     handshake->channel = std::move(channel);
     handshake->method = &method;
-    auto request = std::make_unique<rpc::task::TaskAssignment>();
+    auto request = std::make_unique<dcp::task::TaskAssignment>();
     protocol::WriteAssignment(execution.assignment, execution.deadline, request.get());
     handshake->request = std::move(request);
     return InvokeOwned(std::move(handshake), std::move(execution.input), std::move(callbacks));
@@ -1659,11 +1658,11 @@ std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
 )
 {
     child.request.inputSize = input.ByteSize();
-    auto request = std::make_unique<rpc::workflow::ChildTaskHeader>();
+    auto request = std::make_unique<dcp::workflow::ChildTaskHeader>();
     protocol::WriteChildMetadata(child, requesterInstanceId, child.caller.nodeInstanceId, request.get());
     auto handshake = std::make_shared<Handshake>(std::move(child));
     handshake->channel = std::move(channel);
-    handshake->method = rpc::workflow::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
+    handshake->method = dcp::workflow::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
     handshake->request = std::move(request);
     return InvokeOwned(std::move(handshake), std::move(input), std::move(callbacks));
 }
@@ -1677,29 +1676,25 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
         const auto& method = *handshake->method;
         const bool child = std::holds_alternative<TaskStreamChildRequest>(contractValue);
         const auto* inputType =
-            child ? rpc::workflow::ChildTaskHeader::descriptor() : rpc::task::TaskAssignment::descriptor();
+            child ? dcp::workflow::ChildTaskHeader::descriptor() : dcp::task::TaskAssignment::descriptor();
         const auto* responseType =
-            child ? rpc::workflow::ChildTaskResponse::descriptor() : rpc::task::BoundTaskResponse::descriptor();
+            child ? dcp::workflow::ChildTaskResponse::descriptor() : dcp::task::BoundTaskResponse::descriptor();
         if (!handshake->channel || !handshake->request || handshake->request->GetDescriptor() != inputType ||
             method.input_type() != inputType || method.output_type() != responseType ||
-            (!child &&
-             method.full_name() !=
-                 std::string("dcp.node.") + rpc::kVersionNamespace + ".NodeExecutionService.PublishTask" &&
-             method.full_name() !=
-                 std::string("dcp.task.") + rpc::kVersionNamespace + ".PluginExecutionService.ExecuteTask") ||
-            (child && method.full_name() != std::string("dcp.workflow.") + rpc::kVersionNamespace +
-                                                ".WorkflowService.InvokeChildStream")) {
+            (!child && method.full_name() != "dcp.node.NodeExecutionService.PublishTask" &&
+             method.full_name() != "dcp.task.PluginExecutionService.ExecuteTask") ||
+            (child && method.full_name() != "dcp.workflow.WorkflowService.InvokeChildStream")) {
             throw std::invalid_argument("任务流握手 Channel、方法或消息合同无效");
         }
         handshake->rpcTail = std::make_unique<Handshake::HandshakePermit>(m_state, handshake->controller.call_id());
         if (child) {
-            handshake->response = std::make_unique<rpc::workflow::ChildTaskResponse>();
+            handshake->response = std::make_unique<dcp::workflow::ChildTaskResponse>();
             handshake->requestedTimeout =
-                static_cast<const rpc::workflow::ChildTaskHeader&>(*handshake->request).remaining_timeout();
+                static_cast<const dcp::workflow::ChildTaskHeader&>(*handshake->request).remaining_timeout();
         } else {
-            handshake->response = std::make_unique<rpc::task::BoundTaskResponse>();
+            handshake->response = std::make_unique<dcp::task::BoundTaskResponse>();
             handshake->requestedTimeout =
-                static_cast<const rpc::task::TaskAssignment&>(*handshake->request).remaining_timeout();
+                static_cast<const dcp::task::TaskAssignment&>(*handshake->request).remaining_timeout();
         }
         handshake->handshakeFailure = std::exchange(callbacks.handshakeFailure, {});
         handshake->startedAt = Clock::now();

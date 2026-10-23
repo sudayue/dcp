@@ -1,12 +1,12 @@
 syntax = "proto3";
-package dcp.common.v@DCP_RPC_VERSION@;
+package dcp.common;
 import "execution_types.proto";
 option cc_enable_arenas = true;
 
 message PluginOperation {
     string name = 1;
-    dcp.execution.v@DCP_RPC_VERSION@.PayloadEncoding input_encoding = 6;
-    dcp.execution.v@DCP_RPC_VERSION@.PayloadEncoding output_encoding = 7;
+    dcp.execution.PayloadEncoding input_encoding = 6;
+    dcp.execution.PayloadEncoding output_encoding = 7;
     reserved 4, 5;
     reserved "kind", "visibility";
 }
@@ -50,9 +50,16 @@ message PluginInstanceAdvertisement {
     uint64 process_start_ticks = 6; // Linux /proc/pid/stat 第 22 字段的原始 tick；0/0 为未报告。
 }
 
+// 版本只属于接入握手，不随实例广告转发，也不写入发布或任务合同。
+message RegisterPluginRequest {
+    uint32 protocol_version = 1;
+    PluginInstanceAdvertisement instance = 2;
+}
+
 message RegisterPluginResponse {
     bool success = 1;
     string message = 2;
+    uint32 protocol_version = 3;
 }
 
 message PluginHeartbeatRequest {
