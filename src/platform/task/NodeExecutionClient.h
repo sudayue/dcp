@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionClient.h
- * @brief 控制到执行节点的 v13 任务发布客户端
+ * @brief 控制到执行节点的 v14 任务发布客户端
  */
 
 #ifndef DCP_PLATFORM_TASK_NODE_EXECUTION_CLIENT_H
@@ -24,7 +24,7 @@ class Channel;
 
 namespace dcp {
 
-/** @brief 节点 v13 客户端配置。 */
+/** @brief 节点 v14 客户端配置。 */
 struct NodeExecutionClientOptions
 {
     /// 建立连接及单次请求的最长等待，单位毫秒。
@@ -52,6 +52,7 @@ public:
      * 回调异常在完成边界隔离，不重试通知；捕获持续到实际通信尾部结束。
      * @param execution 接管首次任务描述、正文和本地绝对期限；发起前扣除已消耗时间，超时不承诺算法已停止。
      * 发布确认不确定时只查询原任务；未知保留可能继续，不重新发布或发送输入。
+     * 已完整接收的业务错误保留原执行事实，不用本跳 Drained 覆盖仍可能继续的子执行事实。
      */
     void ExecuteTaskAsync(
         const NodeDispatchTarget& target, BoundExecution execution, TaskStream& streams,

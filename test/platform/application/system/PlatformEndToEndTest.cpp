@@ -21,10 +21,11 @@
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
+#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "node_control_v13.pb.h"
-#include "node_execution_v13.pb.h"
+#include "node_control.pb.h"
+#include "node_execution.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -53,7 +54,7 @@ std::optional<std::string> Query(const std::filesystem::path& path, const std::s
     const auto* value = sqlite3_column_text(statement.get(), 0);
     return value ? std::optional<std::string>(reinterpret_cast<const char*>(value)) : std::nullopt;
 }
-class ProjectionWorker final : public node::v13::NodeExecutionService
+class ProjectionWorker final : public rpc::node::NodeExecutionService
 {
 public:
     ~ProjectionWorker() override
@@ -68,8 +69,8 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v13::WorkerProbeRequest*,
-        node::v13::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const rpc::node::WorkerProbeRequest*,
+        rpc::node::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -87,32 +88,32 @@ public:
         if (channel.Init(("127.0.0.1:" + std::to_string(controlPort)).c_str(), &options) != 0) {
             return false;
         }
-        node::v13::NodeControlService_Stub stub(&channel);
-        node::v13::RegisterWorkerRequest request;
+        rpc::node::NodeControlService_Stub stub(&channel);
+        rpc::node::RegisterWorkerRequest request;
 
         request.set_endpoint(Endpoint());
         request.set_instance_id(instanceId);
         request.set_capacity(1);
-        node::v13::RegisterWorkerResponse response;
+        rpc::node::RegisterWorkerResponse response;
         brpc::Controller controller;
         stub.RegisterWorker(&controller, &request, &response, nullptr);
         if (controller.Failed() || !response.success()) {
             return false;
         }
-        node::v13::ReportPluginsChunkRequest report;
+        rpc::node::ReportPluginsChunkRequest report;
 
         report.set_report_sequence(++reportSequence);
         report.set_endpoint(Endpoint());
         report.set_instance_id(instanceId);
         report.set_total_plugins(1);
         report.set_finish(true);
-        protocol::v13::WriteInstanceAdvertisement(
+        protocol::WriteInstanceAdvertisement(
             PluginInstanceAdvertisement{
                 pluginInstanceId, Endpoint(), "投影测试插件", dcp::test::AdvertisePublication(descriptor)
             },
             report.add_plugins()
         );
-        node::v13::ReportPluginsChunkResponse reportResponse;
+        rpc::node::ReportPluginsChunkResponse reportResponse;
         brpc::Controller reportController;
         stub.ReportPluginsChunk(&reportController, &report, &reportResponse, nullptr);
         return !reportController.Failed() && reportResponse.success() && reportResponse.committed();

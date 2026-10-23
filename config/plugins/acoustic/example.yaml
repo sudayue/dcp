@@ -1,14 +1,14 @@
-# 插件配置模板；将 example.yaml 复制为唯一实例名的 YAML，路径相对进程启动工作目录。
-# 操作、单求解并发、期限、算法工作/传输/快照策略固定在代码；物理参数由原 CalTL 准备。
-# 本模板显式选择 H=1 GiB、M=512 MiB 的部署 profile，不是缺失字段的默认值。
-memory_max_bytes: 1073741824
-managed_memory_bytes: 536870912
-instance_name: acoustic_node01
+# 声学插件默认配置；安装为 acoustic.yaml，路径相对进程启动工作目录。
+# max_running 同时决定任务并发上限与共享求解池大小；业务请求不配置线程数。
+# 本模板选择 H=4 GiB、M=3 GiB，覆盖 8 个各 256 MiB 的任务包络及运行余量。
+memory_max_bytes: 4294967296
+managed_memory_bytes: 3221225472
+instance_name: acoustic
 plugin_db: db/plugin.db
 listen_endpoint: 127.0.0.1:8730
 advertise_endpoint: 127.0.0.1:8730
 platform_endpoint: 127.0.0.1:8720
-solver_threads: 1
-payload_directory: plugins/acoustic/data/acoustic_node01/cache
-log_file: plugins/acoustic/logs/acoustic_node01.log
-snapshot_directory: plugins/acoustic/data/acoustic_node01/input_snapshots
+max_running: 8
+payload_directory: plugins/acoustic/data/acoustic/cache
+log_file: plugins/acoustic/logs/acoustic.log
+snapshot_directory: plugins/acoustic/data/acoustic/input_snapshots

@@ -1,5 +1,5 @@
 /** @file RuntimeActivity.h
- * @brief 运行时内部的有界清理容量，以及独立机制测试的本地业务容量。
+ * @brief 插件运行时代次内唯一的本地业务容量；清理通道使用独立的有界容量。
  */
 #ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_RUNTIME_ACTIVITY_H
 #define DCP_PLUGINS_FRAMEWORK_EXECUTION_RUNTIME_ACTIVITY_H
@@ -10,7 +10,7 @@
 
 namespace dcp::plugin {
 
-/** @brief Runtime 内部同步边界；公开头不传播 bthread 类型。 */
+/** @brief 原生业务线程的本地同步边界；公开头不传播具体同步类型。 */
 class RuntimeActivity final
 {
     struct State;
@@ -43,7 +43,7 @@ public:
     RuntimeActivity(const RuntimeActivity&) = delete;
     RuntimeActivity& operator=(const RuntimeActivity&) = delete;
 
-    /** @brief 可在 std::thread/bthread 等待；停止时返回空租约。
+    /** @brief 在原生业务线程等待；停止时返回空租约，不在 RPC 调度线程等待计算额度。
      * 停止查询在容量锁外执行，查询异常向调用者传播且不取得信用。
      */
     Lease Acquire(const std::function<bool()>& stopRequested);

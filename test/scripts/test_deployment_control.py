@@ -33,15 +33,15 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         self.config.parent.mkdir()
         self.config.write_bytes(b"old configuration\n")
         save_state(self.prefix, {"bundle_id": None, "bundle_components": {}, "service_manager": "manual",
-                                 "enabled_instances": ["acoustic_node01"], "removed_components": []})
-        acoustic = self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml"
+                                 "enabled_instances": ["acoustic"], "removed_components": []})
+        acoustic = self.prefix / "plugins/acoustic/conf/acoustic.yaml"
         acoustic.parent.mkdir(parents=True)
-        acoustic.write_text("instance_name: acoustic_node01\n")
+        acoustic.write_text("instance_name: acoustic\n")
 
     def supervisor(self):
         supervisor = Watchdog(self.prefix, load_state, mock.Mock(), resources=mock.Mock())
-        supervisor._enabled_instances = {"acoustic_node01"}
-        for name in ("acoustic_node01", "temporary_model"):
+        supervisor._enabled_instances = {"acoustic"}
+        for name in ("acoustic", "temporary_model"):
             supervisor._child("plugin", name).desired_running = True
         supervisor._stop_children = mock.AsyncMock()
         supervisor._pause_for_maintenance = mock.AsyncMock(wraps=supervisor._pause_for_maintenance)
@@ -81,7 +81,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         manifest = self.prefix / "manifests/acoustic.json"
         component_manager.write_json(manifest, {
             "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "plugins/acoustic/conf"})
-        expected = {"acoustic_node01": ("acoustic", root / "acoustic_node01.yaml")}
+        expected = {"acoustic": ("acoustic", root / "acoustic.yaml")}
         self.assertEqual(deployment.configured_instances(self.prefix), expected)
         self.assertEqual(deployment.configured_instances(self.prefix, include_removed=True), expected)
         manifest.unlink()
@@ -89,7 +89,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(deployment.configured_instances(self.prefix, include_removed=True), expected)
         for path, content in templates.items():
             self.assertEqual(path.read_bytes(), content)
-        self.assertEqual((root / "acoustic_node01.yaml").read_text(), "instance_name: acoustic_node01\n")
+        self.assertEqual((root / "acoustic.yaml").read_text(), "instance_name: acoustic\n")
 
     def test_role_change_does_not_rewrite_imported_model_metadata(self):
         metadata = self.prefix / "plugins/model/models/ram_01/model_info.json"
@@ -270,19 +270,19 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
     async def test_disable_persists_intent_and_excludes_only_target_from_resume(self):
         supervisor = self.supervisor()
         with mock.patch.object(process_control, "plugin_config"):
-            await deployment.handle_operation(supervisor, "plugin_disable", {"name": "acoustic_node01"})
+            await deployment.handle_operation(supervisor, "plugin_disable", {"name": "acoustic"})
         self.assertEqual(load_state(self.prefix)["enabled_instances"], [])
         snapshot = supervisor._restore_after_maintenance.await_args.args[0]
-        self.assertEqual(snapshot.desired_instances, ("acoustic_node01", "temporary_model"))
+        self.assertEqual(snapshot.desired_instances, ("acoustic", "temporary_model"))
         self.assertEqual(supervisor._restore_after_maintenance.await_args.args[1], {"temporary_model"})
         self.assertEqual(supervisor._restore_after_maintenance.await_args.kwargs, {})
         supervisor._target_resolver.assert_not_called()
 
     async def test_repeated_enable_does_not_restart_ready_process(self):
         supervisor = self.supervisor()
-        supervisor._child("plugin", "acoustic_node01").phase = "ready"
+        supervisor._child("plugin", "acoustic").phase = "ready"
         with mock.patch.object(process_control, "plugin_config"):
-            await deployment.handle_operation(supervisor, "plugin_enable", {"name": "acoustic_node01"})
+            await deployment.handle_operation(supervisor, "plugin_enable", {"name": "acoustic"})
         supervisor._pause_for_maintenance.assert_not_awaited()
         supervisor._target_resolver.assert_not_called()
 
@@ -290,10 +290,10 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         supervisor = self.supervisor()
         supervisor._restore_after_maintenance.side_effect = [WatchdogError("注入恢复失败"), {}]
         with mock.patch.object(process_control, "plugin_config"), self.assertRaises(WatchdogError):
-            await deployment.handle_operation(supervisor, "plugin_disable", {"name": "acoustic_node01"})
-        self.assertEqual(load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
+            await deployment.handle_operation(supervisor, "plugin_disable", {"name": "acoustic"})
+        self.assertEqual(load_state(self.prefix)["enabled_instances"], ["acoustic"])
         self.assertEqual(supervisor._restore_after_maintenance.await_args.args[0].desired_instances,
-                         ("acoustic_node01", "temporary_model"))
+                         ("acoustic", "temporary_model"))
 
     async def test_failed_disable_restores_only_target_and_preserves_new_installation_facts(self):
         supervisor = self.supervisor()
@@ -307,13 +307,13 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
                 current["model_ports"]["other_model"] = 8741
                 current["service_manager"] = "systemd"
                 save_state(self.prefix, current)
-                expected = {**current, "enabled_instances": ["acoustic_node01", "other_model"]}
+                expected = {**current, "enabled_instances": ["acoustic", "other_model"]}
                 raise WatchdogError("注入恢复失败")
             return {"phase": "running"}
 
         supervisor._restore_after_maintenance.side_effect = restore
         with mock.patch.object(process_control, "plugin_config"), self.assertRaisesRegex(WatchdogError, "注入恢复失败"):
-            await deployment.handle_operation(supervisor, "plugin_disable", {"name": "acoustic_node01"})
+            await deployment.handle_operation(supervisor, "plugin_disable", {"name": "acoustic"})
         self.assertEqual(load_state(self.prefix), expected)
 
     async def test_failed_enable_restores_false_from_the_same_atomic_writer(self):
@@ -326,10 +326,10 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(process_control, "plugin_config"), \
              mock.patch.object(deployment, "_write_enabled", wraps=deployment._write_enabled) as writer, \
              self.assertRaisesRegex(WatchdogError, "注入启用恢复失败"):
-            await deployment.handle_operation(supervisor, "plugin_enable", {"name": "acoustic_node01"})
+            await deployment.handle_operation(supervisor, "plugin_enable", {"name": "acoustic"})
         self.assertEqual(load_state(self.prefix)["enabled_instances"], [])
-        self.assertEqual(writer.call_args_list, [mock.call(self.prefix, "acoustic_node01", True),
-                                                 mock.call(self.prefix, "acoustic_node01", False)])
+        self.assertEqual(writer.call_args_list, [mock.call(self.prefix, "acoustic", True),
+                                                 mock.call(self.prefix, "acoustic", False)])
 
     async def test_first_atomic_intent_write_failure_does_not_attempt_a_rollback_write(self):
         supervisor = self.supervisor()
@@ -345,13 +345,13 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(Path, "replace", fail_commit), \
              mock.patch.object(deployment, "_write_enabled", wraps=deployment._write_enabled) as writer, \
              self.assertRaisesRegex(OSError, "注入安装状态原子替换失败"):
-            await deployment.handle_operation(supervisor, "plugin_disable", {"name": "acoustic_node01"})
-        writer.assert_called_once_with(self.prefix, "acoustic_node01", False)
+            await deployment.handle_operation(supervisor, "plugin_disable", {"name": "acoustic"})
+        writer.assert_called_once_with(self.prefix, "acoustic", False)
         self.assertEqual(installation.read_bytes(), original)
         self.assertEqual(supervisor._pause_for_maintenance.await_count, 1)
         supervisor._restore_after_maintenance.assert_awaited_once()
         self.assertEqual(supervisor._restore_after_maintenance.await_args.args[0].desired_instances,
-                         ("acoustic_node01", "temporary_model"))
+                         ("acoustic", "temporary_model"))
 
     async def test_component_transaction_runs_outside_supervision_event_loop(self):
         supervisor = self.supervisor()
@@ -502,7 +502,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         save_state(self.prefix, state)
         with mock.patch.object(deployment, "alive_record", return_value=None), \
              mock.patch.object(process_control, "plugin_config") as native:
-            deployment.offline_operation(self.prefix, "plugin_disable", {"name": "acoustic_node01"})
+            deployment.offline_operation(self.prefix, "plugin_disable", {"name": "acoustic"})
         native.assert_not_called()
         self.assertEqual(load_state(self.prefix)["enabled_instances"], [])
         self.assertEqual(load_state(self.prefix)["removed_components"], ["acoustic"])

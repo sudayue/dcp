@@ -1010,13 +1010,13 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None, cgrou
             template = folder / "example.yaml"
             if not template.is_file():
                 template = folder / "plugin.yaml"
-            instance = config_root + "/acoustic_node01.yaml"
+            instance = config_root + "/acoustic.yaml"
             destination = safe_path(prefix, instance)
             if destination.is_symlink() or (destination.exists() and not destination.is_file()):
                 raise ValueError("默认声学实例配置必须是普通文件，保留内容未改动")
             if not destination.exists():
                 generated[instance] = template.read_bytes()
-            state["enabled_instances"] = ["acoustic_node01"]
+            state["enabled_instances"] = ["acoustic"]
         elif state["bundle_id"] is None:
             # 旧部署没有启用意图文件，以已存在的实例配置建立首次迁移偏好。
             state["enabled_instances"] = sorted({path.stem for component in selected

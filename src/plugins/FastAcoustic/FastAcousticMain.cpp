@@ -11,7 +11,6 @@
 #include "FastAcousticPlugin.h"
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
-#include "infra/crypto/Sha256.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
@@ -31,19 +30,11 @@ acoustic::Configuration ReadConfiguration(
 )
 {
     acoustic::Configuration result;
-    dcp::crypto::Sha256 snapshotIdentity;
-    snapshotIdentity.Update(options.instanceName.data(), options.instanceName.size());
-    snapshotIdentity.Update(options.listenEndpoint.data(), options.listenEndpoint.size());
-    result.snapshotDirectory =
-        std::filesystem::path("plugins/acoustic/data/input_snapshots") / snapshotIdentity.Finish();
-    if (reader.Contains("max_running") || !options.enabledOperations.empty()) {
-        throw std::invalid_argument("FastAcoustic 的操作、并发和输入/结果额度固定在代码，不接受实例覆盖");
+    result.snapshotDirectory = "plugins/acoustic/data/acoustic/input_snapshots";
+    if (!options.enabledOperations.empty()) {
+        throw std::invalid_argument("FastAcoustic 的操作和输入/结果额度固定在代码，不接受实例覆盖");
     }
-    reader.Fill("solver_threads", result.solverThreads);
     result.snapshotDirectory = reader.GetOr<std::string>("snapshot_directory", result.snapshotDirectory.string());
-    if (result.solverThreads < 1 || result.solverThreads > 8) {
-        throw std::invalid_argument("solver_threads 必须在 1 至 8 范围内");
-    }
     if (result.snapshotDirectory.empty()) {
         throw std::invalid_argument("snapshot_directory 必须为非空的实例独占目录");
     }
@@ -120,6 +111,10 @@ int Run()
         return 0;
     }
     const dcp::YamlReader reader(FLAGS_config);
+    const auto maxRunning = reader.GetOr<std::size_t>("max_running", publication.PublishedLimits().maxActiveExecutions);
+    if (maxRunning == 0 || maxRunning > publication.PublishedLimits().maxActiveExecutions) {
+        throw std::invalid_argument("max_running 必须在 1 至 8 范围内");
+    }
     const auto pluginDb = reader.Get<std::string>("plugin_db");
     if (pluginDb.empty()) {
         throw std::invalid_argument("必须指定 Schema 12 的 plugin_db");
@@ -135,6 +130,7 @@ int Run()
         }
         resources.workingMemoryBytes = 256 * 1024 * 1024;
         resources.workingMemoryIncludesInputAndResult = true;
+        resources.maxRunning = maxRunning;
         dcp::memory::VerifyProcessMemoryBoundary(resources.memoryMaxBytes);
         auto candidate = CreateAcoustic(databasePath, acoustic::Configuration{}, error);
         if (!candidate) {
@@ -155,12 +151,15 @@ int Run()
     auto configuration = ReadConfiguration(options, reader);
     options.workingMemoryBytes = 256 * 1024 * 1024;
     options.workingMemoryIncludesInputAndResult = true;
-    options.allowedThreads = configuration.solverThreads;
+    options.maxRunning = maxRunning;
+    options.allowedThreads = *options.maxRunning;
     if (FLAGS_describe_config) {
         dcp::plugin::ValidatePluginProcessOptions(options);
+        const auto setup = dcp::plugin::PreparePluginInstance(publication, options, dcp::GenerateUuidV4());
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
                                     {"memory_max_bytes", options.memoryMaxBytes},
                                     {"managed_memory_bytes", options.managedMemoryBytes},
+                                    {"max_running", setup.execution.maxActiveExecutions},
                                     {"plugin_id", contract.release.pluginId},
                                     {"endpoint", options.advertiseEndpoint},
                                     {"listen_endpoint", options.listenEndpoint},

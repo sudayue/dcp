@@ -151,7 +151,7 @@ def inside(args):
         assert state["Type"] == "notify" and state["KillMode"] == "mixed" and state["User"] == "root"
         assert "DCP 看门狗" in (prefix / "log/watchdog.console.log").read_text()
         assert (prefix / "log/platform.console.log").is_file()
-        assert (prefix / "log/plugin-acoustic_node01.console.log").is_file()
+        assert (prefix / "log/plugin-acoustic.console.log").is_file()
         assert state["Restart"] == "on-failure" and state["StartLimitBurst"] == "3"
         fragment = Path(state["FragmentPath"]).read_text()
         for setting in ("TimeoutStartSec=150", "TimeoutStopSec=90", "RestartSec=3", "StartLimitIntervalSec=300"):
@@ -159,13 +159,13 @@ def inside(args):
         units = execute(["systemctl", "list-unit-files", "dcp*", "--no-legend"]).stdout.splitlines()
         assert [line.split()[0] for line in units] == [UNIT], units
         installation = json.loads((prefix / ".dcp-installation.json").read_text())
-        assert installation["service_manager"] == "systemd" and installation["enabled_instances"] == ["acoustic_node01"]
+        assert installation["service_manager"] == "systemd" and installation["enabled_instances"] == ["acoustic"]
         assert {path.stem for path in (prefix / "manifests").glob("*.json")} == {"platform", "acoustic", "model"}
         initial = cgroup_processes(state["ControlGroup"])
         assert len(initial) >= 3 and all(root_process(pid) for pid in initial), initial
         status = watchdog_request(prefix, "status", timeout=5)
         assert status["role"] == "combined"
-        assert {child["instance_name"] for child in status["children"]} == {"platform", "acoustic_node01"}
+        assert {child["instance_name"] for child in status["children"]} == {"platform", "acoustic"}
         for command in (("status", "all", "--format=json"), ("role", "show", "--format=json"),
                         ("plugin", "list", "--format=json")):
             value = execute([control, *command], timeout=10).stdout
@@ -247,7 +247,7 @@ def inside(args):
             assert len(identifiers) == 3 and all(value is not None for value in identifiers.values()), identifiers
             assert all(root_process(pid) for pid in identifiers)
             state = json.loads((prefix / ".dcp-installation.json").read_text())
-            assert state["service_manager"] == "manual" and state["enabled_instances"] == ["acoustic_node01"]
+            assert state["service_manager"] == "manual" and state["enabled_instances"] == ["acoustic"]
             assert execute(["systemctl", "is-enabled", UNIT], check=False).stdout.strip() == "disabled"
             assert properties()["ActiveState"] == "inactive" and properties()["MainPID"] == "0"
             return identifiers
@@ -277,7 +277,7 @@ def inside(args):
         command_link = Path("/usr/local/bin/dcpctl")
         assert command_link.is_symlink() and command_link.resolve() == control
         preserved = {path: path.read_bytes() for path in (prefix / "conf/platform.yaml",
-                     prefix / "plugins/acoustic/conf/acoustic_node01.yaml", prefix / "db/plugin.db")}
+                     prefix / "plugins/acoustic/conf/acoustic.yaml", prefix / "db/plugin.db")}
         uninstalled = execute(["dcpctl", "uninstall"], timeout=180, cwd="/")
         Path("/evidence/uninstall.log").write_text(uninstalled.stdout)
         assert gone(old) and not cgroup_processes(installed["ControlGroup"]), old

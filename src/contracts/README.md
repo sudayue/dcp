@@ -63,12 +63,12 @@ ExecutionReceipt、ExecutionFailure、TaskDelivered 和 TaskReport 的完整相�
 
 新发布/注册值中的 *Bytes 明确使用字节，maxQueuedTasks 使用任务数量；调用合同既有 inputSize、
 maxInputSize 和 maxResultSize 同样使用字节。线上 remaining_timeout 使用毫秒，由协议适配器从本地
-绝对期限计算；公共调用不保存逐次时长。v13 的 definition.limits 继续映射发布部署上限，
+绝对期限计算；公共调用不保存逐次时长。v14 的 definition.limits 继续映射发布部署上限，
 enabled_operations 映射完整启用项的名称和实际字节预算，max_running 映射实例实际活动容量。
 解码在协议边界一次关联完整发布合同，随后业务直接消费完整启用项。
 
 所有值仍属于单一 dcp_execution_contract 目标，不依赖 payload、transport 或宿主实现。
-公共 Proto 在 protocol 按登记、任务执行、生命周期和子调用独立生成 RPC v13；Codec 属于 transport，生成头不传播到插件作者接口。
+公共 Proto 在 protocol 按登记、任务执行、生命周期和子调用独立生成 RPC v14；Codec 属于 transport，生成头不传播到插件作者接口。
 不新增可安装 C++ SDK，不保留旧头文件或兼容别名。
 
 ExecutionFailure::Create 与 ConfirmNotStarted 集中维护失败码/执行事实的构造和冲突规则；
@@ -79,9 +79,7 @@ ExecutionOutcome、TaskReport、transport 的 TaskOutcome 和 framework 的 Exec
 
 合同与注册拆分为各自头和实现，调用和状态只有声明/值内联。唯一实现目标仍为 dcp_execution_contract，
 ExecutionCall 只依赖 PluginContract；ExecutionState 复用 ExecutionOutcome 的 ExecutionCode。
-没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。保留六个公共 Proto 文件，包与服务统一为 v13。
+没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。保留六个公共 Proto 文件，包与服务统一为 v14。
 
-ExecutionActivityRequest 将准确任务引用与非零递增序号关联，ExecutionActivityState 表达等待、取得或释放的许可事实。
-ExecutionActivityResult 只包含许可状态或 ExecutionActivityError；后者组合 ExecutionFailure 与说明，
-不接受拥有业务成功正文的 ExecutionOutcome。协议适配仍读写现有 ExecutionError，完整保留错误元数据。
-许可申请、查询和释放属于任务控制合同；单次执行权、活动许可和真实退出分别确认，不使用许可状态推断业务终态。
+计算活动额度属于插件本地运行时，不进入公共业务值或 RPC 合同。单次执行权、业务结果和真实退出
+分别确认；广告 max_running 描述实例容量，Platform 不据此授予计算槽位。

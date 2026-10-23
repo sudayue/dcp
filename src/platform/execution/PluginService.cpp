@@ -144,11 +144,6 @@ std::size_t PluginService::PluginCount()
     return m_directory.Count();
 }
 
-std::optional<std::size_t> PluginService::ActivityLimit(const node_execution::RuntimeToken& token) const
-{
-    return m_directory.ActivityLimit(token);
-}
-
 std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> PluginService::InstanceAdvertisements()
 {
     return m_directory.CaptureAdvertisements();

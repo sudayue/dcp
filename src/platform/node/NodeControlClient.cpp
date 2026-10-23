@@ -13,11 +13,12 @@
 #include <google/protobuf/wire_format_lite.h>
 
 #include "NodeReportLimits.h"
+#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/memory/MemoryBudget.h"
 #include "infra/net/Endpoint.h"
-#include "node_control_v13.pb.h"
+#include "node_control.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -51,7 +52,7 @@ struct NodeControlClient::Impl
         if (channel.Init(options.controlEndpoint.c_str(), &channelOptions) != 0) {
             return false;
         }
-        stub = std::make_unique<node::v13::NodeControlService_Stub>(&channel);
+        stub = std::make_unique<rpc::node::NodeControlService_Stub>(&channel);
         return true;
     }
 
@@ -60,12 +61,12 @@ struct NodeControlClient::Impl
         if (!InitChannel()) {
             return std::nullopt;
         }
-        node::v13::RegisterWorkerRequest request;
+        rpc::node::RegisterWorkerRequest request;
 
         request.set_endpoint(identity.endpoint);
         request.set_instance_id(identity.instanceId);
         request.set_capacity(capacity);
-        node::v13::RegisterWorkerResponse response;
+        rpc::node::RegisterWorkerResponse response;
         brpc::Controller controller;
         stub->RegisterWorker(&controller, &request, &response, nullptr);
         if (controller.Failed() || !response.success()) {
@@ -77,11 +78,11 @@ struct NodeControlClient::Impl
 
     bool Heartbeat(const NodeSessionIdentity& identity)
     {
-        node::v13::WorkerHeartbeatRequest request;
+        rpc::node::WorkerHeartbeatRequest request;
 
         request.set_endpoint(identity.endpoint);
         request.set_instance_id(identity.instanceId);
-        node::v13::WorkerHeartbeatResponse response;
+        rpc::node::WorkerHeartbeatResponse response;
         brpc::Controller controller;
         stub->WorkerHeartbeat(&controller, &request, &response, nullptr);
         return !controller.Failed() && response.registered();
@@ -104,15 +105,15 @@ struct NodeControlClient::Impl
             encodingMemory = std::move(*acquired);
         }
         using WireFormat = google::protobuf::internal::WireFormatLite;
-        using Chunk = node::v13::ReportPluginsChunkRequest;
+        using Chunk = rpc::node::ReportPluginsChunkRequest;
         const auto pluginTagBytes = WireFormat::TagSize(Chunk::kPluginsFieldNumber, WireFormat::TYPE_MESSAGE);
         const auto finishBytes =
             WireFormat::TagSize(Chunk::kFinishFieldNumber, WireFormat::TYPE_BOOL) + WireFormat::kBoolSize;
-        common::v13::PluginInstanceAdvertisement pending;
+        rpc::common::PluginInstanceAdvertisement pending;
         std::optional<std::size_t> pendingSize;
         std::size_t offset = 0;
         do {
-            node::v13::ReportPluginsChunkRequest request;
+            rpc::node::ReportPluginsChunkRequest request;
             request.set_endpoint(report.session.endpoint);
             request.set_instance_id(report.session.instanceId);
             request.set_report_sequence(report.reportSequence);
@@ -125,7 +126,7 @@ struct NodeControlClient::Impl
                 }
                 const auto index = offset + static_cast<std::size_t>(request.plugins_size());
                 if (!pendingSize) {
-                    protocol::v13::WriteInstanceAdvertisement(report.instances[index], &pending);
+                    protocol::WriteInstanceAdvertisement(report.instances[index], &pending);
                     pendingSize = pluginTagBytes + WireFormat::MessageSize(pending);
                 }
                 // 由 protobuf 计算单项 tag、长度前缀和正文；末项另计 finish，不重复扫描已加入前缀。
@@ -148,7 +149,7 @@ struct NodeControlClient::Impl
             if (remaining.count() <= 0 || request.ByteSizeLong() > kNodeReportChunkBytes) {
                 return false;
             }
-            node::v13::ReportPluginsChunkResponse response;
+            rpc::node::ReportPluginsChunkResponse response;
             brpc::Controller controller;
             controller.set_timeout_ms(static_cast<int>(remaining.count()));
             stub->ReportPluginsChunk(&controller, &request, &response, nullptr);
@@ -163,7 +164,7 @@ struct NodeControlClient::Impl
 
     NodeControlClientOptions options;
     brpc::Channel channel;
-    std::unique_ptr<node::v13::NodeControlService_Stub> stub;
+    std::unique_ptr<rpc::node::NodeControlService_Stub> stub;
 };
 
 NodeControlClient::NodeControlClient(NodeControlClientOptions options)

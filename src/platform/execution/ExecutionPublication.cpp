@@ -12,6 +12,7 @@
 #include <brpc/controller.h>
 
 #include "ExecutionTransportFailure.h"
+#include "dcp/ProtocolNamespaces.h"
 #include "task_execution.pb.h"
 #include "transport/ExecutionCodec.h"
 
@@ -151,11 +152,11 @@ std::variant<TaskStreamContract, TaskReport> ExecutionPublication::OpenTask(
     if (!deliveryStarted) {
         return reject(ExecutionCode::kNotDispatched, "任务已取消、关闭或已交付");
     }
-    task::v13::TaskAssignment request;
-    protocol::v13::WriteAssignment(task->Metadata(), task->Deadline(), &request);
-    task::v13::BoundTaskResponse response;
+    rpc::task::TaskAssignment request;
+    protocol::WriteAssignment(task->Metadata(), task->Deadline(), &request);
+    rpc::task::BoundTaskResponse response;
     channel->CallMethod(
-        task::v13::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), &controller, &request,
+        rpc::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), &controller, &request,
         &response, nullptr
     );
     // 上游握手尚未开放正文，插件不能取得完整输入或执行权，失败具有未启动证明。
@@ -168,7 +169,7 @@ std::variant<TaskStreamContract, TaskReport> ExecutionPublication::OpenTask(
     if (response.has_error()) {
         execution_contract::ExecutionFailure failure;
         std::string message;
-        if (!protocol::v13::ReadExecutionError(response.error(), failure, message)) {
+        if (!protocol::ReadExecutionError(response.error(), failure, message)) {
             return reject(ExecutionCode::kTransportFailure, "插件任务握手错误非法");
         }
         return TaskReport{std::move(failure), std::move(message)};
@@ -238,7 +239,7 @@ void ExecutionPublication::ExecuteLocal(
     }
     execution.deadline = task->Deadline();
     auto session = streams.Invoke(
-        std::move(channel), *task::v13::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
+        std::move(channel), *rpc::task::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
         std::move(execution), task->Contract(), std::move(callbacks)
     );
     if (session) {

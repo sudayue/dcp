@@ -26,6 +26,7 @@
 
 #include "../PluginTestFixture.h"
 #include "contracts/PluginContract.h"
+#include "dcp/ProtocolNamespaces.h"
 #include "plugin_registration_service.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/ExecutionFixture.h"
@@ -504,12 +505,12 @@ TEST(PluginHostLifecycleTest, ConcurrentStartSharesOneLoadAndStopIsIdempotent)
 
 TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsListeningGeneration)
 {
-    class RegistrationGate final : public node::v13::PluginRegistrationService
+    class RegistrationGate final : public rpc::node::PluginRegistrationService
     {
     public:
         void RegisterPlugin(
-            google::protobuf::RpcController*, const common::v13::PluginInstanceAdvertisement*,
-            common::v13::RegisterPluginResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const rpc::common::PluginInstanceAdvertisement*,
+            rpc::common::RegisterPluginResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
@@ -517,8 +518,8 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             response->set_success(true);
         }
         void PluginHeartbeat(
-            google::protobuf::RpcController*, const common::v13::PluginHeartbeatRequest*,
-            common::v13::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const rpc::common::PluginHeartbeatRequest*,
+            rpc::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
@@ -560,11 +561,11 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             EXPECT_EQ(channel.Init(options.listenEndpoint.c_str(), nullptr), 0);
             brpc::Controller controller;
             controller.set_timeout_ms(500);
-            execution::v13::ExecutionControlService_Stub stub(&channel);
-            execution::v13::QueryExecutionStateRequest request;
+            rpc::execution::ExecutionControlService_Stub stub(&channel);
+            rpc::execution::QueryExecutionStateRequest request;
             request.set_task_id(GenerateUuidV4());
             request.set_expected_instance_id(status ? status->instanceId : std::string{});
-            execution::v13::ExecutionStateResponse response;
+            rpc::execution::ExecutionStateResponse response;
             stub.QueryExecutionState(&controller, &request, &response, nullptr);
             EXPECT_FALSE(controller.Failed());
             EXPECT_TRUE(response.has_unknown());
@@ -797,10 +798,10 @@ TEST(PluginHostLifecycleTest, ThrowingInitializationDrainsAndCleanRetryCreatesNe
 }
 
 /** @brief 保留正式根交付替身，子操作通过真实流返回超过父预算的独立结果。 */
-class LargeChildResultService final : public task::v13::PluginTaskService,
-                                      public node::v13::PluginRegistrationService,
-                                      public execution::v13::ExecutionReportService,
-                                      public workflow::v13::WorkflowService
+class LargeChildResultService final : public rpc::task::PluginTaskService,
+                                      public rpc::node::PluginRegistrationService,
+                                      public rpc::execution::ExecutionReportService,
+                                      public rpc::workflow::WorkflowService
 {
 public:
     LargeChildResultService(test::DirectDeliveryNode& node, TaskStream& streams, std::string bytes)
@@ -811,78 +812,57 @@ public:
     {
     }
     void RegisterPlugin(
-        google::protobuf::RpcController* controller, const common::v13::PluginInstanceAdvertisement* request,
-        common::v13::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const rpc::common::PluginInstanceAdvertisement* request,
+        rpc::common::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.RegisterPlugin(controller, request, response, done);
     }
     void PluginHeartbeat(
-        google::protobuf::RpcController* controller, const common::v13::PluginHeartbeatRequest* request,
-        common::v13::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const rpc::common::PluginHeartbeatRequest* request,
+        rpc::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.PluginHeartbeat(controller, request, response, done);
     }
     void ClaimExecution(
-        google::protobuf::RpcController* controller, const task::v13::TaskReference* request,
-        task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const rpc::task::TaskReference* request,
+        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.ClaimExecution(controller, request, response, done);
     }
     void QueryTaskDelivery(
-        google::protobuf::RpcController* controller, const task::v13::QueryTaskDeliveryRequest* request,
-        task::v13::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const rpc::task::QueryTaskDeliveryRequest* request,
+        rpc::task::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.QueryTaskDelivery(controller, request, response, done);
     }
-    void AcquireExecutionActivity(
-        google::protobuf::RpcController* controller, const task::v13::ExecutionActivityRequest* request,
-        task::v13::ExecutionActivityResponse* response, google::protobuf::Closure* done
-    ) override
-    {
-        m_node.AcquireExecutionActivity(controller, request, response, done);
-    }
-    void QueryExecutionActivity(
-        google::protobuf::RpcController* controller, const task::v13::ExecutionActivityRequest* request,
-        task::v13::ExecutionActivityResponse* response, google::protobuf::Closure* done
-    ) override
-    {
-        m_node.QueryExecutionActivity(controller, request, response, done);
-    }
-    void ReleaseExecutionActivity(
-        google::protobuf::RpcController* controller, const task::v13::ExecutionActivityRequest* request,
-        task::v13::ExecutionActivityResponse* response, google::protobuf::Closure* done
-    ) override
-    {
-        m_node.ReleaseExecutionActivity(controller, request, response, done);
-    }
     void ReportTaskResult(
-        google::protobuf::RpcController* controller, const task::v13::ReportTaskResultRequest* request,
-        execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const rpc::task::ReportTaskResultRequest* request,
+        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.ReportTaskResult(controller, request, response, done);
     }
     void ReportExecutionState(
-        google::protobuf::RpcController* controller, const execution::v13::ExecutionStateReport* request,
-        execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const rpc::execution::ExecutionStateReport* request,
+        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.ReportExecutionState(controller, request, response, done);
     }
     void CancelChild(
-        google::protobuf::RpcController* controller, const workflow::v13::CancelChildRequest* request,
-        execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const rpc::workflow::CancelChildRequest* request,
+        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_node.CancelChild(controller, request, response, done);
     }
     void InvokeChildStream(
-        google::protobuf::RpcController* raw, const workflow::v13::ChildTaskHeader* request,
-        workflow::v13::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const rpc::workflow::ChildTaskHeader* request,
+        rpc::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -919,8 +899,8 @@ public:
         selected->mutable_target()->set_plugin_id(contract.selection.release.pluginId);
         selected->mutable_target()->set_exact_version(contract.selection.release.version);
         selected->mutable_target()->set_operation(contract.selection.operation);
-        selected->set_input_encoding(execution::v13::PROTOBUF);
-        selected->set_output_encoding(execution::v13::PROTOBUF);
+        selected->set_input_encoding(rpc::execution::PROTOBUF);
+        selected->set_output_encoding(rpc::execution::PROTOBUF);
         selected->set_plugin_instance_id(m_childInstance);
         selected->set_remaining_timeout(request->remaining_timeout());
         selected->set_max_result_size(m_bytes.size());
@@ -970,20 +950,20 @@ TEST(PluginHostLifecycleTest, SharedCacheAcceptsChildResultLargerThanParentOpera
     LargeChildResultService service(node, *streams, childBytes);
     brpc::Server proxy;
     ASSERT_EQ(
-        proxy.AddService(static_cast<task::v13::PluginTaskService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE), 0
+        proxy.AddService(static_cast<rpc::task::PluginTaskService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE), 0
     );
     ASSERT_EQ(
-        proxy.AddService(static_cast<node::v13::PluginRegistrationService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE),
+        proxy.AddService(static_cast<rpc::node::PluginRegistrationService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE),
         0
     );
     ASSERT_EQ(
         proxy.AddService(
-            static_cast<execution::v13::ExecutionReportService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE
+            static_cast<rpc::execution::ExecutionReportService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE
         ),
         0
     );
     ASSERT_EQ(
-        proxy.AddService(static_cast<workflow::v13::WorkflowService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE), 0
+        proxy.AddService(static_cast<rpc::workflow::WorkflowService*>(&service), brpc::SERVER_DOESNT_OWN_SERVICE), 0
     );
     ASSERT_EQ(proxy.Start("127.0.0.1:0", nullptr), 0);
     auto options = Options();

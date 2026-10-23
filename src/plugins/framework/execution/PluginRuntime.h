@@ -33,9 +33,6 @@ struct PluginRuntimeOptions
         authorize;
     /// 出站子调用和退出报告端口；捕获须覆盖运行时及报告真实尾部。
     decltype(ChildCallOptions::invokeTask) invokeTask;
-    decltype(ExecutionRuntimeOptions::acquireActivity) acquireActivity;
-    decltype(ExecutionRuntimeOptions::queryActivity) queryActivity;
-    decltype(ExecutionRuntimeOptions::releaseActivity) releaseActivity;
     std::function<bool(execution_contract::ExecutionState, const std::string&)> reportExit;
     std::shared_ptr<PluginShutdown> shutdown;
     std::shared_ptr<storage::FileStore> files;

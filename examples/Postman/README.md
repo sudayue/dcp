@@ -89,7 +89,7 @@ bash install.sh --prefix "$DCP_INSTALL_PARENT" --service-manager manual \
 "$DCP_INSTALL_ROOT/bin/dcpctl" plugin list
 ```
 
-预期角色为 `combined`，Platform 与 `acoustic_node01` 的实际运行状态为就绪，HTTP 地址为 `http://127.0.0.1:8710`。
+预期角色为 `combined`，Platform 与 `acoustic` 的实际运行状态为就绪，HTTP 地址为 `http://127.0.0.1:8710`。
 Model 组件已安装但默认待导入；没有实际模型和实例配置时不会启动空 Model 实例。
 manual 模式不配置系统服务或开机启动。
 
@@ -127,9 +127,9 @@ Content-Type: application/json
 
 请求正文已内嵌 [Request.json](../FastAcoustic/Request.json) 的完整物理 JSON，无需上传文件，也不需要额外鉴权或业务请求头。
 北向请求正文统一最多 4 MiB（4,194,304 字节），按实际编码后的字节数计算；分块上传同样累计检查，结果大小另有限制。
-默认请求为 3 × 5 接收网格、单求解线程。可以在 Body 中修改物理输入；成功断言从当前请求读取两个接收网格，
+默认请求为 3 × 5 接收网格，不指定求解线程。可以在 Body 中修改物理输入；成功断言从当前请求读取两个接收网格，
 支持数量对象和坐标数组，而非只接受固定样例维度。修改必须保持物理输入与求解容量合法。
-请求 NumThreads 仍由服务端按实例和运行配额限幅，实际线程数只在服务端日志中记录。
+任务根据物理参数自动拆分工作块，由 max_running 决定的共享池执行；旧 NumThreads 兼容忽略，工作并行度只在服务端日志中记录。
 
 **一次 POST 同步返回完整结果**，成功应为 HTTP `200`、`Content-Type: application/octet-stream`，
 并包含精确的 `Content-Length`；正文是 BTL1 二进制场，默认样例为 **132 字节**（12 字节头 + 15 个双精度数）。

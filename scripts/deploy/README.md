@@ -50,14 +50,14 @@ dcpctl watchdog status
 dcpctl role show
 dcpctl status all --format=json
 /opt/dcp/tools/sqlite3 -readonly /opt/dcp/db/plugin.db '.tables'
-dcpctl plugin disable acoustic_node01
+dcpctl plugin disable acoustic
 dcpctl plugin uninstall acoustic
 dcpctl plugin install acoustic --source /path/to/full-package
-dcpctl plugin enable acoustic_node01
+dcpctl plugin enable acoustic
 ~~~
 
 首次默认安装要求 root，创建并开机启用唯一 `dcp-watchdog.service`，安装完成立即启动。首次安装全部组件，
-默认 combined，生成并启用 acoustic_node01。Model 宿主已安装时仍需导入实际模型，不启动空实例。
+默认 combined，生成并启用 acoustic。Model 宿主已安装时仍需导入实际模型，不启动空实例。
 root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
 `--command-dir <目录>` 可指定入口目录。已有其他程序或指向其他安装根的入口会触发冲突错误，升级沿用已有入口。
 `dcpctl` 解析自身软链接以定位安装根；入口目录位于 PATH 时可直接运行命令。
@@ -69,7 +69,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 只改变当前运行状态。control 不运行本机插件，但保留启用偏好。插件类型由实际程序可见；
 运维实例名在安装根内全局唯一，不参与业务路由。
 源码 `config/plugins/acoustic/example.yaml` 和包内 `plugins/acoustic/conf/example.yaml` 仅为声学模板，
-不计入实例；声学实例文件使用 `acoustic_node01.yaml` 等唯一名称。已有 `plugin.yaml` 仍按旧模板兼容处理。
+不计入实例；声学实例文件使用 `acoustic.yaml` 等唯一名称。已有 `plugin.yaml` 仍按旧模板兼容处理。
 Model 不使用实例 YAML，已导入目录名就是运行实例名。
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
@@ -161,7 +161,7 @@ sudo dcpctl start --format json
 
 ~~~text
 实例名           组件      插件 ID              启用  状态       PID
-acoustic_node01  acoustic  dcp.acoustic         否    已停止       -
+acoustic  acoustic  dcp.acoustic         否    已停止       -
 model_node       model     model.propogation.1  是    就绪    311538
 model_node02     model     model.propogation.1  是    就绪    311575
 ~~~
@@ -321,8 +321,8 @@ python3 test/scripts/test_watchdog_systemd.py --build-image \
 ~~~
 
 插件实例使用 `platform_endpoint` 连接节点。FastAcoustic 在代码中
-固定公开 `calculate` 和单求解并发，输入为已准备物理 JSON，不配置环境数据集。
-它的实例 YAML 显式配置 H/M、实例名、三个 endpoint、身份库、求解线程、载荷/日志/快照路径，快照路径使用
+固定公开 `calculate`，默认 max_running=8，在一个进程中共享 8 个求解线程，输入为已准备物理 JSON，不配置环境数据集。
+它的实例 YAML 显式配置 H/M、实例名、三个 endpoint、身份库、max_running、载荷/日志/快照路径，快照路径使用
 `snapshot_directory`；内部额度和期限由代码维护。
 公共路径相对安装根；快照目录按实例配置与启动工作目录解析，默认值见声学插件 README。
 
@@ -334,7 +334,7 @@ Platform 实例 YAML 配置 platform.resources 下的 H/M、角色、地址、�
 正常启动由看门狗传入 endpoint、instance_name、payload_directory、log_file；开发启动器和容器入口透传同一组参数。
 Model 另传 --memory_max_bytes、--managed_memory_bytes、--working_memory_bytes。所有实例要求 0<M<H；
 W 只计工作区，输入与结果峰值另计；预算必须能兑现至少一个声明支持的任务。M 的统计不等于 RSS。
-模板显式选择 Platform H=2 GiB/M=1 GiB、声学 H=1 GiB/M=512 MiB，导入示例选择 Model H=2 GiB/M=1 GiB/W=256 MiB；
+模板显式选择 Platform H=2 GiB/M=1 GiB、声学 H=4 GiB/M=3 GiB，导入示例选择 Model H=2 GiB/M=1 GiB/W=256 MiB；
 这些是部署 profile 中明确填写的值，运行代码不为缺失配置补默认额度。
 原生 verify/run 入口也核对内核实际边界，不能通过裸启动绕过；源码 run.sh 与容器入口复用 resource_control.py，
 需要 DCP_CGROUP_ROOT 提供可写委派根。前台启动器统一调用原生 --describe_config 获取资源描述，不解析 native flags。

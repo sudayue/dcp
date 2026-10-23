@@ -15,36 +15,6 @@
 #include "ExecutionOutcome.h"
 
 namespace dcp::execution_contract {
-/** @brief 同一准确任务的一次活动许可；与执行权和实际退出分别表达。 */
-enum class ExecutionActivityPhase
-{
-    kWaiting,
-    kAcquired,
-    kReleased,
-};
-
-struct ExecutionActivityRequest
-{
-    ExecutionReference execution;
-    std::uint64_t sequence = 0;
-};
-
-struct ExecutionActivityState
-{
-    std::uint64_t sequence = 0;
-    ExecutionActivityPhase phase = ExecutionActivityPhase::kWaiting;
-};
-
-/** @brief 活动许可错误只携带失败事实与说明，不拥有业务成功正文。 */
-struct ExecutionActivityError
-{
-    ExecutionFailure failure;
-    std::string message;
-};
-
-/** @brief 返回许可事实或活动许可错误；两者均不表示业务完成或真实退出。 */
-using ExecutionActivityResult = std::variant<ExecutionActivityState, ExecutionActivityError>;
-
 /** @brief Returned只证明业务返回，Drained另证明请求和完成捕获已销毁。 */
 enum class ExecutionPhase
 {

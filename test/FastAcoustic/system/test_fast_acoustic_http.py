@@ -5,7 +5,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import copy
-import hashlib
 from http.client import HTTPConnection
 import json
 import math
@@ -24,7 +23,8 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "test/support"))
-from cgroup_process import ProcessBoundaries, kTestLimits, run_bounded
+from cgroup_process import ProcessBoundaries, run_bounded
+kTestLimits = {"memory_max_bytes": 4 * 1024 * 1024 * 1024, "managed_memory_bytes": 3 * 1024 * 1024 * 1024}
 OPERATION = "calculate"
 CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -52,8 +52,9 @@ def ports(count):
 
 def checked(arguments, directory, timeout=20):
     execute = run_bounded if "--verify" in arguments else subprocess.run
+    resource_options = {"limits": kTestLimits} if execute == run_bounded else {}
     result = execute(list(map(str, arguments)), cwd=directory, capture_output=True,
-                            text=True, timeout=timeout, check=False)
+                            text=True, timeout=timeout, check=False, **resource_options)
     assert result.returncode == 0, (arguments, result.stdout, result.stderr)
     return result.stdout
 
@@ -69,6 +70,14 @@ def decode_field(body):
     return {"NRz": nrz, "NRr": nrr, "TLout": values}
 
 
+def assert_same_field(actual_bytes, expected_bytes):
+    """共享池并行累加沿用原核 1e-3 dB 容差，线上头和完整场布局仍严格检查。"""
+    actual, expected = decode_field(actual_bytes), decode_field(expected_bytes)
+    assert actual_bytes[:12] == expected_bytes[:12]
+    assert len(actual["TLout"]) == len(expected["TLout"])
+    assert all(abs(a - b) <= 1e-3 for a, b in zip(actual["TLout"], expected["TLout"]))
+
+
 def check_configuration(plugin, directory, config):
     """通过正式入口验证部署配置；内部固定策略不通过测试接口覆盖。"""
     path = directory / "configuration.json"
@@ -77,13 +86,16 @@ def check_configuration(plugin, directory, config):
         "max_live_sessions", "max_retained_input_size", "max_call_input_size", "max_call_window",
         "max_payload_cache_size", "solver_work_size", "heartbeat_interval", "registration_retry_backoff",
         "registration_timeout", "execution_timeout", "shutdown_timeout", "snapshot", "datasets",
-        "case_timeout", "calculation_result_memory_size", "solver_thread")}
+        "case_timeout", "calculation_result_memory_size", "solver_thread", "solver_threads")}
     path.write_text(json.dumps({**config, **ignored}), encoding="utf-8")
     description = json.loads(checked([plugin, f"--config={path}", "--describe_config"], directory))
     assert description["enabled_operations"] == [OPERATION]
     assert description["plugin_id"] == "dcp.acoustic" and description["shutdown_timeout"] == 5000
-    path.write_text(json.dumps({**config, "solver_threads": 8}), encoding="utf-8")
-    checked([plugin, f"--config={path}", "--describe_config"], directory)
+    assert description["max_running"] == 8
+    for concurrency in (1, 2, 8):
+        path.write_text(json.dumps({**config, "max_running": concurrency}), encoding="utf-8")
+        actual = json.loads(checked([plugin, f"--config={path}", "--describe_config"], directory))
+        assert actual["max_running"] == concurrency
     for arguments in (("--plugin_db=other.db",), ("--plugin_db=",), ("--inspect",),
                       ("--describe_config", "--inspect"), ("--describe_config", "--verify"),
                       ("--inspect", "--verify")):
@@ -100,12 +112,9 @@ def check_configuration(plugin, directory, config):
         result = subprocess.run([str(plugin), *arguments], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and "config" in result.stderr, result
-    for override, message in (({"solver_threads": 0}, "solver_threads"),
-                              ({"solver_threads": 9}, "solver_threads"),
-                              ({"snapshot_directory": ""}, "snapshot_directory"),
-                              ({"max_running": 2}, "不接受实例覆盖"),
-                              ({"max_running": 0}, "不接受实例覆盖"),
-                              ({"max_running": None}, "不接受实例覆盖"),
+    for override, message in (({"snapshot_directory": ""}, "snapshot_directory"),
+                              ({"max_running": 0}, "max_running"),
+                              ({"max_running": 9}, "max_running"),
                               ({"enabled_operations": [OPERATION]}, "不接受实例覆盖")):
         path.write_text(json.dumps({**config, **override}), encoding="utf-8")
         result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
@@ -131,7 +140,7 @@ def run(args):
     source = args.request.resolve()
     raw_input = source.read_bytes()
     physical = json.loads(raw_input)
-    assert physical["NumThreads"] == 1, "跨实例精确比较使用单线程固定参考"
+    assert physical["NumThreads"] == 1, "保留单线程原核参考，服务端独立选择并行度"
     processes, logs, plugin_work = [], [], []
     snapshot_directories = {}
     with tempfile.TemporaryDirectory(prefix=f"dcp-prepared-http-{args.topology}-") as directory:
@@ -182,12 +191,11 @@ def run(args):
                 description = json.loads(checked([plugin, f"--config={path}", "--describe_config"], work))
                 assert description["enabled_operations"] == [OPERATION]
                 plugin_work.append(work)
-                identity = (config["instance_name"] + config["listen_endpoint"]).encode()
-                default = work / "plugins/acoustic/data/input_snapshots" / hashlib.sha256(identity).hexdigest()
+                default = work / "plugins/acoustic/data/acoustic/input_snapshots"
                 snapshot_directories[work] = Path(config.get("snapshot_directory", default))
             log = (work / "process.log").open("w+")
             logs.append(log)
-            process = subprocess.Popen(boundaries.command([str(executable), f"--config={path}"]),
+            process = subprocess.Popen(boundaries.command([str(executable), f"--config={path}"], kTestLimits),
                                        cwd=work, stdout=log, stderr=log)
             processes.append(process)
 
@@ -200,7 +208,6 @@ def run(args):
             work = root / name
             config = {**kTestLimits, "plugin_db": str(database), "listen_endpoint": endpoint, "advertise_endpoint": endpoint,
                 "platform_endpoint": node, "instance_name": "same-name" if args.topology == "multi_node" else name,
-                "solver_threads": 2 if args.topology == "combined" else 1,
                 "log_file": str(work / "acoustic.log")}
             if args.topology == "control_execution":
                 config["snapshot_directory"] = str(work / "snapshots")
@@ -276,7 +283,7 @@ def run(args):
             baseline_log_positions = plugin_log_positions()
             _, baseline_bytes = solve(raw_input)
             baseline_field = decode_field(baseline_bytes)
-            wait(lambda: "requested_threads=1 actual_threads=1" in plugin_logs_after(baseline_log_positions))
+            wait(lambda: "actual_threads=3" in plugin_logs_after(baseline_log_positions))
             # 一个真实 TCP socket 上混合探针、目录和重复声学求解；不允许重连掩盖断连。
             with closing(HTTPConnection("127.0.0.1", http, timeout=5)) as persistent:
                 persistent.connect()
@@ -293,23 +300,23 @@ def run(args):
                         assert response.status == 200 and not response.will_close
                         assert persistent.sock is original_socket, "串行请求必须复用原始 TCP 连接"
                         if path == CALCULATE_PATH:
-                            assert payload == baseline_bytes
+                            assert_same_field(payload, baseline_bytes)
                             decode_field(payload)
 
             assert baseline_field["NRz"] == physical["RecvDepth"]["NRz"]
             assert baseline_field["NRr"] == physical["RecvRange"]["NRr"]
             if args.topology == "combined":
-                threaded = dict(physical, NumThreads=8)
+                threaded = dict(physical, NumThreads="旧字段不参与资源选择")
                 threaded_log_positions = plugin_log_positions()
                 decode_field(solve(json.dumps(threaded).encode())[1])
-                wait(lambda: "requested_threads=8 actual_threads=2" in plugin_logs_after(threaded_log_positions))
+                wait(lambda: "actual_threads=3" in plugin_logs_after(threaded_log_positions))
             if args.topology == "multi_node":
-                assert len({path.name for path in snapshot_directories.values()}) == len(nodes), \
-                    "相同展示名的不同 endpoint 必须派生不同快照子目录"
+                assert len({path.resolve() for path in snapshot_directories.values()}) == len(nodes), \
+                    "不同进程工作目录必须隔离快照路径"
             if args.reference:
                 reference_path = root / "reference.btl"
                 checked([args.reference.resolve(), source, reference_path], root)
-                assert reference_path.read_bytes() == baseline_bytes, "HTTP 完整场与本地受控原核不一致"
+                assert_same_field(baseline_bytes, reference_path.read_bytes())
             memory_samples = []
             with ThreadPoolExecutor(max_workers=4) as pool:
                 pending = [pool.submit(solve, raw_input) for _ in range(4)]
@@ -327,7 +334,8 @@ def run(args):
                         break
                     time.sleep(.01)
                 repeated = [future.result() for future in pending]
-            assert all(item[1] == baseline_bytes for item in repeated), "重复或跨实例字段串用"
+            for item in repeated:
+                assert_same_field(item[1], baseline_bytes)
             if args.topology == "multi_node":
                 # 业务响应只包含结果；各正式进程的执行日志证明两节点都实际参与求解。
                 wait(lambda: all((work / "acoustic.log").exists() and
@@ -341,7 +349,7 @@ def run(args):
             consumed = json.loads(checked([sys.executable, "-I", "-S", consumer,
                 "--endpoint", base, "--input", input_file,
                 "--output", output_file, "--timeout-ms", "10000"], root))
-            assert output_file.read_bytes() == baseline_bytes
+            assert_same_field(output_file.read_bytes(), baseline_bytes)
             assert consumed["NRz"] == baseline_field["NRz"] and consumed["NRr"] == baseline_field["NRr"]
             for name in ("input_read_ms", "call_ms", "decode_ms", "total_ms"):
                 assert math.isfinite(consumed[name]) and consumed[name] >= 0
@@ -382,18 +390,18 @@ def run(args):
                 long_connection.shutdown(socket.SHUT_RDWR)
             finally:
                 long_connection.close()
-            assert solve(raw_input)[1] == baseline_bytes, "断连取消后求解池必须可继续使用"
+            assert_same_field(solve(raw_input)[1], baseline_bytes)
             if args.check_timing:
                 expected_failure(long_body, 504, "timeout")
-                assert solve(raw_input)[1] == baseline_bytes, "期限后求解池必须可继续使用"
+                assert_same_field(solve(raw_input)[1], baseline_bytes)
             # 每次响应必须读到完整 BTL1 尾部，重复求解验证前次发送与内部读取权已可释放。
-            assert solve(raw_input)[1] == baseline_bytes
+            assert_same_field(solve(raw_input)[1], baseline_bytes)
             snapshot = wait(lambda: next((path for work in plugin_work
                 for path in snapshot_directory(work).glob("input-*.json") if path.read_bytes() == raw_input), None))
             assert snapshot.read_bytes() == raw_input, "异步快照必须保存原始 JSON 正文"
             assert all(name in plugin_logs() for name in (
                 "request_id=", "input_parse_ms=", "solve_ms=", "result_encode_ms=", "total_ms=", "input_bytes=",
-                "result_bytes=", "requested_threads=", "actual_threads="
+                "result_bytes=", "actual_threads="
             ))
             # 所有路径属于本测试临时目录；阻断调试写入后计算仍使用收到的内存正文。
             for work in plugin_work:
@@ -401,7 +409,7 @@ def run(args):
                 if snapshots.exists():
                     snapshots.rename(work / "snapshot-archive")
                 snapshots.write_text("模拟调试目录不可写", encoding="utf-8")
-            assert solve(raw_input)[1] == baseline_bytes
+            assert_same_field(solve(raw_input)[1], baseline_bytes)
             wait(lambda: "异步正文快照写入失败" in plugin_logs())
             print(json.dumps({"topology": args.topology, "instances": len(nodes), "NRz": baseline_field["NRz"],
                               "NRr": baseline_field["NRr"], "result_bytes": len(baseline_bytes),

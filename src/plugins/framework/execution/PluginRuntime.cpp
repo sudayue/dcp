@@ -162,9 +162,6 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
     if (execution.operations.empty()) {
         throw std::invalid_argument("插件至少启用一个操作");
     }
-    if (!m_options.acquireActivity || !m_options.queryActivity || !m_options.releaseActivity) {
-        throw std::invalid_argument("统一执行入口必须装配节点活动许可端口");
-    }
     m_executions->SetExitReporter(std::move(m_options.reportExit));
     {
         ExecutionRuntimeOptions mechanism;
@@ -184,9 +181,6 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
         mechanism.children.maxCallWindow = execution.maxCallWindow;
         mechanism.children.files = m_options.files;
         mechanism.children.invokeTask = std::move(m_options.invokeTask);
-        mechanism.acquireActivity = m_options.acquireActivity;
-        mechanism.queryActivity = m_options.queryActivity;
-        mechanism.releaseActivity = m_options.releaseActivity;
         m_execution = std::make_unique<ExecutionRuntime>(m_plugin, std::move(mechanism));
     }
 }

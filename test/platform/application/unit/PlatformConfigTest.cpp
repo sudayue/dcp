@@ -90,7 +90,6 @@ TEST_F(PlatformConfigTest, LoadsMinimalConfigForEveryRoleWithFixedPolicies)
         EXPECT_EQ(options.maxPayloadCacheSize, 1024U * 1024 * 1024);
         EXPECT_EQ(options.jobs.resultRetention, std::chrono::hours(1));
         EXPECT_EQ(options.results.maxFileSize, 256U * 1024 * 1024);
-        EXPECT_EQ(options.maxActiveExecutions, 4U);
         EXPECT_EQ(options.dispatch.maxPayloadSize, 4U * 1024 * 1024);
         EXPECT_EQ(options.http.payloadMaxLength, options.dispatch.maxPayloadSize);
         EXPECT_EQ(options.projection.mode, "platform");
@@ -125,7 +124,6 @@ TEST_F(PlatformConfigTest, IgnoresYamlFieldsForCodePolicies)
     EXPECT_EQ(options.nodes.heartbeatTimeout, std::chrono::seconds(15));
     EXPECT_EQ(options.nodes.expirySweepInterval, std::chrono::seconds(1));
     EXPECT_EQ(options.jobs.resultRetention, std::chrono::hours(1));
-    EXPECT_EQ(options.maxActiveExecutions, 4U);
     EXPECT_EQ(options.http.receiveTimeout, std::chrono::seconds(60));
     EXPECT_EQ(options.results.maxFileSize, 256U * 1024 * 1024);
 }

@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include "../PluginTestFixture.h"
+#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/delivery/PluginRuntimeRpc.h"
 #include "plugins/framework/execution/PluginRuntime.h"
@@ -67,7 +68,6 @@ protected:
         auto executor = std::make_unique<GatedExecutor>();
         m_executor = executor.get();
         PluginRuntimeOptions runtime;
-        test_fixture::ConfigureActivity(runtime);
         runtime.configuration.execution = test_fixture::Configuration(m_descriptor);
         runtime.configuration.instanceId = options.instanceId;
         runtime.configuration.instanceName = "echo-test-1";
@@ -99,32 +99,32 @@ protected:
         m_rpc.reset();
         m_runtime.reset();
     }
-    execution::v13::CancelExecutionRequest Control(const std::string& taskId) const
+    rpc::execution::CancelExecutionRequest Control(const std::string& taskId) const
     {
-        execution::v13::CancelExecutionRequest request;
+        rpc::execution::CancelExecutionRequest request;
 
         request.set_task_id(taskId);
         request.set_expected_instance_id(m_runtime->InstanceId());
-        request.set_reason(execution::v13::ExecutionError::CANCELLED);
+        request.set_reason(rpc::execution::ExecutionError::CANCELLED);
         return request;
     }
-    execution::v13::ExecutionStateResponse Query(const execution::v13::CancelExecutionRequest& request)
+    rpc::execution::ExecutionStateResponse Query(const rpc::execution::CancelExecutionRequest& request)
     {
-        execution::v13::QueryExecutionStateRequest query;
+        rpc::execution::QueryExecutionStateRequest query;
         query.set_task_id(request.task_id());
         query.set_expected_instance_id(request.expected_instance_id());
-        execution::v13::ExecutionStateResponse response;
+        rpc::execution::ExecutionStateResponse response;
         brpc::Controller controller;
-        execution::v13::ExecutionControlService_Stub stub(&m_channel);
+        rpc::execution::ExecutionControlService_Stub stub(&m_channel);
         stub.QueryExecutionState(&controller, &query, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         return response;
     }
-    execution::v13::ExecutionControlResponse Cancel(const execution::v13::CancelExecutionRequest& request)
+    rpc::execution::ExecutionControlResponse Cancel(const rpc::execution::CancelExecutionRequest& request)
     {
-        execution::v13::ExecutionControlResponse response;
+        rpc::execution::ExecutionControlResponse response;
         brpc::Controller controller;
-        execution::v13::ExecutionControlService_Stub stub(&m_channel);
+        rpc::execution::ExecutionControlService_Stub stub(&m_channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         return response;
@@ -173,14 +173,14 @@ TEST_F(PluginRuntimeRpcTest, LocalSnapshotAndAdvertisementRemainAvailable)
 
 TEST_F(PluginRuntimeRpcTest, ControlServiceSeparatesQueryAndCancelFromDelivery)
 {
-    const auto* service = execution::v13::ExecutionControlService::descriptor();
+    const auto* service = rpc::execution::ExecutionControlService::descriptor();
     EXPECT_EQ(service->method_count(), 2);
     EXPECT_EQ(service->FindMethodByName("Execute"), nullptr);
     EXPECT_EQ(service->FindMethodByName("ExecuteStream"), nullptr);
     EXPECT_EQ(service->FindMethodByName("Probe"), nullptr);
     EXPECT_NE(service->FindMethodByName("QueryExecutionState"), nullptr);
     EXPECT_NE(service->FindMethodByName("CancelExecution"), nullptr);
-    const auto* delivery = task::v13::PluginExecutionService::descriptor();
+    const auto* delivery = rpc::task::PluginExecutionService::descriptor();
     EXPECT_EQ(delivery->method_count(), 1);
     EXPECT_NE(delivery->FindMethodByName("ExecuteTask"), nullptr);
 }
@@ -189,10 +189,10 @@ TEST_F(PluginRuntimeRpcTest, UnknownInvalidOrStaleTaskCannotChangeCurrentInstanc
 {
     const auto emptyTask = Query(Control(""));
     ASSERT_TRUE(emptyTask.has_error());
-    EXPECT_EQ(emptyTask.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(emptyTask.error().code(), rpc::execution::ExecutionError::INVALID_ARGUMENT);
     auto emptyInstance = Control(GenerateUuidV4());
     emptyInstance.clear_expected_instance_id();
-    EXPECT_EQ(Query(emptyInstance).error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(Query(emptyInstance).error().code(), rpc::execution::ExecutionError::INVALID_ARGUMENT);
     EXPECT_FALSE(Cancel(Control("")).accepted());
     EXPECT_FALSE(Cancel(emptyInstance).accepted());
     for (const auto& taskId : {std::string("非法任务标识"), GenerateUuidV4()}) {
@@ -207,15 +207,15 @@ TEST_F(PluginRuntimeRpcTest, UnknownInvalidOrStaleTaskCannotChangeCurrentInstanc
         control.set_expected_instance_id(instanceId);
         const auto stale = Query(control);
         ASSERT_TRUE(stale.has_error());
-        EXPECT_EQ(stale.error().code(), execution::v13::ExecutionError::INSTANCE_MISMATCH);
-        EXPECT_EQ(stale.error().fact(), execution::v13::ExecutionError::MAY_CONTINUE);
+        EXPECT_EQ(stale.error().code(), rpc::execution::ExecutionError::INSTANCE_MISMATCH);
+        EXPECT_EQ(stale.error().fact(), rpc::execution::ExecutionError::MAY_CONTINUE);
         EXPECT_FALSE(Cancel(control).accepted());
     }
-    execution::v13::ExecutionStateResponse missing;
+    rpc::execution::ExecutionStateResponse missing;
     m_rpc->QueryExecutionState(nullptr, nullptr, &missing, nullptr);
     ASSERT_TRUE(missing.has_error());
-    EXPECT_EQ(missing.error().code(), execution::v13::ExecutionError::INVALID_ARGUMENT);
-    execution::v13::ExecutionControlResponse missingCancel;
+    EXPECT_EQ(missing.error().code(), rpc::execution::ExecutionError::INVALID_ARGUMENT);
+    rpc::execution::ExecutionControlResponse missingCancel;
     m_rpc->CancelExecution(nullptr, nullptr, &missingCancel, nullptr);
     EXPECT_FALSE(missingCancel.accepted());
     EXPECT_EQ(m_executor->calls.load(), 0);
@@ -235,12 +235,12 @@ TEST_F(PluginRuntimeRpcTest, QueryAndCancelSeparateBusinessResultFromActualExecu
     const auto before = Query(control);
     ASSERT_TRUE(before.has_state());
     EXPECT_EQ(before.state().task_id(), task);
-    EXPECT_EQ(before.state().phase(), execution::v13::ExecutionState::ACCEPTED);
+    EXPECT_EQ(before.state().phase(), rpc::execution::ExecutionState::ACCEPTED);
     for (const auto& taskId : {std::string{}, std::string("非法任务标识"), GenerateUuidV4()}) {
         EXPECT_FALSE(Cancel(Control(taskId)).accepted());
     }
     for (const auto reason :
-         {execution::v13::ExecutionError::SUCCEEDED, execution::v13::ExecutionError::EXECUTION_FAILED}) {
+         {rpc::execution::ExecutionError::SUCCEEDED, rpc::execution::ExecutionError::EXECUTION_FAILED}) {
         auto invalidReason = control;
         invalidReason.set_reason(reason);
         EXPECT_FALSE(Cancel(invalidReason).accepted());
@@ -250,7 +250,7 @@ TEST_F(PluginRuntimeRpcTest, QueryAndCancelSeparateBusinessResultFromActualExecu
     ASSERT_NE(reasonField, nullptr);
     unknownReason.GetReflection()->SetEnumValue(&unknownReason, reasonField, 999);
     EXPECT_FALSE(Cancel(unknownReason).accepted());
-    EXPECT_EQ(Query(control).state().phase(), execution::v13::ExecutionState::ACCEPTED);
+    EXPECT_EQ(Query(control).state().phase(), rpc::execution::ExecutionState::ACCEPTED);
     EXPECT_FALSE(Query(control).state().has_stop_reason());
     EXPECT_TRUE(Cancel(control).accepted());
     ASSERT_EQ(m_result.wait_for(1s), std::future_status::ready);
@@ -258,13 +258,13 @@ TEST_F(PluginRuntimeRpcTest, QueryAndCancelSeparateBusinessResultFromActualExecu
     EXPECT_EQ(m_runtime->Snapshot().execution.running, 1U);
     const auto cancelled = Query(control);
     ASSERT_TRUE(cancelled.has_state());
-    EXPECT_EQ(cancelled.state().stop_reason(), execution::v13::ExecutionError::CANCELLED);
+    EXPECT_EQ(cancelled.state().stop_reason(), rpc::execution::ExecutionError::CANCELLED);
     m_executor->Release();
     m_runtime->RequestStop();
     ASSERT_TRUE(m_runtime->WaitStopped());
     const auto drained = Query(control);
     ASSERT_TRUE(drained.has_state());
-    EXPECT_EQ(drained.state().phase(), execution::v13::ExecutionState::DRAINED);
+    EXPECT_EQ(drained.state().phase(), rpc::execution::ExecutionState::DRAINED);
 }
 
 TEST_F(PluginRuntimeRpcTest, QueryRemainsReadableAfterRuntimeStops)

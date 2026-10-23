@@ -52,7 +52,7 @@ class OutputContractTest(unittest.TestCase):
                                              "worker_instance_id": "node-instance", "status": "ONLINE"})
             self.projection["plugins"].append({"scope": scope, "worker_endpoint": "127.0.0.1:8720",
                                                "worker_instance_id": "node-instance",
-                                               "instance_name": "acoustic_node01",
+                                               "instance_name": "acoustic",
                                                "plugin_id": "dcp.acoustic", "version": "1.6.1",
                                                "plugin_instance_id": "plugin-instance"})
 
@@ -182,7 +182,7 @@ class OutputContractTest(unittest.TestCase):
         self.assertEqual((code, errors), (0, ""))
         lines = [line.split() for line in output.splitlines()]
         self.assertIn(["192.0.2.1:8720", "ONLINE", "remote-node"], lines)
-        self.assertIn(["192.0.2.1:8720", "acoustic_node01", "dcp.acoustic", "1.6.1", "remote-plugin"], lines)
+        self.assertIn(["192.0.2.1:8720", "acoustic", "dcp.acoustic", "1.6.1", "remote-plugin"], lines)
         # 本机插件以本机完整目录为准，尚未出现在本机目录的集群旧记录只在详细视图保留。
         self.assertNotIn("second-plugin", output)
         self.assertIn("本机与集群记录不一致", output)
@@ -227,7 +227,7 @@ class OutputContractTest(unittest.TestCase):
         self.assertEqual((code, errors), (0, ""))
         self.assertIn("运行投影：历史格式", output)
         self.assertIn("投影插件登记", output)
-        self.assertIn(["127.0.0.1:8720", "acoustic_node01", "dcp.acoustic", "1.6.1", "plugin-instance"],
+        self.assertIn(["127.0.0.1:8720", "acoustic", "dcp.acoustic", "1.6.1", "plugin-instance"],
                       [line.split() for line in output.splitlines()])
         _, detailed, _, _ = self.invoke(["status", "--verbose"], result)
         self.assertIn("历史记录", detailed)

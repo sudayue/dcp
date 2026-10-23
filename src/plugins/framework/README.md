@@ -7,7 +7,7 @@
 |---|---|
 | api | Plugin、PluginExecutionConfig 与统一执行上下文；实体发布属性、初始化和排空合同独立编译 |
 | application | PluginHostApp 协调启动/停止，PluginHostGeneration 拥有本代资源和整代收尾；PreparePluginInstance 接纳完整实体接口与唯一有效配置；真实任务客户端和登记由整代直接拥有，入站端点维护完整服务组就绪 |
-| delivery | PluginTaskDelivery、PluginRuntimeRpc 与 PluginTaskRpcBinding 维护输入交付、结果确认和公共 v13 协议适配 |
+| delivery | PluginTaskDelivery、PluginRuntimeRpc 与 PluginTaskRpcBinding 维护输入交付、结果确认和公共 v14 协议适配 |
 | input | JSON 解析与后台原始输入快照分别为可选窄目标，不进入核心运行库 |
 | execution | PluginRuntime 统一授权及结果；ExecutionRuntime 维护排队、原生线程、期限和真实尾部；ChildCallSession 维护当前栈的子调用窗口 |
 | registration | RegistrationSession 维护登记/续租/失租恢复，PreparePluginRegistration 一次准备不可变登记/续租消息 |
@@ -61,7 +61,7 @@ RESULT_RECEIVED 可恢复丢失确认，AUTHORIZED 或通信关闭不证明完�
 已接管结果的元数据确认独立于计算期限，继续占用有界槽位直到确认或宿主停止期限；不重发正文或执行。
 
 ExecutionRuntime 保留有界队列、原生线程、期限通知和真实返回尾部；ChildCallSession 只保留当前执行栈的调用窗口，
-等待归还节点活动许可，恢复前重新取得。许可由节点原子约束节点与实例双层活动上限。
+等待归还插件本地活动额度，恢复前重新取得；初始执行和恢复共用同代唯一 RuntimeActivity。
 未取得初始许可的任务由固定调度线程维护，不为排队任务创建业务等待线程。RuntimeAdmission 维护共享会话和输入，ExecutionTracker
 分别记录取消、最终结果、Returned 与 Drained。超时和完成通知不证明实际资源已经退出。
 ExecutionTracker 直接维护账本与报告线程；ExecutionExitLease 共享持有账本对象，实际资源释放后才确认 Drained。
@@ -72,7 +72,7 @@ ExecutionRuntime 统一规范化作者候选，PluginRuntime 从冻结操作建�
 再交付同一结果。发布期间取消与最终提交在账本同步边界内竞争，迟到成功不覆盖取消。
 候选结果规则：成功字节受当前操作固定结果上限限制，诊断超额释放，消息保留至多4KiB。
 正式 PluginRuntime 共享拥有一个完整 Plugin，直接调用同一实体的 Execute，
-为实际启用操作建立同一运行机制。它建立唯一准入和执行账本，活动许可由已授权节点授予；
+为实际启用操作建立同一运行机制。它建立唯一会话准入、本地计算门禁和执行账本；
 每操作实际结果上限直接来自 PluginExecutionConfig。共享拥有实体保证超期真实线程仍保活其资源和动态库。机制消费者测试直接验证内部对象，不构成另一套正式实例入口；
 统一入口只接纳完整任务绑定。
 作者进度由上下文接纳非空、128字节阶段名及完成量；账本只维护记录、终态和版本。
@@ -98,7 +98,7 @@ PluginTaskEndpoint 一次接纳监听配置，拥有 Delivery、RPC 和 Server�
 所有注册操作均可作为根入口或有效父任务的子调用，同插件与跨插件遵循同一准入规则。
 未注册的业务步骤属于插件内部实现，不作为可路由操作；跨插件调用不需要依赖授权配置。
 登记协议保留原 visibility 字段编号但不再读写该字段；旧宿主要求该字段，Platform 与插件须使用一致的新合同重新构建。
-公共 RPC 为 v13，旧协议服务不再注册；Platform 与插件同步重编切换。本机诊断使用所属对象的必要快照。
+公共 RPC 为 v14，旧协议服务不再注册；Platform 与插件同步重编切换。本机诊断使用所属对象的必要快照。
 PluginExecutionContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
 业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过 Execute 返回。
 普通、集合与惰性调用只继承父执行期限；各子操作使用自身固定结果上限，不继承父结果限制，也不提供按次覆盖参数。CallOptions 只控制窗口与失败策略。
@@ -118,7 +118,7 @@ RPC 编码失败作为传输事实报告，不改变已提交的业务结果。T
 子调用 Call 直接拥有业务 done；Source 完成回调只持有 Call，通知后保持业务捕获，Permit 在捕获析构后最后归还。
 握手返回完整合同或失败，由 BindContract 核对原请求约束并安装；通信和算法运行时各自等待真实尾部。
 
-PluginTaskRpcBinding 只依赖公共 v13 合同，分别绑定 PluginTaskService 的 ClaimExecution/QueryTaskDelivery 及活动许可申请、查询、释放、
+PluginTaskRpcBinding 只依赖公共 v14 合同，分别绑定 PluginTaskService 的 ClaimExecution/QueryTaskDelivery、
 WorkflowService 的 InvokeChildStream/CancelChild 和 ExecutionReportService 的 ReportExecutionState，接收方为本机节点 UUID。
 执行权领取与控制侧 ConfirmTaskBinding 采用独立方法，公共客户端逐项验证服务、方法及请求/响应。
 共同通信账本归 transport，

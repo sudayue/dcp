@@ -706,6 +706,60 @@ TEST(ExecutionRuntimeTest, StopCallbackCanRequestStopAgainAndDrainWaitsForItsTai
     EXPECT_EQ(callbackCount.load(), 1);
 }
 
+TEST(ExecutionRuntimeTest, InjectedActivityMustMatchFrozenRunningLimit)
+{
+    auto executor = std::make_shared<FakeExecutor>();
+    auto options = MakeOptions(2);
+    options.activity = std::make_shared<RuntimeActivity>(1);
+    EXPECT_THROW(ExecutionRuntime(executor, options), std::invalid_argument);
+    options.activity = std::make_shared<RuntimeActivity>(2);
+    EXPECT_NO_THROW(ExecutionRuntime(executor, options));
+}
+
+TEST(ExecutionRuntimeTest, RequestCaptureDestructionStillHoldsLocalActivity)
+{
+    struct RequestTail
+    {
+        std::promise<void> entered;
+        std::shared_future<void> release;
+        ~RequestTail()
+        {
+            entered.set_value();
+            release.wait();
+        }
+    };
+    auto executor = std::make_shared<FakeExecutor>();
+    auto activity = std::make_shared<RuntimeActivity>(1);
+    auto options = MakeOptions();
+    options.activity = activity;
+    ExecutionRuntime runtime(executor, options);
+    std::promise<void> release;
+    auto tail = std::make_shared<RequestTail>();
+    auto entered = tail->entered.get_future();
+    tail->release = release.get_future().share();
+    test::ScopeExit cleanup([&] {
+        release.set_value();
+        runtime.Stop();
+    });
+    PluginExecutionBudget budget;
+    budget.stopRequested = [tail] { return false; };
+    tail.reset();
+    std::promise<ExecutorOutcome> first;
+    auto firstResult = first.get_future();
+    runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("{}")), std::move(budget), [&](auto result) {
+        first.set_value(std::move(result));
+    });
+    ASSERT_EQ(firstResult.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    ASSERT_EQ(entered.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    EXPECT_EQ(activity->Active(), 1U);
+    auto second = StartCalculate(runtime, "{}");
+    EXPECT_EQ(second.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+    EXPECT_EQ(executor->calls.load(), 1);
+    cleanup.Run();
+    ASSERT_EQ(second.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    EXPECT_EQ(activity->Active(), 0U);
+}
+
 TEST(ExecutionRuntimeTest, RejectsZeroRunningLimit)
 {
     EXPECT_THROW(ExecutionRuntime(std::make_unique<FakeExecutor>(), MakeOptions(0)), std::invalid_argument);

@@ -149,7 +149,7 @@ class TargetDependenciesTest(unittest.TestCase):
             "dcp_platform_node_client", [ROOT / "src/platform/node/NodeSession.h"]))
         self.assertEqual([], CHECKER.runtime_header_errors(
             "dcp_platform_node_client", [ROOT / "src/platform/node/NodeTypes.h",
-                                        ROOT / "build/generated/node_control_v13.pb.h"]))
+                                        ROOT / "build/generated/node_control.pb.h"]))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_platform_node_client", "dcp_platform_node_values"),
             ("dcp_platform_node_session", "dcp_platform_node_values")])))
@@ -187,8 +187,9 @@ class TargetDependenciesTest(unittest.TestCase):
             source = ROOT / relative
             for content in ('#include "workflow.pb.h"', 'request->requester_instance_id();',
                             'request->state().reporter_instance_id();',
-                            'dcp::workflow::v13::ChildTaskHeader request;',
-                            'protocol::v13::ReadTaskReport(request);'):
+                            'dcp::rpc::workflow::ChildTaskHeader request;',
+                            'protocol::ReadTaskReport(request);',
+                            '#include "dcp/ProtocolNamespaces.h"'):
                 with self.subTest(source=relative, content=content):
                     self.assertTrue(CHECKER.layer_source_errors(source, content))
             self.assertEqual([], CHECKER.layer_source_errors(source,
@@ -327,13 +328,13 @@ class TargetDependenciesTest(unittest.TestCase):
                     self.assertTrue(errors)
         for source in ("src/transport/TaskInvocationClient.cpp", "src/transport/TaskStream.cpp",
                        "src/plugins/framework/delivery/PluginRuntimeRpc.cpp"):
-            for header in ("node_control_v13.pb.h", "node_execution_v13.pb.h", "task_control_v13.pb.h", "http_gateway.pb.h"):
+            for header in ("node_control.pb.h", "node_execution.pb.h", "task_control.pb.h", "http_gateway.pb.h"):
                 with self.subTest(source=source, header=header):
                     self.assertTrue(CHECKER.layer_source_errors(ROOT / source, f'#include "{header}"'))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_execution_client", "dcp_protocol_task_execution"),
             ("dcp_plugin_rpc", "dcp_protocol_task_execution"),
-            ("dcp_platform_node_transport", "dcp_protocol_task_control_v13")
+            ("dcp_platform_node_transport", "dcp_protocol_task_control")
         ])))
 
     def test_http_service_registration_proto_stays_private_to_platform_api(self):
@@ -459,7 +460,8 @@ class TargetDependenciesTest(unittest.TestCase):
                 self.assertTrue(any(missing in error for error in CHECKER.check_graph(graph)))
 
     def test_shared_protocols_and_contract_consumers_match_current_cmake_targets(self):
-        protocols = {"dcp_protocol_" + path.stem for path in (ROOT / "src/contracts/protocol").glob("*.proto")}
+        protocols = {"dcp_protocol_" + path.name.removesuffix(".proto.in")
+                     for path in (ROOT / "src/contracts/protocol").glob("*.proto.in")}
         self.assertEqual(len(protocols), 6)
         self.assertEqual(CHECKER.SHARED_PROTOCOL, protocols)
         self.assertTrue(protocols <= CHECKER.REQUIRED)

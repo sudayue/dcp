@@ -19,9 +19,6 @@ class Channel;
 namespace google::protobuf {
 class MethodDescriptor;
 }
-namespace dcp::task::v13 {
-class TaskAssignment;
-}
 namespace google::protobuf {
 class Message;
 }

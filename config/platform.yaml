@@ -1,4 +1,4 @@
-# DCP 统一节点入口，HTTP v4 / RPC v13；任务由 Platform 按授权直接派发。
+# DCP 统一节点入口，HTTP v4 / RPC v14；任务由 Platform 按授权直接派发。
 platform:
   role: combined
   rpc_endpoint: 127.0.0.1:8720

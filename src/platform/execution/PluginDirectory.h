@@ -87,8 +87,6 @@ public:
      * 活动授予允许按账本 -> 目录的单向锁序调用；目录持锁期间不得反向取得账本锁。
      */
     bool Contains(const node_execution::RuntimeToken& token) const;
-    /** @brief 在一个目录同步边界内校验准确在线实例并读取活动上限，不复制广告。 */
-    std::optional<std::size_t> ActivityLimit(const node_execution::RuntimeToken& token) const;
     std::optional<node_execution::PluginInstance> Find(std::string_view instanceId) const;
 
     std::vector<node_execution::PluginRemoved> Expire();

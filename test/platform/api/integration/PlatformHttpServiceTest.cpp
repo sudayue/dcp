@@ -586,6 +586,9 @@ TEST_F(PlatformHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFil
     auto response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
     ASSERT_TRUE(response.response) << response.transportError;
     ASSERT_EQ(response.response->statusCode, 200);
+    const auto delivery = Json::parse(response.response->body).at("delivery");
+    EXPECT_FALSE(delivery.contains("active_executions"));
+    EXPECT_FALSE(delivery.contains("waiting_for_activity"));
     EXPECT_EQ(Json::parse(response.response->body).at("result_store").at("used_size"), 0);
     const auto projection = Json::parse(response.response->body).at("worker_projection");
     EXPECT_TRUE(projection.at("available").is_boolean());

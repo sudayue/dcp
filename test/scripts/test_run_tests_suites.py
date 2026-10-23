@@ -203,8 +203,8 @@ class SuiteContractTest(unittest.TestCase):
             "execution_types", "plugin_registration_messages", "plugin_registration_service",
             "task_execution", "task_lifecycle", "workflow",
         }
-        self.assertEqual(public_protocols, {path.stem for path in
-                         (self.source_dir / "src/contracts/protocol").glob("*.proto")})
+        self.assertEqual(public_protocols, {path.name.removesuffix(".proto.in") for path in
+                         (self.source_dir / "src/contracts/protocol").glob("*.proto.in")})
         for protocol in public_protocols:
             self.assertIn(f"DCP_{protocol}_PROTO_SRCS", protocol_cmake)
         self.assertNotIn("dcp_protocol_common_v3", protocol_cmake)

@@ -1,12 +1,11 @@
 
 #include "RuntimeActivity.h"
 
+#include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
-
-#include <bthread/condition_variable.h>
-#include <bthread/mutex.h>
 
 namespace dcp::plugin {
 
@@ -19,8 +18,8 @@ struct RuntimeActivity::State
             throw std::invalid_argument("业务执行容量必须为正");
         }
     }
-    mutable bthread::Mutex mutex;
-    bthread::ConditionVariable condition;
+    mutable std::mutex mutex;
+    std::condition_variable condition;
     std::size_t capacity;
     std::size_t active = 0;
 };
@@ -39,12 +38,12 @@ RuntimeActivity::Lease RuntimeActivity::Acquire(const std::function<bool()>& sto
         if (stopRequested && stopRequested()) {
             return {};
         }
-        std::unique_lock<bthread::Mutex> lock(m_state->mutex);
+        std::unique_lock<std::mutex> lock(m_state->mutex);
         if (m_state->active < m_state->capacity) {
             ++m_state->active;
             return Lease(m_state);
         }
-        m_state->condition.wait_for(lock, 10000);
+        m_state->condition.wait_for(lock, std::chrono::milliseconds(10));
     }
 }
 
@@ -78,14 +77,14 @@ void RuntimeActivity::Lease::Reset() noexcept
     if (!state) {
         return;
     }
-    std::lock_guard<bthread::Mutex> lock(state->mutex);
+    std::lock_guard<std::mutex> lock(state->mutex);
     --state->active;
     state->condition.notify_all();
 }
 
 std::size_t RuntimeActivity::Active() const
 {
-    std::lock_guard<bthread::Mutex> lock(m_state->mutex);
+    std::lock_guard<std::mutex> lock(m_state->mutex);
     return m_state->active;
 }
 std::size_t RuntimeActivity::Capacity() const noexcept

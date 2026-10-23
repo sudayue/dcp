@@ -24,6 +24,7 @@
 #include <butil/time.h>
 
 #include "ExecutionCodec.h"
+#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "task_execution.pb.h"
@@ -36,7 +37,7 @@ using execution_contract::ExecutionCode;
 using execution_contract::ExecutionFact;
 using execution_contract::ExecutionFailure;
 using execution_contract::ExecutionOutcome;
-using Frame = task::v13::TaskStreamFrame;
+using Frame = rpc::task::TaskStreamFrame;
 constexpr unsigned char kDataTag = 0;
 constexpr unsigned char kControlTag = 1;
 constexpr std::size_t kMaxControlBytes = 128 * 1024;
@@ -262,8 +263,8 @@ private:
 TaskReport Metadata(const TaskOutcome& outcome)
 {
     std::string message;
-    if (outcome.message.size() > protocol::v13::kMaxMessageBytes) {
-        butil::TruncateUTF8ToByteSize(outcome.message, protocol::v13::kMaxMessageBytes, &message);
+    if (outcome.message.size() > protocol::kMaxMessageBytes) {
+        butil::TruncateUTF8ToByteSize(outcome.message, protocol::kMaxMessageBytes, &message);
     } else {
         message = outcome.message;
     }
@@ -275,7 +276,7 @@ TaskReport Metadata(const TaskOutcome& outcome)
     const auto& failure = std::get<ExecutionFailure>(outcome.value);
     return {
         ExecutionFailure::Create(
-            failure.code, failure.diagnostics.substr(0, protocol::v13::kMaxDiagnosticBytes), failure.externalCode,
+            failure.code, failure.diagnostics.substr(0, protocol::kMaxDiagnosticBytes), failure.externalCode,
             failure.fact
         ),
         std::move(message)
@@ -828,7 +829,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 Frame frame;
                 auto failure = TaskOutcome::Failed(code, message, fact);
                 const auto report = Metadata(failure);
-                protocol::v13::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
+                protocol::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
                 ObserveResult(report);
                 if (brpc::StreamWrite(streamId.load(), ControlPacket(frame)) == 0 && confirmTimeout) {
                     return;
@@ -933,7 +934,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             Frame frame;
             const auto report = Metadata(outcome);
             contract.ValidateReport(report);
-            protocol::v13::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
+            protocol::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
             if (!outcome.IsSucceeded()) {
                 ObserveResult(report);
                 if (!WriteControl(frame, /*完整终态=*/true)) {
@@ -1227,9 +1228,8 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 selectedInstance = contract.PluginInstanceId();
             }
             const auto& encoded = frame.outcome();
-            auto decoded = protocol::v13::ReadTaskReport(
-                encoded, contract.Request().requestId, contract.Selection(), selectedOutput
-            );
+            auto decoded =
+                protocol::ReadTaskReport(encoded, contract.Request().requestId, contract.Selection(), selectedOutput);
             if (auto* diagnostic = std::get_if<std::string>(&decoded)) {
                 // 本地协议拒绝不代表接管远端结果，不能发送 result_received ACK。
                 auto failure = TaskOutcome::Failed(
@@ -1557,10 +1557,10 @@ struct TaskStream::Handshake
                 session->FailHandshake(std::move(message));
             }
         };
-        const execution::v13::ExecutionError* error = nullptr;
-        const workflow::v13::SelectedOperation* selected = nullptr;
+        const rpc::execution::ExecutionError* error = nullptr;
+        const rpc::workflow::SelectedOperation* selected = nullptr;
         std::uint64_t remaining = 0;
-        if (const auto* child = dynamic_cast<const workflow::v13::ChildTaskResponse*>(response.get())) {
+        if (const auto* child = dynamic_cast<const rpc::workflow::ChildTaskResponse*>(response.get())) {
             if (child->has_error()) {
                 error = &child->error();
             } else if (child->has_selected()) {
@@ -1568,7 +1568,7 @@ struct TaskStream::Handshake
                 remaining = selected->remaining_timeout();
             }
         } else {
-            const auto& bound = static_cast<const task::v13::BoundTaskResponse&>(*response);
+            const auto& bound = static_cast<const rpc::task::BoundTaskResponse&>(*response);
             if (bound.has_error()) {
                 error = &bound.error();
             } else if (bound.has_remaining_timeout()) {
@@ -1578,7 +1578,7 @@ struct TaskStream::Handshake
         if (error) {
             ExecutionFailure failure;
             std::string message;
-            if (!protocol::v13::ReadExecutionError(*error, failure, message)) {
+            if (!protocol::ReadExecutionError(*error, failure, message)) {
                 failResponse("任务流握手返回非法错误");
                 return;
             }
@@ -1592,7 +1592,7 @@ struct TaskStream::Handshake
         }
         TaskStreamContract bound;
         if (selected) {
-            auto decoded = protocol::v13::ReadSelectedOperation(
+            auto decoded = protocol::ReadSelectedOperation(
                 *selected, std::get<TaskStreamChildRequest>(contract.Copy()), startedAt, Clock::now(), requestedTimeout
             );
             if (auto* failure = std::get_if<TaskReport>(&decoded)) {
@@ -1648,8 +1648,8 @@ std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
     auto handshake = std::make_shared<Handshake>(std::move(contract));
     handshake->channel = std::move(channel);
     handshake->method = &method;
-    auto request = std::make_unique<task::v13::TaskAssignment>();
-    protocol::v13::WriteAssignment(execution.assignment, execution.deadline, request.get());
+    auto request = std::make_unique<rpc::task::TaskAssignment>();
+    protocol::WriteAssignment(execution.assignment, execution.deadline, request.get());
     handshake->request = std::move(request);
     return InvokeOwned(std::move(handshake), std::move(execution.input), std::move(callbacks));
 }
@@ -1659,11 +1659,11 @@ std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
 )
 {
     child.request.inputSize = input.ByteSize();
-    auto request = std::make_unique<workflow::v13::ChildTaskHeader>();
-    protocol::v13::WriteChildMetadata(child, requesterInstanceId, child.caller.nodeInstanceId, request.get());
+    auto request = std::make_unique<rpc::workflow::ChildTaskHeader>();
+    protocol::WriteChildMetadata(child, requesterInstanceId, child.caller.nodeInstanceId, request.get());
     auto handshake = std::make_shared<Handshake>(std::move(child));
     handshake->channel = std::move(channel);
-    handshake->method = workflow::v13::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
+    handshake->method = rpc::workflow::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
     handshake->request = std::move(request);
     return InvokeOwned(std::move(handshake), std::move(input), std::move(callbacks));
 }
@@ -1677,25 +1677,29 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
         const auto& method = *handshake->method;
         const bool child = std::holds_alternative<TaskStreamChildRequest>(contractValue);
         const auto* inputType =
-            child ? workflow::v13::ChildTaskHeader::descriptor() : task::v13::TaskAssignment::descriptor();
+            child ? rpc::workflow::ChildTaskHeader::descriptor() : rpc::task::TaskAssignment::descriptor();
         const auto* responseType =
-            child ? workflow::v13::ChildTaskResponse::descriptor() : task::v13::BoundTaskResponse::descriptor();
+            child ? rpc::workflow::ChildTaskResponse::descriptor() : rpc::task::BoundTaskResponse::descriptor();
         if (!handshake->channel || !handshake->request || handshake->request->GetDescriptor() != inputType ||
             method.input_type() != inputType || method.output_type() != responseType ||
-            (!child && method.full_name() != "dcp.node.v13.NodeExecutionService.PublishTask" &&
-             method.full_name() != "dcp.task.v13.PluginExecutionService.ExecuteTask") ||
-            (child && method.full_name() != "dcp.workflow.v13.WorkflowService.InvokeChildStream")) {
+            (!child &&
+             method.full_name() !=
+                 std::string("dcp.node.") + rpc::kVersionNamespace + ".NodeExecutionService.PublishTask" &&
+             method.full_name() !=
+                 std::string("dcp.task.") + rpc::kVersionNamespace + ".PluginExecutionService.ExecuteTask") ||
+            (child && method.full_name() != std::string("dcp.workflow.") + rpc::kVersionNamespace +
+                                                ".WorkflowService.InvokeChildStream")) {
             throw std::invalid_argument("任务流握手 Channel、方法或消息合同无效");
         }
         handshake->rpcTail = std::make_unique<Handshake::HandshakePermit>(m_state, handshake->controller.call_id());
         if (child) {
-            handshake->response = std::make_unique<workflow::v13::ChildTaskResponse>();
+            handshake->response = std::make_unique<rpc::workflow::ChildTaskResponse>();
             handshake->requestedTimeout =
-                static_cast<const workflow::v13::ChildTaskHeader&>(*handshake->request).remaining_timeout();
+                static_cast<const rpc::workflow::ChildTaskHeader&>(*handshake->request).remaining_timeout();
         } else {
-            handshake->response = std::make_unique<task::v13::BoundTaskResponse>();
+            handshake->response = std::make_unique<rpc::task::BoundTaskResponse>();
             handshake->requestedTimeout =
-                static_cast<const task::v13::TaskAssignment&>(*handshake->request).remaining_timeout();
+                static_cast<const rpc::task::TaskAssignment&>(*handshake->request).remaining_timeout();
         }
         handshake->handshakeFailure = std::exchange(callbacks.handshakeFailure, {});
         handshake->startedAt = Clock::now();
@@ -2294,7 +2298,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
             result = ResultTransfer{static_cast<std::size_t>(frame.result().length())};
         } else if (frame.has_outcome()) {
             // 只解码有限元数据，不拥有正文；成功须等上游完整提交后的确认。
-            auto decoded = protocol::v13::ReadTaskReport(
+            auto decoded = protocol::ReadTaskReport(
                 frame.outcome(), contract.Request().requestId, contract.Selection(), contract.OutputEncoding()
             );
             if (std::holds_alternative<std::string>(decoded)) {
@@ -2407,13 +2411,13 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
             auto report = ClassifyFailure(original, callbacks);
             Frame frame;
             try {
-                protocol::v13::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
+                protocol::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
             } catch (...) {
                 // 非法政策结果不能替换已经校验的原失败，也不能再运行一次退役政策。
                 ERRLOG("中转失败政策返回非法元数据，保留原报告");
                 report = original;
                 frame.Clear();
-                protocol::v13::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
+                protocol::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
             }
             const auto packet = ControlPacket(frame);
             if (Forward(Side::kDownstream, packet, &report)) {
@@ -2592,7 +2596,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
                     bool stoppingSent = false;
                     try {
                         Frame frame;
-                        protocol::v13::WriteTaskReport(
+                        protocol::WriteTaskReport(
                             contract.Request().requestId,
                             {ExecutionFailure{code, {}, std::nullopt, ExecutionFact::kMayContinue}, message},
                             frame.mutable_outcome()
@@ -2669,7 +2673,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
         if (responseStream != brpc::INVALID_STREAM_ID) {
             try {
                 Frame frame;
-                protocol::v13::WriteTaskReport(contract.Request().requestId, failure, frame.mutable_outcome());
+                protocol::WriteTaskReport(contract.Request().requestId, failure, frame.mutable_outcome());
                 const auto packet = ControlPacket(frame);
                 sent = brpc::StreamWrite(responseStream, packet) == 0;
             } catch (...) {

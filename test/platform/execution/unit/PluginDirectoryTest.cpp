@@ -174,26 +174,6 @@ TEST(PluginDirectoryTest, EmptyOnlineSnapshotDoesNotReserveTheFrozenCatalogAgain
     EXPECT_LT(budget->Snapshot().usedBytes - frozen - otherWork->Size(), 1024U);
 }
 
-TEST(PluginDirectoryTest, ActivityLimitChecksExactLiveIdentityWithoutCreatingAdvertisementCopies)
-{
-    node_execution::TimePoint now{};
-    PluginDirectoryOptions options;
-    options.clockNow = [&now] { return now; };
-    PluginDirectory directory(options);
-    auto command = test::EnabledRegistration(MakeCommand("old", "127.0.0.1:9200"));
-    ASSERT_TRUE(directory.RegisterPlugin(command).IsSuccess());
-    const node_execution::RuntimeToken original{command.rpcEndpoint, command.instanceId};
-    EXPECT_EQ(directory.ActivityLimit(original), command.advertisement.maxActiveExecutions);
-    EXPECT_FALSE(directory.ActivityLimit({"127.0.0.1:9201", command.instanceId}));
-    command.instanceId = "new";
-    ASSERT_TRUE(directory.RegisterPlugin(command).IsSuccess());
-    EXPECT_FALSE(directory.ActivityLimit(original));
-    const node_execution::RuntimeToken current{command.rpcEndpoint, command.instanceId};
-    EXPECT_EQ(directory.ActivityLimit(current), command.advertisement.maxActiveExecutions);
-    now += options.heartbeatTimeout;
-    EXPECT_FALSE(directory.ActivityLimit(current));
-}
-
 TEST(PluginDirectoryTest, ReservationMovesReleaseOnceAndFenceReplacement)
 {
     static_assert(!std::is_copy_constructible_v<PluginReservation>);

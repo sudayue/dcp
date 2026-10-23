@@ -330,18 +330,6 @@ node_execution::PluginProjection PluginCatalog::Capture(node_execution::TimePoin
     return projection;
 }
 
-std::optional<std::size_t> PluginCatalog::ActivityLimit(
-    const node_execution::RuntimeToken& token, node_execution::TimePoint now
-) const
-{
-    const auto found = m_instances.find(token.instanceId);
-    if (found == m_instances.end() || !found->second.registered || found->second.instance.heartbeatDeadline <= now ||
-        !MatchesToken(found->second.instance, token)) {
-        return std::nullopt;
-    }
-    return found->second.instance.advertisement.maxActiveExecutions;
-}
-
 std::size_t PluginCatalog::AdvertisementSnapshotBytes(node_execution::TimePoint now) const
 {
     std::size_t bytes = sizeof(std::vector<PluginInstanceAdvertisement>);

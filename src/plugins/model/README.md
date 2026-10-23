@@ -16,7 +16,7 @@ ModelPlugin 只继承 Plugin，通过唯一 Execute 入口实现业务 JSON、�
 
 插件身份由静态目录的类型与稳定外部名称确定，运行发布由该身份与实际模型包版本组成；加载时校验算法路径、架构、ABI 和导出符号。
 
-当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 v13 RPC 接收 Platform 执行节点正向交付的任务。
+当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 v14 RPC 接收 Platform 执行节点正向交付的任务。
 Model 宿主没有预置的具体模型身份，不读取实例 YAML，也不接受人工指定的 `plugin_id`。
 部署时从仓库 SQL 基线生成 Schema 12 `plugin.db`，其中仅保留六列 `plugin` 身份表，不保存发布表或版本。
 导入、检查和启动均由 ModelPackage 读取包内必填 `function_type`、`name` 和模型版本，
@@ -65,7 +65,7 @@ profile=(--memory_max_bytes=2147483648 --managed_memory_bytes=1073741824 --worki
 `--describe_config` 使用与 verify/run 同一组原生 flags 装配启动配置，校验显式 H/M/W 和实际并发不得超过
 包发布能力，输出本实例资源摘要；不会加载动态库、创建服务线程或要求当前执行 cgroup。
 verify/run 仍先验证内核硬边界。前台启动器对三类程序统一调用 `--describe_config`，不自行解析原生 flags。
-H/M/W 为进程启动配置，其中 W 是每次执行采用的固定声明，任务请求不能覆盖；这些值不写入 model_info.json 或 v13。
+H/M/W 为进程启动配置，其中 W 是每次执行采用的固定声明，任务请求不能覆盖；这些值不写入 model_info.json 或 v14。
 
 Model 宿主在加载动态库前要求静态身份的 `adapter=model`；其它合法身份不能借用该宿主装载。
 包对象只保留实际加载/发布所需事实，目录是读取时局部变量，不保存派生名称或无消费者算法列表。

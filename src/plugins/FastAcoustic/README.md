@@ -45,9 +45,11 @@ Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数�
 ## 执行与所有权
 
 `FastAcousticPlugin` 独占常驻池和快照写入器，直接将内存 JSON 交给受控 `FastAcousticLocal`。
-插件实例固定 `max_running=1`，启动时创建 1 至 8 个工作线程并长期复用。每次请求独立拥有
+插件实例 `max_running` 默认 8，可配置为 1–8；它同时决定任务活动上限和共享求解池线程数。每次请求独立拥有
 `bhc_interface`、参数、输出和控制状态，借用本实例常驻池。受控原核排空本次任务组及捕获后返回，
-不会通过全池空闲判断单次请求已退出。多实例、多节点承担断面分布式并行。
+不会通过全池空闲判断单次请求已退出。同一进程支持多个断面并发，不要求复制插件实例。
+TL 按每项最多 32 条声线、每轮最多一池工作项提交；业务线程在池外等待本轮，后续轮次进入 FIFO 队尾，
+避免一个长任务占用全部求解线程直到结束。单任务可使用整个共享池，多个任务共用同一批线程。
 FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参，执行器按状态映射 ExecutionCode。
 物理校验、网格、额度、取消和期限主动失败直接返回；追迹循环停止后排空已接收任务，失败保持声场出参原值。
 入口的异常捕获只处理公共 JSON 解析、库分配及原核自身的异常。
@@ -58,6 +60,8 @@ FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参
 原文完成解析和快照交付后显式消费，释放输入内存；执行工作预留不因父/子等待而提前退还。额度在代码中固定：输入 60 MiB、结果 32 MiB、网格 400 万值。
 原核返回并销毁模型、追迹临时工作后，编码前将受管预留收缩为 DOM、仍存活 TL 场和完整 BTL1 编码空间；
 最终结果的租约由 Runtime 从剩余预留中拆出，继续覆盖发送与消费尾部。
+启动时保护 `max_running × 256 MiB + 4 MiB`；模板选择 H=4 GiB/M=3 GiB，剩余空间用于热输入、快照及结果尾部。
+旧额度不足时明确拒绝启动；升级者应调整 H/M，或显式设置较低的 max_running。
 
 取消／截止通过原核控制回调在任务和长追迹循环中检查。取消不关闭共享池。返回失败、客户端取消和
 远端资源实际退出是不同事实。Runtime 真正排空后，宿主调用本代插件的 `DrainResourcesUntil`，
@@ -72,26 +76,26 @@ FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参
 写入先生成临时文件，完成后原子发布；文件名使用请求 ID 的 SHA-256、单调时间及序号。
 队列额度包含排队和正在写入的正文、ID 与记录开销。额度不足或 IO 异常只告警，不改变求解结果。
 
-快照目录必须由一个插件实例独占。未配置目录时，默认在 `plugins/acoustic/data/input_snapshots/` 下按实例展示名
-和监听 endpoint 的摘要建立子目录；`snapshot_directory` 按启动工作目录解析。每次写入前清理过期快照，
+快照目录必须由一个插件进程独占，默认 `plugins/acoustic/data/acoustic/input_snapshots`，不追加 UUID 或摘要后缀。
+`snapshot_directory` 按启动工作目录解析。每次写入前清理过期快照，
 空闲时每分钟检查，并按最旧文件淘汰以满足磁盘上限；只处理本写入器命名的普通文件。
 代码固定队列 64 MiB、磁盘 1 GiB、保留 1 小时。
-安装模板显式使用 `plugins/acoustic/data/acoustic_node01/input_snapshots`，载荷临时缓存位于同实例的
+安装模板显式使用 `plugins/acoustic/data/acoustic/input_snapshots`，载荷临时缓存位于同实例的
 `cache/`。快照是复现用的原始输入副本；计算不从快照目录取输入。DCP 滚动日志写入
-`plugins/acoustic/logs/acoustic_node01.log`，stdout/stderr 单独由看门狗捕获到顶层 `log/`。
+`plugins/acoustic/logs/acoustic.log`，stdout/stderr 单独由看门狗捕获到顶层 `log/`。
 停机丢弃尚未开始的快照，等待正在执行的 IO。
 
-实例 YAML 的部署字段为 `instance_name`、`plugin_db`、三个 endpoint、`solver_threads`（1–8）、
-`payload_directory`、`log_file`、`snapshot_directory` 与 `logging.level/console`。单操作、`max_running=1`、执行/停止期限、
+实例 YAML 的部署字段为 `instance_name`、`plugin_db`、三个 endpoint、`max_running`（默认 8，允许 1–8）、
+`payload_directory`、`log_file`、`snapshot_directory` 与 `logging.level/console`。单操作、执行/停止期限、
 工作与传输额度、快照开关/队列/磁盘/保留期都由代码定义，不提供客户覆盖。
-实例仍须满足固定操作与单求解并发合同，不支持 `enabled_operations` 或 `max_running` 覆盖。
+实例仍须满足固定操作合同，不支持 `enabled_operations` 覆盖。
 其他字段不读取；部署应删除旧策略字段，并将原 `snapshot.directory` 迁移到 `snapshot_directory`。
-物理请求的 `NumThreads` 仍按实例和本次 Runtime 配额限幅。
-具体入口只建立一次 Configuration，将同一 solver_threads 交给宿主执行预算与常驻求解池。
-每代创建规则捕获该配置值并构造 FastAcousticPlugin，装配期间不再读取实例 YAML；快照目录仍由实例名与监听地址派生，或使用显式部署目录。
+物理请求不配置线程数；旧 `NumThreads` 和部署 `solver_threads` 兼容忽略，执行器只在内部 DOM 写入有效线程额度。
+具体入口冻结 max_running，统一交给宿主活动许可、执行预算和共享池，不按 CPU 数量另行推导。
+每代创建规则捕获快照目录并构造 FastAcousticPlugin，装配期间不再读取实例 YAML。
 正常启动只接受 `--config`，部署字段统一从 YAML 读取，不再提供单独 CLI 覆盖。
-独立 `--inspect` 描述编译发布，不接受 config；`--config=... --verify` 只读取 YAML 的 plugin_db，
-核验身份库，不要求实例名、端点、线程等部署字段。describe_config、inspect、verify 互斥。
+独立 `--inspect` 描述编译发布，不接受 config；`--config=... --verify` 核验 plugin_db、H/M 和 max_running，
+不要求实例名或端点。describe_config、inspect、verify 互斥。
 静态身份库路径显式传入 verify 和加载器；仅确认逻辑身份、adapter 与展示名，不从数据库取得版本。
 inspect 不查询身份库，加载过程不读取 CLI 全局变量。
 
@@ -99,7 +103,7 @@ inspect 不查询身份库，加载过程不读取 CLI 全局变量。
 
 - `request_id/task_id/root_task_id` 关联身份。
 - `input_parse_ms/solve_ms/result_encode_ms/total_ms`。
-- `input_bytes/result_bytes/requested_threads/actual_threads`。
+- `input_bytes/result_bytes/actual_threads`，线程数表示本次可提交的求解工作项上限。
 
 解析计时包括容量检查及原核前的公共网格检查；求解计时包括原核物理校验、模型装配、数值计算和转换。
 失败路径保留已执行阶段耗时。日志不把这些时间与跨机器墙钟相减，不修改物理 JSON 或二进制头。
@@ -110,7 +114,7 @@ resources/fastaf 是外部 fastAfModel 的导入副本，直接参与编译；Gl
 DCP 尽量不修改副本内部算法、数学 API 或对象布局，只维护必要接入能力；内部问题交由上游处理。原核通过 Eigen、JSON、Threads
 窄目标依赖构建。Platform 不链接算法。正式产物只有 `dcp_plugin_acoustic`，未新增 execution 库或 DCP 客户端 SDK。
 
-`--inspect` 输出单操作 JSON/Binary 发布；`--verify` 只核对 Schema 12 静态身份及 adapter。
+`--inspect` 输出单操作 JSON/Binary 发布；`--verify` 核对 Schema 12 静态身份、adapter 及 H/M/max_running。
 静态数据库只有身份表，不保留发布版本；运行发布版本直接使用工程 VERSION，新程序版本无需修改静态目录。
 同版本内容一致性由发布流程维护。
 构造描述统一维护此规则，检查、核验和实际运行的版本一致；全量包版本仍由 VERSION 决定。

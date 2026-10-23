@@ -58,7 +58,7 @@ public:
     /** @brief 停止 TTL 过期扫描线程 */
     void Stop();
 
-    /** @brief 登记已由节点 Probe 验证的 v13 执行节点实例及固定 capacity。 */
+    /** @brief 登记已由节点 Probe 验证的 v14 执行节点实例及固定 capacity。 */
     NodeRegisterResult RegisterNode(
         const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity
     );

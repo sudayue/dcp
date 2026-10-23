@@ -3,21 +3,26 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -53,7 +58,7 @@ protected:
         m_directory =
             std::filesystem::temp_directory_path() /
             ("dcp-acoustic-plugin-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        m_plugin = std::make_shared<FastAcousticPlugin>(Configuration{2, m_directory});
+        m_plugin = std::make_shared<FastAcousticPlugin>(Configuration{m_directory});
         std::string error;
         ASSERT_TRUE(m_plugin->InitializeResources(ExecutionConfiguration(), error)) << error;
     }
@@ -80,7 +85,7 @@ protected:
         configuration.operations = {
             {m_plugin->Contract().operations.front(), limits.maxInputBytes, limits.maxResultBytes}
         };
-        configuration.maxActiveExecutions = limits.maxActiveExecutions;
+        configuration.maxActiveExecutions = 2;
         configuration.maxLiveSessions = limits.maxActiveExecutions + limits.maxQueuedTasks;
         configuration.maxQueuedTasks = limits.maxQueuedTasks;
         configuration.maxQueuedInputBytes = limits.maxQueuedInputBytes;
@@ -92,7 +97,6 @@ protected:
     void BuildRuntime()
     {
         plugin::PluginRuntimeOptions options;
-        plugin::test_fixture::ConfigureActivity(options);
         options.shutdown = std::make_shared<plugin::PluginShutdown>();
         options.configuration.instanceId = test::kTestInstanceId;
         options.configuration.execution = ExecutionConfiguration();
@@ -175,7 +179,7 @@ TEST_F(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
     EXPECT_EQ(operation.name, "calculate");
     EXPECT_EQ(operation.inputEncoding, PayloadEncoding::kJson);
     EXPECT_EQ(operation.outputEncoding, PayloadEncoding::kBinary);
-    EXPECT_EQ(m_plugin->PublishedLimits().maxActiveExecutions, 1);
+    EXPECT_EQ(m_plugin->PublishedLimits().maxActiveExecutions, 8);
     EXPECT_EQ(m_plugin->PublishedLimits().maxInputBytes, 60U * 1024 * 1024);
     EXPECT_EQ(m_plugin->PublishedLimits().maxResultBytes, 32U * 1024 * 1024);
 }
@@ -186,6 +190,112 @@ TEST_F(FastAcousticPluginTest, UsesProjectVersionAsReleaseVersion)
     EXPECT_FALSE(descriptor.Validate());
     EXPECT_EQ(descriptor.release.pluginId, "dcp.acoustic");
     EXPECT_EQ(descriptor.release.version, DCP_FAST_ACOUSTIC_PLUGIN_VERSION);
+}
+
+TEST_F(FastAcousticPluginTest, IgnoresLegacyRequestThreadSelection)
+{
+    auto input = ReadFixture();
+    const auto expected = m_plugin->Execute(MakeRequest(input.dump()), {}).TakeResultData();
+    for (const auto& ignored :
+         {nlohmann::json(nullptr), nlohmann::json("不再选择线程"), nlohmann::json(0), nlohmann::json(999999999999ULL)
+         }) {
+        input["NumThreads"] = ignored;
+        auto result = m_plugin->Execute(MakeRequest(input.dump()), {});
+        ASSERT_TRUE(result.IsSucceeded()) << result.message;
+        EXPECT_EQ(std::move(result).TakeResultData(), expected);
+    }
+}
+
+TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPoolAndIndependentMemoryEnvelopes)
+{
+    class ConcurrentProbe final : public plugin::Plugin
+    {
+    public:
+        ConcurrentProbe(std::shared_ptr<FastAcousticPlugin> concrete, std::function<void()> enter)
+            : Plugin(concrete->Contract(), "八任务并发探针", concrete->PublishedLimits())
+            , m_concrete(std::move(concrete))
+            , m_enter(std::move(enter))
+        {
+        }
+        plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override
+        {
+            m_enter();
+            return m_concrete->Execute(request, context);
+        }
+
+    private:
+        std::shared_ptr<FastAcousticPlugin> m_concrete;
+        std::function<void()> m_enter;
+    };
+    auto concrete = std::make_shared<FastAcousticPlugin>(Configuration{m_directory / "eight-tasks"});
+    auto budget = std::make_shared<memory::MemoryBudget>(3ULL * 1024 * 1024 * 1024, 2052ULL * 1024 * 1024);
+    auto configuration = ExecutionConfiguration();
+    configuration.maxActiveExecutions = 8;
+    configuration.allowedThreads = 8;
+    configuration.memoryBudget = budget;
+    std::string error;
+    ASSERT_TRUE(concrete->InitializeResources(configuration, error)) << error;
+    test::ScopeExit drain([&] {
+        test::RequireTestDrain(
+            concrete->DrainResourcesUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+            "八任务共享求解池"
+        );
+    });
+    std::mutex mutex;
+    std::condition_variable condition;
+    std::size_t arrived = 0;
+    auto enter = [&] {
+        std::unique_lock<std::mutex> lock(mutex);
+        ++arrived;
+        condition.notify_all();
+        if (!condition.wait_for(lock, std::chrono::seconds(5), [&] { return arrived == 8; })) {
+            throw std::runtime_error("八个任务未能同时进入业务执行");
+        }
+    };
+    plugin::ExecutionRuntimeOptions options;
+    options.maxRunning = 8;
+    options.allowedThreads = 8;
+    options.admission = std::make_shared<plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
+    options.memoryBudget = budget;
+    options.workingMemoryBytes = 256 * 1024 * 1024;
+    options.workingMemoryIncludesInputAndResult = true;
+    std::array<std::promise<plugin::ExecutorOutcome>, 8> completed;
+    plugin::ExecutionRuntime runtime(std::make_unique<ConcurrentProbe>(concrete, enter), options);
+    std::vector<std::future<plugin::ExecutorOutcome>> results;
+    std::vector<FastAcousticLocalResult> expected;
+    ThreadPool reference(1);
+    for (std::size_t index = 0; index < completed.size(); ++index) {
+        auto input = ReadFixture();
+        input["SrcDepth"] = {{"Start", 30 + index}, {"End", 30 + index}, {"NSz", 1}};
+        input["RunType"] = std::array{"Coherent", "Incoherent", "SemiCoherent"}[index % 3];
+        input["NumThreads"] = 1;
+        FastAcousticLocalResult field;
+        ASSERT_EQ(FastAcousticLocal(input, reference, {}, field, error), FastAcousticStatus::kSucceeded) << error;
+        expected.push_back(std::move(field));
+        input["NumThreads"] = "客户端字段已废弃";
+        results.push_back(completed[index].get_future());
+        plugin::PluginExecutionBudget execution;
+        execution.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        runtime.CalculateAsync(
+            {"parallel-" + std::to_string(index), configuration.operations.front(), payload::Payload(input.dump())},
+            std::move(execution),
+            [&promise = completed[index]](plugin::ExecutorOutcome result) { promise.set_value(std::move(result)); }
+        );
+    }
+    for (std::size_t index = 0; index < results.size(); ++index) {
+        auto result = results[index].get();
+        ASSERT_TRUE(result.IsSucceeded()) << result.message;
+        const auto bytes = std::move(result).TakeResultData();
+        ExpectHeader(bytes, expected[index]);
+        for (std::size_t cell = 0; cell < expected[index].TLout.size(); ++cell) {
+            EXPECT_NEAR(ReadFieldValue(bytes, kFieldHeaderSize + cell * 8), expected[index].TLout[cell], 1.0e-3);
+        }
+    }
+    runtime.Stop();
+    EXPECT_EQ(arrived, 8U);
+    EXPECT_GE(budget->Snapshot().peakBytes, 2048ULL * 1024 * 1024);
+    drain.Run();
+    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(FastAcousticPluginTest, ReleasesSolverReservationBeforeHandingTheEncodedResultBackToRuntime)
@@ -214,7 +324,7 @@ TEST_F(FastAcousticPluginTest, ReleasesSolverReservationBeforeHandingTheEncodedR
         std::shared_ptr<memory::MemoryBudget> m_budget;
     };
     auto budget = std::make_shared<memory::MemoryBudget>(512 * 1024 * 1024, 260 * 1024 * 1024);
-    auto concrete = std::make_shared<FastAcousticPlugin>(Configuration{2, m_directory / "phase-budget"});
+    auto concrete = std::make_shared<FastAcousticPlugin>(Configuration{m_directory / "phase-budget"});
     auto configuration = ExecutionConfiguration();
     configuration.memoryBudget = budget;
     configuration.workingMemoryBytes = 256 * 1024 * 1024;
@@ -527,15 +637,20 @@ TEST_F(FastAcousticPluginTest, LogsMonotonicStagesAndRequestIdentity)
     EXPECT_NE(text.find("task_id=task-prepared"), std::string::npos);
     for (const auto* field :
          {"input_parse_ms=", "solve_ms=", "result_encode_ms=", "total_ms=", "input_bytes=", "result_bytes=",
-          "requested_threads=", "actual_threads="}) {
+          "actual_threads="}) {
         EXPECT_NE(text.find(field), std::string::npos);
     }
 }
 
 TEST_F(FastAcousticPluginTest, EntityDefersResourceInitializationAndRejectsInvalidDeployment)
 {
-    for (const auto threads : {0U, 9U}) {
-        EXPECT_THROW(FastAcousticPlugin((Configuration{threads, m_directory})), std::invalid_argument);
+    for (const auto concurrency : {0U, 9U}) {
+        FastAcousticPlugin invalid(Configuration{m_directory});
+        auto configuration = ExecutionConfiguration();
+        configuration.maxActiveExecutions = concurrency;
+        std::string error;
+        EXPECT_FALSE(invalid.InitializeResources(configuration, error));
+        EXPECT_NE(error.find("max_running"), std::string::npos);
     }
     FastAcousticPlugin uninitialized(Configuration{});
     PluginExecutionContext context;
@@ -554,7 +669,7 @@ TEST_F(FastAcousticPluginTest, ClosedResourcesRequireANewPluginGeneration)
     ASSERT_TRUE(m_plugin->DrainResourcesUntil(deadline));
     std::string error;
     EXPECT_FALSE(m_plugin->InitializeResources(ExecutionConfiguration(), error));
-    auto next = std::make_unique<FastAcousticPlugin>(Configuration{2, m_directory}, "下一代声学实例");
+    auto next = std::make_unique<FastAcousticPlugin>(Configuration{m_directory}, "下一代声学实例");
     ASSERT_TRUE(next->InitializeResources(ExecutionConfiguration(), error)) << error;
     EXPECT_EQ(next->DisplayName(), "下一代声学实例");
     EXPECT_EQ(next->Contract(), m_plugin->Contract());
@@ -608,7 +723,6 @@ TEST_F(FastAcousticPluginTest, RestrictsRequestedThreadsToInstanceAndRuntimeBudg
             }
         }
         ASSERT_FALSE(executionLine.empty()) << marker;
-        EXPECT_NE(executionLine.find("requested_threads=8 "), std::string::npos);
         constexpr std::string_view kActualThreadsField = "actual_threads=";
         const auto actualThreadsOffset = executionLine.find(kActualThreadsField);
         ASSERT_NE(actualThreadsOffset, std::string::npos);

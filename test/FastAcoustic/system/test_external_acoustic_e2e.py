@@ -13,7 +13,8 @@ import sys
 import time
 
 from test_fast_acoustic_http import ROOT, ports, request, checked, decode_field
-from cgroup_process import ProcessBoundaries, kTestLimits
+from cgroup_process import ProcessBoundaries, run_bounded
+from test_fast_acoustic_http import kTestLimits
 
 
 def run(args):
@@ -38,7 +39,8 @@ def run(args):
              "--database", database, "--descriptor", descriptor], root)
     verify_config = root / "verify.yaml"
     verify_config.write_text(json.dumps({**kTestLimits, "plugin_db": str(database)}), encoding="utf-8")
-    assert json.loads(checked([plugin, "--verify", f"--config={verify_config}"], root))["valid"]
+    assert json.loads(run_bounded([str(plugin), "--verify", f"--config={verify_config}"], cwd=root,
+                                  capture_output=True, text=True, check=True, limits=kTestLimits).stdout)["valid"]
     processes, logs, evidence = [], [], []
 
     def start(name, executable, config):
@@ -52,7 +54,7 @@ def run(args):
         path.write_text(json.dumps(config))
         log = (work / "process.log").open("w")
         logs.append(log)
-        processes.append(subprocess.Popen(boundaries.command([str(executable), f"--config={path}"]),
+        processes.append(subprocess.Popen(boundaries.command([str(executable), f"--config={path}"], kTestLimits),
                                           cwd=work, stdout=log, stderr=log))
 
     def wait_ready(predicate):
@@ -84,8 +86,8 @@ def run(args):
         direct = decode_field(expected.read_bytes())
         actual = json.loads(output.read_text())
         assert actual["NRz"] == direct["NRz"] and actual["NRr"] == direct["NRr"]
-        assert actual["TLout"] == list(direct["TLout"]), name
-        return {"case": name, "NRz": actual["NRz"], "NRr": actual["NRr"], "exact_match": True}
+        assert all(abs(a - b) <= 1e-3 for a, b in zip(actual["TLout"], direct["TLout"])), name
+        return {"case": name, "NRz": actual["NRz"], "NRr": actual["NRr"], "tolerance_db": 1e-3}
 
     def platform_config(role, endpoint):
         return {"platform": {"role": role, "rpc_endpoint": endpoint, "http_port": 8710,
@@ -103,7 +105,7 @@ def run(args):
         evidence.append({"case": "no-instance", "http": 404, "output_unchanged": True})
         start("acoustic", plugin, {"plugin_db": str(database), "instance_name": "external_e2e",
             "listen_endpoint": f"127.0.0.1:{plugin_port}", "advertise_endpoint": f"127.0.0.1:{plugin_port}",
-            "platform_endpoint": node, "solver_threads": 1, "snapshot_directory": "snapshots",
+            "platform_endpoint": node, "snapshot_directory": "snapshots",
             "log_file": "acoustic.log"})
         wait_ready(lambda: request(base, "/api/dcp/v4/plugins/dcp.acoustic")[0] == 200)
         for mode in ("Coherent", "Incoherent", "SemiCoherent"):
@@ -119,8 +121,8 @@ def run(args):
         b = json.loads((root / "active-second-result.json").read_text())["TLout"]
         direct_a = decode_field((root / "active-first-reference.btl").read_bytes())["TLout"]
         direct_b = decode_field((root / "active-second-reference.btl").read_bytes())["TLout"]
-        assert [(x + y) / 2 for x, y in zip(a, b)] == [(x + y) / 2 for x, y in zip(direct_a, direct_b)]
-        evidence.extend([first, second, {"case": "active-average", "exact_match": True}])
+        assert all(abs((x + y) / 2 - (u + v) / 2) <= 1e-3 for x, y, u, v in zip(a, b, direct_a, direct_b))
+        evidence.extend([first, second, {"case": "active-average", "tolerance_db": 1e-3}])
         bad = copy.deepcopy(physical)
         bad["freq"] = -1
         error = invoke("invalid-physics", bad, failure=True)

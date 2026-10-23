@@ -1,6 +1,5 @@
 {
   "ModelCode": 14,
-  "NumThreads": 1,
   "freq": 1000.0,
   "RunType": "Coherent",
   "BeamType": "B",

@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionService.h
- * @brief 节点执行授权、活动许可与真实退出。
+ * @brief 节点执行授权、在途资源与真实退出。
  */
 
 #ifndef DCP_PLATFORM_EXECUTION_NODE_EXECUTION_SERVICE_H
@@ -137,19 +137,7 @@ public:
     std::optional<execution_contract::ExecutionOutcome> ClaimExecution(
         const execution_contract::ExecutionReference& reference, node_execution::TimePoint& deadline
     );
-    /** @brief 为已授权任务申请本轮活动许可；同序号幂等，等待不消耗节点或实例活动额度。 */
-    execution_contract::ExecutionActivityResult AcquireActivity(
-        const execution_contract::ExecutionActivityRequest& request
-    );
-    /** @brief 查询原许可并推进可运行候选；不建立新的许可序号。 */
-    execution_contract::ExecutionActivityResult QueryActivity(
-        const execution_contract::ExecutionActivityRequest& request
-    );
-    /** @brief 幂等归还准确许可；允许释放先到建立墓碑，停止期间仍可收尾。 */
-    execution_contract::ExecutionActivityResult ReleaseActivity(
-        const execution_contract::ExecutionActivityRequest& request
-    );
-    /** @brief 关闭新任务与活动申请，不等待已接纳执行。 */
+    /** @brief 关闭新任务接纳，不等待已接纳执行。 */
     void Close();
     /** @brief 串行请求停止并等待真实执行/回调排空；false表示未排空，保留状态与资源并允许重试。
      * PluginService、目录与状态端口的所有者必须持续到排空；不能在自身完成回调中等待本方法。
@@ -162,8 +150,6 @@ public:
     /** @brief 同一账本同步边界采样的投递事实，只用于运维。 */
     NodeTaskDeliverySnapshot CaptureDeliverySnapshot() const;
     std::size_t MaxTaskCount() const;
-    /** @brief 本机实际业务活动容量，独立于通信会话数。 */
-    std::size_t MaxActiveExecutionCount() const;
 
 private:
     struct Impl;

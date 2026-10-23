@@ -3,11 +3,10 @@
 #include <chrono>
 #include <cstddef>
 namespace dcp {
-/** @brief 节点通信、业务活动和退出记录分别限额，停止沿用同一整代期限。 */
+/** @brief 节点通信和退出记录分别限额，计算并发由插件本地管理。 */
 struct NodeExecutionOptions
 {
     std::size_t maxTasks = 4;
-    std::size_t maxActiveExecutions = 4;
     std::size_t maxTaskRecords = 65536;
     std::chrono::milliseconds shutdownTimeout{5000};
 };

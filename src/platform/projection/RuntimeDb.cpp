@@ -386,7 +386,7 @@ bool RuntimeDb::WritePluginsLocked(
                 SQLITE_OK ||
             sqlite3_bind_int64(insert.get(), 15, static_cast<sqlite3_int64>(advertisement.maxLiveSessions)) !=
                 SQLITE_OK ||
-            // 公共 v13 不报告实例实际队列配置，不能用发布上限代替。
+            // 公共 v14 不报告实例实际队列配置，不能用发布上限代替。
             sqlite3_bind_null(insert.get(), 16) != SQLITE_OK || sqlite3_bind_null(insert.get(), 17) != SQLITE_OK ||
             (instance.processId ? sqlite3_bind_int64(insert.get(), 18, instance.processId)
                                 : sqlite3_bind_null(insert.get(), 18)) != SQLITE_OK ||

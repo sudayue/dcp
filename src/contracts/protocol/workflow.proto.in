@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.workflow.v13;
+package dcp.workflow.v@DCP_RPC_VERSION@;
 import "execution_types.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
@@ -18,9 +18,9 @@ message ChildTaskHeader {
     string expected_instance_id = 11;
 }
 message SelectedOperation {
-    dcp.execution.v13.ExecutionTarget target = 1;
-    dcp.execution.v13.PayloadEncoding input_encoding = 2;
-    dcp.execution.v13.PayloadEncoding output_encoding = 3;
+    dcp.execution.v@DCP_RPC_VERSION@.ExecutionTarget target = 1;
+    dcp.execution.v@DCP_RPC_VERSION@.PayloadEncoding input_encoding = 2;
+    dcp.execution.v@DCP_RPC_VERSION@.PayloadEncoding output_encoding = 3;
     string plugin_instance_id = 4;
     uint64 remaining_timeout = 5; // 毫秒。
     uint64 max_result_size = 6; // 所选实例操作固定结果上限，字节。
@@ -28,7 +28,7 @@ message SelectedOperation {
 message ChildTaskResponse {
     oneof result {
         SelectedOperation selected = 1;
-        dcp.execution.v13.ExecutionError error = 2;
+        dcp.execution.v@DCP_RPC_VERSION@.ExecutionError error = 2;
     }
 }
 message CancelChildRequest {
@@ -41,5 +41,5 @@ message CancelChildRequest {
 
 service WorkflowService {
     rpc InvokeChildStream(ChildTaskHeader) returns (ChildTaskResponse);
-    rpc CancelChild(CancelChildRequest) returns (dcp.execution.v13.ExecutionControlResponse);
+    rpc CancelChild(CancelChildRequest) returns (dcp.execution.v@DCP_RPC_VERSION@.ExecutionControlResponse);
 }

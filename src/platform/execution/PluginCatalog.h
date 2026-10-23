@@ -96,9 +96,6 @@ public:
     std::optional<node_execution::PluginInstance> Find(std::string_view instanceId, node_execution::TimePoint now)
         const;
 
-    /** @brief 不复制广告地读取准确在线实例的冻结活动上限。 */
-    std::optional<std::size_t> ActivityLimit(const node_execution::RuntimeToken& token, node_execution::TimePoint now)
-        const;
     /** @brief 当前在线广告快照的值内存估算；溢出返回 size_t 最大值。 */
     std::size_t AdvertisementSnapshotBytes(node_execution::TimePoint now) const;
 

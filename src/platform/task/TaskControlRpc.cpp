@@ -11,20 +11,21 @@
 
 #include "TaskCoordinator.h"
 #include "TaskPublication.h"
+#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
 bool TaskControlRpc::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
 {
-    if (server.AddService(static_cast<task::v13::TaskControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (server.AddService(static_cast<rpc::task::TaskControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         return false;
     }
     return !registerSharedTaskServices ||
-           (server.AddService(static_cast<workflow::v13::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+           (server.AddService(static_cast<rpc::workflow::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                 0 &&
             server.AddService(
-                static_cast<execution::v13::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<rpc::execution::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) == 0);
 }
 
@@ -50,8 +51,8 @@ bool TaskControlRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
     return m_relay.WaitDrained(timeout);
 }
 void TaskControlRpc::InvokeChildStream(
-    google::protobuf::RpcController* controller, const workflow::v13::ChildTaskHeader* request,
-    workflow::v13::ChildTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const rpc::workflow::ChildTaskHeader* request,
+    rpc::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -81,7 +82,7 @@ void TaskControlRpc::InvokeChildStream(
                 return;
             }
         }
-        protocol::v13::WriteExecutionError(
+        protocol::WriteExecutionError(
             std::get<execution_contract::ExecutionFailure>(report.value), std::move(report.message),
             response->mutable_error()
         );
@@ -93,7 +94,7 @@ void TaskControlRpc::InvokeChildStream(
             return;
         }
         std::string error;
-        auto metadata = protocol::v13::ReadChildMetadata(*request, receivedAt, error);
+        auto metadata = protocol::ReadChildMetadata(*request, receivedAt, error);
         if (!metadata) {
             reject(failure(execution_contract::ExecutionCode::kInvalidArgument, std::move(error)));
             return;
@@ -141,17 +142,15 @@ void TaskControlRpc::InvokeChildStream(
             reject(failure(execution_contract::ExecutionCode::kTimeout, "子任务流握手结束时已超期"));
             return;
         }
-        protocol::v13::WriteSelectedOperation(
-            contract, static_cast<std::uint64_t>(remaining), response->mutable_selected()
-        );
+        protocol::WriteSelectedOperation(contract, static_cast<std::uint64_t>(remaining), response->mutable_selected());
     } catch (...) {
         reject(failure(execution_contract::ExecutionCode::kInternal, "控制端子任务流握手发生异常"));
     }
 }
 
 void TaskControlRpc::ConfirmTaskBinding(
-    google::protobuf::RpcController* controller, const task::v13::TaskAssignment* request,
-    task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const rpc::task::TaskAssignment* request,
+    rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -159,13 +158,13 @@ void TaskControlRpc::ConfirmTaskBinding(
     try {
         const auto receivedAt = TaskTimePoint::clock::now();
         const auto reject = [response](execution_contract::ExecutionOutcome failure) {
-            protocol::v13::WriteExecutionError(
+            protocol::WriteExecutionError(
                 std::get<execution_contract::ExecutionFailure>(failure.value), std::move(failure.message),
                 response->mutable_error()
             );
         };
         std::string error;
-        auto metadata = request ? protocol::v13::ReadAssignment(*request, error) : std::nullopt;
+        auto metadata = request ? protocol::ReadAssignment(*request, error) : std::nullopt;
         if (!metadata) {
             reject(execution_contract::ExecutionOutcome::Failed(
                 execution_contract::ExecutionCode::kInvalidArgument, "任务确认元数据非法：" + error
@@ -201,13 +200,13 @@ void TaskControlRpc::ConfirmTaskBinding(
 }
 
 void TaskControlRpc::ReportExecutionState(
-    google::protobuf::RpcController*, const execution::v13::ExecutionStateReport* request,
-    execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const rpc::execution::ExecutionStateReport* request,
+    rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
-    const auto state = request ? protocol::v13::ReadExecutionState(request->state()) : std::nullopt;
+    const auto state = request ? protocol::ReadExecutionState(request->state()) : std::nullopt;
     if (!state || request->reporter_instance_id().empty() || request->expected_instance_id() != m_controlInstanceId) {
         return;
     }
@@ -215,8 +214,8 @@ void TaskControlRpc::ReportExecutionState(
 }
 
 void TaskControlRpc::CancelChild(
-    google::protobuf::RpcController*, const workflow::v13::CancelChildRequest* request,
-    execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const rpc::workflow::CancelChildRequest* request,
+    rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);

@@ -4919,3 +4919,57 @@ Debug首次集合有一项 InstanceMismatch 固定 `execution_may_continue=true`
 保留代价：单操作发现约49.00→51.20ns，四版本128×64报告中位约+11.8%；完整分布见基准报告。
 主机负载及频率未固定，前段可能与只读依赖检查重叠，不将小幅耗时差或分配下降外推成全面性能承诺。
 未运行全仓脚本集合、全服务TSan、ARM或跨机实网；未提交、部署或发布。
+
+
+## 2026-10-23：声学单进程八任务并发与默认命名
+
+新安装的声学配置和运维名称改为 acoustic，不追加 _node、UUID 或端点摘要；已有安装配置不自动改名或搬运数据。
+max_running 默认 8（允许 1–8），统一决定任务活动容量和共享求解池大小，执行节点默认活动上限同步为 8。
+旧 solver_threads 和请求 NumThreads 兼容忽略；工作块总数由声线参数确定，按有界轮次共享 FIFO 池，
+不再用全程独占锁串行化请求。小任务减少每轮工作项；单线程数值保持精确检查，并行沿用既有 1e-3 dB 容差。
+宿主启动保护全部并发工作包络，声学模板 H=4 GiB/M=3 GiB；旧额度不足时降低 max_running 或显式调整 H/M。
+
+本轮所有命令在主工作区执行。初始 Git 状态为空；没有提交、部署或修改宿主 /opt/dcp。
+证据位于 build/verification/acoustic-concurrency/；临时正式进程使用独立 systemd 用户单元的 memory 委派。
+
+| 实际验证 | 结果与边界 |
+|---|---|
+| `DCP_BUILD_JOBS=2 python3 scripts/run_tests.py release --regex ... -- --parallel 1 --no-tests=error`，完整选择见 consumers.log | 16 个消费者目标退出 0，覆盖声学核心/池/执行器/HTTP消费者、安装/看门狗/输出/部署、Plugin Runtime/Host/配置、Model 和 Platform 配置；初次 Model 内部用例缺委派跳过，以下独立真实复验关闭该缺口 |
+| 同一正式入口精确选择 dcp_model_process_test，独立 memory 委派 | 1/1，8.39 秒，实际启动 Model 进程；model.log |
+| 正式入口精确选择三个 dcp_fast_acoustic_http_*_test | combined/control_execution/multi_node 3/3，41.46 秒，真实通信、取消恢复、输入原文快照及受管/cgroup 内存检查；http.log |
+| 正式入口精确选择 dcp_scripts_component_packages_test | 1/1，106.69 秒，真实打包、临时安装、启停、Model 导入及卸载；保持 ss 身份，在独立用户/网络命名空间启动回环网络；package-usernet.log |
+| 独立 build/acoustic-tsan：Release Conan 工具链，`-fsanitize=thread -fno-omit-frame-pointer`；核心和池专项 | 2/2，1.10 秒，halt_on_error=1；没有插桩完整 brpc/插件宿主；tsan-build.log、tsan-tests.log |
+| 最后队列容量保持原值及格式调整后，正式入口复验声学三目标和实例装配 | 4/4，0.27 秒；final.log。其余已通过检查没有因无关格式调整重复执行 |
+| `python3 scripts/verify.py format <本轮11个手写C++文件>`、修改的 Python AST、两个 Postman JSON 集合及有效请求正文检查 | 通过；外部原核仅格式化修改的 runField 区域，不重排全文件；非法请求测试夹具保留 |
+| `python3 scripts/verify.py tidy --mode release`，声学入口/执行器、实例装配及三个回归单元 | 退出 0，无阻断；保留提示级复杂度诊断，无新增抑制；tidy.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/release`、`git diff --check` | 最终通过。首次依赖守卫缺九个独立核心测试产物，补齐后通过；dependencies.log、dependencies-final.log |
+
+新增回归验证八个实际执行同时进入业务、各自保留工作内存并最终退额、旧 NumThreads 无论类型均不影响线程选择，
+以及单线程池中的长求解在声线批次之间让出工作线程。现有物理非法、容量、取消、异常、阶段收缩与资源排空回归保留。
+首次专项中两处旧平台默认值断言仍为 4，已同步为 8 并精确复验通过；没有修改行为断言来掩盖执行失败。
+全量包首轮因宿主 8720 已占用而失败；第二轮 root 映射触发不可用的系统服务查询，均保留原日志，
+最终保留 ss UID 的独立网络空间完成原测试，未停用本机服务、修改端口断言或跳过安装场景。
+未跑全仓完整套件、ARM 实机、完整宿主 TSan 或最大输入吞吐/RSS 压测；不把回归通过当作性能承诺。
+
+## 2026-10-23：插件自主并发准入与统一 RPC 版本来源
+
+实施明细、实际命令及全部失败处理见 [整改记录](remediation/plugin-local-admission-2026-10-23.md)。
+本轮保留已有声学八并发、自动分块、默认命名和 H/M 修改，不提交或部署。
+
+- 正式宿主统一使用本地 RuntimeActivity；初始执行和子调用恢复共享 max_running，完成捕获实际退出后归还。
+  Platform 删除活动上限/账本及三个 RPC；Claim、绑定/投递确认、取消和 Returned/Drained 保留，预取独立为 8。
+- RPC v14 的唯一版本定义是 cmake/DcpRpcVersion.cmake；九份 Proto 模板、C++ 稳定别名与元数据自动一致，
+  内部协议/目标去掉版本后缀；注入旧登记服务名在接入阶段失败。HTTP 两个活动指标删除，数据库格式不变。
+- 完整 Release 选择 122 项：118 项通过，四项失败随后全部定位/修复并复测；三项为模板夹具/清单，
+  一项为已接收业务错误被父 Drained 改写执行事实。最终相关发布、任务交付、错误传播、combined 生命周期 4/4。
+- 正式双插件闸门证明每个 8、合计 16，第一插件第九任务等待后成功，各自峰值不超 8；同插件容量 1、跨插件、
+  多父恢复及停止恢复等待通过。最终声学 HTTP 三拓扑及统一执行 4/4；全量真实 Model 和临时安装通过。
+- ASan/UBSan 先验证 Runtime、子调用、统一宿主、Model 和声学 8/8，最后业务事实修复的客户端/错误传播 2/2；
+  最后计算/清理额度析构顺序核对后，Runtime/子调用/正式宿主的 Release 与 ASan/UBSan 又各 4/4 通过。
+  TSan 的本地执行和子调用 2/2。Conan 第三方库未重新插桩，未扩大 LSan 既有抑制。
+- LLVM 18 检查已改手写文件格式；静态分析覆盖八个核心 TU 及最终相关 TU，实际目标依赖守卫通过。
+  日志：build/verification/plugin-local-admission/ 下的 release-final3.log、final-recheck.log、
+  continuation-fix-tests.log、http-final.log、asan-accepted-tests.log、asan-continuation-tests.log、
+  tsan-accepted-tests.log、format-final.log、tidy-final.log、dependencies-final.log。
+
+升级或回退须 Platform 与所有插件停机后整套切换，旧任务不重放；配置与数据保留。

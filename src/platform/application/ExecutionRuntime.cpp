@@ -47,7 +47,7 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
     , m_pluginService(MakeServiceOptions(), m_plugins)
     , m_tasks(
           NodeExecutionOptions{
-              options.maxLiveSessions, options.maxActiveExecutions, options.taskLimits.maxTaskRecords,
+              options.maxLiveSessions, options.taskLimits.maxTaskRecords,
               options.shutdownTimeout
           },
           m_pluginService

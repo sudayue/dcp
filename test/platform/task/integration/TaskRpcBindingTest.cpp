@@ -16,12 +16,13 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "platform/task/TaskControlRpcBinding.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
 #include "support/ScopeExit.h"
-#include "task_control_v13.pb.h"
+#include "task_control.pb.h"
 #include "task_execution.pb.h"
 #include "task_lifecycle.pb.h"
 #include "transport/TaskExecution.h"
@@ -87,10 +88,10 @@ struct ControlState
     }
 };
 
-class TaskService final : public task::v13::TaskControlService,
-                          public task::v13::PluginTaskService,
-                          public workflow::v13::WorkflowService,
-                          public execution::v13::ExecutionReportService
+class TaskService final : public rpc::task::TaskControlService,
+                          public rpc::task::PluginTaskService,
+                          public rpc::workflow::WorkflowService,
+                          public rpc::execution::ExecutionReportService
 {
 public:
     explicit TaskService(ControlState& state)
@@ -103,8 +104,8 @@ public:
         test::RequireTestDrain(m_rejections.WaitDrained(1s), "任务RPC拒绝流");
     }
     void InvokeChildStream(
-        google::protobuf::RpcController* raw, const workflow::v13::ChildTaskHeader* request,
-        workflow::v13::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const rpc::workflow::ChildTaskHeader* request,
+        rpc::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -119,12 +120,12 @@ public:
         m_state.Receive(ControlState::BlockedMethod::kInvoke, request->expected_instance_id(), request->request_id());
         m_rejections.AcceptRejected(*static_cast<brpc::Controller*>(raw), std::chrono::steady_clock::now() + 1s);
 
-        response->mutable_error()->set_code(execution::v13::ExecutionError::INVALID_ARGUMENT);
-        response->mutable_error()->set_fact(execution::v13::ExecutionError::NOT_STARTED);
+        response->mutable_error()->set_code(rpc::execution::ExecutionError::INVALID_ARGUMENT);
+        response->mutable_error()->set_fact(rpc::execution::ExecutionError::NOT_STARTED);
     }
     void ConfirmTaskBinding(
-        google::protobuf::RpcController*, const task::v13::TaskAssignment* request,
-        task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const rpc::task::TaskAssignment* request,
+        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -133,23 +134,23 @@ public:
         response->set_remaining_timeout(m_state.authorizationRemaining.value_or(request->remaining_timeout() / 2));
     }
     void ClaimExecution(
-        google::protobuf::RpcController*, const task::v13::TaskReference* request,
-        task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const rpc::task::TaskReference* request,
+        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kAuthorize, request->expected_node_instance_id());
         if (m_state.rejectClaim) {
-            response->mutable_error()->set_code(execution::v13::ExecutionError::NOT_FOUND);
-            response->mutable_error()->set_fact(execution::v13::ExecutionError::NOT_STARTED);
+            response->mutable_error()->set_code(rpc::execution::ExecutionError::NOT_FOUND);
+            response->mutable_error()->set_fact(rpc::execution::ExecutionError::NOT_STARTED);
             return;
         }
         std::this_thread::sleep_for(m_state.authorizationDelay);
         response->set_remaining_timeout(m_state.authorizationRemaining.value_or(2000));
     }
     void ReportExecutionState(
-        google::protobuf::RpcController*, const execution::v13::ExecutionStateReport* request,
-        execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const rpc::execution::ExecutionStateReport* request,
+        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -158,8 +159,8 @@ public:
         response->set_accepted(true);
     }
     void CancelChild(
-        google::protobuf::RpcController*, const workflow::v13::CancelChildRequest* request,
-        execution::v13::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const rpc::workflow::CancelChildRequest* request,
+        rpc::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -183,20 +184,20 @@ protected:
         m_service = std::make_unique<TaskService>(m_state);
         google::protobuf::Service* confirmation = nullptr;
         if (GetParam() == TaskBindingRole::kControl) {
-            confirmation = static_cast<task::v13::TaskControlService*>(m_service.get());
+            confirmation = static_cast<rpc::task::TaskControlService*>(m_service.get());
         } else {
-            confirmation = static_cast<task::v13::PluginTaskService*>(m_service.get());
+            confirmation = static_cast<rpc::task::PluginTaskService*>(m_service.get());
         }
         ASSERT_EQ(m_server.AddService(confirmation, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(
             m_server.AddService(
-                static_cast<workflow::v13::WorkflowService*>(m_service.get()), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<rpc::workflow::WorkflowService*>(m_service.get()), brpc::SERVER_DOESNT_OWN_SERVICE
             ),
             0
         );
         ASSERT_EQ(
             m_server.AddService(
-                static_cast<execution::v13::ExecutionReportService*>(m_service.get()), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<rpc::execution::ExecutionReportService*>(m_service.get()), brpc::SERVER_DOESNT_OWN_SERVICE
             ),
             0
         );

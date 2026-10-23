@@ -272,8 +272,6 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"cancelling_executions", tasks.cancellingExecutions}
     };
     Json deliveryMetrics{
-        {"active_executions", delivery.activeExecutions},
-        {"waiting_for_activity", delivery.waitingForActivity},
         {"receiving", delivery.receiving},
         {"authorized", delivery.authorized},
         {"execution_claimed", delivery.executionClaimed},

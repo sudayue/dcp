@@ -1,0 +1,31 @@
+/** @brief 当前线上协议的稳定 C++ 别名；版本由 DcpRpcVersion.cmake 唯一决定。 */
+#ifndef DCP_PROTOCOL_NAMESPACES_H
+#define DCP_PROTOCOL_NAMESPACES_H
+
+namespace dcp {
+namespace common::v@DCP_RPC_VERSION@ {
+}
+namespace execution::v@DCP_RPC_VERSION@ {
+class ExecutionReportService;
+}
+namespace workflow::v@DCP_RPC_VERSION@ {
+class WorkflowService;
+}
+namespace task::v@DCP_RPC_VERSION@ {
+class TaskAssignment;
+class BoundTaskResponse;
+}
+namespace node::v@DCP_RPC_VERSION@ {
+}
+namespace rpc {
+inline constexpr int kVersion = @DCP_RPC_VERSION@;
+inline constexpr char kVersionNamespace[] = "v@DCP_RPC_VERSION@";
+namespace common = dcp::common::v@DCP_RPC_VERSION@;
+namespace execution = dcp::execution::v@DCP_RPC_VERSION@;
+namespace workflow = dcp::workflow::v@DCP_RPC_VERSION@;
+namespace task = dcp::task::v@DCP_RPC_VERSION@;
+namespace node = dcp::node::v@DCP_RPC_VERSION@;
+}  // namespace rpc
+}  // namespace dcp
+
+#endif  // DCP_PROTOCOL_NAMESPACES_H

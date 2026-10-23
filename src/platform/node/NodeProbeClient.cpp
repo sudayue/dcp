@@ -1,6 +1,6 @@
 /**
  * @file NodeProbeClient.cpp
- * @brief 控制反向探测节点 v13 执行服务客户端实现
+ * @brief 控制反向探测节点 v14 执行服务客户端实现
  */
 
 #include "NodeProbeClient.h"
@@ -11,9 +11,10 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
+#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "node_execution_v13.pb.h"
+#include "node_execution.pb.h"
 
 namespace dcp {
 
@@ -40,10 +41,10 @@ NodeProbeResult NodeProbeClient::Probe(const std::string& endpoint) const
     if (channel.Init(endpoint.c_str(), &options) != 0) {
         return {false, {}, 0, "Worker Probe 通道初始化失败"};
     }
-    node::v13::NodeExecutionService_Stub stub(&channel);
-    node::v13::WorkerProbeRequest request;
+    rpc::node::NodeExecutionService_Stub stub(&channel);
+    rpc::node::WorkerProbeRequest request;
 
-    node::v13::WorkerProbeResponse response;
+    rpc::node::WorkerProbeResponse response;
     brpc::Controller controller;
     stub.WorkerProbe(&controller, &request, &response, nullptr);
     if (controller.Failed()) {

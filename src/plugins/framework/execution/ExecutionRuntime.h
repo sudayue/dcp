@@ -62,17 +62,11 @@ struct ExecutionRuntimeOptions : PluginExecutionLimits
     std::chrono::milliseconds executionTimeout{120000};
     std::chrono::milliseconds shutdownTimeout{5000};
     std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
-    /// 仅供独立机制消费者装配本地额度；正式宿主使用执行节点的原子双层许可。
+    /// 同一代运行时唯一计算额度；可注入同容量门禁，缺省按 maxRunning 创建。
     std::shared_ptr<RuntimeActivity> activity;
     /// 实例唯一会话/持有输入准入；包括独立机制消费者在内均须显式装配。
     std::shared_ptr<RuntimeAdmission> admission;
     ChildCallOptions children;
-    std::function<execution_contract::ExecutionActivityResult(const execution_contract::ExecutionActivityRequest&)>
-        acquireActivity;
-    std::function<execution_contract::ExecutionActivityResult(const execution_contract::ExecutionActivityRequest&)>
-        queryActivity;
-    std::function<execution_contract::ExecutionActivityResult(const execution_contract::ExecutionActivityRequest&)>
-        releaseActivity;
 };
 
 /** @brief 拥有排队输入、实际执行和完成责任；超时回包不释放真实执行槽 */

@@ -14,9 +14,6 @@
 #include <variant>
 #include <vector>
 
-#include <bthread/condition_variable.h>
-#include <bthread/mutex.h>
-
 #include "ExecutionTracker.h"
 #include "ExecutorResultPolicy.h"
 #include "infra/identity/Uuid.h"
@@ -78,7 +75,7 @@ public:
         }
         Admission AdmitResult(std::size_t index, std::size_t bytes)
         {
-            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            std::lock_guard<std::mutex> lock(m_mutex);
             if (m_abandoned || !m_slots[index].HasPhase(Phase::kWaiting)) {
                 return Admission::kDuplicate;
             }
@@ -105,14 +102,14 @@ public:
         }
         Snapshot State() const
         {
-            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            std::lock_guard<std::mutex> lock(m_mutex);
             return {m_completed, m_failed, m_executionMayContinue};
         }
         bool WaitForChange(std::size_t observed, std::size_t submitted)
         {
-            std::unique_lock<bthread::Mutex> lock(m_mutex);
+            std::unique_lock<std::mutex> lock(m_mutex);
             if (m_completed == observed && observed < submitted) {
-                m_condition.wait_for(lock, 10000);
+                m_condition.wait_for(lock, std::chrono::milliseconds(10));
             }
             return m_completed != observed || observed >= submitted;
         }
@@ -120,7 +117,7 @@ public:
         {
             std::vector<ReadyResult> ready;
             ready.reserve(submitted);
-            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            std::lock_guard<std::mutex> lock(m_mutex);
             for (std::size_t index = 0; index < submitted; ++index) {
                 auto& slot = m_slots[index];
                 if (auto* result = std::get_if<TaskOutcome>(&slot.value)) {
@@ -139,7 +136,7 @@ public:
             auto& success = std::get<TaskSuccess>(result.value);
             const auto bytes = success.result.ByteSize();
             if (!success.result.IsMemory()) {
-                std::lock_guard<bthread::Mutex> lock(m_mutex);
+                std::lock_guard<std::mutex> lock(m_mutex);
                 auto& slot = m_slots[index];
                 if (!slot.HasPhase(Phase::kConsuming) || bytes > m_maxResultSize - m_memorySize) {
                     return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "子结果文件读取的内存额度不足");
@@ -152,7 +149,7 @@ public:
                 return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, failure->message);
             }
             {
-                std::lock_guard<bthread::Mutex> lock(m_mutex);
+                std::lock_guard<std::mutex> lock(m_mutex);
                 m_slots[index].memory = success.result.TakeMemoryLease();
             }
             auto contents = std::move(success.result).TakeBytes(m_maxResultSize);
@@ -168,7 +165,7 @@ public:
         }
         void Consumed(std::size_t index, ExecutionOutcome result)
         {
-            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            std::lock_guard<std::mutex> lock(m_mutex);
             auto& slot = ReleaseConsumed(index);
             slot.retainedSize = result.IsSucceeded() ? std::get<ExecutionSuccess>(result.value).resultData.size() : 0;
             slot.memorySize = slot.retainedSize;
@@ -179,7 +176,7 @@ public:
         /** @brief 调用方已销毁完整正文；摘要不占结果字节额度。 */
         void Consumed(std::size_t index, CallItemSummary summary)
         {
-            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            std::lock_guard<std::mutex> lock(m_mutex);
             auto& slot = ReleaseConsumed(index);
             slot.value = std::move(summary);
             slot.memory.Reset();
@@ -188,7 +185,7 @@ public:
         {
             std::vector<ExecutionOutcome> result;
             result.reserve(m_slots.size());
-            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            std::lock_guard<std::mutex> lock(m_mutex);
             for (auto& slot : m_slots) {
                 if (auto* consumed = std::get_if<ExecutionOutcome>(&slot.value)) {
                     result.push_back(std::move(*consumed));
@@ -205,7 +202,7 @@ public:
         {
             CallSummary result;
             result.reserve(m_slots.size());
-            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            std::lock_guard<std::mutex> lock(m_mutex);
             for (auto& slot : m_slots) {
                 if (auto* summary = std::get_if<CallItemSummary>(&slot.value)) {
                     result.push_back(std::move(*summary));
@@ -219,7 +216,7 @@ public:
         {
             decltype(m_slots) removed;
             {
-                std::lock_guard<bthread::Mutex> lock(m_mutex);
+                std::lock_guard<std::mutex> lock(m_mutex);
                 m_abandoned = true;
                 removed.swap(m_slots);
                 m_resultSize = 0;
@@ -281,7 +278,7 @@ public:
         }
         void CompleteResult(std::size_t index, TaskOutcome result, CompletionPath path)
         {
-            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            std::lock_guard<std::mutex> lock(m_mutex);
             if (m_abandoned) {
                 return;
             }
@@ -319,8 +316,8 @@ public:
             ++m_completed;
             m_condition.notify_all();
         }
-        mutable bthread::Mutex m_mutex;
-        bthread::ConditionVariable m_condition;
+        mutable std::mutex m_mutex;
+        std::condition_variable m_condition;
         std::vector<Slot> m_slots;
         const std::size_t m_maxResultSize;  ///< 本集合结果总容量上限，单位字节。
         std::shared_ptr<memory::MemoryBudget> m_memoryBudget;
@@ -575,8 +572,8 @@ struct ChildCallSession::Impl
                 WARNLOG("子调用收尾让出活动许可异常，继续接管清理额度");
             }
         }
-        // 释放响应不确定时，节点仍保守持有原许可直到明确释放或 Drained。
-        // 终止后不再取得正常活动许可，清理通道不存在反向等待正常许可的路径。
+        // 终止后只允许展开和释放，不再取得正常业务额度。
+        // 清理通道独立有界，不存在反向等待正常业务额度的路径。
         if (!*hooks.cleanup) {
             *hooks.cleanup = owner->options->cleanup->Acquire({});
         }

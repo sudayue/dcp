@@ -1066,10 +1066,10 @@ class FullBundleContractTest(unittest.TestCase):
         self.install_bundle(source)
         self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
         state = manager.load_state(self.prefix)
-        self.assertEqual(state["enabled_instances"], ["acoustic_node01"])
+        self.assertEqual(state["enabled_instances"], ["acoustic"])
         self.assertEqual(state["service_manager"], "manual")
         self.assertEqual(state["bundle_id"], manager.hash_file(source / "package.json"))
-        self.assertEqual((self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml").read_bytes(),
+        self.assertEqual((self.prefix / "plugins/acoustic/conf/acoustic.yaml").read_bytes(),
                          (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
         self.assertIn("role: combined", (self.prefix / "conf/platform.yaml").read_text())
         self.assertFalse((self.prefix / "plugins/model/conf").exists())
@@ -1077,9 +1077,9 @@ class FullBundleContractTest(unittest.TestCase):
 
     def test_first_install_accepts_legacy_plugin_template(self):
         self.install_bundle(self.bundle(template_name="plugin.yaml"))
-        self.assertEqual((self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml").read_bytes(),
+        self.assertEqual((self.prefix / "plugins/acoustic/conf/acoustic.yaml").read_bytes(),
                          (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
-        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic"])
 
     def test_public_installer_uses_parent_directory_and_preserves_internal_root_semantics(self):
         source = self.root / "source"
@@ -1212,7 +1212,7 @@ class FullBundleContractTest(unittest.TestCase):
         legacy_model_conf.parent.mkdir(parents=True)
         legacy_model_conf.write_text("模板")
         self.install_bundle(self.bundle("v2"))
-        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic"])
 
     def test_invalid_command_entry_state_is_rejected_without_external_changes(self):
         state = manager.load_state(self.prefix)
@@ -1263,14 +1263,14 @@ class FullBundleContractTest(unittest.TestCase):
         manager.install_component(source, self.prefix, "model")
         self.assertIn("model", manager.manifests(self.prefix))
         self.assertEqual(manager.load_state(self.prefix)["removed_components"], [])
-        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic"])
 
     def test_state_failure_rolls_back_files_default_instance_and_database(self):
         with mock.patch.object(manager, "save_state", side_effect=OSError("注入状态提交失败")):
             with self.assertRaises(OSError): self.install_bundle(self.bundle())
         self.assertFalse((self.prefix / ".dcp-installation.json").exists())
         self.assertFalse((self.prefix / "db/plugin.db").exists())
-        self.assertFalse((self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml").exists())
+        self.assertFalse((self.prefix / "plugins/acoustic/conf/acoustic.yaml").exists())
         self.assertEqual(manager.manifests(self.prefix), {})
         self.assertFalse((self.prefix / "plugins/acoustic/bin/algorithm").exists())
         self.assertFalse((self.command_dir / "dcpctl").is_symlink())
@@ -1308,7 +1308,7 @@ class FullBundleContractTest(unittest.TestCase):
                 manager.install_bundle(self.bundle(), self.prefix, "manual", self.command_dir)
             self.assertEqual(run.call_args.args[0][-2:], ["watchdog", "stop"])
         self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
-        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic"])
 
     def test_public_package_entry_rejects_old_split_commands(self):
         for arguments in (("platform", "release"), ("plugin", "acoustic", "release")):
@@ -1445,7 +1445,7 @@ class BundleUninstallContractTest(unittest.TestCase):
         self.assertTrue((self.command_dir / "dcpctl").is_symlink())
 
     def test_default_uninstall_deduplicates_assets_preserves_data_and_reinstalls(self):
-        instance = self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml"
+        instance = self.prefix / "plugins/acoustic/conf/acoustic.yaml"
         instance.write_text(instance.read_text() + "\n# 用户配置\n")
         database = (self.prefix / "db/plugin.db").read_bytes()
         for name in ("data/environment.nc", "models/custom/model_info.json", "logs/kept.log", "run/old.pid"):
@@ -1475,7 +1475,7 @@ class BundleUninstallContractTest(unittest.TestCase):
         self.assertIn("用户配置", instance.read_text())
         self.install_bundle(self.source)
         self.assertIn("用户配置", instance.read_text())
-        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic"])
         self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
 
     def test_default_preserves_modified_unregistered_files_and_directory_links(self):

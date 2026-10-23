@@ -11,8 +11,8 @@
 
 PluginContract 只有 release 和完整操作；PluginPublishedLimits 表达允许部署达到的五项上限。
 PluginExecutionConfig.operations 是完整 EnabledOperation 子集及实际字节上限，另含共享活动数、
-会话、队列和输入总额等有效预算。PluginAdvertisement 仅为注册投影。活动许可由执行节点在同一个
-同步边界内原子约束节点总并发和准确实例并发；等待子调用时让出，恢复业务前重新取得。空展示名仍合法。
+会话、队列和输入总额等有效预算。PluginAdvertisement 仅为注册投影。计算活动额度由插件运行时代次
+唯一的本地门禁约束；等待子调用时让出，恢复业务前重新取得。空展示名仍合法。
 
 PluginExecutionRequest 通过 framework 状态层实现拥有输入，Input() 的借用在 ReleaseInput() 后失效；
 ReleaseInput() 同步释放正文与预算，作者不得异步借用。候选结果随内存租约移动，不能复制候选所有权。

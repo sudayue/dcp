@@ -24,10 +24,10 @@ DCP 使用 C++17、CMake 3.16+、Ninja、Conan 2、brpc、protobuf、gflags、ya
 版本以 `VERSION` 为准，依赖以 `conanfile.py` 和 `cmake/DcpDependencies.cmake` 为准。
 
 ```text
-Client --HTTP v4--> Platform(control) --PublishTask v13--> Platform(execution) --ExecuteTask v13--> Plugin Process
-Platform(execution) <--Claim/Activity/Report v13-- Plugin Process
-Client --HTTP v4--> Platform(combined) --ExecuteTask v13--> Plugin Process
-Platform(combined) <--Claim/Activity/Report v13-- Plugin Process
+Client --HTTP v4--> Platform(control) --PublishTask RPC--> Platform(execution) --ExecuteTask RPC--> Plugin Process
+Platform(execution) <--Claim/Report RPC-- Plugin Process
+Client --HTTP v4--> Platform(combined) --ExecuteTask RPC--> Plugin Process
+Platform(combined) <--Claim/Report RPC-- Plugin Process
 ```
 
 | 位置 | 职责与阅读入口 |
@@ -41,7 +41,7 @@ Platform(combined) <--Claim/Activity/Report v13-- Plugin Process
 | `src/infra/storage/`、`payload/` | 文件事务与读取权、纯正文载荷及完整接收 |
 | `src/transport/` | 公共执行 codec、任务通信与请求保活 |
 | `src/contracts/` | Platform 与插件共同遵循的业务值合同，不管理运行生命周期 |
-| `src/contracts/protocol/` | 跨 Platform/插件的公共 v13 线上合同（独立生成目标） |
+| `src/contracts/protocol/` | 跨 Platform/插件的公共线上合同模板（独立生成目标；版本唯一来源为 `cmake/DcpRpcVersion.cmake`） |
 | `src/plugins/framework/` | 作者接口、统一执行及子调用、登记与进程装配 |
 | `src/plugins/FastAcoustic/`、`model/` | 两个正式独立插件进程及具体加载器 |
 | `src/infra/` | 配置、日志、身份和网络基础工具 |

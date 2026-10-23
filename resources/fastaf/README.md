@@ -49,14 +49,16 @@ Surface 分段材料尚未完整实现，不以忽略 Geo 的方式接纳请求�
 
 正文与 DOM 的接收/解析预算由插件维护；算法的 MeasureDom 是估计同时存活的模型/复制开销，
 并非再次解析正文。本轮保留其系数及既有内存公式。CheckPublicInput 不再重复校验 TL 模式；
-插件仍校验线程整数以避免配额限幅改变非法原值，并在发布边界检查网格/结果额度。
+插件忽略旧请求 NumThreads，只在内部 DOM 写入宿主线程额度，并在发布边界检查网格/结果额度。
 输入 60 MiB、结果 32 MiB、400 万 TL 值、256 MiB 工作预算等当前容量不变。
 
 ## 插件生命周期常驻池与每次任务组
 
 PluginHostGeneration -> LoadedPlugin -> fast_acoustic_plugin::Executor -> unique_ptr<ThreadPool>。
-构造执行器时创建一次 1–8 条工作线程；每个请求只建立独占参数、模型、输出、控制、future 和 TaskGroup。
-请求完成/取消不关闭池；下一请求复用同一批线程。插件实例 max_running=1，算法接口保留安全共享池能力。
+初始化插件资源时按 max_running 创建一次共享池；每个请求只建立独占参数、模型、输出、控制、future 和 TaskGroup。
+请求完成/取消不关闭池；并发请求复用同一批线程。插件 max_running 默认 8，并以同一值创建共享池。
+TL 每工作项最多计算 32 条声线，每轮至多提交一池工作项，排空本轮后下一轮进入 FIFO 队尾。
+此修改仅改变提交粒度，串行声线顺序保持；并行浮点累加顺序沿用既有 1e-3 dB 容差。
 
 每次成功入队增加本组计数；入队失败回滚。工作成功或失败都先释放 callable 捕获，再完成本组计数并交付 future。
 收集全部已取得的 future，保存首个异常，等待本次 group 后才返回/抛出；不等待其他组。
@@ -87,7 +89,7 @@ DCP 插件文件和 HTTP 客户端适配另列，不与原核修改混记。
   原文件内部每次构建 ThreadPool 的方式不用于此入口。
 - 直接调用复制时就存在的 bhc_interface::from_json_value；没有重新定义物理 JSON schema。
   原 from_json 文件入口与 from_json_value 的解析关系不是本轮新增能力。
-- 实际线程数按请求与池 Size 限幅；DCP 插件在调用前再结合 Runtime 配额限幅。
+- 原核内部 NumThreads 只承载宿主传入的工作并行度，受共享池和实际声线工作块数量限制；业务请求不参与选择。
 - 将声压转换为完整 TL，结果拥有内存；保留 float 声强、Gaussian、float TL 到 double 的顺序。
   垂直阵读取合成声压，普通路径读取原本采用的首个源；不新增业务双程平均、不额外裁剪为 160 dB。
 - 当前入口限制为单频、矩形 Coherent/Incoherent/SemiCoherent TL；允许 G/B/C/SGB 波束，

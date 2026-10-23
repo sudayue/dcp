@@ -272,7 +272,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
             }
             if (!candidates.empty()) {
                 const auto& minimum = candidates.front();
-                // 目录只预留存活会话；实际节点和实例活动额度由执行节点原子授予。
+                // 目录只预留存活会话；实际计算额度由插件本地独立管理。
                 const auto active = plugin->m_active;
                 const auto capacity = advertisement.maxLiveSessions;
                 const auto& minimumCapabilities = minimum.plugin->m_instance->advertisement;

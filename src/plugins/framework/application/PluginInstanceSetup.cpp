@@ -106,10 +106,15 @@ PluginInstanceConfiguration PreparePluginInstance(
                 );
             }
         }
+        // 每个活动任务独立持有包络；普通预取和快照不得耗尽并发执行的保底。
+        if (protectedBytes > std::numeric_limits<std::size_t>::max() / execution.maxActiveExecutions) {
+            throw std::invalid_argument("插件并发执行的内存包络溢出");
+        }
+        protectedBytes *= execution.maxActiveExecutions;
         constexpr std::size_t kTransportReserve = 4 * 1024 * 1024;
         if (protectedBytes > std::numeric_limits<std::size_t>::max() - kTransportReserve ||
             options.managedMemoryBytes <= protectedBytes + kTransportReserve) {
-            throw std::invalid_argument("插件受管内存必须容纳一个最大执行包络及必要通信余量");
+            throw std::invalid_argument("插件受管内存必须容纳 max_running 个最大执行包络及必要通信余量");
         }
         if (execution.memoryBudget &&
             (execution.memoryBudget->Limit() != options.managedMemoryBytes ||

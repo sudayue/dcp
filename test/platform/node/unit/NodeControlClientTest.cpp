@@ -23,13 +23,14 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginRegistration.h"
+#include "dcp/ProtocolNamespaces.h"
 #include "execution/PluginDirectory.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeControlClient.h"
 #include "node/NodeReportLimits.h"
 #include "node/NodeSession.h"
-#include "node_control_v13.pb.h"
+#include "node_control.pb.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/ScopeExit.h"
 #include "transport/ExecutionCodec.h"
@@ -54,8 +55,8 @@ PluginInstanceAdvertisement WireSizedInstance(std::size_t targetSize)
         }
         auto instance = test::AdvertisePlugin(std::move(descriptor), "11111111-1111-4111-8111-111111111111");
         instance.instanceName = "i";
-        common::v13::PluginInstanceAdvertisement encoded;
-        protocol::v13::WriteInstanceAdvertisement(instance, &encoded);
+        rpc::common::PluginInstanceAdvertisement encoded;
+        protocol::WriteInstanceAdvertisement(instance, &encoded);
         if (encoded.ByteSizeLong() > targetSize) {
             break;
         }
@@ -66,8 +67,8 @@ PluginInstanceAdvertisement WireSizedInstance(std::size_t targetSize)
         candidate.instanceName.assign(instanceNameBytes, 'i');
         for (std::size_t displayBytes = 0; displayBytes <= kMaxPluginDisplayNameBytes; ++displayBytes) {
             candidate.advertisement.displayName.assign(displayBytes, 'x');
-            common::v13::PluginInstanceAdvertisement encoded;
-            protocol::v13::WriteInstanceAdvertisement(candidate, &encoded);
+            rpc::common::PluginInstanceAdvertisement encoded;
+            protocol::WriteInstanceAdvertisement(candidate, &encoded);
             if (encoded.ByteSizeLong() == targetSize) {
                 return candidate;
             }
@@ -76,16 +77,16 @@ PluginInstanceAdvertisement WireSizedInstance(std::size_t targetSize)
     throw std::logic_error("测试无法构造指定编码长度的有效实例广告");
 }
 
-node::v13::ReportPluginsChunkRequest CompleteWireRequest(const NodePluginReport& report)
+rpc::node::ReportPluginsChunkRequest CompleteWireRequest(const NodePluginReport& report)
 {
-    node::v13::ReportPluginsChunkRequest request;
+    rpc::node::ReportPluginsChunkRequest request;
     request.set_endpoint(report.session.endpoint);
     request.set_instance_id(report.session.instanceId);
     request.set_report_sequence(report.reportSequence);
     request.set_total_plugins(static_cast<std::uint32_t>(report.instances.size()));
     request.set_finish(true);
     for (const auto& instance : report.instances) {
-        protocol::v13::WriteInstanceAdvertisement(instance, request.add_plugins());
+        protocol::WriteInstanceAdvertisement(instance, request.add_plugins());
     }
     return request;
 }
@@ -102,12 +103,12 @@ bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
     return predicate();
 }
 
-class FakeMasterControl final : public dcp::node::v13::NodeControlService
+class FakeMasterControl final : public dcp::rpc::node::NodeControlService
 {
 public:
     void RegisterWorker(
-        google::protobuf::RpcController*, const dcp::node::v13::RegisterWorkerRequest* request,
-        dcp::node::v13::RegisterWorkerResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::rpc::node::RegisterWorkerRequest* request,
+        dcp::rpc::node::RegisterWorkerResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -125,8 +126,8 @@ public:
     }
 
     void WorkerHeartbeat(
-        google::protobuf::RpcController*, const dcp::node::v13::WorkerHeartbeatRequest*,
-        dcp::node::v13::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::rpc::node::WorkerHeartbeatRequest*,
+        dcp::rpc::node::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -138,8 +139,8 @@ public:
     }
 
     void ReportPluginsChunk(
-        google::protobuf::RpcController*, const dcp::node::v13::ReportPluginsChunkRequest* request,
-        dcp::node::v13::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::rpc::node::ReportPluginsChunkRequest* request,
+        dcp::rpc::node::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -175,7 +176,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        if (m_server.AddService(static_cast<dcp::node::v13::NodeControlService*>(this), options) != 0) {
+        if (m_server.AddService(static_cast<dcp::rpc::node::NodeControlService*>(this), options) != 0) {
             return false;
         }
         return m_server.Start("127.0.0.1:0", nullptr) == 0;
@@ -259,12 +260,12 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_controlInstanceId = std::move(instanceId);
     }
-    std::vector<common::v13::PluginInstanceAdvertisement> LastProfiles() const
+    std::vector<rpc::common::PluginInstanceAdvertisement> LastProfiles() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_lastProfiles;
     }
-    std::vector<node::v13::ReportPluginsChunkRequest> ReportChunks() const
+    std::vector<rpc::node::ReportPluginsChunkRequest> ReportChunks() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_reportChunks;
@@ -278,8 +279,8 @@ private:
     std::condition_variable m_condition;
     bool m_blockRegister = false;
     std::string m_controlInstanceId = "11111111-1111-4111-8111-111111111111";
-    std::vector<common::v13::PluginInstanceAdvertisement> m_lastProfiles;
-    std::vector<node::v13::ReportPluginsChunkRequest> m_reportChunks;
+    std::vector<rpc::common::PluginInstanceAdvertisement> m_lastProfiles;
+    std::vector<rpc::node::ReportPluginsChunkRequest> m_reportChunks;
     bool m_registered = true;
     bool m_rejectReports = false;
     int m_registerCalls = 0;
@@ -695,12 +696,12 @@ TEST_F(NodeControlClientTest, ReportsAllActualInstancesEvenWithIdenticalDescript
     session.Stop();
 }
 
-class DelayedChunkControl final : public node::v13::NodeControlService
+class DelayedChunkControl final : public rpc::node::NodeControlService
 {
 public:
     void RegisterWorker(
-        google::protobuf::RpcController*, const node::v13::RegisterWorkerRequest*,
-        node::v13::RegisterWorkerResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const rpc::node::RegisterWorkerRequest*,
+        rpc::node::RegisterWorkerResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -708,8 +709,8 @@ public:
         response->set_control_instance_id(controlInstanceId);
     }
     void ReportPluginsChunk(
-        google::protobuf::RpcController*, const node::v13::ReportPluginsChunkRequest* request,
-        node::v13::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const rpc::node::ReportPluginsChunkRequest* request,
+        rpc::node::ReportPluginsChunkResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);

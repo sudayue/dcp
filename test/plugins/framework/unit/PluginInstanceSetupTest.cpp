@@ -1,3 +1,4 @@
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -30,6 +31,29 @@ TEST(PluginInstanceSetupTest, FreezesOneMaximumTaskAndCommunicationReserveInTheS
     EXPECT_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId), std::invalid_argument);
     options.managedMemoryBytes = 16 * 1024 * 1024;
     options.memoryBudget = std::make_shared<memory::MemoryBudget>(options.managedMemoryBytes);
+    EXPECT_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId), std::invalid_argument);
+}
+
+TEST(PluginInstanceSetupTest, ReservesAllConcurrentEnvelopesAndRejectsInsufficientMemory)
+{
+    auto publication = test::TestDescriptor();
+    publication.publishedLimits = {8, 8, 4096, 1024, 2048};
+    test_fixture::PluginEntity plugin(publication);
+    PluginProcessOptions options;
+    options.memoryMaxBytes = 4ULL * 1024 * 1024 * 1024;
+    options.managedMemoryBytes = 3ULL * 1024 * 1024 * 1024;
+    options.workingMemoryBytes = 256 * 1024 * 1024;
+    options.workingMemoryIncludesInputAndResult = true;
+    const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);
+    EXPECT_EQ(setup.execution.maxActiveExecutions, 8U);
+    EXPECT_EQ(setup.execution.memoryBudget->Snapshot().protectedBytes, 2052ULL * 1024 * 1024);
+    options.managedMemoryBytes = 512 * 1024 * 1024;
+    EXPECT_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId), std::invalid_argument);
+    options.maxRunning = 1;
+    EXPECT_NO_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId));
+    options.maxRunning.reset();
+    options.managedMemoryBytes = options.memoryMaxBytes = std::numeric_limits<std::size_t>::max();
+    options.workingMemoryBytes = std::numeric_limits<std::size_t>::max() / 8 + 1;
     EXPECT_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId), std::invalid_argument);
 }
 

@@ -3,34 +3,34 @@ find_package(Threads REQUIRED)
 dcp_compile_proto(http_gateway "${CMAKE_CURRENT_SOURCE_DIR}/api/protocol/http_gateway.proto")
 dcp_add_protocol_library(dcp_protocol_platform_http SOURCES ${DCP_http_gateway_PROTO_SRCS})
 
-dcp_compile_proto(node_control_v13 "${CMAKE_CURRENT_SOURCE_DIR}/node/protocol/node_control_v13.proto"
+dcp_compile_proto(node_control "${CMAKE_CURRENT_SOURCE_DIR}/node/protocol/node_control.proto"
     IMPORT_DIRS
         "${PROJECT_SOURCE_DIR}/src/contracts/protocol"
     DEPENDS
         "${PROJECT_SOURCE_DIR}/src/contracts/protocol/plugin_registration_messages.proto"
         "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_types.proto"
 )
-dcp_add_protocol_library(dcp_protocol_node_control_v13 SOURCES ${DCP_node_control_v13_PROTO_SRCS}
+dcp_add_protocol_library(dcp_protocol_node_control SOURCES ${DCP_node_control_PROTO_SRCS}
     DEPENDENCIES dcp_protocol_plugin_registration_messages dcp_protocol_execution_types)
 
-dcp_compile_proto(node_execution_v13 "${CMAKE_CURRENT_SOURCE_DIR}/execution/protocol/node_execution_v13.proto"
+dcp_compile_proto(node_execution "${CMAKE_CURRENT_SOURCE_DIR}/execution/protocol/node_execution.proto"
     IMPORT_DIRS
         "${PROJECT_SOURCE_DIR}/src/contracts/protocol"
     DEPENDS
         "${PROJECT_SOURCE_DIR}/src/contracts/protocol/task_execution.proto"
         "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_types.proto"
 )
-dcp_add_protocol_library(dcp_protocol_node_execution_v13 SOURCES ${DCP_node_execution_v13_PROTO_SRCS}
+dcp_add_protocol_library(dcp_protocol_node_execution SOURCES ${DCP_node_execution_PROTO_SRCS}
     DEPENDENCIES dcp_protocol_task_execution dcp_protocol_execution_types)
 
-dcp_compile_proto(task_control_v13 "${CMAKE_CURRENT_SOURCE_DIR}/task/protocol/task_control_v13.proto"
+dcp_compile_proto(task_control "${CMAKE_CURRENT_SOURCE_DIR}/task/protocol/task_control.proto"
     IMPORT_DIRS
         "${PROJECT_SOURCE_DIR}/src/contracts/protocol"
     DEPENDS
         "${PROJECT_SOURCE_DIR}/src/contracts/protocol/task_execution.proto"
         "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_types.proto"
 )
-dcp_add_protocol_library(dcp_protocol_task_control_v13 SOURCES ${DCP_task_control_v13_PROTO_SRCS}
+dcp_add_protocol_library(dcp_protocol_task_control SOURCES ${DCP_task_control_PROTO_SRCS}
     DEPENDENCIES dcp_protocol_task_execution dcp_protocol_execution_types)
 
 # 按业务组织源文件，以目标职责隔离值规则、同步状态、协议和装配。
@@ -115,7 +115,7 @@ target_link_libraries(dcp_platform_execution_rpc_support
         dcp_execution_contract
     PRIVATE
         dcp_execution_codec
-        dcp_protocol_node_execution_v13
+        dcp_protocol_node_execution
         dcp_protocol_task_lifecycle
         dcp::brpc
         dcp::net
@@ -129,8 +129,8 @@ dcp_platform_library(dcp_platform_node_transport
 target_link_libraries(dcp_platform_node_transport
     PUBLIC
         dcp_platform_node
-        dcp_protocol_node_control_v13
-        dcp_protocol_node_execution_v13
+        dcp_protocol_node_control
+        dcp_protocol_node_execution
     PRIVATE
         dcp_execution_codec
         dcp::brpc
@@ -141,20 +141,20 @@ target_link_libraries(dcp_platform_node_transport
 dcp_platform_library(dcp_platform_node_client node/NodeControlClient.cpp)
 target_link_libraries(dcp_platform_node_client
     PUBLIC dcp_platform_node_values dcp::memory
-    PRIVATE dcp_protocol_node_control_v13 dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity
+    PRIVATE dcp_protocol_node_control dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity
 )
 dcp_platform_library(dcp_platform_task_rpc_binding task/TaskControlRpcBinding.cpp)
 target_link_libraries(dcp_platform_task_rpc_binding
     PUBLIC dcp_execution_client
-    PRIVATE dcp_protocol_task_control_v13 dcp_protocol_workflow dcp_protocol_task_lifecycle dcp::brpc
+    PRIVATE dcp_protocol_task_control dcp_protocol_workflow dcp_protocol_task_lifecycle dcp::brpc
 )
 dcp_platform_library(dcp_platform_task_transport task/NodeExecutionClient.cpp task/TaskControlRpc.cpp task/TaskPublication.cpp)
 target_link_libraries(dcp_platform_task_transport
     PUBLIC
         dcp_platform_task
-        dcp_protocol_node_execution_v13
+        dcp_protocol_node_execution
         dcp_protocol_task_execution
-        dcp_protocol_task_control_v13
+        dcp_protocol_task_control
         dcp_protocol_workflow
         dcp_protocol_task_lifecycle
         dcp_execution_client
@@ -176,7 +176,7 @@ dcp_platform_library(dcp_platform_execution_transport
 target_link_libraries(dcp_platform_execution_transport
     PUBLIC
         dcp_platform_execution
-        dcp_protocol_node_execution_v13
+        dcp_protocol_node_execution
         dcp_protocol_plugin_registration_service
         dcp_protocol_task_execution
         dcp_protocol_workflow

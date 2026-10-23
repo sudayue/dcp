@@ -1,5 +1,5 @@
 /** @file PluginRegistrationRpc.h
- * @brief v13 插件主动登记、端点准入和实例续租的 RPC 边界。
+ * @brief v14 插件主动登记、端点准入和实例续租的 RPC 边界。
  */
 #ifndef DCP_PLATFORM_EXECUTION_PLUGIN_REGISTRATION_RPC_H
 #define DCP_PLATFORM_EXECUTION_PLUGIN_REGISTRATION_RPC_H
@@ -11,10 +11,11 @@
 
 #include "PluginService.h"
 #include "PluginTypes.h"
+#include "dcp/ProtocolNamespaces.h"
 #include "plugin_registration_service.pb.h"
 
 namespace dcp {
-class PluginRegistrationRpc final : public node::v13::PluginRegistrationService
+class PluginRegistrationRpc final : public rpc::node::PluginRegistrationService
 {
 public:
     explicit PluginRegistrationRpc(PluginService& service);
@@ -22,19 +23,19 @@ public:
     /** @brief 发布允许反连的主机快照；空表允许全部已校验固定端点。 */
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
     void RegisterPlugin(
-        google::protobuf::RpcController* controller, const common::v13::PluginInstanceAdvertisement* request,
-        common::v13::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const rpc::common::PluginInstanceAdvertisement* request,
+        rpc::common::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override;
     void PluginHeartbeat(
-        google::protobuf::RpcController* controller, const common::v13::PluginHeartbeatRequest* request,
-        common::v13::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const rpc::common::PluginHeartbeatRequest* request,
+        rpc::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override;
 
 private:
     struct EndpointPolicy;
     std::shared_ptr<const std::vector<std::string>> AllowedHosts() const;
     std::optional<PluginInstanceAdvertisement> Decode(
-        const common::v13::PluginInstanceAdvertisement& request, std::string& error
+        const rpc::common::PluginInstanceAdvertisement& request, std::string& error
     ) const;
     PluginService& m_service;
     std::unique_ptr<EndpointPolicy> m_endpointPolicy;

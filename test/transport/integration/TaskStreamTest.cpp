@@ -22,6 +22,7 @@
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
 
+#include "dcp/ProtocolNamespaces.h"
 #include "infra/identity/Uuid.h"
 #include "support/ScopeExit.h"
 #include "task_execution.pb.h"
@@ -427,7 +428,7 @@ protected:
         EXPECT_EQ(brpc::StreamCreate(&call.id, controller, &options), 0);
         test_stream::OpenRequest request;
         request.set_request_id(call.requestId);
-        task::v13::TaskStreamFrame header;
+        rpc::task::TaskStreamFrame header;
         header.mutable_input()->set_length(bytes);
         controller.request_attachment().append(header.SerializeAsString());
         request.set_timeout(static_cast<std::uint64_t>(remaining.count()));
@@ -438,7 +439,7 @@ protected:
         EXPECT_TRUE(response.accepted());
         return call;
     }
-    void RawControl(RawCall& call, task::v13::TaskStreamFrame frame)
+    void RawControl(RawCall& call, rpc::task::TaskStreamFrame frame)
     {
         butil::IOBuf packet;
         const unsigned char tag = 1;
@@ -448,7 +449,7 @@ protected:
     }
     void RawHeader(RawCall& call, std::size_t bytes)
     {
-        task::v13::TaskStreamFrame frame;
+        rpc::task::TaskStreamFrame frame;
         frame.mutable_input()->set_length(bytes);
         RawControl(call, std::move(frame));
     }
@@ -530,7 +531,7 @@ TEST(TaskStreamInputHeaderTest, MissingMalformedAndOversizedHeaderAreDistinctFro
     brpc::Controller controller;
     std::string error;
     EXPECT_FALSE(TaskStream::ReadInputSize(controller, 16, error));
-    task::v13::TaskStreamFrame header;
+    rpc::task::TaskStreamFrame header;
     header.mutable_input()->set_length(0);
     controller.request_attachment().append(header.SerializeAsString());
     EXPECT_EQ(TaskStream::ReadInputSize(controller, 16, error), 0U);
@@ -551,7 +552,7 @@ TEST(TaskStreamInputHeaderTest, MissingMalformedAndOversizedHeaderAreDistinctFro
 
 TEST(TaskStreamInputHeaderTest, FragmentedHeaderPreservesAttachmentAndRejectsTruncatedOrTrailingBytes)
 {
-    task::v13::TaskStreamFrame header;
+    rpc::task::TaskStreamFrame header;
     header.mutable_input()->set_length(65536);
     const auto bytes = header.SerializeAsString();
     brpc::Controller controller;
@@ -1352,7 +1353,7 @@ TEST_F(TaskStreamTest, RelayCloseDrainsBothEndpointsWhenUpstreamNeverAcknowledge
     ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
     auto call = OpenRaw(3, 10s);
     RawData(call, "abc");
-    task::v13::TaskStreamFrame end;
+    rpc::task::TaskStreamFrame end;
     end.set_input_finished(true);
     RawControl(call, std::move(end));
     ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
@@ -1401,7 +1402,7 @@ TEST_F(TaskStreamTest, LateInputCannotCloseTheRelayBeforeItsStoppingFactIsWritte
     stopping = std::async(std::launch::async, [&] { hop.service.relay.Close(); });
     ASSERT_EQ(classifying.wait_for(1s), std::future_status::ready);
     // 政策门控保证停止事实尚未写出；此时在途旧输入事件不能被当作它的 ACK。
-    task::v13::TaskStreamFrame lateInput;
+    rpc::task::TaskStreamFrame lateInput;
     lateInput.set_input_finished(true);
     RawControl(call, std::move(lateInput));
     EXPECT_EQ(call.closed.wait_for(10ms), std::future_status::timeout);
@@ -1432,7 +1433,7 @@ TEST_F(TaskStreamTest, RelayCancellationDrainsBothEndpointsWhenUpstreamNeverAckn
     ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
     auto call = OpenRaw(3, 10s);
     RawData(call, "abc");
-    task::v13::TaskStreamFrame end;
+    rpc::task::TaskStreamFrame end;
     end.set_input_finished(true);
     RawControl(call, std::move(end));
     ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
@@ -1472,7 +1473,7 @@ TEST_F(TaskStreamTest, FragmentedBodyWithSeparateTagAndEmptyFramePreservesComple
     ASSERT_EQ(packet.backing_block_num(), fragments.size());
     ASSERT_EQ(brpc::StreamWrite(call.id, packet), 0);
     EXPECT_EQ(packet.to_string(), fragments[0] + expected);
-    task::v13::TaskStreamFrame finished;
+    rpc::task::TaskStreamFrame finished;
     finished.set_input_finished(true);
     RawControl(call, std::move(finished));
     ASSERT_EQ(input.wait_for(2s), std::future_status::ready);
@@ -1515,10 +1516,9 @@ TEST_F(TaskStreamTest, MemorySendAndFileReceiveDoNotRequireASecondBodyBuffer)
 
 TEST_F(TaskStreamTest, BoundedResultMessagesKeepCompleteUtf8CharactersForSuccessAndFailure)
 {
-    const auto diagnostics = std::string(protocol::v13::kMaxDiagnosticBytes - 1, 'd') + "中";
+    const auto diagnostics = std::string(protocol::kMaxDiagnosticBytes - 1, 'd') + "中";
     for (const bool failed : {false, true}) {
-        for (const std::size_t prefixBytes :
-             {protocol::v13::kMaxMessageBytes - 2, protocol::v13::kMaxMessageBytes - 3}) {
+        for (const std::size_t prefixBytes : {protocol::kMaxMessageBytes - 2, protocol::kMaxMessageBytes - 3}) {
             const auto prefix = std::string(prefixBytes, 'm');
             m_service->resultMessage = prefix + "中文";
             if (failed) {
@@ -1535,13 +1535,13 @@ TEST_F(TaskStreamTest, BoundedResultMessagesKeepCompleteUtf8CharactersForSuccess
             auto outcome = call.result.get();
             EXPECT_EQ(outcome.IsSucceeded(), !failed) << outcome.message;
             const auto expected =
-                prefixBytes + std::string("中").size() <= protocol::v13::kMaxMessageBytes ? prefix + "中" : prefix;
+                prefixBytes + std::string("中").size() <= protocol::kMaxMessageBytes ? prefix + "中" : prefix;
             EXPECT_EQ(outcome.message, expected);
             if (failed) {
                 ASSERT_TRUE(std::holds_alternative<execution_contract::ExecutionFailure>(outcome.value));
                 EXPECT_EQ(
                     std::get<execution_contract::ExecutionFailure>(outcome.value).diagnostics,
-                    diagnostics.substr(0, protocol::v13::kMaxDiagnosticBytes)
+                    diagnostics.substr(0, protocol::kMaxDiagnosticBytes)
                 );
             } else {
                 EXPECT_EQ(Bytes(std::move(outcome)), "正文");
@@ -1557,7 +1557,7 @@ TEST_F(TaskStreamTest, ShortInputNeverExecutesOrPublishesPartialInput)
 {
     auto call = OpenRaw(3);
     RawData(call, "ab");
-    task::v13::TaskStreamFrame end;
+    rpc::task::TaskStreamFrame end;
     end.set_input_finished(true);
     RawControl(call, std::move(end));
     ASSERT_EQ(call.closed.wait_for(2s), std::future_status::ready);

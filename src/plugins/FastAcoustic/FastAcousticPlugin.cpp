@@ -7,7 +7,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -176,11 +175,6 @@ std::variant<ValidatedGrid, ExecutorOutcome> CheckPublicInput(const nlohmann::js
     if (!input.is_object()) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "已准备断面物理 JSON 根节点必须为对象");
     }
-    if (input.contains("NumThreads")) {
-        if (!input.at("NumThreads").is_number_integer() || input.at("NumThreads").get<std::int64_t>() <= 0) {
-            return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "NumThreads 必须为正整数");
-        }
-    }
     auto depth = ReadGridAxis(input, "RecvDepth", "NRz");
     if (auto* failure = std::get_if<ExecutorOutcome>(&depth)) {
         return std::move(*failure);
@@ -224,7 +218,6 @@ struct Timings
     double encodeMs = 0;
     std::size_t inputBytes = request.Input().size();
     std::size_t resultBytes = 0;
-    std::uint32_t requestedThreads = 1;
     std::uint32_t actualThreads = 0;
     Stage activeStage = Stage::kNone;
     std::chrono::steady_clock::time_point stageStarted = started;
@@ -260,9 +253,9 @@ struct Timings
         INFOLOG(
             "Bellhop 断面耗时：request_id=%s task_id=%s root_task_id=%s "
             "input_parse_ms=%.3f solve_ms=%.3f result_encode_ms=%.3f total_ms=%.3f "
-            "input_bytes=%zu result_bytes=%zu requested_threads=%u actual_threads=%u",
+            "input_bytes=%zu result_bytes=%zu actual_threads=%u",
             request.requestId.c_str(), context.taskId.c_str(), context.rootTaskId.c_str(), parseMs, solveMs, encodeMs,
-            ElapsedMs(started), inputBytes, resultBytes, requestedThreads, actualThreads
+            ElapsedMs(started), inputBytes, resultBytes, actualThreads
         );
     }
 };
@@ -277,7 +270,7 @@ PluginContract MakeContract()
 
 PluginPublishedLimits MakePublishedLimits()
 {
-    return {1, 63, 64 * 1024 * 1024, kMaxInputBytes, kMaxResultBytes};
+    return {8, 63, 64 * 1024 * 1024, kMaxInputBytes, kMaxResultBytes};
 }
 }  // namespace
 
@@ -285,9 +278,6 @@ FastAcousticPlugin::FastAcousticPlugin(Configuration configuration, std::string 
     : Plugin(MakeContract(), std::move(displayName), MakePublishedLimits())
     , m_configuration(std::move(configuration))
 {
-    if (m_configuration.solverThreads < 1 || m_configuration.solverThreads > 8) {
-        throw std::invalid_argument("FastAcoustic 常驻池线程数必须为 1 至 8");
-    }
 }
 
 FastAcousticPlugin::~FastAcousticPlugin() = default;
@@ -303,7 +293,11 @@ bool FastAcousticPlugin::InitializeResources(const plugin::PluginExecutionConfig
         error = "snapshot_directory 必须为非空的实例独占目录";
         return false;
     }
-    m_threadPool = std::make_unique<ThreadPool>(m_configuration.solverThreads);
+    if (configuration.maxActiveExecutions < 1 || configuration.maxActiveExecutions > 8) {
+        error = "FastAcoustic 的 max_running 必须为 1 至 8";
+        return false;
+    }
+    m_threadPool = std::make_unique<ThreadPool>(configuration.maxActiveExecutions);
     auto snapshots = MakeSnapshotOptions(m_configuration);
     snapshots.memoryBudget = configuration.memoryBudget;
     m_snapshots = std::make_unique<InputSnapshotWriter>(snapshots);
@@ -323,11 +317,7 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
     if (!m_threadPool || !m_snapshots) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "声学插件资源尚未初始化");
     }
-    // 宿主固定 max_running=1；独占锁同时防止直接消费者绕过该实例约束。
-    std::unique_lock<std::mutex> executionLock(m_executionMutex, std::try_to_lock);
-    if (!executionLock.owns_lock()) {
-        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "本实例已有 Bellhop 断面在执行");
-    }
+    // 任务并发由 Runtime 本地门禁维护；本实体的请求状态全部留在各自执行栈。
     if (StopRequested(context)) {
         return ExecutorOutcome::Failed(StopCode(context), "断面解析前已停止");
     }
@@ -348,13 +338,8 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
             return std::move(*failure);
         }
         const auto grid = std::get<ValidatedGrid>(checkedGrid);
-        const auto requestedThreads = input.value("NumThreads", std::int64_t(1));
-        timings.requestedThreads = static_cast<std::uint32_t>(
-            std::min<std::int64_t>(requestedThreads, std::numeric_limits<std::uint32_t>::max())
-        );
-        // 实例固定池容量和本次 Runtime 配额共同限制请求线程，不修改调试原文。
-        const auto hostThreadLimit = std::min(context.allowedThreads, m_configuration.solverThreads);
-        const auto effectiveThreads = std::min(static_cast<std::size_t>(requestedThreads), hostThreadLimit);
+        // 旧请求 NumThreads 不参与资源选择；只改内部 DOM，原文快照保持请求正文。
+        const auto effectiveThreads = std::min(context.allowedThreads, m_threadPool->Size());
         input["NumThreads"] = effectiveThreads;
         if (effectiveThreads == 0) {
             return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "本次执行没有求解线程配额");

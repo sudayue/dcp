@@ -30,9 +30,6 @@ void ValidatePlatformOptions(const PlatformOptions& options)
     if (options.taskLimits.maxTaskRecords == 0) {
         throw std::invalid_argument("taskLimits.maxTaskRecords 必须大于零");
     }
-    if (options.maxActiveExecutions == 0) {
-        throw std::invalid_argument("maxActiveExecutions 必须大于零");
-    }
     if (!HasControl(options.role) && !HasExecution(options.role)) {
         throw std::invalid_argument("Platform 角色无效");
     }

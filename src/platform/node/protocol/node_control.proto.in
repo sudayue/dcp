@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.node.v13;
+package dcp.node.v@DCP_RPC_VERSION@;
 import "plugin_registration_messages.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
@@ -31,7 +31,7 @@ message WorkerHeartbeatResponse {
 message ReportPluginsChunkRequest {
     string endpoint = 1;
     string instance_id = 2;
-    repeated dcp.common.v13.PluginInstanceAdvertisement plugins = 3;
+    repeated dcp.common.v@DCP_RPC_VERSION@.PluginInstanceAdvertisement plugins = 3;
     // 同一进程实例每份完整报告递增，各块共用；整份重试使用新序号，零值无效。
     uint64 report_sequence = 4;
     uint32 total_plugins = 5;

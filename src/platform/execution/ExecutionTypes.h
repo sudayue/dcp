@@ -24,9 +24,6 @@ struct NodeTaskDeliverySnapshot
     std::size_t pendingConfirmations = 0;
     /// 已授予的执行权独立保留；Cancelled 投递也可能计入此数。
     std::size_t executionClaimed = 0;
-    /// 已取得业务活动许可；取消和逻辑结果不会提前减少此数。
-    std::size_t activeExecutions = 0;
-    std::size_t waitingForActivity = 0;
 };
 
 }  // namespace dcp

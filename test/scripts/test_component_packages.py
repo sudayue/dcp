@@ -144,7 +144,7 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
         sentinel.parent.mkdir(parents=True, exist_ok=True)
         sentinel.write_bytes((directory + " preserved\n").encode())
         retained[sentinel] = sentinel.read_bytes()
-    for name in ("conf/platform.yaml", "plugins/acoustic/conf/acoustic_node01.yaml",
+    for name in ("conf/platform.yaml", "plugins/acoustic/conf/acoustic.yaml",
                  "db/plugin.db",
                  "plugins/model/models/model_node/model_info.json", "plugins/model/models/model_node/lib/libtest_algo.so"):
         path = prefix / name
@@ -206,7 +206,7 @@ def run(args, temporary):
     package = temporary / "packages" / name
     index = json.loads((package / "package.json").read_text())
     assert index["format_version"] == 4 and index["build"]["build_mode"] == mode
-    assert index["build"]["cxx_standard"] == 17 and index["build"]["rpc_version"] == 13
+    assert index["build"]["cxx_standard"] == 17 and index["build"]["rpc_version"] == metadata["rpc_version"]
     assert index["build"]["acoustic_schema_version"] == 1
     assert index["build"]["acoustic_schema_encoding"] == "binary"
     assert index["build"]["acoustic_schema_magic"] == "BTL1"
@@ -278,7 +278,7 @@ def run(args, temporary):
     assert all(catalog in manifest["files"] for manifest in packages.values())
     assert not any(name.endswith("PROPOGATION.json") or name.endswith("plugin_catalogs.json") for name in assets)
     config = prefix / "conf/platform.yaml"
-    acoustic_config = prefix / "plugins/acoustic/conf/acoustic_node01.yaml"
+    acoustic_config = prefix / "plugins/acoustic/conf/acoustic.yaml"
     ctl = prefix / "bin/dcpctl"
     command_dir = temporary / "command path"
     primary_failure = None
@@ -294,7 +294,7 @@ def run(args, temporary):
                                      capture_output=True, text=True, timeout=150)
         assert failure.returncode != 0 and "文件安装已完成" in failure.stderr, failure
         assert {path.stem for path in (failed_prefix / "manifests").glob("*.json")} == {"platform", "acoustic", "model"}
-        assert json.loads((failed_prefix / ".dcp-installation.json").read_text())["enabled_instances"] == ["acoustic_node01"]
+        assert json.loads((failed_prefix / ".dcp-installation.json").read_text())["enabled_instances"] == ["acoustic"]
         assert not any(process_alive(json.loads(path.read_text())) for path in (failed_prefix / "run").glob("*.pid"))
         print("真实默认端口冲突验收通过：非零退出、安装状态保留、受管进程全部退出")
         # 默认卸载后保留的静态库只维护身份；重装程序不需要登记其版本。
@@ -313,12 +313,12 @@ def run(args, temporary):
         # 安装直接运行正式默认配置，不预写安装状态或跳过看门狗启动。
         execute(["bash", package / "install.sh", "--prefix", prefix.parent, "--command-dir", command_dir,
                  "--service-manager", "manual"], timeout=150)
-        for name in ("result", "data/cache", "plugins/acoustic/data/acoustic_node01/cache"):
+        for name in ("result", "data/cache", "plugins/acoustic/data/acoustic/cache"):
             assert (prefix / name).is_dir(), name
         assert (prefix / "log/watchdog.console.log").is_file()
         assert (prefix / "log/platform.console.log").is_file()
-        assert (prefix / "log/plugin-acoustic_node01.console.log").is_file()
-        assert (prefix / "plugins/acoustic/logs/acoustic_node01.log").is_file()
+        assert (prefix / "log/plugin-acoustic.console.log").is_file()
+        assert (prefix / "plugins/acoustic/logs/acoustic.log").is_file()
         with sqlite3.connect(database) as connection:
             assert connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("plugin",)]
             assert connection.execute("SELECT display_name FROM plugin WHERE plugin_id='dcp.acoustic'").fetchone() == (
@@ -338,11 +338,11 @@ def run(args, temporary):
             assert set(owned) <= {"component", "files", "plugin_executable", "config_root"}
         state_path = prefix / ".dcp-installation.json"
         state = json.loads(state_path.read_text())
-        assert state["service_manager"] == "manual" and state["enabled_instances"] == ["acoustic_node01"]
+        assert state["service_manager"] == "manual" and state["enabled_instances"] == ["acoustic"]
         assert state["removed_components"] == []
         runtime = json_command(ctl, "status", "all", "--format=json")["watchdog"]
         assert runtime["phase"] == "running" and runtime["role"] == "combined", runtime
-        assert {item["instance_name"] for item in runtime["children"]} == {"platform", "acoustic_node01"}
+        assert {item["instance_name"] for item in runtime["children"]} == {"platform", "acoustic"}
         assert all(item["phase"] == "ready" for item in runtime["children"]), runtime
         pending = json_command(ctl, "plugin", "list", "--format=json")
         model = next(item for item in pending["components"] if item["component"] == "model")
@@ -366,7 +366,7 @@ def run(args, temporary):
         assert not (prefix / "include/dcp").exists()
         consumer = prepare_consumer(prefix, temporary)
         default_result = check_acoustic_result(consumer, "http://127.0.0.1:8710", temporary, "default-acoustic")
-        snapshots = prefix / "plugins/acoustic/data/acoustic_node01/input_snapshots"
+        snapshots = prefix / "plugins/acoustic/data/acoustic/input_snapshots"
         wait(lambda: snapshots.is_dir() and any(snapshots.iterdir()))
         # 有效候选在实际绑定时失败，必须恢复旧正文和旧运行代；取消的任务不重放。
         previous_config = config.read_bytes()
@@ -440,10 +440,10 @@ def run(args, temporary):
         assert acoustic_config.exists() and (prefix / "db/plugin.db").exists()
         assert json.loads(state_path.read_text())["removed_components"] == ["acoustic"]
         execute([ctl, "plugin", "install", "acoustic", "--source", package], timeout=90)
-        assert child_status(ctl, "acoustic_node01")["phase"] == "ready"
+        assert child_status(ctl, "acoustic")["phase"] == "ready"
         assert check_acoustic_result(consumer, base, temporary, "reinstalled-acoustic") == default_result
-        execute([ctl, "plugin", "disable", "acoustic_node01"], timeout=90)
-        assert child_status(ctl, "acoustic_node01")["phase"] == "stopped"
+        execute([ctl, "plugin", "disable", "acoustic"], timeout=90)
+        assert child_status(ctl, "acoustic")["phase"] == "stopped"
         execute([ctl, "plugin", "uninstall", "model"], timeout=90)
         assert not (prefix / "plugins/model/bin/dcp_plugin_model").exists()
         assert (prefix / "plugins/model/models/model_node/model_info.json").is_file()

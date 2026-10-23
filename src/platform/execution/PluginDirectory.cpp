@@ -151,12 +151,6 @@ bool PluginDirectory::Contains(const node_execution::RuntimeToken& token) const
     return m_catalog.Contains(token, Now());
 }
 
-std::optional<std::size_t> PluginDirectory::ActivityLimit(const node_execution::RuntimeToken& token) const
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_catalog.ActivityLimit(token, Now());
-}
-
 std::optional<node_execution::PluginInstance> PluginDirectory::Find(std::string_view instanceId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);

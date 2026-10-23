@@ -1,11 +1,11 @@
 syntax = "proto3";
-package dcp.node.v13;
+package dcp.node.v@DCP_RPC_VERSION@;
 import "task_execution.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 service NodeExecutionService {
     rpc WorkerProbe(WorkerProbeRequest) returns (WorkerProbeResponse);
-    rpc PublishTask(dcp.task.v13.TaskAssignment) returns (dcp.task.v13.BoundTaskResponse);
+    rpc PublishTask(dcp.task.v@DCP_RPC_VERSION@.TaskAssignment) returns (dcp.task.v@DCP_RPC_VERSION@.BoundTaskResponse);
 }
 message WorkerProbeRequest {}
 message WorkerProbeResponse {

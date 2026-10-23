@@ -54,12 +54,13 @@ class ProcessBoundaries:
 
 def run_bounded(command, **options):
     """一次性 verify 等子进程在返回前清理本次校验叶及派生进程。"""
+    limits = options.pop("limits", kTestLimits)
     timeout = options.pop("timeout", None)
     check = options.pop("check", False)
     if options.pop("capture_output", False):
         options.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     with ProcessBoundaries() as boundaries:
-        with subprocess.Popen(boundaries.command(command), **options) as process:
+        with subprocess.Popen(boundaries.command(command, limits), **options) as process:
             try:
                 output, error = process.communicate(timeout=timeout)
             except BaseException:

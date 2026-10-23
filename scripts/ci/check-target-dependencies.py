@@ -45,7 +45,7 @@ TRANSPORT = {target for target, record in MODULE_ROLES.items() if record["role"]
 ASSEMBLY = {target for target, record in MODULE_ROLES.items() if record["role"] == "assembly"}
 MASTER = {"dcp_master", "dcp_master_app"}
 WORKER = {"dcp_worker", "dcp_worker_app"}
-PLATFORM_PROTOCOL = {"dcp_protocol_node_control_v13", "dcp_protocol_node_execution_v13", "dcp_protocol_task_control_v13",
+PLATFORM_PROTOCOL = {"dcp_protocol_node_control", "dcp_protocol_node_execution", "dcp_protocol_task_control",
                      "dcp_protocol_platform_http"}
 SHARED_PROTOCOL = {
     "dcp_protocol_execution_types",
@@ -340,6 +340,7 @@ def layer_source_errors(path, source):
     if generation:
         code = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", without_comments)
         if (re.search(r"\b(?:protocol|execution|workflow|task|node)\s*::\s*v[0-9]+\s*::", code)
+                or re.search(r"\b(?:protocol\s*::|rpc\s*::\s*(?:common|execution|workflow|task|node)\s*::)", code)
                 or re.search(r"(?:\.|->)\s*(?:set_)?(?:expected|requester|reporter|caller_node|caller_plugin|plugin|node|control)_instance_id\s*\(", code)):
             errors.append(f"整代装配禁止解释协议身份：{path}")
     for include in includes:
@@ -348,7 +349,8 @@ def layer_source_errors(path, source):
                       ROOT / "src/plugins/FastAcoustic" / include]
         dependency = next((header_owner(candidate) for candidate in candidates if header_owner(candidate)), None)
         dep_role = MODULE_ROLES.get(dependency, {}).get("role")
-        if generation and (include.endswith(".pb.h") or include.startswith("google/protobuf/")):
+        if generation and (include.endswith(".pb.h") or include.startswith("google/protobuf/")
+                           or include == "dcp/ProtocolNamespaces.h"):
             errors.append(f"整代装配禁止包含生成协议：{path}: {include}")
         if local_ports and re.search(r"(?:Runtime|Rpc)\.(?:h|hpp)$", Path(include).name):
             errors.append(f"本地执行端口禁止包含角色或RPC实现：{path}: {include}")
@@ -360,7 +362,7 @@ def layer_source_errors(path, source):
                                 dep_role in {"transport", "assembly"} or re.search(r"(?:^|/)(?:rpc|app|Rpc|App)/", include)):
             errors.append(f"运行时禁止依赖协议或应用实现：{path}: {include}")
         if owner in DATA | GENERIC_PLUGIN and (dependency in PLATFORM or
-                Path(include).name in {"node_control_v13.pb.h", "node_execution_v13.pb.h", "task_control_v13.pb.h",
+                Path(include).name in {"node_control.pb.h", "node_execution.pb.h", "task_control.pb.h",
                                        "http_gateway.pb.h"}):
             errors.append(f"公共能力/插件禁止包含平台内部实现或协议：{path}: {include}")
         if owner in PLATFORM and dependency in GENERIC_PLUGIN:

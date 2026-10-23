@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Schema 12 静态身份建库、权威目录导入与登记回归。"""
 import json
+import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -353,7 +354,7 @@ class PluginRegistryTest(unittest.TestCase):
                          "cmake/InstallSqliteCli.cmake.in", "scripts/deploy/plugin_registry.py",
                          "scripts/deploy/resource_control.py",
                          "resources/db/plugin_catalog.sql", "resources/db/plugin_schema.sql",
-                         "src/contracts/protocol/execution_types.proto"):
+                         "cmake/DcpRpcVersion.cmake"):
             destination = source / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)
@@ -387,16 +388,60 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertFalse((installed / "plugins/model/conf").exists())
         self.assertEqual(list(installed.rglob("*.json")), [])
         metadata = build / "dcp-build-metadata.json"
-        self.assertEqual(json.loads(metadata.read_text())["rpc_version"], 13)
-        protocol = source / "src/contracts/protocol/execution_types.proto"
-        protocol.write_text(protocol.read_text().replace("package dcp.execution.v13;", "package dcp.execution.v14;"))
+        version_file = source / "cmake/DcpRpcVersion.cmake"
+        version_text = version_file.read_text()
+        version = int(re.search(r"set\(DCP_RPC_VERSION ([0-9]+)\)", version_text).group(1))
+        self.assertEqual(json.loads(metadata.read_text())["rpc_version"], version)
+        version_file.write_text(version_text.replace(f"set(DCP_RPC_VERSION {version})",
+                                                     f"set(DCP_RPC_VERSION {version + 1})"))
         result = subprocess.run(commands[0], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(json.loads(metadata.read_text())["rpc_version"], 14)
-        protocol.write_text('syntax = "proto3";\n')
+        self.assertEqual(json.loads(metadata.read_text())["rpc_version"], version + 1)
+        version_file.write_text(version_text.replace(f"set(DCP_RPC_VERSION {version})",
+                                                     "set(DCP_RPC_VERSION invalid)"))
         result = subprocess.run(commands[0], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("公共执行合同缺少唯一的带版本 package", result.stdout + result.stderr)
+        self.assertIn("RPC 版本必须为正整数", result.stdout + result.stderr)
+
+    def test_one_rpc_version_updates_all_protocol_packages_and_cpp_namespaces(self):
+        source = self.directory / "rpc-source"
+        build = self.directory / "rpc-build"
+        for name in ("DcpProto.cmake", "DcpRpcVersion.cmake", "ProtocolNamespaces.h.in"):
+            destination = source / "cmake" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / "cmake" / name, destination)
+        templates = sorted((ROOT / "src/contracts/protocol").glob("*.proto.in"))
+        templates += sorted((ROOT / "src/platform").glob("*/protocol/*.proto.in"))
+        self.assertEqual(len(templates), 9)
+        commands = []
+        for template in templates:
+            relative = template.relative_to(ROOT)
+            destination = source / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(template, destination)
+            name = template.name.removesuffix(".proto.in")
+            commands.append(f'dcp_compile_proto({name} "${{CMAKE_CURRENT_SOURCE_DIR}}/{relative.as_posix()[:-3]}")')
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.16)\nproject(RpcVersionFixture NONE)\n"
+            'include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/DcpProto.cmake")\n' + "\n".join(commands) + "\n")
+        version_file = source / "cmake/DcpRpcVersion.cmake"
+        original = version_file.read_text()
+        current = int(re.search(r"set\(DCP_RPC_VERSION ([0-9]+)\)", original).group(1))
+        for version in (current, current + 1):
+            version_file.write_text(original.replace(f"set(DCP_RPC_VERSION {current})",
+                                                      f"set(DCP_RPC_VERSION {version})"))
+            result = subprocess.run(["cmake", "-S", str(source), "-B", str(build)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            generated = sorted((build / "generated/protocol").glob("*.proto"))
+            self.assertEqual(len(generated), 9)
+            for protocol in generated:
+                versions = re.findall(r"dcp\.[a-z_]+\.v([0-9]+)", protocol.read_text())
+                self.assertTrue(versions, protocol)
+                self.assertEqual(set(versions), {str(version)}, protocol)
+                self.assertNotIn("@DCP_RPC_VERSION@", protocol.read_text())
+            namespaces = (build / "generated/include/dcp/ProtocolNamespaces.h").read_text()
+            self.assertIn(f"inline constexpr int kVersion = {version};", namespaces)
+            self.assertIn(f"namespace task = dcp::task::v{version};", namespaces)
 
     def test_checked_in_catalog_sql_is_current_and_developer_check_detects_drift(self):
         result = run_tool(CATALOG_GENERATOR, "--check")

@@ -1,6 +1,6 @@
 /**
  * @file NodeProbeClient.h
- * @brief 控制反向探测节点 v13 执行服务客户端
+ * @brief 控制反向探测节点 v14 执行服务客户端
  */
 
 #ifndef DCP_PLATFORM_NODE_NODE_PROBE_CLIENT_H
@@ -20,13 +20,13 @@ struct NodeProbeClientOptions
     int timeout = 1000;
 };
 
-/** @brief 对固定节点 endpoint 发起一次无自动重试的 v13 Probe。 */
+/** @brief 对固定节点 endpoint 发起一次无自动重试的 v14 Probe。 */
 class NodeProbeClient final
 {
 public:
     explicit NodeProbeClient(NodeProbeClientOptions options = {});
 
-    /** @brief 调用 v13 Probe 并校验实际 UUID 与容量；每次探测禁用自动重试。 */
+    /** @brief 调用 v14 Probe 并校验实际 UUID 与容量；每次探测禁用自动重试。 */
     NodeProbeResult Probe(const std::string& endpoint) const;
 
 private:

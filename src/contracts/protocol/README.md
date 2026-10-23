@@ -1,6 +1,11 @@
 # 公共线上合同
 
-Platform 与插件共同遵循 RPC v13；package 和 service 唯一确定版本，消息不重复携带 protocol_version。
+Platform 与插件共同遵循 RPC v14；package 和 service 唯一确定版本，消息不重复携带 protocol_version。
+版本唯一来源为 `cmake/DcpRpcVersion.cmake`；九份正式 `.proto.in` 由 DcpProto 在构建目录展开，
+跨文件类型引用使用同一个版本。公共和内部协议文件名及生成目标不包含版本号。
+C++ 协议适配层使用生成的 `dcp/ProtocolNamespaces.h` 中 `dcp::rpc::{task,execution,workflow,common,node}`
+稳定别名；业务值和插件作者接口不引用生成协议。codec 的 C++ 命名空间固定为 `dcp::protocol`。
+升级只改版本定义及发生语义变化的接口/消费者，不再逐文件替换命名空间或修改目标名；构建元数据共用该定义。
 公共协议按功能集中维护，共六个 Proto，分别生成不带版本后缀的 dcp_protocol_<文件主名> 目标。
 共享类型独立；登记消息可单独复用，其他三个功能将消息和服务放在同一文件。
 
@@ -8,16 +13,16 @@ Platform 与插件共同遵循 RPC v13；package 和 service 唯一确定版本�
 |---|---|---|
 | 共享值 | execution_types.proto | 编码、执行选择、绑定、错误与必要确认，无服务 |
 | 插件登记 | plugin_registration_messages.proto | plugin_registration_service.proto：RegisterPlugin、PluginHeartbeat |
-| 任务执行 | task_execution.proto | 同文件：PluginExecutionService.ExecuteTask；PluginTaskService 的执行权、投递查询/确认和活动许可申请/查询/释放 |
+| 任务执行 | task_execution.proto | 同文件：PluginExecutionService.ExecuteTask；PluginTaskService 的执行权、投递查询/确认 |
 | 执行生命周期 | task_lifecycle.proto | 同文件：ExecutionControlService 的 CancelExecution/QueryExecutionState，ExecutionReportService 的 ReportExecutionState |
 | 工作流 | workflow.proto | 同文件：InvokeChildStream、CancelChild |
 
 登记直接提交冻结发布与实例能力并续租，不向插件反向探测。Platform 内部 node_control、node_execution、
-task_control 同步 v13，分别归 node/execution/task；WorkerProbe 仍属于内部节点协议。
+task_control 同步 v14，分别归 node/execution/task；WorkerProbe 仍属于内部节点协议。
 ConfirmTaskBinding 由控制侧核对已有绑定，ClaimExecution 由执行节点交付一次执行权，语义和服务独立。
 所有运行组件整套升级，不混用旧公共或内部协议。
 RegisterPlugin 直接接收 PluginInstanceAdvertisement，登记与节点报告共用实例广告编解码。
-v13 不接收旧版本服务；PayloadHeader 只声明正文长度，不携带或比较内容摘要。
+v14 不注册旧版本服务，v13 进程在登记/节点接入阶段失败；PayloadHeader 只声明正文长度，不携带或比较内容摘要。
 查询缺少必填字段返回 INVALID_ARGUMENT，本跳接收实例失配返回 INSTANCE_MISMATCH；非空未知 taskId 的正常缺失分别
 使用 UNKNOWN 或 unknown=true，不额外要求 taskId 符合 UUID 文本格式。查询错误保持 MAY_CONTINUE，不证明未启动、确认成功或真实退出。
 子调用及子取消的关联 ID 在 RPC 接收边界检查非空及 128 字节上限；内部按原值匹配，不限制字符集合。
@@ -44,6 +49,6 @@ PluginPublication.display_name 保留为可空展示元数据，最多512字节�
 字段不参与执行选择或授权，实际显示由JSON/终端各自转义。静态身份Schema版本独立于此协议版本。
 
 PluginOperation 不再携带计算/编排种类，原字段 4 和名称 kind 保留。所有操作通过同一执行入口处理。
-活动许可请求只引用已授权的准确 task/plugin/node 与非零序号，不构成第二次执行业务授权。
-AcquireExecutionActivity、QueryExecutionActivity、ReleaseExecutionActivity 返回同序号的等待、取得或释放状态；
-错误单独使用 ExecutionError。响应丢失只核对原序号，不重新执行任务。关闭新调用后保留查询、释放及退出报告。
+v14 删除三个活动许可 RPC 及专属消息；计算准入、等待子调用时让出和恢复均使用插件本地额度。
+max_running 仅作为实例容量广告保留，不新增活动数同步。关闭新调用后仍保留原任务投递查询、取消及退出报告。
+升级和回退须 Platform 与所有插件停机后整套进行，旧任务不重放；数据库格式保持原样。

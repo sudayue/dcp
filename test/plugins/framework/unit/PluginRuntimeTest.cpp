@@ -62,7 +62,6 @@ class PluginRuntimeTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        test_fixture::ConfigureActivity(m_options);
         m_publication = test::TestDescriptor();
         m_options.configuration.execution = test_fixture::Configuration(m_publication);
         m_options.configuration.instanceId = GenerateUuidV4();
@@ -891,7 +890,6 @@ TEST(PluginRuntimeOwnershipTest, TimedOutRuntimeKeepsTheCompletePluginAliveUntil
     std::weak_ptr<Plugin> lifetime = plugin;
     compute.reset();
     PluginRuntimeOptions options;
-    test_fixture::ConfigureActivity(options);
     options.configuration.execution = test_fixture::Configuration(publication);
     options.configuration.execution.executionTimeout = 0ms;
     options.configuration.execution.shutdownTimeout = 10ms;
@@ -932,7 +930,6 @@ TEST(PluginRuntimeConfigurationTest, DirectEntryRejectsAlteredOperationAndQueueE
     auto compute = std::make_shared<Compute>([](const ExecutionRequest&) { return ExecutorOutcome::Succeeded("{}"); });
     auto plugin = std::make_shared<test_fixture::PluginEntity>(publication, compute);
     PluginRuntimeOptions options;
-    test_fixture::ConfigureActivity(options);
     options.configuration.execution = test_fixture::Configuration(publication);
     options.shutdown = std::make_shared<PluginShutdown>();
     options.configuration.execution.operations.front().operation.outputEncoding = PayloadEncoding::kBinary;

@@ -384,7 +384,6 @@ TEST_F(ModelPluginTest, RuntimeRejectsUnsupportedOperationBeforeActualModelPlugi
     auto executor = CreateInitializedPlugin(*package, error);
     ASSERT_NE(executor, nullptr) << error;
     PluginRuntimeOptions options;
-    test_fixture::ConfigureActivity(options);
     options.shutdown = std::make_shared<PluginShutdown>();
     options.configuration.instanceId = test::kTestInstanceId;
     auto& execution = options.configuration.execution;

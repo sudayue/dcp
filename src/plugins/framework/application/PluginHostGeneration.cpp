@@ -85,23 +85,7 @@ bool PluginHostGeneration::Start(std::string& error)
     runtime.configuration = std::move(configuration);
     runtime.shutdown = m_shutdown;
     runtime.files = m_files;
-    const auto unavailableActivity = [](const auto&) -> execution_contract::ExecutionActivityResult {
-        return execution_contract::ExecutionActivityError{
-            execution_contract::ExecutionFailure::Create(execution_contract::ExecutionCode::kUnavailable),
-            "宿主未连接执行节点活动许可服务"
-        };
-    };
-    runtime.acquireActivity = unavailableActivity;
-    runtime.queryActivity = unavailableActivity;
-    runtime.releaseActivity = unavailableActivity;
     if (m_nodeClient) {
-        runtime.acquireActivity = [client = m_nodeClient](const auto& request) {
-            return client->AcquireActivity(request);
-        };
-        runtime.queryActivity = [client = m_nodeClient](const auto& request) { return client->QueryActivity(request); };
-        runtime.releaseActivity = [client = m_nodeClient](const auto& request) {
-            return client->ReleaseActivity(request);
-        };
         runtime.authorize = [client = m_nodeClient](
                                 const execution_contract::ExecutionReference& reference, auto& deadline
                             ) { return client->ClaimExecution(reference, deadline); };

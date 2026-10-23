@@ -15,11 +15,12 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "dcp/ProtocolNamespaces.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginInvocationRpc.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeService.h"
-#include "node_execution_v13.pb.h"
+#include "node_execution.pb.h"
 #include "platform/task/TaskTypes.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
 #include "support/NativeTaskTestSupport.h"
@@ -41,7 +42,7 @@ namespace {
 constexpr std::size_t kParentResultLimitBytes = 64 * 1024;
 using namespace std::chrono_literals;
 
-class ChildWorker final : public node::v13::NodeExecutionService
+class ChildWorker final : public rpc::node::NodeExecutionService
 {
 public:
     explicit ChildWorker(TaskStream& streams)
@@ -49,13 +50,13 @@ public:
     {
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task::v13::TaskAssignment* request,
-        task::v13::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const rpc::task::TaskAssignment* request,
+        rpc::task::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
         std::string error;
-        const auto metadata = protocol::v13::ReadAssignment(*request, error);
+        const auto metadata = protocol::ReadAssignment(*request, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
@@ -91,7 +92,7 @@ public:
         if (session) {
             response->set_remaining_timeout(request->remaining_timeout());
         } else {
-            response->mutable_error()->set_code(execution::v13::ExecutionError::UNAVAILABLE);
+            response->mutable_error()->set_code(rpc::execution::ExecutionError::UNAVAILABLE);
         }
     }
     EnabledOperation capability{
@@ -114,7 +115,7 @@ enum class SelectedResponseFault
 };
 
 /** @brief 保留接收端真实合同，只破坏线上握手响应，观察来源是否在正文之前拒绝。 */
-class SelectedResponseWorker final : public workflow::v13::WorkflowService
+class SelectedResponseWorker final : public rpc::workflow::WorkflowService
 {
 public:
     SelectedResponseWorker(TaskStream& streams, SelectedResponseFault fault)
@@ -128,8 +129,8 @@ public:
         test::RequireTestDrain(m_streams.WaitDrained(2s), "所选操作故障接收流");
     }
     void InvokeChildStream(
-        google::protobuf::RpcController* raw, const workflow::v13::ChildTaskHeader* request,
-        workflow::v13::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const rpc::workflow::ChildTaskHeader* request,
+        rpc::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
@@ -165,8 +166,8 @@ public:
         selected.mutable_target()->set_plugin_id(contract.selection.release.pluginId);
         selected.mutable_target()->set_exact_version(contract.selection.release.version);
         selected.mutable_target()->set_operation(contract.selection.operation);
-        selected.set_input_encoding(execution::v13::PROTOBUF);
-        selected.set_output_encoding(execution::v13::PROTOBUF);
+        selected.set_input_encoding(rpc::execution::PROTOBUF);
+        selected.set_output_encoding(rpc::execution::PROTOBUF);
         selected.set_plugin_instance_id(m_instanceId);
         selected.set_max_result_size(contract.request.maxResultSize);
         selected.set_remaining_timeout(request->remaining_timeout());
@@ -199,7 +200,7 @@ private:
 };
 
 /** @brief 真实中转会话调用正式同步客户端；错误沿握手返回，不能启动正文。 */
-class SelectedResponseProxy final : public workflow::v13::WorkflowService
+class SelectedResponseProxy final : public rpc::workflow::WorkflowService
 {
 public:
     explicit SelectedResponseProxy(const std::string& downstream)
@@ -208,14 +209,14 @@ public:
     }
     ~SelectedResponseProxy() override { test::RequireTestDrain(CloseAndDrain(), "所选操作故障中转"); }
     void InvokeChildStream(
-        google::protobuf::RpcController* raw, const workflow::v13::ChildTaskHeader* request,
-        workflow::v13::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const rpc::workflow::ChildTaskHeader* request,
+        rpc::workflow::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
         auto& controller = *static_cast<brpc::Controller*>(raw);
         std::string error;
-        auto child = protocol::v13::ReadChildMetadata(*request, std::chrono::steady_clock::now(), error);
+        auto child = protocol::ReadChildMetadata(*request, std::chrono::steady_clock::now(), error);
         const auto bytes = TaskStream::ReadInputSize(controller, 1024, error);
         if (!child || !bytes) {
             controller.SetFailed(error);
@@ -233,7 +234,7 @@ public:
         auto opened = m_client.OpenChildStream(*child, *session);
         if (auto* failure = std::get_if<TaskReport>(&opened)) {
             session->RejectHandshake(*failure);
-            protocol::v13::WriteExecutionError(
+            protocol::WriteExecutionError(
                 std::get<execution_contract::ExecutionFailure>(failure->value), failure->message,
                 response->mutable_error()
             );
@@ -251,8 +252,8 @@ public:
         selected.mutable_target()->set_plugin_id(contract.selection.release.pluginId);
         selected.mutable_target()->set_exact_version(contract.selection.release.version);
         selected.mutable_target()->set_operation(contract.selection.operation);
-        selected.set_input_encoding(protocol::v13::WritePayloadEncoding(contract.inputEncoding));
-        selected.set_output_encoding(protocol::v13::WritePayloadEncoding(contract.outputEncoding));
+        selected.set_input_encoding(protocol::WritePayloadEncoding(contract.inputEncoding));
+        selected.set_output_encoding(protocol::WritePayloadEncoding(contract.outputEncoding));
         selected.set_plugin_instance_id(contract.pluginInstanceId);
         selected.set_max_result_size(contract.request.maxResultSize);
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -281,7 +282,7 @@ private:
 class WorkflowTestServer final
 {
 public:
-    explicit WorkflowTestServer(workflow::v13::WorkflowService& service)
+    explicit WorkflowTestServer(rpc::workflow::WorkflowService& service)
     {
         if (m_server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             m_server.Start("127.0.0.1:0", nullptr) != 0) {
@@ -441,15 +442,15 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
                 "中转已关闭"
             };
         }
-        task::v13::TaskAssignment request;
-        protocol::v13::WriteAssignment(metadata, contract.request.deadline, &request);
+        rpc::task::TaskAssignment request;
+        protocol::WriteAssignment(metadata, contract.request.deadline, &request);
 
-        task::v13::BoundTaskResponse response;
+        rpc::task::BoundTaskResponse response;
         channel->CallMethod(
-            node::v13::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
+            rpc::node::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
             &response, nullptr
         );
-        if (controller.Failed() || response.result_case() != task::v13::BoundTaskResponse::kRemainingTimeout) {
+        if (controller.Failed() || response.result_case() != rpc::task::BoundTaskResponse::kRemainingTimeout) {
             return TaskReport{
                 execution_contract::ExecutionFailure{
                     execution_contract::ExecutionCode::kTransportFailure,

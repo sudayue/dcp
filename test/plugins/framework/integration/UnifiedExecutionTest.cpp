@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <future>
 #include <map>
@@ -50,7 +52,7 @@ public:
             m_peak = std::max(m_peak, m_active);
             m_trace.push_back({stage, context.TaskId(), context.RootTaskId(), std::this_thread::get_id()});
         }
-        // 保持真实业务区间可观察，竞争请求若越过节点许可会在此形成重叠。
+        // 保持真实业务区间可观察，竞争请求若越过插件本地额度会在此形成重叠。
         std::this_thread::sleep_for(2ms);
         const auto result = work();
         {
@@ -134,7 +136,6 @@ protected:
         options.managedMemoryBytes = 1024ULL * 1024 * 1024;
         options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.httpPort = test::AllocateAvailablePort();
-        options.maxActiveExecutions = 1;
         options.maxLiveSessions = 8;
         options.invocationTimeout = 5s;
         options.shutdownTimeout = 3s;
@@ -177,7 +178,7 @@ protected:
     std::filesystem::path m_directory;
 };
 
-TEST_P(UnifiedExecutionTest, MixedExecutionResumesOnOriginalThreadWithinNodeAndInstanceActivityLimits)
+TEST_P(UnifiedExecutionTest, MixedExecutionResumesOnOriginalThreadWithinLocalActivityLimit)
 {
     const bool separateInstance = GetParam();
     const std::string parentId = "test.unified.parent";
@@ -213,7 +214,7 @@ TEST_P(UnifiedExecutionTest, MixedExecutionResumesOnOriginalThreadWithinNodeAndI
     ASSERT_TRUE(WaitDiscovered(discovery, parentId));
     ASSERT_TRUE(WaitDiscovered(discovery, childId));
 
-    // 两个根任务竞争同一个节点许可；每个任务都在唯一 Execute 中计算、等待并恢复两次。
+    // 两个根任务竞争父插件本地额度；每个任务都在唯一 Execute 中计算、等待并恢复两次。
     auto invoke = [port = options.httpPort, parentId](int value) {
         test::HttpClient http("127.0.0.1", port, 7000);
         return http.Request(
@@ -242,7 +243,8 @@ TEST_P(UnifiedExecutionTest, MixedExecutionResumesOnOriginalThreadWithinNodeAndI
     EXPECT_EQ(Json::parse(secondReply.response->body).at("value"), 95);
 
     const auto [peak, trace] = probe->Snapshot();
-    EXPECT_EQ(peak, 1);
+    EXPECT_LE(peak, separateInstance ? 2 : 1);
+    EXPECT_GE(peak, 1);
     ASSERT_EQ(trace.size(), 10U);
     std::map<std::string, std::vector<LocalTrace>> roots;
     for (const auto& entry : trace) {
@@ -274,6 +276,159 @@ INSTANTIATE_TEST_SUITE_P(
     [](const ::testing::TestParamInfo<bool>& info) { return info.param ? "SeparateInstances" : "SameInstance"; }
 );
 
+/** @brief 闸门保持真实算法尚未返回，使并发断言不依赖采样速度。 */
+class ConcurrentExecutionGate final
+{
+public:
+    void Enter(std::size_t plugin)
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        ++m_entered[plugin];
+        ++m_active[plugin];
+        const auto ticket = m_nextTicket++;
+        m_peak[plugin] = std::max(m_peak[plugin], m_active[plugin]);
+        m_changed.notify_all();
+        m_changed.wait(lock, [this, ticket] { return m_open || ticket < m_released; });
+        --m_active[plugin];
+    }
+    bool WaitBothFull()
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        return m_changed.wait_for(lock, 5s, [this] { return m_active[0] == 8 && m_active[1] == 8; });
+    }
+    bool WaitEntered(std::size_t plugin, std::size_t count)
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        return m_changed.wait_for(lock, 2s, [this, plugin, count] { return m_entered[plugin] >= count; });
+    }
+    void Open()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_open = true;
+        m_changed.notify_all();
+    }
+    void ReleaseOne()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        ++m_released;
+        m_changed.notify_all();
+    }
+    std::pair<std::size_t, std::size_t> Counts(std::size_t plugin)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return {m_entered[plugin], m_peak[plugin]};
+    }
+
+private:
+    std::mutex m_mutex;
+    std::condition_variable m_changed;
+    std::array<std::size_t, 2> m_entered{};
+    std::array<std::size_t, 2> m_active{};
+    std::array<std::size_t, 2> m_peak{};
+    bool m_open = false;
+    std::size_t m_nextTicket = 0;
+    std::size_t m_released = 0;
+};
+
+class ConcurrentExecutionPlugin final : public Plugin
+{
+public:
+    ConcurrentExecutionPlugin(std::string id, std::size_t index, std::shared_ptr<ConcurrentExecutionGate> gate)
+        : Plugin(
+              {{std::move(id), "1.0.0"}, {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}}},
+              "独立并发闸门测试", {8, 1, 1024, 1024, 1024}
+          )
+        , m_index(index)
+        , m_gate(std::move(gate))
+    {
+    }
+    ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext&) override
+    {
+        m_gate->Enter(m_index);
+        return ExecutorOutcome::Succeeded("{}");
+    }
+
+private:
+    std::size_t m_index;
+    std::shared_ptr<ConcurrentExecutionGate> m_gate;
+};
+
+class IndependentConcurrencyTest : public UnifiedExecutionTest
+{
+};
+
+TEST_F(IndependentConcurrencyTest, TwoFormalPluginsRunSixteenTasksAndQueueTheirNinthLocally)
+{
+    auto gate = std::make_shared<ConcurrentExecutionGate>();
+    auto options = PlatformConfiguration();
+    options.maxLiveSessions = 32;
+    options.invocationTimeout = 15s;
+    // 根结果预留独立于计算容量；本测试每个结果最多 1 KiB。
+    options.results.maxFileSize = 1024;
+    PlatformApp platform(options);
+    auto firstOptions = HostConfiguration(options.rpcEndpoint, "first");
+    firstOptions.maxRunning = 8;
+    firstOptions.maxLiveSessions = 16;
+    auto secondOptions = HostConfiguration(options.rpcEndpoint, "second");
+    secondOptions.maxRunning = 8;
+    secondOptions.maxLiveSessions = 16;
+    const std::string firstId = "test.concurrent.first";
+    const std::string secondId = "test.concurrent.second";
+    PluginHostApp first(firstOptions, [=](std::string&) {
+        return std::make_unique<ConcurrentExecutionPlugin>(firstId, 0, gate);
+    });
+    PluginHostApp second(secondOptions, [=](std::string&) {
+        return std::make_unique<ConcurrentExecutionPlugin>(secondId, 1, gate);
+    });
+    std::vector<std::future<test::HttpCallResult>> replies;
+    test::ScopeExit cleanup([&] {
+        gate->Open();
+        for (auto& reply : replies) {
+            if (reply.valid()) {
+                reply.wait();
+            }
+        }
+        platform.Close();
+        test::RequireTestDrain(second.Stop(), "独立并发第二插件");
+        test::RequireTestDrain(first.Stop(), "独立并发第一插件");
+        test::RequireTestDrain(platform.Stop(), "独立并发平台");
+    });
+    std::string error;
+    ASSERT_TRUE(platform.Start(error)) << error;
+    ASSERT_TRUE(first.Start(error)) << error;
+    ASSERT_TRUE(second.Start(error)) << error;
+    test::HttpClient discovery("127.0.0.1", options.httpPort);
+    ASSERT_TRUE(WaitDiscovered(discovery, firstId));
+    ASSERT_TRUE(WaitDiscovered(discovery, secondId));
+    auto invoke = [port = options.httpPort](const std::string& plugin) {
+        test::HttpClient http("127.0.0.1", port, 18000);
+        return http.Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/" + plugin + "/calculate", "{}", "application/json"
+        );
+    };
+    for (std::size_t index = 0; index < 8; ++index) {
+        replies.push_back(std::async(std::launch::async, invoke, firstId));
+        ASSERT_TRUE(gate->WaitEntered(0, index + 1));
+        replies.push_back(std::async(std::launch::async, invoke, secondId));
+        ASSERT_TRUE(gate->WaitEntered(1, index + 1));
+    }
+    ASSERT_TRUE(gate->WaitBothFull()) << "进入数：" << gate->Counts(0).first << ", " << gate->Counts(1).first;
+    replies.push_back(std::async(std::launch::async, invoke, firstId));
+    EXPECT_EQ(replies.back().wait_for(100ms), std::future_status::timeout);
+    EXPECT_EQ(gate->Counts(0).first, 8U);
+    EXPECT_EQ(gate->Counts(1).first, 8U);
+    for (auto& reply : replies) {
+        // 同时运行的算法已经由闸门证明；逐个回传以保留正式传输并发边界。
+        gate->ReleaseOne();
+        ASSERT_EQ(reply.wait_for(5s), std::future_status::ready);
+        auto result = reply.get();
+        ASSERT_TRUE(result.response) << result.transportError;
+        EXPECT_EQ(result.response->statusCode, 200) << result.response->body;
+    }
+    EXPECT_EQ(gate->Counts(0), (std::pair<std::size_t, std::size_t>{9, 8}));
+    EXPECT_EQ(gate->Counts(1), (std::pair<std::size_t, std::size_t>{8, 8}));
+}
+
 class BatchExecutionPlugin final : public Plugin
 {
 public:
@@ -295,7 +450,7 @@ public:
                 .Call("double", std::vector<std::string>{"first", "pending"}, {2, CallFailurePolicy::kCollectAll});
         } catch (const std::exception&) {
             m_authorCaught->store(true);
-            return ExecutorOutcome::Succeeded("活动端口异常意外进入作者恢复路径");
+            return ExecutorOutcome::Succeeded("执行中断意外进入作者恢复路径");
         }
         return ExecutorOutcome::Succeeded("unexpected");
     }
@@ -324,25 +479,18 @@ private:
     TaskDone m_done;
 };
 
-TEST(UnifiedExecutionFaultTest, ActivityBoundaryFailuresCancelPendingChildrenAndPreserveContinuation)
+TEST(UnifiedExecutionFaultTest, StopDuringLocalResumeWaitUsesBoundedCleanupAndPreservesContinuation)
 {
-    using execution_contract::ExecutionActivityError;
-    using execution_contract::ExecutionActivityPhase;
-    using execution_contract::ExecutionActivityRequest;
-    using execution_contract::ExecutionActivityResult;
-    using execution_contract::ExecutionActivityState;
     using execution_contract::ExecutionCode;
-    using execution_contract::ExecutionFailure;
 
-    for (const bool throwDuringResume : {false, true}) {
-        SCOPED_TRACE(throwDuringResume ? "恢复端口异常" : "第二次释放结果不确定");
+    {
         const auto directory = std::filesystem::temp_directory_path() / ("dcp-unified-fault-" + GenerateUuidV4());
         storage::FileStoreOptions fileOptions;
         fileOptions.directory = directory;
         fileOptions.minFreeSize = 0;
         auto files = std::make_shared<storage::FileStore>(fileOptions);
-        std::atomic<int> acquisitions{0};
-        std::atomic<int> releases{0};
+        auto activity = std::make_shared<RuntimeActivity>(1);
+        RuntimeActivity::Lease competingActivity;
         std::atomic<int> dispatched{0};
         std::atomic<int> firstCancellations{0};
         std::atomic<int> pendingCancellations{0};
@@ -355,39 +503,25 @@ TEST(UnifiedExecutionFaultTest, ActivityBoundaryFailuresCancelPendingChildrenAnd
         options.executionTimeout = 0ms;
         options.shutdownTimeout = 2s;
         options.admission = std::make_shared<RuntimeAdmission>(4, 4096);
+        options.activity = activity;
         options.children.files = files;
         options.children.cleanup = cleanupActivity;
         options.children.invokeTask = [&](TaskStreamChildRequest, payload::Payload, TaskPayloadReceiverFactory,
                                           TaskDone done) -> WorkflowCancellation {
             const auto index = dispatched.fetch_add(1);
             if (index == 0) {
+                competingActivity = activity->Acquire({});
                 done(TaskOutcome::Failed(ExecutionCode::kExecutionFailed, "第一项已完成，不包含继续执行事实"));
                 return [&] { ++firstCancellations; };
             }
             pending.Retain(std::move(done));
             return [&] { ++pendingCancellations; };
         };
-        options.acquireActivity = [&](const ExecutionActivityRequest& request) -> ExecutionActivityResult {
-            if (++acquisitions == 2 && throwDuringResume) {
-                throw std::runtime_error("模拟恢复活动许可端口异常");
-            }
-            return ExecutionActivityState{request.sequence, ExecutionActivityPhase::kAcquired};
-        };
-        options.queryActivity = [](const ExecutionActivityRequest& request) -> ExecutionActivityResult {
-            return ExecutionActivityState{request.sequence, ExecutionActivityPhase::kAcquired};
-        };
-        options.releaseActivity = [&](const ExecutionActivityRequest& request) -> ExecutionActivityResult {
-            if (++releases == 2 && !throwDuringResume) {
-                return ExecutionActivityError{
-                    ExecutionFailure::Create(ExecutionCode::kTransportFailure), "释放及原许可查询均未得到响应"
-                };
-            }
-            return ExecutionActivityState{request.sequence, ExecutionActivityPhase::kReleased};
-        };
         ExecutionRuntime runtime(std::make_shared<BatchExecutionPlugin>(unwound, authorCaught), std::move(options));
         test::ScopeExit cleanup([&] {
             // 异步通信尾部最后释放，之后才能要求统一运行机制完成真实排空。
             blockedCleanup.Reset();
+            competingActivity.Reset();
             runtime.RequestStop();
             const auto deadline = std::chrono::steady_clock::now() + 1s;
             do {
@@ -417,21 +551,24 @@ TEST(UnifiedExecutionFaultTest, ActivityBoundaryFailuresCancelPendingChildrenAnd
         runtime.CalculateAsync(std::move(request), std::move(budget), [promise](ExecutorOutcome outcome) {
             promise->set_value(std::move(outcome));
         });
-        const auto cancellationDeadline = std::chrono::steady_clock::now() + 1s;
-        while (pendingCancellations.load() == 0 && std::chrono::steady_clock::now() < cancellationDeadline) {
+        const auto resumeDeadline = std::chrono::steady_clock::now() + 1s;
+        while (runtime.Snapshot().resumeQueued == 0 && std::chrono::steady_clock::now() < resumeDeadline) {
             std::this_thread::sleep_for(1ms);
         }
-        ASSERT_EQ(pendingCancellations.load(), 1);
-        // 已取消子调用后仍需排队取得清理额度，不能直接展开作者栈。
-        EXPECT_EQ(result.wait_for(20ms), std::future_status::timeout);
+        ASSERT_EQ(runtime.Snapshot().resumeQueued, 1U);
+        runtime.RequestStop();
+        // 逻辑停止可以先回包，但实际作者栈须等待清理额度才能展开。
         EXPECT_FALSE(unwound->load());
-        EXPECT_EQ(acquisitions.load(), 2);
         blockedCleanup.Reset();
         ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
         const auto outcome = result.get();
         EXPECT_FALSE(outcome.IsSucceeded());
-        EXPECT_EQ(outcome.Code(), throwDuringResume ? ExecutionCode::kExecutionFailed : ExecutionCode::kUnavailable);
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
         EXPECT_TRUE(outcome.ExecutionMayContinue());
+        const auto unwindDeadline = std::chrono::steady_clock::now() + 1s;
+        while (!unwound->load() && std::chrono::steady_clock::now() < unwindDeadline) {
+            std::this_thread::sleep_for(1ms);
+        }
         EXPECT_TRUE(unwound->load());
         EXPECT_FALSE(authorCaught->load());
         EXPECT_EQ(dispatched.load(), 2);

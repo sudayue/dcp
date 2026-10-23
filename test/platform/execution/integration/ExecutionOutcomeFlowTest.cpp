@@ -174,15 +174,6 @@ protected:
         runtime.authorize = [client = m_plugin.lifecycle](const auto& metadata, auto& deadline) {
             return client->ClaimExecution(metadata, deadline);
         };
-        runtime.acquireActivity = [client = m_plugin.lifecycle](const auto& request) {
-            return client->AcquireActivity(request);
-        };
-        runtime.queryActivity = [client = m_plugin.lifecycle](const auto& request) {
-            return client->QueryActivity(request);
-        };
-        runtime.releaseActivity = [client = m_plugin.lifecycle](const auto& request) {
-            return client->ReleaseActivity(request);
-        };
         m_plugin.runtime = std::make_unique<plugin::PluginRuntime>(
             std::make_shared<FailingAlgorithmPlugin>(m_plugin.advertisement, m_plugin.scenario, m_plugin.calls),
             std::move(runtime)

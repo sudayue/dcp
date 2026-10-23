@@ -219,22 +219,6 @@ TEST(ExecutionContractTest, ReceiptOperationHasTheSameByteBoundaryAsPublishedOpe
     }
 }
 
-TEST(ExecutionContractTest, ActivityResultsOnlyCarryPermitStateOrFailureMetadata)
-{
-    using dcp::execution_contract::ExecutionActivityError;
-    using dcp::execution_contract::ExecutionActivityResult;
-    using dcp::execution_contract::ExecutionActivityState;
-    static_assert(!std::is_constructible_v<ExecutionActivityResult, ExecutionOutcome>);
-    static_assert(!std::is_constructible_v<ExecutionActivityResult, ExecutionSuccess>);
-    static_assert(std::is_constructible_v<ExecutionActivityResult, ExecutionActivityState>);
-    const auto failure =
-        ExecutionFailure::Create(ExecutionCode::kTimeout, std::string("A\0Z", 3), 17, ExecutionFact::kMayContinue);
-    const ExecutionActivityResult result = ExecutionActivityError{failure, "活动许可超时"};
-    const auto& error = std::get<ExecutionActivityError>(result);
-    EXPECT_EQ(error.failure, failure);
-    EXPECT_EQ(error.message, "活动许可超时");
-}
-
 TEST(ExecutionContractTest, TaskReportPreservesFailureFactsAndRejectsConflictingProof)
 {
     auto report = dcp::TaskReport::Failed(ExecutionCode::kCancelled, "取消", "诊断", 42);

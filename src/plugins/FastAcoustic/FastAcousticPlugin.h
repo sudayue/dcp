@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
-#include <mutex>
 #include <string>
 
 #include "plugins/framework/api/Plugin.h"
@@ -21,7 +20,6 @@ namespace dcp::fast_acoustic_plugin {
 /** @brief 已解析的实例部署选择；额度及快照策略由插件实现固定。 */
 struct Configuration
 {
-    std::size_t solverThreads = 1;
     std::filesystem::path snapshotDirectory;
 };
 
@@ -48,7 +46,6 @@ private:
     Configuration m_configuration;
     std::unique_ptr<ThreadPool> m_threadPool;
     std::unique_ptr<plugin::InputSnapshotWriter> m_snapshots;
-    std::mutex m_executionMutex;
 };
 
 }  // namespace dcp::fast_acoustic_plugin

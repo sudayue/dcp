@@ -8,7 +8,7 @@ Client -> Platform(combined) -> Plugin Process
 ```
 
 combined 在同一进程装配正式控制与执行组件，本地直接派发；算法仍在独立进程。
-1.6.1 使用 HTTP v4/RPC v13；所有公开插件操作由一次同步 POST 返回原始结果正文。
+1.6.1 使用 HTTP v4/RPC v14；所有公开插件操作由一次同步 POST 返回原始结果正文。
 Bellhop 已准备断面接收原物理 JSON 并在同次响应返回 BTL1 二进制场。
 本轮DCP侧实施和实际验证范围见[实施记录](docs/prepared-field-implementation.md)。
 
@@ -112,7 +112,7 @@ sudo ./install.sh --prefix /opt
 ```
 
 唯一发布包包含 platform、acoustic 和 model。首次安装默认 combined，立即启动并设置开机自启，
-运行声学实例 `acoustic_node01`；Model 宿主已安装，实际模型通过 import 导入并配置、启用实例。
+运行声学实例 `acoustic`；Model 宿主已安装，实际模型通过 import 导入并配置、启用实例。
 `--prefix` 为安装父目录。manual 安装使用 `--service-manager manual --cgroup-root <已委派的绝对目录>`，
 不配置系统服务。角色、组件装卸、实例启用与升级规则见
 [部署合同](scripts/deploy/README.md)，实施和验收事实见 [实施记录](docs/full-bundle-watchdog-implementation.md)。

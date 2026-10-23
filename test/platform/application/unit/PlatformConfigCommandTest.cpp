@@ -138,12 +138,12 @@ TEST_F(PlatformConfigCommandTest, InvalidCandidateDoesNotEmitYamlOrModifyInput)
 TEST_F(PlatformConfigCommandTest, PluginEndpointCandidateChangesOnlyItsBinding)
 {
     m_original =
-        "instance_name: acoustic_node01\nplatform_endpoint: 127.0.0.1:8720\n"
+        "instance_name: acoustic\nplatform_endpoint: 127.0.0.1:8720\n"
         "listen_endpoint: 127.0.0.1:8730\ncustom: {threads: 2}\n";
     Write(m_original);
     const auto candidate = YAML::Load(Run({"--configure_plugin_endpoint=127.0.0.1:9920"}));
     EXPECT_EQ(candidate["platform_endpoint"].as<std::string>(), "127.0.0.1:9920");
-    EXPECT_EQ(candidate["instance_name"].as<std::string>(), "acoustic_node01");
+    EXPECT_EQ(candidate["instance_name"].as<std::string>(), "acoustic");
     EXPECT_EQ(candidate["listen_endpoint"].as<std::string>(), "127.0.0.1:8730");
     EXPECT_EQ(candidate["custom"]["threads"].as<int>(), 2);
     EXPECT_EQ(Read(), m_original);

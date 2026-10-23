@@ -6,21 +6,17 @@
 #include <memory>
 #include <string>
 
+#include "dcp/ProtocolNamespaces.h"
+
 namespace brpc {
 class Server;
 }
 namespace dcp {
-namespace workflow::v13 {
-class WorkflowService;
-}
-namespace execution::v13 {
-class ExecutionReportService;
-}
 /** @brief 借用同一角色的两个协议处理器，不转移服务所有权。 */
 struct TaskRpcHandlers
 {
-    workflow::v13::WorkflowService& workflow;
-    execution::v13::ExecutionReportService& reports;
+    rpc::workflow::WorkflowService& workflow;
+    rpc::execution::ExecutionReportService& reports;
 };
 class CombinedTaskRpc final
 {

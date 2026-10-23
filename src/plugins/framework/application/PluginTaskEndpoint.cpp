@@ -39,7 +39,7 @@ bool PluginTaskEndpoint::Start(std::string& error)
     }
     m_state = State::kStarting;
     if (!m_rpc->RegisterServices(*m_server)) {
-        error = "向插件 Server 添加 v13 执行控制服务失败";
+        error = "向插件 Server 添加执行控制服务失败";
         return false;
     }
     brpc::ServerOptions server;

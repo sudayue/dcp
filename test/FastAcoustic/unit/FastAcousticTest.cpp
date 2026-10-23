@@ -368,6 +368,44 @@ TEST(PreparedFieldFastAcoustic, CancelAndDeadlineDrainWorkersBeforeReturning)
     EXPECT_EQ(result.TLout.size(), 15U);
 }
 
+TEST(PreparedFieldFastAcoustic, LongSolveYieldsTheSharedWorkerBetweenBoundedRayBlocks)
+{
+    ThreadPool pool(1);
+    auto input = Request();
+    input["NumThreads"] = 1;
+    input["Angles"]["NumRays"] = 1024;
+    std::promise<void> started;
+    std::promise<void> release;
+    auto ready = started.get_future();
+    const auto gate = release.get_future().share();
+    std::atomic<std::size_t> checks{0};
+    auto solving = std::async(std::launch::async, [&] {
+        const auto caller = std::this_thread::get_id();
+        FastAcousticControl control;
+        control.cancelRequested = [&, caller] {
+            if (std::this_thread::get_id() != caller && checks.fetch_add(1) == 0) {
+                started.set_value();
+                gate.wait();
+            }
+            return false;
+        };
+        return Solve(input, pool, control);
+    });
+    const auto status = ready.wait_for(std::chrono::seconds(5));
+    // 即使前置条件失败，也先解除屏障，让异步求解和池析构能够实际结束。
+    if (status != std::future_status::ready) {
+        release.set_value();
+        static_cast<void>(solving.get());
+        FAIL() << "长任务未进入求解池";
+    }
+    auto sampled = pool.enqueue([&] { return checks.load(); });
+    release.set_value();
+    const auto beforeCompletion = sampled.get();
+    const auto result = solving.get();
+    EXPECT_EQ(result.TLout.size(), 15U);
+    EXPECT_LT(beforeCompletion, checks.load() / 2) << "其他请求应在长任务完成前取得共享工作线程";
+}
+
 TEST(PreparedFieldFastAcoustic, IndependentRequestsDoNotShareParameters)
 {
     ThreadPool pool(2);

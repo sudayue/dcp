@@ -26,7 +26,8 @@ JobServiceOptions MakeJobOptions(const PlatformOptions& options, const std::shar
     jobs.memoryBudget = options.memoryBudget;
     jobs.executor.memoryBudget = options.memoryBudget;
     jobs.executor.payloadStore = files;
-    jobs.executor.prefetchCount = options.maxActiveExecutions;
+    // 输入预取为独立的有界流水线策略，与插件计算容量无关。
+    jobs.executor.prefetchCount = 8;
     return jobs;
 }
 }  // namespace
