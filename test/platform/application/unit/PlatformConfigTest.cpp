@@ -36,7 +36,7 @@ protected:
         std::filesystem::temp_directory_path() / ("dcp-platform-config-" + GenerateUuidV4() + ".yaml");
 };
 
-TEST_F(PlatformConfigTest, LoadsDeploymentLocationsAndUserChoices)
+TEST_F(PlatformConfigTest, KeepsFixedPathsAndLoadsDeploymentChoices)
 {
     const auto options = Load(
         "platform:\n  role: control\n  rpc_endpoint: 127.0.0.1:9001\n  http_port: 9000\n"
@@ -47,10 +47,10 @@ TEST_F(PlatformConfigTest, LoadsDeploymentLocationsAndUserChoices)
     EXPECT_EQ(options.role, PlatformRole::kControl);
     EXPECT_EQ(options.rpcEndpoint, "127.0.0.1:9001");
     EXPECT_EQ(options.httpPort, 9000);
-    EXPECT_EQ(options.payloadDirectory, "/tmp/payload");
-    EXPECT_EQ(options.projection.dbPath, "/tmp/runtime.db");
-    EXPECT_EQ(options.logFile, "/tmp/platform.log");
-    EXPECT_EQ(options.results.directory, "/tmp/results");
+    EXPECT_EQ(options.payloadDirectory, "data/cache");
+    EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v14.db");
+    EXPECT_EQ(options.logFile, "logs/platform.log");
+    EXPECT_EQ(options.results.directory, "result");
     EXPECT_EQ(options.http.listenAddress, "127.0.0.1");
 }
 
@@ -67,6 +67,18 @@ TEST_F(PlatformConfigTest, RejectsMissingOrUnfulfillableMemoryProfile)
     EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
 }
 
+TEST_F(PlatformConfigTest, DoesNotParseRetiredPathFields)
+{
+    const auto options = Load(
+        "platform:\n  payload_directory: null\n  projection_path: []\n  log_file: {}\n"
+        "  results:\n    directory: null\n"
+    );
+    EXPECT_EQ(options.payloadDirectory, "data/cache");
+    EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v14.db");
+    EXPECT_EQ(options.logFile, "logs/platform.log");
+    EXPECT_EQ(options.results.directory, "result");
+}
+
 TEST_F(PlatformConfigTest, StartupAndLoggingReadTheSameSnapshotAfterFileReplacement)
 {
     std::ofstream(m_path) << "platform:\n  role: control\n  log_file: first.log\n"
@@ -77,7 +89,7 @@ TEST_F(PlatformConfigTest, StartupAndLoggingReadTheSameSnapshotAfterFileReplacem
     const auto options = LoadPlatformOptions(snapshot);
     const auto logging = log::LoadLogConfig(snapshot);
     EXPECT_EQ(options.role, PlatformRole::kControl);
-    EXPECT_EQ(options.logFile, "first.log");
+    EXPECT_EQ(options.logFile, "logs/platform.log");
     EXPECT_EQ(logging.level, "WARN");
 }
 
@@ -135,7 +147,7 @@ TEST_F(PlatformConfigTest, RequiresPlatformBlockAndTypedSupportedValues)
     EXPECT_THROW(Load("platform:\n  role: unknown\n"), std::invalid_argument);
 }
 
-TEST_F(PlatformConfigTest, FinalApplicationRejectsInvalidDeploymentAddressesAndEmptyPaths)
+TEST_F(PlatformConfigTest, FinalApplicationRejectsInvalidDeploymentAddresses)
 {
     for (const auto* endpoint : {"127.0.0.1:0", "0.0.0.0:8720"}) {
         const auto local = Load("platform:\n  rpc_endpoint: " + std::string(endpoint) + "\n");
@@ -150,9 +162,7 @@ TEST_F(PlatformConfigTest, FinalApplicationRejectsInvalidDeploymentAddressesAndE
         PlatformApp app(Load("platform:\n  role: execution\n  control_endpoint: 127.0.0.1:8720\n")),
         std::invalid_argument
     );
-    for (const auto* fields :
-         {"http_port: 0", "rpc_endpoint: 127.0.0.1:8710", "payload_directory: ''", "log_file: ''",
-          "results:\n    directory: ''", "http:\n    listen_address: ''"}) {
+    for (const auto* fields : {"http_port: 0", "rpc_endpoint: 127.0.0.1:8710", "http:\n    listen_address: ''"}) {
         EXPECT_THROW(PlatformApp app(Load("platform:\n  " + std::string(fields) + "\n")), std::invalid_argument);
     }
 }

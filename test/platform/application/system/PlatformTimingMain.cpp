@@ -15,7 +15,7 @@
 int main(int argc, char* argv[])
 {
     try {
-        const auto path = dcp::ParseConfigPath(argc, argv, "config/platform.yaml");
+        const auto path = dcp::ParseConfigPath(argc, argv, "conf/platform.yaml");
         auto options = dcp::LoadPlatformOptions(path);
         options.invocationTimeout = std::chrono::milliseconds(3000);
         options.jobs.resultRetention = std::chrono::milliseconds(1500);

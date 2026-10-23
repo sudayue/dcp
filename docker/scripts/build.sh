@@ -120,7 +120,7 @@ REQUIRED_FILES=(
     "docker/Dockerfile.platform"
     "docker/Dockerfile.build-base"
     "conanfile.py"
-    "config/platform.yaml"
+    "config/platform/example.platform.yaml"
 )
 ALL_OK=true
 for f in "${REQUIRED_FILES[@]}"; do

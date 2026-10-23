@@ -13,7 +13,7 @@ PluginTaskEndpoint::PluginTaskEndpoint(
     PluginRuntime& runtime, std::shared_ptr<TaskStream> streams, const PluginProcessOptions& options,
     std::shared_ptr<PluginShutdown> shutdown
 )
-    : m_listenEndpoint(options.listenEndpoint)
+    : m_endpoint(options.endpoint)
     , m_rpcThreads(options.rpcThreads)
 {
     if (!options.platformEndpoint.empty()) {
@@ -45,8 +45,8 @@ bool PluginTaskEndpoint::Start(std::string& error)
     brpc::ServerOptions server;
     server.idle_timeout_sec = -1;
     server.num_threads = static_cast<int>(m_rpcThreads);
-    if (m_server->Start(m_listenEndpoint.c_str(), &server) != 0) {
-        error = "插件监听启动失败：" + m_listenEndpoint;
+    if (m_server->Start(m_endpoint.c_str(), &server) != 0) {
+        error = "插件监听启动失败：" + m_endpoint;
         return false;
     }
     m_state = State::kListening;

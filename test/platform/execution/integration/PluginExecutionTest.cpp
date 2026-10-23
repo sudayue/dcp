@@ -154,14 +154,13 @@ protected:
         plugin::PluginProcessOptions process;
         process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
         process.managedMemoryBytes = 1536ULL * 1024 * 1024;
-        process.listenEndpoint = "127.0.0.1:" + std::to_string(port);
-        process.advertiseEndpoint = process.listenEndpoint;
+        process.endpoint = "127.0.0.1:" + std::to_string(port);
         process.platformEndpoint = m_platformEndpoint;
         process.instanceName = "echo-node";
         process.heartbeatInterval = std::chrono::milliseconds(15);
         process.executionTimeout = std::chrono::milliseconds::zero();
         process.payloadDirectory = m_filesDirectory / "plugin";
-        m_pluginEndpoint = process.listenEndpoint;
+        m_pluginEndpoint = process.endpoint;
         m_app = std::make_unique<plugin::PluginHostApp>(std::move(process), [this](std::string&) {
             auto executor = std::make_unique<BytePlugin>(m_descriptor);
             m_observer = executor.get();

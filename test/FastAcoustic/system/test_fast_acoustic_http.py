@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 import signal
+import shutil
 import socket
 import sqlite3
 import struct
@@ -86,23 +87,34 @@ def check_configuration(plugin, directory, config):
         "max_live_sessions", "max_retained_input_size", "max_call_input_size", "max_call_window",
         "max_payload_cache_size", "solver_work_size", "heartbeat_interval", "registration_retry_backoff",
         "registration_timeout", "execution_timeout", "shutdown_timeout", "snapshot", "datasets",
-        "case_timeout", "calculation_result_memory_size", "solver_thread", "solver_threads")}
+        "case_timeout", "calculation_result_memory_size", "solver_thread", "solver_threads",
+        "plugin_db", "payload_directory", "log_file", "snapshot_directory")}
     path.write_text(json.dumps({**config, **ignored}), encoding="utf-8")
     description = json.loads(checked([plugin, f"--config={path}", "--describe_config"], directory))
     assert description["enabled_operations"] == [OPERATION]
     assert description["plugin_id"] == "dcp.acoustic" and description["shutdown_timeout"] == 5000
+    assert description["endpoint"] == config["endpoint"]
+    assert "listen_endpoint" not in description and "advertise_endpoint" not in description
     assert description["max_running"] == 8
+    assert description["log_file"] == f"plugins/acoustic/logs/{config['instance_name']}.log"
     for concurrency in (1, 2, 8):
         path.write_text(json.dumps({**config, "max_running": concurrency}), encoding="utf-8")
         actual = json.loads(checked([plugin, f"--config={path}", "--describe_config"], directory))
         assert actual["max_running"] == concurrency
+    old_config = {key: value for key, value in config.items() if key != "endpoint"}
+    old_config.update(listen_endpoint=config["endpoint"], advertise_endpoint=config["endpoint"])
+    path.write_text(json.dumps(old_config), encoding="utf-8")
+    old = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
+                         capture_output=True, text=True, timeout=20, check=False)
+    assert old.returncode != 0 and "endpoint" in old.stderr and not old.stdout, old
+    path.write_text(json.dumps(config), encoding="utf-8")
     for arguments in (("--plugin_db=other.db",), ("--plugin_db=",), ("--inspect",),
                       ("--describe_config", "--inspect"), ("--describe_config", "--verify"),
                       ("--inspect", "--verify")):
         result = subprocess.run([str(plugin), f"--config={path}", *arguments], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and not result.stdout, (arguments, result)
-    for argument in ("--listen_endpoint=127.0.0.1:1", "--advertise_endpoint=127.0.0.1:1",
+    for argument in ("--endpoint=127.0.0.1:1", "--listen_endpoint=127.0.0.1:1", "--advertise_endpoint=127.0.0.1:1",
                      "--platform_endpoint=127.0.0.1:1", "--instance_name=acoustic", "--solver_threads=1",
                      "--log_file=acoustic.log"):
         result = subprocess.run([str(plugin), "--inspect", argument], cwd=directory,
@@ -112,26 +124,31 @@ def check_configuration(plugin, directory, config):
         result = subprocess.run([str(plugin), *arguments], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and "config" in result.stderr, result
-    for override, message in (({"snapshot_directory": ""}, "snapshot_directory"),
-                              ({"max_running": 0}, "max_running"),
+    for override, message in (({"max_running": 0}, "max_running"),
                               ({"max_running": 9}, "max_running"),
                               ({"enabled_operations": [OPERATION]}, "不接受实例覆盖")):
         path.write_text(json.dumps({**config, **override}), encoding="utf-8")
         result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and message in result.stderr, (override, result)
-    for override in ({"advertise_endpoint": "0.0.0.0:9000"}, {"payload_directory": ""}):
+    for override in ({"endpoint": "0.0.0.0:9000"},):
         path.write_text(json.dumps({**config, **override}), encoding="utf-8")
         result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and not result.stdout, (override, result)
-    path.write_text(json.dumps({**kTestLimits, "plugin_db": config["plugin_db"], "solver_threads": 0}), encoding="utf-8")
+    path.write_text(json.dumps({**kTestLimits, "solver_threads": 0}), encoding="utf-8")
     checked([plugin, f"--config={path}", "--verify"], directory)
-    for value in (None, "", str(directory / "missing.db")):
-        path.write_text(json.dumps({**kTestLimits, "plugin_db": value}), encoding="utf-8")
-        result = subprocess.run([str(plugin), f"--config={path}", "--verify"], cwd=directory,
-                                capture_output=True, text=True, timeout=20, check=False)
-        assert result.returncode != 0 and not result.stdout, (value, result)
+    database = directory / "db/plugin.db"
+    saved = database.with_suffix(".saved")
+    database.rename(saved)
+    try:
+        result = run_bounded([str(plugin), f"--config={path}", "--verify"], cwd=directory,
+                             capture_output=True, text=True, timeout=20, check=False, limits=kTestLimits)
+        assert result.returncode != 0 and not result.stdout and not database.exists(), result
+    finally:
+        saved.rename(database)
+    path.write_text(json.dumps({**kTestLimits, "plugin_db": "missing.db"}), encoding="utf-8")
+    checked([plugin, f"--config={path}", "--verify"], directory)
 
 
 def run(args):
@@ -143,6 +160,7 @@ def run(args):
     assert physical["NumThreads"] == 1, "保留单线程原核参考，服务端独立选择并行度"
     processes, logs, plugin_work = [], [], []
     snapshot_directories = {}
+    plugin_log_files = {}
     with tempfile.TemporaryDirectory(prefix=f"dcp-prepared-http-{args.topology}-") as directory:
         root = Path(directory)
         http, control, execution1, execution2, plugin1, plugin2 = ports(6)
@@ -152,7 +170,8 @@ def run(args):
         assert descriptor["plugin_id"] == "dcp.acoustic" and "package_digest" not in descriptor
         assert descriptor["operations"] == [{"name": OPERATION,
                                              "input_encoding": "json", "output_encoding": "binary"}]
-        database = root / "plugin.db"
+        database = root / "db/plugin.db"
+        database.parent.mkdir()
         with closing(sqlite3.connect(database)) as connection:
             connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
         metadata = root / "descriptor.json"
@@ -160,7 +179,7 @@ def run(args):
         checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register", "--database", database,
                  "--descriptor", metadata], root)
         verify_config = root / "verify.yaml"
-        verify_config.write_text(json.dumps({**kTestLimits, "plugin_db": str(database)}), encoding="utf-8")
+        verify_config.write_text(json.dumps(dict(kTestLimits)), encoding="utf-8")
         verified = json.loads(checked([plugin, "--verify", f"--config={verify_config}"], root))
         assert verified["valid"] and "package_digest" not in verified
 
@@ -188,11 +207,13 @@ def run(args):
             path = work / "config.json"
             path.write_text(json.dumps(config), encoding="utf-8")
             if executable == plugin:
+                (work / "db").mkdir()
+                shutil.copy2(database, work / "db/plugin.db")
                 description = json.loads(checked([plugin, f"--config={path}", "--describe_config"], work))
                 assert description["enabled_operations"] == [OPERATION]
                 plugin_work.append(work)
-                default = work / "plugins/acoustic/data/acoustic/input_snapshots"
-                snapshot_directories[work] = Path(config.get("snapshot_directory", default))
+                snapshot_directories[work] = work / "plugins/acoustic/data" / config["instance_name"] / "input_snapshots"
+                plugin_log_files[work] = work / description["log_file"]
             log = (work / "process.log").open("w+")
             logs.append(log)
             process = subprocess.Popen(boundaries.command([str(executable), f"--config={path}"], kTestLimits),
@@ -201,16 +222,11 @@ def run(args):
 
         def platform_config(role, endpoint):
             return {"platform": {"role": role, "rpc_endpoint": endpoint, "http_port": http,
-                "control_endpoint": control_endpoint, "projection_path": "projection.db",
-                "log_file": "platform.log", "results": {"directory": "results"}}}
+                "control_endpoint": control_endpoint}}
 
         def plugin_config(endpoint, node, name):
-            work = root / name
-            config = {**kTestLimits, "plugin_db": str(database), "listen_endpoint": endpoint, "advertise_endpoint": endpoint,
-                "platform_endpoint": node, "instance_name": "same-name" if args.topology == "multi_node" else name,
-                "log_file": str(work / "acoustic.log")}
-            if args.topology == "control_execution":
-                config["snapshot_directory"] = str(work / "snapshots")
+            config = {**kTestLimits, "endpoint": endpoint,
+                "platform_endpoint": node, "instance_name": "same-name" if args.topology == "multi_node" else name}
             return config
 
         def snapshot_directory(work):
@@ -236,13 +252,12 @@ def run(args):
             assert value["error"]["code"] == code, value
 
         def plugin_logs():
-            return "\n".join((work / "acoustic.log").read_text(errors="replace")
-                             for work in plugin_work if (work / "acoustic.log").exists())
+            return "\n".join(path.read_text(errors="replace") for path in plugin_log_files.values() if path.exists())
 
         def plugin_log_positions():
             positions = {}
             for work in plugin_work:
-                path = work / "acoustic.log"
+                path = plugin_log_files[work]
                 positions[path] = path.stat().st_size if path.exists() else 0
             return positions
 
@@ -271,7 +286,7 @@ def run(args):
                 start(name, plugin, plugin_config(f"127.0.0.1:{port}", node, name))
 
             def advertised():
-                with closing(sqlite3.connect(f"file:{root / 'control/projection.db'}?mode=ro", uri=True)) as connection:
+                with closing(sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v14.db'}?mode=ro", uri=True)) as connection:
                     count = connection.execute("SELECT count(*) FROM plugin_runtime p JOIN worker_runtime w "
                         "ON p.scope=w.scope AND p.worker_endpoint=w.worker_endpoint WHERE p.scope='cluster' AND p.plugin_id='dcp.acoustic' "
                         "AND w.status='ONLINE'").fetchone()[0]
@@ -338,8 +353,8 @@ def run(args):
                 assert_same_field(item[1], baseline_bytes)
             if args.topology == "multi_node":
                 # 业务响应只包含结果；各正式进程的执行日志证明两节点都实际参与求解。
-                wait(lambda: all((work / "acoustic.log").exists() and
-                                 "solve_ms=" in (work / "acoustic.log").read_text(errors="replace")
+                wait(lambda: all((work / "plugins/acoustic/logs" / (snapshot_directories[work].parent.name + ".log")).exists() and
+                                 "solve_ms=" in (work / "plugins/acoustic/logs" / (snapshot_directories[work].parent.name + ".log")).read_text(errors="replace")
                                  for work in plugin_work))
 
             input_file = root / "input.json"

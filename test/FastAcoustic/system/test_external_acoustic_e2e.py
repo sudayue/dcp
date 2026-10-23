@@ -7,6 +7,7 @@ import copy
 import json
 from pathlib import Path
 import signal
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -27,7 +28,8 @@ def run(args):
     control = f"127.0.0.1:{rpc}"
     node = control if args.topology == "combined" else f"127.0.0.1:{execution}"
     base = "http://127.0.0.1:8710"
-    database = root / "plugin.db"
+    database = root / "db/plugin.db"
+    database.parent.mkdir()
     with sqlite3.connect(database) as connection:
         connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
     descriptor = root / "descriptor.json"
@@ -38,7 +40,7 @@ def run(args):
     checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register",
              "--database", database, "--descriptor", descriptor], root)
     verify_config = root / "verify.yaml"
-    verify_config.write_text(json.dumps({**kTestLimits, "plugin_db": str(database)}), encoding="utf-8")
+    verify_config.write_text(json.dumps(dict(kTestLimits)), encoding="utf-8")
     assert json.loads(run_bounded([str(plugin), "--verify", f"--config={verify_config}"], cwd=root,
                                   capture_output=True, text=True, check=True, limits=kTestLimits).stdout)["valid"]
     processes, logs, evidence = [], [], []
@@ -50,6 +52,9 @@ def run(args):
             config.update(kTestLimits)
         work = root / name
         work.mkdir()
+        if executable == plugin:
+            (work / "db").mkdir()
+            shutil.copy2(database, work / "db/plugin.db")
         path = work / "config.json"
         path.write_text(json.dumps(config))
         log = (work / "process.log").open("w")
@@ -91,8 +96,7 @@ def run(args):
 
     def platform_config(role, endpoint):
         return {"platform": {"role": role, "rpc_endpoint": endpoint, "http_port": 8710,
-                             "control_endpoint": control, "projection_path": "projection.db",
-                             "results": {"directory": "results"}}}
+                             "control_endpoint": control}}
 
     physical = json.loads((ROOT / "test/FastAcoustic/reference/Request.json").read_text())
     try:
@@ -103,10 +107,9 @@ def run(args):
         error = invoke("no-instance", physical, failure=True)
         assert "HTTP 404" in error, error
         evidence.append({"case": "no-instance", "http": 404, "output_unchanged": True})
-        start("acoustic", plugin, {"plugin_db": str(database), "instance_name": "external_e2e",
-            "listen_endpoint": f"127.0.0.1:{plugin_port}", "advertise_endpoint": f"127.0.0.1:{plugin_port}",
-            "platform_endpoint": node, "snapshot_directory": "snapshots",
-            "log_file": "acoustic.log"})
+        start("acoustic", plugin, {"instance_name": "external_e2e",
+            "endpoint": f"127.0.0.1:{plugin_port}",
+            "platform_endpoint": node})
         wait_ready(lambda: request(base, "/api/dcp/v4/plugins/dcp.acoustic")[0] == 200)
         for mode in ("Coherent", "Incoherent", "SemiCoherent"):
             case = copy.deepcopy(physical)

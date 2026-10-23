@@ -803,8 +803,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         plugin::PluginProcessOptions options;
         options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
         options.managedMemoryBytes = 1536ULL * 1024 * 1024;
-        options.listenEndpoint = pluginEndpoint;
-        options.advertiseEndpoint = pluginEndpoint;
+        options.endpoint = pluginEndpoint;
         options.platformEndpoint = nodeEndpoint;
         options.instanceName = "端口复用测试";
         options.heartbeatInterval = 20ms;
@@ -922,8 +921,7 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     plugin::PluginProcessOptions process;
     process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
     process.managedMemoryBytes = 1536ULL * 1024 * 1024;
-    process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-    process.advertiseEndpoint = process.listenEndpoint;
+    process.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.platformEndpoint = endpoint;
     process.instanceName = "确认门控测试";
     process.heartbeatInterval = 20ms;
@@ -943,7 +941,7 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     const auto operatingProcess = dcp::process::ReadCurrentProcessIdentity();
     const auto registered =
         PreparePluginRegistration(
-            registration, {status->instanceId, process.advertiseEndpoint, status->instanceName, status->advertisement,
+            registration, {status->instanceId, process.endpoint, status->instanceName, status->advertisement,
                            static_cast<std::uint32_t>(operatingProcess.pid), operatingProcess.startTicks}
         )
             .registerPlugin();
@@ -1006,8 +1004,7 @@ TEST(ExecutionResultConfirmationTest, ExecutorClosePreservesTheReceiversInFlight
     plugin::PluginProcessOptions options;
     options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
     options.managedMemoryBytes = 1536ULL * 1024 * 1024;
-    options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-    options.advertiseEndpoint = options.listenEndpoint;
+    options.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     options.platformEndpoint = endpoint;
     options.instanceName = "接收端确认门控测试";
     options.heartbeatInterval = 20ms;
@@ -1051,7 +1048,7 @@ TEST(ExecutionResultConfirmationTest, ExecutorClosePreservesTheReceiversInFlight
     if (!status.has_value()) {
         FAIL() << "已启动宿主应提供本代实例状态";
     }
-    ASSERT_TRUE(node.plugins.IsCurrent({options.advertiseEndpoint, status->instanceId}));
+    ASSERT_TRUE(node.plugins.IsCurrent({options.endpoint, status->instanceId}));
     auto channel = std::make_shared<brpc::Channel>();
     brpc::ChannelOptions channelOptions;
     channelOptions.max_retry = 0;

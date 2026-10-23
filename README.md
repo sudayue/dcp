@@ -75,8 +75,14 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 cgroup v2 委派目录；Platform 和声学实例分别读取自己的 YAML：
 
 ```bash
-./scripts/dev/run.sh dcp_platform debug config/platform.yaml
+./scripts/dev/run.sh dcp_platform debug
 ```
+
+源码只保留 `config/platform/example.platform.yaml`，包含以 `---` 分隔的三个角色配置段。
+构建从 combined 段生成 `build/<模式>/generated/config/platform.yaml`，开发入口默认使用该配置。
+选择其他角色时可复制对应段到自己的 `platform.yaml`，再作为开发入口的配置参数传入。
+安装包和安装树同时保留 `conf/example.platform.yaml` 与默认 `conf/platform.yaml`；
+通过 `dcpctl role set` 切换角色会自动更新同一份 `conf/platform.yaml`，不生成其他角色文件。
 
 声学实例由 YAML 指定监听、发布地址、`platform_endpoint` 和 `plugin.db`，接收已准备断面，
 无需环境文件；常驻线程池随实例复用。Model 使用原生参数指定模型包、身份库和资源额度：
@@ -84,7 +90,7 @@ cgroup v2 委派目录；Platform 和声学实例分别读取自己的 YAML：
 ```bash
 ./scripts/dev/run.sh dcp_plugin_acoustic debug /path/to/acoustic-instance.yaml
 # Model 参数与 H/M/W 选择见配置参考，再交给同一 run.sh 入口
-# ./scripts/dev/run.sh dcp_plugin_model debug --model_dir=/path/to/model ...
+# ./scripts/dev/run.sh dcp_plugin_model debug /path/to/model.yaml
 ```
 
 运行配置保留实例 H/M（Model 另有工作额度 W）、部署地址、名称、路径和必要用户选择：Platform 的角色、Model 的开放操作和机器并发上限、

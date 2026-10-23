@@ -180,7 +180,7 @@ class ResourceController:
 
 def verify_process(command, description, state, *, cwd, timeout=10):
     """同步维护入口同样先入受限叶；任何返回路径均回收校验派生进程。"""
-    validate_memory_limits(description, model=any(str(value).startswith("--model_dir=") for value in command))
+    validate_memory_limits(description, model="working_memory_bytes" in description)
     resources = ResourceController(configured_root(state))
     group = resources.create("verify", description)
     process = None

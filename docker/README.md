@@ -44,7 +44,9 @@ build/release/verification/aarch64-artifacts.json。Python 脚本不作为 ELF �
 
 ## 配置和身份
 
-平台配置安装于 `/opt/dcp/conf/platform.yaml`；三角色样例位于 `conf/examples/platform/`。
+平台配置安装于 `/opt/dcp/conf/platform.yaml`；三角色统一样例为 `/opt/dcp/conf/example.platform.yaml`，
+源码位于 `config/platform/example.platform.yaml`。构建从 combined 段生成默认配置，Compose 通过
+`DCP_PLATFORM_CONFIG` 显式挂载选段保存的 platform.yaml，也可指定本机构建生成的默认配置。
 插件实例配置随正式组件安装于 `/opt/dcp/plugins/<组件>/conf/`。示例需复制为实例 YAML，设置稳定的监听/
 公告/节点端点、唯一实例名和日志路径；内部容量、心跳、执行及停止期限由代码固定。
 Model 可按机器资源设置不超过包发布合同的 `max_running`；
@@ -65,13 +67,15 @@ Compose 仅将这两个根以相同路径分别挂载到对应容器，不自动
 # 两个独占空目录须已由部署者委派为可写、带 memory controller 的 cgroup v2 根。
 export DCP_PLATFORM_CGROUP_ROOT=/sys/fs/cgroup/dcp-docker/platform
 export DCP_ACOUSTIC_CGROUP_ROOT=/sys/fs/cgroup/dcp-docker/acoustic
+# 从统一示例选择一个角色，另存后填写其绝对路径。
+export DCP_PLATFORM_CONFIG=/absolute/path/platform.yaml
 # 此命令只校验 Compose，不启动服务。
 docker compose -f docker/docker-compose.platform.yml config --quiet
 # 用户部署时显式启动
 docker compose -f docker/docker-compose.platform.yml up -d
 ```
 
-独立插件镜像入口通过 `exec` 转交信号。声学仍接收实例 YAML；Model 透传 `--model_dir`、`--plugin_db`、端点等原生参数，根据包元数据匹配预置身份，不接收实例 YAML 或手工 `plugin_id`。静态身份库与 Model 目录由调用者准备和挂载，跨容器执行须明确设置可达的 advertise/platform 端点。
+独立插件镜像入口通过 `exec` 转交信号。声学和 Model 均接收实例 YAML，Model 根据其中 model_dir 指定的包匹配预置身份，不接受手工 plugin_id。静态身份库由调用者准备并挂载到安装根的 `db/plugin.db`，Model 目录通过 YAML 的 model_dir 选择，endpoint 同时用于监听和登记，须填写可访问的具体地址，不能用 0.0.0.0；platform_endpoint 指向本机 execution/combined。
 
 ## 已准备断面求解验证
 
@@ -94,7 +98,7 @@ docker compose -f docker/docker-compose.platform.yml up -d
 ./docker/scripts/build-from-zips.sh /path/to/explicit-model-zips --runtime-base dcp-plugin-base:latest
 ```
 
-每个包在隔离构建上下文验证，只允许一个 `model_info.json + lib/`，拒绝越界路径和符号链接，最多 4096 文件/1 GiB 展开额度。包复制到 `/opt/dcp/models/default`，不会覆盖 `/opt/dcp/plugins/model/bin/dcp_plugin_model`。构建脚本不自动登记、不猜测端口、不生成实例 YAML，也不根据旧源码目录覆盖预编译算法。
+每个包在隔离构建上下文验证，只允许一个 `model_info.json + lib/`，拒绝越界路径和符号链接，最多 4096 文件/1 GiB 展开额度。包复制到 `/opt/dcp/models/default`，不会覆盖 `/opt/dcp/plugins/model/bin/dcp_plugin_model`。构建脚本不自动登记、不猜测端口、不替用户选择运行 H/M/W，运行时须通过参数或 DCP_PLUGIN_CONFIG 挂载实例 YAML，也不根据旧源码目录覆盖预编译算法。
 
 ## 归档与运维
 

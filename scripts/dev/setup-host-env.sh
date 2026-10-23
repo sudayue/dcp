@@ -23,7 +23,7 @@ _dcp_prepare_environment() {
     echo "开发运行目录：${runtimeDir}"
     echo "Platform：${buildDir}/bin/dcp_platform"
     echo "插件程序：${buildDir}/bin/dcp_plugin_acoustic、${buildDir}/bin/dcp_plugin_model"
-    echo "平台/声学配置与静态身份库须显式准备；Model 使用包目录和静态库匹配，路径以运行目录为基准。"
+    echo "各进程实例 YAML 与静态身份库须显式准备；Model 在 YAML 中选择包目录，路径以运行目录为基准。"
     if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
         export LD_LIBRARY_PATH="${libraryPath}"
         cd "${runtimeDir}"

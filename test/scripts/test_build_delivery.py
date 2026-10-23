@@ -386,15 +386,15 @@ class BuildDeliveryTest(unittest.TestCase):
             binary.write_text('#!/usr/bin/env python3\nimport json, os, sys\n'
                               'with open(os.environ["RECORD"], "w") as f: json.dump([os.getcwd(), sys.argv[1:]], f)\n')
             binary.chmod(0o755)
-            arguments = ["--model_dir=models/example", "--plugin_db=db/plugin.db", "--inspect"] if component == "model" else [str(config)]
+            arguments = [str(config), "--inspect"] if component == "model" else [str(config)]
             result = subprocess.run(["bash", str(ROOT / "docker/scripts/plugin-entrypoint.sh"), program, *arguments],
                                     env=dict(os.environ, DCP_INSTALL_ROOT=str(self.root), RECORD=str(output)),
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            expected = arguments if component == "model" else [f"--config={config}"]
+            expected = [f"--config={config}", *arguments[1:]]
             self.assertEqual(json.loads(output.read_text()), [str(self.root), expected])
         for program in ("dcp_model_host", "dcp_acoustic", "dcp_model"):
-            arguments = ["--model_dir=models/example", "--plugin_db=db/plugin.db", "--inspect"] if component == "model" else [str(config)]
+            arguments = [str(config), "--inspect"] if component == "model" else [str(config)]
             result = subprocess.run(["bash", str(ROOT / "docker/scripts/plugin-entrypoint.sh"), program, *arguments],
                                     env=dict(os.environ, DCP_INSTALL_ROOT=str(self.root)), capture_output=True)
             self.assertEqual(result.returncode, 2)

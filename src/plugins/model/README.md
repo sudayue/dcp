@@ -17,7 +17,7 @@ ModelPlugin 只继承 Plugin，通过唯一 Execute 入口实现业务 JSON、�
 插件身份由静态目录的类型与稳定外部名称确定，运行发布由该身份与实际模型包版本组成；加载时校验算法路径、架构、ABI 和导出符号。
 
 当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 RPC 接收 Platform 执行节点正向交付的任务。
-Model 宿主没有预置的具体模型身份，不读取实例 YAML，也不接受人工指定的 `plugin_id`。
+Model 宿主没有预置的具体模型身份，只从实例 YAML 选择模型包，不接受人工指定的 `plugin_id`。
 部署时从仓库 SQL 基线生成 Schema 12 `plugin.db`，其中仅保留六列 `plugin` 身份表，不保存发布表或版本。
 导入、检查和启动均由 ModelPackage 读取包内必填 `function_type`、`name` 和模型版本，
 再由 ResolveModelIdentity 按 `plugin.function_type + plugin.external_name` 确认唯一身份。
@@ -28,43 +28,53 @@ Model 宿主没有预置的具体模型身份，不读取实例 YAML，也不接
 `runtime_version` 独立描述包内运行库版本，不参与身份匹配。
 `inspect` 输出已匹配身份和实际包摘要，不加载算法；`verify` 使用同一解析并检查动态库 ABI。
 
-运行参数由统一部署流程通过 CLI 提供：model_dir、plugin_db、instance_name、listen_endpoint、
-advertise_endpoint、platform_endpoint、payload_directory、log_file 和 max_running。
-每个导入模型独立运行一个进程，通用 Model 程序通过 model_dir 选择该实例的实际包，
-通过 plugin_db 匹配静态身份。它们是该进程的必要输入，继续使用 CLI，不增加实例 YAML 或第二套配置入口。
-服务分支直接建立 PluginProcessOptions，包含原生部署参数与日志路径，统一交给公共进程入口。
-max_running 的 -1 在该边界表示继承包声明；非负值交由公共标量校验及发布容量约束接纳。
-模型导入到 `plugins/model/models/`；每个实际导入模型独立分配端点、缓存与日志位置。
-stdout/stderr 由看门狗单独捕获到顶层 `log/`。
-Model 的外部 ABI 不接收线程预算，实例不使用 solver_threads；max_running 可按机器资源降低包声明的并发。
-排队、输入和结果容量继承模型包合同，
-RPC 线程、心跳、执行/停止期限及宿主会话、集合和缓存额度使用代码策略，不接受 CLI 覆盖。
-Model 身份为目录中规范化的 function_type + id，例如 model.propogation.1。
-展示名称允许重复；用于身份匹配的类型与稳定外部名称必须唯一命中，不能用版本或包内 id 消除歧义。
-model.invoke 的描述及 JSON 执行校验共用 ModelContract；包格式和 string_ref/cstr ABI 保持。
+正式入口与声学一致，仅有 `config`、`inspect`、`describe_config`、`verify` 四项参数。
+部署选择来自一份实例 YAML：model_dir、instance_name、endpoint、platform_endpoint、H/M/W，
+以及可选 max_running 和 logging.level/console。max_running 省略时继承包声明，显式值必须为正且只能降低。
+endpoint 同时用于监听和向本机 execution/combined 登记，不允许通配地址或动态端口。
+静态身份库固定为安装根下 db/plugin.db，缓存和日志按组件及实例名派生，不允许路径覆盖。
+旧 model_dir、地址、资源等独立 CLI 参数全部移除，不保留两套配置入口。
 
-输入和成功输出都允许任意合法 JSON 值（对象、数组、字符串、数字、布尔值或 null），使用 kJson；外部函数宣告成功但返回非法 JSON 时映射为 execution_failed，不冒充成功。运行容量、期限和 Stop 由通用 Runtime 约束，ModelLibrary 的所有权覆盖实际执行尾部。
+`dcpctl plugin import` 复制外部包到 `plugins/model/models/<实例名>/`，同时生成
+`plugins/model/conf/<实例名>.yaml`，不改写 model_info.json 或静态身份库，不自动启用。
+YAML 是部署端口和 H/M/W 的唯一来源，安装状态不再复制 model_ports/model_resources。
+导入在锁内从正式配置描述及本机监听选择空闲端口，包与配置发布失败一起回滚；重装/卸载保留配置。
+Platform 地址切换通过既有候选与回滚流程更新 YAML 的绑定，不改包元数据。
 
-~~~bash
-./build/debug/bin/dcp_plugin_model --model_dir=/path/to/model --plugin_db=db/plugin.db --inspect
-profile=(--memory_max_bytes=2147483648 --managed_memory_bytes=1073741824 --working_memory_bytes=268435456)
-./build/debug/bin/dcp_plugin_model --model_dir=/path/to/model --plugin_db=db/plugin.db \
-  --describe_config "${profile[@]}"
-# verify/run 通过相同启动器入组；DCP_CGROUP_ROOT 必须指向本次可写委派根。
-./scripts/dev/run.sh dcp_plugin_model debug --model_dir=/path/to/model --plugin_db=db/plugin.db \
-  --verify "${profile[@]}"
-./scripts/dev/run.sh dcp_plugin_model debug --model_dir=/path/to/model --plugin_db=db/plugin.db \
-  "${profile[@]}" --instance_name=model_node01 --listen_endpoint=127.0.0.1:8740 \
-  --advertise_endpoint=127.0.0.1:8740 --platform_endpoint=127.0.0.1:8720 \
-  --payload_directory=plugins/model/data/model_node01/cache --log_file=plugins/model/logs/model_node01.log
-~~~
+示例配置（相对路径以安装根为基准，示例 H/M/W 是明确的部署选择）：
+
+```yaml
+model_dir: plugins/model/models/ocean_model
+instance_name: ocean_model
+endpoint: 127.0.0.1:8740
+platform_endpoint: 127.0.0.1:8720
+memory_max_bytes: 2147483648
+managed_memory_bytes: 1073741824
+working_memory_bytes: 268435456
+# max_running 可省略以继承包声明，不能超过包发布并发。
+```
+
+开发启动器进入 runtime/，先准备 runtime/db/plugin.db，model_dir 建议使用实际包的绝对路径：
+
+```bash
+./scripts/dev/run.sh dcp_plugin_model debug /path/to/model.yaml --inspect
+./scripts/dev/run.sh dcp_plugin_model debug /path/to/model.yaml --describe_config
+./scripts/dev/run.sh dcp_plugin_model debug /path/to/model.yaml --verify
+./scripts/dev/run.sh dcp_plugin_model debug /path/to/model.yaml
+```
+
+inspect 只从 YAML 选择 model_dir，输出包和已匹配身份，忽略部署额度，不加载动态库。
+describe_config 读取同一快照中的 H/M/W 和部署选择，检查包容量，不加载库或建立运行 UUID。
+verify 读取 H/M/W、核验硬边界并加载库检查 ABI，不要求实例地址；正常运行由宿主检查固定 endpoint。
+三种检查模式互斥，config 必填。排队、输入、结果容量仍来自外部包，期限、线程等内部策略不开放覆盖。
+输入和成功输出仍支持任意合法 JSON，Model string_ref/cstr ABI、身份匹配及真实退出规则不变。
 
 实际包的登记、导入和安装见 [接口参考](../../../docs/reference.md)。历史 P2 计划保留在整改归档，不作为当前设计依据。
 
-`--inspect` 仅输出包与静态身份元数据，传入 H/M/W、并发或实例名不改变其输出；不要求部署额度。
-`--describe_config` 使用与 verify/run 同一组原生 flags 装配启动配置，校验显式 H/M/W 和实际并发不得超过
+`--inspect` 仅输出包与静态身份元数据，YAML 中的 H/M/W、并发或实例名不改变其输出；不要求部署额度。
+`--describe_config` 使用与 verify/run 同一份 YAML 快照 装配启动配置，校验显式 H/M/W 和实际并发不得超过
 包发布能力，输出本实例资源摘要；不会加载动态库、创建服务线程或要求当前执行 cgroup。
-verify/run 仍先验证内核硬边界。前台启动器对三类程序统一调用 `--describe_config`，不自行解析原生 flags。
+verify/run 仍先验证内核硬边界。前台启动器对三类程序统一调用 `--describe_config`，不自行解析 YAML 业务字段。
 H/M/W 为进程启动配置，其中 W 是每次执行采用的固定声明，任务请求不能覆盖；这些值不写入 model_info.json 或 RPC。
 
 Model 宿主在加载动态库前要求静态身份的 `adapter=model`；其它合法身份不能借用该宿主装载。

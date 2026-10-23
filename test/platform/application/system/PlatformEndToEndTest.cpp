@@ -278,8 +278,7 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
     plugin::PluginProcessOptions options;
     options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
     options.managedMemoryBytes = 1024ULL * 1024 * 1024;
-    options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-    options.advertiseEndpoint = options.listenEndpoint;
+    options.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     options.platformEndpoint = executionOptions.rpcEndpoint;
     options.heartbeatInterval = 100ms;
     plugin::PluginHostApp host(options, [](std::string&) { return std::make_unique<Echo>(); });

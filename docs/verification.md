@@ -4995,3 +4995,124 @@ max_running 默认 8（允许 1–8），统一决定任务活动容量和共享
 
 所有本轮日志在 `build/verification/rpc-simplification/`；失败 BTL1 现场保留，未修改求解器或放宽数值断言。
 升级和回退均须整套停机切换，旧任务不重放；本轮未提交、部署或发布。
+
+## 2026-10-23：Platform 统一角色示例与安装交付
+
+源码仅保留 `config/platform/example.platform.yaml`，以 `---` 分隔 combined、control、execution 三段；
+删除原 `config/platform.yaml`、`config/platform/control.yaml`、`config/platform/execution.yaml`。
+CMake 从第一段 combined 生成 `build/<模式>/generated/config/platform.yaml`，与统一示例一起安装到 `conf/`，
+无需维护第二份默认源配置。开发入口默认使用生成配置，直接运行正式程序默认读取 `conf/platform.yaml`。
+手工选段可另存运行配置；`dcpctl role set` 仍自动修改、校验并重启同一份 `conf/platform.yaml`，不生成角色专属文件。
+插件按配置约定连接本机 execution/combined，未增加同机接入校验。
+
+本轮实际命令与结果（日志：`build/verification/platform-config-example/`）：
+
+- `DCP_OFFLINE=1 DCP_BUILD_JOBS=2 ./scripts/build.sh release`：通过，`build-final.log`。
+- 在独立网络及真实 cgroup 的既有隔离入口中执行
+  `python3 scripts/run_tests.py release --regex '^(dcp_scripts_(component_packages|package_install|plugin_db|build_delivery|dev_entrypoints)_test|dcp_platform_application_config_command_test)$' --output-on-failure`：
+  6/6 通过，`tests.log`。正式组件重新打包及临时安装 110.31 秒通过，包及安装树均验证包含
+  `conf/example.platform.yaml`；三个示例段由包内正式程序分别解析校验。生成默认配置与 combined 段正文一致。
+- 追加无分隔符、首段非 combined 的配置失败回归后，`dcp_scripts_plugin_db_test` 精确复检 1/1 通过，
+  `generation-boundaries.log`；不接受无效示例静默生成默认配置。
+- `python3 scripts/verify.py format` 检查四个涉及默认路径的手写 C++ 文件通过（`format.log`）；
+  `bash -n scripts/dev/run.sh docker/scripts/build.sh` 通过。
+- 为 Compose 提供 DCP_PLATFORM_CONFIG 及两个 cgroup 根路径后执行
+  `docker compose -f docker/docker-compose.platform.yml config --quiet` 通过（`compose.log`），未启动容器或验证镜像运行。
+- `tar -tzf build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz` 精确核对两份 Platform 配置均在新归档内。
+  归档及 SHA-256 已重新生成，原先已解压的目录不因重新打包而自动更新。
+
+未修改算法或并发机制，本轮未运行 Sanitizer；未提交代码或安装到宿主 `/opt/dcp`。
+
+## 2026-10-23：固定运行路径收口
+
+Platform 不再读取投影、结果、载荷和日志路径配置，正式进程使用安装根下的固定布局。
+声学和 Model 固定读取 `db/plugin.db`，缓存与日志通过 `ConfigurePluginPaths` 按组件及实例名派生，
+声学快照位于同实例的数据目录；实例名不能包含路径分隔符或越出运行目录。
+Model 删除 plugin_db、payload_directory、log_file 原生 flags，model_dir 继续选择算法包；
+安装工具、开发入口、容器命令、示例和当前文档同步。旧 YAML 路径字段不再读取，安装器保留旧正文及文件，
+不自动搬运数据。内部 Options 继续支持测试隔离，不新增路径管理器或运行状态。
+`--describe_config` 的实际日志/投影路径仍供运维消费，RPC、数据库格式、HTTP、BTL1 和 Model ABI 均未改变。
+
+本轮实际命令与结果（日志：`build/verification/fixed-runtime-paths/`）：
+
+- `DCP_OFFLINE=1 DCP_BUILD_JOBS=2 ./scripts/build.sh release`：正式 Release 构建通过，最后复检见 `build-final.log`。
+- 通过独立网络、真实 cgroup 的隔离入口执行
+  `python3 scripts/run_tests.py release --suite platform --suite plugin_framework --suite model --suite scripts --suite http-e2e --output-on-failure`：
+  首批 97 项中 86 项通过，11 项失败，见 `tests.log`。其中角色候选旧断言与 M1 夹具仍读取旧路径，已同步；
+  包内示例不一致发生于打包后继续编辑模板注释，稳定源码后重新打包。
+- 精确复验命令为
+  `python3 scripts/run_tests.py release --regex '(fast_acoustic|scripts_component_packages|platform_((data|m1|cancellation|nested)_|application_config)|plugin_process_options|model_(cli|process))' --output-on-failure`：
+  30 项中 29 项通过，覆盖正式 Model 进程/CLI、两个配置消费者、插件路径规则、16 个 M1/子调用拓扑及 8 项声学测试，
+  包含声学 HTTP combined、control/execution、多节点三拓扑，见 `tests-final.log`。
+- 上述安装测试在重启恢复后的声场逐字节断言处失败，保留现场 `build/release/bundle-consumer-ut2nijb2/`。
+  BTL1 头和长度一致，15 个值中 2 个差异，最大 `7.62939453125e-6 dB`，见 `numerical-boundary.log`。
+  与既有并行浮点波动记录一致；本轮没有修改求解器或放宽断言，作为范围外 P2 偶发风险保留。
+  单独运行 `python3 scripts/run_tests.py release --regex '^dcp_scripts_component_packages_test$' --output-on-failure`：
+  **1/1 通过，128.07 秒**，完成重新打包、临时安装、角色切换回滚、声学重启恢复和 Model 导入启停，见 `package-recheck.log`。
+- 三批按测试名汇总的最终结果为 **105/105**，见 `summary.json`；这是分批最终通过，不是一次全量测试全绿。
+- LLVM 18 格式检查 **10 个 C++ 文件**、修改的 **14 个 Python AST**、**3 个 Shell 语法**及 `git diff --check` 通过，
+  见 `quality-final.log` 与 `quality-selection.json`。
+- `python3 scripts/verify.py tidy --mode release` 检查 PlatformConfig、PluginProcessOptions、FastAcousticMain、ModelMain
+  四个生产 TU 通过，见 `tidy.log`，保留已有命名和 optional 转换提示。
+  额外检查 ModelProcessTest TU 未通过：未修改的 CheckHttpAbi 中 11 处 optional 访问被静态分析阻断
+  （当前第 620–636 行），见 `tidy-consumer.log`。本轮进程工作目录修改无新增诊断，未增加抑制；
+  该测试维护问题记为范围外 P2，建议单独增加显式缺失分支，不将其写为静态检查通过。
+- 交付归档 `build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz` 与 SHA-256 重新生成；
+  `delivery.log` 确认两份包内示例与源码一致、默认 Platform 无路径字段，摘要为
+  `952760ed6957a3c42a4e1061325bd0861a8f6f070828039adf23b9f3da5b3bec`。
+
+本轮未修改线程同步、算法或资源生命周期，未运行 Sanitizer、ARM 或真实容器运行验收。
+未提交代码、部署或发布；现有已解压目录不会随重新打包自动更新。
+
+
+## 插件统一 endpoint 与 Model YAML 入口（分阶段验证）
+
+目标是消除插件监听/公布地址的重复状态，并将 Model 部署选择收口到与声学相同的配置入口。
+原 PluginProcessOptions 保存 listenEndpoint/advertiseEndpoint，ModelMain 逐项接收部署 flags，
+部署工具还从 model_ports/model_resources 拼接同一批值，存在多处维护及不一致风险。
+本轮依次完成公共启动参数与消费者、Model 输入与导入流程、文档和交付验收。
+
+实现与兼容性边界：
+
+- PluginProcessOptions 只维护 endpoint；PluginTaskEndpoint 用它监听，PluginHostGeneration 用同一值登记。
+  声学 YAML 使用 endpoint，platform_endpoint 继续表示登记/续租目标，不增加插件监听端口。
+  旧 listen_endpoint/advertise_endpoint 不再作为输入入口；缺少 endpoint 时明确失败。
+  固定地址校验拒绝通配地址和动态端口，不增加仅允许回环或同机接入的校验。
+- Model 正式参数仅为 config、inspect、describe_config、verify。model_dir、地址、实例名、H/M/W 和可选
+  max_running 来自同一 YAML 快照；max_running 省略继承包声明，显式值必须为正且只能降低。
+  inspect 只读取 model_dir 并匹配身份；verify 仍在硬边界内校验 ABI，不要求服务地址。
+- dcpctl plugin import 同时发布原模型包与 plugins/model/conf/<实例名>.yaml，发布配置失败回滚包目录。
+  实例 YAML 是端口和 H/M/W 的唯一来源，安装状态不再维护 model_ports/model_resources 副本。
+  端口分配读取正式配置描述和本机监听；描述失败明确终止，不覆盖已有包或配置。
+  角色切换通过既有候选/回滚流程更新 Model YAML 绑定，卸载及重装保留配置和包元数据。
+- 开发入口、容器入口、运维状态与校验共用 --config 路径；源包 Model manifest 增加 config_root 定位。
+  旧 Model 部署 CLI 参数明确拒绝，已有模型需先准备实例 YAML；不提供两套输入的混用适配。
+- 未增加运行管理器、状态副本或依赖；RPC 版本、HTTP v4、BTL1、Model ABI、静态身份库及运维投影格式保持。
+  不改变目录布局、算法、并发或真实退出机制，不部署中间状态。
+
+实际验证：
+
+| 阶段与命令 | 结果及证据 |
+|---|---|
+| endpoint 阶段：`DCP_OFFLINE=1 DCP_BUILD_JOBS=2 ./scripts/build.sh release` | 正式构建通过；build/verification/plugin-endpoint/build.log |
+| 隔离网络及真实 cgroup 中执行 `python3 scripts/run_tests.py release --suite platform --suite plugin_framework --suite model --suite scripts --suite fast_acoustic --suite http-e2e --output-on-failure` | **105/105**，416.15 秒，含声学三拓扑和临时安装；plugin-endpoint/tests.log |
+| Model YAML 切换后，同入口执行 `--regex '^(dcp_model_(cli|process)_test|dcp_scripts_(package_install|dcpctl_status|dev_entrypoints|build_delivery|deployment_control|resource_control)_test)$'` | 首轮 **6/8**；两项为开发入口和角色切换夹具沿用旧输入/调用数，已同步；model-config/tests-focused.log |
+| `--regex '^(dcp_scripts_(dev_entrypoints|deployment_control|watchdog)_test|dcp_platform_(multi_node_e2e|combined_e2e|combined_remote_e2e)_test)$'` | **6/6**，93.22 秒；model-config/tests-consumers.log |
+| `python3 scripts/run_tests.py release --suite model --suite scripts --suite http-e2e --output-on-failure` | **24/24**，237.61 秒；完整打包/安装 122.68 秒通过，含 Model 导入、资源边界、角色切换、卸载/重装与第二模型端口隔离；model-config/tests-final.log |
+| 补充手写 YAML、缺失 model_dir 和已有实例配置保护后，`--regex '^(dcp_scripts_package_install_test|dcp_model_cli_test)$'` | **2/2**，10.64 秒；model-config/tests-added.log |
+| `python3 scripts/verify.py format` 显式选择当前 18 个手写 C++；修改的 Python AST、Shell 语法及 git diff --check | **18 C++ / 19 Python / 4 Shell** 通过；model-config/quality-final.log，选择清单沿用 plugin-endpoint/quality-selection.json |
+| `python3 scripts/verify.py tidy --mode release`，选择 PluginProcessOptions、PluginTaskEndpoint、PluginHostGeneration、FastAcousticMain、ModelMain；Model YAML 修改后单独复检 ModelMain | 生产 TU 通过，保留既有提示，无新增抑制；plugin-endpoint/tidy.log、model-config/tidy.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` | 实际生产禁链、源码/头依赖、测试链接和动态库检查通过；model-config/dependencies.log |
+| 解包后直接调用正式 Model 的 --helpxml，并验证 Model manifest、两份配置示例及归档摘要 | 包内仅有四个 Model 自有 flags，config_root 正确，示例与源码一致；model-config/delivery.log |
+
+按测试名归并本轮各阶段的最终结果为 **105/105**（model-config/summary.json），不将首轮失败日志写成通过，
+也不将 endpoint 阶段的一次全绿等同于 Model 变更后的全量复跑。Model 变更后的相关消费者均另行验证。
+末尾交付诊断曾直接比较原始构建 ELF 与安装加工后的 ELF；两者因正常 strip/RPATH 处理不能按字节比较，
+已改为实际运行包内程序核验入口与元数据，没有放宽业务断言或修改正式打包流程。
+
+当前归档：build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz；SHA-256：
+`2195c2a6fa073ee0dc44aee526eeb326093994d2a536c6499d4998bde3c1150a`。
+
+本轮未修改线程同步或算法，没有运行 Sanitizer、ARM 或真实容器运行验收；容器入口只验证脚本接线。
+既有 ModelProcessTest HTTP 辅助函数的 optional 静态阻断仍按前述 P2 记录，不声称测试 TU 全量 tidy 通过。
+未提交、部署或发布，原先已解压目录不会因归档更新自动替换。

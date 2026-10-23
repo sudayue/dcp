@@ -98,7 +98,8 @@ TEST_F(PlatformConfigCommandTest, ConfigureRoleReturnsValidatedCompleteCandidate
         EXPECT_EQ(options.rpcEndpoint, "127.0.0.1:9920");
         EXPECT_EQ(options.controlEndpoint, "127.0.0.1:9921");
         EXPECT_EQ(options.httpPort, 9910);
-        EXPECT_EQ(options.results.directory, "/var/lib/dcp/results");
+        EXPECT_EQ(options.results.directory, "result");
+        EXPECT_EQ(candidate["platform"]["results"]["directory"].as<std::string>(), "/var/lib/dcp/results");
         EXPECT_EQ(candidate["platform"]["role"].as<std::string>(), role);
         EXPECT_EQ(candidate["logging"]["level"].as<std::string>(), "warn");
         EXPECT_EQ(candidate["custom"]["value"].as<std::string>(), "retained");
@@ -139,12 +140,12 @@ TEST_F(PlatformConfigCommandTest, PluginEndpointCandidateChangesOnlyItsBinding)
 {
     m_original =
         "instance_name: acoustic\nplatform_endpoint: 127.0.0.1:8720\n"
-        "listen_endpoint: 127.0.0.1:8730\ncustom: {threads: 2}\n";
+        "endpoint: 127.0.0.1:8730\ncustom: {threads: 2}\n";
     Write(m_original);
     const auto candidate = YAML::Load(Run({"--configure_plugin_endpoint=127.0.0.1:9920"}));
     EXPECT_EQ(candidate["platform_endpoint"].as<std::string>(), "127.0.0.1:9920");
     EXPECT_EQ(candidate["instance_name"].as<std::string>(), "acoustic");
-    EXPECT_EQ(candidate["listen_endpoint"].as<std::string>(), "127.0.0.1:8730");
+    EXPECT_EQ(candidate["endpoint"].as<std::string>(), "127.0.0.1:8730");
     EXPECT_EQ(candidate["custom"]["threads"].as<int>(), 2);
     EXPECT_EQ(Read(), m_original);
 }
@@ -200,7 +201,7 @@ TEST(PlatformConfigCommandParseTest, DefaultsRemainOrdinaryStartup)
 {
     const auto command = Parse({});
     EXPECT_EQ(command.mode, PlatformCommandMode::kRun);
-    EXPECT_EQ(command.configPath, "config/platform.yaml");
+    EXPECT_EQ(command.configPath, "conf/platform.yaml");
     std::ostringstream output;
     EXPECT_FALSE(RunPlatformConfigCommand(command, output));
     EXPECT_TRUE(output.str().empty());

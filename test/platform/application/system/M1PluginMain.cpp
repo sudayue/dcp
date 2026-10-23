@@ -316,7 +316,7 @@ int VerifyRejection(const dcp::YamlReader& reader)
 int main(int argc, char* argv[])
 {
     try {
-        const dcp::YamlReader reader(dcp::ParseConfigPath(argc, argv, "config/platform.yaml"));
+        const dcp::YamlReader reader(dcp::ParseConfigPath(argc, argv, "conf/platform.yaml"));
         if (reader.GetOr<bool>("verify_rejection", false) || reader.GetOr<bool>("verify_duplicate", false)) {
             return VerifyRejection(reader);
         }

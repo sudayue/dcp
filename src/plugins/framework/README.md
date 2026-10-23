@@ -12,7 +12,7 @@
 | execution | PluginRuntime 统一授权及结果；ExecutionRuntime 维护排队、原生线程、期限和真实尾部；ChildCallSession 维护当前栈的子调用窗口 |
 | registration | RegistrationSession 维护登记/续租/失租恢复，PreparePluginRegistration 一次准备不可变登记/续租消息 |
 
-具体 Main 维护实体创建规则和各自输入边界：声学读取 YAML，Model 读取每个进程的原生部署参数。
+具体 Main 维护实体创建规则和各自输入边界：声学与 Model 均读取每个进程的实例 YAML，正式 CLI 仅保留配置路径和检查模式。
 inspect/verify 及声学的 describe_config 由具体 Main 提供，公共服务启动归 PluginProcessMain。
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
 日志路径和诊断配置一起由 PluginProcessOptions 交付，RunPluginProcess 不再单独接收日志路径。
@@ -21,7 +21,12 @@ watchdog 已保有它创建的 Process 对象及相同 PID/tick，从执行节�
 宿主异步维护 RegistrationSession；不接收初始 UUID 注入，也不向父进程发送 READY。
 未设置该变量时保留原生入口原有的异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
 执行整代停止，不把就绪通知失败当作算法或通信已经退出。
-实例 YAML 只描述身份、端点、数据/日志位置、算法线程预算和开放操作；logging.level/console 可选择诊断输出。
+公共实例 YAML 只读取 H/M、实例名、endpoint、platform_endpoint 和开放操作选择；logging.level/console 可选择诊断输出。
+PluginProcessOptions 只保存一份 endpoint，PluginTaskEndpoint 用它监听，PluginHostGeneration 用同一值登记；
+地址校验集中在 ValidatePluginProcessOptions，拒绝通配地址和动态端口，不增加本机接入限制。
+旧 listen_endpoint/advertise_endpoint 不再读取；缺少 endpoint 时失败，不回退到旧字段。
+正式 Main 通过 ConfigurePluginPaths 按组件和实例名派生缓存、日志目录，声学快照位于同实例数据目录，
+静态身份库固定为安装根下 db/plugin.db。旧 YAML 路径字段不再读取，内部 Options 仍支持测试注入。
 具体进程自行读取专属部署字段。Reader 仅解析，正常启动由 App 在全部覆盖完成后验证最终配置；
 独立 describe/check 输出入口验证最终候选。App 构造通过后才初始化日志。
 Plugin 的不可变属性包括 PluginContract、展示名和 PluginPublishedLimits；合同只维护 release 与完整操作，
@@ -31,7 +36,7 @@ Plugin 的不可变属性包括 PluginContract、展示名和 PluginPublishedLim
 PluginAdvertisement 仅从实体属性与有效配置生成登记/展示投影；Runtime 与流池直接消费有效配置，
 HostStatus 不保存第二份 policy。远端目录独立接纳网络输入。
 Model 可按机器资源用 max_running 降低包并发，排队和输入/结果容量继承模型包合同。
-机器并发只从 Model 原生 CLI 装配，不再通过公共 YAML 读取；声学入口明确拒绝该覆盖字段。
+max_running 由各具体 Main 从同一份 YAML 快照读取并受发布容量约束，公共读取器不定义并发策略。
 RPC 线程、登记心跳、期限、会话、集合及缓存额度由代码定义；内部 PluginProcessOptions 仍支持装配与测试注入。
 未列出的配置字段不读取；旧策略字段不会改变代码默认值，应从部署文件中删除以保持含义清晰。
 

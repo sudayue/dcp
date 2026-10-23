@@ -31,7 +31,8 @@ class ModelCliTest(unittest.TestCase):
         self.package = self.root / "model"
         (self.package / "lib").mkdir(parents=True)
         shutil.copy2(ARGS.test_algorithm, self.package / "lib/libtest_algo.so")
-        self.database = self.root / "plugin.db"
+        self.database = self.root / "db/plugin.db"
+        self.database.parent.mkdir()
         self.metadata = {
             "name": "外部测试模型", "model_version": "V1.5", "version": "V1.1", "function_type": "TEST",
             "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": "SolveTestStringRef",
@@ -43,18 +44,17 @@ class ModelCliTest(unittest.TestCase):
     def write_metadata(self):
         (self.package / "model_info.json").write_text(json.dumps(self.metadata, ensure_ascii=False), encoding="utf-8")
 
-    def run_model(self, *arguments):
-        command = [ARGS.model, f"--plugin_db={self.database}", f"--model_dir={self.package}",
-                   f"--log_file={self.root / 'logs/model.log'}"]
+    def run_model(self, *arguments, **overrides):
+        config = self.root / "instance.yaml"
+        config.write_text(json.dumps({"model_dir": str(self.package), **kModelLimits, **overrides}))
+        command = [ARGS.model, f"--config={config}"]
         if "--inspect" in arguments:
             runner = subprocess.run
         elif "--describe_config" in arguments:
-            command.extend(f"--{name}={value}" for name, value in kModelLimits.items())
             runner = subprocess.run
         else:
             if not os.environ.get("DCP_TEST_CGROUP_ROOT"):
                 self.skipTest("真实 Model verify/run 需要独立 cgroup v2 委派根")
-            command.extend(f"--{name}={value}" for name, value in kModelLimits.items())
             runner = run_bounded
         return runner([*command, *map(str, arguments)], cwd=self.root, capture_output=True, text=True,
                       timeout=10, check=False)
@@ -72,7 +72,7 @@ class ModelCliTest(unittest.TestCase):
             connection.execute("INSERT INTO plugin VALUES('model.test.1','测试','model','test','1','外部测试模型')")
 
     def verify(self):
-        return self.run_model(f"--plugin_db={self.database}", "--verify")
+        return self.run_model("--verify")
 
     def test_inspect_has_one_release_version_and_separate_runtime_format(self):
         descriptor = self.inspect()
@@ -92,49 +92,71 @@ class ModelCliTest(unittest.TestCase):
         before = (self.package / "model_info.json").read_bytes()
         for values in (kModelLimits, dict(kModelLimits, managed_memory_bytes=0, working_memory_bytes=0)):
             with self.subTest(resources=values):
-                result = self.run_model("--inspect", *(f"--{name}={value}" for name, value in values.items()),
-                                        "--max_running=0", "--instance_name=another-deployment")
+                result = self.run_model("--inspect", **values, max_running=0, instance_name="another-deployment")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), descriptor)
         for field in (*kModelLimits, "instance_name", "endpoint"):
             self.assertNotIn(field, descriptor)
         self.assertEqual((self.package / "model_info.json").read_bytes(), before)
-        self.assertFalse((self.root / "logs").exists())
+        self.assertFalse((self.root / "plugins/model/logs").exists())
 
     def test_describe_validates_startup_profile_and_effective_capacity_without_loading_library(self):
         self.metadata["max_concurrency"] = 3
         self.write_metadata()
         (self.package / "lib/libtest_algo.so").write_bytes(b"not a shared library")
         before = self.database.read_bytes()
-        result = self.run_model("--describe_config", "--max_running=2", "--instance_name=described")
+        result = self.run_model("--describe_config", max_running=2, instance_name="described", endpoint="127.0.0.1:8740")
         self.assertEqual(result.returncode, 0, result.stderr)
         description = json.loads(result.stdout)
         self.assertEqual(description["adapter"], "model")
         self.assertEqual(description["plugin_id"], "model.test.1")
         self.assertEqual(description["instance_name"], "described")
+        self.assertEqual(description["endpoint"], "127.0.0.1:8740")
+        self.assertNotIn("listen_endpoint", description)
+        self.assertNotIn("advertise_endpoint", description)
+        self.assertEqual(description["log_file"], "plugins/model/logs/described.log")
         self.assertEqual(description["limits"]["max_running"], 2)
         for field, value in kModelLimits.items():
             self.assertEqual(description[field], value)
         self.assertEqual(self.database.read_bytes(), before)
-        self.assertFalse((self.root / "logs").exists())
+        self.assertFalse((self.root / "plugins/model/logs").exists())
+
+    def test_reads_handwritten_yaml_and_requires_configured_model_directory(self):
+        config = self.root / "handwritten.yaml"
+        config.write_text(f"model_dir: {self.package}\ninstance_name: handwritten\n"
+                          "endpoint: 127.0.0.1:8740\nplatform_endpoint: 127.0.0.1:8720\n" +
+                          "".join(f"{key}: {value}\n" for key, value in kModelLimits.items()))
+        result = subprocess.run([ARGS.model, f"--config={config}", "--describe_config"], cwd=self.root,
+                                capture_output=True, text=True, timeout=5, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["instance_name"], "handwritten")
+        for value in ("{}", "model_dir: ''", "model_dir: null"):
+            config.write_text(value)
+            result = subprocess.run([ARGS.model, f"--config={config}", "--inspect"], cwd=self.root,
+                                    capture_output=True, text=True, timeout=5, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("model_dir", result.stderr)
+        self.assertFalse((self.root / "plugins").exists())
 
     def test_describe_rejects_invalid_startup_limits_without_kernel_delegation(self):
         for argument in ("--managed_memory_bytes=0", "--memory_max_bytes=1", "--working_memory_bytes=0",
                          "--max_running=0", "--max_running=2"):
             with self.subTest(argument=argument):
-                result = self.run_model("--describe_config", argument)
+                key, value = argument.removeprefix("--").split("=", 1)
+                result = self.run_model("--describe_config", **{key: int(value)})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(result.stdout)
-                self.assertFalse((self.root / "logs").exists())
-        result = subprocess.run([ARGS.model, f"--plugin_db={self.database}", f"--model_dir={self.package}",
-                                 "--describe_config"], cwd=self.root, capture_output=True, text=True,
+                self.assertFalse((self.root / "plugins/model/logs").exists())
+        config = self.root / "missing-profile.yaml"
+        config.write_text(json.dumps({"model_dir": str(self.package)}))
+        result = subprocess.run([ARGS.model, f"--config={config}", "--describe_config"], cwd=self.root, capture_output=True, text=True,
                                 timeout=5, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("memory_max_bytes", result.stderr)
 
-    def test_removed_instance_yaml_and_manual_identity_flags_are_rejected(self):
+    def test_retired_model_directory_and_manual_identity_flags_are_rejected(self):
         before = self.database.read_bytes()
-        for argument in ("--config=instance.yaml", "--plugin_id=model.test.1"):
+        for argument in ("--model_dir=other", "--plugin_id=model.test.1"):
             with self.subTest(argument=argument):
                 result = self.run_model(argument)
                 self.assertNotEqual(result.returncode, 0)
@@ -150,7 +172,7 @@ class ModelCliTest(unittest.TestCase):
                 result = self.run_model("--inspect")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("function_type", result.stderr)
-                self.assertFalse((self.root / "logs").exists())
+                self.assertFalse((self.root / "plugins/model/logs").exists())
 
     def test_inspect_and_bounded_verify_need_no_endpoint_options(self):
         before = self.database.read_bytes()
@@ -173,11 +195,12 @@ class ModelCliTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["adapter"], "model")
                 self.assertNotIn("valid", json.loads(result.stdout))
-        self.assertFalse((self.root / "logs").exists())
+        self.assertFalse((self.root / "plugins/model/logs").exists())
 
     def test_verify_rejects_missing_explicit_memory_profile(self):
-        result = subprocess.run([ARGS.model, f"--plugin_db={self.database}", f"--model_dir={self.package}",
-                                 "--verify"], cwd=self.root, capture_output=True, text=True, timeout=5, check=False)
+        config = self.root / "missing-profile.yaml"
+        config.write_text(json.dumps({"model_dir": str(self.package)}))
+        result = subprocess.run([ARGS.model, f"--config={config}", "--verify"], cwd=self.root, capture_output=True, text=True, timeout=5, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("memory_max_bytes", result.stderr)
 
@@ -247,24 +270,21 @@ class ModelCliTest(unittest.TestCase):
 
     def test_dynamic_endpoint_and_capacity_increase_rejected(self):
         self.prepare_identity_database()
-        result = self.run_model(f"--plugin_db={self.database}", "--listen_endpoint=127.0.0.1:0",
-                                "--advertise_endpoint=127.0.0.1:1")
+        result = self.run_model(endpoint="127.0.0.1:0")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("固定", result.stderr)
-        result = self.run_model(f"--plugin_db={self.database}", "--listen_endpoint=127.0.0.1:1",
-                                "--advertise_endpoint=127.0.0.1:1", "--max_running=2")
+        result = self.run_model(endpoint="127.0.0.1:1", max_running=2)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("maxRunning 实例容量覆盖 2 不得超过发布声明 1",
-                      result.stderr + (self.root / "logs/model.log").read_text())
+                      result.stderr + (self.root / "plugins/model/logs/model.log").read_text())
 
     def test_native_machine_budget_rejects_invalid_values_before_log_resources(self):
-        for value, field in ((-2, "max_running"), (0, "maxRunning"), (2147483648, "maxRunning")):
+        for value, field in ((-2, "max_running"), (0, "max_running"), (2147483648, "maxRunning")):
             with self.subTest(value=value):
-                result = self.run_model("--listen_endpoint=127.0.0.1:1", "--advertise_endpoint=127.0.0.1:1",
-                                        f"--max_running={value}")
+                result = self.run_model(endpoint="127.0.0.1:1", max_running=value)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(field, result.stderr)
-                self.assertFalse((self.root / "logs").exists())
+                self.assertFalse((self.root / "plugins/model/logs").exists())
 
     def test_metadata_embedded_nul_rejected_without_loading_prefix_path_or_symbol(self):
         for key, value in [("name", "模型\0别名"), ("model_version", "V1.5\0别名"),
@@ -312,11 +332,21 @@ class ModelCliTest(unittest.TestCase):
         for name in ("solver_threads", "rpc_threads", "max_live_sessions", "max_retained_input_size", "max_call_input_size",
                      "max_call_window", "max_payload_cache_size", "max_queued", "max_queued_size", "max_input_size",
                      "max_result_size", "heartbeat_interval", "registration_timeout", "registration_retry_backoff",
-                     "execution_timeout", "shutdown_timeout"):
+                     "execution_timeout", "shutdown_timeout", "plugin_db", "payload_directory", "log_file",
+                     "listen_endpoint", "advertise_endpoint", "endpoint", "platform_endpoint", "instance_name",
+                     "max_running", "memory_max_bytes", "managed_memory_bytes", "working_memory_bytes", "model_dir"):
             with self.subTest(flag=name):
                 result = self.run_model(f"--{name}=1")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(name, result.stderr)
+
+    def test_runtime_directory_rejects_unsafe_instance_names_before_creating_files(self):
+        for name in ("../escape", "/outside", "a/b", "a\\b", ".", ".."):
+            with self.subTest(instance_name=name):
+                result = self.run_model("--describe_config", instance_name=name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("实例名", result.stderr)
+                self.assertFalse((self.root / "plugins").exists())
 
     def test_readonly_description_and_verify_modes_are_exclusive(self):
         for modes in (("--inspect", "--verify"), ("--inspect", "--describe_config"),

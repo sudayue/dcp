@@ -15,6 +15,9 @@
 
 namespace dcp::plugin {
 
+/// 正式插件进程的只读静态身份库，相对安装根工作目录；不随 RPC 版本变化。
+inline constexpr const char* kPluginDatabasePath = "db/plugin.db";
+
 enum class IdentityResolveStatus
 {
     kFound,

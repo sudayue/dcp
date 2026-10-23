@@ -45,7 +45,7 @@ private:
         kReady,
         kStopped
     };
-    const std::string m_listenEndpoint;
+    const std::string m_endpoint;
     const std::size_t m_rpcThreads;
     State m_state = State::kPrepared;
 };

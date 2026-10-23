@@ -16,26 +16,18 @@
 
 namespace dcp::plugin {
 
-PluginProcessOptions ReadPluginProcessOptions(
-    const YamlReader& reader, const std::filesystem::path& defaultPayloadDirectory, const std::string& defaultLogFile
-)
+PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
 {
     PluginProcessOptions options;
     options.memoryMaxBytes = reader.Get<std::size_t>("memory_max_bytes");
     options.managedMemoryBytes = reader.Get<std::size_t>("managed_memory_bytes");
-    options.payloadDirectory = defaultPayloadDirectory;
     options.logging = log::LoadLogConfig(reader);
-    options.logFile = reader.GetOr<std::string>("log_file", defaultLogFile);
-    options.listenEndpoint = reader.Get<std::string>("listen_endpoint");
-    options.advertiseEndpoint = reader.Get<std::string>("advertise_endpoint");
+    options.endpoint = reader.Get<std::string>("endpoint");
     reader.Fill("platform_endpoint", options.platformEndpoint);
     options.instanceName = reader.Get<std::string>("instance_name");
     if (options.instanceName.empty()) {
         throw std::invalid_argument("实例 YAML 必须指定非空 instance_name");
     }
-    std::string temporaryDirectory = options.payloadDirectory.string();
-    reader.Fill("payload_directory", temporaryDirectory);
-    options.payloadDirectory = std::move(temporaryDirectory);
     if (reader.Contains("enabled_operations")) {
         options.enabledOperations = reader.Get<std::vector<std::string>>("enabled_operations");
         if (options.enabledOperations.empty()) {
@@ -45,14 +37,29 @@ PluginProcessOptions ReadPluginProcessOptions(
     return options;
 }
 
+void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component)
+{
+    const auto name = options.instanceName.empty() ? std::string(component) : options.instanceName;
+    if (name.empty() || name == "." || name == ".." || name.size() > kMaxPluginInstanceNameBytes ||
+        !std::all_of(name.begin(), name.end(), [](unsigned char value) {
+            return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9') ||
+                   value == '_' || value == '-' || value == '.';
+        })) {
+        throw std::invalid_argument(
+            "插件实例名用于固定运行目录，只能包含字母、数字、点、下划线和连字符，且不得为 . 或 .."
+        );
+    }
+    const auto root = std::filesystem::path("plugins") / component;
+    options.payloadDirectory = root / "data" / name / "cache";
+    options.logFile = (root / "logs" / (name + ".log")).string();
+}
+
 void ValidatePluginProcessOptions(const PluginProcessOptions& options)
 {
     if (options.managedMemoryBytes == 0 || options.memoryMaxBytes <= options.managedMemoryBytes) {
         throw std::invalid_argument("插件必须显式配置 0 < managed_memory_bytes < memory_max_bytes");
     }
-    constexpr bool kAllowWildcardListenAddress = true;
-    net::RequireFixed("plugin.listen_endpoint", options.listenEndpoint, kAllowWildcardListenAddress);
-    net::RequireFixed("plugin.advertise_endpoint", options.advertiseEndpoint);
+    net::RequireFixed("plugin.endpoint", options.endpoint);
     if (!options.platformEndpoint.empty()) {
         net::RequireFixed("plugin.platform_endpoint", options.platformEndpoint);
     }

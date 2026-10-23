@@ -57,15 +57,14 @@ recipe/source 分发，不联网编译、不携带 binary。默认构建自动�
 归档和摘要可一起移位，摘要中记录的原路径不参与文件选择，校验失败不恢复缓存。
 
 源码开发使用统一前台启动器；模式默认 debug，Platform 可使用仓库默认配置，声学插件显式提供实例配置，
-Model 插件直接透传原生参数：
+Model 与声学插件均使用实例 YAML：
 
 ```bash
 source scripts/dev/setup-host-env.sh debug
 ./scripts/dev/run.sh dcp_platform
 ./scripts/dev/run.sh dcp_platform release /path/to/platform.yaml
 ./scripts/dev/run.sh dcp_plugin_acoustic /path/to/acoustic.yaml
-./scripts/dev/run.sh dcp_plugin_model release --model_dir=/path/to/model-package \
-  --plugin_db=/path/to/plugin.db --inspect
+./scripts/dev/run.sh dcp_plugin_model release /path/to/model.yaml --inspect
 ```
 
 启动器准备运行库环境并进入 runtime/，Platform/声学相对配置在切换目录前解析；Model 路径建议使用绝对路径。
@@ -107,7 +106,7 @@ python3 scripts/ci/check-target-dependencies.py --build-dir build/debug
 
 ```bash
 ./scripts/build.sh debug
-build/debug/bin/dcp_platform --config=config/platform.yaml
+build/debug/bin/dcp_platform --config=build/debug/generated/config/platform.yaml
 python3 scripts/run_tests.py debug --suite platform
 ```
 
@@ -115,7 +114,18 @@ python3 scripts/run_tests.py debug --suite platform
 本地节点通过同一个发布入口接纳任务；control 提供 HTTP 和节点管理；execution 通过
 `platform.control_endpoint` 登记，提供插件登记和执行。`platform.rpc_endpoint` 是固定
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
-具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，不再读取旧 worker_endpoint。
+具体插件使用 `platform_endpoint` 配置连接本机 execution/combined 的 RPC 地址，不再读取旧 worker_endpoint。
+插件归属由部署配置约定，不新增同机接入校验；跨机只在 control/combined 与 execution 之间配置连接。
+源码只维护 `config/platform/example.platform.yaml`，集中提供 combined、control、execution 三段完整配置，以 `---` 分隔。
+构建从 combined 段生成 `build/<模式>/generated/config/platform.yaml`，安装为 `conf/platform.yaml`，插件默认连接本机 `127.0.0.1:8720`。
+手动选其他角色时，从该段 `platform:` 开始复制到自己的 `platform.yaml`（安装后为 `conf/platform.yaml`），再修改部署参数；
+不要直接使用包含三段的示例文件启动服务。同机分离示例的 control、execution 分别使用 8720、8721，
+此时将声学配置的 `platform_endpoint` 改为 `127.0.0.1:8721`，各进程使用独立工作目录。
+跨机部署将控制和执行节点的 `rpc_endpoint` 分别设为所在机器可达的网卡地址；execution 的
+`control_endpoint` 指向控制机，本机插件的 `platform_endpoint` 指向本执行机。
+插件使用唯一 `endpoint` 同时监听并向本机 Platform 登记服务地址，默认使用回环地址。
+`platform_endpoint` 是登记请求的目标地址，不是额外的插件监听端口。endpoint 须为固定、可访问的地址，
+不能使用 0.0.0.0、[::] 或端口 0；不增加仅允许回环地址的接入限制。
 当前 HTTP 路径为 `/api/dcp/v4/`，旧 v3/v2 路由返回 404。统一执行与子调用 的公共与内部 RPC 使用统一接入版本；
 VERSION 为 1.6.1；正式组件为 platform/acoustic/model，已准备 Bellhop 断面求解由 dcp_plugin_acoustic 承担。
 
@@ -153,7 +163,9 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 修改静态策略时直接修改所属代码，并执行对应行为验证；升级旧模板时删除不再读取的内部策略项。
 
 三个角色使用同一 `dcp_platform --config=<platform.yaml>` 和 `platform` 块，日志诊断使用 logging。
-模板为 `config/platform.yaml`，安装后位于 `conf/platform.yaml`。运行字段如下：
+默认配置由 `config/platform/example.platform.yaml` 的 combined 段生成到构建目录，安装后位于 `conf/platform.yaml`；
+三种角色的统一示例同时随包安装为 `conf/example.platform.yaml`，源码不维护独立的三个角色 YAML。
+选择并复制其中一个角色的完整配置段到 `platform.yaml` 后使用。运行字段如下：
 
 | 字段 | 用途或默认值 |
 |---|---|
@@ -162,14 +174,12 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | platform.resources.managed_memory_bytes | 必填，进程内统一受管预算 M，要求 0 < M < H |
 | platform.rpc_endpoint / control_endpoint | 本节点固定 RPC 地址；execution 指定远端控制地址 |
 | platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
-| platform.payload_directory | 计算期间的临时载荷缓存，默认 data/cache |
-| platform.results.directory | 最终结果目录，默认安装根下 result |
-| platform.projection_path | 运维投影路径，默认 data/platform_runtime_v14.db |
-| platform.log_file | 日志位置，默认 logs/platform.log |
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
 | logging.level / console | 诊断等级和终端输出，默认 INFO / false |
 
-platform.http 仅读取 listen_address，platform.results 仅读取 directory；旧 jobs、dispatch、tasks、registration、
+Platform 路径固定为 `data/cache`（载荷）、`result`（结果）、`data/platform_runtime_v14.db`（运维投影）、
+`logs/platform.log`（日志），相对安装根工作目录，不接受 YAML 路径覆盖。投影格式 14 不随 RPC 版本变化。
+platform.http 仅读取 listen_address；旧 results、jobs、dispatch、tasks、registration、
 node_rpc、invocation 等块及其内部策略项均不再读取。logging 仅读取 level/console，等级可为 DEBUG、INFO、WARN、
 WARNING 或 ERROR，大小写不敏感；非法等级加载失败。日志固定每文件 50 MiB，保留 5 份归档。
 stdout/stderr 单独保存到安装根 `log/platform.console.log`、`log/plugin-<实例名>.console.log`；
@@ -203,9 +213,9 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 
 声学插件实例使用独立的平坦 YAML；文件名必须与 instance_name 相同，在安装根内全局唯一。
 路径相对启动工作目录；看门狗监督的所有子进程统一使用安装根。
-公共部署字段为 instance_name、listen_endpoint、advertise_endpoint、platform_endpoint、plugin_db、payload_directory、
-log_file，以及 logging.level/console。FastAcoustic 另外使用 snapshot_directory、max_running，
-固定单操作，默认同时执行 8 个任务。Model 不使用实例 YAML，由导入包和部署状态装配运行参数。
+公共部署字段为 instance_name、endpoint、platform_endpoint，
+以及 logging.level/console。FastAcoustic 另外使用 max_running，
+固定单操作，默认同时执行 8 个任务。Model 同样使用实例 YAML，导入时自动生成，包元数据保持独立。
 声学 max_running 默认 8、允许 1–8，同时决定任务活动上限和共享求解池线程数；
 声线分块总数随任务参数变化，不设单任务拆分数量上限，按轮次进入共享池；旧 solver_threads 和请求 NumThreads 忽略。
 平坦 YAML 必填 memory_max_bytes 和 managed_memory_bytes。
@@ -271,32 +281,35 @@ RESULT_RECEIVED 允许重确认有限结果元数据，RESULT_CONFIRMED 表示�
 
 ```yaml
 instance_name: acoustic
-plugin_db: db/plugin.db
 memory_max_bytes: 4294967296
 managed_memory_bytes: 3221225472
-listen_endpoint: 127.0.0.1:8730
-advertise_endpoint: 127.0.0.1:8730
+endpoint: 127.0.0.1:8730
 platform_endpoint: 127.0.0.1:8720
 max_running: 8
-payload_directory: plugins/acoustic/data/acoustic/cache
-log_file: plugins/acoustic/logs/acoustic.log
-snapshot_directory: plugins/acoustic/data/acoustic/input_snapshots
 logging:
   level: INFO
   console: false
 ```
 
-Model 原生入口使用 `--model_dir` 和 `--plugin_db` 读取包与静态目录。`--inspect` 只输出匹配后的身份和包发布描述，
-不混入部署的 H/M/W。`--describe_config` 与 verify/run 共用原生 flags 装配和能力校验，输出启动额度及实际并发，
-不加载动态库、不生成运行 UUID；`--verify` 在硬边界内进一步加载动态库并检查 ABI。三种检查模式互斥。
-正常运行还接受 listen_endpoint、advertise_endpoint、platform_endpoint、instance_name、payload_directory、log_file
-等原生参数；没有 config 或手工身份选择入口。前台启动器统一读取原生 `--describe_config`，不重复解析这些参数。
-部署看门狗按导入名装配这些参数，地址和路径来自安装布局、端口记录及当前 Platform 配置。
-Model 的外部 ABI 不接收线程预算，原生 max_running 可降低包声明。开发启动器和容器入口直接透传 Model 参数。
-每个导入模型独立一个进程，model_dir 和 plugin_db 是其唯一配置入口中的必要输入。
-声学正常启动统一使用 config，不再提供单独部署参数；verify 的 YAML 只需 plugin_db，
-不读取实例端点或求解线程。inspect 只描述编译发布，不接受 config；三个检查模式互斥。
-监听必须是固定端口；advertise/platform 端点须可反连，不能用通配地址。
+插件静态身份库固定为 `db/plugin.db`，仅只读查询，不存在时明确失败且不创建。
+缓存固定为 `plugins/<组件>/data/<实例名>/cache`，日志固定为 `plugins/<组件>/logs/<实例名>.log`，
+声学快照固定为同实例 `data/<实例名>/input_snapshots`。未设置 Model 实例名时，路径使用组件名 `model`。
+实例名须为安全的单段目录名；所有路径相对安装根工作目录，由具体进程装配，不添加运行 UUID。
+YAML 中旧 plugin_db、payload_directory、log_file、snapshot_directory 字段不再读取，升级时应删除；
+Model 对应的三个 CLI 路径参数已经移除，传入时明确报未知参数。`--describe_config` 仍输出实际日志路径，
+Platform 的描述仍输出实际 projection_path，供看门狗定位资源，不是配置入口。
+
+Model 与声学正式入口仅保留 config、inspect、describe_config、verify。
+Model 的 config 必填；inspect 只读取其中 model_dir 并从固定身份库匹配包身份，不加载库或读取部署额度。
+describe_config 从同一 YAML 快照装配 H/M/W、实例名、endpoint、platform_endpoint 和可选 max_running，
+检查有效资源及发布容量；verify 进一步复核内核硬边界并加载动态库检查 ABI，不要求实例名和端点。
+三种检查模式互斥，普通运行由宿主校验固定 endpoint。max_running 省略继承包声明，显式值必须为正且只能降低。
+旧 Model 部署 CLI 参数不再接纳；静态身份库、缓存、日志仍采用上文固定布局。
+声学 inspect 不接受配置，只描述编译发布；verify 的 YAML 只需 H/M 和可选 max_running。
+endpoint 同时用于监听和登记服务地址，platform_endpoint 为登记请求目标；两者不能使用通配地址。
+声学旧 listen_endpoint/advertise_endpoint 须改为 endpoint，缺少新字段时明确失败，不从旧字段回退。
+Model 实例 YAML 由导入流程生成到 plugins/model/conf/<导入名>.yaml，支持按部署需要编辑。
+
 
 ## 4. HTTP v4 接口
 
@@ -389,7 +402,7 @@ HTTP 仍保留渐进接收，以在完整正文缓冲前实施入口分组、共
 大于 4 MiB 的结果仍可发送；同样配置为 4 MiB 的 brpc 客户端须渐进接收并施加独立结果限额，其他 HTTP 客户端不受进程内 gflags 影响。
 
 内部结果存储策略为成功保留一小时、单结果 256 MiB、总结果 1 GiB、磁盘安全水位 256 MiB、
-读取许可 16；只有 platform.results.directory 是部署路径配置。Job 记录上限 10000，重启不恢复旧执行。
+读取许可 16；结果目录固定为安装根下 `result`。Job 记录上限 10000，重启不恢复旧执行。
 内部保留不构成额外对外下载接口；已有读取租约在逻辑清理后仍保留文件和额度至最后引用释放。
 完整文件提交并写入独立 SQLite 留存索引后，结果才可作为 Job 成功对外可见。索引保存首次提交及绝对 UTC 到期时间，
 正常重启或崩溃恢复不顺延 TTL，也不恢复任务或重跑算法。到期先拒绝新租约，已有读和发送尾部结束后再物理删除；
@@ -478,11 +491,11 @@ Surface 支持 None、Curve、Linear；LinearLong 尚未完整实现，明确返
 Bottom 的 LinearLong 继续支持分段 Geo 参数。
 旧声学业务协议、solve_section 和 plan+task/PB 正文不进入新操作；当前 HTTP calculate 使用原始物理 JSON。
 
-实例模板 plugins/acoustic/conf/example.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、
-max_running（默认8，允许1–8）、payload_directory、log_file、snapshot_directory，以及 logging.level/console 诊断选择。
+实例模板 plugins/acoustic/conf/example.yaml 仅暴露 H/M、instance_name、endpoint、platform_endpoint、
+max_running（默认8，允许1–8），以及可选 logging.level/console 诊断选择。
 单操作、工作256MiB、执行120s/停止5s、传输预算及快照开启/队列64MiB/磁盘1GiB/保留1h
 都在代码中定义，不接受 YAML/CLI 覆盖。删除旧 enabled_operations、除 max_running 外的 max_*、rpc_threads、solver_work_size、
-期限和 snapshot.* 键，将 snapshot.directory 改为 snapshot_directory；未读取的键不改变代码中的固定策略。
+期限、路径和 snapshot.* 键；未读取的键不改变代码中的固定策略。
 datasets、case_timeout、calculation_result_memory_size 已移除；外部 Model 的包声明和部署合同维持原行为。
 快照保存原JSON正文，异步失败只告警；request_id可用于查找插件计时与对应快照。
 有界 JSON 解析和 JSON/protobuf/Binary 正文快照由公共插件框架提供，物理字段与 BTL1 仍归 FastAcoustic。
@@ -515,11 +528,14 @@ python3 scripts/build/package.py release
 SONAME 相对软链接与 RPATH；例如 `libfmt.so.10 -> libfmt.so.10.2.1`，仅有一份正文，不补开发链接使用的无版本
 别名。不要求配置全局 LD_LIBRARY_PATH。包内 `tools/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
 通过 `$ORIGIN/../lib` 的 DT_RPATH 与正式程序共用唯一的 `lib/libsqlite3.so`，用于生产环境数据库查询。
-运行包保留 `conf/platform.yaml`、声学实例模板，以及初装、组件重装所需的 Schema/catalog SQL；
+运行包保留 `conf/platform.yaml`、`conf/example.platform.yaml`、声学实例模板，以及初装、组件重装所需的 Schema/catalog SQL；
 不交付目录 JSON 或 Model 实例模板。声学源码模板为 `config/plugins/acoustic/example.yaml`，
 包内为 `plugins/acoustic/conf/example.yaml`；模板不计入实例，实例使用 `acoustic.yaml` 等唯一名称。
 声学已有 `plugin.yaml` 仍按旧模板兼容处理。
-角色变更通过原生配置工具修改并校验当前配置，不交付额外角色配置模板。
+角色示例统一保存在 `conf/example.platform.yaml`，不再分别交付 control.yaml/execution.yaml。
+手动选择配置时，先停止当前节点，将所需角色段复制到 `conf/platform.yaml` 后修改并校验，再启动；
+通过 `dcpctl role set` 选择角色会使用原生配置工具自动修改并校验同一份 `conf/platform.yaml`，
+按停止/提交/启动顺序切换，不另外生成 control.yaml 或 execution.yaml。
 开发文档、examples/FastAcoustic、外部原核维护源码与修改清单 和旧数据库迁移工具/数据保留在源码仓库。
 安装包不交付 `share/licenses/`，源码与依赖缓存中的许可原文保留。
 Release 对安装副本移除非必需符号，Debug 保留调试信息；不修改构建产物或 Conan 缓存。
@@ -620,17 +636,17 @@ Model 每次启动从当前节点配置取得 Platform 地址，无需同步实�
 重装必须显式提供与当前完整包身份、架构、构建模式匹配的 source，不自动下载或缓存完整包。
 安装后的 `manifests/<组件>.json` 记录实际文件所有者、文件校验信息和插件定位；源包构建与登记信息用于安装校验，
 不重复存入已安装清单。`.dcp-installation.json` 保存完整包身份、服务管理方式、启用/卸载意图，
-以及 model_ports 中按导入名分配的固定本机端口；不保存模型身份副本。
-manual 的 cgroup_root 与 Model 的 model_resources 按实例保存部署资源选择，不能写入外部模型包。
+不保存模型身份、端口或 H/M/W 副本。
+manual 的 cgroup_root 保存在安装状态；Model 的部署选择只保存在实例 YAML，不能写入外部模型包。
 文件、清单、静态登记及管理意图采用同一可回滚事务；共享资产变化要求全部既有所有者参与且内容/权限一致。
 维护事务使用 .dcp-lifecycle.lock，客户端不持该锁等待看门狗 IPC。
 配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、模型、日志和 run 均保留。
 旧安装升级时，将旧 `config_root` 下的实例 YAML 原文复制到新的插件配置目录，并纳入安装回滚；
-新旧位置已有同名且正文不同的配置时拒绝覆盖。用户显式配置的数据、日志和结果路径保持原样，
-旧目录保留；新目录默认值适用于新装及未指定路径的配置，不自动搬运已有业务数据。
+新旧位置已有同名且正文不同的配置时拒绝覆盖。旧目录和配置正文保留；程序不再读取旧的固定路径字段，
+统一使用上述安装布局。曾使用自定义目录的部署须停机后人工整理文件，本次变更不自动搬运已有业务数据。
 本次资源合同升级要求程序、宿主及部署工具配套更新。旧 Platform/声学 YAML 必须显式补 H/M，
-已有 Model 必须在停止项目后为 `.dcp-installation.json.model_resources.<实例名>` 补 H/M/W，
-字段与导入参数同名；manual 另补 cgroup_root。安装器保留旧配置并写新模板 `.new`，不擅自替管理员选择额度。
+已有 Model 须停机准备 plugins/model/conf/<实例名>.yaml，包含 model_dir、地址、实例名和 H/M/W；
+不再从旧 model_resources/model_ports 生成运行参数。manual 另补 cgroup_root。安装器保留旧配置并写新模板 `.new`，不擅自替管理员选择额度。
 无额度或无法兑现边界时启动明确失败；查询、describe、inspect 仍可用于排查配置。
 内置登记事务不改变其他逻辑插件或管理员停用状态；发布按逻辑身份与版本登记，同版本内容一致性由发布流程维护。
 
@@ -653,8 +669,8 @@ sudo dcpctl uninstall --purge
 
 原格式 Model 导入接收解压后的包目录，`--source` 必须直接包含 `model_info.json` 和 `lib/`，
 不接收 ZIP/TAR 压缩文件。源目录可放在安装根之外，导入后复制到 `<安装根>/plugins/model/models/<导入名>/`。
-Model 宿主程序不包含实际算法；导入先匹配预置静态身份，再复制包并记录部署端口，不写 plugin.db。
-导入名即实例名，不生成实例 YAML，也不自动启用。同一模型需要多个运行实例时，用不同名称重复导入。
+Model 宿主程序不包含实际算法；导入先匹配预置静态身份，再复制包并生成实例 YAML，不写 plugin.db。
+导入名即实例名，不自动启用。同一模型需要多个运行实例时，用不同名称重复导入。
 
 在安装根目录执行：
 
@@ -669,13 +685,12 @@ dcpctl plugin import ocean_model02 --source /path/to/original-package \
 dcpctl plugin enable ocean_model02
 ```
 
-导入检查并复制包，以文件和安装状态事务原子发布；不覆盖已存在导入目录、不改写原 model_info.json。
+导入检查并复制包，将包和配置作为同一导入事务发布；不覆盖已存在导入目录、不改写原 model_info.json。
 三项额度均必填：H/M 满足 0<M<H；W 为单次算法工作区，不含输入和结果，必须为正且小于 M。
 宿主还校验 M 能容纳最大输入、W、结果交接峰值及必要通信空间。上述 2 GiB/1 GiB/256 MiB 是命令中明确选择的示例。
-model_resources 持久保存这些值，看门狗以 `--memory_max_bytes`、`--managed_memory_bytes`、`--working_memory_bytes`
-传给正式宿主；`--inspect` 只检查包元数据，`--verify` 加载外部库前已进入相应 H 的叶。离线导入/verify
+plugins/model/conf/<实例名>.yaml 持久保存这些值，看门狗仅向正式宿主传入 --config；`--inspect` 只检查包元数据，`--verify` 加载外部库前已进入相应 H 的叶。离线导入/verify
 须通过 DCP_CGROUP_ROOT 或已保存 cgroup_root 提供独立委派根，不能借用当前 shell 的任意 cgroup。
-model_ports 记录每个导入名的固定端口，监听和发布为 `127.0.0.1:<端口>`；缓存与日志分别为
+实例 YAML 的 endpoint 保存分配的固定端口，监听和登记为 `127.0.0.1:<端口>`；缓存与日志分别为
 `plugins/model/data/<导入名>/cache` 和 `plugins/model/logs/<导入名>.log`。启用后由看门狗管理实际进程。
 启停使用 PID、启动时间和实际可执行路径校验，旧 PID 记录不会停止其他进程。
 `dcpctl status all --format=json` 在线提供 watchdog 状态与 children 的 phase/pid/starts_in_window/error，
@@ -840,7 +855,7 @@ Platform、插件进程和运维脚本必须整套使用当前 RPC 和 HTTP v4�
 静态身份库只维护当前 Schema 12，使用 `resources/db/plugin_schema.sql` 和 `plugin_catalog.sql` 建库，
 生成命令见前文。现存当前格式库的生成操作保留已登记的自定义身份；其它格式会拒绝，不转换或覆盖原库。
 项目尚未上线，不提供历史静态库迁移；开发旧库需要使用当前 SQL 基线重新建库，并按需重新登记自定义身份。
-运维投影默认路径为 `data/platform_runtime_v14.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8/v9/v10/v11/v12/v13/v14 投影。
+运维投影固定路径为 `data/platform_runtime_v14.db`；复用该路径时，只自动重建格式和受管标记一致的 v7/v8/v9/v10/v11/v12/v13/v14 投影。
 运维投影格式 14 删除重复操作 JSON，以 operation_runtime 保存完整操作行；容量列明确区分 published/effective。
 静态身份库 Schema 12 与运维投影格式 14 属于两个独立版本域。
 未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
@@ -907,7 +922,7 @@ HTTP v4、RPC 线上字段、BTL1 v1 和实际 Model ABI 继续使用当前合�
 ### 本机运行投影与启动确认（格式 14）
 
 集群当前采用一个具有控制能力的 control 或 combined 节点，其余为 execution；combined 保留正式集群能力。
-每个节点配置 platform.projection_path，默认 data/platform_runtime_v14.db，不使用独立 plugin_runtime.db。
+每个节点固定使用安装根下 data/platform_runtime_v14.db，不使用独立 plugin_runtime.db。
 控制端库的 cluster 范围保存节点报告汇总，执行端库的 local 范围保存本机实时目录；combined 同时保存两者。
 这些记录仅供运维展示及启动确认，调度始终读取内存目录，不共享或远程访问 SQLite 文件。
 

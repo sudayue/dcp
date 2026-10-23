@@ -66,8 +66,7 @@ PluginProcessOptions Options()
     options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
     options.managedMemoryBytes = 1536ULL * 1024 * 1024;
     options.platformEndpoint = AuthorizationNode().Endpoint();
-    options.listenEndpoint = FreeEndpoint();
-    options.advertiseEndpoint = options.listenEndpoint;
+    options.endpoint = FreeEndpoint();
     options.executionTimeout = std::chrono::milliseconds::zero();
     options.instanceName = "echo-instance";
     return options;
@@ -262,7 +261,7 @@ TEST(PluginHostLifecycleTest, ListenerFailureRollsBackLoadedExecutorAndCanRetry)
 {
     auto options = Options();
     brpc::Server occupied;
-    ASSERT_EQ(occupied.Start(options.listenEndpoint.c_str(), nullptr), 0);
+    ASSERT_EQ(occupied.Start(options.endpoint.c_str(), nullptr), 0);
     std::atomic<int> loads{0};
     auto gate = std::make_shared<ExecutionGate>();
     PluginHostApp app(options, Loader(loads, Descriptor(), gate));
@@ -558,7 +557,7 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             EXPECT_FALSE(app.Start(error));
             EXPECT_EQ(loads.load(), 1);
             brpc::Channel channel;
-            EXPECT_EQ(channel.Init(options.listenEndpoint.c_str(), nullptr), 0);
+            EXPECT_EQ(channel.Init(options.endpoint.c_str(), nullptr), 0);
             brpc::Controller controller;
             controller.set_timeout_ms(500);
             dcp::execution::ExecutionControlService_Stub stub(&channel);

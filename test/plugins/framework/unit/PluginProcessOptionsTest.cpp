@@ -22,7 +22,7 @@ protected:
     {
         std::ofstream stream(m_path);
         stream << "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: "
-                  "node01\nlisten_endpoint: 127.0.0.1:9000\nadvertise_endpoint: 127.0.0.1:9000\n"
+                  "node01\nendpoint: 127.0.0.1:9000\n"
                   "platform_endpoint: 127.0.0.1:8000\n"
                << extra;
         stream.close();
@@ -31,38 +31,68 @@ protected:
     std::filesystem::path m_path;
 };
 
-TEST_F(PluginProcessOptionsTest, LoadsPayloadLocationWithoutReadingOldDataKeys)
+TEST_F(PluginProcessOptionsTest, UsesOneRpcEndpointAndDoesNotReadRetiredSplitFields)
 {
-    const auto options = Read("payload_directory: /tmp/payload\nplugin_db: db/plugin.db\nlog_file: model.log\n");
-    EXPECT_EQ(options.payloadDirectory, "/tmp/payload");
-    EXPECT_EQ(options.logFile, "model.log");
+    const auto options = Read("listen_endpoint: null\nadvertise_endpoint: []\n");
+    EXPECT_EQ(options.endpoint, "127.0.0.1:9000");
+    EXPECT_EQ(options.platformEndpoint, "127.0.0.1:8000");
+    EXPECT_NO_THROW(ValidatePluginProcessOptions(options));
+}
+
+TEST_F(PluginProcessOptionsTest, SplitFieldsDoNotReplaceRequiredEndpoint)
+{
+    std::ofstream(m_path) << "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\n"
+                             "instance_name: acoustic\nlisten_endpoint: 127.0.0.1:9000\n"
+                             "advertise_endpoint: 127.0.0.1:9000\n";
+    EXPECT_THROW(ReadPluginProcessOptions(YamlReader(m_path)), std::runtime_error);
+}
+
+TEST_F(PluginProcessOptionsTest, EndpointRejectsUnusableAddressesWithoutRestrictingNodePlacement)
+{
+    auto options = Read();
+    for (const auto* endpoint : {"", "127.0.0.1:0", "0.0.0.0:9000", "[::]:9000"}) {
+        options.endpoint = endpoint;
+        EXPECT_THROW(ValidatePluginProcessOptions(options), std::runtime_error) << endpoint;
+    }
+    options.endpoint = "192.168.1.20:9000";
+    EXPECT_NO_THROW(ValidatePluginProcessOptions(options));
+}
+
+TEST_F(PluginProcessOptionsTest, FixedPathsIgnoreOldYamlFields)
+{
+    auto options = Read("payload_directory: null\nplugin_db: []\nlog_file: {}\nsnapshot_directory: ''\n");
+    ConfigurePluginPaths(options, "acoustic");
+    EXPECT_EQ(options.payloadDirectory, "plugins/acoustic/data/node01/cache");
+    EXPECT_EQ(options.logFile, "plugins/acoustic/logs/node01.log");
     EXPECT_EQ(options.maxPayloadCacheSize, 1024U * 1024 * 1024);
-    EXPECT_EQ(Read("temporary_data_directory: /tmp/old\n").payloadDirectory, "data/cache");
-    EXPECT_EQ(Read("max_temporary_data_bytes: 33554432\n").maxPayloadCacheSize, 1024U * 1024 * 1024);
 }
 
-TEST_F(PluginProcessOptionsTest, UsesPluginCacheDefaultAndKeepsExplicitConfiguration)
+TEST_F(PluginProcessOptionsTest, ComponentAndInstanceDetermineIsolatedPaths)
 {
-    Read();
-    EXPECT_EQ(
-        ReadPluginProcessOptions(YamlReader(m_path), "plugins/model/data/cache").payloadDirectory,
-        "plugins/model/data/cache"
-    );
-    Read("payload_directory: /custom/cache\n");
-    EXPECT_EQ(
-        ReadPluginProcessOptions(YamlReader(m_path), "plugins/model/data/cache").payloadDirectory, "/custom/cache"
-    );
+    auto first = Read();
+    auto second = first;
+    second.instanceName = "second";
+    ConfigurePluginPaths(first, "acoustic");
+    ConfigurePluginPaths(second, "acoustic");
+    EXPECT_NE(first.payloadDirectory, second.payloadDirectory);
+    EXPECT_NE(first.logFile, second.logFile);
+    ConfigurePluginPaths(first, "model");
+    EXPECT_EQ(first.payloadDirectory, "plugins/model/data/node01/cache");
+    EXPECT_EQ(first.logFile, "plugins/model/logs/node01.log");
+    first.instanceName.clear();
+    ConfigurePluginPaths(first, "model");
+    EXPECT_EQ(first.payloadDirectory, "plugins/model/data/model/cache");
+    EXPECT_EQ(first.logFile, "plugins/model/logs/model.log");
+    EXPECT_TRUE(first.instanceName.empty());
 }
 
-TEST_F(PluginProcessOptionsTest, KeepsConcreteLogDefaultAndExplicitFileSelection)
+TEST_F(PluginProcessOptionsTest, RejectsInstanceNamesThatEscapeRuntimeDirectories)
 {
-    Read();
-    EXPECT_EQ(
-        ReadPluginProcessOptions(YamlReader(m_path), "data/cache", "plugins/acoustic/logs/acoustic.log").logFile,
-        "plugins/acoustic/logs/acoustic.log"
-    );
-    EXPECT_EQ(Read("log_file: /custom/model.log\n").logFile, "/custom/model.log");
-    EXPECT_TRUE(Read("log_file: ''\n").logFile.empty());
+    for (const auto* name : {".", "..", "../outside", "/absolute", "a/b", "a\\b", "a\nb", "a b"}) {
+        auto options = Read();
+        options.instanceName = name;
+        EXPECT_THROW(ConfigurePluginPaths(options, "acoustic"), std::invalid_argument) << name;
+    }
 }
 
 TEST_F(PluginProcessOptionsTest, ExplicitEmptyOrNullEnabledOperationsFail)
@@ -138,13 +168,10 @@ TEST_F(PluginProcessOptionsTest, ReportsSpecificFieldsInExistingValidationOrder)
 TEST_F(PluginProcessOptionsTest, FinalValidationRejectsUnusableDeploymentValues)
 {
     for (const auto* source :
-         {"memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: node01\nlisten_endpoint: "
-          "127.0.0.1:0\nadvertise_endpoint: 127.0.0.1:9000\n",
-          "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: node01\nlisten_endpoint: "
-          "127.0.0.1:9000\nadvertise_endpoint: 0.0.0.0:9000\n",
-          "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: node01\nlisten_endpoint: "
-          "127.0.0.1:9000\nadvertise_endpoint: 127.0.0.1:9000\n"
-          "payload_directory: ''\n"}) {
+         {"memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: node01\nendpoint: "
+          "127.0.0.1:0\n",
+          "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: node01\nendpoint: "
+          "0.0.0.0:9000\n"}) {
         SCOPED_TRACE(source);
         std::ofstream(m_path) << source;
         const auto options = ReadPluginProcessOptions(YamlReader(m_path));
@@ -230,8 +257,8 @@ TEST_F(PluginProcessOptionsTest, KeepsStaticDefaultsWhenUnusedPolicyKeysArePrese
 TEST_F(PluginProcessOptionsTest, LeavesProcessSpecificFieldsToConcreteProgram)
 {
     std::ofstream(m_path) << "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: "
-                             "node01\nlisten_endpoint: 127.0.0.1:9000\n"
-                             "advertise_endpoint: 127.0.0.1:9000\nplugin_id: model.test.1\nmodel_dir: models/test\n";
+                             "node01\nendpoint: 127.0.0.1:9000\n"
+                             "plugin_id: model.test.1\nmodel_dir: models/test\n";
     EXPECT_EQ(ReadPluginProcessOptions(YamlReader(m_path)).instanceName, "node01");
 }
 TEST_F(PluginProcessOptionsTest, LoadsDiagnosticLoggingWithoutReadingRollingPolicies)
@@ -253,14 +280,14 @@ TEST_F(PluginProcessOptionsTest, CommonAndConcreteOptionsShareTheAcceptedFileSna
     Read("solver_threads: 8\nplugin_db: second.db\nlog_file: second.log\nlogging:\n  level: ERROR\n");
     const auto options = ReadPluginProcessOptions(snapshot);
     EXPECT_EQ(options.logging.level, "WARN");
-    EXPECT_EQ(options.logFile, "first.log");
+    EXPECT_TRUE(options.logFile.empty());
     EXPECT_EQ(snapshot.Get<std::size_t>("solver_threads"), 2U);
     EXPECT_EQ(snapshot.Get<std::string>("plugin_db"), "first.db");
 }
 
 TEST_F(PluginProcessOptionsTest, RejectsMissingRequiredIdentityAndEndpoint)
 {
-    std::ofstream(m_path) << "listen_endpoint: 127.0.0.1:9000\n";
+    std::ofstream(m_path) << "endpoint: 127.0.0.1:9000\n";
     EXPECT_THROW(ReadPluginProcessOptions(YamlReader(m_path)), std::runtime_error);
 }
 }  // namespace

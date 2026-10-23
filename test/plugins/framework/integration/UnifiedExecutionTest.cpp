@@ -151,8 +151,7 @@ protected:
         PluginProcessOptions options;
         options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
         options.managedMemoryBytes = 1536ULL * 1024 * 1024;
-        options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-        options.advertiseEndpoint = options.listenEndpoint;
+        options.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.platformEndpoint = platformEndpoint;
         options.heartbeatInterval = 20ms;
         options.executionTimeout = 0ms;

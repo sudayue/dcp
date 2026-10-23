@@ -2,7 +2,9 @@
 
 一个 dcp_platform 程序支持 combined/control/execution；算法始终在独立插件进程中执行。
 PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装配。
-实例 YAML 只开放角色、地址、路径及允许的插件端点主机选择。
+实例 YAML 只开放 H/M、角色、地址及允许的插件端点主机选择。
+载荷、结果、投影和日志分别固定为安装根下 data/cache、result、data/platform_runtime_v14.db、logs/platform.log。
+加载器不读取旧路径字段；内部 Options 保留装配及测试隔离所需的路径注入。
 期限、心跳、清理、诊断长度、接纳与存储额度采用代码中的固定策略，不从 YAML 读取。
 正文与结果等独立资源限额继续生效；移除 YAML 覆盖入口不会移除这些容量约束。
 

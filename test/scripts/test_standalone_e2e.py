@@ -82,11 +82,17 @@ def wait_until(predicate, deadline, processes):
     raise RuntimeError("等待正式进程链路达到预期状态超时")
 
 
+def model_command(model, config, values):
+    config.write_text(json.dumps(values))
+    return [str(model), f"--config={config}"]
+
+
 def prepare_package(options, root, plugin_id, abi, function):
     build = options.build_dir.resolve()
     model = options.model_bin.resolve() if options.model_bin else build / "bin/dcp_plugin_model"
     library = build / "test/plugins/model/libtest_algo.so"
-    database = root / "plugin.db"
+    database = root / "db/plugin.db"
+    database.parent.mkdir(exist_ok=True)
     package = root / plugin_id
     (package / "lib").mkdir(parents=True)
     shutil.copy2(library, package / "lib/libtest_algo.so")
@@ -102,7 +108,8 @@ def prepare_package(options, root, plugin_id, abi, function):
         connection.execute("INSERT INTO plugin VALUES(?,?, 'model',?, ?,?)",
                            (plugin_id, plugin_id, function_type, model_id, plugin_id))
     before = database.read_bytes()
-    checked = subprocess.run([str(model), f"--model_dir={package}", f"--plugin_db={database}", "--inspect"],
+    command = model_command(model, root / (plugin_id + "-inspect.yaml"), {"model_dir": str(package)})
+    checked = subprocess.run([*command, "--inspect"],
                              cwd=root, capture_output=True, text=True, timeout=5, check=True)
     descriptor = json.loads(checked.stdout)
     assert descriptor["plugin_id"] == plugin_id and descriptor["version"] == "1.5", descriptor
@@ -145,7 +152,8 @@ def run(args, root):
     for path in required:
         if not path.is_file():
             raise RuntimeError(f"缺少正式进程测试文件：{path}")
-    database = root / "plugin.db"
+    database = root / "db/plugin.db"
+    database.parent.mkdir(exist_ok=True)
     with closing(sqlite3.connect(database)) as connection, connection:
         connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
     fixtures = [prepare_package(args, root, plugin_id, abi, function)
@@ -171,10 +179,6 @@ def run(args, root):
   role: {role}
   http_port: {http}
   rpc_endpoint: "{node_endpoint}"
-  projection_path: "{root}/runtime.db"
-  log_file: "{root}/platform.log"
-  results:
-    directory: "{root}/results"
 '''
     processes = []
     primary_failure = None
@@ -184,11 +188,16 @@ def run(args, root):
     boundaries = ProcessBoundaries()
 
     def start(name, command, listen_ports):
+        work = root / name
+        work.mkdir(exist_ok=True)
+        if command[0] == str(model):
+            (work / "db").mkdir(exist_ok=True)
+            shutil.copy2(database, work / "db/plugin.db")
         stream = (root / (name + ".log")).open("wb")
         try:
             for port in listen_ports:
                 port_reservations.pop(port).close()
-            process = subprocess.Popen(boundaries.command(command), cwd=root, stdout=stream, stderr=subprocess.STDOUT,
+            process = subprocess.Popen(boundaries.command(command), cwd=work, stdout=stream, stderr=subprocess.STDOUT,
                                        env={key: value for key, value in os.environ.items() if key != "DCP_INSTANCE_ID"})
         except Exception:
             stream.close()
@@ -202,10 +211,10 @@ def run(args, root):
         config.write_text(configuration, encoding="utf-8")
         platform_endpoints = [endpoint]
         if role == "combined":
-            platform_processes[endpoint] = ("combined", root / "runtime.db", start(
+            platform_processes[endpoint] = ("combined", root / "combined/data/platform_runtime_v14.db", start(
                 "combined", [str(platform), "--config=" + str(config)], [http, worker])[0])
         else:
-            platform_processes[node_endpoint] = ("control", root / "runtime.db", start(
+            platform_processes[node_endpoint] = ("control", root / "control/data/platform_runtime_v14.db", start(
                 "control", [str(platform), "--config=" + str(config)], [http, control])[0])
         wait_until(lambda: request(base, "/status")[0] == 200, time.monotonic() + args.timeout, processes)
         deadline = time.monotonic() + args.timeout
@@ -215,18 +224,17 @@ def run(args, root):
             if current_endpoint not in platform_endpoints:
                 platform_endpoints.append(current_endpoint)
             worker_config = root / f"worker{index}.yaml"
-            worker_database = root / f"worker{index}.runtime.db"
+            worker_database = root / f"worker{index}/data/platform_runtime_v14.db"
             worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{current_endpoint}"\n'
                                      f'  resources:\n    memory_max_bytes: {kTestLimits["memory_max_bytes"]}\n'
                                      f'    managed_memory_bytes: {kTestLimits["managed_memory_bytes"]}\n'
-                                     f'  control_endpoint: "{node_endpoint}"\n  projection_path: "{worker_database}"\n'
-                                     f'  log_file: "{root}/worker{index}.process.log"\n')
+                                     f'  control_endpoint: "{node_endpoint}"\n')
             name = f"worker{index}"
             platform_processes[current_endpoint] = (name, worker_database, start(
                 name, [str(platform), "--config=" + str(worker_config)], [port])[0])
 
             def worker_registered():
-                with closing(sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True)) as connection:
+                with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
                     return connection.execute("SELECT 1 FROM worker_runtime WHERE scope='cluster' "
                                               "AND worker_endpoint=? AND status='ONLINE'",
                                               (current_endpoint,)).fetchone() is not None
@@ -236,7 +244,7 @@ def run(args, root):
             status, _, _ = request(base, "/status")
             if status != 200:
                 return False
-            with closing(sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True)) as connection:
+            with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
                 worker_row = connection.execute("SELECT worker_endpoint FROM worker_runtime WHERE scope='cluster' AND worker_endpoint=?",
                                                 (endpoint,)).fetchone()
                 ready_row = connection.execute("SELECT ready FROM runtime_meta WHERE singleton=1").fetchone()
@@ -252,23 +260,22 @@ def run(args, root):
                 assert (meta["owner_pid"], meta["owner_start_ticks"]) == identities[name], meta
                 assert meta["node_endpoint"] == current_endpoint and meta["ready"] == 1, meta
                 assert meta["snapshot_sequence"] > 0 and 0 <= int(time.monotonic()*1000)-meta["committed_monotonic_ms"] <= 5000
-                expected_role = role if runtime_path == root / "runtime.db" else "execution"
+                expected_role = role if runtime_path == root / role / "data/platform_runtime_v14.db" else "execution"
                 assert meta["role"] == expected_role, meta
                 scopes = {row[0] for row in connection.execute("SELECT DISTINCT scope FROM worker_runtime")}
                 assert scopes == ({"cluster", "local"} if expected_role == "combined" else
                                   ({"cluster"} if expected_role == "control" else {"local"})), scopes
         for index, current_endpoint in enumerate(platform_endpoints):
             for (package, descriptor), port in zip(fixtures, plugin_ports[index]):
-                command = [str(model), f"--model_dir={package}", f"--plugin_db={database}",
-                      f"--listen_endpoint=127.0.0.1:{port}", f"--advertise_endpoint=127.0.0.1:{port}",
-                      f"--platform_endpoint={current_endpoint}"]
-                command.extend("--" + key + "=" + str(value) for key, value in kModelLimits.items())
+                command = model_command(model, root / (descriptor["plugin_id"] + str(index) + ".yaml"),
+                    {"model_dir": str(package), "endpoint": f"127.0.0.1:{port}",
+                     "platform_endpoint": current_endpoint, **kModelLimits})
                 running = start(descriptor["plugin_id"] + str(index), command, [port])
                 if descriptor["plugin_id"] == fixtures[0][1]["plugin_id"]:
                     route_processes[index] = (running, command, port)
 
                 def plugin_registered():
-                    with closing(sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True)) as connection:
+                    with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
                         row = connection.execute("SELECT plugin_instance_id,process_id,process_start_ticks FROM plugin_runtime WHERE scope='cluster' AND worker_endpoint=? "
                                                  "AND plugin_endpoint=? AND plugin_id=?",
                                                  (current_endpoint, f"127.0.0.1:{port}", descriptor["plugin_id"])).fetchone()
@@ -289,7 +296,7 @@ def run(args, root):
                 wait_until(plugin_registered, deadline, processes)
 
         def discovered():
-            with closing(sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True)) as connection:
+            with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
                 count = connection.execute("SELECT count(*) FROM plugin_runtime WHERE scope='cluster'").fetchone()[0]
                 if count != len(fixtures) * len(platform_endpoints): return False
             status, _, body = request(base, "/api/dcp/v4/plugins")
@@ -313,11 +320,10 @@ def run(args, root):
         metadata_path.write_text(json.dumps(metadata))
         # 未知身份必须在监听前拒绝，不能让测试自己的端口预留成为失败原因。
         port_reservations.pop(unknown).close()
-        rejected_log = root / "unknown-model.log"
-        rejection_command = [str(model), f"--model_dir={unknown_package}", f"--plugin_db={database}",
-                    f"--listen_endpoint=127.0.0.1:{unknown}", f"--advertise_endpoint=127.0.0.1:{unknown}",
-                    f"--platform_endpoint={endpoint}", f"--log_file={rejected_log}"]
-        rejection_command.extend("--" + key + "=" + str(value) for key, value in kModelLimits.items())
+        rejected_log = root / "plugins/model/logs/model.log"
+        rejection_command = model_command(model, root / "unknown.yaml",
+            {"model_dir": str(unknown_package), "endpoint": f"127.0.0.1:{unknown}",
+             "platform_endpoint": endpoint, **kModelLimits})
         rejected = subprocess.run(boundaries.command(rejection_command),
                     cwd=root, capture_output=True, timeout=5, check=False)
         assert rejected.returncode != 0, "未知模型未在监听前拒绝"
@@ -342,7 +348,7 @@ def run(args, root):
                 stream.close()
 
                 def only_candidate():
-                    with closing(sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True)) as connection:
+                    with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
                         rows = connection.execute("SELECT p.worker_endpoint,p.plugin_instance_id FROM plugin_runtime p "
                             "JOIN worker_runtime w ON p.scope=w.scope AND p.worker_endpoint=w.worker_endpoint "
                             "WHERE p.scope='cluster' AND p.plugin_id=? AND w.status='ONLINE'",
@@ -361,7 +367,7 @@ def run(args, root):
                 route_processes[excluded] = (restored, command, port)
 
                 def both_candidates():
-                    with closing(sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True)) as connection:
+                    with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
                         return connection.execute("SELECT count(DISTINCT p.worker_endpoint) FROM plugin_runtime p "
                             "JOIN worker_runtime w ON p.scope=w.scope AND p.worker_endpoint=w.worker_endpoint "
                             "WHERE p.scope='cluster' AND p.plugin_id=? AND w.status='ONLINE'",

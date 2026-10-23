@@ -466,8 +466,6 @@ class ComponentInstallation:
             path.write_bytes(content)
             path.chmod(0o644)
         if self._state is not None:
-            # 新程序和生成配置已落盘，端口分配读取本次部署的实际监听设置。
-            assign_model_ports(self._prefix, self._state)
             self._install_command_entry(plan)
             self._remember(safe_path(self._prefix, STATE_FILE))
             save_state(self._prefix, self._state)
@@ -1065,13 +1063,14 @@ def _configured_listener_ports(prefix):
     platform_config = safe_path(prefix, "conf/platform.yaml")
     if platform_config.exists() or platform_config.is_symlink():
         descriptions.append((prefix / "bin/dcp_platform", platform_config, ("rpc_endpoint",), ("http_port",)))
-    acoustic = manifests(prefix).get("acoustic")
-    if acoustic is not None:
-        directory = safe_path(prefix, acoustic["config_root"])
-        program = safe_path(prefix, acoustic["plugin_executable"])
+    for component, manifest in manifests(prefix).items():
+        if "plugin_executable" not in manifest:
+            continue
+        directory = safe_path(prefix, manifest.get("config_root", f"plugins/{component}/conf"))
+        program = safe_path(prefix, manifest["plugin_executable"])
         for config in sorted(directory.glob("*.yaml")):
             if config.name not in CONFIG_TEMPLATE_NAMES:
-                descriptions.append((program, config, ("listen_endpoint",), ()))
+                descriptions.append((program, config, ("endpoint",), ()))
     for program, config, endpoint_fields, port_fields in descriptions:
         safe_path(prefix, config.relative_to(prefix).as_posix())
         if config.is_symlink() or not config.is_file():
@@ -1103,49 +1102,34 @@ def _configured_listener_ports(prefix):
     return ports
 
 
-def assign_model_ports(prefix, state, additional_name=None):
-    """在安装锁内为实际导入的模型分配固定本机端口；记录部署事实，不复制模型身份。"""
-    assigned = dict(state.get("model_ports", {}))
-    names = {path.name for path in (prefix / "plugins/model/models").glob("*")
-             if not path.name.startswith(".") and path.is_dir() and (path / "model_info.json").is_file()}
-    if additional_name is not None:
-        names.add(additional_name)
-    pending_names = names - assigned.keys()
-    if not pending_names:
-        state["model_ports"] = assigned
-        return
+def allocate_model_port(prefix):
+    """在安装锁内从实际实例配置和本机监听选择空闲端口，不另存端口副本。"""
     reserved = _configured_listener_ports(prefix)
-    if any(port in reserved for port in assigned.values()):
-        raise ValueError("已分配模型端口与部署配置的监听端口冲突")
-    used = set(assigned.values()) | reserved
-    for name in sorted(pending_names):
-        instance_name(name)
-        for port in range(8740, 65536):
-            if port in used:
-                continue
-            with socket.socket() as listener:
-                try:
-                    listener.bind(("127.0.0.1", port))
-                except OSError as error:
-                    if error.errno == errno.EADDRINUSE:
-                        continue
-                    raise
-            assigned[name] = port
-            used.add(port)
-            break
-        else:
-            raise ValueError("没有可分配的模型本机监听端口")
-    state["model_ports"] = assigned
+    for port in range(8740, 65536):
+        if port in reserved:
+            continue
+        with socket.socket() as listener:
+            try:
+                listener.bind(("127.0.0.1", port))
+            except OSError as error:
+                if error.errno == errno.EADDRINUSE:
+                    continue
+                raise
+        return port
+    raise ValueError("没有可分配的模型本机监听端口")
 
 
 def import_model(prefix, source, name, offline=False, *, resources=None):
-    """匹配预置身份并原子导入模型；版本来自包，实例来自导入目录，不生成 YAML 或改写静态身份。"""
+    """匹配预置身份并原子导入模型；版本来自包，生成唯一实例 YAML，不改写包元数据和静态身份。"""
     instance_name(name)
     from resource_control import validate_memory_limits, verify_process
     validate_memory_limits(resources or {}, model=True)
     destination = safe_path(prefix, f"plugins/model/models/{name}")
     if destination.exists() or destination.is_symlink():
         raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
+    config_path = safe_path(prefix, f"plugins/model/conf/{name}.yaml")
+    if config_path.exists() or config_path.is_symlink():
+        raise ValueError("Model 实例配置已经存在；不覆盖已有配置")
     source = source.resolve()
     for path in source.rglob("*"):
         if path.is_symlink():
@@ -1155,14 +1139,13 @@ def import_model(prefix, source, name, offline=False, *, resources=None):
         pending = Path(temporary) / "model"
         shutil.copytree(source, pending)
         program = prefix / "plugins/model/bin/dcp_plugin_model"
-        inspect_command = [str(program), "--inspect", "--model_dir=" + str(pending),
-                           "--plugin_db=" + str(prefix / "db/plugin.db")]
+        candidate = Path(temporary) / "instance.yaml"
+        configuration = {"model_dir": str(pending), "instance_name": name, **resources}
+        write_json(candidate, configuration)
+        inspect_command = [str(program), "--inspect", "--config=" + str(candidate)]
         description_output = subprocess.check_output(inspect_command, cwd=prefix, text=True, timeout=10)
         description = json.loads(description_output)
-        verification = [str(program), "--model_dir=" + str(pending),
-                        "--plugin_db=" + str(prefix / "db/plugin.db")]
-        verification.extend("--" + key + "=" + str(resources[key]) for key in
-                            ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes"))
+        verification = [str(program), "--config=" + str(candidate)]
         verify_process(verification, resources, load_state(prefix), cwd=prefix)
         # 复制和原生 inspect 不持文件锁；提交前复核目录，防止检查期间组件升级改变匹配结果。
         with lifecycle_lock(prefix):
@@ -1172,6 +1155,8 @@ def import_model(prefix, source, name, offline=False, *, resources=None):
                     raise ValueError("仍有受管进程存活，不能离线修改安装：" + str(active))
             if destination.exists() or destination.is_symlink():
                 raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
+            if config_path.exists() or config_path.is_symlink():
+                raise ValueError("Model 实例配置已经存在；不覆盖已有配置")
             for component in manifests(prefix).values():
                 root = component.get("config_root")
                 if component.get("component") != "model" and root and (safe_path(prefix, root) / (name + ".yaml")).exists():
@@ -1186,12 +1171,20 @@ def import_model(prefix, source, name, offline=False, *, resources=None):
                     (description["function_type"], description["external_name"])).fetchall()
                 if matches != [(description["plugin_id"],)]:
                     raise ValueError("模型静态目录在导入检查期间发生变化，或匹配不唯一")
-                state = load_state(prefix)
-                state["model_resources"][name] = dict(resources)
-                assign_model_ports(prefix, state, name)
+                port = allocate_model_port(prefix)
+                platform_endpoint = "127.0.0.1:8720"
+                platform_config = safe_path(prefix, "conf/platform.yaml")
+                if platform_config.exists():
+                    output = subprocess.check_output([str(prefix / "bin/dcp_platform"), "--describe_config",
+                        "--config=" + str(platform_config)], cwd=prefix, text=True, timeout=10)
+                    platform_endpoint = json.loads(output)["rpc_endpoint"]
+                configuration.update(model_dir=destination.relative_to(prefix).as_posix(),
+                                     endpoint=f"127.0.0.1:{port}", platform_endpoint=platform_endpoint)
+                write_json(candidate, configuration)
+                config_path.parent.mkdir(parents=True, exist_ok=True)
                 pending.replace(destination)
                 try:
-                    save_state(prefix, state)
+                    candidate.replace(config_path)
                 except Exception:
                     destination.replace(pending)
                     raise

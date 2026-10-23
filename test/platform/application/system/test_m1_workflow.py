@@ -82,7 +82,7 @@ def run(options):
             if executable == plugin:
                 config.update(kTestLimits)
                 config["ready_marker"] = str(ready_marker)
-                listen_ports = [int(config["listen_endpoint"].rsplit(":", 1)[1])]
+                listen_ports = [int(config["endpoint"].rsplit(":", 1)[1])]
             else:
                 settings = config["platform"]
                 settings["resources"] = dict(kTestLimits)
@@ -99,11 +99,11 @@ def run(options):
                                        cwd=work, stdout=log, stderr=log)
             processes.append(process)
             if executable == plugin:
-                plugin_locations[process.pid] = (config["advertise_endpoint"], config["platform_endpoint"])
+                plugin_locations[process.pid] = (config["endpoint"], config["platform_endpoint"])
                 wait(lambda: ready_marker.is_file())
             elif settings["role"] == "execution":
                 def registered():
-                    with sqlite3.connect(f"file:{root / 'control' / 'projection.db'}?mode=ro", uri=True) as database:
+                    with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v14.db'}?mode=ro", uri=True) as database:
                         return database.execute("SELECT 1 FROM worker_runtime WHERE worker_endpoint=? "
                             "AND status='ONLINE'", (settings["rpc_endpoint"],)).fetchone() is not None
                 wait(registered)
@@ -128,8 +128,7 @@ def run(options):
 
         def platform_config(role, endpoint):
             return {"platform": {"role": role, "rpc_endpoint": endpoint, "http_port": http_port,
-                "control_endpoint": control_endpoint, "projection_path": "projection.db",
-                "log_file": "platform.log", "results": {"directory": "results"}}}
+                "control_endpoint": control_endpoint}}
 
         compute_id = "test.m1" if topology == "same_instance" else "test.m1.compute"
         root_config = platform_config("control" if topology == "remote" else "combined", control_endpoint)
@@ -150,7 +149,7 @@ def run(options):
                 if "calculate" in operations:
                     operations = [*operations, "nested_sum", "data_roundtrip"]
                 return {"plugin_id": identity, "compute_plugin_id": compute_id,
-                    "listen_endpoint": endpoint, "advertise_endpoint": endpoint, "platform_endpoint": node,
+                    "endpoint": endpoint, "platform_endpoint": node,
                     "instance_name": identity, "enabled_operations": operations,
                     "gate_marker": str(gate_marker), "gate_release": str(gate_release),
                     "gate_noncooperative": options.verify_cancellation}
@@ -173,7 +172,7 @@ def run(options):
             headers = {"Content-Type": "application/json"}
             # 等待真实 Compute 实例广告到控制目录；按实例实际启用能力发布操作。
             def compute_advertised():
-                with sqlite3.connect(f"file:{root / 'control' / 'projection.db'}?mode=ro", uri=True) as database:
+                with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v14.db'}?mode=ro", uri=True) as database:
                     count = database.execute("SELECT count(DISTINCT p.worker_endpoint) FROM plugin_runtime p "
                         "JOIN worker_runtime w ON p.worker_endpoint=w.worker_endpoint "
                         "WHERE p.plugin_id=? AND p.version='1.0.0' AND w.status='ONLINE'",
@@ -189,7 +188,7 @@ def run(options):
 
             def actual_instance(trace):
                 plugin_endpoint, node_endpoint = plugin_locations[trace["pid"]]
-                with sqlite3.connect(f"file:{root / 'control' / 'projection.db'}?mode=ro", uri=True) as database:
+                with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v14.db'}?mode=ro", uri=True) as database:
                     row = database.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE plugin_endpoint=? "
                         "AND worker_endpoint=?", (plugin_endpoint, node_endpoint)).fetchone()
                     assert row is not None, "业务 trace 的实际进程尚未进入运维投影"
@@ -257,7 +256,7 @@ def run(options):
             held_metrics = json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]
             assert held_metrics["active_calls"] >= 1 and held_metrics["records"] >= 2, held_metrics
             duplicate_plugin, duplicate_node = plugin_locations[running["pid"]]
-            with sqlite3.connect(f"file:{root / 'control' / 'projection.db'}?mode=ro", uri=True) as database:
+            with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v14.db'}?mode=ro", uri=True) as database:
                 row = database.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE plugin_endpoint=? "
                     "AND worker_endpoint=?", (duplicate_plugin, duplicate_node)).fetchone()
                 assert row is not None, "运行中实例尚未进入运维投影"

@@ -531,7 +531,7 @@ class Watchdog:
             remaining_seconds = max(0.001, phase_deadline - time.monotonic())
             target = await asyncio.wait_for(target_resolution, remaining_seconds)
             validate_memory_limits(target.description,
-                                   model=target.config_path.name == "model_info.json")
+                                   model=target.description.get("adapter") == "model")
             # 领取进程之后只安装退出观察；路径转换等可失败准备留在创建进程之前。
             program = target.program.resolve()
             command = target.command

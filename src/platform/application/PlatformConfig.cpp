@@ -231,17 +231,7 @@ PlatformOptions LoadPlatformOptions(const YamlReader& reader)
     reader.Fill("platform.rpc_endpoint", options.rpcEndpoint);
     reader.Fill("platform.control_endpoint", options.controlEndpoint);
     reader.Fill("platform.http_port", options.httpPort);
-    reader.Fill("platform.log_file", options.logFile);
-    auto payloadDirectory = options.payloadDirectory.string();
-    reader.Fill("platform.payload_directory", payloadDirectory);
-    options.payloadDirectory = std::move(payloadDirectory);
     reader.Fill("platform.allowed_plugin_endpoint_hosts", options.allowedPluginEndpointHosts);
-    auto projectionPath = options.projection.dbPath.string();
-    reader.Fill("platform.projection_path", projectionPath);
-    options.projection.dbPath = std::move(projectionPath);
-    auto resultDirectory = options.results.directory.string();
-    reader.Fill("platform.results.directory", resultDirectory);
-    options.results.directory = std::move(resultDirectory);
     reader.Fill("platform.http.listen_address", options.http.listenAddress);
     return options;
 }

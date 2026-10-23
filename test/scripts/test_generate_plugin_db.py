@@ -354,7 +354,7 @@ class PluginRegistryTest(unittest.TestCase):
                          "cmake/InstallSqliteCli.cmake.in", "scripts/deploy/plugin_registry.py",
                          "scripts/deploy/resource_control.py",
                          "resources/db/plugin_catalog.sql", "resources/db/plugin_schema.sql",
-                         "cmake/DcpRpcVersion.cmake"):
+                         "cmake/DcpRpcVersion.cmake", "config/platform/example.platform.yaml"):
             destination = source / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)
@@ -372,7 +372,7 @@ class PluginRegistryTest(unittest.TestCase):
             "endforeach()\n"
             f'include("{(ROOT / "cmake/DcpInstall.cmake").as_posix()}")\n')
         catalogs = source / "config"
-        catalogs.mkdir()
+        catalogs.mkdir(exist_ok=True)
         (catalogs / "plugin_catalogs.json").write_text('{"catalogs": ["missing.json"]}\n')
         commands = (["cmake", "-S", str(source), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release"],
                     ["cmake", "--build", str(build), "--target", "dcp_model", "--parallel", "2"],
@@ -403,6 +403,18 @@ class PluginRegistryTest(unittest.TestCase):
             result = subprocess.run(commands[0], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("RPC 版本必须为正整数", result.stdout + result.stderr)
+        version_file.write_text(version_text)
+        example = source / "config/platform/example.platform.yaml"
+        original_example = example.read_text()
+        invalid_examples = (
+            (original_example.split("\n---\n", 1)[0], "Platform 示例必须以 --- 分隔"),
+            (original_example.replace("role: combined", "role: control", 1), "Platform 示例第一段必须为 combined"),
+        )
+        for content, message in invalid_examples:
+            example.write_text(content)
+            result = subprocess.run(commands[0], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stdout + result.stderr)
 
     def test_one_rpc_version_updates_constant_without_changing_protocol_sources(self):
         source = self.directory / "rpc-source"

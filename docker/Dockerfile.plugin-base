@@ -15,4 +15,4 @@ COPY docker/scripts/plugin-entrypoint.sh /opt/dcp/bin/plugin-entrypoint.sh
 WORKDIR /opt/dcp
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/opt/dcp/bin/plugin-entrypoint.sh"]
-CMD ["dcp_plugin_model", "--model_dir=/opt/dcp/models/default", "--plugin_db=/opt/dcp/db/plugin.db", "--listen_endpoint=0.0.0.0:8740", "--advertise_endpoint=127.0.0.1:8740"]
+CMD ["dcp_plugin_model"]

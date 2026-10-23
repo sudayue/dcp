@@ -329,8 +329,7 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     plugin::PluginProcessOptions process;
     process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
     process.managedMemoryBytes = 1024ULL * 1024 * 1024;
-    process.listenEndpoint = FreeWorkerEndpoint();
-    process.advertiseEndpoint = process.listenEndpoint;
+    process.endpoint = FreeWorkerEndpoint();
     process.platformEndpoint = options.rpcEndpoint;
     process.instanceName = "满载测试插件";
     process.heartbeatInterval = std::chrono::milliseconds(20);
@@ -382,7 +381,7 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
             brpc::Controller heartbeatController;
             dcp::common::PluginHeartbeatRequest heartbeat;
 
-            heartbeat.set_endpoint(process.advertiseEndpoint);
+            heartbeat.set_endpoint(process.endpoint);
             heartbeat.set_instance_id(registeredPlugin.instanceId);
             dcp::common::PluginHeartbeatResponse reply;
             registration.PluginHeartbeat(&heartbeatController, &heartbeat, &reply, nullptr);
@@ -572,8 +571,7 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
     plugin::PluginProcessOptions process;
     process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
     process.managedMemoryBytes = 1024ULL * 1024 * 1024;
-    process.listenEndpoint = FreeWorkerEndpoint();
-    process.advertiseEndpoint = process.listenEndpoint;
+    process.endpoint = FreeWorkerEndpoint();
     process.platformEndpoint = options.rpcEndpoint;
     process.instanceName = "替换测试插件";
     process.heartbeatInterval = std::chrono::milliseconds(20);
@@ -604,7 +602,7 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
         const auto operatingProcess = dcp::process::ReadCurrentProcessIdentity();
         const auto registered =
             PreparePluginRegistration(
-                registration, {registeredPlugin.instanceId, process.advertiseEndpoint, registeredPlugin.instanceName,
+                registration, {registeredPlugin.instanceId, process.endpoint, registeredPlugin.instanceName,
                                registeredPlugin.advertisement, static_cast<std::uint32_t>(operatingProcess.pid),
                                operatingProcess.startTicks}
             )

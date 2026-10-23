@@ -117,7 +117,7 @@ bool PluginHostGeneration::Start(std::string& error)
         instance.processId = static_cast<std::uint32_t>(process.pid);
         instance.processStartTicks = process.startTicks;
         instance.instanceId = frozen.instanceId;
-        instance.rpcEndpoint = m_options.advertiseEndpoint;
+        instance.rpcEndpoint = m_options.endpoint;
         instance.instanceName = frozen.instanceName;
         instance.advertisement = m_runtime->Advertisement();
         auto transport = PreparePluginRegistration(std::move(client), std::move(instance));

@@ -47,7 +47,25 @@ install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/dcpctl" DESTINATION bin COMPONENT platform)
 install(PROGRAMS "${DCP_SQLITE3_CLI}" DESTINATION tools COMPONENT platform)
 install(CODE "include(\"${CMAKE_BINARY_DIR}/InstallSqliteCli.cmake\")" COMPONENT platform)
-install(FILES "${PROJECT_SOURCE_DIR}/config/platform.yaml" DESTINATION conf COMPONENT platform)
+# 源码只维护三角色示例；第一段 combined 同时提供可直接启动的默认安装配置。
+set(DCP_PLATFORM_EXAMPLE "${PROJECT_SOURCE_DIR}/config/platform/example.platform.yaml")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DCP_PLATFORM_EXAMPLE}")
+file(READ "${DCP_PLATFORM_EXAMPLE}" DCP_PLATFORM_EXAMPLE_CONTENT)
+string(REPLACE "\r\n" "\n" DCP_PLATFORM_EXAMPLE_CONTENT "${DCP_PLATFORM_EXAMPLE_CONTENT}")
+string(FIND "${DCP_PLATFORM_EXAMPLE_CONTENT}" "\n---\n" DCP_PLATFORM_EXAMPLE_SEPARATOR)
+if(DCP_PLATFORM_EXAMPLE_SEPARATOR LESS 0)
+    message(FATAL_ERROR "Platform 示例必须以 --- 分隔三个角色配置")
+endif()
+string(SUBSTRING "${DCP_PLATFORM_EXAMPLE_CONTENT}" 0 ${DCP_PLATFORM_EXAMPLE_SEPARATOR} DCP_PLATFORM_DEFAULT_CONFIG)
+if(NOT DCP_PLATFORM_DEFAULT_CONFIG MATCHES "\n  role: combined\n")
+    message(FATAL_ERROR "Platform 示例第一段必须为 combined 默认配置")
+endif()
+string(FIND "${DCP_PLATFORM_DEFAULT_CONFIG}" "\nplatform:\n" DCP_PLATFORM_CONFIG_START)
+math(EXPR DCP_PLATFORM_CONFIG_START "${DCP_PLATFORM_CONFIG_START} + 1")
+string(SUBSTRING "${DCP_PLATFORM_DEFAULT_CONFIG}" ${DCP_PLATFORM_CONFIG_START} -1 DCP_PLATFORM_DEFAULT_CONFIG)
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/generated/config/platform.yaml" CONTENT "${DCP_PLATFORM_DEFAULT_CONFIG}\n")
+install(FILES "${CMAKE_BINARY_DIR}/generated/config/platform.yaml"
+    "${DCP_PLATFORM_EXAMPLE}" DESTINATION conf COMPONENT platform)
 install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-watchdog.service"
     DESTINATION systemd COMPONENT platform)
 install(FILES "${PROJECT_SOURCE_DIR}/config/plugins/acoustic/example.yaml"

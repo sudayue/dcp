@@ -19,7 +19,7 @@ enum class PlatformCommandMode
 struct PlatformConfigCommand
 {
     PlatformCommandMode mode = PlatformCommandMode::kRun;
-    std::filesystem::path configPath = "config/platform.yaml";
+    std::filesystem::path configPath = "conf/platform.yaml";
     std::string role;
     std::string pluginEndpoint;
     /// 仅迁移此旧地址的本机绑定；缺失、空值或其他有效地址原样交付源正文。

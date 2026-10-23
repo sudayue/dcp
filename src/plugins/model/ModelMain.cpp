@@ -2,6 +2,7 @@
  * @brief 外部 Model 包的正式 插件进程入口。
  */
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <optional>
@@ -15,6 +16,7 @@
 #include "ModelPackage.h"
 #include "ModelPlugin.h"
 #include "contracts/PluginContract.h"
+#include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
 #include "infra/memory/MemoryBudget.h"
 #include "plugins/framework/api/PluginExecutionConfig.h"
@@ -23,21 +25,10 @@
 #include "plugins/framework/application/PluginInstanceSetup.h"
 #include "plugins/framework/application/PluginProcessMain.h"
 
-DEFINE_string(model_dir, "", "外部模型包目录，含 model_info.json 和 lib/");
-DEFINE_string(plugin_db, "", "schema 12 插件静态身份目录文件");
-DEFINE_bool(inspect, false, "读取包元数据并匹配静态目录，输出实际身份摘要后退出");
-DEFINE_bool(describe_config, false, "校验启动配置与包声明能力，输出实例资源摘要后退出，不加载动态库");
-DEFINE_bool(verify, false, "验证自动匹配的身份和动态库 ABI，随后退出");
-DEFINE_string(listen_endpoint, "", "本实例监听的固定 endpoint");
-DEFINE_string(advertise_endpoint, "", "Platform 执行节点可连接的本实例 endpoint");
-DEFINE_string(platform_endpoint, "", "接收登记和续租的 Platform 执行节点 endpoint");
-DEFINE_string(instance_name, "", "运维实例展示名，缺失时使用 plugin_id");
-DEFINE_int64(max_running, -1, "执行槽上限，-1 继承包声明；只能降低");
-DEFINE_string(log_file, "plugins/model/logs/model.log", "运行日志文件路径");
-DEFINE_string(payload_directory, "plugins/model/data/cache", "本实例临时载荷缓存目录");
-DEFINE_uint64(memory_max_bytes, 0, "实例进程的系统内存硬上限，必须显式指定");
-DEFINE_uint64(managed_memory_bytes, 0, "实例进程的 DCP 受管内存预算，必须小于硬上限");
-DEFINE_uint64(working_memory_bytes, 0, "单次模型调用的工作内存预算，不含输入及结果");
+DEFINE_string(config, "", "实例 YAML 文件；路径相对安装根工作目录");
+DEFINE_bool(inspect, false, "读取配置指定的包元数据并匹配静态目录，不加载动态库");
+DEFINE_bool(describe_config, false, "校验配置与包声明能力并输出实例摘要，不加载动态库");
+DEFINE_bool(verify, false, "验证配置指定的身份和动态库 ABI，随后退出");
 
 namespace {
 using dcp::plugin::ModelPackage;
@@ -97,28 +88,28 @@ std::unique_ptr<dcp::plugin::ModelPlugin> CreateModel(
     );
 }
 
-dcp::plugin::PluginProcessOptions ReadProcessOptions()
+dcp::plugin::PluginProcessOptions ReadProcessOptions(const dcp::YamlReader& reader)
 {
     dcp::plugin::PluginProcessOptions options;
-    options.memoryMaxBytes = FLAGS_memory_max_bytes;
-    options.managedMemoryBytes = FLAGS_managed_memory_bytes;
-    options.workingMemoryBytes = FLAGS_working_memory_bytes;
+    options.memoryMaxBytes = reader.Get<std::size_t>("memory_max_bytes");
+    options.managedMemoryBytes = reader.Get<std::size_t>("managed_memory_bytes");
+    options.workingMemoryBytes = reader.Get<std::size_t>("working_memory_bytes");
     if (options.managedMemoryBytes == 0 || options.memoryMaxBytes <= options.managedMemoryBytes ||
         options.workingMemoryBytes == 0 || options.workingMemoryBytes >= options.managedMemoryBytes) {
         throw std::invalid_argument("Model 必须显式配置有效 memory_max_bytes/managed_memory_bytes/working_memory_bytes"
         );
     }
-    options.payloadDirectory = FLAGS_payload_directory;
-    options.listenEndpoint = FLAGS_listen_endpoint;
-    options.advertiseEndpoint = FLAGS_advertise_endpoint;
-    options.platformEndpoint = FLAGS_platform_endpoint;
-    options.instanceName = FLAGS_instance_name;
-    options.logFile = FLAGS_log_file;
-    if (FLAGS_max_running < -1) {
-        throw std::invalid_argument("max_running 仅支持 -1 继承包声明或正整数并发上限");
-    }
-    if (FLAGS_max_running >= 0) {
-        options.maxRunning = static_cast<std::size_t>(FLAGS_max_running);
+    options.endpoint = reader.GetOr<std::string>("endpoint", "");
+    options.platformEndpoint = reader.GetOr<std::string>("platform_endpoint", "");
+    options.instanceName = reader.GetOr<std::string>("instance_name", "");
+    options.logging = dcp::log::LoadLogConfig(reader);
+    dcp::plugin::ConfigurePluginPaths(options, "model");
+    if (reader.Contains("max_running")) {
+        const auto maxRunning = reader.Get<std::int64_t>("max_running");
+        if (maxRunning <= 0) {
+            throw std::invalid_argument("max_running 必须为正整数，省略时继承包声明");
+        }
+        options.maxRunning = static_cast<std::size_t>(maxRunning);
     }
     return options;
 }
@@ -127,12 +118,17 @@ int Run()
 {
     const auto selectedModes =
         static_cast<int>(FLAGS_inspect) + static_cast<int>(FLAGS_describe_config) + static_cast<int>(FLAGS_verify);
-    if (FLAGS_model_dir.empty() || FLAGS_plugin_db.empty() || selectedModes > 1) {
-        std::cerr << "必须指定 model_dir 和 schema 12 的 plugin_db，inspect、describe_config 与 verify 不能混用\n";
+    if (FLAGS_config.empty() || selectedModes > 1) {
+        std::cerr << "必须通过 config 指定实例 YAML，inspect、describe_config 与 verify 不能混用\n";
         return 1;
     }
-    const std::filesystem::path directory(FLAGS_model_dir);
-    const std::filesystem::path database(FLAGS_plugin_db);
+    const dcp::YamlReader reader(FLAGS_config);
+    const auto modelDirectory = reader.Get<std::string>("model_dir");
+    if (modelDirectory.empty()) {
+        throw std::invalid_argument("model_dir 必须指定实际模型包目录");
+    }
+    const std::filesystem::path directory(modelDirectory);
+    const std::filesystem::path database(dcp::plugin::kPluginDatabasePath);
     std::string error;
     if (FLAGS_inspect) {
         const auto package = ModelPackage::Read(directory, error);
@@ -148,7 +144,7 @@ int Run()
         std::cout << PackageDescription(*package, *identity).dump() << '\n';
         return 0;
     }
-    auto options = ReadProcessOptions();
+    auto options = ReadProcessOptions(reader);
     if (!FLAGS_describe_config) {
         dcp::memory::VerifyProcessMemoryBoundary(options.memoryMaxBytes);
     }
@@ -167,7 +163,7 @@ int Run()
                               {"plugin_id", contract.release.pluginId},
                               {"version", contract.release.version},
                               {"instance_name", configuration.instanceName},
-                              {"endpoint", options.advertiseEndpoint},
+                              {"endpoint", options.endpoint},
                               {"platform_endpoint", options.platformEndpoint},
                               {"log_file", options.logFile},
                               {"memory_max_bytes", options.memoryMaxBytes},

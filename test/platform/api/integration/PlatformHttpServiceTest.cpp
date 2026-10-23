@@ -325,8 +325,7 @@ protected:
         plugin::PluginProcessOptions pluginOptions;
         pluginOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
         pluginOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
-        pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-        pluginOptions.advertiseEndpoint = pluginOptions.listenEndpoint;
+        pluginOptions.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         pluginOptions.platformEndpoint = workerOptions.rpcEndpoint;
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
@@ -422,8 +421,7 @@ protected:
         plugin::PluginProcessOptions options;
         options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
         options.managedMemoryBytes = 1024ULL * 1024 * 1024;
-        options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-        options.advertiseEndpoint = options.listenEndpoint;
+        options.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.platformEndpoint = m_workerEndpoint;
         options.heartbeatInterval = 100ms;
         const auto version = definition.contract.release.version;

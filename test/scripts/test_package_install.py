@@ -621,16 +621,29 @@ class ModelImportContractTest(unittest.TestCase):
         self.verifier = mock.patch.object(resource_control, "verify_process").start()
         self.addCleanup(mock.patch.stopall)
 
+    def configuration(self, name):
+        return json.loads((self.prefix / "plugins/model/conf" / (name + ".yaml")).read_text())
+
+    def ports(self):
+        return {path.stem: int(json.loads(path.read_text())["endpoint"].rsplit(":", 1)[1])
+                for path in (self.prefix / "plugins/model/conf").glob("*.yaml")}
+
+    def describe(self, command, **kwargs):
+        if "--inspect" in command:
+            return json.dumps(self.description)
+        config = Path(next(value.removeprefix("--config=") for value in command if value.startswith("--config=")))
+        return json.dumps({**self.description, **json.loads(config.read_text())})
+
     def inspect(self):
-        return mock.patch.object(manager.subprocess, "check_output", return_value=json.dumps(self.description))
+        return mock.patch.object(manager.subprocess, "check_output", side_effect=self.describe)
 
     def assert_no_import(self, name):
         models = self.prefix / "plugins/model/models"
         self.assertFalse((models / name).exists())
         self.assertEqual(list(models.glob(".import-*")), [])
-        self.assertFalse((self.prefix / "plugins/model/conf").exists())
+        self.assertFalse((self.prefix / "plugins/model/conf" / (name + ".yaml")).exists())
 
-    def test_import_uses_native_database_match_without_yaml_or_manual_identity(self):
+    def test_import_uses_database_match_and_publishes_one_instance_configuration(self):
         before = self.database.read_bytes()
         original_connect = sqlite3.connect
         with self.inspect() as inspect, mock.patch.object(manager.sqlite3, "connect", wraps=original_connect) as connect:
@@ -638,9 +651,9 @@ class ModelImportContractTest(unittest.TestCase):
         self.assertEqual(result, self.description)
         command = inspect.call_args.args[0]
         self.assertEqual(command[:2], [str(self.prefix / "plugins/model/bin/dcp_plugin_model"), "--inspect"])
-        self.assertIn("--plugin_db=" + str(self.database), command)
-        self.assertTrue(any(argument.startswith("--model_dir=") for argument in command))
-        self.assertFalse(any(argument.startswith(("--config", "--plugin_id")) for argument in command))
+        self.assertFalse(any(argument.startswith(("--plugin_db", "--payload_directory", "--log_file")) for argument in command))
+        self.assertTrue(any(argument.startswith("--config=") for argument in command))
+        self.assertFalse(any(argument.startswith(("--model_dir", "--plugin_id")) for argument in command))
         self.assertEqual(connect.call_count, 1)
         self.assertIn("?mode=ro", connect.call_args.args[0])
         self.assertTrue(connect.call_args.kwargs["uri"])
@@ -648,11 +661,15 @@ class ModelImportContractTest(unittest.TestCase):
         self.assertEqual((destination / "model_info.json").read_bytes(), (self.source / "model_info.json").read_bytes())
         self.assertEqual((destination / "lib/model.so").read_bytes(), (self.source / "lib/model.so").read_bytes())
         self.assertEqual(self.database.read_bytes(), before)
-        self.assertFalse((self.prefix / "plugins/model/conf").exists())
+        configuration = self.configuration("bellhop")
+        self.assertEqual(configuration["model_dir"], "plugins/model/models/bellhop")
+        self.assertEqual(configuration["instance_name"], "bellhop")
+        for key, value in self.resources.items():
+            self.assertEqual(configuration[key], value)
+        self.assertGreaterEqual(self.ports()["bellhop"], 8740)
         state = manager.load_state(self.prefix)
-        self.assertEqual(state["model_resources"]["bellhop"], self.resources)
-        self.assertEqual(set(state["model_ports"]), {"bellhop"})
-        self.assertGreaterEqual(state["model_ports"]["bellhop"], 8740)
+        self.assertNotIn("model_resources", state)
+        self.assertNotIn("model_ports", state)
         self.assertEqual(state["enabled_instances"], [])
 
     def test_import_missing_resource_choices_does_not_load_or_publish_the_model(self):
@@ -662,12 +679,22 @@ class ModelImportContractTest(unittest.TestCase):
         self.verifier.assert_not_called()
         self.assert_no_import("unbounded")
 
+    def test_import_does_not_replace_an_existing_instance_configuration(self):
+        config = self.prefix / "plugins/model/conf/custom.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_bytes(b"existing configuration\n")
+        with self.inspect() as inspect, self.assertRaisesRegex(ValueError, "实例配置已经存在"):
+            manager.import_model(self.prefix, self.source, "custom", resources=self.resources)
+        inspect.assert_not_called()
+        self.assertEqual(config.read_bytes(), b"existing configuration\n")
+        self.assertFalse((self.prefix / "plugins/model/models/custom").exists())
+
     def test_multiple_model_imports_allocate_unique_stable_ports(self):
         with self.inspect():
             manager.import_model(self.prefix, self.source, "first", resources=self.resources)
-            first = manager.load_state(self.prefix)["model_ports"]["first"]
+            first = self.ports()["first"]
             manager.import_model(self.prefix, self.source, "second", resources=self.resources)
-        ports = manager.load_state(self.prefix)["model_ports"]
+        ports = self.ports()
         self.assertEqual(ports["first"], first)
         self.assertEqual(set(ports), {"first", "second"})
         self.assertEqual(len(set(ports.values())), 2)
@@ -685,13 +712,14 @@ class ModelImportContractTest(unittest.TestCase):
             self.assertIn("--describe_config", command)
             if "--config=" + str(platform_config) in command:
                 return json.dumps({"rpc_endpoint": "127.0.0.1:8740", "http_port": 8741})
-            self.assertIn("--config=" + str(acoustic_config), command)
-            return json.dumps({"listen_endpoint": "0.0.0.0:8742", "endpoint": "127.0.0.1:9876"})
+            if "--config=" + str(acoustic_config) in command:
+                return json.dumps({"endpoint": "127.0.0.1:8742"})
+            return self.describe(command, **kwargs)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
             manager.import_model(self.prefix, self.source, "first", resources=self.resources)
-            first = manager.load_state(self.prefix)["model_ports"]["first"]
+            first = self.ports()["first"]
             manager.import_model(self.prefix, self.source, "second", resources=self.resources)
-        ports = manager.load_state(self.prefix)["model_ports"]
+        ports = self.ports()
         self.assertEqual(ports["first"], first)
         self.assertEqual(len(set(ports.values())), 2)
         self.assertTrue(all(port >= 8743 for port in ports.values()))
@@ -706,7 +734,7 @@ class ModelImportContractTest(unittest.TestCase):
             return json.dumps({"rpc_endpoint": "127.0.0.1:8740", "http_port": 0})
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
             manager.import_model(self.prefix, self.source, "execution_model", resources=self.resources)
-        self.assertNotEqual(manager.load_state(self.prefix)["model_ports"]["execution_model"], 8740)
+        self.assertNotEqual(self.ports()["execution_model"], 8740)
 
     def test_listener_description_failure_does_not_publish_model_or_port_state(self):
         platform_config = self.prefix / "conf/platform.yaml"
@@ -727,20 +755,15 @@ class ModelImportContractTest(unittest.TestCase):
     def test_uninstall_and_reinstall_keep_existing_ports_without_reallocating(self):
         with self.inspect():
             manager.import_model(self.prefix, self.source, "kept", resources=self.resources)
-        before = manager.load_state(self.prefix)
+        before = (self.prefix / "plugins/model/conf/kept.yaml").read_bytes()
         manager.uninstall("model", self.prefix)
         manager.install(self.package("model", "v2"), self.prefix)
-        state = manager.load_state(self.prefix)
-        self.assertEqual(state["model_ports"], before["model_ports"])
-        with mock.patch.object(manager.subprocess, "check_output") as describe:
-            manager.assign_model_ports(self.prefix, state)
-        describe.assert_not_called()
-        self.assertEqual(state["model_ports"], before["model_ports"])
+        self.assertEqual((self.prefix / "plugins/model/conf/kept.yaml").read_bytes(), before)
 
     def test_duplicate_and_acoustic_instance_names_do_not_replace_existing_data(self):
         with self.inspect():
             manager.import_model(self.prefix, self.source, "existing", resources=self.resources)
-        state_before = (self.prefix / manager.STATE_FILE).read_bytes()
+        state_before = manager.load_state(self.prefix)
         metadata = self.prefix / "plugins/model/models/existing/model_info.json"
         before = metadata.read_bytes()
         with self.inspect() as inspect, self.assertRaisesRegex(ValueError, "目录已经存在"):
@@ -753,18 +776,22 @@ class ModelImportContractTest(unittest.TestCase):
         with self.inspect(), self.assertRaisesRegex(ValueError, "已有插件实例重名"):
             manager.import_model(self.prefix, self.source, "acoustic", resources=self.resources)
         self.assert_no_import("acoustic")
-        self.assertEqual((self.prefix / manager.STATE_FILE).read_bytes(), state_before)
+        self.assertEqual(manager.load_state(self.prefix), state_before)
         self.assertEqual(acoustic.read_text(), "instance_name: acoustic\n")
 
-    def test_state_write_failure_rolls_back_model_directory_and_preserves_database(self):
-        manager.save_state(self.prefix, manager.load_state(self.prefix))
-        state_before = (self.prefix / manager.STATE_FILE).read_bytes()
+    def test_configuration_publish_failure_rolls_back_package_and_preserves_database(self):
         database_before = self.database.read_bytes()
-        with self.inspect(), mock.patch.object(manager, "save_state", side_effect=OSError("注入状态写入失败")):
-            with self.assertRaisesRegex(OSError, "状态写入失败"):
+        original_replace = Path.replace
+
+        def replace(path, target):
+            if Path(target) == self.prefix / "plugins/model/conf/failed.yaml":
+                raise OSError("注入配置发布失败")
+            return original_replace(path, target)
+
+        with self.inspect(), mock.patch.object(Path, "replace", new=replace):
+            with self.assertRaisesRegex(OSError, "配置发布失败"):
                 manager.import_model(self.prefix, self.source, "failed", resources=self.resources)
         self.assert_no_import("failed")
-        self.assertEqual((self.prefix / manager.STATE_FILE).read_bytes(), state_before)
         self.assertEqual(self.database.read_bytes(), database_before)
 
     def test_native_inspection_failure_leaves_no_model_or_installation_state(self):
@@ -839,7 +866,7 @@ class FullBundleContractTest(unittest.TestCase):
             manifest = json.loads((source / "package.json").read_text())
             if component != "model":
                 if component == "platform":
-                    config_name, config = "conf/platform.yaml", ROOT / "config/platform.yaml"
+                    config_name, config = "conf/platform.yaml", ROOT / "config/platform/example.platform.yaml"
                 else:
                     config_name = f"plugins/{component}/conf/{template_name}"
                     config = ROOT / f"config/plugins/{component}/example.yaml"
@@ -847,7 +874,11 @@ class FullBundleContractTest(unittest.TestCase):
                         (source / f"plugins/{component}/conf/example.yaml").unlink()
                 path = source / config_name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(config, path)
+                if component == "platform":
+                    combined = config.read_text().split("\n---\n", 1)[0]
+                    path.write_text("platform:\n" + combined.split("\nplatform:\n", 1)[1] + "\n")
+                else:
+                    shutil.copy2(config, path)
                 manifest["files"] = [entry for entry in manifest["files"]
                                      if entry["path"] not in {config_name, f"plugins/{component}/conf/example.yaml"}]
                 manifest["files"].append({"path": config_name, "sha256": manager.hash_file(path), "mode": 0o644})
@@ -1073,7 +1104,7 @@ class FullBundleContractTest(unittest.TestCase):
                          (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
         self.assertIn("role: combined", (self.prefix / "conf/platform.yaml").read_text())
         self.assertFalse((self.prefix / "plugins/model/conf").exists())
-        self.assertEqual(state["model_ports"], {})
+        self.assertNotIn("model_ports", state)
 
     def test_first_install_accepts_legacy_plugin_template(self):
         self.install_bundle(self.bundle(template_name="plugin.yaml"))

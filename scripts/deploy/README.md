@@ -39,7 +39,11 @@ DCP 文件日志保留原有 spdlog 写入及轮转：Platform 默认 `logs/plat
 `plugins/<组件>/logs/<实例名>.log`。stdout/stderr 单独追加到顶层 `log/<进程>.console.log`，
 看门狗自身输出为 `log/watchdog.console.log`，manual 与 systemd 一致。console 捕获文件不使用
 spdlog 轮转；`logging.console` 默认 false，显式开启时 DCP 日志也会出现在 console 捕获文件中。
-保留 `conf/platform.yaml`、声学实例模板及初装、重装需要的 Schema/catalog SQL；角色变更由原生配置工具处理。
+保留 `conf/platform.yaml`、`conf/example.platform.yaml`、声学实例模板及初装、重装需要的 Schema/catalog SQL。
+统一示例使用 `---` 分隔 combined、control、execution 三段完整配置；选择一段复制到 `conf/platform.yaml` 后修改，
+不要直接使用示例文件启动。手动替换前停止当前节点；在线角色变更也可通过 `dcpctl role set` 处理。
+源码只维护 `config/platform/example.platform.yaml`，构建从第一段 combined 生成默认 `conf/platform.yaml`。
+通过 `dcpctl role set` 选角色时自动修改、校验同一份 `conf/platform.yaml` 并重启，不生成 control.yaml/execution.yaml。
 开发文档、HTTP 示例、外部原核维护源码与修改清单不进入运行包，仍可在源码仓库使用。
 安装包不交付 `share/licenses/`，源码与依赖缓存中的许可原文保留。安装后的卸载、启停和登记操作统一使用
 `dcpctl`，不另外交付 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 入口。
@@ -70,7 +74,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 运维实例名在安装根内全局唯一，不参与业务路由。
 源码 `config/plugins/acoustic/example.yaml` 和包内 `plugins/acoustic/conf/example.yaml` 仅为声学模板，
 不计入实例；声学实例文件使用 `acoustic.yaml` 等唯一名称。已有 `plugin.yaml` 仍按旧模板兼容处理。
-Model 不使用实例 YAML，已导入目录名就是运行实例名。
+Model 使用独立实例 YAML，已导入目录名就是运行实例名，导入时自动生成同名配置。
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
@@ -82,9 +86,9 @@ Model 组合身份来自目录中的 `function_type + id`，保留 `propogation`
 通过同一只读快照确认唯一权威 model_id 和 plugin_id；身份缺失或歧义均失败，不接收手工插件 ID。
 静态库只有 plugin 身份表，实际版本取包的 model_version，缺失时取 version；新包版本不需要修改 SQL 或数据库。
 外部名称只用于包到目录的唯一映射，运行路由仍使用规范 plugin_id 和 version。
-模型 import 保留原包内容与 model_info.json，在 `.dcp-installation.json` 的 model_ports 中记录固定端口，
-model_resources 中记录显式 H/M/W 额度，
-不写 plugin.db、不生成 YAML、不自动启用。动态库 ABI 检查交给 dcp_plugin_model。
+模型 import 保留原包内容与 model_info.json，生成 plugins/model/conf/<实例名>.yaml，
+在其中保存端口、地址和显式 H/M/W，不写 plugin.db 或安装状态副本，不自动启用。
+动态库 ABI 检查交给 dcp_plugin_model。
 
 预置 Model 身份保存在源码 `resources/db/plugin_catalog.sql`，部署只执行 Schema/catalog SQL。
 `PROPOGATION.json` 等仍为源码目录资料；开发时修改显式清单与资料后，生成并提交 SQL：
@@ -106,7 +110,7 @@ dcpctl plugin import ocean_model02 --source /path/to/original-package \
 dcpctl plugin enable ocean_model02
 ~~~
 
-Model 监听与发布地址为 `127.0.0.1:<model_ports 中的固定端口>`；缓存和日志分别位于
+Model 监听与发布地址为 `127.0.0.1:<实例 YAML 中的固定端口>`；缓存和日志分别位于
 `plugins/model/data/<导入名>/cache` 与 `plugins/model/logs/<导入名>.log`。
 每次启动从当前节点配置读取 Platform RPC 地址，部署状态不复制模型身份。
 状态另行显示组件安装、实例启用、实际运行和失败/重启额度。组件与实例未运行时不伪造在线发布。
@@ -221,8 +225,8 @@ ComponentInstallation 在原组件管理工具内拥有安装计划、数据库�
 组件提交成功后启动失败保留提交事实，不声称已恢复旧组件文件。临时运行意图与持久启用仍分别维护。
 
 ProcessRecord 由安装和进程控制工具共用。PID、Linux 启动时间和实际程序路径共同验证允许操作的进程。
-安装意图与 PID 记录在 `deployment_state.py` 中分别维护；model_ports 只保存固定部署端口，
-model_resources 保存 Model 的 H/M/W，cgroup_root 保存 manual 委派根，不把进程事实或模型身份写入安装意图。
+安装意图与 PID 记录在 deployment_state.py 中分别维护；cgroup_root 保存 manual 委派根，
+Model 的端口和 H/M/W 只保存于实例 YAML，不把进程事实、资源配置或模型身份复制到安装意图。
 看门狗持有子进程句柄并等待实际退出后回收记录，迟到退出不删除新代记录；旧记录仍存活时拒绝重复启动。
 离线组件维护仍须检查遗留受管进程，socket 不存在不能证明程序已经退出。
 打包检查 ELF 架构与相对 RPATH；包元数据的 RPC 版本直接取自公共执行 Proto 的带版本 package。
@@ -245,7 +249,7 @@ dcpctl role set combined --rpc-endpoint 127.0.0.1:8720 --http-port 8710
 不缓存完整包。卸载删除、清单和卸载意图属于同一可回滚事务，在线时先暂停对应重启并确认实际退出。
 首次文件提交后的启动失败返回非零，停止本次进程和自动重启，保留安装内容及诊断。
 资源合同须配套升级：旧 Platform YAML 在 platform.resources 补 memory_max_bytes/managed_memory_bytes；
-声学平坦 YAML 补同名字段。旧 Model 停止后在部署状态 model_resources.<实例名> 补三项额度，
+声学平坦 YAML 补同名字段。旧 Model 停止后准备实例 YAML 并补三项额度，
 manual 显式补 cgroup_root；不改模型包。安装器仍保留用户配置并提供 `.new`，不自动猜测 H/M/W。
 
 整套卸载使用 `dcpctl uninstall`；`dcpctl plugin uninstall acoustic/model` 仅卸载指定插件组件，保留整套管理能力。
@@ -320,26 +324,31 @@ python3 test/scripts/test_watchdog_systemd.py --build-image \
   --package build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz
 ~~~
 
-插件实例使用 `platform_endpoint` 连接节点。FastAcoustic 在代码中
+插件实例使用 `platform_endpoint` 连接本机 execution/combined 的 `platform.rpc_endpoint`，
+由部署配置约定插件归属，不新增同机接入校验。execution 的 `platform.control_endpoint` 指向控制机；
+插件不直接连接远端控制机。默认 combined 使用本机 8720；统一示例中 execution 使用 8721，
+插件连接地址须同步修改。跨机器时使用各 Platform 所在机器可达的网卡地址，插件仍连接本机 Platform，
+插件自身的监听/公布地址可保留回环地址。Model 的 platform_endpoint 由看门狗按本机 Platform 配置装配。
+FastAcoustic 在代码中
 固定公开 `calculate`，默认 max_running=8，在一个进程中共享 8 个求解线程，输入为已准备物理 JSON，不配置环境数据集。
-它的实例 YAML 显式配置 H/M、实例名、三个 endpoint、身份库、max_running、载荷/日志/快照路径，快照路径使用
-`snapshot_directory`；内部额度和期限由代码维护。
-公共路径相对安装根；快照目录按实例配置与启动工作目录解析，默认值见声学插件 README。
+它的实例 YAML 显式配置 H/M、实例名、endpoint、platform_endpoint 和 max_running；内部额度和期限由代码维护。
+身份库固定为安装根下 db/plugin.db，缓存、日志和快照按组件及实例名派生，不接受路径配置。
 
-Platform 实例 YAML 配置 platform.resources 下的 H/M、角色、地址、名称、HTTP 端口、数据/日志路径及插件 endpoint 主机允许列表。
+Platform 实例 YAML 配置 platform.resources 下的 H/M、角色、地址、HTTP 端口及插件 endpoint 主机允许列表。
+Platform 缓存、结果、投影和日志路径固定，describe_config 仍输出实际投影路径供看门狗使用。
 全部注册操作共用根与子调用规则，同插件与跨插件调用无需依赖授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
-由代码维护，不提供部署配置覆盖。Model 原生入口使用 `--model_dir`、`--plugin_db` 匹配模型身份，
+由代码维护，不提供部署配置覆盖。Model 原生入口使用 --config 读取实例 YAML，其中 model_dir 选择包并从固定身份库匹配模型身份，
 `--inspect` 仅输出包与静态身份元数据，`--describe_config` 校验并输出启动资源与实际并发描述，
-`--verify` 加载库检查 ABI；没有实例 YAML config 或手工 plugin_id 入口。
-正常启动由看门狗传入 endpoint、instance_name、payload_directory、log_file；开发启动器和容器入口透传同一组参数。
-Model 另传 --memory_max_bytes、--managed_memory_bytes、--working_memory_bytes。所有实例要求 0<M<H；
+`--verify` 加载库检查 ABI；不接受手工 plugin_id。
+正常启动由看门狗传入 --config；开发启动器和容器入口同样接收实例 YAML。
+Model 的 YAML 包含 memory_max_bytes、managed_memory_bytes、working_memory_bytes。所有实例要求 0<M<H；
 W 只计工作区，输入与结果峰值另计；预算必须能兑现至少一个声明支持的任务。M 的统计不等于 RSS。
 模板显式选择 Platform H=2 GiB/M=1 GiB、声学 H=4 GiB/M=3 GiB，导入示例选择 Model H=2 GiB/M=1 GiB/W=256 MiB；
 这些是部署 profile 中明确填写的值，运行代码不为缺失配置补默认额度。
 原生 verify/run 入口也核对内核实际边界，不能通过裸启动绕过；源码 run.sh 与容器入口复用 resource_control.py，
 需要 DCP_CGROUP_ROOT 提供可写委派根。前台启动器统一调用原生 --describe_config 获取资源描述，不解析 native flags。
 inspect 不读取部署额度；describe 要求显式有效 H/M/W，但不加载算法或要求当前进程位于执行 cgroup。
-Model 的 H/M/W 只持久化在安装状态的 model_resources，不混入包描述、model_info.json 或每任务请求。
+Model 的 H/M/W 只持久化在实例 YAML，不混入安装状态、包描述、model_info.json 或每任务请求。
 原生环境并发上限 `max_running` 不得超过模型包发布合同；输入、结果与排队容量仍来自模型包。
 
 

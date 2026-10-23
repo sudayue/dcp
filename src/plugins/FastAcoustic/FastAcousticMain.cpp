@@ -25,18 +25,12 @@ DEFINE_bool(verify, false, "核验插件静态身份后退出，版本来自编�
 namespace {
 namespace acoustic = dcp::fast_acoustic_plugin;
 
-acoustic::Configuration ReadConfiguration(
-    const dcp::plugin::PluginProcessOptions& options, const dcp::YamlReader& reader
-)
+acoustic::Configuration ReadConfiguration(const dcp::plugin::PluginProcessOptions& options)
 {
     acoustic::Configuration result;
-    result.snapshotDirectory = "plugins/acoustic/data/acoustic/input_snapshots";
+    result.snapshotDirectory = options.payloadDirectory.parent_path() / "input_snapshots";
     if (!options.enabledOperations.empty()) {
         throw std::invalid_argument("FastAcoustic 的操作和输入/结果额度固定在代码，不接受实例覆盖");
-    }
-    result.snapshotDirectory = reader.GetOr<std::string>("snapshot_directory", result.snapshotDirectory.string());
-    if (result.snapshotDirectory.empty()) {
-        throw std::invalid_argument("snapshot_directory 必须为非空的实例独占目录");
     }
     return result;
 }
@@ -115,11 +109,7 @@ int Run()
     if (maxRunning == 0 || maxRunning > publication.PublishedLimits().maxActiveExecutions) {
         throw std::invalid_argument("max_running 必须在 1 至 8 范围内");
     }
-    const auto pluginDb = reader.Get<std::string>("plugin_db");
-    if (pluginDb.empty()) {
-        throw std::invalid_argument("必须指定 Schema 12 的 plugin_db");
-    }
-    const std::filesystem::path databasePath(pluginDb);
+    const std::filesystem::path databasePath(dcp::plugin::kPluginDatabasePath);
     std::string error;
     if (FLAGS_verify) {
         dcp::plugin::PluginProcessOptions resources;
@@ -145,10 +135,9 @@ int Run()
             << '\n';
         return 0;
     }
-    auto options = dcp::plugin::ReadPluginProcessOptions(
-        reader, "plugins/acoustic/data/cache", "plugins/acoustic/logs/acoustic.log"
-    );
-    auto configuration = ReadConfiguration(options, reader);
+    auto options = dcp::plugin::ReadPluginProcessOptions(reader);
+    dcp::plugin::ConfigurePluginPaths(options, "acoustic");
+    auto configuration = ReadConfiguration(options);
     options.workingMemoryBytes = 256 * 1024 * 1024;
     options.workingMemoryIncludesInputAndResult = true;
     options.maxRunning = maxRunning;
@@ -161,8 +150,7 @@ int Run()
                                     {"managed_memory_bytes", options.managedMemoryBytes},
                                     {"max_running", setup.execution.maxActiveExecutions},
                                     {"plugin_id", contract.release.pluginId},
-                                    {"endpoint", options.advertiseEndpoint},
-                                    {"listen_endpoint", options.listenEndpoint},
+                                    {"endpoint", options.endpoint},
                                     {"platform_endpoint", options.platformEndpoint},
                                     {"enabled_operations", {contract.operations.front().name}},
                                     {"shutdown_timeout", options.shutdownTimeout.count()},

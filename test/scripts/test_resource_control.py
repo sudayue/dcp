@@ -75,13 +75,13 @@ class ResourceConfigurationTest(unittest.TestCase):
             resources.prepare_watchdog_root({})
 
     def test_readonly_native_inspection_does_not_require_execution_delegation(self):
-        command = ["native-model", "--inspect", "--model_dir=package"]
+        command = ["native-model", "--inspect", "--config=model.yaml"]
         with mock.patch.object(os, "execvpe", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
             resources.run_configured(command)
         execute.assert_called_once_with(command[0], command, os.environ)
 
     def test_foreground_uses_native_startup_description_without_parsing_model_flags(self):
-        command = ["native-model", "--model_dir=package", "--working_memory_bytes=caller-value"]
+        command = ["native-model", "--config=model.yaml"]
         description = dict(kLimits, adapter="model", working_memory_bytes=0)
         with mock.patch.object(resources.subprocess, "check_output", return_value=json.dumps(description)) as describe, \
              mock.patch.object(resources, "ResourceController") as controller, \
@@ -91,7 +91,7 @@ class ResourceConfigurationTest(unittest.TestCase):
         controller.assert_not_called()
 
     def test_readonly_startup_description_also_bypasses_execution_delegation(self):
-        command = ["native-model", "--describe_config", "--model_dir=package"]
+        command = ["native-model", "--describe_config", "--config=model.yaml"]
         with mock.patch.object(os, "execvpe", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
             resources.run_configured(command)
         execute.assert_called_once_with(command[0], command, os.environ)

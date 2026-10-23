@@ -110,7 +110,7 @@ class ModelProcess
 public:
     ~ModelProcess() { Stop(); }
 
-    bool Start(std::vector<std::string> arguments)
+    bool Start(std::vector<std::string> arguments, const std::filesystem::path& workingDirectory)
     {
         if (m_processId > 0 || arguments.empty()) {
             return false;
@@ -121,7 +121,15 @@ public:
             argv.push_back(argument.data());
         }
         argv.push_back(nullptr);
-        return posix_spawn(&m_processId, argv.front(), nullptr, nullptr, argv.data(), environ) == 0;
+        posix_spawn_file_actions_t actions;
+        if (posix_spawn_file_actions_init(&actions) != 0) {
+            return false;
+        }
+        const auto changed = posix_spawn_file_actions_addchdir_np(&actions, workingDirectory.c_str());
+        const auto started =
+            changed == 0 && posix_spawn(&m_processId, argv.front(), &actions, nullptr, argv.data(), environ) == 0;
+        posix_spawn_file_actions_destroy(&actions);
+        return started;
     }
 
     std::optional<int> Wait(std::chrono::milliseconds timeout)
@@ -439,7 +447,8 @@ protected:
         }
         m_root = std::filesystem::temp_directory_path() / ("dcp-model-v13-" + GenerateUuidV4());
         m_package = m_root / "model";
-        m_database = m_root / "plugin.db";
+        m_database = m_root / "db/plugin.db";
+        std::filesystem::create_directories(m_database.parent_path());
         std::filesystem::create_directories(m_package / "lib");
         std::filesystem::copy_file(DCP_TEST_ALGO_SO_PATH, m_package / "lib/libtest_algo.so");
         const auto port = test::AllocateAvailablePort();
@@ -504,34 +513,28 @@ protected:
     }
 
     void Start(
-        const std::vector<std::string>& extra = {}, std::function<std::optional<std::string>()> observeInstance = {}
+        const std::string& platformEndpoint = {}, std::function<std::optional<std::string>()> observeInstance = {}
     )
     {
-        std::vector<std::string> arguments{
-            DCP_MODEL_PATH,
-            "--model_dir=" + m_package.string(),
-            "--plugin_db=" + m_database.string(),
-            "--memory_max_bytes=1073741824",
-            "--managed_memory_bytes=805306368",
-            "--working_memory_bytes=67108864",
-            "--listen_endpoint=" + m_endpoint,
-            "--advertise_endpoint=" + m_endpoint,
-            "--log_file=" + (m_root / "model.log").string()
-        };
-        const bool hasPlatform = std::any_of(extra.begin(), extra.end(), [](const std::string& option) {
-            return option.rfind("--platform_endpoint=", 0) == 0;
-        });
-        if (!hasPlatform) {
+        nlohmann::json configuration{{"model_dir", m_package.string()},
+                                     {"memory_max_bytes", 1073741824},
+                                     {"managed_memory_bytes", 805306368},
+                                     {"working_memory_bytes", 67108864},
+                                     {"endpoint", m_endpoint},
+                                     {"platform_endpoint", platformEndpoint}};
+        if (platformEndpoint.empty()) {
             if (!m_ownedWorker) {
                 m_ownedWorker = std::make_unique<ModelWorker>(m_invocationTimeout);
                 ASSERT_TRUE(m_ownedWorker->Start());
             }
-            arguments.push_back("--platform_endpoint=" + m_ownedWorker->Endpoint());
+            configuration["platform_endpoint"] = m_ownedWorker->Endpoint();
             observeInstance = [this] { return m_ownedWorker->PluginInstance(m_endpoint); };
         }
-        arguments.insert(arguments.end(), extra.begin(), extra.end());
+        const auto configPath = m_root / "model.yaml";
+        std::ofstream(configPath) << configuration;
+        std::vector<std::string> arguments{DCP_MODEL_PATH, "--config=" + configPath.string()};
         ASSERT_TRUE(observeInstance);
-        ASSERT_TRUE(m_process.Start(std::move(arguments)));
+        ASSERT_TRUE(m_process.Start(std::move(arguments), m_root));
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         std::string startupDiagnostic;
         m_instanceId.clear();
@@ -586,7 +589,7 @@ protected:
         workerOptions.registration.heartbeatInterval = std::chrono::milliseconds(20);
         PlatformApp worker(workerOptions);
         ASSERT_TRUE(worker.Start());
-        ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + workerOptions.rpcEndpoint}, [&] {
+        ASSERT_NO_FATAL_FAILURE(Start(workerOptions.rpcEndpoint, [&] {
             return ProjectedPluginInstance(masterOptions.projection.dbPath, m_endpoint);
         }));
         dcp::test::HttpClient client("127.0.0.1", masterOptions.httpPort);
@@ -807,9 +810,7 @@ TEST_F(ModelProcessTest, FormalStringRefModelRegistersAndExecutesThroughRealWork
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestStringRef", "string_ref"));
     ModelWorker worker;
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + worker.Endpoint()}, [&] {
-        return worker.PluginInstance(m_endpoint);
-    }));
+    ASSERT_NO_FATAL_FAILURE(Start(worker.Endpoint(), [&] { return worker.PluginInstance(m_endpoint); }));
     ASSERT_TRUE(worker.WaitForPlugin());
     const auto outcome = worker.Execute(Invocation(R"({"value":9})"));
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
@@ -826,9 +827,7 @@ TEST_F(ModelProcessTest, FormalCstrModelRetainsExternalDiagnosticAcrossWorkerHop
     ASSERT_NO_FATAL_FAILURE(Register("SolveErrorCstr", "cstr"));
     ModelWorker worker;
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + worker.Endpoint()}, [&] {
-        return worker.PluginInstance(m_endpoint);
-    }));
+    ASSERT_NO_FATAL_FAILURE(Start(worker.Endpoint(), [&] { return worker.PluginInstance(m_endpoint); }));
     ASSERT_TRUE(worker.WaitForPlugin());
     const auto outcome = worker.Execute(Invocation("{}"));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
@@ -853,9 +852,7 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     options.registration.heartbeatInterval = std::chrono::milliseconds(20);
     PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + options.rpcEndpoint}, [&] {
-        return master.PluginInstance(m_endpoint);
-    }));
+    ASSERT_NO_FATAL_FAILURE(Start(options.rpcEndpoint, [&] { return master.PluginInstance(m_endpoint); }));
     ASSERT_TRUE(master.WaitForPlugin());
     master.CloseProjection();
     const auto outcome = master.Execute(Invocation(R"({"value":23})"));
@@ -887,9 +884,7 @@ TEST_F(ModelProcessTest, ExternalErrorAndDiagnosticSurviveBothRpcHops)
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + options.rpcEndpoint}, [&] {
-        return master.PluginInstance(m_endpoint);
-    }));
+    ASSERT_NO_FATAL_FAILURE(Start(options.rpcEndpoint, [&] { return master.PluginInstance(m_endpoint); }));
     ASSERT_TRUE(master.WaitForPlugin());
     const auto outcome = master.Execute(Invocation("{}"));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
@@ -913,9 +908,7 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + options.rpcEndpoint}, [&] {
-        return master.PluginInstance(m_endpoint);
-    }));
+    ASSERT_NO_FATAL_FAILURE(Start(options.rpcEndpoint, [&] { return master.PluginInstance(m_endpoint); }));
     ASSERT_TRUE(master.WaitForPlugin());
     auto invocation = Invocation(R"({"sleep_ms":250})");
     invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);

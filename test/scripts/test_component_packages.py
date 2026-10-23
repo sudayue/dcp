@@ -113,6 +113,18 @@ def check_acoustic_result(consumer, base, temporary, label):
     return body
 
 
+def check_platform_examples(program, example, temporary):
+    """包内三个角色段可单独复制，并由正式配置读取器接纳。"""
+    documents = example.read_text().split("\n---\n")
+    assert len(documents) == 3
+    for role, document in zip(("combined", "control", "execution"), documents):
+        config = temporary / ("example-platform-" + role + ".yaml")
+        config.write_text(document)
+        description = json.loads(execute([program, "--describe_config", "--config=" + str(config)], cwd=temporary))
+        assert description["role"] == role, description
+    print("Platform 统一示例验收通过：combined/control/execution 三段均由正式程序校验")
+
+
 def process_alive(record):
     try:
         data = Path(f"/proc/{int(record['pid'])}/stat").read_text()
@@ -225,6 +237,12 @@ def run(args, temporary):
     platform_manifest = packages["platform"]
     installed_paths = set(platform_manifest["files"])
     assert "bin/dcp_platform" in installed_paths
+    assert {"conf/platform.yaml", "conf/example.platform.yaml"} <= installed_paths
+    example_platform = package / "conf/example.platform.yaml"
+    assert example_platform.read_bytes() == (ROOT / "config/platform/example.platform.yaml").read_bytes()
+    combined = example_platform.read_text().split("\n---\n", 1)[0]
+    assert (package / "conf/platform.yaml").read_text() == "platform:\n" + combined.split("\nplatform:\n", 1)[1] + "\n"
+    check_platform_examples(package / "bin/dcp_platform", example_platform, temporary)
     assert {name for name in installed_paths if name.startswith("tools/") and name.endswith(".py")} == {
         "tools/component_manager.py", "tools/deployment_state.py", "tools/plugin_registry.py",
         "tools/process_control.py", "tools/watchdog.py", "tools/resource_control.py"}
@@ -313,6 +331,7 @@ def run(args, temporary):
         # 安装直接运行正式默认配置，不预写安装状态或跳过看门狗启动。
         execute(["bash", package / "install.sh", "--prefix", prefix.parent, "--command-dir", command_dir,
                  "--service-manager", "manual"], timeout=150)
+        assert (prefix / "conf/example.platform.yaml").read_bytes() == example_platform.read_bytes()
         for name in ("result", "data/cache", "plugins/acoustic/data/acoustic/cache"):
             assert (prefix / name).is_dir(), name
         assert (prefix / "log/watchdog.console.log").is_file()
@@ -424,8 +443,9 @@ def run(args, temporary):
         assert database.read_bytes() == database_before
         model_config = prefix / "plugins/model/models/model_node/model_info.json"
         assert json.loads(model_config.read_text()) == original
-        assert not (prefix / "plugins/model/conf/model_node.yaml").exists()
-        assigned_port = json.loads(state_path.read_text())["model_ports"]["model_node"]
+        model_instance = prefix / "plugins/model/conf/model_node.yaml"
+        assert model_instance.is_file()
+        assigned_port = int(json.loads(model_instance.read_text())["endpoint"].rsplit(":", 1)[1])
         assert 1024 <= assigned_port <= 65535
         assert json_command(ctl, "plugin", "verify", "model_node", "--format=json") == {"completed": True}
         execute([ctl, "plugin", "enable", "model_node"], timeout=90)
@@ -470,7 +490,9 @@ def run(args, temporary):
         execute([ctl, "role", "set", "combined", "--rpc-endpoint", f"127.0.0.1:{worker}"], timeout=150)
         execute([ctl, "plugin", "install", "model", "--source", package], timeout=90)
         assert child_status(ctl, "model_node")["phase"] == "ready"
-        assert json.loads(state_path.read_text())["model_ports"]["model_node"] == assigned_port
+        described_model = json.loads(execute([prefix / "plugins/model/bin/dcp_plugin_model", "--describe_config",
+            "--config=" + str(model_instance)], cwd=prefix, timeout=10))
+        assert int(described_model["endpoint"].rsplit(":", 1)[1]) == assigned_port
         check_model_result(base)
         execute([ctl, "restart", "all"], timeout=150)
         execute([ctl, "role", "set", "control"], timeout=150)
@@ -489,8 +511,8 @@ def run(args, temporary):
         database_before_second_import = database.read_bytes()
         json_command(ctl, "plugin", "import", "model_node02", "--source", external, "--format=json", *model_resources)
         assert database.read_bytes() == database_before_second_import
-        model_ports = json.loads(state_path.read_text())["model_ports"]
-        assert model_ports["model_node02"] != model_ports["model_node"]
+        second_instance = prefix / "plugins/model/conf/model_node02.yaml"
+        assert json.loads(second_instance.read_text())["endpoint"] != described_model["endpoint"]
         execute([ctl, "plugin", "enable", "model_node02"], timeout=90)
         def both_versions_registered():
             code, _, body = request(base + "/api/dcp/v4/plugins")

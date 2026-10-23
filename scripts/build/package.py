@@ -81,7 +81,7 @@ def prepare_component(component, build, stage, metadata):
     manifest = {"format_version": 1, "component": component, "build": metadata, "files": []}
     if component in {"acoustic", "model"}:
         manifest["plugin_executable"] = f"plugins/{component}/bin/dcp_plugin_{component}"
-    if component == "acoustic":
+    if component in {"acoustic", "model"}:
         manifest["config_root"] = f"plugins/{component}/conf"
     if component == "acoustic":
         result = subprocess.run([str(stage / manifest["plugin_executable"]), "--inspect"],

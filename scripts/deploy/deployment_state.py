@@ -34,15 +34,6 @@ def _validate_installation_state(state):
     if cgroup_root is not None and (not isinstance(cgroup_root, str) or not Path(cgroup_root).is_absolute()
         or ".." in Path(cgroup_root).parts or any(value in cgroup_root for value in ("\n", "\r", "\x00"))):
         raise ValueError("安装状态 cgroup_root 必须为委派目录的绝对路径")
-    model_resources = state.get("model_resources", {})
-    if not isinstance(model_resources, dict):
-        raise ValueError("安装状态 model_resources 必须为实例额度对象")
-    from resource_control import validate_memory_limits
-    for name, resources in model_resources.items():
-        instance_name(name)
-        if not isinstance(resources, dict):
-            raise ValueError("Model 实例额度必须为对象")
-        validate_memory_limits(resources, model=True)
     enabled = state.get("enabled_instances")
     if not isinstance(enabled, list) or any(not isinstance(name, str)
         or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) is None for name in enabled) \
@@ -52,15 +43,6 @@ def _validate_installation_state(state):
     if not isinstance(removed, list) or any(not isinstance(name, str) or name not in COMPONENTS for name in removed) \
         or len(set(removed)) != len(removed):
         raise ValueError("安装状态的卸载组件清单非法")
-    model_ports = state.get("model_ports", {})
-    if not isinstance(model_ports, dict):
-        raise ValueError("安装状态的模型端口记录必须为对象")
-    for name, port in model_ports.items():
-        instance_name(name)
-        if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
-            raise ValueError("安装状态的模型端口必须在 1024 至 65535 范围内")
-    if len(set(model_ports.values())) != len(model_ports):
-        raise ValueError("安装状态的模型端口不能重复")
     entry = state.get("command_entry")
     if entry is not None and (not isinstance(entry, str) or not Path(entry).is_absolute()
         or Path(entry).name != "dcpctl" or ".." in Path(entry).parts
@@ -74,15 +56,13 @@ def load_state(prefix):
         raise ValueError("安装状态不能是符号链接")
     if not path.exists():
         return {"bundle_id": None, "bundle_components": {}, "service_manager": "manual",
-                "enabled_instances": [], "removed_components": [], "model_ports": {}, "model_resources": {}}
+                "enabled_instances": [], "removed_components": []}
     if not path.is_file() or path.stat().st_size > 1024 * 1024:
         raise ValueError("安装状态不是有界普通文件")
     state = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(state, dict):
         raise ValueError("安装状态必须是对象")
     _validate_installation_state(state)
-    state.setdefault("model_ports", {})
-    state.setdefault("model_resources", {})
     return state
 
 

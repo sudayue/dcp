@@ -123,8 +123,7 @@ protected:
         plugin::PluginProcessOptions pluginOptions;
         pluginOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
         pluginOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
-        pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-        pluginOptions.advertiseEndpoint = pluginOptions.listenEndpoint;
+        pluginOptions.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         pluginOptions.platformEndpoint = executionEndpoint;
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
@@ -192,8 +191,7 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     plugin::PluginProcessOptions process;
     process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
     process.managedMemoryBytes = 1024ULL * 1024 * 1024;
-    process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-    process.advertiseEndpoint = process.listenEndpoint;
+    process.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.platformEndpoint = options.rpcEndpoint;
     process.heartbeatInterval = 100ms;
     process.executionTimeout = 0ms;
@@ -271,8 +269,7 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     plugin::PluginProcessOptions process;
     process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
     process.managedMemoryBytes = 1024ULL * 1024 * 1024;
-    process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-    process.advertiseEndpoint = process.listenEndpoint;
+    process.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.platformEndpoint = executionOptions.rpcEndpoint;
     process.heartbeatInterval = 100ms;
     process.executionTimeout = 0ms;

@@ -7,7 +7,7 @@ services:
     environment:
       DCP_CGROUP_ROOT: ${DCP_PLATFORM_CGROUP_ROOT:?请指定平台独占的 cgroup v2 委派目录}
     volumes:
-      - ../config/platform.yaml:/opt/dcp/conf/platform.yaml:ro
+      - ${DCP_PLATFORM_CONFIG:?请指定从示例选段保存的 platform.yaml}:/opt/dcp/conf/platform.yaml:ro
       - dcp-state:/opt/dcp/data
       - dcp-logs:/opt/dcp/logs
       - type: bind

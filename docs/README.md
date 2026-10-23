@@ -31,7 +31,7 @@ Platform按配置选择combined/control/execution，算法独立进程显式登�
 
 ~~~bash
 ./scripts/build.sh debug
-./build/debug/bin/dcp_platform --config=config/platform.yaml
+./build/debug/bin/dcp_platform --config=build/debug/generated/config/platform.yaml
 curl http://127.0.0.1:8710/api/dcp/v4/plugins
 ~~~
 

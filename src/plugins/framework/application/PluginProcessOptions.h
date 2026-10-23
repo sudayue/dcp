@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "contracts/PluginRegistration.h"
@@ -33,8 +34,7 @@ struct PluginProcessOptions
     std::size_t workingMemoryBytes = 0;
     bool workingMemoryIncludesInputAndResult = false;
     std::shared_ptr<memory::MemoryBudget> memoryBudget;
-    std::string listenEndpoint;
-    std::string advertiseEndpoint;
+    std::string endpoint;  ///< 同时用于 RPC 监听及向本机 Platform 登记，必须是可访问的固定地址。
     std::string platformEndpoint;
     std::string instanceName;
     log::LogConfig logging;
@@ -64,21 +64,23 @@ struct PluginProcessOptions
     std::optional<std::size_t> maxResultSize;  ///< 单次结果容量上限，单位字节。
 };
 
-/** @brief 读取实例 YAML 的进程 H/M、身份、地址、目录与操作选择。
+/** @brief 读取实例 YAML 的进程 H/M、身份、地址与操作选择。
  * @param reader 实例配置。
- * @param defaultPayloadDirectory 具体插件提供的默认临时载荷缓存目录，显式 YAML 路径优先。
- * @param defaultLogFile 具体插件提供的默认日志路径，显式 YAML 路径优先。
  * @throws std::invalid_argument 显式操作选择为空或 YAML 实例名为空。
  * @throws std::runtime_error 必需字段缺失或字段类型错误。
- * @note 机器并发由 Model 的原生 CLI 装配，不从 YAML 读取。
- * 心跳、期限、RPC 线程和会话、输入、结果、缓存、排队额度不能通过 YAML 覆盖。
+ * @note max_running 由具体进程从同一份 YAML 快照读取，公共读取器不定义并发策略。
+ * 心跳、期限、RPC 线程和会话、输入、结果、缓存、排队额度及运行路径不能通过 YAML 覆盖。
  * 其他字段不读取；具体进程自行读取专属部署参数，最终配置由 PluginHostApp 接纳时校验。
  * 独立描述或检查命令在完成覆盖后自行调用 ValidatePluginProcessOptions。
  */
-PluginProcessOptions ReadPluginProcessOptions(
-    const YamlReader& reader, const std::filesystem::path& defaultPayloadDirectory = "data/cache",
-    const std::string& defaultLogFile = {}
-);
+PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader);
+
+/** @brief 按程序组件和实例名固定缓存、日志路径，均相对安装根工作目录。
+ * @param options 启动参数；空实例名使用组件名作为目录名，不改写展示身份。
+ * @param component 程序确定的组件目录名。
+ * @throws std::invalid_argument 实例名不是安全的单段目录名。
+ */
+void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component);
 
 /** @brief 校验独立标量和固定端点；与发布容量的关系由宿主装配时验证。 */
 void ValidatePluginProcessOptions(const PluginProcessOptions& options);

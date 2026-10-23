@@ -96,14 +96,18 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         metadata.parent.mkdir(parents=True)
         metadata.write_text('{"function_type":"PROPOGATION","name":"ram"}')
         original = metadata.read_bytes()
+        configuration = self.prefix / "plugins/model/conf/ram_01.yaml"
+        configuration.parent.mkdir(parents=True)
+        configuration.write_text("instance_name: ram_01\nplatform_endpoint: 127.0.0.1:8720\n")
         with mock.patch.object(deployment, "platform_description", return_value={"rpc_endpoint": "127.0.0.1:8720"}), \
-             mock.patch.object(deployment, "configured_instances", return_value={"ram_01": ("model", metadata)}), \
+             mock.patch.object(deployment, "configured_instances", return_value={"ram_01": ("model", configuration)}), \
              mock.patch.object(deployment.subprocess, "run"), \
              mock.patch.object(deployment.subprocess, "check_output", side_effect=[
-                 b"new configuration\n", '{"rpc_endpoint":"127.0.0.1:8820"}']) as native:
+                 b"new configuration\n", '{"rpc_endpoint":"127.0.0.1:8820"}',
+                 b"instance_name: ram_01\nplatform_endpoint: 127.0.0.1:8820\n"]) as native:
             change = deployment.prepare_role_change(self.prefix, {"role": "combined", "rpc_endpoint": "127.0.0.1:8820"})
-        self.assertEqual(set(change.replacements), {self.config})
-        self.assertEqual(native.call_count, 2)
+        self.assertEqual(set(change.replacements), {self.config, configuration})
+        self.assertEqual(native.call_count, 3)
         self.assertEqual(metadata.read_bytes(), original)
 
     async def test_import_dispatch_does_not_accept_or_forward_manual_identity(self):
@@ -125,14 +129,13 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
                 await deployment.handle_operation(self.supervisor(), "plugin_import", arguments)
             importer.assert_not_called()
 
-    async def test_model_verify_reuses_native_target_without_yaml(self):
+    async def test_model_verify_reuses_the_yaml_target(self):
         program = self.prefix / "plugins/model/bin/dcp_plugin_model"
-        metadata = self.prefix / "plugins/model/models/ram_01/model_info.json"
-        command = [str(program), "--model_dir=" + str(metadata.parent),
-                   "--plugin_db=" + str(self.prefix / "db/plugin.db"), "--instance_name=ram_01"]
+        configuration = self.prefix / "plugins/model/conf/ram_01.yaml"
+        command = [str(program), "--config=" + str(configuration)]
         selected = deployment.ProcessTarget(program=program, command=command,
                                             record_path=self.prefix / "run/plugin-ram_01.pid",
-                                            config_path=metadata, description={"instance_name": "ram_01"})
+                                            config_path=configuration, description={"instance_name": "ram_01"})
         with mock.patch.object(deployment, "target", return_value=selected) as resolver, \
              mock.patch.object(deployment, "verify_process") as verify, \
              mock.patch.object(deployment, "ensure_offline"):
@@ -304,7 +307,6 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
             if expected is None:
                 current = load_state(self.prefix)
                 current["enabled_instances"].append("other_model")
-                current["model_ports"]["other_model"] = 8741
                 current["service_manager"] = "systemd"
                 save_state(self.prefix, current)
                 expected = {**current, "enabled_instances": ["acoustic", "other_model"]}

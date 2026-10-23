@@ -76,27 +76,30 @@ FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参
 写入先生成临时文件，完成后原子发布；文件名使用请求 ID 的 SHA-256、单调时间及序号。
 队列额度包含排队和正在写入的正文、ID 与记录开销。额度不足或 IO 异常只告警，不改变求解结果。
 
-快照目录必须由一个插件进程独占，默认 `plugins/acoustic/data/acoustic/input_snapshots`，不追加 UUID 或摘要后缀。
-`snapshot_directory` 按启动工作目录解析。每次写入前清理过期快照，
+快照目录必须由一个插件进程独占，固定为 `plugins/acoustic/data/<实例名>/input_snapshots`，不追加 UUID 或摘要后缀。
+路径相对安装根工作目录，不接受 YAML 覆盖。每次写入前清理过期快照，
 空闲时每分钟检查，并按最旧文件淘汰以满足磁盘上限；只处理本写入器命名的普通文件。
 代码固定队列 64 MiB、磁盘 1 GiB、保留 1 小时。
-安装模板显式使用 `plugins/acoustic/data/acoustic/input_snapshots`，载荷临时缓存位于同实例的
+安装模板实例名为 acoustic，其快照位于 `plugins/acoustic/data/acoustic/input_snapshots`，载荷临时缓存位于同实例的
 `cache/`。快照是复现用的原始输入副本；计算不从快照目录取输入。DCP 滚动日志写入
 `plugins/acoustic/logs/acoustic.log`，stdout/stderr 单独由看门狗捕获到顶层 `log/`。
 停机丢弃尚未开始的快照，等待正在执行的 IO。
 
-实例 YAML 的部署字段为 `instance_name`、`plugin_db`、三个 endpoint、`max_running`（默认 8，允许 1–8）、
-`payload_directory`、`log_file`、`snapshot_directory` 与 `logging.level/console`。单操作、执行/停止期限、
+实例 YAML 的部署字段为 H/M、`instance_name`、`endpoint`、`platform_endpoint`、`max_running`（默认 8，允许 1–8）
+与 `logging.level/console`。单操作、执行/停止期限、
 工作与传输额度、快照开关/队列/磁盘/保留期都由代码定义，不提供客户覆盖。
 实例仍须满足固定操作合同，不支持 `enabled_operations` 覆盖。
-其他字段不读取；部署应删除旧策略字段，并将原 `snapshot.directory` 迁移到 `snapshot_directory`。
+身份库固定为安装根下 `db/plugin.db`；缓存、日志和快照路径由组件及实例名派生。
+其他字段不读取；部署应删除旧策略和路径字段。
 物理请求不配置线程数；旧 `NumThreads` 和部署 `solver_threads` 兼容忽略，执行器只在内部 DOM 写入有效线程额度。
 具体入口冻结 max_running，统一交给宿主活动许可、执行预算和共享池，不按 CPU 数量另行推导。
 每代创建规则捕获快照目录并构造 FastAcousticPlugin，装配期间不再读取实例 YAML。
 正常启动只接受 `--config`，部署字段统一从 YAML 读取，不再提供单独 CLI 覆盖。
-独立 `--inspect` 描述编译发布，不接受 config；`--config=... --verify` 核验 plugin_db、H/M 和 max_running，
+`endpoint` 同时用于监听和向本机 execution/combined 登记，默认 127.0.0.1:8730；
+`platform_endpoint` 是登记和续租的目标。旧 listen_endpoint/advertise_endpoint 须改为 endpoint。
+独立 `--inspect` 描述编译发布，不接受 config；`--config=... --verify` 核验固定静态身份库、H/M 和 max_running，
 不要求实例名或端点。describe_config、inspect、verify 互斥。
-静态身份库路径显式传入 verify 和加载器；仅确认逻辑身份、adapter 与展示名，不从数据库取得版本。
+具体入口将固定静态身份库路径传入加载器；仅确认逻辑身份、adapter 与展示名，不从数据库取得版本。
 inspect 不查询身份库，加载过程不读取 CLI 全局变量。
 
 插件耗时日志使用单调时钟，包含：

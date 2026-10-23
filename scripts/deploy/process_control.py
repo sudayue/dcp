@@ -35,21 +35,6 @@ def plugin_config(prefix, name):
         raise ValueError("实例配置或已导入模型缺失；实例名必须唯一")
     component, config = selected
     program = safe_path(prefix, manifests(prefix)[component]["plugin_executable"])
-    if component == "model":
-        port = load_state(prefix)["model_ports"].get(name)
-        if port is None:
-            raise ValueError("已导入模型缺少部署端口，请重新安装 Model 组件恢复端口记录：" + name)
-        endpoint = "127.0.0.1:" + str(port)
-        command = [str(program), "--inspect", "--model_dir=" + str(config.parent),
-                   "--plugin_db=" + str(prefix / "db/plugin.db")]
-        description_output = subprocess.check_output(command, cwd=prefix, timeout=10, text=True)
-        description = json.loads(description_output)
-        resources = load_state(prefix)["model_resources"].get(name, {})
-        description.update(resources)
-        description.update(instance_name=name, endpoint=endpoint,
-                           platform_endpoint=platform_description(prefix)["rpc_endpoint"],
-                           log_file=str(prefix / "plugins/model/logs" / (name + ".log")))
-        return program, config, description
     describe_command = [str(program), "--config=" + str(config), "--describe_config"]
     description_output = subprocess.check_output(describe_command, cwd=prefix, timeout=5, text=True)
     description = json.loads(description_output)
@@ -62,19 +47,7 @@ def target(prefix, kind, name=None):
     if kind == "plugin":
         program, config, description = plugin_config(prefix, name)
         key = "plugin-" + name
-        if config.name == "model_info.json":
-            command = [str(program), "--model_dir=" + str(config.parent),
-                       "--plugin_db=" + str(prefix / "db/plugin.db"),
-                       "--listen_endpoint=" + description["endpoint"],
-                       "--advertise_endpoint=" + description["endpoint"],
-                       "--platform_endpoint=" + description["platform_endpoint"],
-                       "--instance_name=" + name,
-                       "--payload_directory=" + str(prefix / "plugins/model/data" / name / "cache"),
-                       "--log_file=" + description["log_file"]]
-            command.extend("--" + key + "=" + str(description[key]) for key in
-                           ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes") if key in description)
-        else:
-            command = [str(program), "--config=" + str(config)]
+        command = [str(program), "--config=" + str(config)]
     else:
         if kind != "platform":
             raise ValueError("服务目标非法")
@@ -175,19 +148,6 @@ def configured_instances(prefix, include_removed=False):
     for component in sorted(components):
         manifest = installed.get(component, {})
         if "plugin_executable" not in manifest and not include_removed:
-            continue
-        if component == "model":
-            directory = safe_path(prefix, "plugins/model/models/.directory-check").parent
-            paths = sorted(directory.glob("*/model_info.json"))
-            for path in paths:
-                safe_path(prefix, path.relative_to(prefix).as_posix())
-                if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-                    raise ValueError("已导入模型必须是受管普通目录：" + str(path.parent))
-                name = path.parent.name
-                instance_name(name)
-                if name in result:
-                    raise ValueError("插件实例名在安装根内重复：" + name)
-                result[name] = (component, path)
             continue
         directory = safe_path(prefix, manifest.get("config_root", "plugins/" + component + "/conf"))
         for path in sorted(directory.glob("*.yaml")):
@@ -394,8 +354,6 @@ def prepare_role_change(prefix, arguments):
         if selected["rpc_endpoint"] != current["rpc_endpoint"]:
             installed = manifests(prefix)
             for name, (component, path) in configured_instances(prefix, include_removed=True).items():
-                if component == "model":
-                    continue
                 content = subprocess.check_output(
                     [str(program), "--configure_plugin_endpoint=" + selected["rpc_endpoint"],
                      "--expected_plugin_endpoint=" + current["rpc_endpoint"],
