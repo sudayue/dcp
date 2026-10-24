@@ -155,6 +155,17 @@ TEST_F(PlatformConfigTest, FinalApplicationRejectsInvalidDeploymentAddresses)
     }
 }
 
+TEST_F(PlatformConfigTest, FinalApplicationRejectsEmbeddedNulInDeploymentAddresses)
+{
+    const auto local = Load("platform:\n  rpc_endpoint: \"127.0.0.1:9000\\0ignored:8720\"\n");
+    EXPECT_NE(local.rpcEndpoint.find('\0'), std::string::npos);
+    EXPECT_THROW(PlatformApp app(local), std::runtime_error);
+    const auto execution =
+        Load("platform:\n  role: execution\n  control_endpoint: \"127.0.0.1:9000\\0ignored:8720\"\n");
+    EXPECT_NE(execution.controlEndpoint.find('\0'), std::string::npos);
+    EXPECT_THROW(PlatformApp app(execution), std::runtime_error);
+}
+
 TEST_F(PlatformConfigTest, FinalApplicationValidatesAfterDeploymentOverrides)
 {
     auto options = Load("platform:\n  rpc_endpoint: 127.0.0.1:0\n");

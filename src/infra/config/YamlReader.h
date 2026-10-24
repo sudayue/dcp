@@ -28,6 +28,7 @@ std::string ParseConfigPath(int argc, char* argv[], const std::string& defaultPa
 /**
  * @class YamlReader
  * @brief 提供不包含业务默认值和业务校验的 YAML 基础读取能力
+ * @note 路径查询不插入缺失节点，保留缺失与显式 null 的区别。
  */
 class YamlReader
 {

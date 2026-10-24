@@ -562,6 +562,22 @@ TEST(ExecutionCodecTest, AdvertisementAcceptsMetadataAtEveryLengthLimit)
     EXPECT_FALSE(protocol::ReadInstanceAdvertisement(wire, error));
 }
 
+TEST(ExecutionCodecTest, AdvertisementRejectsEmbeddedNulInEndpoints)
+{
+    using namespace std::string_literals;
+    auto wire = InstanceAdvertisement();
+    for (const auto& endpoint : {"192.0.2.10\0ignored:8720"s, "[::1\0ignored]:8720"s}) {
+        SCOPED_TRACE(endpoint);
+        wire.set_endpoint(endpoint);
+        std::string error;
+        EXPECT_FALSE(protocol::ReadInstanceAdvertisement(wire, error));
+        EXPECT_FALSE(error.empty());
+    }
+    wire.set_endpoint("127.0.0.1:8720");
+    std::string error;
+    EXPECT_TRUE(protocol::ReadInstanceAdvertisement(wire, error));
+}
+
 TEST(ExecutionCodecTest, AdvertisementRejectsDnsLabelsWithLeadingOrTrailingHyphens)
 {
     auto wire = InstanceAdvertisement();

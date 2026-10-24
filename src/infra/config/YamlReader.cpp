@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <utility>
 
 namespace dcp {
 
@@ -81,7 +82,7 @@ YAML::Node YamlReader::FindNode(std::string_view path) const
         }
 
         const std::string segment(path.substr(segmentStart, segmentEnd - segmentStart));
-        const YAML::Node child = current[segment];
+        const YAML::Node child = std::as_const(current)[segment];
         if (!child.IsDefined()) {
             return YAML::Node(YAML::NodeType::Undefined);
         }

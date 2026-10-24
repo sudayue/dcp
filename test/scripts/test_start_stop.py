@@ -42,6 +42,25 @@ class ProcessControlTest(unittest.TestCase):
             self.assertIsNone(state.ProcessRecord.read(record))
             self.assertTrue(record.exists())
 
+    def test_invalid_pid_is_rejected_before_process_lookup_or_signal(self):
+        record = self.prefix / "run/watchdog.pid"
+        invalid_pids = (True, False, os.getpid() + .5, float(os.getpid()), str(os.getpid()),
+                        None, [], {}, float("inf"), float("-inf"), float("nan"), 0, -1)
+        for pid in invalid_pids:
+            with self.subTest(pid=pid):
+                state.write_json(record, {"pid": pid, "start_ticks": "123",
+                                          "executable": sys.executable, "name": "invalid"})
+                original = record.read_bytes()
+                with mock.patch.object(state, "process_stat") as lookup, \
+                     mock.patch.object(control, "online_status", return_value=None), \
+                     mock.patch.object(control.os, "kill") as kill:
+                    self.assertIsNone(state.ProcessRecord.read(record))
+                    self.assertIsNone(state.alive_record(self.prefix))
+                    self.assertEqual(control.watchdog_command(self.prefix, "stop")["phase"], "stopped")
+                lookup.assert_not_called()
+                kill.assert_not_called()
+                self.assertEqual(record.read_bytes(), original)
+
     def test_matching_process_record_preserves_identity_fields(self):
         record = self.prefix / "run/process.pid"
         expected = {"pid": os.getpid(), "start_ticks": state.process_stat(os.getpid()),

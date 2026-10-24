@@ -19,7 +19,7 @@ struct Endpoint
     std::uint16_t port = 0;
 };
 
-/** @throws std::runtime_error endpoint 不是合法的 host:port */
+/** @throws std::runtime_error endpoint 不是合法的 host:port 或包含 NUL 字符 */
 Endpoint ParseEndpoint(std::string_view field, std::string_view value);
 
 bool IsWildcard(std::string_view host) noexcept;
@@ -33,8 +33,8 @@ Endpoint RequireFixed(
 /**
  * @brief 校验插件/Worker 发布端点（host:port）
  *
- * host 支持非通配 IPv4、带括号 IPv6 与 DNS 主机名；端口 1~65535。
- * 与 ParseEndpoint 的差异：接受 DNS 主机名，拒绝通配地址。
+ * host 支持非通配 IPv4、带括号 IPv6 与 DNS 主机名；端口 1~65535，拒绝嵌入的 NUL 字符。
+ * 相较 ParseEndpoint，进一步校验主机格式并拒绝通配地址。
  */
 bool IsValidAdvertisedEndpoint(const std::string& endpoint);
 

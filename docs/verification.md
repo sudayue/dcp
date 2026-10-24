@@ -1,5 +1,40 @@
 # DCP 验证约定
 
+## 2026-10-24：端点、PID 与 YAML 查询边界修复
+
+基线为 `2e70eda9`。本轮只补三项仍缺失的实际缺陷，不整合旧整改分支：
+固定/发布端点在进入 C 接口前拒绝嵌入的 NUL；`ProcessRecord` 只接纳 JSON 正整数 PID；
+`YamlReader` 的缺失路径查询不再插入节点。合法端点、进程准确身份、显式 null、默认值及类型错误语义保持。
+实现与接口/模块说明同步，没有增加依赖、运行状态或协议字段。
+
+新增回归先于实现运行：正式基础测试的 YAML、端点两个目标均因新增断言失败；
+PID 精确回归出现四个类型接纳失败和两个非有限数转换错误，随后修复转绿。
+PID 回归包含 13 种非法值，并验证进程查询、信号及原记录保持；配置与广告解码另有真实消费者负例。
+
+本轮实际验证命令：
+
+```bash
+DCP_BUILD_JOBS=2 python3 scripts/run_tests.py release \
+  --regex '^(dcp_infra_(yaml_reader|endpoint|log_config)|dcp_transport_execution_codec|dcp_plugin_(process_options|registration_client|instance_setup)|dcp_platform_application_config(_command)?|dcp_platform_node_control_(rpc|client))_test$' \
+  -- --parallel 1
+python3 scripts/run_tests.py release \
+  --regex '^dcp_scripts_(start_stop|watchdog|package_install|dcpctl_status)_test$' \
+  -- --output-on-failure
+```
+
+| 验证范围 | 结果与证据 |
+|---|---|
+| 正式基础与 C++ 消费者构建/测试 | **11/11**，无失败或跳过，CTest 3.14 秒；`consumers-release.log` |
+| 正式部署脚本消费者 | **4/4**，41.29 秒；本轮工具回执，覆盖 start_stop、watchdog、package_install、dcpctl_status |
+| 格式调整后的端点目标复验 | **1/1**；`endpoint-final.log` |
+| LLVM 18 格式、八个修改 C++ 文件 | 通过；`format-final.log`。初次端点测试续行格式提示已按 clang-format 修正 |
+| 六个修改编译单元静态检查 | 退出 0，无阻断；既有提示级诊断保留，未降低规则；完整命令与输出见 `tidy.log` |
+| 两个 Python 文件 AST 与限定差异空白 | 通过；未改其他 Python 模块 |
+
+日志目录为 `build/verification/three-input-fixes-20261024/`，`regression-before.log` 保留新增基础回归的原始失败。
+未执行 Debug 全套、全仓测试、Sanitizer、ARM 或跨机实网；本轮修改不涉及执行生命周期或协议格式。
+未提交、部署或发布，保留用户原有未跟踪审查文档。
+
 ## 2026-10-23：全仓再次审查与最终复用整改
 
 本阶段在当前主工作区补审全部 219 项生产 C++/头/Proto，连同测试、构建、配置及原核接入边界，

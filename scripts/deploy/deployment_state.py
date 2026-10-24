@@ -113,10 +113,11 @@ class ProcessRecord:
     def read(cls, path):
         try:
             value = json.loads(path.read_text())
-            pid = int(value["pid"])
+            pid = value["pid"]
             ticks = str(value["start_ticks"])
             executable = value["executable"]
-            if pid <= 0 or not ticks.isdecimal() or not isinstance(executable, str) or not executable:
+            if (type(pid) is not int or pid <= 0 or not ticks.isdecimal()
+                    or not isinstance(executable, str) or not executable):
                 return None
             identity = value.get("instance_id", "")
             if not isinstance(identity, str) or (identity and not valid_instance_id(identity)):

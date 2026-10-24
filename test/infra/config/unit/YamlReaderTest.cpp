@@ -66,6 +66,39 @@ TEST_F(YamlReaderTest, UsesDefaultOnlyWhenPathIsMissing)
     EXPECT_THROW(reader.GetOr<int>("worker.label", 4), std::runtime_error);
 }
 
+TEST_F(YamlReaderTest, MissingLookupsDoNotInsertConfigurationNodes)
+{
+    const YamlReader reader(WriteYaml("worker:\n  max_tasks: 8\n  optional: null\n  invalid: text\n"));
+    auto worker = reader.Get<YAML::Node>("worker");
+
+    EXPECT_FALSE(reader.Contains("worker.missing_contains"));
+    EXPECT_FALSE(worker.remove("missing_contains"));
+    EXPECT_FALSE(reader.Has("worker.missing_has"));
+    EXPECT_FALSE(worker.remove("missing_has"));
+    EXPECT_THROW(reader.Get<int>("worker.missing_get"), std::runtime_error);
+    EXPECT_FALSE(worker.remove("missing_get"));
+    EXPECT_EQ(reader.GetOr<int>("worker.missing_default", 4), 4);
+    EXPECT_FALSE(worker.remove("missing_default"));
+    int tasks = 4;
+    reader.Fill("worker.missing_fill", tasks);
+    EXPECT_EQ(tasks, 4);
+    EXPECT_FALSE(worker.remove("missing_fill"));
+
+    EXPECT_TRUE(reader.Contains("worker.optional"));
+    EXPECT_FALSE(reader.Has("worker.optional"));
+    EXPECT_THROW(reader.Get<int>("worker.optional"), std::runtime_error);
+    EXPECT_EQ(reader.GetOr<int>("worker.optional", tasks), 4);
+    reader.Fill("worker.optional", tasks);
+    EXPECT_EQ(tasks, 4);
+    EXPECT_THROW(reader.Get<int>("worker.invalid"), std::runtime_error);
+    EXPECT_THROW(reader.GetOr<int>("worker.invalid", 4), std::runtime_error);
+    EXPECT_THROW(reader.Fill("worker.invalid", tasks), std::runtime_error);
+    EXPECT_EQ(tasks, 4);
+    EXPECT_EQ(reader.Get<int>("worker.max_tasks"), 8);
+    EXPECT_TRUE(reader.Contains("worker.optional"));
+    EXPECT_EQ(worker.size(), 3U);
+}
+
 TEST_F(YamlReaderTest, ReportsMissingAndInvalidValues)
 {
     const YamlReader reader(WriteYaml("worker:\n  max_tasks: invalid\n"));

@@ -29,7 +29,7 @@ Endpoint ParseEndpoint(std::string_view field, std::string_view value)
 
     const std::string_view host = value.substr(0, separator);
     if (std::any_of(host.begin(), host.end(), [](char character) {
-            return std::isspace(static_cast<unsigned char>(character)) != 0;
+            return character == '\0' || std::isspace(static_cast<unsigned char>(character)) != 0;
         })) {
         throw std::runtime_error(std::string(field) + " 的 host 无效");
     }
@@ -101,7 +101,7 @@ bool IsValidDnsHostname(const std::string& host)
 
 bool IsValidAdvertisedHost(const std::string& host)
 {
-    if (host.empty()) {
+    if (host.empty() || host.find('\0') != std::string::npos) {
         return false;
     }
     if (host.front() == '[' && host.back() == ']') {

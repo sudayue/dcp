@@ -4,6 +4,7 @@
  */
 
 #include <stdexcept>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -36,6 +37,20 @@ TEST(EndpointTest, EnforcesLoopbackWhenRequested)
 {
     EXPECT_NO_THROW(RequireFixed("standalone.worker_endpoint", "localhost:8720", false, true));
     EXPECT_THROW(RequireFixed("standalone.worker_endpoint", "192.0.2.10:8720", false, true), std::runtime_error);
+}
+
+TEST(EndpointTest, RejectsEmbeddedNulBeforePassingEndpointsToCInterfaces)
+{
+    using namespace std::string_literals;
+    for (const auto& endpoint : {"127.0.0.1:9000\0ignored:8720"s, "worker\0.example:8720"s, "127.0.0.1:8720\0"s}) {
+        SCOPED_TRACE(endpoint);
+        EXPECT_THROW(RequireFixed("worker.endpoint", endpoint), std::runtime_error);
+    }
+    for (const auto& endpoint :
+         {"192.0.2.10\0ignored:8720"s, "[::1\0ignored]:8720"s, "worker\0.example:8720"s, "192.0.2.10:8720\0"s}) {
+        SCOPED_TRACE(endpoint);
+        EXPECT_FALSE(IsValidAdvertisedEndpoint(endpoint));
+    }
 }
 
 TEST(EndpointTest, AdvertisedDnsLabelsRejectEdgeHyphensAndPreserveValidHosts)
