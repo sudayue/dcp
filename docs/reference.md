@@ -177,7 +177,7 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
 | logging.level / console | 诊断等级和终端输出，默认 INFO / false |
 
-Platform 路径固定为 `data/cache`（载荷）、`result`（结果）、`data/platform_runtime_v14.db`（运维投影）、
+Platform 路径固定为 `data/cache`（载荷）、`data/platform_runtime_v14.db`（运维投影）、
 `logs/platform.log`（日志），相对安装根工作目录，不接受 YAML 路径覆盖。投影格式 14 不随 RPC 版本变化。
 platform.http 仅读取 listen_address；旧 results、jobs、dispatch、tasks、registration、
 node_rpc、invocation 等块及其内部策略项均明确拒绝。logging 仅读取 level/console，等级可为 DEBUG、INFO、WARN、
@@ -194,7 +194,7 @@ combined/control 使用 HTTP 和节点 RPC 两个端口；execution 只监听节
 DCP 按原始路径和方法分派，不使用 REST 映射，不注册内部 RPC 和内建页面。两个 Server 共享进程 bthread 调度，
 代码固定的 RPC 线程数只是工作线程提示；HTTP Server 不额外增加提示，不表示独占线程池或隔离容量。
 brpc 在请求头阶段进入回调，先校验路径、方法与头，再取得入口许可并安装读取器；应用接纳不足返回 503。
-Plugins 许可覆盖同步调用；标准结果 IOBuf 持有读取许可与正文预算至真实发送尾部。
+Plugins 许可覆盖同步调用；标准结果 IOBuf 持有原结果正文及内存预算至真实发送尾部。
 北向 HTTP/1.1 默认复用连接；显式 `Connection: close` 在完整响应发送后关闭。HTTP/1.0 默认关闭。
 头阶段拒绝或正文接收失败关闭连接；完整消费正文后的业务错误允许复用。默认空闲期限为 5 秒，不是计算超时。
 Postman 正常链路默认复用，“03 连接模式”提供显式短连接；旧安装升级前可临时使用关闭头。
@@ -204,10 +204,10 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 | 北向 HTTP 正文 / 根任务输入上限 | 4 MiB |
 | 内部执行节点输入上限 | 64 MiB |
 | HTTP 接纳 / 接收与处理共享预算 | 每入口组 32 / 256 MiB |
-| 正文接收绝对期限 / 连接空闲 / 结果读取准备期限 | 60 / 5 / 120 秒 |
-| Job 记录上限 / 成功结果保留期 | 10000 / 一小时 |
-| 总结果 / 单结果上限 | 1 GiB / 256 MiB |
-| 磁盘安全水位 / 下载许可 | 256 MiB / 16 |
+| 正文接收绝对期限 / 连接空闲 | 60 / 5 秒 |
+| Job 记录上限 | 10000 |
+| 单结果上限 / 结果总内存 | 256 MiB / 与进程其他正文共享 M |
+| 临时载荷缓存磁盘安全水位 | 256 MiB |
 | 待调度数量 / 待调度输入预算 | 1024 / 256 MiB |
 | 执行会话上限 / 本地载荷缓存 | 64 / 1 GiB |
 
@@ -228,7 +228,7 @@ M 统计受管正文及工作包络，不能当作 RSS；H 由 Linux cgroup v2 �
 每代业务叶 memory.oom.group=1。每个进程单独受限，combined 内的控制和执行部分共用一份 M。
 H/M、Model W、线程、并发/队列和留存策略在启动时固定；单次调用仅提供任务数据、身份和期限。
 上下文的线程与结果上限，以及 SelectedOperation 中的结果能力均来自启动后接纳的实例合同，
-不是调用方的配置覆盖入口。结果按首次留存提交的 UTC 到期，调整启动留存期不影响已有结果。
+不是调用方的配置覆盖入口。同步最终结果只用于本次响应，发送缓冲实际释放后立即归还预算。
 配置须容纳至少一个声明支持的任务及必要通信/结果空间；不能兑现能力时拒绝启动，不靠运行后反复拒绝最大任务。
 正式原生程序的运行及 verify 入口也会读取 `/proc/self/cgroup` 和实际 cgroup 文件复核 H、swap 与 OOM 组，
 脱离看门狗直接执行不能绕过硬边界。源码 `scripts/dev/run.sh` 和容器入口复用同一资源启动器；
@@ -262,10 +262,10 @@ Model 使用包内完整操作定义；原生参数 max_running 默认继承包�
 本地载荷缓存代码固定为 1 GiB。
 每次启动在缓存目录下创建一个 UUID 子目录，用于隔离本次进程使用的临时文件；UUID 不是任务 ID。
 旧启动目录在确认没有进程或读取租约持有后，清理受管文件并移除空目录，含未知文件的目录保留。
-缓存用完释放，不作为结果归档；最终结果独立写入 `data/results/`，当前结果保留期为 1 小时。
+缓存用完释放，不作为结果归档；同步最终结果完整接收校验后在内存中直接移交 HTTP，不写入 `data/results/`。
 声学 `input_snapshots/` 是为了复现问题保存的原始输入副本，独立保留 1 小时，计算不依赖这些副本。
 明确拒绝旧 temporary_data_directory/max_temporary_data_bytes 及 max_payload_cache_size，不恢复旧任务。全量安装在旧代退出后迁移旧固定目录，冲突时保留两侧并拒绝。
-控制最终结果使用独立的 `platform.results` 存储和下载许可。
+控制最终结果使用接收时取得的共享内存预算，正文和预算一起交接，不再有独立最终结果文件存储或下载许可。
 HTTP /metrics 的 payload 对象包含平台本地 cached_size、reserved_size、registered_files、active_reads。
 插件跨进程统计和探针程序已移除；宿主保留收尾需要的内部交付与通信快照。
 
@@ -345,19 +345,18 @@ Content-Type: application/json
 主体为原始业务字节，唯一必需正文头 Content-Type 只出现一次，支持 application/json、
 application/x-protobuf、application/octet-stream，并须与选定操作的输入编码一致。头名不区分大小写。
 不接受额外业务请求参数头，不包装 plan/task，不转 Base64 或重新序列化。声学 acoustic 别名归一为 dcp.acoustic。
-平台生成内部 request_id，冻结最高在线发布并预留结果和任务元数据，随后移交输入到 Job。
+平台生成内部 request_id，冻结最高在线发布并预留结果接收责任及任务元数据，随后移交输入到 Job。
 正文被接管或销毁后归还 HTTP 请求字节预留；入口许可继续覆盖有界同步等待。
 业务期限固定为 120 秒，从完整正文交付业务起算；等待完整结果发布和终态提交，不能在算法回调时提前成功。
 
 成功返回 HTTP 200，Content-Type 与结果编码一致，body 直接为原始 JSON/protobuf/Binary。
-不返回 202、状态/结果 URL 或 DCP-* 业务响应头。完整结果在预算内读取准备，再交给 brpc 普通 HTTP 响应，
-使用标准 Content-Length，不组合 chunked 与 Content-Length。IOBuf 拥有正文、文件读取租约和字节许可直到
-socket 写入队列最后引用释放；不增加完整正文复制。HTTP 接收及持有输入受 256 MiB 局部逻辑额度限制，
-结果发送直接使用统一进程预算，不重复占接收额度。两者均不等于 RSS；brpc/socket 和有界控制面元数据由 H-M 覆盖。
-完整结果发送空间从进程预算中隔离保留，其他普通用途不能借走；等待发送空间计入结果读取准备期限，
-期限内无法取得返回 504，不能交付部分成功正文。
-读取准备默认期限为 120 秒，实际网络发送由 brpc 的连接管理完成，不再声明旧 ProgressiveAttachment 的
-独立绝对发送期限；停机、断连和 socket 发送失败仍保留所有权直到实际排空。
+不返回 202、状态/结果 URL 或 DCP-* 业务响应头。完整接收并校验结果后，将正文及原内存预算直接移交 brpc 普通 HTTP 响应，
+使用标准 Content-Length，不组合 chunked 与 Content-Length。IOBuf 拥有正文、原预算和入口许可直到
+socket 写入队列最后引用释放；不复制完整正文，也不重新申请一份完整结果发送空间。
+HTTP 接收及持有输入受 256 MiB 局部逻辑额度限制，结果接收及发送共同使用统一进程预算，不重复占 HTTP 输入额度。
+两者均不等于 RSS；brpc/socket 和有界控制面元数据由 H-M 覆盖。必要通信空间仍隔离保护。
+结果在分配前按实际长度申请预算，不足时明确失败，不能交付部分成功正文。
+实际网络发送由 brpc 的连接管理完成；停机、断连和 socket 发送失败仍保留所有权直到实际排空。
 调用端核对标准 Content-Length 及业务格式完整性，网络截断不得解释为成功或盲目重发计算。
 
 ### 4.3 错误与取消
@@ -368,15 +367,17 @@ socket 写入队列最后引用释放；不增加完整正文复制。HTTP 接�
 | 插件/操作合同不存在 | 404 not_found |
 | 编码缺失或不匹配、压缩输入 | 400 / 415 |
 | 单次输入正文超限 | 413 |
-| 准入、排队、正文/结果预算或读取许可不足 | 503 |
+| 准入、排队或正文/结果预算不足 | 503 |
 | 执行期限已到 | 504 timeout |
 | 算法失败、最终传输或实例匹配失败 | 502；节点归一为 unavailable 的结果保持 503 |
 | 存储或内部故障 | 500 |
 
 错误正文为有限 JSON：`{"error":{"code":"...","message":"..."}}`。已接纳任务的错误还包含
-内部 job_id/request_id、失败阶段、可选 external_code/diagnostics 和 execution_may_continue，便于故障诊断；
-成功业务正文不加入这些元数据。断连或 HTTP Stop 结束等待并取消整树；Publishing 期间同样可阻止发布，
-既有终态不改写。逻辑取消或超时不证明算法已退出，实际执行槽、动态库和通信资源继续按准确退出事实排空。
+内部 job_id/request_id、可选 external_code/diagnostics 和 execution_may_continue，便于故障诊断。
+错误正文不包含 stage 字段；Job 保留 Pending/Running 与
+Succeeded/Failed/TimedOut/Cancelled 状态，以及 ExecutionCode、message、diagnostics 和执行事实 fact。
+成功业务正文不加入这些元数据。断连或 HTTP Stop 结束等待并取消整树；结果准备期间取消同样可先完成，
+最终提交须复核接纳代次、当前 Pending/Running 与期限，既有终态不改写。逻辑取消或超时不证明算法已退出，实际执行槽、动态库和通信资源继续按准确退出事实排空。
 
 ### 4.4 渐进输入、存储与运维
 
@@ -401,21 +402,19 @@ HTTP 仍保留渐进接收，以在完整正文缓冲前实施入口分组、共
 渐进分支不执行普通路径的 max_body_size 累计检查，DCP 继续独立检查整个正文的 4 MiB 上限。
 大于 4 MiB 的结果仍可发送；同样配置为 4 MiB 的 brpc 客户端须渐进接收并施加独立结果限额，其他 HTTP 客户端不受进程内 gflags 影响。
 
-内部结果存储策略为成功保留一小时、单结果 256 MiB、总结果 1 GiB、磁盘安全水位 256 MiB、
-读取许可 16；结果目录固定为安装根下 `result`。Job 记录上限 10000，重启不恢复旧执行。
-内部保留不构成额外对外下载接口；已有读取租约在逻辑清理后仍保留文件和额度至最后引用释放。
-完整文件提交并写入独立 SQLite 留存索引后，结果才可作为 Job 成功对外可见。索引保存首次提交及绝对 UTC 到期时间，
-正常重启或崩溃恢复不顺延 TTL，也不恢复任务或重跑算法。到期先拒绝新租约，已有读和发送尾部结束后再物理删除；
-删除完成前仍占容量，删除失败保留待删记录并周期重试，不能依靠重启清空目录退额。
-新空目录可以建索引；索引损坏、版本不支持或无索引却存在受管旧结果时，保留文件并拒绝接纳，须明确迁移处理。
-持久结果条目上限 10000；降低容量不会清除尚未到期的旧结果，超额时拒绝新增。
+同步最终结果的单次接收上限为 256 MiB，实际接收、待交接及发送中的正文共同服从进程 M。
+完整结果的内存预算及回执校验在 Registry 锁外准备；最终锁内复核接纳代次、当前 Pending/Running 与期限，
+一次原子发布正文与成功终态，不建立中间发布状态。HTTP 只移动领取一次；取消、超时或停止不能被迟到结果覆盖。
+发送完成或放弃后释放实际正文，不保留一小时、不写最终文件或 SQLite 留存索引。Job 记录上限 10000，
+终态元数据的清理与正文寿命分开；重启不恢复旧执行或结果，不承诺成功结果跨重启可获取。
+旧 `data/results/` 及索引不参与启动和计算，现有数据保留，安装目录迁移与卸载的数据保留规则继续有效。
 
-GET/HEAD metrics 的 managed_memory、tasks、delivery、payload、result_store 是独立采样的非权威运维快照。
+GET/HEAD metrics 的 managed_memory、tasks、delivery、payload、result_delivery 是独立采样的非权威运维快照。
 managed_memory 展示 M、当前及峰值计费、保护区与拒绝次数；不等于 cgroup 的 memory.current、memory.peak 或 RSS。
 tasks 包含根树、任务记录与 awaiting_execution_exit；delivery 保留投递、领取和确认事实。
 metrics 不再提供 active_executions 或 waiting_for_activity，也不以其他计数替代插件实际计算活动数。
-result_store 的 used_size/reserved_size/entries/active_downloads 等沿用内部资源字段，
-不表示另有公开下载接口。dcpctl status 读取本机账本与只读投影，不用投影参与调度或证明真实退出。
+result_delivery 的 buffered_size/entries 表示 Registry 尚未交接的完整内存结果字节与条目数，
+已交给 HTTP 的正文继续计入 managed_memory，不表示另有公开下载接口或磁盘结果仓库。dcpctl status 读取本机账本与只读投影，不用投影参与调度或证明真实退出。
 
 ## 5. 插件、身份与 Model
 
@@ -722,7 +721,7 @@ UUID v4 首次使用时充分读取系统熵作为进程根种子，getrandom �
 内部实例广告在复制业务字段前执行元数据长度检查；线上端点最多 259 字节，拒绝超长前导零端口。
 Platform 与插件的公共及内部 RPC 要整套切换；当前 HTTP v4，静态格式 12，不能与旧宿主/旧 RPC 混用。
 项目尚未上线，不维护历史静态库迁移；开发环境使用当前 Schema/catalog SQL 重新建库，并按需登记自定义身份。
-首期 Job 不持久恢复，控制节点重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
+Job 不持久恢复，控制节点重启后旧 Job 和结果不恢复；当前 HTTP 不公开 Job 查询或额外结果获取接口。
 执行节点恢复登记并确认新的控制 UUID 后，仅回收结果/取消、插件主动退出及执行/通信排空均已收敛的旧代记录；
 未知执行继续保留信用，不重放任务，也不伪造旧控制的报告确认。
 日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/instance_id。

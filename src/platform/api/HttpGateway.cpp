@@ -96,24 +96,6 @@ std::string_view CodeName(ExecutionCode code)
     }
     return "internal_error";
 }
-std::string_view FailureStageName(JobFailureStage stage)
-{
-    switch (stage) {
-        case JobFailureStage::kNone:
-            return "none";
-        case JobFailureStage::kExecution:
-            return "execution";
-        case JobFailureStage::kDeadline:
-            return "deadline";
-        case JobFailureStage::kStorage:
-            return "storage";
-        case JobFailureStage::kShutdown:
-            return "shutdown";
-        case JobFailureStage::kCancellation:
-            return "cancellation";
-    }
-    return "execution";
-}
 GatewayHttpResponse InvocationError(const JobRecord& record, int status, Json error)
 {
     return Reply(status, {{"job_id", record.jobId}, {"request_id", record.requestId}, {"error", error}});
@@ -152,12 +134,8 @@ GatewayHttpResponse ReplyJobFailure(const JobRecord& record)
     Json error{
         {"code", CodeName(code)},
         {"message", failure.message},
-        {"stage", FailureStageName(failure.stage)},
         {"execution_may_continue", record.ExecutionMayContinue()}
     };
-    if (failure.stage == JobFailureStage::kStorage) {
-        status = 500;
-    }
     if (failure.execution.externalCode) {
         error["external_code"] = *failure.execution.externalCode;
     }
@@ -191,10 +169,6 @@ GatewayHttpResponse RootInvocationError(const RootInvocationFailure& failure)
             status = 415;
             code = "unsupported_media_type";
             break;
-        case RootInvocationFailureCode::kStorage:
-            status = failure.job ? 500 : 503;
-            code = "storage_error";
-            break;
         case RootInvocationFailureCode::kCancelled:
             status = 503;
             code = "cancelled";
@@ -207,10 +181,7 @@ GatewayHttpResponse RootInvocationError(const RootInvocationFailure& failure)
         return Error(status, std::string(code), failure.message);
     }
     Json error{
-        {"code", code},
-        {"message", failure.message},
-        {"stage", FailureStageName(failure.stage)},
-        {"execution_may_continue", failure.job->ExecutionMayContinue()}
+        {"code", code}, {"message", failure.message}, {"execution_may_continue", failure.job->ExecutionMayContinue()}
     };
     return InvocationError(*failure.job, status, std::move(error));
 }
@@ -256,7 +227,7 @@ GatewayHttpResponse HttpGateway::Handle(GatewayHttpRequest request)
 }
 GatewayHttpResponse HttpGateway::GetMetrics()
 {
-    const auto storage = m_queries.results ? m_queries.results() : JobResultStoreSnapshot{};
+    const auto results = m_queries.results ? m_queries.results() : JobResultSnapshot{};
     const auto tasks = m_queries.tasks ? m_queries.tasks() : TaskCoordinatorSnapshot{};
     const auto payload = m_queries.payload ? m_queries.payload() : PlatformPayloadStatistics{};
     const auto delivery = m_queries.delivery ? m_queries.delivery() : NodeTaskDeliverySnapshot{};
@@ -290,15 +261,7 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"available", m_queries.projectionAvailable && m_queries.projectionAvailable()},
         {"converged", m_queries.projectionConverged && m_queries.projectionConverged()}
     };
-    Json resultStoreMetrics{
-        {"used_size", storage.usedSize},
-        {"reserved_size", storage.reservedSize},
-        {"entries", storage.entries},
-        {"active_downloads", storage.activeReaders},
-        {"cleanup_failures", storage.cleanupFailures},
-        {"download_failures", storage.readFailures},
-        {"cleanup_failed", storage.cleanupFailures > 0}
-    };
+    Json resultDeliveryMetrics{{"buffered_size", results.size}, {"entries", results.entries}};
     const Json message{
         {"managed_memory",
          {{"limit_bytes", memory.limit},
@@ -310,7 +273,7 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"delivery", std::move(deliveryMetrics)},
         {"payload", std::move(payloadMetrics)},
         {"worker_projection", std::move(projectionMetrics)},
-        {"result_store", std::move(resultStoreMetrics)}
+        {"result_delivery", std::move(resultDeliveryMetrics)}
     };
     return Reply(200, message);
 }
@@ -336,7 +299,7 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
     // 成功结果已由 JobRegistry 核对冻结输出编码，HTTP 直接投影同一合同。
     response.contentType = ContentType(success.job.expectedOutputEncoding);
     response.invocation = HttpInvocationContext{success.job.jobId, success.job.requestId};
-    response.result = std::make_unique<JobResultLease>(std::move(success.result));
+    response.result = std::make_unique<payload::Payload>(std::move(success.result));
     return response;
 }
 GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)

@@ -77,7 +77,7 @@ dcp_add_gtest(dcp_platform_api_server_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/unit/HttpServerTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_api dcp_test_http_client
+    LIBS nlohmann_json::nlohmann_json dcp_platform_api dcp_test_http_client
 )
 set_tests_properties(dcp_platform_api_server_test PROPERTIES TIMEOUT 90)
 
@@ -146,11 +146,6 @@ dcp_add_gtest(dcp_platform_node_control_rpc_test
     LIBS dcp_platform_node_transport dcp_platform_node_client dcp_platform_projection dcp::identity dcp::brpc
 )
 
-dcp_add_gtest(dcp_platform_job_result_store_test
-    MODULE platform LAYER unit
-    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/JobResultStoreTest.cpp
-    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp::identity SQLite::SQLite3)
 
 set_tests_properties(dcp_platform_node_service_test PROPERTIES TIMEOUT 30)
 
@@ -161,10 +156,6 @@ dcp_add_gtest(dcp_platform_node_consumer_test
     LIBS dcp_platform_node
 )
 
-
-# 故障只注入手写存储对象调用的 libc 边界，检验慢盘下元数据及期限行为。
-target_link_options(dcp_platform_job_registry_test PRIVATE
-    -Wl,--wrap=fstatvfs -Wl,--wrap=unlinkat -Wl,--wrap=fsync)
 
 # 本机执行与节点会话测试
 

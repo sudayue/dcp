@@ -138,9 +138,6 @@ protected:
         m_options.httpPort = test::AllocateAvailablePort();
         m_options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         m_options.projection.dbPath = m_directory / "runtime.db";
-        m_options.results.directory = m_directory / "results";
-        m_options.results.minFreeSize = 0;
-        m_options.jobs.resultRetention = 1s;
         m_master = std::make_unique<PlatformApp>(m_options);
     }
     void TearDown() override

@@ -80,7 +80,7 @@ protected:
     };
     enum class SetupStage
     {
-        kStorage,
+        kRegistry,
         kProjection,
         kWorkers,
         kCoordinator,
@@ -90,16 +90,16 @@ protected:
     void SetUp() override
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-job-service-" + GenerateUuidV4());
-        JobResultStoreOptions storeOptions;
-        storeOptions.directory = m_directory / "results";
-        storeOptions.maxTotalSize = 4096;
-        storeOptions.maxFileSize = 1024;
-        storeOptions.minFreeSize = 0;
-        m_store = std::make_unique<JobResultStore>(storeOptions);
         JobRegistryOptions registryOptions;
-        registryOptions.resultRetention = 1s;
-        m_jobs = std::make_unique<JobRegistry>(registryOptions, *m_store);
-        ASSERT_FALSE(m_failSetupAfter == SetupStage::kStorage) << "故意中断夹具装配";
+        registryOptions.memoryBudget = m_memoryBudget;
+        registryOptions.clockNow = [this] {
+            if (m_inResultCompletion && m_failNextCompletionClock.exchange(false)) {
+                throw std::runtime_error("故意中断完整结果的最终时钟采样");
+            }
+            return JobTimePoint::clock::now();
+        };
+        m_jobs = std::make_unique<JobRegistry>(registryOptions);
+        ASSERT_FALSE(m_failSetupAfter == SetupStage::kRegistry) << "故意中断夹具装配";
         RuntimeDbOptions dbOptions;
         dbOptions.dbPath = m_directory / "runtime.db";
         m_db = std::make_unique<RuntimeDb>(dbOptions);
@@ -124,7 +124,13 @@ protected:
             auto completion = [this, taskId, nodeInstanceId, done = std::move(done),
                                receiver = std::move(receiver)](ExecutionOutcome outcome) mutable {
                 const auto code = outcome.Code();
-                done(test::DeliverTaskResult(std::move(outcome), receiver));
+                auto result = test::DeliverTaskResult(std::move(outcome), receiver);
+                {
+                    // 接收完整后才开放本线程的失败注入，避免后台清扫或接收期限采样抢先触发。
+                    const auto previous = std::exchange(m_inResultCompletion, true);
+                    test::ScopeExit restoreClock([previous] { m_inResultCompletion = previous; });
+                    done(std::move(result));
+                }
                 m_coordinator->ReportExecutionState(
                     {taskId, execution_contract::ExecutionPhase::kDrained, code, {}, {}}, nodeInstanceId
                 );
@@ -137,7 +143,7 @@ protected:
         options.executor.queueCapacity = 4;
         options.executor.queueMaxPayloadSize = 64;
         options.maxPayloadSize = 64;
-        options.maxResultSize = storeOptions.maxFileSize;
+        options.maxResultSize = 1024;
         options.sweepInterval = 1ms;
         m_coordinator = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_workers, std::move(port));
         m_service = std::make_unique<JobService>(*m_jobs, *m_coordinator, *m_workers, options);
@@ -171,7 +177,7 @@ protected:
         m_workers.reset();
         m_db.reset();
         m_jobs.reset();
-        m_store.reset();
+        EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
         std::filesystem::remove_all(m_directory);
     }
     void Report(std::vector<PluginAdvertisement> descriptors)
@@ -226,6 +232,8 @@ protected:
     void Finish(Call& call, ExecutionOutcome outcome)
     {
         auto done = std::exchange(call.done, {});
+        // 真实完成后不再读取输入，先释放测试执行端持有的正文与同一预算。
+        call.invocation.input.Release();
         done(std::move(outcome));
     }
     void AbortWhileCallOwned()
@@ -233,11 +241,11 @@ protected:
         auto call = WaitCall();
         FAIL() << "故意中断持有派发的测试";
     }
-    bool WaitForUsedSize(std::size_t expected)
+    bool WaitForMemoryUsed(std::size_t expected)
     {
         const auto deadline = JobTimePoint::clock::now() + 3s;
         do {
-            if (m_store->UsedSize() == expected) {
+            if (m_memoryBudget->Snapshot().usedBytes == expected) {
                 return true;
             }
             std::this_thread::sleep_for(1ms);
@@ -246,13 +254,14 @@ protected:
     }
     const NodeSessionIdentity m_session{"127.0.0.1:1", "00000000-0000-4000-8000-000000000002"};
     std::filesystem::path m_directory;
-    std::unique_ptr<JobResultStore> m_store;
     std::unique_ptr<JobRegistry> m_jobs;
     std::unique_ptr<RuntimeDb> m_db;
     std::unique_ptr<NodeService> m_workers;
     std::unique_ptr<TaskCoordinator> m_coordinator;
     std::unique_ptr<JobService> m_service;
     std::shared_ptr<memory::MemoryBudget> m_memoryBudget = std::make_shared<memory::MemoryBudget>(4096);
+    inline static thread_local bool m_inResultCompletion = false;
+    std::atomic<bool> m_failNextCompletionClock{false};
     std::atomic<int> m_calls{0};
     std::mutex m_mutex;
     std::condition_variable m_condition;
@@ -270,8 +279,8 @@ public:
     void Cleanup() { TearDown(); }
     bool IsClean() const
     {
-        return !m_store && !m_jobs && !m_db && !m_workers && !m_coordinator && !m_service &&
-               !std::filesystem::exists(m_directory);
+        return !m_jobs && !m_db && !m_workers && !m_coordinator && !m_service &&
+               m_memoryBudget->Snapshot().usedBytes == 0 && !std::filesystem::exists(m_directory);
     }
 
 private:
@@ -281,7 +290,7 @@ TEST(JobServiceTestSetupTest, EveryConstructedPrefixCanFailAndReleaseItsRealReso
 {
     using Stage = PartialJobServiceTest::Stage;
     for (const auto stage :
-         {Stage::kStorage, Stage::kProjection, Stage::kWorkers, Stage::kCoordinator, Stage::kRunning}) {
+         {Stage::kRegistry, Stage::kProjection, Stage::kWorkers, Stage::kCoordinator, Stage::kRunning}) {
         SCOPED_TRACE(static_cast<int>(stage));
         PartialJobServiceTest fixture;
         test::ScopeExit cleanup([&] { fixture.Cleanup(); });
@@ -323,26 +332,75 @@ TEST_F(JobServiceTest, InvokeRootOwnsOpaqueInputAndReleasesCallerBudgetBeforeWai
     EXPECT_EQ(transfers.load(), 1);
     EXPECT_EQ(invoked.wait_for(0ms), std::future_status::timeout);
     EXPECT_EQ(test::PayloadBytes(call.invocation.input), bytes);
-    EXPECT_EQ(m_store->UsedSize(), 1024U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
+    EXPECT_GT(m_memoryBudget->Snapshot().usedBytes, 0U);
     EXPECT_TRUE(IsValidUuid(call.invocation.assignment.requestId));
     Finish(call, test::MakeJobResult(bytes));
 
     auto result = invoked.get();
     ASSERT_TRUE(std::holds_alternative<RootInvocationSuccess>(result));
-    const auto& success = std::get<RootInvocationSuccess>(result);
+    auto& success = std::get<RootInvocationSuccess>(result);
     EXPECT_EQ(success.job.State(), JobState::kSucceeded);
     EXPECT_EQ(success.job.jobId, call.invocation.assignment.binding.taskId);
     ASSERT_TRUE(success.job.Result());
     EXPECT_EQ(success.job.Result()->encoding, PayloadEncoding::kProtobuf);
-    std::string body(success.result.Size(), '\0');
-    std::size_t received = 0;
-    std::string error;
-    ASSERT_TRUE(success.result.Read(0, body.data(), body.size(), received, error)) << error;
-    EXPECT_EQ(received, bytes.size());
-    EXPECT_EQ(body, bytes);
+    EXPECT_TRUE(success.result.IsMemory());
+    EXPECT_EQ(success.result.MemoryBytes(), bytes);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, success.result.MemoryBytes().capacity() + 1);
+    success.result.Release();
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
     EXPECT_EQ(m_calls.load(), 1);
 }
 
+TEST_F(JobServiceTest, CompleteResultCallbackExceptionEndsTheWaitAndReleasesTheBodyWithoutRetry)
+{
+    auto request = RootRequest();
+    auto invoked = std::async(std::launch::async, [this, request = std::move(request)]() mutable {
+        return m_service->InvokeRoot(std::move(request));
+    });
+    auto call = WaitCall();
+    m_failNextCompletionClock.store(true);
+    Finish(call, test::MakeJobResult("complete"));
+    ASSERT_EQ(invoked.wait_for(500ms), std::future_status::ready);
+    auto result = invoked.get();
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    const auto& failure = std::get<RootInvocationFailure>(result);
+    EXPECT_EQ(failure.code, RootInvocationFailureCode::kExecution);
+    ASSERT_TRUE(failure.job);
+    EXPECT_EQ(failure.job->State(), JobState::kFailed);
+    ASSERT_TRUE(failure.job->Failure());
+    EXPECT_EQ(failure.job->Failure()->execution.code, ExecutionCode::kInternal);
+    EXPECT_EQ(failure.job->Failure()->message, "完整结果交接发生异常");
+    EXPECT_FALSE(failure.job->Result());
+    EXPECT_FALSE(m_failNextCompletionClock.load());
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().size, 0U);
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(m_coordinator->Snapshot().rootTrees, 0U);
+    EXPECT_EQ(m_calls.load(), 1);
+}
+TEST_F(JobServiceTest, InvokeRootFailsWithoutAResultWhenTheReceivingMemoryIsExhausted)
+{
+    auto request = RootRequest();
+    auto invoked = std::async(std::launch::async, [this, request = std::move(request)]() mutable {
+        return m_service->InvokeRoot(std::move(request));
+    });
+    auto call = WaitCall();
+    const auto used = m_memoryBudget->Snapshot().usedBytes;
+    auto occupied = m_memoryBudget->TryAcquire(m_memoryBudget->Limit() - used);
+    ASSERT_TRUE(occupied);
+    Finish(call, test::MakeJobResult(std::string(128, 'r')));
+    auto result = invoked.get();
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    const auto& failure = std::get<RootInvocationFailure>(result);
+    ASSERT_TRUE(failure.job);
+    EXPECT_EQ(failure.job->State(), JobState::kFailed);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, occupied->Size());
+    occupied.reset();
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
+}
 TEST_F(JobServiceTest, InvokeRootRejectsUnknownEncodingAndAmbiguousOrUnsupportedContractsBeforeAdmission)
 {
     auto unknown = RootRequest();
@@ -374,7 +432,7 @@ TEST_F(JobServiceTest, InvokeRootRejectsUnknownEncodingAndAmbiguousOrUnsupported
     ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
     EXPECT_EQ(std::get<RootInvocationFailure>(result).code, RootInvocationFailureCode::kUnavailable);
     EXPECT_EQ(m_service->JobCount(), 0U);
-    EXPECT_EQ(m_store->EntryCount(), 0U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     EXPECT_EQ(m_coordinator->Snapshot().rootTrees, 0U);
     EXPECT_EQ(m_calls.load(), 0);
 }
@@ -398,7 +456,7 @@ TEST_F(JobServiceTest, InvokeRootDistinguishesPreAdmissionStopAndRejectedInputOw
     EXPECT_EQ(std::get<RootInvocationFailure>(result).code, RootInvocationFailureCode::kInvalidArgument);
     EXPECT_EQ(transfers.load(), 1);
     EXPECT_EQ(m_service->JobCount(), 0U);
-    EXPECT_EQ(m_store->EntryCount(), 0U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     EXPECT_EQ(m_calls.load(), 0);
 }
 
@@ -487,13 +545,15 @@ TEST_F(JobServiceTest, InvokeRootInputOwnershipCallbackFailureCancelsAcceptedRoo
     ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
     const auto& failure = std::get<RootInvocationFailure>(result);
     EXPECT_EQ(failure.code, RootInvocationFailureCode::kInternal);
-    EXPECT_EQ(failure.stage, JobFailureStage::kShutdown);
     ASSERT_TRUE(failure.job);
     EXPECT_EQ(failure.job->State(), JobState::kCancelled);
-    EXPECT_EQ(m_store->EntryCount(), 0U);
+    ASSERT_TRUE(failure.job->Failure());
+    EXPECT_EQ(failure.job->Failure()->execution.code, ExecutionCode::kCancelled);
+    EXPECT_EQ(failure.message, "根调用处理失败");
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
 }
 
-TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
+TEST_F(JobServiceTest, PreservesOwnedInputAndAllocatesResultMemoryOnlyWhenTheResultArrives)
 {
     const std::string bytes(
         "\0\xff"
@@ -504,18 +564,23 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     ASSERT_EQ(accepted.code, JobStartCode::kOk);
     auto call = WaitCall();
     EXPECT_EQ(test::PayloadBytes(call.invocation.input), bytes);
-    EXPECT_EQ(m_store->UsedSize(), 32U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     EXPECT_EQ(std::get<JobResultFailure>(m_service->GetResult(accepted.jobId)).code, JobResultCode::kNotReady);
     Finish(call, test::MakeJobResult(bytes));
     const auto record = WaitState(accepted.jobId, JobState::kSucceeded);
     ASSERT_TRUE(record.Result());
-    EXPECT_GT(record.Result()->expiresAt, JobTimePoint::clock::now());
-    EXPECT_LE(record.Result()->expiresAt, JobTimePoint::clock::now() + 1s);
-    EXPECT_EQ(m_store->UsedSize(), bytes.size());
-    EXPECT_TRUE(std::holds_alternative<JobResultLease>(m_service->GetResult(accepted.jobId)));
+    EXPECT_EQ(m_jobs->ResultSnapshot().size, bytes.size());
+    auto result = m_service->GetResult(accepted.jobId);
+    ASSERT_TRUE(std::holds_alternative<payload::Payload>(result));
+    auto& body = std::get<payload::Payload>(result);
+    EXPECT_EQ(body.MemoryBytes(), bytes);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, body.MemoryBytes().capacity() + 1);
+    body.Release();
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
 }
 
-TEST_F(JobServiceTest, RejectsForeignOrUndersizedInputLeaseBeforeResultReservation)
+TEST_F(JobServiceTest, RejectsForeignOrUndersizedInputLeaseBeforeJobAdmission)
 {
     memory::MemoryBudget foreign(4096);
     auto reject = [&](memory::MemoryLease lease) {
@@ -523,7 +588,7 @@ TEST_F(JobServiceTest, RejectsForeignOrUndersizedInputLeaseBeforeResultReservati
             test::PrepareRootCall(*m_workers, test::MakeJobInvocation("input"), JobTimePoint::clock::now() + 3s);
         const auto started = m_service->StartJob(std::move(prepared), std::move(lease));
         EXPECT_EQ(started.code, JobStartCode::kInvalidArgument);
-        EXPECT_EQ(m_store->UsedSize(), 0U);
+        EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
         EXPECT_EQ(m_calls.load(), 0);
     };
     reject(std::move(*foreign.TryAcquire(64)));
@@ -579,7 +644,7 @@ TEST_F(JobServiceTest, BusyBackendKeepsJobPendingUntilActualCapacityReturns)
     EXPECT_EQ(m_calls.load(), 2);
 }
 
-TEST_F(JobServiceTest, PendingTimeoutReleasesQueueAndResultReservationWithoutDispatch)
+TEST_F(JobServiceTest, PendingTimeoutReleasesQueuedInputWithoutDispatch)
 {
     const auto first = Submit();
     ASSERT_EQ(first.code, JobStartCode::kOk);
@@ -588,10 +653,10 @@ TEST_F(JobServiceTest, PendingTimeoutReleasesQueueAndResultReservationWithoutDis
     ASSERT_EQ(expired.code, JobStartCode::kOk);
     const auto timedOut = WaitState(expired.jobId, JobState::kTimedOut);
     EXPECT_FALSE(timedOut.ExecutionMayContinue());
-    // 终态先在状态锁内提交，文件预留随后在锁外归还；容量验证等待真实回收事实。
-    ASSERT_TRUE(WaitForUsedSize(32U));
-    EXPECT_EQ(m_store->UsedSize(), 32U);
-    // 过期项释放结果预留，后续任务仍可接纳并使用返回的执行容量。
+    // 等待排队输入实际释放，运行中输入仍由执行端持有。
+    ASSERT_TRUE(WaitForMemoryUsed(running.invocation.input.MemoryBytes().capacity() + 1));
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
+    // 过期项释放排队输入，后续任务仍可接纳并使用返回的执行容量。
     const auto replacement = Submit("replacement");
     ASSERT_EQ(replacement.code, JobStartCode::kOk);
     Finish(running, test::MakeJobResult());
@@ -623,7 +688,7 @@ TEST_F(JobServiceTest, PendingCancellationReleasesQueueWithoutCancellingOtherJob
     EXPECT_EQ(m_calls.load(), 2);
 }
 
-TEST_F(JobServiceTest, CapacityChangeAfterPreparationRollsBackResultReservation)
+TEST_F(JobServiceTest, CapacityChangeAfterPreparationRollsBackJobAdmissionAndInputBudget)
 {
     const auto preparedCall = test::MakeJobInvocation(std::string(32, 'i'));
     auto prepared = test::PrepareRootCall(*m_workers, preparedCall, JobTimePoint::clock::now() + 1s);
@@ -632,7 +697,8 @@ TEST_F(JobServiceTest, CapacityChangeAfterPreparationRollsBackResultReservation)
     Report({inputSmall});
     EXPECT_EQ(m_service->StartJob(std::move(prepared)).code, JobStartCode::kUnavailable);
     EXPECT_EQ(m_calls.load(), 0);
-    EXPECT_EQ(m_store->EntryCount(), 0U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
 }
 TEST_F(JobServiceTest, SmallerFixedResultConfigurationDoesNotRejectPreparedRoot)
 {
@@ -649,7 +715,7 @@ TEST_F(JobServiceTest, SmallerFixedResultConfigurationDoesNotRejectPreparedRoot)
     EXPECT_EQ(m_calls.load(), 1);
 }
 
-TEST_F(JobServiceTest, FullQueueRollsBackNewReservationAndCloseCancelsOnlyQueuedWork)
+TEST_F(JobServiceTest, FullQueueRollsBackInputBudgetAndCloseCancelsOnlyQueuedWork)
 {
     const auto first = Submit();
     ASSERT_EQ(first.code, JobStartCode::kOk);
@@ -657,8 +723,10 @@ TEST_F(JobServiceTest, FullQueueRollsBackNewReservationAndCloseCancelsOnlyQueued
     std::vector<std::string> queued;
     bool full = false;
     for (std::size_t index = 0; index < 5; ++index) {
+        const auto before = m_memoryBudget->Snapshot().usedBytes;
         const auto next = Submit();
         if (next.code == JobStartCode::kUnavailable) {
+            EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, before);
             full = true;
             break;
         }
@@ -668,14 +736,20 @@ TEST_F(JobServiceTest, FullQueueRollsBackNewReservationAndCloseCancelsOnlyQueued
     ASSERT_TRUE(full);
     ASSERT_FALSE(queued.empty());
     EXPECT_EQ(m_jobs->JobCount(), queued.size() + 1);
-    EXPECT_EQ(m_store->UsedSize(), (queued.size() + 1) * 32);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
+    EXPECT_EQ(
+        m_memoryBudget->Snapshot().usedBytes, (queued.size() + 1) * (call.invocation.input.MemoryBytes().capacity() + 1)
+    );
     m_service->Close();
     for (const auto& id : queued) {
         const auto record = WaitState(id, JobState::kFailed);
-        EXPECT_EQ(record.Failure()->stage, JobFailureStage::kShutdown);
+        ASSERT_TRUE(record.Failure());
+        EXPECT_EQ(record.Failure()->execution.code, ExecutionCode::kStopping);
+        EXPECT_EQ(record.Failure()->execution.fact, execution_contract::ExecutionFact::kNotStarted);
         EXPECT_FALSE(record.ExecutionMayContinue());
     }
-    EXPECT_EQ(m_store->UsedSize(), 32U);
+    ASSERT_TRUE(WaitForMemoryUsed(call.invocation.input.MemoryBytes().capacity() + 1));
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     auto stopped = std::async(std::launch::async, [this] { m_service->Stop(); });
     EXPECT_EQ(stopped.wait_for(20ms), std::future_status::timeout);
     Finish(call, test::MakeJobResult());
@@ -690,13 +764,15 @@ TEST_F(JobServiceTest, RunningDeadlineDoesNotAssumeAlgorithmStoppedAndLateSucces
     auto call = WaitCall();
     const auto record = WaitState(accepted.jobId, JobState::kTimedOut);
     EXPECT_TRUE(record.ExecutionMayContinue());
-    ASSERT_TRUE(WaitForUsedSize(0U));
-    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, call.invocation.input.MemoryBytes().capacity() + 1);
+    ASSERT_TRUE(WaitForMemoryUsed(call.invocation.input.MemoryBytes().capacity() + 1));
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     auto stopped = std::async(std::launch::async, [this] { m_service->Stop(); });
     EXPECT_EQ(stopped.wait_for(20ms), std::future_status::timeout);
     Finish(call, test::MakeJobResult());
     stopped.get();
     EXPECT_EQ(WaitState(accepted.jobId, JobState::kTimedOut).State(), JobState::kTimedOut);
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
     EXPECT_EQ(m_calls.load(), 1);
 }
 TEST_F(JobServiceTest, TransportFailureIsNotRetriedAndCarriesUncertainExecution)
@@ -713,7 +789,7 @@ TEST_F(JobServiceTest, TransportFailureIsNotRetriedAndCarriesUncertainExecution)
     EXPECT_TRUE(record.ExecutionMayContinue());
     EXPECT_FALSE(m_workers->HasNode(m_session.endpoint));
     EXPECT_EQ(m_calls.load(), 1);
-    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
 }
 TEST_F(JobServiceTest, FatalAssertionReleasesTheOwnedCallAndAllowsTheServiceToStop)
 {
@@ -732,7 +808,8 @@ TEST_F(JobServiceTest, FatalAssertionReleasesTheOwnedCallAndAllowsTheServiceToSt
     const auto rejected = WaitState(accepted.jobId, JobState::kFailed);
     EXPECT_EQ(rejected.Failure()->execution.code, ExecutionCode::kStopping);
     EXPECT_FALSE(rejected.ExecutionMayContinue());
-    EXPECT_EQ(m_store->UsedSize(), 0U);
+    ASSERT_TRUE(WaitForMemoryUsed(0U));
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     auto stopped = std::async(std::launch::async, [this] { m_service->Stop(); });
     test::RequireTestDrain(stopped.wait_for(2s) == std::future_status::ready, "断言失败后的 Job 服务");
     stopped.get();
@@ -748,9 +825,16 @@ TEST_F(JobServiceTest, DuplicatePortCallbacksConvergeExactlyOnce)
     duplicate(ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "迟到失败"));
     duplicate = {};
     EXPECT_FALSE(WaitState(accepted.jobId, JobState::kSucceeded).Failure());
-    EXPECT_EQ(m_store->UsedSize(), 5U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().size, 5U);
+    auto result = m_service->GetResult(accepted.jobId);
+    ASSERT_TRUE(std::holds_alternative<payload::Payload>(result));
+    auto& body = std::get<payload::Payload>(result);
+    EXPECT_EQ(body.MemoryBytes(), "first");
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, body.MemoryBytes().capacity() + 1);
+    body.Release();
+    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
 }
-TEST_F(JobServiceTest, InvalidOrExpiredSubmissionDoesNotReserveOrExecute)
+TEST_F(JobServiceTest, InvalidOrExpiredSubmissionDoesNotAllocateOrExecute)
 {
     EXPECT_EQ(Submit(std::string(65, 'i')).code, JobStartCode::kInvalidArgument);
     EXPECT_EQ(Submit("input", 0ms).code, JobStartCode::kInvalidArgument);
@@ -761,7 +845,7 @@ TEST_F(JobServiceTest, InvalidOrExpiredSubmissionDoesNotReserveOrExecute)
         JobStartCode::kNotFound
     );
     EXPECT_EQ(m_calls.load(), 0);
-    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
 }
 }  // namespace
 }  // namespace dcp

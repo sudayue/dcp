@@ -349,8 +349,9 @@ def run(args, temporary):
         execute(["bash", package / "install.sh", "--prefix", prefix.parent, "--command-dir", command_dir,
                  "--service-manager", "manual"], timeout=150)
         assert (prefix / "conf/example.platform.yaml").read_bytes() == example_platform.read_bytes()
-        for name in ("data/results", "data/cache", "data/plugins/acoustic/acoustic/cache"):
+        for name in ("data/cache", "data/plugins/acoustic/acoustic/cache"):
             assert (prefix / name).is_dir(), name
+        assert not (prefix / "data/results/results.sqlite3").exists()
         assert (prefix / "logs/console/watchdog.console.log").is_file()
         assert (prefix / "logs/console/platform.console.log").is_file()
         assert (prefix / "logs/console/plugin-acoustic.console.log").is_file()

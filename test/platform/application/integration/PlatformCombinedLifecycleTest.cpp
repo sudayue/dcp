@@ -39,18 +39,17 @@ protected:
         // 分别分配两端口，不能从 HTTP 端口推导一个未经占用检查的 RPC 端口。
         options.rpcEndpoint = "127.0.0.1:" + std::to_string(m_rpcPort);
         options.projection.dbPath = "/tmp/dcp_combined_lifecycle_" + std::to_string(::getpid()) + ".db";
-        options.jobs.resultRetention = std::chrono::seconds(1);
-        options.results.directory = options.projection.dbPath.string() + ".results";
-        m_resultDirectory = options.results.directory;
+        options.payloadDirectory = options.projection.dbPath.string() + ".cache";
+        m_payloadDirectory = options.payloadDirectory;
         return options;
     }
 
     bool PortsAllocated() const { return m_httpPort > 0 && m_rpcPort > 0; }
 
-    void TearDown() override { std::filesystem::remove_all(m_resultDirectory); }
+    void TearDown() override { std::filesystem::remove_all(m_payloadDirectory); }
 
 private:
-    std::filesystem::path m_resultDirectory;
+    std::filesystem::path m_payloadDirectory;
     int m_httpPort = 0;
     int m_rpcPort = 0;
 };

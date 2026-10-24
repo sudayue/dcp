@@ -13,7 +13,7 @@
 #include "HttpTypes.h"
 #include "contracts/PluginContract.h"
 #include "execution/ExecutionTypes.h"
-#include "job/JobResultStore.h"
+#include "job/JobRegistry.h"
 #include "task/TaskTypes.h"
 
 namespace dcp {
@@ -33,7 +33,7 @@ struct HttpGatewayQueries
 {
     std::function<TaskCoordinatorSnapshot()> tasks;
     std::function<PlatformPayloadStatistics()> payload;
-    std::function<JobResultStoreSnapshot()> results;
+    std::function<JobResultSnapshot()> results;
     std::function<NodeTaskDeliverySnapshot()> delivery;
     std::function<bool()> projectionAvailable;
     std::function<bool()> projectionConverged;
@@ -42,7 +42,7 @@ struct HttpGatewayQueries
 class HttpGateway final
 {
 public:
-    /** @brief 借用正式服务和只读端口；同步调用等待完整发布并持有结果读取租约。
+    /** @brief 借用正式服务和只读端口；同步调用等待完整结果并接管正文及其内存预算。
      */
     HttpGateway(
         NodeService& nodes, JobService& jobs, HttpGatewayQueries queries = {},

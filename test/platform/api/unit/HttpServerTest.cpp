@@ -29,6 +29,7 @@
 #include <brpc/progressive_reader.h>
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -326,6 +327,18 @@ GatewayHttpResponse Reply(std::string body)
     return output;
 }
 
+GatewayHttpResponse ResultReply(std::string bytes, const std::shared_ptr<dcp::memory::MemoryBudget>& budget)
+{
+    auto memory = budget->TryAcquire(bytes.capacity() + 1);
+    if (!memory) {
+        throw std::runtime_error("测试结果内存预算不足");
+    }
+    GatewayHttpResponse response;
+    response.contentType = "application/octet-stream";
+    response.result = std::make_unique<dcp::payload::Payload>(std::move(bytes), std::move(*memory));
+    return response;
+}
+
 class HandlerGate final
 {
 public:
@@ -483,9 +496,6 @@ TEST_F(HttpServerTest, InvalidResourcePoliciesAreRejectedBeforeListening)
     EXPECT_THROW(dcp::HttpServer server(options), std::invalid_argument);
     options = Options();
     options.idleTimeout = 1001ms;
-    EXPECT_THROW(dcp::HttpServer server(options), std::invalid_argument);
-    options = Options();
-    options.downloadTimeout = 0ms;
     EXPECT_THROW(dcp::HttpServer server(options), std::invalid_argument);
     options = Options();
     EXPECT_EQ(options.receiveTimeout, 60s);
@@ -1132,6 +1142,7 @@ TEST_F(HttpServerTest, HandlerFailureReleasesBodyBudgetAndAdmission)
         FAIL() << "failed.response 应包含完整 HTTP 响应";
     }
     EXPECT_EQ(failed.response->statusCode, 500);
+    EXPECT_FALSE(nlohmann::json::parse(failed.response->body).at("error").contains("stage"));
     const auto next =
         client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), std::string(64, 'b'), "application/json");
     if (!next.response.has_value()) {
@@ -1707,248 +1718,243 @@ TEST_F(HttpServerTest, UnsupportedCompressionIsRejectedBeforeBody)
     EXPECT_EQ(calls.load(), 0);
 }
 
-TEST_F(HttpServerTest, FixedLengthResponseKeepsLogicallyExpiredFileUntilSendingEnds)
+TEST_F(HttpServerTest, FixedLengthResponseTransfersTheOriginalBufferAndBudgetWithoutChargingAgain)
 {
     const std::string body(256 * 1024, 'r');
-    dcp::storage::FileStore store(ResultOptions());
-    ASSERT_FALSE(store.Reserve("result", body.size()));
-    ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(store.Publish("result", body)));
-    std::atomic<bool> retainedAfterRelease{false};
-    dcp::HttpServer server(Options(), [&](GatewayHttpRequest) {
-        auto read = store.Acquire("result");
-        if (std::holds_alternative<dcp::storage::FileFailure>(read)) {
-            throw std::runtime_error("测试结果租约获取失败");
-        }
-        GatewayHttpResponse response;
-        response.contentType = "application/octet-stream";
-        response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
-        // 模拟 TTL 清理的逻辑移除；现有 HTTP 读取必须仍持有文件和字节额度。
-        store.Release("result");
-        const auto snapshot = store.Snapshot();
-        retainedAfterRelease = snapshot.entries == 0 && snapshot.activeReaders == 1 && snapshot.usedSize == body.size();
+    auto options = Options();
+    // 只够一份结果和请求头阶段的空正文预留；第二份完整发送预算不可能取得。
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(body.capacity() + 33);
+    std::atomic<bool> unchangedAddress{false};
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) {
+        std::string bytes(body);
+        const auto* original = bytes.data();
+        auto response = ResultReply(std::move(bytes), options.memoryBudget);
+        unchangedAddress = response.result->MemoryBytes().data() == original;
+        EXPECT_FALSE(options.memoryBudget->TryAcquire(body.size() + 1));
         return response;
     });
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto result = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    if (!result.response.has_value()) {
-        FAIL() << "result.response 应包含完整 HTTP 响应";
-    }
+    ASSERT_TRUE(result.response) << result.transportError;
     EXPECT_EQ(result.response->statusCode, 200);
     EXPECT_EQ(result.response->body, body);
     EXPECT_TRUE(result.response->HeaderValue("Transfer-Encoding").empty());
     EXPECT_EQ(result.response->HeaderValue("Content-Length"), std::to_string(body.size()));
-    EXPECT_TRUE(retainedAfterRelease.load());
+    EXPECT_TRUE(unchangedAddress.load());
     server.Stop();
     server.Join();
-    EXPECT_EQ(store.Snapshot().activeReaders, 0U);
-    EXPECT_EQ(store.UsedSize(), 0U);
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+    EXPECT_LE(options.memoryBudget->Snapshot().peakBytes, body.capacity() + 33);
 }
 
-TEST_F(HttpServerTest, UnifiedResultMemoryWaitTimeoutReturnsDiagnosticWithoutBusinessHeaders)
+TEST_F(HttpServerTest, EmptyOwnedResultReturnsZeroLengthAndReleasesItsBudget)
 {
-    const std::string body(64, 'r');
-    dcp::storage::FileStore store(ResultOptions());
-    ASSERT_FALSE(store.Reserve("result", body.size()));
-    ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(store.Publish("result", body)));
     auto options = Options();
-    options.payloadMaxLength = 32;
-    options.maxBufferedPayloadSize = 32;
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(128, 64);
-    auto occupied = options.memoryBudget->TryAcquire(80, dcp::memory::MemoryPriority::kCritical);
-    ASSERT_TRUE(occupied);
-    options.downloadTimeout = 40ms;
-    dcp::HttpServer server(options, [&](GatewayHttpRequest) {
-        auto read = store.Acquire("result");
-        GatewayHttpResponse response;
-        response.contentType = "application/octet-stream";
-        response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
-        response.invocation = dcp::HttpInvocationContext{"diagnostic-job", "diagnostic-request"};
-        return response;
-    });
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1024);
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return ResultReply({}, options.memoryBudget); });
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
-    const auto rejected = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    if (!rejected.response.has_value()) {
-        FAIL() << "rejected.response 应包含完整 HTTP 响应";
-    }
-    EXPECT_EQ(rejected.response->statusCode, 504);
-    EXPECT_EQ(rejected.response->HeaderValue("Content-Type"), "application/json");
-    EXPECT_TRUE(rejected.response->HeaderValue("DCP-Job-Id").empty());
-    EXPECT_TRUE(rejected.response->HeaderValue("DCP-Request-Id").empty());
-    EXPECT_NE(rejected.response->body.find("timeout"), std::string::npos);
-    EXPECT_NE(rejected.response->body.find("diagnostic-job"), std::string::npos);
-    EXPECT_NE(rejected.response->body.find("diagnostic-request"), std::string::npos);
-    EXPECT_EQ(store.Snapshot().activeReaders, 0U);
+    const auto result = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
+    ASSERT_TRUE(result.response) << result.transportError;
+    EXPECT_EQ(result.response->statusCode, 200);
+    EXPECT_TRUE(result.response->body.empty());
+    EXPECT_EQ(result.response->HeaderValue("Content-Length"), "0");
+    server.Stop();
+    server.Join();
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
-TEST_F(HttpServerTest, SlowUploadCannotBorrowTheProtectedCompleteResultSpace)
+TEST_F(HttpServerTest, SlowUploadLocalInputLimitDoesNotBlockAnAlreadyOwnedNormalResult)
 {
     const std::string body(64, 'r');
-    dcp::storage::FileStore store(ResultOptions());
-    ASSERT_FALSE(store.Reserve("result", body.size()));
-    ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(store.Publish("result", body)));
     auto options = Options();
     options.payloadMaxLength = body.size();
     options.maxBufferedPayloadSize = body.size();
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(512, body.size() + 1);
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(512);
+    // 先取得普通额度中的完整结果，随后慢上传占满 HTTP 局部输入额度。
+    auto ownedResult = ResultReply(body, options.memoryBudget);
+    const auto resultMemory = options.memoryBudget->Snapshot().usedBytes;
     dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
         request.inputTransferred();
-        auto read = store.Acquire("result");
-        GatewayHttpResponse response;
-        response.contentType = "application/octet-stream";
-        response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
-        return response;
+        EXPECT_FALSE(options.memoryBudget->TryAcquire(body.capacity() + 1));
+        return std::move(ownedResult);
     });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection slow(m_port);
     slow.Send(SubmitHeaders(body.size()));
-    ASSERT_TRUE(dcp::test::PollUntil([&] { return options.memoryBudget->Snapshot().usedBytes >= body.size() + 1; }));
+    ASSERT_TRUE(dcp::test::PollUntil([&] {
+        return options.memoryBudget->Snapshot().usedBytes == resultMemory + body.capacity() + 1;
+    }));
     EXPECT_FALSE(slow.HasIncomingData(20ms));
+    // 只留头阶段空正文的 32 字节峰值；HTTP 发送不允许重新申请一份完整结果预算。
+    const auto available = options.memoryBudget->Limit() - options.memoryBudget->Snapshot().usedBytes;
+    ASSERT_GE(available, 32U);
+    auto occupied = options.memoryBudget->TryAcquire(available - 32);
+    ASSERT_TRUE(occupied);
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto result = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    if (!result.response.has_value()) {
-        FAIL() << result.transportError;
-    }
+    ASSERT_TRUE(result.response) << result.transportError;
     EXPECT_EQ(result.response->statusCode, 200);
     EXPECT_EQ(result.response->body, body);
     EXPECT_EQ(result.response->HeaderValue("Content-Length"), std::to_string(body.size()));
     slow.Abort();
     server.Stop();
     server.Join();
+    occupied.reset();
     EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
-    EXPECT_EQ(store.Snapshot().activeReaders, 0U);
 }
 
 TEST_F(HttpServerTest, StopRetainsBackpressuredResponseUntilSocketActuallyDrains)
 {
     SocketWriteLimits writeLimits;
     const std::string body(5 * 1024 * 1024, 'r');
-    auto resultOptions = ResultOptions();
-    resultOptions.maxFileSize = 8 * 1024 * 1024;
-    resultOptions.maxTotalSize = 16 * 1024 * 1024;
-    resultOptions.maxReaders = 1;
-    dcp::storage::FileStore store(resultOptions);
-    ASSERT_FALSE(store.Reserve("result", body.size()));
-    ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(store.Publish("result", body)));
     auto options = Options();
-    options.maxBufferedPayloadSize = body.size();
-    dcp::HttpServer server(options, [&](GatewayHttpRequest) {
-        auto read = store.Acquire("result");
-        if (std::holds_alternative<dcp::storage::FileFailure>(read)) {
-            GatewayHttpResponse rejected;
-            rejected.status = 503;
-            return rejected;
-        }
-        GatewayHttpResponse response;
-        response.contentType = "application/octet-stream";
-        response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
-        return response;
-    });
+    options.maxConcurrency = 1;
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(body.size() + 1024);
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return ResultReply(body, options.memoryBudget); });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 4096);
     connection.Send(SubmitHeaders(0));
     ASSERT_TRUE(connection.HasIncomingData(1s));
-    // socket 队列仍拥有正文，不能提前释放读取权和结果正文预算。
-    EXPECT_EQ(store.Snapshot().activeReaders, 1U);
+    // socket 队列仍拥有原正文；统一预算和入口许可必须继续保留。
+    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto blocked = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    if (!blocked.response.has_value()) {
-        FAIL() << "blocked.response 应包含完整 HTTP 响应";
-    }
+    ASSERT_TRUE(blocked.response) << blocked.transportError;
     EXPECT_EQ(blocked.response->statusCode, 503);
     auto stopped = std::async(std::launch::async, [&server] {
         server.Stop();
         server.Join();
     });
     EXPECT_EQ(stopped.wait_for(100ms), std::future_status::timeout);
-    EXPECT_EQ(store.Snapshot().activeReaders, 1U);
+    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
     connection.Abort();
     EXPECT_EQ(stopped.wait_for(2s), std::future_status::ready);
     stopped.get();
-    EXPECT_EQ(store.Snapshot().activeReaders, 0U);
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
-TEST_F(HttpServerTest, DisconnectedFixedLengthResponseReturnsReaderCapacityWithoutStop)
+TEST_F(HttpServerTest, DisconnectedFixedLengthResponseReturnsMemoryAndAdmissionWithoutStop)
 {
     SocketWriteLimits writeLimits;
     const std::string body(4 * 1024 * 1024, 'r');
-    auto resultOptions = ResultOptions();
-    resultOptions.maxFileSize = 8 * 1024 * 1024;
-    resultOptions.maxTotalSize = 16 * 1024 * 1024;
-    resultOptions.maxReaders = 1;
-    dcp::storage::FileStore store(resultOptions);
-    ASSERT_FALSE(store.Reserve("result", body.size()));
-    ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(store.Publish("result", body)));
-    dcp::HttpServer server(Options(), [&](GatewayHttpRequest) {
-        auto read = store.Acquire("result");
-        if (std::holds_alternative<dcp::storage::FileFailure>(read)) {
-            throw std::runtime_error("测试结果租约获取失败");
-        }
-        GatewayHttpResponse response;
-        response.contentType = "application/octet-stream";
-        response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
-        return response;
-    });
+    auto options = Options();
+    options.maxConcurrency = 1;
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(body.size() + 1024);
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return ResultReply(body, options.memoryBudget); });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 4096);
     connection.Send(SubmitHeaders(0));
     ASSERT_TRUE(connection.HasIncomingData(1s));
+    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
     connection.Abort();
-    EXPECT_TRUE(dcp::test::PollUntil(
-        [&store] {
-            const auto snapshot = store.Snapshot();
-            return snapshot.activeReaders == 0;
-        },
-        2000, 5
-    ));
-    auto next = store.Acquire("result");
-    EXPECT_TRUE(std::holds_alternative<dcp::storage::FileLease>(next));
+    EXPECT_TRUE(dcp::test::PollUntil([&] { return options.memoryBudget->Snapshot().usedBytes == 0; }, 2000, 5));
+    dcp::test::HttpClient client("127.0.0.1", m_port);
+    const auto next = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
+    ASSERT_TRUE(next.response) << next.transportError;
+    EXPECT_EQ(next.response->statusCode, 200);
+    EXPECT_EQ(next.response->body, body);
     server.Stop();
     server.Join();
-    EXPECT_EQ(store.Snapshot().readFailures, 0U);
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
-TEST_F(HttpServerTest, HeadCannotInvokeAndReadFailureCannotReturnCompleteSuccess)
+TEST_F(HttpServerTest, HeadCannotInvokeAndFileResultIsRejectedWithoutReading)
 {
     const std::string body(128 * 1024, 'r');
     dcp::storage::FileStore store(ResultOptions());
     ASSERT_FALSE(store.Reserve("result", body.size()));
     ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(store.Publish("result", body)));
-    std::filesystem::path resultPath;
-    for (const auto& entry : std::filesystem::directory_iterator(m_directory)) {
-        if (entry.path().extension() == ".bin") {
-            resultPath = entry.path();
-            break;
-        }
-    }
-    ASSERT_FALSE(resultPath.empty());
-    std::filesystem::resize_file(resultPath, 0);
-    dcp::HttpServer server(Options(), [&store](GatewayHttpRequest) {
+    std::atomic<int> calls{0};
+    dcp::HttpServer server(Options(), [&](GatewayHttpRequest) {
+        ++calls;
         auto read = store.Acquire("result");
         if (std::holds_alternative<dcp::storage::FileFailure>(read)) {
-            throw std::runtime_error("测试结果租约获取失败");
+            throw std::runtime_error("测试文件结果租约获取失败");
         }
         GatewayHttpResponse response;
         response.contentType = "application/octet-stream";
-        response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
+        response.result = std::make_unique<dcp::payload::Payload>(std::get<dcp::storage::FileLease>(std::move(read)));
+        response.invocation = dcp::HttpInvocationContext{"diagnostic-job", "diagnostic-request"};
         return response;
     });
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto head = client.Request(brpc::HTTP_METHOD_HEAD, std::string(kSubmitPath));
-    if (!head.response.has_value()) {
-        FAIL() << "head.response 应包含完整 HTTP 响应";
-    }
+    ASSERT_TRUE(head.response) << head.transportError;
     EXPECT_EQ(head.response->statusCode, 405);
     EXPECT_TRUE(head.response->body.empty());
-    EXPECT_EQ(store.Snapshot().readFailures, 0U);
-    const auto downloaded = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    EXPECT_TRUE(!downloaded.response || downloaded.response->statusCode != 200);
+    EXPECT_EQ(calls.load(), 0);
+    const auto rejected = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
+    ASSERT_TRUE(rejected.response) << rejected.transportError;
+    EXPECT_EQ(rejected.response->statusCode, 500);
+    EXPECT_EQ(rejected.response->HeaderValue("Content-Type"), "application/json");
+    EXPECT_TRUE(rejected.response->HeaderValue("DCP-Job-Id").empty());
+    EXPECT_TRUE(rejected.response->HeaderValue("DCP-Request-Id").empty());
+    EXPECT_NE(rejected.response->body.find("internal_error"), std::string::npos);
+    EXPECT_FALSE(nlohmann::json::parse(rejected.response->body).at("error").contains("stage"));
+    EXPECT_NE(rejected.response->body.find("diagnostic-job"), std::string::npos);
+    EXPECT_NE(rejected.response->body.find("diagnostic-request"), std::string::npos);
+    EXPECT_EQ(calls.load(), 1);
     server.Stop();
     server.Join();
-    EXPECT_EQ(store.Snapshot().readFailures, 1U);
+    EXPECT_EQ(store.Snapshot().readFailures, 0U);
     EXPECT_EQ(store.Snapshot().activeReaders, 0U);
+}
+
+TEST_F(HttpServerTest, HandlerFailureReturnsOwnedResultMemoryAndAdmission)
+{
+    auto options = Options();
+    options.maxConcurrency = 1;
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(4096);
+    std::atomic<int> calls{0};
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) {
+        auto response = ResultReply(std::string(512, 'r'), options.memoryBudget);
+        if (++calls == 1) {
+            throw std::runtime_error("模拟结果交付前处理异常");
+        }
+        return response;
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    dcp::test::HttpClient client("127.0.0.1", m_port);
+    const auto failed = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
+    ASSERT_TRUE(failed.response) << failed.transportError;
+    EXPECT_EQ(failed.response->statusCode, 500);
+    EXPECT_FALSE(nlohmann::json::parse(failed.response->body).at("error").contains("stage"));
+    EXPECT_TRUE(dcp::test::PollUntil([&] { return options.memoryBudget->Snapshot().usedBytes == 0; }));
+    const auto next = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
+    ASSERT_TRUE(next.response) << next.transportError;
+    EXPECT_EQ(next.response->statusCode, 200);
+    EXPECT_EQ(next.response->body, std::string(512, 'r'));
+    server.Stop();
+    server.Join();
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+}
+
+TEST_F(HttpServerTest, StopBeforeResultHandoffDiscardsOwnedMemoryAndDrains)
+{
+    auto options = Options();
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(4096);
+    std::promise<void> entered;
+    auto entry = entered.get_future();
+    std::atomic<bool> interrupted{false};
+    dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
+        auto response = ResultReply(std::string(512, 'r'), options.memoryBudget);
+        entered.set_value();
+        interrupted = dcp::test::PollUntil([&request] { return request.stopRequested(); }, 2000, 5);
+        return response;
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port);
+    connection.Send(SubmitHeaders(0));
+    EXPECT_EQ(entry.wait_for(2s), std::future_status::ready);
+    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, 513U);
+    server.Stop();
+    server.Join();
+    EXPECT_TRUE(interrupted.load());
+    EXPECT_EQ(connection.ReadUntilClosed().find(" 200 "), std::string::npos);
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 }  // namespace

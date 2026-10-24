@@ -12,7 +12,7 @@
 #include "HttpRoute.h"
 #include "contracts/PluginContract.h"
 #include "infra/memory/MemoryBudget.h"
-#include "job/JobResultStore.h"
+#include "infra/payload/Payload.h"
 
 namespace dcp {
 
@@ -39,14 +39,14 @@ struct HttpInvocationContext
     std::string requestId;
 };
 
-/** @brief 拥有型响应；完整结果及租约由 HTTP IOBuf 保留到真实发送尾部。 */
+/** @brief 拥有型响应；完整内存结果及其预算由 HTTP IOBuf 保留到真实发送尾部。 */
 struct GatewayHttpResponse
 {
     int status = 200;
     std::string contentType = "application/json";
     std::string body;
     std::vector<std::pair<std::string, std::string>> headers;
-    std::unique_ptr<JobResultLease> result;
+    std::unique_ptr<payload::Payload> result;
     std::optional<HttpInvocationContext> invocation;
 };
 

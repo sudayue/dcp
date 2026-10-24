@@ -77,14 +77,10 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         }
         const auto& jobs = options.jobs;
         const auto maxRetention = std::chrono::hours(24 * 365);
-        const auto& results = options.results;
         const auto& dispatch = options.dispatch;
         const auto& executor = dispatch.executor;
         const auto& http = options.http;
         ValidateReceiveTimeout(http.receiveTimeout);
-        if (jobs.resultRetention.count() <= 0 || jobs.resultRetention > maxRetention) {
-            throw std::invalid_argument("jobs.resultRetention 必须为正数且不超过 365 天");
-        }
         if (jobs.failureRetention.count() <= 0 || jobs.failureRetention > maxRetention) {
             throw std::invalid_argument("jobs.failureRetention 必须为正数且不超过 365 天");
         }
@@ -107,18 +103,8 @@ void ValidatePlatformOptions(const PlatformOptions& options)
             throw std::invalid_argument("jobs.cleanupBatchSize 必须大于零");
         }
 
-        if (results.directory.empty()) {
-            throw std::invalid_argument("results.directory 不能为空");
-        }
-        if (results.maxTotalSize == 0) {
-            throw std::invalid_argument("results.maxTotalSize 必须大于零，单位字节");
-        }
-        if (results.maxFileSize == 0 || results.maxFileSize > results.maxTotalSize ||
-            results.maxFileSize > kMaxIntSize) {
-            throw std::invalid_argument("results.maxFileSize 必须为正，且不超过 results.maxTotalSize 或 INT_MAX 字节");
-        }
-        if (results.maxReaders == 0) {
-            throw std::invalid_argument("results.maxReaders 必须大于零");
+        if (dispatch.maxResultSize == 0 || dispatch.maxResultSize > kMaxIntSize) {
+            throw std::invalid_argument("dispatch.maxResultSize 必须在 1 至 INT_MAX 字节之间");
         }
 
         if (dispatch.sweepInterval.count() <= 0) {
@@ -151,9 +137,6 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         if (http.idleTimeout.count() <= 0 || http.idleTimeout.count() > std::numeric_limits<int>::max() ||
             http.idleTimeout.count() % 1000 != 0) {
             throw std::invalid_argument("http.idleTimeout 必须为 1 至 INT_MAX 毫秒，且为整数秒");
-        }
-        if (http.downloadTimeout.count() <= 0 || http.downloadTimeout.count() > std::numeric_limits<int>::max()) {
-            throw std::invalid_argument("http.downloadTimeout 必须为 1 至 INT_MAX 毫秒");
         }
     }
     if (options.role == PlatformRole::kExecution) {
@@ -188,19 +171,19 @@ void ValidatePlatformOptions(const PlatformOptions& options)
             throw std::invalid_argument("pluginHeartbeatTimeout 必须为正毫秒数");
         }
     }
-    const auto resultReserve = HasControl(options.role) ? options.results.maxFileSize : 0;
-    const auto inputReserve = HasControl(options.role) ? options.http.payloadMaxLength : options.maxInputSize;
+    const auto maxResultBytes = HasControl(options.role) ? options.dispatch.maxResultSize : 0;
+    const auto maxInputBytes = HasControl(options.role) ? options.http.payloadMaxLength : options.maxInputSize;
     if (options.managedMemoryBytes == 0 || options.memoryMaxBytes <= options.managedMemoryBytes ||
-        resultReserve >= options.managedMemoryBytes || inputReserve >= options.managedMemoryBytes - resultReserve ||
-        kPlatformTransferReserveBytes >= options.managedMemoryBytes - resultReserve - inputReserve) {
+        maxResultBytes >= options.managedMemoryBytes || maxInputBytes >= options.managedMemoryBytes - maxResultBytes ||
+        kPlatformTransferReserveBytes >= options.managedMemoryBytes - maxResultBytes - maxInputBytes) {
         throw std::invalid_argument(
-            "Platform 必须显式配置 0 < managed_memory_bytes < memory_max_bytes，并容纳输入与发送保底"
+            "Platform 必须显式配置 0 < managed_memory_bytes < memory_max_bytes，并容纳最大输入、最大结果与通信保底"
         );
     }
-    const auto protectedBytes = resultReserve + kPlatformTransferReserveBytes + (HasControl(options.role) ? 1 : 0);
+    const auto protectedBytes = kPlatformTransferReserveBytes + (HasControl(options.role) ? 1 : 0);
     if (options.memoryBudget && (options.memoryBudget->Limit() != options.managedMemoryBytes ||
                                  options.memoryBudget->Snapshot().protectedBytes < protectedBytes)) {
-        throw std::invalid_argument("注入的 Platform 进程预算或发送保护区与配置不一致");
+        throw std::invalid_argument("注入的 Platform 进程预算或通信保护区与配置不一致");
     }
 }
 

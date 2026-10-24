@@ -33,7 +33,6 @@
 namespace dcp {
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr std::size_t kResultReadChunkBytes = 64 * 1024;
 
 enum class EntryGroup : std::size_t
 {
@@ -139,9 +138,6 @@ void ValidateOptions(const HttpServerOptions& options)
     }
     if (!positiveDuration(options.receiveTimeout)) {
         throw std::invalid_argument("HTTP receiveTimeout 必须为 1 至 INT_MAX 毫秒");
-    }
-    if (!positiveDuration(options.downloadTimeout)) {
-        throw std::invalid_argument("HTTP downloadTimeout 必须为 1 至 INT_MAX 毫秒");
     }
 }
 }  // namespace
@@ -448,34 +444,26 @@ struct HttpServer::Impl
         std::shared_ptr<Ingress> m_ingress;
     };
 
-    /** @brief 完整固定长度正文及其所有权；IOBuf 最后引用退出后才归还文件与字节许可。 */
+    /** @brief 正文及其内存预算先于入口许可析构；IOBuf 最后引用退出后才归还资源。 */
     struct ResultBody
     {
         std::shared_ptr<Admission> admission;
-        std::unique_ptr<JobResultLease> lease;
-        memory::MemoryLease memory;
-        std::vector<char> bytes;
+        std::unique_ptr<payload::Payload> payload;
     };
 
     static void RejectResult(
-        brpc::Controller& controller, const GatewayHttpResponse& response, int status, const std::string& message
+        brpc::Controller& controller, const GatewayHttpResponse& response, const std::string& message
     )
     {
-        std::string code = "storage_error";
-        if (status == 503) {
-            code = "resource_exhausted";
-        } else if (status == 504) {
-            code = "timeout";
-        }
         nlohmann::json error{
-            {"error", {{"code", code}, {"message", message}, {"stage", "storage"}, {"execution_may_continue", false}}}
+            {"error", {{"code", "internal_error"}, {"message", message}, {"execution_may_continue", false}}}
         };
         if (response.invocation) {
             error["job_id"] = response.invocation->jobId;
             error["request_id"] = response.invocation->requestId;
         }
         GatewayHttpResponse failure;
-        failure.status = status;
+        failure.status = 500;
         failure.body = error.dump();
         WriteResponse(controller, std::move(failure));
     }
@@ -485,64 +473,24 @@ struct HttpServer::Impl
         const std::shared_ptr<ReceiveState>& receive
     )
     {
-        const auto deadline = Clock::now() + options.downloadTimeout;
-        const auto size = response.result->Size();
+        if (!response.result->IsMemory()) {
+            RejectResult(controller, response, "HTTP 结果未按合同移交完整内存正文");
+            return;
+        }
         auto body = std::make_shared<ResultBody>();
         body->admission = std::move(admission);
-        body->lease = std::move(response.result);
-        if (options.memoryBudget) {
-            while (true) {
-                auto acquired = options.memoryBudget->TryAcquire(size + 1, memory::MemoryPriority::kCritical);
-                if (acquired) {
-                    body->memory = std::move(*acquired);
-                    break;
-                }
-                if (receive->StopRequested()) {
-                    controller.CloseConnection("HTTP 等待发送内存时已断连或正在停止");
-                    return;
-                }
-                if (Clock::now() >= deadline) {
-                    RejectResult(controller, response, 504, "HTTP 等待完整结果发送空间超过期限");
-                    return;
-                }
-                bthread_usleep(1000);
-            }
-        }
-        body->bytes.resize(size);
-        std::size_t offset = 0;
-        while (offset < size) {
-            if (receive->StopRequested()) {
-                controller.CloseConnection("HTTP 完整结果准备已断连或正在停止");
-                return;
-            }
-            if (Clock::now() >= deadline) {
-                RejectResult(controller, response, 504, "HTTP 完整结果准备超过期限");
-                return;
-            }
-            std::size_t bytes = 0;
-            std::string error;
-            const auto capacity = std::min(kResultReadChunkBytes, size - offset);
-            if (!body->lease->Read(offset, body->bytes.data() + offset, capacity, bytes, error) || bytes == 0) {
-                body->lease->MarkReadFailed();
-                RejectResult(controller, response, 500, "HTTP 完整结果读取失败");
-                return;
-            }
-            offset += bytes;
-        }
+        body->payload = std::move(response.result);
+        const auto& bytes = body->payload->MemoryBytes();
         if (receive->StopRequested()) {
             controller.CloseConnection("HTTP 完整结果交付前已断连或正在停止");
             return;
         }
-        if (Clock::now() >= deadline) {
-            RejectResult(controller, response, 504, "HTTP 完整结果准备超过期限");
-            return;
-        }
         // 普通 HTTP 响应由 brpc 生成 Content-Length；不组合 chunked 与 Content-Length，也不增加业务头。
-        // IOBuf 的拥有型删除器保留正文、文件和许可到 socket 写入队列真正释放，不复制完整正文。
-        if (size != 0 && controller.response_attachment().append_user_data(
-                             body->bytes.data(), size, [body](void*) mutable { body.reset(); }
-                         ) != 0) {
-            RejectResult(controller, response, 500, "HTTP 完整结果缓冲交付失败");
+        // IOBuf 只借用原正文，不修改字节；删除器保留同一正文、预算和许可到 socket 写入队列真正释放。
+        if (!bytes.empty() && controller.response_attachment().append_user_data(
+                                  const_cast<char*>(bytes.data()), bytes.size(), [body](void*) mutable { body.reset(); }
+                              ) != 0) {
+            RejectResult(controller, response, "HTTP 完整结果缓冲交付失败");
             return;
         }
         WriteResponse(controller, std::move(response));

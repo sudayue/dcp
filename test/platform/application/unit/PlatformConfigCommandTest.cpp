@@ -113,7 +113,6 @@ TEST_F(PlatformConfigCommandTest, ConfigureRoleReturnsValidatedCompleteCandidate
         EXPECT_EQ(options.rpcEndpoint, "127.0.0.1:9920");
         EXPECT_EQ(options.controlEndpoint, "127.0.0.1:9921");
         EXPECT_EQ(options.httpPort, 9910);
-        EXPECT_EQ(options.results.directory, "data/results");
         EXPECT_EQ(candidate["platform"]["role"].as<std::string>(), role);
         EXPECT_EQ(candidate["logging"]["level"].as<std::string>(), "warn");
         EXPECT_EQ(Read(), m_original);

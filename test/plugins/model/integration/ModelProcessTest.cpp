@@ -187,8 +187,6 @@ public:
         m_options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         m_options.httpPort = test::AllocateAvailablePort();
         m_options.projection.dbPath = m_root / "runtime.db";
-        m_options.results.directory = m_root / "results";
-        m_options.results.minFreeSize = 0;
         m_options.invocationTimeout = timeout;
         m_options.payloadDirectory = m_root / "payload";
         m_app = std::make_unique<PlatformApp>(m_options);
@@ -575,9 +573,6 @@ protected:
         masterOptions.httpPort = test::AllocateAvailablePort();
         masterOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         masterOptions.projection.dbPath = m_root / "http-runtime.db";
-        masterOptions.results.directory = m_root / "results";
-        masterOptions.results.minFreeSize = 0;
-        masterOptions.jobs.resultRetention = std::chrono::seconds(1);
         PlatformApp master(masterOptions);
         ASSERT_TRUE(master.Start());
         PlatformOptions workerOptions;

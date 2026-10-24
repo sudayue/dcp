@@ -3,6 +3,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -15,6 +16,7 @@
 #include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/LogConfig.h"
+#include "infra/memory/MemoryBudget.h"
 
 namespace dcp {
 namespace {
@@ -48,7 +50,6 @@ TEST_F(PlatformConfigTest, KeepsFixedPathsAndLoadsDeploymentChoices)
     EXPECT_EQ(options.payloadDirectory, "data/cache");
     EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v14.db");
     EXPECT_EQ(options.logFile, "logs/platform.log");
-    EXPECT_EQ(options.results.directory, "data/results");
     EXPECT_EQ(options.http.listenAddress, "127.0.0.1");
 }
 
@@ -61,7 +62,17 @@ TEST_F(PlatformConfigTest, RejectsMissingOrUnfulfillableMemoryProfile)
     EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
     options.managedMemoryBytes = options.memoryMaxBytes;
     EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
-    options.managedMemoryBytes = options.results.maxFileSize;
+    options.managedMemoryBytes = options.dispatch.maxResultSize;
+    EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+}
+
+TEST_F(PlatformConfigTest, KeepsOnlyCommunicationProtectionForDirectResultHandoff)
+{
+    auto options = Load("platform: {}\n");
+    const auto protectedBytes = kPlatformTransferReserveBytes + 1;
+    options.memoryBudget = std::make_shared<memory::MemoryBudget>(options.managedMemoryBytes, protectedBytes);
+    EXPECT_NO_THROW(ValidatePlatformOptions(options));
+    options.memoryBudget = std::make_shared<memory::MemoryBudget>(options.managedMemoryBytes, protectedBytes - 1);
     EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
 }
 
@@ -72,7 +83,6 @@ TEST_F(PlatformConfigTest, IgnoresRetiredPathsAndUnconsumedFields)
           "platform:\n  rpc_endpont: 127.0.0.1:8720\n", "logging:\n  leve: DEBUG\nplatform: {}\n"}) {
         const auto options = Load(yaml);
         EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v14.db");
-        EXPECT_EQ(options.results.directory, "data/results");
         EXPECT_EQ(options.rpcEndpoint, "127.0.0.1:8720");
     }
 }
@@ -98,8 +108,7 @@ TEST_F(PlatformConfigTest, LoadsMinimalConfigForEveryRoleWithFixedPolicies)
         EXPECT_EQ(options.maxLiveSessions, 64U);
         EXPECT_EQ(options.maxInputSize, 64U * 1024 * 1024);
         EXPECT_EQ(options.maxPayloadCacheSize, 1024U * 1024 * 1024);
-        EXPECT_EQ(options.jobs.resultRetention, std::chrono::hours(1));
-        EXPECT_EQ(options.results.maxFileSize, 256U * 1024 * 1024);
+        EXPECT_EQ(options.dispatch.maxResultSize, 256U * 1024 * 1024);
         EXPECT_EQ(options.dispatch.maxPayloadSize, 4U * 1024 * 1024);
         EXPECT_EQ(options.http.payloadMaxLength, options.dispatch.maxPayloadSize);
         EXPECT_EQ(options.projection.mode, "platform");
@@ -242,8 +251,7 @@ TEST_F(PlatformConfigTest, DirectOptionsRejectInvalidHttpPolicyForControlRoles)
         [](auto& value) { value.payloadMaxLength = 0; },
         [](auto& value) { value.payloadMaxLength = 4U * 1024 * 1024 + 1; },
         [](auto& value) { value.maxBufferedPayloadSize = value.payloadMaxLength - 1; },
-        [](auto& value) { value.idleTimeout = std::chrono::milliseconds(1001); },
-        [](auto& value) { value.downloadTimeout = std::chrono::milliseconds(0); }
+        [](auto& value) { value.idleTimeout = std::chrono::milliseconds(1001); }
     };
     for (const auto& corrupt : invalid) {
         PlatformOptions options;
@@ -271,7 +279,6 @@ TEST_F(PlatformConfigTest, ValidatesOnlyCapabilitiesEnabledByRole)
     execution.http.payloadMaxLength = 0;
     execution.http.maxBufferedPayloadSize = 0;
     execution.http.idleTimeout = std::chrono::milliseconds(-1);
-    execution.http.downloadTimeout = std::chrono::milliseconds(-1);
     EXPECT_NO_THROW(ValidatePlatformOptions(execution));
     execution.role = PlatformRole::kCombined;
     EXPECT_THROW(ValidatePlatformOptions(execution), std::invalid_argument);
@@ -298,12 +305,13 @@ TEST_F(PlatformConfigTest, DiagnosticsIdentifyTheFirstInvalidPolicyAndCrossField
     };
     const std::vector<InvalidPolicy> policies{
         {[](auto& options) {
-             options.jobs.resultRetention = std::chrono::milliseconds(0);
-             options.results.maxFileSize = 0;
+             options.jobs.failureRetention = std::chrono::milliseconds(0);
+             options.dispatch.maxResultSize = 0;
          },
-         "jobs.resultRetention", "365"},
-        {[](auto& options) { options.results.maxFileSize = options.results.maxTotalSize + 1; }, "results.maxFileSize",
-         "results.maxTotalSize"},
+         "jobs.failureRetention", "365"},
+        {[](auto& options) { options.dispatch.maxResultSize = 0; }, "dispatch.maxResultSize", "INT_MAX"},
+        {[](auto& options) { options.dispatch.maxResultSize = std::numeric_limits<std::size_t>::max(); },
+         "dispatch.maxResultSize", "INT_MAX"},
         {[](auto& options) { options.dispatch.executor.queueMaxPayloadSize = options.dispatch.maxPayloadSize - 1; },
          "dispatch.executor.queueMaxPayloadSize", "dispatch.maxPayloadSize"},
         {[](auto& options) { options.http.maxBufferedPayloadSize = options.http.payloadMaxLength - 1; },

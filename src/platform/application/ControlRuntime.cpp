@@ -19,10 +19,16 @@ NodeServiceOptions MakeNodeOptions(const PlatformOptions& options)
     return nodes;
 }
 
+JobRegistryOptions MakeJobRegistryOptions(const PlatformOptions& options)
+{
+    auto jobs = options.jobs;
+    jobs.memoryBudget = options.memoryBudget;
+    return jobs;
+}
+
 JobServiceOptions MakeJobOptions(const PlatformOptions& options, const std::shared_ptr<storage::FileStore>& files)
 {
     auto jobs = options.dispatch;
-    jobs.maxResultSize = options.results.maxFileSize;
     jobs.memoryBudget = options.memoryBudget;
     jobs.executor.memoryBudget = options.memoryBudget;
     jobs.executor.payloadStore = files;
@@ -59,8 +65,7 @@ ControlRuntime::ControlRuntime(
           ) { publication->Execute(target, std::move(execution), std::move(receive), std::move(done)); },
           options.taskLimits
       )
-    , m_results(options.results)
-    , m_jobs(options.jobs, m_results)
+    , m_jobs(MakeJobRegistryOptions(options))
     , m_dispatcher(m_jobs, m_coordinator, m_nodes, MakeJobOptions(options, files))
     , m_gateway(m_nodes, m_dispatcher, MakeQueries(std::move(queries), options.memoryBudget), options.invocationTimeout)
     , m_http(
@@ -113,7 +118,7 @@ HttpGatewayQueries ControlRuntime::MakeQueries(HttpGatewayQueries queries, std::
         queries.memory = [budget = std::move(budget)] { return budget->Snapshot(); };
     }
     queries.tasks = [tasks = &m_coordinator] { return tasks->Snapshot(); };
-    queries.results = [results = &m_results] { return results->Snapshot(); };
+    queries.results = [this] { return m_jobs.ResultSnapshot(); };
     if (m_local) {
         queries.delivery = m_local->deliverySnapshot;
     }

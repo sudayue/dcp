@@ -294,11 +294,6 @@ protected:
         m_httpPort = masterOptions.httpPort;
         masterOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         masterOptions.projection.dbPath = m_directory / "runtime.db";
-        masterOptions.results.directory = m_directory / "results";
-        masterOptions.results.minFreeSize = 0;
-        masterOptions.results.maxFileSize = 2 * 1024 * 1024;
-        masterOptions.results.maxTotalSize = 8 * 1024 * 1024;
-        masterOptions.jobs.resultRetention = 500ms;
         masterOptions.jobs.tombstoneRetention = 1s;
         masterOptions.dispatch.sweepInterval = 10ms;
         masterOptions.dispatch.maxPayloadSize = m_httpPayloadMaxLength;
@@ -567,7 +562,7 @@ TEST_F(PlatformHttpServiceTest, PartialUploadsCreateNoJobAndCompleteBodyExecutes
         ASSERT_TRUE(during.response) << during.transportError;
         const auto pending = Json::parse(during.response->body);
         EXPECT_EQ(pending.at("tasks").at("records"), baseline.at("tasks").at("records"));
-        EXPECT_EQ(pending.at("result_store").at("reserved_size"), 0);
+        EXPECT_EQ(pending.at("result_delivery").at("buffered_size"), 0);
         if (chunked) {
             connection.Send("5\r\n" + body.substr(3) + "\r\n0\r\n\r\n");
         } else {
@@ -580,16 +575,19 @@ TEST_F(PlatformHttpServiceTest, PartialUploadsCreateNoJobAndCompleteBodyExecutes
     }
 }
 
-TEST_F(PlatformHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFilesWithoutChangingJobs)
+TEST_F(PlatformHttpServiceTest, SynchronousResultsLeaveNoBufferedPayloadAfterHandoff)
 {
     auto response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
     ASSERT_TRUE(response.response) << response.transportError;
     ASSERT_EQ(response.response->statusCode, 200);
-    const auto delivery = Json::parse(response.response->body).at("delivery");
+    const auto initial = Json::parse(response.response->body);
+    EXPECT_FALSE(initial.contains("result_store"));
+    EXPECT_EQ(initial.at("result_delivery").at("buffered_size"), 0);
+    EXPECT_EQ(initial.at("result_delivery").at("entries"), 0);
+    const auto delivery = initial.at("delivery");
     EXPECT_FALSE(delivery.contains("active_executions"));
     EXPECT_FALSE(delivery.contains("waiting_for_activity"));
-    EXPECT_EQ(Json::parse(response.response->body).at("result_store").at("used_size"), 0);
-    const auto projection = Json::parse(response.response->body).at("worker_projection");
+    const auto projection = initial.at("worker_projection");
     EXPECT_TRUE(projection.at("available").is_boolean());
     EXPECT_TRUE(projection.at("converged").is_boolean());
     RawHttpUpload connection(m_httpPort);
@@ -601,9 +599,9 @@ TEST_F(PlatformHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFil
     EXPECT_FALSE(connection.HasIncomingData(100ms));
     response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
     ASSERT_TRUE(response.response) << response.transportError;
-    const auto pending = Json::parse(response.response->body).at("result_store");
-    EXPECT_EQ(pending.at("reserved_size"), 2 * 1024 * 1024);
-    EXPECT_EQ(pending.at("used_size"), 2 * 1024 * 1024);
+    const auto pending = Json::parse(response.response->body).at("result_delivery");
+    EXPECT_EQ(pending.at("buffered_size"), 0);
+    EXPECT_EQ(pending.at("entries"), 0);
     {
         std::lock_guard<std::mutex> lock(m_gate->mutex);
         m_gate->release = true;
@@ -614,10 +612,9 @@ TEST_F(PlatformHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFil
     EXPECT_EQ(RawHttpUpload::ResponseBody(result), "block");
     response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
     ASSERT_TRUE(response.response) << response.transportError;
-    const auto published = Json::parse(response.response->body).at("result_store");
-    EXPECT_EQ(published.at("reserved_size"), 0);
-    EXPECT_EQ(published.at("used_size"), 5);
-    EXPECT_EQ(published.at("cleanup_failures"), 0);
+    const auto published = Json::parse(response.response->body).at("result_delivery");
+    EXPECT_EQ(published.at("buffered_size"), 0);
+    EXPECT_EQ(published.at("entries"), 0);
     const auto head = m_client->Request(brpc::HTTP_METHOD_HEAD, "/api/dcp/v4/metrics");
     const auto rejected = m_client->Request(brpc::HTTP_METHOD_POST, "/api/dcp/v4/metrics", "", "application/json");
     ASSERT_TRUE(head.response) << head.transportError;
@@ -886,6 +883,7 @@ TEST_F(PlatformHttpServiceTest, FailureReturnsExternalCodeAndDiagnosticsInTheSam
     ASSERT_EQ(response.response->statusCode, 502) << response.response->body;
     const auto status = Json::parse(response.response->body);
     EXPECT_EQ(status.at("error").at("code"), "execution_failed");
+    EXPECT_FALSE(status.at("error").contains("stage"));
     EXPECT_EQ(status.at("error").at("external_code"), 17);
     EXPECT_EQ(status.at("error").at("diagnostics"), "外部有限诊断");
     EXPECT_FALSE(status.at("error").at("execution_may_continue").get<bool>());
@@ -949,6 +947,7 @@ TEST_F(PlatformHttpDeadlineTest, DeadlineReportsPossibleContinuedAlgorithmAndNev
     ASSERT_EQ(response.response->statusCode, 504) << response.response->body;
     const auto status = Json::parse(response.response->body);
     EXPECT_EQ(status.at("error").at("code"), "timeout");
+    EXPECT_FALSE(status.at("error").contains("stage"));
     EXPECT_TRUE(status.at("error").at("execution_may_continue").get<bool>());
     EXPECT_EQ(m_gate->calls.load(), 1);
     {
@@ -956,19 +955,12 @@ TEST_F(PlatformHttpDeadlineTest, DeadlineReportsPossibleContinuedAlgorithmAndNev
         m_gate->release = true;
     }
     m_gate->condition.notify_all();
-    Json storage;
-    const auto deadline = std::chrono::steady_clock::now() + 2s;
-    do {
-        const auto metrics = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
-        ASSERT_TRUE(metrics.response) << metrics.transportError;
-        storage = Json::parse(metrics.response->body).at("result_store");
-        if (storage.at("reserved_size") == 0) {
-            break;
-        }
-        std::this_thread::sleep_for(2ms);
-    } while (std::chrono::steady_clock::now() < deadline);
-    EXPECT_EQ(storage.at("reserved_size"), 0);
-    EXPECT_EQ(storage.at("used_size"), 0) << "超时之后的迟到成功不能发布结果";
+    ASSERT_TRUE(WaitTaskDrain());
+    const auto metrics = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
+    ASSERT_TRUE(metrics.response) << metrics.transportError;
+    const auto results = Json::parse(metrics.response->body).at("result_delivery");
+    EXPECT_EQ(results.at("buffered_size"), 0) << "超时之后的迟到成功不能保留结果正文";
+    EXPECT_EQ(results.at("entries"), 0);
     EXPECT_EQ(m_gate->calls.load(), 1);
 }
 TEST_F(PlatformHttpServiceTest, MethodAndPathValidationIsSharedByGetAndHead)

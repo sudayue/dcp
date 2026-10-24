@@ -141,8 +141,6 @@ protected:
         options.invocationTimeout = 5s;
         options.shutdownTimeout = 3s;
         options.projection.dbPath = m_directory / "projection.db";
-        options.results.directory = m_directory / "results";
-        options.results.minFreeSize = 0;
         options.payloadDirectory = m_directory / "platform-cache";
         return options;
     }
@@ -364,7 +362,7 @@ TEST_F(IndependentConcurrencyTest, TwoFormalPluginsRunSixteenTasksAndQueueTheirN
     options.maxLiveSessions = 32;
     options.invocationTimeout = 15s;
     // 根结果预留独立于计算容量；本测试每个结果最多 1 KiB。
-    options.results.maxFileSize = 1024;
+    options.dispatch.maxResultSize = 1024;
     PlatformApp platform(options);
     auto firstOptions = HostConfiguration(options.rpcEndpoint, "first");
     firstOptions.maxRunning = 8;

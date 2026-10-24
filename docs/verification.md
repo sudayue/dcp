@@ -1,5 +1,43 @@
 # DCP 验证约定
 
+## 2026-10-24：同步最终结果直接交接与任务状态收口
+
+当前计算接口保持一次同步响应：完整结果在声明长度校验后先取得统一内存预算，收齐并核对编码、
+实际发布和实例回执后原子提交成功，原正文与同一份预算直接移交 HTTP IOBuf，真实发送尾部释放。
+最终结果不再创建文件或 SQLite 留存索引，删除结果写盘线程、结果 TTL、Publishing 和 JobFailureStage；
+错误正文不再包含 stage，错误码、关联 ID、诊断和执行事实保留。结果运维字段为 result_delivery。
+通用 FileStore 持久模式回归归回 test/infra/storage，不删除历史部署数据或迁移能力。
+
+实际验证命令及结果：
+
+```bash
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release \
+  --suite platform --suite infra --suite transport --suite plugin_framework --suite model \
+  -- -j4 --output-on-failure
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release --suite contracts -- -j4 --output-on-failure
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release \
+  --regex '^(dcp_platform_job_(registry|service|values)|dcp_fast_acoustic_executor)_test$' \
+  -- -j4 --output-on-failure
+cmake --build build/release --target dcp_platform dcp_fast_acoustic_plugin dcp_model --parallel 4
+python3 scripts/ci/check-target-dependencies.py --build-dir build/release
+```
+
+- 消费者集合选中 93 个 CTest：73 个通过、20 个跳过，无失败；跳过原因是没有提供独立的
+  DCP_TEST_CGROUP_ROOT，未执行正式子进程与多拓扑系统验收，不将跳过计为通过。
+- 独立 contracts 三组、FastAcoustic 执行器一组通过；最后两个 Job 实现去除冗余复制后，
+  Registry、Service、值状态三组复验通过。独立通过的 CTest 合计 77 个。
+- 回归覆盖真实 RPC 两跳、原始正文与标准 Content-Length、超过 4 MiB 的结果、已有预算直接移交、
+  慢客户端断连与 Stop/Join、零长度、预算不足、回调异常、取消/超时及同名代次隔离。
+  PlatformApp 的真实 HTTP 回归证明不创建 data/results，且旧路径被普通文件占用仍能计算。
+- 39 个修改/新增手写 C++ 文件通过 LLVM 18 格式检查；三个修改的 Python 系统测试通过 AST 语法检查；
+  git diff --check 与实际目标、头依赖、独立核心链接守卫通过。
+- Payload、JobRegistry、JobService、JobTable、HttpGateway、HttpServer 六个实现通过指定 TU 的 LLVM 18 tidy；
+  最后修改的 Registry/Service 已复验。仍有命名、函数规模和默认成员初始化等提示，不视为全仓静态诊断清零。
+  本次未执行 Sanitizer、断电、部署或全量安装包进程验收。
+
+证据位于 build/verification/synchronous-result/：consumers.log、job-and-acoustic.log、contracts.log、
+format-files.json、format.log、tidy.log、tidy-last.log、dependencies.log。
+
 ## 2026-10-24：端点、PID 与 YAML 查询边界修复
 
 基线为 `2e70eda9`。本轮只补三项仍缺失的实际缺陷，不整合旧整改分支：

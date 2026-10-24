@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "JobTypes.h"
@@ -16,7 +17,9 @@
 namespace dcp {
 struct JobTableOptions
 {
+    /// 失败终态元数据的保留期限，不控制实际执行资源。
     std::chrono::milliseconds failureRetention{60000};
+    /// 成功终态元数据的保留期限，不承诺正文留存。
     std::chrono::milliseconds tombstoneRetention{60000};
     std::size_t maxAdmittedJobs = 10000;
     /// 错误消息和诊断分别限制字节长度。
@@ -42,37 +45,32 @@ public:
     );
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId, JobTimePoint now);
-    /** @brief 原子领取唯一完成权并冻结无正文证据；缺失、已发布或已终态返回空。 */
-    std::optional<JobRecord> BeginCompletion(const std::string& jobId, TaskReport evidence);
-    /** @brief 提交完整发布结果；成功摘要须匹配证据，且提供存储已固定的绝对到期时间。 */
+    /** @brief 从 Pending/Running 原子提交已校验结果；既有终态或不匹配的接纳代次拒绝提交。 */
     bool CompleteJob(
-        const std::string& jobId, JobCompletion completion, JobTimePoint now,
-        std::optional<JobResultExpiry> resultExpiry = std::nullopt, std::string_view expectedToken = {}
+        const std::string& jobId, JobCompletion completion, JobTimePoint now, std::string_view expectedToken = {}
     );
     bool FailPendingJob(const std::string& jobId, JobTimePoint now);
-    /** @brief 仅按取消、超时或停止终止非终态；Publishing 同样受约束，既有终态保持原样。 */
+    /** @brief 仅按取消、超时或停止终止 Pending/Running，既有终态保持原样。 */
     bool CancelJob(
         const std::string& jobId, JobTimePoint now,
         execution_contract::ExecutionCode reason = execution_contract::ExecutionCode::kCancelled
     );
-    std::optional<JobRecord> FindJob(const std::string& jobId, JobUtcTimePoint utcNow) const;
+    /** @brief 无分配核对当前接纳代次；expectedToken 为空时仅检查记录存在。 */
+    bool MatchesJob(const std::string& jobId, std::string_view expectedToken) const noexcept;
+    std::optional<JobRecord> FindJob(const std::string& jobId) const;
     std::size_t JobCount() const;
-    /** @brief 有界清理截止任务、成功结果与墓碑；返回应释放的存储引用，不执行文件操作。 */
-    JobSweepChange Sweep(JobTimePoint now, JobUtcTimePoint utcNow);
+    /** @brief 有界终止截止任务并清理终态元数据；返回应释放的结果代次，不管理正文资源。 */
+    JobSweepChange Sweep(JobTimePoint now);
 
 private:
     using IndexKey = std::pair<JobTimePoint, std::string>;
-    void CommitTerminal(
-        JobRecord record, JobCompletion completion, JobTimePoint now,
-        std::optional<JobResultExpiry> resultExpiry = std::nullopt
-    );
-    /** @brief 各终止入口共用证据规则；业务结果与实际执行排空仍是不同事实。 */
+    void CommitTerminal(JobRecord record, JobCompletion completion, JobTimePoint now);
+    /** @brief 取消和超时按待派发或已运行推导执行事实；业务完成使用回执自带事实。 */
     static execution_contract::ExecutionFact TerminationFact(const JobRecord& record);
     JobTableOptions m_options;
     std::unordered_map<std::string, JobRecord> m_jobs;
     std::set<IndexKey> m_deadlines;
     std::set<IndexKey> m_terminal;
-    std::set<std::pair<JobUtcTimePoint, std::string>> m_results;
 };
 }  // namespace dcp
 

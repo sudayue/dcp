@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -104,9 +105,7 @@ protected:
         options.httpPort = test::AllocateAvailablePort();
         options.projection.dbPath =
             m_directory / (options.rpcEndpoint.substr(options.rpcEndpoint.rfind(':') + 1) + ".db");
-        options.results.directory = m_directory / "results";
         options.payloadDirectory = m_directory / "temporary";
-        options.results.minFreeSize = 0;
         return options;
     }
 
@@ -604,7 +603,6 @@ TEST_F(PlatformAppTest, EveryRoleRollsBackAtEachStartupBoundaryAndReusesItsPorts
         auto controlOptions = Options(PlatformRole::kControl);
         if (role == PlatformRole::kExecution) {
             controlOptions.projection.dbPath = m_directory / "remote-control.db";
-            controlOptions.results.directory = m_directory / "remote-control-results";
             remoteControl = std::make_unique<PlatformApp>(controlOptions);
             std::string error;
             ASSERT_TRUE(remoteControl->Start(error)) << error;
@@ -659,15 +657,46 @@ TEST_F(PlatformAppTest, EveryRoleRollsBackAtEachStartupBoundaryAndReusesItsPorts
     }
 }
 
+TEST_F(PlatformAppTest, SynchronousResultsDoNotRequirePersistentResultDirectory)
+{
+    std::filesystem::create_directories(m_directory / "data");
+    struct RestoreDirectory
+    {
+        std::filesystem::path original = std::filesystem::current_path();
+        ~RestoreDirectory()
+        {
+            std::error_code ignored;
+            std::filesystem::current_path(original, ignored);
+        }
+    } restoreDirectory;
+    std::filesystem::current_path(m_directory);
+    const auto resultPath = m_directory / "data/results";
+    const auto options = Options();
+    PlatformApp app(options);
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    Exercise(app, options, options.rpcEndpoint);
+    EXPECT_TRUE(app.Stop());
+    EXPECT_FALSE(std::filesystem::exists(resultPath));
+
+    // 旧结果路径即使被普通文件占用，也不能阻断启动、计算或完整 HTTP 返回。
+    std::ofstream(resultPath) << "保留旧结果，不再访问";
+    ASSERT_TRUE(std::filesystem::is_regular_file(resultPath));
+    ASSERT_TRUE(app.Start(error)) << error;
+    Exercise(app, options, options.rpcEndpoint);
+    EXPECT_TRUE(app.Stop());
+    EXPECT_TRUE(std::filesystem::is_regular_file(resultPath));
+}
+
 TEST_F(PlatformAppTest, FailedCapabilityConstructionReleasesPartialResourcesBeforeRestart)
 {
     const auto options = Options();
     std::filesystem::create_directories(m_directory);
     {
-        // 投影已初始化、节点与投影对象已构造，结果存储因路径被普通文件占用而构造失败。
-        std::ofstream blocker(options.results.directory);
+        // 投影已初始化，输入缓存因路径被普通文件占用而构造失败。
+        std::ofstream blocker(options.payloadDirectory);
         ASSERT_TRUE(blocker);
-        blocker << "阻断结果目录建立";
+        blocker << "阻断输入缓存目录建立";
     }
     PlatformApp app(options);
     std::string error;
@@ -675,7 +704,7 @@ TEST_F(PlatformAppTest, FailedCapabilityConstructionReleasesPartialResourcesBefo
     EXPECT_FALSE(error.empty());
     EXPECT_TRUE(app.InstanceId().empty());
     EXPECT_TRUE(app.Stop());
-    ASSERT_TRUE(std::filesystem::remove(options.results.directory));
+    ASSERT_TRUE(std::filesystem::remove(options.payloadDirectory));
     // 同一投影和端口能够重新建立，证明失败的能力构造没有留下活跃 owner 或监听。
     ASSERT_TRUE(app.Start(error)) << error;
     EXPECT_TRUE(app.IsNodeRegistered(options.rpcEndpoint));
@@ -749,7 +778,7 @@ TEST_F(PlatformAppTest, ReadsDeploymentConfigurationAndUsesCodePolicies)
     EXPECT_EQ(options.role, PlatformRole::kExecution);
     EXPECT_EQ(options.controlEndpoint, "127.0.0.1:8721");
     EXPECT_EQ(options.maxLiveSessions, 64U);
-    EXPECT_EQ(options.jobs.resultRetention, 1h);
+    EXPECT_EQ(options.dispatch.maxResultSize, 256U * 1024 * 1024);
     EXPECT_EQ(options.projection.mode, "platform");
     {
         std::ofstream output(path);

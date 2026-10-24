@@ -18,6 +18,8 @@
 
 namespace dcp {
 namespace {
+constexpr std::size_t kPayloadMinFreeSize = 256 * 1024 * 1024;
+
 /** @brief 为控制端 HTTP 提供本代载荷统计；按值捕获存储所有权，避免回调借用整代对象。 */
 HttpGatewayQueries MakePayloadQueries(const std::shared_ptr<storage::FileStore>& files, NodeProjection& projection)
 {
@@ -122,7 +124,7 @@ void PlatformGeneration::Prepare()
     fileOptions.cleanupInactiveGenerations = true;
     fileOptions.maxTotalSize = m_options.maxPayloadCacheSize;
     fileOptions.maxFileSize = m_options.maxInputSize;
-    fileOptions.minFreeSize = m_options.results.minFreeSize;
+    fileOptions.minFreeSize = kPayloadMinFreeSize;
     m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
 
     // 完整角色构造失败时没有后台任务或 Server 借用；成功后整代持有它，再登记 RPC。
@@ -371,7 +373,7 @@ bool PlatformGeneration::DrainRole(ControlRuntime& control, std::chrono::steady_
         return false;
     }
     StopRpc();
-    // HTTP 由独立 Server 提供，下载租约和发送尾部不能靠内部 RPC 的 Join 证明已释放。
+    // HTTP 由独立 Server 提供，结果正文与预算的发送尾部不能靠内部 RPC 的 Join 证明已释放。
     control.JoinHttp();
     control.StopServices();
     return true;

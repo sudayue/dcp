@@ -63,7 +63,6 @@ private:
     NodeService m_nodes;
     TaskPublication m_publication;
     TaskCoordinator m_coordinator;
-    JobResultStore m_results;
     JobRegistry m_jobs;
     JobService m_dispatcher;
     HttpGateway m_gateway;

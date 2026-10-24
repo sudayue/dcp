@@ -11,7 +11,6 @@
 
 #include "api/HttpServerOptions.h"
 #include "job/JobOptions.h"
-#include "job/JobResultStore.h"
 #include "node/NodeControlClientOptions.h"
 #include "node/NodeOptions.h"
 #include "projection/RuntimeDbOptions.h"
@@ -91,20 +90,13 @@ struct PlatformOptions
     std::chrono::milliseconds invocationTimeout{120000};
     JobRegistryOptions jobs = [] {
         JobRegistryOptions value;
-        value.resultRetention = std::chrono::hours(1);
         value.tombstoneRetention = std::chrono::minutes(10);
-        return value;
-    }();
-    JobResultStoreOptions results = [] {
-        JobResultStoreOptions value;
-        value.directory = "data/results";
-        value.maxFileSize = 256 * 1024 * 1024;
-        value.retentionMode = storage::FileRetentionMode::kPersistent;
         return value;
     }();
     JobServiceOptions dispatch = [] {
         JobServiceOptions value;
         value.maxPayloadSize = kMaxHttpInputBytes;
+        value.maxResultSize = 256 * 1024 * 1024;
         return value;
     }();
     NodeServiceOptions nodes;

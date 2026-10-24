@@ -298,7 +298,7 @@ def run(options):
                     if levels == 9:
                         failure = json.loads(body)
                         assert status == 400 and failure["error"]["code"] == "invalid_argument", (status, failure)
-                        assert failure["error"]["stage"] == "execution", failure
+                        assert "stage" not in failure["error"], failure
                         uuid.UUID(failure["job_id"])
                         uuid.UUID(failure["request_id"])
                     else:

@@ -83,7 +83,6 @@ TEST(JobTypes, JobRecordDefaultState)
     JobRecord record;
     EXPECT_EQ(record.State(), JobState::kPending);
     EXPECT_FALSE(record.Result());
-    EXPECT_FALSE(record.ResultExpired());
 }
 
 TEST(JobTypes, JobStateValues)

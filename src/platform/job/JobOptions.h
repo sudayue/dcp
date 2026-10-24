@@ -28,8 +28,8 @@ struct JobExecutorOptions
 /** @brief 注入时钟须为线程安全的只读函数，其捕获资源持续到 Registry 销毁。 */
 struct JobRegistryOptions : JobTableOptions
 {
-    /// 启动时固定的新结果留存期；实际原始到期 UTC 由文件索引提交生成，Table 不重算。
-    std::chrono::milliseconds resultRetention{0};
+    /// 结果接收和 HTTP 发送共享同一份进程内存预算。
+    std::shared_ptr<memory::MemoryBudget> memoryBudget;
     std::function<JobTimePoint()> clockNow = [] { return JobTimePoint::clock::now(); };
 };
 struct JobServiceOptions
@@ -38,7 +38,7 @@ struct JobServiceOptions
     JobExecutorOptions executor;
     /// 单次根输入上限，单位字节。
     std::size_t maxPayloadSize = 16 * 1024 * 1024;
-    /// 根结果预留上限，装配与结果存储的单文件上限保持一致，单位字节。
+    /// 根结果完整接收上限，单位字节。
     std::size_t maxResultSize = 128 * 1024 * 1024;
     std::shared_ptr<memory::MemoryBudget> memoryBudget{};
 };

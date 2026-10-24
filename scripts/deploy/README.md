@@ -29,7 +29,7 @@ Schema 与预置目录 SQL 位于 `share/dcp/`，运行包不交付目录 JSON �
 无版本别名，例如 `libfmt.so.10` 指向唯一的 `libfmt.so.10.2.1`。
 `tools/sqlite3` 是生产数据库查询使用的原生 CLI，通过 `$ORIGIN/../lib` 的 DT_RPATH
 与正式程序共用唯一的 `lib/libsqlite3.so`，其运行依赖一并纳入最小闭包。
-最终结果与留存索引固定写入 `data/results/`；Platform 的处理临时文件位于 `data/cache/`。
+同步最终结果完整接收校验后携原内存预算交给 HTTP，发送缓冲实际释放后归还预算，不创建最终结果文件或留存索引；Platform 的处理临时文件位于 `data/cache/`。旧 `data/results/` 数据保留，不参与启动与计算。
 声学模板与 Model 部署装配使用 `data/plugins/<组件>/<实例名>/cache/`，声学复现用的原始输入副本位于同实例的
 `input_snapshots/`，模型包导入到 `plugins/model/models/`。
 缓存中的 UUID 子目录只是一次启动的隔离空间，不是任务目录；旧代无持有者后清理受管文件和空目录。
@@ -336,7 +336,7 @@ FastAcoustic 在代码中
 身份库固定为安装根下 data/db/plugin.db，缓存、日志和快照按组件及实例名派生，不接受路径配置。
 
 Platform 实例 YAML 配置 platform.resources 下的 H/M、角色、地址、HTTP 端口及插件 endpoint 主机允许列表。
-Platform 缓存、结果、投影和日志路径固定，describe_config 仍输出实际投影路径供看门狗使用。
+Platform 缓存、投影和日志路径固定，describe_config 仍输出实际投影路径供看门狗使用。
 全部注册操作共用根与子调用规则，同插件与跨插件调用无需依赖授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
 由代码维护，不提供部署配置覆盖。Model 原生入口使用 --config 读取实例 YAML，其中 model_dir 选择包并从固定身份库匹配模型身份，
 `--inspect` 仅输出包与静态身份元数据，`--describe_config` 校验并输出启动资源与实际并发描述，

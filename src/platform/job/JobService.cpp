@@ -3,14 +3,10 @@
 
 #include <algorithm>
 #include <chrono>
-#include <condition_variable>
-#include <deque>
 #include <exception>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
-#include <thread>
-#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -23,102 +19,6 @@
 namespace dcp {
 using execution_contract::ExecutionCode;
 
-class JobService::ResultWriter
-{
-public:
-    explicit ResultWriter(std::size_t maxPending)
-        : m_maxPending(maxPending)
-    {
-    }
-    ~ResultWriter() { Stop(); }
-    bool Start()
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_accepting) {
-            return true;
-        }
-        m_accepting = true;
-        try {
-            m_thread = std::thread([this] { Run(); });
-        } catch (...) {
-            m_accepting = false;
-            return false;
-        }
-        return true;
-    }
-    void Submit(TaskOutcome outcome, std::shared_ptr<const TaskDone> done)
-    {
-        Delivery delivery{std::move(outcome), std::move(done)};
-        if (!delivery.outcome.IsSucceeded()) {
-            Deliver(std::move(delivery));
-            return;
-        }
-        try {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (m_accepting && m_queue.size() < m_maxPending) {
-                // Delivery 的移动不抛异常；分配失败时完成权仍在当前栈上。
-                m_queue.push_back(std::move(delivery));
-                m_condition.notify_one();
-                return;
-            }
-        } catch (...) {
-            ERRLOG("无法调度有界结果写入");
-        }
-        delivery.outcome = TaskOutcome::Failed(ExecutionCode::kInternal, "无法调度结果写入，Job 失败");
-        Deliver(std::move(delivery));
-    }
-    void Stop()
-    {
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_accepting = false;
-            m_condition.notify_all();
-        }
-        if (m_thread.joinable()) {
-            m_thread.join();
-        }
-    }
-
-private:
-    struct Delivery
-    {
-        TaskOutcome outcome;
-        // 与根调用共持同一完成对象；结果写入不能移走根调用的真实尾部凭证。
-        std::shared_ptr<const TaskDone> done;
-    };
-    static_assert(std::is_nothrow_move_constructible_v<Delivery>);
-    static void Deliver(Delivery delivery) noexcept
-    {
-        try {
-            (*delivery.done)(std::move(delivery.outcome));
-        } catch (...) {
-            ERRLOG("Job 结果写入完成通知异常，完成权已交付");
-        }
-    }
-    void Run()
-    {
-        while (true) {
-            std::optional<Delivery> delivery;
-            {
-                std::unique_lock<std::mutex> lock(m_mutex);
-                m_condition.wait(lock, [this] { return !m_accepting || !m_queue.empty(); });
-                if (m_queue.empty()) {
-                    return;
-                }
-                delivery.emplace(std::move(m_queue.front()));
-                m_queue.pop_front();
-            }
-            Deliver(std::move(*delivery));
-        }
-    }
-    const std::size_t m_maxPending;
-    std::mutex m_mutex;
-    std::condition_variable m_condition;
-    std::deque<Delivery> m_queue;
-    std::thread m_thread;
-    bool m_accepting = false;
-};
-
 JobService::JobService(
     JobRegistry& jobs, TaskCoordinator& coordinator, NodeService& nodes, JobServiceOptions options,
     JobIdGenerator idGenerator
@@ -126,10 +26,9 @@ JobService::JobService(
     : m_jobRegistry(jobs)
     , m_coordinator(coordinator)
     , m_nodes(nodes)
-    , m_options(options)
+    , m_options(std::move(options))
     , m_jobIdGenerator(idGenerator ? std::move(idGenerator) : JobIdGenerator([] { return GenerateUuidV4(); }))
     , m_executor(m_options.executor)
-    , m_resultWriter(std::make_unique<ResultWriter>(m_jobRegistry.MaxAdmittedJobs()))
 {
     if (m_options.executor.queueCapacity == 0 || m_options.executor.queueMaxPayloadSize < m_options.maxPayloadSize ||
         m_options.maxPayloadSize == 0 || m_options.maxResultSize == 0) {
@@ -146,6 +45,12 @@ JobService::~JobService()
 RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
 {
     std::string jobId;
+    std::string resultToken;
+    auto releaseResult = butil::MakeScopeGuard([this, &jobId, &resultToken] {
+        if (!jobId.empty()) {
+            m_jobRegistry.ReleaseResult(jobId, resultToken);
+        }
+    });
     try {
         auto selection = m_nodes.PrepareRoot(
             request.pluginId, request.inputEncoding, request.inputData.size(), m_options.maxResultSize
@@ -153,29 +58,18 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
         if (const auto* failure = std::get_if<RootSelectionFailure>(&selection)) {
             switch (*failure) {
                 case RootSelectionFailure::kReleaseNotFound:
-                    return RootInvocationFailure{
-                        RootInvocationFailureCode::kNotFound, "没有该插件的在线发布", {}, JobFailureStage::kNone
-                    };
+                    return RootInvocationFailure{RootInvocationFailureCode::kNotFound, "没有该插件的在线发布", {}};
                 case RootSelectionFailure::kNoDefaultOperation:
                     return RootInvocationFailure{
-                        RootInvocationFailureCode::kInvalidArgument,
-                        "最高在线发布没有可确定的默认计算入口",
-                        {},
-                        JobFailureStage::kNone
+                        RootInvocationFailureCode::kInvalidArgument, "最高在线发布没有可确定的默认计算入口", {}
                     };
                 case RootSelectionFailure::kCapacityUnsupported:
                     return RootInvocationFailure{
-                        RootInvocationFailureCode::kUnavailable,
-                        "最高在线发布的操作未启用或不支持输入容量",
-                        {},
-                        JobFailureStage::kNone
+                        RootInvocationFailureCode::kUnavailable, "最高在线发布的操作未启用或不支持输入容量", {}
                     };
                 case RootSelectionFailure::kEncodingMismatch:
                     return RootInvocationFailure{
-                        RootInvocationFailureCode::kEncodingMismatch,
-                        "Content-Type 与操作输入编码不匹配",
-                        {},
-                        JobFailureStage::kNone
+                        RootInvocationFailureCode::kEncodingMismatch, "Content-Type 与操作输入编码不匹配", {}
                     };
             }
         }
@@ -186,11 +80,12 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
         prepared.deadline = request.deadline;
         if (request.stopRequested && request.stopRequested()) {
             return RootInvocationFailure{
-                RootInvocationFailureCode::kCancelled, "根调用已断连或正在停止，未接纳计算", {}, JobFailureStage::kNone
+                RootInvocationFailureCode::kCancelled, "根调用已断连或正在停止，未接纳计算", {}
             };
         }
         auto started = StartJob(std::move(prepared), std::move(request.inputMemory));
         jobId = std::move(started.jobId);
+        resultToken = std::move(started.resultToken);
         // StartJob 已接管正文，或已销毁拒绝接纳的正文；通知不延后到等待完成。
         if (request.inputTransferred) {
             request.inputTransferred();
@@ -207,48 +102,39 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
                 case JobStartCode::kUnavailable:
                     code = RootInvocationFailureCode::kUnavailable;
                     break;
-                case JobStartCode::kStorageError:
-                    code = RootInvocationFailureCode::kStorage;
-                    break;
                 case JobStartCode::kInternalError:
                 case JobStartCode::kOk:
                     break;
             }
-            return RootInvocationFailure{code, std::move(started.message), {}, JobFailureStage::kNone};
+            return RootInvocationFailure{code, std::move(started.message), {}};
         }
-        auto waited = WaitForCompletion(jobId, request.deadline, request.stopRequested);
+        auto waited = WaitForCompletion(jobId, request.deadline, request.stopRequested, resultToken);
         auto* failure = std::get_if<JobWaitFailure>(&waited);
         if (!failure) {
             return ReadRootResult(std::get<JobRecord>(std::move(waited)));
         }
         const auto reason =
             failure->code == JobWaitCode::kTimedOut ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
-        auto cancelled = CancelJob(jobId, reason);
+        auto cancelled = CancelJob(jobId, reason, resultToken);
         if (!cancelled) {
-            return RootInvocationFailure{
-                RootInvocationFailureCode::kInternal, std::move(failure->message), {}, JobFailureStage::kNone
-            };
+            return RootInvocationFailure{RootInvocationFailureCode::kInternal, std::move(failure->message), {}};
         }
         if (cancelled->State() != JobState::kSucceeded || reason == ExecutionCode::kTimeout) {
             return ReadRootResult(std::move(*cancelled));
         }
         return RootInvocationFailure{
-            RootInvocationFailureCode::kCancelled, "根调用同步等待已断连或正在停止", std::move(cancelled),
-            JobFailureStage::kCancellation
+            RootInvocationFailureCode::kCancelled, "根调用同步等待已断连或正在停止", std::move(cancelled)
         };
     } catch (...) {
         if (!jobId.empty()) {
-            auto cancelled = CancelJob(jobId);
+            auto cancelled = CancelJob(jobId, ExecutionCode::kCancelled, resultToken);
             if (cancelled) {
                 return RootInvocationFailure{
-                    RootInvocationFailureCode::kInternal, "根调用处理失败", std::move(cancelled),
-                    JobFailureStage::kShutdown
+                    RootInvocationFailureCode::kInternal, "根调用处理失败", std::move(cancelled)
                 };
             }
         }
-        return RootInvocationFailure{
-            RootInvocationFailureCode::kInternal, "根调用处理失败", {}, JobFailureStage::kNone
-        };
+        return RootInvocationFailure{RootInvocationFailureCode::kInternal, "根调用处理失败", {}};
     }
 }
 
@@ -256,25 +142,31 @@ RootInvocationResult JobService::ReadRootResult(JobRecord record)
 {
     if (record.State() != JobState::kSucceeded) {
         return RootInvocationFailure{
-            RootInvocationFailureCode::kExecution, record.Failure()->message, std::move(record), JobFailureStage::kNone
+            RootInvocationFailureCode::kExecution, record.Failure()->message, std::move(record)
         };
     }
-    auto read = GetResult(record.jobId);
+    auto read = GetResult(record.jobId, record.resultToken);
     if (auto* failure = std::get_if<JobResultFailure>(&read)) {
-        const auto code = failure->code == JobResultCode::kUnavailable ? RootInvocationFailureCode::kUnavailable
-                                                                       : RootInvocationFailureCode::kStorage;
-        return RootInvocationFailure{code, std::move(failure->message), std::move(record), JobFailureStage::kStorage};
+        return RootInvocationFailure{
+            RootInvocationFailureCode::kInternal, std::move(failure->message), std::move(record)
+        };
     }
-    return RootInvocationSuccess{std::move(record), std::get<JobResultLease>(std::move(read))};
+    return RootInvocationSuccess{std::move(record), std::get<payload::Payload>(std::move(read))};
 }
 
-std::optional<JobRecord> JobService::CancelJob(const std::string& jobId, ExecutionCode reason)
+std::optional<JobRecord> JobService::CancelJob(
+    const std::string& jobId, ExecutionCode reason, std::string_view expectedToken
+)
 {
-    if (m_jobRegistry.CancelJob(jobId, reason)) {
+    if (m_jobRegistry.CancelJob(jobId, reason, expectedToken)) {
         m_executor.Cancel(jobId);
         m_coordinator.CancelRoot(jobId, reason);
     }
-    return m_jobRegistry.FindJob(jobId);
+    auto record = m_jobRegistry.FindJob(jobId);
+    if (record && !expectedToken.empty() && record->resultToken != expectedToken) {
+        return std::nullopt;
+    }
+    return record;
 }
 
 JobStartResult JobService::StartJob(PreparedRootCall prepared, memory::MemoryLease inputMemory)
@@ -314,14 +206,12 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared, memory::MemoryLea
             return {JobStartCode::kInternalError, "Job 标识生成器没有产生规范 UUID v4", {}};
         }
         if (auto failure = m_jobRegistry.CreatePendingJob(jobId, prepared)) {
-            if (failure->code == ResultStoreCode::kDuplicate) {
+            if (failure->code == storage::FileCode::kDuplicate) {
                 continue;
             }
             JobStartCode code = JobStartCode::kUnavailable;
-            if (failure->code == ResultStoreCode::kInvalidArgument) {
+            if (failure->code == storage::FileCode::kInvalidArgument) {
                 code = JobStartCode::kInvalidArgument;
-            } else if (failure->code == ResultStoreCode::kStorageError) {
-                code = JobStartCode::kStorageError;
             }
             return {code, std::move(failure->message), {}};
         }
@@ -343,27 +233,39 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared, memory::MemoryLea
                 return {JobStartCode::kInternalError, "无法冻结根任务树", {}};
             }
         }
+        const auto record = m_jobRegistry.FindJob(jobId);
+        if (!record) {
+            m_coordinator.FinishRoot(jobId);
+            return {JobStartCode::kUnavailable, "Job 在派发前已清理", {}};
+        }
+        const auto resultToken = record->resultToken;
         bool accepted = false;
         try {
-            JobExecutor::TaskStart startTask = [this, jobId, pending = pendingInput](TaskDone done) mutable {
-                // 一个完成对象同时覆盖结果写入与实际执行回调尾部。只共享对象，
-                // 不复制函数，也不因逻辑终态已写入而提前释放 JobExecutor 的在途凭证。
-                auto completion = std::make_shared<const TaskDone>(std::move(done));
-                TaskDone writeResult = [this, completion = std::move(completion)](TaskOutcome outcome) {
-                    m_resultWriter->Submit(std::move(outcome), completion);
-                };
-                return Dispatch(jobId, *pending, std::move(writeResult));
+            JobExecutor::TaskStart startTask = [this, jobId, resultToken,
+                                                pending = pendingInput](TaskDone done) mutable {
+                return Dispatch(jobId, resultToken, *pending, std::move(done));
             };
-            TaskDone completeTask = [this, jobId](TaskOutcome outcome) {
+            TaskDone completeTask = [this, jobId, resultToken](TaskOutcome outcome) {
                 if (outcome.Code() == ExecutionCode::kTimeout || outcome.Code() == ExecutionCode::kCancelled ||
                     outcome.Code() == ExecutionCode::kStopping) {
                     m_coordinator.CancelRoot(jobId, outcome.Code());
                 }
                 m_coordinator.FinishRoot(jobId);
-                m_jobRegistry.CompleteTask(jobId, std::move(outcome));
+                auto fact = execution_contract::ExecutionFact::kUnspecified;
+                if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&outcome.value)) {
+                    fact = failure->fact;
+                }
+                try {
+                    m_jobRegistry.CompleteTask(jobId, std::move(outcome), resultToken);
+                } catch (...) {
+                    // 原子发布在异常前不改变状态；边界将本次失败通知等待者，不重试算法。
+                    m_jobRegistry.CompleteTask(
+                        jobId, TaskOutcome::Failed(ExecutionCode::kInternal, "完整结果交接发生异常", fact), resultToken
+                    );
+                }
             };
-            std::function<void()> cancelPendingTask = [this, jobId] {
-                m_jobRegistry.FailPendingJob(jobId);
+            std::function<void()> cancelPendingTask = [this, jobId, resultToken] {
+                m_jobRegistry.FailPendingJob(jobId, resultToken);
                 m_coordinator.FinishRoot(jobId);
             };
             accepted = m_executor.TrySubmit(
@@ -379,18 +281,20 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared, memory::MemoryLea
             return {JobStartCode::kUnavailable, "Job 队列数量或字节容量已满，任务未接纳", {}};
         }
         pendingAdmission.dismiss();
-        return {JobStartCode::kOk, "Job 已接纳", jobId};
+        return {JobStartCode::kOk, "Job 已接纳", jobId, resultToken};
     }
     return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}};
 }
-bool JobService::Dispatch(const std::string& jobId, payload::Payload& input, TaskDone done)
+bool JobService::Dispatch(
+    const std::string& jobId, const std::string& resultToken, payload::Payload& input, TaskDone done
+)
 {
     TaskCoordinator::RootExecutionCallbacks callbacks;
-    callbacks.receiveResult = [registry = &m_jobRegistry, jobId](PayloadEncoding encoding, std::size_t bytes) {
-        return registry->ReceiveResult(jobId, encoding, bytes);
-    };
+    callbacks.receiveResult = [registry = &m_jobRegistry, jobId, resultToken](
+                                  PayloadEncoding encoding, std::size_t bytes
+                              ) { return registry->ReceiveResult(jobId, encoding, bytes, resultToken); };
     callbacks.done = std::move(done);
-    callbacks.onDispatch = [this, jobId] { return m_jobRegistry.MarkRunning(jobId); };
+    callbacks.onDispatch = [this, jobId, resultToken] { return m_jobRegistry.MarkRunning(jobId, resultToken); };
     return m_coordinator.TryExecuteRoot(jobId, input, std::move(callbacks));
 }
 void JobService::NotifyCapacityChanged()
@@ -401,15 +305,16 @@ std::optional<JobRecord> JobService::GetJob(const std::string& jobId) const
 {
     return m_jobRegistry.FindJob(jobId);
 }
-JobResultReadResult JobService::GetResult(const std::string& jobId)
+JobResultReadResult JobService::GetResult(const std::string& jobId, std::string_view expectedToken)
 {
-    return m_jobRegistry.AcquireResult(jobId);
+    return m_jobRegistry.AcquireResult(jobId, expectedToken);
 }
 JobWaitResult JobService::WaitForCompletion(
-    const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested
+    const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested,
+    std::string_view expectedToken
 )
 {
-    return m_jobRegistry.WaitForCompletion(jobId, deadline, stopRequested);
+    return m_jobRegistry.WaitForCompletion(jobId, deadline, stopRequested, expectedToken);
 }
 std::size_t JobService::JobCount() const
 {
@@ -429,13 +334,12 @@ bool JobService::Start()
     }
     m_state = State::kStarting;
     lock.unlock();
-    bool started = m_resultWriter->Start() && m_executor.Start();
+    bool started = m_executor.Start();
     if (started) {
         started = bthread_start_background(&m_sweepBthread, nullptr, &JobService::SweepRoutine, this) == 0;
     }
     if (!started) {
         m_executor.Stop();
-        m_resultWriter->Stop();
     }
     lock.lock();
     m_state = started ? State::kRunning : State::kStopped;
@@ -477,9 +381,8 @@ void JobService::Stop()
     }
     m_state = State::kDraining;
     lock.unlock();
-    // 在途凭证保持到文件写入完成；写入线程必须晚于派发器排空停止。
+    // 在途凭证覆盖结果交接及完成回调尾部；HTTP 发送由独立的拥有型正文继续保活。
     m_executor.Stop();
-    m_resultWriter->Stop();
     bthread_join(m_sweepBthread, nullptr);
     lock.lock();
     m_state = State::kStopped;

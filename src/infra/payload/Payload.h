@@ -33,7 +33,6 @@ public:
 
     std::size_t ByteSize() const noexcept;
     bool IsMemory() const noexcept;
-    std::optional<std::string> PublishedToken(const storage::FileStore& store, const std::string& objectId) const;
     /** @brief 为正在使用或即将使用的正文取得内存，成功才释放临时文件；失败保留原载荷。 */
     std::optional<storage::FileFailure> MakeHot(
         const std::shared_ptr<memory::MemoryBudget>& budget,
@@ -71,11 +70,11 @@ public:
         std::size_t length, std::size_t maxBytes, storage::FileStore& store,
         const std::shared_ptr<memory::MemoryBudget>& budget = {}, PayloadResidence residence = PayloadResidence::kHot
     );
-    /** @brief 直接写入调用方已预留的最终对象；提交后保留登记，由业务保留期管理。
-     * 小结果也直接写文件，避免缓存文件与最终文件重复写入；失败不发布完整结果。
+    /** @brief 只在内存中完整接收；分配前取得预算，容量不足明确失败，不回退文件。
+     * 正文及同一份预算通过 Finish 一并移交，失败或销毁时释放。
      */
-    static std::variant<PayloadReceiver, storage::FileFailure> BeginReserved(
-        std::size_t length, storage::FileStore& store, const std::string& objectId, std::string_view expectedToken = {}
+    static std::variant<PayloadReceiver, storage::FileFailure> BeginMemory(
+        std::size_t length, std::size_t maxBytes, const std::shared_ptr<memory::MemoryBudget>& budget
     );
     /** @brief 转交接收责任；移后对象的 Write/Finish 返回 kNotReady，赋值回滚原有未完成正文。 */
     PayloadReceiver(PayloadReceiver&&) noexcept;
@@ -88,17 +87,11 @@ public:
     std::variant<Payload, storage::FileFailure> Finish();
 
 private:
-    enum class FileRetention
-    {
-        kTemporary,
-        kRetained
-    };
-    PayloadReceiver(std::size_t length, FileRetention retention);
+    explicit PayloadReceiver(std::size_t length);
     storage::FileFailure Fail(storage::FileFailure failure);
 
     std::size_t m_length;
     std::size_t m_received = 0;
-    FileRetention m_retention;
     memory::MemoryLease m_memory;
     // string/FileWriter 表示接收中；FileFailure 表示失败；monostate 表示已转交或已移动。
     std::variant<std::string, storage::FileWriter, storage::FileFailure, std::monostate> m_body;

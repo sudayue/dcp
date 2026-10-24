@@ -2,6 +2,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
 
 #include <gtest/gtest.h>
@@ -26,21 +27,12 @@ TaskDelivered DeliveredResult()
     const auto invocation = test::MakeJobInvocation();
     return {kOutput, 6, {invocation.selected.selection.release, "binary.copy", "00000000-0000-4000-8000-000000000001"}};
 }
-TaskReport DeliveredEvidence()
-{
-    return {DeliveredResult(), {}};
-}
 JobFailure FailedResult(ExecutionFact fact = ExecutionFact::kUnspecified)
 {
     return {
         execution_contract::ExecutionFailure::Create(ExecutionCode::kExecutionFailed, {}, std::nullopt, fact),
-        "算法失败", JobFailureStage::kExecution
+        "算法失败"
     };
-}
-TaskReport FailedEvidence(ExecutionFact fact)
-{
-    const auto result = FailedResult(fact);
-    return {result.execution, result.message};
 }
 JobTableOptions Options()
 {
@@ -50,185 +42,175 @@ JobTableOptions Options()
     options.maxAdmittedJobs = 2;
     return options;
 }
-JobUtcTimePoint Utc(JobTimePoint now)
+JobRecord Find(const JobTable& table, const std::string& id)
 {
-    return JobUtcTimePoint(std::chrono::seconds(1700000000)) +
-           std::chrono::duration_cast<JobUtcTimePoint::duration>(now.time_since_epoch());
-}
-bool Complete(JobTable& table, const std::string& id, JobCompletion completion, JobTimePoint now)
-{
-    return table.CompleteJob(id, std::move(completion), now, JobResultExpiry{now + 20ms, Utc(now + 20ms)});
-}
-JobSweepChange Sweep(JobTable& table, JobTimePoint now)
-{
-    return table.Sweep(now, Utc(now));
-}
-JobRecord Find(const JobTable& table, const std::string& id, JobTimePoint now)
-{
-    auto record = table.FindJob(id, Utc(now));
+    auto record = table.FindJob(id);
     if (!record) {
         throw std::runtime_error("Job 测试记录不存在");
     }
     return *record;
 }
-TEST(JobTableTest, SuccessfulMetadataExistsOnlyAfterAtomicPublication)
+TEST(JobTableTest, PendingAndRunningSubmitCompleteSuccessWithoutAnIntermediateState)
 {
-    JobTable table(Options());
     const JobTimePoint now{};
-    ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
-    EXPECT_EQ(Find(table, "a", now).State(), JobState::kPending);
-    ASSERT_TRUE(table.MarkRunning("a", now));
-    EXPECT_EQ(Find(table, "a", now).State(), JobState::kRunning);
-    EXPECT_FALSE(Find(table, "a", now).Result());
-    ASSERT_TRUE(table.BeginCompletion("a", DeliveredEvidence()));
-    const auto publishing = Find(table, "a", now);
-    EXPECT_EQ(publishing.State(), JobState::kPublishing);
-    EXPECT_FALSE(publishing.Result());
-    EXPECT_FALSE(publishing.Failure());
-    ASSERT_TRUE(Complete(table, "a", DeliveredResult(), now));
-    const auto completed = Find(table, "a", now);
-    EXPECT_EQ(completed.State(), JobState::kSucceeded);
-    ASSERT_TRUE(completed.Result());
-    EXPECT_EQ(completed.Result()->encoding, kOutput);
-    EXPECT_EQ(completed.Result()->size, 6U);
-    EXPECT_EQ(completed.Result()->receipt, DeliveredResult().receipt);
-    EXPECT_FALSE(completed.Failure());
-    EXPECT_FALSE(table.CancelJob("a", now));
+    for (const bool running : {false, true}) {
+        JobTable table(Options());
+        ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
+        if (running) {
+            ASSERT_TRUE(table.MarkRunning("a", now));
+        }
+        const auto unfinished = Find(table, "a");
+        EXPECT_FALSE(unfinished.Result());
+        EXPECT_FALSE(unfinished.Failure());
+        ASSERT_TRUE(table.CompleteJob("a", DeliveredResult(), now));
+        const auto completed = Find(table, "a");
+        EXPECT_EQ(completed.State(), JobState::kSucceeded);
+        ASSERT_TRUE(completed.Result());
+        EXPECT_EQ(completed.Result()->encoding, kOutput);
+        EXPECT_EQ(completed.Result()->size, 6U);
+        EXPECT_EQ(completed.Result()->receipt, DeliveredResult().receipt);
+        EXPECT_FALSE(completed.Failure());
+    }
 }
-TEST(JobTableTest, PublishingTerminationPreservesKnownExecutionFactForEveryReason)
+TEST(JobTableTest, CompletionPreservesTheReportedExecutionFactInEitherAdmittedState)
 {
     const JobTimePoint now{};
-    for (const auto fact : {ExecutionFact::kMayContinue, ExecutionFact::kNotStarted, ExecutionFact::kUnspecified}) {
+    for (const bool running : {false, true}) {
+        for (const auto fact : {ExecutionFact::kMayContinue, ExecutionFact::kNotStarted, ExecutionFact::kUnspecified}) {
+            JobTable table(Options());
+            ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
+            if (running) {
+                ASSERT_TRUE(table.MarkRunning("a", now));
+            }
+            auto failed = FailedResult(fact);
+            ASSERT_TRUE(table.CompleteJob("a", std::move(failed), now));
+            const auto record = Find(table, "a");
+            ASSERT_TRUE(record.Failure());
+            EXPECT_EQ(record.Failure()->execution.fact, fact);
+            EXPECT_EQ(record.Failure()->message, "算法失败");
+            EXPECT_EQ(record.Failure()->execution.code, ExecutionCode::kExecutionFailed);
+            EXPECT_FALSE(table.CancelJob("a", now));
+            EXPECT_FALSE(table.CompleteJob("a", DeliveredResult(), now));
+            EXPECT_EQ(Find(table, "a").Failure()->execution.fact, fact);
+        }
+    }
+}
+TEST(JobTableTest, CancellationReasonsDeriveExecutionFactOnlyFromPendingOrRunning)
+{
+    const JobTimePoint now{};
+    for (const bool running : {false, true}) {
         for (const auto reason : {ExecutionCode::kCancelled, ExecutionCode::kTimeout, ExecutionCode::kStopping}) {
             JobTable table(Options());
             ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
-            ASSERT_TRUE(table.MarkRunning("a", now));
-            ASSERT_TRUE(table.BeginCompletion("a", FailedEvidence(fact)));
+            if (running) {
+                ASSERT_TRUE(table.MarkRunning("a", now));
+            }
             ASSERT_TRUE(table.CancelJob("a", now, reason));
-            const auto record = Find(table, "a", now);
+            const auto record = Find(table, "a");
             ASSERT_TRUE(record.Failure());
-            EXPECT_EQ(record.Failure()->execution.fact, fact);
+            const auto expectedFact = running ? ExecutionFact::kMayContinue : ExecutionFact::kNotStarted;
+            EXPECT_EQ(record.Failure()->execution.fact, expectedFact);
             EXPECT_EQ(record.Failure()->execution.code, reason);
             EXPECT_FALSE(record.Result());
-            EXPECT_FALSE(Complete(table, "a", FailedResult(fact), now));
+            EXPECT_FALSE(table.CompleteJob("a", FailedResult(), now));
         }
     }
 }
-TEST(JobTableTest, PublishingSweepUsesTheSameKnownFactAsExplicitTimeout)
+TEST(JobTableTest, PendingShutdownKeepsItsReasonAndDoesNotPretendExecutionStarted)
 {
+    JobTable table(Options());
     const JobTimePoint now{};
-    for (const auto fact : {ExecutionFact::kMayContinue, ExecutionFact::kNotStarted, ExecutionFact::kUnspecified}) {
-        JobTable table(Options());
-        for (const auto* id : {"sweep", "cancel"}) {
-            ASSERT_TRUE(table.CreatePendingJob(id, WithDeadline(test::MakeJobInvocation(), now + 1ms), now));
-            ASSERT_TRUE(table.MarkRunning(id, now));
-            ASSERT_TRUE(table.BeginCompletion(id, FailedEvidence(fact)));
-        }
-        ASSERT_TRUE(table.CancelJob("cancel", now + 1ms, ExecutionCode::kTimeout));
-        EXPECT_EQ(Sweep(table, now + 1ms).timedOutJobs, 1U);
-        const auto swept = Find(table, "sweep", now + 1ms);
-        const auto cancelled = Find(table, "cancel", now + 1ms);
-        ASSERT_TRUE(swept.Failure());
-        ASSERT_TRUE(cancelled.Failure());
-        EXPECT_EQ(swept.Failure()->execution.fact, fact);
-        EXPECT_EQ(swept.Failure()->execution, cancelled.Failure()->execution);
-        EXPECT_EQ(swept.Failure()->stage, JobFailureStage::kDeadline);
-    }
+    ASSERT_TRUE(table.CreatePendingJob("queued", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
+    ASSERT_TRUE(table.FailPendingJob("queued", now));
+    const auto record = Find(table, "queued");
+    EXPECT_EQ(record.State(), JobState::kFailed);
+    ASSERT_TRUE(record.Failure());
+    EXPECT_EQ(record.Failure()->execution.code, ExecutionCode::kStopping);
+    EXPECT_EQ(record.Failure()->execution.fact, ExecutionFact::kNotStarted);
+    EXPECT_FALSE(record.Result());
+    EXPECT_FALSE(table.CompleteJob("queued", DeliveredResult(), now));
+    ASSERT_TRUE(table.CreatePendingJob("running", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
+    ASSERT_TRUE(table.MarkRunning("running", now));
+    EXPECT_FALSE(table.FailPendingJob("running", now));
+    EXPECT_EQ(Find(table, "running").State(), JobState::kRunning);
 }
-TEST(JobTableTest, PublicationFailureCannotOverwriteTheRegisteredExecutionFact)
-{
-    const JobTimePoint now{};
-    for (const auto fact : {ExecutionFact::kMayContinue, ExecutionFact::kNotStarted, ExecutionFact::kUnspecified}) {
-        JobTable table(Options());
-        ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
-        ASSERT_TRUE(table.MarkRunning("a", now));
-        ASSERT_TRUE(table.BeginCompletion("a", FailedEvidence(fact)));
-        JobFailure storageFailure{
-            execution_contract::ExecutionFailure::Create(ExecutionCode::kInternal), "收尾失败",
-            JobFailureStage::kStorage
-        };
-        ASSERT_TRUE(Complete(table, "a", std::move(storageFailure), now));
-        const auto record = Find(table, "a", now);
-        ASSERT_TRUE(record.Failure());
-        EXPECT_EQ(record.Failure()->execution.fact, fact);
-        EXPECT_EQ(record.Failure()->stage, JobFailureStage::kStorage);
-        EXPECT_EQ(record.Failure()->execution.code, ExecutionCode::kInternal);
-    }
-}
-TEST(JobTableTest, ReturnedSuccessDoesNotBecomeMayContinueWhenPublicationIsTerminated)
+TEST(JobTableTest, CompletedSuccessCannotBeOverwrittenByCancellationOrTheOldExecutionDeadline)
 {
     const JobTimePoint now{};
     JobTable table(Options());
-    for (const auto* id : {"cancel", "timeout"}) {
-        ASSERT_TRUE(table.CreatePendingJob(id, WithDeadline(test::MakeJobInvocation(), now + 1ms), now));
-        ASSERT_TRUE(table.MarkRunning(id, now));
-        ASSERT_TRUE(table.BeginCompletion(id, DeliveredEvidence()));
+    ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1ms), now));
+    ASSERT_TRUE(table.MarkRunning("a", now));
+    ASSERT_TRUE(table.CompleteJob("a", DeliveredResult(), now));
+    for (const auto reason : {ExecutionCode::kCancelled, ExecutionCode::kTimeout, ExecutionCode::kStopping}) {
+        EXPECT_FALSE(table.CancelJob("a", now, reason));
     }
-    ASSERT_TRUE(table.CancelJob("cancel", now));
-    EXPECT_EQ(Sweep(table, now + 1ms).timedOutJobs, 1U);
-    EXPECT_FALSE(Find(table, "cancel", now).ExecutionMayContinue());
-    EXPECT_FALSE(Find(table, "timeout", now).ExecutionMayContinue());
+    EXPECT_EQ(table.Sweep(now + 1ms).timedOutJobs, 0U);
+    EXPECT_EQ(Find(table, "a").State(), JobState::kSucceeded);
 }
-TEST(JobTableTest, AdmissionReservesMetadataAndNeverEvictsUnexpiredResult)
+TEST(JobTableTest, AdmissionReservesMetadataAndNeverEvictsRetainedRecords)
 {
     JobTable table(Options());
     const JobTimePoint now{};
     ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
-    ASSERT_TRUE(table.BeginCompletion("a", DeliveredEvidence()));
-    ASSERT_TRUE(Complete(table, "a", DeliveredResult(), now));
+    ASSERT_TRUE(table.CompleteJob("a", DeliveredResult(), now));
     ASSERT_TRUE(table.CreatePendingJob("b", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
     EXPECT_FALSE(table.CreatePendingJob("c", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
-    EXPECT_EQ(Find(table, "a", now).State(), JobState::kSucceeded);
+    EXPECT_EQ(Find(table, "a").State(), JobState::kSucceeded);
     EXPECT_TRUE(table.RemovePendingJob("b"));
     EXPECT_TRUE(table.CreatePendingJob("c", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
 }
-TEST(JobTableTest, CompletionClaimIsUniqueAndIgnoresLateCallbacks)
+TEST(JobTableTest, FirstTerminalCompletionWinsAndRejectsDuplicateOrMissingCallbacks)
 {
     JobTable table(Options());
     const JobTimePoint now{};
-    ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
-    EXPECT_FALSE(Complete(table, "a", DeliveredResult(), now));
-    ASSERT_TRUE(table.MarkRunning("a", now));
-    ASSERT_TRUE(table.BeginCompletion("a", FailedEvidence(ExecutionFact::kUnspecified)));
-    EXPECT_FALSE(table.BeginCompletion("a", DeliveredEvidence()));
-    EXPECT_FALSE(Complete(table, "a", DeliveredResult(), now));
-    ASSERT_TRUE(Complete(table, "a", FailedResult(), now));
-    EXPECT_FALSE(table.BeginCompletion("a", DeliveredEvidence()));
-    EXPECT_FALSE(table.MarkRunning("a", now));
-    const auto record = Find(table, "a", now);
-    ASSERT_TRUE(record.Failure());
-    EXPECT_EQ(record.Failure()->message, "算法失败");
+    EXPECT_FALSE(table.CompleteJob("missing", DeliveredResult(), now));
+    ASSERT_TRUE(table.CreatePendingJob("failed", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
+    ASSERT_TRUE(table.CompleteJob("failed", FailedResult(), now));
+    EXPECT_FALSE(table.CompleteJob("failed", DeliveredResult(), now));
+    EXPECT_FALSE(table.CompleteJob("failed", FailedResult(), now));
+    EXPECT_FALSE(table.MarkRunning("failed", now));
+    EXPECT_EQ(Find(table, "failed").Failure()->message, "算法失败");
+    ASSERT_TRUE(table.CreatePendingJob("success", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
+    ASSERT_TRUE(table.MarkRunning("success", now));
+    ASSERT_TRUE(table.CompleteJob("success", DeliveredResult(), now));
+    EXPECT_FALSE(table.CompleteJob("success", FailedResult(), now));
+    EXPECT_FALSE(table.CompleteJob("success", DeliveredResult(), now));
+    EXPECT_EQ(Find(table, "success").State(), JobState::kSucceeded);
 }
-TEST(JobTableTest, SuccessfulPublicationMustMatchTheClaimedResult)
+TEST(JobTableTest, MatchesJobChecksTheGenerationWithoutCopyingObservationState)
 {
     JobTable table(Options());
     const JobTimePoint now{};
-    ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
-    ASSERT_TRUE(table.BeginCompletion("a", DeliveredEvidence()));
-    auto changed = DeliveredResult();
-    changed.size += 1;
-    EXPECT_FALSE(Complete(table, "a", changed, now));
-    changed = DeliveredResult();
-    changed.receipt.operation = "other";
-    EXPECT_FALSE(Complete(table, "a", changed, now));
-    EXPECT_EQ(Find(table, "a", now).State(), JobState::kPublishing);
-    ASSERT_TRUE(Complete(table, "a", DeliveredResult(), now));
+    const std::string id = "same";
+    static_assert(noexcept(table.MatchesJob(id, {})), "代次退出核对应为无抛操作");
+    EXPECT_FALSE(table.MatchesJob(id, {}));
+    EXPECT_FALSE(table.MatchesJob(id, "old"));
+    ASSERT_TRUE(table.CreatePendingJob(id, WithDeadline(test::MakeJobInvocation(), now + 1s), now, "old"));
+    EXPECT_TRUE(table.MatchesJob(id, {}));
+    EXPECT_TRUE(table.MatchesJob(id, "old"));
+    EXPECT_FALSE(table.MatchesJob(id, "other"));
+    ASSERT_TRUE(table.CancelJob(id, now));
+    EXPECT_TRUE(table.MatchesJob(id, "old"));
+    ASSERT_EQ(table.Sweep(now + 10ms).removedRecords, 1U);
+    EXPECT_FALSE(table.MatchesJob(id, "old"));
+    ASSERT_TRUE(table.CreatePendingJob(id, WithDeadline(test::MakeJobInvocation(), now + 1s), now + 10ms, "new"));
+    EXPECT_TRUE(table.MatchesJob(id, {}));
+    EXPECT_FALSE(table.MatchesJob(id, "old"));
+    EXPECT_TRUE(table.MatchesJob(id, "new"));
 }
-
-TEST(JobTableTest, LatePublicationCannotCommitToAReusedJobIdWithAnotherReservationToken)
+TEST(JobTableTest, LateCompletionCannotCommitToAReusedJobIdWithAnotherGenerationToken)
 {
     JobTable table(Options());
     const JobTimePoint now{};
     ASSERT_TRUE(table.CreatePendingJob("same", WithDeadline(test::MakeJobInvocation(), now + 1s), now, "old"));
-    ASSERT_TRUE(table.BeginCompletion("same", DeliveredEvidence()));
     ASSERT_TRUE(table.CancelJob("same", now));
-    ASSERT_EQ(Sweep(table, now + 10ms).removedRecords, 1U);
+    ASSERT_EQ(table.Sweep(now + 10ms).removedRecords, 1U);
     ASSERT_TRUE(table.CreatePendingJob("same", WithDeadline(test::MakeJobInvocation(), now + 1s), now + 10ms, "new"));
-    ASSERT_TRUE(table.BeginCompletion("same", DeliveredEvidence()));
-    const JobResultExpiry expiry{now + 30ms, Utc(now + 30ms)};
-    EXPECT_FALSE(table.CompleteJob("same", DeliveredResult(), now + 10ms, expiry, "old"));
-    EXPECT_EQ(Find(table, "same", now + 10ms).State(), JobState::kPublishing);
-    EXPECT_TRUE(table.CompleteJob("same", DeliveredResult(), now + 10ms, expiry, "new"));
+    ASSERT_TRUE(table.MarkRunning("same", now + 10ms));
+    EXPECT_FALSE(table.CompleteJob("same", DeliveredResult(), now + 10ms, "old"));
+    EXPECT_FALSE(table.CompleteJob("same", FailedResult(), now + 10ms, "old"));
+    EXPECT_EQ(Find(table, "same").State(), JobState::kRunning);
+    EXPECT_TRUE(table.CompleteJob("same", DeliveredResult(), now + 10ms, "new"));
 }
 TEST(JobTableTest, QueuedAndRunningDeadlineDistinguishPossibleContinuedExecution)
 {
@@ -238,44 +220,65 @@ TEST(JobTableTest, QueuedAndRunningDeadlineDistinguishPossibleContinuedExecution
     ASSERT_TRUE(table.CreatePendingJob("running", WithDeadline(test::MakeJobInvocation(), now + 2ms), now));
     ASSERT_TRUE(table.MarkRunning("running", now));
     EXPECT_FALSE(table.MarkRunning("queued", now + 2ms));
-    const auto change = Sweep(table, now + 2ms);
+    const auto change = table.Sweep(now + 2ms);
     EXPECT_EQ(change.timedOutJobs, 2U);
     EXPECT_EQ(change.releaseResults.size(), 2U);
-    EXPECT_FALSE(Find(table, "queued", now + 2ms).ExecutionMayContinue());
-    EXPECT_EQ(Find(table, "queued", now + 2ms).Failure()->execution.fact, ExecutionFact::kNotStarted);
-    EXPECT_TRUE(Find(table, "running", now + 2ms).ExecutionMayContinue());
-    EXPECT_FALSE(table.BeginCompletion("running", DeliveredEvidence()));
+    EXPECT_FALSE(Find(table, "queued").ExecutionMayContinue());
+    EXPECT_EQ(Find(table, "queued").Failure()->execution.fact, ExecutionFact::kNotStarted);
+    EXPECT_TRUE(Find(table, "running").ExecutionMayContinue());
+    EXPECT_FALSE(table.CompleteJob("running", DeliveredResult(), now + 2ms));
 }
-TEST(JobTableTest, LogicalExpiryIsVisibleBeforeSweepAndTombstoneEndsAfterPromisedExpiry)
+TEST(JobTableTest, SuccessfulMetadataEndsAtTheTombstoneDeadlineAndReleasesItsGeneration)
 {
-    JobTable table(Options());
+    auto options = Options();
+    options.tombstoneRetention = 20ms;
+    JobTable table(options);
     const JobTimePoint now{};
-    ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1s), now));
-    ASSERT_TRUE(table.BeginCompletion("a", DeliveredEvidence()));
-    ASSERT_TRUE(Complete(table, "a", DeliveredResult(), now));
-    EXPECT_FALSE(Find(table, "a", now + 19ms).ResultExpired());
-    EXPECT_TRUE(Find(table, "a", now + 20ms).ResultExpired());
-    EXPECT_EQ(Sweep(table, now + 21ms).releaseResults.size(), 1U);
-    EXPECT_EQ(Find(table, "a", now + 21ms).State(), JobState::kSucceeded);
-    EXPECT_EQ(Sweep(table, now + 30ms).removedRecords, 1U);
-    EXPECT_FALSE(table.FindJob("a", Utc(now + 30ms)));
+    ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 1s), now, "generation"));
+    ASSERT_TRUE(table.CompleteJob("a", DeliveredResult(), now));
+    EXPECT_TRUE(table.Sweep(now + 19ms).releaseResults.empty());
+    EXPECT_EQ(Find(table, "a").State(), JobState::kSucceeded);
+    const auto change = table.Sweep(now + 20ms);
+    EXPECT_EQ(change.removedRecords, 1U);
+    ASSERT_EQ(change.releaseResults.size(), 1U);
+    EXPECT_EQ(change.releaseResults.front(), "a");
+    ASSERT_EQ(change.releaseTokens.size(), 1U);
+    EXPECT_EQ(change.releaseTokens.front().first, "a");
+    EXPECT_EQ(change.releaseTokens.front().second, "generation");
+    EXPECT_FALSE(table.FindJob("a"));
+    EXPECT_TRUE(table.Sweep(now + 30ms).releaseResults.empty());
 }
-TEST(JobTableTest, ResultExpiryUsesTheStorageCommitInsteadOfComputingAnotherRetention)
+TEST(JobTableTest, SuccessAndFailureMetadataUseTheirOwnRetentionFromTerminalCommit)
 {
-    JobTable table(Options());
+    auto options = Options();
+    options.tombstoneRetention = 20ms;
+    JobTable table(options);
     const JobTimePoint acceptedAt{};
-    ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), acceptedAt + 1s), acceptedAt));
-    ASSERT_TRUE(table.MarkRunning("a", acceptedAt));
-    ASSERT_TRUE(table.BeginCompletion("a", DeliveredEvidence()));
+    for (const auto* id : {"success", "failure"}) {
+        ASSERT_TRUE(table.CreatePendingJob(id, WithDeadline(test::MakeJobInvocation(), acceptedAt + 1s), acceptedAt, id)
+        );
+        ASSERT_TRUE(table.MarkRunning(id, acceptedAt));
+    }
     const auto committedAt = acceptedAt + 5ms;
-    ASSERT_TRUE(Complete(table, "a", DeliveredResult(), committedAt));
-    const auto record = Find(table, "a", committedAt);
-    ASSERT_TRUE(record.Result());
-    EXPECT_EQ(record.Result()->expiresAt, committedAt + 20ms);
-    EXPECT_FALSE(Find(table, "a", committedAt + 19ms).ResultExpired());
-    EXPECT_TRUE(Find(table, "a", committedAt + 20ms).ResultExpired());
-    EXPECT_EQ(Sweep(table, committedAt + 20ms).releaseResults.size(), 1U);
-    EXPECT_EQ(Sweep(table, committedAt + 30ms).removedRecords, 1U);
+    ASSERT_TRUE(table.CompleteJob("success", DeliveredResult(), committedAt));
+    ASSERT_TRUE(table.CompleteJob("failure", FailedResult(), committedAt));
+    EXPECT_EQ(table.Sweep(committedAt + 9ms).removedRecords, 0U);
+    const auto failures = table.Sweep(committedAt + 10ms);
+    EXPECT_EQ(failures.removedRecords, 1U);
+    ASSERT_EQ(failures.releaseResults.size(), 1U);
+    EXPECT_EQ(failures.releaseResults.front(), "failure");
+    ASSERT_EQ(failures.releaseTokens.size(), 1U);
+    EXPECT_EQ(failures.releaseTokens.front().second, "failure");
+    EXPECT_FALSE(table.FindJob("failure"));
+    EXPECT_EQ(Find(table, "success").State(), JobState::kSucceeded);
+    EXPECT_EQ(table.Sweep(committedAt + 19ms).removedRecords, 0U);
+    const auto successes = table.Sweep(committedAt + 20ms);
+    EXPECT_EQ(successes.removedRecords, 1U);
+    ASSERT_EQ(successes.releaseResults.size(), 1U);
+    EXPECT_EQ(successes.releaseResults.front(), "success");
+    ASSERT_EQ(successes.releaseTokens.size(), 1U);
+    EXPECT_EQ(successes.releaseTokens.front().second, "success");
+    EXPECT_FALSE(table.FindJob("success"));
 }
 TEST(JobTableTest, FailureMetadataIsBoundedAndCleanupIsBatched)
 {
@@ -291,17 +294,16 @@ TEST(JobTableTest, FailureMetadataIsBoundedAndCleanupIsBatched)
         failed.message = "long error";
         failed.execution.diagnostics = "diagnostics";
         failed.execution.externalCode = 17;
-        ASSERT_TRUE(table.BeginCompletion(id, {failed.execution, failed.message}));
-        ASSERT_TRUE(Complete(table, id, failed, now));
+        ASSERT_TRUE(table.CompleteJob(id, failed, now));
     }
-    const auto record = Find(table, "a", now);
+    const auto record = Find(table, "a");
     ASSERT_TRUE(record.Failure());
     EXPECT_EQ(record.Failure()->message, "lon");
     EXPECT_EQ(record.Failure()->execution.diagnostics, "diag");
     EXPECT_EQ(record.Failure()->execution.externalCode, 17);
-    EXPECT_EQ(Sweep(table, now + 10ms).removedRecords, 1U);
+    EXPECT_EQ(table.Sweep(now + 10ms).removedRecords, 1U);
     EXPECT_EQ(table.JobCount(), 1U);
-    EXPECT_EQ(Sweep(table, now + 10ms).removedRecords, 1U);
+    EXPECT_EQ(table.Sweep(now + 10ms).removedRecords, 1U);
 }
 TEST(JobTableTest, MetadataRetentionMustBeFiniteAndPositive)
 {
@@ -315,15 +317,14 @@ TEST(JobTableTest, MetadataRetentionMustBeFiniteAndPositive)
     options.tombstoneRetention = 0ms;
     EXPECT_THROW(JobTable{options}, std::invalid_argument);
 }
-TEST(JobTableTest, PublishingRetainsDeadlineAndLateSuccessCannotCommit)
+TEST(JobTableTest, LateSuccessAtTheExecutionDeadlineCannotCommit)
 {
     JobTable table(Options());
     const JobTimePoint now{};
     ASSERT_TRUE(table.CreatePendingJob("a", WithDeadline(test::MakeJobInvocation(), now + 5ms), now));
-    ASSERT_TRUE(table.BeginCompletion("a", DeliveredEvidence()));
-    EXPECT_FALSE(Complete(table, "a", DeliveredResult(), now + 5ms));
-    EXPECT_EQ(Sweep(table, now + 5ms).timedOutJobs, 1U);
-    EXPECT_EQ(Find(table, "a", now + 5ms).State(), JobState::kTimedOut);
+    EXPECT_FALSE(table.CompleteJob("a", DeliveredResult(), now + 5ms));
+    EXPECT_EQ(table.Sweep(now + 5ms).timedOutJobs, 1U);
+    EXPECT_EQ(Find(table, "a").State(), JobState::kTimedOut);
 }
 }  // namespace
 }  // namespace dcp

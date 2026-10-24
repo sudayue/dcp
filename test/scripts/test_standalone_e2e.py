@@ -129,7 +129,7 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
         assert status == 502 and record["error"]["code"] == "execution_failed", (status, record)
         assert record["error"]["external_code"] == 17, record
         assert "diagnostic" in record["error"]["diagnostics"], record
-        assert record["error"]["stage"] == "execution" and not record["error"]["execution_may_continue"], record
+        assert "stage" not in record["error"] and not record["error"]["execution_may_continue"], record
         uuid.UUID(record["job_id"])
         uuid.UUID(record["request_id"])
         assert request(base, f"/api/dcp/v4/jobs/{record['job_id']}")[0] == 404

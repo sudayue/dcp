@@ -21,9 +21,9 @@ protected:
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-control-runtime-" + GenerateUuidV4());
         m_options.role = PlatformRole::kControl;
+        m_options.memoryBudget =
+            std::make_shared<memory::MemoryBudget>(m_options.managedMemoryBytes, kPlatformTransferReserveBytes + 1);
         m_options.projection.dbPath = m_directory / "projection.db";
-        m_options.results.directory = m_directory / "results";
-        m_options.results.minFreeSize = 0;
         storage::FileStoreOptions files;
         files.directory = m_directory / "payload";
         files.minFreeSize = 0;

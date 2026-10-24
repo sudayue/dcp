@@ -1,4 +1,4 @@
-/** @brief 拥有完整根调用的准备、接纳、等待、取消竞争及结果读取；真实执行退出独立跟踪。 */
+/** @brief 拥有完整根调用的准备、接纳、等待、取消竞争及内存结果移交；真实执行退出独立跟踪。 */
 #ifndef DCP_PLATFORM_JOB_JOB_SERVICE_H
 #define DCP_PLATFORM_JOB_JOB_SERVICE_H
 
@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 
 #include <bthread/bthread.h>
@@ -26,6 +27,7 @@ struct JobStartResult
     JobStartCode code = JobStartCode::kInternalError;
     std::string message;
     std::string jobId;
+    std::string resultToken{};
 };
 using JobIdGenerator = std::function<std::string()>;
 
@@ -50,7 +52,6 @@ enum class RootInvocationFailureCode
     kNotFound,
     kUnavailable,
     kEncodingMismatch,
-    kStorage,
     kInternal,
     kCancelled,
     kExecution
@@ -63,15 +64,13 @@ struct RootInvocationFailure
     std::string message;
     /// 接纳前正常缺失；kExecution 必有非成功 Job，其余失败保留已接纳调用的身份与执行事实。
     std::optional<JobRecord> job;
-    /// 本次调用失败所属阶段；kExecution 使用 job 中的原终态阶段。
-    JobFailureStage stage = JobFailureStage::kNone;
 };
 
-/** @brief 只有完整发布成功才返回；JobRecord::Result() 必有值，读取租约独立持有至实际消费尾部。 */
+/** @brief 完整校验成功才返回；正文及原内存预算移交消费者，Registry 不再保留正文。 */
 struct RootInvocationSuccess
 {
     JobRecord job;
-    JobResultLease result;
+    payload::Payload result;
 };
 using RootInvocationResult = std::variant<RootInvocationSuccess, RootInvocationFailure>;
 
@@ -99,24 +98,25 @@ public:
     /** @brief 按取消、超时或停止原因终止整树，保留已终态；未知 Job 返回空，实际退出另行收敛。 */
     std::optional<JobRecord> CancelJob(
         const std::string& jobId,
-        execution_contract::ExecutionCode reason = execution_contract::ExecutionCode::kCancelled
+        execution_contract::ExecutionCode reason = execution_contract::ExecutionCode::kCancelled,
+        std::string_view expectedToken = {}
     );
-    /** @brief 有界等待完整发布后的逻辑终态；中断检查在锁外，等待失败不自动取消任务。 */
+    /** @brief 有界等待完整结果交接后的逻辑终态；中断检查在锁外，等待失败不自动取消任务。 */
     JobWaitResult WaitForCompletion(
-        const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested
+        const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested,
+        std::string_view expectedToken = {}
     );
-    JobResultReadResult GetResult(const std::string& jobId);
+    JobResultReadResult GetResult(const std::string& jobId, std::string_view expectedToken = {});
     std::size_t JobCount() const;
     bool Start();
     /** @brief 节点目录或可用执行容量变化后合并唤醒待调度队列。 */
     void NotifyCapacityChanged();
     /** @brief 停止新增派发，锁外取消排队项；已在途任务由完成通知收敛。 */
     void Close();
-    /** @brief 等待在途 RPC、文件写入和完成闭包排空；禁止从这些完成闭包内调用。 */
+    /** @brief 等待在途 RPC 和完成闭包排空；禁止从这些完成闭包内调用。 */
     void Stop();
 
 private:
-    class ResultWriter;
     enum class State
     {
         kStopped,
@@ -127,7 +127,7 @@ private:
         kDraining
     };
     RootInvocationResult ReadRootResult(JobRecord record);
-    bool Dispatch(const std::string& jobId, payload::Payload& input, TaskDone done);
+    bool Dispatch(const std::string& jobId, const std::string& resultToken, payload::Payload& input, TaskDone done);
     static void* SweepRoutine(void* argument);
     JobRegistry& m_jobRegistry;
     TaskCoordinator& m_coordinator;
@@ -135,7 +135,6 @@ private:
     JobServiceOptions m_options;
     JobIdGenerator m_jobIdGenerator;
     JobExecutor m_executor;
-    std::unique_ptr<ResultWriter> m_resultWriter;
     mutable bthread::Mutex m_mutex;
     bthread::ConditionVariable m_condition;
     State m_state = State::kStopped;

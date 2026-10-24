@@ -188,7 +188,6 @@ dcp_register_module(dcp_platform_job platform.job state
     HEADERS
         src/platform/job/JobExecutor.h
         src/platform/job/JobRegistry.h
-        src/platform/job/JobResultStore.h
         src/platform/job/JobService.h
 )
 dcp_register_module(dcp_platform_job_values platform.job values

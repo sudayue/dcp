@@ -18,7 +18,6 @@ int main(int argc, char* argv[])
         const auto path = dcp::ParseConfigPath(argc, argv, "conf/platform.yaml");
         auto options = dcp::LoadPlatformOptions(path);
         options.invocationTimeout = std::chrono::milliseconds(3000);
-        options.jobs.resultRetention = std::chrono::milliseconds(1500);
         options.jobs.tombstoneRetention = std::chrono::seconds(10);
         options.dispatch.sweepInterval = std::chrono::milliseconds(20);
         dcp::log::Init(dcp::log::LoadLogConfig(dcp::YamlReader(path)), options.logFile);

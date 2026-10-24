@@ -118,9 +118,6 @@ protected:
         master.httpPort = test::AllocateAvailablePort();
         master.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         master.projection.dbPath = m_directory / "runtime.db";
-        master.results.directory = m_directory / "results";
-        master.results.minFreeSize = 0;
-        master.jobs.resultRetention = 1s;
         master.invocationTimeout = 2s;
         master.payloadDirectory = m_directory / "master-payload";
         m_master = std::make_unique<PlatformApp>(master);
