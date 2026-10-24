@@ -83,7 +83,7 @@ public:
         std::chrono::steady_clock::time_point deadline
     );
     /** @brief 共享拥有插件实体并建立实例唯一的准入和退出账本，装配统一执行机制。
-     * options 的有效配置及实例身份已在宿主装配入口接纳；业务活动由节点许可端口管理。
+     * options 的有效配置及实例身份已在宿主装配入口接纳；业务活动由本代唯一门禁与 FIFO 调度管理。
      */
     PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOptions options);
     ~PluginRuntime();
@@ -114,7 +114,10 @@ private:
     );
     void DispatchInput(const std::shared_ptr<Request>& request, payload::Payload input);
     std::shared_ptr<Plugin> m_plugin;
-    PluginRuntimeOptions m_options;
+    std::shared_ptr<const PluginInstanceConfiguration> m_configuration;
+    decltype(PluginRuntimeOptions::authorize) m_authorize;
+    std::shared_ptr<PluginShutdown> m_shutdown;
+    std::shared_ptr<storage::FileStore> m_files;
     std::shared_ptr<RuntimeAdmission> m_admission;
     std::shared_ptr<ExecutionTracker> m_executions;
     std::unique_ptr<ExecutionRuntime> m_execution;

@@ -114,7 +114,9 @@ dcp::plugin::ExecutionRuntimeOptions WorkflowOptions()
     dcp::plugin::ExecutionRuntimeOptions options;
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     // 本组专门验证父调用期限；统一执行看门狗由 ExecutionRuntimeTest 独立覆盖。
-    options.executionTimeout = 0ms;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.executionTimeout = 0ms;
+    });
     return options;
 }
 
@@ -122,7 +124,9 @@ dcp::plugin::ExecutionRuntimeOptions WithActivity(
     dcp::plugin::ExecutionRuntimeOptions options, std::shared_ptr<RuntimeActivity> activity
 )
 {
-    options.maxRunning = activity->Capacity();
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.maxActiveExecutions = activity->Capacity();
+    });
     options.activity = std::move(activity);
     return options;
 }
@@ -1358,7 +1362,9 @@ TEST(ChildCallsTest, NestedSameInstanceWithOneActivity)
     dcp::plugin::ExecutionRuntimeOptions options;
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     options.activity = gate;
-    options.executionTimeout = 0ms;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.executionTimeout = 0ms;
+    });
     dcp::plugin::ExecutionRuntime compute(
         std::make_unique<Compute>([gate] {
             EXPECT_EQ(gate->Active(), 1U);
@@ -1437,9 +1443,15 @@ TEST(ChildCallsTest, ParentWorkingMemoryIsRetainedAndInsufficientLocalChildMemor
     auto budget = std::make_shared<dcp::memory::MemoryBudget>(1536, 1024);
     auto gate = std::make_shared<RuntimeActivity>(1);
     auto childOptions = WorkflowOptions();
-    childOptions.memoryBudget = budget;
-    childOptions.workingMemoryBytes = 1024;
-    childOptions.workingMemoryIncludesInputAndResult = true;
+    dcp::plugin::test_fixture::ConfigureExecution(childOptions, [&](auto& configuration) {
+        configuration.execution.memoryBudget = budget;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(childOptions, [&](auto& configuration) {
+        configuration.execution.workingMemoryBytes = 1024;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(childOptions, [&](auto& configuration) {
+        configuration.execution.workingMemoryIncludesInputAndResult = true;
+    });
     childOptions.activity = gate;
     std::atomic<int> calls{0};
     ExecutionRuntime child(
@@ -1484,9 +1496,15 @@ TEST(ChildCallsTest, ParentWorkingMemoryIsRetainedAndInsufficientLocalChildMemor
 TEST(ChildCallsTest, ResultMemoryFailurePreservesAnAlreadyObservedChildContinuation)
 {
     auto options = WorkflowOptions();
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1024, 512);
-    options.workingMemoryBytes = 512;
-    options.workingMemoryIncludesInputAndResult = true;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1024, 512);
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.workingMemoryBytes = 512;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.workingMemoryIncludesInputAndResult = true;
+    });
     options = WithChildCalls(
         [](BoundExecution, ExecutionDone done) {
             done(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "子执行仍未退出", {}, std::nullopt, true));
@@ -1511,15 +1529,21 @@ TEST(ChildCallsTest, ResultMemoryFailurePreservesAnAlreadyObservedChildContinuat
     EXPECT_EQ(result.message, "实际结果内存超过执行预留");
     EXPECT_TRUE(result.ExecutionMayContinue());
     runtime.Stop();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST(ChildCallsTest, LazyInputPreparationAcquiresProcessBudgetBeforeCallingTheProducer)
 {
     auto options = WorkflowOptions();
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1536, 1024);
-    options.workingMemoryBytes = 1024;
-    options.workingMemoryIncludesInputAndResult = true;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1536, 1024);
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.workingMemoryBytes = 1024;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.workingMemoryIncludesInputAndResult = true;
+    });
     std::atomic<int> prepared{0};
     options = WithChildCalls(
         [](BoundExecution, ExecutionDone) {
@@ -1552,7 +1576,7 @@ TEST(ChildCallsTest, LazyInputPreparationAcquiresProcessBudgetBeforeCallingThePr
     EXPECT_TRUE(result.get().IsSucceeded());
     EXPECT_EQ(prepared.load(), 0);
     runtime.Stop();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST(ChildCallsTest, ActivityStopQueryRunsOutsideGateLock)
@@ -1823,7 +1847,9 @@ TEST(ChildCallsTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivity)
     dcp::plugin::ExecutionRuntimeOptions options;
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     options.activity = gate;
-    options.executionTimeout = 0ms;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.executionTimeout = 0ms;
+    });
     dcp::plugin::ExecutionRuntime compute(
         std::make_unique<Compute>([&mutex, &condition, &release, entered] {
             entered->set_value();
@@ -1893,7 +1919,9 @@ TEST(ChildCallsTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivity)
 TEST(ChildCallsTest, DeadlineCancelsWaitAndLateCallbackOnlyOwnsCompletionCell)
 {
     auto options = WorkflowOptions();
-    options.shutdownTimeout = 30ms;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.shutdownTimeout = 30ms;
+    });
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto invoked = callback->get_future();
     auto cancelled = std::make_shared<std::atomic<bool>>(false);
@@ -2126,7 +2154,9 @@ TEST(ChildCallsTest, ParentFinalResultLimitDoesNotRestrictTheChildIntermediateRe
 TEST(ChildCallsTest, RejectsChildResultBeyondBatchCapacityAndOversizedBatchInput)
 {
     auto options = WorkflowOptions();
-    options.children.maxCallInputSize = 3;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.maxCallInputBytes = 3;
+    });
     options.children.maxBatchResultSize = 2;
     auto files = std::make_shared<WorkflowFiles>();
     options.children.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
@@ -2283,7 +2313,9 @@ TEST(ChildCallsTest, ChildInputReservationSurvivesParentTimeoutUntilCallbackCapt
 {
     auto options = WorkflowOptions();
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 3);
-    options.shutdownTimeout = 30ms;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.shutdownTimeout = 30ms;
+    });
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
     ExecutionRuntime runtime(
@@ -2328,7 +2360,9 @@ TEST(ChildCallsTest, ChildInputReservationSurvivesParentTimeoutUntilCallbackCapt
 TEST(ChildCallsTest, StopQueryFailureWhileWaitingUnwindsInsteadOfContinuingWithoutActivity)
 {
     auto options = WorkflowOptions();
-    options.shutdownTimeout = 30ms;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.shutdownTimeout = 30ms;
+    });
     auto queried = std::make_shared<std::atomic<bool>>(false);
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto pending = callback->get_future();
@@ -2503,7 +2537,9 @@ TEST(ChildCallsTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInputs)
     computeOptions.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     computeOptions.admission = admission;
     computeOptions.activity = activity;
-    computeOptions.executionTimeout = 0ms;
+    dcp::plugin::test_fixture::ConfigureExecution(computeOptions, [&](auto& configuration) {
+        configuration.execution.executionTimeout = 0ms;
+    });
     dcp::plugin::ExecutionRuntime compute(std::make_unique<Compute>([] { return Success("leaf"); }), computeOptions);
     auto finished = std::make_shared<std::promise<ExecutorOutcome>>();
     auto result = finished->get_future();
@@ -2642,8 +2678,12 @@ TEST(ChildCallsTest, SharedAdmissionCoversBudgetCaptureDestruction)
     dcp::plugin::ExecutionRuntimeOptions options;
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     options.admission = admission;
-    options.executionTimeout = 0ms;
-    options.shutdownTimeout = 20ms;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.executionTimeout = 0ms;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.shutdownTimeout = 20ms;
+    });
     dcp::plugin::ExecutionRuntime runtime(std::make_unique<Compute>([] { return Success("done"); }), options);
     auto budget = Budget();
     budget.stopRequested = [cleanup] { return false; };

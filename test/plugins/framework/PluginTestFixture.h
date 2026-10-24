@@ -14,6 +14,15 @@
 #include "support/PluginRegistrationTestSupport.h"
 
 namespace dcp::plugin::test_fixture {
+/** @brief 测试按值调整后冻结新配置，不改变已启动运行时持有的来源。 */
+template <typename TConfigure>
+void ConfigureExecution(ExecutionRuntimeOptions& options, TConfigure configure)
+{
+    auto configuration = *options.configuration;
+    configure(configuration);
+    options.configuration = std::make_shared<const PluginInstanceConfiguration>(std::move(configuration));
+}
+
 /** @brief 显式拥有测试业务实现的单一插件实体；用于真实 Runtime/Host 消费接口。 */
 class TestPlugin : public Plugin
 {

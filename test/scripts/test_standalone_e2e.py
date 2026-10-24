@@ -91,8 +91,8 @@ def prepare_package(options, root, plugin_id, abi, function):
     build = options.build_dir.resolve()
     model = options.model_bin.resolve() if options.model_bin else build / "bin/dcp_plugin_model"
     library = build / "test/plugins/model/libtest_algo.so"
-    database = root / "db/plugin.db"
-    database.parent.mkdir(exist_ok=True)
+    database = root / "data/db/plugin.db"
+    database.parent.mkdir(parents=True, exist_ok=True)
     package = root / plugin_id
     (package / "lib").mkdir(parents=True)
     shutil.copy2(library, package / "lib/libtest_algo.so")
@@ -152,8 +152,8 @@ def run(args, root):
     for path in required:
         if not path.is_file():
             raise RuntimeError(f"缺少正式进程测试文件：{path}")
-    database = root / "db/plugin.db"
-    database.parent.mkdir(exist_ok=True)
+    database = root / "data/db/plugin.db"
+    database.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(database)) as connection, connection:
         connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
     fixtures = [prepare_package(args, root, plugin_id, abi, function)
@@ -191,8 +191,8 @@ def run(args, root):
         work = root / name
         work.mkdir(exist_ok=True)
         if command[0] == str(model):
-            (work / "db").mkdir(exist_ok=True)
-            shutil.copy2(database, work / "db/plugin.db")
+            (work / "data/db").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(database, work / "data/db/plugin.db")
         stream = (root / (name + ".log")).open("wb")
         try:
             for port in listen_ports:
@@ -320,7 +320,7 @@ def run(args, root):
         metadata_path.write_text(json.dumps(metadata))
         # 未知身份必须在监听前拒绝，不能让测试自己的端口预留成为失败原因。
         port_reservations.pop(unknown).close()
-        rejected_log = root / "plugins/model/logs/model.log"
+        rejected_log = root / "logs/plugins/model/model.log"
         rejection_command = model_command(model, root / "unknown.yaml",
             {"model_dir": str(unknown_package), "endpoint": f"127.0.0.1:{unknown}",
              "platform_endpoint": endpoint, **kModelLimits})

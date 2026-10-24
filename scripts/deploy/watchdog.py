@@ -19,6 +19,7 @@ import time
 
 from deployment_state import ProcessRecord, lifecycle_lock, process_stat, write_json, runtime_snapshot
 from resource_control import validate_memory_limits
+from console_log import ConsoleLog
 
 kRequestLimit = 64 * 1024
 kPhaseTimeout = 60.0
@@ -100,6 +101,7 @@ class ChildProcess:
     record: object = None
     record_path: object = None
     monitor: object = None
+    console_capture: object = None
     expected_stop: bool = False
     starts: deque = field(default_factory=deque)
     budget_exhausted: bool = False
@@ -499,16 +501,27 @@ class Watchdog:
             return False
         return now >= child.retry_at
 
-    async def _spawn_owned(self, command, **options):
+    async def _spawn_owned(self, command, *, group=None, **options):
         """创建与领取进程句柄不可被取消拆开；未交付的进程只由创建者回收。"""
         spawning = asyncio.create_task(asyncio.create_subprocess_exec(*command, **options))
         try:
             return await asyncio.shield(spawning)
         except asyncio.CancelledError:
             process = await spawning
+            # 启动器可能尚未进入资源组；已取得的未交付句柄必须单独回收。
             if process.returncode is None:
-                process.kill()
-            await process.wait()
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            if group is not None:
+                group.kill()
+            async def discard(stream):
+                if stream is not None:
+                    while await stream.read(64 * 1024):
+                        pass
+            # 未交付给捕获器的 PIPE 也必须排空；只等待 wait() 可能被满管道阻塞。
+            await asyncio.gather(process.wait(), discard(process.stdout), discard(process.stderr))
             raise
 
     async def _start_child(self, child, deadline):
@@ -536,27 +549,6 @@ class Watchdog:
             program = target.program.resolve()
             command = target.command
             record_path = target.record_path
-            if child.kind == "plugin":
-                verification_group = self._resources.create("verify-" + child.name, target.description)
-                checked = None
-                try:
-                    checked = await self._spawn_owned(verification_group.command([*command, "--verify"]),
-                                                      cwd=self.prefix, stdout=asyncio.subprocess.DEVNULL,
-                                                      stderr=asyncio.subprocess.PIPE)
-                    verification_output = checked.communicate()
-                    remaining_seconds = max(0.001, phase_deadline - time.monotonic())
-                    _, error = await asyncio.wait_for(verification_output, remaining_seconds)
-                except BaseException:
-                    verification_group.kill()
-                    if checked is not None:
-                        await checked.wait()
-                    raise
-                finally:
-                    verification_group.kill()
-                    await self._drain_group(verification_group, time.monotonic() + 5)
-                if checked.returncode != 0:
-                    raise WatchdogError("插件配置校验失败：" + error.decode(errors="replace")[-2048:],
-                                        "invalid_configuration")
             child.description = dict(target.description)
             if child.kind == "platform":
                 projection_path = target.description.get("projection_path")
@@ -568,19 +560,18 @@ class Watchdog:
             environment.pop("NOTIFY_SOCKET", None)
             environment.pop("DCP_READY_FD", None)
             environment.pop("DCP_INSTANCE_ID", None)
-            log = self.prefix / "log" / (Path(record_path).stem + ".console.log")
-            log.parent.mkdir(parents=True, exist_ok=True)
+            log = ConsoleLog(self.prefix / "logs/console" / (Path(record_path).stem + ".console.log"))
             group = self._resources.create(Path(record_path).stem, target.description)
             try:
-                with log.open("ab") as output:
-                    process = await self._spawn_owned(group.command(command), cwd=self.prefix, env=environment,
-                                                     stdin=asyncio.subprocess.DEVNULL, stdout=output,
-                                                     stderr=asyncio.subprocess.STDOUT)
+                process = await self._spawn_owned(group.command(command), group=group, cwd=self.prefix, env=environment,
+                                                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                 stderr=asyncio.subprocess.STDOUT)
             except BaseException:
                 group.kill()
                 await self._drain_group(group, time.monotonic() + 5)
                 raise
             child.process = process
+            child.console_capture = asyncio.create_task(self._capture_console(process.stdout, log, group))
             child.resource_group = group
             child.record_path = record_path
             child.monitor = asyncio.create_task(self._monitor_child(child, process, group))
@@ -676,7 +667,7 @@ class Watchdog:
                 await asyncio.gather(closing, return_exceptions=True)
         raise WatchdogError("启动确认超时：" + child.name + "；" + diagnostic, "startup_failed")
 
-    async def _drain_group(self, group, deadline):
+    async def _drain_group(self, group, deadline, *, console_capture=None):
         """主进程退出不能代表派生进程已退出；只收敛同一代受限叶。"""
         while group.populated() and time.monotonic() < deadline:
             await asyncio.sleep(.01)
@@ -687,9 +678,26 @@ class Watchdog:
                 await asyncio.sleep(.01)
         if group.populated():
             raise WatchdogError("cgroup 强制收尾后仍有进程：" + str(group.path), "not_drained")
+        if console_capture is not None:
+            # 日志写盘失败的尾部仍可能核对或终止所属组，捕获结束前保留组身份。
+            await console_capture
         status = group.snapshot()
         group.remove()
         return status
+
+    async def _capture_console(self, stream, log, group):
+        """固定大小读取并逐次写盘，慢磁盘形成背压，不积累无界行或队列。"""
+        failure = ""
+        while block := await stream.read(64 * 1024):
+            if failure:
+                continue
+            try:
+                await asyncio.to_thread(log.write_bytes, block)
+            except (OSError, ValueError) as error:
+                # 捕获失败即终止本代，并继续排空 PIPE；否则 wait() 可能堵在未读的尾部。
+                failure = "console 日志捕获失败：" + str(error)
+                group.kill()
+        return failure
 
     async def _monitor_child(self, child, process, group):
         code = await process.wait()
@@ -702,7 +710,10 @@ class Watchdog:
                     self._platform_failed = True
             self._changed.set()
             self._update_phase()
-        resources = await self._drain_group(group, time.monotonic() + self._shutdown_timeout)
+        resources = await self._drain_group(group, time.monotonic() + self._shutdown_timeout,
+                                            console_capture=child.console_capture)
+        console_error = await child.console_capture
+        child.console_capture = None
         if child.process is not process:
             return
         child.resource_status = resources
@@ -714,7 +725,7 @@ class Watchdog:
             child.phase = "stopped"
         else:
             child.phase = "failed"
-            child.error = "子进程意外退出，退出码 " + str(code)
+            child.error = console_error or "子进程意外退出，退出码 " + str(code)
             child.retry_at = time.monotonic() + self._retry_delay
         self._changed.set()
         self._update_phase()

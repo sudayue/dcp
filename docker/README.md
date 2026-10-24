@@ -54,7 +54,7 @@ Model 的输入、结果和排队容量遵循包发布合同。路径相对 `/op
 
 静态身份库由安装器及正式 `dcpctl` 显式检查并登记实际产物；源码准备使用
 `scripts/deploy/plugin_registry.py generate` / `register`。不能从 Model 名称或 ZIP 摘要推造 plugin_id。
-身份库挂载到 `/opt/dcp/db/plugin.db`。Builtin 从镜像内实际程序读取发布描述，Model 包使用
+身份库挂载到 `/opt/dcp/data/db/plugin.db`。Builtin 从镜像内实际程序读取发布描述，Model 包使用
 `model_info.json + lib/`；发布按 `plugin_id + version` 登记，不把包摘要作为发布身份。
 登记流程见 [接口参考](../docs/reference.md)。
 
@@ -75,7 +75,7 @@ docker compose -f docker/docker-compose.platform.yml config --quiet
 docker compose -f docker/docker-compose.platform.yml up -d
 ```
 
-独立插件镜像入口通过 `exec` 转交信号。声学和 Model 均接收实例 YAML，Model 根据其中 model_dir 指定的包匹配预置身份，不接受手工 plugin_id。静态身份库由调用者准备并挂载到安装根的 `db/plugin.db`，Model 目录通过 YAML 的 model_dir 选择，endpoint 同时用于监听和登记，须填写可访问的具体地址，不能用 0.0.0.0；platform_endpoint 指向本机 execution/combined。
+独立插件镜像入口通过 `exec` 转交信号。声学和 Model 均接收实例 YAML，Model 根据其中 model_dir 指定的包匹配预置身份，不接受手工 plugin_id。静态身份库由调用者准备并挂载到安装根的 `data/db/plugin.db`，Model 目录通过 YAML 的 model_dir 选择，endpoint 同时用于监听和登记，须填写可访问的具体地址，不能用 0.0.0.0；platform_endpoint 指向本机 execution/combined。
 
 ## 已准备断面求解验证
 

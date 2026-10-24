@@ -145,16 +145,19 @@ private:
 
 PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOptions options)
     : m_plugin(std::move(plugin))
-    , m_options(std::move(options))
+    , m_configuration(std::make_shared<const PluginInstanceConfiguration>(std::move(options.configuration)))
+    , m_authorize(std::move(options.authorize))
+    , m_shutdown(std::move(options.shutdown))
+    , m_files(std::move(options.files))
     , m_admission(std::make_shared<RuntimeAdmission>(
-          m_options.configuration.execution.maxLiveSessions, m_options.configuration.execution.maxRetainedInputBytes
+          m_configuration->execution.maxLiveSessions, m_configuration->execution.maxRetainedInputBytes
       ))
     , m_executions(std::make_shared<ExecutionTracker>())
 {
-    if (!m_plugin || !m_options.shutdown) {
+    if (!m_plugin || !m_shutdown) {
         throw std::invalid_argument("插件实体或停止信号缺失");
     }
-    const auto& execution = m_options.configuration.execution;
+    const auto& execution = m_configuration->execution;
     // 本入口也供独立消费者装配；不能假定调用者经过宿主的资源初始化边界。
     if (const auto error = m_plugin->ValidateConfiguration(execution)) {
         throw std::invalid_argument(*error);
@@ -162,25 +165,14 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
     if (execution.operations.empty()) {
         throw std::invalid_argument("插件至少启用一个操作");
     }
-    m_executions->SetExitReporter(std::move(m_options.reportExit));
+    m_executions->SetExitReporter(std::move(options.reportExit));
     {
         ExecutionRuntimeOptions mechanism;
-        mechanism.instanceId = m_options.configuration.instanceId;
-        mechanism.maxRunning = execution.maxActiveExecutions;
-        mechanism.maxQueued = execution.maxQueuedTasks;
-        mechanism.maxQueuedSize = execution.maxQueuedInputBytes;
-        mechanism.allowedThreads = execution.allowedThreads;
-        mechanism.memoryBudget = execution.memoryBudget;
-        mechanism.workingMemoryBytes = execution.workingMemoryBytes;
-        mechanism.workingMemoryIncludesInputAndResult = execution.workingMemoryIncludesInputAndResult;
-        mechanism.executionTimeout = execution.executionTimeout;
-        mechanism.shutdownTimeout = execution.shutdownTimeout;
-        mechanism.shutdown = m_options.shutdown;
+        mechanism.configuration = m_configuration;
+        mechanism.shutdown = m_shutdown;
         mechanism.admission = m_admission;
-        mechanism.children.maxCallInputSize = execution.maxCallInputBytes;
-        mechanism.children.maxCallWindow = execution.maxCallWindow;
-        mechanism.children.files = m_options.files;
-        mechanism.children.invokeTask = std::move(m_options.invokeTask);
+        mechanism.children.files = m_files;
+        mechanism.children.invokeTask = std::move(options.invokeTask);
         m_execution = std::make_unique<ExecutionRuntime>(m_plugin, std::move(mechanism));
     }
 }
@@ -256,7 +248,7 @@ std::optional<ExecutorOutcome> PluginRuntime::PrepareRequest(
     try {
         request->assignment = std::move(metadata);
         const auto& assignment = request->assignment;
-        if (assignment.binding.pluginInstanceId != m_options.configuration.instanceId) {
+        if (assignment.binding.pluginInstanceId != m_configuration->instanceId) {
             return ExecutorOutcome::Rejected(ExecutionCode::kInstanceMismatch, "Plugin 执行实例失配");
         }
         const auto& target = assignment.selection.release;
@@ -264,7 +256,7 @@ std::optional<ExecutorOutcome> PluginRuntime::PrepareRequest(
             return ExecutorOutcome::Rejected(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
         }
         const auto& selected = assignment.selection;
-        const auto* enabled = m_options.configuration.execution.FindOperation(selected.operation);
+        const auto* enabled = m_configuration->execution.FindOperation(selected.operation);
         if (!enabled) {
             if (!m_plugin->Contract().Matches(selected)) {
                 return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "操作与登记合同不一致");
@@ -282,7 +274,7 @@ std::optional<ExecutorOutcome> PluginRuntime::PrepareRequest(
             return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "统一执行入口缺少完整控制任务绑定");
         }
         {
-            if (!m_options.authorize) {
+            if (!m_authorize) {
                 return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "插件宿主未装配本机执行确认");
             }
             request->executionLease = m_executions->Admit(taskId, assignment.binding.nodeInstanceId);
@@ -311,7 +303,7 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
         budget.binding = request->assignment.binding;
         budget.executionLease = request->executionLease;
         budget.preparedSessionLease = request->inputLease;
-        budget.stopRequested = [lease = request->executionLease, shutdown = m_options.shutdown] {
+        budget.stopRequested = [lease = request->executionLease, shutdown = m_shutdown] {
             return (lease && lease->StopRequested()) || shutdown->Deadline() != Clock::time_point::max();
         };
         // 输入已完整接管并核对实际长度，才向本机节点领取一次执行权。
@@ -319,7 +311,7 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
             request->assignment.binding.taskId, request->assignment.binding.pluginInstanceId,
             request->assignment.binding.nodeInstanceId
         };
-        if (auto failure = m_options.authorize(reference, deadline)) {
+        if (auto failure = m_authorize(reference, deadline)) {
             request->Reject(failure->Code(), failure->message);
             return;
         }
@@ -354,19 +346,19 @@ std::optional<execution_contract::ExecutionState> PluginRuntime::Find(const std:
 }
 const PluginInstanceConfiguration& PluginRuntime::Configuration() const noexcept
 {
-    return m_options.configuration;
+    return *m_configuration;
 }
 PluginAdvertisement PluginRuntime::Advertisement() const
 {
-    return m_plugin->Advertise(m_options.configuration.execution);
+    return m_plugin->Advertise(m_configuration->execution);
 }
 const std::string& PluginRuntime::InstanceId() const noexcept
 {
-    return m_options.configuration.instanceId;
+    return m_configuration->instanceId;
 }
 const std::string& PluginRuntime::InstanceName() const noexcept
 {
-    return m_options.configuration.instanceName;
+    return m_configuration->instanceName;
 }
 PluginRuntimeSnapshot PluginRuntime::Snapshot() const
 {
@@ -376,8 +368,8 @@ PluginRuntimeSnapshot PluginRuntime::Snapshot() const
     }
     result.admission = m_admission->Snapshot();
     result.executions = m_executions->Snapshot();
-    if (m_options.files) {
-        result.payload = m_options.files->Snapshot();
+    if (m_files) {
+        result.payload = m_files->Snapshot();
     }
     result.activity = result.execution.active;
     result.stopping = result.admission.stopping;
@@ -397,7 +389,7 @@ bool PluginRuntime::WaitStopped()
     if (m_execution) {
         clean = m_execution->WaitStopped() && clean;
     }
-    const auto deadline = m_options.shutdown->Deadline();
+    const auto deadline = m_shutdown->Deadline();
     clean = m_drain.WaitUntil(deadline) && clean;
     clean = m_executions->WaitReportsDrained(deadline) && clean;
     return clean;

@@ -32,7 +32,7 @@ Model 宿主没有预置的具体模型身份，只从实例 YAML 选择模型�
 部署选择来自一份实例 YAML：model_dir、instance_name、endpoint、platform_endpoint、H/M/W，
 以及可选 max_running 和 logging.level/console。max_running 省略时继承包声明，显式值必须为正且只能降低。
 endpoint 同时用于监听和向本机 execution/combined 登记，不允许通配地址或动态端口。
-静态身份库固定为安装根下 db/plugin.db，缓存和日志按组件及实例名派生，不允许路径覆盖。
+静态身份库固定为安装根下 data/db/plugin.db，缓存和日志按组件及实例名派生，不允许路径覆盖。
 旧 model_dir、地址、资源等独立 CLI 参数全部移除，不保留两套配置入口。
 
 `dcpctl plugin import` 复制外部包到 `plugins/model/models/<实例名>/`，同时生成
@@ -54,7 +54,7 @@ working_memory_bytes: 268435456
 # max_running 可省略以继承包声明，不能超过包发布并发。
 ```
 
-开发启动器进入 runtime/，先准备 runtime/db/plugin.db，model_dir 建议使用实际包的绝对路径：
+开发启动器进入 runtime/，先准备 runtime/data/db/plugin.db，model_dir 建议使用实际包的绝对路径：
 
 ```bash
 ./scripts/dev/run.sh dcp_plugin_model debug /path/to/model.yaml --inspect

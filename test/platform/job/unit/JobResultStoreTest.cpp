@@ -175,6 +175,31 @@ TEST_F(JobResultStoreTest, PersistentRestartRestoresBytesAndOriginalAbsoluteExpi
     EXPECT_EQ(m_store->EntryCount(), 0U);
 }
 
+TEST_F(JobResultStoreTest, PersistentDirectoryMovePreservesResultIdentityBytesAndExpiry)
+{
+    EnablePersistence();
+    ASSERT_TRUE(Publish("kept", "result"));
+    const auto retention = Retain("kept");
+    m_store.reset();
+    const auto relocated = std::filesystem::path(m_directory.string() + "-relocated");
+    std::filesystem::rename(m_directory, relocated);
+    m_directory = relocated;
+    m_options.directory = relocated;
+    m_utcNow += 30min;
+    m_store = std::make_unique<JobResultStore>(m_options);
+    const auto restored = m_store->Retention("kept");
+    ASSERT_TRUE(restored.has_value());
+    if (!restored) {
+        return;
+    }
+    EXPECT_EQ(restored->committedAtUtc, retention.committedAtUtc);
+    EXPECT_EQ(restored->expiresAtUtc, retention.expiresAtUtc);
+    auto acquired = m_store->Acquire("kept");
+    ASSERT_TRUE(std::holds_alternative<JobResultLease>(acquired));
+    EXPECT_EQ(Read(std::get<JobResultLease>(acquired)), "result");
+    EXPECT_EQ(m_store->UsedSize(), 6U);
+}
+
 TEST_F(JobResultStoreTest, PersistentExpiryRefusesNewReadersAndKeepsQuotaThroughExistingLeaseTail)
 {
     EnablePersistence();

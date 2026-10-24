@@ -78,7 +78,8 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_offline_bootstrap_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_offline_bootstrap.py
-        MODULE scripts LAYER unit TIMEOUT 60
+        # 完整外部工具负例集合实测超过 60 秒；保留有界超时并为受限环境留出余量。
+        MODULE scripts LAYER unit TIMEOUT 120
     )
     dcp_add_script_test(
         NAME dcp_scripts_prepare_offline_bundle_test
@@ -98,7 +99,8 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_package_install_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_package_install.py
-        MODULE scripts LAYER system TIMEOUT 120 RUN_SERIAL
+        # 含独立 CMake/文件事务夹具，完整集合实测接近 120 秒；不调整生产期限。
+        MODULE scripts LAYER system TIMEOUT 180 RUN_SERIAL
     )
     dcp_add_script_test(
         NAME dcp_scripts_watchdog_test

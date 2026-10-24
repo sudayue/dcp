@@ -22,23 +22,22 @@
 安装器兼容旧格式 2/3 的全量包。安装后的组件清单只保存组件名、实际文件归属及插件程序、配置根定位，
 不保存构建、登记或 ABI 信息。源包的 registration 仅包含 plugin_id、display_name 和 adapter，
 实际版本由程序或模型包提供。框架正文位于 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
-插件程序、配置、数据和 DCP 日志聚合于 `plugins/<组件>/`，Model 包位于 `plugins/model/models/`。
+插件程序和配置位于 `plugins/<组件>/`；运行数据位于 `data/plugins/<组件>/`，DCP 日志位于 `logs/plugins/<组件>/`，Model 包位于 `plugins/model/models/`。
 Schema 与预置目录 SQL 位于 `share/dcp/`，运行包不交付目录 JSON 或 Model 实例模板。
 共用工具和依赖库按内容共享。正式程序使用相对 RPATH 查找集中在 `lib/` 的运行依赖。
 实体库权限为 `0755`，使用真实版本文件与运行所需的 SONAME 相对软链接，正文只保存一份；不补开发链接使用的
 无版本别名，例如 `libfmt.so.10` 指向唯一的 `libfmt.so.10.2.1`。
 `tools/sqlite3` 是生产数据库查询使用的原生 CLI，通过 `$ORIGIN/../lib` 的 DT_RPATH
 与正式程序共用唯一的 `lib/libsqlite3.so`，其运行依赖一并纳入最小闭包。
-最终结果默认写入根目录 `result/`；Platform 的处理临时文件位于 `data/cache/`。
-声学模板与 Model 部署装配使用 `plugins/<组件>/data/<实例名>/cache/`，声学复现用的原始输入副本位于同实例的
+最终结果与留存索引固定写入 `data/results/`；Platform 的处理临时文件位于 `data/cache/`。
+声学模板与 Model 部署装配使用 `data/plugins/<组件>/<实例名>/cache/`，声学复现用的原始输入副本位于同实例的
 `input_snapshots/`，模型包导入到 `plugins/model/models/`。
 缓存中的 UUID 子目录只是一次启动的隔离空间，不是任务目录；旧代无持有者后清理受管文件和空目录。
-顶层 `manifests/` 和 `db/plugin.db` 仍由框架维护，记录全局组件归属和插件静态身份。
+顶层 `manifests/` 和 `data/db/plugin.db` 仍由框架维护，记录全局组件归属和插件静态身份。
 
 DCP 文件日志保留原有 spdlog 写入及轮转：Platform 默认 `logs/platform.log`，声学模板与 Model 部署装配使用
-`plugins/<组件>/logs/<实例名>.log`。stdout/stderr 单独追加到顶层 `log/<进程>.console.log`，
-看门狗自身输出为 `log/watchdog.console.log`，manual 与 systemd 一致。console 捕获文件不使用
-spdlog 轮转；`logging.console` 默认 false，显式开启时 DCP 日志也会出现在 console 捕获文件中。
+`logs/plugins/<组件>/<实例名>.log`。stdout/stderr 由监督器以固定大小字节块捕获到 `logs/console/<进程>.console.log`，
+看门狗自身输出为 `logs/console/watchdog.console.log`，manual 与 systemd 一致。console 文件与 DCP 日志均为单文件 50 MiB、另保留五份归档；console 捕获不依赖换行，退出时排空尾部；`logging.console` 默认 false，显式开启时 DCP 日志也会出现在 console 捕获文件中。
 保留 `conf/platform.yaml`、`conf/example.platform.yaml`、声学实例模板及初装、重装需要的 Schema/catalog SQL。
 统一示例使用 `---` 分隔 combined、control、execution 三段完整配置；选择一段复制到 `conf/platform.yaml` 后修改，
 不要直接使用示例文件启动。手动替换前停止当前节点；在线角色变更也可通过 `dcpctl role set` 处理。
@@ -53,7 +52,7 @@ sudo ./install.sh --prefix /opt
 dcpctl watchdog status
 dcpctl role show
 dcpctl status all --format=json
-/opt/dcp/tools/sqlite3 -readonly /opt/dcp/db/plugin.db '.tables'
+/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/db/plugin.db '.tables'
 dcpctl plugin disable acoustic
 dcpctl plugin uninstall acoustic
 dcpctl plugin install acoustic --source /path/to/full-package
@@ -111,7 +110,7 @@ dcpctl plugin enable ocean_model02
 ~~~
 
 Model 监听与发布地址为 `127.0.0.1:<实例 YAML 中的固定端口>`；缓存和日志分别位于
-`plugins/model/data/<导入名>/cache` 与 `plugins/model/logs/<导入名>.log`。
+`data/plugins/model/<导入名>/cache` 与 `logs/plugins/model/<导入名>.log`。
 每次启动从当前节点配置读取 Platform RPC 地址，部署状态不复制模型身份。
 状态另行显示组件安装、实例启用、实际运行和失败/重启额度。组件与实例未运行时不伪造在线发布。
 唯一 systemd 服务启动独立看门狗；旧 platform/plugin 服务模板不再正式交付。
@@ -332,7 +331,7 @@ python3 test/scripts/test_watchdog_systemd.py --build-image \
 FastAcoustic 在代码中
 固定公开 `calculate`，默认 max_running=8，在一个进程中共享 8 个求解线程，输入为已准备物理 JSON，不配置环境数据集。
 它的实例 YAML 显式配置 H/M、实例名、endpoint、platform_endpoint 和 max_running；内部额度和期限由代码维护。
-身份库固定为安装根下 db/plugin.db，缓存、日志和快照按组件及实例名派生，不接受路径配置。
+身份库固定为安装根下 data/db/plugin.db，缓存、日志和快照按组件及实例名派生，不接受路径配置。
 
 Platform 实例 YAML 配置 platform.resources 下的 H/M、角色、地址、HTTP 端口及插件 endpoint 主机允许列表。
 Platform 缓存、结果、投影和日志路径固定，describe_config 仍输出实际投影路径供看门狗使用。
@@ -358,3 +357,19 @@ Model 的 H/M/W 只持久化在实例 YAML，不混入安装状态、包描述�
 超时视为启动失败并回收本次子进程。子进程不继承 NOTIFY_SOCKET，只有 watchdog 在项目启动确认后发送 READY=1。
 进程运行后继续用 wait() 观察退出，不以运行投影的变化触发重启。
 status 在线与离线都读取投影并分别展示 process 与 registration 信息；cluster 展示控制端汇总，local 展示本机登记。
+
+
+固定运行目录升级：全量安装器先停止旧看门狗并确认受管进程退出，在生命周期锁内依次迁移
+`db/ -> data/db/`、`result/ -> data/results/`、`plugins/<组件>/data/ -> data/plugins/<组件>/`、
+`plugins/<组件>/logs/ -> logs/plugins/<组件>/`、`log/ -> logs/console/`。SQLite 主库及 sidecar 随整个目录一起移动。
+若新旧目录同时存在、目录为链接或迁移失败，不覆盖或合并内容；文件安装失败时逆序恢复已移动目录。
+既有 YAML 原文保留，旧固定路径、solver_threads 等已移除字段不再读取；地址采用 endpoint；
+Model 实例使用 YAML，不恢复旧任务。不通过手工仅替换二进制的方式跳过目录升级。
+
+### 启动与状态读取优化
+
+看门狗读取原生资源描述后，直接在正式 cgroup 启动实例，由正式初始化检查身份、ABI 和算法资源。
+不再自动启动单独的 verify 进程；显式 plugin verify 和导入验证仍保留。正式初始化失败报告
+startup_failed，具体原生诊断保留于所属 console 日志；描述阶段的配置错误保持原处理。
+一次状态命令复用 manifest、实例发现和各配置的原生描述，Platform 描述同时用于投影路径和状态展示。
+结果只在本次命令存活，下一命令重新读取；不将长期缓存作为配置事实来源。

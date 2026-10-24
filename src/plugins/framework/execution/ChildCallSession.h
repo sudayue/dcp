@@ -9,6 +9,7 @@
 #include "RuntimeActivity.h"
 #include "RuntimeAdmission.h"
 #include "RuntimeDrain.h"
+#include "plugins/framework/api/PluginExecutionConfig.h"
 #include "plugins/framework/api/PluginExecutionContext.h"
 #include "transport/TaskExecution.h"
 
@@ -25,15 +26,13 @@ struct ChildCallOptions
     std::function<WorkflowCancellation(TaskStreamChildRequest, payload::Payload, TaskPayloadReceiverFactory, TaskDone)>
         invokeTask;
     std::shared_ptr<storage::FileStore> files;
-    std::shared_ptr<memory::MemoryBudget> memoryBudget;
+    std::shared_ptr<const PluginExecutionConfig> configuration;
     std::shared_ptr<RuntimeAdmission> admission;
     std::shared_ptr<PluginShutdown> shutdown;
     std::shared_ptr<RuntimeActivity> cleanup;
     std::function<std::shared_ptr<RuntimeDrain::Lease>()> retainTail;
-    std::size_t maxCallInputSize = 64 * 1024 * 1024;
     std::size_t maxBatchResultSize = 256 * 1024 * 1024;
     std::size_t maxBatchCalls = 1024;
-    std::size_t maxCallWindow = 4;
     std::function<void(const std::string&, WorkflowProgress)> progress;
 };
 

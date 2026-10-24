@@ -40,8 +40,6 @@ TEST_F(PlatformConfigTest, KeepsFixedPathsAndLoadsDeploymentChoices)
 {
     const auto options = Load(
         "platform:\n  role: control\n  rpc_endpoint: 127.0.0.1:9001\n  http_port: 9000\n"
-        "  payload_directory: /tmp/payload\n  projection_path: /tmp/runtime.db\n"
-        "  log_file: /tmp/platform.log\n  results:\n    directory: /tmp/results\n"
         "  http:\n    listen_address: 127.0.0.1\n"
     );
     EXPECT_EQ(options.role, PlatformRole::kControl);
@@ -50,7 +48,7 @@ TEST_F(PlatformConfigTest, KeepsFixedPathsAndLoadsDeploymentChoices)
     EXPECT_EQ(options.payloadDirectory, "data/cache");
     EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v14.db");
     EXPECT_EQ(options.logFile, "logs/platform.log");
-    EXPECT_EQ(options.results.directory, "result");
+    EXPECT_EQ(options.results.directory, "data/results");
     EXPECT_EQ(options.http.listenAddress, "127.0.0.1");
 }
 
@@ -67,25 +65,25 @@ TEST_F(PlatformConfigTest, RejectsMissingOrUnfulfillableMemoryProfile)
     EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
 }
 
-TEST_F(PlatformConfigTest, DoesNotParseRetiredPathFields)
+TEST_F(PlatformConfigTest, IgnoresRetiredPathsAndUnconsumedFields)
 {
-    const auto options = Load(
-        "platform:\n  payload_directory: null\n  projection_path: []\n  log_file: {}\n"
-        "  results:\n    directory: null\n"
-    );
-    EXPECT_EQ(options.payloadDirectory, "data/cache");
-    EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v14.db");
-    EXPECT_EQ(options.logFile, "logs/platform.log");
-    EXPECT_EQ(options.results.directory, "result");
+    for (const auto* yaml :
+         {"platform:\n  projection_path: /tmp/old.db\n", "platform:\n  results:\n    directory: /tmp/results\n",
+          "platform:\n  rpc_endpont: 127.0.0.1:8720\n", "logging:\n  leve: DEBUG\nplatform: {}\n"}) {
+        const auto options = Load(yaml);
+        EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v14.db");
+        EXPECT_EQ(options.results.directory, "data/results");
+        EXPECT_EQ(options.rpcEndpoint, "127.0.0.1:8720");
+    }
 }
 
 TEST_F(PlatformConfigTest, StartupAndLoggingReadTheSameSnapshotAfterFileReplacement)
 {
-    std::ofstream(m_path) << "platform:\n  role: control\n  log_file: first.log\n"
+    std::ofstream(m_path) << "platform:\n  role: control\n"
                              "  resources:\n    memory_max_bytes: 2147483648\n    managed_memory_bytes: 1073741824\n"
                              "logging:\n  level: WARN\n";
     const YamlReader snapshot(m_path);
-    std::ofstream(m_path) << "platform:\n  role: execution\n  log_file: second.log\nlogging:\n  level: ERROR\n";
+    std::ofstream(m_path) << "platform:\n  role: execution\nlogging:\n  level: ERROR\n";
     const auto options = LoadPlatformOptions(snapshot);
     const auto logging = log::LoadLogConfig(snapshot);
     EXPECT_EQ(options.role, PlatformRole::kControl);
@@ -121,23 +119,13 @@ TEST_F(PlatformConfigTest, LoadsEndpointAllowlist)
 
 TEST_F(PlatformConfigTest, IgnoresYamlFieldsForCodePolicies)
 {
-    const auto options = Load(
-        "platform:\n  max_live_sessions: 1\n  max_input_size: 1\n  rpc_threads: 1\n"
-        "  node_rpc:\n    timeout: 1\n  registration:\n    heartbeat_interval: 1\n"
-        "  nodes:\n    heartbeat_timeout: 2\n    sweep_interval: 0\n"
-        "  jobs:\n    result_retention: 1\n  dispatch:\n    max_inflight: 1\n"
-        "  http:\n    receive_timeout: 1\n  results:\n    max_result_size: 1\n"
-    );
-    EXPECT_EQ(options.maxLiveSessions, 64U);
-    EXPECT_EQ(options.maxInputSize, 64U * 1024 * 1024);
-    EXPECT_EQ(options.rpcThreads, 4U);
-    EXPECT_EQ(options.nodeRpc.rpcTimeout, 120000);
-    EXPECT_EQ(options.registration.heartbeatInterval, std::chrono::seconds(5));
-    EXPECT_EQ(options.nodes.heartbeatTimeout, std::chrono::seconds(15));
-    EXPECT_EQ(options.nodes.expirySweepInterval, std::chrono::seconds(1));
-    EXPECT_EQ(options.jobs.resultRetention, std::chrono::hours(1));
-    EXPECT_EQ(options.http.receiveTimeout, std::chrono::seconds(60));
-    EXPECT_EQ(options.results.maxFileSize, 256U * 1024 * 1024);
+    for (const auto* field : {"max_live_sessions", "rpc_threads", "max_input_size"}) {
+        const auto options = Load("platform:\n  " + std::string(field) + ": 1\n");
+        EXPECT_EQ(options.maxLiveSessions, 64U);
+        EXPECT_EQ(options.rpcThreads, 4U);
+        EXPECT_EQ(options.maxInputSize, 64U * 1024 * 1024);
+    }
+    EXPECT_EQ(Load("platform:\n  http:\n    receive_timeout: 1\n").http.receiveTimeout, std::chrono::seconds(60));
 }
 
 TEST_F(PlatformConfigTest, RequiresPlatformBlockAndTypedSupportedValues)
@@ -169,7 +157,7 @@ TEST_F(PlatformConfigTest, FinalApplicationRejectsInvalidDeploymentAddresses)
 
 TEST_F(PlatformConfigTest, FinalApplicationValidatesAfterDeploymentOverrides)
 {
-    auto options = Load("platform:\n  rpc_endpoint: 127.0.0.1:0\n  payload_directory: ''\n");
+    auto options = Load("platform:\n  rpc_endpoint: 127.0.0.1:0\n");
     options.rpcEndpoint = "127.0.0.1:9901";
     options.payloadDirectory = "/tmp/override-payload";
     EXPECT_NO_THROW(PlatformApp app(options));

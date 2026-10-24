@@ -13,6 +13,7 @@
 
 #include "ChildCallSession.h"
 #include "PluginExecutionLimits.h"
+#include "PluginInstanceConfiguration.h"
 #include "PluginShutdown.h"
 #include "RuntimeActivity.h"
 #include "RuntimeAdmission.h"
@@ -51,16 +52,10 @@ struct ExecutionRuntimeSnapshot
     std::size_t active = 0;
 };
 
-struct ExecutionRuntimeOptions : PluginExecutionLimits
+struct ExecutionRuntimeOptions
 {
-    std::shared_ptr<memory::MemoryBudget> memoryBudget;
-    std::size_t workingMemoryBytes = 0;
-    bool workingMemoryIncludesInputAndResult = false;
-    std::string instanceId;
-    std::size_t allowedThreads = 1;
-    /// 0 表示禁用执行看门狗；执行仍由持有共享所有权的线程管理。
-    std::chrono::milliseconds executionTimeout{120000};
-    std::chrono::milliseconds shutdownTimeout{5000};
+    std::shared_ptr<const PluginInstanceConfiguration> configuration =
+        std::make_shared<const PluginInstanceConfiguration>();
     std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
     /// 同一代运行时唯一计算额度；可注入同容量门禁，缺省按 maxRunning 创建。
     std::shared_ptr<RuntimeActivity> activity;
@@ -90,7 +85,6 @@ public:
      */
     void CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done);
     ExecutionRuntimeSnapshot Snapshot() const;
-    const PluginExecutionLimits& Limits() const noexcept;
     /** @brief 关闭新准入并请求结束排队及运行调用；不等待算法、通知捕获或退出报告释放。
      * 重复请求沿用共享停止信号的首次绝对期限，不延长等待预算。
      */

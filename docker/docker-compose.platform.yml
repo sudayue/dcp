@@ -25,7 +25,8 @@ services:
     command: ["dcp_plugin_acoustic", "/opt/dcp/conf/plugins/acoustic/instance.yaml"]
     volumes:
       - ./instances/acoustic.yaml:/opt/dcp/conf/plugins/acoustic/instance.yaml:ro
-      - ./db:/opt/dcp/db:ro
+      - dcp-acoustic-state:/opt/dcp/data
+      - ./db:/opt/dcp/data/db:ro
       - ./datasets:/opt/dcp/datasets:ro
       - dcp-logs:/opt/dcp/logs
       - type: bind
@@ -36,4 +37,5 @@ services:
     restart: unless-stopped
 volumes:
   dcp-state:
+  dcp-acoustic-state:
   dcp-logs:

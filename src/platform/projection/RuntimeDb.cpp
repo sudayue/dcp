@@ -415,6 +415,28 @@ bool RuntimeDb::WriteNodeLocked(const NodeSnapshot& node, const std::string& sco
            (!node.online || WritePluginsLocked(node.session.endpoint, node.Instances(), scope));
 }
 
+bool RuntimeDb::WriteMetadataLocked()
+{
+    auto ready = Prepare(
+        m_db,
+        "UPDATE runtime_meta SET ready=?, snapshot_sequence=snapshot_sequence+1, committed_at_ms=?, "
+        "committed_monotonic_ms=? WHERE singleton=1"
+    );
+    const auto utcMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    const auto monotonicMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    if (!ready || sqlite3_bind_int(ready.get(), 1, m_requestedReady ? 1 : 0) != SQLITE_OK ||
+        sqlite3_bind_int64(ready.get(), 2, utcMs) != SQLITE_OK ||
+        sqlite3_bind_int64(ready.get(), 3, monotonicMs) != SQLITE_OK || !StepDoneLocked(ready.get(), "对账就绪状态")) {
+        MarkUnavailableLocked();
+        return false;
+    }
+    return true;
+}
+
 bool RuntimeDb::ReconcileNodes(const std::vector<NodeSnapshot>& workers, const std::optional<NodeSnapshot>& local)
 {
     int ownerPid = 0;
@@ -433,21 +455,7 @@ bool RuntimeDb::ReconcileNodes(const std::vector<NodeSnapshot>& workers, const s
     }
     // 借用连接的回滚守卫在连接锁内析构，覆盖 SQL 失败和 C++ 异常展开。
     auto rollback = butil::MakeScopeGuard([this] { sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr); });
-    auto ready = Prepare(
-        m_db,
-        "UPDATE runtime_meta SET ready=?, snapshot_sequence=snapshot_sequence+1, committed_at_ms=?, "
-        "committed_monotonic_ms=? WHERE singleton=1"
-    );
-    const auto utcMs =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
-            .count();
-    const auto monotonicMs =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count();
-    if (!ready || sqlite3_bind_int(ready.get(), 1, m_requestedReady ? 1 : 0) != SQLITE_OK ||
-        sqlite3_bind_int64(ready.get(), 2, utcMs) != SQLITE_OK ||
-        sqlite3_bind_int64(ready.get(), 3, monotonicMs) != SQLITE_OK || !StepDoneLocked(ready.get(), "对账就绪状态")) {
-        MarkUnavailableLocked();
+    if (!WriteMetadataLocked()) {
         return false;
     }
     // 保留历史离线行，但插件投影只保留本次权威快照中的在线容量。
@@ -468,6 +476,24 @@ bool RuntimeDb::ReconcileNodes(const std::vector<NodeSnapshot>& workers, const s
     }
     rollback.dismiss();
     m_available = true;
+    return true;
+}
+
+bool RuntimeDb::RefreshSnapshot()
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    if (!m_available || !m_db || !BeginLocked()) {
+        return false;
+    }
+    auto rollback = butil::MakeScopeGuard([this] { sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr); });
+    auto committed = Prepare(m_db, "SELECT snapshot_sequence FROM runtime_meta WHERE singleton=1");
+    if (!committed || sqlite3_step(committed.get()) != SQLITE_ROW || sqlite3_column_int64(committed.get(), 0) <= 0) {
+        return false;
+    }
+    if (!WriteMetadataLocked() || !CommitLocked()) {
+        return false;
+    }
+    rollback.dismiss();
     return true;
 }
 

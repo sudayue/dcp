@@ -49,9 +49,8 @@ void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view compon
             "插件实例名用于固定运行目录，只能包含字母、数字、点、下划线和连字符，且不得为 . 或 .."
         );
     }
-    const auto root = std::filesystem::path("plugins") / component;
-    options.payloadDirectory = root / "data" / name / "cache";
-    options.logFile = (root / "logs" / (name + ".log")).string();
+    options.payloadDirectory = std::filesystem::path("data/plugins") / component / name / "cache";
+    options.logFile = (std::filesystem::path("logs/plugins") / component / (name + ".log")).string();
 }
 
 void ValidatePluginProcessOptions(const PluginProcessOptions& options)

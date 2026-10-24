@@ -29,7 +29,7 @@ public:
         Lease(const Lease&) = delete;
         Lease& operator=(const Lease&) = delete;
         explicit operator bool() const noexcept;
-        /** @brief 归还所持信用；空租约和重复归还不改变账本，不调用外部代码。 */
+        /** @brief 归还所持信用并在锁外通知；空租约和重复归还不改变账本。 */
         void Reset() noexcept;
 
     private:
@@ -47,6 +47,10 @@ public:
      * 停止查询在容量锁外执行，查询异常向调用者传播且不取得信用。
      */
     Lease Acquire(const std::function<bool()>& stopRequested);
+    /** @brief 不等待地领取额度；唯一 FIFO 调度器使用本入口。 */
+    Lease TryAcquire();
+    /** @brief 安装本代容量归还通知；通知在门禁锁外执行，不能拥有运行时。 */
+    void SetReleased(std::function<void()> notify);
     std::size_t Active() const;
     /** @brief 冻结的实际执行容量，供运行机制装配核对。 */
     std::size_t Capacity() const noexcept;

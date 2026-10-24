@@ -31,7 +31,7 @@ combined 同时写两者；local 直接从 PluginDirectory 取得，cluster 从 
 
 runtime_meta 保存 owner_pid、owner_start_ticks、owner_instance_id、role、node_endpoint、ready、snapshot_sequence、
 committed_at_ms（UTC 毫秒）与 committed_monotonic_ms（本机 CLOCK_MONOTONIC 毫秒）。初始化 ready=0；
-全部角色启动阶段完成后请求 ready=1，仅随完整快照事务发布。每秒重新提交，即使目录没有变化仍推进序号和时间；
+全部角色启动阶段完成后请求 ready=1，仅随完整快照事务发布。每秒重新采样并推进序号和时间；内容未变时仅提交元数据，变化时才完整对账；
 停止先撤销 ready，再停止并等待投影线程归还目录借用。写入失败不会阻止业务排空。
 
 watchdog 通过原生 --describe_config 的 projection_path 定位本机数据库，启动确认只接受格式 14 和匹配标记。
@@ -47,3 +47,8 @@ v10 的 max_running 仍解释为发布上限，实际 active 未知。读取版�
 插件进程字段随登记及节点完整报告原样传递，UUID 仍为业务实例身份。process_id 与 process_start_ticks
 是本机运维元数据，未知旧请求以 0/0 接纳并投影为 NULL/NULL，不用于就绪确认或路由。
 watchdog 与服务处于同一本机 PID 命名空间；start_ticks 保留 Linux 原始 tick 单位，与 Python /proc 读取一致。
+
+NodeProjection 保留最近一次成功快照作为比较基线，共享广告已有的预算所有权；不复制完整广告正文。
+比较覆盖身份、在线状态、序号及实际实例广告，不依赖本机固定的 sequence 或 shared_ptr 地址。
+采样、比较或写入失败即释放基线，下次强制完整对账。RefreshSnapshot 只接受仍可用且已提交过完整
+快照的数据库，重建后的 sequence=0 必须重新对账；采样失败不更新保鲜时间。

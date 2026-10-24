@@ -97,7 +97,7 @@ struct PlatformOptions
     }();
     JobResultStoreOptions results = [] {
         JobResultStoreOptions value;
-        value.directory = "result";
+        value.directory = "data/results";
         value.maxFileSize = 256 * 1024 * 1024;
         value.retentionMode = storage::FileRetentionMode::kPersistent;
         return value;

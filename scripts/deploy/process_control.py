@@ -28,24 +28,51 @@ from plugin_registry import RegistryError, valid_id
 from watchdog import Watchdog, WatchdogError, request
 from resource_control import prepare_watchdog_root, verify_process
 
-def plugin_config(prefix, name):
+def deployment_inputs(prefix, read):
+    """单次运维命令共享发现结果，不跨命令缓存。"""
+    if "installed" not in read:
+        read["installed"] = manifests(prefix)
+    if "instances" not in read:
+        read["all_instances"] = configured_instances(prefix, include_removed=True, installed=read["installed"])
+        read["instances"] = {name: value for name, value in read["all_instances"].items()
+                             if "plugin_executable" in read["installed"].get(value[0], {})}
+    return read["installed"], read["instances"]
+
+
+def describe_configuration(prefix, program, config, read):
+    key = (str(program), str(config))
+    descriptions = read.setdefault("descriptions", {})
+    if key not in descriptions:
+        command = [str(program), "--config=" + str(config), "--describe_config"]
+        timeout = 10 if program == prefix / "bin/dcp_platform" else 5
+        try:
+            descriptions[key] = json.loads(subprocess.check_output(command, cwd=prefix, timeout=timeout, text=True))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            descriptions[key] = error
+    value = descriptions[key]
+    if isinstance(value, Exception):
+        raise value
+    return dict(value)
+
+
+def plugin_config(prefix, name, read=None):
+    read = {} if read is None else read
+    installed, instances = deployment_inputs(prefix, read)
     instance_name(name)
-    selected = configured_instances(prefix).get(name)
+    selected = instances.get(name)
     if selected is None:
         raise ValueError("实例配置或已导入模型缺失；实例名必须唯一")
     component, config = selected
-    program = safe_path(prefix, manifests(prefix)[component]["plugin_executable"])
-    describe_command = [str(program), "--config=" + str(config), "--describe_config"]
-    description_output = subprocess.check_output(describe_command, cwd=prefix, timeout=5, text=True)
-    description = json.loads(description_output)
+    program = safe_path(prefix, installed[component]["plugin_executable"])
+    description = describe_configuration(prefix, program, config, read)
     if description["instance_name"] != name:
         raise ValueError("配置中的 instance_name 必须与 YAML 文件名一致")
     return program, config, description
 
 
-def target(prefix, kind, name=None):
+def target(prefix, kind, name=None, read=None):
     if kind == "plugin":
-        program, config, description = plugin_config(prefix, name)
+        program, config, description = plugin_config(prefix, name, read)
         key = "plugin-" + name
         command = [str(program), "--config=" + str(config)]
     else:
@@ -54,7 +81,7 @@ def target(prefix, kind, name=None):
         program = prefix / "bin" / ("dcp_" + kind)
         config = prefix / "conf/platform.yaml"
         command = [str(program), "--config=" + str(config)]
-        description = platform_description(prefix)
+        description = platform_description(prefix, read)
         description.update({"instance_name": kind, "endpoint": description["rpc_endpoint"], "platform_endpoint": ""})
         key = kind
     if not program.is_file() or not os.access(program, os.X_OK):
@@ -76,13 +103,13 @@ def runtime_rows(prefix, database):
     return snapshot["plugins"], snapshot["state"]
 
 
-def runtime_path(prefix, database=None):
+def runtime_path(prefix, database=None, read=None):
     if database is not None:
         return database
     if not (prefix / "bin/dcp_platform").is_file():
         return None
     try:
-        described = platform_description(prefix).get("projection_path")
+        described = platform_description(prefix, read).get("projection_path")
         if described:
             path = Path(described)
             return path if path.is_absolute() else prefix / path
@@ -91,9 +118,11 @@ def runtime_path(prefix, database=None):
     return None
 
 
-def status(prefix, kind, name, database=None, snapshot=None):
+def status(prefix, kind, name, database=None, read=None):
+    read = {} if read is None else read
+    snapshot = read.get("snapshot")
     if snapshot is None:
-        snapshot = runtime_snapshot(prefix, runtime_path(prefix, database))
+        snapshot = runtime_snapshot(prefix, runtime_path(prefix, database, read))
     rows, projection = snapshot["plugins"], snapshot["state"]
     output = []
     requests = []
@@ -103,10 +132,10 @@ def status(prefix, kind, name, database=None, snapshot=None):
         if name:
             requests.append(("plugin", name))
         else:
-            requests.extend(("plugin", instance) for instance in configured_instances(prefix))
+            requests.extend(("plugin", instance) for instance in deployment_inputs(prefix, read)[1])
     for key, current in requests:
         try:
-            selected_target = target(prefix, key, current)
+            selected_target = target(prefix, key, current, read)
             description = selected_target.description
             current_record = ProcessRecord.read(selected_target.record_path)
             value = current_record.as_dict() if current_record is not None and current_record.is_managed() else None
@@ -132,19 +161,16 @@ def status(prefix, kind, name, database=None, snapshot=None):
     return output
 
 
-def platform_description(prefix):
-    result = subprocess.check_output(
-        [str(prefix / "bin/dcp_platform"), "--describe_config", "--config=" + str(prefix / "conf/platform.yaml")],
-        cwd=prefix, text=True, timeout=10,
-    )
-    return json.loads(result)
+def platform_description(prefix, read=None):
+    read = {} if read is None else read
+    return describe_configuration(prefix, prefix / "bin/dcp_platform", prefix / "conf/platform.yaml", read)
 
 
-def configured_instances(prefix, include_removed=False):
+def configured_instances(prefix, include_removed=False, installed=None):
     """发现 YAML 部署实例和已导入模型；卸载后仅保留管理展示，不自动恢复执行。"""
-    installed = manifests(prefix)
+    installed = manifests(prefix) if installed is None else installed
     result = {}
-    components = {"acoustic", "model"} if include_removed else set(installed)
+    components = (set(installed) | {"acoustic", "model"}) if include_removed else set(installed)
     for component in sorted(components):
         manifest = installed.get(component, {})
         if "plugin_executable" not in manifest and not include_removed:
@@ -212,18 +238,18 @@ def watchdog_command(prefix, action):
         program = prefix / "bin/dcpctl"
         if not program.is_file() or not os.access(program, os.X_OK):
             raise ValueError("看门狗程序未安装：" + str(program))
-        (prefix / "log").mkdir(parents=True, exist_ok=True)
+        (prefix / "logs/console").mkdir(parents=True, exist_ok=True)
         environment = dict(os.environ)
         environment.pop("NOTIFY_SOCKET", None)
         environment.pop("DCP_READY_FD", None)
         environment.pop("DCP_INSTANCE_ID", None)
-        with (prefix / "log/watchdog.console.log").open("ab") as output:
-            process = subprocess.Popen([str(program), "watchdog", "run"], cwd=prefix, stdin=subprocess.DEVNULL, stdout=output,
-                                       stderr=subprocess.STDOUT, env=environment, start_new_session=True)
+        process = subprocess.Popen([str(program), "watchdog", "run"], cwd=prefix, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   env=environment, start_new_session=True)
         deadline = time.monotonic() + 150
         while time.monotonic() < deadline:
             if process.poll() is not None:
-                raise WatchdogError("看门狗启动失败；查看 log/watchdog.console.log", "startup_failed")
+                raise WatchdogError("看门狗启动失败；查看 logs/console/watchdog.console.log", "startup_failed")
             current = online_status(prefix)
             if current is not None and current["phase"] == "running":
                 return current
@@ -373,14 +399,15 @@ def prepare_role_change(prefix, arguments):
     return ConfigurationChange(replacements)
 
 
-def plugin_list(prefix, runtime=None):
+def plugin_list(prefix, runtime=None, read=None):
     state = load_state(prefix)
-    installed = manifests(prefix)
+    read = {} if read is None else read
+    installed, _ = deployment_inputs(prefix, read)
     running = {item["instance_name"]: item for item in (runtime or {}).get("children", [])}
     components = [{"component": name, "installed": name in installed,
                    "removed": name in state["removed_components"]} for name in ("acoustic", "model")]
     instances = []
-    for name, (component, path) in configured_instances(prefix, include_removed=True).items():
+    for name, (component, path) in read["all_instances"].items():
         current = running.get(name, {})
         instances.append({"instance_name": name, "component": component, "installed": component in installed,
                           "enabled": name in state["enabled_instances"], "config": str(path),
@@ -525,18 +552,20 @@ def run_cli(arguments, display=None):
         return result
     if arguments.action == "status":
         current = online_status(prefix)
-        snapshot = runtime_snapshot(prefix, runtime_path(prefix, arguments.runtime_db))
-        processes = status(prefix, arguments.kind, arguments.name, arguments.runtime_db, snapshot)
+        read = {}
+        snapshot = runtime_snapshot(prefix, runtime_path(prefix, arguments.runtime_db, read))
+        read["snapshot"] = snapshot
+        processes = status(prefix, arguments.kind, arguments.name, arguments.runtime_db, read)
         if display is not None:
             display["online"] = current is not None
         if current is None:
-            return {"watchdog": watchdog_status(prefix), "processes": processes, "plugins": plugin_list(prefix),
+            return {"watchdog": watchdog_status(prefix), "processes": processes, "plugins": plugin_list(prefix, read=read),
                     "runtime": snapshot}
         if arguments.kind not in {"all", "plugins"}:
             current = dict(current)
             current["children"] = [item for item in current["children"] if item["kind"] == arguments.kind
                                    and (not arguments.name or item["instance_name"] == arguments.name)]
-        return {"watchdog": current, "processes": processes, "plugins": plugin_list(prefix, current),
+        return {"watchdog": current, "processes": processes, "plugins": plugin_list(prefix, current, read),
                 "runtime": snapshot}
     values = {key: value for key, value in vars(arguments).items()
               if key not in {"prefix", "action", "operation", "format", "verbose", "foreground"} and value is not None}
@@ -1113,6 +1142,9 @@ def main():
         parser.error("插件进程操作必须指定实例名")
     try:
         if args.action == "watchdog" and args.operation == "run":
+            # manual/systemd 共用进程内轮转；异常出口仍写入同一个有界日志。
+            from console_log import ConsoleLog
+            sys.stdout = sys.stderr = ConsoleLog(args.prefix / "logs/console/watchdog.console.log")
             resources = prepare_watchdog_root(load_state(args.prefix))
             asyncio.run(run_watchdog(args.prefix, resources))
             return 0

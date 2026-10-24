@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "../PluginTestFixture.h"
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
@@ -499,8 +500,12 @@ TEST(UnifiedExecutionFaultTest, StopDuringLocalResumeWaitUsesBoundedCleanupAndPr
         auto blockedCleanup = cleanupActivity->Acquire({});
         PendingChild pending;
         ExecutionRuntimeOptions options;
-        options.executionTimeout = 0ms;
-        options.shutdownTimeout = 2s;
+        dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+            configuration.execution.executionTimeout = 0ms;
+        });
+        dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+            configuration.execution.shutdownTimeout = 2s;
+        });
         options.admission = std::make_shared<RuntimeAdmission>(4, 4096);
         options.activity = activity;
         options.children.files = files;

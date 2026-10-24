@@ -158,6 +158,12 @@ struct NodeSnapshot
         static const std::vector<PluginInstanceAdvertisement> empty;
         return instanceSnapshot ? *instanceSnapshot : empty;
     }
+    /** @brief 比较节点身份、报告序号、在线状态和完整广告值，不比较共享存储地址。 */
+    bool operator==(const NodeSnapshot& other) const
+    {
+        return session == other.session && sequence == other.sequence && online == other.online &&
+               Instances() == other.Instances();
+    }
     NodeSessionIdentity session;
     std::uint64_t sequence = 0;
     std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> instanceSnapshot;

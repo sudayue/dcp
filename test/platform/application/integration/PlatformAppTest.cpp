@@ -755,9 +755,11 @@ TEST_F(PlatformAppTest, ReadsDeploymentConfigurationAndUsesCodePolicies)
         std::ofstream output(path);
         output << "platform:\n  role: combined\n"
                   "  resources:\n    memory_max_bytes: 2147483648\n    managed_memory_bytes: 1073741824\n"
-                  "worker:\n  endpoint: 127.0.0.1:8720\n";
+                  "worker:\n  endpoint: 127.0.0.1:9999\n";
     }
-    EXPECT_EQ(LoadPlatformOptions(path).role, PlatformRole::kCombined);
+    const auto defaults = LoadPlatformOptions(path);
+    EXPECT_EQ(defaults.role, PlatformRole::kCombined);
+    EXPECT_EQ(defaults.rpcEndpoint, "127.0.0.1:8720");
 }
 
 }  // namespace

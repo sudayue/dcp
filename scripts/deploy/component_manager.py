@@ -2,7 +2,7 @@
 """组件文件校验、受管升级和清单卸载；保留配置、环境数据与外部 Model 包。"""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import errno
 import hashlib
@@ -346,7 +346,7 @@ class ComponentInstallation:
                                                      manifest_entry=entry, rendered_content=rendered))
                 installed.append(entry)
             installed_files[manifest["component"]] = installed
-        database = safe_path(self._prefix, "db/plugin.db")
+        database = safe_path(self._prefix, "data/db/plugin.db")
         if self._state is not None:
             state_path = safe_path(self._prefix, STATE_FILE)
             if state_path.is_symlink():
@@ -917,7 +917,7 @@ def _stop_existing_installation(prefix):
 
 
 def _start_installed_watchdog(prefix, service_manager):
-    safe_path(prefix, "log/watchdog.console.log").parent.mkdir(parents=True, exist_ok=True)
+    safe_path(prefix, "logs/console/watchdog.console.log").parent.mkdir(parents=True, exist_ok=True)
     if service_manager == "systemd":
         template = safe_path(prefix, "systemd/dcp-watchdog.service")
         unit = Path("/etc/systemd/system/dcp-watchdog.service")
@@ -973,6 +973,39 @@ def command_entry_path(prefix, state, command_dir):
     return entry
 
 
+@contextmanager
+def migrate_runtime_layout(prefix):
+    """旧代退出且持生命周期锁时迁移整个目录；冲突先拒绝，安装失败按逆序归还。"""
+    if alive_record(prefix):
+        raise ValueError("运行数据迁移前受管进程必须实际退出")
+    locations = (("db", "data/db"), ("result", "data/results"),
+                 ("plugins/acoustic/data", "data/plugins/acoustic"),
+                 ("plugins/model/data", "data/plugins/model"),
+                 ("plugins/acoustic/logs", "logs/plugins/acoustic"),
+                 ("plugins/model/logs", "logs/plugins/model"), ("log", "logs/console"))
+    moves = []
+    for original, destination in locations:
+        old, new = safe_path(prefix, original), safe_path(prefix, destination)
+        if old.is_symlink() or new.is_symlink():
+            raise ValueError("运行目录迁移不能通过符号链接：" + original)
+        if not old.exists():
+            continue
+        if not old.is_dir() or new.exists():
+            raise ValueError("运行目录迁移冲突，保留两侧内容，请先人工核对：" + original + " -> " + destination)
+        moves.append((old, new))
+    completed = []
+    try:
+        for old, new in moves:
+            new.parent.mkdir(parents=True, exist_ok=True)
+            old.replace(new)
+            completed.append((old, new))
+        yield
+    except BaseException:
+        for old, new in reversed(completed):
+            new.replace(old)
+        raise
+
+
 def install_bundle(source, prefix, service_manager=None, command_dir=None, cgroup_root=None):
     """先验证并在锁外停止旧项目，再执行全量事务；启动失败保留已安装内容。"""
     source, prefix = Path(source).resolve(), Path(prefix).resolve()
@@ -992,7 +1025,7 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None, cgrou
         raise ValueError("平台组件不能保持卸载状态，请先修复安装状态")
     command_entry_path(prefix, state, command_dir)
     _stop_existing_installation(prefix)
-    with lifecycle_lock(prefix):
+    with lifecycle_lock(prefix), migrate_runtime_layout(prefix):
         index, sources, identity = load_bundle(source)
         old = manifests(prefix)
         state = load_state(prefix)
@@ -1161,7 +1194,7 @@ def import_model(prefix, source, name, offline=False, *, resources=None):
                 root = component.get("config_root")
                 if component.get("component") != "model" and root and (safe_path(prefix, root) / (name + ".yaml")).exists():
                     raise ValueError("模型导入名与已有插件实例重名")
-            database = (prefix / "db/plugin.db").resolve().as_uri() + "?mode=ro"
+            database = (prefix / "data/db/plugin.db").resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(database, uri=True, timeout=.1)) as connection:
                 connection.execute("BEGIN")
                 if connection.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:

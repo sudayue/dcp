@@ -249,12 +249,37 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     async def call(self, operation, **arguments):
         return await asyncio.to_thread(watchdog.request, self.prefix, operation, 2, **arguments)
 
+    async def test_resource_group_is_retained_until_console_capture_finishes(self):
+        capture = asyncio.get_running_loop().create_future()
+        group = mock.Mock()
+        group.populated.return_value = False
+        group.snapshot.return_value = {"memory_events": {}}
+        draining = asyncio.create_task(self.supervisor._drain_group(
+            group, time.monotonic() + 2, console_capture=capture))
+        await asyncio.sleep(0)
+        group.remove.assert_not_called()
+        capture.set_result("")
+        await asyncio.wait_for(draining, 2)
+        group.remove.assert_called_once_with()
+
+    async def test_console_capture_failure_terminates_group_and_returns_diagnostic(self):
+        stream = asyncio.StreamReader()
+        stream.feed_data(b"third-party-output" * 8192)
+        stream.feed_eof()
+        log = mock.Mock()
+        log.write_bytes.side_effect = OSError("模拟磁盘已满")
+        group = mock.Mock()
+        error = await self.supervisor._capture_console(stream, log, group)
+        self.assertIn("模拟磁盘已满", error)
+        self.assertTrue(stream.at_eof())
+        group.kill.assert_called_once_with()
+
     async def test_console_logs_capture_startup_stderr_and_exit_tail(self):
         await self.start()
         await self.call("stop", kind="all")
         for name, filename in (("platform", "platform.console.log"),
                                ("acoustic", "plugin-acoustic.console.log")):
-            text = (self.prefix / "log" / filename).read_text()
+            text = (self.prefix / "logs/console" / filename).read_text()
             for message in ("初始化前输出：", "第三方错误：", "退出尾部："):
                 self.assertEqual(text.count(message + name), 1)
         self.assertFalse(list((self.prefix / "logs").glob("*.console.log")))
@@ -617,18 +642,49 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         try:
             with mock.patch.object(asyncio, "create_subprocess_exec", side_effect=delayed):
                 spawning = asyncio.create_task(self.supervisor._spawn_owned(
-                    [sys.executable, "-c", "import time; time.sleep(10)"]))
+                    [sys.executable, "-c", "import os,time; os.write(1,b'x'*(512*1024)); time.sleep(10)"],
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT))
                 await asyncio.wait_for(entered.wait(), 2)
+                await asyncio.sleep(.05)
                 spawning.cancel()
                 release.set()
                 with self.assertRaises(asyncio.CancelledError):
-                    await spawning
+                    await asyncio.wait_for(spawning, 2)
             self.assertEqual(processes[0].returncode, -9)
             self.assertIsNone(process_stat(processes[0].pid))
             self.assertIsNone(unrelated.poll())
         finally:
             unrelated.terminate()
             unrelated.wait(timeout=2)
+
+    async def test_cancelled_spawn_reaps_child_before_it_enters_resource_group(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        processes = []
+        create = asyncio.create_subprocess_exec
+        group = SimulatedGroup(self.prefix / "not-entered.group")
+        async def delayed(*arguments, **options):
+            process = await create(*arguments, **options)
+            processes.append(process)
+            entered.set()
+            await release.wait()
+            return process
+        try:
+            with mock.patch.object(asyncio, "create_subprocess_exec", side_effect=delayed):
+                spawning = asyncio.create_task(self.supervisor._spawn_owned(
+                    [sys.executable, "-c", "import time; time.sleep(10)"], group=group))
+                await asyncio.wait_for(entered.wait(), 2)
+                self.assertFalse(group.populated())
+                spawning.cancel()
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(spawning, 2)
+            self.assertEqual(processes[0].returncode, -9)
+            self.assertIsNone(process_stat(processes[0].pid))
+        finally:
+            for process in processes:
+                if process.returncode is None:
+                    process.kill()
+                await process.wait()
 
     async def test_graceful_slow_stop_waits_for_actual_exit_and_removes_record(self):
         self.modes["acoustic"] = "slow_stop"
@@ -642,13 +698,11 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(process_stat(process.pid))
         self.assertFalse(child.record_path.exists())
 
-    async def test_verify_timeout_reaps_verification_process(self):
+    async def test_startup_does_not_launch_automatic_verifier(self):
         self.modes["acoustic"] = "verify_hangs"
-        with self.assertRaises(watchdog.WatchdogError):
-            await self.supervisor.serve()
-        pid = int((self.prefix / "verifier.pid").read_text())
-        self.assertIsNone(process_stat(pid))
-        self.assertFalse(any(child.process is not None for child in self.supervisor._children.values()))
+        await self.start()
+        self.assertFalse((self.prefix / "verifier.pid").exists())
+        self.assertEqual(self.supervisor._children["plugin-acoustic"].phase, "ready")
 
     async def test_stopping_timeout_kills_only_the_owned_resource_group(self):
         self.modes["acoustic"] = "stubborn"
@@ -1157,6 +1211,42 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.supervisor._children["platform"].process, platform)
         self.assertEqual(len(child.starts), 3)
         self.assertEqual((await self.call("status"))["phase"], "degraded")
+
+
+class ConsoleLogTest(unittest.TestCase):
+    def test_binary_output_without_newlines_rotates_with_a_hard_bound(self):
+        from console_log import ConsoleLog
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "logs/console/test.log"
+            log = ConsoleLog(path, max_bytes=7, backups=2)
+            content = "无换行输出".encode() + bytes(range(16))
+            log.write_bytes(content[:10])
+            log.write_bytes(content[10:])
+            archives = [Path(str(path) + ".2"), Path(str(path) + ".1"), path]
+            self.assertTrue(all(file.stat().st_size <= 7 for file in archives))
+            retained = b"".join(file.read_bytes() for file in archives)
+            self.assertTrue(content.endswith(retained))
+            self.assertFalse(Path(str(path) + ".3").exists())
+            log.write("尾部")
+            retained = b"".join(file.read_bytes() for file in archives)
+            self.assertTrue(retained.endswith("尾部".encode()))
+
+    def test_refuses_linked_output_and_archives(self):
+        from console_log import ConsoleLog
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outside = root / "outside"
+            outside.write_bytes(b"preserved")
+            path = root / "test.log"
+            path.symlink_to(outside)
+            with self.assertRaises(ValueError):
+                ConsoleLog(path).write("不能写入")
+            path.unlink()
+            path.write_bytes(b"full")
+            Path(str(path) + ".1").symlink_to(outside)
+            with self.assertRaises(ValueError):
+                ConsoleLog(path, max_bytes=4).write("不能轮转")
+            self.assertEqual(outside.read_bytes(), b"preserved")
 
 
 if __name__ == "__main__":

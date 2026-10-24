@@ -78,8 +78,8 @@ Schema 12 规则、静态库生成和身份登记集中在 `scripts/deploy/plugi
 python3 scripts/generate_plugin_catalog.py
 python3 scripts/generate_plugin_catalog.py --check
 python3 scripts/deploy/plugin_registry.py generate --schema resources/db/plugin_schema.sql \
-  --catalog resources/db/plugin_catalog.sql --output runtime/db/plugin.db
-python3 scripts/deploy/plugin_registry.py register --database runtime/db/plugin.db --descriptor checked-package.json
+  --catalog resources/db/plugin_catalog.sql --output runtime/data/db/plugin.db
+python3 scripts/deploy/plugin_registry.py register --database runtime/data/db/plugin.db --descriptor checked-package.json
 ```
 
 register 用于显式登记或核对其他真实产物的身份；只消费 plugin_id、展示名、adapter 和必要 Model 匹配字段。
@@ -159,7 +159,7 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 进程硬上限 H、DCP 受管预算 M 和 Model 单次工作额度 W 是必须由部署者显式选择的资源配置，
 不属于上述固定策略。资源边界使用 `memory_max_bytes`、`managed_memory_bytes`、`working_memory_bytes`
 字段，均为正整数字节；缺失时不按机器内存猜测或补默认值。
-配置文件只写以下运行字段；加载器按路径读取需要的值，忽略未读取的键。
+加载器只读取以下支持的运行字段；未读取的键直接忽略，已读取字段仍校验必填、类型和取值范围。
 修改静态策略时直接修改所属代码，并执行对应行为验证；升级旧模板时删除不再读取的内部策略项。
 
 三个角色使用同一 `dcp_platform --config=<platform.yaml>` 和 `platform` 块，日志诊断使用 logging。
@@ -180,12 +180,12 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 Platform 路径固定为 `data/cache`（载荷）、`result`（结果）、`data/platform_runtime_v14.db`（运维投影）、
 `logs/platform.log`（日志），相对安装根工作目录，不接受 YAML 路径覆盖。投影格式 14 不随 RPC 版本变化。
 platform.http 仅读取 listen_address；旧 results、jobs、dispatch、tasks、registration、
-node_rpc、invocation 等块及其内部策略项均不再读取。logging 仅读取 level/console，等级可为 DEBUG、INFO、WARN、
+node_rpc、invocation 等块及其内部策略项均明确拒绝。logging 仅读取 level/console，等级可为 DEBUG、INFO、WARN、
 WARNING 或 ERROR，大小写不敏感；非法等级加载失败。日志固定每文件 50 MiB，保留 5 份归档。
-stdout/stderr 单独保存到安装根 `log/platform.console.log`、`log/plugin-<实例名>.console.log`；
-看门狗自身输出为 `log/watchdog.console.log`，manual 与 systemd 使用同一路径。
-这些捕获文件按追加方式写入，不使用 spdlog 的轮转。DCP 自身文件日志仍由各进程的 spdlog 管理，
-Platform 默认 `logs/platform.log`，插件模板使用 `plugins/<组件>/logs/<实例名>.log`。
+stdout/stderr 单独保存到安装根 `logs/console/platform.console.log`、`logs/console/plugin-<实例名>.console.log`；
+看门狗自身输出为 `logs/console/watchdog.console.log`，manual 与 systemd 使用同一路径。
+这些捕获文件由监督器按字节大小轮转，单文件 50 MiB、另保留五份归档，不依赖换行；manual/systemd 共用此策略。DCP 自身文件日志仍由各进程的 spdlog 管理，
+Platform 默认 `logs/platform.log`，插件模板使用 `logs/plugins/<组件>/<实例名>.log`。
 `logging.console` 默认 false，避免 DCP 日志同时出现在文件日志和 console 捕获文件中；显式开启用于调试。
 
 combined/control 使用 HTTP 和节点 RPC 两个端口；execution 只监听节点 RPC，并显式配置 control_endpoint。
@@ -217,7 +217,7 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 以及 logging.level/console。FastAcoustic 另外使用 max_running，
 固定单操作，默认同时执行 8 个任务。Model 同样使用实例 YAML，导入时自动生成，包元数据保持独立。
 声学 max_running 默认 8、允许 1–8，同时决定任务活动上限和共享求解池线程数；
-声线分块总数随任务参数变化，不设单任务拆分数量上限，按轮次进入共享池；旧 solver_threads 和请求 NumThreads 忽略。
+声线分块总数随任务参数变化，不设单任务拆分数量上限，按轮次进入共享池；旧部署 solver_threads 明确拒绝，请求 NumThreads 兼容忽略。
 平坦 YAML 必填 memory_max_bytes 和 managed_memory_bytes。
 内部 RPC 线程、心跳、期限及具体算法工作策略不接受 YAML 覆盖。
 
@@ -257,14 +257,14 @@ Model 使用包内完整操作定义；原生参数 max_running 默认继承包�
 接收器按使用阶段选择驻留：正在使用和下一批可运行输入可保持内存，较远排队输入写入临时缓存；
 不再用 64 KiB 阈值把大小等同于热度。块上限 1 MiB，正文与统一进程预算租约一起移动，文件长度不重复计作内存占用。
 正文被算法或发送者借用时不能逐出；预取只覆盖下一批可启动并发，消费完成直接销毁不再使用的输入。
-平台的临时载荷缓存默认 `data/cache`，声学与 Model 程序默认各自的 `plugins/<组件>/data/cache`；
-声学实例模板和 Model 部署装配进一步按实例使用 `plugins/<组件>/data/<实例名>/cache`。
+平台的临时载荷缓存默认 `data/cache`，声学与 Model 程序默认各自的 `data/plugins/<组件>/<实例名>/cache`；
+声学实例模板和 Model 部署装配进一步按实例使用 `data/plugins/<组件>/<实例名>/cache`。
 本地载荷缓存代码固定为 1 GiB。
 每次启动在缓存目录下创建一个 UUID 子目录，用于隔离本次进程使用的临时文件；UUID 不是任务 ID。
 旧启动目录在确认没有进程或读取租约持有后，清理受管文件并移除空目录，含未知文件的目录保留。
-缓存用完释放，不作为结果归档；最终结果独立写入根目录 `result/`，当前结果保留期为 1 小时。
+缓存用完释放，不作为结果归档；最终结果独立写入 `data/results/`，当前结果保留期为 1 小时。
 声学 `input_snapshots/` 是为了复现问题保存的原始输入副本，独立保留 1 小时，计算不依赖这些副本。
-不再读取旧 temporary_data_directory/max_temporary_data_bytes 及 max_payload_cache_size，不自动迁移目录或恢复任务。
+明确拒绝旧 temporary_data_directory/max_temporary_data_bytes 及 max_payload_cache_size，不恢复旧任务。全量安装在旧代退出后迁移旧固定目录，冲突时保留两侧并拒绝。
 控制最终结果使用独立的 `platform.results` 存储和下载许可。
 HTTP /metrics 的 payload 对象包含平台本地 cached_size、reserved_size、registered_files、active_reads。
 插件跨进程统计和探针程序已移除；宿主保留收尾需要的内部交付与通信快照。
@@ -291,11 +291,11 @@ logging:
   console: false
 ```
 
-插件静态身份库固定为 `db/plugin.db`，仅只读查询，不存在时明确失败且不创建。
-缓存固定为 `plugins/<组件>/data/<实例名>/cache`，日志固定为 `plugins/<组件>/logs/<实例名>.log`，
+插件静态身份库固定为 `data/db/plugin.db`，仅只读查询，不存在时明确失败且不创建。
+缓存固定为 `data/plugins/<组件>/<实例名>/cache`，日志固定为 `logs/plugins/<组件>/<实例名>.log`，
 声学快照固定为同实例 `data/<实例名>/input_snapshots`。未设置 Model 实例名时，路径使用组件名 `model`。
 实例名须为安全的单段目录名；所有路径相对安装根工作目录，由具体进程装配，不添加运行 UUID。
-YAML 中旧 plugin_db、payload_directory、log_file、snapshot_directory 字段不再读取，升级时应删除；
+YAML 中旧 plugin_db、payload_directory、log_file、snapshot_directory 字段明确拒绝，升级前必须删除；
 Model 对应的三个 CLI 路径参数已经移除，传入时明确报未知参数。`--describe_config` 仍输出实际日志路径，
 Platform 的描述仍输出实际 projection_path，供看门狗定位资源，不是配置入口。
 
@@ -442,7 +442,7 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 读取包元数据并匹配静态身份，校验架构、动态库及声明符号后执行；模型导入不新增或修改静态身份。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `db/plugin.db` 为格式 12，只读身份解析；运行 `data/platform_runtime_v14.db` 为格式 14 单向投影。
+静态 `data/db/plugin.db` 为格式 12，只读身份解析；运行 `data/platform_runtime_v14.db` 为格式 14 单向投影。
 Model 的全部 14 条预置目录身份已写入 `resources/db/plugin_catalog.sql`。构建与安装仅使用
 `plugin_schema.sql + plugin_catalog.sql` 生成或补充静态库。源码中的 `config/plugin_catalogs.json` 显式列出目录资料，
 `scripts/generate_plugin_catalog.py` 在开发时读取这些 JSON 并生成 SQL；`--check` 核对已提交 SQL 与资料一致。
@@ -554,7 +554,7 @@ dcpctl watchdog status
 dcpctl role show
 dcpctl plugin verify acoustic
 dcpctl status all --format=json
-/opt/dcp/tools/sqlite3 -readonly /opt/dcp/db/plugin.db '.tables'
+/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/db/plugin.db '.tables'
 # 不配置 systemd 或开机启动时，显式选择 manual，仍运行同一看门狗
 # ./install.sh --prefix /path/to/parent --service-manager manual \
 #   --cgroup-root /sys/fs/cgroup/your-delegated-dcp
@@ -642,7 +642,7 @@ manual 的 cgroup_root 保存在安装状态；Model 的部署选择只保存在
 维护事务使用 .dcp-lifecycle.lock，客户端不持该锁等待看门狗 IPC。
 配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、模型、日志和 run 均保留。
 旧安装升级时，将旧 `config_root` 下的实例 YAML 原文复制到新的插件配置目录，并纳入安装回滚；
-新旧位置已有同名且正文不同的配置时拒绝覆盖。旧目录和配置正文保留；程序不再读取旧的固定路径字段，
+新旧位置已有同名且正文不同的配置时拒绝覆盖。旧目录和配置正文保留；旧的固定路径字段不再读取，
 统一使用上述安装布局。曾使用自定义目录的部署须停机后人工整理文件，本次变更不自动搬运已有业务数据。
 本次资源合同升级要求程序、宿主及部署工具配套更新。旧 Platform/声学 YAML 必须显式补 H/M，
 已有 Model 须停机准备 plugins/model/conf/<实例名>.yaml，包含 model_dir、地址、实例名和 H/M/W；
@@ -691,7 +691,7 @@ dcpctl plugin enable ocean_model02
 plugins/model/conf/<实例名>.yaml 持久保存这些值，看门狗仅向正式宿主传入 --config；`--inspect` 只检查包元数据，`--verify` 加载外部库前已进入相应 H 的叶。离线导入/verify
 须通过 DCP_CGROUP_ROOT 或已保存 cgroup_root 提供独立委派根，不能借用当前 shell 的任意 cgroup。
 实例 YAML 的 endpoint 保存分配的固定端口，监听和登记为 `127.0.0.1:<端口>`；缓存与日志分别为
-`plugins/model/data/<导入名>/cache` 和 `plugins/model/logs/<导入名>.log`。启用后由看门狗管理实际进程。
+`data/plugins/model/<导入名>/cache` 和 `logs/plugins/model/<导入名>.log`。启用后由看门狗管理实际进程。
 启停使用 PID、启动时间和实际可执行路径校验，旧 PID 记录不会停止其他进程。
 `dcpctl status all --format=json` 在线提供 watchdog 状态与 children 的 phase/pid/starts_in_window/error，
 plugins 独立报告组件安装和实例 enabled；离线可通过本地记录、配置和只读投影提供进程诊断。

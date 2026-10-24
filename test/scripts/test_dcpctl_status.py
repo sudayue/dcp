@@ -92,7 +92,7 @@ class StatusContractTest(unittest.TestCase):
                 result = control.run_cli(arguments)
             self.assertEqual(result["runtime"]["path"], str(path))
             self.assertTrue(result["runtime"]["fresh"])
-            processes.assert_called_once_with(self.prefix, "all", None, path, result["runtime"])
+            processes.assert_called_once_with(self.prefix, "all", None, path, {"snapshot": result["runtime"]})
 
     def test_live_process_does_not_claim_same_name_old_generation_registration(self):
         snapshot = runtime_snapshot(self.prefix, self.create_v14_projection())
@@ -104,14 +104,45 @@ class StatusContractTest(unittest.TestCase):
         with mock.patch.object(control, "target", return_value=target), \
              mock.patch.object(control.ProcessRecord, "read", return_value=record):
             record.as_dict.return_value = {"pid": 123, "start_ticks": "455"}
-            row = control.status(self.prefix, "plugin", "shared-name", snapshot=snapshot)[0]
+            row = control.status(self.prefix, "plugin", "shared-name", read={"snapshot": snapshot})[0]
             self.assertEqual(row["status"], "running")
             self.assertEqual(row["start_ticks"], "455")
             self.assertEqual(row["releases"], [])
             record.as_dict.return_value["start_ticks"] = "456"
-            row = control.status(self.prefix, "plugin", "shared-name", snapshot=snapshot)[0]
+            row = control.status(self.prefix, "plugin", "shared-name", read={"snapshot": snapshot})[0]
             self.assertEqual(len(row["releases"]), 1)
             self.assertEqual(row["releases"][0]["scope"], "local")
+
+    def test_command_reuses_discovery_and_descriptions_but_next_command_reads_again(self):
+        installed = {"acoustic": {"plugin_executable": "plugins/acoustic/bin/acoustic"}}
+        instances = {name: ("acoustic", self.prefix / (name + ".yaml")) for name in ("a", "b", "c")}
+        def describe(command, **kwargs):
+            config = next(value.split("=", 1)[1] for value in command if value.startswith("--config="))
+            if Path(config).stem == "platform":
+                return json.dumps({"rpc_endpoint": "node", "projection_path": "data/runtime.db"})
+            return json.dumps({"instance_name": Path(config).stem, "endpoint": "plugin", "platform_endpoint": "node"})
+        with mock.patch.object(control, "manifests", return_value=installed) as manifests, \
+             mock.patch.object(control, "configured_instances", return_value=instances) as discovered, \
+             mock.patch.object(control.subprocess, "check_output", side_effect=describe) as native, \
+             mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(control.os, "access", return_value=True), \
+             mock.patch.object(control.ProcessRecord, "read", return_value=None), \
+             mock.patch.object(control, "runtime_snapshot", return_value={"plugins": [], "state": "missing", "version": 14}):
+            for invocation in range(1, 3):
+                rows = control.status(self.prefix, "all", None)
+                self.assertEqual(len(rows), 4)
+                self.assertEqual(discovered.call_count, invocation)
+                self.assertEqual(manifests.call_count, invocation)
+                self.assertEqual(native.call_count, invocation * 4)
+
+    def test_invalid_platform_description_is_not_reexecuted_for_status(self):
+        with mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(control.subprocess, "check_output", side_effect=ValueError("模拟配置无效")) as native, \
+             mock.patch.object(control, "runtime_snapshot", return_value={"plugins": [], "state": "missing", "version": 14}):
+            rows = control.status(self.prefix, "platform", None)
+        self.assertEqual(native.call_count, 1)
+        self.assertEqual(rows[0]["status"], "configuration_error")
+        self.assertIn("模拟配置无效", rows[0]["error"])
 
     def create_projection(self):
         self.database.parent.mkdir()
@@ -364,7 +395,8 @@ class StatusContractTest(unittest.TestCase):
                                                 config_path=config, description=description)
         with mock.patch.object(control, "target", return_value=selected_target) as target:
             rows = control.status(self.prefix, "plugins", None)
-        target.assert_called_once_with(self.prefix, "plugin", "node")
+        self.assertEqual(target.call_count, 1)
+        self.assertEqual(target.call_args.args[:3], (self.prefix, "plugin", "node"))
         self.assertEqual([row["instance_name"] for row in rows], ["node"])
         self.assertEqual(rows[0]["status"], "stopped")
 

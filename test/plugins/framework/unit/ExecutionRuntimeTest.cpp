@@ -111,12 +111,21 @@ ExecutionRuntimeOptions MakeOptions(
 )
 {
     ExecutionRuntimeOptions options;
-    options.instanceId = "plugin-instance";
-    options.maxRunning = maxRunning;
-    options.maxQueued = maxQueued;
-    options.admission =
-        std::make_shared<RuntimeAdmission>(maxRunning + maxQueued, maxRunning * 64 + options.maxQueuedSize);
-    options.executionTimeout = executionTimeout;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.instanceId = "plugin-instance";
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.maxActiveExecutions = maxRunning;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.maxQueuedTasks = maxQueued;
+    });
+    options.admission = std::make_shared<RuntimeAdmission>(
+        maxRunning + maxQueued, maxRunning * 64 + options.configuration->execution.maxQueuedInputBytes
+    );
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.executionTimeout = executionTimeout;
+    });
     return options;
 }
 
@@ -517,7 +526,9 @@ TEST(ExecutionRuntimeTest, DisabledWatchdogStillReleasesHandlersOnStopAndKeepsEx
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 8, std::chrono::milliseconds(0));
-    options.shutdownTimeout = std::chrono::milliseconds(50);
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.shutdownTimeout = std::chrono::milliseconds(50);
+    });
     const auto shutdown = options.shutdown;
     ExecutionRuntime runtime(std::move(executor), options);
     auto caller = std::async(std::launch::async, [&] { return Calculate(runtime, "{}"); });
@@ -606,7 +617,9 @@ TEST(ExecutionRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainComplete
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 1, 0ms);
-    options.shutdownTimeout = 20ms;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.shutdownTimeout = 20ms;
+    });
     ExecutionRuntime runtime(std::move(executor), options);
     auto tracker = std::make_shared<ExecutionTracker>();
     std::promise<void> reportEntered;
@@ -862,9 +875,15 @@ TEST(ExecutionRuntimeTest, CandidateMetadataKeepsOnlyBoundedCapacityWhenTheExecu
     auto executor = std::make_unique<ResultExecutor>();
     auto* observer = executor.get();
     auto options = MakeOptions();
-    options.memoryBudget = std::make_shared<memory::MemoryBudget>(1024 * 1024, 512 * 1024);
-    options.workingMemoryBytes = 512 * 1024;
-    options.workingMemoryIncludesInputAndResult = true;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.memoryBudget = std::make_shared<memory::MemoryBudget>(1024 * 1024, 512 * 1024);
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.workingMemoryBytes = 512 * 1024;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.workingMemoryIncludesInputAndResult = true;
+    });
     ExecutionRuntime runtime(std::move(executor), options);
     std::string message = "计算失败";
     std::string diagnostics = "诊断正文";
@@ -888,10 +907,13 @@ TEST(ExecutionRuntimeTest, CandidateMetadataKeepsOnlyBoundedCapacityWhenTheExecu
         EXPECT_TRUE(success.IsSucceeded());
         EXPECT_EQ(success.message, "完成");
         EXPECT_LE(success.message.capacity(), 4096U);
-        EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, std::get<ExecutorSuccess>(success.value).memory.Size());
+        EXPECT_GE(
+            options.configuration->execution.memoryBudget->Snapshot().usedBytes,
+            std::get<ExecutorSuccess>(success.value).memory.Size()
+        );
     }
     runtime.Stop();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining)
@@ -929,8 +951,11 @@ TEST(ExecutionRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgor
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 1, std::chrono::milliseconds::zero());
-    options.maxQueuedSize = 2;
-    options.admission = std::make_shared<RuntimeAdmission>(2, 64 + options.maxQueuedSize);
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.maxQueuedInputBytes = 2;
+    });
+    options.admission =
+        std::make_shared<RuntimeAdmission>(2, 64 + options.configuration->execution.maxQueuedInputBytes);
     ExecutionRuntime runtime(std::move(executor), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
@@ -1015,7 +1040,9 @@ TEST(ExecutionRuntimeTest, QueueBytesAreBoundedIndependentlyOfRequestCount)
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 8, std::chrono::milliseconds::zero());
-    options.maxQueuedSize = 4;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.maxQueuedInputBytes = 4;
+    });
     ExecutionRuntime runtime(std::move(executor), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
@@ -1080,10 +1107,14 @@ TEST(ExecutionRuntimeTest, FixedOperationResultLimitAndInvalidCapacityAreEnforce
     EXPECT_TRUE(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1)), 5).get().IsSucceeded());
     EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
     auto options = MakeOptions();
-    options.maxQueuedSize = 0;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.maxQueuedInputBytes = 0;
+    });
     EXPECT_THROW(ExecutionRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);
     options = MakeOptions();
-    options.executionTimeout = std::chrono::milliseconds(-1);
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.executionTimeout = std::chrono::milliseconds(-1);
+    });
     EXPECT_THROW(ExecutionRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);
 }
 
@@ -1112,7 +1143,9 @@ TEST(ExecutionRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 0, 0ms);
-    options.shutdownTimeout = 40ms;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.shutdownTimeout = 40ms;
+    });
     ExecutionRuntime runtime(std::move(executor), options);
     std::promise<void> entered;
     std::promise<void> release;
@@ -1384,16 +1417,18 @@ TEST_F(CachedTaskInputTest, LargeFileInputsUseOneResidentReservationAndReleaseTh
         observer->arrayResult = true;
         auto options = MakeOptions(1, 0);
         options.admission = std::make_shared<RuntimeAdmission>(1, 64 * payload::kChunkBytes);
-        options.memoryBudget = std::make_shared<memory::MemoryBudget>(68 * payload::kChunkBytes);
+        dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+            configuration.execution.memoryBudget = std::make_shared<memory::MemoryBudget>(68 * payload::kChunkBytes);
+        });
         ExecutionRuntime runtime(std::move(executor), options);
         auto result = StartTask(runtime, MakeTask(std::string(size, 'i')), MakeBudget(std::chrono::seconds(2))).get();
         EXPECT_TRUE(result.IsSucceeded()) << result.message;
         EXPECT_EQ(observer->calls.load(), 1);
         EXPECT_EQ(m_files->UsedSize(), 0U);
-        EXPECT_LE(options.memoryBudget->Snapshot().peakBytes, size + 2 * 128 + 32);
+        EXPECT_LE(options.configuration->execution.memoryBudget->Snapshot().peakBytes, size + 2 * 128 + 32);
         result = ExecutionOutcome::Failed(ExecutionCode::kCancelled, "测试结果已消费");
         runtime.Stop();
-        EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+        EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
     }
 }
 
@@ -1404,9 +1439,15 @@ TEST_F(CachedTaskInputTest, OnlyTheNextExecutionBatchIsHotAndFarSmallInputSpills
     observer->Block();
     auto options = MakeOptions(1, 3);
     options.children.files = std::shared_ptr<storage::FileStore>(m_files.get(), [](auto*) {});
-    options.memoryBudget = std::make_shared<memory::MemoryBudget>(1024 * 1024, 512 * 1024);
-    options.workingMemoryBytes = 512 * 1024;
-    options.workingMemoryIncludesInputAndResult = true;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.memoryBudget = std::make_shared<memory::MemoryBudget>(1024 * 1024, 512 * 1024);
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.workingMemoryBytes = 512 * 1024;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.workingMemoryIncludesInputAndResult = true;
+    });
     ExecutionRuntime runtime(std::move(executor), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
@@ -1418,14 +1459,14 @@ TEST_F(CachedTaskInputTest, OnlyTheNextExecutionBatchIsHotAndFarSmallInputSpills
     auto cold = StartCalculate(runtime, "cold");
     EXPECT_EQ(runtime.Snapshot().queued, 2U);
     EXPECT_EQ(m_files->UsedSize(), 4U);
-    EXPECT_LE(options.memoryBudget->Snapshot().normalBytes, 32U);
+    EXPECT_LE(options.configuration->execution.memoryBudget->Snapshot().normalBytes, 32U);
     observer->Release();
     EXPECT_TRUE(first.get().IsSucceeded());
     EXPECT_TRUE(next.get().IsSucceeded());
     EXPECT_TRUE(cold.get().IsSucceeded());
     runtime.Stop();
     EXPECT_EQ(m_files->UsedSize(), 0U);
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST(PluginExecutionRequestTest, ReleaseInputSynchronouslyDestroysBytesAndReturnsTheirLease)
@@ -1499,10 +1540,18 @@ TEST(ExecutionRuntimeTest, WorkingMemoryCanOnlyShrinkAndTheFinalResultKeepsItsOw
         std::shared_ptr<memory::MemoryBudget> m_budget;
     };
     auto options = MakeOptions();
-    options.memoryBudget = std::make_shared<memory::MemoryBudget>(4096, 2048);
-    options.workingMemoryBytes = 2048;
-    options.workingMemoryIncludesInputAndResult = true;
-    ExecutionRuntime runtime(std::make_unique<ReducingExecutor>(options.memoryBudget), options);
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.memoryBudget = std::make_shared<memory::MemoryBudget>(4096, 2048);
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.workingMemoryBytes = 2048;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+        configuration.execution.workingMemoryIncludesInputAndResult = true;
+    });
+    ExecutionRuntime runtime(
+        std::make_unique<ReducingExecutor>(options.configuration->execution.memoryBudget), options
+    );
     auto pending = test::StartCalculate(
         runtime, PreparedTask(test::MakePluginRequest(std::string(128, 'i')), 256, 128),
         MakeBudget(std::chrono::seconds(1))
@@ -1513,9 +1562,191 @@ TEST(ExecutionRuntimeTest, WorkingMemoryCanOnlyShrinkAndTheFinalResultKeepsItsOw
     EXPECT_EQ(success.result, std::string(32, 'r'));
     EXPECT_EQ(success.memory.Size(), success.result.capacity() + 1);
     runtime.Stop();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, success.memory.Size());
+    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, success.memory.Size());
     outcome = ExecutorOutcome::Failed(ExecutionCode::kCancelled, "测试结果已消费");
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
 }
 }  // namespace
+class FifoExecutionPlugin final : public dcp::plugin::test_fixture::TestPlugin
+{
+public:
+    ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override
+    {
+        const auto name = request.Input();
+        if (name == "parent") {
+            auto result = context.ForPlugin("test.child").Call("calculate", "{}");
+            static_cast<void>(result);
+        }
+        std::unique_lock<std::mutex> lock(mutex);
+        order.push_back(name);
+        if (name == "block") {
+            entered.set_value();
+            changed.wait(lock, [this] { return released; });
+        }
+        return ExecutorOutcome::Succeeded("{}");
+    }
+    void Release()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        released = true;
+        changed.notify_all();
+    }
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<std::string> order;
+    std::promise<void> entered;
+    bool released = false;
+};
+
+TEST(ExecutionRuntimeTest, InitialExecutionAndParentResumeShareFifoGrantOrder)
+{
+    using namespace std::chrono_literals;
+    for (const bool newTaskFirst : {false, true}) {
+        auto executor = std::make_shared<FifoExecutionPlugin>();
+        auto options = MakeOptions(1, 8, 0ms);
+        options.admission = std::make_shared<RuntimeAdmission>(16, 1024);
+        std::promise<void> submitted;
+        TaskDone childDone;
+        options.children.invokeTask = [&](TaskStreamChildRequest, payload::Payload, TaskPayloadReceiverFactory,
+                                          TaskDone done) -> WorkflowCancellation {
+            childDone = std::move(done);
+            submitted.set_value();
+            return [] {};
+        };
+        ExecutionRuntime runtime(executor, options);
+        test::ScopeExit cleanup([&] {
+            executor->Release();
+            if (childDone) {
+                childDone(TaskOutcome::Failed(ExecutionCode::kCancelled, "清理未完成子调用"));
+                childDone = {};
+            }
+            runtime.Stop();
+        });
+        PluginExecutionBudget parentBudget;
+        parentBudget.binding = execution_contract::ExecutionBinding{"parent", "root", "control", "node", "plugin"};
+        auto parentCompletion = std::make_shared<std::promise<ExecutionOutcome>>();
+        auto parent = parentCompletion->get_future();
+        runtime.CalculateAsync(
+            PreparedTask(test::MakePluginRequest("parent")), std::move(parentBudget),
+            [parentCompletion](auto result) { parentCompletion->set_value(std::move(result)); }
+        );
+        ASSERT_EQ(submitted.get_future().wait_for(1s), std::future_status::ready);
+        auto blocker = StartCalculate(runtime, "block");
+        ASSERT_EQ(executor->entered.get_future().wait_for(1s), std::future_status::ready);
+        std::future<ExecutionOutcome> before;
+        if (newTaskFirst) {
+            before = StartCalculate(runtime, "before");
+        }
+        childDone(TaskOutcome::Failed(ExecutionCode::kExecutionFailed, "子调用完成，允许父任务恢复"));
+        childDone = {};
+        const auto resumeDeadline = std::chrono::steady_clock::now() + 1s;
+        while (runtime.Snapshot().resumeQueued == 0 && std::chrono::steady_clock::now() < resumeDeadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_EQ(runtime.Snapshot().resumeQueued, 1U);
+        if (!newTaskFirst) {
+            before = StartCalculate(runtime, "before");
+        }
+        auto after = StartCalculate(runtime, "after");
+        executor->Release();
+        ASSERT_EQ(parent.wait_for(1s), std::future_status::ready);
+        ASSERT_EQ(blocker.wait_for(1s), std::future_status::ready);
+        ASSERT_EQ(before.wait_for(1s), std::future_status::ready);
+        ASSERT_EQ(after.wait_for(1s), std::future_status::ready);
+        std::lock_guard<std::mutex> lock(executor->mutex);
+        const std::vector<std::string> expected = newTaskFirst
+                                                      ? std::vector<std::string>{"block", "before", "parent", "after"}
+                                                      : std::vector<std::string>{"block", "parent", "before", "after"};
+        EXPECT_EQ(executor->order, expected);
+    }
+}
+
+TEST(ExecutionRuntimeTest, ActivityNonblockingGrantAndReleaseNotificationAllowReentryAndIsolateExceptions)
+{
+    RuntimeActivity activity(1);
+    int notifications = 0;
+    activity.SetReleased([&] {
+        EXPECT_EQ(activity.Active(), 0U);
+        ++notifications;
+        throw std::runtime_error("模拟通知异常");
+    });
+    auto lease = activity.TryAcquire();
+    ASSERT_TRUE(lease);
+    EXPECT_FALSE(activity.TryAcquire());
+    lease.Reset();
+    lease.Reset();
+    EXPECT_EQ(notifications, 1);
+    EXPECT_EQ(activity.Active(), 0U);
+}
+
+TEST(ExecutionRuntimeTest, FrozenConfigurationSurvivesOwnerUntilActualExecutionTail)
+{
+    using namespace std::chrono_literals;
+    auto executor = std::make_shared<FakeExecutor>();
+    executor->Block();
+    auto options = MakeOptions(1, 1, 0ms);
+    test_fixture::ConfigureExecution(options, [](auto& configuration) {
+        configuration.execution.shutdownTimeout = 10ms;
+    });
+    std::weak_ptr<const PluginInstanceConfiguration> source = options.configuration;
+    auto runtime = std::make_unique<ExecutionRuntime>(executor, options);
+    options.configuration.reset();
+    test::ScopeExit cleanup([&] { executor->Release(); });
+    auto result = StartCalculate(*runtime, "{}");
+    ASSERT_TRUE(executor->WaitEntered());
+    runtime.reset();
+    EXPECT_FALSE(source.expired());
+    executor->Release();
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (!source.expired() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_TRUE(source.expired());
+}
+
+TEST(ExecutionRuntimeTest, ExpiredQueuedCaptureMayReenterSnapshotWhileActivityRemainsHeld)
+{
+    using namespace std::chrono_literals;
+    struct Tail
+    {
+        std::function<void()> release;
+        ~Tail() { release(); }
+    };
+    auto executor = std::make_shared<FakeExecutor>();
+    executor->Block();
+    auto options = MakeOptions(1, 1, 0ms);
+    ExecutionRuntime runtime(executor, options);
+    test::ScopeExit cleanup([&] {
+        executor->Release();
+        runtime.Stop();
+    });
+    auto first = StartCalculate(runtime, "{}");
+    ASSERT_TRUE(executor->WaitEntered());
+    for (int iteration = 0; iteration < 8; ++iteration) {
+        auto destroyed = std::make_shared<std::promise<void>>();
+        auto destruction = destroyed->get_future();
+        auto tail = std::make_shared<Tail>();
+        tail->release = [&, destroyed] {
+            EXPECT_EQ(runtime.Snapshot().active, 1U);
+            destroyed->set_value();
+        };
+        PluginExecutionBudget budget;
+        budget.deadline = std::chrono::steady_clock::now() + 5ms;
+        budget.stopRequested = [tail] { return false; };
+        tail.reset();
+        auto completion = std::make_shared<std::promise<ExecutorOutcome>>();
+        auto result = completion->get_future();
+        runtime.CalculateAsync(
+            PreparedTask(test::MakePluginRequest("{}")), std::move(budget),
+            [completion](auto outcome) { completion->set_value(std::move(outcome)); }
+        );
+        ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+        EXPECT_EQ(result.get().Code(), ExecutionCode::kTimeout);
+        ASSERT_EQ(destruction.wait_for(1s), std::future_status::ready);
+    }
+    executor->Release();
+    ASSERT_EQ(first.wait_for(1s), std::future_status::ready);
+}
+
 }  // namespace dcp::plugin

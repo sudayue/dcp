@@ -13,7 +13,6 @@ import signal
 import shutil
 import socket
 import sqlite3
-import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +24,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "test/support"))
 from cgroup_process import ProcessBoundaries, run_bounded
+from acoustic_field import assert_same_field, decode_field
 kTestLimits = {"memory_max_bytes": 4 * 1024 * 1024 * 1024, "managed_memory_bytes": 3 * 1024 * 1024 * 1024}
 OPERATION = "calculate"
 CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
@@ -60,25 +60,6 @@ def checked(arguments, directory, timeout=20):
     return result.stdout
 
 
-def decode_field(body):
-    assert 12 <= len(body) <= 32 * 1024 * 1024
-    magic, nrz, nrr = struct.unpack_from("<4sII", body)
-    assert magic == b"BTL1"
-    assert nrz > 0 and nrr > 0 and nrz * nrr <= 4000000
-    assert len(body) == 12 + nrz * nrr * 8
-    values = struct.unpack(f"<{nrz * nrr}d", memoryview(body)[12:])
-    assert all(math.isfinite(value) for value in values)
-    return {"NRz": nrz, "NRr": nrr, "TLout": values}
-
-
-def assert_same_field(actual_bytes, expected_bytes):
-    """共享池并行累加沿用原核 1e-3 dB 容差，线上头和完整场布局仍严格检查。"""
-    actual, expected = decode_field(actual_bytes), decode_field(expected_bytes)
-    assert actual_bytes[:12] == expected_bytes[:12]
-    assert len(actual["TLout"]) == len(expected["TLout"])
-    assert all(abs(a - b) <= 1e-3 for a, b in zip(actual["TLout"], expected["TLout"]))
-
-
 def check_configuration(plugin, directory, config):
     """通过正式入口验证部署配置；内部固定策略不通过测试接口覆盖。"""
     path = directory / "configuration.json"
@@ -89,14 +70,21 @@ def check_configuration(plugin, directory, config):
         "registration_timeout", "execution_timeout", "shutdown_timeout", "snapshot", "datasets",
         "case_timeout", "calculation_result_memory_size", "solver_thread", "solver_threads",
         "plugin_db", "payload_directory", "log_file", "snapshot_directory")}
-    path.write_text(json.dumps({**config, **ignored}), encoding="utf-8")
+    for key, value in ignored.items():
+        path.write_text(json.dumps({**config, key: value}), encoding="utf-8")
+        described = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
+                                   capture_output=True, text=True, timeout=20, check=False)
+        assert described.returncode == 0, (key, described)
+        actual = json.loads(described.stdout)
+        assert actual["endpoint"] == config["endpoint"] and actual["max_running"] == 8, (key, described)
+    path.write_text(json.dumps(config), encoding="utf-8")
     description = json.loads(checked([plugin, f"--config={path}", "--describe_config"], directory))
     assert description["enabled_operations"] == [OPERATION]
     assert description["plugin_id"] == "dcp.acoustic" and description["shutdown_timeout"] == 5000
     assert description["endpoint"] == config["endpoint"]
     assert "listen_endpoint" not in description and "advertise_endpoint" not in description
     assert description["max_running"] == 8
-    assert description["log_file"] == f"plugins/acoustic/logs/{config['instance_name']}.log"
+    assert description["log_file"] == f"logs/plugins/acoustic/{config['instance_name']}.log"
     for concurrency in (1, 2, 8):
         path.write_text(json.dumps({**config, "max_running": concurrency}), encoding="utf-8")
         actual = json.loads(checked([plugin, f"--config={path}", "--describe_config"], directory))
@@ -124,21 +112,33 @@ def check_configuration(plugin, directory, config):
         result = subprocess.run([str(plugin), *arguments], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and "config" in result.stderr, result
-    for override, message in (({"max_running": 0}, "max_running"),
-                              ({"max_running": 9}, "max_running"),
-                              ({"enabled_operations": [OPERATION]}, "不接受实例覆盖")):
+    for override in ({"endpont": "127.0.0.1:8730"}, {"logging": {"leve": "INFO"}}, {"plugin_db": "old.db"}):
         path.write_text(json.dumps({**config, **override}), encoding="utf-8")
         result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
-        assert result.returncode != 0 and message in result.stderr, (override, result)
+        assert result.returncode == 0, (override, result)
+        assert json.loads(result.stdout)["endpoint"] == config["endpoint"], (override, result)
+    path.write_text(json.dumps({**config, "enabled_operations": [OPERATION]}), encoding="utf-8")
+    result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
+                            capture_output=True, text=True, timeout=20, check=False)
+    assert result.returncode != 0 and "不接受实例覆盖" in result.stderr, result
+    for value in (0, 9, "wrong"):
+        path.write_text(json.dumps({**config, "max_running": value}), encoding="utf-8")
+        result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
+                                capture_output=True, text=True, timeout=20, check=False)
+        assert result.returncode != 0 and "max_running" in result.stderr, (value, result)
     for override in ({"endpoint": "0.0.0.0:9000"},):
         path.write_text(json.dumps({**config, **override}), encoding="utf-8")
         result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and not result.stdout, (override, result)
     path.write_text(json.dumps({**kTestLimits, "solver_threads": 0}), encoding="utf-8")
+    rejected = run_bounded([str(plugin), f"--config={path}", "--verify"], cwd=directory,
+                           capture_output=True, text=True, timeout=20, check=False, limits=kTestLimits)
+    assert rejected.returncode == 0 and json.loads(rejected.stdout)["valid"], rejected
+    path.write_text(json.dumps(kTestLimits), encoding="utf-8")
     checked([plugin, f"--config={path}", "--verify"], directory)
-    database = directory / "db/plugin.db"
+    database = directory / "data/db/plugin.db"
     saved = database.with_suffix(".saved")
     database.rename(saved)
     try:
@@ -170,8 +170,8 @@ def run(args):
         assert descriptor["plugin_id"] == "dcp.acoustic" and "package_digest" not in descriptor
         assert descriptor["operations"] == [{"name": OPERATION,
                                              "input_encoding": "json", "output_encoding": "binary"}]
-        database = root / "db/plugin.db"
-        database.parent.mkdir()
+        database = root / "data/db/plugin.db"
+        database.parent.mkdir(parents=True)
         with closing(sqlite3.connect(database)) as connection:
             connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
         metadata = root / "descriptor.json"
@@ -207,12 +207,12 @@ def run(args):
             path = work / "config.json"
             path.write_text(json.dumps(config), encoding="utf-8")
             if executable == plugin:
-                (work / "db").mkdir()
-                shutil.copy2(database, work / "db/plugin.db")
+                (work / "data/db").mkdir(parents=True)
+                shutil.copy2(database, work / "data/db/plugin.db")
                 description = json.loads(checked([plugin, f"--config={path}", "--describe_config"], work))
                 assert description["enabled_operations"] == [OPERATION]
                 plugin_work.append(work)
-                snapshot_directories[work] = work / "plugins/acoustic/data" / config["instance_name"] / "input_snapshots"
+                snapshot_directories[work] = work / "data/plugins/acoustic" / config["instance_name"] / "input_snapshots"
                 plugin_log_files[work] = work / description["log_file"]
             log = (work / "process.log").open("w+")
             logs.append(log)
@@ -353,8 +353,8 @@ def run(args):
                 assert_same_field(item[1], baseline_bytes)
             if args.topology == "multi_node":
                 # 业务响应只包含结果；各正式进程的执行日志证明两节点都实际参与求解。
-                wait(lambda: all((work / "plugins/acoustic/logs" / (snapshot_directories[work].parent.name + ".log")).exists() and
-                                 "solve_ms=" in (work / "plugins/acoustic/logs" / (snapshot_directories[work].parent.name + ".log")).read_text(errors="replace")
+                wait(lambda: all((work / "logs/plugins/acoustic" / (snapshot_directories[work].parent.name + ".log")).exists() and
+                                 "solve_ms=" in (work / "logs/plugins/acoustic" / (snapshot_directories[work].parent.name + ".log")).read_text(errors="replace")
                                  for work in plugin_work))
 
             input_file = root / "input.json"

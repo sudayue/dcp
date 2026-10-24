@@ -24,9 +24,9 @@ watchdog 已保有它创建的 Process 对象及相同 PID/tick，从执行节�
 公共实例 YAML 只读取 H/M、实例名、endpoint、platform_endpoint 和开放操作选择；logging.level/console 可选择诊断输出。
 PluginProcessOptions 只保存一份 endpoint，PluginTaskEndpoint 用它监听，PluginHostGeneration 用同一值登记；
 地址校验集中在 ValidatePluginProcessOptions，拒绝通配地址和动态端口，不增加本机接入限制。
-旧 listen_endpoint/advertise_endpoint 不再读取；缺少 endpoint 时失败，不回退到旧字段。
+旧 listen_endpoint/advertise_endpoint 明确拒绝；必须配置 endpoint，不回退到旧字段。
 正式 Main 通过 ConfigurePluginPaths 按组件和实例名派生缓存、日志目录，声学快照位于同实例数据目录，
-静态身份库固定为安装根下 db/plugin.db。旧 YAML 路径字段不再读取，内部 Options 仍支持测试注入。
+静态身份库固定为安装根下 data/db/plugin.db。旧 YAML 路径字段明确拒绝，内部 Options 仍支持测试注入。
 具体进程自行读取专属部署字段。Reader 仅解析，正常启动由 App 在全部覆盖完成后验证最终配置；
 独立 describe/check 输出入口验证最终候选。App 构造通过后才初始化日志。
 Plugin 的不可变属性包括 PluginContract、展示名和 PluginPublishedLimits；合同只维护 release 与完整操作，
@@ -67,7 +67,8 @@ RESULT_RECEIVED 可恢复丢失确认，AUTHORIZED 或通信关闭不证明完�
 
 ExecutionRuntime 保留有界队列、原生线程、期限通知和真实返回尾部；ChildCallSession 只保留当前执行栈的调用窗口，
 等待归还插件本地活动额度，恢复前重新取得；初始执行和恢复共用同代唯一 RuntimeActivity。
-未取得初始许可的任务由固定调度线程维护，不为排队任务创建业务等待线程。RuntimeAdmission 维护共享会话和输入，ExecutionTracker
+初始执行与子调用恢复进入同一 FIFO 就绪队列；监控线程按 RuntimeActivity 非阻塞领取的额度推进，不用运行记录数再次限流。
+未取得初始额度的任务不创建业务等待线程，父任务取得恢复额度后继续原线程。RuntimeAdmission 维护共享会话和输入，ExecutionTracker
 分别记录取消、最终结果、Returned 与 Drained。超时和完成通知不证明实际资源已经退出。
 ExecutionTracker 直接维护账本与报告线程；ExecutionExitLease 共享持有账本对象，实际资源释放后才确认 Drained。
 PluginRuntime 请求和 ExecutionRuntime 调用各自使用 RuntimeDrain 租约等待真实尾部；成员逆序释放保证
@@ -142,3 +143,8 @@ RegistrationSession 重登记和续租复用这些端口，单次通信仍有独
 统一运行时只保存一份 PluginExecutionConfig，登记广告按需投影，不反向作为实例配置。
 `PluginExecutionContext::TaskIdentity` 只表达作者可见的根/当前任务关联；节点、插件和控制授权绑定留在机制层。
 准备与正文移交使用有效领域对象；与来源无关的临时字段不保存到长期 Request。
+
+本代配置在 PluginRuntime 接纳后由共享不可变 PluginInstanceConfiguration 持有；执行机制和子调用预算共享
+同一来源，不逐字段复制并发、排队、内存和期限。独立机制测试也须冻结自己的配置值。
+活动额度归还在门禁锁外通知调度器，通知只弱引用运行时；让出与真实捕获析构均在运行时锁外归还。
+恢复等待仍在原业务线程采样不透明停止查询，不轮询争抢计算额度。取消后的有界清理通道保持独立。

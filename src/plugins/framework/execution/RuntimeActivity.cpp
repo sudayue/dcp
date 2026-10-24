@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "infra/log/Log.h"
+
 namespace dcp::plugin {
 
 struct RuntimeActivity::State
@@ -22,6 +24,7 @@ struct RuntimeActivity::State
     std::condition_variable condition;
     std::size_t capacity;
     std::size_t active = 0;
+    std::shared_ptr<const std::function<void()>> released;
 };
 
 RuntimeActivity::RuntimeActivity(std::size_t capacity)
@@ -44,6 +47,26 @@ RuntimeActivity::Lease RuntimeActivity::Acquire(const std::function<bool()>& sto
             return Lease(m_state);
         }
         m_state->condition.wait_for(lock, std::chrono::milliseconds(10));
+    }
+}
+
+RuntimeActivity::Lease RuntimeActivity::TryAcquire()
+{
+    std::lock_guard<std::mutex> lock(m_state->mutex);
+    if (m_state->active == m_state->capacity) {
+        return {};
+    }
+    ++m_state->active;
+    return Lease(m_state);
+}
+
+void RuntimeActivity::SetReleased(std::function<void()> notify)
+{
+    auto released = std::make_shared<const std::function<void()>>(std::move(notify));
+    std::shared_ptr<const std::function<void()>> previous;
+    {
+        std::lock_guard<std::mutex> lock(m_state->mutex);
+        previous = std::exchange(m_state->released, std::move(released));
     }
 }
 
@@ -77,9 +100,20 @@ void RuntimeActivity::Lease::Reset() noexcept
     if (!state) {
         return;
     }
-    std::lock_guard<std::mutex> lock(state->mutex);
-    --state->active;
-    state->condition.notify_all();
+    std::shared_ptr<const std::function<void()>> released;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        --state->active;
+        released = state->released;
+        state->condition.notify_all();
+    }
+    if (released && *released) {
+        try {
+            (*released)();
+        } catch (...) {
+            ERRLOG("活动额度归还通知异常，额度已归还");
+        }
+    }
 }
 
 std::size_t RuntimeActivity::Active() const

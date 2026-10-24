@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/deploy"))
 sys.path.insert(0, str(ROOT / "test/support"))
 from component_manager import hash_file
+from acoustic_field import assert_same_field
 from cgroup_process import kModelLimits, require_delegation
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -150,14 +151,14 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
     changed = prefix / "share/dcp/plugin_catalog.sql"
     changed.write_bytes(changed.read_bytes() + b"\n ")
     retained = {changed: changed.read_bytes(), unmanaged: unmanaged.read_bytes()}
-    for directory in ("conf", "db", "data", "result", "models", "log", "logs", "run",
-                      "plugins/acoustic/data", "plugins/acoustic/logs", "plugins/model/data"):
+    for directory in ("conf", "data", "data/db", "data/results", "models", "logs", "logs/console", "run",
+                      "data/plugins/acoustic", "logs/plugins/acoustic", "data/plugins/model"):
         sentinel = prefix / directory / "uninstall-preserved.txt"
         sentinel.parent.mkdir(parents=True, exist_ok=True)
         sentinel.write_bytes((directory + " preserved\n").encode())
         retained[sentinel] = sentinel.read_bytes()
     for name in ("conf/platform.yaml", "plugins/acoustic/conf/acoustic.yaml",
-                 "db/plugin.db",
+                 "data/db/plugin.db",
                  "plugins/model/models/model_node/model_info.json", "plugins/model/models/model_node/lib/libtest_algo.so"):
         path = prefix / name
         retained[path] = path.read_bytes()
@@ -176,11 +177,27 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
     assert external_link.is_symlink() and external_file.read_bytes() == b"outside installation\n"
     # 修改过的普通资产已验证保留；恢复本测试专用目录正文，避免复装覆盖管理员改动。
     shutil.copy2(package / changed.relative_to(prefix), changed)
+    # 真实进程均退出后模拟旧布局，复装必须将数据库、结果索引、插件数据及日志迁回新位置。
+    for current, legacy in (("data/db", "db"), ("data/results", "result"),
+                            ("data/plugins/acoustic", "plugins/acoustic/data"),
+                            ("data/plugins/model", "plugins/model/data"),
+                            ("logs/plugins/acoustic", "plugins/acoustic/logs"),
+                            ("logs/plugins/model", "plugins/model/logs"), ("logs/console", "log")):
+        source, target = prefix / current, prefix / legacy
+        if source.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(target)
     execute(["bash", package / "install.sh", "--prefix", prefix.parent,
              "--command-dir", command_link.parent, "--service-manager", "manual"], timeout=180)
     assert command_link.is_symlink() and command_link.resolve() == prefix / "bin/dcpctl"
     runtime = json_command(command_link, "status", "all", "--format=json")["watchdog"]
     assert runtime["phase"] == "running", runtime
+    for path, content in retained.items():
+        if path.name == "uninstall-preserved.txt":
+            assert path.read_bytes() == content, path
+    with sqlite3.connect(prefix / "data/db/plugin.db") as connection:
+        assert connection.execute("SELECT display_name FROM plugin WHERE plugin_id='site.retained'").fetchone() == ("现场保留身份",)
+    print("旧布局迁移验收通过：整套复装后运行就绪，静态身份、结果索引和各目录保留数据仍可用")
     records = [json.loads(path.read_text()) for path in (prefix / "run").glob("*.pid")]
     assert len(records) >= 3 and all(process_alive(record) for record in records), records
     purged = subprocess.run(["dcpctl", "uninstall", "--purge", "--format=json"], env=command_environment,
@@ -245,7 +262,7 @@ def run(args, temporary):
     check_platform_examples(package / "bin/dcp_platform", example_platform, temporary)
     assert {name for name in installed_paths if name.startswith("tools/") and name.endswith(".py")} == {
         "tools/component_manager.py", "tools/deployment_state.py", "tools/plugin_registry.py",
-        "tools/process_control.py", "tools/watchdog.py", "tools/resource_control.py"}
+        "tools/process_control.py", "tools/watchdog.py", "tools/resource_control.py", "tools/console_log.py"}
     assert "bin/dcp-watchdog" not in installed_paths
     assert {"tools/sqlite3", "lib/libsqlite3.so"} <= installed_paths
     assert not (package / "bin/sqlite3").exists()
@@ -316,7 +333,7 @@ def run(args, temporary):
         assert not any(process_alive(json.loads(path.read_text())) for path in (failed_prefix / "run").glob("*.pid"))
         print("真实默认端口冲突验收通过：非零退出、安装状态保留、受管进程全部退出")
         # 默认卸载后保留的静态库只维护身份；重装程序不需要登记其版本。
-        database = prefix / "db/plugin.db"
+        database = prefix / "data/db/plugin.db"
         database.parent.mkdir(parents=True)
         registration = packages["acoustic"]["registration"]
         assert set(registration) == {"plugin_id", "display_name", "adapter"}, registration
@@ -332,12 +349,12 @@ def run(args, temporary):
         execute(["bash", package / "install.sh", "--prefix", prefix.parent, "--command-dir", command_dir,
                  "--service-manager", "manual"], timeout=150)
         assert (prefix / "conf/example.platform.yaml").read_bytes() == example_platform.read_bytes()
-        for name in ("result", "data/cache", "plugins/acoustic/data/acoustic/cache"):
+        for name in ("data/results", "data/cache", "data/plugins/acoustic/acoustic/cache"):
             assert (prefix / name).is_dir(), name
-        assert (prefix / "log/watchdog.console.log").is_file()
-        assert (prefix / "log/platform.console.log").is_file()
-        assert (prefix / "log/plugin-acoustic.console.log").is_file()
-        assert (prefix / "plugins/acoustic/logs/acoustic.log").is_file()
+        assert (prefix / "logs/console/watchdog.console.log").is_file()
+        assert (prefix / "logs/console/platform.console.log").is_file()
+        assert (prefix / "logs/console/plugin-acoustic.console.log").is_file()
+        assert (prefix / "logs/plugins/acoustic/acoustic.log").is_file()
         with sqlite3.connect(database) as connection:
             assert connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("plugin",)]
             assert connection.execute("SELECT display_name FROM plugin WHERE plugin_id='dcp.acoustic'").fetchone() == (
@@ -370,7 +387,7 @@ def run(args, temporary):
         sqlite = prefix / "tools/sqlite3"
         clean_environment = {**os.environ, "LD_LIBRARY_PATH": ""}
         query = "PRAGMA user_version; SELECT plugin_id FROM plugin WHERE plugin_id = 'dcp.acoustic';"
-        assert execute([sqlite, "-readonly", prefix / "db/plugin.db", query],
+        assert execute([sqlite, "-readonly", prefix / "data/db/plugin.db", query],
                        env=clean_environment, cwd=temporary, timeout=5).splitlines() == ["12", "dcp.acoustic"]
         missing_database = temporary / "missing.db"
         failure = subprocess.run([sqlite, "-readonly", missing_database, ".tables"],
@@ -385,7 +402,7 @@ def run(args, temporary):
         assert not (prefix / "include/dcp").exists()
         consumer = prepare_consumer(prefix, temporary)
         default_result = check_acoustic_result(consumer, "http://127.0.0.1:8710", temporary, "default-acoustic")
-        snapshots = prefix / "plugins/acoustic/data/acoustic/input_snapshots"
+        snapshots = prefix / "data/plugins/acoustic/acoustic/input_snapshots"
         wait(lambda: snapshots.is_dir() and any(snapshots.iterdir()))
         # 有效候选在实际绑定时失败，必须恢复旧正文和旧运行代；取消的任务不重放。
         previous_config = config.read_bytes()
@@ -397,7 +414,7 @@ def run(args, temporary):
         assert failed_role.returncode != 0 and "已恢复原配置" in failed_role.stderr, failed_role
         assert config.read_bytes() == previous_config
         assert child_status(ctl, "platform")["phase"] == "ready"
-        assert check_acoustic_result(consumer, "http://127.0.0.1:8710", temporary, "recovered-acoustic") == default_result
+        assert_same_field(check_acoustic_result(consumer, "http://127.0.0.1:8710", temporary, "recovered-acoustic"), default_result)
         # 失败/恢复已消耗本代预算；仅显式 restart 重置，避免维护命令悄悄补充预算。
         execute([ctl, "restart", "all"], timeout=150)
         # 在线配置通过原生 YAML 候选生成器，并在实际退出后切换启动代次。
@@ -411,7 +428,7 @@ def run(args, temporary):
                                           "--config=" + str(acoustic_config)], cwd=prefix, timeout=10))
         assert description["plugin_id"] == "dcp.acoustic"
         assert description["platform_endpoint"] == f"127.0.0.1:{worker}"
-        assert check_acoustic_result(consumer, base, temporary, "configured-acoustic") == default_result
+        assert_same_field(check_acoustic_result(consumer, base, temporary, "configured-acoustic"), default_result)
         execute(["python3", ROOT / "test/scripts/test_standalone_e2e.py", "--build-dir", build,
                  "--platform-bin", prefix / "bin/dcp_platform", "--model-bin", prefix / "plugins/model/bin/dcp_plugin_model",
                  "--mode", "separated", "--workers", "2"], timeout=60)
@@ -457,11 +474,11 @@ def run(args, temporary):
         assert (prefix / "plugins/model/bin/dcp_plugin_model").exists()
         assert child_status(ctl, "model_node")["pid"] == model_pid
         check_model_result(base)
-        assert acoustic_config.exists() and (prefix / "db/plugin.db").exists()
+        assert acoustic_config.exists() and (prefix / "data/db/plugin.db").exists()
         assert json.loads(state_path.read_text())["removed_components"] == ["acoustic"]
         execute([ctl, "plugin", "install", "acoustic", "--source", package], timeout=90)
         assert child_status(ctl, "acoustic")["phase"] == "ready"
-        assert check_acoustic_result(consumer, base, temporary, "reinstalled-acoustic") == default_result
+        assert_same_field(check_acoustic_result(consumer, base, temporary, "reinstalled-acoustic"), default_result)
         execute([ctl, "plugin", "disable", "acoustic"], timeout=90)
         assert child_status(ctl, "acoustic")["phase"] == "stopped"
         execute([ctl, "plugin", "uninstall", "model"], timeout=90)

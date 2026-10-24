@@ -42,6 +42,7 @@ install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/plugin_registry.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/deployment_state.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/watchdog.py"
+    "${PROJECT_SOURCE_DIR}/scripts/deploy/console_log.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/process_control.py"
     DESTINATION tools COMPONENT platform)
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/dcpctl" DESTINATION bin COMPONENT platform)

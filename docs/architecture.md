@@ -12,12 +12,12 @@
 发布使用一个全量运行包。格式 4 根索引独占构建信息及完整文件摘要、权限、相对链接；格式 2 的
 platform/acoustic/model 清单仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
 安装器兼容旧格式 2/3 的全量包。框架正文位于 bin/lib/tools/conf/share，共用工具和运行依赖只保存一份，
-插件程序、配置、数据与 DCP 日志聚合于 plugins/<组件>，Model 包位于 plugins/model/models/。
+插件程序和配置位于 plugins/<组件>，运行数据归 data/plugins/<组件>，日志归 logs/plugins/<组件>；Model 包位于 plugins/model/models/。
 预置静态身份由 share/dcp/ 下的 Schema/catalog SQL 初始化，不交付目录 JSON 或 Model 实例模板。
-顶层 manifests 是全局组件安装归属索引，db/plugin.db 是共用静态身份库，继续由框架管理。
-最终结果固定位于根目录 result，Platform 临时载荷位于 data/cache，各插件缓存和输入快照归各自 data。
-stdout/stderr 由看门狗直接捕获到顶层 log/*.console.log；DCP 文件日志仍由各进程的 spdlog 写入和轮转，
-插件日志默认 plugins/<组件>/logs/<实例名>.log。logging.console 默认关闭，避免在两种日志中重复输出。
+顶层 manifests 是全局组件安装归属索引，data/db/plugin.db 是共用静态身份库，继续由框架管理。
+最终结果与留存索引位于 data/results，静态身份库位于 data/db，Platform 临时载荷位于 data/cache；插件缓存和输入快照位于 data/plugins/<组件>/<实例名>。
+stdout/stderr 由看门狗以不超过 64 KiB 的块捕获到 logs/console/*.console.log；单文件 50 MiB，另保留五份归档，慢磁盘通过管道背压限制缓存。DCP 文件日志仍由各进程的 spdlog 写入和轮转，
+插件日志默认 logs/plugins/<组件>/<实例名>.log。logging.console 默认关闭，避免在两种日志中重复输出。
 库集中在 lib 并保持相对 RPATH；实体库权限为 0755，保留真实版本文件与运行必需的 SONAME 相对软链接，
 正文只保存一份，不补开发链接使用的无版本别名。原生 tools/sqlite3 通过 `$ORIGIN/../lib` 的 DT_RPATH 复用唯一 SQLite 共享库。
 包内保留运行配置与初装、重装需要的 Schema/catalog，安装使用根 install.sh，启停和组件装卸使用 dcpctl。
@@ -209,17 +209,17 @@ Plugin::Execute(context.ForPlugin(...).Call(...)) --InvokeChildStream--> Platfor
 Platform/声学 YAML 保存部署地址、实例名、声学 max_running、角色、日志诊断开关和必填的 H/M。
 插件仅配置 endpoint 和 platform_endpoint：前者同时用于 RPC 监听与登记服务地址，后者指向本机 execution/combined。
 PluginProcessOptions 只维护唯一 endpoint，不再分离 listen/advertise；拒绝通配地址和动态端口，未增加同机接入校验。
-固定路径不开放 YAML/CLI 覆盖：Platform 使用 data/cache、result、data/platform_runtime_v14.db 和 logs/platform.log；
-插件静态身份库为 db/plugin.db，缓存及日志由 ConfigurePluginPaths 按组件和实例名派生，声学快照位于同实例数据目录。
-所有正式进程以安装根为工作目录。旧 YAML 路径字段不读取，Model 对应 CLI 参数移除，算法包选择 model_dir 保留。
+固定路径不开放 YAML/CLI 覆盖：Platform 使用 data/cache、data/results、data/platform_runtime_v14.db 和 logs/platform.log；
+插件静态身份库为 data/db/plugin.db，缓存及日志由 ConfigurePluginPaths 按组件和实例名派生，声学快照位于同实例数据目录。
+所有正式进程以安装根为工作目录。旧 YAML 路径字段明确拒绝，Model 对应 CLI 参数移除，算法包选择 model_dir 保留。
 Model 使用实例 YAML 作为唯一部署来源，包元数据和安装意图分别维护。Platform 和通用宿主的心跳、通信/执行/停止期限、
 扫描周期、RPC 线程和业务数量/长度上限继续由代码策略维护；H/M 必须显式提供，Model 在实例 YAML 中另声明 W。
 Options 保留进程装配与测试注入能力，不等于所有字段均开放部署覆盖。
 Model 包的操作、ABI、编码和发布容量属于外部算法合同，继续保留；原生 max_running 仅能按机器资源降低包并发。
 FastAcoustic 固定单操作，max_running 默认 8、允许 1–8，同时决定活动容量和共享池大小；业务请求不选择线程。
-日志滚动固定为每文件 50 MiB、5 份归档。
+DCP 日志和 console 捕获均固定为每文件 50 MiB、另保留 5 份归档。console 尾部读取完成后才结束子进程监督；捕获写盘失败终止该代并记录错误，避免永久堵塞输出管道。
 配置文件只写必要运行字段，加载器仅按路径读取这些值，未读取的键不影响静态策略。
-修改静态策略须修改所属代码并验证相关行为；升级旧模板时删除不再读取的策略项。完整字段见 reference.md。
+修改静态策略须修改所属代码并验证相关行为；升级旧模板时删除不再读取的策略项。未读取的配置键直接忽略，入口仅校验实际读取字段的必填、类型及业务范围。完整字段见 reference.md。
 
 ### 职责模块与实现层
 
@@ -688,7 +688,7 @@ DCP 已删除 environment 与其专用 NetCDF/HDF5 构建依赖；环境处理�
 每实例 max_running 默认 8、允许 1–8，共享求解池也使用相同线程数；Platform 不设节点总活动上限。
 每次请求的 interface/模型/结果/任务组独占。声线按最多 32 条的有界工作块、每轮最多池大小提交，
 轮次之间回到 FIFO 队尾；业务线程在池外等待，单任务可使用全池，多任务共用同一池。
-请求 NumThreads 和旧配置 solver_threads 兼容忽略，不再向业务用户暴露线程选择。
+请求 NumThreads 兼容忽略，旧配置 solver_threads 明确拒绝，不再向业务用户暴露线程选择。
 插件启动内存保底覆盖全部并发任务包络和通信空间，输入总额、排队及结果尾部另按同一预算准入。
 求解收集全部 future 并等待实际 callable 捕获释放；部分提交失败、异常和取消也先排空已交付任务。
 取消是请求状态，不能关闭共享池。ExecutionRuntime 统一管理原生执行线程和受控子调用等待。
@@ -940,3 +940,20 @@ HTTP 启动额度由尾部共享的 Ingress 持有，不在每次接纳时复制
 运维投影格式 14 仅在 operation_runtime 保存完整操作行，published/effective 容量分别命名；
 未报告的实际队列配置与禁用操作 IO 用 NULL 表示。新工具只读兼容 v10/v11/v12/v13/v14，旧 v10 的 max_running
 保持发布含义，实际并发未知。插件/操作读取共用一个只读事务；投影从不反向控制调度。
+
+
+固定运行目录升级：全量安装器先停止旧看门狗并确认受管进程退出，在生命周期锁内依次迁移
+`db/ -> data/db/`、`result/ -> data/results/`、`plugins/<组件>/data/ -> data/plugins/<组件>/`、
+`plugins/<组件>/logs/ -> logs/plugins/<组件>/`、`log/ -> logs/console/`。SQLite 主库及 sidecar 随整个目录一起移动。
+若新旧目录同时存在、目录为链接或迁移失败，不覆盖或合并内容；文件安装失败时逆序恢复已移动目录。
+既有 YAML 原文保留，旧固定路径、solver_threads 等已移除字段不再读取；地址采用 endpoint；
+Model 实例使用 YAML，不恢复旧任务。不通过手工仅替换二进制的方式跳过目录升级。
+
+### 执行与运维链路优化
+
+插件运行时共享持有一份不可变实例配置。首次执行与父任务恢复进入同一 FIFO 就绪队列，监控线程通过
+RuntimeActivity 非阻塞取得唯一计算额度，再开始执行或唤醒原线程恢复；生命周期记录数不再参与限流。
+首次排队仍有数量、输入和期限约束，恢复等待占原会话；逻辑超时、取消与停止不提前归还真实尾部资源。
+运维投影每秒重新核对实际快照；无变化仅刷新已提交快照的元数据，有变化仍完整事务写入。
+任何采样或写入失败释放比较基线并强制下次完整对账，不用保鲜时间掩盖目录变化或失败。
+看门狗正式启动不再额外创建 verify 进程，显式验证及导入验证保持；状态读取只在一次命令内复用发现和描述。

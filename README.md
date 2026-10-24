@@ -84,7 +84,7 @@ cgroup v2 委派目录；Platform 和声学实例分别读取自己的 YAML：
 安装包和安装树同时保留 `conf/example.platform.yaml` 与默认 `conf/platform.yaml`；
 通过 `dcpctl role set` 切换角色会自动更新同一份 `conf/platform.yaml`，不生成其他角色文件。
 
-声学实例由 YAML 指定监听、发布地址、`platform_endpoint` 和 `plugin.db`，接收已准备断面，
+声学实例由 YAML 指定统一 `endpoint` 和 `platform_endpoint`，身份库固定为 `data/db/plugin.db`，接收已准备断面，
 无需环境文件；常驻线程池随实例复用。Model 使用原生参数指定模型包、身份库和资源额度：
 
 ```bash
@@ -96,7 +96,7 @@ cgroup v2 委派目录；Platform 和声学实例分别读取自己的 YAML：
 运行配置保留实例 H/M（Model 另有工作额度 W）、部署地址、名称、路径和必要用户选择：Platform 的角色、Model 的开放操作和机器并发上限、
 声学求解线程、日志等级与终端输出。心跳、期限、RPC 线程、队列、输入/结果/缓存额度和日志滚动均由代码或模型包合同确定。
 调整静态策略应修改所属代码并验证对应行为；配置模板只写运行字段，旧模板删除不再读取的策略项。
-加载器忽略未读取的键，运行字段和固定策略见 [配置参考](docs/reference.md#3-配置)。
+加载器拒绝未知、已移除及重复的键，并在错误中给出完整字段路径，运行字段和固定策略见 [配置参考](docs/reference.md#3-配置)。
 
 ## 打包与安装
 

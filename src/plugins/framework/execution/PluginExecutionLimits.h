@@ -19,14 +19,6 @@ namespace dcp::plugin {
 class ExecutionExitLease;
 class RuntimeAdmissionLease;
 
-/** @brief 实例上限；maxRunning 为正，maxQueued 为 0 表示不排队。 */
-struct PluginExecutionLimits
-{
-    std::size_t maxRunning = 1;
-    std::size_t maxQueued = 64;
-    std::size_t maxQueuedSize = 64 * 1024 * 1024;  ///< 排队正文总容量上限，单位字节。
-};
-
 /** @brief 已接纳的完整操作与本地输入；机制直接使用单次固定额度，不再按名称回查目录。 */
 struct PluginExecutionTask
 {

@@ -60,15 +60,23 @@ protected:
     {
         m_descriptor = test::TestDescriptor();
         ExecutionRuntimeOptions options;
-        options.instanceId = GenerateUuidV4();
-        options.maxRunning = 1;
-        options.maxQueued = 1;
-        options.executionTimeout = 0ms;
+        dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+            configuration.instanceId = GenerateUuidV4();
+        });
+        dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+            configuration.execution.maxActiveExecutions = 1;
+        });
+        dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+            configuration.execution.maxQueuedTasks = 1;
+        });
+        dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
+            configuration.execution.executionTimeout = 0ms;
+        });
         auto executor = std::make_unique<GatedExecutor>();
         m_executor = executor.get();
         PluginRuntimeOptions runtime;
         runtime.configuration.execution = test_fixture::Configuration(m_descriptor);
-        runtime.configuration.instanceId = options.instanceId;
+        runtime.configuration.instanceId = options.configuration->instanceId;
         runtime.configuration.instanceName = "echo-test-1";
         runtime.configuration.execution.maxLiveSessions = 2;
         runtime.configuration.execution.maxQueuedTasks = 1;

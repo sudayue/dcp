@@ -37,8 +37,8 @@ protected:
         m_original =
             "platform:\n  role: combined\n  rpc_endpoint: 127.0.0.1:8720\n"
             "  resources:\n    memory_max_bytes: 2147483648\n    managed_memory_bytes: 1073741824\n"
-            "  http_port: 8710\n  results:\n    directory: /var/lib/dcp/results\n"
-            "logging:\n  level: warn\ncustom: {value: retained}\n";
+            "  http_port: 8710\n"
+            "logging:\n  level: warn\n";
         Write(m_original);
     }
     void TearDown() override { std::filesystem::remove(m_path); }
@@ -87,6 +87,21 @@ TEST_F(PlatformConfigCommandTest, DescribeAndCheckUseOfficialValidationWithoutCh
     EXPECT_THROW(Run({"--describe_config"}), std::invalid_argument);
 }
 
+TEST_F(PlatformConfigCommandTest, UnknownFieldsAllowCandidateWithoutChangingSource)
+{
+    for (const auto* extra : {"custom: {value: retained}\n", "logging: {leve: DEBUG}\n"}) {
+        const auto original = m_original + extra;
+        Write(original);
+        auto command = Parse({"--configure_role=combined"});
+        command.configPath = m_path;
+        std::ostringstream output;
+        EXPECT_TRUE(RunPlatformConfigCommand(command, output));
+        const auto candidate = YAML::Load(output.str());
+        EXPECT_EQ(candidate["platform"]["role"].as<std::string>(), "combined");
+        EXPECT_EQ(Read(), original);
+    }
+}
+
 TEST_F(PlatformConfigCommandTest, ConfigureRoleReturnsValidatedCompleteCandidate)
 {
     for (const auto* role : {"combined", "control", "execution"}) {
@@ -98,11 +113,9 @@ TEST_F(PlatformConfigCommandTest, ConfigureRoleReturnsValidatedCompleteCandidate
         EXPECT_EQ(options.rpcEndpoint, "127.0.0.1:9920");
         EXPECT_EQ(options.controlEndpoint, "127.0.0.1:9921");
         EXPECT_EQ(options.httpPort, 9910);
-        EXPECT_EQ(options.results.directory, "result");
-        EXPECT_EQ(candidate["platform"]["results"]["directory"].as<std::string>(), "/var/lib/dcp/results");
+        EXPECT_EQ(options.results.directory, "data/results");
         EXPECT_EQ(candidate["platform"]["role"].as<std::string>(), role);
         EXPECT_EQ(candidate["logging"]["level"].as<std::string>(), "warn");
-        EXPECT_EQ(candidate["custom"]["value"].as<std::string>(), "retained");
         EXPECT_EQ(Read(), m_original);
     }
 }

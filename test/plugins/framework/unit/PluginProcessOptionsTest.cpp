@@ -62,8 +62,8 @@ TEST_F(PluginProcessOptionsTest, FixedPathsIgnoreOldYamlFields)
 {
     auto options = Read("payload_directory: null\nplugin_db: []\nlog_file: {}\nsnapshot_directory: ''\n");
     ConfigurePluginPaths(options, "acoustic");
-    EXPECT_EQ(options.payloadDirectory, "plugins/acoustic/data/node01/cache");
-    EXPECT_EQ(options.logFile, "plugins/acoustic/logs/node01.log");
+    EXPECT_EQ(options.payloadDirectory, "data/plugins/acoustic/node01/cache");
+    EXPECT_EQ(options.logFile, "logs/plugins/acoustic/node01.log");
     EXPECT_EQ(options.maxPayloadCacheSize, 1024U * 1024 * 1024);
 }
 
@@ -77,12 +77,12 @@ TEST_F(PluginProcessOptionsTest, ComponentAndInstanceDetermineIsolatedPaths)
     EXPECT_NE(first.payloadDirectory, second.payloadDirectory);
     EXPECT_NE(first.logFile, second.logFile);
     ConfigurePluginPaths(first, "model");
-    EXPECT_EQ(first.payloadDirectory, "plugins/model/data/node01/cache");
-    EXPECT_EQ(first.logFile, "plugins/model/logs/node01.log");
+    EXPECT_EQ(first.payloadDirectory, "data/plugins/model/node01/cache");
+    EXPECT_EQ(first.logFile, "logs/plugins/model/node01.log");
     first.instanceName.clear();
     ConfigurePluginPaths(first, "model");
-    EXPECT_EQ(first.payloadDirectory, "plugins/model/data/model/cache");
-    EXPECT_EQ(first.logFile, "plugins/model/logs/model.log");
+    EXPECT_EQ(first.payloadDirectory, "data/plugins/model/model/cache");
+    EXPECT_EQ(first.logFile, "logs/plugins/model/model.log");
     EXPECT_TRUE(first.instanceName.empty());
 }
 

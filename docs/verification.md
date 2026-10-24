@@ -5116,3 +5116,147 @@ Model 删除 plugin_db、payload_directory、log_file 原生 flags，model_dir �
 本轮未修改线程同步或算法，没有运行 Sanitizer、ARM 或真实容器运行验收；容器入口只验证脚本接线。
 既有 ModelProcessTest HTTP 辅助函数的 optional 静态阻断仍按前述 P2 记录，不声称测试 TU 全量 tidy 通过。
 未提交、部署或发布，原先已解压目录不会因归档更新自动替换。
+
+
+## 2026-10-24：剩余运维、配置与验收问题整改
+
+本轮保留原有未提交修改，继续采用 1 control/combined + N execution；插件归属由本机部署配置约定，
+不增加同机接入限制，不改变 RPC/HTTP/数据库格式、算法或计算并发合同。
+所有本轮日志位于 `build/verification/residual-cleanup/`。
+
+完成行为：
+
+- 运行数据统一为 `data/db/plugin.db`、`data/results/`、`data/cache/` 及 `data/plugins/<组件>/<实例名>/`；
+  DCP 日志为 `logs/platform.log`、`logs/plugins/<组件>/<实例名>.log`，console 为 `logs/console/`。
+  完整安装先停止旧代，再在生命周期锁内整目录迁移；SQLite 主库和 sidecar 一起移动。
+  新旧位置冲突、活动进程、链接和部分迁移失败均保留数据并拒绝；文件安装异常逆序归还。
+- console 按不超过 64 KiB 的字节块捕获，单文件 50 MiB、另保留五份归档，不依赖换行。
+  磁盘失败终止所属进程组并继续有界排空 PIPE；创建取消同样排空未交付的管道，避免 wait() 堵塞。
+  监督器等待输出实际尾部后才释放组身份；manual/systemd 共用进程内轮转，systemd 的早期错误交给 journal。
+- Platform、声学、Model 正式入口校验完整字段路径，未知、重复、已移除字段及错误映射结构明确失败。
+  旧配置不再静默失效，安装器保留原文，不猜测改写；升级前须按示例更新。
+- ModelProcessTest 的 CheckHttpAbi 对缺失 optional 显式返回，随后仅借用已确认响应，静态阻断消除。
+- 原核 AddToField/AtomicAddCpx 以单精度原子加法累加，线程交错改变浮点次序。
+  既有失败现场两份 BTL1 头完全相同，15 个值中 2 个有差异，最大 `7.62939453125e-6 dB`；
+  用最终共用比较器重放通过，见 `numerical-evidence.json`。
+  安装恢复与已有 HTTP/原核对照共用 `1e-3 dB` 绝对差边界，仍严格检查标识、维度、完整长度、有限值，
+  新增截断、多余字节、错标识/维度、NaN 和超差负例；不改算法或宣称逐字节复现。
+
+实际命令和结果：
+
+| 命令/范围 | 结果与日志 |
+|---|---|
+| `DCP_OFFLINE=1 DCP_BUILD_JOBS=2 ./scripts/build.sh release` | 正式三程序构建通过，build.log；后续测试入口自动重编消费者，tests-recheck.log |
+| 独立网络及真实委派 cgroup 中，`python3 scripts/run_tests.py release --suite infra --suite platform --suite plugin_framework --suite model --suite scripts --suite fast_acoustic --suite http-e2e --output-on-failure` | 首轮 115 项，104 通过、11 失败；tests-first.log。保留全部失败，未将该轮写成全绿 |
+| 同入口 `--regex '^(dcp_scripts_(component_packages|watchdog)_test|dcp_platform_(application_(test|config_test|config_command_test)|job_result_store_test|multi_node_e2e_test|combined_e2e_test|combined_remote_e2e_test)|dcp_http_e2e_test|dcp_fast_acoustic_http_(combined|control_execution|multi_node)_test)$'` | 12/13，失败仅为安装夹具旧日志位置断言；tests-recheck.log。含结果存储真实目录搬迁后身份/正文/原到期时间恢复 |
+| 同入口 `--regex '^dcp_scripts_(offline_bootstrap|package_install|component_packages)_test$'` | 2/3；离线自举 67.30 秒、安装脚本 116.40 秒通过。最后一项因卸载夹具同时造出新旧目录而按预期触发冲突；tests-delivery.log |
+| 同入口 `--regex '^dcp_scripts_(component_packages|watchdog)_test$'` | 最终 2/2，监督器 28.93 秒，真实打包安装 147.67 秒；package-final.log。含将离线旧布局整目录迁回后的实际启动、身份/结果索引/保留数据、卸载重装及 purge |
+| `python3 test/scripts/test_watchdog.py`，及 console 磁盘失败/组身份保留/创建取消专项 | 完整集合 53/53，专项 3/3；watchdog-tail-final.log、console-failures-final.log，官方入口最后再次通过 |
+| `python3 test/scripts/test_package_install.py` | 113/113，104.24 秒；install-direct.log。迁移冲突/链接/活动进程/部分失败回滚和 BTL1 负例均包含其中 |
+| `python3 scripts/verify.py format`，显式选择本轮 15 个手写 C++；修改 Python AST、git diff --check | 15 C++ / 13 Python 通过；quality-final.log，选择见 quality-selection.json |
+| `python3 scripts/verify.py tidy --mode release src/infra/config/YamlReader.cpp src/platform/application/PlatformConfig.cpp src/plugins/FastAcoustic/FastAcousticMain.cpp src/plugins/model/ModelMain.cpp test/plugins/model/integration/ModelProcessTest.cpp` | 五个 TU 通过，保留提示级命名/复杂度等诊断，无新增抑制；tidy.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` | 生产禁链、核心源码、实际头依赖、测试链接和动态库通过；dependencies.log |
+| 提供三个部署路径环境变量后，`docker compose -f docker/docker-compose.platform.yml config --quiet` | 配置接线通过；compose.log。只检查配置，未启动容器 |
+
+按测试名归并上述各轮最终结果为 **115/115**（summary.json）；这是分批最终通过，不是一次全量全绿。
+首轮失败分别由旧路径/旧的静默忽略断言、遗漏新增工具清单及脚本测试时限触发；配置根类型原有异常类型已保留。
+两个脚本集合实测接近或超过旧时限：自举直接运行 65.36 秒，安装直接运行先后 117.43/104.24 秒，
+隔离 CTest 中出现 60/120 秒超时。仅将对应测试时限设为 120/180 秒，不改变任何生产期限或移除断言。
+真实卸载夹具先按新布局保留数据，再在旧代退出后模拟旧布局，复装实际验证迁移；目录冲突拒绝规则保留。
+
+最终交付 `build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz` 与摘要已生成，SHA-256：
+`6cbfb7c6d82cb0c07a4a2e60830e34274c59f61ae92d1edfb8b51e6d18c5acfc`。
+归档含新 console_log.py，四个部署实现与最终源码逐字节核对一致。
+
+未提交、部署宿主 /opt/dcp 或发布；旧解压目录不会自动更新。本轮未运行 Sanitizer、ARM、真实容器运行，
+也没有十几台机器的实网容量证据；这些属于目标环境验收，不能以本机多节点回归代替。
+
+
+## 2026-10-24：执行与运维链路优化
+
+本轮以 `build/verification/execution-ops-optimization/baseline*` 保存开始时的工作区与未跟踪文件。
+原有日志轮转、固定目录、安装迁移等改动继续保留，不计为本轮新实现；本节仅使用本轮执行结果。
+用户追加选择已落实：移除 YAML 字段白名单，未知键直接忽略；支持字段仍校验必填、类型和业务范围。
+本节取代上一章节中“未知或旧 YAML 字段拒绝”的配置策略，旧验证记录仍保留其当时含义。
+
+### 最终实现及行为证据
+
+- watchdog 正式启动不再创建自动 verify 进程及其临时资源组；显式 verify、导入验证、资源描述、正式
+  cgroup、初始化与登记确认保留。新增用例断言启动不调用 verifier，初始化失败仍回收并保留原生 console 诊断。
+- 一次 status all 只发现一次实例、读取一次 manifest，三个插件最多描述四个配置；Platform 描述同时供
+  路径和状态使用。成功与失败均在命令内复用，下次命令重新读取，单实例错误不阻断其余展示。
+- PluginRuntime 与 ExecutionRuntime 共享同一份不可变 PluginInstanceConfiguration，子调用使用其中预算的
+  aliasing shared_ptr；不再逐字段搬运配置。新增非协作任务回归证明外层对象退出后配置仍覆盖真实线程尾部。
+- 首次执行和父任务恢复进入同一 FIFO ready 队列，由监控线程通过 RuntimeActivity::TryAcquire 授予额度。
+  生命周期记录不再决定计算容量；排队不创建业务等待线程，恢复继续使用原线程及原会话额度。
+  顺序回归覆盖新任务先入队和恢复先入队；正式双插件闸门仍证明各 8、合计 16，第九任务受原本地队列约束。
+  取消、超时、异常、阻塞回调、捕获析构与清理通道保持真实退出合同；新增排队捕获析构重入快照回归。
+- 投影继续每秒重新采样。内容相同时仅事务刷新元数据；触发器证明插件表不重写，内容变化仍完整事务对账。
+  比较归入 NodeSnapshot 与 RuntimeSnapshot 的 operator==，覆盖实际广告而非共享存储地址；空共享视图按空集合比较。
+  本机序号不变但广告变化仍提交；采样失败不保鲜，失败与重建释放比较基线，下一轮恢复完整对账。
+- 回归定位并修复启动取消竞态：未交付进程可能尚未进入资源组，取消时同时回收已取得的进程句柄与所属组，
+  再排空 PIPE。新增确定性用例模拟尚未入组；不依赖延长超时或手动终止进程使最终用例通过。
+
+### 实际命令与结果
+
+以下日志相对 `build/verification/execution-ops-optimization/`；均在最后相关源码修改后重新构建。
+
+1. `DCP_OFFLINE=1 DCP_BUILD_JOBS=2 ./scripts/build.sh release` 成功，最终增量无待构建目标
+   （`build-acceptance.log`）；阶段构建另见 `build-config.log`、`build-fifo.log`。
+2. 正式隔离入口为 `bash build/verification/rpc-simplification/run-regression.sh`，内部使用 systemd 用户
+   委派、独立网络与 loopback，清空 capabilities，EUID 保持 1000；没有启动宿主 /opt/dcp 服务。
+   最终参数如下，115/115 通过，CTest 总耗时 377.60 秒（`acceptance-final.log`）：
+
+   ```bash
+   bash build/verification/rpc-simplification/run-regression.sh \
+     --suite platform --suite plugin_framework --suite model --suite scripts \
+     --suite fast_acoustic --suite http-e2e --suite infra \
+     -- --parallel 1 --no-tests=error
+   ```
+
+   其中临时组件安装 109.87 秒、看门狗 54 用例所在目标 18.93 秒；声学 HTTP combined、
+   control/execution、multi-node 分别 16.21、12.55、12.74 秒。单独 `python3 test/scripts/test_watchdog.py -v`
+   54/54，18.977 秒（`watchdog-cancellation-fixed.log`）。
+3. ASan/UBSan：`cmake --build build/local-admission-asan --parallel 2 --target` 构建
+   dcp_plugin_execution_runtime_test、dcp_plugin_child_calls_test、dcp_plugin_unified_execution_test、
+   dcp_plugin_host_lifecycle_test、dcp_platform_projection_runtime_db_test，随后：
+
+   ```bash
+   ASAN_OPTIONS=detect_leaks=1 \
+   LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp \
+   ctest --test-dir build/local-admission-asan --output-on-failure --parallel 1 \
+     -R '^dcp_(plugin_(execution_runtime|child_calls|unified_execution|host_lifecycle)|platform_projection_runtime_db)_test$'
+   ```
+
+   5/5 通过，5.55 秒（`asan-acceptance-build.log`、`asan-acceptance-tests.log`）。保持泄漏检查，
+   仅沿用既有 brpc Server::StartInternal 抑制，没有新增抑制。
+4. TSan：重编 build/acoustic-tsan 中 execution_runtime、child_calls、unified_execution 三个测试目标后，
+   `ctest --test-dir build/acoustic-tsan --output-on-failure --parallel 1 -R '^dcp_plugin_(execution_runtime|child_calls)_test$'`
+   2/2 通过，5.72 秒（`tsan-acceptance-build.log`、`tsan-acceptance-tests.log`）；
+   `build/acoustic-tsan/test/plugins/framework/dcp_plugin_unified_execution_test --gtest_filter='UnifiedExecutionFaultTest.*'`
+   1/1 通过，覆盖停止期间恢复等待与有界清理（`tsan-unified-fault.log`），无 DCP 竞争抑制。
+5. LLVM 18：最终 10 个生产 TU 静态分析返回 0（`tidy-acceptance.log`）。命令使用
+   `clang-tidy-18 -p build/release --extra-arg=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 --extra-arg=-Wno-unknown-warning-option`，
+   分析 YamlReader、PlatformConfig、FastAcousticMain、ModelMain、NodeProjection、RuntimeDb、
+   ExecutionRuntime、RuntimeActivity、PluginRuntime、ChildCallSession；保留既有提示级告警。
+   显式 GCC 路径用于匹配 GCC 15 标准库；兼容参数仅处理 Clang 不认识的 GCC 告警选项，未关闭项目 Werror。
+6. `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` 通过生产禁链、源码、实际头依赖、
+   测试链接及动态库检查（`dependencies-final.log`）。`clang-format-18 --dry-run --Werror` 覆盖当前修改的
+   31 个手写 C++ 文件，12 个修改 Python 文件 AST 与 `git diff --check` 通过（`format-and-syntax.log`）。
+
+### 失败、修复与验证边界
+
+- 初轮配置收口遗漏独立机制、Model 与声学测试旧字段及辅助 include，编译失败后同步消费者重编；
+  新 FIFO 用例最初缺父绑定，补齐真实子调用绑定。尾部新用例的 shared promise 调用错误已修复并重编。
+- 早期状态发现遗漏自定义组件、描述 timeout 被扩大，均已恢复正确组件发现与原来的 5/10 秒边界。
+- 中间完整回归出现 watchdog 90 秒超时，随后定位为上述创建取消早于入组的真实竞态；最终没有扩大测试时限。
+- 配置策略调整期间，Platform 候选、集成和声学安装夹具仍断言旧白名单；已同步忽略语义。
+  声学 enabled_operations 属于被读取的公共能力字段，其操作覆盖拒绝继续保留，未按未知字段绕过业务规则。
+- 首次 TSan 使用未重编的门禁对象时异常通知用例中断，最终完整重编后的本地专项通过。
+  早期扩大到完整 unified_execution 时出现跨 brpc/bthread 的竞争报告；Conan brpc 未插桩，不能据此可靠判定，
+  未把报告当作通过或添加宽泛抑制。投影全套还遇到 TSan 不支持多线程 fork 后创建线程，相关日志保留于
+  `tsan-tests.log`。最终 TSan 结论限定于本地原生线程调度、子调用和无 RPC 的停止恢复专项，
+  不声明完整 brpc 链路或投影跨进程全套经过 TSan 验证。
+- 线程创建失败的归还路径已静态核对；本轮未使用系统线程耗尽注入 pthread_create 失败。
+  真实跨机规模、ARM、宿主部署与全依赖重新插桩均未执行。RPC/HTTP/BTL1/Model ABI/数据库格式保持；
+  本轮没有提交、部署或发布。

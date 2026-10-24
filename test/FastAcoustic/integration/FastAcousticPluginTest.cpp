@@ -253,12 +253,20 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPoolAndIndependentMemo
         }
     };
     plugin::ExecutionRuntimeOptions options;
-    options.maxRunning = 8;
-    options.allowedThreads = 8;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
+        frozen.execution.maxActiveExecutions = 8;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) { frozen.execution.allowedThreads = 8; });
     options.admission = std::make_shared<plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
-    options.memoryBudget = budget;
-    options.workingMemoryBytes = 256 * 1024 * 1024;
-    options.workingMemoryIncludesInputAndResult = true;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
+        frozen.execution.memoryBudget = budget;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
+        frozen.execution.workingMemoryBytes = 256 * 1024 * 1024;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
+        frozen.execution.workingMemoryIncludesInputAndResult = true;
+    });
     std::array<std::promise<plugin::ExecutorOutcome>, 8> completed;
     plugin::ExecutionRuntime runtime(std::make_unique<ConcurrentProbe>(concrete, enter), options);
     std::vector<std::future<plugin::ExecutorOutcome>> results;
@@ -335,10 +343,16 @@ TEST_F(FastAcousticPluginTest, ReleasesSolverReservationBeforeHandingTheEncodedR
     auto* observer = probe.get();
     plugin::ExecutionRuntimeOptions options;
     options.admission = std::make_shared<plugin::RuntimeAdmission>(2, 64 * 1024 * 1024);
-    options.memoryBudget = budget;
-    options.workingMemoryBytes = configuration.workingMemoryBytes;
-    options.workingMemoryIncludesInputAndResult = true;
-    options.allowedThreads = 2;
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
+        frozen.execution.memoryBudget = budget;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
+        frozen.execution.workingMemoryBytes = configuration.workingMemoryBytes;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
+        frozen.execution.workingMemoryIncludesInputAndResult = true;
+    });
+    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) { frozen.execution.allowedThreads = 2; });
     plugin::ExecutionRuntime runtime(std::move(probe), options);
     plugin::PluginExecutionBudget execution;
     execution.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);

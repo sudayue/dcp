@@ -149,7 +149,7 @@ def inside(args):
         state = wait_until(ready)
         assert execute(["systemctl", "is-enabled", UNIT]).stdout.strip() == "enabled"
         assert state["Type"] == "notify" and state["KillMode"] == "mixed" and state["User"] == "root"
-        assert "DCP 看门狗" in (prefix / "log/watchdog.console.log").read_text()
+        assert "DCP 看门狗" in (prefix / "logs/console/watchdog.console.log").read_text()
         assert (prefix / "log/platform.console.log").is_file()
         assert (prefix / "log/plugin-acoustic.console.log").is_file()
         assert state["Restart"] == "on-failure" and state["StartLimitBurst"] == "3"
@@ -277,7 +277,7 @@ def inside(args):
         command_link = Path("/usr/local/bin/dcpctl")
         assert command_link.is_symlink() and command_link.resolve() == control
         preserved = {path: path.read_bytes() for path in (prefix / "conf/platform.yaml",
-                     prefix / "plugins/acoustic/conf/acoustic.yaml", prefix / "db/plugin.db")}
+                     prefix / "plugins/acoustic/conf/acoustic.yaml", prefix / "data/db/plugin.db")}
         uninstalled = execute(["dcpctl", "uninstall"], timeout=180, cwd="/")
         Path("/evidence/uninstall.log").write_text(uninstalled.stdout)
         assert gone(old) and not cgroup_processes(installed["ControlGroup"]), old

@@ -31,8 +31,8 @@ class ModelCliTest(unittest.TestCase):
         self.package = self.root / "model"
         (self.package / "lib").mkdir(parents=True)
         shutil.copy2(ARGS.test_algorithm, self.package / "lib/libtest_algo.so")
-        self.database = self.root / "db/plugin.db"
-        self.database.parent.mkdir()
+        self.database = self.root / "data/db/plugin.db"
+        self.database.parent.mkdir(parents=True)
         self.metadata = {
             "name": "外部测试模型", "model_version": "V1.5", "version": "V1.1", "function_type": "TEST",
             "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": "SolveTestStringRef",
@@ -98,7 +98,7 @@ class ModelCliTest(unittest.TestCase):
         for field in (*kModelLimits, "instance_name", "endpoint"):
             self.assertNotIn(field, descriptor)
         self.assertEqual((self.package / "model_info.json").read_bytes(), before)
-        self.assertFalse((self.root / "plugins/model/logs").exists())
+        self.assertFalse((self.root / "logs/plugins/model").exists())
 
     def test_describe_validates_startup_profile_and_effective_capacity_without_loading_library(self):
         self.metadata["max_concurrency"] = 3
@@ -114,12 +114,12 @@ class ModelCliTest(unittest.TestCase):
         self.assertEqual(description["endpoint"], "127.0.0.1:8740")
         self.assertNotIn("listen_endpoint", description)
         self.assertNotIn("advertise_endpoint", description)
-        self.assertEqual(description["log_file"], "plugins/model/logs/described.log")
+        self.assertEqual(description["log_file"], "logs/plugins/model/described.log")
         self.assertEqual(description["limits"]["max_running"], 2)
         for field, value in kModelLimits.items():
             self.assertEqual(description[field], value)
         self.assertEqual(self.database.read_bytes(), before)
-        self.assertFalse((self.root / "plugins/model/logs").exists())
+        self.assertFalse((self.root / "logs/plugins/model").exists())
 
     def test_reads_handwritten_yaml_and_requires_configured_model_directory(self):
         config = self.root / "handwritten.yaml"
@@ -146,13 +146,21 @@ class ModelCliTest(unittest.TestCase):
                 result = self.run_model("--describe_config", **{key: int(value)})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(result.stdout)
-                self.assertFalse((self.root / "plugins/model/logs").exists())
+                self.assertFalse((self.root / "logs/plugins/model").exists())
         config = self.root / "missing-profile.yaml"
         config.write_text(json.dumps({"model_dir": str(self.package)}))
         result = subprocess.run([ARGS.model, f"--config={config}", "--describe_config"], cwd=self.root, capture_output=True, text=True,
                                 timeout=5, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("memory_max_bytes", result.stderr)
+
+    def test_unknown_and_retired_yaml_keys_do_not_affect_supported_configuration(self):
+        for mode in ("--inspect", "--verify", "--describe_config"):
+            for extra in ({"endpont": "bad"}, {"logging": {"leve": "DEBUG"}}, {"plugin_db": "old.db"}):
+                with self.subTest(mode=mode, extra=extra):
+                    result = self.run_model(mode, **extra)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIsInstance(json.loads(result.stdout), dict)
 
     def test_retired_model_directory_and_manual_identity_flags_are_rejected(self):
         before = self.database.read_bytes()
@@ -172,7 +180,7 @@ class ModelCliTest(unittest.TestCase):
                 result = self.run_model("--inspect")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("function_type", result.stderr)
-                self.assertFalse((self.root / "plugins/model/logs").exists())
+                self.assertFalse((self.root / "logs/plugins/model").exists())
 
     def test_inspect_and_bounded_verify_need_no_endpoint_options(self):
         before = self.database.read_bytes()
@@ -195,7 +203,7 @@ class ModelCliTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["adapter"], "model")
                 self.assertNotIn("valid", json.loads(result.stdout))
-        self.assertFalse((self.root / "plugins/model/logs").exists())
+        self.assertFalse((self.root / "logs/plugins/model").exists())
 
     def test_verify_rejects_missing_explicit_memory_profile(self):
         config = self.root / "missing-profile.yaml"
@@ -276,7 +284,7 @@ class ModelCliTest(unittest.TestCase):
         result = self.run_model(endpoint="127.0.0.1:1", max_running=2)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("maxRunning 实例容量覆盖 2 不得超过发布声明 1",
-                      result.stderr + (self.root / "plugins/model/logs/model.log").read_text())
+                      result.stderr + (self.root / "logs/plugins/model/model.log").read_text())
 
     def test_native_machine_budget_rejects_invalid_values_before_log_resources(self):
         for value, field in ((-2, "max_running"), (0, "max_running"), (2147483648, "maxRunning")):
@@ -284,7 +292,7 @@ class ModelCliTest(unittest.TestCase):
                 result = self.run_model(endpoint="127.0.0.1:1", max_running=value)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(field, result.stderr)
-                self.assertFalse((self.root / "plugins/model/logs").exists())
+                self.assertFalse((self.root / "logs/plugins/model").exists())
 
     def test_metadata_embedded_nul_rejected_without_loading_prefix_path_or_symbol(self):
         for key, value in [("name", "模型\0别名"), ("model_version", "V1.5\0别名"),

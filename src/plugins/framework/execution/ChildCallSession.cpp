@@ -644,13 +644,14 @@ struct ChildCallSession::Impl
         }
         const auto window = options.maxInFlight;
         const auto policy = options.failurePolicy;
-        if (invocations.size() > owner->options->maxBatchCalls || window > owner->options->maxCallWindow) {
+        if (invocations.size() > owner->options->maxBatchCalls ||
+            window > owner->options->configuration->maxCallWindow) {
             throw std::invalid_argument("Call 集合数量或窗口超出会话限制");
         }
         std::size_t inputSize = 0;
         std::size_t inputCapacity = 0;
         for (const auto& invocation : invocations) {
-            if (invocation.inputData.size() > owner->options->maxCallInputSize - inputSize) {
+            if (invocation.inputData.size() > owner->options->configuration->maxCallInputBytes - inputSize) {
                 throw std::invalid_argument("Call 集合持有的输入超过单次调用限制");
             }
             inputSize += invocation.inputData.size();
@@ -665,11 +666,11 @@ struct ChildCallSession::Impl
                             : std::make_shared<ChildCallState::InputReservation>(owner, executionLease),
             std::move(invocations)
         };
-        auto inputMemory = !alreadyReserved && owner->options->memoryBudget
-                               ? owner->options->memoryBudget->TryAcquire(inputCapacity)
+        auto inputMemory = !alreadyReserved && owner->options->configuration->memoryBudget
+                               ? owner->options->configuration->memoryBudget->TryAcquire(inputCapacity)
                                : std::optional<memory::MemoryLease>{};
         if (!alreadyReserved &&
-            ((owner->options->memoryBudget && !inputMemory) ||
+            ((owner->options->configuration->memoryBudget && !inputMemory) ||
              !inputs.reservation->Extend(inputSize, inputMemory ? std::move(*inputMemory) : memory::MemoryLease{}))) {
             if (StopRequested()) {
                 Terminate();
@@ -690,7 +691,9 @@ struct ChildCallSession::Impl
             return rejected;
         }
         auto& calls = inputs.invocations;
-        CallBatch batch(calls.size(), owner->options->maxBatchResultSize, retention, owner->options->memoryBudget);
+        CallBatch batch(
+            calls.size(), owner->options->maxBatchResultSize, retention, owner->options->configuration->memoryBudget
+        );
         const auto completionState = batch.CompletionState();
         bool stopPending = false;
         try {
@@ -740,7 +743,7 @@ struct ChildCallSession::Impl
                         child.request.deadline = callDeadline;
                         TaskPayloadReceiverFactory receive =
                             [completionState, index, receiveCapacity, files = owner->options->files,
-                             memoryBudget = owner->options->memoryBudget,
+                             memoryBudget = owner->options->configuration->memoryBudget,
                              residence = retention == CallBatch::Retention::kConsumedSummary
                                              ? payload::PayloadResidence::kHot
                                              : payload::PayloadResidence::kCold](
@@ -855,7 +858,8 @@ struct ChildCallSession::Impl
         PluginExecutionContext::CallObserver consume
     )
     {
-        if (count > owner->options->maxBatchCalls || options.maxInFlight > owner->options->maxCallWindow) {
+        if (count > owner->options->maxBatchCalls ||
+            options.maxInFlight > owner->options->configuration->maxCallWindow) {
             throw std::invalid_argument("惰性Call数量或窗口超出会话限制");
         }
         std::vector<CallItemSummary> results;
@@ -877,13 +881,13 @@ struct ChildCallSession::Impl
                 if (StopRequested()) {
                     Terminate();
                 }
-                auto preparedMemory = owner->options->memoryBudget
-                                          ? owner->options->memoryBudget->TryAcquire(
-                                                owner->options->maxCallInputSize - reservation->size + 1
+                auto preparedMemory = owner->options->configuration->memoryBudget
+                                          ? owner->options->configuration->memoryBudget->TryAcquire(
+                                                owner->options->configuration->maxCallInputBytes - reservation->size + 1
                                             )
                                           : std::optional<memory::MemoryLease>{};
                 auto prepared = [&]() -> CallResult<WorkflowCall> {
-                    if (owner->options->memoryBudget && !preparedMemory) {
+                    if (owner->options->configuration->memoryBudget && !preparedMemory) {
                         return CallFailure{ExecutionCode::kUnavailable, "准备子输入前进程预算不足", {}};
                     }
                     try {
@@ -896,7 +900,7 @@ struct ChildCallSession::Impl
                 }();
                 if (auto* input = std::get_if<WorkflowCall>(&prepared)) {
                     const auto bytes = input->inputData.size();
-                    if (bytes > owner->options->maxCallInputSize - reservation->size ||
+                    if (bytes > owner->options->configuration->maxCallInputBytes - reservation->size ||
                         (preparedMemory && !preparedMemory->Resize(input->inputData.capacity() + 1)) ||
                         !reservation->Extend(
                             bytes, preparedMemory ? std::move(*preparedMemory) : memory::MemoryLease{}

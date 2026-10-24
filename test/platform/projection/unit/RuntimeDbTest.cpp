@@ -5,12 +5,14 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <poll.h>
 #include <set>
@@ -30,6 +32,7 @@
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeDirectory.h"
+#include "projection/NodeProjection.h"
 #include "projection/RuntimeDb.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -939,6 +942,109 @@ TEST_F(RuntimeDbTest, LocalAndClusterScopesShareOneAtomicFreshSnapshot)
     EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE scope='cluster'"));
     ASSERT_TRUE(db.ReconcileNodes({local}, local));
     EXPECT_EQ(3, reader.Int64("SELECT snapshot_sequence FROM runtime_meta"));
+}
+
+TEST_F(RuntimeDbTest, RefreshOnlyTouchesMetadataAndRequiresCommittedSnapshot)
+{
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    EXPECT_FALSE(db.RefreshSnapshot());
+    ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker", 1, {MakePlugin(1)}, true)}));
+    sqlite3* raw = nullptr;
+    ASSERT_EQ(sqlite3_open(m_dbPath.c_str(), &raw), SQLITE_OK);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(raw, &sqlite3_close);
+    ASSERT_EQ(
+        sqlite3_exec(
+            writer.get(),
+            "CREATE TRIGGER reject_rewrite BEFORE DELETE ON plugin_runtime BEGIN SELECT RAISE(ABORT,'不应重写'); END;",
+            nullptr, nullptr, nullptr
+        ),
+        SQLITE_OK
+    );
+    ASSERT_TRUE(db.SetReady(true));
+    ASSERT_TRUE(db.RefreshSnapshot());
+    ReadOnlyDb reader(m_dbPath);
+    EXPECT_EQ(reader.Int64("SELECT snapshot_sequence FROM runtime_meta"), 2);
+    EXPECT_EQ(reader.Int64("SELECT ready FROM runtime_meta"), 1);
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 1);
+    ASSERT_TRUE(db.SetReady(false));
+    ASSERT_TRUE(db.RefreshSnapshot());
+    EXPECT_EQ(reader.Int64("SELECT ready FROM runtime_meta"), 0);
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    EXPECT_FALSE(db.RefreshSnapshot());
+}
+
+TEST_F(RuntimeDbTest, ProjectionComparesContentAndDropsBaselineAfterSamplingFailureOrRebuild)
+{
+    using namespace std::chrono_literals;
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    std::mutex sourceMutex;
+    auto source = MakeWorker("local", 1, {MakePlugin(1)}, true);
+    bool fail = false;
+    NodeProjection projection(
+        [&] {
+            std::lock_guard<std::mutex> lock(sourceMutex);
+            if (fail) {
+                throw std::runtime_error("模拟采样失败");
+            }
+            return RuntimeSnapshot{{}, source};
+        },
+        db
+    );
+    projection.Start();
+    ASSERT_TRUE(projection.Wait(2s));
+    sqlite3* raw = nullptr;
+    ASSERT_EQ(sqlite3_open(m_dbPath.c_str(), &raw), SQLITE_OK);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(raw, &sqlite3_close);
+    ASSERT_EQ(
+        sqlite3_exec(
+            writer.get(),
+            "CREATE TABLE rewrite_count(value INTEGER); INSERT INTO rewrite_count VALUES(0);"
+            "CREATE TRIGGER count_rewrite AFTER DELETE ON plugin_runtime BEGIN UPDATE rewrite_count SET value=value+1; "
+            "END;",
+            nullptr, nullptr, nullptr
+        ),
+        SQLITE_OK
+    );
+    projection.Changed();
+    ASSERT_TRUE(projection.Wait(2s));
+    ReadOnlyDb reader(m_dbPath);
+    EXPECT_EQ(reader.Int64("SELECT value FROM rewrite_count"), 0);
+    {
+        std::lock_guard<std::mutex> lock(sourceMutex);
+        auto instances = source.Instances();
+        instances.front().instanceName = "内容已变但序号不变";
+        source.instanceSnapshot =
+            std::make_shared<const std::vector<PluginInstanceAdvertisement>>(std::move(instances));
+    }
+    projection.Changed();
+    ASSERT_TRUE(projection.Wait(2s));
+    EXPECT_EQ(reader.Text("SELECT instance_name FROM plugin_runtime"), "内容已变但序号不变");
+    EXPECT_GT(reader.Int64("SELECT value FROM rewrite_count"), 0);
+    {
+        std::lock_guard<std::mutex> lock(sourceMutex);
+        fail = true;
+    }
+    projection.Changed();
+    EXPECT_FALSE(projection.Wait(150ms));
+    const auto sequence = reader.Int64("SELECT snapshot_sequence FROM runtime_meta");
+    EXPECT_FALSE(projection.Wait(150ms));
+    EXPECT_EQ(reader.Int64("SELECT snapshot_sequence FROM runtime_meta"), sequence);
+    const auto rewrites = reader.Int64("SELECT value FROM rewrite_count");
+    {
+        std::lock_guard<std::mutex> lock(sourceMutex);
+        fail = false;
+    }
+    projection.Changed();
+    ASSERT_TRUE(projection.Wait(2s));
+    EXPECT_GT(reader.Int64("SELECT value FROM rewrite_count"), rewrites);
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    projection.Changed();
+    ASSERT_TRUE(projection.Wait(2s));
+    ReadOnlyDb rebuilt(m_dbPath);
+    EXPECT_EQ(rebuilt.Int64("SELECT COUNT(*) FROM plugin_runtime"), 1);
+    projection.Stop();
 }
 
 }  // namespace

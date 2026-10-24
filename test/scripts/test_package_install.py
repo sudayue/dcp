@@ -83,7 +83,7 @@ class ComponentContractTest(unittest.TestCase):
 
     def test_uninstall_preserves_plugin_configuration_data_and_results(self):
         manager.install(self.package(), self.prefix)
-        names = ("plugins/acoustic/data/instance/cache/user.bin", "plugins/acoustic/logs/instance.log",
+        names = ("data/plugins/acoustic/instance/cache/user.bin", "logs/plugins/acoustic/instance.log",
                  "plugins/acoustic/conf/custom.yaml", "plugins/acoustic/models/custom/info.json", "result/kept.bin")
         for name in names:
             path = self.prefix / name
@@ -142,7 +142,7 @@ class ComponentContractTest(unittest.TestCase):
         registration = self.registration()
         registration.pop("display_name")
         manager.install(self.package(registration=registration), self.prefix)
-        database = self.prefix / "db/plugin.db"
+        database = self.prefix / "data/db/plugin.db"
         with closing(sqlite3.connect(database)) as connection:
             self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id='test.acoustic'").fetchone(), ("",))
         registration = {**self.registration(), "plugin_id": "test.control", "display_name": "\0换行\n\r\x1b"}
@@ -152,7 +152,7 @@ class ComponentContractTest(unittest.TestCase):
 
     def test_install_invalid_display_name_rolls_back_database_and_assets(self):
         manager.install(self.package(registration=self.registration()), self.prefix)
-        database = self.prefix / "db/plugin.db"
+        database = self.prefix / "data/db/plugin.db"
         original_database = database.read_bytes()
         algorithm = self.prefix / "plugins/acoustic/bin/algorithm"
         original_algorithm = algorithm.read_bytes()
@@ -166,7 +166,7 @@ class ComponentContractTest(unittest.TestCase):
 
     def test_install_imports_all_catalog_identities_and_repeat_preserves_unrelated_rows(self):
         manager.install(self.package("model"), self.prefix)
-        database = self.prefix / "db/plugin.db"
+        database = self.prefix / "data/db/plugin.db"
         with closing(sqlite3.connect(database)) as connection, connection:
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (12,))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (14,))
@@ -183,7 +183,7 @@ class ComponentContractTest(unittest.TestCase):
 
     def test_program_version_upgrade_does_not_create_static_version_records(self):
         manager.install(self.package(registration={**self.registration(), "version": "1.0"}), self.prefix)
-        database = self.prefix / "db/plugin.db"
+        database = self.prefix / "data/db/plugin.db"
         with closing(sqlite3.connect(database)) as connection:
             before = connection.execute("SELECT * FROM plugin ORDER BY plugin_id").fetchall()
         manager.install(self.package(text="v2", registration={**self.registration(), "version": "2.0"}), self.prefix)
@@ -261,11 +261,11 @@ class ComponentContractTest(unittest.TestCase):
         self.assertTrue((self.prefix / "plugins/model/bin/algorithm").exists())
         self.assertTrue((self.prefix / "tools/shared.txt").exists())
         self.assertTrue(config.exists())
-        self.assertTrue((self.prefix / "db/plugin.db").exists())
+        self.assertTrue((self.prefix / "data/db/plugin.db").exists())
 
     def test_conflicting_identity_rolls_back_and_preserves_unrelated_registration(self):
         manager.install(self.package(registration=self.registration()), self.prefix)
-        database = self.prefix / "db/plugin.db"
+        database = self.prefix / "data/db/plugin.db"
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("UPDATE plugin SET display_name='用户登记展示名' WHERE plugin_id='test.acoustic'")
             connection.execute("INSERT INTO plugin VALUES('test.other','其他','',NULL,NULL,NULL)")
@@ -308,7 +308,7 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
         self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         self.assertEqual(list(self.prefix.rglob("*.pending")), [])
-        with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection, connection:
+        with closing(sqlite3.connect(self.prefix / "data/db/plugin.db")) as connection, connection:
             self.assertEqual(connection.execute("SELECT plugin_id FROM plugin WHERE plugin_id LIKE 'test.%' ORDER BY plugin_id").fetchall(), [("test.acoustic",)])
 
     def test_commit_failure_restores_manifest_assets_and_database(self):
@@ -327,7 +327,7 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
         self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         self.assertFalse((self.prefix / "plugins/acoustic/conf/example.yaml.new").exists())
-        with closing(connect(self.prefix / "db/plugin.db")) as connection, connection:
+        with closing(connect(self.prefix / "data/db/plugin.db")) as connection, connection:
             self.assertEqual(connection.execute("SELECT plugin_id FROM plugin WHERE plugin_id LIKE 'test.%' ORDER BY plugin_id").fetchall(), [("test.acoustic",)])
 
     def test_existing_staging_directory_is_preserved_and_does_not_block_upgrade(self):
@@ -363,7 +363,7 @@ class ComponentContractTest(unittest.TestCase):
                 manager.install(package, self.prefix)
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
         self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
-        with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection:
+        with closing(sqlite3.connect(self.prefix / "data/db/plugin.db")) as connection:
             self.assertEqual(connection.execute("SELECT plugin_id FROM plugin WHERE plugin_id LIKE 'test.%' ORDER BY plugin_id").fetchall(), [("test.acoustic",)])
 
     def change_shared(self, package, text):
@@ -429,7 +429,7 @@ class ComponentContractTest(unittest.TestCase):
         for component, manifest in old.items():
             self.assertEqual((self.prefix / "manifests" / (component + ".json")).read_bytes(), manifest)
             self.assertEqual((self.prefix / "plugins" / component / "bin/algorithm").read_text(), "v1")
-        with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection:
+        with closing(sqlite3.connect(self.prefix / "data/db/plugin.db")) as connection:
             self.assertEqual(connection.execute("SELECT plugin_id FROM plugin WHERE plugin_id LIKE 'test.%' ORDER BY plugin_id").fetchall(), [("test.acoustic",)])
 
     def test_batch_disagreement_and_omitted_owner_fail_before_any_write(self):
@@ -516,7 +516,7 @@ class ComponentContractTest(unittest.TestCase):
         manifest = json.loads((root / "package.json").read_text())
         (root / "tools/shared.txt").write_text("损坏")
         with self.assertRaises(ValueError): manager.install(root, self.prefix)
-        self.assertFalse((self.prefix / "db/plugin.db").exists())
+        self.assertFalse((self.prefix / "data/db/plugin.db").exists())
         for name in ("../outside", "/tmp/absolute", "foo/../../escape", "foo\\escape"):
             with self.subTest(name=name), self.assertRaises(ValueError): manager.safe_path(self.prefix, name)
         outside = self.root / "outside"
@@ -543,9 +543,10 @@ class ComponentContractTest(unittest.TestCase):
         root = self.package()
         outside = self.root / "outside-state"
         outside.mkdir()
-        for name in ("db", "manifests"):
+        for name in ("data/db", "manifests"):
             with self.subTest(name=name):
                 link = self.prefix / name
+                link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to(outside, target_is_directory=True)
                 try:
                     with self.assertRaises(ValueError):
@@ -614,7 +615,7 @@ class ModelImportContractTest(unittest.TestCase):
         self.description = {"plugin_id": "model.propogation.1", "adapter": "model", "version": "1.5",
                             "function_type": "propogation", "external_name": "am_bellhop_kylin_lib_IOA",
                             "model_id": "1"}
-        self.database = self.prefix / "db/plugin.db"
+        self.database = self.prefix / "data/db/plugin.db"
         self.resources = {"memory_max_bytes": 512 * 1024 * 1024, "managed_memory_bytes": 256 * 1024 * 1024,
                           "working_memory_bytes": 64 * 1024 * 1024}
         import resource_control
@@ -1215,7 +1216,7 @@ class FullBundleContractTest(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "命令入口"):
                 self.install_bundle(source)
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
-        self.assertFalse((self.prefix / "db/plugin.db").exists())
+        self.assertFalse((self.prefix / "data/db/plugin.db").exists())
         self.assertFalse((self.command_dir / "dcpctl").is_symlink())
         self.assertEqual(manager.manifests(self.prefix), {})
 
@@ -1300,7 +1301,7 @@ class FullBundleContractTest(unittest.TestCase):
         with mock.patch.object(manager, "save_state", side_effect=OSError("注入状态提交失败")):
             with self.assertRaises(OSError): self.install_bundle(self.bundle())
         self.assertFalse((self.prefix / ".dcp-installation.json").exists())
-        self.assertFalse((self.prefix / "db/plugin.db").exists())
+        self.assertFalse((self.prefix / "data/db/plugin.db").exists())
         self.assertFalse((self.prefix / "plugins/acoustic/conf/acoustic.yaml").exists())
         self.assertEqual(manager.manifests(self.prefix), {})
         self.assertFalse((self.prefix / "plugins/acoustic/bin/algorithm").exists())
@@ -1478,7 +1479,7 @@ class BundleUninstallContractTest(unittest.TestCase):
     def test_default_uninstall_deduplicates_assets_preserves_data_and_reinstalls(self):
         instance = self.prefix / "plugins/acoustic/conf/acoustic.yaml"
         instance.write_text(instance.read_text() + "\n# 用户配置\n")
-        database = (self.prefix / "db/plugin.db").read_bytes()
+        database = (self.prefix / "data/db/plugin.db").read_bytes()
         for name in ("data/environment.nc", "models/custom/model_info.json", "logs/kept.log", "run/old.pid"):
             path = self.prefix / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1502,7 +1503,7 @@ class BundleUninstallContractTest(unittest.TestCase):
         self.assertTrue((self.prefix / ".dcp-watchdog.lock").is_file())
         self.assertFalse((self.prefix / "lib").exists())
         self.assertFalse((self.prefix / "tools").exists())
-        self.assertEqual((self.prefix / "db/plugin.db").read_bytes(), database)
+        self.assertEqual((self.prefix / "data/db/plugin.db").read_bytes(), database)
         self.assertIn("用户配置", instance.read_text())
         self.install_bundle(self.source)
         self.assertIn("用户配置", instance.read_text())
@@ -1926,6 +1927,98 @@ class PackageToolsContractTest(unittest.TestCase):
             (tools / "readelf").unlink()
             with self.assertRaisesRegex(ValueError, "缺少打包工具：readelf, patchelf"):
                 packaging.check_package_tools()
+
+
+class RuntimeLayoutMigrationTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.prefix = Path(self.temporary.name)
+
+    def legacy_file(self, name, content=b"preserved"):
+        path = self.prefix / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def test_moves_sqlite_sidecars_results_and_logs_and_is_idempotent(self):
+        locations = {"db/plugin.db": "data/db/plugin.db", "db/plugin.db-wal": "data/db/plugin.db-wal",
+                     "result/results.sqlite3": "data/results/results.sqlite3",
+                     "plugins/acoustic/data/acoustic/input_snapshots/request.json":
+                         "data/plugins/acoustic/acoustic/input_snapshots/request.json",
+                     "plugins/model/logs/ocean.log": "logs/plugins/model/ocean.log",
+                     "log/watchdog.console.log": "logs/console/watchdog.console.log"}
+        for old in locations:
+            self.legacy_file(old, old.encode())
+        with manager.migrate_runtime_layout(self.prefix):
+            for old, new in locations.items():
+                self.assertFalse((self.prefix / old).exists())
+                self.assertEqual((self.prefix / new).read_bytes(), old.encode())
+        with manager.migrate_runtime_layout(self.prefix):
+            pass
+
+    def test_conflicts_and_symlinks_leave_all_sources_untouched(self):
+        source = self.legacy_file("db/plugin.db")
+        destination = self.legacy_file("data/db/plugin.db", b"other")
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            with manager.migrate_runtime_layout(self.prefix):
+                self.fail("不能在冲突后交付维护权")
+        self.assertEqual(source.read_bytes(), b"preserved")
+        self.assertEqual(destination.read_bytes(), b"other")
+        destination.unlink()
+        destination.parent.rmdir()
+        destination.parent.symlink_to(source.parent, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "符号链接"):
+            with manager.migrate_runtime_layout(self.prefix):
+                self.fail("不能跟随链接")
+        self.assertEqual(source.read_bytes(), b"preserved")
+
+    def test_running_process_or_partial_move_failure_leaves_original_layout(self):
+        source = self.legacy_file("db/plugin.db")
+        self.legacy_file("result/body", b"result")
+        with mock.patch.object(manager, "alive_record", return_value="platform"):
+            with self.assertRaisesRegex(ValueError, "实际退出"):
+                with manager.migrate_runtime_layout(self.prefix):
+                    self.fail("运行时不能迁移")
+        original_replace = Path.replace
+        def fail_result(path, target):
+            if path == self.prefix / "result":
+                raise OSError("模拟目录迁移失败")
+            return original_replace(path, target)
+        with mock.patch.object(Path, "replace", fail_result):
+            with self.assertRaisesRegex(OSError, "模拟目录迁移失败"):
+                with manager.migrate_runtime_layout(self.prefix):
+                    self.fail("部分失败不能交付维护权")
+        self.assertEqual(source.read_bytes(), b"preserved")
+        self.assertEqual((self.prefix / "result/body").read_bytes(), b"result")
+        self.assertFalse((self.prefix / "data/db").exists())
+
+    def test_install_failure_returns_moved_directories(self):
+        source = self.legacy_file("db/plugin.db")
+        self.legacy_file("result/body", b"result")
+        with self.assertRaisesRegex(RuntimeError, "模拟安装失败"):
+            with manager.migrate_runtime_layout(self.prefix):
+                raise RuntimeError("模拟安装失败")
+        self.assertEqual(source.read_bytes(), b"preserved")
+        self.assertEqual((self.prefix / "result/body").read_bytes(), b"result")
+        self.assertFalse((self.prefix / "data/db").exists())
+
+
+class AcousticComparisonTest(unittest.TestCase):
+    def test_btl_comparison_rejects_corruption_and_real_numerical_change(self):
+        sys.path.insert(0, str(ROOT / "test/support"))
+        from acoustic_field import assert_same_field
+        header = struct.pack("<4sII", b"BTL1", 1, 2)
+        reference = header + struct.pack("<2d", 80.0, 90.0)
+        # 已观测到的并行累加波动为 7.63e-6 dB；仍采用已有原核 1e-3 dB 合同。
+        assert_same_field(header + struct.pack("<2d", 80.00000763, 90.0), reference)
+        for bad in (reference[:-1], reference + b"x", b"BAD!" + reference[4:],
+                    struct.pack("<4sII2d", b"BTL1", 2, 1, 80, 90),
+                    header + struct.pack("<2d", float("nan"), 90),
+                    header + struct.pack("<2d", 80.002, 90)):
+            with self.subTest(bad=bad):
+                with self.assertRaises(AssertionError):
+                    assert_same_field(bad, reference)
 
 
 if __name__ == "__main__":

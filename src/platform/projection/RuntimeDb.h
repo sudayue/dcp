@@ -58,6 +58,9 @@ struct RuntimeSnapshot
 {
     std::vector<NodeSnapshot> cluster;
     std::optional<NodeSnapshot> local;
+
+    /** @brief 按节点快照值及现有目录顺序比较两个独立来源。 */
+    bool operator==(const RuntimeSnapshot& other) const { return cluster == other.cluster && local == other.local; }
 };
 
 class RuntimeDb final
@@ -80,6 +83,9 @@ public:
         const std::vector<NodeSnapshot>& workers, const std::optional<NodeSnapshot>& local = std::nullopt
     );
 
+    /** @brief 已核对来源内容未变时刷新提交元数据；无已提交快照或写失败返回 false，须完整对账。 */
+    bool RefreshSnapshot();
+
     /** @brief 关闭连接；可重复调用 */
     void Close();
 
@@ -87,6 +93,7 @@ public:
     bool IsAvailable() const;
 
 private:
+    bool WriteMetadataLocked();
     bool WriteNodeLocked(const NodeSnapshot& node, const std::string& scope);
     bool WritePluginsLocked(
         const std::string& endpoint, const std::vector<PluginInstanceAdvertisement>& instances, const std::string& scope

@@ -30,6 +30,25 @@ TEST(NodeTypes, WorkerSessionInequalityByEndpoint)
     EXPECT_NE(sessionA, sessionB);
 }
 
+TEST(NodeTypes, SnapshotEqualityUsesAdvertisementValuesAcrossIndependentStorage)
+{
+    PluginInstanceAdvertisement instance;
+    instance.instanceName = "acoustic";
+    const NodeSnapshot original{{"node", "instance"}, 1, {instance}, true};
+    NodeSnapshot independent{{"node", "instance"}, 1, {instance}, true};
+    ASSERT_NE(original.instanceSnapshot, independent.instanceSnapshot);
+    EXPECT_EQ(original, independent);
+    instance.instanceName = "changed";
+    independent.instanceSnapshot = std::make_shared<const std::vector<PluginInstanceAdvertisement>>(
+        std::vector<PluginInstanceAdvertisement>{instance}
+    );
+    EXPECT_FALSE(original == independent);
+    const NodeSnapshot empty{{"node", "instance"}, 1, {}, true};
+    auto absent = empty;
+    absent.instanceSnapshot.reset();
+    EXPECT_EQ(empty, absent);
+}
+
 TEST(NodeTypes, NodeSessionIdentityHashConsistency)
 {
     NodeSessionIdentity sessionA{"10.0.0.1:8000", "uuid-1"};

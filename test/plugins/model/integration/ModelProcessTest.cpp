@@ -447,7 +447,7 @@ protected:
         }
         m_root = std::filesystem::temp_directory_path() / ("dcp-model-v13-" + GenerateUuidV4());
         m_package = m_root / "model";
-        m_database = m_root / "db/plugin.db";
+        m_database = m_root / "data/db/plugin.db";
         std::filesystem::create_directories(m_database.parent_path());
         std::filesystem::create_directories(m_package / "lib");
         std::filesystem::copy_file(DCP_TEST_ALGO_SO_PATH, m_package / "lib/libtest_algo.so");
@@ -612,9 +612,13 @@ protected:
             brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/model.test.1/calculate", R"({"value":47})", "application/json"
         );
         ASSERT_TRUE(submitted.response) << submitted.transportError;
+        if (!submitted.response) {
+            return;
+        }
+        const auto& response = *submitted.response;
         if (expectedFailure) {
-            ASSERT_EQ(submitted.response->statusCode, 502) << submitted.response->body;
-            const auto failure = nlohmann::json::parse(submitted.response->body);
+            ASSERT_EQ(response.statusCode, 502) << response.body;
+            const auto failure = nlohmann::json::parse(response.body);
             EXPECT_EQ(failure.at("error").at("external_code"), 17);
             EXPECT_EQ(failure.at("error").at("diagnostics"), R"({"diagnostic":"test"})");
             EXPECT_FALSE(failure.contains("result_bytes"));
@@ -622,14 +626,12 @@ protected:
             EXPECT_FALSE(failure.contains("result_url"));
             EXPECT_FALSE(failure.at("job_id").get<std::string>().empty());
         } else {
-            ASSERT_EQ(submitted.response->statusCode, 200) << submitted.response->body;
-            EXPECT_EQ(submitted.response->body, R"({"echo":{"value":47}})");
-            EXPECT_EQ(submitted.response->HeaderValue("Content-Type"), "application/json");
-            EXPECT_EQ(
-                submitted.response->HeaderValue("Content-Length"), std::to_string(submitted.response->body.size())
-            );
-            EXPECT_TRUE(submitted.response->HeaderValue("DCP-Plugin-Instance-Id").empty());
-            EXPECT_TRUE(submitted.response->HeaderValue("DCP-Package-Digest").empty());
+            ASSERT_EQ(response.statusCode, 200) << response.body;
+            EXPECT_EQ(response.body, R"({"echo":{"value":47}})");
+            EXPECT_EQ(response.HeaderValue("Content-Type"), "application/json");
+            EXPECT_EQ(response.HeaderValue("Content-Length"), std::to_string(response.body.size()));
+            EXPECT_TRUE(response.HeaderValue("DCP-Plugin-Instance-Id").empty());
+            EXPECT_TRUE(response.HeaderValue("DCP-Package-Digest").empty());
             EXPECT_EQ(ProjectedPluginInstance(masterOptions.projection.dbPath, m_endpoint), m_instanceId);
         }
         m_process.SignalStop();

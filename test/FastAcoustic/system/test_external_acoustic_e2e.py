@@ -28,8 +28,8 @@ def run(args):
     control = f"127.0.0.1:{rpc}"
     node = control if args.topology == "combined" else f"127.0.0.1:{execution}"
     base = "http://127.0.0.1:8710"
-    database = root / "db/plugin.db"
-    database.parent.mkdir()
+    database = root / "data/db/plugin.db"
+    database.parent.mkdir(parents=True)
     with sqlite3.connect(database) as connection:
         connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
     descriptor = root / "descriptor.json"
@@ -53,8 +53,8 @@ def run(args):
         work = root / name
         work.mkdir()
         if executable == plugin:
-            (work / "db").mkdir()
-            shutil.copy2(database, work / "db/plugin.db")
+            (work / "data/db").mkdir(parents=True)
+            shutil.copy2(database, work / "data/db/plugin.db")
         path = work / "config.json"
         path.write_text(json.dumps(config))
         log = (work / "process.log").open("w")

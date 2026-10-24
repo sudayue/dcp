@@ -3,6 +3,7 @@
 #include <chrono>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -62,6 +63,7 @@ bool NodeProjection::IsConverged() const
 
 void NodeProjection::Run()
 {
+    std::optional<RuntimeSnapshot> committed;
     std::unique_lock<std::mutex> lock(m_mutex);
     while (true) {
         m_condition.wait_for(lock, std::chrono::seconds(1), [this] { return m_stopping || m_dirty; });
@@ -73,11 +75,22 @@ void NodeProjection::Run()
         lock.unlock();
         bool succeeded = false;
         try {
-            const auto snapshot = m_capture();
-            succeeded = m_database.ReconcileNodes(snapshot.cluster, snapshot.local);
+            auto snapshot = m_capture();
+            if (committed && committed.value() == snapshot) {
+                succeeded = m_database.RefreshSnapshot();
+            } else {
+                succeeded = m_database.ReconcileNodes(snapshot.cluster, snapshot.local);
+            }
+            if (succeeded) {
+                committed = std::move(snapshot);
+            } else {
+                committed.reset();
+            }
         } catch (const std::exception& error) {
+            committed.reset();
             WARNLOG("Worker 运维对账异常：%s", error.what());
         } catch (...) {
+            committed.reset();
             WARNLOG("Worker 运维对账发生未知异常");
         }
         lock.lock();
