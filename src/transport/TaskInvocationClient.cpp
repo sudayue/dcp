@@ -270,10 +270,9 @@ std::function<void()> TaskInvocationClient::InvokeTaskAsync(
         {
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                if (completionDelivered) {
+                if (std::exchange(completionDelivered, true)) {
                     return;
                 }
-                completionDelivered = true;
             }
             // 发起者或角色快照持有 Call；业务捕获稳定，不需在领取通知时复制或移出。
             try {
@@ -474,35 +473,35 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ConfirmTaskBinding(
     if (!m_state->binding.confirmTaskBinding || invocation.binding.nodeInstanceId != m_state->callerInstanceId) {
         return ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "绑定确认端口或实例不符");
     }
-    auto call = std::make_shared<State::RpcCall<dcp::task::TaskAssignment, dcp::task::BoundTaskResponse>>();
-    call->permit.state = m_state;
-    protocol::WriteAssignment(invocation, deadline, &call->request);
+    State::RpcCall<dcp::task::TaskAssignment, dcp::task::BoundTaskResponse> call;
+    call.permit.state = m_state;
+    protocol::WriteAssignment(invocation, deadline, &call.request);
     const auto rpcTimeoutMs =
         static_cast<int>(std::min(static_cast<std::uint64_t>(remaining), static_cast<std::uint64_t>(m_state->timeout)));
-    call->controller.set_timeout_ms(rpcTimeoutMs);
-    if (!m_state->Track(call->permit, call->controller.call_id())) {
+    call.controller.set_timeout_ms(rpcTimeoutMs);
+    if (!m_state->Track(call.permit, call.controller.call_id())) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "绑定确认客户端已关闭");
     }
     m_state->channel.CallMethod(
-        m_state->binding.confirmTaskBinding, &call->controller, &call->request, &call->response, nullptr
+        m_state->binding.confirmTaskBinding, &call.controller, &call.request, &call.response, nullptr
     );
-    if (call->controller.Failed()) {
+    if (call.controller.Failed()) {
         return ExecutionOutcome::Failed(
-            ExecutionCode::kTransportFailure, "绑定确认 RPC 失败：" + call->controller.ErrorText()
+            ExecutionCode::kTransportFailure, "绑定确认 RPC 失败：" + call.controller.ErrorText()
         );
     }
-    if (call->response.has_remaining_timeout() == call->response.has_error()) {
+    if (call.response.has_remaining_timeout() == call.response.has_error()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, "绑定确认响应分支非法");
     }
-    if (call->response.has_error()) {
+    if (call.response.has_error()) {
         execution_contract::ExecutionFailure failure;
         std::string message;
-        if (!protocol::ReadExecutionError(call->response.error(), failure, message)) {
+        if (!protocol::ReadExecutionError(call.response.error(), failure, message)) {
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, "绑定确认错误非法");
         }
         return ExecutionOutcome{std::move(failure), std::move(message)};
     }
-    deadline = TightenTaskDeadline(deadline, startedAt, call->response.remaining_timeout());
+    deadline = TightenTaskDeadline(deadline, startedAt, call.response.remaining_timeout());
     if (std::chrono::steady_clock::now() >= deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "绑定确认返回前期限已到");
     }
@@ -521,20 +520,20 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
     if (remaining <= 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "领取执行权前期限已到");
     }
-    auto call = std::make_shared<State::RpcCall<dcp::task::TaskReference, dcp::task::BoundTaskResponse>>();
-    call->permit.state = m_state;
-    call->request.set_task_id(reference.taskId);
-    call->request.set_plugin_instance_id(reference.pluginInstanceId);
-    call->request.set_expected_node_instance_id(reference.nodeInstanceId);
+    State::RpcCall<dcp::task::TaskReference, dcp::task::BoundTaskResponse> call;
+    call.permit.state = m_state;
+    call.request.set_task_id(reference.taskId);
+    call.request.set_plugin_instance_id(reference.pluginInstanceId);
+    call.request.set_expected_node_instance_id(reference.nodeInstanceId);
     const auto rpcTimeoutMs = static_cast<int>(std::min(remaining, static_cast<std::int64_t>(m_state->timeout)));
-    call->controller.set_timeout_ms(rpcTimeoutMs);
-    if (!m_state->Track(call->permit, call->controller.call_id())) {
+    call.controller.set_timeout_ms(rpcTimeoutMs);
+    if (!m_state->Track(call.permit, call.controller.call_id())) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行权领取客户端已关闭");
     }
     m_state->channel.CallMethod(
-        m_state->binding.claimExecution, &call->controller, &call->request, &call->response, nullptr
+        m_state->binding.claimExecution, &call.controller, &call.request, &call.response, nullptr
     );
-    if (call->controller.Failed()) {
+    if (call.controller.Failed()) {
         const auto recoveryFailure = [] {
             return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "执行权领取响应丢失且未确认原授权");
         };
@@ -577,18 +576,18 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
         }
         return recoveryFailure();
     }
-    if (call->response.has_remaining_timeout() == call->response.has_error()) {
+    if (call.response.has_remaining_timeout() == call.response.has_error()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行权领取响应分支非法");
     }
-    if (call->response.has_error()) {
+    if (call.response.has_error()) {
         execution_contract::ExecutionFailure failure;
         std::string message;
-        if (!protocol::ReadExecutionError(call->response.error(), failure, message)) {
+        if (!protocol::ReadExecutionError(call.response.error(), failure, message)) {
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行权领取错误非法");
         }
         return ExecutionOutcome{std::move(failure), std::move(message)};
     }
-    deadline = TightenTaskDeadline(deadline, startedAt, call->response.remaining_timeout());
+    deadline = TightenTaskDeadline(deadline, startedAt, call.response.remaining_timeout());
     if (std::chrono::steady_clock::now() >= deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "执行权领取返回前原期限已到");
     }

@@ -43,14 +43,19 @@ enum class EntryGroup : std::size_t
     kReject
 };
 
-std::string Normalize(std::string_view value)
+std::string_view Trim(std::string_view value)
 {
     const auto first = value.find_first_not_of(" \t");
     if (first == std::string_view::npos) {
-        return {};
+        return value.substr(0, 0);
     }
     const auto last = value.find_last_not_of(" \t");
-    std::string output(value.substr(first, last - first + 1));
+    return value.substr(first, last - first + 1);
+}
+
+std::string Normalize(std::string_view value)
+{
+    std::string output(Trim(value));
     ::StringToLowerASCII(&output);
     return output;
 }
@@ -96,10 +101,9 @@ EntryGroup GroupOf(HttpAction action)
     return EntryGroup::kReject;
 }
 
-std::optional<execution_contract::PayloadEncoding> ParseEncoding(std::string_view contentType)
+std::optional<execution_contract::PayloadEncoding> ParseNormalizedEncoding(std::string_view value)
 {
     using execution_contract::PayloadEncoding;
-    const auto value = Normalize(contentType);
     if (value == "application/json" || value == "application/json; charset=utf-8" ||
         value == "application/json;charset=utf-8") {
         return PayloadEncoding::kJson;
@@ -239,8 +243,7 @@ struct HttpServer::Impl
         void ReleaseBody()
         {
             std::lock_guard<std::mutex> lock(m_ingress->mutex);
-            m_ingress->reservedBytes -= m_bytes;
-            m_bytes = 0;
+            m_ingress->reservedBytes -= std::exchange(m_bytes, 0);
             m_ingress->drained.notify_all();
         }
         bool Reserve(std::size_t bytes)
@@ -627,7 +630,7 @@ struct HttpServer::Impl
                 }
                 expectedLength = std::nullopt;
             } else if (contentLength) {
-                const auto value = Normalize(*contentLength);
+                const auto value = Trim(*contentLength);
                 std::size_t length = 0;
                 const auto parsed = std::from_chars(value.data(), value.data() + value.size(), length);
                 if (value.empty() || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
@@ -641,11 +644,12 @@ struct HttpServer::Impl
                 return;
             }
             if (isSubmit) {
-                if (Normalize(header.content_type()).empty()) {
+                const auto contentType = Normalize(header.content_type());
+                if (contentType.empty()) {
                     Reject(*controller, 400, "提交缺少 Content-Type");
                     return;
                 }
-                request.inputEncoding = ParseEncoding(header.content_type());
+                request.inputEncoding = ParseNormalizedEncoding(contentType);
                 if (!request.inputEncoding) {
                     Reject(*controller, 415, "Content-Type 必须为单一受支持的正文类型");
                     return;

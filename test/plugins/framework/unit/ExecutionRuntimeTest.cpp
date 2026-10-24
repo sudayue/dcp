@@ -113,19 +113,13 @@ ExecutionRuntimeOptions MakeOptions(
     ExecutionRuntimeOptions options;
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.instanceId = "plugin-instance";
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.execution.maxActiveExecutions = maxRunning;
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.execution.maxQueuedTasks = maxQueued;
+        configuration.execution.executionTimeout = executionTimeout;
     });
     options.admission = std::make_shared<RuntimeAdmission>(
         maxRunning + maxQueued, maxRunning * 64 + options.configuration->execution.maxQueuedInputBytes
     );
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.executionTimeout = executionTimeout;
-    });
     return options;
 }
 

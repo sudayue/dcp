@@ -214,10 +214,10 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
                 case JobStartCode::kOk:
                     break;
             }
-            return RootInvocationFailure{code, started.message, {}, JobFailureStage::kNone};
+            return RootInvocationFailure{code, std::move(started.message), {}, JobFailureStage::kNone};
         }
         auto waited = WaitForCompletion(jobId, request.deadline, request.stopRequested);
-        const auto* failure = std::get_if<JobWaitFailure>(&waited);
+        auto* failure = std::get_if<JobWaitFailure>(&waited);
         if (!failure) {
             return ReadRootResult(std::get<JobRecord>(std::move(waited)));
         }
@@ -226,7 +226,7 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
         auto cancelled = CancelJob(jobId, reason);
         if (!cancelled) {
             return RootInvocationFailure{
-                RootInvocationFailureCode::kInternal, failure->message, {}, JobFailureStage::kNone
+                RootInvocationFailureCode::kInternal, std::move(failure->message), {}, JobFailureStage::kNone
             };
         }
         if (cancelled->State() != JobState::kSucceeded || reason == ExecutionCode::kTimeout) {
@@ -260,10 +260,10 @@ RootInvocationResult JobService::ReadRootResult(JobRecord record)
         };
     }
     auto read = GetResult(record.jobId);
-    if (const auto* failure = std::get_if<JobResultFailure>(&read)) {
+    if (auto* failure = std::get_if<JobResultFailure>(&read)) {
         const auto code = failure->code == JobResultCode::kUnavailable ? RootInvocationFailureCode::kUnavailable
                                                                        : RootInvocationFailureCode::kStorage;
-        return RootInvocationFailure{code, failure->message, std::move(record), JobFailureStage::kStorage};
+        return RootInvocationFailure{code, std::move(failure->message), std::move(record), JobFailureStage::kStorage};
     }
     return RootInvocationSuccess{std::move(record), std::get<JobResultLease>(std::move(read))};
 }
@@ -323,7 +323,7 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared, memory::MemoryLea
             } else if (failure->code == ResultStoreCode::kStorageError) {
                 code = JobStartCode::kStorageError;
             }
-            return {code, failure->message, {}};
+            return {code, std::move(failure->message), {}};
         }
         // jobId 覆盖守卫寿命；仅在队列接纳后取消回滚，其他退出释放 Pending 及结果预留。
         auto pendingAdmission = butil::MakeScopeGuard([&] { m_jobRegistry.RemovePendingJob(jobId); });
@@ -334,7 +334,7 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared, memory::MemoryLea
                     return {
                         failure->Code() == ExecutionCode::kNotFound ? JobStartCode::kNotFound
                                                                     : JobStartCode::kUnavailable,
-                        failure->message,
+                        std::move(failure->message),
                         {}
                     };
                 }

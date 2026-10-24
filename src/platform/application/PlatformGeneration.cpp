@@ -426,39 +426,26 @@ bool PlatformGeneration::DrainRole(CombinedRuntime& combined, std::chrono::stead
 
 ControlRuntime* PlatformGeneration::FindControl() const
 {
-    // decay_t 去除 visit 参数的 const/引用，按 variant 的存储类型判断能力，不额外维护能力标志。
     // 返回裸指针只表示借用，所有权仍在 m_role；缺失能力的查询默认值由调用入口明确决定。
-    return std::visit(
-        [](const auto& role) -> ControlRuntime* {
-            using Role = std::decay_t<decltype(role)>;
-            if constexpr (std::is_same_v<Role, std::unique_ptr<ControlRuntime>>) {
-                return role.get();
-            } else if constexpr (std::is_same_v<Role, std::unique_ptr<CombinedRuntime>>) {
-                return &role->control;
-            } else {
-                return nullptr;
-            }
-        },
-        m_role
-    );
+    if (const auto* control = std::get_if<std::unique_ptr<ControlRuntime>>(&m_role)) {
+        return control->get();
+    }
+    if (const auto* combined = std::get_if<std::unique_ptr<CombinedRuntime>>(&m_role)) {
+        return &(*combined)->control;
+    }
+    return nullptr;
 }
 
 ExecutionRuntime* PlatformGeneration::FindExecution() const
 {
     // 单 execution 和 combined 都拥有执行能力；control 与未构造状态均返回正常缺失。
-    return std::visit(
-        [](const auto& role) -> ExecutionRuntime* {
-            using Role = std::decay_t<decltype(role)>;
-            if constexpr (std::is_same_v<Role, std::unique_ptr<ExecutionRuntime>>) {
-                return role.get();
-            } else if constexpr (std::is_same_v<Role, std::unique_ptr<CombinedRuntime>>) {
-                return &role->execution;
-            } else {
-                return nullptr;
-            }
-        },
-        m_role
-    );
+    if (const auto* execution = std::get_if<std::unique_ptr<ExecutionRuntime>>(&m_role)) {
+        return execution->get();
+    }
+    if (const auto* combined = std::get_if<std::unique_ptr<CombinedRuntime>>(&m_role)) {
+        return &(*combined)->execution;
+    }
+    return nullptr;
 }
 
 const std::string& PlatformGeneration::InstanceId() const noexcept

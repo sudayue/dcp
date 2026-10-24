@@ -140,9 +140,8 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         const auto packageDirectory = fs::canonical(directory);
         const auto metadata = nlohmann::json::parse(ReadMetadata(packageDirectory / "model_info.json"));
         package.functionType = ReadFunctionType(metadata);
-        if (metadata.contains("id")) {
-            const auto id =
-                metadata.at("id").is_string() ? metadata.at("id").get<std::string>() : metadata.at("id").dump();
+        if (const auto found = metadata.find("id"); found != metadata.end()) {
+            const auto id = found->is_string() ? found->get<std::string>() : found->dump();
             package.declaredIdentity = MakeModelPluginId(package.functionType, id);
             if (!package.declaredIdentity) {
                 throw std::invalid_argument("Model 包声明的组合身份非法");
@@ -173,10 +172,8 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         if (libraryName.empty() || libraryName.is_absolute()) {
             throw std::invalid_argument("dynamic_link_lib_name 必须为非空相对路径");
         }
-        for (const auto& component : libraryName) {
-            if (component == "..") {
-                throw std::invalid_argument("算法动态库路径禁止包含父目录组件");
-            }
+        if (std::find(libraryName.begin(), libraryName.end(), fs::path("..")) != libraryName.end()) {
+            throw std::invalid_argument("算法动态库路径禁止包含父目录组件");
         }
         const auto libraryRoot = fs::canonical(packageDirectory / "lib");
         package.libraryPath = fs::canonical(libraryRoot / libraryName);

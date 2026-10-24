@@ -28,10 +28,8 @@ bool NodeExecutionRpc::RegisterServices(brpc::Server& server)
            ) == 0;
 }
 
-using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionOutcome;
 
 }  // namespace
 

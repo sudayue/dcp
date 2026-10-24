@@ -241,7 +241,8 @@ JobSweepChange JobTable::Sweep(JobTimePoint now, JobUtcTimePoint utcNow)
         ++processed;
     }
     while (!m_results.empty() && m_results.begin()->first <= utcNow && processed < m_options.cleanupBatchSize) {
-        const auto key = *m_results.begin();
+        const auto result = m_results.begin();
+        const auto& key = *result;
         auto& record = m_jobs.at(key.second);
         auto& success = std::get<JobRecord::Succeeded>(record.m_phase);
         change.releaseResults.push_back(key.second);
@@ -249,14 +250,13 @@ JobSweepChange JobTable::Sweep(JobTimePoint now, JobUtcTimePoint utcNow)
         success.availability = JobRecord::ResultAvailability::kExpired;
         const auto elapsed = std::chrono::duration_cast<JobTimePoint::duration>(utcNow - key.first);
         m_terminal.emplace(now - elapsed + m_options.tombstoneRetention, key.second);
-        m_results.erase(m_results.begin());
+        m_results.erase(result);
         ++processed;
     }
     while (!m_terminal.empty() && m_terminal.begin()->first <= now && processed < m_options.cleanupBatchSize) {
-        const auto key = *m_terminal.begin();
-        auto found = m_jobs.find(key.second);
-        m_jobs.erase(found);
-        m_terminal.erase(m_terminal.begin());
+        const auto terminal = m_terminal.begin();
+        m_jobs.erase(terminal->second);
+        m_terminal.erase(terminal);
         ++change.removedRecords;
         ++processed;
     }

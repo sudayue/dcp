@@ -346,15 +346,14 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
         if (!pluginId.empty() && pluginId != descriptor.release.pluginId) {
             continue;
         }
-        auto [found, inserted] = plugins.emplace(
-            descriptor.release.pluginId,
-            Json{
+        auto [found, inserted] = plugins.try_emplace(descriptor.release.pluginId);
+        if (inserted) {
+            found->second = {
                 {"plugin_id", descriptor.release.pluginId},
                 {"display_name", descriptor.displayName},
                 {"releases", Json::array()}
-            }
-        );
-        (void)inserted;
+            };
+        }
         auto& releases = found->second["releases"];
         auto release = std::find_if(releases.begin(), releases.end(), [&](const Json& item) {
             return item["version"] == descriptor.release.version;

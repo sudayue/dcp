@@ -12,6 +12,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -126,7 +127,7 @@ bool IsValidAdvertisedHost(const std::string& host)
 std::optional<int> ExtractAdvertisedPort(const std::string& endpoint)
 {
     std::string host;
-    std::string portStr;
+    std::string_view portStr;
     if (!endpoint.empty() && endpoint.front() == '[') {
         const auto closeBracket = endpoint.find(']');
         if (closeBracket == std::string::npos) {
@@ -136,14 +137,14 @@ std::optional<int> ExtractAdvertisedPort(const std::string& endpoint)
         if (closeBracket + 1 >= endpoint.size() || endpoint[closeBracket + 1] != ':') {
             return std::nullopt;
         }
-        portStr = endpoint.substr(closeBracket + 2);
+        portStr = std::string_view(endpoint).substr(closeBracket + 2);
     } else {
         const auto lastColon = endpoint.rfind(':');
         if (lastColon == std::string::npos || lastColon == 0) {
             return std::nullopt;
         }
         host = endpoint.substr(0, lastColon);
-        portStr = endpoint.substr(lastColon + 1);
+        portStr = std::string_view(endpoint).substr(lastColon + 1);
     }
     if (portStr.empty() || !IsValidAdvertisedHost(host)) {
         return std::nullopt;
@@ -163,7 +164,7 @@ bool MatchesIpv4Cidr(const std::string& host, const std::string& rule)
         return false;
     }
     const std::string network = rule.substr(0, slashPosition);
-    const std::string prefixStr = rule.substr(slashPosition + 1);
+    const auto prefixStr = std::string_view(rule).substr(slashPosition + 1);
     int prefixLength = 0;
     const auto [ptr, ec] = std::from_chars(prefixStr.data(), prefixStr.data() + prefixStr.size(), prefixLength);
     if (ec != std::errc{} || ptr != prefixStr.data() + prefixStr.size() || prefixLength < 0 || prefixLength > 32) {

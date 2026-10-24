@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include <butil/memory/scope_guard.h>
@@ -128,16 +129,18 @@ Statement Prepare(sqlite3* db, const char* sql)
     return Statement(statement);
 }
 
-bool BindText(sqlite3_stmt* statement, int index, const std::string& value)
+bool BindText(sqlite3_stmt* statement, int index, std::string_view value)
 {
     if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         return false;
     }
-    return sqlite3_bind_text(statement, index, value.data(), static_cast<int>(value.size()), SQLITE_TRANSIENT) ==
-           SQLITE_OK;
+    // 空视图可能没有 data；仍绑定空 TEXT，不能变成 SQL NULL。
+    return sqlite3_bind_text(
+               statement, index, value.empty() ? "" : value.data(), static_cast<int>(value.size()), SQLITE_TRANSIENT
+           ) == SQLITE_OK;
 }
 
-std::string EncodingName(PayloadEncoding encoding)
+std::string_view EncodingName(PayloadEncoding encoding)
 {
     switch (encoding) {
         case PayloadEncoding::kJson:
@@ -192,7 +195,7 @@ bool CanReplaceProjection(const std::filesystem::path& path)
     }
     // SQLite 文本可以包含 NUL；受管标记必须按完整字节比较，不能接纳截断后恰好匹配的前缀。
     const auto markerBytes = static_cast<std::size_t>(sqlite3_column_bytes(marker.get(), 0));
-    const std::string projectionKind(reinterpret_cast<const char*>(text), markerBytes);
+    const std::string_view projectionKind(reinterpret_cast<const char*>(text), markerBytes);
     return (schemaVersion == 7 && projectionKind == "dcp.platform.runtime.v7") ||
            (schemaVersion == 8 && projectionKind == "dcp.platform.runtime.v8") ||
            (schemaVersion == 9 && projectionKind == "dcp.platform.runtime.v9") ||
@@ -332,7 +335,7 @@ bool RuntimeDb::SetReady(bool ready)
     return true;
 }
 
-bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instance, const std::string& scope)
+bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instance, std::string_view scope)
 {
     constexpr const char* kInsert = "INSERT INTO operation_runtime VALUES(?,?,?,?,?,?,?,?)";
     const auto& advertisement = instance.advertisement;
@@ -360,7 +363,7 @@ bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instanc
     return true;
 }
 bool RuntimeDb::WritePluginsLocked(
-    const std::string& endpoint, const std::vector<PluginInstanceAdvertisement>& instances, const std::string& scope
+    const std::string& endpoint, const std::vector<PluginInstanceAdvertisement>& instances, std::string_view scope
 )
 {
     constexpr const char* kInsertSql = "INSERT INTO plugin_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
@@ -399,7 +402,7 @@ bool RuntimeDb::WritePluginsLocked(
     }
     return true;
 }
-bool RuntimeDb::WriteNodeLocked(const NodeSnapshot& node, const std::string& scope)
+bool RuntimeDb::WriteNodeLocked(const NodeSnapshot& node, std::string_view scope)
 {
     auto statement = Prepare(
         m_db,

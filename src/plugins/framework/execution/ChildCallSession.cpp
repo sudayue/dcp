@@ -26,7 +26,6 @@ namespace {
 using execution_contract::ExecutionCode;
 
 using execution_contract::ExecutionOutcome;
-using execution_contract::ExecutionRequest;
 using Clock = std::chrono::steady_clock;
 
 class CallBatch final
@@ -560,9 +559,7 @@ struct ChildCallSession::Impl
 
     void EnterCleanup()
     {
-        const bool wasTerminating = terminating;
-        terminating = true;
-        if (!wasTerminating) {
+        if (!std::exchange(terminating, true)) {
             try {
                 hooks.suspend();
             } catch (const ExecutionInterrupted& terminal) {
@@ -675,18 +672,11 @@ struct ChildCallSession::Impl
             if (StopRequested()) {
                 Terminate();
             }
+            // 惰性窗口已在准备阶段取得输入预留，此路径只拒绝普通集合。
             std::vector<ExecutionOutcome> rejected;
             rejected.reserve(inputs.invocations.size());
             for (std::size_t index = 0; index < inputs.invocations.size(); ++index) {
                 rejected.push_back(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "工作流输入保留总额已满"));
-            }
-            if (retention == CallBatch::Retention::kConsumedSummary) {
-                CallSummary summaries;
-                summaries.reserve(rejected.size());
-                for (const auto& outcome : rejected) {
-                    summaries.push_back(CallBatch::Summarize(outcome));
-                }
-                return summaries;
             }
             return rejected;
         }
@@ -862,11 +852,7 @@ struct ChildCallSession::Impl
             options.maxInFlight > owner->options->configuration->maxCallWindow) {
             throw std::invalid_argument("惰性Call数量或窗口超出会话限制");
         }
-        std::vector<CallItemSummary> results;
-        results.reserve(count);
-        for (std::size_t index = 0; index < count; ++index) {
-            results.emplace_back(CallNotDispatched{});
-        }
+        CallSummary results(count, CallNotDispatched{});
         std::size_t next = 0;
         bool stopped = false;
         while (next < count && !stopped) {

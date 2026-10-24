@@ -101,7 +101,7 @@ TEST(TaskValueTest, SelectedOperationKeepsChildLimitsAndOnlyTightensDeadline)
     EXPECT_EQ(contract.selection, (PluginSelection{{"test.plugin", "1.0"}, "solve"}));
     EXPECT_EQ(contract.pluginInstanceId, selected.plugin_instance_id());
 
-    const auto invalid = [&](dcp::workflow::SelectedOperation candidate) {
+    const auto invalid = [&](const dcp::workflow::SelectedOperation& candidate) {
         const auto result = protocol::ReadSelectedOperation(candidate, child, started, started + 100ms, 1000);
         ASSERT_TRUE(std::holds_alternative<TaskReport>(result));
         EXPECT_EQ(std::get<TaskReport>(result).Code(), execution_contract::ExecutionCode::kTransportFailure);

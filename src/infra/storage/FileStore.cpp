@@ -1061,12 +1061,9 @@ FileReadResult FileStore::Acquire(const std::string& objectId)
     if (found->second->pendingDelete) {
         return FileFailure{FileCode::kNotFound, "结果已到期或已撤销"};
     }
-    const auto retention = found->second->retention;
-    if (retention.has_value()) {
-        const auto expiresAtUtc = retention->expiresAtUtc;
-        if (UtcNow() >= expiresAtUtc) {
-            return FileFailure{FileCode::kNotFound, "结果已到期或已撤销"};
-        }
+    const auto& retention = found->second->retention;
+    if (retention && UtcNow() >= retention->expiresAtUtc) {
+        return FileFailure{FileCode::kNotFound, "结果已到期或已撤销"};
     }
     if (found->second->phase != FilePhase::kReady) {
         return FileFailure{FileCode::kNotReady, "结果尚未发布"};

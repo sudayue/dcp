@@ -424,6 +424,7 @@ protected:
         options.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.platformEndpoint = m_workerEndpoint;
         options.heartbeatInterval = 100ms;
+        const auto pluginId = definition.contract.release.pluginId;
         const auto version = definition.contract.release.version;
         auto host = std::make_unique<plugin::PluginHostApp>(
             options, [definition = std::move(definition),
@@ -435,7 +436,7 @@ protected:
         }
         const auto deadline = std::chrono::steady_clock::now() + 3s;
         while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.binary");
+            const auto response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/" + pluginId);
             if (response.response && response.response->statusCode == 200) {
                 const auto directory = Json::parse(response.response->body);
                 for (const auto& release : directory.at("releases")) {
@@ -722,6 +723,67 @@ TEST_F(PlatformHttpServiceTest, DiscoveryExposesOperationEncodingsAndWholeCapaci
     EXPECT_EQ(head.response->statusCode, 200);
     EXPECT_TRUE(head.response->body.empty());
 }
+TEST_F(PlatformHttpServiceTest, DiscoveryAggregatesVersionsAndCapacityProfilesAndKeepsFirstDisplayName)
+{
+    auto higherCapacity = m_descriptor;
+    higherCapacity.displayName = "A 后续容量展示";
+    higherCapacity.publishedLimits = {2, 1, 64 * 1024, 512 * 1024, 1024 * 1024};
+    auto higherCapacityHost = StartPublication(std::move(higherCapacity));
+    auto older = m_descriptor;
+    older.contract.release.version = "0.5";
+    older.displayName = "Z 首个发布展示";
+    auto olderHost = StartPublication(std::move(older));
+    auto earlierPlugin = m_descriptor;
+    earlierPlugin.contract.release.pluginId = "test.alpha";
+    earlierPlugin.displayName = "另一个插件";
+    auto earlierPluginHost = StartPublication(std::move(earlierPlugin));
+
+    const auto response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
+    if (!response.response) {
+        FAIL() << response.transportError;
+    }
+    ASSERT_EQ(response.response->statusCode, 200) << response.response->body;
+    const auto directory = Json::parse(response.response->body);
+    const auto& plugins = directory.at("plugins");
+    ASSERT_EQ(plugins.size(), 2U);
+    EXPECT_EQ(plugins.at(0).at("plugin_id"), "test.alpha");
+    const auto& binary = plugins.at(1);
+    EXPECT_EQ(binary.at("plugin_id"), "test.binary");
+    EXPECT_EQ(binary.at("display_name"), "Z 首个发布展示");
+    const auto& releases = binary.at("releases");
+    ASSERT_EQ(releases.size(), 2U);
+    EXPECT_EQ(releases.at(0).at("version"), "0.5");
+    EXPECT_EQ(releases.at(1).at("version"), m_descriptor.contract.release.version);
+    EXPECT_EQ(releases.at(0).at("operations"), releases.at(1).at("operations"));
+    EXPECT_EQ(releases.at(0).at("operations").size(), m_operations.size());
+    const Json originalProfile{
+        {"max_running", 1},
+        {"max_queued", 0},
+        {"max_queued_size", 0},
+        {"max_input_size", 2 * 1024 * 1024},
+        {"max_result_size", 2 * 1024 * 1024}
+    };
+    const Json higherCapacityProfile{
+        {"max_running", 2},
+        {"max_queued", 1},
+        {"max_queued_size", 64 * 1024},
+        {"max_input_size", 512 * 1024},
+        {"max_result_size", 1024 * 1024}
+    };
+    EXPECT_EQ(releases.at(0).at("capacity_profiles"), Json::array({originalProfile}));
+    EXPECT_EQ(releases.at(1).at("capacity_profiles"), Json::array({originalProfile, higherCapacityProfile}));
+    const auto details = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.binary");
+    if (!details.response) {
+        FAIL() << details.transportError;
+    }
+    ASSERT_EQ(details.response->statusCode, 200) << details.response->body;
+    EXPECT_EQ(Json::parse(details.response->body), binary);
+    EXPECT_EQ(m_gate->calls.load(), 0);
+    EXPECT_TRUE(earlierPluginHost->Stop());
+    EXPECT_TRUE(olderHost->Stop());
+    EXPECT_TRUE(higherCapacityHost->Stop());
+}
+
 TEST_F(PlatformHttpServiceTest, OptionalDisplayMetadataRoundTripsThroughRegistrationAndHttp)
 {
     for (const auto& display : {std::string{}, std::string("显\0示\n\r\x1b", 10)}) {

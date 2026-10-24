@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 
+#include "PluginRegistrationTestSupport.h"
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionOutcome.h"
 #include "contracts/PluginRegistration.h"
@@ -13,17 +14,15 @@
 namespace dcp::test {
 inline PluginAdvertisement MakeJobDescriptor()
 {
-    PluginAdvertisement descriptor;
-    descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
-    descriptor.contract.release.pluginId = "test.binary";
-    descriptor.displayName = "二进制作业验证";
-    descriptor.contract.release.version = "1.0";
-    descriptor.contract.operations = {
-        {"binary.copy", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
-    };
-    descriptor.publishedLimits.maxInputBytes = 1024;
-    descriptor.publishedLimits.maxResultBytes = 1024;
-    return descriptor;
+    auto limits = kTestPublishedLimits;
+    limits.maxInputBytes = 1024;
+    limits.maxResultBytes = 1024;
+    return MakePublication(
+        {"test.binary", "1.0"}, "二进制作业验证",
+        {{"binary.copy", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
+        },
+        limits
+    );
 }
 inline dcp::PreparedRootCall MakeJobInvocation(std::string bytes = "input", std::size_t budget = 32)
 {
@@ -44,10 +43,9 @@ inline dcp::PreparedRootCall MakeJobInvocation(std::string bytes = "input", std:
 }
 inline execution_contract::ExecutionOutcome MakeJobResult(std::string bytes = "result")
 {
-    const auto invocation = MakeJobInvocation();
+    const auto descriptor = MakeJobDescriptor();
     execution_contract::ExecutionReceipt receipt{
-        invocation.selected.selection.release, invocation.selected.selection.operation,
-        "00000000-0000-4000-8000-000000000001"
+        descriptor.contract.release, descriptor.contract.operations.front().name, "00000000-0000-4000-8000-000000000001"
     };
     return execution_contract::ExecutionOutcome::Succeeded(
         execution_contract::PayloadEncoding::kProtobuf, std::move(bytes), {}, std::move(receipt)

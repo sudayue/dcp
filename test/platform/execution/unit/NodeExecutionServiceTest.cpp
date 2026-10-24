@@ -3,6 +3,7 @@
  * @brief Worker 同步计算与容量门禁测试
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -543,15 +544,33 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
     auto fastReady = fastEntered.get_future();
     std::promise<void> release;
     auto released = release.get_future().share();
+    test::ScopeExit releaseFirstQuery([&release] { release.set_value(); });
+    std::promise<void> releasePending;
+    auto pendingReleased = releasePending.get_future().share();
+    test::ScopeExit releasePendingQuery([&releasePending] { releasePending.set_value(); });
+    std::promise<void> nextSlowEntered;
+    auto nextSlowReady = nextSlowEntered.get_future();
+    std::mutex queriesMutex;
+    std::vector<std::string> slowQueries;
     std::atomic<bool> slowSeen{false};
+    std::atomic<bool> nextSlowSeen{false};
     std::atomic<bool> fastSeen{false};
     tasks.ConfigureLifecycle(
         [&](const node_execution::RuntimeToken& token, const std::string& id) {
             if (token.instanceId == slowId) {
+                {
+                    std::lock_guard<std::mutex> lock(queriesMutex);
+                    slowQueries.push_back(id);
+                }
                 if (!slowSeen.exchange(true)) {
                     slowEntered.set_value();
+                    released.wait();
+                } else {
+                    if (!nextSlowSeen.exchange(true)) {
+                        nextSlowEntered.set_value();
+                    }
+                    pendingReleased.wait();
                 }
-                released.wait();
             } else if (!fastSeen.exchange(true)) {
                 fastEntered.set_value();
             }
@@ -594,6 +613,15 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
     ids.push_back(launch(slowId));
     ids.push_back(launch(fastId));
     EXPECT_EQ(fastReady.wait_for(std::chrono::milliseconds(500)), std::future_status::ready);
+    releaseFirstQuery.Run();
+    EXPECT_EQ(nextSlowReady.wait_for(std::chrono::milliseconds(500)), std::future_status::ready);
+    {
+        std::lock_guard<std::mutex> lock(queriesMutex);
+        EXPECT_GE(slowQueries.size(), 2U);
+        if (slowQueries.size() >= 2) {
+            EXPECT_EQ(slowQueries[1], std::min({ids[1], ids[2], ids[3]}));
+        }
+    }
     tails.clear();
     // 结果确认和实际退出报告独立，包含已经被查询观察到退出的快实例。
     for (std::size_t index = 0; index < ids.size(); ++index) {
@@ -616,7 +644,7 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
         return tasks.StopUntil(node_execution::TimePoint::clock::now() + std::chrono::milliseconds(30));
     });
     EXPECT_EQ(firstStop.wait_for(std::chrono::milliseconds(200)), std::future_status::ready);
-    release.set_value();
+    releasePendingQuery.Run();
     EXPECT_FALSE(firstStop.get());
     const auto deadline = node_execution::TimePoint::clock::now() + std::chrono::seconds(2);
     bool stopped = false;

@@ -598,7 +598,7 @@ std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
 {
     const auto inputEncoding = ReadPayloadEncoding(selected.input_encoding());
     const auto outputEncoding = ReadPayloadEncoding(selected.output_encoding());
-    const PluginSelection selection{
+    PluginSelection selection{
         {selected.target().plugin_id(), selected.target().exact_version()}, selected.target().operation()
     };
     if (!inputEncoding || !outputEncoding || ValidatePluginRelease(selection.release) ||
@@ -614,11 +614,10 @@ std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
             "子调用握手缺少有效操作合同或扩大了期限"
         };
     }
-    TaskStreamContract contract;
-    contract.request = child.request;
-    contract.request.maxResultSize = static_cast<std::size_t>(selected.max_result_size());
-    contract.request.deadline = TightenTaskDeadline(child.request.deadline, startedAt, selected.remaining_timeout());
-    if (receivedAt >= contract.request.deadline) {
+    auto request = child.request;
+    request.maxResultSize = static_cast<std::size_t>(selected.max_result_size());
+    request.deadline = TightenTaskDeadline(child.request.deadline, startedAt, selected.remaining_timeout());
+    if (receivedAt >= request.deadline) {
         return TaskReport{
             ExecutionFailure::Create(
                 ExecutionCode::kTimeout, {}, std::nullopt, execution_contract::ExecutionFact::kMayContinue
@@ -626,11 +625,9 @@ std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
             "子调用握手完成前冻结期限已到"
         };
     }
-    contract.selection = selection;
-    contract.inputEncoding = *inputEncoding;
-    contract.outputEncoding = *outputEncoding;
-    contract.pluginInstanceId = selected.plugin_instance_id();
-    return contract;
+    return TaskStreamContract{
+        std::move(request), std::move(selection), *inputEncoding, *outputEncoding, selected.plugin_instance_id()
+    };
 }
 
 void WriteTaskReport(std::string_view requestId, const TaskReport& report, dcp::task::DeliveryOutcome* output)

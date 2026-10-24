@@ -5,21 +5,18 @@
 
 #include "YamlReader.h"
 
-#include <cstddef>
-#include <cstring>
+#include <string_view>
 #include <utility>
 
 namespace dcp {
 
 std::string ParseConfigPath(int argc, char* argv[], const std::string& defaultPath)
 {
-    constexpr char kConfigPrefix[] = "--config=";
-    constexpr std::size_t kPrefixLength = sizeof(kConfigPrefix) - 1;
+    constexpr std::string_view kConfigPrefix = "--config=";
     for (int argumentIndex = 1; argumentIndex < argc; ++argumentIndex) {
-        const char* argument = argv[argumentIndex];
-        const std::size_t argumentLength = std::strlen(argument);
-        if (argumentLength >= kPrefixLength && std::strncmp(argument, kConfigPrefix, kPrefixLength) == 0) {
-            return std::string(argument + kPrefixLength);
+        const std::string_view argument = argv[argumentIndex];
+        if (argument.substr(0, kConfigPrefix.size()) == kConfigPrefix) {
+            return std::string(argument.substr(kConfigPrefix.size()));
         }
     }
     return defaultPath;

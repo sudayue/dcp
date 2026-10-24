@@ -35,7 +35,6 @@ using Clock = std::chrono::steady_clock;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionFact;
 using execution_contract::ExecutionFailure;
-using execution_contract::ExecutionOutcome;
 using Frame = dcp::task::TaskStreamFrame;
 constexpr unsigned char kDataTag = 0;
 constexpr unsigned char kControlTag = 1;
@@ -1298,10 +1297,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         bool claimed = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (!resultReceivedNotified) {
-                resultReceivedNotified = true;
-                claimed = true;
-            }
+            claimed = !std::exchange(resultReceivedNotified, true);
         }
         const auto* callbacks = tail.Source();
         try {
@@ -2477,10 +2473,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
         bool claimed = false;
         {
             std::lock_guard<bthread::Mutex> lock(mutex);
-            if (!resultReceivedNotified) {
-                resultReceivedNotified = true;
-                claimed = true;
-            }
+            claimed = !std::exchange(resultReceivedNotified, true);
         }
         const auto* callbacks = tail.Callbacks();
         try {

@@ -76,7 +76,7 @@ void NodeProjection::Run()
         bool succeeded = false;
         try {
             auto snapshot = m_capture();
-            if (committed && committed.value() == snapshot) {
+            if (committed && *committed == snapshot) {
                 succeeded = m_database.RefreshSnapshot();
             } else {
                 succeeded = m_database.ReconcileNodes(snapshot.cluster, snapshot.local);

@@ -60,6 +60,9 @@ public:
             raw->SetFailed(error);
             return;
         }
+        if (++publications == 1) {
+            assignment.set_value(metadata->binding.taskId);
+        }
         TaskStreamContract contract;
         contract.request.requestId = metadata->requestId;
         contract.selection = metadata->selection;
@@ -100,6 +103,8 @@ public:
         2 * payload::kChunkBytes
     };
     TaskStream& streams;
+    std::promise<std::string> assignment;
+    std::atomic<int> publications{0};
     std::atomic<int> calls{0};
     std::atomic<bool> inputWasFile{false};
 };
@@ -328,6 +333,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     TaskStream callerStreams(makeStreamOptions(callerFiles));
     TaskStream workerStreams(makeStreamOptions(workerFiles));
     ChildWorker worker(workerStreams);
+    auto childAssignment = worker.assignment.get_future();
     brpc::Server workerServer;
     ASSERT_EQ(workerServer.AddService(&worker, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
     ASSERT_EQ(workerServer.Start("127.0.0.1:0", nullptr), 0);
@@ -337,7 +343,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     const auto controlId = GenerateUuidV4();
     const auto nodeId = GenerateUuidV4();
     const auto pluginId = GenerateUuidV4();
-    const std::string endpoint = "127.0.0.1:9990";
+    const auto endpoint = "127.0.0.1:" + std::to_string(workerServer.listen_address().port);
     constexpr auto schema = execution_contract::PayloadEncoding::kProtobuf;
     const auto definition = test::MakePublication(
         {"test.child", "1.0"}, "子任务交付测试", {{"parent", schema, schema}, {"child", schema, schema}}
@@ -409,17 +415,15 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
         claimDeadline
     ));
 
-    std::string childTaskId;
     LocalTaskExecutionPorts local;
     local.execute = [](BoundExecution, TaskStream&, TaskPayloadReceiverFactory, TaskDone done) {
         done(TaskOutcome::Failed(execution_contract::ExecutionCode::kInternal, "测试不应重新派发父任务"));
     };
     local.cancel = [](const std::string&, execution_contract::ExecutionCode) { return false; };
-    local.relay = [channel, &childTaskId, &advertised](
+    local.relay = [channel, &advertised](
                       execution_contract::ExecutionAssignment metadata, TaskRelay::Session& relay,
                       TaskStreamContract contract
                   ) -> std::variant<TaskStreamContract, TaskReport> {
-        childTaskId = metadata.binding.taskId;
         const auto* capability = advertised.FindOperation("child");
         if (!capability) {
             ADD_FAILURE() << "选中实例缺少冻结的 child 操作配置";
@@ -463,7 +467,8 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
         return contract;
     };
     TaskPublication publication(
-        nodes, TaskPublicationOptions{{endpoint, nodeId}, TaskStreamOptions{callerFiles}, {}}, std::move(local)
+        nodes, TaskPublicationOptions{{endpoint, nodeId}, TaskStreamOptions{callerFiles}, {}},
+        GetParam() ? LocalTaskExecutionPorts{} : std::move(local)
     );
     publication.BindCoordinator(tasks);
     TaskControlRpc rpc(tasks, publication, controlId, 4 * payload::kChunkBytes);
@@ -473,11 +478,46 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     TaskInvocationClient controlProxy(
         "127.0.0.1:" + std::to_string(controlServer.listen_address().port), BindTaskControlRpc(), nodeId
     );
+    std::atomic<int> rejectedOpens{0};
     PluginInvocationRpc parentRpc(
         nodeTasks, nodeId, 4 * payload::kChunkBytes, {},
         [&](TaskStreamChildRequest child) -> std::variant<TaskRelay::Dispatch, TaskReport> {
             if (!GetParam()) {
-                return publication.PrepareChildStream(std::move(child));
+                auto prepared = publication.PrepareChildStream(std::move(child));
+                if (auto* dispatch = std::get_if<TaskRelay::Dispatch>(&prepared)) {
+                    const auto initialContract = std::get<TaskStreamContract>(dispatch->contract);
+                    dispatch->open = [open = std::move(dispatch->open), initialContract,
+                                      &rejectedOpens](TaskRelay::Session& relay
+                                     ) -> std::variant<TaskStreamContract, TaskReport> {
+                        auto competing = std::async(std::launch::async, [&open, &relay] { return open(relay); });
+                        auto opened = open(relay);
+                        auto competed = competing.get();
+                        EXPECT_NE(
+                            std::holds_alternative<TaskStreamContract>(opened),
+                            std::holds_alternative<TaskStreamContract>(competed)
+                        );
+                        for (const auto* candidate : {&opened, &competed}) {
+                            if (const auto* failure = std::get_if<TaskReport>(candidate)) {
+                                EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kUnavailable);
+                                EXPECT_TRUE(failure->WasNotStarted());
+                                ++rejectedOpens;
+                            } else {
+                                EXPECT_EQ(std::get<TaskStreamContract>(*candidate), initialContract);
+                            }
+                        }
+                        const auto repeated = open(relay);
+                        const auto* rejected = std::get_if<TaskReport>(&repeated);
+                        EXPECT_NE(rejected, nullptr);
+                        if (rejected) {
+                            EXPECT_EQ(rejected->Code(), execution_contract::ExecutionCode::kUnavailable);
+                            EXPECT_TRUE(rejected->WasNotStarted());
+                            ++rejectedOpens;
+                        }
+                        return std::holds_alternative<TaskStreamContract>(opened) ? std::move(opened)
+                                                                                  : std::move(competed);
+                    };
+                }
+                return prepared;
             }
             TaskRelay::Dispatch dispatch;
             dispatch.contract = child;
@@ -538,6 +578,9 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     EXPECT_FALSE(success.result.IsMemory());
     EXPECT_TRUE(worker.inputWasFile);
     EXPECT_EQ(worker.calls, 1);
+    EXPECT_EQ(worker.publications.load(), 1);
+    EXPECT_EQ(rejectedOpens.load(), GetParam() ? 0 : 2);
+    const auto childTaskId = childAssignment.get();
     auto rejectedChild = child;
     rejectedChild.request.requestId = GenerateUuidV4();
     rejectedChild.caller.nodeInstanceId = GenerateUuidV4();

@@ -5295,3 +5295,59 @@ Model 删除 plugin_db、payload_directory、log_file 原生 flags，model_dir �
 - 线程创建失败的归还路径已静态核对；本轮未使用系统线程耗尽注入 pthread_create 失败。
   真实跨机规模、ARM、宿主部署与全依赖重新插桩均未执行。RPC/HTTP/BTL1/Model ABI/数据库格式保持；
   本轮没有提交、部署或发布。
+
+## 2026-10-24：当前C++17简化五批实施
+
+本次执行[当前C++17简化执行方案](cpp17-simplification-execution-plan-2026-10-24.md)第2节五批；分批差异和行为证据见该文第7节。只简化实现及测试辅助，未实施F1–F7或C++20，CMake、Conan、协议、数据库格式、外部声学工具/原核/算法及Model外部动态库保持现状。四份原审查报告SHA-256保持，未提交、部署或发布。
+
+### 实际命令与结果
+
+证据目录为build/verification/cpp17-simplification/。五批组合阶段（H01恢复原样前）定稿后执行：
+
+~~~bash
+DCP_OFFLINE=1 DCP_BUILD_JOBS=2 ./scripts/build.sh release
+DCP_BUILD_JOBS=2 bash build/verification/rpc-simplification/run-regression.sh \
+  --suite contracts --suite infra --suite transport --suite platform \
+  --suite plugin_framework --suite model --suite fast_acoustic \
+  -- --parallel 1 --no-tests=error
+~~~
+
+Release构建通过（final-build.log）；现有run-regression.sh封装最终仍执行官方scripts/run_tests.py，提供真实委派cgroup与独立网络/loopback，EUID保持1000并清空capabilities，没有启动宿主安装服务。选择确认104目标后实际**104/104通过、失败0、跳过0，212.42秒**（final-selection.json、final-tests.log）。七模块目标数依次3/10/4/61/14/4/8，覆盖unit 56、integration 23、system 25。共享测试头的所有已注册C++消费者随组合重编运行；正式声学HTTP消费者合同、combined、control/execution、multi-node分别22.22、16.33、12.67、12.82秒。
+
+组合阶段官方python3 scripts/verify.py format显式覆盖51个C++文件，通过（final-format.log）；git diff --check通过（final-diff-check.log）。33个生产cpp（含后来恢复原样的HttpRoute）的分批官方tidy无阻断，原规则和提示级诊断保留。最后平台/传输四个生产TU及三个Proto消费者测试TU的合并检查通过（batch5-tidy-platform-transport.log）。
+
+### 静态检查未通过项与验证边界
+
+部分测试完整TU的官方tidy退出1。用同一规则、当前编译数据库和头文件，以VFS替换HEAD主源文，再按未变行/列/消息逐条归因：
+
+| 测试TU | HEAD/当前阻断数 | 新增 | 证据前缀 |
+|---|---:|---:|---|
+| PlatformHttpServiceTest | 51/51 | 0 | batch1-tidy-http- |
+| ModelPackageTest | 5/5 | 0 | batch4-tidy-model- |
+| JobServiceTest | 14/14 | 0 | batch5-tidy-job-service- |
+| UnifiedExecutionTest | 2/2 | 0 | batch5-tidy-unified- |
+| ModelPluginTest | 7/7 | 0 | batch5-tidy-model-plugin- |
+
+共79条既有bugprone-unchecked-optional-access阻断，新增0；各前缀baseline.log、current.log和comparison.json保留实际诊断。十次完整TU分析均退出1，归因脚本退出0只代表对照匹配，不能记为tidy通过。基线只替换主源文、辅助头保持当前，不宣称全仓或整个HEAD树静态检查通过。没有新增重复校验、通用包装或放宽抑制；既有测试静态阻断作为范围外事项保留，后续结合GTest终止断言逐点评估。
+
+早期HTTP新回归曾新增6条同类阻断，已改为一次if失败退出，最后基线/当前均51；未采用ASSERT后再次判空的重复检查。PL2原摘要复制建议经调用矩阵核对后改为删除不可达转换，不把死分支删除算成运行时复制收益。
+
+R03正常正式进程消费者已执行，异常父路径组件拒绝仅有静态等价核对。未执行全配置、Sanitizer、性能基准、ARM、真实跨机容量或宿主部署验证，旧章节的其他任务结果不作为本轮新增证据。当前五批实现和行为验证结束；C++20及F1–F7仍属于后续工作。
+
+### H01用户复审后的最终状态
+
+固定路由表恢复const map与map::find，HttpRoute.cpp与HEAD逐字节相同。原array<pair<...>, 3>只省进程初始化时少量节点分配，却增加数量维护和查找样板，没有测量证明业务收益；H01改记保持现状，不算已简化项。最终实际差异为50个C++文件，生产cpp为32个，最终清单h01-final-selection.json。
+
+恢复后官方Release构建通过（h01-map-build.log），同隔离入口选择--regex '^dcp_platform_api_(route|server|service)_test$'，3/3通过、13.80秒（h01-map-tests.log）；单文件官方format/tidy均退出0（h01-map-format.log、h01-map-tidy.log）。之前104/104为恢复前组合记录，最后仅重跑这三个受影响目标，不合计为107个独立测试，也不宣称再跑七套件；其他已通过检查未受影响。
+
+### H01后的其余简化复审
+
+继续按可理解性标准检查当前差异，收窄五处：RuntimeDb恢复原版本配对OR、保留完整marker借用；cgroup恢复原短循环、保留路径复用；观察排序保留共享earlier、显式时间优先/任务ID次序；Model路径前缀恢复原组件循环；Job限额从默认值复制后具名设置输入/结果上限。没有新增测试、公共API、抽象、校验或未来批次。
+
+五文件官方format通过（readability-review-format.log），Release构建通过（readability-review-build.log）。同隔离入口使用执行方案7.8的精确regex，10/10通过、失败0、跳过0，28.04秒（readability-review-selection.txt、readability-review-tests.log）；包括JobTestSupport全部六消费者和正式声学HTTP消费者合同22.12秒。四生产cpp官方tidy退出0，提示级诊断保留（readability-review-tidy-production.log）。JobServiceTest完整TU官方tidy退出1，旧14条/当前14条、新增0；主源文和规则hash不变，逐行/列/消息与旧日志对照匹配（readability-review-tidy-job-service.log、readability-review-tidy-job-service-comparison.json）。归因脚本退出0不计为tidy通过，未重复跑HEAD基线；79条既有测试阻断仍按原表保留。
+
+本轮最终差异仍为50个C++文件；此前104/104组合、H01恢复后3/3与本次10/10分别保留其源码阶段，不相加或声称后两轮重跑七套件。cgroup异常父组件拒绝仍仅静态等价证据，其他未覆盖边界同前，C++20/F1–F7继续未执行。
+
+### 本轮提交交付
+
+用户在最终复审后授权commit，纳入本轮实现、回归与配套文档；以上“未提交”为各阶段验收时状态。没有进一步源码变更，沿用104/104组合、H01后3/3及最后10/10的分阶段证据，不重复检查；提交前检查暂存清单和空白。既有测试tidy阻断如实保留，未部署或发布。

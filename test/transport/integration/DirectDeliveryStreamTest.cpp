@@ -756,7 +756,7 @@ public:
             if (frame.has_input_finished() && frame.input_finished()) {
                 dcp::task::TaskStreamFrame accepted;
                 accepted.set_input_accepted(true);
-                Write(stream, std::move(accepted));
+                Write(stream, accepted);
                 inputAccepted.set_value();
                 if (m_kind == ResponseKind::kCloseBeforeResult) {
                     brpc::StreamClose(stream);
@@ -772,7 +772,7 @@ public:
                         dcp::execution::ExecutionError::CODE_UNSPECIFIED
                     );
                     outcome.mutable_outcome()->mutable_error()->set_message("模拟非法下游失败报告");
-                    Write(stream, std::move(outcome));
+                    Write(stream, outcome);
                     continue;
                 }
                 if (m_kind == ResponseKind::kRepeatedFailure) {
@@ -782,7 +782,7 @@ public:
                         TaskReport::Failed(ExecutionCode::kTransportFailure, "原始下游失败"), outcome.mutable_outcome()
                     );
                     Write(stream, outcome);
-                    Write(stream, std::move(outcome));
+                    Write(stream, outcome);
                     continue;
                 }
                 if (m_kind == ResponseKind::kFragmentedFailure) {
@@ -796,12 +796,12 @@ public:
                          "分片控制帧失败"},
                         outcome.mutable_outcome()
                     );
-                    Write(stream, std::move(outcome));
+                    Write(stream, outcome);
                     continue;
                 }
                 dcp::task::TaskStreamFrame header;
                 header.mutable_result()->set_length(2);
-                Write(stream, std::move(header));
+                Write(stream, header);
                 butil::IOBuf body;
                 const unsigned char dataTag = 0;
                 body.append(&dataTag, 1);
@@ -824,7 +824,7 @@ public:
                     m_context.request.requestId, {TaskDelivered{encoding, reportSize, receipt}, "模拟损坏结果"},
                     outcome.mutable_outcome()
                 );
-                Write(stream, std::move(outcome));
+                Write(stream, outcome);
             }
         }
         return 0;
@@ -837,7 +837,7 @@ public:
     std::atomic<int> writeFailures{0};
 
 private:
-    void Write(brpc::StreamId stream, dcp::task::TaskStreamFrame frame)
+    void Write(brpc::StreamId stream, const dcp::task::TaskStreamFrame& frame)
     {
         const unsigned char controlTag = 1;
         butil::IOBuf packet;

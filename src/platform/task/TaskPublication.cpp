@@ -58,13 +58,15 @@ TaskRelay::Dispatch TaskPublication::MakeChildDispatch(
     TaskRelay::Dispatch dispatch;
     dispatch.contract = contract;
     if (MatchesLocalTarget(target)) {
-        dispatch.open = [this, metadata = std::move(metadata), contract](TaskRelay::Session& relay) {
+        dispatch.open = [this, metadata = std::move(metadata),
+                         contract = std::move(contract)](TaskRelay::Session& relay) mutable {
             ++m_localDispatches;
-            return m_local.relay(metadata, relay, contract);
+            return m_local.relay(std::move(metadata), relay, std::move(contract));
         };
     } else {
-        dispatch.open = [this, target, metadata = std::move(metadata), contract](TaskRelay::Session& relay) {
-            return m_nodeClient.OpenStream(target, metadata, relay, contract);
+        dispatch.open = [this, target, metadata = std::move(metadata),
+                         contract = std::move(contract)](TaskRelay::Session& relay) mutable {
+            return m_nodeClient.OpenStream(target, std::move(metadata), relay, std::move(contract));
         };
     }
     return dispatch;
@@ -74,13 +76,13 @@ std::variant<TaskRelay::Dispatch, TaskReport> TaskPublication::PrepareChildStrea
     if (!m_tasks) {
         throw std::logic_error("任务发布尚未绑定协调器");
     }
-    auto prepared = m_tasks->PrepareChildTask(child);
+    auto prepared = m_tasks->PrepareChildTask(std::move(child));
     if (auto* failure = std::get_if<TaskReport>(&prepared)) {
         return std::move(*failure);
     }
     auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     auto contract = task->Contract();
-    auto dispatch = MakeChildDispatch(task->Target(), task->Metadata(), contract);
+    auto dispatch = MakeChildDispatch(task->Target(), task->Metadata(), std::move(contract));
     dispatch.open = [task, open = std::move(dispatch.open)](TaskRelay::Session& relay
                     ) -> std::variant<TaskStreamContract, TaskReport> {
         if (!task->Begin()) {

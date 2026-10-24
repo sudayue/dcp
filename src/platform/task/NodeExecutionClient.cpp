@@ -27,7 +27,6 @@
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
-using dcp::execution_contract::ExecutionSuccess;
 struct NodeExecutionClient::Impl
 {
     Impl(NodeExecutionClientOptions options, std::function<bool(const NodeSessionIdentity&)> current)
@@ -45,7 +44,6 @@ NodeExecutionClient::~NodeExecutionClient() = default;
 namespace {
 
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionOutcome;
 constexpr int kConfirmationTimeoutMs = 200;
 
 bool MatchesBinding(const NodeDispatchTarget& target, const execution_contract::ExecutionBinding& binding)
@@ -133,7 +131,7 @@ std::shared_ptr<brpc::Channel> NodeExecutionClient::GetChannel(const NodeDispatc
     if (m_impl->isCurrent && !m_impl->isCurrent({target.endpoint, target.nodeInstanceId})) {
         return entry;
     }
-    return m_impl->m_channels.emplace(key, std::move(entry)).first->second;
+    return m_impl->m_channels.try_emplace(key, std::move(entry)).first->second;
 }
 
 void NodeExecutionClient::RemoveChannel(

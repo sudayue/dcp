@@ -3,6 +3,7 @@
  * @brief YAML 基础读取器测试
  */
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -15,6 +16,21 @@
 namespace dcp {
 namespace {
 
+TEST(ConfigPathTest, UsesFirstExactPrefixAndPreservesDefaultForUnrelatedArguments)
+{
+    std::array<std::string, 4> arguments{"platform", "--conf", "--config=first.yaml", "--config=second.yaml"};
+    std::array argv{arguments[0].data(), arguments[1].data(), arguments[2].data(), arguments[3].data()};
+    EXPECT_EQ(ParseConfigPath(static_cast<int>(argv.size()), argv.data(), "default.yaml"), "first.yaml");
+    EXPECT_EQ(ParseConfigPath(2, argv.data(), "default.yaml"), "default.yaml");
+    EXPECT_EQ(ParseConfigPath(0, argv.data(), "default.yaml"), "default.yaml");
+}
+
+TEST(ConfigPathTest, EmptyFirstValueIsNotReplacedByDefaultOrLaterArgument)
+{
+    std::array<std::string, 3> arguments{"platform", "--config=", "--config=later.yaml"};
+    std::array argv{arguments[0].data(), arguments[1].data(), arguments[2].data()};
+    EXPECT_TRUE(ParseConfigPath(static_cast<int>(argv.size()), argv.data(), "default.yaml").empty());
+}
 class YamlReaderTest : public ::testing::Test
 {
 protected:

@@ -166,10 +166,7 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateTask(const std::string& ta
 }
 std::optional<TaskAdmissionFailure> TaskTree::ValidateCaller(const std::string& taskId, TaskTimePoint now) const
 {
-    if (const auto failure = ValidateTask(taskId, now)) {
-        return failure;
-    }
-    return std::nullopt;
+    return ValidateTask(taskId, now);
 }
 std::optional<TaskAdmissionFailure> TaskTree::ValidateChildCall(
     const std::string& taskId, const std::string& requestId, TaskTimePoint now
@@ -279,7 +276,9 @@ std::variant<std::vector<std::string>, TaskAdmissionFailure> TaskTree::CancelChi
     for (const auto child : m_tasks.at(callerTaskId)->m_children) {
         if (child->RequestId() == requestId) {
             auto descendants = Subtree(child->TaskId());
-            pending.insert(pending.end(), descendants.begin(), descendants.end());
+            pending.insert(
+                pending.end(), std::make_move_iterator(descendants.begin()), std::make_move_iterator(descendants.end())
+            );
         }
     }
     std::vector<std::string> bound;

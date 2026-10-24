@@ -1445,11 +1445,7 @@ TEST(ChildCallsTest, ParentWorkingMemoryIsRetainedAndInsufficientLocalChildMemor
     auto childOptions = WorkflowOptions();
     dcp::plugin::test_fixture::ConfigureExecution(childOptions, [&](auto& configuration) {
         configuration.execution.memoryBudget = budget;
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(childOptions, [&](auto& configuration) {
         configuration.execution.workingMemoryBytes = 1024;
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(childOptions, [&](auto& configuration) {
         configuration.execution.workingMemoryIncludesInputAndResult = true;
     });
     childOptions.activity = gate;

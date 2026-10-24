@@ -259,8 +259,6 @@ void PluginInvocationRpc::QueryTaskDelivery(
     using State = NodeExecutionService::TaskDeliveryState;
     switch (*state) {
         case State::kPrepared:
-            response->set_state(dcp::task::NOT_AUTHORIZED);
-            break;
         case State::kReceiving:
             response->set_state(dcp::task::NOT_AUTHORIZED);
             break;
@@ -300,18 +298,20 @@ void PluginInvocationRpc::CancelChild(
 {
     brpc::ClosureGuard guard(done);
 
-    const auto taskId = request ? std::optional<std::string>(request->caller_task_id()) : std::nullopt;
-
-    if (!taskId || request->child_request_id().empty() || request->child_request_id().size() > 128 ||
+    if (!request) {
+        return;
+    }
+    const auto& taskId = request->caller_task_id();
+    if (request->child_request_id().empty() || request->child_request_id().size() > 128 ||
         request->requester_instance_id().empty() || request->expected_instance_id() != m_nodeInstanceId) {
         return;
     }
-    const auto caller = m_tasks.ResolveCaller(*taskId, request->requester_instance_id());
+    const auto caller = m_tasks.ResolveCaller(taskId, request->requester_instance_id());
     const bool callerRejected = std::holds_alternative<execution_contract::ExecutionOutcome>(caller);
     if (callerRejected || !m_cancelChild) {
         return;
     }
-    response->set_accepted(m_cancelChild(*taskId, request->child_request_id()));
+    response->set_accepted(m_cancelChild(taskId, request->child_request_id()));
 }
 
 }  // namespace dcp

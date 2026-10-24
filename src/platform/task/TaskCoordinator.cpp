@@ -437,7 +437,7 @@ void TaskCoordinator::Impl::BindCall(
 {
     auto& root = *call->root;
     const auto target = call->reservation->Target();
-    const std::string taskId = child ? child->taskId : root.tree.RootTaskId();
+    const auto& taskId = child ? child->taskId : root.tree.RootTaskId();
     const auto task = root.tree.Find(taskId);
     if (task == root.tree.End() || task->Release() != target.release || task->OperationName() != operation.name ||
         !(target.operation.operation == operation)) {
@@ -501,15 +501,15 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
         m_impl->taskRoots.count(rootTaskId) != 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务树准入已关闭或容量已满");
     }
-    const bool rootInserted = m_impl->roots.emplace(rootTaskId, std::move(root)).second;
-    if (!rootInserted) {
+    const auto [installed, inserted] = m_impl->roots.emplace(rootTaskId, std::move(root));
+    if (!inserted) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务树准入已关闭或容量已满");
     }
     ++m_impl->taskRecords;
     try {
-        m_impl->taskRoots.emplace(rootTaskId, m_impl->roots.at(rootTaskId));
+        m_impl->taskRoots.emplace(rootTaskId, installed->second);
     } catch (...) {
-        m_impl->roots.erase(rootTaskId);
+        m_impl->roots.erase(installed);
         --m_impl->taskRecords;
         throw;
     }
@@ -775,11 +775,11 @@ std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(
         )) {
         return AdmissionFailure(*failure);
     }
-    const auto binding = root.tree.Find(taskId)->Binding();
+    const auto task = root.tree.Find(taskId);
+    const auto binding = task->Binding();
     const auto& expected = binding->assignment;
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-        root.tree.Find(taskId)->deadline - TaskTimePoint::clock::now()
-    );
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(task->deadline - TaskTimePoint::clock::now());
     if (remaining.count() <= 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "该任务的绑定期限已到");
     }
@@ -789,7 +789,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(
         !m_impl->nodes.IsCurrent({binding->target.endpoint, binding->target.nodeInstanceId})) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行关联或节点代次与控制绑定不符");
     }
-    deadline = std::min(deadline, root.tree.Find(taskId)->deadline);
+    deadline = std::min(deadline, task->deadline);
     return std::nullopt;
 }
 
@@ -940,26 +940,25 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
         if (callerTaskId.empty()) {
             return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用必须只携带父作用域");
         }
-        const auto caller = callerTaskId;
         std::shared_ptr<Impl::Root> root;
         NodeDispatchTarget parentTarget;
         PluginSelection selected;
         std::optional<ExecutionOutcome> parentFailure;
         {
             std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-            root = m_impl->ActiveRoot(caller);
+            root = m_impl->ActiveRoot(callerTaskId);
             if (m_impl->closed || !root) {
                 throw std::invalid_argument("根任务树已关闭");
             }
             const auto now = TaskTimePoint::clock::now();
-            parentFailure = root->ValidateChildCall(caller, metadata.request.requestId, now);
+            parentFailure = root->ValidateChildCall(callerTaskId, metadata.request.requestId, now);
             if (!parentFailure) {
                 if (m_impl->taskRecords + m_impl->preparingChildren >= m_impl->options.maxTaskRecords) {
                     parentFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "全局任务记录容量已满");
                 }
             }
             if (!parentFailure) {
-                const auto& parent = root->destinations.at(caller);
+                const auto& parent = root->destinations.at(callerTaskId);
                 parentTarget = parent.execution->target;
                 const auto* frozen = root->tree.FrozenRelease(metadata.operation.pluginId);
                 if (!frozen) {
@@ -971,7 +970,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
                     metadata.caller.pluginInstanceId != parentTarget.pluginInstanceId) {
                     parentFailure = ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "父调用实例与绑定不符");
                 }
-                deadline = std::min(deadline, root->tree.Find(caller)->deadline);
+                deadline = std::min(deadline, root->tree.Find(callerTaskId)->deadline);
             }
         }
         if (parentFailure) {
@@ -1002,7 +1001,8 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
         ReserveResult reserved{ReserveFailure::kUnavailable};
         {
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
-            parentFailure = root->ValidateChildCall(caller, metadata.request.requestId, TaskTimePoint::clock::now());
+            parentFailure =
+                root->ValidateChildCall(callerTaskId, metadata.request.requestId, TaskTimePoint::clock::now());
             if (!parentFailure && m_impl->closed) {
                 parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kStopping, "子任务准备期间控制端关闭");
             }
@@ -1034,7 +1034,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
             if (!parentFailure) {
                 parentFailure =
-                    root->ValidateChildCall(caller, metadata.request.requestId, TaskTimePoint::clock::now());
+                    root->ValidateChildCall(callerTaskId, metadata.request.requestId, TaskTimePoint::clock::now());
             }
             if (!parentFailure && m_impl->closed) {
                 parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kStopping, "子任务准备期间控制端关闭");
@@ -1059,7 +1059,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
             std::variant<platform::ChildTaskAdmission, platform::TaskAdmissionFailure> admitted;
             try {
                 platform::ChildTaskRequest childRequest;
-                childRequest.callerTaskId = caller;
+                childRequest.callerTaskId = callerTaskId;
                 childRequest.taskId = childId;
                 childRequest.requestId = metadata.request.requestId;
                 childRequest.release = selected.release;

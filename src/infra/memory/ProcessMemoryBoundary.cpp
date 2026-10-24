@@ -47,12 +47,13 @@ void VerifyProcessMemoryBoundary(std::size_t hardLimit)
     if (relative.empty() || relative.front() != '/') {
         throw std::runtime_error("运行实例必须通过具有 memory controller 的 cgroup v2 委派根启动");
     }
-    for (const auto& component : std::filesystem::path(relative)) {
+    const std::filesystem::path memberPath(relative);
+    for (const auto& component : memberPath) {
         if (component == "..") {
             throw std::runtime_error("cgroup v2 成员路径不可见，无法兑现系统内存边界");
         }
     }
-    auto leaf = root / std::filesystem::path(relative).relative_path();
+    auto leaf = root / memberPath.relative_path();
     if (ReadBytes(leaf / "memory.max") != hardLimit || ReadControl(leaf / "memory.swap.max") != "0" ||
         ReadControl(leaf / "memory.oom.group") != "1") {
         throw std::runtime_error("实例 cgroup 的 memory.max、memory.swap.max 或 memory.oom.group 与配置不一致");

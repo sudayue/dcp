@@ -96,8 +96,8 @@ private:
         auto outcome =
             TaskOutcome::Failed(ExecutionCode::kInternal, "尚未建立正式执行结果", ExecutionFact::kUnspecified);
         try {
-            if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.value)) {
-                outcome = {*failure, std::move(candidate.message)};
+            if (auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.value)) {
+                outcome = {std::move(*failure), std::move(candidate.message)};
             } else {
                 auto& success = std::get<ExecutorSuccess>(candidate.value);
                 execution_contract::ExecutionReceipt receipt{

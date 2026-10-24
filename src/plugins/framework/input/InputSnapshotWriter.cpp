@@ -37,28 +37,27 @@ std::string_view SnapshotExtension(execution_contract::PayloadEncoding encoding)
 
 bool IsSnapshotFilename(const std::filesystem::path& path)
 {
-    if (path.extension() != ".json" && path.extension() != ".pb" && path.extension() != ".bin" &&
-        path.extension() != ".tmp") {
+    const auto extension = path.extension();
+    if (extension != ".json" && extension != ".pb" && extension != ".bin" && extension != ".tmp") {
         return false;
     }
     const auto stem = path.stem().string();
-    if (stem.size() < kMinimumSnapshotStemSize || stem.rfind(kSnapshotPrefix, 0) != 0 || stem[kDigestEnd] != '-') {
+    const std::string_view stemView = stem;
+    if (stemView.size() < kMinimumSnapshotStemSize || stemView.rfind(kSnapshotPrefix, 0) != 0 ||
+        stemView[kDigestEnd] != '-') {
         return false;
     }
-    if (!std::all_of(stem.begin() + kSnapshotPrefix.size(), stem.begin() + kDigestEnd, [](char value) {
-            return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
-        })) {
+    if (stemView.substr(kSnapshotPrefix.size(), kSnapshotDigestCharacters).find_first_not_of("0123456789abcdef") !=
+        std::string_view::npos) {
         return false;
     }
-    const auto separator = stem.find('-', kTimestampBegin);
-    if (separator == std::string::npos || separator == kTimestampBegin || separator + 1 == stem.size()) {
+    const auto separator = stemView.find('-', kTimestampBegin);
+    if (separator == std::string_view::npos || separator == kTimestampBegin || separator + 1 == stemView.size()) {
         return false;
     }
-    const auto isDigit = [](char value) { return value >= '0' && value <= '9'; };
-    return std::all_of(
-               stem.begin() + kTimestampBegin, stem.begin() + static_cast<std::ptrdiff_t>(separator), isDigit
-           ) &&
-           std::all_of(stem.begin() + static_cast<std::ptrdiff_t>(separator + 1), stem.end(), isDigit);
+    return stemView.substr(kTimestampBegin, separator - kTimestampBegin).find_first_not_of("0123456789") ==
+               std::string_view::npos &&
+           stemView.substr(separator + 1).find_first_not_of("0123456789") == std::string_view::npos;
 }
 }  // namespace
 

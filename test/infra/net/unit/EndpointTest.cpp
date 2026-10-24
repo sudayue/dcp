@@ -68,5 +68,27 @@ TEST(EndpointTest, AdvertisedDnsLabelsRejectEdgeHyphensAndPreserveValidHosts)
     }
 }
 
+TEST(EndpointTest, AdvertisedPortsConsumeEveryDigitAndKeepBracketRules)
+{
+    for (const auto* endpoint :
+         {"host.example:", "host.example:0", "host.example:65536", "host.example:80tail", "host.example:+80",
+          "host.example: 80", "[::1]80", "[::1]:80tail"}) {
+        SCOPED_TRACE(endpoint);
+        EXPECT_FALSE(IsValidAdvertisedEndpoint(endpoint));
+    }
+    EXPECT_TRUE(IsValidAdvertisedEndpoint("host.example:1"));
+    EXPECT_TRUE(IsValidAdvertisedEndpoint("[::1]:65535"));
+}
+
+TEST(EndpointTest, CidrPrefixesConsumeEveryDigitIncludingZeroAndFullWidth)
+{
+    EXPECT_TRUE(IsAdvertisedEndpointAllowed("192.0.2.4:80", {"0.0.0.0/0"}));
+    EXPECT_TRUE(IsAdvertisedEndpointAllowed("192.0.2.4:80", {"192.0.2.4/32"}));
+    EXPECT_FALSE(IsAdvertisedEndpointAllowed("192.0.2.5:80", {"192.0.2.4/32"}));
+    for (const auto* rule : {"192.0.2.0/", "192.0.2.0/33", "192.0.2.0/-1", "192.0.2.0/24tail"}) {
+        SCOPED_TRACE(rule);
+        EXPECT_FALSE(IsAdvertisedEndpointAllowed("192.0.2.4:80", {rule}));
+    }
+}
 }  // namespace
 }  // namespace dcp::net

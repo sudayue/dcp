@@ -438,7 +438,7 @@ protected:
         EXPECT_TRUE(response.accepted());
         return call;
     }
-    void RawControl(RawCall& call, dcp::task::TaskStreamFrame frame)
+    void RawControl(RawCall& call, const dcp::task::TaskStreamFrame& frame)
     {
         butil::IOBuf packet;
         const unsigned char tag = 1;
@@ -450,7 +450,7 @@ protected:
     {
         dcp::task::TaskStreamFrame frame;
         frame.mutable_input()->set_length(bytes);
-        RawControl(call, std::move(frame));
+        RawControl(call, frame);
     }
     void RawData(RawCall& call, std::string_view bytes)
     {
@@ -1354,7 +1354,7 @@ TEST_F(TaskStreamTest, RelayCloseDrainsBothEndpointsWhenUpstreamNeverAcknowledge
     RawData(call, "abc");
     dcp::task::TaskStreamFrame end;
     end.set_input_finished(true);
-    RawControl(call, std::move(end));
+    RawControl(call, end);
     ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
     hop.service.relay.Close();
     EXPECT_TRUE(hop.service.relay.WaitDrained(500ms));
@@ -1403,7 +1403,7 @@ TEST_F(TaskStreamTest, LateInputCannotCloseTheRelayBeforeItsStoppingFactIsWritte
     // 政策门控保证停止事实尚未写出；此时在途旧输入事件不能被当作它的 ACK。
     dcp::task::TaskStreamFrame lateInput;
     lateInput.set_input_finished(true);
-    RawControl(call, std::move(lateInput));
+    RawControl(call, lateInput);
     EXPECT_EQ(call.closed.wait_for(10ms), std::future_status::timeout);
     release.set_value();
     released = true;
@@ -1434,7 +1434,7 @@ TEST_F(TaskStreamTest, RelayCancellationDrainsBothEndpointsWhenUpstreamNeverAckn
     RawData(call, "abc");
     dcp::task::TaskStreamFrame end;
     end.set_input_finished(true);
-    RawControl(call, std::move(end));
+    RawControl(call, end);
     ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
     ASSERT_TRUE(cancel);
     cancel();
@@ -1474,7 +1474,7 @@ TEST_F(TaskStreamTest, FragmentedBodyWithSeparateTagAndEmptyFramePreservesComple
     EXPECT_EQ(packet.to_string(), fragments[0] + expected);
     dcp::task::TaskStreamFrame finished;
     finished.set_input_finished(true);
-    RawControl(call, std::move(finished));
+    RawControl(call, finished);
     ASSERT_EQ(input.wait_for(2s), std::future_status::ready);
     EXPECT_EQ(input.get(), expected);
     EXPECT_EQ(m_service->calls.load(), 1);
@@ -1558,7 +1558,7 @@ TEST_F(TaskStreamTest, ShortInputNeverExecutesOrPublishesPartialInput)
     RawData(call, "ab");
     dcp::task::TaskStreamFrame end;
     end.set_input_finished(true);
-    RawControl(call, std::move(end));
+    RawControl(call, end);
     ASSERT_EQ(call.closed.wait_for(2s), std::future_status::ready);
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
     EXPECT_EQ(m_service->calls.load(), 0);

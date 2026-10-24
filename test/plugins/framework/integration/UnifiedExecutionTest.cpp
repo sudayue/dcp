@@ -502,8 +502,6 @@ TEST(UnifiedExecutionFaultTest, StopDuringLocalResumeWaitUsesBoundedCleanupAndPr
         ExecutionRuntimeOptions options;
         dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
             configuration.execution.executionTimeout = 0ms;
-        });
-        dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
             configuration.execution.shutdownTimeout = 2s;
         });
         options.admission = std::make_shared<RuntimeAdmission>(4, 4096);

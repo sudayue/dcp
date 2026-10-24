@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 
+#include "PluginRegistrationTestSupport.h"
 #include "contracts/ExecutionCall.h"
 #include "contracts/PluginRegistration.h"
 #include "transport/TaskExecution.h"
@@ -14,15 +15,10 @@ inline const std::string kTestInstanceId = "00000000-0000-4000-8000-000000000007
 inline const std::string kReplacementInstanceId = "00000000-0000-4000-8000-000000000008";
 inline PluginAdvertisement TestDescriptor(std::string pluginId = "test.echo")
 {
-    PluginAdvertisement descriptor;
-    descriptor.publishedLimits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024};
-    descriptor.contract.release.pluginId = std::move(pluginId);
-    descriptor.displayName = "测试计算";
-    descriptor.contract.release.version = "1.0";
-    descriptor.contract.operations = {
-        {"echo.copy", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
-    };
-    return descriptor;
+    return MakePublication(
+        {std::move(pluginId), "1.0"}, "测试计算",
+        {{"echo.copy", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}}
+    );
 }
 inline dcp::BoundExecution TestInvocation(std::string data = "{}", std::string pluginId = "test.echo")
 {

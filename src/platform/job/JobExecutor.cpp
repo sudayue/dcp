@@ -60,7 +60,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             Impl::Complete completion;
             {
                 std::lock_guard<std::mutex> lock(completionMutex);
-                completion = std::move(task.complete);
+                completion = std::exchange(task.complete, {});
             }
             if (!completion) {
                 return;

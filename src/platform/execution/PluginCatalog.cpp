@@ -145,10 +145,9 @@ RegisterResult PluginCatalog::CommitRegistration(
     }
     auto& ids = prepareRoute(instance).instanceIds;
     const auto own = std::lower_bound(ids.begin(), ids.end(), instance.instanceId);
-    if (own != ids.end() && *own == instance.instanceId) {
-        ids.erase(own);
+    if (own == ids.end() || *own != instance.instanceId) {
+        ids.insert(own, instance.instanceId);
     }
-    ids.insert(std::lower_bound(ids.begin(), ids.end(), instance.instanceId), instance.instanceId);
     decltype(m_instances) preparedInstances;
     auto token = InstanceToken(instance);
     preparedInstances.emplace(token.instanceId, InstanceRecord{std::move(instance)});
@@ -189,7 +188,9 @@ RegisterResult PluginCatalog::CommitRegistration(
         auto prepared = preparedRoutes.begin();
         const auto current = m_pluginsByRelease.find(prepared->first);
         if (prepared->second.instanceIds.empty()) {
-            m_pluginsByRelease.erase(prepared->first);
+            if (current != m_pluginsByRelease.end()) {
+                m_pluginsByRelease.erase(current);
+            }
             preparedRoutes.erase(prepared);
         } else if (current != m_pluginsByRelease.end()) {
             current->second.instanceIds.swap(prepared->second.instanceIds);

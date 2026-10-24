@@ -187,6 +187,18 @@ TEST_F(ModelPackageTest, RejectsLibrarySymlinkOutsidePackage)
     EXPECT_NE(error.find("越界"), std::string::npos);
 }
 
+TEST_F(ModelPackageTest, RejectsLibraryRootSymlinkToPackageParent)
+{
+    // 库根跳到包的父目录，即使最终文件仍落回包内也必须拒绝。
+    fs::rename(m_directory / "lib", m_directory / "original-lib");
+    fs::create_directory_symlink(m_directory.parent_path(), m_directory / "lib");
+    m_metadata["dynamic_link_lib_name"] = (m_directory.filename() / "original-lib/libtest_algo.so").generic_string();
+    WriteMetadata();
+    std::string error;
+    EXPECT_FALSE(ModelPackage::Read(m_directory, error));
+    EXPECT_NE(error.find("越界"), std::string::npos);
+}
+
 TEST_F(ModelPackageTest, RejectsFractionalAndOverflowingCapacities)
 {
     for (const nlohmann::json& value :

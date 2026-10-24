@@ -162,9 +162,6 @@ void ValidatePlatformOptions(const PlatformOptions& options)
             throw std::invalid_argument("execution 节点的控制地址不能指向自身");
         }
     }
-    if (options.projection.dbPath.empty()) {
-        throw std::invalid_argument("projection.dbPath 不能为空");
-    }
     if (HasControl(options.role)) {
         if (options.nodes.heartbeatTimeout.count() <= 0) {
             throw std::invalid_argument("nodes.heartbeatTimeout 必须为正毫秒数");

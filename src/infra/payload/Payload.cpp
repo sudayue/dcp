@@ -158,9 +158,6 @@ std::variant<std::string, storage::FileFailure> Payload::TakeBytes(std::size_t m
     if (ByteSize() > maxBytes) {
         return storage::FileFailure{storage::FileCode::kCapacity, "载荷超过已预留的内存预算"};
     }
-    if (auto* bytes = std::get_if<std::string>(&m_body)) {
-        return std::exchange(*bytes, {});
-    }
     if (auto failure = MakeHot({})) {
         return *failure;
     }

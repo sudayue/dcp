@@ -619,11 +619,11 @@ NodePluginReportResult NodeDirectory::CommitReport(
     }
     for (const auto& plugin : instances) {
         auto& workers = prepareRoute(plugin->m_instance->advertisement.contract.release).workers;
-        if (std::find(workers.begin(), workers.end(), state.slot) == workers.end()) {
-            const auto insertion =
-                std::lower_bound(workers.begin(), workers.end(), state.slot, [](const auto& left, const auto& right) {
-                    return left->m_endpoint < right->m_endpoint;
-                });
+        const auto insertion =
+            std::lower_bound(workers.begin(), workers.end(), state.slot, [](const auto& left, const auto& right) {
+                return left->m_endpoint < right->m_endpoint;
+            });
+        if (insertion == workers.end() || *insertion != state.slot) {
             workers.insert(insertion, state.slot);
         }
     }

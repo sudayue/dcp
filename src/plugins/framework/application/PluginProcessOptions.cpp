@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "infra/config/YamlReader.h"
@@ -39,7 +40,7 @@ PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
 
 void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component)
 {
-    const auto name = options.instanceName.empty() ? std::string(component) : options.instanceName;
+    const std::string_view name = options.instanceName.empty() ? component : std::string_view(options.instanceName);
     if (name.empty() || name == "." || name == ".." || name.size() > kMaxPluginInstanceNameBytes ||
         !std::all_of(name.begin(), name.end(), [](unsigned char value) {
             return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9') ||
@@ -50,7 +51,7 @@ void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view compon
         );
     }
     options.payloadDirectory = std::filesystem::path("data/plugins") / component / name / "cache";
-    options.logFile = (std::filesystem::path("logs/plugins") / component / (name + ".log")).string();
+    options.logFile = (std::filesystem::path("logs/plugins") / component / (std::string(name) + ".log")).string();
 }
 
 void ValidatePluginProcessOptions(const PluginProcessOptions& options)

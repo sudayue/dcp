@@ -6,6 +6,7 @@
 #include <exception>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "infra/identity/Uuid.h"
@@ -57,6 +58,7 @@ std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
     }
     std::optional<ResultStoreFailure> failure;
     const auto token = m_store.ReservationToken(jobId);
+    const auto tokenView = token ? std::string_view(*token) : std::string_view{};
     try {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         const auto now = m_clockNow();
@@ -68,11 +70,11 @@ std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
             failure = ResultStoreFailure{ResultStoreCode::kCapacity, "Job 元数据容量已满，未到期结果保持可用"};
         }
     } catch (...) {
-        m_store.Release(jobId, token.value_or(""));
+        m_store.Release(jobId, tokenView);
         throw;
     }
     if (failure) {
-        m_store.Release(jobId, token.value_or(""));
+        m_store.Release(jobId, tokenView);
     }
     return failure;
 }
@@ -217,7 +219,7 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
                         ExecutionCode::kInternal, "结果存储发布失败：" + failure->message, JobFailureStage::kStorage
                     );
                 } else {
-                    token = std::get<storage::FilePublication>(published).token;
+                    token = std::move(std::get<storage::FilePublication>(published).token);
                 }
             }
             if (std::holds_alternative<TaskDelivered>(completion)) {
@@ -302,7 +304,6 @@ JobWaitResult JobRegistry::WaitForCompletion(
     const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested
 )
 {
-    std::unique_lock<bthread::Mutex> lock(m_mutex, std::defer_lock);
     for (;;) {
         // 中断回调可能查询或取消同一 Job，不能借用表锁调用外部代码。
         bool interrupted = false;
@@ -311,7 +312,7 @@ JobWaitResult JobRegistry::WaitForCompletion(
         } catch (...) {
             interrupted = true;
         }
-        lock.lock();
+        std::unique_lock<bthread::Mutex> lock(m_mutex);
         auto record = m_table.FindJob(jobId, m_store.UtcNow());
         if (!record) {
             return JobWaitFailure{JobWaitCode::kNotFound, "等待的 Job 不存在或已清理"};
@@ -328,7 +329,6 @@ JobWaitResult JobRegistry::WaitForCompletion(
             return JobWaitFailure{JobWaitCode::kTimedOut, "等待 Job 完成的期限已到"};
         }
         m_changed.wait_for(lock, static_cast<long>(std::min(remaining, std::chrono::microseconds(100000)).count()));
-        lock.unlock();
     }
 }
 JobResultReadResult JobRegistry::AcquireResult(const std::string& jobId)
@@ -351,10 +351,10 @@ JobResultReadResult JobRegistry::AcquireResult(const std::string& jobId)
     if (auto* lease = std::get_if<JobResultLease>(&result)) {
         return std::move(*lease);
     }
-    const auto& failure = std::get<ResultStoreFailure>(result);
+    auto& failure = std::get<ResultStoreFailure>(result);
     return JobResultFailure{
         failure.code == ResultStoreCode::kCapacity ? JobResultCode::kUnavailable : JobResultCode::kStorageError,
-        failure.message
+        std::move(failure.message)
     };
 }
 std::size_t JobRegistry::JobCount() const

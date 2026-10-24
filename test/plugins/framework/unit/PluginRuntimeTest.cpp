@@ -582,6 +582,22 @@ TEST_F(PluginRuntimeTest, CandidateFailureRetentionIsSharedByBothMechanisms)
     EXPECT_TRUE(std::get<execution_contract::ExecutionFailure>(outcome.value).diagnostics.empty());
 }
 
+TEST_F(PluginRuntimeTest, CandidateFailureKeepsDiagnosticsExternalCodeAndExecutionFact)
+{
+    const std::string diagnostics(256, 'd');
+    Build([diagnostics] {
+        return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "候选失败说明", diagnostics, 73, true);
+    });
+    const auto outcome = Execute(Invocation());
+    const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&outcome.value);
+    ASSERT_NE(failure, nullptr);
+    EXPECT_EQ(failure->code, ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(failure->diagnostics, diagnostics);
+    EXPECT_EQ(failure->externalCode, 73);
+    EXPECT_EQ(failure->fact, execution_contract::ExecutionFact::kMayContinue);
+    EXPECT_EQ(outcome.message, "候选失败说明");
+}
+
 TEST_F(PluginRuntimeTest, FixedOperationResultLimitIsAppliedByBothMechanisms)
 {
     auto options = m_options;

@@ -41,12 +41,10 @@ ExecutionRuntimeOptions ComputeOptions()
     ExecutionRuntimeOptions options;
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
         frozen.instanceId = test::kTestInstanceId;
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) { frozen.execution.maxQueuedTasks = 1; });
-    options.admission = std::make_shared<RuntimeAdmission>(64, 64 * 1024 * 1024);
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
+        frozen.execution.maxQueuedTasks = 1;
         frozen.execution.executionTimeout = std::chrono::milliseconds(0);
     });
+    options.admission = std::make_shared<RuntimeAdmission>(64, 64 * 1024 * 1024);
     return options;
 }
 

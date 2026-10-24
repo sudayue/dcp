@@ -563,7 +563,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     void DrainTransport(const std::string& taskId) noexcept
     {
         try {
-            std::optional<execution_contract::ExecutionState> state;
+            execution_contract::ExecutionState state;
             std::shared_ptr<PluginReservation> releasing;
             {
                 std::lock_guard<bthread::Mutex> lock(mutex);
@@ -578,9 +578,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 condition.notify_all();
             }
             releasing.reset();
-            if (state) {
-                PublishState(*state);
-            }
+            PublishState(state);
         } catch (...) {
             ERRLOG("传输尾部报告异常，实际排空事实留在账本供监视通道收敛");
         }
@@ -691,6 +689,12 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
 
     void Monitor() noexcept
     {
+        const auto earlier = [](const LocalTask* left, const LocalTask* right) {
+            if (left->lastChecked != right->lastChecked) {
+                return left->lastChecked < right->lastChecked;
+            }
+            return left->Metadata().binding.taskId < right->Metadata().binding.taskId;
+        };
         while (true) {
             try {
                 {
@@ -707,11 +711,9 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                             record.lastChecked + std::chrono::milliseconds(20) > now) {
                             continue;
                         }
-                        const auto candidate = perPlugin.emplace(record.Target().instanceId, &record);
+                        const auto candidate = perPlugin.try_emplace(record.Target().instanceId, &record);
                         auto& earliest = candidate.first->second;
-                        if (record.lastChecked < earliest->lastChecked ||
-                            (record.lastChecked == earliest->lastChecked &&
-                             record.Metadata().binding.taskId < earliest->Metadata().binding.taskId)) {
+                        if (earlier(&record, earliest)) {
                             earliest = &record;
                         }
                     }
@@ -721,15 +723,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                         candidates.push_back(record);
                     }
                     const auto count = std::min(kMaxQueuedObservations - observations.size(), candidates.size());
-                    std::partial_sort(
-                        candidates.begin(), candidates.begin() + count, candidates.end(),
-                        [](const auto* left, const auto* right) {
-                            if (left->lastChecked != right->lastChecked) {
-                                return left->lastChecked < right->lastChecked;
-                            }
-                            return left->Metadata().binding.taskId < right->Metadata().binding.taskId;
-                        }
-                    );
+                    std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(), earlier);
                     for (std::size_t index = 0; index < count; ++index) {
                         auto observation = candidates[index]->Observation();
                         observingPlugins.insert(observation.token.instanceId);

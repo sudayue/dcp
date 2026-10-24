@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <bthread/mutex.h>
@@ -94,11 +95,11 @@ public:
 
 private:
     bool WriteMetadataLocked();
-    bool WriteNodeLocked(const NodeSnapshot& node, const std::string& scope);
+    bool WriteNodeLocked(const NodeSnapshot& node, std::string_view scope);
     bool WritePluginsLocked(
-        const std::string& endpoint, const std::vector<PluginInstanceAdvertisement>& instances, const std::string& scope
+        const std::string& endpoint, const std::vector<PluginInstanceAdvertisement>& instances, std::string_view scope
     );
-    bool WriteOperationsLocked(const PluginInstanceAdvertisement& instance, const std::string& scope);
+    bool WriteOperationsLocked(const PluginInstanceAdvertisement& instance, std::string_view scope);
     bool CreateSchemaLocked();
     bool ExecuteLocked(const char* sql);
     bool BeginLocked();
