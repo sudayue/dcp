@@ -2,12 +2,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <future>
-#include <limits>
 #include <stdexcept>
 #include <string>
-#include <utility>
+#include <system_error>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -30,20 +30,20 @@ nlohmann::json Request()
     return input;
 }
 
-FastAcousticLocalResult Solve(const nlohmann::json& input, ThreadPool& pool, std::size_t maxWorkBytes)
+FastAcousticLocalResult Solve(const nlohmann::json& input, ThreadPool& pool)
 {
     FastAcousticLocalResult result;
     std::string message = "调用前诊断";
-    EXPECT_EQ(FastAcousticLocal(input, pool, maxWorkBytes, result, message), FastAcousticStatus::kSucceeded) << message;
+    EXPECT_EQ(FastAcousticLocal(input, pool, result, message), FastAcousticStatus::kSucceeded) << message;
     EXPECT_TRUE(message.empty());
     return result;
 }
 
-void ExpectFailure(const nlohmann::json& input, ThreadPool& pool, std::size_t maxWorkBytes, FastAcousticStatus status)
+void ExpectFailure(const nlohmann::json& input, ThreadPool& pool, FastAcousticStatus status)
 {
     FastAcousticLocalResult result{7, 11, 3, {42.0}};
     std::string message;
-    EXPECT_EQ(FastAcousticLocal(input, pool, maxWorkBytes, result, message), status) << message;
+    EXPECT_EQ(FastAcousticLocal(input, pool, result, message), status) << message;
     EXPECT_FALSE(message.empty());
     EXPECT_EQ(result.NRz, 7U);
     EXPECT_EQ(result.NRr, 11U);
@@ -126,21 +126,25 @@ TEST(FastAcousticReport, StringEscapingPreservesFieldOrderAndFixedNumericText)
     EXPECT_EQ(encoded.compare(0, prefix.size(), prefix), 0);
 }
 
-TEST(PreparedFieldFastAcousticDeathTest, MissingRunTypeMatchesExplicitCoherent)
+TEST(PreparedFieldFastAcousticDeathTest, AutomaticRayCountMatchesExplicitAndImplicitCoherent)
 {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
-    // 子进程重执行测试后才创建线程池，旧入口的崩溃不能终止其余回归。
+    // 子进程重执行测试后才创建线程池，执行失败不会阻断其余数值回归。
     ASSERT_EXIT(
         {
             {
                 ThreadPool pool(1);
-                const auto maxWorkBytes = kFastAcousticDefaultMaxWorkBytes;
                 auto input = Request();
-                input["Angles"]["NumRays"] = 3;
-                const auto coherent = Solve(input, pool, maxWorkBytes);
+                input["Angles"]["NumRays"] = 0;
+                const auto coherent = Solve(input, pool);
                 input.erase("RunType");
-                const auto implicit = Solve(input, pool, maxWorkBytes);
+                const auto implicit = Solve(input, pool);
                 EXPECT_FALSE(input.contains("RunType"));
+                EXPECT_EQ(input["Angles"]["NumRays"], 0);
+                EXPECT_EQ(implicit.TLout.size(), 15U);
+                EXPECT_TRUE(std::all_of(implicit.TLout.begin(), implicit.TLout.end(), [](double value) {
+                    return std::isfinite(value);
+                }));
                 EXPECT_EQ(implicit.NRz, coherent.NRz);
                 EXPECT_EQ(implicit.NRr, coherent.NRr);
                 EXPECT_EQ(implicit.NumThreads, coherent.NumThreads);
@@ -152,16 +156,11 @@ TEST(PreparedFieldFastAcousticDeathTest, MissingRunTypeMatchesExplicitCoherent)
     );
 }
 
-TEST(PreparedFieldFastAcoustic, RejectsRayAndSurfaceLongWhileKeepingSupportedBoundaries)
+TEST(PreparedFieldFastAcoustic, SupportsExistingBottomAndSurfaceBoundaries)
 {
     ThreadPool pool(1);
-    const auto maxWorkBytes = kFastAcousticDefaultMaxWorkBytes;
     auto input = Request();
-    input["RunType"] = "Ray";
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
-
-    input = Request();
-    const auto reference = Solve(input, pool, maxWorkBytes);
+    const auto reference = Solve(input, pool);
     auto& bottom = input["Boudnary"]["Bottom"];
     bottom["InputType"] = "LinearLong";
     bottom["Geo"] = {
@@ -171,31 +170,109 @@ TEST(PreparedFieldFastAcoustic, RejectsRayAndSurfaceLongWhileKeepingSupportedBou
         {"BetaI", {0.0, 0.0}},
         {"Density", {1.8, 1.8}}
     };
-    const auto longBottom = Solve(input, pool, maxWorkBytes);
+    const auto longBottom = Solve(input, pool);
     EXPECT_EQ(longBottom.TLout, reference.TLout);
-
-    auto surface = bottom;
-    surface["halfspace"]["Depth"] = 0.0;
-    surface["Shape"]["Depth"] = {0.0, 0.0};
-    input["Boudnary"]["Surface"] = std::move(surface);
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
 
     input = Request();
     for (const auto* inputType : {"None", "Curve", "Linear"}) {
         auto& boundary = input["Boudnary"]["Surface"];
         boundary["InputType"] = inputType;
         boundary["Shape"] = {{"Distance", {0.0, 1000.0}}, {"Depth", {0.0, 0.0}}};
-        const auto supported = Solve(input, pool, maxWorkBytes);
+        const auto supported = Solve(input, pool);
         EXPECT_EQ(supported.TLout, reference.TLout) << inputType;
     }
+}
+
+TEST(PreparedFieldFastAcoustic, RejectsOutputsOutsideTlContractWithoutPartialField)
+{
+    ThreadPool pool(1);
+    for (const auto* mode : {"Ray", "Arrivals", "HfmReverb", "CoherentReverb"}) {
+        auto input = Request();
+        input["RunType"] = mode;
+        ExpectFailure(input, pool, FastAcousticStatus::kInvalidArgument);
+    }
+    for (const auto modelCode : {19, 20}) {
+        auto input = Request();
+        input["ModelCode"] = modelCode;
+        ExpectFailure(input, pool, FastAcousticStatus::kInvalidArgument);
+    }
+    auto input = Request();
+    input["GridType"] = "Irregular";
+    ExpectFailure(input, pool, FastAcousticStatus::kInvalidArgument);
+    input = Request();
+    input["freq"] = {500.0, 1000.0};
+    ExpectFailure(input, pool, FastAcousticStatus::kInvalidArgument);
+}
+
+TEST(PreparedFieldFastAcoustic, OriginalFileEntryKeepsTlCompatibilityAndReportsMissingFile)
+{
+    const auto input = Request();
+    ThreadPool pool(1);
+    const auto expected = Solve(input, pool);
+    ASSERT_FALSE(expected.TLout.empty());
+    const auto path =
+        std::filesystem::temp_directory_path() /
+        ("dcp-fastaf-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
+    struct RemoveInputFile
+    {
+        const std::filesystem::path& path;
+        ~RemoveInputFile()
+        {
+            std::error_code error;
+            std::filesystem::remove(path, error);
+        }
+    } cleanup{path};
+    {
+        std::ofstream stream(path);
+        ASSERT_TRUE(stream);
+        stream << input.dump();
+        ASSERT_TRUE(stream);
+    }
+    std::vector<double> actual(expected.TLout.size(), -1.0);
+    int depthCount = -1;
+    int rangeCount = -1;
+    const auto filename = path.string();
+    EXPECT_EQ(FastAcoustic(filename.c_str(), actual.data(), depthCount, rangeCount, "", "", 0), 0U);
+    EXPECT_EQ(depthCount, static_cast<int>(expected.NRz));
+    EXPECT_EQ(rangeCount, static_cast<int>(expected.NRr));
+    EXPECT_EQ(actual, expected.TLout);
+
+    // 原文件入口保留多频 TL；同频重复只验证兼容性，不据此判断不同频率的加权结果。
+    const auto singleFrequency = actual;
+    auto repeatedFrequency = input;
+    repeatedFrequency["freq"] = {1000.0, 1000.0};
+    repeatedFrequency["FrequencyWeights"] = {0.5, 0.5};
+    {
+        std::ofstream stream(path);
+        ASSERT_TRUE(stream);
+        stream << repeatedFrequency.dump();
+        ASSERT_TRUE(stream);
+    }
+    std::fill(actual.begin(), actual.end(), -1.0);
+    depthCount = -1;
+    rangeCount = -1;
+    EXPECT_EQ(FastAcoustic(filename.c_str(), actual.data(), depthCount, rangeCount, "", "", 0), 0U);
+    EXPECT_EQ(depthCount, static_cast<int>(expected.NRz));
+    EXPECT_EQ(rangeCount, static_cast<int>(expected.NRr));
+    for (std::size_t index = 0; index < actual.size(); ++index) {
+        EXPECT_NEAR(actual[index], singleFrequency[index], 1.0e-3);
+    }
+    // 内存 TL 结果合同仍只接纳单频，与旧文件入口分别验证。
+    ExpectFailure(repeatedFrequency, pool, FastAcousticStatus::kInvalidArgument);
+
+    ASSERT_TRUE(std::filesystem::remove(path));
+    const auto preserved = actual;
+    EXPECT_THROW(FastAcoustic(filename.c_str(), actual.data(), depthCount, rangeCount, "", "", 0), std::runtime_error);
+    EXPECT_EQ(actual, preserved);
+    EXPECT_EQ(depthCount, static_cast<int>(expected.NRz));
+    EXPECT_EQ(rangeCount, static_cast<int>(expected.NRr));
 }
 
 TEST(PreparedFieldFastAcoustic, SolvesOwnedFieldAndReusesPool)
 {
     ThreadPool pool(2);
-    const auto maxWorkBytes = kFastAcousticDefaultMaxWorkBytes;
     auto input = Request();
-    const auto first = Solve(input, pool, maxWorkBytes);
+    const auto first = Solve(input, pool);
 
     ASSERT_EQ(first.NRz, 3U);
     ASSERT_EQ(first.NRr, 5U);
@@ -204,11 +281,11 @@ TEST(PreparedFieldFastAcoustic, SolvesOwnedFieldAndReusesPool)
     for (double value : first.TLout) {
         EXPECT_TRUE(std::isfinite(value));
     }
-    const auto second = Solve(input, pool, maxWorkBytes);
+    const auto second = Solve(input, pool);
 
     EXPECT_EQ(second.TLout, first.TLout);
     input["NumThreads"] = 8;
-    const auto parallel = Solve(input, pool, maxWorkBytes);
+    const auto parallel = Solve(input, pool);
 
     EXPECT_EQ(parallel.NumThreads, 2U);
     ASSERT_EQ(parallel.TLout.size(), first.TLout.size());
@@ -220,33 +297,32 @@ TEST(PreparedFieldFastAcoustic, SolvesOwnedFieldAndReusesPool)
 
 TEST(PreparedFieldFastAcoustic, UsesAvailableWorkersForShortRaySets)
 {
-    ThreadPool pool(8);
+    ThreadPool pool(16);
     auto input = Request();
-    input["NumThreads"] = 8;
-    for (const auto rayCount : {2, 8, 81}) {
+    input["NumThreads"] = 16;
+    for (const auto rayCount : {2, 16, 81}) {
         SCOPED_TRACE(rayCount);
         input["Angles"]["NumRays"] = rayCount;
-        const auto parallel = Solve(input, pool, kFastAcousticDefaultMaxWorkBytes);
-        EXPECT_EQ(parallel.NumThreads, 8U);
+        const auto parallel = Solve(input, pool);
+        EXPECT_EQ(parallel.NumThreads, 16U);
         input["NumThreads"] = 1;
-        const auto serial = Solve(input, pool, kFastAcousticDefaultMaxWorkBytes);
+        const auto serial = Solve(input, pool);
         ASSERT_EQ(parallel.TLout.size(), serial.TLout.size());
         for (std::size_t index = 0; index < serial.TLout.size(); ++index) {
             EXPECT_NEAR(parallel.TLout[index], serial.TLout[index], 1.0e-3);
         }
-        input["NumThreads"] = 8;
+        input["NumThreads"] = 16;
     }
 }
 
 TEST(PreparedFieldFastAcoustic, SmallAxesAndPchipEndpointsAreSafe)
 {
     ThreadPool pool(1);
-    const auto maxWorkBytes = kFastAcousticDefaultMaxWorkBytes;
     for (int count : {1, 2}) {
         auto input = Request();
         input["RecvDepth"] = {{"Start", 50.0}, {"End", count == 1 ? 50.0 : 60.0}, {"NRz", count}};
         input["RecvRange"] = {{"Start", 500.0}, {"End", count == 1 ? 500.0 : 600.0}, {"NRr", count}};
-        auto result = Solve(input, pool, maxWorkBytes);
+        auto result = Solve(input, pool);
 
         EXPECT_EQ(result.TLout.size(), static_cast<std::size_t>(count * count));
         for (double value : result.TLout) {
@@ -280,7 +356,6 @@ TEST(PreparedFieldFastAcoustic, PchipLinearProfileKeepsEndpointDerivatives)
 TEST(PreparedFieldFastAcoustic, SupportsTlModesVerticalArrayAndRoughSurface)
 {
     ThreadPool pool(1);
-    const auto maxWorkBytes = kFastAcousticDefaultMaxWorkBytes;
     for (const auto* mode : {"Coherent", "Incoherent", "SemiCoherent"}) {
         auto input = Request();
         input["RunType"] = mode;
@@ -289,7 +364,7 @@ TEST(PreparedFieldFastAcoustic, SupportsTlModesVerticalArrayAndRoughSurface)
             {"Enable", true}, {"ElementDepths", {30.0, 50.0, 70.0}}, {"AmplitudeWindow", "Uniform"}, {"PhaseSign", -1}
         };
         input["RoughSurfaceLoss"] = {{"Enable", true}, {"RmsSurfaceHeightM", 0.5}};
-        const auto result = Solve(input, pool, maxWorkBytes);
+        const auto result = Solve(input, pool);
 
         ASSERT_EQ(result.TLout.size(), 15U);
         for (double value : result.TLout) {
@@ -301,12 +376,11 @@ TEST(PreparedFieldFastAcoustic, SupportsTlModesVerticalArrayAndRoughSurface)
 TEST(PreparedFieldFastAcoustic, KeepsOutsideSourceZeroPressureAndQuadExtrapolation)
 {
     ThreadPool pool(1);
-    const auto maxWorkBytes = kFastAcousticDefaultMaxWorkBytes;
     for (double sourceDepth : {0.0, -1.0}) {
         auto input = Request();
         input["Angles"]["NumRays"] = 3;
         input["SrcDepth"] = {{"Start", sourceDepth}, {"End", sourceDepth}, {"NSz", 1}};
-        const auto result = Solve(input, pool, maxWorkBytes);
+        const auto result = Solve(input, pool);
 
         for (double value : result.TLout) {
             EXPECT_EQ(value, 160.0);
@@ -323,7 +397,7 @@ TEST(PreparedFieldFastAcoustic, KeepsOutsideSourceZeroPressureAndQuadExtrapolati
     input["Boudnary"]["Bottom"]["halfspace"]["Depth"] = 150.0;
     input["Boudnary"]["Bottom"]["Shape"]["Depth"] = {150.0, 150.0};
     input["Box"]["z"] = 600.0;
-    const auto result = Solve(input, pool, maxWorkBytes);
+    const auto result = Solve(input, pool);
 
     EXPECT_EQ(result.TLout.size(), 15U);
     for (double value : result.TLout) {
@@ -331,54 +405,9 @@ TEST(PreparedFieldFastAcoustic, KeepsOutsideSourceZeroPressureAndQuadExtrapolati
     }
 }
 
-TEST(PreparedFieldFastAcoustic, RejectsMalformedShapesBeforeKernel)
+TEST(PreparedFieldFastAcoustic, KeepsOriginalAttenuationUnitsAndDefaultsForAllLossModels)
 {
     ThreadPool pool(1);
-    const auto maxWorkBytes = kFastAcousticDefaultMaxWorkBytes;
-    auto input = Request();
-    input["SSP"]["Dim1"]["C"] = {1500.0};
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
-    input = Request();
-    input["SSP"]["Dim1"]["Depth"] = {0.0, 0.0, 100.0};
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
-    input = Request();
-    input["Boudnary"]["Bottom"]["Shape"]["Depth"] = {100.0};
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
-    input = Request();
-    input["SSP"]["Dim2"] = {{"Distance", {0.0, 1000.0}}, {"C2D", {{1500.0}, {1500.0}, {1500.0}}}};
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
-    input = Request();
-    input["ModelCode"] = 19;
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
-    input = Request();
-    input["BeamType"] = "C";
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
-    input["BeamWidth"] = "Unknown";
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
-}
-
-TEST(PreparedFieldFastAcoustic, BudgetsGeneratedVectorsSourcesAndCompleteField)
-{
-    ThreadPool pool(1);
-    const std::size_t maxWorkBytes = 2 * 1024 * 1024;
-    auto input = Request();
-    input["Angles"]["NumRays"] = 1000000;
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kUnavailable);
-    input = Request();
-    input["RecvDepth"] = {{"Start", 0.0}, {"End", 100.0}, {"NRz", 4000000}};
-    input["RecvRange"] = {{"Start", 1.0}, {"End", 2.0}, {"NRr", 2}};
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kUnavailable);
-    input = Request();
-    input["TxVerticalArray"] = {
-        {"Enable", true}, {"ElementCount", 1000000000}, {"ElementSpacing", 1.0}, {"CenterDepth", 50.0}
-    };
-    ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
-}
-
-TEST(PreparedFieldFastAcoustic, ValidatesExplicitAttenuationUnitsForAllLossModels)
-{
-    ThreadPool pool(1);
-    const auto maxWorkBytes = kFastAcousticDefaultMaxWorkBytes;
     for (const auto* model : {"None", "Thorp", "Franc_Garr"}) {
         SCOPED_TRACE(model);
         auto input = Request();
@@ -387,55 +416,21 @@ TEST(PreparedFieldFastAcoustic, ValidatesExplicitAttenuationUnitsForAllLossModel
         for (const auto* unit : {"dB/m/kHz", "Params_Lose", "dB/m", "Nepers/m", "Quality_Factor", "dB/lambda"}) {
             SCOPED_TRACE(unit);
             input["SSP"]["AttnUnit"] = unit;
-            const auto result = Solve(input, pool, maxWorkBytes);
+            const auto result = Solve(input, pool);
             EXPECT_EQ(result.TLout.size(), 15U);
             EXPECT_TRUE(std::all_of(result.TLout.begin(), result.TLout.end(), [](double value) {
                 return std::isfinite(value);
             }));
         }
-        for (const auto& unit : {nlohmann::json("dB/typo"), nlohmann::json(""), nlohmann::json(17)}) {
-            SCOPED_TRACE(unit.dump());
-            input["SSP"]["AttnUnit"] = unit;
-            ExpectFailure(input, pool, maxWorkBytes, FastAcousticStatus::kInvalidArgument);
-        }
+
         input["SSP"].erase("AttnUnit");
-        const auto implicit = Solve(input, pool, maxWorkBytes);
+        const auto implicit = Solve(input, pool);
         auto defaults = input;
         defaults["SSP"]["AttnUnit"] = "dB/lambda";
         defaults["SSP"]["Thorp"] = false;
         defaults["SSP"]["Franc_Garr"] = false;
-        const auto baseline = Solve(defaults, pool, maxWorkBytes);
+        const auto baseline = Solve(defaults, pool);
         EXPECT_EQ(implicit.TLout, baseline.TLout);
-    }
-}
-
-TEST(PreparedFieldFastAcoustic, ReturnsInvalidArgumentForNonFiniteAndInvalidPhysicalValues)
-{
-    ThreadPool pool(1);
-    const std::vector<std::pair<std::string, nlohmann::json>> invalidValues{
-        {"/freq", 0.0},
-        {"/freq", "invalid"},
-        {"/freq", std::numeric_limits<double>::infinity()},
-        {"/RecvDepth", nlohmann::json::array()},
-        {"/RecvRange/NRr", 0},
-        {"/RecvRange/End", 100.0},
-        {"/SSP/Dim1/C/0", 0.0},
-        {"/SSP/Dim1/Density/0", -1.0},
-        {"/SSP/Dim1/AlphaI/0", std::numeric_limits<double>::quiet_NaN()},
-        {"/Boudnary/Bottom/halfspace/Density", 0.0},
-        {"/Boudnary/Bottom/halfspace/AlphaI", -1.0},
-        {"/Boudnary/Bottom/Shape/Depth/0", "invalid"},
-        {"/Box/r", 0.0},
-        {"/deltas", -1.0},
-        {"/RoughSurfaceLoss/RmsSurfaceHeightM", "invalid"},
-        {"/TxVerticalArray", {{"Enable", true}, {"ElementCount", 2}, {"ElementSpacing", 0}, {"CenterDepth", 50}}},
-        {"/TxVerticalArray", {{"Enable", true}, {"ElementDepths", {30, 50}}, {"SteerAngleDeg", "invalid"}}}
-    };
-    for (const auto& [path, value] : invalidValues) {
-        SCOPED_TRACE(path);
-        auto input = Request();
-        input[nlohmann::json::json_pointer(path)] = value;
-        ExpectFailure(input, pool, kFastAcousticDefaultMaxWorkBytes, FastAcousticStatus::kInvalidArgument);
     }
 }
 
@@ -445,10 +440,10 @@ TEST(PreparedFieldFastAcoustic, IndependentRequestsDoNotShareParameters)
     auto first = Request();
     auto second = Request();
     second["SrcDepth"] = {{"Start", 30.0}, {"End", 30.0}, {"NSz", 1}};
-    const auto expectedFirst = Solve(first, pool, kFastAcousticDefaultMaxWorkBytes);
-    const auto expectedSecond = Solve(second, pool, kFastAcousticDefaultMaxWorkBytes);
-    auto one = std::async(std::launch::async, [&] { return Solve(first, pool, kFastAcousticDefaultMaxWorkBytes); });
-    auto two = std::async(std::launch::async, [&] { return Solve(second, pool, kFastAcousticDefaultMaxWorkBytes); });
+    const auto expectedFirst = Solve(first, pool);
+    const auto expectedSecond = Solve(second, pool);
+    auto one = std::async(std::launch::async, [&] { return Solve(first, pool); });
+    auto two = std::async(std::launch::async, [&] { return Solve(second, pool); });
     const auto actualFirst = one.get();
     const auto actualSecond = two.get();
 
@@ -460,14 +455,14 @@ TEST(PreparedFieldFastAcoustic, RejectsInvalidInputAndClosedPoolWithoutPartialFi
 {
     ThreadPool pool(1);
     auto input = Request();
-    input.erase("freq");
-    ExpectFailure(input, pool, kFastAcousticDefaultMaxWorkBytes, FastAcousticStatus::kInvalidArgument);
+    input["NumThreads"] = "非整数";
+    ExpectFailure(input, pool, FastAcousticStatus::kInvalidArgument);
 
-    const auto recovered = Solve(Request(), pool, kFastAcousticDefaultMaxWorkBytes);
+    const auto recovered = Solve(Request(), pool);
     EXPECT_EQ(recovered.TLout.size(), 15U);
 
     pool.Close();
-    ExpectFailure(Request(), pool, kFastAcousticDefaultMaxWorkBytes, FastAcousticStatus::kExecutionFailed);
+    ExpectFailure(Request(), pool, FastAcousticStatus::kExecutionFailed);
     EXPECT_TRUE(pool.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 

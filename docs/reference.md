@@ -1,7 +1,7 @@
 # DCP 参考手册
 
 适用于当前源码；版本以 VERSION 为准。架构见 [architecture.md](architecture.md)，
-断面计算示例见源码仓库 examples/FastAcoustic/Request.json，结果采用 BTL1 协议，验证结论见 [verification.md](verification.md)。
+断面计算示例见源码仓库 examples/FastAcoustic/Request.json，结果采用 BTL1/BAC1 协议，验证结论见 [verification.md](verification.md)。
 
 自有 C++、Proto、HTTP、SDK 和配置字段不含单位后缀。物理量的单位在字段注释中声明；
 容量采用 Size/size 名称并以字节计数，整数期限和保留期以毫秒计数，CLI `--timeout` 仍按秒接收。
@@ -155,7 +155,7 @@ src/infra/file、crypto、storage、payload/ 独占FD、唯一SHA-256、文件�
 src/transport/ 共同执行 codec 与任务通信
 src/platform/  application、job、node、execution、api、projection
 src/plugins/   framework、FastAcoustic、model 的独立进程装配及接入
-src/plugins/FastAcoustic/   三文件插件：进程入口、最小装配接口、完整执行/BTL1/资源排空实现
+src/plugins/FastAcoustic/   插件：进程入口、执行及资源排空、独立 BTL1/BAC1 结果编码
 ```
 
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。
@@ -513,18 +513,20 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。
 
 `POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，Content-Type 为 application/json。
 正文直接为原 FastAcoustic 物理 JSON；一个水平方位返回完整二维 TL。原 CalTL 负责环境、观测和业务合成。
-成功响应正文为 application/octet-stream、BTL1 v1，详细格式见 [协议说明](prepared-field-protocol.md)。
+成功响应正文为 application/octet-stream、BTL1/BAC1 v1，详细格式见 [协议说明](prepared-field-protocol.md)。
 BTL1 为 12 字节固定头（标识、深度数、距离数）和小端 binary64 TL 数组，单位 dB，按深度主序排列。
-完整长度为 `12 + NRz × NRr × 8`，默认 3 × 5 网格为 132 字节；实际线程数在服务端日志中记录，不进入响应。
+完整长度为 `12 + NRz × NRr × 8`，默认 3 × 5 网格为 132 字节；BTL1 不包含实际线程数（BAC1 元数据记录线程数）。
 当前尚未发布，BTL1 v1 原地采用此布局，消费者不接纳旧 32 字节头。
-一次同步 POST 直接返回完整 BTL1，失败使用第4节错误合同，不提供状态/下载/取消接口或业务响应头。
-非法物理参数在同次响应返回400，完整发布后的200才表示计算成功。
+一次同步 POST 直接返回完整 BTL1 或 BAC1，失败使用第4节错误合同，不提供状态/下载/取消接口或业务响应头。
+语法或原核明确的参数错误在同次响应返回400；原算法执行失败沿现有合同报告，完整发布后的200才表示交付成功。
 
 普通消费者与部署示例在源码仓库 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
 Global 新内存 FastAcoustic 重载与方位共享窗口属于后续阶段，本轮不修改 Global。
 插件支持 Coherent/Incoherent/SemiCoherent TL、垂直阵与粗糙海面；RAM/KRAKENC 留在原调用端。
-RunType 省略时采用 Coherent，与显式指定的结果相同；Ray 不属于此完整 TL 入口。
-Surface 支持 None、Curve、Linear；LinearLong 尚未完整实现，明确返回参数错误，不能静默忽略 Geo。
+RunType 省略时采用 Coherent。默认单频矩形 C/I/S 保留 BTL1；ResultFormat=full 或 Ray/HFM/Arrivals/EigenRay 等已接入模式返回 BAC1。
+完整结果额度沿用插件代码固定配置，设为256 MiB，发布/describe/verify/运行时/编码使用同一值。
+BAC1 的有效数据范围、块目录、类型列和原核未留存信息详见协议说明；正式 Global/Scjs 未切换。
+物理边界选项沿原解析器及算法行为；调用者保证参数有效，不额外预校验 Surface LinearLong。
 Bottom 的 LinearLong 继续支持分段 Geo 参数。
 旧声学业务协议、solve_section 和 plan+task/PB 正文不进入新操作；当前 HTTP calculate 使用原始物理 JSON。
 

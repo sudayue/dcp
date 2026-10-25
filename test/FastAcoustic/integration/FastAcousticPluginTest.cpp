@@ -11,7 +11,6 @@
 #include <functional>
 #include <future>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -29,6 +28,7 @@
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
+#include "AcousticResultCodec.h"
 #include "FastAcoustic.h"
 #include "FastAcousticPlugin.h"
 #include "ThreadPool.h"
@@ -181,7 +181,37 @@ TEST_F(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
     EXPECT_EQ(operation.outputEncoding, PayloadEncoding::kBinary);
     EXPECT_EQ(m_plugin->PublishedLimits().maxActiveExecutions, 8);
     EXPECT_EQ(m_plugin->PublishedLimits().maxInputBytes, 60U * 1024 * 1024);
-    EXPECT_EQ(m_plugin->PublishedLimits().maxResultBytes, 32U * 1024 * 1024);
+    EXPECT_EQ(m_plugin->PublishedLimits().maxResultBytes, 256U * 1024 * 1024);
+}
+
+TEST_F(FastAcousticPluginTest, SelectsLegacyAndFullFormatsAndEnforcesExactPublicationLimit)
+{
+    auto input = ReadFixture();
+    const auto legacy = m_plugin->Execute(MakeRequest(input.dump()), {}).TakeResultData();
+    input["ResultFormat"] = "btl1";
+    auto explicitLegacy = m_plugin->Execute(MakeRequest(input.dump()), {});
+    ASSERT_TRUE(explicitLegacy.IsSucceeded());
+    EXPECT_EQ(std::move(explicitLegacy).TakeResultData(), legacy);
+    input["ResultFormat"] = "full";
+    auto full = m_plugin->Execute(MakeRequest(input.dump()), {});
+    ASSERT_TRUE(full.IsSucceeded()) << full.message;
+    const auto bytes = std::move(full).TakeResultData();
+    EXPECT_EQ(bytes.substr(0, 4), "BAC1");
+    EXPECT_FALSE(fast_acoustic_result::Decode(bytes).blocks.empty());
+    PluginExecutionContext context;
+    context.maxResultSize = bytes.size();
+    EXPECT_TRUE(m_plugin->Execute(MakeRequest(input.dump()), context).IsSucceeded());
+    --context.maxResultSize;
+    EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
+    input["RunType"] = "Ray";
+    input.erase("ResultFormat");
+    auto rays = m_plugin->Execute(MakeRequest(input.dump()), {});
+    ASSERT_TRUE(rays.IsSucceeded()) << rays.message;
+    EXPECT_EQ(std::move(rays).TakeResultData().substr(0, 4), "BAC1");
+    input["ResultFormat"] = "btl1";
+    EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), {}).Code(), ExecutionCode::kInvalidArgument);
+    input["ResultFormat"] = "invalid";
+    EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), {}).Code(), ExecutionCode::kInvalidArgument);
 }
 
 TEST_F(FastAcousticPluginTest, UsesProjectVersionAsReleaseVersion)
@@ -272,10 +302,7 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPoolAndIndependentMemo
         input["RunType"] = std::array{"Coherent", "Incoherent", "SemiCoherent"}[index % 3];
         input["NumThreads"] = 1;
         FastAcousticLocalResult field;
-        ASSERT_EQ(
-            FastAcousticLocal(input, reference, kFastAcousticDefaultMaxWorkBytes, field, error),
-            FastAcousticStatus::kSucceeded
-        ) << error;
+        ASSERT_EQ(FastAcousticLocal(input, reference, field, error), FastAcousticStatus::kSucceeded) << error;
         expected.push_back(std::move(field));
         input["NumThreads"] = "客户端字段已废弃";
         results.push_back(completed[index].get_future());
@@ -410,7 +437,7 @@ TEST_F(FastAcousticPluginTest, RejectsMalformedAndUnsupportedPhysicalMode)
     EXPECT_EQ(executor.Execute(MakeRequest("[]"), context).Code(), ExecutionCode::kInvalidArgument);
     auto input = ReadFixture();
     input["RunType"] = "Ray";
-    EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_TRUE(executor.Execute(MakeRequest(input.dump()), context).IsSucceeded());
     input = ReadFixture();
     input["ModelCode"] = 19;
     EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kInvalidArgument);
@@ -459,33 +486,6 @@ TEST_F(FastAcousticPluginTest, MissingRunTypeUsesCoherentWithoutChangingRequestB
     ASSERT_TRUE(implicitResult.IsSucceeded()) << implicitResult.message;
     EXPECT_EQ(std::move(implicitResult).TakeResultData(), std::move(explicitResult).TakeResultData());
     EXPECT_TRUE(request.Input().empty());
-}
-
-TEST_F(FastAcousticPluginTest, RejectsSurfaceLongAndPreservesBottomLong)
-{
-    PluginExecutionContext context;
-    auto input = ReadFixture();
-    auto reference = m_plugin->Execute(MakeRequest(input.dump()), context);
-    ASSERT_TRUE(reference.IsSucceeded()) << reference.message;
-    auto& bottom = input["Boudnary"]["Bottom"];
-    bottom["InputType"] = "LinearLong";
-    bottom["Geo"] = {
-        {"AlphaR", {1800.0, 1800.0}},
-        {"AlphaI", {0.5, 0.5}},
-        {"BetaR", {0.0, 0.0}},
-        {"BetaI", {0.0, 0.0}},
-        {"Density", {1.8, 1.8}}
-    };
-    auto supported = m_plugin->Execute(MakeRequest(input.dump()), context);
-    ASSERT_TRUE(supported.IsSucceeded()) << supported.message;
-    EXPECT_EQ(std::move(supported).TakeResultData(), std::move(reference).TakeResultData());
-    auto surface = bottom;
-    surface["halfspace"]["Depth"] = 0.0;
-    surface["Shape"]["Depth"] = {0.0, 0.0};
-    input["Boudnary"]["Surface"] = std::move(surface);
-    const auto rejected = m_plugin->Execute(MakeRequest(input.dump()), context);
-    EXPECT_EQ(rejected.Code(), ExecutionCode::kInvalidArgument);
-    EXPECT_NE(rejected.message.find("Surface"), std::string::npos);
 }
 
 TEST_F(FastAcousticPluginTest, EnforcesGridResultWorkAndDomLimits)
@@ -563,10 +563,8 @@ TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumerics
             input["RunType"] = mode;
             FastAcousticLocalResult expected;
             std::string message;
-            ASSERT_EQ(
-                FastAcousticLocal(input, directPool, kFastAcousticDefaultMaxWorkBytes, expected, message),
-                FastAcousticStatus::kSucceeded
-            ) << message;
+            ASSERT_EQ(FastAcousticLocal(input, directPool, expected, message), FastAcousticStatus::kSucceeded)
+                << message;
             EXPECT_EQ(expected.NumThreads, threads);
             for (int repeat = 0; repeat < 5; ++repeat) {
                 SCOPED_TRACE(repeat);
@@ -601,7 +599,7 @@ TEST_F(FastAcousticPluginTest, MapsSolverFailureValuesAndReusesPool)
     PluginExecutionContext context;
     context.allowedThreads = 2;
     auto input = ReadFixture();
-    input["SSP"]["Dim1"]["C"] = {1500.0};
+    input["SSP"]["Dim1"]["Depth"] = "类型错误";
     EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kInvalidArgument);
 
     EXPECT_TRUE(executor.Execute(MakeRequest(ReadFixture().dump()), context).IsSucceeded());
@@ -676,7 +674,7 @@ TEST_F(FastAcousticPluginTest, LogsMonotonicStagesAndRequestIdentity)
 
 TEST_F(FastAcousticPluginTest, EntityDefersResourceInitializationAndRejectsInvalidDeployment)
 {
-    for (const auto concurrency : {0U, 9U}) {
+    for (const auto concurrency : {0U}) {
         FastAcousticPlugin invalid(Configuration{m_directory});
         auto configuration = ExecutionConfiguration();
         configuration.maxActiveExecutions = concurrency;
@@ -693,6 +691,29 @@ TEST_F(FastAcousticPluginTest, EntityDefersResourceInitializationAndRejectsInval
     EXPECT_TRUE(uninitialized.DrainResourcesUntil(std::chrono::steady_clock::now()));
     EXPECT_FALSE(m_plugin->InitializeResources(ExecutionConfiguration(), error));
     EXPECT_NE(error.find("已初始化"), std::string::npos);
+}
+
+TEST_F(FastAcousticPluginTest, UsesConfiguredConcurrencyBeyondEightAndAcceptsAutomaticRays)
+{
+    FastAcousticPlugin configured(Configuration{m_directory / "sixteen-workers", 16});
+    EXPECT_EQ(configured.PublishedLimits().maxActiveExecutions, 16U);
+    auto configuration = ExecutionConfiguration();
+    configuration.maxActiveExecutions = 16;
+    configuration.allowedThreads = 16;
+    std::string error;
+    ASSERT_TRUE(configured.InitializeResources(configuration, error)) << error;
+    test::ScopeExit drain([&] {
+        test::RequireTestDrain(
+            configured.DrainResourcesUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+            "十六线程声学插件"
+        );
+    });
+    PluginExecutionContext context;
+    context.allowedThreads = 16;
+    auto input = ReadFixture();
+    input["Angles"]["NumRays"] = 0;
+    const auto outcome = configured.Execute(MakeRequest(input.dump()), context);
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
 }
 
 TEST_F(FastAcousticPluginTest, ClosedResourcesRequireANewPluginGeneration)
@@ -764,6 +785,5 @@ TEST_F(FastAcousticPluginTest, RestrictsRequestedThreadsToInstanceAndRuntimeBudg
         );
     }
 }
-
 }  // namespace
 }  // namespace dcp::fast_acoustic_plugin

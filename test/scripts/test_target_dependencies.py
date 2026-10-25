@@ -420,6 +420,19 @@ class TargetDependenciesTest(unittest.TestCase):
         for target in ("custom_consumer", "dcp_plugin_runtime", "dcp_fast_acoustic_core"):
             self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
 
+    def test_acoustic_codec_is_independent_and_does_not_expose_plugin_private_headers(self):
+        codec = ROOT / "src/plugins/FastAcoustic/AcousticResultCodec.h"
+        private = ROOT / "src/plugins/FastAcoustic/FastAcousticPlugin.h"
+        for target in CHECKER.FAST_ACOUSTIC_CODEC_CONSUMERS:
+            self.assertEqual([], CHECKER.acoustic_header_errors(target, [codec]))
+        for target in ("custom_consumer", "dcp_plugin_runtime", "dcp_fast_acoustic_core", "dcp_platform_job"):
+            self.assertTrue(CHECKER.acoustic_header_errors(target, [codec]))
+        for target in CHECKER.FAST_ACOUSTIC_CODEC_CONSUMERS - CHECKER.FAST_ACOUSTIC_PLUGIN_CONSUMERS:
+            self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
+        for dependency in ("dcp_fast_acoustic_core", "dcp_plugin_runtime", "dcp_platform_job", "brpc::brpc"):
+            self.assertTrue(CHECKER.forbidden("dcp_fast_acoustic_result_codec", dependency))
+        self.assertFalse(CHECKER.forbidden("dcp_fast_acoustic_result_codec", "nlohmann_json::nlohmann_json"))
+
     def test_fast_acoustic_core_requires_directly_maintained_source(self):
         self.assertEqual([], CHECKER.acoustic_source_errors(
             "dcp_fast_acoustic_core", ROOT / "resources/fastaf/FastAcoustic.cpp"))

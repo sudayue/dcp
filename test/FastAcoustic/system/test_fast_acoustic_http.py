@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "test/support"))
 from cgroup_process import ProcessBoundaries, run_bounded
 from acoustic_field import assert_same_field, decode_field
+sys.path.insert(0, str(ROOT / "examples/FastAcoustic"))
+from AcousticResult import decode_result, summarize
 kTestLimits = {"memory_max_bytes": 4 * 1024 * 1024 * 1024, "managed_memory_bytes": 3 * 1024 * 1024 * 1024}
 OPERATION = "calculate"
 CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
@@ -63,6 +65,7 @@ def checked(arguments, directory, timeout=20):
 def check_configuration(plugin, directory, config):
     """通过正式入口验证部署配置；内部固定策略不通过测试接口覆盖。"""
     path = directory / "configuration.json"
+    configured_running = config.get("max_running", 8)
     ignored = {key: None for key in (
         "max_queued", "max_queued_size", "max_input_size", "max_result_size", "rpc_threads",
         "max_live_sessions", "max_retained_input_size", "max_call_input_size", "max_call_window",
@@ -76,17 +79,18 @@ def check_configuration(plugin, directory, config):
                                    capture_output=True, text=True, timeout=20, check=False)
         assert described.returncode == 0, (key, described)
         actual = json.loads(described.stdout)
-        assert actual["endpoint"] == config["endpoint"] and actual["max_running"] == 8, (key, described)
+        assert actual["endpoint"] == config["endpoint"] and actual["max_running"] == configured_running, (key, described)
     path.write_text(json.dumps(config), encoding="utf-8")
     description = json.loads(checked([plugin, f"--config={path}", "--describe_config"], directory))
     assert description["enabled_operations"] == [OPERATION]
     assert description["plugin_id"] == "dcp.acoustic" and description["shutdown_timeout"] == 5000
     assert description["endpoint"] == config["endpoint"]
     assert "listen_endpoint" not in description and "advertise_endpoint" not in description
-    assert description["max_running"] == 8
+    assert description["max_running"] == configured_running
+    assert description["max_result_size"] == 256 * 1024 * 1024
     assert description["log_file"] == f"logs/plugins/acoustic/{config['instance_name']}.log"
-    for concurrency in (1, 2, 8):
-        path.write_text(json.dumps({**config, "max_running": concurrency}), encoding="utf-8")
+    for concurrency in (1, 2, 8, 16):
+        path.write_text(json.dumps({**config, "max_running": concurrency, "memory_max_bytes": 8 * 1024**3, "managed_memory_bytes": 6 * 1024**3}), encoding="utf-8")
         actual = json.loads(checked([plugin, f"--config={path}", "--describe_config"], directory))
         assert actual["max_running"] == concurrency
     old_config = {key: value for key, value in config.items() if key != "endpoint"}
@@ -122,7 +126,7 @@ def check_configuration(plugin, directory, config):
     result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
                             capture_output=True, text=True, timeout=20, check=False)
     assert result.returncode != 0 and "不接受实例覆盖" in result.stderr, result
-    for value in (0, 9, "wrong"):
+    for value in (0, "wrong"):
         path.write_text(json.dumps({**config, "max_running": value}), encoding="utf-8")
         result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
@@ -168,6 +172,7 @@ def run(args):
         control_endpoint = f"127.0.0.1:{control}"
         descriptor = json.loads(checked([plugin, "--inspect"], root))
         assert descriptor["plugin_id"] == "dcp.acoustic" and "package_digest" not in descriptor
+        assert descriptor["limits"]["max_result_size"] == 256 * 1024 * 1024
         assert descriptor["operations"] == [{"name": OPERATION,
                                              "input_encoding": "json", "output_encoding": "binary"}]
         database = root / "data/db/plugin.db"
@@ -228,7 +233,7 @@ def run(args):
                 "control_endpoint": control_endpoint}}
 
         def plugin_config(endpoint, node, name):
-            config = {**kTestLimits, "endpoint": endpoint,
+            config = {**kTestLimits, "max_running": 9, "endpoint": endpoint,
                 "platform_endpoint": node, "instance_name": "same-name" if args.topology == "multi_node" else name}
             return config
 
@@ -319,7 +324,7 @@ def run(args):
             baseline_log_positions = plugin_log_positions()
             _, baseline_bytes = solve(raw_input)
             baseline_field = decode_field(baseline_bytes)
-            wait(lambda: "actual_threads=8" in plugin_logs_after(baseline_log_positions))
+            wait(lambda: "actual_threads=9" in plugin_logs_after(baseline_log_positions))
             # 一个真实 TCP socket 上混合探针、目录和重复声学求解；不允许重连掩盖断连。
             with closing(HTTPConnection("127.0.0.1", http, timeout=5)) as persistent:
                 persistent.connect()
@@ -345,7 +350,7 @@ def run(args):
                 threaded = dict(physical, NumThreads="旧字段不参与资源选择")
                 threaded_log_positions = plugin_log_positions()
                 decode_field(solve(json.dumps(threaded).encode())[1])
-                wait(lambda: "actual_threads=8" in plugin_logs_after(threaded_log_positions))
+                wait(lambda: "actual_threads=9" in plugin_logs_after(threaded_log_positions))
             if args.topology == "multi_node":
                 assert len({path.resolve() for path in snapshot_directories.values()}) == len(nodes), \
                     "不同进程工作目录必须隔离快照路径"
@@ -377,6 +382,65 @@ def run(args):
                 wait(lambda: all((work / "logs/plugins/acoustic" / (snapshot_directories[work].parent.name + ".log")).exists() and
                                  "solve_ms=" in (work / "logs/plugins/acoustic" / (snapshot_directories[work].parent.name + ".log")).read_text(errors="replace")
                                  for work in plugin_work))
+
+            # 非TL及显式full均返回BAC1；与串行原核参考逐字段比较，合法NaN不能当作错误。
+            full_modes = []
+            def compare_full(actual, expected):
+                assert len(actual["blocks"]) == len(expected["blocks"])
+                for left, right in zip(actual["blocks"], expected["blocks"]):
+                    assert left["type"] == right["type"]
+                    assert left["columns"].keys() == right["columns"].keys()
+                    for name, column in left["columns"].items():
+                        other = right["columns"][name]
+                        assert column["shape"] == other["shape"] and column["scalar_type"] == other["scalar_type"], name
+                        for a, b in zip(column["values"], other["values"]):
+                            if column["scalar_type"] in (3, 4):
+                                assert (math.isnan(a) and math.isnan(b)) or math.isclose(a, b, rel_tol=1e-4, abs_tol=1e-4), (name, a, b)
+                            else:
+                                assert a == b, (name, a, b)
+            small = copy.deepcopy(physical)
+            small["Angles"] = {"Start": -45, "End": 45, "NumRays": 9}
+            small["RecvDepth"] = {"Start": 50, "End": 50, "NRz": 1}
+            small["RecvRange"] = {"Start": 300, "End": 300, "NRr": 1}
+            small["SSP"]["Dim1"]["C"] = [1500, 1500, 1500]
+            small["ResultFormat"] = "full"
+            for mode in ("Coherent", "Incoherent", "SemiCoherent", "Ray", "LightRay", "ReverbRay", "HfmReverb",
+                         "Arrivals", "EigenRay", "EigenArrivals", "CoherentReverb", "IncoherentReverb", "SemiCoherentReverb"):
+                value = dict(small, RunType=mode)
+                status, headers, binary = request(base, CALCULATE_PATH, json.dumps(value).encode())
+                assert status == 200 and headers["Content-Type"] == "application/octet-stream", (mode, status, binary[:500])
+                decoded = decode_result(binary)
+                full_modes.append(mode)
+                if args.full_reference:
+                    full_input = root / "full-input.json"
+                    full_output = root / "full-reference.bac"
+                    full_input.write_text(json.dumps(value), encoding="utf-8")
+                    checked([args.full_reference.resolve(), full_input, full_output], root)
+                    compare_full(decoded, decode_result(full_output.read_bytes()))
+            wide = dict(small, RunType="Coherent", freq=[1000, 1200], FrequencyWeights=[.25, .75])
+            status, _, binary = request(base, CALCULATE_PATH, json.dumps(wide).encode())
+            assert status == 200 and any(block["type"] == 7 for block in decode_result(binary)["blocks"])
+            # 结果实际超过32MiB及框架单消息4MiB，仍必须完整交付并由两个独立语言消费者解码。
+            large = dict(small, RunType="Ray", deltas=.025)
+            status, _, binary = request(base, CALCULATE_PATH, json.dumps(large).encode())
+            assert status == 200, (status, binary[:500])
+            assert 32 * 1024 * 1024 < len(binary) <= 256 * 1024 * 1024, len(binary)
+            full_large_bytes = len(binary)
+            large_decoded = decode_result(binary)
+            if args.full_decoder:
+                large_file = root / "large.bac"
+                large_file.write_bytes(binary)
+                summary = json.loads(checked([args.full_decoder.resolve(), large_file], root))
+                assert summary == summarize(large_decoded)
+            # 正式完整结果HTTP消费者，原请求选择full后独立解码并写出完整结果。
+            full_input = root / "full-consumer.json"
+            full_input.write_text(json.dumps(dict(small, RunType="Arrivals")), encoding="utf-8")
+            full_file = root / "consumer.bac"
+            full_summary = json.loads(checked([sys.executable, ROOT / "examples/FastAcoustic/FullResultClient.py",
+                "--endpoint", base, "--input", full_input, "--output", full_file], root))
+            assert full_summary == summarize(decode_result(full_file.read_bytes()))
+            bad_format = dict(small, ResultFormat="unknown")
+            expected_failure(json.dumps(bad_format).encode(), 400, "invalid_argument")
 
             input_file = root / "input.json"
             input_file.write_bytes(raw_input)
@@ -459,7 +523,7 @@ def run(args):
                               "check_timing": args.check_timing,
                               "natural_completion_timings": natural_completion_timings,
                               "concurrent_memory_samples": memory_samples,
-                              "consumer_timings": consumed, "status": "通过"}, ensure_ascii=False))
+                              "consumer_timings": consumed, "full_modes": full_modes, "full_large_bytes": full_large_bytes, "status": "通过"}, ensure_ascii=False))
         except Exception:
             for log in logs:
                 log.flush()
@@ -498,6 +562,8 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--request", type=Path, default=ROOT / "test/FastAcoustic/reference/Request.json")
     parser.add_argument("--reference", type=Path)
+    parser.add_argument("--full-reference", type=Path)
+    parser.add_argument("--full-decoder", type=Path)
     parser.add_argument("--check-timing", action="store_true",
                         help="使用测试 Platform 的固定短期限，验证同步 HTTP504、原核自然退出及求解池恢复")
     parser.add_argument("--topology", choices=("combined", "control_execution", "multi_node"), required=True)

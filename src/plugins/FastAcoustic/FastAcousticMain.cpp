@@ -1,4 +1,5 @@
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -25,9 +26,10 @@ DEFINE_bool(verify, false, "核验插件静态身份后退出，版本来自编�
 namespace {
 namespace acoustic = dcp::fast_acoustic_plugin;
 
-acoustic::Configuration ReadConfiguration(const dcp::plugin::PluginProcessOptions& options)
+acoustic::Configuration ReadConfiguration(const dcp::plugin::PluginProcessOptions& options, std::size_t maxRunning)
 {
     acoustic::Configuration result;
+    result.maxRunning = maxRunning;
     result.snapshotDirectory = options.payloadDirectory.parent_path() / "input_snapshots";
     if (!options.enabledOperations.empty()) {
         throw std::invalid_argument("FastAcoustic 的操作和输入/结果额度固定在代码，不接受实例覆盖");
@@ -77,9 +79,9 @@ int Run()
     if (FLAGS_inspect && !FLAGS_config.empty()) {
         throw std::invalid_argument("inspect 描述编译发布，不接受实例 config");
     }
-    const acoustic::FastAcousticPlugin publication({});
-    const auto& contract = publication.Contract();
     if (FLAGS_inspect) {
+        const acoustic::FastAcousticPlugin publication({});
+        const auto& contract = publication.Contract();
         const auto& limits = publication.PublishedLimits();
         nlohmann::json operations = nlohmann::json::array();
         for (const auto& operation : contract.operations) {
@@ -105,9 +107,9 @@ int Run()
         return 0;
     }
     const dcp::YamlReader reader(FLAGS_config);
-    const auto maxRunning = reader.GetOr<std::size_t>("max_running", publication.PublishedLimits().maxActiveExecutions);
-    if (maxRunning == 0 || maxRunning > publication.PublishedLimits().maxActiveExecutions) {
-        throw std::invalid_argument("max_running 必须在 1 至 8 范围内");
+    const auto maxRunning = reader.GetOr<std::size_t>("max_running", acoustic::Configuration{}.maxRunning);
+    if (maxRunning == 0 || maxRunning > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("max_running 必须为原核 int 线程计数可表示的正整数");
     }
     const std::filesystem::path databasePath(dcp::plugin::kPluginDatabasePath);
     std::string error;
@@ -123,12 +125,15 @@ int Run()
         resources.workingMemoryIncludesInputAndResult = true;
         resources.maxRunning = maxRunning;
         dcp::memory::VerifyProcessMemoryBoundary(resources.memoryMaxBytes);
-        auto candidate = CreateAcoustic(databasePath, acoustic::Configuration{}, error);
+        acoustic::Configuration configuration;
+        configuration.maxRunning = maxRunning;
+        auto candidate = CreateAcoustic(databasePath, configuration, error);
         if (!candidate) {
             std::cerr << error << '\n';
             return 1;
         }
         (void)dcp::plugin::PreparePluginInstance(*candidate, resources, dcp::GenerateUuidV4());
+        const auto& contract = candidate->Contract();
         std::cout
             << nlohmann::
                    json{{"valid", true}, {"plugin_id", contract.release.pluginId}, {"version", contract.release.version}}
@@ -138,7 +143,9 @@ int Run()
     }
     auto options = dcp::plugin::ReadPluginProcessOptions(reader);
     dcp::plugin::ConfigurePluginPaths(options, "acoustic");
-    auto configuration = ReadConfiguration(options);
+    auto configuration = ReadConfiguration(options, maxRunning);
+    const acoustic::FastAcousticPlugin publication(configuration);
+    const auto& contract = publication.Contract();
     options.workingMemoryBytes = 256 * 1024 * 1024;
     options.workingMemoryIncludesInputAndResult = true;
     options.maxRunning = maxRunning;
@@ -150,6 +157,7 @@ int Run()
                                     {"memory_max_bytes", options.memoryMaxBytes},
                                     {"managed_memory_bytes", options.managedMemoryBytes},
                                     {"max_running", setup.execution.maxActiveExecutions},
+                                    {"max_result_size", publication.PublishedLimits().maxResultBytes},
                                     {"plugin_id", contract.release.pluginId},
                                     {"endpoint", options.endpoint},
                                     {"platform_endpoint", options.platformEndpoint},

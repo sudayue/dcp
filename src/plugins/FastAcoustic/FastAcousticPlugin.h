@@ -21,11 +21,12 @@ namespace dcp::fast_acoustic_plugin {
 struct Configuration
 {
     std::filesystem::path snapshotDirectory;
+    std::size_t maxRunning = 8;
 };
 
 /**
  * @brief Bellhop 单断面插件实体，拥有发布合同、求解行为及本代后台资源。
- * @note 构造只建立发布属性和部署值；宿主取得所有权并冻结执行预算后才初始化资源。
+ * @note 构造只建立发布属性和部署值；宿主取得所有权并冻结执行配置后才初始化资源。
  */
 class FastAcousticPlugin final : public plugin::Plugin
 {
@@ -37,7 +38,7 @@ public:
     bool InitializeResources(const plugin::PluginExecutionConfig& configuration, std::string& error) override;
     /** @brief 按同一绝对期限关闭并排空求解池和快照 IO；不允许重新初始化已关闭对象。 */
     bool DrainResourcesUntil(std::chrono::steady_clock::time_point deadline) override;
-    /** @brief 执行已准备断面；维护物理输入、实际工作内存和 BTL1 结果合同。 */
+    /** @brief 执行已准备断面；交付原物理输入并维护 BTL1/BAC1 完整结果合同。 */
     plugin::ExecutorOutcome Execute(
         const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext& context
     ) override;

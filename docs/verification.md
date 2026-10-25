@@ -1,3 +1,58 @@
+# 结果额度复用原配置（2026-10-26）
+
+按用户要求，删除补齐阶段新增的 max_result_mib YAML项及实例结果额度状态，恢复原有代码常量
+`kMaxResultBytes`，从32 MiB调整为 **256 MiB**。发布、verify、describe_config、运行时与BTL1/BAC1编码
+继续复用同一额度；本次更小的运行时结果限制仍生效。完整结果Python消费者默认接收额度同步为256 MiB。
+
+Release构建通过，正式 `--inspect` 返回 max_result_size=268435456；证据为build-fixed-256.log、inspect-fixed-256.json。
+执行器、combined/control_execution/multi_node三种真实HTTP拓扑及独立完整结果消费者合同 **5/5**，86.60秒；tests-fixed-256.log。
+LLVM18格式、相关Python语法及本次范围差异检查通过；check-fixed-256.log。
+旧补齐阶段的可配置额度用例已删除，以下补齐记录的算法/codec证据仍按原验证范围解释。
+
+提交隔离验收：仅叠加本轮声学改动到当前HEAD，保留通用框架、内存预算和部署原状。独立构建插件及相关目标通过，核心/分配/线程池/执行器/完整结果/独立消费者 **6/6**，1.09秒；依赖守卫 **45/45**。证据为 commit-configure.log、commit-build.log、commit-tests.log、commit-guard-tests.log。
+
+# Bellhop 有效结果补齐验收（2026-10-26）
+
+目标为补齐原核已有有效输出的内存和 HTTP 交付，保留默认 BTL1 与原文件入口。
+涉及 resources/fastaf 结果提取、声学插件/独立 codec、实例配置、示例与相关测试；不修改数值算法，
+不新增内核取消/期限轮询、物理参数校验或数值分配规模上限，不修改正式 Global/Scjs，不接入 RAM/KRAKENC。
+
+| 阶段 | 实现与兼容性 | 验收 |
+| --- | --- | --- |
+| 原核结果所有权 | 新增 FastAcousticRun；场、轨迹、到达、事件、宽带/阵元/碰撞按有效长度复制；恢复 HFM 文件事件入口 | 完整结果 9 个用例，包含几何直达时间、原核字段对照、NaN、HFM 顺序、宽带留存、独立请求排空与失败保持 |
+| 二进制与外层入口 | BTL1 默认兼容；BAC1 类型列、块目录、小端、复数与有效性描述；仍为单个 calculate | 执行器格式选择、精确结果额度及错误回归；独立 Python/C++ 消费者 |
+| 插件结果额度 | 沿用原代码固定额度，统一设为256 MiB，不增加YAML配置项 | inspect/describe确认268435456字节；真实HTTP完整交付45,300,629字节 |
+| 文档与消费 | 协议模式/单位/可用性、标准库 HTTP 消费者、独立 C++ 离线解码示例 | 三拓扑逐字段对照串行原核参考；321种损坏包拒绝和跨语言摘要相等 |
+
+主工作区当前验证证据在 build/verification/acoustic-outputs/；未使用旧隔离快照证明本轮完成。
+
+```bash
+cmake --build build/release --parallel 4 --target \
+  dcp_fast_acoustic_plugin dcp_platform_timing_fixture dcp_fast_acoustic_local_reference \
+  dcp_fast_acoustic_full_reference dcp_fast_acoustic_full_result_example \
+  dcp_fast_acoustic_executor_test dcp_fast_acoustic_full_result_test
+ctest --test-dir build/release -V --parallel 1 \
+  -R '^dcp_fast_acoustic_(core|allocation|thread_pool|executor|full_result|http_combined|http_control_execution|http_multi_node|full_consumer_contract)_test$'
+python3 test/scripts/test_target_dependencies.py
+python3 scripts/ci/check-target-dependencies.py --build-dir build/release
+```
+
+- Release 最终选择 **9/9**，90.30秒，tests-boundary.log；三拓扑各覆盖13类模式、宽带、45,300,629字节结果、两个独立语言解码器与完整HTTP消费者。BTL1继续与串行参考对照，原断连/期限后自然退出和恢复测试保留。
+- 依赖守卫 **44/44** 正反例和实际编译/头闭包/链接/动态库检查通过；dependencies-unit.log、dependencies-final.log。新增codec的消费者范围独立登记，不放宽插件私有头或原核对外围的禁链。
+- 旧 BTL1 标准库 HTTP 消费者合同此前当前源码 **1/1**，22.11秒，tests-http.log；未受新增BAC1解码改动影响。
+- ASan/UBSan 专用 build/acoustic-asan，复用离线 Release Conan 工具链，手写/原核目标使用 `-fsanitize=address,undefined -fno-omit-frame-pointer`、`-O1 -DNDEBUG -g1`，最终完整结果目标 **1/1**（9个用例），0.91秒，asan-test-final.log；`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`、`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，未新增抑制，第三方依赖未重新插桩。
+
+逐字段对照曾暴露普通事件短格式边界的未初始化介质数据。最终提取层新增 boundaryMediumValid，
+不可用时输出NaN，避免读取并发布该垃圾字段；原核trace.cpp未因本轮补齐改变。普通事件未初始化的frequencyIndex也不交付。
+早期构建阻断、配置文案断言及未初始化介质对照失败保留在初轮日志，不作为最终通过证据。
+
+13个受改C++源/头的LLVM18格式检查、相关Python语法检查通过；声学本次范围的 git diff --check 通过。
+全工作区差异检查另外报告 src/platform/CMakeLists.txt 的既有尾空白和 src/platform/api/README.md 的既有末尾空行，未改动该范围外内容。
+证据为 format-final.log、diff-check-scope.log；最终纯格式调整后完整结果/独立消费者另复验2/2。
+
+剩余边界：原核未计算速度、未留存Eigen关联和非阵列逐频源场；HFM不是最终RL；Arrivals原容量是否舍弃记录不可知。
+这些信息已在BAC1元数据与现行协议明确描述。未执行全仓全量、TSan、ARM实机、跨机器实网或正式Scjs业务验收；未提交、部署或发布。
+
 # DCP 验证约定
 
 ## 2026-10-25：Model 原位自动发现与立即扫描

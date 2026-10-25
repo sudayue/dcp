@@ -15,6 +15,7 @@
 #include <butil/sys_byteorder.h>
 #include <nlohmann/json.hpp>
 
+#include "AcousticResultCodec.h"
 #include "FastAcoustic.h"
 #include "ThreadPool.h"
 #include "infra/log/Log.h"
@@ -34,7 +35,7 @@ using plugin::PluginExecutionContext;
 
 constexpr std::string_view kOperation = "calculate";
 constexpr std::size_t kMaxInputBytes = 60 * 1024 * 1024;
-constexpr std::size_t kMaxResultBytes = 32 * 1024 * 1024;
+constexpr std::size_t kMaxResultBytes = 256 * 1024 * 1024;
 constexpr std::size_t kMaxWorkBytes = 256 * 1024 * 1024;
 constexpr std::size_t kMaxFieldCells = 4000000;
 constexpr std::string_view kFieldMagic = "BTL1";
@@ -82,7 +83,7 @@ ExecutorOutcome EncodeResult(const FastAcousticLocalResult& result, std::size_t 
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "BTL1 网格超过单场单元数上限");
     }
     const auto totalBytes = kFieldHeaderSize + static_cast<std::size_t>(cells) * kScalarSize;
-    if (totalBytes > std::min(maxBytes, kMaxResultBytes)) {
+    if (totalBytes > maxBytes) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "BTL1 完整正文超过结果字节额度");
     }
     if (result.TLout.size() != cells) {
@@ -264,14 +265,17 @@ PluginContract MakeContract()
     };
 }
 
-PluginPublishedLimits MakePublishedLimits()
+PluginPublishedLimits MakePublishedLimits(std::size_t maxRunning)
 {
-    return {8, 63, 64 * 1024 * 1024, kMaxInputBytes, kMaxResultBytes};
+    if (maxRunning == 0 || maxRunning > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("max_running 必须为原核线程计数可表示的正整数");
+    }
+    return {maxRunning, 63, 64 * 1024 * 1024, kMaxInputBytes, kMaxResultBytes};
 }
 }  // namespace
 
 FastAcousticPlugin::FastAcousticPlugin(Configuration configuration, std::string displayName)
-    : Plugin(MakeContract(), std::move(displayName), MakePublishedLimits())
+    : Plugin(MakeContract(), std::move(displayName), MakePublishedLimits(configuration.maxRunning))
     , m_configuration(std::move(configuration))
 {
 }
@@ -289,8 +293,8 @@ bool FastAcousticPlugin::InitializeResources(const plugin::PluginExecutionConfig
         error = "snapshot_directory 必须为非空的实例独占目录";
         return false;
     }
-    if (configuration.maxActiveExecutions < 1 || configuration.maxActiveExecutions > 8) {
-        error = "FastAcoustic 的 max_running 必须为 1 至 8";
+    if (configuration.maxActiveExecutions < 1 || configuration.maxActiveExecutions > m_configuration.maxRunning) {
+        error = "FastAcoustic 活动容量必须为正且不超过本实例 max_running";
         return false;
     }
     m_threadPool = std::make_unique<ThreadPool>(configuration.maxActiveExecutions);
@@ -329,6 +333,46 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
         request.ReleaseInput();
         auto& input = parsed.value;
         const auto publicationMaximum = std::min(context.maxResultSize, kMaxResultBytes);
+        const auto format = input.value("ResultFormat", std::string());
+        if (input.contains("ResultFormat") && format != "full" && format != "btl1") {
+            return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "ResultFormat 仅支持 full 或 btl1");
+        }
+        const auto mode = input.value("RunType", std::string("Coherent"));
+        const bool tlMode = mode == "Coherent" || mode == "Incoherent" || mode == "SemiCoherent";
+        const bool multiFrequency =
+            input.contains("freq") && input.at("freq").is_array() && input.at("freq").size() > 1;
+        const bool legacy =
+            tlMode && !multiFrequency && input.value("GridType", std::string("Rectangular")) == "Rectangular";
+        if (format == "btl1" && !legacy) {
+            return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "BTL1 只能返回单频矩形 C/I/S TL");
+        }
+        if (format == "full" || !legacy) {
+            const auto threads = std::min(context.allowedThreads, m_threadPool->Size());
+            if (threads == 0)
+                return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "本次执行没有求解线程配额");
+            input["NumThreads"] = threads;
+            timings.Finish();
+            if (StopRequested(context))
+                return ExecutorOutcome::Failed(StopCode(context), "完整结果求解前已停止");
+            timings.Start(Timings::Stage::kSolve);
+            FastAcousticResult result;
+            std::string message;
+            const auto status = FastAcousticRun(input, *m_threadPool, result, message);
+            if (status != FastAcousticStatus::kSucceeded)
+                return ExecutorOutcome::Failed(SolverCode(status), std::move(message));
+            timings.Finish();
+            timings.actualThreads = result.numThreads;
+            if (StopRequested(context))
+                return ExecutorOutcome::Failed(StopCode(context), "完整结果交付前已停止");
+            timings.Start(Timings::Stage::kEncode);
+            const auto encodedSize = fast_acoustic_result::EncodedSize(result);
+            if (encodedSize > publicationMaximum)
+                return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "BAC1 完整结果超过结果额度");
+            auto bytes = fast_acoustic_result::Encode(result, publicationMaximum);
+            timings.Finish();
+            timings.resultBytes = bytes.size();
+            return ExecutorOutcome::Succeeded(std::move(bytes));
+        }
         auto checkedGrid = CheckPublicInput(input, publicationMaximum);
         if (auto* failure = std::get_if<ExecutorOutcome>(&checkedGrid)) {
             return std::move(*failure);
@@ -347,7 +391,7 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
         timings.Start(Timings::Stage::kSolve);
         FastAcousticLocalResult result;
         std::string message;
-        const auto status = FastAcousticLocal(input, *m_threadPool, remainingWorkBytes, result, message);
+        const auto status = FastAcousticLocal(input, *m_threadPool, result, message);
         if (status != FastAcousticStatus::kSucceeded) {
             return ExecutorOutcome::Failed(SolverCode(status), std::move(message));
         }
@@ -356,7 +400,6 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
         if (StopRequested(context)) {
             return ExecutorOutcome::Failed(StopCode(context), "断面编码前已停止");
         }
-        // 原核已释放模型和临时工作，只保留 DOM、结果及编码；二进制结果预留由原核共同预算。
         timings.Start(Timings::Stage::kEncode);
         const auto resultCapacity = result.TLout.capacity() * sizeof(double);
         if (parsed.reservedBytes > remainingWorkBytes || resultCapacity > remainingWorkBytes - parsed.reservedBytes ||
@@ -393,9 +436,10 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
         );
     } catch (const std::bad_alloc&) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "Bellhop 断面内存分配失败");
+    } catch (const std::length_error& error) {
+        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, error.what());
     } catch (const std::exception& error) {
         return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, error.what());
     }
 }
-
 }  // namespace dcp::fast_acoustic_plugin

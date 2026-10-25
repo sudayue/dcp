@@ -18,7 +18,6 @@ using Clock = std::chrono::steady_clock;
 TEST(PreparedFieldThreadPool, RejectsInvalidSizeAndRollsBackPartialConstruction)
 {
     EXPECT_THROW(ThreadPool(0), std::invalid_argument);
-    EXPECT_THROW(ThreadPool(9), std::invalid_argument);
     std::atomic<bool> workerExited{false};
     int launched = 0;
     EXPECT_THROW(
@@ -37,6 +36,23 @@ TEST(PreparedFieldThreadPool, RejectsInvalidSizeAndRollsBackPartialConstruction)
         std::runtime_error
     );
     EXPECT_TRUE(workerExited.load());
+}
+
+TEST(PreparedFieldThreadPool, ExecutesTasksWithMoreThanEightWorkers)
+{
+    constexpr std::size_t kWorkerCount = 9;
+    ThreadPool pool(kWorkerCount);
+    EXPECT_EQ(pool.Size(), kWorkerCount);
+    ThreadPool::TaskGroup group;
+    std::vector<std::future<std::size_t>> results;
+    for (std::size_t index = 0; index < kWorkerCount; ++index) {
+        results.push_back(pool.Enqueue(group, [index] { return index * index; }));
+    }
+    for (std::size_t index = 0; index < results.size(); ++index) {
+        EXPECT_EQ(results[index].get(), index * index);
+    }
+    group.Wait();
+    EXPECT_TRUE(pool.CloseAndDrainUntil(Clock::now() + std::chrono::seconds(1)));
 }
 
 TEST(PreparedFieldThreadPool, ReusesWorkersAndPropagatesExceptions)

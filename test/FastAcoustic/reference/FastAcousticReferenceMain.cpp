@@ -48,8 +48,7 @@ int main(int argc, char** argv)
         ThreadPool pool(1);
         FastAcousticLocalResult field;
         std::string message;
-        if (FastAcousticLocal(request, pool, kFastAcousticDefaultMaxWorkBytes, field, message) !=
-            FastAcousticStatus::kSucceeded) {
+        if (FastAcousticLocal(request, pool, field, message) != FastAcousticStatus::kSucceeded) {
             std::cerr << message << '\n';
             return 1;
         }

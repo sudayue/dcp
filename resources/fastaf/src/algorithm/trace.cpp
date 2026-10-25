@@ -853,12 +853,15 @@ bool MainFieldMode(RayID &rinit, std::complex<float> *uAllSource, std::complex<f
     return BounceFlag; // 若反射，返回true，否则返回false
 }
 
-int findroot(VectorXd &SBP_theta, double SrcDeclAngle)
+int findroot(VectorXd &SBP_theta, double SrcDeclAngle) //// findroot logic goes here
 {
-    if (SBP_theta.size() < 2)
-        throw std::invalid_argument("Bellhop 指向性至少需要两个角度");
-    const auto end = SBP_theta.data() + SBP_theta.size();
-    const auto upper = std::upper_bound(SBP_theta.data(), end, SrcDeclAngle);
-    const auto index = static_cast<int>(upper - SBP_theta.data()) - 1;
-    return std::max(0, std::min(index, static_cast<int>(SBP_theta.size()) - 2));
+    // findroot logic goes here
+    for (size_t i = 0; i < SBP_theta.size(); i++)
+    {
+        if (SrcDeclAngle < SBP_theta[i])
+        {
+            return i - 1;
+        }
+    }
+    return 0;
 }

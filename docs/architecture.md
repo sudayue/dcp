@@ -2,7 +2,7 @@
 
 ## 当前实现与验收边界
 
-当前生产设计为 DCP 1.6.1：HTTP v4、平台/插件 RPC，以及 Bellhop 已准备断面 BTL1 v1。
+当前生产设计为 DCP 1.6.1：HTTP v4、平台/插件 RPC，以及 Bellhop 已准备断面 BTL1/BAC1 v1。
 具体插件 `dcp_plugin_acoustic` 只公开 `calculate`（JSON → Binary）。
 原完整 plan+task/业务 protobuf v2 链退出生产；历史科学参考保留在测试树。
 环境准备、观测修正、来源回退和最终业务合成仍由原 CalTL/Scjs 负责。
@@ -113,7 +113,7 @@ InvokeChildStream 先经本机验证当前任务绑定和插件 token；combined
 宿主还独立关闭并排空 TaskInvocationClient，包括零字节调用；没有可安装的业务客户端 SDK 新依赖。
 
 惰性 Call、本地结果槽与最终流式提交已经接线，HTTP v4 支持整树取消。
-声学只公开操作 calculate，原物理 JSON 输入、BTL1 完整 TL 输出。
+声学只公开操作 calculate，原物理 JSON 输入、BTL1 兼容 TL 或 BAC1 完整有效结果输出。
 原核在具体 acoustic 进程中通过固定外部源码构建，Platform 和通用插件框架不链接它。
 插件执行进度及格式 14 实例/操作投影继续使用通用合同，投影扩展 binary 编码。
 前置功能迁移的历史证据见 [实施记录](remediation/platform-4.0-functional.md)，本轮完成情况见统一计划和验证记录。
@@ -211,7 +211,7 @@ Plugin::Execute(context.ForPlugin(...).Call(...)) --InvokeChildStream--> Platfor
 | src/contracts/protocol | 跨 Platform/插件的公共 RPC 线上合同（独立生成目标） |
 | src/plugins/framework | 作者接口、统一执行、统一执行与子调用、登记及进程装配 |
 | src/plugins/FastAcoustic、src/plugins/model | 正式声学进程与 Model 包/ABI 接入进程 |
-| src/plugins/FastAcoustic | 唯一声场执行实现，私有结果值/BTL1 编码、常驻池和快照；原核由固定外部源码构建 |
+| src/plugins/FastAcoustic | 唯一声场执行实现，私有结果值/BTL1/BAC1 编码、常驻池和快照；原核由固定外部源码构建 |
 | src/infra | 配置、日志、身份和网络基础工具 |
 
 ### 运行配置边界
@@ -499,7 +499,7 @@ FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方�
 - NodeProjection 合并变化、每秒重读并提交完整快照。元数据、节点、插件和操作在同一事务内发布，推进提交序号、UTC 和本机单调时间。初始化 ready=0，全部角色启动阶段完成后才随完整快照发布 ready=1。停止先撤销 ready，停止投影线程后才释放所借用的目录。投影故障不回滚注册、路由或计算；owner 冲突拒绝第二个使用同一投影路径的 Platform 实例。
 - application 装配业务服务与通信；状态目标管理同步和生命周期，协议目标负责边界转换，值目标保持无状态。
 - 公共合同和业务值目标不拥有锁、线程、后台任务，不依赖 brpc/bthread/butil、protobuf 或上层组件。
-- 公共 Proto 归 contracts/protocol，平台内部 Proto 归所属业务，使用同一 DcpProto.cmake 规则且每个文件只生成一次；protobuf 类型停留在协议适配层。api/protocol 的空消息仅用于 brpc HTTP 服务注册，不是北向业务正文合同。声学业务 BTL1 codec 只使用 STL。
+- 公共 Proto 归 contracts/protocol，平台内部 Proto 归所属业务，使用同一 DcpProto.cmake 规则且每个文件只生成一次；protobuf 类型停留在协议适配层。api/protocol 的空消息仅用于 brpc HTTP 服务注册，不是北向业务正文合同。声学业务 BTL1/BAC1 codec 由具体插件维护。
 - Platform 库不链接插件宿主或算法；通用插件库不链接 Platform 实现。明确的消费者集成测试可组合正式组件。
 
 ## 6. 生命周期
@@ -724,24 +724,28 @@ query/cancel/report端口异常在锁外隔离并重试；未知查询不能推�
 垂直阵多个阵元仍在同一断面内计算。插件不读取环境文件、不构造业务工况、不平均或裁剪 TL；
 RAM/KRAKENC 保持 Global 本地路径。旧完整业务协议及 solve_section 不发布。
 请求及二进制头见 [协议说明](prepared-field-protocol.md)。Platform 仅传输业务字节，不加载算法。
-显式 SSP.AttnUnit 仅支持 dB/m/kHz、Params_Lose、dB/m、Nepers/m、Quality_Factor、dB/lambda；
-三个损耗模型分支共用受控输入校验，未知单位或非字符串返回参数错误，字段缺失保留既有默认行为。
+物理参数合法性由调用层保证；不再在算法副本额外预校验，NumRays=0 保留原自动估算。
+内存完整结果入口和兼容文件入口并存；HFM/Ray/Arrivals/EigenRay 通过 BAC1 交付有效事件、轨迹及到达记录。
 
-声场生产目标只有 dcp_fast_acoustic_plugin 和 dcp_fast_acoustic_core；前者产物名为 dcp_plugin_acoustic。
+声场生产目标为 dcp_fast_acoustic_plugin、dcp_fast_acoustic_core 和独立 dcp_fast_acoustic_result_codec；插件产物名为 dcp_plugin_acoustic。
 声学 Main 只解析进程输入并提供每代创建规则；FastAcousticPlugin 是拥有发布属性、执行业务和资源的完整实体。
-FastAcousticPlugin 直接使用原核结果编码 BTL1，拥有常驻池及快照写入器；原核只依赖 Eigen/JSON/Threads。
+FastAcousticPlugin 保留 BTL1 快速路径，完整结果先从原核复制有效数据，再用独立 codec 编码 BAC1。
+codec 只依赖结果值和 JSON，不链接求解器或执行宿主；插件拥有常驻池及快照写入器。原核只依赖 Eigen/JSON/Threads。
 BTL1 v1 使用 12 字节固定头（BTL1 标识、两个小端 uint32 网格数量），后续为深度主序的 binary64 TL（dB）。
-完整长度由 `12 + NRz × NRr × 8` 确定；实际线程数只属于执行日志，尚未发布的旧 32 字节布局不再接纳。
+完整长度由 `12 + NRz × NRr × 8` 确定；BTL1 实际线程数只属于执行日志，旧 32 字节布局不再接纳。
+默认单频矩形 C/I/S 返回 BTL1；ResultFormat=full 及其他已接入模式返回 BAC1。
+BAC1 为 8 字节头、16 字节块目录和带形状的类型列，复数最后一维为实部/虚部，NaN 保留。
+未计算/未留存数据显式标记，详见 prepared-field-protocol.md；本轮不修改数值算法，不产生附带文件。
 有界 JSON 输入解析和原始正文快照属于框架的可选 input 目标，不扩散到通用 Runtime。
 解析统一语法、容量、嵌套、取消和截止；快照支持 JSON/protobuf/Binary，只保存拥有的原文。
-它们不依赖 FastAcoustic，声学执行器协调交付网格及数值工作预算，耗时阶段仍反映具体求解。
+它们不依赖 FastAcoustic，声学执行器协调网格校验及数值计算，耗时阶段仍反映具体求解。
 外部 fastAfModel 的维护副本在 resources/fastaf 直接编译，源码定义可直接阅读；Global 原文件不修改。
 已确认的 PCHIP 和小网格 Gaussian 安全修复不与未修补原核作错误的逐位等同承诺。
 DCP 已删除 environment 与其专用 NetCDF/HDF5 构建依赖；环境处理归调用端。
 
 ## 8. 声学并发、资源和交付
 
-每实例 max_running 默认 8、允许 1–8，共享求解池也使用相同线程数；Platform 不设节点总活动上限。
+每实例 max_running 默认 8，为原核 int 可表示的正整数，共享池和实例发布容量使用同一值；Platform 不设节点总活动上限。
 每次请求的 interface/模型/结果/任务组独占。声线按原 threadId 跨步分配，每请求一次提交线程分工项；
 业务线程在池外等待本组完成，单任务可使用全池，多任务共用同一池，不再按 32 条声线分批让出线程。
 请求 NumThreads 兼容忽略，旧配置 solver_threads 不再读取，不再向业务用户暴露线程选择。
@@ -755,11 +759,11 @@ ModelPlugin 直接拥有 ModelLibrary，动态库在实际调用和报告尾部�
 
 原 JSON 快照通过独立单线程队列异步写入，队列 64 MiB、磁盘 1 GiB、保留 1 小时；
 队列满或写盘失败只告警，计算不读回文件。停机丢弃未开始项并等待正在写入的任务实际退出。
-输入 60 MiB、结果 32 MiB、网格最多 400 万值、单请求工作预算 256 MiB。
-预算覆盖收到正文、DOM、原核数组、压力/速度、阵列、TL、平滑和编码的同时存活资源。
+输入发布60 MiB、结果固定256 MiB；BTL1网格最多400万值。宿主工作预算沿既有外层策略管理。
+原核不再额外估算或限制数值分配，完整结果超限整体失败，不截断记录。
 HTTP 单请求上限 4 MiB、HTTP 局部逻辑接收额度 256 MiB；平台待调度数量 1024、逻辑输入总量 256 MiB。
 这些业务额度与统一进程受管预算、系统硬边界同时生效，文件长度不再冒充等量内存驻留。
-FastAcoustic 的操作、期限、额度和快照存储策略在代码中固定；实例配置读取部署地址、实例名、
+FastAcoustic 的操作、期限、结果额度和快照存储策略在代码中固定；实例配置读取部署地址、实例名、
 H/M、max_running 和 logging.level/console 诊断选择，运行路径由程序派生。
 内部策略不从 YAML 读取，不影响 Model 包的原有合同。
 
@@ -886,7 +890,7 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 返回通知、执行退出、通信尾部和物理文件释放保持独立。
 
 公共与平台内部 RPC 一并校验接入版本，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
-声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 12 只由 plugin 保留加载侧 adapter、
+声学业务使用 BTL1/BAC1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 12 只由 plugin 保留加载侧 adapter、
 组合身份和外部包名；实际版本由包或程序提供。运维投影格式 14 保存实时实例、操作编码及发布/实际容量，默认使用 platform_runtime_v14.db。
 
 完整根调用由JobService::InvokeRoot维护；目录准备规则由NodeService/NodeDirectory负责：PrepareRoot 在同一同步边界和时间点

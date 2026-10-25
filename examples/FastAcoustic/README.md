@@ -25,7 +25,7 @@ BTL1 为 12 字节固定头（标识、深度数、距离数）和深度主序 b
 由 CalTL 方位循环与进程共享窗口控制总量。
 
 输入上限为 60 MiB，错误正文上限为 64 KiB，结果上限为 32 MiB；最多 4,000,000 个网格点。
-实际线程数为 1 至 8，由服务端执行配额决定并记录到日志，不属于 BTL1 结果。
+实际线程数由服务端 max_running 及执行配额决定（默认池大小 8，无 8 的硬上限）并记录到日志，不属于 BTL1 结果。
 请求、完整响应接收和解码共用总期限；
 网络请求还有关闭 socket 的看门狗，慢速正文不能靠持续发送少量数据延长期限。
 客户端不跟随重定向，不读取代理环境变量。完整结果通过标准正文长度、BTL1 头、网格容量与有限数值校验后，
@@ -65,3 +65,20 @@ python3 test/FastAcoustic/system/run_external_acoustic_tests.py \
 入口会重编译适配和两个消费者，运行 HTTP 错误/协议边界，再运行 combined 与 control/execution 真进程测试。
 外部桥保留既有诊断；DCP 适配及消费者按 C++17、-Wall -Wextra -Werror 编译。
 它不代替 Scjs 的环境准备及最终文件业务验收。
+
+## 完整结果消费者
+
+在请求中设置 ResultFormat=full 可取得 BAC1；默认单频矩形 C/I/S 继续返回 BTL1。
+Ray/HFM/Arrivals/EigenRay 和宽带场等通过 BAC1 返回原核有效数据，详见 docs/prepared-field-protocol.md。
+
+```sh
+python3 FullResultClient.py --endpoint http://127.0.0.1:8710 \
+    --input Request.json --output Result.bac --max-bytes 268435456
+cmake --build build/release --target dcp_fast_acoustic_full_result_example
+build/release/test/FastAcoustic/dcp_fast_acoustic_full_result_example Result.bac
+```
+
+FullResultClient.py 显式选择 full，AcousticResult.py 仅使用标准库独立解码；C++ 示例只链接 codec 和 JSON。
+两者检查目录、版本、维度与完整长度，保留 NaN/复数与原有效记录顺序；终端只显示列形状和描述。
+客户端 max-bytes 默认 256 MiB，与插件固定发布额度一致；调用者可降低客户端消费额度。
+不会把未知/损坏/截断包写成成功结果。原有 BTL1 消费者继续用于 TL，不会自动解释 BAC1。

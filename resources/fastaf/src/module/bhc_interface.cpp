@@ -694,40 +694,41 @@ void bhc_interface::runRay()
     // auto start = std::chrono::high_resolution_clock::now(); // 计时开始
     auto &paramsRef = this->getParams_const(); // 获取参数的常量引用
     auto &outputRef = this->getOutput();       // 获取输出的引用
-    // [相对10.06] HFM任务保留future，等待后get传播异常；普通声场的任务处理流程沿用原有方式。
-    std::vector<std::future<void>> hfmTasks;
-
-    if (paramsRef.hfmReverbOutput || paramsRef.reverbRayOutput || paramsRef.reverbCompute.enableWithRay)
-    {
+    if (paramsRef.hfmReverbOutput || paramsRef.reverbRayOutput || paramsRef.reverbCompute.enableWithRay) {
         outputRef.allReverbEventsFromRay.clear();
         outputRef.allReverbEventsFromRay.resize(this->totalTasks);
     }
-
-    if (threadPool)
-    { // 如果有线程池
-        for (size_t threadId = 0; threadId < this->NumThreads; ++threadId)
-        {
-            // 把任务放入线程池中
-            auto task = threadPool->enqueue([this, &paramsRef, &outputRef, threadId]
-                                {
-                Ray2DPoint* threadRayMemStart = this->workMem_Ray + threadId * MaxN; // 当前线程的独立内存区域
-
-                // 当前线程处理的任务 ID 满足 taskID % NumThreads == threadId
-                for (size_t taskID = threadId; taskID < this->totalTasks; taskID += this->NumThreads) {
-                    RunRayWorker(std::ref(paramsRef), std::ref(outputRef), taskID, threadRayMemStart);
-                } });
-            if (paramsRef.hfmReverbOutput) hfmTasks.push_back(std::move(task));
+    if (threadPool) {
+        ThreadPool::TaskGroup group;
+        std::vector<std::future<void>> tasks;
+        tasks.reserve(this->NumThreads);
+        std::exception_ptr failure;
+        try {
+            for (size_t threadId = 0; threadId < this->NumThreads; ++threadId) {
+                tasks.push_back(threadPool->Enqueue(group, [this, &paramsRef, &outputRef, threadId] {
+                    auto* memory = this->workMem_Ray + threadId * MaxN;
+                    for (size_t taskID = threadId; taskID < this->totalTasks; taskID += this->NumThreads) {
+                        RunRayWorker(paramsRef, outputRef, taskID, memory);
+                    }
+                }));
+            }
+        } catch (...) {
+            failure = std::current_exception();
         }
-
-        threadPool->wait_completion(); // 等待所有任务完成
-        for (auto &task : hfmTasks) task.get(); // HFM传播失败必须传回业务层，不能写成零混响。
-    }
-    else
-    { // 如果没有线程池
-        // 单线程模式：直接依次执行所有任务
-        for (int i = 0; i < this->totalTasks; i++)
-        {
-            RunRayWorker(paramsRef, outputRef, i, this->workMem_Ray);
+        for (auto& task : tasks) {
+            try {
+                task.get();
+            } catch (...) {
+                if (!failure)
+                    failure = std::current_exception();
+            }
+        }
+        group.Wait();
+        if (failure)
+            std::rethrow_exception(failure);
+    } else {
+        for (int task = 0; task < this->totalTasks; ++task) {
+            RunRayWorker(paramsRef, outputRef, task, this->workMem_Ray);
         }
     }
 

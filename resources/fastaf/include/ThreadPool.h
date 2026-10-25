@@ -60,9 +60,9 @@ public:
 
     explicit ThreadPool(std::size_t threads, WorkerLauncher launcher = {})
     {
-        if (threads == 0 || threads > 8)
+        if (threads == 0)
         {
-            throw std::invalid_argument("求解线程数必须在 1 到 8 之间");
+            throw std::invalid_argument("求解线程数必须为正数");
         }
         m_workers.reserve(threads);
         if (!launcher)

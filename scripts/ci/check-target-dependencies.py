@@ -71,7 +71,10 @@ CORE_TESTS = {
 }
 FAST_ACOUSTIC_CORE = {"dcp_fast_acoustic_core"}
 FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor_test"}
-HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_PLUGIN_CONSUMERS
+FAST_ACOUSTIC_CODEC = {"dcp_fast_acoustic_result_codec"}
+FAST_ACOUSTIC_CODEC_CONSUMERS = FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
+    "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_result_example", "dcp_fast_acoustic_full_reference"}
+HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS
 REQUIRED = PLATFORM_PROTOCOL | SHARED_PROTOCOL | set(MODULE_ROLES) | CORE_TESTS | FAST_ACOUSTIC_CORE
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
@@ -179,6 +182,10 @@ def forbidden(source, target):
     if source == "dcp_plugin_runtime" and is_target_link(target, PLUGIN_INPUT):
         return True
     if source in PLUGIN_INPUT and is_target_link(target, {"dcp_plugin_runtime"}):
+        return True
+    if source in FAST_ACOUSTIC_CODEC and (is_acoustic_io(target) or is_target_link(target, FAST_ACOUSTIC_CORE)):
+        return True
+    if source in PLATFORM | GENERIC_PLUGIN and is_target_link(target, FAST_ACOUSTIC_CODEC):
         return True
     if source in FAST_ACOUSTIC_CORE and is_acoustic_io(target):
         return True
@@ -462,7 +469,8 @@ def acoustic_header_errors(target, headers, source_file=None):
                 re.search(r"/environment/|/modules/FastAcoustic/|netcdf|hdf5|httplib|curl|openssl|asio", path)):
             errors.append(f"Bellhop 原核包含外围依赖：{target} -> {path}")
         plugin_consumer = header_owner(Path(header)) == "dcp_fast_acoustic_plugin" and target in FAST_ACOUSTIC_PLUGIN_CONSUMERS
-        if acoustic_plugin_private and header.suffix in {".h", ".hpp"} and not plugin_consumer:
+        codec_consumer = header_owner(Path(header)) in FAST_ACOUSTIC_CODEC and target in FAST_ACOUSTIC_CODEC_CONSUMERS
+        if acoustic_plugin_private and header.suffix in {".h", ".hpp"} and not (plugin_consumer or codec_consumer):
             errors.append(f"声学插件私有头归属错误：{target} -> {path}")
     return errors
 
