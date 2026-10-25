@@ -528,11 +528,17 @@ def run(args, temporary):
         original["model_version"] = "V1.6"
         (external / "model_info.json").write_text(json.dumps(original))
         database_before_second_import = database.read_bytes()
-        json_command(ctl, "plugin", "import", "model_node02", "--source", external, "--format=json", *model_resources)
+        staged_model = prefix / "plugins/model/models/.model_node02.pending"
+        shutil.copytree(external, staged_model)
+        staged_model.rename(staged_model.with_name("model_node02"))
+        scanned = json_command(ctl, "plugin", "scan", "--format=json")
+        assert scanned["errors"] == {}, scanned
+        assert set(scanned["instances"]) <= {"model_node02"}, scanned
         assert database.read_bytes() == database_before_second_import
         second_instance = prefix / "plugins/model/conf/model_node02.yaml"
         assert json.loads(second_instance.read_text())["endpoint"] != described_model["endpoint"]
-        execute([ctl, "plugin", "enable", "model_node02"], timeout=90)
+        assert "model_node02" in json.loads(state_path.read_text())["enabled_instances"]
+        assert json_command(ctl, "plugin", "scan", "--format=json") == {"instances": [], "errors": {}}
         def both_versions_registered():
             code, _, body = request(base + "/api/dcp/v4/plugins")
             if code != 200:
@@ -541,6 +547,7 @@ def run(args, temporary):
                           if item["plugin_id"] == "model.propogation.1"), None)
             return model is not None and {release["version"] for release in model["releases"]} == {"1.5", "1.6"}
         wait(both_versions_registered)
+        print("Model 原位自动发现验收通过：生成配置、自动启用、真实加载及双版本登记、重复扫描幂等")
         check_model_result(base)
         human = execute([ctl, "status", "plugins"], timeout=30)
         assert "当前节点：控制兼执行节点（combined）" in human and "（本机）" in human, human

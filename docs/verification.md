@@ -1,5 +1,31 @@
 # DCP 验证约定
 
+## 2026-10-25：Model 原位自动发现与立即扫描
+
+本轮仅修改部署脚本及其消费者：看门狗启动后立即扫描一次，此后每轮结束等待 30 秒；
+`dcpctl plugin scan` 立即执行同一发现流程。原位包校验通过后发布实例 YAML 和启用意图，
+正式实例独立加载和登记；已有配置、禁用意图和失败重试额度保留。
+
+证据目录：`build/verification/model-autodiscovery-20261025/`。
+
+| 检查 | 实际结果与边界 |
+| --- | --- |
+| 定向 unittest 驱动：ModelDiscoveryContractTest 全部方法、六个 Watchdog 扫描方法及两个 CLI 展示方法 | **18/18 通过**；`focused-regressions.log`。覆盖首次/周期/立即扫描、重复扫描、坏包、名称与符号链接、事务失败、配置刷新恢复、control、停止竞争及禁用保持 |
+| `PYTHONPATH=test/scripts python3 -m unittest test_package_install.ModelDiscoveryContractTest test_package_install.ModelImportContractTest test_watchdog.WatchdogTest.test_scan_recovers_published_intent_after_configuration_refresh_failure -q` | **27/27 通过**，包含既有 Model 导入兼容性 |
+| 正式 Release 程序的临时独立安装布局与空闲端口验证 | 启动发现、实际等待 **30.109 秒**后的周期发现、CLI 立即扫描、坏包隔离均通过；三个 Model 实例实际出现在本机登记投影，禁用与看门狗重启后配置/端口保持且不重新启用，静态库字节不变；`native-results.json` 与 `native-logs/` |
+| 最终统一入口：`--regex '^dcp_scripts_(package_install\|watchdog)_test$'`，另以 `--regex '^dcp_scripts_(deployment_control\|dcpctl_output)_test$'` 验证 | **四个相关目标分两批全部通过**；安装/看门狗批次 **2/2**、79.09 秒，见 `final-consumers.log`；命令接线/展示批次 **2/2**、0.32 秒。旧安装器和取消启动夹具已随工作区原有改动更新 |
+| 提交隔离快照：HEAD 加本次自动发现补丁 | **34/34 通过**，包括 18 项新增回归和 16 项既有 Model 导入测试；确认不依赖并行资源控制等未提交改动，见 `commit-isolated.log` |
+| 七个涉及 Python 脚本的 `ast.parse(..., feature_version=7)`、`git diff --check` | 通过；语法检查不等同于 Python 3.7 运行时验收 |
+| `python3 scripts/run_tests.py release --suite scripts --regex '^dcp_scripts_(package_install\|deployment_control\|dcpctl_output\|python_compat)_test$' -- --parallel 2 --output-on-failure` | 首轮 **2/4 目标通过**；deployment_control、dcpctl_output 通过。package_install 的既有安装器 mock 参数数量与新接口不一致（两项子用例）；python_compat 的旧 v1 OOM 夹具与当前进程组机制不一致。见 `script-contracts.log`，不计为本轮全绿 |
+| `python3 scripts/run_tests.py release --suite scripts --regex '(package_install\|deployment_control\|dcpctl_output\|watchdog_test)$' -- --parallel 2 --output-on-failure` | 实际仅选中 watchdog 一个目标，59 项方法中一项既有取消启动夹具仍引用已移除的 SimulatedGroup，目标失败；不能把该选择称为四套件验证 |
+
+上述首轮旧夹具问题来自工作区同时进行的资源控制接口切换，安装器和看门狗目标已完成最终复验。
+范围外 P2：PythonCompatibilityTest 的旧 v1 OOM 方法与当前进程组退出机制不一致，首轮超时；
+影响该兼容测试目标通过，建议由资源控制切换同步更新其合同和夹具。本轮仅做七个涉及脚本的 Python 3.7 语法检查，未把它当作完整运行时兼容通过。
+正式全量安装包消费者已补充原位放包、立即扫描和真实双版本登记断言，但本轮未运行整条
+`dcp_scripts_component_packages_test`：默认 8710/8720/8730 端口已有服务，未为测试停止这些服务。
+本轮未修改 C++/RPC 协议、未跑全仓或 Sanitizer、未部署现有环境。
+
 ## 2026-10-25：恢复声学原核自然完成与原声线跨步分配
 
 本轮删除 FastAcousticControl、取消/期限状态、executionControl 指针及追迹/后处理轮询；

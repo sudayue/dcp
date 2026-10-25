@@ -71,6 +71,23 @@ class OutputContractTest(unittest.TestCase):
             code = control.main()
         return code, output.getvalue(), errors.getvalue(), describe
 
+    def test_plugin_scan_accepts_no_instance_and_reports_pending_registration_and_errors(self):
+        result = {"instances": ["ocean"], "errors": {"broken": "模型身份缺失"}}
+        code, output, errors, _ = self.invoke(["plugin", "scan"], result)
+        self.assertEqual((code, errors), (0, ""))
+        self.assertIn("新发现并启用 1 个实例", output)
+        self.assertIn("等待加载注册：ocean", output)
+        self.assertIn("broken：模型身份缺失", output)
+        code, output, errors, _ = self.invoke(["plugin", "scan", "--format=json"], result)
+        self.assertEqual((code, errors), (0, ""))
+        self.assertEqual(json.loads(output), result)
+
+    def test_status_exposes_model_scan_failures(self):
+        self.status["watchdog"]["model_scan_errors"] = {"broken": "动态库缺失"}
+        code, output, errors, _ = self.invoke(["status"], self.status)
+        self.assertEqual((code, errors), (0, ""))
+        self.assertIn("模型发现 broken：动态库缺失", output)
+
     def test_unicode_table_alignment_numeric_columns_and_complete_identities(self):
         identity = "model." + "x" * 112
         rows = [["模型A", "model.p.1", 7], ["node_02", identity, 12345], ["Ａ节点e\u0301", "model.p.2", None]]

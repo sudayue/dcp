@@ -242,8 +242,8 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.005)
         self.fail("仿真行为未在期限内收敛")
 
-    async def start(self):
-        self.task = asyncio.create_task(self.supervisor.serve())
+    async def start(self, discover=None):
+        self.task = asyncio.create_task(self.supervisor.serve(discover))
         await self.wait(lambda: self.supervisor.status()["phase"] == "running")
 
     async def call(self, operation, **arguments):
@@ -398,6 +398,111 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     async def test_model_not_enabled_does_not_start(self):
         await self.start()
         self.assertFalse(any(item["name"] == "model_node01" for item in self.events()))
+
+    def model_discovery(self):
+        pending = set()
+        def discover(prefix, stopping):
+            names = sorted(pending)
+            pending.clear()
+            self.enabled.extend(names)
+            return {"instances": names, "errors": {}}
+        async def manage(supervisor, operation, arguments):
+            if operation != "plugin_scan":
+                raise AssertionError("本测试只接纳模型扫描")
+            return await supervisor.scan_models(discover)
+        self.supervisor._operation_handler = manage
+        return pending, discover
+
+    async def test_model_scan_runs_immediately_and_periodically_without_restarting_existing_instance(self):
+        self.assertEqual(self.supervisor._model_scan_interval, 30.0)
+        self.supervisor._model_scan_interval = 0.03
+        pending, discover = self.model_discovery()
+        pending.add("initial_model")
+        await self.start(discover)
+        await self.wait(lambda: self.supervisor._children.get("plugin-initial_model") is not None and
+                        self.supervisor._children["plugin-initial_model"].phase == "ready")
+        initial = self.supervisor._children["plugin-initial_model"]
+        pid = initial.process.pid
+        pending.add("later_model")
+        await self.wait(lambda: self.supervisor._children.get("plugin-later_model") is not None and
+                        self.supervisor._children["plugin-later_model"].phase == "ready")
+        self.assertEqual(initial.process.pid, pid)
+        self.assertEqual(len(initial.starts), 1)
+        await self.call("stop", kind="plugin", name="initial_model")
+        await asyncio.sleep(0.1)
+        self.assertIsNone(initial.process)
+        self.assertFalse(initial.desired_running)
+
+    async def test_explicit_model_scan_does_not_wait_for_period_and_preserves_project_stop(self):
+        self.supervisor._model_scan_interval = 3600
+        pending, discover = self.model_discovery()
+        await self.start(discover)
+        await asyncio.sleep(0.02)
+        pending.add("manual_model")
+        self.assertEqual(await self.call("plugin_scan"), {"instances": ["manual_model"], "errors": {}})
+        await self.wait(lambda: self.supervisor._children["plugin-manual_model"].phase == "ready")
+        pid = self.supervisor._children["plugin-manual_model"].process.pid
+        self.assertEqual((await self.call("plugin_scan"))["instances"], [])
+        self.assertEqual(self.supervisor._children["plugin-manual_model"].process.pid, pid)
+        await self.call("stop", kind="all")
+        pending.add("stopped_model")
+        await self.call("plugin_scan")
+        self.assertFalse(self.supervisor._children["plugin-stopped_model"].desired_running)
+        self.assertIsNone(self.supervisor._children["plugin-stopped_model"].process)
+        await self.call("start", kind="all")
+        self.assertEqual(self.supervisor._children["plugin-stopped_model"].phase, "ready")
+
+    async def test_control_role_discovers_models_without_starting_plugins(self):
+        self.role = "control"
+        pending, discover = self.model_discovery()
+        pending.add("control_model")
+        await self.start(discover)
+        await self.wait(lambda: "plugin-control_model" in self.supervisor._children)
+        child = self.supervisor._children["plugin-control_model"]
+        self.assertEqual(child.phase, "paused")
+        self.assertIsNone(child.process)
+        self.assertIn("control_model", self.supervisor.status()["enabled_instances"])
+
+    async def test_scan_diagnostics_are_visible_and_cleared_after_repair(self):
+        await self.start()
+        result = {"instances": [], "errors": {"bad": "包身份缺失"}}
+        discover = mock.Mock(return_value=result)
+        await self.supervisor.scan_models(discover)
+        self.assertEqual(self.supervisor.status()["model_scan_errors"], result["errors"])
+        self.assertEqual(self.supervisor.status()["phase"], "running")
+        discover.return_value = {"instances": [], "errors": {}}
+        await self.supervisor.scan_models(discover)
+        self.assertEqual(self.supervisor.status()["model_scan_errors"], {})
+
+    async def test_scan_recovers_published_intent_after_configuration_refresh_failure(self):
+        await self.start()
+        self.enabled.append("pending_model")
+        discover = mock.Mock(side_effect=[
+            {"instances": ["pending_model"], "errors": {}}, {"instances": [], "errors": {}}])
+        original = self.supervisor._target_resolver
+        self.supervisor._target_resolver = mock.Mock(side_effect=ValueError("暂时无法描述平台配置"))
+        with self.assertRaisesRegex(ValueError, "暂时无法"):
+            await self.supervisor.scan_models(discover)
+        self.assertNotIn("pending_model", self.supervisor._enabled_instances)
+        self.supervisor._target_resolver = original
+        await self.supervisor.scan_models(discover)
+        await self.wait(lambda: self.supervisor._children["plugin-pending_model"].phase == "ready")
+
+    async def test_shutdown_stops_children_before_waiting_for_running_model_scan(self):
+        entered, release = threading.Event(), threading.Event()
+        def discover(prefix, stopping):
+            entered.set()
+            release.wait(3)
+            return {"instances": [], "errors": {}}
+        try:
+            await self.start(discover)
+            await self.wait(entered.is_set)
+            self.supervisor.shutdown()
+            await self.wait(lambda: len([item for item in self.events() if item["event"] == "term"]) == 2)
+            self.assertFalse(self.task.done())
+        finally:
+            release.set()
+        await asyncio.wait_for(self.task, 2)
 
     async def test_default_discovery_starts_and_stops_real_instances_without_templates(self):
         root = self.prefix / "plugins/acoustic/conf"

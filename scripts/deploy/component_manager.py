@@ -1188,6 +1188,109 @@ def allocate_model_port(prefix):
     raise ValueError("没有可分配的模型本机监听端口")
 
 
+def check_model_identity(connection, description):
+    """在调用方的只读事务内复核包身份，版本仍由包提供。"""
+    if connection.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
+        raise ValueError(f"模型接入要求 Schema {CURRENT_SCHEMA_VERSION} 静态目录")
+    matches = connection.execute(
+        "SELECT plugin_id FROM plugin WHERE adapter='model' AND function_type=? AND external_name=?",
+        (description["function_type"], description["external_name"])).fetchall()
+    if matches != [(description["plugin_id"],)]:
+        raise ValueError("模型静态目录在包检查期间发生变化，或匹配不唯一")
+
+
+def configure_discovered_model(prefix, directory, manifest):
+    """校验原位模型包，发布首次配置及启用意图；已有配置保持原样。"""
+    from resource_control import memory_configuration, model_memory_limits, verify_process
+
+    name = directory.name
+    instance_name(name)
+    if name + ".yaml" in CONFIG_TEMPLATE_NAMES:
+        raise ValueError("模型目录名不能使用实例模板保留名")
+    config_path = safe_path(prefix, f"plugins/model/conf/{name}.yaml")
+    if config_path.exists() or config_path.is_symlink():
+        return False
+    if directory.is_symlink() or any(path.is_symlink() for path in directory.rglob("*")):
+        raise ValueError("自动发现的 Model 包不得含符号链接")
+    program = safe_path(prefix, manifest["plugin_executable"])
+    configuration = {"model_dir": directory.relative_to(prefix).as_posix(), "instance_name": name,
+                     **memory_configuration(model_memory_limits())}
+    # 原生描述不加载动态库；实际加载由拥有软预算准入和退出保障的正式实例完成。
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".discover-", dir=config_path.parent) as temporary:
+        candidate = Path(temporary) / "instance.yaml"
+        write_json(candidate, configuration)
+        command = [str(program), "--config=" + str(candidate)]
+        description = json.loads(subprocess.check_output(
+            command + ["--inspect"], cwd=prefix, timeout=10, text=True, stderr=subprocess.PIPE))
+        subprocess.check_output(command + ["--describe_config"], cwd=prefix, timeout=10,
+                                text=True, stderr=subprocess.PIPE)
+        verify_process(command, model_memory_limits(), load_state(prefix), cwd=prefix)
+        platform_endpoint = "127.0.0.1:8720"
+        if (prefix / "conf/platform.yaml").exists():
+            output = subprocess.check_output([str(prefix / "bin/dcp_platform"), "--describe_config",
+                "--config=" + str(prefix / "conf/platform.yaml")], cwd=prefix, timeout=10, text=True,
+                stderr=subprocess.PIPE)
+            platform_endpoint = json.loads(output)["rpc_endpoint"]
+        with lifecycle_lock(prefix):
+            current = manifests(prefix)
+            if current.get("model") != manifest:
+                raise ValueError("Model 组件在包检查期间发生变化，等待下次扫描")
+            if config_path.exists() or config_path.is_symlink():
+                return False
+            for component in set(current) | {"acoustic"}:
+                if component == "model":
+                    continue
+                root = current.get(component, {}).get("config_root", f"plugins/{component}/conf")
+                other = safe_path(prefix, root + "/" + name + ".yaml")
+                if other.exists() or other.is_symlink():
+                    raise ValueError("模型目录名与已有插件实例重名")
+            database = (prefix / "data/db/plugin.db").resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(database, uri=True, timeout=.1)) as connection:
+                connection.execute("BEGIN")
+                check_model_identity(connection, description)
+                port = allocate_model_port(prefix)
+                configuration.update(endpoint=f"127.0.0.1:{port}", platform_endpoint=platform_endpoint)
+                write_json(candidate, configuration)
+                original = load_state(prefix)
+                selected = {**original, "enabled_instances": sorted(set(original["enabled_instances"]) | {name})}
+                # 先保存意图；若进程在发布配置前退出，下次扫描仍能补齐配置。
+                save_state(prefix, selected)
+                try:
+                    candidate.replace(config_path)
+                except BaseException:
+                    save_state(prefix, original)
+                    raise
+    return True
+
+
+def discover_models(prefix, stopping):
+    """只发现 models/ 的非隐藏直接子目录；单包失败不阻断其他包或现有实例。"""
+    manifest = manifests(prefix).get("model", {})
+    result = {"instances": [], "errors": {}}
+    if "plugin_executable" not in manifest:
+        return result
+    directory = safe_path(prefix, "plugins/model/models")
+    if directory.is_symlink():
+        raise ValueError("Model 自动发现根目录不能是符号链接")
+    if not directory.exists():
+        return result
+    for package in sorted(directory.iterdir()):
+        if stopping():
+            break
+        if package.name.startswith(".") or (not package.is_dir() and not package.is_symlink()):
+            continue
+        try:
+            if configure_discovered_model(prefix, package, manifest):
+                result["instances"].append(package.name)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
+            diagnostic = str(error)
+            if getattr(error, "stderr", None):
+                diagnostic += "；" + str(error.stderr)[-2048:]
+            result["errors"][package.name] = diagnostic
+    return result
+
+
 def import_model(prefix, source, name, offline=False, *, resources=None):
     """匹配预置身份并原子导入模型；版本来自包，生成唯一实例 YAML，不改写包元数据和静态身份。"""
     instance_name(name)
@@ -1233,13 +1336,7 @@ def import_model(prefix, source, name, offline=False, *, resources=None):
             database = (prefix / "data/db/plugin.db").resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(database, uri=True, timeout=.1)) as connection:
                 connection.execute("BEGIN")
-                if connection.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
-                    raise ValueError(f"模型导入要求 Schema {CURRENT_SCHEMA_VERSION} 静态目录")
-                matches = connection.execute(
-                    "SELECT plugin_id FROM plugin WHERE adapter='model' AND function_type=? AND external_name=?",
-                    (description["function_type"], description["external_name"])).fetchall()
-                if matches != [(description["plugin_id"],)]:
-                    raise ValueError("模型静态目录在导入检查期间发生变化，或匹配不唯一")
+                check_model_identity(connection, description)
                 port = allocate_model_port(prefix)
                 platform_endpoint = "127.0.0.1:8720"
                 platform_config = safe_path(prefix, "conf/platform.yaml")

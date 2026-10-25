@@ -64,7 +64,7 @@ dcpctl plugin enable acoustic
 ~~~
 
 首次默认安装要求 root，创建并开机启用唯一 `dcp-watchdog.service`，安装完成立即启动。首次安装全部组件，
-默认 combined，生成并启用 acoustic。Model 宿主已安装时仍需导入实际模型，不启动空实例。
+默认 combined，生成并启用 acoustic。Model 宿主已安装时仍需放置实际模型包或显式导入，不启动空实例。
 root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
 `--command-dir <目录>` 可指定入口目录。已有其他程序或指向其他安装根的入口会触发冲突错误，升级沿用已有入口。
 `dcpctl` 解析自身软链接以定位安装根；入口目录位于 PATH 时可直接运行命令。
@@ -100,6 +100,23 @@ Model 组合身份来自目录中的 `function_type + id`，保留 `propogation`
 python3 scripts/generate_plugin_catalog.py
 python3 scripts/generate_plugin_catalog.py --check
 ~~~
+
+看门狗在现有启用实例完成启动后立即扫描一次 `plugins/model/models/`，之后每轮结束等待 **30 秒**再扫描。
+周期是 `scripts/deploy/watchdog.py` 中的 `kModelScanInterval` 固定策略，不属于实例 YAML 配置。
+`dcpctl plugin scan` 可以立即执行同一轮扫描；`--format=json` 返回 `instances`（新发现并启用的实例名）
+和 `errors`（逐包失败原因）。命令完成表示配置和启用意图已发布，实际加载及登记仍由看门狗异步监督；
+可通过 `dcpctl status plugins` 确认就绪状态，状态同时保留最近一次扫描错误。
+
+自动发现仅处理非隐藏的直接子目录，每个目录须是完整的 `model_info.json + lib/` 包，目录名作为实例名。
+先通过正式宿主匹配静态身份、检查容量与动态库 ABI，再生成同名实例 YAML、分配独立端口并持久启用；
+不复制或改写原包、不写静态身份库，使用 Model 默认额度。缺失或歧义身份、坏包、非法实例名、符号链接及
+跨组件重名按包报错，其他包继续扫描；修复后可等待下次周期或立即执行 `plugin scan`。
+建议先复制到隐藏暂存目录，完整后原子改名为正式目录，避免扫描到复制中的包。
+
+已有实例 YAML 的配置、端口及启用/禁用意图均保留，重复扫描不重新加载、不重置失败重试额度。
+显式 `plugin import` 仍不自动启用。删除或替换已配置的包不会自动卸载或热替换运行中的动态库；
+应先用既有停机命令完成维护。项目停止时只发现和保存意图，control 角色只配置实例；
+恢复项目或切换到执行角色后才按启用意图启动，Platform 自身不扫描或加载算法。
 
 导入名即实例名，同一模型可用不同名称重复导入：
 
@@ -198,6 +215,7 @@ remaining_start_budget、budget_exhausted 为 null。真实快照中的 stopped�
 | `plugin enable/disable <实例>` | `实例 <实例名> 已启用/已禁用。`，不等同于运行成功 |
 | `plugin install <组件>` | `组件 <组件名> 安装完成。` |
 | `plugin uninstall <组件>` | `组件 <组件名> 卸载完成；配置和用户数据已保留。` |
+| `plugin scan` | `模型扫描完成，新发现并启用 N 个实例。`，附等待加载注册的实例及逐包错误 |
 | `plugin import <模型目录名>` | `模型 <模型目录名> 导入完成。` |
 | `plugin verify <实例>` | `实例 <实例名> 校验通过。` |
 | `uninstall` | 卸载结果、安装目录、所属入口已清理，以及实际保留的顶层目录/文件 |

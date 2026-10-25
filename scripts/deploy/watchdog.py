@@ -30,6 +30,7 @@ kShutdownTimeout = 60.0
 kRetryDelay = 3.0
 kStartWindow = 300.0
 kMaxStarts = 3
+kModelScanInterval = 30.0
 
 
 class WatchdogError(ValueError):
@@ -171,6 +172,8 @@ class Watchdog:
         self._retry_delay = kRetryDelay
         self._start_window = kStartWindow
         self._max_starts = kMaxStarts
+        self._model_scan_interval = kModelScanInterval
+        self._model_scan_errors = {}
         self._projection_path = None
         self._projection_read = None
         self._projection_read_key = None
@@ -195,7 +198,9 @@ class Watchdog:
                 "resources": resources,
             })
         return {"phase": self._phase, "role": self._role, "desired_running": self._project_desired,
-                "enabled_instances": sorted(self._enabled_instances), "children": children, "error": self._error}
+                "enabled_instances": sorted(self._enabled_instances), "children": children, "error": self._error,
+                "model_scan_interval_seconds": self._model_scan_interval,
+                "model_scan_errors": dict(self._model_scan_errors)}
 
     def _update_phase(self):
         if self._initializing or self._closing.is_set():
@@ -217,19 +222,21 @@ class Watchdog:
         enabled = state.get("enabled_instances", []) if isinstance(state, dict) else state.enabled_instances
         if not isinstance(enabled, (list, tuple, set)) or not all(isinstance(name, str) for name in enabled):
             raise WatchdogError("安装状态 enabled_instances 必须是实例名列表", "invalid_configuration")
-        self._enabled_instances = set(enabled)
         available = state.get("available_instances") if isinstance(state, dict) else None
         if available is not None and (not isinstance(available, (list, tuple, set)) or
                                       not all(isinstance(name, str) for name in available)):
             raise WatchdogError("安装状态 available_instances 必须是实例名列表", "invalid_configuration")
+        platform_target = await to_thread(self._target_resolver, self.prefix, "platform", None)
+        description = platform_target.description
+        role = description.get("role", description.get("platform_role", "combined"))
+        if role not in {"combined", "control", "execution"}:
+            raise WatchdogError("Platform 角色非法", "invalid_configuration")
+        # 配置描述可能失败；完整快照可用后才更新运行意图，避免漏掉待启动的新实例。
+        self._role = role
+        self._enabled_instances = set(enabled)
         self._available_instances = None if available is None else set(available)
         for name in enabled:
             self._child("plugin", name)
-        platform_target = await to_thread(self._target_resolver, self.prefix, "platform", None)
-        description = platform_target.description
-        self._role = description.get("role", description.get("platform_role", "combined"))
-        if self._role not in {"combined", "control", "execution"}:
-            raise WatchdogError("Platform 角色非法", "invalid_configuration")
 
     def _child(self, kind, name=None):
         if kind == "platform":
@@ -249,7 +256,7 @@ class Watchdog:
             if record is not None and record.is_same_process():
                 raise WatchdogError("发现前一代仍存活的进程，拒绝重复启动：" + path.stem, "old_process_running")
 
-    async def serve(self):
+    async def serve(self, discover=None):
         self.prefix.mkdir(parents=True, exist_ok=True)
         run = self.prefix / "run"
         if run.is_symlink():
@@ -257,6 +264,7 @@ class Watchdog:
         run.mkdir(mode=0o700, exist_ok=True)
         with singleton(self.prefix):
             self._check_old_records()
+            scanning = None
             try:
                 self._initial_deadline = time.monotonic() + self._initial_timeout
                 await self._open_server()
@@ -268,15 +276,26 @@ class Watchdog:
                 notify_systemd("READY=1\nSTATUS=DCP 项目已就绪")
                 print("DCP 看门狗及启用的子进程已就绪", flush=True)
                 reconcile = asyncio.create_task(self._reconcile())
+                scanning = asyncio.create_task(self._scan_models(discover)) if discover is not None else None
                 closing = asyncio.create_task(self._closing.wait())
                 try:
-                    done, _ = await asyncio.wait({reconcile, closing}, return_when=asyncio.FIRST_COMPLETED)
+                    tasks = {reconcile, closing}
+                    if scanning is not None:
+                        tasks.add(scanning)
+                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    if scanning in done:
+                        await scanning
+                        if not self._closing.is_set():
+                            raise WatchdogError("模型发现循环意外结束", "supervision_failed")
                     if reconcile in done:
                         await reconcile
                         if not self._closing.is_set():
                             raise WatchdogError("子进程监督循环意外结束", "supervision_failed")
                 finally:
+                    self._closing.set()
                     reconcile.cancel()
+                    if scanning is not None:
+                        scanning.cancel()
                     closing.cancel()
                     await asyncio.gather(reconcile, closing, return_exceptions=True)
             except BaseException as error:
@@ -308,6 +327,8 @@ class Watchdog:
                         # 停止不等待长命令才发送 TERM；daemon 退出前仍须等已接纳的文件事务完成。
                         async with self._operation_lock:
                             pass
+                        if scanning is not None:
+                            await asyncio.gather(scanning, return_exceptions=True)
                         if self._server is not None:
                             await self._server.wait_closed()
                         await self._clean_record(self.prefix / "run/watchdog.pid", self._daemon_record)
@@ -426,7 +447,7 @@ class Watchdog:
         async with self._operation_lock:
             if self._closing.is_set():
                 raise WatchdogError("看门狗正在停止", "busy")
-            if operation in {"plugin_import", "plugin_verify", "role_show", "plugin_list"}:
+            if operation in {"plugin_import", "plugin_verify", "plugin_scan", "role_show", "plugin_list"}:
                 if self._operation_handler is None:
                     raise WatchdogError("看门狗不支持此运维操作", "invalid_argument")
                 return await self._finish_maintenance(self._operation_handler(self, operation, arguments))
@@ -865,6 +886,49 @@ class Watchdog:
                 if child.resource_group is not None:
                     await to_thread(child.resource_group.kill)
             await self._wait_remaining()
+
+    def _record_model_scan_errors(self, errors):
+        for name, message in errors.items():
+            if self._model_scan_errors.get(name) != message:
+                print("模型自动发现失败 " + name + "：" + message, file=sys.stderr, flush=True)
+        self._model_scan_errors = dict(errors)
+
+    async def scan_models(self, discover):
+        """调用方持命令锁；检查包期间不占监督锁，只有新实例改变当前运行意图。"""
+        result = await to_thread(discover, self.prefix, self._closing.is_set)
+        self._record_model_scan_errors(result["errors"])
+        if not self._closing.is_set():
+            async with self._supervision_lock:
+                previous = set(self._enabled_instances)
+                await self.refresh_state()
+                # 上轮发布后若配置描述失败，本轮也要接管已保存但尚未接纳的启用意图。
+                discovered = set(result["instances"]) | (self._enabled_instances - previous)
+                for name in discovered:
+                    if name not in self._enabled_instances or not self._project_desired:
+                        continue
+                    child = self._child("plugin", name)
+                    child.desired_running = True
+                    if self._role == "control":
+                        child.phase = "paused"
+                self._changed.set()
+        return result
+
+    async def _scan_models(self, discover):
+        """启动后立即扫描，随后每轮结束等待固定周期；退出时不再接纳新包。"""
+        while not self._closing.is_set():
+            try:
+                async with self._operation_lock:
+                    if self._closing.is_set():
+                        break
+                    await self._finish_maintenance(self.scan_models(discover))
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                self._record_model_scan_errors({"扫描": str(error)})
+            try:
+                await asyncio.wait_for(self._closing.wait(), timeout=self._model_scan_interval)
+            except asyncio.TimeoutError:
+                pass
 
     async def _reconcile(self):
         while not self._closing.is_set():

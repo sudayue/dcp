@@ -22,7 +22,7 @@ from typing import Optional
 
 from python_compat import to_thread, unlink_if_exists
 
-from component_manager import import_model, install_component, uninstall, uninstall_bundle
+from component_manager import discover_models, import_model, install_component, uninstall, uninstall_bundle
 from deployment_state import (
     CONFIG_TEMPLATE_NAMES, ProcessRecord, ProcessTarget, alive_record, instance_name, lifecycle_lock, load_state,
     manifests, safe_path, save_state, runtime_snapshot,
@@ -442,6 +442,8 @@ def _write_enabled(prefix, name, enabled):
 async def handle_operation(supervisor, operation, arguments):
     """在看门狗变更串行边界内编排；文件锁只覆盖静态事务，不覆盖进程等待。"""
     prefix = supervisor.prefix
+    if operation == "plugin_scan":
+        return await supervisor.scan_models(discover_models)
     if operation == "role_show":
         return await to_thread(platform_description, prefix)
     if operation == "plugin_list":
@@ -502,6 +504,8 @@ def offline_operation(prefix, operation, arguments):
         return platform_description(prefix)
     if operation == "plugin_list":
         return plugin_list(prefix)
+    if operation == "plugin_scan":
+        raise WatchdogError("请先启动看门狗，再扫描并加载模型", "unavailable")
     if operation == "plugin_import":
         if not arguments.get("source"):
             raise ValueError("Model 导入必须指定 --source")
@@ -609,7 +613,7 @@ async def run_watchdog(prefix, resources):
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, supervisor.shutdown)
-    await supervisor.serve()
+    await supervisor.serve(discover_models)
 
 
 def add_output_arguments(parser, detailed=False):
@@ -780,6 +784,8 @@ def result_errors(result, rows, details):
     runtime = result.get("watchdog", result)
     if runtime.get("error"):
         lines.append("错误：" + cell_text(runtime["error"]))
+    for name, message in runtime.get("model_scan_errors", {}).items():
+        lines.append("模型发现 " + cell_text(name) + "：" + cell_text(message))
     error_rows = rows
     if not error_rows:
         error_rows = [InstanceDisplayRow.from_attributes(item) for item in runtime.get("children", [])]
@@ -1033,6 +1039,12 @@ def render_result(arguments, result, display, instances):
             lines.append("保留内容：" + cell_text("、".join(result.get("preserved", []))))
     elif action == "role":
         lines = ["当前角色：" + cell_text(result.get("role", result.get("platform_role", "未知"))) + "。"]
+    elif (action, operation) == ("plugin", "scan"):
+        lines = [f"模型扫描完成，新发现并启用 {len(result['instances'])} 个实例。"]
+        if result["instances"]:
+            lines.append("等待加载注册：" + "、".join(map(cell_text, result["instances"])))
+        for name, message in result["errors"].items():
+            lines.append("模型发现 " + cell_text(name) + "：" + cell_text(message))
     elif action == "plugin":
         name = cell_text(arguments.name)
         messages = {"enable": f"实例 {name} 已启用。", "disable": f"实例 {name} 已禁用。",
@@ -1116,7 +1128,7 @@ def main():
             command.add_argument("--runtime-db", type=Path)
         add_output_arguments(command, detailed=action == "status")
     command = commands.add_parser("plugin")
-    command.add_argument("operation", choices=("verify", "import", "install", "uninstall", "enable", "disable", "list"))
+    command.add_argument("operation", choices=("verify", "import", "install", "uninstall", "enable", "disable", "list", "scan"))
     command.add_argument("name", nargs="?")
     command.add_argument("--source", type=Path)
     model_defaults = model_memory_limits()
@@ -1161,7 +1173,9 @@ def main():
         parser.error("--verbose 只适用于 status、watchdog status、plugin list、role show")
     if args.action == "watchdog" and args.operation == "run" and args.format is not None:
         parser.error("watchdog run 使用守护进程日志，不接受 --format")
-    if args.action == "plugin" and args.operation != "list" and not args.name:
+    if args.action == "plugin" and args.operation == "scan" and args.name:
+        parser.error("plugin scan 扫描整个模型目录，不接受实例名")
+    if args.action == "plugin" and args.operation not in {"list", "scan"} and not args.name:
         parser.error("插件操作必须指定组件或实例名")
     if args.action == "plugin" and args.operation != "import" and any(getattr(args, key) is not None for key in
             ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes")):

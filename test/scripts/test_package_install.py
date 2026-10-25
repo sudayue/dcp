@@ -935,6 +935,160 @@ class ModelImportContractTest(unittest.TestCase):
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
 
 
+class ModelDiscoveryContractTest(unittest.TestCase):
+    package = ComponentContractTest.package
+
+    def setUp(self):
+        ModelImportContractTest.setUp(self)
+        self.models = self.prefix / "plugins/model/models"
+        self.models.mkdir(parents=True, exist_ok=True)
+
+    configuration = ModelImportContractTest.configuration
+    describe = ModelImportContractTest.describe
+    inspect = ModelImportContractTest.inspect
+
+    def add_model(self, name):
+        destination = self.models / name
+        shutil.copytree(self.source, destination)
+        return destination
+
+    def scan(self):
+        return manager.discover_models(self.prefix, lambda: False)
+
+    def test_discovers_original_package_once_and_preserves_disabled_configuration(self):
+        package = self.add_model("ocean")
+        metadata = (package / "model_info.json").read_bytes()
+        database = self.database.read_bytes()
+        with self.inspect():
+            self.assertEqual(self.scan(), {"instances": ["ocean"], "errors": {}})
+        self.assertEqual(self.configuration("ocean")["model_dir"], "plugins/model/models/ocean")
+        self.assertEqual(self.configuration("ocean")["memory_max_mib"], 2048)
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["ocean"])
+        self.verifier.assert_called_once()
+        configuration = self.prefix / "plugins/model/conf/ocean.yaml"
+        original = configuration.read_bytes()
+        state = manager.load_state(self.prefix)
+        state["enabled_instances"] = []
+        manager.save_state(self.prefix, state)
+        with self.inspect() as native:
+            self.assertEqual(self.scan(), {"instances": [], "errors": {}})
+        native.assert_not_called()
+        self.assertEqual(configuration.read_bytes(), original)
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], [])
+        self.assertEqual((package / "model_info.json").read_bytes(), metadata)
+        self.assertEqual(self.database.read_bytes(), database)
+
+    def test_bad_package_does_not_prevent_other_packages_and_can_be_repaired(self):
+        self.add_model("bad")
+        self.add_model("good")
+        def describe(command, **kwargs):
+            config = Path(next(value.split("=", 1)[1] for value in command if value.startswith("--config=")))
+            if json.loads(config.read_text())["instance_name"] == "bad":
+                raise subprocess.CalledProcessError(1, command, stderr="模型身份缺失")
+            return self.describe(command, **kwargs)
+        with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
+            result = self.scan()
+        self.assertEqual(result["instances"], ["good"])
+        self.assertIn("模型身份缺失", result["errors"]["bad"])
+        self.assertFalse((self.prefix / "plugins/model/conf/bad.yaml").exists())
+        with self.inspect():
+            self.assertEqual(self.scan(), {"instances": ["bad"], "errors": {}})
+        self.assertNotEqual(self.configuration("bad")["endpoint"], self.configuration("good")["endpoint"])
+
+    def test_failed_abi_verification_does_not_publish_or_enable(self):
+        self.add_model("broken")
+        self.verifier.side_effect = ValueError("算法导出符号缺失")
+        with self.inspect():
+            result = self.scan()
+        self.assertIn("导出符号缺失", result["errors"]["broken"])
+        self.assertFalse((self.prefix / "plugins/model/conf/broken.yaml").exists())
+        self.assertNotIn("broken", manager.load_state(self.prefix)["enabled_instances"])
+        self.assertEqual(list((self.prefix / "plugins/model/conf").glob(".discover-*")), [])
+
+    def test_hidden_staging_directories_and_nested_packages_are_not_loaded(self):
+        self.add_model(".pending")
+        parent = self.models / "container"
+        parent.mkdir()
+        shutil.copytree(self.source, parent / "nested")
+        with mock.patch.object(manager.subprocess, "check_output", side_effect=
+                               subprocess.CalledProcessError(1, "inspect", stderr="包不完整")) as native:
+            result = self.scan()
+        self.assertEqual(result["instances"], [])
+        self.assertEqual(set(result["errors"]), {"container"})
+        self.assertEqual(native.call_count, 1)
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], [])
+
+    def test_component_removal_and_stop_request_do_not_create_configuration(self):
+        self.add_model("ocean")
+        with self.inspect() as native:
+            self.assertEqual(manager.discover_models(self.prefix, lambda: True)["instances"], [])
+            (self.prefix / "manifests/model.json").unlink()
+            self.assertEqual(self.scan(), {"instances": [], "errors": {}})
+        native.assert_not_called()
+
+    def test_name_collision_and_links_are_rejected_without_overwriting(self):
+        self.add_model("acoustic")
+        existing = self.prefix / "plugins/acoustic/conf/acoustic.yaml"
+        existing.parent.mkdir(parents=True)
+        existing.write_text("现有配置")
+        self.add_model("example")
+        (self.models / "linked").symlink_to(self.source, target_is_directory=True)
+        with self.inspect():
+            result = self.scan()
+        self.assertEqual(result["instances"], [])
+        self.assertEqual(set(result["errors"]), {"acoustic", "example", "linked"})
+        self.assertEqual(existing.read_text(), "现有配置")
+
+    def test_configuration_publish_failure_restores_intent_and_keeps_package(self):
+        self.add_model("failed")
+        state = manager.load_state(self.prefix)
+        state["enabled_instances"] = ["kept"]
+        manager.save_state(self.prefix, state)
+        original = Path.replace
+        def replace(path, target):
+            if Path(target) == self.prefix / "plugins/model/conf/failed.yaml":
+                raise OSError("注入配置发布失败")
+            return original(path, target)
+        with self.inspect(), mock.patch.object(Path, "replace", new=replace):
+            result = self.scan()
+        self.assertIn("配置发布失败", result["errors"]["failed"])
+        self.assertEqual(manager.load_state(self.prefix), state)
+        self.assertTrue((self.models / "failed/model_info.json").is_file())
+        self.assertFalse((self.prefix / "plugins/model/conf/failed.yaml").exists())
+
+    def test_failed_state_write_does_not_publish_configuration(self):
+        self.add_model("failed")
+        original = manager.load_state(self.prefix)
+        with self.inspect(), mock.patch.object(manager, "save_state", side_effect=OSError("状态写入失败")):
+            result = self.scan()
+        self.assertIn("状态写入失败", result["errors"]["failed"])
+        self.assertEqual(manager.load_state(self.prefix), original)
+        self.assertFalse((self.prefix / "plugins/model/conf/failed.yaml").exists())
+
+    def test_identity_is_rechecked_after_verification(self):
+        self.add_model("raced")
+        def verify(*args, **kwargs):
+            with sqlite3.connect(self.database) as connection:
+                connection.execute("UPDATE plugin SET external_name='changed' WHERE plugin_id='model.propogation.1'")
+        self.verifier.side_effect = verify
+        with self.inspect():
+            result = self.scan()
+        self.assertIn("静态目录", result["errors"]["raced"])
+        self.assertEqual(result["instances"], [])
+        self.assertFalse((self.prefix / "plugins/model/conf/raced.yaml").exists())
+
+    def test_concurrently_created_configuration_is_preserved(self):
+        self.add_model("raced")
+        path = self.prefix / "plugins/model/conf/raced.yaml"
+        def verify(*args, **kwargs):
+            path.write_text("用户在检查期间创建的配置")
+        self.verifier.side_effect = verify
+        with self.inspect():
+            self.assertEqual(self.scan(), {"instances": [], "errors": {}})
+        self.assertEqual(path.read_text(), "用户在检查期间创建的配置")
+        self.assertNotIn("raced", manager.load_state(self.prefix)["enabled_instances"])
+
+
 class FullBundleContractTest(unittest.TestCase):
     package = ComponentContractTest.package
 
