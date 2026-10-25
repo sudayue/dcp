@@ -45,6 +45,7 @@ install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/install.sh" DESTINATION .
 install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/plugin_registry.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/deployment_state.py"
+    "${PROJECT_SOURCE_DIR}/scripts/deploy/python_compat.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/watchdog.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/console_log.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/process_control.py"

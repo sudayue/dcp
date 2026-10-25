@@ -17,12 +17,14 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from typing import List, Optional
 
 from deployment_state import (
     COMPONENTS, CONFIG_TEMPLATE_NAMES, STATE_FILE, alive_record, instance_name, lifecycle_lock, load_state,
     manifests, safe_path, save_state, write_json,
 )
 from plugin_registry import CURRENT_SCHEMA_VERSION, RegistryError, import_catalog, register_identity, validate_registry
+from python_compat import is_relative_to, unlink_if_exists
 from watchdog import singleton
 
 PROTECTED = {"conf", "db", "data", "result", "models", "log", "logs", "run"}
@@ -36,7 +38,7 @@ class PlannedFile:
     origin: Path
     destination: Path
     manifest_entry: dict
-    rendered_content: bytes | None
+    rendered_content: Optional[bytes]
 
 
 @dataclass(frozen=True)
@@ -46,11 +48,11 @@ class InstallationPlan:
     packages: list
     old_files: dict
     other_owners: dict
-    files: list[PlannedFile]
+    files: List[PlannedFile]
     installed_files: dict
     database: Path
-    command_entry: Path | None
-    previous_command_entry: Path | None
+    command_entry: Optional[Path]
+    previous_command_entry: Optional[Path]
     generated_files: dict
 
 
@@ -60,11 +62,11 @@ class UninstallationPlan:
 
     state: dict
     mounts: set
-    deletions: list[Path]
+    deletions: List[Path]
     assets: dict
     modified: set
-    command_entry: Path | None
-    unit: Path | None
+    command_entry: Optional[Path]
+    unit: Optional[Path]
 
 
 def is_preserved_path(name):
@@ -84,7 +86,7 @@ def hash_file(path):
 
 def matches(path, entry):
     if "link" in entry:
-        return path.is_symlink() and path.readlink().as_posix() == entry["link"]
+        return path.is_symlink() and Path(os.readlink(path)).as_posix() == entry["link"]
     return path.is_file() and not path.is_symlink() and hash_file(path) == entry["sha256"]
 
 
@@ -168,7 +170,7 @@ def _validate_files(source, files):
         if "link" in entry:
             link = entry["link"]
             if (not isinstance(link, str) or not link or PurePosixPath(link).is_absolute()
-                    or not path.is_symlink() or not (path.parent / link).resolve().is_relative_to(source.resolve())):
+                    or not path.is_symlink() or not is_relative_to((path.parent / link).resolve(), source.resolve())):
                 raise ValueError(f"包内链接超出组件目录：{name}")
         else:
             if not isinstance(entry.get("mode"), int) or entry["mode"] & ~0o777:
@@ -320,7 +322,12 @@ class ComponentInstallation:
                 if name.startswith("systemd/") and name.endswith(".service"):
                     if any(character in str(self._prefix) for character in ("\n", "\r", '"', "%")):
                         raise ValueError("systemd 安装前缀含不可展开的特殊字符")
-                    rendered = (source / name).read_text().replace("@PREFIX@", str(self._prefix)).encode()
+                    python = sys.executable
+                    if not Path(python).is_absolute() or any(
+                            character in python for character in ("\n", "\r", '"', "%", "\\")):
+                        raise ValueError("Python 解释器路径无法写入 systemd 服务配置")
+                    rendered = ((source / name).read_text().replace("@PREFIX@", str(self._prefix))
+                                .replace("@PYTHON@", python).encode())
                     entry["sha256"] = hashlib.sha256(rendered).hexdigest()
                 destination = safe_path(self._prefix, name)
                 is_config = name.startswith("conf/") or (
@@ -433,7 +440,7 @@ class ComponentInstallation:
                 staging = Path(temporary) / destination.name
                 self._pending.add(staging)
                 if origin.is_symlink():
-                    staging.symlink_to(origin.readlink())
+                    staging.symlink_to(os.readlink(origin))
                 elif rendered is not None:
                     with staging.open("xb") as stream:
                         stream.write(rendered)
@@ -507,12 +514,12 @@ class ComponentInstallation:
                 failures.append(error)
         for staging in self._pending:
             try:
-                staging.unlink(missing_ok=True)
+                unlink_if_exists(staging)
             except OSError as error:
                 failures.append(error)
         if self._created_database:
             try:
-                self._database.unlink(missing_ok=True)
+                unlink_if_exists(self._database)
             except OSError as error:
                 failures.append(error)
         if failures:
@@ -675,7 +682,7 @@ class BundleUninstallation:
                 mounts.add(Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value)))
         if prefix.is_mount() or prefix in mounts:
             raise ValueError("拒绝卸载挂载点本身，请先卸载挂载后处理安装内容")
-        if self._purge and any(path.is_relative_to(prefix) for path in mounts):
+        if self._purge and any(is_relative_to(path, prefix) for path in mounts):
             raise ValueError("安装根内包含挂载点，拒绝清除挂载内容；请先卸载挂载")
         state_path = safe_path(prefix, STATE_FILE)
         state = load_state(prefix)
@@ -712,7 +719,7 @@ class BundleUninstallation:
                     modified.add(name)
                 continue
             if any(mount == path or mount in path.parents for mount in mounts
-                   if mount.is_relative_to(prefix)):
+                   if is_relative_to(mount, prefix)):
                 raise ValueError(f"待删除的运行资产不能经过挂载点：{name}")
             deletions.append(path)
         deletions.extend(prefix / "manifests" / f"{name}.json" for name in installed)
@@ -750,7 +757,7 @@ class BundleUninstallation:
         if "link" in entry:
             link = entry["link"]
             if (not isinstance(link, str) or not link or PurePosixPath(link).is_absolute()
-                    or not (path.parent / link).resolve().is_relative_to(self._prefix)):
+                    or not is_relative_to((path.parent / link).resolve(), self._prefix)):
                 raise ValueError(f"已安装资产链接超出安装根：{name}")
         elif (not isinstance(entry.get("sha256"), str)
               or re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]) is None
@@ -928,7 +935,7 @@ def _start_installed_watchdog(prefix, service_manager):
             pending.chmod(0o644)
             pending.replace(unit)
         finally:
-            pending.unlink(missing_ok=True)
+            unlink_if_exists(pending)
         subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20, stdout=sys.stderr)
         subprocess.run(["systemctl", "enable", "--now", "dcp-watchdog.service"], check=True, timeout=160, stdout=sys.stderr)
     else:

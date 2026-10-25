@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -107,7 +108,8 @@ def prepare_component(component, build, stage, metadata):
         if path.is_file() and not path.is_symlink():
             inspect_elf(path, metadata["arch"])
         if path.is_symlink():
-            manifest["files"].append({"path": path.relative_to(stage).as_posix(), "link": path.readlink().as_posix()})
+            manifest["files"].append({"path": path.relative_to(stage).as_posix(),
+                                      "link": Path(os.readlink(path)).as_posix()})
         elif path.is_file():
             manifest["files"].append({"path": path.relative_to(stage).as_posix(), "sha256": digest(path),
                                       "mode": path.stat().st_mode & 0o777})

@@ -18,6 +18,9 @@ import sys
 import tempfile
 import time
 import unicodedata
+from typing import Optional
+
+from python_compat import to_thread, unlink_if_exists
 
 from component_manager import import_model, install_component, uninstall, uninstall_bundle
 from deployment_state import (
@@ -320,7 +323,7 @@ class ConfigurationChange:
             temporary.replace(path)
         finally:
             if temporary is not None:
-                temporary.unlink(missing_ok=True)
+                unlink_if_exists(temporary)
 
     def apply(self):
         if any(path.is_symlink() or path.read_bytes() != original.content
@@ -440,11 +443,11 @@ async def handle_operation(supervisor, operation, arguments):
     """在看门狗变更串行边界内编排；文件锁只覆盖静态事务，不覆盖进程等待。"""
     prefix = supervisor.prefix
     if operation == "role_show":
-        return await asyncio.to_thread(platform_description, prefix)
+        return await to_thread(platform_description, prefix)
     if operation == "plugin_list":
-        return await asyncio.to_thread(plugin_list, prefix, supervisor.status())
+        return await to_thread(plugin_list, prefix, supervisor.status())
     if operation == "role_set":
-        change = await asyncio.to_thread(prepare_role_change, prefix, arguments)
+        change = await to_thread(prepare_role_change, prefix, arguments)
         if all(content == change.original[path].content for path, content in change.replacements.items()):
             return supervisor.status()
         return await supervisor.change_role(change.apply, change.rollback)
@@ -452,7 +455,7 @@ async def handle_operation(supervisor, operation, arguments):
         name = arguments.get("name")
         instance_name(name)
         if operation == "plugin_enable":
-            await asyncio.to_thread(plugin_config, prefix, name)
+            await to_thread(plugin_config, prefix, name)
         elif name not in configured_instances(prefix, include_removed=True):
             raise ValueError("实例配置缺失，不能修改启用意图")
         enabled = operation == "plugin_enable"
@@ -488,7 +491,7 @@ async def handle_operation(supervisor, operation, arguments):
             else:
                 selected = target(prefix, "plugin", arguments.get("name"))
                 verify_process(selected.command, selected.description, load_state(prefix), cwd=prefix)
-        await asyncio.to_thread(execute)
+        await to_thread(execute)
         return {"completed": True}
     raise WatchdogError("看门狗不支持此运维操作：" + operation, "invalid_argument")
 
@@ -671,7 +674,7 @@ class InstanceDisplayRow:
     """人类视图的来源事实；attributes 保留原有稀疏字段，不补造未知属性。"""
 
     instance_name: str
-    kind: str | None
+    kind: Optional[str]
     attributes: dict
 
     @classmethod
@@ -894,7 +897,7 @@ def render_projection(projection, role, endpoint, *, verbose=False):
     state_labels = {"available": "可用", "stale": "快照陈旧", "historical": "历史格式", "missing": "缺失"}
     state_text = state_labels.get(state, state)
     if state.startswith("unavailable:"):
-        state_text = "不可用：" + state.removeprefix("unavailable:").strip()
+        state_text = "不可用：" + state[len("unavailable:"):].strip()
     ready = meta.get("ready")
     ready_text = yes_no(ready == 1 if ready is not None else None)
     lines = []
@@ -1075,7 +1078,8 @@ def command_error(arguments, error):
                     next(remaining, None)
                 elif not word.startswith("--prefix="):
                     command.append(word)
-            lines.append("请执行：" + shlex.join(["sudo", str(arguments.prefix / "bin/dcpctl"), *command]))
+            invocation = ["sudo", str(arguments.prefix / "bin/dcpctl"), *command]
+            lines.append("请执行：" + " ".join(shlex.quote(value) for value in invocation))
         else:
             lines.append("请检查该安装目录及管理通道的访问权限。")
         return "\n".join(lines)

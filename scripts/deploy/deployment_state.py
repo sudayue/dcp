@@ -11,6 +11,9 @@ import tempfile
 import sqlite3
 import time
 from contextlib import closing
+from typing import List
+
+from python_compat import is_relative_to, unlink_if_exists
 
 STATE_FILE = ".dcp-installation.json"
 COMPONENTS = {"platform", "acoustic", "model"}
@@ -95,7 +98,7 @@ class ProcessTarget:
     """原生程序描述确定的启动目标；命令、配置和 PID 记录属于同一实例。"""
 
     program: Path
-    command: list[str]
+    command: List[str]
     record_path: Path
     config_path: Path
     description: dict
@@ -164,7 +167,7 @@ def safe_path(root, name):
         raise ValueError(f"清单路径非法：{name}")
     result = root / name
     # 检查父目录，避免写入或删除通过已有目录链接逃离前缀。
-    if not result.parent.resolve().is_relative_to(root.resolve()):
+    if not is_relative_to(result.parent.resolve(), root.resolve()):
         raise ValueError(f"路径超出安装前缀：{name}")
     return result
 
@@ -204,7 +207,7 @@ def write_json(path, value):
         temporary.replace(path)
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            unlink_if_exists(temporary)
 
 
 def instance_name(name):

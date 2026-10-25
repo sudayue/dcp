@@ -16,10 +16,12 @@ import stat
 import struct
 import sys
 import time
+from typing import Tuple
 
 from deployment_state import ProcessRecord, lifecycle_lock, process_stat, write_json, runtime_snapshot
 from resource_control import validate_memory_limits
 from console_log import ConsoleLog
+from python_compat import to_thread, unlink_if_exists
 
 kRequestLimit = 64 * 1024
 kPhaseTimeout = 60.0
@@ -129,9 +131,9 @@ class _MaintenanceSnapshot:
     """监督器内部的原运行意图；维护调用方不能改写恢复依据。"""
 
     project_running: bool
-    desired_instances: tuple[str, ...]
+    desired_instances: Tuple[str, ...]
     platform_paused: bool
-    paused_instances: tuple[str, ...]
+    paused_instances: Tuple[str, ...]
 
 
 class Watchdog:
@@ -208,7 +210,7 @@ class Watchdog:
             self._error = ""
 
     async def refresh_state(self):
-        state = await asyncio.to_thread(self._state_reader, self.prefix)
+        state = await to_thread(self._state_reader, self.prefix)
         enabled = state.get("enabled_instances", []) if isinstance(state, dict) else state.enabled_instances
         if not isinstance(enabled, (list, tuple, set)) or not all(isinstance(name, str) for name in enabled):
             raise WatchdogError("安装状态 enabled_instances 必须是实例名列表", "invalid_configuration")
@@ -220,7 +222,7 @@ class Watchdog:
         self._available_instances = None if available is None else set(available)
         for name in enabled:
             self._child("plugin", name)
-        platform_target = await asyncio.to_thread(self._target_resolver, self.prefix, "platform", None)
+        platform_target = await to_thread(self._target_resolver, self.prefix, "platform", None)
         description = platform_target.description
         self._role = description.get("role", description.get("platform_role", "combined"))
         if self._role not in {"combined", "control", "execution"}:
@@ -361,7 +363,7 @@ class Watchdog:
             return
         def remove():
             if ProcessRecord.read(path) == record:
-                path.unlink(missing_ok=True)
+                unlink_if_exists(path)
         try:
             cleanup_deadline = time.monotonic() + min(5.0, self._shutdown_timeout)
             await self._locked_record_operation(remove, cleanup_deadline)
@@ -388,6 +390,8 @@ class Watchdog:
             reply = {"ok": True, "result": result}
         except (ValueError, OSError, asyncio.TimeoutError) as error:
             reply = {"ok": False, "code": getattr(error, "code", "invalid_argument"), "error": str(error)}
+        except asyncio.CancelledError:
+            raise
         except Exception as error:
             print("看门狗命令失败：" + str(error), file=sys.stderr, flush=True)
             reply = {"ok": False, "code": "operation_failed", "error": str(error)}
@@ -540,7 +544,7 @@ class Watchdog:
         phase_deadline = min(deadline, time.monotonic() + self._phase_timeout)
         try:
             target_name = None if child.kind == "platform" else child.name
-            target_resolution = asyncio.to_thread(self._target_resolver, self.prefix, child.kind, target_name)
+            target_resolution = to_thread(self._target_resolver, self.prefix, child.kind, target_name)
             remaining_seconds = max(0.001, phase_deadline - time.monotonic())
             target = await asyncio.wait_for(target_resolution, remaining_seconds)
             validate_memory_limits(target.description,
@@ -611,7 +615,7 @@ class Watchdog:
                 self._projection_read.done() and now - self._projection_read_at >= 0.1):
             self._projection_read_key = key
             self._projection_read_at = now
-            self._projection_read = asyncio.create_task(asyncio.to_thread(
+            self._projection_read = asyncio.create_task(to_thread(
                 runtime_snapshot, self.prefix, self._projection_path, current_only=True))
         return await asyncio.shield(self._projection_read)
 
@@ -688,11 +692,14 @@ class Watchdog:
     async def _capture_console(self, stream, log, group):
         """固定大小读取并逐次写盘，慢磁盘形成背压，不积累无界行或队列。"""
         failure = ""
-        while block := await stream.read(64 * 1024):
+        while True:
+            block = await stream.read(64 * 1024)
+            if not block:
+                break
             if failure:
                 continue
             try:
-                await asyncio.to_thread(log.write_bytes, block)
+                await to_thread(log.write_bytes, block)
             except (OSError, ValueError) as error:
                 # 捕获失败即终止本代，并继续排空 PIPE；否则 wait() 可能堵在未读的尾部。
                 failure = "console 日志捕获失败：" + str(error)
@@ -819,6 +826,8 @@ class Watchdog:
                     try:
                         startup_deadline = time.monotonic() + self._phase_timeout
                         await self._start_child(platform, startup_deadline)
+                    except asyncio.CancelledError:
+                        raise
                     except Exception as error:
                         self._error = str(error)
                         continue
@@ -832,6 +841,8 @@ class Watchdog:
                     try:
                         startup_deadline = time.monotonic() + self._phase_timeout
                         await self._start_child(child, startup_deadline)
+                    except asyncio.CancelledError:
+                        raise
                     except Exception as error:
                         self._error = str(error)
                 self._update_phase()
@@ -853,6 +864,8 @@ class Watchdog:
                 break
         try:
             result = work.result()
+        except asyncio.CancelledError:
+            raise
         except Exception as error:
             if cancellation is not None:
                 diagnostic = "取消等待的运维操作失败：" + str(error)
@@ -868,7 +881,7 @@ class Watchdog:
         def execute():
             with lifecycle_lock(self.prefix):
                 return operation()
-        return await asyncio.to_thread(execute)
+        return await to_thread(execute)
 
     async def change_role(self, apply_configuration, rollback_configuration):
         """hook 已持命令及监督锁；停止旧代后改配置，失败恢复原配置和临时意图。"""
@@ -876,12 +889,16 @@ class Watchdog:
         try:
             await self._change_files(apply_configuration)
             return await self._restore_after_maintenance(snapshot)
+        except asyncio.CancelledError:
+            raise
         except Exception as error:
             try:
                 await self._pause_for_maintenance(include_platform=True)
                 await self._change_files(rollback_configuration)
                 if not self._closing.is_set():
                     await self._restore_after_maintenance(snapshot)
+            except asyncio.CancelledError:
+                raise
             except Exception as recovery:
                 message = f"角色切换失败：{error}；原配置恢复运行失败：{recovery}"
                 self._error = message
@@ -921,6 +938,8 @@ class Watchdog:
                     startup_deadline = time.monotonic() + self._phase_timeout
                     await self._start_child(child, startup_deadline)
             return self.status()
+        except asyncio.CancelledError:
+            raise
         except Exception as error:
             try:
                 if previous_enabled is not None:
@@ -928,6 +947,8 @@ class Watchdog:
                     await self._change_files(lambda: write_enabled(previous_enabled))
                 if not self._closing.is_set():
                     await self._restore_after_maintenance(snapshot)
+            except asyncio.CancelledError:
+                raise
             except Exception as recovery:
                 message = f"实例启用意图修改失败：{error}；原意图恢复运行失败：{recovery}"
                 self._error = message
@@ -942,10 +963,14 @@ class Watchdog:
         snapshot = await self._pause_for_maintenance(instances=affected_instances)
         try:
             enabled_installed = await self._change_files(update_component)
+        except asyncio.CancelledError:
+            raise
         except Exception as error:
             if not self._closing.is_set():
                 try:
                     await self._restore_after_maintenance(snapshot)
+                except asyncio.CancelledError:
+                    raise
                 except Exception as recovery:
                     message = f"组件修改失败：{error}；原部署恢复运行失败：{recovery}"
                     self._error = message

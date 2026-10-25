@@ -13,6 +13,7 @@ Delegate=memory
 MemoryAccounting=yes
 OOMPolicy=continue
 WorkingDirectory=@PREFIX@
+Environment="DCP_PYTHON=@PYTHON@"
 ExecStart="@PREFIX@/bin/dcpctl" watchdog run
 StandardOutput=journal
 StandardError=inherit

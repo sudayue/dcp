@@ -225,14 +225,47 @@ class ComponentContractTest(unittest.TestCase):
         manifest["files"].append({"path": name, "sha256": manager.hash_file(template), "mode": 0o644})
         (package / "package.json").write_text(json.dumps(manifest))
         prefix = self.root / "custom installation"
+        for python in ("relative/python3", "/python\n3", '/python"3', "/python%3", "/python\\3"):
+            with self.subTest(python=python), mock.patch.object(manager.sys, "executable", python):
+                with self.assertRaisesRegex(ValueError, "Python 解释器路径"):
+                    manager.install(package, prefix)
+            self.assertFalse((prefix / name).exists())
         manager.install(package, prefix)
         rendered = (prefix / name).read_text()
         self.assertIn(f'WorkingDirectory={prefix}', rendered)
         self.assertIn(f'ExecStart="{prefix}/bin/dcpctl" watchdog run', rendered)
+        self.assertIn(f'Environment="DCP_PYTHON={sys.executable}"', rendered)
         self.assertIn("Type=notify", rendered)
         self.assertIn("KillMode=mixed", rendered)
         self.assertNotIn("@PREFIX@", rendered)
+        self.assertNotIn("@PYTHON@", rendered)
         self.assertNotIn("/opt/dcp", rendered)
+
+    def test_dcpctl_uses_pinned_python_when_path_contains_another_interpreter(self):
+        control = self.prefix / "bin/dcpctl"
+        control.parent.mkdir()
+        shutil.copy2(ROOT / "scripts/deploy/dcpctl", control)
+        main = self.prefix / "tools/process_control.py"
+        main.parent.mkdir()
+        main.write_text("import json, sys\nprint(json.dumps([sys.executable, sys.argv[1:]]))\n")
+        tools = self.root / "old-python"
+        tools.mkdir()
+        old_python = tools / "python3"
+        old_python.write_text("#!/bin/sh\nprintf '旧解释器被调用\\n' >&2\nexit 99\n")
+        old_python.chmod(0o755)
+        # 解释器路径含空格时也必须作为一个参数执行。
+        pinned = self.root / "python installation/python3"
+        pinned.parent.mkdir()
+        pinned.symlink_to(sys.executable)
+        environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"], DCP_PYTHON=str(pinned))
+        result = subprocess.run([str(control), "watchdog", "run"], env=environment, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         [str(pinned), ["--prefix", str(self.prefix), "watchdog", "run"]])
+        environment.pop("DCP_PYTHON")
+        result = subprocess.run([str(control), "watchdog", "run"], env=environment, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 99)
+        self.assertIn("旧解释器被调用", result.stderr)
 
     def test_watchdog_service_ownership_accepts_only_same_prefix_new_or_legacy_entry(self):
         unit = self.root / "watchdog.service"

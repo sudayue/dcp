@@ -533,6 +533,9 @@ HTTP 单正文应用上限 4 MiB、接收预留与 DCP 正文处理预算 256 Mi
 
 ## 7. 发布包、安装与控制
 
+运行包的安装器、`dcpctl` 和看门狗支持 Python 3.7.9 及以上版本。systemd 服务固定使用安装时的
+Python 绝对路径，不要求其默认 PATH 中的 `python3` 与登录终端一致。
+
 ```bash
 python3 scripts/build/package.py release
 # 省略模式也使用 release，旧 platform/plugin 分包入口不再接受

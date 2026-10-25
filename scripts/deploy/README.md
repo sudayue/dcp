@@ -6,7 +6,8 @@
 `install.sh --prefix <安装父目录>` 是唯一安装入口，校验全量索引、组件摘要、架构、构建信息和共享资产后一次
 安装并启动。默认父目录 `/opt` 对应实际安装根 `/opt/dcp`；`--prefix /custom` 对应 `/custom/dcp`。
 `bin/dcpctl` 是统一命令入口；`dcpctl watchdog run` 在当前前台进程运行看门狗，systemd 和 manual
-都使用这一命令。管理客户端与常驻看门狗仍为独立进程；`tools/` 仅交付以下五个 Python 模块：
+都使用这一命令。运行包的安装器、CLI 和看门狗支持 Python 3.7.9 及以上版本，仅依赖标准库。
+管理客户端与常驻看门狗仍为独立进程；`tools/` 交付以下 Python 模块：
 
 | 文件 | 职责 |
 |---|---|
@@ -15,6 +16,8 @@
 | plugin_registry.py | Schema 12 预置 SQL 目录校验、身份登记及 generate/register 工具入口 |
 | process_control.py | 命令解析、配置发现、状态查询、配置/组件文件事务及看门狗装配 |
 | resource_control.py | cgroup v2 委派及本代硬边界，单线程入组后 exec 的内部启动入口 |
+| python_compat.py | Python 3.7 的线程上下文传递、路径包含判断和可缺失文件清理 |
+| console_log.py | 有界 console 字节流写入与轮转 |
 | watchdog.py | 常驻监督、受权限保护的本地 IPC、真实退出、有限重启及维护期间运行意图恢复 |
 
 全量包的格式 4 `package.json` 独占构建信息和完整文件摘要、权限、相对链接，并索引三个组件清单。
@@ -309,6 +312,8 @@ Restart=on-failure、RestartSec=3、StartLimitIntervalSec=300、StartLimitBurst=
 写入 memory.max=H、memory.swap.max=0、memory.oom.group=1；单线程内部启动器自入组、核对实际祖先边界后
 exec 正式程序，PID 不变。缺少委派/controller/权限、cgroup.kill 或祖先上限更紧时拒启，不以无边界模式降级。
 ExecStart 使用 `bin/dcpctl watchdog run`；升级同时识别属于本安装根的旧 `bin/dcp-watchdog` 服务定义。
+安装器在服务的 `DCP_PYTHON` 环境变量中记录本次安装使用的 Python 绝对路径，避免 systemd 的 PATH
+选中另一套旧解释器。`dcpctl` 优先使用该变量，未设置时仍从 PATH 查找 `python3`。
 systemd 先通知看门狗有序收尾，外层期限负责回收本服务 cgroup 残留；看门狗自身退出同样有限重启。
 manual 看门狗使用同样的每代硬边界及派生进程收尾，但没有 systemd 对看门狗自身的重启。
 安装的 --cgroup-root 持久化到 cgroup_root；DCP_CGROUP_ROOT 可在启动和离线导入/verify 时显式覆盖。

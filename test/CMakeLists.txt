@@ -108,6 +108,11 @@ if(DCP_PYTHON3_EXECUTABLE)
         MODULE scripts LAYER integration TIMEOUT 90
     )
     dcp_add_script_test(
+        NAME dcp_scripts_python_compat_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_python_compat.py
+        MODULE scripts LAYER unit TIMEOUT 30
+    )
+    dcp_add_script_test(
         NAME dcp_scripts_resource_control_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_resource_control.py
         MODULE scripts LAYER integration TIMEOUT 90
