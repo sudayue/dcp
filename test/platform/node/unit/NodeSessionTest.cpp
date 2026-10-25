@@ -69,7 +69,9 @@ protected:
         };
         m_session = std::make_unique<NodeSession>(NodeSessionOptions{m_identity, 1, 20ms}, std::move(ports));
         ASSERT_TRUE(m_session->Start([this] { return m_plugins.InstanceAdvertisements(); }));
-        ASSERT_TRUE(WaitFor([this] { return !m_nodes->ListPluginPublications().empty(); }));
+        ASSERT_TRUE(WaitFor([this] {
+            return !std::get<std::vector<dcp::AvailablePluginPublication>>(m_nodes->ListPluginPublications()).empty();
+        }));
     }
     void TearDown() override
     {
@@ -110,7 +112,7 @@ TEST_F(NodeSessionTest, RecoveryKeepsSameIdentitySequenceAndBorrowedCapacityWith
     ASSERT_TRUE(m_nodes->InvalidateSession(retained->Target()));
     ASSERT_TRUE(WaitFor([&] {
         return m_registrations > firstRegistrations && m_lastSequence > firstSequence &&
-               !m_nodes->ListPluginPublications().empty();
+               !std::get<std::vector<dcp::AvailablePluginPublication>>(m_nodes->ListPluginPublications()).empty();
     }));
     EXPECT_EQ(m_session->InstanceId(), m_identity.instanceId);
     EXPECT_EQ(m_session->ControlInstanceId(), m_controlId);
@@ -136,7 +138,10 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     ASSERT_TRUE(dcp::test::RegisterPlugin(m_directory, test::EnabledRegistration(replacement)).IsSuccess());
     m_dropOnReport = true;
     m_session->NotifyPluginsChanged();
-    ASSERT_TRUE(WaitFor([&] { return m_registrations > registrations && !m_nodes->ListPluginPublications().empty(); }));
+    ASSERT_TRUE(WaitFor([&] {
+        return m_registrations > registrations &&
+               !std::get<std::vector<dcp::AvailablePluginPublication>>(m_nodes->ListPluginPublications()).empty();
+    }));
     auto reserved = m_nodes->ReserveNode(test::TestSelection(), 0);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
     EXPECT_EQ(std::get<NodeReservation>(reserved).Target().pluginInstanceId, test::kReplacementInstanceId);

@@ -1,5 +1,45 @@
 # DCP 验证约定
 
+## 2026-10-25：架构简化整改
+
+逐项问题、改动、兼容性及测量见 [审查整改报告第 9 节](reviews/architecture-simplification-2026-10-25.md#9-用户授权整改2026-10-25)。
+本轮修正子任务容量错误分类、结果确认公平性和普通 HTTP 响应发送寿命；删除无消费者统计、FileStore 持久/TTL 分支与 Job 清扫镜像，按控制角色装配临时缓存，并保留几何扩容的提交前分配保证。
+目录展示按可用普通预算确定最多 256 个容量 profile、每份预留 256 KiB、最多 64 MiB，最终正文不超过 16 MiB；超限整体返回 503，单插件详情先过滤。
+无待确认报告时，ExecutionTracker 使用同锁计数进入事件等待，保留有界历史和有工作时原扫描。
+
+```bash
+# root 创建本次独占 cgroup，构建及测试进程以 ss 执行
+python3 test/scripts/run_cgroup_tests.py --user ss -- \
+  env DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release \
+  --suite contracts --suite infra --suite transport --suite platform \
+  --suite plugin_framework --suite model --suite fast_acoustic \
+  -- --parallel 2 --no-tests=error
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release \
+  --regex '^dcp_platform_execution_outcome_flow_test$' -- --parallel 1 --no-tests=error
+cmake --build build/release --target dcp_platform dcp_fast_acoustic_plugin \
+  dcp_model dcp_platform_node_route_index_benchmark --parallel 4
+python3 scripts/ci/check-target-dependencies.py --build-dir build/release
+```
+
+最终全消费者运行 104 项（无 CTest/GTest 跳过），103 通过、1 项因并行测试共用默认投影目录而启动失败，92.16 秒。
+保持生产代码不变，唯一失败目标串行复验 1/1 通过，1.79 秒；104 个目标分批通过，不记为单轮全绿。
+本次实际覆盖正式 Model、声学 HTTP、combined/control+execution、多节点和四种嵌套拓扑。
+422 个源码/测试/构建入口在全消费者运行期间摘要不变；其后仅修正性能探针的临时 variant 引用并单独构建。
+三个正式程序、探针消费者及目标依赖守卫通过。
+
+独立 FileStore/Payload ASan+UBSan+LSan 两目标 2/2 通过，生产与测试源码均已确认插桩，无新增抑制。
+14 个修改的生产实现 LLVM 18 tidy 退出 0（保留基线非阻断提示），最后修改的交付调度实现另行复验；
+41 个修改的 C++ 文件格式检查、本地文档链接及 `git diff --check` 通过。
+
+同机诊断：1023 个子任务的 children vector 分配 1023→11 次、迭代器搬移 522753→1023；
+65536 条已确认历史的两次 3 秒空闲 CPU 159.7/162.0 ms→0.657/0.668 ms；不外推为生产吞吐保证。
+最坏合法目录字段的新增构造分配峰值 36.67 MiB，256 profile 的正文 13.97 MiB、字符串 capacity 16.66 MiB，
+因此发送租约按 capacity+1 保留，不能只按正文长度计费。
+
+完整命令、失败过程与通过结果位于 `build/verification/architecture-simplification-implementation-2026-10-25/`。
+未运行 TSan、完整 HTTP/插件链路 Sanitizer、跨机负载、ARM 实机及部署/发布；P3 默认投影目录测试隔离问题单独记录，未扩大整改。
+
+
 ## 2026-10-25：已引入三方库复用整改
 
 完整逐模块结论见 [审查与整改记录](reviews/third-party-reuse-2026-10-25.md)。
@@ -4533,7 +4573,7 @@ plugin_host_lifecycle。最后重检 preparation、sdk_core、sdk_transport、tl
 本次按用户对模块设计、遗留项及端到端能力的追问进行核查，生产代码未修改。
 revision 为 4df85f1（完整值见 revision.txt）；证据统一位于
 build/verification/acoustic-design-audit-t2xpgjwb/。建议实施步骤见
-[后续优化方案](acoustic-integration-plan.md#20-声场插件后续优化实施方案2026-10-03已批准实施)。
+历史 `acoustic-integration-plan.md` 第 20 节（当前仓库已无该文件，保留此处历史引用说明）。
 以下记录是实施前审计；后续阶段另记实际结果，不能将其重复计为整改后的通过证据。
 
 ### 实际执行

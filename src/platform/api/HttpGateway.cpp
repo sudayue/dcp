@@ -189,12 +189,14 @@ GatewayHttpResponse RootInvocationError(const RootInvocationFailure& failure)
 }  // namespace
 
 HttpGateway::HttpGateway(
-    NodeService& nodes, JobService& jobs, HttpGatewayQueries queries, std::chrono::milliseconds timeout
+    NodeService& nodes, JobService& jobs, HttpGatewayQueries queries, std::chrono::milliseconds timeout,
+    std::shared_ptr<memory::MemoryBudget> memoryBudget
 )
     : m_nodeService(nodes)
     , m_jobService(jobs)
     , m_queries(std::move(queries))
     , m_timeout(timeout)
+    , m_memoryBudget(std::move(memoryBudget))
 {
     if (timeout.count() <= 0) {
         throw std::invalid_argument("HTTP 调用期限必须为正数");
@@ -304,57 +306,93 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
 }
 GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
 {
-    std::map<std::string, Json> plugins;
-    for (const auto& descriptor : m_nodeService.ListPluginPublications()) {
-        if (!pluginId.empty() && pluginId != descriptor.release.pluginId) {
-            continue;
-        }
-        auto [found, inserted] = plugins.try_emplace(descriptor.release.pluginId);
-        if (inserted) {
-            found->second = {
-                {"plugin_id", descriptor.release.pluginId},
-                {"display_name", descriptor.displayName},
-                {"releases", Json::array()}
-            };
-        }
-        auto& releases = found->second["releases"];
-        auto release = std::find_if(releases.begin(), releases.end(), [&](const Json& item) {
-            return item["version"] == descriptor.release.version;
-        });
-        if (release == releases.end()) {
-            Json operations = Json::array();
-            for (const auto& operation : descriptor.operations) {
-                operations.push_back(
-                    {{"name", operation.name},
-                     {"input_encoding", EncodingName(operation.inputEncoding)},
-                     {"output_encoding", EncodingName(operation.outputEncoding)}}
-                );
-            }
-            releases.push_back(
-                {{"version", descriptor.release.version},
-                 {"operations", std::move(operations)},
-                 {"capacity_profiles", Json::array()}}
-            );
-            release = std::prev(releases.end());
-        }
-        const auto& limits = descriptor.publishedLimits;
-        (*release)["capacity_profiles"].push_back(
-            {{"max_running", limits.maxActiveExecutions},
-             {"max_queued", limits.maxQueuedTasks},
-             {"max_queued_size", limits.maxQueuedInputBytes},
-             {"max_input_size", limits.maxInputBytes},
-             {"max_result_size", limits.maxResultBytes}}
+    // 每档位最多 64 个操作及有界身份文本。256 KiB 包络同时覆盖目录聚合/操作副本、
+    // JSON 节点和转义后的序列化字符串及增长暂态；是逻辑预算，不是分配器/RSS 硬上限。
+    constexpr std::size_t kMaxProfiles = 256;
+    constexpr std::size_t kBytesPerProfile = 256 * 1024;
+    constexpr std::size_t kMaxBodyBytes = 16 * 1024 * 1024;
+    auto maxProfiles = kMaxProfiles;
+    memory::MemoryLease memory;
+    if (m_memoryBudget) {
+        const auto snapshot = m_memoryBudget->Snapshot();
+        const auto available = std::min(
+            snapshot.limit - snapshot.usedBytes, snapshot.limit - snapshot.protectedBytes - snapshot.normalBytes
         );
+        maxProfiles = std::min(kMaxProfiles, available / kBytesPerProfile);
+        if (maxProfiles == 0) {
+            return Error(503, "unavailable", "插件目录构造内存额度不足");
+        }
+        auto reserved = m_memoryBudget->TryAcquire(maxProfiles * kBytesPerProfile);
+        if (!reserved) {
+            return Error(503, "unavailable", "插件目录构造内存额度不足");
+        }
+        memory = std::move(*reserved);
     }
-    if (!pluginId.empty()) {
-        const auto found = plugins.find(pluginId);
-        return found == plugins.end() ? Error(404, "not_found", "没有该插件的在线发布") : Reply(200, found->second);
+    GatewayHttpResponse response;
+    {
+        auto listed = m_nodeService.ListPluginPublications(maxProfiles, pluginId);
+        const auto* publications = std::get_if<std::vector<AvailablePluginPublication>>(&listed);
+        if (!publications) {
+            return Error(503, "unavailable", "插件目录超过单次响应的容量档位上限");
+        }
+        std::map<std::string, Json> plugins;
+        for (const auto& descriptor : *publications) {
+            auto [found, inserted] = plugins.try_emplace(descriptor.release.pluginId);
+            if (inserted) {
+                found->second = {
+                    {"plugin_id", descriptor.release.pluginId},
+                    {"display_name", descriptor.displayName},
+                    {"releases", Json::array()}
+                };
+            }
+            auto& releases = found->second["releases"];
+            auto release = std::find_if(releases.begin(), releases.end(), [&](const Json& item) {
+                return item["version"] == descriptor.release.version;
+            });
+            if (release == releases.end()) {
+                Json operations = Json::array();
+                for (const auto& operation : descriptor.operations) {
+                    operations.push_back(
+                        {{"name", operation.name},
+                         {"input_encoding", EncodingName(operation.inputEncoding)},
+                         {"output_encoding", EncodingName(operation.outputEncoding)}}
+                    );
+                }
+                releases.push_back(
+                    {{"version", descriptor.release.version},
+                     {"operations", std::move(operations)},
+                     {"capacity_profiles", Json::array()}}
+                );
+                release = std::prev(releases.end());
+            }
+            const auto& limits = descriptor.publishedLimits;
+            (*release)["capacity_profiles"].push_back(
+                {{"max_running", limits.maxActiveExecutions},
+                 {"max_queued", limits.maxQueuedTasks},
+                 {"max_queued_size", limits.maxQueuedInputBytes},
+                 {"max_input_size", limits.maxInputBytes},
+                 {"max_result_size", limits.maxResultBytes}}
+            );
+        }
+        if (!pluginId.empty()) {
+            const auto found = plugins.find(pluginId);
+            response =
+                found == plugins.end() ? Error(404, "not_found", "没有该插件的在线发布") : Reply(200, found->second);
+        } else {
+            Json rows = Json::array();
+            for (auto& [id, descriptor] : plugins) {
+                (void)id;
+                rows.push_back(std::move(descriptor));
+            }
+            response = Reply(200, {{"plugins", std::move(rows)}});
+        }
     }
-    Json rows = Json::array();
-    for (auto& [id, descriptor] : plugins) {
-        (void)id;
-        rows.push_back(std::move(descriptor));
+    // 聚合快照和 JSON 树已销毁，只保留实际正文的预留到 socket 发送尾部。
+    if (response.body.size() > kMaxBodyBytes || (memory && !memory.Resize(response.body.capacity() + 1))) {
+        return Error(503, "unavailable", "插件目录超过单次响应字节额度");
     }
-    return Reply(200, {{"plugins", std::move(rows)}});
+    response.bodyMemory = std::move(memory);
+    return response;
 }
+
 }  // namespace dcp

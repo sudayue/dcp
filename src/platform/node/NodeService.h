@@ -13,8 +13,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -84,8 +86,12 @@ public:
     ReserveResult ReserveNode(const PluginSelection& selection, std::size_t inputSize);
     /** @brief 查询精确合同及单实例输入容量；不预留执行槽位，失败优先表达已启用实例的输入容量不足。 */
     NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputSize) const;
-    /** @brief 聚合在线实例实际启用的注册操作，保留独立发布及容量配置。 */
-    std::vector<AvailablePluginPublication> ListPluginPublications() const;
+    /** @brief 聚合在线实例启用的注册操作和独立容量配置；pluginId 非空时先过滤。
+     * 超过 maxProfiles 返回容量失败，不构造或交付部分目录。
+     */
+    PluginDiscoveryResult ListPluginPublications(
+        std::size_t maxProfiles = std::numeric_limits<std::size_t>::max(), std::string_view pluginId = {}
+    ) const;
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases() const;
     /** @brief 同一同步边界准备根选择与结果预算，不预留资源。 */
     std::variant<RootSelection, RootSelectionFailure> PrepareRoot(

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -72,7 +73,6 @@ protected:
         options.maxTotalSize = 4 * kChunkBytes;
         options.maxFileSize = 2 * kChunkBytes;
         options.minFreeSize = 0;
-        options.maxReaders = 2;
         m_store = std::make_unique<storage::FileStore>(options);
     }
     void TearDown() override
@@ -87,9 +87,9 @@ protected:
         EXPECT_TRUE(std::holds_alternative<storage::FileWriter>(begun));
         return std::get<storage::FileWriter>(std::move(begun));
     }
-    storage::FileLease Acquire(const std::string& id)
+    storage::FileLease Take(storage::FileWriter& writer)
     {
-        auto acquired = m_store->Acquire(id);
+        auto acquired = writer.TakeFile();
         EXPECT_TRUE(std::holds_alternative<storage::FileLease>(acquired));
         return std::get<storage::FileLease>(std::move(acquired));
     }
@@ -126,13 +126,13 @@ protected:
                     !std::holds_alternative<storage::FilePublication>(writer->Commit())) {
                     ::_exit(4);
                 }
-                auto acquired = m_store->Acquire("warm-generator");
+                auto acquired = writer->TakeFile();
                 auto* lease = std::get_if<storage::FileLease>(&acquired);
                 std::array<char, 3> bytes{};
                 std::size_t count = 0;
                 std::string error;
                 if (!lease || !lease->Read(0, bytes.data(), bytes.size(), count, error) || count != bytes.size() ||
-                    std::string(bytes.data(), count) != "abc" || !m_store->Release("warm-generator")) {
+                    std::string(bytes.data(), count) != "abc") {
                     ::_exit(5);
                 }
             }
@@ -172,13 +172,13 @@ TEST_F(PayloadTest, IncrementalCommitIsInvisibleUntilComplete)
 {
     auto writer = Begin("input", 3);
     EXPECT_FALSE(writer.Write("a"));
-    EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("input")).code, storage::FileCode::kNotReady);
+    EXPECT_EQ(std::get<storage::FileFailure>(writer.TakeFile()).code, storage::FileCode::kNotReady);
     EXPECT_FALSE(writer.Write("bc"));
     auto committed = writer.Commit();
     ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(committed));
     EXPECT_EQ(std::get<storage::FilePublication>(committed).length, 3U);
     EXPECT_EQ(m_store->Snapshot().reservedSize, 0U);
-    Payload payload(Acquire("input"));
+    Payload payload(Take(writer));
     EXPECT_FALSE(payload.IsMemory());
     EXPECT_EQ(std::get<std::string>(std::move(payload).TakeBytes(3)), "abc");
     EXPECT_EQ(std::get<storage::FileFailure>(writer.Commit()).code, storage::FileCode::kNotReady);
@@ -217,7 +217,7 @@ TEST_F(PayloadTest, ShortCommitNeverPublishes)
         auto shortWriter = Begin("short", 3);
         ASSERT_FALSE(shortWriter.Write("a"));
         EXPECT_EQ(std::get<storage::FileFailure>(shortWriter.Commit()).code, storage::FileCode::kInvalidArgument);
-        EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("short")).code, storage::FileCode::kNotFound);
+        EXPECT_FALSE(m_store->ReservationToken("short"));
     }
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
@@ -232,7 +232,7 @@ TEST_F(PayloadTest, OversizedBlockAndTotalLengthAbortWrite)
     {
         auto writer = Begin("length", 3);
         ASSERT_TRUE(writer.Write("abcd"));
-        EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("length")).code, storage::FileCode::kNotFound);
+        EXPECT_FALSE(m_store->ReservationToken("length"));
     }
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
@@ -263,7 +263,7 @@ TEST_F(PayloadTest, DamagedFileCommitReportsLengthMismatchAndRollsBack)
             const auto& failure = std::get<storage::FileFailure>(committed);
             EXPECT_EQ(failure.code, storage::FileCode::kStorageError);
             EXPECT_EQ(failure.message, replaceTemporary ? "已提交载荷长度与声明不一致" : "载荷长度与声明不一致");
-            EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("damaged")).code, storage::FileCode::kNotFound);
+            EXPECT_FALSE(m_store->ReservationToken("damaged"));
         }
         EXPECT_EQ(m_store->UsedSize(), 0U);
         EXPECT_EQ(m_store->EntryCount(), 0U);
@@ -276,6 +276,7 @@ TEST_F(PayloadTest, DamagedFileCommitReportsLengthMismatchAndRollsBack)
 
 TEST_F(PayloadTest, RevokedWriterCannotPublishOrEraseReplacement)
 {
+    std::optional<Payload> payload;
     {
         auto old = Begin("same", 3);
         ASSERT_FALSE(old.Write("abc"));
@@ -284,9 +285,9 @@ TEST_F(PayloadTest, RevokedWriterCannotPublishOrEraseReplacement)
         ASSERT_FALSE(replacement.Write("new"));
         ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(replacement.Commit()));
         EXPECT_EQ(std::get<storage::FileFailure>(old.Commit()).code, storage::FileCode::kNotReady);
+        payload.emplace(Take(replacement));
     }
-    Payload payload(Acquire("same"));
-    EXPECT_EQ(std::get<std::string>(std::move(payload).TakeBytes(3)), "new");
+    EXPECT_EQ(std::get<std::string>(std::move(*payload).TakeBytes(3)), "new");
 }
 
 TEST_F(PayloadTest, SecondWriterDoesNotRevokeFirst)
@@ -297,16 +298,16 @@ TEST_F(PayloadTest, SecondWriterDoesNotRevokeFirst)
     ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
 }
 
-TEST_F(PayloadTest, InputReadOwnershipSurvivesLogicalReleaseAndStoreDestruction)
+TEST_F(PayloadTest, TransferredInputReadOwnershipSurvivesStoreDestruction)
 {
     std::optional<Payload> payload;
     {
         auto writer = Begin("result", 3);
         ASSERT_FALSE(writer.Write("abc"));
         ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
-        payload.emplace(Acquire("result"));
+        payload.emplace(Take(writer));
     }
-    ASSERT_TRUE(m_store->Release("result"));
+    EXPECT_EQ(m_store->EntryCount(), 0U);
     EXPECT_EQ(m_store->UsedSize(), 3U);
     m_store.reset();
     std::array<char, 3> bytes{};
@@ -349,12 +350,13 @@ TEST_F(PayloadTest, GenerationCleanupSkipsActiveLeasesUnmanagedDirectoriesAndSym
     activeOptions.minFreeSize = 0;
     auto active = std::make_unique<storage::FileStore>(activeOptions);
     ASSERT_FALSE(active->Reserve("active", 3));
+    std::optional<storage::FileLease> lease;
     {
         auto writer = std::get<storage::FileWriter>(active->BeginWrite("active", 3));
         ASSERT_FALSE(writer.Write("abc"));
         ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
+        lease.emplace(std::get<storage::FileLease>(writer.TakeFile()));
     }
-    std::optional<storage::FileLease> lease(std::get<storage::FileLease>(active->Acquire("active")));
     std::ofstream(activeOptions.directory / managedName) << "活动代次";
     active.reset();
     const auto linked = m_directory / GenerateUuidV4();
@@ -387,7 +389,7 @@ TEST_F(PayloadTest, FileReadRequiresBudgetAndSupportsBoundaries)
     auto writer = Begin("input", 3);
     ASSERT_FALSE(writer.Write("abc"));
     ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
-    Payload payload(Acquire("input"));
+    Payload payload(Take(writer));
     EXPECT_EQ(std::get<storage::FileFailure>(std::move(payload).TakeBytes(2)).code, storage::FileCode::kCapacity);
     std::array<char, 4> bytes{};
     std::size_t count = 0;
@@ -402,13 +404,11 @@ TEST_F(PayloadTest, FileReadRequiresBudgetAndSupportsBoundaries)
 
 TEST_F(PayloadTest, FailedMaterializationKeepsFileLeaseAndAllowsRetry)
 {
-    {
-        auto writer = Begin("input", 3);
-        ASSERT_FALSE(writer.Write("abc"));
-        ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
-    }
-    Payload payload(Acquire("input"));
-    ASSERT_TRUE(m_store->Release("input"));
+    auto writer = Begin("input", 3);
+    ASSERT_FALSE(writer.Write("abc"));
+    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
+    Payload payload(Take(writer));
+    EXPECT_EQ(m_store->EntryCount(), 0U);
     std::filesystem::path publishedPath;
     for (const auto& entry : std::filesystem::directory_iterator(m_directory)) {
         if (entry.path().extension() == ".bin") {
@@ -446,34 +446,34 @@ TEST_F(PayloadTest, EmptyInputAndMultiChunkInputCommit)
 {
     auto empty = Begin("empty", 0);
     ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(empty.Commit()));
-    Payload emptyPayload(Acquire("empty"));
+    Payload emptyPayload(Take(empty));
     EXPECT_EQ(std::get<std::string>(std::move(emptyPayload).TakeBytes(0)), "");
     auto writer = Begin("many", kChunkBytes + 1);
     ASSERT_FALSE(writer.Write(std::string(kChunkBytes, 'x')));
     ASSERT_FALSE(writer.Write("y"));
     ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
-    Payload payload(Acquire("many"));
+    Payload payload(Take(writer));
     auto bytes = std::get<std::string>(std::move(payload).TakeBytes(kChunkBytes + 1));
     EXPECT_EQ(bytes.size(), kChunkBytes + 1);
     EXPECT_EQ(bytes.back(), 'y');
 }
 
-TEST_F(PayloadTest, PullPublicationUsesSameLengthAndRollbackRules)
+TEST_F(PayloadTest, FailedTransactionPreservesPreviouslyTransferredFile)
 {
-    ASSERT_FALSE(m_store->Reserve("pull", 3));
-    auto published = m_store->Publish("pull", "abc");
-    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(published));
-    EXPECT_EQ(std::get<storage::FilePublication>(published).length, 3U);
-    ASSERT_FALSE(m_store->Reserve("short", 3));
-    auto failed = m_store->Publish("short", 3, [](std::size_t, char*, std::size_t, std::size_t& count, std::string&) {
-        count = 0;
-        return true;
-    });
-    EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(failed));
+    auto writer = Begin("complete", 3);
+    ASSERT_FALSE(writer.Write("abc"));
+    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
+    Payload complete(Take(writer));
+    {
+        auto incomplete = Begin("short", 3);
+        ASSERT_FALSE(incomplete.Write("a"));
+        EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(incomplete.Commit()));
+    }
     EXPECT_EQ(m_store->UsedSize(), 3U);
+    EXPECT_EQ(std::get<std::string>(std::move(complete).TakeBytes(3)), "abc");
 }
 
-TEST_F(PayloadTest, MemoryPublicationPreservesEmptyMultiChunkBodiesAndReservationToken)
+TEST_F(PayloadTest, TransactionPreservesEmptyMultiChunkBodiesAndReservationToken)
 {
     const std::array<std::size_t, 2> lengths{0, kChunkBytes + 17};
     for (const auto length : lengths) {
@@ -486,22 +486,26 @@ TEST_F(PayloadTest, MemoryPublicationPreservesEmptyMultiChunkBodiesAndReservatio
         const auto reservedSize = std::max<std::size_t>(1, length);
         ASSERT_FALSE(m_store->Reserve("memory", reservedSize));
         const auto token = m_store->ReservationToken("memory");
-        if (!token.has_value()) {
-            FAIL() << "发布前必须存在精确预留身份";
-        }
-        const auto expectedToken = token.value();
-        auto stale = m_store->Publish("memory", bytes, "stale-token");
+        ASSERT_TRUE(token);
+        const auto expectedToken = *token;
+        auto stale = m_store->BeginWrite("memory", length, "stale-token");
         ASSERT_TRUE(std::holds_alternative<storage::FileFailure>(stale));
         EXPECT_EQ(std::get<storage::FileFailure>(stale).code, storage::FileCode::kNotReady);
         EXPECT_EQ(m_store->UsedSize(), reservedSize);
         EXPECT_EQ(m_store->EntryCount(), 1U);
 
-        auto published = m_store->Publish("memory", bytes, expectedToken);
+        auto begun = m_store->BeginWrite("memory", length, expectedToken);
+        ASSERT_TRUE(std::holds_alternative<storage::FileWriter>(begun));
+        auto& writer = std::get<storage::FileWriter>(begun);
+        for (std::size_t offset = 0; offset < length; offset += kChunkBytes) {
+            ASSERT_FALSE(writer.Write(std::string_view(bytes).substr(offset, kChunkBytes)));
+        }
+        auto published = writer.Commit();
         ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(published));
         EXPECT_EQ(std::get<storage::FilePublication>(published).length, length);
         EXPECT_EQ(std::get<storage::FilePublication>(published).token, expectedToken);
-        Payload payload(Acquire("memory"));
-        ASSERT_TRUE(m_store->Release("memory", expectedToken));
+        Payload payload(Take(writer));
+        EXPECT_FALSE(m_store->Release("memory", expectedToken));
         EXPECT_EQ(std::get<std::string>(std::move(payload).TakeBytes(length)), bytes);
         EXPECT_EQ(m_store->UsedSize(), 0U);
         EXPECT_EQ(m_store->EntryCount(), 0U);
@@ -763,7 +767,7 @@ TEST_F(PayloadTest, ReceiverMoveAssignmentRollsBackReplacedFileAndTransfersRemai
     EXPECT_EQ(m_store->EntryCount(), 0U);
 }
 
-TEST_F(PayloadTest, CachedInputsDoNotConsumeDownloadPermits)
+TEST_F(PayloadTest, CachedInputsCountActualFileLeasesUntilReleased)
 {
     std::vector<Payload> inputs;
     for (int index = 0; index < 5; ++index) {
@@ -774,9 +778,10 @@ TEST_F(PayloadTest, CachedInputsDoNotConsumeDownloadPermits)
         ASSERT_TRUE(std::holds_alternative<Payload>(result));
         inputs.push_back(std::get<Payload>(std::move(result)));
     }
-    EXPECT_EQ(m_store->Snapshot().activeReaders, 0U);
+    EXPECT_EQ(m_store->Snapshot().activeReaders, inputs.size());
     EXPECT_EQ(m_store->UsedSize(), 5 * (kSampleBytes + 1));
     inputs.clear();
+    EXPECT_EQ(m_store->Snapshot().activeReaders, 0U);
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 

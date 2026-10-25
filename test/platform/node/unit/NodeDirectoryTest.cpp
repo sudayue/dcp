@@ -353,6 +353,34 @@ TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExi
     }
 }
 
+TEST(WorkerReleaseDirectory, DiscoveryLimitsDistinctProfilesAndFiltersBeforeAllocating)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity first{"127.0.0.1:1", "worker-1"};
+    const NodeSessionIdentity second{"127.0.0.1:2", "worker-2"};
+    ASSERT_TRUE(directory.RegisterNode(first.endpoint, first.instanceId, 2, now).result.accepted);
+    ASSERT_TRUE(directory.RegisterNode(second.endpoint, second.instanceId, 2, now).result.accepted);
+    auto original = Descriptor();
+    ASSERT_TRUE(Apply(directory, Report(first, {original}), now).accepted);
+    ASSERT_TRUE(Apply(directory, Report(second, {original}), now).accepted);
+    const auto duplicate = directory.ListPluginPublications(now, 1);
+    ASSERT_TRUE(std::holds_alternative<std::vector<AvailablePluginPublication>>(duplicate));
+    EXPECT_EQ(std::get<std::vector<AvailablePluginPublication>>(duplicate).size(), 1U);
+    auto another = original;
+    another.contract.release.pluginId = "test.another";
+    ASSERT_TRUE(Apply(directory, Report(second, {original, another}), now).accepted);
+    EXPECT_TRUE(std::holds_alternative<PluginDiscoveryFailure>(directory.ListPluginPublications(now, 1)));
+    EXPECT_EQ(std::get<std::vector<AvailablePluginPublication>>(directory.ListPluginPublications(now, 2)).size(), 2U);
+    const auto filtered = directory.ListPluginPublications(now, 1, original.contract.release.pluginId);
+    ASSERT_TRUE(std::holds_alternative<std::vector<AvailablePluginPublication>>(filtered));
+    EXPECT_EQ(std::get<std::vector<AvailablePluginPublication>>(filtered).front().release.pluginId, "test.echo");
+    EXPECT_TRUE(
+        std::get<std::vector<AvailablePluginPublication>>(directory.ListPluginPublications(now, 0, "absent")).empty()
+    );
+    EXPECT_TRUE(std::holds_alternative<PluginDiscoveryFailure>(directory.ListPluginPublications(now, 0)));
+}
+
 TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWhileDisplayNamesDoNotConflict)
 {
     NodeDirectory directory(std::chrono::seconds(10));
@@ -369,7 +397,8 @@ TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWh
     anotherVersion.contract.release.version = "2.0";
     ASSERT_TRUE(Apply(directory, Report(first, {original, anotherVersion}), now).accepted);
     ASSERT_TRUE(Apply(directory, Report(second, {renamed}), now).accepted);
-    const auto available = directory.ListPluginPublications(now);
+    const auto available =
+        std::get<std::vector<dcp::AvailablePluginPublication>>(directory.ListPluginPublications(now));
     ASSERT_EQ(available.size(), 2U);
     EXPECT_EQ(available.front().displayName, "Alpha");
     auto result = directory.ReserveNode(Selection(anotherVersion), 1, now);
@@ -395,7 +424,7 @@ TEST(WorkerReleaseDirectory, EmptyReportRemovesRoutesAndStaleWorkerCannotReplace
     );
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, "worker-2", 2, now).result.accepted);
     EXPECT_FALSE(Apply(directory, Report(session, {descriptor}), now).accepted);
-    EXPECT_TRUE(directory.ListPluginPublications(now).empty());
+    EXPECT_TRUE(std::get<std::vector<dcp::AvailablePluginPublication>>(directory.ListPluginPublications(now)).empty());
 }
 
 TEST(WorkerReleaseDirectory, ReservationsRespectCapacityAndReleaseTargetsOriginalWorkerAfterReplacement)
@@ -439,7 +468,9 @@ TEST(WorkerReleaseDirectory, ExpiredWorkerDescriptorsAndRoutesAreUnavailableBefo
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(Apply(directory, Report(session, {descriptor}), now).accepted);
     const auto expired = now + std::chrono::milliseconds(11);
-    EXPECT_TRUE(directory.ListPluginPublications(expired).empty());
+    EXPECT_TRUE(
+        std::get<std::vector<dcp::AvailablePluginPublication>>(directory.ListPluginPublications(expired)).empty()
+    );
     EXPECT_EQ(
         std::get<ReserveFailure>(directory.ReserveNode(Selection(descriptor), 1, expired)), ReserveFailure::kNotFound
     );
@@ -463,7 +494,7 @@ TEST(WorkerReleaseDirectory, OlderSourceReportCannotRestoreRemovedRoutesOnSameIn
     EXPECT_FALSE(Apply(directory, removed, now).accepted);
     oldReport.reportSequence = 0;
     EXPECT_FALSE(Apply(directory, oldReport, now).accepted);
-    EXPECT_TRUE(directory.ListPluginPublications(now).empty());
+    EXPECT_TRUE(std::get<std::vector<dcp::AvailablePluginPublication>>(directory.ListPluginPublications(now)).empty());
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, "worker-2", 2, now).result.accepted);
     oldReport.session.instanceId = "worker-2";
     oldReport.reportSequence = 1;
@@ -658,7 +689,8 @@ TEST(WorkerReleaseDirectory, DiscoveryIncludesEveryEnabledRegisteredOperationAcr
     };
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(Apply(directory, report, now).accepted);
-    const auto discovered = directory.ListPluginPublications(now);
+    const auto discovered =
+        std::get<std::vector<dcp::AvailablePluginPublication>>(directory.ListPluginPublications(now));
     ASSERT_EQ(discovered.size(), 1U);
     ASSERT_EQ(discovered.front().operations.size(), 2U);
     EXPECT_NE(FindPluginOperation(discovered.front().operations, "echo.copy"), nullptr);
@@ -718,7 +750,8 @@ TEST(WorkerReleaseDirectory, DiscoveryOrdersDisjointEnabledSubsetsByTheCompleteC
                     ASSERT_TRUE(directory.RegisterNode(first.endpoint, first.instanceId, 2, now).result.accepted);
                     ASSERT_TRUE(Apply(directory, report, now).accepted);
                 }
-                const auto discovered = directory.ListPluginPublications(now);
+                const auto discovered =
+                    std::get<std::vector<dcp::AvailablePluginPublication>>(directory.ListPluginPublications(now));
                 ASSERT_EQ(discovered.size(), 1U);
                 std::vector<PluginOperation> expected{publication.contract.operations.front()};
                 if (operationCount != 1) {
@@ -796,7 +829,8 @@ TEST(WorkerReleaseDirectory, DiscoveryPreservesContractOrderDespiteDifferentEnab
     std::reverse(enabled.begin(), enabled.end());
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(Apply(directory, report, now).accepted);
-    const auto discovered = directory.ListPluginPublications(now);
+    const auto discovered =
+        std::get<std::vector<dcp::AvailablePluginPublication>>(directory.ListPluginPublications(now));
     ASSERT_EQ(discovered.size(), 1U);
     EXPECT_EQ(discovered.front().operations, publication.contract.operations);
     const auto snapshot = directory.CaptureSnapshot();
@@ -1035,7 +1069,9 @@ TEST(WorkerReleaseDirectory, ExpiredHeartbeatAndReportRequireRegistrationAndComp
     EXPECT_TRUE(registered.directoryChanged);
     ASSERT_EQ(directory.CaptureSnapshot().size(), 1U);
     EXPECT_FALSE(directory.CaptureSnapshot().front().online);
-    EXPECT_TRUE(directory.ListPluginPublications(expired).empty());
+    EXPECT_TRUE(
+        std::get<std::vector<dcp::AvailablePluginPublication>>(directory.ListPluginPublications(expired)).empty()
+    );
     EXPECT_EQ(
         std::get<ReserveFailure>(directory.ReserveNode(Selection(Descriptor()), 1, expired)), ReserveFailure::kNotFound
     );
@@ -1068,7 +1104,8 @@ TEST(WorkerReleaseDirectory, UnsweptRecoveryRechecksConflictingOnlineContracts)
         ASSERT_TRUE(Apply(directory, Report(second, {conflicting}), expired).accepted);
         ASSERT_TRUE(directory.RegisterNode(first.endpoint, first.instanceId, 1, expired).result.accepted);
         EXPECT_FALSE(Apply(directory, Report(first, {original}), expired).accepted);
-        const auto listed = directory.ListPluginPublications(expired);
+        const auto listed =
+            std::get<std::vector<dcp::AvailablePluginPublication>>(directory.ListPluginPublications(expired));
         ASSERT_EQ(listed.size(), 1U);
         EXPECT_EQ(listed.front().release, conflicting.contract.release);
         EXPECT_EQ(listed.front().operations, conflicting.contract.operations);

@@ -234,7 +234,11 @@ std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(Chil
     node.m_binding = TaskNode::PendingTask{std::move(requestId), *frozen, std::move(operation)};
     node.deadline = deadline;
     node.m_parent = parent;
-    parent->m_children.reserve(parent->m_children.size() + 1);
+    if (parent->m_children.size() == parent->m_children.capacity()) {
+        // 先完成可抛分配再提交父子关系；几何增长避免宽树在账本锁内逐项重分配。
+        const auto grownCapacity = std::max(std::size_t{1}, parent->m_children.capacity() * 2);
+        parent->m_children.reserve(std::min(grownCapacity, m_limits.maxTasks - 1));
+    }
     m_nodes.push_back(std::move(node));
     const auto child = std::prev(m_nodes.end());
     try {

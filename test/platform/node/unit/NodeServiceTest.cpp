@@ -533,7 +533,7 @@ TEST_F(NodeServiceTest, StalePluginReportCannotOverwriteNewInstance)
 
     const auto stale = service.ApplyReleaseReport(MakeReport("worker-a", "instance-old"));
     EXPECT_FALSE(stale.accepted);
-    EXPECT_TRUE(service.ListPluginPublications().empty());
+    EXPECT_TRUE(std::get<std::vector<dcp::AvailablePluginPublication>>(service.ListPluginPublications()).empty());
 }
 
 TEST_F(NodeServiceTest, ReleaseDiscoveryAndContractConflictUseCompleteIdentity)
@@ -547,7 +547,7 @@ TEST_F(NodeServiceTest, ReleaseDiscoveryAndContractConflictUseCompleteIdentity)
     auto conflicting = MakeReport("worker-b", "instance-b", 7);
     conflicting.instances.front().advertisement.contract.release.version += "+other";
     EXPECT_FALSE(service.ApplyReleaseReport(conflicting).accepted);
-    const auto plugins = service.ListPluginPublications();
+    const auto plugins = std::get<std::vector<dcp::AvailablePluginPublication>>(service.ListPluginPublications());
     ASSERT_EQ(1U, plugins.size());
     EXPECT_EQ("test.model.7", plugins.front().release.pluginId);
 }

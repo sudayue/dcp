@@ -172,6 +172,27 @@ protected:
     }
 };
 
+TEST_F(PlatformAppTest, ExecutionRoleDoesNotOpenOrCleanControlCache)
+{
+    auto controlOptions = Options(PlatformRole::kControl);
+    controlOptions.payloadDirectory = m_directory / "control-cache";
+    PlatformApp control(controlOptions);
+    std::string error;
+    ASSERT_TRUE(control.Start(error)) << error;
+    auto executionOptions = Options(PlatformRole::kExecution);
+    executionOptions.controlEndpoint = controlOptions.rpcEndpoint;
+    std::ofstream(executionOptions.payloadDirectory) << "existing-cache-path";
+    PlatformApp execution(executionOptions);
+    ASSERT_TRUE(execution.Start(error)) << error;
+    Exercise(control, controlOptions, executionOptions.rpcEndpoint);
+    EXPECT_TRUE(execution.Stop());
+    EXPECT_TRUE(control.Stop());
+    std::ifstream untouched(executionOptions.payloadDirectory);
+    std::string contents;
+    untouched >> contents;
+    EXPECT_EQ(contents, "existing-cache-path");
+}
+
 TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilActualExit)
 {
     auto options = Options();

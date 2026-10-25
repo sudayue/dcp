@@ -118,14 +118,16 @@ PlatformGeneration::~PlatformGeneration()
 
 void PlatformGeneration::Prepare()
 {
-    // 每代使用独立载荷目录，避免重启后把旧实例数据当成本代载荷；存储寿命覆盖角色及其统计回调。
-    storage::FileStoreOptions fileOptions;
-    fileOptions.directory = m_options.payloadDirectory / m_instanceId;
-    fileOptions.cleanupInactiveGenerations = true;
-    fileOptions.maxTotalSize = m_options.maxPayloadCacheSize;
-    fileOptions.maxFileSize = m_options.maxInputSize;
-    fileOptions.minFreeSize = kPayloadMinFreeSize;
-    m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
+    // 只有控制能力接收/落盘载荷；纯 execution 中转流，不建立缓存或清理旧控制代次。
+    if (HasControl(m_options.role)) {
+        storage::FileStoreOptions fileOptions;
+        fileOptions.directory = m_options.payloadDirectory / m_instanceId;
+        fileOptions.cleanupInactiveGenerations = true;
+        fileOptions.maxTotalSize = m_options.maxPayloadCacheSize;
+        fileOptions.maxFileSize = m_options.maxInputSize;
+        fileOptions.minFreeSize = kPayloadMinFreeSize;
+        m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
+    }
 
     // 完整角色构造失败时没有后台任务或 Server 借用；成功后整代持有它，再登记 RPC。
     switch (m_options.role) {

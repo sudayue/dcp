@@ -67,7 +67,10 @@ ControlRuntime::ControlRuntime(
       )
     , m_jobs(MakeJobRegistryOptions(options))
     , m_dispatcher(m_jobs, m_coordinator, m_nodes, MakeJobOptions(options, files))
-    , m_gateway(m_nodes, m_dispatcher, MakeQueries(std::move(queries), options.memoryBudget), options.invocationTimeout)
+    , m_gateway(
+          m_nodes, m_dispatcher, MakeQueries(std::move(queries), options.memoryBudget), options.invocationTimeout,
+          options.memoryBudget
+      )
     , m_http(
           options.http,
           [gateway = &m_gateway](GatewayHttpRequest request) { return gateway->Handle(std::move(request)); }

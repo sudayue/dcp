@@ -445,7 +445,7 @@ struct HttpServer::Impl
     };
 
     /** @brief 正文及其内存预算先于入口许可析构；IOBuf 最后引用退出后才归还资源。 */
-    struct ResultBody
+    struct ResponseBody
     {
         std::shared_ptr<Admission> admission;
         std::unique_ptr<payload::Payload> payload;
@@ -468,16 +468,25 @@ struct HttpServer::Impl
         WriteResponse(controller, std::move(failure));
     }
 
-    void WriteResult(
+    void WriteBody(
         brpc::Controller& controller, GatewayHttpResponse response, std::shared_ptr<Admission> admission,
         const std::shared_ptr<ReceiveState>& receive
     )
     {
+        if (!response.result) {
+            response.result =
+                std::make_unique<payload::Payload>(std::move(response.body), std::move(response.bodyMemory));
+            response.body.clear();
+            if (response.result->MakeHot(options.memoryBudget)) {
+                WriteResponse(controller, ErrorResponse(503, "HTTP 响应正文内存额度不足"));
+                return;
+            }
+        }
         if (!response.result->IsMemory()) {
             RejectResult(controller, response, "HTTP 结果未按合同移交完整内存正文");
             return;
         }
-        auto body = std::make_shared<ResultBody>();
+        auto body = std::make_shared<ResponseBody>();
         body->admission = std::move(admission);
         body->payload = std::move(response.result);
         const auto& bytes = body->payload->MemoryBytes();
@@ -657,11 +666,7 @@ struct HttpServer::Impl
                 controller->CloseConnection("HTTP 同步调用已断连或正在停止");
                 return;
             }
-            if (!response.result) {
-                WriteResponse(*controller, std::move(response));
-                return;
-            }
-            WriteResult(*controller, std::move(response), admission, receive);
+            WriteBody(*controller, std::move(response), admission, receive);
         } catch (...) {
             if (controller) {
                 Reject(*controller, 500, "HTTP 业务处理异常");

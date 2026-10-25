@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <brpc/channel.h>
 #include <brpc/closure_guard.h>
@@ -71,6 +72,90 @@ private:
     std::shared_ptr<ExecutionGate> m_gate;
 };
 
+/** @brief 可按任务阻塞确认；非指定成功任务持续慢失败，以核对新旧记录的公平调度。 */
+class ConfirmationNode final : public dcp::task::PluginTaskService
+{
+public:
+    void ReportTaskResult(
+        google::protobuf::RpcController* controller, const dcp::task::ReportTaskResultRequest* request,
+        dcp::execution::ExecutionControlResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        response->set_accepted(Confirm(*controller, request->task_id()));
+    }
+    void QueryTaskDelivery(
+        google::protobuf::RpcController* controller, const dcp::task::QueryTaskDeliveryRequest* request,
+        dcp::task::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        if (Confirm(*controller, request->task_id())) {
+            response->set_state(dcp::task::RESULT_CONFIRMED);
+        }
+    }
+    void Release()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_released = true;
+        m_changed.notify_all();
+    }
+    void Hold(const std::string& taskId)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_heldTask = taskId;
+    }
+    void ReleaseHeld()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_heldTask.clear();
+        m_changed.notify_all();
+    }
+    void Finish()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_released = true;
+        m_finish = true;
+        m_changed.notify_all();
+    }
+    bool WaitAttempts(std::size_t count)
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        return m_changed.wait_for(lock, 3s, [&] { return m_attempts.size() >= count; });
+    }
+    std::vector<std::string> Attempts()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_attempts;
+    }
+    std::string successfulTask;
+
+private:
+    bool Confirm(google::protobuf::RpcController& controller, const std::string& taskId)
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_attempts.push_back(taskId);
+        m_changed.notify_all();
+        m_changed.wait(lock, [&] { return m_released; });
+        m_changed.wait(lock, [&] { return m_finish || taskId != m_heldTask; });
+        if (m_finish || taskId == successfulTask) {
+            return true;
+        }
+        // 20ms 严格超过夹具的 10ms 退避；是否访问第三项由顺序断言，而非总运行时间判定。
+        if (m_changed.wait_for(lock, 20ms, [&] { return m_finish; })) {
+            return true;
+        }
+        controller.SetFailed("模拟持续缓慢的确认失败");
+        return false;
+    }
+    std::mutex m_mutex;
+    std::condition_variable m_changed;
+    std::vector<std::string> m_attempts;
+    std::string m_heldTask;
+    bool m_released = false;
+    bool m_finish = false;
+};
+
 class PluginTaskDeliveryTest : public ::testing::Test
 {
 protected:
@@ -98,7 +183,7 @@ protected:
         };
         ConfigureRuntime(4 * payload::kChunkBytes);
     }
-    void ConfigureRuntime(std::size_t resultLimit)
+    void ConfigureRuntime(std::size_t resultLimit, decltype(PluginRuntimeOptions::authorize) authorize = {})
     {
         if (m_runtime) {
             m_runtime->RequestStop();
@@ -117,9 +202,13 @@ protected:
         runtime.configuration.execution.maxRetainedInputBytes = 8 * payload::kChunkBytes;
         runtime.configuration.execution.maxCallInputBytes = runtime.configuration.execution.maxRetainedInputBytes;
         runtime.shutdown = m_shutdown;
-        runtime.authorize = [client = m_client](
-                                const execution_contract::ExecutionReference& reference, auto& deadline
-                            ) { return client->ClaimExecution(reference, deadline); };
+        if (authorize) {
+            runtime.authorize = std::move(authorize);
+        } else {
+            runtime.authorize = [client = m_client](
+                                    const execution_contract::ExecutionReference& reference, auto& deadline
+                                ) { return client->ClaimExecution(reference, deadline); };
+        }
         m_runtime = std::make_unique<PluginRuntime>(
             std::make_shared<test_fixture::PluginEntity>(
                 m_descriptor, std::make_shared<DeliveryExecutor>(m_calls, m_gate)
@@ -189,10 +278,10 @@ protected:
         m_node->Publish(metadata, std::move(bytes));
         return metadata;
     }
-    void Start(std::size_t maxLiveSessions = 1)
+    void Start(std::size_t maxLiveSessions = 1, const std::string& confirmationEndpoint = {})
     {
         PluginTaskDeliveryOptions options;
-        options.platformEndpoint = m_node->Endpoint();
+        options.platformEndpoint = confirmationEndpoint.empty() ? m_node->Endpoint() : confirmationEndpoint;
         options.instanceId = m_instance;
         options.maxLiveSessions = maxLiveSessions;
         options.shutdown = m_shutdown;
@@ -310,6 +399,106 @@ TEST_F(PluginTaskDeliveryTest, LostReportConfirmationQueriesOriginalTaskWithoutR
     EXPECT_EQ(m_calls->load(), 1);
     EXPECT_EQ(m_node->reports.load(), 1);
     EXPECT_EQ(m_node->authorizations.load(), 1);
+}
+
+TEST_F(PluginTaskDeliveryTest, SlowFailedConfirmationsCannotStarveLaterTasks)
+{
+    ConfirmationNode confirmations;
+    brpc::Server confirmationServer;
+    ASSERT_EQ(confirmationServer.AddService(&confirmations, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_EQ(confirmationServer.Start("127.0.0.1:0", nullptr), 0);
+    test::ScopeExit cleanup([&] {
+        confirmations.Finish();
+        if (m_delivery) {
+            m_delivery->CloseAdmission();
+            test::RequireTestDrain(m_delivery->WaitDrained(2s), "公平确认测试交付尾部");
+        }
+        confirmationServer.Stop(0);
+        confirmationServer.Join();
+    });
+    ConfigureRuntime(4 * payload::kChunkBytes, [](const auto&, auto&) {
+        return std::optional<execution_contract::ExecutionOutcome>{};
+    });
+    const auto endpoint = "127.0.0.1:" + std::to_string(confirmationServer.listen_address().port);
+    Start(3, endpoint);
+    const std::vector<std::string> taskIds{
+        "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003"
+    };
+    confirmations.successfulTask = taskIds.back();
+    for (const auto& taskId : taskIds) {
+        execution_contract::ExecutionAssignment assignment;
+        assignment.selection = {m_descriptor.contract.release, "echo.copy"};
+        assignment.binding = {taskId, taskId, GenerateUuidV4(), m_node->instanceId, m_instance};
+        assignment.requestId = GenerateUuidV4();
+        auto result = Attempt(std::move(assignment), "body");
+        ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+        EXPECT_TRUE(result.get().IsSucceeded());
+        ASSERT_TRUE(m_node->Wait([&] { return m_runtime->Snapshot().admission.sessions == 0; }));
+    }
+    ASSERT_TRUE(confirmations.WaitAttempts(1));
+    ASSERT_TRUE(m_streams->WaitDrained(2s));
+    ASSERT_EQ(m_delivery->Snapshot().pendingConfirmations, 3U);
+    confirmations.Release();
+    ASSERT_TRUE(confirmations.WaitAttempts(4));
+    const auto attempts = confirmations.Attempts();
+    EXPECT_EQ(std::vector<std::string>(attempts.begin(), attempts.begin() + 3), taskIds);
+    confirmations.Finish();
+    ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
+    EXPECT_EQ(m_calls->load(), 3);
+}
+
+TEST_F(PluginTaskDeliveryTest, NewConfirmationsDoNotDisplaceAnOlderDueRetry)
+{
+    ConfirmationNode confirmations;
+    brpc::Server confirmationServer;
+    ASSERT_EQ(confirmationServer.AddService(&confirmations, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_EQ(confirmationServer.Start("127.0.0.1:0", nullptr), 0);
+    test::ScopeExit cleanup([&] {
+        confirmations.Finish();
+        if (m_delivery) {
+            m_delivery->CloseAdmission();
+            test::RequireTestDrain(m_delivery->WaitDrained(2s), "新旧确认公平测试交付尾部");
+        }
+        confirmationServer.Stop(0);
+        confirmationServer.Join();
+    });
+    ConfigureRuntime(4 * payload::kChunkBytes, [](const auto&, auto&) {
+        return std::optional<execution_contract::ExecutionOutcome>{};
+    });
+    const auto endpoint = "127.0.0.1:" + std::to_string(confirmationServer.listen_address().port);
+    Start(3, endpoint);
+    const std::vector<std::string> taskIds{
+        "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003"
+    };
+    confirmations.Hold(taskIds[1]);
+    for (const auto& taskId : taskIds) {
+        if (taskId == taskIds.back()) {
+            ASSERT_TRUE(m_streams->WaitDrained(2s));
+            confirmations.Release();
+            ASSERT_TRUE(confirmations.WaitAttempts(2));
+            // 第二项已开始，证明第一项失败后的 retryAt 已写回；等其 10ms 退避到期再接纳新项。
+            std::this_thread::sleep_for(20ms);
+        }
+        execution_contract::ExecutionAssignment assignment;
+        assignment.selection = {m_descriptor.contract.release, "echo.copy"};
+        assignment.binding = {taskId, taskId, GenerateUuidV4(), m_node->instanceId, m_instance};
+        assignment.requestId = GenerateUuidV4();
+        auto result = Attempt(std::move(assignment), "body");
+        ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+        EXPECT_TRUE(result.get().IsSucceeded());
+        ASSERT_TRUE(m_node->Wait([&] { return m_runtime->Snapshot().admission.sessions == 0; }));
+    }
+    ASSERT_TRUE(m_streams->WaitDrained(2s));
+    confirmations.ReleaseHeld();
+    ASSERT_TRUE(confirmations.WaitAttempts(3));
+    const auto attempts = confirmations.Attempts();
+    const std::vector<std::string> expected{taskIds[0], taskIds[1], taskIds[0]};
+    EXPECT_EQ(std::vector<std::string>(attempts.begin(), attempts.begin() + 3), expected);
+    confirmations.Finish();
+    ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
+    EXPECT_EQ(m_calls->load(), 3);
 }
 
 TEST_F(PluginTaskDeliveryTest, LostAuthorizationReplyQueriesOriginalGrantWithoutAuthorizingAgain)

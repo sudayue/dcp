@@ -419,7 +419,7 @@ private:
 
 }  // namespace
 
-struct ChildCallState : std::enable_shared_from_this<ChildCallState>
+struct ChildCallState
 {
     /** @brief 整个集合的拥有输入预留；回调捕获也持有它，避免父退出提前归还额度。 */
     struct InputReservation
@@ -429,14 +429,6 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
             , executionLease(std::move(lease))
             , owner(runtime)
         {
-        }
-        ~InputReservation()
-        {
-            if (reserved) {
-                if (const auto runtime = owner.lock()) {
-                    runtime->ReleaseInputs(size);
-                }
-            }
         }
         bool Extend(std::size_t additional, memory::MemoryLease preparedMemory = {})
         {
@@ -448,18 +440,12 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
             if (!lease) {
                 return false;
             }
-            std::lock_guard<std::mutex> lock(runtime->mutex);
-            if (runtime->snapshot.stopping) {
-                return false;
-            }
             sharedLeases.push_back(std::move(lease));
             leaseSizes.push_back(additional);
             if (preparedMemory && !memory.Merge(std::move(preparedMemory))) {
                 throw std::logic_error("子输入内存不属于当前进程预算");
             }
-            runtime->snapshot.inputSize += additional;
             size += additional;
-            reserved = true;
             return true;
         }
         std::shared_ptr<InputReservation> Take(std::size_t bytes, std::size_t capacity)
@@ -483,19 +469,17 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
                 }
             }
             size -= bytes;
-            transferred->reserved = true;
             if (memory) {
                 transferred->memory = memory.Split(capacity);
             }
             return transferred;
         }
-        // 计数属于当前实例；回调不能通过调用端口反向形成 Impl 的拥有环。
+        // Extend/Take 仅由当前执行栈串行调用；出站回调只延续转交后的租约，不修改预留。
         // 准确退出租约最后归还，零字节出站回调也延续父任务的真实排空。
         std::shared_ptr<RuntimeDrain::Lease> drainLease;
         std::shared_ptr<ExecutionExitLease> executionLease;
         std::weak_ptr<ChildCallState> owner;
         std::size_t size = 0;  ///< 本集合已取得且仍持有的输入预留总容量，单位字节。
-        bool reserved = false;
         std::vector<std::shared_ptr<RuntimeAdmissionLease>> sharedLeases;
         memory::MemoryLease memory;
         std::vector<std::size_t> leaseSizes;
@@ -513,20 +497,7 @@ struct ChildCallState : std::enable_shared_from_this<ChildCallState>
         : options(std::move(configuration))
     {
     }
-    void ReleaseInputs(std::size_t bytes)
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        snapshot.inputSize -= bytes;
-    }
     const std::shared_ptr<const ChildCallOptions> options;
-    std::mutex mutex;
-    struct Snapshot
-    {
-        bool stopping = false;
-        std::size_t inputSize = 0;
-        std::size_t waiting = 0;
-        std::size_t resumeQueued = 0;
-    } snapshot;
 };
 
 struct ChildCallSession::Impl
@@ -590,29 +561,12 @@ struct ChildCallSession::Impl
         throw ExecutionInterrupted{code, childExecutionMayContinue};
     }
 
-    void EnterActivity(bool resume)
+    void EnterActivity()
     {
         if (StopRequested()) {
             Terminate();
         }
-        if (resume) {
-            std::lock_guard<std::mutex> lock(owner->mutex);
-            ++owner->snapshot.resumeQueued;
-        }
-        bool acquired = false;
-        try {
-            acquired = hooks.resume();
-        } catch (...) {
-            if (resume) {
-                std::lock_guard<std::mutex> lock(owner->mutex);
-                --owner->snapshot.resumeQueued;
-            }
-            throw;
-        }
-        if (resume) {
-            std::lock_guard<std::mutex> lock(owner->mutex);
-            --owner->snapshot.resumeQueued;
-        }
+        const bool acquired = hooks.resume();
         if (!acquired || StopRequested()) {
             Terminate();
         }
@@ -689,10 +643,6 @@ struct ChildCallSession::Impl
         try {
             while (batch.IsPending(stopPending)) {
                 hooks.suspend();
-                {
-                    std::lock_guard<std::mutex> lock(owner->mutex);
-                    ++owner->snapshot.waiting;
-                }
                 while (!stopPending && batch.CanSubmit(window)) {
                     if (StopRequested()) {
                         break;
@@ -789,10 +739,6 @@ struct ChildCallSession::Impl
                 const auto state = batch.Observe();
                 stopPending = stopPending || (policy == CallFailurePolicy::kStopPending && state.failed);
                 childExecutionMayContinue = childExecutionMayContinue || state.executionMayContinue;
-                {
-                    std::lock_guard<std::mutex> lock(owner->mutex);
-                    --owner->snapshot.waiting;
-                }
                 if (StopRequested()) {
                     childExecutionMayContinue = childExecutionMayContinue || state.completed < batch.Submitted();
                     batch.CancelPending();
@@ -803,8 +749,7 @@ struct ChildCallSession::Impl
                     batch.CancelPending();
                 }
                 try {
-                    constexpr bool kResumeWorkflow = true;
-                    EnterActivity(kResumeWorkflow);
+                    EnterActivity();
                 } catch (const ExecutionInterrupted& terminal) {
                     bool executionMayContinue = terminal.executionMayContinue;
                     const auto current = completionState->State();

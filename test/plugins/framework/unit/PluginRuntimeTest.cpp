@@ -866,6 +866,30 @@ TEST(ExecutionTrackerTest, FailedExitReportRetainsCapacityUntilAcknowledged)
     EXPECT_TRUE(tracker->Admit("second"));
 }
 
+TEST(ExecutionTrackerTest, NewExitReportRestartsRetriesAfterPreviousReportsDrain)
+{
+    std::atomic<int> reports{0};
+    auto tracker = std::make_shared<ExecutionTracker>(2);
+    tracker->SetExitReporter([&](execution_contract::ExecutionState state, const std::string& node) {
+        EXPECT_EQ(state.phase, execution_contract::ExecutionPhase::kDrained);
+        EXPECT_EQ(node, "node");
+        return ++reports % 2 == 0;
+    });
+    for (int wave = 0; wave < 3; ++wave) {
+        auto lease = tracker->Admit("wave-" + std::to_string(wave), "node");
+        ASSERT_TRUE(lease);
+        lease->Complete(ExecutionCode::kSucceeded);
+        lease->Returned();
+        lease.reset();
+        ASSERT_TRUE(tracker->WaitReportsDrained(std::chrono::steady_clock::now() + 1s));
+        EXPECT_EQ(tracker->Snapshot().pendingReports, 0U);
+        EXPECT_EQ(reports.load(), 2 * (wave + 1));
+    }
+    // 第三轮已回收一项已确认历史；重复唤醒与容量回收均不遗留待报告计数。
+    EXPECT_EQ(tracker->Snapshot().drained, 2U);
+    EXPECT_NO_THROW(tracker->SetExitReporter({}));
+}
+
 TEST_F(PluginRuntimeTest, FailedFinalReportRetriesWithoutReexecutingBusiness)
 {
     std::atomic<bool> acknowledge{false};

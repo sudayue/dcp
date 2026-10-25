@@ -333,7 +333,8 @@ dcp_add_gtest(dcp_platform_application_control_runtime_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/integration/ControlRuntimeTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
     LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport
-        dcp_platform_execution_transport dcp_platform_api dcp::identity)
+        dcp_platform_execution_transport dcp_platform_api dcp::identity dcp_test_http_client
+        nlohmann_json::nlohmann_json)
 
 dcp_add_gtest(dcp_platform_task_publication_test
     MODULE platform LAYER unit

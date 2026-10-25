@@ -69,4 +69,4 @@ dcp_add_gtest(dcp_infra_log_config_test
 dcp_add_gtest(dcp_infra_file_store_test
     MODULE infra LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/infra/storage/unit/FileStoreTest.cpp
-    LIBS dcp::storage dcp::identity SQLite::SQLite3)
+    LIBS dcp::storage dcp::identity)

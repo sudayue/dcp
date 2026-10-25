@@ -179,11 +179,9 @@ JobSweepChange JobTable::Sweep(JobTimePoint now)
 {
     JobSweepChange change;
     change.releaseResults.reserve(m_options.cleanupBatchSize);
-    change.releaseTokens.reserve(m_options.cleanupBatchSize);
     std::size_t processed = 0;
     while (!m_deadlines.empty() && m_deadlines.begin()->first <= now && processed < m_options.cleanupBatchSize) {
         const auto jobId = m_deadlines.begin()->second;
-        change.releaseTokens.emplace_back(jobId, m_jobs.at(jobId).resultToken);
         change.releaseResults.push_back(jobId);
         change.timedOutJobIds.push_back(jobId);
         CancelJob(jobId, now, ExecutionCode::kTimeout);
@@ -194,7 +192,6 @@ JobSweepChange JobTable::Sweep(JobTimePoint now)
         const auto terminal = m_terminal.begin();
         const auto& jobId = terminal->second;
         change.releaseResults.push_back(jobId);
-        change.releaseTokens.emplace_back(jobId, m_jobs.at(jobId).resultToken);
         m_jobs.erase(jobId);
         m_terminal.erase(terminal);
         ++change.removedRecords;

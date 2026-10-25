@@ -92,7 +92,7 @@ FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参
 实例仍须满足固定操作合同，不支持 `enabled_operations` 覆盖。
 身份库固定为安装根下 `data/db/plugin.db`；缓存、日志和快照路径由组件及实例名派生。
 其他字段不读取；部署应删除旧策略和路径字段。
-物理请求不配置线程数；旧请求 `NumThreads` 兼容忽略，部署 `solver_threads` 明确拒绝，执行器只在内部 DOM 写入有效线程额度。
+物理请求不配置线程数；旧请求 `NumThreads` 和未读取的部署 `solver_threads` 均忽略，执行器只在内部 DOM 写入有效线程额度。
 具体入口冻结 max_running，统一交给宿主活动许可、执行预算和共享池，不按 CPU 数量另行推导。
 每代创建规则捕获快照目录并构造 FastAcousticPlugin，装配期间不再读取实例 YAML。
 正常启动只接受 `--config`，部署字段统一从 YAML 读取，不再提供单独 CLI 覆盖。

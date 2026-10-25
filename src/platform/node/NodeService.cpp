@@ -228,10 +228,10 @@ NodeAdmission NodeService::CheckAdmission(const PluginSelection& selection, std:
     return m_owner->directory.CheckAdmission(selection, inputSize, m_options.clockNow());
 }
 
-std::vector<AvailablePluginPublication> NodeService::ListPluginPublications() const
+PluginDiscoveryResult NodeService::ListPluginPublications(std::size_t maxProfiles, std::string_view pluginId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.ListPluginPublications(m_options.clockNow());
+    return m_owner->directory.ListPluginPublications(m_options.clockNow(), maxProfiles, pluginId);
 }
 
 std::shared_ptr<const PluginReleaseSnapshot> NodeService::FreezeReleases() const

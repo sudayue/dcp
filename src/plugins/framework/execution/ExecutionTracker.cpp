@@ -137,11 +137,14 @@ void ExecutionTracker::SetPhase(const std::string& taskId, ExecutionPhase phase)
         return;
     }
     found->second.execution.phase = phase;
-    m_condition.notify_all();
     if (phase == ExecutionPhase::kDrained && m_reporter) {
         found->second.awaitingReport = true;
+        ++m_pendingReports;
+        m_condition.notify_all();
         lock.unlock();
         ReportExit(taskId);
+    } else {
+        m_condition.notify_all();
     }
 }
 
@@ -191,7 +194,10 @@ void ExecutionTracker::ReportExit(const std::string& taskId) noexcept
         std::lock_guard<std::mutex> lock(m_mutex);
         auto& record = m_records.at(taskId);
         record.reporting = false;
-        record.awaitingReport = !acknowledged;
+        if (acknowledged) {
+            record.awaitingReport = false;
+            --m_pendingReports;
+        }
         m_condition.notify_all();
     } catch (...) {
         ERRLOG("退出报告准备异常，账本保留未确认事实");
@@ -205,8 +211,19 @@ void ExecutionTracker::RetryReports() noexcept
             std::vector<std::string> pending;
             {
                 std::unique_lock<std::mutex> lock(m_mutex);
-                if (m_condition.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_stopping; })) {
+                // 已确认历史保留供查询；没有待确认事实时不周期扫描整张账本。
+                m_condition.wait(lock, [this] { return m_stopping || m_pendingReports != 0; });
+                if (m_stopping) {
                     return;
+                }
+                m_condition.wait_for(lock, std::chrono::milliseconds(100), [this] {
+                    return m_stopping || m_pendingReports == 0;
+                });
+                if (m_stopping) {
+                    return;
+                }
+                if (m_pendingReports == 0) {
+                    continue;
                 }
                 for (const auto& [taskId, record] : m_records) {
                     if (record.awaitingReport && !record.reporting) {

@@ -1860,16 +1860,100 @@ TEST_F(HttpServerTest, DisconnectedFixedLengthResponseReturnsMemoryAndAdmissionW
     EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
+TEST_F(HttpServerTest, OrdinaryResponseRetainsMemoryAndAdmissionUntilSocketDrains)
+{
+    SocketWriteLimits writeLimits;
+    const std::string body(5 * 1024 * 1024, 'r');
+    auto options = Options();
+    options.maxConcurrency = 1;
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(body.size() + 1024);
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return Reply(body); });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port, 4096);
+    connection.Send("GET /api/dcp/v4/plugins HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    ASSERT_TRUE(connection.HasIncomingData(1s));
+    // socket 队列仍拥有原正文；统一预算和入口许可必须继续保留。
+    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
+    dcp::test::HttpClient client("127.0.0.1", m_port);
+    const auto blocked = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
+    ASSERT_TRUE(blocked.response) << blocked.transportError;
+    EXPECT_EQ(blocked.response->statusCode, 503);
+    auto stopped = std::async(std::launch::async, [&server] {
+        server.Stop();
+        server.Join();
+    });
+    EXPECT_EQ(stopped.wait_for(100ms), std::future_status::timeout);
+    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
+    connection.Abort();
+    EXPECT_EQ(stopped.wait_for(2s), std::future_status::ready);
+    stopped.get();
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+}
+
+TEST_F(HttpServerTest, OrdinaryResponseDisconnectReturnsMemoryAndAdmission)
+{
+    SocketWriteLimits writeLimits;
+    const std::string body(4 * 1024 * 1024, 'r');
+    auto options = Options();
+    options.maxConcurrency = 1;
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(body.size() + 1024);
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return Reply(body); });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port, 4096);
+    connection.Send("GET /api/dcp/v4/plugins HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    ASSERT_TRUE(connection.HasIncomingData(1s));
+    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
+    connection.Abort();
+    EXPECT_TRUE(dcp::test::PollUntil([&] { return options.memoryBudget->Snapshot().usedBytes == 0; }, 2000, 5));
+    dcp::test::HttpClient client("127.0.0.1", m_port);
+    const auto next = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
+    ASSERT_TRUE(next.response) << next.transportError;
+    EXPECT_EQ(next.response->statusCode, 200);
+    EXPECT_EQ(next.response->body, body);
+    server.Stop();
+    server.Join();
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+}
+
+TEST_F(HttpServerTest, OrdinaryResponseRejectsMissingMemoryWithoutLeakingAdmission)
+{
+    auto options = Options();
+    options.maxConcurrency = 1;
+    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1024);
+    std::atomic<int> calls{0};
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) {
+        return Reply(++calls == 1 ? std::string(2048, 'r') : "ok");
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    dcp::test::HttpClient client("127.0.0.1", m_port);
+    const auto rejected = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
+    ASSERT_TRUE(rejected.response) << rejected.transportError;
+    EXPECT_EQ(rejected.response->statusCode, 503);
+    const auto accepted = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
+    ASSERT_TRUE(accepted.response) << accepted.transportError;
+    EXPECT_EQ(accepted.response->statusCode, 200);
+    EXPECT_EQ(accepted.response->body, "ok");
+    server.Stop();
+    server.Join();
+    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
+}
+
 TEST_F(HttpServerTest, HeadCannotInvokeAndFileResultIsRejectedWithoutReading)
 {
     const std::string body(128 * 1024, 'r');
     dcp::storage::FileStore store(ResultOptions());
     ASSERT_FALSE(store.Reserve("result", body.size()));
-    ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(store.Publish("result", body)));
+    auto write = store.BeginWrite("result", body.size());
+    ASSERT_TRUE(std::holds_alternative<dcp::storage::FileWriter>(write));
+    auto writer = std::get<dcp::storage::FileWriter>(std::move(write));
+    for (std::size_t offset = 0; offset < body.size(); offset += 64 * 1024) {
+        ASSERT_FALSE(writer.Write(std::string_view(body).substr(offset, 64 * 1024)));
+    }
+    ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(writer.Commit()));
     std::atomic<int> calls{0};
     dcp::HttpServer server(Options(), [&](GatewayHttpRequest) {
         ++calls;
-        auto read = store.Acquire("result");
+        auto read = writer.TakeFile();
         if (std::holds_alternative<dcp::storage::FileFailure>(read)) {
             throw std::runtime_error("测试文件结果租约获取失败");
         }

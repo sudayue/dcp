@@ -249,7 +249,7 @@ TEST_F(NodeControlRpcTest, PartialReportReservesBeforeDecodeAndReleasesOnlyOnPre
     rpc.ReportPluginsChunk(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     EXPECT_GT(budget->Snapshot().usedBytes, 0U);
-    EXPECT_TRUE(m_service.ListPluginPublications().empty());
+    EXPECT_TRUE(std::get<std::vector<dcp::AvailablePluginPublication>>(m_service.ListPluginPublications()).empty());
     rpc.DiscardReport({request.endpoint(), GenerateUuidV4()});
     EXPECT_GT(budget->Snapshot().usedBytes, 0U);
     rpc.DiscardReport({request.endpoint(), request.instance_id()});
@@ -269,7 +269,7 @@ TEST_F(NodeControlRpcTest, PartialReportReservesBeforeDecodeAndReleasesOnlyOnPre
     request.set_report_sequence(request.report_sequence() + 1);
     rpc.ReportPluginsChunk(request, &response);
     EXPECT_FALSE(response.success());
-    EXPECT_TRUE(m_service.ListPluginPublications().empty());
+    EXPECT_TRUE(std::get<std::vector<dcp::AvailablePluginPublication>>(m_service.ListPluginPublications()).empty());
 }
 
 TEST_F(NodeControlRpcTest, EncodedChunkLimitIncludesUnknownFieldsAndRejectsOneExtraByte)
@@ -346,7 +346,7 @@ TEST_F(NodeControlRpcTest, ContinuationAllocationFailureKeepsPrefixAndBothBudget
     ASSERT_TRUE(node_report_allocation_failure::triggered);
     EXPECT_FALSE(response.success());
     EXPECT_EQ(budget->Snapshot().usedBytes, beforeUsage);
-    EXPECT_TRUE(m_service.ListPluginPublications().empty());
+    EXPECT_TRUE(std::get<std::vector<dcp::AvailablePluginPublication>>(m_service.ListPluginPublications()).empty());
     rpc.ReportPluginsChunk(last, &response);
     ASSERT_TRUE(response.committed()) << response.message();
     EXPECT_EQ(m_service.CaptureSnapshot().front().Instances().size(), 2U);
@@ -413,7 +413,7 @@ TEST_F(NodeControlRpcTest, CommitExceptionReturnsAdmissionAndMemoryForNewFullRep
     rpc.ReportPluginsChunk(request, &response);
     ASSERT_EQ(clockCalls, 3U);
     EXPECT_FALSE(response.success());
-    EXPECT_TRUE(service.ListPluginPublications().empty());
+    EXPECT_TRUE(std::get<std::vector<dcp::AvailablePluginPublication>>(service.ListPluginPublications()).empty());
     EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
     failCommit = false;
     request.set_report_sequence(request.report_sequence() + 1);
@@ -509,14 +509,14 @@ TEST_F(NodeControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapshot)
     request.mutable_plugins(0)->mutable_plugin()->mutable_definition()->clear_operations();
     m_rpc.ReportPluginsChunk(request, &response);
     EXPECT_FALSE(response.success());
-    const auto current = m_service.ListPluginPublications();
+    const auto current = std::get<std::vector<dcp::AvailablePluginPublication>>(m_service.ListPluginPublications());
     ASSERT_EQ(current.size(), 1U);
     request = MakeReport();
     request.clear_plugins();
     request.set_total_plugins(0);
     m_rpc.ReportPluginsChunk(request, &response);
     EXPECT_TRUE(response.success());
-    EXPECT_TRUE(m_service.ListPluginPublications().empty());
+    EXPECT_TRUE(std::get<std::vector<dcp::AvailablePluginPublication>>(m_service.ListPluginPublications()).empty());
 }
 
 TEST_F(NodeControlRpcTest, CapacityProfilesAreNeverCombined)
@@ -563,7 +563,7 @@ TEST_F(NodeControlRpcTest, ReplacementRejectsOldHeartbeatAndFullReport)
     dcp::node::ReportPluginsChunkResponse response;
     m_rpc.ReportPluginsChunk(oldReport, &response);
     EXPECT_FALSE(response.success());
-    EXPECT_TRUE(m_service.ListPluginPublications().empty());
+    EXPECT_TRUE(std::get<std::vector<dcp::AvailablePluginPublication>>(m_service.ListPluginPublications()).empty());
 }
 
 TEST_F(NodeControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRouting)
@@ -596,7 +596,7 @@ TEST_F(NodeControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
     latest.set_report_sequence(0);
     m_rpc.ReportPluginsChunk(latest, &response);
     EXPECT_FALSE(response.success());
-    EXPECT_TRUE(m_service.ListPluginPublications().empty());
+    EXPECT_TRUE(std::get<std::vector<dcp::AvailablePluginPublication>>(m_service.ListPluginPublications()).empty());
 }
 
 TEST_F(NodeControlRpcTest, FullReportLimitIsSharedWithDirectoryAndRejectsWholeOversizedSnapshot)
@@ -632,7 +632,7 @@ TEST_F(NodeControlRpcTest, FullReportLimitIsSharedWithDirectoryAndRejectsWholeOv
     ASSERT_EQ(unchanged.size(), 1U);
     EXPECT_EQ(unchanged.front().sequence, snapshot.front().sequence);
     EXPECT_EQ(unchanged.front().Instances().size(), kMaxReportedPluginInstances);
-    EXPECT_FALSE(m_service.ListPluginPublications().empty());
+    EXPECT_FALSE(std::get<std::vector<dcp::AvailablePluginPublication>>(m_service.ListPluginPublications()).empty());
 }
 
 TEST_F(NodeControlRpcTest, OnlyCompleteOrderedChunksReplaceTheDirectoryAndPreserveReservations)

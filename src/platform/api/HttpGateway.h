@@ -46,7 +46,8 @@ public:
      */
     HttpGateway(
         NodeService& nodes, JobService& jobs, HttpGatewayQueries queries = {},
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(120000)
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(120000),
+        std::shared_ptr<memory::MemoryBudget> memoryBudget = {}
     );
     /** @brief 处理已通过 HTTP 边界路由和编码校验的拥有型请求；公开调用移交正文并等待终态。
      * @details request.route 由 ResolveHttpRoute 建立，Gateway 不重复拆分路径或校验 HTTP 方法。
@@ -63,6 +64,7 @@ private:
     JobService& m_jobService;
     HttpGatewayQueries m_queries;
     std::chrono::milliseconds m_timeout;
+    std::shared_ptr<memory::MemoryBudget> m_memoryBudget;
 };
 }  // namespace dcp
 

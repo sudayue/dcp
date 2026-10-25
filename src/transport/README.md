@@ -87,7 +87,8 @@ ReadTaskReport 返回 TaskReport 或本地拒绝诊断；合法远端失败仍�
 ReadExecutionStateResponse 返回状态、仅由 unknown=true 表达的 monostate 或错误诊断；上层查询可保留 optional。
 ReadTaskDeliveryResponse 返回投递状态或失败报告，查询失败始终为 kMayContinue，不能成为未启动证明。
 查询错误不授予执行权、不确认结果、不证明未启动或 Drained，确认记录按既有退避及停止期限收敛。
-正文在 64 KiB 以内使用内存，更大正文用文件完整接收，单块上限 1 MiB；所有根/子调用共用绑定流。
+载荷接收按热驻留意图和统一内存预算选择内存或临时文件，不按固定字节阈值选择；单块上限 1 MiB。
+所有根/子调用共用绑定流；控制端最终结果只在内存中完整接收，预算不足明确失败，不落盘等待 HTTP 下载。
 成功发送只编码已经提交的完整结果，编码错误作为传输失败报告，不补齐回执或改写业务终态。
 
 TaskInvocationClient 拥有 Channel、请求、Controller、响应、一次完成权及通信尾部；不选择节点/控制角色。

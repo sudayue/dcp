@@ -94,6 +94,8 @@ private:
     mutable std::mutex m_mutex;
     mutable std::condition_variable m_condition;
     std::unordered_map<std::string, Record> m_records;
+    // 同锁维护的待确认数量只用于唤醒重试线程；每项事实仍由 Record::awaitingReport 表达。
+    std::size_t m_pendingReports = 0;
     std::function<bool(execution_contract::ExecutionState, const std::string&)> m_reporter;
     std::thread m_reporterThread;
     bool m_stopping = false;

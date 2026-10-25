@@ -5,7 +5,9 @@
 共用退出请求，实际停止与资源排空仍由 PlatformApp 按依赖顺序完成。
 PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装配。
 实例 YAML 只开放 H/M、角色、地址及允许的插件端点主机选择。
-载荷、结果、投影和日志分别固定为安装根下 data/cache、result、data/platform_runtime_v14.db、logs/platform.log。
+控制角色的临时输入缓存、运维投影和日志分别固定为安装根下 data/cache、data/platform_runtime_v14.db、logs/platform.log。
+同步最终结果在热内存中直接交给 HTTP，不建立结果文件、持久化仓库或独立下载入口。
+纯 execution 只中转任务流，不创建控制缓存、不校验缓存专属配置；已有控制缓存保留至下次 control/combined 启动时清理。
 加载器不读取旧路径字段；内部 Options 保留装配及测试隔离所需的路径注入。
 期限、心跳、清理、诊断长度、接纳与存储额度采用代码中的固定策略，不从 YAML 读取。
 正文与结果等独立资源限额继续生效；移除 YAML 覆盖入口不会移除这些容量约束。
@@ -13,7 +15,7 @@ PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装
 | 目录 | 维护入口与职责 |
 |---|---|
 | application | PlatformApp 串行生命周期；PlatformGeneration 拥有整代资源，ControlRuntime/ExecutionRuntime 封装角色能力 |
-| job | JobTable/Registry/Service/Executor 与结果存储，单向依赖 Task |
+| job | JobTable/Registry/Service/Executor 与完整内存结果交接，单向依赖 Task |
 | task | TaskTree/Coordinator 统一根/子目标选择和退出跟踪，拥有任务发布及协议适配 |
 | node | NodeDirectory 的纯值规则，NodeService 的同步/租约，NodeSession 的登记恢复和完整报告 |
 | execution | NodeExecutionService 的绑定、直接交付/一次执行权、结果确认及真实退出；PluginDirectory/Service 管理本机插件实例 |
@@ -28,8 +30,8 @@ DCP 按原始 URL 分派，客户端 HTTP v4 路径不变，不使用 REST 映�
 请求头阶段按 Plugins、Metrics 入口组分别接纳，完整接收成功后才交付业务，探针不占业务额度。
 公开操作由一次同步 POST 返回原始正文，旧 Job 查询/结果/取消 HTTP 路由退役。
 Plugins 许可覆盖接收、Job 等待、完整结果准备及实际发送尾部；输入移入 Job 后归还 HTTP 正文字节预留。
-结果 IOBuf 的最后引用释放后才归还入口额度及结果字节预留；FileLease 读取许可也持续覆盖发送尾部，
-结果下载上限固定为 16，与入口组接纳上限分别控制容量。
+目录、指标等已接纳的普通响应与完整结果共用正文发送所有权；IOBuf 在 socket 写入队列的最后引用释放后，
+才归还正文内存预算和入口许可。文件缓存只承载临时冷输入，不参与 HTTP 结果发送或下载准入。
 正文接收绝对期限固定为 60 秒，从请求头进入 DCP 起算。
 两个 Server 共享进程 bthread 调度，rpc_threads 仅为提示，HTTP Server 不另行增加工作线程提示。
 北向单正文硬上限 4 MiB；已知长度头阶段校验并预留声明长度，chunked 按实际增量申请 256 MiB 共享逻辑正文预算。
@@ -40,6 +42,10 @@ HTTP 仍渐进接收，以在完整收包前执行分组准入、共享预算和
 接收默认绝对期限 60 秒，持续收到数据不延长；超限、接收超时或停止不提交部分正文。
 原始正文直接构建并移动交付，无新增业务解析或格式转换；业务期限完整接收后起算。完整结果在预算内准备，使用标准 Content-Length 返回。
 完整结果正文和原内存预算由 IOBuf 保留至真实发送尾部，停止等待实际资源排空。
+插件目录按当前可用普通内存额度确定本次 profile 上限（最多 256），聚合前每 profile 预留 256 KiB，总预留最多 64 MiB。
+可用额度取进程总剩余额度与普通用途剩余额度的较小值；不足一个 profile、实际申请因竞争失败或本次 profile 上限不足均返回 503。
+响应正文最多 16 MiB，超限返回 503，不发送部分目录；详情按 plugin_id 在聚合时筛选。
+构造完成后只保留正文实际容量的预算到发送尾部；这些额度不构成进程 RSS 硬上限。
 
 JobService 通过 NodeService.PrepareRoot 冻结版本、默认操作合同、根结果上限及绝对期限。
 Job 原子接纳元数据和一次结果接收责任后复核目录、接纳任务树并入队；结果声明到达后，
@@ -131,7 +137,7 @@ Platform 的内部节点/执行/TaskControl 协议各归所属业务。TaskContr
 task/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
 插件侧绑定 ClaimExecution、共享 Workflow/Report 方法及 QueryTaskDelivery；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
-静态身份采用 Schema 12，运维投影采用独立版本域的格式 12，投影默认路径为 data/platform_runtime_v14.db；投影不参与发布选择。
+静态身份采用 Schema 12，运维投影采用独立版本域的格式 14，投影默认路径为 data/platform_runtime_v14.db；投影不参与发布选择。
 
 正式部署由独立看门狗拥有 Platform 进程，直接保有 Process 对象、PID 和 start_ticks。
 Platform 自行生成每代业务 UUID，同时把本进程 PID/start_ticks 写入元数据；每代唯一拥有 RuntimeDb/NodeProjection，三角色均

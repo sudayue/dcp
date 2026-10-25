@@ -191,10 +191,10 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
 | logging.level / console | 诊断等级和终端输出，默认 INFO / false |
 
-Platform 路径固定为 `data/cache`（载荷）、`data/platform_runtime_v14.db`（运维投影）、
+Platform 路径固定为 `data/cache`（控制角色的临时输入缓存）、`data/platform_runtime_v14.db`（运维投影）、
 `logs/platform.log`（日志），相对安装根工作目录，不接受 YAML 路径覆盖。投影格式 14 不随 RPC 版本变化。
 platform.http 仅读取 listen_address；旧 results、jobs、dispatch、tasks、registration、
-node_rpc、invocation 等块及其内部策略项均明确拒绝。logging 仅读取 level/console，等级可为 DEBUG、INFO、WARN、
+node_rpc、invocation 等块及其内部策略项不读取并忽略。logging 仅读取 level/console，等级可为 DEBUG、INFO、WARN、
 WARNING 或 ERROR，大小写不敏感；非法等级加载失败。日志固定每文件 50 MiB，保留 5 份归档。
 stdout/stderr 单独保存到安装根 `logs/console/platform.console.log`、`logs/console/plugin-<实例名>.console.log`；
 看门狗自身输出为 `logs/console/watchdog.console.log`，manual 与 systemd 使用同一路径。
@@ -208,7 +208,8 @@ combined/control 使用 HTTP 和节点 RPC 两个端口；execution 只监听节
 DCP 按原始路径和方法分派，不使用 REST 映射，不注册内部 RPC 和内建页面。两个 Server 共享进程 bthread 调度，
 代码固定的 RPC 线程数只是工作线程提示；HTTP Server 不额外增加提示，不表示独占线程池或隔离容量。
 brpc 在请求头阶段进入回调，先校验路径、方法与头，再取得入口许可并安装读取器；应用接纳不足返回 503。
-Plugins 许可覆盖同步调用；标准结果 IOBuf 持有原结果正文及内存预算至真实发送尾部。
+Plugins 许可覆盖同步调用；目录、指标等已接纳的普通响应与完整结果共用 IOBuf 正文所有权，
+正文、内存预算和入口许可保留至 socket 写入队列最后引用释放。
 北向 HTTP/1.1 默认复用连接；显式 `Connection: close` 在完整响应发送后关闭。HTTP/1.0 默认关闭。
 头阶段拒绝或正文接收失败关闭连接；完整消费正文后的业务错误允许复用。默认空闲期限为 5 秒，不是计算超时。
 Postman 正常链路默认复用，“03 连接模式”提供显式短连接；旧安装升级前可临时使用关闭头。
@@ -218,6 +219,7 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 | 北向 HTTP 正文 / 根任务输入上限 | 4 MiB |
 | 内部执行节点输入上限 | 64 MiB |
 | HTTP 接纳 / 接收与处理共享预算 | 每入口组 32 / 256 MiB |
+| 插件目录 profile / 构造预留 / 响应正文上限 | 最多 256 / 每 profile 256 KiB、最多 64 MiB / 16 MiB |
 | 正文接收绝对期限 / 连接空闲 | 60 / 5 秒 |
 | Job 记录上限 | 10000 |
 | 单结果上限 / 结果总内存 | 256 MiB / 与进程其他正文共享 M |
@@ -231,7 +233,7 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 以及 logging.level/console。FastAcoustic 另外使用 max_running，
 固定单操作，默认同时执行 8 个任务。Model 同样使用实例 YAML，导入时自动生成，包元数据保持独立。
 声学 max_running 默认 8、允许 1–8，同时决定任务活动上限和共享求解池线程数；
-声线分块总数随任务参数变化，不设单任务拆分数量上限，按轮次进入共享池；旧部署 solver_threads 明确拒绝，请求 NumThreads 兼容忽略。
+声线分块总数随任务参数变化，不设单任务拆分数量上限，按轮次进入共享池；旧部署 solver_threads 不读取并忽略，请求 NumThreads 兼容忽略。
 平坦 YAML 必填 memory_max_bytes 和 managed_memory_bytes。
 内部 RPC 线程、心跳、期限及具体算法工作策略不接受 YAML 覆盖。
 
@@ -274,11 +276,14 @@ Model 使用包内完整操作定义；原生参数 max_running 默认继承包�
 平台的临时载荷缓存默认 `data/cache`，默认声学实例为 `data/plugins/acoustic/cache`；
 自定义声学实例与 Model 使用 `data/plugins/<组件>/<实例名>/cache`。
 本地载荷缓存代码固定为 1 GiB。
-每次启动在缓存目录下创建一个 UUID 子目录，用于隔离本次进程使用的临时文件；UUID 不是任务 ID。
+control/combined 及插件宿主每次启动在各自缓存目录下创建一个 UUID 子目录，隔离本次进程使用的临时文件；UUID 不是任务 ID。
+纯 execution 只中转流，不创建控制缓存，也不校验缓存目录和容量等专属配置；已有控制缓存保留至下次 control/combined 启动清理。
 旧启动目录在确认没有进程或读取租约持有后，清理受管文件并移除空目录，含未知文件的目录保留。
 缓存用完释放，不作为结果归档；同步最终结果完整接收校验后在内存中直接移交 HTTP，不写入 `data/results/`。
 声学 `input_snapshots/` 是为了复现问题保存的原始输入副本，独立保留 1 小时，计算不依赖这些副本。
-明确拒绝旧 temporary_data_directory/max_temporary_data_bytes 及 max_payload_cache_size，不恢复旧任务。全量安装在旧代退出后迁移旧固定目录，冲突时保留两侧并拒绝。
+旧 temporary_data_directory/max_temporary_data_bytes 及 max_payload_cache_size 不读取并忽略，不恢复旧任务。
+FileStore 只保留临时载荷事务，不提供 SQLite 索引、TTL 或持久恢复；没有 maxReaders 下载准入额度，activeReaders 统计实际存活的 FileLease。
+全量安装在旧代退出后迁移旧固定目录，冲突时保留两侧并拒绝。
 控制最终结果使用接收时取得的共享内存预算，正文和预算一起交接，不再有独立最终结果文件存储或下载许可。
 HTTP /metrics 的 payload 对象包含平台本地 cached_size、reserved_size、registered_files、active_reads。
 插件跨进程统计和探针程序已移除；宿主保留收尾需要的内部交付与通信快照。
@@ -310,7 +315,7 @@ logging:
 自定义声学及 Model 缓存为 `data/plugins/<组件>/<实例名>/cache`，声学快照位于该缓存同级 input_snapshots/。
 日志固定为 `logs/plugins/<组件>/<实例名>.log`。未设置 Model 实例名时，路径使用组件名 `model`。
 实例名须为安全的单段目录名；所有路径相对安装根工作目录，由具体进程装配，不添加运行 UUID。
-YAML 中旧 plugin_db、payload_directory、log_file、snapshot_directory 字段明确拒绝，升级前必须删除；
+YAML 中旧 plugin_db、payload_directory、log_file、snapshot_directory 字段不读取并忽略，升级模板应删除这些无效字段；
 Model 对应的三个 CLI 路径参数已经移除，传入时明确报未知参数。`--describe_config` 仍输出实际日志路径，
 Platform 的描述仍输出实际 projection_path，供看门狗定位资源，不是配置入口。
 
@@ -345,6 +350,12 @@ Model 实例 YAML 由导入流程生成到 plugins/model/conf/<导入名>.yaml�
 
 目录来自控制节点接收的实时执行节点报告，包含稳定 `plugin_id`、精确 `version`、
 已启用操作的 input_encoding/output_encoding 以及完整独立 capacity_profiles；不合并不同实例的最大容量。
+每次目录或详情按当前可用普通额度确定本次 profile 上限，最多 256 个；可用额度取进程总剩余额度与普通用途剩余额度的较小值。
+构造前按本次上限每 profile 预留 256 KiB，总预留最多 64 MiB，覆盖聚合副本、JSON 和序列化增长。
+不足一个 profile 的预算、实际申请因竞争失败或目录超过本次 profile 上限时返回 503；响应正文上限为 16 MiB，超限同样返回 503。
+所有容量拒绝均不截断或返回部分目录。
+单插件详情 /api/dcp/v4/plugins/{plugin_id} 在聚合时筛选，其他插件不占本次 profile 额度。
+聚合和 JSON 临时对象释放后，保留正文实际容量的预算及入口许可到 socket 发送尾部；这些逻辑额度不是 RSS 硬上限。
 注册操作名仍是平台与插件的合同，HTTP 调用端固定使用 calculate。
 选定最高在线发布后，显式 calculate 优先，否则必须只有一个注册操作；多操作且没有
 calculate 时返回 400，不按输入编码、容量或旧版本猜测默认操作。所有注册操作均参与默认选择。
@@ -922,7 +933,7 @@ HTTP v4、RPC 线上字段、BTL1 v1 和实际 Model ABI 继续使用当前合�
 
 - 元数据 RPC 共用拥有型 RpcCall；发布 Channel 由一次调用拥有。期限统一按本跳发起时刻加远端剩余窗口仅收紧。
 - PluginRuntimeOptions 保存唯一 PluginInstanceConfiguration，广告从实体属性与有效配置派生；PluginExecutionContext 作者只接收根/当前 TaskIdentity。
-- Job 执行期限使用单调时钟；成功结果首次提交时计算 UTC 绝对到期时间并持久化，恢复沿用原值。
+- Job 执行期限和有界终态元数据保留使用单调时钟；完整结果仅在内存中交接，发送后释放，不持久恢复。
   NodeLease 不透明且不可复制，释放消费令牌。
 - Model 宿主仅加载 adapter=model 的静态身份；包读取期路径和派生名称不进入长期对象。
 - resources/fastaf是外部模型copy，沿用既有导入实现和FastAcousticLocal入口；本轮不重构其数学API、对象布局或内部算法。
@@ -933,7 +944,7 @@ HTTP v4、RPC 线上字段、BTL1 v1 和实际 Model ABI 继续使用当前合�
 静态身份库当前为 Schema 12：仅 plugin 维护身份、加载 adapter 和外部包名，版本不进入静态库。
 展示名可缺失或为空，仅受 512 字节限制；Model 的规范化包版本和 Builtin 的程序版本直接用于运行发布。
 程序启动仅只读查询，拒绝其它 Schema；开发环境使用当前 SQL 基线重新建库，不提供历史迁移。
-运行运维投影 v12 属于另一独立版本域。
+运行运维投影 v14 属于另一独立版本域。
 
 
 ### 本机运行投影与启动确认（格式 14）

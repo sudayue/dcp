@@ -44,7 +44,7 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
     {
         execution_contract::ExecutionBinding binding;
         std::string requestId;
-        Clock::time_point retryAt = Clock::time_point::min();
+        Clock::time_point retryAt = Clock::now();
         Delivery delivery = Delivery::kReceiving;
         // 通信关闭独立于业务返回和结果确认；真实算法退出由 Runtime/Tracker 维护。
         bool closed = false;
@@ -242,19 +242,24 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
                 {
                     std::unique_lock<std::mutex> lock(mutex);
                     auto retryAt = Clock::time_point::max();
+                    const auto now = Clock::now();
+                    const auto confirmationDeadline = options.shutdown->Deadline();
                     for (const auto& [id, transfer] : transfers) {
                         (void)id;
                         if (transfer->delivery != Delivery::kReportPending &&
                             transfer->delivery != Delivery::kQueryPending) {
                             continue;
                         }
-                        const auto confirmationDeadline = options.shutdown->Deadline();
-                        if (transfer->retryAt <= Clock::now() || confirmationDeadline <= Clock::now()) {
+                        const auto due = std::min(transfer->retryAt, confirmationDeadline);
+                        if (due < retryAt) {
+                            retryAt = due;
                             confirmation = transfer;
                             pending = transfer->delivery;
-                            break;
                         }
-                        retryAt = std::min({retryAt, transfer->retryAt, confirmationDeadline});
+                    }
+                    // 最早到期者先处理；慢失败更新自己的 retryAt 后，不能按 taskId 抢回后续记录的机会。
+                    if (retryAt > now) {
+                        confirmation.reset();
                     }
                     if (admissionClosed && transfers.empty()) {
                         break;

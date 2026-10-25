@@ -30,7 +30,6 @@ struct JobTableOptions
 struct JobSweepChange
 {
     std::vector<std::string> releaseResults;
-    std::vector<std::pair<std::string, std::string>> releaseTokens;
     std::size_t removedRecords = 0;
     std::size_t timedOutJobs = 0;
     std::vector<std::string> timedOutJobIds;
@@ -59,7 +58,7 @@ public:
     bool MatchesJob(const std::string& jobId, std::string_view expectedToken) const noexcept;
     std::optional<JobRecord> FindJob(const std::string& jobId) const;
     std::size_t JobCount() const;
-    /** @brief 有界终止截止任务并清理终态元数据；返回应释放的结果代次，不管理正文资源。 */
+    /** @brief 有界终止截止任务并清理终态元数据；返回应释放结果的任务身份，不管理正文资源。 */
     JobSweepChange Sweep(JobTimePoint now);
 
 private:

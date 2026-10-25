@@ -236,10 +236,10 @@ protected:
         child.controlInstanceId = m_issued[0].invocation.assignment.binding.controlInstanceId;
         return child;
     }
-    bool LimitInstanceSessionCapacity()
+    bool LimitInstanceSessionCapacity(std::size_t maxSessions = 2)
     {
         auto advertisement = test::AdvertisePublication(m_descriptor);
-        advertisement.maxLiveSessions = 2;
+        advertisement.maxLiveSessions = maxSessions;
         // 运行能力在进程实例内冻结，测试较小配置时登记一个新的实例。
         m_pluginId = GenerateUuidV4();
         return m_nodes
@@ -733,6 +733,122 @@ TEST_F(TaskCoordinatorTest, RejectedChildPreparationsReturnRecordCreditAndDoNotP
     child.reset();
     const auto rootId = IssuedScope(0);
     m_tasks->FinishRoot(rootId);
+    auto completed = std::move(m_issued[0].done);
+    completed(ExecutionOutcome::Rejected(execution_contract::ExecutionCode::kCancelled, "测试执行前取消"));
+    completed = {};
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
+    EXPECT_TRUE(m_tasks->WaitDrained(0ms));
+}
+
+TEST_F(TaskCoordinatorTest, DepthRejectionKeepsCapacityCodeAndReturnsTheReservedSession)
+{
+    ASSERT_TRUE(LimitInstanceSessionCapacity(10));
+    StartRoot();
+    std::string parentId = IssuedScope(0);
+    std::vector<std::shared_ptr<TaskCoordinator::Task>> parents;
+    for (std::size_t depth = 1; depth <= 8; ++depth) {
+        auto metadata = ChildMetadata();
+        metadata.caller.taskId = parentId;
+        auto prepared = m_tasks->PrepareChildTask(std::move(metadata));
+        ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
+        parents.push_back(std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared)));
+        parentId = parents.back()->Metadata().binding.taskId;
+    }
+    for (std::size_t attempt = 0; attempt < 3; ++attempt) {
+        auto metadata = ChildMetadata();
+        metadata.caller.taskId = parentId;
+        const auto rejected = m_tasks->PrepareChildTask(std::move(metadata));
+        ASSERT_TRUE(std::holds_alternative<TaskReport>(rejected));
+        EXPECT_EQ(std::get<TaskReport>(rejected).Code(), execution_contract::ExecutionCode::kUnavailable);
+        EXPECT_TRUE(std::get<TaskReport>(rejected).WasNotStarted());
+        EXPECT_EQ(m_tasks->Snapshot().taskRecords, 9U);
+        EXPECT_EQ(m_tasks->Snapshot().activeCalls, 9U);
+    }
+    {
+        // 根与八个父任务占九份会话；重复深度拒绝后仍能取得唯一空闲会话。
+        auto available = m_nodes->ReserveNode({m_descriptor.contract.release, "compute"}, 0);
+        ASSERT_TRUE(std::holds_alternative<NodeReservation>(available));
+        EXPECT_TRUE(
+            std::holds_alternative<ReserveFailure>(m_nodes->ReserveNode({m_descriptor.contract.release, "compute"}, 0))
+        );
+    }
+    parents.clear();
+    m_tasks->FinishRoot(IssuedScope(0));
+    auto completed = std::move(m_issued[0].done);
+    completed(ExecutionOutcome::Rejected(execution_contract::ExecutionCode::kCancelled, "测试执行前取消"));
+    completed = {};
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
+    EXPECT_EQ(m_tasks->Snapshot().activeCalls, 0U);
+    EXPECT_TRUE(m_tasks->WaitDrained(0ms));
+}
+
+TEST_F(TaskCoordinatorTest, TreeCapacityRejectionDoesNotLeakRecordsOrReservedSessions)
+{
+    ASSERT_TRUE(LimitInstanceSessionCapacity());
+    StartRoot();
+    for (std::size_t index = 1; index < 1024; ++index) {
+        auto prepared = m_tasks->PrepareChildTask(ChildMetadata());
+        ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
+        // 尚未转发的句柄退出会归还会话，但历史节点仍计入根树总量。
+    }
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1024U);
+    for (std::size_t attempt = 0; attempt < 3; ++attempt) {
+        const auto rejected = m_tasks->PrepareChildTask(ChildMetadata());
+        ASSERT_TRUE(std::holds_alternative<TaskReport>(rejected));
+        EXPECT_EQ(std::get<TaskReport>(rejected).Code(), execution_contract::ExecutionCode::kUnavailable);
+        EXPECT_TRUE(std::get<TaskReport>(rejected).WasNotStarted());
+        EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1024U);
+        EXPECT_EQ(m_tasks->Snapshot().activeCalls, 1U);
+    }
+    {
+        auto available = m_nodes->ReserveNode({m_descriptor.contract.release, "compute"}, 0);
+        EXPECT_TRUE(std::holds_alternative<NodeReservation>(available));
+    }
+    m_tasks->FinishRoot(IssuedScope(0));
+    auto completed = std::move(m_issued[0].done);
+    completed(ExecutionOutcome::Rejected(execution_contract::ExecutionCode::kCancelled, "测试执行前取消"));
+    completed = {};
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
+    EXPECT_TRUE(m_tasks->WaitDrained(0ms));
+}
+
+TEST_F(TaskCoordinatorTest, ConcurrentPreparationsKeepGlobalRecordCapacityAndUnavailableResults)
+{
+    TaskExecutionPort port =
+        [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
+            m_issued.push_back({std::move(invocation), test::TaskResultAdapter(std::move(done))});
+        };
+    m_tasks =
+        std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port), TaskCoordinatorOptions{1, 2});
+    StartRoot();
+    using ChildPreparation = std::variant<std::shared_ptr<TaskCoordinator::Task>, TaskReport>;
+    std::promise<void> start;
+    const auto ready = start.get_future().share();
+    std::vector<std::future<ChildPreparation>> pending;
+    test::ScopeExit release([&start] { start.set_value(); });
+    for (std::size_t index = 0; index < 16; ++index) {
+        pending.push_back(std::async(std::launch::async, [this, ready, metadata = ChildMetadata()]() mutable {
+            ready.wait();
+            return m_tasks->PrepareChildTask(std::move(metadata));
+        }));
+    }
+    release.Run();
+    std::vector<std::shared_ptr<TaskCoordinator::Task>> accepted;
+    for (auto& future : pending) {
+        auto prepared = future.get();
+        if (auto* task = std::get_if<std::shared_ptr<TaskCoordinator::Task>>(&prepared)) {
+            accepted.push_back(std::move(*task));
+        } else {
+            const auto& failure = std::get<TaskReport>(prepared);
+            EXPECT_EQ(failure.Code(), execution_contract::ExecutionCode::kUnavailable);
+            EXPECT_TRUE(failure.WasNotStarted());
+        }
+    }
+    EXPECT_EQ(accepted.size(), 1U);
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 2U);
+    EXPECT_EQ(m_tasks->Snapshot().activeCalls, 2U);
+    accepted.clear();
+    m_tasks->FinishRoot(IssuedScope(0));
     auto completed = std::move(m_issued[0].done);
     completed(ExecutionOutcome::Rejected(execution_contract::ExecutionCode::kCancelled, "测试执行前取消"));
     completed = {};

@@ -4,11 +4,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -73,8 +75,12 @@ public:
     /** @brief 查询在线精确合同及单实例输入容量；成功优先，其次容量不足、未启用、合同缺失，不预留信用。 */
     NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputSize, NodeServiceTimePoint now)
         const;
-    /** @brief 按完整合同顺序聚合在线启用操作，保留独立发布及容量配置。 */
-    std::vector<AvailablePluginPublication> ListPluginPublications(NodeServiceTimePoint now) const;
+    /** @brief 按完整合同顺序聚合在线启用操作；pluginId 非空时只查询该插件，新增档位前检查
+     * maxProfiles，超限不返回部分目录。 */
+    PluginDiscoveryResult ListPluginPublications(
+        NodeServiceTimePoint now, std::size_t maxProfiles = std::numeric_limits<std::size_t>::max(),
+        std::string_view pluginId = {}
+    ) const;
     /** @brief 按实时租约取得最高发布；相同内容复用不可变快照，绝不按操作或容量回退。 */
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases(NodeServiceTimePoint now) const;
     /** @brief 同一显式时点冻结版本、选择默认操作并计算支持本次输入的实例结果预算。 */

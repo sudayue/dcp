@@ -983,7 +983,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
         {
             std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
             if (m_impl->taskRecords + m_impl->preparingChildren >= m_impl->options.maxTaskRecords) {
-                throw std::runtime_error("待准备子调用记录容量已满");
+                return ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "待准备子调用记录容量已满");
             }
             ++m_impl->preparingChildren;
         }
@@ -1051,22 +1051,18 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
             if (!m_impl->taskRoots.emplace(childId, root).second) {
                 throw std::runtime_error("子任务身份重复");
             }
-            std::variant<platform::ChildTaskAdmission, platform::TaskAdmissionFailure> admitted;
-            try {
-                platform::ChildTaskRequest childRequest;
-                childRequest.callerTaskId = callerTaskId;
-                childRequest.taskId = childId;
-                childRequest.requestId = metadata.request.requestId;
-                childRequest.release = selected.release;
-                childRequest.operation = {operation.name};
-                childRequest.deadline = deadline;
-                admitted = root->tree.AdmitChild(std::move(childRequest), TaskTimePoint::clock::now());
-                if (auto* failure = std::get_if<platform::TaskAdmissionFailure>(&admitted)) {
-                    throw std::invalid_argument(AdmissionFailure(*failure).message);
-                }
-            } catch (...) {
-                m_impl->taskRoots.erase(childId);
-                throw;
+            // 正常拒绝和异常共用索引回滚；只有树与执行绑定全部提交后才保留新身份。
+            auto rollbackIndex = butil::MakeScopeGuard([this, &childId] { m_impl->taskRoots.erase(childId); });
+            platform::ChildTaskRequest childRequest;
+            childRequest.callerTaskId = callerTaskId;
+            childRequest.taskId = childId;
+            childRequest.requestId = metadata.request.requestId;
+            childRequest.release = selected.release;
+            childRequest.operation = {operation.name};
+            childRequest.deadline = deadline;
+            auto admitted = root->tree.AdmitChild(std::move(childRequest), TaskTimePoint::clock::now());
+            if (const auto* failure = std::get_if<platform::TaskAdmissionFailure>(&admitted)) {
+                return AdmissionFailure(*failure);
             }
             const auto& child = std::get<platform::ChildTaskAdmission>(admitted);
             ++m_impl->taskRecords;
@@ -1074,10 +1070,10 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
                 m_impl->BindCall(call, operation, &child);
             } catch (...) {
                 root->tree.DiscardUnboundTask(childId);
-                m_impl->taskRoots.erase(childId);
                 --m_impl->taskRecords;
                 throw;
             }
+            rollbackIndex.dismiss();
         }
         return std::nullopt;
     } catch (const std::exception& error) {

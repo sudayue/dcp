@@ -88,6 +88,12 @@ struct AvailablePluginPublication
     PluginPublishedLimits publishedLimits;
 };
 
+enum class PluginDiscoveryFailure
+{
+    kCapacity
+};
+using PluginDiscoveryResult = std::variant<std::vector<AvailablePluginPublication>, PluginDiscoveryFailure>;
+
 /** @brief 一次 Worker 调用的固定目标 */
 struct NodeDispatchTarget
 {

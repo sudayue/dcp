@@ -45,7 +45,7 @@ set_target_properties(dcp_crypto PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(dcp_storage STATIC storage/FileStore.cpp)
 add_library(dcp::storage ALIAS dcp_storage)
 target_include_directories(dcp_storage PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dcp_storage PRIVATE dcp::file dcp::identity dcp::log SQLite::SQLite3 dcp::warnings)
+target_link_libraries(dcp_storage PRIVATE dcp::file dcp::identity dcp::log dcp::warnings)
 
 add_library(dcp_payload STATIC payload/Payload.cpp)
 add_library(dcp::payload ALIAS dcp_payload)

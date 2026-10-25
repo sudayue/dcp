@@ -21,7 +21,7 @@ inline constexpr std::size_t kMaxHttpInputBytes = 4 * 1024 * 1024;
 struct HttpServerOptions
 {
     std::shared_ptr<memory::MemoryBudget> memoryBudget;
-    /// Plugins、Metrics 各入口组的应用接纳上限；同步调用等待期间继续占 Plugins 许可。
+    /// Plugins、Metrics 各入口组的应用接纳上限；同步调用等待及普通/结果正文的实际发送尾部继续占许可。
     std::size_t maxConcurrency = 32;
     /// 监听地址；默认绑定全部网卡，隔离部署建议 127.0.0.1 配合反向代理/防火墙
     std::string listenAddress = "0.0.0.0";

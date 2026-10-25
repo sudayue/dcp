@@ -297,7 +297,9 @@ def run(options):
                         json.dumps({"levels": levels, "numbers": [1, 2, 3]}).encode(), headers, timeout=12)
                     if levels == 9:
                         failure = json.loads(body)
-                        assert status == 400 and failure["error"]["code"] == "invalid_argument", (status, failure)
+                        # 深度容量是正常准入拒绝，贯穿四种拓扑保留 unavailable。
+                        assert status == 503 and failure["error"]["code"] == "unavailable", (status, failure)
+                        assert failure["error"]["execution_may_continue"] is False, failure
                         assert "stage" not in failure["error"], failure
                         uuid.UUID(failure["job_id"])
                         uuid.UUID(failure["request_id"])

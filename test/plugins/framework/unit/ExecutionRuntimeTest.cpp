@@ -1321,7 +1321,8 @@ TEST_F(CachedTaskInputTest, QueueOwnsInputUntilExecutionAndStoreMayExit)
     auto queued = StartTask(runtime, MakeTask("1"), MakeBudget(std::chrono::seconds(1)));
     EXPECT_EQ(runtime.Snapshot().queuedSize, 1U);
     EXPECT_EQ(observer->calls.load(), 1);
-    EXPECT_EQ(m_files->Snapshot().activeReaders, 0U);
+    // 队列尚未消费临时文件，TakeFile 的真实读取租约仍由输入持有。
+    EXPECT_EQ(m_files->Snapshot().activeReaders, 1U);
     EXPECT_EQ(m_files->UsedSize(), 1U);
     m_files.reset();
     observer->Release();

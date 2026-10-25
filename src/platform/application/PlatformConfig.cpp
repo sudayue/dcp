@@ -49,11 +49,13 @@ void ValidatePlatformOptions(const PlatformOptions& options)
     if (options.maxInputSize == 0 || options.maxInputSize > kMaxInputBytes) {
         throw std::invalid_argument("maxInputSize 必须在 1 字节至 256 MiB 之间");
     }
-    if (options.payloadDirectory.empty()) {
-        throw std::invalid_argument("payloadDirectory 不能为空");
-    }
-    if (options.maxPayloadCacheSize < options.maxInputSize || options.maxPayloadCacheSize > kMaxIntSize) {
-        throw std::invalid_argument("maxPayloadCacheSize 必须不小于 maxInputSize，且不超过 INT_MAX 字节");
+    if (HasControl(options.role)) {
+        if (options.payloadDirectory.empty()) {
+            throw std::invalid_argument("payloadDirectory 不能为空");
+        }
+        if (options.maxPayloadCacheSize < options.maxInputSize || options.maxPayloadCacheSize > kMaxIntSize) {
+            throw std::invalid_argument("maxPayloadCacheSize 必须不小于 maxInputSize，且不超过 INT_MAX 字节");
+        }
     }
     if (HasControl(options.role) && (options.httpPort <= 0 || options.httpPort > 65535)) {
         throw std::invalid_argument("Platform HTTP 端口无效");

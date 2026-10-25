@@ -228,7 +228,7 @@ TEST(JobTableTest, QueuedAndRunningDeadlineDistinguishPossibleContinuedExecution
     EXPECT_TRUE(Find(table, "running").ExecutionMayContinue());
     EXPECT_FALSE(table.CompleteJob("running", DeliveredResult(), now + 2ms));
 }
-TEST(JobTableTest, SuccessfulMetadataEndsAtTheTombstoneDeadlineAndReleasesItsGeneration)
+TEST(JobTableTest, SuccessfulMetadataEndsAtTheTombstoneDeadlineAndReleasesItsResult)
 {
     auto options = Options();
     options.tombstoneRetention = 20ms;
@@ -242,9 +242,6 @@ TEST(JobTableTest, SuccessfulMetadataEndsAtTheTombstoneDeadlineAndReleasesItsGen
     EXPECT_EQ(change.removedRecords, 1U);
     ASSERT_EQ(change.releaseResults.size(), 1U);
     EXPECT_EQ(change.releaseResults.front(), "a");
-    ASSERT_EQ(change.releaseTokens.size(), 1U);
-    EXPECT_EQ(change.releaseTokens.front().first, "a");
-    EXPECT_EQ(change.releaseTokens.front().second, "generation");
     EXPECT_FALSE(table.FindJob("a"));
     EXPECT_TRUE(table.Sweep(now + 30ms).releaseResults.empty());
 }
@@ -267,8 +264,6 @@ TEST(JobTableTest, SuccessAndFailureMetadataUseTheirOwnRetentionFromTerminalComm
     EXPECT_EQ(failures.removedRecords, 1U);
     ASSERT_EQ(failures.releaseResults.size(), 1U);
     EXPECT_EQ(failures.releaseResults.front(), "failure");
-    ASSERT_EQ(failures.releaseTokens.size(), 1U);
-    EXPECT_EQ(failures.releaseTokens.front().second, "failure");
     EXPECT_FALSE(table.FindJob("failure"));
     EXPECT_EQ(Find(table, "success").State(), JobState::kSucceeded);
     EXPECT_EQ(table.Sweep(committedAt + 19ms).removedRecords, 0U);
@@ -276,8 +271,6 @@ TEST(JobTableTest, SuccessAndFailureMetadataUseTheirOwnRetentionFromTerminalComm
     EXPECT_EQ(successes.removedRecords, 1U);
     ASSERT_EQ(successes.releaseResults.size(), 1U);
     EXPECT_EQ(successes.releaseResults.front(), "success");
-    ASSERT_EQ(successes.releaseTokens.size(), 1U);
-    EXPECT_EQ(successes.releaseTokens.front().second, "success");
     EXPECT_FALSE(table.FindJob("success"));
 }
 TEST(JobTableTest, FailureMetadataIsBoundedAndCleanupIsBatched)

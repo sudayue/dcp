@@ -13,6 +13,8 @@ JobTable 只保存有限元数据，不拥有大正文。Registry 在接纳时�
 锁内复核期限及代次，并同时发布成功与完整正文，不保留文件提交的中间状态。AcquireResult 只移动领取一次，移交后不再持有正文。
 取消、超时及停止可先行终结任务；迟到的接收和回调不能覆盖终态或同名新接纳。
 成功及失败元数据各自有界清理，但不保留一小时结果、不创建结果文件或 SQLite 留存索引。
+清扫只向 Registry 返回需要释放正文的任务身份，在同一同步边界完成释放；不复制无消费者的结果代次清单。
+接收、完成、取消和读取仍通过接纳代次核对旧回调，清扫接口收窄不改变这些身份保障。
 
 JobExecutor 只维护队列、派发与在途尾部；没有最终结果写盘线程。
 排队输入仍可独立预取或降冷，失败保留原正文；它与最终结果的内存交接职责独立。
@@ -23,4 +25,4 @@ Start/Close/Stop 串行化且幂等。Close 停止接纳并取消排队，Stop �
 不得在这些完成回调内调用 Stop。HTTP 的发送尾部由 application 按依赖顺序独立排空。
 
 相关回归位于 `test/platform/job/`；完整投递与 HTTP 发送回归位于 `test/platform/task/`、
-`test/platform/api/` 和 `test/platform/application/`。通用文件存储的持久模式回归位于 `test/infra/storage/`。
+`test/platform/api/` 和 `test/platform/application/`。

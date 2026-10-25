@@ -18,7 +18,7 @@ brpc 本地 recipe 补丁将服务端渐进读取状态逐请求复位，保留�
 ControlRuntime 先构造 HttpGateway，再构造 HttpServer，并把按值请求/响应处理器交给 Server。
 处理器借用 Gateway；Start 前不执行，HTTP 实际尾部排空并析构后才释放 Gateway。
 GatewayHttpRequest 独占已解析路由、正文、编码、完整接收后的业务单调时间和请求停止检查能力。
-GatewayHttpResponse 独占普通响应或完整内存结果；结果正文与 MemoryLease 一起移动到 HTTP。
+GatewayHttpResponse 独占普通响应或完整内存结果；正文与 MemoryLease 一起移动到 HTTP。
 protobuf 和 brpc 类型留在 HttpServer 实现侧，Gateway 不再负责网络库转换或路由注册。
 
 所有公开插件操作统一为一次同步 `POST /api/dcp/v4/plugins/{plugin_id}/calculate`。
@@ -26,13 +26,18 @@ Gateway 接纳内部 Job 并等待完整结果校验后的终态，成功响应 
 失败使用非成功状态和有限 JSON 错误，不返回 202 或状态/结果 URL；旧 `/api/dcp/v4/jobs/*` 路径均为 404。
 Plugins、Metrics 分别拥有应用接纳额度，默认各 32；`/status` 探针不占业务额度，未知入口返回 404。
 brpc 收到请求头后进入应用回调，校验头、路径与方法后按入口组接纳，再安装渐进读取器。
-已解析路由由 Server 和 Gateway 共用，避免重复拆分路径；许可持有至本次处理尾部。
+已解析路由由 Server 和 Gateway 共用，避免重复拆分路径；许可持有至普通/结果正文的实际发送尾部。
 原始方法、路径及头部只在 HttpServer 边界使用，Gateway 请求不再复制 query/headers 或携带已消费的路由原文。
 HttpRoute 直接匹配目录、指标和探针的固定 URI；插件详情与操作路径解析
 plugin_id 后继续校验完整后缀，所有已匹配入口统一校验方法并保留 405 的 Allow 合同。
 Gateway 的指标入口由 GetMetrics 独立构造，各模块先声明局部 JSON，再汇总为现行指标分组；
 未装配查询保持零值或 false，各快照只用于运维展示，不建立跨模块原子快照。
-Plugins 入口额度覆盖完整接收、接纳、同步等待及真实结果发送，结果发送的最后 IOBuf 引用仍持有许可。
+Plugins 入口额度覆盖完整接收、接纳、同步等待及普通/结果正文发送，最后 IOBuf 引用仍持有许可。
+目录/详情构造前按当前可用普通预算确定本次最多 256 个容量 profile，每个预留 256 KiB、合计最多 64 MiB。
+包络覆盖聚合、操作副本、JSON 树和转义序列化增长，不表示 RSS 硬上限。详情先按 plugin_id 过滤；
+不足一个 profile、实际申请竞争失败、超过本次数量或正文 16 MiB 上限均返回 503，不返回部分目录。
+构造结束释放中间对象，再把预算收缩到字符串实际 capacity+1；普通正文移动到与计算结果相同的 Payload/IOBuf 尾部。
+其他普通业务正文按实际容量取得预算；头阶段拒绝、探针和异常/预算不足的有限应急错误保留有界短响应。
 同步结果不写文件、不维护 SQLite 留存索引或成功后 TTL；完整结果校验成功后立即可交付。
 JobRegistry 只保存等待 HTTP 接管的内存结果，接管后立即移除该份登记，发送队列独占正文与原内存预算。
 运维 result_delivery 仅包含尚未移交的 buffered_size 和 entries，统一 managed_memory 指标覆盖接收至发送尾部。

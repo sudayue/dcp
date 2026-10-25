@@ -44,6 +44,8 @@ struct GatewayHttpResponse
 {
     int status = 200;
     std::string contentType = "application/json";
+    // 普通正文与目录构造预算也保留到发送尾部；正文先于租约析构。
+    memory::MemoryLease bodyMemory;
     std::string body;
     std::vector<std::pair<std::string, std::string>> headers;
     std::unique_ptr<payload::Payload> result;

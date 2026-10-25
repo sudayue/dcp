@@ -72,6 +72,48 @@ TEST(TaskTreeTest, FrozenReleaseAndStableNodesSurviveInsertion)
         TaskAdmissionFailure::kReleaseMismatch
     );
 }
+TEST(TaskTreeTest, WideTreeKeepsRelationsAtCapacityThroughRollbackAndCancellation)
+{
+    TaskTree tree({"root", "root-request", Release(), {"workflow.run"}, kNow + 1s}, Snapshot());
+    ASSERT_TRUE(tree.BindExecution(Binding(tree, "root")));
+    const auto root = tree.Find("root");
+    std::vector<std::string> expected{"root"};
+    for (std::size_t index = 1; index < 1024; ++index) {
+        const auto id = "child-" + std::to_string(index);
+        ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(
+            tree.AdmitChild({"root", id, "batch", Release(), {"compute.run"}, kNow + 1s}, kNow)
+        ));
+        expected.push_back(id);
+    }
+    EXPECT_EQ(root, tree.Find("root"));
+    EXPECT_EQ(tree.CreatedTasks(), 1024U);
+    EXPECT_EQ(tree.Subtree("root"), expected);
+    const auto rejected = tree.AdmitChild({"root", "overflow", "batch", Release(), {"compute.run"}, kNow + 1s}, kNow);
+    ASSERT_TRUE(std::holds_alternative<TaskAdmissionFailure>(rejected));
+    EXPECT_EQ(std::get<TaskAdmissionFailure>(rejected), TaskAdmissionFailure::kCapacity);
+    EXPECT_EQ(tree.Find("overflow"), tree.End());
+
+    ASSERT_TRUE(tree.DiscardUnboundTask("child-512"));
+    expected.erase(expected.begin() + 512);
+    ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(
+        tree.AdmitChild({"root", "replacement", "batch", Release(), {"compute.run"}, kNow + 1s}, kNow)
+    ));
+    expected.push_back("replacement");
+    EXPECT_EQ(tree.Subtree("root"), expected);
+    for (std::size_t index = 1; index < expected.size(); ++index) {
+        ASSERT_TRUE(tree.BindExecution(Binding(tree, expected[index])));
+    }
+    EXPECT_EQ(tree.OpenTasks(), 1024U);
+    const auto cancelled = tree.CancelChildCalls("root", "batch", kNow);
+    ASSERT_TRUE(std::holds_alternative<std::vector<std::string>>(cancelled));
+    EXPECT_EQ(
+        std::get<std::vector<std::string>>(cancelled), (std::vector<std::string>(expected.begin() + 1, expected.end()))
+    );
+    EXPECT_EQ(tree.OpenTasks(), 1U);
+    EXPECT_EQ(tree.CreatedTasks(), 1024U);
+    EXPECT_FALSE(tree.ValidateCaller("root", kNow));
+}
+
 TEST(TaskTreeTest, OneBindingAndExactExecutionContract)
 {
     const TaskOperation operation{"workflow.run"};

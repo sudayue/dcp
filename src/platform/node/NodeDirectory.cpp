@@ -451,7 +451,9 @@ std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PrepareRoot(
     return RootSelection{std::move(releases), {release->second, selected->name}, *selected, budget};
 }
 
-std::vector<AvailablePluginPublication> NodeDirectory::ListPluginPublications(NodeServiceTimePoint now) const
+PluginDiscoveryResult NodeDirectory::ListPluginPublications(
+    NodeServiceTimePoint now, std::size_t maxProfiles, std::string_view pluginId
+) const
 {
     using ProfileKey =
         std::tuple<std::string, std::string, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t>;
@@ -470,10 +472,17 @@ std::vector<AvailablePluginPublication> NodeDirectory::ListPluginPublications(No
         for (const auto& plugin : state.reportedInstances) {
             const auto& advertisement = plugin->m_instance->advertisement;
             const auto& contract = advertisement.contract;
+            if (!pluginId.empty() && contract.release.pluginId != pluginId) {
+                continue;
+            }
             const auto& limits = advertisement.publishedLimits;
             ProfileKey key{contract.release.pluginId, contract.release.version,   limits.maxActiveExecutions,
                            limits.maxQueuedTasks,     limits.maxQueuedInputBytes, limits.maxInputBytes,
                            limits.maxResultBytes};
+            // 在分配新档位和复制操作前拒绝，已有档位的启用集合合并不额外占额度。
+            if (profiles.size() == maxProfiles && profiles.find(key) == profiles.end()) {
+                return PluginDiscoveryFailure::kCapacity;
+            }
             auto [found, inserted] = profiles.try_emplace(std::move(key));
             auto& profile = found->second;
             if (inserted) {

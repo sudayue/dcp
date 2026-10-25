@@ -295,6 +295,28 @@ TEST_F(PlatformConfigTest, ValidatesOnlyCapabilitiesEnabledByRole)
     EXPECT_THROW(ValidatePlatformOptions(control), std::invalid_argument);
 }
 
+TEST_F(PlatformConfigTest, TemporaryCachePolicyOnlyAppliesToControlRoles)
+{
+    PlatformOptions options;
+    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+    options.managedMemoryBytes = 1024ULL * 1024 * 1024;
+    options.role = PlatformRole::kExecution;
+    options.controlEndpoint = "127.0.0.1:8721";
+    options.payloadDirectory.clear();
+    options.maxPayloadCacheSize = 0;
+    EXPECT_NO_THROW(ValidatePlatformOptions(options));
+    options.maxInputSize = 0;
+    EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+    options.maxInputSize = 1024;
+    for (const auto role : {PlatformRole::kControl, PlatformRole::kCombined}) {
+        options.role = role;
+        EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+        options.payloadDirectory = "/tmp/cache";
+        EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+        options.payloadDirectory.clear();
+    }
+}
+
 TEST_F(PlatformConfigTest, DiagnosticsIdentifyTheFirstInvalidPolicyAndCrossFieldConstraint)
 {
     struct InvalidPolicy

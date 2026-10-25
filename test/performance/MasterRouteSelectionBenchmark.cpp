@@ -95,7 +95,8 @@ int main(int argc, char** argv)
                 checksum += static_cast<std::size_t>(contract->outputEncoding);
             } else {
                 bool found = false;
-                for (const auto& descriptor : service.ListPluginPublications()) {
+                const auto publications = service.ListPluginPublications();
+                for (const auto& descriptor : std::get<std::vector<dcp::AvailablePluginPublication>>(publications)) {
                     if (descriptor.release == selection.release) {
                         const auto* schema = dcp::FindPluginOperation(descriptor.operations, selection.operation);
                         if (schema && descriptor.publishedLimits.maxInputBytes >= 1) {
