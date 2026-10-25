@@ -31,6 +31,53 @@ python3 test/scripts/run_cgroup_tests.py --user ss -- env DCP_BUILD_JOBS=4 \
 旧根入口和附带输出范围、指向性表外外推语义。
 验证在包含既有 cgroup/MiB 改动的工作区执行；本次提交仅包含声学回退及相关测试/文档，未部署。
 
+## 2026-10-25：cgroup v1/v2 自动兼容与部署内存 MiB 配置
+
+本轮启动器和原生边界校验按进程实际 memory controller 选择 v1/v2，并解析挂载根、转义路径及混合层级。
+v2 保留 memory.max=H、memory.swap.max=0、memory.oom.group=1；v1 使用 memory.limit_in_bytes=H，
+主机启用 swap 时必须有 memory.memsw.limit_in_bytes=H，未启用 swap 时 memsw 可选。
+v1 的 swappiness=0 只表示回收偏好；停止和 OOM 后的整代收尾使用 memory/freezer 配对叶，不宣称有 v2 的原子 OOM 组杀语义。
+H/M/W 的部署输入改用整数 MiB（1 MiB=1048576 字节），兼容旧字节字段但拒绝同一额度同时使用两种单位；
+内存字段缺失时使用默认额度：Platform H/M=2048/1024 MiB、声学 H/M=4096/3072 MiB、
+Model H/M/W=2048/1024/256 MiB；部署 CLI 和 Model 导入同样合并默认值与单项覆盖值。
+合并后仍校验 0<M<H、Model 的 0<W<M 和任务容量，同一额度的 MiB/bytes 冲突仍拒绝。
+内部预算、原生描述和 JSON 结果仍为字节，各实例使用自己的默认或覆盖额度，不统一强制所有实例的上限。
+
+随后核查实际启动入口发现，`resource_control.main` 中 `_enter(...)` 错误缩进在参数失败的 `raise` 后，
+导致合法 `--enter` 解析后直接返回 0，未执行入组和 exec；本轮已修复该接线错误。
+此前 **18/18 CTest 和 87/87 ARM 用户态测试没有覆盖合法 CLI 的完整调用链**，只能作为其源码阶段的局部证据，
+不能证明实际启动入口可用。新增回归从真实 parser 进入真实 `_enter`，在 v1/v2 文件系统夹具中核对入组、校验和 exec 边界；
+这些用例仍不是真实内核测试。
+
+历史阶段单独保留：入口修复前的 18/18 CTest 与 87/87 ARM 用户态结果分别见
+`/tmp/dcp-cgroup-mib-focused-tests.log`、`/tmp/dcp-cgroup-mib-py37-final.log`，未覆盖合法 CLI 的完整调用链。
+入口修复后的四套件 4/4、ARM 共 108 项中 100 通过/8 跳过，分别见 `/tmp/dcp-cgroup-entry-tests.log`、
+`/tmp/dcp-cgroup-entry-py37.log`；该阶段重新打包并核对启动器与源码一致，见 `/tmp/dcp-cgroup-entry-package.log`。
+以上均属于**内存默认额度整改前**的源码阶段，不作为新增缺省行为的通过证据。
+
+下表为默认额度整改后的最新验证。候选快照以 `513d0a30` 加本次相关修改构造，排除暂停的旧服务清理改动。
+不同源码阶段的通过数不相加，普通测试也不代替真实内核验收。
+
+| 实际检查 | 结果与证据 |
+|---|---|
+| `DCP_OFFLINE=1 DCP_BUILD_JOBS=2 ./scripts/build.sh release` | 通过，24 步完成正式 Release 构建并重链三个程序；`/tmp/dcp-cgroup-default-build.log` |
+| 官方 `scripts/run_tests.py release` 的定向 CTest 集合 | **18/18**，36.47 秒；包含 YamlReader、MemoryBudget、ProcessMemoryBoundary、PlatformConfig、PlatformConfigCommand、PluginProcessOptions 六个 C++ 消费者与十二个脚本测试；`/tmp/dcp-cgroup-default-tests.log` |
+| 独立候选快照的 ModelImportContractTest、deployment_control 和 memory_configuration | **63/63** 通过；覆盖默认额度、单项覆盖、旧字节兼容及部署消费者，不包含暂停的旧服务清理；`/tmp/dcp-cgroup-default-candidate-tests.log` |
+| 同一候选快照的 ARM Python 3.7.9 用户态兼容及入口回归 | 共 **114 项：106 通过、8 项真实 cgroup 专项因缺少委派根跳过**；包含 v1/v2 实际 parser→`_enter`→exec 边界夹具，未将跳过项或用户态结果写成真实内核通过；`/tmp/dcp-cgroup-default-py37.log` |
+| 官方 `scripts/run_tests.py release` 选择 `dcp_model_cli_test` | CTest **1/1** 通过，1.07 秒；底层运行 30 个测试方法，其中 **51 个 verify/run 子用例因缺少真实委派根跳过**，不视为真实 Model 执行通过；`/tmp/dcp-cgroup-default-model-cli.log` |
+| ModelProcess 原生消费者目标 | 已重新编译并包含默认额度 verify 回归；本轮未执行该进程集成目标，不能从编译或有跳过的 CLI 结果推定真实启动、运行和停止通过 |
+| 九个所选 C++ 实现/测试单元 LLVM 18 tidy | 退出 0，保留既有复杂度等提示级诊断；`/tmp/dcp-cgroup-default-tidy.log` |
+| 十二个受改 C++ 文件 clang-format-18、`git diff --check` | 通过；格式与差异检查不替代上述行为验证 |
+
+**默认额度整改后没有重新生成安装包。** 当前只交付本地源码提交；现有 `build/dist/` 归档仍是默认额度整改前的入口修复阶段产物，
+不能作为最新缺省行为的交付结果。
+
+真实内核验证边界必须单独保留：
+
+- **真实 v2 特权容器测试未执行、待批准。** 自动审批拒绝了 `--privileged` 容器请求，理由是该选项授予广泛宿主设备和内核权限，且用户没有明确批准该高权限容器；不能把准备好的夹具、镜像存在或普通测试通过写成真实内核验收通过。
+- **尚无真实 v1 内核验收。** 当前宿主只读核对为 `6.18.33.1-microsoft-standard-WSL2`，`/proc/config.gz` 显示 `CONFIG_MEMCG=y`，但 `CONFIG_MEMCG_V1` 未启用；该内核无法提供真实 v1 memory 控制器，因此当前宿主不能完成真实 v1 验收。ARM Python 3.7.9 容器只验证目标用户态解释器与文件系统夹具，不提供 v1 memory/freezer 控制器的真实资源限制、OOM、冻结或派生进程清理证据。
+- 原生边界夹具及 watchdog 的阶段回归不代替真实 v1/v2 内核行为，也不代替最终源码阶段的进程消费者验证。
+
 ## 2026-10-25：架构简化整改
 
 逐项问题、改动、兼容性及测量见 [审查整改报告第 9 节](reviews/architecture-simplification-2026-10-25.md#9-用户授权整改2026-10-25)。

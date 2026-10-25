@@ -18,7 +18,7 @@ kModelLimits = dict(kTestLimits, working_memory_bytes=256 * 1024 * 1024)
 def require_delegation():
     root = os.environ.get("DCP_TEST_CGROUP_ROOT")
     if not root:
-        print("跳过：正式进程验收需要 DCP_TEST_CGROUP_ROOT 独立 cgroup v2 委派根", flush=True)
+        print("跳过：正式进程验收需要 DCP_TEST_CGROUP_ROOT 独立 cgroup v1/v2 委派根", flush=True)
         raise SystemExit(77)
     return Path(root)
 

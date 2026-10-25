@@ -29,7 +29,7 @@ from deployment_state import (
 )
 from plugin_registry import RegistryError, valid_id
 from watchdog import Watchdog, WatchdogError, request
-from resource_control import prepare_watchdog_root, verify_process
+from resource_control import kBytesPerMiB, kMemoryFields, model_memory_limits, prepare_watchdog_root, verify_process
 
 def deployment_inputs(prefix, read):
     """单次运维命令共享发现结果，不跨命令缓存。"""
@@ -485,8 +485,8 @@ async def handle_operation(supervisor, operation, arguments):
                     raise ValueError("Model 导入必须指定 source")
                 if "plugin_id" in arguments:
                     raise ValueError("Model 身份由包元数据匹配静态目录，不接受 plugin_id")
-                resources = {key: arguments.get(key) for key in
-                             ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes")}
+                resources = {key: arguments[key] for key in
+                             ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes") if key in arguments}
                 import_model(prefix, Path(arguments["source"]), arguments.get("name"), resources=resources)
             else:
                 selected = target(prefix, "plugin", arguments.get("name"))
@@ -508,8 +508,8 @@ def offline_operation(prefix, operation, arguments):
         if "plugin_id" in arguments:
             raise ValueError("Model 身份由包元数据匹配静态目录，不接受 plugin_id")
         ensure_offline(prefix)
-        resources = {key: arguments.get(key) for key in
-                     ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes")}
+        resources = {key: arguments[key] for key in
+                     ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes") if key in arguments}
         import_model(prefix, Path(arguments["source"]), arguments.get("name"), offline=True, resources=resources)
         return {"completed": True}
     change = prepare_role_change(prefix, arguments) if operation == "role_set" else None
@@ -808,12 +808,17 @@ def verbose_instances(rows, details):
         lines.append("启动额度耗尽：" + yes_no(row.attributes.get("budget_exhausted")))
         resources = row.attributes.get("resources", {})
         if resources:
+            if resources.get("cgroup_version") in {1, 2}:
+                lines.append("资源控制：cgroup v" + str(resources["cgroup_version"]))
             lines.append("进程 cgroup：" + cell_text(resources.get("path")))
-            lines.append("系统内存上限（字节）：" + cell_text(resources.get("effective_memory_max_bytes")))
-            lines.append("受管预算（字节）：" + cell_text(resources.get("managed_memory_bytes")))
-            lines.append("cgroup 当前内存（字节）：" + cell_text(resources.get("memory_current_bytes")))
-            lines.append("本代内存峰值（字节）：" + cell_text(resources.get("memory_peak_bytes")))
-            lines.append("本代 OOM 次数：" + cell_text(resources.get("memory_events", {}).get("oom", 0)))
+            for key, label in (("effective_memory_max_bytes", "系统内存上限"),
+                               ("managed_memory_bytes", "受管预算"), ("memory_current_bytes", "cgroup 当前内存"),
+                               ("memory_peak_bytes", "本代内存峰值")):
+                value = resources.get(key)
+                text = "未知" if value is None else format(value / kBytesPerMiB, ".2f").rstrip("0").rstrip(".")
+                lines.append(label + "（MiB）：" + text)
+            oom_count = resources.get("memory_events", {}).get("oom")
+            lines.append("本代 OOM 次数：" + ("未知" if oom_count is None else cell_text(oom_count)))
             lines.append("本代 OOM 退出数：" + cell_text(resources.get("memory_events", {}).get("oom_kill", 0)))
         if "projection" in row.attributes:
             lines.append("运维投影：" + cell_text(row.attributes["projection"]))
@@ -1114,9 +1119,14 @@ def main():
     command.add_argument("operation", choices=("verify", "import", "install", "uninstall", "enable", "disable", "list"))
     command.add_argument("name", nargs="?")
     command.add_argument("--source", type=Path)
-    command.add_argument("--memory-max-bytes", type=int, help="Model 实例系统硬上限 H，导入时必填")
-    command.add_argument("--managed-memory-bytes", type=int, help="Model 实例受管预算 M，导入时必填")
-    command.add_argument("--working-memory-bytes", type=int, help="Model 单次工作额度 W，导入时必填")
+    model_defaults = model_memory_limits()
+    for field, label in (("memory_max", "Model 实例系统硬上限 H"),
+                         ("managed_memory", "Model 实例受管预算 M"), ("working_memory", "Model 单次工作额度 W")):
+        choice = command.add_mutually_exclusive_group()
+        option = field.replace("_", "-")
+        default_mib = model_defaults[field + "_bytes"] // kBytesPerMiB
+        choice.add_argument("--" + option + "-mib", type=int, help=label + "，正整数 MiB，默认 " + str(default_mib))
+        choice.add_argument("--" + option + "-bytes", type=int, help=label + "，兼容旧字节参数")
     add_output_arguments(command, detailed=True)
     command = commands.add_parser("watchdog")
     command.add_argument("operation", choices=("start", "stop", "restart", "status", "run"))
@@ -1129,6 +1139,22 @@ def main():
     command.add_argument("--http-port", type=int)
     add_output_arguments(command, detailed=True)
     args = parser.parse_args()
+    if args.action == "plugin":
+        for field in kMemoryFields:
+            mib = getattr(args, field + "_mib")
+            if mib is not None:
+                if mib <= 0 or mib > ((1 << 64) - 1) // kBytesPerMiB:
+                    parser.error(field + "_mib 必须为可转换为 64 位字节数的正整数")
+                setattr(args, field + "_bytes", mib * kBytesPerMiB)
+        if args.operation == "import":
+            overrides = {field + "_bytes": getattr(args, field + "_bytes") for field in kMemoryFields
+                         if getattr(args, field + "_bytes") is not None}
+            try:
+                limits = model_memory_limits(overrides)
+            except ValueError as error:
+                parser.error(str(error))
+            for key, value in limits.items():
+                setattr(args, key, value)
     query = args.action == "status" or (args.action, getattr(args, "operation", None)) in {
         ("plugin", "list"), ("watchdog", "status"), ("role", "show")}
     if getattr(args, "verbose", False) and not query:
@@ -1150,7 +1176,10 @@ def main():
             from console_log import ConsoleLog
             sys.stdout = sys.stderr = ConsoleLog(args.prefix / "logs/console/watchdog.console.log")
             resources = prepare_watchdog_root(load_state(args.prefix))
-            asyncio.run(run_watchdog(args.prefix, resources))
+            try:
+                asyncio.run(run_watchdog(args.prefix, resources))
+            finally:
+                resources.close_watchdog()
             return 0
         display = {}
         # 底层提示不占用结果通道；JSON 成功时 stdout 只有一个完整文档。

@@ -66,9 +66,9 @@ struct PlatformRpcOptions
 
 struct PlatformOptions
 {
-    /// 部署者显式选择的进程 H/M；运行期间固定，不进入单次业务请求或线上协议。
-    std::size_t memoryMaxBytes = 0;
-    std::size_t managedMemoryBytes = 0;
+    /// 进程 H/M 默认 2048/1024 MiB，可由部署配置覆盖；运行期间固定，不进入单次请求或线上协议。
+    std::size_t memoryMaxBytes = 2048ULL * 1024 * 1024;
+    std::size_t managedMemoryBytes = 1024ULL * 1024 * 1024;
     std::shared_ptr<memory::MemoryBudget> memoryBudget;
     /// YAML 只覆盖部署位置、进程 H/M 和用户选择；其他期限与资源策略由代码维护。
     PlatformRole role = PlatformRole::kCombined;

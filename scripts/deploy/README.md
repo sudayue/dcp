@@ -15,7 +15,8 @@
 | deployment_state.py | 安装意图、PID 身份、安装根资产访问与短文件事务锁；各状态保留独立结构 |
 | plugin_registry.py | Schema 12 预置 SQL 目录校验、身份登记及 generate/register 工具入口 |
 | process_control.py | 命令解析、配置发现、状态查询、配置/组件文件事务及看门狗装配 |
-| resource_control.py | cgroup v2 委派及本代硬边界，单线程入组后 exec 的内部启动入口 |
+| resource_control.py | cgroup v1/v2 委派、本代硬边界及双版本进程收尾，单线程入组后 exec |
+| cgroup_layout.py | 按实际进程成员和挂载信息定位 memory/freezer，处理混合层级与挂载子树 |
 | python_compat.py | Python 3.7 的线程上下文传递、路径包含判断和可缺失文件清理 |
 | console_log.py | 有界 console 字节流写入与轮转 |
 | watchdog.py | 常驻监督、受权限保护的本地 IPC、真实退出、有限重启及维护期间运行意图恢复 |
@@ -89,7 +90,7 @@ Model 组合身份来自目录中的 `function_type + id`，保留 `propogation`
 静态库只有 plugin 身份表，实际版本取包的 model_version，缺失时取 version；新包版本不需要修改 SQL 或数据库。
 外部名称只用于包到目录的唯一映射，运行路由仍使用规范 plugin_id 和 version。
 模型 import 保留原包内容与 model_info.json，生成 plugins/model/conf/<实例名>.yaml，
-在其中保存端口、地址和显式 H/M/W，不写 plugin.db 或安装状态副本，不自动启用。
+在其中保存端口、地址和合并默认值与覆盖值后的实际 H/M/W，不写 plugin.db 或安装状态副本，不自动启用。
 动态库 ABI 检查交给 dcp_plugin_model。
 
 预置 Model 身份保存在源码 `resources/db/plugin_catalog.sql`，部署只执行 Schema/catalog SQL。
@@ -104,11 +105,11 @@ python3 scripts/generate_plugin_catalog.py --check
 
 ~~~bash
 dcpctl plugin import ocean_model --source /path/to/original-package \
-  --memory-max-bytes 2147483648 --managed-memory-bytes 1073741824 --working-memory-bytes 268435456
+  --memory-max-mib 2048 --managed-memory-mib 1024 --working-memory-mib 256
 dcpctl plugin verify ocean_model
 dcpctl plugin enable ocean_model
 dcpctl plugin import ocean_model02 --source /path/to/original-package \
-  --memory-max-bytes 2147483648 --managed-memory-bytes 1073741824 --working-memory-bytes 268435456
+  --memory-max-mib 2048 --managed-memory-mib 1024 --working-memory-mib 256
 dcpctl plugin enable ocean_model02
 ~~~
 
@@ -252,9 +253,10 @@ dcpctl role set combined --rpc-endpoint 127.0.0.1:8720 --http-port 8710
 时停用属于本安装根的服务开机启动。组件重装必须提供匹配当前完整包身份、架构与构建模式的 source；
 不缓存完整包。卸载删除、清单和卸载意图属于同一可回滚事务，在线时先暂停对应重启并确认实际退出。
 首次文件提交后的启动失败返回非零，停止本次进程和自动重启，保留安装内容及诊断。
-资源合同须配套升级：旧 Platform YAML 在 platform.resources 补 memory_max_bytes/managed_memory_bytes；
-声学平坦 YAML 补同名字段。旧 Model 停止后准备实例 YAML 并补三项额度，
-manual 显式补 cgroup_root；不改模型包。安装器仍保留用户配置并提供 `.new`，不自动猜测 H/M/W。
+资源字段可省略或单独覆盖：Platform YAML 在 platform.resources 配置 memory_max_mib/managed_memory_mib，
+声学使用平坦同名字段，Model 另有 working_memory_mib；缺失字段采用各入口的默认额度。
+旧 Model 停止后准备实例 YAML；manual 仍须显式补 cgroup_root，不改模型包。
+安装器保留用户配置并提供 `.new`，不依据机器内存自动调整额度。
 
 整套卸载使用 `dcpctl uninstall`；`dcpctl plugin uninstall acoustic/model` 仅卸载指定插件组件，保留整套管理能力。
 以下为两种整套卸载方式，按需要选择一条：
@@ -300,24 +302,30 @@ Model 每次装配从当前节点配置读取 Platform 地址，角色切换无�
 
 项目 stop 先通知 Platform 关闭准入、取消任务，再通知插件停止并等待真实执行与通信尾部，监督器继续在线。
 watchdog stop 或监督器自身关停时先按同一顺序排空项目，再退出监督器。
-正常停止先发 SIGTERM，stop/restart 的 `--timeout` 按秒接收有限正数；期限后只对本代业务叶执行 cgroup.kill，
+正常停止先发 SIGTERM，stop/restart 的 `--timeout` 按秒接收有限正数；期限后只对本代业务叶强制收尾，
 不影响看门狗或其他实例。主进程退出不等于整个叶已退出；等待 populated=0 后才回收资源叶、进程记录和代次，
-无法收敛时报错。插件 Runtime 自身超出停止期限仍由
+v2 使用 cgroup.kill；v1 冻结本代独立 freezer 叶后枚举并发送 SIGKILL，再解冻并核验两套资源叶均空。
+v1 业务进程不得主动改组，不把这一受管边界描述成对特权迁移进程的原子保护。无法收敛时报错。
+插件 Runtime 自身超出停止期限仍由
 HostProcessExitGuard 以退出码 2 失败退出。
 
 唯一服务采用 Type=notify、User=root、KillMode=mixed、TimeoutStartSec=150、TimeoutStopSec=90，
 Restart=on-failure、RestartSec=3、StartLimitIntervalSec=300、StartLimitBurst=3。
 同时设置 Delegate=memory、MemoryAccounting=yes、OOMPolicy=continue。看门狗在创建事件循环和线程前自迁
 独立 watchdog 叶，再启用 memory 子树，兼容不支持 DelegateSubgroup 的 systemd。业务每代及 --verify 都先创建独立叶，
-写入 memory.max=H、memory.swap.max=0、memory.oom.group=1；单线程内部启动器自入组、核对实际祖先边界后
-exec 正式程序，PID 不变。缺少委派/controller/权限、cgroup.kill 或祖先上限更紧时拒启，不以无边界模式降级。
+v2 写入 memory.max=H、memory.swap.max=0、memory.oom.group=1；v1 写入 memory.limit_in_bytes=H，
+存在 memsw 接口时同时写 memory.memsw.limit_in_bytes=H，使内存与 swap 合计也不超过 H。
+主机启用 swap 时 memsw 接口必需；主机无 swap 时可缺失。v1 的 swappiness=0 只是回收偏好，不保证全局绝不换出。
+单线程内部启动器先完成实际 memory 入组，v1 还须进入本代 freezer 叶，核对实际祖先边界后 exec，PID 不变。
+v1 没有内核 OOM 整组原子退出，监督器监视 OOM 计数并清理整代，不把触限 failcnt 当成 OOM 次数。
+缺少对应 controller、权限、收尾能力或祖先上限更紧时拒启，不以无边界模式降级。
 ExecStart 使用 `bin/dcpctl watchdog run`；升级同时识别属于本安装根的旧 `bin/dcp-watchdog` 服务定义。
 安装器在服务的 `DCP_PYTHON` 环境变量中记录本次安装使用的 Python 绝对路径，避免 systemd 的 PATH
 选中另一套旧解释器。`dcpctl` 优先使用该变量，未设置时仍从 PATH 查找 `python3`。
 systemd 先通知看门狗有序收尾，外层期限负责回收本服务 cgroup 残留；看门狗自身退出同样有限重启。
 manual 看门狗使用同样的每代硬边界及派生进程收尾，但没有 systemd 对看门狗自身的重启。
 安装的 --cgroup-root 持久化到 cgroup_root；DCP_CGROUP_ROOT 可在启动和离线导入/verify 时显式覆盖。
-委派根须位于 /sys/fs/cgroup 的独立可写子树，父级开放 memory controller，不能含其他进程。
+委派根须位于实际 memory 挂载的独立可写子树，父级开放 memory controller，不能含其他进程。
 开发部署迁移只停用服务文件明确属于当前安装根的旧平台/插件服务，不修改其他安装根。
 
 真实服务验收使用独占 Ubuntu 26.04 Docker 容器，PID 1 为 systemd，私有 cgroup v2，运行时无网络。
@@ -337,7 +345,7 @@ python3 test/scripts/test_watchdog_systemd.py --build-image \
 插件自身的监听/公布地址可保留回环地址。Model 的 platform_endpoint 由看门狗按本机 Platform 配置装配。
 FastAcoustic 在代码中
 固定公开 `calculate`，默认 max_running=8，在一个进程中共享 8 个求解线程，输入为已准备物理 JSON，不配置环境数据集。
-它的实例 YAML 显式配置 H/M、实例名、endpoint、platform_endpoint 和 max_running；内部额度和期限由代码维护。
+它的实例 YAML 配置实例名、endpoint、platform_endpoint 和 max_running，H/M 可省略或单独覆盖；内部容量和期限由代码维护。
 身份库固定为安装根下 data/db/plugin.db，缓存、日志和快照按组件及实例名派生，不接受路径配置。
 
 Platform 实例 YAML 配置 platform.resources 下的 H/M、角色、地址、HTTP 端口及插件 endpoint 主机允许列表。
@@ -347,13 +355,16 @@ Platform 缓存、投影和日志路径固定，describe_config 仍输出实际�
 `--inspect` 仅输出包与静态身份元数据，`--describe_config` 校验并输出启动资源与实际并发描述，
 `--verify` 加载库检查 ABI；不接受手工 plugin_id。
 正常启动由看门狗传入 --config；开发启动器和容器入口同样接收实例 YAML。
-Model 的 YAML 包含 memory_max_bytes、managed_memory_bytes、working_memory_bytes。所有实例要求 0<M<H；
+Model 的 YAML 使用 memory_max_mib、managed_memory_mib、working_memory_mib。所有实例要求 0<M<H；
+MiB 配置与导入参数均为正整数，1 MiB=1048576 字节。旧 `*_bytes` 字段及 `--*-bytes` 参数继续按精确字节读取，
+同一额度不能同时指定两种单位；不同额度可各自选择单位。Model 导入生成 MiB 配置，旧字节值不足整 MiB 时保留原单位。
+`status --verbose` 的内存字段显示 MiB；原生 describe、运维 JSON、内核接口及内部预算继续使用字节，不改变线上字段含义。
 W 只计工作区，输入与结果峰值另计；预算必须能兑现至少一个声明支持的任务。M 的统计不等于 RSS。
-模板显式选择 Platform H=2 GiB/M=1 GiB、声学 H=4 GiB/M=3 GiB，导入示例选择 Model H=2 GiB/M=1 GiB/W=256 MiB；
-这些是部署 profile 中明确填写的值，运行代码不为缺失配置补默认额度。
+默认额度为 Platform H/M=2048/1024 MiB、声学 H/M=4096/3072 MiB、Model H/M/W=2048/1024/256 MiB；
+内存字段或导入参数可全部省略，也可仅覆盖其中一项；实际合并结果仍须满足额度关系及任务容量。
 原生 verify/run 入口也核对内核实际边界，不能通过裸启动绕过；源码 run.sh 与容器入口复用 resource_control.py，
 需要 DCP_CGROUP_ROOT 提供可写委派根。前台启动器统一调用原生 --describe_config 获取资源描述，不解析 native flags。
-inspect 不读取部署额度；describe 要求显式有效 H/M/W，但不加载算法或要求当前进程位于执行 cgroup。
+inspect 不读取部署额度；describe 使用默认值及覆盖值校验实际 H/M/W，但不加载算法或要求当前进程位于执行 cgroup。
 Model 的 H/M/W 只持久化在实例 YAML，不混入安装状态、包描述、model_info.json 或每任务请求。
 原生环境并发上限 `max_running` 不得超过模型包发布合同；输入、结果与排队容量仍来自模型包。
 

@@ -12,10 +12,11 @@ platform:
   role: combined
   rpc_endpoint: 127.0.0.1:8720
   http_port: 8710
-  # 示例显式选择 H=2 GiB、M=1 GiB；按部署资源调整，保持 0 < M < H。
+  # 内存额度使用整数 MiB，1 MiB=1048576 字节；默认 H/M=2048/1024 MiB。
+  # resources 块及其字段可省略或单独覆盖，实际生效值仍须满足 0 < M < H 和任务容量。
   resources:
-    memory_max_bytes: 2147483648
-    managed_memory_bytes: 1073741824
+    memory_max_mib: 2048
+    managed_memory_mib: 1024
 
 ---
 # control：提供 HTTP、任务调度和节点管理，不登记或运行本机插件。
@@ -25,8 +26,8 @@ platform:
   rpc_endpoint: 127.0.0.1:8720
   http_port: 8710
   resources:
-    memory_max_bytes: 2147483648
-    managed_memory_bytes: 1073741824
+    memory_max_mib: 2048
+    managed_memory_mib: 1024
 
 ---
 # execution：管理本机插件，并连接 control/combined。
@@ -36,5 +37,5 @@ platform:
   rpc_endpoint: 127.0.0.1:8721
   control_endpoint: 127.0.0.1:8720
   resources:
-    memory_max_bytes: 2147483648
-    managed_memory_bytes: 1073741824
+    memory_max_mib: 2048
+    managed_memory_mib: 1024

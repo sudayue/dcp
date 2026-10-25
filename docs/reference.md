@@ -170,9 +170,14 @@ systemd 只管理一个看门狗服务，Platform 不扫描、加载或启动算
 保留期和日志滚动属于内部策略，在代码中统一维护；内部 Options 继续支持进程装配和测试注入。
 构建工具链、依赖来源、安装路径及服务管理器的环境参数继续按各自入口设置，不混入进程 YAML。
 Model 包元数据中的操作、ABI、编码和容量是外部算法发布合同，保持原格式。
-进程硬上限 H、DCP 受管预算 M 和 Model 单次工作额度 W 是必须由部署者显式选择的资源配置，
-不属于上述固定策略。资源边界使用 `memory_max_bytes`、`managed_memory_bytes`、`working_memory_bytes`
-字段，均为正整数字节；缺失时不按机器内存猜测或补默认值。
+进程硬上限 H、DCP 受管预算 M 和 Model 单次工作额度 W 提供默认资源配置，并允许部署者按负载覆盖。
+部署 YAML 使用 `memory_max_mib`、`managed_memory_mib`、`working_memory_mib`
+字段，均为正整数 MiB，1 MiB=1048576 字节；字段可全部省略或单独覆盖。
+Platform 默认 H/M=2048/1024 MiB，声学默认 H/M=4096/3072 MiB，Model 默认 H/M/W=2048/1024/256 MiB；
+合并默认值与覆盖值后仍校验 0<M<H、Model 的 0<W<M 及必要任务容量。
+启动边界将其换算为字节，内部预算、内核控制文件、原生 `--describe_config` 和 JSON 运维结果继续使用字节单位。
+旧同义 `memory_max_bytes`、`managed_memory_bytes`、`working_memory_bytes` 保持兼容；
+同一额度的 MiB 和字节字段同时出现时明确拒绝，不按优先级覆盖。
 加载器只读取以下支持的运行字段；未读取的键直接忽略，已读取字段仍校验必填、类型和取值范围。
 修改静态策略时直接修改所属代码，并执行对应行为验证；升级旧模板时删除不再读取的内部策略项。
 
@@ -184,8 +189,8 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | 字段 | 用途或默认值 |
 |---|---|
 | platform.role | combined/control/execution，默认 combined |
-| platform.resources.memory_max_bytes | 必填，实例 cgroup v2 系统硬上限 H，覆盖进程及其子进程 |
-| platform.resources.managed_memory_bytes | 必填，进程内统一受管预算 M，要求 0 < M < H |
+| platform.resources.memory_max_mib | 默认 2048 MiB，实例 cgroup v1/v2 系统硬上限 H，覆盖进程及其子进程 |
+| platform.resources.managed_memory_mib | 默认 1024 MiB，进程内统一受管预算 M，要求 0 < M < H |
 | platform.rpc_endpoint / control_endpoint | 本节点固定 RPC 地址；execution 指定远端控制地址 |
 | platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
@@ -234,19 +239,26 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 固定单操作，默认同时执行 8 个任务。Model 同样使用实例 YAML，导入时自动生成，包元数据保持独立。
 声学 max_running 默认 8、允许 1–8，同时决定任务活动上限和共享求解池线程数；
 声线恢复按 threadId 跨步分配，每请求一次提交线程分工项；旧部署 solver_threads 不读取并忽略，请求 NumThreads 兼容忽略。
-平坦 YAML 必填 memory_max_bytes 和 managed_memory_bytes。
+平坦 YAML 可覆盖 memory_max_mib 和 managed_memory_mib，单位 MiB；Model 还可覆盖 working_memory_mib。
 内部 RPC 线程、心跳、期限及具体算法工作策略不接受 YAML 覆盖。
 
-模板给出了可直接审阅的显式部署 profile：Platform H=2 GiB/M=1 GiB，声学 H=4 GiB/M=3 GiB。
+模板列出了代码默认额度：Platform H=2048 MiB/M=1024 MiB，声学 H=4096 MiB/M=3072 MiB。
 插件启动保护 max_running 个最大执行包络及通信空间；旧额度不足时降低 max_running 或调整 H/M。
 复制模板即选择这些值；生产部署按工作负载调整，H-M 留给框架缓冲、线程栈、分配器和无法精确计费的分配。
-M 统计受管正文及工作包络，不能当作 RSS；H 由 Linux cgroup v2 的 memory.max 兑现，memory.swap.max=0，
-每代业务叶 memory.oom.group=1。每个进程单独受限，combined 内的控制和执行部分共用一份 M。
+M 统计受管正文及工作包络，不能当作 RSS；H 由 Linux cgroup 内存控制器兑现。
+v2 设置 memory.max=H、memory.swap.max=0 和 memory.oom.group=1；v1 设置 memory.limit_in_bytes=H、
+memory.use_hierarchy=1、memory.swappiness=0，保持 OOM killer 启用。
+v1 允许主机启用 swap，但此时必须支持 memory.memsw.limit_in_bytes，并将其设置为 H，使内存与 swap 的合计不超过 H；
+未启用 swap 时 memsw 文件可选，存在时仍设置为 H。swappiness=0 是本组回收偏好，不保证全局压力下绝不换出。
+H 继续使用各实例默认或覆盖的 memory_max_mib 换算后的字节数（兼容旧 memory_max_bytes），不强制统一所有实例额度，
+也不修改主机 swap 状态。
+每个进程单独受限，combined 内的控制和执行部分共用一份 M。
 H/M、Model W、线程、并发/队列和留存策略在启动时固定；单次调用仅提供任务数据、身份和期限。
 上下文的线程与结果上限，以及 SelectedOperation 中的结果能力均来自启动后接纳的实例合同，
 不是调用方的配置覆盖入口。同步最终结果只用于本次响应，发送缓冲实际释放后立即归还预算。
 配置须容纳至少一个声明支持的任务及必要通信/结果空间；不能兑现能力时拒绝启动，不靠运行后反复拒绝最大任务。
-正式原生程序的运行及 verify 入口也会读取 `/proc/self/cgroup` 和实际 cgroup 文件复核 H、swap 与 OOM 组，
+正式原生程序的运行及 verify 入口也会读取 `/proc/self/cgroup`、`/proc/self/mountinfo` 和实际控制文件，
+自动选择实际 memory controller 并复核 H、祖先限制与对应的 swap/OOM 设置，
 脱离看门狗直接执行不能绕过硬边界。源码 `scripts/dev/run.sh` 和容器入口复用同一资源启动器；
 运行时必须显式提供 DCP_CGROUP_ROOT 指向可写委派根，容器也须具备该委派条件。inspect/describe 只读入口可单独排查。
 
@@ -300,8 +312,8 @@ RESULT_RECEIVED 允许重确认有限结果元数据，RESULT_CONFIRMED 表示�
 
 ```yaml
 instance_name: acoustic
-memory_max_bytes: 4294967296
-managed_memory_bytes: 3221225472
+memory_max_mib: 4096
+managed_memory_mib: 3072
 endpoint: 127.0.0.1:8730
 platform_endpoint: 127.0.0.1:8720
 max_running: 8
@@ -601,7 +613,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 `data/platform_runtime_v14.db` 只提供非权威运维投影。
 
 `bin/dcpctl` 同时承载交互命令和 `watchdog run` 前台监督入口，systemd 与 manual 使用同一装配。
-`tools/` 是安装和运维命令共用的六个实现模块：
+`tools/` 保存安装和运维命令共用的实现模块：
 
 | 文件 | 职责 |
 |---|---|
@@ -610,18 +622,25 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 | plugin_registry.py | 预置 SQL 身份目录初始化、静态目录校验与身份登记 |
 | process_control.py | 命令/配置/状态处理、部署维护编排与看门狗装配 |
 | watchdog.py | 常驻进程监督、本地 IPC、退出回收与有限重启；配置和维护行为由装配注入 |
-| resource_control.py | cgroup v2 委派验证、每代资源叶、先入组再 exec 的单线程启动入口 |
+| resource_control.py | cgroup v1/v2 委派验证、每代资源叶、先入组再 exec 的单线程启动入口 |
+| cgroup_layout.py | 实际 controller 与挂载根映射的自动识别，兼容 v1、v2 和混合层级 |
+| python_compat.py | Python 3.7 标准库兼容操作 |
+| console_log.py | 有界 console 字节流写入与轮转 |
 
 首次默认安装全部组件、选择 combined，生成并启用 acoustic，使用现有默认端口；端口冲突明确失败。
 Model 宿主已安装但未导入实际模型时显示待导入，不启动空实例。systemd 模式要求 root，安装器创建、
 开机启用并立即启动唯一 dcp-watchdog.service；manual 运行相同监督进程，不写系统服务。
 systemd 服务声明 Delegate=memory、MemoryAccounting=yes、OOMPolicy=continue。看门狗在事件循环及任何线程创建前
-进入独立 watchdog 叶，再启用委派根的 memory 子树；不依赖新版本 systemd 的 DelegateSubgroup。
+进入独立 watchdog 叶；v2 随后启用委派根的 memory 子树，不依赖新版本 systemd 的 DelegateSubgroup。
+实际 controller 根据进程成员记录和可见挂载选择；混合层级中存在 unified 挂载不表示 memory 一定使用 v2。
 manual 必须提供预先获得委派且可写的独立根：安装时 `--cgroup-root` 保存到 `.dcp-installation.json.cgroup_root`，
-或启动/离线校验时显式设置 `DCP_CGROUP_ROOT` 覆盖。委派根不能是整个 `/sys/fs/cgroup`，不能混有其他进程；
-父级须已开放 memory controller。缺少 controller、权限、最终 cgroup.kill 能力或祖先有效上限更紧时拒绝启动，不降级为无边界运行。
+或启动/离线校验时显式设置 `DCP_CGROUP_ROOT` 覆盖。委派根必须位于识别出的 memory 挂载内，不能是挂载根，不能混有其他进程；
+父级须已开放 memory controller。v1 同时需要可写的 freezer 配对根，且主机启用 swap 时必须有 memsw 限额；
+v2 要求 cgroup.kill 可用。
+缺少 controller、权限、必要清理能力或祖先有效上限更紧时拒绝启动，不降级为无边界运行。
 启动器先将自身 PID 加入本代叶并核对有效上限，再 exec 原生程序，PID 不变；verify 和导入校验使用独立受限叶。
-运行状态的 resources 字段和 `status --verbose` 展示实际上限、当前/峰值字节及本代 memory.events/OOM 计数。
+运行状态的 JSON resources 字段保留实际上限、当前/峰值字节及本代内存/OOM 事件；人类 `status --verbose` 以 MiB 展示内存额度和用量。
+v1 由对应的 usage/max_usage、failcnt 和 oom_control 提供统计，不把计数含义当作 v2 memory.events 的内核等价物。
 多台默认 combined 各自管理任务，连接到当前集群需要显式配置 execution 及控制节点地址。
 
 | 操作 | 命令及含义 |
@@ -708,18 +727,22 @@ Model 宿主程序不包含实际算法；导入先匹配预置静态身份，�
 
 ```bash
 dcpctl plugin import ocean_model --source /path/to/original-package \
-  --memory-max-bytes 2147483648 --managed-memory-bytes 1073741824 --working-memory-bytes 268435456
+  --memory-max-mib 2048 --managed-memory-mib 1024 --working-memory-mib 256
 dcpctl plugin verify ocean_model
 dcpctl plugin enable ocean_model
 # 同一模型的第二个实例具有独立端口、缓存和日志。
 dcpctl plugin import ocean_model02 --source /path/to/original-package \
-  --memory-max-bytes 2147483648 --managed-memory-bytes 1073741824 --working-memory-bytes 268435456
+  --memory-max-mib 2048 --managed-memory-mib 1024 --working-memory-mib 256
 dcpctl plugin enable ocean_model02
 ```
 
 导入检查并复制包，将包和配置作为同一导入事务发布；不覆盖已存在导入目录、不改写原 model_info.json。
-三项额度均必填：H/M 满足 0<M<H；W 为单次算法工作区，不含输入和结果，必须为正且小于 M。
-宿主还校验 M 能容纳最大输入、W、结果交接峰值及必要通信空间。上述 2 GiB/1 GiB/256 MiB 是命令中明确选择的示例。
+三项额度可省略或单独覆盖，默认 H/M/W=2048/1024/256 MiB：H/M 满足 0<M<H；
+W 为单次算法工作区，不含输入和结果，必须为正且小于 M。
+导入参数的单位为正整数 MiB，生成的实例 YAML 保存合并默认值与覆盖值后的实际额度，优先使用 *_mib 字段。
+旧 `--memory-max-bytes`、`--managed-memory-bytes`、`--working-memory-bytes` 仍接受字节数，
+每项额度的 MiB 与字节参数互斥；包元数据、原生描述和 JSON 结果中的字节字段保持不变。
+宿主还校验 M 能容纳最大输入、W、结果交接峰值及必要通信空间。上述命令显式列出了 Model 默认额度。
 plugins/model/conf/<实例名>.yaml 持久保存这些值，看门狗仅向正式宿主传入 --config；`--inspect` 只检查包元数据，`--verify` 加载外部库前已进入相应 H 的叶。离线导入/verify
 须通过 DCP_CGROUP_ROOT 或已保存 cgroup_root 提供独立委派根，不能借用当前 shell 的任意 cgroup。
 实例 YAML 的 endpoint 保存分配的固定端口，监听和登记为 `127.0.0.1:<端口>`；缓存与日志分别为
@@ -735,8 +758,10 @@ Platform 异常退出先收敛旧插件，再启动新平台和启用实例；�
 
 项目 stop 先通知 Platform 关闭准入并取消任务，再通知插件并等待真实退出和通信尾部，监督器继续在线。
 watchdog stop 或监督器关停时先排空项目，再退出监督器。
-正常停止先发 SIGTERM，stop/restart 的 --timeout 按秒接收；期限届满只对本代业务叶执行 cgroup.kill，
-不扩大到 watchdog 或其他实例。主进程退出后仍等本叶 populated=0，再保存事件并回收代次；无法收敛时报错并保留诊断。
+正常停止先发 SIGTERM，stop/restart 的 --timeout 按秒接收；期限届满只回收本代业务资源：v2 使用 cgroup.kill，
+v1 冻结配对 freezer 叶并有界等待，再终止成员、解冻并确认 memory/freezer 两套叶都已清空。
+不扩大到 watchdog 或其他实例。主进程退出后仍等待本代全部派生进程退出，再保存事件并回收代次；无法收敛时报错并保留诊断。
+v1 没有 memory.oom.group，监督器检测 OOM 后负责整代收尾；不能把这一步视为内核原子的组杀。
 正常维护停止不自动重启。
 插件宿主自身超期以退出码 2 失败退出。唯一服务使用 root、Type=notify、KillMode=mixed，
 TimeoutStartSec=150、TimeoutStopSec=90；看门狗自身为 Restart=on-failure，3 秒间隔、300 秒最多三次启动。

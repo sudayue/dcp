@@ -5,9 +5,9 @@
 #include <memory>
 #include <optional>
 
+#include "ProcessMemoryBoundary.h"
+
 namespace dcp::memory {
-/** @brief 正式程序在加载算法或启动服务前核对实际 cgroup v2 硬边界；不可兑现时抛出异常。 */
-void VerifyProcessMemoryBoundary(std::size_t hardLimit);
 enum class MemoryPriority
 {
     kNormal,

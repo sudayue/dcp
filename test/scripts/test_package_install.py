@@ -719,19 +719,56 @@ class ModelImportContractTest(unittest.TestCase):
         self.assertEqual(configuration["model_dir"], "plugins/model/models/bellhop")
         self.assertEqual(configuration["instance_name"], "bellhop")
         for key, value in self.resources.items():
-            self.assertEqual(configuration[key], value)
+            mib_key = key[:-len("_bytes")] + "_mib"
+            self.assertEqual(configuration[mib_key], value // (1024 * 1024))
+            self.assertNotIn(key, configuration)
         self.assertGreaterEqual(self.ports()["bellhop"], 8740)
         state = manager.load_state(self.prefix)
         self.assertNotIn("model_resources", state)
         self.assertNotIn("model_ports", state)
         self.assertEqual(state["enabled_instances"], [])
 
-    def test_import_missing_resource_choices_does_not_load_or_publish_the_model(self):
-        with self.inspect() as inspect, self.assertRaisesRegex(ValueError, "显式配置"):
-            manager.import_model(self.prefix, self.source, "unbounded")
-        inspect.assert_not_called()
-        self.verifier.assert_not_called()
-        self.assert_no_import("unbounded")
+    def test_import_omitted_resource_choices_use_default_model_limits(self):
+        expected = {"memory_max_bytes": 2048 * 1024 * 1024,
+                    "managed_memory_bytes": 1024 * 1024 * 1024, "working_memory_bytes": 256 * 1024 * 1024}
+        for index, options in enumerate(({}, {"resources": {}})):
+            with self.subTest(options=options), self.inspect():
+                name = "default_" + str(index)
+                self.assertEqual(manager.import_model(self.prefix, self.source, name, **options), self.description)
+                configuration = self.configuration(name)
+                self.assertEqual(configuration["memory_max_mib"], 2048)
+                self.assertEqual(configuration["managed_memory_mib"], 1024)
+                self.assertEqual(configuration["working_memory_mib"], 256)
+                self.assertEqual(self.verifier.call_args[0][1], expected)
+        self.assertEqual(self.verifier.call_count, 2)
+
+    def test_import_partial_resource_choices_preserve_exact_overrides_and_default_other_fields(self):
+        defaults = {"memory_max_bytes": 2048 * 1024 * 1024,
+                    "managed_memory_bytes": 1024 * 1024 * 1024, "working_memory_bytes": 256 * 1024 * 1024}
+        for index, (field, value) in enumerate((("memory_max_bytes", 3072 * 1024 * 1024 + 1),
+                                                ("managed_memory_bytes", 768 * 1024 * 1024 + 1),
+                                                ("working_memory_bytes", 128 * 1024 * 1024 + 1))):
+            overrides = {field: value}
+            with self.subTest(overrides=overrides), self.inspect():
+                name = "partial_" + str(index)
+                manager.import_model(self.prefix, self.source, name, resources=overrides)
+                configuration = self.configuration(name)
+                self.assertEqual(configuration[field], value)
+                self.assertNotIn(field[:-len("_bytes")] + "_mib", configuration)
+                for key, default in defaults.items():
+                    if key != field:
+                        self.assertEqual(configuration[key[:-len("_bytes")] + "_mib"], default // (1024 * 1024))
+                self.assertEqual(self.verifier.call_args[0][1], dict(defaults, **overrides))
+                self.assertEqual(overrides, {field: value})
+
+    def test_import_defaults_do_not_replace_invalid_explicit_values_or_incompatible_limits(self):
+        for values in ({"memory_max_bytes": None}, {"managed_memory_bytes": 0}, {"working_memory_bytes": -1},
+                       {"memory_max_bytes": 512 * 1024 * 1024}, {"managed_memory_bytes": 128 * 1024 * 1024}):
+            with self.subTest(resources=values), self.inspect() as inspect, self.assertRaises(ValueError):
+                manager.import_model(self.prefix, self.source, "invalid", resources=values)
+            inspect.assert_not_called()
+            self.verifier.assert_not_called()
+            self.assert_no_import("invalid")
 
     def test_import_does_not_replace_an_existing_instance_configuration(self):
         config = self.prefix / "plugins/model/conf/custom.yaml"

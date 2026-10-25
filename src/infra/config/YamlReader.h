@@ -6,6 +6,7 @@
 #ifndef DCP_INFRA_CONFIG_YAML_READER_H
 #define DCP_INFRA_CONFIG_YAML_READER_H
 
+#include <cstddef>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -51,6 +52,16 @@ public:
 
     /** @brief 判断配置键是否显式出现，包括 null；与缺失路径区分。 */
     bool Contains(std::string_view path) const;
+
+    /**
+     * @brief 读取整数 MiB 并转换为字节；兼容旧字节键，两键均缺失时使用调用方默认值，不限制零值。
+     * @param mibPath MiB 配置路径，1 MiB 等于 1048576 字节。
+     * @param legacyBytesPath 兼容的旧字节配置路径。
+     * @param defaultBytes 两键均缺失时使用的默认字节数。
+     * @return 以字节为单位的配置值或默认值。
+     * @throws std::runtime_error 两键同时出现（包括 null）、值为 null、类型错误或转换溢出时抛出。
+     */
+    std::size_t GetBytes(std::string_view mibPath, std::string_view legacyBytesPath, std::size_t defaultBytes) const;
 
     /**
      * @brief 读取指定路径并转换为目标类型

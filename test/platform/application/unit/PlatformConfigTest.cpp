@@ -25,12 +25,7 @@ class PlatformConfigTest : public ::testing::Test
 protected:
     PlatformOptions Load(const std::string& yaml)
     {
-        auto fixture = YAML::Load(yaml);
-        if (fixture["platform"] && fixture["platform"].IsMap()) {
-            fixture["platform"]["resources"]["memory_max_bytes"] = 2ULL * 1024 * 1024 * 1024;
-            fixture["platform"]["resources"]["managed_memory_bytes"] = 1024ULL * 1024 * 1024;
-        }
-        std::ofstream(m_path) << fixture;
+        std::ofstream(m_path) << yaml;
         return LoadPlatformOptions(m_path);
     }
     void TearDown() override { std::filesystem::remove(m_path); }
@@ -53,16 +48,80 @@ TEST_F(PlatformConfigTest, KeepsFixedPathsAndLoadsDeploymentChoices)
     EXPECT_EQ(options.http.listenAddress, "127.0.0.1");
 }
 
-TEST_F(PlatformConfigTest, RejectsMissingOrUnfulfillableMemoryProfile)
+TEST_F(PlatformConfigTest, UsesMemoryDefaultsForMissingResourcesAndIndependentLimits)
 {
-    std::ofstream(m_path) << "platform: {}\n";
-    EXPECT_THROW(LoadPlatformOptions(m_path), std::runtime_error);
+    struct MemoryProfile
+    {
+        const char* yaml;
+        std::size_t memoryMaxMiB;
+        std::size_t managedMemoryMiB;
+    };
+    for (const auto& profile :
+         {MemoryProfile{"", 2048, 1024}, MemoryProfile{"  resources: {}\n", 2048, 1024},
+          MemoryProfile{"  resources:\n    memory_max_mib: 3072\n", 3072, 1024},
+          MemoryProfile{"  resources:\n    managed_memory_mib: 512\n", 2048, 512}}) {
+        SCOPED_TRACE(profile.yaml);
+        const auto options = Load("platform:\n  role: control\n" + std::string(profile.yaml));
+        EXPECT_EQ(options.memoryMaxBytes, profile.memoryMaxMiB * 1024 * 1024);
+        EXPECT_EQ(options.managedMemoryBytes, profile.managedMemoryMiB * 1024 * 1024);
+        EXPECT_NO_THROW(ValidatePlatformOptions(options));
+    }
+    const PlatformOptions direct;
+    EXPECT_EQ(direct.memoryMaxBytes, 2048ULL * 1024 * 1024);
+    EXPECT_EQ(direct.managedMemoryBytes, 1024ULL * 1024 * 1024);
+    EXPECT_NO_THROW(ValidatePlatformOptions(direct));
+}
+
+TEST_F(PlatformConfigTest, RejectsUnfulfillableMemoryProfile)
+{
     auto options = Load("platform: {}\n");
     options.managedMemoryBytes = 0;
     EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
     options.managedMemoryBytes = options.memoryMaxBytes;
     EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
     options.managedMemoryBytes = options.dispatch.maxResultSize;
+    EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+}
+
+TEST_F(PlatformConfigTest, MiBAndLegacyByteProfilesProduceIdenticalRuntimeValues)
+{
+    for (const auto* role : {"combined", "control", "execution"}) {
+        SCOPED_TRACE(role);
+        const auto platform = "platform:\n  role: " + std::string(role) + "\n  control_endpoint: 127.0.0.1:8721\n";
+        const auto mib = LoadPlatformOptions(YamlReader::FromNode(
+            YAML::Load(platform + "  resources:\n    memory_max_mib: 2048\n    managed_memory_mib: 1024\n")
+        ));
+        const auto bytes = LoadPlatformOptions(YamlReader::FromNode(YAML::Load(
+            platform + "  resources:\n    memory_max_bytes: 2147483648\n    managed_memory_bytes: 1073741824\n"
+        )));
+        EXPECT_EQ(mib.memoryMaxBytes, 2ULL * 1024 * 1024 * 1024);
+        EXPECT_EQ(mib.managedMemoryBytes, 1024ULL * 1024 * 1024);
+        EXPECT_EQ(mib.memoryMaxBytes, bytes.memoryMaxBytes);
+        EXPECT_EQ(mib.managedMemoryBytes, bytes.managedMemoryBytes);
+        EXPECT_NO_THROW(ValidatePlatformOptions(mib));
+        EXPECT_NO_THROW(ValidatePlatformOptions(bytes));
+    }
+}
+
+TEST_F(PlatformConfigTest, RejectsMixedUnitKeysForEachMemoryLimit)
+{
+    for (const auto* legacy : {"memory_max_bytes: 2147483648", "managed_memory_bytes: 1073741824"}) {
+        SCOPED_TRACE(legacy);
+        const auto reader = YamlReader::FromNode(YAML::Load(
+            "platform:\n  resources:\n    memory_max_mib: 2048\n    managed_memory_mib: 1024\n    " +
+            std::string(legacy) + "\n"
+        ));
+        EXPECT_THROW(LoadPlatformOptions(reader), std::runtime_error);
+    }
+}
+
+TEST_F(PlatformConfigTest, DefersZeroMiBRejectionToDomainMemoryValidation)
+{
+    const auto options = LoadPlatformOptions(
+        YamlReader::FromNode(YAML::Load("platform:\n  resources:\n    memory_max_mib: 0\n    managed_memory_mib: 0\n"))
+    );
+    EXPECT_EQ(options.memoryMaxBytes, 0U);
+    EXPECT_EQ(options.managedMemoryBytes, 0U);
     EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
 }
 

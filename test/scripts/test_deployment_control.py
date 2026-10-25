@@ -115,7 +115,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(deployment, "import_model") as importer, \
              mock.patch.object(deployment, "ensure_offline"):
             deployment.offline_operation(self.prefix, "plugin_import", {"name": "ram_01", "source": str(source)})
-            resources = {"memory_max_bytes": None, "managed_memory_bytes": None, "working_memory_bytes": None}
+            resources = {}
             importer.assert_called_once_with(self.prefix, source, "ram_01", offline=True, resources=resources)
             importer.reset_mock()
             await deployment.handle_operation(

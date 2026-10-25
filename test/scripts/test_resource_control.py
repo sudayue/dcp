@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """资源配置合同及真实 cgroup v2 专项；真实专项只操作本测试创建的临时子树。"""
 
+from contextlib import ExitStack, redirect_stderr
+import io
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,7 @@ kRoot = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(kRoot / "scripts/deploy"))
 
 import resource_control as resources
+from cgroup_layout import CgroupHierarchy
 
 kLimits = {"memory_max_bytes": 64 * 1024 * 1024, "managed_memory_bytes": 32 * 1024 * 1024,
            "working_memory_bytes": 8 * 1024 * 1024}
@@ -26,6 +29,12 @@ if kReal:
 
 
 class ResourceConfigurationTest(unittest.TestCase):
+    def setUp(self):
+        hierarchy = CgroupHierarchy(2, Path("/sys/fs/cgroup"), Path("/"), Path("/sys/fs/cgroup/init.scope"))
+        patch = mock.patch.object(resources, "detect_hierarchy", return_value=hierarchy)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_explicit_limits_are_required_and_must_leave_system_headroom(self):
         resources.validate_memory_limits(kLimits, model=True)
         for field in ("memory_max_bytes", "managed_memory_bytes", "working_memory_bytes"):
@@ -47,13 +56,17 @@ class ResourceConfigurationTest(unittest.TestCase):
             resources.configured_root({"service_manager": "systemd"})
 
     def test_systemd_start_uses_its_current_delegation_after_manual_migration(self):
-        root = Path("/sys/fs/cgroup/system.slice/dcp-watchdog.service")
-        with mock.patch.dict(os.environ, {}, clear=True), \
-             mock.patch.object(resources, "current_cgroup", return_value=root), \
-             mock.patch.object(Path, "resolve", side_effect=lambda strict: root):
-            selected = resources.configured_root({"service_manager": "systemd",
-                                                  "cgroup_root": "/sys/fs/cgroup/old-manual"})
-        self.assertEqual(selected, root)
+        with tempfile.TemporaryDirectory(prefix="dcp-delegation-") as temporary:
+            mount = Path(temporary)
+            root = mount / "system.slice/dcp-watchdog.service"
+            root.mkdir(parents=True)
+            hierarchy = CgroupHierarchy(2, mount, Path("/"), root)
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                 mock.patch.object(resources, "current_cgroup", return_value=root), \
+                 mock.patch.object(resources, "detect_hierarchy", return_value=hierarchy):
+                selected = resources.configured_root({"service_manager": "systemd",
+                                                      "cgroup_root": "/sys/fs/cgroup/old-manual"})
+            self.assertEqual(selected, root)
 
     def test_watchdog_moves_before_enabling_controller_and_refuses_existing_threads(self):
         root = Path("/sys/fs/cgroup/dcp-test")
@@ -63,9 +76,12 @@ class ResourceConfigurationTest(unittest.TestCase):
              mock.patch.object(Path, "iterdir", return_value=iter([Path("task")])), \
              mock.patch.object(Path, "mkdir"), \
              mock.patch.object(Path, "read_text", return_value=str(os.getpid())), \
-             mock.patch.object(resources, "ResourceController"), \
+             mock.patch.object(resources, "ResourceController") as controller, \
              mock.patch.object(resources, "_write", side_effect=lambda path, value: writes.append((path, value))), \
              mock.patch.dict(os.environ):
+            controller.return_value.freezer_root = None
+            controller.return_value._enable_children.side_effect = lambda: writes.append(
+                (root / "cgroup.subtree_control", "+memory"))
             resources.prepare_watchdog_root({})
 
         self.assertEqual(writes, [(root / "watchdog/cgroup.procs", os.getpid()),
@@ -132,6 +148,77 @@ class ResourceConfigurationTest(unittest.TestCase):
                 resources.run_configured(["native", flag])
             describe.assert_called_once_with(["native", flag, "--describe_config"], text=True, timeout=10)
             execute.assert_not_called()
+
+    def test_cli_enters_actual_v1_and_v2_groups_before_exec_with_original_business_arguments(self):
+        from test_cgroup_backends import CgroupFiles
+
+        command = ["native-model", "--config=path with spaces.yaml", "--verify=true"]
+        for version in (1, 2):
+            with self.subTest(version=version), tempfile.TemporaryDirectory(prefix="dcp-entry-") as temporary, \
+                 ExitStack() as stack:
+                fixture = CgroupFiles(Path(temporary), version=version)
+                fixture.install(stack)
+                group = resources.ResourceController(fixture.delegated).create("cli-entry", kLimits)
+                invocation = group.command(command)
+                fixture.writes.clear()
+
+                def execute(program, arguments, environment):
+                    self.assertEqual(program, command[0])
+                    self.assertEqual(arguments, command)
+                    self.assertIs(environment, os.environ)
+                    self.assertEqual(fixture.detect().current, group.path)
+                    writes = [(group.path / "cgroup.procs", str(os.getpid()))]
+                    if version == 1:
+                        self.assertEqual(fixture.detect("freezer").current, group.freezer_path)
+                        writes.insert(0, (group.freezer_path / "cgroup.procs", str(os.getpid())))
+                    else:
+                        self.assertIsNone(group.freezer_path)
+                    self.assertEqual(fixture.writes, writes)
+                    raise SystemExit(23)
+
+                with mock.patch.object(sys, "argv", invocation[2:]), \
+                     mock.patch.object(resources.os, "execvpe", side_effect=execute) as executed, \
+                     mock.patch.object(resources, "run_configured") as configured, \
+                     self.assertRaises(SystemExit) as entered:
+                    resources.main()
+                self.assertEqual(entered.exception.code, 23)
+                executed.assert_called_once()
+                configured.assert_not_called()
+
+    def test_cli_enter_rejects_missing_or_invalid_hard_limit_before_execution(self):
+        for limit, expected in ((None, 1), ("0", 1), ("-1", 1), ("invalid", 2), ("1.5", 2)):
+            with self.subTest(limit=limit):
+                arguments = ["resource_control.py", "--enter", "/delegated/instance"]
+                if limit is not None:
+                    arguments.extend(["--memory-max-bytes", limit])
+                arguments.extend(["--", "native-platform"])
+                errors = io.StringIO()
+                with mock.patch.object(sys, "argv", arguments), \
+                     mock.patch.object(resources, "_enter") as enter, \
+                     mock.patch.object(resources, "run_configured") as configured, redirect_stderr(errors):
+                    try:
+                        code = resources.main()
+                    except SystemExit as error:
+                        code = error.code
+                self.assertEqual(code, expected)
+                self.assertIn("memory-max-bytes", errors.getvalue())
+                enter.assert_not_called()
+                configured.assert_not_called()
+
+    def test_cli_run_configured_dispatches_once_and_preserves_command_and_optional_root(self):
+        for root in (None, Path("/delegated")):
+            with self.subTest(root=root):
+                command = ["native-model", "--config=path with spaces.yaml", "--verify=true"]
+                arguments = ["resource_control.py", "--run-configured"]
+                if root is not None:
+                    arguments.extend(["--cgroup-root", str(root)])
+                arguments.extend(["--", *command])
+                with mock.patch.object(sys, "argv", arguments), \
+                     mock.patch.object(resources, "_enter") as enter, \
+                     mock.patch.object(resources, "run_configured", return_value=17) as configured:
+                    self.assertEqual(resources.main(), 17)
+                configured.assert_called_once_with(command, root)
+                enter.assert_not_called()
 
 
 @unittest.skipUnless(kReal, "真实 cgroup 验收需显式传 --real-cgroup，并提供 root 对测试子树的创建权限")

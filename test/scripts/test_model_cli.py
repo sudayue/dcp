@@ -44,9 +44,10 @@ class ModelCliTest(unittest.TestCase):
     def write_metadata(self):
         (self.package / "model_info.json").write_text(json.dumps(self.metadata, ensure_ascii=False), encoding="utf-8")
 
-    def run_model(self, *arguments, **overrides):
+    def run_model(self, *arguments, resource_limits=None, **overrides):
         config = self.root / "instance.yaml"
-        config.write_text(json.dumps({"model_dir": str(self.package), **kModelLimits, **overrides}))
+        limits = kModelLimits if resource_limits is None else resource_limits
+        config.write_text(json.dumps({"model_dir": str(self.package), **limits, **overrides}))
         command = [ARGS.model, f"--config={config}"]
         if "--inspect" in arguments:
             runner = subprocess.run
@@ -54,7 +55,7 @@ class ModelCliTest(unittest.TestCase):
             runner = subprocess.run
         else:
             if not os.environ.get("DCP_TEST_CGROUP_ROOT"):
-                self.skipTest("真实 Model verify/run 需要独立 cgroup v2 委派根")
+                self.skipTest("真实 Model verify/run 需要独立 cgroup v1/v2 委派根")
             runner = run_bounded
         return runner([*command, *map(str, arguments)], cwd=self.root, capture_output=True, text=True,
                       timeout=10, check=False)
@@ -121,6 +122,43 @@ class ModelCliTest(unittest.TestCase):
         self.assertEqual(self.database.read_bytes(), before)
         self.assertFalse((self.root / "logs/plugins/model").exists())
 
+    def test_describe_reads_integer_mib_and_keeps_json_resource_fields_in_bytes(self):
+        limits = {"memory_max_mib": 2048, "managed_memory_mib": 1024, "working_memory_mib": 256}
+        result = self.run_model("--describe_config", resource_limits=limits)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        description = json.loads(result.stdout)
+        for mib_field, amount in limits.items():
+            byte_field = mib_field[:-4] + "_bytes"
+            self.assertEqual(description[byte_field], amount * 1024 * 1024)
+            self.assertNotIn(mib_field, description)
+        self.assertFalse((self.root / "logs/plugins/model").exists())
+
+    def test_verify_reads_the_same_mib_resources_as_describe(self):
+        result = self.run_model("--verify", resource_limits={"memory_max_mib": 2048,
+                                "managed_memory_mib": 1024, "working_memory_mib": 256})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["valid"])
+
+    def test_mib_resources_reject_duplicate_units_and_invalid_values_before_native_start(self):
+        limits = {"memory_max_mib": 2048, "managed_memory_mib": 1024, "working_memory_mib": 256}
+        config = self.root / "invalid-mib.yaml"
+        for mib_field in limits:
+            byte_field = mib_field[:-4] + "_bytes"
+            cases = [dict(limits, **{byte_field: kModelLimits[byte_field]}),
+                     dict(limits, **{byte_field: None})]
+            cases.extend(dict(limits, **{mib_field: value})
+                         for value in (-1, 1.5, True, None, [], 18446744073709551615))
+            for values in cases:
+                for mode in ("--describe_config", "--verify"):
+                    with self.subTest(field=mib_field, values=values, mode=mode):
+                        config.write_text(json.dumps({"model_dir": str(self.package), **values}))
+                        result = subprocess.run([ARGS.model, f"--config={config}", mode], cwd=self.root,
+                                                capture_output=True, text=True, timeout=5, check=False)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(mib_field, result.stderr)
+                        self.assertFalse(result.stdout)
+        self.assertFalse((self.root / "logs/plugins/model").exists())
+
     def test_reads_handwritten_yaml_and_requires_configured_model_directory(self):
         config = self.root / "handwritten.yaml"
         config.write_text(f"model_dir: {self.package}\ninstance_name: handwritten\n"
@@ -142,17 +180,29 @@ class ModelCliTest(unittest.TestCase):
         for argument in ("--managed_memory_bytes=0", "--memory_max_bytes=1", "--working_memory_bytes=0",
                          "--max_running=0", "--max_running=2"):
             with self.subTest(argument=argument):
-                key, value = argument.removeprefix("--").split("=", 1)
+                key, value = argument[2:].split("=", 1)
                 result = self.run_model("--describe_config", **{key: int(value)})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(result.stdout)
                 self.assertFalse((self.root / "logs/plugins/model").exists())
-        config = self.root / "missing-profile.yaml"
-        config.write_text(json.dumps({"model_dir": str(self.package)}))
-        result = subprocess.run([ARGS.model, f"--config={config}", "--describe_config"], cwd=self.root, capture_output=True, text=True,
-                                timeout=5, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("memory_max_bytes", result.stderr)
+
+    def test_describe_defaults_missing_resources_and_preserves_independent_unit_overrides(self):
+        cases = ({}, {"memory_max_mib": 3072}, {"managed_memory_bytes": 768 * 1024 * 1024 + 1},
+                 {"working_memory_mib": 128})
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                result = self.run_model("--describe_config", resource_limits=overrides)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                description = json.loads(result.stdout)
+                expected = dict(kModelLimits)
+                for field, value in overrides.items():
+                    if field.endswith("_mib"):
+                        expected[field[:-len("_mib")] + "_bytes"] = value * 1024 * 1024
+                    else:
+                        expected[field] = value
+                for field, value in expected.items():
+                    self.assertEqual(description[field], value)
+        self.assertFalse((self.root / "logs/plugins/model").exists())
 
     def test_unknown_and_retired_yaml_keys_do_not_affect_supported_configuration(self):
         for mode in ("--inspect", "--verify", "--describe_config"):
@@ -205,12 +255,10 @@ class ModelCliTest(unittest.TestCase):
                 self.assertNotIn("valid", json.loads(result.stdout))
         self.assertFalse((self.root / "logs/plugins/model").exists())
 
-    def test_verify_rejects_missing_explicit_memory_profile(self):
-        config = self.root / "missing-profile.yaml"
-        config.write_text(json.dumps({"model_dir": str(self.package)}))
-        result = subprocess.run([ARGS.model, f"--config={config}", "--verify"], cwd=self.root, capture_output=True, text=True, timeout=5, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("memory_max_bytes", result.stderr)
+    def test_verify_uses_defaults_when_memory_profile_is_omitted(self):
+        result = self.run_model("--verify", resource_limits={})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["valid"])
 
     def test_identity_match_then_verify_both_abis_preserves_readonly_database(self):
         for abi, function in [("string_ref", "SolveTestStringRef"), ("cstr", "SolveTestCstr")]:

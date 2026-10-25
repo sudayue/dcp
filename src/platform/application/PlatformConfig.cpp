@@ -179,7 +179,7 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         maxResultBytes >= options.managedMemoryBytes || maxInputBytes >= options.managedMemoryBytes - maxResultBytes ||
         kPlatformTransferReserveBytes >= options.managedMemoryBytes - maxResultBytes - maxInputBytes) {
         throw std::invalid_argument(
-            "Platform 必须显式配置 0 < managed_memory_bytes < memory_max_bytes，并容纳最大输入、最大结果与通信保底"
+            "Platform 须满足 0 < managed_memory_mib < memory_max_mib，并容纳最大输入、最大结果与通信保底"
         );
     }
     const auto protectedBytes = kPlatformTransferReserveBytes + (HasControl(options.role) ? 1 : 0);
@@ -200,8 +200,12 @@ PlatformOptions LoadPlatformOptions(const YamlReader& reader)
         throw std::invalid_argument("统一节点必须使用 platform 部署配置块");
     }
     PlatformOptions options;
-    options.memoryMaxBytes = reader.Get<std::size_t>("platform.resources.memory_max_bytes");
-    options.managedMemoryBytes = reader.Get<std::size_t>("platform.resources.managed_memory_bytes");
+    options.memoryMaxBytes = reader.GetBytes(
+        "platform.resources.memory_max_mib", "platform.resources.memory_max_bytes", options.memoryMaxBytes
+    );
+    options.managedMemoryBytes = reader.GetBytes(
+        "platform.resources.managed_memory_mib", "platform.resources.managed_memory_bytes", options.managedMemoryBytes
+    );
     const auto role = reader.GetOr<std::string>("platform.role", "combined");
     if (role == "control") {
         options.role = PlatformRole::kControl;

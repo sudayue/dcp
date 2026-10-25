@@ -203,8 +203,11 @@ class Watchdog:
         if not self._project_desired:
             self._phase = "stopping" if any(child.process is not None for child in self._children.values()) else "stopped"
             return
-        healthy = all(child.phase == "ready" or (child.kind == "plugin" and self._role == "control")
-                      for child in self._children.values() if child.desired_running)
+        resource_fault = any(child.phase == "failed" and (child.process is not None or child.resource_group is not None)
+                             for child in self._children.values())
+        healthy = not resource_fault and all(
+            child.phase == "ready" or (child.kind == "plugin" and self._role == "control")
+            for child in self._children.values() if child.desired_running)
         self._phase = "running" if healthy else "degraded"
         if healthy:
             self._error = ""
@@ -519,7 +522,7 @@ class Watchdog:
                 except ProcessLookupError:
                     pass
             if group is not None:
-                group.kill()
+                await to_thread(group.kill)
             async def discard(stream):
                 if stream is not None:
                     while await stream.read(64 * 1024):
@@ -571,7 +574,7 @@ class Watchdog:
                                                  stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                                                  stderr=asyncio.subprocess.STDOUT)
             except BaseException:
-                group.kill()
+                await to_thread(group.kill)
                 await self._drain_group(group, time.monotonic() + 5)
                 raise
             child.process = process
@@ -676,7 +679,7 @@ class Watchdog:
         while group.populated() and time.monotonic() < deadline:
             await asyncio.sleep(.01)
         if group.populated():
-            group.kill()
+            await to_thread(group.kill)
             kill_deadline = time.monotonic() + 5
             while group.populated() and time.monotonic() < kill_deadline:
                 await asyncio.sleep(.01)
@@ -684,7 +687,7 @@ class Watchdog:
             raise WatchdogError("cgroup 强制收尾后仍有进程：" + str(group.path), "not_drained")
         if console_capture is not None:
             # 日志写盘失败的尾部仍可能核对或终止所属组，捕获结束前保留组身份。
-            await console_capture
+            await asyncio.shield(console_capture)
         status = group.snapshot()
         group.remove()
         return status
@@ -703,42 +706,100 @@ class Watchdog:
             except (OSError, ValueError) as error:
                 # 捕获失败即终止本代，并继续排空 PIPE；否则 wait() 可能堵在未读的尾部。
                 failure = "console 日志捕获失败：" + str(error)
-                group.kill()
+                await to_thread(group.kill)
         return failure
 
+    async def _wait_child_exit(self, process, group):
+        if getattr(group, "version", 2) != 1:
+            return await process.wait()
+        waiting = asyncio.create_task(process.wait())
+        try:
+            while not waiting.done():
+                if group.oom_detected():
+                    # v1 可能只 OOM 一个派生进程，不能等待主进程自行退出才收尾整代。
+                    await to_thread(group.kill)
+                    break
+                await asyncio.wait({waiting}, timeout=.05)
+            return await waiting
+        finally:
+            if not waiting.done():
+                waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+
     async def _monitor_child(self, child, process, group):
-        code = await process.wait()
-        if child.process is process:
-            child.last_exit_code = code
-            child.phase = "stopping" if child.expected_stop else "failed"
-            if not child.expected_stop:
-                child.error = "主进程意外退出，正在收敛本代 cgroup，退出码 " + str(code)
-                if child.kind == "platform":
-                    self._platform_failed = True
+        try:
+            code = await self._wait_child_exit(process, group)
+            if child.process is process:
+                child.last_exit_code = code
+                child.phase = "stopping" if child.expected_stop else "failed"
+                if not child.expected_stop:
+                    child.error = "主进程意外退出，正在收敛本代 cgroup，退出码 " + str(code)
+                    if child.kind == "platform":
+                        self._platform_failed = True
+                self._changed.set()
+                self._update_phase()
+            resources = await self._drain_group(group, time.monotonic() + self._shutdown_timeout,
+                                                console_capture=child.console_capture)
+            console_error = await asyncio.shield(child.console_capture)
+            child.console_capture = None
+            if child.process is not process:
+                return
+            child.resource_status = resources
+            child.resource_group = None
+            child.process = None
+            record = child.record
+            child.record = None
+            if child.expected_stop:
+                child.phase = "stopped"
+            else:
+                child.phase = "failed"
+                child.error = console_error or "子进程意外退出，退出码 " + str(code)
+                child.retry_at = time.monotonic() + self._retry_delay
             self._changed.set()
             self._update_phase()
-        resources = await self._drain_group(group, time.monotonic() + self._shutdown_timeout,
-                                            console_capture=child.console_capture)
-        console_error = await child.console_capture
-        child.console_capture = None
+            # 先发布完整退出事实，再等待短事务锁；旧清理任务不能覆盖随后启动的新一代状态。
+            if child.record_path is not None:
+                await self._clean_record(child.record_path, record)
+        except BaseException as error:
+            self._record_supervision_failure(child, process, error)
+            raise
+
+    def _record_supervision_failure(self, child, process, error):
+        """观察失败不能撤销本代资源所有权；旧观察也不能改写后续进程代次。"""
         if child.process is not process:
             return
-        child.resource_status = resources
-        child.resource_group = None
-        child.process = None
-        record = child.record
-        child.record = None
-        if child.expected_stop:
-            child.phase = "stopped"
-        else:
-            child.phase = "failed"
-            child.error = console_error or "子进程意外退出，退出码 " + str(code)
-            child.retry_at = time.monotonic() + self._retry_delay
+        diagnostic = str(error)
+        if isinstance(error, asyncio.CancelledError):
+            diagnostic = "退出监督被取消，尚未确认本代资源释放"
+        child.phase = "failed"
+        child.error = "子进程监督失败：" + child.name + "；" + diagnostic
+        self._error = child.error
+        if child.kind == "platform":
+            self._platform_failed = True
         self._changed.set()
         self._update_phase()
-        # 先发布完整退出事实，再等待短事务锁；旧清理任务不能覆盖随后启动的新一代状态。
-        if child.record_path is not None:
-            await self._clean_record(child.record_path, record)
+
+    def _check_exit_monitor(self, child):
+        """完成的观察必须交付真实排空；失败和取消保留代次并向主监督入口报告。"""
+        monitor = child.monitor
+        owns_resources = child.process is not None or child.resource_group is not None
+        failure = None
+        if monitor is None:
+            if not owns_resources:
+                return
+            failure = WatchdogError("本代进程缺少退出监督：" + child.name, "not_drained")
+        elif not monitor.done():
+            return
+        elif monitor.cancelled():
+            failure = WatchdogError("退出监督已取消，资源退出未确认：" + child.name, "not_drained")
+        else:
+            failure = monitor.exception()
+            if failure is None and not owns_resources:
+                return
+            if failure is None:
+                failure = WatchdogError("退出监督已完成但本代资源仍被持有：" + child.name, "not_drained")
+        self._record_supervision_failure(child, child.process, failure)
+        raise WatchdogError(child.error or str(failure), "not_drained") from failure
 
     def _signal_child(self, child):
         if child.process is None or child.process.returncode is not None:
@@ -753,20 +814,25 @@ class Watchdog:
     async def _stop_children(self, children, deadline):
         for child in children:
             self._signal_child(child)
-        pending = [child.monitor for child in children if child.monitor is not None and not child.monitor.done()]
+        pending = [child.monitor for child in children if child.monitor is not None]
         if pending:
             remaining_seconds = max(0, deadline - time.monotonic())
             _, unfinished = await asyncio.wait(pending, timeout=remaining_seconds)
             if unfinished:
                 for child in children:
                     if child.monitor in unfinished and child.resource_group is not None:
-                        child.resource_group.kill()
+                        try:
+                            await to_thread(child.resource_group.kill)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as error:
+                            self._record_supervision_failure(child, child.process, error)
+                            raise WatchdogError(child.error, "not_drained") from error
                 _, unfinished = await asyncio.wait(unfinished, timeout=5)
                 if unfinished:
                     raise WatchdogError("停止期限后 cgroup 强制收尾仍未完成", "not_drained")
-            for monitor in pending:
-                if monitor.done():
-                    monitor.result()
+        for child in children:
+            self._check_exit_monitor(child)
 
     async def _stop_project(self, deadline=None):
         self._project_desired = False
@@ -797,7 +863,7 @@ class Watchdog:
             # 初始启动未交付就绪：只回收本次持有的子进程，不能留给下一次启动成为孤儿。
             for child in self._children.values():
                 if child.resource_group is not None:
-                    child.resource_group.kill()
+                    await to_thread(child.resource_group.kill)
             await self._wait_remaining()
 
     async def _reconcile(self):
@@ -808,6 +874,8 @@ class Watchdog:
                 pass
             self._changed.clear()
             async with self._supervision_lock:
+                for child in self._children.values():
+                    self._check_exit_monitor(child)
                 if not self._project_desired or self._closing.is_set():
                     continue
                 platform = self._children["platform"]

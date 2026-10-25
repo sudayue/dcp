@@ -168,13 +168,18 @@ FileStore 仅供临时冷载荷，不含 SQLite 留存、TTL 或按 objectId 重
 control/combined 创建并清理控制输入缓存；纯 execution 不创建或校验缓存专属目录/容量，仍初始化自己的运维投影。
 角色切换后旧控制缓存留待下次 control/combined 启动清理，不由 execution 越权清理。HTTP 报告受管预算占用和峰值。
 
-每个正式实例显式设置系统硬上限 H 与进程受管预算 M，0 < M < H；combined 的控制和执行组件共用一份 MemoryBudget。
+每个正式实例设置系统硬上限 H 与进程受管预算 M，0 < M < H；combined 的控制和执行组件共用一份 MemoryBudget。
+部署 YAML 用 memory_max_mib、managed_memory_mib 和 Model 的 working_memory_mib 接收正整数 MiB，
+1 MiB=1048576 字节，启动边界换算一次后内部继续按字节计费和验证。旧同义 *_bytes 字段保持兼容，
+同一额度同时提供 MiB 和字节字段时拒绝配置；原生描述、JSON 运维状态及协议中的字节字段保持原名与单位。
+内存字段可全部省略或单独覆盖：Platform 默认 H/M=2048/1024 MiB，声学默认 H/M=4096/3072 MiB，
+Model 默认 H/M/W=2048/1024/256 MiB；合并默认与覆盖值后仍校验额度关系和任务容量。
 MemoryLease 随真实缓冲移动、拆分和收缩；文件逻辑长度只占磁盘账，文件读入内存时才取得内存租约。
 预取与快照使用普通额度，执行包络和必要通信使用保护区，不能让预取阻塞一个最大任务或一份最大 HTTP 结果收口。
 HTTP 正文交给 Job 时仅归还 HTTP 局部逻辑额度，统一租约随正文继续存活。结果完整读入内存前取得发送额度，保留到 IOBuf 最后引用退出。
 Model W 不含输入和结果，运行前同时覆盖输入、W 与外部输出/字符串复制的两份结果；声学 256 MiB 包络包含原文、DOM、求解及编码。
 父等待子调用时仍存活的工作区继续计费，内存不足明确失败，不等待父释放后再启动子调用。
-brpc、线程栈、分配器和无法精确计费的库分配由 H-M 余量及 cgroup v2 约束；预算统计不等于 RSS。
+brpc、线程栈、分配器和无法精确计费的库分配由 H-M 余量及实际 cgroup 内存控制器约束；预算统计不等于 RSS。
 
 ```text
 Client --HTTP v4--> Platform(control) --PublishTask--> Platform(execution) --ExecuteTask--> Plugin Process
@@ -211,7 +216,7 @@ Plugin::Execute(context.ForPlugin(...).Call(...)) --InvokeChildStream--> Platfor
 
 ### 运行配置边界
 
-Platform/声学 YAML 保存部署地址、实例名、声学 max_running、角色、日志诊断开关和必填的 H/M。
+Platform/声学 YAML 保存部署地址、实例名、声学 max_running、角色、日志诊断开关和可覆盖的 H/M。
 插件仅配置 endpoint 和 platform_endpoint：前者同时用于 RPC 监听与登记服务地址，后者指向本机 execution/combined。
 PluginProcessOptions 只维护唯一 endpoint，不再分离 listen/advertise；拒绝通配地址和动态端口，未增加同机接入校验。
 固定路径不开放 YAML/CLI 覆盖：Platform 使用 data/cache、data/platform_runtime_v14.db 和 logs/platform.log；
@@ -219,7 +224,8 @@ PluginProcessOptions 只维护唯一 endpoint，不再分离 listen/advertise；
 cache/ 与 input_snapshots/ 直接位于其下；自定义声学和 Model 数据保持实例隔离，日志按组件和实例名派生。
 所有正式进程以安装根为工作目录。旧 YAML 路径字段明确拒绝，Model 对应 CLI 参数移除，算法包选择 model_dir 保留。
 Model 使用实例 YAML 作为唯一部署来源，包元数据和安装意图分别维护。Platform 和通用宿主的心跳、通信/执行/停止期限、
-扫描周期、RPC 线程和业务数量/长度上限继续由代码策略维护；H/M 必须显式提供，Model 在实例 YAML 中另声明 W。
+扫描周期、RPC 线程和业务数量/长度上限继续由代码策略维护；H/M 使用各入口默认值，Model 另有默认 W，
+均可在实例 YAML 中单独覆盖。
 Options 保留进程装配与测试注入能力，不等于所有字段均开放部署覆盖。
 Model 包的操作、ABI、编码和发布容量属于外部算法合同，继续保留；原生 max_running 仅能按机器资源降低包并发。
 FastAcoustic 固定单操作，max_running 默认 8、允许 1–8，同时决定活动容量和共享池大小；业务请求不选择线程。
@@ -622,9 +628,22 @@ Model 下次装配直接读取当前节点地址，角色变更无需同步模�
 watchdog stop 或监督器关停时先排空项目，再退出监督器。
 停止期限到达仍保留有效进程记录，正常维护停止不自动重启。唯一 systemd 服务使用 root、Type=notify、
 KillMode=mixed，启动/停止外层期限分别 150/90 秒；看门狗自身也采用 3 秒间隔、300 秒三次启动上限。
+资源启动器从 `/proc/self/cgroup` 和 `/proc/self/mountinfo` 自动识别进程实际使用的 memory controller，
+解析挂载根映射和路径转义；混合环境按实际 memory 归属选择 v1 或 v2，不以操作系统版本或固定挂载目录推断。
 systemd 委派 memory controller，看门狗先入独立叶，Platform、插件和校验进程在 exec 前进入各自受限叶。
-每叶 memory.max=H、memory.swap.max=0、memory.oom.group=1；看门狗不与业务共用 OOM 组。缺少委派或祖先边界更紧时拒绝启动。
-正式二进制在加载算法或启动服务前再次核对内核边界。manual 模式显式提供可写委派根；超时残留只回收所属叶，OOM 重启有上限。
+v2 每叶设置 memory.max=H、memory.swap.max=0、memory.oom.group=1，并保留 cgroup.kill 收尾。
+v1 每代拥有 memory/freezer 配对叶，设置 memory.limit_in_bytes=H、memory.use_hierarchy=1、memory.swappiness=0，
+保持内核 OOM killer 启用。主机启用 swap 时要求 memory.memsw.limit_in_bytes 并将其设为 H，
+保证本组内存与 swap 的合计不超过 H；主机未启用 swap 时 memsw 可选，存在时仍设为 H。
+v1 的 memory.swappiness=0 只表达本组回收偏好，不保证全局内存压力下绝不换出；不自动修改主机 swap。
+H 始终取各实例默认或覆盖的 memory_max_mib 换算后的字节数（兼容旧 memory_max_bytes），不将所有实例强制设为同一额度，
+也不改变 M 的含义。
+v1 没有原子 OOM 组杀能力，监督器观察 OOM 事件后收敛整个代次，不宣称与 v2 内核 OOM 组等价。
+强制收尾先冻结所属 freezer 叶，有界等待冻结完成后终止全部成员，再解冻并等待两套叶均为空后删除。
+看门狗与业务叶分开；缺少内存/freezer 委派、主机启用 swap 却缺少 memsw 限额，或祖先边界更紧时明确拒绝启动，
+不降级为无边界运行。
+正式二进制在加载算法或启动服务前再次核对实际内存控制器及对应内核边界。manual 模式显式提供可写 memory 委派根；
+超时残留只回收所属代次，OOM 重启仍有上限。
 
 PlatformApp 只维护整代所有权、准入事实及并发 Start/Close/Stop 协调；PlatformGeneration 维护公共数据资源、
 RPC server 与跨能力绑定及排空顺序。PlatformGeneration 另外唯一拥有 RuntimeDb 和 NodeProjection，三种角色均写本机投影。

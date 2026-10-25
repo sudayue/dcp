@@ -1191,8 +1191,8 @@ def allocate_model_port(prefix):
 def import_model(prefix, source, name, offline=False, *, resources=None):
     """匹配预置身份并原子导入模型；版本来自包，生成唯一实例 YAML，不改写包元数据和静态身份。"""
     instance_name(name)
-    from resource_control import validate_memory_limits, verify_process
-    validate_memory_limits(resources or {}, model=True)
+    from resource_control import memory_configuration, model_memory_limits, verify_process
+    resources = model_memory_limits(resources)
     destination = safe_path(prefix, f"plugins/model/models/{name}")
     if destination.exists() or destination.is_symlink():
         raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
@@ -1209,7 +1209,7 @@ def import_model(prefix, source, name, offline=False, *, resources=None):
         shutil.copytree(source, pending)
         program = prefix / "plugins/model/bin/dcp_plugin_model"
         candidate = Path(temporary) / "instance.yaml"
-        configuration = {"model_dir": str(pending), "instance_name": name, **resources}
+        configuration = {"model_dir": str(pending), "instance_name": name, **memory_configuration(resources)}
         write_json(candidate, configuration)
         inspect_command = [str(program), "--inspect", "--config=" + str(candidate)]
         description_output = subprocess.check_output(inspect_command, cwd=prefix, text=True, timeout=10)
@@ -1271,7 +1271,7 @@ def main():
     target.add_argument("--prefix", type=Path, default=Path("/opt"), help="安装父目录，最终写入 <prefix>/dcp；默认 /opt")
     target.add_argument("--command-dir", type=Path, help="dcpctl 命令目录；root 默认 /usr/local/bin，普通用户默认 ~/.local/bin，升级沿用")
     target.add_argument("--service-manager", choices=("systemd", "manual"), help="首次默认 systemd，升级沿用已有选择")
-    target.add_argument("--cgroup-root", type=Path, help="manual 模式显式指定可写的 cgroup v2 委派根")
+    target.add_argument("--cgroup-root", type=Path, help="manual 模式显式指定可写的 cgroup v1/v2 memory 委派根")
     target = commands.add_parser("uninstall")
     target.add_argument("component", help="已安装清单中的组件名，允许卸载历史组件以完成升级")
     target.add_argument("--prefix", type=Path, required=True)

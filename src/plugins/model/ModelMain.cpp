@@ -91,12 +91,18 @@ std::unique_ptr<dcp::plugin::ModelPlugin> CreateModel(
 dcp::plugin::PluginProcessOptions ReadProcessOptions(const dcp::YamlReader& reader)
 {
     dcp::plugin::PluginProcessOptions options;
-    options.memoryMaxBytes = reader.Get<std::size_t>("memory_max_bytes");
-    options.managedMemoryBytes = reader.Get<std::size_t>("managed_memory_bytes");
-    options.workingMemoryBytes = reader.Get<std::size_t>("working_memory_bytes");
+    constexpr std::size_t kDefaultMemoryMaxBytes = 2048ULL * 1024 * 1024;
+    constexpr std::size_t kDefaultManagedMemoryBytes = 1024ULL * 1024 * 1024;
+    constexpr std::size_t kDefaultWorkingMemoryBytes = 256ULL * 1024 * 1024;
+    options.memoryMaxBytes = reader.GetBytes("memory_max_mib", "memory_max_bytes", kDefaultMemoryMaxBytes);
+    options.managedMemoryBytes =
+        reader.GetBytes("managed_memory_mib", "managed_memory_bytes", kDefaultManagedMemoryBytes);
+    options.workingMemoryBytes =
+        reader.GetBytes("working_memory_mib", "working_memory_bytes", kDefaultWorkingMemoryBytes);
     if (options.managedMemoryBytes == 0 || options.memoryMaxBytes <= options.managedMemoryBytes ||
         options.workingMemoryBytes == 0 || options.workingMemoryBytes >= options.managedMemoryBytes) {
-        throw std::invalid_argument("Model 必须显式配置有效 memory_max_bytes/managed_memory_bytes/working_memory_bytes"
+        throw std::invalid_argument(
+            "Model 须满足 0 < working_memory_mib < managed_memory_mib < memory_max_mib（兼容旧 *_bytes）"
         );
     }
     options.endpoint = reader.GetOr<std::string>("endpoint", "");

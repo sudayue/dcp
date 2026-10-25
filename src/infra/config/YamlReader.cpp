@@ -5,6 +5,7 @@
 
 #include "YamlReader.h"
 
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -60,6 +61,28 @@ bool YamlReader::Has(std::string_view path) const
 bool YamlReader::Contains(std::string_view path) const
 {
     return FindNode(path).IsDefined();
+}
+
+std::size_t YamlReader::GetBytes(std::string_view mibPath, std::string_view legacyBytesPath, std::size_t defaultBytes)
+    const
+{
+    if (!Contains(mibPath)) {
+        if (!Contains(legacyBytesPath)) {
+            return defaultBytes;
+        }
+        return Get<std::size_t>(legacyBytesPath);
+    }
+    if (Contains(legacyBytesPath)) {
+        throw std::runtime_error(
+            "YAML 内存配置项不能同时出现: " + std::string(mibPath) + " 与 " + std::string(legacyBytesPath)
+        );
+    }
+    constexpr std::size_t kBytesPerMiB = 1024 * 1024;
+    const auto mib = Get<std::size_t>(mibPath);
+    if (mib > std::numeric_limits<std::size_t>::max() / kBytesPerMiB) {
+        throw std::runtime_error("YAML 配置项换算为字节后超出 size_t 范围: " + std::string(mibPath));
+    }
+    return mib * kBytesPerMiB;
 }
 
 YAML::Node YamlReader::FindNode(std::string_view path) const

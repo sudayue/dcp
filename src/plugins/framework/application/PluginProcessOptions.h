@@ -25,12 +25,12 @@ class MemoryBudget;
 
 namespace dcp::plugin {
 
-/** @brief 宿主启动参数与装配策略；进程 H/M 必填，其余容量和期限由代码或发布声明确定。 */
+/** @brief 宿主启动参数与装配策略；进程 H/M 支持部署覆盖，其余容量和期限由代码或发布声明确定。 */
 struct PluginProcessOptions
 {
-    /// 进程启动固定的 H/M；workingMemoryBytes 是该实例每次执行预留的 W，调用者不能逐请求改写。
-    std::size_t memoryMaxBytes = 0;
-    std::size_t managedMemoryBytes = 0;
+    /// 进程 H/M 默认 4096/3072 MiB；workingMemoryBytes 是每次执行固定预留的 W，不能逐请求改写。
+    std::size_t memoryMaxBytes = 4096ULL * 1024 * 1024;
+    std::size_t managedMemoryBytes = 3072ULL * 1024 * 1024;
     std::size_t workingMemoryBytes = 0;
     bool workingMemoryIncludesInputAndResult = false;
     std::shared_ptr<memory::MemoryBudget> memoryBudget;

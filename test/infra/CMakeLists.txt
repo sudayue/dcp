@@ -16,6 +16,11 @@ dcp_add_gtest(dcp_infra_memory_budget_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/infra/memory/unit/MemoryBudgetTest.cpp
     LIBS dcp::memory)
 
+dcp_add_gtest(dcp_infra_process_memory_boundary_test
+    MODULE infra LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/infra/memory/unit/ProcessMemoryBoundaryTest.cpp
+    LIBS dcp::memory)
+
 dcp_add_gtest(dcp_infra_file_descriptor_test
     MODULE infra LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/infra/file/unit/UniqueFileDescriptorTest.cpp

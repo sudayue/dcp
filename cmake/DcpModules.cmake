@@ -29,7 +29,7 @@ dcp_register_module(dcp_storage infra.storage state
 )
 dcp_register_module(dcp_memory infra.memory state
     SOURCES src/infra/memory/MemoryBudget.cpp src/infra/memory/ProcessMemoryBoundary.cpp
-    HEADERS src/infra/memory/MemoryBudget.h
+    HEADERS src/infra/memory/MemoryBudget.h src/infra/memory/ProcessMemoryBoundary.h
 )
 dcp_register_module(dcp_payload infra.payload state
     SOURCES src/infra/payload/Payload.cpp

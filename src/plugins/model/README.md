@@ -41,16 +41,16 @@ YAML 是部署端口和 H/M/W 的唯一来源，安装状态不再复制 model_p
 导入在锁内从正式配置描述及本机监听选择空闲端口，包与配置发布失败一起回滚；重装/卸载保留配置。
 Platform 地址切换通过既有候选与回滚流程更新 YAML 的绑定，不改包元数据。
 
-示例配置（相对路径以安装根为基准，示例 H/M/W 是明确的部署选择）：
+示例配置（相对路径以安装根为基准，列出的 H/M/W 为默认值，可省略或单独覆盖）：
 
 ```yaml
 model_dir: plugins/model/models/ocean_model
 instance_name: ocean_model
 endpoint: 127.0.0.1:8740
 platform_endpoint: 127.0.0.1:8720
-memory_max_bytes: 2147483648
-managed_memory_bytes: 1073741824
-working_memory_bytes: 268435456
+memory_max_mib: 2048
+managed_memory_mib: 1024
+working_memory_mib: 256
 # max_running 可省略以继承包声明，不能超过包发布并发。
 ```
 
@@ -72,7 +72,7 @@ verify 读取 H/M/W、核验硬边界并加载库检查 ABI，不要求实例地
 实际包的登记、导入和安装见 [接口参考](../../../docs/reference.md)。历史 P2 计划保留在整改归档，不作为当前设计依据。
 
 `--inspect` 仅输出包与静态身份元数据，YAML 中的 H/M/W、并发或实例名不改变其输出；不要求部署额度。
-`--describe_config` 使用与 verify/run 同一份 YAML 快照 装配启动配置，校验显式 H/M/W 和实际并发不得超过
+`--describe_config` 使用与 verify/run 同一份 YAML 快照装配启动配置，合并默认值与覆盖值后校验 H/M/W 和实际并发不得超过
 包发布能力，输出本实例资源摘要；不会加载动态库、创建服务线程或要求当前执行 cgroup。
 verify/run 仍先验证内核硬边界。前台启动器对三类程序统一调用 `--describe_config`，不自行解析 YAML 业务字段。
 H/M/W 为进程启动配置，其中 W 是每次执行采用的固定声明，任务请求不能覆盖；这些值不写入 model_info.json 或 RPC。
@@ -80,6 +80,9 @@ H/M/W 为进程启动配置，其中 W 是每次执行采用的固定声明，�
 Model 宿主在加载动态库前要求静态身份的 `adapter=model`；其它合法身份不能借用该宿主装载。
 包对象只保留实际加载/发布所需事实，目录是读取时局部变量，不保存派生名称或无消费者算法列表。
 
-每个实例显式声明 memory_max_bytes、managed_memory_bytes 和 working_memory_bytes。单次 W 不含输入
+memory_max_mib、managed_memory_mib 和 working_memory_mib 使用整数 MiB（1 MiB=1048576 字节），
+默认 H/M/W=2048/1024/256 MiB；三项可全部省略，也可单独覆盖，合并后仍须满足 0<M<H、0<W<M 和包容量要求。
+旧 *_bytes 配置继续兼容；同一额度同时提供新旧字段时拒绝启动，运维 JSON 描述仍输出 *_bytes。
+单次 W 不含输入
 与结果；执行前另覆盖输入与两份最大 ABI 结果短暂共存的峰值。模型返回后立即消费原文，
-结果预算随正文继续保留；动态库和不可精确计费的分配仍由 cgroup v2 硬边界约束。
+结果预算随正文继续保留；动态库和不可精确计费的分配仍由自动识别的 cgroup v1/v2 硬边界约束。

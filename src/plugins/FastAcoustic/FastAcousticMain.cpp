@@ -113,10 +113,11 @@ int Run()
     std::string error;
     if (FLAGS_verify) {
         dcp::plugin::PluginProcessOptions resources;
-        resources.memoryMaxBytes = reader.Get<std::size_t>("memory_max_bytes");
-        resources.managedMemoryBytes = reader.Get<std::size_t>("managed_memory_bytes");
+        resources.memoryMaxBytes = reader.GetBytes("memory_max_mib", "memory_max_bytes", resources.memoryMaxBytes);
+        resources.managedMemoryBytes =
+            reader.GetBytes("managed_memory_mib", "managed_memory_bytes", resources.managedMemoryBytes);
         if (resources.managedMemoryBytes == 0 || resources.memoryMaxBytes <= resources.managedMemoryBytes) {
-            throw std::invalid_argument("声学校验必须显式提供 0 < managed_memory_bytes < memory_max_bytes");
+            throw std::invalid_argument("声学校验须满足 0 < managed_memory_mib < memory_max_mib（兼容旧 *_bytes）");
         }
         resources.workingMemoryBytes = 256 * 1024 * 1024;
         resources.workingMemoryIncludesInputAndResult = true;

@@ -178,6 +178,24 @@ class PythonCompatibilityTest(unittest.TestCase):
             group.kill.assert_not_called()
         asyncio.run(scenario())
 
+    def test_v1_child_oom_cleans_the_generation_before_main_process_exits(self):
+        async def scenario():
+            supervisor = Watchdog(self.root, mock.Mock(), mock.Mock(), resources=mock.Mock())
+            exited = asyncio.Event()
+            loop = asyncio.get_running_loop()
+
+            class Process:
+                async def wait(self):
+                    await exited.wait()
+                    return -9
+
+            group = mock.Mock(version=1)
+            group.oom_detected.side_effect = [False, True]
+            group.kill.side_effect = lambda: loop.call_soon_threadsafe(exited.set)
+            self.assertEqual(await asyncio.wait_for(supervisor._wait_child_exit(Process(), group), 2), -9)
+            group.kill.assert_called_once_with()
+        asyncio.run(scenario())
+
 
 if __name__ == "__main__":
     unittest.main()

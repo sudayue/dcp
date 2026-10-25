@@ -514,12 +514,9 @@ protected:
         const std::string& platformEndpoint = {}, std::function<std::optional<std::string>()> observeInstance = {}
     )
     {
-        nlohmann::json configuration{{"model_dir", m_package.string()},
-                                     {"memory_max_bytes", 1073741824},
-                                     {"managed_memory_bytes", 805306368},
-                                     {"working_memory_bytes", 67108864},
-                                     {"endpoint", m_endpoint},
-                                     {"platform_endpoint", platformEndpoint}};
+        nlohmann::json configuration{{"model_dir", m_package.string()}, {"memory_max_mib", 1024},
+                                     {"managed_memory_mib", 768},       {"working_memory_mib", 64},
+                                     {"endpoint", m_endpoint},          {"platform_endpoint", platformEndpoint}};
         if (platformEndpoint.empty()) {
             if (!m_ownedWorker) {
                 m_ownedWorker = std::make_unique<ModelWorker>(m_invocationTimeout);
@@ -686,6 +683,15 @@ protected:
     ModelProcess m_process;
     std::chrono::milliseconds m_invocationTimeout{120000};
 };
+
+TEST_F(ModelProcessTest, VerifiesFormalModelWithDefaultMemoryBudgets)
+{
+    ASSERT_NO_FATAL_FAILURE(Register("SolveTestStringRef", "string_ref"));
+    const auto configPath = m_root / "model-defaults.yaml";
+    std::ofstream(configPath) << nlohmann::json{{"model_dir", m_package.string()}};
+    ASSERT_TRUE(m_process.Start({DCP_MODEL_PATH, "--config=" + configPath.string(), "--verify"}, m_root));
+    EXPECT_EQ(m_process.Wait(std::chrono::seconds(5)), 0);
+}
 
 TEST_F(ModelProcessTest, StringRefExecutesThroughFormalBinaryWithExpectedPublication)
 {
