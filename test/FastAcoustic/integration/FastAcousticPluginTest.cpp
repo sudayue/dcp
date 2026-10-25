@@ -272,7 +272,10 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPoolAndIndependentMemo
         input["RunType"] = std::array{"Coherent", "Incoherent", "SemiCoherent"}[index % 3];
         input["NumThreads"] = 1;
         FastAcousticLocalResult field;
-        ASSERT_EQ(FastAcousticLocal(input, reference, {}, field, error), FastAcousticStatus::kSucceeded) << error;
+        ASSERT_EQ(
+            FastAcousticLocal(input, reference, kFastAcousticDefaultMaxWorkBytes, field, error),
+            FastAcousticStatus::kSucceeded
+        ) << error;
         expected.push_back(std::move(field));
         input["NumThreads"] = "客户端字段已废弃";
         results.push_back(completed[index].get_future());
@@ -548,7 +551,6 @@ TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumerics
     auto& loaded = m_plugin;
     ASSERT_TRUE(loaded);
     ThreadPool directPool(2);
-    FastAcousticControl control;
     PluginExecutionContext context;
     auto input = ReadFixture();
     // 原核按调度顺序原子累加 float 声压；并行数值沿用核心回归的 1e-3 dB 容差。
@@ -561,8 +563,10 @@ TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumerics
             input["RunType"] = mode;
             FastAcousticLocalResult expected;
             std::string message;
-            ASSERT_EQ(FastAcousticLocal(input, directPool, control, expected, message), FastAcousticStatus::kSucceeded)
-                << message;
+            ASSERT_EQ(
+                FastAcousticLocal(input, directPool, kFastAcousticDefaultMaxWorkBytes, expected, message),
+                FastAcousticStatus::kSucceeded
+            ) << message;
             EXPECT_EQ(expected.NumThreads, threads);
             for (int repeat = 0; repeat < 5; ++repeat) {
                 SCOPED_TRACE(repeat);
@@ -591,7 +595,7 @@ TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumerics
     EXPECT_TRUE(directPool.CloseAndDrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 
-TEST_F(FastAcousticPluginTest, MapsSolverFailureValuesAndReusesPoolAfterWorkerCancellation)
+TEST_F(FastAcousticPluginTest, MapsSolverFailureValuesAndReusesPool)
 {
     auto& executor = *m_plugin;
     PluginExecutionContext context;
@@ -600,16 +604,40 @@ TEST_F(FastAcousticPluginTest, MapsSolverFailureValuesAndReusesPoolAfterWorkerCa
     input["SSP"]["Dim1"]["C"] = {1500.0};
     EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kInvalidArgument);
 
-    input = ReadFixture();
-    input["NumThreads"] = 2;
-    input["Angles"]["NumRays"] = 10000;
-    std::atomic<int> checks{0};
-    context.stopRequested = [&] { return checks.fetch_add(1) == 100; };
-    EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kCancelled);
-    EXPECT_GE(checks.load(), 101);
-    context.stopRequested = {};
     EXPECT_TRUE(executor.Execute(MakeRequest(ReadFixture().dump()), context).IsSucceeded());
     EXPECT_TRUE(m_plugin->DrainResourcesUntil(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
+}
+
+TEST_F(FastAcousticPluginTest, SolverDoesNotPollRequestStopState)
+{
+    PluginExecutionContext context;
+    context.allowedThreads = 2;
+    const auto caller = std::this_thread::get_id();
+    std::atomic<int> queries{0};
+    std::atomic<bool> queriedOnWorker{false};
+    context.stopRequested = [&] {
+        ++queries;
+        if (std::this_thread::get_id() != caller) {
+            queriedOnWorker = true;
+        }
+        return false;
+    };
+    auto input = ReadFixture();
+    int boundaryQueries = 0;
+    for (const auto rays : {81, 10000}) {
+        SCOPED_TRACE(rays);
+        input["Angles"]["NumRays"] = rays;
+        queries = 0;
+        const auto outcome = m_plugin->Execute(MakeRequest(input.dump()), context);
+        ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+        EXPECT_FALSE(queriedOnWorker.load());
+        if (rays == 81) {
+            boundaryQueries = queries.load();
+            EXPECT_GT(boundaryQueries, 0);
+        } else {
+            EXPECT_EQ(queries.load(), boundaryQueries);
+        }
+    }
 }
 
 TEST_F(FastAcousticPluginTest, LogsMonotonicStagesAndRequestIdentity)

@@ -123,10 +123,6 @@ ExecutionCode SolverCode(FastAcousticStatus status)
             return ExecutionCode::kInvalidArgument;
         case FastAcousticStatus::kUnavailable:
             return ExecutionCode::kUnavailable;
-        case FastAcousticStatus::kCancelled:
-            return ExecutionCode::kCancelled;
-        case FastAcousticStatus::kTimeout:
-            return ExecutionCode::kTimeout;
         case FastAcousticStatus::kExecutionFailed:
             return ExecutionCode::kExecutionFailed;
     }
@@ -349,13 +345,9 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
             return ExecutorOutcome::Failed(StopCode(context), "断面求解前已停止");
         }
         timings.Start(Timings::Stage::kSolve);
-        FastAcousticControl control;
-        control.cancelRequested = context.stopRequested;
-        control.deadline = context.deadline;
-        control.maxWorkBytes = remainingWorkBytes;
         FastAcousticLocalResult result;
         std::string message;
-        const auto status = FastAcousticLocal(input, *m_threadPool, control, result, message);
+        const auto status = FastAcousticLocal(input, *m_threadPool, remainingWorkBytes, result, message);
         if (status != FastAcousticStatus::kSucceeded) {
             return ExecutorOutcome::Failed(SolverCode(status), std::move(message));
         }

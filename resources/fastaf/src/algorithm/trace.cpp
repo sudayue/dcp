@@ -1,5 +1,4 @@
 #include "trace.h"
-#include "FastAcoustic.h"
 
 // 线程池变量锁
 thread_local std::complex<double> tem_top_cp;
@@ -782,13 +781,8 @@ bool MainFieldMode(RayID &rinit, std::complex<float> *uAllSource, std::complex<f
     int32_t Nsteps = 0; // not actually needed in TL mode, debugging only
 
     // 声压计算
-    std::string controlMessage;
     while (true)
     {
-        if (CheckFastAcousticControl(params.executionControl, controlMessage) != FastAcousticStatus::kSucceeded)
-        {
-            return false;
-        }
         bool isRefl = RayUpdate(point0, point1, point2, gradc,
                                 IsegTop, IsegBot,
                                 rTopSeg, rBotSeg,

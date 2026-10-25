@@ -1,5 +1,36 @@
 # DCP 验证约定
 
+## 2026-10-25：恢复声学原核自然完成与原声线跨步分配
+
+本轮删除 FastAcousticControl、取消/期限状态、executionControl 指针及追迹/后处理轮询；
+FastAcousticLocal 仅显式接收现有工作字节额度。TL 恢复 threadId 跨步分配，不再按 32 条声线分轮提交。
+每请求 TaskGroup、future 异常收集、构造 RAII、物理/容量检查及数值修复保留。
+Model ABI 本来不接收取消控制，本轮未修改。HTTP 请求仍可超时/断连，原核自然返回后才归还实际资源。
+
+证据目录：`build/verification/fastaf-restore-20261025/`。
+
+| 检查 | 本轮结果与边界 |
+| --- | --- |
+| `DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release --suite fast_acoustic --regex 'core\|allocation\|thread_pool\|executor' -- -j4` | **4/4** CTest、44 个 GTest 用例通过；覆盖原线程分工、数值容差、失败保持结果、分配/提交异常、组独立等待、并发求解和工作线程不查询停止；`unit-integration.log`、`unit-integration-detail.log` |
+| `cmake --build build/release --target dcp_fast_acoustic_plugin dcp_fast_acoustic_local_reference dcp_platform_timing_fixture --parallel 4` | 三个相关生产/测试消费者构建通过；`http-build.log` |
+| 独占真实 cgroup 的首轮 `--suite fast_acoustic --regex http_` | 普通 HTTP 消费者合同 **1/1 通过**；三拓扑首轮失败记录保留于 `http-system-initial.log`：combined 仍运行旧 actual_threads=3 断言；另外两拓扑原百万声线夹具约 0.9 秒完成，未超过 3 秒测试期限，正常返回 200 |
+| 修正线程断言、超时夹具增加至 8 个声源后，仅重跑三拓扑 | **3/3 通过**，86.76 秒，无跳过；保留 504/timeout 断言，断连/超时后等原核完成日志及 active_calls/awaiting_execution_exit/records 归零，再验证完整 BTL1 恢复；`http-system.log`、`http-system-detail.log`、`natural-completion.json` |
+| 格式、语法与原始副本 | 所选手写消费者的 `scripts/verify.py format`、根 FastAcoustic.h/.cpp 的 LLVM18 检查、HTTP 脚本 py_compile、`git diff --check` 通过；bhc_params.h 与 Global 原版 `cmp` 一致；正式算法调用链无取消控制符号残留 |
+
+真实进程验证命令（root 只创建并回收本次 UUID cgroup，测试服务以 ss 执行）：
+
+```bash
+python3 test/scripts/run_cgroup_tests.py --user ss -- env DCP_BUILD_JOBS=4 \
+  python3 scripts/run_tests.py release --suite fast_acoustic \
+  --regex 'http_(combined|control_execution|multi_node)_test' -- -j1
+```
+
+当前完成范围为声学相关的 **8 个 CTest 目标全部通过**（首轮通过的消费者合同不重复运行）。
+未运行全仓、Sanitizer、ARM 或重新部署后的延迟基准；本轮日志不能替代同条件性能对比。
+尚待讨论：参数/容量校验的去重与外移、NumRays=0 自动估算准入、线程上限与并发数绑定、
+旧根入口和附带输出范围、指向性表外外推语义。
+验证在包含既有 cgroup/MiB 改动的工作区执行；本次提交仅包含声学回退及相关测试/文档，未部署。
+
 ## 2026-10-25：架构简化整改
 
 逐项问题、改动、兼容性及测量见 [审查整改报告第 9 节](reviews/architecture-simplification-2026-10-25.md#9-用户授权整改2026-10-25)。

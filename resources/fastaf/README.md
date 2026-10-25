@@ -17,16 +17,16 @@ DCP 不扫描或依赖 Global 目录构建原核，依赖仍只有 Eigen、nlohm
 
 ```cpp
 FastAcousticStatus FastAcousticLocal(
-    const nlohmann::json& input, ThreadPool& pool, const FastAcousticControl& control,
+    const nlohmann::json& input, ThreadPool& pool, std::size_t maxWorkBytes,
     FastAcousticLocalResult& result, std::string& message);
 ```
 
-input 是已经解析的物理 JSON，不是文件路径；pool 是本次求解借用的常驻池；control 借用至本次真实退出。
+input 是已经解析的物理 JSON，不是文件路径；pool 是本次求解借用的常驻池；maxWorkBytes 保留现有工作额度。
 成功时将完整 NRz、NRr、实际 NumThreads 与深度主序 double64 TLout 移交给 result，message 清空。
 失败时返回明确状态码，message 说明原因，result 保持调用前的原值，不交付部分场。
 只有对象入口，没有正文字符串重载、HTTP 调用或 BTL1 编码。
-物理校验、额度、取消和期限直接返回状态，不通过 throw/catch 中转。深层追迹及工作循环观察停止后返回，
-收集已提交的 future 并等待本组 TaskGroup，才向调用方报告取消/超时。
+物理校验和额度失败直接返回状态，不通过 throw/catch 中转。求解不接收取消回调或期限，开始后自然执行至完成。
+收集已提交的 future 并等待本组 TaskGroup，才向调用方交付结果或失败。
 JSON 库、分配及原核自身的标准异常在此收口；构造诊断自身的分配失败和非标准异常仍可能向外传播。
 
 物理字段保留原名称/层级/单位（包括 Boudnary）：Angles 为度，Box.r 为 km，
@@ -45,7 +45,7 @@ Surface 分段材料尚未完整实现，不以忽略 Geo 的方式接纳请求�
 | --- | --- |
 | examples/FastAcoustic/DcpFastAcoustic.h/.cpp | 外部调用端示例；文件 JSON -> 现有 Global HTTP 桥 -> BTL1 -> 原数组；不进入算法库 |
 | FastAcousticPlugin.cpp 内部 Executor/BTL1 编码 | 输入正文/编码、公共有界 JSON 解析、发布容量、线程配额、快照/日志和错误转换、BTL1 |
-| 本目录外部原核 | 物理和数值合法性、实际分配安全检查、计算、取消/截止、完整数值结果 |
+| 本目录外部原核 | 物理和数值合法性、实际分配安全检查、计算、完整数值结果 |
 
 正文与 DOM 的接收/解析预算由插件维护；算法的 MeasureDom 是估计同时存活的模型/复制开销，
 并非再次解析正文。本轮保留其系数及既有内存公式。CheckPublicInput 不再重复校验 TL 模式；
@@ -55,10 +55,12 @@ Surface 分段材料尚未完整实现，不以忽略 Geo 的方式接纳请求�
 ## 插件生命周期常驻池与每次任务组
 
 PluginHostGeneration -> LoadedPlugin -> fast_acoustic_plugin::Executor -> unique_ptr<ThreadPool>。
-初始化插件资源时按 max_running 创建一次共享池；每个请求只建立独占参数、模型、输出、控制、future 和 TaskGroup。
-请求完成/取消不关闭池；并发请求复用同一批线程。插件 max_running 默认 8，并以同一值创建共享池。
-TL 每工作项最多计算 32 条声线，每轮至多提交一池工作项，排空本轮后下一轮进入 FIFO 队尾。
-此修改仅改变提交粒度，串行声线顺序保持；并行浮点累加顺序沿用既有 1e-3 dB 容差。
+初始化插件资源时按 max_running 创建一次共享池；每个请求只建立独占参数、模型、输出、future 和 TaskGroup。
+请求完成或外层取消不关闭池；并发请求复用同一批线程。插件 max_running 默认 8，并以同一值创建共享池。
+TL 恢复原 threadId 跨步分配：工作项 threadId 依次处理 threadId、threadId + NumThreads 等声线。
+不再按 32 条分块或分轮提交；单任务可使用全池，不保证长任务期间其他请求能插入执行。
+NumThreads 表示线程分工数，不是实际 CPU 并发测量；声线少于线程数时部分工作项为空。
+串行声线顺序保持；并行浮点累加顺序沿用既有 1e-3 dB 容差。
 
 每次成功入队增加本组计数；入队失败回滚。工作成功或失败都先释放 callable 捕获，再完成本组计数并交付 future。
 收集全部已取得的 future，保存首个异常，等待本次 group 后才返回/抛出；不等待其他组。
@@ -69,7 +71,7 @@ future 负责结果/异常，TaskGroup 只计数和等待；二者都不创建�
 
 ## 对外部 fastAfModel 的逐文件修改清单
 
-比较基线为导入时的求解源码，当前共涉及以下八个文件；本节是人工可读的修改记录。
+比较基线为导入时的求解源码，当前仍修改其中七个文件，另一个参数头已恢复原样；以下保留八个文件的处理记录；本节是人工可读的修改记录。
 DCP 插件文件和 HTTP 客户端适配另列，不与原核修改混记。
 
 ### 1. FastAcoustic.h：新增内存求解合同
@@ -77,19 +79,19 @@ DCP 插件文件和 HTTP 客户端适配另列，不与原核修改混记。
 - 原接口接收 JSON 文件路径、输出裸指针及维度引用。DCP 新增 JSON 对象入口，返回 FastAcousticStatus，
   result/message 分别交付完整声场和错误说明。FastAcousticLocalResult 仅包含 NRz、NRr、NumThreads、TLout。
   声场为深度主序；失败保持声场出参原值。
-- 新增 FastAcousticControl：取消回调、绝对截止时间、工作内存额度；算法仅借用到本次真实退出。
-- FastAcousticStatus 明确区分成功、参数无效、资源不足、取消、超时和执行失败；不定义自有异常类。
+- 取消回调和期限控制已删除；工作额度以 maxWorkBytes 显式传入，默认额度常量仍为 256 MiB。
+- FastAcousticStatus 明确区分成功、参数无效、资源不足和执行失败；不定义自有异常类。
   插件内部 Executor 只将该状态显式映射为 ExecutionCode，原核不引用 DCP 合同。
 - 删除 JSON 正文字符串重载；正文解析归插件，原核仅接收 JSON 对象，不把文件路径当作正文。
 - 删除旧文件入口及 RAM/KRAKENC/HFM 根入口的条件声明；保留 Gaussian 函数。它们不是本副本的正式根调用入口。
 
 ### 2. FastAcoustic.cpp：内存入口、结果与受控求解
 
-- 新增 FastAcousticLocal(JSON对象, ThreadPool&, Control, Result&, Message&)，借用传入池，创建本次独占 bhc_interface/模型/输出。
+- 新增 FastAcousticLocal(JSON对象, ThreadPool&, maxWorkBytes, Result&, Message&)，借用传入池，创建本次独占 bhc_interface/模型/输出。
   原文件内部每次构建 ThreadPool 的方式不用于此入口。
 - 直接调用复制时就存在的 bhc_interface::from_json_value；没有重新定义物理 JSON schema。
   原 from_json 文件入口与 from_json_value 的解析关系不是本轮新增能力。
-- 原核内部 NumThreads 只承载宿主传入的工作并行度，受共享池和实际声线工作块数量限制；业务请求不参与选择。
+- 原核内部 NumThreads 只承载宿主传入的工作并行度，受共享池大小限制；业务请求不参与选择。
 - 将声压转换为完整 TL，结果拥有内存；保留 float 声强、Gaussian、float TL 到 double 的顺序。
   垂直阵读取合成声压，普通路径读取原本采用的首个源；不新增业务双程平均、不额外裁剪为 160 dB。
 - 当前入口限制为单频、矩形 Coherent/Incoherent/SemiCoherent TL；允许 G/B/C/SGB 波束，
@@ -103,13 +105,11 @@ DCP 插件文件和 HTTP 客户端适配另列，不与原核修改混记。
   保留字段缺失及 Thorp/Franc_Garr 的既有缺省行为，不修改衰减公式和底层材料转换。
 - 增加实际容量与溢出检查：400 万 TL 值、4096 个源、100 万条射线；DOM/模型、压力/可选振速、
   阵列合成、平滑临时值、TL 和最终编码的同时存活份数计入预算。本轮保留既有保守估算公式和容量值，不因接口整理改变可接纳范围。
-- 物理校验通过状态码和 message 出参直接报告；入口直接返回失败。取消/期限在装配前后、计算前后和后处理检查。
-  每次求解在本地记录已观察的取消，工作线程共享该记录，排空后不重新查询回调猜测原因；请求之间不共享状态。
-  CheckFastAcousticControl(control, std::string& message) 返回状态并写入停止原因；各线程使用独立字符串出参。
-  已过期限优先报告超时；取消与期限均直接返回，不以异常中断。JSON、分配及深层原核自身异常在入口转换为状态。
+- 物理校验通过状态码和 message 出参直接报告；入口直接返回失败。取消/期限控制结构、状态、
+  深层控制指针和全部追迹/后处理轮询已删除；JSON、分配及深层原核自身异常仍在入口转换为状态。
   所有失败保持声场出参原值；线程池和 TaskGroup 的排空行为不变。
 - Gaussian 临时数组改为 RAII vector，校验网格、sigma 和核大小；镜像坐标改为周期 2*N 的映射，
-  修复核半径大于小网格尺寸时旧单次反射仍可能越界的问题。按行/列检查取消。
+  修复核半径大于小网格尺寸时旧单次反射仍可能越界的问题。
 
 ### 3. include/ThreadPool.h：让常驻池可安全复用
 
@@ -121,11 +121,10 @@ DCP 插件文件和 HTTP 客户端适配另列，不与原核修改混记。
 - 析构最终关闭并 join；禁止复制。WorkerLauncher 允许测试注入线程创建失败。
 - 当前池容量限制 1–8，属于当前部署支持范围；不因单请求失败而关闭此池。
 
-### 4. include/bhc_params.h：传递本次控制的借用
+### 4. include/bhc_params.h：已恢复原样
 
-parameters 增加 const FastAcousticControl* executionControl，默认 nullptr。
-它使现有深层追迹函数可以读取本次取消/期限，避免逐层扩展大量参数。
-控制对象由调用入口拥有，必须活到本次任务真实排空；不把它存成跨请求共享状态。
+删除专用于取消/期限传递的 FastAcousticControl 前置声明和 executionControl 指针。
+该文件与 Global 原始副本一致。
 
 ### 5. src/module/bhc_interface.cpp：按本次任务收敛完成与异常
 
@@ -137,13 +136,12 @@ Eigen 内部 malloc 的独立失败注入不属于该探针覆盖范围。
 
 原来提交后调用全池 wait_completion。现在每次 run 建立自己的 TaskGroup，收集每次提交的 future；
 提交中途失败也继续等待已接收任务，收集首个异常后在全部收敛时重新抛出。
-每个工作分支与任务边界检查控制；停止时结束本任务循环，仍等待全部已接收任务。
-进入 TL 后处理和阵列合成前再次检查，停止后不再处理半成品声场。
-此改动维护参数/输出的真实借用期，不改变按 threadId 分配原核任务的规则。
+已删除工作分支、任务边界、TL 后处理和阵列合成前的取消检查。
+声线恢复按 threadId 跨步分配；每请求完成与异常收尾仍维护参数/输出的真实借用期。
 
-### 6. src/algorithm/trace.cpp：追迹停止点和指向性端点修复
+### 6. src/algorithm/trace.cpp：仅保留指向性端点修复
 
-- 长追迹循环每轮检查 executionControl，取消/截止直接结束本根声线，不抛异常；外层排空后返回失败状态。
+- 已删除长追迹循环的取消/期限轮询及控制专用 include，追迹恢复自然执行。
 - findroot 原逻辑在端点可能得到 -1 或错误区间；改用 upper_bound，索引夹到 [0, N-2]，
   不足两个指向性角度时明确报错。这是原核缺陷修复，可能改变此前错误边界的结果。
 
@@ -173,7 +171,7 @@ DcpFastAcoustic 已移到 examples/FastAcoustic，复用 Global 原有 AcousticH
 新二进制通过 --inspect 输出固定发布描述，测试数据库据此登记并用 --verify 核对。
 
 ThreadPoolTest 覆盖线程复用、异常、捕获析构、部分提交/创建失败和关闭超时，并直接验证 A 组不等待阻塞的 B 组。
-FastAcousticTest 保留数值/物理/容量/取消回归；插件与公共 JSON 测试承担畸形正文、DOM、发布容量和编码。
+FastAcousticTest 保留数值/物理/容量回归，并验证短声线集合使用原线程分工；插件与公共 JSON 测试承担畸形正文、DOM、发布容量和编码。
 完整验证按本轮实际命令记录，历史通过数字不能代替新源码验收。
 
 ### 维护者更新要求
@@ -182,6 +180,18 @@ FastAcousticTest 保留数值/物理/容量/取消回归；插件与公共 JSON 
 PCHIP、指向性和 Gaussian 是原核缺陷修复，可能改变旧错误结果，不能与未修复原版本作逐位等同承诺。
 串行参考保持精确一致；原核并行 float 累加顺序不同，已有夹具沿用 1e-3 dB 容差。
 真实外部入口桩仍不覆盖 Scjs 的 NC/观测准备和 TXT/BIN 完整业务消费。
+
+## 本轮恢复范围（2026-10-25）
+
+删除声学原核的取消/期限控制链，恢复原声线跨步分配。调用前接纳、JSON 解析和结果交付仍遵守宿主期限，
+已经开始的算法自然执行到返回；外层超时/断连不能授权提前释放参数、线程池或执行额度。
+Model ABI 原本未接收取消控制，本轮未修改。
+
+参数/容量检查、1–8 线程策略、关闭附带事件输出和原入口能力范围暂时保留，后续逐项讨论。
+NumRays=0 自动估计需要先解决实际声线数量的容量准入，不能仅放宽当前正数校验。
+PCHIP、Gaussian、指向性安全修复与 JSON 转义保持；指向性表外外推语义仍待确认。
+
+以下为历史验证记录，包含当时存在、现已删除的取消行为；本轮结果以 docs/verification.md 的新记录为准。
 
 ## 状态码与直接停止的实际验证（2026-10-16）
 

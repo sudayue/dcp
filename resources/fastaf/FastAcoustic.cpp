@@ -1,7 +1,6 @@
 #include "FastAcoustic.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -446,54 +445,17 @@ struct GaussianGrid
     double sigma;
     int kernelSize;
 };
-FastAcousticStatus GaussianFilter(
-    const double* input, double* output, GaussianGrid grid, const FastAcousticControl* control, std::string& message
-);
+FastAcousticStatus GaussianFilter(const double* input, double* output, GaussianGrid grid, std::string& message);
 }  // namespace
 
-FastAcousticStatus CheckFastAcousticControl(const FastAcousticControl* control, std::string& message)
-{
-    if (!control) {
-        return FastAcousticStatus::kSucceeded;
-    }
-    if (std::chrono::steady_clock::now() >= control->deadline) {
-        message = "Bellhop 求解超过截止时间";
-        return FastAcousticStatus::kTimeout;
-    }
-    if (control->cancelRequested && control->cancelRequested()) {
-        message = "Bellhop 求解已取消";
-        return FastAcousticStatus::kCancelled;
-    }
-    return FastAcousticStatus::kSucceeded;
-}
-
 FastAcousticStatus FastAcousticLocal(
-    const nlohmann::json& input, ThreadPool& pool, const FastAcousticControl& requestedControl,
-    FastAcousticLocalResult& output, std::string& message
+    const nlohmann::json& input, ThreadPool& pool, std::size_t maxWorkBytes, FastAcousticLocalResult& output,
+    std::string& message
 )
 {
-    std::atomic<bool> cancelled{false};
     try {
-        auto control = requestedControl;
-        if (requestedControl.cancelRequested) {
-            // 工作线程可能先观察到取消；排空后不重新查询回调来猜测失败原因。
-            control.cancelRequested = [&] {
-                if (cancelled.load(std::memory_order_relaxed)) {
-                    return true;
-                }
-                const bool requested = requestedControl.cancelRequested();
-                if (requested) {
-                    cancelled.store(true, std::memory_order_relaxed);
-                }
-                return requested;
-            };
-        }
-        auto status = CheckFastAcousticControl(&control, message);
-        if (status != FastAcousticStatus::kSucceeded) {
-            return status;
-        }
         Run_Mode runMode{};
-        status = ValidateInput(input, control.maxWorkBytes, runMode, message);
+        const auto status = ValidateInput(input, maxWorkBytes, runMode, message);
         if (status != FastAcousticStatus::kSucceeded) {
             return status;
         }
@@ -503,7 +465,6 @@ FastAcousticStatus FastAcousticLocal(
         interface.set_RunMode(runMode);
         const int requested = input.value("NumThreads", 1);
         interface.setNumThreads(std::min(requested, static_cast<int>(pool.Size())));
-        interface.params->executionControl = &control;
         const auto& params = *interface.params;
         // 输入角度仍为度；这里只拒绝转 float 后失去有限性的数值。
         // SSP 首末层外推、界外源及负接收坐标沿用原核语义。
@@ -515,15 +476,7 @@ FastAcousticStatus FastAcousticLocal(
         interface.params->legacyRayCollisionOutput = false;
         interface.params->reverbCompute.enableWithTL = false;
         interface.params->reverbCompute.enableWithRay = false;
-        status = CheckFastAcousticControl(&control, message);
-        if (status != FastAcousticStatus::kSucceeded) {
-            return status;
-        }
         interface.run();
-        status = CheckFastAcousticControl(&control, message);
-        if (status != FastAcousticStatus::kSucceeded) {
-            return status;
-        }
         FastAcousticLocalResult result;
         result.NRz = static_cast<std::uint32_t>(interface.params->Pos->NRz_per_range);
         result.NRr = static_cast<std::uint32_t>(interface.params->Pos->NRr);
@@ -534,10 +487,6 @@ FastAcousticStatus FastAcousticLocal(
         const bool useVerticalArray =
             interface.params->txVerticalArray.enable && !interface.output->u_VerticalArray.empty();
         for (std::uint32_t depth = 0; depth < result.NRz; ++depth) {
-            const auto stopped = CheckFastAcousticControl(&control, message);
-            if (stopped != FastAcousticStatus::kSucceeded) {
-                return stopped;
-            }
             for (std::uint32_t range = 0; range < result.NRr; ++range) {
                 const std::size_t address = static_cast<std::size_t>(depth) * result.NRr + range;
                 const std::complex<float> pressure = useVerticalArray ? interface.output->u_VerticalArray[address]
@@ -546,15 +495,10 @@ FastAcousticStatus FastAcousticLocal(
                 TLout[address] = intensity;
             }
         }
-        const auto filtered = GaussianFilter(
-            TLout, TLout, {static_cast<int>(result.NRz), static_cast<int>(result.NRr), 1.0, 0}, &control, message
-        );
+        const auto filtered =
+            GaussianFilter(TLout, TLout, {static_cast<int>(result.NRz), static_cast<int>(result.NRr), 1.0, 0}, message);
         if (filtered != FastAcousticStatus::kSucceeded) {
             return filtered;
-        }
-        status = CheckFastAcousticControl(&control, message);
-        if (status != FastAcousticStatus::kSucceeded) {
-            return status;
         }
         for (double& value : result.TLout) {
             float amplitude = std::sqrt(value);
@@ -565,10 +509,6 @@ FastAcousticStatus FastAcousticLocal(
             }
             const float tl = -20.0 * log10(amplitude);
             value = tl;
-        }
-        status = CheckFastAcousticControl(&control, message);
-        if (status != FastAcousticStatus::kSucceeded) {
-            return status;
         }
         output = std::move(result);
         message.clear();
@@ -592,9 +532,7 @@ FastAcousticStatus FastAcousticLocal(
 }
 
 namespace {
-FastAcousticStatus GaussianFilter(
-    const double* input, double* output, GaussianGrid grid, const FastAcousticControl* control, std::string& message
-)
+FastAcousticStatus GaussianFilter(const double* input, double* output, GaussianGrid grid, std::string& message)
 {
     if (!input || !output || grid.rows <= 0 || grid.cols <= 0 || !std::isfinite(grid.sigma) || grid.sigma <= 0) {
         message = "Bellhop Gaussian 输入或网格不合法";
@@ -639,10 +577,6 @@ FastAcousticStatus GaussianFilter(
         return position < length ? position : period - position - 1;
     };
     for (int row = 0; row < grid.rows; ++row) {
-        const auto stopped = CheckFastAcousticControl(control, message);
-        if (stopped != FastAcousticStatus::kSucceeded) {
-            return stopped;
-        }
         for (int column = 0; column < grid.cols; ++column) {
             double value = 0;
             for (int offset = -half; offset <= half; ++offset)
@@ -652,10 +586,6 @@ FastAcousticStatus GaussianFilter(
         }
     }
     for (int column = 0; column < grid.cols; ++column) {
-        const auto stopped = CheckFastAcousticControl(control, message);
-        if (stopped != FastAcousticStatus::kSucceeded) {
-            return stopped;
-        }
         for (int row = 0; row < grid.rows; ++row) {
             double value = 0;
             for (int offset = -half; offset <= half; ++offset)
@@ -672,7 +602,7 @@ FastAcousticStatus GaussianFilter(
 void imgaussfilt2D_double(const double* input, double* output, int rows, int cols, double sigma, int kernelSize)
 {
     std::string message;
-    const auto status = GaussianFilter(input, output, {rows, cols, sigma, kernelSize}, nullptr, message);
+    const auto status = GaussianFilter(input, output, {rows, cols, sigma, kernelSize}, message);
     if (status == FastAcousticStatus::kInvalidArgument) {
         throw std::invalid_argument(message);
     }

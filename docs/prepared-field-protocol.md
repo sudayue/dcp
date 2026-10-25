@@ -13,7 +13,7 @@ HTTP 入口为 `POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，只需一次�
 请求保留 `freq/SrcDepth/RecvDepth/RecvRange/Angles/RunType/BeamType/Box/deltas`
 及原 SSP、边界、阵列、粗糙海面等字段；物理量的单位、层级和 fixed-six 精度沿用原调用端。
 TL 模式为 Coherent、Incoherent、SemiCoherent；不支持的模型和事件输出明确失败。
-业务请求不选择线程数。旧 NumThreads 兼容忽略；任务按物理参数自动拆成声线工作块，共用由 max_running 决定大小的求解池。
+业务请求不选择线程数。旧 NumThreads 兼容忽略；任务按原 threadId 跨步分配声线，共用由 max_running 决定大小的求解池。
 最大 4,000,000 个 TL 值，结果正文上限 32 MiB；额度不足拒绝，不能截短场。
 
 ## 成功结果
@@ -31,7 +31,7 @@ TL 模式为 Coherent、Incoherent、SemiCoherent；不支持的模型和事件�
 
 BTL1 标识同时确定固定头长、标量编码和排列，完整正文长度为 `12 + NRz × NRr × 8`；默认 3 × 5 网格为 132 字节。
 不传输独立版本、头长、标量类型、flags、载荷长度或实际线程数。实际线程数只通过服务端执行日志记录，
-工作块总数不受池大小限制，按轮次提交；池只限制同时执行的数量。
+每请求按线程分工一次提交工作项，各项以 threadId 跨步处理声线；日志线程数不代表测得的 CPU 同时运行数量。
 距离/深度轴来自请求，结果不重复传输。不能使用 C++ struct 内存布局作为线上格式。
 解码先检查最小头长与标识，再确认两个维度为正且乘积不超过 400 万；通过容量检查后才计算长度和分配数组。
 实际正文长度必须精确匹配；已有请求网格上下文的消费者逐维核对，不能只比较维度乘积。
@@ -47,6 +47,7 @@ binary64 的 NaN/Inf 与有限值同样固定占 8 字节，不影响字节偏�
 业务期限为 504，算法/传输失败为 502，存储或内部错误为 500；编码不匹配仍为 415。
 错误包含稳定 code、message，已接纳调用还包含内部 job_id/request_id、失败阶段、实际执行可能继续的事实。
 断连或 HTTP 停止会结束同步等待并取消整树；取消不证明底层线程已经退出。
+声学原核不接收取消或期限；已开始的单任务自然执行至返回，运行额度和借用资源保留到真实退出。
 响应丢失或截断不得盲目重提，客户端须按 Content-Length 核对完整字节，不能只凭 200 判断成功。
 插件记录 input_parse_ms/solve_ms/result_encode_ms/total_ms、本次工作并行度和输入/结果字节数，
 以 request_id/task_id/root_task_id 关联；普通 HTTP 消费者记录调用、解码和总耗时。

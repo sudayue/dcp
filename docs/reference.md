@@ -233,7 +233,7 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 以及 logging.level/console。FastAcoustic 另外使用 max_running，
 固定单操作，默认同时执行 8 个任务。Model 同样使用实例 YAML，导入时自动生成，包元数据保持独立。
 声学 max_running 默认 8、允许 1–8，同时决定任务活动上限和共享求解池线程数；
-声线分块总数随任务参数变化，不设单任务拆分数量上限，按轮次进入共享池；旧部署 solver_threads 不读取并忽略，请求 NumThreads 兼容忽略。
+声线恢复按 threadId 跨步分配，每请求一次提交线程分工项；旧部署 solver_threads 不读取并忽略，请求 NumThreads 兼容忽略。
 平坦 YAML 必填 memory_max_bytes 和 managed_memory_bytes。
 内部 RPC 线程、心跳、期限及具体算法工作策略不接受 YAML 覆盖。
 

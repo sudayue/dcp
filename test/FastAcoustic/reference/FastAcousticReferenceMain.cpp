@@ -46,11 +46,10 @@ int main(int argc, char** argv)
         nlohmann::json request;
         input >> request;
         ThreadPool pool(1);
-        FastAcousticControl control;
-        control.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         FastAcousticLocalResult field;
         std::string message;
-        if (FastAcousticLocal(request, pool, control, field, message) != FastAcousticStatus::kSucceeded) {
+        if (FastAcousticLocal(request, pool, kFastAcousticDefaultMaxWorkBytes, field, message) !=
+            FastAcousticStatus::kSucceeded) {
             std::cerr << message << '\n';
             return 1;
         }

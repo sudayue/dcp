@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""同步 HTTP 验证三拓扑、完整 BTL1 响应、断连取消及短期限后恢复。"""
+"""同步 HTTP 验证三拓扑、完整 BTL1 响应、断连和短期限后的自然退出及恢复。"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -273,6 +273,24 @@ def run(args):
                         additions.append(stream.read().decode(errors="replace"))
             return "\n".join(additions)
 
+        def wait_for_execution_exit(positions, input_bytes):
+            # 本段只发出一次长请求；增量日志和正文长度共同排除之前的小请求。
+            # 耗时日志在 Execute 返回时生成，actual_threads 只在原核成功返回后赋值。
+            line = wait(lambda: next((line for line in plugin_logs_after(positions).split("\n")[:-1]
+                if "Bellhop 断面耗时：" in line and f"input_bytes={input_bytes}" in line.split()), None))
+            timings = dict(part.split("=", 1) for part in line.split() if "=" in part)
+            assert int(timings["actual_threads"]) > 0 and float(timings["solve_ms"]) > 0, timings
+
+            def drained():
+                status, _, body = request(base, "/api/dcp/v4/metrics")
+                assert status == 200, (status, body)
+                tasks = json.loads(body)["tasks"]
+                return all(tasks[name] == 0 for name in ("active_calls", "awaiting_execution_exit", "records"))
+
+            # HTTP 终态和原核返回都不等同于资源退额；等真实退出报告到达后再发恢复请求。
+            wait(drained)
+            return timings
+
         try:
             role = "combined" if args.topology == "combined" else "control"
             start("control", platform, platform_config(role, control_endpoint))
@@ -301,7 +319,7 @@ def run(args):
             baseline_log_positions = plugin_log_positions()
             _, baseline_bytes = solve(raw_input)
             baseline_field = decode_field(baseline_bytes)
-            wait(lambda: "actual_threads=3" in plugin_logs_after(baseline_log_positions))
+            wait(lambda: "actual_threads=8" in plugin_logs_after(baseline_log_positions))
             # 一个真实 TCP socket 上混合探针、目录和重复声学求解；不允许重连掩盖断连。
             with closing(HTTPConnection("127.0.0.1", http, timeout=5)) as persistent:
                 persistent.connect()
@@ -327,7 +345,7 @@ def run(args):
                 threaded = dict(physical, NumThreads="旧字段不参与资源选择")
                 threaded_log_positions = plugin_log_positions()
                 decode_field(solve(json.dumps(threaded).encode())[1])
-                wait(lambda: "actual_threads=3" in plugin_logs_after(threaded_log_positions))
+                wait(lambda: "actual_threads=8" in plugin_logs_after(threaded_log_positions))
             if args.topology == "multi_node":
                 assert len({path.resolve() for path in snapshot_directories.values()}) == len(nodes), \
                     "不同进程工作目录必须隔离快照路径"
@@ -391,8 +409,12 @@ def run(args):
 
             long_input = copy.deepcopy(physical)
             long_input["Angles"]["NumRays"] = 1000000
+            # 原核不再轮询且恢复八线程；增加声源数，使自然求解超过测试宿主的 3 秒期限。
+            long_input["SrcDepth"] = {"Start": 30.0, "End": 70.0, "NSz": 8}
             long_body = json.dumps(long_input).encode()
-            # 客户端不需要知道内部 Job ID；关闭仍在等待求解的连接由服务端取消。
+            # 断连结束 HTTP 等待；已经进入原核的计算仍须自然退出。
+            long_log_positions = plugin_log_positions()
+            natural_completion_timings = {}
             existing_snapshots = {
                 path for work in plugin_work for path in snapshot_directory(work).glob("input-*.json")
             }
@@ -402,15 +424,18 @@ def run(args):
                             f"Content-Length: {len(long_body)}\r\nConnection: close\r\n\r\n").encode()
             try:
                 long_connection.sendall(request_head + long_body)
-                # 快照提交发生在执行器收到正文后；确认任务已进入真实执行，再关闭等待连接。
-                wait(lambda: any(path not in existing_snapshots for work in plugin_work
-                                 for path in snapshot_directory(work).glob("input-*.json")))
+                # 快照证明执行器已经接收本次正文；后续耗时记录还须证明原核确实完成了计算。
+                wait(lambda: any(path not in existing_snapshots and path.read_bytes() == long_body
+                                 for work in plugin_work for path in snapshot_directory(work).glob("input-*.json")))
                 long_connection.shutdown(socket.SHUT_RDWR)
             finally:
                 long_connection.close()
+            natural_completion_timings["disconnect"] = wait_for_execution_exit(long_log_positions, len(long_body))
             assert_same_field(solve(raw_input)[1], baseline_bytes)
             if args.check_timing:
+                long_log_positions = plugin_log_positions()
                 expected_failure(long_body, 504, "timeout")
+                natural_completion_timings["timeout"] = wait_for_execution_exit(long_log_positions, len(long_body))
                 assert_same_field(solve(raw_input)[1], baseline_bytes)
             # 每次响应必须读到完整 BTL1 尾部，重复求解验证前次发送与内部读取权已可释放。
             assert_same_field(solve(raw_input)[1], baseline_bytes)
@@ -432,6 +457,7 @@ def run(args):
             print(json.dumps({"topology": args.topology, "instances": len(nodes), "NRz": baseline_field["NRz"],
                               "NRr": baseline_field["NRr"], "result_bytes": len(baseline_bytes),
                               "check_timing": args.check_timing,
+                              "natural_completion_timings": natural_completion_timings,
                               "concurrent_memory_samples": memory_samples,
                               "consumer_timings": consumed, "status": "通过"}, ensure_ascii=False))
         except Exception:
@@ -473,6 +499,6 @@ if __name__ == "__main__":
     parser.add_argument("--request", type=Path, default=ROOT / "test/FastAcoustic/reference/Request.json")
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--check-timing", action="store_true",
-                        help="使用测试 Platform 的固定短期限，验证同步 HTTP504 及求解池恢复")
+                        help="使用测试 Platform 的固定短期限，验证同步 HTTP504、原核自然退出及求解池恢复")
     parser.add_argument("--topology", choices=("combined", "control_execution", "multi_node"), required=True)
     run(parser.parse_args())

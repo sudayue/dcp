@@ -861,10 +861,7 @@ struct ReflectionCoefInfo{
 
 // @brief 初始化结构体parameters
 
-struct FastAcousticControl;
-
 struct parameters {
-    const FastAcousticControl* executionControl = nullptr;
     // @brief 标题
     std::string Title;
     
