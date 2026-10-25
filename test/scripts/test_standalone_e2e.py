@@ -20,7 +20,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test/support"))
-from cgroup_process import ProcessBoundaries, kModelLimits, kTestLimits
+from process_group import ProcessBoundaries
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -173,9 +173,6 @@ def run(args, root):
     role = "control" if args.mode == "separated" else "combined"
     node_endpoint = endpoint if role == "combined" else f"127.0.0.1:{control}"
     configuration = f'''platform:
-  resources:
-    memory_max_bytes: {kTestLimits["memory_max_bytes"]}
-    managed_memory_bytes: {kTestLimits["managed_memory_bytes"]}
   role: {role}
   http_port: {http}
   rpc_endpoint: "{node_endpoint}"
@@ -197,7 +194,7 @@ def run(args, root):
         try:
             for port in listen_ports:
                 port_reservations.pop(port).close()
-            process = subprocess.Popen(boundaries.command(command), cwd=work, stdout=stream, stderr=subprocess.STDOUT,
+            process = boundaries.start(command, cwd=work, stdout=stream, stderr=subprocess.STDOUT,
                                        env={key: value for key, value in os.environ.items() if key != "DCP_INSTANCE_ID"})
         except Exception:
             stream.close()
@@ -226,8 +223,6 @@ def run(args, root):
             worker_config = root / f"worker{index}.yaml"
             worker_database = root / f"worker{index}/data/platform_runtime_v14.db"
             worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{current_endpoint}"\n'
-                                     f'  resources:\n    memory_max_bytes: {kTestLimits["memory_max_bytes"]}\n'
-                                     f'    managed_memory_bytes: {kTestLimits["managed_memory_bytes"]}\n'
                                      f'  control_endpoint: "{node_endpoint}"\n')
             name = f"worker{index}"
             platform_processes[current_endpoint] = (name, worker_database, start(
@@ -269,7 +264,7 @@ def run(args, root):
             for (package, descriptor), port in zip(fixtures, plugin_ports[index]):
                 command = model_command(model, root / (descriptor["plugin_id"] + str(index) + ".yaml"),
                     {"model_dir": str(package), "endpoint": f"127.0.0.1:{port}",
-                     "platform_endpoint": current_endpoint, **kModelLimits})
+                     "platform_endpoint": current_endpoint})
                 running = start(descriptor["plugin_id"] + str(index), command, [port])
                 if descriptor["plugin_id"] == fixtures[0][1]["plugin_id"]:
                     route_processes[index] = (running, command, port)
@@ -323,8 +318,8 @@ def run(args, root):
         rejected_log = root / "logs/plugins/model/model.log"
         rejection_command = model_command(model, root / "unknown.yaml",
             {"model_dir": str(unknown_package), "endpoint": f"127.0.0.1:{unknown}",
-             "platform_endpoint": endpoint, **kModelLimits})
-        rejected = subprocess.run(boundaries.command(rejection_command),
+             "platform_endpoint": endpoint})
+        rejected = subprocess.run(rejection_command,
                     cwd=root, capture_output=True, timeout=5, check=False)
         assert rejected.returncode != 0, "未知模型未在监听前拒绝"
         rejection = rejected_log.read_text()

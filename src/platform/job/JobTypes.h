@@ -89,7 +89,7 @@ public:
         }
         return JobState::kFailed;
     }
-    /** @brief 成功必有完整元数据；正文及其预算由外部持有，其他阶段正常缺失。 */
+    /** @brief 成功必有完整元数据；正文由外部持有，其他阶段正常缺失。 */
     const JobResultMetadata* Result() const noexcept
     {
         const auto* success = std::get_if<Succeeded>(&m_phase);

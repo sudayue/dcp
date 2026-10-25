@@ -7,7 +7,6 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,22 +17,12 @@
 
 namespace dcp {
 class YamlReader;
-namespace memory {
-class MemoryBudget;
-}
 }  // namespace dcp
 
 namespace dcp::plugin {
-
-/** @brief 宿主启动参数与装配策略；进程 H/M 支持部署覆盖，其余容量和期限由代码或发布声明确定。 */
+/** @brief 宿主启动参数与装配策略；实例选择支持部署覆盖，其余容量和期限由代码或发布声明确定。 */
 struct PluginProcessOptions
 {
-    /// 进程 H/M 默认 4096/3072 MiB；workingMemoryBytes 是每次执行固定预留的 W，不能逐请求改写。
-    std::size_t memoryMaxBytes = 4096ULL * 1024 * 1024;
-    std::size_t managedMemoryBytes = 3072ULL * 1024 * 1024;
-    std::size_t workingMemoryBytes = 0;
-    bool workingMemoryIncludesInputAndResult = false;
-    std::shared_ptr<memory::MemoryBudget> memoryBudget;
     std::string endpoint;  ///< 同时用于 RPC 监听及向本机 Platform 登记，必须是可访问的固定地址。
     std::string platformEndpoint;
     std::string instanceName;
@@ -64,7 +53,7 @@ struct PluginProcessOptions
     std::optional<std::size_t> maxResultSize;  ///< 单次结果容量上限，单位字节。
 };
 
-/** @brief 读取实例 YAML 的进程 H/M、身份、地址与操作选择。
+/** @brief 读取实例 YAML 的身份、地址与操作选择。
  * @param reader 实例配置。
  * @throws std::invalid_argument 显式操作选择为空或 YAML 实例名为空。
  * @throws std::runtime_error 必需字段缺失或字段类型错误。
@@ -85,6 +74,5 @@ void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view compon
 
 /** @brief 校验独立标量和固定端点；与发布容量的关系由宿主装配时验证。 */
 void ValidatePluginProcessOptions(const PluginProcessOptions& options);
-
 }  // namespace dcp::plugin
 #endif  // DCP_PLUGINS_FRAMEWORK_APPLICATION_PLUGIN_PROCESS_OPTIONS_H

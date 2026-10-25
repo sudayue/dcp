@@ -64,9 +64,9 @@ dcp_platform_library(dcp_platform_node
     node/NodeRegistration.cpp
     node/NodeReservation.cpp
 )
-target_link_libraries(dcp_platform_node PUBLIC dcp_platform_node_values dcp::brpc dcp::memory PRIVATE dcp::log dcp::identity)
+target_link_libraries(dcp_platform_node PUBLIC dcp_platform_node_values dcp::brpc PRIVATE dcp::log dcp::identity)
 dcp_platform_library(dcp_platform_node_session node/NodeSession.cpp)
-target_link_libraries(dcp_platform_node_session PUBLIC dcp_platform_node_values dcp::memory PRIVATE dcp::log dcp::identity Threads::Threads)
+target_link_libraries(dcp_platform_node_session PUBLIC dcp_platform_node_values PRIVATE dcp::log dcp::identity Threads::Threads)
 dcp_platform_library(dcp_platform_job
     job/JobService.cpp
     job/JobExecutor.cpp
@@ -98,7 +98,7 @@ target_link_libraries(dcp_platform_execution
     PUBLIC
         dcp_platform_execution_values
         dcp_task_runtime
-        dcp::memory
+
         dcp::brpc
     PRIVATE
         dcp::log
@@ -140,7 +140,7 @@ target_link_libraries(dcp_platform_node_transport
 )
 dcp_platform_library(dcp_platform_node_client node/NodeControlClient.cpp)
 target_link_libraries(dcp_platform_node_client
-    PUBLIC dcp_platform_node_values dcp::memory
+    PUBLIC dcp_platform_node_values
     PRIVATE dcp_protocol_node_control dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity
 )
 dcp_platform_library(dcp_platform_task_rpc_binding task/TaskControlRpcBinding.cpp)

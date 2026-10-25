@@ -26,7 +26,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "CgroupTestSupport.h"
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
@@ -115,7 +114,6 @@ public:
         if (m_processId > 0 || arguments.empty()) {
             return false;
         }
-        arguments = test::WithProcessBoundary(std::move(arguments));
         std::vector<char*> argv;
         for (auto& argument : arguments) {
             argv.push_back(argument.data());
@@ -126,9 +124,19 @@ public:
             return false;
         }
         const auto changed = posix_spawn_file_actions_addchdir_np(&actions, workingDirectory.c_str());
-        const auto started =
-            changed == 0 && posix_spawn(&m_processId, argv.front(), &actions, nullptr, argv.data(), environ) == 0;
+        posix_spawnattr_t attributes;
+        if (posix_spawnattr_init(&attributes) != 0) {
+            posix_spawn_file_actions_destroy(&actions);
+            return false;
+        }
+        const auto configured = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
+        const auto started = changed == 0 && configured == 0 &&
+                             posix_spawn(&m_processId, argv.front(), &actions, &attributes, argv.data(), environ) == 0;
+        posix_spawnattr_destroy(&attributes);
         posix_spawn_file_actions_destroy(&actions);
+        if (started) {
+            m_processGroupId = m_processId;
+        }
         return started;
     }
 
@@ -170,10 +178,15 @@ public:
             }
             m_processId = -1;
         }
+        if (m_processGroupId > 0) {
+            kill(-m_processGroupId, SIGKILL);
+            m_processGroupId = -1;
+        }
     }
 
 private:
     pid_t m_processId = -1;
+    pid_t m_processGroupId = -1;
 };
 
 // 使用正式 combined 装配和 HTTP 接纳，执行绑定由 TaskCoordinator 建立。
@@ -293,8 +306,7 @@ private:
     std::filesystem::path m_root;
     PlatformOptions m_options = [] {
         PlatformOptions profile;
-        profile.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        profile.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         return profile;
     }();
     std::unique_ptr<PlatformApp> m_app;
@@ -440,9 +452,6 @@ class ModelProcessTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        if (!test::HasCgroupDelegation()) {
-            GTEST_SKIP() << "正式 Model 进程测试需要 DCP_TEST_CGROUP_ROOT 独立委派子树";
-        }
         m_root = std::filesystem::temp_directory_path() / ("dcp-model-v13-" + GenerateUuidV4());
         m_package = m_root / "model";
         m_database = m_root / "data/db/plugin.db";
@@ -514,9 +523,12 @@ protected:
         const std::string& platformEndpoint = {}, std::function<std::optional<std::string>()> observeInstance = {}
     )
     {
-        nlohmann::json configuration{{"model_dir", m_package.string()}, {"memory_max_mib", 1024},
-                                     {"managed_memory_mib", 768},       {"working_memory_mib", 64},
-                                     {"endpoint", m_endpoint},          {"platform_endpoint", platformEndpoint}};
+        nlohmann::json configuration{
+            {"model_dir", m_package.string()},
+
+            {"endpoint", m_endpoint},
+            {"platform_endpoint", platformEndpoint}
+        };
         if (platformEndpoint.empty()) {
             if (!m_ownedWorker) {
                 m_ownedWorker = std::make_unique<ModelWorker>(m_invocationTimeout);
@@ -564,8 +576,7 @@ protected:
     {
         ASSERT_NO_FATAL_FAILURE(Register(function, abi));
         PlatformOptions masterOptions;
-        masterOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        masterOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         masterOptions.role = PlatformRole::kControl;
         masterOptions.httpPort = test::AllocateAvailablePort();
         masterOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -573,8 +584,7 @@ protected:
         PlatformApp master(masterOptions);
         ASSERT_TRUE(master.Start());
         PlatformOptions workerOptions;
-        workerOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        workerOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         workerOptions.role = PlatformRole::kExecution;
         workerOptions.controlEndpoint = masterOptions.rpcEndpoint;
         workerOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -684,7 +694,7 @@ protected:
     std::chrono::milliseconds m_invocationTimeout{120000};
 };
 
-TEST_F(ModelProcessTest, VerifiesFormalModelWithDefaultMemoryBudgets)
+TEST_F(ModelProcessTest, VerifiesFormalModelWithDefaultConfiguration)
 {
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestStringRef", "string_ref"));
     const auto configPath = m_root / "model-defaults.yaml";
@@ -847,8 +857,7 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     ModelMaster master(m_root / "runtime.db");
     ASSERT_TRUE(master.Start());
     PlatformOptions options;
-    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-    options.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
     options.role = PlatformRole::kExecution;
     options.controlEndpoint = master.Endpoint();
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -880,8 +889,7 @@ TEST_F(ModelProcessTest, ExternalErrorAndDiagnosticSurviveBothRpcHops)
     ModelMaster master(m_root / "runtime.db");
     ASSERT_TRUE(master.Start());
     PlatformOptions options;
-    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-    options.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
     options.role = PlatformRole::kExecution;
     options.controlEndpoint = master.Endpoint();
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -904,8 +912,7 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     ModelMaster master(m_root / "runtime.db");
     ASSERT_TRUE(master.Start());
     PlatformOptions options;
-    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-    options.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
     options.role = PlatformRole::kExecution;
     options.controlEndpoint = master.Endpoint();
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -949,6 +956,5 @@ TEST_F(ModelProcessTest, CstrErrorRetainsOriginalCodeAndDiagnosticInHttpJobState
 {
     CheckHttpAbi("SolveErrorCstr", "cstr", true);
 }
-
 }  // namespace
 }  // namespace dcp::plugin

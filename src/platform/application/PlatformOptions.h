@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -16,13 +15,8 @@
 #include "projection/RuntimeDbOptions.h"
 #include "task/TaskCoordinatorOptions.h"
 
-namespace dcp::memory {
-class MemoryBudget;
-}
 namespace dcp {
 class YamlReader;
-/// 进程启动时隔离的必要通信空间；校验与实际预算装配共用，不能由请求覆盖。
-inline constexpr std::size_t kPlatformTransferReserveBytes = 16 * 1024 * 1024;
 enum class PlatformRole
 {
     kCombined,
@@ -66,11 +60,7 @@ struct PlatformRpcOptions
 
 struct PlatformOptions
 {
-    /// 进程 H/M 默认 2048/1024 MiB，可由部署配置覆盖；运行期间固定，不进入单次请求或线上协议。
-    std::size_t memoryMaxBytes = 2048ULL * 1024 * 1024;
-    std::size_t managedMemoryBytes = 1024ULL * 1024 * 1024;
-    std::shared_ptr<memory::MemoryBudget> memoryBudget;
-    /// YAML 只覆盖部署位置、进程 H/M 和用户选择；其他期限与资源策略由代码维护。
+    /// YAML 只覆盖部署位置和用户选择；其他期限与资源策略由代码维护。
     PlatformRole role = PlatformRole::kCombined;
     std::string rpcEndpoint = "127.0.0.1:8720";
     std::string controlEndpoint;
@@ -121,6 +111,5 @@ void ValidatePlatformOptions(const PlatformOptions& options);
 PlatformOptions LoadPlatformOptions(const std::filesystem::path& path);
 /** @brief 读取内存候选配置，复用正式部署解析规则；调用者负责最终组合校验，不开启服务。 */
 PlatformOptions LoadPlatformOptions(const YamlReader& reader);
-
 }  // namespace dcp
 #endif

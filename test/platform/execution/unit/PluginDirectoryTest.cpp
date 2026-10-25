@@ -1,4 +1,4 @@
-/** @brief 并发目录、预算和预留所有权的登记会话测试。 */
+/** @brief 并发目录、会话和预留所有权的登记会话测试。 */
 #include <atomic>
 #include <chrono>
 #include <stdexcept>
@@ -43,27 +43,23 @@ TEST(PluginDirectoryTest, ProcessIdentityAndOriginalDeclarationAreFrozenPerSessi
     EXPECT_EQ(current->processStartTicks, 456U);
 }
 
-TEST(PluginDirectoryTest, PendingMemoryReturnsOnCancelExpiryCommitAndClear)
+TEST(PluginDirectoryTest, PendingSessionsRespectCancelExpiryCommitAndClear)
 {
     auto now = node_execution::TimePoint{};
-    auto budget = std::make_shared<memory::MemoryBudget>(256 * 1024);
+
     PluginDirectoryOptions options;
-    options.memoryBudget = budget;
+
     options.clockNow = [&] { return now; };
     PluginDirectory directory(options);
     const auto begin = directory.BeginRegistration({"first", "127.0.0.1:9200", "first"});
     ASSERT_TRUE(begin.success);
-    const auto pendingBytes = budget->Snapshot().usedBytes;
-    EXPECT_GT(pendingBytes, 0U);
+
     const auto duplicate = directory.BeginRegistration({"first", "127.0.0.1:9200", "first"});
     EXPECT_EQ(duplicate.sessionId, begin.sessionId);
-    EXPECT_EQ(budget->Snapshot().usedBytes, pendingBytes);
     EXPECT_TRUE(directory.CancelRegistration({"127.0.0.1:9200", "first", begin.sessionId}));
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
     ASSERT_TRUE(directory.BeginRegistration({"first", "127.0.0.1:9200", "expiry"}).success);
     now += std::chrono::seconds(10);
     EXPECT_TRUE(directory.Expire().empty());
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
     const auto first = directory.BeginRegistration({"first", "127.0.0.1:9200", "a"});
     const auto second = directory.BeginRegistration({"second", "127.0.0.1:9200", "b"});
     ASSERT_TRUE(first.success);
@@ -71,63 +67,35 @@ TEST(PluginDirectoryTest, PendingMemoryReturnsOnCancelExpiryCommitAndClear)
     ASSERT_TRUE(directory.RegisterPlugin(first.sessionId, Command()).IsChanged());
     EXPECT_FALSE(directory.RegisterPlugin(second.sessionId, Command("second")).IsSuccess());
     directory.Clear(node_execution::PluginRemovalReason::kWorkerStopping);
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 
-TEST(PluginDirectoryTest, FullBudgetStillAllowsExactRetriesWithoutAdditionalReservation)
+TEST(PluginDirectoryTest, RemovedAdvertisementAllowsReservationTailToExit)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(256 * 1024);
     PluginDirectoryOptions options;
-    options.memoryBudget = budget;
-    PluginDirectory directory(options);
-    const auto opened = directory.BeginRegistration({"first", "127.0.0.1:9200", "attempt"});
-    ASSERT_TRUE(opened.success);
-    auto blocker = budget->TryAcquire(budget->Limit() - budget->Snapshot().usedBytes);
-    ASSERT_TRUE(blocker);
-    EXPECT_EQ(directory.BeginRegistration({"first", "127.0.0.1:9200", "attempt"}).sessionId, opened.sessionId);
-    EXPECT_FALSE(directory.BeginRegistration({"second", "127.0.0.1:9201", "other"}).success);
-    blocker.reset();
-    ASSERT_TRUE(directory.RegisterPlugin(opened.sessionId, Command()).IsChanged());
-    blocker = budget->TryAcquire(budget->Limit() - budget->Snapshot().usedBytes);
-    ASSERT_TRUE(blocker);
-    EXPECT_EQ(directory.RegisterPlugin(opened.sessionId, Command()).status, RegisterStatus::kIdempotent);
-    EXPECT_THROW(directory.CaptureAdvertisements(), std::runtime_error);
-    blocker.reset();
-}
 
-TEST(PluginDirectoryTest, RemovedAdvertisementBudgetSurvivesOnlyUntilReservationTail)
-{
-    auto budget = std::make_shared<memory::MemoryBudget>(256 * 1024);
-    PluginDirectoryOptions options;
-    options.memoryBudget = budget;
     PluginDirectory directory(options);
     const auto first = test::RegisterPlugin(directory, Command());
     ASSERT_TRUE(first.IsChanged());
-    const auto resident = budget->Snapshot().usedBytes;
+
     auto held = directory.Reserve(test::TestSelection(), 1);
     ASSERT_TRUE(held);
     ASSERT_TRUE(directory.Remove(first.instance, node_execution::PluginRemovalReason::kUnregistered));
     EXPECT_EQ(directory.Count(), 0U);
-    EXPECT_EQ(budget->Snapshot().usedBytes, resident);
     EXPECT_TRUE(directory.CaptureAdvertisements()->empty());
     held.reset();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 
-TEST(PluginDirectoryTest, SharedAdvertisementSnapshotOwnsBudgetBeyondDirectoryLifetime)
+TEST(PluginDirectoryTest, SharedAdvertisementSnapshotSurvivesDirectoryLifetime)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(256 * 1024);
     PluginDirectoryOptions options;
-    options.memoryBudget = budget;
+
     auto directory = std::make_unique<PluginDirectory>(options);
     ASSERT_TRUE(test::RegisterPlugin(*directory, Command()).IsChanged());
     auto snapshot = directory->CaptureAdvertisements();
     ASSERT_EQ(snapshot->size(), 1U);
     directory.reset();
-    EXPECT_GT(budget->Snapshot().usedBytes, 0U);
     EXPECT_EQ(snapshot->front().instanceId, "first");
     snapshot.reset();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 
 TEST(PluginDirectoryTest, ReservationMoveAndExceptionReturnExactlyOneCredit)
@@ -171,40 +139,36 @@ TEST(PluginDirectoryTest, SameProcessNewSessionInheritsOldCreditAndRejectsOldRem
     EXPECT_TRUE(directory.Reserve(test::TestSelection(), 1));
 }
 
-TEST(PluginDirectoryTest, TenThousandRegistrationsReturnResidentBudgetToBaseline)
+TEST(PluginDirectoryTest, TenThousandRegistrationsLeaveNoActiveInstances)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(64 * 1024);
     PluginDirectoryOptions options;
-    options.memoryBudget = budget;
+
     PluginDirectory directory(options);
     for (int index = 0; index < 10000; ++index) {
         const auto id = std::to_string(index);
         const auto registered = test::RegisterPlugin(directory, Command(id, "endpoint-" + id));
         ASSERT_TRUE(registered.IsChanged()) << index;
         ASSERT_TRUE(directory.Remove(registered.instance, node_execution::PluginRemovalReason::kUnregistered));
-        ASSERT_EQ(budget->Snapshot().usedBytes, 0U) << index;
+        ASSERT_EQ(directory.Count(), 0U) << index;
     }
 }
 
-TEST(PluginDirectoryTest, ExpiryRemovesOnlyExpiredSessionAndItsBudget)
+TEST(PluginDirectoryTest, ExpiryRemovesOnlyExpiredSession)
 {
     auto now = node_execution::TimePoint{};
-    auto budget = std::make_shared<memory::MemoryBudget>(256 * 1024);
     PluginDirectoryOptions options;
-    options.memoryBudget = budget;
     options.heartbeatTimeout = std::chrono::milliseconds(10);
     options.clockNow = [&] { return now; };
     PluginDirectory directory(options);
     ASSERT_TRUE(test::RegisterPlugin(directory, Command()).IsChanged());
-    const auto firstBytes = budget->Snapshot().usedBytes;
+
     now += std::chrono::milliseconds(5);
     ASSERT_TRUE(test::RegisterPlugin(directory, Command("second", "127.0.0.1:9201")).IsChanged());
-    const auto bothBytes = budget->Snapshot().usedBytes;
+
     now += std::chrono::milliseconds(5);
     const auto removed = directory.Expire();
     ASSERT_EQ(removed.size(), 1U);
     EXPECT_EQ(removed.front().instance.instanceId, "first");
-    EXPECT_EQ(budget->Snapshot().usedBytes, bothBytes - firstBytes);
     ASSERT_TRUE(directory.Find("second"));
 }
 

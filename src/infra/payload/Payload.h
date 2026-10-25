@@ -3,13 +3,11 @@
 #define DCP_INFRA_PAYLOAD_PAYLOAD_H
 
 #include <cstddef>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
 
-#include "infra/memory/MemoryBudget.h"
 #include "infra/storage/FileStore.h"
 
 namespace dcp::payload {
@@ -24,7 +22,7 @@ class Payload final
 {
 public:
     Payload() = default;
-    explicit Payload(std::string bytes, memory::MemoryLease memory = {});
+    explicit Payload(std::string bytes);
     explicit Payload(storage::FileLease file);
     Payload(Payload&&) noexcept = default;
     Payload& operator=(Payload&& other) noexcept;
@@ -33,49 +31,41 @@ public:
 
     std::size_t ByteSize() const noexcept;
     bool IsMemory() const noexcept;
-    /** @brief 为正在使用或即将使用的正文取得内存，成功才释放临时文件；失败保留原载荷。 */
-    std::optional<storage::FileFailure> MakeHot(
-        const std::shared_ptr<memory::MemoryBudget>& budget,
-        memory::MemoryPriority priority = memory::MemoryPriority::kNormal
-    );
-    /** @brief 冷正文完整提交临时文件后才释放内存及其租约；失败保持内存正文。 */
+    /** @brief 完整读入文件正文后才释放临时文件；失败保留原载荷。 */
+    std::optional<storage::FileFailure> MakeHot();
+    /** @brief 冷正文完整提交临时文件后才销毁内存正文；失败保持内存正文。 */
     std::optional<storage::FileFailure> Spill(storage::FileStore& store);
     const std::string& MemoryBytes() const;
-    memory::MemoryLease TakeMemoryLease() noexcept;
     void Release() noexcept;
     /** @brief 按偏移读取至已知边界；借用缓冲仅持续到返回，失败不返回截断成功。 */
     bool Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error) const;
-    /** @brief 在调用方已取得内存预算后转为算法字节；超限或读取失败不交付部分结果。
+    /** @brief 将完整载荷转为算法字节；超限或读取失败不交付部分结果。
      * 内存分支直接移动；文件分支分块读取，完整成功后立即释放原文件读取权。
      */
     std::variant<std::string, storage::FileFailure> TakeBytes(std::size_t maxBytes) &&;
 
 private:
-    // 正文先析构，之后才归还其内存；移动时租约随正文转交。
-    memory::MemoryLease m_memory;
     std::variant<std::string, storage::FileLease> m_body;
 };
 
 /** @brief 逐块接收一个本地载荷，完整校验前不向任务交付正文。
- * 调用方须先预留任务和内存预算；本对象额外预留文件预算，不承担任务接纳。
+ * 调用方须先预留任务名额；本对象额外预留文件预算，不承担任务接纳。
  * Write/Finish 由调用方串行调用，未完成即销毁时自动回滚。
  */
 class PayloadReceiver final
 {
 public:
-    /** @brief 热载荷先申请统一内存预算，失败退到文件；冷载荷直接写文件，空载荷不创建文件。
+    /** @brief 热载荷在内存中接收；冷载荷直接写文件，空载荷不创建文件。
      * 文件写入者拥有 Store 的必要资源，Begin 返回后可独立于 Store 存活。
      */
     static std::variant<PayloadReceiver, storage::FileFailure> Begin(
         std::size_t length, std::size_t maxBytes, storage::FileStore& store,
-        const std::shared_ptr<memory::MemoryBudget>& budget = {}, PayloadResidence residence = PayloadResidence::kHot
+        PayloadResidence residence = PayloadResidence::kHot
     );
-    /** @brief 只在内存中完整接收；分配前取得预算，容量不足明确失败，不回退文件。
-     * 正文及同一份预算通过 Finish 一并移交，失败或销毁时释放。
+    /** @brief 只在内存中完整接收；超长或分配失败明确返回错误，不回退文件。
+     * 完整正文通过 Finish 移交，失败或销毁时释放。
      */
-    static std::variant<PayloadReceiver, storage::FileFailure> BeginMemory(
-        std::size_t length, std::size_t maxBytes, const std::shared_ptr<memory::MemoryBudget>& budget
-    );
+    static std::variant<PayloadReceiver, storage::FileFailure> BeginMemory(std::size_t length, std::size_t maxBytes);
     /** @brief 转交接收责任；移后对象的 Write/Finish 返回 kNotReady，赋值回滚原有未完成正文。 */
     PayloadReceiver(PayloadReceiver&&) noexcept;
     PayloadReceiver& operator=(PayloadReceiver&&) noexcept;
@@ -92,7 +82,6 @@ private:
 
     std::size_t m_length;
     std::size_t m_received = 0;
-    memory::MemoryLease m_memory;
     // string/FileWriter 表示接收中；FileFailure 表示失败；monostate 表示已转交或已移动。
     std::variant<std::string, storage::FileWriter, storage::FileFailure, std::monostate> m_body;
 };

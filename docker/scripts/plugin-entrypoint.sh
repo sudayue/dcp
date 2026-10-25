@@ -25,4 +25,4 @@ else
 fi
 [[ -x "${binary}" && -f "${config}" ]] || { echo "错误：缺少正式程序或实例配置" >&2; exit 1; }
 cd "${root}"
-exec python3 -B "${root}/tools/resource_control.py" --run-configured -- "${binary}" "--config=${config}" "$@"
+exec python3 -B "${root}/tools/process_groups.py" --run-configured -- "${binary}" "--config=${config}" "$@"

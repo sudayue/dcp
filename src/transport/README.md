@@ -87,8 +87,8 @@ ReadTaskReport 返回 TaskReport 或本地拒绝诊断；合法远端失败仍�
 ReadExecutionStateResponse 返回状态、仅由 unknown=true 表达的 monostate 或错误诊断；上层查询可保留 optional。
 ReadTaskDeliveryResponse 返回投递状态或失败报告，查询失败始终为 kMayContinue，不能成为未启动证明。
 查询错误不授予执行权、不确认结果、不证明未启动或 Drained，确认记录按既有退避及停止期限收敛。
-载荷接收按热驻留意图和统一内存预算选择内存或临时文件，不按固定字节阈值选择；单块上限 1 MiB。
-所有根/子调用共用绑定流；控制端最终结果只在内存中完整接收，预算不足明确失败，不落盘等待 HTTP 下载。
+载荷接收按热/冷驻留意图选择内存或临时文件，不按固定字节阈值选择；单块上限 1 MiB。
+所有根/子调用共用绑定流；控制端最终结果只在内存中完整接收，超过结果长度上限明确失败，不落盘等待 HTTP 下载。
 成功发送只编码已经提交的完整结果，编码错误作为传输失败报告，不补齐回执或改写业务终态。
 
 TaskInvocationClient 拥有 Channel、请求、Controller、响应、一次完成权及通信尾部；不选择节点/控制角色。
@@ -155,9 +155,9 @@ ExecutionCodec::ReadSelectedOperation 一次生成候选合同，直连来源和
 Session 在自己的阶段锁下再次核对仍可提交并冻结候选；普通合同重绑精确匹配不变。
 该规则不创建执行权，也不把握手失败解释为未启动或真实退出。
 
-TaskStream 接入进程唯一 MemoryBudget：接收正文按热驻留申请普通额度，失败落盘；内存发送源
-把正文及租约交给 brpc IOBuf 用户数据块，最后一个库内引用退出后才释放。文件发送只申请一个
-1 MiB 关键读取缓冲；接收直接同步借用 IOBuf backing_block 写入载荷，不复制整块暂存。
+TaskStream 按声明长度和接收工厂选择内存或文件正文。内存发送源把正文交给 brpc IOBuf 用户数据块，
+最后一个库内引用退出后才释放；文件发送复用一个不超过 1 MiB 的读取缓冲。
+接收直接同步借用 IOBuf backing_block 写入载荷，不复制整块暂存。
 WaitDrained 同时等待正文 IOBuf 尾部，不能以 on_closed 代替内存源的真实退出。
 TaskRelay 直接转发 brpc 拥有的 IOBuf，沿用 Stream 的有界背压；没有第二份 DCP 正文缓存，
-其库内缓冲及有界协议元数据由系统硬边界和 H-M 余量覆盖。
+并发、会话和实际待发送字节分别受现有限制。

@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include <bthread/bthread.h>
+
 #include "infra/identity/Uuid.h"
 
 namespace dcp {
@@ -32,12 +34,8 @@ std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, con
 
 JobRegistry::JobRegistry(JobRegistryOptions options)
     : m_clockNow(options.clockNow ? std::move(options.clockNow) : [] { return JobTimePoint::clock::now(); })
-    , m_memoryBudget(std::move(options.memoryBudget))
     , m_table(options)
 {
-    if (!m_memoryBudget) {
-        throw std::invalid_argument("Job 必须装配进程统一内存预算");
-    }
 }
 std::optional<storage::FileFailure> JobRegistry::CreatePendingJob(
     const std::string& jobId, const PreparedRootCall& prepared
@@ -115,7 +113,7 @@ std::variant<payload::PayloadReceiver, storage::FileFailure> JobRegistry::Receiv
         token = record->resultToken;
         maxBytes = record->maxResultSize;
     }
-    auto received = payload::PayloadReceiver::BeginMemory(bytes, maxBytes, m_memoryBudget);
+    auto received = payload::PayloadReceiver::BeginMemory(bytes, maxBytes);
     // 分配在锁外；重新确认取消、超时及同名新接纳，不能将旧接收责任交给新一代。
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto current = m_table.FindJob(jobId);
@@ -166,22 +164,12 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome, st
     JobCompletion completion;
     if (const auto* success = std::get_if<TaskDelivered>(&evidence.value)) {
         completion = *success;
-        auto& body = std::get<TaskSuccess>(outcome.value).result;
-        try {
-            if (!body.IsMemory()) {
-                completion = JobFailure{
-                    execution_contract::ExecutionFailure::Create(ExecutionCode::kInternal),
-                    "同步最终结果必须由内存接收器交付"
-                };
-            } else if (auto failure = body.MakeHot(m_memoryBudget)) {
-                const auto code = failure->code == storage::FileCode::kCapacity ? ExecutionCode::kUnavailable
-                                                                                : ExecutionCode::kInternal;
-                completion =
-                    JobFailure{execution_contract::ExecutionFailure::Create(code), std::move(failure->message)};
-            }
-        } catch (const std::exception& error) {
-            completion =
-                JobFailure{execution_contract::ExecutionFailure::Create(ExecutionCode::kInternal), error.what()};
+        const auto& body = std::get<TaskSuccess>(outcome.value).result;
+        if (!body.IsMemory()) {
+            completion = JobFailure{
+                execution_contract::ExecutionFailure::Create(ExecutionCode::kInternal),
+                "同步最终结果必须由内存接收器交付"
+            };
         }
     } else {
         completion = JobFailure{

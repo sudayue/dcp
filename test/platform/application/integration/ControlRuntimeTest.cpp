@@ -9,7 +9,6 @@
 #include "HttpClient.h"
 #include "application/ControlRuntime.h"
 #include "infra/identity/Uuid.h"
-#include "infra/memory/MemoryBudget.h"
 #include "infra/storage/FileStore.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PortUtils.h"
@@ -24,8 +23,7 @@ protected:
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-control-runtime-" + GenerateUuidV4());
         m_options.role = PlatformRole::kControl;
-        m_options.memoryBudget =
-            std::make_shared<memory::MemoryBudget>(m_options.managedMemoryBytes, kPlatformTransferReserveBytes + 1);
+
         m_options.projection.dbPath = m_directory / "projection.db";
         storage::FileStoreOptions files;
         files.directory = m_directory / "payload";
@@ -42,8 +40,7 @@ protected:
     std::filesystem::path m_directory;
     PlatformOptions m_options = [] {
         PlatformOptions profile;
-        profile.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        profile.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         return profile;
     }();
     std::shared_ptr<storage::FileStore> m_files;
@@ -113,30 +110,6 @@ TEST_F(ControlRuntimeTest, DiscoveryCapacityReturnsNoPartialDirectoryAndPreserve
     control.JoinHttp();
 }
 
-TEST_F(ControlRuntimeTest, DiscoveryConstructionBudgetFailureRecoversAfterMemoryReturns)
-{
-    auto budget = std::make_shared<memory::MemoryBudget>(8 * 1024 * 1024);
-    m_options.memoryBudget = budget;
-    ControlRuntime control(m_options, GenerateUuidV4(), m_files, {}, std::nullopt);
-    const auto port = test::AllocateAvailablePort();
-    control.StartHttp(port);
-    control.SetReady();
-    auto occupied = budget->TryAcquire(budget->Limit() - 128 * 1024);
-    ASSERT_TRUE(occupied);
-    dcp::test::HttpClient client("127.0.0.1", port);
-    auto rejected = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(rejected.response) << rejected.transportError;
-    EXPECT_EQ(rejected.response->statusCode, 503);
-    occupied.reset();
-    auto accepted = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(accepted.response) << accepted.transportError;
-    EXPECT_EQ(accepted.response->statusCode, 200);
-    EXPECT_TRUE(nlohmann::json::parse(accepted.response->body).at("plugins").empty());
-    control.CloseAdmissions();
-    control.JoinHttp();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-}
-
 TEST_F(ControlRuntimeTest, ControlOnlyRejectsLocalPortsBeforeReturningCallbacks)
 {
     ControlRuntime control(m_options, GenerateUuidV4(), m_files, {}, std::nullopt);
@@ -155,8 +128,6 @@ TEST_F(ControlRuntimeTest, FailedTaskConstructionReleasesProjectionOwnerBeforeRe
 
 TEST_F(ControlRuntimeTest, ProjectionWiringPreservesPrecisePendingReportCleanupOnReplacement)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(16 * 1024 * 1024);
-    m_options.memoryBudget = budget;
     LocalExecutionPorts local;
     local.identity = {"127.0.0.1:23190", GenerateUuidV4()};
     local.capacity = 2;
@@ -187,13 +158,11 @@ TEST_F(ControlRuntimeTest, ProjectionWiringPreservesPrecisePendingReportCleanupO
     rpc->ReportPluginsChunk(nullptr, &request, &response, nullptr);
     ASSERT_TRUE(response.success()) << response.message();
     EXPECT_FALSE(response.committed());
-    EXPECT_GT(budget->Snapshot().usedBytes, 0U);
 
     auto replacement = local.identity;
     replacement.instanceId = GenerateUuidV4();
     ASSERT_TRUE(ports.registration.registerNode(replacement, local.capacity));
     // 不靠15秒接收期限或下一次心跳清扫，准确旧会话的移除立即归还接收正文。
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
     request.set_instance_id(replacement.instanceId);
     request.set_total_plugins(1);
     request.set_finish(true);

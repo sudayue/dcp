@@ -147,8 +147,7 @@ protected:
     }
     PlatformOptions m_options = [] {
         PlatformOptions profile;
-        profile.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        profile.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         return profile;
     }();
     std::filesystem::path m_directory;
@@ -247,8 +246,7 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
 {
     ASSERT_TRUE(m_master->Start());
     PlatformOptions executionOptions;
-    executionOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-    executionOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
     executionOptions.role = PlatformRole::kExecution;
     executionOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     executionOptions.controlEndpoint = m_options.rpcEndpoint;
@@ -273,8 +271,7 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
         }
     };
     plugin::PluginProcessOptions options;
-    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-    options.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
     options.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     options.platformEndpoint = executionOptions.rpcEndpoint;
     options.heartbeatInterval = 100ms;

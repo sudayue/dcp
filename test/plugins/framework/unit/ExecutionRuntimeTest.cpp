@@ -33,7 +33,6 @@ namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
 using ExecutionSuccess = dcp::plugin::ExecutorSuccess;
 namespace {
-
 using execution_contract::ExecutionCode;
 using ExecutionOutcome = dcp::plugin::ExecutorOutcome;
 
@@ -864,20 +863,12 @@ TEST(ExecutionRuntimeTest, BoundedCandidateMessagesPreserveCompleteUtf8Character
     }
 }
 
-TEST(ExecutionRuntimeTest, CandidateMetadataKeepsOnlyBoundedCapacityWhenTheExecutionEnvelopeReturns)
+TEST(ExecutionRuntimeTest, CandidateMetadataKeepsOnlyBoundedCapacityAfterExecution)
 {
     auto executor = std::make_unique<ResultExecutor>();
     auto* observer = executor.get();
     auto options = MakeOptions();
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.memoryBudget = std::make_shared<memory::MemoryBudget>(1024 * 1024, 512 * 1024);
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.workingMemoryBytes = 512 * 1024;
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.workingMemoryIncludesInputAndResult = true;
-    });
+
     ExecutionRuntime runtime(std::move(executor), options);
     std::string message = "计算失败";
     std::string diagnostics = "诊断正文";
@@ -901,13 +892,8 @@ TEST(ExecutionRuntimeTest, CandidateMetadataKeepsOnlyBoundedCapacityWhenTheExecu
         EXPECT_TRUE(success.IsSucceeded());
         EXPECT_EQ(success.message, "完成");
         EXPECT_LE(success.message.capacity(), 4096U);
-        EXPECT_GE(
-            options.configuration->execution.memoryBudget->Snapshot().usedBytes,
-            std::get<ExecutorSuccess>(success.value).memory.Size()
-        );
     }
     runtime.Stop();
-    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining)
@@ -1404,7 +1390,7 @@ TEST_F(CachedTaskInputTest, CancellationRetainsExecutionSlotAfterConsumedTempora
     EXPECT_EQ(observer->calls.load(), 1);
 }
 
-TEST_F(CachedTaskInputTest, LargeFileInputsUseOneResidentReservationAndReleaseTheFileBeforeExecution)
+TEST_F(CachedTaskInputTest, LargeFileInputsReleaseTheFileBeforeExecution)
 {
     for (const auto size : {32U * payload::kChunkBytes, 32U * payload::kChunkBytes + 1, 60U * payload::kChunkBytes}) {
         auto executor = std::make_unique<FakeExecutor>();
@@ -1412,18 +1398,14 @@ TEST_F(CachedTaskInputTest, LargeFileInputsUseOneResidentReservationAndReleaseTh
         observer->arrayResult = true;
         auto options = MakeOptions(1, 0);
         options.admission = std::make_shared<RuntimeAdmission>(1, 64 * payload::kChunkBytes);
-        dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-            configuration.execution.memoryBudget = std::make_shared<memory::MemoryBudget>(68 * payload::kChunkBytes);
-        });
+
         ExecutionRuntime runtime(std::move(executor), options);
         auto result = StartTask(runtime, MakeTask(std::string(size, 'i')), MakeBudget(std::chrono::seconds(2))).get();
         EXPECT_TRUE(result.IsSucceeded()) << result.message;
         EXPECT_EQ(observer->calls.load(), 1);
         EXPECT_EQ(m_files->UsedSize(), 0U);
-        EXPECT_LE(options.configuration->execution.memoryBudget->Snapshot().peakBytes, size + 2 * 128 + 32);
         result = ExecutionOutcome::Failed(ExecutionCode::kCancelled, "测试结果已消费");
         runtime.Stop();
-        EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
     }
 }
 
@@ -1434,15 +1416,7 @@ TEST_F(CachedTaskInputTest, OnlyTheNextExecutionBatchIsHotAndFarSmallInputSpills
     observer->Block();
     auto options = MakeOptions(1, 3);
     options.children.files = std::shared_ptr<storage::FileStore>(m_files.get(), [](auto*) {});
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.memoryBudget = std::make_shared<memory::MemoryBudget>(1024 * 1024, 512 * 1024);
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.workingMemoryBytes = 512 * 1024;
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.workingMemoryIncludesInputAndResult = true;
-    });
+
     ExecutionRuntime runtime(std::move(executor), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
@@ -1454,112 +1428,37 @@ TEST_F(CachedTaskInputTest, OnlyTheNextExecutionBatchIsHotAndFarSmallInputSpills
     auto cold = StartCalculate(runtime, "cold");
     EXPECT_EQ(runtime.Snapshot().queued, 2U);
     EXPECT_EQ(m_files->UsedSize(), 4U);
-    EXPECT_LE(options.configuration->execution.memoryBudget->Snapshot().normalBytes, 32U);
     observer->Release();
     EXPECT_TRUE(first.get().IsSucceeded());
     EXPECT_TRUE(next.get().IsSucceeded());
     EXPECT_TRUE(cold.get().IsSucceeded());
     runtime.Stop();
     EXPECT_EQ(m_files->UsedSize(), 0U);
-    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
-TEST(PluginExecutionRequestTest, ReleaseInputSynchronouslyDestroysBytesAndReturnsTheirLease)
+TEST(PluginExecutionRequestTest, ReleaseInputSynchronouslyDestroysBytes)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(1024);
     std::string input(128, 'x');
-    auto lease = budget->TryAcquire(input.capacity() + 1);
-    if (!lease.has_value()) {
-        FAIL() << "测试输入必须先取得内存租约";
-    }
-    const ExecutionRequest request("task", "compute", std::move(input), std::move(lease.value()));
-    EXPECT_GE(budget->Snapshot().usedBytes, 129U);
+    const ExecutionRequest request("task", "compute", std::move(input));
     EXPECT_EQ(request.Input().size(), 128U);
     request.ReleaseInput();
     EXPECT_TRUE(request.Input().empty());
     EXPECT_EQ(request.Input().capacity(), std::string{}.capacity());
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
     request.ReleaseInput();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 
-TEST(ExecutorOutcomeTest, MoveAssignmentDestroysPreviousBufferBeforeReplacingItsLease)
+TEST(ExecutorOutcomeTest, MoveAssignmentReplacesThePreviousBuffer)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(4096);
     auto previous = ExecutorOutcome::Succeeded(std::string(512, 'x'));
     auto replacement = ExecutorOutcome::Succeeded("a");
     auto& previousSuccess = std::get<ExecutorSuccess>(previous.value);
     auto& replacementSuccess = std::get<ExecutorSuccess>(replacement.value);
-    auto previousLease = budget->TryAcquire(previousSuccess.result.capacity() + 1);
-    auto replacementLease = budget->TryAcquire(replacementSuccess.result.capacity() + 1);
-    if (!previousLease.has_value()) {
-        FAIL() << "被替换的结果必须先取得内存租约";
-    }
-    if (!replacementLease.has_value()) {
-        FAIL() << "替换结果必须先取得独立内存租约";
-    }
-    previousSuccess.memory = std::move(previousLease.value());
-    replacementSuccess.memory = std::move(replacementLease.value());
     const auto replacementCapacity = replacementSuccess.result.capacity();
 
     previous = std::move(replacement);
 
     EXPECT_EQ(previousSuccess.result, "a");
     EXPECT_EQ(previousSuccess.result.capacity(), replacementCapacity);
-    EXPECT_EQ(budget->Snapshot().usedBytes, replacementCapacity + 1);
-}
-
-TEST(ExecutionRuntimeTest, WorkingMemoryCanOnlyShrinkAndTheFinalResultKeepsItsOwnLease)
-{
-    class ReducingExecutor final : public test_fixture::TestPlugin
-    {
-    public:
-        explicit ReducingExecutor(std::shared_ptr<memory::MemoryBudget> budget)
-            : m_budget(std::move(budget))
-        {
-        }
-        ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override
-        {
-            const auto inputCapacity = request.Input().capacity() + 1;
-            EXPECT_EQ(m_budget->Snapshot().usedBytes, 2048U);
-            EXPECT_TRUE(context.ReduceWorkingMemoryTo(64));
-            EXPECT_EQ(m_budget->Snapshot().usedBytes, inputCapacity + 64);
-            EXPECT_FALSE(context.ReduceWorkingMemoryTo(65));
-            EXPECT_EQ(m_budget->Snapshot().usedBytes, inputCapacity + 64);
-            request.ReleaseInput();
-            EXPECT_EQ(m_budget->Snapshot().usedBytes, 64U);
-            return ExecutorOutcome::Succeeded(std::string(32, 'r'));
-        }
-
-    private:
-        std::shared_ptr<memory::MemoryBudget> m_budget;
-    };
-    auto options = MakeOptions();
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.memoryBudget = std::make_shared<memory::MemoryBudget>(4096, 2048);
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.workingMemoryBytes = 2048;
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.workingMemoryIncludesInputAndResult = true;
-    });
-    ExecutionRuntime runtime(
-        std::make_unique<ReducingExecutor>(options.configuration->execution.memoryBudget), options
-    );
-    auto pending = test::StartCalculate(
-        runtime, PreparedTask(test::MakePluginRequest(std::string(128, 'i')), 256, 128),
-        MakeBudget(std::chrono::seconds(1))
-    );
-    auto outcome = pending.get();
-    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    const auto& success = std::get<ExecutorSuccess>(outcome.value);
-    EXPECT_EQ(success.result, std::string(32, 'r'));
-    EXPECT_EQ(success.memory.Size(), success.result.capacity() + 1);
-    runtime.Stop();
-    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, success.memory.Size());
-    outcome = ExecutorOutcome::Failed(ExecutionCode::kCancelled, "测试结果已消费");
-    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
 }
 }  // namespace
 class FifoExecutionPlugin final : public dcp::plugin::test_fixture::TestPlugin
@@ -1739,9 +1638,14 @@ TEST(ExecutionRuntimeTest, ExpiredQueuedCaptureMayReenterSnapshotWhileActivityRe
         ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
         EXPECT_EQ(result.get().Code(), ExecutionCode::kTimeout);
         ASSERT_EQ(destruction.wait_for(1s), std::future_status::ready);
+        // 捕获析构发生在会话租约退额前，不能把捕获通知当作下一份会话已经可用。
+        const auto releasedBy = std::chrono::steady_clock::now() + 1s;
+        while (options.admission->Snapshot().sessions != 1 && std::chrono::steady_clock::now() < releasedBy) {
+            std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_EQ(options.admission->Snapshot().sessions, 1U);
     }
     executor->Release();
     ASSERT_EQ(first.wait_for(1s), std::future_status::ready);
 }
-
 }  // namespace dcp::plugin

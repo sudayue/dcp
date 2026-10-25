@@ -5,7 +5,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <exception>
-#include <limits>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -66,10 +65,9 @@ public:
             std::size_t index;
             TaskOutcome outcome;
         };
-        Replies(std::size_t count, std::size_t resultLimit, std::shared_ptr<memory::MemoryBudget> memoryBudget)
+        Replies(std::size_t count, std::size_t resultLimit)
             : m_slots(count)
             , m_maxResultSize(resultLimit)
-            , m_memoryBudget(std::move(memoryBudget))
         {
         }
         Admission AdmitResult(std::size_t index, std::size_t bytes)
@@ -126,31 +124,13 @@ public:
             }
             return ready;
         }
-        /** @brief 仅在父 activity 内调用；文件正文先取得内存额度，再在结果锁外读取。 */
-        ExecutionOutcome Materialize(std::size_t index, TaskOutcome result)
+        /** @brief 仅在父 activity 内调用，在结果锁外读取完整文件正文。 */
+        ExecutionOutcome Materialize(TaskOutcome result)
         {
             if (!result.IsSucceeded()) {
                 return {std::get<ExecutionFailure>(std::move(result.value)), std::move(result.message)};
             }
             auto& success = std::get<TaskSuccess>(result.value);
-            const auto bytes = success.result.ByteSize();
-            if (!success.result.IsMemory()) {
-                std::lock_guard<std::mutex> lock(m_mutex);
-                auto& slot = m_slots[index];
-                if (!slot.HasPhase(Phase::kConsuming) || bytes > m_maxResultSize - m_memorySize) {
-                    return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "子结果文件读取的内存额度不足");
-                }
-                // 文件占本地缓存额度；完整内存副本在读取前独立记账，不重复计算逻辑结果长度。
-                slot.memorySize = bytes;
-                m_memorySize += bytes;
-            }
-            if (auto failure = success.result.MakeHot(m_memoryBudget)) {
-                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, failure->message);
-            }
-            {
-                std::lock_guard<std::mutex> lock(m_mutex);
-                m_slots[index].memory = success.result.TakeMemoryLease();
-            }
             auto contents = std::move(success.result).TakeBytes(m_maxResultSize);
             if (auto* failure = std::get_if<storage::FileFailure>(&contents)) {
                 return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message);
@@ -167,9 +147,9 @@ public:
             std::lock_guard<std::mutex> lock(m_mutex);
             auto& slot = ReleaseConsumed(index);
             slot.retainedSize = result.IsSucceeded() ? std::get<ExecutionSuccess>(result.value).resultData.size() : 0;
-            slot.memorySize = slot.retainedSize;
+
             m_resultSize += slot.retainedSize;
-            m_memorySize += slot.memorySize;
+
             slot.value = std::move(result);
         }
         /** @brief 调用方已销毁完整正文；摘要不占结果字节额度。 */
@@ -178,9 +158,8 @@ public:
             std::lock_guard<std::mutex> lock(m_mutex);
             auto& slot = ReleaseConsumed(index);
             slot.value = std::move(summary);
-            slot.memory.Reset();
         }
-        std::vector<ExecutionOutcome> Finish(std::vector<memory::MemoryLease>& retained)
+        std::vector<ExecutionOutcome> Finish()
         {
             std::vector<ExecutionOutcome> result;
             result.reserve(m_slots.size());
@@ -188,9 +167,6 @@ public:
             for (auto& slot : m_slots) {
                 if (auto* consumed = std::get_if<ExecutionOutcome>(&slot.value)) {
                     result.push_back(std::move(*consumed));
-                    if (slot.memory) {
-                        retained.push_back(std::move(slot.memory));
-                    }
                 } else {
                     result.push_back(ExecutionOutcome::Failed(ExecutionCode::kNotDispatched, "前序子调用失败，未派发"));
                 }
@@ -219,7 +195,6 @@ public:
                 m_abandoned = true;
                 removed.swap(m_slots);
                 m_resultSize = 0;
-                m_memorySize = 0;
             }
         }
 
@@ -238,11 +213,10 @@ public:
         };
         struct Slot
         {
-            memory::MemoryLease memory;
             // 普通集合保留完整业务值；惰性消费结束后只保留摘要，两者不同时拥有正文。
             std::variant<Phase, TaskOutcome, ExecutionOutcome, CallItemSummary> value = Phase::kWaiting;
             std::size_t retainedSize = 0;  ///< 此槽位仍持有的完整结果容量，单位字节。
-            std::size_t memorySize = 0;    ///< 此槽位当前持有的结果内存容量，单位字节。
+
             bool HasPhase(Phase expected) const
             {
                 const auto* phase = std::get_if<Phase>(&value);
@@ -257,9 +231,9 @@ public:
                 throw std::logic_error("Call 结果没有消费权或已被重复消费");
             }
             m_resultSize -= slot.retainedSize;
-            m_memorySize -= slot.memorySize;
+
             slot.retainedSize = 0;
-            slot.memorySize = 0;
+
             return slot;
         }
         static TaskOutcome LocalOutcome(ExecutionOutcome result)
@@ -292,9 +266,9 @@ public:
                 result = TaskOutcome::Failed(ExecutionCode::kInternal, "子结果未经过接收前槽位预留");
             }
             m_resultSize -= slot.retainedSize;
-            m_memorySize -= slot.memorySize;
+
             slot.retainedSize = 0;
-            slot.memorySize = 0;
+
             if (result.IsSucceeded()) {
                 const auto& payload = std::get<TaskSuccess>(result.value).result;
                 const auto bytes = payload.ByteSize();
@@ -303,10 +277,6 @@ public:
                 } else {
                     slot.retainedSize = bytes;
                     m_resultSize += bytes;
-                    if (payload.IsMemory()) {
-                        slot.memorySize = bytes;
-                        m_memorySize += bytes;
-                    }
                 }
             }
             m_failed = m_failed || !result.IsSucceeded();
@@ -319,20 +289,17 @@ public:
         std::condition_variable m_condition;
         std::vector<Slot> m_slots;
         const std::size_t m_maxResultSize;  ///< 本集合结果总容量上限，单位字节。
-        std::shared_ptr<memory::MemoryBudget> m_memoryBudget;
+
         std::size_t m_resultSize = 0;  ///< 仍持有的结果总容量，单位字节。
-        std::size_t m_memorySize = 0;  ///< 仍持有的结果内存容量，单位字节。
+
         std::size_t m_completed = 0;
         bool m_failed = false;
         bool m_executionMayContinue = false;
         bool m_abandoned = false;
     };
 
-    CallBatch(
-        std::size_t count, std::size_t resultLimit, Retention retention,
-        const std::shared_ptr<memory::MemoryBudget>& memoryBudget
-    )
-        : m_replies(std::make_shared<Replies>(count, resultLimit, memoryBudget))
+    CallBatch(std::size_t count, std::size_t resultLimit, Retention retention)
+        : m_replies(std::make_shared<Replies>(count, resultLimit))
         , m_cancellations(count)
         , m_retention(retention)
     {
@@ -380,7 +347,7 @@ public:
         for (auto& item : ready) {
             std::optional<CallItemSummary> summary;
             {
-                auto outcome = m_replies->Materialize(item.index, std::move(item.outcome));
+                auto outcome = m_replies->Materialize(std::move(item.outcome));
                 if (m_retention == Retention::kConsumedSummary) {
                     // 消费者可移动整个结果；真实回执必须在交付业务之前保存。
                     summary.emplace(Summarize(outcome));
@@ -399,12 +366,12 @@ public:
         return accepted;
     }
     void Abandon() { m_replies->Abandon(); }
-    Results Finish(std::vector<memory::MemoryLease>& retained)
+    Results Finish()
     {
         if (m_retention == Retention::kConsumedSummary) {
             return m_replies->FinishSummaries();
         }
-        return m_replies->Finish(retained);
+        return m_replies->Finish();
     }
 
 private:
@@ -416,7 +383,6 @@ private:
     std::size_t m_submitted = 0;
     std::size_t m_observed = 0;
 };
-
 }  // namespace
 
 struct ChildCallState
@@ -430,7 +396,7 @@ struct ChildCallState
             , owner(runtime)
         {
         }
-        bool Extend(std::size_t additional, memory::MemoryLease preparedMemory = {})
+        bool Extend(std::size_t additional)
         {
             const auto runtime = owner.lock();
             if (!runtime) {
@@ -442,20 +408,14 @@ struct ChildCallState
             }
             sharedLeases.push_back(std::move(lease));
             leaseSizes.push_back(additional);
-            if (preparedMemory && !memory.Merge(std::move(preparedMemory))) {
-                throw std::logic_error("子输入内存不属于当前进程预算");
-            }
             size += additional;
             return true;
         }
-        std::shared_ptr<InputReservation> Take(std::size_t bytes, std::size_t capacity)
+        std::shared_ptr<InputReservation> Take(std::size_t bytes)
         {
             const auto runtime = owner.lock();
             if (!runtime || bytes > size) {
                 throw std::logic_error("子输入预留转交超过已取得额度");
-            }
-            if (memory && capacity > memory.Size()) {
-                throw std::logic_error("转交子输入容量超过已预留内存");
             }
             auto transferred = std::make_shared<InputReservation>(runtime, executionLease);
             while (transferred->size < bytes) {
@@ -469,9 +429,6 @@ struct ChildCallState
                 }
             }
             size -= bytes;
-            if (memory) {
-                transferred->memory = memory.Split(capacity);
-            }
             return transferred;
         }
         // Extend/Take 仅由当前执行栈串行调用；出站回调只延续转交后的租约，不修改预留。
@@ -481,7 +438,7 @@ struct ChildCallState
         std::weak_ptr<ChildCallState> owner;
         std::size_t size = 0;  ///< 本集合已取得且仍持有的输入预留总容量，单位字节。
         std::vector<std::shared_ptr<RuntimeAdmissionLease>> sharedLeases;
-        memory::MemoryLease memory;
+
         std::vector<std::size_t> leaseSizes;
         std::size_t transferredLeases = 0;
     };
@@ -600,16 +557,11 @@ struct ChildCallSession::Impl
             throw std::invalid_argument("Call 集合数量或窗口超出会话限制");
         }
         std::size_t inputSize = 0;
-        std::size_t inputCapacity = 0;
         for (const auto& invocation : invocations) {
             if (invocation.inputData.size() > owner->options->configuration->maxCallInputBytes - inputSize) {
                 throw std::invalid_argument("Call 集合持有的输入超过单次调用限制");
             }
             inputSize += invocation.inputData.size();
-            if (invocation.inputData.capacity() >= std::numeric_limits<std::size_t>::max() - inputCapacity) {
-                throw std::invalid_argument("Call 输入 capacity 总和溢出");
-            }
-            inputCapacity += invocation.inputData.capacity() + 1;
         }
         const bool alreadyReserved = static_cast<bool>(preparedReservation);
         ChildCallState::InputBatch inputs{
@@ -617,12 +569,7 @@ struct ChildCallSession::Impl
                             : std::make_shared<ChildCallState::InputReservation>(owner, executionLease),
             std::move(invocations)
         };
-        auto inputMemory = !alreadyReserved && owner->options->configuration->memoryBudget
-                               ? owner->options->configuration->memoryBudget->TryAcquire(inputCapacity)
-                               : std::optional<memory::MemoryLease>{};
-        if (!alreadyReserved &&
-            ((owner->options->configuration->memoryBudget && !inputMemory) ||
-             !inputs.reservation->Extend(inputSize, inputMemory ? std::move(*inputMemory) : memory::MemoryLease{}))) {
+        if (!alreadyReserved && !inputs.reservation->Extend(inputSize)) {
             if (StopRequested()) {
                 Terminate();
             }
@@ -635,9 +582,7 @@ struct ChildCallSession::Impl
             return rejected;
         }
         auto& calls = inputs.invocations;
-        CallBatch batch(
-            calls.size(), owner->options->maxBatchResultSize, retention, owner->options->configuration->memoryBudget
-        );
+        CallBatch batch(calls.size(), owner->options->maxBatchResultSize, retention);
         const auto completionState = batch.CompletionState();
         bool stopPending = false;
         try {
@@ -683,7 +628,6 @@ struct ChildCallSession::Impl
                         child.request.deadline = callDeadline;
                         TaskPayloadReceiverFactory receive =
                             [completionState, index, receiveCapacity, files = owner->options->files,
-                             memoryBudget = owner->options->configuration->memoryBudget,
                              residence = retention == CallBatch::Retention::kConsumedSummary
                                              ? payload::PayloadResidence::kHot
                                              : payload::PayloadResidence::kCold](
@@ -701,21 +645,16 @@ struct ChildCallSession::Impl
                                 );
                                 return storage::FileFailure{storage::FileCode::kCapacity, "结果槽容量不足"};
                             }
-                            return payload::PayloadReceiver::Begin(
-                                bytes, receiveCapacity, *files, memoryBudget, residence
-                            );
+                            return payload::PayloadReceiver::Begin(bytes, receiveCapacity, *files, residence);
                         };
-                        auto inputReservation =
-                            inputs.reservation->Take(invocation.inputData.size(), invocation.inputData.capacity() + 1);
-                        auto transferredMemory = std::move(inputReservation->memory);
+                        auto inputReservation = inputs.reservation->Take(invocation.inputData.size());
                         auto completeChild = [completionState, index,
                                               inputReservation = std::move(inputReservation)](TaskOutcome result) {
                             completionState->CompleteDelivered(index, std::move(result));
                         };
                         auto cancel = owner->options->invokeTask(
-                            std::move(child),
-                            payload::Payload(std::move(invocation.inputData), std::move(transferredMemory)),
-                            std::move(receive), std::move(completeChild)
+                            std::move(child), payload::Payload(std::move(invocation.inputData)), std::move(receive),
+                            std::move(completeChild)
                         );
                         batch.RegisterCancellation(index, std::move(cancel));
                     } catch (const std::exception& error) {
@@ -780,7 +719,7 @@ struct ChildCallSession::Impl
                     }
                 }
             }
-            return batch.Finish(retainedResults);
+            return batch.Finish();
         } catch (const ExecutionInterrupted& terminal) {
             TerminateCall(batch, terminal.code, terminal.executionMayContinue);
         } catch (...) {
@@ -812,15 +751,7 @@ struct ChildCallSession::Impl
                 if (StopRequested()) {
                     Terminate();
                 }
-                auto preparedMemory = owner->options->configuration->memoryBudget
-                                          ? owner->options->configuration->memoryBudget->TryAcquire(
-                                                owner->options->configuration->maxCallInputBytes - reservation->size + 1
-                                            )
-                                          : std::optional<memory::MemoryLease>{};
                 auto prepared = [&]() -> CallResult<WorkflowCall> {
-                    if (owner->options->configuration->memoryBudget && !preparedMemory) {
-                        return CallFailure{ExecutionCode::kUnavailable, "准备子输入前进程预算不足", {}};
-                    }
                     try {
                         return prepare(next);
                     } catch (const std::exception& error) {
@@ -832,10 +763,7 @@ struct ChildCallSession::Impl
                 if (auto* input = std::get_if<WorkflowCall>(&prepared)) {
                     const auto bytes = input->inputData.size();
                     if (bytes > owner->options->configuration->maxCallInputBytes - reservation->size ||
-                        (preparedMemory && !preparedMemory->Resize(input->inputData.capacity() + 1)) ||
-                        !reservation->Extend(
-                            bytes, preparedMemory ? std::move(*preparedMemory) : memory::MemoryLease{}
-                        )) {
+                        !reservation->Extend(bytes)) {
                         prepared = CallFailure{ExecutionCode::kUnavailable, "惰性Call当前窗口输入容量已满", {}};
                     }
                 }
@@ -909,7 +837,7 @@ struct ChildCallSession::Impl
     const PluginExecutionTask& request;
     PluginExecutionBudget budget;
     ChildCallHooks hooks;
-    std::vector<memory::MemoryLease> retainedResults;
+
     bool childExecutionMayContinue = false;
     bool stopQueryFailed = false;
     bool terminating = false;

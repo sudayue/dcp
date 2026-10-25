@@ -83,7 +83,7 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
                 RootInvocationFailureCode::kCancelled, "根调用已断连或正在停止，未接纳计算", {}
             };
         }
-        auto started = StartJob(std::move(prepared), std::move(request.inputMemory));
+        auto started = StartJob(std::move(prepared));
         jobId = std::move(started.jobId);
         resultToken = std::move(started.resultToken);
         // StartJob 已接管正文，或已销毁拒绝接纳的正文；通知不延后到等待完成。
@@ -169,7 +169,7 @@ std::optional<JobRecord> JobService::CancelJob(
     return record;
 }
 
-JobStartResult JobService::StartJob(PreparedRootCall prepared, memory::MemoryLease inputMemory)
+JobStartResult JobService::StartJob(PreparedRootCall prepared)
 {
     const auto deadline = prepared.deadline;
     if (prepared.inputData.size() > m_options.maxPayloadSize || deadline <= JobTimePoint::clock::now()) {
@@ -181,21 +181,10 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared, memory::MemoryLea
             return {JobStartCode::kUnavailable, "Job 服务尚未启动或正在停止", {}};
         }
     }
-    if (m_options.memoryBudget && inputMemory &&
-        (!m_options.memoryBudget->Owns(inputMemory) || inputMemory.Size() < prepared.inputData.capacity() + 1)) {
-        return {JobStartCode::kInvalidArgument, "根输入租约必须属于当前进程预算并覆盖正文容量", {}};
-    }
-    if (m_options.memoryBudget && !inputMemory) {
-        auto acquired = m_options.memoryBudget->TryAcquire(prepared.inputData.capacity() + 1);
-        if (!acquired) {
-            return {JobStartCode::kUnavailable, "进程受管内存不足，根任务未接纳", {}};
-        }
-        inputMemory = std::move(*acquired);
-    }
     const auto inputSize = prepared.inputData.size();
     std::shared_ptr<payload::Payload> pendingInput;
     try {
-        pendingInput = std::make_shared<payload::Payload>(std::move(prepared.inputData), std::move(inputMemory));
+        pendingInput = std::make_shared<payload::Payload>(std::move(prepared.inputData));
     } catch (...) {
         return {JobStartCode::kInternalError, "无法建立根输入所有权", {}};
     }

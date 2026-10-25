@@ -1,4 +1,4 @@
-# 仅用于隔离验收：容器自己的 systemd 为 PID 1，不共享宿主服务目录或 cgroup 命名空间。
+# 仅用于隔离验收：容器自己的 systemd 为 PID 1，不共享宿主服务目录或进程命名空间。
 ARG BASE_IMAGE=ubuntu:26.04
 FROM ${BASE_IMAGE}
 ENV container=docker

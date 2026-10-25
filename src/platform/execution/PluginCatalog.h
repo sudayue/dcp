@@ -21,7 +21,6 @@
 #include "contracts/PluginRegistration.h"
 
 namespace dcp {
-
 enum class RegisterStatus
 {
     kRegistered,
@@ -46,7 +45,7 @@ struct RegisterResult
 
     RegisterStatus status = RegisterStatus::kInvalid;
     std::string message;
-    /// 登记结果只携带准确身份；完整广告由目录或拥有预算的快照提供。
+    /// 登记结果只携带准确身份；完整广告由目录或共享快照提供。
     node_execution::PluginRegistrationToken instance;
     /// 本次首次撤销的旧实例；旧身份已由 Remove/Expire/Clear 撤销时不重复通知。
     std::optional<node_execution::PluginRemoved> replaced;
@@ -83,13 +82,6 @@ public:
     );
     bool Touch(const node_execution::PluginRegistrationToken& expected, node_execution::TimePoint now);
     bool CancelRegistration(const node_execution::PluginRegistrationToken& expected);
-    /** @brief 外围预算账本仅查询当前待提交身份，不取得完整广告。 */
-    bool HasPendingRegistration(const std::string& sessionId) const;
-    bool ContainsRegistration(const node_execution::PluginRegistrationToken& token, node_execution::TimePoint now)
-        const;
-    void ExpirePending(node_execution::TimePoint now);
-    std::string PendingSession(const node_execution::PluginRegistrationAttempt& attempt, node_execution::TimePoint now)
-        const;
     std::optional<node_execution::PluginRemoved> Remove(
         const node_execution::PluginRegistrationToken& expected, node_execution::PluginRemovalReason reason
     );
@@ -106,9 +98,6 @@ public:
     std::optional<node_execution::PluginInstance> Find(std::string_view instanceId, node_execution::TimePoint now)
         const;
 
-    /** @brief 当前在线广告快照的值内存估算；溢出返回 size_t 最大值。 */
-    std::size_t AdvertisementSnapshotBytes(node_execution::TimePoint now) const;
-
     std::vector<node_execution::PluginRemoved> Expire(node_execution::TimePoint now);
     node_execution::PluginProjection Capture(node_execution::TimePoint now) const;
     /** @brief 只复制当前在线广告，不复制活动计数/期限或生成第二份中间投影。 */
@@ -119,6 +108,7 @@ public:
     std::size_t Count(node_execution::TimePoint now) const;
 
 private:
+    void ExpirePending(node_execution::TimePoint now);
     struct InstanceRecord
     {
         node_execution::PluginInstance instance;
@@ -154,7 +144,6 @@ private:
     std::unordered_map<std::string, RetiredInvocations> m_retiredInstances;
     std::map<std::pair<std::string, std::string>, PluginRouteBucket> m_pluginsByRelease;
 };
-
 }  // namespace dcp
 
 #endif  // DCP_PLATFORM_EXECUTION_PLUGIN_CATALOG_H

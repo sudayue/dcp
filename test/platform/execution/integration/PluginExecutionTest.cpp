@@ -152,8 +152,7 @@ protected:
         const auto port = test::AllocateAvailablePort();
         ASSERT_GT(port, 0);
         plugin::PluginProcessOptions process;
-        process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        process.managedMemoryBytes = 1536ULL * 1024 * 1024;
+
         process.endpoint = "127.0.0.1:" + std::to_string(port);
         process.platformEndpoint = m_platformEndpoint;
         process.instanceName = "echo-node";
@@ -469,6 +468,5 @@ TEST_F(PluginExecutionTest, ExpiredBeforeDispatchDoesNotReachAlgorithm)
     EXPECT_FALSE(outcome.ExecutionMayContinue());
     EXPECT_EQ(m_observer->calls.load(), 0);
 }
-
 }  // namespace
 }  // namespace dcp

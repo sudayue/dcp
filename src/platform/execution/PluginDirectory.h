@@ -22,7 +22,6 @@
 
 #include "PluginCatalog.h"
 #include "contracts/PluginRegistration.h"
-#include "infra/memory/MemoryBudget.h"
 
 namespace dcp {
 class PluginDirectory;
@@ -44,12 +43,9 @@ public:
 
 private:
     friend class PluginDirectory;
-    PluginReservation(
-        PluginDirectory& directory, node_execution::PluginTarget target, std::shared_ptr<memory::MemoryLease> memory
-    ) noexcept;
+    PluginReservation(PluginDirectory& directory, node_execution::PluginTarget target) noexcept;
     void Release() noexcept;
     PluginDirectory* m_directory;
-    std::shared_ptr<memory::MemoryLease> m_memory;
     node_execution::PluginTarget m_target;
 };
 
@@ -60,7 +56,6 @@ struct PluginDirectoryOptions
     std::function<node_execution::TimePoint()> clockNow;
     /// 本节点输入上限，单位字节。
     std::size_t maxInputSize = std::numeric_limits<std::size_t>::max();
-    std::shared_ptr<memory::MemoryBudget> memoryBudget{};
 };
 
 /**
@@ -71,7 +66,7 @@ class PluginDirectory
 public:
     explicit PluginDirectory(PluginDirectoryOptions options = {});
 
-    /** @brief 申请有期限的登记票据；相同尝试复用票据和内存预算。 */
+    /** @brief 申请有期限的登记票据；相同尝试复用票据。 */
     node_execution::BeginRegistrationResult BeginRegistration(node_execution::PluginRegistrationAttempt attempt);
     /** @brief 持有效票据提交完整声明；返回值和移除通知只携带准确会话身份。 */
     RegisterResult RegisterPlugin(std::string_view sessionId, PluginInstanceAdvertisement command);
@@ -98,7 +93,7 @@ public:
     std::vector<node_execution::PluginRemoved> Expire();
     std::vector<node_execution::PluginRemoved> Expire(node_execution::TimePoint now);
     node_execution::PluginProjection Capture() const;
-    /** @brief 复制前预留进程预算，返回拥有正文及预留的不可变共享快照。 */
+    /** @brief 返回拥有完整广告的不可变共享快照。 */
     std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> CaptureAdvertisements() const;
     std::vector<node_execution::PluginRemoved> Clear(node_execution::PluginRemovalReason reason);
 
@@ -108,14 +103,10 @@ private:
     friend class PluginReservation;
     void Release(const node_execution::PluginTarget& target) noexcept;
     node_execution::TimePoint Now() const;
-    void ReleasePendingMemory();
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;
-    std::map<std::string, std::shared_ptr<memory::MemoryLease>> m_registrationMemory;
-    std::map<std::string, memory::MemoryLease> m_pendingRegistrationMemory;
     PluginCatalog m_catalog;
 };
-
 }  // namespace dcp
 
 #endif  // DCP_PLATFORM_EXECUTION_PLUGIN_DIRECTORY_H

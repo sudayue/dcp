@@ -14,7 +14,6 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
-#include "infra/memory/MemoryBudget.h"
 #include "job/JobExecutor.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "support/NativeTaskTestSupport.h"
@@ -161,30 +160,25 @@ TEST(JobExecutorTest, DeferredTasksRetainBoundedInputAndCloseCancelsThem)
     EXPECT_FALSE(executor.TrySubmit({Succeed(), IgnoreResult(), [] {}, 0}));
 }
 
-TEST(JobExecutorTest, ColdQueueSpillsSmallInputsAndPrefetchDoesNotBorrowProtectedMemory)
+TEST(JobExecutorTest, ColdQueueSpillsSmallInputs)
 {
     const auto directory = std::filesystem::temp_directory_path() / ("dcp-job-heat-" + GenerateUuidV4());
     storage::FileStoreOptions files;
     files.directory = directory;
     files.minFreeSize = 0;
     auto store = std::make_shared<storage::FileStore>(files);
-    auto budget = std::make_shared<memory::MemoryBudget>(4096, 2048);
+
     JobExecutorOptions options;
-    options.memoryBudget = budget;
+
     options.payloadStore = store;
     options.prefetchCount = 0;
     JobExecutor executor(options);
     ASSERT_TRUE(executor.Start());
-    auto lease = budget->TryAcquire(128);
-    if (!lease.has_value()) {
-        FAIL() << "测试正文预留失败";
-    }
-    auto input = std::make_shared<payload::Payload>(std::string(100, 'q'), std::move(lease.value()));
+    auto input = std::make_shared<payload::Payload>(std::string(100, 'q'));
     std::promise<void> attempted;
     ASSERT_TRUE(executor.TrySubmit(
         {[&](TaskDone) {
              EXPECT_FALSE(input->IsMemory());
-             EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
              attempted.set_value();
              return false;
          },
@@ -192,7 +186,7 @@ TEST(JobExecutorTest, ColdQueueSpillsSmallInputsAndPrefetchDoesNotBorrowProtecte
     ));
     ASSERT_EQ(attempted.get_future().wait_for(2s), std::future_status::ready);
     executor.Stop();
-    ASSERT_FALSE(input->MakeHot(budget));
+    ASSERT_FALSE(input->MakeHot());
     EXPECT_EQ(input->MemoryBytes(), std::string(100, 'q'));
     input.reset();
     store.reset();
@@ -210,9 +204,9 @@ TEST(JobExecutorTest, PrefetchAllocationFailureKeepsColdBodyAndContinuesDispatch
     auto input = std::make_shared<payload::Payload>(std::string(kInputSize, 'p'));
     ASSERT_FALSE(input->Spill(*store));
     ASSERT_FALSE(input->IsMemory());
-    auto budget = std::make_shared<memory::MemoryBudget>(kInputSize * 2);
+
     JobExecutorOptions options;
-    options.memoryBudget = budget;
+
     options.payloadStore = store;
     options.prefetchCount = 1;
     JobExecutor executor(options);
@@ -225,7 +219,6 @@ TEST(JobExecutorTest, PrefetchAllocationFailureKeepsColdBodyAndContinuesDispatch
              EXPECT_TRUE(allocation_failure::triggered.load());
              EXPECT_FALSE(input->IsMemory());
              EXPECT_EQ(input->ByteSize(), kInputSize);
-             EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
              char byte = 0;
              std::size_t read = 0;
              std::string error;

@@ -170,8 +170,7 @@ TEST(PluginServiceTest, ExpiryLoopRemovesAndNotifies)
 
 TEST(PluginServiceTest, ConcurrentCommitAndCloseCannotLeaveAnActiveOrPendingRegistration)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(256 * 1024);
-    PluginDirectory directory({std::chrono::seconds(15), {}, 1024, budget});
+    PluginDirectory directory({std::chrono::seconds(15), {}, 1024});
     std::atomic<int> removals{0};
     PluginServiceOptions options;
     options.removedCallback = [&](const auto&) { ++removals; };
@@ -196,7 +195,6 @@ TEST(PluginServiceTest, ConcurrentCommitAndCloseCannotLeaveAnActiveOrPendingRegi
         const bool committed = commit.get();
         EXPECT_TRUE(close.get());
         EXPECT_EQ(directory.Count(), 0U);
-        EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
         EXPECT_EQ(removals.load() - before, committed ? 1 : 0);
         EXPECT_FALSE(service.RegisterPlugin(opened.sessionId, command).IsSuccess());
     }

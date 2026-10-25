@@ -141,45 +141,6 @@ while True:
 '''
 
 
-class SimulatedGroup:
-    """只替代内核资源控制；真实进程监督合同仍由原事件循环执行。"""
-
-    def __init__(self, path):
-        self.path = path
-
-    def command(self, command):
-        return [*command, "--group-record=" + str(self.path)]
-
-    def populated(self):
-        if not self.path.exists():
-            return False
-        pid = int(self.path.read_text())
-        try:
-            return Path("/proc", str(pid), "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-        except FileNotFoundError:
-            return False
-
-    def kill(self):
-        if self.populated():
-            os.kill(int(self.path.read_text()), 9)
-
-    def snapshot(self):
-        return {"memory_max_bytes": 128 * 1024 * 1024, "memory_events": {"oom_kill": 0}}
-
-    def remove(self):
-        self.path.unlink(missing_ok=True)
-
-
-class SimulatedResources:
-    def __init__(self, prefix):
-        self.prefix = prefix
-        self.sequence = 0
-
-    def create(self, name, description):
-        self.sequence += 1
-        return SimulatedGroup(self.prefix / (name + ".group-" + str(self.sequence)))
-
-
 class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self._temporary = tempfile.TemporaryDirectory(prefix="dcp-watchdog-test-")
@@ -196,7 +157,7 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
 
     def make_supervisor(self):
         supervisor = watchdog.Watchdog(self.prefix, lambda _: {"enabled_instances": list(self.enabled)}, self.target,
-                                       resources=SimulatedResources(self.prefix))
+                                       resources=watchdog.ProcessGroups())
         supervisor._phase_timeout = 0.6
         supervisor._initial_timeout = 1.5
         supervisor._shutdown_timeout = 0.5
@@ -211,9 +172,7 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         path = prefix / "run" / ("platform.pid" if kind == "platform" else "plugin-" + name + ".pid")
         return ProcessTarget(program=Path(sys.executable).resolve(), command=command, record_path=path,
                                       config_path=self.program, description={"instance_name": name, "role": self.role, "rpc_endpoint": "node",
-                                      "endpoint": name, "projection_path": str(prefix / "runtime.db"),
-                                      "memory_max_bytes": 128 * 1024 * 1024,
-                                      "managed_memory_bytes": 64 * 1024 * 1024})
+                                      "endpoint": name, "projection_path": str(prefix / "runtime.db")})
 
     async def asyncTearDown(self):
         self.supervisor.shutdown()
@@ -762,11 +721,11 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
             unrelated.terminate()
             unrelated.wait(timeout=2)
 
-    async def test_cancelled_spawn_reaps_child_before_it_enters_resource_group(self):
+    async def test_cancelled_spawn_takes_process_group_ownership_and_reaps_child(self):
         entered, release = asyncio.Event(), asyncio.Event()
         processes = []
         create = asyncio.create_subprocess_exec
-        group = SimulatedGroup(self.prefix / "not-entered.group")
+        group = watchdog.ProcessGroups().create("cancelled-spawn")
         async def delayed(*arguments, **options):
             process = await create(*arguments, **options)
             processes.append(process)

@@ -23,11 +23,10 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "test/support"))
-from cgroup_process import ProcessBoundaries, run_bounded
+from process_group import ProcessBoundaries, run_bounded
 from acoustic_field import assert_same_field, decode_field
 sys.path.insert(0, str(ROOT / "examples/FastAcoustic"))
 from AcousticResult import decode_result, summarize
-kTestLimits = {"memory_max_bytes": 4 * 1024 * 1024 * 1024, "managed_memory_bytes": 3 * 1024 * 1024 * 1024}
 OPERATION = "calculate"
 CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -55,9 +54,8 @@ def ports(count):
 
 def checked(arguments, directory, timeout=20):
     execute = run_bounded if "--verify" in arguments else subprocess.run
-    resource_options = {"limits": kTestLimits} if execute == run_bounded else {}
     result = execute(list(map(str, arguments)), cwd=directory, capture_output=True,
-                            text=True, timeout=timeout, check=False, **resource_options)
+                            text=True, timeout=timeout, check=False)
     assert result.returncode == 0, (arguments, result.stdout, result.stderr)
     return result.stdout
 
@@ -86,11 +84,12 @@ def check_configuration(plugin, directory, config):
     assert description["plugin_id"] == "dcp.acoustic" and description["shutdown_timeout"] == 5000
     assert description["endpoint"] == config["endpoint"]
     assert "listen_endpoint" not in description and "advertise_endpoint" not in description
-    assert description["max_running"] == configured_running
     assert description["max_result_size"] == 256 * 1024 * 1024
+    assert description["max_running"] == configured_running
     assert description["log_file"] == f"logs/plugins/acoustic/{config['instance_name']}.log"
     for concurrency in (1, 2, 8, 16):
-        path.write_text(json.dumps({**config, "max_running": concurrency, "memory_max_bytes": 8 * 1024**3, "managed_memory_bytes": 6 * 1024**3}), encoding="utf-8")
+        capacity = {**config, "max_running": concurrency}
+        path.write_text(json.dumps(capacity), encoding="utf-8")
         actual = json.loads(checked([plugin, f"--config={path}", "--describe_config"], directory))
         assert actual["max_running"] == concurrency
     old_config = {key: value for key, value in config.items() if key != "endpoint"}
@@ -136,22 +135,22 @@ def check_configuration(plugin, directory, config):
         result = subprocess.run([str(plugin), f"--config={path}", "--describe_config"], cwd=directory,
                                 capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and not result.stdout, (override, result)
-    path.write_text(json.dumps({**kTestLimits, "solver_threads": 0}), encoding="utf-8")
+    path.write_text(json.dumps({"solver_threads": 0}), encoding="utf-8")
     rejected = run_bounded([str(plugin), f"--config={path}", "--verify"], cwd=directory,
-                           capture_output=True, text=True, timeout=20, check=False, limits=kTestLimits)
+                           capture_output=True, text=True, timeout=20, check=False)
     assert rejected.returncode == 0 and json.loads(rejected.stdout)["valid"], rejected
-    path.write_text(json.dumps(kTestLimits), encoding="utf-8")
+    path.write_text(json.dumps({}), encoding="utf-8")
     checked([plugin, f"--config={path}", "--verify"], directory)
     database = directory / "data/db/plugin.db"
     saved = database.with_suffix(".saved")
     database.rename(saved)
     try:
         result = run_bounded([str(plugin), f"--config={path}", "--verify"], cwd=directory,
-                             capture_output=True, text=True, timeout=20, check=False, limits=kTestLimits)
+                             capture_output=True, text=True, timeout=20, check=False)
         assert result.returncode != 0 and not result.stdout and not database.exists(), result
     finally:
         saved.rename(database)
-    path.write_text(json.dumps({**kTestLimits, "plugin_db": "missing.db"}), encoding="utf-8")
+    path.write_text(json.dumps({"plugin_db": "missing.db"}), encoding="utf-8")
     checked([plugin, f"--config={path}", "--verify"], directory)
 
 
@@ -184,7 +183,7 @@ def run(args):
         checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register", "--database", database,
                  "--descriptor", metadata], root)
         verify_config = root / "verify.yaml"
-        verify_config.write_text(json.dumps(dict(kTestLimits)), encoding="utf-8")
+        verify_config.write_text(json.dumps({}), encoding="utf-8")
         verified = json.loads(checked([plugin, "--verify", f"--config={verify_config}"], root))
         assert verified["valid"] and "package_digest" not in verified
 
@@ -203,10 +202,7 @@ def run(args):
             raise AssertionError("已准备断面真实链等待超时")
 
         def start(name, executable, config):
-            if executable == platform:
-                config["platform"]["resources"] = dict(kTestLimits)
-            else:
-                config.update(kTestLimits)
+
             work = root / name
             work.mkdir()
             path = work / "config.json"
@@ -224,7 +220,7 @@ def run(args):
                 plugin_log_files[work] = work / description["log_file"]
             log = (work / "process.log").open("w+")
             logs.append(log)
-            process = subprocess.Popen(boundaries.command([str(executable), f"--config={path}"], kTestLimits),
+            process = boundaries.start([str(executable), f"--config={path}"],
                                        cwd=work, stdout=log, stderr=log)
             processes.append(process)
 
@@ -233,7 +229,7 @@ def run(args):
                 "control_endpoint": control_endpoint}}
 
         def plugin_config(endpoint, node, name):
-            config = {**kTestLimits, "max_running": 9, "endpoint": endpoint,
+            config = {"max_running": 9, "endpoint": endpoint,
                 "platform_endpoint": node, "instance_name": "same-name" if args.topology == "multi_node" else name}
             return config
 
@@ -364,13 +360,11 @@ def run(args):
                 while True:
                     status, _, metrics_body = request(base, "/api/dcp/v4/metrics")
                     assert status == 200, (status, metrics_body)
-                    managed = json.loads(metrics_body)["managed_memory"]
-                    assert managed["limit_bytes"] == kTestLimits["managed_memory_bytes"]
-                    assert managed["used_bytes"] <= managed["peak_bytes"] <= managed["limit_bytes"]
-                    groups = [group.snapshot() for group in boundaries.groups]
-                    assert all(group["effective_memory_max_bytes"] == kTestLimits["memory_max_bytes"]
-                               and group["memory_events"]["oom_kill"] == 0 for group in groups), groups
-                    memory_samples.append({"managed": managed, "cgroups": groups})
+                    metrics = json.loads(metrics_body)
+                    assert "tasks" in metrics and "delivery" in metrics
+                    groups = [group.snapshot() for group, _ in boundaries.groups]
+                    assert all(group["populated"] and group["memory_current_bytes"] > 0 for group in groups), groups
+                    memory_samples.append({"metrics": metrics, "process_groups": groups})
                     if all(future.done() for future in pending):
                         break
                     time.sleep(.01)
@@ -473,7 +467,7 @@ def run(args):
 
             long_input = copy.deepcopy(physical)
             long_input["Angles"]["NumRays"] = 1000000
-            # 原核不再轮询且恢复八线程；增加声源数，使自然求解超过测试宿主的 3 秒期限。
+            # 原核不再轮询且使用九线程池；增加声源数，使自然求解超过测试宿主的 3 秒期限。
             long_input["SrcDepth"] = {"Start": 30.0, "End": 70.0, "NSz": 8}
             long_body = json.dumps(long_input).encode()
             # 断连结束 HTTP 等待；已经进入原核的计算仍须自然退出。
@@ -521,9 +515,10 @@ def run(args):
             print(json.dumps({"topology": args.topology, "instances": len(nodes), "NRz": baseline_field["NRz"],
                               "NRr": baseline_field["NRr"], "result_bytes": len(baseline_bytes),
                               "check_timing": args.check_timing,
+                              "full_modes": full_modes, "full_large_bytes": full_large_bytes,
                               "natural_completion_timings": natural_completion_timings,
                               "concurrent_memory_samples": memory_samples,
-                              "consumer_timings": consumed, "full_modes": full_modes, "full_large_bytes": full_large_bytes, "status": "通过"}, ensure_ascii=False))
+                              "consumer_timings": consumed, "status": "通过"}, ensure_ascii=False))
         except Exception:
             for log in logs:
                 log.flush()

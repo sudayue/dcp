@@ -42,7 +42,6 @@
 
 namespace dcp {
 namespace {
-
 bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds timeout = std::chrono::seconds(5))
 {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -230,8 +229,7 @@ protected:
     PlatformOptions Options(const std::string& endpoint = "", const std::string& controlEndpoint = "") const
     {
         PlatformOptions options;
-        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         options.role = PlatformRole::kExecution;
         options.controlEndpoint = controlEndpoint.empty()
                                       ? "127.0.0.1:" + std::to_string(m_masterServer.listen_address().port)
@@ -344,8 +342,7 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     ASSERT_TRUE(app.Start());
     auto barrier = std::make_shared<ExecutionBarrier>();
     plugin::PluginProcessOptions process;
-    process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-    process.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
     process.endpoint = FreeWorkerEndpoint();
     process.platformEndpoint = options.rpcEndpoint;
     process.instanceName = "满载测试插件";
@@ -579,8 +576,7 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
     auto barrier = std::make_shared<ExecutionBarrier>();
     barrier->Release();
     plugin::PluginProcessOptions process;
-    process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-    process.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
     process.endpoint = FreeWorkerEndpoint();
     process.platformEndpoint = options.rpcEndpoint;
     process.instanceName = "替换测试插件";
@@ -626,6 +622,5 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
     ASSERT_TRUE(app.Stop());
     EXPECT_EQ(app.PluginChannelCount(), 0U);
 }
-
 }  // namespace
 }  // namespace dcp

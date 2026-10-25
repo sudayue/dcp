@@ -16,13 +16,9 @@
 #include "infra/net/Endpoint.h"
 
 namespace dcp::plugin {
-
 PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
 {
     PluginProcessOptions options;
-    options.memoryMaxBytes = reader.GetBytes("memory_max_mib", "memory_max_bytes", options.memoryMaxBytes);
-    options.managedMemoryBytes =
-        reader.GetBytes("managed_memory_mib", "managed_memory_bytes", options.managedMemoryBytes);
     options.logging = log::LoadLogConfig(reader);
     options.endpoint = reader.Get<std::string>("endpoint");
     reader.Fill("platform_endpoint", options.platformEndpoint);
@@ -62,9 +58,6 @@ void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view compon
 
 void ValidatePluginProcessOptions(const PluginProcessOptions& options)
 {
-    if (options.managedMemoryBytes == 0 || options.memoryMaxBytes <= options.managedMemoryBytes) {
-        throw std::invalid_argument("插件须满足 0 < managed_memory_mib < memory_max_mib（兼容旧 *_bytes）");
-    }
     net::RequireFixed("plugin.endpoint", options.endpoint);
     if (!options.platformEndpoint.empty()) {
         net::RequireFixed("plugin.platform_endpoint", options.platformEndpoint);
@@ -120,5 +113,4 @@ void ValidatePluginProcessOptions(const PluginProcessOptions& options)
         }
     }
 }
-
 }  // namespace dcp::plugin

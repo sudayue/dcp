@@ -359,7 +359,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
 
     void PrepareInputs()
     {
-        if (!options.payloadStore || !options.memoryBudget) {
+        if (!options.payloadStore) {
             return;
         }
         std::vector<std::shared_ptr<payload::Payload>> next;
@@ -381,7 +381,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         for (std::size_t index = 0; index < std::min(options.prefetchCount, next.size()); ++index) {
             if (next[index]) {
                 // 预取失败仍可直接从文件发送，不能阻塞任务前进。
-                (void)next[index]->MakeHot(options.memoryBudget);
+                (void)next[index]->MakeHot();
             }
         }
     }

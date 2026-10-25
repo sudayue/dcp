@@ -185,18 +185,15 @@ GatewayHttpResponse RootInvocationError(const RootInvocationFailure& failure)
     };
     return InvocationError(*failure.job, status, std::move(error));
 }
-
 }  // namespace
 
 HttpGateway::HttpGateway(
-    NodeService& nodes, JobService& jobs, HttpGatewayQueries queries, std::chrono::milliseconds timeout,
-    std::shared_ptr<memory::MemoryBudget> memoryBudget
+    NodeService& nodes, JobService& jobs, HttpGatewayQueries queries, std::chrono::milliseconds timeout
 )
     : m_nodeService(nodes)
     , m_jobService(jobs)
     , m_queries(std::move(queries))
     , m_timeout(timeout)
-    , m_memoryBudget(std::move(memoryBudget))
 {
     if (timeout.count() <= 0) {
         throw std::invalid_argument("HTTP 调用期限必须为正数");
@@ -233,7 +230,6 @@ GatewayHttpResponse HttpGateway::GetMetrics()
     const auto tasks = m_queries.tasks ? m_queries.tasks() : TaskCoordinatorSnapshot{};
     const auto payload = m_queries.payload ? m_queries.payload() : PlatformPayloadStatistics{};
     const auto delivery = m_queries.delivery ? m_queries.delivery() : NodeTaskDeliverySnapshot{};
-    const auto memory = m_queries.memory ? m_queries.memory() : memory::MemorySnapshot{};
 
     Json taskMetrics{
         {"root_trees", tasks.rootTrees},
@@ -265,12 +261,6 @@ GatewayHttpResponse HttpGateway::GetMetrics()
     };
     Json resultDeliveryMetrics{{"buffered_size", results.size}, {"entries", results.entries}};
     const Json message{
-        {"managed_memory",
-         {{"limit_bytes", memory.limit},
-          {"used_bytes", memory.usedBytes},
-          {"peak_bytes", memory.peakBytes},
-          {"protected_bytes", memory.protectedBytes},
-          {"rejected_requests", memory.rejectedRequests}}},
         {"tasks", std::move(taskMetrics)},
         {"delivery", std::move(deliveryMetrics)},
         {"payload", std::move(payloadMetrics)},
@@ -285,7 +275,6 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
         return Error(400, "invalid_argument", "提交缺少输入编码");
     }
     RootInvocationRequest invocation;
-    invocation.inputMemory = std::move(request.inputMemory);
     invocation.pluginId = request.route.pluginId;
     invocation.inputEncoding = *request.inputEncoding;
     invocation.inputData = std::move(request.body);
@@ -306,31 +295,11 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
 }
 GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
 {
-    // 每档位最多 64 个操作及有界身份文本。256 KiB 包络同时覆盖目录聚合/操作副本、
-    // JSON 节点和转义后的序列化字符串及增长暂态；是逻辑预算，不是分配器/RSS 硬上限。
     constexpr std::size_t kMaxProfiles = 256;
-    constexpr std::size_t kBytesPerProfile = 256 * 1024;
     constexpr std::size_t kMaxBodyBytes = 16 * 1024 * 1024;
-    auto maxProfiles = kMaxProfiles;
-    memory::MemoryLease memory;
-    if (m_memoryBudget) {
-        const auto snapshot = m_memoryBudget->Snapshot();
-        const auto available = std::min(
-            snapshot.limit - snapshot.usedBytes, snapshot.limit - snapshot.protectedBytes - snapshot.normalBytes
-        );
-        maxProfiles = std::min(kMaxProfiles, available / kBytesPerProfile);
-        if (maxProfiles == 0) {
-            return Error(503, "unavailable", "插件目录构造内存额度不足");
-        }
-        auto reserved = m_memoryBudget->TryAcquire(maxProfiles * kBytesPerProfile);
-        if (!reserved) {
-            return Error(503, "unavailable", "插件目录构造内存额度不足");
-        }
-        memory = std::move(*reserved);
-    }
     GatewayHttpResponse response;
     {
-        auto listed = m_nodeService.ListPluginPublications(maxProfiles, pluginId);
+        auto listed = m_nodeService.ListPluginPublications(kMaxProfiles, pluginId);
         const auto* publications = std::get_if<std::vector<AvailablePluginPublication>>(&listed);
         if (!publications) {
             return Error(503, "unavailable", "插件目录超过单次响应的容量档位上限");
@@ -387,12 +356,9 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
             response = Reply(200, {{"plugins", std::move(rows)}});
         }
     }
-    // 聚合快照和 JSON 树已销毁，只保留实际正文的预留到 socket 发送尾部。
-    if (response.body.size() > kMaxBodyBytes || (memory && !memory.Resize(response.body.capacity() + 1))) {
+    if (response.body.size() > kMaxBodyBytes) {
         return Error(503, "unavailable", "插件目录超过单次响应字节额度");
     }
-    response.bodyMemory = std::move(memory);
     return response;
 }
-
 }  // namespace dcp

@@ -27,7 +27,6 @@ namespace brpc {
 class Server;
 }
 namespace dcp {
-
 /** @brief application 内部的执行能力组合；先绑定控制端，随后才允许启动或注册 RPC 服务。
  * 所有方法由整代所有者串行调用。任务和端口的借用覆盖真实排空，停止失败时必须保留本对象。
  */
@@ -76,7 +75,6 @@ private:
     std::function<void()> m_projectionChanged;
     const std::string m_instanceId;
     const NodeSessionOptions m_sessionOptions;
-    const std::shared_ptr<memory::MemoryBudget> m_memoryBudget;
     const std::size_t m_maxInputSize;
     ExecutionControlChannels m_controlChannels;
     PluginDirectory m_plugins;
@@ -90,6 +88,5 @@ private:
     NodeExecutionRpc m_executionRpc;
     std::unique_ptr<PluginInvocationRpc> m_childRpc;
 };
-
 }  // namespace dcp
 #endif  // DCP_PLATFORM_APPLICATION_EXECUTION_RUNTIME_H

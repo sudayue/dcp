@@ -3,25 +3,14 @@ services:
   dcp-platform:
     image: dcp-platform:latest
     network_mode: host
-    cgroup: host
-    environment:
-      DCP_CGROUP_ROOT: ${DCP_PLATFORM_CGROUP_ROOT:?请指定平台独占的 cgroup v2 委派目录}
     volumes:
       - ${DCP_PLATFORM_CONFIG:?请指定从示例选段保存的 platform.yaml}:/opt/dcp/conf/platform.yaml:ro
       - dcp-state:/opt/dcp/data
       - dcp-logs:/opt/dcp/logs
-      - type: bind
-        source: ${DCP_PLATFORM_CGROUP_ROOT:?请指定平台独占的 cgroup v2 委派目录}
-        target: ${DCP_PLATFORM_CGROUP_ROOT:?请指定平台独占的 cgroup v2 委派目录}
-        bind:
-          create_host_path: false
     restart: unless-stopped
   acoustic:
     image: dcp-plugin-base:latest
     network_mode: host
-    cgroup: host
-    environment:
-      DCP_CGROUP_ROOT: ${DCP_ACOUSTIC_CGROUP_ROOT:?请指定声学独占的 cgroup v2 委派目录}
     command: ["dcp_plugin_acoustic", "/opt/dcp/conf/plugins/acoustic/instance.yaml"]
     volumes:
       - ./instances/acoustic.yaml:/opt/dcp/conf/plugins/acoustic/instance.yaml:ro
@@ -29,11 +18,6 @@ services:
       - ./db:/opt/dcp/data/db:ro
       - ./datasets:/opt/dcp/datasets:ro
       - dcp-logs:/opt/dcp/logs
-      - type: bind
-        source: ${DCP_ACOUSTIC_CGROUP_ROOT:?请指定声学独占的 cgroup v2 委派目录}
-        target: ${DCP_ACOUSTIC_CGROUP_ROOT:?请指定声学独占的 cgroup v2 委派目录}
-        bind:
-          create_host_path: false
     restart: unless-stopped
 volumes:
   dcp-state:

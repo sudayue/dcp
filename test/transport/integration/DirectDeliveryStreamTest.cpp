@@ -287,12 +287,11 @@ protected:
         m_sourceFiles = files("source");
         m_consumerFiles = files("consumer");
         // 每端普通正文额度为 1 MiB；关键传输保底覆盖文件发送缓冲，较大正文完整落盘。
-        m_sourceBudget = std::make_shared<memory::MemoryBudget>(4 * payload::kChunkBytes, 3 * payload::kChunkBytes);
-        m_consumerBudget = std::make_shared<memory::MemoryBudget>(4 * payload::kChunkBytes, 3 * payload::kChunkBytes);
+
         TaskStreamOptions sourceOptions{m_sourceFiles};
-        sourceOptions.memoryBudget = m_sourceBudget;
+
         TaskStreamOptions consumerOptions{m_consumerFiles};
-        consumerOptions.memoryBudget = m_consumerBudget;
+
         m_source = std::make_unique<TaskStream>(std::move(sourceOptions));
         m_consumer = std::make_unique<TaskStream>(std::move(consumerOptions));
         m_instance = GenerateUuidV4();
@@ -383,8 +382,7 @@ protected:
     std::filesystem::path m_directory;
     std::shared_ptr<storage::FileStore> m_sourceFiles;
     std::shared_ptr<storage::FileStore> m_consumerFiles;
-    std::shared_ptr<memory::MemoryBudget> m_sourceBudget;
-    std::shared_ptr<memory::MemoryBudget> m_consumerBudget;
+
     std::unique_ptr<TaskStream> m_source;
     std::unique_ptr<TaskStream> m_consumer;
     std::string m_instance;
@@ -675,19 +673,17 @@ TEST_F(DirectDeliveryStreamTest, DirectlyTransfersCompleteLargeInputAndResultExa
     auto outcome = result.get();
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
     auto& success = std::get<TaskSuccess>(outcome.value);
-    EXPECT_FALSE(success.result.IsMemory());
+    EXPECT_TRUE(success.result.IsMemory());
     auto received = std::move(success.result).TakeBytes(bytes.size());
     ASSERT_TRUE(std::holds_alternative<std::string>(received));
     EXPECT_EQ(std::get<std::string>(received), bytes);
     EXPECT_EQ(calls->load(), 1);
     EXPECT_EQ(completion.notifications->load(), 1);
-    EXPECT_GT(m_consumerBudget->Snapshot().rejectedRequests, 0U);
+
     EXPECT_TRUE(m_source->WaitDrained(2s));
     EXPECT_TRUE(m_consumer->WaitDrained(2s));
     EXPECT_EQ(m_sourceFiles->UsedSize(), 0U);
     EXPECT_EQ(m_consumerFiles->UsedSize(), 0U);
-    EXPECT_EQ(m_sourceBudget->Snapshot().usedBytes, 0U);
-    EXPECT_EQ(m_consumerBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(DirectDeliveryStreamTest, ReceiverRejectsUnspecifiedBoundEncodingBeforeExecution)
@@ -1502,7 +1498,7 @@ TEST_F(DirectDeliveryStreamTest, RelayForwardsBoundedInputAndReportsOnlyComplete
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
     auto outcome = result.get();
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    EXPECT_FALSE(std::get<TaskSuccess>(outcome.value).result.IsMemory());
+    EXPECT_TRUE(std::get<TaskSuccess>(outcome.value).result.IsMemory());
     auto received = std::move(std::get<TaskSuccess>(outcome.value).result).TakeBytes(bytes.size());
     ASSERT_TRUE(std::holds_alternative<std::string>(received));
     EXPECT_EQ(std::get<std::string>(received), bytes);
@@ -1519,8 +1515,7 @@ TEST_F(DirectDeliveryStreamTest, RelayForwardsBoundedInputAndReportsOnlyComplete
     EXPECT_TRUE(m_consumer->WaitDrained(2s));
     EXPECT_EQ(m_sourceFiles->UsedSize(), 0U);
     EXPECT_EQ(m_consumerFiles->UsedSize(), 0U);
-    EXPECT_EQ(m_sourceBudget->Snapshot().usedBytes, 0U);
-    EXPECT_EQ(m_consumerBudget->Snapshot().usedBytes, 0U);
+
     EXPECT_TRUE(observerTail.expired());
     EXPECT_FALSE(service.session->ObserveDelivery([](TaskReport) {}));
     const auto snapshot = service.relay.Snapshot();

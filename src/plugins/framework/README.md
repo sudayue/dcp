@@ -24,7 +24,7 @@ watchdog 已保有它创建的 Process 对象及相同 PID/tick，从执行节�
 宿主不接收初始 UUID 注入，也不向父进程发送 READY。
 未设置该变量时保留原生入口原有的异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
 执行整代停止，不把就绪通知失败当作算法或通信已经退出。
-公共实例 YAML 只读取 H/M、实例名、endpoint、platform_endpoint 和开放操作选择；logging.level/console 可选择诊断输出。
+公共实例 YAML 只读取 实例名、endpoint、platform_endpoint 和开放操作选择；logging.level/console 可选择诊断输出。
 PluginProcessOptions 只保存一份 endpoint，PluginTaskEndpoint 用它监听，PluginHostGeneration 用同一值登记；
 地址校验集中在 ValidatePluginProcessOptions，拒绝通配地址和动态端口，不增加本机接入限制。
 旧 listen_endpoint/advertise_endpoint 明确拒绝；必须配置 endpoint，不回退到旧字段。

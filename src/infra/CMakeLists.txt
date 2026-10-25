@@ -1,9 +1,4 @@
 # 与业务无关的配置、日志、身份和端点基础工具。
-find_package(Threads REQUIRED)
-add_library(dcp_memory STATIC memory/MemoryBudget.cpp memory/ProcessMemoryBoundary.cpp)
-add_library(dcp::memory ALIAS dcp_memory)
-target_include_directories(dcp_memory PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dcp_memory PRIVATE Threads::Threads dcp::warnings)
 add_library(dcp_config STATIC config/YamlReader.cpp)
 add_library(dcp::config ALIAS dcp_config)
 target_include_directories(dcp_config PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -50,4 +45,4 @@ target_link_libraries(dcp_storage PRIVATE dcp::file dcp::identity dcp::log dcp::
 add_library(dcp_payload STATIC payload/Payload.cpp)
 add_library(dcp::payload ALIAS dcp_payload)
 target_include_directories(dcp_payload PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dcp_payload PUBLIC dcp::storage dcp::memory PRIVATE dcp::identity dcp::warnings)
+target_link_libraries(dcp_payload PUBLIC dcp::storage PRIVATE dcp::identity dcp::warnings)

@@ -9,9 +9,6 @@ StartLimitBurst=3
 Type=notify
 User=root
 NotifyAccess=main
-Delegate=memory
-MemoryAccounting=yes
-OOMPolicy=continue
 WorkingDirectory=@PREFIX@
 Environment="DCP_PYTHON=@PYTHON@"
 ExecStart="@PREFIX@/bin/dcpctl" watchdog run

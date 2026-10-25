@@ -4,9 +4,6 @@
 #include <memory>
 #include <string>
 
-namespace dcp::memory {
-class MemoryLease;
-}
 namespace dcp::payload {
 class Payload;
 }
@@ -14,15 +11,14 @@ class Payload;
 namespace dcp::plugin {
 class RuntimeAdmissionLease;
 /** @brief 作者执行栈拥有的原始输入；引用仅在 ReleaseInput 前有效，不允许异步借用。
- * ReleaseInput 在最后一次解析或外部 ABI 使用之后调用，同步释放正文和对应统一预算。
+ * ReleaseInput 在最后一次解析或外部 ABI 使用之后调用，同步释放正文和对应输入准入名额。
  */
 class PluginExecutionRequest final
 {
 public:
     PluginExecutionRequest();
-    PluginExecutionRequest(std::string id, std::string operationName, std::string input);
     PluginExecutionRequest(
-        std::string id, std::string operationName, std::string input, memory::MemoryLease memory,
+        std::string id, std::string operationName, std::string input,
         std::shared_ptr<RuntimeAdmissionLease> admission = {}
     );
     ~PluginExecutionRequest();

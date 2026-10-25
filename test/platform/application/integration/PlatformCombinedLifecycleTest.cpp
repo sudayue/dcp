@@ -21,7 +21,6 @@
 
 namespace dcp {
 namespace {
-
 class PlatformCombinedLifecycleTest : public ::testing::Test
 {
 protected:
@@ -32,9 +31,6 @@ protected:
 
         PlatformOptions options;
 
-        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-
-        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
         options.httpPort = m_httpPort;
         // 分别分配两端口，不能从 HTTP 端口推导一个未经占用检查的 RPC 端口。
         options.rpcEndpoint = "127.0.0.1:" + std::to_string(m_rpcPort);
@@ -140,6 +136,5 @@ TEST_F(PlatformCombinedLifecycleTest, FailedStartCanRestartAfterRollback)
     EXPECT_TRUE(app.Start());
     app.Stop();
 }
-
 }  // namespace
 }  // namespace dcp

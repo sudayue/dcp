@@ -38,8 +38,7 @@ foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
     install(FILES "${PROJECT_SOURCE_DIR}/resources/db/plugin_schema.sql"
         "${PROJECT_SOURCE_DIR}/resources/db/plugin_catalog.sql"
         DESTINATION share/dcp COMPONENT ${component})
-    install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/resource_control.py"
-        "${PROJECT_SOURCE_DIR}/scripts/deploy/cgroup_layout.py"
+    install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/process_groups.py"
         DESTINATION tools COMPONENT ${component})
 endforeach()
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/install.sh" DESTINATION . COMPONENT platform)

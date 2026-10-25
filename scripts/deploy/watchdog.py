@@ -19,7 +19,7 @@ import time
 from typing import Tuple
 
 from deployment_state import ProcessRecord, lifecycle_lock, process_stat, write_json, runtime_snapshot
-from resource_control import validate_memory_limits
+from process_groups import ProcessGroups
 from console_log import ConsoleLog
 from python_compat import to_thread, unlink_if_exists
 
@@ -321,7 +321,7 @@ class Watchdog:
                     except WatchdogError as error:
                         self._error = str(error)
                         print("看门狗排空未完成：" + str(error), file=sys.stderr, flush=True)
-                        # 不把超时当作实际退出；systemd 的外层期限负责整个 cgroup 最终收敛。
+                        # 不把超时当作实际退出；systemd 的外层期限负责整个 POSIX 进程组 最终收敛。
                         await self._wait_remaining()
                     finally:
                         # 停止不等待长命令才发送 TERM；daemon 退出前仍须等已接纳的文件事务完成。
@@ -531,12 +531,19 @@ class Watchdog:
 
     async def _spawn_owned(self, command, *, group=None, **options):
         """创建与领取进程句柄不可被取消拆开；未交付的进程只由创建者回收。"""
+        if group is not None:
+            options["start_new_session"] = True
         spawning = asyncio.create_task(asyncio.create_subprocess_exec(*command, **options))
         try:
-            return await asyncio.shield(spawning)
+            process = await asyncio.shield(spawning)
+            if group is not None:
+                group.bind(process.pid)
+            return process
         except asyncio.CancelledError:
             process = await spawning
-            # 启动器可能尚未进入资源组；已取得的未交付句柄必须单独回收。
+            # 取消不撤销创建；先取得整代进程组所有权，再清理未交付的句柄。
+            if group is not None:
+                group.bind(process.pid)
             if process.returncode is None:
                 try:
                     process.kill()
@@ -571,8 +578,6 @@ class Watchdog:
             target_resolution = to_thread(self._target_resolver, self.prefix, child.kind, target_name)
             remaining_seconds = max(0.001, phase_deadline - time.monotonic())
             target = await asyncio.wait_for(target_resolution, remaining_seconds)
-            validate_memory_limits(target.description,
-                                   model=target.description.get("adapter") == "model")
             # 领取进程之后只安装退出观察；路径转换等可失败准备留在创建进程之前。
             program = target.program.resolve()
             command = target.command
@@ -589,9 +594,9 @@ class Watchdog:
             environment.pop("DCP_READY_FD", None)
             environment.pop("DCP_INSTANCE_ID", None)
             log = ConsoleLog(self.prefix / "logs/console" / (Path(record_path).stem + ".console.log"))
-            group = self._resources.create(Path(record_path).stem, target.description)
+            group = self._resources.create(Path(record_path).stem)
             try:
-                process = await self._spawn_owned(group.command(command), group=group, cwd=self.prefix, env=environment,
+                process = await self._spawn_owned(command, group=group, cwd=self.prefix, env=environment,
                                                  stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                                                  stderr=asyncio.subprocess.STDOUT)
             except BaseException:
@@ -696,7 +701,7 @@ class Watchdog:
         raise WatchdogError("启动确认超时：" + child.name + "；" + diagnostic, "startup_failed")
 
     async def _drain_group(self, group, deadline, *, console_capture=None):
-        """主进程退出不能代表派生进程已退出；只收敛同一代受限叶。"""
+        """主进程退出不能代表派生进程已退出；只清理同一代 POSIX 进程组。"""
         while group.populated() and time.monotonic() < deadline:
             await asyncio.sleep(.01)
         if group.populated():
@@ -705,7 +710,7 @@ class Watchdog:
             while group.populated() and time.monotonic() < kill_deadline:
                 await asyncio.sleep(.01)
         if group.populated():
-            raise WatchdogError("cgroup 强制收尾后仍有进程：" + str(group.path), "not_drained")
+            raise WatchdogError("POSIX 进程组 强制收尾后仍有进程：" + group.name, "not_drained")
         if console_capture is not None:
             # 日志写盘失败的尾部仍可能核对或终止所属组，捕获结束前保留组身份。
             await asyncio.shield(console_capture)
@@ -731,22 +736,8 @@ class Watchdog:
         return failure
 
     async def _wait_child_exit(self, process, group):
-        if getattr(group, "version", 2) != 1:
-            return await process.wait()
-        waiting = asyncio.create_task(process.wait())
-        try:
-            while not waiting.done():
-                if group.oom_detected():
-                    # v1 可能只 OOM 一个派生进程，不能等待主进程自行退出才收尾整代。
-                    await to_thread(group.kill)
-                    break
-                await asyncio.wait({waiting}, timeout=.05)
-            return await waiting
-        finally:
-            if not waiting.done():
-                waiting.cancel()
-            await asyncio.gather(waiting, return_exceptions=True)
-
+        # RSS 仅作观测；运行中的代次按真实退出推进监督。
+        return await process.wait()
     async def _monitor_child(self, child, process, group):
         try:
             code = await self._wait_child_exit(process, group)
@@ -754,7 +745,7 @@ class Watchdog:
                 child.last_exit_code = code
                 child.phase = "stopping" if child.expected_stop else "failed"
                 if not child.expected_stop:
-                    child.error = "主进程意外退出，正在收敛本代 cgroup，退出码 " + str(code)
+                    child.error = "主进程意外退出，正在收敛本代 POSIX 进程组，退出码 " + str(code)
                     if child.kind == "platform":
                         self._platform_failed = True
                 self._changed.set()
@@ -851,7 +842,7 @@ class Watchdog:
                             raise WatchdogError(child.error, "not_drained") from error
                 _, unfinished = await asyncio.wait(unfinished, timeout=5)
                 if unfinished:
-                    raise WatchdogError("停止期限后 cgroup 强制收尾仍未完成", "not_drained")
+                    raise WatchdogError("停止期限后 POSIX 进程组 强制收尾仍未完成", "not_drained")
         for child in children:
             self._check_exit_monitor(child)
 

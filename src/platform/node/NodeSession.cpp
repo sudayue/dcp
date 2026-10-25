@@ -11,17 +11,13 @@
 #include <utility>
 #include <vector>
 
-#include "contracts/PluginMemory.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 
 namespace dcp {
-NodeSession::NodeSession(
-    NodeSessionOptions options, NodeSessionPorts ports, std::shared_ptr<memory::MemoryBudget> memoryBudget
-)
+NodeSession::NodeSession(NodeSessionOptions options, NodeSessionPorts ports)
     : m_options(std::move(options))
-    , m_memoryBudget(std::move(memoryBudget))
     , m_ports(std::move(ports))
 {
     if (m_options.session.endpoint.empty() || !IsValidUuid(m_options.session.instanceId) || m_options.capacity == 0 ||
@@ -181,15 +177,6 @@ bool NodeSession::ReportPlugins()
         }
         return true;
     }
-    memory::MemoryLease held;
-    if (m_memoryBudget) {
-        const auto bytes = PluginInstancesMemoryBytes(*instances);
-        auto acquired = m_memoryBudget->TryAcquire(bytes);
-        if (!acquired) {
-            return false;
-        }
-        held = std::move(*acquired);
-    }
     NodePluginReport report;
     report.session = m_options.session;
     report.instances = *instances;
@@ -245,5 +232,4 @@ void NodeSession::Run() noexcept
         }
     }
 }
-
 }  // namespace dcp

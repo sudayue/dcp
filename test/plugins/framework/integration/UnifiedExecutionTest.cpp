@@ -133,8 +133,7 @@ protected:
     PlatformOptions PlatformConfiguration()
     {
         PlatformOptions options;
-        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.httpPort = test::AllocateAvailablePort();
         options.maxLiveSessions = 8;
@@ -148,8 +147,7 @@ protected:
     PluginProcessOptions HostConfiguration(const std::string& platformEndpoint, const std::string& name)
     {
         PluginProcessOptions options;
-        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        options.managedMemoryBytes = 1536ULL * 1024 * 1024;
+
         options.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.platformEndpoint = platformEndpoint;
         options.heartbeatInterval = 20ms;
@@ -583,6 +581,5 @@ TEST(UnifiedExecutionFaultTest, StopDuringLocalResumeWaitUsesBoundedCleanupAndPr
         cleanup.Run();
     }
 }
-
 }  // namespace
 }  // namespace dcp::plugin

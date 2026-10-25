@@ -10,30 +10,27 @@
 #include <variant>
 
 #include "contracts/ExecutionOutcome.h"
-#include "infra/memory/MemoryBudget.h"
 
 namespace dcp::plugin {
 struct ExecutorSuccess
 {
     ExecutorSuccess() = default;
-    ExecutorSuccess(memory::MemoryLease lease, std::string bytes)
-        : memory(std::move(lease))
-        , result(std::move(bytes))
+    explicit ExecutorSuccess(std::string bytes)
+        : result(std::move(bytes))
     {
     }
     ExecutorSuccess(ExecutorSuccess&&) noexcept = default;
     ExecutorSuccess& operator=(ExecutorSuccess&& other) noexcept
     {
         if (this != &other) {
-            // 先销毁旧正文；短字符串移动赋值本身不会保证释放目标已有的堆缓冲。
+            // 短字符串移动赋值可能保留目标堆缓冲；替换时立即释放旧正文。
             std::string{}.swap(result);
-            memory.Reset();
             result = std::move(other.result);
-            memory = std::move(other.memory);
         }
         return *this;
     }
-    memory::MemoryLease memory;
+    ExecutorSuccess(const ExecutorSuccess&) = delete;
+    ExecutorSuccess& operator=(const ExecutorSuccess&) = delete;
     std::string result;
 };
 struct ExecutorOutcome
@@ -43,7 +40,7 @@ struct ExecutorOutcome
 
     static ExecutorOutcome Succeeded(std::string bytes, std::string message = {})
     {
-        return {ExecutorSuccess{{}, std::move(bytes)}, std::move(message)};
+        return {ExecutorSuccess{std::move(bytes)}, std::move(message)};
     }
     static ExecutorOutcome Failed(
         execution_contract::ExecutionCode code, std::string message, std::string diagnostics = {},

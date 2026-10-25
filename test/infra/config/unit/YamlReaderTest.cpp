@@ -6,7 +6,6 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
-#include <limits>
 #include <string>
 #include <vector>
 
@@ -16,7 +15,6 @@
 
 namespace dcp {
 namespace {
-
 TEST(ConfigPathTest, UsesFirstExactPrefixAndPreservesDefaultForUnrelatedArguments)
 {
     std::array<std::string, 4> arguments{"platform", "--conf", "--config=first.yaml", "--config=second.yaml"};
@@ -124,68 +122,6 @@ TEST_F(YamlReaderTest, ReportsMissingAndInvalidValues)
     EXPECT_THROW(reader.Get<int>("worker.max_tasks"), std::runtime_error);
 }
 
-TEST_F(YamlReaderTest, ConvertsIntegerMiBAndPreservesLegacyBytesWithoutRounding)
-{
-    const YamlReader reader(WriteYaml("resources:\n  limit_mib: 3\n  legacy_bytes: 3145729\n  zero_mib: 0\n"));
-    EXPECT_EQ(reader.GetBytes("resources.limit_mib", "resources.limit_bytes", 42), 3U * 1024 * 1024);
-    EXPECT_EQ(reader.GetBytes("resources.legacy_mib", "resources.legacy_bytes", 42), 3145729U);
-    EXPECT_EQ(reader.GetBytes("resources.zero_mib", "resources.zero_bytes", 42), 0U);
-}
-
-TEST_F(YamlReaderTest, UsesCallerByteDefaultOnlyWhenBothMemoryKeysAreMissing)
-{
-    const YamlReader reader(WriteYaml("resources: {}\n"));
-    EXPECT_EQ(reader.GetBytes("resources.limit_mib", "resources.limit_bytes", 3145729), 3145729U);
-    EXPECT_EQ(reader.GetBytes("resources.limit_mib", "resources.limit_bytes", 0), 0U);
-    EXPECT_FALSE(reader.Contains("resources.limit_mib"));
-    EXPECT_FALSE(reader.Contains("resources.limit_bytes"));
-}
-
-TEST_F(YamlReaderTest, RejectsBothMemoryUnitKeysIncludingEqualValuesAndNull)
-{
-    for (const auto* values :
-         {"limit_mib: 2\nlimit_bytes: 2097152\n", "limit_mib: null\nlimit_bytes: 2097152\n",
-          "limit_mib: 2\nlimit_bytes: null\n", "limit_mib: null\nlimit_bytes: null\n"}) {
-        SCOPED_TRACE(values);
-        const YamlReader reader(WriteYaml(values));
-        try {
-            (void)reader.GetBytes("limit_mib", "limit_bytes", 42);
-            FAIL() << "同一额度同时配置两种单位必须明确拒绝";
-        } catch (const std::runtime_error& error) {
-            const std::string message(error.what());
-            EXPECT_NE(message.find("不能同时出现"), std::string::npos);
-            EXPECT_NE(message.find("limit_mib"), std::string::npos);
-            EXPECT_NE(message.find("limit_bytes"), std::string::npos);
-        }
-    }
-}
-
-TEST_F(YamlReaderTest, RejectsNegativeFractionalAndNullValuesForEitherMemoryUnit)
-{
-    for (const auto* key : {"limit_mib", "limit_bytes"}) {
-        for (const auto* value : {"-1", "1.5", "null", "true", "[2]"}) {
-            SCOPED_TRACE(std::string(key) + ": " + value);
-            const YamlReader reader(WriteYaml(std::string(key) + ": " + value + "\n"));
-            EXPECT_THROW(reader.GetBytes("limit_mib", "limit_bytes", 42), std::runtime_error);
-        }
-    }
-}
-
-TEST_F(YamlReaderTest, AcceptsLargestRepresentableMemoryValuesAndRejectsMiBOverflow)
-{
-    constexpr std::size_t kBytesPerMiB = 1024 * 1024;
-    constexpr auto kMaxBytes = std::numeric_limits<std::size_t>::max();
-    constexpr auto kMaxMiB = kMaxBytes / kBytesPerMiB;
-    const YamlReader reader(WriteYaml(
-        "maximum_mib: " + std::to_string(kMaxMiB) + "\nmaximum_bytes: " + std::to_string(kMaxBytes) +
-        "\noverflow_mib: " + std::to_string(kMaxMiB + 1) + "\noverflow_bytes: " + std::to_string(kMaxBytes) + "0\n"
-    ));
-    EXPECT_EQ(reader.GetBytes("maximum_mib", "missing_bytes", 42), kMaxMiB * kBytesPerMiB);
-    EXPECT_EQ(reader.GetBytes("missing_mib", "maximum_bytes", 42), kMaxBytes);
-    EXPECT_THROW(reader.GetBytes("overflow_mib", "missing_bytes", 42), std::runtime_error);
-    EXPECT_THROW(reader.GetBytes("missing_mib", "overflow_bytes", 42), std::runtime_error);
-}
-
 TEST_F(YamlReaderTest, FillPreservesDefaultsForMissingNullAndFailedConversion)
 {
     const YamlReader reader(WriteYaml("worker:\n  max_tasks: 8\n  optional: null\n  invalid: text\n"));
@@ -207,6 +143,5 @@ TEST_F(YamlReaderTest, RejectsMissingFileAndNonMapRoot)
     EXPECT_THROW(YamlReader(m_directory / "missing.yaml"), std::runtime_error);
     EXPECT_THROW(YamlReader(WriteYaml("- item\n")), std::runtime_error);
 }
-
 }  // namespace
 }  // namespace dcp

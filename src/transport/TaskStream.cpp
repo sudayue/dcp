@@ -880,9 +880,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         }
         auto started = (source && source->receiveResult)
                            ? source->receiveResult(encoding, bodySize)
-                           : payload::PayloadReceiver::Begin(
-                                 bodySize, receiveLimit, *state->options.files, state->options.memoryBudget
-                             );
+                           : payload::PayloadReceiver::Begin(bodySize, receiveLimit, *state->options.files);
         if (const auto* failure = std::get_if<storage::FileFailure>(&started)) {
             const auto code = failure->code == storage::FileCode::kCapacity ? ExecutionCode::kUnavailable
                                                                             : ExecutionCode::kExecutionFailed;
@@ -953,13 +951,6 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
     }
     void Queue(payload::Payload source, std::optional<Frame> terminal = std::nullopt)
     {
-        if (source.IsMemory()) {
-            if (auto failure = source.MakeHot(state->options.memoryBudget)) {
-                if (!state->options.files || source.Spill(*state->options.files)) {
-                    throw std::runtime_error(failure->message);
-                }
-            }
-        }
         auto output = std::make_shared<Outgoing>();
         output->state = state;
         output->payload = std::move(source);
@@ -1026,13 +1017,6 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             }
             const auto bufferSize =
                 output->payload.IsMemory() ? 0 : std::min(payload::kChunkBytes, output->payload.ByteSize());
-            auto bufferMemory =
-                bufferSize != 0 && state->options.memoryBudget
-                    ? state->options.memoryBudget->TryAcquire(bufferSize, memory::MemoryPriority::kCritical)
-                    : std::optional<memory::MemoryLease>{};
-            if (bufferSize != 0 && state->options.memoryBudget && !bufferMemory) {
-                throw std::runtime_error("流发送缓冲的进程内存预算不足");
-            }
             std::vector<char> buffer(bufferSize);
             std::size_t offset = 0;
             while (offset < output->payload.ByteSize()) {

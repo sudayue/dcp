@@ -58,15 +58,10 @@ Model 的输入、结果和排队容量遵循包发布合同。路径相对 `/op
 `model_info.json + lib/`；发布按 `plugin_id + version` 登记，不把包摘要作为发布身份。
 登记流程见 [接口参考](../docs/reference.md)。
 
-Compose 的两个服务各需一个独占、空的 cgroup v2 委派根，由部署者预先提供 memory controller
-及写权限，并通过 `DCP_PLATFORM_CGROUP_ROOT` / `DCP_ACOUSTIC_CGROUP_ROOT` 指定。
-Compose 仅将这两个根以相同路径分别挂载到对应容器，不自动授予宿主权限或挂载整个 cgroup 树。
+Compose 无需额外内核配置或宿主权限，实例通过现有并发和业务容量控制任务，并使用独立 POSIX 会话。
 
 ```bash
 # 先准备 docker/db/plugin.db 和 docker/instances/acoustic.yaml，再校验配置
-# 两个独占空目录须已由部署者委派为可写、带 memory controller 的 cgroup v2 根。
-export DCP_PLATFORM_CGROUP_ROOT=/sys/fs/cgroup/dcp-docker/platform
-export DCP_ACOUSTIC_CGROUP_ROOT=/sys/fs/cgroup/dcp-docker/acoustic
 # 从统一示例选择一个角色，另存后填写其绝对路径。
 export DCP_PLATFORM_CONFIG=/absolute/path/platform.yaml
 # 此命令只校验 Compose，不启动服务。
@@ -98,7 +93,7 @@ docker compose -f docker/docker-compose.platform.yml up -d
 ./docker/scripts/build-from-zips.sh /path/to/explicit-model-zips --runtime-base dcp-plugin-base:latest
 ```
 
-每个包在隔离构建上下文验证，只允许一个 `model_info.json + lib/`，拒绝越界路径和符号链接，最多 4096 文件/1 GiB 展开额度。包复制到 `/opt/dcp/models/default`，不会覆盖 `/opt/dcp/plugins/model/bin/dcp_plugin_model`。构建脚本不自动登记、不猜测端口、不替用户选择运行 H/M/W，运行时须通过参数或 DCP_PLUGIN_CONFIG 挂载实例 YAML，也不根据旧源码目录覆盖预编译算法。
+每个包在隔离构建上下文验证，只允许一个 `model_info.json + lib/`，拒绝越界路径和符号链接，最多 4096 文件/1 GiB 展开额度。包复制到 `/opt/dcp/models/default`，不会覆盖 `/opt/dcp/plugins/model/bin/dcp_plugin_model`。构建脚本不自动登记、不猜测端口、不替用户选择运行并发，运行时须通过参数或 DCP_PLUGIN_CONFIG 挂载实例 YAML，也不根据旧源码目录覆盖预编译算法。
 
 ## 归档与运维
 

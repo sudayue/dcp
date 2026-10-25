@@ -19,7 +19,6 @@
 #include <sqlite3.h>
 #include <unistd.h>
 
-#include "infra/memory/MemoryBudget.h"
 #include "node/NodeRegistration.h"
 #include "node/NodeService.h"
 #include "projection/RuntimeDb.h"
@@ -30,7 +29,6 @@
 
 namespace dcp {
 namespace {
-
 PluginSelection Route(std::string_view value)
 {
     return test::TestSelection("test.model." + std::string(value.substr(value.find_last_of('/') + 1)));
@@ -73,50 +71,23 @@ protected:
     std::unique_ptr<RuntimeDb> m_runtimeDb;
 };
 
-TEST_F(NodeServiceTest, SharedDirectoryReportKeepsBudgetThroughSnapshotAndOldReservationTail)
+TEST_F(NodeServiceTest, SharedDirectoryReportSurvivesSnapshotAndOldReservationTail)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(128 * 1024);
     NodeServiceOptions options;
-    options.memoryBudget = budget;
+
     NodeService service(options);
     const std::string endpoint = "127.0.0.1:19001";
     ASSERT_TRUE(service.RegisterNode(endpoint, "old", 2).accepted);
     auto report = MakeReport(endpoint, "old");
     ASSERT_TRUE(service.ApplyReleaseReport(report).accepted);
-    const auto resident = budget->Snapshot().usedBytes;
-    ASSERT_GT(resident, 0U);
+
     auto snapshot = service.CaptureSnapshot();
-    EXPECT_EQ(budget->Snapshot().usedBytes, resident);
     auto reserved = service.ReserveNode(test::TestSelection("test.model.7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
     std::optional<NodeReservation> credit(std::get<NodeReservation>(std::move(reserved)));
     EXPECT_TRUE(service.InvalidateSession({endpoint, "old"}));
-    EXPECT_EQ(budget->Snapshot().usedBytes, resident);
     snapshot.clear();
-    EXPECT_EQ(budget->Snapshot().usedBytes, resident);
     credit.reset();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-}
-
-TEST_F(NodeServiceTest, ReportBudgetFailurePreservesThePreviouslyCommittedDirectory)
-{
-    auto budget = std::make_shared<memory::MemoryBudget>(128 * 1024);
-    NodeServiceOptions options;
-    options.memoryBudget = budget;
-    NodeService service(options);
-    const std::string endpoint = "127.0.0.1:19001";
-    ASSERT_TRUE(service.RegisterNode(endpoint, "node", 2).accepted);
-    auto first = MakeReport(endpoint, "node");
-    ASSERT_TRUE(service.ApplyReleaseReport(first).accepted);
-    const auto resident = budget->Snapshot().usedBytes;
-    auto blocker = budget->TryAcquire(budget->Limit() - resident);
-    ASSERT_TRUE(blocker);
-    auto second = MakeReport(endpoint, "node", 8);
-    EXPECT_FALSE(service.ApplyReleaseReport(second).accepted);
-    EXPECT_EQ(service.CaptureSnapshot().front().Instances(), first.instances);
-    blocker.reset();
-    ASSERT_TRUE(service.ApplyReleaseReport(second).accepted);
-    EXPECT_EQ(service.CaptureSnapshot().front().Instances(), second.instances);
 }
 
 TEST_F(NodeServiceTest, RejectsNonPositiveOrUnboundedSweepInterval)
@@ -853,6 +824,5 @@ TEST_F(NodeServiceTest, OldReservationReleaseNotifiesWithoutFreeingNewInstanceSl
     EXPECT_EQ(notifications.load(), 2);
     service.SetCapacityChanged({});
 }
-
 }  // namespace
 }  // namespace dcp

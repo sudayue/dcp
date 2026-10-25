@@ -55,6 +55,88 @@ python3 scripts/ci/check-target-dependencies.py --build-dir build/release
 
 # DCP 验证约定
 
+## 2026-10-26：通过并发与业务容量限制替代内存预算
+
+本轮移除进程和单任务内存估算、预留、计费及等待；Model 工作区、声学固定工作额度、
+JSON DOM 和编码驻留估算一并删除。首次执行与父任务恢复使用原有 RuntimeActivity 和 FIFO 队列。
+既有 max_running、会话、队列数量/字节、正文/结果长度、HTTP 入口许可、期限和真实退出合同继续有效。
+进程监督保留独立 POSIX 会话、同组清理和 RSS 观测，模块改名为 process_groups；无内存控制器依赖。
+HTTP 指标不再提供预算和计费；HTTP v4 业务正文、RPC 版本和 Model ABI 保持不变。
+
+证据目录：build/verification/concurrency-only-20261025/。以下历史章节中涉及内存预算、驻留估算、
+旧资源控制模块及系统控制器的命令和结果均已退役，不能作为当前实现通过证据；其余历史事实按原范围保留。
+
+| 检查 | 实际结果与边界 |
+| --- | --- |
+| 官方 Release 构建 | DCP_OFFLINE=1 DCP_BUILD_JOBS=4 ./scripts/build.sh release，退出码 0；build-final.log |
+| 官方七模块消费者 | contracts、infra、transport、platform、plugin_framework、model、fast_acoustic：105/105，198.03 秒；tests-final.log。包含并发满时排队与释放后继续、FIFO 和父任务恢复、队列满拒绝、取消/超时/停止、旧实例隔离、正文移动、冷输入预取、文件回滚、慢客户端及解析边界 |
+| 官方部署脚本集合 | 11/11，43.63 秒；scripts-final.log。覆盖 process_groups、watchdog、watchdog_resources、deployment_control、package_install、dcpctl_output/status、dev_entrypoints、build_delivery、target_dependencies、python_compat；build_delivery 内一项 Debug CMake 故障注入因未配置 Debug 依赖跳过 |
+| 配置及 CLI 边界 | 19 项描述与参数检查通过；旧 YAML 字段的错误类型也不再读取或输出，四个旧 CLI 参数均拒绝；native-contracts.log。未启动服务 |
+| 依赖、格式和脚本语法 | 生产禁链、实际头依赖、独立测试链接及动态库检查通过；99 个受改手写 C++ 文件 clang-format-18 检查、相关 Python compileall 和 git diff --check 通过；dependencies-final.log、format-final.log |
+| 本地安装包与残留 | scripts/build/package.py release 成功，38 项唯一资产；安装包及解包缓存已刷新。557 个活动源码、当前文档及缓存文件和包内 36 个普通文件扫描无退役字段、预算类型、估算工具或旧模块活动引用；package-final.log、residual-final.log |
+
+~~~bash
+DCP_OFFLINE=1 DCP_BUILD_JOBS=4 ./scripts/build.sh release
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release \
+  --suite contracts --suite infra --suite transport --suite platform \
+  --suite plugin_framework --suite model --suite fast_acoustic -- -j1
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release --suite scripts \
+  --regex '^dcp_scripts_(process_groups|watchdog|watchdog_resources|deployment_control|package_install|dcpctl_output|dcpctl_status|dev_entrypoints|build_delivery|target_dependencies|python_compat)_test$' -- -j2
+python3 scripts/ci/check-target-dependencies.py --build-dir build/release
+python3 scripts/build/package.py release
+~~~
+
+初轮三个传输消费者仍断言预算不足后自动落盘；已改为热正文所有权和显式冷结果接收，
+保留取消后的正文寿命、文件失败/回滚和单次完成验证。最终以 105/105 为准，初轮日志不算通过证据。
+删除的预算专用库、测试二进制及旧 Python 缓存已清理，Ninja 依赖缓存已压缩，历史日志和本次旧配置审计输入按证据保留。
+完整安装启动消费未执行：127.0.0.1 的 8710、8720、8730 已被原服务占用；保留原服务，未为验收停止或替换它们。
+未执行完整 Debug、全仓、ARM、实网或本任务专属 Sanitizer；声学并行任务的独立结果按其自身记录，不算本任务证据。
+工作区既有声学、完整结果、模型自动发现及其他无关改动保留；未提交、部署或发布。
+
+## 历史记录（内存预算机制已退役）：2026-10-25 单字段内存软预算与独立 POSIX 进程组
+
+本轮仅保留 memory_max_mib 作为进程受管软预算；Model 的 working_memory_mib 继续表示单次算法工作区。
+删除系统内存硬边界校验、控制器/挂载解析、委派参数、服务与容器配置、旧测试包装器及专用测试。
+调度前一次预留输入、工作区与候选结果，不足则在有界队列等待；HTTP 正文和根结果接收让出 bthread 等待。
+首次内存等待不启动算法看门狗，父任务等待子调用及恢复额度时暂停算法看门狗；原调用期限、取消、停止仍生效。
+内存触限不会请求进程重启。软预算只覆盖受管分配，不等于 RSS，也不保证环境整体内存永不耗尽。
+进程监督改为独立 POSIX 会话及同组成员核对，按 PID/启动 tick 隔离旧组，正常停止后继续清理同组派生进程；
+受监督程序不得主动脱离会话。配置、协议正文、实际退出与完成通知的既有所有权继续保留。
+
+证据目录：build/verification/soft-memory-20261025/。以下历史章节涉及旧硬边界或特权委派包装的命令与结果已退役，
+不能据此恢复当前已删除的入口，也不能作为本轮通过证据；其他任务记录按其原范围保留。
+
+| 检查 | 实际结果与边界 |
+| --- | --- |
+| 官方 Release 构建及后续消费者构建 | 三个正式程序构建通过；最终串行消费者由官方 run_tests.py 构建，末尾清理测试中无效的重复赋值后，又重新编译相关测试目标，行为保持不变 |
+| 七模块消费者串行运行 | **104/104 通过，220.90 秒，无跳过**；包含正式 Model、HTTP、三种声学拓扑、四种嵌套/取消拓扑及生命周期；consumers-serial-final.log |
+| 新内存排队/父子调用/根结果集中回归 | **4/4** 目标通过；覆盖释放后继续执行、等待超时保持 Runtime 可用、停止排空、父工作区持续计费及等待子任务不导致故障；queue-regressions.log |
+| 部署脚本消费者 | 官方 **7/7** 目标通过；内存配置、监督退出、部署控制、安装和状态输出；scripts-final.log。随后清理无用的旧状态参数与旧测试统计字段，进程组和部署控制分别复验 9/9、31/31 通过 |
+| 最终同步边界复核 | 预取检查和调度失败归还使用同一输入锁；源码修正后运行时、子调用与统一执行 **3/3** 复验通过，4.14 秒；三个正式程序随后重新链接；final-lock-tests.log、native-final.log |
+| 真实监督器生命周期 | **60/60** 通过；使用真实独立 POSIX 会话，包含取消启动后的所有权、有限重启、正常停止和派生资源排空；watchdog-posix-final.log |
+| 无特权进程组验证 | **9/9** 通过，无跳过、无资源告警；覆盖超出软预算仍存活、同组派生进程与独立兄弟进程隔离、主进程先退出、超时及 pipe 排空、PID 复用和非 UTF-8 进程名；process-groups-final.log |
+| 安装包消费 | 三角色配置、**38 项资产、12 个运行库实体和 6 个 SONAME 链接**的包内容检查通过；完整测试在准备端口冲突场景时因 127.0.0.1:8720 已有监听而失败，未终止该既有服务；package-consumer.log。不能记为完整安装消费通过。最终三个程序重新链接后，已重新生成本地全量包（38 项唯一资产，11.5 MiB）；package-final.log |
+| 依赖、格式和静态收尾 | 目标依赖守卫、37 个受改 C++ 文件的 clang-format-18 检查、相关 Python py_compile、git diff --check 通过；src/scripts/test/cmake/config/docker、当前入口 README 与架构/参考文档的旧控制器/入口扫描无残留；dependencies.log |
+
+最终串行命令：
+
+~~~bash
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release \
+  --suite contracts --suite infra --suite transport --suite platform \
+  --suite plugin_framework --suite model --suite fast_acoustic -- -j1
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release \
+  --regex '^dcp_scripts_(resource_control|memory_configuration|watchdog_resources|deployment_control|package_install|dcpctl_output|dcpctl_status)_test$' -- -j2
+python3 test/scripts/test_watchdog.py
+python3 test/scripts/test_resource_control.py
+python3 scripts/ci/check-target-dependencies.py --build-dir build/release
+~~~
+
+首次并行七模块运行曾有五个失败：两项旧“内存不足立即失败”断言已按等待合同迁移；
+一项捕获析构通知先于会话租约实际退额的测试竞争已修正；两项声学长计算等待超时保留在 consumers.log，
+最终串行三拓扑全部通过。不同阶段结果不相加，完整消费者以 104/104 的串行记录为准；之后只补齐预取与预算归还的同步边界，并按上表复验 3/3，不合计为 107 个独立目标。
+本轮未执行真实 systemd 容器、宿主安装/部署、ARM 或 Sanitizer；未提交或发布。
+工作区中其他声学与自动发现改动保留，本记录不将它们归为本轮实现。
+
 ## 2026-10-25：Model 原位自动发现与立即扫描
 
 本轮仅修改部署脚本及其消费者：看门狗启动后立即扫描一次，此后每轮结束等待 30 秒；
@@ -80,6 +162,44 @@ python3 scripts/ci/check-target-dependencies.py --build-dir build/release
 正式全量安装包消费者已补充原位放包、立即扫描和真实双版本登记断言，但本轮未运行整条
 `dcp_scripts_component_packages_test`：默认 8710/8720/8730 端口已有服务，未为测试停止这些服务。
 本轮未修改 C++/RPC 协议、未跑全仓或 Sanitizer、未部署现有环境。
+
+## 2026-10-25：恢复原参数语义、线程配置和 Bellhop 文件兼容接口
+
+本轮删除算法副本新增的物理预校验、DOM/数值容量估算及 maxWorkBytes 参数；NumRays=0 交原解析器自动估算。
+内存 TL 入口在解析前设置模式，显式和缺省 Coherent 的自动估算一致。原解析器自己的检查和异常保留。
+恢复原七参数 Bellhop 文件接口，保留原解析/run及多频 TL 路径，与内存入口共用声强/平滑/TL转换。
+内存/HTTP结果仍仅适配单频矩形 TL；HFM/Ray/Arrivals 结果尚未适配，不宣称新增这些操作。
+取消 1–8 策略上限；max_running 默认8，决定实际活动容量、共享池和实例发布容量，仅保留原核int表达边界。
+trace.cpp 的 findroot 恢复原版，整文件与 Global 一致；未在副本修正原指向性端点/表外行为。
+
+证据目录：`build/verification/fastaf-interface-20261025/`。
+
+主工作区首轮官方测试在配置阶段被进行中的无关预算重构阻断：DcpModules/目标清单已删除
+ProcessMemoryBoundary 登记，但被跟踪的源文件仍在，职责门禁报告未登记生产文件。
+保留该文件及所有并行改动，改用固定 `2ce0d1e1` 基线展开隔离源码，覆盖本轮声学生产及测试文件。
+Main 和 HTTP 系统脚本从该基线定点合入声学修改，保留基线预算/进程边界合同，避免混入半完成的软预算变更。
+`snapshot.json`、`snapshot-checksums.json`、`isolated-main.cpp`、`isolated-http.py` 记录验证对象。
+这些结果证明隔离组合的声学行为，不代替当前并行预算重构完成后的主区集成验收。
+
+| 实际检查 | 结果与边界 |
+| --- | --- |
+| 隔离配置复用现有 Conan toolchain，执行官方 `run_tests.py release --suite fast_acoustic --regex 'core|allocation|thread_pool|executor' -- -j4` | **4/4 CTest、44 个 GTest 用例通过**；含 NumRays=0、16线程求解、9线程池、文件/内存结果、同频双频点文件兼容、失败保持、并发/排空；`isolated-configure.log`、`isolated-unit-integration.log`、`isolated-unit-detail.log` |
+| 隔离真实进程首轮 `--regex http_` | 消费者合同 **1/1 通过**；三拓扑因复制了并行软预算夹具、缺少基线要求的 managed_memory_bytes，在进入业务前失败；保留 `isolated-http-initial.log`，不算三拓扑通过 |
+| HTTP脚本改为基线＋本轮声学修改，独占cgroup重跑三拓扑 | **3/3 通过，无跳过**；实际实例 max_running=9/线程日志9，describe支持16（显式提供足够预算），NumRays=0及缺省Coherent HTTP成功，保留BTL1数值、断连、504、自然退出及恢复；`isolated-http.log`、`isolated-http-detail.log`、`natural-completion.json` |
+| 主区格式/语法/差异 | 所选Main/插件/测试的 `scripts/verify.py format`、根FastAcoustic.h/.cpp的LLVM18检查、HTTP脚本py_compile、`git diff --check`通过；trace.cpp与bhc_params.h均与Global原文件cmp一致 |
+
+隔离系统验证使用官方入口（root只创建/回收独占测试cgroup，服务以ss执行）：
+
+```bash
+cd build/verification/fastaf-interface-20261025/source
+python3 test/scripts/run_cgroup_tests.py --user ss -- env DCP_BUILD_JOBS=4 \
+  python3 scripts/run_tests.py release --suite fast_acoustic \
+  --regex 'http_(combined|control_execution|multi_node)_test' -- -j1
+```
+
+本轮声学隔离组合共 **8 个 CTest 目标通过**，消费者合同通过后没有重复运行。
+文件同频双频点用例只验证原接口保留，不作为一般宽带科学正确性证明。
+未运行全仓、Sanitizer、ARM、正式Global业务或部署后的延迟基准；本轮未提交或部署。
 
 ## 2026-10-25：恢复声学原核自然完成与原声线跨步分配
 

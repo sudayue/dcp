@@ -14,8 +14,7 @@ import sys
 import time
 
 from test_fast_acoustic_http import ROOT, ports, request, checked, decode_field
-from cgroup_process import ProcessBoundaries, run_bounded
-from test_fast_acoustic_http import kTestLimits
+from process_group import ProcessBoundaries, run_bounded
 
 
 def run(args):
@@ -40,16 +39,12 @@ def run(args):
     checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register",
              "--database", database, "--descriptor", descriptor], root)
     verify_config = root / "verify.yaml"
-    verify_config.write_text(json.dumps(dict(kTestLimits)), encoding="utf-8")
+    verify_config.write_text(json.dumps({}), encoding="utf-8")
     assert json.loads(run_bounded([str(plugin), "--verify", f"--config={verify_config}"], cwd=root,
-                                  capture_output=True, text=True, check=True, limits=kTestLimits).stdout)["valid"]
+                                  capture_output=True, text=True, check=True).stdout)["valid"]
     processes, logs, evidence = [], [], []
 
     def start(name, executable, config):
-        if executable == platform:
-            config["platform"]["resources"] = dict(kTestLimits)
-        else:
-            config.update(kTestLimits)
         work = root / name
         work.mkdir()
         if executable == plugin:
@@ -59,7 +54,7 @@ def run(args):
         path.write_text(json.dumps(config))
         log = (work / "process.log").open("w")
         logs.append(log)
-        processes.append(subprocess.Popen(boundaries.command([str(executable), f"--config={path}"], kTestLimits),
+        processes.append(boundaries.start([str(executable), f"--config={path}"],
                                           cwd=work, stdout=log, stderr=log))
 
     def wait_ready(predicate):

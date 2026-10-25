@@ -66,8 +66,7 @@ test::PluginAuthorizationTestNode& AuthorizationNode()
 PluginProcessOptions Options()
 {
     PluginProcessOptions options;
-    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-    options.managedMemoryBytes = 1536ULL * 1024 * 1024;
+
     options.platformEndpoint = AuthorizationNode().Endpoint();
     options.endpoint = FreeEndpoint();
     options.executionTimeout = std::chrono::milliseconds::zero();
@@ -205,8 +204,7 @@ TEST(PluginProcessDeathTest, SigtermDuringCreationPreservesQuitRequestAndComplet
     ASSERT_EXIT(
         {
             PluginProcessOptions options;
-            options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-            options.managedMemoryBytes = 1536ULL * 1024 * 1024;
+
             options.endpoint = "127.0.0.1:1";
             bool quitObserved = false;
             const auto exitCode =
@@ -621,7 +619,6 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
     server.Stop(0);
     server.Join();
 }
-
 }  // namespace
 }  // namespace dcp::plugin
 

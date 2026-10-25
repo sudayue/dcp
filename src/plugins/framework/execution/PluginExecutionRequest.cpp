@@ -15,17 +15,12 @@ PluginExecutionRequest::PluginExecutionRequest()
     : m_body(std::make_unique<Body>())
 {
 }
-PluginExecutionRequest::PluginExecutionRequest(std::string id, std::string operationName, std::string input)
-    : PluginExecutionRequest(std::move(id), std::move(operationName), std::move(input), {})
-{
-}
 PluginExecutionRequest::PluginExecutionRequest(
-    std::string id, std::string operationName, std::string input, memory::MemoryLease memory,
-    std::shared_ptr<RuntimeAdmissionLease> admission
+    std::string id, std::string operationName, std::string input, std::shared_ptr<RuntimeAdmissionLease> admission
 )
     : requestId(std::move(id))
     , operation(std::move(operationName))
-    , m_body(std::make_unique<Body>(Body{std::move(admission), payload::Payload(std::move(input), std::move(memory))}))
+    , m_body(std::make_unique<Body>(Body{std::move(admission), payload::Payload(std::move(input))}))
 {
 }
 PluginExecutionRequest::~PluginExecutionRequest() = default;

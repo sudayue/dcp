@@ -112,7 +112,7 @@ if(DCP_PYTHON3_EXECUTABLE)
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_python_compat.py
         MODULE scripts LAYER unit TIMEOUT 30
     )
-    foreach(name cgroup_layout cgroup_backends cgroup_runner watchdog_resources memory_configuration)
+    foreach(name watchdog_resources)
         dcp_add_script_test(
             NAME dcp_scripts_${name}_test
             COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_${name}.py
@@ -120,8 +120,8 @@ if(DCP_PYTHON3_EXECUTABLE)
         )
     endforeach()
     dcp_add_script_test(
-        NAME dcp_scripts_resource_control_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_resource_control.py
+        NAME dcp_scripts_process_groups_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_process_groups.py
         MODULE scripts LAYER integration TIMEOUT 90
     )
     dcp_add_script_test(

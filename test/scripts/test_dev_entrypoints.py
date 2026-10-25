@@ -20,8 +20,8 @@ class DevEntryPointTest(unittest.TestCase):
         (self.root / "scripts/dev").mkdir(parents=True)
         for name in ("setup-host-env.sh", "run.sh"):
             shutil.copy2(ROOT / "scripts/dev" / name, self.root / "scripts/dev" / name)
-        # 本组只验证 shell 接线；内核边界由 test_resource_control 的真实专项验证。
-        runner = self.root / "scripts/deploy/resource_control.py"
+        # 本组只验证 shell 接线；内核边界由 test_process_groups 的真实专项验证。
+        runner = self.root / "scripts/deploy/process_groups.py"
         runner.parent.mkdir()
         runner.write_text('import os,pathlib,sys\n'
                           'assert sys.argv[1] == "--run-configured"\nassert sys.argv[2] == "--"\n'
@@ -86,7 +86,7 @@ class DevEntryPointTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("配置=--config=" + str(config), result.stdout)
                 self.assertIn("目录=" + str(self.root / "runtime"), result.stdout)
-                self.assertTrue((self.root / "scripts/deploy/resource_control.called").exists())
+                self.assertTrue((self.root / "scripts/deploy/process_groups.called").exists())
         result = self.execute("bash", self.root / "scripts/dev/run.sh", "dcp_plugin_model", "debug", config, "--describe_config")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("配置=--config=" + str(config), result.stdout)

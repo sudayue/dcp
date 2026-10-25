@@ -815,8 +815,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     std::atomic<int> calls{0};
     const auto host = [&](const PluginAdvertisement& definition) {
         plugin::PluginProcessOptions options;
-        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        options.managedMemoryBytes = 1536ULL * 1024 * 1024;
+
         options.endpoint = pluginEndpoint;
         options.platformEndpoint = nodeEndpoint;
         options.instanceName = "端口复用测试";
@@ -933,8 +932,7 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     std::atomic<int> calls{0};
     const auto definition = test::TestDescriptor();
     plugin::PluginProcessOptions process;
-    process.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-    process.managedMemoryBytes = 1536ULL * 1024 * 1024;
+
     process.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.platformEndpoint = endpoint;
     process.instanceName = "确认门控测试";
@@ -1014,8 +1012,7 @@ TEST(ExecutionResultConfirmationTest, ExecutorClosePreservesTheReceiversInFlight
     std::atomic<int> calls{0};
     const auto definition = test::TestDescriptor();
     plugin::PluginProcessOptions options;
-    options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-    options.managedMemoryBytes = 1536ULL * 1024 * 1024;
+
     options.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     options.platformEndpoint = endpoint;
     options.instanceName = "接收端确认门控测试";

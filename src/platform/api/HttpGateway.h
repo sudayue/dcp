@@ -1,10 +1,9 @@
-/** @brief 北向 v4 URI 调用适配；业务正文保持原样，发布及预算由平台选择。 */
+/** @brief 北向 v4 URI 调用适配；业务正文保持原样，发布合同由平台选择。 */
 #ifndef DCP_PLATFORM_API_HTTP_GATEWAY_H
 #define DCP_PLATFORM_API_HTTP_GATEWAY_H
 
 #include <chrono>
 #include <functional>
-#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -37,17 +36,15 @@ struct HttpGatewayQueries
     std::function<NodeTaskDeliverySnapshot()> delivery;
     std::function<bool()> projectionAvailable;
     std::function<bool()> projectionConverged;
-    std::function<memory::MemorySnapshot()> memory;
 };
 class HttpGateway final
 {
 public:
-    /** @brief 借用正式服务和只读端口；同步调用等待完整结果并接管正文及其内存预算。
+    /** @brief 借用正式服务和只读端口；同步调用等待完整结果并接管正文。
      */
     HttpGateway(
         NodeService& nodes, JobService& jobs, HttpGatewayQueries queries = {},
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(120000),
-        std::shared_ptr<memory::MemoryBudget> memoryBudget = {}
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(120000)
     );
     /** @brief 处理已通过 HTTP 边界路由和编码校验的拥有型请求；公开调用移交正文并等待终态。
      * @details request.route 由 ResolveHttpRoute 建立，Gateway 不重复拆分路径或校验 HTTP 方法。
@@ -64,7 +61,6 @@ private:
     JobService& m_jobService;
     HttpGatewayQueries m_queries;
     std::chrono::milliseconds m_timeout;
-    std::shared_ptr<memory::MemoryBudget> m_memoryBudget;
 };
 }  // namespace dcp
 

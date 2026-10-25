@@ -18,7 +18,6 @@
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
-#include "infra/memory/MemoryBudget.h"
 #include "plugins/framework/api/PluginExecutionConfig.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
@@ -91,20 +90,6 @@ std::unique_ptr<dcp::plugin::ModelPlugin> CreateModel(
 dcp::plugin::PluginProcessOptions ReadProcessOptions(const dcp::YamlReader& reader)
 {
     dcp::plugin::PluginProcessOptions options;
-    constexpr std::size_t kDefaultMemoryMaxBytes = 2048ULL * 1024 * 1024;
-    constexpr std::size_t kDefaultManagedMemoryBytes = 1024ULL * 1024 * 1024;
-    constexpr std::size_t kDefaultWorkingMemoryBytes = 256ULL * 1024 * 1024;
-    options.memoryMaxBytes = reader.GetBytes("memory_max_mib", "memory_max_bytes", kDefaultMemoryMaxBytes);
-    options.managedMemoryBytes =
-        reader.GetBytes("managed_memory_mib", "managed_memory_bytes", kDefaultManagedMemoryBytes);
-    options.workingMemoryBytes =
-        reader.GetBytes("working_memory_mib", "working_memory_bytes", kDefaultWorkingMemoryBytes);
-    if (options.managedMemoryBytes == 0 || options.memoryMaxBytes <= options.managedMemoryBytes ||
-        options.workingMemoryBytes == 0 || options.workingMemoryBytes >= options.managedMemoryBytes) {
-        throw std::invalid_argument(
-            "Model 须满足 0 < working_memory_mib < managed_memory_mib < memory_max_mib（兼容旧 *_bytes）"
-        );
-    }
     options.endpoint = reader.GetOr<std::string>("endpoint", "");
     options.platformEndpoint = reader.GetOr<std::string>("platform_endpoint", "");
     options.instanceName = reader.GetOr<std::string>("instance_name", "");
@@ -151,9 +136,6 @@ int Run()
         return 0;
     }
     auto options = ReadProcessOptions(reader);
-    if (!FLAGS_describe_config) {
-        dcp::memory::VerifyProcessMemoryBoundary(options.memoryMaxBytes);
-    }
     if (FLAGS_describe_config || FLAGS_verify) {
         auto loaded = CreateModel(directory, database, error);
         if (!loaded) {
@@ -172,9 +154,6 @@ int Run()
                               {"endpoint", options.endpoint},
                               {"platform_endpoint", options.platformEndpoint},
                               {"log_file", options.logFile},
-                              {"memory_max_bytes", options.memoryMaxBytes},
-                              {"managed_memory_bytes", options.managedMemoryBytes},
-                              {"working_memory_bytes", options.workingMemoryBytes},
                               {"limits", {{"max_running", configuration.execution.maxActiveExecutions},
                                           {"max_queued", configuration.execution.maxQueuedTasks},
                                           {"max_queued_size", configuration.execution.maxQueuedInputBytes},
@@ -200,7 +179,6 @@ int Run()
         return CreateModel(directory, database, failure);
     });
 }
-
 }  // namespace
 
 int main(int argc, char** argv)

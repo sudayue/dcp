@@ -11,16 +11,12 @@
 
 #include "HttpRoute.h"
 #include "contracts/PluginContract.h"
-#include "infra/memory/MemoryBudget.h"
 #include "infra/payload/Payload.h"
 
 namespace dcp {
-
 /** @brief 已接管的 HTTP 请求；路由及编码由 HTTP 边界解析，正文独占所有权，业务入口显式记录单调时间。 */
 struct GatewayHttpRequest
 {
-    // 正文销毁后才归还统一预算；交付 Job 时随正文移动。
-    memory::MemoryLease inputMemory;
     HttpRoute route;
     std::string body;
     /// 仅提交入口有编码；非提交请求不携带正文。
@@ -39,19 +35,16 @@ struct HttpInvocationContext
     std::string requestId;
 };
 
-/** @brief 拥有型响应；完整内存结果及其预算由 HTTP IOBuf 保留到真实发送尾部。 */
+/** @brief 拥有型响应；完整内存结果由 HTTP IOBuf 保留到真实发送尾部。 */
 struct GatewayHttpResponse
 {
     int status = 200;
     std::string contentType = "application/json";
-    // 普通正文与目录构造预算也保留到发送尾部；正文先于租约析构。
-    memory::MemoryLease bodyMemory;
     std::string body;
     std::vector<std::pair<std::string, std::string>> headers;
     std::unique_ptr<payload::Payload> result;
     std::optional<HttpInvocationContext> invocation;
 };
-
 }  // namespace dcp
 
 #endif  // DCP_PLATFORM_API_HTTP_TYPES_H

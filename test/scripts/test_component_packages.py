@@ -23,7 +23,6 @@ sys.path.insert(0, str(ROOT / "scripts/deploy"))
 sys.path.insert(0, str(ROOT / "test/support"))
 from component_manager import hash_file
 from acoustic_field import assert_same_field
-from cgroup_process import kModelLimits, require_delegation
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -213,9 +212,6 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
 
 
 def run(args, temporary):
-    require_delegation()
-    model_resources = [part for key, value in kModelLimits.items()
-                       for part in ("--" + key.replace("_", "-"), str(value))]
     build = args.build_dir.resolve()
     mode = build.name
     if mode not in {"debug", "release"}: raise ValueError("实际组件测试需要 build/debug 或 build/release")
@@ -262,8 +258,8 @@ def run(args, temporary):
     check_platform_examples(package / "bin/dcp_platform", example_platform, temporary)
     assert {name for name in installed_paths if name.startswith("tools/") and name.endswith(".py")} == {
         "tools/component_manager.py", "tools/deployment_state.py", "tools/plugin_registry.py",
-        "tools/process_control.py", "tools/watchdog.py", "tools/resource_control.py", "tools/console_log.py",
-        "tools/python_compat.py", "tools/cgroup_layout.py"}
+        "tools/process_control.py", "tools/watchdog.py", "tools/process_groups.py", "tools/console_log.py",
+        "tools/python_compat.py"}
     assert "bin/dcp-watchdog" not in installed_paths
     assert {"tools/sqlite3", "lib/libsqlite3.so"} <= installed_paths
     assert not (package / "bin/sqlite3").exists()
@@ -447,7 +443,7 @@ def run(args, temporary):
         (external / "model_info.json").write_text(json.dumps(original))
         database_before = database.read_bytes()
         conflict = subprocess.run([str(ctl), "plugin", "import", "conflicting_model", "--source", str(external),
-                                   "--format=json", *model_resources], capture_output=True, text=True, timeout=150)
+                                   "--format=json"], capture_output=True, text=True, timeout=150)
         assert conflict.returncode != 0, conflict
         assert not (prefix / "plugins/model/models/conflicting_model").exists()
         assert database.read_bytes() == database_before
@@ -457,7 +453,7 @@ def run(args, temporary):
             ).fetchone()[0]
             assert connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("plugin",)]
         (external / "model_info.json").write_text(json.dumps(original))
-        imported = json_command(ctl, "plugin", "import", "model_node", "--source", external, "--format=json", *model_resources)
+        imported = json_command(ctl, "plugin", "import", "model_node", "--source", external, "--format=json")
         assert imported == {"completed": True}
         assert database.read_bytes() == database_before
         model_config = prefix / "plugins/model/models/model_node/model_info.json"

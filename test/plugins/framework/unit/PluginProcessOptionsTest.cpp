@@ -21,8 +21,7 @@ protected:
     PluginProcessOptions Read(const std::string& extra = {})
     {
         std::ofstream stream(m_path);
-        stream << "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: "
-                  "node01\nendpoint: 127.0.0.1:9000\n"
+        stream << "instance_name: node01\nendpoint: 127.0.0.1:9000\n"
                   "platform_endpoint: 127.0.0.1:8000\n"
                << extra;
         stream.close();
@@ -39,70 +38,9 @@ TEST_F(PluginProcessOptionsTest, UsesOneRpcEndpointAndDoesNotReadRetiredSplitFie
     EXPECT_NO_THROW(ValidatePluginProcessOptions(options));
 }
 
-TEST_F(PluginProcessOptionsTest, ReadsMiBMemoryBudgetsAndKeepsByteValuesInsideTheProcess)
-{
-    std::ofstream(m_path) << "memory_max_mib: 2048\nmanaged_memory_mib: 1536\n"
-                             "instance_name: acoustic\nendpoint: 127.0.0.1:9000\n";
-    const auto options = ReadPluginProcessOptions(YamlReader(m_path));
-    EXPECT_EQ(options.memoryMaxBytes, 2147483648ULL);
-    EXPECT_EQ(options.managedMemoryBytes, 1610612736ULL);
-    EXPECT_NO_THROW(ValidatePluginProcessOptions(options));
-    const auto legacy = Read();
-    EXPECT_EQ(legacy.memoryMaxBytes, options.memoryMaxBytes);
-    EXPECT_EQ(legacy.managedMemoryBytes, options.managedMemoryBytes);
-}
-
-TEST_F(PluginProcessOptionsTest, UsesAcousticMemoryDefaultsForMissingAndPartiallyConfiguredBudgets)
-{
-    struct MemoryProfile
-    {
-        const char* yaml;
-        std::size_t memoryMaxMiB;
-        std::size_t managedMemoryMiB;
-    };
-    for (const auto& profile :
-         {MemoryProfile{"", 4096, 3072}, MemoryProfile{"memory_max_mib: 5120\n", 5120, 3072},
-          MemoryProfile{"managed_memory_mib: 2048\n", 4096, 2048}}) {
-        SCOPED_TRACE(profile.yaml);
-        std::ofstream(m_path) << "instance_name: acoustic\nendpoint: 127.0.0.1:9000\n" << profile.yaml;
-        const auto options = ReadPluginProcessOptions(YamlReader(m_path));
-        EXPECT_EQ(options.memoryMaxBytes, profile.memoryMaxMiB * 1024 * 1024);
-        EXPECT_EQ(options.managedMemoryBytes, profile.managedMemoryMiB * 1024 * 1024);
-        EXPECT_NO_THROW(ValidatePluginProcessOptions(options));
-    }
-    const PluginProcessOptions direct;
-    EXPECT_EQ(direct.memoryMaxBytes, 4096ULL * 1024 * 1024);
-    EXPECT_EQ(direct.managedMemoryBytes, 3072ULL * 1024 * 1024);
-}
-
-TEST_F(PluginProcessOptionsTest, RejectsDuplicateMemoryUnitsIncludingExplicitNull)
-{
-    for (const auto* extra :
-         {"memory_max_mib: 2048\n", "managed_memory_mib: 1536\n", "memory_max_mib: null\n", "managed_memory_mib: null\n"
-         }) {
-        SCOPED_TRACE(extra);
-        EXPECT_THROW(Read(extra), std::exception);
-    }
-}
-
-TEST_F(PluginProcessOptionsTest, RejectsInvalidMiBAmountsBeforeUsingDeploymentValues)
-{
-    for (const auto* amount : {"-1", "1.5", "true", "null", "[]", "18446744073709551615"}) {
-        SCOPED_TRACE(amount);
-        std::ofstream(m_path) << "memory_max_mib: " << amount
-                              << "\nmanaged_memory_mib: 1536\n"
-                                 "instance_name: acoustic\nendpoint: 127.0.0.1:9000\n";
-        EXPECT_THROW(ReadPluginProcessOptions(YamlReader(m_path)), std::exception);
-    }
-    std::ofstream(m_path) << "memory_max_mib: 2048\nmanaged_memory_mib: 0\n"
-                             "instance_name: acoustic\nendpoint: 127.0.0.1:9000\n";
-    EXPECT_THROW(ValidatePluginProcessOptions(ReadPluginProcessOptions(YamlReader(m_path))), std::invalid_argument);
-}
-
 TEST_F(PluginProcessOptionsTest, SplitFieldsDoNotReplaceRequiredEndpoint)
 {
-    std::ofstream(m_path) << "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\n"
-                             "instance_name: acoustic\nlisten_endpoint: 127.0.0.1:9000\n"
+    std::ofstream(m_path) << "instance_name: acoustic\nlisten_endpoint: 127.0.0.1:9000\n"
                              "advertise_endpoint: 127.0.0.1:9000\n";
     EXPECT_THROW(ReadPluginProcessOptions(YamlReader(m_path)), std::runtime_error);
 }
@@ -244,9 +182,9 @@ TEST_F(PluginProcessOptionsTest, ReportsSpecificFieldsInExistingValidationOrder)
 TEST_F(PluginProcessOptionsTest, FinalValidationRejectsUnusableDeploymentValues)
 {
     for (const auto* source :
-         {"memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: node01\nendpoint: "
+         {"instance_name: node01\nendpoint: "
           "127.0.0.1:0\n",
-          "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: node01\nendpoint: "
+          "instance_name: node01\nendpoint: "
           "0.0.0.0:9000\n"}) {
         SCOPED_TRACE(source);
         std::ofstream(m_path) << source;
@@ -332,8 +270,7 @@ TEST_F(PluginProcessOptionsTest, KeepsStaticDefaultsWhenUnusedPolicyKeysArePrese
 }
 TEST_F(PluginProcessOptionsTest, LeavesProcessSpecificFieldsToConcreteProgram)
 {
-    std::ofstream(m_path) << "memory_max_bytes: 2147483648\nmanaged_memory_bytes: 1610612736\ninstance_name: "
-                             "node01\nendpoint: 127.0.0.1:9000\n"
+    std::ofstream(m_path) << "instance_name: node01\nendpoint: 127.0.0.1:9000\n"
                              "plugin_id: model.test.1\nmodel_dir: models/test\n";
     EXPECT_EQ(ReadPluginProcessOptions(YamlReader(m_path)).instanceName, "node01");
 }

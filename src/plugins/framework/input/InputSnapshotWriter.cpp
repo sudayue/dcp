@@ -94,37 +94,20 @@ bool InputSnapshotWriter::TrySubmit(
             return false;
         }
         const auto limit = m_configuration.queueBytes;
-        constexpr auto kSnapshotOverhead = sizeof(Snapshot) + 128;
-        if (limit <= kSnapshotOverhead || inputData.size() >= limit - kSnapshotOverhead ||
-            requestId.size() > limit - kSnapshotOverhead - inputData.size() - 1) {
-            WARNLOG("跳过异步正文快照：request_id=%s 原文超过队列额度", requestId.c_str());
+        if (inputData.size() > limit || requestId.size() > limit - inputData.size()) {
+            WARNLOG("跳过异步正文快照：request_id=%s 原文超过队列容量", requestId.c_str());
             return false;
         }
         std::unique_lock<std::mutex> lock(m_mutex);
-        const auto required = inputData.size() + requestId.size() + 2 + kSnapshotOverhead;
+        const auto required = inputData.size() + requestId.size();
         if (m_closing || required > limit - m_retainedBytes) {
             lock.unlock();
             WARNLOG("跳过异步正文快照：request_id=%s 队列关闭或额度不足", requestId.c_str());
             return false;
         }
-        // 快照是可选复制；先取得进程余量，失败不分配正文，也不等待活动任务退额。
-        auto memory = m_configuration.memoryBudget ? m_configuration.memoryBudget->TryAcquire(required)
-                                                   : std::optional<memory::MemoryLease>{};
-        if (m_configuration.memoryBudget && !memory) {
-            return false;
-        }
-        Snapshot snapshot{
-            memory ? std::move(*memory) : memory::MemoryLease{}, requestId, inputData, encoding, 0, ++m_sequence
-        };
-        snapshot.reservedBytes = snapshot.inputData.capacity() + snapshot.requestId.capacity() + 2 + kSnapshotOverhead;
-        if (snapshot.reservedBytes > limit - m_retainedBytes ||
-            (snapshot.memory && !snapshot.memory.Resize(snapshot.reservedBytes))) {
-            lock.unlock();
-            WARNLOG("跳过异步正文快照：request_id=%s 实际 capacity 超过队列额度", requestId.c_str());
-            return false;
-        }
+        Snapshot snapshot{requestId, inputData, encoding, required, ++m_sequence};
         m_pending.push_back(std::move(snapshot));
-        m_retainedBytes += m_pending.back().reservedBytes;
+        m_retainedBytes += m_pending.back().textBytes;
         lock.unlock();
         m_changed.notify_one();
         return true;
@@ -140,7 +123,7 @@ bool InputSnapshotWriter::Drain(std::chrono::steady_clock::time_point deadline)
     std::unique_lock<std::mutex> lock(m_mutex);
     m_closing = true;
     for (const auto& pending : m_pending) {
-        m_retainedBytes -= pending.reservedBytes;
+        m_retainedBytes -= pending.textBytes;
     }
     m_pending.clear();
     m_changed.notify_all();
@@ -190,11 +173,11 @@ void InputSnapshotWriter::Run() noexcept
         if (!snapshot) {
             continue;
         }
-        const auto reservedBytes = snapshot->reservedBytes;
+        const auto textBytes = snapshot->textBytes;
         snapshot.reset();
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            m_retainedBytes -= reservedBytes;
+            m_retainedBytes -= textBytes;
         }
     }
 }

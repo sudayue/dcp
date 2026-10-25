@@ -1,10 +1,6 @@
 # 声学插件默认配置；安装为 acoustic.yaml，以安装根为进程工作目录。
 # 身份库位置固定；默认 acoustic 实例数据位于 data/plugins/acoustic，路径不可配置。
 # max_running 同时决定任务并发上限与共享求解池大小；业务请求不配置线程数。
-# 默认 H/M=4096/3072 MiB，覆盖 8 个各 256 MiB 的任务包络及运行余量。
-# 内存字段可省略或单独覆盖，实际生效值仍须满足 0 < M < H 和任务容量。
-memory_max_mib: 4096
-managed_memory_mib: 3072
 instance_name: acoustic
 # 插件与其 execution/combined 部署在同机，默认通过回环地址通信。
 endpoint: 127.0.0.1:8730             # 本插件 RPC 地址，同时用于监听和登记。

@@ -12,7 +12,6 @@
 #include <thread>
 
 #include "contracts/PluginContract.h"
-#include "infra/memory/MemoryBudget.h"
 
 namespace dcp::plugin {
 /** @brief 作者在代码中选择的诊断策略；部署配置只提供实例独占目录。 */
@@ -23,7 +22,6 @@ struct InputSnapshotOptions
     std::size_t queueBytes = 64 * 1024 * 1024;
     std::size_t diskBytes = 1024 * 1024 * 1024;
     std::chrono::seconds retention{3600};
-    std::shared_ptr<memory::MemoryBudget> memoryBudget;
 };
 
 /** @brief 独立 IO 线程保存原始正文；失败只告警，队列和正在写入的快照共同占用额度。 */
@@ -47,11 +45,10 @@ public:
 private:
     struct Snapshot
     {
-        memory::MemoryLease memory;
         std::string requestId;
         std::string inputData;
         execution_contract::PayloadEncoding encoding;
-        std::size_t reservedBytes = 0;
+        std::size_t textBytes = 0;
         std::uint64_t sequence = 0;
     };
 

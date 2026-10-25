@@ -236,7 +236,7 @@ TEST_F(FastAcousticPluginTest, IgnoresLegacyRequestThreadSelection)
     }
 }
 
-TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPoolAndIndependentMemoryEnvelopes)
+TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPool)
 {
     class ConcurrentProbe final : public plugin::Plugin
     {
@@ -258,11 +258,11 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPoolAndIndependentMemo
         std::function<void()> m_enter;
     };
     auto concrete = std::make_shared<FastAcousticPlugin>(Configuration{m_directory / "eight-tasks"});
-    auto budget = std::make_shared<memory::MemoryBudget>(3ULL * 1024 * 1024 * 1024, 2052ULL * 1024 * 1024);
+
     auto configuration = ExecutionConfiguration();
     configuration.maxActiveExecutions = 8;
     configuration.allowedThreads = 8;
-    configuration.memoryBudget = budget;
+
     std::string error;
     ASSERT_TRUE(concrete->InitializeResources(configuration, error)) << error;
     test::ScopeExit drain([&] {
@@ -286,9 +286,6 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPoolAndIndependentMemo
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
         frozen.execution.maxActiveExecutions = 8;
         frozen.execution.allowedThreads = 8;
-        frozen.execution.memoryBudget = budget;
-        frozen.execution.workingMemoryBytes = 256 * 1024 * 1024;
-        frozen.execution.workingMemoryIncludesInputAndResult = true;
     });
     options.admission = std::make_shared<plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
     std::array<std::promise<plugin::ExecutorOutcome>, 8> completed;
@@ -325,78 +322,7 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPoolAndIndependentMemo
     }
     runtime.Stop();
     EXPECT_EQ(arrived, 8U);
-    EXPECT_GE(budget->Snapshot().peakBytes, 2048ULL * 1024 * 1024);
     drain.Run();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-}
-
-TEST_F(FastAcousticPluginTest, ReleasesSolverReservationBeforeHandingTheEncodedResultBackToRuntime)
-{
-    class CompletionProbe final : public plugin::Plugin
-    {
-    public:
-        CompletionProbe(std::shared_ptr<FastAcousticPlugin> concrete, std::shared_ptr<memory::MemoryBudget> budget)
-            : Plugin(concrete->Contract(), "声学阶段预算探针", concrete->PublishedLimits())
-            , m_concrete(std::move(concrete))
-            , m_budget(std::move(budget))
-        {
-        }
-        plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override
-        {
-            auto outcome = m_concrete->Execute(request, context);
-            afterExecutionBytes = m_budget->Snapshot().usedBytes;
-            inputReleased = request.Input().empty();
-            return outcome;
-        }
-        std::size_t afterExecutionBytes = 0;
-        bool inputReleased = false;
-
-    private:
-        std::shared_ptr<FastAcousticPlugin> m_concrete;
-        std::shared_ptr<memory::MemoryBudget> m_budget;
-    };
-    auto budget = std::make_shared<memory::MemoryBudget>(512 * 1024 * 1024, 260 * 1024 * 1024);
-    auto concrete = std::make_shared<FastAcousticPlugin>(Configuration{m_directory / "phase-budget"});
-    auto configuration = ExecutionConfiguration();
-    configuration.memoryBudget = budget;
-    configuration.workingMemoryBytes = 256 * 1024 * 1024;
-    configuration.workingMemoryIncludesInputAndResult = true;
-    std::string error;
-    ASSERT_TRUE(concrete->InitializeResources(configuration, error)) << error;
-    auto probe = std::make_unique<CompletionProbe>(concrete, budget);
-    auto* observer = probe.get();
-    plugin::ExecutionRuntimeOptions options;
-    options.admission = std::make_shared<plugin::RuntimeAdmission>(2, 64 * 1024 * 1024);
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& frozen) {
-        frozen.execution.memoryBudget = budget;
-        frozen.execution.workingMemoryBytes = configuration.workingMemoryBytes;
-        frozen.execution.workingMemoryIncludesInputAndResult = true;
-        frozen.execution.allowedThreads = 2;
-    });
-    plugin::ExecutionRuntime runtime(std::move(probe), options);
-    plugin::PluginExecutionBudget execution;
-    execution.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    plugin::PluginExecutionTask task{
-        "phase-budget", configuration.operations.front(), payload::Payload(ReadFixture().dump())
-    };
-    std::promise<plugin::ExecutorOutcome> completed;
-    auto pending = completed.get_future();
-    runtime.CalculateAsync(std::move(task), std::move(execution), [&completed](plugin::ExecutorOutcome outcome) {
-        completed.set_value(std::move(outcome));
-    });
-    auto outcome = pending.get();
-    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    EXPECT_TRUE(observer->inputReleased);
-    EXPECT_GT(observer->afterExecutionBytes, 0U);
-    EXPECT_LT(observer->afterExecutionBytes, 64U * 1024 * 1024);
-    EXPECT_GE(budget->Snapshot().peakBytes, 256U * 1024 * 1024);
-    runtime.Stop();
-    ASSERT_TRUE(concrete->DrainResourcesUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
-    const auto& success = std::get<plugin::ExecutorSuccess>(outcome.value);
-    EXPECT_EQ(budget->Snapshot().usedBytes, success.memory.Size());
-    EXPECT_EQ(success.memory.Size(), success.result.capacity() + 1);
-    outcome = plugin::ExecutorOutcome::Failed(ExecutionCode::kCancelled, "测试结果已消费");
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(FastAcousticPluginTest, EncodesIndependentTwelveByteHeadersForSmallGrids)
@@ -488,7 +414,7 @@ TEST_F(FastAcousticPluginTest, MissingRunTypeUsesCoherentWithoutChangingRequestB
     EXPECT_TRUE(request.Input().empty());
 }
 
-TEST_F(FastAcousticPluginTest, EnforcesGridResultWorkAndDomLimits)
+TEST_F(FastAcousticPluginTest, EnforcesLegacyGridAndResultLimits)
 {
     PluginExecutionContext context;
     auto& executor = *m_plugin;
@@ -499,24 +425,6 @@ TEST_F(FastAcousticPluginTest, EnforcesGridResultWorkAndDomLimits)
     input = ReadFixture();
     context.maxResultSize = 32;
     EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
-
-    // 小正文的大 capacity 也必须占用固定的工作预算。
-    std::string oversizedBody = "{}";
-    oversizedBody.reserve(256U * 1024 * 1024);
-    auto oversizedCapacity = MakeRequest(std::move(oversizedBody));
-    EXPECT_EQ(executor.Execute(oversizedCapacity, context).Code(), ExecutionCode::kUnavailable);
-
-    // 正文约 4 MiB，SAX 按节点预留会超过 256 MiB，拒绝时尚未建立 DOM。
-    std::string dense = "{\"Extra\":[";
-    dense.reserve(5U * 1024 * 1024);
-    for (std::size_t index = 0; index < 2U * 1024 * 1024; ++index) {
-        dense += "0,";
-    }
-    dense.back() = ']';
-    dense += '}';
-    const auto rejectedDom = executor.Execute(MakeRequest(std::move(dense)), context);
-    EXPECT_EQ(rejectedDom.Code(), ExecutionCode::kUnavailable);
-    EXPECT_NE(rejectedDom.message.find("DOM"), std::string::npos);
 }
 
 TEST_F(FastAcousticPluginTest, ArrayAndCountAxesKeepTheSameGridAndExactResultLimit)

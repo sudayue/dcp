@@ -16,7 +16,6 @@ NodeControlClientOptions MakeRemoteOptions(const PlatformOptions& options)
 {
     auto client = options.nodeControlRpc;
     client.controlEndpoint = options.controlEndpoint;
-    client.memoryBudget = options.memoryBudget;
     return client;
 }
 }  // namespace
@@ -41,9 +40,8 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
           {options.rpcEndpoint, instanceId}, static_cast<std::uint32_t>(options.maxLiveSessions),
           options.registration.heartbeatInterval
       }
-    , m_memoryBudget(options.memoryBudget)
     , m_maxInputSize(options.maxInputSize)
-    , m_plugins(PluginDirectoryOptions{options.pluginHeartbeatTimeout, {}, options.maxInputSize, options.memoryBudget})
+    , m_plugins(PluginDirectoryOptions{options.pluginHeartbeatTimeout, {}, options.maxInputSize})
     , m_pluginService(MakeServiceOptions(), m_plugins)
     , m_tasks(
           NodeExecutionOptions{
@@ -82,7 +80,7 @@ void ExecutionRuntime::BindControl(ExecutionControlPorts ports)
     if (m_nodeSession) {
         throw std::logic_error("执行能力不能重复绑定控制端");
     }
-    m_nodeSession = std::make_unique<NodeSession>(m_sessionOptions, std::move(ports.registration), m_memoryBudget);
+    m_nodeSession = std::make_unique<NodeSession>(m_sessionOptions, std::move(ports.registration));
     ConfigureControl(std::move(ports));
 }
 
@@ -92,7 +90,7 @@ void ExecutionRuntime::BindRemoteControl(const PlatformOptions& options)
         throw std::logic_error("执行能力不能重复绑定控制端");
     }
     m_remoteControl = std::make_unique<RemoteControl>(options, m_instanceId);
-    m_nodeSession = std::make_unique<NodeSession>(m_sessionOptions, m_remoteControl->nodes.Ports(), m_memoryBudget);
+    m_nodeSession = std::make_unique<NodeSession>(m_sessionOptions, m_remoteControl->nodes.Ports());
     auto* session = m_nodeSession.get();
     auto* proxy = &m_remoteControl->tasks;
     ExecutionControlPorts ports;

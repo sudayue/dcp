@@ -287,8 +287,7 @@ protected:
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-http-v2-" + GenerateUuidV4());
         PlatformOptions masterOptions;
-        masterOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        masterOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         masterOptions.role = PlatformRole::kControl;
         masterOptions.httpPort = test::AllocateAvailablePort();
         m_httpPort = masterOptions.httpPort;
@@ -303,8 +302,7 @@ protected:
         m_master = std::make_unique<PlatformApp>(masterOptions);
         ASSERT_TRUE(m_master->Start());
         PlatformOptions workerOptions;
-        workerOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        workerOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         workerOptions.projection.dbPath = m_directory / "worker-runtime.db";
         workerOptions.role = PlatformRole::kExecution;
         workerOptions.controlEndpoint = masterOptions.rpcEndpoint;
@@ -318,8 +316,7 @@ protected:
         m_descriptor.contract.operations = m_operations;
         m_descriptor.publishedLimits = m_publishedLimits;
         plugin::PluginProcessOptions pluginOptions;
-        pluginOptions.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        pluginOptions.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         pluginOptions.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         pluginOptions.platformEndpoint = workerOptions.rpcEndpoint;
         pluginOptions.heartbeatInterval = 100ms;
@@ -414,8 +411,7 @@ protected:
     std::unique_ptr<plugin::PluginHostApp> StartPublication(PluginAdvertisement definition)
     {
         plugin::PluginProcessOptions options;
-        options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        options.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         options.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         options.platformEndpoint = m_workerEndpoint;
         options.heartbeatInterval = 100ms;

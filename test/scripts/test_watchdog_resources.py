@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Python 3.7 可运行的资源退出监督回归；覆盖 v1 OOM、观察失败与取消完成权。"""
+"""Python 3.7 可运行的资源退出监督回归；覆盖 RSS 观测、实际退出失败与取消完成权。"""
 
 import asyncio
 from pathlib import Path
@@ -23,10 +23,14 @@ class Process:
         self.loop = asyncio.get_running_loop()
         self.exited = asyncio.Event()
         self.returncode = None
+        self.wait_error = None
         self.pid = 12345
         self.signals = []
 
     async def wait(self):
+        await asyncio.sleep(0)
+        if self.wait_error is not None:
+            raise self.wait_error
         await self.exited.wait()
         return self.returncode
 
@@ -39,23 +43,16 @@ class Process:
 
 
 class Group:
-    def __init__(self, process, *, version=1):
+    def __init__(self, process):
         self.process = process
-        self.version = version
-        self.path = Path("/fixture/resource-group")
+        self.name = "fixture-resource-group"
         self.occupied = True
-        self.oom = False
-        self.oom_error = None
+        self.memory_bytes = 1024
         self.kill_error = None
         self.exit_on_kill = True
         self.killed = threading.Event()
         self.kill_calls = 0
         self.remove_calls = 0
-
-    def oom_detected(self):
-        if self.oom_error is not None:
-            raise self.oom_error
-        return self.oom
 
     def kill(self):
         self.kill_calls += 1
@@ -73,7 +70,7 @@ class Group:
         return self.occupied
 
     def snapshot(self):
-        return {"populated": self.occupied, "oom": self.oom}
+        return {"populated": self.occupied, "memory_current_bytes": self.memory_bytes}
 
     def remove(self):
         if self.occupied:
@@ -105,47 +102,42 @@ class WatchdogResourceTest(unittest.TestCase):
         child.monitor = asyncio.create_task(supervisor._monitor_child(child, process, group))
         return child
 
-    def test_v1_child_oom_kills_the_generation_and_waits_for_actual_main_exit(self):
+    def test_rss_observation_never_kills_or_restarts_a_live_generation(self):
         async def scenario():
             supervisor = self.supervisor()
             process = Process()
             group = Group(process)
-            group.oom = True
-            group.exit_on_kill = False
+            group.memory_bytes = 2 * 1024 * 1024 * 1024
             child = self.observe(supervisor, process, group)
             record = child.record
-            self.assertTrue(await to_thread(group.killed.wait, 1))
+            await asyncio.sleep(.08)
             self.assertFalse(child.monitor.done())
             self.assertIs(child.process, process)
             self.assertIs(child.record, record)
+            self.assertEqual(group.kill_calls, 0)
             self.assertEqual(group.remove_calls, 0)
-            group.exit(-signal.SIGKILL)
+            self.assertEqual(child.phase, "ready")
+            group.exit(0)
             await asyncio.wait_for(child.monitor, 1)
-            self.assertEqual(group.kill_calls, 1)
+            self.assertEqual(group.kill_calls, 0)
             self.assertEqual(group.remove_calls, 1)
-            self.assertIsNone(child.process)
-            self.assertIsNone(child.resource_group)
-            self.assertIsNone(child.record)
-            self.assertEqual(child.last_exit_code, -signal.SIGKILL)
-            self.assertEqual(child.phase, "failed")
         asyncio.run(scenario())
-
-    def test_oom_observation_failure_preserves_ownership_and_interrupts_reconciliation(self):
+    def test_process_wait_failure_preserves_ownership_and_interrupts_reconciliation(self):
         async def scenario():
             supervisor = self.supervisor()
             process = Process()
             group = Group(process)
-            group.oom_error = OSError("OOM 计数读取失败")
+            process.wait_error = OSError("退出等待失败")
             child = self.observe(supervisor, process, group)
             record = child.record
-            with self.assertRaisesRegex(OSError, "OOM 计数读取失败"):
+            with self.assertRaisesRegex(OSError, "退出等待失败"):
                 await child.monitor
             self.assertIs(child.process, process)
             self.assertIs(child.resource_group, group)
             self.assertIs(child.record, record)
             self.assertTrue(supervisor._changed.is_set())
-            self.assertIn("OOM 计数读取失败", child.error)
-            with self.assertRaisesRegex(WatchdogError, "OOM 计数读取失败"):
+            self.assertIn("退出等待失败", child.error)
+            with self.assertRaisesRegex(WatchdogError, "退出等待失败"):
                 await asyncio.wait_for(supervisor._reconcile(), 1)
             self.assertEqual(group.remove_calls, 0)
         asyncio.run(scenario())
@@ -155,7 +147,8 @@ class WatchdogResourceTest(unittest.TestCase):
             supervisor = self.supervisor()
             process = Process()
             group = Group(process)
-            group.oom = True
+            supervisor._shutdown_timeout = 0
+            process.exit(0)
             group.kill_error = PermissionError("资源组强杀被拒绝")
             child = self.observe(supervisor, process, group)
             with self.assertRaisesRegex(PermissionError, "强杀被拒绝"):
@@ -174,7 +167,7 @@ class WatchdogResourceTest(unittest.TestCase):
         async def scenario():
             supervisor = self.supervisor()
             process = Process()
-            group = Group(process, version=2)
+            group = Group(process)
             child = supervisor._child("plugin", "resource-test")
             child.process = process
             child.resource_group = group
@@ -190,7 +183,7 @@ class WatchdogResourceTest(unittest.TestCase):
         async def scenario():
             supervisor = self.supervisor()
             process = Process()
-            group = Group(process, version=2)
+            group = Group(process)
             group.kill_error = PermissionError("停止强杀失败")
             child = self.observe(supervisor, process, group)
             try:
@@ -211,7 +204,7 @@ class WatchdogResourceTest(unittest.TestCase):
         async def scenario():
             supervisor = self.supervisor()
             process = Process()
-            group = Group(process, version=2)
+            group = Group(process)
             child = self.observe(supervisor, process, group)
             capture = asyncio.get_running_loop().create_future()
             child.console_capture = capture
@@ -235,7 +228,7 @@ class WatchdogResourceTest(unittest.TestCase):
             supervisor = self.supervisor()
             process = Process()
             group = Group(process)
-            group.oom_error = OSError("资源读取失败")
+            process.wait_error = OSError("资源读取失败")
             child = self.observe(supervisor, process, group)
             child.desired_running = False
             with self.assertRaises(OSError):
@@ -245,7 +238,7 @@ class WatchdogResourceTest(unittest.TestCase):
             self.assertIn("资源读取失败", supervisor._error)
         asyncio.run(scenario())
 
-    def test_cancelled_oom_wait_cannot_revoke_the_running_kill_or_publish_completion(self):
+    def test_cancelled_cleanup_cannot_revoke_the_running_kill_or_publish_completion(self):
         async def scenario():
             supervisor = self.supervisor()
             process = Process()
@@ -261,7 +254,8 @@ class WatchdogResourceTest(unittest.TestCase):
                         finished.set()
 
             group = SlowKill(process)
-            group.oom = True
+            supervisor._shutdown_timeout = 0
+            process.exit(0)
             child = self.observe(supervisor, process, group)
             record = child.record
             try:
@@ -288,7 +282,7 @@ class WatchdogResourceTest(unittest.TestCase):
             supervisor = self.supervisor()
             process = Process()
             group = Group(process)
-            group.oom_error = OSError("旧代 OOM 读取失败")
+            process.wait_error = OSError("旧代退出等待失败")
             child = self.observe(supervisor, process, group)
             old_monitor = child.monitor
             await asyncio.sleep(0)

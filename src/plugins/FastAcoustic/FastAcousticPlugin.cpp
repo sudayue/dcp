@@ -36,7 +36,6 @@ using plugin::PluginExecutionContext;
 constexpr std::string_view kOperation = "calculate";
 constexpr std::size_t kMaxInputBytes = 60 * 1024 * 1024;
 constexpr std::size_t kMaxResultBytes = 256 * 1024 * 1024;
-constexpr std::size_t kMaxWorkBytes = 256 * 1024 * 1024;
 constexpr std::size_t kMaxFieldCells = 4000000;
 constexpr std::string_view kFieldMagic = "BTL1";
 // BTL1 头只包含格式标识和两个维度；正文为深度主序的小端 binary64，不使用 C++ 对象布局序列化。
@@ -299,7 +298,6 @@ bool FastAcousticPlugin::InitializeResources(const plugin::PluginExecutionConfig
     }
     m_threadPool = std::make_unique<ThreadPool>(configuration.maxActiveExecutions);
     auto snapshots = MakeSnapshotOptions(m_configuration);
-    snapshots.memoryBudget = configuration.memoryBudget;
     m_snapshots = std::make_unique<InputSnapshotWriter>(snapshots);
     return true;
 }
@@ -321,17 +319,11 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
     if (StopRequested(context)) {
         return ExecutorOutcome::Failed(StopCode(context), "断面解析前已停止");
     }
-    const auto receivedBytes = request.Input().capacity() + 1;
-    if (receivedBytes >= kMaxWorkBytes) {
-        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "收到正文 capacity 耗尽工作额度");
-    }
     static_cast<void>(m_snapshots->TrySubmit(request.requestId, request.Input(), PayloadEncoding::kJson));
     try {
         timings.Start(Timings::Stage::kParse);
-        const auto remainingWorkBytes = kMaxWorkBytes - receivedBytes;
-        auto parsed = ParseJsonInput(request.Input(), remainingWorkBytes, context);
+        auto input = ParseJsonInput(request.Input(), context);
         request.ReleaseInput();
-        auto& input = parsed.value;
         const auto publicationMaximum = std::min(context.maxResultSize, kMaxResultBytes);
         const auto format = input.value("ResultFormat", std::string());
         if (input.contains("ResultFormat") && format != "full" && format != "btl1") {
@@ -401,27 +393,14 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
             return ExecutorOutcome::Failed(StopCode(context), "断面编码前已停止");
         }
         timings.Start(Timings::Stage::kEncode);
-        const auto resultCapacity = result.TLout.capacity() * sizeof(double);
-        if (parsed.reservedBytes > remainingWorkBytes || resultCapacity > remainingWorkBytes - parsed.reservedBytes ||
-            grid.resultBytes + 1 > remainingWorkBytes - parsed.reservedBytes - resultCapacity) {
-            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "原核结果及最终编码超过实际剩余工作额度");
-        }
         if (result.NRz != grid.depthCount || result.NRr != grid.rangeCount) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "原核返回维度与请求不一致");
-        }
-        const auto encodingCapacity = grid.resultBytes + 1;
-        const auto encodingEnvelope = parsed.reservedBytes + resultCapacity + encodingCapacity;
-        if (!context.ReduceWorkingMemoryTo(encodingEnvelope)) {
-            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "编码阶段剩余工作及结果超过执行预留");
         }
         auto encoded = EncodeResult(result, publicationMaximum);
         if (!encoded.IsSucceeded()) {
             return encoded;
         }
         auto bytes = std::move(encoded).TakeResultData();
-        if (bytes.capacity() + 1 > encodingCapacity) {
-            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "最终编码 capacity 超过编码阶段预留");
-        }
         if (bytes.size() != grid.resultBytes) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "原核返回网格与请求不一致");
         }

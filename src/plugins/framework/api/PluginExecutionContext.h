@@ -147,11 +147,6 @@ public:
     bool StopRequested() const;
     /** @brief 接纳作者进度；无观察回调时仍检查值，非法值先于宿主停止检查抛出 invalid_argument。 */
     void ReportProgress(WorkflowProgress progress) const;
-    /** @brief 已销毁对应工作缓冲后缩减本次工作及候选结果预留，不包含独立原始输入租约。
-     * 仅在 Execute 当前线程调用；bytes 不得大于当前预留，失败保持原值；未装配预算时直接成功。
-     * 调用方仍须覆盖全部存活工作和后续候选结果分配，不能用本接口申请更多内存。
-     */
-    bool ReduceWorkingMemoryTo(std::size_t bytes) const;
 
 private:
     friend class PluginCaller;
@@ -162,8 +157,6 @@ private:
     CallPort m_call;
     LazyCallPort m_lazyCall;
     std::function<void(WorkflowProgress)> m_progress;
-    std::function<bool(std::size_t)> m_reduceWorkingMemory;
 };
-
 }  // namespace dcp::plugin
 #endif  // DCP_PLUGINS_FRAMEWORK_API_PLUGIN_EXECUTION_CONTEXT_H

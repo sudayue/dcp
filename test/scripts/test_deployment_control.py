@@ -115,12 +115,11 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(deployment, "import_model") as importer, \
              mock.patch.object(deployment, "ensure_offline"):
             deployment.offline_operation(self.prefix, "plugin_import", {"name": "ram_01", "source": str(source)})
-            resources = {}
-            importer.assert_called_once_with(self.prefix, source, "ram_01", offline=True, resources=resources)
+            importer.assert_called_once_with(self.prefix, source, "ram_01", offline=True)
             importer.reset_mock()
             await deployment.handle_operation(
                 self.supervisor(), "plugin_import", {"name": "ram_02", "source": str(source)})
-            importer.assert_called_once_with(self.prefix, source, "ram_02", resources=resources)
+            importer.assert_called_once_with(self.prefix, source, "ram_02")
             importer.reset_mock()
             arguments = {"name": "ram_01", "source": str(source), "plugin_id": "model.propogation.1"}
             with self.assertRaisesRegex(ValueError, "不接受 plugin_id"):
@@ -145,7 +144,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verify.call_count, 2)
         for call in verify.call_args_list:
             self.assertEqual(call.args[0], command)
-            self.assertEqual(call.args[1], selected.description)
+            self.assertEqual(len(call.args), 1)
 
     def test_configuration_commit_failure_restores_all_previous_files(self):
         plugin = self.prefix / "conf/plugin.yaml"
@@ -430,7 +429,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
             awaitable.close()
         with mock.patch.object(sys, "argv", ["dcpctl", "--prefix", str(self.prefix), "watchdog", "run"]), \
              mock.patch.object(deployment.asyncio, "run", side_effect=run) as runner, \
-             mock.patch.object(deployment, "prepare_watchdog_root") as prepare, \
+             mock.patch.object(deployment, "ProcessGroups") as prepare, \
              mock.patch.object(deployment, "run_cli") as client:
             self.assertEqual(deployment.main(), 0)
         runner.assert_called_once()

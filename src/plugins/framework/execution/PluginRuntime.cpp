@@ -105,8 +105,8 @@ private:
                 };
                 outcome = {
                     TaskSuccess{
-                        operation.operation.outputEncoding,
-                        payload::Payload(std::move(success.result), std::move(success.memory)), std::move(receipt)
+                        operation.operation.outputEncoding, payload::Payload(std::move(success.result)),
+                        std::move(receipt)
                     },
                     std::move(candidate.message)
                 };

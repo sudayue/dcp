@@ -18,7 +18,7 @@ import urllib.request
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "support"))
-from cgroup_process import ProcessBoundaries, kTestLimits
+from process_group import ProcessBoundaries
 
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -80,12 +80,10 @@ def run(options):
             work.mkdir()
             ready_marker = work / "ready"
             if executable == plugin:
-                config.update(kTestLimits)
                 config["ready_marker"] = str(ready_marker)
                 listen_ports = [int(config["endpoint"].rsplit(":", 1)[1])]
             else:
                 settings = config["platform"]
-                settings["resources"] = dict(kTestLimits)
                 listen_ports = [int(settings["rpc_endpoint"].rsplit(":", 1)[1])]
                 if settings["role"] != "execution":
                     listen_ports.append(settings["http_port"])
@@ -95,7 +93,7 @@ def run(options):
             logs.append(log)
             for port in listen_ports:
                 port_reservations.pop(port).close()
-            process = subprocess.Popen(boundaries.command([str(executable), f"--config={path}"]),
+            process = boundaries.start([str(executable), f"--config={path}"],
                                        cwd=work, stdout=log, stderr=log)
             processes.append(process)
             if executable == plugin:

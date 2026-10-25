@@ -167,10 +167,4 @@ void PluginExecutionContext::ReportProgress(WorkflowProgress progress) const
         m_progress(std::move(progress));
     }
 }
-
-bool PluginExecutionContext::ReduceWorkingMemoryTo(std::size_t bytes) const
-{
-    return !m_reduceWorkingMemory || m_reduceWorkingMemory(bytes);
-}
-
 }  // namespace dcp::plugin

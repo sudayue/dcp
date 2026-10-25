@@ -9,7 +9,6 @@
 #include <filesystem>
 #include <functional>
 #include <future>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -1438,143 +1437,6 @@ TEST(ChildCallsTest, NestedSameInstanceWithOneActivity)
     EXPECT_EQ(runtime.Snapshot().liveSessions, 0U);
 }
 
-TEST(ChildCallsTest, ParentWorkingMemoryIsRetainedAndInsufficientLocalChildMemoryFailsWithoutWaiting)
-{
-    auto budget = std::make_shared<dcp::memory::MemoryBudget>(1536, 1024);
-    auto gate = std::make_shared<RuntimeActivity>(1);
-    auto childOptions = WorkflowOptions();
-    dcp::plugin::test_fixture::ConfigureExecution(childOptions, [&](auto& configuration) {
-        configuration.execution.memoryBudget = budget;
-        configuration.execution.workingMemoryBytes = 1024;
-        configuration.execution.workingMemoryIncludesInputAndResult = true;
-    });
-    childOptions.activity = gate;
-    std::atomic<int> calls{0};
-    ExecutionRuntime child(
-        std::make_unique<Compute>([&] {
-            ++calls;
-            return Success("leaf");
-        }),
-        childOptions
-    );
-    auto parentOptions = WithChildCalls(
-        [&](BoundExecution invocation, ExecutionDone done) {
-            auto selection = invocation.assignment.selection;
-            child.CalculateAsync(
-                PreparedTask(dcp::test::AlgorithmRequest(std::move(invocation))), Budget(),
-                [done = std::move(done), selection](ExecutorOutcome outcome) mutable {
-                    done(dcp::test::CompleteExecutorResult(
-                        std::move(outcome), selection, dcp::PayloadEncoding::kJson,
-                        "11111111-1111-4111-8111-111111111111"
-                    ));
-                }
-            );
-            return dcp::plugin::WorkflowCancellation{};
-        },
-        childOptions
-    );
-    ExecutionRuntime parent(
-        std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
-            EXPECT_GE(budget->Snapshot().usedBytes, 1024U);
-            return context.ForPlugin("test.workflow").Call("compute", std::string{});
-        }),
-        std::move(parentOptions)
-    );
-    auto result = Submit(parent, "root");
-    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
-    EXPECT_EQ(result.get().Code(), ExecutionCode::kUnavailable);
-    EXPECT_EQ(calls.load(), 0);
-    parent.Stop();
-    child.Stop();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-}
-
-TEST(ChildCallsTest, ResultMemoryFailurePreservesAnAlreadyObservedChildContinuation)
-{
-    auto options = WorkflowOptions();
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1024, 512);
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.workingMemoryBytes = 512;
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.workingMemoryIncludesInputAndResult = true;
-    });
-    options = WithChildCalls(
-        [](BoundExecution, ExecutionDone done) {
-            done(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "子执行仍未退出", {}, std::nullopt, true));
-            return dcp::plugin::WorkflowCancellation{};
-        },
-        options
-    );
-    ExecutionRuntime runtime(
-        std::make_unique<Workflow>([](const ExecutionRequest&, const PluginExecutionContext& context) {
-            const auto child = context.ForPlugin("test.workflow").Call("compute", std::string{});
-            EXPECT_TRUE(child.ExecutionMayContinue());
-            std::string fallback = "ok";
-            fallback.reserve(4096);
-            return Success(std::move(fallback));
-        }),
-        options
-    );
-    auto pending = Submit(runtime, "root");
-    ASSERT_EQ(pending.wait_for(1s), std::future_status::ready);
-    const auto result = pending.get();
-    EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
-    EXPECT_EQ(result.message, "实际结果内存超过执行预留");
-    EXPECT_TRUE(result.ExecutionMayContinue());
-    runtime.Stop();
-    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
-}
-
-TEST(ChildCallsTest, LazyInputPreparationAcquiresProcessBudgetBeforeCallingTheProducer)
-{
-    auto options = WorkflowOptions();
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1536, 1024);
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.workingMemoryBytes = 1024;
-    });
-    dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.workingMemoryIncludesInputAndResult = true;
-    });
-    std::atomic<int> prepared{0};
-    options = WithChildCalls(
-        [](BoundExecution, ExecutionDone) {
-            ADD_FAILURE() << "预算不足时不应派发子调用";
-            return dcp::plugin::WorkflowCancellation{};
-        },
-        options
-    );
-    ExecutionRuntime runtime(
-        std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
-            const auto summary =
-                context.ForPlugin("test.workflow")
-                    .Call(
-                        "compute", 1,
-                        [&](std::size_t) -> dcp::plugin::CallResult<std::string> {
-                            ++prepared;
-                            return std::string("input");
-                        },
-                        [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
-                            return std::nullopt;
-                        }
-                    );
-            EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary.at(0)));
-            return Success("done");
-        }),
-        options
-    );
-    auto result = Submit(runtime, "root");
-    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
-    EXPECT_TRUE(result.get().IsSucceeded());
-    EXPECT_EQ(prepared.load(), 0);
-    runtime.Stop();
-    EXPECT_EQ(options.configuration->execution.memoryBudget->Snapshot().usedBytes, 0U);
-}
-
 TEST(ChildCallsTest, ActivityStopQueryRunsOutsideGateLock)
 {
     RuntimeActivity gate(1);
@@ -2857,5 +2719,4 @@ TEST(ChildCallsTest, NativeResultCapacityIsRejectedBeforeReceiverAllocation)
     EXPECT_EQ(files->Snapshot().usedSize, 0U);
     EXPECT_EQ(files->Snapshot().entries, 0U);
 }
-
 }  // namespace

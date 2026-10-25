@@ -3,14 +3,10 @@
 #define DCP_PLATFORM_NODE_NODE_OPTIONS_H
 #include <chrono>
 #include <functional>
-#include <memory>
 
 #include "NodeTypes.h"
 
 namespace dcp {
-namespace memory {
-class MemoryBudget;
-}
 /** @brief 节点登记恢复的心跳与退避基准，不包含 RPC 通信参数。 */
 struct NodeSessionPolicy
 {
@@ -20,7 +16,6 @@ struct NodeSessionPolicy
 using NodeServiceClockNow = std::function<NodeServiceTimePoint()>;
 struct NodeServiceOptions
 {
-    std::shared_ptr<memory::MemoryBudget> memoryBudget{};
     std::chrono::milliseconds heartbeatTimeout{15000};
     std::chrono::milliseconds expirySweepInterval{1000};
     NodeServiceClockNow clockNow = []() { return std::chrono::steady_clock::now(); };

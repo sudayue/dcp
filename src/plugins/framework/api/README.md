@@ -15,11 +15,10 @@ PluginExecutionConfig.operations 是完整 EnabledOperation 子集及实际字�
 唯一的本地门禁约束；等待子调用时让出，恢复业务前重新取得。空展示名仍合法。
 
 PluginExecutionRequest 通过 framework 状态层实现拥有输入，Input() 的借用在 ReleaseInput() 后失效；
-ReleaseInput() 同步释放正文与预算，作者不得异步借用。候选结果随内存租约移动，不能复制候选所有权。
+ReleaseInput() 同步释放正文，作者不得异步借用。候选结果随正文移动，不能复制候选所有权。
 接口不包含 RPC、数据库或登记线程实现。PluginExecutionContext 借用当前执行会话；
 PluginCaller 与上下文不得跨线程或越过作者调用返回。候选结果由执行机制规范化，
 统一运行时提交唯一最终结果。Plugin 的同一共享控制块覆盖业务、完成尾部与作者资源使用期。
 
-作者销毁阶段工作缓冲后，可调用 context.ReduceWorkingMemoryTo(bytes) 缩减当前执行的工作与候选结果预留；
-该入口不能增长额度，不包含独立原文租约，缩减后仍须覆盖全部存活对象及后续结果分配。
-Runtime 保留最终结果所需租约并随正文转交，作者不得通过阶段结束通知提前释放仍被借用的存储。
+作者直接维护算法工作对象的生命周期，运行时不估算或预留工作空间。
+最终正文按移动所有权转交，通信尾部结束后才释放。输入、结果、会话、队列及并发限制继续生效。

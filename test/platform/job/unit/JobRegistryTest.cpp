@@ -14,7 +14,6 @@
 
 #include <gtest/gtest.h>
 
-#include "infra/memory/MemoryBudget.h"
 #include "job/JobRegistry.h"
 #include "support/JobTestSupport.h"
 
@@ -36,7 +35,6 @@ class JobRegistryTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_options.memoryBudget = m_memoryBudget;
         m_options.failureRetention = 10ms;
         m_options.tombstoneRetention = 10ms;
         m_options.maxAdmittedJobs = 2;
@@ -84,17 +82,11 @@ protected:
         );
     }
     std::atomic<std::int64_t> m_elapsed{0};
-    std::shared_ptr<memory::MemoryBudget> m_memoryBudget = std::make_shared<memory::MemoryBudget>(8 * 1024 * 1024);
+
     JobRegistryOptions m_options;
     std::unique_ptr<JobRegistry> m_jobs;
 };
 
-TEST_F(JobRegistryTest, StartupRequiresTheProcessMemoryBudget)
-{
-    auto options = m_options;
-    options.memoryBudget.reset();
-    EXPECT_THROW(JobRegistry{options}, std::invalid_argument);
-}
 TEST_F(JobRegistryTest, AdmissionOnlyReservesMetadataAndRejectsDuplicateOrFullAdmission)
 {
     ASSERT_TRUE(Create("a"));
@@ -102,13 +94,12 @@ TEST_F(JobRegistryTest, AdmissionOnlyReservesMetadataAndRejectsDuplicateOrFullAd
     EXPECT_FALSE(Create("a"));
     EXPECT_FALSE(Create("full"));
     EXPECT_EQ(m_jobs->JobCount(), 2U);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     EXPECT_TRUE(m_jobs->RemovePendingJob("b"));
     EXPECT_TRUE(Create("replacement"));
     EXPECT_FALSE(Create("expired", 32, JobTimePoint{}));
 }
-TEST_F(JobRegistryTest, CompleteBodyAndOriginalBudgetMoveToTheConsumerExactlyOnce)
+TEST_F(JobRegistryTest, CompleteBodyMovesToTheConsumerExactlyOnce)
 {
     const std::string bytes(256, 'b');
     ASSERT_TRUE(Create("a", bytes.size()));
@@ -118,9 +109,7 @@ TEST_F(JobRegistryTest, CompleteBodyAndOriginalBudgetMoveToTheConsumerExactlyOnc
     auto& body = std::get<TaskSuccess>(outcome.value).result;
     ASSERT_TRUE(body.IsMemory());
     const auto* originalBuffer = body.MemoryBytes().data();
-    const auto charged = m_memoryBudget->Snapshot().usedBytes;
-    const auto peak = m_memoryBudget->Snapshot().peakBytes;
-    EXPECT_GE(charged, bytes.size() + 1);
+
     ASSERT_TRUE(m_jobs->CompleteTask("a", std::move(outcome)));
     EXPECT_EQ(Find("a").State(), JobState::kSucceeded);
     EXPECT_EQ(Find("a").Result()->receipt, std::get<TaskSuccess>(MakeTaskResult().value).receipt);
@@ -132,15 +121,11 @@ TEST_F(JobRegistryTest, CompleteBodyAndOriginalBudgetMoveToTheConsumerExactlyOnc
     EXPECT_EQ(delivered.MemoryBytes(), bytes);
     EXPECT_EQ(delivered.MemoryBytes().data(), originalBuffer);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, charged);
-    EXPECT_EQ(m_memoryBudget->Snapshot().peakBytes, peak);
     EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kNotReady);
     m_elapsed = 10;
     EXPECT_EQ(m_jobs->CleanupTerminalJobs().removedRecords, 1U);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, charged);
     EXPECT_EQ(delivered.MemoryBytes(), bytes);
     delivered.Release();
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
 }
 TEST_F(JobRegistryTest, CompletionWaitSeesSuccessOnlyAfterTheWholeResultFinishes)
 {
@@ -192,7 +177,6 @@ TEST_F(JobRegistryTest, ShortAndOversizedReceptionNeverPublishPartialSuccess)
         EXPECT_EQ(Find(id).State(), JobState::kRunning);
         ASSERT_TRUE(m_jobs->CompleteTask(id, TaskOutcome::Failed(ExecutionCode::kInternal, "结果长度不完整")));
         EXPECT_EQ(Find(id).State(), JobState::kFailed);
-        EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
     }
 }
 TEST_F(JobRegistryTest, RootReceiverRejectsWrongEncodingLengthAndDuplicateWriter)
@@ -204,58 +188,11 @@ TEST_F(JobRegistryTest, RootReceiverRejectsWrongEncodingLengthAndDuplicateWriter
     EXPECT_EQ(std::get<storage::FileFailure>(wrong).code, storage::FileCode::kInvalidArgument);
     auto oversized = m_jobs->ReceiveResult("a", PayloadEncoding::kProtobuf, 33);
     EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(oversized));
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
     auto receiver = ReceiveResult("a", "data");
     auto duplicate = m_jobs->ReceiveResult("a", PayloadEncoding::kProtobuf, 4);
     ASSERT_TRUE(std::holds_alternative<storage::FileFailure>(duplicate));
     EXPECT_EQ(std::get<storage::FileFailure>(duplicate).code, storage::FileCode::kDuplicate);
     EXPECT_TRUE(m_jobs->CompleteTask("a", FinishResult(receiver)));
-}
-TEST_F(JobRegistryTest, InsufficientBudgetRejectsReceptionBeforeAnyResultAllocation)
-{
-    ASSERT_TRUE(Create("a"));
-    ASSERT_TRUE(m_jobs->MarkRunning("a"));
-    auto occupied = m_memoryBudget->TryAcquire(m_memoryBudget->Limit());
-    ASSERT_TRUE(occupied);
-    auto received = m_jobs->ReceiveResult("a", PayloadEncoding::kProtobuf, 4);
-    ASSERT_TRUE(std::holds_alternative<storage::FileFailure>(received));
-    EXPECT_EQ(std::get<storage::FileFailure>(received).code, storage::FileCode::kCapacity);
-    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, m_memoryBudget->Limit());
-    EXPECT_TRUE(m_jobs->CompleteTask("a", TaskOutcome::Failed(ExecutionCode::kUnavailable, "接收预算不足")));
-    EXPECT_EQ(Find("a").State(), JobState::kFailed);
-    occupied.reset();
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
-}
-TEST_F(JobRegistryTest, UnbudgetedNativeResultCannotBypassTheProcessLimit)
-{
-    ASSERT_TRUE(Create("a"));
-    auto occupied = m_memoryBudget->TryAcquire(m_memoryBudget->Limit());
-    ASSERT_TRUE(occupied);
-    ASSERT_TRUE(m_jobs->CompleteTask("a", MakeTaskResult()));
-    const auto record = Find("a");
-    EXPECT_EQ(record.State(), JobState::kFailed);
-    ASSERT_TRUE(record.Failure());
-    EXPECT_EQ(record.Failure()->execution.code, ExecutionCode::kUnavailable);
-    EXPECT_EQ(record.Failure()->execution.fact, execution_contract::ExecutionFact::kUnspecified);
-    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, m_memoryBudget->Limit());
-}
-TEST_F(JobRegistryTest, ForeignResultBudgetCannotBePublishedAsOwnedProcessMemory)
-{
-    ASSERT_TRUE(Create("a"));
-    memory::MemoryBudget foreign(128);
-    auto lease = foreign.TryAcquire(32);
-    ASSERT_TRUE(lease);
-    auto outcome = MakeTaskResult("data");
-    std::get<TaskSuccess>(outcome.value).result = payload::Payload("data", std::move(*lease));
-    ASSERT_TRUE(m_jobs->CompleteTask("a", std::move(outcome)));
-    const auto record = Find("a");
-    ASSERT_TRUE(record.Failure());
-    EXPECT_EQ(record.Failure()->execution.code, ExecutionCode::kInternal);
-    EXPECT_EQ(record.Failure()->execution.fact, execution_contract::ExecutionFact::kUnspecified);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
-    EXPECT_EQ(foreign.Snapshot().usedBytes, 0U);
 }
 TEST_F(JobRegistryTest, WrongEncodingReceiptAndOversizedSuccessBecomeFailures)
 {
@@ -278,23 +215,19 @@ TEST_F(JobRegistryTest, WrongEncodingReceiptAndOversizedSuccessBecomeFailures)
         ASSERT_TRUE(m_jobs->CompleteTask(id, std::move(outcome)));
         EXPECT_EQ(Find(id).State(), JobState::kFailed);
         EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
-        EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
         m_elapsed.fetch_add(10);
         m_jobs->CleanupTerminalJobs();
     }
 }
-TEST_F(JobRegistryTest, CancelledReceiverRetainsItsBudgetUntilTheActualReceptionTailExits)
+TEST_F(JobRegistryTest, CancelledReceiverMayFinishWithoutPublishingSuccess)
 {
     ASSERT_TRUE(Create("a"));
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
     auto receiver = ReceiveResult("a", "data");
-    const auto charged = m_memoryBudget->Snapshot().usedBytes;
-    ASSERT_GT(charged, 0U);
+
     ASSERT_TRUE(m_jobs->CancelJob("a"));
     EXPECT_EQ(Find("a").State(), JobState::kCancelled);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, charged);
     EXPECT_FALSE(m_jobs->CompleteTask("a", FinishResult(receiver)));
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
 }
 TEST_F(JobRegistryTest, RunningTimeoutRejectsLateSuccessWithoutPrematurelyReleasingItsBody)
@@ -303,14 +236,12 @@ TEST_F(JobRegistryTest, RunningTimeoutRejectsLateSuccessWithoutPrematurelyReleas
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
     auto receiver = ReceiveResult("a", "result");
     auto outcome = FinishResult(receiver);
-    const auto charged = m_memoryBudget->Snapshot().usedBytes;
+
     m_elapsed = 1;
     EXPECT_EQ(m_jobs->CleanupTerminalJobs().timedOutJobs, 1U);
     EXPECT_TRUE(Find("a").ExecutionMayContinue());
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, charged);
     EXPECT_FALSE(m_jobs->CompleteTask("a", std::move(outcome)));
     EXPECT_EQ(Find("a").State(), JobState::kTimedOut);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
 }
 TEST_F(JobRegistryTest, CompletionRechecksDeadlineAfterTheReceiverHasFinished)
 {
@@ -323,7 +254,6 @@ TEST_F(JobRegistryTest, CompletionRechecksDeadlineAfterTheReceiverHasFinished)
     EXPECT_EQ(Find("a").State(), JobState::kTimedOut);
     EXPECT_EQ(Find("a").Failure()->execution.code, ExecutionCode::kTimeout);
     EXPECT_EQ(Find("a").Failure()->execution.fact, execution_contract::ExecutionFact::kUnspecified);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
 }
 TEST_F(JobRegistryTest, ConcurrentDuplicateCompletionsPublishOnlyOneOwnedResult)
 {
@@ -347,7 +277,6 @@ TEST_F(JobRegistryTest, ConcurrentDuplicateCompletionsPublishOnlyOneOwnedResult)
     const auto& bytes = std::get<payload::Payload>(result).MemoryBytes();
     EXPECT_TRUE(bytes == "first" || bytes == "second");
     std::get<payload::Payload>(result).Release();
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
 }
 TEST_F(JobRegistryTest, OldGenerationCannotReceiveOrPublishIntoAReusedJobId)
 {
@@ -409,7 +338,7 @@ TEST_F(JobRegistryTest, OldGenerationCannotAcquireOrReleaseTheReplacementComplet
     ASSERT_TRUE(Create("same"));
     const auto newToken = Find("same").resultToken;
     ASSERT_TRUE(m_jobs->CompleteTask("same", MakeTaskResult("new"), newToken));
-    const auto charged = m_memoryBudget->Snapshot().usedBytes;
+
     auto stale = m_jobs->AcquireResult("same", oldToken);
     ASSERT_TRUE(std::holds_alternative<JobResultFailure>(stale));
     EXPECT_EQ(std::get<JobResultFailure>(stale).code, JobResultCode::kNotFound);
@@ -419,24 +348,19 @@ TEST_F(JobRegistryTest, OldGenerationCannotAcquireOrReleaseTheReplacementComplet
     m_jobs->ReleaseResult("same", oldToken);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 1U);
     EXPECT_EQ(m_jobs->ResultSnapshot().size, 3U);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, charged);
     auto result = m_jobs->AcquireResult("same", newToken);
     ASSERT_TRUE(std::holds_alternative<payload::Payload>(result));
     auto& body = std::get<payload::Payload>(result);
     EXPECT_EQ(body.MemoryBytes(), "new");
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, charged);
     body.Release();
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
 }
 TEST_F(JobRegistryTest, TerminalCleanupReleasesOnlyTheUnclaimedResult)
 {
     ASSERT_TRUE(Create("a"));
     ASSERT_TRUE(m_jobs->CompleteTask("a", MakeTaskResult()));
-    EXPECT_GT(m_memoryBudget->Snapshot().usedBytes, 0U);
     m_elapsed = 10;
     EXPECT_EQ(m_jobs->CleanupTerminalJobs().removedRecords, 1U);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
     EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kNotFound);
 }
 TEST_F(JobRegistryTest, AbandonedSynchronousConsumerReleasesTheCompleteResultImmediately)
@@ -446,7 +370,6 @@ TEST_F(JobRegistryTest, AbandonedSynchronousConsumerReleasesTheCompleteResultImm
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 1U);
     m_jobs->ReleaseResult("a");
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
-    EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
     EXPECT_EQ(Find("a").State(), JobState::kSucceeded);
     EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kNotReady);
 }
@@ -473,7 +396,6 @@ TEST_F(JobRegistryTest, EmptyBinaryAndMultiChunkResultsAreDeliveredWithoutFileFa
         EXPECT_TRUE(body.IsMemory());
         EXPECT_EQ(body.MemoryBytes(), bodies[index]);
         body.Release();
-        EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
         m_elapsed.fetch_add(10);
         m_jobs->CleanupTerminalJobs();
     }
@@ -609,7 +531,6 @@ TEST_F(JobRegistryTest, ExplicitTerminationReasonsKeepTimeoutAndShutdownFacts)
         EXPECT_TRUE(record.ExecutionMayContinue());
         EXPECT_FALSE(m_jobs->CancelJob(jobId));
         EXPECT_EQ(Find(jobId).Failure()->execution.code, reason);
-        EXPECT_EQ(m_memoryBudget->Snapshot().usedBytes, 0U);
         m_elapsed.fetch_add(100);
         m_jobs->CleanupTerminalJobs();
     }
@@ -617,6 +538,5 @@ TEST_F(JobRegistryTest, ExplicitTerminationReasonsKeepTimeoutAndShutdownFacts)
     EXPECT_FALSE(m_jobs->CancelJob("invalid", ExecutionCode::kInternal));
     EXPECT_EQ(Find("invalid").State(), JobState::kPending);
 }
-
 }  // namespace
 }  // namespace dcp

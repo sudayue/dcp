@@ -32,10 +32,6 @@ dcp_register_module(dcp_storage infra.storage state
     SOURCES src/infra/storage/FileStore.cpp
     HEADERS src/infra/storage/FileStore.h
 )
-dcp_register_module(dcp_memory infra.memory state
-    SOURCES src/infra/memory/MemoryBudget.cpp src/infra/memory/ProcessMemoryBoundary.cpp
-    HEADERS src/infra/memory/MemoryBudget.h src/infra/memory/ProcessMemoryBoundary.h
-)
 dcp_register_module(dcp_payload infra.payload state
     SOURCES src/infra/payload/Payload.cpp
     HEADERS src/infra/payload/Payload.h
@@ -77,7 +73,6 @@ dcp_register_module(dcp_execution_contract contracts values
         src/contracts/ExecutionState.h
         src/contracts/PluginContract.h
         src/contracts/PluginRegistration.h
-        src/contracts/PluginMemory.h
         src/contracts/PluginVersion.h
 )
 dcp_register_module(dcp_identity infra.identity utility

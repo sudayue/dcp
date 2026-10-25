@@ -30,5 +30,5 @@ binary="${ROOT_DIR}/build/${mode}/bin/${program}"
 config="$(realpath "${config}")"
 # shellcheck disable=SC1091
 source "${ROOT_DIR}/scripts/dev/setup-host-env.sh" "${mode}"
-exec python3 -B "${ROOT_DIR}/scripts/deploy/resource_control.py" --run-configured \
+exec python3 -B "${ROOT_DIR}/scripts/deploy/process_groups.py" --run-configured \
     -- "${binary}" "--config=${config}" "$@"

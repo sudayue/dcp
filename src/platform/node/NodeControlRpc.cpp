@@ -37,14 +37,12 @@ bool ValidateSession(const std::string& endpoint, const std::string& instanceId,
 }  // namespace
 
 NodeControlRpc::NodeControlRpc(
-    NodeService& workerService, NodeProbeFunction probeWorker, std::string controlInstanceId, ReportClock reportClock,
-    std::shared_ptr<memory::MemoryBudget> memoryBudget
+    NodeService& workerService, NodeProbeFunction probeWorker, std::string controlInstanceId, ReportClock reportClock
 )
     : m_nodeService(workerService)
     , m_registration(workerService, std::move(probeWorker))
     , m_controlInstanceId(controlInstanceId.empty() ? GenerateUuidV4() : std::move(controlInstanceId))
     , m_reportClock(std::move(reportClock))
-    , m_memoryBudget(std::move(memoryBudget))
 {
     if (!m_reportClock) {
         throw std::invalid_argument("节点报告缺少单调时钟");
@@ -153,17 +151,6 @@ void NodeControlRpc::ReportPluginsChunk(
             return;
         }
         ExpireReports(receivedAt);
-        memory::MemoryLease decodedMemory;
-        if (m_memoryBudget) {
-            // 覆盖解码对象、字符串容量、暂存vector增长及字段校验短时副本；框架原始正文仍归框架持有。
-            const auto envelope = encodedBytes * 16 + chunkSize * sizeof(PluginInstanceAdvertisement) * 2;
-            auto acquired = m_memoryBudget->TryAcquire(envelope);
-            if (!acquired) {
-                response->set_message("插件报告接收的进程内存预算不足");
-                return;
-            }
-            decodedMemory = std::move(*acquired);
-        }
         std::vector<PluginInstanceAdvertisement> decoded;
         decoded.reserve(chunkSize);
         for (const auto& source : request.plugins()) {
@@ -201,7 +188,7 @@ void NodeControlRpc::ReportPluginsChunk(
                 }
                 const auto replacedBytes = found == m_reports.end() ? 0 : found->second.encodedBytes;
                 if (encodedBytes > kMaxPendingNodeReportBytes - (m_reportBytes - replacedBytes)) {
-                    response->set_message("未完成插件报告字节预算不足");
+                    response->set_message("未完成插件报告字节容量不足");
                     return;
                 }
                 PendingReport pending;
@@ -212,7 +199,6 @@ void NodeControlRpc::ReportPluginsChunk(
                 if (found == m_reports.end()) {
                     found = m_reports.emplace(session.endpoint, std::move(pending)).first;
                 } else {
-                    // 默认成员赋值先替换内存租约；先移出旧值，保证旧正文先于其租约销毁。
                     auto replaced = std::move(found->second);
                     found->second = std::move(pending);
                     m_reportBytes -= replaced.encodedBytes;
@@ -227,20 +213,13 @@ void NodeControlRpc::ReportPluginsChunk(
             }
             auto& pending = found->second;
             if (encodedBytes > kMaxPendingNodeReportBytes - m_reportBytes) {
-                response->set_message("未完成插件报告字节预算不足");
+                response->set_message("未完成插件报告字节容量不足");
                 return;
             }
-            const auto previousSize = pending.report.instances.size();
             pending.report.instances.insert(
                 pending.report.instances.end(), std::make_move_iterator(decoded.begin()),
                 std::make_move_iterator(decoded.end())
             );
-            // 失败分配仍由当前块的租约覆盖，不能把未接纳块的预留留在已有报告中。
-            if (!pending.memory.Merge(std::move(decodedMemory))) {
-                pending.report.instances.resize(previousSize);
-                response->set_message("插件报告内存预留不能归入当前报告");
-                return;
-            }
             pending.encodedBytes += encodedBytes;
             m_reportBytes += encodedBytes;
             if (!request.finish()) {

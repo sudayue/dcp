@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""在独占 Ubuntu 26.04 容器内消费完整包，验收真实 systemd 与 cgroup 收尾。"""
+"""在独占 Ubuntu 26.04 容器内消费完整包，验收真实 systemd 与 进程组 收尾。"""
 
 import argparse
 import hashlib
@@ -53,20 +53,27 @@ def process_identity(pid):
         return None
 
 
-def cgroup_processes(group):
-    folder = Path("/sys/fs/cgroup") / group.lstrip("/")
-    values = {}
-    if folder.is_dir():
-        for path in folder.rglob("cgroup.procs"):
-            try:
-                for pid in map(int, path.read_text().split()):
-                    identity = process_identity(pid)
-                    if identity is not None:
-                        values[pid] = identity
-            except FileNotFoundError:
-                pass
-    return values
-
+def service_processes(main_pid):
+    """从监督器的实际父子关系取得本代身份；停止后用 PID/tick 复核原成员已退出。"""
+    parents = {}
+    identities = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            if fields[0] != "Z":
+                pid = int(entry.name)
+                parents[pid] = int(fields[1])
+                identities[pid] = int(fields[19])
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    selected = {int(main_pid)} if int(main_pid) in identities else set()
+    while True:
+        descendants = {pid for pid, parent in parents.items() if parent in selected}
+        if descendants <= selected:
+            return {pid: identities[pid] for pid in selected}
+        selected.update(descendants)
 
 def gone(identities):
     return all(process_identity(pid) != identity for pid, identity in identities.items())
@@ -110,13 +117,11 @@ def inside(args):
     assert Path("/.dockerenv").is_file(), "拒绝在 Docker 以外的服务管理器中执行 fixture"
     virtualization = execute(["systemd-detect-virt", "--container"]).stdout.strip()
     assert 'VERSION_ID="26.04"' in Path("/etc/os-release").read_text()
-    assert Path("/sys/fs/cgroup/cgroup.controllers").exists(), "验收要求隔离 cgroup v2"
     prefix = Path("/opt/dcp")
     events = []
     # WSL 内的 Docker 可能把外层内核标识报告为 wsl；Docker 归属由外层 inspect 与 .dockerenv 确认。
     report = {"passed": False, "events": events, "detected_virtualization": virtualization}
     temporary = tempfile.TemporaryDirectory(prefix="dcp-bundle-consumer-")
-    manual_root = Path("/sys/fs/cgroup") / ("dcp-manual-test-" + uuid.uuid4().hex)
     try:
         package_root = Path(temporary.name)
         with tarfile.open(args.package) as archive:
@@ -161,7 +166,7 @@ def inside(args):
         installation = json.loads((prefix / ".dcp-installation.json").read_text())
         assert installation["service_manager"] == "systemd" and installation["enabled_instances"] == ["acoustic"]
         assert {path.stem for path in (prefix / "manifests").glob("*.json")} == {"platform", "acoustic", "model"}
-        initial = cgroup_processes(state["ControlGroup"])
+        initial = service_processes(state["MainPID"])
         assert len(initial) >= 3 and all(root_process(pid) for pid in initial), initial
         status = watchdog_request(prefix, "status", timeout=5)
         assert status["role"] == "combined"
@@ -181,13 +186,13 @@ def inside(args):
         events.append({"human_status": human, "permission_error": permission.stderr})
         events.append({"default_calculation": acoustic_calculate(prefix, args.request)})
         report["unit_properties"] = state
-        report["initial_cgroup_processes"] = initial
+        report["initial_service_processes"] = initial
 
         # 以真实 SIGKILL 结束主进程，观察 systemd 收敛旧子进程再建立新代。
         for attempt in range(2):
             state = properties()
             main = int(state["MainPID"])
-            old = cgroup_processes(state["ControlGroup"])
+            old = service_processes(state["MainPID"])
             assert main in old, (main, old)
             started = time.monotonic()
             execute(["systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", UNIT])
@@ -204,7 +209,7 @@ def inside(args):
             events.append({"watchdog_crash": attempt + 1, "old_processes": old,
                            "new_main_pid": int(next_state["MainPID"]), "elapsed": time.monotonic() - started})
         state = properties()
-        old = cgroup_processes(state["ControlGroup"])
+        old = service_processes(state["MainPID"])
         execute(["systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", UNIT])
 
         def budget_exhausted():
@@ -216,20 +221,20 @@ def inside(args):
         assert failed["ActiveState"] == "failed" and int(failed["MainPID"]) == 0, failed
         journal = execute(["journalctl", "-u", UNIT, "--no-pager"]).stdout
         assert "Start request repeated too quickly" in journal, "必须有真实 systemd 启动额度拒绝证据"
-        wait_until(lambda: gone(old) and not cgroup_processes(state["ControlGroup"]), seconds=10)
+        wait_until(lambda: gone(old) and not service_processes(state["MainPID"]), seconds=10)
         events.append({"bounded_systemd_restarts": failed["Result"], "n_restarts": failed["NRestarts"]})
         # 正常的显式管理命令必须恢复耗尽的服务启动额度。
         execute([control, "watchdog", "restart"], timeout=180)
         recovered = wait_until(ready)
         events.append({"calculation_after_recovery": acoustic_calculate(prefix, args.request)})
-        old = cgroup_processes(recovered["ControlGroup"])
+        old = service_processes(recovered["MainPID"])
         assert len(old) >= 3, old
         execute(["systemctl", "stop", UNIT], timeout=100)
         stopped = properties()
         assert stopped["ActiveState"] == "inactive" and int(stopped["MainPID"]) == 0, stopped
-        assert gone(old) and not cgroup_processes(recovered["ControlGroup"]), old
+        assert gone(old) and not service_processes(recovered["MainPID"]), old
         assert not (prefix / "run/watchdog.sock").exists(), "停止后 socket 必须实际释放"
-        events.append({"systemctl_stop": "全部受管进程及 cgroup 实际退出", "processes": old})
+        events.append({"systemctl_stop": "全部受管进程及 进程组 实际退出", "processes": old})
 
         # 同一实际全量包迁移为 manual，随后不带参数升级必须保持管理员已选模式。
         from deployment_state import ProcessRecord
@@ -252,9 +257,8 @@ def inside(args):
             assert properties()["ActiveState"] == "inactive" and properties()["MainPID"] == "0"
             return identifiers
 
-        manual_root.mkdir()
         installed = execute(["bash", package / "install.sh", "--prefix", prefix.parent,
-                             "--service-manager", "manual", "--cgroup-root", manual_root], timeout=180)
+                             "--service-manager", "manual"], timeout=180)
         Path("/evidence/manual-migration.log").write_text(installed.stdout)
         manual = manual_generation()
         events.append({"systemd_to_manual": "服务已停用，独立看门狗及默认实例已就绪",
@@ -268,11 +272,11 @@ def inside(args):
         execute([control, "watchdog", "stop"], timeout=100)
         assert gone(retained) and not (prefix / "run/watchdog.sock").exists(), retained
         events.append({"manual_stop": "manual 看门狗及全部受管子进程实际退出"})
-        # 在 fixture 内恢复正式服务，再验证整套卸载收敛 cgroup 并移除系统入口。
+        # 在 fixture 内恢复正式服务，再验证整套卸载收敛 进程组 并移除系统入口。
         execute(["bash", package / "install.sh", "--prefix", prefix.parent,
                  "--service-manager", "systemd"], timeout=180)
         installed = wait_until(ready)
-        old = cgroup_processes(installed["ControlGroup"])
+        old = service_processes(installed["MainPID"])
         assert len(old) >= 3, old
         command_link = Path("/usr/local/bin/dcpctl")
         assert command_link.is_symlink() and command_link.resolve() == control
@@ -280,7 +284,7 @@ def inside(args):
                      prefix / "plugins/acoustic/conf/acoustic.yaml", prefix / "data/db/plugin.db")}
         uninstalled = execute(["dcpctl", "uninstall"], timeout=180, cwd="/")
         Path("/evidence/uninstall.log").write_text(uninstalled.stdout)
-        assert gone(old) and not cgroup_processes(installed["ControlGroup"]), old
+        assert gone(old) and not service_processes(installed["MainPID"]), old
         for path in (Path("/etc/systemd/system/dcp-watchdog.service"),
                      Path("/etc/systemd/system/multi-user.target.wants/dcp-watchdog.service"), command_link):
             assert not path.exists() and not path.is_symlink(), path
@@ -294,7 +298,7 @@ def inside(args):
         events.append({"systemd_uninstall": "全部进程实际退出，服务、开机链接及命令入口移除，配置和数据库保留",
                        "processes": old})
         report["passed"] = True
-        print("真实 systemd 验收通过：唯一服务、root、默认声学计算、有限重启、cgroup 收尾、manual 迁移/升级保留及整套卸载")
+        print("真实 systemd 验收通过：唯一服务、root、默认声学计算、有限重启、进程组 收尾、manual 迁移/升级保留及整套卸载")
     except BaseException as error:
         report["error"] = str(error)
         raise
@@ -303,13 +307,6 @@ def inside(args):
             ["journalctl", "-u", UNIT, "--no-pager", "--output=short-monotonic"], check=False).stdout)
         Path("/evidence/final-unit.txt").write_text(execute(["systemctl", "show", UNIT], check=False).stdout)
         Path("/evidence/report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-        if manual_root.exists():
-            (manual_root / "cgroup.kill").write_text("1")
-            wait_until(lambda: not cgroup_processes(str(manual_root.relative_to("/sys/fs/cgroup"))), seconds=5)
-            for path in sorted(manual_root.rglob("*"), key=lambda path: len(path.parts), reverse=True):
-                if path.is_dir():
-                    path.rmdir()
-            manual_root.rmdir()
         temporary.cleanup()
 
 
@@ -324,7 +321,6 @@ def outside(args):
     expected = checksum.read_text().split()[0]
     actual = hash_file(archive)
     assert expected == actual, "归档 SHA-256 校验失败"
-    assert execute(["docker", "info", "--format", "{{.CgroupVersion}}"]).stdout.strip() == "2"
     if args.build_image:
         execute(["docker", "build", "--build-arg", "BASE_IMAGE=" + args.base_image,
                  "--tag", args.image, "--file", ROOT / "test/scripts/systemd/Dockerfile",
@@ -335,7 +331,7 @@ def outside(args):
     (evidence / "image.json").write_text(image)
     request = ROOT / "examples/FastAcoustic/Request.json"
     name = "dcp-systemd-test-" + uuid.uuid4().hex[:12]
-    command = ["docker", "run", "--detach", "--name", name, "--privileged", "--cgroupns=private",
+    command = ["docker", "run", "--detach", "--name", name, "--privileged",
                "--network=none", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
                "--mount", f"type=bind,src={archive},dst=/fixture/package.tar.gz,readonly",
                "--mount", f"type=bind,src={Path(__file__).resolve()},dst=/fixture/test.py,readonly",
@@ -346,7 +342,7 @@ def outside(args):
         inspection = execute(["docker", "inspect", name]).stdout
         (evidence / "container.json").write_text(inspection)
         host_configuration = json.loads(inspection)[0]["HostConfig"]
-        assert host_configuration["CgroupnsMode"] == "private" and host_configuration["NetworkMode"] == "none"
+        assert host_configuration["NetworkMode"] == "none"
         execute(["docker", "exec", name, "touch", "/run/.dcp-systemd-fixture"])
         execute(["docker", "exec", name, "systemctl", "is-system-running", "--wait"], timeout=60, check=False)
         result = execute(["docker", "exec", name, "python3", "/fixture/test.py", "--inside",

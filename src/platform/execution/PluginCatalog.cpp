@@ -10,7 +10,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "contracts/PluginMemory.h"
 #include "contracts/PluginVersion.h"
 
 namespace dcp {
@@ -392,26 +391,6 @@ node_execution::PluginProjection PluginCatalog::Capture(node_execution::TimePoin
     return projection;
 }
 
-std::size_t PluginCatalog::AdvertisementSnapshotBytes(node_execution::TimePoint now) const
-{
-    std::size_t bytes = sizeof(std::vector<PluginInstanceAdvertisement>);
-    for (const auto& [id, record] : m_instances) {
-        static_cast<void>(id);
-        const auto& instance = record.instance;
-        if (instance.heartbeatDeadline <= now) {
-            continue;
-        }
-        const auto instanceBytes = PluginInstanceMemoryBytes(
-            instance.advertisement, instance.instanceId, instance.rpcEndpoint, instance.instanceName
-        );
-        if (instanceBytes > std::numeric_limits<std::size_t>::max() - bytes) {
-            return std::numeric_limits<std::size_t>::max();
-        }
-        bytes += instanceBytes;
-    }
-    return bytes;
-}
-
 std::vector<PluginInstanceAdvertisement> PluginCatalog::CaptureAdvertisements(node_execution::TimePoint now) const
 {
     std::vector<PluginInstanceAdvertisement> result;
@@ -495,34 +474,6 @@ void PluginCatalog::RemoveInstances(const std::vector<node_execution::PluginRemo
     }
 }
 
-bool PluginCatalog::ContainsRegistration(
-    const node_execution::PluginRegistrationToken& token, node_execution::TimePoint now
-) const
-{
-    const auto current = m_instances.find(token.instanceId);
-    return current != m_instances.end() && current->second.instance.rpcEndpoint == token.rpcEndpoint &&
-           current->second.instance.registrationSessionId == token.sessionId &&
-           current->second.instance.heartbeatDeadline > now;
-}
-
-bool PluginCatalog::HasPendingRegistration(const std::string& sessionId) const
-{
-    return m_pendingRegistrations.find(sessionId) != m_pendingRegistrations.end();
-}
-
-std::string PluginCatalog::PendingSession(
-    const node_execution::PluginRegistrationAttempt& attempt, node_execution::TimePoint now
-) const
-{
-    for (const auto& [sessionId, pending] : m_pendingRegistrations) {
-        if (pending.deadline > now && pending.attempt.attemptId == attempt.attemptId &&
-            pending.attempt.instanceId == attempt.instanceId && pending.attempt.rpcEndpoint == attempt.rpcEndpoint) {
-            return sessionId;
-        }
-    }
-    return {};
-}
-
 bool PluginCatalog::CancelRegistration(const node_execution::PluginRegistrationToken& expected)
 {
     const auto pending = m_pendingRegistrations.find(expected.sessionId);
@@ -571,5 +522,4 @@ bool PluginCatalog::MatchesToken(
 {
     return instance.instanceId == token.instanceId && instance.rpcEndpoint == token.rpcEndpoint;
 }
-
 }  // namespace dcp

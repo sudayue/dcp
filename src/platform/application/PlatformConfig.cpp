@@ -6,7 +6,6 @@
 
 #include "PlatformOptions.h"
 #include "infra/config/YamlReader.h"
-#include "infra/memory/MemoryBudget.h"
 #include "infra/net/Endpoint.h"
 
 namespace dcp {
@@ -173,20 +172,6 @@ void ValidatePlatformOptions(const PlatformOptions& options)
             throw std::invalid_argument("pluginHeartbeatTimeout 必须为正毫秒数");
         }
     }
-    const auto maxResultBytes = HasControl(options.role) ? options.dispatch.maxResultSize : 0;
-    const auto maxInputBytes = HasControl(options.role) ? options.http.payloadMaxLength : options.maxInputSize;
-    if (options.managedMemoryBytes == 0 || options.memoryMaxBytes <= options.managedMemoryBytes ||
-        maxResultBytes >= options.managedMemoryBytes || maxInputBytes >= options.managedMemoryBytes - maxResultBytes ||
-        kPlatformTransferReserveBytes >= options.managedMemoryBytes - maxResultBytes - maxInputBytes) {
-        throw std::invalid_argument(
-            "Platform 须满足 0 < managed_memory_mib < memory_max_mib，并容纳最大输入、最大结果与通信保底"
-        );
-    }
-    const auto protectedBytes = kPlatformTransferReserveBytes + (HasControl(options.role) ? 1 : 0);
-    if (options.memoryBudget && (options.memoryBudget->Limit() != options.managedMemoryBytes ||
-                                 options.memoryBudget->Snapshot().protectedBytes < protectedBytes)) {
-        throw std::invalid_argument("注入的 Platform 进程预算或通信保护区与配置不一致");
-    }
 }
 
 PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
@@ -200,12 +185,6 @@ PlatformOptions LoadPlatformOptions(const YamlReader& reader)
         throw std::invalid_argument("统一节点必须使用 platform 部署配置块");
     }
     PlatformOptions options;
-    options.memoryMaxBytes = reader.GetBytes(
-        "platform.resources.memory_max_mib", "platform.resources.memory_max_bytes", options.memoryMaxBytes
-    );
-    options.managedMemoryBytes = reader.GetBytes(
-        "platform.resources.managed_memory_mib", "platform.resources.managed_memory_bytes", options.managedMemoryBytes
-    );
     const auto role = reader.GetOr<std::string>("platform.role", "combined");
     if (role == "control") {
         options.role = PlatformRole::kControl;
@@ -221,5 +200,4 @@ PlatformOptions LoadPlatformOptions(const YamlReader& reader)
     reader.Fill("platform.http.listen_address", options.http.listenAddress);
     return options;
 }
-
 }  // namespace dcp

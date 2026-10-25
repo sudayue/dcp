@@ -112,8 +112,7 @@ protected:
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-outcome-flow-" + GenerateUuidV4());
         PlatformOptions master;
-        master.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        master.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         master.role = scenario.combined ? PlatformRole::kCombined : PlatformRole::kControl;
         master.httpPort = test::AllocateAvailablePort();
         master.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -124,8 +123,7 @@ protected:
         ASSERT_TRUE(m_master->Start());
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kMaster) << "故意中断夹具装配";
         PlatformOptions worker;
-        worker.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
-        worker.managedMemoryBytes = 1024ULL * 1024 * 1024;
+
         worker.role = PlatformRole::kExecution;
         worker.controlEndpoint = master.rpcEndpoint;
         worker.rpcEndpoint =

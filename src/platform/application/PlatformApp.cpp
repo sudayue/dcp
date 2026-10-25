@@ -14,7 +14,6 @@
 
 #include "PlatformGeneration.h"
 #include "infra/log/Log.h"
-#include "infra/memory/MemoryBudget.h"
 #include "transport/RpcLimits.h"
 
 namespace dcp {
@@ -22,12 +21,6 @@ PlatformApp::PlatformApp(PlatformOptions options)
     : m_options(std::move(options))
 {
     ValidatePlatformOptions(m_options);
-    if (!m_options.memoryBudget) {
-        const auto protectedBytes = kPlatformTransferReserveBytes + (HasControl(m_options.role) ? 1 : 0);
-        m_options.memoryBudget = std::make_shared<memory::MemoryBudget>(m_options.managedMemoryBytes, protectedBytes);
-    }
-    m_options.http.memoryBudget = m_options.memoryBudget;
-    m_options.dispatch.memoryBudget = m_options.memoryBudget;
 }
 
 PlatformApp::~PlatformApp()

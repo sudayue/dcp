@@ -15,8 +15,7 @@
 | deployment_state.py | 安装意图、PID 身份、安装根资产访问与短文件事务锁；各状态保留独立结构 |
 | plugin_registry.py | Schema 12 预置 SQL 目录校验、身份登记及 generate/register 工具入口 |
 | process_control.py | 命令解析、配置发现、状态查询、配置/组件文件事务及看门狗装配 |
-| resource_control.py | cgroup v1/v2 委派、本代硬边界及双版本进程收尾，单线程入组后 exec |
-| cgroup_layout.py | 按实际进程成员和挂载信息定位 memory/freezer，处理混合层级与挂载子树 |
+| process_groups.py | 独立 POSIX 会话、RSS 观测与同组派生进程清理 |
 | python_compat.py | Python 3.7 的线程上下文传递、路径包含判断和可缺失文件清理 |
 | console_log.py | 有界 console 字节流写入与轮转 |
 | watchdog.py | 常驻监督、受权限保护的本地 IPC、真实退出、有限重启及维护期间运行意图恢复 |
@@ -33,7 +32,7 @@ Schema 与预置目录 SQL 位于 `share/dcp/`，运行包不交付目录 JSON �
 无版本别名，例如 `libfmt.so.10` 指向唯一的 `libfmt.so.10.2.1`。
 `tools/sqlite3` 是生产数据库查询使用的原生 CLI，通过 `$ORIGIN/../lib` 的 DT_RPATH
 与正式程序共用唯一的 `lib/libsqlite3.so`，其运行依赖一并纳入最小闭包。
-同步最终结果完整接收校验后携原内存预算交给 HTTP，发送缓冲实际释放后归还预算，不创建最终结果文件或留存索引；Platform 的处理临时文件位于 `data/cache/`。旧 `data/results/` 数据保留，不参与启动与计算。
+同步最终结果完整接收校验后移动交给 HTTP，发送缓冲实际释放后销毁正文，不创建最终结果文件或留存索引；Platform 的处理临时文件位于 `data/cache/`。旧 `data/results/` 数据保留，不参与启动与计算。
 默认声学实例使用 `data/plugins/acoustic/cache/`，原始输入副本位于 `data/plugins/acoustic/input_snapshots/`；
 自定义声学实例与 Model 部署装配使用 `data/plugins/<组件>/<实例名>/cache/`，模型包导入到 `plugins/model/models/`。
 缓存中的 UUID 子目录只是一次启动的隔离空间，不是任务目录；旧代无持有者后清理受管文件和空目录。
@@ -68,7 +67,7 @@ dcpctl plugin enable acoustic
 root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
 `--command-dir <目录>` 可指定入口目录。已有其他程序或指向其他安装根的入口会触发冲突错误，升级沿用已有入口。
 `dcpctl` 解析自身软链接以定位安装根；入口目录位于 PATH 时可直接运行命令。
-使用 `./install.sh --prefix <目录> --service-manager manual --cgroup-root <已委派的绝对目录>`
+使用 `./install.sh --prefix <目录> --service-manager manual`
 运行相同看门狗，不配置系统服务或开机启动；显式路径保存到安装状态，不能省略并自动借用 shell 所在组。
 多台默认 combined 是独立节点；组建当前集群需将计算节点设为 execution 并指定控制地址。
 
@@ -90,7 +89,7 @@ Model 组合身份来自目录中的 `function_type + id`，保留 `propogation`
 静态库只有 plugin 身份表，实际版本取包的 model_version，缺失时取 version；新包版本不需要修改 SQL 或数据库。
 外部名称只用于包到目录的唯一映射，运行路由仍使用规范 plugin_id 和 version。
 模型 import 保留原包内容与 model_info.json，生成 plugins/model/conf/<实例名>.yaml，
-在其中保存端口、地址和合并默认值与覆盖值后的实际 H/M/W，不写 plugin.db 或安装状态副本，不自动启用。
+在其中保存端口和地址，不写 plugin.db 或安装状态副本，不自动启用。
 动态库 ABI 检查交给 dcp_plugin_model。
 
 预置 Model 身份保存在源码 `resources/db/plugin_catalog.sql`，部署只执行 Schema/catalog SQL。
@@ -121,12 +120,10 @@ python3 scripts/generate_plugin_catalog.py --check
 导入名即实例名，同一模型可用不同名称重复导入：
 
 ~~~bash
-dcpctl plugin import ocean_model --source /path/to/original-package \
-  --memory-max-mib 2048 --managed-memory-mib 1024 --working-memory-mib 256
+dcpctl plugin import ocean_model --source /path/to/original-package
 dcpctl plugin verify ocean_model
 dcpctl plugin enable ocean_model
-dcpctl plugin import ocean_model02 --source /path/to/original-package \
-  --memory-max-mib 2048 --managed-memory-mib 1024 --working-memory-mib 256
+dcpctl plugin import ocean_model02 --source /path/to/original-package
 dcpctl plugin enable ocean_model02
 ~~~
 
@@ -223,7 +220,7 @@ remaining_start_budget、budget_exhausted 为 null。真实快照中的 stopped�
 
 实例默认表头固定，中文状态和较长插件 ID 都参与列宽计算；没有 PID 时显示 `-`。
 `--verbose` 在表外逐实例显示配置、程序、端点、期望运行、当前窗口启动次数/剩余额度、退出码及投影等已有信息，
-并显示 cgroup 路径、有效系统内存上限、当前/峰值内存和本代 OOM 事件；旧内核无 memory.peak 时峰值未知。
+并显示独立 POSIX 进程组号和同组进程 RSS；内存统计不触发终止或重启。
 错误默认可见；未知运行状态、配置错误、失败和降级不会因为未指定详细模式而隐藏。
 
 ## 安装事务与进程记录
@@ -248,8 +245,8 @@ ComponentInstallation 在原组件管理工具内拥有安装计划、数据库�
 ProcessRecord 由安装和进程控制工具共用。PID 必须是 JSON 正整数，布尔值、小数、字符串及非有限数等
 无效记录在进程查询和发送信号前拒绝，不做类型转换且保留原记录。合法 PID、Linux 启动时间和实际程序路径
 共同验证允许操作的进程；旧记录未包含 instance_id 时仍保持兼容。
-安装意图与 PID 记录在 deployment_state.py 中分别维护；cgroup_root 保存 manual 委派根，
-Model 的端口和 H/M/W 只保存于实例 YAML，不把进程事实、资源配置或模型身份复制到安装意图。
+安装意图与 PID 记录在 deployment_state.py 中分别维护；
+Model 的端口和地址 只保存于实例 YAML，不把进程事实、资源配置或模型身份复制到安装意图。
 看门狗持有子进程句柄并等待实际退出后回收记录，迟到退出不删除新代记录；旧记录仍存活时拒绝重复启动。
 离线组件维护仍须检查遗留受管进程，socket 不存在不能证明程序已经退出。
 打包检查 ELF 架构与相对 RPATH；包元数据的 RPC 版本直接取自公共执行 Proto 的带版本 package。
@@ -271,10 +268,8 @@ dcpctl role set combined --rpc-endpoint 127.0.0.1:8720 --http-port 8710
 时停用属于本安装根的服务开机启动。组件重装必须提供匹配当前完整包身份、架构与构建模式的 source；
 不缓存完整包。卸载删除、清单和卸载意图属于同一可回滚事务，在线时先暂停对应重启并确认实际退出。
 首次文件提交后的启动失败返回非零，停止本次进程和自动重启，保留安装内容及诊断。
-资源字段可省略或单独覆盖：Platform YAML 在 platform.resources 配置 memory_max_mib/managed_memory_mib，
-声学使用平坦同名字段，Model 另有 working_memory_mib；缺失字段采用各入口的默认额度。
-旧 Model 停止后准备实例 YAML；manual 仍须显式补 cgroup_root，不改模型包。
-安装器保留用户配置并提供 `.new`，不依据机器内存自动调整额度。
+运行通过现有并发和业务容量限制间接约束内存，实例模板和 Model 导入不生成资源额度。
+旧 YAML 未读取字段直接忽略；安装器保留用户配置并提供 .new，不调整并发默认值。
 
 整套卸载使用 `dcpctl uninstall`；`dcpctl plugin uninstall acoustic/model` 仅卸载指定插件组件，保留整套管理能力。
 以下为两种整套卸载方式，按需要选择一条：
@@ -299,6 +294,9 @@ Model 包名为非空身份匹配字段，非 Model 不保存包名；instanceNa
 `--purge` 显式删除整个经验证的安装根，包含上述保留内容；删除不跟随内部软链接清理根外目标。
 清除时先隔离旧安装根，后续磁盘清理失败会返回非零并给出残留目录；此时项目已停机卸载，不回滚，也不影响同路径的新安装。
 两种方式均检查服务和命令入口归属，保护其他安装，不另作交互确认。旧已安装程序没有此命令，须先用新包升级。
+安装、升级和整套卸载同时退役指向本安装根的旧 `dcp.service`、`dcp-platform.service` 和
+`dcp-plugin@*.service`：停止实例、取消自启、清理失败状态并删除旧定义，再重载 systemd。
+旧 `dcp.service` 的外链 Docs 字段随旧定义一并删除；当前运行包不提供外链 Documentation 字段。
 
 role set 使用原生 yaml-cpp 配置工具生成并校验候选，不用 Python 正则修改 YAML。在线修改先暂停重启，
 停止旧代后原子提交并启动；停止失败不改配置，启动失败恢复旧配置和启用集合并尝试恢复旧部署。
@@ -320,34 +318,23 @@ Model 每次装配从当前节点配置读取 Platform 地址，角色切换无�
 
 项目 stop 先通知 Platform 关闭准入、取消任务，再通知插件停止并等待真实执行与通信尾部，监督器继续在线。
 watchdog stop 或监督器自身关停时先按同一顺序排空项目，再退出监督器。
-正常停止先发 SIGTERM，stop/restart 的 `--timeout` 按秒接收有限正数；期限后只对本代业务叶强制收尾，
-不影响看门狗或其他实例。主进程退出不等于整个叶已退出；等待 populated=0 后才回收资源叶、进程记录和代次，
-v2 使用 cgroup.kill；v1 冻结本代独立 freezer 叶后枚举并发送 SIGKILL，再解冻并核验两套资源叶均空。
-v1 业务进程不得主动改组，不把这一受管边界描述成对特权迁移进程的原子保护。无法收敛时报错。
+正常停止先发 SIGTERM，期限后仅对本代独立 POSIX 进程组发送 SIGKILL。
+主进程退出后继续等待同组派生进程；全部实际退出后才回收进程记录和代次。受监督进程不得主动脱离会话。
 插件 Runtime 自身超出停止期限仍由
 HostProcessExitGuard 以退出码 2 失败退出。
 
 唯一服务采用 Type=notify、User=root、KillMode=mixed、TimeoutStartSec=150、TimeoutStopSec=90，
 Restart=on-failure、RestartSec=3、StartLimitIntervalSec=300、StartLimitBurst=3。
-同时设置 Delegate=memory、MemoryAccounting=yes、OOMPolicy=continue。看门狗在创建事件循环和线程前自迁
-独立 watchdog 叶，再启用 memory 子树，兼容不支持 DelegateSubgroup 的 systemd。业务每代及 --verify 都先创建独立叶，
-v2 写入 memory.max=H、memory.swap.max=0、memory.oom.group=1；v1 写入 memory.limit_in_bytes=H，
-存在 memsw 接口时同时写 memory.memsw.limit_in_bytes=H，使内存与 swap 合计也不超过 H。
-主机启用 swap 时 memsw 接口必需；主机无 swap 时可缺失。v1 的 swappiness=0 只是回收偏好，不保证全局绝不换出。
-单线程内部启动器先完成实际 memory 入组，v1 还须进入本代 freezer 叶，核对实际祖先边界后 exec，PID 不变。
-v1 没有内核 OOM 整组原子退出，监督器监视 OOM 计数并清理整代，不把触限 failcnt 当成 OOM 次数。
-缺少对应 controller、权限、收尾能力或祖先上限更紧时拒启，不以无边界模式降级。
+业务实例、校验和前台运行均建立独立 POSIX 会话；不需要内存控制器、委派目录或相关服务配置。
 ExecStart 使用 `bin/dcpctl watchdog run`；升级同时识别属于本安装根的旧 `bin/dcp-watchdog` 服务定义。
 安装器在服务的 `DCP_PYTHON` 环境变量中记录本次安装使用的 Python 绝对路径，避免 systemd 的 PATH
 选中另一套旧解释器。`dcpctl` 优先使用该变量，未设置时仍从 PATH 查找 `python3`。
-systemd 先通知看门狗有序收尾，外层期限负责回收本服务 cgroup 残留；看门狗自身退出同样有限重启。
-manual 看门狗使用同样的每代硬边界及派生进程收尾，但没有 systemd 对看门狗自身的重启。
-安装的 --cgroup-root 持久化到 cgroup_root；DCP_CGROUP_ROOT 可在启动和离线导入/verify 时显式覆盖。
-委派根须位于实际 memory 挂载的独立可写子树，父级开放 memory controller，不能含其他进程。
+systemd 先通知看门狗有序收尾；看门狗自身异常退出仍按原次数限制重启。
+manual 使用同样的独立进程组清理，可由普通用户运行，不要求额外内核配置。
 开发部署迁移只停用服务文件明确属于当前安装根的旧平台/插件服务，不修改其他安装根。
 
-真实服务验收使用独占 Ubuntu 26.04 Docker 容器，PID 1 为 systemd，私有 cgroup v2，运行时无网络。
-脚本校验归档 SHA-256，消费实际完整包，验证默认声学计算、服务有限重启、整个 cgroup 停止、
+真实服务验收使用独占 Ubuntu 26.04 Docker 容器，PID 1 为 systemd，运行时无网络。
+脚本校验归档 SHA-256，消费实际完整包，验证默认声学计算、服务有限重启、本代全部进程停止、
 systemd 到 manual 的迁移及无 flag 升级保留 manual；证据写入 build/verification。
 不使用宿主安装根或宿主服务；Docker daemon、镜像构建及隔离容器权限需由验证环境提供。
 
@@ -363,28 +350,20 @@ python3 test/scripts/test_watchdog_systemd.py --build-image \
 插件自身的监听/公布地址可保留回环地址。Model 的 platform_endpoint 由看门狗按本机 Platform 配置装配。
 FastAcoustic 在代码中
 固定公开 `calculate`，默认 max_running=8，在一个进程中共享 8 个求解线程，输入为已准备物理 JSON，不配置环境数据集。
-它的实例 YAML 配置实例名、endpoint、platform_endpoint 和 max_running，H/M 可省略或单独覆盖；内部容量和期限由代码维护。
+它的实例 YAML 配置实例名、endpoint、platform_endpoint 和可选 max_running；内部容量和期限由代码维护。
 身份库固定为安装根下 data/db/plugin.db，缓存、日志和快照按组件及实例名派生，不接受路径配置。
 
-Platform 实例 YAML 配置 platform.resources 下的 H/M、角色、地址、HTTP 端口及插件 endpoint 主机允许列表。
+Platform 实例 YAML 配置 角色、地址、HTTP 端口及插件 endpoint 主机允许列表。
 Platform 缓存、投影和日志路径固定，describe_config 仍输出实际投影路径供看门狗使用。
 全部注册操作共用根与子调用规则，同插件与跨插件调用无需依赖授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
 由代码维护，不提供部署配置覆盖。Model 原生入口使用 --config 读取实例 YAML，其中 model_dir 选择包并从固定身份库匹配模型身份，
 `--inspect` 仅输出包与静态身份元数据，`--describe_config` 校验并输出启动资源与实际并发描述，
 `--verify` 加载库检查 ABI；不接受手工 plugin_id。
 正常启动由看门狗传入 --config；开发启动器和容器入口同样接收实例 YAML。
-Model 的 YAML 使用 memory_max_mib、managed_memory_mib、working_memory_mib。所有实例要求 0<M<H；
-MiB 配置与导入参数均为正整数，1 MiB=1048576 字节。旧 `*_bytes` 字段及 `--*-bytes` 参数继续按精确字节读取，
-同一额度不能同时指定两种单位；不同额度可各自选择单位。Model 导入生成 MiB 配置，旧字节值不足整 MiB 时保留原单位。
-`status --verbose` 的内存字段显示 MiB；原生 describe、运维 JSON、内核接口及内部预算继续使用字节，不改变线上字段含义。
-W 只计工作区，输入与结果峰值另计；预算必须能兑现至少一个声明支持的任务。M 的统计不等于 RSS。
-默认额度为 Platform H/M=2048/1024 MiB、声学 H/M=4096/3072 MiB、Model H/M/W=2048/1024/256 MiB；
-内存字段或导入参数可全部省略，也可仅覆盖其中一项；实际合并结果仍须满足额度关系及任务容量。
-原生 verify/run 入口也核对内核实际边界，不能通过裸启动绕过；源码 run.sh 与容器入口复用 resource_control.py，
-需要 DCP_CGROUP_ROOT 提供可写委派根。前台启动器统一调用原生 --describe_config 获取资源描述，不解析 native flags。
-inspect 不读取部署额度；describe 使用默认值及覆盖值校验实际 H/M/W，但不加载算法或要求当前进程位于执行 cgroup。
-Model 的 H/M/W 只持久化在实例 YAML，不混入安装状态、包描述、model_info.json 或每任务请求。
-原生环境并发上限 `max_running` 不得超过模型包发布合同；输入、结果与排队容量仍来自模型包。
+Model YAML 保存包路径、实例名、地址及可选 max_running；原生并发不能超过模型包发布合同。
+输入、结果与排队容量仍来自模型包；活动许可不足时按现有 FIFO 排队，期限、取消、停止继续生效。
+status --verbose 保留 POSIX 进程组和实际 RSS，不输出内存预算或计费。
+原生 verify/run 与源码/容器启动器使用独立 POSIX 会话清理同组派生进程。
 
 
 启动确认改为读取本机格式 14 运行投影。原生 Platform 描述提供 projection_path；watchdog 创建子进程后
@@ -406,7 +385,7 @@ Model 实例使用 YAML，不恢复旧任务。不通过手工仅替换二进制
 
 ### 启动与状态读取优化
 
-看门狗读取原生资源描述后，直接在正式 cgroup 启动实例，由正式初始化检查身份、ABI 和算法资源。
+看门狗读取原生资源描述后，直接在独立 POSIX 会话启动实例，由正式初始化检查身份、ABI 和算法资源。
 不再自动启动单独的 verify 进程；显式 plugin verify 和导入验证仍保留。正式初始化失败报告
 startup_failed，具体原生诊断保留于所属 console 日志；描述阶段的配置错误保持原处理。
 一次状态命令复用 manifest、实例发现和各配置的原生描述，Platform 描述同时用于投影路径和状态展示。

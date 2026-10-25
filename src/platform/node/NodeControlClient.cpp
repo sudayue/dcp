@@ -16,7 +16,6 @@
 #include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "infra/memory/MemoryBudget.h"
 #include "infra/net/Endpoint.h"
 #include "node_control.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -98,15 +97,6 @@ struct NodeControlClient::Impl
         const auto deadline = Clock::now() + std::chrono::milliseconds(options.rpcTimeout);
         if (!stub || report.reportSequence == 0 || report.instances.size() > kMaxReportedPluginInstances) {
             return false;
-        }
-        memory::MemoryLease encodingMemory;
-        if (options.memoryBudget) {
-            // 包络覆盖当前块、待加入单项及 protobuf 字段、容器容量和字符串分配。
-            auto acquired = options.memoryBudget->TryAcquire(kNodeReportChunkBytes * 8);
-            if (!acquired) {
-                return false;
-            }
-            encodingMemory = std::move(*acquired);
         }
         using WireFormat = google::protobuf::internal::WireFormatLite;
         using Chunk = dcp::node::ReportPluginsChunkRequest;

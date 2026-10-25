@@ -16,11 +16,9 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
-#include "contracts/PluginMemory.h"
 #include "contracts/PluginRegistration.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
-#include "infra/memory/MemoryBudget.h"
 #include "node/NodeService.h"
 #include "node/NodeSession.h"
 #include "projection/RuntimeDb.h"
@@ -516,13 +514,12 @@ TEST(NodeSessionSynchronizationTest, EmptyCaptureAndInitialFailurePreserveRetryW
     EXPECT_EQ(registrations, 2);
 }
 
-TEST(NodeSessionSynchronizationTest, EqualSnapshotSkipsTemporaryCopyBudgetAndPreservesConcurrentDirtyGeneration)
+TEST(NodeSessionSynchronizationTest, EqualSnapshotSkipsReportAndPreservesConcurrentDirtyGeneration)
 {
     const auto snapshot = std::make_shared<const std::vector<PluginInstanceAdvertisement>>(
         std::vector<PluginInstanceAdvertisement>{test::AdvertisePlugin(test::TestDescriptor(), "node")}
     );
-    const auto bytes = PluginInstancesMemoryBytes(*snapshot);
-    auto budget = std::make_shared<memory::MemoryBudget>(bytes);
+
     std::promise<void> reported;
     auto reportObserved = reported.get_future();
     std::promise<void> duplicateCaptured;
@@ -543,7 +540,7 @@ TEST(NodeSessionSynchronizationTest, EqualSnapshotSkipsTemporaryCopyBudgetAndPre
         }
         return true;
     };
-    NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 1h}, std::move(ports), budget);
+    NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 1h}, std::move(ports));
     bool duplicatePending = true;
     test::ScopeExit cleanup([&] {
         if (duplicatePending) {
@@ -564,20 +561,12 @@ TEST(NodeSessionSynchronizationTest, EqualSnapshotSkipsTemporaryCopyBudgetAndPre
     ASSERT_EQ(reportObserved.wait_for(2s), std::future_status::ready);
     session.NotifyPluginsChanged();
     ASSERT_EQ(duplicateObserved.wait_for(2s), std::future_status::ready);
-    auto occupied = budget->TryAcquire(bytes);
-    if (!occupied) {
-        FAIL() << "首份报告临时副本应已归还预算";
-        return;
-    }
     session.NotifyPluginsChanged();
     duplicatePending = false;
     releaseDuplicate.set_value();
     ASSERT_EQ(latestObserved.wait_for(2s), std::future_status::ready);
     session.Stop();
     EXPECT_EQ(reports.load(), 1);
-    EXPECT_EQ(budget->Snapshot().rejectedRequests, 0U);
-    occupied->Reset();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 }  // namespace
 }  // namespace dcp

@@ -157,7 +157,7 @@ protected:
         options.minFreeSize = 0;
         storage::FileStore files(options);
         auto received =
-            payload::PayloadReceiver::Begin(bytes.size(), bytes.size(), files, {}, payload::PayloadResidence::kCold);
+            payload::PayloadReceiver::Begin(bytes.size(), bytes.size(), files, payload::PayloadResidence::kCold);
         auto& receiver = std::get<payload::PayloadReceiver>(received);
         EXPECT_FALSE(receiver.Write(bytes));
         auto result = receiver.Finish();

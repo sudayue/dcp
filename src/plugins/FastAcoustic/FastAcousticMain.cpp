@@ -115,16 +115,7 @@ int Run()
     std::string error;
     if (FLAGS_verify) {
         dcp::plugin::PluginProcessOptions resources;
-        resources.memoryMaxBytes = reader.GetBytes("memory_max_mib", "memory_max_bytes", resources.memoryMaxBytes);
-        resources.managedMemoryBytes =
-            reader.GetBytes("managed_memory_mib", "managed_memory_bytes", resources.managedMemoryBytes);
-        if (resources.managedMemoryBytes == 0 || resources.memoryMaxBytes <= resources.managedMemoryBytes) {
-            throw std::invalid_argument("声学校验须满足 0 < managed_memory_mib < memory_max_mib（兼容旧 *_bytes）");
-        }
-        resources.workingMemoryBytes = 256 * 1024 * 1024;
-        resources.workingMemoryIncludesInputAndResult = true;
         resources.maxRunning = maxRunning;
-        dcp::memory::VerifyProcessMemoryBoundary(resources.memoryMaxBytes);
         acoustic::Configuration configuration;
         configuration.maxRunning = maxRunning;
         auto candidate = CreateAcoustic(databasePath, configuration, error);
@@ -146,16 +137,12 @@ int Run()
     auto configuration = ReadConfiguration(options, maxRunning);
     const acoustic::FastAcousticPlugin publication(configuration);
     const auto& contract = publication.Contract();
-    options.workingMemoryBytes = 256 * 1024 * 1024;
-    options.workingMemoryIncludesInputAndResult = true;
     options.maxRunning = maxRunning;
     options.allowedThreads = *options.maxRunning;
     if (FLAGS_describe_config) {
         dcp::plugin::ValidatePluginProcessOptions(options);
         const auto setup = dcp::plugin::PreparePluginInstance(publication, options, dcp::GenerateUuidV4());
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
-                                    {"memory_max_bytes", options.memoryMaxBytes},
-                                    {"managed_memory_bytes", options.managedMemoryBytes},
                                     {"max_running", setup.execution.maxActiveExecutions},
                                     {"max_result_size", publication.PublishedLimits().maxResultBytes},
                                     {"plugin_id", contract.release.pluginId},
@@ -171,7 +158,6 @@ int Run()
     auto creator = [databasePath, configuration = std::move(configuration)](std::string& failure) {
         return CreateAcoustic(databasePath, configuration, failure);
     };
-    dcp::memory::VerifyProcessMemoryBoundary(options.memoryMaxBytes);
     return dcp::plugin::RunPluginProcess(std::move(options), std::move(creator));
 }
 }  // namespace

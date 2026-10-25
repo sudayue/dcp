@@ -59,7 +59,7 @@ JOB = {target for target, record in MODULE_ROLES.items() if record["module"] == 
 TASK = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.task"}
 NODE_SESSION = {"dcp_platform_node_session", "dcp_platform_node_client"}
 PLUGIN_INPUT = {"dcp_plugin_json_input", "dcp_plugin_input_snapshot"}
-FOUNDATIONS = {"dcp_file", "dcp_crypto", "dcp_memory", "dcp_storage", "dcp_payload"}
+FOUNDATIONS = {"dcp_file", "dcp_crypto", "dcp_storage", "dcp_payload"}
 DATA = FOUNDATIONS | { "dcp_task_runtime", "dcp_task_stream", "dcp_execution_contract", "dcp_execution_codec", "dcp_execution_client"}
 CORES = {"dcp_execution_contract", "dcp_platform_job_values", "dcp_platform_task_values", "dcp_platform_node_values", "dcp_platform_execution_values"}
 # 输入/结果字节与编码由完整执行及插件合同消费者覆盖，不再要求已删除的载荷包装测试。
@@ -176,7 +176,7 @@ def forbidden(source, target):
     if source in NODE_SESSION and is_target_link(target, {"dcp_platform_node"}):
         return True
     if source == "dcp_plugin_api" and (is_rpc(target) or is_sqlite(target) or
-            is_target_link(target, (STATE - {"dcp_memory"}) | TRANSPORT | ASSEMBLY |
+            is_target_link(target, STATE | TRANSPORT | ASSEMBLY |
                            (GENERIC_PLUGIN - {"dcp_plugin_api"}))):
         return True
     if source == "dcp_plugin_runtime" and is_target_link(target, PLUGIN_INPUT):
@@ -194,7 +194,7 @@ def forbidden(source, target):
     if source in FOUNDATIONS and (target in CORES | TRANSPORT | ASSEMBLY or is_rpc(target) or
                                  (is_sqlite(target) and source != "dcp_storage")):
         return True
-    if source in {"dcp_file", "dcp_crypto", "dcp_memory"} and target in STATE:
+    if source in {"dcp_file", "dcp_crypto"} and target in STATE:
         return True
     if source in STATE and (
             target in TRANSPORT | ASSEMBLY or target.startswith("dcp_protocol_") or

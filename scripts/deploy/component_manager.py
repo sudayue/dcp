@@ -1042,7 +1042,7 @@ def migrate_runtime_layout(prefix):
         raise
 
 
-def install_bundle(source, prefix, service_manager=None, command_dir=None, cgroup_root=None):
+def install_bundle(source, prefix, service_manager=None, command_dir=None):
     """先验证并在锁外停止旧项目，再执行全量事务；启动失败保留已安装内容。"""
     source, prefix = Path(source).resolve(), Path(prefix).resolve()
     load_bundle(source)
@@ -1050,11 +1050,6 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None, cgrou
     if service_manager is None:
         service_manager = state["service_manager"] if state["bundle_id"] is not None else "systemd"
     _validate_service_manager(prefix, service_manager)
-    if cgroup_root is not None:
-        state["cgroup_root"] = str(Path(cgroup_root).resolve())
-    if service_manager == "manual":
-        from resource_control import ResourceController, configured_root
-        ResourceController(configured_root(state))
     old = manifests(prefix)
     state = load_state(prefix)
     if "platform" in state["removed_components"]:
@@ -1093,10 +1088,6 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None, cgrou
         state["bundle_id"] = identity
         state["bundle_components"] = {entry["component"]: entry["manifest_sha256"] for entry in index["components"]}
         state["service_manager"] = service_manager
-        if cgroup_root is not None:
-            state["cgroup_root"] = str(Path(cgroup_root).resolve())
-        elif service_manager == "manual" and os.environ.get("DCP_CGROUP_ROOT"):
-            state["cgroup_root"] = os.environ["DCP_CGROUP_ROOT"]
         state["command_entry"] = str(command_entry_path(prefix, state, command_dir))
         ComponentInstallation([sources[name] for name in ("platform", "acoustic", "model") if name in selected],
                               prefix, state=state, generated_files=generated).run()
@@ -1201,7 +1192,7 @@ def check_model_identity(connection, description):
 
 def configure_discovered_model(prefix, directory, manifest):
     """校验原位模型包，发布首次配置及启用意图；已有配置保持原样。"""
-    from resource_control import memory_configuration, model_memory_limits, verify_process
+    from process_groups import verify_process
 
     name = directory.name
     instance_name(name)
@@ -1213,9 +1204,8 @@ def configure_discovered_model(prefix, directory, manifest):
     if directory.is_symlink() or any(path.is_symlink() for path in directory.rglob("*")):
         raise ValueError("自动发现的 Model 包不得含符号链接")
     program = safe_path(prefix, manifest["plugin_executable"])
-    configuration = {"model_dir": directory.relative_to(prefix).as_posix(), "instance_name": name,
-                     **memory_configuration(model_memory_limits())}
-    # 原生描述不加载动态库；实际加载由拥有软预算准入和退出保障的正式实例完成。
+    configuration = {"model_dir": directory.relative_to(prefix).as_posix(), "instance_name": name}
+    # 原生描述不加载动态库；实际加载由拥有并发准入和退出保障的正式实例完成。
     config_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".discover-", dir=config_path.parent) as temporary:
         candidate = Path(temporary) / "instance.yaml"
@@ -1225,7 +1215,7 @@ def configure_discovered_model(prefix, directory, manifest):
             command + ["--inspect"], cwd=prefix, timeout=10, text=True, stderr=subprocess.PIPE))
         subprocess.check_output(command + ["--describe_config"], cwd=prefix, timeout=10,
                                 text=True, stderr=subprocess.PIPE)
-        verify_process(command, model_memory_limits(), load_state(prefix), cwd=prefix)
+        verify_process(command, cwd=prefix)
         platform_endpoint = "127.0.0.1:8720"
         if (prefix / "conf/platform.yaml").exists():
             output = subprocess.check_output([str(prefix / "bin/dcp_platform"), "--describe_config",
@@ -1291,11 +1281,10 @@ def discover_models(prefix, stopping):
     return result
 
 
-def import_model(prefix, source, name, offline=False, *, resources=None):
+def import_model(prefix, source, name, offline=False):
     """匹配预置身份并原子导入模型；版本来自包，生成唯一实例 YAML，不改写包元数据和静态身份。"""
     instance_name(name)
-    from resource_control import memory_configuration, model_memory_limits, verify_process
-    resources = model_memory_limits(resources)
+    from process_groups import verify_process
     destination = safe_path(prefix, f"plugins/model/models/{name}")
     if destination.exists() or destination.is_symlink():
         raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
@@ -1312,13 +1301,13 @@ def import_model(prefix, source, name, offline=False, *, resources=None):
         shutil.copytree(source, pending)
         program = prefix / "plugins/model/bin/dcp_plugin_model"
         candidate = Path(temporary) / "instance.yaml"
-        configuration = {"model_dir": str(pending), "instance_name": name, **memory_configuration(resources)}
+        configuration = {"model_dir": str(pending), "instance_name": name}
         write_json(candidate, configuration)
         inspect_command = [str(program), "--inspect", "--config=" + str(candidate)]
         description_output = subprocess.check_output(inspect_command, cwd=prefix, text=True, timeout=10)
         description = json.loads(description_output)
         verification = [str(program), "--config=" + str(candidate)]
-        verify_process(verification, resources, load_state(prefix), cwd=prefix)
+        verify_process(verification, cwd=prefix)
         # 复制和原生 inspect 不持文件锁；提交前复核目录，防止检查期间组件升级改变匹配结果。
         with lifecycle_lock(prefix):
             if offline:
@@ -1368,7 +1357,6 @@ def main():
     target.add_argument("--prefix", type=Path, default=Path("/opt"), help="安装父目录，最终写入 <prefix>/dcp；默认 /opt")
     target.add_argument("--command-dir", type=Path, help="dcpctl 命令目录；root 默认 /usr/local/bin，普通用户默认 ~/.local/bin，升级沿用")
     target.add_argument("--service-manager", choices=("systemd", "manual"), help="首次默认 systemd，升级沿用已有选择")
-    target.add_argument("--cgroup-root", type=Path, help="manual 模式显式指定可写的 cgroup v1/v2 memory 委派根")
     target = commands.add_parser("uninstall")
     target.add_argument("component", help="已安装清单中的组件名，允许卸载历史组件以完成升级")
     target.add_argument("--prefix", type=Path, required=True)
@@ -1376,8 +1364,7 @@ def main():
     try:
         args.prefix = args.prefix.resolve()
         if args.action == "install-bundle":
-            install_bundle(args.source, bundle_install_root(args.prefix), args.service_manager, args.command_dir,
-                           args.cgroup_root)
+            install_bundle(args.source, bundle_install_root(args.prefix), args.service_manager, args.command_dir)
         else:
             with lifecycle_lock(args.prefix):
                 if args.action == "install":

@@ -12,17 +12,13 @@
 
 #include "NodeTypes.h"
 #include "contracts/PluginRegistration.h"
-#include "infra/memory/MemoryBudget.h"
 
 namespace dcp {
-
 /** @brief 统一节点登记、失租恢复、完整实例报告及退避；不重放业务计算。 */
 class NodeSession final
 {
 public:
-    NodeSession(
-        NodeSessionOptions options, NodeSessionPorts ports, std::shared_ptr<memory::MemoryBudget> memoryBudget = {}
-    );
+    NodeSession(NodeSessionOptions options, NodeSessionPorts ports);
     ~NodeSession();
     NodeSession(const NodeSession&) = delete;
     NodeSession& operator=(const NodeSession&) = delete;
@@ -53,7 +49,6 @@ private:
     void Run() noexcept;
 
     NodeSessionOptions m_options;
-    std::shared_ptr<memory::MemoryBudget> m_memoryBudget;
     NodeSessionPorts m_ports;
     InstanceSnapshotReader m_instances;
     mutable std::mutex m_mutex;

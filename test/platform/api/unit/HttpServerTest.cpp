@@ -327,15 +327,11 @@ GatewayHttpResponse Reply(std::string body)
     return output;
 }
 
-GatewayHttpResponse ResultReply(std::string bytes, const std::shared_ptr<dcp::memory::MemoryBudget>& budget)
+GatewayHttpResponse ResultReply(std::string bytes)
 {
-    auto memory = budget->TryAcquire(bytes.capacity() + 1);
-    if (!memory) {
-        throw std::runtime_error("测试结果内存预算不足");
-    }
     GatewayHttpResponse response;
     response.contentType = "application/octet-stream";
-    response.result = std::make_unique<dcp::payload::Payload>(std::move(bytes), std::move(*memory));
+    response.result = std::make_unique<dcp::payload::Payload>(std::move(bytes));
     return response;
 }
 
@@ -1635,18 +1631,16 @@ TEST_F(HttpServerTest, TruncatedBodyNeverBecomesSuccessfulInput)
     EXPECT_EQ(calls.load(), 1);
 }
 
-TEST_F(HttpServerTest, UnifiedMemoryLeaseFollowsBodyAfterHttpInputTransfer)
+TEST_F(HttpServerTest, OwnedBodySurvivesHttpInputTransfer)
 {
     auto options = Options();
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(8192, 1024);
+
     std::optional<GatewayHttpRequest> retained;
     dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
-        EXPECT_GE(request.inputMemory.Size(), request.body.capacity() + 1);
         retained.emplace(std::move(request));
         retained->inputTransferred();
         retained->inputTransferred = {};
         retained->stopRequested = {};
-        EXPECT_GT(options.memoryBudget->Snapshot().usedBytes, 0U);
         return Reply("ok");
     });
     ASSERT_TRUE(server.Start(m_port));
@@ -1660,35 +1654,9 @@ TEST_F(HttpServerTest, UnifiedMemoryLeaseFollowsBodyAfterHttpInputTransfer)
     EXPECT_EQ(result.response->statusCode, 200);
     server.Stop();
     server.Join();
-    EXPECT_GT(options.memoryBudget->Snapshot().usedBytes, 0U);
+    ASSERT_TRUE(retained);
+    EXPECT_EQ(retained->body, std::string(1000, 'x'));
     retained.reset();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
-}
-
-TEST_F(HttpServerTest, UnifiedMemoryExhaustionRejectsBeforeBodyBusinessDelivery)
-{
-    auto options = Options();
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(2048, 512);
-    auto occupied = options.memoryBudget->TryAcquire(1500);
-    ASSERT_TRUE(occupied);
-    std::atomic<int> calls{0};
-    dcp::HttpServer server(options, [&](GatewayHttpRequest) {
-        ++calls;
-        return Reply("unexpected");
-    });
-    ASSERT_TRUE(server.Start(m_port));
-    dcp::test::HttpClient client("127.0.0.1", m_port);
-    const auto result = client.Request(
-        brpc::HTTP_METHOD_POST, std::string(kSubmitPath), std::string(32, 'x'), "application/octet-stream"
-    );
-    if (!result.response.has_value()) {
-        FAIL() << result.transportError;
-    }
-    EXPECT_EQ(result.response->statusCode, 503);
-    EXPECT_EQ(calls.load(), 0);
-    server.Stop();
-    server.Join();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 1500U);
 }
 
 TEST_F(HttpServerTest, UnsupportedCompressionIsRejectedBeforeBody)
@@ -1718,19 +1686,17 @@ TEST_F(HttpServerTest, UnsupportedCompressionIsRejectedBeforeBody)
     EXPECT_EQ(calls.load(), 0);
 }
 
-TEST_F(HttpServerTest, FixedLengthResponseTransfersTheOriginalBufferAndBudgetWithoutChargingAgain)
+TEST_F(HttpServerTest, FixedLengthResponseTransfersTheOriginalBuffer)
 {
     const std::string body(256 * 1024, 'r');
     auto options = Options();
-    // 只够一份结果和请求头阶段的空正文预留；第二份完整发送预算不可能取得。
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(body.capacity() + 33);
+
     std::atomic<bool> unchangedAddress{false};
     dcp::HttpServer server(options, [&](GatewayHttpRequest) {
         std::string bytes(body);
         const auto* original = bytes.data();
-        auto response = ResultReply(std::move(bytes), options.memoryBudget);
+        auto response = ResultReply(std::move(bytes));
         unchangedAddress = response.result->MemoryBytes().data() == original;
-        EXPECT_FALSE(options.memoryBudget->TryAcquire(body.size() + 1));
         return response;
     });
     ASSERT_TRUE(server.Start(m_port));
@@ -1744,15 +1710,13 @@ TEST_F(HttpServerTest, FixedLengthResponseTransfersTheOriginalBufferAndBudgetWit
     EXPECT_TRUE(unchangedAddress.load());
     server.Stop();
     server.Join();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
-    EXPECT_LE(options.memoryBudget->Snapshot().peakBytes, body.capacity() + 33);
 }
 
-TEST_F(HttpServerTest, EmptyOwnedResultReturnsZeroLengthAndReleasesItsBudget)
+TEST_F(HttpServerTest, EmptyOwnedResultReturnsZeroLength)
 {
     auto options = Options();
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1024);
-    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return ResultReply({}, options.memoryBudget); });
+
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return ResultReply({}); });
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto result = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
@@ -1762,7 +1726,6 @@ TEST_F(HttpServerTest, EmptyOwnedResultReturnsZeroLengthAndReleasesItsBudget)
     EXPECT_EQ(result.response->HeaderValue("Content-Length"), "0");
     server.Stop();
     server.Join();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(HttpServerTest, SlowUploadLocalInputLimitDoesNotBlockAnAlreadyOwnedNormalResult)
@@ -1771,27 +1734,19 @@ TEST_F(HttpServerTest, SlowUploadLocalInputLimitDoesNotBlockAnAlreadyOwnedNormal
     auto options = Options();
     options.payloadMaxLength = body.size();
     options.maxBufferedPayloadSize = body.size();
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(512);
-    // 先取得普通额度中的完整结果，随后慢上传占满 HTTP 局部输入额度。
-    auto ownedResult = ResultReply(body, options.memoryBudget);
-    const auto resultMemory = options.memoryBudget->Snapshot().usedBytes;
+
+    // 先持有完整结果，随后慢上传占满 HTTP 局部输入容量。
+    auto ownedResult = ResultReply(body);
+
     dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
         request.inputTransferred();
-        EXPECT_FALSE(options.memoryBudget->TryAcquire(body.capacity() + 1));
         return std::move(ownedResult);
     });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection slow(m_port);
     slow.Send(SubmitHeaders(body.size()));
-    ASSERT_TRUE(dcp::test::PollUntil([&] {
-        return options.memoryBudget->Snapshot().usedBytes == resultMemory + body.capacity() + 1;
-    }));
     EXPECT_FALSE(slow.HasIncomingData(20ms));
-    // 只留头阶段空正文的 32 字节峰值；HTTP 发送不允许重新申请一份完整结果预算。
-    const auto available = options.memoryBudget->Limit() - options.memoryBudget->Snapshot().usedBytes;
-    ASSERT_GE(available, 32U);
-    auto occupied = options.memoryBudget->TryAcquire(available - 32);
-    ASSERT_TRUE(occupied);
+
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto result = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
     ASSERT_TRUE(result.response) << result.transportError;
@@ -1801,8 +1756,6 @@ TEST_F(HttpServerTest, SlowUploadLocalInputLimitDoesNotBlockAnAlreadyOwnedNormal
     slow.Abort();
     server.Stop();
     server.Join();
-    occupied.reset();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(HttpServerTest, StopRetainsBackpressuredResponseUntilSocketActuallyDrains)
@@ -1811,14 +1764,13 @@ TEST_F(HttpServerTest, StopRetainsBackpressuredResponseUntilSocketActuallyDrains
     const std::string body(5 * 1024 * 1024, 'r');
     auto options = Options();
     options.maxConcurrency = 1;
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(body.size() + 1024);
-    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return ResultReply(body, options.memoryBudget); });
+
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return ResultReply(body); });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 4096);
     connection.Send(SubmitHeaders(0));
     ASSERT_TRUE(connection.HasIncomingData(1s));
-    // socket 队列仍拥有原正文；统一预算和入口许可必须继续保留。
-    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
+    // socket 队列仍拥有原正文；原正文和入口许可必须继续保留。
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto blocked = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
     ASSERT_TRUE(blocked.response) << blocked.transportError;
@@ -1828,11 +1780,9 @@ TEST_F(HttpServerTest, StopRetainsBackpressuredResponseUntilSocketActuallyDrains
         server.Join();
     });
     EXPECT_EQ(stopped.wait_for(100ms), std::future_status::timeout);
-    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
     connection.Abort();
     EXPECT_EQ(stopped.wait_for(2s), std::future_status::ready);
     stopped.get();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(HttpServerTest, DisconnectedFixedLengthResponseReturnsMemoryAndAdmissionWithoutStop)
@@ -1841,15 +1791,13 @@ TEST_F(HttpServerTest, DisconnectedFixedLengthResponseReturnsMemoryAndAdmissionW
     const std::string body(4 * 1024 * 1024, 'r');
     auto options = Options();
     options.maxConcurrency = 1;
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(body.size() + 1024);
-    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return ResultReply(body, options.memoryBudget); });
+
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return ResultReply(body); });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 4096);
     connection.Send(SubmitHeaders(0));
     ASSERT_TRUE(connection.HasIncomingData(1s));
-    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
     connection.Abort();
-    EXPECT_TRUE(dcp::test::PollUntil([&] { return options.memoryBudget->Snapshot().usedBytes == 0; }, 2000, 5));
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto next = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
     ASSERT_TRUE(next.response) << next.transportError;
@@ -1857,7 +1805,6 @@ TEST_F(HttpServerTest, DisconnectedFixedLengthResponseReturnsMemoryAndAdmissionW
     EXPECT_EQ(next.response->body, body);
     server.Stop();
     server.Join();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(HttpServerTest, OrdinaryResponseRetainsMemoryAndAdmissionUntilSocketDrains)
@@ -1866,14 +1813,13 @@ TEST_F(HttpServerTest, OrdinaryResponseRetainsMemoryAndAdmissionUntilSocketDrain
     const std::string body(5 * 1024 * 1024, 'r');
     auto options = Options();
     options.maxConcurrency = 1;
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(body.size() + 1024);
+
     dcp::HttpServer server(options, [&](GatewayHttpRequest) { return Reply(body); });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 4096);
     connection.Send("GET /api/dcp/v4/plugins HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     ASSERT_TRUE(connection.HasIncomingData(1s));
-    // socket 队列仍拥有原正文；统一预算和入口许可必须继续保留。
-    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
+    // socket 队列仍拥有原正文；原正文和入口许可必须继续保留。
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto blocked = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
     ASSERT_TRUE(blocked.response) << blocked.transportError;
@@ -1883,11 +1829,9 @@ TEST_F(HttpServerTest, OrdinaryResponseRetainsMemoryAndAdmissionUntilSocketDrain
         server.Join();
     });
     EXPECT_EQ(stopped.wait_for(100ms), std::future_status::timeout);
-    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
     connection.Abort();
     EXPECT_EQ(stopped.wait_for(2s), std::future_status::ready);
     stopped.get();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(HttpServerTest, OrdinaryResponseDisconnectReturnsMemoryAndAdmission)
@@ -1896,15 +1840,13 @@ TEST_F(HttpServerTest, OrdinaryResponseDisconnectReturnsMemoryAndAdmission)
     const std::string body(4 * 1024 * 1024, 'r');
     auto options = Options();
     options.maxConcurrency = 1;
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(body.size() + 1024);
+
     dcp::HttpServer server(options, [&](GatewayHttpRequest) { return Reply(body); });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 4096);
     connection.Send("GET /api/dcp/v4/plugins HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     ASSERT_TRUE(connection.HasIncomingData(1s));
-    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, body.size() + 1);
     connection.Abort();
-    EXPECT_TRUE(dcp::test::PollUntil([&] { return options.memoryBudget->Snapshot().usedBytes == 0; }, 2000, 5));
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto next = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
     ASSERT_TRUE(next.response) << next.transportError;
@@ -1912,30 +1854,6 @@ TEST_F(HttpServerTest, OrdinaryResponseDisconnectReturnsMemoryAndAdmission)
     EXPECT_EQ(next.response->body, body);
     server.Stop();
     server.Join();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
-}
-
-TEST_F(HttpServerTest, OrdinaryResponseRejectsMissingMemoryWithoutLeakingAdmission)
-{
-    auto options = Options();
-    options.maxConcurrency = 1;
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(1024);
-    std::atomic<int> calls{0};
-    dcp::HttpServer server(options, [&](GatewayHttpRequest) {
-        return Reply(++calls == 1 ? std::string(2048, 'r') : "ok");
-    });
-    ASSERT_TRUE(server.Start(m_port));
-    dcp::test::HttpClient client("127.0.0.1", m_port);
-    const auto rejected = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(rejected.response) << rejected.transportError;
-    EXPECT_EQ(rejected.response->statusCode, 503);
-    const auto accepted = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(accepted.response) << accepted.transportError;
-    EXPECT_EQ(accepted.response->statusCode, 200);
-    EXPECT_EQ(accepted.response->body, "ok");
-    server.Stop();
-    server.Join();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(HttpServerTest, HeadCannotInvokeAndFileResultIsRejectedWithoutReading)
@@ -1991,10 +1909,10 @@ TEST_F(HttpServerTest, HandlerFailureReturnsOwnedResultMemoryAndAdmission)
 {
     auto options = Options();
     options.maxConcurrency = 1;
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(4096);
+
     std::atomic<int> calls{0};
     dcp::HttpServer server(options, [&](GatewayHttpRequest) {
-        auto response = ResultReply(std::string(512, 'r'), options.memoryBudget);
+        auto response = ResultReply(std::string(512, 'r'));
         if (++calls == 1) {
             throw std::runtime_error("模拟结果交付前处理异常");
         }
@@ -2006,25 +1924,23 @@ TEST_F(HttpServerTest, HandlerFailureReturnsOwnedResultMemoryAndAdmission)
     ASSERT_TRUE(failed.response) << failed.transportError;
     EXPECT_EQ(failed.response->statusCode, 500);
     EXPECT_FALSE(nlohmann::json::parse(failed.response->body).at("error").contains("stage"));
-    EXPECT_TRUE(dcp::test::PollUntil([&] { return options.memoryBudget->Snapshot().usedBytes == 0; }));
     const auto next = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
     ASSERT_TRUE(next.response) << next.transportError;
     EXPECT_EQ(next.response->statusCode, 200);
     EXPECT_EQ(next.response->body, std::string(512, 'r'));
     server.Stop();
     server.Join();
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
 
 TEST_F(HttpServerTest, StopBeforeResultHandoffDiscardsOwnedMemoryAndDrains)
 {
     auto options = Options();
-    options.memoryBudget = std::make_shared<dcp::memory::MemoryBudget>(4096);
+
     std::promise<void> entered;
     auto entry = entered.get_future();
     std::atomic<bool> interrupted{false};
     dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
-        auto response = ResultReply(std::string(512, 'r'), options.memoryBudget);
+        auto response = ResultReply(std::string(512, 'r'));
         entered.set_value();
         interrupted = dcp::test::PollUntil([&request] { return request.stopRequested(); }, 2000, 5);
         return response;
@@ -2033,12 +1949,9 @@ TEST_F(HttpServerTest, StopBeforeResultHandoffDiscardsOwnedMemoryAndDrains)
     RawHttpConnection connection(m_port);
     connection.Send(SubmitHeaders(0));
     EXPECT_EQ(entry.wait_for(2s), std::future_status::ready);
-    EXPECT_GE(options.memoryBudget->Snapshot().usedBytes, 513U);
     server.Stop();
     server.Join();
     EXPECT_TRUE(interrupted.load());
     EXPECT_EQ(connection.ReadUntilClosed().find(" 200 "), std::string::npos);
-    EXPECT_EQ(options.memoryBudget->Snapshot().usedBytes, 0U);
 }
-
 }  // namespace

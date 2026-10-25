@@ -1,5 +1,5 @@
 # Platform 三种角色的完整配置示例，使用 --- 分隔；不要直接用本文件启动服务。
-# 选择一个角色，将该段从 platform: 开始的完整配置复制到 platform.yaml，再修改地址和资源额度。
+# 选择一个角色，将该段从 platform: 开始的完整配置复制到 platform.yaml，再修改地址。
 # 源码只维护本示例；构建从第一段 combined 生成默认配置，安装为 conf/platform.yaml。
 # 本示例同时安装为 conf/example.platform.yaml；其他角色按需选段复制到 platform.yaml。
 # 插件只按部署配置约定连接本机 execution/combined，不增加同机接入校验。
@@ -12,11 +12,6 @@ platform:
   role: combined
   rpc_endpoint: 127.0.0.1:8720
   http_port: 8710
-  # 内存额度使用整数 MiB，1 MiB=1048576 字节；默认 H/M=2048/1024 MiB。
-  # resources 块及其字段可省略或单独覆盖，实际生效值仍须满足 0 < M < H 和任务容量。
-  resources:
-    memory_max_mib: 2048
-    managed_memory_mib: 1024
 
 ---
 # control：提供 HTTP、任务调度和节点管理，不登记或运行本机插件。
@@ -25,9 +20,6 @@ platform:
   role: control
   rpc_endpoint: 127.0.0.1:8720
   http_port: 8710
-  resources:
-    memory_max_mib: 2048
-    managed_memory_mib: 1024
 
 ---
 # execution：管理本机插件，并连接 control/combined。
@@ -36,6 +28,3 @@ platform:
   role: execution
   rpc_endpoint: 127.0.0.1:8721
   control_endpoint: 127.0.0.1:8720
-  resources:
-    memory_max_mib: 2048
-    managed_memory_mib: 1024

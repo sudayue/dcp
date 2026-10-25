@@ -8,7 +8,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "test/support"))
-from cgroup_process import require_delegation
 
 
 def run(command, directory, log):
@@ -26,7 +25,6 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="尚不存在的证据目录；测试需独占 8710")
     parser.add_argument("--compiler", default="c++")
     args = parser.parse_args()
-    require_delegation()
     bridge, json_include, build = args.global_root.resolve(), args.json_include.resolve(), args.build_dir.resolve()
     required = [bridge / "AcousticHttpBridge.h", bridge / "AcousticHttpBridge.cpp",
                 json_include / "nlohmann/json.hpp", build / "bin/dcp_platform",

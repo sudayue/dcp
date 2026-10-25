@@ -2,15 +2,13 @@
 
 #include <algorithm>
 #include <exception>
-#include <limits>
 #include <utility>
 
 #include "infra/identity/Uuid.h"
 
 namespace dcp::payload {
-Payload::Payload(std::string bytes, memory::MemoryLease memory)
-    : m_memory(std::move(memory))
-    , m_body(std::move(bytes))
+Payload::Payload(std::string bytes)
+    : m_body(std::move(bytes))
 {
 }
 Payload::Payload(storage::FileLease file)
@@ -21,7 +19,6 @@ Payload& Payload::operator=(Payload&& other) noexcept
 {
     if (this != &other) {
         Release();
-        m_memory = std::move(other.m_memory);
         m_body = std::move(other.m_body);
     }
     return *this;
@@ -41,45 +38,15 @@ const std::string& Payload::MemoryBytes() const
 {
     return std::get<std::string>(m_body);
 }
-memory::MemoryLease Payload::TakeMemoryLease() noexcept
-{
-    return std::move(m_memory);
-}
 void Payload::Release() noexcept
 {
-    // 空字符串赋值可能保留旧堆容量；先销毁正文才能归还覆盖该缓冲的租约。
+    // 空字符串赋值可能保留旧堆容量，直接销毁原正文。
     m_body.emplace<std::string>();
-    m_memory.Reset();
 }
-std::optional<storage::FileFailure> Payload::MakeHot(
-    const std::shared_ptr<memory::MemoryBudget>& budget, memory::MemoryPriority priority
-)
+std::optional<storage::FileFailure> Payload::MakeHot()
 {
     if (IsMemory()) {
-        if (budget && m_memory && !budget->Owns(m_memory)) {
-            return storage::FileFailure{storage::FileCode::kInvalidArgument, "载荷租约不属于当前进程预算"};
-        }
-        if (m_memory && m_memory.Size() < MemoryBytes().capacity() + 1) {
-            return storage::FileFailure{storage::FileCode::kInvalidArgument, "载荷内存租约未覆盖实际正文容量"};
-        }
-        if (!budget || m_memory) {
-            return std::nullopt;
-        }
-        auto lease = budget->TryAcquire(MemoryBytes().capacity() + 1, priority);
-        if (!lease) {
-            return storage::FileFailure{storage::FileCode::kCapacity, "热载荷内存预算不足"};
-        }
-        m_memory = std::move(*lease);
         return std::nullopt;
-    }
-    memory::MemoryLease lease;
-    if (budget) {
-        const auto capacity = std::max(ByteSize(), std::string{}.capacity());
-        auto acquired = budget->TryAcquire(capacity + 1, priority);
-        if (!acquired) {
-            return storage::FileFailure{storage::FileCode::kCapacity, "文件载荷升温预算不足"};
-        }
-        lease = std::move(*acquired);
     }
     // 先读完整内容；失败时文件仍由当前载荷拥有。
     std::string bytes(ByteSize(), '\0');
@@ -93,11 +60,7 @@ std::optional<storage::FileFailure> Payload::MakeHot(
         }
         offset += count;
     }
-    if (lease && !lease.Resize(bytes.capacity() + 1)) {
-        return storage::FileFailure{storage::FileCode::kCapacity, "文件载荷实际内存超过升温预算"};
-    }
     m_body = std::move(bytes);
-    m_memory = std::move(lease);
     return std::nullopt;
 }
 std::optional<storage::FileFailure> Payload::Spill(storage::FileStore& store)
@@ -132,7 +95,6 @@ std::optional<storage::FileFailure> Payload::Spill(storage::FileStore& store)
         return *failure;
     }
     m_body = std::get<storage::FileLease>(std::move(taken));
-    m_memory.Reset();
     return std::nullopt;
 }
 bool Payload::Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error)
@@ -155,9 +117,9 @@ bool Payload::Read(std::size_t offset, char* buffer, std::size_t length, std::si
 std::variant<std::string, storage::FileFailure> Payload::TakeBytes(std::size_t maxBytes) &&
 {
     if (ByteSize() > maxBytes) {
-        return storage::FileFailure{storage::FileCode::kCapacity, "载荷超过已预留的内存预算"};
+        return storage::FileFailure{storage::FileCode::kCapacity, "载荷超过读取长度上限"};
     }
-    if (auto failure = MakeHot({})) {
+    if (auto failure = MakeHot()) {
         return *failure;
     }
     return std::exchange(std::get<std::string>(m_body), {});
@@ -170,7 +132,6 @@ PayloadReceiver::PayloadReceiver(std::size_t length)
 PayloadReceiver::PayloadReceiver(PayloadReceiver&& other) noexcept
     : m_length(other.m_length)
     , m_received(other.m_received)
-    , m_memory(std::move(other.m_memory))
     , m_body(std::move(other.m_body))
 {
     other.m_body = std::monostate{};
@@ -179,11 +140,9 @@ PayloadReceiver& PayloadReceiver::operator=(PayloadReceiver&& other) noexcept
 {
     if (this != &other) {
         m_body.emplace<std::monostate>();
-        m_memory.Reset();
         m_length = other.m_length;
         m_received = other.m_received;
         m_body = std::move(other.m_body);
-        m_memory = std::move(other.m_memory);
         other.m_body = std::monostate{};
     }
     return *this;
@@ -193,36 +152,20 @@ PayloadReceiver::~PayloadReceiver() = default;
 storage::FileFailure PayloadReceiver::Fail(storage::FileFailure failure)
 {
     m_body = failure;
-    m_memory.Reset();
     return failure;
 }
 
 std::variant<PayloadReceiver, storage::FileFailure> PayloadReceiver::Begin(
-    std::size_t length, std::size_t maxBytes, storage::FileStore& store,
-    const std::shared_ptr<memory::MemoryBudget>& budget, PayloadResidence residence
+    std::size_t length, std::size_t maxBytes, storage::FileStore& store, PayloadResidence residence
 )
 {
     if (length > maxBytes) {
         return storage::FileFailure{storage::FileCode::kCapacity, "接收载荷超过任务字节上限"};
     }
     PayloadReceiver receiver(length);
-    if (length == 0) {
-        return receiver;
-    }
-    const auto initialCapacity = std::get<std::string>(receiver.m_body).capacity();
-    // 空字符串 reserve 在 SSO 转堆时可能翻倍；申请前覆盖该增长，避免先分配再发现额度不足。
-    const auto memoryCapacity = length > initialCapacity ? std::max(length, initialCapacity * 2) : initialCapacity;
-    auto lease = budget && residence == PayloadResidence::kHot ? budget->TryAcquire(memoryCapacity + 1)
-                                                               : std::optional<memory::MemoryLease>{};
-    if (residence == PayloadResidence::kHot && (!budget || lease)) {
-        receiver.m_memory = lease ? std::move(*lease) : memory::MemoryLease{};
+    if (length == 0 || residence == PayloadResidence::kHot) {
         std::get<std::string>(receiver.m_body).reserve(length);
-        if (!receiver.m_memory || receiver.m_memory.Resize(std::get<std::string>(receiver.m_body).capacity() + 1)) {
-            return receiver;
-        }
-        // reserve 的增长策略可能大于请求长度；与初次预算不足相同，完整正文改由文件接收。
-        receiver.m_body.emplace<std::string>();
-        receiver.m_memory.Reset();
+        return receiver;
     }
     const auto objectId = GenerateUuidV4();
     if (auto failure = store.Reserve(objectId, length)) {
@@ -269,29 +212,15 @@ std::optional<storage::FileFailure> PayloadReceiver::Write(std::string_view byte
 }
 
 std::variant<PayloadReceiver, storage::FileFailure> PayloadReceiver::BeginMemory(
-    std::size_t length, std::size_t maxBytes, const std::shared_ptr<memory::MemoryBudget>& budget
+    std::size_t length, std::size_t maxBytes
 )
 {
-    if (!budget || length > maxBytes) {
-        return storage::FileFailure{storage::FileCode::kCapacity, "结果接收缺少内存预算或超过长度上限"};
+    if (length > maxBytes) {
+        return storage::FileFailure{storage::FileCode::kCapacity, "结果接收超过长度上限"};
     }
     PayloadReceiver receiver(length);
-    const auto initialCapacity = std::get<std::string>(receiver.m_body).capacity();
-    const auto capacity = length > initialCapacity ? std::max(length, initialCapacity * 2) : initialCapacity;
-    if (capacity == std::numeric_limits<std::size_t>::max()) {
-        return storage::FileFailure{storage::FileCode::kCapacity, "结果接收长度无法计入内存预算"};
-    }
-    auto lease = budget->TryAcquire(capacity + 1);
-    if (!lease) {
-        return storage::FileFailure{storage::FileCode::kCapacity, "完整结果接收内存不足"};
-    }
-    receiver.m_memory = std::move(*lease);
     try {
-        auto& bytes = std::get<std::string>(receiver.m_body);
-        bytes.reserve(length);
-        if (!receiver.m_memory.Resize(bytes.capacity() + 1)) {
-            return storage::FileFailure{storage::FileCode::kCapacity, "结果缓冲实际容量超过内存预算"};
-        }
+        std::get<std::string>(receiver.m_body).reserve(length);
     } catch (const std::exception&) {
         return storage::FileFailure{storage::FileCode::kCapacity, "无法分配完整结果接收缓冲"};
     }
@@ -310,7 +239,7 @@ std::variant<Payload, storage::FileFailure> PayloadReceiver::Finish()
     }
     try {
         if (auto* memory = std::get_if<std::string>(&m_body)) {
-            Payload payload(std::move(*memory), std::move(m_memory));
+            Payload payload(std::move(*memory));
             m_body = std::monostate{};
             return payload;
         }

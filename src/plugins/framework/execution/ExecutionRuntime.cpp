@@ -47,7 +47,6 @@ ExecutorOutcome CallExpired(bool executionMayContinue)
 {
     return ExecutorOutcome::Failed(ExecutionCode::kTimeout, "调用期限已过", {}, std::nullopt, executionMayContinue);
 }
-
 }  // namespace
 
 struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
@@ -87,10 +86,10 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         {
             return m_admissionLease->SplitInputs(m_inputSize);
         }
-        void Prefetch(const std::shared_ptr<memory::MemoryBudget>& memoryBudget)
+        void Prefetch()
         {
             std::lock_guard<std::mutex> lock(m_inputMutex);
-            static_cast<void>(m_request.input.MakeHot(memoryBudget));
+            static_cast<void>(m_request.input.MakeHot());
         }
         const PluginExecutionBudget& Budget() const { return m_budget; }
         bool HasCompletion() const { return bool(m_done) && !m_callbackPending; }
@@ -110,16 +109,35 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         bool IsSuspended() const { return m_activityState == ActivityState::kSuspended; }
         bool IsResuming() const { return m_activityState == ActivityState::kResuming; }
         bool HasActivity() const { return bool(m_activityLease); }
-        void MarkSuspended() { m_activityState = ActivityState::kSuspended; }
+        void MarkSuspended(Clock::time_point now)
+        {
+            m_suspendedAt = now;
+            m_activityState = ActivityState::kSuspended;
+        }
         void MarkResuming() { m_activityState = ActivityState::kResuming; }
         const std::shared_ptr<RuntimeActivity::Lease>& Cleanup() const { return m_cleanup; }
-        void RetainActivity(RuntimeActivity::Lease lease)
+        void RetainActivity(RuntimeActivity::Lease lease, Clock::time_point now)
         {
+            if (IsResuming() && m_watchdogDeadline != Clock::time_point::max()) {
+                // 等待子调用或恢复额度不属于算法实际运行时间；原调用绝对期限仍持续生效。
+                const auto waited = now - m_suspendedAt;
+                if (waited < Clock::time_point::max() - m_watchdogDeadline) {
+                    m_watchdogDeadline += waited;
+                } else {
+                    m_watchdogDeadline = Clock::time_point::max();
+                }
+            }
             m_activityLease = std::move(lease);
             m_activityState = ActivityState::kActive;
         }
         RuntimeActivity::Lease TakeActivity() { return std::move(m_activityLease); }
-        Clock::time_point WatchdogDeadline() const { return m_watchdogDeadline; }
+        Clock::time_point WatchdogDeadline() const
+        {
+            if (IsSuspended() || IsResuming()) {
+                return Clock::time_point::max();
+            }
+            return m_watchdogDeadline;
+        }
         void BeginExecution(Clock::time_point now, std::chrono::milliseconds timeout)
         {
             m_executing = true;
@@ -129,7 +147,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         }
         DeadlineState EvaluateDeadline(Clock::time_point now) const
         {
-            if (m_executing && now >= m_watchdogDeadline) {
+            if (m_executing && now >= WatchdogDeadline()) {
                 return DeadlineState::kWatchdogExpired;
             }
             if (now >= m_budget.deadline) {
@@ -182,6 +200,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         ExecutorDone m_done;
         PluginExecutionBudget m_budget;
         Clock::time_point m_watchdogDeadline = Clock::time_point::max();
+        Clock::time_point m_suspendedAt = Clock::time_point::max();
         bool m_executing = false;
         bool m_timedOut = false;
         bool m_executionReturned = false;
@@ -301,7 +320,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                         );
                         return;
                     }
-                } else if (auto failure = request.input.MakeHot(options.configuration->execution.memoryBudget)) {
+                } else if (auto failure = request.input.MakeHot()) {
                     if (!childOptions->files || request.input.Spill(*childOptions->files)) {
                         Deliver(
                             std::move(done), ExecutorOutcome::Failed(ExecutionCode::kUnavailable, failure->message)
@@ -335,7 +354,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                     }
                     if (immediate) {
                         running.push_back(run);
-                        run->RetainActivity(std::move(immediate));
+                        run->RetainActivity(std::move(immediate), Clock::now());
                         launch = true;
                         accepted = true;
                     } else if (pending.size() + completingQueued.size() <
@@ -402,12 +421,12 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 ready.pop_front();
                 continue;
             }
+            const bool resuming = run->IsResuming();
             auto lease = options.activity->TryAcquire();
             if (!lease) {
                 return {};
             }
-            const bool resuming = run->IsResuming();
-            run->RetainActivity(std::move(lease));
+            run->RetainActivity(std::move(lease), Clock::now());
             ready.pop_front();
             if (resuming) {
                 condition.notify_all();
@@ -427,7 +446,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         {
             std::lock_guard<std::mutex> lock(mutex);
             released = run->TakeActivity();
-            run->MarkSuspended();
+            run->MarkSuspended(Clock::now());
             condition.notify_all();
         }
         released.Reset();
@@ -463,7 +482,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 std::lock_guard<std::mutex> lock(mutex);
                 ready.remove(run);
                 abandoned = run->TakeActivity();
-                run->MarkSuspended();
+                run->MarkSuspended(Clock::now());
                 condition.notify_all();
             }
             throw;
@@ -472,7 +491,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             std::lock_guard<std::mutex> lock(mutex);
             ready.remove(run);
             abandoned = run->TakeActivity();
-            run->MarkSuspended();
+            run->MarkSuspended(Clock::now());
             condition.notify_all();
         }
         return false;
@@ -480,9 +499,6 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
 
     void PrefetchPending()
     {
-        if (!options.configuration->execution.memoryBudget) {
-            return;
-        }
         std::vector<std::shared_ptr<Run>> upcoming;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -499,7 +515,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         for (const auto& run : upcoming) {
             if (Clock::now() < run->Budget().deadline) {
                 try {
-                    run->Prefetch(options.configuration->execution.memoryBudget);
+                    run->Prefetch();
                 } catch (...) {
                     WARNLOG("跳过排队输入预取：载荷升温失败");
                 }
@@ -548,16 +564,11 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             context.deadline = executionDeadline;
             context.maxResultSize = run->Request().operation.maxResultBytes;
             context.allowedThreads = options.configuration->execution.allowedThreads;
-            // 文件只占磁盘；升温所得正文与执行包络共用同一份进程预留。
+            // 获得活动许可后才将冷输入完整读入，失败保留原文件。
             std::unique_lock<std::mutex> inputLock(run->InputMutex());
-            if (auto failure = run->Input().MakeHot(
-                    options.configuration->execution.memoryBudget, memory::MemoryPriority::kCritical
-                )) {
+            if (auto failure = run->Input().MakeHot()) {
                 return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, failure->message);
             }
-            auto inputMemory = run->Input().TakeMemoryLease();
-            memory::MemoryLease envelope;
-            const auto inputCapacity = run->Input().MemoryBytes().capacity() + 1;
             auto input = run->TakeInput(run->Request().operation.maxInputBytes);
             inputLock.unlock();
             if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
@@ -565,55 +576,23 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                     ExecutionCode::kExecutionFailed, "读取任务输入失败：" + failure->message
                 );
             }
-            if (options.configuration->execution.memoryBudget) {
-                const auto resultMaximum = run->Request().operation.maxResultBytes;
-                auto required = options.configuration->execution.workingMemoryBytes;
-                if (!options.configuration->execution.workingMemoryIncludesInputAndResult) {
-                    if (inputCapacity > std::numeric_limits<std::size_t>::max() - required ||
-                        resultMaximum > (std::numeric_limits<std::size_t>::max() - inputCapacity - required) / 2) {
-                        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "执行内存包络超出支持范围");
-                    }
-                    required += inputCapacity + 2 * resultMaximum;
-                }
-                required = std::max(required, inputCapacity);
-                auto acquired = options.configuration->execution.memoryBudget->TryAcquire(
-                    required - inputCapacity, memory::MemoryPriority::kCritical
-                );
-                if (!acquired) {
-                    return ExecutorOutcome::Failed(
-                        ExecutionCode::kUnavailable, "进程内存不足以同时容纳输入、工作区和候选结果"
-                    );
-                }
-                envelope = std::move(*acquired);
-            }
-            context.m_reduceWorkingMemory = [&envelope](std::size_t bytes) {
-                return !envelope || (bytes <= envelope.Size() && envelope.Resize(bytes));
-            };
             if (context.stopRequested()) {
                 return ExecutorOutcome::Failed(ExecutionCode::kCancelled, "读取任务输入后已请求结束");
             }
             ExecutionRequest algorithmRequest{
                 run->Request().requestId, run->Request().operation.operation.name,
-                std::get<std::string>(std::move(input)), std::move(inputMemory), run->TakeInputAdmission()
+                std::get<std::string>(std::move(input)), run->TakeInputAdmission()
             };
             auto result = executor->Execute(algorithmRequest, context);
-            // 作者可在子调用返回“实际执行尚未退出”后选择回退结果；后续预算失败也不能丢失该事实。
+            // 作者可在子调用返回“实际执行尚未退出”后选择回退结果；后续结果校验失败也不能丢失该事实。
             run->ObserveChildContinuation(children->ExecutionMayContinue());
             const auto resultMaximum = run->Request().operation.maxResultBytes;
             if (result.IsSucceeded() && std::get<ExecutorSuccess>(result.value).result.size() > resultMaximum) {
                 std::lock_guard<std::mutex> lock(mutex);
                 ++rejectedResults;
             }
-            // 作者失败诊断也可能占用整个工作区，必须在包络退额之前释放或压紧为有界元数据。
+            // 作者消息和诊断按固定业务上限压紧，避免保留无用的大容量。
             result = BoundCandidateResult(std::move(result), resultMaximum);
-            if (result.IsSucceeded() && envelope) {
-                auto& success = std::get<ExecutorSuccess>(result.value);
-                const auto capacity = success.result.capacity() + 1;
-                if (capacity > envelope.Size() && !envelope.Resize(capacity)) {
-                    return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "实际结果内存超过执行预留");
-                }
-                success.memory = envelope.Split(capacity);
-            }
             if (!result.IsSucceeded() && children->ExecutionMayContinue()) {
                 std::get<ExecutionFailure>(result.value).fact = execution_contract::ExecutionFact::kMayContinue;
             }

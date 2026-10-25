@@ -326,8 +326,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     // 每端普通正文预算为 1 MiB，另留关键传输额度，验证大正文确实经过文件接收与发送。
     auto makeStreamOptions = [](const auto& files) {
         TaskStreamOptions streamOptions{files};
-        streamOptions.memoryBudget =
-            std::make_shared<memory::MemoryBudget>(4 * payload::kChunkBytes, 3 * payload::kChunkBytes);
+
         return streamOptions;
     };
     TaskStream callerStreams(makeStreamOptions(callerFiles));
@@ -575,8 +574,8 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     EXPECT_FALSE(callerStreams.WaitDrained(10ms));
     callbackRelease.set_value();
     auto& success = std::get<TaskSuccess>(delivered.value);
-    EXPECT_FALSE(success.result.IsMemory());
-    EXPECT_TRUE(worker.inputWasFile);
+    EXPECT_TRUE(success.result.IsMemory());
+    EXPECT_FALSE(worker.inputWasFile);
     EXPECT_EQ(worker.calls, 1);
     EXPECT_EQ(worker.publications.load(), 1);
     EXPECT_EQ(rejectedOpens.load(), GetParam() ? 0 : 2);

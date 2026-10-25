@@ -375,7 +375,7 @@ bool PlatformGeneration::DrainRole(ControlRuntime& control, std::chrono::steady_
         return false;
     }
     StopRpc();
-    // HTTP 由独立 Server 提供，结果正文与预算的发送尾部不能靠内部 RPC 的 Join 证明已释放。
+    // HTTP 由独立 Server 提供，结果正文的发送尾部不能靠内部 RPC 的 Join 证明已释放。
     control.JoinHttp();
     control.StopServices();
     return true;

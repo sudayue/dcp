@@ -29,7 +29,7 @@ Model 宿主没有预置的具体模型身份，只从实例 YAML 选择模型�
 `inspect` 输出已匹配身份和实际包摘要，不加载算法；`verify` 使用同一解析并检查动态库 ABI。
 
 正式入口与声学一致，仅有 `config`、`inspect`、`describe_config`、`verify` 四项参数。
-部署选择来自一份实例 YAML：model_dir、instance_name、endpoint、platform_endpoint、H/M/W，
+部署选择来自一份实例 YAML：model_dir、instance_name、endpoint、platform_endpoint，
 以及可选 max_running 和 logging.level/console。max_running 省略时继承包声明，显式值必须为正且只能降低。
 endpoint 同时用于监听和向本机 execution/combined 登记，不允许通配地址或动态端口。
 静态身份库固定为安装根下 data/db/plugin.db，缓存和日志按组件及实例名派生，不允许路径覆盖。
@@ -54,20 +54,17 @@ endpoint 同时用于监听和向本机 execution/combined 登记，不允许通
 
 `dcpctl plugin import` 复制外部包到 `plugins/model/models/<实例名>/`，同时生成
 `plugins/model/conf/<实例名>.yaml`，不改写 model_info.json 或静态身份库，不自动启用。
-YAML 是部署端口和 H/M/W 的唯一来源，安装状态不再复制 model_ports/model_resources。
+YAML 是部署端口和地址 的唯一来源，安装状态不再复制 model_ports/model_resources。
 导入在锁内从正式配置描述及本机监听选择空闲端口，包与配置发布失败一起回滚；重装/卸载保留配置。
 Platform 地址切换通过既有候选与回滚流程更新 YAML 的绑定，不改包元数据。
 
-示例配置（相对路径以安装根为基准，列出的 H/M/W 为默认值，可省略或单独覆盖）：
+示例配置（相对路径以安装根为基准）：
 
 ```yaml
 model_dir: plugins/model/models/ocean_model
 instance_name: ocean_model
 endpoint: 127.0.0.1:8740
 platform_endpoint: 127.0.0.1:8720
-memory_max_mib: 2048
-managed_memory_mib: 1024
-working_memory_mib: 256
 # max_running 可省略以继承包声明，不能超过包发布并发。
 ```
 
@@ -80,26 +77,17 @@ working_memory_mib: 256
 ./scripts/dev/run.sh dcp_plugin_model debug /path/to/model.yaml
 ```
 
-inspect 只从 YAML 选择 model_dir，输出包和已匹配身份，忽略部署额度，不加载动态库。
-describe_config 读取同一快照中的 H/M/W 和部署选择，检查包容量，不加载库或建立运行 UUID。
-verify 读取 H/M/W、核验硬边界并加载库检查 ABI，不要求实例地址；正常运行由宿主检查固定 endpoint。
-三种检查模式互斥，config 必填。排队、输入、结果容量仍来自外部包，期限、线程等内部策略不开放覆盖。
+inspect 只从 YAML 选择 model_dir，输出包和已匹配身份，不加载动态库。
+describe_config 使用同一份配置快照核对实例选择和有效并发，不加载库或建立运行 UUID。
+verify 加载库检查 ABI，不要求实例地址；正常运行由宿主检查固定 endpoint。
+三种检查模式互斥，config 必填。排队、输入、结果容量来自外部包，期限、线程等内部策略不开放覆盖。
 输入和成功输出仍支持任意合法 JSON，Model string_ref/cstr ABI、身份匹配及真实退出规则不变。
+前台启动器直接在独立 POSIX 会话启动正式程序，不为取得资源额度额外调用 describe_config。
 
-实际包的登记、导入和安装见 [接口参考](../../../docs/reference.md)。历史 P2 计划保留在整改归档，不作为当前设计依据。
-
-`--inspect` 仅输出包与静态身份元数据，YAML 中的 H/M/W、并发或实例名不改变其输出；不要求部署额度。
-`--describe_config` 使用与 verify/run 同一份 YAML 快照装配启动配置，合并默认值与覆盖值后校验 H/M/W 和实际并发不得超过
-包发布能力，输出本实例资源摘要；不会加载动态库、创建服务线程或要求当前执行 cgroup。
-verify/run 仍先验证内核硬边界。前台启动器对三类程序统一调用 `--describe_config`，不自行解析 YAML 业务字段。
-H/M/W 为进程启动配置，其中 W 是每次执行采用的固定声明，任务请求不能覆盖；这些值不写入 model_info.json 或 RPC。
+实际包的登记、导入和安装见 [接口参考](../../../docs/reference.md)。历史计划不作为当前设计依据。
 
 Model 宿主在加载动态库前要求静态身份的 `adapter=model`；其它合法身份不能借用该宿主装载。
 包对象只保留实际加载/发布所需事实，目录是读取时局部变量，不保存派生名称或无消费者算法列表。
 
-memory_max_mib、managed_memory_mib 和 working_memory_mib 使用整数 MiB（1 MiB=1048576 字节），
-默认 H/M/W=2048/1024/256 MiB；三项可全部省略，也可单独覆盖，合并后仍须满足 0<M<H、0<W<M 和包容量要求。
-旧 *_bytes 配置继续兼容；同一额度同时提供新旧字段时拒绝启动，运维 JSON 描述仍输出 *_bytes。
-单次 W 不含输入
-与结果；执行前另覆盖输入与两份最大 ABI 结果短暂共存的峰值。模型返回后立即消费原文，
-结果预算随正文继续保留；动态库和不可精确计费的分配仍由自动识别的 cgroup v1/v2 硬边界约束。
+Model 不声明或估算单次工作空间；活动并发和业务容量沿用包及实例发布合同。
+导入、自动发现和实例模板只生成部署选择。部署启动器清理同组派生进程，RSS 仅用于观测。

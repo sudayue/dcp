@@ -100,8 +100,7 @@ protected:
         RejectEntropySources();
         try {
             if (receivePayload) {
-                auto begun =
-                    PayloadReceiver::Begin(kSampleBytes + 1, kChunkBytes, *m_store, {}, PayloadResidence::kCold);
+                auto begun = PayloadReceiver::Begin(kSampleBytes + 1, kChunkBytes, *m_store, PayloadResidence::kCold);
                 auto* receiver = std::get_if<PayloadReceiver>(&begun);
                 if (!receiver || receiver->Write(std::string(kSampleBytes + 1, 'x'))) {
                     ::_exit(3);
@@ -384,7 +383,7 @@ TEST_F(PayloadTest, GenerationCleanupSkipsActiveLeasesUnmanagedDirectoriesAndSym
     EXPECT_TRUE(std::filesystem::exists(stale / "keep.txt"));
 }
 
-TEST_F(PayloadTest, FileReadRequiresBudgetAndSupportsBoundaries)
+TEST_F(PayloadTest, FileReadRespectsSizeLimitAndSupportsBoundaries)
 {
     auto writer = Begin("input", 3);
     ASSERT_FALSE(writer.Write("abc"));
@@ -526,11 +525,10 @@ TEST_F(PayloadTest, MemoryPayloadMovesBytesAndKeepsSchema)
 
 TEST_F(PayloadTest, HotLargeAndColdSmallInputsFollowUseRatherThanSize)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(2 * kChunkBytes);
     const std::array<std::size_t, 2> lengths{3, kChunkBytes};
     for (const auto length : lengths) {
         const auto residence = length == 3 ? PayloadResidence::kCold : PayloadResidence::kHot;
-        auto begun = PayloadReceiver::Begin(length, kChunkBytes, *m_store, budget, residence);
+        auto begun = PayloadReceiver::Begin(length, kChunkBytes, *m_store, residence);
         ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
         auto receiver = std::get<PayloadReceiver>(std::move(begun));
         ASSERT_FALSE(receiver.Write(std::string(length, 'x')));
@@ -538,92 +536,57 @@ TEST_F(PayloadTest, HotLargeAndColdSmallInputsFollowUseRatherThanSize)
         ASSERT_TRUE(std::holds_alternative<Payload>(finished));
         auto& body = std::get<Payload>(finished);
         EXPECT_EQ(body.IsMemory(), residence == PayloadResidence::kHot);
-        ASSERT_FALSE(body.MakeHot(budget));
+        ASSERT_FALSE(body.MakeHot());
         EXPECT_TRUE(body.IsMemory());
         EXPECT_EQ(body.MemoryBytes(), std::string(length, 'x'));
         EXPECT_EQ(m_store->UsedSize(), 0U);
-        EXPECT_GE(budget->Snapshot().usedBytes, length + 1);
         ASSERT_FALSE(body.Spill(*m_store));
         EXPECT_FALSE(body.IsMemory());
-        EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
         EXPECT_EQ(m_store->UsedSize(), length);
-        ASSERT_FALSE(body.MakeHot(budget));
+        ASSERT_FALSE(body.MakeHot());
         body.Release();
         EXPECT_EQ(body.ByteSize(), 0U);
-        EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
         EXPECT_EQ(m_store->UsedSize(), 0U);
     }
 }
 
-TEST_F(PayloadTest, FailedCoolingRetainsOriginalBodyAndBudget)
+TEST_F(PayloadTest, FailedCoolingRetainsOriginalBody)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(kChunkBytes);
     Payload input(std::string("original"));
-    ASSERT_FALSE(input.MakeHot(budget));
-    const auto used = budget->Snapshot().usedBytes;
+    ASSERT_FALSE(input.MakeHot());
+
     ASSERT_FALSE(m_store->Reserve("occupied", 2 * kChunkBytes));
     ASSERT_FALSE(m_store->Reserve("occupied2", 2 * kChunkBytes));
     EXPECT_TRUE(input.Spill(*m_store));
     EXPECT_TRUE(input.IsMemory());
     EXPECT_EQ(input.MemoryBytes(), "original");
-    EXPECT_EQ(budget->Snapshot().usedBytes, used);
     EXPECT_TRUE(m_store->Release("occupied"));
     EXPECT_TRUE(m_store->Release("occupied2"));
 }
 
-TEST_F(PayloadTest, SmallHotInputFallsBackToFileWhenStringCapacityExceedsMemoryBudget)
+TEST_F(PayloadTest, ReleaseAndMoveAssignmentDestroyReplacedHeapCapacity)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(8);
-    auto begun = PayloadReceiver::Begin(1, 1, *m_store, budget, PayloadResidence::kHot);
-    ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
-    auto receiver = std::get<PayloadReceiver>(std::move(begun));
-    ASSERT_FALSE(receiver.Write("x"));
-    auto finished = receiver.Finish();
-    ASSERT_TRUE(std::holds_alternative<Payload>(finished));
-    auto& body = std::get<Payload>(finished);
-    EXPECT_FALSE(body.IsMemory());
-    EXPECT_EQ(body.ByteSize(), 1U);
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-    EXPECT_EQ(m_store->UsedSize(), 1U);
-    EXPECT_EQ(std::get<std::string>(std::move(body).TakeBytes(1)), "x");
-    EXPECT_EQ(m_store->UsedSize(), 0U);
-
-    auto empty = PayloadReceiver::Begin(0, 0, *m_store, budget, PayloadResidence::kHot);
-    ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(empty));
-    auto emptyResult = std::get<PayloadReceiver>(empty).Finish();
-    ASSERT_TRUE(std::holds_alternative<Payload>(emptyResult));
-    EXPECT_TRUE(std::get<Payload>(emptyResult).IsMemory());
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-    EXPECT_EQ(m_store->UsedSize(), 0U);
-}
-
-TEST_F(PayloadTest, ReleaseAndMoveAssignmentDestroyReplacedHeapCapacityBeforeReturningItsLease)
-{
-    auto budget = std::make_shared<memory::MemoryBudget>(4096);
     Payload previous(std::string(512, 'x'));
     Payload replacement(std::string("a"));
-    ASSERT_FALSE(previous.MakeHot(budget));
-    ASSERT_FALSE(replacement.MakeHot(budget));
+    ASSERT_FALSE(previous.MakeHot());
+    ASSERT_FALSE(replacement.MakeHot());
     const auto replacementCapacity = replacement.MemoryBytes().capacity();
 
     previous = std::move(replacement);
 
     EXPECT_EQ(previous.MemoryBytes(), "a");
     EXPECT_EQ(previous.MemoryBytes().capacity(), replacementCapacity);
-    EXPECT_EQ(budget->Snapshot().usedBytes, replacementCapacity + 1);
     Payload heap(std::string(512, 'y'));
-    ASSERT_FALSE(heap.MakeHot(budget));
+    ASSERT_FALSE(heap.MakeHot());
     heap.Release();
     EXPECT_EQ(heap.MemoryBytes().capacity(), std::string{}.capacity());
     previous.Release();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 
-TEST_F(PayloadTest, ReceiverMoveAssignmentReplacesLargeBufferWithTheIncomingCapacityAndLease)
+TEST_F(PayloadTest, ReceiverMoveAssignmentReplacesLargeBufferWithTheIncomingCapacity)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(4096);
-    auto discarded = PayloadReceiver::Begin(512, 512, *m_store, budget);
-    auto incoming = PayloadReceiver::Begin(1, 1, *m_store, budget);
+    auto discarded = PayloadReceiver::Begin(512, 512, *m_store);
+    auto incoming = PayloadReceiver::Begin(1, 1, *m_store);
     ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(discarded));
     ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(incoming));
     auto receiver = std::get<PayloadReceiver>(std::move(discarded));
@@ -637,31 +600,7 @@ TEST_F(PayloadTest, ReceiverMoveAssignmentReplacesLargeBufferWithTheIncomingCapa
     auto& body = std::get<Payload>(finished);
     EXPECT_EQ(body.MemoryBytes(), "a");
     EXPECT_EQ(body.MemoryBytes().capacity(), std::string{}.capacity());
-    EXPECT_EQ(budget->Snapshot().usedBytes, body.MemoryBytes().capacity() + 1);
     body.Release();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-}
-
-TEST_F(PayloadTest, FailedWarmingPreservesTheCompleteOriginalBodyWithoutLeakingReservation)
-{
-    auto budget = std::make_shared<memory::MemoryBudget>(8);
-    Payload memory(std::string("abc"));
-    EXPECT_TRUE(memory.MakeHot(budget));
-    EXPECT_EQ(memory.MemoryBytes(), "abc");
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-
-    auto begun = PayloadReceiver::Begin(3, 3, *m_store, {}, PayloadResidence::kCold);
-    auto receiver = std::get<PayloadReceiver>(std::move(begun));
-    ASSERT_FALSE(receiver.Write("abc"));
-    auto finished = receiver.Finish();
-    ASSERT_TRUE(std::holds_alternative<Payload>(finished));
-    auto& file = std::get<Payload>(finished);
-    EXPECT_TRUE(file.MakeHot(budget));
-    EXPECT_FALSE(file.IsMemory());
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-    EXPECT_EQ(m_store->UsedSize(), 3U);
-    EXPECT_EQ(std::get<std::string>(std::move(file).TakeBytes(3)), "abc");
-    EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
 TEST_F(PayloadTest, FailedFileCreationDuringCoolingRollsBackAndRetainsTheOriginalMemory)
@@ -671,15 +610,13 @@ TEST_F(PayloadTest, FailedFileCreationDuringCoolingRollsBackAndRetainsTheOrigina
     options.minFreeSize = 0;
     storage::FileStore removed(options);
     std::filesystem::remove_all(options.directory);
-    auto budget = std::make_shared<memory::MemoryBudget>(1024);
+
     Payload input(std::string("original"));
-    ASSERT_FALSE(input.MakeHot(budget));
-    const auto used = budget->Snapshot().usedBytes;
+    ASSERT_FALSE(input.MakeHot());
 
     EXPECT_TRUE(input.Spill(removed));
 
     EXPECT_EQ(input.MemoryBytes(), "original");
-    EXPECT_EQ(budget->Snapshot().usedBytes, used);
     EXPECT_EQ(removed.UsedSize(), 0U);
     EXPECT_EQ(removed.EntryCount(), 0U);
 }
@@ -692,7 +629,7 @@ TEST_F(PayloadTest, ReceiverRejectsBudgetAndShortInput)
     auto receiver = std::get<PayloadReceiver>(std::move(begun));
     ASSERT_FALSE(receiver.Write("ab"));
     EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(receiver.Finish()));
-    auto shortInput = PayloadReceiver::Begin(kSampleBytes + 1, kChunkBytes, *m_store, {}, PayloadResidence::kCold);
+    auto shortInput = PayloadReceiver::Begin(kSampleBytes + 1, kChunkBytes, *m_store, PayloadResidence::kCold);
     auto shortReceiver = std::get<PayloadReceiver>(std::move(shortInput));
     ASSERT_FALSE(shortReceiver.Write("partial"));
     EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(shortReceiver.Finish()));
@@ -705,7 +642,7 @@ TEST_F(PayloadTest, ReceiverMoveTransfersPartialInputAndRejectsMovedSource)
     for (const auto length : lengths) {
         const auto bytes = length == 3 ? std::string("abc") : std::string(length, 'x');
         auto begun = PayloadReceiver::Begin(
-            length, kChunkBytes, *m_store, {}, length <= kSampleBytes ? PayloadResidence::kHot : PayloadResidence::kCold
+            length, kChunkBytes, *m_store, length <= kSampleBytes ? PayloadResidence::kHot : PayloadResidence::kCold
         );
         ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
         auto source = std::get<PayloadReceiver>(std::move(begun));
@@ -733,14 +670,14 @@ TEST_F(PayloadTest, ReceiverMoveAssignmentRollsBackReplacedFileAndTransfersRemai
 {
     const std::array<std::size_t, 2> lengths{3, kSampleBytes + 1};
     for (const auto length : lengths) {
-        auto discarded = PayloadReceiver::Begin(kSampleBytes + 2, kChunkBytes, *m_store, {}, PayloadResidence::kCold);
+        auto discarded = PayloadReceiver::Begin(kSampleBytes + 2, kChunkBytes, *m_store, PayloadResidence::kCold);
         ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(discarded));
         auto receiver = std::get<PayloadReceiver>(std::move(discarded));
         ASSERT_FALSE(receiver.Write("discarded"));
 
         const auto bytes = length == 3 ? std::string("abc") : std::string(length, 'x');
         auto begun = PayloadReceiver::Begin(
-            length, kChunkBytes, *m_store, {}, length <= kSampleBytes ? PayloadResidence::kHot : PayloadResidence::kCold
+            length, kChunkBytes, *m_store, length <= kSampleBytes ? PayloadResidence::kHot : PayloadResidence::kCold
         );
         ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
         auto source = std::get<PayloadReceiver>(std::move(begun));
@@ -771,7 +708,7 @@ TEST_F(PayloadTest, CachedInputsCountActualFileLeasesUntilReleased)
 {
     std::vector<Payload> inputs;
     for (int index = 0; index < 5; ++index) {
-        auto begun = PayloadReceiver::Begin(kSampleBytes + 1, kChunkBytes, *m_store, {}, PayloadResidence::kCold);
+        auto begun = PayloadReceiver::Begin(kSampleBytes + 1, kChunkBytes, *m_store, PayloadResidence::kCold);
         auto receiver = std::get<PayloadReceiver>(std::move(begun));
         ASSERT_FALSE(receiver.Write(std::string(kSampleBytes + 1, 'x')));
         auto result = receiver.Finish();
@@ -785,43 +722,9 @@ TEST_F(PayloadTest, CachedInputsCountActualFileLeasesUntilReleased)
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
-TEST_F(PayloadTest, SsoGrowthIsReservedBeforeChoosingHotReception)
-{
-    const auto smallCapacity = std::string{}.capacity();
-    const auto length = smallCapacity + 1;
-    auto budget = std::make_shared<memory::MemoryBudget>(length + 1);
-    auto begun = PayloadReceiver::Begin(length, kChunkBytes, *m_store, budget);
-    ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
-    auto receiver = std::get<PayloadReceiver>(std::move(begun));
-    ASSERT_FALSE(receiver.Write(std::string(length, 's')));
-    auto finished = receiver.Finish();
-    ASSERT_TRUE(std::holds_alternative<Payload>(finished));
-    EXPECT_FALSE(std::get<Payload>(finished).IsMemory());
-    EXPECT_EQ(budget->Snapshot().peakBytes, 0U);
-}
-
-TEST_F(PayloadTest, ExistingHotLeaseMustBelongToTheCurrentProcessBudget)
-{
-    auto source = std::make_shared<memory::MemoryBudget>(128);
-    auto destination = std::make_shared<memory::MemoryBudget>(128);
-    auto lease = source->TryAcquire(16);
-    if (!lease.has_value()) {
-        FAIL() << "来源预算必须能够预留测试正文";
-    }
-    Payload input("abc", std::move(lease.value()));
-    const auto failure = input.MakeHot(destination);
-    if (!failure.has_value()) {
-        FAIL() << "跨进程预算的已有租约必须被拒绝";
-    }
-    EXPECT_EQ(failure.value().code, storage::FileCode::kInvalidArgument);
-    EXPECT_EQ(input.MemoryBytes(), "abc");
-    EXPECT_EQ(source->Snapshot().usedBytes, 16U);
-    EXPECT_EQ(destination->Snapshot().usedBytes, 0U);
-}
-
 TEST_F(PayloadTest, ReceiverRetainsCompleteFileAfterStoreDestruction)
 {
-    auto begun = PayloadReceiver::Begin(kSampleBytes + 1, kChunkBytes, *m_store, {}, PayloadResidence::kCold);
+    auto begun = PayloadReceiver::Begin(kSampleBytes + 1, kChunkBytes, *m_store, PayloadResidence::kCold);
     auto receiver = std::get<PayloadReceiver>(std::move(begun));
     m_store.reset();
     ASSERT_FALSE(receiver.Write(std::string(kSampleBytes + 1, 'x')));
@@ -830,75 +733,40 @@ TEST_F(PayloadTest, ReceiverRetainsCompleteFileAfterStoreDestruction)
     auto& payload = std::get<Payload>(result);
     EXPECT_EQ(std::get<std::string>(std::move(payload).TakeBytes(kChunkBytes)), std::string(kSampleBytes + 1, 'x'));
 }
-TEST_F(PayloadTest, HotMemoryRequiresLeaseToCoverActualCapacity)
+TEST_F(PayloadTest, MemoryReceiverTransfersOriginalBufferWithoutFile)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(2048);
-    auto lease = budget->TryAcquire(1);
-    ASSERT_TRUE(lease);
-    Payload result(std::string(1024, 'r'), std::move(*lease));
-    auto failure = result.MakeHot(budget);
-    ASSERT_TRUE(failure);
-    EXPECT_EQ(failure->code, storage::FileCode::kInvalidArgument);
-    EXPECT_EQ(budget->Snapshot().usedBytes, 1U);
-    result.Release();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-}
-TEST_F(PayloadTest, MemoryReceiverTransfersOriginalBufferAndBudgetWithoutFile)
-{
-    auto budget = std::make_shared<memory::MemoryBudget>(2 * kSampleBytes);
-    auto begun = PayloadReceiver::BeginMemory(kSampleBytes, kSampleBytes, budget);
+    auto begun = PayloadReceiver::BeginMemory(kSampleBytes, kSampleBytes);
     ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
     auto receiver = std::get<PayloadReceiver>(std::move(begun));
-    EXPECT_GT(budget->Snapshot().usedBytes, 0U);
     const std::string bytes(kSampleBytes, 'r');
     ASSERT_FALSE(receiver.Write(bytes));
-    const auto used = budget->Snapshot().usedBytes;
+
     auto finished = receiver.Finish();
     ASSERT_TRUE(std::holds_alternative<Payload>(finished));
     auto result = std::get<Payload>(std::move(finished));
     EXPECT_TRUE(result.IsMemory());
     EXPECT_EQ(result.MemoryBytes(), bytes);
-    EXPECT_EQ(budget->Snapshot().usedBytes, used);
     EXPECT_EQ(m_store->EntryCount(), 0U);
     auto moved = std::move(result);
-    EXPECT_EQ(budget->Snapshot().usedBytes, used);
     moved.Release();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
-TEST_F(PayloadTest, MemoryReceiverRejectsInsufficientBudgetAndNeverSpills)
+TEST_F(PayloadTest, IncompleteMemoryReceiverDoesNotDeliverPartialBody)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(kSampleBytes);
-    auto begun = PayloadReceiver::BeginMemory(kSampleBytes, kSampleBytes, budget);
-    ASSERT_TRUE(std::holds_alternative<storage::FileFailure>(begun));
-    EXPECT_EQ(std::get<storage::FileFailure>(begun).code, storage::FileCode::kCapacity);
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
-    EXPECT_EQ(m_store->EntryCount(), 0U);
-    EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(PayloadReceiver::BeginMemory(2, 1, budget)));
-    EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(PayloadReceiver::BeginMemory(0, 1, {})));
-}
-TEST_F(PayloadTest, IncompleteMemoryReceiverReleasesBudgetAndDoesNotDeliverPartialBody)
-{
-    auto budget = std::make_shared<memory::MemoryBudget>(1024);
-    auto begun = PayloadReceiver::BeginMemory(100, 100, budget);
+    auto begun = PayloadReceiver::BeginMemory(100, 100);
     ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
     auto receiver = std::get<PayloadReceiver>(std::move(begun));
     ASSERT_FALSE(receiver.Write("partial"));
-    EXPECT_GT(budget->Snapshot().usedBytes, 0U);
     EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(receiver.Finish()));
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
-TEST_F(PayloadTest, ZeroLengthMemoryResultTransfersAndReleasesItsActualCapacity)
+TEST_F(PayloadTest, ZeroLengthMemoryResultTransfersAndReleasesItsBody)
 {
-    auto budget = std::make_shared<memory::MemoryBudget>(32);
-    auto begun = PayloadReceiver::BeginMemory(0, 0, budget);
+    auto begun = PayloadReceiver::BeginMemory(0, 0);
     ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
     auto finished = std::get<PayloadReceiver>(begun).Finish();
     ASSERT_TRUE(std::holds_alternative<Payload>(finished));
     auto result = std::get<Payload>(std::move(finished));
     EXPECT_TRUE(result.MemoryBytes().empty());
-    EXPECT_GT(budget->Snapshot().usedBytes, 0U);
     result.Release();
-    EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
 }
 }  // namespace
 }  // namespace dcp::payload

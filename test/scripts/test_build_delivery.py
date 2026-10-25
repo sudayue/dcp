@@ -150,10 +150,11 @@ class BuildDeliveryTest(unittest.TestCase):
         process.poll.return_value = None
         process.wait.side_effect = OSError("模拟清理失败")
         with mock.patch.object(driver, "prepare_package", return_value=(self.root / "model", {})), \
-             mock.patch.object(driver, "ProcessBoundaries"), \
+             mock.patch.object(driver, "ProcessBoundaries") as boundaries, \
              mock.patch.object(driver.subprocess, "Popen", return_value=process), \
              mock.patch.object(driver, "wait_until", side_effect=RuntimeError("首次启动失败")), \
              mock.patch.object(driver.sys, "stderr") as errors:
+            boundaries.return_value.start.return_value = process
             with self.assertRaisesRegex(RuntimeError, "首次启动失败"):
                 driver.run(arguments, self.root)
         process.terminate.assert_called_once()
@@ -372,7 +373,7 @@ class BuildDeliveryTest(unittest.TestCase):
                 package_action.assert_not_called()
 
     def test_plugin_entrypoint_keeps_model_native_options_and_acoustic_yaml(self):
-        runner = self.root / "tools/resource_control.py"
+        runner = self.root / "tools/process_groups.py"
         runner.parent.mkdir()
         runner.write_text('import os,sys\nassert sys.argv[1] == "--run-configured"\nassert sys.argv[2] == "--"\n'
                           'command=sys.argv[sys.argv.index("--")+1:]\n'

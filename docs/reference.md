@@ -128,15 +128,15 @@ python3 scripts/run_tests.py debug --suite platform
 不能使用 0.0.0.0、[::] 或端口 0；不增加仅允许回环地址的接入限制。
 
 插件接入为 Begin → Commit 两阶段：宿主先以 endpoint、instance_id 和 attempt_id 申请目录生成的 session_id，
-再携带票据提交完整声明。Begin 不发布路由，待提交会话固定 10 秒有效，受当前并发和内存预算约束；
+再携带票据提交完整声明。Begin 不发布路由，待提交会话固定 10 秒有效，受当前登记数量上限约束；
 仅在待提交会话仍有效时，同 attempt 重试复用原票据且不刷新期限；过期记录删除后，
 同一 attempt 可重新 Begin 获得新票据，原票据仍然无效，不永久保存 attempt 幂等历史。
 未知或过期票据不能创建登记，已有有效会话不能被抢占。
 同票据同声明重复提交幂等，不续租、不重置在途额度；成功激活时作废同端点的其他待提交会话。
 心跳、注销及故障摘除都精确匹配当前会话，旧消息不能操作后来建立的登记。正常停止主动 Close；
 崩溃后同端点新进程可能等待旧租约失效，默认从最后一次心跳起 15 秒。
-失效登记及完整广告从目录删除，后续成功提交的运维快照同步移除；既有快照读者按实际尾部释放所持广告预算。
-未真实结束调用仅保留必要信用和预算，同 UUID 重登记延续未归还信用。目录不保留永久 UUID 历史，
+失效登记及完整广告从目录删除，后续成功提交的运维快照同步移除；既有快照读者按实际尾部释放所持广告。
+未真实结束调用仅保留必要实例信用，同 UUID 重登记延续未归还信用。目录不保留永久 UUID 历史，
 仍存活的进程可重新完成握手；watchdog 继续只负责进程监督和启动确认，不参与登记授权。
 当前模型路径、实例 YAML 发现和固定端口部署方式保持，动态端口及模型目录自动发现另行设计。
 
@@ -170,14 +170,9 @@ systemd 只管理一个看门狗服务，Platform 不扫描、加载或启动算
 保留期和日志滚动属于内部策略，在代码中统一维护；内部 Options 继续支持进程装配和测试注入。
 构建工具链、依赖来源、安装路径及服务管理器的环境参数继续按各自入口设置，不混入进程 YAML。
 Model 包元数据中的操作、ABI、编码和容量是外部算法发布合同，保持原格式。
-进程硬上限 H、DCP 受管预算 M 和 Model 单次工作额度 W 提供默认资源配置，并允许部署者按负载覆盖。
-部署 YAML 使用 `memory_max_mib`、`managed_memory_mib`、`working_memory_mib`
-字段，均为正整数 MiB，1 MiB=1048576 字节；字段可全部省略或单独覆盖。
-Platform 默认 H/M=2048/1024 MiB，声学默认 H/M=4096/3072 MiB，Model 默认 H/M/W=2048/1024/256 MiB；
-合并默认值与覆盖值后仍校验 0<M<H、Model 的 0<W<M 及必要任务容量。
-启动边界将其换算为字节，内部预算、内核控制文件、原生 `--describe_config` 和 JSON 运维结果继续使用字节单位。
-旧同义 `memory_max_bytes`、`managed_memory_bytes`、`working_memory_bytes` 保持兼容；
-同一额度的 MiB 和字节字段同时出现时明确拒绝，不按优先级覆盖。
+内存压力通过现有并发、会话、队列字节和业务正文大小限制间接控制，不配置或估算进程/单任务内存。
+活动许可不足时按 FIFO 排队，等待保留原期限、取消与停止语义；RSS 只供进程监督观测。
+旧 YAML 内存键与其他未读取键一样忽略，相关 CLI 参数不再支持。
 加载器只读取以下支持的运行字段；未读取的键直接忽略，已读取字段仍校验必填、类型和取值范围。
 修改静态策略时直接修改所属代码，并执行对应行为验证；升级旧模板时删除不再读取的内部策略项。
 
@@ -189,8 +184,6 @@ Platform 默认 H/M=2048/1024 MiB，声学默认 H/M=4096/3072 MiB，Model 默�
 | 字段 | 用途或默认值 |
 |---|---|
 | platform.role | combined/control/execution，默认 combined |
-| platform.resources.memory_max_mib | 默认 2048 MiB，实例 cgroup v1/v2 系统硬上限 H，覆盖进程及其子进程 |
-| platform.resources.managed_memory_mib | 默认 1024 MiB，进程内统一受管预算 M，要求 0 < M < H |
 | platform.rpc_endpoint / control_endpoint | 本节点固定 RPC 地址；execution 指定远端控制地址 |
 | platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
@@ -214,7 +207,7 @@ DCP 按原始路径和方法分派，不使用 REST 映射，不注册内部 RPC
 代码固定的 RPC 线程数只是工作线程提示；HTTP Server 不额外增加提示，不表示独占线程池或隔离容量。
 brpc 在请求头阶段进入回调，先校验路径、方法与头，再取得入口许可并安装读取器；应用接纳不足返回 503。
 Plugins 许可覆盖同步调用；目录、指标等已接纳的普通响应与完整结果共用 IOBuf 正文所有权，
-正文、内存预算和入口许可保留至 socket 写入队列最后引用释放。
+正文和入口许可保留至 socket 写入队列最后引用释放。
 北向 HTTP/1.1 默认复用连接；显式 `Connection: close` 在完整响应发送后关闭。HTTP/1.0 默认关闭。
 头阶段拒绝或正文接收失败关闭连接；完整消费正文后的业务错误允许复用。默认空闲期限为 5 秒，不是计算超时。
 Postman 正常链路默认复用，“03 连接模式”提供显式短连接；旧安装升级前可临时使用关闭头。
@@ -224,10 +217,10 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 | 北向 HTTP 正文 / 根任务输入上限 | 4 MiB |
 | 内部执行节点输入上限 | 64 MiB |
 | HTTP 接纳 / 接收与处理共享预算 | 每入口组 32 / 256 MiB |
-| 插件目录 profile / 构造预留 / 响应正文上限 | 最多 256 / 每 profile 256 KiB、最多 64 MiB / 16 MiB |
+| 插件目录 profile / 响应正文上限 | 最多 256 / 16 MiB |
 | 正文接收绝对期限 / 连接空闲 | 60 / 5 秒 |
 | Job 记录上限 | 10000 |
-| 单结果上限 / 结果总内存 | 256 MiB / 与进程其他正文共享 M |
+| 单结果上限 | 256 MiB |
 | 临时载荷缓存磁盘安全水位 | 256 MiB |
 | 待调度数量 / 待调度输入预算 | 1024 / 256 MiB |
 | 执行会话上限 / 本地载荷缓存 | 64 / 1 GiB |
@@ -237,36 +230,16 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 公共部署字段为 instance_name、endpoint、platform_endpoint，
 以及 logging.level/console。FastAcoustic 另外使用 max_running，
 固定单操作，默认同时执行 8 个任务。Model 同样使用实例 YAML，导入时自动生成，包元数据保持独立。
-声学 max_running 默认 8、允许 1–8，同时决定任务活动上限和共享求解池线程数；
+声学 max_running 默认 8，要求原核 int 可表示的正整数，同时决定任务活动上限、共享求解池线程数和实例发布容量；
 声线恢复按 threadId 跨步分配，每请求一次提交线程分工项；旧部署 solver_threads 不读取并忽略，请求 NumThreads 兼容忽略。
-平坦 YAML 可覆盖 memory_max_mib 和 managed_memory_mib，单位 MiB；Model 还可覆盖 working_memory_mib。
-内部 RPC 线程、心跳、期限及具体算法工作策略不接受 YAML 覆盖。
-
-模板列出了代码默认额度：Platform H=2048 MiB/M=1024 MiB，声学 H=4096 MiB/M=3072 MiB。
-插件启动保护 max_running 个最大执行包络及通信空间；旧额度不足时降低 max_running 或调整 H/M。
-复制模板即选择这些值；生产部署按工作负载调整，H-M 留给框架缓冲、线程栈、分配器和无法精确计费的分配。
-M 统计受管正文及工作包络，不能当作 RSS；H 由 Linux cgroup 内存控制器兑现。
-v2 设置 memory.max=H、memory.swap.max=0 和 memory.oom.group=1；v1 设置 memory.limit_in_bytes=H、
-memory.use_hierarchy=1、memory.swappiness=0，保持 OOM killer 启用。
-v1 允许主机启用 swap，但此时必须支持 memory.memsw.limit_in_bytes，并将其设置为 H，使内存与 swap 的合计不超过 H；
-未启用 swap 时 memsw 文件可选，存在时仍设置为 H。swappiness=0 是本组回收偏好，不保证全局压力下绝不换出。
-H 继续使用各实例默认或覆盖的 memory_max_mib 换算后的字节数（兼容旧 memory_max_bytes），不强制统一所有实例额度，
-也不修改主机 swap 状态。
-每个进程单独受限，combined 内的控制和执行部分共用一份 M。
-H/M、Model W、线程、并发/队列和留存策略在启动时固定；单次调用仅提供任务数据、身份和期限。
-上下文的线程与结果上限，以及 SelectedOperation 中的结果能力均来自启动后接纳的实例合同，
-不是调用方的配置覆盖入口。同步最终结果只用于本次响应，发送缓冲实际释放后立即归还预算。
-配置须容纳至少一个声明支持的任务及必要通信/结果空间；不能兑现能力时拒绝启动，不靠运行后反复拒绝最大任务。
-正式原生程序的运行及 verify 入口也会读取 `/proc/self/cgroup`、`/proc/self/mountinfo` 和实际控制文件，
-自动选择实际 memory controller 并复核 H、祖先限制与对应的 swap/OOM 设置，
-脱离看门狗直接执行不能绕过硬边界。源码 `scripts/dev/run.sh` 和容器入口复用同一资源启动器；
-运行时必须显式提供 DCP_CGROUP_ROOT 指向可写委派根，容器也须具备该委派条件。inspect/describe 只读入口可单独排查。
-
+首次执行和父任务恢复共用已有活动许可及 FIFO 队列；活动不足时排队，许可释放后继续执行。
+排队不启动算法看门狗，父任务等待子调用及恢复许可时暂停看门狗，绝对期限继续生效。
+监督器与源码/容器启动器使用独立 POSIX 会话管理同组派生进程，RSS 只用于观测。
 Model 使用包内完整操作定义；原生参数 max_running 默认继承包并发声明，显式值必须为正且只能降低并发。
 输入、结果及排队容量继续来自模型包。
 主动登记与节点报告携带实际实例能力，操作选择和机器并发不改写完整发布定义；节点还受代码中的输入上限约束。
 公共宿主的逻辑会话上限 64，未开始执行的任务还受排队数量和字节容量限制；根输入和集合输入共用 64 MiB
-逻辑输入保留上限，文件也计实际长度，这不是等量内存预留。真实驻留正文及工作空间统一计入进程 M。
+逻辑输入保留上限，文件也计实际长度，这不是等量内存预留。正文按实际所有权保留到消费或发送尾部。
 单次集合输入上限 64 MiB，集合窗口 4。等待 Call 时归还插件本地活动额度，继续占逻辑会话及尚未释放的输入账。
 
 根接纳冻结所有插件的最高在线语义版本，整树复用；最高发布缺操作、容量不足或失效明确失败，不回退。
@@ -283,7 +256,7 @@ Model 使用包内完整操作定义；原生参数 max_running 默认继承包�
 
 正式根/子调用通过绑定流推送输入、返回完整结果；中间 Platform 有界中转，不存储完整正文。
 接收器按使用阶段选择驻留：正在使用和下一批可运行输入可保持内存，较远排队输入写入临时缓存；
-不再用 64 KiB 阈值把大小等同于热度。块上限 1 MiB，正文与统一进程预算租约一起移动，文件长度不重复计作内存占用。
+不再用 64 KiB 阈值把大小等同于热度。块上限 1 MiB，正文按所有权移动，文件按实际长度计入磁盘缓存。
 正文被算法或发送者借用时不能逐出；预取只覆盖下一批可启动并发，消费完成直接销毁不再使用的输入。
 平台的临时载荷缓存默认 `data/cache`，默认声学实例为 `data/plugins/acoustic/cache`；
 自定义声学实例与 Model 使用 `data/plugins/<组件>/<实例名>/cache`。
@@ -296,7 +269,7 @@ control/combined 及插件宿主每次启动在各自缓存目录下创建一个
 旧 temporary_data_directory/max_temporary_data_bytes 及 max_payload_cache_size 不读取并忽略，不恢复旧任务。
 FileStore 只保留临时载荷事务，不提供 SQLite 索引、TTL 或持久恢复；没有 maxReaders 下载准入额度，activeReaders 统计实际存活的 FileLease。
 全量安装在旧代退出后迁移旧固定目录，冲突时保留两侧并拒绝。
-控制最终结果使用接收时取得的共享内存预算，正文和预算一起交接，不再有独立最终结果文件存储或下载许可。
+控制最终结果按完整正文移动交接，不再有独立最终结果文件存储或下载许可。
 HTTP /metrics 的 payload 对象包含平台本地 cached_size、reserved_size、registered_files、active_reads。
 插件跨进程统计和探针程序已移除；宿主保留收尾需要的内部交付与通信快照。
 
@@ -312,8 +285,6 @@ RESULT_RECEIVED 允许重确认有限结果元数据，RESULT_CONFIRMED 表示�
 
 ```yaml
 instance_name: acoustic
-memory_max_mib: 4096
-managed_memory_mib: 3072
 endpoint: 127.0.0.1:8730
 platform_endpoint: 127.0.0.1:8720
 max_running: 8
@@ -333,11 +304,11 @@ Platform 的描述仍输出实际 projection_path，供看门狗定位资源，�
 
 Model 与声学正式入口仅保留 config、inspect、describe_config、verify。
 Model 的 config 必填；inspect 只读取其中 model_dir 并从固定身份库匹配包身份，不加载库或读取部署额度。
-describe_config 从同一 YAML 快照装配 H/M/W、实例名、endpoint、platform_endpoint 和可选 max_running，
-检查有效资源及发布容量；verify 进一步复核内核硬边界并加载动态库检查 ABI，不要求实例名和端点。
+describe_config 从同一 YAML 快照装配实例名、endpoint、platform_endpoint 和可选 max_running，
+检查有效资源及发布容量；verify 进一步加载动态库检查 ABI，不要求实例名和端点。
 三种检查模式互斥，普通运行由宿主校验固定 endpoint。max_running 省略继承包声明，显式值必须为正且只能降低。
 旧 Model 部署 CLI 参数不再接纳；静态身份库、缓存、日志仍采用上文固定布局。
-声学 inspect 不接受配置，只描述编译发布；verify 的 YAML 只需 H/M 和可选 max_running。
+声学 inspect 不接受配置，只描述编译发布；verify 的 YAML 可配置 max_running。
 endpoint 同时用于监听和登记服务地址，platform_endpoint 为登记请求目标；两者不能使用通配地址。
 声学旧 listen_endpoint/advertise_endpoint 须改为 endpoint，缺少新字段时明确失败，不从旧字段回退。
 Model 实例 YAML 由导入流程生成到 plugins/model/conf/<导入名>.yaml，支持按部署需要编辑。
@@ -362,12 +333,9 @@ Model 实例 YAML 由导入流程生成到 plugins/model/conf/<导入名>.yaml�
 
 目录来自控制节点接收的实时执行节点报告，包含稳定 `plugin_id`、精确 `version`、
 已启用操作的 input_encoding/output_encoding 以及完整独立 capacity_profiles；不合并不同实例的最大容量。
-每次目录或详情按当前可用普通额度确定本次 profile 上限，最多 256 个；可用额度取进程总剩余额度与普通用途剩余额度的较小值。
-构造前按本次上限每 profile 预留 256 KiB，总预留最多 64 MiB，覆盖聚合副本、JSON 和序列化增长。
-不足一个 profile 的预算、实际申请因竞争失败或目录超过本次 profile 上限时返回 503；响应正文上限为 16 MiB，超限同样返回 503。
-所有容量拒绝均不截断或返回部分目录。
-单插件详情 /api/dcp/v4/plugins/{plugin_id} 在聚合时筛选，其他插件不占本次 profile 额度。
-聚合和 JSON 临时对象释放后，保留正文实际容量的预算及入口许可到 socket 发送尾部；这些逻辑额度不是 RSS 硬上限。
+每次目录或详情最多 256 个 profile，响应正文上限 16 MiB；超限返回 503，不返回部分目录。
+单插件详情在聚合时按 plugin_id 筛选，其他插件不占本次 profile 数量。
+聚合和 JSON 临时对象释放后，保留正文及入口许可到 socket 发送尾部。
 注册操作名仍是平台与插件的合同，HTTP 调用端固定使用 calculate。
 选定最高在线发布后，显式 calculate 优先，否则必须只有一个注册操作；多操作且没有
 calculate 时返回 400，不按输入编码、容量或旧版本猜测默认操作。所有注册操作均参与默认选择。
@@ -388,12 +356,11 @@ application/x-protobuf、application/octet-stream，并须与选定操作的输�
 业务期限固定为 120 秒，从完整正文交付业务起算；等待完整结果发布和终态提交，不能在算法回调时提前成功。
 
 成功返回 HTTP 200，Content-Type 与结果编码一致，body 直接为原始 JSON/protobuf/Binary。
-不返回 202、状态/结果 URL 或 DCP-* 业务响应头。完整接收并校验结果后，将正文及原内存预算直接移交 brpc 普通 HTTP 响应，
-使用标准 Content-Length，不组合 chunked 与 Content-Length。IOBuf 拥有正文、原预算和入口许可直到
+不返回 202、状态/结果 URL 或 DCP-* 业务响应头。完整接收并校验结果后，将正文直接移交 brpc 普通 HTTP 响应，
+使用标准 Content-Length，不组合 chunked 与 Content-Length。IOBuf 拥有正文和入口许可直到
 socket 写入队列最后引用释放；不复制完整正文，也不重新申请一份完整结果发送空间。
-HTTP 接收及持有输入受 256 MiB 局部逻辑额度限制，结果接收及发送共同使用统一进程预算，不重复占 HTTP 输入额度。
-两者均不等于 RSS；brpc/socket 和有界控制面元数据由 H-M 覆盖。必要通信空间仍隔离保护。
-结果在分配前按实际长度申请预算，不足时明确失败，不能交付部分成功正文。
+HTTP 接收及持有输入受 256 MiB 共享逻辑字节容量限制，结果不重复占用 HTTP 输入容量。
+结果在分配前校验实际长度，完整接收后才能交付成功正文。入口并发和单结果上限共同约束发送中的正文。
 实际网络发送由 brpc 的连接管理完成；停机、断连和 socket 发送失败仍保留所有权直到实际排空。
 调用端核对标准 Content-Length 及业务格式完整性，网络截断不得解释为成功或盲目重发计算。
 
@@ -405,7 +372,7 @@ HTTP 接收及持有输入受 256 MiB 局部逻辑额度限制，结果接收及
 | 插件/操作合同不存在 | 404 not_found |
 | 编码缺失或不匹配、压缩输入 | 400 / 415 |
 | 单次输入正文超限 | 413 |
-| 准入、排队或正文/结果预算不足 | 503 |
+| 准入、排队或正文/结果容量不足 | 503 |
 | 执行期限已到 | 504 timeout |
 | 算法失败、最终传输或实例匹配失败 | 502；节点归一为 unavailable 的结果保持 503 |
 | 存储或内部故障 | 500 |
@@ -440,19 +407,18 @@ HTTP 仍保留渐进接收，以在完整正文缓冲前实施入口分组、共
 渐进分支不执行普通路径的 max_body_size 累计检查，DCP 继续独立检查整个正文的 4 MiB 上限。
 大于 4 MiB 的结果仍可发送；同样配置为 4 MiB 的 brpc 客户端须渐进接收并施加独立结果限额，其他 HTTP 客户端不受进程内 gflags 影响。
 
-同步最终结果的单次接收上限为 256 MiB，实际接收、待交接及发送中的正文共同服从进程 M。
-完整结果的内存预算及回执校验在 Registry 锁外准备；最终锁内复核接纳代次、当前 Pending/Running 与期限，
+同步最终结果的单次接收上限为 256 MiB；接收、待交接及发送中的正文由既有并发与业务容量限制间接约束。
+完整结果的正文及回执校验在 Registry 锁外准备；最终锁内复核接纳代次、当前 Pending/Running 与期限，
 一次原子发布正文与成功终态，不建立中间发布状态。HTTP 只移动领取一次；取消、超时或停止不能被迟到结果覆盖。
 发送完成或放弃后释放实际正文，不保留一小时、不写最终文件或 SQLite 留存索引。Job 记录上限 10000，
 终态元数据的清理与正文寿命分开；重启不恢复旧执行或结果，不承诺成功结果跨重启可获取。
 旧 `data/results/` 及索引不参与启动和计算，现有数据保留，安装目录迁移与卸载的数据保留规则继续有效。
 
-GET/HEAD metrics 的 managed_memory、tasks、delivery、payload、result_delivery 是独立采样的非权威运维快照。
-managed_memory 展示 M、当前及峰值计费、保护区与拒绝次数；不等于 cgroup 的 memory.current、memory.peak 或 RSS。
+GET/HEAD metrics 的 tasks、delivery、payload、result_delivery 是独立采样的非权威运维快照。
 tasks 包含根树、任务记录与 awaiting_execution_exit；delivery 保留投递、领取和确认事实。
-metrics 不再提供 active_executions 或 waiting_for_activity，也不以其他计数替代插件实际计算活动数。
+metrics 不提供插件实际计算活动数，也不提供内存预算或计费统计。
 result_delivery 的 buffered_size/entries 表示 Registry 尚未交接的完整内存结果字节与条目数，
-已交给 HTTP 的正文继续计入 managed_memory，不表示另有公开下载接口或磁盘结果仓库。dcpctl status 读取本机账本与只读投影，不用投影参与调度或证明真实退出。
+移交后由 HTTP 保有到发送结束。dcpctl status 读取本机账本与只读投影，不用投影参与调度或证明真实退出。
 
 ## 5. 插件、身份与 Model
 
@@ -518,28 +484,28 @@ BTL1 为 12 字节固定头（标识、深度数、距离数）和小端 binary6
 完整长度为 `12 + NRz × NRr × 8`，默认 3 × 5 网格为 132 字节；BTL1 不包含实际线程数（BAC1 元数据记录线程数）。
 当前尚未发布，BTL1 v1 原地采用此布局，消费者不接纳旧 32 字节头。
 一次同步 POST 直接返回完整 BTL1 或 BAC1，失败使用第4节错误合同，不提供状态/下载/取消接口或业务响应头。
-语法或原核明确的参数错误在同次响应返回400；原算法执行失败沿现有合同报告，完整发布后的200才表示交付成功。
+语法或原核明确的参数错误在同次响应返回400；原算法执行失败沿现有失败合同报告，完整发布后的200才表示交付成功。
 
 普通消费者与部署示例在源码仓库 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
 Global 新内存 FastAcoustic 重载与方位共享窗口属于后续阶段，本轮不修改 Global。
 插件支持 Coherent/Incoherent/SemiCoherent TL、垂直阵与粗糙海面；RAM/KRAKENC 留在原调用端。
 RunType 省略时采用 Coherent。默认单频矩形 C/I/S 保留 BTL1；ResultFormat=full 或 Ray/HFM/Arrivals/EigenRay 等已接入模式返回 BAC1。
-完整结果额度沿用插件代码固定配置，设为256 MiB，发布/describe/verify/运行时/编码使用同一值。
+完整结果额度沿用插件代码固定配置，设为 256 MiB；发布/describe/verify/运行时/编码使用同一值，不新增 YAML 配置项。
 BAC1 的有效数据范围、块目录、类型列和原核未留存信息详见协议说明；正式 Global/Scjs 未切换。
-物理边界选项沿原解析器及算法行为；调用者保证参数有效，不额外预校验 Surface LinearLong。
+物理边界选项沿原解析器及算法行为；调用者保证选择有效参数，DCP 不再额外预校验 Surface LinearLong。
 Bottom 的 LinearLong 继续支持分段 Geo 参数。
 旧声学业务协议、solve_section 和 plan+task/PB 正文不进入新操作；当前 HTTP calculate 使用原始物理 JSON。
 
-实例模板 plugins/acoustic/conf/example.yaml 仅暴露 H/M、instance_name、endpoint、platform_endpoint、
-max_running（默认8，允许1–8），以及可选 logging.level/console 诊断选择。
-单操作、工作256MiB、执行120s/停止5s、传输预算及快照开启/队列64MiB/磁盘1GiB/保留1h
+实例模板 plugins/acoustic/conf/example.yaml 仅暴露 instance_name、endpoint、platform_endpoint、
+max_running（默认8，无8硬上限），以及可选 logging.level/console 诊断选择。
+单操作、执行120s/停止5s、输入/队列传输容量及快照开启/队列64MiB/磁盘1GiB/保留1h
 都在代码中定义，不接受 YAML/CLI 覆盖。删除旧 enabled_operations、除 max_running 外的 max_*、rpc_threads、solver_work_size、
 期限、路径和 snapshot.* 键；未读取的键不改变代码中的固定策略。
 datasets、case_timeout、calculation_result_memory_size 已移除；外部 Model 的包声明和部署合同维持原行为。
 快照保存原JSON正文，异步失败只告警；request_id可用于查找插件计时与对应快照。
 有界 JSON 解析和 JSON/protobuf/Binary 正文快照由公共插件框架提供，物理字段与 BTL1 仍归 FastAcoustic。
 
-输入上限60MiB、结果32MiB、网格400万值；正文、DOM和原核工作共同服从256MiB预算。
+输入上限60MiB、结果256MiB、BTL1网格400万值；JSON 一次解析并保留 64 层嵌套边界，不估算 DOM 和原核工作空间。
 HTTP 单正文应用上限 4 MiB、接收预留与 DCP 正文处理预算 256 MiB；brpc/socket 缓冲不在该预算内。
 平台待调度数量默认 1024、输入预算 256 MiB，实际执行容量由节点与实例准入决定。
 插件计时包括input_parse_ms、solve_ms、result_encode_ms、total_ms与实际线程数。
@@ -602,8 +568,7 @@ dcpctl plugin verify acoustic
 dcpctl status all --format=json
 /opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/db/plugin.db '.tables'
 # 不配置 systemd 或开机启动时，显式选择 manual，仍运行同一看门狗
-# ./install.sh --prefix /path/to/parent --service-manager manual \
-#   --cgroup-root /sys/fs/cgroup/your-delegated-dcp
+# ./install.sh --prefix /path/to/parent --service-manager manual
 ```
 
 根 `install.sh` 是唯一安装入口；安装后的卸载、启停、组件维护和实例管理使用 `bin/dcpctl`。
@@ -624,25 +589,17 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 | plugin_registry.py | 预置 SQL 身份目录初始化、静态目录校验与身份登记 |
 | process_control.py | 命令/配置/状态处理、部署维护编排与看门狗装配 |
 | watchdog.py | 常驻进程监督、本地 IPC、退出回收与有限重启；配置和维护行为由装配注入 |
-| resource_control.py | cgroup v1/v2 委派验证、每代资源叶、先入组再 exec 的单线程启动入口 |
-| cgroup_layout.py | 实际 controller 与挂载根映射的自动识别，兼容 v1、v2 和混合层级 |
+| process_groups.py | 独立 POSIX 会话、RSS 观测和退出清理 |
 | python_compat.py | Python 3.7 标准库兼容操作 |
 | console_log.py | 有界 console 字节流写入与轮转 |
 
 首次默认安装全部组件、选择 combined，生成并启用 acoustic，使用现有默认端口；端口冲突明确失败。
 Model 宿主已安装但未导入实际模型时显示待导入，不启动空实例。systemd 模式要求 root，安装器创建、
 开机启用并立即启动唯一 dcp-watchdog.service；manual 运行相同监督进程，不写系统服务。
-systemd 服务声明 Delegate=memory、MemoryAccounting=yes、OOMPolicy=continue。看门狗在事件循环及任何线程创建前
-进入独立 watchdog 叶；v2 随后启用委派根的 memory 子树，不依赖新版本 systemd 的 DelegateSubgroup。
-实际 controller 根据进程成员记录和可见挂载选择；混合层级中存在 unified 挂载不表示 memory 一定使用 v2。
-manual 必须提供预先获得委派且可写的独立根：安装时 `--cgroup-root` 保存到 `.dcp-installation.json.cgroup_root`，
-或启动/离线校验时显式设置 `DCP_CGROUP_ROOT` 覆盖。委派根必须位于识别出的 memory 挂载内，不能是挂载根，不能混有其他进程；
-父级须已开放 memory controller。v1 同时需要可写的 freezer 配对根，且主机启用 swap 时必须有 memsw 限额；
-v2 要求 cgroup.kill 可用。
-缺少 controller、权限、必要清理能力或祖先有效上限更紧时拒绝启动，不降级为无边界运行。
-启动器先将自身 PID 加入本代叶并核对有效上限，再 exec 原生程序，PID 不变；verify 和导入校验使用独立受限叶。
-运行状态的 JSON resources 字段保留实际上限、当前/峰值字节及本代内存/OOM 事件；人类 `status --verbose` 以 MiB 展示内存额度和用量。
-v1 由对应的 usage/max_usage、failcnt 和 oom_control 提供统计，不把计数含义当作 v2 memory.events 的内核等价物。
+监督器为各实例建立独立 POSIX 会话，以 PID/启动 tick 核对本代主进程，按会话及进程组识别派生进程。
+manual 安装、源码运行与离线 verify 均可由普通用户执行，无需委派目录、内存控制器或系统内存策略。
+运行状态 resources 展示进程组号、成员 PID 与同组 RSS；RSS 仅供观测，不用于触发重启。
+受监督进程不得自行脱离会话；正常停止及异常退出保留真实排空和有限重启合同。
 多台默认 combined 各自管理任务，连接到当前集群需要显式配置 execution 及控制节点地址。
 
 | 操作 | 命令及含义 |
@@ -670,7 +627,7 @@ JSON 始终完整，不受详细模式影响。`watchdog run` 使用守护进程
 监督器是否在线与项目是否运行分别表达；离线时不把未知状态或缺省额度当作运行事实。
 CLI/IPC JSON 保留原字段与层级；没有对应监督器快照时，插件列表的 phase 为 unknown，pid、
 starts_in_window、remaining_start_budget 和 budget_exhausted 为 null。有实际快照时保留 stopped、0、false。
-表格逐字段显示同一来源的值，未知额度显示“未知”；可信 PID 诊断只能补充进程事实，不能补造监督器预算。
+表格逐字段显示同一来源的值，未知额度显示“未知”；可信 PID 诊断只能补充进程事实，不能补造并发或队列状态。
 启用/禁用只原子修改目标实例；提交成功后，启动或恢复失败仅还原该实例的原启用值，保留其他实例、
 端口和安装字段的当前值。首次写入失败不执行回滚写入，临时运行意图与持久启用继续分别维护。
 
@@ -689,18 +646,17 @@ Model 每次启动从当前节点配置取得 Platform 地址，无需同步实�
 重装必须显式提供与当前完整包身份、架构、构建模式匹配的 source，不自动下载或缓存完整包。
 安装后的 `manifests/<组件>.json` 记录实际文件所有者、文件校验信息和插件定位；源包构建与登记信息用于安装校验，
 不重复存入已安装清单。`.dcp-installation.json` 保存完整包身份、服务管理方式、启用/卸载意图，
-不保存模型身份、端口或 H/M/W 副本。
-manual 的 cgroup_root 保存在安装状态；Model 的部署选择只保存在实例 YAML，不能写入外部模型包。
+不保存模型身份、端口副本。
+Model 的部署选择只保存在实例 YAML，不能写入外部模型包。
 文件、清单、静态登记及管理意图采用同一可回滚事务；共享资产变化要求全部既有所有者参与且内容/权限一致。
 维护事务使用 .dcp-lifecycle.lock，客户端不持该锁等待看门狗 IPC。
 配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、模型、日志和 run 均保留。
 旧安装升级时，将旧 `config_root` 下的实例 YAML 原文复制到新的插件配置目录，并纳入安装回滚；
 新旧位置已有同名且正文不同的配置时拒绝覆盖。旧目录和配置正文保留；旧的固定路径字段不再读取，
 统一使用上述安装布局。曾使用自定义目录的部署须停机后人工整理文件，本次变更不自动搬运已有业务数据。
-本次资源合同升级要求程序、宿主及部署工具配套更新。旧 Platform/声学 YAML 必须显式补 H/M，
-已有 Model 须停机准备 plugins/model/conf/<实例名>.yaml，包含 model_dir、地址、实例名和 H/M/W；
-不再从旧 model_resources/model_ports 生成运行参数。manual 另补 cgroup_root。安装器保留旧配置并写新模板 `.new`，不擅自替管理员选择额度。
-无额度或无法兑现边界时启动明确失败；查询、describe、inspect 仍可用于排查配置。
+程序、宿主及部署工具应配套更新。Model 使用 plugins/model/conf/<实例名>.yaml，
+包含 model_dir、地址和实例名；导入和自动发现不生成资源额度。
+安装器保留旧配置并写新模板 .new，不从旧 model_resources/model_ports 生成运行参数。
 内置登记事务不改变其他逻辑插件或管理员停用状态；发布按逻辑身份与版本登记，同版本内容一致性由发布流程维护。
 
 整套卸载的两种方式按需选择一条：
@@ -745,25 +701,18 @@ Model 宿主程序不包含实际算法；导入先匹配预置静态身份，�
 在安装根目录执行：
 
 ```bash
-dcpctl plugin import ocean_model --source /path/to/original-package \
-  --memory-max-mib 2048 --managed-memory-mib 1024 --working-memory-mib 256
+dcpctl plugin import ocean_model --source /path/to/original-package
 dcpctl plugin verify ocean_model
 dcpctl plugin enable ocean_model
 # 同一模型的第二个实例具有独立端口、缓存和日志。
-dcpctl plugin import ocean_model02 --source /path/to/original-package \
-  --memory-max-mib 2048 --managed-memory-mib 1024 --working-memory-mib 256
+dcpctl plugin import ocean_model02 --source /path/to/original-package
 dcpctl plugin enable ocean_model02
 ```
 
 导入检查并复制包，将包和配置作为同一导入事务发布；不覆盖已存在导入目录、不改写原 model_info.json。
-三项额度可省略或单独覆盖，默认 H/M/W=2048/1024/256 MiB：H/M 满足 0<M<H；
-W 为单次算法工作区，不含输入和结果，必须为正且小于 M。
-导入参数的单位为正整数 MiB，生成的实例 YAML 保存合并默认值与覆盖值后的实际额度，优先使用 *_mib 字段。
-旧 `--memory-max-bytes`、`--managed-memory-bytes`、`--working-memory-bytes` 仍接受字节数，
-每项额度的 MiB 与字节参数互斥；包元数据、原生描述和 JSON 结果中的字节字段保持不变。
-宿主还校验 M 能容纳最大输入、W、结果交接峰值及必要通信空间。上述命令显式列出了 Model 默认额度。
-plugins/model/conf/<实例名>.yaml 持久保存这些值，看门狗仅向正式宿主传入 --config；`--inspect` 只检查包元数据，`--verify` 加载外部库前已进入相应 H 的叶。离线导入/verify
-须通过 DCP_CGROUP_ROOT 或已保存 cgroup_root 提供独立委派根，不能借用当前 shell 的任意 cgroup。
+生成的实例 YAML 只保存包路径、实例名和地址；可选 max_running 不能超过包并发。
+看门狗向正式宿主传入 config；inspect 只检查包元数据，verify 加载外部库检查 ABI。
+离线导入与 verify 使用独立 POSIX 会话清理校验产生的同组派生进程。
 实例 YAML 的 endpoint 保存分配的固定端口，监听和登记为 `127.0.0.1:<端口>`；缓存与日志分别为
 `data/plugins/model/<导入名>/cache` 和 `logs/plugins/model/<导入名>.log`。启用后由看门狗管理实际进程。
 启停使用 PID、启动时间和实际可执行路径校验，旧 PID 记录不会停止其他进程。
@@ -777,14 +726,12 @@ Platform 异常退出先收敛旧插件，再启动新平台和启用实例；�
 
 项目 stop 先通知 Platform 关闭准入并取消任务，再通知插件并等待真实退出和通信尾部，监督器继续在线。
 watchdog stop 或监督器关停时先排空项目，再退出监督器。
-正常停止先发 SIGTERM，stop/restart 的 --timeout 按秒接收；期限届满只回收本代业务资源：v2 使用 cgroup.kill，
-v1 冻结配对 freezer 叶并有界等待，再终止成员、解冻并确认 memory/freezer 两套叶都已清空。
-不扩大到 watchdog 或其他实例。主进程退出后仍等待本代全部派生进程退出，再保存事件并回收代次；无法收敛时报错并保留诊断。
-v1 没有 memory.oom.group，监督器检测 OOM 后负责整代收尾；不能把这一步视为内核原子的组杀。
+正常停止先发 SIGTERM，stop/restart 的 --timeout 按秒接收；期限届满仅对本代 POSIX 进程组发送 SIGKILL。
+主进程退出后继续核对同组派生进程，全部实际退出后才回收代次；不会向其他实例或看门狗发送清理信号。
 正常维护停止不自动重启。
 插件宿主自身超期以退出码 2 失败退出。唯一服务使用 root、Type=notify、KillMode=mixed，
 TimeoutStartSec=150、TimeoutStopSec=90；看门狗自身为 Restart=on-failure，3 秒间隔、300 秒最多三次启动。
-systemd 最终回收本服务 cgroup 的残留；manual 使用同样的每代业务收尾，但不提供对看门狗自身的外层恢复。
+systemd 继续提供服务自身的最终退出收尾；manual 使用同样的每代业务收尾，但不提供对看门狗自身的外层恢复。
 首次安装提交后启动失败保留已安装内容和诊断，并停止本次进程及自动重启。
 完整停止与故障政策见 [部署说明](../scripts/deploy/README.md)；真实 systemd 验收在隔离容器执行，不操作宿主服务。
 
