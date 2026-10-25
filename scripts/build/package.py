@@ -42,6 +42,10 @@ def inspect_elf(path, architecture):
     if expected is None or machine != expected:
         raise ValueError(f"ELF 目标架构与 CMake 元数据不符：{path.name}")
     dynamic = subprocess.check_output(["readelf", "-d", str(path)], text=True)
+    needed = re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic)
+    if "libbrpc.so" in needed and "libpthread.so.0" in needed:
+        if needed.index("libbrpc.so") > needed.index("libpthread.so.0"):
+            raise ValueError(f"ELF 加载顺序错误，libbrpc.so 必须先于 libpthread.so.0：{path.name}")
     for line in dynamic.splitlines():
         if "RPATH" in line or "RUNPATH" in line:
             paths = re.search(r"\[(.*?)\]", line)
@@ -84,8 +88,16 @@ def prepare_component(component, build, stage, metadata):
     if component in {"acoustic", "model"}:
         manifest["config_root"] = f"plugins/{component}/conf"
     if component == "acoustic":
-        result = subprocess.run([str(stage / manifest["plugin_executable"]), "--inspect"],
-                                check=True, text=True, capture_output=True)
+        command = [str(stage / manifest["plugin_executable"]), "--inspect"]
+        result = subprocess.run(command, text=True, capture_output=True)
+        inspection_log = build / f"package-inspect-{component}.log"
+        inspection_log.write_text(
+            f"命令：{command}\n退出码：{result.returncode}\n标准输出：\n{result.stdout}\n标准错误：\n{result.stderr}",
+            encoding="utf-8")
+        if result.returncode != 0:
+            details = (result.stderr or result.stdout).strip()
+            raise ValueError(f"声学插件 --inspect 失败，退出码 {result.returncode}，完整日志：{inspection_log}\n"
+                             f"{details[-6000:]}")
         description = json.loads(result.stdout)
         manifest["registration"] = {field: description[field] for field in ("plugin_id", "display_name", "adapter")}
     for path in sorted(stage.rglob("*")):

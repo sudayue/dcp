@@ -504,6 +504,26 @@ class ComponentContractTest(unittest.TestCase):
                 else:
                     self.assertIsNone(packaging.inspect_elf(path, architecture))
 
+    def test_elf_inspection_requires_brpc_before_pthread_when_both_are_needed(self):
+        header = bytearray(20)
+        header[:4] = b"\x7fELF"
+        header[5] = 1
+        struct.pack_into("<H", header, 18, 183)
+        path = self.root / "program"
+        path.write_bytes(header)
+        for libraries, accepted in ((("libbrpc.so", "libpthread.so.0"), True),
+                                    (("libpthread.so.0", "libbrpc.so"), False),
+                                    (("libbrpc.so", "libc.so.6"), True),
+                                    (("libpthread.so.0",), True)):
+            dynamic = "\n".join(f"0x0000000000000001 (NEEDED) Shared library: [{name}]" for name in libraries)
+            with self.subTest(libraries=libraries), \
+                 mock.patch.object(packaging.subprocess, "check_output", return_value=dynamic):
+                if accepted:
+                    self.assertIsNone(packaging.inspect_elf(path, "aarch64"))
+                else:
+                    with self.assertRaisesRegex(ValueError, "libbrpc.so 必须先于 libpthread.so.0"):
+                        packaging.inspect_elf(path, "aarch64")
+
     def test_uninstall_preserves_locally_modified_asset(self):
         manager.install(self.package(), self.prefix)
         asset = self.prefix / "plugins/acoustic/bin/algorithm"
@@ -1886,6 +1906,47 @@ class SqliteCliInstallContractTest(unittest.TestCase):
 
 class PackageToolsContractTest(unittest.TestCase):
     setUp = ComponentContractTest.setUp
+
+    def test_inspection_failure_reports_loader_error_and_keeps_log_after_staging_cleanup(self):
+        build = self.root / "build/release"
+        build.mkdir(parents=True)
+        run = subprocess.run
+        for diagnostic, destination in (("error while loading shared libraries: libfixture.so: cannot open shared object file", "2"),
+                                        ("symbol lookup error: undefined symbol: fixture", "1")):
+            with self.subTest(diagnostic=diagnostic), tempfile.TemporaryDirectory(dir=self.root) as temporary:
+                stage = Path(temporary)
+                executable = stage / "plugins/acoustic/bin/dcp_plugin_acoustic"
+                executable.parent.mkdir(parents=True)
+                executable.write_text(f"#!/bin/sh\nprintf '%s\\n' '{diagnostic}' >&{destination}\nexit 127\n")
+                executable.chmod(0o755)
+
+                def install_or_inspect(command, **options):
+                    if command[0] == "cmake":
+                        return subprocess.CompletedProcess(command, 0)
+                    return run(command, **options)
+
+                with mock.patch.object(packaging.subprocess, "run", side_effect=install_or_inspect):
+                    with self.assertRaises(ValueError) as failure:
+                        packaging.prepare_component("acoustic", build, stage, {"build_mode": "release", "arch": "x86_64"})
+                self.assertIn("退出码 127", str(failure.exception))
+                self.assertIn(diagnostic, str(failure.exception))
+                log = build / "package-inspect-acoustic.log"
+                self.assertIn(str(log), str(failure.exception))
+            self.assertFalse(stage.exists())
+            self.assertIn(diagnostic, log.read_text())
+            self.assertIn("退出码：127", log.read_text())
+
+    def test_inspection_success_keeps_stderr_separate_from_registration_json(self):
+        build = self.root / "build/release"
+        build.mkdir(parents=True)
+        stage = self.root / "stage"
+        stage.mkdir()
+        description = {"plugin_id": "dcp.acoustic", "display_name": "声学", "adapter": "builtin"}
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(description), stderr="诊断信息")
+        with mock.patch.object(packaging.subprocess, "run", return_value=result):
+            manifest = packaging.prepare_component("acoustic", build, stage, {"build_mode": "release", "arch": "x86_64"})
+        self.assertEqual(manifest["registration"], description)
+        self.assertIn("诊断信息", (build / "package-inspect-acoustic.log").read_text())
 
     def test_missing_patchelf_fails_before_component_install_and_staging(self):
         workspace = self.root / "workspace"

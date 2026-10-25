@@ -568,6 +568,10 @@ Release 对安装副本移除非必需符号，Debug 保留调试信息；不修
 该工具仅用于安装副本的 ELF 路径处理，不进入安装包，也不修改宿主系统。
 打包默认显示组件进度和唯一资产数量、归档大小，逐文件详情见 `build/<mode>/package-install-<component>.log`；
 失败时显示日志位置和错误尾部。
+声学插件登记元数据由安装副本的 `--inspect` 提取；输出与退出码保存到
+`build/<mode>/package-inspect-acoustic.log`，失败时显示标准错误尾部，便于定位动态库或符号加载问题。
+正式程序将 `libbrpc.so` 放在直接动态依赖的前部，保证其 pthread hook 可通过 `RTLD_NEXT`
+查找真实函数；打包同时检查它必须先于 `libpthread.so.0`，不依赖生产环境设置 `LD_PRELOAD`。
 目标平台以 CMAKE_SYSTEM_PROCESSOR 为准；目前实际验收环境为 Linux x86_64/GCC 15.2。
 
 从解包目录安装，`--prefix` 是安装父目录，默认 `/opt`；实际安装到其下的 `dcp/`，

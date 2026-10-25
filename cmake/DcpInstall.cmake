@@ -19,6 +19,10 @@ function(dcp_install_program target component binary_dir)
     endif()
     if(UNIX AND NOT APPLE)
         target_link_options(${target} PRIVATE "LINKER:--disable-new-dtags")
+        # brpc 的 pthread hook 通过 RTLD_NEXT 查找真实函数，必须先于 libpthread 加载。
+        # Conan 的接口目标在传递依赖展开后才产生库文件；通过链接选项提前保留 brpc，
+        # 搜索目录仍由 dcp::brpc 传播。局部关闭 as-needed，避免此时尚无未解析引用而被丢弃。
+        target_link_options(${target} PRIVATE "LINKER:--push-state,--no-as-needed,-lbrpc,--pop-state")
     endif()
     install(TARGETS ${target} RUNTIME DESTINATION ${binary_dir} COMPONENT ${component})
     install(CODE "set(DCP_RUNTIME_INPUT \"$<TARGET_FILE:${target}>\")\ninclude(\"${CMAKE_BINARY_DIR}/InstallComponentRuntime.cmake\")"
