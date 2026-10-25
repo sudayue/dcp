@@ -28,12 +28,9 @@
 #include "contracts/PluginRegistration.h"
 #include "dcp/ProtocolVersion.h"
 #include "infra/identity/Uuid.h"
-#include "infra/process/ProcessIdentity.h"
 #include "node_control.pb.h"
 #include "node_execution.pb.h"
-#include "plugin_registration_service.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
-#include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -129,6 +126,18 @@ public:
     {
         brpc::ClosureGuard doneGuard(done);
 
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (request->offset() == 0) {
+                m_pendingPlugins.clear();
+            }
+            for (const auto& instance : request->plugins()) {
+                m_pendingPlugins.insert(instance.instance_id());
+            }
+            if (request->finish()) {
+                m_reportedPlugins.swap(m_pendingPlugins);
+            }
+        }
         response->set_success(true);
         response->set_committed(request->finish());
     }
@@ -167,6 +176,12 @@ public:
         m_condition.notify_all();
     }
 
+    bool HasPlugin(const std::string& instanceId) const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_reportedPlugins.count(instanceId) != 0;
+    }
+
     std::string LastEndpoint() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -184,6 +199,8 @@ private:
     bool m_registerEntered = false;
     bool m_releaseRegister = false;
     std::string m_lastEndpoint;
+    std::set<std::string> m_pendingPlugins;
+    std::set<std::string> m_reportedPlugins;
 };
 
 class PlatformExecutionLifecycleTest : public ::testing::Test
@@ -373,20 +390,13 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     channelOptions.timeout_ms = 100;
     channelOptions.max_retry = 0;
     ASSERT_EQ(channel.Init(options.rpcEndpoint.c_str(), &channelOptions), 0);
-    dcp::node::PluginRegistrationService_Stub registration(&channel);
     dcp::node::NodeExecutionService_Stub execution(&channel);
     if (entered) {
+        ASSERT_TRUE(WaitUntil([&] { return m_master.HasPlugin(registeredPlugin.instanceId); }));
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
         do {
-            brpc::Controller heartbeatController;
-            dcp::common::PluginHeartbeatRequest heartbeat;
-
-            heartbeat.set_endpoint(process.endpoint);
-            heartbeat.set_instance_id(registeredPlugin.instanceId);
-            dcp::common::PluginHeartbeatResponse reply;
-            registration.PluginHeartbeat(&heartbeatController, &heartbeat, &reply, nullptr);
-            EXPECT_FALSE(heartbeatController.Failed());
-            EXPECT_TRUE(reply.registered());
+            // 宿主以准确会话自行续租；完整节点报告持续包含它，证明满载没有饿死真实续租路径。
+            EXPECT_TRUE(m_master.HasPlugin(registeredPlugin.instanceId));
             brpc::Controller probeController;
             dcp::node::WorkerProbeRequest probe;
             probe.set_protocol_version(protocol::kRpcVersion);
@@ -597,18 +607,8 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
         }
         const auto registeredPlugin = *status;
         EXPECT_TRUE(instances.insert(registeredPlugin.instanceId).second);
-        // 准确新实例登记的 ACK 包含旧实例移除通知；下一任务前必须已经淘汰旧代次通道。
-        const PluginRegistrationClientOptions registration{options.rpcEndpoint, 1000};
-        const auto operatingProcess = dcp::process::ReadCurrentProcessIdentity();
-        const auto registered =
-            PreparePluginRegistration(
-                registration, {registeredPlugin.instanceId, process.endpoint, registeredPlugin.instanceName,
-                               registeredPlugin.advertisement, static_cast<std::uint32_t>(operatingProcess.pid),
-                               operatingProcess.startTicks}
-            )
-                .registerPlugin();
-        ASSERT_TRUE(registered.transportSucceeded) << registered.message;
-        ASSERT_TRUE(registered.accepted) << registered.message;
+        // 使用宿主自己的唯一登记会话；上代 Stop 的准确注销已收敛其路由和通道。
+        ASSERT_TRUE(WaitUntil([&] { return m_master.HasPlugin(registeredPlugin.instanceId); }));
         EXPECT_EQ(app.PluginChannelCount(), 0U);
         auto result = PublishNative(client, streams, options, app, registeredPlugin);
         ASSERT_TRUE(result.IsSucceeded()) << result.message;
@@ -618,6 +618,7 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
         EXPECT_LE(app.PluginChannelCount(), 1U);
         EXPECT_LE(client.ChannelCount(), 1U);
         ASSERT_TRUE(host.Stop());
+        ASSERT_TRUE(WaitUntil([&] { return !m_master.HasPlugin(registeredPlugin.instanceId); }));
     }
     EXPECT_EQ(barrier->calls.load(), kChurnRounds);
     streams.Close();

@@ -76,12 +76,13 @@ FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参
 写入先生成临时文件，完成后原子发布；文件名使用请求 ID 的 SHA-256、单调时间及序号。
 队列额度包含排队和正在写入的正文、ID 与记录开销。额度不足或 IO 异常只告警，不改变求解结果。
 
-快照目录必须由一个插件进程独占，固定为 `data/plugins/acoustic/<实例名>/input_snapshots`，不追加 UUID 或摘要后缀。
+快照目录必须由一个插件进程独占；默认 acoustic 实例固定为 `data/plugins/acoustic/input_snapshots`，
+自定义实例使用 `data/plugins/acoustic/<实例名>/input_snapshots`，不追加 UUID 或摘要后缀。
 路径相对安装根工作目录，不接受 YAML 覆盖。每次写入前清理过期快照，
 空闲时每分钟检查，并按最旧文件淘汰以满足磁盘上限；只处理本写入器命名的普通文件。
 代码固定队列 64 MiB、磁盘 1 GiB、保留 1 小时。
-安装模板实例名为 acoustic，其快照位于 `data/plugins/acoustic/acoustic/input_snapshots`，载荷临时缓存位于同实例的
-`cache/`。快照是复现用的原始输入副本；计算不从快照目录取输入。DCP 滚动日志写入
+安装模板实例名为 acoustic，其快照位于 `data/plugins/acoustic/input_snapshots`，载荷临时缓存位于
+`data/plugins/acoustic/cache/`。快照是复现用的原始输入副本；计算不从快照目录取输入。DCP 滚动日志写入
 `logs/plugins/acoustic/acoustic.log`，stdout/stderr 单独由看门狗捕获到 `logs/console/`。
 停机丢弃尚未开始的快照，等待正在执行的 IO。
 

@@ -1,13 +1,14 @@
 #include "support/PluginRegistrationTestSupport.h"
 /**
  * @file PluginRegistrationClientTest.cpp
- * @brief Plugin v13 注册与 Heartbeat 客户端集成测试
+ * @brief 两阶段登记、续租与注销客户端集成测试
  */
 
 #include <chrono>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <brpc/channel.h>
 #include <brpc/closure_guard.h>
@@ -18,6 +19,7 @@
 
 #include "contracts/PluginContract.h"
 #include "dcp/ProtocolVersion.h"
+#include "infra/identity/Uuid.h"
 #include "plugin_registration_service.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 
@@ -27,8 +29,41 @@ namespace {
 class RegistrationServiceFake final : public dcp::node::PluginRegistrationService
 {
 public:
+    void BeginPluginRegistration(
+        google::protobuf::RpcController* controller, const dcp::common::BeginPluginRegistrationRequest* request,
+        dcp::common::BeginPluginRegistrationResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        EXPECT_EQ(request->protocol_version(), protocol::kRpcVersion);
+        EXPECT_TRUE(IsValidUuid(request->attempt_id()));
+        beginAttempts.push_back(request->attempt_id());
+        if (lastBeginRequest.attempt_id() != request->attempt_id()) {
+            sessionId = GenerateUuidV4();
+        }
+        lastBeginRequest.CopyFrom(*request);
+        response->set_protocol_version(beginResponseVersion);
+        response->set_success(true);
+        response->set_session_id(sessionId);
+        if (loseBeginResponse) {
+            loseBeginResponse = false;
+            controller->SetFailed("模拟申请成功后响应丢失");
+        }
+    }
+
+    void ClosePluginRegistration(
+        google::protobuf::RpcController*, const dcp::common::ClosePluginRegistrationRequest* request,
+        dcp::common::ClosePluginRegistrationResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        lastCloseRequest.CopyFrom(*request);
+        ++closeCalls;
+        response->set_closed(request->session_id() == sessionId);
+    }
+
     void RegisterPlugin(
-        google::protobuf::RpcController* /*controller*/, const dcp::common::RegisterPluginRequest* request,
+        google::protobuf::RpcController* controller, const dcp::common::RegisterPluginRequest* request,
         dcp::common::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
@@ -36,15 +71,21 @@ public:
         EXPECT_EQ(request->protocol_version(), protocol::kRpcVersion);
         lastRegisterRequest.CopyFrom(*request);
         ++registerCalls;
+        committedSessions.push_back(request->session_id());
+        EXPECT_EQ(request->session_id(), sessionId);
         std::this_thread::sleep_for(responseDelay);
 
         response->set_protocol_version(responseVersion);
         response->set_success(registerSuccess);
         response->set_message(registerMessage);
+        if (loseCommitResponse) {
+            loseCommitResponse = false;
+            controller->SetFailed("模拟提交成功后响应丢失");
+        }
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController* /*controller*/, const dcp::common::PluginHeartbeatRequest* request,
+        google::protobuf::RpcController* controller, const dcp::common::PluginHeartbeatRequest* request,
         dcp::common::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
@@ -54,8 +95,22 @@ public:
         std::this_thread::sleep_for(responseDelay);
 
         response->set_registered(heartbeatRegistered);
+        if (loseHeartbeatResponse) {
+            loseHeartbeatResponse = false;
+            controller->SetFailed("模拟续租网络失败");
+        }
     }
 
+    dcp::common::BeginPluginRegistrationRequest lastBeginRequest;
+    dcp::common::ClosePluginRegistrationRequest lastCloseRequest;
+    std::vector<std::string> beginAttempts;
+    std::vector<std::string> committedSessions;
+    std::string sessionId;
+    int closeCalls = 0;
+    bool loseBeginResponse = false;
+    bool loseCommitResponse = false;
+    bool loseHeartbeatResponse = false;
+    std::uint32_t beginResponseVersion = protocol::kRpcVersion;
     dcp::common::RegisterPluginRequest lastRegisterRequest;
     dcp::common::PluginHeartbeatRequest lastHeartbeatRequest;
     int registerCalls = 0;
@@ -136,6 +191,8 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     ASSERT_EQ(sent.plugin().enabled_operations_size(), 1);
     EXPECT_EQ(sent.instance_name(), "bellhop-1");
     EXPECT_EQ(service.registerCalls, 2);
+    ASSERT_EQ(service.beginAttempts.size(), 1);
+    EXPECT_EQ(service.lastRegisterRequest.session_id(), service.sessionId);
     EXPECT_EQ(sent.endpoint(), "127.0.0.1:9200");
     EXPECT_EQ(sent.instance_id(), "123e4567-e89b-42d3-a456-426614174000");
 }
@@ -148,11 +205,12 @@ TEST(PluginRegistrationClientTest, HeartbeatReturnsRegisteredState)
     ASSERT_TRUE(server.Start(&service));
     const PluginRegistrationClientOptions client{server.Endpoint(), 1000};
 
-    const auto result = PreparePluginRegistration(
-                            client, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "续租测试",
-                                     test::EnableAllOperations(MakePluginAdvertisement())}
-    )
-                            .heartbeat();
+    const auto transport = PreparePluginRegistration(
+        client, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "续租测试",
+                 test::EnableAllOperations(MakePluginAdvertisement())}
+    );
+    ASSERT_TRUE(transport.registerPlugin().accepted);
+    const auto result = transport.heartbeat();
 
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
@@ -277,9 +335,122 @@ TEST(PluginRegistrationClientTest, WrongOrMissingResponseVersionNeverAcceptsRegi
     EXPECT_TRUE(transport.registerPlugin().accepted);
 }
 
+TEST(PluginRegistrationClientTest, WrongBeginResponseVersionNeverCommits)
+{
+    RegistrationServiceFake service;
+    RegistrationServer server;
+    ASSERT_TRUE(server.Start(&service));
+    const auto transport = PreparePluginRegistration(
+        {server.Endpoint(), 1000}, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "申请版本边界",
+                                    test::EnableAllOperations(MakePluginAdvertisement())}
+    );
+    for (const auto version : {0U, protocol::kRpcVersion - 1, protocol::kRpcVersion + 1}) {
+        service.beginResponseVersion = version;
+        const auto result = transport.registerPlugin();
+        EXPECT_TRUE(result.transportSucceeded);
+        EXPECT_FALSE(result.accepted);
+        EXPECT_NE(result.message.find("版本不匹配"), std::string::npos);
+    }
+    EXPECT_EQ(service.registerCalls, 0);
+    service.beginResponseVersion = protocol::kRpcVersion;
+    EXPECT_TRUE(transport.registerPlugin().accepted);
+    EXPECT_EQ(service.registerCalls, 1);
+}
+
+TEST(PluginRegistrationClientTest, LostBeginResponseRetriesOriginalAttempt)
+{
+    RegistrationServiceFake service;
+    service.loseBeginResponse = true;
+    RegistrationServer server;
+    ASSERT_TRUE(server.Start(&service));
+    const auto transport = PreparePluginRegistration(
+        {server.Endpoint(), 1000}, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "申请响应丢失",
+                                    test::EnableAllOperations(MakePluginAdvertisement())}
+    );
+    EXPECT_FALSE(transport.registerPlugin().transportSucceeded);
+    ASSERT_TRUE(transport.registerPlugin().accepted);
+    ASSERT_EQ(service.beginAttempts.size(), 2);
+    EXPECT_EQ(service.beginAttempts[0], service.beginAttempts[1]);
+    EXPECT_EQ(service.registerCalls, 1);
+}
+
+TEST(PluginRegistrationClientTest, LostCommitResponseRetriesOriginalSessionAndCanCloseBeforeConfirmation)
+{
+    RegistrationServiceFake service;
+    service.loseCommitResponse = true;
+    RegistrationServer server;
+    ASSERT_TRUE(server.Start(&service));
+    const auto transport = PreparePluginRegistration(
+        {server.Endpoint(), 1000}, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "提交响应丢失",
+                                    test::EnableAllOperations(MakePluginAdvertisement())}
+    );
+    EXPECT_FALSE(transport.registerPlugin().transportSucceeded);
+    ASSERT_TRUE(transport.registerPlugin().accepted);
+    ASSERT_EQ(service.beginAttempts.size(), 1);
+    ASSERT_EQ(service.committedSessions.size(), 2);
+    EXPECT_EQ(service.committedSessions[0], service.committedSessions[1]);
+    EXPECT_TRUE(transport.closeRegistration().accepted);
+    EXPECT_EQ(service.closeCalls, 1);
+    EXPECT_EQ(service.lastCloseRequest.session_id(), service.committedSessions[0]);
+    EXPECT_TRUE(transport.closeRegistration().accepted);
+    EXPECT_EQ(service.closeCalls, 1);
+
+    service.loseCommitResponse = true;
+    EXPECT_FALSE(transport.registerPlugin().transportSucceeded);
+    ASSERT_TRUE(transport.closeRegistration().accepted);
+    EXPECT_EQ(service.closeCalls, 2);
+    EXPECT_EQ(service.lastCloseRequest.session_id(), service.committedSessions.back());
+}
+
+TEST(PluginRegistrationClientTest, ExplicitCommitRejectionReplacesExpiredTicket)
+{
+    RegistrationServiceFake service;
+    service.registerSuccess = false;
+    RegistrationServer server;
+    ASSERT_TRUE(server.Start(&service));
+    const auto transport = PreparePluginRegistration(
+        {server.Endpoint(), 1000}, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "过期票据",
+                                    test::EnableAllOperations(MakePluginAdvertisement())}
+    );
+    const auto rejected = transport.registerPlugin();
+    EXPECT_TRUE(rejected.transportSucceeded);
+    EXPECT_FALSE(rejected.accepted);
+    service.registerSuccess = true;
+    EXPECT_TRUE(transport.registerPlugin().accepted);
+    ASSERT_EQ(service.beginAttempts.size(), 2);
+    EXPECT_NE(service.beginAttempts[0], service.beginAttempts[1]);
+    ASSERT_EQ(service.committedSessions.size(), 2);
+    EXPECT_NE(service.committedSessions[0], service.committedSessions[1]);
+}
+
+TEST(PluginRegistrationClientTest, NetworkFailureKeepsHeartbeatTicketAndExplicitLossRestartsHandshake)
+{
+    RegistrationServiceFake service;
+    RegistrationServer server;
+    ASSERT_TRUE(server.Start(&service));
+    const auto transport = PreparePluginRegistration(
+        {server.Endpoint(), 1000}, {"123e4567-e89b-42d3-a456-426614174000", "127.0.0.1:9200", "续租重试",
+                                    test::EnableAllOperations(MakePluginAdvertisement())}
+    );
+    ASSERT_TRUE(transport.registerPlugin().accepted);
+    const auto sessionId = service.sessionId;
+    service.loseHeartbeatResponse = true;
+    EXPECT_FALSE(transport.heartbeat().transportSucceeded);
+    ASSERT_TRUE(transport.heartbeat().accepted);
+    EXPECT_EQ(service.lastHeartbeatRequest.session_id(), sessionId);
+    EXPECT_EQ(service.beginAttempts.size(), 1);
+    service.heartbeatRegistered = false;
+    EXPECT_FALSE(transport.heartbeat().accepted);
+    ASSERT_TRUE(transport.registerPlugin().accepted);
+    ASSERT_EQ(service.beginAttempts.size(), 2);
+    EXPECT_NE(service.sessionId, sessionId);
+}
+
 TEST(PluginRegistrationClientTest, OnlyRegistrationHandshakeCarriesVersion)
 {
     EXPECT_EQ(dcp::common::PluginInstanceAdvertisement::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_NE(dcp::common::BeginPluginRegistrationRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_NE(dcp::common::BeginPluginRegistrationResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
     EXPECT_NE(dcp::common::RegisterPluginRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
     EXPECT_NE(dcp::common::RegisterPluginResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
     EXPECT_EQ(dcp::common::PluginHeartbeatRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);

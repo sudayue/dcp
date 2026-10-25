@@ -385,10 +385,10 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParent
     PluginDirectory pluginDirectory;
     PluginService pluginService({}, pluginDirectory);
     ASSERT_TRUE(pluginService.Start());
-    ASSERT_TRUE(pluginDirectory
-                    .RegisterPlugin(test::EnabledRegistration(
-                        PluginInstanceAdvertisement{pluginId, endpoint, "父调用测试", advertised}
-                    ))
+    ASSERT_TRUE(dcp::test::RegisterPlugin(
+                    pluginDirectory,
+                    test::EnabledRegistration(PluginInstanceAdvertisement{pluginId, endpoint, "父调用测试", advertised})
+    )
                     .IsSuccess());
     NodeExecutionService nodeTasks({64}, pluginService);
     nodeTasks.ConfigureTasks(

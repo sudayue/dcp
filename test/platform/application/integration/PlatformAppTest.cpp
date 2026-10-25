@@ -432,7 +432,7 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
     EXPECT_TRUE(control.Stop());
 }
 
-TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDeclarationChanges)
+TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsEndpointTakeover)
 {
     PluginAdvertisement definition;
     definition.publishedLimits = test::kTestPublishedLimits;
@@ -457,7 +457,7 @@ TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDe
     const auto repeated = transport.registerPlugin();
     ASSERT_TRUE(repeated.transportSucceeded) << repeated.message;
     EXPECT_TRUE(repeated.accepted) << repeated.message;
-    EXPECT_EQ(repeated.message, "幂等重复注册");
+    EXPECT_EQ(repeated.message, "幂等重复登记，不延长租约");
 
     auto changed = definition;
     changed.displayName = "改变冻结描述";
@@ -469,9 +469,8 @@ TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDe
     ASSERT_TRUE(rejected.transportSucceeded) << rejected.message;
     EXPECT_FALSE(rejected.accepted);
     EXPECT_FALSE(rejected.message.empty());
-    const auto heartbeat =
-        PreparePluginRegistration(client, {pluginInstance, endpoint, "续租测试", test::EnableAllOperations(definition)})
-            .heartbeat();
+    // 续租属于已完成握手的原客户端，不能仅凭相同进程 UUID 构造另一个客户端续租。
+    const auto heartbeat = transport.heartbeat();
     EXPECT_TRUE(heartbeat.transportSucceeded);
     EXPECT_TRUE(heartbeat.accepted);
 

@@ -34,7 +34,7 @@ namespace dcp {
 struct PluginServiceOptions
 {
     std::chrono::milliseconds expirySweepInterval{1000};
-    /// 任一实例被移除时触发（唯一移除出口），参数携带旧实例的 endpoint + instanceId
+    /// 任一实例被移除时触发（唯一移除出口），参数携带旧实例的 endpoint + instanceId + sessionId
     std::function<void(const node_execution::PluginRemoved&)> removedCallback;
     std::function<void()> pluginsChangedCallback;
     std::function<void()> stoppingCallback;
@@ -68,8 +68,11 @@ public:
      * 所有者须先排空任务及目录借用；不能从本服务通知或清扫回调中等待 Stop。
      */
     void Stop();
-    RegisterResult RegisterPlugin(PluginInstanceAdvertisement command);
-    bool Touch(const node_execution::RuntimeToken& token);
+    node_execution::BeginRegistrationResult BeginRegistration(node_execution::PluginRegistrationAttempt attempt);
+    RegisterResult RegisterPlugin(std::string_view sessionId, PluginInstanceAdvertisement command);
+    /** @brief 取消待提交握手或撤销准确活动会话；未知/已撤销票据不改变目录。 */
+    bool CloseRegistration(const node_execution::PluginRegistrationToken& token);
+    bool Touch(const node_execution::PluginRegistrationToken& token);
     /** @brief 预留首次派发目标；调用者持有预留到回调与发起尾部结束。 */
     std::optional<PluginReservation> ReserveTarget(
         const PluginSelection& selection, std::size_t inputSize, std::string_view expectedInstanceId = {}
@@ -79,7 +82,7 @@ public:
     /** @brief 返回完整拥有型实例能力快照，供节点登记会话报告。 */
     std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> InstanceAdvertisements();
     std::optional<node_execution::PluginRemoved> Remove(
-        const node_execution::RuntimeToken& expected, node_execution::PluginRemovalReason reason
+        const node_execution::PluginRegistrationToken& expected, node_execution::PluginRemovalReason reason
     );
     PluginServiceState GetState() const;
     bool IsCurrent(const node_execution::RuntimeToken& token) const;

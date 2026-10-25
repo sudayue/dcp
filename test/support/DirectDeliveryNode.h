@@ -134,6 +134,24 @@ public:
         }
         DeliverPending();
     }
+    void BeginPluginRegistration(
+        google::protobuf::RpcController*, const dcp::common::BeginPluginRegistrationRequest*,
+        dcp::common::BeginPluginRegistrationResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        response->set_protocol_version(protocol::kRpcVersion);
+        response->set_session_id(GenerateUuidV4());
+        response->set_success(true);
+    }
+    void ClosePluginRegistration(
+        google::protobuf::RpcController*, const dcp::common::ClosePluginRegistrationRequest*,
+        dcp::common::ClosePluginRegistrationResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        response->set_closed(true);
+    }
     void RegisterPlugin(
         google::protobuf::RpcController*, const dcp::common::RegisterPluginRequest* request,
         dcp::common::RegisterPluginResponse* response, google::protobuf::Closure* done

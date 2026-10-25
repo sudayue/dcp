@@ -87,9 +87,26 @@ void PluginService::Stop()
     m_state.store(PluginServiceState::kStopped);
 }
 
-RegisterResult PluginService::RegisterPlugin(PluginInstanceAdvertisement command)
+node_execution::BeginRegistrationResult PluginService::BeginRegistration(
+    node_execution::PluginRegistrationAttempt attempt
+)
 {
-    auto result = m_directory.RegisterPlugin(std::move(command));
+    return m_directory.BeginRegistration(std::move(attempt));
+}
+
+bool PluginService::CloseRegistration(const node_execution::PluginRegistrationToken& token)
+{
+    auto result = m_directory.CloseRegistration(token);
+    if (result.removed) {
+        HandleRemoval(*result.removed);
+        NotifyPluginsChanged();
+    }
+    return result.closed;
+}
+
+RegisterResult PluginService::RegisterPlugin(std::string_view sessionId, PluginInstanceAdvertisement command)
+{
+    auto result = m_directory.RegisterPlugin(sessionId, std::move(command));
     PublishRegistration(result);
     return result;
 }
@@ -104,7 +121,7 @@ void PluginService::PublishRegistration(const RegisterResult& result)
     }
 }
 
-bool PluginService::Touch(const node_execution::RuntimeToken& token)
+bool PluginService::Touch(const node_execution::PluginRegistrationToken& token)
 {
     return m_directory.Touch(token);
 }
@@ -121,7 +138,7 @@ node_execution::PluginProjection PluginService::CaptureProjection()
 }
 
 std::optional<node_execution::PluginRemoved> PluginService::Remove(
-    const node_execution::RuntimeToken& expected, node_execution::PluginRemovalReason reason
+    const node_execution::PluginRegistrationToken& expected, node_execution::PluginRemovalReason reason
 )
 {
     const auto removed = m_directory.Remove(expected, reason);

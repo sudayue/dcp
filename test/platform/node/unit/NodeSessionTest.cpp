@@ -48,7 +48,7 @@ protected:
         registration.instanceName = "会话恢复测试";
         registration.rpcEndpoint = "127.0.0.1:9201";
         registration.advertisement = test::TestDescriptor();
-        ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
+        ASSERT_TRUE(dcp::test::RegisterPlugin(m_directory, test::EnabledRegistration(registration)).IsSuccess());
         NodeSessionPorts ports;
         ports.registerNode =
             [this](const NodeSessionIdentity& identity, std::uint32_t capacity) -> std::optional<std::string> {
@@ -128,7 +128,12 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     replacement.instanceName = "替换实例";
     replacement.rpcEndpoint = "127.0.0.1:9201";
     replacement.advertisement = test::TestDescriptor();
-    ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(replacement)).IsSuccess());
+    const auto previous = m_directory.Find(test::kTestInstanceId);
+    ASSERT_TRUE(previous);
+    ASSERT_TRUE(
+        m_plugins.CloseRegistration({previous->rpcEndpoint, previous->instanceId, previous->registrationSessionId})
+    );
+    ASSERT_TRUE(dcp::test::RegisterPlugin(m_directory, test::EnabledRegistration(replacement)).IsSuccess());
     m_dropOnReport = true;
     m_session->NotifyPluginsChanged();
     ASSERT_TRUE(WaitFor([&] { return m_registrations > registrations && !m_nodes->ListPluginPublications().empty(); }));
@@ -205,7 +210,12 @@ TEST(NodeSessionSynchronizationTest, UnsweptSameUuidRecoveryRepublishesControlRo
     first.advertisement.publishedLimits.maxActiveExecutions = 1;
     first.advertisement.publishedLimits.maxQueuedTasks = 0;
     first = test::EnabledRegistration(std::move(first));
-    ASSERT_TRUE(plugins.RegisterPlugin(first).IsChanged());
+    ASSERT_TRUE(dcp::test::RegisterPlugin(plugins, first).IsChanged());
+    const auto initial = directory.Find(first.instanceId);
+    ASSERT_TRUE(initial);
+    const node_execution::PluginRegistrationToken firstSession{
+        initial->rpcEndpoint, initial->instanceId, initial->registrationSessionId
+    };
     ASSERT_TRUE(session.Start([&] { return plugins.InstanceAdvertisements(); }));
     ASSERT_EQ(initialReport.get_future().wait_for(2s), std::future_status::ready);
     auto localCredit = plugins.ReserveTarget(test::TestSelection(), 0);
@@ -215,19 +225,19 @@ TEST(NodeSessionSynchronizationTest, UnsweptSameUuidRecoveryRepublishesControlRo
     std::optional<NodeReservation> controlCredit(std::get<NodeReservation>(std::move(reserved)));
 
     elapsed.store(10);
-    EXPECT_FALSE(plugins.Touch({first.rpcEndpoint, first.instanceId}));
+    EXPECT_FALSE(plugins.Touch(firstSession));
     auto other = first;
     other.instanceId = test::kReplacementInstanceId;
     other.instanceName = "触发撤销报告的独立插件";
     other.rpcEndpoint = "127.0.0.1:9202";
     other.advertisement.contract.release.pluginId = "test.other";
-    ASSERT_TRUE(plugins.RegisterPlugin(std::move(other)).IsChanged());
+    ASSERT_TRUE(dcp::test::RegisterPlugin(plugins, std::move(other)).IsChanged());
     ASSERT_EQ(withdrawnReport.get_future().wait_for(2s), std::future_status::ready);
     const auto withdrawn = nodes.ReserveNode(test::TestSelection(), 0);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(withdrawn));
     EXPECT_EQ(std::get<ReserveFailure>(withdrawn), ReserveFailure::kNotFound);
 
-    ASSERT_TRUE(plugins.RegisterPlugin(first).IsChanged());
+    ASSERT_TRUE(dcp::test::RegisterPlugin(plugins, first).IsChanged());
     ASSERT_EQ(recoveredReport.get_future().wait_for(2s), std::future_status::ready);
     EXPECT_FALSE(plugins.ReserveTarget(test::TestSelection(), 0));
     const auto stillReserved = nodes.ReserveNode(test::TestSelection(), 0);

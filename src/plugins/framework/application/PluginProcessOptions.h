@@ -76,7 +76,8 @@ struct PluginProcessOptions
 PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader);
 
 /** @brief 按程序组件和实例名固定缓存、日志路径，均相对安装根工作目录。
- * @param options 启动参数；空实例名使用组件名作为目录名，不改写展示身份。
+ * 默认声学实例的缓存固定为 data/plugins/acoustic/cache；自定义实例保持独立数据目录。
+ * @param options 启动参数；空实例名使用组件名选择路径，不改写展示身份。
  * @param component 程序确定的组件目录名。
  * @throws std::invalid_argument 实例名不是安全的单段目录名。
  */

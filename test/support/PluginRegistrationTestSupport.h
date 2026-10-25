@@ -2,8 +2,12 @@
 #ifndef DCP_TEST_SUPPORT_PLUGIN_REGISTRATION_TEST_SUPPORT_H
 #define DCP_TEST_SUPPORT_PLUGIN_REGISTRATION_TEST_SUPPORT_H
 
+#include <atomic>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "contracts/PluginRegistration.h"
@@ -62,6 +66,22 @@ TCommand EnabledRegistration(TCommand command)
         command.advertisement = EnableAllOperations(std::move(command.advertisement));
     }
     return command;
+}
+/** @brief 夹具通过正式申请/提交入口建立新登记，不绕过会话准入。 */
+template <typename TDirectory>
+auto RegisterPlugin(TDirectory& directory, PluginInstanceAdvertisement command)
+{
+    static std::atomic<std::uint64_t> attempts{0};
+    const auto attemptId = "test-attempt-" + std::to_string(attempts.fetch_add(1));
+    auto opened = directory.BeginRegistration({command.instanceId, command.rpcEndpoint, attemptId});
+    if (!opened.success) {
+        using Result = decltype(directory.RegisterPlugin(std::string_view{}, std::move(command)));
+        Result result;
+        result.status = decltype(result.status)::kConflict;
+        result.message = std::move(opened.message);
+        return result;
+    }
+    return directory.RegisterPlugin(opened.sessionId, std::move(command));
 }
 }  // namespace dcp::test
 #endif  // DCP_TEST_SUPPORT_PLUGIN_REGISTRATION_TEST_SUPPORT_H

@@ -50,7 +50,12 @@ void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view compon
             "插件实例名用于固定运行目录，只能包含字母、数字、点、下划线和连字符，且不得为 . 或 .."
         );
     }
-    options.payloadDirectory = std::filesystem::path("data/plugins") / component / name / "cache";
+    auto dataDirectory = std::filesystem::path("data/plugins") / component;
+    // 默认声学实例直接使用组件数据根；自定义实例仍需隔离缓存和快照的独占目录。
+    if (component != "acoustic" || name != component) {
+        dataDirectory /= name;
+    }
+    options.payloadDirectory = dataDirectory / "cache";
     options.logFile = (std::filesystem::path("logs/plugins") / component / (std::string(name) + ".log")).string();
 }
 

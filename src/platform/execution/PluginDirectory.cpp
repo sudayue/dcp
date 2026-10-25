@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "contracts/PluginMemory.h"
+#include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 
 namespace dcp {
@@ -64,8 +65,47 @@ node_execution::TimePoint PluginDirectory::Now() const
     return m_options.clockNow();
 }
 
-RegisterResult PluginDirectory::RegisterPlugin(PluginInstanceAdvertisement command)
+node_execution::BeginRegistrationResult PluginDirectory::BeginRegistration(
+    node_execution::PluginRegistrationAttempt attempt
+)
 {
+    auto sessionId = GenerateUuidV4();
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto now = Now();
+    m_catalog.ExpirePending(now);
+    ReleasePendingMemory();
+    if (!m_catalog.PendingSession(attempt, now).empty()) {
+        return m_catalog.BeginRegistration(std::move(attempt), std::move(sessionId), now);
+    }
+    decltype(m_pendingRegistrationMemory) prepared;
+    if (m_options.memoryBudget) {
+        // 覆盖两份握手身份、会话字符串和两张有界容器的节点；不依赖完整广告大小。
+        const auto bytes = 2 * (attempt.instanceId.size() + attempt.rpcEndpoint.size() + attempt.attemptId.size() +
+                                sessionId.size() + sizeof(node_execution::PluginRegistrationAttempt) + 1024);
+        auto acquired = m_options.memoryBudget->TryAcquire(bytes);
+        if (!acquired) {
+            return {false, "插件登记握手的进程内存预算不足", {}};
+        }
+        prepared.emplace(sessionId, std::move(*acquired));
+    }
+    auto result = m_catalog.BeginRegistration(std::move(attempt), std::move(sessionId), now);
+    ReleasePendingMemory();
+    if (result.success && !prepared.empty()) {
+        m_pendingRegistrationMemory.insert(prepared.extract(prepared.begin()));
+    }
+    return result;
+}
+
+RegisterResult PluginDirectory::RegisterPlugin(std::string_view sessionId, PluginInstanceAdvertisement command)
+{
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        const auto now = Now();
+        if (m_catalog.ContainsRegistration({command.rpcEndpoint, command.instanceId, std::string(sessionId)}, now)) {
+            // 响应丢失后的精确提交重试复用当前登记预算，不要求第二份完整广告的预算。
+            return m_catalog.RegisterPlugin(sessionId, std::move(command), now);
+        }
+    }
     const auto release = command.advertisement.contract.release;
     std::shared_ptr<memory::MemoryLease> held;
     std::size_t residentBytes = 0;
@@ -89,7 +129,8 @@ RegisterResult PluginDirectory::RegisterPlugin(PluginInstanceAdvertisement comma
     RegisterResult result;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        result = m_catalog.RegisterPlugin(std::move(command), Now());
+        result = m_catalog.RegisterPlugin(sessionId, std::move(command), Now());
+        ReleasePendingMemory();
         if (result.IsChanged() && held) {
             const auto old = m_registrationMemory.find(result.instance.rpcEndpoint);
             if (old != m_registrationMemory.end()) {
@@ -113,18 +154,46 @@ std::vector<node_execution::PluginRemoved> PluginDirectory::Expire()
     return Expire(Now());
 }
 
-bool PluginDirectory::Touch(const node_execution::RuntimeToken& expected)
+bool PluginDirectory::Touch(const node_execution::PluginRegistrationToken& expected)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_catalog.Touch(expected, Now());
 }
 
 std::optional<node_execution::PluginRemoved> PluginDirectory::Remove(
-    const node_execution::RuntimeToken& expected, node_execution::PluginRemovalReason reason
+    const node_execution::PluginRegistrationToken& expected, node_execution::PluginRemovalReason reason
 )
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_catalog.Remove(expected, reason);
+    auto removed = m_catalog.Remove(expected, reason);
+    if (removed) {
+        m_registrationMemory.erase(expected.rpcEndpoint);
+    }
+    return removed;
+}
+
+bool PluginDirectory::CancelRegistration(const node_execution::PluginRegistrationToken& expected)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto cancelled = m_catalog.CancelRegistration(expected);
+    ReleasePendingMemory();
+    return cancelled;
+}
+
+node_execution::RegistrationCloseResult PluginDirectory::CloseRegistration(
+    const node_execution::PluginRegistrationToken& expected
+)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    // 活动登记和待提交握手共用一次同步边界，不能在两次查找之间让 Commit 穿过注销。
+    auto removed = m_catalog.Remove(expected, node_execution::PluginRemovalReason::kUnregistered);
+    if (removed) {
+        m_registrationMemory.erase(expected.rpcEndpoint);
+        return {true, std::move(removed)};
+    }
+    const bool cancelled = m_catalog.CancelRegistration(expected);
+    ReleasePendingMemory();
+    return {cancelled, std::nullopt};
 }
 
 std::optional<PluginReservation> PluginDirectory::Reserve(
@@ -160,7 +229,12 @@ std::optional<node_execution::PluginInstance> PluginDirectory::Find(std::string_
 std::vector<node_execution::PluginRemoved> PluginDirectory::Expire(node_execution::TimePoint now)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_catalog.Expire(now);
+    auto removed = m_catalog.Expire(now);
+    ReleasePendingMemory();
+    for (const auto& entry : removed) {
+        m_registrationMemory.erase(entry.instance.rpcEndpoint);
+    }
+    return removed;
 }
 
 node_execution::PluginProjection PluginDirectory::Capture() const
@@ -199,7 +273,21 @@ std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> PluginDirectory:
 std::vector<node_execution::PluginRemoved> PluginDirectory::Clear(node_execution::PluginRemovalReason reason)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_catalog.Clear(reason);
+    auto removed = m_catalog.Clear(reason);
+    m_registrationMemory.clear();
+    m_pendingRegistrationMemory.clear();
+    return removed;
+}
+
+void PluginDirectory::ReleasePendingMemory()
+{
+    for (auto iterator = m_pendingRegistrationMemory.begin(); iterator != m_pendingRegistrationMemory.end();) {
+        if (!m_catalog.HasPendingRegistration(iterator->first)) {
+            iterator = m_pendingRegistrationMemory.erase(iterator);
+        } else {
+            ++iterator;
+        }
+    }
 }
 
 std::size_t PluginDirectory::Count() const

@@ -15,7 +15,7 @@ platform/acoustic/model 清单仅保存组件名、所需文件的路径字符�
 插件程序和配置位于 plugins/<组件>，运行数据归 data/plugins/<组件>，日志归 logs/plugins/<组件>；Model 包位于 plugins/model/models/。
 预置静态身份由 share/dcp/ 下的 Schema/catalog SQL 初始化，不交付目录 JSON 或 Model 实例模板。
 顶层 manifests 是全局组件安装归属索引，data/db/plugin.db 是共用静态身份库，继续由框架管理。
-同步最终结果完整接收校验后在内存中移交 HTTP，不创建最终结果文件或留存索引；静态身份库位于 data/db，Platform 临时载荷位于 data/cache，插件缓存和输入快照位于 data/plugins/<组件>/<实例名>。
+同步最终结果完整接收校验后在内存中移交 HTTP，不创建最终结果文件或留存索引；静态身份库位于 data/db，Platform 临时载荷位于 data/cache，默认声学缓存和输入快照位于 data/plugins/acoustic，其他实例位于 data/plugins/<组件>/<实例名>。
 stdout/stderr 由看门狗以不超过 64 KiB 的块捕获到 logs/console/*.console.log；单文件 50 MiB，另保留五份归档，慢磁盘通过管道背压限制缓存。DCP 文件日志仍由各进程的 spdlog 写入和轮转，
 插件日志默认 logs/plugins/<组件>/<实例名>.log。logging.console 默认关闭，避免在两种日志中重复输出。
 库集中在 lib 并保持相对 RPATH；实体库权限为 0755，保留真实版本文件与运行必需的 SONAME 相对软链接，
@@ -211,7 +211,8 @@ Platform/声学 YAML 保存部署地址、实例名、声学 max_running、角�
 插件仅配置 endpoint 和 platform_endpoint：前者同时用于 RPC 监听与登记服务地址，后者指向本机 execution/combined。
 PluginProcessOptions 只维护唯一 endpoint，不再分离 listen/advertise；拒绝通配地址和动态端口，未增加同机接入校验。
 固定路径不开放 YAML/CLI 覆盖：Platform 使用 data/cache、data/platform_runtime_v14.db 和 logs/platform.log；
-插件静态身份库为 data/db/plugin.db，缓存及日志由 ConfigurePluginPaths 按组件和实例名派生，声学快照位于同实例数据目录。
+插件静态身份库为 data/db/plugin.db。ConfigurePluginPaths 将默认声学数据根收敛为 data/plugins/acoustic，
+cache/ 与 input_snapshots/ 直接位于其下；自定义声学和 Model 数据保持实例隔离，日志按组件和实例名派生。
 所有正式进程以安装根为工作目录。旧 YAML 路径字段明确拒绝，Model 对应 CLI 参数移除，算法包选择 model_dir 保留。
 Model 使用实例 YAML 作为唯一部署来源，包元数据和安装意图分别维护。Platform 和通用宿主的心跳、通信/执行/停止期限、
 扫描周期、RPC 线程和业务数量/长度上限继续由代码策略维护；H/M 必须显式提供，Model 在实例 YAML 中另声明 W。
@@ -299,16 +300,23 @@ HTTP 发送继续使用接收时的原预算，不重新申请整份发送额度
 
 ## 3. 执行节点与实时插件目录
 
-PluginDirectory 是实例、租约和可选执行目标的权威。注册先解码并校验完整描述、实例 UUID、端点与能力，
-再直接提交目录并在锁外通知快照变化；插件不接受反向 Probe。同 UUID 的重复登记要求冻结描述、
-实例名、端点和能力一致，成功时续租；声明冲突明确拒绝。节点 WorkerProbe 保留在内部节点协议。
+PluginDirectory 是实例、租约和可选执行目标的权威。插件登记采用 Begin → Commit：
+Begin 只创建固定 10 秒有效、受当前并发和共享内存预算限制的待提交会话，返回目录生成的 sessionId，
+不发布路由；仅在待提交会话仍有效时，同 attempt 重试复用原票据且不延长期限。
+过期记录删除后，同一 attempt 可重新 Begin 获得新票据，原票据仍然无效；不永久保存 attempt 幂等历史。
+Commit 携带票据及完整实例声明，解码校验描述、
+UUID、端点和能力后提交目录，并在锁外通知快照变化。未知、过期或旧目录代次票据拒绝，不能重新创建登记。
+已有有效会话不能被新登记抢占；同端点成功激活时作废其余待提交会话。同票据、同声明重复提交幂等，
+不续租、不重置未归还信用，声明冲突明确拒绝。插件不接受反向 Probe；节点 WorkerProbe 保留在内部节点协议。
+心跳与 Close 精确匹配 endpoint、instanceId、sessionId，只有心跳延长有效租约。正常停止主动 Close；
+异常退出后同端点新进程可能等待旧租约失效，默认从最后一次心跳起 15 秒。watchdog 不参与登记授权。
 每次进程启动生成新的 UUID。UUID v4 在首次使用时从 Linux getrandom 充分取得进程根种子，
 接口不可用时回退到 /dev/urandom；根种子成功建立后，线程生成器从完整种子及进程/线程序号派生状态，
 运行期不再逐次读取系统熵源。输出保持规范小写 v4 文本，身份仅用于唯一标识和代际隔离，不作为安全凭证。
 首次初始化时两种熵源均不可用才明确失败并回滚启动，不用低熵数据伪造种子。
 生成器支持根种子初始化完成后的 fork，子进程重新派生线程状态，避免续用父进程的引擎序列。
 工作流仍把身份构造纳入单个子调用的失败处理，资源或派发异常沿用批次取消、等待恢复和真实执行事实汇总。
-旧心跳、旧调用失败及延迟完成都不能移除同端点的新实例。
+旧心跳、旧 Close、旧调用失败及延迟完成均按准确会话处理，不能移除同端点后来建立的登记。
 
 执行节点上报完整描述和每个独立容量配置；完全相同配置可去重，不能混合两个实例的输入/输出极值。
 控制节点按根接纳时冻结的 PluginId、version、operation 和编码选择执行节点并保留调度槽。
@@ -335,16 +343,19 @@ NodeSession 的 Start/Stop 串行化，初始注册未完成时 Stop 可阻止�
 同 UUID 失租后的心跳/报告拒绝；重登记先撤下旧广告，随后完整报告重新检查在线冲突。
 目录保留原容量槽和在途计数，恢复及清扫不能让旧执行获得新信用。
 NodeLease 是不透明、不可复制的释放令牌，NodeReservation 统一拥有 RAII 释放责任；Release 消费令牌，重复消费不扣减。
-执行插件每端点保留最后接纳的冻结身份，Remove/Expire/Clear 只撤销可见性；新 UUID 接管后旧 UUID 在本目录代次隔离。
-当前端点身份与被替换 UUID 各最多 4096 条，满时明确拒绝并保持原路由/信用；不以 TTL、Clear 或任意驱逐重新接纳旧身份。
-仅停止通信、真实排空后销毁目录并创建新节点代次才能重建预算。
+插件有效登记注销、失租或 Clear 后，从目录移除完整广告与路由，后续成功运维快照提交删除对应行。
+不保留完整离线广告或永久被替换 UUID 集合，不再按历史重启次数消耗端点/UUID 身份额度；
+当前有效登记和待提交会话仍受并发容量与共享内存预算约束。仍存活进程允许重新 Begin/Commit；
+本合同隔离旧会话，不永久禁止历史 UUID 建立新会话。尚未真实结束的调用只继续持有准确身份、必要信用和预算，
+同 UUID 重登记沿用未归还信用，最后调用尾部释放后回收。目录销毁前仍须停止通信并排空全部借用。
 
 PlatformOptions 统一维护代码中的执行准入及广告容量，NodeSessionPolicy 仅承载内部心跳策略，NodeControlClientOptions 独立承载通信期限。
 这些策略不从 YAML 读取；runtime 构造继续验证内部装配及测试注入的数值，不静默修正。PluginCatalog 只有 Reserve 选择算法，PluginDirectory 将预留封装为 move-only
 PluginReservation；NodeExecutionService 在上游捕获和发起尾部退出后释放预留，再归还节点准入额度。
 预留借用目录，因此应用必须先排空 NodeExecutionService 再销毁目录；旧实例迟到释放不会修改新实例。
-登记结果与实例移除事件只返回 endpoint + instanceId，不再复制完整广告；目录配置预算时由冻结广告独立持有预留。
-完整在线广告快照按同一时刻的在线实例估算并预留，容器只按在线数量分配，冻结的离线广告不重复计入快照。
+登记结果与实例移除事件只返回准确会话令牌，不复制完整广告；目录配置预算时由有效广告独立持有预留。
+完整广告快照按同一时刻的有效实例估算并预留，容器只按有效数量分配；撤销释放目录对广告的持有，
+既有不可变快照按其真实读取尾部释放正文和预算，不为永久历史身份保留完整广告。
 准确插件的活动上限由目录一次加锁校验并读取，不经完整广告副本传递。
 
 ### 插件统一执行入口及所有权
@@ -784,7 +795,8 @@ infra 维护 config/log/identity/net/file/crypto/storage/payload；infra/json �
 拥有公共执行 codec 和唯一任务通信账本。contracts/protocol 独立生成公共线上合同，纯 C++ 合同目标不传播 protobuf。
 公共协议按功能集中维护，共六个文件：独立 execution_types、登记 messages/service，以及合并的
 task_execution、task_lifecycle、workflow。文件及生成目标不带版本后缀，package/service 采用固定命名空间。
-RegisterPlugin 的握手请求携带版本和实例广告，广告与节点报告复用编解码；旧登记线格式不兼容，所有组件同批升级。
+BeginPluginRegistration 的握手请求携带版本与有限申请信息，RegisterPlugin 携带版本、sessionId 和实例广告完成提交。
+广告与节点报告复用编解码；v16 会话登记线格式不兼容旧组件，Platform 与插件同批重编升级。
 投递和执行状态查询显式表达非法输入及接收实例失配，正常缺失独立表达；任何查询错误不证明真实退出。
 子调用和取消共用公共关联 ID 格式规则，非法取消不占用任务树的取消记录。
 平台内部 node_control/node_execution/task_control 同步接入版本，分别归 node/execution/task。
@@ -836,7 +848,8 @@ JobRegistry 预留结果接收责任并在实际分配前取得内存预算，Jo
 
 登记与报告共用完整 PluginInstanceAdvertisement，不再维护同形 RegisterPluginCommand。Codec 检查线格式与身份，
 Catalog/NodeDirectory 接纳时各自校验一次完整领域值，再维护动态目录关系。登记先验证原声明后钳制实际能力。
-宿主以 PreparePluginRegistration 一次验证/编码固定实例，RegistrationSession 只复用登记和续租端口。
+宿主以 PreparePluginRegistration 一次验证/编码固定实例，RegistrationSession 拥有当前 attempt/sessionId，
+通过 Begin、提交、续租和 Close 端口维护完整接入生命周期。失租后重新握手，不重放业务计算。
 
 
 ### 2026-10-17 后续 N1：作者调用约束归位
@@ -863,7 +876,7 @@ TaskAssignment 与 ChildTaskHeader 不携带输入长度或结果预算，已删
 
 RPC 版本由 `cmake/DcpRpcVersion.cmake` 唯一定义，仅生成 `dcp/ProtocolVersion.h` 中的版本常量，
 构建元数据共用该值。九份正式合同是普通 `.proto`，线上 package/service 及对应 C++ 命名空间固定，
-不再展开 Proto 模板或生成命名空间别名。`RegisterPlugin`、`RegisterWorker` 和 `WorkerProbe` 请求/响应
+不再展开 Proto 模板或生成命名空间别名。`BeginPluginRegistration`、`RegisterPlugin`、`RegisterWorker` 和 `WorkerProbe` 请求/响应
 严格校验 `protocol_version`；缺失或不一致在广告解析、探测或目录修改前拒绝，发起方也不接纳错误版本响应。
 心跳、广告及任务不重复携带版本；后续通信继续按准确会话/实例与绑定校验。不注册旧版服务或提供混用适配。
 `dcp::protocol` 负责 codec 和版本常量，业务值及插件作者接口不依赖生成协议。
@@ -921,8 +934,8 @@ HostGeneration 在创建运行资源前接纳完整实体合同并建立有效�
 不将展示值用于路由、路径或命令。静态身份库采用 Schema 12，Resolver 只读接纳当前格式。
 项目尚未上线，不维护历史静态库迁移；开发环境使用当前 Schema/catalog SQL 重新建库并按需登记自定义身份。
 运行投影为独立的 v14，新运维读取工具只读兼容 v10/v11/v12/v13/v14；instanceName 的部署定位规则保持。
-元数据阈值在 contracts 按字段含义集中；4096 分别限制节点报告实例、执行目录端点历史和已替换 UUID 历史，
-它们属于独立集合，不代表同一个在线实例容量，也不宣称当前数值已完成性能调优。
+元数据阈值在 contracts 按字段含义集中；节点报告的 4096 实例上限与执行目录当前有效登记、待提交会话的
+并发上限分别维护，不限制历史重启总次数，也不宣称当前数值已完成性能调优。
 
 ### 业务事实归属整改后的配置与运维边界
 
@@ -944,6 +957,8 @@ HTTP 启动额度由尾部共享的 Ingress 持有，不在每次接纳时复制
 固定运行目录升级：全量安装器先停止旧看门狗并确认受管进程退出，在生命周期锁内依次迁移
 `db/ -> data/db/`、`result/ -> data/results/`、`plugins/<组件>/data/ -> data/plugins/<组件>/`、
 `plugins/<组件>/logs/ -> logs/plugins/<组件>/`、`log/ -> logs/console/`。SQLite 主库及 sidecar 随整个目录一起移动。
+默认声学旧数据目录 data/plugins/acoustic/acoustic/ 下的 cache/、input_snapshots/ 进一步移到上级；
+冲突与链接在迁移前拒绝，空旧目录移除、未知内容保留，失败恢复原布局。
 若新旧目录同时存在、目录为链接或迁移失败，不覆盖或合并内容；文件安装失败时逆序恢复已移动目录。
 既有 YAML 原文保留，旧固定路径、solver_threads 等已移除字段不再读取；地址采用 endpoint；
 Model 实例使用 YAML，不恢复旧任务。不通过手工仅替换二进制的方式跳过目录升级。

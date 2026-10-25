@@ -67,6 +67,22 @@ TEST_F(PluginProcessOptionsTest, FixedPathsIgnoreOldYamlFields)
     EXPECT_EQ(options.maxPayloadCacheSize, 1024U * 1024 * 1024);
 }
 
+TEST_F(PluginProcessOptionsTest, DefaultAcousticUsesOneDataDirectoryLevel)
+{
+    auto options = Read();
+    options.instanceName = "acoustic";
+    ConfigurePluginPaths(options, "acoustic");
+    EXPECT_EQ(options.payloadDirectory, "data/plugins/acoustic/cache");
+    EXPECT_EQ(options.payloadDirectory.parent_path() / "input_snapshots", "data/plugins/acoustic/input_snapshots");
+    EXPECT_EQ(options.logFile, "logs/plugins/acoustic/acoustic.log");
+    EXPECT_EQ(options.instanceName, "acoustic");
+
+    options.instanceName.clear();
+    ConfigurePluginPaths(options, "acoustic");
+    EXPECT_EQ(options.payloadDirectory, "data/plugins/acoustic/cache");
+    EXPECT_TRUE(options.instanceName.empty());
+}
+
 TEST_F(PluginProcessOptionsTest, ComponentAndInstanceDetermineIsolatedPaths)
 {
     auto first = Read();

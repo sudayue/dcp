@@ -1,7 +1,4 @@
-/** @file PluginCatalogTest.cpp
- * @brief 纯核心对精确发布、实例租约和异构容量的行为验证。
- */
-#include <algorithm>
+/** @brief 登记握手、租约、路由与执行信用回收的纯值测试。 */
 #include <chrono>
 #include <string>
 #include <utility>
@@ -13,595 +10,405 @@
 
 namespace dcp {
 namespace {
-PluginInstanceAdvertisement Command(const std::string& instanceId, const std::string& endpoint)
+using node_execution::PluginRegistrationToken;
+using node_execution::TimePoint;
+
+PluginInstanceAdvertisement Command(const std::string& id = "first", const std::string& endpoint = "127.0.0.1:1")
 {
     PluginInstanceAdvertisement command;
-    command.instanceId = instanceId;
+    command.instanceId = id;
     command.rpcEndpoint = endpoint;
-    command.instanceName = "节点测试";
+    command.instanceName = "测试实例";
     auto& descriptor = command.advertisement;
     descriptor.publishedLimits = test::kTestPublishedLimits;
-    descriptor.contract.release.pluginId = "test.echo";
+    descriptor.contract.release = {"test.echo", "1.0"};
     descriptor.displayName = "测试能力";
-    descriptor.contract.release.version = "1.0";
     descriptor.contract.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     descriptor.publishedLimits.maxInputBytes = 1024;
     descriptor.publishedLimits.maxResultBytes = 4096;
+    command.advertisement = test::EnableAllOperations(std::move(descriptor));
     return command;
 }
-
 PluginSelection Selection(const PluginInstanceAdvertisement& command)
 {
-    const auto& descriptor = command.advertisement;
-    return {{descriptor.contract.release.pluginId, descriptor.contract.release.version}, "echo.copy"};
+    return {command.advertisement.contract.release, "echo.copy"};
+}
+RegisterResult Register(PluginCatalog& catalog, PluginInstanceAdvertisement command, TimePoint now)
+{
+    static std::size_t next = 0;
+    const auto id = std::to_string(++next);
+    const auto opened = catalog.BeginRegistration({command.instanceId, command.rpcEndpoint, "attempt-" + id}, id, now);
+    if (!opened.success) {
+        return {RegisterStatus::kConflict, opened.message, {}};
+    }
+    return catalog.RegisterPlugin(opened.sessionId, std::move(command), now);
 }
 
-TEST(PluginReleaseCatalog, DifferentInstanceCapacityAndDisplayNamesDoNotConflictWithRelease)
+TEST(PluginRegistrationSession, BeginRetriesAreBoundToAttemptAndDoNotExtendDeadline)
 {
     PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    auto first = Command("first", "127.0.0.1:1");
-    auto second = Command("second", "127.0.0.1:2");
-    second.advertisement.publishedLimits.maxActiveExecutions = 2;
-    second.advertisement.publishedLimits.maxInputBytes = 16;
-    second.advertisement.displayName = "可变展示名";
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
-    EXPECT_EQ(catalog.Count(now), 2U);
-    const auto selected = catalog.Reserve(Selection(first), 1024, now);
-    ASSERT_TRUE(selected);
-    if (selected) {
-        EXPECT_EQ(selected->instanceId, "first");
-    }
+    const TimePoint now{};
+    const node_execution::PluginRegistrationAttempt attempt{"first", "127.0.0.1:1", "attempt"};
+    ASSERT_TRUE(catalog.BeginRegistration(attempt, "session", now).success);
+    const auto retry = catalog.BeginRegistration(attempt, "unused", now + std::chrono::seconds(9));
+    ASSERT_TRUE(retry.success);
+    EXPECT_EQ(retry.sessionId, "session");
+    EXPECT_FALSE(catalog.BeginRegistration({"other", attempt.rpcEndpoint, attempt.attemptId}, "other", now).success);
+    EXPECT_FALSE(catalog.BeginRegistration({attempt.instanceId, "127.0.0.1:2", attempt.attemptId}, "other", now).success
+    );
+    EXPECT_FALSE(catalog.RegisterPlugin("session", Command(), now + std::chrono::seconds(10)).IsSuccess());
+    const auto fresh = catalog.BeginRegistration(attempt, "new-session", now + std::chrono::seconds(10));
+    ASSERT_TRUE(fresh.success);
+    EXPECT_EQ(fresh.sessionId, "new-session");
 }
 
-TEST(PluginReleaseCatalog, EquivalentVersionTextConflictPreservesOriginalCapacity)
+TEST(PluginRegistrationSession, UnknownExpiredOrMismatchedTicketsCannotCreateRoutes)
 {
     PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    const auto first = Command("first", "127.0.0.1:1");
-    auto second = Command("second", "127.0.0.1:2");
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    for (const auto* version : {"1.0.0", "v1.0", "1.0+build"}) {
-        second.advertisement.contract.release.version = version;
-        EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(second), now).status, RegisterStatus::kConflict);
-        EXPECT_EQ(catalog.Count(now), 1U);
-    }
-    const auto reserved = catalog.Reserve(Selection(first), 1, now);
-    ASSERT_TRUE(reserved);
-    if (reserved) {
-        catalog.Release(*reserved);
-    }
-    second.advertisement.contract.release.version = first.advertisement.contract.release.version;
-    EXPECT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
-    EXPECT_EQ(catalog.Count(now), 2U);
+    const TimePoint now{};
+    EXPECT_FALSE(catalog.RegisterPlugin("unknown", Command(), now).IsSuccess());
+    ASSERT_TRUE(catalog.BeginRegistration({"first", "127.0.0.1:1", "attempt"}, "session", now).success);
+    EXPECT_FALSE(catalog.RegisterPlugin("session", Command("other"), now).IsSuccess());
+    EXPECT_FALSE(catalog.RegisterPlugin("session", Command("first", "127.0.0.1:2"), now).IsSuccess());
+    EXPECT_EQ(catalog.Count(now), 0U);
+    EXPECT_TRUE(catalog.CancelRegistration({"127.0.0.1:1", "first", "session"}));
+    EXPECT_FALSE(catalog.RegisterPlugin("session", Command(), now).IsSuccess());
 }
 
-TEST(PluginReleaseCatalog, ExactVersionOperationAndInputCapacityParticipateInSelection)
+TEST(PluginRegistrationSession, ConcurrentAttemptsFirstCommitInvalidatesOtherTickets)
 {
     PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    const auto command = Command("first", "127.0.0.1:1");
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsSuccess());
+    const TimePoint now{};
+    ASSERT_TRUE(catalog.BeginRegistration({"first", "127.0.0.1:1", "a"}, "a", now).success);
+    ASSERT_TRUE(catalog.BeginRegistration({"second", "127.0.0.1:1", "b"}, "b", now).success);
+    ASSERT_TRUE(catalog.RegisterPlugin("b", Command("second"), now).IsChanged());
+    EXPECT_FALSE(catalog.RegisterPlugin("a", Command(), now).IsSuccess());
+    EXPECT_FALSE(catalog.BeginRegistration({"third", "127.0.0.1:1", "c"}, "c", now).success);
+    EXPECT_EQ(catalog.Count(now), 1U);
+    ASSERT_TRUE(catalog.Remove({"127.0.0.1:1", "second", "b"}, node_execution::PluginRemovalReason::kUnregistered));
+    EXPECT_FALSE(catalog.RegisterPlugin("a", Command(), now).IsSuccess());
+    EXPECT_FALSE(catalog.RegisterPlugin("b", Command("second"), now).IsSuccess());
+    EXPECT_EQ(catalog.Count(now), 0U);
+}
+
+TEST(PluginRegistrationSession, DuplicateCommitIsExactAndDoesNotRenewHeartbeat)
+{
+    PluginCatalog catalog({std::chrono::milliseconds(20), 8});
+    const TimePoint now{};
+    auto command = Command();
+    const auto registered = Register(catalog, command, now);
+    ASSERT_TRUE(registered.IsChanged());
+    const auto retry =
+        catalog.RegisterPlugin(registered.instance.sessionId, command, now + std::chrono::milliseconds(9));
+    EXPECT_EQ(retry.status, RegisterStatus::kIdempotent);
+    const auto current = catalog.Find(command.instanceId, now);
+    ASSERT_TRUE(current);
+    EXPECT_EQ(current->heartbeatDeadline, now + std::chrono::milliseconds(20));
+    ++command.processStartTicks;
+    EXPECT_FALSE(catalog.RegisterPlugin(registered.instance.sessionId, command, now).IsSuccess());
+    command = Command();
+    --command.advertisement.enabledOperations.front().maxInputBytes;
+    // 两个声明都超过节点输入上限，仍必须识别原始声明不同。
+    EXPECT_FALSE(catalog.RegisterPlugin(registered.instance.sessionId, command, now).IsSuccess());
+    EXPECT_FALSE(catalog.RegisterPlugin(registered.instance.sessionId, Command(), now + std::chrono::milliseconds(20))
+                     .IsSuccess());
+}
+
+TEST(PluginRegistrationSession, OnlyMatchingLiveSessionCanRenewOrRemove)
+{
+    PluginCatalog catalog({std::chrono::milliseconds(20)});
+    const TimePoint now{};
+    const auto first = Register(catalog, Command(), now);
+    ASSERT_TRUE(first.IsChanged());
+    EXPECT_FALSE(catalog.Touch({first.instance.rpcEndpoint, first.instance.instanceId, "wrong"}, now));
+    EXPECT_FALSE(catalog.Remove(
+        {first.instance.rpcEndpoint, "wrong", first.instance.sessionId},
+        node_execution::PluginRemovalReason::kUnregistered
+    ));
+    EXPECT_TRUE(catalog.Touch(first.instance, now + std::chrono::milliseconds(10)));
+    EXPECT_TRUE(
+        catalog.Contains({first.instance.rpcEndpoint, first.instance.instanceId}, now + std::chrono::milliseconds(20))
+    );
+    EXPECT_FALSE(catalog.Touch(first.instance, now + std::chrono::milliseconds(30)));
+    ASSERT_EQ(catalog.Expire(now + std::chrono::milliseconds(30)).size(), 1U);
+    const auto next = Register(catalog, Command(), now + std::chrono::milliseconds(30));
+    ASSERT_TRUE(next.IsChanged());
+    EXPECT_FALSE(catalog.Touch(first.instance, now + std::chrono::milliseconds(30)));
+    EXPECT_FALSE(catalog.Remove(first.instance, node_execution::PluginRemovalReason::kCalculateTransportFailed));
+    EXPECT_TRUE(
+        catalog.Contains({next.instance.rpcEndpoint, next.instance.instanceId}, now + std::chrono::milliseconds(30))
+    );
+}
+
+TEST(PluginRegistrationSession, UnsweptExpiredCommitReportsOldSessionOnce)
+{
+    PluginCatalog catalog({std::chrono::milliseconds(10)});
+    const TimePoint now{};
+    const auto first = Register(catalog, Command(), now);
+    ASSERT_TRUE(first.IsChanged());
+    const auto next = Register(catalog, Command("second"), now + std::chrono::milliseconds(10));
+    ASSERT_TRUE(next.IsChanged());
+    ASSERT_TRUE(next.replaced);
+    EXPECT_EQ(next.replaced->instance.sessionId, first.instance.sessionId);
+    EXPECT_TRUE(catalog.Expire(now + std::chrono::milliseconds(10)).empty());
+    EXPECT_FALSE(
+        catalog.RegisterPlugin(first.instance.sessionId, Command(), now + std::chrono::milliseconds(10)).IsSuccess()
+    );
+}
+
+TEST(PluginRegistrationSession, SameProcessNewSessionInheritsAllOutstandingCredit)
+{
+    PluginCatalog catalog;
+    const TimePoint now{};
+    auto command = Command();
+    command.advertisement = test::ConfigureSingleOperation(command.advertisement, "echo.copy", 1024, 4096);
+    const auto first = Register(catalog, command, now);
+    ASSERT_TRUE(first.IsChanged());
+    const auto held = catalog.Reserve(Selection(command), 1, now);
+    ASSERT_TRUE(held);
+    ASSERT_TRUE(catalog.Remove(first.instance, node_execution::PluginRemovalReason::kUnregistered));
+    const auto next = Register(catalog, command, now);
+    ASSERT_TRUE(next.IsChanged());
+    EXPECT_FALSE(catalog.Reserve(Selection(command), 1, now));
+    EXPECT_FALSE(catalog.Remove(first.instance, node_execution::PluginRemovalReason::kCalculateTransportFailed));
+    catalog.Release(*held);
+    EXPECT_TRUE(catalog.Reserve(Selection(command), 1, now));
+}
+
+TEST(PluginRegistrationSession, OldProcessReleaseDoesNotReturnNewProcessCredit)
+{
+    PluginCatalog catalog;
+    const TimePoint now{};
+    auto command = Command();
+    command.advertisement = test::ConfigureSingleOperation(command.advertisement, "echo.copy", 1024, 4096);
+    const auto first = Register(catalog, command, now);
+    ASSERT_TRUE(first.IsChanged());
+    const auto held = catalog.Reserve(Selection(command), 1, now);
+    ASSERT_TRUE(held);
+    ASSERT_TRUE(catalog.Remove(first.instance, node_execution::PluginRemovalReason::kUnregistered));
+    command.instanceId = "new";
+    ASSERT_TRUE(Register(catalog, command, now).IsChanged());
+    const auto current = catalog.Reserve(Selection(command), 1, now);
+    ASSERT_TRUE(current);
+    catalog.Release(*held);
+    EXPECT_FALSE(catalog.Reserve(Selection(command), 1, now));
+    catalog.Release(*current);
+    EXPECT_TRUE(catalog.Reserve(Selection(command), 1, now));
+}
+
+TEST(PluginRegistrationSession, PendingLimitAndExpiryReturnAdmissionCapacity)
+{
+    PluginCatalog catalog;
+    const TimePoint now{};
+    for (std::size_t index = 0; index < PluginCatalog::kMaxPendingRegistrations; ++index) {
+        const auto id = std::to_string(index);
+        ASSERT_TRUE(catalog.BeginRegistration({id, "endpoint-" + id, id}, id, now).success);
+    }
+    EXPECT_FALSE(catalog.BeginRegistration({"overflow", "overflow", "overflow"}, "overflow", now).success);
+    catalog.Expire(now + std::chrono::seconds(10));
+    EXPECT_TRUE(catalog
+                    .BeginRegistration({"overflow", "overflow", "overflow"}, "overflow", now + std::chrono::seconds(10))
+                    .success);
+}
+
+TEST(PluginRegistrationSession, ActiveCapacityReturnsAfterExpiryInsteadOfKeepingEndpointHistory)
+{
+    PluginCatalog catalog({std::chrono::milliseconds(10)});
+    const TimePoint now{};
+    for (std::size_t index = 0; index < PluginCatalog::kMaxEndpointIdentities; ++index) {
+        const auto id = std::to_string(index);
+        ASSERT_TRUE(Register(catalog, Command(id, "endpoint-" + id), now).IsChanged());
+    }
+    EXPECT_FALSE(Register(catalog, Command("overflow", "overflow"), now).IsSuccess());
+    const auto expired = now + std::chrono::milliseconds(10);
+    EXPECT_EQ(catalog.Expire(expired).size(), PluginCatalog::kMaxEndpointIdentities);
+    EXPECT_EQ(catalog.Count(expired), 0U);
+    EXPECT_TRUE(Register(catalog, Command("overflow", "overflow"), expired).IsChanged());
+}
+
+TEST(PluginRegistrationSession, TenThousandRestartsDoNotConsumeHistoricalIdentityCapacity)
+{
+    PluginCatalog catalog;
+    const TimePoint now{};
+    for (std::size_t index = 0; index < 10000; ++index) {
+        const auto id = std::to_string(index);
+        const auto registered = Register(catalog, Command(id, "endpoint-" + id), now);
+        ASSERT_TRUE(registered.IsChanged()) << index;
+        ASSERT_TRUE(catalog.Remove(registered.instance, node_execution::PluginRemovalReason::kUnregistered));
+        ASSERT_EQ(catalog.Count(now), 0U);
+    }
+    // 删除后旧 UUID 允许发起全新握手，但旧票据永远不能恢复登记。
+    EXPECT_TRUE(Register(catalog, Command("0", "endpoint-0"), now).IsChanged());
+}
+
+TEST(PluginRegistrationSession, ClearInvalidatesPendingAndActiveSessions)
+{
+    PluginCatalog catalog;
+    const TimePoint now{};
+    const auto active = Register(catalog, Command(), now);
+    ASSERT_TRUE(active.IsChanged());
+    ASSERT_TRUE(catalog.BeginRegistration({"other", "other", "pending"}, "pending", now).success);
+    ASSERT_EQ(catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping).size(), 1U);
+    EXPECT_FALSE(catalog.RegisterPlugin(active.instance.sessionId, Command(), now).IsSuccess());
+    EXPECT_FALSE(catalog.RegisterPlugin("pending", Command("other", "other"), now).IsSuccess());
+    EXPECT_TRUE(Register(catalog, Command(), now).IsChanged());
+}
+
+TEST(PluginReleaseCatalog, ExactReleaseOperationAndInputLimitsParticipateInSelection)
+{
+    PluginCatalog catalog({std::chrono::seconds(15), 16});
+    const TimePoint now{};
+    const auto command = Command();
+    ASSERT_TRUE(Register(catalog, command, now).IsChanged());
+    const auto target = catalog.Reserve(Selection(command), 16, now);
+    ASSERT_TRUE(target);
+    EXPECT_EQ(target->operation.maxInputBytes, 16U);
+    EXPECT_FALSE(catalog.Reserve(Selection(command), 17, now));
     auto selection = Selection(command);
-    const auto accepted = catalog.Reserve(selection, 1024, now);
-    ASSERT_TRUE(accepted);
-    if (accepted) {
-        catalog.Release(*accepted);
-    }
-    EXPECT_FALSE(catalog.Reserve(selection, 1025, now));
-    const auto fixed = catalog.Reserve(selection, 1024, now);
-    if (!fixed) {
-        FAIL() << "未取得预期的实例或容量预留";
-        return;
-    }
-    EXPECT_EQ(fixed->operation.maxResultBytes, 4096U);
-    catalog.Release(*fixed);
-    selection.release.version = "2.0";
-    EXPECT_FALSE(catalog.Reserve(selection, 1, now));
-    selection = Selection(command);
     selection.release.version += "+other";
     EXPECT_FALSE(catalog.Reserve(selection, 1, now));
     selection = Selection(command);
-    selection.operation = "echo.other";
+    selection.operation = "missing";
     EXPECT_FALSE(catalog.Reserve(selection, 1, now));
+    const auto projection = catalog.Capture(now);
+    ASSERT_EQ(projection.plugins.size(), 1U);
+    EXPECT_EQ(projection.plugins.front().advertisement.enabledOperations.front().maxInputBytes, 16U);
+}
+
+TEST(PluginReleaseCatalog, ConflictingReleaseRejectedWithoutChangingCurrentRoute)
+{
+    PluginCatalog catalog;
+    const TimePoint now{};
+    const auto first = Command();
+    ASSERT_TRUE(Register(catalog, first, now).IsChanged());
+    for (const auto* version : {"1.0.0", "v1.0", "1.0+build"}) {
+        auto command = Command("second", "127.0.0.1:2");
+        command.advertisement.contract.release.version = version;
+        EXPECT_FALSE(Register(catalog, command, now).IsSuccess());
+        EXPECT_EQ(catalog.Count(now), 1U);
+    }
+    auto second = Command("second", "127.0.0.1:2");
+    second.advertisement.contract.release.version = "2.0";
+    EXPECT_TRUE(Register(catalog, second, now).IsChanged());
+}
+
+TEST(PluginReleaseCatalog, HeterogeneousCapacityAndPinnedSelectionRemainIsolated)
+{
+    PluginCatalog catalog;
+    const TimePoint now{};
+    auto first = Command();
+    first.advertisement = test::ConfigureSingleOperation(first.advertisement, "echo.copy", 1024, 4096, 1);
+    auto second = Command("second", "127.0.0.1:2");
+    second.advertisement = test::ConfigureSingleOperation(second.advertisement, "echo.copy", 1024, 4096, 3);
+    const auto original = Register(catalog, first, now);
+    ASSERT_TRUE(original.IsChanged());
+    ASSERT_TRUE(Register(catalog, second, now).IsChanged());
+    const auto held = catalog.Reserve(Selection(first), 1, now, first.instanceId);
+    ASSERT_TRUE(held);
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now, first.instanceId));
+    for (int index = 0; index < 3; ++index) {
+        EXPECT_TRUE(catalog.Reserve(Selection(first), 1, now, second.instanceId));
+    }
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now));
+    ASSERT_TRUE(catalog.Remove(original.instance, node_execution::PluginRemovalReason::kUnregistered));
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now, first.instanceId));
+    catalog.Release(*held);
+}
+
+TEST(PluginReleaseCatalog, InvalidDeclarationCannotBeHiddenByInputClamp)
+{
+    PluginCatalog catalog({std::chrono::seconds(15), 8});
+    auto command = Command();
+    command.advertisement.enabledOperations.front().maxInputBytes = 2048;
+    EXPECT_EQ(Register(catalog, command, TimePoint{}).status, RegisterStatus::kInvalid);
+    EXPECT_EQ(catalog.Count(TimePoint{}), 0U);
 }
 
 TEST(PluginReleaseCatalog, EnabledSubsetsRouteWithoutChangingCompleteRelease)
 {
     PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    auto first = Command("first", "127.0.0.1:1");
+    const TimePoint now{};
+    auto first = Command();
     first.advertisement.contract.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
-    first.advertisement = test::ConfigureSingleOperation(first.advertisement, "echo.copy", 16, 32);
+    first.advertisement = test::ConfigureSingleOperation(first.advertisement, "echo.copy", 1024, 4096);
     auto second = first;
     second.instanceId = "second";
     second.rpcEndpoint = "127.0.0.1:2";
-    second.advertisement = test::ConfigureSingleOperation(second.advertisement, "echo.other", 64, 128, 2);
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
-    EXPECT_FALSE(catalog.Reserve(Selection(first), 17, now));
-    auto target = catalog.Reserve(Selection(first), 16, now);
-    ASSERT_TRUE(target);
-    if (!target) {
-        return;
+    second.advertisement = test::ConfigureSingleOperation(second.advertisement, "echo.other", 1024, 4096);
+    ASSERT_TRUE(Register(catalog, first, now).IsChanged());
+    ASSERT_TRUE(Register(catalog, second, now).IsChanged());
+    auto copy = catalog.Reserve(Selection(first), 1, now);
+    ASSERT_TRUE(copy);
+    EXPECT_EQ(copy->instanceId, first.instanceId);
+    const PluginSelection other{first.advertisement.contract.release, "echo.other"};
+    auto alternate = catalog.Reserve(other, 1, now);
+    ASSERT_TRUE(alternate);
+    EXPECT_EQ(alternate->instanceId, second.instanceId);
+    const auto snapshot = catalog.CaptureAdvertisements(now);
+    ASSERT_EQ(snapshot.size(), 2U);
+    for (const auto& instance : snapshot) {
+        EXPECT_EQ(instance.advertisement.contract.operations.size(), 2U);
+        EXPECT_EQ(instance.advertisement.enabledOperations.size(), 1U);
     }
-    EXPECT_EQ(target->instanceId, "first");
-    EXPECT_EQ(target->operation.operation.name, "echo.copy");
-    EXPECT_EQ(target->operation.maxResultBytes, 32U);
-    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now));
-    auto other = Selection(first);
-    other.operation = "echo.other";
-    auto otherTarget = catalog.Reserve(other, 64, now);
-    ASSERT_TRUE(otherTarget);
-    if (!otherTarget) {
-        return;
-    }
-    EXPECT_EQ(otherTarget->instanceId, "second");
-    auto changed = first;
-    changed.advertisement.enabledOperations.front().maxInputBytes = 8;
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
+    catalog.Release(*copy);
+    catalog.Release(*alternate);
 }
 
-TEST(PluginReleaseCatalog, SameSemanticVersionDifferentTextOrContractConflictsButOtherVersionCoexists)
+TEST(PluginReleaseCatalog, OnlyLiveEligibleInstancesParticipateInRoundRobinAndExpiry)
 {
-    PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    const auto first = Command("first", "127.0.0.1:1");
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    auto changed = Command("second", "127.0.0.1:2");
-    changed.advertisement.contract.release.version += "+other";
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
-    changed = Command("second", "127.0.0.1:2");
-    changed.advertisement.contract.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
-    changed = Command("second", "127.0.0.1:2");
-    changed.advertisement.contract.release.version = "2.0";
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).IsSuccess());
-    const auto selected = catalog.Reserve(Selection(changed), 1, now);
-    ASSERT_TRUE(selected);
-    if (selected) {
-        EXPECT_EQ(selected->instanceId, "second");
-    }
-}
-
-TEST(PluginReleaseCatalog, PinnedOldInstanceDoesNotFallBackToAnotherLiveInstance)
-{
-    PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    const auto first = Command("first", "127.0.0.1:1");
+    PluginCatalog catalog({std::chrono::milliseconds(10)});
+    const TimePoint now{};
+    const auto first = Command();
     const auto second = Command("second", "127.0.0.1:2");
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
-    const auto selected = catalog.Reserve(Selection(first), 1, now, first.instanceId);
+    ASSERT_TRUE(Register(catalog, first, now).IsChanged());
+    ASSERT_TRUE(Register(catalog, second, now + std::chrono::milliseconds(5)).IsChanged());
+    const auto selectionTime = now + std::chrono::milliseconds(5);
+    auto selected = catalog.Reserve(Selection(first), 1, selectionTime);
     ASSERT_TRUE(selected);
-    if (!selected) {
-        return;
-    }
     EXPECT_EQ(selected->instanceId, first.instanceId);
     catalog.Release(*selected);
-    ASSERT_TRUE(
-        catalog.Remove({first.rpcEndpoint, first.instanceId}, node_execution::PluginRemovalReason::kRuntimeReplaced)
-    );
-    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now, first.instanceId));
-    EXPECT_TRUE(catalog.Reserve(Selection(first), 1, now, second.instanceId));
-}
-
-TEST(PluginReleaseCatalog, SameProcessReregistrationKeepsOutstandingCapacity)
-{
-    PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    auto command = Command("first", "127.0.0.1:1");
-    const auto policy = test::ConfigureSingleOperation(command.advertisement, "echo.copy", 1024, 4096);
-    command.advertisement = policy;
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsSuccess());
-    const auto held = catalog.Reserve(Selection(command), 1, now);
-    ASSERT_TRUE(held);
-    if (!held) {
-        return;
-    }
-    const auto renewed = catalog.RegisterPlugin(test::EnabledRegistration(command), now + std::chrono::milliseconds(1));
-    EXPECT_EQ(renewed.status, RegisterStatus::kIdempotent);
-    const auto current = catalog.Find(command.instanceId, now + std::chrono::milliseconds(1));
-    if (!current) {
-        FAIL() << "未取得预期的实例或容量预留";
-        return;
-    }
-    EXPECT_EQ(current->activeInvocations, 1U);
-    EXPECT_GT(current->heartbeatDeadline, now + std::chrono::seconds(15));
-    EXPECT_FALSE(catalog.Reserve(Selection(command), 1, now));
-    ASSERT_TRUE(catalog.Remove(
-        {command.rpcEndpoint, command.instanceId}, node_execution::PluginRemovalReason::kHeartbeatTimeout
-    ));
-    auto changed = command;
-    changed.instanceName = "另一个展示名";
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
-    changed = command;
-    auto changedPolicy = policy;
-    changedPolicy.enabledOperations.front().maxInputBytes = 512;
-    changed.advertisement = std::move(changedPolicy);
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsSuccess());
-    EXPECT_FALSE(catalog.Reserve(Selection(command), 1, now));
-    catalog.Release(*held);
-    const auto fresh = catalog.Reserve(Selection(command), 1, now);
-    ASSERT_TRUE(fresh);
-    if (!fresh) {
-        return;
-    }
-    EXPECT_FALSE(catalog.Reserve(Selection(command), 1, now));
-    catalog.Release(*fresh);
-}
-
-TEST(PluginReleaseCatalog, SameEndpointRestartIsProtectedFromOldHeartbeatsAndRemoval)
-{
-    PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    const auto first = Command("first", "127.0.0.1:1");
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    const auto second = Command("second", first.rpcEndpoint);
-    const auto replaced = catalog.RegisterPlugin(test::EnabledRegistration(second), now);
-    ASSERT_TRUE(replaced.IsChanged());
-    ASSERT_TRUE(replaced.replaced);
-    if (replaced.replaced) {
-        EXPECT_EQ(replaced.replaced->instance.instanceId, first.instanceId);
-    }
-    EXPECT_FALSE(catalog.Touch({first.rpcEndpoint, first.instanceId}, now));
-    EXPECT_FALSE(catalog.Remove(
-        {first.rpcEndpoint, first.instanceId}, node_execution::PluginRemovalReason::kCalculateTransportFailed
-    ));
-    EXPECT_TRUE(catalog.Find(second.instanceId, now));
-}
-
-TEST(PluginReleaseCatalog, ExpiredReregistrationRechecksOnlineReleaseConflicts)
-{
-    const auto first = Command("first", "127.0.0.1:1");
-    auto versionConflict = Command("version-conflict", "127.0.0.1:2");
-    versionConflict.advertisement.contract.release.version = "1.0.0";
-    auto buildTextConflict = Command("build-text-conflict", "127.0.0.1:2");
-    buildTextConflict.advertisement.contract.release.version += "+other";
-    auto operationConflict = Command("operation-conflict", "127.0.0.1:2");
-    operationConflict.advertisement.contract.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
-    const node_execution::TimePoint now{};
-    const auto expired = now + std::chrono::milliseconds(20);
-    for (const auto& second : {versionConflict, buildTextConflict, operationConflict}) {
-        SCOPED_TRACE(second.instanceId);
-        PluginCatalog catalog({std::chrono::milliseconds(20)});
-        ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-        ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), expired).IsSuccess());
-        const auto rejected = catalog.RegisterPlugin(test::EnabledRegistration(first), expired);
-        EXPECT_EQ(rejected.status, RegisterStatus::kConflict);
-        EXPECT_FALSE(rejected.replaced);
-        EXPECT_FALSE(catalog.Contains({first.rpcEndpoint, first.instanceId}, expired));
-        EXPECT_EQ(catalog.Count(expired), 1U);
-        const auto selected = catalog.Reserve(Selection(second), 1, expired, second.instanceId);
-        if (!selected) {
-            FAIL() << "拒绝旧登记后新实例不可预留";
-            return;
-        }
-        EXPECT_EQ(selected->instanceId, second.instanceId);
-        catalog.Release(*selected);
-    }
-}
-
-TEST(PluginReleaseCatalog, ExpiredReregistrationCannotReviveAlongsideNewEndpointOwner)
-{
-    PluginCatalog catalog({std::chrono::milliseconds(20)});
-    const node_execution::TimePoint now{};
-    const auto expired = now + std::chrono::milliseconds(20);
-    const auto first = Command("old", "127.0.0.1:1");
-    const auto second = Command("new", first.rpcEndpoint);
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), expired).IsSuccess());
-    const auto rejected = catalog.RegisterPlugin(test::EnabledRegistration(first), expired);
-    EXPECT_EQ(rejected.status, RegisterStatus::kConflict);
-    EXPECT_FALSE(rejected.replaced);
-    EXPECT_FALSE(catalog.Contains({first.rpcEndpoint, first.instanceId}, expired));
-    EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, expired));
-    EXPECT_EQ(catalog.Count(expired), 1U);
-    const auto selected = catalog.Reserve(Selection(second), 1, expired, second.instanceId);
-    if (!selected) {
-        FAIL() << "拒绝旧登记后端点新实例不可预留";
-        return;
-    }
+    selected = catalog.Reserve(Selection(first), 1, selectionTime);
+    ASSERT_TRUE(selected);
     EXPECT_EQ(selected->instanceId, second.instanceId);
+    catalog.Release(*selected);
+    const auto expired = now + std::chrono::milliseconds(10);
+    selected = catalog.Reserve(Selection(first), 1, expired);
+    ASSERT_TRUE(selected);
+    EXPECT_EQ(selected->instanceId, second.instanceId);
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, expired, first.instanceId));
+    EXPECT_EQ(catalog.Expire(expired).size(), 1U);
+    EXPECT_EQ(catalog.Count(expired), 1U);
     catalog.Release(*selected);
 }
 
-TEST(PluginReleaseCatalog, ExpiredReregistrationWithoutConflictKeepsOutstandingCapacity)
-{
-    PluginCatalog catalog({std::chrono::milliseconds(20)});
-    const node_execution::TimePoint now{};
-    const auto expired = now + std::chrono::milliseconds(20);
-    auto command = Command("first", "127.0.0.1:1");
-    command.advertisement = test::ConfigureSingleOperation(command.advertisement, "echo.copy", 1024, 4096);
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsSuccess());
-    const auto held = catalog.Reserve(Selection(command), 1, now);
-    if (!held) {
-        FAIL() << "初始实例预留失败";
-        return;
-    }
-    const auto renewed = catalog.RegisterPlugin(test::EnabledRegistration(command), expired);
-    EXPECT_EQ(renewed.status, RegisterStatus::kRegistered);
-    const auto current = catalog.Find(command.instanceId, expired);
-    if (!current) {
-        FAIL() << "未取得预期的实例或容量预留";
-        return;
-    }
-    EXPECT_EQ(current->activeInvocations, 1U);
-    EXPECT_GT(current->heartbeatDeadline, expired);
-    EXPECT_FALSE(catalog.Reserve(Selection(command), 1, expired));
-    catalog.Release(*held);
-    const auto available = catalog.Reserve(Selection(command), 1, expired);
-    if (!available) {
-        FAIL() << "旧信用释放后实例不可预留";
-        return;
-    }
-    EXPECT_EQ(available->instanceId, command.instanceId);
-    catalog.Release(*available);
-}
-
-TEST(PluginReleaseCatalog, DuplicateInstanceCannotChangeCapacityOrEndpointAndOtherPluginCannotStealEndpoint)
+TEST(PluginReleaseCatalog, RouteBucketsRemainIsolatedAcrossRemovalAndClear)
 {
     PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    auto command = Command("first", "127.0.0.1:1");
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsSuccess());
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(command), now).status, RegisterStatus::kIdempotent);
-    command.advertisement.publishedLimits.maxActiveExecutions = 2;
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(command), now).status, RegisterStatus::kConflict);
-    command = Command("first", "127.0.0.1:2");
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(command), now).status, RegisterStatus::kConflict);
-    command = Command("second", "127.0.0.1:1");
-    command.advertisement.contract.release.pluginId = "test.other";
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(command), now).status, RegisterStatus::kConflict);
-}
-
-TEST(PluginReleaseCatalog, OnlyLiveEligibleInstancesParticipateInDeterministicRoundRobinAndExpiry)
-{
-    PluginCatalog catalog({std::chrono::milliseconds(20)});
-    const node_execution::TimePoint now{};
-    auto first = Command("first", "127.0.0.1:1");
-    const auto second = Command("second", "127.0.0.1:2");
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    const auto selectedFirst = catalog.Reserve(Selection(first), 1, now);
-    const auto selectedSecond = catalog.Reserve(Selection(first), 1, now);
-    ASSERT_TRUE(selectedFirst);
-    ASSERT_TRUE(selectedSecond);
-    if (selectedFirst && selectedSecond) {
-        EXPECT_EQ(selectedFirst->instanceId, "first");
-        EXPECT_EQ(selectedSecond->instanceId, "second");
-    }
-    const auto expired = now + std::chrono::milliseconds(20);
-    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, expired));
-    EXPECT_EQ(catalog.Expire(expired).size(), 2U);
-    EXPECT_TRUE(catalog.Capture(expired).plugins.empty());
-    EXPECT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), expired).IsSuccess());
-    EXPECT_EQ(catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping).size(), 1U);
-    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, expired));
-}
-
-}  // namespace
-TEST(PluginReleaseCatalog, ReservationsFollowHeterogeneousCapacityAndFenceLateRelease)
-{
-    PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    auto first = Command("first", "127.0.0.1:1");
-    auto second = Command("second", "127.0.0.1:2");
-    first.advertisement.publishedLimits.maxActiveExecutions = 1;
-    first.advertisement.publishedLimits.maxQueuedTasks = 0;
-    second.advertisement.publishedLimits.maxActiveExecutions = 3;
-    second.advertisement.publishedLimits.maxQueuedTasks = 0;
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
-    std::vector<node_execution::PluginTarget> targets;
-    for (int index = 0; index < 4; ++index) {
-        auto target = catalog.Reserve(Selection(first), 1, now);
-        ASSERT_TRUE(target);
-        if (target) {
-            targets.push_back(std::move(*target));
-        }
-    }
-    EXPECT_EQ(std::count_if(targets.begin(), targets.end(), [](const auto& t) { return t.instanceId == "first"; }), 1);
+    const TimePoint now{};
+    const auto first = Command();
+    auto other = Command("other", "127.0.0.1:2");
+    other.advertisement.contract.release.pluginId = "test.other";
+    auto version = Command("version", "127.0.0.1:3");
+    version.advertisement.contract.release.version = "2.0";
+    const auto registered = Register(catalog, first, now);
+    ASSERT_TRUE(registered.IsChanged());
+    ASSERT_TRUE(Register(catalog, other, now).IsChanged());
+    ASSERT_TRUE(Register(catalog, version, now).IsChanged());
+    auto held = catalog.Reserve(Selection(first), 1, now);
+    ASSERT_TRUE(held);
+    ASSERT_TRUE(catalog.Remove(registered.instance, node_execution::PluginRemovalReason::kUnregistered));
     EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now));
-    catalog.Release({first.instanceId, first.rpcEndpoint, {}, {}});
-    const auto available = catalog.Reserve(Selection(first), 1, now);
-    ASSERT_TRUE(available);
-    if (available) {
-        EXPECT_EQ(available->instanceId, first.instanceId);
-    }
-    auto replacement = Command("replacement", first.rpcEndpoint);
-    replacement.advertisement.publishedLimits = first.advertisement.publishedLimits;
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(replacement), now).IsSuccess());
-    ASSERT_TRUE(catalog.Reserve(Selection(first), 1, now));
-    catalog.Release({first.instanceId, first.rpcEndpoint, {}, {}});
-    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now));
-}
-
-TEST(PluginReleaseCatalog, RejectedRetiredIdentityPreservesCurrentEndpoint)
-{
-    PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    auto first = Command("old", "127.0.0.1:1");
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    const auto held = catalog.Reserve(Selection(first), 1, now, first.instanceId);
-    if (!held) {
-        FAIL() << "旧实例预留失败";
-        return;
-    }
-    const auto second = Command("new", first.rpcEndpoint);
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
-    first.instanceName = "冲突的旧实例展示名";
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(first), now).status, RegisterStatus::kConflict);
-    EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, now));
-    EXPECT_EQ(catalog.Count(now), 1U);
-    auto selected = catalog.Reserve(Selection(second), 1, now, second.instanceId);
-    EXPECT_TRUE(selected);
+    auto otherTarget = catalog.Reserve(Selection(other), 1, now);
+    auto versionTarget = catalog.Reserve(Selection(version), 1, now);
+    ASSERT_TRUE(otherTarget);
+    ASSERT_TRUE(versionTarget);
     catalog.Release(*held);
-    EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, now));
-    if (selected) {
-        catalog.Release(*selected);
-    }
-}
-
-}  // namespace dcp
-
-namespace dcp {
-namespace {
-TEST(PluginReleaseCatalog, DelayedReplacedUuidNeverTakesBackEndpointAfterCreditReturns)
-{
-    const node_execution::TimePoint now{};
-    for (const bool holdOldCredit : {false, true}) {
-        SCOPED_TRACE(holdOldCredit);
-        PluginCatalog catalog;
-        auto first = Command("old", "127.0.0.1:1");
-        first.advertisement = test::ConfigureSingleOperation(first.advertisement, "echo.copy", 1024, 4096);
-        ASSERT_TRUE(catalog.RegisterPlugin(first, now).IsSuccess());
-        std::optional<node_execution::PluginTarget> held;
-        if (holdOldCredit) {
-            held = catalog.Reserve(Selection(first), 1, now);
-            ASSERT_TRUE(held);
-        }
-        auto second = first;
-        second.instanceId = "new";
-        ASSERT_TRUE(catalog.RegisterPlugin(second, now).IsChanged());
-        auto current = catalog.Reserve(Selection(second), 1, now);
-        if (!current) {
-            FAIL() << "未取得预期的实例或容量预留";
-            return;
-        }
-        EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
-        if (held) {
-            catalog.Release(*held);
-        }
-        EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
-        EXPECT_FALSE(catalog.Reserve(Selection(second), 1, now));
-        EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, now));
-        catalog.Release(*current);
-        auto available = catalog.Reserve(Selection(second), 1, now);
-        if (!available) {
-            FAIL() << "未取得预期的实例或容量预留";
-            return;
-        }
-        catalog.Release(*available);
-        catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping);
-        EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
-        EXPECT_TRUE(catalog.RegisterPlugin(second, now).IsChanged());
-    }
-}
-
-TEST(PluginReleaseCatalog, SweptEndpointHistoryRejectsDelayedUuidAndKeepsFrozenCurrentIdentity)
-{
-    PluginCatalog catalog({std::chrono::milliseconds(10)});
-    const node_execution::TimePoint now{};
-    const auto expired = now + std::chrono::milliseconds(10);
-    auto first = Command("old", "127.0.0.1:1");
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
-    ASSERT_EQ(catalog.Expire(expired).size(), 1U);
-    auto changed = first;
-    changed.instanceName = "同 UUID 不应更改冻结信息";
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), expired).status, RegisterStatus::kConflict);
-    const auto second = Command("new", first.rpcEndpoint);
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), expired).IsSuccess());
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(first), expired).status, RegisterStatus::kConflict);
-    EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, expired));
-}
-
-TEST(PluginReleaseCatalog, ReplacingAlreadyRemovedIdentityKeepsFenceAndCreditWithoutAnotherRemoval)
-{
-    enum class Removal
-    {
-        kExplicit,
-        kExpiry,
-        kClear,
-    };
-    for (const auto removal : {Removal::kExplicit, Removal::kExpiry, Removal::kClear}) {
-        SCOPED_TRACE(static_cast<int>(removal));
-        PluginCatalog catalog({std::chrono::milliseconds(10)});
-        auto now = node_execution::TimePoint{};
-        auto first = Command("old", "127.0.0.1:1");
-        first.advertisement = test::ConfigureSingleOperation(first.advertisement, "echo.copy", 1024, 4096);
-        ASSERT_TRUE(catalog.RegisterPlugin(first, now).IsChanged());
-        const auto held = catalog.Reserve(Selection(first), 1, now);
-        if (!held) {
-            FAIL() << "未取得预期的实例或容量预留";
-            return;
-        }
-        if (removal == Removal::kExplicit) {
-            ASSERT_TRUE(catalog.Remove(
-                {first.rpcEndpoint, first.instanceId}, node_execution::PluginRemovalReason::kCalculateTransportFailed
-            ));
-        } else if (removal == Removal::kExpiry) {
-            now += std::chrono::milliseconds(10);
-            ASSERT_EQ(catalog.Expire(now).size(), 1U);
-        } else {
-            ASSERT_EQ(catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping).size(), 1U);
-        }
-        auto second = first;
-        second.instanceId = "new";
-        const auto replacement = catalog.RegisterPlugin(second, now);
-        ASSERT_TRUE(replacement.IsChanged());
-        EXPECT_FALSE(replacement.replaced);
-        EXPECT_EQ(catalog.RegisterPlugin(first, now).status, RegisterStatus::kConflict);
-        const auto current = catalog.Reserve(Selection(second), 1, now);
-        if (!current) {
-            FAIL() << "未取得预期的实例或容量预留";
-            return;
-        }
-        catalog.Release(*held);
-        EXPECT_FALSE(catalog.Reserve(Selection(second), 1, now));
-        EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, now));
-        catalog.Release(*current);
-        const auto available = catalog.Reserve(Selection(second), 1, now);
-        if (!available) {
-            FAIL() << "未取得预期的实例或容量预留";
-            return;
-        }
-        catalog.Release(*available);
-        EXPECT_TRUE(catalog.Expire(now).empty());
-    }
-}
-
-TEST(PluginReleaseCatalog, ReplacementIdentityLimitRejectsWithoutEvictingOldFences)
-{
-    PluginCatalog catalog;
-    const node_execution::TimePoint now{};
-    auto current = Command("generation-0", "127.0.0.1:1");
-    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(current), now).IsSuccess());
-    for (std::size_t index = 1; index <= PluginCatalog::kMaxReplacedIdentities; ++index) {
-        current.instanceId = "generation-" + std::to_string(index);
-        ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(current), now).IsChanged()) << index;
-    }
-    auto overflow = current;
-    overflow.instanceId = "overflow";
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(overflow), now).status, RegisterStatus::kConflict);
-    EXPECT_TRUE(catalog.Contains({current.rpcEndpoint, current.instanceId}, now));
-    auto oldest = current;
-    oldest.instanceId = "generation-0";
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(oldest), now).status, RegisterStatus::kConflict);
-    catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping);
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(overflow), now).status, RegisterStatus::kConflict);
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(oldest), now).status, RegisterStatus::kConflict);
-    EXPECT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(current), now).IsChanged());
-}
-
-TEST(PluginReleaseCatalog, EndpointIdentityLimitIsNotResetByExpiryOrClear)
-{
-    PluginCatalog catalog({std::chrono::milliseconds(10)});
-    const node_execution::TimePoint now{};
-    for (std::size_t index = 0; index < PluginCatalog::kMaxEndpointIdentities; ++index) {
-        const auto command = Command("instance-" + std::to_string(index), "127.0.0.1:" + std::to_string(10000 + index));
-        ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsChanged()) << index;
-    }
-    const auto overflow = Command("overflow", "127.0.0.1:1");
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(overflow), now).status, RegisterStatus::kConflict);
-    const auto expired = now + std::chrono::milliseconds(10);
-    EXPECT_EQ(catalog.Expire(expired).size(), PluginCatalog::kMaxEndpointIdentities);
-    EXPECT_TRUE(catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping).empty());
-    EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(overflow), expired).status, RegisterStatus::kConflict);
-    const auto original = Command("instance-0", "127.0.0.1:10000");
-    EXPECT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(original), expired).IsChanged());
+    catalog.Release(*otherTarget);
+    catalog.Release(*versionTarget);
+    EXPECT_EQ(catalog.Clear(node_execution::PluginRemovalReason::kWorkerStopping).size(), 2U);
+    EXPECT_FALSE(catalog.Reserve(Selection(other), 1, now));
+    EXPECT_FALSE(catalog.Reserve(Selection(version), 1, now));
+    EXPECT_TRUE(Register(catalog, other, now).IsChanged());
 }
 }  // namespace
 }  // namespace dcp

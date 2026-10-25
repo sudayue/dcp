@@ -1213,7 +1213,7 @@ TaskReport NodeExecutionService::Task::ClassifyFailure(TaskReport report)
         const auto reason = code == ExecutionCode::kInstanceMismatch
                                 ? node_execution::PluginRemovalReason::kCalculateInstanceMismatch
                                 : node_execution::PluginRemovalReason::kCalculateTransportFailed;
-        m_call->owner->plugins.Remove({target.rpcEndpoint, target.instanceId}, reason);
+        m_call->owner->plugins.Remove({target.rpcEndpoint, target.instanceId, target.registrationSessionId}, reason);
         std::get<execution_contract::ExecutionFailure>(report.value).code = ExecutionCode::kUnavailable;
     }
     return report;

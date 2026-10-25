@@ -74,7 +74,7 @@ protected:
         registration.instanceName = "生命周期测试";
         registration.rpcEndpoint = "127.0.0.1:9201";
         registration.advertisement = test::TestDescriptor();
-        ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
+        ASSERT_TRUE(dcp::test::RegisterPlugin(m_directory, test::EnabledRegistration(registration)).IsSuccess());
         m_taskId = GenerateUuidV4();
         m_nodeId = GenerateUuidV4();
         m_controlId = GenerateUuidV4();
@@ -523,11 +523,11 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
     command.instanceId = slowId;
     command.instanceName = "慢实例";
     command.rpcEndpoint = "127.0.0.1:9201";
-    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
+    ASSERT_TRUE(dcp::test::RegisterPlugin(directory, test::EnabledRegistration(command)).IsSuccess());
     command.instanceId = fastId;
     command.instanceName = "快实例";
     command.rpcEndpoint = "127.0.0.1:9202";
-    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
+    ASSERT_TRUE(dcp::test::RegisterPlugin(directory, test::EnabledRegistration(command)).IsSuccess());
     std::vector<std::shared_ptr<NodeExecutionService::Task>> tails;
     PluginService plugins({}, directory);
     ASSERT_TRUE(plugins.Start());
@@ -673,7 +673,7 @@ TEST(TaskPreparationTest, StandardAndNonStandardPortExceptionsReturnFailureWitho
             registration.instanceName = "准备失败回滚测试";
             registration.rpcEndpoint = "127.0.0.1:9201";
             registration.advertisement = test::TestDescriptor();
-            ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
+            ASSERT_TRUE(dcp::test::RegisterPlugin(directory, test::EnabledRegistration(registration)).IsSuccess());
             NodeExecutionService tasks({1, 1, std::chrono::milliseconds(50)}, plugins);
             const auto nodeId = GenerateUuidV4();
             const auto controlId = GenerateUuidV4();
@@ -743,7 +743,7 @@ TEST(TaskPreparationTest, ShutdownDuringControlConfirmationRejectsBeforePublishi
     registration.instanceName = "准备提交关闭测试";
     registration.rpcEndpoint = "127.0.0.1:9201";
     registration.advertisement = test::TestDescriptor();
-    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
+    ASSERT_TRUE(dcp::test::RegisterPlugin(directory, test::EnabledRegistration(registration)).IsSuccess());
     NodeExecutionService tasks({1, 1, std::chrono::milliseconds(50)}, plugins);
     const auto nodeId = GenerateUuidV4();
     const auto controlId = GenerateUuidV4();
@@ -779,7 +779,7 @@ protected:
         m_registration.advertisement = test::TestDescriptor();
         m_registration.advertisement.publishedLimits.maxActiveExecutions = 8;
         m_registration.advertisement.publishedLimits.maxQueuedTasks = 8;
-        ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(m_registration)).IsSuccess());
+        ASSERT_TRUE(dcp::test::RegisterPlugin(m_directory, test::EnabledRegistration(m_registration)).IsSuccess());
         m_tasks.ConfigureTasks(
             m_node, [this] { return m_control; },
             [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
@@ -954,8 +954,30 @@ TEST_F(TaskDeliveryTest, CancelledOrReplacedInstanceCannotBeginDelivery)
     ASSERT_TRUE(stale);
     auto replacement = m_registration;
     replacement.instanceId = GenerateUuidV4();
-    ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(replacement)).IsSuccess());
+    ASSERT_TRUE(m_plugins.CloseRegistration(
+        {stale->Target().rpcEndpoint, stale->Target().instanceId, stale->Target().registrationSessionId}
+    ));
+    ASSERT_TRUE(dcp::test::RegisterPlugin(m_directory, test::EnabledRegistration(replacement)).IsSuccess());
     EXPECT_FALSE(m_tasks.BeginDelivery(stale));
+}
+
+TEST_F(TaskDeliveryTest, OldSessionTransportFailureDoesNotRemoveReregisteredProcess)
+{
+    auto oldTask = Prepare();
+    ASSERT_TRUE(oldTask);
+    const auto& old = oldTask->Target();
+    ASSERT_TRUE(m_plugins.CloseRegistration({old.rpcEndpoint, old.instanceId, old.registrationSessionId}));
+    const auto replacement = dcp::test::RegisterPlugin(m_directory, test::EnabledRegistration(m_registration));
+    ASSERT_TRUE(replacement.IsSuccess()) << replacement.message;
+    EXPECT_NE(replacement.instance.sessionId, old.registrationSessionId);
+    const auto failure = oldTask->ClassifyFailure(
+        TaskReport::Failed(ExecutionCode::kTransportFailure, "旧会话通信尾部迟到", {}, {}, true)
+    );
+    EXPECT_EQ(failure.Code(), ExecutionCode::kUnavailable);
+    const auto current = m_directory.Find(old.instanceId);
+    ASSERT_TRUE(current);
+    EXPECT_EQ(current->registrationSessionId, replacement.instance.sessionId);
+    EXPECT_EQ(current->activeInvocations, 1U);
 }
 
 TEST_F(TaskDeliveryTest, ConcurrentDeliveriesConsumeTheSameTaskOnlyOnce)
@@ -1263,7 +1285,9 @@ TEST_F(TaskDeliveryTest, LateResultAfterObservedCancellationCannotRevivePendingC
 TEST_F(TaskDeliveryTest, ClassifiedFailureRequiresExactOriginalCodeAndLastConfirmationCollectsRealDrain)
 {
     for (const auto code : {ExecutionCode::kInstanceMismatch, ExecutionCode::kTransportFailure}) {
-        ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(m_registration)).IsSuccess());
+        if (!m_directory.Contains(Token())) {
+            ASSERT_TRUE(dcp::test::RegisterPlugin(m_directory, test::EnabledRegistration(m_registration)).IsSuccess());
+        }
         auto task = Prepare();
         ASSERT_TRUE(task);
         const auto id = task->Metadata().binding.taskId;

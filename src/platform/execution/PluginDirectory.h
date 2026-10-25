@@ -71,13 +71,19 @@ class PluginDirectory
 public:
     explicit PluginDirectory(PluginDirectoryOptions options = {});
 
-    /** @brief 校验并冻结完整登记；返回准确身份，完整广告不随返回值或移除事件复制。 */
-    RegisterResult RegisterPlugin(PluginInstanceAdvertisement command);
-    bool Touch(const node_execution::RuntimeToken& expected);
+    /** @brief 申请有期限的登记票据；相同尝试复用票据和内存预算。 */
+    node_execution::BeginRegistrationResult BeginRegistration(node_execution::PluginRegistrationAttempt attempt);
+    /** @brief 持有效票据提交完整声明；返回值和移除通知只携带准确会话身份。 */
+    RegisterResult RegisterPlugin(std::string_view sessionId, PluginInstanceAdvertisement command);
+    bool Touch(const node_execution::PluginRegistrationToken& expected);
 
     std::optional<node_execution::PluginRemoved> Remove(
-        const node_execution::RuntimeToken& expected, node_execution::PluginRemovalReason reason
+        const node_execution::PluginRegistrationToken& expected, node_execution::PluginRemovalReason reason
     );
+
+    bool CancelRegistration(const node_execution::PluginRegistrationToken& expected);
+    /** @brief 在同一事务中取消待提交握手或关闭活动登记；事件由调用者在锁外交付。 */
+    node_execution::RegistrationCloseResult CloseRegistration(const node_execution::PluginRegistrationToken& expected);
 
     /** @brief 原子预留首次派发容量；按在途数/运行容量选择，预留覆盖完成与发起尾部。 */
     std::optional<PluginReservation> Reserve(
@@ -102,9 +108,11 @@ private:
     friend class PluginReservation;
     void Release(const node_execution::PluginTarget& target) noexcept;
     node_execution::TimePoint Now() const;
+    void ReleasePendingMemory();
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;
     std::map<std::string, std::shared_ptr<memory::MemoryLease>> m_registrationMemory;
+    std::map<std::string, memory::MemoryLease> m_pendingRegistrationMemory;
     PluginCatalog m_catalog;
 };
 

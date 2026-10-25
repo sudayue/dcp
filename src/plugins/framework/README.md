@@ -10,7 +10,7 @@
 | delivery | PluginTaskDelivery、PluginRuntimeRpc 与 PluginTaskRpcBinding 维护输入交付、结果确认和公共 RPC 协议适配 |
 | input | JSON 解析与后台原始输入快照分别为可选窄目标，不进入核心运行库 |
 | execution | PluginRuntime 统一授权及结果；ExecutionRuntime 维护排队、原生线程、期限和真实尾部；ChildCallSession 维护当前栈的子调用窗口 |
-| registration | RegistrationSession 维护登记/续租/失租恢复，PreparePluginRegistration 一次准备不可变登记/续租消息 |
+| registration | RegistrationSession 维护 Begin/Commit、准确会话续租、失租恢复及注销，PreparePluginRegistration 一次准备不可变实例声明 |
 
 具体 Main 维护实体创建规则和各自输入边界：声学与 Model 均读取每个进程的实例 YAML，正式 CLI 仅保留配置路径和检查模式。
 inspect/verify 及声学的 describe_config 由具体 Main 提供，公共服务启动归 PluginProcessMain。
@@ -18,14 +18,16 @@ inspect/verify 及声学的 describe_config 由具体 Main 提供，公共服务
 日志路径和诊断配置一起由 PluginProcessOptions 交付，RunPluginProcess 不再单独接收日志路径。
 正式宿主自行生成业务 UUID，并从操作系统采集 PID 与原始 start_ticks，随登记冻结到实例广告。
 watchdog 已保有它创建的 Process 对象及相同 PID/tick，从执行节点 local 投影匹配本次进程并确认登记。
-宿主异步维护 RegistrationSession；不接收初始 UUID 注入，也不向父进程发送 READY。
+宿主异步维护 RegistrationSession；会话票据只由 Platform 目录产生，watchdog 不参与登记授权。
+宿主不接收初始 UUID 注入，也不向父进程发送 READY。
 未设置该变量时保留原生入口原有的异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
 执行整代停止，不把就绪通知失败当作算法或通信已经退出。
 公共实例 YAML 只读取 H/M、实例名、endpoint、platform_endpoint 和开放操作选择；logging.level/console 可选择诊断输出。
 PluginProcessOptions 只保存一份 endpoint，PluginTaskEndpoint 用它监听，PluginHostGeneration 用同一值登记；
 地址校验集中在 ValidatePluginProcessOptions，拒绝通配地址和动态端口，不增加本机接入限制。
 旧 listen_endpoint/advertise_endpoint 明确拒绝；必须配置 endpoint，不回退到旧字段。
-正式 Main 通过 ConfigurePluginPaths 按组件和实例名派生缓存、日志目录，声学快照位于同实例数据目录，
+正式 Main 通过 ConfigurePluginPaths 派生缓存与日志目录：默认 acoustic 数据根为 data/plugins/acoustic，
+缓存及快照分别位于 cache/ 与 input_snapshots/；自定义声学与 Model 实例保持按组件和实例名隔离。日志仍按组件和实例名定位，
 静态身份库固定为安装根下 data/db/plugin.db。旧 YAML 路径字段明确拒绝，内部 Options 仍支持测试注入。
 具体进程自行读取专属部署字段。Reader 仅解析，正常启动由 App 在全部覆盖完成后验证最终配置；
 独立 describe/check 输出入口验证最终候选。App 构造通过后才初始化日志。
@@ -89,9 +91,16 @@ PluginHostApp 串行协调每次启动/停止尝试，PluginHostGeneration 完�
 Generation 直接拥有 TaskInvocationClient 与 RegistrationSession，明确业务准入、报告及登记的不同停止阶段。
 PluginTaskEndpoint 一次接纳监听配置，拥有 Delivery、RPC 和 Server；只有监听和确认线程都可用才进入 Ready，
 部分启动失败继续保留已建立的服务，直到本代实际收尾。
-先使任务服务 Ready，再开始登记；本机 PluginDirectory 接受本次 UUID 后，其快照由 Platform 投影供启动确认。
+先使任务服务 Ready，再申请登记票据并提交完整实例声明；Begin 不发布路由，Commit 成功后才可被选择。
+本机 PluginDirectory 接受本次会话后，其快照由 Platform 投影供启动确认。
+待提交票据固定 10 秒有效；仅在待提交会话仍有效时，同 attempt 重试复用原票据且不刷新期限。
+过期记录删除后，同一 attempt 可重新 Begin 获得新票据，原票据仍然无效；不保留永久 attempt 历史。
+已有有效会话不允许被另一登记抢占。
+同票据同声明重提只恢复原接纳结果，不续租、不重置信用，响应丢失时可安全确认原提交。
 
 先关闭准入与来源，排空执行、请求及报告，再排空 Plugin 自有资源、结果确认和出站通信，最后停止登记与 Server。
+登记停止主动 Close 当前准确会话；请求失败不伪造注销成功，远端依靠原租约失效清理。
+异常退出后同端点新进程可能等待旧租约失效，默认期限为最后一次心跳后 15 秒。
 失败保留整代、拒绝重启，重复停止不延长首次期限；析构未排空时在组件析构之前失败退出。
 状态、取消和真实退出能力保留到对应排空阶段结束，正式 Main 继续使用 HostProcessExitGuard。
 共用 TaskStream 由 HostGeneration 直接关闭/排空，PluginRuntimeRpc 不管理该生命周期。
@@ -99,12 +108,14 @@ PluginTaskEndpoint 一次接纳监听配置，拥有 Delivery、RPC 和 Server�
 退出账本分别维护本机 Drained 与上游接管确认；确认失败保留事实并重试，未确认事实占满容量时拒绝新准入。
 运行时确认报告排空后，整代所有者才关闭报告通道；确认不等待控制端整树回收。
 
-同一 Plugin 实体只有 Execute，内部可以直接计算或发起子调用。每次干净重启通过 PluginCreator 创建新实体；登记使用冻结注册投影直接续租，恢复不重放业务计算。
+同一 Plugin 实体只有 Execute，内部可以直接计算或发起子调用。每次干净重启通过 PluginCreator 创建新实体；登记复用冻结声明，续租携带当前 sessionId。
+失租后重新 Begin/Commit，不能复用已撤销票据；同进程恢复沿用未归还信用，不重放业务计算。
+目录不永久封禁历史 UUID，旧消息通过会话匹配隔离，仍存活的进程可以建立新会话。
 实际 operations 子集决定可调用操作与固定字节上限，所有操作共用同一机制。
 所有注册操作均可作为根入口或有效父任务的子调用，同插件与跨插件遵循同一准入规则。
 未注册的业务步骤属于插件内部实现，不作为可路由操作；跨插件调用不需要依赖授权配置。
 登记协议保留原 visibility 字段编号但不再读写该字段；旧宿主要求该字段，Platform 与插件须使用一致的新合同重新构建。
-公共 RPC 使用固定服务名，版本仅在接入握手双向校验；旧带版本服务不再注册，Platform 与插件同步重编切换。
+公共 RPC 使用固定服务名，版本仅在接入握手双向校验；v16 增加 Begin/Commit 与 Close，会话合同不兼容旧组件，Platform 与插件同步重编切换。
 本机诊断使用所属对象的必要快照。
 PluginExecutionContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
 业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过 Execute 返回。
@@ -135,9 +146,10 @@ WorkflowService 的 InvokeChildStream/CancelChild 和 ExecutionReportService 的
 PluginExecutionContext 的子调用描述只拥有逻辑操作和输入字节，不能伪造缺版本的 PluginRelease。
 控制端以根冻结表选择完整发布；ExecutionRequest 仅用于已选择的实际执行。
 
-PreparePluginRegistration 在装配边界编码宿主已接纳的完整实例广告和固定消息，返回已有 RegistrationTransport。
-RegistrationSession 重登记和续租复用这些端口，单次通信仍有独立 Channel/Controller 和有界期限，不重放业务。
-登记的通信成功与远端接受由 RegistrationAttempt 的独立字段表达；并发启动/停止只观察本次代次的完成。
+PreparePluginRegistration 在装配边界编码宿主已接纳的完整实例广告，提供 Begin、提交、续租及 Close 的通信端口。
+RegistrationSession 拥有当前 attempt、sessionId 和登记状态；心跳与注销精确匹配 endpoint、instanceId、sessionId。
+单次通信仍有独立 Channel/Controller 和有界期限，不重放业务；旧会话完成不能改写新会话。
+登记的通信成功与远端接受分别表达；并发启动/停止只观察本次代次的完成。
 执行授权端口空值表示成功、非空携带失败，且只能缩短原期限；响应丢失仅查询原授权，不能刷新期限或重执行。
 
 统一运行时只保存一份 PluginExecutionConfig，登记广告按需投影，不反向作为实例配置。

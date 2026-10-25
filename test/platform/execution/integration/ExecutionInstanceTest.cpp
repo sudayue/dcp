@@ -27,9 +27,7 @@
 #include "execution/PluginInvocationRpc.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
-#include "infra/process/ProcessIdentity.h"
 #include "plugins/framework/application/PluginHostApp.h"
-#include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginRegistrationTestSupport.h"
@@ -390,10 +388,12 @@ TEST_P(PublicationHandshakeTest, RpcAndBusinessFailuresKeepTheirPolicyAndNeverGr
         const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
         const auto instance = GenerateUuidV4();
         const auto definition = test::TestDescriptor();
-        ASSERT_TRUE(node.directory
-                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+        ASSERT_TRUE(dcp::test::RegisterPlugin(
+                        node.directory,
+                        test::EnabledRegistration(PluginInstanceAdvertisement{
                             instance, pluginEndpoint, "握手失败实例", test::EnableAllOperations(definition)
-                        }))
+                        })
+        )
                         .IsSuccess());
         auto invocation = test::TestInvocation("{}");
         const auto taskId = GenerateUuidV4();
@@ -475,10 +475,12 @@ TEST_P(PublicationHandshakeTest, LateHandshakeFailureCannotRemoveAReplacementOrR
         const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
         const auto instance = GenerateUuidV4();
         const auto definition = test::TestDescriptor();
-        ASSERT_TRUE(node.directory
-                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+        ASSERT_TRUE(dcp::test::RegisterPlugin(
+                        node.directory,
+                        test::EnabledRegistration(PluginInstanceAdvertisement{
                             instance, pluginEndpoint, "原握手实例", test::EnableAllOperations(definition)
-                        }))
+                        })
+        )
                         .IsSuccess());
         auto invocation = test::TestInvocation("{}");
         const auto taskId = GenerateUuidV4();
@@ -511,12 +513,20 @@ TEST_P(PublicationHandshakeTest, LateHandshakeFailureCannotRemoveAReplacementOrR
             }
         }
         const auto replacement = GenerateUuidV4();
-        ASSERT_TRUE(node.directory
-                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+        const auto oldRegistration = node.directory.Find(instance);
+        ASSERT_TRUE(oldRegistration);
+        ASSERT_TRUE(node.directory.Remove(
+            {pluginEndpoint, instance, oldRegistration->registrationSessionId},
+            node_execution::PluginRemovalReason::kUnregistered
+        ));
+        ASSERT_TRUE(dcp::test::RegisterPlugin(
+                        node.directory,
+                        test::EnabledRegistration(PluginInstanceAdvertisement{
                             replacement, pluginEndpoint, "替换实例", test::EnableAllOperations(definition)
-                        }))
+                        })
+        )
                         .IsSuccess());
-        // 直接目录替换没有服务移除通知；迟到的旧实例故障也不能移除新实例。
+        // 直接目录撤销没有服务移除通知；迟到的旧实例故障也不能移除新会话。
         EXPECT_EQ(removals.load(), 0);
         release.set_value();
         released = true;
@@ -624,10 +634,12 @@ TEST(ExecutionDeadlineHandshakeTest, ZeroOrExpandedPluginDeadlineCannotOpenInput
             const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
             const auto instance = GenerateUuidV4();
             const auto definition = test::TestDescriptor();
-            ASSERT_TRUE(node.directory
-                            .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+            ASSERT_TRUE(dcp::test::RegisterPlugin(
+                            node.directory,
+                            test::EnabledRegistration(PluginInstanceAdvertisement{
                                 instance, pluginEndpoint, "错误握手期限", test::EnableAllOperations(definition)
-                            }))
+                            })
+            )
                             .IsSuccess());
             auto invocation = test::TestInvocation("{}");
             const auto id = GenerateUuidV4();
@@ -709,10 +721,12 @@ TEST(ExecutionDeadlineHandshakeTest, PluginDeadlineIsPropagatedBeforeInputAndNev
         const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
         const auto instanceId = GenerateUuidV4();
         const auto definition = test::TestDescriptor();
-        ASSERT_TRUE(node.directory
-                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+        ASSERT_TRUE(dcp::test::RegisterPlugin(
+                        node.directory,
+                        test::EnabledRegistration(PluginInstanceAdvertisement{
                             instanceId, pluginEndpoint, "握手期限应答实例", test::EnableAllOperations(definition)
-                        }))
+                        })
+        )
                         .IsSuccess());
         auto invocation = test::TestInvocation("{}");
         const auto taskId = GenerateUuidV4();
@@ -937,15 +951,13 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
         FAIL() << "确认门控宿主未提供已启动实例";
         return;
     }
-    const PluginRegistrationClientOptions registration{endpoint, 1000};
-    const auto operatingProcess = dcp::process::ReadCurrentProcessIdentity();
-    const auto registered =
-        PreparePluginRegistration(
-            registration, {status->instanceId, process.endpoint, status->instanceName, status->advertisement,
-                           static_cast<std::uint32_t>(operatingProcess.pid), operatingProcess.startTicks}
-        )
-            .registerPlugin();
-    ASSERT_TRUE(registered.accepted) << registered.message;
+    // 宿主自己维护唯一登记会话；观察其就绪，不用第二个客户端再次抢占同一端点。
+    const auto registrationDeadline = std::chrono::steady_clock::now() + 1s;
+    while (!node.plugins.IsCurrent({process.endpoint, status->instanceId}) &&
+           std::chrono::steady_clock::now() < registrationDeadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_TRUE(node.plugins.IsCurrent({process.endpoint, status->instanceId}));
     storage::FileStoreOptions files;
     files.directory = directory / "source";
     files.minFreeSize = 0;

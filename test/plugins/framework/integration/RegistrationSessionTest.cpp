@@ -1,7 +1,7 @@
 #include "support/PluginRegistrationTestSupport.h"
 /**
  * @file RegistrationSessionTest.cpp
- * @brief Plugin v3 注册与心跳会话集成测试
+ * @brief 登记、续租和准确注销生命周期集成测试
  */
 
 #include <atomic>
@@ -20,6 +20,7 @@
 
 #include "contracts/PluginContract.h"
 #include "dcp/ProtocolVersion.h"
+#include "infra/identity/Uuid.h"
 #include "plugin_registration_service.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/framework/registration/RegistrationSession.h"
@@ -31,6 +32,29 @@ namespace {
 class FakeRegistry final : public dcp::node::PluginRegistrationService
 {
 public:
+    void BeginPluginRegistration(
+        google::protobuf::RpcController*, const dcp::common::BeginPluginRegistrationRequest*,
+        dcp::common::BeginPluginRegistrationResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        response->set_protocol_version(protocol::kRpcVersion);
+        response->set_success(true);
+        response->set_session_id(GenerateUuidV4());
+        m_beginCount.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void ClosePluginRegistration(
+        google::protobuf::RpcController*, const dcp::common::ClosePluginRegistrationRequest*,
+        dcp::common::ClosePluginRegistrationResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard doneGuard(done);
+        m_registered.store(false, std::memory_order_release);
+        m_closeCount.fetch_add(1, std::memory_order_relaxed);
+        response->set_closed(true);
+    }
+
     void RegisterPlugin(
         google::protobuf::RpcController*, const dcp::common::RegisterPluginRequest*,
         dcp::common::RegisterPluginResponse* response, google::protobuf::Closure* done
@@ -89,6 +113,8 @@ public:
         m_condition.notify_all();
     }
 
+    std::atomic<int> m_beginCount{0};
+    std::atomic<int> m_closeCount{0};
     std::atomic<int> m_v3RegisterCount{0};
     std::atomic<int> m_heartbeatCount{0};
     std::atomic<int> m_failuresRemaining{0};
@@ -178,6 +204,9 @@ TEST(RegistrationSessionTest, RegistersAndSendsHeartbeats)
     EXPECT_EQ(1, registry.m_v3RegisterCount.load());
     session.Stop();
     EXPECT_FALSE(session.IsRegistered());
+    EXPECT_EQ(registry.m_closeCount.load(), 1);
+    session.Stop();
+    EXPECT_EQ(registry.m_closeCount.load(), 1);
 }
 
 TEST(RegistrationSessionTest, VersionMismatchNeverEntersHeartbeatAndCanRecoverAfterPeerUpgrade)
@@ -257,6 +286,7 @@ TEST(RegistrationSessionTest, StopDuringInitialRegisterLeavesNoThread)
     static_cast<void>(starter.get());
     stopper.get();
     EXPECT_FALSE(session.IsRegistered());
+    EXPECT_EQ(registry.m_closeCount.load(), 1);
 }
 
 TEST(RegistrationSessionTest, IsolatesTransportExceptionsAndAllowsStateQueries)
@@ -317,6 +347,87 @@ TEST(RegistrationSessionTest, StopWaitersRemainBoundToTheirGenerationDuringResta
     EXPECT_TRUE(restart.get());
     session.Stop();
     EXPECT_FALSE(session.IsRegistered());
+}
+
+TEST(RegistrationSessionTest, HeartbeatNetworkFailureDoesNotStartNewRegistration)
+{
+    std::atomic<int> registrations{0};
+    std::atomic<int> heartbeats{0};
+    std::atomic<int> closes{0};
+    RegistrationTransport transport;
+    transport.registerPlugin = [&] {
+        ++registrations;
+        return RegistrationAttempt{true, true, {}};
+    };
+    transport.heartbeat = [&] {
+        ++heartbeats;
+        return RegistrationAttempt{false, false, "模拟续租网络失败"};
+    };
+    transport.closeRegistration = [&] {
+        ++closes;
+        return RegistrationAttempt{true, true, {}};
+    };
+    RegistrationSession session(MakeOptions(), std::move(transport));
+    ASSERT_TRUE(session.Start());
+    ASSERT_TRUE(WaitUntil([&] { return heartbeats.load() >= 3; }, std::chrono::seconds(2)));
+    EXPECT_EQ(registrations.load(), 1);
+    EXPECT_TRUE(session.IsRegistered());
+    session.Stop();
+    EXPECT_EQ(closes.load(), 1);
+}
+
+TEST(RegistrationSessionTest, StopWaitsForCloseAndDoesNotHoldStateMutex)
+{
+    std::promise<void> closeEntered;
+    std::promise<void> releaseClose;
+    auto released = releaseClose.get_future().share();
+    std::atomic<int> closes{0};
+    RegistrationSession* observer = nullptr;
+    RegistrationTransport transport;
+    transport.registerPlugin = [] { return RegistrationAttempt{true, true, {}}; };
+    transport.heartbeat = transport.registerPlugin;
+    transport.closeRegistration = [&] {
+        EXPECT_FALSE(observer->IsRegistered());
+        ++closes;
+        closeEntered.set_value();
+        released.wait();
+        return RegistrationAttempt{true, true, {}};
+    };
+    RegistrationSession session(MakeOptions(), std::move(transport));
+    observer = &session;
+    ASSERT_TRUE(session.Start());
+    auto firstStop = std::async(std::launch::async, [&] { session.Stop(); });
+    auto entered = closeEntered.get_future();
+    const bool reached = entered.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    EXPECT_TRUE(reached);
+    auto secondStop = std::async(std::launch::async, [&] { session.Stop(); });
+    EXPECT_EQ(firstStop.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+    EXPECT_EQ(secondStop.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+    releaseClose.set_value();
+    ASSERT_EQ(firstStop.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    ASSERT_EQ(secondStop.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    firstStop.get();
+    secondStop.get();
+    EXPECT_EQ(closes.load(), 1);
+}
+
+TEST(RegistrationSessionTest, StopAfterUnconfirmedCommitStillClosesAndIsolatesCloseException)
+{
+    std::atomic<int> closes{0};
+    RegistrationTransport transport;
+    transport.registerPlugin = [] { return RegistrationAttempt{false, false, "已提交但响应丢失"}; };
+    transport.heartbeat = [] { return RegistrationAttempt{true, false, {}}; };
+    transport.closeRegistration = [&]() -> RegistrationAttempt {
+        ++closes;
+        throw std::runtime_error("模拟注销异常");
+    };
+    RegistrationSession session(MakeOptions(), std::move(transport));
+    ASSERT_TRUE(session.Start());
+    EXPECT_FALSE(session.IsRegistered());
+    EXPECT_NO_THROW(session.Stop());
+    EXPECT_EQ(closes.load(), 1);
+    EXPECT_NO_THROW(session.Stop());
+    EXPECT_EQ(closes.load(), 1);
 }
 
 TEST(RegistrationSessionTest, RejectsMissingTransportAndInvalidTimeBudget)

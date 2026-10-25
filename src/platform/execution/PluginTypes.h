@@ -28,6 +28,7 @@ struct PluginInstance
     std::size_t activeInvocations = 0;
     std::uint32_t processId = 0;
     std::uint64_t processStartTicks = 0;
+    std::string registrationSessionId{};
 };
 
 struct PluginTarget
@@ -36,12 +37,36 @@ struct PluginTarget
     std::string rpcEndpoint;
     PluginRelease release{};
     EnabledOperation operation{};
+    std::string registrationSessionId{};
 };
 
 struct RuntimeToken
 {
     std::string rpcEndpoint;
     std::string instanceId;
+};
+
+/** @brief 一次登记握手的客户端尝试；重试不能更换进程或端点。 */
+struct PluginRegistrationAttempt
+{
+    std::string instanceId;
+    std::string rpcEndpoint;
+    std::string attemptId;
+};
+
+/** @brief 只有当前登记会话能续租或撤销登记；不用于执行信用结算。 */
+struct PluginRegistrationToken
+{
+    std::string rpcEndpoint;
+    std::string instanceId;
+    std::string sessionId;
+};
+
+struct BeginRegistrationResult
+{
+    bool success = false;
+    std::string message;
+    std::string sessionId;
 };
 
 enum class PluginRemovalReason
@@ -51,13 +76,21 @@ enum class PluginRemovalReason
     kCalculateInstanceMismatch,
     kRuntimeReplaced,
     kWorkerStopping,
+    kUnregistered,
 };
 
 struct PluginRemoved
 {
     /// 已撤销实例的准确身份；通知不拥有完整广告。
-    RuntimeToken instance;
+    PluginRegistrationToken instance;
     PluginRemovalReason reason;
+};
+
+/** @brief 注销结果：未找到为 false/null；取消待提交为 true/null；撤销活动登记为 true/移除事件。 */
+struct RegistrationCloseResult
+{
+    bool closed = false;
+    std::optional<PluginRemoved> removed;
 };
 
 struct PluginProjection

@@ -27,6 +27,7 @@ struct RegistrationTransport
 {
     std::function<RegistrationAttempt()> registerPlugin;
     std::function<RegistrationAttempt()> heartbeat;
+    std::function<RegistrationAttempt()> closeRegistration;  ///< 可选；在维护调用排空后注销当前会话。
 };
 
 struct RegistrationSessionOptions
@@ -51,7 +52,7 @@ public:
      * 并发启动等待同一启动代次；停止期间的启动等待该次停止完成，不跨代领取旧结果。
      */
     bool Start();
-    /** @brief 串行停止并排空在途控制面调用；并发调用等待同一停止代次，重复调用幂等。
+    /** @brief 串行停止并排空在途控制面调用，随后尽力注销；并发调用等待同一停止代次，重复调用幂等。
      * 不得从登记/续租回调等待自身；外围宿主以独立收尾线程约束整代停止期限。
      */
     void Stop();
@@ -76,6 +77,7 @@ private:
     bool IsStopping() const;
     bool WaitFor(std::chrono::milliseconds duration);
     bool RegisterOnce();
+    void CloseRegistration();
     void Run();
 
     RegistrationSessionOptions m_options;

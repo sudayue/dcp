@@ -50,10 +50,26 @@ message PluginInstanceAdvertisement {
     uint64 process_start_ticks = 6; // Linux /proc/pid/stat 第 22 字段的原始 tick；0/0 为未报告。
 }
 
+// 申请只建立有期限的待提交会话，不发布路由；同 attempt_id 的重试复用原票据。
+message BeginPluginRegistrationRequest {
+    uint32 protocol_version = 1;
+    string endpoint = 2;
+    string instance_id = 3;
+    string attempt_id = 4;
+}
+
+message BeginPluginRegistrationResponse {
+    bool success = 1;
+    string message = 2;
+    uint32 protocol_version = 3;
+    string session_id = 4;
+}
+
 // 版本只属于接入握手，不随实例广告转发，也不写入发布或任务合同。
 message RegisterPluginRequest {
     uint32 protocol_version = 1;
     PluginInstanceAdvertisement instance = 2;
+    string session_id = 3;
 }
 
 message RegisterPluginResponse {
@@ -65,8 +81,20 @@ message RegisterPluginResponse {
 message PluginHeartbeatRequest {
     string endpoint = 1;
     string instance_id = 2;
+    string session_id = 3;
 }
 
 message PluginHeartbeatResponse {
     bool registered = 1;
+}
+
+// 注销仅作用于准确会话；未知、已关闭或旧代票据不能撤销新登记。
+message ClosePluginRegistrationRequest {
+    string endpoint = 1;
+    string instance_id = 2;
+    string session_id = 3;
+}
+
+message ClosePluginRegistrationResponse {
+    bool closed = 1;
 }

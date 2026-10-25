@@ -6,7 +6,7 @@ Platform 与插件使用固定的 `dcp.{common,execution,workflow,task,node}` pa
 打包元数据共用该定义。升级只改版本定义及发生语义变化的接口/消费者，不修改文件名、命名空间和目标名。
 业务值和插件作者接口不引用生成协议；codec 的 C++ 命名空间为 `dcp::protocol`。
 
-插件 `RegisterPlugin`、节点 `RegisterWorker` 和反向 `WorkerProbe` 的请求及响应携带 `protocol_version`。
+插件 `BeginPluginRegistration`/`RegisterPlugin`、节点 `RegisterWorker` 和反向 `WorkerProbe` 的请求及响应携带 `protocol_version`。
 双方严格检查等于本机版本；缺失值为 0，也必须拒绝。接收方在解析广告、预留登记票号、反向探测或更新目录前检查，
 发起方在接纳成功响应前检查。此规则负责版本隔离，不能以固定服务名相同或消息解码成功推断兼容。
 心跳、任务和实例广告不重复携带版本；仅已接入的准确实例通过现有会话/绑定检查继续通信。
@@ -16,12 +16,21 @@ Platform 与插件使用固定的 `dcp.{common,execution,workflow,task,node}` pa
 | 功能 | 消息文件 | 服务文件与接口 |
 |---|---|---|
 | 共享值 | execution_types.proto | 编码、执行选择、绑定、错误与必要确认，无服务 |
-| 插件登记 | plugin_registration_messages.proto | plugin_registration_service.proto：RegisterPlugin、PluginHeartbeat |
+| 插件登记 | plugin_registration_messages.proto | plugin_registration_service.proto：BeginPluginRegistration、RegisterPlugin、PluginHeartbeat、ClosePluginRegistration |
 | 任务执行 | task_execution.proto | 同文件：PluginExecutionService.ExecuteTask；PluginTaskService 的执行权、投递查询/确认 |
 | 执行生命周期 | task_lifecycle.proto | 同文件：ExecutionControlService 的 CancelExecution/QueryExecutionState，ExecutionReportService 的 ReportExecutionState |
 | 工作流 | workflow.proto | 同文件：InvokeChildStream、CancelChild |
 
-登记通过 `RegisterPluginRequest.instance` 提交冻结发布与实例能力，不向插件反向探测。
+登记为 Begin → Commit 两阶段。`BeginPluginRegistration` 以 endpoint、instance_id、attempt_id 申请目录生成的 session_id，
+只创建固定 10 秒、受当前并发和预算限制的待提交会话，不发布路由；仅在待提交会话仍有效时，
+同 attempt 重试复用原票据且不刷新期限。过期记录删除后，同一 attempt 可重新 Begin 获得新票据，
+原票据仍然无效；不永久保存 attempt 幂等历史。
+`RegisterPluginRequest.instance` 携带冻结发布与实例能力，并以 session_id 提交；未知、过期或旧目录票据直接拒绝。
+同票据同声明的重复提交幂等，不隐式续租或重置在途额度；同端点激活时作废其他待提交会话，不能抢占已有有效会话。
+`PluginHeartbeat` 与 `ClosePluginRegistration` 均核对 endpoint、instance_id、session_id；旧会话不能续租或注销新登记。
+正常停止主动 Close；崩溃后同端点重启可能等待旧租约失效，默认从最后一次心跳起 15 秒。不向插件反向探测。
+失效登记及完整广告从目录和后续快照移除，仅真实未结束调用保留必要信用及预算；同 UUID 重新握手延续未归还信用。
+本合同隔离旧会话，不永久禁止历史 UUID 重新握手，也不要求 watchdog 参与授权。
 Platform 内部 node_control、node_execution、task_control 与公共协议同步版本，分别归 node/execution/task；
 WorkerProbe 仍属于内部节点协议。
 ConfirmTaskBinding 由控制侧核对已有绑定，ClaimExecution 由执行节点交付一次执行权，语义和服务独立。
@@ -56,4 +65,5 @@ PluginPublication.display_name 保留为可空展示元数据，最多512字节�
 PluginOperation 不再携带计算/编排种类，原字段 4 和名称 kind 保留。所有操作通过同一执行入口处理。
 v14 删除三个活动许可 RPC 及专属消息；计算准入、等待子调用时让出和恢复均使用插件本地额度。
 max_running 仅作为实例容量广告保留，不新增活动数同步。关闭新调用后仍保留原任务投递查询、取消及退出报告。
-升级和回退须 Platform 与所有插件停机后整套进行，旧任务不重放；数据库格式保持原样。
+v16 引入有期限的登记会话及主动注销，删除对永久端点/UUID 历史集合的依赖。
+升级和回退须 Platform 与所有插件停机后整套重新构建，旧任务不重放；HTTP v4、Model ABI 和数据库格式保持原样。

@@ -17,11 +17,11 @@ struct PluginRegistrationClientOptions
     int timeout = 3000;  ///< 单次登记控制面 RPC 期限，单位毫秒。
 };
 
-/** @brief 编码已由宿主接纳的固定实例广告，返回登记与续租端口。
- * 两个端口分别拥有不可变消息；每次交互拥有 Channel/Controller，期限有界且不自动重发。
+/** @brief 冻结实例广告并建立共享登记客户端，返回登记、续租与注销端口。
+ * 客户端集中维护申请标识和会话票据；网络失败重试原申请或原提交，明确拒绝才重新握手。
+ * 每次 RPC 拥有有界 Controller 且不自动重发；一次新登记最多执行申请和提交两次 RPC。
+ * 握手双向核对协议版本；心跳只操作当前票据，注销后不再复用旧票据。
  * 传输配置与广告由宿主装配入口负责校验，远端目录独立接纳网络输入。
- * 登记请求携带统一接入版本；缺失或不匹配的响应按已传输但未接纳返回，不进入续租阶段。
- * 后续重登记复用消息；Channel 初始化与网络失败作为实际交互结果返回。
  */
 RegistrationTransport PreparePluginRegistration(
     PluginRegistrationClientOptions options, PluginInstanceAdvertisement instance

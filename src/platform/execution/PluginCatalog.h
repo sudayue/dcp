@@ -14,7 +14,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -35,7 +34,7 @@ struct RegisterResult
 {
     RegisterResult() = default;
     RegisterResult(
-        RegisterStatus resultStatus, std::string resultMessage, node_execution::RuntimeToken resultInstance,
+        RegisterStatus resultStatus, std::string resultMessage, node_execution::PluginRegistrationToken resultInstance,
         std::optional<node_execution::PluginRemoved> replacedInstance = std::nullopt
     )
         : status(resultStatus)
@@ -48,7 +47,7 @@ struct RegisterResult
     RegisterStatus status = RegisterStatus::kInvalid;
     std::string message;
     /// 登记结果只携带准确身份；完整广告由目录或拥有预算的快照提供。
-    node_execution::RuntimeToken instance;
+    node_execution::PluginRegistrationToken instance;
     /// 本次首次撤销的旧实例；旧身份已由 Remove/Expire/Clear 撤销时不重复通知。
     std::optional<node_execution::PluginRemoved> replaced;
 
@@ -68,20 +67,31 @@ struct PluginCatalogOptions
 class PluginCatalog
 {
 public:
-    /// 当前端点身份及已被替换 UUID 各自的硬上限；满时明确拒绝新增/替换，不驱逐隔离记录。
+    /// 上限只约束当前有效登记与未完成握手，删除后立即归还容量。
     static constexpr std::size_t kMaxEndpointIdentities = 4096;
-    static constexpr std::size_t kMaxReplacedIdentities = 4096;
+    static constexpr std::size_t kMaxPendingRegistrations = 4096;
+    static constexpr std::chrono::seconds kRegistrationTimeout{10};
     explicit PluginCatalog(PluginCatalogOptions options = {});
 
-    /** @brief 校验完整冻结登记后提交实例及路由；拒绝或准备失败保留原目录和在途信用。
-     * 同 UUID 失租/撤销恢复须重查在线冲突，恢复可见性返回 kRegistered；活跃重登为 kIdempotent。
-     * 同端点新 UUID 接管后旧 UUID 永远不能在本目录代次重新登记，包括旧信用已归还的情况。
-     */
-    RegisterResult RegisterPlugin(PluginInstanceAdvertisement command, node_execution::TimePoint now);
-    bool Touch(const node_execution::RuntimeToken& expected, node_execution::TimePoint now);
-
+    /** @brief 创建受期限和容量限制的待提交会话；相同尝试幂等返回原票据且不延长期限。 */
+    node_execution::BeginRegistrationResult BeginRegistration(
+        node_execution::PluginRegistrationAttempt attempt, std::string newSessionId, node_execution::TimePoint now
+    );
+    /** @brief 只接受有效票据；活跃重复提交须声明完全一致且不续租、不重置执行信用。 */
+    RegisterResult RegisterPlugin(
+        std::string_view sessionId, PluginInstanceAdvertisement command, node_execution::TimePoint now
+    );
+    bool Touch(const node_execution::PluginRegistrationToken& expected, node_execution::TimePoint now);
+    bool CancelRegistration(const node_execution::PluginRegistrationToken& expected);
+    /** @brief 外围预算账本仅查询当前待提交身份，不取得完整广告。 */
+    bool HasPendingRegistration(const std::string& sessionId) const;
+    bool ContainsRegistration(const node_execution::PluginRegistrationToken& token, node_execution::TimePoint now)
+        const;
+    void ExpirePending(node_execution::TimePoint now);
+    std::string PendingSession(const node_execution::PluginRegistrationAttempt& attempt, node_execution::TimePoint now)
+        const;
     std::optional<node_execution::PluginRemoved> Remove(
-        const node_execution::RuntimeToken& expected, node_execution::PluginRemovalReason reason
+        const node_execution::PluginRegistrationToken& expected, node_execution::PluginRemovalReason reason
     );
 
     /** @brief 按精确发布、合同与字节预算原子预留活实例；完成尾部须 Release。 */
@@ -103,9 +113,7 @@ public:
     node_execution::PluginProjection Capture(node_execution::TimePoint now) const;
     /** @brief 只复制当前在线广告，不复制活动计数/期限或生成第二份中间投影。 */
     std::vector<PluginInstanceAdvertisement> CaptureAdvertisements(node_execution::TimePoint now) const;
-    /** @brief 撤销所有可见实例，不清冻结端点身份、替换隔离或未归还信用。
-     * 身份容量只能在外围停止通信并排空后，销毁整个目录、建立新节点代次时重新取得。
-     */
+    /** @brief 删除全部登记和待提交会话；尚未归还的执行信用只保留到最后一次 Release。 */
     std::vector<node_execution::PluginRemoved> Clear(node_execution::PluginRemovalReason reason);
 
     std::size_t Count(node_execution::TimePoint now) const;
@@ -114,7 +122,11 @@ private:
     struct InstanceRecord
     {
         node_execution::PluginInstance instance;
-        bool registered = true;
+    };
+    struct PendingRegistration
+    {
+        node_execution::PluginRegistrationAttempt attempt;
+        node_execution::TimePoint deadline;
     };
     struct RetiredInvocations
     {
@@ -131,15 +143,15 @@ private:
     RegisterResult CommitRegistration(
         node_execution::PluginInstance instance, std::optional<std::string> replacedInstanceId
     );
-    void RemoveInstance(const std::string& instanceId);
+    void RemoveInstances(const std::vector<node_execution::PluginRemoved>& removed);
     bool MatchesToken(const node_execution::PluginInstance& instance, const node_execution::RuntimeToken& token) const;
 
     PluginCatalogOptions m_options;
-    /// 每端点保留最后接纳的冻结身份；撤销/失租不删除，不参与路由直到完整重登记。
+    /// 只保存当前登记；失效广告不进入历史身份墓碑。
     std::unordered_map<std::string, InstanceRecord> m_instances;
-    /// 替换后只保留真实未退出的信用；归零可删除，隔离 UUID 独立继续保留。
+    std::unordered_map<std::string, PendingRegistration> m_pendingRegistrations;
+    /// 不含广告，只在尚有真实未退出的调用时保留。
     std::unordered_map<std::string, RetiredInvocations> m_retiredInstances;
-    std::unordered_set<std::string> m_replacedInstanceIds;
     std::map<std::pair<std::string, std::string>, PluginRouteBucket> m_pluginsByRelease;
 };
 

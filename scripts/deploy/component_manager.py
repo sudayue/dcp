@@ -975,9 +975,19 @@ def command_entry_path(prefix, state, command_dir):
 
 @contextmanager
 def migrate_runtime_layout(prefix):
-    """旧代退出且持生命周期锁时迁移整个目录；冲突先拒绝，安装失败按逆序归还。"""
+    """旧代退出且持生命周期锁时迁移已知目录；冲突先拒绝，安装失败按逆序归还。"""
     if alive_record(prefix):
         raise ValueError("运行数据迁移前受管进程必须实际退出")
+
+    def migration_path(name):
+        # safe_path 允许前缀内链接；目录改名还必须拒绝每一级链接，避免迁移别处的用户数据。
+        path = prefix
+        for part in PurePosixPath(name).parts:
+            path = path / part
+            if path.is_symlink():
+                raise ValueError("运行目录迁移不能通过符号链接：" + name)
+        return safe_path(prefix, name)
+
     locations = (("db", "data/db"), ("result", "data/results"),
                  ("plugins/acoustic/data", "data/plugins/acoustic"),
                  ("plugins/model/data", "data/plugins/model"),
@@ -985,23 +995,42 @@ def migrate_runtime_layout(prefix):
                  ("plugins/model/logs", "logs/plugins/model"), ("log", "logs/console"))
     moves = []
     for original, destination in locations:
-        old, new = safe_path(prefix, original), safe_path(prefix, destination)
-        if old.is_symlink() or new.is_symlink():
-            raise ValueError("运行目录迁移不能通过符号链接：" + original)
+        old, new = migration_path(original), migration_path(destination)
         if not old.exists():
             continue
         if not old.is_dir() or new.exists():
             raise ValueError("运行目录迁移冲突，保留两侧内容，请先人工核对：" + original + " -> " + destination)
         moves.append((old, new))
+
+    # 旧组件内布局先整体迁移，再仅折叠默认 acoustic 实例的已知数据目录。
+    acoustic_root = "plugins/acoustic/data" if (prefix / "plugins/acoustic/data").exists() else "data/plugins/acoustic"
+    flatten_moves = []
+    for name in ("cache", "input_snapshots"):
+        original, destination = acoustic_root + "/acoustic/" + name, acoustic_root + "/" + name
+        old, new = migration_path(original), migration_path(destination)
+        if not old.exists():
+            continue
+        if not old.is_dir() or new.exists():
+            raise ValueError("运行目录迁移冲突，保留两侧内容，请先人工核对：" + original + " -> " + destination)
+        flatten_moves.append((prefix / "data/plugins/acoustic/acoustic" / name,
+                              prefix / "data/plugins/acoustic" / name))
+    moves.extend(flatten_moves)
     completed = []
     try:
         for old, new in moves:
             new.parent.mkdir(parents=True, exist_ok=True)
             old.replace(new)
             completed.append((old, new))
+        if flatten_moves:
+            try:
+                (prefix / "data/plugins/acoustic/acoustic").rmdir()
+            except OSError as error:
+                if error.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
+                    raise
         yield
     except BaseException:
         for old, new in reversed(completed):
+            old.parent.mkdir(parents=True, exist_ok=True)
             new.replace(old)
         raise
 

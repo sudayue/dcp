@@ -126,6 +126,20 @@ python3 scripts/run_tests.py debug --suite platform
 插件使用唯一 `endpoint` 同时监听并向本机 Platform 登记服务地址，默认使用回环地址。
 `platform_endpoint` 是登记请求的目标地址，不是额外的插件监听端口。endpoint 须为固定、可访问的地址，
 不能使用 0.0.0.0、[::] 或端口 0；不增加仅允许回环地址的接入限制。
+
+插件接入为 Begin → Commit 两阶段：宿主先以 endpoint、instance_id 和 attempt_id 申请目录生成的 session_id，
+再携带票据提交完整声明。Begin 不发布路由，待提交会话固定 10 秒有效，受当前并发和内存预算约束；
+仅在待提交会话仍有效时，同 attempt 重试复用原票据且不刷新期限；过期记录删除后，
+同一 attempt 可重新 Begin 获得新票据，原票据仍然无效，不永久保存 attempt 幂等历史。
+未知或过期票据不能创建登记，已有有效会话不能被抢占。
+同票据同声明重复提交幂等，不续租、不重置在途额度；成功激活时作废同端点的其他待提交会话。
+心跳、注销及故障摘除都精确匹配当前会话，旧消息不能操作后来建立的登记。正常停止主动 Close；
+崩溃后同端点新进程可能等待旧租约失效，默认从最后一次心跳起 15 秒。
+失效登记及完整广告从目录删除，后续成功提交的运维快照同步移除；既有快照读者按实际尾部释放所持广告预算。
+未真实结束调用仅保留必要信用和预算，同 UUID 重登记延续未归还信用。目录不保留永久 UUID 历史，
+仍存活的进程可重新完成握手；watchdog 继续只负责进程监督和启动确认，不参与登记授权。
+当前模型路径、实例 YAML 发现和固定端口部署方式保持，动态端口及模型目录自动发现另行设计。
+
 当前 HTTP 路径为 `/api/dcp/v4/`，旧 v3/v2 路由返回 404。统一执行与子调用 的公共与内部 RPC 使用统一接入版本；
 VERSION 为 1.6.1；正式组件为 platform/acoustic/model，已准备 Bellhop 断面求解由 dcp_plugin_acoustic 承担。
 
@@ -257,8 +271,8 @@ Model 使用包内完整操作定义；原生参数 max_running 默认继承包�
 接收器按使用阶段选择驻留：正在使用和下一批可运行输入可保持内存，较远排队输入写入临时缓存；
 不再用 64 KiB 阈值把大小等同于热度。块上限 1 MiB，正文与统一进程预算租约一起移动，文件长度不重复计作内存占用。
 正文被算法或发送者借用时不能逐出；预取只覆盖下一批可启动并发，消费完成直接销毁不再使用的输入。
-平台的临时载荷缓存默认 `data/cache`，声学与 Model 程序默认各自的 `data/plugins/<组件>/<实例名>/cache`；
-声学实例模板和 Model 部署装配进一步按实例使用 `data/plugins/<组件>/<实例名>/cache`。
+平台的临时载荷缓存默认 `data/cache`，默认声学实例为 `data/plugins/acoustic/cache`；
+自定义声学实例与 Model 使用 `data/plugins/<组件>/<实例名>/cache`。
 本地载荷缓存代码固定为 1 GiB。
 每次启动在缓存目录下创建一个 UUID 子目录，用于隔离本次进程使用的临时文件；UUID 不是任务 ID。
 旧启动目录在确认没有进程或读取租约持有后，清理受管文件并移除空目录，含未知文件的目录保留。
@@ -292,8 +306,9 @@ logging:
 ```
 
 插件静态身份库固定为 `data/db/plugin.db`，仅只读查询，不存在时明确失败且不创建。
-缓存固定为 `data/plugins/<组件>/<实例名>/cache`，日志固定为 `logs/plugins/<组件>/<实例名>.log`，
-声学快照固定为同实例 `data/<实例名>/input_snapshots`。未设置 Model 实例名时，路径使用组件名 `model`。
+默认 acoustic 实例缓存固定为 `data/plugins/acoustic/cache`，快照固定为 `data/plugins/acoustic/input_snapshots`；
+自定义声学及 Model 缓存为 `data/plugins/<组件>/<实例名>/cache`，声学快照位于该缓存同级 input_snapshots/。
+日志固定为 `logs/plugins/<组件>/<实例名>.log`。未设置 Model 实例名时，路径使用组件名 `model`。
 实例名须为安全的单段目录名；所有路径相对安装根工作目录，由具体进程装配，不添加运行 UUID。
 YAML 中旧 plugin_db、payload_directory、log_file、snapshot_directory 字段明确拒绝，升级前必须删除；
 Model 对应的三个 CLI 路径参数已经移除，传入时明确报未知参数。`--describe_config` 仍输出实际日志路径，
@@ -827,18 +842,21 @@ PluginRuntime::Request 不持久保存执行预算；完整输入交付后在授
 RPC 版本只在 `cmake/DcpRpcVersion.cmake` 定义；CMake 仅生成 `dcp/ProtocolVersion.h` 的版本常量，
 构建元数据读取相同定义。正式合同直接编辑普通 `.proto`，package 和对应 C++ 命名空间固定，
 例如 `dcp.execution` 与 `dcp::execution`；不使用 Proto 模板和 `dcp::rpc` 别名。
-插件登记、节点登记、反向探测均在请求及响应中携带 `protocol_version`，严格相等才接入；
+插件 Begin/Commit 登记、节点登记、反向探测均在请求及响应中携带 `protocol_version`，严格相等才接入；
 缺失为 0，必须拒绝。接收方校验先于广告解析/登记/探测副作用，发起方也不能接纳缺失或错误版本响应。
 心跳、实例广告、任务消息不重复携带版本；后续通过准确会话和任务绑定校验。
 
-Platform 与 Plugin Process 使用同一 RPC；插件探针已移除，不提供旧协议转换层，不与旧进程混跑。
+Platform 与 Plugin Process 使用同一 RPC；v16 引入两阶段登记及主动注销，须同步重新构建并整套升级。
+插件探针已移除，不提供旧协议转换层，不与旧进程混跑；HTTP v4、Model ABI、静态身份 Schema 12 和运行投影格式 14 不变。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
 静态身份库采用格式 12，运维投影采用格式 14，项目 VERSION 为 1.6.1。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
 plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。
-RegisterPlugin 接收 RegisterPluginRequest，通过 instance 字段携带 PluginInstanceAdvertisement，版本位于握手外围。
+BeginPluginRegistration 申请有期限的 session_id，RegisterPlugin 接收 RegisterPluginRequest，
+通过 instance 字段携带 PluginInstanceAdvertisement，并以 session_id 完成提交；版本位于两阶段握手外围。
+PluginHeartbeat 与 ClosePluginRegistration 精确匹配 endpoint、instance_id、session_id。
 投递和生命周期查询返回显式输入/实例错误，未知或错误均不能推导执行退出；子取消共用调用关联 ID 校验。
 版本由接入握手双向校验，不注册历史带版本服务名；流在握手绑定任务，头携带长度，编码来自冻结合同。
 公共客户端分别核对每个方法的固定服务、全名和请求/响应类型，不能要求所有方法属于同一服务。

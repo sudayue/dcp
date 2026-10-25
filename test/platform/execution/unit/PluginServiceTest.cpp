@@ -1,6 +1,7 @@
-/** @brief 插件目录、预留与锁外通知职责测试。 */
+/** @brief 登记服务统一移除通知、生命周期与过期清扫测试。 */
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -13,37 +14,15 @@
 
 namespace dcp {
 namespace {
-PluginInstanceAdvertisement MakeCommand(const std::string& instanceId, const std::string& endpoint)
+PluginInstanceAdvertisement Command(const std::string& id = "first")
 {
     PluginInstanceAdvertisement command;
-    command.instanceId = instanceId;
-    command.rpcEndpoint = endpoint;
+    command.instanceId = id;
+    command.rpcEndpoint = "127.0.0.1:9001";
     command.instanceName = "测试实例";
     command.advertisement = test::TestDescriptor();
+    command.advertisement = test::ConfigureSingleOperation(command.advertisement, "echo.copy", 1024, 4096);
     return command;
-}
-
-TEST(PluginServiceTest, ReservationKeepsDirectoryAndRemovalCallbackAccessible)
-{
-    PluginDirectory directory;
-    PluginServiceOptions options;
-    std::size_t callbackCount = 0;
-    options.removedCallback = [&](const node_execution::PluginRemoved&) {
-        EXPECT_EQ(directory.Count(), 0U);
-        ++callbackCount;
-    };
-    PluginService service(options, directory);
-    ASSERT_TRUE(
-        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
-    );
-    auto reservation = service.ReserveTarget(test::TestSelection(), 1);
-    ASSERT_TRUE(reservation);
-    EXPECT_TRUE(service.Touch({"127.0.0.1:9001", "instance-a"}));
-    EXPECT_TRUE(service.Remove({"127.0.0.1:9001", "instance-a"}, node_execution::PluginRemovalReason::kRuntimeReplaced)
-    );
-    EXPECT_EQ(reservation->Target().instanceId, "instance-a");
-    reservation.reset();
-    EXPECT_EQ(callbackCount, 1U);
 }
 
 TEST(PluginServiceTest, LifecycleIsIdempotent)
@@ -58,76 +37,95 @@ TEST(PluginServiceTest, LifecycleIsIdempotent)
     EXPECT_EQ(service.GetState(), PluginServiceState::kStopped);
 }
 
-TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
+TEST(PluginServiceTest, CloseUsesOneRemovalCallbackOutsideDirectoryLock)
 {
     PluginDirectory directory;
-    PluginService service({}, directory);
-    ASSERT_TRUE(
-        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
-    );
-    const auto target = service.ReserveTarget(test::TestSelection(), 1);
-    ASSERT_TRUE(target);
-    EXPECT_EQ(target->Target().instanceId, "instance-a");
-    EXPECT_EQ(service.CaptureProjection().plugins.size(), 1U);
-    EXPECT_EQ(service.InstanceAdvertisements()->size(), 1U);
-}
-
-TEST(PluginServiceTest, ReplaceAndRemoveEmitChangeCallbacks)
-{
-    PluginDirectory directory;
-    std::vector<node_execution::PluginRemoved> removed;
-    int changed = 0;
     PluginServiceOptions options;
-    options.removedCallback = [&](const auto& event) { removed.push_back(event); };
+    std::size_t removed = 0;
+    int changed = 0;
+    options.removedCallback = [&](const node_execution::PluginRemoved& event) {
+        EXPECT_EQ(directory.Count(), 0U);
+        EXPECT_EQ(event.reason, node_execution::PluginRemovalReason::kUnregistered);
+        ++removed;
+    };
     options.pluginsChangedCallback = [&] { ++changed; };
     PluginService service(options, directory);
-    ASSERT_TRUE(
-        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
-    );
-    ASSERT_TRUE(
-        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
-    );
-    ASSERT_TRUE(
-        service.Remove({"127.0.0.1:9001", "instance-new"}, node_execution::PluginRemovalReason::kRuntimeReplaced)
-    );
-    ASSERT_EQ(removed.size(), 2U);
-    EXPECT_EQ(removed.front().instance.instanceId, "instance-old");
-    EXPECT_EQ(changed, 3);
+    const auto registered = test::RegisterPlugin(service, Command());
+    ASSERT_TRUE(registered.IsChanged());
+    auto held = service.ReserveTarget(test::TestSelection(), 1);
+    ASSERT_TRUE(held);
+    EXPECT_TRUE(service.Touch(registered.instance));
+    EXPECT_TRUE(service.CloseRegistration(registered.instance));
+    EXPECT_FALSE(service.CloseRegistration(registered.instance));
+    EXPECT_EQ(removed, 1U);
+    EXPECT_EQ(changed, 2);
+    EXPECT_EQ(held->Target().instanceId, "first");
+    held.reset();
 }
 
-TEST(PluginServiceTest, StaleTouchAndRemovalCannotAffectReplacement)
+TEST(PluginServiceTest, ClosingPendingDoesNotPublishAnInstanceRemoval)
 {
     PluginDirectory directory;
-    PluginService service({}, directory);
-    ASSERT_TRUE(
-        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
-    );
-    ASSERT_TRUE(
-        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
-    );
-    EXPECT_FALSE(service.Touch({"127.0.0.1:9001", "instance-old"}));
-    EXPECT_FALSE(service.Remove(
-        {"127.0.0.1:9001", "instance-old"}, node_execution::PluginRemovalReason::kCalculateTransportFailed
-    ));
-    EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1));
+    int notifications = 0;
+    PluginServiceOptions options;
+    options.removedCallback = [&](const auto&) { ++notifications; };
+    options.pluginsChangedCallback = [&] { ++notifications; };
+    PluginService service(options, directory);
+    const auto opened = service.BeginRegistration({"first", "127.0.0.1:9001", "attempt"});
+    ASSERT_TRUE(opened.success);
+    const node_execution::PluginRegistrationToken token{"127.0.0.1:9001", "first", opened.sessionId};
+    EXPECT_TRUE(service.CloseRegistration(token));
+    EXPECT_FALSE(service.CloseRegistration(token));
+    EXPECT_FALSE(service.RegisterPlugin(opened.sessionId, Command()).IsSuccess());
+    EXPECT_EQ(notifications, 0);
 }
 
-TEST(PluginServiceTest, ReservationAndComputeCreditReturnAfterTheLastOwner)
+TEST(PluginServiceTest, ExpiredReregistrationPublishesOldRemovalAndNewAdvertisement)
 {
-    PluginDirectory directory;
-    PluginService service({}, directory);
-    auto command = MakeCommand("instance-a", "127.0.0.1:9001");
-    command.advertisement.publishedLimits.maxActiveExecutions = 1;
-    command.advertisement.publishedLimits.maxQueuedTasks = 0;
-    ASSERT_TRUE(service.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
-    auto reservation = service.ReserveTarget(test::TestSelection(), 1);
-    ASSERT_TRUE(reservation);
+    auto now = node_execution::TimePoint{};
+    PluginDirectoryOptions directoryOptions;
+    directoryOptions.heartbeatTimeout = std::chrono::milliseconds(10);
+    directoryOptions.clockNow = [&] { return now; };
+    PluginDirectory directory(directoryOptions);
+    int changed = 0;
+    std::vector<node_execution::PluginRemoved> removed;
+    PluginServiceOptions options;
+    options.pluginsChangedCallback = [&] { ++changed; };
+    options.removedCallback = [&](const auto& event) { removed.push_back(event); };
+    PluginService service(options, directory);
+    const auto first = test::RegisterPlugin(service, Command());
+    ASSERT_TRUE(first.IsChanged());
+    auto held = service.ReserveTarget(test::TestSelection(), 1);
+    ASSERT_TRUE(held);
+    now += std::chrono::milliseconds(10);
+    EXPECT_FALSE(service.Touch(first.instance));
+    const auto current = test::RegisterPlugin(service, Command());
+    ASSERT_TRUE(current.IsChanged());
+    ASSERT_EQ(removed.size(), 1U);
+    EXPECT_EQ(removed.front().instance.sessionId, first.instance.sessionId);
+    EXPECT_EQ(changed, 2);
     EXPECT_FALSE(service.ReserveTarget(test::TestSelection(), 1));
-    reservation.reset();
+    EXPECT_EQ(service.RegisterPlugin(current.instance.sessionId, Command()).status, RegisterStatus::kIdempotent);
+    EXPECT_EQ(changed, 2);
+    EXPECT_FALSE(service.CloseRegistration(first.instance));
+    held.reset();
     EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1));
 }
 
-TEST(PluginServiceTest, ThrowingRemovalAndChangeNotificationsCannotPreventDirectoryCommit)
+TEST(PluginServiceTest, NewBeginCannotReplaceActiveInstance)
+{
+    PluginDirectory directory;
+    PluginService service({}, directory);
+    const auto current = test::RegisterPlugin(service, Command());
+    ASSERT_TRUE(current.IsChanged());
+    EXPECT_FALSE(test::RegisterPlugin(service, Command("other")).IsSuccess());
+    EXPECT_TRUE(service.IsCurrent({current.instance.rpcEndpoint, current.instance.instanceId}));
+    EXPECT_EQ(service.InstanceAdvertisements()->size(), 1U);
+    EXPECT_TRUE(service.CloseRegistration(current.instance));
+    EXPECT_TRUE(test::RegisterPlugin(service, Command("other")).IsChanged());
+}
+
+TEST(PluginServiceTest, ThrowingCallbacksDoNotPreventRemovalOrStop)
 {
     PluginDirectory directory;
     PluginServiceOptions options;
@@ -136,21 +134,17 @@ TEST(PluginServiceTest, ThrowingRemovalAndChangeNotificationsCannotPreventDirect
     options.stoppingCallback = [] { throw std::runtime_error("停止回调异常"); };
     PluginService service(options, directory);
     ASSERT_TRUE(service.Start());
-    ASSERT_TRUE(
-        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
-    );
-    ASSERT_TRUE(
-        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
-    );
-    EXPECT_TRUE(service.IsCurrent({"127.0.0.1:9001", "instance-new"}));
-    EXPECT_TRUE(
-        service.Remove({"127.0.0.1:9001", "instance-new"}, node_execution::PluginRemovalReason::kRuntimeReplaced)
-    );
+    const auto registered = test::RegisterPlugin(service, Command());
+    ASSERT_TRUE(registered.IsChanged());
+    EXPECT_TRUE(service.CloseRegistration(registered.instance));
+    EXPECT_EQ(service.PluginCount(), 0U);
+    EXPECT_TRUE(test::RegisterPlugin(service, Command()).IsChanged());
     service.Stop();
     EXPECT_EQ(service.GetState(), PluginServiceState::kStopped);
+    EXPECT_EQ(service.PluginCount(), 0U);
 }
 
-TEST(PluginServiceTest, HeartbeatExpiryLoopRemovesAndNotifies)
+TEST(PluginServiceTest, ExpiryLoopRemovesAndNotifies)
 {
     PluginDirectoryOptions directoryOptions;
     directoryOptions.heartbeatTimeout = std::chrono::milliseconds(20);
@@ -164,92 +158,48 @@ TEST(PluginServiceTest, HeartbeatExpiryLoopRemovesAndNotifies)
         }
     };
     PluginService service(options, directory);
-    ASSERT_TRUE(
-        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
-    );
+    ASSERT_TRUE(test::RegisterPlugin(service, Command()).IsChanged());
     ASSERT_TRUE(service.Start());
     for (int attempt = 0; attempt < 100 && removed == 0; ++attempt) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     service.Stop();
-    EXPECT_EQ(removed, 1);
+    EXPECT_EQ(removed.load(), 1);
     EXPECT_EQ(service.PluginCount(), 0U);
 }
-}  // namespace
-}  // namespace dcp
 
-namespace dcp {
-namespace {
-TEST(PluginServiceTest, UnsweptSameUuidRecoveryNotifiesCompleteAdvertisementWithoutReturningCredit)
+TEST(PluginServiceTest, ConcurrentCommitAndCloseCannotLeaveAnActiveOrPendingRegistration)
 {
-    auto now = node_execution::TimePoint{};
-    PluginDirectoryOptions directoryOptions;
-    directoryOptions.heartbeatTimeout = std::chrono::milliseconds(10);
-    directoryOptions.clockNow = [&] { return now; };
-    PluginDirectory directory(directoryOptions);
-    int changed = 0;
+    auto budget = std::make_shared<memory::MemoryBudget>(256 * 1024);
+    PluginDirectory directory({std::chrono::seconds(15), {}, 1024, budget});
+    std::atomic<int> removals{0};
     PluginServiceOptions options;
-    options.pluginsChangedCallback = [&] {
-        ++changed;
-        EXPECT_EQ(directory.Capture().plugins.size(), 1U);
-    };
+    options.removedCallback = [&](const auto&) { ++removals; };
     PluginService service(options, directory);
-    auto command = MakeCommand("instance-a", "127.0.0.1:9001");
-    command.advertisement.publishedLimits.maxActiveExecutions = 1;
-    command.advertisement.publishedLimits.maxQueuedTasks = 0;
-    ASSERT_TRUE(service.RegisterPlugin(test::EnabledRegistration(command)).IsChanged());
-    auto held = service.ReserveTarget(test::TestSelection(), 1);
-    ASSERT_TRUE(held);
-    now += std::chrono::milliseconds(10);
-    EXPECT_TRUE(service.InstanceAdvertisements()->empty());
-    EXPECT_FALSE(service.Touch({command.rpcEndpoint, command.instanceId}));
-    EXPECT_TRUE(service.RegisterPlugin(test::EnabledRegistration(command)).IsChanged());
-    EXPECT_EQ(changed, 2);
-    EXPECT_EQ(service.InstanceAdvertisements()->size(), 1U);
-    EXPECT_FALSE(service.ReserveTarget(test::TestSelection(), 1));
-    EXPECT_EQ(service.RegisterPlugin(test::EnabledRegistration(command)).status, RegisterStatus::kIdempotent);
-    EXPECT_EQ(changed, 2);
-    held.reset();
-    EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1));
-}
-
-TEST(PluginServiceTest, ReplacingRemovedIdentityNotifiesOnlyOnceAndRejectsDelayedRegistration)
-{
-    PluginDirectory directory;
-    std::vector<node_execution::PluginRemoved> removed;
-    int changed = 0;
-    PluginServiceOptions options;
-    options.removedCallback = [&](const auto& event) { removed.push_back(event); };
-    options.pluginsChangedCallback = [&] { ++changed; };
-    PluginService service(options, directory);
-    auto first = MakeCommand("instance-old", "127.0.0.1:9001");
-    first.advertisement.publishedLimits.maxActiveExecutions = 1;
-    first.advertisement.publishedLimits.maxQueuedTasks = 0;
-    ASSERT_TRUE(service.RegisterPlugin(test::EnabledRegistration(first)).IsChanged());
-    auto held = service.ReserveTarget(test::TestSelection(), 1);
-    ASSERT_TRUE(held);
-    ASSERT_TRUE(service.Remove(
-        {first.rpcEndpoint, first.instanceId}, node_execution::PluginRemovalReason::kCalculateTransportFailed
-    ));
-    ASSERT_EQ(removed.size(), 1U);
-    EXPECT_EQ(changed, 2);
-    auto second = first;
-    second.instanceId = "instance-new";
-    const auto replacement = service.RegisterPlugin(test::EnabledRegistration(second));
-    ASSERT_TRUE(replacement.IsChanged());
-    EXPECT_FALSE(replacement.replaced);
-    EXPECT_EQ(removed.size(), 1U);
-    EXPECT_EQ(changed, 3);
-    EXPECT_EQ(service.RegisterPlugin(test::EnabledRegistration(first)).status, RegisterStatus::kConflict);
-    EXPECT_EQ(removed.size(), 1U);
-    EXPECT_EQ(changed, 3);
-    auto current = service.ReserveTarget(test::TestSelection(), 1);
-    ASSERT_TRUE(current);
-    held.reset();
-    EXPECT_FALSE(service.ReserveTarget(test::TestSelection(), 1));
-    EXPECT_TRUE(service.IsCurrent({second.rpcEndpoint, second.instanceId}));
-    current.reset();
-    EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1));
+    const auto command = Command();
+    for (int iteration = 0; iteration < 200; ++iteration) {
+        const auto opened =
+            service.BeginRegistration({command.instanceId, command.rpcEndpoint, "race-" + std::to_string(iteration)});
+        ASSERT_TRUE(opened.success) << opened.message;
+        std::promise<void> start;
+        const auto ready = start.get_future().share();
+        const int before = removals.load();
+        auto commit = std::async(std::launch::async, [&] {
+            ready.wait();
+            return service.RegisterPlugin(opened.sessionId, command).IsSuccess();
+        });
+        auto close = std::async(std::launch::async, [&] {
+            ready.wait();
+            return service.CloseRegistration({command.rpcEndpoint, command.instanceId, opened.sessionId});
+        });
+        start.set_value();
+        const bool committed = commit.get();
+        EXPECT_TRUE(close.get());
+        EXPECT_EQ(directory.Count(), 0U);
+        EXPECT_EQ(budget->Snapshot().usedBytes, 0U);
+        EXPECT_EQ(removals.load() - before, committed ? 1 : 0);
+        EXPECT_FALSE(service.RegisterPlugin(opened.sessionId, command).IsSuccess());
+    }
 }
 }  // namespace
 }  // namespace dcp

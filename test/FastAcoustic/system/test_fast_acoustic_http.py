@@ -212,7 +212,10 @@ def run(args):
                 description = json.loads(checked([plugin, f"--config={path}", "--describe_config"], work))
                 assert description["enabled_operations"] == [OPERATION]
                 plugin_work.append(work)
-                snapshot_directories[work] = work / "data/plugins/acoustic" / config["instance_name"] / "input_snapshots"
+                data_root = work / "data/plugins/acoustic"
+                if config["instance_name"] != "acoustic":
+                    data_root /= config["instance_name"]
+                snapshot_directories[work] = data_root / "input_snapshots"
                 plugin_log_files[work] = work / description["log_file"]
             log = (work / "process.log").open("w+")
             logs.append(log)

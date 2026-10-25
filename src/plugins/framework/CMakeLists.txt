@@ -52,6 +52,7 @@ target_link_libraries(dcp_plugin_registration_rpc
         dcp_execution_codec
         dcp_protocol_plugin_registration_service
         dcp::brpc
+        dcp::identity
         dcp::net
         dcp::log
         dcp::warnings

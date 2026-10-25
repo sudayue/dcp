@@ -69,10 +69,11 @@ protected:
             {"run", execution_contract::PayloadEncoding::kJson, execution_contract::PayloadEncoding::kJson}
         };
         ASSERT_TRUE(m_plugins.Start());
-        ASSERT_TRUE(m_directory
-                        .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
-                            m_pluginId, "127.0.0.1:9999", "测试", test::EnableAllOperations(m_descriptor)
-                        }))
+        ASSERT_TRUE(dcp::test::RegisterPlugin(
+                        m_directory, test::EnabledRegistration(PluginInstanceAdvertisement{
+                                         m_pluginId, "127.0.0.1:9999", "测试", test::EnableAllOperations(m_descriptor)
+                                     })
+        )
                         .IsSuccess());
         m_tasks.ConfigureTasks(
             m_nodeId, [this] { return m_controlId; },
@@ -383,10 +384,11 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     descriptor.contract.release.version = "1.0.0";
     descriptor.publishedLimits.maxQueuedTasks = 128;
     descriptor.contract.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
-    ASSERT_TRUE(directory
-                    .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
-                        pluginId, "127.0.0.1:9998", "测试", test::EnableAllOperations(descriptor)
-                    }))
+    ASSERT_TRUE(dcp::test::RegisterPlugin(
+                    directory, test::EnabledRegistration(PluginInstanceAdvertisement{
+                                   pluginId, "127.0.0.1:9998", "测试", test::EnableAllOperations(descriptor)
+                               })
+    )
                     .IsSuccess());
     std::vector<std::shared_ptr<NodeExecutionService::Task>> calls;
     PluginService plugins({}, directory);
@@ -869,6 +871,15 @@ TEST_F(PluginInvocationRpcTest, RegistrationVersionMismatchNeverChangesDirectory
         EXPECT_EQ(m_plugins.InstanceAdvertisements()->size(), initialCount);
     }
     request.set_protocol_version(protocol::kRpcVersion);
+    dcp::common::BeginPluginRegistrationRequest begin;
+    begin.set_protocol_version(protocol::kRpcVersion);
+    begin.set_endpoint(request.instance().endpoint());
+    begin.set_instance_id(request.instance().instance_id());
+    begin.set_attempt_id(GenerateUuidV4());
+    dcp::common::BeginPluginRegistrationResponse opened;
+    service.BeginPluginRegistration(nullptr, &begin, &opened, nullptr);
+    ASSERT_TRUE(opened.success()) << opened.message();
+    request.set_session_id(opened.session_id());
     dcp::common::RegisterPluginResponse response;
     service.RegisterPlugin(nullptr, &request, &response, nullptr);
     ASSERT_TRUE(response.success()) << response.message();
@@ -893,6 +904,15 @@ TEST_F(PluginInvocationRpcTest, RegistrationRejectsInvalidAdvertisementsBeforeUp
         valid.mutable_instance()
     );
     const auto initialCount = m_plugins.InstanceAdvertisements()->size();
+    dcp::common::BeginPluginRegistrationRequest begin;
+    begin.set_protocol_version(protocol::kRpcVersion);
+    begin.set_endpoint(valid.instance().endpoint());
+    begin.set_instance_id(valid.instance().instance_id());
+    begin.set_attempt_id(GenerateUuidV4());
+    dcp::common::BeginPluginRegistrationResponse opened;
+    service.BeginPluginRegistration(nullptr, &begin, &opened, nullptr);
+    ASSERT_TRUE(opened.success()) << opened.message();
+    valid.set_session_id(opened.session_id());
     const std::vector<std::function<void(dcp::common::PluginInstanceAdvertisement&)>> changes{
         [](auto& request) { request.clear_plugin(); }, [](auto& request) { request.set_instance_id("invalid"); },
         [](auto& request) { request.set_endpoint("invalid"); },
@@ -917,6 +937,103 @@ TEST_F(PluginInvocationRpcTest, RegistrationRejectsInvalidAdvertisementsBeforeUp
     service.RegisterPlugin(nullptr, &valid, &accepted, nullptr);
     EXPECT_TRUE(accepted.success()) << accepted.message();
     EXPECT_EQ(m_plugins.InstanceAdvertisements()->size(), initialCount + 1);
+}
+
+TEST_F(PluginInvocationRpcTest, RegistrationSessionCannotBeCreatedByOldCommitOrClosedByOldToken)
+{
+    PluginRegistrationRpc service(m_plugins);
+    const auto initialCount = m_plugins.InstanceAdvertisements()->size();
+    dcp::common::RegisterPluginRequest commit;
+    commit.set_protocol_version(protocol::kRpcVersion);
+    protocol::WriteInstanceAdvertisement(
+        {GenerateUuidV4(), "192.0.2.8:9200", "会话测试", test::EnableAllOperations(m_descriptor)},
+        commit.mutable_instance()
+    );
+    commit.set_session_id(GenerateUuidV4());
+    dcp::common::RegisterPluginResponse rejected;
+    service.RegisterPlugin(nullptr, &commit, &rejected, nullptr);
+    EXPECT_FALSE(rejected.success());
+    EXPECT_EQ(m_plugins.InstanceAdvertisements()->size(), initialCount);
+
+    dcp::common::BeginPluginRegistrationRequest begin;
+    begin.set_protocol_version(protocol::kRpcVersion);
+    begin.set_endpoint(commit.instance().endpoint());
+    begin.set_instance_id(commit.instance().instance_id());
+    begin.set_attempt_id(GenerateUuidV4());
+    dcp::common::BeginPluginRegistrationResponse first;
+    service.BeginPluginRegistration(nullptr, &begin, &first, nullptr);
+    ASSERT_TRUE(first.success()) << first.message();
+    EXPECT_EQ(m_plugins.InstanceAdvertisements()->size(), initialCount);
+    commit.set_session_id(first.session_id());
+    dcp::common::RegisterPluginResponse registered;
+    service.RegisterPlugin(nullptr, &commit, &registered, nullptr);
+    ASSERT_TRUE(registered.success()) << registered.message();
+    service.RegisterPlugin(nullptr, &commit, &registered, nullptr);
+    EXPECT_TRUE(registered.success());
+    EXPECT_EQ(m_plugins.InstanceAdvertisements()->size(), initialCount + 1);
+
+    dcp::common::PluginHeartbeatRequest heartbeat;
+    heartbeat.set_endpoint(begin.endpoint());
+    heartbeat.set_instance_id(begin.instance_id());
+    heartbeat.set_session_id(GenerateUuidV4());
+    dcp::common::PluginHeartbeatResponse wrongHeartbeat;
+    service.PluginHeartbeat(nullptr, &heartbeat, &wrongHeartbeat, nullptr);
+    EXPECT_FALSE(wrongHeartbeat.registered());
+
+    dcp::common::ClosePluginRegistrationRequest close;
+    close.set_endpoint(begin.endpoint());
+    close.set_instance_id(begin.instance_id());
+    close.set_session_id(first.session_id());
+    dcp::common::ClosePluginRegistrationResponse closed;
+    service.ClosePluginRegistration(nullptr, &close, &closed, nullptr);
+    EXPECT_TRUE(closed.closed());
+    EXPECT_EQ(m_plugins.InstanceAdvertisements()->size(), initialCount);
+    service.RegisterPlugin(nullptr, &commit, &rejected, nullptr);
+    EXPECT_FALSE(rejected.success());
+
+    begin.set_instance_id(GenerateUuidV4());
+    begin.set_attempt_id(GenerateUuidV4());
+    dcp::common::BeginPluginRegistrationResponse second;
+    service.BeginPluginRegistration(nullptr, &begin, &second, nullptr);
+    ASSERT_TRUE(second.success()) << second.message();
+    commit.mutable_instance()->set_instance_id(begin.instance_id());
+    commit.set_session_id(second.session_id());
+    service.RegisterPlugin(nullptr, &commit, &registered, nullptr);
+    ASSERT_TRUE(registered.success()) << registered.message();
+    service.ClosePluginRegistration(nullptr, &close, &closed, nullptr);
+    EXPECT_FALSE(closed.closed());
+    EXPECT_EQ(m_plugins.InstanceAdvertisements()->size(), initialCount + 1);
+}
+
+TEST_F(PluginInvocationRpcTest, BeginRegistrationValidatesVersionAndEndpointBeforeIssuingTicket)
+{
+    PluginRegistrationRpc service(m_plugins);
+    dcp::common::BeginPluginRegistrationRequest begin;
+    begin.set_endpoint("192.0.2.9:9200");
+    begin.set_instance_id(GenerateUuidV4());
+    begin.set_attempt_id(GenerateUuidV4());
+    for (const auto version : {0U, protocol::kRpcVersion - 1, protocol::kRpcVersion + 1}) {
+        begin.set_protocol_version(version);
+        dcp::common::BeginPluginRegistrationResponse response;
+        service.BeginPluginRegistration(nullptr, &begin, &response, nullptr);
+        EXPECT_FALSE(response.success());
+        EXPECT_EQ(response.protocol_version(), protocol::kRpcVersion);
+        EXPECT_TRUE(response.session_id().empty());
+    }
+    begin.set_protocol_version(protocol::kRpcVersion);
+    service.SetAllowedEndpointHosts({"192.0.2.1"});
+    dcp::common::BeginPluginRegistrationResponse denied;
+    service.BeginPluginRegistration(nullptr, &begin, &denied, nullptr);
+    EXPECT_FALSE(denied.success());
+    service.SetAllowedEndpointHosts({});
+    begin.set_attempt_id("invalid");
+    service.BeginPluginRegistration(nullptr, &begin, &denied, nullptr);
+    EXPECT_FALSE(denied.success());
+    begin.set_attempt_id(GenerateUuidV4());
+    dcp::common::BeginPluginRegistrationResponse accepted;
+    service.BeginPluginRegistration(nullptr, &begin, &accepted, nullptr);
+    ASSERT_TRUE(accepted.success()) << accepted.message();
+    EXPECT_TRUE(IsValidUuid(accepted.session_id()));
 }
 }  // namespace
 }  // namespace dcp

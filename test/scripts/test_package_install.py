@@ -1945,7 +1945,7 @@ class RuntimeLayoutMigrationTest(unittest.TestCase):
         locations = {"db/plugin.db": "data/db/plugin.db", "db/plugin.db-wal": "data/db/plugin.db-wal",
                      "result/results.sqlite3": "data/results/results.sqlite3",
                      "plugins/acoustic/data/acoustic/input_snapshots/request.json":
-                         "data/plugins/acoustic/acoustic/input_snapshots/request.json",
+                         "data/plugins/acoustic/input_snapshots/request.json",
                      "plugins/model/logs/ocean.log": "logs/plugins/model/ocean.log",
                      "log/watchdog.console.log": "logs/console/watchdog.console.log"}
         for old in locations:
@@ -1956,6 +1956,108 @@ class RuntimeLayoutMigrationTest(unittest.TestCase):
                 self.assertEqual((self.prefix / new).read_bytes(), old.encode())
         with manager.migrate_runtime_layout(self.prefix):
             pass
+
+    def test_default_acoustic_data_is_flattened_for_both_previous_layouts(self):
+        for index, old_root in enumerate(("plugins/acoustic/data", "data/plugins/acoustic")):
+            with self.subTest(old_root=old_root):
+                prefix = self.prefix / str(index)
+                for name in ("cache/body", "input_snapshots/request.json"):
+                    self.legacy_file(f"{index}/{old_root}/acoustic/{name}", name.encode())
+                with manager.migrate_runtime_layout(prefix):
+                    for name in ("cache/body", "input_snapshots/request.json"):
+                        self.assertEqual((prefix / "data/plugins/acoustic" / name).read_bytes(), name.encode())
+                    self.assertFalse((prefix / "data/plugins/acoustic/acoustic").exists())
+                with manager.migrate_runtime_layout(prefix):
+                    pass
+
+    def test_flattening_preserves_unknown_content_and_other_instances(self):
+        for index, old_root in enumerate(("plugins/acoustic/data", "data/plugins/acoustic")):
+            with self.subTest(old_root=old_root):
+                prefix = self.prefix / str(index)
+                self.legacy_file(f"{index}/{old_root}/acoustic/cache/body")
+                for name in ("acoustic/user.bin", "custom/cache/body"):
+                    self.legacy_file(f"{index}/{old_root}/{name}", name.encode())
+                model = self.legacy_file(f"{index}/data/plugins/model/ocean/cache/body", b"model")
+                with manager.migrate_runtime_layout(prefix):
+                    self.assertEqual((prefix / "data/plugins/acoustic/cache/body").read_bytes(), b"preserved")
+                    for name in ("acoustic/user.bin", "custom/cache/body"):
+                        self.assertEqual((prefix / "data/plugins/acoustic" / name).read_bytes(), name.encode())
+                    self.assertEqual(model.read_bytes(), b"model")
+
+    def test_acoustic_flattening_conflicts_are_rejected_before_any_move(self):
+        for index, (old_root, name) in enumerate(
+                (root, name) for root in ("plugins/acoustic/data", "data/plugins/acoustic")
+                for name in ("cache", "input_snapshots")):
+            with self.subTest(old_root=old_root, name=name):
+                prefix = self.prefix / str(index)
+                database = self.legacy_file(f"{index}/db/plugin.db")
+                old = self.legacy_file(f"{index}/{old_root}/acoustic/{name}/body", b"old")
+                new = self.legacy_file(f"{index}/{old_root}/{name}/other", b"new")
+                with self.assertRaisesRegex(ValueError, "冲突"):
+                    with manager.migrate_runtime_layout(prefix):
+                        self.fail("不能合并已存在的运行目录")
+                self.assertEqual(database.read_bytes(), b"preserved")
+                self.assertEqual(old.read_bytes(), b"old")
+                self.assertEqual(new.read_bytes(), b"new")
+                self.assertFalse((prefix / "data/db").exists())
+
+    def test_acoustic_flattening_rejects_symlinks_at_every_path_level(self):
+        links = ("data", "data/plugins", "data/plugins/acoustic", "data/plugins/acoustic/acoustic",
+                 "data/plugins/acoustic/acoustic/cache", "data/plugins/acoustic/acoustic/input_snapshots",
+                 "data/plugins/acoustic/cache", "data/plugins/acoustic/input_snapshots",
+                 "plugins/acoustic", "plugins/acoustic/data/acoustic", "plugins/acoustic/data/acoustic/cache")
+        for index, name in enumerate(links):
+            with self.subTest(name=name):
+                prefix = self.prefix / str(index)
+                database = self.legacy_file(f"{index}/db/plugin.db")
+                target = self.legacy_file(f"{index}/untouched/body", b"untouched")
+                link = prefix / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(target.parent, target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, "符号链接"):
+                    with manager.migrate_runtime_layout(prefix):
+                        self.fail("不能通过前缀内符号链接迁移目录")
+                self.assertEqual(database.read_bytes(), b"preserved")
+                self.assertEqual(target.read_bytes(), b"untouched")
+                self.assertEqual(link.readlink(), target.parent)
+
+    def test_acoustic_flattening_partial_move_failure_restores_both_previous_layouts(self):
+        original_replace = Path.replace
+        for index, old_root in enumerate(("plugins/acoustic/data", "data/plugins/acoustic")):
+            with self.subTest(old_root=old_root):
+                prefix = self.prefix / str(index)
+                database = self.legacy_file(f"{index}/db/plugin.db")
+                for name in ("cache/body", "input_snapshots/request.json"):
+                    self.legacy_file(f"{index}/{old_root}/acoustic/{name}", name.encode())
+                def fail_snapshot(path, target):
+                    if path == prefix / "data/plugins/acoustic/acoustic/input_snapshots":
+                        raise OSError("模拟声学目录迁移失败")
+                    return original_replace(path, target)
+                with mock.patch.object(Path, "replace", fail_snapshot):
+                    with self.assertRaisesRegex(OSError, "模拟声学目录迁移失败"):
+                        with manager.migrate_runtime_layout(prefix):
+                            self.fail("部分失败不能交付维护权")
+                for name in ("cache/body", "input_snapshots/request.json"):
+                    self.assertEqual((prefix / old_root / "acoustic" / name).read_bytes(), name.encode())
+                    self.assertFalse((prefix / old_root / name).exists())
+                self.assertEqual(database.read_bytes(), b"preserved")
+                self.assertFalse((prefix / "data/db").exists())
+                if old_root == "plugins/acoustic/data":
+                    self.assertFalse((prefix / "data/plugins/acoustic").exists())
+
+    def test_install_failure_recreates_removed_default_instance_directory_for_rollback(self):
+        for index, old_root in enumerate(("plugins/acoustic/data", "data/plugins/acoustic")):
+            with self.subTest(old_root=old_root):
+                prefix = self.prefix / str(index)
+                source = self.legacy_file(f"{index}/{old_root}/acoustic/cache/body")
+                with self.assertRaisesRegex(RuntimeError, "模拟安装失败"):
+                    with manager.migrate_runtime_layout(prefix):
+                        self.assertFalse((prefix / "data/plugins/acoustic/acoustic").exists())
+                        raise RuntimeError("模拟安装失败")
+                self.assertEqual(source.read_bytes(), b"preserved")
+                self.assertFalse((prefix / old_root / "cache").exists())
+                if old_root == "plugins/acoustic/data":
+                    self.assertFalse((prefix / "data/plugins/acoustic").exists())
 
     def test_conflicts_and_symlinks_leave_all_sources_untouched(self):
         source = self.legacy_file("db/plugin.db")
@@ -1976,10 +2078,12 @@ class RuntimeLayoutMigrationTest(unittest.TestCase):
     def test_running_process_or_partial_move_failure_leaves_original_layout(self):
         source = self.legacy_file("db/plugin.db")
         self.legacy_file("result/body", b"result")
+        acoustic = self.legacy_file("data/plugins/acoustic/acoustic/cache/body", b"acoustic")
         with mock.patch.object(manager, "alive_record", return_value="platform"):
             with self.assertRaisesRegex(ValueError, "实际退出"):
                 with manager.migrate_runtime_layout(self.prefix):
                     self.fail("运行时不能迁移")
+        self.assertEqual(acoustic.read_bytes(), b"acoustic")
         original_replace = Path.replace
         def fail_result(path, target):
             if path == self.prefix / "result":

@@ -507,6 +507,24 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
     class RegistrationGate final : public dcp::node::PluginRegistrationService
     {
     public:
+        void BeginPluginRegistration(
+            google::protobuf::RpcController*, const dcp::common::BeginPluginRegistrationRequest*,
+            dcp::common::BeginPluginRegistrationResponse* response, google::protobuf::Closure* done
+        ) override
+        {
+            brpc::ClosureGuard guard(done);
+            response->set_protocol_version(protocol::kRpcVersion);
+            response->set_session_id(GenerateUuidV4());
+            response->set_success(true);
+        }
+        void ClosePluginRegistration(
+            google::protobuf::RpcController*, const dcp::common::ClosePluginRegistrationRequest*,
+            dcp::common::ClosePluginRegistrationResponse* response, google::protobuf::Closure* done
+        ) override
+        {
+            brpc::ClosureGuard guard(done);
+            response->set_closed(true);
+        }
         void RegisterPlugin(
             google::protobuf::RpcController*, const dcp::common::RegisterPluginRequest*,
             dcp::common::RegisterPluginResponse* response, google::protobuf::Closure* done
@@ -809,6 +827,20 @@ public:
         , m_bytes(std::move(bytes))
         , m_childInstance(GenerateUuidV4())
     {
+    }
+    void BeginPluginRegistration(
+        google::protobuf::RpcController* controller, const dcp::common::BeginPluginRegistrationRequest* request,
+        dcp::common::BeginPluginRegistrationResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        m_node.BeginPluginRegistration(controller, request, response, done);
+    }
+    void ClosePluginRegistration(
+        google::protobuf::RpcController* controller, const dcp::common::ClosePluginRegistrationRequest* request,
+        dcp::common::ClosePluginRegistrationResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        m_node.ClosePluginRegistration(controller, request, response, done);
     }
     void RegisterPlugin(
         google::protobuf::RpcController* controller, const dcp::common::RegisterPluginRequest* request,

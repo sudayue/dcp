@@ -75,17 +75,19 @@ bool RegistrationSession::Start()
         m_state = State::kStarting;
     }
     RegisterOnce();
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_state == State::kStopping) {
-        m_registered = false;
-        m_state = State::kStopped;
-        starting->completed = true;
-        m_condition.notify_all();
-        return false;
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (m_state != State::kStopping) {
+        try {
+            m_thread = std::thread([this] { Run(); });
+        } catch (...) {
+            // 线程创建失败也可能已经登记，先关闭远端会话再发布停止事实。
+            m_state = State::kStopping;
+        }
     }
-    try {
-        m_thread = std::thread([this] { Run(); });
-    } catch (...) {
+    if (m_state == State::kStopping) {
+        lock.unlock();
+        CloseRegistration();
+        lock.lock();
         m_registered = false;
         m_state = State::kStopped;
         starting->completed = true;
@@ -130,6 +132,7 @@ void RegistrationSession::Stop()
     if (joining.joinable()) {
         joining.join();
     }
+    CloseRegistration();
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_registered = false;
@@ -171,6 +174,16 @@ bool RegistrationSession::RegisterOnce()
     return m_registered;
 }
 
+void RegistrationSession::CloseRegistration()
+{
+    if (m_transport.closeRegistration) {
+        const auto result = CallTransport(m_transport.closeRegistration);
+        if (!result.transportSucceeded) {
+            WARNLOG("Plugin 注销通信失败，由远端租约回收：%s", result.message.c_str());
+        }
+    }
+}
+
 void RegistrationSession::Run()
 {
     auto backoff = m_options.initialRetryBackoff;
@@ -192,7 +205,10 @@ void RegistrationSession::Run()
         const auto result = CallTransport(m_transport.heartbeat);
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            m_registered = m_state != State::kStopping && result.transportSucceeded && result.accepted;
+            // 网络失败不证明远端会话失效；保留票据继续续租，只有明确拒绝才重新握手。
+            if (m_state == State::kStopping || (result.transportSucceeded && !result.accepted)) {
+                m_registered = false;
+            }
         }
         backoff = m_options.initialRetryBackoff;
     }

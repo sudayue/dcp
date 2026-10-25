@@ -1,5 +1,107 @@
 # DCP 验证约定
 
+## 2026-10-25：插件登记会话与历史身份回收
+
+本轮将插件登记收敛为 BeginPluginRegistration → RegisterPlugin 两阶段；会话由 Platform 目录生成，
+属于本次目录生命周期。待提交会话固定有效 10 秒、受并发数量和共享预算限制；有效期间同 attempt 重试不续期，
+过期删除后可以重新 Begin，但旧票据不能复活。已存在的有效端点拒绝抢占；同会话同声明提交幂等，
+不延长心跳租约、不重置尚未归还的信用。心跳、注销和调用故障摘除均核对准确 sessionId。
+
+注销在同一目录同步边界内取消 pending 或删除 active，避免 Commit 穿过两次查找。
+失租、注销与 Clear 删除完整登记和目录预算，不保留永久 UUID 墓碑或累计历史身份额度；
+在途调用与既有不可变快照仍持有其实际尾部所需状态和预算。同 UUID 重新握手继承尚未归还的信用。
+批量撤销先准备事件、退役信用和容器容量，再无分配提交，避免异常导致目录半删除而预算/通知丢失。
+
+UUID v4 继续表示进程身份；本合同隔离旧会话，不永久禁止仍存活进程重新握手。
+watchdog 保持进程监督，不参与登记授权。RPC 接入版本由 15 升至 16，Platform 与插件必须同步重编升级；
+HTTP v4、Model ABI 和数据库格式不变。本轮不实现模型自动发现、公共模型 YAML 或动态端口分配。
+已有默认声学数据目录整改保持。
+
+实际验证命令：
+
+```bash
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release \
+  --suite platform --suite plugin_framework --suite contracts --suite transport --suite infra --suite model \
+  -- -j4 --output-on-failure
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release \
+  --regex '^(dcp_scripts_(build_delivery|deployment_control|package_install)|dcp_fast_acoustic_executor)_test$' \
+  -- -j3 --output-on-failure
+cmake --build build/release --target dcp_platform dcp_fast_acoustic_plugin dcp_model --parallel 4
+python3 scripts/ci/check-target-dependencies.py --build-dir build/release
+```
+
+- 最终消费者集合选择 96 个 CTest：76 个通过、20 个跳过，无失败，24.23 秒。
+  跳过的是正式子进程及多拓扑系统测试：当前未提供独立的 DCP_TEST_CGROUP_ROOT，不计为通过。
+- 交付/部署控制/安装事务脚本三组及 FastAcoustic 执行器一组均通过，27.71 秒。
+  两个集合累计 **80 个独立 CTest 通过**。三个正式程序目标增量构建成功，目标禁链、核心源码、实际头依赖、
+  独立测试链接和动态库守卫通过。
+- 新回归覆盖一万次登记退出后的预算回零、4096 当前握手/登记容量回收、旧 pending 在新会话关闭后仍不可提交、
+  丢响应幂等重试、同 UUID 信用继承、旧执行尾部不摘除新会话，以及 200 轮并发 Commit/Close 不遗留登记或预算。
+  路由分桶、操作子集、负载/轮询、输入钳制、预留移动赋值与真实退出原行为同步验证。
+- 真实 RPC/宿主回归覆盖正常 Close、相同端口复用、结果确认尾部和二十次实例换代。
+  满载续租通过真实宿主线程及完整节点报告观察；不再用无票据心跳或第二客户端抢占宿主登记。
+  初轮旧夹具失败已修正，最终集合 exit 0；早期失败日志不作为通过证据。
+
+Sanitizer 使用专用 build/registration-asan，复用 release Conan toolchain 和离线依赖，
+CMAKE_CXX_FLAGS 为 -fsanitize=address,undefined -fno-omit-frame-pointer，Release flags 为 -O1 -DNDEBUG -g1，
+可执行与共享库链接均启用 address,undefined；第三方 Conan 依赖未重新插桩。
+
+```bash
+cmake --build build/registration-asan --target \
+  dcp_plugin_registration_client_test dcp_plugin_registration_session_test dcp_plugin_host_lifecycle_test --parallel 2
+cmake --build build/registration-asan --target \
+  dcp_platform_execution_plugin_release_catalog_test dcp_platform_execution_plugin_directory_test \
+  dcp_platform_execution_plugin_service_test --parallel 2
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp:print_suppressions=1 \
+ctest --test-dir build/registration-asan --parallel 2 --output-on-failure \
+  -R '^dcp_plugin_(registration_client|registration_session|host_lifecycle)_test$'
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp:print_suppressions=1 \
+ctest --test-dir build/registration-asan --parallel 2 --output-on-failure \
+  -R '^dcp_platform_execution_plugin_(release_catalog|directory|service)_test$'
+```
+
+实际按客户端/宿主三组、目录/服务三组分别构建执行：**ASan/UBSan 6/6 通过**，无跳过和 Sanitizer 错误，
+仅沿用既有 brpc 抑制，没有新增抑制。31 个本轮手写 C++ 文件通过 clang-format-18 --dry-run --Werror。
+Catalog、Directory、Service、RegistrationRpc、RegistrationClient、RegistrationSession 六个实现通过 LLVM 18 tidy：
+显式 --gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 匹配标准库，兼容 GCC 告警选项；
+header-filter 锚定仓库手写 src，避免将生成 Proto 的 virtual 析构风格作为手写代码错误，未关闭项目 Werror。
+仍有提示级风格/规模诊断，不表示全仓静态告警清零。git diff --check 通过。
+
+证据位于 build/verification/registration-session/：full-consumers-final.log、delivery.log、native.log、dependencies.log、
+asan-configure.log、asan-client-build.log、asan-client-tests.log、asan-core-build.log、asan-core-tests.log、
+format-files.txt、format.log 和 tidy-handwritten.log。本轮未执行 TSan、ARM 实机、多机器实网或部署。
+
+## 2026-10-24：默认声学运行数据目录精简
+
+默认 acoustic 实例的缓存固定为 data/plugins/acoustic/cache/，输入快照位于同级 input_snapshots/。
+实例身份和日志定位保持原合同，自定义声学与 Model 数据仍按原实例目录隔离。
+部署安装事务兼容 plugins/acoustic/data/acoustic/ 与 data/plugins/acoustic/acoustic/ 两代旧布局，
+仅移动 cache/、input_snapshots/；目标冲突或任一级目录为符号链接时拒绝，未知内容保留。
+旧目录为空时移除，部分迁移或文件安装失败时逆序恢复原布局。
+
+实际验证：
+
+```bash
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release --suite plugin_framework --suite model \
+  --regex '^dcp_(plugin_.*|model_.*|fast_acoustic_executor)_test$' -- -j4 --output-on-failure
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release --suite scripts \
+  --regex '^dcp_scripts_(build_delivery|deployment_control)_test$' -- -j2 --output-on-failure
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release --suite scripts \
+  --regex '^dcp_scripts_(package_install|deployment_control)_test$' -- -j2 --output-on-failure
+cmake --build build/release --target dcp_fast_acoustic_plugin --parallel 4
+```
+
+插件框架与 Model 的 18 组、构建交付/部署控制/安装事务脚本的 3 组共 21 组独立 CTest 通过；
+默认路径回归同时核对缓存、快照根、实例身份及 Model 路径。RuntimeLayoutMigrationTest 的 10 项专测通过，
+覆盖两代迁移、重复执行、未知内容和其他实例、活跃进程拒绝、冲突、各级链接及迁移/安装失败回滚。
+三个修改的手写 C++ 文件通过 LLVM 18 格式检查，四个 Python 文件通过 AST 语法检查，git diff --check 通过。
+正式声学程序已增量构建；本轮未执行真实安装包和正式子进程拓扑验收，未部署、未迁移 /opt/dcp 数据。
+证据位于 build/verification/acoustic-data-layout/。
+
 ## 2026-10-24：同步最终结果直接交接与任务状态收口
 
 当前计算接口保持一次同步响应：完整结果在声明长度校验后先取得统一内存预算，收齐并核对编码、

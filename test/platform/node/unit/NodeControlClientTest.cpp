@@ -1,4 +1,3 @@
-#include "support/PluginRegistrationTestSupport.h"
 /**
  * @file NodeControlClientTest.cpp
  * @brief Worker 控制面会话测试
@@ -32,6 +31,7 @@
 #include "node/NodeSession.h"
 #include "node_control.pb.h"
 #include "support/PluginAdvertisementTestSupport.h"
+#include "support/PluginRegistrationTestSupport.h"
 #include "support/ScopeExit.h"
 #include "transport/ExecutionCodec.h"
 
@@ -328,7 +328,7 @@ protected:
         command.advertisement.publishedLimits.maxResultBytes = resultSize;
         command.instanceId = instanceId;
         command.rpcEndpoint = endpoint;
-        ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
+        ASSERT_TRUE(dcp::test::RegisterPlugin(m_directory, test::EnabledRegistration(command)).IsSuccess());
     }
 
     FakeMasterControl m_master;
@@ -490,9 +490,11 @@ TEST_F(NodeControlClientTest, AddAndRemoveAreReportedWellBeforeLongHeartbeatDead
     AddPlugin();
     session.NotifyPluginsChanged();
     EXPECT_TRUE(WaitUntil([&] { return m_master.LastPluginCount() == 1; }, std::chrono::milliseconds(300)));
+    const auto instance = m_directory.Find("22222222-2222-4222-8222-222222222222");
+    ASSERT_TRUE(instance);
     EXPECT_TRUE(m_directory
                     .Remove(
-                        {"127.0.0.1:9200", "22222222-2222-4222-8222-222222222222"},
+                        {instance->rpcEndpoint, instance->instanceId, instance->registrationSessionId},
                         node_execution::PluginRemovalReason::kRuntimeReplaced
                     )
                     .has_value());
@@ -534,10 +536,14 @@ TEST_F(NodeControlClientTest, ContinuousChangesDoNotPostponeHeartbeats)
         AddPlugin();
         session.NotifyPluginsChanged();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        m_directory.Remove(
-            {"127.0.0.1:9200", "22222222-2222-4222-8222-222222222222"},
-            node_execution::PluginRemovalReason::kRuntimeReplaced
-        );
+        const auto instance = m_directory.Find("22222222-2222-4222-8222-222222222222");
+        ASSERT_TRUE(instance);
+        ASSERT_TRUE(m_directory
+                        .Remove(
+                            {instance->rpcEndpoint, instance->instanceId, instance->registrationSessionId},
+                            node_execution::PluginRemovalReason::kRuntimeReplaced
+                        )
+                        .has_value());
         session.NotifyPluginsChanged();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     } while (std::chrono::steady_clock::now() < deadline);

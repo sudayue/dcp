@@ -5,6 +5,10 @@ option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 service PluginRegistrationService {
+    rpc BeginPluginRegistration(dcp.common.BeginPluginRegistrationRequest)
+        returns (dcp.common.BeginPluginRegistrationResponse);
     rpc RegisterPlugin(dcp.common.RegisterPluginRequest) returns (dcp.common.RegisterPluginResponse);
     rpc PluginHeartbeat(dcp.common.PluginHeartbeatRequest) returns (dcp.common.PluginHeartbeatResponse);
+    rpc ClosePluginRegistration(dcp.common.ClosePluginRegistrationRequest)
+        returns (dcp.common.ClosePluginRegistrationResponse);
 }
