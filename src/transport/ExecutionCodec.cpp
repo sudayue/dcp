@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include <butil/strings/string_util.h>
+
 #include "contracts/PluginVersion.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
@@ -21,12 +23,8 @@ constexpr std::size_t kMaxAdvertisedEndpointBytes = 253 + 1 + 5;
 std::string LimitMessage(std::string message)
 {
     if (message.size() > kMaxMessageBytes) {
-        std::size_t bytes = kMaxMessageBytes;
-        // 截断不能留下 UTF-8 多字节字符的前半部分。
-        while (bytes > 0 && (static_cast<unsigned char>(message[bytes]) & 0xc0U) == 0x80U) {
-            --bytes;
-        }
-        message.resize(bytes);
+        // 说明允许截断；仅超限时采用库的 UTF-8 尾部策略，不清洗整段正文。
+        butil::TruncateUTF8ToByteSize(message, kMaxMessageBytes, &message);
     }
     return message;
 }

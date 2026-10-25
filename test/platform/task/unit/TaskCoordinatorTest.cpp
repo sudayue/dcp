@@ -708,6 +708,38 @@ TEST_F(TaskCoordinatorTest, SessionExhaustionRejectsWithoutWaitingForTheRequestD
     );
 }
 
+TEST_F(TaskCoordinatorTest, RejectedChildPreparationsReturnRecordCreditAndDoNotPreventDrain)
+{
+    TaskExecutionPort port =
+        [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
+            m_issued.push_back({std::move(invocation), test::TaskResultAdapter(std::move(done))});
+        };
+    m_tasks =
+        std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port), TaskCoordinatorOptions{1, 2});
+    StartRoot();
+    for (std::size_t attempt = 0; attempt < 3; ++attempt) {
+        auto metadata = ChildMetadata();
+        metadata.operation.operation = "missing";
+        auto rejected = m_tasks->PrepareChildTask(std::move(metadata));
+        ASSERT_TRUE(std::holds_alternative<TaskReport>(rejected));
+        EXPECT_EQ(std::get<TaskReport>(rejected).Code(), execution_contract::ExecutionCode::kNotFound);
+        EXPECT_TRUE(std::get<TaskReport>(rejected).WasNotStarted());
+        EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1U);
+    }
+    auto prepared = m_tasks->PrepareChildTask(ChildMetadata());
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
+    auto child = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 2U);
+    child.reset();
+    const auto rootId = IssuedScope(0);
+    m_tasks->FinishRoot(rootId);
+    auto completed = std::move(m_issued[0].done);
+    completed(ExecutionOutcome::Rejected(execution_contract::ExecutionCode::kCancelled, "测试执行前取消"));
+    completed = {};
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
+    EXPECT_TRUE(m_tasks->WaitDrained(0ms));
+}
+
 TEST_F(TaskCoordinatorTest, ParentNodeInvalidationRejectsBeforeCreatingAnotherChild)
 {
     ASSERT_TRUE(LimitInstanceSessionCapacity());

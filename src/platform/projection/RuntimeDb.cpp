@@ -101,16 +101,6 @@ CREATE TABLE IF NOT EXISTS operation_runtime (
 );
 )";
 
-struct StatementDeleter
-{
-    void operator()(sqlite3_stmt* statement) const noexcept
-    {
-        if (statement != nullptr) {
-            sqlite3_finalize(statement);
-        }
-    }
-};
-
 /// BUSY/LOCKED 属于瞬态锁争用：回滚后允许下次投影重试，不永久降级投影模块
 bool IsBusyCode(int resultCode)
 {
@@ -118,15 +108,15 @@ bool IsBusyCode(int resultCode)
     return primary == SQLITE_BUSY || primary == SQLITE_LOCKED;
 }
 
-using Statement = std::unique_ptr<sqlite3_stmt, StatementDeleter>;
+using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 
 Statement Prepare(sqlite3* db, const char* sql)
 {
     sqlite3_stmt* statement = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK) {
-        return {};
+        return {nullptr, sqlite3_finalize};
     }
-    return Statement(statement);
+    return {statement, sqlite3_finalize};
 }
 
 bool BindText(sqlite3_stmt* statement, int index, std::string_view value)
@@ -542,11 +532,9 @@ bool RuntimeDb::CreateSchemaLocked()
 
 bool RuntimeDb::ExecuteLocked(const char* sql)
 {
-    char* errorMessage = nullptr;
-    const int result = sqlite3_exec(m_db, sql, nullptr, nullptr, &errorMessage);
+    const int result = sqlite3_exec(m_db, sql, nullptr, nullptr, nullptr);
     if (result != SQLITE_OK) {
-        WARNLOG("RuntimeDb SQL 执行失败：%s", errorMessage != nullptr ? errorMessage : "未知错误");
-        sqlite3_free(errorMessage);
+        WARNLOG("RuntimeDb SQL 执行失败：%s", sqlite3_errmsg(m_db));
         return false;
     }
     return true;
@@ -554,13 +542,11 @@ bool RuntimeDb::ExecuteLocked(const char* sql)
 
 bool RuntimeDb::BeginLocked()
 {
-    char* errorMessage = nullptr;
-    const int result = sqlite3_exec(m_db, "BEGIN IMMEDIATE", nullptr, nullptr, &errorMessage);
+    const int result = sqlite3_exec(m_db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
     if (result == SQLITE_OK) {
         return true;
     }
-    WARNLOG("RuntimeDb 开启事务失败：%s", errorMessage != nullptr ? errorMessage : "未知错误");
-    sqlite3_free(errorMessage);
+    WARNLOG("RuntimeDb 开启事务失败：%s", sqlite3_errmsg(m_db));
     if (!IsBusyCode(result)) {
         MarkUnavailableLocked();
     }
@@ -569,13 +555,11 @@ bool RuntimeDb::BeginLocked()
 
 bool RuntimeDb::CommitLocked()
 {
-    char* errorMessage = nullptr;
-    const int result = sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, &errorMessage);
+    const int result = sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, nullptr);
     if (result == SQLITE_OK) {
         return true;
     }
-    WARNLOG("RuntimeDb 提交事务失败：%s", errorMessage != nullptr ? errorMessage : "未知错误");
-    sqlite3_free(errorMessage);
+    WARNLOG("RuntimeDb 提交事务失败：%s", sqlite3_errmsg(m_db));
     if (!IsBusyCode(result)) {
         MarkUnavailableLocked();
     }

@@ -1,6 +1,8 @@
 # Platform — 统一平台节点
 
 一个 dcp_platform 程序支持 combined/control/execution；算法始终在独立插件进程中执行。
+进程入口在配置读取前启用 brpc 的 graceful_quit_on_sigterm 并安装原生退出处理器；SIGINT/SIGTERM
+共用退出请求，实际停止与资源排空仍由 PlatformApp 按依赖顺序完成。
 PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装配。
 实例 YAML 只开放 H/M、角色、地址及允许的插件端点主机选择。
 载荷、结果、投影和日志分别固定为安装根下 data/cache、result、data/platform_runtime_v14.db、logs/platform.log。

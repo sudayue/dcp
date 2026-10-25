@@ -78,7 +78,11 @@ WriteTaskReport 只转换已确认报告的字段和枚举，不重复扫描回�
 持有冻结合同的流在发送成功前校验发布、编码和准确实例；接收边界独立核对同一冻结合同。
 枚举编码显式映射并拒绝未知编码或阶段。
 结果报告只解码长度、身份、编码与有限诊断，不重复决定结果容量；流头及节点权威记录按固定实例配置校验。
-错误编解码共用失败码、执行事实和有界说明/诊断校验。三个读取结果使用明确 variant：
+错误编解码共用失败码、执行事实和有界说明/诊断校验。成功报告与失败错误的 message 仅在超过 4096 字节时，
+采用与 TaskStream 相同的 butil UTF-8 尾部截断策略；该策略可以额外移除截断边界的非法序列与 Unicode 非字符。
+未超限（含正好 4096 字节）的说明原样保留；该调用不清洗消息内部，也不承诺超限尾部逐字节等价。
+diagnostics 保持独立的 bytes 合同，仅按 64 KiB 上限截断，NUL 和其他字节不作文本转换。
+三个读取结果使用明确 variant：
 ReadTaskReport 返回 TaskReport 或本地拒绝诊断；合法远端失败仍是报告，可以被完整接管，本地协议拒绝不发送 ACK。
 ReadExecutionStateResponse 返回状态、仅由 unknown=true 表达的 monostate 或错误诊断；上层查询可保留 optional。
 ReadTaskDeliveryResponse 返回投递状态或失败报告，查询失败始终为 kMayContinue，不能成为未启动证明。

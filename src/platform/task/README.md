@@ -14,6 +14,8 @@ combined使用完整LocalTaskExecutionPorts调用ExecutionPublication，control�
 Task 值、状态、transport、RPC 支持及绑定分别编译，避免执行侧使用协议绑定时引入控制任务状态。
 公开 RPC；公共合同位于 contracts/protocol。操作不区分计算与编排，合法已绑定且未关闭的父任务都可发起子调用。
 根/子派发只预留存活会话及有界任务记录；子调用硬容量不足明确失败，计算活动由插件在领取执行权后自行管理。
+子任务准备中的记录信用在同一账本锁下接纳，由既有 `butil::MakeScopeGuard` 覆盖准备作用域，
+成功、拒绝和异常退出都在锁内归还并唤醒排空等待者，不另建局部资源守卫类型。
 NodeExecutionClient 区分已完整接管的业务结果与本地合成的发布失败；前者保留原始执行事实，
 后者才查询原任务确认实际退出。父任务 Drained 不能抹去业务错误中仍可能继续的子执行事实。
 

@@ -12,6 +12,7 @@
 
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
+#include <butil/memory/scope_guard.h>
 #include <butil/time.h>
 
 #include "TaskTree.h"
@@ -979,25 +980,19 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
         if (!m_impl->nodes.IsCurrent({parentTarget.endpoint, parentTarget.nodeInstanceId})) {
             return ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "父执行节点代次已失效");
         }
-        struct Preparation
         {
-            std::shared_ptr<Impl> owner;
-            explicit Preparation(std::shared_ptr<Impl> value)
-                : owner(std::move(value))
-            {
-                std::lock_guard<bthread::Mutex> lock(owner->mutex);
-                if (owner->taskRecords + owner->preparingChildren >= owner->options.maxTaskRecords) {
-                    throw std::runtime_error("待准备子调用记录容量已满");
-                }
-                ++owner->preparingChildren;
+            std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
+            if (m_impl->taskRecords + m_impl->preparingChildren >= m_impl->options.maxTaskRecords) {
+                throw std::runtime_error("待准备子调用记录容量已满");
             }
-            ~Preparation()
-            {
-                std::lock_guard<bthread::Mutex> lock(owner->mutex);
-                --owner->preparingChildren;
-                owner->condition.notify_all();
-            }
-        } preparation(m_impl);
+            ++m_impl->preparingChildren;
+        }
+        // 预留计数覆盖完整准备作用域；共享捕获与无抛构造保证成功、早退和异常都归还同一份信用。
+        auto preparation = butil::MakeScopeGuard([owner = m_impl] {
+            std::lock_guard<bthread::Mutex> lock(owner->mutex);
+            --owner->preparingChildren;
+            owner->condition.notify_all();
+        });
         ReserveResult reserved{ReserveFailure::kUnavailable};
         {
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);

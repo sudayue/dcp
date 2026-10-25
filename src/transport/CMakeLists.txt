@@ -26,6 +26,7 @@ target_link_libraries(dcp_execution_codec
         dcp_protocol_task_lifecycle
         dcp_protocol_workflow
     PRIVATE
+        dcp::brpc
         dcp::net
         dcp::identity
         dcp::warnings

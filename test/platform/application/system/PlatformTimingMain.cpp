@@ -1,20 +1,26 @@
 /** @brief 使用正式 PlatformApp 的秒级期限测试宿主；固定测试策略不暴露给生产配置。 */
 #include <chrono>
-#include <csignal>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <utility>
 
 #include <brpc/controller.h>
+#include <gflags/gflags.h>
 
 #include "application/PlatformApp.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/LogConfig.h"
 
+namespace brpc {
+DECLARE_bool(graceful_quit_on_sigterm);
+}
+
 int main(int argc, char* argv[])
 {
     try {
+        brpc::FLAGS_graceful_quit_on_sigterm = true;
+        static_cast<void>(brpc::IsAskedToQuit());
         const auto path = dcp::ParseConfigPath(argc, argv, "conf/platform.yaml");
         auto options = dcp::LoadPlatformOptions(path);
         options.invocationTimeout = std::chrono::milliseconds(3000);
@@ -27,7 +33,6 @@ int main(int argc, char* argv[])
             std::cerr << "Platform 测试宿主启动失败：" << error << '\n';
             return 1;
         }
-        std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
         if (!app.RunUntilAskedToQuit()) {
             std::cerr << "Platform 测试宿主停止期限内未排空\n";
             std::_Exit(2);

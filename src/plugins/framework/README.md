@@ -15,6 +15,8 @@
 具体 Main 维护实体创建规则和各自输入边界：声学与 Model 均读取每个进程的实例 YAML，正式 CLI 仅保留配置路径和检查模式。
 inspect/verify 及声学的 describe_config 由具体 Main 提供，公共服务启动归 PluginProcessMain。
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
+SIGTERM 通过 brpc 的 `graceful_quit_on_sigterm` 配置进入同一退出状态；服务装配前首次调用
+`IsAskedToQuit()` 安装原生处理器，启动期间收到的退出请求保留到宿主停止流程。
 日志路径和诊断配置一起由 PluginProcessOptions 交付，RunPluginProcess 不再单独接收日志路径。
 正式宿主自行生成业务 UUID，并从操作系统采集 PID 与原始 start_ticks，随登记冻结到实例广告。
 watchdog 已保有它创建的 Process 对象及相同 PID/tick，从执行节点 local 投影匹配本次进程并确认登记。

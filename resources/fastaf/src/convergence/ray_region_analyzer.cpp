@@ -12,6 +12,8 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include <nlohmann/json.hpp>
+
 namespace
 {
 
@@ -139,24 +141,9 @@ int get_int(
 
 std::string json_escape(const std::string& text)
 {
-    std::ostringstream out;
-    for (char c : text)
-    {
-        switch (c)
-        {
-        case '"': out << "\\\""; break;
-        case '\\': out << "\\\\"; break;
-        case '\b': out << "\\b"; break;
-        case '\f': out << "\\f"; break;
-        case '\n': out << "\\n"; break;
-        case '\r': out << "\\r"; break;
-        case '\t': out << "\\t"; break;
-        default:
-            out << c;
-            break;
-        }
-    }
-    return out.str();
+    // 写出点保留原有引号与数字格式；库负责完整字符转义，非法 UTF-8 以替换字符保留可读诊断。
+    const auto quoted = nlohmann::json(text).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    return quoted.substr(1, quoted.size() - 2);
 }
 
 RayMap read_acoustic_feature_csv(const std::string& path)

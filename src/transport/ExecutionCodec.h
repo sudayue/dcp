@@ -31,7 +31,10 @@ constexpr std::size_t kMaxMessageBytes = 4096;
 
 dcp::execution::ExecutionError::Code WriteExecutionCode(execution_contract::ExecutionCode code);
 std::optional<execution_contract::ExecutionCode> ReadExecutionCode(dcp::execution::ExecutionError::Code code);
-/** @brief 编码有限失败事实；成功码或非法事实抛出异常，说明和诊断按既有限额截断。 */
+/** @brief 编码有限失败事实；成功码或非法事实抛出异常。
+ * message 仅超过 4096 字节时采用 butil 的 UTF-8 尾部截断策略，可额外移除边界非法序列与非字符；
+ * 未超限消息原样保留，不执行全局文本清洗。diagnostics 仍按 bytes 截至 64 KiB，保留 NUL 等任意字节。
+ */
 void WriteExecutionError(
     const execution_contract::ExecutionFailure& failure, std::string message, dcp::execution::ExecutionError* output
 );
@@ -91,6 +94,7 @@ std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
 
 /** @brief 转换已经确认的交付元数据，不复制正文或重扫回执。
  * 成功报告由流精确校对冻结合同，确认恢复沿用同一报告；未知编码仍在枚举转换时拒绝。
+ * 成功与失败说明共用 WriteExecutionError 的超限尾部截断规则，不清洗未超限消息或正文。
  */
 void WriteTaskReport(std::string_view requestId, const TaskReport& report, dcp::task::DeliveryOutcome* output);
 /** @brief 合法远端报告（含远端失败）或本地解码诊断；诊断不能被确认成完整接管。 */

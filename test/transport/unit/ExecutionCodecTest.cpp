@@ -694,6 +694,107 @@ TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecuti
     EXPECT_FALSE(protocol::ReadExecutionError(response.error(), failure, message));
 }
 
+void ExpectEncodedMessages(const std::string& message, const std::string& expected)
+{
+    SCOPED_TRACE("输入字节数=" + std::to_string(message.size()));
+    const execution_contract::ExecutionFailure failure{
+        execution_contract::ExecutionCode::kExecutionFailed, {}, 17, execution_contract::ExecutionFact::kMayContinue
+    };
+    dcp::execution::ExecutionError error;
+    protocol::WriteExecutionError(failure, message, &error);
+    EXPECT_EQ(error.message(), expected);
+    EXPECT_LE(error.message().size(), 4096U);
+    EXPECT_EQ(error.code(), dcp::execution::ExecutionError::EXECUTION_FAILED);
+    EXPECT_EQ(error.fact(), dcp::execution::ExecutionError::MAY_CONTINUE);
+    EXPECT_EQ(error.external_code(), 17);
+    dcp::execution::ExecutionError decodedError;
+    ASSERT_TRUE(decodedError.ParseFromString(error.SerializeAsString()));
+    EXPECT_EQ(decodedError.message(), expected);
+
+    const TaskDelivered delivered{
+        PayloadEncoding::kBinary, 23, {{"test.plugin", "1.0"}, "solve", "123e4567-e89b-42d3-a456-426614174000"}
+    };
+    dcp::task::DeliveryOutcome wire;
+    protocol::WriteTaskReport("request", TaskReport{delivered, message}, &wire);
+    EXPECT_EQ(wire.delivered().message(), expected);
+    EXPECT_EQ(wire.delivered().length(), 23U);
+    EXPECT_EQ(wire.delivered().encoding(), dcp::execution::BINARY);
+    dcp::task::DeliveryOutcome decodedWire;
+    ASSERT_TRUE(decodedWire.ParseFromString(wire.SerializeAsString()));
+    auto decoded = protocol::ReadTaskReport(
+        decodedWire, "request", {delivered.receipt.target, delivered.receipt.operation}, PayloadEncoding::kBinary
+    );
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(decoded));
+    const auto& report = std::get<TaskReport>(decoded);
+    ASSERT_TRUE(report.IsSucceeded());
+    EXPECT_EQ(report.message, expected);
+    EXPECT_EQ(std::get<TaskDelivered>(report.value), delivered);
+
+    protocol::WriteTaskReport("request", TaskReport{failure, message}, &wire);
+    EXPECT_EQ(wire.error().SerializeAsString(), error.SerializeAsString());
+}
+
+TEST(ExecutionCodecTest, MessageWritersKeepCompleteCharactersAtTheByteLimit)
+{
+    for (const std::string character : {"a", "é", "中", "😀"}) {
+        SCOPED_TRACE(character);
+        for (std::size_t remaining = 0; remaining <= character.size(); ++remaining) {
+            const std::string prefix(4096 - remaining, 'x');
+            const auto expected = remaining == character.size() ? prefix + character : prefix;
+            ExpectEncodedMessages(prefix + character + "tail", expected);
+        }
+    }
+    ExpectEncodedMessages({}, {});
+    ExpectEncodedMessages("说明", "说明");
+    const auto exactLimit = std::string(4093, 'x') + "中";
+    ExpectEncodedMessages(exactLimit, exactLimit);
+}
+
+TEST(ExecutionCodecTest, MessageWritersApplyLibraryNoncharacterPolicyOnlyAtOversizedTails)
+{
+    // 两种有效 UTF-8 编码分别表示 U+FDD0 与 U+1FFFE；它们是库尾部策略排除的 Unicode 非字符。
+    for (const std::string character : {"\xEF\xB7\x90", "\xF0\x9F\xBF\xBE"}) {
+        SCOPED_TRACE("非字符编码字节数=" + std::to_string(character.size()));
+        const std::string prefix(4096 - character.size(), 'x');
+        const auto exactLimit = prefix + character;
+        ExpectEncodedMessages(character, character);
+        ExpectEncodedMessages(exactLimit, exactLimit);
+        ExpectEncodedMessages(exactLimit + "tail", prefix);
+
+        // 截断只处理尾部；内部非字符不触发全局清洗。
+        const auto insideLimit = character + prefix;
+        ExpectEncodedMessages(insideLimit + "tail", insideLimit);
+    }
+}
+
+TEST(ExecutionCodecTest, ErrorWritersKeepBinaryDiagnosticsSeparateFromMessageTruncation)
+{
+    const auto shortDiagnostics = std::string("a\0", 2) + static_cast<char>(0xff) + "z";
+    auto longDiagnostics = std::string(65537, static_cast<char>(0xff));
+    longDiagnostics[1] = '\0';
+    longDiagnostics[65535] = '\0';
+    for (const auto& diagnostics : {std::string{}, shortDiagnostics, longDiagnostics}) {
+        const execution_contract::ExecutionFailure failure{
+            execution_contract::ExecutionCode::kExecutionFailed, diagnostics, std::nullopt,
+            execution_contract::ExecutionFact::kNotStarted
+        };
+        const auto message = std::string(4096, 'x') + "中";
+        const auto expected = diagnostics.substr(0, 65536);
+        dcp::execution::ExecutionError error;
+        protocol::WriteExecutionError(failure, message, &error);
+        EXPECT_EQ(error.message(), std::string(4096, 'x'));
+        EXPECT_EQ(error.diagnostics(), expected);
+        EXPECT_EQ(error.fact(), dcp::execution::ExecutionError::NOT_STARTED);
+        EXPECT_FALSE(error.has_external_code());
+        dcp::execution::ExecutionError decoded;
+        ASSERT_TRUE(decoded.ParseFromString(error.SerializeAsString()));
+        EXPECT_EQ(decoded.diagnostics(), expected);
+
+        dcp::task::DeliveryOutcome wire;
+        protocol::WriteTaskReport("request", TaskReport{failure, message}, &wire);
+        EXPECT_EQ(wire.error().diagnostics(), expected);
+    }
+}
 TEST(ExecutionCodecTest, StateQueriesDistinguishUnknownErrorsAndMalformedResponses)
 {
     const auto taskId = GenerateUuidV4();

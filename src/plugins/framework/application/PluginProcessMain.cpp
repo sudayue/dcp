@@ -1,22 +1,28 @@
 #include "PluginProcessMain.h"
 
 #include <chrono>
-#include <csignal>
 #include <exception>
 #include <stdexcept>
 #include <utility>
 
 #include <brpc/server.h>
+#include <gflags/gflags.h>
 
 #include "HostProcessExitGuard.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
 #include "transport/RpcLimits.h"
 
+namespace brpc {
+DECLARE_bool(graceful_quit_on_sigterm);
+}
+
 namespace dcp::plugin {
 int RunPluginProcess(PluginProcessOptions options, PluginCreator creator)
 {
-    std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
+    brpc::FLAGS_graceful_quit_on_sigterm = true;
+    // brpc 首次查询时才注册信号；装配前安装，启动期间的退出请求也由同一机制保留。
+    static_cast<void>(brpc::IsAskedToQuit());
     brpc::FLAGS_max_body_size = kMaxRpcMessageBodyBytes;
     const auto logging = options.logging;
     const auto logFile = options.logFile;

@@ -1,10 +1,10 @@
-#include <csignal>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <utility>
 
 #include <brpc/controller.h>
+#include <gflags/gflags.h>
 
 #include "PlatformApp.h"
 #include "PlatformConfigCommand.h"
@@ -12,10 +12,16 @@
 #include "infra/log/LogConfig.h"
 #include "infra/memory/MemoryBudget.h"
 
+namespace brpc {
+DECLARE_bool(graceful_quit_on_sigterm);
+}
+
 int main(int argc, char* argv[])
 {
     try {
-        std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
+        brpc::FLAGS_graceful_quit_on_sigterm = true;
+        // 在配置读取和启动前安装 brpc 原生退出处理器，覆盖启动期间收到的 SIGTERM。
+        static_cast<void>(brpc::IsAskedToQuit());
         const auto command = dcp::ParsePlatformConfigCommand(argc, argv);
         if (dcp::RunPlatformConfigCommand(command, std::cout)) {
             return 0;

@@ -1,5 +1,55 @@
 # DCP 验证约定
 
+## 2026-10-25：已引入三方库复用整改
+
+完整逐模块结论见 [审查与整改记录](reviews/third-party-reuse-2026-10-25.md)。
+本轮复用 brpc 原生 SIGTERM 配置、SQLite finalize/errmsg、butil ScopeGuard/UTF-8 截断和 nlohmann JSON 字符串编码；
+不升级依赖、不改协议/数据库格式或科学公式。有限 message 采用与 TaskStream 一致的库尾部策略，
+允许额外裁掉超限边界的非字符/非法序列，未超限或内部文本保持；diagnostics 独立按 bytes 截断。
+声学报告修复遗漏控制字符与非法 UTF-8，字段顺序与八位小数文本不变。
+
+最终消费者命令：
+
+```bash
+DCP_BUILD_JOBS=4 python3 scripts/run_tests.py release \
+  --suite contracts --suite infra --suite transport --suite platform \
+  --suite plugin_framework --suite model --suite fast_acoustic -- -j4
+cmake --build build/release --target \
+  dcp_platform dcp_fast_acoustic_plugin dcp_model dcp_platform_timing_fixture --parallel 4
+python3 scripts/ci/check-target-dependencies.py --build-dir build/release
+```
+
+- 最终选择 104 个 CTest，失败 0，28.15 秒。CTest 报告 81 个 Passed、23 个 Skipped。
+- 实际有运行验证的通过目标是 **80 个**：`dcp_model_process_test` 虽外层 exit 0，内部 15 个 GTest
+  因未提供独立 `DCP_TEST_CGROUP_ROOT` 全部跳过，不能记作通过。23 个 CTest 跳过同属正式进程/多拓扑 cgroup 条件缺失。
+- 新增八项 GTest 实际通过：启动装配期间 SIGTERM 一项、子任务准备信用回收一项、三种 JSON 报告编码三项、
+  消息截断与二进制诊断三项。既有投影锁争用/事务恢复、任务/流生命周期和声学参考消费者同步执行。
+- 三个正式程序和期限宿主最终增量构建成功；生产禁链、核心源码、实际头依赖、独立测试链接和动态库守卫通过。
+- 正式 Platform 的独立启动阶段探针通过：`python3 build/verification/third-party-reuse/platform-sigterm-probe.py`。
+  以临时 FIFO 确认 `--check_config` 已进入配置读取后发送 SIGTERM，补入合法配置，正式进程返回 0。
+  该证据只证明启动期间信号接纳，不补充运行中多拓扑排空验收。
+
+静态与格式检查：
+
+```bash
+clang-tidy-18 -p build/release \
+  --extra-arg=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 \
+  --extra-arg=-Wno-unknown-warning-option \
+  --header-filter='^/home/ss/workspace/dcp/src/' \
+  src/platform/application/PlatformMain.cpp src/platform/projection/RuntimeDb.cpp \
+  src/platform/task/TaskCoordinator.cpp src/plugins/framework/application/PluginProcessMain.cpp \
+  src/transport/ExecutionCodec.cpp
+```
+
+五个自有生产实现 LLVM 18 tidy exit 0，保留命名/规模/声明参数名等提示，不声称全仓告警清零。
+11 个修改的自有 C++ 源/头通过 `clang-format-18 --dry-run --Werror`；外部 fastaf 维护副本仅局部编辑，
+不重排原有格式，其新逻辑通过正式 core 编译及回归。报告本地链接与 `git diff --check` 通过。
+
+证据在 `build/verification/third-party-reuse/`：`consumers-final.log`、`gtest-final.log`、
+`native-build.log`、`dependencies.log`、`platform-sigterm.log`、`platform-sigterm-probe.py`、
+`format-files.txt`、`format.log`、`tidy.log`。早期候选阶段输出不作为最终源码通过证据。
+本轮未运行 Sanitizer、独立 cgroup 的正式进程/多拓扑全套、ARM 实机、部署、安装包或发布。
+
 ## 2026-10-25：插件登记会话与历史身份回收
 
 本轮将插件登记收敛为 BeginPluginRegistration → RegisterPlugin 两阶段；会话由 Platform 目录生成，

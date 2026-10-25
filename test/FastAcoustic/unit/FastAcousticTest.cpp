@@ -17,6 +17,7 @@
 
 #include "FastAcoustic.h"
 #include "ThreadPool.h"
+#include "ray_region_analyzer.h"
 #include "src/algorithm/pchipMod.h"
 
 namespace {
@@ -52,6 +53,81 @@ void ExpectFailure(
     EXPECT_EQ(result.NRr, 11U);
     EXPECT_EQ(result.NumThreads, 3U);
     EXPECT_EQ(result.TLout, std::vector<double>{42.0});
+}
+
+TEST(FastAcousticReport, AllReportFormatsEscapeControlCharactersAndKeepUtf8Text)
+{
+    std::string text = "海域\"\\/";
+    for (int value = 0; value < 32; ++value) {
+        text.push_back(static_cast<char>(value));
+    }
+    AcousticFeatureReport report;
+    report.input_csv = text;
+    report.diagnostics = {text};
+    WaveguideInfo waveguide;
+    waveguide.type = text;
+    waveguide.evidence = text;
+    report.waveguides.push_back(waveguide);
+    PhenomenonRange phenomenon;
+    phenomenon.phenomenon = text;
+    phenomenon.phenomenon_zh = text;
+    phenomenon.source = text;
+    report.range_phenomenon_table.push_back(phenomenon);
+    const auto decoded = nlohmann::json::parse(report_to_json(report));
+    EXPECT_EQ(decoded.at("input_csv"), text);
+    EXPECT_EQ(decoded.at("diagnostics").at(0), text);
+    EXPECT_EQ(decoded.at("waveguides").at(0).at("type"), text);
+    EXPECT_EQ(decoded.at("waveguides").at(0).at("evidence"), text);
+    EXPECT_EQ(decoded.at("range_phenomenon_table").at(0).at("phenomenon"), text);
+    EXPECT_EQ(decoded.at("range_phenomenon_table").at(0).at("phenomenon_zh"), text);
+    EXPECT_EQ(decoded.at("range_phenomenon_table").at(0).at("source"), text);
+
+    AcousticFeatureBatchReport batch;
+    batch.input_csv = text;
+    batch.depth_reports = {report};
+    batch.diagnostics = {text};
+    const auto batchJson = nlohmann::json::parse(batch_report_to_json(batch));
+    EXPECT_EQ(batchJson.at("input_csv"), text);
+    EXPECT_EQ(batchJson.at("depth_results").at(0), decoded);
+    EXPECT_EQ(batchJson.at("range_phenomenon_table").at(0).at("source"), "depth_results[0]." + text);
+    EXPECT_EQ(batchJson.at("diagnostics").at(0), text);
+    EXPECT_EQ(batchJson.at("diagnostics").at(1), "depth 0.00000000 m: " + text);
+
+    FastHighValueRangeReport fast;
+    fast.input_label = text;
+    fast.diagnostics = {text};
+    const auto fastJson = nlohmann::json::parse(fast_high_value_report_to_json(fast));
+    EXPECT_EQ(fastJson.at("input"), text);
+    EXPECT_EQ(fastJson.at("diagnostics").at(0), text);
+}
+
+TEST(FastAcousticReport, InvalidUtf8LabelsBecomeReplacementCharactersWithoutEncodingExceptions)
+{
+    const auto invalid = std::string("路径") + static_cast<char>(0xff) + "尾";
+    const std::string expected = "路径\xEF\xBF\xBD尾";
+    AcousticFeatureReport report;
+    report.input_csv = invalid;
+    const auto decoded = nlohmann::json::parse(report_to_json(report));
+    EXPECT_EQ(decoded.at("input_csv"), expected);
+    AcousticFeatureBatchReport batch;
+    batch.input_csv = invalid;
+    EXPECT_EQ(nlohmann::json::parse(batch_report_to_json(batch)).at("input_csv"), expected);
+    FastHighValueRangeReport fast;
+    fast.input_label = invalid;
+    EXPECT_EQ(nlohmann::json::parse(fast_high_value_report_to_json(fast)).at("input"), expected);
+}
+
+TEST(FastAcousticReport, StringEscapingPreservesFieldOrderAndFixedNumericText)
+{
+    AcousticFeatureReport report;
+    report.input_csv = "海\"\\\n";
+    report.target_depth_m = 1.25;
+    report.analyzed_max_range_km = 2.5;
+    const auto encoded = report_to_json(report);
+    const std::string prefix =
+        "{\"schema_version\":\"2.2\",\"input_csv\":\"海\\\"\\\\\\n\",\"target_depth_m\":1.25000000,"
+        "\"analyzed_max_range_km\":2.50000000,";
+    EXPECT_EQ(encoded.compare(0, prefix.size(), prefix), 0);
 }
 
 TEST(PreparedFieldFastAcousticDeathTest, MissingRunTypeMatchesExplicitCoherent)

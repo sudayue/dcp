@@ -8,6 +8,8 @@
  */
 #include <atomic>
 #include <chrono>
+#include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -29,6 +31,7 @@
 #include "contracts/PluginContract.h"
 #include "plugin_registration_service.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
+#include "plugins/framework/application/PluginProcessMain.h"
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
 #include "task_lifecycle.pb.h"
@@ -195,6 +198,30 @@ public:
 private:
     std::atomic<int>& m_destroyed;
 };
+
+TEST(PluginProcessDeathTest, SigtermDuringCreationPreservesQuitRequestAndCompletesRollback)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    ASSERT_EXIT(
+        {
+            PluginProcessOptions options;
+            options.memoryMaxBytes = 2ULL * 1024 * 1024 * 1024;
+            options.managedMemoryBytes = 1536ULL * 1024 * 1024;
+            options.endpoint = "127.0.0.1:1";
+            bool quitObserved = false;
+            const auto exitCode =
+                RunPluginProcess(std::move(options), [&quitObserved](std::string& error) -> std::unique_ptr<Plugin> {
+                    // 此时尚未启动 Server 或进入宿主等待循环；请求必须已经能被接纳。
+                    std::raise(SIGTERM);
+                    quitObserved = brpc::IsAskedToQuit();
+                    error = "测试主动终止插件创建";
+                    return nullptr;
+                });
+            std::_Exit(exitCode == 1 && quitObserved ? 0 : 1);
+        },
+        ::testing::ExitedWithCode(0), ""
+    );
+}
 
 TEST(PluginHostLifecycleTest, DisabledLoadedWorkflowDoesNotChangeStandaloneComputeConfiguration)
 {
