@@ -1,11 +1,20 @@
 # 只修正安装副本；DT_RPATH 同时覆盖传递依赖，不依赖构建机缓存。
-file(GET_RUNTIME_DEPENDENCIES EXECUTABLES "${DCP_RUNTIME_INPUT}"
+# C++ 标准库和异常展开库随实际依赖一起交付，避免目标机缺少所需 GLIBCXX/CXXABI 版本。
+set(compilerRuntimeLibraries "@DCP_COMPILER_RUNTIME_LIBRARIES@")
+foreach(runtime IN LISTS compilerRuntimeLibraries)
+    if(NOT IS_ABSOLUTE "${runtime}" OR NOT EXISTS "${runtime}")
+        message(FATAL_ERROR "构建编译器运行库不可用：${runtime}")
+    endif()
+endforeach()
+file(GET_RUNTIME_DEPENDENCIES EXECUTABLES "${DCP_RUNTIME_INPUT}" LIBRARIES ${compilerRuntimeLibraries}
     RESOLVED_DEPENDENCIES_VAR dependencies UNRESOLVED_DEPENDENCIES_VAR unresolved
     PRE_EXCLUDE_REGEXES "^libc\\." "^libm\\." "^libstdc\\+\\+\\." "^libgcc_s\\."
         "^libpthread\\." "^libdl\\." "^librt\\." "^ld-linux" "^linux-vdso")
 if(unresolved)
     message(FATAL_ERROR "组件运行依赖未解析：${unresolved}")
 endif()
+list(APPEND dependencies ${compilerRuntimeLibraries})
+list(REMOVE_DUPLICATES dependencies)
 set(libraryDir "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/lib")
 file(MAKE_DIRECTORY "${libraryDir}")
 foreach(dependency IN LISTS dependencies)

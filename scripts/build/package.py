@@ -56,6 +56,33 @@ def inspect_elf(path, architecture):
                 raise ValueError(f"安装文件含非相对 RPATH：{path.name}")
 
 
+def check_cpp_runtime(stage):
+    """打包前验证所有 C++ ELF 的 GLIBCXX/CXXABI 需求均由随包标准库提供。"""
+    versions = {}
+    for path in sorted(stage.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        with path.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                continue
+        output = subprocess.check_output(["readelf", "--version-info", str(path)], text=True,
+                                         env={**os.environ, "LC_ALL": "C"})
+        required = set(re.findall(r"Name: ((?:GLIBCXX|CXXABI)_[A-Za-z0-9_.]+)", output))
+        if required:
+            versions[path.resolve()] = required
+    if not versions:
+        return
+    runtime = stage / "lib/libstdc++.so.6"
+    if not runtime.is_file():
+        raise ValueError("组件缺少 C++ 运行库：lib/libstdc++.so.6")
+    provided = versions.get(runtime.resolve(), set())
+    for path, required in versions.items():
+        missing = required - provided
+        if missing:
+            raise ValueError(f"随包 C++ 运行库不兼容：{path.relative_to(stage.resolve())} 需要 "
+                             f"{', '.join(sorted(missing))}；请用一致的编译器重建程序、依赖和运行库")
+
+
 def check_package_tools():
     """创建暂存目录前检查工具；patchelf 兼容 CMake 安装脚本的仓库内工具目录。"""
     missing = []
@@ -83,6 +110,7 @@ def prepare_component(component, build, stage, metadata):
     except subprocess.CalledProcessError:
         print(f"组件安装失败，完整日志：{log}\n{log.read_text(encoding='utf-8')[-6000:]}", file=sys.stderr)
         raise
+    check_cpp_runtime(stage)
     manifest = {"format_version": 1, "component": component, "build": metadata, "files": []}
     if component in {"acoustic", "model"}:
         manifest["plugin_executable"] = f"plugins/{component}/bin/dcp_plugin_{component}"

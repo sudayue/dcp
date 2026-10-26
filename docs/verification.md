@@ -55,6 +55,27 @@ python3 scripts/ci/check-target-dependencies.py --build-dir build/release
 
 # DCP 验证约定
 
+## 2026-10-26：生产环境 C++ 运行库版本缺失
+
+生产错误为 Platform 配置描述命令加载 libstdc++.so.6 时缺少 GLIBCXX_3.4.32 和 CXXABI_1.3.15，
+随后 systemd 启动失败。原运行闭包排除了 C++ 标准库与异常展开库；多 GCC 环境可能在编译和运行时选择不同版本。
+现按 CMake 实际编译器查询运行库路径，三个组件共享 lib/ 中的版本实体与 SONAME 链接，继续使用相对 DT_RPATH。
+打包先校验所有 ELF 的 GLIBCXX/CXXABI 需求，随包库不满足时拒绝生成包；glibc 与动态加载器仍由目标系统提供。
+配置描述同时捕获原生 stderr，在部署错误与看门狗状态中保留路径、退出码和末尾 2048 字符。
+
+证据目录：build/verification/install-describe-20261026/。
+
+| 验证 | 实际结果与边界 |
+| --- | --- |
+| 官方构建 | `DCP_OFFLINE=1 DCP_BUILD_JOBS=4 ./scripts/build.sh release` 通过；build-final.log |
+| 官方脚本测试 | `DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite scripts --regex "^dcp_scripts_(package_install\|build_delivery\|deployment_control\|dcpctl_status\|dcpctl_output\|watchdog\|python_compat)_test$" -- --parallel 2 --output-on-failure`：7/7，42.20 秒；scripts-acceptance.log |
+| 定向运行库合同 | 9/9，2.757 秒；compiler-runtime-final.log。包含编译器专属路径、缺库提前失败、真实旧版本库导致加载失败、随包库覆盖旧搜索路径、两类版本门禁，以及既有打包诊断和工具检查 |
+| 原生配置诊断 | 真实 Platform 的无效角色保留完整 stderr，有效配置正确返回 JSON；native-check.log |
+| 全量包消费 | `python3 scripts/build/package.py release` 生成 41 项唯一资产、12.5 MiB 的 x86_64 Release 包；package-final.log。三个程序均加载包内 C++/异常库，库提供用户报告的两类版本；在 LD_LIBRARY_PATH 指向旧库时，Platform describe、声学 inspect 和 SQLite 查询仍通过；package-check.json |
+
+仅验证本机 Linux x86_64；未执行生产 ARM 安装、systemd 启动或完整项目启停，不修改现有部署和系统库。
+生产环境需用相应架构且符合目标 glibc 基线的工具链重新生成安装包；当前结果不代表生产安装已经恢复。
+
 ## 2026-10-26：普通用户在线只读运维查询
 
 看门狗在线时开放 status、watchdog status、plugin list、role show；服务端按 SO_PEERCRED

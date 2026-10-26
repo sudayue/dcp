@@ -38,6 +38,41 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         acoustic.parent.mkdir(parents=True)
         acoustic.write_text("instance_name: acoustic\n")
 
+    def test_native_description_failure_keeps_stderr_and_caches_diagnostic(self):
+        program = self.prefix / "bin/dcp_platform"
+        program.parent.mkdir()
+        program.write_text("#!/bin/sh\nprintf '%s\n' 'Platform 配置失败：platform.role 无效' >&2\nexit 1\n")
+        program.chmod(0o755)
+        read = {}
+        with mock.patch.object(deployment.subprocess, "check_output",
+                               wraps=deployment.subprocess.check_output) as native:
+            for _ in range(2):
+                with self.assertRaises(ValueError) as failed:
+                    deployment.platform_description(self.prefix, read)
+                message = str(failed.exception)
+                self.assertIn("Platform 配置失败：platform.role 无效", message)
+                self.assertIn(str(program), message)
+                self.assertIn(str(self.config), message)
+                self.assertIn("退出码：1", message)
+        self.assertEqual(native.call_count, 1)
+
+    def test_native_description_success_does_not_mix_stderr_into_json(self):
+        program = self.prefix / "bin/dcp_platform"
+        program.parent.mkdir()
+        program.write_text("#!/bin/sh\necho '诊断信息' >&2\necho '{\"role\":\"combined\"}'\n")
+        program.chmod(0o755)
+        self.assertEqual(deployment.platform_description(self.prefix), {"role": "combined"})
+
+    def test_listener_description_failure_reports_native_cause(self):
+        program = self.prefix / "bin/dcp_platform"
+        program.parent.mkdir()
+        program.write_text("#!/bin/sh\nprintf '%s\n' 'Platform 配置失败：http_port 类型错误' >&2\nexit 1\n")
+        program.chmod(0o755)
+        with self.assertRaises(ValueError) as failed:
+            component_manager._configured_listener_ports(self.prefix)
+        self.assertIn("Platform 配置失败：http_port 类型错误", str(failed.exception))
+        self.assertIn(str(self.config), str(failed.exception))
+
     def supervisor(self):
         supervisor = Watchdog(self.prefix, load_state, mock.Mock(), resources=mock.Mock())
         supervisor._enabled_instances = {"acoustic"}

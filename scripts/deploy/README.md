@@ -28,6 +28,9 @@
 插件程序和配置位于 `plugins/<组件>/`；运行数据位于 `data/plugins/<组件>/`，DCP 日志位于 `logs/plugins/<组件>/`，Model 包位于 `plugins/model/models/`。
 Schema 与预置目录 SQL 位于 `share/dcp/`，运行包不交付目录 JSON 或 Model 实例模板。
 共用工具和依赖库按内容共享。正式程序使用相对 RPATH 查找集中在 `lib/` 的运行依赖。
+C++ 标准库 `libstdc++.so.6` 与异常展开库 `libgcc_s.so.1` 按 CMake 实际编译器定位并随依赖闭包交付，不依赖生产机的旧 GLIBCXX/CXXABI 版本。
+打包校验每个 ELF 需要的 GLIBCXX/CXXABI 版本，随包库缺失所需版本时直接失败。
+glibc 和动态加载器仍由目标系统提供，构建机须遵守目标系统 glibc 基线。
 实体库权限为 `0755`，使用真实版本文件与运行所需的 SONAME 相对软链接，正文只保存一份；不补开发链接使用的
 无版本别名，例如 `libfmt.so.10` 指向唯一的 `libfmt.so.10.2.1`。
 `tools/sqlite3` 是生产数据库查询使用的原生 CLI，通过 `$ORIGIN/../lib` 的 DT_RPATH
@@ -360,6 +363,8 @@ FastAcoustic 在代码中
 
 Platform 实例 YAML 配置 角色、地址、HTTP 端口及插件 endpoint 主机允许列表。
 Platform 缓存、投影和日志路径固定，describe_config 仍输出实际投影路径供看门狗使用。
+配置描述失败时，部署命令及看门狗状态保留程序、配置路径、退出码和原生 stderr 的末尾 2048 字符；
+原生成功时只解析 stdout 中的 JSON，不把诊断文本混入配置。
 全部注册操作共用根与子调用规则，同插件与跨插件调用无需依赖授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
 由代码维护，不提供部署配置覆盖。Model 原生入口使用 --config 读取实例 YAML，其中 model_dir 选择包并从固定身份库匹配模型身份，
 `--inspect` 仅输出包与静态身份元数据，`--describe_config` 校验并输出启动资源与实际并发描述，

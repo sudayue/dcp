@@ -5,6 +5,17 @@ set(DCP_INSTALL_COMPONENTS platform acoustic model)
 include("${PROJECT_SOURCE_DIR}/cmake/DcpRpcVersion.cmake")
 configure_file("${PROJECT_SOURCE_DIR}/cmake/DcpBuildMetadata.json.in"
     "${CMAKE_BINARY_DIR}/dcp-build-metadata.json" @ONLY)
+# 同机安装多个 GCC 时，运行库必须取自本次构建编译器，而不是 ldconfig 的系统默认版本。
+set(DCP_COMPILER_RUNTIME_LIBRARIES)
+foreach(runtime_name IN ITEMS libstdc++.so.6 libgcc_s.so.1)
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" "-print-file-name=${runtime_name}"
+        RESULT_VARIABLE runtime_result OUTPUT_VARIABLE runtime_path ERROR_VARIABLE runtime_error
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT runtime_result EQUAL 0 OR NOT IS_ABSOLUTE "${runtime_path}" OR NOT EXISTS "${runtime_path}")
+        message(FATAL_ERROR "无法定位构建编译器运行库 ${runtime_name}：${CMAKE_CXX_COMPILER}；${runtime_error}")
+    endif()
+    list(APPEND DCP_COMPILER_RUNTIME_LIBRARIES "${runtime_path}")
+endforeach()
 configure_file("${PROJECT_SOURCE_DIR}/cmake/InstallComponentRuntime.cmake.in"
     "${CMAKE_BINARY_DIR}/InstallComponentRuntime.cmake" @ONLY)
 configure_file("${PROJECT_SOURCE_DIR}/cmake/InstallSqliteCli.cmake.in"

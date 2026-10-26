@@ -389,7 +389,7 @@ class StatusContractTest(unittest.TestCase):
         with mock.patch.object(control.subprocess, "check_output", return_value=json.dumps(description)) as describe:
             rows = control.status(self.prefix, "plugin", "node")
         describe.assert_called_once_with([str(program), "--config=" + str(config), "--describe_config"],
-                                         cwd=self.prefix, timeout=5, text=True)
+                                         cwd=self.prefix, timeout=5, text=True, stderr=control.subprocess.PIPE)
         self.assertEqual(rows[0]["program"], "custom_program")
         self.assertEqual(rows[0]["status"], "stopped")
         self.assertEqual(rows[0]["pid"], None)
@@ -470,7 +470,8 @@ class StatusContractTest(unittest.TestCase):
              mock.patch.object(control, "platform_description", return_value={"rpc_endpoint": "127.0.0.1:8800"}):
             selected = control.target(self.prefix, "plugin", "ram_01")
         inspect.assert_called_once_with(
-            [str(program), "--config=" + str(metadata), "--describe_config"], cwd=self.prefix, timeout=5, text=True)
+            [str(program), "--config=" + str(metadata), "--describe_config"], cwd=self.prefix, timeout=5,
+            text=True, stderr=control.subprocess.PIPE)
         self.assertEqual(selected.config_path, metadata)
         self.assertEqual(selected.description["plugin_id"], "model.propogation.4")
         self.assertEqual(selected.command, [

@@ -49,7 +49,12 @@ def describe_configuration(prefix, program, config, read):
         command = [str(program), "--config=" + str(config), "--describe_config"]
         timeout = 10 if program == prefix / "bin/dcp_platform" else 5
         try:
-            descriptions[key] = json.loads(subprocess.check_output(command, cwd=prefix, timeout=timeout, text=True))
+            descriptions[key] = json.loads(subprocess.check_output(
+                command, cwd=prefix, timeout=timeout, text=True, stderr=subprocess.PIPE))
+        except subprocess.CalledProcessError as error:
+            diagnostic = (error.stderr or "原生程序未提供错误详情").strip()[-2048:]
+            descriptions[key] = ValueError(
+                f"配置描述失败：{program}；配置：{config}；退出码：{error.returncode}；{diagnostic}")
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             descriptions[key] = error
     value = descriptions[key]

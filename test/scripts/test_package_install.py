@@ -2144,6 +2144,136 @@ class BundleUninstallContractTest(unittest.TestCase):
         self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
 
 
+class ComponentRuntimeInstallContractTest(unittest.TestCase):
+    setUp = ComponentContractTest.setUp
+
+    def prepare_installer(self):
+        source = self.root / "runtime.cpp"
+        source.write_text(r"""
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+int main()
+{
+    try {
+        throw std::runtime_error(std::filesystem::path("/tmp/runtime-ready").filename().string());
+    } catch (const std::exception& error) {
+        std::cout << error.what() << '\n';
+    }
+}
+""")
+        program = self.prefix / "bin/program"
+        program.parent.mkdir()
+        compiler = shutil.which("c++")
+        self.assertIsNotNone(compiler, "测试环境需要 C++17 编译器")
+        subprocess.run([compiler, "-std=c++17", str(source), "-o", str(program),
+                        "-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib"],
+                       check=True, capture_output=True, text=True)
+        template = (ROOT / "cmake/InstallComponentRuntime.cmake.in").read_text()
+        template = template.replace("@CMAKE_STRIP@", shutil.which("strip") or "strip")
+        runtime_paths = [subprocess.check_output([compiler, "-print-file-name=" + name], text=True).strip()
+                         for name in ("libstdc++.so.6", "libgcc_s.so.1")]
+        template = template.replace("@DCP_COMPILER_RUNTIME_LIBRARIES@", ";".join(runtime_paths))
+        runner = self.root / "install-runtime.cmake"
+        runner.write_text(f'set(DCP_RUNTIME_INPUT "{program}")\n'
+                          f'set(CMAKE_INSTALL_PREFIX "{self.prefix}")\n' + template)
+        return ["cmake", "-P", str(runner)], program
+
+    def test_runtime_closure_contains_compiler_libraries_but_keeps_system_glibc(self):
+        command, program = self.prepare_installer()
+        original = program.read_bytes()
+        subprocess.run(command, check=True, capture_output=True, text=True)
+        libraries = self.prefix / "lib"
+        for name in ("libstdc++.so.6", "libgcc_s.so.1"):
+            library = libraries / name
+            self.assertTrue(library.is_file(), name)
+            self.assertEqual(library.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(library.resolve().parent, libraries)
+            if library.is_symlink():
+                self.assertFalse(Path(os.readlink(library)).is_absolute())
+        self.assertFalse((libraries / "libc.so.6").exists())
+        self.assertFalse((libraries / "libm.so.6").exists())
+        self.assertFalse(list(libraries.glob("ld-linux*")))
+        self.assertEqual(program.read_bytes(), original)
+
+    def test_declared_compiler_runtime_is_selected_instead_of_the_system_copy(self):
+        command, program = self.prepare_installer()
+        runner = Path(command[-1])
+        script = runner.read_text()
+        declaration = next(line for line in script.splitlines() if line.startswith('set(compilerRuntimeLibraries "'))
+        paths = declaration.split('"')[1].split(';')
+        toolchain = self.root / "compiler-runtime"
+        toolchain.mkdir()
+        marker = b"DCP_COMPILER_RUNTIME_FIXTURE\n"
+        for path in paths:
+            selected = toolchain / Path(path).name
+            shutil.copy2(path, selected)
+            with selected.open("ab") as stream:
+                stream.write(marker)
+            script = script.replace(path, str(selected))
+        runner.write_text(script)
+        subprocess.run(command, check=True, capture_output=True, text=True)
+        for name in ("libstdc++.so.6", "libgcc_s.so.1"):
+            self.assertTrue((self.prefix / "lib" / name).read_bytes().endswith(marker))
+        result = subprocess.run([str(program)], check=True, capture_output=True, text=True)
+        self.assertEqual(result.stdout, "runtime-ready\n")
+
+    def test_missing_compiler_runtime_fails_before_installing_libraries(self):
+        command, program = self.prepare_installer()
+        runner = Path(command[-1])
+        script = runner.read_text()
+        declaration = next(line for line in script.splitlines() if line.startswith('set(compilerRuntimeLibraries "'))
+        missing = self.root / "missing/libstdc++.so.6"
+        runner.write_text(script.replace(declaration, f'set(compilerRuntimeLibraries "{missing}")'))
+        original = program.read_bytes()
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("构建编译器运行库不可用", result.stderr)
+        self.assertFalse((self.prefix / "lib").exists())
+        self.assertEqual(program.read_bytes(), original)
+
+    def test_packaged_runtime_overrides_an_incompatible_external_cpp_library(self):
+        command, program = self.prepare_installer()
+        subprocess.run(command, check=True, capture_output=True, text=True)
+        legacy = self.root / "legacy-lib"
+        legacy.mkdir()
+        source = self.root / "legacy.cpp"
+        source.write_text("void old_runtime() {}\n")
+        versions = self.root / "legacy.map"
+        versions.write_text("GLIBCXX_3.4 { global: old_runtime; };\n")
+        subprocess.run(["cc", "-shared", "-fPIC", "-x", "c", str(source),
+                        "-Wl,-soname,libstdc++.so.6", "-Wl,--version-script=" + str(versions),
+                        "-o", str(legacy / "libstdc++.so.6")],
+                       check=True, capture_output=True, text=True)
+        unbundled = self.root / "unbundled/bin/program"
+        unbundled.parent.mkdir(parents=True)
+        shutil.copy2(program, unbundled)
+        environment = {**os.environ, "LD_LIBRARY_PATH": str(legacy)}
+        failed = subprocess.run([str(unbundled)], env=environment, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("GLIBCXX_", failed.stderr)
+        self.assertIn("not found", failed.stderr)
+        completed = subprocess.run([str(program)], env=environment, check=True, capture_output=True, text=True)
+        self.assertEqual(completed.stdout, "runtime-ready\n")
+        loaded = subprocess.check_output(["ldd", str(program)], env=environment, text=True)
+        resolved = {line.split("=>", 1)[0].strip(): Path(line.split("=>", 1)[1].split()[0]).resolve()
+                    for line in loaded.splitlines() if "=>" in line}
+        for name in ("libstdc++.so.6", "libgcc_s.so.1"):
+            self.assertEqual(resolved[name], (self.prefix / "lib" / name).resolve())
+        self.assertNotIn(str(legacy), loaded)
+        packaging.check_cpp_runtime(self.prefix)
+        runtime = (self.prefix / "lib/libstdc++.so.6").resolve()
+        original = runtime.read_bytes()
+        try:
+            runtime.write_bytes((legacy / "libstdc++.so.6").read_bytes())
+            with self.assertRaises(ValueError) as failed:
+                packaging.check_cpp_runtime(self.prefix)
+            self.assertIn("GLIBCXX_", str(failed.exception))
+            self.assertIn("CXXABI_", str(failed.exception))
+        finally:
+            runtime.write_bytes(original)
+
+
 class SqliteCliInstallContractTest(unittest.TestCase):
     setUp = ComponentContractTest.setUp
 
@@ -2242,6 +2372,26 @@ class PackageToolsContractTest(unittest.TestCase):
             manifest = packaging.prepare_component("acoustic", build, stage, {"build_mode": "release", "arch": "x86_64"})
         self.assertEqual(manifest["registration"], description)
         self.assertIn("诊断信息", (build / "package-inspect-acoustic.log").read_text())
+
+    def test_cpp_runtime_gate_checks_both_glibcxx_and_cxxabi_before_packaging(self):
+        program = self.prefix / "bin/program"
+        runtime = self.prefix / "lib/libstdc++.so.6"
+        for path in (program, runtime):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"\x7fELF")
+        required = "Name: GLIBCXX_3.4.32\nName: CXXABI_1.3.15\n"
+        outdated = "Name: GLIBCXX_3.4.30\nName: CXXABI_1.3.13\n"
+        with mock.patch.object(packaging.subprocess, "check_output", side_effect=[required, outdated]):
+            with self.assertRaises(ValueError) as failed:
+                packaging.check_cpp_runtime(self.prefix)
+            self.assertIn("GLIBCXX_3.4.32", str(failed.exception))
+            self.assertIn("CXXABI_1.3.15", str(failed.exception))
+        with mock.patch.object(packaging.subprocess, "check_output", return_value=required):
+            packaging.check_cpp_runtime(self.prefix)
+        runtime.unlink()
+        with mock.patch.object(packaging.subprocess, "check_output", return_value=required):
+            with self.assertRaisesRegex(ValueError, "组件缺少 C\\+\\+ 运行库"):
+                packaging.check_cpp_runtime(self.prefix)
 
     def test_missing_patchelf_fails_before_component_install_and_staging(self):
         workspace = self.root / "workspace"

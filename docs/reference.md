@@ -534,7 +534,10 @@ python3 scripts/build/package.py release
 重复安装相同身份幂等，已有静态身份保留；版本随实际程序或包提供，不写入身份库。
 `lib/` 仅包含正式程序和随包运维工具所需的运行依赖闭包，实体库权限为 `0755`，保留真实版本文件、运行必需的
 SONAME 相对软链接与 RPATH；例如 `libfmt.so.10 -> libfmt.so.10.2.1`，仅有一份正文，不补开发链接使用的无版本
-别名。不要求配置全局 LD_LIBRARY_PATH。包内 `tools/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
+别名。依赖闭包包含由 CMake 实际选定的编译器查询得到的 `libstdc++.so.6` 和 `libgcc_s.so.1`，避免目标系统的旧 C++ 运行库缺少 GLIBCXX/CXXABI 版本。
+glibc、动态加载器及其配套系统库继续使用目标系统版本，构建环境须满足目标系统的 glibc 基线；不替换系统库。
+打包前逐个校验 ELF 所需的 GLIBCXX/CXXABI 版本；随包标准库不能提供时直接拒绝生成包，提示统一工具链重建。
+不要求配置全局 LD_LIBRARY_PATH。包内 `tools/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
 通过 `$ORIGIN/../lib` 的 DT_RPATH 与正式程序共用唯一的 `lib/libsqlite3.so`，用于生产环境数据库查询。
 运行包保留 `conf/platform.yaml`、`conf/example.platform.yaml`、声学实例模板，以及初装、组件重装所需的 Schema/catalog SQL；
 不交付目录 JSON 或 Model 实例模板。声学源码模板为 `config/plugins/acoustic/example.yaml`，

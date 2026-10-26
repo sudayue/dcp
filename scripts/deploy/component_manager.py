@@ -1174,7 +1174,7 @@ def _configured_listener_ports(prefix):
             raise ValueError("监听端口配置必须是受管普通文件：" + str(config))
         try:
             output = subprocess.check_output([str(program), "--describe_config", "--config=" + str(config)],
-                                             cwd=prefix, timeout=10, text=True)
+                                             cwd=prefix, timeout=10, text=True, stderr=subprocess.PIPE)
             description = json.loads(output)
             for field in endpoint_fields:
                 endpoint = description[field]
@@ -1195,7 +1195,10 @@ def _configured_listener_ports(prefix):
                 if port:
                     ports.add(port)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-            raise ValueError("无法读取部署配置的监听端口：" + str(config) + "；" + str(error)) from error
+            diagnostic = str(error)
+            if getattr(error, "stderr", None):
+                diagnostic += "；" + error.stderr.strip()[-2048:]
+            raise ValueError("无法读取部署配置的监听端口：" + str(config) + "；" + diagnostic) from error
     return ports
 
 
