@@ -1632,6 +1632,102 @@ class FullBundleContractTest(unittest.TestCase):
                 self.assertEqual({path.name for path in output.iterdir()}, {archive.name, checksum.name})
 
 
+class LegacyServiceRetirementTest(unittest.TestCase):
+    setUp = ComponentContractTest.setUp
+
+    def prepare_services(self, commands):
+        directory = self.root / "systemd"
+        directory.mkdir()
+        self.units = {}
+        self.calls = []
+        for name, command in commands.items():
+            path = directory / name
+            path.write_text("[Unit]\n[Service]\nExecStart=" + command + "\n")
+            self.units[name] = path
+        is_dir = Path.is_dir
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(manager.os, "geteuid", return_value=0).start()
+        mock.patch.object(Path, "is_dir", lambda path: True if path == Path("/run/systemd/system") else is_dir(path)).start()
+        return mock.patch.object(manager.subprocess, "run", side_effect=self.systemctl)
+
+    def systemctl(self, command, **_options):
+        self.calls.append(command)
+        output = ""
+        if command[1] in {"list-units", "list-unit-files"}:
+            output = "\n".join(name + " enabled" for name in self.units)
+        elif command[1] == "show":
+            output = str(self.units[command[2]])
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    def test_cleanup_removes_owned_old_services_but_preserves_other_services(self):
+        commands = {"dcp.service": f"{self.prefix}/bin/start.sh standalone",
+                    "dcp-platform.service": f'"{self.prefix}/bin/dcpctl" platform run',
+                    "dcp-plugin@.service": f'"{self.prefix}/bin/dcpctl" plugin run %i',
+                    "dcp-plugin@acoustic.service": f'"{self.prefix}/bin/dcpctl" plugin run acoustic',
+                    "dcp-watchdog.service": f'"{self.prefix}/bin/dcpctl" watchdog run',
+                    "another.service": f'"{self.prefix}/bin/dcpctl" start all'}
+        with self.prepare_services(commands):
+            manager._retire_legacy_services(self.prefix)
+        for name, path in self.units.items():
+            if name in {"dcp-watchdog.service", "another.service"}:
+                self.assertTrue(path.exists())
+                continue
+            self.assertFalse(path.exists())
+            disable = ["systemctl", "disable"]
+            if name != "dcp-plugin@.service":
+                disable.append("--now")
+                self.assertIn(["systemctl", "reset-failed", name], self.calls)
+            self.assertIn(disable + [name], self.calls)
+        self.assertEqual(self.calls.count(["systemctl", "daemon-reload"]), 4)
+
+    def test_legacy_unit_identity_accepts_quoted_unquoted_and_aliased_paths(self):
+        unit = self.root / "dcp.service"
+        alias = self.root / "installation alias"
+        alias.symlink_to(self.prefix, target_is_directory=True)
+        for command in (f"{self.prefix}/bin/dcpctl start standalone -d",
+                        f'"{alias}/bin/start.sh" standalone'):
+            unit.write_text("[Service]\nExecStart=" + command + "\n")
+            self.assertTrue(manager._owns_legacy_unit(self.prefix, unit))
+
+    def test_cleanup_preserves_foreign_ambiguous_or_linked_old_units(self):
+        with self.prepare_services({"dcp.service": '"/another/installation/bin/dcpctl" start all',
+                                    "dcp-platform.service": f'"{self.prefix}/bin/dcpctl" start all\nExecStart=/bin/true',
+                                    "dcp-plugin@acoustic.service": f'"{self.prefix}/bin/dcpctl" plugin run acoustic'}):
+            link = self.units["dcp-plugin@acoustic.service"]
+            content = link.read_bytes()
+            target = self.root / "external.service"
+            link.rename(target)
+            link.symlink_to(target)
+            manager._retire_legacy_services(self.prefix)
+        self.assertTrue(all(path.exists() for path in self.units.values()))
+        self.assertEqual(target.read_bytes(), content)
+        self.assertFalse(any(command[1] in {"disable", "reset-failed", "daemon-reload"} for command in self.calls))
+
+    def test_stop_failure_keeps_the_definition_and_does_not_reset_or_delete(self):
+        with self.prepare_services({"dcp.service": f"{self.prefix}/bin/start.sh standalone"}) as run:
+            def fail_stop(command, **options):
+                if command[1] == "disable":
+                    raise subprocess.CalledProcessError(1, command)
+                return self.systemctl(command, **options)
+            run.side_effect = fail_stop
+            with self.assertRaises(subprocess.CalledProcessError):
+                manager._retire_legacy_services(self.prefix)
+        self.assertTrue(self.units["dcp.service"].exists())
+        self.assertNotIn(["systemctl", "reset-failed", "dcp.service"], self.calls)
+
+    def test_unit_replacement_during_stop_is_preserved(self):
+        with self.prepare_services({"dcp.service": f"{self.prefix}/bin/start.sh standalone"}) as run:
+            def replace_unit(command, **options):
+                if command[1] == "disable":
+                    self.units["dcp.service"].write_text("[Service]\nExecStart=/another/bin/dcpctl start all\n")
+                return self.systemctl(command, **options)
+            run.side_effect = replace_unit
+            with self.assertRaisesRegex(ValueError, "旧服务定义已变化"):
+                manager._retire_legacy_services(self.prefix)
+        self.assertIn("/another/bin/dcpctl", self.units["dcp.service"].read_text())
+        self.assertNotIn(["systemctl", "reset-failed", "dcp.service"], self.calls)
+
+
 class BundleUninstallContractTest(unittest.TestCase):
     package = ComponentContractTest.package
     bundle = FullBundleContractTest.bundle
@@ -1906,6 +2002,31 @@ class BundleUninstallContractTest(unittest.TestCase):
         self.assertEqual([call.args[0] for call in run.call_args_list], [
             ["systemctl", "is-enabled", "dcp-watchdog.service"],
             ["systemctl", "disable", "dcp-watchdog.service"], ["systemctl", "daemon-reload"]])
+
+    def test_purge_retires_owned_dcp_service_and_removes_current_service(self):
+        with self.create_service(), mock.patch.object(manager.subprocess, "run") as run:
+            legacy = self.unit.with_name("dcp.service")
+            legacy.write_text(f"[Service]\nExecStart={self.prefix}/bin/start.sh standalone\n")
+
+            def systemctl(command, **_options):
+                output = ""
+                if command[1] in {"list-units", "list-unit-files"}:
+                    output = "dcp.service enabled\n"
+                elif command[1] == "show":
+                    output = str(legacy)
+                return subprocess.CompletedProcess(command, 0, output, "")
+
+            run.side_effect = systemctl
+            self.stop.side_effect = manager._retire_legacy_services
+            is_dir = Path.is_dir
+            with mock.patch.object(Path, "is_dir", lambda path: True if path == Path("/run/systemd/system") else is_dir(path)):
+                result = manager.uninstall_bundle(self.prefix, purge=True)
+        self.assertTrue(result["purged"])
+        self.assertFalse(self.prefix.exists())
+        self.assertFalse(legacy.exists())
+        self.assertFalse(self.unit.exists())
+        self.assertIn(mock.call(["systemctl", "reset-failed", "dcp.service"],
+                                check=True, timeout=20, stdout=sys.stderr), run.call_args_list)
 
     def test_foreign_unit_blocks_systemd_before_stop_but_manual_preserves_it(self):
         with self.create_service(self.root / "other"):

@@ -494,7 +494,7 @@ FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方�
 - NodeProjection 合并变化、每秒重读并提交完整快照。元数据、节点、插件和操作在同一事务内发布，推进提交序号、UTC 和本机单调时间。初始化 ready=0，全部角色启动阶段完成后才随完整快照发布 ready=1。停止先撤销 ready，停止投影线程后才释放所借用的目录。投影故障不回滚注册、路由或计算；owner 冲突拒绝第二个使用同一投影路径的 Platform 实例。
 - application 装配业务服务与通信；状态目标管理同步和生命周期，协议目标负责边界转换，值目标保持无状态。
 - 公共合同和业务值目标不拥有锁、线程、后台任务，不依赖 brpc/bthread/butil、protobuf 或上层组件。
-- 公共 Proto 归 contracts/protocol，平台内部 Proto 归所属业务，使用同一 DcpProto.cmake 规则且每个文件只生成一次；protobuf 类型停留在协议适配层。api/protocol 的空消息仅用于 brpc HTTP 服务注册，不是北向业务正文合同。声学业务 BTL1/BAC1 codec 由具体插件维护。
+- 公共 Proto 归 contracts/protocol，平台内部 Proto 归所属业务，使用同一 DcpProto.cmake 规则且每个文件只生成一次；protobuf 类型停留在协议适配层。api/protocol 的空消息仅用于 brpc HTTP 服务注册，不是北向业务正文合同。声学业务 BTL1 codec 只使用 STL。
 - Platform 库不链接插件宿主或算法；通用插件库不链接 Platform 实现。明确的消费者集成测试可组合正式组件。
 
 ## 6. 生命周期

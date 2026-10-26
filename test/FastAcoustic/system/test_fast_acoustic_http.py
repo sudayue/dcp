@@ -342,6 +342,11 @@ def run(args):
 
             assert baseline_field["NRz"] == physical["RecvDepth"]["NRz"]
             assert baseline_field["NRr"] == physical["RecvRange"]["NRr"]
+            automatic = copy.deepcopy(physical)
+            automatic["Angles"]["NumRays"] = 0
+            automatic.pop("RunType", None)
+            automatic_field = decode_field(solve(json.dumps(automatic).encode())[1])
+            assert (automatic_field["NRz"], automatic_field["NRr"]) == (baseline_field["NRz"], baseline_field["NRr"])
             if args.topology == "combined":
                 threaded = dict(physical, NumThreads="旧字段不参与资源选择")
                 threaded_log_positions = plugin_log_positions()

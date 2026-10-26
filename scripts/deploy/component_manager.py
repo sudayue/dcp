@@ -11,6 +11,7 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import re
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -887,8 +888,28 @@ def _validate_service_manager(prefix, service_manager):
         raise ValueError("已有 dcp-watchdog.service 属于其他安装根，拒绝覆盖")
 
 
-def _stop_legacy_services(prefix):
-    """只停止服务定义明确属于该安装根的旧服务。"""
+def _owns_legacy_unit(prefix, path):
+    """从旧服务的执行程序确认安装根，兼容旧模板的引号和 start.sh 入口。"""
+    if path.is_symlink() or not path.is_file():
+        return False
+    entries = [line.strip().partition("=")[2] for line in path.read_text().splitlines()
+               if line.strip().startswith("ExecStart=")]
+    if len(entries) != 1:
+        return False
+    try:
+        command = shlex.split(entries[0])
+    except ValueError:
+        return False
+    if not command:
+        return False
+    program = Path(command[0].lstrip("-"))
+    return program.is_absolute() and program.resolve() in {
+        (prefix / "bin/dcpctl").resolve(), (prefix / "bin/start.sh").resolve(),
+    }
+
+
+def _retire_legacy_services(prefix):
+    """退役明确属于该安装根的旧服务；停止失败时不删除定义或继续卸载。"""
     if os.geteuid() != 0 or not Path("/run/systemd/system").is_dir():
         return
     names = set()
@@ -896,21 +917,37 @@ def _stop_legacy_services(prefix):
                     ["list-unit-files", "--no-legend", "--no-pager", "--type=service"]):
         result = subprocess.run(["systemctl", *command], check=True, text=True, capture_output=True, timeout=10)
         names.update(line.split()[0] for line in result.stdout.splitlines() if line.split())
+    units = {}
     for name in sorted(names):
-        if name != "dcp-platform.service" and not (name.startswith("dcp-plugin@") and name.endswith(".service")):
+        if name not in {"dcp.service", "dcp-platform.service"} and not (
+                name.startswith("dcp-plugin@") and name.endswith(".service")):
             continue
         result = subprocess.run(["systemctl", "show", name, "--property=FragmentPath", "--value"],
                                 check=True, text=True, capture_output=True, timeout=10)
         path = Path(result.stdout.strip())
-        if path.is_file() and f'"{prefix}/bin/dcpctl"' in path.read_text():
+        if _owns_legacy_unit(prefix, path):
+            units.setdefault(path, []).append(name)
+    for path, instances in units.items():
+        # 多个实例共用一个模板文件，必须先停止所有实例，再删除唯一的定义正文。
+        for name in sorted(instances, key=lambda value: (value == "dcp-plugin@.service", value)):
+            if not _owns_legacy_unit(prefix, path):
+                raise ValueError("旧服务定义已变化，拒绝停用：" + name)
             command = ["systemctl", "disable"]
             if name != "dcp-plugin@.service":
                 command.append("--now")
             subprocess.run([*command, name], check=True, timeout=100, stdout=sys.stderr)
+            if not _owns_legacy_unit(prefix, path):
+                raise ValueError("停用期间旧服务定义已变化，拒绝删除：" + name)
+            if name != "dcp-plugin@.service":
+                subprocess.run(["systemctl", "reset-failed", name], check=True, timeout=20, stdout=sys.stderr)
+            if not _owns_legacy_unit(prefix, path):
+                raise ValueError("清理状态期间旧服务定义已变化，拒绝删除：" + name)
+        path.unlink()
+        subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20, stdout=sys.stderr)
 
 
 def _stop_existing_installation(prefix):
-    _stop_legacy_services(prefix)
+    _retire_legacy_services(prefix)
     control = prefix / "bin/dcpctl"
     if control.is_file():
         if (prefix / "tools/watchdog.py").is_file():
