@@ -35,8 +35,8 @@ TEST(HttpRouteTest, ResolvesEveryHttpV4ActionAndOwnsOnlyItsIdentifiers)
         {"POST", "/api/dcp/v4/plugins/dcp.acoustic/calculate", HttpAction::kInvokePlugin, "dcp.acoustic"},
         {"GET", "/api/dcp/v4/metrics", HttpAction::kMetrics, {}},
         {"HEAD", "/api/dcp/v4/metrics", HttpAction::kMetrics, {}},
-        {"GET", "/status", HttpAction::kProbe, {}},
-        {"HEAD", "/status", HttpAction::kProbe, {}}
+        {"GET", "/api/dcp/v4/status", HttpAction::kProbe, {}},
+        {"HEAD", "/api/dcp/v4/status", HttpAction::kProbe, {}}
     };
     for (const auto& item : cases) {
         SCOPED_TRACE(item.method + " " + item.path);
@@ -66,7 +66,7 @@ TEST(HttpRouteTest, RejectsMethodsOnKnownPathsWithTheExistingAllowContract)
         {"/api/dcp/v4/plugins/acoustic", "GET, HEAD"},
         {"/api/dcp/v4/plugins/acoustic/calculate", "POST"},
         {"/api/dcp/v4/metrics", "GET, HEAD"},
-        {"/status", "GET, HEAD"}
+        {"/api/dcp/v4/status", "GET, HEAD"}
     };
     const std::array<std::string_view, 8> methods{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "get"};
     for (const auto& [path, allow] : cases) {
@@ -98,7 +98,11 @@ TEST(HttpRouteTest, RequiresCompletePathsAndDoesNotDecodeOrNormalizeThem)
         "/api/dcp/v3/plugins",
         "/api/dcp/v40/plugins",
         "/api/default_method",
+        "/status",
         "/status/default_method",
+        "/api/dcp/v4/status/default_method",
+        "/api/dcp/v4/status/",
+        "/api/dcp/v4/status/extra",
         "/dcp.api/default_method",
         "/dcp.status/default_method",
         "/status/",

@@ -413,19 +413,19 @@ TEST_F(HttpServerTest, StartStopJoinAndReadyFollowOneGeneration)
     ASSERT_TRUE(server.Start(m_port));
     EXPECT_FALSE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
-    auto result = client.Request(brpc::HTTP_METHOD_GET, "/status");
+    auto result = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
     if (!result.response.has_value()) {
         FAIL() << "result.response 应包含完整 HTTP 响应";
     }
     EXPECT_EQ(result.response->statusCode, 503);
     server.SetReady(true);
-    result = client.Request(brpc::HTTP_METHOD_GET, "/status");
+    result = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
     if (!result.response.has_value()) {
         FAIL() << "result.response 应包含完整 HTTP 响应";
     }
     EXPECT_EQ(result.response->statusCode, 200);
     server.SetReady(false);
-    result = client.Request(brpc::HTTP_METHOD_HEAD, "/status");
+    result = client.Request(brpc::HTTP_METHOD_HEAD, "/api/dcp/v4/status");
     if (!result.response.has_value()) {
         FAIL() << "result.response 应包含完整 HTTP 响应";
     }
@@ -459,7 +459,7 @@ TEST_F(HttpServerTest, FailedBindCanRetryAfterOccupiedPortIsReleased)
     ASSERT_TRUE(server.Start(m_port));
     server.SetReady(true);
     dcp::test::HttpClient client("127.0.0.1", m_port);
-    const auto result = client.Request(brpc::HTTP_METHOD_GET, "/status");
+    const auto result = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
     if (!result.response.has_value()) {
         FAIL() << "result.response 应包含完整 HTTP 响应";
     }
@@ -539,7 +539,7 @@ TEST_F(HttpServerTest, OrdinaryServicesPreserveRoutesAndRejectDefaultMethodAlias
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const std::array<std::string_view, 4> paths{
-        "/api/dcp/v4/plugins", "/api/dcp/v4/plugins/test.input", "/api/dcp/v4/metrics", "/status"
+        "/api/dcp/v4/plugins", "/api/dcp/v4/plugins/test.input", "/api/dcp/v4/metrics", "/api/dcp/v4/status"
     };
     for (const auto path : paths) {
         SCOPED_TRACE(path);
@@ -557,10 +557,10 @@ TEST_F(HttpServerTest, OrdinaryServicesPreserveRoutesAndRejectDefaultMethodAlias
     }
     const auto beforeInvalid = calls.load();
     for (const auto* path :
-         {"/api/default_method", "/status/default_method", "/status/extra", "/dcp.platform.http.api/default_method",
-          "/dcp.platform.http.status/default_method", "/api/dcp/v3/plugins", "/api/dcp/v4/jobs/not-a-uuid",
-          kJobPath.data(), kResultPath.data(), "/api/dcp/v4/plugins/test.input/calculate/extra",
-          "/api/dcp/v4/metrics/extra", "/api/dcp/v4/plugins/"}) {
+         {"/status", "/api/dcp/v4/status/", "/api/dcp/v4/status/extra", "/api/default_method", "/status/default_method",
+          "/status/extra", "/dcp.platform.http.api/default_method", "/dcp.platform.http.status/default_method",
+          "/api/dcp/v3/plugins", "/api/dcp/v4/jobs/not-a-uuid", kJobPath.data(), kResultPath.data(),
+          "/api/dcp/v4/plugins/test.input/calculate/extra", "/api/dcp/v4/metrics/extra", "/api/dcp/v4/plugins/"}) {
         SCOPED_TRACE(path);
         const auto result = client.Request(brpc::HTTP_METHOD_GET, path);
         if (!result.response.has_value()) {
@@ -580,7 +580,7 @@ TEST_F(HttpServerTest, OrdinaryServicesPreserveRoutesAndRejectDefaultMethodAlias
         FAIL() << wrongQuery.transportError;
     }
     EXPECT_EQ(wrongQuery.response->statusCode, 404);
-    const auto wrongProbe = client.Request(brpc::HTTP_METHOD_POST, "/status");
+    const auto wrongProbe = client.Request(brpc::HTTP_METHOD_POST, "/api/dcp/v4/status");
     if (!wrongProbe.response.has_value()) {
         FAIL() << wrongProbe.transportError;
     }
@@ -609,7 +609,7 @@ TEST_F(HttpServerTest, SequentialRequestsReuseSameConnection)
         int expectedStatus;
     };
     const std::array<RequestCase, 5> cases{
-        {{"GET", "/status", 200},
+        {{"GET", "/api/dcp/v4/status", 200},
          {"GET", "/api/dcp/v4/plugins", 200},
          {"GET", "/api/dcp/v4/plugins/test.input", 200},
          {"GET", "/api/dcp/v4/metrics", 200},
@@ -631,9 +631,9 @@ TEST_F(HttpServerTest, SequentialRequestsReuseSameConnection)
             EXPECT_EQ(response.find("Connection: close"), std::string::npos) << response;
         }
     }
-    connection.Send("HEAD /status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    connection.Send("HEAD /api/dcp/v4/status HTTP/1.1\r\nHost: localhost\r\n\r\n");
     EXPECT_NE(connection.ReadResponse(true).find(" 200 "), std::string::npos);
-    connection.Send("GET /status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    connection.Send("GET /api/dcp/v4/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     EXPECT_NE(connection.ReadResponse().find(" 200 "), std::string::npos);
     EXPECT_TRUE(connection.ReadUntilClosed().empty());
 }
@@ -685,7 +685,7 @@ TEST_F(HttpServerTest, DefaultIdleTimeoutClosesUnusedConnection)
     dcp::HttpServer server(options, [](GatewayHttpRequest) { return Reply("ok"); });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 0, 8s);
-    connection.Send("GET /status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    connection.Send("GET /api/dcp/v4/status HTTP/1.1\r\nHost: localhost\r\n\r\n");
     EXPECT_NE(connection.ReadResponse().find(" 200 "), std::string::npos);
     const auto begin = std::chrono::steady_clock::now();
     EXPECT_TRUE(connection.ReadUntilClosed().empty());
@@ -697,12 +697,12 @@ TEST_F(HttpServerTest, MixedFrameworkRoutesAndHttp10KeepAlivePreserveRequestStat
     dcp::HttpServer server(Options(), [](GatewayHttpRequest) { return Reply("ok"); });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port);
-    for (const std::string path : {"/status", "/missing-service", "/status"}) {
+    for (const std::string path : {"/api/dcp/v4/status", "/missing-service", "/api/dcp/v4/status"}) {
         connection.Send("GET " + path + " HTTP/1.1\r\nHost: localhost\r\n\r\n");
         EXPECT_FALSE(connection.ReadResponse().empty());
     }
     for (int iteration = 0; iteration < 3; ++iteration) {
-        connection.Send("GET /status HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n");
+        connection.Send("GET /api/dcp/v4/status HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n");
         EXPECT_NE(connection.ReadResponse().find(" 200 "), std::string::npos);
     }
 }
@@ -733,7 +733,7 @@ TEST_F(HttpServerTest, ActivityRefreshesConnectionIdleDeadline)
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port);
     for (int iteration = 0; iteration < 4; ++iteration) {
-        connection.Send("GET /status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        connection.Send("GET /api/dcp/v4/status HTTP/1.1\r\nHost: localhost\r\n\r\n");
         EXPECT_NE(connection.ReadResponse().find(" 200 "), std::string::npos);
         EXPECT_FALSE(connection.HasIncomingData(600ms));
     }
@@ -1041,7 +1041,7 @@ TEST_F(HttpServerTest, SharedBodyBudgetCoversHandlerTailAndBothLengthEncodings)
             EXPECT_EQ(calls.load(), 1);
             server.SetReady(true);
             dcp::test::HttpClient client("127.0.0.1", m_port);
-            const auto metadata = client.Request(brpc::HTTP_METHOD_GET, "/status");
+            const auto metadata = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
             EXPECT_TRUE(metadata.response);
             if (metadata.response) {
                 EXPECT_EQ(metadata.response->statusCode, 200);
@@ -1333,7 +1333,7 @@ TEST_F(HttpServerTest, SaturatedPluginsAdmissionKeepsMetricsAndProbeAvailable)
             if (rejected.response) {
                 EXPECT_EQ(rejected.response->statusCode, 503);
             }
-            for (const auto* path : {"/api/dcp/v4/metrics", "/status"}) {
+            for (const auto* path : {"/api/dcp/v4/metrics", "/api/dcp/v4/status"}) {
                 const auto metadata = client.Request(brpc::HTTP_METHOD_GET, path);
                 EXPECT_TRUE(metadata.response);
                 if (metadata.response) {
@@ -1378,7 +1378,7 @@ TEST_F(HttpServerTest, IncompleteUploadConsumesAdmissionAndKeepsOtherGroupsAvail
     EXPECT_EQ(other.response->statusCode, 503);
     EXPECT_EQ(calls.load(), 0);
     server.SetReady(true);
-    for (const auto path : {std::string_view("/api/dcp/v4/metrics"), std::string_view("/status")}) {
+    for (const auto path : {std::string_view("/api/dcp/v4/metrics"), std::string_view("/api/dcp/v4/status")}) {
         const auto available = client.Request(brpc::HTTP_METHOD_GET, std::string(path));
         if (!available.response.has_value()) {
             FAIL() << available.transportError;

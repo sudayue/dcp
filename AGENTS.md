@@ -67,7 +67,7 @@ Platform(combined) <--Claim/Report RPC-- Plugin Process
   共用 `cmake/DcpProto.cmake`，各文件仅生成一次，protoc 来自 `protobuf::protoc`。
   protobuf 类型停留在协议适配层；北向 HTTP 使用独立 brpc 1.18 HTTP Server + nlohmann/json，
   api/protocol 的空消息仅供服务注册，不作为北向业务合同。HTTP 与内部 RPC 保持独立监听和停止顺序。
-  同一个 HTTP Server 普通注册 api/status 两个 default_method 入口，由 DCP 按原始 URL 分派 HTTP v4，
+  HTTP Server 只注册 api 的 default_method 入口，由 DCP 按原始 URL 分派 HTTP v4；就绪探针为 /api/dcp/v4/status，
   不使用 REST 映射；请求头阶段按入口组接纳并安装渐进读取器，正文完整成功后才进入业务。
   已知正文长度在头阶段校验并预留，共享字节预算覆盖接收预留与 DCP 正文处理尾部；chunked 按实际增量申请。
   框架解析上限由进程 max_body_size 控制，Platform 与插件进程统一设为 4 MiB；HTTP 应用正文上限同为 4 MiB，

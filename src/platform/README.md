@@ -25,8 +25,8 @@ PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装
 北向 HTTP 使用独立 brpc HTTP Server，与内部 RPC 保持两端口和各自监听生命周期。
 ControlRuntime 拥有 HttpGateway 和后构造、先析构的 HttpServer；Server 按值保存借用 Gateway 的处理器；
 空服务 Proto 仅在 api/protocol 适配层用于注册，Gateway 只处理业务值与 JSON。
-采用 brpc 1.18 普通服务注册和渐进接收，不增加协议代理。同一个 HTTP Server 登记 api/status 两个 default_method 入口，
-DCP 按原始 URL 分派，客户端 HTTP v4 路径不变，不使用 REST 映射。
+采用 brpc 1.18 普通服务注册和渐进接收，不增加协议代理。HTTP Server 只登记 api 的 default_method 入口，
+DCP 按原始 URL 分派，全部入口统一位于 /api/dcp/v4/，就绪探针为 /api/dcp/v4/status，不使用 REST 映射。
 请求头阶段按 Plugins、Metrics 入口组分别接纳，完整接收成功后才交付业务，探针不占业务额度。
 公开操作由一次同步 POST 返回原始正文，旧 Job 查询/结果/取消 HTTP 路由退役。
 Plugins 许可覆盖接收、Job 等待、完整结果准备及实际发送尾部；输入移入 Job 后归还 HTTP 正文字节预留。

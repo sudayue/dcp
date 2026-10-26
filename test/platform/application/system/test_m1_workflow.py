@@ -106,7 +106,7 @@ def run(options):
                             "AND status='ONLINE'", (settings["rpc_endpoint"],)).fetchone() is not None
                 wait(registered)
             else:
-                wait(lambda: request(base, "/status")[0] == 200)
+                wait(lambda: request(base, "/api/dcp/v4/status")[0] == 200)
             return process
 
         def wait(predicate, timeout=12):
@@ -295,12 +295,10 @@ def run(options):
                         json.dumps({"levels": levels, "numbers": [1, 2, 3]}).encode(), headers, timeout=12)
                     if levels == 9:
                         failure = json.loads(body)
-                        # 深度容量是正常准入拒绝，贯穿四种拓扑保留 unavailable。
-                        assert status == 503 and failure["error"]["code"] == "unavailable", (status, failure)
-                        assert failure["error"]["execution_may_continue"] is False, failure
-                        assert "stage" not in failure["error"], failure
-                        uuid.UUID(failure["job_id"])
-                        uuid.UUID(failure["request_id"])
+                        # 深度容量是正常准入拒绝，贯穿四种拓扑保留公开错误码 201。
+                        assert status == 503 and failure["code"] == 201, (status, failure)
+                        assert set(failure) == {"code", "message"}, failure
+                        assert isinstance(failure["message"], str), failure
                     else:
                         check_result(status, nested_headers, body)
                         nested = json.loads(body)
@@ -334,8 +332,9 @@ def run(options):
             if compute_id != "test.m1":
                 status, _, body = request(base, f"/api/dcp/v4/plugins/{compute_id}/calculate", b"1", headers)
                 failure = json.loads(body)
-                assert status == 503 and failure["error"]["code"] == "resource_exhausted", (
+                assert status == 503 and failure["code"] == 201, (
                     "实例未启用公开 calculate，不能改选内部 double 作为根计算", status, failure)
+                assert set(failure) == {"code", "message"}, failure
             print(json.dumps({"topology": topology, "sum": result["sum"], "job": job,
                 "workflow_pid": workflow.pid, "compute_pids": sorted({child["trace"]["pid"] for child in result["children"]}),
                 "child_tasks": sorted(child_ids), "execution_nodes": sorted(nodes), "rejections": rejected}, ensure_ascii=False))

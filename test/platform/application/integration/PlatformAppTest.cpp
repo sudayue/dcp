@@ -655,7 +655,7 @@ TEST_F(PlatformAppTest, EveryRoleRollsBackAtEachStartupBoundaryAndReusesItsPorts
             EXPECT_FALSE(instance.empty());
             if (HasControl(role)) {
                 dcp::test::HttpClient http("127.0.0.1", options.httpPort);
-                const auto status = http.Request(brpc::HTTP_METHOD_GET, "/status");
+                const auto status = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
                 ASSERT_TRUE(status.response) << status.transportError;
                 EXPECT_EQ(status.response->statusCode, 200);
             } else {
@@ -725,7 +725,7 @@ TEST_F(PlatformAppTest, FailedCapabilityConstructionReleasesPartialResourcesBefo
     ASSERT_TRUE(app.Start(error)) << error;
     EXPECT_TRUE(app.IsNodeRegistered(options.rpcEndpoint));
     dcp::test::HttpClient http("127.0.0.1", options.httpPort);
-    const auto status = http.Request(brpc::HTTP_METHOD_GET, "/status");
+    const auto status = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
     ASSERT_TRUE(status.response) << status.transportError;
     EXPECT_EQ(status.response->statusCode, 200);
     EXPECT_TRUE(app.Stop());

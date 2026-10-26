@@ -8,6 +8,3 @@ message HttpResponse {}
 service api {
   rpc default_method(HttpRequest) returns (HttpResponse);
 }
-service status {
-  rpc default_method(HttpRequest) returns (HttpResponse);
-}

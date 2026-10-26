@@ -420,7 +420,7 @@ def run(args, temporary):
         execute([ctl, "role", "set", "combined", "--rpc-endpoint", f"127.0.0.1:{worker}",
                  "--http-port", http], timeout=150)
         base = f"http://127.0.0.1:{http}"
-        wait(lambda: request(base + "/status")[0] == 200)
+        wait(lambda: request(base + "/api/dcp/v4/status")[0] == 200)
         wait(lambda: request(base + "/api/dcp/v4/plugins/dcp.acoustic")[0] == 200)
         description = json.loads(execute([prefix / "plugins/acoustic/bin/dcp_plugin_acoustic", "--describe_config",
                                           "--config=" + str(acoustic_config)], cwd=prefix, timeout=10))

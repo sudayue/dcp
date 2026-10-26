@@ -9,7 +9,7 @@
 说明停止后仍存活的 bthread 可能访问池。Conan 共享依赖未重新插桩，抑制不包含 DCP 对象。
 保留 `detect_leaks=1`、`halt_on_error=1` 和 `print_suppressions=1`，日志必须列出实际匹配数量。
 
-北向 HTTP 使用 brpc 1.18.0 普通服务注册和渐进接收，api/status 在同一个 HTTP Server 登记，客户端 URI 不变。
+北向 HTTP 使用 brpc 1.18.0 普通服务注册和渐进接收，HTTP Server 只登记 api 入口，就绪探针为 /api/dcp/v4/status。
 接收状态、同步或异步读取结束、超时与停止竞争、接收预留/正文预算、入口回调唯一完成权、
 下载 FileLease/ProgressiveAttachment 和 Stop/Join 实际尾部回收属于本次新增的 ASan/UBSan 验证范围。
 本轮独立构建并运行 HTTP API server/service、application 和 combined lifecycle，4/4 通过；

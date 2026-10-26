@@ -72,7 +72,7 @@ TEST_F(PlatformCombinedLifecycleTest, SuccessfulStartServesStatusAndStopIsIdempo
     ASSERT_TRUE(app.Start());
 
     dcp::test::HttpClient client("127.0.0.1", options.httpPort);
-    const auto response = client.Request(brpc::HTTP_METHOD_GET, "/status");
+    const auto response = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
     ASSERT_TRUE(response.response) << response.transportError;
     EXPECT_EQ(200, response.response->statusCode);
 
@@ -117,7 +117,7 @@ TEST_F(PlatformCombinedLifecycleTest, ConcurrentStopAndRestartWaitForTheSameDrai
     second.get();
     EXPECT_TRUE(restart.get());
     dcp::test::HttpClient client("127.0.0.1", options.httpPort);
-    const auto response = client.Request(brpc::HTTP_METHOD_GET, "/status");
+    const auto response = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
     ASSERT_TRUE(response.response) << response.transportError;
     EXPECT_EQ(response.response->statusCode, 200);
     app.Stop();

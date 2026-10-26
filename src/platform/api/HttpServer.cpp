@@ -167,25 +167,6 @@ struct HttpServer::Impl
         Impl& m_owner;
     };
 
-    class StatusService final : public platform::http::status
-    {
-    public:
-        explicit StatusService(Impl& owner)
-            : m_owner(owner)
-        {
-        }
-        void default_method(
-            google::protobuf::RpcController* controller, const platform::http::HttpRequest*,
-            platform::http::HttpResponse*, google::protobuf::Closure* done
-        ) override
-        {
-            m_owner.Dispatch(static_cast<brpc::Controller*>(controller), done);
-        }
-
-    private:
-        Impl& m_owner;
-    };
-
     /** @brief 读取器可能晚于 Controller 结束；共享准入状态独立保活，不借用 Impl。 */
     struct Ingress
     {
@@ -488,19 +469,16 @@ struct HttpServer::Impl
         , handler(std::move(handlerValue))
         , ingress(std::make_shared<Ingress>(options))
         , apiService(*this)
-        , statusService(*this)
     {
         ValidateOptions(options);
         brpc::ServiceOptions serviceOptions;
         serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
         serviceOptions.allow_default_url = true;
         serviceOptions.enable_progressive_read = true;
-        if (server.AddService(&apiService, serviceOptions) != 0 ||
-            server.AddService(&statusService, serviceOptions) != 0) {
+        if (server.AddService(&apiService, serviceOptions) != 0) {
             throw std::runtime_error("brpc HTTP 服务注册失败");
         }
         server.MaxConcurrencyOf(&apiService, "default_method") = 0;
-        server.MaxConcurrencyOf(&statusService, "default_method") = 0;
     }
 
     bool RegisterReceive(const std::shared_ptr<ReceiveState>& state)
@@ -677,7 +655,6 @@ struct HttpServer::Impl
     bool stopping = false;
     // Server 析构早于其借用的适配器；HTTP 及正文尾部已在外层排空。
     ApiService apiService;
-    StatusService statusService;
     brpc::Server server;
 };
 

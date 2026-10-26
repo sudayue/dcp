@@ -20,7 +20,7 @@ public:
     HttpServer& operator=(const HttpServer&) = delete;
     /** @brief 同步绑定并启动；绑定失败可以重试，Stop 后实例不可复用。 */
     bool Start(int port);
-    /** @brief 更新 /status；未就绪时返回 503。 */
+    /** @brief 更新 /api/dcp/v4/status；未就绪时返回 503。 */
     void SetReady(bool ready);
     /** @brief 关闭准入并通知接收及同步等待停止；取消等待调用的 Job，实际执行和网络尾部另行排空，幂等。 */
     void Stop();

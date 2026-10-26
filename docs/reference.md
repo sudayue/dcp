@@ -202,7 +202,7 @@ Platform 默认 `logs/platform.log`，插件模板使用 `logs/plugins/<组件>/
 
 combined/control 使用 HTTP 和节点 RPC 两个端口；execution 只监听节点 RPC，并显式配置 control_endpoint。
 节点 RPC 地址须固定且可反连，控制角色的 HTTP 与 RPC 不能使用同一端口。
-北向采用 brpc 1.18 原生 HTTP/1.1 普通服务注册和渐进接收；独立 Server 登记 api/status 两个 default_method，
+北向采用 brpc 1.18 原生 HTTP/1.1 普通服务注册和渐进接收；独立 Server 只登记 api 的 default_method，
 DCP 按原始路径和方法分派，不使用 REST 映射，不注册内部 RPC 和内建页面。两个 Server 共享进程 bthread 调度，
 代码固定的 RPC 线程数只是工作线程提示；HTTP Server 不额外增加提示，不表示独占线程池或隔离容量。
 brpc 在请求头阶段进入回调，先校验路径、方法与头，再取得入口许可并安装读取器；应用接纳不足返回 503。
@@ -324,7 +324,7 @@ Model 实例 YAML 由导入流程生成到 plugins/model/conf/<导入名>.yaml�
 | `/api/dcp/v4/plugins/{plugin_id}` | GET/HEAD，指定插件的发布与接口定义 |
 | `/api/dcp/v4/plugins/{plugin_id}/calculate` | POST，原始业务输入，同次响应直接返回完整结果 |
 | `/api/dcp/v4/metrics` | GET/HEAD，平台本地资源与任务运维快照 |
-| `/status` | GET/HEAD，就绪探针 |
+| `/api/dcp/v4/status` | GET/HEAD，就绪探针；旧 `/status` 返回 404 |
 
 旧 `/api/dcp/v4/jobs/*` 和按内部操作名拼接的 HTTP 计算地址全部返回 404。
 目录与详情的 HEAD 保留元数据、无正文；calculate 只支持 POST，GET/HEAD 返回 405。
@@ -830,7 +830,7 @@ Eigen、nlohmann_json、stduuid 和 ms-gsl 是头库，没有独立运行库需�
 
 Platform 在代码中统一维护 64 MiB 接收与发布广告上限；实际每插件广告取本上限与插件上限较小值。Model 输入和成功结果允许任意合法 JSON 值，宣告成功前核对结果为合法 JSON，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守代码中的固定期限。
 
-/status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
+/api/dcp/v4/status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
 内部 RPC 目录改用 ReportPluginsChunk，同份各块共用非零 report_sequence，完整提交的序号必须大于上次；旧协议节点须同步升级。
 
 ## 公共合同与协议开发

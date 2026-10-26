@@ -96,7 +96,7 @@ def run(args):
     physical = json.loads((ROOT / "test/FastAcoustic/reference/Request.json").read_text())
     try:
         start("control", platform, platform_config("combined" if args.topology == "combined" else "control", control))
-        wait_ready(lambda: request(base, "/status")[0] == 200)
+        wait_ready(lambda: request(base, "/api/dcp/v4/status")[0] == 200)
         if args.topology != "combined":
             start("execution", platform, platform_config("execution", node))
         error = invoke("no-instance", physical, failure=True)

@@ -253,7 +253,8 @@ def run(args):
             assert actual == status, (actual, response)
             assert headers["Content-Type"] == "application/json"
             value = json.loads(response)
-            assert value["error"]["code"] == code, value
+            assert set(value) == {"code", "message"}, value
+            assert value["code"] == code and isinstance(value["message"], str), value
 
         def plugin_logs():
             return "\n".join(path.read_text(errors="replace") for path in plugin_log_files.values() if path.exists())
@@ -295,7 +296,7 @@ def run(args):
         try:
             role = "combined" if args.topology == "combined" else "control"
             start("control", platform, platform_config(role, control_endpoint))
-            wait(lambda: request(base, "/status")[0] == 200)
+            wait(lambda: request(base, "/api/dcp/v4/status")[0] == 200)
             nodes = [control_endpoint]
             if args.topology != "combined":
                 nodes = [f"127.0.0.1:{execution1}"]
@@ -326,7 +327,7 @@ def run(args):
                 persistent.connect()
                 original_socket = persistent.sock
                 for iteration in range(4):
-                    for path in ("/status", "/api/dcp/v4/plugins", CALCULATE_PATH):
+                    for path in ("/api/dcp/v4/status", "/api/dcp/v4/plugins", CALCULATE_PATH):
                         headers = {"Content-Type": "application/json"}
                         if iteration % 2:
                             headers["Connection"] = "keep-alive"
@@ -439,7 +440,7 @@ def run(args):
                 "--endpoint", base, "--input", full_input, "--output", full_file], root))
             assert full_summary == summarize(decode_result(full_file.read_bytes()))
             bad_format = dict(small, ResultFormat="unknown")
-            expected_failure(json.dumps(bad_format).encode(), 400, "invalid_argument")
+            expected_failure(json.dumps(bad_format).encode(), 400, 101)
 
             input_file = root / "input.json"
             input_file.write_bytes(raw_input)
@@ -456,13 +457,13 @@ def run(args):
             assert not any(name in consumed for name in ("job_id", "request_id", "NumThreads"))
             wait(lambda: plugin_logs().count("result_encode_ms=") > completed_before_consumer)
 
-            expected_failure(b"{", 400, "invalid_argument")
+            expected_failure(b"{", 400, 101)
             unsupported = copy.deepcopy(physical)
             unsupported["ModelCode"] = 19
-            expected_failure(json.dumps(unsupported).encode(), 400, "invalid_argument")
+            expected_failure(json.dumps(unsupported).encode(), 400, 101)
             oversized = copy.deepcopy(physical)
             oversized["RecvDepth"]["NRz"] = oversized["RecvRange"]["NRr"] = 2001
-            expected_failure(json.dumps(oversized).encode(), 503, "unavailable")
+            expected_failure(json.dumps(oversized).encode(), 503, 201)
             assert request(base, CALCULATE_PATH, raw_input, "text/plain")[0] == 415
             for old_operation in ("solve_prepared_field", "solve_section"):
                 assert request(base, "/api/dcp/v4/plugins/dcp.acoustic/" + old_operation, raw_input)[0] == 404
@@ -497,7 +498,7 @@ def run(args):
             assert_same_field(solve(raw_input)[1], baseline_bytes)
             if args.check_timing:
                 long_log_positions = plugin_log_positions()
-                expected_failure(long_body, 504, "timeout")
+                expected_failure(long_body, 504, 402)
                 natural_completion_timings["timeout"] = wait_for_execution_exit(long_log_positions, len(long_body))
                 assert_same_field(solve(raw_input)[1], baseline_bytes)
             # 每次响应必须读到完整 BTL1 尾部，重复求解验证前次发送与内部读取权已可释放。

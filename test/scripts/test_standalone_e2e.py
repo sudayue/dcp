@@ -210,7 +210,7 @@ def run(args, root):
         else:
             platform_processes[node_endpoint] = ("control", root / "control/data/platform_runtime_v14.db", start(
                 "control", [str(platform), "--config=" + str(config)], [http, control])[0])
-        wait_until(lambda: request(base, "/status")[0] == 200, time.monotonic() + args.timeout, processes)
+        wait_until(lambda: request(base, "/api/dcp/v4/status")[0] == 200, time.monotonic() + args.timeout, processes)
         deadline = time.monotonic() + args.timeout
         remote_ports = worker_ports if role == "control" else worker_ports[1:]
         for index, port in enumerate(remote_ports):
@@ -233,7 +233,7 @@ def run(args, root):
             wait_until(worker_registered, deadline, processes)
 
         def ready():
-            status, _, _ = request(base, "/status")
+            status, _, _ = request(base, "/api/dcp/v4/status")
             if status != 200:
                 return False
             with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
@@ -367,7 +367,7 @@ def run(args, root):
 
                 wait_until(both_candidates, time.monotonic() + args.timeout, processes)
             assert seen_nodes == set(platform_endpoints), ("两个 Worker 未分别完成真实调用", seen_nodes)
-        assert request(base, "/status")[0] == 200
+        assert request(base, "/api/dcp/v4/status")[0] == 200
         print(f"正式 {args.mode} 进程链路通过：{len(platform_endpoints)} 个 Worker、两种 Model ABI、错误 17、精确发布与同步原始结果")
     except Exception as error:
         primary_failure = error

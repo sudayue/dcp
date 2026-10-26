@@ -9,7 +9,7 @@ namespace dcp {
 namespace {
 constexpr std::string_view kPluginsPrefix = "/api/dcp/v4/plugins/";
 const std::map<std::string_view, HttpAction> kExactRoutes{
-    {"/status", HttpAction::kProbe},
+    {"/api/dcp/v4/status", HttpAction::kProbe},
     {"/api/dcp/v4/metrics", HttpAction::kMetrics},
     {"/api/dcp/v4/plugins", HttpAction::kListPlugins}
 };

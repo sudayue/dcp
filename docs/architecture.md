@@ -502,8 +502,8 @@ FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方�
 
 ## 6. 生命周期
 
-北向 HTTP 由 ControlRuntime 独占的 brpc 1.18 HTTP Server 提供，普通注册 api/status 两个 default_method 服务，
-启用渐进接收，DCP 按原始 URL 与方法分派；不使用 REST 映射，不增加协议前置代理，客户端 HTTP v4 路径不变。
+北向 HTTP 由 ControlRuntime 独占的 brpc 1.18 HTTP Server 提供，只注册 api 的 default_method 服务，
+启用渐进接收，DCP 按原始 URL 与方法分派；不使用 REST 映射，不增加协议前置代理；所有公开入口统一位于 /api/dcp/v4/。
 HTTP 和内部 RPC 使用独立 Server 与端口；
 HTTP 不注册内部 RPC 服务和 brpc 内建页面。
 监听配置 enabled_protocols=http 以缩小原生 RPC 解析范围；brpc 1.18 仍自动启用 HTTP/2 等框架协议，
@@ -514,7 +514,7 @@ HttpServer 拥有按值请求/响应处理器，处理器借用同代 HttpGatewa
 HTTP 排空和析构完成后才能释放 Gateway。两个 Server 共享进程 bthread 调度，代码固定的 RPC 线程数是工作线程提示，
 不代表独占容量；HTTP Server 的 num_threads=0 不额外提高该提示。
 
-HTTP /status 消费正式 ready 状态，未就绪返回 503，探针不占业务接纳额度。
+HTTP /api/dcp/v4/status 消费正式 ready 状态，未就绪返回 503，探针不占业务接纳额度。
 brpc 在请求头阶段校验协议、路由、方法与头，按 Plugins、Metrics 各入口组接纳；探针不占业务额度。
 公开计算只接受固定 calculate 尾段；NodeDirectory 按精确发布 bucket 选择显式 calculate，或唯一注册操作，
 不构造全目录，不根据启用子集、编码或容量猜默认操作，不回退旧发布。目录及详情在容量内完整返回接口与容量定义；每次最多 256 个独立容量 profile，

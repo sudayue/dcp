@@ -54,11 +54,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/status",
+              "raw": "{{baseUrl}}/api/dcp/v4/status",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
+                "api",
+                "dcp",
+                "v4",
                 "status"
               ]
             },

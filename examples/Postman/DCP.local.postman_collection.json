@@ -40,7 +40,7 @@
               }
             ],
             "url": {
-              "raw": "http://127.0.0.1:8710/status",
+              "raw": "http://127.0.0.1:8710/api/dcp/v4/status",
               "protocol": "http",
               "host": [
                 "127",
@@ -50,6 +50,9 @@
               ],
               "port": "8710",
               "path": [
+                "api",
+                "dcp",
+                "v4",
                 "status"
               ]
             },

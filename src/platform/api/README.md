@@ -1,8 +1,9 @@
 # 北向 HTTP v4
 
 HttpServer 使用 brpc 1.18 原生 HTTP/1.1 渐进接收，完整结果由标准 Content-Length 响应返回。
-同一个 HTTP Server 普通注册 `api`、`status` 两个服务，各提供 `default_method`，均启用接收渐进读取。
-`/api/dcp/v4/...`、`/status` 仍为原客户端 URL；DCP 按原始完整路径和 HTTP 方法分派，不使用 REST 映射。
+HTTP Server 只注册 `api` 服务，通过 `default_method` 接收全部 HTTP v4 入口，启用渐进读取。
+所有入口统一位于 `/api/dcp/v4/`，就绪探针为 `/api/dcp/v4/status`，旧 `/status` 返回 404。
+DCP 按原始完整路径和 HTTP 方法分派，不使用 REST 映射。
 默认方法地址和全限定服务名地址不作为业务入口，内部路由名称不改变客户端合同。
 HTTP 与内部 RPC 分别拥有 Server、监听端口和停止阶段，不增加协议前置代理，也不注册内部 RPC 服务或 brpc 内建页面。
 监听配置 `enabled_protocols=http` 以缩小原生 RPC 解析范围；brpc 1.18 仍自动启用 HTTP/2 等框架协议，
@@ -24,7 +25,7 @@ protobuf 和 brpc 类型留在 HttpServer 实现侧，Gateway 不再负责网络
 所有公开插件操作统一为一次同步 `POST /api/dcp/v4/plugins/{plugin_id}/calculate`。
 Gateway 接纳内部 Job 并等待完整结果校验后的终态，成功响应 200 与原始 JSON/protobuf/Binary 正文，不生成 DCP-* 业务响应头。
 失败使用非成功状态和有限 JSON 错误，不返回 202 或状态/结果 URL；旧 `/api/dcp/v4/jobs/*` 路径均为 404。
-Plugins、Metrics 分别拥有应用接纳额度，默认各 32；`/status` 探针不占业务额度，未知入口返回 404。
+Plugins、Metrics 分别拥有应用接纳额度，默认各 32；`/api/dcp/v4/status` 探针不占业务额度，未知入口返回 404。
 brpc 收到请求头后进入应用回调，校验头、路径与方法后按入口组接纳，再安装渐进读取器。
 已解析路由由 Server 和 Gateway 共用，避免重复拆分路径；许可持有至普通/结果正文的实际发送尾部。
 原始方法、路径及头部只在 HttpServer 边界使用，Gateway 请求不再复制 query/headers 或携带已消费的路由原文。
