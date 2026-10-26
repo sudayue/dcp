@@ -35,6 +35,7 @@ struct ModelPackage
     std::optional<std::string> declaredIdentity;
     std::string functionName;
     ModelAbi abi = ModelAbi::kStringRef;
+    int successCode = 0;  ///< 导出函数的唯一成功返回码，对应 success_return_codes，缺省为 0。
     std::size_t maxPayloadSize = 16 * 1024 * 1024;  ///< Model 单次输入正文容量上限，单位字节。
     std::size_t maxResultSize = 64 * 1024 * 1024;   ///< Model 单次结果容量上限，单位字节。
     std::size_t maxRunning = 1;

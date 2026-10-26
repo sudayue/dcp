@@ -57,10 +57,13 @@ void ModelLibrary::LibraryCloser::operator()(void* handle) const noexcept
     }
 }
 
-ModelLibrary::ModelLibrary(std::unique_ptr<void, LibraryCloser> handle, void* function, ModelAbi abi)
+ModelLibrary::ModelLibrary(
+    std::unique_ptr<void, LibraryCloser> handle, void* function, ModelAbi abi, int successCode
+)
     : m_handle(std::move(handle))
     , m_function(function)
     , m_abi(abi)
+    , m_successCode(successCode)
 {
 }
 
@@ -88,7 +91,9 @@ std::unique_ptr<ModelLibrary> ModelLibrary::Load(const ModelPackage& package, st
         }
         return nullptr;
     }
-    return std::unique_ptr<ModelLibrary>(new ModelLibrary(std::move(handle), function, package.abi));
+    return std::unique_ptr<ModelLibrary>(
+        new ModelLibrary(std::move(handle), function, package.abi, package.successCode)
+    );
 }
 
 ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxResultSize) const
@@ -132,7 +137,7 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
     } catch (...) {
         return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型执行发生未知异常");
     }
-    if (returnCode != 0) {
+    if (returnCode != m_successCode) {
         return ExecutorOutcome::Failed(
             ExecutionCode::kExecutionFailed, "算法返回错误码 " + std::to_string(returnCode), std::move(output),
             returnCode

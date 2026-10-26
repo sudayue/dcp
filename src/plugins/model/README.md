@@ -6,6 +6,12 @@
 - `ModelLibrary` 独占动态库，支持 `string_ref` 与 `cstr`；隔离异常并释放 `malloc/strdup` 输出。
 - `ModelPlugin` 是完整插件实体，拥有发布属性、业务执行及动态库。
 
+model_info.json 可提供 `"success_return_codes": 200`，声明导出函数的唯一成功返回码。
+该字段为 `int` 范围内的单个整数，缺省为 `0`；配置 `200` 后，返回 `0` 也按失败处理。
+同一规则适用于 string_ref/cstr；成功结果仍须非空、符合容量限制且为合法 JSON。
+输出正文的业务字段不参与返回码判断，也不会被改写。失败的原始返回值继续通过 external_code 交付。
+inspect 输出有效的 success_return_codes，便于核对包声明。
+
 正式入口读取并核验 ModelPackage 和静态身份，构造 ModelPlugin；对象构造不加载动态库。
 宿主先接管本代插件、冻结执行配置，再调用 InitializeResources 加载 ModelLibrary。
 成功后丢弃待初始化的包，只保留发布属性和执行所需动态库。ModelLibrary 直接拥有动态库句柄、

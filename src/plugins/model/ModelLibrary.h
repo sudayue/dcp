@@ -33,7 +33,7 @@ public:
      * @brief 同步调用外部算法，限制结果大小并释放 cstr 返回的内存。
      * @param input 调用期间借用的输入原文。
      * @param maxResultSize 当前启用操作的固定输出上限，单位字节，必须小于 size_t 最大值。
-     * @return 成功载荷或统一错误；非零算法返回码及输出保留为有限诊断。
+     * @return 匹配包声明成功码的载荷或统一错误；失败时保留原始算法返回码及有限输出诊断。
      * @note cstr 输入不允许嵌入 NUL；异常路径也负责 free 已交付的输出。
      */
     ExecutorOutcome Invoke(const std::string& input, std::size_t maxResultSize) const;
@@ -43,11 +43,12 @@ private:
     {
         void operator()(void* handle) const noexcept;
     };
-    ModelLibrary(std::unique_ptr<void, LibraryCloser> handle, void* function, ModelAbi abi);
+    ModelLibrary(std::unique_ptr<void, LibraryCloser> handle, void* function, ModelAbi abi, int successCode);
 
     std::unique_ptr<void, LibraryCloser> m_handle;
     void* m_function;  // 借用 m_handle 中的导出符号。
     ModelAbi m_abi;
+    int m_successCode;
 };
 
 }  // namespace dcp::plugin

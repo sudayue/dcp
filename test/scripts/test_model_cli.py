@@ -79,11 +79,26 @@ class ModelCliTest(unittest.TestCase):
         self.assertEqual(descriptor["version"], "1.5")
         self.assertNotIn("external_version", descriptor)
         self.assertEqual(descriptor["runtime_version"], "1.1")
+        self.assertEqual(descriptor["success_return_codes"], 0)
         self.assertEqual(descriptor["plugin_id"], "model.test.1")
         self.assertEqual(descriptor["function_type"], "test")
         self.assertEqual(descriptor["model_id"], "1")
         (self.package / "dependency.txt").write_text("依赖变化")
         self.assertEqual(self.inspect()["version"], descriptor["version"])
+
+    def test_inspect_reports_configured_success_return_code(self):
+        self.metadata["success_return_codes"] = 200
+        self.write_metadata()
+        self.assertEqual(self.inspect()["success_return_codes"], 200)
+
+    def test_inspect_rejects_invalid_success_return_code_before_loading(self):
+        for value in ([200], "200", True, None, 200.0, 2**31, -(2**31) - 1):
+            with self.subTest(value=value):
+                self.metadata["success_return_codes"] = value
+                self.write_metadata()
+                result = self.run_model("--inspect")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("success_return_codes", result.stderr)
 
     def test_inspect_ignores_startup_resources_and_keeps_package_description_pure(self):
         descriptor = self.inspect()

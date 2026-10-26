@@ -108,3 +108,5 @@ skills-lock.json
 # Python 脚本生成的字节码缓存
 __pycache__/
 *.py[cod]
+
+logs/

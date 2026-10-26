@@ -111,6 +111,28 @@ std::size_t ReadSize(const nlohmann::json& metadata, const char* key, std::size_
     return static_cast<std::size_t>(value);
 }
 
+int ReadsuccessCode(const nlohmann::json& metadata)
+{
+    const auto found = metadata.find("success_return_codes");
+    if (found == metadata.end()) {
+        return 0;
+    }
+    if (!found->is_number_integer()) {
+        throw std::invalid_argument("success_return_codes 必须为单个整数");
+    }
+    if (found->is_number_unsigned()) {
+        if (found->get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+            throw std::invalid_argument("success_return_codes 超出 int 返回值范围");
+        }
+    } else {
+        const auto value = found->get<std::int64_t>();
+        if (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument("success_return_codes 超出 int 返回值范围");
+        }
+    }
+    return found->get<int>();
+}
+
 std::string ReadMetadata(const fs::path& path)
 {
     std::ifstream stream(path, std::ios::binary | std::ios::ate);
@@ -194,6 +216,7 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         } else {
             throw std::invalid_argument("不支持的 calc_func_signature: " + signature);
         }
+        package.successCode = ReadsuccessCode(metadata);
         if (!metadata.value("ld_library_path", "").empty()) {
             throw std::invalid_argument("不支持运行期 ld_library_path，请为算法库配置基于 $ORIGIN 的 RUNPATH");
         }

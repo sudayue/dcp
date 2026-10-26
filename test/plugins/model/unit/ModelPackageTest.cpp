@@ -4,10 +4,12 @@
  */
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -93,6 +95,92 @@ TEST_F(ModelPackageTest, PreservesExternalNameAndNormalizesActualVersions)
     EXPECT_EQ(package->functionType, "propogation");
     EXPECT_FALSE(package->declaredIdentity);
     EXPECT_EQ(package->maxQueued, 0U);
+}
+
+TEST_F(ModelPackageTest, DefaultssuccessCodeToZeroAndAcceptsIntBounds)
+{
+    std::string error;
+    const auto package = ModelPackage::Read(m_directory, error);
+    ASSERT_TRUE(package) << error;
+    EXPECT_EQ(package->successCode, 0);
+    for (const auto code : {0, 200, -1, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
+        SCOPED_TRACE(code);
+        m_metadata["success_return_codes"] = code;
+        WriteMetadata();
+        const auto configured = ModelPackage::Read(m_directory, error);
+        ASSERT_TRUE(configured) << error;
+        EXPECT_EQ(configured->successCode, code);
+    }
+}
+
+TEST_F(ModelPackageTest, RejectsNonIntegerAndOutOfRangesuccessCodes)
+{
+    const std::vector<nlohmann::json> invalidCodes{
+        nullptr,
+        true,
+        200.0,
+        "200",
+        nlohmann::json::array({200}),
+        nlohmann::json::object(),
+        static_cast<std::int64_t>(std::numeric_limits<int>::max()) + 1,
+        static_cast<std::int64_t>(std::numeric_limits<int>::min()) - 1,
+        std::numeric_limits<std::uint64_t>::max()
+    };
+    for (const auto& code : invalidCodes) {
+        SCOPED_TRACE(code.dump());
+        m_metadata["success_return_codes"] = code;
+        WriteMetadata();
+        std::string error;
+        EXPECT_FALSE(ModelPackage::Read(m_directory, error));
+        EXPECT_NE(error.find("success_return_codes"), std::string::npos);
+    }
+}
+
+TEST_F(ModelPackageTest, BothAbisUseOnlyTheConfiguredsuccessCode)
+{
+    for (const auto abi : {ModelAbi::kStringRef, ModelAbi::kCstr}) {
+        const auto function = abi == ModelAbi::kStringRef ? "SolveNonzeroSuccessStringRef" : "SolveNonzeroSuccessCstr";
+        SCOPED_TRACE(function);
+        m_metadata.erase("success_return_codes");
+        auto library = LoadLibrary(function, abi);
+        ASSERT_NE(library, nullptr);
+        const auto rejected = library->Invoke(R"({"value":47})", 1024);
+        ASSERT_FALSE(rejected.IsSucceeded());
+        EXPECT_EQ(std::get<ExecutionFailure>(rejected.value).externalCode, 200);
+        EXPECT_EQ(std::get<ExecutionFailure>(rejected.value).diagnostics, R"({"echo":{"value":47}})");
+
+        m_metadata["success_return_codes"] = 200;
+        library = LoadLibrary(function, abi);
+        ASSERT_NE(library, nullptr);
+        const auto accepted = library->Invoke(R"({"value":47})", 1024);
+        ASSERT_TRUE(accepted.IsSucceeded()) << accepted.message;
+        EXPECT_EQ(std::get<ExecutionSuccess>(accepted.value).result, R"({"echo":{"value":47}})");
+
+        const auto zeroFunction = abi == ModelAbi::kStringRef ? "SolveTestStringRef" : "SolveTestCstr";
+        library = LoadLibrary(zeroFunction, abi);
+        ASSERT_NE(library, nullptr);
+        const auto zero = library->Invoke("{}", 1024);
+        ASSERT_FALSE(zero.IsSucceeded());
+        EXPECT_EQ(std::get<ExecutionFailure>(zero.value).externalCode, 0);
+        EXPECT_EQ(zero.message, "算法返回错误码 0");
+    }
+}
+
+TEST_F(ModelPackageTest, ConfiguredSuccessCodeStillEnforcesOutputLimitsAndNonemptyResult)
+{
+    m_metadata["success_return_codes"] = 200;
+    auto library = LoadLibrary("SolveNonzeroSuccessCstr", ModelAbi::kCstr);
+    ASSERT_NE(library, nullptr);
+    const auto oversized = library->Invoke("{}", 1);
+    EXPECT_FALSE(oversized.IsSucceeded());
+    EXPECT_EQ(oversized.message, "模型结果超过大小限制");
+
+    m_metadata["success_return_codes"] = 17;
+    library = LoadLibrary("SolveErrorStringRef", ModelAbi::kStringRef);
+    ASSERT_NE(library, nullptr);
+    const auto empty = library->Invoke("{}", 1024);
+    EXPECT_FALSE(empty.IsSucceeded());
+    EXPECT_EQ(empty.message, "模型返回空结果");
 }
 
 TEST_F(ModelPackageTest, RequiresValidFunctionTypeWithoutPackageId)

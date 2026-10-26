@@ -97,6 +97,23 @@ extern "C" int SolveTestCstr(const char* input, char** output)
     return 0;
 }
 
+/// 声明非零成功码的模型，正文保持原有回显合同。
+extern "C" int SolveNonzeroSuccessStringRef(const std::string& input, std::string& output)
+{
+    output = "{\"echo\":" + input + "}";
+    return 200;
+}
+
+/// 非零成功码不改变 cstr 输出的分配和释放约定。
+extern "C" int SolveNonzeroSuccessCstr(const char* input, char** output)
+{
+    const auto returnCode = SolveTestCstr(input, output);
+    if (returnCode != 0) {
+        return returnCode;
+    }
+    return 200;
+}
+
 extern "C" int SolveErrorStringRef(const std::string& /*input*/, std::string& /*output*/)
 {
     return 17;

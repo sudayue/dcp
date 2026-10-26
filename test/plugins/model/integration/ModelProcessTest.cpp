@@ -572,9 +572,21 @@ protected:
         FAIL() << "Model 进程未在限定时间内完成启动并提供准确实例状态查询：" << startupDiagnostic;
     }
 
-    void CheckHttpAbi(const std::string& function, const std::string& abi, bool expectedFailure = false)
+    void CheckHttpAbi(
+        const std::string& function, const std::string& abi, bool expectedFailure = false,
+        std::optional<int> successCode = std::nullopt
+    )
     {
         ASSERT_NO_FATAL_FAILURE(Register(function, abi));
+        if (successCode) {
+            nlohmann::json metadata;
+            {
+                std::ifstream file(m_package / "model_info.json");
+                file >> metadata;
+            }
+            metadata["success_return_codes"] = *successCode;
+            std::ofstream(m_package / "model_info.json") << metadata.dump();
+        }
         PlatformOptions masterOptions;
 
         masterOptions.role = PlatformRole::kControl;
@@ -951,6 +963,21 @@ TEST_F(ModelProcessTest, StringRefCompletesThroughFormalHttpJobAndDownloadsRawRe
 TEST_F(ModelProcessTest, CstrCompletesThroughSameFormalHttpJobContract)
 {
     CheckHttpAbi("SolveTestCstr", "cstr");
+}
+TEST_F(ModelProcessTest, StringRefConfiguredSuccessCodeReturnsRawResultThroughHttp)
+{
+    const bool expectedFailure = false;
+    CheckHttpAbi("SolveNonzeroSuccessStringRef", "string_ref", expectedFailure, 200);
+}
+TEST_F(ModelProcessTest, CstrConfiguredSuccessCodeReturnsRawResultThroughHttp)
+{
+    const bool expectedFailure = false;
+    CheckHttpAbi("SolveNonzeroSuccessCstr", "cstr", expectedFailure, 200);
+}
+TEST_F(ModelProcessTest, ConfiguredSuccessCodeStillRetainsFailureCodeAndDiagnosticThroughHttp)
+{
+    const bool expectedFailure = true;
+    CheckHttpAbi("SolveErrorCstr", "cstr", expectedFailure, 200);
 }
 TEST_F(ModelProcessTest, CstrErrorRetainsOriginalCodeAndDiagnosticInHttpJobState)
 {

@@ -441,7 +441,11 @@ plugins/model 接收原 `model_info.json + lib/` 包，不要求改写外部元�
 `name/model_version/version` 保留原名称、模型和运行格式版本；`dynamic_link_lib_name` 指定 lib 内的动态库，
 `calc_function_name` 指定实际导出符号，`calc_func_signature` 为 string_ref 或 cstr（缺省 string_ref）。
 签名 string_ref 为 `int(const std::string&, std::string&)`；cstr 为 `int(const char*, char**)`，
-cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查点，不承诺强制取消。
+cstr 输出必须可用 free 释放。可选 `success_return_codes` 为 `int` 范围内的单个整数，缺省为 `0`，
+例如 `"success_return_codes": 200` 表示仅函数返回 `200` 时成功；其他返回值（包括 `0`）按执行失败处理，
+并在 HTTP 错误的 `external_code` 中保留原值。该配置不读取或改写输出 JSON 中的业务错误码，
+成功结果仍须非空、符合容量限制且为合法 JSON；inspect 显示有效成功码。
+外部模型可能没有协作停止检查点，不承诺强制取消。
 读取包元数据并匹配静态身份，校验架构、动态库及声明符号后执行；模型导入不新增或修改静态身份。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 

@@ -45,6 +45,7 @@ json PackageDescription(const ModelPackage& package, const dcp::plugin::PluginId
         {"version", package.modelVersion},
         {"runtime_version", package.runtimeVersion},
         {"abi", package.abi == dcp::plugin::ModelAbi::kStringRef ? "string_ref" : "cstr"},
+        {"success_return_codes", package.successCode},
         {"limits",
          {{"max_running", package.maxRunning},
           {"max_queued", package.maxQueued},
