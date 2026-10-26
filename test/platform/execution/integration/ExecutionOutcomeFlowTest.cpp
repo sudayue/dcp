@@ -46,7 +46,7 @@ struct ExecutionFlowScenario
 {
     const char* name;
     ExecutionCode pluginCode;
-    const char* expectedCode;
+    int expectedCode;
     bool removed = false;
     bool mayContinue = false;
     bool rejectBeforeExecution = false;
@@ -90,7 +90,7 @@ struct FailingPlugin
     std::unique_ptr<plugin::PluginTaskDelivery> delivery;
     PluginAdvertisement advertisement = test::MakeJobDescriptor();
     std::string instanceId = GenerateUuidV4();
-    ExecutionFlowScenario scenario{"ExecutionFailed", ExecutionCode::kExecutionFailed, "execution_failed"};
+    ExecutionFlowScenario scenario{"ExecutionFailed", ExecutionCode::kExecutionFailed, 301};
     std::atomic<int> calls{0};
 };
 class ExecutionOutcomeFlowTest : public ::testing::TestWithParam<ExecutionFlowScenario>
@@ -273,7 +273,7 @@ public:
     void Prepare(Stage stage)
     {
         m_failSetupAfter = stage;
-        SetUpScenario({"PartialSetup", ExecutionCode::kExecutionFailed, "execution_failed"});
+        SetUpScenario({"PartialSetup", ExecutionCode::kExecutionFailed, 301});
     }
     void Cleanup() { TearDown(); }
     bool IsClean() const
@@ -316,31 +316,23 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input", "application/x-protobuf"
     );
     ASSERT_TRUE(response.response) << response.transportError;
-    int expectedStatus = 502;
-    const std::string expectedCode = scenario.expectedCode;
-    if (expectedCode == "timeout") {
+    int expectedStatus = 500;
+    const auto expectedCode = scenario.expectedCode;
+    if (expectedCode == 402) {
         expectedStatus = 504;
-    } else if (expectedCode == "unavailable") {
+    } else if (expectedCode == 201) {
         expectedStatus = 503;
-    } else if (expectedCode == "invalid_argument") {
+    } else if (expectedCode == 101) {
         expectedStatus = 400;
-    } else if (expectedCode == "internal_error") {
+    } else if (expectedCode == 501) {
         expectedStatus = 500;
     }
     ASSERT_EQ(response.response->statusCode, expectedStatus) << response.response->body;
     const auto status = Json::parse(response.response->body);
     SCOPED_TRACE(status.dump());
-    EXPECT_EQ(status.at("error").at("code"), scenario.expectedCode);
-    EXPECT_EQ(status.at("error").at("execution_may_continue"), scenario.mayContinue);
-    if (!scenario.rejectBeforeExecution && !scenario.executorException) {
-        EXPECT_EQ(status.at("error").at("external_code"), 17);
-        EXPECT_EQ(status.at("error").at("diagnostics"), "独立诊断");
-    }
-    EXPECT_FALSE(status.contains("result_size"));
-    EXPECT_FALSE(status.contains("status_url"));
-    EXPECT_FALSE(status.contains("result_url"));
-    EXPECT_FALSE(status.at("job_id").get<std::string>().empty());
-    EXPECT_FALSE(status.at("request_id").get<std::string>().empty());
+    EXPECT_EQ(status.at("code"), scenario.expectedCode);
+    EXPECT_TRUE(status.at("message").is_string());
+    EXPECT_EQ(status.size(), 2U);
     EXPECT_TRUE(WaitDirectory(scenario.removed ? 404 : 200));
     EXPECT_TRUE(m_master->IsNodeRegistered(m_workerEndpoint));
     EXPECT_EQ(m_plugin.calls.load(), scenario.rejectBeforeExecution ? 0 : 1);
@@ -348,23 +340,19 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
 INSTANTIATE_TEST_SUITE_P(
     ErrorPropagation, ExecutionOutcomeFlowTest,
     ::testing::Values(
-        ExecutionFlowScenario{"ExecutionFailed", ExecutionCode::kExecutionFailed, "execution_failed"},
-        ExecutionFlowScenario{"Timeout", ExecutionCode::kTimeout, "timeout", false, true},
-        ExecutionFlowScenario{"InvalidArgument", ExecutionCode::kInvalidArgument, "invalid_argument"},
-        ExecutionFlowScenario{"Unavailable", ExecutionCode::kUnavailable, "unavailable"},
-        ExecutionFlowScenario{"Internal", ExecutionCode::kInternal, "internal_error"},
+        ExecutionFlowScenario{"ExecutionFailed", ExecutionCode::kExecutionFailed, 301},
+        ExecutionFlowScenario{"Timeout", ExecutionCode::kTimeout, 402, false, true},
+        ExecutionFlowScenario{"InvalidArgument", ExecutionCode::kInvalidArgument, 101},
+        ExecutionFlowScenario{"Unavailable", ExecutionCode::kUnavailable, 201},
+        ExecutionFlowScenario{"Internal", ExecutionCode::kInternal, 501},
+        ExecutionFlowScenario{"ExecutorException", ExecutionCode::kInternal, 301, false, false, false, true},
+        ExecutionFlowScenario{"DirectDeliveryUnavailable", ExecutionCode::kUnavailable, 201, false, false, true},
+        ExecutionFlowScenario{"InstanceMismatch", ExecutionCode::kInstanceMismatch, 201, true, true},
         ExecutionFlowScenario{
-            "ExecutorException", ExecutionCode::kInternal, "execution_failed", false, false, false, true
+            "CombinedInstanceMismatch", ExecutionCode::kInstanceMismatch, 201, true, true, false, false, true
         },
         ExecutionFlowScenario{
-            "DirectDeliveryUnavailable", ExecutionCode::kUnavailable, "unavailable", false, false, true
-        },
-        ExecutionFlowScenario{"InstanceMismatch", ExecutionCode::kInstanceMismatch, "unavailable", true, true},
-        ExecutionFlowScenario{
-            "CombinedInstanceMismatch", ExecutionCode::kInstanceMismatch, "unavailable", true, true, false, false, true
-        },
-        ExecutionFlowScenario{
-            "CombinedTransportFailure", ExecutionCode::kTransportFailure, "unavailable", true, true, false, false, true
+            "CombinedTransportFailure", ExecutionCode::kTransportFailure, 201, true, true, false, false, true
         }
     ),
     [](const ::testing::TestParamInfo<ExecutionFlowScenario>& info) { return info.param.name; }

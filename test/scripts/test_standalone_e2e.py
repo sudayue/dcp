@@ -126,15 +126,12 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
         b'{"value":9}', headers, timeout=max(0.1, deadline - time.monotonic()))
     if expected_failure:
         record = json.loads(result)
-        assert status == 502 and record["error"]["code"] == "execution_failed", (status, record)
-        assert record["error"]["external_code"] == 17, record
-        assert "diagnostic" in record["error"]["diagnostics"], record
-        assert "stage" not in record["error"] and not record["error"]["execution_may_continue"], record
-        uuid.UUID(record["job_id"])
-        uuid.UUID(record["request_id"])
-        assert request(base, f"/api/dcp/v4/jobs/{record['job_id']}")[0] == 404
-        assert request(base, f"/api/dcp/v4/jobs/{record['job_id']}/result")[0] == 404
-        assert request(base, f"/api/dcp/v4/jobs/{record['job_id']}/cancel", b"")[0] == 404
+        assert status == 500 and record == {"code": 301, "message": "模型返回失败"}, (status, record)
+        assert "X-Request-ID" not in result_headers and "DCP-Job-Id" not in result_headers, result_headers
+        job_id = str(uuid.uuid4())
+        assert request(base, f"/api/dcp/v4/jobs/{job_id}")[0] == 404
+        assert request(base, f"/api/dcp/v4/jobs/{job_id}/result")[0] == 404
+        assert request(base, f"/api/dcp/v4/jobs/{job_id}/cancel", b"")[0] == 404
         return
     assert status == 200, (status, result)
     assert result == b'{"echo":{"value":9}}', result

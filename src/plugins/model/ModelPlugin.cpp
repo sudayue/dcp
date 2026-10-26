@@ -9,6 +9,7 @@
 #include "ModelContract.h"
 #include "ModelLibrary.h"
 #include "ModelPackage.h"
+#include "infra/log/Log.h"
 
 namespace dcp::plugin {
 
@@ -51,28 +52,50 @@ bool ModelPlugin::InitializeResources(const PluginExecutionConfig&, std::string&
 ExecutorOutcome ModelPlugin::Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
 {
     using execution_contract::ExecutionCode;
-
-    if (!m_library) {
-        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "模型插件资源尚未初始化");
-    }
-
-    if (!nlohmann::json::accept(request.Input())) {
-        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "模型输入必须是合法 JSON");
-    }
-    if (std::chrono::steady_clock::now() >= context.deadline) {
-        return ExecutorOutcome::Failed(ExecutionCode::kTimeout, "模型调用前期限已耗尽");
-    }
-    if (context.StopRequested()) {
-        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "模型调用前已请求停止");
-    }
-    // 包上限与实例启用操作上限均为固定配置；较小实例配置也约束 cstr 的扫描范围。
-    auto result = m_library->Invoke(request.Input(), std::min(PublishedLimits().maxResultBytes, context.maxResultSize));
-    request.ReleaseInput();
-    if (!result.IsSucceeded()) {
+    const auto startedAt = std::chrono::steady_clock::now();
+    INFOLOG("模型计算开始：plugin_id=%s request_id=%s", Contract().release.pluginId.c_str(), request.requestId.c_str());
+    const auto calculate = [&]() -> ExecutorOutcome {
+        if (!m_library) {
+            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "模型插件资源尚未初始化");
+        }
+        if (!nlohmann::json::accept(request.Input())) {
+            return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "模型输入必须是合法 JSON");
+        }
+        if (std::chrono::steady_clock::now() >= context.deadline) {
+            return ExecutorOutcome::Failed(ExecutionCode::kTimeout, "模型调用前期限已耗尽");
+        }
+        if (context.StopRequested()) {
+            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "模型调用前已请求停止");
+        }
+        // 包上限与实例启用操作上限均为固定配置；较小实例配置也约束 cstr 的扫描范围。
+        auto result =
+            m_library->Invoke(request.Input(), std::min(PublishedLimits().maxResultBytes, context.maxResultSize));
+        request.ReleaseInput();
+        if (!result.IsSucceeded()) {
+            return result;
+        }
+        const auto& output = std::get<ExecutorSuccess>(result.value).result;
+        if (!nlohmann::json::accept(output)) {
+            return ExecutorOutcome::Failed(
+                ExecutionCode::kExecutionFailed, "模型成功结果不符合 model.json 合法 JSON 合同"
+            );
+        }
         return result;
-    }
-    if (!nlohmann::json::accept(std::get<ExecutorSuccess>(result.value).result)) {
-        return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型成功结果不符合 model.json 合法 JSON 合同");
+    };
+    auto result = calculate();
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startedAt).count();
+    if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&result.value)) {
+        ERRLOG("模型计算失败：plugin_id=%s request_id=%s 耗时=%lldms 原因=%s", Contract().release.pluginId.c_str(),
+            request.requestId.c_str(), static_cast<long long>(elapsedMs), result.message.c_str()
+        );
+        if (!failure->diagnostics.empty()) {
+            ERRLOG("模型诊断：request_id=%s %s", request.requestId.c_str(), failure->diagnostics.c_str());
+        }
+    } else {
+        INFOLOG("模型计算完成：plugin_id=%s request_id=%s 耗时=%lldms", Contract().release.pluginId.c_str(),
+            request.requestId.c_str(), static_cast<long long>(elapsedMs)
+        );
     }
     return result;
 }

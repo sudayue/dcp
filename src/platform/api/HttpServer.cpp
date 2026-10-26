@@ -27,8 +27,10 @@
 #include <butil/strings/string_util.h>
 #include <nlohmann/json.hpp>
 
+#include "HttpError.h"
 #include "HttpRoute.h"
 #include "http_gateway.pb.h"
+#include "infra/log/Log.h"
 
 namespace dcp {
 namespace {
@@ -61,10 +63,7 @@ std::string Normalize(std::string_view value)
 
 GatewayHttpResponse ErrorResponse(int status, const std::string& message)
 {
-    GatewayHttpResponse output;
-    output.status = status;
-    output.body = nlohmann::json{{"error", {{"message", message}}}}.dump();
-    return output;
+    return MakeHttpErrorResponse(status, HttpStatusErrorCode(status), message);
 }
 
 void WriteResponse(brpc::Controller& controller, GatewayHttpResponse response)
@@ -80,6 +79,11 @@ void WriteResponse(brpc::Controller& controller, GatewayHttpResponse response)
 
 void Reject(brpc::Controller& controller, int status, const std::string& message)
 {
+    WARNLOG(
+        "HTTP 入口拒绝：method=%s path=%s http_status=%d 原因=%s",
+        brpc::HttpMethod2Str(controller.http_request().method()), controller.http_request().uri().path().c_str(),
+        status, message.c_str()
+    );
     // 头阶段拒绝可能留下未消费正文，关闭连接以保持后续请求边界。
     controller.http_response().SetHeader("Connection", "close");
     WriteResponse(controller, ErrorResponse(status, message));
@@ -436,17 +440,15 @@ struct HttpServer::Impl
         brpc::Controller& controller, const GatewayHttpResponse& response, const std::string& message
     )
     {
-        nlohmann::json error{
-            {"error", {{"code", "internal_error"}, {"message", message}, {"execution_may_continue", false}}}
-        };
         if (response.invocation) {
-            error["job_id"] = response.invocation->jobId;
-            error["request_id"] = response.invocation->requestId;
+            ERRLOG(
+                "HTTP 结果交付失败：job_id=%s request_id=%s 原因=%s", response.invocation->jobId.c_str(),
+                response.invocation->requestId.c_str(), message.c_str()
+            );
+        } else {
+            ERRLOG("HTTP 结果交付失败：%s", message.c_str());
         }
-        GatewayHttpResponse failure;
-        failure.status = 500;
-        failure.body = error.dump();
-        WriteResponse(controller, std::move(failure));
+        WriteResponse(controller, MakeHttpErrorResponse(500, HttpErrorCode::kInternal, "HTTP 结果交付失败"));
     }
 
     void WriteBody(
@@ -537,7 +539,11 @@ struct HttpServer::Impl
             if (const auto* error = std::get_if<HttpRouteError>(&route)) {
                 GatewayHttpResponse response;
                 response.status = error->status;
-                response.body = nlohmann::json{{"error", {{"code", error->code}, {"message", error->message}}}}.dump();
+                response = MakeHttpErrorResponse(error->status, error->code, error->message);
+                WARNLOG(
+                    "HTTP 路由拒绝：method=%s path=%s http_status=%d 原因=%s", brpc::HttpMethod2Str(header.method()),
+                    header.uri().path().c_str(), error->status, error->message.c_str()
+                );
                 if (!error->allow.empty()) {
                     response.headers.emplace_back("Allow", error->allow);
                 }
@@ -623,6 +629,7 @@ struct HttpServer::Impl
             }
             controller->ReadProgressiveAttachmentBy(new Reader(receive, ingress));
             if (!receive->Wait(request.body)) {
+                WARNLOG("HTTP 正文未完整接收、超过期限或已停止：plugin_id=%s", request.route.pluginId.c_str());
                 controller->CloseConnection("HTTP 正文未完整接收、超过期限或已停止");
                 return;
             }
@@ -633,7 +640,11 @@ struct HttpServer::Impl
                 GatewayHttpResponse response;
                 const bool isReady = ready.load();
                 response.status = isReady ? 200 : 503;
-                response.body = nlohmann::json{{"status", isReady ? "ok" : "not_ready"}}.dump();
+                if (isReady) {
+                    response.body = nlohmann::json{{"status", "ok"}}.dump();
+                } else {
+                    response = ErrorResponse(503, "服务尚未就绪");
+                }
                 WriteResponse(*controller, std::move(response));
                 return;
             }
@@ -644,10 +655,12 @@ struct HttpServer::Impl
                 return;
             }
             WriteBody(*controller, std::move(response), admission, receive);
+        } catch (const std::exception& error) {
+            ERRLOG("HTTP 业务处理抛出异常：%s", error.what());
+            Reject(*controller, 500, "HTTP 业务处理异常");
         } catch (...) {
-            if (controller) {
-                Reject(*controller, 500, "HTTP 业务处理异常");
-            }
+            ERRLOG("HTTP 业务处理发生未知异常");
+            Reject(*controller, 500, "HTTP 业务处理异常");
         }
     }
 

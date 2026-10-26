@@ -5,6 +5,8 @@
 #include <string_view>
 #include <variant>
 
+#include "HttpError.h"
+
 namespace dcp {
 
 /** @brief HTTP v4 完整路径和方法确定的业务动作，不包含插件发布选择。 */
@@ -31,7 +33,7 @@ struct HttpRoute
 struct HttpRouteError
 {
     int status = 404;
-    std::string code;
+    HttpErrorCode code = HttpErrorCode::kNotFound;
     std::string message;
     std::string allow;
 };

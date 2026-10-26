@@ -80,7 +80,7 @@ TEST(HttpRouteTest, RejectsMethodsOnKnownPathsWithTheExistingAllowContract)
             ASSERT_TRUE(std::holds_alternative<HttpRouteError>(result));
             const auto& error = std::get<HttpRouteError>(result);
             EXPECT_EQ(error.status, 405);
-            EXPECT_EQ(error.code, "method_not_allowed");
+            EXPECT_EQ(static_cast<int>(error.code), 105);
             EXPECT_EQ(error.message, "该接口不支持此 HTTP 方法");
             EXPECT_EQ(error.allow, allow);
         }
@@ -131,7 +131,7 @@ TEST(HttpRouteTest, RequiresCompletePathsAndDoesNotDecodeOrNormalizeThem)
             ASSERT_TRUE(std::holds_alternative<HttpRouteError>(result));
             const auto& error = std::get<HttpRouteError>(result);
             EXPECT_EQ(error.status, 404);
-            EXPECT_EQ(error.code, "not_found");
+            EXPECT_EQ(static_cast<int>(error.code), 102);
             EXPECT_EQ(error.message, "接口路径不存在");
             EXPECT_TRUE(error.allow.empty());
         }
@@ -184,7 +184,7 @@ TEST(HttpRouteTest, RetiredJobPathsReturnNotFoundForEveryMethod)
             ASSERT_TRUE(std::holds_alternative<HttpRouteError>(result));
             const auto& error = std::get<HttpRouteError>(result);
             EXPECT_EQ(error.status, 404);
-            EXPECT_EQ(error.code, "not_found");
+            EXPECT_EQ(static_cast<int>(error.code), 102);
             EXPECT_TRUE(error.allow.empty());
         }
     }

@@ -192,7 +192,7 @@ target_link_libraries(dcp_platform_execution_transport
         dcp::log
         dcp::identity
 )
-dcp_platform_library(dcp_platform_api api/HttpServer.cpp api/HttpGateway.cpp api/HttpRoute.cpp)
+dcp_platform_library(dcp_platform_api api/HttpServer.cpp api/HttpGateway.cpp api/HttpRoute.cpp api/HttpError.cpp)
 target_link_libraries(dcp_platform_api
     PUBLIC
         dcp_platform_job

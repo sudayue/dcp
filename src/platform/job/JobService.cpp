@@ -270,6 +270,12 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
             return {JobStartCode::kUnavailable, "Job 队列数量或字节容量已满，任务未接纳", {}};
         }
         pendingAdmission.dismiss();
+        INFOLOG(
+            "根计算已接纳：job_id=%s request_id=%s plugin_id=%s version=%s operation=%s input_bytes=%zu", jobId.c_str(),
+            prepared.requestId.c_str(), prepared.selected.selection.release.pluginId.c_str(),
+            prepared.selected.selection.release.version.c_str(), prepared.selected.selection.operation.c_str(),
+            inputSize
+        );
         return {JobStartCode::kOk, "Job 已接纳", jobId, resultToken};
     }
     return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}};

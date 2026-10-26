@@ -14,6 +14,8 @@
 
 #include <dlfcn.h>
 
+#include "infra/log/Log.h"
+
 namespace dcp::plugin {
 namespace {
 
@@ -57,9 +59,7 @@ void ModelLibrary::LibraryCloser::operator()(void* handle) const noexcept
     }
 }
 
-ModelLibrary::ModelLibrary(
-    std::unique_ptr<void, LibraryCloser> handle, void* function, ModelAbi abi, int successCode
-)
+ModelLibrary::ModelLibrary(std::unique_ptr<void, LibraryCloser> handle, void* function, ModelAbi abi, int successCode)
     : m_handle(std::move(handle))
     , m_function(function)
     , m_abi(abi)
@@ -91,8 +91,7 @@ std::unique_ptr<ModelLibrary> ModelLibrary::Load(const ModelPackage& package, st
         }
         return nullptr;
     }
-    return std::unique_ptr<ModelLibrary>(
-        new ModelLibrary(std::move(handle), function, package.abi, package.successCode)
+    return std::unique_ptr<ModelLibrary>(new ModelLibrary(std::move(handle), function, package.abi, package.successCode)
     );
 }
 
@@ -132,11 +131,14 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
         if (output.size() > maxResultSize) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型结果超过大小限制");
         }
-    } catch (const std::exception&) {
-        return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型执行异常");
+    } catch (const std::exception& error) {
+        return ExecutorOutcome::Failed(
+            ExecutionCode::kExecutionFailed, "模型执行异常", std::string(error.what()).substr(0, 4096)
+        );
     } catch (...) {
         return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型执行发生未知异常");
     }
+    INFOLOG("模型导出函数返回：return_code=%d success_code=%d result_bytes=%zu", returnCode, m_successCode, output.size());
     if (returnCode != m_successCode) {
         return ExecutorOutcome::Failed(
             ExecutionCode::kExecutionFailed, "算法返回错误码 " + std::to_string(returnCode), std::move(output),

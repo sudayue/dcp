@@ -63,7 +63,7 @@ dcp_add_gtest(dcp_platform_api_service_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/integration/PlatformHttpServiceTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp::identity dcp_test_http_client dcp::brpc nlohmann_json::nlohmann_json
+    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp::identity dcp_test_http_client dcp::brpc dcp::log nlohmann_json::nlohmann_json
 )
 
 dcp_add_gtest(dcp_platform_api_route_test

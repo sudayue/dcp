@@ -274,32 +274,23 @@ public:
             }
             return ExecutorOutcome::Succeeded(submitted.response->body);
         }
-        const auto failure = nlohmann::json::parse(submitted.response->body).at("error");
-        const auto name = failure.at("code").get<std::string>();
+        const auto failure = nlohmann::json::parse(submitted.response->body);
+        const auto name = failure.at("code").get<int>();
         auto code = ExecutionCode::kExecutionFailed;
-        if (name == "timeout") {
+        if (name == 402) {
             code = ExecutionCode::kTimeout;
-        } else if (name == "unavailable") {
+        } else if (name == 201) {
             code = ExecutionCode::kUnavailable;
-        } else if (name == "instance_mismatch") {
-            code = ExecutionCode::kInstanceMismatch;
-        } else if (name == "transport_failure") {
+        } else if (name == 401) {
             code = ExecutionCode::kTransportFailure;
-        } else if (name == "not_found") {
+        } else if (name == 102) {
             code = ExecutionCode::kNotFound;
-        } else if (name == "invalid_argument") {
+        } else if (name == 101) {
             code = ExecutionCode::kInvalidArgument;
-        } else if (name == "internal_error") {
+        } else if (name == 501) {
             code = ExecutionCode::kInternal;
         }
-        std::optional<int> externalCode;
-        if (failure.contains("external_code")) {
-            externalCode = failure.at("external_code").get<int>();
-        }
-        return ExecutorOutcome::Failed(
-            code, failure.at("message"), failure.value("diagnostics", ""), externalCode,
-            failure.value("execution_may_continue", false)
-        );
+        return ExecutorOutcome::Failed(code, failure.at("message"));
     }
 
 private:
@@ -631,14 +622,9 @@ protected:
         }
         const auto& response = *submitted.response;
         if (expectedFailure) {
-            ASSERT_EQ(response.statusCode, 502) << response.body;
+            ASSERT_EQ(response.statusCode, 500) << response.body;
             const auto failure = nlohmann::json::parse(response.body);
-            EXPECT_EQ(failure.at("error").at("external_code"), 17);
-            EXPECT_EQ(failure.at("error").at("diagnostics"), R"({"diagnostic":"test"})");
-            EXPECT_FALSE(failure.contains("result_bytes"));
-            EXPECT_FALSE(failure.contains("status_url"));
-            EXPECT_FALSE(failure.contains("result_url"));
-            EXPECT_FALSE(failure.at("job_id").get<std::string>().empty());
+            EXPECT_EQ(failure, (nlohmann::json{{"code", 301}, {"message", "模型返回失败"}}));
         } else {
             ASSERT_EQ(response.statusCode, 200) << response.body;
             EXPECT_EQ(response.body, R"({"echo":{"value":47}})");
@@ -759,14 +745,15 @@ TEST_F(ModelProcessTest, UpdatedPackageVersionPublishesWithoutChangingStaticIden
     EXPECT_EQ(actual, original);
 }
 
-TEST_F(ModelProcessTest, ExternalErrorRetainsCodeAndDiagnosticsOutsideSuccessfulResult)
+TEST_F(ModelProcessTest, ExternalErrorHidesInternalCodeAndDiagnosticsFromHttp)
 {
     ASSERT_NO_FATAL_FAILURE(Register("SolveErrorCstr", "cstr"));
     ASSERT_NO_FATAL_FAILURE(Start());
     const auto outcome = Execute(Invocation("{}"), m_instanceId);
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).externalCode, 17);
-    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).diagnostics, R"({"diagnostic":"test"})");
+    EXPECT_EQ(outcome.message, "模型返回失败");
+    EXPECT_FALSE(std::get<ExecutionFailure>(outcome.value).externalCode);
+    EXPECT_TRUE(std::get<ExecutionFailure>(outcome.value).diagnostics.empty());
     EXPECT_FALSE(outcome.IsSucceeded());
 }
 
@@ -810,7 +797,7 @@ TEST_F(ModelProcessTest, CallerTimeoutKeepsActualSlotUntilAlgorithmFinishes)
     }
     const auto timedOut = running.get();
     EXPECT_EQ(timedOut.Code(), ExecutionCode::kTimeout);
-    EXPECT_TRUE(timedOut.ExecutionMayContinue());
+    // HTTP 不公开实际退出事实；下方通过忙实例拒绝验证计算槽仍被占用。
     // 统一执行不在控制端静态预留计算槽；禁用排队时忙实例明确拒绝新的任务。
     const auto busy = Execute(slow, m_instanceId);
     EXPECT_EQ(busy.Code(), ExecutionCode::kUnavailable) << busy.message;
@@ -847,7 +834,7 @@ TEST_F(ModelProcessTest, FormalStringRefModelRegistersAndExecutesThroughRealWork
     EXPECT_EQ(m_process.Wait(std::chrono::seconds(3)), 0);
 }
 
-TEST_F(ModelProcessTest, FormalCstrModelRetainsExternalDiagnosticAcrossWorkerHop)
+TEST_F(ModelProcessTest, FormalCstrModelReturnsPublicFailureThroughHttp)
 {
     ASSERT_NO_FATAL_FAILURE(Register("SolveErrorCstr", "cstr"));
     ModelWorker worker;
@@ -856,8 +843,9 @@ TEST_F(ModelProcessTest, FormalCstrModelRetainsExternalDiagnosticAcrossWorkerHop
     ASSERT_TRUE(worker.WaitForPlugin());
     const auto outcome = worker.Execute(Invocation("{}"));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).externalCode, 17);
-    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).diagnostics, R"({"diagnostic":"test"})");
+    EXPECT_EQ(outcome.message, "模型返回失败");
+    EXPECT_FALSE(std::get<ExecutionFailure>(outcome.value).externalCode);
+    EXPECT_TRUE(std::get<ExecutionFailure>(outcome.value).diagnostics.empty());
     EXPECT_FALSE(outcome.IsSucceeded());
     m_process.SignalStop();
     EXPECT_EQ(m_process.Wait(std::chrono::seconds(3)), 0);
@@ -979,7 +967,7 @@ TEST_F(ModelProcessTest, ConfiguredSuccessCodeStillRetainsFailureCodeAndDiagnost
     const bool expectedFailure = true;
     CheckHttpAbi("SolveErrorCstr", "cstr", expectedFailure, 200);
 }
-TEST_F(ModelProcessTest, CstrErrorRetainsOriginalCodeAndDiagnosticInHttpJobState)
+TEST_F(ModelProcessTest, CstrErrorReturnsOnlyPublicFailureThroughHttp)
 {
     CheckHttpAbi("SolveErrorCstr", "cstr", true);
 }

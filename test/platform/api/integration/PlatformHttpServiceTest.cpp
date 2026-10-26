@@ -21,8 +21,11 @@
 #include <vector>
 
 #include <arpa/inet.h>
+#include <butil/memory/scope_guard.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+#include <spdlog/sinks/base_sink.h>
+#include <spdlog/spdlog.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -42,6 +45,24 @@ using namespace std::chrono_literals;
 using Json = nlohmann::json;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
+
+class CapturedHttpLog final : public spdlog::sinks::base_sink<std::mutex>
+{
+public:
+    std::vector<std::string> Messages()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return m_messages;
+    }
+
+private:
+    void sink_it_(const spdlog::details::log_msg& message) override
+    {
+        m_messages.emplace_back(message.payload.data(), message.payload.size());
+    }
+    void flush_() override {}
+    std::vector<std::string> m_messages;
+};
 
 /** @brief 正式 HTTP 监听上的分段上传；按真实 HTTP framing 判定完整响应。 */
 class RawHttpUpload final
@@ -513,10 +534,10 @@ TEST_F(PlatformHttpInputBudgetTest, JobInputTransferReturnsHttpBudgetBeforeRootI
     EXPECT_NE(firstResponse.find(" 200 "), std::string::npos) << firstResponse;
     EXPECT_EQ(RawHttpUpload::ResponseBody(firstResponse), "block");
     const auto secondResponse = second.ReadResponse();
-    ASSERT_NE(secondResponse.find(" 502 "), std::string::npos) << secondResponse;
+    ASSERT_NE(secondResponse.find(" 500 "), std::string::npos) << secondResponse;
     const auto failure = Json::parse(RawHttpUpload::ResponseBody(secondResponse));
-    EXPECT_EQ(failure.at("error").at("code"), "execution_failed");
-    EXPECT_EQ(failure.at("error").at("external_code"), 17);
+    EXPECT_EQ(failure.at("code"), 301);
+    EXPECT_EQ(failure.size(), 2U);
     EXPECT_EQ(m_gate->calls.load(), 2);
 }
 
@@ -872,22 +893,30 @@ TEST_F(PlatformHttpServiceTest, HighestPublicationInsufficientCapacityDoesNotExe
     EXPECT_EQ(m_gate->calls.load(), 0);
     EXPECT_TRUE(host->Stop());
 }
-TEST_F(PlatformHttpServiceTest, FailureReturnsExternalCodeAndDiagnosticsInTheSameResponse)
+TEST_F(PlatformHttpServiceTest, FailureReturnsOnlyPublicFieldsAndLogsInternalDiagnostic)
 {
+    const auto previous = spdlog::default_logger();
+    const auto restore = butil::MakeScopeGuard([previous] { spdlog::set_default_logger(previous); });
+    const auto sink = std::make_shared<CapturedHttpLog>();
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>("http-failure-test", sink));
     const auto response = Invoke("fail");
     ASSERT_TRUE(response.response) << response.transportError;
-    ASSERT_EQ(response.response->statusCode, 502) << response.response->body;
+    ASSERT_EQ(response.response->statusCode, 500) << response.response->body;
     const auto status = Json::parse(response.response->body);
-    EXPECT_EQ(status.at("error").at("code"), "execution_failed");
-    EXPECT_FALSE(status.at("error").contains("stage"));
-    EXPECT_EQ(status.at("error").at("external_code"), 17);
-    EXPECT_EQ(status.at("error").at("diagnostics"), "外部有限诊断");
-    EXPECT_FALSE(status.at("error").at("execution_may_continue").get<bool>());
-    EXPECT_FALSE(status.contains("result_size"));
-    EXPECT_FALSE(status.at("job_id").get<std::string>().empty());
-    EXPECT_FALSE(status.at("request_id").get<std::string>().empty());
-    EXPECT_FALSE(status.contains("status_url"));
-    EXPECT_FALSE(status.contains("result_url"));
+    EXPECT_EQ(status, (Json{{"code", 301}, {"message", "模型返回失败"}}));
+    EXPECT_TRUE(response.response->HeaderValue("X-Request-ID").empty());
+    EXPECT_TRUE(response.response->HeaderValue("DCP-Job-Id").empty());
+    std::string logs;
+    for (const auto& line : sink->Messages()) {
+        logs += line + "\n";
+    }
+    EXPECT_NE(logs.find("HTTP 计算失败：plugin_id=test.binary"), std::string::npos);
+    EXPECT_NE(logs.find("job_id="), std::string::npos);
+    EXPECT_NE(logs.find("request_id="), std::string::npos);
+    EXPECT_NE(logs.find("耗时="), std::string::npos);
+    EXPECT_NE(logs.find("return_code=17"), std::string::npos);
+    EXPECT_NE(logs.find("外部有限诊断"), std::string::npos);
+    EXPECT_EQ(logs.find("diagnostic_truncated"), std::string::npos);
     EXPECT_EQ(m_gate->calls.load(), 1);
 }
 TEST_F(PlatformHttpServiceTest, SynchronousResultHasNoPublicJobQueryDownloadOrCancel)
@@ -942,9 +971,8 @@ TEST_F(PlatformHttpDeadlineTest, DeadlineReportsPossibleContinuedAlgorithmAndNev
     ASSERT_TRUE(response.response) << response.transportError;
     ASSERT_EQ(response.response->statusCode, 504) << response.response->body;
     const auto status = Json::parse(response.response->body);
-    EXPECT_EQ(status.at("error").at("code"), "timeout");
-    EXPECT_FALSE(status.at("error").contains("stage"));
-    EXPECT_TRUE(status.at("error").at("execution_may_continue").get<bool>());
+    EXPECT_EQ(status.at("code"), 402);
+    EXPECT_EQ(status.size(), 2U);
     EXPECT_EQ(m_gate->calls.load(), 1);
     {
         std::lock_guard<std::mutex> lock(m_gate->mutex);

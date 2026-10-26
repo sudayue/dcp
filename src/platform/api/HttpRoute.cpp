@@ -16,7 +16,7 @@ const std::map<std::string_view, HttpAction> kExactRoutes{
 
 HttpRouteError NotFound()
 {
-    return {404, "not_found", "接口路径不存在", {}};
+    return {404, HttpErrorCode::kNotFound, "接口路径不存在", {}};
 }
 
 std::variant<HttpRoute, HttpRouteError> CheckMethod(HttpRoute route, std::string_view method)
@@ -25,7 +25,9 @@ std::variant<HttpRoute, HttpRouteError> CheckMethod(HttpRoute route, std::string
     if ((post && method == "POST") || (!post && (method == "GET" || method == "HEAD"))) {
         return route;
     }
-    return HttpRouteError{405, "method_not_allowed", "该接口不支持此 HTTP 方法", post ? "POST" : "GET, HEAD"};
+    return HttpRouteError{
+        405, HttpErrorCode::kMethodNotAllowed, "该接口不支持此 HTTP 方法", post ? "POST" : "GET, HEAD"
+    };
 }
 }  // namespace
 

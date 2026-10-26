@@ -477,7 +477,7 @@ Runtime 同时限制真实运行数、排队数和输入字节。完成权只能
 RPC/Job 超时只结束等待，不能证明算法停止；实际执行槽、请求资源和动态库保留至真实算法退出。
 外部 Model 支持 string_ref/cstr，加载器校验算法路径、架构、ABI 和导出符号。
 包元数据 success_return_codes 声明唯一成功返回码，为 int 范围内的单个整数，缺省为 0。
-ModelLibrary 在装载时保存该规则，两种 ABI 共用判定；其他返回值作为执行失败保留 external_code。
+ModelLibrary 在装载时保存该规则，两种 ABI 共用判定；其他返回值作为内部执行失败保留原始返回码与诊断。
 成功码不绕过非空、容量及 JSON 校验，也不解释或改写业务正文。
 
 ModelPackage 强制读取非空 function_type；包名用于匹配 plugin.external_name，规范化模型版本就是发布 version。

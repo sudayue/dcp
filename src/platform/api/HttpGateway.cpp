@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "HttpError.h"
 #include "infra/log/Log.h"
 #include "job/JobService.h"
 #include "node/NodeService.h"
@@ -23,20 +24,17 @@ using Json = nlohmann::json;
 using execution_contract::ExecutionCode;
 using execution_contract::PayloadEncoding;
 
-std::string Dump(const Json& value)
-{
-    return value.dump(-1, ' ', false, Json::error_handler_t::replace);
-}
 GatewayHttpResponse Reply(int status, const Json& body)
 {
     GatewayHttpResponse response;
     response.status = status;
-    response.body = Dump(body);
+    response.body = body.dump(4);
     return response;
 }
-GatewayHttpResponse Error(int status, const std::string& code, const std::string& message)
+GatewayHttpResponse Error(int status, HttpErrorCode code, const std::string& message)
 {
-    return Reply(status, {{"error", {{"code", code}, {"message", message}}}});
+    WARNLOG("HTTP 请求失败：http_status=%d code=%d 原因=%s", status, static_cast<int>(code), message.c_str());
+    return MakeHttpErrorResponse(status, code, message);
 }
 std::string_view EncodingName(PayloadEncoding encoding)
 {
@@ -66,124 +64,108 @@ std::string_view ContentType(PayloadEncoding encoding)
     }
     throw std::logic_error("结果编码未指定或未知");
 }
-std::string_view CodeName(ExecutionCode code)
+HttpErrorCode PublicExecutionCode(ExecutionCode code)
 {
     switch (code) {
-        case ExecutionCode::kSucceeded:
-            return "succeeded";
         case ExecutionCode::kInvalidArgument:
-            return "invalid_argument";
+            return HttpErrorCode::kInvalidArgument;
         case ExecutionCode::kNotFound:
-            return "not_found";
+            return HttpErrorCode::kNotFound;
         case ExecutionCode::kUnavailable:
-            return "unavailable";
-        case ExecutionCode::kExecutionFailed:
-            return "execution_failed";
-        case ExecutionCode::kTimeout:
-            return "timeout";
-        case ExecutionCode::kTransportFailure:
-            return "transport_failure";
-        case ExecutionCode::kInstanceMismatch:
-            return "instance_mismatch";
-        case ExecutionCode::kInternal:
-            return "internal_error";
         case ExecutionCode::kCancelled:
-            return "cancelled";
         case ExecutionCode::kStopping:
-            return "stopping";
         case ExecutionCode::kNotDispatched:
-            return "not_dispatched";
+            return HttpErrorCode::kUnavailable;
+        case ExecutionCode::kExecutionFailed:
+            return HttpErrorCode::kExecutionFailed;
+        case ExecutionCode::kTimeout:
+            return HttpErrorCode::kTimeout;
+        case ExecutionCode::kTransportFailure:
+        case ExecutionCode::kInstanceMismatch:
+            return HttpErrorCode::kTransportFailure;
+        case ExecutionCode::kSucceeded:
+        case ExecutionCode::kInternal:
+            return HttpErrorCode::kInternal;
     }
-    return "internal_error";
-}
-GatewayHttpResponse InvocationError(const JobRecord& record, int status, Json error)
-{
-    return Reply(status, {{"job_id", record.jobId}, {"request_id", record.requestId}, {"error", error}});
+    return HttpErrorCode::kInternal;
 }
 
-GatewayHttpResponse ReplyJobFailure(const JobRecord& record)
+GatewayHttpResponse ReplyJobFailure(const JobRecord& record, std::int64_t elapsedMs)
 {
     const auto& failure = *record.Failure();
-    const auto code = failure.execution.code;
+    const auto code = PublicExecutionCode(failure.execution.code);
     int status = 500;
     switch (code) {
-        case ExecutionCode::kInvalidArgument:
+        case HttpErrorCode::kInvalidArgument:
             status = 400;
             break;
-        case ExecutionCode::kNotFound:
+        case HttpErrorCode::kNotFound:
             status = 404;
             break;
-        case ExecutionCode::kUnavailable:
-        case ExecutionCode::kCancelled:
-        case ExecutionCode::kStopping:
-        case ExecutionCode::kNotDispatched:
+        case HttpErrorCode::kUnavailable:
             status = 503;
             break;
-        case ExecutionCode::kTimeout:
+        case HttpErrorCode::kTimeout:
             status = 504;
             break;
-        case ExecutionCode::kExecutionFailed:
-        case ExecutionCode::kTransportFailure:
-        case ExecutionCode::kInstanceMismatch:
+        case HttpErrorCode::kTransportFailure:
             status = 502;
             break;
-        case ExecutionCode::kSucceeded:
-        case ExecutionCode::kInternal:
+        default:
             break;
     }
-    Json error{
-        {"code", CodeName(code)},
-        {"message", failure.message},
-        {"execution_may_continue", record.ExecutionMayContinue()}
-    };
+    ERRLOG(
+        "HTTP 计算失败：plugin_id=%s job_id=%s request_id=%s 耗时=%lldms 原因=%s",
+        record.selection.release.pluginId.c_str(), record.jobId.c_str(), record.requestId.c_str(),
+        static_cast<long long>(elapsedMs), failure.message.c_str()
+    );
     if (failure.execution.externalCode) {
-        error["external_code"] = *failure.execution.externalCode;
+        ERRLOG("模型返回码：request_id=%s return_code=%d", record.requestId.c_str(), *failure.execution.externalCode);
     }
     if (!failure.execution.diagnostics.empty()) {
-        error["diagnostics"] = failure.execution.diagnostics;
+        ERRLOG("模型诊断：request_id=%s %s", record.requestId.c_str(), failure.execution.diagnostics.c_str());
     }
-    return InvocationError(record, status, std::move(error));
+    const auto message =
+        code == HttpErrorCode::kExecutionFailed && failure.execution.externalCode ? "模型返回失败" : failure.message;
+    return MakeHttpErrorResponse(status, code, message);
 }
 
-GatewayHttpResponse RootInvocationError(const RootInvocationFailure& failure)
+GatewayHttpResponse RootInvocationError(
+    const RootInvocationFailure& failure, const std::string& pluginId, std::int64_t elapsedMs
+)
 {
     if (failure.code == RootInvocationFailureCode::kExecution && failure.job) {
-        return ReplyJobFailure(*failure.job);
+        return ReplyJobFailure(*failure.job, elapsedMs);
     }
     int status = 500;
-    std::string_view code = "internal_error";
+    auto code = HttpErrorCode::kInternal;
     switch (failure.code) {
         case RootInvocationFailureCode::kInvalidArgument:
             status = 400;
-            code = "invalid_argument";
+            code = HttpErrorCode::kInvalidArgument;
             break;
         case RootInvocationFailureCode::kNotFound:
             status = 404;
-            code = "not_found";
+            code = HttpErrorCode::kNotFound;
             break;
         case RootInvocationFailureCode::kUnavailable:
+        case RootInvocationFailureCode::kCancelled:
             status = 503;
-            code = "resource_exhausted";
+            code = HttpErrorCode::kUnavailable;
             break;
         case RootInvocationFailureCode::kEncodingMismatch:
             status = 415;
-            code = "unsupported_media_type";
-            break;
-        case RootInvocationFailureCode::kCancelled:
-            status = 503;
-            code = "cancelled";
+            code = HttpErrorCode::kUnsupportedMediaType;
             break;
         case RootInvocationFailureCode::kInternal:
         case RootInvocationFailureCode::kExecution:
             break;
     }
-    if (!failure.job) {
-        return Error(status, std::string(code), failure.message);
-    }
-    Json error{
-        {"code", code}, {"message", failure.message}, {"execution_may_continue", failure.job->ExecutionMayContinue()}
-    };
-    return InvocationError(*failure.job, status, std::move(error));
+    WARNLOG(
+        "HTTP 计算拒绝或中止：plugin_id=%s http_status=%d code=%d 耗时=%lldms 原因=%s", pluginId.c_str(), status,
+        static_cast<int>(code), static_cast<long long>(elapsedMs), failure.message.c_str()
+    );
+    return MakeHttpErrorResponse(status, code, failure.message);
 }
 }  // namespace
 
@@ -216,12 +198,13 @@ GatewayHttpResponse HttpGateway::Handle(GatewayHttpRequest request)
                 // 探针由 HttpServer 消费正式 ready 状态，不经过 Gateway。
                 break;
         }
-        return Error(404, "not_found", "接口路径不存在");
+        return Error(404, HttpErrorCode::kNotFound, "接口路径不存在");
     } catch (const std::exception& error) {
         ERRLOG("HTTP v4 适配异常：%s", error.what());
-        return Error(500, "internal_error", "HTTP 请求处理失败");
+        return Error(500, HttpErrorCode::kInternal, "HTTP 请求处理失败");
     } catch (...) {
-        return Error(500, "internal_error", "HTTP 请求处理发生未知异常");
+        ERRLOG("HTTP v4 适配发生未知异常");
+        return Error(500, HttpErrorCode::kInternal, "HTTP 请求处理发生未知异常");
     }
 }
 GatewayHttpResponse HttpGateway::GetMetrics()
@@ -272,8 +255,10 @@ GatewayHttpResponse HttpGateway::GetMetrics()
 GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
 {
     if (!request.inputEncoding) {
-        return Error(400, "invalid_argument", "提交缺少输入编码");
+        return Error(400, HttpErrorCode::kInvalidArgument, "提交缺少输入编码");
     }
+    const auto startedAt = std::chrono::steady_clock::now();
+    INFOLOG("HTTP 计算开始：plugin_id=%s input_bytes=%zu", request.route.pluginId.c_str(), request.body.size());
     RootInvocationRequest invocation;
     invocation.pluginId = request.route.pluginId;
     invocation.inputEncoding = *request.inputEncoding;
@@ -282,10 +267,19 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
     invocation.stopRequested = std::move(request.stopRequested);
     invocation.inputTransferred = std::move(request.inputTransferred);
     auto result = m_jobService.InvokeRoot(std::move(invocation));
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startedAt).count();
     if (const auto* failure = std::get_if<RootInvocationFailure>(&result)) {
-        return RootInvocationError(*failure);
+        return RootInvocationError(*failure, request.route.pluginId, elapsedMs);
     }
     auto success = std::get<RootInvocationSuccess>(std::move(result));
+    INFOLOG(
+        "HTTP 计算结果已接管：job_id=%s request_id=%s plugin_id=%s version=%s operation=%s result_bytes=%zu "
+        "elapsed_ms=%lld",
+        success.job.jobId.c_str(), success.job.requestId.c_str(), success.job.selection.release.pluginId.c_str(),
+        success.job.selection.release.version.c_str(), success.job.selection.operation.c_str(),
+        success.result.ByteSize(), static_cast<long long>(elapsedMs)
+    );
     GatewayHttpResponse response;
     // 成功结果已由 JobRegistry 核对冻结输出编码，HTTP 直接投影同一合同。
     response.contentType = ContentType(success.job.expectedOutputEncoding);
@@ -302,7 +296,7 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
         auto listed = m_nodeService.ListPluginPublications(kMaxProfiles, pluginId);
         const auto* publications = std::get_if<std::vector<AvailablePluginPublication>>(&listed);
         if (!publications) {
-            return Error(503, "unavailable", "插件目录超过单次响应的容量档位上限");
+            return Error(503, HttpErrorCode::kUnavailable, "插件目录超过单次响应的容量档位上限");
         }
         std::map<std::string, Json> plugins;
         for (const auto& descriptor : *publications) {
@@ -345,8 +339,8 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
         }
         if (!pluginId.empty()) {
             const auto found = plugins.find(pluginId);
-            response =
-                found == plugins.end() ? Error(404, "not_found", "没有该插件的在线发布") : Reply(200, found->second);
+            response = found == plugins.end() ? Error(404, HttpErrorCode::kNotFound, "没有该插件的在线发布")
+                                              : Reply(200, found->second);
         } else {
             Json rows = Json::array();
             for (auto& [id, descriptor] : plugins) {
@@ -357,7 +351,7 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
         }
     }
     if (response.body.size() > kMaxBodyBytes) {
-        return Error(503, "unavailable", "插件目录超过单次响应字节额度");
+        return Error(503, HttpErrorCode::kUnavailable, "插件目录超过单次响应字节额度");
     }
     return response;
 }

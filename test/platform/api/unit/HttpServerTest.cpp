@@ -33,6 +33,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "api/HttpError.h"
 #include "api/HttpServer.h"
 #include "api/HttpTypes.h"
 #include "infra/storage/FileStore.h"
@@ -1117,6 +1118,20 @@ TEST_F(HttpServerTest, ChunkedBodyBudgetChargesActualLengthInsteadOfRequestMaxim
     EXPECT_EQ(calls.load(), 3);
 }
 
+TEST(HttpErrorTest, FailureBodyHasOnlyIntegerCodeAndValidJsonMessage)
+{
+    const auto response =
+        dcp::MakeHttpErrorResponse(500, dcp::HttpErrorCode::kExecutionFailed, std::string(1023, 'a') + "错误详情");
+    EXPECT_EQ(response.status, 500);
+    const auto error = nlohmann::json::parse(response.body);
+    EXPECT_EQ(error.size(), 2U);
+    EXPECT_EQ(error.at("code"), 301);
+    EXPECT_TRUE(error.at("code").is_number_integer());
+    EXPECT_TRUE(error.at("message").is_string());
+    EXPECT_EQ(error.at("message"), std::string(1023, 'a') + "错误详情");
+    EXPECT_TRUE(response.headers.empty());
+}
+
 TEST_F(HttpServerTest, HandlerFailureReleasesBodyBudgetAndAdmission)
 {
     auto options = Options();
@@ -1138,7 +1153,7 @@ TEST_F(HttpServerTest, HandlerFailureReleasesBodyBudgetAndAdmission)
         FAIL() << "failed.response 应包含完整 HTTP 响应";
     }
     EXPECT_EQ(failed.response->statusCode, 500);
-    EXPECT_FALSE(nlohmann::json::parse(failed.response->body).at("error").contains("stage"));
+    EXPECT_FALSE(nlohmann::json::parse(failed.response->body).contains("stage"));
     const auto next =
         client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), std::string(64, 'b'), "application/json");
     if (!next.response.has_value()) {
@@ -1894,10 +1909,11 @@ TEST_F(HttpServerTest, HeadCannotInvokeAndFileResultIsRejectedWithoutReading)
     EXPECT_EQ(rejected.response->HeaderValue("Content-Type"), "application/json");
     EXPECT_TRUE(rejected.response->HeaderValue("DCP-Job-Id").empty());
     EXPECT_TRUE(rejected.response->HeaderValue("DCP-Request-Id").empty());
-    EXPECT_NE(rejected.response->body.find("internal_error"), std::string::npos);
-    EXPECT_FALSE(nlohmann::json::parse(rejected.response->body).at("error").contains("stage"));
-    EXPECT_NE(rejected.response->body.find("diagnostic-job"), std::string::npos);
-    EXPECT_NE(rejected.response->body.find("diagnostic-request"), std::string::npos);
+    EXPECT_EQ(nlohmann::json::parse(rejected.response->body).at("code"), 501);
+    EXPECT_EQ(nlohmann::json::parse(rejected.response->body).size(), 2U);
+    EXPECT_FALSE(nlohmann::json::parse(rejected.response->body).contains("stage"));
+    EXPECT_EQ(rejected.response->body.find("diagnostic-job"), std::string::npos);
+    EXPECT_EQ(rejected.response->body.find("diagnostic-request"), std::string::npos);
     EXPECT_EQ(calls.load(), 1);
     server.Stop();
     server.Join();
@@ -1923,7 +1939,7 @@ TEST_F(HttpServerTest, HandlerFailureReturnsOwnedResultMemoryAndAdmission)
     const auto failed = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
     ASSERT_TRUE(failed.response) << failed.transportError;
     EXPECT_EQ(failed.response->statusCode, 500);
-    EXPECT_FALSE(nlohmann::json::parse(failed.response->body).at("error").contains("stage"));
+    EXPECT_FALSE(nlohmann::json::parse(failed.response->body).contains("stage"));
     const auto next = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
     ASSERT_TRUE(next.response) << next.transportError;
     EXPECT_EQ(next.response->statusCode, 200);

@@ -6,7 +6,7 @@ add_library(dcp_model_adapter STATIC
 )
 target_include_directories(dcp_model_adapter PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_model_adapter PUBLIC dcp_plugin_api
-    PRIVATE dcp::warnings nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+    PRIVATE dcp::warnings dcp::log nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 
 add_executable(dcp_model ModelMain.cpp)
 target_include_directories(dcp_model PRIVATE ${PROJECT_SOURCE_DIR}/src)

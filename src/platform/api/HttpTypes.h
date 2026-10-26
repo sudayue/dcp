@@ -28,7 +28,7 @@ struct GatewayHttpRequest
     std::function<void()> inputTransferred;
 };
 
-/** @brief 只在已接纳调用的错误正文使用的内部关联信息，不生成业务响应头。 */
+/** @brief 只用于发送失败日志的内部关联信息，不写入响应正文或响应头。 */
 struct HttpInvocationContext
 {
     std::string jobId;
