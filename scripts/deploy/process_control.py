@@ -126,7 +126,7 @@ def status(prefix, kind, name, database=None, read=None):
     snapshot = read.get("snapshot")
     if snapshot is None:
         snapshot = runtime_snapshot(prefix, runtime_path(prefix, database, read))
-    rows, projection = snapshot["plugins"], snapshot["state"]
+    projection = snapshot["state"]
     output = []
     requests = []
     if kind in {"all", "platform"} and (prefix / "bin/dcp_platform").is_file():
@@ -148,20 +148,26 @@ def status(prefix, kind, name, database=None, read=None):
                     "config": str(selected_target.config_path),
                     "endpoint": description["endpoint"], "platform_endpoint": description["platform_endpoint"],
                     "projection": projection}
-            # 运维投影按实例端点和名称展示；本地进程状态和非权威目录信息分别展示。
-            releases = [row for row in rows if
-                row.get("scope", "local") == "local" and
-                row["worker_endpoint"] == description["platform_endpoint"] and
-                row["plugin_endpoint"] == description["endpoint"] and
-                row["instance_name"] == description["instance_name"]] if key == "plugin" else []
-            if value and snapshot["version"] == 14:
-                releases = [row for row in releases if row.get("process_id") == value["pid"] and
-                            row.get("process_start_ticks") == int(value["start_ticks"])]
-            item["releases"] = releases
+            item["releases"] = process_releases(item, snapshot)
             output.append(item)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             output.append({"instance_name": current or key, "status": "configuration_error", "error": str(error)})
     return output
+
+
+def process_releases(process, snapshot):
+    """只关联同端点、同名称与同进程代次的本机登记；显式投影仍由查询用户读取。"""
+    if not process.get("platform_endpoint"):
+        return []
+    releases = [row for row in snapshot["plugins"] if
+                row.get("scope", "local") == "local" and
+                row["worker_endpoint"] == process.get("platform_endpoint") and
+                row["plugin_endpoint"] == process.get("endpoint") and
+                row["instance_name"] == process["instance_name"]]
+    if process.get("pid") and snapshot["version"] == 14:
+        releases = [row for row in releases if row.get("process_id") == process["pid"] and
+                    row.get("process_start_ticks") == int(process["start_ticks"])]
+    return releases
 
 
 def platform_description(prefix, read=None):
@@ -442,6 +448,8 @@ def _write_enabled(prefix, name, enabled):
 async def handle_operation(supervisor, operation, arguments):
     """在看门狗变更串行边界内编排；文件锁只覆盖静态事务，不覆盖进程等待。"""
     prefix = supervisor.prefix
+    if operation == "status_query":
+        return await to_thread(read_status_query, prefix, arguments, supervisor.status())
     if operation == "plugin_scan":
         return await supervisor.scan_models(discover_models)
     if operation == "role_show":
@@ -546,6 +554,53 @@ def offline_operation(prefix, operation, arguments):
     return {"completed": True}
 
 
+def status_result(prefix, arguments, current, display=None):
+    """组装同一份状态结果；服务端读取受保护文件，客户端保留原 JSON 合同。"""
+    read = {}
+    snapshot = runtime_snapshot(prefix, runtime_path(prefix, arguments.runtime_db, read))
+    read["snapshot"] = snapshot
+    processes = status(prefix, arguments.kind, arguments.name, arguments.runtime_db, read)
+    if display is not None:
+        display["online"] = current is not None
+    if current is None:
+        return {"watchdog": watchdog_status(prefix), "processes": processes, "plugins": plugin_list(prefix, read=read),
+                "runtime": snapshot}
+    if arguments.kind not in {"all", "plugins"}:
+        current = dict(current)
+        current["children"] = [item for item in current["children"] if item["kind"] == arguments.kind
+                               and (not arguments.name or item["instance_name"] == arguments.name)]
+    return {"watchdog": current, "processes": processes, "plugins": plugin_list(prefix, current, read),
+            "runtime": snapshot}
+
+
+def read_status_query(prefix, arguments, current):
+    """IPC 只接受查询选择项；安装根和默认投影路径由看门狗确定。"""
+    if set(arguments) - {"kind", "name", "include_display"}:
+        raise ValueError("状态查询参数非法")
+    kind = arguments.get("kind", "all")
+    name = arguments.get("name")
+    include_display = arguments.get("include_display", False)
+    if (not isinstance(kind, str) or kind not in {"all", "platform", "plugins", "plugin"}
+            or type(include_display) is not bool):
+        raise ValueError("状态查询选择非法")
+    if name is not None:
+        if not isinstance(name, str):
+            raise ValueError("实例名必须是字符串")
+        instance_name(name)
+    if (kind == "plugin") != (name is not None):
+        raise ValueError("单插件状态查询必须指定实例名")
+    selected = argparse.Namespace(prefix=prefix, action="status", kind=kind, name=name, runtime_db=None)
+    display = {}
+    result = status_result(prefix, selected, current, display)
+    if include_display:
+        try:
+            display["platform"] = platform_description(prefix)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            display["platform_error"] = str(error)
+        display["details"] = instance_details(prefix, display_instances(selected, result))
+    return {"result": result, "display": display}
+
+
 def run_cli(arguments, display=None):
     if arguments.action == "uninstall":
         return uninstall_bundle(arguments.prefix, purge=arguments.purge)
@@ -557,21 +612,21 @@ def run_cli(arguments, display=None):
         return result
     if arguments.action == "status":
         current = online_status(prefix)
-        read = {}
-        snapshot = runtime_snapshot(prefix, runtime_path(prefix, arguments.runtime_db, read))
-        read["snapshot"] = snapshot
-        processes = status(prefix, arguments.kind, arguments.name, arguments.runtime_db, read)
-        if display is not None:
-            display["online"] = current is not None
-        if current is None:
-            return {"watchdog": watchdog_status(prefix), "processes": processes, "plugins": plugin_list(prefix, read=read),
-                    "runtime": snapshot}
-        if arguments.kind not in {"all", "plugins"}:
-            current = dict(current)
-            current["children"] = [item for item in current["children"] if item["kind"] == arguments.kind
-                                   and (not arguments.name or item["instance_name"] == arguments.name)]
-        return {"watchdog": current, "processes": processes, "plugins": plugin_list(prefix, current, read),
-                "runtime": snapshot}
+        if current is not None and os.geteuid() not in {0, prefix.stat().st_uid}:
+            response = request(prefix, "status_query", timeout=130, kind=arguments.kind, name=arguments.name,
+                               include_display=getattr(arguments, "format", None) != "json")
+            result = response["result"]
+            if arguments.runtime_db is not None:
+                # 自定义路径只在调用用户权限下读取，不能借 root 看门狗访问任意文件。
+                snapshot = runtime_snapshot(prefix, arguments.runtime_db)
+                result["runtime"] = snapshot
+                for process in result["processes"]:
+                    process["projection"] = snapshot["state"]
+                    process["releases"] = process_releases(process, snapshot)
+            if display is not None:
+                display.update(response.get("display", {}))
+            return result
+        return status_result(prefix, arguments, current, display)
     values = {key: value for key, value in vars(arguments).items()
               if key not in {"prefix", "action", "operation", "format", "verbose", "foreground"} and value is not None}
     if "source" in values:
@@ -1071,8 +1126,9 @@ def render_result(arguments, result, display, instances):
 
 
 def command_error(arguments, error):
-    if isinstance(error, OSError) and error.errno in {errno.EACCES, errno.EPERM}:
-        location = error.filename or "项目文件或管理通道"
+    if ((isinstance(error, OSError) and error.errno in {errno.EACCES, errno.EPERM})
+            or getattr(error, "code", None) == "permission_denied"):
+        location = getattr(error, "filename", None) or "项目文件或管理通道"
         lines = ["错误：权限不足，无法访问 " + cell_text(location) + "。"]
         try:
             root_managed = arguments.prefix.stat().st_uid == 0
@@ -1164,13 +1220,13 @@ def main():
         with redirect_stdout(sys.stderr):
             result = run_cli(args, display)
             if args.format != "json":
-                if args.action == "status":
+                if args.action == "status" and not {"platform", "platform_error"}.intersection(display):
                     try:
                         display["platform"] = platform_description(args.prefix)
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         display["platform_error"] = str(error)
                 rows = display_instances(args, result)
-                details = instance_details(args.prefix, rows)
+                details = display["details"] if "details" in display else instance_details(args.prefix, rows)
                 output = render_result(args, result, display, (rows, details))
         if args.format == "json":
             output = json.dumps(result, ensure_ascii=False, indent=2)

@@ -255,7 +255,7 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         status = await self.call("status")
         self.assertEqual(status["phase"], "running")
         self.assertEqual(len(status["children"]), 3)
-        self.assertEqual(stat.S_IMODE((self.prefix / "run/watchdog.sock").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.prefix / "run/watchdog.sock").stat().st_mode), 0o666)
         self.notify.assert_any_call("READY=1\nSTATUS=DCP 项目已就绪")
 
     async def test_startup_requires_exact_owner_plugin_and_local_scope(self):
@@ -660,6 +660,82 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         await writer.wait_closed()
         with self.assertRaises(watchdog.WatchdogError):
             await self.call("start", kind="plugin", name="../outside")
+
+    async def test_other_users_can_query_but_cannot_dispatch_management_commands(self):
+        await self.start()
+        outside_uid = os.getuid() + 1
+        handler = mock.AsyncMock(return_value={"readonly": True})
+        self.supervisor._operation_handler = handler
+        with mock.patch.object(watchdog.struct, "unpack", return_value=(123, outside_uid, outside_uid)):
+            self.assertEqual((await self.call("status"))["phase"], "running")
+            for operation in ("status_query", "role_show", "plugin_list"):
+                self.assertEqual(await self.call(operation), {"readonly": True})
+            for operation in ("start", "stop", "restart", "shutdown", "role_set", "plugin_enable",
+                              "plugin_disable", "plugin_install", "plugin_uninstall", "plugin_import",
+                              "plugin_verify", "plugin_scan", "unknown"):
+                with self.subTest(operation=operation), self.assertRaises(watchdog.WatchdogError) as error:
+                    await self.call(operation)
+                self.assertEqual(error.exception.code, "permission_denied")
+        self.assertEqual(handler.await_count, 3)
+        self.assertFalse(self.supervisor._closing.is_set())
+        self.assertEqual(self.supervisor.status()["phase"], "running")
+        self.assertEqual((self.prefix / "run/watchdog.sock").stat().st_mode & 0o777, 0o666)
+        self.assertEqual((self.prefix / "run").stat().st_mode & 0o777, 0o711)
+        self.assertEqual((self.prefix / "run/watchdog.pid").stat().st_mode & 0o777, 0o600)
+
+    async def test_readonly_query_response_has_an_independent_bounded_capacity(self):
+        await self.start()
+        handler = mock.AsyncMock(return_value={"payload": "x" * (64 * 1024)})
+        self.supervisor._operation_handler = handler
+        self.assertEqual(await self.call("status_query"), handler.return_value)
+        handler.return_value = {"payload": "x" * (4 * 1024 * 1024)}
+        with self.assertRaises(watchdog.WatchdogError) as error:
+            await self.call("status_query")
+        self.assertEqual(error.exception.code, "response_too_large")
+        self.assertEqual((await self.call("status"))["phase"], "running")
+
+    @unittest.skipUnless(os.geteuid() == 0, "跨 UID 的真实权限验证需要 root")
+    async def test_root_watchdog_serves_unprivileged_cli_without_exposing_private_files(self):
+        self.prefix.chmod(0o755)
+        save_state(self.prefix, {"bundle_id": None, "bundle_components": {}, "service_manager": "manual",
+                                "enabled_instances": ["acoustic"], "removed_components": []})
+        self.supervisor._operation_handler = process_control.handle_operation
+        await self.start()
+        tools = self.prefix / "tools"
+        tools.mkdir()
+        for source in (kRoot / "scripts/deploy").glob("*.py"):
+            (tools / source.name).write_bytes(source.read_bytes())
+        program = str(tools / "process_control.py")
+
+        async def command(*arguments):
+            return await asyncio.to_thread(subprocess.run,
+                [sys.executable, "-B", program, "--prefix", str(self.prefix), *arguments],
+                user=65534, group=65534, extra_groups=(), cwd="/",
+                capture_output=True, text=True, timeout=10)
+
+        private = self.prefix / ".dcp-installation.json"
+        self.assertEqual(private.stat().st_mode & 0o777, 0o600)
+        denied = await asyncio.to_thread(subprocess.run, ["cat", str(private)], user=65534, group=65534,
+                                        extra_groups=(), capture_output=True, text=True)
+        self.assertNotEqual(denied.returncode, 0)
+        result = await command("status", "--format=json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot = json.loads(result.stdout)
+        self.assertEqual(snapshot["watchdog"]["phase"], "running")
+        self.assertEqual(snapshot["watchdog"]["enabled_instances"], ["acoustic"])
+        human = await command("status")
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertIn("监督器：在线", human.stdout)
+        self.assertIn("acoustic", human.stdout)
+        watchdog_status = await command("watchdog", "status", "--format=json")
+        self.assertEqual(watchdog_status.returncode, 0, watchdog_status.stderr)
+        self.assertEqual(json.loads(watchdog_status.stdout)["phase"], "running")
+        blocked = await command("stop", "--format=json")
+        self.assertEqual(blocked.returncode, 1)
+        self.assertEqual(blocked.stdout, "")
+        self.assertIn("权限不足", blocked.stderr)
+        self.assertIn("sudo", blocked.stderr)
+        self.assertEqual(self.supervisor.status()["phase"], "running")
 
     async def test_non_socket_file_is_preserved_and_no_child_starts(self):
         (self.prefix / "run").mkdir()

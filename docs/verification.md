@@ -55,6 +55,27 @@ python3 scripts/ci/check-target-dependencies.py --build-dir build/release
 
 # DCP 验证约定
 
+## 2026-10-26：普通用户在线只读运维查询
+
+看门狗在线时开放 status、watchdog status、plugin list、role show；服务端按 SO_PEERCRED
+保留管理命令的所属用户/root 授权。完整状态和展示信息由看门狗读取，安装状态、PID 文件仍为私有文件；
+显式 runtime-db 路径由查询用户读取，IPC 不接收文件路径。离线仍按文件权限查询。
+请求保留 64 KiB 上限，查询响应独立限制为 4 MiB，超限明确失败。
+
+证据目录：build/verification/dcpctl-readonly/。本轮只修改部署工具、相应合同测试和现行文档。
+
+| 实际命令及范围 | 结果与边界 |
+| --- | --- |
+| `python3 -B scripts/run_tests.py release --suite scripts --regex "^dcp_scripts_(watchdog\|deployment_control\|dcpctl_status\|dcpctl_output\|package_install\|python_compat)_test$" -- --parallel 2 --output-on-failure` | 首轮 5/6；看门狗唯一失败是原测试仍断言 socket 为 0600，已随新合同改为 0666；其余五项通过。见 tests.log |
+| 同入口选择 `^dcp_scripts_(watchdog\|python_compat)_test$` | 2/2，22.03 秒；看门狗共 63 项方法，普通用户执行时跨 UID 专项跳过，另在 root 下验证。覆盖管理拒绝、查询响应超过 64 KiB 及 4 MiB 超限失败。见 tests-final.log |
+| 同入口选择 `^dcp_scripts_(dcpctl_status\|dcpctl_output\|deployment_control\|python_compat)_test$` | 最终状态关联及参数类型调整后 4/4，0.41 秒；保留同名旧代隔离、显式投影及合法 platform 插件名行为。见 status-final.log |
+| root 下运行 `python3 -B test/scripts/test_watchdog.py WatchdogTest.test_root_watchdog_serves_unprivileged_cli_without_exposing_private_files WatchdogTest.test_other_users_can_query_but_cannot_dispatch_management_commands WatchdogTest.test_readonly_query_response_has_an_independent_bounded_capacity` | 3/3；临时部署中 UID/GID 65534 的状态表格、JSON 和 watchdog status 成功；不能读取 0600 安装状态文件，stop 退出 1、stdout 空且给出 sudo 命令；其余管理操作及未知命令经 IPC 拒绝。见 root-permissions.log |
+| 修改的 Python 文件语法检查、部署源码 Python 3.7 AST 解析及 `git diff --check` | 通过；运行环境 Python 3.14，兼容目标仍为 3.7.9+ |
+
+真实跨 UID 测试只使用临时布局和仿真子进程；systemd 实包验收脚本已同步新合同，本轮未运行该验收。
+未重新构建 C++、制作安装包、升级或重启 /opt/dcp，未提交。用户现有声学、组件安装等无关改动保留。
+
+
 ## 2026-10-26：通过并发与业务容量限制替代内存预算
 
 本轮移除进程和单任务内存估算、预留、计费及等待；Model 工作区、声学固定工作额度、

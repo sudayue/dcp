@@ -94,6 +94,47 @@ class StatusContractTest(unittest.TestCase):
             self.assertTrue(result["runtime"]["fresh"])
             processes.assert_called_once_with(self.prefix, "all", None, path, {"snapshot": result["runtime"]})
 
+    def test_public_query_rejects_paths_and_invalid_selection_before_reading_files(self):
+        invalid = ({"runtime_db": "/root/private.db"}, {"prefix": "/root"}, {"kind": "unknown"},
+                   {"kind": "plugin"}, {"kind": "all", "name": "node"}, {"include_display": "yes"},
+                   {"kind": []}, {"kind": "plugin", "name": 123})
+        with mock.patch.object(control, "status_result") as status:
+            for arguments in invalid:
+                with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                    control.read_status_query(self.prefix, arguments, {"children": []})
+        status.assert_not_called()
+
+    def test_plugin_named_platform_keeps_its_own_projection_registration(self):
+        snapshot = runtime_snapshot(self.prefix, self.create_v14_projection())
+        for plugin in snapshot["plugins"]:
+            plugin["instance_name"] = "platform"
+        process = {"instance_name": "platform", "endpoint": "plugin", "platform_endpoint": "node",
+                   "pid": 123, "start_ticks": "456"}
+        self.assertEqual(len(control.process_releases(process, snapshot)), 1)
+        process["platform_endpoint"] = ""
+        self.assertEqual(control.process_releases(process, snapshot), [])
+
+    def test_other_user_status_uses_daemon_and_reads_explicit_projection_as_caller(self):
+        path = self.create_v14_projection()
+        arguments = SimpleNamespace(prefix=self.prefix, action="status", kind="plugin", name="shared-name",
+                                    runtime_db=path, format="json")
+        response = {"result": {"watchdog": {"children": []}, "plugins": {},
+                              "processes": [{"instance_name": "shared-name", "endpoint": "plugin",
+                                             "platform_endpoint": "node", "pid": 123, "start_ticks": "456"}]},
+                    "display": {"online": True}}
+        display = {}
+        with mock.patch.object(control.os, "geteuid", return_value=self.prefix.stat().st_uid + 1), \
+             mock.patch.object(control, "online_status", return_value={"children": []}), \
+             mock.patch.object(control, "request", return_value=response) as request, \
+             mock.patch.object(control, "status_result") as local:
+            result = control.run_cli(arguments, display)
+        local.assert_not_called()
+        request.assert_called_once_with(self.prefix, "status_query", timeout=130, kind="plugin", name="shared-name",
+                                        include_display=False)
+        self.assertEqual(result["runtime"]["path"], str(path))
+        self.assertEqual(len(result["processes"][0]["releases"]), 1)
+        self.assertEqual(display, {"online": True})
+
     def test_live_process_does_not_claim_same_name_old_generation_registration(self):
         snapshot = runtime_snapshot(self.prefix, self.create_v14_projection())
         target = SimpleNamespace(program=Path("program"), config_path=Path("config"), record_path=Path("pid"),

@@ -143,11 +143,11 @@ Model 监听与发布地址为 `127.0.0.1:<实例 YAML 中的固定端口>`；�
 JSON 始终保留完整结果，`--verbose` 不改变其结构。`watchdog run` 保持前台日志，不接受展示选项。
 
 ~~~bash
-sudo dcpctl status
-sudo dcpctl status plugin model_node01 --verbose
-sudo dcpctl plugin list
-sudo dcpctl role show
-sudo dcpctl status --format json
+dcpctl status
+dcpctl status plugin model_node01 --verbose
+dcpctl plugin list
+dcpctl role show
+dcpctl status --format json
 sudo dcpctl start --format json
 ~~~
 
@@ -192,7 +192,12 @@ model_node02     model     model.propogation.1  是    就绪    311575
 JSON 保留原字段和层级；插件列表没有对应运行快照时 phase 为 unknown，pid、starts_in_window、
 remaining_start_budget、budget_exhausted 为 null。真实快照中的 stopped、0、false 保持原值。
 表格按字段读取相同事实，不以 PID 或 phase 推断整行可信度；可信遗留 PID 不提供监督器启动额度。
-权限模型保持不变：root 安装需管理员操作，权限不足时提示准确的 sudo 命令，不绕过 IPC 执行离线维护。
+看门狗在线时，所有能穿越安装目录的本机用户都可执行 `status`、`watchdog status`、`plugin list` 和
+`role show`。完整状态与展示所需信息由看门狗读取，安装状态和 PID 文件仍保持原权限；
+`--runtime-db` 显式指定的文件始终由调用用户读取。离线查询遵循文件权限，受保护文件仍可能需要 sudo。
+管理命令仅允许 root 或看门狗所属用户；服务端根据 SO_PEERCRED 校验，不根据客户端自报身份授权。
+权限不足时提示准确的 sudo 命令，不绕过 IPC 执行离线维护。升级工具并重启看门狗后生效；
+不要只修改旧版本 socket 的文件权限。
 运行错误退出 1、参数错误退出 2；失败不输出成功 JSON。旧脚本依赖默认 JSON 的，升级前需补格式参数。
 
 各查询和操作的默认格式如下；状态值按真实结果替换，失败不会输出成功文案：

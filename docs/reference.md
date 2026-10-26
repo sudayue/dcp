@@ -631,7 +631,11 @@ starts_in_window、remaining_start_budget 和 budget_exhausted 为 null。有实
 启用/禁用只原子修改目标实例；提交成功后，启动或恢复失败仅还原该实例的原启用值，保留其他实例、
 端口和安装字段的当前值。首次写入失败不执行回滚写入，临时运行意图与持久启用继续分别维护。
 
-root 安装仍需管理员权限；权限不足给出对应 sudo 命令，不自动提权、不绕过受保护 IPC。
+看门狗在线时，本机普通用户可执行 `status`、`watchdog status`、`plugin list` 和 `role show`。
+完整状态和展示信息由看门狗读取，安装状态与 PID 文件保持原权限；`--runtime-db` 路径只按调用用户权限读取。
+离线查询仍遵循文件权限。启停、扫描、验证、导入、配置及卸载只允许 root 或看门狗所属用户；
+服务端以 SO_PEERCRED 核验身份，权限不足给出对应 sudo 命令，不自动提权、不绕过 IPC。
+新权限合同需要升级工具并重启看门狗，不能只给旧 socket 放宽文件权限。
 运行错误退出 1、参数错误退出 2。依赖默认 JSON 的脚本须显式加格式参数；各操作文本及用法见部署 README。
 
 control 保留实例启用偏好但不运行本机插件；切回 combined/execution 后按偏好恢复。

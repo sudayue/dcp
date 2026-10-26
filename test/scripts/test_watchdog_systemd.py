@@ -178,12 +178,16 @@ def inside(args):
             events.append({"cli": list(command), "output": value})
         human = execute([control, "status"]).stdout
         assert "插件 ID" in human and "dcp.acoustic" in human and "监督器：在线" in human, human
-        permission = subprocess.run([str(control), "status"], user=65534, group=65534,
+        readonly = subprocess.run([str(control), "status"], user=65534, group=65534, extra_groups=(),
+                                  cwd="/", capture_output=True, text=True, timeout=10)
+        assert readonly.returncode == 0 and "dcp.acoustic" in readonly.stdout, readonly
+        permission = subprocess.run([str(control), "stop"], user=65534, group=65534, extra_groups=(),
                                     cwd="/", capture_output=True, text=True, timeout=10)
         assert permission.returncode == 1 and not permission.stdout, permission
-        assert "权限不足" in permission.stderr and "sudo /opt/dcp/bin/dcpctl status" in permission.stderr, permission
+        assert "权限不足" in permission.stderr and "sudo /opt/dcp/bin/dcpctl stop" in permission.stderr, permission
         Path("/evidence/permission.txt").write_text(permission.stderr)
-        events.append({"human_status": human, "permission_error": permission.stderr})
+        events.append({"human_status": human, "readonly_status": readonly.stdout,
+                       "permission_error": permission.stderr})
         events.append({"default_calculation": acoustic_calculate(prefix, args.request)})
         report["unit_properties"] = state
         report["initial_service_processes"] = initial

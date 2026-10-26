@@ -24,6 +24,9 @@ from console_log import ConsoleLog
 from python_compat import to_thread, unlink_if_exists
 
 kRequestLimit = 64 * 1024
+# 完整查询包含投影和展示信息，独立于管理请求的 64 KiB 帧上限。
+kQueryResponseLimit = 4 * 1024 * 1024
+kReadOperations = frozenset({"status", "status_query", "role_show", "plugin_list"})
 kPhaseTimeout = 60.0
 kInitialTimeout = 120.0
 kShutdownTimeout = 60.0
@@ -46,13 +49,14 @@ def request(prefix, operation, timeout=130.0, **arguments):
     message = json.dumps({"operation": operation, "arguments": arguments}, ensure_ascii=False).encode() + b"\n"
     if len(message) > kRequestLimit:
         raise WatchdogError("看门狗请求超过 64 KiB", "invalid_argument")
+    response_limit = kQueryResponseLimit if operation in kReadOperations else kRequestLimit
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(timeout)
         client.connect(str(Path(prefix).resolve() / "run/watchdog.sock"))
         client.sendall(message)
         with client.makefile("rb") as stream:
-            reply = stream.readline(kRequestLimit + 1)
-    if not reply.endswith(b"\n") or len(reply) > kRequestLimit:
+            reply = stream.readline(response_limit + 1)
+    if not reply.endswith(b"\n") or len(reply) > response_limit:
         raise WatchdogError("看门狗响应截断或超过容量", "invalid_response")
     response = json.loads(reply)
     if not isinstance(response, dict):
@@ -262,6 +266,8 @@ class Watchdog:
         if run.is_symlink():
             raise WatchdogError("run 目录不能是符号链接", "invalid_configuration")
         run.mkdir(mode=0o700, exist_ok=True)
+        # 只开放已知 socket 路径的穿越权限；PID 文件和目录写权限仍归安装用户。
+        run.chmod(stat.S_IMODE(run.stat().st_mode) | 0o111)
         with singleton(self.prefix):
             self._check_old_records()
             scanning = None
@@ -346,7 +352,8 @@ class Watchdog:
                 raise WatchdogError("看门狗 socket 路径被非受管文件占用", "invalid_configuration")
             path.unlink()
         self._server = await asyncio.start_unix_server(self._handle_client, path=str(path), limit=kRequestLimit)
-        path.chmod(0o600)
+        # 所有本机用户可以连接；管理命令在读取请求后依据 SO_PEERCRED 授权。
+        path.chmod(0o666)
         info = path.stat()
         self._socket_identity = (info.st_dev, info.st_ino)
         daemon_pid = os.getpid()
@@ -396,20 +403,22 @@ class Watchdog:
 
     async def _handle_client(self, reader, writer):
         reply = None
+        response_limit = kRequestLimit
         try:
             channel = writer.get_extra_info("socket")
             _, uid, _ = struct.unpack("3i", channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if uid not in {os.getuid(), 0}:
-                raise WatchdogError("调用者没有看门狗管理权限", "permission_denied")
             raw = await asyncio.wait_for(reader.readline(), 5.0)
             if not raw.endswith(b"\n") or len(raw) > kRequestLimit:
                 raise WatchdogError("看门狗请求截断或超过容量", "invalid_argument")
             message = json.loads(raw)
             if not isinstance(message, dict) or not isinstance(message.get("operation"), str):
                 raise WatchdogError("看门狗请求格式非法", "invalid_argument")
+            response_limit = kQueryResponseLimit if message["operation"] in kReadOperations else kRequestLimit
             arguments = message.get("arguments", {})
             if not isinstance(arguments, dict):
                 raise WatchdogError("看门狗参数必须是对象", "invalid_argument")
+            if uid not in {os.getuid(), 0} and message["operation"] not in kReadOperations:
+                raise WatchdogError("调用者没有看门狗管理权限", "permission_denied")
             result = await self.handle_operation(message["operation"], arguments)
             reply = {"ok": True, "result": result}
         except (ValueError, OSError, asyncio.TimeoutError) as error:
@@ -422,7 +431,7 @@ class Watchdog:
         finally:
             if reply is not None:
                 encoded = json.dumps(reply, ensure_ascii=False).encode() + b"\n"
-                if len(encoded) > kRequestLimit:
+                if len(encoded) > response_limit:
                     encoded = json.dumps({"ok": False, "code": "response_too_large",
                                           "error": "看门狗响应超过容量"}, ensure_ascii=False).encode() + b"\n"
                 try:
@@ -439,6 +448,10 @@ class Watchdog:
     async def handle_operation(self, operation, arguments):
         if operation == "status":
             return self.status()
+        if operation == "status_query":
+            if self._operation_handler is None:
+                raise WatchdogError("看门狗不支持此运维操作", "invalid_argument")
+            return await self._operation_handler(self, operation, arguments)
         if operation == "shutdown":
             self.shutdown()
             return {"phase": "stopping"}
