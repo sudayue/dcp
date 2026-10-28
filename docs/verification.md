@@ -1,3 +1,69 @@
+# 部署默认只安装与软链接支持（2026-10-28）
+
+本轮目标：Model 允许包内有效链接，拒绝包外、断链和循环链接；安装默认不启动、不注册或开启自启，
+配置角色后分别显式启动与设置自启。同步支持配置、数据、日志、管理 JSON 和数据库的稳定链接，
+安装入口解析自身链接，命令入口在停止旧代前实际预留，脚本与动态库实体在发布包和安装树中统一为 0755。
+保持前一轮取消的摘要门槛和原包绑定，不改变算法、ABI、线上协议或固定单服务/root 的部署结构。
+
+新安装默认 manual；`dcpctl start` 显式启动，`dcpctl autostart enable/disable/status` 独立管理开机自启。
+自启操作不改变当前进程；升级保留已选管理方式与既有自启设置，但不自动恢复进程或重新开启自启。
+JSON 原子更新真实目标并保留原权限/属主，配置角色事务保留文件链接；数据库按真实路径操作。
+经过或包含链接的旧运行目录保持原位，不搬动链接目标；默认卸载及 purge 不跟随链接删除外部数据。
+
+```bash
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite scripts \
+  --regex '^dcp_scripts_(package_install|deployment_control|watchdog|dcpctl_status|dcpctl_output|python_compat|start_stop|build_delivery|plugin_db)_test$' \
+  -- --parallel 2 --output-on-failure
+unshare -Un --map-current-user --keep-caps -- bash build/verification/relaxed-install/run-package-consumer.sh
+python3 -B test/scripts/test_watchdog_systemd.py \
+  --package build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz \
+  --evidence-dir build/verification/deploy-install-policy/systemd-final
+git diff --check
+bash -n scripts/deploy/install.sh scripts/deploy/dcpctl
+```
+
+最终证据位于 `build/verification/deploy-install-policy/`：
+
+- 官方脚本消费者 **9/9**，49.67 秒，`scripts-final.log`。首轮 8/9，数据库 CMake 隔离夹具缺少正式链接规则需要的
+  brpc 库；补齐独立本地静态占位源并验证脚本执行权限后通过，没有改变生产依赖规则。
+- 最终完整包消费者 **1/1**，107.96 秒，`package-final.log`。从当前源码重新打包，验证包和安装树脚本/库权限、
+  摘要不更新的现场脚本适配、端口占用时只安装成功而显式启动失败收尾、离线修改角色后启动、实际 Model 库内部链接、
+  三种 HTTP 拓扑、组件装卸、升级后未启动、默认卸载/复装/purge。
+  新增真实外链场景覆盖安装入口、data/logs/conf、管理状态及 manifests，角色配置保留文件链接，真实进程就绪，
+  purge 后外部数据库、日志和状态文件仍存在。网络命名空间保留调用用户，未停止宿主现有服务。
+- 最终真实 systemd 验收通过，`systemd-final.log`、`systemd-final/report.json` 的 passed=true。
+  使用已有 Ubuntu 26.04 镜像和独占无网络容器，验证默认安装无进程/服务、显式启动、开启自启时 PID 不变、
+  systemd 接管后的真实启动/有限恢复/退出，以及 manual 切换、升级和卸载。未操作宿主系统服务。
+- 本轮 Python 文件 AST 检查通过，部署模块另按 Python 3.7 语法解析；Bash 语法和差异空白检查通过。
+  CMake 安装规则重新生成并由正式全量包消费，未改动或重编无关 C++ 业务实现；未扩展多套系统服务或指定服务用户。
+
+# 安装取消源包摘要门槛（2026-10-28）
+
+安装不再核对源文件和组件清单的 SHA-256，解包目录允许额外备份、说明文件；组件重装不绑定原完整包摘要、
+版本或构建模式。保留实际路径、资产归属、目标系统/架构和旧进程退出检查。已安装文件摘要来自实际正文，
+用于内容比较及默认卸载识别安装后的本地改动。旧安装状态的包摘要只转换为全量安装标记，写回时移除。
+
+```bash
+python3 -B scripts/run_tests.py release --suite scripts \
+  --regex '^dcp_scripts_(package_install|deployment_control|watchdog|dcpctl_status|dcpctl_output|python_compat|start_stop)_test$' \
+  -- --parallel 2 --output-on-failure
+unshare -Un --map-current-user --keep-caps -- bash build/verification/relaxed-install/run-package-consumer.sh
+git diff --check
+```
+
+证据位于 `build/verification/relaxed-install/`：
+
+- 脚本消费者 **7/7**，41.63 秒；`scripts.log`。安装合同含 **146** 项方法，覆盖现场脚本适配、额外文件、
+  源摘要缺失/过期、不同完整包组件重装、旧状态转换、实际安装正文的卸载基线与既有回滚/越界边界。
+- 最后一次安装工具局部整理后，package_install 再验通过，19.74 秒；`initial-package-consumer.log`。
+  同次真实包验收在绑定 8720 时被已有服务占用阻断，不计为通过。
+- 在独立网络命名空间保留当前 UID，正式入口选择 component_packages **1/1**，103.84 秒；
+  `package-consumer.log`、`package-LastTest.log`。从最终源码重新打包，在摘要不更新的情况下修改 install.sh、
+  dcpctl、component_manager.py 并增加备份文件，完整消费真实安装、计算、角色切换、组件维护、复装及卸载。
+  首次命名空间诊断映射 root 后触发宿主 systemd 权限检查，改用 `--map-current-user` 后通过，未修改宿主服务。
+- 本次六个 Python 文件 AST 语法检查通过，部署模块另按 Python 3.7 语法解析；差异空白检查通过。
+  纯部署工具变更，未重编无关 C++ 目标，未运行真实 systemd 服务验收。
+
 # 结果额度复用原配置（2026-10-26）
 
 按用户要求，删除补齐阶段新增的 max_result_mib YAML项及实例结果额度状态，恢复原有代码常量

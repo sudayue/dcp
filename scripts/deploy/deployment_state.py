@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """安装根的共享合同：安装意图、资产访问与 PID 身份分别保持独立结构和生命周期。"""
 
 from contextlib import contextmanager
@@ -21,15 +22,8 @@ CONFIG_TEMPLATE_NAMES = {"example.yaml", "plugin.yaml"}
 
 
 def _validate_installation_state(state):
-    identity = state.get("bundle_id")
-    if identity is not None and (not isinstance(identity, str) or re.fullmatch(r"[0-9a-f]{64}", identity) is None):
-        raise ValueError("安装状态的全量包摘要非法")
-    components = state.get("bundle_components")
-    if not isinstance(components, dict) or any(name not in COMPONENTS or not isinstance(value, str)
-        or re.fullmatch(r"[0-9a-f]{64}", value) is None for name, value in components.items()):
-        raise ValueError("安装状态的组件摘要非法")
-    if identity is not None and set(components) != COMPONENTS:
-        raise ValueError("已安装全量包必须保留三个组件的来源摘要")
+    if not isinstance(state.get("bundle_installed"), bool):
+        raise ValueError("安装状态的全量安装标记非法")
     service_manager = state.get("service_manager")
     if not isinstance(service_manager, str) or service_manager not in {"systemd", "manual"}:
         raise ValueError("安装状态的服务管理方式非法")
@@ -51,16 +45,18 @@ def _validate_installation_state(state):
 
 def load_state(prefix):
     path = Path(prefix) / STATE_FILE
-    if path.is_symlink():
-        raise ValueError("安装状态不能是符号链接")
     if not path.exists():
-        return {"bundle_id": None, "bundle_components": {}, "service_manager": "manual",
+        return {"bundle_installed": False, "service_manager": "manual",
                 "enabled_instances": [], "removed_components": []}
     if not path.is_file() or path.stat().st_size > 1024 * 1024:
         raise ValueError("安装状态不是有界普通文件")
     state = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(state, dict):
         raise ValueError("安装状态必须是对象")
+    # 旧摘要只用于识别曾完成全量安装；不再校验或保留原包绑定。
+    legacy_identity = state.pop("bundle_id", None)
+    state.pop("bundle_components", None)
+    state.setdefault("bundle_installed", legacy_identity is not None)
     _validate_installation_state(state)
     return state
 
@@ -68,8 +64,6 @@ def load_state(prefix):
 def save_state(prefix, state):
     _validate_installation_state(state)
     path = Path(prefix) / STATE_FILE
-    if path.is_symlink():
-        raise ValueError("安装状态不能是符号链接")
     write_json(path, state)
 
 
@@ -155,7 +149,7 @@ def lifecycle_lock(prefix):
         yield
 
 
-def safe_path(root, name):
+def safe_path(root, name, *, allow_external=False):
     if not isinstance(name, str) or not name:
         raise ValueError("清单路径必须是非空字符串")
     relative = PurePosixPath(name)
@@ -163,18 +157,24 @@ def safe_path(root, name):
         raise ValueError(f"清单路径非法：{name}")
     result = root / name
     # 检查父目录，避免写入或删除通过已有目录链接逃离前缀。
-    if not is_relative_to(result.parent.resolve(), root.resolve()):
+    if not allow_external and not is_relative_to(result.parent.resolve(), root.resolve()):
         raise ValueError(f"路径超出安装前缀：{name}")
     return result
 
 
+def installed_path(root, name):
+    """程序资产留在安装根；配置、管理文件和运行目录允许现场设置的稳定链接。"""
+    parts = PurePosixPath(name).parts if isinstance(name, str) else ()
+    mutable = bool(parts) and (parts[0] in {"conf", "data", "db", "logs", "log", "result", "run", "manifests"}
+        or name == STATE_FILE or (len(parts) >= 3 and parts[0] == "plugins"
+            and parts[2] in {"conf", "data", "logs", "models"}))
+    return safe_path(root, name, allow_external=mutable)
+
+
 def manifests(prefix):
-    folder = safe_path(prefix, "manifests/.directory-check").parent
+    folder = installed_path(prefix, "manifests/.directory-check").parent
     values = {}
     for path in sorted(folder.glob("*.json")):
-        safe_path(prefix, path.relative_to(prefix).as_posix())
-        if path.is_symlink():
-            raise ValueError("组件清单不能是符号链接")
         values[path.stem] = json.loads(path.read_text())
     return values
 
@@ -192,6 +192,9 @@ def alive_record(prefix, assets=None):
 
 
 def write_json(path, value):
+    # 原子替换真实目标，保留现场配置的文件链接及其所在目录链接。
+    path = path.resolve()
+    original = path.stat() if path.exists() else None
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -200,6 +203,10 @@ def write_json(path, value):
             temporary = Path(stream.name)
             json.dump(value, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
+        if original is not None:
+            temporary.chmod(original.st_mode & 0o777)
+            if os.geteuid() == 0:
+                os.chown(temporary, original.st_uid, original.st_gid)
         temporary.replace(path)
     finally:
         if temporary is not None:

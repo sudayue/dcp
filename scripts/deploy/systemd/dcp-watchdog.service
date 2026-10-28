@@ -9,7 +9,7 @@ StartLimitBurst=3
 Type=notify
 User=root
 NotifyAccess=main
-WorkingDirectory=@PREFIX@
+WorkingDirectory=@WORKING_DIRECTORY@
 Environment="DCP_PYTHON=@PYTHON@"
 ExecStart="@PREFIX@/bin/dcpctl" watchdog run
 StandardOutput=journal

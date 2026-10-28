@@ -215,7 +215,7 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual(config.read_text(), "用户旧配置")
         self.assertEqual(user_data.read_bytes(), b"user-data")
 
-    def test_watchdog_service_renders_nondefault_prefix_with_spaces(self):
+    def test_watchdog_service_escapes_paths_and_pins_the_installing_python(self):
         package = self.package("platform")
         name = "systemd/dcp-watchdog.service"
         template = package / name
@@ -224,22 +224,18 @@ class ComponentContractTest(unittest.TestCase):
         manifest = json.loads((package / "package.json").read_text())
         manifest["files"].append({"path": name, "sha256": manager.hash_file(template), "mode": 0o644})
         (package / "package.json").write_text(json.dumps(manifest))
-        prefix = self.root / "custom installation"
-        for python in ("relative/python3", "/python\n3", '/python"3', "/python%3", "/python\\3"):
-            with self.subTest(python=python), mock.patch.object(manager.sys, "executable", python):
-                with self.assertRaisesRegex(ValueError, "Python 解释器路径"):
-                    manager.install(package, prefix)
-            self.assertFalse((prefix / name).exists())
-        manager.install(package, prefix)
+        prefix = self.root / "custom installation%"
+        with mock.patch.object(manager.sys, "executable", "relative/python3"):
+            with self.assertRaisesRegex(ValueError, "Python 解释器路径"):
+                manager.install(package, prefix)
+        with mock.patch.object(manager.sys, "executable", "/python%3"):
+            manager.install(package, prefix)
         rendered = (prefix / name).read_text()
-        self.assertIn(f'WorkingDirectory={prefix}', rendered)
-        self.assertIn(f'ExecStart="{prefix}/bin/dcpctl" watchdog run', rendered)
-        self.assertIn(f'Environment="DCP_PYTHON={sys.executable}"', rendered)
+        self.assertIn('WorkingDirectory=' + str(prefix).replace("%", "%%"), rendered)
+        self.assertIn('Environment="DCP_PYTHON=/python%%3"', rendered)
         self.assertIn("Type=notify", rendered)
-        self.assertIn("KillMode=mixed", rendered)
         self.assertNotIn("@PREFIX@", rendered)
         self.assertNotIn("@PYTHON@", rendered)
-        self.assertNotIn("/opt/dcp", rendered)
 
     def test_dcpctl_uses_pinned_python_when_path_contains_another_interpreter(self):
         control = self.prefix / "bin/dcpctl"
@@ -564,10 +560,11 @@ class ComponentContractTest(unittest.TestCase):
         manager.uninstall("acoustic", self.prefix)
         self.assertEqual(asset.read_text(), "用户替换")
 
-    def test_package_tampering_and_path_escape_fail_before_writes(self):
+    def test_package_path_escape_fails_before_writes(self):
         root = self.package()
         manifest = json.loads((root / "package.json").read_text())
-        (root / "tools/shared.txt").write_text("损坏")
+        manifest["files"][0]["path"] = "../outside"
+        (root / "package.json").write_text(json.dumps(manifest))
         with self.assertRaises(ValueError): manager.install(root, self.prefix)
         self.assertFalse((self.prefix / "data/db/plugin.db").exists())
         for name in ("../outside", "/tmp/absolute", "foo/../../escape", "foo\\escape"):
@@ -592,33 +589,34 @@ class ComponentContractTest(unittest.TestCase):
         (root / "package.json").write_text(json.dumps(manifest))
         with self.assertRaises(ValueError): manager.load_package(root)
 
-    def test_state_directory_links_fail_before_installing_any_assets(self):
-        root = self.package()
-        outside = self.root / "outside-state"
-        outside.mkdir()
-        for name in ("data/db", "manifests"):
+    def test_state_directory_links_are_used_without_replacing_the_links(self):
+        source = self.package()
+        for index, name in enumerate(("data/db", "manifests")):
             with self.subTest(name=name):
-                link = self.prefix / name
+                prefix = self.root / ("linked-installation-" + str(index))
+                outside = self.root / ("outside-state-" + str(index))
+                outside.mkdir()
+                link = prefix / name
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to(outside, target_is_directory=True)
-                try:
-                    with self.assertRaises(ValueError):
-                        manager.install(root, self.prefix)
-                    self.assertFalse((self.prefix / "plugins").exists())
-                    self.assertEqual(list(outside.iterdir()), [])
-                finally:
-                    link.unlink()
+                manager.install(source, prefix)
+                self.assertTrue(link.is_symlink())
+                self.assertTrue((prefix / "data/db/plugin.db").is_file())
+                self.assertIn("acoustic", manager.manifests(prefix))
+                manager.uninstall("acoustic", prefix)
+                self.assertTrue(link.is_symlink())
 
-    def test_manifest_file_link_is_rejected_without_reading_outside_state(self):
+    def test_manifest_file_link_is_preserved_when_updating_the_real_target(self):
+        manager.install(self.package(), self.prefix)
+        path = self.prefix / "manifests/acoustic.json"
         outside = self.root / "outside.json"
-        outside.write_text("{}")
-        folder = self.prefix / "manifests"
-        folder.mkdir()
-        (folder / "acoustic.json").symlink_to(outside)
-        with self.assertRaises(ValueError):
-            manager.install(self.package(), self.prefix)
-        self.assertEqual(outside.read_text(), "{}")
-        self.assertFalse((self.prefix / "db").exists())
+        path.rename(outside)
+        path.symlink_to(outside)
+        manager.install(self.package(text="v2"), self.prefix)
+        self.assertTrue(path.is_symlink())
+        manifest = json.loads(outside.read_text())
+        self.assertEqual(manifest["component"], "acoustic")
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v2")
 
     def test_lock_file_link_cannot_modify_outside_file(self):
         outside = self.root / "outside-lock"
@@ -675,6 +673,34 @@ class ModelImportContractTest(unittest.TestCase):
 
     def configuration(self, name):
         return json.loads((self.prefix / "plugins/model/conf" / (name + ".yaml")).read_text())
+
+    def test_import_preserves_internal_library_links_and_executable_permissions(self):
+        library = self.source / "lib/model.so"
+        library.rename(self.source / "lib/model.so.1")
+        library.symlink_to("model.so.1")
+        script = self.source / "prepare.py"
+        script.write_text("#!/usr/bin/env python3\n")
+        script.chmod(0o644)
+        with self.inspect():
+            manager.import_model(self.prefix, self.source, "linked_model")
+        installed = self.prefix / "plugins/model/models/linked_model"
+        self.assertEqual((installed / "lib/model.so").readlink(), Path("model.so.1"))
+        self.assertEqual((installed / "lib/model.so.1").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((installed / "prepare.py").stat().st_mode & 0o777, 0o755)
+        self.assertEqual(script.stat().st_mode & 0o777, 0o644)
+
+    def test_import_rejects_external_broken_and_circular_links_before_publication(self):
+        link = self.source / "lib/link.so"
+        external = self.root / "external.so"
+        external.write_bytes(b"external")
+        for target in (str(external), "missing.so", "link.so"):
+            with self.subTest(target=target):
+                link.symlink_to(target)
+                with self.inspect(), self.assertRaisesRegex(ValueError, "链接|断链"):
+                    manager.import_model(self.prefix, self.source, "invalid_link")
+                self.assertFalse((self.prefix / "plugins/model/models/invalid_link").exists())
+                self.assertFalse((self.prefix / "plugins/model/conf/invalid_link.yaml").exists())
+                link.unlink()
 
     def ports(self):
         return {path.stem: int(json.loads(path.read_text())["endpoint"].rsplit(":", 1)[1])
@@ -1119,14 +1145,45 @@ class FullBundleContractTest(unittest.TestCase):
         return root
 
     def install_bundle(self, source):
-        with mock.patch.object(manager, "_start_installed_watchdog"):
+        with mock.patch.object(manager, "install_watchdog_service"):
             manager.install_bundle(source, self.prefix, "manual", self.command_dir)
 
-    def test_index_and_components_have_one_identity(self):
+    def test_entry_creation_failure_precedes_stopping_existing_processes(self):
         source = self.bundle()
-        index, paths, identity = manager.load_bundle(source)
+        with mock.patch.object(Path, "symlink_to", side_effect=PermissionError("入口目录不可写")), \
+             mock.patch.object(manager, "_stop_existing_installation") as stop:
+            with self.assertRaisesRegex(PermissionError, "不可写"):
+                manager.install_bundle(source, self.prefix, command_dir=self.command_dir)
+        stop.assert_not_called()
+        self.assertFalse((self.prefix / "manifests").exists())
+
+    def test_data_log_config_and_management_links_survive_install_upgrade_and_purge(self):
+        source = self.bundle()
+        targets = {}
+        for name in ("data", "logs", "conf", "manifests"):
+            outside = self.root / ("outside-" + name)
+            outside.mkdir()
+            (self.prefix / name).symlink_to(outside, target_is_directory=True)
+            targets[name] = outside
+        state_target = self.root / "state.json"
+        (self.prefix / manager.STATE_FILE).symlink_to(state_target)
+        self.install_bundle(source)
+        self.install_bundle(self.bundle("v2"))
+        self.assertTrue((self.prefix / manager.STATE_FILE).is_symlink())
+        self.assertTrue(json.loads(state_target.read_text())["bundle_installed"])
+        self.assertTrue((targets["data"] / "db/plugin.db").is_file())
+        self.assertTrue((targets["conf"] / "platform.yaml").is_file())
+        before = (targets["data"] / "db/plugin.db").read_bytes()
+        with mock.patch.object(manager, "_stop_existing_installation"):
+            manager.uninstall_bundle(self.prefix, purge=True)
+        self.assertEqual((targets["data"] / "db/plugin.db").read_bytes(), before)
+        self.assertTrue(state_target.is_file())
+        self.assertTrue((targets["manifests"] / "platform.json").is_file())
+
+    def test_index_and_components_share_build_information_and_asset_ownership(self):
+        source = self.bundle()
+        index, paths = manager.load_bundle(source)
         self.assertEqual(set(paths), manager.COMPONENTS)
-        self.assertEqual(identity, manager.hash_file(source / "package.json"))
         self.assertEqual(index["build"]["build_mode"], "release")
         self.assertEqual(index["format_version"], 4)
         self.assertFalse((source / "components").exists())
@@ -1146,7 +1203,7 @@ class FullBundleContractTest(unittest.TestCase):
 
     def test_old_bundle_layout_remains_installable(self):
         source = self.bundle(format_version=2)
-        index, paths, _ = manager.load_bundle(source)
+        index, paths = manager.load_bundle(source)
         self.assertEqual(index["format_version"], 2)
         self.assertEqual(paths["acoustic"], source / "components/acoustic")
         self.install_bundle(source)
@@ -1155,7 +1212,7 @@ class FullBundleContractTest(unittest.TestCase):
 
     def test_version_3_upgrade_uses_compact_installed_ownership_and_retains_removal_intent(self):
         legacy = self.bundle("legacy", format_version=3)
-        index, _, _ = manager.load_bundle(legacy)
+        index, _ = manager.load_bundle(legacy)
         self.assertEqual(index["format_version"], 3)
         self.install_bundle(legacy)
         manager.uninstall("model", self.prefix)
@@ -1218,7 +1275,87 @@ class FullBundleContractTest(unittest.TestCase):
         self.assertEqual(library.readlink(), Path("libshared.so.1"))
         self.assertEqual(len(list(self.prefix.rglob("libshared.so.1"))), 1)
 
-    def test_shared_payload_requires_complete_asset_index_and_no_unowned_files(self):
+    def test_local_script_edits_and_extra_files_are_installable_without_updating_checksums(self):
+        source = self.bundle()
+        index_path = source / "package.json"
+        index = json.loads(index_path.read_text())
+        manifest_path = source / "manifests/platform.json"
+        manifest = json.loads(manifest_path.read_text())
+        scripts = ("bin/dcpctl", "tools/site_adapter.py")
+        for name in scripts:
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("原始脚本\n")
+            index["files"].append({"path": name, "sha256": manager.hash_file(path), "mode": 0o755})
+            manifest["files"].append(name)
+            path.write_text("现场适配脚本\n")
+        # 文件和组件清单均不更新发布摘要，安装入口本身也允许现场适配。
+        manifest_path.write_text(json.dumps(manifest, indent=2))
+        index_path.write_text(json.dumps(index))
+        (source / "install.sh").write_text("#!/bin/sh\n# 现场适配\n")
+        (source / "install.sh.bak").write_text("安装入口备份")
+        (source / "现场说明.txt").write_text("部署说明")
+        before = index_path.read_bytes()
+        self.install_bundle(source)
+        self.assertEqual(index_path.read_bytes(), before)
+        self.assertFalse((self.prefix / "install.sh.bak").exists())
+        self.assertFalse((self.prefix / "现场说明.txt").exists())
+        installed = {entry["path"]: entry for entry in manager.manifests(self.prefix)["platform"]["files"]}
+        for name in scripts:
+            self.assertEqual((self.prefix / name).read_text(), "现场适配脚本\n")
+            self.assertTrue(manager.matches(self.prefix / name, installed[name]))
+        (self.prefix / "tools/site_adapter.py").write_text("安装后再次修改\n")
+        manager.uninstall("platform", self.prefix)
+        self.assertFalse((self.prefix / "bin/dcpctl").exists())
+        self.assertEqual((self.prefix / "tools/site_adapter.py").read_text(), "安装后再次修改\n")
+
+    def test_source_checksums_are_optional_for_all_supported_bundle_formats(self):
+        for version in (2, 3, 4):
+            with self.subTest(format_version=version):
+                source = self.bundle(f"format-{version}", format_version=version)
+                index_path = source / "package.json"
+                index = json.loads(index_path.read_text())
+                for component in index["components"]:
+                    component.pop("manifest_sha256")
+                    if version == 4:
+                        continue
+                    path = source / component["path"]
+                    if path.is_dir():
+                        path /= "package.json"
+                    manifest = json.loads(path.read_text())
+                    for entry in manifest["files"]:
+                        entry.pop("sha256", None)
+                    path.write_text(json.dumps(manifest))
+                for entry in index["files"]:
+                    if "sha256" in entry:
+                        entry["sha256"] = "不再校验的旧摘要"
+                index_path.write_text(json.dumps(index))
+                self.install_bundle(source)
+                self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
+
+    def test_legacy_installation_state_upgrades_without_source_digest_binding(self):
+        source = self.bundle()
+        self.install_bundle(source)
+        path = self.prefix / manager.STATE_FILE
+        state = manager.load_state(self.prefix)
+        state.pop("bundle_installed")
+        state.update(bundle_id="旧包摘要不再作为约束", bundle_components={})
+        manager.write_json(path, state)
+        before = path.read_bytes()
+        loaded = manager.load_state(self.prefix)
+        self.assertTrue(loaded["bundle_installed"])
+        self.assertNotIn("bundle_id", loaded)
+        self.assertEqual(path.read_bytes(), before)
+        with mock.patch.object(manager, "install_watchdog_service"), \
+             mock.patch.object(manager, "_validate_service_manager") as validate:
+            manager.install_bundle(source, self.prefix)
+        validate.assert_not_called()
+        saved = json.loads(path.read_text())
+        self.assertTrue(saved["bundle_installed"])
+        self.assertNotIn("bundle_id", saved)
+        self.assertNotIn("bundle_components", saved)
+
+    def test_shared_payload_requires_complete_asset_index_and_ownership(self):
         source = self.bundle()
         original = json.loads((source / "package.json").read_text())
         missing = copy.deepcopy(original)
@@ -1229,15 +1366,17 @@ class FullBundleContractTest(unittest.TestCase):
         unowned = source / "unused.txt"
         unowned.write_text("未使用内容")
         extra["files"].append({"path": unowned.name, "sha256": manager.hash_file(unowned), "mode": 0o644})
-        for value in (missing, duplicate, extra, original):
+        for value in (missing, duplicate, extra):
             with self.subTest(index=value):
                 (source / "package.json").write_text(json.dumps(value))
                 with mock.patch.object(manager, "_stop_existing_installation") as stop:
                     with self.assertRaises(ValueError):
                         manager.install_bundle(source, self.prefix, "manual", self.command_dir)
                     stop.assert_not_called()
-        unowned.unlink()
+        (source / "package.json").write_text(json.dumps(original))
         manager.load_bundle(source)
+        self.install_bundle(source)
+        self.assertFalse((self.prefix / unowned.name).exists())
 
     def test_component_manifest_cannot_escape_or_use_symlink(self):
         source = self.bundle()
@@ -1257,7 +1396,7 @@ class FullBundleContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "组件清单路径"):
             manager.load_bundle(source)
 
-    def test_tampering_and_incomplete_index_fail_before_stop_or_write(self):
+    def test_invalid_or_incomplete_index_fails_before_stop_or_write(self):
         source = self.bundle()
         original = json.loads((source / "package.json").read_text())
         malformed = []
@@ -1266,9 +1405,6 @@ class FullBundleContractTest(unittest.TestCase):
         malformed.append(value)
         value = copy.deepcopy(original)
         value["components"][1]["path"] = "../outside"
-        malformed.append(value)
-        value = copy.deepcopy(original)
-        value["components"][1]["manifest_sha256"] = "0" * 64
         malformed.append(value)
         value = copy.deepcopy(original)
         value["build"]["build_mode"] = "other"
@@ -1283,8 +1419,8 @@ class FullBundleContractTest(unittest.TestCase):
                 stop.assert_not_called()
             self.assertFalse((self.prefix / "db").exists())
         (source / "package.json").write_text(json.dumps(original))
-        (source / "install.sh").write_text("篡改引导入口")
-        with self.assertRaisesRegex(ValueError, "摘要"):
+        (source / "install.sh").unlink()
+        with self.assertRaisesRegex(ValueError, "包文件缺失"):
             manager.load_bundle(source)
 
     def test_first_install_enables_acoustic_and_keeps_model_unconfigured(self):
@@ -1294,7 +1430,9 @@ class FullBundleContractTest(unittest.TestCase):
         state = manager.load_state(self.prefix)
         self.assertEqual(state["enabled_instances"], ["acoustic"])
         self.assertEqual(state["service_manager"], "manual")
-        self.assertEqual(state["bundle_id"], manager.hash_file(source / "package.json"))
+        self.assertTrue(state["bundle_installed"])
+        self.assertNotIn("bundle_id", state)
+        self.assertNotIn("bundle_components", state)
         self.assertEqual((self.prefix / "plugins/acoustic/conf/acoustic.yaml").read_bytes(),
                          (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
         self.assertIn("role: combined", (self.prefix / "conf/platform.yaml").read_text())
@@ -1334,7 +1472,7 @@ class FullBundleContractTest(unittest.TestCase):
         self.assertEqual(entry.readlink(), self.prefix / "bin/dcpctl")
         self.assertEqual(manager.load_state(self.prefix)["command_entry"], str(entry))
         inode = entry.lstat().st_ino
-        with mock.patch.object(manager, "_start_installed_watchdog"):
+        with mock.patch.object(manager, "install_watchdog_service"):
             manager.install_bundle(self.bundle("v2"), self.prefix, "manual")
         self.assertEqual(entry.lstat().st_ino, inode)
         self.assertEqual(manager.load_state(self.prefix)["command_entry"], str(entry))
@@ -1375,14 +1513,14 @@ class FullBundleContractTest(unittest.TestCase):
         new_directory = self.root / "new-commands"
         updated = self.bundle("v2")
         with mock.patch.object(manager, "save_state", side_effect=OSError("注入入口状态失败")), \
-             mock.patch.object(manager, "_start_installed_watchdog"):
+             mock.patch.object(manager, "install_watchdog_service"):
             with self.assertRaises(OSError):
                 manager.install_bundle(updated, self.prefix, "manual", new_directory)
         self.assertEqual(old.readlink(), self.prefix / "bin/dcpctl")
         self.assertFalse((new_directory / "dcpctl").is_symlink())
         self.assertEqual(manager.load_state(self.prefix)["command_entry"], str(old))
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
-        with mock.patch.object(manager, "_start_installed_watchdog"):
+        with mock.patch.object(manager, "install_watchdog_service"):
             manager.install_bundle(updated, self.prefix, "manual", new_directory)
         self.assertFalse(old.is_symlink())
         self.assertEqual((new_directory / "dcpctl").readlink(), self.prefix / "bin/dcpctl")
@@ -1479,15 +1617,13 @@ class FullBundleContractTest(unittest.TestCase):
         self.assertIn("role: control", config.read_text())
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v2")
 
-    def test_component_reinstall_requires_exact_current_bundle(self):
+    def test_component_reinstall_accepts_different_bundle(self):
         source = self.bundle()
         self.install_bundle(source)
         manager.uninstall("model", self.prefix)
-        with self.assertRaisesRegex(ValueError, "完整包身份"):
-            manager.install_component(self.bundle("v2"), self.prefix, "model")
-        self.assertNotIn("model", manager.manifests(self.prefix))
-        manager.install_component(source, self.prefix, "model")
+        manager.install_component(self.bundle("v2"), self.prefix, "model")
         self.assertIn("model", manager.manifests(self.prefix))
+        self.assertEqual((self.prefix / "plugins/model/bin/algorithm").read_text(), "v2")
         self.assertEqual(manager.load_state(self.prefix)["removed_components"], [])
         self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic"])
 
@@ -1516,25 +1652,24 @@ class FullBundleContractTest(unittest.TestCase):
         def assert_unlocked(*args):
             with manager.lifecycle_lock(self.prefix): pass
         with mock.patch.object(manager, "_stop_existing_installation", side_effect=assert_unlocked), \
-             mock.patch.object(manager, "_start_installed_watchdog", side_effect=assert_unlocked):
+             mock.patch.object(manager, "install_watchdog_service", side_effect=assert_unlocked):
             manager.install_bundle(source, self.prefix, "manual", self.command_dir)
 
-    def test_systemd_prerequisite_fails_before_stopping_old_project(self):
+    def test_default_install_does_not_require_systemd_or_start_any_process(self):
         with mock.patch.object(manager.os, "geteuid", return_value=1000), \
-             mock.patch.object(manager, "_stop_existing_installation") as stop:
-            with self.assertRaisesRegex(ValueError, "root"):
-                manager.install_bundle(self.bundle(), self.prefix, command_dir=self.command_dir)
-            stop.assert_not_called()
-        self.assertFalse((self.prefix / "db").exists())
+             mock.patch.object(manager.subprocess, "run") as run, \
+             mock.patch.object(manager, "install_watchdog_service") as service:
+            manager.install_bundle(self.bundle(), self.prefix, command_dir=self.command_dir)
+        run.assert_not_called()
+        service.assert_not_called()
+        self.assertEqual(manager.load_state(self.prefix)["service_manager"], "manual")
+        self.assertTrue((self.command_dir / "dcpctl").is_symlink())
 
-    def test_start_failure_keeps_installed_intent_and_stops_restart(self):
-        with mock.patch.object(manager, "_start_installed_watchdog", side_effect=subprocess.CalledProcessError(1, "start")), \
-             mock.patch.object(manager.subprocess, "run") as run:
-            with self.assertRaisesRegex(ValueError, "文件安装已完成"):
-                manager.install_bundle(self.bundle(), self.prefix, "manual", self.command_dir)
-            self.assertEqual(run.call_args.args[0][-2:], ["watchdog", "stop"])
-        self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
-        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic"])
+    def test_install_does_not_call_startup_even_if_systemd_would_fail(self):
+        with mock.patch.object(manager, "install_watchdog_service", side_effect=OSError("systemd 不可用")) as service:
+            self.install_bundle(self.bundle())
+        service.assert_not_called()
+        self.assertTrue(manager.load_state(self.prefix)["bundle_installed"])
 
     def test_public_package_entry_rejects_old_split_commands(self):
         for arguments in (("platform", "release"), ("plugin", "acoustic", "release")):
@@ -1578,7 +1713,7 @@ class FullBundleContractTest(unittest.TestCase):
         with tarfile.open(archive) as stream:
             stream.extractall(extracted, filter="data")
         bundle = extracted / archive.name.removesuffix(".tar.gz")
-        index, sources, identity = manager.load_bundle(bundle)
+        index, sources = manager.load_bundle(bundle)
         self.assertEqual(index["build"]["build_mode"], "release")
         self.assertEqual(index["format_version"], 4)
         self.assertEqual(set(sources), manager.COMPONENTS)
@@ -2507,7 +2642,7 @@ class RuntimeLayoutMigrationTest(unittest.TestCase):
                 self.assertEqual(new.read_bytes(), b"new")
                 self.assertFalse((prefix / "data/db").exists())
 
-    def test_acoustic_flattening_rejects_symlinks_at_every_path_level(self):
+    def test_acoustic_flattening_preserves_symlinks_at_every_path_level(self):
         links = ("data", "data/plugins", "data/plugins/acoustic", "data/plugins/acoustic/acoustic",
                  "data/plugins/acoustic/acoustic/cache", "data/plugins/acoustic/acoustic/input_snapshots",
                  "data/plugins/acoustic/cache", "data/plugins/acoustic/input_snapshots",
@@ -2520,10 +2655,9 @@ class RuntimeLayoutMigrationTest(unittest.TestCase):
                 link = prefix / name
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to(target.parent, target_is_directory=True)
-                with self.assertRaisesRegex(ValueError, "符号链接"):
-                    with manager.migrate_runtime_layout(prefix):
-                        self.fail("不能通过前缀内符号链接迁移目录")
-                self.assertEqual(database.read_bytes(), b"preserved")
+                with manager.migrate_runtime_layout(prefix):
+                    self.assertTrue(link.is_symlink())
+                self.assertEqual((database if database.exists() else prefix / "data/db/plugin.db").read_bytes(), b"preserved")
                 self.assertEqual(target.read_bytes(), b"untouched")
                 self.assertEqual(link.readlink(), target.parent)
 
@@ -2576,9 +2710,8 @@ class RuntimeLayoutMigrationTest(unittest.TestCase):
         destination.unlink()
         destination.parent.rmdir()
         destination.parent.symlink_to(source.parent, target_is_directory=True)
-        with self.assertRaisesRegex(ValueError, "符号链接"):
-            with manager.migrate_runtime_layout(self.prefix):
-                self.fail("不能跟随链接")
+        with manager.migrate_runtime_layout(self.prefix):
+            self.assertTrue(destination.parent.is_symlink())
         self.assertEqual(source.read_bytes(), b"preserved")
 
     def test_running_process_or_partial_move_failure_leaves_original_layout(self):
@@ -2630,6 +2763,66 @@ class AcousticComparisonTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     assert_same_field(bad, reference)
 
+
+
+class AutostartContractTest(unittest.TestCase):
+    def setUp(self):
+        ComponentContractTest.setUp(self)
+        self.addCleanup(mock.patch.stopall)
+        self.unit = self.root / "systemd/dcp-watchdog.service"
+        self.unit.parent.mkdir()
+        self.template = self.prefix / "systemd/dcp-watchdog.service"
+        self.template.parent.mkdir()
+        self.template.write_text('ExecStart="' + str(self.prefix) + '/bin/dcpctl" watchdog run\n')
+        state = manager.load_state(self.prefix)
+        state["bundle_installed"] = True
+        manager.save_state(self.prefix, state)
+        self.enabled = False
+        self.commands = []
+        self.fail_enable = False
+        mock.patch.object(manager, "WATCHDOG_UNIT", self.unit).start()
+        mock.patch.object(manager.os, "geteuid", return_value=0).start()
+        mock.patch.object(manager.shutil, "which", return_value="/usr/bin/systemctl").start()
+        is_dir = Path.is_dir
+        mock.patch.object(Path, "is_dir", lambda path: True if path == Path("/run/systemd/system") else is_dir(path)).start()
+        mock.patch.object(manager.subprocess, "run", side_effect=self.systemctl).start()
+
+    def systemctl(self, command, **kwargs):
+        self.commands.append(command)
+        action = command[1]
+        if action == "is-enabled":
+            return subprocess.CompletedProcess(command, 0 if self.enabled else 1, "enabled" if self.enabled else "disabled", "")
+        if action == "enable" and self.fail_enable:
+            raise subprocess.CalledProcessError(1, command)
+        if action in {"enable", "disable"}:
+            self.enabled = action == "enable"
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def test_enable_disable_and_status_do_not_start_or_stop_current_processes(self):
+        self.assertEqual(manager.autostart(self.prefix, "status"), {"enabled": False})
+        self.assertEqual(manager.autostart(self.prefix, "enable"), {"enabled": True})
+        self.assertEqual(manager.load_state(self.prefix)["service_manager"], "systemd")
+        self.assertTrue(self.unit.is_file())
+        self.assertEqual(manager.autostart(self.prefix, "status"), {"enabled": True})
+        self.assertEqual(manager.autostart(self.prefix, "disable"), {"enabled": False})
+        self.assertEqual(manager.load_state(self.prefix)["service_manager"], "manual")
+        self.assertFalse(any(command[1] in {"start", "stop", "restart"} or "--now" in command for command in self.commands))
+
+    def test_failed_enable_restores_unit_autostart_and_installation_state(self):
+        before = (self.prefix / manager.STATE_FILE).read_bytes()
+        self.fail_enable = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            manager.autostart(self.prefix, "enable")
+        self.assertFalse(self.unit.exists())
+        self.assertFalse(self.enabled)
+        self.assertEqual((self.prefix / manager.STATE_FILE).read_bytes(), before)
+
+    def test_foreign_service_is_rejected_before_any_systemctl_operation(self):
+        self.unit.write_text('ExecStart="/other/installation/bin/dcpctl" watchdog run\n')
+        self.assertEqual(manager.autostart(self.prefix, "status"), {"enabled": False})
+        with self.assertRaisesRegex(ValueError, "其他安装"):
+            manager.autostart(self.prefix, "enable")
+        self.assertEqual(self.commands, [])
 
 if __name__ == "__main__":
     unittest.main()

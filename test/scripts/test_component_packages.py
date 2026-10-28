@@ -188,6 +188,8 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
             source.rename(target)
     execute(["bash", package / "install.sh", "--prefix", prefix.parent,
              "--command-dir", command_link.parent, "--service-manager", "manual"], timeout=180)
+    assert not (prefix / "run/watchdog.pid").exists()
+    execute([command_link, "start"], timeout=150)
     assert command_link.is_symlink() and command_link.resolve() == prefix / "bin/dcpctl"
     runtime = json_command(command_link, "status", "all", "--format=json")["watchdog"]
     assert runtime["phase"] == "running", runtime
@@ -209,6 +211,47 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
     assert not command_link.exists() and not command_link.is_symlink()
     assert external_file.read_bytes() == b"outside installation\n"
     print("整套卸载验收通过：PATH 入口、真实退出、默认保留配置/数据库/模型及改动，复装后 purge 不越过外链")
+
+
+def check_linked_runtime(package, temporary):
+    """真实进程使用外链数据、日志、配置及管理状态；清除不跟随链接删除现场数据。"""
+    parent = temporary / "linked-installation"
+    prefix = parent / "dcp"
+    prefix.mkdir(parents=True)
+    outside = temporary / "linked-runtime-data"
+    outside.mkdir()
+    for name in ("data", "logs", "manifests"):
+        target = outside / name
+        target.mkdir()
+        (prefix / name).symlink_to(target, target_is_directory=True)
+    (prefix / "conf").mkdir()
+    configuration = outside / "platform.yaml"
+    shutil.copy2(package / "conf/platform.yaml", configuration)
+    (prefix / "conf/platform.yaml").symlink_to(configuration)
+    (prefix / ".dcp-installation.json").symlink_to(outside / "state.json")
+    installer = temporary / "linked-install.sh"
+    installer.symlink_to(package / "install.sh")
+    execute(["bash", installer, "--prefix", parent, "--command-dir", parent / "commands"], timeout=150)
+    ctl = prefix / "bin/dcpctl"
+    try:
+        assert not (prefix / "run/watchdog.pid").exists()
+        execute([ctl, "role", "set", "control"], timeout=30)
+        assert (prefix / "conf/platform.yaml").is_symlink()
+        execute([ctl, "role", "set", "combined"], timeout=30)
+        execute([ctl, "start"], timeout=150)
+        assert json_command(ctl, "status", "all", "--format=json")["watchdog"]["phase"] == "running"
+        assert (outside / "logs/console/platform.console.log").is_file()
+        assert (outside / "data/db/plugin.db").is_file()
+        execute([ctl, "watchdog", "stop"], timeout=100)
+        execute([ctl, "uninstall", "--purge"], timeout=150)
+        assert not prefix.exists()
+        assert (outside / "data/db/plugin.db").is_file()
+        assert (outside / "logs/console/platform.console.log").is_file()
+        assert (outside / "state.json").is_file()
+    finally:
+        if ctl.exists():
+            execute([ctl, "watchdog", "stop"], timeout=100)
+    print("外链运行目录验收通过：链接安装入口、配置角色、真实启动及清除后外部数据保留")
 
 
 def run(args, temporary):
@@ -299,6 +342,9 @@ def run(args, temporary):
             assert (package / entry["path"]).resolve().is_file()
         else:
             assert entry["mode"] == 0o755 and (package / entry["path"]).stat().st_mode & 0o777 == 0o755
+    for entry in index["files"]:
+        if PurePosixPath(entry["path"]).suffix in {".py", ".sh", ".bash"}:
+            assert entry["mode"] == 0o755 and (package / entry["path"]).stat().st_mode & 0o777 == 0o755, entry
     assert library_targets, "版本库应保留必要的 SONAME 相对链接"
     library_hashes = [entry["sha256"] for entry in library_entries if "link" not in entry]
     assert len(library_hashes) == len(set(library_hashes)), "运行库正文不能重复"
@@ -308,6 +354,11 @@ def run(args, temporary):
     assert not any(name.startswith("plugins/model/conf/") for name in assets)
     catalog = "share/dcp/plugin_catalog.sql"
     assert all(catalog in manifest["files"] for manifest in packages.values())
+    # 模拟现场适配：不更新发布清单摘要，正式安装、维护及复装仍应成功。
+    for name in ("install.sh", "bin/dcpctl", "tools/component_manager.py"):
+        with (package / name).open("a", encoding="utf-8") as stream:
+            stream.write("\n# 现场环境适配验收\n")
+    (package / "install.sh.bak").write_text("现场安装入口备份\n", encoding="utf-8")
     assert not any(name.endswith("PROPOGATION.json") or name.endswith("plugin_catalogs.json") for name in assets)
     config = prefix / "conf/platform.yaml"
     acoustic_config = prefix / "plugins/acoustic/conf/acoustic.yaml"
@@ -315,7 +366,7 @@ def run(args, temporary):
     command_dir = temporary / "command path"
     primary_failure = None
     try:
-        # 默认端口被占用时文件事务保留，首次看门狗启动失败须真实收尾并返回非零。
+        # 端口被占用不阻断只安装；显式启动才报告冲突并真实收尾。
         failed_parent = temporary / "port-conflict"
         failed_prefix = failed_parent / "dcp"
         with socket.socket() as conflict:
@@ -324,11 +375,13 @@ def run(args, temporary):
             failure = subprocess.run(["bash", str(package / "install.sh"), "--prefix", str(failed_parent),
                                       "--command-dir", str(failed_parent / "commands"), "--service-manager", "manual"],
                                      capture_output=True, text=True, timeout=150)
-        assert failure.returncode != 0 and "文件安装已完成" in failure.stderr, failure
+            assert failure.returncode == 0, failure
+            startup = subprocess.run([str(failed_prefix / "bin/dcpctl"), "start"], capture_output=True, text=True, timeout=150)
+            assert startup.returncode != 0, startup
         assert {path.stem for path in (failed_prefix / "manifests").glob("*.json")} == {"platform", "acoustic", "model"}
         assert json.loads((failed_prefix / ".dcp-installation.json").read_text())["enabled_instances"] == ["acoustic"]
         assert not any(process_alive(json.loads(path.read_text())) for path in (failed_prefix / "run").glob("*.pid"))
-        print("真实默认端口冲突验收通过：非零退出、安装状态保留、受管进程全部退出")
+        print("真实默认端口冲突验收通过：安装成功，显式启动失败且真实收尾")
         # 默认卸载后保留的静态库只维护身份；重装程序不需要登记其版本。
         database = prefix / "data/db/plugin.db"
         database.parent.mkdir(parents=True)
@@ -342,9 +395,16 @@ def run(args, temporary):
                                ("dcp.acoustic", "遗留声学身份", ""))
             connection.execute("INSERT INTO plugin(plugin_id,display_name,adapter) VALUES(?,?,?)",
                                ("site.retained", "现场保留身份", ""))
-        # 安装直接运行正式默认配置，不预写安装状态或跳过看门狗启动。
+        # 默认安装不启动；先离线切换角色，再显式启动当前配置。
         execute(["bash", package / "install.sh", "--prefix", prefix.parent, "--command-dir", command_dir,
                  "--service-manager", "manual"], timeout=150)
+        assert not (prefix / "run/watchdog.pid").exists()
+        assert json_command(ctl, "autostart", "status", "--format=json") == {"enabled": False}
+        execute([ctl, "role", "set", "control"], timeout=30)
+        assert json_command(ctl, "role", "show", "--format=json")["role"] == "control"
+        assert not (prefix / "run/watchdog.pid").exists()
+        execute([ctl, "role", "set", "combined"], timeout=30)
+        execute([ctl, "start"], timeout=150)
         assert (prefix / "conf/example.platform.yaml").read_bytes() == example_platform.read_bytes()
         for name in ("data/cache", "data/plugins/acoustic/cache"):
             assert (prefix / name).is_dir(), name
@@ -374,6 +434,8 @@ def run(args, temporary):
         state = json.loads(state_path.read_text())
         assert state["service_manager"] == "manual" and state["enabled_instances"] == ["acoustic"]
         assert state["removed_components"] == []
+        assert state["bundle_installed"] and "bundle_id" not in state and "bundle_components" not in state
+        assert not (prefix / "install.sh.bak").exists()
         runtime = json_command(ctl, "status", "all", "--format=json")["watchdog"]
         assert runtime["phase"] == "running" and runtime["role"] == "combined", runtime
         assert {item["instance_name"] for item in runtime["children"]} == {"platform", "acoustic"}
@@ -436,7 +498,8 @@ def run(args, temporary):
                 "--consumer", consumer, "--topology", topology], timeout=120).strip())
         external = temporary / "original-model"
         (external / "lib").mkdir(parents=True)
-        shutil.copy2(build / "test/plugins/model/libtest_algo.so", external / "lib/libtest_algo.so")
+        shutil.copy2(build / "test/plugins/model/libtest_algo.so", external / "lib/libtest_algo.so.1")
+        (external / "lib/libtest_algo.so").symlink_to("libtest_algo.so.1")
         original = {"name": "未匹配模型", "function_type": "PROPOGATION",
                     "model_version": "V1.5", "version": "V1.1",
                     "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": "SolveTestCstr", "calc_func_signature": "cstr"}
@@ -488,6 +551,8 @@ def run(args, temporary):
         imported_before = (prefix / "plugins/model/models/model_node/model_info.json").read_bytes()
         # 用同一完整来源升级，不能补装显式卸载组件或重置实例启用选择。
         execute(["bash", package / "install.sh", "--prefix", prefix.parent], timeout=150)
+        assert not (prefix / "run/watchdog.pid").exists()
+        execute([ctl, "start"], timeout=150)
         assert command_link.is_symlink() and command_link.resolve() == ctl
         assert config.read_bytes() == config_before and config.with_suffix(".yaml.new").exists()
         assert acoustic_config.read_bytes() == acoustic_before and model_config.read_bytes() == model_before
@@ -559,6 +624,7 @@ def run(args, temporary):
         detailed = execute([ctl, "status", "plugin", "model_node", "--verbose"], timeout=30)
         assert "当前窗口剩余启动次数" in detailed and "model.propogation.1" in detailed
         check_bundle_uninstall(prefix, package, temporary, command_environment)
+        check_linked_runtime(package, temporary)
     except Exception as error:
         primary_failure = error
         for path in sorted((prefix / "log").rglob("*.console.log")):

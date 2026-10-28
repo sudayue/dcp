@@ -183,6 +183,7 @@ def package(mode):
                                          "manifest_sha256": digest(manifest_path)})
         bootstrap = stage / "install.sh"
         shutil.copy2(ROOT / "scripts/deploy/install.sh", bootstrap)
+        bootstrap.chmod(0o755)
         shared["install.sh"] = {"path": "install.sh", "sha256": digest(bootstrap),
                                 "mode": bootstrap.stat().st_mode & 0o777}
         index["files"] = [shared[name] for name in sorted(shared)]

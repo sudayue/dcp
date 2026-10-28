@@ -22,7 +22,7 @@ from typing import List, Optional
 
 from deployment_state import (
     COMPONENTS, CONFIG_TEMPLATE_NAMES, STATE_FILE, alive_record, instance_name, lifecycle_lock, load_state,
-    manifests, safe_path, save_state, write_json,
+    installed_path, manifests, safe_path, save_state, write_json,
 )
 from plugin_registry import CURRENT_SCHEMA_VERSION, RegistryError, import_catalog, register_identity, validate_registry
 from python_compat import is_relative_to, unlink_if_exists
@@ -91,6 +91,34 @@ def matches(path, entry):
     return path.is_file() and not path.is_symlink() and hash_file(path) == entry["sha256"]
 
 
+def runtime_file_mode(name, mode):
+    """交付及导入的脚本、动态库实体统一可执行；其他文件保留原权限。"""
+    path = PurePosixPath(name)
+    if path.suffix in {".py", ".sh", ".bash"} or re.search(r"\.so(?:\.|$)", path.name):
+        return 0o755
+    return mode
+
+
+def systemd_value(value):
+    """将路径写入带双引号的 systemd 配置值；不限制 manual 的合法文件名。"""
+    return (str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+            .replace("\n", "\\n").replace("\r", "\\r"))
+
+
+def validate_model_links(directory):
+    """模型只允许指向包内现存目标的链接；拒绝断链、循环及包外依赖。"""
+    root = directory.resolve()
+    for path in directory.rglob("*"):
+        if not path.is_symlink():
+            continue
+        try:
+            target = path.resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise ValueError("Model 包含断链或循环链接：" + str(path)) from error
+        if not is_relative_to(target, root):
+            raise ValueError("Model 链接超出模型包：" + str(path))
+
+
 def package_root(source):
     """旧组件目录直接提供正文；共用正文的组件清单只能位于包根 manifests 下。"""
     source = Path(source)
@@ -123,12 +151,12 @@ def load_package(source):
         raise ValueError("包的目标系统或架构与安装机不一致")
     if manifest_path == source and source.name != f"{manifest['component']}.json":
         raise ValueError("组件清单文件名与组件身份不一致")
-    _validate_files(root, manifest.get("files"))
+    manifest["files"] = _read_files(root, manifest.get("files"))
     return manifest
 
 
 def _expand_component(root, manifest):
-    """精简组件只声明资产归属；构建身份和文件摘要唯一取自完整包索引。"""
+    """精简组件只声明资产归属；构建信息和文件定位取自完整包索引。"""
     allowed = {"format_version", "component", "files", "plugin_executable", "config_root", "registration"}
     if set(manifest) - allowed:
         raise ValueError("精简组件清单包含重复元数据或未知字段")
@@ -138,8 +166,7 @@ def _expand_component(root, manifest):
     index = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(index, dict) or index.get("format_version") != 4:
         raise ValueError("精简组件必须使用版本 4 的完整包索引")
-    _validate_files(root, index.get("files"))
-    assets = {entry["path"]: entry for entry in index["files"]}
+    assets = {entry["path"]: entry for entry in _read_files(root, index.get("files"))}
     names = manifest.get("files")
     if not isinstance(names, list):
         raise ValueError("精简组件必须声明文件路径列表")
@@ -155,14 +182,15 @@ def _expand_component(root, manifest):
     return {**manifest, "build": index.get("build"), "files": files}
 
 
-def _validate_files(source, files):
-    """组件与完整包引导文件共用正文摘要、权限和路径校验。"""
+def _read_files(source, files):
+    """校验可安装文件及链接；以实际正文建立卸载基线，不核对源包摘要。"""
     if not isinstance(files, list):
         raise ValueError("包必须包含文件清单")
-    seen = set()
-    for entry in files:
-        if not isinstance(entry, dict):
+    seen, assets = set(), []
+    for value in files:
+        if not isinstance(value, dict):
             raise ValueError("文件清单条目必须是对象")
+        entry = dict(value)
         name = entry.get("path")
         path = safe_path(source, name)
         if name in seen:
@@ -171,20 +199,22 @@ def _validate_files(source, files):
         if "link" in entry:
             link = entry["link"]
             if (not isinstance(link, str) or not link or PurePosixPath(link).is_absolute()
-                    or not path.is_symlink() or not is_relative_to((path.parent / link).resolve(), source.resolve())):
+                    or not path.is_symlink() or os.readlink(path) != link
+                    or not is_relative_to((path.parent / link).resolve(), source.resolve())):
                 raise ValueError(f"包内链接超出组件目录：{name}")
         else:
             if not isinstance(entry.get("mode"), int) or entry["mode"] & ~0o777:
                 raise ValueError(f"文件权限非法：{name}")
-            digest = entry.get("sha256")
-            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
-                raise ValueError(f"文件摘要非法：{name}")
-        if not matches(path, entry):
-            raise ValueError(f"包文件摘要或链接内容不匹配：{name}")
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"包文件缺失或不是普通文件：{name}")
+            entry["mode"] = runtime_file_mode(name, entry["mode"])
+            entry["sha256"] = hash_file(path)
+        assets.append(entry)
+    return assets
 
 
 def load_bundle(source):
-    """校验全量索引、内部组件和共享资产；返回索引、组件路径及完整包身份。"""
+    """校验全量索引、内部组件和共享资产；返回索引及组件路径。"""
     source = Path(source).resolve()
     path = source / "package.json"
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 32 * 1024 * 1024:
@@ -213,9 +243,8 @@ def load_bundle(source):
             if folder.is_symlink() or not folder.is_dir():
                 raise ValueError("全量包组件必须是包内普通目录")
             manifest_path = folder / "package.json"
-        if (manifest_path.is_symlink() or not manifest_path.is_file()
-                or hash_file(manifest_path) != entry.get("manifest_sha256")):
-            raise ValueError(f"组件清单摘要不一致：{component}")
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            raise ValueError(f"组件清单必须是普通文件：{component}")
         manifest = load_package(folder)
         component_format = 2 if index["format_version"] == 4 else 1
         if (manifest["format_version"] != component_format
@@ -226,20 +255,20 @@ def load_bundle(source):
             if previous != asset:
                 raise ValueError(f"全量包内共享资产不一致：{asset['path']}")
         sources[component] = folder
-    assets = index.get("files")
-    _validate_files(source, assets)
+    assets = _read_files(source, index.get("files"))
+    index["files"] = assets
     if index["format_version"] in {3, 4}:
-        _validate_shared_payload(source, index, shared)
-        return index, sources, hash_file(path)
+        _validate_shared_payload(index, shared)
+        return index, sources
     for entry in assets:
         name = entry["path"]
         if "link" in entry or PurePosixPath(name).parts[0] == "components":
             raise ValueError("全量包引导文件不能是链接或覆盖内部组件")
-    return index, sources, hash_file(path)
+    return index, sources
 
 
-def _validate_shared_payload(source, index, shared):
-    """完整索引恰好覆盖组件正文和安装入口，包内不允许夹带未登记文件。"""
+def _validate_shared_payload(index, shared):
+    """安装索引与组件归属一致；解包目录内的额外文件不参与安装。"""
     for name in shared:
         if name == "install.sh" or name == "package.json" or PurePosixPath(name).parts[0] == "manifests":
             raise ValueError(f"组件资产不能覆盖完整包元数据或安装入口：{name}")
@@ -249,11 +278,6 @@ def _validate_shared_payload(source, index, shared):
         raise ValueError("完整包必须包含普通安装入口 install.sh")
     if assets != {**shared, "install.sh": installer}:
         raise ValueError("完整包文件索引与组件资产归属不一致")
-    expected = set(assets) | {"package.json"} | {entry["path"] for entry in index["components"]}
-    actual = {path.relative_to(source).as_posix() for path in source.rglob("*")
-              if path.is_symlink() or path.is_file()}
-    if actual != expected:
-        raise ValueError("完整包包含未登记文件或缺少清单文件")
 
 
 class ComponentInstallation:
@@ -280,6 +304,7 @@ class ComponentInstallation:
         with tempfile.TemporaryDirectory(prefix="dcp-install-") as temporary:
             self._backup = Path(temporary)
             try:
+                self._install_command_entry(plan)
                 self._open_registry(plan)
                 self._apply(plan)
                 self._commit(plan)
@@ -305,9 +330,9 @@ class ComponentInstallation:
             if key not in components:
                 for entry in value["files"]:
                     other_owners.setdefault(entry["path"], []).append(key)
-        assets = {safe_path(self._prefix, entry["path"]).resolve()
+        assets = {installed_path(self._prefix, entry["path"]).resolve()
                   for _, manifest in packages for entry in manifest["files"]}
-        assets.update(safe_path(self._prefix, name).resolve() for name in old_files)
+        assets.update(installed_path(self._prefix, name).resolve() for name in old_files)
         active = alive_record(self._prefix, assets)
         if active:
             raise ValueError(f"组件升级前必须停止受管进程：{active}")
@@ -321,16 +346,14 @@ class ComponentInstallation:
                 name = entry["path"]
                 rendered = None
                 if name.startswith("systemd/") and name.endswith(".service"):
-                    if any(character in str(self._prefix) for character in ("\n", "\r", '"', "%")):
-                        raise ValueError("systemd 安装前缀含不可展开的特殊字符")
                     python = sys.executable
-                    if not Path(python).is_absolute() or any(
-                            character in python for character in ("\n", "\r", '"', "%", "\\")):
+                    if not Path(python).is_absolute():
                         raise ValueError("Python 解释器路径无法写入 systemd 服务配置")
-                    rendered = ((source / name).read_text().replace("@PREFIX@", str(self._prefix))
-                                .replace("@PYTHON@", python).encode())
+                    rendered = ((source / name).read_text().replace("@PREFIX@", systemd_value(self._prefix))
+                                .replace("@WORKING_DIRECTORY@", str(self._prefix).replace("%", "%%"))
+                                .replace("@PYTHON@", systemd_value(python)).encode())
                     entry["sha256"] = hashlib.sha256(rendered).hexdigest()
-                destination = safe_path(self._prefix, name)
+                destination = installed_path(self._prefix, name)
                 is_config = name.startswith("conf/") or (
                     len(PurePosixPath(name).parts) >= 3 and PurePosixPath(name).parts[0] == "plugins"
                     and PurePosixPath(name).parts[2] == "conf")
@@ -339,7 +362,7 @@ class ComponentInstallation:
                         installed.append(entry)
                         continue
                     entry["path"] += ".new"
-                    destination = safe_path(self._prefix, entry["path"])
+                    destination = installed_path(self._prefix, entry["path"])
                 if entry["path"] in other_owners and not matches(destination, entry):
                     raise ValueError(f"共享资产与未参与升级组件 {other_owners[entry['path']]} 冲突：{entry['path']}")
                 if (destination.exists() or destination.is_symlink()) and entry["path"] not in old_files and not matches(destination, entry):
@@ -354,11 +377,8 @@ class ComponentInstallation:
                                                      manifest_entry=entry, rendered_content=rendered))
                 installed.append(entry)
             installed_files[manifest["component"]] = installed
-        database = safe_path(self._prefix, "data/db/plugin.db")
+        database = installed_path(self._prefix, "data/db/plugin.db").resolve()
         if self._state is not None:
-            state_path = safe_path(self._prefix, STATE_FILE)
-            if state_path.is_symlink():
-                raise ValueError("安装状态不能是符号链接")
             if self._state.get("command_entry") is not None:
                 command_entry = validate_command_entry(self._prefix, self._state["command_entry"])
                 old_entry = load_state(self._prefix).get("command_entry")
@@ -371,22 +391,21 @@ class ComponentInstallation:
             new_root = manifest.get("config_root")
             if not old_root or not new_root or old_root == new_root:
                 continue
-            for config in safe_path(self._prefix, old_root).glob("*.yaml"):
+            for config in installed_path(self._prefix, old_root).glob("*.yaml"):
                 if config.name in CONFIG_TEMPLATE_NAMES:
                     continue
-                safe_path(self._prefix, config.relative_to(self._prefix).as_posix())
-                if config.is_symlink() or not config.is_file():
+                if not config.is_file():
                     raise ValueError("迁移的插件配置必须是普通文件")
                 name = new_root + "/" + config.name
-                destination = safe_path(self._prefix, name)
+                destination = installed_path(self._prefix, name)
                 if destination.exists() or destination.is_symlink():
-                    if destination.is_symlink() or destination.read_bytes() != config.read_bytes():
+                    if destination.read_bytes() != config.read_bytes():
                         raise ValueError("新旧插件配置目录存在同名冲突：" + config.name)
                     continue
                 # 只复制配置正文，不改用户的显式数据路径；文件写入纳入安装回滚。
                 self._generated_files[name] = config.read_bytes()
         for name in self._generated_files:
-            destination = safe_path(self._prefix, name)
+            destination = installed_path(self._prefix, name)
             if destination.exists() or destination.is_symlink():
                 raise ValueError(f"首次安装的默认实例配置已被占用：{name}")
 
@@ -412,8 +431,6 @@ class ComponentInstallation:
         plan.database.parent.mkdir(parents=True, exist_ok=True)
         self._database = plan.database
         self._created_database = not plan.database.exists()
-        if plan.database.is_symlink():
-            raise ValueError("静态登记库不能是符号链接")
         self._connection = sqlite3.connect(plan.database)
         self._connection.execute("PRAGMA foreign_keys=ON")
         if self._created_database:
@@ -453,7 +470,7 @@ class ComponentInstallation:
                 self._pending.discard(staging)
         retained = {entry["path"] for entries in plan.installed_files.values() for entry in entries}
         for name, entry in plan.old_files.items():
-            destination = safe_path(self._prefix, name)
+            destination = installed_path(self._prefix, name)
             if name not in retained and name not in plan.other_owners and not is_preserved_path(name) and matches(destination, entry):
                 self._remember(destination)
                 destination.unlink()
@@ -464,18 +481,17 @@ class ComponentInstallation:
             for key in ("plugin_executable", "config_root"):
                 if key in manifest:
                     owned[key] = manifest[key]
-            path = safe_path(self._prefix, f"manifests/{manifest['component']}.json")
+            path = installed_path(self._prefix, f"manifests/{manifest['component']}.json").resolve()
             self._remember(path)
             write_json(path, owned)
         for name, content in plan.generated_files.items():
-            path = safe_path(self._prefix, name)
+            path = installed_path(self._prefix, name).resolve()
             self._remember(path)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
             path.chmod(0o644)
         if self._state is not None:
-            self._install_command_entry(plan)
-            self._remember(safe_path(self._prefix, STATE_FILE))
+            self._remember(installed_path(self._prefix, STATE_FILE).resolve())
             save_state(self._prefix, self._state)
         if self._connection:
             self._connection.commit()
@@ -532,14 +548,12 @@ def install(source, prefix):
 
 
 def install_component(source, prefix, component):
-    """按当前完整包身份重装单个插件组件；调用者负责进程排空及事务锁。"""
+    """从完整包重装单个插件组件；调用者负责进程排空及事务锁。"""
     if component not in {"acoustic", "model"}:
         raise ValueError("插件安装只支持 acoustic 或 model 组件")
     prefix = Path(prefix).resolve()
-    index, sources, identity = load_bundle(source)
+    _, sources = load_bundle(source)
     state = load_state(prefix)
-    if state["bundle_id"] != identity:
-        raise ValueError("组件来源必须匹配当前安装的完整包身份、架构和构建模式")
     if component in manifests(prefix):
         raise ValueError("指定插件组件已经安装")
     state["removed_components"] = [name for name in state["removed_components"] if name != component]
@@ -552,7 +566,7 @@ def uninstall(component, prefix):
     existing = manifests(prefix)
     if component not in existing:
         raise ValueError("指定组件尚未安装")
-    assets = {safe_path(prefix, entry["path"]).resolve() for entry in existing[component]["files"]}
+    assets = {installed_path(prefix, entry["path"]).resolve() for entry in existing[component]["files"]}
     active = alive_record(prefix, assets)
     if active:
         raise ValueError(f"组件卸载前必须停止受管进程：{active}")
@@ -562,14 +576,14 @@ def uninstall(component, prefix):
         name = entry["path"]
         if name in owned_elsewhere or is_preserved_path(name):
             continue
-        path = safe_path(prefix, name)
+        path = installed_path(prefix, name)
         if matches(path, entry):
             deletions.append(path)
         elif path.exists() or path.is_symlink():
             print(f"保留已改动的文件：{name}", file=sys.stderr)
-    deletions.append(safe_path(prefix, f"manifests/{component}.json"))
+    deletions.append(installed_path(prefix, f"manifests/{component}.json"))
     state = load_state(prefix)
-    state_path = safe_path(prefix, STATE_FILE)
+    state_path = installed_path(prefix, STATE_FILE)
     update_state = state_path.exists() and component in COMPONENTS
     if update_state:
         state["removed_components"] = sorted(set(state["removed_components"]) | {component})
@@ -685,13 +699,13 @@ class BundleUninstallation:
             raise ValueError("拒绝卸载挂载点本身，请先卸载挂载后处理安装内容")
         if self._purge and any(is_relative_to(path, prefix) for path in mounts):
             raise ValueError("安装根内包含挂载点，拒绝清除挂载内容；请先卸载挂载")
-        state_path = safe_path(prefix, STATE_FILE)
+        state_path = installed_path(prefix, STATE_FILE)
         state = load_state(prefix)
-        if state["bundle_id"] is None or not state_path.is_file():
+        if not state["bundle_installed"] or not state_path.is_file():
             raise ValueError("整套卸载要求有效的已安装全量包状态，不能指定父目录或发布包目录")
         folder = prefix / "manifests"
-        if folder.is_symlink() or not folder.is_dir():
-            raise ValueError("已安装组件清单目录必须是普通目录")
+        if not folder.is_dir():
+            raise ValueError("已安装组件清单目录不存在")
         if folder in mounts or state_path in mounts:
             raise ValueError("安装管理状态位于挂载点，拒绝卸载外部状态")
         installed = manifests(prefix)
@@ -709,12 +723,12 @@ class BundleUninstallation:
                 if previous != entry:
                     raise ValueError(f"已安装共享资产清单不一致：{name}")
         deletions = []
-        assets_by_path = {safe_path(prefix, name): entry for name, entry in assets.items()}
+        assets_by_path = {installed_path(prefix, name): entry for name, entry in assets.items()}
         modified = set()
         for name, entry in assets.items():
             if is_preserved_path(name):
                 continue
-            path = safe_path(prefix, name)
+            path = installed_path(prefix, name)
             if not self._asset_unchanged(path, entry):
                 if path.exists() or path.is_symlink():
                     modified.add(name)
@@ -723,15 +737,16 @@ class BundleUninstallation:
                    if is_relative_to(mount, prefix)):
                 raise ValueError(f"待删除的运行资产不能经过挂载点：{name}")
             deletions.append(path)
-        deletions.extend(prefix / "manifests" / f"{name}.json" for name in installed)
+        if folder.is_symlink():
+            deletions.append(folder)
+        else:
+            deletions.extend(prefix / "manifests" / f"{name}.json" for name in installed)
         deletions.append(state_path)
-        if (prefix / "run").is_symlink():
-            raise ValueError("进程记录目录不能是符号链接")
         command_entry = self._owned_command_entry(state)
         candidate_unit = WATCHDOG_UNIT
         unit = None
         if candidate_unit.exists() or candidate_unit.is_symlink():
-            owned = candidate_unit.is_file() and not candidate_unit.is_symlink() and _owns_watchdog_unit(prefix, candidate_unit)
+            owned = candidate_unit.is_file() and _owns_watchdog_unit(prefix, candidate_unit)
             if owned:
                 if os.geteuid() != 0:
                     raise ValueError("卸载已安装的 systemd 服务必须使用 root")
@@ -750,11 +765,13 @@ class BundleUninstallation:
         if not isinstance(entry, dict):
             raise ValueError("已安装资产清单条目必须是对象")
         name = entry.get("path")
-        path = safe_path(self._prefix, name)
+        path = installed_path(self._prefix, name)
         if (name in {STATE_FILE, ".dcp-lifecycle.lock", ".dcp-watchdog.lock"}
                 or PurePosixPath(name).as_posix() != name or name.split("/", 1)[0] == "manifests"
-                or path.parent.resolve() != path.parent):
-            raise ValueError(f"已安装资产不能覆盖管理状态或经过目录链接：{name}")
+                or (not is_preserved_path(name) and path.parent.resolve() != path.parent)):
+            raise ValueError(f"已安装程序资产不能覆盖管理状态或经过目录链接：{name}")
+        if is_preserved_path(name):
+            return
         if "link" in entry:
             link = entry["link"]
             if (not isinstance(link, str) or not link or PurePosixPath(link).is_absolute()
@@ -798,12 +815,12 @@ class BundleUninstallation:
         if result.returncode not in {0, 1}:
             raise ValueError("无法读取 dcp-watchdog.service 的启用状态，未删除程序文件")
         self._service_enabled = result.returncode == 0
-        if plan.unit.is_symlink() or not plan.unit.is_file() or not _owns_watchdog_unit(self._prefix, plan.unit):
+        if not plan.unit.is_file() or not _owns_watchdog_unit(self._prefix, plan.unit):
             raise ValueError("读取启用状态期间服务定义已变化，拒绝停用其他安装的服务")
         self._remember(plan.unit)
         self._service_touched = True
         subprocess.run(["systemctl", "disable", "dcp-watchdog.service"], check=True, timeout=20, stdout=sys.stderr)
-        if plan.unit.is_symlink() or not plan.unit.is_file() or not _owns_watchdog_unit(self._prefix, plan.unit):
+        if not plan.unit.is_file() or not _owns_watchdog_unit(self._prefix, plan.unit):
             raise ValueError("停止期间服务定义已变化，拒绝删除其他安装的服务")
         plan.unit.unlink()
         subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20, stdout=sys.stderr)
@@ -836,7 +853,7 @@ class BundleUninstallation:
                         failures.append("命令入口已被其他程序占用，保留现有入口：" + str(path))
                         continue
                 if path == plan.unit and (path.exists() or path.is_symlink()):
-                    if path.is_symlink() or not path.is_file() or not _owns_watchdog_unit(self._prefix, path):
+                    if not path.is_file() or not _owns_watchdog_unit(self._prefix, path):
                         failures.append("服务定义已被其他安装替换，保留现有定义：" + str(path))
                         continue
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -845,7 +862,7 @@ class BundleUninstallation:
                 shutil.copy2(backup, path, follow_symlinks=False)
             except OSError as error:
                 failures.append(str(error))
-        if (self._service_touched and plan.unit.is_file() and not plan.unit.is_symlink()
+        if (self._service_touched and plan.unit.is_file()
                 and _owns_watchdog_unit(self._prefix, plan.unit)):
             try:
                 subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20, stdout=sys.stderr)
@@ -864,8 +881,9 @@ def uninstall_bundle(prefix, purge=False):
 
 def _owns_watchdog_unit(prefix, path):
     """识别本安装根的新旧监督入口；升级不能覆盖其他安装的服务定义。"""
-    commands = {f'ExecStart="{prefix}/bin/dcp-watchdog"',
-                f'ExecStart="{prefix}/bin/dcpctl" watchdog run'}
+    escaped = systemd_value(prefix)
+    commands = {f'ExecStart="{escaped}/bin/dcp-watchdog"',
+                f'ExecStart="{escaped}/bin/dcpctl" watchdog run'}
     entries = [line.strip() for line in path.read_text().splitlines() if line.strip().startswith("ExecStart=")]
     return len(entries) == 1 and entries[0] in commands
 
@@ -873,17 +891,15 @@ def _owns_watchdog_unit(prefix, path):
 def _validate_service_manager(prefix, service_manager):
     if service_manager not in {"systemd", "manual"}:
         raise ValueError("服务管理方式必须是 systemd 或 manual")
-    if any(character in str(prefix) for character in ("\n", "\r", '"', "%", "\\")):
-        raise ValueError("安装前缀含服务管理无法表达的特殊字符")
     if service_manager == "manual":
         return
+    if "\n" in str(prefix) or "\r" in str(prefix):
+        raise ValueError("systemd 工作目录不能包含换行；manual 安装和运行不受此限制")
     if os.geteuid() != 0:
         raise ValueError("systemd 安装必须使用 root；非系统服务请选择 --service-manager manual")
     if shutil.which("systemctl") is None or not Path("/run/systemd/system").is_dir():
         raise ValueError("当前环境没有可运行的 systemd；请选择 --service-manager manual")
-    unit = Path("/etc/systemd/system/dcp-watchdog.service")
-    if unit.is_symlink():
-        raise ValueError("看门狗服务定义不能是符号链接")
+    unit = WATCHDOG_UNIT
     if unit.exists() and not _owns_watchdog_unit(prefix, unit):
         raise ValueError("已有 dcp-watchdog.service 属于其他安装根，拒绝覆盖")
 
@@ -947,7 +963,8 @@ def _retire_legacy_services(prefix):
 
 
 def _stop_existing_installation(prefix):
-    _retire_legacy_services(prefix)
+    if load_state(prefix)["service_manager"] == "systemd":
+        _retire_legacy_services(prefix)
     control = prefix / "bin/dcpctl"
     if control.is_file():
         if (prefix / "tools/watchdog.py").is_file():
@@ -960,29 +977,82 @@ def _stop_existing_installation(prefix):
         raise ValueError(f"安装前旧受管进程尚未实际退出：{active}")
 
 
-def _start_installed_watchdog(prefix, service_manager):
-    safe_path(prefix, "logs/console/watchdog.console.log").parent.mkdir(parents=True, exist_ok=True)
-    if service_manager == "systemd":
-        template = safe_path(prefix, "systemd/dcp-watchdog.service")
-        unit = Path("/etc/systemd/system/dcp-watchdog.service")
-        with tempfile.NamedTemporaryFile(prefix=".dcp-watchdog-", dir=unit.parent, delete=False) as stream:
-            pending = Path(stream.name)
+def install_watchdog_service(prefix):
+    """注册所属系统服务，不启动进程或开启自启；只在显式服务管理时调用。"""
+    _validate_service_manager(prefix, "systemd")
+    template = installed_path(prefix, "systemd/dcp-watchdog.service")
+    unit = WATCHDOG_UNIT.resolve()
+    with tempfile.NamedTemporaryFile(prefix=".dcp-watchdog-", dir=unit.parent, delete=False) as stream:
+        pending = Path(stream.name)
+    try:
+        shutil.copy2(template, pending)
+        pending.chmod(0o644)
+        pending.replace(unit)
+    finally:
+        unlink_if_exists(pending)
+    subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20, stdout=sys.stderr)
+
+
+def autostart(prefix, operation):
+    """独立管理开机自启；enable/disable 均不改变当前进程运行状态。"""
+    unit = WATCHDOG_UNIT
+    if unit.exists() and not _owns_watchdog_unit(prefix, unit):
+        if operation == "status":
+            return {"enabled": False}
+        raise ValueError("已有 dcp-watchdog.service 属于其他安装根，拒绝修改")
+    if operation == "status":
+        if not unit.exists():
+            return {"enabled": False}
+        result = subprocess.run(["systemctl", "is-enabled", unit.name], capture_output=True, text=True, timeout=20)
+        if result.returncode not in {0, 1}:
+            raise ValueError("无法读取开机自启状态：" + result.stderr.strip())
+        return {"enabled": result.returncode == 0}
+    if operation not in {"enable", "disable"}:
+        raise ValueError("开机自启操作必须为 enable、disable 或 status")
+    if operation == "disable" and not unit.exists():
+        with lifecycle_lock(prefix):
+            state = load_state(prefix)
+            state["service_manager"] = "manual"
+            save_state(prefix, state)
+        return {"enabled": False}
+    _validate_service_manager(prefix, "systemd")
+    with lifecycle_lock(prefix):
+        _validate_service_manager(prefix, "systemd")
+        state = load_state(prefix)
+        if not state["bundle_installed"]:
+            raise ValueError("请先完成 DCP 安装，再设置开机自启")
+        previous = dict(state)
+        old_content = unit.read_bytes() if unit.exists() else None
+        was_enabled = autostart(prefix, "status")["enabled"]
         try:
-            shutil.copy2(template, pending)
-            pending.chmod(0o644)
-            pending.replace(unit)
-        finally:
-            unlink_if_exists(pending)
-        subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20, stdout=sys.stderr)
-        subprocess.run(["systemctl", "enable", "--now", "dcp-watchdog.service"], check=True, timeout=160, stdout=sys.stderr)
-    else:
-        # 显式切换为 manual 后，属于本安装根的旧单服务不能继续开机自启。
-        unit = Path("/etc/systemd/system/dcp-watchdog.service")
-        if os.geteuid() == 0 and Path("/run/systemd/system").is_dir() and unit.is_file() and not unit.is_symlink():
-            if _owns_watchdog_unit(prefix, unit):
-                subprocess.run(["systemctl", "disable", "dcp-watchdog.service"], check=True, timeout=20, stdout=sys.stderr)
-        subprocess.run([str(prefix / "bin/dcpctl"), "watchdog", "start"],
-                       check=True, timeout=130, stdout=subprocess.DEVNULL)
+            if operation == "enable":
+                install_watchdog_service(prefix)
+            subprocess.run(["systemctl", operation, unit.name], check=True, timeout=20, stdout=sys.stderr)
+            state["service_manager"] = "systemd" if operation == "enable" else "manual"
+            save_state(prefix, state)
+        except Exception as error:
+            failures = []
+            try:
+                subprocess.run(["systemctl", "enable" if was_enabled else "disable", unit.name],
+                               check=True, timeout=20, stdout=sys.stderr)
+            except (OSError, subprocess.SubprocessError) as failure:
+                failures.append(str(failure))
+            try:
+                if old_content is None:
+                    unlink_if_exists(unit)
+                else:
+                    unit.write_bytes(old_content)
+                subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20, stdout=sys.stderr)
+            except (OSError, subprocess.SubprocessError) as failure:
+                failures.append(str(failure))
+            try:
+                save_state(prefix, previous)
+            except (OSError, ValueError) as failure:
+                failures.append(str(failure))
+            if failures:
+                raise RuntimeError("自启修改失败且恢复未完成：" + "; ".join(failures)) from error
+            raise
+    return {"enabled": operation == "enable"}
 
 
 def validate_command_entry(prefix, entry):
@@ -1018,19 +1088,36 @@ def command_entry_path(prefix, state, command_dir):
 
 
 @contextmanager
+def reserve_command_entry(prefix, state, command_dir):
+    """安装前实际建立入口；后续失败只撤销本次创建的链接，不影响原有入口。"""
+    entry = command_entry_path(prefix, state, command_dir)
+    created = None
+    if not entry.is_symlink():
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.symlink_to(prefix / "bin/dcpctl")
+        created = entry.lstat().st_ino
+    try:
+        yield entry
+    except BaseException:
+        if created is not None and entry.is_symlink() and entry.lstat().st_ino == created:
+            entry.unlink()
+        raise
+
+
+@contextmanager
 def migrate_runtime_layout(prefix):
     """旧代退出且持生命周期锁时迁移已知目录；冲突先拒绝，安装失败按逆序归还。"""
     if alive_record(prefix):
         raise ValueError("运行数据迁移前受管进程必须实际退出")
 
     def migration_path(name):
-        # safe_path 允许前缀内链接；目录改名还必须拒绝每一级链接，避免迁移别处的用户数据。
+        # 现场已有链接及其目标保持原位；目录迁移不移动任何链接目标中的数据。
         path = prefix
         for part in PurePosixPath(name).parts:
             path = path / part
             if path.is_symlink():
-                raise ValueError("运行目录迁移不能通过符号链接：" + name)
-        return safe_path(prefix, name)
+                return None
+        return installed_path(prefix, name)
 
     locations = (("db", "data/db"), ("result", "data/results"),
                  ("plugins/acoustic/data", "data/plugins/acoustic"),
@@ -1040,7 +1127,11 @@ def migrate_runtime_layout(prefix):
     moves = []
     for original, destination in locations:
         old, new = migration_path(original), migration_path(destination)
+        if old is None or new is None:
+            continue
         if not old.exists():
+            continue
+        if old.is_dir() and any(path.is_symlink() for path in old.rglob("*")):
             continue
         if not old.is_dir() or new.exists():
             raise ValueError("运行目录迁移冲突，保留两侧内容，请先人工核对：" + original + " -> " + destination)
@@ -1052,7 +1143,11 @@ def migrate_runtime_layout(prefix):
     for name in ("cache", "input_snapshots"):
         original, destination = acoustic_root + "/acoustic/" + name, acoustic_root + "/" + name
         old, new = migration_path(original), migration_path(destination)
+        if old is None or new is None:
+            continue
         if not old.exists():
+            continue
+        if old.is_dir() and any(path.is_symlink() for path in old.rglob("*")):
             continue
         if not old.is_dir() or new.exists():
             raise ValueError("运行目录迁移冲突，保留两侧内容，请先人工核对：" + original + " -> " + destination)
@@ -1080,24 +1175,45 @@ def migrate_runtime_layout(prefix):
 
 
 def install_bundle(source, prefix, service_manager=None, command_dir=None):
-    """先验证并在锁外停止旧项目，再执行全量事务；启动失败保留已安装内容。"""
+    """预留命令入口后停止旧代并安装；完成后不启动进程、不启用系统服务。"""
     source, prefix = Path(source).resolve(), Path(prefix).resolve()
     load_bundle(source)
     state = load_state(prefix)
+    switch_to_manual = service_manager == "manual" and state["service_manager"] == "systemd"
+    previous = dict(state)
+    was_enabled = autostart(prefix, "status")["enabled"] if switch_to_manual else False
     if service_manager is None:
-        service_manager = state["service_manager"] if state["bundle_id"] is not None else "systemd"
-    _validate_service_manager(prefix, service_manager)
+        service_manager = state["service_manager"] if state["bundle_installed"] else "manual"
+    if service_manager not in {"manual", "systemd"}:
+        raise ValueError("服务管理方式必须是 systemd 或 manual")
     old = manifests(prefix)
     state = load_state(prefix)
     if "platform" in state["removed_components"]:
         raise ValueError("平台组件不能保持卸载状态，请先修复安装状态")
-    command_entry_path(prefix, state, command_dir)
-    _stop_existing_installation(prefix)
+    with reserve_command_entry(prefix, state, command_dir) as entry:
+        _stop_existing_installation(prefix)
+        if switch_to_manual:
+            autostart(prefix, "disable")
+        try:
+            _install_bundle_files(source, prefix, service_manager, entry)
+        except Exception:
+            if switch_to_manual:
+                autostart(prefix, "enable" if was_enabled else "disable")
+                save_state(prefix, previous)
+            raise
+    print(f"全量包安装完成，项目未启动：{prefix}")
+    search_path = {Path(value).expanduser().resolve() for value in os.environ.get("PATH", "").split(os.pathsep) if value}
+    if entry.parent not in search_path:
+        print(f"命令入口已创建：{entry}；请将 {entry.parent} 加入 PATH 后直接使用 dcpctl")
+
+
+def _install_bundle_files(source, prefix, service_manager, entry):
+    """在生命周期锁内发布完整安装；入口已预留，任何失败由外层恢复入口。"""
     with lifecycle_lock(prefix), migrate_runtime_layout(prefix):
-        index, sources, identity = load_bundle(source)
+        _, sources = load_bundle(source)
         old = manifests(prefix)
         state = load_state(prefix)
-        fresh = not old and state["bundle_id"] is None
+        fresh = not old and not state["bundle_installed"]
         selected = set(COMPONENTS) if fresh else (set(old) & COMPONENTS) - set(state["removed_components"])
         if "platform" not in selected:
             selected.add("platform")
@@ -1110,38 +1226,23 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None):
             if not template.is_file():
                 template = folder / "plugin.yaml"
             instance = config_root + "/acoustic.yaml"
-            destination = safe_path(prefix, instance)
-            if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+            destination = installed_path(prefix, instance)
+            if destination.exists() and not destination.is_file():
                 raise ValueError("默认声学实例配置必须是普通文件，保留内容未改动")
             if not destination.exists():
                 generated[instance] = template.read_bytes()
             state["enabled_instances"] = ["acoustic"]
-        elif state["bundle_id"] is None:
+        elif not state["bundle_installed"]:
             # 旧部署没有启用意图文件，以已存在的实例配置建立首次迁移偏好。
             state["enabled_instances"] = sorted({path.stem for component in selected
                 for path in (prefix / old.get(component, {}).get("config_root", f"plugins/{component}/conf")).glob("*.yaml")
                 if component != "model"
                 if path.name not in CONFIG_TEMPLATE_NAMES})
-        state["bundle_id"] = identity
-        state["bundle_components"] = {entry["component"]: entry["manifest_sha256"] for entry in index["components"]}
+        state["bundle_installed"] = True
         state["service_manager"] = service_manager
-        state["command_entry"] = str(command_entry_path(prefix, state, command_dir))
+        state["command_entry"] = str(entry)
         ComponentInstallation([sources[name] for name in ("platform", "acoustic", "model") if name in selected],
                               prefix, state=state, generated_files=generated).run()
-    try:
-        _start_installed_watchdog(prefix, service_manager)
-    except (OSError, subprocess.SubprocessError) as error:
-        try:
-            subprocess.run([str(prefix / "bin/dcpctl"), "watchdog", "stop"],
-                           check=True, timeout=100, stdout=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError) as cleanup:
-            raise ValueError(f"文件安装已完成，但项目启动及收尾失败：{error}；{cleanup}") from error
-        raise ValueError(f"文件安装已完成，但项目启动失败；已停止自动重启，诊断和安装状态保留：{error}") from error
-    print(f"全量包安装及项目启动完成：{prefix}")
-    entry = Path(state["command_entry"])
-    search_path = {Path(value).expanduser().resolve() for value in os.environ.get("PATH", "").split(os.pathsep) if value}
-    if entry.parent not in search_path:
-        print(f"命令入口已创建：{entry}；请将 {entry.parent} 加入 PATH 后直接使用 dcpctl")
 
 
 def bundle_install_root(parent):
@@ -1157,21 +1258,21 @@ def _configured_listener_ports(prefix):
     """读取现行配置的真实监听端口；无实例时保留安装默认端口，描述失败阻止分配。"""
     ports = {8710, 8720, 8730}
     descriptions = []
-    platform_config = safe_path(prefix, "conf/platform.yaml")
+    platform_config = installed_path(prefix, "conf/platform.yaml")
     if platform_config.exists() or platform_config.is_symlink():
         descriptions.append((prefix / "bin/dcp_platform", platform_config, ("rpc_endpoint",), ("http_port",)))
     for component, manifest in manifests(prefix).items():
         if "plugin_executable" not in manifest:
             continue
-        directory = safe_path(prefix, manifest.get("config_root", f"plugins/{component}/conf"))
-        program = safe_path(prefix, manifest["plugin_executable"])
+        directory = installed_path(prefix, manifest.get("config_root", f"plugins/{component}/conf"))
+        program = installed_path(prefix, manifest["plugin_executable"])
         for config in sorted(directory.glob("*.yaml")):
             if config.name not in CONFIG_TEMPLATE_NAMES:
                 descriptions.append((program, config, ("endpoint",), ()))
     for program, config, endpoint_fields, port_fields in descriptions:
-        safe_path(prefix, config.relative_to(prefix).as_posix())
-        if config.is_symlink() or not config.is_file():
-            raise ValueError("监听端口配置必须是受管普通文件：" + str(config))
+        installed_path(prefix, config.relative_to(prefix).as_posix())
+        if not config.is_file():
+            raise ValueError("监听端口配置必须是有效文件：" + str(config))
         try:
             output = subprocess.check_output([str(program), "--describe_config", "--config=" + str(config)],
                                              cwd=prefix, timeout=10, text=True, stderr=subprocess.PIPE)
@@ -1238,12 +1339,16 @@ def configure_discovered_model(prefix, directory, manifest):
     instance_name(name)
     if name + ".yaml" in CONFIG_TEMPLATE_NAMES:
         raise ValueError("模型目录名不能使用实例模板保留名")
-    config_path = safe_path(prefix, f"plugins/model/conf/{name}.yaml")
+    config_path = installed_path(prefix, f"plugins/model/conf/{name}.yaml")
     if config_path.exists() or config_path.is_symlink():
         return False
-    if directory.is_symlink() or any(path.is_symlink() for path in directory.rglob("*")):
-        raise ValueError("自动发现的 Model 包不得含符号链接")
-    program = safe_path(prefix, manifest["plugin_executable"])
+    if directory.is_symlink():
+        raise ValueError("Model 发现入口不能链接到包外目录")
+    validate_model_links(directory)
+    for path in directory.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            path.chmod(runtime_file_mode(path.name, path.stat().st_mode & 0o777))
+    program = installed_path(prefix, manifest["plugin_executable"])
     configuration = {"model_dir": directory.relative_to(prefix).as_posix(), "instance_name": name}
     # 原生描述不加载动态库；实际加载由拥有并发准入和退出保障的正式实例完成。
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1272,7 +1377,7 @@ def configure_discovered_model(prefix, directory, manifest):
                 if component == "model":
                     continue
                 root = current.get(component, {}).get("config_root", f"plugins/{component}/conf")
-                other = safe_path(prefix, root + "/" + name + ".yaml")
+                other = installed_path(prefix, root + "/" + name + ".yaml")
                 if other.exists() or other.is_symlink():
                     raise ValueError("模型目录名与已有插件实例重名")
             database = (prefix / "data/db/plugin.db").resolve().as_uri() + "?mode=ro"
@@ -1300,9 +1405,7 @@ def discover_models(prefix, stopping):
     result = {"instances": [], "errors": {}}
     if "plugin_executable" not in manifest:
         return result
-    directory = safe_path(prefix, "plugins/model/models")
-    if directory.is_symlink():
-        raise ValueError("Model 自动发现根目录不能是符号链接")
+    directory = installed_path(prefix, "plugins/model/models")
     if not directory.exists():
         return result
     for package in sorted(directory.iterdir()):
@@ -1325,20 +1428,27 @@ def import_model(prefix, source, name, offline=False):
     """匹配预置身份并原子导入模型；版本来自包，生成唯一实例 YAML，不改写包元数据和静态身份。"""
     instance_name(name)
     from process_groups import verify_process
-    destination = safe_path(prefix, f"plugins/model/models/{name}")
+    destination = installed_path(prefix, f"plugins/model/models/{name}")
     if destination.exists() or destination.is_symlink():
         raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
-    config_path = safe_path(prefix, f"plugins/model/conf/{name}.yaml")
+    config_path = installed_path(prefix, f"plugins/model/conf/{name}.yaml")
     if config_path.exists() or config_path.is_symlink():
         raise ValueError("Model 实例配置已经存在；不覆盖已有配置")
     source = source.resolve()
-    for path in source.rglob("*"):
-        if path.is_symlink():
-            raise ValueError("导入的 Model 包不得含符号链接")
+    validate_model_links(source)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".import-", dir=destination.parent) as temporary:
         pending = Path(temporary) / "model"
-        shutil.copytree(source, pending)
+        shutil.copytree(source, pending, symlinks=True)
+        for path in pending.rglob("*"):
+            if path.is_symlink():
+                if Path(os.readlink(path)).is_absolute():
+                    original = source / path.relative_to(pending)
+                    target = pending / original.resolve().relative_to(source)
+                    path.unlink()
+                    path.symlink_to(os.path.relpath(target, path.parent))
+            elif path.is_file():
+                path.chmod(runtime_file_mode(path.name, path.stat().st_mode & 0o777))
         program = prefix / "plugins/model/bin/dcp_plugin_model"
         candidate = Path(temporary) / "instance.yaml"
         configuration = {"model_dir": str(pending), "instance_name": name}
@@ -1360,7 +1470,7 @@ def import_model(prefix, source, name, offline=False):
                 raise ValueError("Model 实例配置已经存在；不覆盖已有配置")
             for component in manifests(prefix).values():
                 root = component.get("config_root")
-                if component.get("component") != "model" and root and (safe_path(prefix, root) / (name + ".yaml")).exists():
+                if component.get("component") != "model" and root and (installed_path(prefix, root) / (name + ".yaml")).exists():
                     raise ValueError("模型导入名与已有插件实例重名")
             database = (prefix / "data/db/plugin.db").resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(database, uri=True, timeout=.1)) as connection:
@@ -1368,7 +1478,7 @@ def import_model(prefix, source, name, offline=False):
                 check_model_identity(connection, description)
                 port = allocate_model_port(prefix)
                 platform_endpoint = "127.0.0.1:8720"
-                platform_config = safe_path(prefix, "conf/platform.yaml")
+                platform_config = installed_path(prefix, "conf/platform.yaml")
                 if platform_config.exists():
                     output = subprocess.check_output([str(prefix / "bin/dcp_platform"), "--describe_config",
                         "--config=" + str(platform_config)], cwd=prefix, text=True, timeout=10)

@@ -31,6 +31,17 @@ class PluginRegistryTest(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_generate_preserves_database_link_and_updates_the_real_target(self):
+        self.assertEqual(self.generate().returncode, 0)
+        before = self.registry_rows()
+        target = self.directory / "actual-plugin.db"
+        self.database.rename(target)
+        self.database.symlink_to(target)
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.database.is_symlink())
+        self.assertEqual(self.registry_rows(), before)
+
     def generate(self, catalog=CATALOG):
         if Path(catalog).suffix == ".json":
             generated = self.directory / "catalog.sql"
@@ -359,6 +370,7 @@ class PluginRegistryTest(unittest.TestCase):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)
         (source / "main.cpp").write_text("int main() { return 0; }\n")
+        (source / "brpc.cpp").write_text("void DcpBrpcFixture() {}\n")
         # 只安装 model，不执行 platform 的 CLI 安装；保留其声明所需的源路径。
         (source / "sqlite3").write_text("#!/bin/sh\nexit 0\n")
         (source / "CMakeLists.txt").write_text(
@@ -366,9 +378,13 @@ class PluginRegistryTest(unittest.TestCase):
             "project(CatalogInstallFixture VERSION 1.0 LANGUAGES CXX)\n"
             "set(CMAKE_CXX_STANDARD 17)\n"
             "set(DCP_TARGET_ARCH fixture)\n"
+            # 安装目标的正式链接规则需要 brpc；夹具提供本地静态占位库，不依赖宿主安装。
+            "add_library(brpc STATIC brpc.cpp)\n"
             'set(DCP_SQLITE3_CLI "${CMAKE_CURRENT_SOURCE_DIR}/sqlite3")\n'
             "foreach(target dcp_platform dcp_fast_acoustic_plugin dcp_model)\n"
             "  add_executable(${target} main.cpp)\n"
+            "  target_link_directories(${target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})\n"
+            "  add_dependencies(${target} brpc)\n"
             "endforeach()\n"
             f'include("{(ROOT / "cmake/DcpInstall.cmake").as_posix()}")\n')
         catalogs = source / "config"
@@ -383,6 +399,7 @@ class PluginRegistryTest(unittest.TestCase):
         catalog_directory = installed / "share/dcp"
         expected = {"plugin_schema.sql", "plugin_catalog.sql"}
         self.assertEqual({path.name for path in catalog_directory.iterdir()}, expected)
+        self.assertEqual((installed / "tools/process_groups.py").stat().st_mode & 0o777, 0o755)
         for name in expected:
             self.assertEqual((catalog_directory / name).read_bytes(), (ROOT / "resources/db" / name).read_bytes())
         self.assertFalse((installed / "plugins/model/conf").exists())

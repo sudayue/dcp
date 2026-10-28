@@ -471,7 +471,7 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
             (root / (name + ".yaml")).write_text("instance_name: acoustic\n")
         component_manager.write_json(self.prefix / "manifests/acoustic.json", {
             "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "plugins/acoustic/conf"})
-        save_state(self.prefix, {"bundle_id": None, "bundle_components": {}, "service_manager": "manual",
+        save_state(self.prefix, {"bundle_installed": False, "service_manager": "manual",
                                  "enabled_instances": list(configurations), "removed_components": []})
         self.supervisor._state_reader = process_control.daemon_state
         await self.start()
@@ -697,7 +697,7 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.geteuid() == 0, "跨 UID 的真实权限验证需要 root")
     async def test_root_watchdog_serves_unprivileged_cli_without_exposing_private_files(self):
         self.prefix.chmod(0o755)
-        save_state(self.prefix, {"bundle_id": None, "bundle_components": {}, "service_manager": "manual",
+        save_state(self.prefix, {"bundle_installed": False, "service_manager": "manual",
                                 "enabled_instances": ["acoustic"], "removed_components": []})
         self.supervisor._operation_handler = process_control.handle_operation
         await self.start()
@@ -1354,6 +1354,20 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ConsoleLogTest(unittest.TestCase):
+    def test_linked_log_directory_writes_and_rotates_inside_the_real_directory(self):
+        from console_log import ConsoleLog
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "external-logs"
+            target.mkdir()
+            link = root / "logs"
+            link.symlink_to(target, target_is_directory=True)
+            log = ConsoleLog(link / "console/test.log", max_bytes=4, backups=2)
+            log.write_bytes(b"abcdefgh")
+            self.assertTrue(link.is_symlink())
+            self.assertEqual((target / "console/test.log.1").read_bytes(), b"abcd")
+            self.assertEqual((target / "console/test.log").read_bytes(), b"efgh")
+
     def test_binary_output_without_newlines_rotates_with_a_hard_bound(self):
         from console_log import ConsoleLog
         with tempfile.TemporaryDirectory() as directory:

@@ -535,7 +535,9 @@ python3 scripts/build/package.py release
 
 唯一产物位于 build/dist，形如 `dcp-1.6.1-linux-x86_64-release.tar.gz`，同时生成 SHA-256 文件。
 格式 4 的根索引 `package.json` 独占构建信息和完整文件清单，包括文件摘要、权限与相对链接，
-并保存 platform/acoustic/model 三个组件索引，校验组件摘要和共享资产一致性。
+并保存 platform/acoustic/model 三个组件索引。安装检查组件归属和共享资产一致性，不核对源包文件或组件清单摘要；
+允许现场修改脚本，解包目录内的备份、说明等未登记文件不参与安装。源清单的摘要可缺失或过期，
+已安装文件的摘要根据实际内容建立，用于内容比较和卸载时识别本地改动。归档 `.sha256` 只供手动核验传输完整性。
 格式 2 的 `manifests/{platform,acoustic,model}.json` 仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段，
 从根索引取得构建信息和文件校验信息。框架正文保存在 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
 插件程序、配置、数据、DCP 日志和 Model 包聚合到 `plugins/<组件>/`；预置目录 SQL 位于 `share/dcp/`。
@@ -582,8 +584,12 @@ dcpctl role show
 dcpctl plugin verify acoustic
 dcpctl status all --format=json
 /opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/db/plugin.db '.tables'
-# 不配置 systemd 或开机启动时，显式选择 manual，仍运行同一看门狗
-# ./install.sh --prefix /path/to/parent --service-manager manual
+# 默认只安装；完成角色和地址配置后分别启动与开启自启
+sudo dcpctl role set combined
+sudo dcpctl start
+sudo dcpctl autostart enable
+# sudo dcpctl autostart disable
+# dcpctl autostart status
 ```
 
 根 `install.sh` 是唯一安装入口；安装后的卸载、启停、组件维护和实例管理使用 `bin/dcpctl`。
@@ -608,9 +614,17 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 | python_compat.py | Python 3.7 标准库兼容操作 |
 | console_log.py | 有界 console 字节流写入与轮转 |
 
-首次默认安装全部组件、选择 combined，生成并启用 acoustic，使用现有默认端口；端口冲突明确失败。
-Model 宿主已安装但未导入实际模型时显示待导入，不启动空实例。systemd 模式要求 root，安装器创建、
-开机启用并立即启动唯一 dcp-watchdog.service；manual 运行相同监督进程，不写系统服务。
+安装树的配置、数据、日志、管理 JSON 和静态数据库支持稳定软链接；JSON/数据库更新真实目标并保留链接，锁文件保持实体。
+旧运行目录经过或包含链接时保留原位，不自动搬动链接目标。清除安装根不跟随链接删除外部数据。
+Model 导入和自动发现允许包内有效链接，拒绝断链、循环和包外目标；导入副本保留链接并将脚本、动态库实体设置为 0755。
+发布包及安装树的 Python/Bash 脚本、程序和动态库实体统一 0755，普通配置/JSON/SQL 为 0644。
+安装入口与 dcpctl 统一选择 Python：默认 PATH 中的 python3，可选 DCP_PYTHON；systemd 记录安装时解释器绝对路径。
+
+首次默认安装全部组件、生成 combined 配置及 acoustic 启用意图；安装不占用端口，显式启动时检查端口冲突。
+Model 宿主已安装但未导入实际模型时显示待导入，不启动空实例。默认安装使用 manual，仅发布文件、配置和启用意图，
+不启动进程、不注册或开启自启；配置角色后显式 start。autostart enable/disable/status 独立控制开机自启，不改变当前进程。
+显式 systemd 启动及自启设置要求 root 和可用的 systemd，注册唯一 dcp-watchdog.service；manual 不查询宿主系统服务。
+安装前实际准备命令入口，入口创建失败不停止旧进程、不写安装树；失败时恢复本次入口预留。
 监督器为各实例建立独立 POSIX 会话，以 PID/启动 tick 核对本代主进程，按会话及进程组识别派生进程。
 manual 安装、源码运行与离线 verify 均可由普通用户执行，无需委派目录、内存控制器或系统内存策略。
 运行状态 resources 展示进程组号、成员 PID 与同组 RSS；RSS 仅供观测，不用于触发重启。
@@ -662,10 +676,11 @@ Model 每次启动从当前节点配置取得 Platform 地址，无需同步实�
 全量升级先停止旧看门狗和子进程，再更新共享工具和现存组件；保留角色、禁用及显式卸载，不自动补装。
 未指定 --service-manager 时升级沿用已有管理方式；显式 systemd→manual 只停用属于当前安装根的看门狗服务。
 组件定向维护由在线看门狗暂停对应实例重启，确认实际退出后提交文件事务；离线仍检查遗留受管进程。
-重装必须显式提供与当前完整包身份、架构、构建模式匹配的 source，不自动下载或缓存完整包。
+重装必须显式提供完整包 source，仍检查目标系统、架构和实际共享文件冲突，不绑定原包摘要、版本或构建模式，
+不自动下载或缓存完整包。
 安装后的 `manifests/<组件>.json` 记录实际文件所有者、文件校验信息和插件定位；源包构建与登记信息用于安装校验，
-不重复存入已安装清单。`.dcp-installation.json` 保存完整包身份、服务管理方式、启用/卸载意图，
-不保存模型身份、端口副本。
+不重复存入已安装清单。`.dcp-installation.json` 保存全量安装标记、服务管理方式、启用/卸载意图，
+不保存原包摘要、模型身份或端口副本；旧状态的包摘要在读取时转换为安装标记，下次保存时移除。
 Model 的部署选择只保存在实例 YAML，不能写入外部模型包。
 文件、清单、静态登记及管理意图采用同一可回滚事务；共享资产变化要求全部既有所有者参与且内容/权限一致。
 维护事务使用 .dcp-lifecycle.lock，客户端不持该锁等待看门狗 IPC。
@@ -703,7 +718,7 @@ sudo dcpctl uninstall --purge
 
 自动发现仅处理非隐藏的直接子目录，每个目录须是完整的 `model_info.json + lib/` 包，目录名作为实例名。
 先通过正式宿主匹配静态身份、检查容量与动态库 ABI，再生成同名实例 YAML、分配独立端口并持久启用；
-不复制或改写原包、不写静态身份库，使用 Model 默认额度。缺失或歧义身份、坏包、非法实例名、符号链接及
+不复制或改写包元数据和库正文、不写静态身份库，按交付规则设置脚本和动态库执行权限，使用 Model 默认额度。缺失或歧义身份、坏包、非法实例名、断链/循环/包外链接及
 跨组件重名按包报错，其他包继续扫描；修复后可等待下次周期或立即执行 `plugin scan`。
 建议先复制到隐藏暂存目录，完整后原子改名为正式目录，避免扫描到复制中的包。
 
@@ -751,7 +766,7 @@ watchdog stop 或监督器关停时先排空项目，再退出监督器。
 插件宿主自身超期以退出码 2 失败退出。唯一服务使用 root、Type=notify、KillMode=mixed，
 TimeoutStartSec=150、TimeoutStopSec=90；看门狗自身为 Restart=on-failure，3 秒间隔、300 秒最多三次启动。
 systemd 继续提供服务自身的最终退出收尾；manual 使用同样的每代业务收尾，但不提供对看门狗自身的外层恢复。
-首次安装提交后启动失败保留已安装内容和诊断，并停止本次进程及自动重启。
+安装及升级完成后均不自动启动；显式 start 的失败保留诊断并执行原有退出收尾。
 完整停止与故障政策见 [部署说明](../scripts/deploy/README.md)；真实 systemd 验收在隔离容器执行，不操作宿主服务。
 
 ## 8. 网络与版本边界

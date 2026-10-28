@@ -22,10 +22,10 @@ from typing import Optional
 
 from python_compat import to_thread, unlink_if_exists
 
-from component_manager import discover_models, import_model, install_component, uninstall, uninstall_bundle
+from component_manager import autostart, discover_models, import_model, install_component, install_watchdog_service, uninstall, uninstall_bundle
 from deployment_state import (
     CONFIG_TEMPLATE_NAMES, ProcessRecord, ProcessTarget, alive_record, instance_name, lifecycle_lock, load_state,
-    manifests, safe_path, save_state, runtime_snapshot,
+    installed_path, manifests, safe_path, save_state, runtime_snapshot,
 )
 from plugin_registry import RegistryError, valid_id
 from watchdog import Watchdog, WatchdogError, request
@@ -189,7 +189,7 @@ def configured_instances(prefix, include_removed=False, installed=None):
         manifest = installed.get(component, {})
         if "plugin_executable" not in manifest and not include_removed:
             continue
-        directory = safe_path(prefix, manifest.get("config_root", "plugins/" + component + "/conf"))
+        directory = installed_path(prefix, manifest.get("config_root", "plugins/" + component + "/conf"))
         for path in sorted(directory.glob("*.yaml")):
             if path.name in CONFIG_TEMPLATE_NAMES:
                 continue
@@ -246,6 +246,7 @@ def watchdog_command(prefix, action):
             return current
         ensure_offline(prefix)
         if state["service_manager"] == "systemd":
+            install_watchdog_service(prefix)
             _systemctl("reset-failed")
             _systemctl("start")
             return request(prefix, "status", timeout=5)
@@ -279,13 +280,12 @@ def watchdog_command(prefix, action):
     record = ProcessRecord.read(prefix / "run/watchdog.pid")
     if state["service_manager"] == "systemd":
         _systemctl("stop")
-    else:
-        current = online_status(prefix)
-        if current is not None:
-            request(prefix, "shutdown", timeout=5)
-        else:
-            if record is not None and record.is_managed():
-                os.kill(record.pid, signal.SIGTERM)
+    # enable 只设置下次开机行为；当前代仍可能是此前手动启动的看门狗。
+    current = online_status(prefix)
+    if current is not None:
+        request(prefix, "shutdown", timeout=5)
+    elif record is not None and record.is_managed():
+        os.kill(record.pid, signal.SIGTERM)
     deadline = time.monotonic() + 70
     while (alive_record(prefix) or (record is not None and record.is_same_process())) and time.monotonic() < deadline:
         time.sleep(.1)
@@ -303,6 +303,7 @@ class OriginalConfiguration:
     mode: int
     atime_ns: int
     mtime_ns: int
+    target: Path
 
 
 class ConfigurationChange:
@@ -313,16 +314,18 @@ class ConfigurationChange:
         self.original = {}
         self.applied = []
         for path in replacements:
-            if path.is_symlink() or not path.is_file():
+            if not path.is_file():
                 raise ValueError("配置不是受管普通文件：" + str(path))
             stat = path.stat()
             self.original[path] = OriginalConfiguration(
                 content=path.read_bytes(), mode=stat.st_mode & 0o777,
-                atime_ns=stat.st_atime_ns, mtime_ns=stat.st_mtime_ns,
+                atime_ns=stat.st_atime_ns, mtime_ns=stat.st_mtime_ns, target=path.resolve(),
             )
 
     @staticmethod
     def _replace(path, content, mode):
+        path = path.resolve()
+        original = path.stat()
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(prefix=".dcp-config-", dir=path.parent, delete=False) as stream:
@@ -331,13 +334,15 @@ class ConfigurationChange:
                 stream.flush()
                 os.fsync(stream.fileno())
             temporary.chmod(mode)
+            if os.geteuid() == 0:
+                os.chown(temporary, original.st_uid, original.st_gid)
             temporary.replace(path)
         finally:
             if temporary is not None:
                 unlink_if_exists(temporary)
 
     def apply(self):
-        if any(path.is_symlink() or path.read_bytes() != original.content
+        if any(path.resolve() != original.target or path.read_bytes() != original.content
                for path, original in self.original.items()):
             raise ValueError("等待排空期间配置被修改，取消本次角色变更")
         try:
@@ -376,7 +381,7 @@ def prepare_role_change(prefix, arguments):
         raise ValueError("execution 必须指定 --control-endpoint")
     current = platform_description(prefix)
     program = prefix / "bin/dcp_platform"
-    platform_path = safe_path(prefix, "conf/platform.yaml")
+    platform_path = installed_path(prefix, "conf/platform.yaml")
     command = [str(program), "--configure_role=" + role, "--config=" + str(platform_path)]
     for key in ("rpc_endpoint", "control_endpoint", "http_port"):
         if arguments.get(key) is not None:
@@ -610,6 +615,8 @@ def run_cli(arguments, display=None):
     if arguments.action == "uninstall":
         return uninstall_bundle(arguments.prefix, purge=arguments.purge)
     prefix = arguments.prefix.resolve()
+    if arguments.action == "autostart":
+        return autostart(prefix, arguments.operation)
     if arguments.action == "watchdog":
         result = watchdog_command(prefix, arguments.operation)
         if display is not None:
@@ -1082,6 +1089,8 @@ def render_result(arguments, result, display, instances):
             for key, value in sorted(result.items()):
                 if key not in {"role", "platform_role", "rpc_endpoint", "control_endpoint", "http_port"}:
                     lines.append(cell_text(key) + "：" + cell_text(value))
+    elif action == "autostart":
+        lines = ["开机自启：" + ("已开启" if result["enabled"] else "未开启") + "。"]
     elif action == "uninstall":
         lines = ["DCP 整套卸载完成。" if result.get("purged") else "DCP 整套程序卸载完成。",
                  ("已清除安装目录：" if result.get("purged") else "安装目录：") + cell_text(result.get("prefix")),
@@ -1187,6 +1196,9 @@ def main():
     command = commands.add_parser("watchdog")
     command.add_argument("operation", choices=("start", "stop", "restart", "status", "run"))
     add_output_arguments(command, detailed=True)
+    command = commands.add_parser("autostart", help="独立管理开机自启，不改变当前进程状态")
+    command.add_argument("operation", choices=("enable", "disable", "status"))
+    add_output_arguments(command)
     command = commands.add_parser("role")
     command.add_argument("operation", choices=("show", "set"))
     command.add_argument("role", choices=("combined", "control", "execution"), nargs="?")

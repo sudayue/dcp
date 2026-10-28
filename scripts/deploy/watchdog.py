@@ -263,8 +263,6 @@ class Watchdog:
     async def serve(self, discover=None):
         self.prefix.mkdir(parents=True, exist_ok=True)
         run = self.prefix / "run"
-        if run.is_symlink():
-            raise WatchdogError("run 目录不能是符号链接", "invalid_configuration")
         run.mkdir(mode=0o700, exist_ok=True)
         # 只开放已知 socket 路径的穿越权限；PID 文件和目录写权限仍归安装用户。
         run.chmod(stat.S_IMODE(run.stat().st_mode) | 0o111)

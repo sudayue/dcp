@@ -32,7 +32,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         self.config = self.prefix / "conf/platform.yaml"
         self.config.parent.mkdir()
         self.config.write_bytes(b"old configuration\n")
-        save_state(self.prefix, {"bundle_id": None, "bundle_components": {}, "service_manager": "manual",
+        save_state(self.prefix, {"bundle_installed": False, "service_manager": "manual",
                                  "enabled_instances": ["acoustic"], "removed_components": []})
         acoustic = self.prefix / "plugins/acoustic/conf/acoustic.yaml"
         acoustic.parent.mkdir(parents=True)

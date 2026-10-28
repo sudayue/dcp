@@ -3,8 +3,8 @@
 部署入口用于已经解包的全量发布包，不自动下载算法。当前版本为 1.6.1，内部保留 platform、acoustic、model
 三个组件的独立清单，公开打包入口不再接受组件选择。
 
-`install.sh --prefix <安装父目录>` 是唯一安装入口，校验全量索引、组件摘要、架构、构建信息和共享资产后一次
-安装并启动。默认父目录 `/opt` 对应实际安装根 `/opt/dcp`；`--prefix /custom` 对应 `/custom/dcp`。
+`install.sh --prefix <安装父目录>` 是唯一安装入口，检查全量索引、架构、构建信息和共享资产后一次
+仅安装，不启动进程或开启自启。默认父目录 `/opt` 对应实际安装根 `/opt/dcp`；`--prefix /custom` 对应 `/custom/dcp`。
 `bin/dcpctl` 是统一命令入口；`dcpctl watchdog run` 在当前前台进程运行看门狗，systemd 和 manual
 都使用这一命令。运行包的安装器、CLI 和看门狗支持 Python 3.7.9 及以上版本，仅依赖标准库。
 管理客户端与常驻看门狗仍为独立进程；`tools/` 交付以下 Python 模块：
@@ -28,10 +28,14 @@
 插件程序和配置位于 `plugins/<组件>/`；运行数据位于 `data/plugins/<组件>/`，DCP 日志位于 `logs/plugins/<组件>/`，Model 包位于 `plugins/model/models/`。
 Schema 与预置目录 SQL 位于 `share/dcp/`，运行包不交付目录 JSON 或 Model 实例模板。
 共用工具和依赖库按内容共享。正式程序使用相对 RPATH 查找集中在 `lib/` 的运行依赖。
+安装不核对源包的文件或组件清单摘要，允许现场修改脚本及保留备份、说明等额外文件；额外文件不参与安装。
+源清单中的 SHA-256 可缺失或过期，安装时按实际内容建立已安装文件摘要，仅用于内容比较与后续卸载的本地改动识别。
+发布归档旁的 `.sha256` 供交付时手动核对传输完整性，不作为安装前置条件。
 C++ 标准库 `libstdc++.so.6` 与异常展开库 `libgcc_s.so.1` 按 CMake 实际编译器定位并随依赖闭包交付，不依赖生产机的旧 GLIBCXX/CXXABI 版本。
 打包校验每个 ELF 需要的 GLIBCXX/CXXABI 版本，随包库缺失所需版本时直接失败。
 glibc 和动态加载器仍由目标系统提供，构建机须遵守目标系统 glibc 基线。
-实体库权限为 `0755`，使用真实版本文件与运行所需的 SONAME 相对软链接，正文只保存一份；不补开发链接使用的
+交付包和安装树中的 Python/Bash 脚本、程序及动态库实体统一为 `0755`，配置、JSON、SQL 等普通文件为 `0644`；
+直接执行的脚本提供 shebang。动态库使用真实版本文件与运行所需的 SONAME 相对软链接，正文只保存一份；不补开发链接使用的
 无版本别名，例如 `libfmt.so.10` 指向唯一的 `libfmt.so.10.2.1`。
 `tools/sqlite3` 是生产数据库查询使用的原生 CLI，通过 `$ORIGIN/../lib` 的 DT_RPATH
 与正式程序共用唯一的 `lib/libsqlite3.so`，其运行依赖一并纳入最小闭包。
@@ -55,6 +59,9 @@ DCP 文件日志保留原有 spdlog 写入及轮转：Platform 默认 `logs/plat
 
 ~~~bash
 sudo ./install.sh --prefix /opt
+sudo dcpctl role set combined
+sudo dcpctl start
+sudo dcpctl autostart enable
 dcpctl watchdog status
 dcpctl role show
 dcpctl status all --format=json
@@ -65,13 +72,18 @@ dcpctl plugin install acoustic --source /path/to/full-package
 dcpctl plugin enable acoustic
 ~~~
 
-首次默认安装要求 root，创建并开机启用唯一 `dcp-watchdog.service`，安装完成立即启动。首次安装全部组件，
-默认 combined，生成并启用 acoustic。Model 宿主已安装时仍需放置实际模型包或显式导入，不启动空实例。
+首次安装默认 manual，安装全部组件，生成 combined 配置及 acoustic 启用意图，完成后不启动进程、不注册或开启自启。
+安装到可写目录可用普通用户；写入 /opt 等系统目录按操作系统权限使用 sudo。配置角色和地址后显式执行
+`dcpctl start`；开机自启单独用 `sudo dcpctl autostart enable` 开启、`sudo dcpctl autostart disable` 关闭，
+`dcpctl autostart status` 查询。enable/disable 不启动、停止或重启当前进程。
+Model 宿主已安装时仍需放置实际模型包或显式导入，不启动空实例。
 root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
 `--command-dir <目录>` 可指定入口目录。已有其他程序或指向其他安装根的入口会触发冲突错误，升级沿用已有入口。
 `dcpctl` 解析自身软链接以定位安装根；入口目录位于 PATH 时可直接运行命令。
-使用 `./install.sh --prefix <目录> --service-manager manual`
-运行相同看门狗，不配置系统服务或开机启动；显式路径保存到安装状态，不能省略并自动借用 shell 所在组。
+`--service-manager manual/systemd` 仅选择后续显式启动的管理方式；初装默认 manual，升级沿用现有方式，均不自动启动。
+只有显式使用 systemd 启动或设置自启时才检查 root/systemd 并注册唯一 dcp-watchdog.service；普通 manual 安装不查询系统服务。
+明确从既有 systemd 部署切换 manual 时才停用所属服务自启。命令入口安装前实际创建，失败时不停止旧代或写入安装树。
+安装入口与 dcpctl 均解析自身软链接。安装失败撤销本次新建入口并恢复原有文件和入口。
 多台默认 combined 是独立节点；组建当前集群需将计算节点设为 execution 并指定控制地址。
 
 组件 install/uninstall 管理程序文件，实例 enable/disable 持久保存启动意图；start/stop/restart
@@ -111,7 +123,7 @@ python3 scripts/generate_plugin_catalog.py --check
 
 自动发现仅处理非隐藏的直接子目录，每个目录须是完整的 `model_info.json + lib/` 包，目录名作为实例名。
 先通过正式宿主匹配静态身份、检查容量与动态库 ABI，再生成同名实例 YAML、分配独立端口并持久启用；
-不复制或改写原包、不写静态身份库，使用 Model 默认额度。缺失或歧义身份、坏包、非法实例名、符号链接及
+不复制或改写包元数据和库正文、不写静态身份库，按交付规则设置脚本和动态库执行权限，使用 Model 默认额度。缺失或歧义身份、坏包、非法实例名、断链/循环/包外链接及
 跨组件重名按包报错，其他包继续扫描；修复后可等待下次周期或立即执行 `plugin scan`。
 建议先复制到隐藏暂存目录，完整后原子改名为正式目录，避免扫描到复制中的包。
 
@@ -273,9 +285,11 @@ dcpctl role set combined --rpc-endpoint 127.0.0.1:8720 --http-port 8710
 
 全量升级先校验完整包，再在锁外停止旧看门狗及子进程；实际退出后才更新文件、清单和登记事务。
 升级保留角色、服务管理模式、禁用及显式卸载，不自动补装；仅显式 --service-manager 改变模式，切换 manual
-时停用属于本安装根的服务开机启动。组件重装必须提供匹配当前完整包身份、架构与构建模式的 source；
-不缓存完整包。卸载删除、清单和卸载意图属于同一可回滚事务，在线时先暂停对应重启并确认实际退出。
-首次文件提交后的启动失败返回非零，停止本次进程和自动重启，保留安装内容及诊断。
+时停用属于本安装根的服务开机启动。组件重装需要提供完整包 source，检查其目标系统、架构及实际共享文件冲突，
+不绑定原包摘要、版本或构建模式；不缓存完整包。安装状态只保存全量安装标记、服务方式及启用/卸载意图，
+旧状态中的原包和组件摘要在读取时转换为安装标记，下次保存时移除。
+卸载删除、清单和卸载意图属于同一可回滚事务，在线时先暂停对应重启并确认实际退出。
+安装完成即结束；端口冲突不阻断只安装，显式 start 才执行原有启动检查并报告失败。安装与升级均不自动恢复进程。
 运行通过现有并发和业务容量限制间接约束内存，实例模板和 Model 导入不生成资源额度。
 旧 YAML 未读取字段直接忽略；安装器保留用户配置并提供 .new，不调整并发默认值。
 
@@ -298,11 +312,11 @@ Model 使用自身包版本。发布只按 `plugin_id + version` 登记，不计
 并按需重新登记自定义插件身份；安装和宿主只接纳当前静态 Schema 12，拒绝其它格式。
 展示名仍可缺失或为空，仅受 512 个 UTF-8 字节限制；允许空白和控制字符，JSON 和终端分别沿用既有转义。
 Model 包名为非空身份匹配字段，非 Model 不保存包名；instanceName 的既有规则保持。
-静态 Schema 12 与运维投影格式 14 是两个独立版本域。安装归档和全量索引的文件完整性校验仍保留。
+静态 Schema 12 与运维投影格式 14 是两个独立版本域。安装保留路径、文件归属与运行状态检查，不以源包摘要阻断安装。
 `--purge` 显式删除整个经验证的安装根，包含上述保留内容；删除不跟随内部软链接清理根外目标。
 清除时先隔离旧安装根，后续磁盘清理失败会返回非零并给出残留目录；此时项目已停机卸载，不回滚，也不影响同路径的新安装。
 两种方式均检查服务和命令入口归属，保护其他安装，不另作交互确认。旧已安装程序没有此命令，须先用新包升级。
-安装、升级和整套卸载同时退役指向本安装根的旧 `dcp.service`、`dcp-platform.service` 和
+已有 systemd 部署升级和整套卸载时退役指向本安装根的旧 `dcp.service`、`dcp-platform.service` 和
 `dcp-plugin@*.service`：停止实例、取消自启、清理失败状态并删除旧定义，再重载 systemd。
 旧 `dcp.service` 的外链 Docs 字段随旧定义一并删除；当前运行包不提供外链 Documentation 字段。
 
@@ -388,8 +402,11 @@ status 在线与离线都读取投影并分别展示 process 与 registration �
 `db/ -> data/db/`、`result/ -> data/results/`、`plugins/<组件>/data/ -> data/plugins/<组件>/`、
 `plugins/<组件>/logs/ -> logs/plugins/<组件>/`、`log/ -> logs/console/`。SQLite 主库及 sidecar 随整个目录一起移动。
 默认声学旧目录 `data/plugins/acoustic/acoustic/` 下的 cache/、input_snapshots/ 在同一事务内移到上级；
-已空的旧目录移除，未知内容保留；目标已存在或涉及符号链接则拒绝覆盖，失败时恢复原布局。
-若新旧目录同时存在、目录为链接或迁移失败，不覆盖或合并内容；文件安装失败时逆序恢复已移动目录。
+已空的旧目录移除，未知内容保留；实体目录目标已存在时拒绝覆盖，失败时恢复原布局。
+配置、数据、日志、管理 JSON 和数据库允许稳定软链接；JSON 原子更新真实目标，数据库使用真实目录。
+经过链接或包含链接的旧运行目录保留原位，不自动迁移或移动外部目标；其他实体目录仍按原规则迁移。
+新旧实体目录同时存在或迁移失败时不覆盖或合并内容；文件安装失败时逆序恢复已移动目录。
+锁文件仍为安装根内的稳定实体文件。默认卸载保留配置及外部数据，purge 仅移除安装根内的链接，不删除外部目标。
 既有 YAML 原文保留，旧固定路径、solver_threads 等已移除字段不再读取；地址采用 endpoint；
 Model 实例使用 YAML，不恢复旧任务。不通过手工仅替换二进制的方式跳过目录升级。
 
@@ -400,3 +417,10 @@ Model 实例使用 YAML，不恢复旧任务。不通过手工仅替换二进制
 startup_failed，具体原生诊断保留于所属 console 日志；描述阶段的配置错误保持原处理。
 一次状态命令复用 manifest、实例发现和各配置的原生描述，Platform 描述同时用于投影路径和状态展示。
 结果只在本次命令存活，下一命令重新读取；不将长期缓存作为配置事实来源。
+
+Model 包允许指向包内现存目标的软链接，导入保留相对链接，包内绝对链接转换为可搬迁的相对链接；
+拒绝指向包外、断开的或循环的链接。导入副本中的脚本和动态库实体设为 0755，不修改来源包。
+日志目录可以链接到安装根外，console 在真实目录内写入和轮转；单个 console 文件和归档仍由轮转器维护为普通文件。
+安装器、CLI 默认从 PATH 使用 python3，可选 DCP_PYTHON 覆盖两者；无需手动设置变量。
+显式注册的 systemd 服务使用安装时的 Python 绝对路径。manual 接受普通合法路径，不套用 systemd 的路径字符限制；
+systemd 单独转义路径，其中 WorkingDirectory 不支持换行的限制只在显式服务管理时检查。

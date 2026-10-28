@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """单写入者的有界 console 文件；字节流不依赖换行，轮转不丢弃 UTF-8 或二进制片段。"""
 
 import io
@@ -14,14 +15,12 @@ class ConsoleLog(io.TextIOBase):
         super().__init__()
         if max_bytes <= 0 or backups < 1:
             raise ValueError("console 日志容量和归档份数必须为正")
-        self.path = Path(path)
+        requested = Path(path)
+        self.path = requested.parent.resolve() / requested.name
         self.max_bytes = max_bytes
         self.backups = backups
         self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # 父路径也不得通过链接把固定日志写到安装根之外。
-        if self.path.parent.resolve() != self.path.parent.absolute():
-            raise ValueError("console 日志目录不能包含符号链接")
 
     @property
     def encoding(self):

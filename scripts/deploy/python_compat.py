@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """部署入口的 Python 3.7 标准库兼容操作；不修改全局标准库对象。"""
 
 import asyncio

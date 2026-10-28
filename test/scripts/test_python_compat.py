@@ -61,6 +61,13 @@ class PythonCompatibilityTest(unittest.TestCase):
         self.assertEqual(json.loads(target.read_text()), {"状态": "就绪"})
         link = self.root / "link"
         link.symlink_to(target)
+        target.chmod(0o640)
+        before = target.stat()
+        write_json(link, {"状态": "更新"})
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(json.loads(target.read_text()), {"状态": "更新"})
+        self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+        self.assertEqual((target.stat().st_uid, target.stat().st_gid), (before.st_uid, before.st_gid))
         unlink_if_exists(link)
         unlink_if_exists(link)
         self.assertTrue(target.is_file())

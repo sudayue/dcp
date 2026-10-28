@@ -137,6 +137,16 @@ def inside(args):
         installation = execute(["bash", package / "install.sh", "--prefix", prefix.parent], timeout=180)
         Path("/evidence/install.log").write_text(installation.stdout)
         control = prefix / "bin/dcpctl"
+        assert not (prefix / "run/watchdog.pid").exists()
+        assert not Path("/etc/systemd/system/dcp-watchdog.service").exists()
+        execute([control, "role", "set", "control"])
+        execute([control, "role", "set", "combined"])
+        execute([control, "start"], timeout=160)
+        manual_record = json.loads((prefix / "run/watchdog.pid").read_text())
+        execute([control, "autostart", "enable"])
+        assert json.loads((prefix / "run/watchdog.pid").read_text())["pid"] == manual_record["pid"]
+        execute([control, "watchdog", "stop"], timeout=100)
+        execute([control, "start"], timeout=160)
         sys.path.insert(0, str(prefix / "tools"))
         from watchdog import request as watchdog_request
 
@@ -155,8 +165,8 @@ def inside(args):
         assert execute(["systemctl", "is-enabled", UNIT]).stdout.strip() == "enabled"
         assert state["Type"] == "notify" and state["KillMode"] == "mixed" and state["User"] == "root"
         assert "DCP 看门狗" in (prefix / "logs/console/watchdog.console.log").read_text()
-        assert (prefix / "log/platform.console.log").is_file()
-        assert (prefix / "log/plugin-acoustic.console.log").is_file()
+        assert (prefix / "logs/console/platform.console.log").is_file()
+        assert (prefix / "logs/console/plugin-acoustic.console.log").is_file()
         assert state["Restart"] == "on-failure" and state["StartLimitBurst"] == "3"
         fragment = Path(state["FragmentPath"]).read_text()
         for setting in ("TimeoutStartSec=150", "TimeoutStopSec=90", "RestartSec=3", "StartLimitIntervalSec=300"):
@@ -261,14 +271,19 @@ def inside(args):
             assert properties()["ActiveState"] == "inactive" and properties()["MainPID"] == "0"
             return identifiers
 
+        execute([control, "autostart", "disable"])
         installed = execute(["bash", package / "install.sh", "--prefix", prefix.parent,
                              "--service-manager", "manual"], timeout=180)
+        assert not (prefix / "run/watchdog.pid").exists()
+        execute([control, "start"], timeout=160)
         Path("/evidence/manual-migration.log").write_text(installed.stdout)
         manual = manual_generation()
         events.append({"systemd_to_manual": "服务已停用，独立看门狗及默认实例已就绪",
                        "processes": manual, "calculation": acoustic_calculate(prefix, args.request)})
         upgraded = execute(["bash", package / "install.sh", "--prefix", prefix.parent], timeout=180)
         Path("/evidence/manual-upgrade.log").write_text(upgraded.stdout)
+        assert not (prefix / "run/watchdog.pid").exists()
+        execute([control, "start"], timeout=160)
         retained = manual_generation()
         assert gone(manual), "升级必须先收敛旧 manual 代次"
         events.append({"upgrade_retains_manual": "无 flag 升级保留管理模式和启用意图",
@@ -279,6 +294,8 @@ def inside(args):
         # 在 fixture 内恢复正式服务，再验证整套卸载收敛 进程组 并移除系统入口。
         execute(["bash", package / "install.sh", "--prefix", prefix.parent,
                  "--service-manager", "systemd"], timeout=180)
+        execute([control, "autostart", "enable"])
+        execute([control, "start"], timeout=160)
         installed = wait_until(ready)
         old = service_processes(installed["MainPID"])
         assert len(old) >= 3, old

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Schema v12 静态目录的值校验、预置 SQL 导入与身份登记。"""
 import argparse
 from contextlib import closing
@@ -191,8 +192,8 @@ def fsync_directory(path):
 
 def generate(schema_path, catalog_path, output_path, manifests=()):
     schema_sql = Path(schema_path).read_text(encoding="utf-8")
-    output = Path(output_path).absolute()
-    if output.is_symlink() or (output.exists() and not output.is_file()):
+    output = Path(output_path).resolve()
+    if output.exists() and not output.is_file():
         raise RegistryError("输出静态库必须为普通文件")
     output.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=".plugin_db_v12_", suffix=".tmp", dir=output.parent)
