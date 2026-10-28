@@ -4,7 +4,8 @@
 断面计算示例见源码仓库 examples/FastAcoustic/Request.json，结果采用 BTL1/BAC1 协议，验证结论见 [verification.md](verification.md)。
 
 自有 C++、Proto、HTTP、SDK 和配置字段不含单位后缀。物理量的单位在字段注释中声明；
-容量采用 Size/size 名称并以字节计数，整数期限和保留期以毫秒计数，CLI `--timeout` 仍按秒接收。
+容量采用 Size/size 名称并以字节计数，内部整数期限和保留期以毫秒计数。
+YAML 的 platform.invocation_timeout、Model execution_timeout 及对应 describe_config 字段使用整数秒；CLI `--timeout` 仍按秒接收。
 改名不改变数值、默认值、Proto 字段编号或二进制编码。brpc 等外部 API、冻结参考数据和
 既有数据库持久化布局保持原合同，由边界适配到当前字段名。
 
@@ -166,7 +167,7 @@ systemd 只管理一个看门狗服务，Platform 不扫描、加载或启动算
 
 ## 3. 配置
 
-配置文件只保存环境相关参数和确需用户选择的行为。心跳、期限、扫描周期、RPC 线程、队列、输入/结果/缓存额度、
+配置文件只保存环境相关参数和确需用户选择的行为。除 platform.invocation_timeout 和 Model execution_timeout 外，心跳、期限、扫描周期、RPC 线程、队列、输入/结果/缓存额度、
 保留期和日志滚动属于内部策略，在代码中统一维护；内部 Options 继续支持进程装配和测试注入。
 构建工具链、依赖来源、安装路径及服务管理器的环境参数继续按各自入口设置，不混入进程 YAML。
 Model 包元数据中的操作、ABI、编码和容量是外部算法发布合同，保持原格式。
@@ -186,8 +187,17 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | platform.role | combined/control/execution，默认 combined |
 | platform.rpc_endpoint / control_endpoint | 本节点固定 RPC 地址；execution 指定远端控制地址 |
 | platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
+| platform.invocation_timeout | control/combined 的同步 HTTP / Job 总期限，单位秒，默认 120，整数范围 1 至 2147483 |
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
 | logging.level / console | 诊断等级和终端输出，默认 INFO / false |
+
+invocation_timeout 从完整正文交付业务起算，排队、调度、计算及完整结果提交共用该期限；纯 execution 不使用它。
+Model 实例 YAML 可设置 execution_timeout，单位秒，默认 120，整数范围同上；它控制实际执行看门狗，
+排队不计时、等待子调用及恢复许可时暂停计时，到期将 Runtime 标记为故障并请求宿主停止。
+两个配置省略时沿用默认值，显式零、负数、小数、null、非法类型或超范围值在启动前拒绝，修改后重启生效。
+Platform 与 Model 的 --describe_config 分别输出 invocation_timeout 和 execution_timeout 的有效整数秒数。
+长计算应同时配置控制节点和 Model 实例，Job 总期限覆盖预计排队、计算与结果交付，客户端和代理等待期限也应配套放宽。
+导入及自动发现生成的 Model YAML 省略 execution_timeout 时采用默认值，已有配置与角色/地址切换保留显式值。
 
 Platform 路径固定为 `data/cache`（控制角色的临时输入缓存）、`data/platform_runtime_v14.db`（运维投影）、
 `logs/platform.log`（日志），相对安装根工作目录，不接受 YAML 路径覆盖。投影格式 14 不随 RPC 版本变化。
@@ -353,7 +363,7 @@ application/x-protobuf、application/octet-stream，并须与选定操作的输�
 不接受额外业务请求参数头，不包装 plan/task，不转 Base64 或重新序列化。声学 acoustic 别名归一为 dcp.acoustic。
 平台生成内部 request_id，冻结最高在线发布并预留结果接收责任及任务元数据，随后移交输入到 Job。
 正文被接管或销毁后归还 HTTP 请求字节预留；入口许可继续覆盖有界同步等待。
-业务期限固定为 120 秒，从完整正文交付业务起算；等待完整结果发布和终态提交，不能在算法回调时提前成功。
+业务期限由 platform.invocation_timeout 指定，默认 120 秒，从完整正文交付业务起算；等待完整结果发布和终态提交，不能在算法回调时提前成功。
 
 成功返回 HTTP 200，Content-Type 与结果编码一致，body 直接为原始 JSON/protobuf/Binary。
 不返回 202、状态/结果 URL 或 DCP-* 业务响应头。完整接收并校验结果后，将正文直接移交 brpc 普通 HTTP 响应，

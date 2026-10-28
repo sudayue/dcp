@@ -42,7 +42,10 @@ ID 9 的 am_reverb_p_sm_kylin_lib_IOA 为独立身份，不作为其它包名的
 
 正式入口与声学一致，仅有 `config`、`inspect`、`describe_config`、`verify` 四项参数。
 部署选择来自一份实例 YAML：model_dir、instance_name、endpoint、platform_endpoint，
-以及可选 max_running 和 logging.level/console。max_running 省略时继承包声明，显式值必须为正且只能降低。
+以及可选 max_running、execution_timeout 和 logging.level/console。max_running 省略时继承包声明，显式值必须为正且只能降低。
+execution_timeout 是算法实际执行的看门狗期限，单位为整数秒，默认 120，范围 1 至 2147483；
+排队不计时，等待子调用及恢复许可时暂停计时，根调用绝对期限仍生效。到期会将 Runtime 标记为故障并请求宿主停止，
+不承诺只取消当前任务。配置在启动时读取，修改后重启生效；导入和自动发现省略该字段时沿用默认值。
 endpoint 同时用于监听和向本机 execution/combined 登记，不允许通配地址或动态端口。
 静态身份库固定为安装根下 data/db/plugin.db，缓存和日志按组件及实例名派生，不允许路径覆盖。
 旧 model_dir、地址、资源等独立 CLI 参数全部移除，不保留两套配置入口。
@@ -77,6 +80,7 @@ model_dir: plugins/model/models/ocean_model
 instance_name: ocean_model
 endpoint: 127.0.0.1:8740
 platform_endpoint: 127.0.0.1:8720
+execution_timeout: 120  # 单位秒；长计算模型按最长正常耗时留足余量。
 # max_running 可省略以继承包声明，不能超过包发布并发。
 ```
 
@@ -90,9 +94,11 @@ platform_endpoint: 127.0.0.1:8720
 ```
 
 inspect 只从 YAML 选择 model_dir，输出包和已匹配身份，不加载动态库。
-describe_config 使用同一份配置快照核对实例选择和有效并发，不加载库或建立运行 UUID。
+describe_config 使用同一份配置快照核对实例选择、有效并发及 execution_timeout（秒），不加载库或建立运行 UUID。
 verify 加载库检查 ABI，不要求实例地址；正常运行由宿主检查固定 endpoint。
-三种检查模式互斥，config 必填。排队、输入、结果容量来自外部包，期限、线程等内部策略不开放覆盖。
+三种检查模式互斥，config 必填。排队、输入、结果容量来自外部包；除 execution_timeout 外的期限、线程等内部策略不开放覆盖。
+长任务还须放宽控制节点 platform.invocation_timeout，并同步核对客户端及代理的响应等待超时；
+Job 总期限应覆盖预计排队、计算和结果交付。配置项不接受零、负数、小数、null 或超范围值，不支持无限等待。
 输入和成功输出仍支持任意合法 JSON，Model string_ref/cstr ABI、身份匹配及真实退出规则不变。
 前台启动器直接在独立 POSIX 会话启动正式程序，不为取得资源额度额外调用 describe_config。
 

@@ -60,7 +60,7 @@ struct PlatformRpcOptions
 
 struct PlatformOptions
 {
-    /// YAML 只覆盖部署位置和用户选择；其他期限与资源策略由代码维护。
+    /// YAML 覆盖部署位置、用户选择及 invocationTimeout；其他期限与资源策略由代码维护。
     PlatformRole role = PlatformRole::kCombined;
     std::string rpcEndpoint = "127.0.0.1:8720";
     std::string controlEndpoint;
@@ -77,6 +77,7 @@ struct PlatformOptions
     std::chrono::milliseconds pluginHeartbeatTimeout{15000};
     PlatformRpcOptions nodeRpc = {3000, 120000, std::chrono::milliseconds(1000)};
     HttpServerOptions http;
+    /// 同步 HTTP / Job 总期限；YAML platform.invocation_timeout 使用整数秒，内部保留毫秒。
     std::chrono::milliseconds invocationTimeout{120000};
     JobRegistryOptions jobs = [] {
         JobRegistryOptions value;
@@ -103,8 +104,8 @@ struct PlatformOptions
 
 /** @brief 校验角色及各角色真正使用的配置；失败抛出 std::invalid_argument。 */
 void ValidatePlatformOptions(const PlatformOptions& options);
-/** @brief 读取部署地址、路径及插件端点选择；内部策略不从 YAML 读取，不校验最终组合。
- * @throws std::invalid_argument 部署块或角色无效。
+/** @brief 读取部署选择及整数秒的调用期限；其他内部策略不从 YAML 读取，不校验最终组合。
+ * @throws std::invalid_argument 部署块、角色或调用期限范围无效。
  * @throws std::runtime_error 文件不可读或已支持字段的类型错误。
  * @note 完成覆盖后，由 PlatformApp 或独立配置命令校验最终配置。
  */

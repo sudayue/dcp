@@ -103,10 +103,10 @@ class ModelCliTest(unittest.TestCase):
     def test_inspect_ignores_startup_resources_and_keeps_package_description_pure(self):
         descriptor = self.inspect()
         before = (self.package / "model_info.json").read_bytes()
-        result = self.run_model("--inspect", max_running=0, instance_name="another-deployment")
+        result = self.run_model("--inspect", max_running=0, execution_timeout=0, instance_name="another-deployment")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), descriptor)
-        for field in ("max_running", "instance_name", "endpoint"):
+        for field in ("max_running", "execution_timeout", "instance_name", "endpoint"):
             self.assertNotIn(field, descriptor)
         self.assertEqual((self.package / "model_info.json").read_bytes(), before)
         self.assertFalse((self.root / "logs/plugins/model").exists())
@@ -133,11 +133,12 @@ class ModelCliTest(unittest.TestCase):
     def test_reads_handwritten_yaml_and_requires_configured_model_directory(self):
         config = self.root / "handwritten.yaml"
         config.write_text(f"model_dir: {self.package}\ninstance_name: handwritten\n"
-                          "endpoint: 127.0.0.1:8740\nplatform_endpoint: 127.0.0.1:8720\n")
+                          "endpoint: 127.0.0.1:8740\nplatform_endpoint: 127.0.0.1:8720\nexecution_timeout: 3600\n")
         result = subprocess.run([ARGS.model, f"--config={config}", "--describe_config"], cwd=self.root,
                                 capture_output=True, text=True, timeout=5, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["instance_name"], "handwritten")
+        self.assertEqual(json.loads(result.stdout)["execution_timeout"], 3600)
         for value in ("{}", "model_dir: ''", "model_dir: null"):
             config.write_text(value)
             result = subprocess.run([ARGS.model, f"--config={config}", "--inspect"], cwd=self.root,
@@ -145,6 +146,28 @@ class ModelCliTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("model_dir", result.stderr)
         self.assertFalse((self.root / "plugins").exists())
+
+    def test_describe_reports_execution_timeout_in_seconds_without_loading_library(self):
+        (self.package / "lib/libtest_algo.so").write_bytes(b"not a shared library")
+        result = self.run_model("--describe_config")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["execution_timeout"], 120)
+        for seconds in (1, 3600, (2**31 - 1) // 1000):
+            with self.subTest(seconds=seconds):
+                result = self.run_model("--describe_config", execution_timeout=seconds)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["execution_timeout"], seconds)
+        self.assertFalse((self.root / "logs/plugins/model").exists())
+
+    def test_execution_timeout_rejects_invalid_seconds_before_startup_or_verify(self):
+        for mode in ((), ("--describe_config",), ("--verify",)):
+            for value in (0, -1, 2147484, 2**63 - 1, 2**63, 1.5, True, None, "wrong", [], {}):
+                with self.subTest(mode=mode, value=value):
+                    result = self.run_model(*mode, execution_timeout=value)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("execution_timeout", result.stderr)
+                    self.assertFalse(result.stdout)
+        self.assertFalse((self.root / "logs/plugins/model").exists())
 
     def test_describe_rejects_invalid_startup_limits_without_kernel_delegation(self):
         for argument in ("--max_running=0", "--max_running=2"):

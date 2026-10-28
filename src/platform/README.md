@@ -4,12 +4,14 @@
 进程入口在配置读取前启用 brpc 的 graceful_quit_on_sigterm 并安装原生退出处理器；SIGINT/SIGTERM
 共用退出请求，实际停止与资源排空仍由 PlatformApp 按依赖顺序完成。
 PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装配。
-实例 YAML 只开放角色、地址及允许的插件端点主机选择。
+实例 YAML 开放角色、地址、允许的插件端点主机选择及 platform.invocation_timeout。
+invocation_timeout 使用整数秒，默认 120，范围 1 至 2147483；控制能力从完整正文交付起建立 HTTP / Job 总期限，
+排队、调度、计算和完整结果提交均消耗该期限。纯 execution 不使用此期限，修改后重启生效。
 控制角色的临时输入缓存、运维投影和日志分别固定为安装根下 data/cache、data/platform_runtime_v14.db、logs/platform.log。
 同步最终结果在热内存中直接交给 HTTP，不建立结果文件、持久化仓库或独立下载入口。
 纯 execution 只中转任务流，不创建控制缓存、不校验缓存专属配置；已有控制缓存保留至下次 control/combined 启动时清理。
 加载器不读取旧路径字段；内部 Options 保留装配及测试隔离所需的路径注入。
-期限、心跳、清理、诊断长度、接纳与存储额度采用代码中的固定策略，不从 YAML 读取。
+除同步调用总期限外，其他期限、心跳、清理、诊断长度、接纳与存储额度采用代码中的固定策略，不从 YAML 读取。
 正文与结果等独立资源限额继续生效；移除 YAML 覆盖入口不会移除这些容量约束。
 
 | 目录 | 维护入口与职责 |

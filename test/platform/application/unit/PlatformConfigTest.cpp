@@ -90,6 +90,35 @@ TEST_F(PlatformConfigTest, LoadsMinimalConfigForEveryRoleWithFixedPolicies)
     EXPECT_EQ(Load("platform: {}\n").role, PlatformRole::kCombined);
 }
 
+TEST_F(PlatformConfigTest, LoadsInvocationTimeoutAsIntegerSeconds)
+{
+    for (const auto* role : {"combined", "control", "execution"}) {
+        for (const auto seconds : {1, 5400, std::numeric_limits<int>::max() / 1000}) {
+            const auto options = Load(
+                "platform:\n  role: " + std::string(role) +
+                "\n  control_endpoint: 127.0.0.1:8721\n  invocation_timeout: " + std::to_string(seconds) + "\n"
+            );
+            EXPECT_EQ(options.invocationTimeout, std::chrono::seconds(seconds));
+            EXPECT_NO_THROW(ValidatePlatformOptions(options));
+        }
+    }
+}
+
+TEST_F(PlatformConfigTest, RejectsInvalidInvocationTimeoutBeforeConvertingToMilliseconds)
+{
+    for (const auto* value :
+         {"0", "-1", "2147484", "9223372036854775807", "9223372036854775808", "1.5", "true", "null", "wrong", "[]", "{}"
+         }) {
+        SCOPED_TRACE(value);
+        try {
+            Load("platform:\n  invocation_timeout: " + std::string(value) + "\n");
+            FAIL() << "非法调用期限必须被拒绝";
+        } catch (const std::exception& error) {
+            EXPECT_NE(std::string(error.what()).find("platform.invocation_timeout"), std::string::npos);
+        }
+    }
+}
+
 TEST_F(PlatformConfigTest, LoadsEndpointAllowlist)
 {
     const auto options = Load("platform:\n  allowed_plugin_endpoint_hosts: [plugin-a]\n");

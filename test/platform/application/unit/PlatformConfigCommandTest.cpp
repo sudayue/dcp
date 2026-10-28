@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -72,6 +73,7 @@ TEST_F(PlatformConfigCommandTest, DescribeAndCheckUseOfficialValidationWithoutCh
             {"projection_path", std::filesystem::absolute(kDefaultRuntimeDbPath).lexically_normal().string()},
             {"http_port", 8710},
             {"control_endpoint", ""},
+            {"invocation_timeout", 120},
         })
     );
     EXPECT_TRUE(Run({"--check_config"}).empty());
@@ -80,6 +82,29 @@ TEST_F(PlatformConfigCommandTest, DescribeAndCheckUseOfficialValidationWithoutCh
     EXPECT_THROW(Run({"--check_config"}), std::invalid_argument);
     Write("platform: malformed\n");
     EXPECT_THROW(Run({"--describe_config"}), std::invalid_argument);
+}
+
+TEST_F(PlatformConfigCommandTest, DescribesTimeoutInSecondsAndPreservesItWhenChangingRole)
+{
+    Write("platform: {invocation_timeout: 5400}\n");
+    EXPECT_EQ(nlohmann::json::parse(Run({"--describe_config"})).at("invocation_timeout"), 5400);
+    const auto candidate = YAML::Load(Run({"--configure_role=execution", "--control_endpoint=127.0.0.1:8721"}));
+    EXPECT_EQ(candidate["platform"]["invocation_timeout"].as<int>(), 5400);
+    EXPECT_EQ(LoadPlatformOptions(YamlReader::FromNode(candidate)).invocationTimeout, std::chrono::seconds(5400));
+    EXPECT_EQ(Read(), "platform: {invocation_timeout: 5400}\n");
+}
+
+TEST_F(PlatformConfigCommandTest, InvalidTimeoutDoesNotEmitDescriptionOrCandidate)
+{
+    Write("platform: {invocation_timeout: 0}\n");
+    for (const auto* argument : {"--describe_config", "--check_config", "--configure_role=combined"}) {
+        auto command = Parse({argument});
+        command.configPath = m_path;
+        std::ostringstream output;
+        EXPECT_THROW(RunPlatformConfigCommand(command, output), std::invalid_argument);
+        EXPECT_TRUE(output.str().empty());
+        EXPECT_EQ(Read(), "platform: {invocation_timeout: 0}\n");
+    }
 }
 
 TEST_F(PlatformConfigCommandTest, UnknownFieldsAllowCandidateWithoutChangingSource)
@@ -158,13 +183,14 @@ TEST_F(PlatformConfigCommandTest, ExpectedPluginEndpointMigratesOnlyMatchingBind
 {
     m_original =
         "instance_name: model_node01\nplatform_endpoint: 127.0.0.1:8720\n"
-        "model_dir: models/saved-model\ncustom: {threads: 2}\n";
+        "model_dir: models/saved-model\nexecution_timeout: 3600\ncustom: {threads: 2}\n";
     Write(m_original);
     const auto candidate =
         YAML::Load(Run({"--configure_plugin_endpoint=127.0.0.1:9920", "--expected_plugin_endpoint=127.0.0.1:8720"}));
     EXPECT_EQ(candidate["platform_endpoint"].as<std::string>(), "127.0.0.1:9920");
     EXPECT_EQ(candidate["instance_name"].as<std::string>(), "model_node01");
     EXPECT_EQ(candidate["model_dir"].as<std::string>(), "models/saved-model");
+    EXPECT_EQ(candidate["execution_timeout"].as<int>(), 3600);
     EXPECT_EQ(candidate["custom"]["threads"].as<int>(), 2);
     EXPECT_EQ(Read(), m_original);
 }

@@ -1,10 +1,12 @@
 /** @file ModelMain.cpp
  * @brief 外部 Model 包的正式 插件进程入口。
  */
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -95,6 +97,13 @@ dcp::plugin::PluginProcessOptions ReadProcessOptions(const dcp::YamlReader& read
     options.platformEndpoint = reader.GetOr<std::string>("platform_endpoint", "");
     options.instanceName = reader.GetOr<std::string>("instance_name", "");
     options.logging = dcp::log::LoadLogConfig(reader);
+    if (reader.Contains("execution_timeout")) {
+        const auto seconds = reader.Get<std::int64_t>("execution_timeout");
+        if (seconds <= 0 || seconds > std::numeric_limits<int>::max() / 1000) {
+            throw std::invalid_argument("execution_timeout 必须为 1 至 2147483 的整数秒数");
+        }
+        options.executionTimeout = std::chrono::seconds(seconds);
+    }
     dcp::plugin::ConfigurePluginPaths(options, "model");
     if (reader.Contains("max_running")) {
         const auto maxRunning = reader.Get<std::int64_t>("max_running");
@@ -154,6 +163,7 @@ int Run()
                               {"instance_name", configuration.instanceName},
                               {"endpoint", options.endpoint},
                               {"platform_endpoint", options.platformEndpoint},
+                              {"execution_timeout", std::chrono::duration_cast<std::chrono::seconds>(configuration.execution.executionTimeout).count()},
                               {"log_file", options.logFile},
                               {"limits", {{"max_running", configuration.execution.maxActiveExecutions},
                                           {"max_queued", configuration.execution.maxQueuedTasks},

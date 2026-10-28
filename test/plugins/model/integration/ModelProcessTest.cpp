@@ -25,6 +25,7 @@
 #include <sqlite3.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <yaml-cpp/yaml.h>
 
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
@@ -33,6 +34,7 @@
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginRegistrationRpc.h"
+#include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
 #include "job/JobExecutor.h"
 #include "node/NodeControlRpc.h"
@@ -518,7 +520,8 @@ protected:
             {"model_dir", m_package.string()},
 
             {"endpoint", m_endpoint},
-            {"platform_endpoint", platformEndpoint}
+            {"platform_endpoint", platformEndpoint},
+            {"execution_timeout", m_executionTimeout.count()}
         };
         if (platformEndpoint.empty()) {
             if (!m_ownedWorker) {
@@ -690,6 +693,7 @@ protected:
     std::unique_ptr<ModelWorker> m_ownedWorker;
     ModelProcess m_process;
     std::chrono::milliseconds m_invocationTimeout{120000};
+    std::chrono::seconds m_executionTimeout{120};
 };
 
 TEST_F(ModelProcessTest, VerifiesFormalModelWithDefaultConfiguration)
@@ -772,7 +776,8 @@ TEST_F(ModelProcessTest, SuccessfulRestartChangesInstanceAndRejectsOldInstance)
 
 TEST_F(ModelProcessTest, CallerTimeoutKeepsActualSlotUntilAlgorithmFinishes)
 {
-    m_invocationTimeout = std::chrono::milliseconds(1000);
+    m_invocationTimeout =
+        LoadPlatformOptions(YamlReader::FromNode(YAML::Load("platform: {invocation_timeout: 1}"))).invocationTimeout;
     ASSERT_NO_FATAL_FAILURE(Register("SolveGatedStringRef", "string_ref", 1024, 0));
     ASSERT_NO_FATAL_FAILURE(Start());
     const auto gatePath = m_root / "execution-gate";
@@ -806,6 +811,28 @@ TEST_F(ModelProcessTest, CallerTimeoutKeepsActualSlotUntilAlgorithmFinishes)
     const auto resumed = Execute(slow, m_instanceId);
     EXPECT_TRUE(resumed.IsSucceeded()) << resumed.message;
     ASSERT_TRUE(m_ownedWorker->WaitForTaskDrain());
+}
+
+TEST_F(ModelProcessTest, ConfiguredExecutionTimeoutFaultsRuntimeBeforeJobDeadline)
+{
+    m_executionTimeout = std::chrono::seconds(1);
+    m_invocationTimeout = std::chrono::seconds(5);
+    ASSERT_NO_FATAL_FAILURE(Register("SolveGatedStringRef", "string_ref"));
+    ASSERT_NO_FATAL_FAILURE(Start());
+    const auto gatePath = m_root / "watchdog-gate";
+    struct ReleaseGate
+    {
+        std::filesystem::path path;
+        ~ReleaseGate() { std::ofstream(path.string() + ".release") << "退出\n"; }
+    } release{gatePath};
+    const auto startedAt = std::chrono::steady_clock::now();
+    const auto result = Execute(Invocation(nlohmann::json(gatePath.string()).dump()), m_instanceId);
+    EXPECT_TRUE(std::filesystem::exists(gatePath.string() + ".started"));
+    // 看门狗请求整代停止，HTTP 可能先观察到流关闭；故障退出码证明看门狗实际生效。
+    EXPECT_FALSE(result.IsSucceeded());
+    EXPECT_GE(std::chrono::steady_clock::now() - startedAt, std::chrono::milliseconds(900));
+    std::ofstream(gatePath.string() + ".release") << "退出\n";
+    EXPECT_EQ(m_process.Wait(std::chrono::seconds(4)), 2);
 }
 
 TEST_F(ModelProcessTest, ExcessiveResultIsRejectedByRealAdapter)

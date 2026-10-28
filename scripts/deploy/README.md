@@ -376,7 +376,11 @@ FastAcoustic 在代码中
 它的实例 YAML 配置实例名、endpoint、platform_endpoint 和可选 max_running；内部容量和期限由代码维护。
 身份库固定为安装根下 data/db/plugin.db，缓存、日志和快照按组件及实例名派生，不接受路径配置。
 
-Platform 实例 YAML 配置 角色、地址、HTTP 端口及插件 endpoint 主机允许列表。
+Platform 实例 YAML 配置角色、地址、HTTP 端口、插件 endpoint 主机允许列表及 invocation_timeout。
+platform.invocation_timeout 控制同步 HTTP / Job 总期限；Model 实例 YAML 的 execution_timeout 控制算法看门狗。
+两项均为整数秒，默认 120，范围 1 至 2147483，修改后重启生效；describe_config 输出有效秒数。
+导入和自动发现省略 Model execution_timeout 时沿用默认值，已有实例配置及角色/地址迁移保留显式值。
+长任务须同时放宽 Job 总期限和 Model 看门狗，并配套调整客户端及代理的 HTTP 响应等待超时。
 Platform 缓存、投影和日志路径固定，describe_config 仍输出实际投影路径供看门狗使用。
 配置描述失败时，部署命令及看门狗状态保留程序、配置路径、退出码和原生 stderr 的末尾 2048 字符；
 原生成功时只解析 stdout 中的 JSON，不把诊断文本混入配置。

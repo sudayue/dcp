@@ -222,7 +222,10 @@ PluginProcessOptions 只维护唯一 endpoint，不再分离 listen/advertise；
 插件静态身份库为 data/db/plugin.db。ConfigurePluginPaths 将默认声学数据根收敛为 data/plugins/acoustic，
 cache/ 与 input_snapshots/ 直接位于其下；自定义声学和 Model 数据保持实例隔离，日志按组件和实例名派生。
 所有正式进程以安装根为工作目录。旧 YAML 路径字段明确拒绝，Model 对应 CLI 参数移除，算法包选择 model_dir 保留。
-Model 使用实例 YAML 作为唯一部署来源，包元数据和安装意图分别维护。Platform 和通用宿主的心跳、通信/执行/停止期限、
+Model 使用实例 YAML 作为唯一部署来源，包元数据和安装意图分别维护。Platform 的 invocation_timeout 与 Model 的 execution_timeout
+开放 YAML 整数秒配置，默认 120，范围 1 至 2147483；在配置边界校验后转换为内部毫秒，describe_config 输出有效秒数。
+前者是控制能力的 HTTP / Job 总期限，后者是 Model 实际执行看门狗；排队不计入看门狗，等待子调用及恢复许可时暂停。
+修改配置需重启，不延长已接纳任务；客户端与代理的响应等待期限由部署方配套设置。其他心跳、通信/执行/停止期限、
 扫描周期、RPC 线程和业务数量/长度上限继续由代码策略维护。
 Options 保留进程装配与测试注入能力，不等于所有字段均开放部署覆盖。
 Model 包的操作、ABI、编码和发布容量属于外部算法合同，继续保留；原生 max_running 仅能按机器资源降低包并发。
@@ -535,7 +538,7 @@ Platform 和插件进程启动时将框架 max_body_size 统一设置为 4 MiB�
 HTTP 保留渐进接收：普通模式在完整缓冲正文后才执行服务与并发准入，不能替代头阶段共享预算和接收绝对期限。
 渐进分支不执行 brpc 普通路径的全局累计检查，DCP 仍独立检查整个正文累计不超过 4 MiB。
 正文接收期限60秒，持续接收不延长。
-业务期限完整正文交付后起算，固定120秒。Registry在完整发布和终态提交后通知，bthread条件变量等待同锁复核，
+业务期限完整正文交付后起算，由 platform.invocation_timeout 指定，默认120秒。Registry在完整发布和终态提交后通知，bthread条件变量等待同锁复核，
 停止回调在锁外检查，最长100毫秒中断。断连/Stop结束等待并取消整树，取消不授权提前归还真实执行资源。
 完整结果正文直接移交 HTTP，以原始正文和标准 Content-Length 返回；不使用 DCP 业务头或 ProgressiveAttachment。
 IOBuf 拥有正文和 Admission，socket 队列最后引用释放后才回收。普通目录、metrics、业务错误正文与结果

@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -198,6 +199,13 @@ PlatformOptions LoadPlatformOptions(const YamlReader& reader)
     reader.Fill("platform.http_port", options.httpPort);
     reader.Fill("platform.allowed_plugin_endpoint_hosts", options.allowedPluginEndpointHosts);
     reader.Fill("platform.http.listen_address", options.http.listenAddress);
+    if (reader.Contains("platform.invocation_timeout")) {
+        const auto seconds = reader.Get<std::int64_t>("platform.invocation_timeout");
+        if (seconds <= 0 || seconds > std::numeric_limits<int>::max() / 1000) {
+            throw std::invalid_argument("platform.invocation_timeout 必须为 1 至 2147483 的整数秒数");
+        }
+        options.invocationTimeout = std::chrono::seconds(seconds);
+    }
     return options;
 }
 }  // namespace dcp

@@ -1,3 +1,43 @@
+# YAML 调用与 Model 执行期限（2026-10-28）
+
+Platform 开放 `platform.invocation_timeout`，Model 实例开放 `execution_timeout`。
+两项均以整数秒配置，默认 120，范围 1 至 2147483；先校验再转换为内部毫秒，避免乘法溢出。
+同步 HTTP、Model ABI、子调用继承期限、真实退出及其他插件配置合同保持原行为。
+`describe_config` 输出有效秒数；角色/地址候选保留显式期限，导入和发现省略 Model 字段时采用默认值。
+
+```bash
+cmake --build build/release --target dcp_platform dcp_model -j4
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite platform --suite model \
+  --regex '^dcp_(platform_application_config(_command)?|model_(cli|process|plugin))_test$' \
+  -- --parallel 1 --output-on-failure
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite scripts \
+  --regex '^dcp_scripts_package_install_test$' -- --parallel 1 --output-on-failure
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite platform \
+  --regex '^dcp_http_e2e_test$' -- --parallel 1 --output-on-failure
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite platform \
+  --regex '^dcp_platform_api_service_test$' -- --parallel 1 --output-on-failure
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite model \
+  --regex '^dcp_model_process_test$' -- --parallel 1 --output-on-failure
+git diff --check
+```
+
+证据位于 `build/verification/yaml-timeouts/`，共 **8 个不同测试目标通过**：
+
+- 配置与 Model 核心 **5/5**，7.84 秒，`tests-verified.log`；覆盖默认值、1 秒、长时限和最大合法秒数，
+  拒绝零、负数、小数、null、布尔、容器和溢出值，配置摘要不加载库，候选生成不修改源配置。
+- 真实 Model 进程验证 YAML Job 期限到达后计算槽保留、自然退出后恢复，及 1 秒看门狗触发宿主故障退出。
+  测试配置值改用 chrono 类型后单独复验通过，5.65 秒，`model-process-final.log`。
+- 安装配置合同 **1/1**，27.16 秒，`install-consumer.log`；真实 HTTP E2E **1/1**，0.62 秒，`http-consumer.log`；
+  HTTP 服务集成 **1/1**，5.31 秒，`http-integration.log`。
+- 正式二进制增量构建通过，`binaries-final.log`；正式 Platform 读取 5400 秒配置并描述为 5400，
+  `long-platform.yaml`、`long-platform.json`。生成的默认配置描述为 120 秒。
+- 涉及的七个手写 C++ 文件通过 clang-format-18 检查，Python 测试通过 AST 解析，差异空白检查通过。
+
+首轮构建发现集成测试缺少 `dcp::config` 依赖，补齐后构建通过，记录为 `tests.log`。
+首次完整测试 **4/5**，`tests-final.log`：新增看门狗用例错误假定 HTTP 必然收到业务超时码；
+宿主故障停止可能先关闭结果流。该用例改为验证算法已进入、秒级触发与故障退出码 2，不改变生产错误分类。
+未运行 Debug、全仓测试、Sanitizer、真实几十分钟算法或生产部署；客户端和代理的等待期限仍需现场配套调整。
+
 # 噪声与混响静态身份目录接入（2026-10-28）
 
 `config/plugin_catalogs.json` 新增显式来源 `NOISE.json` 和 `REVERBERATION.json`，
