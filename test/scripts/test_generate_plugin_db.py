@@ -124,17 +124,68 @@ class PluginRegistryTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(self.database.exists())
 
-    def test_all_fourteen_records_come_from_authoritative_combinations(self):
+    def test_all_catalog_records_come_from_authoritative_combinations(self):
         result = self.generate()
         self.assertEqual(result.returncode, 0, result.stderr)
         with sqlite3.connect(self.database) as connection:
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 12)
-            self.assertEqual(connection.execute("SELECT count(*) FROM plugin").fetchone()[0], 14)
-            expected = {f"model.propogation.{number}" for number in range(1, 15)}
+            self.assertEqual(connection.execute("SELECT count(*) FROM plugin").fetchone()[0], 42)
+            expected = {f"model.{function_type}.{number}"
+                        for function_type, count in (("propogation", 14), ("noise", 13), ("reverberation", 15))
+                        for number in range(1, count + 1)}
             self.assertEqual({r[0] for r in connection.execute("SELECT plugin_id FROM plugin")}, expected)
             self.assertEqual(connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(), [("plugin",)])
             self.assertFalse({"enabled", "version", "external_version", "package_digest"}
                              & {row[1] for row in connection.execute("PRAGMA table_info(plugin)")})
+
+    def test_noise_and_reverberation_names_resolve_to_unique_identities(self):
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = (
+            ("noise", "3", "TotalNoise_kylin_lib_ZHC"),
+            ("noise", "6", "TotalNoiseKraken_kylin_lib_SYSU"),
+            ("noise", "7", "am_nlempw_kylin_lib_IOA"),
+            ("noise", "8", "am_nlempu_kylin_lib_IOA"),
+            ("noise", "9", "TotalNoise_kylin_lib_SYSU"),
+            ("noise", "10", "TotalNoiseBellhop_kylin_lib_SYSU"),
+            ("noise", "11", "TotalNoiseRam_kylin_lib_SYSU"),
+            ("noise", "12", "TotalNoise_kylin_lib_ZAZN"),
+            ("reverberation", "6", "TotalReverb_kylin_lib_ZAZN"),
+            ("reverberation", "7", "am_reverb_p_linux_lib"),
+            ("reverberation", "8", "BottomReverbRay_kylin_lib_SYSU"),
+            ("reverberation", "9", "am_reverb_p_sm_kylin_lib_IOA"),
+            ("reverberation", "10", "am_reverb_e_kylin_lib_IOA"),
+            ("reverberation", "13", "BottomReverbExp_kylin_lib_SYSU"),
+            ("reverberation", "15", "BottomReverbNormal_kylin_lib_SYSU"),
+        )
+        for function_type, model_id, name in names:
+            with self.subTest(function_type=function_type, model_id=model_id, name=name):
+                identity = f"model.{function_type}.{model_id}"
+                with sqlite3.connect(self.database) as connection:
+                    self.assertEqual(connection.execute(
+                        "SELECT plugin_id,model_id FROM plugin "
+                        "WHERE adapter='model' AND function_type=? AND external_name=?",
+                        (function_type, name)).fetchall(), [(identity, model_id)])
+                result = self.identity(plugin_id=identity, external_name=name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.database.read_bytes()
+        result = self.identity(plugin_id="model.reverberation.7", external_name="am_reverb_p_kylin_lib_IOA")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.database.read_bytes(), before)
+
+    def test_catalog_expansion_preserves_propagation_and_unrelated_identities(self):
+        propagation = json.loads((ROOT / "config/PROPOGATION.json").read_text())["models"]
+        result = self.generate(self.custom_catalog(propagation))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.registry_rows()), 14)
+        self.assertEqual(self.identity(plugin_id="site.builtin", adapter="", external_name=None).returncode, 0)
+        before = {row[0]: row for row in self.registry_rows()}
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        after = {row[0]: row for row in self.registry_rows()}
+        self.assertEqual(len(after), 43)
+        for identity, row in before.items():
+            self.assertEqual(after[identity], row)
 
     def test_duplicate_import_preserves_unrelated_registered_identity(self):
         self.assertEqual(self.generate().returncode, 0)
@@ -549,7 +600,7 @@ class PluginRegistryTest(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT name FROM sqlite_temp_master").fetchall(), [])
             import_catalog(connection, CATALOG)
             validate_registry(connection)
-            self.assertEqual(connection.execute("SELECT count(*) FROM plugin").fetchone(), (15,))
+            self.assertEqual(connection.execute("SELECT count(*) FROM plugin").fetchone(), (43,))
 
     def test_catalog_sql_escapes_apostrophes_in_external_names(self):
         row = {"id": "1", "function_type": "TYPE", "name": "模型 O'Brien", "model_version": "V1.5"}

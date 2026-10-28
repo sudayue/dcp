@@ -458,21 +458,26 @@ cstr 输出必须可用 free 释放。可选 `success_return_codes` 为 `int` �
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
 静态 `data/db/plugin.db` 为格式 12，只读身份解析；运行 `data/platform_runtime_v14.db` 为格式 14 单向投影。
-Model 的全部 14 条预置目录身份已写入 `resources/db/plugin_catalog.sql`。构建与安装仅使用
+Model 的 42 条预置目录身份已写入 `resources/db/plugin_catalog.sql`：传播 14 条、噪声 13 条、混响 15 条。
+构建与安装仅使用
 `plugin_schema.sql + plugin_catalog.sql` 生成或补充静态库。源码中的 `config/plugin_catalogs.json` 显式列出目录资料，
 `scripts/generate_plugin_catalog.py` 在开发时读取这些 JSON 并生成 SQL；`--check` 核对已提交 SQL 与资料一致。
-清单的 `catalogs` 数组支持多个同目录 JSON 文件，多源写法示例：
+当前清单的 `catalogs` 数组显式列出三个同目录 JSON 文件：
 
 ```json
-{"catalogs": ["PROPOGATION.json", "MODEL_EXTRA.json"]}
+{"catalogs": ["PROPOGATION.json", "NOISE.json", "REVERBERATION.json"]}
 ```
 
-`MODEL_EXTRA.json` 是示意文件名，实际增加来源时须先准备同目录中的权威文件并显式加入清单；
-当前清单仍只使用 `PROPOGATION.json`。文件名和归一化组合键均不得重复，不扫描其他 JSON。
+增加来源时须先准备同目录中的权威文件并显式加入清单；文件名和归一化组合键均不得重复，不扫描其他 JSON。
+噪声、混响身份分别为 `model.noise.<id>` 和 `model.reverberation.<id>`，不同类型可以使用相同数字 ID。
+混响 ID 7 的外部名称按包内 `name` 对齐为 `am_reverb_p_linux_lib`，ID 10 为 `am_reverb_e_kylin_lib_IOA`；
+ID 9 的 `am_reverb_p_sm_kylin_lib_IOA` 保持独立身份，不建立名称别名。
+目录身份齐全只表示可匹配，实际运行仍须提供完整模型包并通过动态库加载与计算验证。
 组合键 function_type + id 形成逻辑身份，保留 propogation 拼写。导入与启动在同一只读快照中按规范化类型和包名匹配 plugin 的 function_type + external_name，
 取得唯一权威 model_id、plugin_id；身份缺失或歧义均拒绝，包内可选 id 只核对，不参与选择。
 静态库仅有 plugin 身份表，不保存版本；实际模型版本取 model_version，缺失时取 version，规范化并校验后用于运行发布。
 同一身份的新版本无需更新 SQL 或数据库，可以用不同导入名同时运行。外部名称仅用于包匹配，运行选择仍使用 plugin_id + version。
+模型包的来源目录名不参与身份匹配；显式 import 的实例名来自命令参数，自动扫描时才以目录名作为实例名。
 静态身份没有 enabled；enabled_operations 属于一次运行实例的能力策略。
 worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/名称、完整发布与启用子集，
 operation_runtime是完整操作的唯一落库表示，保存逐操作encoding和实际启用能力，不再保存种类或双写JSON。

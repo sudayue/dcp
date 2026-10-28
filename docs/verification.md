@@ -1,3 +1,36 @@
+# 噪声与混响静态身份目录接入（2026-10-28）
+
+`config/plugin_catalogs.json` 新增显式来源 `NOISE.json` 和 `REVERBERATION.json`，
+生成 SQL 共 42 条身份：传播 14、噪声 13、混响 15。混响 ID 7 的包名为 `am_reverb_p_linux_lib`，
+ID 9 的 `am_reverb_p_sm_kylin_lib_IOA` 与 ID 10 的 `am_reverb_e_kylin_lib_IOA` 保持独立。
+原传播目录与 Schema 12 不变，部署仍只消费已生成的 Schema/catalog SQL。
+
+```bash
+python3 -B scripts/generate_plugin_catalog.py
+python3 -B scripts/generate_plugin_catalog.py --check
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite scripts \
+  --regex '^dcp_scripts_(plugin_db|package_install)_test$' -- --parallel 2 --output-on-failure
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite scripts \
+  --regex '^dcp_scripts_plugin_db_test$' -- --output-on-failure
+python3 -B build/verification/model-catalog/verify_catalog.py
+git diff --check
+```
+
+证据位于 `build/verification/model-catalog/`：
+
+- SQL 生成和一致性检查通过；`generate.log`、`catalog-check.log`。
+- 安装合同 **153/153**，26.47 秒；目录合同首轮 **38/39**，唯一失败为事务用例仍预期旧目录加本地身份共 15 条。
+  更新预期为 43 条后，目录合同 **39/39**，7.91 秒。保留首轮与最终记录：
+  `tests.log`、`tests-final.log`、`LastTest-initial.log`、`LastTest-final.log`。
+  覆盖全部 42 条身份、现有噪声/混响包名的唯一映射、相近名称独立绑定与旧名称拒绝、
+  原传播库补充新身份时保留既有绑定和本地身份，以及安装、重复导入和事务失败回滚。
+- 专项检查确认新增目录与已对齐的来源资料一致，生成 SQL 中名称无歧义，现有 **14/14** 份模型元数据唯一匹配；
+  两个修改的 Python 测试文件 AST 解析通过。见 `verify_catalog.py`、`metadata-check.log`。
+- 本次范围差异空白与新增 JSON 文件格式检查通过。
+
+本轮仅接入静态身份目录并更新消费者测试和现行文档，未修改算法宿主或执行协议。
+未执行全仓构建、全量测试、正式安装或部署；缺少实际算法库和标准样例，未验证动态加载、ABI 调用和数值结果。
+
 # 部署默认只安装与软链接支持（2026-10-28）
 
 本轮目标：Model 允许包内有效链接，拒绝包外、断链和循环链接；安装默认不启动、不注册或开启自启，

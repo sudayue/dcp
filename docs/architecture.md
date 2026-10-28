@@ -491,7 +491,9 @@ FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方�
 ## 5. 数据与依赖边界
 
 - plugin.db 格式 12 只有 plugin 表，保存静态组合身份、展示名、加载 adapter 和外部包匹配名。
-  resources/db/plugin_catalog.sql 预置全部 14 条 Model 身份；开发生成器只读取显式目录资料的身份字段，
+  resources/db/plugin_catalog.sql 预置 42 条 Model 身份：传播 14 条、噪声 13 条、混响 15 条。
+  config/plugin_catalogs.json 显式列出 PROPOGATION.json、NOISE.json、REVERBERATION.json，
+  开发生成器只读取这些目录资料的身份字段，
   --check 核对 SQL 一致性，构建与部署只执行 Schema/catalog SQL。Model 导入不写库。
   Model 版本来自实际包，Builtin 版本来自程序编译合同；版本和实例启用策略由实时广告提供。
 - 控制/执行实时目录在内存中拥有状态。platform_runtime_v14.db 仅为格式 14 单向运维投影。

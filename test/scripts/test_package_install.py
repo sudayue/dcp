@@ -169,15 +169,18 @@ class ComponentContractTest(unittest.TestCase):
         database = self.prefix / "data/db/plugin.db"
         with closing(sqlite3.connect(database)) as connection, connection:
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (12,))
-            self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (14,))
+            self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (42,))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE plugin_id='model.propogation.1'").fetchone(), (1,))
+            self.assertEqual(connection.execute(
+                "SELECT function_type,count(*) FROM plugin WHERE adapter='model' GROUP BY function_type "
+                "ORDER BY function_type").fetchall(), [("noise", 13), ("propogation", 14), ("reverberation", 15)])
             columns = {row[1] for row in connection.execute("PRAGMA table_info(plugin)")}
             self.assertNotIn("enabled", columns)
             connection.execute("INSERT INTO plugin VALUES('test.other','用户身份','',NULL,NULL,NULL)")
             before = connection.execute("SELECT * FROM plugin ORDER BY plugin_id").fetchall()
         manager.install(self.package("model", "v2"), self.prefix)
         with closing(sqlite3.connect(database)) as connection:
-            self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (14,))
+            self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (42,))
             self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id='test.other'").fetchone(), ("用户身份",))
             self.assertEqual(connection.execute("SELECT * FROM plugin ORDER BY plugin_id").fetchall(), before)
 

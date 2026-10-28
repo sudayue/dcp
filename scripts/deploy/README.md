@@ -108,7 +108,8 @@ Model 组合身份来自目录中的 `function_type + id`，保留 `propogation`
 动态库 ABI 检查交给 dcp_plugin_model。
 
 预置 Model 身份保存在源码 `resources/db/plugin_catalog.sql`，部署只执行 Schema/catalog SQL。
-`PROPOGATION.json` 等仍为源码目录资料；开发时修改显式清单与资料后，生成并提交 SQL：
+源码 `config/plugin_catalogs.json` 显式选择同目录的 `PROPOGATION.json`、`NOISE.json` 和
+`REVERBERATION.json`，共 42 条身份（传播 14、噪声 13、混响 15）。开发时修改显式清单与资料后，生成并提交 SQL：
 
 ~~~bash
 python3 scripts/generate_plugin_catalog.py

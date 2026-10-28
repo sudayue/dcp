@@ -1,5 +1,7 @@
 {
   "catalogs": [
-    "PROPOGATION.json"
+    "PROPOGATION.json",
+    "NOISE.json",
+    "REVERBERATION.json"
   ]
 }

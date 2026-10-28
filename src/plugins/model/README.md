@@ -25,10 +25,15 @@ ModelPlugin 只继承 Plugin，通过唯一 Execute 入口实现业务 JSON、�
 
 当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 RPC 接收 Platform 执行节点正向交付的任务。
 Model 宿主没有预置的具体模型身份，只从实例 YAML 选择模型包，不接受人工指定的 `plugin_id`。
+正式目录由 config/PROPOGATION.json、NOISE.json、REVERBERATION.json 组成，
+经 config/plugin_catalogs.json 显式选择并生成 SQL，共有传播 14、噪声 13、混响 15 条静态身份。
+混响 ID 7 的包名为 am_reverb_p_linux_lib，ID 10 为 am_reverb_e_kylin_lib_IOA；
+ID 9 的 am_reverb_p_sm_kylin_lib_IOA 为独立身份，不作为其它包名的别名。
 部署时从仓库 SQL 基线生成 Schema 12 `plugin.db`，其中仅保留六列 `plugin` 身份表，不保存发布表或版本。
 导入、检查和启动均由 ModelPackage 读取包内必填 `function_type`、`name` 和模型版本，
 再由 ResolveModelIdentity 按 `plugin.function_type + plugin.external_name` 确认唯一身份。
 类型转为 ASCII 小写，模型版本去除前导 `V/v` 并校验为合法语义版本；名称精确匹配，不猜测目录 ID。
+来源目录名不参与匹配；显式导入的实例名由命令指定，自动扫描的实例名才取目录名。
 运行 PluginRelease 的版本直接取实际包的规范化 `modelVersion`，同一身份更换合法模型版本无需修改 SQL。
 缺身份及身份歧义明确失败，版本不参与静态查询，也不能用于消除歧义。
 包若额外提供 `id`，只核对其与已匹配身份一致，不参与选择。对外摘要的 `version` 来自模型包，
