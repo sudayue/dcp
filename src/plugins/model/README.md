@@ -2,6 +2,10 @@
 
 本模块接入既定的 `model_info.json + lib/` 包，不向模型元数据加入 DCP 身份字段。
 
+受管启动在业务初始化前建立 infra/process 运行记录、日志及本机管理端口，等看门狗授权后使用本代配置快照。
+正常启动和 --describe_config 共用包/配置解析，实际描述由本进程发布；配置描述声明 YAML、元数据及身份库输入，
+停止实例的描述缓存随输入变化失效。看门狗异常重启可核验接管存活实例，在途执行和日志继续；源配置变更需重启生效。
+
 - `ModelPackage` 读取外部名称、版本、函数 ABI、容量和算法路径。
 - `ModelLibrary` 独占动态库，支持 `string_ref` 与 `cstr`；隔离异常并释放 `malloc/strdup` 输出。
 - `ModelPlugin` 是完整插件实体，拥有发布属性、业务执行及动态库。
@@ -43,9 +47,10 @@ ID 9 的 am_reverb_p_sm_kylin_lib_IOA 为独立身份，不作为其它包名的
 正式入口与声学一致，仅有 `config`、`inspect`、`describe_config`、`verify` 四项参数。
 部署选择来自一份实例 YAML：model_dir、instance_name、endpoint、platform_endpoint，
 以及可选 max_running、execution_timeout 和 logging.level/console。max_running 省略时继承包声明，显式值必须为正且只能降低。
-execution_timeout 是算法实际执行的看门狗期限，单位为整数秒，默认 120，范围 1 至 2147483；
+execution_timeout 是算法实际执行的看门狗期限，单位为整数秒，默认 1800（30 分钟），范围 1 至 2147483；
 排队不计时，等待子调用及恢复许可时暂停计时，根调用绝对期限仍生效。到期会将 Runtime 标记为故障并请求宿主停止，
-不承诺只取消当前任务。配置在启动时读取，修改后重启生效；导入和自动发现省略该字段时沿用默认值。
+不承诺只取消当前任务。配置在启动时读取，修改后重启生效；旧配置省略该字段时沿用默认值。
+导入和自动发现从原生 describe_config 读取默认执行期限，显式写入生成的实例配置，不在部署脚本另设默认值。
 endpoint 同时用于监听和向本机 execution/combined 登记，不允许通配地址或动态端口。
 静态身份库固定为安装根下 data/db/plugin.db，缓存和日志按组件及实例名派生，不允许路径覆盖。
 旧 model_dir、地址、资源等独立 CLI 参数全部移除，不保留两套配置入口。
@@ -80,7 +85,7 @@ model_dir: plugins/model/models/ocean_model
 instance_name: ocean_model
 endpoint: 127.0.0.1:8740
 platform_endpoint: 127.0.0.1:8720
-execution_timeout: 120  # 单位秒；长计算模型按最长正常耗时留足余量。
+execution_timeout: 1800  # 单位秒，默认 30 分钟；按最长正常耗时留足余量。
 # max_running 可省略以继承包声明，不能超过包发布并发。
 ```
 

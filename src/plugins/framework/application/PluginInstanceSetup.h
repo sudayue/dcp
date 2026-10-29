@@ -3,6 +3,8 @@
 
 #include <string>
 
+#include <nlohmann/json_fwd.hpp>
+
 #include "PluginProcessOptions.h"
 #include "plugins/framework/api/Plugin.h"
 #include "plugins/framework/execution/PluginInstanceConfiguration.h"
@@ -13,6 +15,10 @@ namespace dcp::plugin {
  */
 PluginInstanceConfiguration PreparePluginInstance(
     const Plugin& plugin, const PluginProcessOptions& options, std::string instanceId
+);
+/** @brief 从同一冻结配置生成实际运维描述，不创建运行资源。 */
+nlohmann::json DescribePluginInstance(
+    const Plugin& plugin, const PluginProcessOptions& options, const PluginInstanceConfiguration& setup
 );
 }  // namespace dcp::plugin
 #endif

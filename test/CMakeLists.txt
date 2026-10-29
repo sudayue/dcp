@@ -71,6 +71,12 @@ if(DCP_PYTHON3_EXECUTABLE)
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
+        NAME dcp_scripts_managed_recovery_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_managed_recovery.py --build-dir ${PROJECT_BINARY_DIR}
+        BUILD_TARGETS dcp_platform dcp_model dcp_process_signal dcp_test_algo
+        MODULE scripts LAYER system TIMEOUT 150
+    )
+    dcp_add_script_test(
         NAME dcp_scripts_offline_verify_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_offline_verify.py
         MODULE scripts LAYER unit TIMEOUT 60
@@ -136,7 +142,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_component_packages_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_component_packages.py --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_platform dcp_fast_acoustic_plugin dcp_model dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_fast_acoustic_plugin dcp_model dcp_process_signal dcp_test_algo
         MODULE scripts LAYER system TIMEOUT 360 RUN_SERIAL
     )
 else()

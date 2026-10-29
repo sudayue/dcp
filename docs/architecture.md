@@ -18,7 +18,7 @@ platform/acoustic/model 清单仅保存组件名、所需文件的路径字符�
 预置静态身份由 share/dcp/ 下的 Schema/catalog SQL 初始化，不交付目录 JSON 或 Model 实例模板。
 顶层 manifests 是全局组件安装归属索引，data/db/plugin.db 是共用静态身份库，继续由框架管理。
 同步最终结果完整接收校验后在内存中移交 HTTP，不创建最终结果文件或留存索引；静态身份库位于 data/db，Platform 临时载荷位于 data/cache，默认声学缓存和输入快照位于 data/plugins/acoustic，其他实例位于 data/plugins/<组件>/<实例名>。
-stdout/stderr 由看门狗以不超过 64 KiB 的块捕获到 logs/console/*.console.log；单文件 50 MiB，另保留五份归档，慢磁盘通过管道背压限制缓存。DCP 文件日志仍由各进程的 spdlog 写入和轮转，
+受管业务进程通过 infra/process 自身以不超过 64 KiB 的块采集 stdout/stderr 到 logs/console/*.console.log；单文件 50 MiB，另保留五份归档，慢磁盘通过管道背压限制缓存。看门狗崩溃不切断业务输出。DCP 文件日志仍由各进程的 spdlog 写入和轮转，
 插件日志默认 logs/plugins/<组件>/<实例名>.log。logging.console 默认关闭，避免在两种日志中重复输出。
 库集中在 lib 并保持相对 RPATH；实体库权限为 0755，保留真实版本文件与运行必需的 SONAME 相对软链接，
 正文只保存一份，不补开发链接使用的无版本别名。原生 tools/sqlite3 通过 `$ORIGIN/../lib` 的 DT_RPATH 复用唯一 SQLite 共享库。
@@ -223,14 +223,15 @@ PluginProcessOptions 只维护唯一 endpoint，不再分离 listen/advertise；
 cache/ 与 input_snapshots/ 直接位于其下；自定义声学和 Model 数据保持实例隔离，日志按组件和实例名派生。
 所有正式进程以安装根为工作目录。旧 YAML 路径字段明确拒绝，Model 对应 CLI 参数移除，算法包选择 model_dir 保留。
 Model 使用实例 YAML 作为唯一部署来源，包元数据和安装意图分别维护。Platform 的 invocation_timeout 与 Model 的 execution_timeout
-开放 YAML 整数秒配置，默认 120，范围 1 至 2147483；在配置边界校验后转换为内部毫秒，describe_config 输出有效秒数。
+开放 YAML 整数秒配置，两者默认 1800（30 分钟），范围 1 至 2147483；
+在配置边界校验后转换为内部毫秒，describe_config 输出有效秒数。Model 导入和自动发现读取原生默认执行期限并显式写入实例 YAML。
 前者是控制能力的 HTTP / Job 总期限，后者是 Model 实际执行看门狗；排队不计入看门狗，等待子调用及恢复许可时暂停。
 修改配置需重启，不延长已接纳任务；客户端与代理的响应等待期限由部署方配套设置。其他心跳、通信/执行/停止期限、
 扫描周期、RPC 线程和业务数量/长度上限继续由代码策略维护。
 Options 保留进程装配与测试注入能力，不等于所有字段均开放部署覆盖。
 Model 包的操作、ABI、编码和发布容量属于外部算法合同，继续保留；原生 max_running 仅能按机器资源降低包并发。
 FastAcoustic 固定单操作，max_running 默认 8，无 8 的硬上限，同时决定活动容量和共享池大小；业务请求不选择线程。
-DCP 日志和 console 捕获均固定为每文件 50 MiB、另保留 5 份归档。console 尾部读取完成后才结束子进程监督；捕获写盘失败终止该代并记录错误，避免永久堵塞输出管道。
+DCP 日志和 console 捕获均固定为每文件 50 MiB、另保留 5 份归档。原生退出时有界排空 console 尾部；捕获写盘失败请求本进程退出并记录错误。不承诺 SIGKILL 前未落盘内容或主进程退出后派生进程的全部尾部输出。
 配置文件只写必要运行字段，加载器仅按路径读取这些值，未读取的键不影响静态策略。
 修改静态策略须修改所属代码并验证相关行为；升级旧模板时删除不再读取的策略项。未读取的配置键直接忽略，入口仅校验实际读取字段的必填、类型及业务范围。完整字段见 reference.md。
 
@@ -538,7 +539,7 @@ Platform 和插件进程启动时将框架 max_body_size 统一设置为 4 MiB�
 HTTP 保留渐进接收：普通模式在完整缓冲正文后才执行服务与并发准入，不能替代头阶段共享预算和接收绝对期限。
 渐进分支不执行 brpc 普通路径的全局累计检查，DCP 仍独立检查整个正文累计不超过 4 MiB。
 正文接收期限60秒，持续接收不延长。
-业务期限完整正文交付后起算，由 platform.invocation_timeout 指定，默认120秒。Registry在完整发布和终态提交后通知，bthread条件变量等待同锁复核，
+业务期限完整正文交付后起算，由 platform.invocation_timeout 指定，默认1800秒。Registry在完整发布和终态提交后通知，bthread条件变量等待同锁复核，
 停止回调在锁外检查，最长100毫秒中断。断连/Stop结束等待并取消整树，取消不授权提前归还真实执行资源。
 完整结果正文直接移交 HTTP，以原始正文和标准 Content-Length 返回；不使用 DCP 业务头或 ProgressiveAttachment。
 IOBuf 拥有正文和 Admission，socket 队列最后引用释放后才回收。普通目录、metrics、业务错误正文与结果
@@ -558,9 +559,9 @@ combined 直接登记本地节点，execution 向 control 登记；控制角色�
 部署生命周期由独立 Python 看门狗维护，PlatformApp 不拥有其他进程。systemd 只启动一个
 `dcp-watchdog.service`；systemd 与 manual 均通过 `dcpctl watchdog run` 装配同一看门狗。
 `process_control.py` 维护命令、配置与组件文件事务，向 `watchdog.py` 注入配置读取、目标解析与文件变更操作；
-监督模块只依赖 `deployment_state.py` 的共享状态规则，不反向依赖命令模块。
+监督模块通过 `deployment_state.py`、`managed_process.py` 和 `maintenance.py` 复用安装、原生身份和持久事务规则，不反向依赖命令模块。
 Watchdog 的 change_role、set_instance_enabled、change_component 由已持命令及监督锁的 hook 调用，维护暂停、
-临时意图、恢复与失败回滚；维护快照仅在监督器内部保存，不由命令层改写。短文件锁不覆盖进程等待。
+临时意图、恢复与失败回滚；维护快照由监督器维护并随操作持久化，不由命令层改写。短文件锁不覆盖进程等待。
 启用入口只接收一个写入端口：在短文件锁内原子更新目标实例并返回原 bool；成功提交后才保留旧值用于
 失败回滚，首次写入失败不回滚写入。恢复只修改目标 enabled，其他实例、端口及安装事实保留当前值。
 已接纳 hook 取消后等待文件线程及恢复实际结束，再释放所持串行锁；导入、校验和查询只持命令锁，
@@ -580,7 +581,7 @@ stopped、0、false 原样保留。JSON 与表格逐字段消费同一事实，P
 插件启动确认读取 local 范围的本次插件 UUID、所属 Platform UUID、端点和实例名。
 就绪绑定本次启动代次，单阶段 60 秒、项目首次启动总期限 120 秒；只有实际就绪后才向 systemd 发送 READY。
 
-watchdog 创建子进程后直接保存 Process 对象、PID 和 /proc/pid/stat 第 22 字段的 start_ticks。
+watchdog 自建进程保留真实 Process 句柄；异常恢复接管的非子进程通过原生握手和 PID/start_ticks 观察退出，退出码未知时保持 null。
 服务自行生成业务 UUID，宿主采集自己的 PID/start_ticks 并随插件登记发送；UUID 继续用于租约、路由和迟到回调隔离。
 不再通过环境变量分配或注入业务实例身份。PID/tick 仅在节点本机同一 PID 命名空间内使用，不用于跨节点路由。
 Platform 格式 14 元数据保存 owner_pid/owner_start_ticks；插件记录保存 process_id/process_start_ticks，
@@ -662,15 +663,59 @@ run 目录只增加路径穿越权限，socket 允许连接，目录写权限、
 不借看门狗提升文件读取权限。离线查询仍按文件权限执行，不因 IPC 权限错误绕过管理授权。
 
 项目 stop 先通知平台撤销准入和取消任务，再通知插件并等待执行与通信尾部，监督器继续在线。
-watchdog stop 或监督器关停时先排空项目，再退出监督器。
+watchdog stop/restart 和正常监督器关停先排空项目，再退出监督器；异常退出保留业务，后继看门狗核验接管。
 停止期限到达仍保留有效进程记录，正常维护停止不自动重启。唯一 systemd 服务使用 root、Type=notify、
 KillMode=mixed，启动/停止外层期限分别 150/90 秒；看门狗自身也采用 3 秒间隔、300 秒三次启动上限。
 监督器、源码与容器前台启动器为每个业务进程建立独立 POSIX 会话，进程组号与实际业务 PID 相同。
 主进程的 PID/启动 tick 与实际会话共同隔离代次；已确认排空的组不再查询或发送信号。
-正常停止先向主进程发送 SIGTERM；实际退出后仍等待同组派生进程，停止期限后仅对该组发送 SIGKILL。
+受管进程正常停止通过本代原生控制端口进入现有 SIGTERM 退出流程；实际退出后仍等待同组派生进程。
+manual 强杀通过 dcp_process_signal 先取得 pidfd 并复核 tick，再发送 SIGKILL；旧内核不支持时明确停止未完成，保留代次且禁止替代启动。
+systemd 每代使用独立 transient scope，初始化前通过 busctl 安置并确认 cgroup；scope 与看门狗服务无停止依赖。
+显式服务停止的 ExecStop/ExecStopPost 根据持久意图完成排空；异常退出且运行意图有效时保留 scope。scope 不可用时拒绝初始化。
 清理确认忽略已退出的僵尸进程，不影响其他实例或看门狗。受监督程序及派生进程不得主动脱离其会话。
 安装、运行和 verify 无需内存控制器、委派目录或额外内核权限，内存不参与调度准入。
 看门狗只根据实际退出执行原有有限重启，不依据内存额度或内存观测触发终止。
+
+### 可恢复的本机监督与运行配置
+
+Platform、FastAcoustic 和 Model 的 application 装配 `dcp::managed_process`，基础能力属于 infra/process，
+不进入业务值合同或公共 RPC。普通前台、inspect/describe/verify 的 stdout 合同保持；只有看门狗发布受管启动记录时启用。
+业务 UUID 仍由原程序生成，管理 generation_id 只隔离运维代次。首次升级须完整停旧启新，旧 PID 摘要不足以无中断接管。
+
+安装根运行资料分工如下，运行文件为版本 1、有界私有文件，发布经过文件同步、原子替换和目录同步：
+
+| 位置 | 维护者与事实 |
+|---|---|
+| .dcp-installation.json | 部署工具的组件、启用及服务方式 |
+| run/supervision.json | 看门狗的本次 boot 运行意图、启动预算、退避和未完成操作 |
+| run/instances/<实例键>/current.json | 当前管理代次指针 |
+| run/instances/<实例键>/<代次>/launch.json、config.yaml | 启动目标、源位置和 SHA-256、0400 不可变配置快照 |
+| 同代 process.json | 原生身份、初始化阶段、有效运行描述、业务 UUID、正常退出码 |
+| data/supervision/maintenance.json、transactions/ | 跨系统重启保留的维护提交标志和原件备份 |
+| run/*.pid | 兼容身份摘要，不能独立证明接管或资源已排空 |
+
+首次启动先持久化尝试和快照，再创建原生进程。原生取得实例运行锁、独立 console 与 abstract Unix socket，
+发布 boot_id、PID namespace、PID/tick、uid、exe 路径及 inode/device、安装根和代次，等待最多 120 秒授权。
+看门狗核验后完成 scope 安置并幂等 activate；原生共用正常启动与 describe_config 的解析逻辑，发布实际描述再初始化。
+Platform/插件正常就绪仍由 v14 确认，不以进程记录替代登记权威。
+启动记录已存在而无进程可继续启动；已创建而未写 PID 摘要时通过同代记录或受控启动标记找回，禁止重复创建。
+
+看门狗重启先加载同 boot 意图和预算，恢复未完成文件事务，再核验和接管有效进程，最后补启确实缺失的实例。
+接管保留 PID、业务 UUID 和仍在运行的任务，不消耗启动次数。Platform 缺失则先收敛旧插件；部分插件缺失仅补启相应实例。
+当前存在入口例外：全部业务进程已退出时，手动 watchdog start 会标记 daemon_stopped 并跳过旧监督状态恢复，
+可能重置耗尽预算；这条路径尚待修正，不能将自动恢复的预算保留结论扩展到该入口。
+无法核验的存活实例标 blocked；投影不可用仅标登记未确认，不停止已经接管的业务。上次 boot 记录不控制其中 PID。
+历史指针不能掩盖未确认的存活 PID 摘要；该事实持续阻止替代启动、停止成功及资产维护，不能只因控制端口或启动标记缺失而清除。
+原生管理端口仅提供 query/activate/stop，以 SO_PEERCRED 限制运行用户和 root，所有请求绑定版本和代次；没有任意文件或算法入口。
+正常停止、重启及维护先记录意图和旧代次，再执行副作用；恢复停止只针对旧代，新代不会被重复停止。
+维护提交前中断恢复原件，提交后保留新事实；回滚失败保留备份并禁止混合部署。损坏记录不按默认意图覆盖。
+
+所有在线 status 用户统一请求看门狗 status_query，组合内存监督快照、原生真实描述、一次只读投影和源配置摘要检查。
+正常在线路径不创建描述进程，查询不触发接管或重启。运行配置来自本代冻结描述；源正文改变、删除、不可读分别显示，恢复原文后回到未变。
+源配置变化不重新解析 YAML；角色、端点及期限需显式重启才改变运行事实。详细视图保留来源、代次和启动摘要，不返回 YAML 原文。
+启动/恢复阶段缺描述时显示阶段；从未启动或已停止且无有效描述时才允许配置描述回退，明确标记来源。
+回退按程序、配置和原生声明的外部输入指纹失效，失败同样缓存到输入变化；离线按用户权限核验记录，必要时最多四路解析并标监督器离线。
+当前本机登记只有身份、端点、节点和 PID/tick 全部匹配才合并；远端、陈旧和无法匹配的记录继续单列。
 
 PlatformApp 只维护整代所有权、准入事实及并发 Start/Close/Stop 协调；PlatformGeneration 维护公共数据资源、
 RPC server 与跨能力绑定及排空顺序。PlatformGeneration 另外唯一拥有 RuntimeDb 和 NodeProjection，三种角色均写本机投影。

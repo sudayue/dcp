@@ -73,7 +73,7 @@ TEST_F(PlatformConfigCommandTest, DescribeAndCheckUseOfficialValidationWithoutCh
             {"projection_path", std::filesystem::absolute(kDefaultRuntimeDbPath).lexically_normal().string()},
             {"http_port", 8710},
             {"control_endpoint", ""},
-            {"invocation_timeout", 120},
+            {"invocation_timeout", 1800},
         })
     );
     EXPECT_TRUE(Run({"--check_config"}).empty());

@@ -1,3 +1,109 @@
+# 看门狗恢复、冻结配置和在线状态（2026-10-29）
+
+Platform、FastAcoustic 和 Model 接入原生运行记录、实例锁、初始化授权与独立 console；
+看门狗持久保存意图、预算和未完成操作，异常退出后可核验接管，正常 stop/restart 保持整套停启语义。
+在线所有用户直接发一次 status_query，复用运行描述、一次投影与源配置摘要，不再由 CLI 先查询 status。
+配置变化、删除、不可读和身份无法确认分别展示；未知事实不冒充停止或有效运行配置。
+
+本轮证据目录为 `build/verification/status-1029/`，旧日志保留用于定位修复过程。
+
+| 范围 | 实际结果与证据 |
+|---|---|
+| 原生及部署消费者 | Release 增量构建，21/21 目标通过；final-consumers-passed.log。覆盖 Platform 配置/HTTP、Model CLI/真实进程、插件实例/宿主/runtime、监督器和部署合同 |
+| 最终生命周期与状态 | 5/5 目标通过，32.83 秒；final-lifecycle.log。监督器、描述失败 stdout 仍为空、输入变化缓存失效、在线 IPC、JSON/展示及 Python 兼容 |
+| 真实恢复矩阵 | 最终 25 个场景通过；final-lifecycle.log。冻结配置、启动授权窗口、在途任务/PID/UUID/日志保持、停止/重启中断、角色维护提交前后、记录损坏隔离、部分缺失及投影不可用；未确认的存活 PID 持续阻断启动、停止和安装，离线停止容忍核验期间实际退出的竞态 |
+| 整代退出与安全强杀 | 主进程退出且派生进程另建进程组后仍能接管并清理；真实工具错 tick 拒绝，seccomp 注入 pidfd_open ENOSYS 后拒绝裸 PID 强杀，目标继续存活；退出码未知保持 null |
+| 日志 | dcp_infra_managed_process_test 验证二进制 stdout/stderr、容量/归档和非法目标；真实 Model 在看门狗 SIGKILL 期间输出继续写入 |
+| 完整包安装 | 2/2 目标通过，204.21 秒；final-package-consumer.log。package_install 与真实 component_packages，独立网络空间避免宿主默认端口冲突 |
+| 真实 systemd | 最终归档通过；systemd-final/report.json、journal.log、container.json。独占 Ubuntu 26.04/PID 1 systemd/无网络容器；两次 SIGKILL 接管保留 PID/tick/UUID，独立 scope 存活，服务预算耗尽时计算仍可用，完整 restart/stop、manual 迁移与升级/卸载通过；容器已回收 |
+| 查询性能 | 28 真实 Model，15 次完整 Python CLI + IPC + 投影查询，中位 0.129717 秒，P95 0.168190 秒；online-benchmark-measured.json。真实 daemon 的 check_output 调用边界计数描述次数为 0，另断言状态组装禁止描述调用 |
+
+主要复验命令：
+
+```bash
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite infra --suite scripts \
+  --suite model --suite plugin_framework --suite platform \
+  --regex '^(dcp_infra_managed_process_test|dcp_scripts_(managed_recovery|watchdog|watchdog_resources|process_groups|deployment_control|python_compat|target_dependencies|build_delivery|dcpctl_status|dcpctl_output)_test|dcp_model_(cli|process)_test|dcp_platform_(application_config|application_config_command|api_service)_test|dcp_plugin_.*(instance|runtime|host).*test)$' \
+  -- --parallel 2 --output-on-failure
+unshare -Urn bash -lc 'ip link set lo up && DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release \
+  --suite scripts --regex "^dcp_scripts_(component_packages|package_install)_test$" \
+  -- --parallel 1 --output-on-failure'
+python3 -B test/scripts/test_managed_recovery.py --build-dir "$PWD/build/release" --benchmark
+python3 -B scripts/build/package.py release
+python3 -B test/scripts/test_watchdog_systemd.py \
+  --package build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz \
+  --evidence-dir build/verification/status-1029/systemd-final
+python3 -B scripts/ci/check-target-dependencies.py --build-dir build/release
+git diff --check
+```
+
+最终归档 `build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz`，SHA-256：
+`a1ed002ba6b777d37b2e3353cb125e9b57bcf53b29abd100b3f3fae90bc2cc7b`。
+LLVM18 检查本次 21 个 C++ 文件格式通过；Python 3.7 部署语法和兼容回归通过。
+真实生产禁链、头闭包、独立消费者链接及动态库门禁通过，见 dependencies-complete.log；首次因缺少已编译消费者产物失败，补齐要求的目标后通过。
+未做全仓测试、Sanitizer、aarch64、旧内核或 Python 3.7.9 实机验证；ENOSYS 是系统调用故障注入证据。
+本轮未部署或发布用户环境；首次升级必须有序停旧启新，不承诺无中断接管旧版进程。
+
+已知未覆盖且未修复的 P2 问题：当全部业务进程已经退出，手动 `watchdog start` 会设置 daemon_stopped，
+使后续恢复跳过旧监督状态及启动预算。上述自动恢复和预算回归不能证明该 CLI 入口满足“仅 restart 解除耗尽”；
+后续应保留异常退出后的预算，单独验证无存活进程、额度耗尽与正常停止后再启动的入口行为。
+
+# Platform 30 分钟调用期限与状态查询精简（2026-10-29，前一阶段）
+
+Platform invocation_timeout 缺省值和 combined/control 示例统一为 1800 秒；显式配置继续覆盖默认值，
+旧安装中显式写入的 120 秒不会自动迁移。Model 的 1800 秒默认值沿用上一阶段。
+状态读取和终端展示在单次查询内复用原生描述，最多 4 路并行，不跨命令缓存；JSON 字段与层级保持兼容。
+当前 v14 本机登记只有在角色、节点实例、插件身份、端点、PID 和启动代次匹配时并入实例表，
+远端或无法匹配的记录继续单列，完整来源和 UUID 保留在 verbose 与 JSON。
+
+```bash
+# 当前环境 8720 已有监听者；独立网络空间避免干扰现有服务。
+unshare -Urn bash -lc 'ip link set lo up && DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release \
+  --suite platform --suite scripts \
+  --regex "dcp_(platform_.*config.*|scripts_(dcpctl_.*|python_compat|component_packages))_test" \
+  -- --parallel 1 --output-on-failure'
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite platform \
+  --regex '^dcp_platform_api_service_test$' -- --parallel 1 --output-on-failure
+clang-format-18 --dry-run --Werror src/platform/application/PlatformOptions.h src/platform/api/HttpGateway.h \
+  test/platform/application/unit/PlatformConfigTest.cpp \
+  test/platform/application/unit/PlatformConfigCommandTest.cpp
+git diff --check
+```
+
+Release 增量编译通过；主验证 **6/6** 目标通过（107.06 秒），HTTP 服务消费者 **1/1** 通过（5.18 秒）。
+HTTP Gateway 显式接收装配层期限，删除独立的 120 秒缺省值，默认规则仅由 PlatformOptions 维护。
+配置默认值、显式覆盖及非法值、描述复用及命令间刷新、4 路读取、配置失败复用、
+本机登记合并、远端保留、旧进程代次与陈旧投影不合并、JSON 无损均有回归覆盖。
+真实组件测试覆盖安装、角色切换、双 Model 版本的加载和登记，明确断言两行均显示“已登记”且省去重复登记表。
+Python AST、Python 3.7 兼容检查、C++ 格式和差异空白检查通过。
+
+28 份临时 Model 配置使用真实 Release 原生 describe_config 程序，比较 HEAD 与当前实现的状态读取及渲染，
+每组 3 次：中位数从 0.843 秒降至 0.151 秒，原生描述调用从 58 次降至 29 次。
+组件清单和配置发现用固定夹具隔离，未计 CLI 启动和 IPC；不是目标部署机上的端到端性能承诺。
+结果位于 `build/verification/status-1029/benchmark.json`；测试日志位于同目录 `tests.log`。
+未运行全仓测试、真实 30 分钟算法或生产部署；已有安装需升级工具和程序，并按既有流程重启后生效。
+
+# Model 配置显式写入 30 分钟默认执行期限（2026-10-28）
+
+Model 正式入口将缺省 execution_timeout 调整为 1800 秒；Platform invocation_timeout 仍默认 120 秒，
+FastAcoustic 和公共插件默认策略保持原值。导入及自动发现读取原生 describe_config 的有效期限，
+在新生成的实例 YAML 中显式写入 execution_timeout，不在 Python 脚本维护第二份默认值。
+旧配置缺失时重启采用 1800 秒；已有显式值及实例文件保持原样，不在扫描或重装时补写或覆盖。
+
+```bash
+DCP_BUILD_JOBS=4 python3 -B scripts/run_tests.py release --suite model --suite scripts \
+  --regex '^dcp_(model_(cli|process)_test|scripts_(package_install|python_compat)_test)$' \
+  -- --parallel 1 --output-on-failure
+clang-format-18 --dry-run --Werror src/plugins/model/ModelMain.cpp
+git diff --check
+```
+
+Release 增量构建和 **4/4** 测试目标通过，33.90 秒，证据位于 `build/verification/model-default-timeout/tests.log`。
+覆盖原生缺省 1800、显式覆盖及非法秒数，导入和发现生成字段、原生默认变化的传递、描述失败不发布配置，
+以及显式 3600 秒配置在重复扫描和重装时保持原样。真实 Model 进程仍通过调用期限与看门狗故障退出回归。
+修改的 Python 文件通过 AST 检查，部署脚本另通过 Python 3.7 语法检查；C++ 格式和差异空白检查通过。
+未运行全仓测试、真实 30 分钟算法或生产部署；长同步计算仍需配套放宽 Job 与客户端/代理等待期限。
+
 # YAML 调用与 Model 执行期限（2026-10-28）
 
 Platform 开放 `platform.invocation_timeout`，Model 实例开放 `execution_timeout`。

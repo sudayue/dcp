@@ -1,5 +1,9 @@
 # FastAcoustic 已准备断面插件
 
+受管启动在业务初始化前装配 infra/process 的实例锁、运行记录、console 和本机管理端口，授权后解析本代快照。
+正常启动与 --describe_config 共用实例描述生成，实际运行描述及业务 UUID 由原生发布；看门狗异常退出后可核验接管。
+源配置变化只作提示，显式重启后生效，登记授权及算法协议保持原合同。
+
 `dcp_plugin_acoustic` 是独立插件进程，逻辑身份为 `dcp.acoustic`，唯一公开操作为
 `calculate`：原 fastAfModel 物理 JSON → 完整二进制结果。
 默认单频矩形 C/I/S TL 保持 BTL1；`ResultFormat=full` 和其他已接入模式返回 BAC1。

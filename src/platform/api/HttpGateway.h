@@ -41,11 +41,9 @@ class HttpGateway final
 {
 public:
     /** @brief 借用正式服务和只读端口；同步调用等待完整结果并接管正文。
+     * @param timeout 由装配层传入的调用总期限，不在 HTTP 层另设默认值。
      */
-    HttpGateway(
-        NodeService& nodes, JobService& jobs, HttpGatewayQueries queries = {},
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(120000)
-    );
+    HttpGateway(NodeService& nodes, JobService& jobs, HttpGatewayQueries queries, std::chrono::milliseconds timeout);
     /** @brief 处理已通过 HTTP 边界路由和编码校验的拥有型请求；公开调用移交正文并等待终态。
      * @details request.route 由 ResolveHttpRoute 建立，Gateway 不重复拆分路径或校验 HTTP 方法。
      * 探针由 HttpServer 处理，不进入此业务端口。

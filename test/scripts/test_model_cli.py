@@ -151,7 +151,7 @@ class ModelCliTest(unittest.TestCase):
         (self.package / "lib/libtest_algo.so").write_bytes(b"not a shared library")
         result = self.run_model("--describe_config")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["execution_timeout"], 120)
+        self.assertEqual(json.loads(result.stdout)["execution_timeout"], 1800)
         for seconds in (1, 3600, (2**31 - 1) // 1000):
             with self.subTest(seconds=seconds):
                 result = self.run_model("--describe_config", execution_timeout=seconds)

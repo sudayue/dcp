@@ -10,6 +10,7 @@
 #include "PlatformConfigCommand.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/LogConfig.h"
+#include "infra/process/ManagedProcess.h"
 
 namespace brpc {
 DECLARE_bool(graceful_quit_on_sigterm);
@@ -17,6 +18,7 @@ DECLARE_bool(graceful_quit_on_sigterm);
 
 int main(int argc, char* argv[])
 {
+    std::unique_ptr<dcp::process::ManagedProcess> managed;
     try {
         brpc::FLAGS_graceful_quit_on_sigterm = true;
         // 在配置读取和启动前安装 brpc 原生退出处理器，覆盖启动期间收到的 SIGTERM。
@@ -25,9 +27,11 @@ int main(int argc, char* argv[])
         if (dcp::RunPlatformConfigCommand(command, std::cout)) {
             return 0;
         }
+        managed = std::make_unique<dcp::process::ManagedProcess>(command.configPath);
         const auto& path = command.configPath;
         const dcp::YamlReader reader(path);
         auto options = dcp::LoadPlatformOptions(reader);
+        managed->Describe(dcp::DescribePlatformOptions(options));
         const auto logging = dcp::log::LoadLogConfig(reader);
         const auto logFile = options.logFile;
         dcp::PlatformApp app(std::move(options));
@@ -35,15 +39,21 @@ int main(int argc, char* argv[])
         std::string error;
         if (!app.Start(error)) {
             std::cerr << "Platform 启动失败：" << error << '\n';
+            managed->Finish(1);
             return 1;
         }
+        managed->Running(app.InstanceId());
         if (!app.RunUntilAskedToQuit()) {
             std::cerr << "Platform停止期限内仍未实际排空，进程以失败状态退出\n";
             std::_Exit(2);
         }
+        managed->Finish(0);
         dcp::log::Shutdown();
         return 0;
     } catch (const std::exception& error) {
+        if (managed) {
+            managed->Finish(1);
+        }
         std::cerr << "Platform 配置失败：" << error.what() << '\n';
         return 1;
     }

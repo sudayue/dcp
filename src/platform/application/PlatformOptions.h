@@ -78,7 +78,7 @@ struct PlatformOptions
     PlatformRpcOptions nodeRpc = {3000, 120000, std::chrono::milliseconds(1000)};
     HttpServerOptions http;
     /// 同步 HTTP / Job 总期限；YAML platform.invocation_timeout 使用整数秒，内部保留毫秒。
-    std::chrono::milliseconds invocationTimeout{120000};
+    std::chrono::milliseconds invocationTimeout{std::chrono::minutes(30)};
     JobRegistryOptions jobs = [] {
         JobRegistryOptions value;
         value.tombstoneRetention = std::chrono::minutes(10);

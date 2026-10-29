@@ -19,6 +19,8 @@
 | python_compat.py | Python 3.7 的线程上下文传递、路径包含判断和可缺失文件清理 |
 | console_log.py | 有界 console 字节流写入与轮转 |
 | watchdog.py | 常驻监督、受权限保护的本地 IPC、真实退出、有限重启及维护期间运行意图恢复 |
+| managed_process.py / dcp_process_signal | 原生代次身份、控制端口、独立 scope、非子进程观察和 pidfd 强杀 |
+| maintenance.py | 配置及组件维护的持久备份、提交标志与中断恢复 |
 
 全量包的格式 4 `package.json` 独占构建信息和完整文件摘要、权限、相对链接，并索引三个组件清单。
 格式 2 的 `manifests/{platform,acoustic,model}.json` 仅保留组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
@@ -46,7 +48,7 @@ glibc 和动态加载器仍由目标系统提供，构建机须遵守目标系�
 顶层 `manifests/` 和 `data/db/plugin.db` 仍由框架维护，记录全局组件归属和插件静态身份。
 
 DCP 文件日志保留原有 spdlog 写入及轮转：Platform 默认 `logs/platform.log`，声学模板与 Model 部署装配使用
-`logs/plugins/<组件>/<实例名>.log`。stdout/stderr 由监督器以固定大小字节块捕获到 `logs/console/<进程>.console.log`，
+`logs/plugins/<组件>/<实例名>.log`。stdout/stderr 由业务进程自身以固定大小字节块捕获到 `logs/console/<进程>.console.log`，
 看门狗自身输出为 `logs/console/watchdog.console.log`，manual 与 systemd 一致。console 文件与 DCP 日志均为单文件 50 MiB、另保留五份归档；console 捕获不依赖换行，退出时排空尾部；`logging.console` 默认 false，显式开启时 DCP 日志也会出现在 console 捕获文件中。
 保留 `conf/platform.yaml`、`conf/example.platform.yaml`、声学实例模板及初装、重装需要的 Schema/catalog SQL。
 统一示例使用 `---` 分隔 combined、control、execution 三段完整配置；选择一段复制到 `conf/platform.yaml` 后修改，
@@ -167,7 +169,7 @@ dcpctl status --format json
 sudo dcpctl start --format json
 ~~~
 
-实例表固定列为“实例名、组件、插件 ID、启用、状态、PID”。同一个 `plugin_id` 的多个 Model 实例分别列行，
+实例表基础列为“实例名、组件、插件 ID、启用、状态、PID”；status 另列“版本、登记”。同一个 `plugin_id` 的多个 Model 实例分别列行，
 不同 ID 不按组件合并。声学 ID 取自正式程序 `--describe_config`，Model 则由 `--inspect` 读取包并匹配静态目录，
 不从实例名、PID 或运维投影推测；
 配置错误、组件已卸载或旧程序不能描述 ID 时显示“未知”并给出原因。Platform 的插件 ID 和启用列显示 `-`。
@@ -177,12 +179,16 @@ sudo dcpctl start --format json
 `status` 顶部显示“当前节点”的中文角色、本机地址、监督器和项目状态；execution 另列控制节点地址。
 当前角色优先取监督器，离线时回退正式程序的配置描述；地址来自配置描述，失败时保留错误并明确显示未知，
 不把历史投影中的角色当作当前配置。实例表统一放在“本机实例”下，保留已配置但未运行的插件及其启用意图。
+状态查询在单次命令内复用发现结果与原生配置描述，最多并行运行 4 个描述进程；不跨命令缓存，配置错误保留原生诊断。
+combined/execution 的当前 v14 投影只有在节点实例、插件身份、端点、PID 和启动代次均匹配时，
+才将本机登记的版本与“已登记”并入实例行，并从登记表移除该行；无法确认时显示“未确认”，不推断已经注销。
+远端及无法匹配的记录继续独立展示；全部并入后省去空的插件登记表。插件实例 UUID 与完整来源保留在 --verbose 和 JSON 中。
 
 | 当前节点 | 普通视图的目录分区 |
 |---|---|
 | 控制节点（control） | “集群执行节点”和“集群插件登记”；本机配置插件仍列在实例表，但该角色不启动插件 |
-| 执行节点（execution） | “本机插件登记”；顶部列 Platform 实例，省去重复的本机节点表和插件所属节点列 |
-| 控制兼执行节点（combined） | “集群执行节点”和“集群插件登记”；本机节点地址追加“（本机）”，不截断地址或 UUID |
+| 执行节点（execution） | 本机登记并入实例表，未匹配记录列在“本机插件登记”；顶部列 Platform 实例 |
+| 控制兼执行节点（combined） | “集群执行节点”和剩余的“集群插件登记”；本机登记并入实例表，本机节点地址追加“（本机）”，不截断地址或 UUID |
 
 节点表列为“节点地址、状态、节点实例”，集群插件表列为“所属节点、实例名、插件 ID、版本、插件实例”。
 普通视图不再显示“所属范围”。combined 对本机节点采用本机完整目录，对远端节点采用集群汇总；
@@ -340,20 +346,39 @@ Model 每次装配从当前节点配置读取 Platform 地址，角色切换无�
 失败请求和旧任务不重放，运行中的无响应不增加健康检测或强杀。
 
 项目 stop 先通知 Platform 关闭准入、取消任务，再通知插件停止并等待真实执行与通信尾部，监督器继续在线。
-watchdog stop 或监督器自身关停时先按同一顺序排空项目，再退出监督器。
-正常停止先发 SIGTERM，期限后仅对本代独立 POSIX 进程组发送 SIGKILL。
+watchdog stop/restart 或监督器正常关停先按同一顺序排空项目，再退出监督器；异常退出保留业务供后继核验接管。
+受管停止经原生控制端口进入既有 SIGTERM 流程。manual 期限后通过原生 pidfd 工具核验并强杀本代成员；
+不支持安全强杀时明确停止未完成，保留记录并禁止替代启动；不退回裸 PID 强杀。
 主进程退出后继续等待同组派生进程；全部实际退出后才回收进程记录和代次。受监督进程不得主动脱离会话。
 插件 Runtime 自身超出停止期限仍由
 HostProcessExitGuard 以退出码 2 失败退出。
 
 唯一服务采用 Type=notify、User=root、KillMode=mixed、TimeoutStartSec=150、TimeoutStopSec=90，
 Restart=on-failure、RestartSec=3、StartLimitIntervalSec=300、StartLimitBurst=3。
-业务实例、校验和前台运行均建立独立 POSIX 会话；不需要内存控制器、委派目录或相关服务配置。
+业务实例、校验和前台运行均建立独立 POSIX 会话；systemd 受管实例另在初始化授权前通过 busctl 进入本代 transient scope。
+scope 不依赖看门狗服务的停止，名称绑定安装根摘要和管理代次；能力不可用则启动失败，不回退。无需 Python D-Bus 库。
 ExecStart 使用 `bin/dcpctl watchdog run`；升级同时识别属于本安装根的旧 `bin/dcp-watchdog` 服务定义。
 安装器在服务的 `DCP_PYTHON` 环境变量中记录本次安装使用的 Python 绝对路径，避免 systemd 的 PATH
 选中另一套旧解释器。`dcpctl` 优先使用该变量，未设置时仍从 PATH 查找 `python3`。
-systemd 先通知看门狗有序收尾；看门狗自身异常退出仍按原次数限制重启。
+systemd 通过幂等 ExecStop/ExecStopPost 按持久停止意图收尾；异常退出保留独立 scope 并按原次数限制恢复监督器。
 manual 使用同样的独立进程组清理，可由普通用户运行，不要求额外内核配置。
+
+运行资料位于 `run/instances/<platform|plugin-实例>/<generation_id>/`：launch.json 记录本代启动目标、源配置及摘要，
+config.yaml 是 0400 快照，process.json 由原生发布实际身份、阶段、运行描述和退出信息；current.json 指向当前代次。
+`run/supervision.json` 保存同 boot 的运行意图、启动预算和未完成操作；`.pid` 仅是兼容摘要。
+原生在初始化前取得实例锁、建立日志和管理端口，核验授权后才解析快照并初始化；未授权超过 120 秒自行退出。
+管理 generation_id 与业务 UUID 独立，后者仍由程序自己生成。首次升级必须完整停旧启新，旧 PID 文件不支持无中断迁移。
+接管核验 boot、PID namespace、PID/tick、程序 inode/device、运行用户、安装根、代次及本机控制端口。
+接管不消费启动次数；Platform 缺失先收敛旧插件，部分插件缺失仅补启缺失实例；身份无法核验时阻止重复启动。
+重启监督器不解除启动额度耗尽，旧 boot 记录不发送信号，投影不可用不终止已经接管的健康业务。
+维护事务保存在 `data/supervision/`，提交前中断恢复原件，提交后保留提交事实，回滚失败保留备份且禁止混合启动。
+
+在线 `status` 对所有用户统一通过 IPC 读取原生实际运行描述，正常路径没有 describe_config 子进程。
+源配置只比较正文摘要，变化显示“配置已变更，重启后生效”；删除、不可读独立显示，恢复原文后恢复未变。
+运行描述冻结至本代退出，不因磁盘修改重解析或改写角色。详细视图包含源位置、启动摘要和代次，不返回配置原文。
+启动/恢复中缺描述显示阶段；停止且无描述时才回退配置描述，按程序、配置及声明的外部输入指纹缓存成功和失败。
+离线按权限核验原生记录，必要时最多四路描述并明确监督器离线；离线 stop 可安全收敛已登记的本代进程。
+本机匹配的登记继续合并，远端、陈旧及无法匹配的记录单列。已退出进程的任务与失败请求不恢复。
 开发部署迁移只停用服务文件明确属于当前安装根的旧平台/插件服务，不修改其他安装根。
 
 真实服务验收使用独占 Ubuntu 26.04 Docker 容器，PID 1 为 systemd，运行时无网络。
@@ -378,8 +403,10 @@ FastAcoustic 在代码中
 
 Platform 实例 YAML 配置角色、地址、HTTP 端口、插件 endpoint 主机允许列表及 invocation_timeout。
 platform.invocation_timeout 控制同步 HTTP / Job 总期限；Model 实例 YAML 的 execution_timeout 控制算法看门狗。
-两项均为整数秒，默认 120，范围 1 至 2147483，修改后重启生效；describe_config 输出有效秒数。
-导入和自动发现省略 Model execution_timeout 时沿用默认值，已有实例配置及角色/地址迁移保留显式值。
+两项均为整数秒，invocation_timeout 与 Model execution_timeout 均默认 1800（30 分钟），
+范围 1 至 2147483，修改后重启生效；describe_config 输出有效秒数。
+导入和自动发现读取原生默认值，在新实例 YAML 中显式写入 execution_timeout: 1800。
+旧配置省略该字段时也采用 1800 秒，已有实例配置及角色/地址迁移保留显式值，不在扫描时重写已有实例文件。
 长任务须同时放宽 Job 总期限和 Model 看门狗，并配套调整客户端及代理的 HTTP 响应等待超时。
 Platform 缓存、投影和日志路径固定，describe_config 仍输出实际投影路径供看门狗使用。
 配置描述失败时，部署命令及看门狗状态保留程序、配置路径、退出码和原生 stderr 的末尾 2048 字符；
@@ -389,7 +416,7 @@ Platform 缓存、投影和日志路径固定，describe_config 仍输出实际�
 `--inspect` 仅输出包与静态身份元数据，`--describe_config` 校验并输出启动资源与实际并发描述，
 `--verify` 加载库检查 ABI；不接受手工 plugin_id。
 正常启动由看门狗传入 --config；开发启动器和容器入口同样接收实例 YAML。
-Model YAML 保存包路径、实例名、地址及可选 max_running；原生并发不能超过模型包发布合同。
+Model YAML 保存包路径、实例名、地址、execution_timeout 及可选 max_running；原生并发不能超过模型包发布合同。
 输入、结果与排队容量仍来自模型包；活动许可不足时按现有 FIFO 排队，期限、取消、停止继续生效。
 status --verbose 保留 POSIX 进程组和实际 RSS，不输出内存预算或计费。
 原生 verify/run 与源码/容器启动器使用独立 POSIX 会话清理同组派生进程。

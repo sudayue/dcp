@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from dataclasses import dataclass
 import errno
@@ -21,6 +22,8 @@ import unicodedata
 from typing import Optional
 
 from python_compat import to_thread, unlink_if_exists
+from maintenance import FileJournal
+from managed_process import current_runs, read_record, request_project_stop, stop_runs
 
 from component_manager import autostart, discover_models, import_model, install_component, install_watchdog_service, uninstall, uninstall_bundle
 from deployment_state import (
@@ -28,7 +31,7 @@ from deployment_state import (
     installed_path, manifests, safe_path, save_state, runtime_snapshot,
 )
 from plugin_registry import RegistryError, valid_id
-from watchdog import Watchdog, WatchdogError, request
+from watchdog import Watchdog, WatchdogError, request, singleton
 from process_groups import ProcessGroups, verify_process
 
 def deployment_inputs(prefix, read):
@@ -45,18 +48,58 @@ def deployment_inputs(prefix, read):
 def describe_configuration(prefix, program, config, read):
     key = (str(program), str(config))
     descriptions = read.setdefault("descriptions", {})
+    inputs = read.setdefault('description_inputs', {})
+    paths = [program, config, prefix / 'data/db/plugin.db']
+    paths.extend(Path(path) for path in inputs.get(key, []))
+    if program.name == 'dcp_plugin_model':
+        paths.extend(sorted((prefix / 'plugins/model/models').glob('*/model_info.json')))
+    paths = sorted(set(paths), key=str)
+    stamp = []
+    for path in paths:
+        try:
+            value = path.stat()
+            stamp.append((str(path), value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns))
+        except FileNotFoundError:
+            stamp.append((str(path), None))
+    fingerprints = read.setdefault('description_fingerprints', {})
+    if fingerprints.get(key) != stamp:
+        descriptions.pop(key, None)
+        fingerprints[key] = stamp
     if key not in descriptions:
         command = [str(program), "--config=" + str(config), "--describe_config"]
         timeout = 10 if program == prefix / "bin/dcp_platform" else 5
         try:
             descriptions[key] = json.loads(subprocess.check_output(
                 command, cwd=prefix, timeout=timeout, text=True, stderr=subprocess.PIPE))
+            inputs[key] = descriptions[key].get('description_inputs', [])
         except subprocess.CalledProcessError as error:
-            diagnostic = (error.stderr or "原生程序未提供错误详情").strip()[-2048:]
+            diagnostics = []
+            for line in (error.stderr or '').splitlines():
+                if line.startswith('DCP_DESCRIPTION_INPUTS='):
+                    try:
+                        declared = json.loads(line[len('DCP_DESCRIPTION_INPUTS='):])
+                        if isinstance(declared, list) and all(isinstance(path, str) for path in declared):
+                            inputs[key] = declared
+                    except ValueError:
+                        pass
+                else:
+                    diagnostics.append(line)
+            diagnostic = ('\n'.join(diagnostics) or "原生程序未提供错误详情").strip()[-2048:]
             descriptions[key] = ValueError(
                 f"配置描述失败：{program}；配置：{config}；退出码：{error.returncode}；{diagnostic}")
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             descriptions[key] = error
+    known = {item[0] for item in stamp}
+    for path in inputs.get(key, []):
+        if path in known:
+            continue
+        try:
+            value = Path(path).stat()
+            stamp.append((path, value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns))
+        except FileNotFoundError:
+            stamp.append((path, None))
+    stamp.sort(key=lambda item: item[0])
+    fingerprints[key] = stamp
     value = descriptions[key]
     if isinstance(value, Exception):
         raise value
@@ -97,6 +140,27 @@ def target(prefix, kind, name=None, read=None):
     record_path = prefix / "run" / (key + ".pid")
     return ProcessTarget(program=program, command=command, record_path=record_path,
                          config_path=config, description=description)
+
+
+def managed_target(prefix, kind, name=None):
+    """正式受管启动只定位程序和源配置；有效描述由该原生进程解析后发布。"""
+    if kind == 'platform':
+        program = prefix / 'bin/dcp_platform'
+        config = prefix / 'conf/platform.yaml'
+        key = 'platform'
+    else:
+        instance_name(name)
+        installed = manifests(prefix)
+        instances = configured_instances(prefix, installed=installed)
+        if name not in instances:
+            raise ValueError('实例配置或组件缺失：' + name)
+        component, config = instances[name]
+        program = safe_path(prefix, installed[component]['plugin_executable'])
+        key = 'plugin-' + name
+    if not program.is_file() or not os.access(program, os.X_OK):
+        raise ValueError('程序不可执行：' + str(program))
+    return ProcessTarget(program, [str(program), '--config=' + str(config)], prefix / 'run' / (key + '.pid'),
+                         config, {}, managed=True)
 
 
 def positive_seconds(text):
@@ -141,7 +205,9 @@ def status(prefix, kind, name, database=None, read=None):
             requests.append(("plugin", name))
         else:
             requests.extend(("plugin", instance) for instance in deployment_inputs(prefix, read)[1])
-    for key, current in requests:
+
+    def read_process(selection):
+        key, current = selection
         try:
             selected_target = target(prefix, key, current, read)
             description = selected_target.description
@@ -154,9 +220,15 @@ def status(prefix, kind, name, database=None, read=None):
                     "endpoint": description["endpoint"], "platform_endpoint": description["platform_endpoint"],
                     "projection": projection}
             item["releases"] = process_releases(item, snapshot)
-            output.append(item)
+            return item
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            output.append({"instance_name": current or key, "status": "configuration_error", "error": str(error)})
+            return {"instance_name": current or key, "status": "configuration_error", "error": str(error)}
+
+    # 发现结果已在上方建立；不同实例各读一次原生描述，限制同时启动的短进程数量。
+    if any(key == "plugin" for key, _ in requests):
+        deployment_inputs(prefix, read)
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        output.extend(executor.map(read_process, requests))
     return output
 
 
@@ -232,6 +304,25 @@ def _systemctl(action):
 
 def watchdog_command(prefix, action):
     """只 bootstrap/停止项目看门狗；平台和插件的正常启停通过 IPC 完成。"""
+    if action == 'service-stop':
+        # systemd 在主进程意外退出时也可能调用 ExecStop；仅仍存活的本代接收正常停止意图。
+        record = ProcessRecord.read(prefix / 'run/watchdog.pid')
+        if record is not None and record.is_same_process():
+            request_project_stop(prefix)
+            try:
+                request(prefix, 'shutdown', timeout=3)
+            except (OSError, ValueError):
+                pass
+            stop_runs(prefix, publish=False)
+        return {'completed': True}
+    if action == 'service-stop-post':
+        try:
+            saved = read_record(prefix / 'run/supervision.json')
+        except FileNotFoundError:
+            return {'completed': True}
+        if saved.get('project_running') is False:
+            stop_runs(prefix, publish=False)
+        return {'completed': True}
     if action == "status":
         return watchdog_status(prefix)
     if action == "restart":
@@ -244,7 +335,18 @@ def watchdog_command(prefix, action):
             if current["phase"] in {"starting", "stopping"}:
                 raise WatchdogError("看门狗正在启动或停止", "busy")
             return current
-        ensure_offline(prefix)
+        active = alive_record(prefix)
+        managed_record = active is not None and active.parent.parent.parent == prefix / 'run/instances'
+        if active and not managed_record and not (prefix / 'run/instances' / active.stem / 'current.json').is_file():
+            ensure_offline(prefix)
+        if active is None:
+            try:
+                saved = read_record(prefix / 'run/supervision.json')
+                saved['daemon_stopped'] = True
+                from managed_process import atomic_record
+                atomic_record(prefix / 'run/supervision.json', saved)
+            except FileNotFoundError:
+                pass
         if state["service_manager"] == "systemd":
             install_watchdog_service(prefix)
             _systemctl("reset-failed")
@@ -286,6 +388,8 @@ def watchdog_command(prefix, action):
         request(prefix, "shutdown", timeout=5)
     elif record is not None and record.is_managed():
         os.kill(record.pid, signal.SIGTERM)
+    elif current_runs(prefix):
+        stop_runs(prefix)
     deadline = time.monotonic() + 70
     while (alive_record(prefix) or (record is not None and record.is_same_process())) and time.monotonic() < deadline:
         time.sleep(.1)
@@ -313,6 +417,7 @@ class ConfigurationChange:
         self.replacements = replacements
         self.original = {}
         self.applied = []
+        self.journal = None
         for path in replacements:
             if not path.is_file():
                 raise ValueError("配置不是受管普通文件：" + str(path))
@@ -345,12 +450,18 @@ class ConfigurationChange:
         if any(path.resolve() != original.target or path.read_bytes() != original.content
                for path, original in self.original.items()):
             raise ValueError("等待排空期间配置被修改，取消本次角色变更")
+        platform = next((path for path in self.replacements if path.name == 'platform.yaml'), None)
+        if platform is None:
+            raise ValueError('配置事务缺少 Platform 源配置')
+        self.journal = FileJournal(platform.parent.parent)
         try:
             for path, content in self.replacements.items():
                 if content == self.original[path].content:
                     continue
+                self.journal.remember(path.resolve())
                 self._replace(path, content, self.original[path].mode)
                 self.applied.append(path)
+            self.journal.commit()
         except BaseException as error:
             try:
                 self.rollback()
@@ -360,6 +471,8 @@ class ConfigurationChange:
 
     def rollback(self):
         failures = []
+        if self.journal is not None:
+            self.journal.begin_rollback()
         for path in reversed(self.applied.copy()):
             try:
                 original = self.original[path]
@@ -371,6 +484,9 @@ class ConfigurationChange:
                 self.applied.remove(path)
         if failures:
             raise RuntimeError("配置回滚未完成：" + "；".join(failures))
+
+        if self.journal is not None:
+            self.journal.rollback()
 
 
 def prepare_role_change(prefix, arguments):
@@ -451,7 +567,14 @@ def _write_enabled(prefix, name, enabled):
     else:
         selected.discard(name)
     state["enabled_instances"] = sorted(selected)
-    save_state(prefix, state)
+    journal = FileJournal(prefix)
+    journal.remember(prefix / '.dcp-installation.json')
+    try:
+        save_state(prefix, state)
+        journal.commit()
+    except BaseException:
+        journal.rollback()
+        raise
     return previous
 
 
@@ -459,7 +582,7 @@ async def handle_operation(supervisor, operation, arguments):
     """在看门狗变更串行边界内编排；文件锁只覆盖静态事务，不覆盖进程等待。"""
     prefix = supervisor.prefix
     if operation == "status_query":
-        return await to_thread(read_status_query, prefix, arguments, supervisor.status())
+        return await to_thread(read_status_query, prefix, arguments, supervisor.status(), supervisor._description_cache)
     if operation == "plugin_scan":
         return await supervisor.scan_models(discover_models)
     if operation == "role_show":
@@ -523,6 +646,11 @@ def offline_operation(prefix, operation, arguments):
         return plugin_list(prefix)
     if operation == "plugin_scan":
         raise WatchdogError("请先启动看门狗，再扫描并加载模型", "unavailable")
+    if operation == 'stop' and current_runs(prefix):
+        # 与 daemon 启动串行，且不能持文件事务锁等待在线命令。
+        with singleton(prefix), lifecycle_lock(prefix):
+            stop_runs(prefix, kind=arguments.get('kind', 'all'), name=arguments.get('name'))
+        return {'phase': 'stopped', 'children': [], 'error': ''}
     if operation == "plugin_import":
         if not arguments.get("source"):
             raise ValueError("Model 导入必须指定 --source")
@@ -566,24 +694,122 @@ def offline_operation(prefix, operation, arguments):
 
 def status_result(prefix, arguments, current, display=None):
     """组装同一份状态结果；服务端读取受保护文件，客户端保留原 JSON 合同。"""
+    if current is None:
+        runs = current_runs(prefix)
+        if runs:
+            children = []
+            for run in runs:
+                try:
+                    state = run.request()
+                except (OSError, ValueError):
+                    continue
+                children.append({'kind': run.launch['kind'], 'instance_name': run.launch['name'],
+                                 'pid': state['pid'], 'start_ticks': state['start_ticks'],
+                                 'description': state.get('description', {}), 'config': run.launch['source_config'],
+                                 'config_sha256': run.launch['config_sha256'],
+                                 'configuration_state': run.configuration_state(),
+                                 'program': run.launch['program'],
+                                 'phase': 'running', 'supervision': 'unavailable',
+                                 'generation_id': run.launch['generation_id']})
+            if children:
+                offline = {'recoverable': True, 'children': children, 'phase': 'unavailable'}
+                result = managed_status_result(prefix, arguments, offline, display, {})
+                if display is not None:
+                    display['online'] = False
+                return result
     read = {}
     snapshot = runtime_snapshot(prefix, runtime_path(prefix, arguments.runtime_db, read))
     read["snapshot"] = snapshot
     processes = status(prefix, arguments.kind, arguments.name, arguments.runtime_db, read)
-    if display is not None:
-        display["online"] = current is not None
-    if current is None:
-        return {"watchdog": watchdog_status(prefix), "processes": processes, "plugins": plugin_list(prefix, read=read),
-                "runtime": snapshot}
-    if arguments.kind not in {"all", "plugins"}:
+    online = current is not None
+    if current is not None and arguments.kind not in {"all", "plugins"}:
         current = dict(current)
         current["children"] = [item for item in current["children"] if item["kind"] == arguments.kind
                                and (not arguments.name or item["instance_name"] == arguments.name)]
-    return {"watchdog": current, "processes": processes, "plugins": plugin_list(prefix, current, read),
-            "runtime": snapshot}
+    result = {"watchdog": current, "processes": processes, "plugins": plugin_list(prefix, current, read),
+              "runtime": snapshot}
+    if current is None:
+        result["watchdog"] = watchdog_status(prefix)
+    if display is not None:
+        display["online"] = online
+        try:
+            display["platform"] = platform_description(prefix, read)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            display["platform_error"] = str(error)
+        display["details"] = instance_details(prefix, display_instances(arguments, result), read)
+    return result
 
 
-def read_status_query(prefix, arguments, current):
+def managed_status_result(prefix, arguments, current, display, cache):
+    """在线读取已核验的运行事实；描述回退仅用于没有运行代次的配置实例。"""
+    read = {} if cache is None else cache
+    for key in ('installed', 'instances', 'all_instances'):
+        read.pop(key, None)
+    platform = next((row for row in current['children'] if row['kind'] == 'platform'), {})
+    description = platform.get('description', {})
+    projection_path = description.get('projection_path')
+    snapshot = runtime_snapshot(prefix, Path(projection_path) if projection_path else None)
+    plugins = plugin_list(prefix, current)
+    children = {(row['kind'], row['instance_name']): row for row in current['children']}
+    configured = {row['instance_name']: row for row in plugins['instances']}
+    processes = []
+    details = {}
+    names = [('platform', 'platform')] if (prefix / 'bin/dcp_platform').is_file() else []
+    names.extend(('plugin', row['instance_name']) for row in plugins['instances'])
+    for kind, name in names:
+        if arguments.kind == 'platform' and kind != 'platform':
+            continue
+        if arguments.kind in {'plugin', 'plugins'} and kind != 'plugin':
+            continue
+        if arguments.kind == 'plugin' and arguments.name != name:
+            continue
+        child = children.get((kind, name), {})
+        program = child.get('program')
+        config = child.get('config') or configured.get(name, {}).get('config')
+        effective = dict(child.get('description', {}))
+        source = 'unknown'
+        if effective:
+            source = 'running' if child.get('pid') else 'last_run'
+        if (not effective and not child.get('pid') and child.get('phase') not in {'starting', 'stopping', 'blocked'}
+                and current.get('phase') != 'starting'):
+            try:
+                if kind == 'platform':
+                    effective = platform_description(prefix, read)
+                    program = str(prefix / 'bin/dcp_platform')
+                    config = str(prefix / 'conf/platform.yaml')
+                else:
+                    native_program, native_config, effective = plugin_config(prefix, name, read)
+                    program, config = str(native_program), str(native_config)
+                source = 'configured'
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                details[name] = {'identity_error': str(error)}
+        detail = {**effective, **details.get(name, {})}
+        detail['description_source'] = source
+        detail.update(program=program, config=config)
+        details[name] = detail
+        item = {'instance_name': name, 'program': Path(program).name if program else None,
+                'status': 'running' if child.get('pid') else 'stopped', 'pid': child.get('pid'),
+                'start_ticks': child.get('start_ticks'), 'config': config,
+                'endpoint': effective.get('rpc_endpoint') if kind == 'platform' else effective.get('endpoint'),
+                'platform_endpoint': '' if kind == 'platform' else effective.get('platform_endpoint'),
+                'projection': snapshot['state'], 'configuration_state': child.get('configuration_state', 'unknown'),
+                'description_source': source, 'supervision': child.get('supervision', 'unknown'),
+                'generation_id': child.get('generation_id'), 'config_sha256': child.get('config_sha256')}
+        if child.get('management_error'):
+            item['error'] = child['management_error']
+            item['status'] = 'unknown'
+        item['releases'] = process_releases(item, snapshot)
+        processes.append(item)
+    selected = dict(current)
+    if arguments.kind not in {'all', 'plugins'}:
+        selected['children'] = [row for row in current['children'] if row['kind'] == arguments.kind
+                                and (not arguments.name or row['instance_name'] == arguments.name)]
+    if display is not None:
+        display.update(online=True, platform=description, details=details)
+    return {'watchdog': selected, 'processes': processes, 'plugins': plugins, 'runtime': snapshot}
+
+
+def read_status_query(prefix, arguments, current, cache=None):
     """IPC 只接受查询选择项；安装根和默认投影路径由看门狗确定。"""
     if set(arguments) - {"kind", "name", "include_display"}:
         raise ValueError("状态查询参数非法")
@@ -600,15 +826,12 @@ def read_status_query(prefix, arguments, current):
     if (kind == "plugin") != (name is not None):
         raise ValueError("单插件状态查询必须指定实例名")
     selected = argparse.Namespace(prefix=prefix, action="status", kind=kind, name=name, runtime_db=None)
-    display = {}
-    result = status_result(prefix, selected, current, display)
-    if include_display:
-        try:
-            display["platform"] = platform_description(prefix)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            display["platform_error"] = str(error)
-        display["details"] = instance_details(prefix, display_instances(selected, result))
-    return {"result": result, "display": display}
+    display = {} if include_display else None
+    if current.get('recoverable'):
+        result = managed_status_result(prefix, selected, current, display, cache)
+    else:
+        result = status_result(prefix, selected, current, display)
+    return {"result": result, "display": display or {}}
 
 
 def run_cli(arguments, display=None):
@@ -623,10 +846,15 @@ def run_cli(arguments, display=None):
             display["online"] = "desired_running" in result
         return result
     if arguments.action == "status":
-        current = online_status(prefix)
-        if current is not None and os.geteuid() not in {0, prefix.stat().st_uid}:
+        try:
             response = request(prefix, "status_query", timeout=130, kind=arguments.kind, name=arguments.name,
                                include_display=getattr(arguments, "format", None) != "json")
+        except OSError as error:
+            if error.errno not in {errno.ENOENT, errno.ECONNREFUSED}:
+                raise
+            return status_result(prefix, arguments, None,
+                                 display if getattr(arguments, "format", None) != "json" else None)
+        else:
             result = response["result"]
             if arguments.runtime_db is not None:
                 # 自定义路径只在调用用户权限下读取，不能借 root 看门狗访问任意文件。
@@ -638,7 +866,6 @@ def run_cli(arguments, display=None):
             if display is not None:
                 display.update(response.get("display", {}))
             return result
-        return status_result(prefix, arguments, current, display)
     values = {key: value for key, value in vars(arguments).items()
               if key not in {"prefix", "action", "operation", "format", "verbose", "foreground"} and value is not None}
     if "source" in values:
@@ -668,13 +895,15 @@ def daemon_state(prefix):
     selected = load_state(prefix)
     available = configured_instances(prefix)
     selected["available_instances"] = sorted(available)
+    selected['available_components'] = {name: value[0] for name, value in available.items()}
     selected["enabled_instances"] = [name for name in selected["enabled_instances"] if name in available]
     return selected
 
 
 async def run_watchdog(prefix, resources):
     """在当前前台进程装配监督器；systemd 与 manual 使用同一完成和信号合同。"""
-    supervisor = Watchdog(prefix, daemon_state, target, handle_operation, resources=resources)
+    supervisor = Watchdog(prefix, daemon_state, managed_target, handle_operation, resources=resources)
+    supervisor.enable_recovery()
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, supervisor.shutdown)
@@ -800,7 +1029,7 @@ def display_instances(arguments, result):
     return sorted(selected, key=lambda row: (row.kind != "platform", row.instance_name))
 
 
-def instance_details(prefix, rows):
+def instance_details(prefix, rows, read=None):
     """从正式程序取得身份；Model 通过包元数据匹配静态目录，不用实例名猜身份。"""
     details = {row.instance_name: {"program": str(prefix / "bin/dcp_platform"),
                                      "config": str(prefix / "conf/platform.yaml")}
@@ -808,8 +1037,10 @@ def instance_details(prefix, rows):
     plugins = [row for row in rows if row.kind != "platform"]
     if not plugins:
         return details
+    read = {} if read is None else read
     try:
-        configured = configured_instances(prefix, include_removed=True)
+        deployment_inputs(prefix, read)
+        configured = read["all_instances"]
     except (OSError, ValueError, KeyError) as error:
         return {row.instance_name: {"identity_error": str(error)} for row in plugins}
     for row in plugins:
@@ -819,7 +1050,7 @@ def instance_details(prefix, rows):
             component, path = configured[name]
             detail.update(component=component, config=str(path))
         try:
-            program, config, description = plugin_config(prefix, name)
+            program, config, description = plugin_config(prefix, name, read)
             detail.update(description, program=str(program), config=str(config))
             if not valid_id(detail.get("plugin_id")):
                 detail.pop("plugin_id", None)
@@ -830,7 +1061,7 @@ def instance_details(prefix, rows):
     return details
 
 
-def instance_table(rows, details):
+def instance_table(rows, details, *, registrations=None):
     values = []
     for row in rows:
         platform = row.kind == "platform"
@@ -838,10 +1069,46 @@ def instance_table(rows, details):
         component = "platform" if platform else row.attributes.get("component", detail.get("component", "未知"))
         plugin_id = "-" if platform else detail.get("plugin_id", "未知")
         enabled = "-" if platform else yes_no(row.attributes.get("enabled"))
-        values.append([row.instance_name, component, plugin_id, enabled, phase_text(row.attributes.get("phase")), row.attributes.get("pid")])
+        phase = phase_text(row.attributes.get('phase'))
+        configuration = row.attributes.get('configuration_state')
+        configuration_labels = {'modified': '配置已变更', 'missing': '配置已删除', 'unreadable': '配置不可读'}
+        if configuration in configuration_labels:
+            phase += '（' + configuration_labels[configuration] + '）'
+        value = [row.instance_name, component, plugin_id, enabled, phase,
+                 row.attributes.get("pid")]
+        if registrations is not None:
+            registered = registrations.get(row.instance_name)
+            registration_text = "已登记" if registered else "未确认"
+            if platform:
+                registration_text = "-"
+            value.extend([registered.get("version") if registered else None, registration_text])
+        values.append(value)
     if not values:
         return "实例：无符合条件的实例。"
-    return render_table(["实例名", "组件", "插件 ID", "启用", "状态", "PID"], values, numeric=(5,))
+    headers = ["实例名", "组件", "插件 ID", "启用", "状态", "PID"]
+    if registrations is not None:
+        headers.extend(["版本", "登记"])
+    return render_table(headers, values, numeric=(5,))
+
+
+def local_registrations(rows, details, projection, role):
+    """只有当前节点与进程代次都匹配时，才将登记并入本机实例；旧记录继续独立展示。"""
+    meta = projection.get("meta", {})
+    owner = meta.get("owner_instance_id")
+    if (projection.get("state") != "available" or projection.get("version") != 14 or not owner
+            or role not in {"combined", "execution"} or meta.get("role") != role):
+        return {}
+    registrations = {}
+    for row in rows:
+        process = {**row.attributes, "instance_name": row.instance_name}
+        if row.kind != "plugin" or not process.get("pid") or not process.get("start_ticks"):
+            continue
+        releases = [release for release in process_releases(process, projection)
+                    if release.get("worker_instance_id") == owner
+                    and release.get("plugin_id") == details.get(row.instance_name, {}).get("plugin_id")]
+        if len(releases) == 1:
+            registrations[row.instance_name] = releases[0]
+    return registrations
 
 
 def result_errors(result, rows, details):
@@ -886,6 +1153,15 @@ def verbose_instances(rows, details):
                 lines.append(label + "（MiB）：" + text)
         if "projection" in row.attributes:
             lines.append("运维投影：" + cell_text(row.attributes["projection"]))
+        if row.attributes.get('description_source'):
+            source_labels = {'running': '当前运行配置', 'last_run': '上次运行配置', 'configured': '磁盘配置描述',
+                             'unknown': '尚无有效描述'}
+            source = row.attributes['description_source']
+            lines.append('描述来源：' + source_labels.get(source, source))
+        if row.attributes.get('generation_id'):
+            lines.append('管理代次：' + cell_text(row.attributes['generation_id']))
+        if row.attributes.get('config_sha256'):
+            lines.append('启动配置摘要：' + cell_text(row.attributes['config_sha256']))
         for release in row.attributes.get("releases", []):
             lines.append("投影发布：" + cell_text(release.get("plugin_id")) + " " + cell_text(release.get("version")))
     return lines
@@ -959,7 +1235,7 @@ def projection_view(projection):
     return node_rows, plugin_rows, differences
 
 
-def render_projection(projection, role, endpoint, *, verbose=False):
+def render_projection(projection, role, endpoint, *, verbose=False, merged=()):
     """按当前角色展示登记目录；异常在普通视图可见，来源与完整差异仅在详细视图展开。"""
     meta = projection.get("meta", {})
     state = projection["state"]
@@ -981,6 +1257,7 @@ def render_projection(projection, role, endpoint, *, verbose=False):
     if state == "historical":
         view_role = None
     nodes, plugins, differences = projection_view(projection)
+    plugins = [plugin for plugin in plugins if plugin not in merged]
     if differences:
         lines.append("提示：本机与集群记录不一致；当前列表采用本机目录，使用 --verbose 查看来源差异。")
     node_fields = ["worker_endpoint", "status", "worker_instance_id"]
@@ -1009,7 +1286,8 @@ def render_projection(projection, role, endpoint, *, verbose=False):
             title = "集群插件登记" if view_role in {"control", "combined"} else "投影插件登记"
             fields = plugin_fields
             headers = ["所属节点", "实例名", "插件 ID", "版本", "插件实例"]
-        lines.extend(["", title, runtime_table(headers, fields, plugins) if plugins else "无登记记录。"])
+        if plugins or not merged:
+            lines.extend(["", title, runtime_table(headers, fields, plugins) if plugins else "无登记记录。"])
     if verbose:
         lines.extend(["", "投影详情", "运行投影：" + cell_text(state_text),
                       "投影文件：" + cell_text(projection["path"]),
@@ -1061,10 +1339,12 @@ def render_result(arguments, result, display, instances):
                 lines.append("Platform 实例：" + cell_text(projection["meta"]["owner_instance_id"]))
             if display.get("platform_error"):
                 lines.append("节点配置：" + cell_text(display["platform_error"]))
-            lines.extend(["", "本机实例", instance_table(rows, details)])
+            registrations = local_registrations(rows, details, projection, role) if projection else {}
+            lines.extend(["", "本机实例", instance_table(rows, details, registrations=registrations)])
             if projection is not None:
                 lines.extend(render_projection(
-                    projection, role, endpoint, verbose=getattr(arguments, "verbose", False)))
+                    projection, role, endpoint, verbose=getattr(arguments, "verbose", False),
+                    merged=tuple(registrations.values())))
         else:
             lines = ["安装目录：" + cell_text(arguments.prefix), "监督器：" + online,
                      "项目：" + phase_text(runtime.get("phase")), "角色：" + cell_text(runtime.get("role", "未知"))]
@@ -1194,7 +1474,8 @@ def main():
     command.add_argument("--source", type=Path)
     add_output_arguments(command, detailed=True)
     command = commands.add_parser("watchdog")
-    command.add_argument("operation", choices=("start", "stop", "restart", "status", "run"))
+    command.add_argument("operation", choices=("start", "stop", "restart", "status", "run", 'service-stop', 'service-stop-post'),
+                         metavar='{start,stop,restart,status,run}')
     add_output_arguments(command, detailed=True)
     command = commands.add_parser("autostart", help="独立管理开机自启，不改变当前进程状态")
     command.add_argument("operation", choices=("enable", "disable", "status"))

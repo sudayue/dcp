@@ -388,3 +388,13 @@ dcp_register_module(dcp_plugin_input_snapshot plugins.framework.input state
     HEADERS
         src/plugins/framework/input/InputSnapshotWriter.h
 )
+
+dcp_register_module(dcp_managed_process infra.process state
+    SOURCES src/infra/process/ManagedProcess.cpp src/infra/process/ConsoleCapture.cpp
+    HEADERS src/infra/process/ManagedProcess.h
+    PRIVATE_HEADERS src/infra/process/ConsoleCapture.h
+)
+
+dcp_register_module(dcp_process_signal infra.process assembly
+    SOURCES src/infra/process/ProcessSignalMain.cpp
+)

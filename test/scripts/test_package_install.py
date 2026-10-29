@@ -669,6 +669,7 @@ class ModelImportContractTest(unittest.TestCase):
         self.description = {"plugin_id": "model.propogation.1", "adapter": "model", "version": "1.5",
                             "function_type": "propogation", "external_name": "am_bellhop_kylin_lib_IOA",
                             "model_id": "1"}
+        self.execution_timeout = 1800
         self.database = self.prefix / "data/db/plugin.db"
         import process_groups
         self.verifier = mock.patch.object(process_groups, "verify_process").start()
@@ -713,7 +714,8 @@ class ModelImportContractTest(unittest.TestCase):
         if "--inspect" in command:
             return json.dumps(self.description)
         config = Path(next(value.removeprefix("--config=") for value in command if value.startswith("--config=")))
-        return json.dumps({**self.description, **json.loads(config.read_text())})
+        return json.dumps({"execution_timeout": self.execution_timeout,
+                           **self.description, **json.loads(config.read_text())})
 
     def inspect(self):
         return mock.patch.object(manager.subprocess, "check_output", side_effect=self.describe)
@@ -730,7 +732,7 @@ class ModelImportContractTest(unittest.TestCase):
         with self.inspect() as inspect, mock.patch.object(manager.sqlite3, "connect", wraps=original_connect) as connect:
             result = manager.import_model(self.prefix, self.source, "bellhop")
         self.assertEqual(result, self.description)
-        command = inspect.call_args.args[0]
+        command = inspect.call_args_list[0].args[0]
         self.assertEqual(command[:2], [str(self.prefix / "plugins/model/bin/dcp_plugin_model"), "--inspect"])
         self.assertFalse(any(argument.startswith(("--plugin_db", "--payload_directory", "--log_file")) for argument in command))
         self.assertTrue(any(argument.startswith("--config=") for argument in command))
@@ -745,7 +747,9 @@ class ModelImportContractTest(unittest.TestCase):
         configuration = self.configuration("bellhop")
         self.assertEqual(configuration["model_dir"], "plugins/model/models/bellhop")
         self.assertEqual(configuration["instance_name"], "bellhop")
-        self.assertEqual(set(configuration), {"model_dir", "instance_name", "endpoint", "platform_endpoint"})
+        self.assertEqual(configuration["execution_timeout"], 1800)
+        self.assertEqual(set(configuration), {"model_dir", "instance_name", "endpoint", "platform_endpoint",
+                                              "execution_timeout"})
         self.assertGreaterEqual(self.ports()["bellhop"], 8740)
         state = manager.load_state(self.prefix)
         self.assertNotIn("model_resources", state)
@@ -761,6 +765,24 @@ class ModelImportContractTest(unittest.TestCase):
         inspect.assert_not_called()
         self.assertEqual(config.read_bytes(), b"existing configuration\n")
         self.assertFalse((self.prefix / "plugins/model/models/custom").exists())
+
+    def test_import_writes_native_execution_timeout_without_a_script_default(self):
+        self.execution_timeout = 2400
+        with self.inspect():
+            manager.import_model(self.prefix, self.source, "native_timeout")
+        self.assertEqual(self.configuration("native_timeout")["execution_timeout"], 2400)
+
+    def test_native_profile_failure_does_not_publish_import(self):
+        def describe(command, **kwargs):
+            if "--describe_config" in command:
+                raise subprocess.CalledProcessError(1, command, stderr="执行配置无效")
+            return self.describe(command, **kwargs)
+        with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
+            with self.assertRaises(subprocess.CalledProcessError):
+                manager.import_model(self.prefix, self.source, "bad_profile")
+        self.assert_no_import("bad_profile")
+        self.assertFalse((self.prefix / manager.STATE_FILE).exists())
+        self.verifier.assert_not_called()
 
     def test_multiple_model_imports_allocate_unique_stable_ports(self):
         with self.inspect():
@@ -804,6 +826,8 @@ class ModelImportContractTest(unittest.TestCase):
         def describe(command, **kwargs):
             if "--inspect" in command:
                 return json.dumps(self.description)
+            if "--config=" + str(config) not in command:
+                return self.describe(command, **kwargs)
             return json.dumps({"rpc_endpoint": "127.0.0.1:8740", "http_port": 0})
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
             manager.import_model(self.prefix, self.source, "execution_model")
@@ -817,6 +841,8 @@ class ModelImportContractTest(unittest.TestCase):
         def describe(command, **kwargs):
             if "--inspect" in command:
                 return json.dumps(self.description)
+            if "--config=" + str(platform_config) not in command:
+                return self.describe(command, **kwargs)
             raise subprocess.CalledProcessError(1, command)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
             with self.assertRaisesRegex(ValueError, "无法读取部署配置的监听端口"):
@@ -828,6 +854,10 @@ class ModelImportContractTest(unittest.TestCase):
     def test_uninstall_and_reinstall_keep_existing_ports_without_reallocating(self):
         with self.inspect():
             manager.import_model(self.prefix, self.source, "kept")
+        config = self.prefix / "plugins/model/conf/kept.yaml"
+        explicit = self.configuration("kept")
+        explicit["execution_timeout"] = 3600
+        manager.write_json(config, explicit)
         before = (self.prefix / "plugins/model/conf/kept.yaml").read_bytes()
         manager.uninstall("model", self.prefix)
         manager.install(self.package("model", "v2"), self.prefix)
@@ -877,7 +907,9 @@ class ModelImportContractTest(unittest.TestCase):
         self.assertEqual(self.database.read_bytes(), before)
 
     def test_database_match_is_rechecked_before_publishing_import(self):
-        def changed(*args, **kwargs):
+        def changed(command, **kwargs):
+            if "--inspect" not in command:
+                return self.describe(command, **kwargs)
             with sqlite3.connect(self.database) as connection:
                 connection.execute("UPDATE plugin SET external_name='升级后的包' "
                                    "WHERE plugin_id='model.propogation.1'")
@@ -904,7 +936,9 @@ class ModelImportContractTest(unittest.TestCase):
                          self.metadata)
 
     def test_new_duplicate_identity_is_rejected_before_publishing_import(self):
-        def changed(*args, **kwargs):
+        def changed(command, **kwargs):
+            if "--inspect" not in command:
+                return self.describe(command, **kwargs)
             with sqlite3.connect(self.database) as connection:
                 connection.execute(
                     "INSERT INTO plugin VALUES(?,?,'model','propogation',?,?)",
@@ -944,9 +978,13 @@ class ModelDiscoveryContractTest(unittest.TestCase):
         with self.inspect():
             self.assertEqual(self.scan(), {"instances": ["ocean"], "errors": {}})
         self.assertEqual(self.configuration("ocean")["model_dir"], "plugins/model/models/ocean")
+        self.assertEqual(self.configuration("ocean")["execution_timeout"], 1800)
         self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["ocean"])
         self.verifier.assert_called_once()
         configuration = self.prefix / "plugins/model/conf/ocean.yaml"
+        explicit = self.configuration("ocean")
+        explicit["execution_timeout"] = 3600
+        manager.write_json(configuration, explicit)
         original = configuration.read_bytes()
         state = manager.load_state(self.prefix)
         state["enabled_instances"] = []
@@ -958,6 +996,13 @@ class ModelDiscoveryContractTest(unittest.TestCase):
         self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], [])
         self.assertEqual((package / "model_info.json").read_bytes(), metadata)
         self.assertEqual(self.database.read_bytes(), database)
+
+    def test_discovery_writes_native_execution_timeout_without_a_script_default(self):
+        self.execution_timeout = 2400
+        self.add_model("native_timeout")
+        with self.inspect():
+            self.assertEqual(self.scan(), {"instances": ["native_timeout"], "errors": {}})
+        self.assertEqual(self.configuration("native_timeout")["execution_timeout"], 2400)
 
     def test_bad_package_does_not_prevent_other_packages_and_can_be_repaired(self):
         self.add_model("bad")

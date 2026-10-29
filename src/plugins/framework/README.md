@@ -19,10 +19,12 @@ SIGTERM 通过 brpc 的 `graceful_quit_on_sigterm` 配置进入同一退出状�
 `IsAskedToQuit()` 安装原生处理器，启动期间收到的退出请求保留到宿主停止流程。
 日志路径和诊断配置一起由 PluginProcessOptions 交付，RunPluginProcess 不再单独接收日志路径。
 正式宿主自行生成业务 UUID，并从操作系统采集 PID 与原始 start_ticks，随登记冻结到实例广告。
-watchdog 已保有它创建的 Process 对象及相同 PID/tick，从执行节点 local 投影匹配本次进程并确认登记。
+watchdog 对自建进程保有 Process 对象，对接管进程通过原生身份和相同 PID/tick 观察；从执行节点 local 投影匹配本次进程并确认登记。
 宿主异步维护 RegistrationSession；会话票据只由 Platform 目录产生，watchdog 不参与登记授权。
 宿主不接收初始 UUID 注入，也不向父进程发送 READY。
-未设置该变量时保留原生入口原有的异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
+具体 Main 可借用 infra/process::ManagedProcess 到 PluginProcessOptions；Prepare 后发布共用 DescribePluginInstance 的真实描述，
+初始化完成后发布业务 UUID。受管初始化授权、console、运行记录与控制端口由基础能力维护，不改变登记授权或公共 RPC。
+普通前台模式保留异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
 执行整代停止，不把就绪通知失败当作算法或通信已经退出。
 公共实例 YAML 只读取 实例名、endpoint、platform_endpoint 和开放操作选择；logging.level/console 可选择诊断输出。
 PluginProcessOptions 只保存一份 endpoint，PluginTaskEndpoint 用它监听，PluginHostGeneration 用同一值登记；

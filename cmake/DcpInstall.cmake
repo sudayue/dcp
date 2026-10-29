@@ -41,6 +41,7 @@ function(dcp_install_program target component binary_dir)
 endfunction()
 
 dcp_install_program(dcp_platform platform bin)
+dcp_install_program(dcp_process_signal platform tools)
 dcp_install_program(dcp_fast_acoustic_plugin acoustic plugins/acoustic/bin)
 dcp_install_program(dcp_model model plugins/model/bin)
 
@@ -54,6 +55,8 @@ foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
 endforeach()
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/install.sh" DESTINATION . COMPONENT platform)
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
+    "${PROJECT_SOURCE_DIR}/scripts/deploy/managed_process.py"
+    "${PROJECT_SOURCE_DIR}/scripts/deploy/maintenance.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/plugin_registry.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/deployment_state.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/python_compat.py"

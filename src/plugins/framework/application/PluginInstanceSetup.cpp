@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include <nlohmann/json.hpp>
+
 namespace dcp::plugin {
 namespace {
 void ApplyLimit(const char* field, const std::optional<std::size_t>& overrideValue, std::size_t& effective)
@@ -95,5 +97,45 @@ PluginInstanceConfiguration PreparePluginInstance(
         throw std::invalid_argument("实例名称为空、过长或含控制字符");
     }
     return setup;
+}
+nlohmann::json DescribePluginInstance(
+    const Plugin& plugin, const PluginProcessOptions& options, const PluginInstanceConfiguration& setup
+)
+{
+    const auto& release = plugin.Contract().release;
+    const auto& execution = setup.execution;
+    nlohmann::json operations = nlohmann::json::array();
+    for (const auto& operation : execution.operations) {
+        operations.push_back(operation.operation.name);
+    }
+    nlohmann::json description = {
+        {"adapter", options.component == "model" ? "model" : ""},
+        {"plugin_id", release.pluginId},
+        {"version", release.version},
+        {"instance_name", setup.instanceName},
+        {"instance_id", setup.instanceId},
+        {"endpoint", options.endpoint},
+        {"platform_endpoint", options.platformEndpoint},
+        {"execution_timeout", std::chrono::duration_cast<std::chrono::seconds>(execution.executionTimeout).count()},
+        {"shutdown_timeout", options.shutdownTimeout.count()},
+        {"log_file", options.logFile},
+        {"enabled_operations", std::move(operations)},
+        {"max_running", execution.maxActiveExecutions},
+        {"max_result_size", execution.operations.front().maxResultBytes},
+        {"limits",
+         {{"max_running", execution.maxActiveExecutions},
+          {"max_queued", execution.maxQueuedTasks},
+          {"max_queued_size", execution.maxQueuedInputBytes},
+          {"max_input_size", execution.operations.front().maxInputBytes},
+          {"max_result_size", execution.operations.front().maxResultBytes}}}
+    };
+    if (setup.instanceId.empty()) {
+        description.erase("instance_id");
+    }
+    description["description_inputs"] = nlohmann::json::array();
+    for (const auto& input : options.descriptionInputs) {
+        description["description_inputs"].push_back(std::filesystem::absolute(input).lexically_normal().string());
+    }
+    return description;
 }
 }  // namespace dcp::plugin

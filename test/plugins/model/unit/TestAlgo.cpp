@@ -11,10 +11,13 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+
+#include <unistd.h>
 
 /// string_ref：int(const std::string&, std::string&)
 extern "C" int SolveTestStringRef(const std::string& input, std::string& output)
@@ -61,6 +64,7 @@ extern "C" int SolveGatedStringRef(const std::string& input, std::string& output
     std::ofstream started(path + ".started");
     started << "已进入算法\n";
     started.close();
+    std::cout << "受管计算进入\n" << std::flush;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
     while (!std::filesystem::exists(path + ".release")) {
         if (std::chrono::steady_clock::now() >= deadline) {
@@ -69,6 +73,7 @@ extern "C" int SolveGatedStringRef(const std::string& input, std::string& output
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     output = "{\"echo\":" + input + "}";
+    std::cout << "受管计算完成\n" << std::flush;
     return 0;
 }
 
@@ -76,6 +81,34 @@ extern "C" int SolveGatedStringRef(const std::string& input, std::string& output
 extern "C" int SolveAlternateStringRef(const std::string& input, std::string& output)
 {
     output = "{\"alternate\":" + input + "}";
+    return 0;
+}
+
+/// 主进程意外退出后仍保留同会话派生进程，验证监督恢复不能将主进程退出当作整代排空。
+extern "C" int SolveSpawnDescendantStringRef(const std::string& input, std::string& output)
+{
+    std::string path;
+    std::istringstream encoded(input);
+    if (!(encoded >> std::quoted(path)) || path.empty()) {
+        return -1;
+    }
+    const auto child = ::fork();
+    if (child == 0) {
+        // fork 后仅执行异步信号安全操作；不在继承的多线程 C++ 运行时中分配或加锁。
+        if (::setpgid(0, 0) != 0) {
+            ::_exit(126);
+        }
+        ::execl(
+            "/bin/sh", "sh", "-c",
+            "trap '' TERM; echo $$ > \"$1.child\"; while [ ! -e \"$1.release\" ]; do sleep 0.02; done", "sh",
+            path.c_str(), static_cast<char*>(nullptr)
+        );
+        ::_exit(127);
+    }
+    if (child < 0) {
+        return -1;
+    }
+    output = "{\"echo\":" + input + "}";
     return 0;
 }
 

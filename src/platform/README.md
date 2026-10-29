@@ -5,7 +5,7 @@
 共用退出请求，实际停止与资源排空仍由 PlatformApp 按依赖顺序完成。
 PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装配。
 实例 YAML 开放角色、地址、允许的插件端点主机选择及 platform.invocation_timeout。
-invocation_timeout 使用整数秒，默认 120，范围 1 至 2147483；控制能力从完整正文交付起建立 HTTP / Job 总期限，
+invocation_timeout 使用整数秒，默认 1800（30 分钟），范围 1 至 2147483；控制能力从完整正文交付起建立 HTTP / Job 总期限，
 排队、调度、计算和完整结果提交均消耗该期限。纯 execution 不使用此期限，修改后重启生效。
 控制角色的临时输入缓存、运维投影和日志分别固定为安装根下 data/cache、data/platform_runtime_v14.db、logs/platform.log。
 同步最终结果在热内存中直接交给 HTTP，不建立结果文件、持久化仓库或独立下载入口。
@@ -139,11 +139,14 @@ task/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report �
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
 静态身份采用 Schema 12，运维投影采用独立版本域的格式 14，投影默认路径为 data/platform_runtime_v14.db；投影不参与发布选择。
 
-正式部署由独立看门狗拥有 Platform 进程，直接保有 Process 对象、PID 和 start_ticks。
+正式部署由独立看门狗监督 Platform 进程；自建进程保有 Process 对象，接管进程通过原生身份握手及 PID/tick 观察。
 Platform 自行生成每代业务 UUID，同时把本进程 PID/start_ticks 写入元数据；每代唯一拥有 RuntimeDb/NodeProjection，三角色均
 提交本机格式 14 投影；local 直接读取 PluginDirectory，cluster 读取控制端接受的节点报告，combined 同时包含两者。
 全部角色启动完成后才在完整快照事务发布 ready=1。watchdog 只在启动阶段读取本机投影确认本次身份；
-正常运行仍通过子进程 wait() 监控退出，服务自身不发送 READY 管道消息。
+正常运行通过子进程 wait() 或同代观察监控退出，接管进程退出码未知时为 null；服务自身不发送 READY 管道消息。
+Main 在初始化前装配 infra/process::ManagedProcess，受管模式取得实例锁、日志及管理端口，等待授权后解析配置快照。
+正常启动与 --describe_config 共用 DescribePlatformOptions，实际运行描述和业务 UUID 由原生发布；看门狗异常重启可核验接管，
+不更改 PID、业务 UUID 或在途任务。源配置变化仅作提示，需显式重启生效。
 配置描述、校验与候选生成由 PlatformConfigCommand 使用既有 yaml-cpp 和 Platform 校验规则完成，
 不启动业务服务或修改原文件。角色配置由部署事务在旧代真实退出后提交；插件绑定候选支持预期旧端点，
 只迁移原来连接本机 RPC 的配置，包含卸载保留的实例配置，显式远端或独立运行的正文保持原样。

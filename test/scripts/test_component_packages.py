@@ -302,9 +302,9 @@ def run(args, temporary):
     assert {name for name in installed_paths if name.startswith("tools/") and name.endswith(".py")} == {
         "tools/component_manager.py", "tools/deployment_state.py", "tools/plugin_registry.py",
         "tools/process_control.py", "tools/watchdog.py", "tools/process_groups.py", "tools/console_log.py",
-        "tools/python_compat.py"}
+        "tools/python_compat.py", "tools/managed_process.py", "tools/maintenance.py"}
     assert "bin/dcp-watchdog" not in installed_paths
-    assert {"tools/sqlite3", "lib/libsqlite3.so"} <= installed_paths
+    assert {"tools/sqlite3", "tools/dcp_process_signal", "lib/libsqlite3.so"} <= installed_paths
     assert not (package / "bin/sqlite3").exists()
     assert (package / "tools/sqlite3").read_bytes().startswith(b"\x7fELF")
     sqlite_dynamic = execute(["readelf", "-d", package / "tools/sqlite3"], timeout=5)
@@ -614,6 +614,7 @@ def run(args, temporary):
         assert "当前节点：控制兼执行节点（combined）" in human and "（本机）" in human, human
         instances = human.split("本机实例\n", 1)[1].split("\n\n", 1)[0]
         assert "插件 ID" in instances and instances.count("model.propogation.1") == 2, human
+        assert instances.count("已登记") == 2 and "集群插件登记" not in human, human
         runtime = json_command(ctl, "status", "plugins", "--format=json")["runtime"]
         assert runtime["version"] == 14 and runtime["fresh"], runtime
         assert {row["scope"] for row in runtime["plugins"]} == {"local", "cluster"}, runtime

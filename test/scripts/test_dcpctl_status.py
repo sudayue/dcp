@@ -2,11 +2,13 @@
 """只读运维投影的缺失、损坏、忙碌与进程事实分离测试。"""
 
 from contextlib import closing
+import errno
 import json
 from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -26,6 +28,42 @@ class StatusContractTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.prefix = Path(self.temporary.name)
         self.database = self.prefix / "data/platform_runtime_v10.db"
+
+    def test_full_status_reuses_native_descriptions_and_reads_four_instances_concurrently(self):
+        installed = {"model": {"plugin_executable": "plugins/model/bin/dcp_plugin_model"}}
+        instances = {"model_" + str(index): ("model", self.prefix / ("model_" + str(index) + ".yaml"))
+                     for index in range(8)}
+        barrier = threading.Barrier(4)
+        def describe(command, **kwargs):
+            name = Path(next(value.split("=", 1)[1] for value in command if value.startswith("--config="))).stem
+            if name == "platform":
+                return json.dumps({"rpc_endpoint": "node", "role": "combined", "projection_path": "data/runtime.db"})
+            barrier.wait(timeout=3)
+            if invocation == 2 and name == "model_0":
+                raise ValueError("模拟配置无效")
+            return json.dumps({"instance_name": name, "endpoint": name, "platform_endpoint": "node",
+                               "plugin_id": "test.native"})
+        arguments = SimpleNamespace(action="status", kind="all", name=None, runtime_db=None)
+        with mock.patch.object(control, "manifests", return_value=installed) as manifests, \
+             mock.patch.object(control, "configured_instances", return_value=instances) as discovered, \
+             mock.patch.object(control.subprocess, "check_output", side_effect=describe) as native, \
+             mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(control.os, "access", return_value=True), \
+             mock.patch.object(control.ProcessRecord, "read", return_value=None), \
+             mock.patch.object(control, "runtime_snapshot", return_value={"plugins": [], "state": "missing", "version": 14}):
+            for invocation in range(1, 3):
+                display = {}
+                result = control.status_result(self.prefix, arguments, {"children": []}, display)
+                self.assertEqual(len(result["processes"]), 9)
+                self.assertEqual(native.call_count, invocation * 9)
+                self.assertEqual(manifests.call_count, invocation)
+                self.assertEqual(discovered.call_count, invocation)
+                self.assertEqual(display["details"]["model_1"]["plugin_id"], "test.native")
+                if invocation == 2:
+                    self.assertEqual(result["processes"][1]["status"], "configuration_error")
+                    self.assertIn("模拟配置无效", display["details"]["model_0"]["identity_error"])
+                else:
+                    self.assertEqual(display["details"]["model_0"]["plugin_id"], "test.native")
 
     def create_v14_projection(self):
         path = self.prefix / "custom-runtime.db"
@@ -85,14 +123,22 @@ class StatusContractTest(unittest.TestCase):
         path = self.create_v14_projection()
         arguments = SimpleNamespace(prefix=self.prefix, action="status", kind="all", name=None, runtime_db=path)
         for online in (None, {"children": []}):
+            response = {'result': {'watchdog': online, 'processes': [], 'plugins': {}}, 'display': {}}
             with mock.patch.object(control, "online_status", return_value=online), \
                  mock.patch.object(control, "watchdog_status", return_value={}), \
                  mock.patch.object(control, "plugin_list", return_value={}), \
+                 mock.patch.object(control, 'request', return_value=response,
+                                   side_effect=FileNotFoundError(errno.ENOENT, '离线') if online is None else None) as ipc, \
                  mock.patch.object(control, "status", return_value=[]) as processes:
                 result = control.run_cli(arguments)
             self.assertEqual(result["runtime"]["path"], str(path))
             self.assertTrue(result["runtime"]["fresh"])
-            processes.assert_called_once_with(self.prefix, "all", None, path, {"snapshot": result["runtime"]})
+            if online is None:
+                processes.assert_called_once()
+            else:
+                processes.assert_not_called()
+            ipc.assert_called_once_with(self.prefix, 'status_query', timeout=130, kind='all', name=None,
+                                        include_display=True)
 
     def test_public_query_rejects_paths_and_invalid_selection_before_reading_files(self):
         invalid = ({"runtime_db": "/root/private.db"}, {"prefix": "/root"}, {"kind": "unknown"},

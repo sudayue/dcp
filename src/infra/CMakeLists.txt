@@ -46,3 +46,15 @@ add_library(dcp_payload STATIC payload/Payload.cpp)
 add_library(dcp::payload ALIAS dcp_payload)
 target_include_directories(dcp_payload PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_payload PUBLIC dcp::storage PRIVATE dcp::identity dcp::warnings)
+
+# 有状态进程监督基础能力，不传播给业务值目标。
+find_package(Threads REQUIRED)
+add_library(dcp_managed_process STATIC process/ManagedProcess.cpp process/ConsoleCapture.cpp)
+add_library(dcp::managed_process ALIAS dcp_managed_process)
+target_include_directories(dcp_managed_process PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(dcp_managed_process PUBLIC nlohmann_json::nlohmann_json
+    PRIVATE dcp::process_identity dcp::crypto dcp::file Threads::Threads dcp::warnings)
+
+add_executable(dcp_process_signal process/ProcessSignalMain.cpp)
+target_link_libraries(dcp_process_signal PRIVATE dcp::process_identity dcp::file nlohmann_json::nlohmann_json dcp::brpc dcp::warnings)
+set_target_properties(dcp_process_signal PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

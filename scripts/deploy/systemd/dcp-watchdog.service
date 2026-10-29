@@ -12,6 +12,8 @@ NotifyAccess=main
 WorkingDirectory=@WORKING_DIRECTORY@
 Environment="DCP_PYTHON=@PYTHON@"
 ExecStart="@PREFIX@/bin/dcpctl" watchdog run
+ExecStop="@PREFIX@/bin/dcpctl" watchdog service-stop
+ExecStopPost="@PREFIX@/bin/dcpctl" watchdog service-stop-post
 StandardOutput=journal
 StandardError=inherit
 KillSignal=SIGTERM

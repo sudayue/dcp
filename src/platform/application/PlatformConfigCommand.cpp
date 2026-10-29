@@ -116,6 +116,18 @@ PlatformConfigCommand ParsePlatformConfigCommand(int argc, char* argv[])
     return command;
 }
 
+nlohmann::json DescribePlatformOptions(const PlatformOptions& options)
+{
+    return nlohmann::json{
+        {"role", RoleName(options.role)},
+        {"rpc_endpoint", options.rpcEndpoint},
+        {"projection_path", std::filesystem::absolute(options.projection.dbPath).lexically_normal().string()},
+        {"http_port", options.httpPort},
+        {"control_endpoint", options.controlEndpoint},
+        {"invocation_timeout", std::chrono::duration_cast<std::chrono::seconds>(options.invocationTimeout).count()}
+    };
+}
+
 bool RunPlatformConfigCommand(const PlatformConfigCommand& command, std::ostream& output)
 {
     if (command.mode == PlatformCommandMode::kRun) {
@@ -125,12 +137,7 @@ bool RunPlatformConfigCommand(const PlatformConfigCommand& command, std::ostream
         const auto options = LoadPlatformOptions(command.configPath);
         ValidatePlatformOptions(options);
         if (command.mode == PlatformCommandMode::kDescribe) {
-            output << nlohmann::json{{"role", RoleName(options.role)}, {"rpc_endpoint", options.rpcEndpoint},
-                                    {"projection_path", std::filesystem::absolute(options.projection.dbPath).lexically_normal().string()},
-                                    {"http_port", options.httpPort}, {"control_endpoint", options.controlEndpoint},
-                                    {"invocation_timeout", std::chrono::duration_cast<std::chrono::seconds>(options.invocationTimeout).count()}}
-                          .dump()
-                   << '\n';
+            output << DescribePlatformOptions(options).dump() << '\n';
         }
         return true;
     }

@@ -13,6 +13,7 @@
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
+#include "infra/process/ManagedProcess.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
 #include "plugins/framework/application/PluginInstanceSetup.h"
@@ -66,7 +67,7 @@ std::unique_ptr<dcp::plugin::Plugin> CreateAcoustic(
     }
     return std::make_unique<acoustic::FastAcousticPlugin>(configuration, std::move(displayName));
 }
-int Run()
+int Run(dcp::process::ManagedProcess* management)
 {
     const auto inspectionModes =
         static_cast<int>(FLAGS_describe_config) + static_cast<int>(FLAGS_inspect) + static_cast<int>(FLAGS_verify);
@@ -136,38 +137,39 @@ int Run()
     dcp::plugin::ConfigurePluginPaths(options, "acoustic");
     auto configuration = ReadConfiguration(options, maxRunning);
     const acoustic::FastAcousticPlugin publication(configuration);
-    const auto& contract = publication.Contract();
     options.maxRunning = maxRunning;
     options.allowedThreads = *options.maxRunning;
     if (FLAGS_describe_config) {
         dcp::plugin::ValidatePluginProcessOptions(options);
-        const auto setup = dcp::plugin::PreparePluginInstance(publication, options, dcp::GenerateUuidV4());
-        std::cout << nlohmann::json{{"instance_name", options.instanceName},
-                                    {"max_running", setup.execution.maxActiveExecutions},
-                                    {"max_result_size", publication.PublishedLimits().maxResultBytes},
-                                    {"plugin_id", contract.release.pluginId},
-                                    {"endpoint", options.endpoint},
-                                    {"platform_endpoint", options.platformEndpoint},
-                                    {"enabled_operations", {contract.operations.front().name}},
-                                    {"shutdown_timeout", options.shutdownTimeout.count()},
-                                    {"log_file", options.logFile}}
-                         .dump()
-                  << '\n';
+        const auto setup = dcp::plugin::PreparePluginInstance(publication, options, "");
+        std::cout << dcp::plugin::DescribePluginInstance(publication, options, setup).dump() << '\n';
         return 0;
     }
     auto creator = [databasePath, configuration = std::move(configuration)](std::string& failure) {
         return CreateAcoustic(databasePath, configuration, failure);
     };
+    options.management = management;
     return dcp::plugin::RunPluginProcess(std::move(options), std::move(creator));
 }
 }  // namespace
 int main(int argc, char** argv)
 {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
+    std::unique_ptr<dcp::process::ManagedProcess> managed;
     try {
-        return Run();
+        if (!FLAGS_inspect && !FLAGS_describe_config && !FLAGS_verify) {
+            managed = std::make_unique<dcp::process::ManagedProcess>(FLAGS_config);
+        }
+        const auto code = Run(managed.get());
+        if (managed) {
+            managed->Finish(code);
+        }
+        return code;
     } catch (const std::exception& error) {
         std::cerr << "内置声学 进程失败：" << error.what() << '\n';
+        if (managed) {
+            managed->Finish(1);
+        }
         dcp::log::Shutdown();
         return 1;
     }

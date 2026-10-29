@@ -6,6 +6,7 @@ from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import fcntl
+import errno
 import json
 import math
 import os
@@ -16,12 +17,14 @@ import stat
 import struct
 import sys
 import time
+import uuid
 from typing import Tuple
 
 from deployment_state import ProcessRecord, lifecycle_lock, process_stat, write_json, runtime_snapshot
-from process_groups import ProcessGroups
+from process_groups import ProcessGroups, ProcessGroup
 from console_log import ConsoleLog
 from python_compat import to_thread, unlink_if_exists
+from managed_process import ManagedRun, ObservedProcess, atomic_record, boot_id, current_runs, read_record, read_supervision
 
 kRequestLimit = 64 * 1024
 # 完整查询包含投影和展示信息，独立于管理请求的 64 KiB 帧上限。
@@ -118,6 +121,9 @@ class ChildProcess:
     description: dict = field(default_factory=dict)
     resource_group: object = None
     resource_status: dict = field(default_factory=dict)
+    managed_run: object = None
+    supervision: str = "owned"
+    recovery_error: str = ""
 
     def expire_start_attempts(self, now, window):
         """窗口流逝只清理尝试记录，不解除已经锁存的额度耗尽。"""
@@ -182,16 +188,274 @@ class Watchdog:
         self._projection_read = None
         self._projection_read_key = None
         self._projection_read_at = 0.0
+        self._recoverable = False
+        self._recovered = False
+        self._explicit_shutdown = False
+        self._detached = False
+        self._pending_operation = None
+        self._description_cache = {}
+        self._restored_desires = set()
+        self._recovering = False
+        self._components = {}
+
+    def enable_recovery(self):
+        """正式装配在 serve 前开启版本化原生监督；旧测试/外部注入目标保持显式旧合同。"""
+        self._recoverable = True
+
+    def _save_supervision(self, daemon_stopped=False):
+        if not self._recoverable:
+            return
+        children = {key: {"kind": child.kind, "name": child.name, "desired_running": child.desired_running,
+                          "starts": list(child.starts), "budget_exhausted": child.budget_exhausted,
+                          "retry_at": child.retry_at} for key, child in self._children.items()}
+        atomic_record(self.prefix / 'run/supervision.json',
+                      {"version": 1, "boot_id": boot_id(), "project_running": self._project_desired,
+                       "children": children, "operation": self._pending_operation,
+                       "daemon_stopped": daemon_stopped})
+
+    async def _recover_runs(self):
+        if not self._recoverable:
+            return
+        self._recovering = True
+        saved = None
+        from maintenance import recover_files
+        await to_thread(recover_files, self.prefix)
+        try:
+            saved = read_supervision(self.prefix)
+        except FileNotFoundError:
+            pass
+        if saved and saved.get('boot_id') == boot_id() and not saved.get('daemon_stopped'):
+            self._project_desired = saved['project_running']
+            self._pending_operation = saved.get('operation')
+            for value in saved['children'].values():
+                child = self._child(value['kind'], value['name'])
+                child.desired_running = value['desired_running']
+                child.starts = deque(value['starts'])
+                child.budget_exhausted = value['budget_exhausted']
+                child.retry_at = value['retry_at']
+                self._restored_desires.add(child.name)
+        runs = []
+        for pointer in sorted((self.prefix / 'run/instances').glob('*/current.json')):
+            try:
+                generation = read_record(pointer)['generation_id']
+                run = ManagedRun(self.prefix, pointer.parent / generation / 'launch.json')
+                if run.launch['boot_id'] == boot_id():
+                    runs.append(run)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                key = pointer.parent.name
+                if key != 'platform' and not key.startswith('plugin-'):
+                    self._error = '未知实例目录中的运行记录损坏：' + key
+                    continue
+                child = self._child('platform') if key == 'platform' else self._child('plugin', key[7:])
+                child.phase = 'blocked'
+                child.recovery_error = '运行记录无法核验，禁止重复启动：' + str(error)
+        for run in sorted(runs, key=lambda value: value.launch['kind'] != 'platform'):
+            child = self._child(run.launch['kind'], run.launch['name'])
+            child.managed_run = run
+            state = None
+            try:
+                state = await to_thread(run.request)
+                child.recovery_error = ''
+            except (OSError, ValueError) as error:
+                try:
+                    state = await to_thread(run.read_state)
+                    await to_thread(run.verify, state)
+                except FileNotFoundError:
+                    # 原生记录尚未发布时查询受控启动环境；不能将创建窗口当成可重复启动。
+                    matches = await to_thread(self._find_pending_process, run)
+                    if matches:
+                        child.recovery_error = '启动进程尚未完成身份发布，保留本代：' + str(matches)
+                        child.phase = 'blocked'
+                    continue
+                except (OSError, ValueError):
+                    if isinstance(state, dict) and self._orphan_group(run, state):
+                        run.state = state
+                        await self._attach_run(child, run, state)
+                        continue
+                    if self._find_pending_process(run):
+                        child.recovery_error = '运行身份无法核验，禁止重复启动：' + str(error)
+                        child.phase = 'blocked'
+                    continue
+                run.state = state
+                child.recovery_error = '控制端口无法核验，保留存活进程：' + str(error)
+            await self._attach_run(child, run, state)
+        if self._children['platform'].process is None and not self._children['platform'].recovery_error and any(
+                child.process is not None for child in self._children.values() if child.kind == 'plugin'):
+            self._platform_failed = True
+            await self._stop_children([child for child in self._children.values() if child.kind == 'plugin'],
+                                      time.monotonic() + self._shutdown_timeout)
+            self._platform_failed = False
+        await self._resume_operation()
+        self._recovering = False
+
+    async def _attach_run(self, child, run, state):
+        self._recovered = True
+        process = ObservedProcess(run)
+        group = self._resources.create('platform' if child.kind == 'platform' else 'plugin-' + child.name)
+        group.bind(process.pid)
+        group._leader_start = int(state['start_ticks'])
+        group._managed_run = run
+        child.process = process
+        child.record = ProcessRecord(process.pid, state['start_ticks'], state['executable'], child.name)
+        child.record_path = self.prefix / 'run' / ('platform.pid' if child.kind == 'platform' else 'plugin-' + child.name + '.pid')
+        child.resource_group = group
+        child.supervision = 'adopted'
+        child.description = state.get('description', {})
+        child.phase = 'blocked' if child.recovery_error else 'starting'
+        child.monitor = asyncio.create_task(self._monitor_child(child, process, group))
+        if not child.recovery_error and process.returncode is None:
+            await to_thread(run.ensure_scope)
+            if state['phase'] == 'waiting':
+                await to_thread(run.request, 'activate')
+            await self._refresh_native_description(child, time.monotonic() + self._phase_timeout)
+            child.phase = 'ready'
+        if child.kind == 'platform':
+            self._role = child.description.get('role', self._role)
+            projection = child.description.get('projection_path')
+            if projection:
+                self._projection_path = Path(projection)
+
+    def _orphan_group(self, run, state):
+        """主进程已退出时只核对原代次会话；该事实不能由遗留 PID 文件单独推导。"""
+        try:
+            run.verify_record(state)
+        except ValueError:
+            return False
+        group = ProcessGroup(run.launch['name'])
+        group.pid = state['pid']
+        group._leader_start = int(state['start_ticks'])
+        group._managed_run = run
+        return group.populated()
+
+    async def _resume_operation(self):
+        operation = self._pending_operation
+        if not operation:
+            return
+        deadline = time.monotonic() + self._initial_timeout
+        action = operation['operation']
+        arguments = operation.get('arguments', {})
+        if action in {'stop', 'restart'}:
+            if operation.get('phase') != 'starting':
+                generations = operation.get('generations', {})
+                selected = [child for key, child in self._children.items() if
+                            key in generations and child.managed_run is not None and
+                            child.managed_run.launch['generation_id'] == generations[key]]
+                for child in selected:
+                    child.desired_running = False
+                self._save_supervision()
+                await self._stop_children(selected, deadline)
+                if action == 'restart':
+                    for child in selected:
+                        child.reset_restart_budget()
+                operation['phase'] = 'starting'
+                self._save_supervision()
+            if action == 'restart':
+                if arguments.get('kind', 'all') in {'all', 'platform'}:
+                    self._project_desired = True
+                    self._restored_desires.clear()
+                elif arguments.get('kind') == 'plugins':
+                    for child in self._children.values():
+                        if child.kind == 'plugin':
+                            child.desired_running = child.name in self._enabled_instances
+                else:
+                    child = self._child('plugin', arguments['name'])
+                    child.desired_running = True
+            self._pending_operation = None
+            self._save_supervision()
+        elif action == 'start':
+            if arguments.get('kind', 'all') in {'all', 'platform'}:
+                self._project_desired = True
+                self._restored_desires.clear()
+            elif arguments.get('kind') == 'plugins':
+                for child in self._children.values():
+                    if child.kind == 'plugin':
+                        child.desired_running = child.name in self._enabled_instances
+            else:
+                self._child('plugin', arguments['name']).desired_running = True
+            self._pending_operation = None
+            self._save_supervision()
+        elif operation.get('snapshot'):
+            snapshot = operation['snapshot']
+            self._project_desired = snapshot['project_running']
+            desired = set(snapshot['desired_instances'])
+            if operation.get('rolling_back') and type(operation.get('previous_enabled')) is bool:
+                from deployment_state import load_state, save_state
+                def restore_enabled():
+                    with lifecycle_lock(self.prefix):
+                        state = load_state(self.prefix)
+                        selected = set(state['enabled_instances'])
+                        if operation['previous_enabled']:
+                            selected.add(arguments['name'])
+                        else:
+                            selected.discard(arguments['name'])
+                        state['enabled_instances'] = sorted(selected)
+                        save_state(self.prefix, state)
+                await to_thread(restore_enabled)
+                await self.refresh_state()
+            committed = False
+            try:
+                journal = read_record(self.prefix / 'data/supervision/maintenance.json')
+                committed = journal.get('command_id') == operation['id'] and journal['phase'] == 'committed'
+            except FileNotFoundError:
+                pass
+            if committed and not operation.get('rolling_back') and action in {'plugin_enable', 'plugin_disable'}:
+                if arguments['name'] in self._enabled_instances:
+                    desired.add(arguments['name'])
+                else:
+                    desired.discard(arguments['name'])
+            if committed and action == 'plugin_install':
+                desired.update(name for name in self._enabled_instances
+                               if self._components.get(name) == arguments['name'])
+            for child in self._children.values():
+                if child.kind == 'plugin':
+                    child.desired_running = child.name in desired and (
+                        self._available_instances is None or child.name in self._available_instances)
+                    self._restored_desires.add(child.name)
+            self._pending_operation = None
+            self._save_supervision()
+
+    def _find_pending_process(self, run):
+        matches = []
+        marker = ('DCP_MANAGED_LAUNCH=' + str(run.path)).encode()
+        for directory in Path('/proc').iterdir():
+            if not directory.name.isdecimal():
+                continue
+            try:
+                if marker in (directory / 'environ').read_bytes().split(b'\0'):
+                    matches.append(int(directory.name))
+            except (OSError, ValueError):
+                continue
+        return matches
+
+    async def _refresh_native_description(self, child, deadline):
+        diagnostic = ''
+        while time.monotonic() < deadline:
+            if child.process.returncode is not None:
+                raise WatchdogError('原生进程在发布配置前退出：' + child.name, 'startup_failed')
+            try:
+                state = await to_thread(child.managed_run.request)
+            except OSError as error:
+                diagnostic = str(error)
+                await asyncio.sleep(.02)
+                continue
+            if state.get('description') and state.get('phase') == 'running':
+                child.description = state['description']
+                return
+            await asyncio.sleep(.02)
+        raise WatchdogError('原生进程尚未交付有效运行描述：' + child.name + '；' + diagnostic, 'startup_failed')
 
     def status(self):
         self._update_phase()
         children = []
         now = time.monotonic()
+        resources_snapshot = self._resources.snapshots() if isinstance(self._resources, ProcessGroups) else {}
         for child in self._children.values():
             child.expire_start_attempts(now, self._start_window)
             pid = child.process.pid if child.process is not None else None
             remaining_start_budget = 0 if child.budget_exhausted else max(0, self._max_starts - len(child.starts))
-            resources = child.resource_group.snapshot() if child.resource_group else dict(child.resource_status)
+            resources = resources_snapshot.get(child.resource_group)
+            if resources is None:
+                resources = child.resource_group.snapshot() if child.resource_group else dict(child.resource_status)
             children.append({
                 "kind": child.kind, "instance_name": child.name, "desired_running": child.desired_running,
                 "enabled": child.kind == "platform" or child.name in self._enabled_instances,
@@ -200,8 +464,16 @@ class Watchdog:
                 "remaining_start_budget": remaining_start_budget,
                 "last_exit_code": child.last_exit_code, "error": child.error,
                 "resources": resources,
+                "description": dict(child.description), "supervision": child.supervision,
+                "generation_id": child.managed_run.launch['generation_id'] if child.managed_run else None,
+                "config": child.managed_run.launch['source_config'] if child.managed_run else None,
+                "config_sha256": child.managed_run.launch['config_sha256'] if child.managed_run else None,
+                "configuration_state": child.managed_run.configuration_state() if child.managed_run else 'unknown',
+                "management_error": child.recovery_error,
+                "program": child.managed_run.launch['program'] if child.managed_run else None,
             })
         return {"phase": self._phase, "role": self._role, "desired_running": self._project_desired,
+                "recoverable": self._recoverable,
                 "enabled_instances": sorted(self._enabled_instances), "children": children, "error": self._error,
                 "model_scan_interval_seconds": self._model_scan_interval,
                 "model_scan_errors": dict(self._model_scan_errors)}
@@ -210,6 +482,9 @@ class Watchdog:
         if self._initializing or self._closing.is_set():
             return
         if not self._project_desired:
+            if any(child.recovery_error for child in self._children.values()):
+                self._phase = 'degraded'
+                return
             self._phase = "stopping" if any(child.process is not None for child in self._children.values()) else "stopped"
             return
         resource_fault = any(child.phase == "failed" and (child.process is not None or child.resource_group is not None)
@@ -230,8 +505,12 @@ class Watchdog:
         if available is not None and (not isinstance(available, (list, tuple, set)) or
                                       not all(isinstance(name, str) for name in available)):
             raise WatchdogError("安装状态 available_instances 必须是实例名列表", "invalid_configuration")
-        platform_target = await to_thread(self._target_resolver, self.prefix, "platform", None)
-        description = platform_target.description
+        platform = self._children['platform']
+        if self._recoverable:
+            description = platform.description
+        else:
+            platform_target = await to_thread(self._target_resolver, self.prefix, "platform", None)
+            description = platform_target.description
         role = description.get("role", description.get("platform_role", "combined"))
         if role not in {"combined", "control", "execution"}:
             raise WatchdogError("Platform 角色非法", "invalid_configuration")
@@ -239,6 +518,7 @@ class Watchdog:
         self._role = role
         self._enabled_instances = set(enabled)
         self._available_instances = None if available is None else set(available)
+        self._components = state.get('available_components', {}) if isinstance(state, dict) else {}
         for name in enabled:
             self._child("plugin", name)
 
@@ -253,11 +533,16 @@ class Watchdog:
         return self._children.setdefault(key, ChildProcess("plugin", name))
 
     def _check_old_records(self):
-        for path in (self.prefix / "run").glob("*.pid"):
+        for path in sorted((self.prefix / "run").glob("*.pid")):
             if path.name == "watchdog.pid":
                 continue
             record = ProcessRecord.read(path)
             if record is not None and record.is_same_process():
+                if self._recoverable and (self.prefix / 'run/instances' / path.stem / 'current.json').is_file():
+                    child = self._child('platform') if path.stem == 'platform' else self._child('plugin', path.stem[7:])
+                    child.recovery_error = '存活 PID 摘要尚未与原生运行代次核验，禁止重复启动'
+                    child.phase = 'blocked'
+                    continue
                 raise WatchdogError("发现前一代仍存活的进程，拒绝重复启动：" + path.stem, "old_process_running")
 
     async def serve(self, discover=None):
@@ -273,10 +558,18 @@ class Watchdog:
                 self._initial_deadline = time.monotonic() + self._initial_timeout
                 await self._open_server()
                 await self.refresh_state()
+                await self._recover_runs()
                 async with self._supervision_lock:
-                    await self._start_project(self._initial_deadline)
+                    try:
+                        if self._project_desired:
+                            await self._start_project(self._initial_deadline)
+                    except Exception as error:
+                        if not self._recovered and not any(child.recovery_error for child in self._children.values()):
+                            raise
+                        self._error = '恢复监督后部分实例尚未就绪：' + str(error)
                 self._initializing = False
-                self._phase = "running"
+                self._update_phase()
+                self._save_supervision()
                 notify_systemd("READY=1\nSTATUS=DCP 项目已就绪")
                 print("DCP 看门狗及启用的子进程已就绪", flush=True)
                 reconcile = asyncio.create_task(self._reconcile())
@@ -305,7 +598,10 @@ class Watchdog:
             except BaseException as error:
                 self._phase = "failed"
                 self._error = str(error)
-                await self._cleanup_failed_start()
+                self._detached = self._recoverable and not self._explicit_shutdown and (
+                    self._recovered or self._recovering or not self._initializing)
+                if not self._detached:
+                    await self._cleanup_failed_start()
                 if not (isinstance(error, WatchdogError) and error.code == "stopping" and self._closing.is_set()):
                     raise
             finally:
@@ -321,7 +617,15 @@ class Watchdog:
                 finally:
                     try:
                         async with self._supervision_lock:
-                            await self._stop_project()
+                            if self._detached:
+                                monitors = [child.monitor for child in self._children.values() if child.monitor]
+                                for monitor in monitors:
+                                    monitor.cancel()
+                                await asyncio.gather(*monitors, return_exceptions=True)
+                            else:
+                                await self._stop_project()
+                                self._pending_operation = None
+                                self._save_supervision(daemon_stopped=True)
                     except WatchdogError as error:
                         self._error = str(error)
                         print("看门狗排空未完成：" + str(error), file=sys.stderr, flush=True)
@@ -339,6 +643,13 @@ class Watchdog:
                     self._phase = "stopped"
 
     def shutdown(self):
+        self._explicit_shutdown = True
+        self._project_desired = False
+        self._pending_operation = {'id': uuid.uuid4().hex, 'operation': 'stop',
+                                   'arguments': {'kind': 'all'}, 'phase': 'stopping',
+                                   'generations': {key: child.managed_run.launch['generation_id']
+                                                   for key, child in self._children.items() if child.managed_run}}
+        self._save_supervision()
         self._closing.set()
         self._changed.set()
 
@@ -468,6 +779,37 @@ class Watchdog:
                 return await self._handle_process_operation(operation, arguments)
 
     async def _handle_process_operation(self, operation, arguments):
+        if self._recoverable and operation not in {'start', 'stop', 'restart', 'role_set', 'plugin_enable',
+                                                   'plugin_disable', 'plugin_install', 'plugin_uninstall'}:
+            raise WatchdogError('看门狗不支持此运维操作：' + operation, 'invalid_argument')
+        kind = arguments.get('kind', 'all')
+        name = arguments.get('name')
+        if operation in {'start', 'stop', 'restart'}:
+            if not isinstance(kind, str) or kind not in {'all', 'platform', 'plugin', 'plugins'}:
+                raise WatchdogError('服务目标非法', 'invalid_argument')
+            if kind == 'plugin':
+                self._child(kind, name)
+            elif name is not None:
+                raise WatchdogError('批量服务目标不接受实例名', 'invalid_argument')
+            limit = arguments.get('operation_timeout', arguments.get('timeout'))
+            if limit is not None and (isinstance(limit, bool) or not isinstance(limit, (int, float))
+                                      or not math.isfinite(limit) or limit <= 0):
+                raise WatchdogError('操作等待秒数必须为有限正数', 'invalid_argument')
+        if self._recoverable:
+            self._pending_operation = {
+                'id': uuid.uuid4().hex, 'operation': operation, 'arguments': dict(arguments),
+                'phase': 'stopping' if operation in {'stop', 'restart'} else 'preparing',
+                'generations': {key: child.managed_run.launch['generation_id']
+                                for key, child in self._children.items() if child.managed_run and (
+                                    kind in {'all', 'platform'} or (child.kind == 'plugin' and
+                                    (kind == 'plugins' or child.name == name)))}}
+            self._save_supervision()
+        result = await self._execute_process_operation(operation, arguments)
+        self._pending_operation = None
+        self._save_supervision()
+        return result
+
+    async def _execute_process_operation(self, operation, arguments):
         """调用方同时拥有用户命令顺序与进程代次变更权。"""
         if operation not in {"start", "stop", "restart"}:
             if self._operation_handler is None:
@@ -481,20 +823,54 @@ class Watchdog:
         if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not math.isfinite(limit) or limit <= 0:
             raise WatchdogError("操作等待秒数必须为有限正数", "invalid_argument")
         deadline = time.monotonic() + limit
+        if kind == 'plugins':
+            if operation != 'stop':
+                if self._role == 'control' or self._children['platform'].phase != 'ready':
+                    raise WatchdogError('本机 Platform 尚未具备插件执行能力', 'unavailable')
+                await self.refresh_state()
+            selected = [child for child in self._children.values() if child.kind == 'plugin']
+            if operation != 'start':
+                for child in selected:
+                    child.desired_running = False
+                self._save_supervision()
+                await self._stop_children(selected, deadline)
+            if operation != 'stop':
+                if self._pending_operation:
+                    self._pending_operation['phase'] = 'starting'
+                wanted = []
+                for child in selected:
+                    child.desired_running = child.name in self._enabled_instances
+                    if operation == 'restart':
+                        child.reset_restart_budget()
+                    if child.desired_running:
+                        wanted.append(child)
+                self._save_supervision()
+                results = await asyncio.gather(*(self._start_child(child, deadline) for child in wanted),
+                                               return_exceptions=True)
+                failures = [str(result) for result in results if isinstance(result, BaseException)]
+                if failures:
+                    raise WatchdogError('插件组启动失败：' + '; '.join(failures), 'startup_failed')
+            self._update_phase()
+            return self.status()
         if kind == "all" or kind == "platform":
             if operation != "start":
                 await self._stop_project(deadline)
             if operation != "stop":
+                if self._pending_operation:
+                    self._pending_operation['phase'] = 'starting'
+                self._restored_desires.clear()
                 if operation == "restart":
                     for child in self._children.values():
                         child.reset_restart_budget()
                 await self.refresh_state()
+                self._save_supervision()
                 await self._start_project(deadline)
             self._update_phase()
             return self.status()
         child = self._child(kind, name)
         if operation != "start":
             child.desired_running = False
+            self._save_supervision()
             await self._stop_children([child], deadline)
         if operation != "stop":
             if self._role == "control" or self._children["platform"].phase != "ready":
@@ -503,7 +879,10 @@ class Watchdog:
                 raise WatchdogError("旧进程尚未实际退出：" + child.name, "not_drained")
             if operation == "restart":
                 child.reset_restart_budget()
+            if self._pending_operation:
+                self._pending_operation['phase'] = 'starting'
             child.desired_running = True
+            self._save_supervision()
             await self._start_child(child, deadline)
         self._update_phase()
         return self.status()
@@ -513,10 +892,15 @@ class Watchdog:
         platform = self._children["platform"]
         platform.desired_running = True
         await self._start_child(platform, deadline)
+        if self._recoverable:
+            self._role = platform.description['role']
         plugins = []
         for name in self._enabled_instances:
             child = self._child("plugin", name)
-            child.desired_running = True
+            if not self._recovered or child.name not in self._restored_desires:
+                child.desired_running = True
+            if not child.desired_running:
+                continue
             if self._role == "control":
                 child.phase = "paused"
             else:
@@ -528,6 +912,10 @@ class Watchdog:
             raise WatchdogError("启用插件启动失败：" + "; ".join(failures), "startup_failed")
 
     def _start_allowed(self, child):
+        if child.recovery_error:
+            child.phase = 'blocked'
+            child.error = child.recovery_error
+            return False
         # 窗口流逝只影响尚未耗尽的预算；耗尽事实只能由显式 restart 解除。
         if child.budget_exhausted:
             return False
@@ -537,6 +925,7 @@ class Watchdog:
             child.budget_exhausted = True
             child.phase = "blocked"
             child.error = "300 秒内已达到三次启动上限；显式 restart 可重置"
+            self._save_supervision()
             return False
         return now >= child.retry_at
 
@@ -580,6 +969,7 @@ class Watchdog:
         if not self._start_allowed(child):
             raise WatchdogError(child.error or "子进程启动退避中：" + child.name, "start_limited")
         child.starts.append(time.monotonic())
+        self._save_supervision()
         child.phase = "starting"
         child.error = ""
         child.expected_stop = False
@@ -589,6 +979,9 @@ class Watchdog:
             target_resolution = to_thread(self._target_resolver, self.prefix, child.kind, target_name)
             remaining_seconds = max(0.001, phase_deadline - time.monotonic())
             target = await asyncio.wait_for(target_resolution, remaining_seconds)
+            if self._recoverable:
+                await self._start_managed_child(child, target, phase_deadline)
+                return
             # 领取进程之后只安装退出观察；路径转换等可失败准备留在创建进程之前。
             program = target.program.resolve()
             command = target.command
@@ -646,6 +1039,56 @@ class Watchdog:
             self._changed.set()
             raise
 
+    async def _start_managed_child(self, child, target, deadline):
+        run = await to_thread(ManagedRun.prepare, self.prefix, target, child.kind, child.name)
+        child.managed_run = run
+        environment = dict(os.environ)
+        for key in ('NOTIFY_SOCKET', 'DCP_READY_FD', 'DCP_INSTANCE_ID', 'DCP_MANAGED_LAUNCH'):
+            environment.pop(key, None)
+        environment['DCP_MANAGED_LAUNCH'] = str(run.path)
+        group = self._resources.create('platform' if child.kind == 'platform' else 'plugin-' + child.name)
+        group._managed_run = run
+        bootstrap = run.path.parent / 'bootstrap.log'
+        with bootstrap.open('wb') as initial_log:
+            process = await self._spawn_owned(run.command, group=group, cwd=self.prefix, env=environment,
+                                              stdin=asyncio.subprocess.DEVNULL, stdout=initial_log,
+                                              stderr=asyncio.subprocess.STDOUT)
+        child.process = process
+        child.resource_group = group
+        child.supervision = 'owned'
+        child.record_path = target.record_path
+        child.record = ProcessRecord(process.pid, process_stat(process.pid), str(target.program.resolve()), child.name)
+        child.monitor = asyncio.create_task(self._monitor_child(child, process, group))
+        if child.record.start_ticks is None:
+            raise WatchdogError('原生进程在发布身份前已退出：' + child.name, 'startup_failed')
+        diagnostic = ''
+        while time.monotonic() < deadline:
+            if process.returncode is not None or self._closing.is_set():
+                diagnostic = bootstrap.read_bytes()[-2048:].decode('utf-8', errors='replace').strip() or diagnostic
+                raise WatchdogError('原生受管启动提前退出：' + child.name + '；' + diagnostic, 'startup_failed')
+            try:
+                state = await to_thread(run.request)
+                if state['pid'] != process.pid or state['start_ticks'] != child.record.start_ticks:
+                    raise WatchdogError('原生管理端口不是本次创建的进程', 'identity_mismatch')
+                break
+            except OSError as error:
+                diagnostic = str(error)
+                await asyncio.sleep(.02)
+        else:
+            raise WatchdogError('原生管理端口启动超时：' + child.name, 'startup_failed')
+        await to_thread(run.ensure_scope)
+        await to_thread(run.request, 'activate')
+        await to_thread(atomic_record, child.record_path, {**child.record.as_dict(), 'version': 1})
+        await self._refresh_native_description(child, deadline)
+        if child.kind == 'platform':
+            self._role = child.description['role']
+            self._projection_path = Path(child.description['projection_path'])
+        await self._wait_startup_projection(child, process, deadline)
+        child.phase = 'ready'
+        self._save_supervision()
+        self._update_phase()
+        print('子进程已就绪：' + child.name + '，PID=' + str(process.pid), flush=True)
+
     async def _read_startup_projection(self):
         """同一 Platform 代的并发启动等待共享每 100ms 一次读库，不阻塞事件循环。"""
         platform = self._children["platform"]
@@ -667,6 +1110,8 @@ class Watchdog:
         expected = {"owner_pid": platform.process.pid if platform.process else None,
                     "owner_start_ticks": int(platform.record.start_ticks) if platform.record else None, "role": self._role,
                     "node_endpoint": platform.description.get("rpc_endpoint"), "ready": 1}
+        if self._recoverable:
+            expected['owner_instance_id'] = platform.description.get('instance_id')
         for key, value in expected.items():
             if meta.get(key) != value:
                 return False, "Platform 元数据未匹配：" + key
@@ -678,7 +1123,8 @@ class Watchdog:
                 child.record is not None and row.get("process_id") == child.record.pid and
                 row.get("process_start_ticks") == int(child.record.start_ticks) and
                 row.get("plugin_endpoint") == child.description.get("endpoint") and
-                row.get("instance_name") == child.description.get("instance_name")):
+                row.get("instance_name") == child.description.get("instance_name") and
+                (not self._recoverable or row.get('plugin_instance_id') == child.description.get('instance_id'))):
                 return True, ""
         return False, "本机目录尚未记录本次插件实例"
 
@@ -752,23 +1198,25 @@ class Watchdog:
     async def _monitor_child(self, child, process, group):
         try:
             code = await self._wait_child_exit(process, group)
+            exit_text = str(code) if code is not None else '未知'
             if child.process is process:
                 child.last_exit_code = code
                 child.phase = "stopping" if child.expected_stop else "failed"
                 if not child.expected_stop:
-                    child.error = "主进程意外退出，正在收敛本代 POSIX 进程组，退出码 " + str(code)
+                    child.error = "主进程意外退出，正在收敛本代 POSIX 进程组，退出码 " + exit_text
                     if child.kind == "platform":
                         self._platform_failed = True
                 self._changed.set()
                 self._update_phase()
             resources = await self._drain_group(group, time.monotonic() + self._shutdown_timeout,
                                                 console_capture=child.console_capture)
-            console_error = await asyncio.shield(child.console_capture)
+            console_error = await asyncio.shield(child.console_capture) if child.console_capture else ''
             child.console_capture = None
             if child.process is not process:
                 return
             child.resource_status = resources
             child.resource_group = None
+            child.recovery_error = ''
             child.process = None
             record = child.record
             child.record = None
@@ -776,10 +1224,11 @@ class Watchdog:
                 child.phase = "stopped"
             else:
                 child.phase = "failed"
-                child.error = console_error or "子进程意外退出，退出码 " + str(code)
+                child.error = console_error or "子进程意外退出，退出码 " + exit_text
                 child.retry_at = time.monotonic() + self._retry_delay
             self._changed.set()
             self._update_phase()
+            self._save_supervision()
             # 先发布完整退出事实，再等待短事务锁；旧清理任务不能覆盖随后启动的新一代状态。
             if child.record_path is not None:
                 await self._clean_record(child.record_path, record)
@@ -827,14 +1276,23 @@ class Watchdog:
     def _signal_child(self, child):
         if child.process is None or child.process.returncode is not None:
             return
+        if child.expected_stop:
+            return
         child.expected_stop = True
         child.phase = "stopping"
         try:
-            child.process.send_signal(signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+            if child.managed_run and child.managed_run.state:
+                child.managed_run.request('stop')
+            else:
+                child.process.send_signal(signal.SIGTERM)
+        except OSError as error:
+            if error.errno not in {errno.ESRCH, errno.ENOENT, errno.ECONNREFUSED, errno.ECONNRESET, errno.EPIPE}:
+                raise
 
     async def _stop_children(self, children, deadline):
+        unconfirmed = [child.name for child in children if child.recovery_error and child.process is None]
+        if unconfirmed:
+            raise WatchdogError('停止未完成，无法核验实例管理身份：' + '、'.join(unconfirmed), 'not_drained')
         for child in children:
             self._signal_child(child)
         pending = [child.monitor for child in children if child.monitor is not None]
@@ -859,6 +1317,7 @@ class Watchdog:
 
     async def _stop_project(self, deadline=None):
         self._project_desired = False
+        self._save_supervision()
         if deadline is None:
             deadline = time.monotonic() + self._shutdown_timeout
         platform = self._children["platform"]
@@ -942,6 +1401,18 @@ class Watchdog:
             async with self._supervision_lock:
                 for child in self._children.values():
                     self._check_exit_monitor(child)
+                    if child.recovery_error and child.process is None and child.managed_run is not None:
+                        try:
+                            state = await to_thread(child.managed_run.request)
+                        except (OSError, ValueError):
+                            key = 'platform' if child.kind == 'platform' else 'plugin-' + child.name
+                            summary = ProcessRecord.read(self.prefix / 'run' / (key + '.pid'))
+                            if not await to_thread(self._find_pending_process, child.managed_run) and (
+                                    summary is None or not summary.is_same_process()):
+                                child.recovery_error = ''
+                        else:
+                            child.recovery_error = ''
+                            await self._attach_run(child, child.managed_run, state)
                 if not self._project_desired or self._closing.is_set():
                     continue
                 platform = self._children["platform"]
@@ -1015,7 +1486,11 @@ class Watchdog:
         def execute():
             with lifecycle_lock(self.prefix):
                 return operation()
-        return await to_thread(execute)
+        result = await to_thread(execute)
+        if self._pending_operation:
+            self._pending_operation['phase'] = 'committed'
+            self._save_supervision()
+        return result
 
     async def change_role(self, apply_configuration, rollback_configuration):
         """hook 已持命令及监督锁；停止旧代后改配置，失败恢复原配置和临时意图。"""
@@ -1058,6 +1533,9 @@ class Watchdog:
         previous_enabled = None  # None 表示首次原子提交未成功；False 是需要恢复的合法原值。
         try:
             previous_enabled = await self._change_files(lambda: write_enabled(enabled))
+            if self._pending_operation:
+                self._pending_operation['previous_enabled'] = previous_enabled
+                self._save_supervision()
             await self._restore_after_maintenance(snapshot, desired)
             if enabled:
                 if self._closing.is_set():
@@ -1077,6 +1555,9 @@ class Watchdog:
         except Exception as error:
             try:
                 if previous_enabled is not None:
+                    if self._pending_operation:
+                        self._pending_operation['rolling_back'] = True
+                        self._save_supervision()
                     await self._pause_for_maintenance(instances=(name,))
                     await self._change_files(lambda: write_enabled(previous_enabled))
                 if not self._closing.is_set():
@@ -1123,6 +1604,11 @@ class Watchdog:
             child.name for child in self._children.values() if child.kind == "plugin")
         snapshot = _MaintenanceSnapshot(project_running=self._project_desired, desired_instances=desired_instances,
                                         platform_paused=include_platform, paused_instances=paused_instances)
+        if self._pending_operation:
+            self._pending_operation.setdefault('snapshot', {
+                'project_running': snapshot.project_running, 'desired_instances': list(snapshot.desired_instances),
+                'platform_paused': snapshot.platform_paused, 'paused_instances': list(snapshot.paused_instances)})
+            self._save_supervision()
         try:
             if include_platform:
                 await self._stop_project()
@@ -1131,6 +1617,7 @@ class Watchdog:
                             child.name in snapshot.paused_instances]
                 for child in selected:
                     child.desired_running = False
+                self._save_supervision()
                 shutdown_deadline = time.monotonic() + self._shutdown_timeout
                 await self._stop_children(selected, shutdown_deadline)
         except BaseException:

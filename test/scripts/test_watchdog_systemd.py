@@ -69,6 +69,12 @@ def service_processes(main_pid):
         except (FileNotFoundError, ProcessLookupError):
             pass
     selected = {int(main_pid)} if int(main_pid) in identities else set()
+    for record_path in Path('/opt/dcp/run').glob('*.pid'):
+        if record_path.name == 'watchdog.pid':
+            continue
+        record = json.loads(record_path.read_text())
+        if process_identity(record['pid']) == int(record['start_ticks']):
+            selected.add(record['pid'])
     while True:
         descendants = {pid for pid, parent in parents.items() if parent in selected}
         if descendants <= selected:
@@ -172,7 +178,8 @@ def inside(args):
         for setting in ("TimeoutStartSec=150", "TimeoutStopSec=90", "RestartSec=3", "StartLimitIntervalSec=300"):
             assert setting in fragment, setting
         units = execute(["systemctl", "list-unit-files", "dcp*", "--no-legend"]).stdout.splitlines()
-        assert [line.split()[0] for line in units] == [UNIT], units
+        assert [line.split()[0] for line in units if line.split()[0].endswith('.service')] == [UNIT], units
+        assert len([line for line in units if line.split()[0].endswith('.scope')]) == 2, units
         installation = json.loads((prefix / ".dcp-installation.json").read_text())
         assert installation["service_manager"] == "systemd" and installation["enabled_instances"] == ["acoustic"]
         assert {path.stem for path in (prefix / "manifests").glob("*.json")} == {"platform", "acoustic", "model"}
@@ -202,12 +209,14 @@ def inside(args):
         report["unit_properties"] = state
         report["initial_service_processes"] = initial
 
-        # 以真实 SIGKILL 结束主进程，观察 systemd 收敛旧子进程再建立新代。
+        # 以真实 SIGKILL 结束看门狗；独立 scope 保留业务，新看门狗核验接管同一代。
         for attempt in range(2):
             state = properties()
             main = int(state["MainPID"])
             old = service_processes(state["MainPID"])
             assert main in old, (main, old)
+            business = {child['instance_name']: (child['pid'], child['start_ticks'], child['description'].get('instance_id'))
+                        for child in watchdog_request(prefix, 'status')['children']}
             started = time.monotonic()
             execute(["systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", UNIT])
 
@@ -219,7 +228,17 @@ def inside(args):
 
             next_state = wait_until(restarted, seconds=150)
             assert time.monotonic() - started >= 2.8, "systemd 重启未保持 3 秒间隔"
-            wait_until(lambda: gone(old), seconds=10)
+            wait_until(lambda: gone({main: old[main]}), seconds=10)
+            after = watchdog_request(prefix, 'status')
+            assert {child['instance_name']: (child['pid'], child['start_ticks'], child['description'].get('instance_id'))
+                    for child in after['children']} == business, after
+            assert all(child['supervision'] == 'adopted' for child in after['children']), after
+            for child in after['children']:
+                key = 'platform' if child['kind'] == 'platform' else 'plugin-' + child['instance_name']
+                launch = json.loads((prefix / 'run/instances' / key / child['generation_id'] / 'launch.json').read_text())
+                assert launch['scope'], launch
+                assert execute(['systemctl', 'is-active', launch['scope']]).stdout.strip() == 'active'
+            acoustic_calculate(prefix, args.request)
             events.append({"watchdog_crash": attempt + 1, "old_processes": old,
                            "new_main_pid": int(next_state["MainPID"]), "elapsed": time.monotonic() - started})
         state = properties()
@@ -235,7 +254,9 @@ def inside(args):
         assert failed["ActiveState"] == "failed" and int(failed["MainPID"]) == 0, failed
         journal = execute(["journalctl", "-u", UNIT, "--no-pager"]).stdout
         assert "Start request repeated too quickly" in journal, "必须有真实 systemd 启动额度拒绝证据"
-        wait_until(lambda: gone(old) and not service_processes(state["MainPID"]), seconds=10)
+        wait_until(lambda: process_identity(int(state['MainPID'])) != old[int(state['MainPID'])], seconds=10)
+        assert all(process_identity(pid) == ticks for pid, ticks in old.items() if pid != int(state['MainPID']))
+        events.append({'calculation_without_supervisor': acoustic_calculate(prefix, args.request)})
         events.append({"bounded_systemd_restarts": failed["Result"], "n_restarts": failed["NRestarts"]})
         # 正常的显式管理命令必须恢复耗尽的服务启动额度。
         execute([control, "watchdog", "restart"], timeout=180)

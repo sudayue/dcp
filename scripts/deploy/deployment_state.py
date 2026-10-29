@@ -92,6 +92,7 @@ class ProcessTarget:
     record_path: Path
     config_path: Path
     description: dict
+    managed: bool = False
 
 
 @dataclass(frozen=True)
@@ -188,6 +189,39 @@ def alive_record(prefix, assets=None):
             continue
         if record.is_same_process():
             return path
+    # 原生进程先发布自身记录，兼容 PID 摘要可能尚未由看门狗写出。
+    # 目录存在或 socket 缺失都不能代替进程核验。
+    from managed_process import current_runs
+    from process_groups import ProcessGroup
+    for run in current_runs(Path(prefix)):
+        if assets is not None and Path(run.launch['program']) not in assets:
+            continue
+        try:
+            state = run.read_state()
+        except FileNotFoundError:
+            key = 'platform' if run.launch['kind'] == 'platform' else 'plugin-' + run.launch['name']
+            summary = ProcessRecord.read(prefix / 'run' / (key + '.pid'))
+            if summary is not None and summary.is_same_process():
+                return run.path
+            marker = ('DCP_MANAGED_LAUNCH=' + str(run.path)).encode()
+            for entry in Path('/proc').iterdir():
+                if entry.name.isdecimal():
+                    try:
+                        if marker in (entry / 'environ').read_bytes().split(b'\0'):
+                            return run.path
+                    except (OSError, ValueError):
+                        continue
+            continue
+        try:
+            run.verify(state)
+            return run.path.parent / 'process.json'
+        except (OSError, ValueError):
+            group = ProcessGroup(run.launch['name'])
+            group.pid = state['pid']
+            group._leader_start = int(state['start_ticks'])
+            group._managed_run = run
+            if group.populated():
+                return run.path.parent / 'process.json'
     return None
 
 

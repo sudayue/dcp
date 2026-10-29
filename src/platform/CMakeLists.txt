@@ -247,6 +247,7 @@ target_link_libraries(dcp_platform_application
         nlohmann_json::nlohmann_json
 )
 add_executable(dcp_platform application/PlatformMain.cpp)
+target_link_libraries(dcp_platform PRIVATE dcp::managed_process)
 target_link_libraries(dcp_platform
     PRIVATE
         dcp_platform_application

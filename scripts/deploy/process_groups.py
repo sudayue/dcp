@@ -28,6 +28,7 @@ class ProcessGroup:
         self._drained = False
         self._removed = False
         self._lock = threading.Lock()
+        self._managed_run = None
 
     def bind(self, pid):
         """Popen/start_new_session 成功后立刻交付所有权，包括已经快速退出的进程。"""
@@ -49,11 +50,20 @@ class ProcessGroup:
             self._drained = True
             return []
         members = []
+        scope = self._managed_run.scope_members() if self._managed_run and self._managed_run.scope else None
+        if scope is not None:
+            for pid in scope:
+                state = _process(pid)
+                if state is not None and state[0] != 'Z':
+                    members.append((pid, state[4]))
+            if not members:
+                self._drained = True
+            return members
         for entry in Path("/proc").iterdir():
             if not entry.name.isdecimal():
                 continue
             state = _process(int(entry.name))
-            if state is not None and state[0] != "Z" and state[1] == self.pid and state[2] == self.pid:
+            if state is not None and state[0] != "Z" and state[2] == self.pid:
                 members.append((int(entry.name), state[4]))
         if not members:
             self._drained = True
@@ -72,7 +82,19 @@ class ProcessGroup:
 
     def kill(self):
         with self._lock:
-            if self._members():
+            members = self._members()
+            if self._managed_run is not None:
+                if self._managed_run.scope and members:
+                    self._managed_run.kill_group([])
+                    return
+                identities = []
+                for pid, _ in members:
+                    state = _process(pid)
+                    if state is not None and state[2] == self.pid:
+                        identities.append({'pid': pid, 'start_ticks': str(state[3])})
+                if identities:
+                    self._managed_run.kill_group(identities)
+            elif members:
                 try:
                     os.killpg(self.pid, signal.SIGKILL)
                 except ProcessLookupError:
@@ -100,6 +122,34 @@ class ProcessGroups:
         if any(group.populated() for group in self._groups):
             raise ValueError("监督器退出时仍有本代进程未清理")
         self._groups.clear()
+
+    def snapshots(self):
+        """单次状态查询只扫描一次 /proc；快照仅供观测，退出和强杀仍各自复核实际成员。"""
+        processes = {}
+        members = {}
+        selected = {group.pid for group in self._groups if group.pid is not None}
+        for entry in Path('/proc').iterdir():
+            if not entry.name.isdecimal():
+                continue
+            pid = int(entry.name)
+            try:
+                state = _process(pid)
+            except PermissionError:
+                continue
+            if state is not None:
+                processes[pid] = state
+                if state[0] != 'Z' and state[2] in selected:
+                    members.setdefault(state[2], []).append((pid, state[4]))
+        result = {}
+        for group in self._groups:
+            with group._lock:
+                leader = processes.get(group.pid)
+                stale = leader is not None and group._leader_start is not None and leader[3] != group._leader_start
+                current = [] if stale or group._drained else members.get(group.pid, [])
+                result[group] = {'process_group_id': group.pid, 'populated': bool(current),
+                                 'memory_current_bytes': sum(pages for _, pages in current) * os.sysconf('SC_PAGE_SIZE'),
+                                 'processes': [pid for pid, _ in current]}
+        return result
 
 
 def _finish(process, group):

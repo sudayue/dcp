@@ -11,6 +11,6 @@ target_link_libraries(dcp_model_adapter PUBLIC dcp_plugin_api
 add_executable(dcp_model ModelMain.cpp)
 target_include_directories(dcp_model PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_model PRIVATE dcp_model_adapter dcp_plugin_application dcp_plugin_identity_resolver
-    dcp::brpc dcp::log dcp::config gflags::gflags nlohmann_json::nlohmann_json dcp::warnings)
+    dcp::managed_process dcp::brpc dcp::log dcp::config gflags::gflags nlohmann_json::nlohmann_json dcp::warnings)
 set_target_properties(dcp_model PROPERTIES
     OUTPUT_NAME dcp_plugin_model RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

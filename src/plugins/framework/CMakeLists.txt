@@ -90,6 +90,7 @@ add_library(dcp_plugin_application STATIC
 target_link_libraries(dcp_plugin_application
     PUBLIC
         dcp_plugin_runtime
+        nlohmann_json::nlohmann_json
     PRIVATE
         dcp_plugin_rpc
         dcp_plugin_registration
@@ -102,6 +103,6 @@ target_link_libraries(dcp_plugin_application
         dcp::net
         dcp::log
         dcp::process_identity
-        nlohmann_json::nlohmann_json
+        dcp::managed_process
         dcp::warnings
 )

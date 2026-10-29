@@ -452,8 +452,9 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
              mock.patch.object(loop, "add_signal_handler") as signal_handler:
             resources = mock.Mock()
             await deployment.run_watchdog(self.prefix, resources)
-        factory.assert_called_once_with(self.prefix, deployment.daemon_state, deployment.target,
+        factory.assert_called_once_with(self.prefix, deployment.daemon_state, deployment.managed_target,
                                         deployment.handle_operation, resources=resources)
+        supervisor.enable_recovery.assert_called_once_with()
         supervisor.serve.assert_awaited_once()
         self.assertEqual([call.args for call in signal_handler.call_args_list],
                          [(deployment.signal.SIGTERM, supervisor.shutdown),

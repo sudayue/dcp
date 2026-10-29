@@ -6,6 +6,11 @@ dcp_add_gtest(dcp_infra_process_identity_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/infra/process/unit/ProcessIdentityTest.cpp
     LIBS dcp::process_identity)
 
+dcp_add_gtest(dcp_infra_managed_process_test
+    MODULE infra LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/infra/process/unit/ManagedProcessTest.cpp
+    LIBS dcp::managed_process dcp::identity)
+
 dcp_add_gtest(dcp_infra_payload_test
     MODULE infra LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/infra/payload/unit/PayloadTest.cpp

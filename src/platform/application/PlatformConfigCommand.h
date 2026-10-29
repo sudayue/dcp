@@ -7,7 +7,12 @@
 #include <optional>
 #include <string>
 
+#include <nlohmann/json_fwd.hpp>
+
 namespace dcp {
+struct PlatformOptions;
+/** @brief 从已校验的实际配置构造运维描述，启动和独立描述共用。 */
+nlohmann::json DescribePlatformOptions(const PlatformOptions& options);
 enum class PlatformCommandMode
 {
     kRun,

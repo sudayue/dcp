@@ -82,7 +82,7 @@ TEST_F(PlatformConfigTest, LoadsMinimalConfigForEveryRoleWithFixedPolicies)
         EXPECT_EQ(options.dispatch.maxPayloadSize, 4U * 1024 * 1024);
         EXPECT_EQ(options.http.payloadMaxLength, options.dispatch.maxPayloadSize);
         EXPECT_EQ(options.projection.mode, "platform");
-        EXPECT_EQ(options.invocationTimeout, std::chrono::milliseconds(120000));
+        EXPECT_EQ(options.invocationTimeout, std::chrono::milliseconds(1800000));
         EXPECT_EQ(options.registration.heartbeatInterval, std::chrono::seconds(5));
         EXPECT_EQ(options.nodes.heartbeatTimeout, std::chrono::seconds(15));
         EXPECT_EQ(options.http.receiveTimeout, std::chrono::seconds(60));

@@ -37,6 +37,7 @@ PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
 
 void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component)
 {
+    options.component = component;
     const std::string_view name = options.instanceName.empty() ? component : std::string_view(options.instanceName);
     if (name.empty() || name == "." || name == ".." || name.size() > kMaxPluginInstanceNameBytes ||
         !std::all_of(name.begin(), name.end(), [](unsigned char value) {

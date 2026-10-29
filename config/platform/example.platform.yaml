@@ -12,8 +12,8 @@ platform:
   role: combined
   rpc_endpoint: 127.0.0.1:8720
   http_port: 8710
-  # 同步 HTTP / Job 总期限，单位秒；包含排队、计算及完整结果交付，省略时默认 120。
-  invocation_timeout: 120
+  # 同步 HTTP / Job 总期限，单位秒；包含排队、计算及完整结果交付，省略时默认 1800。
+  invocation_timeout: 1800
 
 ---
 # control：提供 HTTP、任务调度和节点管理，不登记或运行本机插件。
@@ -23,7 +23,7 @@ platform:
   rpc_endpoint: 127.0.0.1:8720
   http_port: 8710
   # 同步 HTTP / Job 总期限，单位秒；长任务按实际耗时及排队时间放宽。
-  invocation_timeout: 120
+  invocation_timeout: 1800
 
 ---
 # execution：管理本机插件，并连接 control/combined。

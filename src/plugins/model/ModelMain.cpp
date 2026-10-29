@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <gflags/gflags.h>
 #include <nlohmann/json.hpp>
@@ -20,6 +21,7 @@
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
+#include "infra/process/ManagedProcess.h"
 #include "plugins/framework/api/PluginExecutionConfig.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
@@ -93,6 +95,7 @@ std::unique_ptr<dcp::plugin::ModelPlugin> CreateModel(
 dcp::plugin::PluginProcessOptions ReadProcessOptions(const dcp::YamlReader& reader)
 {
     dcp::plugin::PluginProcessOptions options;
+    options.executionTimeout = std::chrono::minutes(30);
     options.endpoint = reader.GetOr<std::string>("endpoint", "");
     options.platformEndpoint = reader.GetOr<std::string>("platform_endpoint", "");
     options.instanceName = reader.GetOr<std::string>("instance_name", "");
@@ -115,7 +118,7 @@ dcp::plugin::PluginProcessOptions ReadProcessOptions(const dcp::YamlReader& read
     return options;
 }
 
-int Run()
+int Run(dcp::process::ManagedProcess* management, std::vector<std::string>& inputs)
 {
     const auto selectedModes =
         static_cast<int>(FLAGS_inspect) + static_cast<int>(FLAGS_describe_config) + static_cast<int>(FLAGS_verify);
@@ -123,6 +126,7 @@ int Run()
         std::cerr << "必须通过 config 指定实例 YAML，inspect、describe_config 与 verify 不能混用\n";
         return 1;
     }
+    inputs.push_back(std::filesystem::absolute(FLAGS_config).lexically_normal().string());
     const dcp::YamlReader reader(FLAGS_config);
     const auto modelDirectory = reader.Get<std::string>("model_dir");
     if (modelDirectory.empty()) {
@@ -130,6 +134,8 @@ int Run()
     }
     const std::filesystem::path directory(modelDirectory);
     const std::filesystem::path database(dcp::plugin::kPluginDatabasePath);
+    inputs.push_back(std::filesystem::absolute(directory / "model_info.json").lexically_normal().string());
+    inputs.push_back(std::filesystem::absolute(database).lexically_normal().string());
     std::string error;
     if (FLAGS_inspect) {
         const auto package = ModelPackage::Read(directory, error);
@@ -146,6 +152,7 @@ int Run()
         return 0;
     }
     auto options = ReadProcessOptions(reader);
+    options.descriptionInputs = {directory / "model_info.json", database};
     if (FLAGS_describe_config || FLAGS_verify) {
         auto loaded = CreateModel(directory, database, error);
         if (!loaded) {
@@ -157,21 +164,7 @@ int Run()
         const auto configuration = dcp::plugin::PreparePluginInstance(*loaded, options, noRuntimeInstanceId);
         const auto& contract = loaded->Contract();
         if (FLAGS_describe_config) {
-            std::cout << json{{"adapter", "model"},
-                              {"plugin_id", contract.release.pluginId},
-                              {"version", contract.release.version},
-                              {"instance_name", configuration.instanceName},
-                              {"endpoint", options.endpoint},
-                              {"platform_endpoint", options.platformEndpoint},
-                              {"execution_timeout", std::chrono::duration_cast<std::chrono::seconds>(configuration.execution.executionTimeout).count()},
-                              {"log_file", options.logFile},
-                              {"limits", {{"max_running", configuration.execution.maxActiveExecutions},
-                                          {"max_queued", configuration.execution.maxQueuedTasks},
-                                          {"max_queued_size", configuration.execution.maxQueuedInputBytes},
-                                          {"max_input_size", configuration.execution.operations.front().maxInputBytes},
-                                          {"max_result_size", configuration.execution.operations.front().maxResultBytes}}}}
-                             .dump()
-                      << '\n';
+            std::cout << dcp::plugin::DescribePluginInstance(*loaded, options, configuration).dump() << '\n';
             return 0;
         }
         if (!loaded->InitializeResources(configuration.execution, error)) {
@@ -186,6 +179,7 @@ int Run()
                   << '\n';
         return 0;
     }
+    options.management = management;
     return dcp::plugin::RunPluginProcess(std::move(options), [directory, database](std::string& failure) {
         return CreateModel(directory, database, failure);
     });
@@ -198,10 +192,28 @@ int main(int argc, char** argv)
         "外部 Model 插件：从包元数据匹配静态目录身份，再 inspect、describe_config、verify 或启动服务。"
     );
     gflags::ParseCommandLineFlags(&argc, &argv, true);
+    std::unique_ptr<dcp::process::ManagedProcess> managed;
+    std::vector<std::string> inputs;
     try {
-        return Run();
+        if (!FLAGS_inspect && !FLAGS_describe_config && !FLAGS_verify) {
+            managed = std::make_unique<dcp::process::ManagedProcess>(FLAGS_config);
+        }
+        const auto code = Run(managed.get(), inputs);
+        if (code != 0 && FLAGS_describe_config) {
+            std::cerr << "DCP_DESCRIPTION_INPUTS=" << json(inputs).dump() << '\n';
+        }
+        if (managed) {
+            managed->Finish(code);
+        }
+        return code;
     } catch (const std::exception& error) {
         std::cerr << "Model 进程失败：" << error.what() << '\n';
+        if (FLAGS_describe_config) {
+            std::cerr << "DCP_DESCRIPTION_INPUTS=" << json(inputs).dump() << '\n';
+        }
+        if (managed) {
+            managed->Finish(1);
+        }
         dcp::log::Shutdown();
         return 1;
     }

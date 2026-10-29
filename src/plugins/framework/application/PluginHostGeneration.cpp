@@ -9,6 +9,7 @@
 #include "PluginInstanceSetup.h"
 #include "PluginTaskEndpoint.h"
 #include "infra/identity/Uuid.h"
+#include "infra/process/ManagedProcess.h"
 #include "infra/process/ProcessIdentity.h"
 #include "infra/storage/FileStore.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
@@ -47,6 +48,9 @@ bool PluginHostGeneration::Start(std::string& error)
         return false;
     }
     auto configuration = PreparePluginInstance(*m_plugin, m_options, m_instanceId);
+    if (m_options.management) {
+        m_options.management->Describe(DescribePluginInstance(*m_plugin, m_options, configuration));
+    }
     // 从这一刻开始，初始化失败或抛出也由本代保存并排空部分资源。
     if (!m_plugin->InitializeResources(configuration.execution, error)) {
         if (error.empty()) {
@@ -124,6 +128,9 @@ bool PluginHostGeneration::Start(std::string& error)
             error = "插件注册维护线程启动失败";
             return false;
         }
+    }
+    if (m_options.management) {
+        m_options.management->Running(m_instanceId);
     }
     return true;
 }

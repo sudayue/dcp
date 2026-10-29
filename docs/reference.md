@@ -187,17 +187,18 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | platform.role | combined/control/execution，默认 combined |
 | platform.rpc_endpoint / control_endpoint | 本节点固定 RPC 地址；execution 指定远端控制地址 |
 | platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
-| platform.invocation_timeout | control/combined 的同步 HTTP / Job 总期限，单位秒，默认 120，整数范围 1 至 2147483 |
+| platform.invocation_timeout | control/combined 的同步 HTTP / Job 总期限，单位秒，默认 1800（30 分钟），整数范围 1 至 2147483 |
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
 | logging.level / console | 诊断等级和终端输出，默认 INFO / false |
 
 invocation_timeout 从完整正文交付业务起算，排队、调度、计算及完整结果提交共用该期限；纯 execution 不使用它。
-Model 实例 YAML 可设置 execution_timeout，单位秒，默认 120，整数范围同上；它控制实际执行看门狗，
+Model 实例 YAML 可设置 execution_timeout，单位秒，默认 1800（30 分钟），整数范围同上；它控制实际执行看门狗，
 排队不计时、等待子调用及恢复许可时暂停计时，到期将 Runtime 标记为故障并请求宿主停止。
 两个配置省略时沿用默认值，显式零、负数、小数、null、非法类型或超范围值在启动前拒绝，修改后重启生效。
 Platform 与 Model 的 --describe_config 分别输出 invocation_timeout 和 execution_timeout 的有效整数秒数。
 长计算应同时配置控制节点和 Model 实例，Job 总期限覆盖预计排队、计算与结果交付，客户端和代理等待期限也应配套放宽。
-导入及自动发现生成的 Model YAML 省略 execution_timeout 时采用默认值，已有配置与角色/地址切换保留显式值。
+导入及自动发现从原生配置摘要读取默认执行期限，并在生成的 Model YAML 中显式写入 execution_timeout: 1800。
+旧配置省略该字段时采用 1800 秒，已有配置与角色/地址切换保留显式值，不在扫描时重写已有实例文件。
 
 Platform 路径固定为 `data/cache`（控制角色的临时输入缓存）、`data/platform_runtime_v14.db`（运维投影）、
 `logs/platform.log`（日志），相对安装根工作目录，不接受 YAML 路径覆盖。投影格式 14 不随 RPC 版本变化。
@@ -206,7 +207,7 @@ node_rpc、invocation 等块及其内部策略项不读取并忽略。logging �
 WARNING 或 ERROR，大小写不敏感；非法等级加载失败。日志固定每文件 50 MiB，保留 5 份归档。
 stdout/stderr 单独保存到安装根 `logs/console/platform.console.log`、`logs/console/plugin-<实例名>.console.log`；
 看门狗自身输出为 `logs/console/watchdog.console.log`，manual 与 systemd 使用同一路径。
-这些捕获文件由监督器按字节大小轮转，单文件 50 MiB、另保留五份归档，不依赖换行；manual/systemd 共用此策略。DCP 自身文件日志仍由各进程的 spdlog 管理，
+受管业务进程在自身原生线程按字节采集和轮转，单文件 50 MiB、另保留五份归档，不依赖换行；看门狗异常退出不切断业务输出。manual/systemd 共用此策略。DCP 自身文件日志仍由各进程的 spdlog 管理，
 Platform 默认 `logs/platform.log`，插件模板使用 `logs/plugins/<组件>/<实例名>.log`。
 `logging.console` 默认 false，避免 DCP 日志同时出现在文件日志和 console 捕获文件中；显式开启用于调试。
 
@@ -363,7 +364,7 @@ application/x-protobuf、application/octet-stream，并须与选定操作的输�
 不接受额外业务请求参数头，不包装 plan/task，不转 Base64 或重新序列化。声学 acoustic 别名归一为 dcp.acoustic。
 平台生成内部 request_id，冻结最高在线发布并预留结果接收责任及任务元数据，随后移交输入到 Job。
 正文被接管或销毁后归还 HTTP 请求字节预留；入口许可继续覆盖有界同步等待。
-业务期限由 platform.invocation_timeout 指定，默认 120 秒，从完整正文交付业务起算；等待完整结果发布和终态提交，不能在算法回调时提前成功。
+业务期限由 platform.invocation_timeout 指定，默认 1800 秒，从完整正文交付业务起算；等待完整结果发布和终态提交，不能在算法回调时提前成功。
 
 成功返回 HTTP 200，Content-Type 与结果编码一致，body 直接为原始 JSON/protobuf/Binary。
 不返回 202、状态/结果 URL 或 DCP-* 业务响应头。完整接收并校验结果后，将正文直接移交 brpc 普通 HTTP 响应，
@@ -628,6 +629,8 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 | process_groups.py | 独立 POSIX 会话、RSS 观测和退出清理 |
 | python_compat.py | Python 3.7 标准库兼容操作 |
 | console_log.py | 有界 console 字节流写入与轮转 |
+| managed_process.py / dcp_process_signal | 代次记录、原生管理、scope、接管观察与 pidfd 安全强杀 |
+| maintenance.py | 跨重启的配置及组件维护事务 |
 
 安装树的配置、数据、日志、管理 JSON 和静态数据库支持稳定软链接；JSON/数据库更新真实目标并保留链接，锁文件保持实体。
 旧运行目录经过或包含链接时保留原位，不自动搬动链接目标。清除安装根不跟随链接删除外部数据。
@@ -768,14 +771,16 @@ dcpctl plugin enable ocean_model02
 `dcpctl status all --format=json` 在线提供 watchdog 状态与 children 的 phase/pid/starts_in_window/error，
 plugins 独立报告组件安装和实例 enabled；离线可通过本地记录、配置和只读投影提供进程诊断。
 配置端点和投影不代替实际进程状态；投影里有能力不等于本机进程运行，也不证明实时租约仍有效。
-看门狗持有真实子进程句柄，先等待 Platform 本次原生就绪，再启动允许的实例；插件需完成首次登记后就绪。
+看门狗自建进程持有真实子进程句柄；接管非子进程通过核验身份持续观察，未知退出码为 null。先等待 Platform 本次原生就绪，再启动允许的实例；插件需完成首次登记后就绪。
 单阶段最多 60 秒、首次项目总期限 120 秒，完成后向 systemd 发送 READY。每个进程异常退出后间隔 3 秒，
 300 秒内包括首次启动最多尝试三次，耗尽后锁存失败，窗口过去也不重试，显式 restart 重置对应额度。
 Platform 异常退出先收敛旧插件，再启动新平台和启用实例；旧任务不重放，不增加运行中健康探测。
 
 项目 stop 先通知 Platform 关闭准入并取消任务，再通知插件并等待真实退出和通信尾部，监督器继续在线。
-watchdog stop 或监督器关停时先排空项目，再退出监督器。
-正常停止先发 SIGTERM，stop/restart 的 --timeout 按秒接收；期限届满仅对本代 POSIX 进程组发送 SIGKILL。
+watchdog stop/restart 或监督器正常关停先排空项目，再退出监督器；异常退出保留业务，后继核验接管。
+正常停止通过本代原生控制端口进入 SIGTERM 流程，stop/restart 的 --timeout 按秒接收；
+manual 期限届满通过 pidfd 核验并强杀本代成员，能力不可用则保留记录、明确停止未完成，不用裸 PID 强杀。
+systemd 受管业务在授权初始化前进入本代独立 transient scope，服务异常退出不结束 scope；正常停止钩子按持久意图收尾。
 主进程退出后继续核对同组派生进程，全部实际退出后才回收代次；不会向其他实例或看门狗发送清理信号。
 正常维护停止不自动重启。
 插件宿主自身超期以退出码 2 失败退出。唯一服务使用 root、Type=notify、KillMode=mixed，
@@ -1014,5 +1019,13 @@ start_ticks 为 Linux /proc/pid/stat 第 22 字段的原始时钟 tick，不转�
 服务进程不接收 READY 管道；watchdog→systemd 的 READY=1 保留。
 
 dcpctl status 在监督器在线和离线时均展示运行投影；--runtime-db 可以显式指定只读路径。
+在线统一经 status_query 读取监督快照、已校验的原生运行描述、一次投影和源配置摘要，正常路径零描述子进程。
+运行配置来自 `run/instances/<实例键>/<代次>/config.yaml` 快照；源正文变化、缺失、不可读分别显示，恢复原文后恢复未变。
+`--verbose` 提供源配置位置、摘要、管理代次及描述来源，不返回配置原文。角色、端点和期限修改须明确重启生效。
+`run/supervision.json` 保存同 boot 意图、预算及未完成操作；process.json 由原生维护实际身份、描述、阶段和退出码，.pid 不是接管的唯一证据。
+初始化前原生取得实例锁并等待幂等授权，授权期限 120 秒；管理端口使用版本及代次隔离，SO_PEERCRED 只准运行用户/root。
+已接管健康实例不因投影不可用而终止。无法核验时阻止重复启动；旧 boot 仅作历史。首次升级须完整停旧启新。
+停止/重启先记意图和旧代次，维护备份/提交保存在 `data/supervision/`；恢复不重复停止新代，回滚失败保留证据且不启动混合部署。
+离线核验本地运行记录并显示监督器离线；只有停止且无有效描述时才配置描述回退，最多四路，成功/失败均随输入指纹失效。
 格式 10/11/12/13 标为 historical，格式 14 的过期提交标为 stale；进程存活、启动已确认和登记快照分别展示。
 启动后没有新增周期健康探测或数据库驱动的重启策略。升级时配套更新程序与工具；静态 plugin.db 仍为 Schema 12。

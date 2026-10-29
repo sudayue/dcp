@@ -27,6 +27,7 @@ from deployment_state import (
 from plugin_registry import CURRENT_SCHEMA_VERSION, RegistryError, import_catalog, register_identity, validate_registry
 from python_compat import is_relative_to, unlink_if_exists
 from watchdog import singleton
+from maintenance import FileJournal, recover_files
 
 PROTECTED = {"conf", "db", "data", "result", "models", "log", "logs", "run"}
 WATCHDOG_UNIT = Path("/etc/systemd/system/dcp-watchdog.service")
@@ -298,9 +299,12 @@ class ComponentInstallation:
         self._backup = None
         self._state = state
         self._generated_files = generated_files or {}
+        self._journal = None
 
     def run(self):
+        recover_files(self._prefix)
         plan = self._validate()
+        self._journal = FileJournal(self._prefix)
         with tempfile.TemporaryDirectory(prefix="dcp-install-") as temporary:
             self._backup = Path(temporary)
             try:
@@ -308,8 +312,10 @@ class ComponentInstallation:
                 self._open_registry(plan)
                 self._apply(plan)
                 self._commit(plan)
+                self._journal.commit()
             except Exception:
                 self._rollback()
+                self._journal.rollback()
                 raise
             finally:
                 if self._connection:
@@ -416,6 +422,7 @@ class ComponentInstallation:
         )
 
     def _remember(self, path):
+        self._journal.remember(path)
         if any(item[0] == path for item in self._touched):
             return
         saved = self._backup / str(len(self._touched))
@@ -431,6 +438,9 @@ class ComponentInstallation:
         plan.database.parent.mkdir(parents=True, exist_ok=True)
         self._database = plan.database
         self._created_database = not plan.database.exists()
+        self._journal.remember(plan.database.resolve())
+        for suffix in ('-journal', '-wal', '-shm'):
+            self._journal.remember(Path(str(plan.database.resolve()) + suffix))
         self._connection = sqlite3.connect(plan.database)
         self._connection.execute("PRAGMA foreign_keys=ON")
         if self._created_database:
@@ -563,6 +573,8 @@ def install_component(source, prefix, component):
 def uninstall(component, prefix):
     """文件删除、清单移除和卸载意图同事务回滚；调用者负责持有事务锁。"""
     prefix = prefix.resolve()
+    recover_files(prefix)
+    journal = FileJournal(prefix)
     existing = manifests(prefix)
     if component not in existing:
         raise ValueError("指定组件尚未安装")
@@ -591,6 +603,7 @@ def uninstall(component, prefix):
         saved = []
         try:
             for path in [*deletions, *([state_path] if update_state else [])]:
+                journal.remember(path)
                 backup = Path(temporary) / str(len(saved))
                 shutil.copy2(path, backup, follow_symlinks=False)
                 saved.append((path, backup))
@@ -598,6 +611,7 @@ def uninstall(component, prefix):
                 path.unlink()
             if update_state:
                 save_state(prefix, state)
+            journal.commit()
         except Exception:
             failures = []
             for path, backup in reversed(saved):
@@ -609,6 +623,7 @@ def uninstall(component, prefix):
                     failures.append(str(error))
             if failures:
                 raise OSError("卸载回滚未完成：" + "; ".join(failures))
+            journal.rollback()
             raise
     # 静态身份保留；实际路由由在线实例报告，卸载不会制造在线实例。
 
@@ -1358,8 +1373,10 @@ def configure_discovered_model(prefix, directory, manifest):
         command = [str(program), "--config=" + str(candidate)]
         description = json.loads(subprocess.check_output(
             command + ["--inspect"], cwd=prefix, timeout=10, text=True, stderr=subprocess.PIPE))
-        subprocess.check_output(command + ["--describe_config"], cwd=prefix, timeout=10,
-                                text=True, stderr=subprocess.PIPE)
+        profile = json.loads(subprocess.check_output(command + ["--describe_config"], cwd=prefix, timeout=10,
+                                                     text=True, stderr=subprocess.PIPE))
+        configuration["execution_timeout"] = profile["execution_timeout"]
+        write_json(candidate, configuration)
         verify_process(command, cwd=prefix)
         platform_endpoint = "127.0.0.1:8720"
         if (prefix / "conf/platform.yaml").exists():
@@ -1457,6 +1474,10 @@ def import_model(prefix, source, name, offline=False):
         description_output = subprocess.check_output(inspect_command, cwd=prefix, text=True, timeout=10)
         description = json.loads(description_output)
         verification = [str(program), "--config=" + str(candidate)]
+        profile = json.loads(subprocess.check_output(verification + ["--describe_config"], cwd=prefix, timeout=10,
+                                                     text=True, stderr=subprocess.PIPE))
+        configuration["execution_timeout"] = profile["execution_timeout"]
+        write_json(candidate, configuration)
         verify_process(verification, cwd=prefix)
         # 复制和原生 inspect 不持文件锁；提交前复核目录，防止检查期间组件升级改变匹配结果。
         with lifecycle_lock(prefix):

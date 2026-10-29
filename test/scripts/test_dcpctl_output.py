@@ -88,6 +88,74 @@ class OutputContractTest(unittest.TestCase):
         self.assertEqual((code, errors), (0, ""))
         self.assertIn("模型发现 broken：动态库缺失", output)
 
+    def merged_status(self, role="combined"):
+        result = copy.deepcopy(self.status)
+        result["watchdog"]["role"] = role
+        projection = copy.deepcopy(self.projection)
+        projection["version"] = 14
+        projection["meta"]["role"] = role
+        for plugin in projection["plugins"]:
+            plugin.update(instance_name="model_01", plugin_id="model.propogation.1", plugin_endpoint="plugin",
+                          process_id=101, process_start_ticks=456)
+        result["runtime"] = projection
+        result["processes"] = [{"instance_name": "model_01", "pid": 101, "start_ticks": "456",
+                                "endpoint": "plugin", "platform_endpoint": "127.0.0.1:8720", "status": "running"}]
+        if role == "execution":
+            for table in ("nodes", "plugins"):
+                projection[table] = [row for row in projection[table] if row["scope"] == "local"]
+        return result
+
+    def test_local_registration_is_merged_once_and_verbose_and_json_keep_sources(self):
+        for role in ("combined", "execution"):
+            result = self.merged_status(role)
+            original = copy.deepcopy(result)
+            _, output, _, _ = self.invoke(["status"], result)
+            self.assertIn("已登记", output)
+            self.assertEqual(output.count("model_01"), 1)
+            self.assertIn("1.6.1", output)
+            self.assertNotIn("插件登记\n", output)
+            self.assertNotIn("plugin-instance", output)
+            _, verbose, _, _ = self.invoke(["status", "--verbose"], result)
+            self.assertIn("插件来源记录", verbose)
+            self.assertIn("plugin-instance", verbose)
+            _, encoded, _, _ = self.invoke(["status", "--format=json"], result)
+            self.assertEqual(json.loads(encoded), original)
+            self.assertEqual(result, original)
+
+    def test_remote_registration_stays_visible_after_local_merge(self):
+        result = self.merged_status()
+        remote = {**result["runtime"]["plugins"][0], "worker_endpoint": "remote:8720",
+                  "worker_instance_id": "remote-node", "plugin_instance_id": "remote-plugin"}
+        result["runtime"]["plugins"].append(remote)
+        _, output, _, _ = self.invoke(["status"], result)
+        self.assertIn("集群插件登记", output)
+        self.assertIn("remote:8720", output)
+        self.assertIn("remote-plugin", output)
+        self.assertEqual(output.count("model_01"), 2)
+
+    def test_stale_or_unmatched_registration_is_never_hidden(self):
+        for field, value in (("process_id", 999), ("process_start_ticks", 999),
+                             ("worker_instance_id", "old-node"), ("plugin_endpoint", "other"),
+                             ("plugin_id", "model.other")):
+            result = self.merged_status()
+            for plugin in result["runtime"]["plugins"]:
+                plugin[field] = value
+            _, output, _, _ = self.invoke(["status"], result)
+            self.assertNotIn("已登记", output)
+            self.assertIn("plugin-instance", output)
+        for state in ("stale", "historical"):
+            result = self.merged_status()
+            result["runtime"]["state"] = state
+            _, output, _, _ = self.invoke(["status"], result)
+            self.assertNotIn("已登记", output)
+            self.assertIn("plugin-instance", output)
+        for field in ("pid", "start_ticks"):
+            result = self.merged_status()
+            result["processes"][0][field] = None
+            _, output, _, _ = self.invoke(["status"], result)
+            self.assertNotIn("已登记", output)
+            self.assertIn("plugin-instance", output)
+
     def test_unicode_table_alignment_numeric_columns_and_complete_identities(self):
         identity = "model." + "x" * 112
         rows = [["模型A", "model.p.1", 7], ["node_02", identity, 12345], ["Ａ节点e\u0301", "model.p.2", None]]
@@ -507,8 +575,10 @@ class OutputContractTest(unittest.TestCase):
     def test_display_arguments_never_enter_ipc(self):
         arguments = argparse.Namespace(prefix=self.prefix, action="status", kind="all", name=None,
                                        runtime_db=None, format="json", verbose=True)
-        with mock.patch.object(control, "online_status", return_value=self.runtime):
+        with mock.patch.object(control, "online_status", return_value=self.runtime), \
+             mock.patch.object(control, "request", return_value={"result": {"watchdog": self.runtime}, "display": {}}) as ipc:
             self.assertEqual(control.run_cli(arguments)["watchdog"], self.runtime)
+        ipc.assert_called_once_with(self.prefix, "status_query", timeout=130, kind="all", name=None, include_display=False)
         arguments = argparse.Namespace(prefix=self.prefix, action="plugin", operation="list", name=None,
                                        format="table", verbose=True)
         with mock.patch.object(control, "online_status", return_value=self.runtime), \
@@ -537,7 +607,7 @@ class OutputContractTest(unittest.TestCase):
     def test_instance_ids_come_from_native_description_even_for_many_instances(self):
         configured = {row["instance_name"]: ("model", self.prefix / row["instance_name"] / "model_info.json")
                       for row in self.instances}
-        def describe(prefix, name):
+        def describe(prefix, name, read=None):
             return prefix / "bin/model", configured[name][1], {"plugin_id": self.details[name]["plugin_id"]}
         with mock.patch.object(control, "configured_instances", return_value=configured), \
              mock.patch.object(control, "plugin_config", side_effect=describe) as native:
