@@ -14,7 +14,7 @@
 下载 FileLease/ProgressiveAttachment 和 Stop/Join 实际尾部回收属于本次新增的 ASan/UBSan 验证范围。
 本轮独立构建并运行 HTTP API server/service、application 和 combined lifecycle，4/4 通过；
 最后新增接收截止时间竞争用例后，API server 的 28 个用例再次通过。
-实际日志及抑制匹配数见 [HTTP 验证记录](../../docs/verification.md#2026-10-14http-v4-普通服务注册与渐进接收)，
+实际日志及抑制匹配数见 [HTTP 验证记录](../../docs/verification.md)，
 既有声学专项结果不作为新 HTTP API 或生命周期通过的证据。
 
 下面是当前专项的运行方式，命令本身不代表已经通过。先使用 `./scripts/build.sh debug`
@@ -50,5 +50,4 @@ ctest --test-dir build/asan --output-on-failure --parallel 1 \
 
 ASan/UBSan 与 TSan 使用不同构建目录。Conan 依赖未插桩，bthread 栈切换和 brpc 同步不属于
 TSan 的完整覆盖范围；未运行或出现第三方同步诊断的目标不能计为通过。
-实际命令、结果与未覆盖范围记录在 [实施记录](../../docs/prepared-field-implementation.md)
-和 [验证记录](../../docs/verification.md)。
+验证入口、历史验收摘要与未覆盖范围见 [验证指南](../../docs/verification.md)。

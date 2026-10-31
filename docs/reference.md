@@ -3,7 +3,7 @@
 适用于当前源码；版本以 VERSION 为准。架构见 [architecture.md](architecture.md)，
 断面计算示例见源码仓库 examples/FastAcoustic/Request.json，结果采用 BTL1/BAC1 协议，验证结论见 [verification.md](verification.md)。
 
-自有 C++、Proto、HTTP、SDK 和配置字段不含单位后缀。物理量的单位在字段注释中声明；
+自有 C++、Proto、HTTP 和配置字段不含单位后缀。物理量的单位在字段注释中声明；
 容量采用 Size/size 名称并以字节计数，内部整数期限和保留期以毫秒计数。
 YAML 的 platform.invocation_timeout、Model execution_timeout 及对应 describe_config 字段使用整数秒；CLI `--timeout` 仍按秒接收。
 改名不改变数值、默认值、Proto 字段编号或二进制编码。brpc 等外部 API、冻结参考数据和
@@ -12,7 +12,8 @@ YAML 的 platform.invocation_timeout、Model execution_timeout 及对应 describ
 环境读取和物理参数准备由 Global 的 CalTL 负责；DCP 只接收已准备物理 JSON。
 环境、观测、来源回退和最终业务合成继续由原 CalTL 负责。配置见
 [FastAcoustic 插件](../src/plugins/FastAcoustic/README.md)。
-本轮范围和验证状态见 [实施记录](prepared-field-implementation.md)，Global 接入为后续阶段。
+协议与科学含义见 [断面协议](prepared-field-protocol.md)，验证范围见 [验证指南](verification.md)。
+Global 调用端接入的当前状态与验收条件见 [当前待办](work-items.md)。
 
 ## 1. 构建与检查
 
@@ -105,9 +106,48 @@ python3 scripts/ci/check-target-dependencies.py --build-dir build/debug
 设置 `$ORIGIN/../lib` 的 DT_RPATH；离线时可将其放入 PATH 或 `build/package-tools/usr/bin/`。
 打包入口在准备组件前检查工具，缺失时直接列出安装办法。
 
+### 依赖版本与离线交付
+
+Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；构建、源码缓存、CI coverage 和 Docker 共用
+`scripts/build/dependencies.py prepare`，登记 brpc/1.18.0 和 Eigen 本地 recipes。该入口保留调用者的
+Conan/cache/profile，不覆盖 `CONAN_HOME`。默认构建通过 `.offline-env/bootstrap.sh` 校验并恢复受控
+recipe/source 闭包，自举已登记且核验精确 revision 后不重复导出；优先系统 Conan，host/build profile
+按当前工具链生成，CMake 由系统准确版本提供。`DCP_USE_OFFLINE_ENV=0` 使用调用者环境。
+
+仓库分发归档仅保存精确 recipe revision、补丁和完整源码，不含预编译库；清单及 SHA-256 与当前依赖图一起验收，使用方式及工具前置条件见 [.offline-env/README.md](../.offline-env/README.md)。`dependencies.py source-cache` 的外部缓存中转保存 `*:*`（recipe/源码及二进制），仅在匹配工具链与配置时复用二进制，不替代仓库受控分发。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
+
+protobuf 固定为 6.33.5（protoc 33.5），brpc 与 DCP 的生成代码使用同一套编译器和运行库。
+Abseil 作为 protobuf 的传递依赖固定为 20260107.1，采用 PIC 静态库；其余已有编译型依赖默认保持共享。
+protobuf 的公共头和生成代码仍需要 Abseil 的头与链接使用要求，沿 `protobuf::libprotobuf` 和现有协议目标传播，
+不向 DCP 值目标追加 Abseil 依赖。brpc 自身的对象目标通过 `brpc_common_config` 消费同一 protobuf 目标。
+静态对象可能进入多个消费者；该配置减少独立 `libabsl*.so` 部署项，不承诺只嵌入一份实现。
+Abseil 许可原文保留在源码与依赖缓存，安装包不交付许可目录。升级后必须重新生成全部 Proto、重建 brpc 和正式进程，旧生成代码和二进制不能混用。
+
+当前非测试 Conan 图有 15 个库包：根声明 12 个，传递引入 Abseil、fmt 和 ms-gsl；另有 GTest 测试依赖。
+protobuf 的 CMake 工具要求只用于构建，不进入运行组件。主要引入链如下：
+
+```text
+DCP → brpc → protobuf → Abseil、zlib
+           → OpenSSL → zlib
+           → gflags、LevelDB、zlib
+DCP → spdlog → fmt
+DCP → stduuid → ms-gsl
+DCP → Eigen、yaml-cpp、SQLite、nlohmann_json（另直接声明上列既有库）
+```
+
+protobuf 6.33.5 共享包还提供 `libutf8_validity.so.33.5.0`，属于同包 UTF-8 校验组件，
+实际正式程序的运行闭包需要它，安装时按动态依赖收集；同包 `libutf8_range.so` 不在正式程序闭包中。
+Eigen、nlohmann_json、stduuid 和 ms-gsl 是头库，没有独立运行库需要合并。
+
+### 开发与质量约定
+
+格式与静态分析遵循 LLVM 18 和仓库配置；单次执行、读取或安装事务的状态由所属对象维护。
+行为验证按 [验证指南](verification.md) 选择消费者与边界；实现可理解性遵循 [审查标准](readability.md)。
+依赖链接方式等尚未实施的建议统一在 [当前待办](work-items.md) 中评估。
+
 ## 2. 运行与源码
 
-统一节点的迁移入口：
+统一节点的开发入口：
 
 ```bash
 ./scripts/build.sh debug
@@ -158,7 +198,7 @@ src/contracts/ 公共执行、发布、任务绑定、结果与回执值合同
 src/infra/     配置、日志、身份和网络基础工具
 src/infra/file、crypto、storage、payload/ 独占FD、唯一SHA-256、文件事务、纯正文所有权与完整接收
 src/transport/ 共同执行 codec 与任务通信
-src/platform/  application、job、node、execution、api、projection
+src/platform/  application、job、task、node、execution、api、projection
 src/plugins/   framework、FastAcoustic、model 的独立进程装配及接入
 src/plugins/FastAcoustic/   插件：进程入口、执行及资源排空、独立 BTL1/BAC1 结果编码
 ```
@@ -454,7 +494,11 @@ result_delivery 的 buffered_size/entries 表示 Registry 尚未交接的完整�
 | instance_name | 本机运维选择的展示名 |
 | instance_id | 每次启动全新的 UUID，隔离旧响应/续租 |
 
-作者的唯一同步 Plugin::Execute 返回拥有候选字节的 ExecutorOutcome，保留原错误码和有限诊断。
+作者继承 framework/api/Plugin，实现唯一同步 Plugin::Execute，返回拥有候选字节的 ExecutorOutcome，
+保留原错误码和有限诊断。构造建立发布合同与安全 RAII 成员；InitializeResources 接收冻结配置，
+资源由当前实体直接拥有，DrainResourcesUntil 使用宿主传来的首次绝对截止。
+Main 每代创建新的完整 Plugin；初始化后不再交付独立执行器或排空闭包。
+实际启用项携带完整操作与 IO 限额，发布上限只能向下配置；队列数量为零时字节字段不参与准入。
 PluginRuntime 从操作定义建立输出编码和真实回执，并与取消/期限竞争提交唯一结果。
 ExecutionRuntime 负责真实执行槽、队列、线程、期限和回调；PluginTaskDelivery 接收 ExecuteTask，PluginRuntimeRpc 提供准确实例的 CancelExecution 与 QueryExecutionState。
 超时只结束等待，实际执行槽和动态库直到算法退出才释放。部署看门狗有限重启进程，任务与算法活动不自动恢复。
@@ -510,7 +554,8 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。
 ## 6. 已准备 Bellhop 断面 HTTP 接口
 
 `POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，Content-Type 为 application/json。
-正文直接为原 FastAcoustic 物理 JSON；一个水平方位返回完整二维 TL。原 CalTL 负责环境、观测和业务合成。
+正文直接为原 FastAcoustic 物理 JSON；一次请求对应一个水平方位，结果为兼容 TL 或本次求解的完整有效数据。
+原 CalTL 负责环境、观测和业务合成。
 成功响应正文为 application/octet-stream、BTL1/BAC1 v1，详细格式见 [协议说明](prepared-field-protocol.md)。
 BTL1 为 12 字节固定头（标识、深度数、距离数）和小端 binary64 TL 数组，单位 dB，按深度主序排列。
 完整长度为 `12 + NRz × NRr × 8`，默认 3 × 5 网格为 132 字节；BTL1 不包含实际线程数（BAC1 元数据记录线程数）。
@@ -519,7 +564,9 @@ BTL1 为 12 字节固定头（标识、深度数、距离数）和小端 binary6
 语法或原核明确的参数错误在同次响应返回400；原算法执行失败沿现有失败合同报告，完整发布后的200才表示交付成功。
 
 普通消费者与部署示例在源码仓库 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
-Global 新内存 FastAcoustic 重载与方位共享窗口属于后续阶段，本轮不修改 Global。
+显式 SSP.AttnUnit 只接纳 dB/m/kHz、Params_Lose、dB/m、Nepers/m、Quality_Factor、dB/lambda；
+未知单位或类型错误返回参数错误，省略字段保留原默认值。独立消费者应验证完整长度与形状后再交付数据。
+Global 新内存 FastAcoustic 重载与方位共享窗口尚未接入正式调用，见 [当前待办](work-items.md)。
 插件支持 Coherent/Incoherent/SemiCoherent TL、垂直阵与粗糙海面；RAM/KRAKENC 留在原调用端。
 RunType 省略时采用 Coherent。默认单频矩形 C/I/S 保留 BTL1；ResultFormat=full 或 Ray/HFM/Arrivals/EigenRay 等已接入模式返回 BAC1。
 完整结果额度沿用插件代码固定配置，设为 256 MiB；发布/describe/verify/运行时/编码使用同一值，不新增 YAML 配置项。
@@ -541,7 +588,7 @@ datasets、case_timeout、calculation_result_memory_size 已移除；外部 Mode
 HTTP 单正文应用上限 4 MiB、接收预留与 DCP 正文处理预算 256 MiB；brpc/socket 缓冲不在该预算内。
 平台待调度数量默认 1024、输入预算 256 MiB，实际执行容量由节点与实例准入决定。
 插件计时包括input_parse_ms、solve_ms、result_encode_ms、total_ms与实际线程数。
-客户端HTTP耗时包含服务端等待；本轮只记录，不设置性能通过门槛。
+客户端 HTTP 耗时包含服务端等待，性能结论须注明端到端或插件内部计时口径。
 
 ## 7. 发布包、安装与控制
 
@@ -560,7 +607,8 @@ python3 scripts/build/package.py release
 已安装文件的摘要根据实际内容建立，用于内容比较和卸载时识别本地改动。归档 `.sha256` 只供手动核验传输完整性。
 格式 2 的 `manifests/{platform,acoustic,model}.json` 仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段，
 从根索引取得构建信息和文件校验信息。框架正文保存在 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
-插件程序、配置、数据、DCP 日志和 Model 包聚合到 `plugins/<组件>/`；预置目录 SQL 位于 `share/dcp/`。
+插件程序、配置和 Model 包位于 `plugins/<组件>/`，运行数据位于 `data/plugins/<组件>/`，
+DCP 日志位于 `logs/plugins/<组件>/`；预置目录 SQL 位于 `share/dcp/`。
 公共部署工具和运行库只保留一份，不另外交付构建元数据文件，也不携带用户环境数据。
 安装器兼容旧格式 2/3 的全量包；安装后的组件清单仅记录组件名、实际文件归属与插件定位，
 不保存 build、registration 或 ABI 信息。
@@ -709,7 +757,20 @@ Model 的部署选择只保存在实例 YAML，不能写入外部模型包。
 配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、模型、日志和 run 均保留。
 旧安装升级时，将旧 `config_root` 下的实例 YAML 原文复制到新的插件配置目录，并纳入安装回滚；
 新旧位置已有同名且正文不同的配置时拒绝覆盖。旧目录和配置正文保留；旧的固定路径字段不再读取，
-统一使用上述安装布局。曾使用自定义目录的部署须停机后人工整理文件，本次变更不自动搬运已有业务数据。
+统一使用上述安装布局。已知默认布局在旧代真实退出并取得生命周期锁后，由安装器迁移：
+
+| 旧目录 | 当前目录 |
+|---|---|
+| db/ | data/db/ |
+| result/ | data/results/ |
+| plugins/<组件>/data/ | data/plugins/<组件>/ |
+| plugins/<组件>/logs/ | logs/plugins/<组件>/ |
+| log/ | logs/console/ |
+
+SQLite 主库及 sidecar 随目录整体移动；默认声学旧实例下的 cache/、input_snapshots/ 再折叠到 data/plugins/acoustic/。
+新旧路径同时存在或源类型不符时拒绝覆盖；路径或目录树含链接时跳过该项并保留原位，现场须人工核对。
+表中目录连同内部内容整体迁移，未列入映射的路径不自动搬运。
+安装失败逆序恢复已移动的目录，目录升级后仍不恢复旧任务。
 程序、宿主及部署工具应配套更新。Model 使用 plugins/model/conf/<实例名>.yaml，
 包含 model_dir、地址和实例名；导入和自动发现不生成资源额度。
 安装器保留旧配置并写新模板 .new，不从旧 model_resources/model_ports 生成运行参数。
@@ -793,6 +854,37 @@ systemd 继续提供服务自身的最终退出收尾；manual 使用同样的�
 安装及升级完成后均不自动启动；显式 start 的失败保留诊断并执行原有退出收尾。
 完整停止与故障政策见 [部署说明](../scripts/deploy/README.md)；真实 systemd 验收在隔离容器执行，不操作宿主服务。
 
+### 运行状态与启动确认
+
+集群当前采用一个具有控制能力的 control 或 combined 节点，其余为 execution；combined 保留正式集群能力。
+每个节点固定使用安装根下 data/platform_runtime_v14.db，不使用独立 plugin_runtime.db。
+控制端库的 cluster 范围保存节点报告汇总，执行端库的 local 范围保存本机实时目录；combined 同时保存两者。
+这些记录仅供运维展示及启动确认，调度始终读取内存目录，不共享或远程访问 SQLite 文件。
+
+--describe_config 输出解析后的绝对 projection_path。watchdog 在工作线程用只读事务读取该路径，每 100ms 采样；
+同一次启动的并发插件共享快照，100ms SQLite busy_timeout 不阻塞事件循环。Platform 的 PID/start_ticks、
+ready=1 和 5 秒内的新鲜提交共同确认平台就绪；插件再匹配 local 的 process_id/process_start_ticks、节点归属、
+端点及名称，并在成功交付前复核双方进程未退出。缺失或无法读取时重试到原期限，失败后回收本次进程。
+服务自行生成业务 UUID；没有初始身份注入或 DCP_INSTANCE_ID 启动协议。
+start_ticks 为 Linux /proc/pid/stat 第 22 字段的原始时钟 tick，不转换为毫秒或墙钟时间。
+插件与其 watchdog 必须处于同一本机 PID 命名空间；远端 PID 只在其所属节点内有意义。
+登记 RPC 的 process_id/process_start_ticks 为 0/0 表示未知，部分值或溢出值拒绝。
+运行投影格式 14 的插件进程字段及元数据 owner_start_ticks 可表达未知身份；未知身份不会满足启动确认。
+升级须配套更新正式程序和部署工具，旧格式 10 至 13 只读标为 historical，不能用于启动确认。
+服务进程不接收 READY 管道；watchdog→systemd 的 READY=1 保留。
+
+dcpctl status 在监督器在线和离线时均展示运行投影；--runtime-db 可以显式指定只读路径。
+在线统一经 status_query 读取监督快照、已校验的原生运行描述、一次投影和源配置摘要，正常路径零描述子进程。
+运行配置来自 `run/instances/<实例键>/<代次>/config.yaml` 快照；源正文变化、缺失、不可读分别显示，恢复原文后恢复未变。
+`--verbose` 提供源配置位置、摘要、管理代次及描述来源，不返回配置原文。角色、端点和期限修改须明确重启生效。
+`run/supervision.json` 保存同 boot 意图、预算及未完成操作；process.json 由原生维护实际身份、描述、阶段和退出码，.pid 不是接管的唯一证据。
+初始化前原生取得实例锁并等待幂等授权，授权期限 120 秒；管理端口使用版本及代次隔离，SO_PEERCRED 只准运行用户/root。
+已接管健康实例不因投影不可用而终止。无法核验时阻止重复启动；旧 boot 仅作历史。首次升级须完整停旧启新。
+停止/重启先记意图和旧代次，维护备份/提交保存在 `data/supervision/`；恢复不重复停止新代，回滚失败保留证据且不启动混合部署。
+离线核验本地运行记录并显示监督器离线；只有停止且无有效描述时才配置描述回退，最多四路，成功/失败均随输入指纹失效。
+格式 10/11/12/13 标为 historical，格式 14 的过期提交标为 stale；进程存活、启动已确认和登记快照分别展示。
+启动后不以数据库投影作为周期健康探测或重启策略。升级时配套更新程序与工具；静态 plugin.db 仍为 Schema 12。
+
 ## 8. 网络与版本边界
 
 平台没有调用者认证；实例 UUID 用于代际隔离，不是安全凭证。网络访问控制由部署环境提供。
@@ -808,228 +900,46 @@ Job 不持久恢复，控制节点重启后旧 Job 和结果不恢复；当前 H
 未知执行继续保留信用，不重放任务，也不伪造旧控制的报告确认。
 日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/instance_id。
 
-## 实现整改的开发约定
+### RPC 版本与整套升级
 
-长声明、定义和调用采用 LLVM 18 BlockIndent，4 空格续行，长参数列表右括号独占一行。单次计算、文件读取、执行或安装事务的状态由所属模块内部对象集中维护；纯数值转换保留函数，避免为流程步骤新增接口层。
+RPC 版本只在 `cmake/DcpRpcVersion.cmake` 定义，构建生成 `dcp/ProtocolVersion.h` 并从同一来源生成元数据。
+公共 `.proto` 直接维护，package 与 C++ 命名空间固定；插件两阶段登记、节点登记和反向探测的请求与响应均校验版本严格相等。
+缺失版本为 0，在广告解析、登记和探测副作用前拒绝；后续消息通过准确会话与任务绑定校验。
+插件心跳与注销精确匹配 endpoint、instance_id、session_id，不注册历史带版本服务名或转换层。
 
-完整声学行为测试使用自清理的小型 NetCDF 夹具，全球数据测试用于专项对照。Debug CI 在构建和测试后运行全量 tidy，确保生成头和编译数据库已就绪。验证结果及性能候选取舍见 [代码实现整改记录](code-remediation-plan.md)。
-CI 的 push 与 pull_request 目标覆盖 main、数字开头及 v 后接数字的版本分支；覆盖率作业仍只在 main 推送时运行。
+公共协议为 execution_types、plugin_registration_messages、plugin_registration_service、task_execution、
+task_lifecycle、workflow 六个文件，详情见 [公共协议](../src/contracts/protocol/README.md)。
+静态身份 Schema 12、运维投影格式 14、HTTP v4 与 BTL1/BAC1 v1 分别维护各自合同，不能用其中一个版本推断另一个。
+升级先停止根接纳，取消并排空旧任务，停止旧插件与平台，再按依赖顺序启动配套的新组件；不重放旧任务。
 
-## 声场安装消费验收
+## 9. 合同与协议开发
 
-声学协议说明见源码仓库 docs/prepared-field-protocol.md，HTTP 示例见 examples/FastAcoustic，运行包只交付执行必需文件。
-普通独立消费者直接使用 HTTP/JSON 与 BTL1，不链接 DCP 或 protobuf。
-显式 SSP.AttnUnit 只接纳 dB/m/kHz、Params_Lose、dB/m、Nepers/m、Quality_Factor、dB/lambda；
-未知单位或类型错误返回参数错误，省略字段保留既有默认值。
-安装测试覆盖三个拓扑、静态身份、实际结果与可控停止；本轮结果见 verification.md。
+公共 C++ 值合同属于 contracts；公共 Proto 独立位于 contracts/protocol，平台内部 Proto 归所属业务。
+值目标不依赖存储、通信或运行生命周期；共同通信属于 transport，正文与文件事务属于 infra/payload、infra/storage。
+完整职责与执行规则见 [架构](architecture.md)，所属模块 README 描述局部维护入口。
 
-## 构建依赖准备
-
-Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；构建、源码缓存、CI coverage 和 Docker 共用
-`scripts/build/dependencies.py prepare`，登记 brpc/1.18.0 和 Eigen 本地 recipes。该入口保留调用者的
-Conan/cache/profile，不覆盖 `CONAN_HOME`。默认构建通过 `.offline-env/bootstrap.sh` 校验并恢复受控
-recipe/source 闭包，自举已登记且核验精确 revision 后不重复导出；优先系统 Conan，host/build profile
-按当前工具链生成，CMake 由系统准确版本提供。`DCP_USE_OFFLINE_ENV=0` 使用调用者环境。
-
-仓库分发归档仅保存精确 recipe revision、补丁和完整源码，不含预编译库；清单及 SHA-256 与当前依赖图一起验收，使用方式及工具前置条件见 [.offline-env/README.md](../.offline-env/README.md)。`dependencies.py source-cache` 的外部缓存中转保存 `*:*`（recipe/源码及二进制），仅在匹配工具链与配置时复用二进制，不替代仓库受控分发。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
-
-protobuf 固定为 6.33.5（protoc 33.5），brpc 与 DCP 的生成代码使用同一套编译器和运行库。
-Abseil 作为 protobuf 的传递依赖固定为 20260107.1，采用 PIC 静态库；其余已有编译型依赖默认保持共享。
-protobuf 的公共头和生成代码仍需要 Abseil 的头与链接使用要求，沿 `protobuf::libprotobuf` 和现有协议目标传播，
-不向 DCP 值目标追加 Abseil 依赖。brpc 自身的对象目标通过 `brpc_common_config` 消费同一 protobuf 目标。
-静态对象可能进入多个消费者；该配置减少独立 `libabsl*.so` 部署项，不承诺只嵌入一份实现。
-Abseil 许可原文保留在源码与依赖缓存，安装包不交付许可目录。升级后必须重新生成全部 Proto、重建 brpc 和正式进程，旧生成代码和二进制不能混用。
-
-当前非测试 Conan 图有 15 个库包：根声明 12 个，传递引入 Abseil、fmt 和 ms-gsl；另有 GTest 测试依赖。
-protobuf 的 CMake 工具要求只用于构建，不进入运行组件。主要引入链如下：
-
-```text
-DCP → brpc → protobuf → Abseil、zlib
-           → OpenSSL → zlib
-           → gflags、LevelDB、zlib
-DCP → spdlog → fmt
-DCP → stduuid → ms-gsl
-DCP → Eigen、yaml-cpp、SQLite、nlohmann_json（另直接声明上列既有库）
-```
-
-protobuf 6.33.5 共享包还提供 `libutf8_validity.so.33.5.0`，属于同包 UTF-8 校验组件，
-实际正式程序的运行闭包需要它，安装时按动态依赖收集；同包 `libutf8_range.so` 不在正式程序闭包中。
-Eigen、nlohmann_json、stduuid 和 ms-gsl 是头库，没有独立运行库需要合并。
-
-以下仅为后续链接方式建议；本轮只将 Abseil 改为静态。
-
-| 库 | 静态合并建议与约束 |
+| 公共值头 | 用途 |
 |---|---|
-| LevelDB | 优先候选，静态 PIC 合入 brpc；DCP 无直接 LevelDB 调用，需同步核验 brpc 及安装闭包 |
-| fmt、yaml-cpp | 可合入消费者；日志格式接口和 `YAML::Node` 的公共头仍需传递，不能删去 CMake 使用要求 |
-| utf8_validity | 小型纯 UTF-8 校验实现，可考虑合入 protobuf；当前 recipe 无独立开关，需定向修补后重验 |
-| zlib | 可静态合入多个消费者；实现可能重复，需对照最终体积判断收益 |
-| SQLite | 正式程序和生产运维 sqlite3 CLI 共用一份共享库，按二者的运行依赖闭包收集 |
-| protobuf、brpc、gflags、OpenSSL、spdlog | 暂保持共享；涉及描述符、线程、标志注册、加密初始化或日志注册等进程状态，需跨动态库消费者整体评估 |
+| contracts/PluginContract.h | 发布身份与操作定义 |
+| contracts/PluginRegistration.h | 发布上限、启用项和登记投影 |
+| contracts/ExecutionCall.h | 正式输入、首次下发绑定及已有任务引用 |
+| contracts/ExecutionOutcome.h | 结果、回执与失败事实 |
+| contracts/ExecutionState.h | 执行进度与真实退出状态 |
 
-Platform 在代码中统一维护 64 MiB 接收与发布广告上限；实际每插件广告取本上限与插件上限较小值。Model 输入和成功结果允许任意合法 JSON 值，宣告成功前核对结果为合法 JSON，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守代码中的固定期限。
+冻结版本表和 PreparedRootCall 属于 Platform 内部值；作者通过 PluginExecutionContext 提交逻辑目标、操作和输入，
+不能填部分发布模拟请求。ForPlugin 接收 string_view，在句柄内拥有插件 ID；输入与成功结果拥有字节正文，仅可移动。
+requestId 由 DCP 生成，RPC 边界检查必填和 128 字节上限后按原值关联，内部任务树不重复扫描格式。
+NodeSession 的身份、容量和心跳与 NodeControlClient 的地址和 RPC 参数分别维护，心跳策略由代码装配。
 
-/api/dcp/v4/status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
-内部 RPC 目录改用 ReportPluginsChunk，同份各块共用非零 report_sequence，完整提交的序号必须大于上次；旧协议节点须同步升级。
+Proto 共用 cmake/DcpProto.cmake，每个文件只生成一次；显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名在配置时失败。
+protoc 来自 protobuf::protoc，生成代码与运行库版本保持一致。公共客户端核对每个方法的固定服务、全名和请求/响应类型。
+协议类型停留在适配层，TaskPublication/ExecutionPublication 是本地与 RPC 共用的正式发布入口。
+combined 的共享协议入口由 Generation 单次注册，业务组件继续维护状态和完成权。
 
-## 公共合同与协议开发
+插件作者头位于 plugins/framework/api，入站绑定归 framework/delivery，统一执行与子调用归 framework/execution。
+可选输入支持分别链接 dcp_plugin_json_input、dcp_plugin_input_snapshot，核心执行目标不传播 JSON 或快照后台 IO 依赖。
+TaskInvocationClient 停止新调用后保留最终报告；所有执行尾部退出后再 Close/WaitDrained，不在自身完成回调中等待排空。
+编码失败按传输错误暴露，不改写已提交的业务结果。外部原核与 Model 算法包的维护边界见 [代码目录说明](../src/plugins/README.md)。
 
-contracts 的纯 C++ 目标包含跨 Platform/插件的业务值合同，公共 Proto 独立位于 contracts/protocol；
-共同通信在 transport，平台内部 Proto 归所属业务；FastAcoustic 的 BTL1 编码为具体插件的私有实现。
-公共 Proto 生成共用 cmake/DcpProto.cmake，每个文件只生成一次；旧声学 Proto 只属于隔离测试参考；
-公共和平台内部 RPC 使用同一接入版本。合同测试使用 `python3 scripts/run_tests.py debug --suite contracts`，
-基础文件/正文测试使用 `--suite infra`，公共通信使用 `--suite transport`；先用 `--list` 确认选择非空。
-
-NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；YAML 仅保留部署地址，心跳和通信策略由代码装配。
-公共身份采用 std::string，Model 组合归一化由 MakeModelPluginId 维护；ExecutionRequest/ExecutionSuccess
-直接保存编码和拥有型输入/结果字节，仅可移动。ForPlugin 接收 std::string_view 并在句柄内拥有插件 ID。
-名称按目录原值精确匹配，普通插件和操作名不共用字符语法；静态 Model 组合身份由格式 12 维护，历史格式 9 的验收规则独立冻结。
-requestId 由 DCP 生成并按原值关联；RPC 接收时检查必填和 128 字节上限，内部任务树不重复扫描文本格式。
-TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾部退出后再 Close/WaitDrained；
-禁止在自身完成回调中等待排空。编码失败通过传输错误暴露，不改写已提交的业务结果。
-
-## 数据与协议开发归属
-
-公共 C++ 值合同及独立公共 Proto 位于 contracts；正文与文件事务位于 infra/payload、infra/storage，公共通信位于 transport。
-Platform 内部协议及 RPC 支持归所属业务；任务协调、节点发布和 task_control.proto 归 platform/task，Job 单向依赖 Task。
-NodeSession与NodeControlClient独立窄目标，共用NodeTypes中的值端口；客户端不依赖会话实现，使用登记会话不会引入控制侧任务状态。
-JobService::InvokeRoot是完整根调用入口；HTTP不逐项调用准备、等待、取消和结果读取。
-TaskPublication/ExecutionPublication是本地与RPC共用的正式发布入口，不能把RPC对象作为本地业务入口。
-TaskControlRpc 在任务通信目标内直接处理绑定确认、执行状态报告和子取消，业务授权及状态变更归 TaskCoordinator。
-CombinedTaskRpc在独立窄协议目标中处理combined共享描述符，Generation只负责装配与整代顺序。
-插件作者头从 plugins/framework/api 引用，入站绑定归 framework/delivery，统一执行与子调用 机制归 framework/execution。
-PluginRuntime::Request 不持久保存执行预算；完整输入交付后在授权前局部构造，按授权结果收紧期限后交给机制。
-退出租约只保存 taskId 并保活账本，退出报告的节点身份只保存在 ExecutionTracker::Record。
-可选输入支持分别链接 dcp_plugin_json_input、dcp_plugin_input_snapshot；作者和核心执行目标不传播 JSON 或快照后台 IO 依赖。
-测试入口使用 infra、transport suite，旧 payload suite 已合并到 infra；
-生成入口必须显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名配置失败。
-
-### HTTP v4 / RPC 切换
-
-RPC 版本只在 `cmake/DcpRpcVersion.cmake` 定义；CMake 仅生成 `dcp/ProtocolVersion.h` 的版本常量，
-构建元数据读取相同定义。正式合同直接编辑普通 `.proto`，package 和对应 C++ 命名空间固定，
-例如 `dcp.execution` 与 `dcp::execution`；不使用 Proto 模板和 `dcp::rpc` 别名。
-插件 Begin/Commit 登记、节点登记、反向探测均在请求及响应中携带 `protocol_version`，严格相等才接入；
-缺失为 0，必须拒绝。接收方校验先于广告解析/登记/探测副作用，发起方也不能接纳缺失或错误版本响应。
-心跳、实例广告、任务消息不重复携带版本；后续通过准确会话和任务绑定校验。
-
-Platform 与 Plugin Process 使用同一 RPC；v16 引入两阶段登记及主动注销，须同步重新构建并整套升级。
-插件探针已移除，不提供旧协议转换层，不与旧进程混跑；HTTP v4、Model ABI、静态身份 Schema 12 和运行投影格式 14 不变。
-切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
-不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
-静态身份库采用格式 12，运维投影采用格式 14，项目 VERSION 为 1.6.1。
-所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
-公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
-plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。
-BeginPluginRegistration 申请有期限的 session_id，RegisterPlugin 接收 RegisterPluginRequest，
-通过 instance 字段携带 PluginInstanceAdvertisement，并以 session_id 完成提交；版本位于两阶段握手外围。
-PluginHeartbeat 与 ClosePluginRegistration 精确匹配 endpoint、instance_id、session_id。
-投递和生命周期查询返回显式输入/实例错误，未知或错误均不能推导执行退出；子取消共用调用关联 ID 校验。
-版本由接入握手双向校验，不注册历史带版本服务名；流在握手绑定任务，头携带长度，编码来自冻结合同。
-公共客户端分别核对每个方法的固定服务、全名和请求/响应类型，不能要求所有方法属于同一服务。
-combined 的 WorkflowService/ExecutionReportService 由 PlatformGeneration 单次注册并按来源借用正式角色组件，
-对应组件继续维护权限、状态和完成权。完整协议入口见 [公共协议说明](../src/contracts/protocol/README.md)。
-
-### 静态格式 12 与运维投影格式 14
-
-Platform、插件进程和运维脚本必须整套使用当前 RPC 和 HTTP v4，
-插件发现/运维投影不返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
-新登记 JSON 拒绝 source 字段。声学业务使用 BTL1 v1，Model 算法 ABI 保持。
-
-静态身份库只维护当前 Schema 12，使用 `resources/db/plugin_schema.sql` 和 `plugin_catalog.sql` 建库，
-生成命令见前文。现存当前格式库的生成操作保留已登记的自定义身份；其它格式会拒绝，不转换或覆盖原库。
-项目尚未上线，不提供历史静态库迁移；开发旧库需要使用当前 SQL 基线重新建库，并按需重新登记自定义身份。
-运维投影固定路径为 `data/platform_runtime_v14.db`；复用该路径时，只自动重建格式和受管标记一致的 v7/v8/v9/v10/v11/v12/v13/v14 投影。
-运维投影格式 14 删除重复操作 JSON，以 operation_runtime 保存完整操作行；容量列明确区分 published/effective。
-静态身份库 Schema 12 与运维投影格式 14 属于两个独立版本域。
-未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
-
-公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为完整发布身份与操作，
-`contracts/PluginRegistration.h` 为发布上限、有效启用项和登记投影，`contracts/ExecutionCall.h` 为正式输入、
-首次下发 Assignment 与已有任务 Reference，`contracts/ExecutionOutcome.h` 为结果/回执/失败事实，`contracts/ExecutionState.h` 为进度与退出状态。
-冻结版本表和 PreparedRootCall 为 Platform 内部值；插件作者使用 PluginExecutionContext，不能填部分发布模拟子请求。
-
-
-插件作者只继承 framework/api/Plugin，并实现唯一纯虚 Execute(request, context)。统一上下文支持本地计算与子调用。
-构造只建立发布合同、展示名、发布上限及安全 RAII 成员；InitializeResources 接收冻结的 PluginExecutionConfig，
-资源由当前实体直接拥有。DrainResourcesUntil 使用宿主传来的首次绝对截止。
-进程 Main 提供每代返回新完整 Plugin 的创建规则；初始化后不再交付独立执行器、资源包或排空闭包。
-实际启用项逐条携带完整操作及 IO 限额，maxActiveExecutions 是本实例本地门禁的冻结容量，
-maxLiveSessions 包含执行中、等待子调用及未开始的会话。发布上限只允许向下配置，队列为零时字节字段不参与准入。
-
-
-调用与任务上下文（RPC）：作者调用只提交逻辑目标、操作和输入；CallOptions 只控制窗口和失败策略。
-任务在首次 PublishTask／ExecuteTask 描述中接收精确选择、完整绑定和关联 ID，
-跨进程剩余期限由本地绝对 deadline 计算。ClaimExecution 只发送任务、插件实例、节点实例引用，
-节点从已有记录读取合同与期限。ConfirmTaskBinding 仍向控制端确认首次绑定有效性；授权响应丢失查询原任务状态，
-不重新授权或发布。输入编码由自身发布的操作定义确定；跨插件调用的远端编码仍由 SelectedOperation 返回。
-
-输入长度只由建流 RPC 附件中的 PayloadHeader 声明，来源从拥有型正文生成；适配入口解析一次并缓存。
-正文流随后仅发送数据块及结束帧，短正文、超长、缺头、重复头和乱序拒绝。
-子任务结果采用实际预留实例已登记操作的固定上限，首次 SelectedOperation 返回该 max_result_size，绑定后不变。
-父最终结果上限不向子任务传递；平台存储与子调用集合总字节容量仍独立按真实结果计费。
-TaskAssignment/ChildTaskHeader 已删除的长度和结果预算字段号保留，程序必须整套更新。
-
-直接交付与调度：插件通过 ExecuteTask 接收正向交付，ClaimExecution 保留一次执行权领取；
-Platform/插件必须整套更新，不与旧二进制混跑。
-根队列按数量和真实输入字节限制，暂满保持 Pending 并尝试其他可执行目标；容量释放/目录变化唤醒，派发前取消/过期释放正文。
-Job/任务记录容量与计算活动分开：控制目录只预留存活会话，插件每个运行时代次以冻结的
-`max_running` 维护唯一 RuntimeActivity；初始执行和子调用恢复共用该额度。
-Platform 不再授予计算槽位，也不维护节点总活动上限或按插件活动账本。广告 max_running 只描述实例容量。
-根任务可在队列等待；子调用会话/记录硬上限不足明确拒绝。父任务等待子调用时让出本地额度，
-恢复业务或消费子结果前重新取得；取消后的展开仅使用独立有界清理通道。
-算法、完成回调与捕获实际结束后才归还额度。取消、超时回包、失租及未知查询都不证明执行资源已退出。
-Job 输入预取独立固定为 8，不新增用户配置。公共及内部 RPC 删除三个活动许可 RPC 和专属消息；
-停止新调用后保留 Claim 的原任务查询、取消及退出报告。Platform 与全部插件须停机整套升级或回退，旧任务不重放。
-
-### 2026-10-18 全域设计整改的源码迁移
-
-本次迁移直接调整公共 C++ 与仓库内部 API，所有本仓正式消费者已同步迁移；不保留旧声明或转发兼容层。
-HTTP v4、RPC 线上字段、BTL1 v1 和实际 Model ABI 继续使用当前合同，升级仍按整套组件执行。
-
-- 元数据 RPC 共用拥有型 RpcCall；发布 Channel 由一次调用拥有。期限统一按本跳发起时刻加远端剩余窗口仅收紧。
-- PluginRuntimeOptions 保存唯一 PluginInstanceConfiguration，广告从实体属性与有效配置派生；PluginExecutionContext 作者只接收根/当前 TaskIdentity。
-- Job 执行期限和有界终态元数据保留使用单调时钟；完整结果仅在内存中交接，发送后释放，不持久恢复。
-  NodeLease 不透明且不可复制，释放消费令牌。
-- Model 宿主仅加载 adapter=model 的静态身份；包读取期路径和派生名称不进入长期对象。
-- resources/fastaf是外部模型copy，沿用既有导入实现和FastAcousticLocal入口；本轮不重构其数学API、对象布局或内部算法。
-  DCP侧维护宿主装配、输入/输出边界、取消与资源排空及HTTP适配。内部候选问题转外部上游待办，不用适配层改写科学规则。
-
-逐项问题、当前代码证据、取舍与验收见 [全域设计整改计划](DCP_1018_全域数据结构与API设计审查及整改计划.md)。
-
-静态身份库当前为 Schema 12：仅 plugin 维护身份、加载 adapter 和外部包名，版本不进入静态库。
-展示名可缺失或为空，仅受 512 字节限制；Model 的规范化包版本和 Builtin 的程序版本直接用于运行发布。
-程序启动仅只读查询，拒绝其它 Schema；开发环境使用当前 SQL 基线重新建库，不提供历史迁移。
-运行运维投影 v14 属于另一独立版本域。
-
-
-### 本机运行投影与启动确认（格式 14）
-
-集群当前采用一个具有控制能力的 control 或 combined 节点，其余为 execution；combined 保留正式集群能力。
-每个节点固定使用安装根下 data/platform_runtime_v14.db，不使用独立 plugin_runtime.db。
-控制端库的 cluster 范围保存节点报告汇总，执行端库的 local 范围保存本机实时目录；combined 同时保存两者。
-这些记录仅供运维展示及启动确认，调度始终读取内存目录，不共享或远程访问 SQLite 文件。
-
---describe_config 输出解析后的绝对 projection_path。watchdog 在工作线程用只读事务读取该路径，每 100ms 采样；
-同一次启动的并发插件共享快照，100ms SQLite busy_timeout 不阻塞事件循环。Platform 的 PID/start_ticks、
-ready=1 和 5 秒内的新鲜提交共同确认平台就绪；插件再匹配 local 的 process_id/process_start_ticks、节点归属、
-端点及名称，并在成功交付前复核双方进程未退出。缺失或无法读取时重试到原期限，失败后回收本次进程。
-服务自行生成业务 UUID；没有初始身份注入或 DCP_INSTANCE_ID 启动协议。
-start_ticks 为 Linux /proc/pid/stat 第 22 字段的原始时钟 tick，不转换为毫秒或墙钟时间。
-插件与其 watchdog 必须处于同一本机 PID 命名空间；远端 PID 只在其所属节点内有意义。
-登记 RPC 新增 process_id/process_start_ticks 字段，旧发送方 0/0 表示未知，部分值或溢出值拒绝。
-运行投影格式 14 为插件增加可空的同名列、为元数据增加 owner_start_ticks；未知身份不会满足启动确认。
-升级须配套更新正式程序和部署工具，旧格式 10 至 13 只读标为 historical，不能用于启动确认。
-服务进程不接收 READY 管道；watchdog→systemd 的 READY=1 保留。
-
-dcpctl status 在监督器在线和离线时均展示运行投影；--runtime-db 可以显式指定只读路径。
-在线统一经 status_query 读取监督快照、已校验的原生运行描述、一次投影和源配置摘要，正常路径零描述子进程。
-运行配置来自 `run/instances/<实例键>/<代次>/config.yaml` 快照；源正文变化、缺失、不可读分别显示，恢复原文后恢复未变。
-`--verbose` 提供源配置位置、摘要、管理代次及描述来源，不返回配置原文。角色、端点和期限修改须明确重启生效。
-`run/supervision.json` 保存同 boot 意图、预算及未完成操作；process.json 由原生维护实际身份、描述、阶段和退出码，.pid 不是接管的唯一证据。
-初始化前原生取得实例锁并等待幂等授权，授权期限 120 秒；管理端口使用版本及代次隔离，SO_PEERCRED 只准运行用户/root。
-已接管健康实例不因投影不可用而终止。无法核验时阻止重复启动；旧 boot 仅作历史。首次升级须完整停旧启新。
-停止/重启先记意图和旧代次，维护备份/提交保存在 `data/supervision/`；恢复不重复停止新代，回滚失败保留证据且不启动混合部署。
-离线核验本地运行记录并显示监督器离线；只有停止且无有效描述时才配置描述回退，最多四路，成功/失败均随输入指纹失效。
-格式 10/11/12/13 标为 historical，格式 14 的过期提交标为 stale；进程存活、启动已确认和登记快照分别展示。
-启动后没有新增周期健康探测或数据库驱动的重启策略。升级时配套更新程序与工具；静态 plugin.db 仍为 Schema 12。
+合同变更先核对正式消费者，按验证指南选择 contracts、infra、transport 及受影响的 Platform/插件集成测试。
+旧 payload suite 已归入 infra；先用 --list 确认选择非空。未来建议及未验收环境集中记录在 [当前待办](work-items.md)。

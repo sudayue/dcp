@@ -10,7 +10,7 @@ Client -> Platform(combined) -> Plugin Process
 combined 在同一进程装配正式控制与执行组件，本地直接派发；算法仍在独立进程。
 1.6.1 使用 HTTP v4/RPC；所有公开插件操作由一次同步 POST 返回原始结果正文。
 Bellhop 已准备断面接收原物理 JSON，同次响应返回 BTL1 兼容 TL 或 BAC1 完整有效结果。
-本轮DCP侧实施和实际验证范围见[实施记录](docs/prepared-field-implementation.md)。
+声学输入与结果见[协议说明](docs/prepared-field-protocol.md)，实际验证范围见[验证指南](docs/verification.md)。
 
 ## 进程
 
@@ -110,16 +110,18 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 
 ```bash
 sudo ./install.sh --prefix /opt
-/opt/dcp/bin/dcpctl status
 /opt/dcp/bin/dcpctl role show
+sudo /opt/dcp/bin/dcpctl start
+sudo /opt/dcp/bin/dcpctl autostart enable
+/opt/dcp/bin/dcpctl status
 /opt/dcp/bin/dcpctl plugin list
 ```
 
-唯一发布包包含 platform、acoustic 和 model。首次安装默认 combined，立即启动并设置开机自启，
-运行声学实例 `acoustic`；Model 宿主已安装，实际模型通过 import 导入并配置、启用实例。
+唯一发布包包含 platform、acoustic 和 model。首次安装默认 combined，安装完成后显式配置、启动并开启自启；
+声学默认实例名为 `acoustic`，Model 的实际模型通过 import 导入并配置、启用实例。
 `--prefix` 为安装父目录。manual 安装使用 `--service-manager manual`，
 不配置系统服务。角色、组件装卸、实例启用与升级规则见
-[部署合同](scripts/deploy/README.md)，实施和验收事实见 [实施记录](docs/full-bundle-watchdog-implementation.md)。
+[部署合同](scripts/deploy/README.md)，验收摘要及未覆盖范围见 [验证指南](docs/verification.md)。
 
 ## 目录
 
@@ -127,7 +129,7 @@ sudo ./install.sh --prefix /opt
 config/       共享配置模板
 cmake/        CMake 模块
 conan/        Conan profile 与自建 recipe
-docs/         架构、参考、发布说明与整改归档
+docs/         架构、参考、协议、验证标准与当前待办
 resources/    plugin.db 当前 Schema 与基线 SQL
 scripts/      构建、测试、CI 与部署脚本
 src/          contracts、infra、platform、plugins、transport
@@ -138,9 +140,10 @@ test/         unit/integration/system 与脚本测试
 
 - [系统架构](docs/architecture.md)
 - [开发、配置与接口参考](docs/reference.md)
-- [DCP 2.2.0 发布说明](docs/release-notes-2.2.0.md)
-- [代码实现整改记录](docs/code-remediation-plan.md)
-- [整改归档摘要](docs/remediation/README.md)
+- [声学输入与结果协议](docs/prepared-field-protocol.md)
+- [验证指南](docs/verification.md)
+- [代码可理解性标准](docs/readability.md)
+- [当前待办](docs/work-items.md)
 - [部署合同](scripts/deploy/README.md)
 - [Platform](src/platform/README.md)
 - [Plugin](src/plugins/README.md)

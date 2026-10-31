@@ -88,7 +88,7 @@ HFM/Ray/Arrivals/EigenRay 已经由 FastAcousticRun 与 HTTP BAC1 交付有效�
 
 ## 状态码与直接停止的实际验证（2026-10-16）
 
-证据目录为 build/verification/fastaf-error-results/；实际命令与范围见 docs/verification.md 文首。
+证据目录为 build/verification/fastaf-error-results/；历史验收摘要与适用范围见 docs/verification.md。
 
 - Debug、Release 声学各 7/7，包含三种真实 HTTP 拓扑；最后分开赋值/判断后核心另验 1/1。
 - ASan/UBSan 原核、线程池与执行器 3/3，包含泄漏检查及既有 BrpcLeak.supp。
@@ -101,7 +101,7 @@ HFM/Ray/Arrivals/EigenRay 已经由 FastAcousticRun 与 HTTP BAC1 交付有效�
 
 以下是状态码接口调整前的迁移阶段记录；后续停止返回行为以上述最新验收为准。
 
-证据目录为 build/verification/fastaf-consolidation/，完整命令和失败记录见 docs/verification.md 文首。
+证据目录为 build/verification/fastaf-consolidation/，历史验收摘要与适用范围见 docs/verification.md，原始过程可从 Git 历史追溯。
 
 - 正式 Debug/Release 构建通过，实际编译数据库均为本目录 19 个 cpp，默认构建无 Global 依赖。
 - Debug 声学/脚本首轮 23/24；组件包端口/隔离凭据问题排除后最终 1/1 通过，合计原选择 24 项通过。

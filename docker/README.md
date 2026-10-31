@@ -90,7 +90,7 @@ docker compose -f docker/docker-compose.platform.yml up -d
 ```
 
 上述测试使用本机进程，镜像的发布前验收须针对实际镜像另外执行；当前验证范围见
-[实施记录](../docs/prepared-field-implementation.md)。
+[验证指南](../docs/verification.md)。
 
 ## Model 包镜像
 
