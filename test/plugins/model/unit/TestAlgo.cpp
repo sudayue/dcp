@@ -167,6 +167,12 @@ extern "C" int SolveThrowingStringRef(const std::string& /*input*/, std::string&
     throw std::runtime_error("测试算法异常");
 }
 
+/// 用原始输入构造异常文本，验证宿主有界截取诊断且保留原始字节。
+extern "C" int SolveThrowingInputStringRef(const std::string& input, std::string& /*output*/)
+{
+    throw std::runtime_error(input);
+}
+
 /// cstr：成功返回空结果，验证适配层不会伪装为有效 JSON。
 extern "C" int SolveNullCstr(const char* /*input*/, char** output)
 {

@@ -121,6 +121,11 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
             if (outputOwner) {
                 const auto length = ::strnlen(outputOwner.get(), maxResultSize + 1);
                 if (length > maxResultSize) {
+                    WARNLOG(
+                        "模型结果超过大小限制：return_code=%d success_code=%d result_bytes_at_least=%zu "
+                        "limit_bytes=%zu",
+                        returnCode, m_successCode, length, maxResultSize
+                    );
                     return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型结果超过大小限制");
                 }
                 output.assign(outputOwner.get(), length);
@@ -129,16 +134,24 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
             returnCode = reinterpret_cast<int (*)(const std::string&, std::string&)>(m_function)(input, output);
         }
         if (output.size() > maxResultSize) {
+            WARNLOG(
+                "模型结果超过大小限制：return_code=%d success_code=%d result_bytes=%zu limit_bytes=%zu", returnCode,
+                m_successCode, output.size(), maxResultSize
+            );
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型结果超过大小限制");
         }
     } catch (const std::exception& error) {
+        // 在复制前限制扫描长度，避免为超长外部异常文本再分配整份诊断。
+        const auto* diagnostics = error.what();
         return ExecutorOutcome::Failed(
-            ExecutionCode::kExecutionFailed, "模型执行异常", std::string(error.what()).substr(0, 4096)
+            ExecutionCode::kExecutionFailed, "模型执行异常", std::string(diagnostics, ::strnlen(diagnostics, 4096))
         );
     } catch (...) {
         return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型执行发生未知异常");
     }
-    INFOLOG("模型导出函数返回：return_code=%d success_code=%d result_bytes=%zu", returnCode, m_successCode, output.size());
+    INFOLOG(
+        "模型导出函数返回：return_code=%d success_code=%d result_bytes=%zu", returnCode, m_successCode, output.size()
+    );
     if (returnCode != m_successCode) {
         return ExecutorOutcome::Failed(
             ExecutionCode::kExecutionFailed, "算法返回错误码 " + std::to_string(returnCode), std::move(output),

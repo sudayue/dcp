@@ -27,7 +27,7 @@ target_compile_definitions(dcp_model_package_test PRIVATE
 dcp_add_gtest(dcp_model_plugin_test
     MODULE model LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/model/unit/ModelPluginTest.cpp
-    LIBS dcp_model_adapter dcp_plugin_runtime
+    LIBS dcp_model_adapter dcp_plugin_runtime dcp::log
 )
 add_dependencies(dcp_model_plugin_test dcp_test_algo)
 target_compile_definitions(dcp_model_plugin_test PRIVATE

@@ -12,11 +12,14 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <variant>
 
 #include <gtest/gtest.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 
 #include "../../framework/PluginTestFixture.h"
 #include "plugins/framework/api/PluginExecutionConfig.h"
@@ -26,6 +29,7 @@
 #include "support/AsyncExecution.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginRequest.h"
+#include "support/ScopeExit.h"
 
 static_assert(__cplusplus >= 202002L, "Model 宿主兼容测试必须使用 C++20 或更新标准");
 
@@ -397,6 +401,73 @@ TEST_F(ModelPluginTest, ExecuteContainsAlgorithmException)
     const auto result = Execute(*executor, "{}");
     EXPECT_FALSE(result.IsSucceeded());
     EXPECT_EQ(result.message, "模型执行异常");
+}
+
+TEST_F(ModelPluginTest, ExceptionDiagnosticsPreserveBytesAtAndBeyondLimit)
+{
+    WriteModelInfo("SolveThrowingInputStringRef");
+    std::string error;
+    auto executor = LoadPlugin(m_modelDir, error);
+    ASSERT_NE(executor, nullptr) << error;
+    for (const auto size : std::array<std::size_t, 5>{2, 4095, 4096, 4097, 1024 * 1024}) {
+        SCOPED_TRACE(size);
+        auto input = "\"" + std::string(size - 2, 'x') + "\"";
+        const auto expected = input.substr(0, 4096);
+        const auto result = Execute(*executor, std::move(input));
+        EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);
+        EXPECT_EQ(result.message, "模型执行异常");
+        const auto* failure = std::get_if<ExecutionFailure>(&result.value);
+        if (!failure) {
+            FAIL() << "外部异常没有转换为失败结果";
+        }
+        EXPECT_EQ(failure->diagnostics, expected);
+    }
+}
+
+TEST_F(ModelPluginTest, OversizedOutputLogsActualReturnCodeWithoutChangingFailure)
+{
+    std::ostringstream output;
+    const auto previous = spdlog::default_logger();
+    const auto restore = test::ScopeExit([previous] { spdlog::set_default_logger(previous); });
+    auto logger = std::make_shared<spdlog::logger>(
+        "model-oversize-test", std::make_shared<spdlog::sinks::ostream_sink_mt>(output)
+    );
+    logger->set_pattern("%v");
+    logger->set_level(spdlog::level::info);
+    spdlog::set_default_logger(logger);
+    for (const bool cstr : {false, true}) {
+        SCOPED_TRACE(cstr);
+        output.str({});
+        output.clear();
+        const auto function = cstr ? "SolveNonzeroSuccessCstr" : "SolveNonzeroSuccessStringRef";
+        const auto signature = cstr ? "cstr" : "string_ref";
+        WriteModelInfo(function, signature);
+        std::string error;
+        auto package = ModelPackage::Read(m_modelDir, error);
+        if (!package) {
+            FAIL() << error;
+        }
+        package->successCode = 200;
+        package->maxResultSize = 1;
+        auto executor = CreateInitializedPlugin(*package, error);
+        ASSERT_NE(executor, nullptr) << error;
+        const auto result = Execute(*executor, "{}");
+        EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);
+        EXPECT_EQ(result.message, "模型结果超过大小限制");
+        const auto* failure = std::get_if<ExecutionFailure>(&result.value);
+        if (!failure) {
+            FAIL() << "超限输出没有转换为失败结果";
+        }
+        EXPECT_FALSE(failure->externalCode);
+        EXPECT_TRUE(failure->diagnostics.empty());
+        logger->flush();
+        const auto logs = output.str();
+        EXPECT_NE(logs.find("return_code=200"), std::string::npos);
+        EXPECT_NE(logs.find("success_code=200"), std::string::npos);
+        EXPECT_NE(logs.find("limit_bytes=1"), std::string::npos);
+        const auto length = cstr ? "result_bytes_at_least=2" : "result_bytes=11";
+        EXPECT_NE(logs.find(length), std::string::npos);
+    }
 }
 
 TEST_F(ModelPluginTest, RuntimeRejectsUnsupportedOperationBeforeActualModelPlugin)
