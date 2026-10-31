@@ -19,6 +19,7 @@
 
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
@@ -601,6 +602,48 @@ TEST(ExecutionRuntimeTest, StopWaitsForCompletionTail)
     EXPECT_EQ(std::future_status::timeout, stopped.wait_for(std::chrono::milliseconds(20)));
     release.set_value();
     EXPECT_TRUE(stopped.get());
+}
+
+TEST(ExecutionRuntimeDeathTest, ExitReporterCaptureMayQueryTrackerWhenReplacedOrWithdrawn)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    ASSERT_EXIT(
+        {
+            // 锁内销毁捕获会阻塞同一账本查询；进程期限保证负例不会挂住测试套件。
+            ::alarm(3);
+            struct Tail
+            {
+                std::weak_ptr<ExecutionTracker> tracker;
+                bool* destroyed = nullptr;
+                ~Tail()
+                {
+                    if (const auto owner = tracker.lock()) {
+                        *destroyed = owner->Snapshot().pendingReports == 0;
+                    }
+                }
+            };
+            auto tracker = std::make_shared<ExecutionTracker>();
+            for (const bool withdraw : {false, true}) {
+                bool destroyed = false;
+                auto tail = std::make_shared<Tail>();
+                tail->tracker = tracker;
+                tail->destroyed = &destroyed;
+                tracker->SetExitReporter([tail](auto, const auto&) { return true; });
+                tail.reset();
+                if (withdraw) {
+                    tracker->SetExitReporter({});
+                } else {
+                    tracker->SetExitReporter([](auto, const auto&) { return true; });
+                }
+                if (!destroyed) {
+                    std::_Exit(1);
+                }
+            }
+            tracker.reset();
+            std::_Exit(0);
+        },
+        ::testing::ExitedWithCode(0), ""
+    );
 }
 
 TEST(ExecutionRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainCompletes)

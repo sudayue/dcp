@@ -155,12 +155,13 @@ void ExecutionTracker::SetExitReporter(std::function<bool(ExecutionState, const 
         std::any_of(m_records.begin(), m_records.end(), [](const auto& entry) { return !entry.second.CanReclaim(); })) {
         throw std::logic_error("退出报告端口只能在准入前装配或确认排空后撤销");
     }
-    m_reporter = std::move(reporter);
+    // 旧捕获随参数在解锁后析构，允许资源释放时重新查询账本。
+    m_reporter.swap(reporter);
     if (m_reporter && !m_reporterThread.joinable()) {
         try {
             m_reporterThread = std::thread([this] { RetryReports(); });
         } catch (...) {
-            m_reporter = {};
+            m_reporter.swap(reporter);
             throw;
         }
     }
