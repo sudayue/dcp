@@ -34,7 +34,8 @@ GatewayHttpResponse MakeHttpErrorResponse(int status, HttpErrorCode code, std::s
     const nlohmann::json body{{"code", static_cast<int>(code)}, {"message", message}};
     GatewayHttpResponse response;
     response.status = status;
-    response.body = body.dump(4);
+    // 错误说明可能已按字节截断；文本编码失败不能覆盖既定状态和错误码。
+    response.body = body.dump(4, ' ', false, nlohmann::json::error_handler_t::replace);
     return response;
 }
 }  // namespace dcp

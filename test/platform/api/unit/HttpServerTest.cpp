@@ -37,7 +37,9 @@
 #include "api/HttpServer.h"
 #include "api/HttpTypes.h"
 #include "infra/storage/FileStore.h"
+#include "job/JobTable.h"
 #include "support/HttpClient.h"
+#include "support/JobTestSupport.h"
 #include "support/PortUtils.h"
 #include "support/TestHelpers.h"
 
@@ -1130,6 +1132,51 @@ TEST(HttpErrorTest, FailureBodyHasOnlyIntegerCodeAndValidJsonMessage)
     EXPECT_TRUE(error.at("message").is_string());
     EXPECT_EQ(error.at("message"), std::string(1023, 'a') + "错误详情");
     EXPECT_TRUE(response.headers.empty());
+}
+
+TEST(HttpErrorTest, MalformedMessageKeepsStatusAndPublicCode)
+{
+    const std::array<std::pair<std::string, std::string>, 5> messages{
+        {{std::string("\xFF", 1), "�"},
+         {std::string("\xC2", 1), "�"},
+         {std::string("\xE4\xB8", 2), "�"},
+         {std::string("\xF0\x9F\x92", 3), "�"},
+         {std::string("错误") + std::string("\0\n\t", 3), std::string("错误") + std::string("\0\n\t", 3)}}
+    };
+    for (const auto& [message, expected] : messages) {
+        const auto response = dcp::MakeHttpErrorResponse(503, dcp::HttpErrorCode::kUnavailable, message);
+        EXPECT_EQ(response.status, 503);
+        EXPECT_EQ(nlohmann::json::parse(response.body), (nlohmann::json{{"code", 201}, {"message", expected}}));
+        EXPECT_TRUE(response.headers.empty());
+    }
+}
+
+TEST(HttpErrorTest, JobMessageTruncatedWithinUtf8StillProducesOriginalError)
+{
+    dcp::JobTableOptions options;
+    options.maxErrorMessageSize = 3;
+    dcp::JobTable table(options);
+    const dcp::JobTimePoint now{};
+    auto prepared = dcp::test::MakeJobInvocation();
+    prepared.deadline = now + 1s;
+    ASSERT_TRUE(table.CreatePendingJob("truncated-message", prepared, now));
+    const dcp::JobFailure failure{
+        dcp::execution_contract::ExecutionFailure::Create(dcp::execution_contract::ExecutionCode::kUnavailable),
+        "ab错误"
+    };
+    ASSERT_TRUE(table.CompleteJob("truncated-message", failure, now));
+    const auto record = table.FindJob("truncated-message");
+    if (!record) {
+        FAIL() << "截断错误消息的 Job 记录缺失";
+    }
+    const auto* completed = record->Failure();
+    if (!completed) {
+        FAIL() << "Job 没有保留已提交的失败";
+    }
+    ASSERT_EQ(completed->message.size(), 3U);
+    const auto response = dcp::MakeHttpErrorResponse(503, dcp::HttpErrorCode::kUnavailable, completed->message);
+    EXPECT_EQ(response.status, 503);
+    EXPECT_EQ(nlohmann::json::parse(response.body), (nlohmann::json{{"code", 201}, {"message", "ab�"}}));
 }
 
 TEST_F(HttpServerTest, HandlerFailureReleasesBodyBudgetAndAdmission)
