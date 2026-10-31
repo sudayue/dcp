@@ -26,6 +26,7 @@ struct PluginPublishedLimits
     std::size_t maxResultBytes = 0;
     /** @brief 活动数、输入及结果上限为正；允许排队时字节预算为正。 */
     std::optional<std::string> Validate() const;
+    friend bool operator==(const PluginPublishedLimits&, const PluginPublishedLimits&) noexcept = default;
 };
 /** @brief 本实例已启用的完整操作合同及实际单次字节上限。 */
 struct EnabledOperation
@@ -33,6 +34,7 @@ struct EnabledOperation
     PluginOperation operation;
     std::size_t maxInputBytes = 0;
     std::size_t maxResultBytes = 0;
+    friend bool operator==(const EnabledOperation&, const EnabledOperation&) noexcept = default;
 };
 enum class PluginCapabilityFailure
 {
@@ -59,6 +61,7 @@ struct PluginAdvertisement
     bool Supports(const PluginSelection& selection, std::size_t inputSize) const noexcept;
     /** @brief 已核对发布后，只判断实际启用项与输入预算。 */
     bool AllowsOperation(std::string_view name, std::size_t inputSize) const noexcept;
+    friend bool operator==(const PluginAdvertisement&, const PluginAdvertisement&) noexcept = default;
 };
 struct PluginInstanceAdvertisement
 {
@@ -69,12 +72,7 @@ struct PluginInstanceAdvertisement
     /// 本机 PID 命名空间内的运维身份；两项均为 0 表示旧发送方未报告，不作为就绪凭据。
     std::uint32_t processId = 0;
     std::uint64_t processStartTicks = 0;
+    friend bool operator==(const PluginInstanceAdvertisement&, const PluginInstanceAdvertisement&) noexcept = default;
 };
-bool operator==(const PluginPublishedLimits& left, const PluginPublishedLimits& right) noexcept;
-bool operator==(const EnabledOperation& left, const EnabledOperation& right) noexcept;
-bool operator==(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept;
-bool operator!=(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept;
-bool operator==(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept;
-bool operator!=(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept;
 }  // namespace dcp
 #endif  // DCP_CONTRACTS_PLUGIN_REGISTRATION_H

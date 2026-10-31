@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdint>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -35,11 +36,11 @@ using RootSeed = std::array<std::uint32_t, kRootSeedWords>;
 RootSeed ReadRootSeed()
 {
     RootSeed seed{};
-    auto* bytes = reinterpret_cast<char*>(seed.data());
-    const auto length = seed.size() * sizeof(seed.front());
+    const auto bytes = std::as_writable_bytes(std::span{seed});
+    const auto length = bytes.size();
     std::size_t received = 0;
     while (received < length) {
-        const auto count = ::syscall(SYS_getrandom, bytes + received, length - received, 0);
+        const auto count = ::syscall(SYS_getrandom, bytes.data() + received, length - received, 0);
         if (count < 0 && errno == EINTR) {
             continue;
         }
@@ -62,7 +63,7 @@ RootSeed ReadRootSeed()
     }
     received = 0;
     while (received < length) {
-        const auto count = ::read(source.Get(), bytes + received, length - received);
+        const auto count = ::read(source.Get(), bytes.data() + received, length - received);
         if (count < 0 && errno == EINTR) {
             continue;
         }

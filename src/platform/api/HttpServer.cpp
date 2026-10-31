@@ -487,10 +487,7 @@ struct HttpServer::Impl
         if (stopping) {
             return false;
         }
-        receivers.erase(
-            std::remove_if(receivers.begin(), receivers.end(), [](const auto& value) { return value.expired(); }),
-            receivers.end()
-        );
+        std::erase_if(receivers, [](const auto& value) { return value.expired(); });
         receivers.push_back(state);
         return true;
     }

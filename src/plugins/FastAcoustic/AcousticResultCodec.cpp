@@ -1,5 +1,6 @@
 #include "AcousticResultCodec.h"
 
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <set>
@@ -66,8 +67,7 @@ public:
     {
         using Bits = std::conditional_t<
             sizeof(T) == 8, std::uint64_t, std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint8_t>>;
-        Bits bits = 0;
-        std::memcpy(&bits, &value, sizeof(T));
+        const auto bits = std::bit_cast<Bits>(value);
         char bytes[sizeof(T)];
         for (std::size_t i = 0; i < sizeof(T); ++i)
             bytes[i] = static_cast<char>((bits >> (8 * i)) & 0xff);
@@ -102,8 +102,7 @@ void WriteBlock(Writer& writer, const FastAcousticResultBlock& block, std::strin
                     throw std::invalid_argument("BAC1 列维度与长度不一致");
                 writer.Scalar(count);
                 // 连续原生标量在小端机器可整段复制，避免逐值编码的额外开销。
-                const std::uint16_t endian = 1;
-                if (*reinterpret_cast<const unsigned char*>(&endian) == 1) {
+                if constexpr (std::endian::native == std::endian::little) {
                     using T = typename std::decay_t<decltype(values)>::value_type;
                     if (values.size() > std::numeric_limits<std::size_t>::max() / sizeof(T))
                         throw std::length_error("BAC1 列字节数溢出");
@@ -170,9 +169,7 @@ public:
         Bits bits = 0;
         for (std::size_t i = 0; i < sizeof(T); ++i)
             bits |= static_cast<Bits>(static_cast<unsigned char>(bytes[i])) << (8 * i);
-        T value;
-        std::memcpy(&value, &bits, sizeof(T));
-        return value;
+        return std::bit_cast<T>(bits);
     }
     std::size_t Remaining() const { return m_bytes.size(); }
 
@@ -186,8 +183,7 @@ std::vector<T> ReadValues(Reader& reader, std::uint64_t count)
     if (count > reader.Remaining() / sizeof(T))
         throw std::invalid_argument("BAC1 列数据截断");
     std::vector<T> values(Size(count));
-    const std::uint16_t endian = 1;
-    if (*reinterpret_cast<const unsigned char*>(&endian) == 1) {
+    if constexpr (std::endian::native == std::endian::little) {
         const auto bytes = reader.Take(values.size() * sizeof(T));
         if (!bytes.empty())
             std::memcpy(values.data(), bytes.data(), bytes.size());
@@ -260,7 +256,7 @@ std::string Encode(const FastAcousticResult& result, std::size_t maxBytes)
 {
     const auto prepared = Prepare(result);
     if (prepared.size > maxBytes)
-        throw std::length_error("BAC1 完整结果超过发布额度");
+        throw std::length_error("BAC1 完整结果超过结果额度");
     std::string bytes(prepared.size, '\0');
     Writer writer(&bytes);
     writer.Bytes("BAC1");

@@ -202,7 +202,9 @@ TEST_F(FastAcousticPluginTest, SelectsLegacyAndFullFormatsAndEnforcesExactPublic
     context.maxResultSize = bytes.size();
     EXPECT_TRUE(m_plugin->Execute(MakeRequest(input.dump()), context).IsSucceeded());
     --context.maxResultSize;
-    EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
+    const auto tooLarge = m_plugin->Execute(MakeRequest(input.dump()), context);
+    EXPECT_EQ(tooLarge.Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(tooLarge.message, "BAC1 完整结果超过结果额度");
     input["RunType"] = "Ray";
     input.erase("ResultFormat");
     auto rays = m_plugin->Execute(MakeRequest(input.dump()), {});

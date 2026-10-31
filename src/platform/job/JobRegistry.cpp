@@ -46,7 +46,7 @@ std::optional<storage::FileFailure> JobRegistry::CreatePendingJob(
     if (prepared.deadline <= m_clockNow()) {
         return storage::FileFailure{storage::FileCode::kInvalidArgument, "Job 接纳前执行期限已到"};
     }
-    if (m_table.FindJob(jobId)) {
+    if (m_table.MatchesJob(jobId, {})) {
         return storage::FileFailure{storage::FileCode::kDuplicate, "Job 标识重复"};
     }
     auto inserted = m_results.emplace(jobId, ResultPhase::kAwaiting);
@@ -79,9 +79,7 @@ bool JobRegistry::MarkRunning(const std::string& jobId, std::string_view expecte
 bool JobRegistry::CancelJob(const std::string& jobId, ExecutionCode reason, std::string_view expectedToken)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto record = m_table.FindJob(jobId);
-    if (!record || (!expectedToken.empty() && record->resultToken != expectedToken) ||
-        !m_table.CancelJob(jobId, m_clockNow(), reason)) {
+    if (!m_table.MatchesJob(jobId, expectedToken) || !m_table.CancelJob(jobId, m_clockNow(), reason)) {
         return false;
     }
     m_results.erase(jobId);
@@ -118,7 +116,7 @@ std::variant<payload::PayloadReceiver, storage::FileFailure> JobRegistry::Receiv
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto current = m_table.FindJob(jobId);
     if (!current || current->resultToken != token || current->State() != JobState::kRunning ||
-        m_clockNow() >= current->deadline || m_results.count(jobId) == 0) {
+        m_clockNow() >= current->deadline || !m_results.contains(jobId)) {
         return storage::FileFailure{storage::FileCode::kNotReady, "根结果接收期间任务已经结束"};
     }
     return received;
@@ -140,7 +138,7 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome, st
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         auto current = m_table.FindJob(jobId);
         if (!current || (!expectedToken.empty() && current->resultToken != expectedToken) ||
-            m_results.count(jobId) == 0) {
+            !m_results.contains(jobId)) {
             return false;
         }
         if (const auto* success = std::get_if<TaskDelivered>(&evidence.value)) {

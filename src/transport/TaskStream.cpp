@@ -75,7 +75,7 @@ void WriteInputHeader(brpc::Controller& controller, std::size_t size)
     controller.request_attachment().clear();
     AppendFrame(header, controller.request_attachment());
 }
-void Deliver(TaskDone done, TaskOutcome outcome) noexcept
+void Deliver(const TaskDone& done, TaskOutcome outcome) noexcept
 {
     if (!done) {
         return;
@@ -1172,12 +1172,12 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             }
             CallbackTail tail(*this);
             const auto* callbacks = tail.Executor();
-            std::function<void(TaskRequest, TaskDone)> start = callbacks ? callbacks->execute : nullptr;
-            if (!start || IsClosing()) {
+            // CallbackTail 已持有不可变角色快照，执行入口同步借用到本次调用返回。
+            if (!callbacks || !callbacks->execute || IsClosing()) {
                 return;
             }
             try {
-                start(std::move(*request), [self = shared_from_this()](TaskOutcome outcome) {
+                callbacks->execute(std::move(*request), [self = shared_from_this()](TaskOutcome outcome) {
                     self->Send(std::move(outcome));
                 });
             } catch (...) {
@@ -1456,7 +1456,7 @@ std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
             impl->Fail("来源流建立失败", ExecutionCode::kInternal);
         } else {
             Deliver(
-                std::move(failureComplete),
+                failureComplete,
                 TaskOutcome::Failed(ExecutionCode::kInternal, "来源流建立失败", ExecutionFact::kNotStarted)
             );
         }
@@ -1728,8 +1728,7 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
             handshake->session->FailHandshake(message);
         } else {
             Deliver(
-                std::move(failureComplete),
-                TaskOutcome::Failed(ExecutionCode::kInternal, message, ExecutionFact::kNotStarted)
+                failureComplete, TaskOutcome::Failed(ExecutionCode::kInternal, message, ExecutionFact::kNotStarted)
             );
         }
     }
@@ -2287,16 +2286,14 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
                      success->receipt.pluginInstanceId != contract.PluginInstanceId())) {
                     throw std::invalid_argument("成功回执早于完整正文或插件实例不符");
                 }
-                result = TaskReport{
-                    TaskDelivered{contract.OutputEncoding(), transfer->expected, success->receipt},
-                    std::move(metadata.message)
-                };
+                // Codec 已核对编码，上面已核对真实长度与实例；直接接管同一份完整报告。
+                result = std::move(metadata);
                 return std::get<TaskReport>(result);
             } else {
                 if (std::holds_alternative<TaskReport>(result) || delivery != Delivery::kWaiting) {
                     throw std::invalid_argument("结果元数据重复");
                 }
-                result = TaskReport{std::get<ExecutionFailure>(std::move(metadata.value)), std::move(metadata.message)};
+                result = std::move(metadata);
                 auto report = std::get<TaskReport>(result);
                 // 先接纳合法原失败并领取其政策责任；分类期间取消只能关闭通信，不能再运行另一政策。
                 delivery = Delivery::kClassifyingFailure;

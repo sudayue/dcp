@@ -45,6 +45,7 @@ struct PluginOperation
     std::string name;
     PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
     PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
+    friend bool operator==(const PluginOperation&, const PluginOperation&) noexcept = default;
 };
 
 /** @brief 精确发布身份，不包含展示、实例配置或运行负载。 */
@@ -52,6 +53,7 @@ struct PluginRelease
 {
     std::string pluginId;
     std::string version;
+    friend bool operator==(const PluginRelease&, const PluginRelease&) noexcept = default;
 };
 
 /** @brief 申请某个逻辑插件的操作，版本尚由平台冻结表选择。 */
@@ -59,21 +61,17 @@ struct PluginOperationRef
 {
     std::string pluginId;
     std::string operation;
+    friend bool operator==(const PluginOperationRef&, const PluginOperationRef&) noexcept = default;
 };
-bool operator==(const PluginOperationRef& left, const PluginOperationRef& right) noexcept;
 
 /** @brief 一次调用冻结的精确发布和操作；编码由操作定义维护。 */
 struct PluginSelection
 {
     PluginRelease release;
     std::string operation;
+    friend bool operator==(const PluginSelection&, const PluginSelection&) noexcept = default;
 };
 
-bool operator==(const PluginRelease& left, const PluginRelease& right) noexcept;
-bool operator!=(const PluginRelease& left, const PluginRelease& right) noexcept;
-bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept;
-bool operator==(const PluginSelection& left, const PluginSelection& right) noexcept;
-bool operator!=(const PluginSelection& left, const PluginSelection& right) noexcept;
 /** @brief 校验发布身份的非空、字节上限及语义版本；不检查字符集合、目录冲突、实例配置或路由。 */
 std::optional<std::string> ValidatePluginRelease(const PluginRelease& release);
 /** @brief 从已校验操作集合借用操作，借用不越过集合生命周期。 */
@@ -89,9 +87,8 @@ struct PluginContract
     std::optional<std::string> Validate() const;
     /** @brief 精确核对发布身份和注册操作。 */
     bool Matches(const PluginSelection& selection) const noexcept;
+    friend bool operator==(const PluginContract&, const PluginContract&) noexcept = default;
 };
-bool operator==(const PluginContract& left, const PluginContract& right) noexcept;
-bool operator!=(const PluginContract& left, const PluginContract& right) noexcept;
 
 }  // namespace dcp
 #endif  // DCP_CONTRACTS_PLUGIN_CONTRACT_H

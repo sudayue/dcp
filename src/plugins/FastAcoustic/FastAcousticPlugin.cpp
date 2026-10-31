@@ -1,6 +1,7 @@
 #include "FastAcousticPlugin.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -66,8 +67,7 @@ void WriteUint32LittleEndian(std::string& bytes, std::size_t offset, std::uint32
 
 void WriteBinary64LittleEndian(std::string& bytes, std::size_t offset, double value)
 {
-    std::uint64_t bits = 0;
-    std::memcpy(&bits, &value, kScalarSize);
+    const auto bits = std::bit_cast<std::uint64_t>(value);
     const auto littleEndian = butil::ByteSwapToLE64(bits);
     std::memcpy(bytes.data() + offset, &littleEndian, sizeof(littleEndian));
 }
@@ -357,9 +357,6 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
             if (StopRequested(context))
                 return ExecutorOutcome::Failed(StopCode(context), "完整结果交付前已停止");
             timings.Start(Timings::Stage::kEncode);
-            const auto encodedSize = fast_acoustic_result::EncodedSize(result);
-            if (encodedSize > publicationMaximum)
-                return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "BAC1 完整结果超过结果额度");
             auto bytes = fast_acoustic_result::Encode(result, publicationMaximum);
             timings.Finish();
             timings.resultBytes = bytes.size();

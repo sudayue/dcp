@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <set>
-#include <tuple>
 
 #include "PluginVersion.h"
 
@@ -19,7 +18,7 @@ std::optional<std::string> MakeModelPluginId(std::string_view functionType, std:
 {
     if (functionType.empty() || functionType.size() > kMaxModelFunctionTypeBytes || modelId.empty() ||
         modelId.size() > kMaxModelIdBytes ||
-        !std::all_of(modelId.begin(), modelId.end(), [](char digit) { return digit >= '0' && digit <= '9'; })) {
+        !std::ranges::all_of(modelId, [](char digit) { return digit >= '0' && digit <= '9'; })) {
         return std::nullopt;
     }
     const auto firstDigit = modelId.find_first_not_of('0');
@@ -63,33 +62,7 @@ std::optional<std::string> ValidatePluginOperation(const PluginOperation& operat
     return std::nullopt;
 }
 }  // namespace
-bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept
-{
-    return left.name == right.name && left.inputEncoding == right.inputEncoding &&
-           left.outputEncoding == right.outputEncoding;
-}
 
-bool operator==(const PluginOperationRef& left, const PluginOperationRef& right) noexcept
-{
-    return left.pluginId == right.pluginId && left.operation == right.operation;
-}
-bool operator==(const PluginRelease& left, const PluginRelease& right) noexcept
-{
-    return std::tie(left.pluginId, left.version) == std::tie(right.pluginId, right.version);
-}
-bool operator!=(const PluginRelease& left, const PluginRelease& right) noexcept
-{
-    return !(left == right);
-}
-
-bool operator==(const PluginSelection& left, const PluginSelection& right) noexcept
-{
-    return left.release == right.release && left.operation == right.operation;
-}
-bool operator!=(const PluginSelection& left, const PluginSelection& right) noexcept
-{
-    return !(left == right);
-}
 std::optional<std::string> ValidatePluginRelease(const PluginRelease& release)
 {
     if (release.pluginId.empty() || release.pluginId.size() > kMaxPluginIdBytes) {
@@ -104,21 +77,11 @@ const PluginOperation* FindPluginOperation(
     const std::vector<PluginOperation>& operations, std::string_view name
 ) noexcept
 {
-    const auto found = std::find_if(operations.begin(), operations.end(), [name](const auto& operation) {
-        return operation.name == name;
-    });
+    const auto found = std::ranges::find(operations, name, &PluginOperation::name);
     if (found == operations.end()) {
         return nullptr;
     }
     return &*found;
-}
-bool operator==(const PluginContract& left, const PluginContract& right) noexcept
-{
-    return left.release == right.release && left.operations == right.operations;
-}
-bool operator!=(const PluginContract& left, const PluginContract& right) noexcept
-{
-    return !(left == right);
 }
 std::optional<std::string> PluginContract::Validate() const
 {

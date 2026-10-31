@@ -163,13 +163,9 @@ RegisterResult PluginCatalog::RegisterPlugin(
     }
     auto result = CommitRegistration(std::move(instance), std::move(replacedInstanceId));
     // 一个端点只有一份活动会话；并发 Begin 获得的其他票据不再有提交资格。
-    for (auto iterator = m_pendingRegistrations.begin(); iterator != m_pendingRegistrations.end();) {
-        if (iterator->second.attempt.rpcEndpoint == result.instance.rpcEndpoint) {
-            iterator = m_pendingRegistrations.erase(iterator);
-        } else {
-            ++iterator;
-        }
-    }
+    std::erase_if(m_pendingRegistrations, [&](const auto& entry) {
+        return entry.second.attempt.rpcEndpoint == result.instance.rpcEndpoint;
+    });
     return result;
 }
 
@@ -382,12 +378,7 @@ node_execution::PluginProjection PluginCatalog::Capture(node_execution::TimePoin
         }
     }
     // 字典序排序保证投影稳定：实例增删会导致 unordered_map 遍历序变化，进而引发上报指纹抖动
-    std::sort(
-        projection.plugins.begin(), projection.plugins.end(),
-        [](const node_execution::PluginInstance& left, const node_execution::PluginInstance& right) {
-            return left.instanceId < right.instanceId;
-        }
-    );
+    std::ranges::sort(projection.plugins, {}, &node_execution::PluginInstance::instanceId);
     return projection;
 }
 
@@ -405,9 +396,7 @@ std::vector<PluginInstanceAdvertisement> PluginCatalog::CaptureAdvertisements(no
             LimitInput(result.back().advertisement, m_options.maxInputSize);
         }
     }
-    std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
-        return left.instanceId < right.instanceId;
-    });
+    std::ranges::sort(result, {}, &PluginInstanceAdvertisement::instanceId);
     return result;
 }
 
@@ -487,13 +476,7 @@ bool PluginCatalog::CancelRegistration(const node_execution::PluginRegistrationT
 
 void PluginCatalog::ExpirePending(node_execution::TimePoint now)
 {
-    for (auto iterator = m_pendingRegistrations.begin(); iterator != m_pendingRegistrations.end();) {
-        if (iterator->second.deadline <= now) {
-            iterator = m_pendingRegistrations.erase(iterator);
-        } else {
-            ++iterator;
-        }
-    }
+    std::erase_if(m_pendingRegistrations, [now](const auto& entry) { return entry.second.deadline <= now; });
 }
 
 void PluginCatalog::RemoveRouteMember(const node_execution::PluginInstance& instance)

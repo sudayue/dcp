@@ -586,16 +586,6 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             auto result = executor->Execute(algorithmRequest, context);
             // 作者可在子调用返回“实际执行尚未退出”后选择回退结果；后续结果校验失败也不能丢失该事实。
             run->ObserveChildContinuation(children->ExecutionMayContinue());
-            const auto resultMaximum = run->Request().operation.maxResultBytes;
-            if (result.IsSucceeded() && std::get<ExecutorSuccess>(result.value).result.size() > resultMaximum) {
-                std::lock_guard<std::mutex> lock(mutex);
-                ++rejectedResults;
-            }
-            // 作者消息和诊断按固定业务上限压紧，避免保留无用的大容量。
-            result = BoundCandidateResult(std::move(result), resultMaximum);
-            if (!result.IsSucceeded() && children->ExecutionMayContinue()) {
-                std::get<ExecutionFailure>(result.value).fact = execution_contract::ExecutionFact::kMayContinue;
-            }
             return result;
         } catch (const ExecutionInterrupted& terminal) {
             const bool executionMayContinue =
@@ -623,7 +613,22 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
     void Finish(const std::shared_ptr<Run>& run, ExecutorOutcome result)
     {
         const auto maxResultSize = run->Request().operation.maxResultBytes;
-        result = BoundCandidateResult(std::move(result), maxResultSize);
+        if (result.IsSucceeded() && std::get<ExecutorSuccess>(result.value).result.size() > maxResultSize) {
+            std::lock_guard<std::mutex> lock(mutex);
+            ++rejectedResults;
+        }
+        // 作者返回、执行异常及线程启动失败共用唯一规范化边界；消息和诊断只压紧一次。
+        // 压紧缓冲的异常沿用原 Execute 的执行异常映射，失败消息仍由相同策略约束。
+        try {
+            result = BoundCandidateResult(std::move(result), maxResultSize);
+        } catch (const std::exception& error) {
+            result = BoundCandidateResult(
+                ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "执行过程异常：" + std::string(error.what())),
+                maxResultSize
+            );
+        } catch (...) {
+            result = ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "执行过程发生未知异常");
+        }
         ExecutorDone completion;
         bool fault = false;
         {
@@ -999,29 +1004,23 @@ bool ExecutionRuntime::Cancel(const std::string& taskId, ExecutionCode reason)
 ExecutionRuntimeSnapshot ExecutionRuntime::Snapshot() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    const auto timedOut = std::count_if(m_impl->running.begin(), m_impl->running.end(), [](const auto& run) {
-        return run->IsExecuting() && run->IsTimedOut();
-    });
-    ExecutionRuntimeSnapshot result{
-        m_impl->state,
-        m_impl->running.size(),
-        m_impl->pending.size() + m_impl->completingQueued.size(),
-        m_impl->queuedSize,
-        static_cast<std::size_t>(timedOut),
-        m_impl->rejectedInputs,
-        m_impl->rejectedResults,
-        m_impl->recentError
+    const auto timedOut =
+        std::ranges::count_if(m_impl->running, [](const auto& run) { return run->IsExecuting() && run->IsTimedOut(); });
+    return {
+        .state = m_impl->state,
+        .running = m_impl->running.size(),
+        .queued = m_impl->pending.size() + m_impl->completingQueued.size(),
+        .queuedSize = m_impl->queuedSize,
+        .timedOutRunning = static_cast<std::size_t>(timedOut),
+        .rejectedInputs = m_impl->rejectedInputs,
+        .rejectedResults = m_impl->rejectedResults,
+        .recentError = m_impl->recentError,
+        .liveSessions = m_impl->running.size() + m_impl->pending.size() + m_impl->completingQueued.size(),
+        .waiting = static_cast<std::size_t>(std::ranges::count_if(m_impl->running, &Impl::Run::IsSuspended)),
+        .resumeQueued = static_cast<std::size_t>(std::ranges::count_if(m_impl->running, &Impl::Run::IsResuming)),
+        .inputSize = m_impl->options.admission->Snapshot().inputSize,
+        .active = m_impl->options.activity->Active()
     };
-    result.liveSessions = m_impl->running.size() + m_impl->pending.size() + m_impl->completingQueued.size();
-    result.waiting = std::count_if(m_impl->running.begin(), m_impl->running.end(), [](const auto& run) {
-        return run->IsSuspended();
-    });
-    result.resumeQueued = std::count_if(m_impl->running.begin(), m_impl->running.end(), [](const auto& run) {
-        return run->IsResuming();
-    });
-    result.inputSize = m_impl->options.admission->Snapshot().inputSize;
-    result.active = m_impl->options.activity->Active();
-    return result;
 }
 
 ExecutionRuntimeState ExecutionRuntime::State() const

@@ -75,7 +75,7 @@ void NodeExecutionRpc::PublishTask(
             // 已有终结者时仍回复合法原失败；握手来源可能尚未观察到关闭，不能交付空应答。
         } else if (transport && transport->has_remote_stream()) {
             const auto remaining = request ? request->remaining_timeout() : 1000;
-            const auto rejectionTimeoutMs = std::max<std::uint64_t>(1, std::min<std::uint64_t>(remaining, 120000));
+            const auto rejectionTimeoutMs = std::clamp<std::uint64_t>(remaining, 1, 120000);
             const auto rejectionDeadline =
                 std::chrono::steady_clock::now() + std::chrono::milliseconds(rejectionTimeoutMs);
             if (!m_relay.AcceptRejected(*transport, rejectionDeadline)) {

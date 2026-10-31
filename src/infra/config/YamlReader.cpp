@@ -14,7 +14,7 @@ std::string ParseConfigPath(int argc, char* argv[], const std::string& defaultPa
     constexpr std::string_view kConfigPrefix = "--config=";
     for (int argumentIndex = 1; argumentIndex < argc; ++argumentIndex) {
         const std::string_view argument = argv[argumentIndex];
-        if (argument.substr(0, kConfigPrefix.size()) == kConfigPrefix) {
+        if (argument.starts_with(kConfigPrefix)) {
             return std::string(argument.substr(kConfigPrefix.size()));
         }
     }

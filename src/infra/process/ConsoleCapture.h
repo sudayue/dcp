@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <thread>
 
+#include "infra/file/UniqueFileDescriptor.h"
+
 namespace dcp::process {
 /** @brief 本进程拥有的有界 stdout/stderr 采集，进程监督器退出不关闭日志读端。 */
 class ConsoleCapture final
@@ -21,9 +23,9 @@ private:
     std::filesystem::path m_path;
     std::size_t m_maxBytes;
     int m_backups;
-    int m_read = -1;
-    int m_stdout = -1;
-    int m_stderr = -1;
+    file::UniqueFileDescriptor m_read;
+    file::UniqueFileDescriptor m_stdout;
+    file::UniqueFileDescriptor m_stderr;
     std::atomic<bool> m_stopping{false};
     std::thread m_thread;
 };

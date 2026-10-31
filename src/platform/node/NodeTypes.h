@@ -58,12 +58,7 @@ struct NodeSessionIdentity
     std::string endpoint;
     std::string instanceId;
 
-    bool operator==(const NodeSessionIdentity& other) const
-    {
-        return endpoint == other.endpoint && instanceId == other.instanceId;
-    }
-
-    bool operator!=(const NodeSessionIdentity& other) const { return !(*this == other); }
+    bool operator==(const NodeSessionIdentity& other) const noexcept(false) = default;
 };
 
 /** @brief NodeSessionIdentity 哈希函数 */

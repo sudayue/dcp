@@ -43,7 +43,7 @@ bool IsSnapshotFilename(const std::filesystem::path& path)
     }
     const auto stem = path.stem().string();
     const std::string_view stemView = stem;
-    if (stemView.size() < kMinimumSnapshotStemSize || stemView.rfind(kSnapshotPrefix, 0) != 0 ||
+    if (stemView.size() < kMinimumSnapshotStemSize || !stemView.starts_with(kSnapshotPrefix) ||
         stemView[kDigestEnd] != '-') {
         return false;
     }
@@ -105,7 +105,13 @@ bool InputSnapshotWriter::TrySubmit(
             WARNLOG("跳过异步正文快照：request_id=%s 队列关闭或额度不足", requestId.c_str());
             return false;
         }
-        Snapshot snapshot{requestId, inputData, encoding, required, ++m_sequence};
+        Snapshot snapshot{
+            .requestId = requestId,
+            .inputData = inputData,
+            .encoding = encoding,
+            .textBytes = required,
+            .sequence = ++m_sequence
+        };
         m_pending.push_back(std::move(snapshot));
         m_retainedBytes += m_pending.back().textBytes;
         lock.unlock();

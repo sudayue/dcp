@@ -39,7 +39,7 @@ std::variant<HttpRoute, HttpRouteError> ResolveHttpRoute(std::string_view method
         route.action = exact->second;
         return CheckMethod(std::move(route), method);
     }
-    if (path.substr(0, kPluginsPrefix.size()) != kPluginsPrefix) {
+    if (!path.starts_with(kPluginsPrefix)) {
         return NotFound();
     }
     const auto suffix = path.substr(kPluginsPrefix.size());

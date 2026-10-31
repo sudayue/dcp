@@ -47,18 +47,9 @@ struct TaskStreamRequest
     /// 选择前为0；绑定后为实际实例的固定成功结果上限。
     std::size_t maxResultSize = 0;
     std::chrono::steady_clock::time_point deadline;
+    /** @brief 比较完整请求缓存，区分缺失与零长度，期限按绝对值比较。 */
+    friend bool operator==(const TaskStreamRequest&, const TaskStreamRequest&) noexcept = default;
 };
-/** @brief 比较完整请求缓存；缺失长度与零长度不同，期限按绝对值精确比较。 */
-inline bool operator==(const TaskStreamRequest& left, const TaskStreamRequest& right) noexcept
-{
-    return left.requestId == right.requestId && left.inputSize == right.inputSize &&
-           left.maxInputSize == right.maxInputSize && left.maxResultSize == right.maxResultSize &&
-           left.deadline == right.deadline;
-}
-inline bool operator!=(const TaskStreamRequest& left, const TaskStreamRequest& right) noexcept
-{
-    return !(left == right);
-}
 /** @brief 尚待选择的子调用传输上下文；业务作者不填写期限或预算。 */
 struct TaskStreamChildRequest
 {
@@ -75,18 +66,9 @@ struct TaskStreamContract
     PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
     PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
     std::string pluginInstanceId;
+    /** @brief 比较完整绑定；首次子调用的约束匹配仍由握手维护。 */
+    friend bool operator==(const TaskStreamContract&, const TaskStreamContract&) noexcept = default;
 };
-/** @brief 完整绑定相等；首次子调用的约束匹配仍由握手维护。 */
-inline bool operator==(const TaskStreamContract& left, const TaskStreamContract& right) noexcept
-{
-    return left.request == right.request && left.selection == right.selection &&
-           left.inputEncoding == right.inputEncoding && left.outputEncoding == right.outputEncoding &&
-           left.pluginInstanceId == right.pluginInstanceId;
-}
-inline bool operator!=(const TaskStreamContract& left, const TaskStreamContract& right) noexcept
-{
-    return !(left == right);
-}
 
 /** @brief 已完整接收的任务请求；在待执行队列与活动记录之间移动同一份输入。 */
 struct TaskRequest

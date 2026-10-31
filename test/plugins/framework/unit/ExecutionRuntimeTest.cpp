@@ -1159,6 +1159,40 @@ TEST(ExecutionRuntimeTest, LateOversizedCandidateIsCountedOnceAfterCallerTimeout
     EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
 }
 
+TEST(ExecutionRuntimeTest, LateOversizedCandidateIsCountedOnceAfterCancellation)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds::zero()));
+    test::ScopeExit release([&] { observer->Release(); });
+    auto tracker = std::make_shared<ExecutionTracker>();
+    const std::string taskId = "cancelled-oversized";
+    auto budget = MakeBudget(std::chrono::seconds(2));
+    budget.executionLease = tracker->Admit(taskId);
+    auto result = StartWithBudget(runtime, "{}", std::move(budget), 5);
+    ASSERT_TRUE(observer->WaitEntered());
+    EXPECT_TRUE(tracker->Cancel(taskId, ExecutionCode::kCancelled));
+    EXPECT_TRUE(runtime.Cancel(taskId, ExecutionCode::kCancelled));
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    const auto outcome = result.get();
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kCancelled);
+    EXPECT_TRUE(outcome.ExecutionMayContinue());
+    EXPECT_EQ(runtime.Snapshot().rejectedResults, 0U);
+    EXPECT_EQ(runtime.Snapshot().running, 1U);
+    observer->Release();
+    runtime.RequestStop();
+    EXPECT_TRUE(runtime.WaitStopped());
+    EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
+    EXPECT_EQ(runtime.Snapshot().running, 0U);
+    const auto exited = tracker->Find(taskId);
+    if (!exited) {
+        FAIL() << "缺少取消任务的准确退出状态";
+        return;
+    }
+    EXPECT_EQ(exited->phase, execution_contract::ExecutionPhase::kDrained);
+}
+
 TEST(ExecutionRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
 {
     using namespace std::chrono_literals;

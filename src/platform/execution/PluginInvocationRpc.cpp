@@ -75,7 +75,7 @@ void PluginInvocationRpc::InvokeChildStream(
             // 取消已领取完成权时不再运行政策，但仍须提供合法的握手失败回复。
         } else if (auto* stream = dynamic_cast<brpc::Controller*>(controller); stream && stream->has_remote_stream()) {
             const auto budget = request ? request->remaining_timeout() : 1000;
-            const auto remaining = std::max<std::uint64_t>(1, std::min<std::uint64_t>(budget, 120000));
+            const auto remaining = std::clamp<std::uint64_t>(budget, 1, 120000);
             if (!m_relay.AcceptRejected(*stream, receivedAt + std::chrono::milliseconds(remaining))) {
                 stream->SetFailed(brpc::EOVERCROWDED, "父节点子调用拒绝流容量已满");
                 return;

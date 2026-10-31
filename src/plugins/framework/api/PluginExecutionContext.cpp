@@ -102,11 +102,11 @@ CallSummary PluginCaller::Call(
             }
         } catch (const std::exception& error) {
             summary[index] = CallFailure{
-                execution_contract::ExecutionCode::kExecutionFailed,
-                "结果消费异常：" + std::string(error.what()),
-                {},
-                std::nullopt,
-                childMayContinue
+                .code = execution_contract::ExecutionCode::kExecutionFailed,
+                .message = "结果消费异常：" + std::string(error.what()),
+                .diagnostics = {},
+                .externalCode = std::nullopt,
+                .executionMayContinue = childMayContinue
             };
         }
         return std::holds_alternative<execution_contract::ExecutionReceipt>(summary[index]);

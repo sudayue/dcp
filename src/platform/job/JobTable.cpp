@@ -26,7 +26,7 @@ bool JobTable::CreatePendingJob(
     const std::string& jobId, const PreparedRootCall& prepared, JobTimePoint now, std::string resultToken
 )
 {
-    if (jobId.empty() || m_jobs.count(jobId) != 0 || m_jobs.size() >= m_options.maxAdmittedJobs ||
+    if (jobId.empty() || m_jobs.contains(jobId) || m_jobs.size() >= m_options.maxAdmittedJobs ||
         prepared.deadline <= now) {
         return false;
     }

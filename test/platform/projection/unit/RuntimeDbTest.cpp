@@ -160,6 +160,29 @@ protected:
     std::filesystem::path m_dbPath;
 };
 
+TEST(RuntimeSnapshotTest, ComparesBothSourcesByValueAndPreservesNodeOrder)
+{
+    PluginInstanceAdvertisement instance;
+    instance.instanceName = "acoustic";
+    const NodeSnapshot cluster{{"node", "instance"}, 1, {instance}, true};
+    const NodeSnapshot local{{"local", "instance"}, 2, {instance}, true};
+    const RuntimeSnapshot original{{cluster, local}, local};
+    RuntimeSnapshot independent{
+        {{{"node", "instance"}, 1, {instance}, true}, {{"local", "instance"}, 2, {instance}, true}},
+        NodeSnapshot{{"local", "instance"}, 2, {instance}, true}
+    };
+    ASSERT_NE(original.local->instanceSnapshot, independent.local->instanceSnapshot);
+    EXPECT_EQ(original, independent);
+    independent.local.reset();
+    EXPECT_NE(original, independent);
+    independent = original;
+    ++independent.local->sequence;
+    EXPECT_NE(original, independent);
+    independent = original;
+    std::swap(independent.cluster[0], independent.cluster[1]);
+    EXPECT_NE(original, independent);
+}
+
 TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionFourteen)
 {
     RuntimeDb db(MakeOptions());

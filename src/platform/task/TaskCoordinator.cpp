@@ -172,8 +172,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         }
         std::optional<ExecutionOutcome> ValidateParentDestination(const std::string& caller) const
         {
-            const auto bound = destinations.find(caller);
-            if (bound == destinations.end()) {
+            if (!destinations.contains(caller)) {
                 return ExecutionOutcome::Failed(ExecutionCode::kInternal, "父任务缺少已绑定目的地");
             }
             return std::nullopt;
@@ -241,11 +240,6 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         }
         roots.erase(owned);
         condition.notify_all();
-    }
-
-    std::shared_ptr<NodeReservation> ReleaseReservation(Root::Binding& binding)
-    {
-        return binding.TakeReleasedReservation();
     }
 
     // 调用方持有账本锁并完成各自准入；子任务身份来自已接纳结果，缺失时绑定根任务。
@@ -328,7 +322,7 @@ struct TaskCoordinator::Call
                         binding->second.RecordExecutionExit();
                     }
                     binding->second.RecordTransportDrain();
-                    releasing = owner->ReleaseReservation(binding->second);
+                    releasing = binding->second.TakeReleasedReservation();
                 }
                 owner->ReclaimRoot(*root);
             }
@@ -499,7 +493,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     if (m_impl->closed || m_impl->roots.size() >= m_impl->options.maxRootTrees ||
         m_impl->taskRecords + m_impl->preparingChildren >= m_impl->options.maxTaskRecords ||
-        m_impl->taskRoots.count(rootTaskId) != 0) {
+        m_impl->taskRoots.contains(rootTaskId)) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务树准入已关闭或容量已满");
     }
     const auto [installed, inserted] = m_impl->roots.emplace(rootTaskId, std::move(root));
@@ -639,7 +633,7 @@ bool TaskCoordinator::ReportExecutionState(
                     if (state.phase == execution_contract::ExecutionPhase::kDrained) {
                         // 观察到真实退出、退出账本和信用交还在同一同步边界内维护，避免两次加锁间的半更新状态。
                         binding->second.RecordExecutionExit();
-                        releasing = m_impl->ReleaseReservation(binding->second);
+                        releasing = binding->second.TakeReleasedReservation();
                         m_impl->ReclaimRoot(*root);
                     }
                 }

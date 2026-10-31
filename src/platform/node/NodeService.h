@@ -80,8 +80,11 @@ public:
 
     // ==================== 路由选择 ====================
 
-    /** @brief 精确匹配 Worker 会话后，原子替换完整发布及其独立容量配置。 */
-    NodePluginReportResult ApplyReleaseReport(const NodePluginReport& report);
+    /** @brief 接管完整报告，精确匹配 Worker 会话后原子替换发布及容量配置。
+     * 右值报告直接移入不可变共享存储；左值先复制，调用者仍可继续使用原报告。
+     * 旧预留与快照持有报告至各自真实释放，通知仍在目录锁外执行。
+     */
+    NodePluginReportResult ApplyReleaseReport(NodePluginReport report);
     /** @brief 原子预留支持实际输入的实例；固定结果上限随所选实例能力返回。 */
     ReserveResult ReserveNode(const PluginSelection& selection, std::size_t inputSize);
     /** @brief 查询精确合同及单实例输入容量；不预留执行槽位，失败优先表达已启用实例的输入容量不足。 */

@@ -6,6 +6,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <utility>
 
@@ -244,8 +245,7 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
                     auto retryAt = Clock::time_point::max();
                     const auto now = Clock::now();
                     const auto confirmationDeadline = options.shutdown->Deadline();
-                    for (const auto& [id, transfer] : transfers) {
-                        (void)id;
+                    for (const auto& transfer : transfers | std::views::values) {
                         if (transfer->delivery != Delivery::kReportPending &&
                             transfer->delivery != Delivery::kQueryPending) {
                             continue;
@@ -490,8 +490,7 @@ PluginTaskDeliverySnapshot PluginTaskDelivery::Snapshot() const
 {
     std::lock_guard<std::mutex> lock(m_state->mutex);
     std::size_t pending = 0;
-    for (const auto& [id, transfer] : m_state->transfers) {
-        (void)id;
+    for (const auto& transfer : m_state->transfers | std::views::values) {
         if (transfer->delivery == State::Delivery::kAwaitAcknowledgement ||
             transfer->delivery == State::Delivery::kReportPending ||
             transfer->delivery == State::Delivery::kQueryPending) {

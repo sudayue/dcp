@@ -47,8 +47,8 @@ RPC 线程、登记心跳、期限、会话、集合及缓存额度由代码定�
 未列出的配置字段不读取；旧策略字段不会改变代码默认值，应从部署文件中删除以保持含义清晰。
 
 input 的 `ParseJsonInput` 与 `InputSnapshotWriter` 分别编入 `dcp_plugin_json_input`、
-`dcp_plugin_input_snapshot`，具体插件按需显式链接。前者先做 SAX DOM 预留，再仅构建一次 JSON，
-统一语法、嵌套、容量、取消和截止边界，不解释业务字段；后者有界拥有 JSON/protobuf/Binary 原始正文
+`dcp_plugin_input_snapshot`，具体插件按需显式链接。前者通过 nlohmann/json 解析回调仅构建一次 JSON，
+统一语法、嵌套、取消和截止边界，不解释业务字段；后者有界拥有 JSON/protobuf/Binary 原始正文
 并异步原子写入，支持额度、保留期和停止排空，不依赖声学配置或算法。核心运行库不公开传播 JSON
 或快照加密依赖。具体 Plugin 直接拥有写入器和线程池等资源，通过 InitializeResources 初始化、
 DrainResourcesUntil 排空。Generation 先拥有实体再初始化；部分失败或抛出也保留实体并按首次期限清理。
@@ -80,7 +80,7 @@ ExecutionTracker 直接维护账本与报告线程；ExecutionExitLease 共享�
 PluginRuntime 请求和 ExecutionRuntime 调用各自使用 RuntimeDrain 租约等待真实尾部；成员逆序释放保证
 完成捕获、输入及执行退出报告先结束，最后归还排空租约。该租约不代替准入、活动信用或执行状态账本。
 
-ExecutionRuntime 统一规范化作者候选，PluginRuntime 从冻结操作建立编码和实际回执并提交唯一终态，
+ExecutionRuntime 在 Finish 完成边界统一规范化作者候选，PluginRuntime 从冻结操作建立编码和实际回执并提交唯一终态，
 再交付同一结果。发布期间取消与最终提交在账本同步边界内竞争，迟到成功不覆盖取消。
 候选结果规则：成功字节受当前操作固定结果上限限制，诊断超额释放，消息保留至多4KiB。
 正式 PluginRuntime 共享拥有一个完整 Plugin，直接调用同一实体的 Execute，

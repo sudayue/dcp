@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -302,6 +303,26 @@ TEST(FastAcousticFullResult, FailureDoesNotReplaceCompletedResult)
     EXPECT_EQ(codec::Encode(result, 1024 * 1024), before);
     pool.Close();
     EXPECT_EQ(FastAcousticRun(Input("Ray"), pool, result, message), FastAcousticStatus::kExecutionFailed);
+}
+
+TEST(FastAcousticFullResult, CodecWritesFixedLittleEndianHeaderAndBinary64Bits)
+{
+    FastAcousticResult result;
+    result.numThreads = 1;
+    const std::uint64_t nanBits = 0x7ff8000000000042ULL;
+    double nan;
+    std::memcpy(&nan, &nanBits, sizeof(nan));
+    result.blocks.push_back({Type::kMetadata, {{"num_threads", 1}}, {{"d", {3}, std::vector<double>{1.0, -0.0, nan}}}});
+    const auto bytes = codec::Encode(result, 106);
+    ASSERT_EQ(bytes.size(), 106U);
+    // 独立固定期望：一个元数据块，块体长度82；不借用生产端序转换或尺寸计算。
+    const std::array<unsigned char, 24> header{'B', 'A', 'C', '1', 1,  0, 0, 0, 1, 0, 0, 0,
+                                               1,   0,   0,   0,   82, 0, 0, 0, 0, 0, 0, 0};
+    const std::array<unsigned char, 24> values{0, 0, 0, 0,    0,    0, 0xf0, 0x3f, 0, 0, 0,    0,
+                                               0, 0, 0, 0x80, 0x42, 0, 0,    0,    0, 0, 0xf8, 0x7f};
+    EXPECT_EQ(std::memcmp(bytes.data(), header.data(), header.size()), 0);
+    EXPECT_EQ(std::memcmp(bytes.data() + bytes.size() - values.size(), values.data(), values.size()), 0);
+    EqualResult(result, codec::Decode(bytes));
 }
 
 TEST(FastAcousticFullResult, CodecRejectsMalformedContainersAndPreservesAllScalarTypes)

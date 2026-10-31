@@ -173,9 +173,9 @@ void NodeService::PublishRegistration(const NodeRegistrationChange& change)
     }
 }
 
-NodePluginReportResult NodeService::ApplyReleaseReport(const NodePluginReport& report)
+NodePluginReportResult NodeService::ApplyReleaseReport(NodePluginReport report)
 {
-    auto published = std::make_shared<const NodePluginReport>(report);
+    auto published = std::make_shared<const NodePluginReport>(std::move(report));
     NodePluginReportResult result;
     {
         std::lock_guard<bthread::Mutex> lock(m_owner->mutex);

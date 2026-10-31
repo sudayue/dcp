@@ -40,6 +40,14 @@ std::shared_ptr<const PluginReleaseSnapshot> Snapshot()
     return std::make_shared<const PluginReleaseSnapshot>(PluginReleaseSnapshot{{Release().pluginId, Release()}});
 }
 constexpr TaskTimePoint kNow{};
+TEST(TaskTreeTest, OperationEqualityUsesExactName)
+{
+    const TaskOperation operation{"workflow.run"};
+    EXPECT_EQ(operation, (TaskOperation{"workflow.run"}));
+    EXPECT_NE(operation, (TaskOperation{"workflow.run.extra"}));
+    EXPECT_NE(operation, TaskOperation{});
+}
+
 TEST(TaskTreeTest, FrozenReleaseAndStableNodesSurviveInsertion)
 {
     TaskTree tree({"root", "root-request", Release(), {"workflow.run"}, kNow + 1s}, Snapshot());

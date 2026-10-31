@@ -79,15 +79,32 @@ TEST_F(NodeServiceTest, SharedDirectoryReportSurvivesSnapshotAndOldReservationTa
     const std::string endpoint = "127.0.0.1:19001";
     ASSERT_TRUE(service.RegisterNode(endpoint, "old", 2).accepted);
     auto report = MakeReport(endpoint, "old");
-    ASSERT_TRUE(service.ApplyReleaseReport(report).accepted);
+    const auto* instances = report.instances.data();
+    ASSERT_TRUE(service.ApplyReleaseReport(std::move(report)).accepted);
 
     auto snapshot = service.CaptureSnapshot();
+    ASSERT_EQ(snapshot.size(), 1U);
+    EXPECT_EQ(snapshot.front().Instances().data(), instances);
     auto reserved = service.ReserveNode(test::TestSelection("test.model.7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
     std::optional<NodeReservation> credit(std::get<NodeReservation>(std::move(reserved)));
     EXPECT_TRUE(service.InvalidateSession({endpoint, "old"}));
     snapshot.clear();
     credit.reset();
+}
+
+TEST_F(NodeServiceTest, LvalueReportKeepsIndependentCallerStorage)
+{
+    NodeService service(NodeServiceOptions{});
+    ASSERT_TRUE(service.RegisterNode("worker", "instance", 2).accepted);
+    auto report = MakeReport("worker", "instance");
+    ASSERT_TRUE(service.ApplyReleaseReport(report).accepted);
+    const auto snapshot = service.CaptureSnapshot();
+    ASSERT_EQ(snapshot.size(), 1U);
+    EXPECT_NE(snapshot.front().Instances().data(), report.instances.data());
+    EXPECT_EQ(snapshot.front().Instances(), report.instances);
+    report.instances.clear();
+    EXPECT_EQ(snapshot.front().Instances().size(), 1U);
 }
 
 TEST_F(NodeServiceTest, RejectsNonPositiveOrUnboundedSweepInterval)

@@ -236,7 +236,7 @@ void NodeControlRpc::ReportPluginsChunk(
             // 先声明守卫，确保正常或异常退出时都先释放正文，再归还接收和提交共用的额度。
             auto release = butil::MakeScopeGuard([&] { ReleaseCommittedReport(session, request.report_sequence()); });
             auto committingReport = std::move(report);
-            return m_nodeService.ApplyReleaseReport(committingReport);
+            return m_nodeService.ApplyReleaseReport(std::move(committingReport));
         }();
         response->set_success(result.accepted);
         response->set_committed(result.accepted);

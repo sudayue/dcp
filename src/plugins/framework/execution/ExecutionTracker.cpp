@@ -5,6 +5,7 @@
 #include <chrono>
 #include <limits>
 #include <mutex>
+#include <ranges>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -47,8 +48,7 @@ ExecutionTrackerSnapshot ExecutionTracker::Snapshot() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     ExecutionTrackerSnapshot snapshot;
-    for (const auto& [id, record] : m_records) {
-        static_cast<void>(id);
+    for (const auto& record : m_records | std::views::values) {
         const auto& state = record.execution;
         snapshot.pendingReports += record.awaitingReport ? 1 : 0;
         switch (state.phase) {
@@ -73,7 +73,7 @@ std::shared_ptr<ExecutionExitLease> ExecutionTracker::Admit(std::string taskId, 
 {
     auto lease = std::shared_ptr<ExecutionExitLease>(new ExecutionExitLease(shared_from_this(), taskId));
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_records.count(taskId) != 0) {
+    if (m_records.contains(taskId)) {
         lease->m_owner.reset();
         return {};
     }

@@ -221,8 +221,7 @@ bool IsAdvertisedEndpointAllowed(const std::string& endpoint, const std::vector<
         if (rule.find('/') != std::string::npos && MatchesIpv4Cidr(host, rule)) {
             return true;
         }
-        if (!rule.empty() && rule.front() == '.' && host.size() > rule.size() &&
-            host.compare(host.size() - rule.size(), rule.size(), rule) == 0) {
+        if (!rule.empty() && rule.front() == '.' && host.size() > rule.size() && host.ends_with(rule)) {
             return true;
         }
     }

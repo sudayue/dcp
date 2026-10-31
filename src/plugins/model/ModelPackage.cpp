@@ -20,14 +20,7 @@ constexpr std::size_t kMaxMetadataBytes = 1024 * 1024;
 
 bool IsContained(const fs::path& root, const fs::path& candidate)
 {
-    auto component = candidate.begin();
-    for (const auto& rootComponent : root) {
-        if (component == candidate.end() || *component != rootComponent) {
-            return false;
-        }
-        ++component;
-    }
-    return true;
+    return std::mismatch(root.begin(), root.end(), candidate.begin(), candidate.end()).first == root.end();
 }
 
 void ValidateMetadataText(const std::string& value, const char* key)
@@ -40,7 +33,7 @@ void ValidateMetadataText(const std::string& value, const char* key)
 
 std::string NormalizeVersion(std::string version)
 {
-    if (!version.empty() && (version.front() == 'V' || version.front() == 'v')) {
+    if (version.starts_with('V') || version.starts_with('v')) {
         version.erase(0, 1);
     }
     return version;

@@ -12,25 +12,6 @@
 
 namespace dcp::execution_contract {
 
-bool operator==(const ExecutionReceipt& left, const ExecutionReceipt& right) noexcept
-{
-    return left.target == right.target && left.operation == right.operation &&
-           left.pluginInstanceId == right.pluginInstanceId;
-}
-bool operator!=(const ExecutionReceipt& left, const ExecutionReceipt& right) noexcept
-{
-    return !(left == right);
-}
-bool operator==(const ExecutionFailure& left, const ExecutionFailure& right) noexcept
-{
-    return left.code == right.code && left.diagnostics == right.diagnostics &&
-           left.externalCode == right.externalCode && left.fact == right.fact;
-}
-bool operator!=(const ExecutionFailure& left, const ExecutionFailure& right) noexcept
-{
-    return !(left == right);
-}
-
 std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& receipt)
 {
     if (ValidatePluginRelease(receipt.target) || receipt.operation.empty() ||
@@ -154,21 +135,5 @@ void TaskReport::ConfirmNotStarted()
         throw std::invalid_argument("已交付或可能继续的任务不能证明未启动");
     }
     failure->ConfirmNotStarted();
-}
-bool operator==(const TaskDelivered& left, const TaskDelivered& right) noexcept
-{
-    return left.encoding == right.encoding && left.size == right.size && left.receipt == right.receipt;
-}
-bool operator!=(const TaskDelivered& left, const TaskDelivered& right) noexcept
-{
-    return !(left == right);
-}
-bool operator==(const TaskReport& left, const TaskReport& right) noexcept
-{
-    return left.value == right.value && left.message == right.message;
-}
-bool operator!=(const TaskReport& left, const TaskReport& right) noexcept
-{
-    return !(left == right);
 }
 }  // namespace dcp

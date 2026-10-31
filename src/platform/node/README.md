@@ -51,7 +51,8 @@ HTTP 默认操作优先选择 `calculate`，否则要求发布只有一个注册
 提交范围使用依赖库的 butil::MakeScopeGuard 归还额度，正文后声明、先析构，统一覆盖成功和异常退出。
 
 节点报告按实例数量、累计编码字节、分块长度及报告并发接纳，不估算驻留内存。
-NodeService 发布不可变共享报告，NodeDirectory 的槽位通过 aliasing shared_ptr 共享其中的广告；
+NodeService 按值接管完整报告并移动到不可变共享存储；RPC 已收齐的拥有型报告直接移动交付，
+左值调用者仍先复制再接管。NodeDirectory 的槽位通过 aliasing shared_ptr 共享其中的广告；
 失租或换代后，旧预留和运维快照仍保有原报告到各自使用结束。
 `NodeSnapshot::Instances()` 提供只读共享视图，目录快照不再复制全部操作名和实例广告。
 `NodeSnapshot::operator==` 比较身份、序号、在线状态和完整广告值，独立共享存储中的相同内容仍相等。

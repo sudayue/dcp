@@ -61,7 +61,7 @@ struct RuntimeSnapshot
     std::optional<NodeSnapshot> local;
 
     /** @brief 按节点快照值及现有目录顺序比较两个独立来源。 */
-    bool operator==(const RuntimeSnapshot& other) const { return cluster == other.cluster && local == other.local; }
+    bool operator==(const RuntimeSnapshot& other) const noexcept(false) = default;
 };
 
 class RuntimeDb final

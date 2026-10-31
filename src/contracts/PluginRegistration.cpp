@@ -12,37 +12,6 @@ std::optional<std::string> PluginPublishedLimits::Validate() const
     }
     return std::nullopt;
 }
-bool operator==(const PluginPublishedLimits& left, const PluginPublishedLimits& right) noexcept
-{
-    return left.maxActiveExecutions == right.maxActiveExecutions && left.maxQueuedTasks == right.maxQueuedTasks &&
-           left.maxQueuedInputBytes == right.maxQueuedInputBytes && left.maxInputBytes == right.maxInputBytes &&
-           left.maxResultBytes == right.maxResultBytes;
-}
-bool operator==(const EnabledOperation& left, const EnabledOperation& right) noexcept
-{
-    return left.operation == right.operation && left.maxInputBytes == right.maxInputBytes &&
-           left.maxResultBytes == right.maxResultBytes;
-}
-bool operator==(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept
-{
-    return left.contract == right.contract && left.displayName == right.displayName &&
-           left.publishedLimits == right.publishedLimits && left.enabledOperations == right.enabledOperations &&
-           left.maxLiveSessions == right.maxLiveSessions && left.maxActiveExecutions == right.maxActiveExecutions;
-}
-bool operator!=(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept
-{
-    return !(left == right);
-}
-bool operator==(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept
-{
-    return left.instanceId == right.instanceId && left.rpcEndpoint == right.rpcEndpoint &&
-           left.instanceName == right.instanceName && left.advertisement == right.advertisement &&
-           left.processId == right.processId && left.processStartTicks == right.processStartTicks;
-}
-bool operator!=(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept
-{
-    return !(left == right);
-}
 std::optional<std::string> PluginAdvertisement::Validate() const
 {
     if (auto error = contract.Validate()) {

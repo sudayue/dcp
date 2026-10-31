@@ -103,12 +103,11 @@ struct StoredFile
 bool IsManagedName(std::string_view name)
 {
     // 只接纳 Result-<规范 UUID v4>.tmp/.bin，布局变化不能扩大旧代清理范围。
-    if (name.size() != kResultPrefix.size() + kUuidTextBytes + kResultSuffixBytes ||
-        name.substr(0, kResultPrefix.size()) != kResultPrefix) {
+    if (name.size() != kResultPrefix.size() + kUuidTextBytes + kResultSuffixBytes || !name.starts_with(kResultPrefix)) {
         return false;
     }
-    const auto suffix = name.substr(name.size() - kResultSuffixBytes);
-    return (suffix == ".tmp" || suffix == ".bin") && IsValidUuid(name.substr(kResultPrefix.size(), kUuidTextBytes));
+    return (name.ends_with(".tmp") || name.ends_with(".bin")) &&
+           IsValidUuid(name.substr(kResultPrefix.size(), kUuidTextBytes));
 }
 
 bool CleanupOrphans(int directoryDescriptor)
@@ -384,7 +383,7 @@ std::optional<FileFailure> FileStore::Reserve(const std::string& objectId, std::
         fragmentBytes != 0 && freeBlocks > maxBytes / fragmentBytes ? maxBytes : freeBlocks * fragmentBytes;
     auto file = std::make_shared<StoredFile>(m_impl->resources);
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
-    if (m_impl->files.count(objectId) != 0) {
+    if (m_impl->files.contains(objectId)) {
         return FileFailure{FileCode::kDuplicate, "结果预留标识重复"};
     }
     const auto& resources = *m_impl->resources;

@@ -12,7 +12,7 @@ TaskStreamRequest 保存 requestId、本地输入长度缓存、接收上限、�
 固定客户端身份由装配维护；子调用在同进程传递现有业务值，实际发送处一次编码，远端独立解码；TaskStreamContract 组合已选请求、完整 selection、输入/输出编码和准确 pluginInstanceId。
 BoundExecution 组合 ExecutionAssignment、拥有型 Payload 和本地绝对 deadline；执行端口不重复传期限。
 会话用 variant 保存待选择/已绑定合同，合同值不承载回调、同步或完成状态。
-请求和合同的 `==/!=` 比较全部字段，包括缺失长度与零长度的差异及精确 deadline；首次绑定兼容规则单独维护。
+请求和合同用 C++20 默认完整值比较，`!=` 由语言重写；包括缺失长度与零长度的差异及精确 deadline。首次绑定兼容规则单独维护。
 
 任务及子调用元数据不携带输入长度或按次结果预算。来源按拥有的 Payload 写一次输入头到建流 RPC 附件；
 适配入口解析后缓存长度，接收器在正文前建立，中转 Bind 把同一长度转交下游附件，流内不重复发输入头。

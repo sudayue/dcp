@@ -60,13 +60,7 @@ std::shared_ptr<NodeSlot> NodeDirectory::MakeWorkerSlot(
 )
 {
     const auto key = std::make_pair(endpoint, instanceId);
-    for (auto current = m_nodeSlots.begin(); current != m_nodeSlots.end();) {
-        if (current->second.expired()) {
-            current = m_nodeSlots.erase(current);
-        } else {
-            ++current;
-        }
-    }
+    std::erase_if(m_nodeSlots, [](const auto& entry) { return entry.second.expired(); });
     const auto existing = m_nodeSlots.find(key);
     if (existing != m_nodeSlots.end()) {
         if (auto slot = existing->second.lock()) {
@@ -161,13 +155,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(
     if (report.instances.size() > kMaxReportedPluginInstances) {
         return {false, "节点插件实例超过4096个"};
     }
-    for (auto current = m_pluginSlots.begin(); current != m_pluginSlots.end();) {
-        if (current->second.expired()) {
-            current = m_pluginSlots.erase(current);
-        } else {
-            ++current;
-        }
-    }
+    std::erase_if(m_pluginSlots, [](const auto& entry) { return entry.second.expired(); });
     // 报告在整个接纳期间由 ownedReport 持有；临时去重与合同比较只借用其中的值。
     std::map<std::string, std::map<std::string, const PluginContract*, PluginVersionLess>> definitions;
     std::unordered_set<std::string_view> instanceIds;
@@ -215,7 +203,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(
         }
         for (const auto& slot : state.reportedInstances) {
             const auto& instance = *slot->m_instance;
-            if (endpoint != report.session.endpoint && instanceIds.count(instance.instanceId) != 0) {
+            if (endpoint != report.session.endpoint && instanceIds.contains(instance.instanceId)) {
                 return {false, "同一插件进程不能同时归属两个节点"};
             }
             const auto& definition = instance.advertisement.contract;
@@ -480,7 +468,7 @@ PluginDiscoveryResult NodeDirectory::ListPluginPublications(
                            limits.maxQueuedTasks,     limits.maxQueuedInputBytes, limits.maxInputBytes,
                            limits.maxResultBytes};
             // 在分配新档位和复制操作前拒绝，已有档位的启用集合合并不额外占额度。
-            if (profiles.size() == maxProfiles && profiles.find(key) == profiles.end()) {
+            if (profiles.size() == maxProfiles && !profiles.contains(key)) {
                 return PluginDiscoveryFailure::kCapacity;
             }
             auto [found, inserted] = profiles.try_emplace(std::move(key));
@@ -558,7 +546,7 @@ std::size_t NodeDirectory::NodeCount() const
 
 bool NodeDirectory::HasNode(const std::string& endpoint) const
 {
-    return m_workers.find(endpoint) != m_workers.end();
+    return m_workers.contains(endpoint);
 }
 
 bool NodeDirectory::IsCurrent(const NodeSessionIdentity& session, NodeServiceTimePoint now) const
@@ -624,14 +612,11 @@ NodePluginReportResult NodeDirectory::CommitReport(
     };
     for (const auto& plugin : state.reportedInstances) {
         auto& workers = prepareRoute(plugin->m_instance->advertisement.contract.release).workers;
-        workers.erase(std::remove(workers.begin(), workers.end(), state.slot), workers.end());
+        std::erase(workers, state.slot);
     }
     for (const auto& plugin : instances) {
         auto& workers = prepareRoute(plugin->m_instance->advertisement.contract.release).workers;
-        const auto insertion =
-            std::lower_bound(workers.begin(), workers.end(), state.slot, [](const auto& left, const auto& right) {
-                return left->m_endpoint < right->m_endpoint;
-            });
+        const auto insertion = std::ranges::lower_bound(workers, state.slot->m_endpoint, {}, &NodeSlot::m_endpoint);
         if (insertion == workers.end() || *insertion != state.slot) {
             workers.insert(insertion, state.slot);
         }
@@ -713,7 +698,7 @@ void NodeDirectory::RemoveWorkerRoutes(const WorkerState& state)
     // 直接使用索引中已拥有的键，撤销提交不再复制字符串或分配临时发布键。
     for (auto route = m_workersByRelease.begin(); route != m_workersByRelease.end();) {
         auto& workers = route->second.workers;
-        workers.erase(std::remove(workers.begin(), workers.end(), state.slot), workers.end());
+        std::erase(workers, state.slot);
         if (!workers.empty()) {
             ++route;
             continue;

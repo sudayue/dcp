@@ -28,8 +28,7 @@ struct TaskTreeLimits
 struct TaskOperation
 {
     std::string name;
-    bool operator==(const TaskOperation& other) const noexcept { return name == other.name; }
-    bool operator!=(const TaskOperation& other) const noexcept { return !(*this == other); }
+    bool operator==(const TaskOperation& other) const noexcept = default;
 };
 /** @brief 一次控制绑定的不可变描述；树、通信调用和退出附件共享同一份事实。 */
 struct TaskExecutionBinding

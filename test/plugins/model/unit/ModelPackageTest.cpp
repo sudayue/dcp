@@ -297,6 +297,32 @@ TEST_F(ModelPackageTest, RejectsLibraryRootSymlinkToPackageParent)
     EXPECT_NE(error.find("越界"), std::string::npos);
 }
 
+TEST_F(ModelPackageTest, RejectsLibrarySymlinkToSiblingWithSameTextPrefix)
+{
+    const auto sibling = m_directory / "lib-extra";
+    fs::create_directory(sibling);
+    fs::rename(m_directory / "lib/libtest_algo.so", sibling / "libtest_algo.so");
+    fs::create_symlink(sibling / "libtest_algo.so", m_directory / "lib/libtest_algo.so");
+    std::string error;
+    EXPECT_FALSE(ModelPackage::Read(m_directory, error));
+    EXPECT_NE(error.find("越界"), std::string::npos);
+}
+
+TEST_F(ModelPackageTest, AcceptsNestedLibraryInsideDeclaredRoot)
+{
+    fs::create_directory(m_directory / "lib/nested");
+    fs::rename(m_directory / "lib/libtest_algo.so", m_directory / "lib/nested/libtest_algo.so");
+    m_metadata["dynamic_link_lib_name"] = "nested/libtest_algo.so";
+    WriteMetadata();
+    std::string error;
+    const auto package = ModelPackage::Read(m_directory, error);
+    if (!package) {
+        FAIL() << "合法嵌套库路径读取失败：" << error;
+        return;
+    }
+    EXPECT_EQ(package->libraryPath, fs::canonical(m_directory / "lib/nested/libtest_algo.so"));
+}
+
 TEST_F(ModelPackageTest, RejectsFractionalAndOverflowingCapacities)
 {
     for (const nlohmann::json& value :

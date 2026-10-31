@@ -525,7 +525,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             return;
         }
         try {
-            if (retiredPluginReports.find(record.Metadata().binding.taskId) != retiredPluginReports.end()) {
+            if (retiredPluginReports.contains(record.Metadata().binding.taskId)) {
                 return;
             }
             retiredPluginReportOrder.emplace_back(record.Metadata().binding.taskId, record.Target().instanceId);
@@ -707,7 +707,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                     for (auto& [id, record] : tasks) {
                         (void)id;
                         if (!record.NeedsObservation() || (!report && record.IsDrained()) ||
-                            observingPlugins.count(record.Target().instanceId) != 0 ||
+                            observingPlugins.contains(record.Target().instanceId) ||
                             record.lastChecked + std::chrono::milliseconds(20) > now) {
                             continue;
                         }

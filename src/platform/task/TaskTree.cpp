@@ -175,7 +175,7 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateChildCall(
     if (const auto failure = ValidateCaller(taskId, now)) {
         return failure;
     }
-    if (m_cancelledCalls.count({taskId, requestId}) != 0) {
+    if (m_cancelledCalls.contains({taskId, requestId})) {
         return TaskAdmissionFailure::kCancelled;
     }
     return std::nullopt;
@@ -221,7 +221,7 @@ std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(Chil
     if (!frozen || requestedRelease != *frozen || operation.name.empty()) {
         return TaskAdmissionFailure::kReleaseMismatch;
     }
-    if (taskId.empty() || m_tasks.count(taskId) != 0) {
+    if (taskId.empty() || m_tasks.contains(taskId)) {
         return TaskAdmissionFailure::kDuplicateTask;
     }
     deadline = std::min(deadline, parent->deadline);
@@ -273,7 +273,7 @@ std::variant<std::vector<std::string>, TaskAdmissionFailure> TaskTree::CancelChi
         return *failure;
     }
     const auto key = std::make_pair(callerTaskId, requestId);
-    if (m_cancelledCalls.count(key) == 0 && m_cancelledCalls.size() >= 1024) {
+    if (!m_cancelledCalls.contains(key) && m_cancelledCalls.size() >= 1024) {
         return TaskAdmissionFailure::kCapacity;
     }
     std::vector<std::string> pending;

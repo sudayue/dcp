@@ -169,6 +169,31 @@ unshare --map-current-user --net --keep-caps bash -lc '
 编译错误与 `.clang-tidy` 错误级诊断必须处理；命名、性能和复杂度提示仍需审查，退出 0 不等于零告警。
 确认误报只在最窄位置使用带检查名和中文理由的例外，不通过机械拆分、降低阈值或目录级关闭规则消除提示。
 
+## 本轮逐模块精简验收（2026-10-31）
+
+本次代码整改独立于文档合并及下文历史验收。以 `ea3b19311389b03e11768a215f0e034fb2d220cd`
+加本轮48个手写C++文件为范围（40生产、8测试），生产净减少195行；逐模块问题、保留依据、
+命令、源码摘要及原始日志见 `build/verification/reuse-20261031/` 的
+`module-review.md`、`commands.txt`、`final-results.json`，不恢复历史长篇整改文档。
+
+主要整改为18个既有完整值默认比较、容器擦除/存在/前后缀及成员投影；Console复用既有FD RAII，
+Job复用MatchesJob，节点报告移动接管，Runtime结果规范化收敛到Finish，声学直接复用Encode校验，
+Stream复用完整解码报告和快照回调。保持原异常规格、NodeSnapshot深比较、实例代次、子执行事实、
+ACK/真实退出、固定小端和Model路径组件边界；不新增依赖、抽象层、状态或线上字段。
+
+| 实际验证 | 结果与证据 |
+|---|---|
+| 正式Debug/Release全量入口 | 各127/127，460.20/371.49秒；`tests-debug.log`、`tests-release.log`。Debug已配置树重编224步，Release正式build.sh成功，全部消费者另重编143步；含真实安装、两ABI及HTTP各拓扑 |
+| 最后测试变更定向复验 | Console故障用例加强后Debug重编1/1；Model测试optional显式失败返回后Debug/Release/ASan均重编1/1；`console-final-debug.log`、`model-package-final-*.log`。生产源没有后续变化，不把定向复验冒充新一轮全量 |
+| 改动单元完整规则静态分析 | 首轮39单元仅新增ModelPackageTest一处optional访问阻断；修正后该文件完整规则退出0，其余38单元未变且无阻断。保留`tidy-debug.log`失败与`tidy-model-package-final.log`复验；规则及豁免不变，不宣称全仓tidy |
+| 格式与两配置依赖门禁 | 48文件LLVM18格式及差异空白通过；Debug/Release标准分区、JSON功能面、禁链、实际头依赖、独立链接和动态库均通过；`format-final.log`、`dependencies-{debug,release}.log` |
+| 定向ASan/UBSan | 已配置独立树重编7目标，7/7、189用例、10.80秒；Stream/Relay、Runtime、NodeService、Model包、Console和BAC1；`build-asan.log`、`asan-tests.log` |
+
+Sanitizer保持leak/strict_string_checks/halt_on_error；唯一既有brpc抑制匹配27次/2376字节，
+有2次非致命`__asan_handle_no_return`栈切换警告，无后续检测器错误。Conan共享依赖未插桩。
+本轮未做TSan、ARM实机、最低GCC13完整构建、完整Docker产品镜像或Global/Scjs正式工程验收；
+没有性能测量，不将减少复制/校验次数外推为端到端提速。未部署或发布，原临时目录与并行文档整理保留。
+
 ## 可追溯的历史验收摘要
 
 以下为原文迁移摘要，未在本次文档整理中重跑。测试数、源码与环境保持各专题自身范围；

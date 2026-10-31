@@ -45,31 +45,26 @@ ConsoleCapture::ConsoleCapture(std::filesystem::path path, std::size_t maxBytes,
     if (::pipe2(pipe.data(), O_CLOEXEC) != 0) {
         throw std::runtime_error("无法建立 console 管道");
     }
-    m_read = pipe[0];
-    m_stdout = ::fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3);
-    m_stderr = ::fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
-    if (m_stdout < 0 || m_stderr < 0 || ::dup2(pipe[1], STDOUT_FILENO) < 0 || ::dup2(pipe[1], STDERR_FILENO) < 0) {
-        if (m_stdout >= 0) {
-            static_cast<void>(::dup2(m_stdout, STDOUT_FILENO));
-            ::close(m_stdout);
+    m_read = file::UniqueFileDescriptor(pipe[0]);
+    file::UniqueFileDescriptor pipeWrite(pipe[1]);
+    m_stdout = file::UniqueFileDescriptor(::fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3));
+    m_stderr = file::UniqueFileDescriptor(::fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3));
+    if (m_stdout.Get() < 0 || m_stderr.Get() < 0 || ::dup2(pipeWrite.Get(), STDOUT_FILENO) < 0 ||
+        ::dup2(pipeWrite.Get(), STDERR_FILENO) < 0) {
+        if (m_stdout.Get() >= 0) {
+            static_cast<void>(::dup2(m_stdout.Get(), STDOUT_FILENO));
         }
-        if (m_stderr >= 0) {
-            static_cast<void>(::dup2(m_stderr, STDERR_FILENO));
-            ::close(m_stderr);
+        if (m_stderr.Get() >= 0) {
+            static_cast<void>(::dup2(m_stderr.Get(), STDERR_FILENO));
         }
-        ::close(pipe[1]);
-        ::close(m_read);
         throw std::runtime_error("无法接管 console 输出");
     }
-    ::close(pipe[1]);
+    pipeWrite.Close();
     try {
         m_thread = std::thread(&ConsoleCapture::Capture, this);
     } catch (...) {
-        static_cast<void>(::dup2(m_stdout, STDOUT_FILENO));
-        static_cast<void>(::dup2(m_stderr, STDERR_FILENO));
-        ::close(m_stdout);
-        ::close(m_stderr);
-        ::close(m_read);
+        static_cast<void>(::dup2(m_stdout.Get(), STDOUT_FILENO));
+        static_cast<void>(::dup2(m_stderr.Get(), STDERR_FILENO));
         throw;
     }
 }
@@ -77,15 +72,12 @@ ConsoleCapture::ConsoleCapture(std::filesystem::path path, std::size_t maxBytes,
 ConsoleCapture::~ConsoleCapture()
 {
     std::fflush(nullptr);
-    static_cast<void>(::dup2(m_stdout, STDOUT_FILENO));
-    static_cast<void>(::dup2(m_stderr, STDERR_FILENO));
+    static_cast<void>(::dup2(m_stdout.Get(), STDOUT_FILENO));
+    static_cast<void>(::dup2(m_stderr.Get(), STDERR_FILENO));
     m_stopping = true;
     if (m_thread.joinable()) {
         m_thread.join();
     }
-    ::close(m_stdout);
-    ::close(m_stderr);
-    ::close(m_read);
 }
 
 void ConsoleCapture::Write(const char* data, std::size_t size)
@@ -106,14 +98,15 @@ void ConsoleCapture::Write(const char* data, std::size_t size)
             }
             current = 0;
         }
-        const int file = ::open(m_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0640);
-        if (file < 0) {
+        const file::UniqueFileDescriptor file(
+            ::open(m_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0640)
+        );
+        if (file.Get() < 0) {
             throw std::runtime_error("无法写入 console 日志");
         }
         const auto count = std::min(size, m_maxBytes - static_cast<std::size_t>(current));
-        const auto written = ::write(file, data, count);
+        const auto written = ::write(file.Get(), data, count);
         const int failure = errno;
-        ::close(file);
         if (written < 0 && failure == EINTR) {
             continue;
         }
@@ -137,7 +130,7 @@ void ConsoleCapture::Capture() noexcept
         if (std::chrono::steady_clock::now() >= stoppingAt) {
             return;
         }
-        pollfd descriptor{m_read, POLLIN, 0};
+        pollfd descriptor{m_read.Get(), POLLIN, 0};
         const auto available = ::poll(&descriptor, 1, 100);
         if (available < 0 && errno == EINTR) {
             continue;
@@ -148,7 +141,7 @@ void ConsoleCapture::Capture() noexcept
             }
             continue;
         }
-        const auto count = ::read(m_read, buffer.data(), buffer.size());
+        const auto count = ::read(m_read.Get(), buffer.data(), buffer.size());
         if (count <= 0) {
             if (count < 0 && errno == EINTR) {
                 continue;
@@ -161,7 +154,7 @@ void ConsoleCapture::Capture() noexcept
             } catch (...) {
                 failed = true;
                 constexpr char kFailure[] = "console 日志写入失败，停止本次进程\n";
-                const auto diagnosticWritten = ::write(m_stderr, kFailure, sizeof(kFailure) - 1);
+                const auto diagnosticWritten = ::write(m_stderr.Get(), kFailure, sizeof(kFailure) - 1);
                 static_cast<void>(diagnosticWritten);
                 static_cast<void>(::kill(::getpid(), SIGTERM));
             }
