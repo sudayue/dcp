@@ -146,6 +146,8 @@ class PrepareOfflineBundleTest(unittest.TestCase):
         self.assertNotIn('include("', profiles["host"])
         self.assertIn("[platform_tool_requires]\ncmake/3.29.7", profiles["host"])
         self.assertIn("compiler.cppstd=17", profiles["host"])
+        for package in ("abseil", "protobuf", "brpc"):
+            self.assertIn(f"{package}/*:compiler.cppstd=20", profiles["host"])
         self.assertFalse((self.env_dir / "cache/sources/cmake-3.29.7.tgz").exists())
         self.assertTrue(unrelated.exists())
         self.assertFalse(any(call[0] in ("install", "source") for call in self.calls()))

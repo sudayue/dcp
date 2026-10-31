@@ -369,6 +369,8 @@ TEST(InputSnapshotWriterTest, RejectsUnknownEncodingAndPreservesActiveWriteOnDra
     options.directory = directory.Path();
     InputSnapshotWriter writer(options);
     PausedWriteLogger logger;
+    // 故意传入未声明的编码，验证边界拒绝并保持后续写入能力；只豁免本行负例的枚举诊断。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     EXPECT_FALSE(writer.TrySubmit("unknown", "{}", static_cast<PayloadEncoding>(999)));
     ASSERT_TRUE(writer.TrySubmit("active", "{}", PayloadEncoding::kJson));
     ASSERT_TRUE(logger.Sink().AwaitWrite(std::chrono::steady_clock::now() + std::chrono::seconds(2)));

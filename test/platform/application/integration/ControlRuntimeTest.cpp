@@ -82,7 +82,9 @@ TEST_F(ControlRuntimeTest, DiscoveryCapacityReturnsNoPartialDirectoryAndPreserve
     control.SetReady();
     dcp::test::HttpClient client("127.0.0.1", port);
     auto complete = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(complete.response) << complete.transportError;
+    if (!complete.response) {
+        FAIL() << "完整插件目录查询未收到响应：" << complete.transportError;
+    }
     ASSERT_EQ(complete.response->statusCode, 200);
     EXPECT_EQ(nlohmann::json::parse(complete.response->body).at("plugins").size(), 256U);
     auto extra = test::AdvertisePlugin(
@@ -99,11 +101,15 @@ TEST_F(ControlRuntimeTest, DiscoveryCapacityReturnsNoPartialDirectoryAndPreserve
     rpc->ReportPluginsChunk(nullptr, &request, &registered, nullptr);
     ASSERT_TRUE(registered.committed()) << registered.message();
     auto rejected = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(rejected.response) << rejected.transportError;
+    if (!rejected.response) {
+        FAIL() << "目录容量拒绝查询未收到响应：" << rejected.transportError;
+    }
     EXPECT_EQ(rejected.response->statusCode, 503);
     EXPECT_FALSE(nlohmann::json::parse(rejected.response->body).contains("plugins"));
     auto filtered = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.discovery.extra");
-    ASSERT_TRUE(filtered.response) << filtered.transportError;
+    if (!filtered.response) {
+        FAIL() << "单插件目录查询未收到响应：" << filtered.transportError;
+    }
     EXPECT_EQ(filtered.response->statusCode, 200);
     EXPECT_EQ(nlohmann::json::parse(filtered.response->body).at("plugin_id"), "test.discovery.extra");
     control.CloseAdmissions();

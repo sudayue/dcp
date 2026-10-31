@@ -12,8 +12,8 @@
 #   ./docker/scripts/build_base_image.sh --output /path/to/new-image.tar.gz
 #
 # 输出（docker/images/ 目录下）:
-#   dcp-build-base-20.04-amd64.tar.gz          # x86_64
-#   dcp-build-base-20.04-arm64.tar.gz          # arm64
+#   dcp-build-base-24.04-amd64.tar.gz          # x86_64
+#   dcp-build-base-24.04-arm64.tar.gz          # arm64
 
 set -euo pipefail
 
@@ -36,8 +36,8 @@ case "${ARCH}" in
         ;;
 esac
 
-OUTPUT="${PROJECT_DIR}/docker/images/dcp-build-base-20.04-${PKG_ARCH}.tar.gz"
-TAG="dcp-build-base:20.04-${PKG_ARCH}"
+OUTPUT="${PROJECT_DIR}/docker/images/dcp-build-base-24.04-${PKG_ARCH}.tar.gz"
+TAG="dcp-build-base:24.04-${PKG_ARCH}"
 CACHE_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -82,14 +82,14 @@ echo ""
 # ---------------------------------------------------------------------------
 # 基础镜像检查
 # ---------------------------------------------------------------------------
-if ! docker image inspect ubuntu:20.04 &>/dev/null; then
-    BASE_TB="${PROJECT_DIR}/docker/images/ubuntu-20.04-${PKG_ARCH}.tar.gz"
+if ! docker image inspect ubuntu:24.04 &>/dev/null; then
+    BASE_TB="${PROJECT_DIR}/docker/images/ubuntu-24.04-${PKG_ARCH}.tar.gz"
     if [[ -f "${BASE_TB}" ]]; then
-        echo "--- 离线加载 ubuntu:20.04 ---"
+        echo "--- 离线加载 ubuntu:24.04 ---"
         gunzip -c "${BASE_TB}" | docker load
     else
-        echo "⏳ 拉取 ubuntu:20.04（需要网络）..."
-        docker pull ubuntu:20.04
+        echo "⏳ 拉取 ubuntu:24.04（需要网络）..."
+        docker pull ubuntu:24.04
     fi
 fi
 

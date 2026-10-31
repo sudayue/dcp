@@ -102,7 +102,9 @@ TEST(PluginRegistrationSession, DuplicateCommitIsExactAndDoesNotRenewHeartbeat)
         catalog.RegisterPlugin(registered.instance.sessionId, command, now + std::chrono::milliseconds(9));
     EXPECT_EQ(retry.status, RegisterStatus::kIdempotent);
     const auto current = catalog.Find(command.instanceId, now);
-    ASSERT_TRUE(current);
+    if (!current) {
+        FAIL() << "未找到已登记插件实例快照";
+    }
     EXPECT_EQ(current->heartbeatDeadline, now + std::chrono::milliseconds(20));
     ++command.processStartTicks;
     EXPECT_FALSE(catalog.RegisterPlugin(registered.instance.sessionId, command, now).IsSuccess());
@@ -148,7 +150,9 @@ TEST(PluginRegistrationSession, UnsweptExpiredCommitReportsOldSessionOnce)
     ASSERT_TRUE(first.IsChanged());
     const auto next = Register(catalog, Command("second"), now + std::chrono::milliseconds(10));
     ASSERT_TRUE(next.IsChanged());
-    ASSERT_TRUE(next.replaced);
+    if (!next.replaced) {
+        FAIL() << "新会话登记未返回被替换实例";
+    }
     EXPECT_EQ(next.replaced->instance.sessionId, first.instance.sessionId);
     EXPECT_TRUE(catalog.Expire(now + std::chrono::milliseconds(10)).empty());
     EXPECT_FALSE(
@@ -165,7 +169,9 @@ TEST(PluginRegistrationSession, SameProcessNewSessionInheritsAllOutstandingCredi
     const auto first = Register(catalog, command, now);
     ASSERT_TRUE(first.IsChanged());
     const auto held = catalog.Reserve(Selection(command), 1, now);
-    ASSERT_TRUE(held);
+    if (!held) {
+        FAIL() << "旧会话未能预留插件目标";
+    }
     ASSERT_TRUE(catalog.Remove(first.instance, node_execution::PluginRemovalReason::kUnregistered));
     const auto next = Register(catalog, command, now);
     ASSERT_TRUE(next.IsChanged());
@@ -184,12 +190,16 @@ TEST(PluginRegistrationSession, OldProcessReleaseDoesNotReturnNewProcessCredit)
     const auto first = Register(catalog, command, now);
     ASSERT_TRUE(first.IsChanged());
     const auto held = catalog.Reserve(Selection(command), 1, now);
-    ASSERT_TRUE(held);
+    if (!held) {
+        FAIL() << "旧进程未能预留插件目标";
+    }
     ASSERT_TRUE(catalog.Remove(first.instance, node_execution::PluginRemovalReason::kUnregistered));
     command.instanceId = "new";
     ASSERT_TRUE(Register(catalog, command, now).IsChanged());
     const auto current = catalog.Reserve(Selection(command), 1, now);
-    ASSERT_TRUE(current);
+    if (!current) {
+        FAIL() << "新进程未能预留插件目标";
+    }
     catalog.Release(*held);
     EXPECT_FALSE(catalog.Reserve(Selection(command), 1, now));
     catalog.Release(*current);
@@ -261,7 +271,9 @@ TEST(PluginReleaseCatalog, ExactReleaseOperationAndInputLimitsParticipateInSelec
     const auto command = Command();
     ASSERT_TRUE(Register(catalog, command, now).IsChanged());
     const auto target = catalog.Reserve(Selection(command), 16, now);
-    ASSERT_TRUE(target);
+    if (!target) {
+        FAIL() << "未能预留输入上限对应的插件目标";
+    }
     EXPECT_EQ(target->operation.maxInputBytes, 16U);
     EXPECT_FALSE(catalog.Reserve(Selection(command), 17, now));
     auto selection = Selection(command);
@@ -304,7 +316,9 @@ TEST(PluginReleaseCatalog, HeterogeneousCapacityAndPinnedSelectionRemainIsolated
     ASSERT_TRUE(original.IsChanged());
     ASSERT_TRUE(Register(catalog, second, now).IsChanged());
     const auto held = catalog.Reserve(Selection(first), 1, now, first.instanceId);
-    ASSERT_TRUE(held);
+    if (!held) {
+        FAIL() << "首个插件实例未能取得预留目标";
+    }
     EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now, first.instanceId));
     for (int index = 0; index < 3; ++index) {
         EXPECT_TRUE(catalog.Reserve(Selection(first), 1, now, second.instanceId));
@@ -338,11 +352,15 @@ TEST(PluginReleaseCatalog, EnabledSubsetsRouteWithoutChangingCompleteRelease)
     ASSERT_TRUE(Register(catalog, first, now).IsChanged());
     ASSERT_TRUE(Register(catalog, second, now).IsChanged());
     auto copy = catalog.Reserve(Selection(first), 1, now);
-    ASSERT_TRUE(copy);
+    if (!copy) {
+        FAIL() << "首个操作实例未能取得预留目标";
+    }
     EXPECT_EQ(copy->instanceId, first.instanceId);
     const PluginSelection other{first.advertisement.contract.release, "echo.other"};
     auto alternate = catalog.Reserve(other, 1, now);
-    ASSERT_TRUE(alternate);
+    if (!alternate) {
+        FAIL() << "替代操作实例未能取得预留目标";
+    }
     EXPECT_EQ(alternate->instanceId, second.instanceId);
     const auto snapshot = catalog.CaptureAdvertisements(now);
     ASSERT_EQ(snapshot.size(), 2U);
@@ -364,16 +382,22 @@ TEST(PluginReleaseCatalog, OnlyLiveEligibleInstancesParticipateInRoundRobinAndEx
     ASSERT_TRUE(Register(catalog, second, now + std::chrono::milliseconds(5)).IsChanged());
     const auto selectionTime = now + std::chrono::milliseconds(5);
     auto selected = catalog.Reserve(Selection(first), 1, selectionTime);
-    ASSERT_TRUE(selected);
+    if (!selected) {
+        FAIL() << "轮询未返回首个可用实例";
+    }
     EXPECT_EQ(selected->instanceId, first.instanceId);
     catalog.Release(*selected);
     selected = catalog.Reserve(Selection(first), 1, selectionTime);
-    ASSERT_TRUE(selected);
+    if (!selected) {
+        FAIL() << "轮询未返回第二个可用实例";
+    }
     EXPECT_EQ(selected->instanceId, second.instanceId);
     catalog.Release(*selected);
     const auto expired = now + std::chrono::milliseconds(10);
     selected = catalog.Reserve(Selection(first), 1, expired);
-    ASSERT_TRUE(selected);
+    if (!selected) {
+        FAIL() << "过期清理前未返回存活实例";
+    }
     EXPECT_EQ(selected->instanceId, second.instanceId);
     EXPECT_FALSE(catalog.Reserve(Selection(first), 1, expired, first.instanceId));
     EXPECT_EQ(catalog.Expire(expired).size(), 1U);
@@ -395,13 +419,19 @@ TEST(PluginReleaseCatalog, RouteBucketsRemainIsolatedAcrossRemovalAndClear)
     ASSERT_TRUE(Register(catalog, other, now).IsChanged());
     ASSERT_TRUE(Register(catalog, version, now).IsChanged());
     auto held = catalog.Reserve(Selection(first), 1, now);
-    ASSERT_TRUE(held);
+    if (!held) {
+        FAIL() << "撤销前的插件实例未能取得预留目标";
+    }
     ASSERT_TRUE(catalog.Remove(registered.instance, node_execution::PluginRemovalReason::kUnregistered));
     EXPECT_FALSE(catalog.Reserve(Selection(first), 1, now));
     auto otherTarget = catalog.Reserve(Selection(other), 1, now);
     auto versionTarget = catalog.Reserve(Selection(version), 1, now);
-    ASSERT_TRUE(otherTarget);
-    ASSERT_TRUE(versionTarget);
+    if (!otherTarget) {
+        FAIL() << "其他操作的预留目标缺失";
+    }
+    if (!versionTarget) {
+        FAIL() << "其他版本的预留目标缺失";
+    }
     catalog.Release(*held);
     catalog.Release(*otherTarget);
     catalog.Release(*versionTarget);

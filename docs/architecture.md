@@ -2,6 +2,11 @@
 
 ## 当前实现与验收边界
 
+自有代码以 C++20 构建，最低 GCC/G++ 13；外部 FastAcoustic 原核与 Model 算法包继续 C++17。
+Abseil/protobuf/brpc 以 C++20 统一重建，版本不变；其它依赖保留原标准。声学共享 JSON 通过唯一
+nlohmann 目标固定 C++17 功能面并关闭三路比较/ranges，避免比较接口随消费者语言模式变化。
+Model 保留 string_ref/cstr 及原所有权约定；string_ref 要求兼容的 libstdc++11 ABI 和运行库。
+
 当前生产设计为 DCP 1.6.1：HTTP v4、平台/插件 RPC，以及 Bellhop 已准备断面 BTL1/BAC1 v1。
 具体插件 `dcp_plugin_acoustic` 只公开 `calculate`（JSON → Binary）。
 原完整 plan+task/业务 protobuf v2 链退出生产；历史科学参考保留在测试树。

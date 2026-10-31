@@ -38,7 +38,9 @@ TEST(PluginDirectoryTest, ProcessIdentityAndOriginalDeclarationAreFrozenPerSessi
     ++command.processStartTicks;
     EXPECT_EQ(directory.RegisterPlugin(registered.instance.sessionId, command).status, RegisterStatus::kConflict);
     const auto current = directory.Find(command.instanceId);
-    ASSERT_TRUE(current);
+    if (!current) {
+        FAIL() << "登记后缺少插件实例快照";
+    }
     EXPECT_EQ(current->processId, 123U);
     EXPECT_EQ(current->processStartTicks, 456U);
 }
@@ -106,7 +108,9 @@ TEST(PluginDirectoryTest, ReservationMoveAndExceptionReturnExactlyOneCredit)
     ASSERT_TRUE(test::RegisterPlugin(directory, Command()).IsChanged());
     {
         auto first = directory.Reserve(test::TestSelection(), 1);
-        ASSERT_TRUE(first);
+        if (!first) {
+            FAIL() << "首次预留未返回插件目标";
+        }
         auto moved = std::move(*first);
         first.reset();
         EXPECT_FALSE(directory.Reserve(test::TestSelection(), 1));
@@ -187,7 +191,10 @@ TEST(PluginDirectoryTest, ConcurrentBeginCannotStealAlreadyActiveEndpoint)
     });
     for (int index = 0; index < 100; ++index) {
         const auto target = directory.Reserve(test::TestSelection(), 1);
-        ASSERT_TRUE(target);
+        if (!target) {
+            first.join();
+            FAIL() << "并发登记期间未能预留已激活实例";
+        }
         EXPECT_EQ(target->Target().instanceId, "first");
     }
     first.join();
@@ -201,7 +208,9 @@ TEST(PluginDirectoryTest, WorkerInputLimitIsConsistentAcrossFindSnapshotAndReser
     const auto command = Command();
     ASSERT_TRUE(test::RegisterPlugin(directory, command).IsChanged());
     const auto current = directory.Find(command.instanceId);
-    ASSERT_TRUE(current);
+    if (!current) {
+        FAIL() << "输入上限查询缺少插件实例快照";
+    }
     EXPECT_EQ(current->advertisement.enabledOperations.front().maxInputBytes, 8U);
     const auto snapshot = directory.CaptureAdvertisements();
     ASSERT_EQ(snapshot->size(), 1U);
@@ -209,7 +218,9 @@ TEST(PluginDirectoryTest, WorkerInputLimitIsConsistentAcrossFindSnapshotAndReser
     EXPECT_EQ(snapshot->front().advertisement.contract, command.advertisement.contract);
     EXPECT_FALSE(directory.Reserve(test::TestSelection(), 9));
     auto held = directory.Reserve(test::TestSelection(), 8);
-    ASSERT_TRUE(held);
+    if (!held) {
+        FAIL() << "输入上限内未能预留插件目标";
+    }
     EXPECT_EQ(held->Target().operation.maxInputBytes, 8U);
 }
 
@@ -221,17 +232,25 @@ TEST(PluginDirectoryTest, MoveAssignmentReturnsPreviousCreditBeforeTakingNewOwne
     ASSERT_TRUE(test::RegisterPlugin(directory, command).IsChanged());
     auto first = directory.Reserve(test::TestSelection(), 1);
     auto second = directory.Reserve(test::TestSelection(), 1);
-    ASSERT_TRUE(first);
-    ASSERT_TRUE(second);
+    if (!first) {
+        FAIL() << "移动赋值前缺少第一个预留目标";
+    }
+    if (!second) {
+        FAIL() << "移动赋值前缺少第二个预留目标";
+    }
     EXPECT_FALSE(directory.Reserve(test::TestSelection(), 1));
     *first = std::move(*second);
     second.reset();
     auto current = directory.Find(command.instanceId);
-    ASSERT_TRUE(current);
+    if (!current) {
+        FAIL() << "移动赋值后缺少插件实例快照";
+    }
     EXPECT_EQ(current->activeInvocations, 1U);
     first.reset();
     current = directory.Find(command.instanceId);
-    ASSERT_TRUE(current);
+    if (!current) {
+        FAIL() << "释放预留后缺少插件实例快照";
+    }
     EXPECT_EQ(current->activeInvocations, 0U);
 }
 }  // namespace

@@ -315,7 +315,9 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
     const auto response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input", "application/x-protobuf"
     );
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "故障场景请求未收到HTTP响应：" << response.transportError;
+    }
     int expectedStatus = 500;
     const auto expectedCode = scenario.expectedCode;
     if (expectedCode == 402) {

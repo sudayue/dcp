@@ -563,7 +563,9 @@ TEST_F(PlatformHttpServiceTest, PartialUploadsCreateNoJobAndCompleteBodyExecutes
         SCOPED_TRACE(chunked);
         ASSERT_TRUE(WaitTaskDrain());
         const auto before = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
-        ASSERT_TRUE(before.response) << before.transportError;
+        if (!before.response) {
+            FAIL() << "未收到完整 HTTP 响应：" << before.transportError;
+        }
         const auto baseline = Json::parse(before.response->body);
         RawHttpUpload connection(m_httpPort);
         const auto framing = chunked ? "Transfer-Encoding: chunked" : "Content-Length: 8";
@@ -576,7 +578,9 @@ TEST_F(PlatformHttpServiceTest, PartialUploadsCreateNoJobAndCompleteBodyExecutes
         EXPECT_FALSE(connection.HasIncomingData(100ms));
         EXPECT_EQ(m_gate->calls.load(), completed);
         const auto during = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
-        ASSERT_TRUE(during.response) << during.transportError;
+        if (!during.response) {
+            FAIL() << "未收到完整 HTTP 响应：" << during.transportError;
+        }
         const auto pending = Json::parse(during.response->body);
         EXPECT_EQ(pending.at("tasks").at("records"), baseline.at("tasks").at("records"));
         EXPECT_EQ(pending.at("result_delivery").at("buffered_size"), 0);
@@ -595,7 +599,9 @@ TEST_F(PlatformHttpServiceTest, PartialUploadsCreateNoJobAndCompleteBodyExecutes
 TEST_F(PlatformHttpServiceTest, SynchronousResultsLeaveNoBufferedPayloadAfterHandoff)
 {
     auto response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     ASSERT_EQ(response.response->statusCode, 200);
     const auto initial = Json::parse(response.response->body);
     EXPECT_FALSE(initial.contains("result_store"));
@@ -615,7 +621,9 @@ TEST_F(PlatformHttpServiceTest, SynchronousResultsLeaveNoBufferedPayloadAfterHan
     ASSERT_TRUE(WaitCalls(1));
     EXPECT_FALSE(connection.HasIncomingData(100ms));
     response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     const auto pending = Json::parse(response.response->body).at("result_delivery");
     EXPECT_EQ(pending.at("buffered_size"), 0);
     EXPECT_EQ(pending.at("entries"), 0);
@@ -628,14 +636,20 @@ TEST_F(PlatformHttpServiceTest, SynchronousResultsLeaveNoBufferedPayloadAfterHan
     ASSERT_NE(result.find(" 200 "), std::string::npos) << result;
     EXPECT_EQ(RawHttpUpload::ResponseBody(result), "block");
     response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     const auto published = Json::parse(response.response->body).at("result_delivery");
     EXPECT_EQ(published.at("buffered_size"), 0);
     EXPECT_EQ(published.at("entries"), 0);
     const auto head = m_client->Request(brpc::HTTP_METHOD_HEAD, "/api/dcp/v4/metrics");
     const auto rejected = m_client->Request(brpc::HTTP_METHOD_POST, "/api/dcp/v4/metrics", "", "application/json");
-    ASSERT_TRUE(head.response) << head.transportError;
-    ASSERT_TRUE(rejected.response) << rejected.transportError;
+    if (!head.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << head.transportError;
+    }
+    if (!rejected.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << rejected.transportError;
+    }
     EXPECT_EQ(head.response->statusCode, 200);
     EXPECT_EQ(rejected.response->statusCode, 405);
 }
@@ -647,7 +661,9 @@ TEST_F(PlatformHttpServiceTest, BinaryBodyCrossesBothFormalRpcHopsAndReturnsDire
         bytes[index] = static_cast<char>(index % 256);
     }
     const auto result = Invoke(bytes);
-    ASSERT_TRUE(result.response) << result.transportError;
+    if (!result.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << result.transportError;
+    }
     ASSERT_EQ(result.response->statusCode, 200) << result.response->body;
     EXPECT_EQ(result.response->body, bytes);
     ExpectStandardResultHeaders(*result.response, "application/x-protobuf");
@@ -672,7 +688,9 @@ TEST_F(PlatformHttpJsonTest, JsonInputReturnsOpaqueBinaryDirectlyAcrossBothRpcHo
     const auto response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", input, "application/json"
     );
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     ASSERT_EQ(response.response->statusCode, 200) << response.response->body;
     const auto bytes = std::string("BTL1\0", 5) + input;
     EXPECT_EQ(response.response->body, bytes);
@@ -699,7 +717,9 @@ TEST_F(PlatformHttpBinaryTest, BinaryInputAndOutputPreserveNullBytesWithoutChang
     const auto response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", bytes, "application/octet-stream"
     );
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     ASSERT_EQ(response.response->statusCode, 200) << response.response->body;
     EXPECT_EQ(response.response->body, bytes);
     ExpectStandardResultHeaders(*response.response, "application/octet-stream");
@@ -712,7 +732,9 @@ TEST_F(PlatformHttpBinaryTest, BinaryInputAndOutputPreserveNullBytesWithoutChang
 TEST_F(PlatformHttpServiceTest, DiscoveryExposesOperationEncodingsAndWholeCapacityProfile)
 {
     const auto response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     const auto directory = Json::parse(response.response->body);
     ASSERT_EQ(directory.at("plugins").size(), 1U);
     const auto& release = directory.at("plugins").at(0).at("releases").at(0);
@@ -730,10 +752,14 @@ TEST_F(PlatformHttpServiceTest, DiscoveryExposesOperationEncodingsAndWholeCapaci
     EXPECT_EQ(release.at("capacity_profiles").at(0).at("max_running"), 1);
     EXPECT_EQ(release.at("capacity_profiles").at(0).at("max_queued"), 0);
     const auto details = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.binary");
-    ASSERT_TRUE(details.response) << details.transportError;
+    if (!details.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << details.transportError;
+    }
     EXPECT_EQ(Json::parse(details.response->body).at("releases").at(0), release);
     const auto head = m_client->Request(brpc::HTTP_METHOD_HEAD, "/api/dcp/v4/plugins/test.binary");
-    ASSERT_TRUE(head.response) << head.transportError;
+    if (!head.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << head.transportError;
+    }
     EXPECT_EQ(head.response->statusCode, 200);
     EXPECT_TRUE(head.response->body.empty());
 }
@@ -835,31 +861,43 @@ TEST_F(PlatformHttpServiceTest, ContentTypeAndUnknownTargetsAreRejectedBeforeAlg
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input",
         "application/x-protobuf,application/x-protobuf"
     );
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     EXPECT_EQ(response.response->statusCode, 415);
     response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.absent/calculate", "input", "application/x-protobuf"
     );
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     EXPECT_EQ(response.response->statusCode, 404);
     response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/absent", "input", "application/x-protobuf"
     );
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     EXPECT_EQ(response.response->statusCode, 404);
     response =
         m_client->Request(brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input", "text/plain");
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     EXPECT_EQ(response.response->statusCode, 415);
     response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "{}", "application/json"
     );
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     EXPECT_EQ(response.response->statusCode, 415);
     response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v3/plugins/test.binary/calculate", "input", "application/x-protobuf"
     );
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     EXPECT_EQ(response.response->statusCode, 404);
     EXPECT_EQ(m_gate->calls.load(), 0);
 }
@@ -873,7 +911,9 @@ TEST_F(PlatformHttpServiceTest, HighestPublicationWithoutDefaultRejectsAmbiguous
     const auto response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input", "application/x-protobuf"
     );
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     EXPECT_EQ(response.response->statusCode, 400) << response.response->body;
     EXPECT_EQ(m_gate->calls.load(), 0);
     EXPECT_TRUE(host->Stop());
@@ -888,7 +928,9 @@ TEST_F(PlatformHttpServiceTest, HighestPublicationInsufficientCapacityDoesNotExe
     const auto response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input", "application/x-protobuf"
     );
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     EXPECT_EQ(response.response->statusCode, 503);
     EXPECT_EQ(m_gate->calls.load(), 0);
     EXPECT_TRUE(host->Stop());
@@ -900,7 +942,9 @@ TEST_F(PlatformHttpServiceTest, FailureReturnsOnlyPublicFieldsAndLogsInternalDia
     const auto sink = std::make_shared<CapturedHttpLog>();
     spdlog::set_default_logger(std::make_shared<spdlog::logger>("http-failure-test", sink));
     const auto response = Invoke("fail");
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     ASSERT_EQ(response.response->statusCode, 500) << response.response->body;
     const auto status = Json::parse(response.response->body);
     EXPECT_EQ(status, (Json{{"code", 301}, {"message", "模型返回失败"}}));
@@ -922,7 +966,9 @@ TEST_F(PlatformHttpServiceTest, FailureReturnsOnlyPublicFieldsAndLogsInternalDia
 TEST_F(PlatformHttpServiceTest, SynchronousResultHasNoPublicJobQueryDownloadOrCancel)
 {
     const auto result = Invoke("bytes");
-    ASSERT_TRUE(result.response) << result.transportError;
+    if (!result.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << result.transportError;
+    }
     ASSERT_EQ(result.response->statusCode, 200);
     EXPECT_EQ(result.response->body, "bytes");
     std::string job;
@@ -935,7 +981,9 @@ TEST_F(PlatformHttpServiceTest, SynchronousResultHasNoPublicJobQueryDownloadOrCa
     for (const auto& retiredPath : {path, path + "/result", path + "/cancel"}) {
         for (const auto method : {brpc::HTTP_METHOD_GET, brpc::HTTP_METHOD_HEAD, brpc::HTTP_METHOD_POST}) {
             const auto response = m_client->Request(method, retiredPath);
-            ASSERT_TRUE(response.response) << response.transportError;
+            if (!response.response) {
+                FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+            }
             EXPECT_EQ(response.response->statusCode, 404) << retiredPath;
         }
     }
@@ -968,7 +1016,9 @@ TEST_F(PlatformHttpDeadlineTest, InvocationDeadlineStartsAfterProgressiveBodyCom
 TEST_F(PlatformHttpDeadlineTest, DeadlineReportsPossibleContinuedAlgorithmAndNeverRetries)
 {
     const auto response = Invoke("block");
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << response.transportError;
+    }
     ASSERT_EQ(response.response->statusCode, 504) << response.response->body;
     const auto status = Json::parse(response.response->body);
     EXPECT_EQ(status.at("code"), 402);
@@ -981,7 +1031,9 @@ TEST_F(PlatformHttpDeadlineTest, DeadlineReportsPossibleContinuedAlgorithmAndNev
     m_gate->condition.notify_all();
     ASSERT_TRUE(WaitTaskDrain());
     const auto metrics = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
-    ASSERT_TRUE(metrics.response) << metrics.transportError;
+    if (!metrics.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << metrics.transportError;
+    }
     const auto results = Json::parse(metrics.response->body).at("result_delivery");
     EXPECT_EQ(results.at("buffered_size"), 0) << "超时之后的迟到成功不能保留结果正文";
     EXPECT_EQ(results.at("entries"), 0);
@@ -990,18 +1042,26 @@ TEST_F(PlatformHttpDeadlineTest, DeadlineReportsPossibleContinuedAlgorithmAndNev
 TEST_F(PlatformHttpServiceTest, MethodAndPathValidationIsSharedByGetAndHead)
 {
     const auto wrongMethod = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.binary/calculate");
-    ASSERT_TRUE(wrongMethod.response) << wrongMethod.transportError;
+    if (!wrongMethod.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << wrongMethod.transportError;
+    }
     EXPECT_EQ(wrongMethod.response->statusCode, 405);
     EXPECT_EQ(wrongMethod.response->HeaderValue("Allow"), "POST");
     const auto invalidId = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/jobs/not-a-uuid");
-    ASSERT_TRUE(invalidId.response) << invalidId.transportError;
+    if (!invalidId.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << invalidId.transportError;
+    }
     EXPECT_EQ(invalidId.response->statusCode, 404);
     const auto head = m_client->Request(brpc::HTTP_METHOD_HEAD, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(head.response) << head.transportError;
+    if (!head.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << head.transportError;
+    }
     EXPECT_EQ(head.response->statusCode, 200);
     EXPECT_TRUE(head.response->body.empty());
     const auto absent = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/jobs/" + GenerateUuidV4());
-    ASSERT_TRUE(absent.response) << absent.transportError;
+    if (!absent.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << absent.transportError;
+    }
     EXPECT_EQ(absent.response->statusCode, 404);
 }
 }  // namespace

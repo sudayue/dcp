@@ -514,7 +514,9 @@ TEST_P(PublicationHandshakeTest, LateHandshakeFailureCannotRemoveAReplacementOrR
         }
         const auto replacement = GenerateUuidV4();
         const auto oldRegistration = node.directory.Find(instance);
-        ASSERT_TRUE(oldRegistration);
+        if (!oldRegistration) {
+            FAIL() << "移除旧实例前缺少登记快照";
+        }
         ASSERT_TRUE(node.directory.Remove(
             {pluginEndpoint, instance, oldRegistration->registrationSessionId},
             node_execution::PluginRemovalReason::kUnregistered

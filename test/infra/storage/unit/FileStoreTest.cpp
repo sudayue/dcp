@@ -114,7 +114,9 @@ TEST_F(FileStoreTest, ReservationsRejectCapacityBeforeExecutionAndNeverEvictExis
     ASSERT_FALSE(m_store->Reserve("pending", 800));
     EXPECT_EQ(m_store->Snapshot().reservedSize, 800U);
     const auto failure = m_store->Reserve("second", 400);
-    ASSERT_TRUE(failure);
+    if (!failure) {
+        FAIL() << "容量不足的存储预留应返回失败原因";
+    }
     EXPECT_EQ(failure->code, storage::FileCode::kCapacity);
     EXPECT_TRUE(m_store->Release("pending"));
     auto lease = Publish("saved", std::string(800, 'x'), 800);
@@ -210,7 +212,9 @@ TEST_F(FileStoreTest, EmptyCommittedTransactionCountsAgainstEntryLimitUntilTrans
     ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
     EXPECT_EQ(m_store->UsedSize(), 0U);
     const auto rejected = m_store->Reserve("next", 1);
-    ASSERT_TRUE(rejected);
+    if (!rejected) {
+        FAIL() << "存储预留应被拒绝并返回失败原因";
+    }
     EXPECT_EQ(rejected->code, storage::FileCode::kCapacity);
     auto transferred = writer.TakeFile();
     ASSERT_TRUE(std::holds_alternative<storage::FileLease>(transferred));
@@ -239,12 +243,16 @@ TEST_F(FileStoreTest, LateTokenAndOldWriterCannotModifyReplacement)
     {
         auto oldWriter = Begin("same", 3, 3);
         const auto oldToken = m_store->ReservationToken("same");
-        ASSERT_TRUE(oldToken);
+        if (!oldToken) {
+            FAIL() << "原存储预留未生成有效令牌";
+        }
         ASSERT_FALSE(oldWriter.Write("old"));
         ASSERT_TRUE(m_store->Release("same", *oldToken));
         ASSERT_FALSE(m_store->Reserve("same", 3));
         const auto newToken = m_store->ReservationToken("same");
-        ASSERT_TRUE(newToken);
+        if (!newToken) {
+            FAIL() << "替换后的存储预留未生成有效令牌";
+        }
         EXPECT_NE(*oldToken, *newToken);
         EXPECT_FALSE(m_store->Release("same", *oldToken));
         EXPECT_EQ(
@@ -385,7 +393,9 @@ TEST_F(FileStoreTest, DiskSafetyWatermarkRefusesReservation)
     m_options.minFreeSize = std::numeric_limits<std::size_t>::max();
     m_store = std::make_unique<storage::FileStore>(m_options);
     const auto failure = m_store->Reserve("job-a", 100);
-    ASSERT_TRUE(failure);
+    if (!failure) {
+        FAIL() << "容量不足的存储预留应返回失败原因";
+    }
     EXPECT_EQ(failure->code, storage::FileCode::kCapacity);
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
@@ -417,7 +427,9 @@ TEST_F(FileStoreTest, FailedPhysicalCleanupRetainsQuotaAndStopsNewAdmissionUntil
     EXPECT_EQ(m_store->Snapshot().activeReaders, 0U);
     EXPECT_EQ(m_store->Snapshot().cleanupFailures, 1U);
     const auto rejected = m_store->Reserve("new", 1);
-    ASSERT_TRUE(rejected);
+    if (!rejected) {
+        FAIL() << "存储预留应被拒绝并返回失败原因";
+    }
     EXPECT_EQ(rejected->code, storage::FileCode::kStorageError);
     m_store.reset();
     m_store = std::make_unique<storage::FileStore>(m_options);

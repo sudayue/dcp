@@ -3,8 +3,12 @@
 # 测试用极小算法 .so（string_ref + cstr 两种调用约定）
 add_library(dcp_test_algo SHARED ${PROJECT_SOURCE_DIR}/test/plugins/model/unit/TestAlgo.cpp)
 target_link_libraries(dcp_test_algo PRIVATE dcp::warnings)
-set_target_properties(dcp_test_algo PROPERTIES OUTPUT_NAME test_algo)
-target_compile_features(dcp_test_algo PRIVATE cxx_std_17)
+# 固定外部包的真实标准，避免兼容夹具随 C++20 宿主一起升级。
+set_target_properties(dcp_test_algo PROPERTIES
+    OUTPUT_NAME test_algo
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
 
 
 

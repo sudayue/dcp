@@ -7,7 +7,7 @@ Global 工程或外部下载文件。普通 Git 文件必须包含归档正文�
 ## 构建前置条件
 
 - Linux 原生 x86_64 或 aarch64；其他系统和交叉编译不属于本离线入口的验收范围。
-- Python 3.10+、CMake 3.16+、Ninja、GNU make、GCC/G++ 9+。
+- Python 3.10+、CMake 3.16+、Ninja、GNU make、GCC/G++ 13+。
 - 完整 C/C++ 开发环境：binutils、libc 和 libstdc++ 的开发头文件、链接库。
 - Bash、常用 GNU 工具（coreutils、findutils、grep、sed、awk、tar、gzip）。
 - Perl 5.10+ 及核心模块；OpenSSL 的配置及生成脚本需要它，DCP 程序运行不需要 Perl。
@@ -15,6 +15,10 @@ Global 工程或外部下载文件。普通 Git 文件必须包含归档正文�
 
 源码包不包含预编译库，所有依赖由目标机器自己的工具链编译。工具名存在不等于任意版本和系统均兼容；
 实际验收环境、执行命令和未覆盖范围记录在 `docs/verification.md`。
+
+DCP 自有目标使用严格 C++20；Conan 依赖默认继续使用 C++17，只有共享 Abseil 头定义的
+Abseil/protobuf/brpc 链统一使用严格 C++20。外部 Model 算法包和 FastAcoustic 原核继续使用 C++17。
+依赖版本不因语言标准变化而升级；Model 的 `cstr/string_ref` 和 libstdc++11 ABI 合同保持。
 
 已安装可正常运行的 Conan 2.29.1 时不需要 pip。没有匹配系统 Conan 时，现有 wheels 可在
 Linux x86_64 / CPython 3.10–3.14 下离线安装到项目运行目录，此回退路径需要 `python3 -m pip`。

@@ -1669,7 +1669,9 @@ TEST_F(HttpServerTest, OwnedBodySurvivesHttpInputTransfer)
     EXPECT_EQ(result.response->statusCode, 200);
     server.Stop();
     server.Join();
-    ASSERT_TRUE(retained);
+    if (!retained) {
+        FAIL() << "处理回调未保留接收请求";
+    }
     EXPECT_EQ(retained->body, std::string(1000, 'x'));
     retained.reset();
 }
@@ -1717,7 +1719,9 @@ TEST_F(HttpServerTest, FixedLengthResponseTransfersTheOriginalBuffer)
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto result = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    ASSERT_TRUE(result.response) << result.transportError;
+    if (!result.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << result.transportError;
+    }
     EXPECT_EQ(result.response->statusCode, 200);
     EXPECT_EQ(result.response->body, body);
     EXPECT_TRUE(result.response->HeaderValue("Transfer-Encoding").empty());
@@ -1735,7 +1739,9 @@ TEST_F(HttpServerTest, EmptyOwnedResultReturnsZeroLength)
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto result = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    ASSERT_TRUE(result.response) << result.transportError;
+    if (!result.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << result.transportError;
+    }
     EXPECT_EQ(result.response->statusCode, 200);
     EXPECT_TRUE(result.response->body.empty());
     EXPECT_EQ(result.response->HeaderValue("Content-Length"), "0");
@@ -1764,7 +1770,9 @@ TEST_F(HttpServerTest, SlowUploadLocalInputLimitDoesNotBlockAnAlreadyOwnedNormal
 
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto result = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    ASSERT_TRUE(result.response) << result.transportError;
+    if (!result.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << result.transportError;
+    }
     EXPECT_EQ(result.response->statusCode, 200);
     EXPECT_EQ(result.response->body, body);
     EXPECT_EQ(result.response->HeaderValue("Content-Length"), std::to_string(body.size()));
@@ -1788,7 +1796,9 @@ TEST_F(HttpServerTest, StopRetainsBackpressuredResponseUntilSocketActuallyDrains
     // socket 队列仍拥有原正文；原正文和入口许可必须继续保留。
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto blocked = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    ASSERT_TRUE(blocked.response) << blocked.transportError;
+    if (!blocked.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << blocked.transportError;
+    }
     EXPECT_EQ(blocked.response->statusCode, 503);
     auto stopped = std::async(std::launch::async, [&server] {
         server.Stop();
@@ -1815,7 +1825,9 @@ TEST_F(HttpServerTest, DisconnectedFixedLengthResponseReturnsMemoryAndAdmissionW
     connection.Abort();
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto next = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    ASSERT_TRUE(next.response) << next.transportError;
+    if (!next.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << next.transportError;
+    }
     EXPECT_EQ(next.response->statusCode, 200);
     EXPECT_EQ(next.response->body, body);
     server.Stop();
@@ -1837,7 +1849,9 @@ TEST_F(HttpServerTest, OrdinaryResponseRetainsMemoryAndAdmissionUntilSocketDrain
     // socket 队列仍拥有原正文；原正文和入口许可必须继续保留。
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto blocked = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(blocked.response) << blocked.transportError;
+    if (!blocked.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << blocked.transportError;
+    }
     EXPECT_EQ(blocked.response->statusCode, 503);
     auto stopped = std::async(std::launch::async, [&server] {
         server.Stop();
@@ -1864,7 +1878,9 @@ TEST_F(HttpServerTest, OrdinaryResponseDisconnectReturnsMemoryAndAdmission)
     connection.Abort();
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto next = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
-    ASSERT_TRUE(next.response) << next.transportError;
+    if (!next.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << next.transportError;
+    }
     EXPECT_EQ(next.response->statusCode, 200);
     EXPECT_EQ(next.response->body, body);
     server.Stop();
@@ -1899,12 +1915,16 @@ TEST_F(HttpServerTest, HeadCannotInvokeAndFileResultIsRejectedWithoutReading)
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto head = client.Request(brpc::HTTP_METHOD_HEAD, std::string(kSubmitPath));
-    ASSERT_TRUE(head.response) << head.transportError;
+    if (!head.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << head.transportError;
+    }
     EXPECT_EQ(head.response->statusCode, 405);
     EXPECT_TRUE(head.response->body.empty());
     EXPECT_EQ(calls.load(), 0);
     const auto rejected = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    ASSERT_TRUE(rejected.response) << rejected.transportError;
+    if (!rejected.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << rejected.transportError;
+    }
     EXPECT_EQ(rejected.response->statusCode, 500);
     EXPECT_EQ(rejected.response->HeaderValue("Content-Type"), "application/json");
     EXPECT_TRUE(rejected.response->HeaderValue("DCP-Job-Id").empty());
@@ -1937,11 +1957,15 @@ TEST_F(HttpServerTest, HandlerFailureReturnsOwnedResultMemoryAndAdmission)
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto failed = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    ASSERT_TRUE(failed.response) << failed.transportError;
+    if (!failed.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << failed.transportError;
+    }
     EXPECT_EQ(failed.response->statusCode, 500);
     EXPECT_FALSE(nlohmann::json::parse(failed.response->body).contains("stage"));
     const auto next = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
-    ASSERT_TRUE(next.response) << next.transportError;
+    if (!next.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << next.transportError;
+    }
     EXPECT_EQ(next.response->statusCode, 200);
     EXPECT_EQ(next.response->body, std::string(512, 'r'));
     server.Stop();

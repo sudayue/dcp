@@ -4,7 +4,7 @@
   "arch": "@DCP_TARGET_ARCH@",
   "compiler": "@CMAKE_CXX_COMPILER_ID@",
   "compiler_version": "@CMAKE_CXX_COMPILER_VERSION@",
-  "cxx_standard": 17,
+  "cxx_standard": @CMAKE_CXX_STANDARD@,
   "glibcxx_use_cxx11_abi": 1,
   "rpc_version": @DCP_RPC_VERSION@,
   "acoustic_schema_version": 1,

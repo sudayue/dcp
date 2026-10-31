@@ -216,7 +216,7 @@ class DevEntryPointTest(unittest.TestCase):
             return subprocess.run(["bash", str(scripts / "build_base_image.sh"), *arguments], cwd=caller,
                                   env={**environment, **extra}, capture_output=True, text=True, timeout=5)
 
-        default = self.root / "docker/images/dcp-build-base-20.04-amd64.tar.gz"
+        default = self.root / "docker/images/dcp-build-base-24.04-amd64.tar.gz"
         default.parent.mkdir()
         default.write_bytes(b"previous-complete-image")
         rejected = run()

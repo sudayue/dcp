@@ -75,6 +75,11 @@ FAST_ACOUSTIC_CODEC = {"dcp_fast_acoustic_result_codec"}
 FAST_ACOUSTIC_CODEC_CONSUMERS = FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
     "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_result_example", "dcp_fast_acoustic_full_reference"}
 HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS
+CXX17_TARGETS = FAST_ACOUSTIC_CORE | {"dcp_test_algo"}
+JSON_DEFINITIONS = {
+    "JSON_HAS_CPP_11": "1", "JSON_HAS_CPP_14": "1", "JSON_HAS_CPP_17": "1",
+    "JSON_HAS_THREE_WAY_COMPARISON": "0", "JSON_HAS_RANGES": "0",
+}
 REQUIRED = PLATFORM_PROTOCOL | SHARED_PROTOCOL | set(MODULE_ROLES) | CORE_TESTS | FAST_ACOUSTIC_CORE
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
@@ -455,6 +460,92 @@ def read_object_dependencies(record, build_dir):
     return ObjectDependencies(text=text, headers=headers)
 
 
+def configured_compile_objects(build_dir):
+    """从 Ninja 当前编译规则取得项目对象，发现编译数据库遗漏，不维护另一份目标清单。"""
+    text = run_tool(["ninja", "-t", "targets", "all"], build_dir)
+    objects = set()
+    for line in text.splitlines():
+        output, separator, rule = line.rpartition(": ")
+        target = re.search(r"(?:^|/)CMakeFiles/(dcp_[^/]+)\.dir/", output)
+        if separator and rule.startswith("CXX_COMPILER__") and target:
+            objects.add((target[1], (build_dir / output).resolve()))
+    return objects
+
+
+def compile_option_errors(record):
+    """核对编译器实际生效的标准选项；严格模式同时排除 GNU 扩展。"""
+    if not record.target.startswith("dcp_"):
+        return []
+    expected = "c++17" if record.target in CXX17_TARGETS else "c++20"
+    standards = [argument.removeprefix("-std=") for argument in record.arguments if argument.startswith("-std=")]
+    actual = standards[-1] if standards else "未显式指定"
+    # 最低支持的 CMake 3.16 使用 c++2a 选择 C++20；GNU 扩展别名仍不能通过。
+    normalized = {"c++2a": "c++20"}.get(actual, actual)
+    if normalized != expected:
+        return [f"编译标准不符合目标合同：{record.target} -> {record.source_path}，要求 {expected}，实际 {actual}"]
+    return []
+
+
+def json_definition_errors(record, headers):
+    """按实际头闭包选择 JSON 消费者，核对统一的跨标准功能面。"""
+    if not any(re.search(r"(?:^|/)nlohmann/(?:json(?:_fwd)?\.hpp|detail/)",
+                         str(header).replace("\\", "/")) for header in headers):
+        return []
+    definitions = {}
+    arguments = iter(record.arguments)
+    for argument in arguments:
+        if argument in {"-D", "-U"}:
+            action, definition = argument, next(arguments, "")
+        elif argument.startswith(("-D", "-U")):
+            action, definition = argument[:2], argument[2:]
+        else:
+            continue
+        name, separator, value = definition.partition("=")
+        if action == "-D":
+            definitions[name] = value if separator else "1"
+        else:
+            definitions.pop(name, None)
+    errors = []
+    for name, value in JSON_DEFINITIONS.items():
+        if definitions.get(name) != value:
+            errors.append(f"JSON 功能面不一致：{record.target} -> {record.source_path}，要求 {name}={value}")
+    for name in sorted(definitions):
+        standard = re.fullmatch(r"JSON_HAS_CPP_(\d+)", name)
+        if standard and int(standard[1]) > 17:
+            errors.append(f"JSON 功能面禁止启用较高标准：{record.target} -> {record.source_path}，{name}")
+    return errors
+
+
+def check_compilation_policy(records, build_dir):
+    """所有项目编译单元遵守标准分区，已编译 JSON 消费者遵守同一宏配置。"""
+    if not (build_dir / "build.ninja").is_file():
+        return [f"缺少编译标准检查所需的 Ninja 配置：{build_dir}"]
+    configured = configured_compile_objects(build_dir)
+    recorded = {(record.target, record.object_path.resolve()) for record in records
+                if record.target.startswith("dcp_")}
+    errors = []
+    if not configured:
+        errors.append("Ninja 配置没有项目 C++ 编译对象")
+    for target, output in sorted(configured - recorded):
+        errors.append(f"缺少标准分区实际编译记录：{target} -> {output}")
+    for target, output in sorted(recorded - configured):
+        errors.append(f"编译记录不属于当前 Ninja 配置：{target} -> {output}")
+    for record in records:
+        if not record.target.startswith("dcp_"):
+            continue
+        errors.extend(compile_option_errors(record))
+        if not record.object_path.is_file():
+            if record.target in CXX17_TARGETS:
+                errors.append(f"缺少 C++17 兼容边界已编译对象：{record.object_path}")
+            continue
+        dependencies = read_object_dependencies(record, build_dir)
+        if "(VALID)" not in dependencies.text or not dependencies.headers:
+            errors.append(f"缺少 JSON 功能面检查所需的有效头闭包：{record.object_path}")
+            continue
+        errors.extend(json_definition_errors(record, dependencies.headers))
+    return errors
+
+
 def acoustic_header_errors(target, headers, source_file=None):
     """检查当前环境、BTL1、Bellhop 原核及具体插件的实际头闭包。"""
     errors = []
@@ -561,7 +652,8 @@ def check_build(build_dir, configured_targets=()):
         record = compile_record(entry)
         if record is not None:
             records.append(record)
-    errors = check_acoustic_headers(records, build_dir, configured_targets)
+    errors = check_compilation_policy(records, build_dir)
+    errors.extend(check_acoustic_headers(records, build_dir, configured_targets))
     errors.extend(check_runtime_headers(records, build_dir))
     errors.extend(check_declared_build(records, build_dir))
     scanned = set()
@@ -680,7 +772,7 @@ def main(argv=None):
         for error in errors:
             print(f"[失败] {error}", file=sys.stderr)
         return 1
-    print(f"[通过] 生产禁链、核心源码、实际头依赖、独立测试链接及动态库检查：{arguments.build_dir}")
+    print(f"[通过] 标准分区、JSON 功能面、生产禁链、实际头依赖、独立测试链接及动态库检查：{arguments.build_dir}")
     return 0
 
 

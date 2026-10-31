@@ -485,7 +485,9 @@ TEST_F(PayloadTest, TransactionPreservesEmptyMultiChunkBodiesAndReservationToken
         const auto reservedSize = std::max<std::size_t>(1, length);
         ASSERT_FALSE(m_store->Reserve("memory", reservedSize));
         const auto token = m_store->ReservationToken("memory");
-        ASSERT_TRUE(token);
+        if (!token) {
+            FAIL() << "存储预留未生成有效令牌";
+        }
         const auto expectedToken = *token;
         auto stale = m_store->BeginWrite("memory", length, "stale-token");
         ASSERT_TRUE(std::holds_alternative<storage::FileFailure>(stale));

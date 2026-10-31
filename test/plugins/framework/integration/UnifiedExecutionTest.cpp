@@ -418,7 +418,9 @@ TEST_F(IndependentConcurrencyTest, TwoFormalPluginsRunSixteenTasksAndQueueTheirN
         gate->ReleaseOne();
         ASSERT_EQ(reply.wait_for(5s), std::future_status::ready);
         auto result = reply.get();
-        ASSERT_TRUE(result.response) << result.transportError;
+        if (!result.response) {
+            FAIL() << "统一执行未收到 HTTP 响应：" << result.transportError;
+        }
         EXPECT_EQ(result.response->statusCode, 200) << result.response->body;
     }
     EXPECT_EQ(gate->Counts(0), (std::pair<std::size_t, std::size_t>{9, 8}));
@@ -534,11 +536,8 @@ TEST(UnifiedExecutionFaultTest, StopDuringLocalResumeWaitUsesBoundedCleanupAndPr
             files.reset();
             std::filesystem::remove_all(directory);
         });
-        PluginExecutionTask request{
-            "request",
-            {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}, 1024, 1024},
-            payload::Payload("{}")
-        };
+        const EnabledOperation operation{{"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}, 1024, 1024};
+        PluginExecutionTask request{"request", operation, payload::Payload("{}")};
         PluginExecutionBudget budget;
         budget.deadline = std::chrono::steady_clock::now() + 2s;
         budget.binding = execution_contract::ExecutionBinding{

@@ -1,11 +1,11 @@
 # 容器直接消费正式 CMake 组件安装，不维护第二套产物路径。
-ARG BUILD_BASE=dcp-build-base:20.04-amd64
+ARG BUILD_BASE=dcp-build-base:24.04-amd64
 FROM ${BUILD_BASE} AS builder
 WORKDIR /workspace/dcp
 COPY . .
 RUN DCP_USE_OFFLINE_ENV=0 DCP_OFFLINE=1 ./scripts/build.sh prod \
     && cmake --install build/release --prefix /opt/dcp --component platform
-FROM ubuntu:20.04
+FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
     && rm -rf /var/lib/apt/lists/*

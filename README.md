@@ -25,7 +25,7 @@ systemd 只管理一个 `dcp-watchdog.service`，也支持运行同一个看门�
 
 ## 构建
 
-前置条件：Linux、Python 3.10+、CMake 3.16+、Ninja、GCC/G++ 9+、GNU make、Perl 5.10+，
+前置条件：Linux、Python 3.10+、CMake 3.16+、Ninja、GCC/G++ 13+、GNU make、Perl 5.10+，
 以及完整系统开发工具链。Conan 固定为 2.29.1；默认从仓库内源码包离线恢复依赖，
 详见 [.offline-env/README.md](.offline-env/README.md)。
 

@@ -46,8 +46,8 @@ def check_tools():
         raise ValueError("需要 CMake >=3.16；具体 recipe 的更高要求由 Conan 图解析核对。")
     for compiler in ("gcc", "g++"):
         compiler_version = command_output(compiler, "-dumpfullversion", "-dumpversion")
-        if int(compiler_version.split(".")[0]) < 9:
-            raise ValueError(f"需要 {compiler} >=9，当前为 {compiler_version}。")
+        if int(compiler_version.split(".")[0]) < 13:
+            raise ValueError(f"需要 {compiler} >=13，当前为 {compiler_version}。")
     # 这些核心模块由 OpenSSL Configure 与平台配置使用；Text::Template 随源码提供。
     perl_check = (
         "use strict; use warnings; use Config; use FindBin; use File::Basename; "
@@ -60,7 +60,7 @@ def check_tools():
 
 
 def write_profile(detected_path, output_path, cmake_version):
-    # 保留 Conan 探测的 ABI/架构/编译器版本，只维护项目的 C++17 和工具合同。
+    # 保留探测的 ABI/架构/编译器版本；只有共享 Abseil 定义的依赖链要求 C++20。
     lines = detected_path.read_text(encoding="utf-8").splitlines()
     settings = {}
     section = ""
@@ -78,6 +78,7 @@ def write_profile(detected_path, output_path, cmake_version):
     compilers = {"c": shutil.which("gcc"), "cpp": shutil.which("g++")}
     content = ["# 本文件由 bootstrap 根据当前机器生成。", "[settings]"]
     content.extend(f"{key}={value}" for key, value in sorted(settings.items()))
+    content.extend(f"{package}/*:compiler.cppstd=20" for package in ("abseil", "protobuf", "brpc"))
     content.extend((
         "", "[conf]", "tools.cmake.cmaketoolchain:generator=Ninja",
         "tools.build:compiler_executables=" + json.dumps(compilers),
@@ -168,6 +169,10 @@ def check_graph(graph_path, manifest_path, cmake_version):
                 raise ValueError(f"未声明的系统依赖节点: {ref}")
             continue
         count += 1
+        if ref.split("/", 1)[0] in {"abseil", "protobuf", "brpc"}:
+            cppstd = node.get("settings", {}).get("compiler.cppstd")
+            if cppstd != "20":
+                raise ValueError(f"依赖必须实际使用严格 C++20: {ref}（compiler.cppstd={cppstd}）")
         if "#" not in ref or ref not in refs:
             missing.add(ref)
     if missing:

@@ -209,7 +209,8 @@ def prepare_bundle(root, conan_home, conan="conan"):
         command_output([conan, "profile", "detect", "--name", str(detected), "--force"], env, root)
         profile = staging_root / "source.profile"
         profile.write_text(
-            f"include({detected})\n\n[settings]\nbuild_type=Release\ncompiler.cppstd=17\n\n"
+            f"include({detected})\n\n[settings]\nbuild_type=Release\ncompiler.cppstd=17\n"
+            "abseil/*:compiler.cppstd=20\nprotobuf/*:compiler.cppstd=20\nbrpc/*:compiler.cppstd=20\n\n"
             "[conf]\ntools.cmake.cmaketoolchain:generator=Ninja\n\n"
             f"[platform_tool_requires]\ncmake/{cmake_version}\n", encoding="utf-8"
         )

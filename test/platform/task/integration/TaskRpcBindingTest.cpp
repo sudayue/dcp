@@ -486,7 +486,9 @@ TEST_P(TaskInvocationClientTest, RejectsAuthorizationThatHasExpiredWhileTheRpcWa
     m_state.authorizationRemaining = 10;
     auto metadata = Metadata();
     const auto failure = Confirm(metadata);
-    ASSERT_TRUE(failure);
+    if (!failure) {
+        FAIL() << "授权期限耗尽后应拒绝确认";
+    }
     EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kTimeout);
     EXPECT_LE(m_deadline, std::chrono::steady_clock::now());
     EXPECT_EQ(m_state.requests, 1U);
@@ -497,7 +499,9 @@ TEST_P(TaskInvocationClientTest, RejectsAnExplicitlyEmptyAuthorizationWindow)
     m_state.authorizationRemaining = 0;
     auto metadata = Metadata();
     const auto failure = Confirm(metadata);
-    ASSERT_TRUE(failure);
+    if (!failure) {
+        FAIL() << "授权期限耗尽后应拒绝确认";
+    }
     EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kTimeout);
     EXPECT_LE(m_deadline, std::chrono::steady_clock::now());
     EXPECT_EQ(m_client->ActiveCalls(), 0U);

@@ -26,7 +26,8 @@ std::shared_ptr<const TaskExecutionBinding> Binding(
     if (task != tree.End()) {
         operation = {task->OperationName(), PayloadEncoding::kJson, PayloadEncoding::kJson};
     }
-    NodeDispatchTarget target{"endpoint", node, release, {operation, 1024, 1024}, plugin};
+    const EnabledOperation enabledOperation{operation, 1024, 1024};
+    NodeDispatchTarget target{"endpoint", node, release, enabledOperation, plugin};
     execution_contract::ExecutionAssignment assignment{
         {release, operation.name},
         {taskId, tree.RootTaskId(), std::move(control), std::move(node), std::move(plugin)},

@@ -37,6 +37,11 @@ find_package(SQLite3 CONFIG REQUIRED)
 find_package(stduuid CONFIG REQUIRED)
 find_package(Eigen3 CONFIG REQUIRED)
 
+# 原核继续使用 C++17；共享 JSON 对象统一使用同一功能面，避免比较/ranges 随消费者标准变化。
+set_property(TARGET nlohmann_json::nlohmann_json APPEND PROPERTY INTERFACE_COMPILE_DEFINITIONS
+    JSON_HAS_CPP_11=1 JSON_HAS_CPP_14=1 JSON_HAS_CPP_17=1
+    JSON_HAS_THREE_WAY_COMPARISON=0 JSON_HAS_RANGES=0)
+
 # Conan 的导入脚本允许沿用外部 protoc 缓存；DCP 必须使用当前运行库同包的生成器。
 string(TOUPPER "${CMAKE_BUILD_TYPE}" DCP_BUILD_TYPE_UPPER)
 set(DCP_PROTOBUF_PACKAGE_DIR "${protobuf_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}}")

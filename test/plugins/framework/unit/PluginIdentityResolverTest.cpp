@@ -67,7 +67,9 @@ TEST_F(PluginIdentityResolverTest, ResolvesBuiltinAndModelWithoutStaticReleaseRe
 {
     const auto native = ResolvePluginIdentity(m_databasePath, "dcp.acoustic_tl");
     ASSERT_EQ(native.status, IdentityResolveStatus::kFound);
-    ASSERT_TRUE(native.identity);
+    if (!native.identity) {
+        FAIL() << "已找到的内置插件未返回身份";
+    }
     EXPECT_EQ(native.identity->pluginId, "dcp.acoustic_tl");
     EXPECT_EQ(native.identity->displayName, "内置声场");
     EXPECT_TRUE(native.identity->adapter.empty());
@@ -76,7 +78,9 @@ TEST_F(PluginIdentityResolverTest, ResolvesBuiltinAndModelWithoutStaticReleaseRe
 
     const auto model = ResolvePluginIdentity(m_databasePath, "model.propogation.1");
     ASSERT_EQ(model.status, IdentityResolveStatus::kFound);
-    ASSERT_TRUE(model.identity);
+    if (!model.identity) {
+        FAIL() << "已找到的 Model 插件未返回身份";
+    }
     EXPECT_EQ(model.identity->pluginId, "model.propogation.1");
     EXPECT_EQ(model.identity->adapter, "model");
     EXPECT_EQ(model.identity->functionType, "propogation");
@@ -98,7 +102,9 @@ TEST_F(PluginIdentityResolverTest, ResolvesModelFromStableTypeAndNameReadOnly)
     const auto before = ReadBytes();
     const auto result = ResolveModelIdentity(m_databasePath, {"propogation", "外部模型 Bellhop"});
     ASSERT_EQ(result.status, IdentityResolveStatus::kFound) << result.message;
-    ASSERT_TRUE(result.identity);
+    if (!result.identity) {
+        FAIL() << "身份查询成功但未返回身份";
+    }
     EXPECT_EQ(result.identity->pluginId, "model.propogation.1");
     EXPECT_EQ(result.identity->functionType, "propogation");
     EXPECT_EQ(result.identity->modelId, "1");
@@ -185,7 +191,9 @@ TEST_F(PluginIdentityResolverTest, DisplayNamesRemainOptionalAndPreserveControlB
         const auto before = ReadBytes();
         const auto result = ResolvePluginIdentity(m_databasePath, "model.propogation.1");
         ASSERT_EQ(result.status, IdentityResolveStatus::kFound) << result.message;
-        ASSERT_TRUE(result.identity);
+        if (!result.identity) {
+            FAIL() << "身份查询成功但未返回身份";
+        }
         EXPECT_EQ(result.identity->displayName, expected);
         EXPECT_EQ(result.identity->pluginId, "model.propogation.1");
         EXPECT_EQ(before, ReadBytes());
@@ -220,7 +228,9 @@ TEST_F(PluginIdentityResolverTest, ExactIdentityQueryDoesNotConsumeExternalName)
     for (const auto* pluginId : {"dcp.acoustic_tl", "model.propogation.1"}) {
         const auto result = ResolvePluginIdentity(m_databasePath, pluginId);
         ASSERT_EQ(result.status, IdentityResolveStatus::kFound) << result.message;
-        ASSERT_TRUE(result.identity);
+        if (!result.identity) {
+            FAIL() << "身份查询成功但未返回身份";
+        }
         EXPECT_EQ(result.identity->pluginId, pluginId);
     }
     EXPECT_EQ(before, ReadBytes());

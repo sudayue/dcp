@@ -13,7 +13,9 @@
 
 生产目标为 `dcp_fast_acoustic_plugin`、`dcp_fast_acoustic_core`、`dcp_fast_acoustic_result_codec`。
 Main 解析部署配置并启动公共宿主；FastAcousticPlugin 拥有发布属性、求解行为、常驻池和快照资源。
-原核在 resources/fastaf 直接维护，只依赖 Eigen/JSON/Threads。
+原核在 resources/fastaf 直接维护，只依赖 Eigen/JSON/Threads，显式使用 C++17；DCP 接入与 codec 使用 C++20。
+共享 nlohmann JSON 固定 CPP_11/14/17 功能面，关闭三路比较和 ranges，由唯一依赖目标向全部消费者传播；
+不修改原核算法、公式和数值次序。
 完整入口从仍存活的原核复制有效数据到拥有的类型列，独立 codec 按字段小端编码 BAC1；
 codec 只依赖结果值和 JSON，不链接求解器或执行宿主。BTL1 保留原快速路径与 12 字节头。
 

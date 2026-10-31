@@ -351,7 +351,9 @@ TEST_F(JobServiceTest, CompleteResultCallbackExceptionEndsTheWaitAndReleasesTheB
     ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
     const auto& failure = std::get<RootInvocationFailure>(result);
     EXPECT_EQ(failure.code, RootInvocationFailureCode::kExecution);
-    ASSERT_TRUE(failure.job);
+    if (!failure.job) {
+        FAIL() << "根调用失败未保留已接纳的 Job";
+    }
     EXPECT_EQ(failure.job->State(), JobState::kFailed);
     ASSERT_TRUE(failure.job->Failure());
     EXPECT_EQ(failure.job->Failure()->execution.code, ExecutionCode::kInternal);
@@ -436,7 +438,9 @@ TEST_F(JobServiceTest, InvokeRootCancellationReturnsBusinessFailureBeforeActualE
     ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
     const auto& failure = std::get<RootInvocationFailure>(result);
     EXPECT_EQ(failure.code, RootInvocationFailureCode::kExecution);
-    ASSERT_TRUE(failure.job);
+    if (!failure.job) {
+        FAIL() << "根调用失败未保留已接纳的 Job";
+    }
     EXPECT_EQ(failure.job->State(), JobState::kCancelled);
     EXPECT_TRUE(failure.job->ExecutionMayContinue());
     EXPECT_EQ(m_coordinator->Snapshot().activeCalls, 1U);
@@ -456,7 +460,9 @@ TEST_F(JobServiceTest, InvokeRootDeadlineCancelsWithoutRetryOrPrematurelyReleasi
     auto result = invoked.get();
     ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
     const auto& failure = std::get<RootInvocationFailure>(result);
-    ASSERT_TRUE(failure.job);
+    if (!failure.job) {
+        FAIL() << "根调用失败未保留已接纳的 Job";
+    }
     EXPECT_EQ(failure.job->State(), JobState::kTimedOut);
     EXPECT_TRUE(failure.job->ExecutionMayContinue());
     EXPECT_EQ(m_coordinator->Snapshot().awaitingExecutionExit, 1U);
@@ -507,7 +513,9 @@ TEST_F(JobServiceTest, InvokeRootInputOwnershipCallbackFailureCancelsAcceptedRoo
     ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
     const auto& failure = std::get<RootInvocationFailure>(result);
     EXPECT_EQ(failure.code, RootInvocationFailureCode::kInternal);
-    ASSERT_TRUE(failure.job);
+    if (!failure.job) {
+        FAIL() << "根调用失败未保留已接纳的 Job";
+    }
     EXPECT_EQ(failure.job->State(), JobState::kCancelled);
     ASSERT_TRUE(failure.job->Failure());
     EXPECT_EQ(failure.job->Failure()->execution.code, ExecutionCode::kCancelled);
@@ -557,12 +565,16 @@ TEST_F(JobServiceTest, JobObservationLeavesTaskProgressAndJobLifecycleIndependen
     const JobService& queries = *m_service;
     for (int query = 0; query < 2; ++query) {
         const auto job = queries.GetJob(started.jobId);
-        ASSERT_TRUE(job);
+        if (!job) {
+            FAIL() << "查询未返回已接纳的 Job";
+        }
         EXPECT_EQ(job->State(), JobState::kRunning);
         EXPECT_FALSE(job->Result());
         EXPECT_FALSE(job->Failure());
         const auto progress = m_coordinator->RootProgress(taskId);
-        ASSERT_TRUE(progress);
+        if (!progress) {
+            FAIL() << "运行中的根任务未保留执行进度";
+        }
         EXPECT_EQ(progress->stage, "Calculating");
         EXPECT_EQ(progress->completed, 2U);
         EXPECT_EQ(progress->revision, 7U);
@@ -621,7 +633,9 @@ TEST_F(JobServiceTest, PendingCancellationReleasesQueueWithoutCancellingOtherJob
     const auto second = Submit("cancelled");
     ASSERT_EQ(second.code, JobStartCode::kOk);
     const auto cancelled = m_service->CancelJob(second.jobId);
-    ASSERT_TRUE(cancelled);
+    if (!cancelled) {
+        FAIL() << "取消已排队的 Job 未返回状态";
+    }
     EXPECT_FALSE(cancelled->ExecutionMayContinue());
     const auto replacement = Submit("replacement");
     ASSERT_EQ(replacement.code, JobStartCode::kOk);

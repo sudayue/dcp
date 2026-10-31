@@ -1,6 +1,9 @@
 [settings]
 arch=armv8
 compiler.cppstd=17
+abseil/*:compiler.cppstd=20
+protobuf/*:compiler.cppstd=20
+brpc/*:compiler.cppstd=20
 
 [conf]
 tools.cmake.cmaketoolchain:generator=Ninja

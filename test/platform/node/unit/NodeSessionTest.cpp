@@ -129,7 +129,9 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     replacement.rpcEndpoint = "127.0.0.1:9201";
     replacement.advertisement = test::TestDescriptor();
     const auto previous = m_directory.Find(test::kTestInstanceId);
-    ASSERT_TRUE(previous);
+    if (!previous) {
+        FAIL() << "目录未返回换代前的插件实例";
+    }
     ASSERT_TRUE(
         m_plugins.CloseRegistration({previous->rpcEndpoint, previous->instanceId, previous->registrationSessionId})
     );
@@ -215,7 +217,9 @@ TEST(NodeSessionSynchronizationTest, UnsweptSameUuidRecoveryRepublishesControlRo
     first = test::EnabledRegistration(std::move(first));
     ASSERT_TRUE(dcp::test::RegisterPlugin(plugins, first).IsChanged());
     const auto initial = directory.Find(first.instanceId);
-    ASSERT_TRUE(initial);
+    if (!initial) {
+        FAIL() << "目录未返回首次登记的插件实例";
+    }
     const node_execution::PluginRegistrationToken firstSession{
         initial->rpcEndpoint, initial->instanceId, initial->registrationSessionId
     };

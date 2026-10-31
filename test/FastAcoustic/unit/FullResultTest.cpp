@@ -129,6 +129,26 @@ TEST(FastAcousticFullResult, AllModesOwnValidResultsAndRoundTripWithoutExporting
     }
 }
 
+TEST(FastAcousticFullResult, MixedStandardJsonRetainsNestedValuesAcrossCoreAndCodec)
+{
+    ThreadPool pool(1);
+    auto input = Input("Coherent");
+    const auto label = std::string(4096, 'x') + "中文声学边界";
+    input["mixed_standard_fixture"] = {{"label", label}, {"values", {1, 2, 3}}, {"nested", {{"名称", "声场"}}}};
+    auto result = Solve(input, pool);
+    ASSERT_FALSE(result.blocks.empty());
+    // metadata 由 C++17 原核构造；C++20 接入层读取、扩展、编码并最终释放同一对象。
+    auto& metadata = result.blocks.front().metadata;
+    EXPECT_EQ(metadata.at("run_type"), "Coherent");
+    metadata["mixed_standard_fixture"] = input.at("mixed_standard_fixture");
+    input = nullptr;
+    const auto bytes = codec::Encode(result, codec::EncodedSize(result));
+    const auto decoded = codec::Decode(bytes);
+    EqualResult(result, decoded);
+    EXPECT_EQ(decoded.blocks.front().metadata.at("mixed_standard_fixture").at("label"), label);
+    EXPECT_EQ(decoded.blocks.front().metadata.at("mixed_standard_fixture").at("nested").at("名称"), "声场");
+}
+
 TEST(FastAcousticFullResult, RayPointOrderAndComplexDelayMatchOriginalStorage)
 {
     ThreadPool pool(1);

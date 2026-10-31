@@ -472,8 +472,8 @@ def run(args):
                 assert request(base, old_path, old_body)[0] == 404
 
             long_input = copy.deepcopy(physical)
-            long_input["Angles"]["NumRays"] = 1000000
-            # 原核不再轮询且使用九线程池；增加声源数，使自然求解超过测试宿主的 3 秒期限。
+            long_input["Angles"]["NumRays"] = args.long_ray_count
+            # 原核不再轮询且使用九线程池；按构建模式选择声线数，保留超过 3 秒期限的自然求解。
             long_input["SrcDepth"] = {"Start": 30.0, "End": 70.0, "NSz": 8}
             long_body = json.dumps(long_input).encode()
             # 断连结束 HTTP 等待；已经进入原核的计算仍须自然退出。
@@ -565,7 +565,12 @@ if __name__ == "__main__":
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--full-reference", type=Path)
     parser.add_argument("--full-decoder", type=Path)
+    parser.add_argument("--long-ray-count", type=int, default=1000000,
+                        help="长请求的正整数声线数，默认 1000000；Debug 夹具使用较小工作量")
     parser.add_argument("--check-timing", action="store_true",
                         help="使用测试 Platform 的固定短期限，验证同步 HTTP504、原核自然退出及求解池恢复")
     parser.add_argument("--topology", choices=("combined", "control_execution", "multi_node"), required=True)
-    run(parser.parse_args())
+    arguments = parser.parse_args()
+    if arguments.long_ray_count <= 0:
+        parser.error("长请求声线数必须为正整数")
+    run(arguments)

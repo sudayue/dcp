@@ -975,7 +975,9 @@ TEST_F(TaskDeliveryTest, OldSessionTransportFailureDoesNotRemoveReregisteredProc
     );
     EXPECT_EQ(failure.Code(), ExecutionCode::kUnavailable);
     const auto current = m_directory.Find(old.instanceId);
-    ASSERT_TRUE(current);
+    if (!current) {
+        FAIL() << "重新登记后缺少当前插件实例快照";
+    }
     EXPECT_EQ(current->registrationSessionId, replacement.instance.sessionId);
     EXPECT_EQ(current->activeInvocations, 1U);
 }

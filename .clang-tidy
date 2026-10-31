@@ -1,4 +1,4 @@
-# DCP 静态检查基线：clang-tidy 18，C++17。
+# DCP 静态检查基线：clang-tidy 18，自有代码 C++20（外部原核及 Model 兼容夹具 C++17）。
 # 显式关闭默认集合；命名和复杂度先作提示，不触发全仓历史整改。
 InheritParentConfig: false
 Checks: >

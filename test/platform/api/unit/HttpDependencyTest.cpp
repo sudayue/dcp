@@ -12,12 +12,16 @@ TEST(HttpDependencyTest, NativeHttpPreservesErrorResponsesAndSeparatesTransportF
     const auto port = server.listen_address().port;
     dcp::test::HttpClient client("127.0.0.1", port);
     const auto healthy = client.Request(brpc::HTTP_METHOD_GET, "/health");
-    ASSERT_TRUE(healthy.response) << healthy.transportError;
+    if (!healthy.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << healthy.transportError;
+    }
     EXPECT_EQ(healthy.transportErrorCode, 0);
     EXPECT_EQ(healthy.response->statusCode, 200);
 
     const auto absent = client.Request(brpc::HTTP_METHOD_GET, "/missing-http-test-method");
-    ASSERT_TRUE(absent.response) << absent.transportError;
+    if (!absent.response) {
+        FAIL() << "未收到完整 HTTP 响应：" << absent.transportError;
+    }
     EXPECT_EQ(absent.transportErrorCode, 0);
     EXPECT_EQ(absent.response->statusCode, 404);
     EXPECT_FALSE(absent.response->body.empty());

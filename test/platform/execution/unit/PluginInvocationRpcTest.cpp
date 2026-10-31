@@ -677,7 +677,9 @@ TEST_F(PluginInvocationRpcTest, MalformedResultReportCannotConfirmDeliveredRemot
     service.ReportTaskResult(nullptr, &original, &repeated, nullptr);
     EXPECT_TRUE(repeated.accepted());
     const auto state = m_tasks.QueryExecutionState(m_taskId);
-    ASSERT_TRUE(state);
+    if (!state) {
+        FAIL() << "结果报告后缺少任务执行状态";
+    }
     EXPECT_EQ(state->terminalCode, ExecutionCode::kExecutionFailed);
 }
 

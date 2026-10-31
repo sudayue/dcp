@@ -268,7 +268,8 @@ raise SystemExit(subprocess.call([REAL_PYTHON, *sys.argv[1:]]))
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "已有缓存\n")
 
     def test_outdated_compiler_cmake_or_perl_fails_before_source_restore(self):
-        for name, output, diagnostic in (("gcc", "8.5.0", "gcc >=9"),
+        for name, output, diagnostic in (("gcc", "12.4.0", "gcc >=13"),
+                                         ("g++", "12.4.0", "g++ >=13"),
                                          ("cmake", "cmake version 3.15.9", "CMake >=3.16"),
                                          ("perl", "v5.8.9", "Perl >=5.10")):
             with self.subTest(tool=name):
@@ -298,6 +299,34 @@ raise SystemExit(subprocess.call([REAL_PYTHON, *sys.argv[1:]]))
         self.assertIn("[platform_tool_requires]", content)
         self.assertIn("cmake/3.29.7", content)
         self.assertNotIn("cmake/[", content)
+        self.assertIn("compiler.cppstd=17\n", content)
+        for package in ("abseil", "protobuf", "brpc"):
+            self.assertIn(f"{package}/*:compiler.cppstd=20\n", content)
+
+    def test_actual_dependency_graph_requires_strict_cpp20_for_shared_abseil_chain(self):
+        refs = [f"{name}/1.0.0#{REVISION}" for name in ("abseil", "protobuf", "brpc")]
+        manifest = self.root / "standards-manifest.json"
+        manifest.write_text(json.dumps({"dependencies": [{"ref": ref} for ref in refs]}))
+        graph_path = self.root / "standards-graph.json"
+        nodes = {str(index): {"ref": ref, "recipe": "Cache", "settings": {"compiler.cppstd": "20"}}
+                 for index, ref in enumerate(refs)}
+
+        def check_graph():
+            graph_path.write_text(json.dumps({"graph": {"nodes": nodes}}))
+            return subprocess.run([sys.executable, str(self.env_dir / "runtime.py"), "graph",
+                                   str(graph_path), str(manifest), "3.29.7"], capture_output=True, text=True)
+
+        result = check_graph()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for node in nodes.values():
+            for standard in ("17", "gnu20", None):
+                with self.subTest(package=node["ref"], standard=standard):
+                    node["settings"]["compiler.cppstd"] = standard
+                    result = check_graph()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("依赖必须实际使用严格 C++20", result.stderr)
+                    self.assertIn(node["ref"], result.stderr)
+            node["settings"]["compiler.cppstd"] = "20"
 
     def test_marker_cache_repairs_missing_dirty_or_wrong_revision_sources(self):
         exported = self.exported(self.bootstrap())

@@ -1,13 +1,17 @@
 # aarch64 仿真构建：调用方必须指定 --platform linux/arm64；构建内再次核验。
-FROM docker.m.daocloud.io/library/ubuntu:22.04 AS arm_sources
+FROM docker.m.daocloud.io/library/ubuntu:24.04 AS arm_sources
 ARG TARGETARCH
 ARG CACHE_ARCH
 ENV DEBIAN_FRONTEND=noninteractive
 RUN test "$TARGETARCH" = arm64 && test "$(uname -m)" = aarch64
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential ninja-build ca-certificates python3 python3-pip python3-venv git pkg-config autoconf automake libtool perl \
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential ninja-build ca-certificates python3 python3-venv git pkg-config autoconf automake libtool perl patch \
     && rm -rf /var/lib/apt/lists/*
 ARG PIP_INDEX_URL=https://pypi.org/simple
-RUN pip3 install --index-url "$PIP_INDEX_URL" --no-cache-dir --timeout 180 --retries 5 conan==2.29.1 cmake==3.28.4
+COPY conan/CONAN_VERSION /tmp/CONAN_VERSION
+RUN python3 -m venv /opt/dcp-build-tools
+ENV PATH="/opt/dcp-build-tools/bin:${PATH}"
+RUN python3 -m pip install --index-url "$PIP_INDEX_URL" --no-cache-dir --timeout 180 --retries 5 \
+    "conan==$(cat /tmp/CONAN_VERSION)" cmake==3.28.4
 WORKDIR /workspace/dcp
 COPY . /workspace/dcp/
 RUN conan profile detect --force

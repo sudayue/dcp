@@ -141,7 +141,9 @@ TEST_F(TaskInvocationClientTest, ClosingInvocationsRejectsNewClaims)
     client->CloseInvocations();
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     const auto failure = client->ClaimExecution(reference, deadline);
-    ASSERT_TRUE(failure);
+    if (!failure) {
+        FAIL() << "关闭调用入口后应返回不可用错误";
+    }
     EXPECT_EQ(failure->Code(), ExecutionCode::kUnavailable);
     EXPECT_EQ(service.claims, 0);
     EXPECT_EQ(service.queries, 0);

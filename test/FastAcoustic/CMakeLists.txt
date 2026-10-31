@@ -36,12 +36,14 @@ foreach(topology combined control_execution multi_node)
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_fast_acoustic_http.py
             --platform $<TARGET_FILE:dcp_platform_timing_fixture> --plugin $<TARGET_FILE:dcp_fast_acoustic_plugin>
             --consumer ${DCP_FAST_ACOUSTIC_HTTP_CONSUMER} --topology ${topology} --check-timing
+            --long-ray-count "$<IF:$<CONFIG:Debug>,10000,1000000>"
             --reference $<TARGET_FILE:dcp_fast_acoustic_local_reference>
             --full-reference $<TARGET_FILE:dcp_fast_acoustic_full_reference>
             --full-decoder $<TARGET_FILE:dcp_fast_acoustic_full_result_example>
         BUILD_TARGETS dcp_platform_timing_fixture dcp_fast_acoustic_plugin dcp_fast_acoustic_local_reference
             dcp_fast_acoustic_full_reference dcp_fast_acoustic_full_result_example
         MODULE fast_acoustic LAYER system TIMEOUT 120)
+    set_tests_properties(dcp_fast_acoustic_http_${topology}_test PROPERTIES PROCESSORS 9)
 endforeach()
 
 # 完整结果与兼容TL分别验收，解码示例只依赖JSON和独立codec，不链接执行宿主。

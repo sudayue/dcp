@@ -571,7 +571,10 @@ protected:
         std::optional<int> successCode = std::nullopt
     )
     {
-        ASSERT_NO_FATAL_FAILURE(Register(function, abi));
+        // 超过短字符串容量，覆盖 C++17 算法分配、C++20 宿主读取及释放的真实 HTTP 路径。
+        const auto input = R"({"text":")" + std::string(64 * 1024, 'x') + R"(海洋模型声场"})";
+        const std::size_t maxResultBytes = 128 * 1024;
+        ASSERT_NO_FATAL_FAILURE(Register(function, abi, maxResultBytes));
         if (successCode) {
             nlohmann::json metadata;
             {
@@ -617,7 +620,7 @@ protected:
         }
         ASSERT_TRUE(discovered);
         const auto submitted = client.Request(
-            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/model.test.1/calculate", R"({"value":47})", "application/json"
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/model.test.1/calculate", input, "application/json"
         );
         ASSERT_TRUE(submitted.response) << submitted.transportError;
         if (!submitted.response) {
@@ -630,7 +633,7 @@ protected:
             EXPECT_EQ(failure, (nlohmann::json{{"code", 301}, {"message", "模型返回失败"}}));
         } else {
             ASSERT_EQ(response.statusCode, 200) << response.body;
-            EXPECT_EQ(response.body, R"({"echo":{"value":47}})");
+            EXPECT_EQ(response.body, "{\"echo\":" + input + "}");
             EXPECT_EQ(response.HeaderValue("Content-Type"), "application/json");
             EXPECT_EQ(response.HeaderValue("Content-Length"), std::to_string(response.body.size()));
             EXPECT_TRUE(response.HeaderValue("DCP-Plugin-Instance-Id").empty());

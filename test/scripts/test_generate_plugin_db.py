@@ -427,12 +427,12 @@ class PluginRegistryTest(unittest.TestCase):
         (source / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.16)\n"
             "project(CatalogInstallFixture VERSION 1.0 LANGUAGES CXX)\n"
-            "set(CMAKE_CXX_STANDARD 17)\n"
+            "set(CMAKE_CXX_STANDARD 20)\n"
             "set(DCP_TARGET_ARCH fixture)\n"
             # 安装目标的正式链接规则需要 brpc；夹具提供本地静态占位库，不依赖宿主安装。
             "add_library(brpc STATIC brpc.cpp)\n"
             'set(DCP_SQLITE3_CLI "${CMAKE_CURRENT_SOURCE_DIR}/sqlite3")\n'
-            "foreach(target dcp_platform dcp_fast_acoustic_plugin dcp_model)\n"
+            "foreach(target dcp_platform dcp_process_signal dcp_fast_acoustic_plugin dcp_model)\n"
             "  add_executable(${target} main.cpp)\n"
             "  target_link_directories(${target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})\n"
             "  add_dependencies(${target} brpc)\n"

@@ -127,7 +127,9 @@ TEST(ExecutionWireContractTest, InvalidCallIdentityAndRemainingDeadlineAreReject
     request = valid;
     request.mutable_target()->set_plugin_id("model/7");
     const auto decoded = ReadAssignment(request, error);
-    ASSERT_TRUE(decoded) << error;
+    if (!decoded) {
+        FAIL() << "合法执行目标解码失败：" << error;
+    }
     EXPECT_EQ(decoded->selection.release.pluginId, "model/7");
     for (const auto& pluginId : {std::string{}, std::string(129, 'a')}) {
         request.mutable_target()->set_plugin_id(pluginId);

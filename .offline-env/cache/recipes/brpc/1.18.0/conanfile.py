@@ -1,5 +1,5 @@
 from conan import ConanFile
-from conan.errors import ConanException
+from conan.errors import ConanException, ConanInvalidConfiguration
 from conan.tools.cmake import CMake, CMakeToolchain, CMakeDeps
 from conan.tools.files import get, save, patch
 from conan.tools.build import check_min_cppstd
@@ -89,6 +89,9 @@ class BrpcConan(ConanFile):
 
     def validate(self):
         check_min_cppstd(self, "17")
+        protobuf_cppstd = self.dependencies.host["protobuf"].info.settings.compiler.cppstd
+        if protobuf_cppstd != self.settings.compiler.cppstd:
+            raise ConanInvalidConfiguration("brpc 与 protobuf 必须使用相同的 compiler.cppstd 设置")
 
     def generate(self):
         deps = CMakeDeps(self)
@@ -106,7 +109,7 @@ class BrpcConan(ConanFile):
         tc.variables["WITH_DEBUG_SYMBOLS"] = "ON"
         tc.variables["BUILD_UNIT_TESTS"] = "OFF"
         tc.variables["BUILD_BRPC_TOOLS"] = "OFF"
-        tc.variables["CMAKE_CXX_STANDARD"] = "17"
+        # CMakeToolchain 根据 compiler.cppstd 生成标准及扩展开关，配方不再覆盖。
         tc.variables["CMAKE_POSITION_INDEPENDENT_CODE"] = "ON"
 
         # LevelDB's transitive deps (crc32c, snappy) are in separate Conan

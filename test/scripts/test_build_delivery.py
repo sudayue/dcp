@@ -10,6 +10,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -66,6 +67,60 @@ class BuildDeliveryTest(unittest.TestCase):
                         self.assertEqual(case.active, 0)
                     finally:
                         case.tearDown()
+
+    def test_docker_toolchains_share_supported_base_and_isolate_python_packages(self):
+        for relative in ("docker/Dockerfile.build-base", "docker/Dockerfile.platform",
+                         "docker/Dockerfile.plugin-base", "scripts/build/verify_aarch64.Dockerfile"):
+            with self.subTest(dockerfile=relative):
+                content = (ROOT / relative).read_text()
+                base_images = re.findall(r"^FROM (\S+)", content, re.M)
+                ubuntu = [image for image in base_images if "ubuntu:" in image]
+                self.assertTrue(ubuntu, "构建和运行基础必须显式声明受支持的发行版")
+                self.assertTrue(all(image.endswith("ubuntu:24.04") for image in ubuntu), base_images)
+                self.assertNotIn("20.04", content)
+                if "-m pip install" in content:
+                    self.assertIn("python3 -m venv /opt/dcp-build-tools", content)
+                    self.assertIn('ENV PATH="/opt/dcp-build-tools/bin:${PATH}"', content)
+                    self.assertIn('"conan==$(cat /tmp/CONAN_VERSION)"', content)
+                    self.assertNotIn("pip3 install", content)
+                    self.assertNotIn("--break-system-packages", content)
+
+    def test_docker_build_entrypoint_selects_new_base_for_each_native_architecture(self):
+        for relative in ("docker/scripts/build.sh", "docker/Dockerfile.platform", "docker/Dockerfile.build-base",
+                         "conanfile.py", "config/platform/example.platform.yaml"):
+            destination = self.root / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if relative.endswith("build.sh"):
+                shutil.copy2(ROOT / relative, destination)
+            else:
+                destination.touch()
+        tools = self.root / "tools"
+        tools.mkdir()
+        calls = self.root / "docker-calls.jsonl"
+        docker = tools / "docker"
+        docker.write_text('#!/usr/bin/env python3\nimport json, os, sys\n'
+                          'with open(os.environ["DOCKER_CALLS"], "a") as output: '
+                          'output.write(json.dumps(sys.argv[1:]) + "\\n")\n')
+        docker.chmod(0o755)
+        environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"], DOCKER_CALLS=str(calls))
+        for machine, architecture in (("x86_64", "amd64"), ("aarch64", "arm64")):
+            with self.subTest(machine=machine):
+                uname = tools / "uname"
+                uname.write_text('#!/bin/sh\nprintf "%s\\n" "' + machine + '"\n')
+                uname.chmod(0o755)
+                calls.unlink(missing_ok=True)
+                result = subprocess.run(["bash", str(self.root / "docker/scripts/build.sh"),
+                                         "--tag", "test-platform", "--no-cache"],
+                                        env=environment, cwd=self.root, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                commands = [json.loads(line) for line in calls.read_text().splitlines()]
+                self.assertIn(["image", "inspect", "ubuntu:24.04"], commands)
+                self.assertIn(["image", "inspect", "dcp-build-base:24.04-" + architecture], commands)
+                build = next(command for command in commands if command[0] == "build")
+                self.assertEqual(build[build.index("--platform") + 1], "linux/" + architecture)
+                self.assertEqual(build[build.index("--build-arg") + 1], "BUILD_BASE=dcp-build-base:24.04-" + architecture)
+                self.assertIn("--no-cache", build)
+                self.assertEqual(build[build.index("-t") + 1], "test-platform")
 
     def test_docker_archive_publishes_only_complete_output_and_never_overwrites(self):
         tools = self.root / "tools"
@@ -240,6 +295,33 @@ class BuildDeliveryTest(unittest.TestCase):
         self.assertEqual([Path(c[1]).relative_to(self.root / "conan/recipes").as_posix() for c in calls],
                          ["brpc/all", "eigen"])
         self.assertEqual(calls[0][2:], ["--version=1.18.0"])
+
+    def test_brpc_rejects_mixed_protobuf_standard_and_preserves_toolchain_standard(self):
+        # 配方测试不依赖系统安装 Conan；替换生成工具，执行真实校验和生成行为。
+        toolchain = mock.Mock(variables={}, cache_variables={})
+        cmake_tools = mock.Mock()
+        cmake_tools.CMakeToolchain.return_value = toolchain
+        modules = {
+            "conan": mock.Mock(ConanFile=object),
+            "conan.errors": mock.Mock(ConanException=RuntimeError, ConanInvalidConfiguration=ValueError),
+            "conan.tools.cmake": cmake_tools,
+            "conan.tools.files": mock.Mock(),
+            "conan.tools.build": mock.Mock(),
+        }
+        with mock.patch.dict(sys.modules, modules):
+            recipe = load_module("dcp_brpc_recipe_contract", ROOT / "conan/recipes/brpc/all/conanfile.py")
+            consumer = mock.Mock(build_folder=str(self.root))
+            protobuf = mock.Mock()
+            consumer.dependencies.host = {"protobuf": protobuf}
+            for standard in ("17", "20"):
+                consumer.settings.compiler.cppstd = standard
+                protobuf.info.settings.compiler.cppstd = standard
+                recipe.BrpcConan.validate(consumer)
+                recipe.BrpcConan.generate(consumer)
+                self.assertNotIn("CMAKE_CXX_STANDARD", toolchain.variables)
+                protobuf.info.settings.compiler.cppstd = "20" if standard == "17" else "17"
+                with self.assertRaisesRegex(ValueError, "brpc 与 protobuf"):
+                    recipe.BrpcConan.validate(consumer)
 
     def test_wrong_version_and_missing_recipe_fail_before_any_export(self):
         self.prepare_bootstrap()

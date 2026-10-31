@@ -19,6 +19,10 @@
 
 #include <unistd.h>
 
+// 本库模拟无需重编的外部 C++17 包；string_ref 使用既有 libstdc++11 ABI。
+static_assert(__cplusplus == 201703L, "Model 外部算法兼容夹具必须使用 C++17");
+static_assert(_GLIBCXX_USE_CXX11_ABI == 1, "Model string_ref 夹具必须使用 libstdc++11 ABI");
+
 /// string_ref：int(const std::string&, std::string&)
 extern "C" int SolveTestStringRef(const std::string& input, std::string& output)
 {

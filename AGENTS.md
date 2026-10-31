@@ -20,7 +20,7 @@
 
 ## 项目地图与事实来源
 
-DCP 使用 C++17、CMake 3.16+、Ninja、Conan 2、brpc、protobuf、gflags、yaml-cpp 和 GTest/CTest。
+DCP 自有代码使用 C++20（GCC/G++ 13+）、CMake 3.16+、Ninja、Conan 2、brpc、protobuf、gflags、yaml-cpp 和 GTest/CTest。
 版本以 `VERSION` 为准，依赖以 `conanfile.py` 和 `cmake/DcpDependencies.cmake` 为准。
 
 ```text
@@ -113,7 +113,7 @@ Platform(combined) <--Claim/Report RPC-- Plugin Process
 - 多字段不变量用同一个同步边界维护，不把多个 atomic 当作整体事务。
   纯值规则的时间判断接收显式时间点；时钟采样、锁和等待留在外围。
 - 新依赖须提供 STL 无法合理替代的能力，优先轻量、可靠且活跃维护的库；通过 Conan 声明。
-  不因采用其他项目的配置引入 C++20 要求或新运行时依赖。
+  外部 FastAcoustic 原核和 Model 算法包保持 C++17；不因采用其他项目的配置新增运行时依赖。
 
 ## 编码规则
 
@@ -172,7 +172,7 @@ Platform(combined) <--Claim/Report RPC-- Plugin Process
 - 头文件使用传统 include guards：`DCP_<MODULE>_<FILE>_H`，不使用 `#pragma once`。
 - 接口用中文 Doxygen 说明行为、参数、返回值、错误及必要的生命周期约束。
   复杂逻辑解释原因与不变量，物理公式注明含义；不写复述代码的注释。
-- C++17 优先使用 `override`、`= default/delete`、`enum class`、range-for、结构化绑定等表达意图；
+- C++20 优先使用 `override`、`= default/delete`、`enum class`、range-for、结构化绑定等表达意图；
   不为使用新语法改变原有合同。
 
 ## 测试与交付
@@ -201,7 +201,7 @@ Platform(combined) <--Claim/Report RPC-- Plugin Process
 - 数据结构围绕真实业务不变量设计，避免无意义 getter/setter。
 - 参数校验只在可信边界进行，异常在合适位置处理。
 - 自有函数显式参数最多 5 个。
-- 使用 C++17，遵守项目 clang-format 和 clang-tidy 配置。
+- 自有代码使用 C++20，外部原核和 Model 兼容夹具固定 C++17；遵守项目 clang-format 和 clang-tidy 配置。
 - 修改必须保留业务能力，不要求保留历史实现细节。
 
 ## Refactoring acceptance criteria

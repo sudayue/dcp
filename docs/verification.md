@@ -1,3 +1,113 @@
+# 201处静态阻断诊断整改验收（2026-10-31，扩展范围）
+
+用户在C++20升级验收后明确要求继续修复201处存量诊断。证据目录为
+`build/verification/cpp20-static-fixes/`；下面是本次整改后的新结果，后文升级阶段的失败和旧结果保留。
+
+## 修改与行为边界
+
+- 199处optional访问诊断改为显式空值失败分支，在访问前直接建立条件；保留HTTP状态/正文/头、Job状态迁移、
+  配额、回调、真实退出和失败恢复断言。没有引入通用包装或为消除提示机械拆分。
+- Host.Status只读取一次拥有快照，避免跨次查询后访问临时optional；并发目录的失败分支先join有限工作线程，
+  其余future/闸门/回调仍由原ScopeExit和RAII排空，未在回调里新增等待自身的Stop。
+- ManagedProcess的失败回复隔离改为显式continue，仍丢弃本次连接、保留已确认状态，并按现有停止条件进入下一轮或退出。
+  没有增加日志分配、状态、依赖或改变请求协议，模块README同步说明。
+- InputSnapshotWriter继续用未知编码999验证拒绝、后续写入和Drain超时语义；采用仓库已有模式，
+  仅该行`clang-analyzer-optin.core.EnumCastOutOfRange`例外并写明负例原因。optional未加抑制，全局检查规则未降低。
+
+## 实际验证
+
+| 检查 | 结果与证据 |
+|---|---|
+| 28个受影响CPP正式Tidy | 3个API、11个application/execution、12个其他测试、2个生产边界/枚举文件，完整现行规则均退出0；`api-tidy-debug.log`、`platform-application-execution-tidy.log`、`owned-tests-tidy.log`、`tidy-process-enum.log` |
+| 当前配置182单元静态闭环 | 原201处诊断涉及28文件全部复验；其余154单元没有修改，沿用原完整分析的无阻断证据，不改写旧三组失败日志为通过；`tidy-closure.json` |
+| 两配置编译 | Debug/Release全部所选消费者各67项增量构建完成，均退出0；`build-debug.log`、`build-release.log` |
+| Debug全量 | 正式`run_tests.py debug --suite all -- --parallel 2 --output-on-failure`，127/127，417.75秒，退出0；`tests-debug.log`、`tests-debug-details.log` |
+| Release全量 | 同入口release，127/127，341.30秒，退出0；`tests-release.log`、`tests-release-details.log` |
+| Model实际安装 | 两配置新details均含同一17库摘要/元数据原文保持、两种ABI长UTF-8调用、verify、登记及停止重启换代通过，不借用上轮安装结果 |
+| ASan/UBSan | 增量重建5目标，85用例全部通过，15.02秒、退出0；包含本轮枚举负例的InputSnapshotWriter；UID1000、detect_leaks/strict_string_checks/halt_on_error保持；`asan-result.json`、`asan-tests.log` |
+| LSAN边界 | 唯一原有BrpcLeak.supp匹配Server::StartInternal，10次/880字节，未报告额外Sanitizer错误；有一次__asan_handle_no_return栈识别警告，未出现后续错误报告；共享Conan依赖与上下文切换仍未完整插桩，未增加抑制 |
+| 格式与复审 | 33个改动手写C++文件LLVM18格式通过，检查规则有效内容与HEAD相同；新增NOLINT仅上述单行负例；`format-final.log`、`format-and-exception-final.json`；交叉复审未发现资源收尾或借用寿命退化 |
+
+全量继续使用普通UID的独立网络环境，命令与下一节相同；两配置和Sanitizer串行执行，避免共享/tmp固定夹具互相干扰。
+完整摘要见`final-results.json`。公共头、Proto、CMake依赖和编译标准没有变化，沿用升级阶段已通过的两配置依赖门禁；
+原核及科学公式没有修改，13种模式逐字节对照不受本次测试失败分支整改影响，不重复未受影响的检查。
+
+## 剩余范围
+
+本次201处阻断诊断已收口，原始225条error/201处唯一位置清单仍作为整改前记录保留。提示级命名/复杂度诊断继续按原规则评估。
+三个未配置客户端源导致`tidy --all`前置失败、旧CI调用已删除的run_cgroup_tests.py、ARM真包及完整Docker镜像验收，
+仍属于上轮独立记录的范围，没有用本次结果宣称其已解决。未提交、部署或发布，用户原未跟踪目录保留。
+
+# C++20 基线与外部 C++17 Model 兼容（2026-10-31）
+
+本轮完成自有代码C++20迁移与功能兼容验收，不实施U01–U12。最低构建工具链为GCC/G++13，
+CMake3.16+、LLVM18及依赖版本保持。实际完整构建环境为WSL/Linux x86_64、GCC15.2、CMake4.2.3、
+Conan2.29.1、LLVM18.1.8。原核与Model兼容夹具严格17；其余自有/生成目标20，扩展关闭、Werror保持。
+
+Abseil/protobuf/brpc两配置实际20重编，其余Conan依赖默认17。brpc最终recipe revision为
+`751cb1b298ef6945771347f773874f26`，受控原生源码归档、审查副本、Manifest和摘要同步，未手改归档正文。
+共享JSON通过唯一nlohmann目标固定CPP_11/14/17并关闭三路比较/ranges。Model保留string_ref/cstr、
+默认签名、成功码、输出所有权和真实退出后卸载，不改包元数据。string_ref沿用libstdc++11 ABI。
+Docker构建与运行基础按确认选择统一Ubuntu24.04，构建Python工具使用venv。
+
+证据根目录为`build/verification/cpp20-upgrade/`。下表分别保留首轮失败和最终复验，不把重试或空选择计为通过。
+
+| 范围 | 实际结果与证据 |
+|---|---|
+| 正式Release/Debug构建 | `DCP_BUILD_JOBS=2 ./scripts/build.sh release`、`./scripts/build.sh debug`退出0；`build-release-final.log`、`build-release-test-metadata.log`、`build-debug-final.log` |
+| Release全量 | 正式`run_tests.py release --suite all -- --parallel 2 --output-on-failure`，127/127、394.64秒、退出0；`tests-release-complete.log`、`tests-release-details.log` |
+| Debug最终全量 | 同入口debug，127/127、421.58秒、退出0；`tests-debug-final.log`、`tests-debug-details.log` |
+| 声学测试夹具调整后的Release消费者 | 正式入口精确选择三HTTP拓扑及component_packages，4/4、192.38秒、退出0；`tests-release-acoustic-final.log`、对应details |
+| Model混合标准与真实安装 | 两配置全量均包含两ABI、64KiB UTF-8、容量/异常/错误码、真实退出；组件消费者校验原库摘要和元数据原文、verify/登记/计算/重启/换代，两种ABI实际选路通过 |
+| 科学结果对照 | 迁移前重建core/full_result，2/2；13种模式BAC在20接入层与17原核下逐字节一致；`baseline-*.log/json`、`scientific-comparison.json` |
+| 两配置完整依赖门禁 | 均退出0，Debug29.53秒、Release29.79秒；覆盖标准分区、JSON宏、真实头依赖、禁链、独立链接及动态库；`target-dependencies-final-results.json`及两配置日志 |
+| 离线与配方 | 16包静态、独立空缓存禁远程两配置图闭包通过；三包两配置真实20产物；两条不匹配install构建前退出6；`offline-*.log`、`dependency-artifacts-*.json`、`dependency-standard-negative.json` |
+| ASan/UBSan | 4目标75用例、14.36秒、退出0；Model包/适配器/真实进程及声学完整结果；现有唯一LSAN抑制只匹配brpc::Server::StartInternal，3次264字节；`asan-result.json`、`asan-tests.log` |
+| 工具与格式 | 标准/JSON门禁脚本51/51；改动7个手写C++文件LLVM18格式通过；声学CLI正反例及既有HTTP消费者41场景通过；最终差异空白检查通过 |
+| GCC13最低工具链烟测 | 断网Ubuntu24.04/GCC13.3容器中atomic<shared_ptr>20编译运行、TestAlgo精确17/ABI1语法通过；`docker-gcc13-smoke.json`，不是完整GCC13依赖/DCP构建证据 |
+| 跨UID权限专项 | 普通用户全量中root-only前提不满足；另在只读仓库、断网root容器运行唯一专项，1/1、退出0；`watchdog-root-container.json/log` |
+
+全量在独立网络空间保留UID1000，避免宿主已有监听和root权限绕过文件模式：
+
+```bash
+unshare --map-current-user --net --keep-caps bash -lc '
+  ip link set lo up &&
+  setpriv --ambient-caps=-all --inh-caps=-all \
+    --bounding-set=-dac_override,-dac_read_search env DCP_BUILD_JOBS=2 \
+    python3 -B scripts/run_tests.py debug --suite all -- --parallel 2 --output-on-failure'
+# Release全量使用同一命令，将debug替换为release。
+```
+
+## 必要兼容修复与首轮失败
+
+- GCC15/C++20对旧shared_ptr原子自由函数报弃用错误；TaskStream仅改为atomic<shared_ptr>成员load/store，
+  保留seq_cst、既有业务锁与快照所有权。两个测试的嵌套操作值改具名初始化，消除Release优化告警。
+- 现行组件安装夹具漏声明已存在的dcp_process_signal，补齐占位目标；生产安装逻辑未改，身份库脚本39/39复验。
+- 首轮网络隔离映射root导致FileStore权限测试失效，并因65534未映射触发root跨UID测试EPERM。
+  改为当前UID、清空ambient/inheritable能力；FileStore专项通过，root权限专项由真实root容器补齐。
+- Debug首轮四个目标失败于固定百万声线×8声源的自然退出观察；九线程直接对照中，十万声线Release0.899秒、
+  Debug45秒仍未完成。内存诊断改一万声线后，断连/超时计算6.941/7.256秒、完整恢复及按位验证通过。
+  据此只调整测试工作量（Debug一万/Release百万）并声明PROCESSORS9；3秒业务期限、20秒观察、120秒CTest和全部断言保持。
+  证据为`debug-acoustic-*.json/log`，原失败的全量/编译日志保留，不计通过。
+
+## 静态检查与未覆盖范围
+
+`verify.py tidy --all --mode debug`因三个未配置文件前置失败：
+`examples/FastAcoustic/DcpFastAcoustic.cpp`、`test/FastAcoustic/integration/DcpFastAcousticClientTest.cpp`、
+`test/FastAcoustic/integration/DcpFastAcousticExternalTest.cpp`。随后按真实编译数据库选择全部182个当前手写单元，
+经同一正式verify入口三组检查；三组均退出1，不能计为通过。选择及输出保存在`tidy-debug-selection.json`、
+`tidy-debug-part-{1,2,3}.log`。
+
+P2：225条原始error按文件/行/check去重为201处，涉及28文件；199处optional访问、1处故意未知枚举负例、
+1处ManagedProcess异常隔离catch。生产1处、测试200处，全部对应HEAD旧行，0处命中本轮新增/修改行。
+三类共17条已在C++17模式针对性复现；计数是门禁诊断，不等同于201个已证明的运行缺陷。
+详细位置、HEAD映射和复现命令见`tidy-existing-issues.json`。按AGENTS范围约定独立记录，建议另行整理测试成功分支和最窄例外，不降低检查规则。
+
+P2：现行CI仍引用已移除的`test/scripts/run_cgroup_tests.py`，会阻断其自动入口；本轮未扩展修改该既有问题，
+未运行远程CI。Docker完整工具stage因CMake wheel下载超时未完成；缓存apt/venv层的GCC13烟测不能替代完整产品镜像验收。
+未做aarch64实机/真实Model包运行、全新空缓存全部依赖源码编译；空缓存验收是图闭包，三包真实编译复用了受控源码缓存。
+Conan共享依赖未Sanitizer插桩。未提交、部署或发布，用户原有未跟踪目录保留。
+
 # 看门狗恢复、冻结配置和在线状态（2026-10-29）
 
 Platform、FastAcoustic 和 Model 接入原生运行记录、实例锁、初始化授权与独立 console；

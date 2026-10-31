@@ -53,7 +53,9 @@ TEST(PluginServiceTest, CloseUsesOneRemovalCallbackOutsideDirectoryLock)
     const auto registered = test::RegisterPlugin(service, Command());
     ASSERT_TRUE(registered.IsChanged());
     auto held = service.ReserveTarget(test::TestSelection(), 1);
-    ASSERT_TRUE(held);
+    if (!held) {
+        FAIL() << "关闭登记前未能预留插件目标";
+    }
     EXPECT_TRUE(service.Touch(registered.instance));
     EXPECT_TRUE(service.CloseRegistration(registered.instance));
     EXPECT_FALSE(service.CloseRegistration(registered.instance));

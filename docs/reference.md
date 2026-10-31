@@ -28,7 +28,11 @@ python3 scripts/verify.py tidy --mode debug <本次修改的编译单元>
 git diff --check
 ```
 
-C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
+自有代码 C++20、GCC/G++ 13+、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
+FastAcoustic 原核与 Model 测试算法固定 C++17。Abseil/protobuf/brpc 保持版本并统一使用 C++20；
+其余 Conan 依赖保留原构建标准。共享 nlohmann JSON 固定 C++17 功能面，关闭三路比较和 ranges。
+外部 Model 的 string_ref/cstr 包无需重编；string_ref 沿用 libstdc++11 ABI，cstr 输出仍由宿主 free。
+兼容范围不包含旧 string ABI 或不同标准库，不增加包元数据或改变协议。
 正式程序均在 `build/<mode>/bin/`：dcp_platform、dcp_plugin_acoustic、dcp_plugin_model。
 插件二进制统一使用 `dcp_plugin_` 前缀；安装组件仍为 acoustic/model，逻辑插件身份不随程序名变化。
 默认构建不编译测试；run_tests 按选中的 CTest 标签增量构建对应消费者。

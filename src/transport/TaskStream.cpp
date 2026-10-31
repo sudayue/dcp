@@ -216,7 +216,7 @@ public:
         if (!CanBind(bound, now)) {
             return false;
         }
-        std::atomic_store(&m_value, std::make_shared<const Value>(std::move(bound)));
+        m_value.store(std::make_shared<const Value>(std::move(bound)));
         return true;
     }
     /** @brief 中转适配器已完成本跳期限换算；仅期限可收紧，其余沿用既有绑定约束。 */
@@ -232,7 +232,7 @@ public:
             return false;
         }
         bound.request.deadline = deadline;
-        std::atomic_store(&m_value, std::make_shared<const Value>(std::move(bound)));
+        m_value.store(std::make_shared<const Value>(std::move(bound)));
         return true;
     }
 
@@ -255,8 +255,8 @@ private:
                child.operation.pluginId == bound.selection.release.pluginId &&
                child.operation.operation == bound.selection.operation;
     }
-    std::shared_ptr<const Value> Snapshot() const { return std::atomic_load(&m_value); }
-    std::shared_ptr<const Value> m_value;
+    std::shared_ptr<const Value> Snapshot() const { return m_value.load(); }
+    std::atomic<std::shared_ptr<const Value>> m_value;
 };
 TaskReport Metadata(const TaskOutcome& outcome)
 {

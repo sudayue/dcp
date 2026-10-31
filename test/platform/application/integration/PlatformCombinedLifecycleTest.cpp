@@ -73,7 +73,9 @@ TEST_F(PlatformCombinedLifecycleTest, SuccessfulStartServesStatusAndStopIsIdempo
 
     dcp::test::HttpClient client("127.0.0.1", options.httpPort);
     const auto response = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "启动后的状态查询未收到HTTP响应：" << response.transportError;
+    }
     EXPECT_EQ(200, response.response->statusCode);
 
     app.Stop();
@@ -118,7 +120,9 @@ TEST_F(PlatformCombinedLifecycleTest, ConcurrentStopAndRestartWaitForTheSameDrai
     EXPECT_TRUE(restart.get());
     dcp::test::HttpClient client("127.0.0.1", options.httpPort);
     const auto response = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
-    ASSERT_TRUE(response.response) << response.transportError;
+    if (!response.response) {
+        FAIL() << "并发停止重启后的状态查询未收到HTTP响应：" << response.transportError;
+    }
     EXPECT_EQ(response.response->statusCode, 200);
     app.Stop();
 }

@@ -15,7 +15,7 @@
 #
 # 前置条件:
 #   1. 已安装 Docker
-#   2. ubuntu:20.04 基础镜像（离线环境自动从 docker/images/ 下 tarball 加载）
+#   2. ubuntu:24.04 基础镜像（离线环境自动从 docker/images/ 下 tarball 加载）
 
 set -euo pipefail
 
@@ -64,8 +64,8 @@ case "${ARCH}" in
         ;;
 esac
 
-BASE_TARBALL="${PROJECT_DIR}/docker/images/ubuntu-20.04-${PKG_ARCH}.tar.gz"
-BUILD_BASE_TARBALL="${PROJECT_DIR}/docker/images/dcp-build-base-20.04-${PKG_ARCH}.tar.gz"
+BASE_TARBALL="${PROJECT_DIR}/docker/images/ubuntu-24.04-${PKG_ARCH}.tar.gz"
+BUILD_BASE_TARBALL="${PROJECT_DIR}/docker/images/dcp-build-base-24.04-${PKG_ARCH}.tar.gz"
 
 echo "=== DCP Platform Docker 构建 ==="
 echo "  项目目录: ${PROJECT_DIR}"
@@ -77,7 +77,7 @@ echo ""
 # ---------------------------------------------------------------------------
 # 基础镜像检查 / 离线加载
 # ---------------------------------------------------------------------------
-BASE_IMAGE="ubuntu:20.04"
+BASE_IMAGE="ubuntu:24.04"
 if ! docker image inspect "${BASE_IMAGE}" &>/dev/null; then
     if [[ -f "${BASE_TARBALL}" ]]; then
         echo "--- 离线加载基础镜像 ---"
@@ -93,7 +93,7 @@ echo ""
 # ---------------------------------------------------------------------------
 # 构建基础镜像检查 / 离线加载
 # ---------------------------------------------------------------------------
-BUILD_BASE_IMAGE="dcp-build-base:20.04-${PKG_ARCH}"
+BUILD_BASE_IMAGE="dcp-build-base:24.04-${PKG_ARCH}"
 if ! docker image inspect "${BUILD_BASE_IMAGE}" &>/dev/null; then
     if [[ -f "${BUILD_BASE_TARBALL}" ]]; then
         echo "--- 离线加载构建基础镜像 ---"

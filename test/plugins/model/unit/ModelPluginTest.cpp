@@ -3,6 +3,7 @@
  * @brief ModelPlugin 单元测试
  */
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,8 @@
 #include "support/AsyncExecution.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginRequest.h"
+
+static_assert(__cplusplus >= 202002L, "Model 宿主兼容测试必须使用 C++20 或更新标准");
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
@@ -147,7 +150,9 @@ TEST_F(ModelPluginTest, EntityOwnsPublicationBeforeLoadingAndResourceInitializat
     WriteModelInfo("MissingFunction");
     std::string error;
     auto package = ModelPackage::Read(m_modelDir, error);
-    ASSERT_TRUE(package) << error;
+    if (!package) {
+        FAIL() << "模型包读取失败：" << error;
+    }
     ModelPlugin plugin(*package, {"model.propogation.1", package->modelVersion}, "模型实体");
     EXPECT_EQ(plugin.Contract().release.pluginId, "model.propogation.1");
     EXPECT_EQ(plugin.DisplayName(), "模型实体");
@@ -163,7 +168,9 @@ TEST_F(ModelPluginTest, InitializedEntityKeepsPublishedLimitsAndRejectsDuplicate
     WriteModelInfo();
     std::string error;
     auto package = ModelPackage::Read(m_modelDir, error);
-    ASSERT_TRUE(package) << error;
+    if (!package) {
+        FAIL() << "模型包读取失败：" << error;
+    }
     package->maxQueued = 0;
     ModelPlugin plugin(*package, {"model.propogation.1", package->modelVersion}, package->externalName);
     ASSERT_TRUE(plugin.InitializeResources(PluginExecutionConfig{}, error)) << error;
@@ -269,6 +276,24 @@ TEST_F(ModelPluginTest, ExecuteWithCstr)
     const auto result = Execute(*executor, R"({"value":42})");
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"echo":{"value":42}})");
+}
+
+TEST_F(ModelPluginTest, Cxx20HostRoundTripsLargeUtf8ThroughCxx17Library)
+{
+    const auto input = R"({"text":")" + std::string(64 * 1024, 'x') + R"(海洋模型声场"})";
+    const auto expected = "{\"echo\":" + input + "}";
+    const std::array functions{std::pair{"SolveTestStringRef", "string_ref"}, std::pair{"SolveTestCstr", "cstr"}};
+    for (const auto& [function, signature] : functions) {
+        SCOPED_TRACE(signature);
+        WriteModelInfo(function, signature);
+        std::string error;
+        auto executor = LoadPlugin(m_modelDir, error);
+        ASSERT_NE(executor, nullptr) << error;
+
+        const auto result = Execute(*executor, input);
+        ASSERT_TRUE(result.IsSucceeded()) << result.message;
+        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, expected);
+    }
 }
 
 TEST_F(ModelPluginTest, MissingSignatureDefaultsToStringRef)

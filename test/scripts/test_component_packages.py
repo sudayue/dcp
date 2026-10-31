@@ -88,9 +88,10 @@ def child_status(ctl, name):
     return next(item for item in current["watchdog"]["children"] if item["instance_name"] == name)
 
 
-def check_model_result(base):
-    code, headers, result = request(base + "/api/dcp/v4/plugins/model.propogation.1/calculate", b'{"value":9}')
-    assert code == 200 and result == b'{"echo":{"value":9}}', (code, result)
+def check_model_result(base, payload=b'{"value":9}', result_field="echo"):
+    code, headers, result = request(base + "/api/dcp/v4/plugins/model.propogation.1/calculate", payload)
+    expected = ('{"' + result_field + '":').encode() + payload + b"}"
+    assert code == 200 and result == expected, (code, result[:1000])
     assert headers["Content-Type"] == "application/json"
     assert headers.get_all("Content-Length") == [str(len(result))], headers
     assert not any(name.lower().startswith("dcp-") for name in headers), headers
@@ -274,7 +275,7 @@ def run(args, temporary):
     package = temporary / "packages" / name
     index = json.loads((package / "package.json").read_text())
     assert index["format_version"] == 4 and index["build"]["build_mode"] == mode
-    assert index["build"]["cxx_standard"] == 17 and index["build"]["rpc_version"] == metadata["rpc_version"]
+    assert index["build"]["cxx_standard"] == 20 and index["build"]["rpc_version"] == metadata["rpc_version"]
     assert index["build"]["acoustic_schema_version"] == 1
     assert index["build"]["acoustic_schema_encoding"] == "binary"
     assert index["build"]["acoustic_schema_magic"] == "BTL1"
@@ -492,14 +493,20 @@ def run(args, temporary):
         execute(["python3", ROOT / "test/scripts/test_standalone_e2e.py", "--build-dir", build,
                  "--platform-bin", prefix / "bin/dcp_platform", "--model-bin", prefix / "plugins/model/bin/dcp_plugin_model",
                  "--mode", "separated", "--workers", "2"], timeout=60)
+        long_ray_count = 10000 if mode == "debug" else 1000000
         for topology in ("combined", "control_execution", "multi_node"):
             print(execute(["python3", ROOT / "test/FastAcoustic/system/test_fast_acoustic_http.py",
                 "--platform", prefix / "bin/dcp_platform", "--plugin", prefix / "plugins/acoustic/bin/dcp_plugin_acoustic",
-                "--consumer", consumer, "--topology", topology], timeout=120).strip())
+                "--consumer", consumer, "--topology", topology,
+                "--long-ray-count", long_ray_count], timeout=120).strip())
         external = temporary / "original-model"
         (external / "lib").mkdir(parents=True)
-        shutil.copy2(build / "test/plugins/model/libtest_algo.so", external / "lib/libtest_algo.so.1")
+        algorithm = build / "test/plugins/model/libtest_algo.so"
+        algorithm_digest = hash_file(algorithm)
+        shutil.copy2(algorithm, external / "lib/libtest_algo.so.1")
         (external / "lib/libtest_algo.so").symlink_to("libtest_algo.so.1")
+        assert hash_file(external / "lib/libtest_algo.so") == algorithm_digest
+        large_payload = json.dumps({"text": "x" * (64 * 1024) + "海洋模型声场"}, ensure_ascii=False).encode()
         original = {"name": "未匹配模型", "function_type": "PROPOGATION",
                     "model_version": "V1.5", "version": "V1.1",
                     "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": "SolveTestCstr", "calc_func_signature": "cstr"}
@@ -521,6 +528,9 @@ def run(args, temporary):
         assert database.read_bytes() == database_before
         model_config = prefix / "plugins/model/models/model_node/model_info.json"
         assert json.loads(model_config.read_text()) == original
+        assert model_config.read_bytes() == (external / "model_info.json").read_bytes()
+        installed_algorithm = prefix / "plugins/model/models/model_node/lib/libtest_algo.so"
+        assert hash_file(installed_algorithm) == algorithm_digest
         model_instance = prefix / "plugins/model/conf/model_node.yaml"
         assert model_instance.is_file()
         assigned_port = int(json.loads(model_instance.read_text())["endpoint"].rsplit(":", 1)[1])
@@ -528,7 +538,7 @@ def run(args, temporary):
         assert json_command(ctl, "plugin", "verify", "model_node", "--format=json") == {"completed": True}
         execute([ctl, "plugin", "enable", "model_node"], timeout=90)
         wait(lambda: request(base + "/api/dcp/v4/plugins/model.propogation.1")[0] == 200)
-        check_model_result(base)
+        check_model_result(base, large_payload)
         model_pid = child_status(ctl, "model_node")["pid"]
         execute([ctl, "plugin", "uninstall", "acoustic"], timeout=90)
         assert not (prefix / "plugins/acoustic/bin/dcp_plugin_acoustic").exists()
@@ -574,7 +584,11 @@ def run(args, temporary):
             "--config=" + str(model_instance)], cwd=prefix, timeout=10))
         assert int(described_model["endpoint"].rsplit(":", 1)[1]) == assigned_port
         check_model_result(base)
+        previous_instance = child_status(ctl, "model_node")["description"]["instance_id"]
         execute([ctl, "restart", "all"], timeout=150)
+        assert child_status(ctl, "model_node")["description"]["instance_id"] != previous_instance
+        check_model_result(base, large_payload)
+        assert hash_file(installed_algorithm) == algorithm_digest
         execute([ctl, "role", "set", "control"], timeout=150)
         assert child_status(ctl, "model_node")["phase"] == "paused"
         control_output = execute([ctl, "status"], timeout=30)
@@ -587,6 +601,8 @@ def run(args, temporary):
         check_model_result(base)
         # 第二实例使用同一身份的新包版本；静态身份库无需更新，两个实际发布同时登记。
         original["model_version"] = "V1.6"
+        original["calc_function_name"] = "SolveAlternateStringRef"
+        original["calc_func_signature"] = "string_ref"
         (external / "model_info.json").write_text(json.dumps(original))
         database_before_second_import = database.read_bytes()
         staged_model = prefix / "plugins/model/models/.model_node02.pending"
@@ -608,8 +624,21 @@ def run(args, temporary):
                           if item["plugin_id"] == "model.propogation.1"), None)
             return model is not None and {release["version"] for release in model["releases"]} == {"1.5", "1.6"}
         wait(both_versions_registered)
+        assert json_command(ctl, "plugin", "verify", "model_node02", "--format=json") == {"completed": True}
+        second_algorithm = prefix / "plugins/model/models/model_node02/lib/libtest_algo.so"
+        assert hash_file(second_algorithm) == algorithm_digest
+        # 最高发布的 string_ref 返回独立字段，证明没有误用仍在线的 cstr 旧发布。
+        check_model_result(base, large_payload, "alternate")
+        previous_instance = child_status(ctl, "model_node02")["description"]["instance_id"]
+        execute([ctl, "plugin", "disable", "model_node02"], timeout=90)
+        assert child_status(ctl, "model_node02")["phase"] == "stopped"
+        execute([ctl, "plugin", "enable", "model_node02"], timeout=90)
+        wait(both_versions_registered)
+        assert child_status(ctl, "model_node02")["description"]["instance_id"] != previous_instance
+        check_model_result(base, large_payload, "alternate")
+        assert hash_file(algorithm) == hash_file(installed_algorithm) == hash_file(second_algorithm) == algorithm_digest
+        print("Model C++17 包消费通过：同库摘要保持，两种 ABI 长 UTF-8 计算、校验、登记及停止重启均通过")
         print("Model 原位自动发现验收通过：生成配置、自动启用、真实加载及双版本登记、重复扫描幂等")
-        check_model_result(base)
         human = execute([ctl, "status", "plugins"], timeout=30)
         assert "当前节点：控制兼执行节点（combined）" in human and "（本机）" in human, human
         instances = human.split("本机实例\n", 1)[1].split("\n\n", 1)[0]

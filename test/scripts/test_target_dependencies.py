@@ -37,6 +37,120 @@ class TargetDependenciesTest(unittest.TestCase):
         self.assertEqual(record.object_path, Path("/tmp/dcp-build/CMakeFiles/dcp_platform_job.dir/State.cpp.o"))
         self.assertIn("-I/tmp/headers with spaces", record.arguments)
 
+    def test_standard_partition_requires_strict_effective_compiler_option(self):
+        for target in ("dcp_fast_acoustic_core", "dcp_test_algo", "dcp_platform_job",
+                       "dcp_protocol_task_execution", "dcp_new_consumer_test"):
+            standard = "17" if target in CHECKER.CXX17_TARGETS else "20"
+            record = CHECKER.CompileRecord(target, ROOT / "Example.cpp", ROOT / "Example.o",
+                                           ["c++", "-std=c++" + standard])
+            self.assertEqual([], CHECKER.compile_option_errors(record))
+            for wrong in ([], ["-std=gnu++" + standard], ["-std=c++17" if standard == "20" else "-std=c++20"]):
+                with self.subTest(target=target, options=wrong):
+                    invalid = CHECKER.CompileRecord(target, record.source_path, record.object_path, ["c++", *wrong])
+                    self.assertTrue(CHECKER.compile_option_errors(invalid))
+            # 编译器只使用最后一个标准选项，不能用前面的合规参数掩盖末尾覆盖。
+            invalid = CHECKER.CompileRecord(target, record.source_path, record.object_path,
+                                            [*record.arguments, "-std=c++23"])
+            self.assertTrue(CHECKER.compile_option_errors(invalid))
+        probe = CHECKER.CompileRecord("cmTC_probe", ROOT / "Probe.cpp", ROOT / "Probe.o", ["c++"])
+        self.assertEqual([], CHECKER.compile_option_errors(probe))
+
+    def test_cmake_316_strict_cxx20_alias_is_accepted_without_enabling_gnu_extensions(self):
+        record = CHECKER.CompileRecord("dcp_platform_job", ROOT / "Example.cpp", ROOT / "Example.o",
+                                       ["c++", "-std=c++17", "-std=c++2a"])
+        self.assertEqual([], CHECKER.compile_option_errors(record))
+        for target, option in (("dcp_test_algo", "c++2a"), ("dcp_platform_job", "gnu++2a"),
+                               ("dcp_platform_job", "c++17")):
+            with self.subTest(target=target, option=option):
+                invalid = CHECKER.CompileRecord(target, record.source_path, record.object_path,
+                                                [*record.arguments, "-std=" + option])
+                self.assertTrue(CHECKER.compile_option_errors(invalid))
+
+    def test_configured_compile_objects_use_ninja_rules_without_a_target_whitelist(self):
+        output = """src/CMakeFiles/dcp_added_test.dir/Example.cpp.o: CXX_COMPILER__dcp_added_test_unscanned_Debug
+src/CMakeFiles/dcp_protocol_new.dir/new.pb.cc.o: CXX_COMPILER__dcp_protocol_new_Debug
+CMakeFiles/cmTC_probe.dir/probe.cpp.o: CXX_COMPILER__cmTC_probe_Debug
+libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
+"""
+        build_dir = Path("/tmp/dcp-policy")
+        with mock.patch.object(CHECKER, "run_tool", return_value=output):
+            objects = CHECKER.configured_compile_objects(build_dir)
+        self.assertEqual(objects, {
+            ("dcp_added_test", build_dir / "src/CMakeFiles/dcp_added_test.dir/Example.cpp.o"),
+            ("dcp_protocol_new", build_dir / "src/CMakeFiles/dcp_protocol_new.dir/new.pb.cc.o"),
+        })
+
+    def test_compilation_policy_rejects_missing_or_stale_records_and_empty_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build_dir = Path(directory)
+            (build_dir / "build.ninja").touch()
+            record = CHECKER.CompileRecord("dcp_new_test", ROOT / "Example.cpp", build_dir / "Example.o",
+                                           ["c++", "-std=c++20"])
+            recorded = (record.target, record.object_path)
+            missing = ("dcp_protocol_added", build_dir / "Generated.o")
+            with mock.patch.object(CHECKER, "configured_compile_objects", return_value={recorded, missing}):
+                errors = CHECKER.check_compilation_policy([record], build_dir)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("缺少标准分区实际编译记录：dcp_protocol_added", errors[0])
+            with mock.patch.object(CHECKER, "configured_compile_objects", return_value={missing}):
+                errors = CHECKER.check_compilation_policy([record], build_dir)
+                self.assertTrue(any("不属于当前 Ninja 配置" in error for error in errors))
+            with mock.patch.object(CHECKER, "configured_compile_objects", return_value=set()):
+                self.assertTrue(CHECKER.check_compilation_policy([], build_dir))
+
+    def test_cxx17_compatibility_target_requires_a_compiled_object(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build_dir = Path(directory)
+            (build_dir / "build.ninja").touch()
+            record = CHECKER.CompileRecord("dcp_test_algo", ROOT / "TestAlgo.cpp", build_dir / "TestAlgo.o",
+                                           ["c++", "-std=c++17"])
+            with mock.patch.object(CHECKER, "configured_compile_objects",
+                                   return_value={(record.target, record.object_path)}):
+                errors = CHECKER.check_compilation_policy([record], build_dir)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("C++17 兼容边界已编译对象", errors[0])
+
+    def test_json_functionality_follows_actual_headers_and_effective_macro_options(self):
+        options = ["c++", "-std=c++20", "-DJSON_HAS_CPP_11=1", "-D", "JSON_HAS_CPP_14=1",
+                   "-DJSON_HAS_CPP_17=1", "-DJSON_HAS_THREE_WAY_COMPARISON=0", "-DJSON_HAS_RANGES=0"]
+        record = CHECKER.CompileRecord("dcp_json_consumer", ROOT / "Example.cpp", ROOT / "Example.o", options)
+        for header in ("/dependencies/nlohmann/json.hpp", "/dependencies/nlohmann/json_fwd.hpp",
+                       "/dependencies/nlohmann/detail/value_t.hpp"):
+            with self.subTest(header=header):
+                self.assertEqual([], CHECKER.json_definition_errors(record, [Path(header)]))
+        without_macros = CHECKER.CompileRecord(record.target, record.source_path, record.object_path, ["c++"])
+        self.assertEqual([], CHECKER.json_definition_errors(without_macros, [Path("/usr/include/vector")]))
+        for option in ("-UJSON_HAS_CPP_17", "-DJSON_HAS_THREE_WAY_COMPARISON=1", "-DJSON_HAS_RANGES=1",
+                       "-DJSON_HAS_CPP_20=0", "-DJSON_HAS_CPP_23=1"):
+            with self.subTest(option=option):
+                invalid = CHECKER.CompileRecord(record.target, record.source_path, record.object_path,
+                                                [*options, option])
+                self.assertTrue(CHECKER.json_definition_errors(invalid, [Path("/dependencies/nlohmann/json.hpp")]))
+        restored = CHECKER.CompileRecord(record.target, record.source_path, record.object_path,
+                                         [*options, "-DJSON_HAS_CPP_20=1", "-U", "JSON_HAS_CPP_20"])
+        self.assertEqual([], CHECKER.json_definition_errors(restored, [Path("/dependencies/nlohmann/json.hpp")]))
+
+    def test_compilation_policy_checks_json_macros_from_indirect_actual_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build_dir = Path(directory)
+            (build_dir / "build.ninja").touch()
+            output = build_dir / "Example.o"
+            output.touch()
+            record = CHECKER.CompileRecord("dcp_consumer_test", ROOT / "Example.cpp", output,
+                                           ["c++", "-std=c++20"])
+            with mock.patch.object(CHECKER, "configured_compile_objects", return_value={(record.target, output)}):
+                ordinary = CHECKER.ObjectDependencies("(VALID)", [record.source_path, Path("/usr/include/vector")])
+                with mock.patch.object(CHECKER, "read_object_dependencies", return_value=ordinary):
+                    self.assertEqual([], CHECKER.check_compilation_policy([record], build_dir))
+                indirect = CHECKER.ObjectDependencies("(VALID)", [record.source_path,
+                                                      Path("/dependencies/nlohmann/detail/value_t.hpp")])
+                with mock.patch.object(CHECKER, "read_object_dependencies", return_value=indirect):
+                    self.assertTrue(any("JSON 功能面不一致" in error for error in
+                                        CHECKER.check_compilation_policy([record], build_dir)))
+                with mock.patch.object(CHECKER, "read_object_dependencies", return_value=CHECKER.ObjectDependencies("", [])):
+                    self.assertTrue(any("有效头闭包" in error for error in
+                                        CHECKER.check_compilation_policy([record], build_dir)))
+
     def test_new_production_file_cannot_bypass_declared_module_roles(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -555,7 +669,7 @@ class TargetDependenciesTest(unittest.TestCase):
             prior = len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.FAST_ACOUSTIC_CORE |
                         {"dcp_fast_acoustic_plugin"})
             production = sum(len(record["sources"]) for record in CHECKER.MODULE_ROLES.values())
-            self.assertEqual(prior + production, len(errors))
+            self.assertEqual(prior + production + 1, len(errors))
             for target in CHECKER.CORES | CHECKER.CORE_TESTS:
                 self.assertIn(f"缺少核心实际编译记录：{target}", errors)
 

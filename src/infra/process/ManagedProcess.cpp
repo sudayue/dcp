@@ -270,7 +270,8 @@ struct ManagedProcess::Impl
                 try {
                     SendReply(connection.Get(), {{"ok", false}, {"error", "受管请求无效"}});
                 } catch (...) {
-                    // 对端失败不撤销本进程生命周期，也不让异常越过管理线程边界。
+                    // 丢弃本次失败回复并释放连接；已确认的生命周期状态仍生效。
+                    continue;
                 }
             }
         }

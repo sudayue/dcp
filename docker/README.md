@@ -6,24 +6,29 @@ combined 本地直接派发；计算仍在独立的 `dcp_plugin_acoustic` 或 `d
 
 ## 构建
 
+构建及运行层统一使用 Ubuntu 24.04，默认 GCC/G++ 13 满足自有 C++20 基线，并保持 glibc 同代。
+Conan/CMake 安装在 `/opt/dcp-build-tools` 虚拟环境并通过 PATH 交付，不修改系统 Python 包。
+外部 Model C++17 包和 FastAcoustic 原核的语言/ABI 边界继续遵循仓库兼容规则；
+旧 20.04 镜像归档保留，但不作为新基线的默认构建输入。
+
 Conan 版本以 `conan/CONAN_VERSION` 为准。构建、缓存准备、CI 和镜像都登记同一组本地 recipes；源码缓存版本从 VERSION 读取。首次准备缓存需要网络，二进制缓存仅在编译器和配置匹配时命中，不能宣称不同工具链免重编译。
 
 ```bash
 ./docker/scripts/build_base_image.sh
 ./docker/scripts/build.sh --tag dcp-platform:latest
-docker build --build-arg BUILD_BASE=dcp-build-base:20.04-amd64 \
+docker build --build-arg BUILD_BASE=dcp-build-base:24.04-amd64 \
   -f docker/Dockerfile.plugin-base -t dcp-plugin-base:latest .
 ```
 
-aarch64 使用 `20.04-arm64` 基础镜像标签，在原生对应架构环境构建；不能用 amd64 库交付 arm64。基础缓存归档位于 `.cache/source/`，输入归档不在导出后删除。
+aarch64 使用 `24.04-arm64` 基础镜像标签，在原生对应架构环境构建；不能用 amd64 库交付 arm64。基础缓存归档位于 `.cache/source/`，输入归档不在导出后删除。
 
-构建基础镜像默认归档到 `docker/images/dcp-build-base-20.04-<架构>.tar.gz`。
+构建基础镜像默认归档到 `docker/images/dcp-build-base-24.04-<架构>.tar.gz`。
 已有归档时在构建前拒绝执行；再次构建可用 `--output /path/to/new-image.tar.gz` 指定新路径。
 导出复用 `package.sh`，失败和竞争创建目标的处理与下述归档入口一致。
 
 ## aarch64构建验收
 
-`scripts/build/verify_aarch64.Dockerfile`验证目标必须为linux/arm64，并在镜像内再次核对uname。
+`scripts/build/verify_aarch64.Dockerfile`同样使用Ubuntu24.04和隔离Python工具，验证目标必须为linux/arm64，并在镜像内再次核对uname。
 默认读取当前VERSION对应的`dcp_source_cache_v<VERSION>_aarch64_release.tgz`及其.sha256；
 首次准备允许显式`--build-arg CACHE_ARCH=amd64`只取其他架构的源码缓存，全部目标依赖按armv8构建。
 下载源可用PIP_INDEX_URL构建参数指定，默认官方PyPI。

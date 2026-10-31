@@ -25,7 +25,11 @@ add_library(dcp_fast_acoustic_core STATIC
     "${DCP_FASTAF_SOURCE_DIR}/src/util/util.cpp"
 )
 target_compile_features(dcp_fast_acoustic_core PUBLIC cxx_std_17)
-set_target_properties(dcp_fast_acoustic_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(dcp_fast_acoustic_core PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
 # 外部模型头只向其消费者传播；平台和公共框架不得依赖原核。
 target_include_directories(dcp_fast_acoustic_core SYSTEM PUBLIC
     "$<BUILD_INTERFACE:${DCP_FASTAF_SOURCE_DIR}>"

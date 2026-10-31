@@ -101,14 +101,18 @@ TEST_F(ModelPackageTest, DefaultssuccessCodeToZeroAndAcceptsIntBounds)
 {
     std::string error;
     const auto package = ModelPackage::Read(m_directory, error);
-    ASSERT_TRUE(package) << error;
+    if (!package) {
+        FAIL() << "模型包读取失败：" << error;
+    }
     EXPECT_EQ(package->successCode, 0);
     for (const auto code : {0, 200, -1, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
         SCOPED_TRACE(code);
         m_metadata["success_return_codes"] = code;
         WriteMetadata();
         const auto configured = ModelPackage::Read(m_directory, error);
-        ASSERT_TRUE(configured) << error;
+        if (!configured) {
+            FAIL() << "配置成功码后的模型包读取失败：" << error;
+        }
         EXPECT_EQ(configured->successCode, code);
     }
 }
@@ -205,7 +209,9 @@ TEST_F(ModelPackageTest, OptionalPackageIdOnlyDeclaresCombinationForDirectoryCro
     WriteMetadata();
     std::string error;
     const auto package = ModelPackage::Read(m_directory, error);
-    ASSERT_TRUE(package) << error;
+    if (!package) {
+        FAIL() << "模型包读取失败：" << error;
+    }
     EXPECT_EQ(package->declaredIdentity, "model.propogation.1");
     m_metadata["id"] = 0;
     WriteMetadata();
@@ -238,10 +244,14 @@ TEST_F(ModelPackageTest, DependencyContentDoesNotChangeReleaseVersion)
 {
     std::string error;
     const auto first = ModelPackage::Read(m_directory, error);
-    ASSERT_TRUE(first) << error;
+    if (!first) {
+        FAIL() << "首次模型包读取失败：" << error;
+    }
     std::ofstream(m_directory / "lib/dependency.dat") << "new-content";
     const auto changed = ModelPackage::Read(m_directory, error);
-    ASSERT_TRUE(changed) << error;
+    if (!changed) {
+        FAIL() << "依赖内容变化后的模型包读取失败：" << error;
+    }
     EXPECT_EQ(first->modelVersion, changed->modelVersion);
     EXPECT_EQ(first->libraryPath, changed->libraryPath);
 }

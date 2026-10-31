@@ -145,7 +145,9 @@ protected:
         auto submitted = http.Request(
             brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.platform/calculate", payload, "application/x-protobuf"
         );
-        ASSERT_TRUE(submitted.response) << submitted.transportError;
+        if (!submitted.response) {
+            FAIL() << "任务提交未收到HTTP响应：" << submitted.transportError;
+        }
         ASSERT_EQ(submitted.response->statusCode, 200) << submitted.response->body;
         EXPECT_EQ(submitted.response->body, payload);
         EXPECT_EQ(submitted.response->HeaderValue("Content-Type"), "application/x-protobuf");
@@ -656,7 +658,9 @@ TEST_F(PlatformAppTest, EveryRoleRollsBackAtEachStartupBoundaryAndReusesItsPorts
             if (HasControl(role)) {
                 dcp::test::HttpClient http("127.0.0.1", options.httpPort);
                 const auto status = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
-                ASSERT_TRUE(status.response) << status.transportError;
+                if (!status.response) {
+                    FAIL() << "重启后的状态查询未收到HTTP响应：" << status.transportError;
+                }
                 EXPECT_EQ(status.response->statusCode, 200);
             } else {
                 EXPECT_TRUE(remoteControl->IsNodeRegistered(options.rpcEndpoint));
@@ -726,7 +730,9 @@ TEST_F(PlatformAppTest, FailedCapabilityConstructionReleasesPartialResourcesBefo
     EXPECT_TRUE(app.IsNodeRegistered(options.rpcEndpoint));
     dcp::test::HttpClient http("127.0.0.1", options.httpPort);
     const auto status = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/status");
-    ASSERT_TRUE(status.response) << status.transportError;
+    if (!status.response) {
+        FAIL() << "回滚后的状态查询未收到HTTP响应：" << status.transportError;
+    }
     EXPECT_EQ(status.response->statusCode, 200);
     EXPECT_TRUE(app.Stop());
 }

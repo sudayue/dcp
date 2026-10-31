@@ -491,7 +491,9 @@ TEST_F(NodeControlClientTest, AddAndRemoveAreReportedWellBeforeLongHeartbeatDead
     session.NotifyPluginsChanged();
     EXPECT_TRUE(WaitUntil([&] { return m_master.LastPluginCount() == 1; }, std::chrono::milliseconds(300)));
     const auto instance = m_directory.Find("22222222-2222-4222-8222-222222222222");
-    ASSERT_TRUE(instance);
+    if (!instance) {
+        FAIL() << "目录未返回已登记的插件实例";
+    }
     EXPECT_TRUE(m_directory
                     .Remove(
                         {instance->rpcEndpoint, instance->instanceId, instance->registrationSessionId},
@@ -537,7 +539,9 @@ TEST_F(NodeControlClientTest, ContinuousChangesDoNotPostponeHeartbeats)
         session.NotifyPluginsChanged();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
         const auto instance = m_directory.Find("22222222-2222-4222-8222-222222222222");
-        ASSERT_TRUE(instance);
+        if (!instance) {
+            FAIL() << "目录未返回已登记的插件实例";
+        }
         ASSERT_TRUE(m_directory
                         .Remove(
                             {instance->rpcEndpoint, instance->instanceId, instance->registrationSessionId},

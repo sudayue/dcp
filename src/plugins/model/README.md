@@ -1,5 +1,11 @@
 # 外部 Model 接入
 
+DCP 宿主使用 C++20，外部 C++17 算法包无需重编。`string_ref` 保持
+`int(const std::string&, std::string&)`，要求两侧使用兼容的 libstdc++11 ABI、运行库和调试配置；
+`extern "C"` 不会消除 C++ 参数的 ABI 约束。`cstr` 保持 `int(const char*, char**)`，
+输出由算法 malloc/strdup 分配、宿主 free，异常路径同样释放。语言标准变化不改变包格式、
+成功码、默认签名或真实退出后卸载规则；不扩展旧 string ABI 或不同标准库支持。
+
 本模块接入既定的 `model_info.json + lib/` 包，不向模型元数据加入 DCP 身份字段。
 
 受管启动在业务初始化前建立 infra/process 运行记录、日志及本机管理端口，等看门狗授权后使用本代配置快照。

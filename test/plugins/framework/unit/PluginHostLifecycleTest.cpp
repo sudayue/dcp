@@ -240,10 +240,13 @@ TEST(PluginHostLifecycleTest, DisabledLoadedWorkflowDoesNotChangeStandaloneCompu
     });
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
-    ASSERT_TRUE(app.Status());
-    EXPECT_EQ(app.Status()->advertisement.maxLiveSessions, 48U);
-    EXPECT_EQ(app.Status()->advertisement.enabledOperations.size(), 1U);
-    EXPECT_EQ(app.Status()->advertisement.contract.operations.size(), 2U);
+    const auto status = app.Status();
+    if (!status) {
+        FAIL() << "已启动的宿主未返回运行状态";
+    }
+    EXPECT_EQ(status->advertisement.maxLiveSessions, 48U);
+    EXPECT_EQ(status->advertisement.enabledOperations.size(), 1U);
+    EXPECT_EQ(status->advertisement.contract.operations.size(), 2U);
     EXPECT_EQ(unusedDestroyed.load(), 0);
     EXPECT_TRUE(app.Stop());
 }
@@ -1034,7 +1037,9 @@ TEST(PluginHostLifecycleTest, SharedCacheAcceptsChildResultLargerThanParentOpera
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
     const auto status = app.Status();
-    ASSERT_TRUE(status);
+    if (!status) {
+        FAIL() << "已启动的宿主未返回运行状态";
+    }
     auto invocation = test::TestInvocation("opaque");
     const auto taskId = GenerateUuidV4();
     invocation.assignment.binding = {taskId, taskId, GenerateUuidV4(), node.instanceId, status->instanceId};
