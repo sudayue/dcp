@@ -105,6 +105,7 @@ protected:
         options.projection.dbPath =
             m_directory / (options.rpcEndpoint.substr(options.rpcEndpoint.rfind(':') + 1) + ".db");
         options.payloadDirectory = m_directory / "temporary";
+        options.resultCacheDirectory = options.payloadDirectory / "result-cache";
         return options;
     }
 
@@ -151,7 +152,8 @@ protected:
         ASSERT_EQ(submitted.response->statusCode, 200) << submitted.response->body;
         EXPECT_EQ(submitted.response->body, payload);
         EXPECT_EQ(submitted.response->HeaderValue("Content-Type"), "application/x-protobuf");
-        EXPECT_EQ(submitted.response->HeaderValue("Content-Length"), std::to_string(payload.size()));
+        EXPECT_TRUE(submitted.response->HeaderValue("Content-Length").empty());
+        EXPECT_EQ(submitted.response->HeaderValue("Transfer-Encoding"), "chunked");
         EXPECT_TRUE(submitted.response->HeaderValue("DCP-Plugin-Instance-Id").empty());
         EXPECT_TRUE(submitted.response->HeaderValue("DCP-Job-Id").empty());
         EXPECT_TRUE(control.IsRunning());
@@ -176,6 +178,7 @@ TEST_F(PlatformAppTest, ExecutionRoleDoesNotOpenOrCleanControlCache)
 {
     auto controlOptions = Options(PlatformRole::kControl);
     controlOptions.payloadDirectory = m_directory / "control-cache";
+    controlOptions.resultCacheDirectory = m_directory / "control-results";
     PlatformApp control(controlOptions);
     std::string error;
     ASSERT_TRUE(control.Start(error)) << error;

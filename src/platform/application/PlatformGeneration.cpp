@@ -42,11 +42,10 @@ HttpGatewayQueries MakePayloadQueries(const std::shared_ptr<storage::FileStore>&
 struct PlatformGeneration::CombinedRuntime
 {
     CombinedRuntime(
-        const PlatformOptions& options, const std::string& instanceId, const std::shared_ptr<storage::FileStore>& files,
-        NodeProjection& projection
+        const PlatformOptions& options, const std::string& instanceId, ControlStorage files, NodeProjection& projection
     )
         : execution(options, instanceId)
-        , control(options, instanceId, files, MakePayloadQueries(files, projection), execution.MakeLocalPorts())
+        , control(options, instanceId, files, MakePayloadQueries(files.input, projection), execution.MakeLocalPorts())
     {
         // 控制能力已完整构造，才能把登记、授权、报告和子调用端口绑定到执行能力。
         execution.BindControl(control.MakeLocalExecutionPorts());
@@ -127,6 +126,13 @@ void PlatformGeneration::Prepare()
         fileOptions.maxFileSize = m_options.maxInputSize;
         fileOptions.minFreeSize = kPayloadMinFreeSize;
         m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
+        storage::FileStoreOptions resultOptions;
+        resultOptions.directory = m_options.resultCacheDirectory / m_instanceId;
+        resultOptions.cleanupInactiveGenerations = true;
+        resultOptions.maxTotalSize = m_options.maxResultCacheSize;
+        resultOptions.maxFileSize = m_options.dispatch.maxResultSize;
+        resultOptions.minFreeSize = kPayloadMinFreeSize;
+        m_resultFiles = std::make_shared<storage::FileStore>(std::move(resultOptions));
     }
 
     // 完整角色构造失败时没有后台任务或 Server 借用；成功后整代持有它，再登记 RPC。
@@ -134,7 +140,8 @@ void PlatformGeneration::Prepare()
         case PlatformRole::kControl:
             // 控制角色没有本机执行能力，通过正式 RPC 派发到执行节点。
             m_role = std::make_unique<ControlRuntime>(
-                m_options, m_instanceId, m_files, MakePayloadQueries(m_files, m_projection), std::nullopt
+                m_options, m_instanceId, ControlStorage{m_files, m_resultFiles},
+                MakePayloadQueries(m_files, m_projection), std::nullopt
             );
             break;
         case PlatformRole::kExecution: {
@@ -146,7 +153,9 @@ void PlatformGeneration::Prepare()
         }
         case PlatformRole::kCombined:
             // combined 的本地端口绑定在组合对象构造内完成，不经过本机控制 RPC。
-            m_role = std::make_unique<CombinedRuntime>(m_options, m_instanceId, m_files, m_projection);
+            m_role = std::make_unique<CombinedRuntime>(
+                m_options, m_instanceId, ControlStorage{m_files, m_resultFiles}, m_projection
+            );
             break;
         default:
             throw std::logic_error("Platform 角色无效");

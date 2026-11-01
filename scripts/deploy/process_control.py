@@ -23,7 +23,7 @@ from typing import Optional
 
 from python_compat import to_thread, unlink_if_exists
 from maintenance import FileJournal
-from managed_process import current_runs, read_record, request_project_stop, stop_runs
+from managed_process import current_runs, read_record, read_supervision, request_project_stop, stop_runs
 
 from component_manager import autostart, discover_models, import_model, install_component, install_watchdog_service, uninstall, uninstall_bundle
 from deployment_state import (
@@ -341,7 +341,7 @@ def watchdog_command(prefix, action):
             ensure_offline(prefix)
         if active is None:
             try:
-                saved = read_record(prefix / 'run/supervision.json')
+                saved = read_supervision(prefix)
                 saved['daemon_stopped'] = True
                 from managed_process import atomic_record
                 atomic_record(prefix / 'run/supervision.json', saved)
@@ -368,7 +368,7 @@ def watchdog_command(prefix, action):
             if process.poll() is not None:
                 raise WatchdogError("看门狗启动失败；查看 logs/console/watchdog.console.log", "startup_failed")
             current = online_status(prefix)
-            if current is not None and current["phase"] == "running":
+            if current is not None and current["phase"] in {"running", "degraded", "stopped"}:
                 return current
             time.sleep(.1)
         process.terminate()
@@ -453,7 +453,8 @@ class ConfigurationChange:
         platform = next((path for path in self.replacements if path.name == 'platform.yaml'), None)
         if platform is None:
             raise ValueError('配置事务缺少 Platform 源配置')
-        self.journal = FileJournal(platform.parent.parent)
+        self.journal = FileJournal(platform.parent.parent, [path.resolve() for path, content in self.replacements.items()
+                                                        if content != self.original[path].content])
         try:
             for path, content in self.replacements.items():
                 if content == self.original[path].content:
@@ -567,8 +568,7 @@ def _write_enabled(prefix, name, enabled):
     else:
         selected.discard(name)
     state["enabled_instances"] = sorted(selected)
-    journal = FileJournal(prefix)
-    journal.remember(prefix / '.dcp-installation.json')
+    journal = FileJournal(prefix, [prefix / '.dcp-installation.json'])
     try:
         save_state(prefix, state)
         journal.commit()
@@ -884,7 +884,11 @@ def run_cli(arguments, display=None):
     if display is not None:
         display["online"] = current is not None
     if current is None and operation in {"start", "restart"} and arguments.kind == "all":
-        return watchdog_command(prefix, "start")
+        current = watchdog_command(prefix, "start")
+        if operation == 'restart':
+            # bootstrap 恢复原预算，只有本次明确 restart 才重置目标额度。
+            return request(prefix, operation, timeout=240, **values)
+        return current
     if current is None:
         return offline_operation(prefix, operation, values)
     return request(prefix, operation, timeout=240, **values)

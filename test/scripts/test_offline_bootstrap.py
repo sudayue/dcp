@@ -117,14 +117,15 @@ class OfflineBootstrapTest(unittest.TestCase):
         # 隔离真实机器上的其它 Conan 候选，保留真正的系统编译与文件工具。
         for name in ("bash", "git", "ninja", "gcc", "g++", "make", "perl", "ar", "as", "ld", "ranlib",
                      "strip", "tar", "gzip", "sha256sum", "uname", "sed", "grep", "awk", "find", "cp",
-                     "mv", "mkdir", "mktemp", "tr", "dirname", "cat", "readlink", "rm", "tee", "nproc"):
+                     "mv", "mkdir", "mktemp", "tr", "dirname", "cat", "readlink", "rm", "tee", "nproc", "flock"):
             (self.binary_dir / name).symlink_to(shutil.which(name))
         self.env = dict(os.environ, PATH=str(self.binary_dir),
                         OFFLINE_CALLS=str(self.record), DCP_OFFLINE_QUIET="1",
                         FAKE_GRAPH_REFS=json.dumps([f"{name}#{REVISION}" for name in
                                                   ("alpha/1.0.0", "beta/2.0.0", "gamma/3.0.0")]))
         for name in ("CONAN_HOME", "DCP_SYSTEM_CONAN", "DCP_OFFLINE_PYTHON_SITE", "DCP_OFFLINE",
-                     "DCP_CONAN_HOST_PROFILE", "DCP_CONAN_BUILD_PROFILE", "DCP_CONAN_LOCKFILE"):
+                     "DCP_CONAN_HOST_PROFILE", "DCP_CONAN_BUILD_PROFILE", "DCP_CONAN_LOCKFILE",
+                     "DCP_CONAN_LEASE_FD", "DCP_CONAN_LEASE_HOME"):
             self.env.pop(name, None)
         self.write_tool("conan", FAKE_CONAN.replace("ORIGIN", "system"))
         self.write_tool("cmake", 'print("cmake version 3.29.7")\n')
@@ -164,7 +165,16 @@ if sys.argv[1:3] == ["-m", "pip"]:
     (module / "__init__.py").write_text('__version__ = "2.29.1"\\n')
     (module / "conan.py").write_text(CONAN_BODY)
     raise SystemExit(0)
-raise SystemExit(subprocess.call([REAL_PYTHON, *sys.argv[1:]]))
+# 测试包装器保持source会话的租约FD，不能用默认close_fds改变正式入口生命周期。
+lease = os.environ.get("DCP_CONAN_LEASE_FD", "")
+fds = ()
+if lease.isdecimal():
+    try:
+        os.fstat(int(lease))
+        fds = (int(lease),)
+    except OSError:
+        pass
+raise SystemExit(subprocess.call([REAL_PYTHON, *sys.argv[1:]], pass_fds=fds))
 '''
         body = "CONAN_BODY = " + repr(FAKE_CONAN.replace("ORIGIN", "wheel")) + "\n" + \
                "REAL_PYTHON = " + repr(sys.executable) + "\n" + body
@@ -173,7 +183,7 @@ raise SystemExit(subprocess.call([REAL_PYTHON, *sys.argv[1:]]))
     def bootstrap(self):
         command = 'source "$1"\npython3 "$2"'
         return subprocess.run(["bash", "-e", "-c", command, "offline-test", str(self.env_dir / "bootstrap.sh"),
-                               str(self.dump)], env=self.env, capture_output=True, text=True)
+                               str(self.dump)], env=self.env, capture_output=True, text=True, timeout=15)
 
     def calls(self, tool=None):
         calls = [json.loads(line) for line in self.record.read_text().splitlines()] if self.record.exists() else []
@@ -184,6 +194,38 @@ raise SystemExit(subprocess.call([REAL_PYTHON, *sys.argv[1:]]))
         return json.loads(next(line.removeprefix("RESULT=") for line in result.stdout.splitlines()
                                if line.startswith("RESULT=")))
 
+    def test_reset_waits_until_active_consumer_releases_shared_lease(self):
+        exported = self.exported(self.bootstrap())
+        home = Path(exported["CONAN_HOME"])
+        before = home.stat().st_ino
+        holder_code = ("import fcntl,sys; "
+                       "f=open(sys.argv[1], 'a+'); fcntl.flock(f,fcntl.LOCK_SH); "
+                       "print('ready',flush=True); sys.stdin.read()")
+        with subprocess.Popen([sys.executable, "-c", holder_code, str(home) + ".dcp-lease"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holder:
+            self.assertEqual(holder.stdout.readline().strip(), "ready")
+            environment = dict(self.env, DCP_OFFLINE_RESET="1")
+            command = ['bash', '-e', '-c', 'source "$1"', 'lease-test', str(self.env_dir / 'bootstrap.sh')]
+            with subprocess.Popen(command, env=environment, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as reset:
+                import time
+                time.sleep(0.3)
+                self.assertIsNone(reset.poll())
+                self.assertEqual(home.stat().st_ino, before)
+                holder.stdin.close()
+                holder.wait(timeout=3)
+                stdout, stderr = reset.communicate(timeout=15)
+                self.assertEqual(reset.returncode, 0, stdout + stderr)
+        self.assertNotEqual(home.stat().st_ino, before)
+        self.assertFalse(any(home.glob("*.staging.*")))
+
+    def test_nested_reset_rejects_its_own_inherited_use_lease(self):
+        command = 'source "$1"\nDCP_OFFLINE_RESET=1 bash -e "$1"'
+        result = subprocess.run(["bash", "-e", "-c", command, "lease-test", str(self.env_dir / "bootstrap.sh")],
+                                env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("活跃会话", result.stderr)
+
     def test_matching_system_conan_does_not_require_pip(self):
         self.env["FAKE_PIP_FAIL"] = "1"
         exported = self.exported(self.bootstrap())
@@ -192,6 +234,17 @@ raise SystemExit(subprocess.call([REAL_PYTHON, *sys.argv[1:]]))
         self.assertEqual(self.calls("pip"), [])
         self.assertTrue(all(call["origin"] == "system" for call in self.calls("conan")))
         self.assertTrue((Path(exported["CONAN_HOME"]) / ".offline-env-cache.sha256").is_file())
+
+    def test_generated_recipe_bytecode_does_not_reprepare_a_warm_cache(self):
+        self.exported(self.bootstrap())
+        count = len(self.calls())
+        bytecode = self.root / "conan/recipes/brpc/all/__pycache__/conanfile.pyc"
+        bytecode.parent.mkdir(parents=True)
+        bytecode.write_bytes(b"generated")
+        self.exported(self.bootstrap())
+        later = self.calls()[count:]
+        self.assertFalse(any(call["arguments"][:1] == ["export"] for call in later))
+        self.assertFalse(any(call["arguments"][:2] == ["profile", "detect"] for call in later))
 
     def test_wrong_system_version_uses_offline_wheel_then_reuses_installation(self):
         self.env["FAKE_SYSTEM_VERSION"] = "2.9.3"
@@ -392,6 +445,8 @@ raise SystemExit(subprocess.call([REAL_PYTHON, *sys.argv[1:]]))
         previous_marker = marker.read_bytes()
         previous_modified = marker.stat().st_mtime_ns
         self.env["FAKE_EXPORT_MISMATCH_NAME"] = "brpc"
+        recipe = self.root / "conan/recipes/brpc/all/conanfile.py"
+        recipe.write_text(recipe.read_text() + "# 本地规则已更改\n")
         failed = self.bootstrap()
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("刷新离线分发", failed.stderr)

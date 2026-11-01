@@ -2,6 +2,7 @@
 """验证入口的范围、失败传播及真实格式/命名规则回归。"""
 
 import importlib.util
+import contextlib
 import io
 import json
 from pathlib import Path
@@ -104,15 +105,63 @@ char quote = '\\'';
 
     def test_tidy_requires_real_database_entry_and_rejects_header(self):
         with self.assertRaises(VERIFY.VerificationError):
-            VERIFY.compilation_units([self.source], "debug")
+            VERIFY.tidy_groups([self.source], "debug")
         self.database({"directory": str(self.root / "build/debug"), "file": "../../src/Module/Widget.cpp"})
-        self.assertEqual(VERIFY.compilation_units([self.source], "debug"), self.root / "build/debug")
+        self.assertEqual(VERIFY.tidy_groups([self.source], "debug"), [(self.root / "build/debug", [self.source])])
         for files in ([self.header], [self.write("src/Other.cpp", "")]):
             with self.assertRaises(VERIFY.VerificationError):
-                VERIFY.compilation_units(files, "debug")
+                VERIFY.tidy_groups(files, "debug")
         self.write("build/debug/compile_commands.json", "{}")
         with self.assertRaises(VERIFY.VerificationError):
-            VERIFY.compilation_units([self.source], "debug")
+            VERIFY.tidy_groups([self.source], "debug")
+
+    def test_explicit_database_uses_its_own_real_driver_and_scope(self):
+        database = self.write("external/compile_commands.json", json.dumps([{
+            "directory": str(self.root), "file": str(self.source),
+            "arguments": [sys.executable, "-std=c++17", "-c", str(self.source)]
+        }]))
+        self.assertEqual(VERIFY.tidy_groups([self.source], "debug", database), [(database.parent, [self.source])])
+        with mock.patch.object(VERIFY, "run", return_value=mock.Mock(stdout="clang version 18.1.8")) as runner:
+            self.assertEqual(VERIFY.compiler_arguments(database.parent), [])
+            self.assertEqual(runner.call_args.args[0], [sys.executable, "--version"])
+        with self.assertRaises(VERIFY.VerificationError):
+            VERIFY.tidy_groups([self.write("src/Other.cpp", "")], "debug", database)
+        database.write_text(json.dumps([{"directory": str(self.root), "file": str(self.source),
+                                        "arguments": ["c++", "-c", str(self.source)]}]))
+        with self.assertRaises(VERIFY.VerificationError):
+            VERIFY.compiler_arguments(database.parent)
+
+    def test_configured_reports_omissions_and_rejects_empty_or_missing_databases(self):
+        self.database({"directory": str(self.root), "file": str(self.source)})
+        other = self.write("examples/External.cpp", "")
+        with mock.patch.object(VERIFY, "select_files", return_value=[self.source, other]), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(VERIFY.configured_files("debug"), [self.source])
+        self.assertIn("examples/External.cpp", output.getvalue())
+        self.database({"directory": str(self.root), "file": "/external/Vendor.cpp"})
+        with mock.patch.object(VERIFY, "select_files", return_value=[self.source]), self.assertRaises(VERIFY.VerificationError):
+            VERIFY.configured_files("debug")
+        self.write("build/debug/compile_commands.json", "[]")
+        with self.assertRaises(VERIFY.VerificationError):
+            VERIFY.database_files(self.root / "build/debug/compile_commands.json")
+        with self.assertRaises(VERIFY.VerificationError):
+            VERIFY.database_files(self.root / "missing/compile_commands.json")
+
+    def test_selection_modes_are_exclusive_and_all_remains_strict_with_real_supplements(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            VERIFY.parser().parse_args(["tidy", "--all", "--configured"])
+        with self.assertRaisesRegex(VERIFY.VerificationError, "不能同时"):
+            VERIFY.verify(VERIFY.parser().parse_args(["tidy", "--configured", str(self.source)]))
+        self.database({"directory": str(self.root), "file": str(self.source)})
+        other = self.write("examples/External.cpp", "")
+        with self.assertRaisesRegex(VERIFY.VerificationError, "examples/External.cpp"):
+            VERIFY.tidy_groups([self.source, other], "debug")
+        supplement = self.write("external/compile_commands.json",
+            json.dumps([{"directory": str(self.root), "file": str(other)}]))
+        self.assertEqual(VERIFY.tidy_groups([self.source, other], "debug", [supplement]),
+                         [(self.root / "build/debug", [self.source]), (supplement.parent, [other])])
+        with self.assertRaises(VERIFY.VerificationError):
+            VERIFY.tidy_groups([], "debug", [supplement])
 
     def test_tool_version_mismatch_is_not_silently_accepted(self):
         with mock.patch.object(VERIFY.shutil, "which", return_value="/tools/clang-format"):

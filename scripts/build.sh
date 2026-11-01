@@ -106,6 +106,10 @@ case "${MODE}" in
         ;;
 esac
 
+if [[ "${DCP_ENABLE_COVERAGE:-0}" == 1 ]]; then
+    CMAKE_EXTRA_ARGS+=(-DENABLE_COVERAGE=ON)
+fi
+
 BUILD_JOBS="${DCP_BUILD_JOBS:-$(nproc)}"
 if [[ ! "${BUILD_JOBS}" =~ ^[1-9][0-9]*$ ]]; then
     echo "错误: DCP_BUILD_JOBS 必须为正整数。" >&2
@@ -115,6 +119,28 @@ fi
 # 已解析 help/clean/无效模式后才恢复环境，避免只查看帮助也写入缓存。
 if [[ "${DCP_USE_OFFLINE_ENV:-1}" == "1" && -z "${CACHE_RESTORE_FILE}" ]]; then
     source "${OFFLINE_ENV_DIR}/bootstrap.sh"
+else
+    # 外部缓存仍可能被同一home的自举重置；整个构建使用期持读租约。
+    if ! command -v conan >/dev/null 2>&1; then
+        echo "错误：未安装 Conan，请先准备固定版本依赖工具。" >&2
+        exit 1
+    fi
+    if [[ -z "${CONAN_HOME:-}" ]]; then
+        CONAN_HOME="$(conan config home)" || {
+            echo "错误：读取 Conan 缓存目录失败。" >&2
+            exit 1
+        }
+    fi
+    if [[ -z "${CONAN_HOME//[[:space:]]/}" ]]; then
+        echo "错误：Conan 未报告有效的缓存目录。" >&2
+        exit 1
+    fi
+    CONAN_HOME="$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "${CONAN_HOME}")"
+    export CONAN_HOME
+    source "${OFFLINE_ENV_DIR}/cache-lease.sh"
+    CACHE_LEASE_MODE=shared
+    [[ -z "${CACHE_RESTORE_FILE}" ]] || CACHE_LEASE_MODE=exclusive
+    DcpAcquireCacheLease "${CONAN_HOME}" "${CACHE_LEASE_MODE}"
 fi
 
 # ========== 架构检测 ==========
@@ -155,6 +181,7 @@ if [[ -n "${CACHE_RESTORE_FILE}" ]]; then
     echo "=== 恢复 Conan cache: ${CACHE_RESTORE_FILE} ==="
     conan cache restore "${CACHE_RESTORE_FILE}"
     echo "  cache 恢复完成"
+    flock -s "${DCP_CONAN_LEASE_FD}"
 fi
 
 # ========== CMake cache 一致性检测 ==========
@@ -169,12 +196,6 @@ if [ -f "${CACHE_FILE}" ]; then
 fi
 
 # ========== Conan 模式 ==========
-if ! command -v conan &> /dev/null; then
-    echo "错误: 依赖管理使用 Conan，但 conan 未安装。"
-    echo "请安装 Conan 2: pip install conan"
-    exit 1
-fi
-
 echo "=== Conan 模式：安装依赖 (arch=${DCP_ARCH}) ==="
 # 默认自举已登记并核验精确 recipe revision；其他路径在 cache 恢复后登记一次。
 if [[ "${DCP_USE_OFFLINE_ENV:-1}" != "1" || -n "${CACHE_RESTORE_FILE}" ]]; then
@@ -210,6 +231,8 @@ cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \
     -DCMAKE_TOOLCHAIN_FILE="${BUILD_DIR}/conan_toolchain.cmake" \
     "${CMAKE_EXTRA_ARGS[@]}" \
     -DDCP_USE_CONAN=ON -G Ninja
+
+python3 "${ROOT_DIR}/scripts/build/cache_lease.py" "${BUILD_DIR}"
 
 cmake --build "${BUILD_DIR}" -j"${BUILD_JOBS}" "${CMAKE_BUILD_OUTPUT_ARGS[@]}"
 

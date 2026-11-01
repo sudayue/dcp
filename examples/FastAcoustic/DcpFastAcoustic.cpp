@@ -160,6 +160,7 @@ size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, in
     }
     std::size_t contentTypes = 0;
     std::size_t contentLengths = 0;
+    std::size_t chunkedHeaders = 0;
     for (const auto& header : response.headers) {
         if (boost::beast::iequals(header.first, "Content-Type")) {
             ++contentTypes;
@@ -168,12 +169,18 @@ size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, in
             }
         }
         contentLengths += boost::beast::iequals(header.first, "Content-Length");
-        if (boost::beast::iequals(header.first, "Transfer-Encoding") ||
-            boost::beast::iequals(header.first, "Content-Encoding")) {
+        if (boost::beast::iequals(header.first, "Transfer-Encoding")) {
+            if (!boost::beast::iequals(header.second, "chunked")) {
+                throw std::runtime_error("DCP：响应分帧编码无效");
+            }
+            ++chunkedHeaders;
+        }
+        if (boost::beast::iequals(header.first, "Content-Encoding")) {
             throw std::runtime_error("DCP：响应编码无效");
         }
     }
-    if (contentTypes != 1 || contentLengths != 1) {
+    if (contentTypes != 1 ||
+        !((contentLengths == 1 && chunkedHeaders == 0) || (contentLengths == 0 && chunkedHeaders == 1))) {
         throw std::runtime_error("DCP：响应缺少唯一类型或长度头");
     }
     const auto grid = DecodeBtl1Field(response.body, depths, ranges, tlOut);

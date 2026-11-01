@@ -9,6 +9,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build.cache_lease import build_cache_lease
+
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = {"contracts", "infra", "transport", "platform", "plugin_framework", "model", "scripts", "fast_acoustic"}
 LAYERS = {"unit", "integration", "system"}
@@ -94,7 +97,7 @@ def select_tests(catalog, options):
     return selected, sorted(targets)
 
 
-def run_tests(options):
+def _run_tests(options):
     build_dir = ROOT / "build" / options.mode
     if not build_dir.is_dir():
         print(f"错误：缺少构建目录 {build_dir}，请先执行 scripts/build.sh {options.mode}", file=sys.stderr)
@@ -132,6 +135,11 @@ def run_tests(options):
             else:
                 print("跳过 XML：" + name + " 不是 GTest 程序")
     return 0
+
+
+def run_tests(options):
+    with build_cache_lease(ROOT / "build" / options.mode):
+        return _run_tests(options)
 
 
 def main():

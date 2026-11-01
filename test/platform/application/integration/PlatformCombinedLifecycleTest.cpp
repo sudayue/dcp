@@ -36,6 +36,7 @@ protected:
         options.rpcEndpoint = "127.0.0.1:" + std::to_string(m_rpcPort);
         options.projection.dbPath = "/tmp/dcp_combined_lifecycle_" + std::to_string(::getpid()) + ".db";
         options.payloadDirectory = options.projection.dbPath.string() + ".cache";
+        options.resultCacheDirectory = options.payloadDirectory / "result-cache";
         m_payloadDirectory = options.payloadDirectory;
         return options;
     }

@@ -26,6 +26,7 @@ public:
     void Stop();
     /** @brief Stop 后排空原生请求、接收读取器、同步等待和实际发送尾部；不得从业务回调调用。 */
     void Join();
+    HttpSendSnapshot SendSnapshot() const;
 
 private:
     struct Impl;

@@ -3,7 +3,9 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
 
@@ -19,8 +21,10 @@ public:
     ~ManagedProcess();
     ManagedProcess(const ManagedProcess&) = delete;
     ManagedProcess& operator=(const ManagedProcess&) = delete;
-    /** @brief 发布本次真实解析的描述；不含源 YAML 或管理凭据，解析后、加载业务资源前调用。 */
-    void Describe(nlohmann::json description);
+    /** @brief 发布本次真实解析的描述；不含源 YAML 或管理凭据，解析后、加载业务资源前调用。
+     * declaredName 非空时须与启动记录名称一致；名称语义由调用者确定，不解释描述内的业务字段。
+     */
+    void Describe(nlohmann::json description, std::optional<std::string_view> declaredName = std::nullopt);
     /** @brief 业务初始化已完成；登记仍由 Platform 目录独立确认。 */
     void Running(std::string instanceId);
     /** @brief 正常边界记录实际返回码；SIGKILL 等无法执行本方法的退出保持未知。 */

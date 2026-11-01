@@ -5,7 +5,7 @@ services:
     pull_policy: never
     network_mode: host
     volumes:
-      - ./config/platform.yaml:/opt/dcp/conf/platform.yaml:ro
+      - ${DCP_PLATFORM_CONFIG:?请指定从示例选段保存的 platform.yaml}:/opt/dcp/conf/platform.yaml:ro
       - dcp-state:/opt/dcp/data
       - dcp-logs:/opt/dcp/logs
     restart: unless-stopped

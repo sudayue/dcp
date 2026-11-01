@@ -5,6 +5,9 @@
 #include "bhc_params.h"
 #include "bhc_interface.h"
 #include <cmath>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
 
 //角度
 void bhc_interface::angles_to_json(bhc_json& out) const
@@ -58,7 +61,7 @@ void bhc_interface::json_to_angles(const bhc_json& in)
             this->set_Angle(angles); // 设置角度
         }
     } else {
-        throw std::runtime_error("JSON does not contain 'Angles' key.");
+        throw std::invalid_argument("物理 JSON 缺少 Angles");
     }
 
 }
@@ -120,6 +123,29 @@ void bhc_interface::json_to_positions(const bhc_json& in)
 {
     auto &params = this->getParams(); // 获取参数的非常量引用
 
+    // 原核接收轴使用 int 维度；在窄化和 Eigen 分配之前接纳非空、可表示的输入。
+    const auto receiverCount = [](const bhc_json& value, const char* field) -> int {
+        if (!value.is_number_integer()) {
+            throw std::invalid_argument(std::string(field) + " 必须为正整数");
+        }
+        if (value.is_number_unsigned() &&
+            value.get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+            throw std::invalid_argument(std::string(field) + " 超过原核维度可表示范围");
+        }
+        const auto count = value.get<std::int64_t>();
+        if (count <= 0 || count > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument(std::string(field) + " 必须为原核维度可表示的正整数");
+        }
+        return static_cast<int>(count);
+    };
+    const auto receiverValues = [](const bhc_json& value, const char* field) -> const bhc_json::array_t& {
+        const auto& values = value.get_ref<const bhc_json::array_t&>();
+        if (values.empty() || values.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            throw std::invalid_argument(std::string(field) + " 必须为非空且维度可表示的数组");
+        }
+        return values;
+    };
+
     // 水平接收器
     if (in.contains("RecvRange")) {
         const auto& RrJson = in["RecvRange"];
@@ -129,12 +155,12 @@ void bhc_interface::json_to_positions(const bhc_json& in)
 
             double start = RrJson["Start"].get<double>();
             double end = RrJson["End"].get<double>();
-            size_t num = RrJson["NRr"].get<size_t>();
+            const int num = receiverCount(RrJson["NRr"], "RecvRange.NRr");
             this->set_Rr(start,end,num,false); // 设置水平接收器距离
             
         } else {
             // 自定义距离序列
-            const auto& RrArray = RrJson.get<bhc_json::array_t>();
+            const auto& RrArray = receiverValues(RrJson, "RecvRange");
             VectorXd Rr(RrArray.size());
 
             for (size_t i = 0; i < RrArray.size(); ++i) {
@@ -152,12 +178,12 @@ void bhc_interface::json_to_positions(const bhc_json& in)
 
             double start = RzJson["Start"].get<double>();
             double end = RzJson["End"].get<double>();
-            size_t num = RzJson["NRz"].get<size_t>();
+            const int num = receiverCount(RzJson["NRz"], "RecvDepth.NRz");
             this->set_Rz(start,end,num); // 设置垂直接收器深度
             
         } else {
             // 自定义深度序列
-            const auto& RzArray = RzJson.get<bhc_json::array_t>();
+            const auto& RzArray = receiverValues(RzJson, "RecvDepth");
             VectorXd Rz(RzArray.size());
 
             for (size_t i = 0; i < RzArray.size(); ++i) {

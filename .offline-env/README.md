@@ -9,7 +9,7 @@ Global 工程或外部下载文件。普通 Git 文件必须包含归档正文�
 - Linux 原生 x86_64 或 aarch64；其他系统和交叉编译不属于本离线入口的验收范围。
 - Python 3.10+、CMake 3.16+、Ninja、GNU make、GCC/G++ 13+。
 - 完整 C/C++ 开发环境：binutils、libc 和 libstdc++ 的开发头文件、链接库。
-- Bash、常用 GNU 工具（coreutils、findutils、grep、sed、awk、tar、gzip）。
+- Bash、util-linux 的 flock、常用 GNU 工具（coreutils、findutils、grep、sed、awk、tar、gzip）。
 - Perl 5.10+ 及核心模块；OpenSSL 的配置及生成脚本需要它，DCP 程序运行不需要 Perl。
 - Conan 精确版本以 `conan/CONAN_VERSION` 为准，当前为 2.29.1。
 
@@ -93,3 +93,10 @@ python3 scripts/build/dependencies.py offline-bundle --conan-home /path/to/prepa
 `conan-home*`、`python-site*`、`venv/` 是运行目录，不入库。
 用户原有 `cache/` 顶层普通 `.tar.gz` 不属于受控清单，也不会被 bootstrap 当作 Conan 归档恢复。
 分发内容保持小于 512 MiB；不包含 credentials.json、auth.json、remotes.json 等本机配置。
+
+缓存恢复与使用期通过 canonical Conan home 外的 `<home>.dcp-lease` 协调。自举准备/替换持排他租约，
+成功后将同一文件描述符降为共享租约，`source` 的 shell 及其官方构建会话退出时自动释放。
+测试、静态分析、打包和外部声学 runner 从构建元数据取得同一 home，并在完整使用期持共享租约；
+已有构建可从真实 Conan toolchain 路径恢复该关联。多个消费者可以并行，RESET 等待全部使用者退出。
+活跃会话内的子进程不得 RESET 自身缓存，应先结束该会话。直接调用底层 CMake/Ninja 的使用者应执行
+`python3 scripts/build/cache_lease.py --run build/debug -- <命令>` 取得相同使用期租约。

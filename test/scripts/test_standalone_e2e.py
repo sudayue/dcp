@@ -135,7 +135,10 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
         return
     assert status == 200, (status, result)
     assert result == b'{"echo":{"value":9}}', result
-    assert int(result_headers["Content-Length"]) == len(result)
+    lengths = result_headers.get_all("Content-Length", [])
+    transfers = result_headers.get_all("Transfer-Encoding", [])
+    assert (lengths == [str(len(result))] and not transfers) or (
+        not lengths and len(transfers) == 1 and transfers[0].strip().lower() == "chunked"), result_headers
     assert result_headers["Content-Type"] == "application/json"
     assert not any(name.lower().startswith("dcp-") for name in result_headers)
 

@@ -26,12 +26,12 @@ def boot_id():
     return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
 
 
-def atomic_record(path, value):
+def atomic_record(path, value, *, limit=RECORD_LIMIT):
     """运行事实使用同步的原子发布，不跟随记录文件链接。"""
     path = Path(path)
     data = (json.dumps(value, ensure_ascii=False, allow_nan=False) + '\n').encode()
-    if len(data) > RECORD_LIMIT:
-        raise ValueError('运行记录超过 64 KiB')
+    if len(data) > limit:
+        raise ValueError('记录超过容量：' + str(limit) + ' 字节')
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('运行记录必须为普通文件：' + str(path))
@@ -54,17 +54,17 @@ def atomic_record(path, value):
             temporary.unlink()
 
 
-def read_record(path):
+def read_record(path, *, limit=RECORD_LIMIT):
     path = Path(path)
     descriptor = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     with os.fdopen(descriptor, 'rb') as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > RECORD_LIMIT:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise ValueError('运行记录不是有界普通文件')
         if (os.geteuid() != 0 and info.st_uid not in {0, os.geteuid()}) or info.st_mode & 0o022:
             raise PermissionError('运行记录归属或写权限不可信')
-        data = stream.read(RECORD_LIMIT + 1)
-        if len(data) > RECORD_LIMIT:
+        data = stream.read(limit + 1)
+        if len(data) > limit:
             raise ValueError('运行记录超过容量')
     def invalid_constant(value):
         raise ValueError('运行记录不允许非有限数：' + value)
@@ -385,7 +385,11 @@ def request_project_stop(prefix, kind='all', name=None):
     except FileNotFoundError:
         state = {'version': 1, 'boot_id': boot_id(), 'children': {}, 'project_running': True}
     if state['boot_id'] != boot_id():
-        state = {'version': 1, 'boot_id': boot_id(), 'children': {}, 'project_running': True}
+        state['boot_id'] = boot_id()
+        for child in state['children'].values():
+            child['starts'] = []
+            child['retry_at'] = 0
+        # 单调时间不跨 boot；耗尽是持久事实，外层停止也不能解除。
     if kind not in {'all', 'platform', 'plugins', 'plugin'}:
         raise ValueError('服务目标非法')
     if kind == 'plugin':
@@ -398,7 +402,9 @@ def request_project_stop(prefix, kind='all', name=None):
         key = 'platform' if run.launch['kind'] == 'platform' else 'plugin-' + run.launch['name']
         state['children'].setdefault(key, {'kind': run.launch['kind'], 'name': run.launch['name'],
                                           'starts': [], 'budget_exhausted': False, 'retry_at': 0})
-        state['children'][key]['desired_running'] = False
+    for child in state['children'].values():
+        if kind in {'all', 'platform'} or (child['kind'] == 'plugin' and (kind == 'plugins' or child['name'] == name)):
+            child['desired_running'] = False
     state['daemon_stopped'] = False
     state['operation'] = {'id': uuid.uuid4().hex, 'operation': 'stop', 'arguments': {'kind': kind, 'name': name},
                           'phase': 'stopping',

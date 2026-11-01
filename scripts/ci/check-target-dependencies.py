@@ -14,6 +14,9 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from build.cache_lease import build_cache_lease
+
 def load_module_roles(root=ROOT):
     """读取 CMake 的显式生产职责声明，目录位置不替代文件归属。"""
     content = (root / "cmake/DcpModules.cmake").read_text(encoding="utf-8")
@@ -761,11 +764,12 @@ def main(argv=None):
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build" / "debug", help="已配置的 CMake 构建目录")
     arguments = parser.parse_args(argv)
     try:
-        graph = load_configured_graph(arguments.build_dir)
-        errors = check_graph(graph)
-        errors.extend(check_configured_roles(arguments.build_dir))
-        errors.extend(check_layer_sources())
-        errors.extend(check_build(arguments.build_dir, graph))
+        with build_cache_lease(arguments.build_dir):
+            graph = load_configured_graph(arguments.build_dir)
+            errors = check_graph(graph)
+            errors.extend(check_configured_roles(arguments.build_dir))
+            errors.extend(check_layer_sources())
+            errors.extend(check_build(arguments.build_dir, graph))
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         errors = [str(error)]
     if errors:

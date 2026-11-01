@@ -54,6 +54,13 @@ struct RegisterResult
     bool IsChanged() const;
 };
 
+/** @brief 在线广告及其最早租约截止点，同次遍历产生；不携运行计数。 */
+struct PluginAdvertisementSnapshot
+{
+    std::vector<PluginInstanceAdvertisement> instances;
+    node_execution::TimePoint validUntil = node_execution::TimePoint::max();
+};
+
 struct PluginCatalogOptions
 {
     std::chrono::milliseconds heartbeatTimeout{15000};
@@ -100,8 +107,8 @@ public:
 
     std::vector<node_execution::PluginRemoved> Expire(node_execution::TimePoint now);
     node_execution::PluginProjection Capture(node_execution::TimePoint now) const;
-    /** @brief 只复制当前在线广告，不复制活动计数/期限或生成第二份中间投影。 */
-    std::vector<PluginInstanceAdvertisement> CaptureAdvertisements(node_execution::TimePoint now) const;
+    /** @brief 只复制当前在线广告并附最早租约截止点，不复制活动计数或生成第二份中间投影。 */
+    PluginAdvertisementSnapshot CaptureAdvertisements(node_execution::TimePoint now) const;
     /** @brief 删除全部登记和待提交会话；尚未归还的执行信用只保留到最后一次 Release。 */
     std::vector<node_execution::PluginRemoved> Clear(node_execution::PluginRemovalReason reason);
 

@@ -34,6 +34,7 @@ infra/process 的 `ManagedProcess` 是原生进程有状态监督能力，由三
 不进入 contracts 或传输值目标。受管环境下在初始化前核验不可变快照、取得实例锁、采集 console、
 建立本机控制端口并发布身份，等幂等授权后才进入业务；未受管及 inspection 模式保持原入口行为。
 application 发布实际解析描述、业务 UUID 和正常返回码；基础层不解析领域配置、不生成业务 UUID、不替代业务停止。
+Describe 仅在调用方提供 declaredName 时核对启动记录名称，不解释描述中的 instance_name 等领域字段。
 错误回复本身失败时丢弃该连接；已确认的授权/停止状态继续生效，管理线程按当前生命周期继续或退出。
 运行记录及管理请求为版本 1、有界消息，包含 boot/PID namespace/PID tick/程序 inode 和代次，
 SO_PEERCRED 只允许运行用户和 root。`ConsoleCapture` 复用 `UniqueFileDescriptor` 独占管道、标准输出备份及日志文件；

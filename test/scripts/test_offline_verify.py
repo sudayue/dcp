@@ -75,11 +75,12 @@ def make_bundle(root, dependencies=("alpha/1.0.0", "beta/2.0.0", "gamma/3.0.0"),
     preparation = root / "scripts/build/dependencies.py"
     preparation.parent.mkdir(parents=True)
     shutil.copy2(ROOT / "scripts/build/dependencies.py", preparation)
+    shutil.copy2(ROOT / "scripts/build/cache_lease.py", preparation.with_name("cache_lease.py"))
     for name in ("brpc/all", "eigen"):
         recipe = root / "conan/recipes" / name / "conanfile.py"
         recipe.parent.mkdir(parents=True)
         recipe.write_text("from conan import ConanFile\n", encoding="utf-8")
-    for name in ("bootstrap.sh", "bin/conan", "verify.sh", "verify.py", "verify-closure.sh", "runtime.py",
+    for name in ("bootstrap.sh", "cache-lease.sh", "bin/conan", "verify.sh", "verify.py", "verify-closure.sh", "runtime.py",
                  "profiles/linux-gcc", "profiles/linux-gcc-release"):
         target = env_dir / name
         target.parent.mkdir(parents=True, exist_ok=True)

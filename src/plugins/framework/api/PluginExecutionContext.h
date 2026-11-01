@@ -113,13 +113,13 @@ public:
         std::string rootTaskId;
         std::string taskId;
     };
-    /** @brief Runtime 在父 activity 内消费已就绪结果；false 请求停止后续派发。 */
-    using CallObserver = std::function<bool(std::size_t, execution_contract::ExecutionOutcome&)>;
+    /** @brief Runtime 在父 activity 内消费已就绪结果，返回最终摘要；失败摘要控制后续派发。 */
+    using CallConsumer = std::function<CallItemSummary(std::size_t, execution_contract::ExecutionOutcome&)>;
     using CallPort = std::function<
-        std::vector<execution_contract::ExecutionOutcome>(std::vector<WorkflowCall>, CallOptions, CallObserver)>;
+        std::vector<execution_contract::ExecutionOutcome>(std::vector<WorkflowCall>, CallOptions, CallConsumer)>;
     using InputPreparer = std::function<CallResult<WorkflowCall>(std::size_t)>;
     using LazyCallPort =
-        std::function<std::vector<CallItemSummary>(std::size_t, InputPreparer, CallOptions, CallObserver)>;
+        std::function<std::vector<CallItemSummary>(std::size_t, InputPreparer, CallOptions, CallConsumer)>;
     /** @brief Runtime 装配入口，插件作者从 Execute 参数取得上下文。 */
     PluginExecutionContext() = default;
     PluginExecutionContext(
@@ -152,7 +152,7 @@ private:
     friend class PluginCaller;
     friend class ExecutionRuntime;
     std::vector<execution_contract::ExecutionOutcome> CallImpl(
-        std::vector<WorkflowCall> invocations, CallOptions options, CallObserver observer
+        std::vector<WorkflowCall> invocations, CallOptions options, CallConsumer consume
     ) const;
     CallPort m_call;
     LazyCallPort m_lazyCall;

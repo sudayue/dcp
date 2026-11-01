@@ -24,7 +24,7 @@ def field(**changes):
 
 
 class ClientTest(unittest.TestCase):
-    bind_address = ("127.0.0.1", 8710)
+    bind_address = ("127.0.0.1", 0)
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -35,6 +35,8 @@ class ClientTest(unittest.TestCase):
         self.status = 200
         self.headers = {}
         self.delay = 0
+        self.chunk_delay = 0
+        self.chunked_complete = True
         self.calls = 0
         self.active = 0
         self.peak = 0
@@ -66,7 +68,13 @@ class ClientTest(unittest.TestCase):
                             self.send_header(key, value)
                     self.end_headers()
                     if case.headers.get("Transfer-Encoding") == "chunked":
-                        self.wfile.write(b"0\r\n\r\n")
+                        blocks = [case.reply] if not case.chunk_delay else [bytes([value]) for value in case.reply]
+                        for block in blocks:
+                            self.wfile.write(f"{len(block):x}\r\n".encode() + block + b"\r\n")
+                            self.wfile.flush()
+                            time.sleep(case.chunk_delay)
+                        if case.chunked_complete:
+                            self.wfile.write(b"0\r\n\r\n")
                     else:
                         self.wfile.write(case.reply)
                 except (BrokenPipeError, ConnectionResetError):
@@ -91,7 +99,8 @@ class ClientTest(unittest.TestCase):
         self.temporary.cleanup()
 
     def run_client(self, mode="failure"):
-        result = subprocess.run([OPTIONS.client, str(self.input), mode], env=self.env,
+        result = subprocess.run([OPTIONS.client, str(self.input), mode,
+                                 f"http://127.0.0.1:{self.server.server_port}/api/dcp/v4/plugins/dcp.acoustic/calculate"], env=self.env,
                                 capture_output=True, text=True, timeout=5)
         with self.requests_finished:
             self.assertTrue(self.requests_finished.wait_for(lambda: self.active == 0, timeout=2),
@@ -103,6 +112,11 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_success_preserves_json_and_depth_major_values(self):
+        self.run_client("success")
+        self.assertEqual(self.calls, 1)
+
+    def test_chunked_success_preserves_original_values(self):
+        self.headers = {"Transfer-Encoding": "chunked", "Content-Length": None}
         self.run_client("success")
         self.assertEqual(self.calls, 1)
 
@@ -145,6 +159,19 @@ class ClientTest(unittest.TestCase):
             with self.subTest(headers=headers, length=len(reply)):
                 self.headers, self.reply = headers, reply
                 self.run_client()
+
+    def test_chunked_truncation_and_actual_total_overflow_preserve_outputs(self):
+        self.headers = {"Transfer-Encoding": "chunked", "Content-Length": None}
+        self.chunked_complete = False
+        self.run_client()
+        self.chunked_complete = True
+        self.reply = b"x" * (32 * 1024 * 1024 + 1)
+        self.run_client()
+
+    def test_chunked_total_timeout(self):
+        self.headers = {"Transfer-Encoding": "chunked", "Content-Length": None}
+        self.chunk_delay = 0.02
+        self.run_client("bridge-timeout")
 
     def test_errors_never_retry_or_modify_outputs(self):
         for status in (302, 400, 415, 500, 502, 503, 504):

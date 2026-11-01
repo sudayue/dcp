@@ -14,6 +14,9 @@ import sys
 import tarfile
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cache_lease import conan_cache_lease
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -185,7 +188,7 @@ def previous_checksums(env_dir, verifier):
     return checksums
 
 
-def prepare_bundle(root, conan_home, conan="conan"):
+def _prepare_bundle(root, conan_home, conan="conan"):
     root = root.resolve()
     conan_home = conan_home.resolve()
     if not (conan_home / "p/cache.sqlite3").is_file():
@@ -293,6 +296,13 @@ def prepare_bundle(root, conan_home, conan="conan"):
     print(f"已刷新 {len(refs)} 个精确 recipe/source 归档及 Manifest、SHA256SUMS。")
 
 
+def prepare_bundle(root, conan_home, conan="conan"):
+    if not Path(conan_home).is_dir():
+        raise ValueError(f"指定 Conan 缓存不存在或未准备：{conan_home}")
+    with conan_cache_lease(conan_home):
+        return _prepare_bundle(root, conan_home, conan)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -307,10 +317,15 @@ def main(argv=None):
     commands.add_parser("version", help="读取并严格校验 VERSION")
     arguments = parser.parse_args(argv)
     try:
-        if arguments.command == "prepare":
-            prepare_dependencies(ROOT, arguments.conan)
-        elif arguments.command == "source-cache":
-            prepare_source_cache(ROOT, arguments.mode, arguments.arch)
+        if arguments.command in ("prepare", "source-cache"):
+            conan = arguments.conan if arguments.command == "prepare" else "conan"
+            home = os.environ.get("CONAN_HOME") or subprocess.check_output(
+                [conan, "config", "home"], text=True).strip()
+            with conan_cache_lease(Path(home)):
+                if arguments.command == "prepare":
+                    prepare_dependencies(ROOT, conan)
+                else:
+                    prepare_source_cache(ROOT, arguments.mode, arguments.arch)
         elif arguments.command == "offline-bundle":
             prepare_bundle(ROOT, arguments.conan_home, arguments.conan)
         else:

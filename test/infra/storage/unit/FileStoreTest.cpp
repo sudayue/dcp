@@ -109,6 +109,63 @@ TEST_F(FileStoreTest, BinaryBytesAndOffsetsRemainExactAfterAtomicPublication)
     EXPECT_EQ(std::string(buffer.data(), count), data.substr(1, 3));
 }
 
+TEST_F(FileStoreTest, WrittenBytesStopCountingAsUnwrittenBeforeCommitAndRollback)
+{
+    {
+        auto writer = Begin("streaming", 6, 10);
+        EXPECT_EQ(m_store->Snapshot().reservedSize, 10U);
+        ASSERT_FALSE(writer.Write("ab"));
+        EXPECT_EQ(m_store->Snapshot().reservedSize, 8U);
+        EXPECT_EQ(m_store->UsedSize(), 10U);
+        ASSERT_FALSE(writer.Write("cdef"));
+        EXPECT_EQ(m_store->Snapshot().reservedSize, 4U);
+        ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
+        EXPECT_EQ(m_store->Snapshot().reservedSize, 0U);
+        EXPECT_EQ(m_store->UsedSize(), 6U);
+    }
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    {
+        auto writer = Begin("abandoned", 6, 10);
+        ASSERT_FALSE(writer.Write("ab"));
+        EXPECT_EQ(m_store->Snapshot().reservedSize, 8U);
+    }
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_EQ(m_store->Snapshot().reservedSize, 0U);
+}
+
+TEST_F(FileStoreTest, PartialWriteFailureKeepsOnlyTheUnwrittenRemainderUntilWriterRollback)
+{
+    EXPECT_EXIT(
+        {
+            rlimit limit{};
+            if (getrlimit(RLIMIT_FSIZE, &limit) != 0 || limit.rlim_max < 3) {
+                ::_exit(1);
+            }
+            limit.rlim_cur = 3;
+            if (setrlimit(RLIMIT_FSIZE, &limit) != 0 || std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR) {
+                ::_exit(2);
+            }
+            {
+                auto writer = Begin("partial-write", 8, 8);
+                const auto failed = writer.Write("abcdefgh");
+                if (!failed || failed->code != storage::FileCode::kStorageError) {
+                    ::_exit(3);
+                }
+                const auto snapshot = m_store->Snapshot();
+                if (snapshot.reservedSize != 5 || snapshot.usedSize != 8 || snapshot.entries != 0) {
+                    ::_exit(4);
+                }
+            }
+            const auto released = m_store->Snapshot();
+            if (released.reservedSize != 0 || released.usedSize != 0) {
+                ::_exit(5);
+            }
+            ::_exit(0);
+        },
+        ::testing::ExitedWithCode(0), ""
+    );
+}
+
 TEST_F(FileStoreTest, ReservationsRejectCapacityBeforeExecutionAndNeverEvictExistingFile)
 {
     ASSERT_FALSE(m_store->Reserve("pending", 800));

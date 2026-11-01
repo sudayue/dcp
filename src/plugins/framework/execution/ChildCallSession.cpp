@@ -339,8 +339,8 @@ public:
             }
         }
     }
-    template <typename TObserver>
-    bool ConsumeReady(TObserver&& consume)
+    template <typename TConsumer>
+    bool ConsumeReady(TConsumer&& consume)
     {
         auto ready = m_replies->TakeReady(m_submitted);
         bool accepted = true;
@@ -348,12 +348,11 @@ public:
             std::optional<CallItemSummary> summary;
             {
                 auto outcome = m_replies->Materialize(std::move(item.outcome));
+                auto consumed = consume(item.index, outcome);
+                accepted = accepted && std::holds_alternative<execution_contract::ExecutionReceipt>(consumed);
                 if (m_retention == Retention::kConsumedSummary) {
-                    // 消费者可移动整个结果；真实回执必须在交付业务之前保存。
-                    summary.emplace(Summarize(outcome));
+                    summary.emplace(std::move(consumed));
                 }
-                const bool current = consume(item.index, outcome) && outcome.IsSucceeded();
-                accepted = accepted && current;
                 if (!summary) {
                     m_replies->Consumed(item.index, std::move(outcome));
                 }
@@ -542,7 +541,7 @@ struct ChildCallSession::Impl
     }
 
     CallBatch::Results Call(
-        std::vector<WorkflowCall> invocations, CallOptions options, PluginExecutionContext::CallObserver consume,
+        std::vector<WorkflowCall> invocations, CallOptions options, PluginExecutionContext::CallConsumer consume,
         std::shared_ptr<ChildCallState::InputReservation> preparedReservation = {},
         CallBatch::Retention retention = CallBatch::Retention::kFullResult
     )
@@ -706,7 +705,7 @@ struct ChildCallSession::Impl
                                 batch.CancelPending();
                                 Terminate();
                             }
-                            return !consume || consume(index, result);
+                            return consume ? consume(index, result) : CallBatch::Summarize(result);
                         });
                         stopPending = stopPending || (!accepted && policy == CallFailurePolicy::kStopPending);
                     } catch (...) {
@@ -729,7 +728,7 @@ struct ChildCallSession::Impl
 
     std::vector<CallItemSummary> CallLazy(
         std::size_t count, PluginExecutionContext::InputPreparer prepare, CallOptions options,
-        PluginExecutionContext::CallObserver consume
+        PluginExecutionContext::CallConsumer consume
     )
     {
         if (count > owner->options->maxBatchCalls ||
@@ -782,9 +781,10 @@ struct ChildCallSession::Impl
                 break;
             }
             const auto consumeWindowResult = [&](std::size_t index, ExecutionOutcome& outcome) {
-                const bool accepted = consume(indices[index], outcome);
+                auto summary = consume(indices[index], outcome);
+                const bool accepted = std::holds_alternative<execution_contract::ExecutionReceipt>(summary);
                 stopped = stopped || (!accepted && options.failurePolicy == CallFailurePolicy::kStopPending);
-                return accepted;
+                return summary;
             };
             auto outcomes = std::get<CallSummary>(Call(
                 std::move(inputs), options, consumeWindowResult, std::move(reservation),
@@ -803,7 +803,7 @@ struct ChildCallSession::Impl
     {
         auto callChildren = [this](
                                 std::vector<WorkflowCall> invocations, CallOptions options,
-                                PluginExecutionContext::CallObserver consume
+                                PluginExecutionContext::CallConsumer consume
                             ) {
             return std::get<std::vector<ExecutionOutcome>>(Call(std::move(invocations), options, std::move(consume)));
         };
@@ -820,7 +820,7 @@ struct ChildCallSession::Impl
         };
         auto callLazyChildren = [this](
                                     std::size_t count, PluginExecutionContext::InputPreparer prepare,
-                                    CallOptions options, PluginExecutionContext::CallObserver consume
+                                    CallOptions options, PluginExecutionContext::CallConsumer consume
                                 ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); };
         PluginExecutionContext::TaskIdentity identity;
         identity.rootTaskId = budget.binding ? budget.binding->rootTaskId : request.requestId;

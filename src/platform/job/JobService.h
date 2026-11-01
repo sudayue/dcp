@@ -68,7 +68,7 @@ struct RootInvocationFailure
 struct RootInvocationSuccess
 {
     JobRecord job;
-    payload::Payload result;
+    JobResult result;
 };
 using RootInvocationResult = std::variant<RootInvocationSuccess, RootInvocationFailure>;
 

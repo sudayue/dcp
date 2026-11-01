@@ -33,6 +33,7 @@ struct HttpGatewayQueries
     std::function<TaskCoordinatorSnapshot()> tasks;
     std::function<PlatformPayloadStatistics()> payload;
     std::function<JobResultSnapshot()> results;
+    std::function<HttpSendSnapshot()> sending;
     std::function<NodeTaskDeliverySnapshot()> delivery;
     std::function<bool()> projectionAvailable;
     std::function<bool()> projectionConverged;

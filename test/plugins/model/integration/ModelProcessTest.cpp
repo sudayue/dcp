@@ -204,6 +204,7 @@ public:
         m_options.projection.dbPath = m_root / "runtime.db";
         m_options.invocationTimeout = timeout;
         m_options.payloadDirectory = m_root / "payload";
+        m_options.resultCacheDirectory = m_root / "results";
         m_app = std::make_unique<PlatformApp>(m_options);
     }
     ~ModelWorker()
@@ -271,8 +272,9 @@ public:
             return ExecutorOutcome::Failed(ExecutionCode::kTransportFailure, "正式 HTTP 调用失败");
         }
         if (submitted.response->statusCode == 200) {
-            if (submitted.response->HeaderValue("Content-Length") != std::to_string(submitted.response->body.size())) {
-                return ExecutorOutcome::Failed(ExecutionCode::kTransportFailure, "正式 HTTP 结果长度不完整");
+            if (!submitted.response->HeaderValue("Content-Length").empty() ||
+                submitted.response->HeaderValue("Transfer-Encoding") != "chunked") {
+                return ExecutorOutcome::Failed(ExecutionCode::kTransportFailure, "正式 HTTP 结果未使用分块发送");
             }
             return ExecutorOutcome::Succeeded(submitted.response->body);
         }
@@ -590,11 +592,15 @@ protected:
         masterOptions.httpPort = test::AllocateAvailablePort();
         masterOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         masterOptions.projection.dbPath = m_root / "http-runtime.db";
+        masterOptions.payloadDirectory = m_root / "http-inputs";
+        masterOptions.resultCacheDirectory = m_root / "http-results";
         PlatformApp master(masterOptions);
         ASSERT_TRUE(master.Start());
         PlatformOptions workerOptions;
 
         workerOptions.role = PlatformRole::kExecution;
+        workerOptions.projection.dbPath = m_root / "http-worker-runtime.db";
+        workerOptions.payloadDirectory = m_root / "http-worker-inputs";
         workerOptions.controlEndpoint = masterOptions.rpcEndpoint;
         workerOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         workerOptions.registration.heartbeatInterval = std::chrono::milliseconds(20);
@@ -635,7 +641,8 @@ protected:
             ASSERT_EQ(response.statusCode, 200) << response.body;
             EXPECT_EQ(response.body, "{\"echo\":" + input + "}");
             EXPECT_EQ(response.HeaderValue("Content-Type"), "application/json");
-            EXPECT_EQ(response.HeaderValue("Content-Length"), std::to_string(response.body.size()));
+            EXPECT_TRUE(response.HeaderValue("Content-Length").empty());
+            EXPECT_EQ(response.HeaderValue("Transfer-Encoding"), "chunked");
             EXPECT_TRUE(response.HeaderValue("DCP-Plugin-Instance-Id").empty());
             EXPECT_TRUE(response.HeaderValue("DCP-Package-Digest").empty());
             EXPECT_EQ(ProjectedPluginInstance(masterOptions.projection.dbPath, m_endpoint), m_instanceId);
@@ -889,6 +896,8 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     PlatformOptions options;
 
     options.role = PlatformRole::kExecution;
+    options.projection.dbPath = m_root / "worker-runtime.db";
+    options.payloadDirectory = m_root / "worker-inputs";
     options.controlEndpoint = master.Endpoint();
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     options.registration.heartbeatInterval = std::chrono::milliseconds(20);
@@ -921,6 +930,8 @@ TEST_F(ModelProcessTest, ExternalErrorAndDiagnosticSurviveBothRpcHops)
     PlatformOptions options;
 
     options.role = PlatformRole::kExecution;
+    options.projection.dbPath = m_root / "worker-runtime.db";
+    options.payloadDirectory = m_root / "worker-inputs";
     options.controlEndpoint = master.Endpoint();
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     PlatformApp worker(options);
@@ -944,6 +955,8 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     PlatformOptions options;
 
     options.role = PlatformRole::kExecution;
+    options.projection.dbPath = m_root / "worker-runtime.db";
+    options.payloadDirectory = m_root / "worker-inputs";
     options.controlEndpoint = master.Endpoint();
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     PlatformApp worker(options);

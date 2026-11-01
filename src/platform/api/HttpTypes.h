@@ -7,11 +7,12 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "HttpRoute.h"
 #include "contracts/PluginContract.h"
-#include "infra/payload/Payload.h"
+#include "job/JobResult.h"
 
 namespace dcp {
 /** @brief 已接管的 HTTP 请求；路由及编码由 HTTP 边界解析，正文独占所有权，业务入口显式记录单调时间。 */
@@ -36,13 +37,17 @@ struct HttpInvocationContext
 };
 
 /** @brief 拥有型响应；完整内存结果由 HTTP IOBuf 保留到真实发送尾部。 */
+struct HttpSendSnapshot
+{
+    std::size_t bufferedBytes = 0;
+    std::size_t activeSenders = 0;
+};
 struct GatewayHttpResponse
 {
     int status = 200;
     std::string contentType = "application/json";
-    std::string body;
+    std::variant<std::string, JobResult> body;
     std::vector<std::pair<std::string, std::string>> headers;
-    std::unique_ptr<payload::Payload> result;
     std::optional<HttpInvocationContext> invocation;
 };
 }  // namespace dcp

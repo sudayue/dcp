@@ -208,6 +208,62 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     async def call(self, operation, **arguments):
         return await asyncio.to_thread(watchdog.request, self.prefix, operation, 2, **arguments)
 
+    async def test_exhaustion_restores_without_live_process_after_normal_supervisor_stop(self):
+        self.supervisor.enable_recovery()
+        child = self.supervisor._children['platform']
+        child.budget_exhausted = True
+        child.starts.append(time.monotonic())
+        self.supervisor._save_supervision(daemon_stopped=True)
+        self.supervisor = self.make_supervisor()
+        self.supervisor.enable_recovery()
+        self.task = asyncio.create_task(self.supervisor.serve())
+        await self.wait(lambda: self.supervisor.status()['phase'] == 'degraded')
+        state = await self.call('status')
+        platform = next(item for item in state['children'] if item['kind'] == 'platform')
+        self.assertTrue(platform['budget_exhausted'])
+        self.assertEqual(platform['phase'], 'blocked')
+        self.assertIsNone(platform['pid'])
+        self.assertEqual(len(self.events()), 0)
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.call('start', kind='all')
+        self.assertTrue(self.supervisor._children['platform'].budget_exhausted)
+
+    async def test_other_boot_drops_monotonic_attempts_but_keeps_exhaustion(self):
+        from managed_process import atomic_record
+        self.supervisor.enable_recovery()
+        child = self.supervisor._child('plugin', 'acoustic')
+        child.budget_exhausted = True
+        child.starts.append(time.monotonic())
+        child.retry_at = time.monotonic() + 300
+        self.supervisor._save_supervision(daemon_stopped=True)
+        path = self.prefix / 'run/supervision.json'
+        saved = json.loads(path.read_text())
+        saved['boot_id'] = 'previous-boot'
+        atomic_record(path, saved)
+        restored = self.make_supervisor()
+        restored.enable_recovery()
+        await restored._recover_runs()
+        child = restored._child('plugin', 'acoustic')
+        self.assertTrue(child.budget_exhausted)
+        self.assertEqual(list(child.starts), [])
+        self.assertEqual(child.retry_at, 0)
+
+    async def test_interrupted_restart_resets_target_without_old_generation_only_once(self):
+        child = self.supervisor._child('plugin', 'acoustic')
+        child.budget_exhausted = True
+        child.starts.append(time.monotonic())
+        self.supervisor._pending_operation = {'operation': 'restart', 'arguments': {'kind': 'plugin', 'name': child.name},
+                                              'phase': 'stopping', 'generations': {}}
+        await self.supervisor._resume_operation()
+        self.assertFalse(child.budget_exhausted)
+        self.assertEqual(list(child.starts), [])
+        stamp = time.monotonic()
+        child.starts.append(stamp)
+        self.supervisor._pending_operation = {'operation': 'restart', 'arguments': {'kind': 'plugin', 'name': child.name},
+                                              'phase': 'starting', 'generations': {}}
+        await self.supervisor._resume_operation()
+        self.assertEqual(list(child.starts), [stamp])
+
     async def test_resource_group_is_retained_until_console_capture_finishes(self):
         capture = asyncio.get_running_loop().create_future()
         group = mock.Mock()

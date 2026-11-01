@@ -260,7 +260,8 @@ bool PluginCatalog::Touch(const node_execution::PluginRegistrationToken& expecte
         instanceIterator->second.instance.heartbeatDeadline <= now) {
         return false;
     }
-    instanceIterator->second.instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
+    auto& deadline = instanceIterator->second.instance.heartbeatDeadline;
+    deadline = std::max(deadline, now + m_options.heartbeatTimeout);
     return true;
 }
 
@@ -382,13 +383,15 @@ node_execution::PluginProjection PluginCatalog::Capture(node_execution::TimePoin
     return projection;
 }
 
-std::vector<PluginInstanceAdvertisement> PluginCatalog::CaptureAdvertisements(node_execution::TimePoint now) const
+PluginAdvertisementSnapshot PluginCatalog::CaptureAdvertisements(node_execution::TimePoint now) const
 {
-    std::vector<PluginInstanceAdvertisement> result;
-    result.reserve(Count(now));
+    PluginAdvertisementSnapshot snapshot;
+    auto& result = snapshot.instances;
+    result.reserve(m_instances.size());
     for (const auto& [instanceId, record] : m_instances) {
         if (record.instance.heartbeatDeadline > now) {
             const auto& instance = record.instance;
+            snapshot.validUntil = std::min(snapshot.validUntil, instance.heartbeatDeadline);
             result.push_back(
                 {instanceId, instance.rpcEndpoint, instance.instanceName, instance.advertisement, instance.processId,
                  instance.processStartTicks}
@@ -397,7 +400,7 @@ std::vector<PluginInstanceAdvertisement> PluginCatalog::CaptureAdvertisements(no
         }
     }
     std::ranges::sort(result, {}, &PluginInstanceAdvertisement::instanceId);
-    return result;
+    return snapshot;
 }
 
 std::vector<node_execution::PluginRemoved> PluginCatalog::Clear(node_execution::PluginRemovalReason reason)

@@ -23,12 +23,17 @@ namespace dcp {
 /** @brief 拥有控制角色的正式组件；完整构造后接线，不解释业务规则或协议字段。
  * 跨角色只借用本代固定端口；PlatformGeneration 串行协调启动、关闭与真实排空。
  */
+struct ControlStorage
+{
+    std::shared_ptr<storage::FileStore> input;
+    std::shared_ptr<storage::FileStore> results;
+};
 class ControlRuntime final
 {
 public:
     ControlRuntime(
-        const PlatformOptions& options, const std::string& instanceId, std::shared_ptr<storage::FileStore> files,
-        HttpGatewayQueries queries, std::optional<LocalExecutionPorts> local = std::nullopt
+        const PlatformOptions& options, const std::string& instanceId, ControlStorage files, HttpGatewayQueries queries,
+        std::optional<LocalExecutionPorts> local = std::nullopt
     );
     ~ControlRuntime();
     void RegisterServices(brpc::Server& server, bool registerSharedTaskServices = true);

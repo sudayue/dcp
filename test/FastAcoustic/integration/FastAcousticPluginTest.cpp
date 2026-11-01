@@ -372,6 +372,27 @@ TEST_F(FastAcousticPluginTest, RejectsMalformedAndUnsupportedPhysicalMode)
     EXPECT_TRUE(m_plugin->DrainResourcesUntil(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 
+TEST_F(FastAcousticPluginTest, RejectsEmptyAndUnrepresentableReceiverAxesAndRecovers)
+{
+    for (const auto& [axis, field] : {std::pair{"RecvRange", "NRr"}, std::pair{"RecvDepth", "NRz"}}) {
+        auto input = ReadFixture();
+        input["Angles"]["NumRays"] = 0;
+        input[axis] = nlohmann::json::array();
+        SCOPED_TRACE(axis);
+        const auto empty = m_plugin->Execute(MakeRequest(input.dump()), {});
+        EXPECT_EQ(empty.Code(), ExecutionCode::kInvalidArgument) << empty.message;
+        for (const auto& count :
+             {nlohmann::json(0), nlohmann::json(-1), nlohmann::json(std::numeric_limits<std::uint64_t>::max())}) {
+            SCOPED_TRACE(count.dump());
+            input[axis] = {{"Start", 1.0}, {"End", 2.0}, {field, count}};
+            const auto outcome = m_plugin->Execute(MakeRequest(input.dump()), {});
+            EXPECT_EQ(outcome.Code(), ExecutionCode::kInvalidArgument) << outcome.message;
+        }
+    }
+    const auto recovered = m_plugin->Execute(MakeRequest(ReadFixture().dump()), {});
+    EXPECT_TRUE(recovered.IsSucceeded()) << recovered.message;
+}
+
 TEST_F(FastAcousticPluginTest, RuntimeOwnsOperationAndFixedInputCapacityChecks)
 {
     BuildRuntime();

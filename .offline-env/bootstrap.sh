@@ -5,7 +5,8 @@ set -euo pipefail
 _DcpOfflineBootstrap()
 {
     local envDir rootDir expectedConan candidate systemConan="" pythonSite=""
-    local cmakeVersion cacheDigest cacheHome stagingHome marker currentDigest=""
+    local cmakeVersion cacheDigest cacheHome stagingHome marker currentDigest="" preparationDigest inheritedLease=false
+    local preparationMarker needsPrepare=false exclusiveLease=false
     local quiet="${DCP_OFFLINE_QUIET:-0}" needsRestore=false
     envDir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
     rootDir="$(cd "${envDir}/.." && pwd)" || return 1
@@ -80,6 +81,15 @@ _DcpOfflineBootstrap()
         return 1
     fi
     cacheDigest="$(python3 "${envDir}/runtime.py" digest "${envDir}/SHA256SUMS")" || return 1
+    cacheHome="$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "${cacheHome}")" || return 1
+    source "${envDir}/cache-lease.sh"
+    if [[ "${DCP_CONAN_LEASE_HOME:-}" == "${cacheHome}" && -n "${DCP_CONAN_LEASE_FD:-}" ]] &&
+        { true <&"${DCP_CONAN_LEASE_FD}"; } 2>/dev/null; then
+        inheritedLease=true
+    fi
+    DcpAcquireCacheLease "${cacheHome}" shared || return 1
+    preparationDigest="$(python3 "${envDir}/runtime.py" preparation-digest "${rootDir}" "${cmakeVersion}")" || return 1
+    preparationMarker="${cacheHome}/.offline-env-preparation.sha256"
     marker="${cacheHome}/.offline-env-cache.sha256"
     if [[ -f "${marker}" ]]; then
         currentDigest="$(tr -d '[:space:]' < "${marker}")"
@@ -91,6 +101,25 @@ _DcpOfflineBootstrap()
     elif ! CONAN_HOME="${cacheHome}" python3 "${envDir}/runtime.py" cache \
         "${envDir}/cache/Manifest.json" >/dev/null 2>&1; then
         needsRestore=true
+    fi
+    [[ -f "${preparationMarker}" && "$(cat "${preparationMarker}")" == "${preparationDigest}" ]] || needsPrepare=true
+    if [[ "${needsRestore}" == true || "${needsPrepare}" == true ]]; then
+        if [[ "${inheritedLease}" == true ]]; then
+            echo "错误：活跃会话的 Conan 缓存需要更新，请结束使用租约后重新自举。" >&2
+            return 1
+        fi
+        # flock 转换不保证原子性；取得写锁后重新核对，不重复发布另一进程已完成的缓存。
+        flock -x "${DCP_CONAN_LEASE_FD}" || return 1
+        exclusiveLease=true
+        [[ -f "${preparationMarker}" && "$(cat "${preparationMarker}")" == "${preparationDigest}" ]] &&
+            needsPrepare=false || needsPrepare=true
+        needsRestore=false
+        if [[ "${DCP_OFFLINE_RESET:-0}" == 1 || ! -f "${marker}" ||
+              "$(cat "${marker}")" != "${cacheDigest}" ||
+              ! -f "${cacheHome}/p/cache.sqlite3" ]] ||
+            ! CONAN_HOME="${cacheHome}" python3 "${envDir}/runtime.py" cache "${envDir}/cache/Manifest.json" >/dev/null 2>&1; then
+            needsRestore=true
+        fi
     fi
     if [[ "${needsRestore}" == true ]]; then
         local sourceArchive archiveList backupHome
@@ -139,14 +168,28 @@ _DcpOfflineBootstrap()
             fi
             mv "${cacheHome}" "${backupHome}" || return 1
         fi
-        if ! mv "${stagingHome}" "${cacheHome}"; then
+        if ! mv -T "${stagingHome}" "${cacheHome}"; then
             [[ -z "${backupHome:-}" ]] || mv "${backupHome}" "${cacheHome}"
             export CONAN_HOME="${cacheHome}"
             return 1
         fi
     else
         export CONAN_HOME="${cacheHome}"
-        _DcpOfflinePrepareHome "${rootDir}" "${envDir}" "${cmakeVersion}" || return 1
+        if [[ "${needsPrepare}" == true ]]; then
+            _DcpOfflinePrepareHome "${rootDir}" "${envDir}" "${cmakeVersion}" || return 1
+        fi
+    fi
+    if [[ "${needsRestore}" == true || "${needsPrepare}" == true ]]; then
+        printf '%s\n' "${preparationDigest}" > "${preparationMarker}" || return 1
+    fi
+    if [[ "${exclusiveLease}" == true ]]; then
+        flock -s "${DCP_CONAN_LEASE_FD}" || return 1
+        # 读租约取得后再检查当前代；不可假定锁降级期间没有恢复者插入。
+        [[ -f "${marker}" && "$(cat "${marker}")" == "${cacheDigest}" &&
+           -f "${preparationMarker}" && "$(cat "${preparationMarker}")" == "${preparationDigest}" ]] || {
+            echo "错误：Conan 缓存代次在租约转换时改变，请重试。" >&2
+            return 1
+        }
     fi
 
     export CONAN_HOME="${cacheHome}"

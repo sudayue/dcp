@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -413,7 +414,7 @@ TEST(PluginExecutionContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSe
 {
     std::size_t calls = 0;
     PluginExecutionContext context(
-        [&calls](std::vector<WorkflowCall> invocations, CallOptions options, PluginExecutionContext::CallObserver) {
+        [&calls](std::vector<WorkflowCall> invocations, CallOptions options, PluginExecutionContext::CallConsumer) {
             EXPECT_EQ(options.maxInFlight, 1U);
             EXPECT_EQ(invocations.size(), 1U);
             auto& invocation = invocations.front();
@@ -686,19 +687,22 @@ TEST(ChildCallsTest, StandaloneResultPolicyAndAdvertisedOperationLimitsAgree)
 TEST(PluginExecutionContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainResultBody)
 {
     PluginExecutionContext context(
-        [](std::vector<WorkflowCall>, CallOptions, PluginExecutionContext::CallObserver) {
+        [](std::vector<WorkflowCall>, CallOptions, PluginExecutionContext::CallConsumer) {
             return std::vector<ExecutionOutcome>{};
         },
         [] { return false; }, {},
         [](std::size_t count, PluginExecutionContext::InputPreparer prepare, CallOptions,
-           PluginExecutionContext::CallObserver consume) {
+           PluginExecutionContext::CallConsumer consume) {
             EXPECT_EQ(count, 2U);
             auto prepared = prepare(0);
             EXPECT_TRUE(std::holds_alternative<WorkflowCall>(prepared));
             EXPECT_EQ(std::get<WorkflowCall>(prepared).inputData, "parameters");
             auto outcome = Success("owned-result");
-            EXPECT_FALSE(consume(0, outcome));
-            return std::vector<dcp::plugin::CallItemSummary>(count, dcp::plugin::CallNotDispatched{});
+            auto consumed = consume(0, outcome);
+            EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(consumed));
+            dcp::plugin::CallSummary summaries(count, dcp::plugin::CallNotDispatched{});
+            summaries[0] = std::move(consumed);
+            return summaries;
         }
     );
     const auto summary =
@@ -735,15 +739,16 @@ TEST(PluginExecutionContextTest, LazyConsumerFailuresPreserveTheChildContinuatio
                 [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; }, [] { return false; }, {},
                 [childMayContinue](
                     std::size_t count, PluginExecutionContext::InputPreparer prepare, CallOptions,
-                    PluginExecutionContext::CallObserver consume
+                    PluginExecutionContext::CallConsumer consume
                 ) {
                     EXPECT_EQ(count, 1U);
                     EXPECT_TRUE(std::holds_alternative<WorkflowCall>(prepare(0)));
                     auto outcome = ExecutionOutcome::Failed(
                         ExecutionCode::kTimeout, "子调用超时", "子调用诊断", 11, childMayContinue
                     );
-                    EXPECT_FALSE(consume(0, outcome));
-                    return std::vector<dcp::plugin::CallItemSummary>(count, dcp::plugin::CallNotDispatched{});
+                    auto consumed = consume(0, outcome);
+                    EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(consumed));
+                    return dcp::plugin::CallSummary{std::move(consumed)};
                 }
             );
             const auto summary =
@@ -910,6 +915,34 @@ TEST(ChildCallsTest, InlineFailureKeepsPreparedUnsentItemNotDispatched)
     EXPECT_EQ(issued, 1U);
 }
 
+TEST(ChildCallsTest, LazyCountIsRejectedByRuntimeBeforePreparingOrAllocatingTheResultCollection)
+{
+    std::size_t prepared = 0;
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
+        EXPECT_THROW(
+            context.ForPlugin("test.integer")
+                .Call(
+                    "double", std::numeric_limits<std::size_t>::max(),
+                    [&](std::size_t) -> dcp::plugin::CallResult<std::string> {
+                        ++prepared;
+                        return std::string("1");
+                    },
+                    [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
+                        return std::nullopt;
+                    }
+                ),
+            std::invalid_argument
+        );
+        return Success("rejected");
+    });
+    ExecutionRuntime runtime(std::move(handler), WithChildCalls([](BoundExecution, ExecutionDone) {
+                                 ADD_FAILURE() << "超量惰性调用不能进入通信端口";
+                                 return dcp::plugin::WorkflowCancellation{};
+                             }));
+    EXPECT_TRUE(Submit(runtime, "oversized-lazy-count").get().IsSucceeded());
+    EXPECT_EQ(prepared, 0U);
+}
+
 TEST(ChildCallsTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
@@ -942,6 +975,7 @@ TEST(ChildCallsTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
         EXPECT_EQ(prepared, (std::vector<int>{1, 2}));
         EXPECT_EQ(consumed, (std::vector<std::size_t>{0, 1}));
         EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary[1]));
+        EXPECT_EQ(std::get<dcp::plugin::CallFailure>(summary[1]).message, "物理校验失败");
         EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[2]));
         return Success("完成");
     });

@@ -334,7 +334,7 @@ GatewayHttpResponse ResultReply(std::string bytes)
 {
     GatewayHttpResponse response;
     response.contentType = "application/octet-stream";
-    response.result = std::make_unique<dcp::payload::Payload>(std::move(bytes));
+    response.body = dcp::JobResult(dcp::payload::Payload(std::move(bytes)));
     return response;
 }
 
@@ -438,6 +438,46 @@ TEST_F(HttpServerTest, StartStopJoinAndReadyFollowOneGeneration)
     server.Stop();
     server.Join();
     EXPECT_FALSE(server.Start(m_port));
+}
+
+TEST_F(HttpServerTest, Http10ResultUsesServerCloseFramingAndPreservesTheRawBody)
+{
+    std::string bytes(2 * 1024 * 1024 + 137, '\0');
+    for (std::size_t index = 0; index < bytes.size(); ++index) {
+        bytes[index] = static_cast<char>(index % 251);
+    }
+    std::atomic<unsigned> calls{0};
+    dcp::HttpServer server(Options(), [&](GatewayHttpRequest request) {
+        ++calls;
+        EXPECT_EQ(request.body, "{}");
+        return ResultReply(bytes);
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port);
+    // 即使请求复用，HTTP/1.0渐进结果仍由服务端真实EOF定界，不能发送chunked尾块。
+    connection.Send(
+        "POST " + std::string(kSubmitPath) +
+        " HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+        "Content-Length: 2\r\nConnection: keep-alive\r\n\r\n{}"
+    );
+    const auto wire = connection.ReadUntilClosed();
+    const auto headerEnd = wire.find("\r\n\r\n");
+    ASSERT_NE(headerEnd, std::string::npos);
+    EXPECT_TRUE(wire.starts_with("HTTP/1.0 200 "));
+    auto headers = wire.substr(0, headerEnd + 4);
+    std::ranges::transform(headers, headers.begin(), [](unsigned char value) {
+        return static_cast<char>(std::tolower(value));
+    });
+    EXPECT_EQ(headers.find("content-length:"), std::string::npos);
+    EXPECT_EQ(headers.find("transfer-encoding:"), std::string::npos);
+    EXPECT_EQ(wire.substr(headerEnd + 4), bytes);
+    EXPECT_EQ(calls.load(), 1U);
+    EXPECT_TRUE(dcp::test::PollUntil([&] {
+        const auto snapshot = server.SendSnapshot();
+        return snapshot.activeSenders == 0 && snapshot.bufferedBytes == 0;
+    }));
+    server.Stop();
+    server.Join();
 }
 
 TEST_F(HttpServerTest, StopAndJoinWithoutStartAreSafe)
@@ -1125,7 +1165,7 @@ TEST(HttpErrorTest, FailureBodyHasOnlyIntegerCodeAndValidJsonMessage)
     const auto response =
         dcp::MakeHttpErrorResponse(500, dcp::HttpErrorCode::kExecutionFailed, std::string(1023, 'a') + "错误详情");
     EXPECT_EQ(response.status, 500);
-    const auto error = nlohmann::json::parse(response.body);
+    const auto error = nlohmann::json::parse(std::get<std::string>(response.body));
     EXPECT_EQ(error.size(), 2U);
     EXPECT_EQ(error.at("code"), 301);
     EXPECT_TRUE(error.at("code").is_number_integer());
@@ -1146,7 +1186,10 @@ TEST(HttpErrorTest, MalformedMessageKeepsStatusAndPublicCode)
     for (const auto& [message, expected] : messages) {
         const auto response = dcp::MakeHttpErrorResponse(503, dcp::HttpErrorCode::kUnavailable, message);
         EXPECT_EQ(response.status, 503);
-        EXPECT_EQ(nlohmann::json::parse(response.body), (nlohmann::json{{"code", 201}, {"message", expected}}));
+        EXPECT_EQ(
+            nlohmann::json::parse(std::get<std::string>(response.body)),
+            (nlohmann::json{{"code", 201}, {"message", expected}})
+        );
         EXPECT_TRUE(response.headers.empty());
     }
 }
@@ -1176,7 +1219,9 @@ TEST(HttpErrorTest, JobMessageTruncatedWithinUtf8StillProducesOriginalError)
     ASSERT_EQ(completed->message.size(), 3U);
     const auto response = dcp::MakeHttpErrorResponse(503, dcp::HttpErrorCode::kUnavailable, completed->message);
     EXPECT_EQ(response.status, 503);
-    EXPECT_EQ(nlohmann::json::parse(response.body), (nlohmann::json{{"code", 201}, {"message", "ab�"}}));
+    EXPECT_EQ(
+        nlohmann::json::parse(std::get<std::string>(response.body)), (nlohmann::json{{"code", 201}, {"message", "ab�"}})
+    );
 }
 
 TEST_F(HttpServerTest, HandlerFailureReleasesBodyBudgetAndAdmission)
@@ -1750,7 +1795,7 @@ TEST_F(HttpServerTest, UnsupportedCompressionIsRejectedBeforeBody)
     EXPECT_EQ(calls.load(), 0);
 }
 
-TEST_F(HttpServerTest, FixedLengthResponseTransfersTheOriginalBuffer)
+TEST_F(HttpServerTest, ChunkedResponsePreservesTheOriginalResultBeforeWindowCopy)
 {
     const std::string body(256 * 1024, 'r');
     auto options = Options();
@@ -1760,7 +1805,7 @@ TEST_F(HttpServerTest, FixedLengthResponseTransfersTheOriginalBuffer)
         std::string bytes(body);
         const auto* original = bytes.data();
         auto response = ResultReply(std::move(bytes));
-        unchangedAddress = response.result->MemoryBytes().data() == original;
+        unchangedAddress = std::get<dcp::JobResult>(response.body).MemoryBytes().data() == original;
         return response;
     });
     ASSERT_TRUE(server.Start(m_port));
@@ -1771,8 +1816,8 @@ TEST_F(HttpServerTest, FixedLengthResponseTransfersTheOriginalBuffer)
     }
     EXPECT_EQ(result.response->statusCode, 200);
     EXPECT_EQ(result.response->body, body);
-    EXPECT_TRUE(result.response->HeaderValue("Transfer-Encoding").empty());
-    EXPECT_EQ(result.response->HeaderValue("Content-Length"), std::to_string(body.size()));
+    EXPECT_EQ(result.response->HeaderValue("Transfer-Encoding"), "chunked");
+    EXPECT_TRUE(result.response->HeaderValue("Content-Length").empty());
     EXPECT_TRUE(unchangedAddress.load());
     server.Stop();
     server.Join();
@@ -1791,7 +1836,8 @@ TEST_F(HttpServerTest, EmptyOwnedResultReturnsZeroLength)
     }
     EXPECT_EQ(result.response->statusCode, 200);
     EXPECT_TRUE(result.response->body.empty());
-    EXPECT_EQ(result.response->HeaderValue("Content-Length"), "0");
+    EXPECT_TRUE(result.response->HeaderValue("Content-Length").empty());
+    EXPECT_EQ(result.response->HeaderValue("Transfer-Encoding"), "chunked");
     server.Stop();
     server.Join();
 }
@@ -1822,7 +1868,8 @@ TEST_F(HttpServerTest, SlowUploadLocalInputLimitDoesNotBlockAnAlreadyOwnedNormal
     }
     EXPECT_EQ(result.response->statusCode, 200);
     EXPECT_EQ(result.response->body, body);
-    EXPECT_EQ(result.response->HeaderValue("Content-Length"), std::to_string(body.size()));
+    EXPECT_TRUE(result.response->HeaderValue("Content-Length").empty());
+    EXPECT_EQ(result.response->HeaderValue("Transfer-Encoding"), "chunked");
     slow.Abort();
     server.Stop();
     server.Join();
@@ -1840,7 +1887,7 @@ TEST_F(HttpServerTest, StopRetainsBackpressuredResponseUntilSocketActuallyDrains
     RawHttpConnection connection(m_port, 4096);
     connection.Send(SubmitHeaders(0));
     ASSERT_TRUE(connection.HasIncomingData(1s));
-    // socket 队列仍拥有原正文；原正文和入口许可必须继续保留。
+    // socket 队列仍借用发送块；结果与入口许可必须保留到发送尾部。
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto blocked = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
     if (!blocked.response) {
@@ -1851,26 +1898,43 @@ TEST_F(HttpServerTest, StopRetainsBackpressuredResponseUntilSocketActuallyDrains
         server.Stop();
         server.Join();
     });
-    EXPECT_EQ(stopped.wait_for(100ms), std::future_status::timeout);
-    connection.Abort();
-    EXPECT_EQ(stopped.wait_for(2s), std::future_status::ready);
+    const auto status = stopped.wait_for(2s);
+    EXPECT_EQ(status, std::future_status::ready);
+    // 仅在已报告停止失败后断连，避免失败测试永久阻塞。
+    if (status != std::future_status::ready) {
+        connection.Abort();
+    }
     stopped.get();
+    EXPECT_EQ(server.SendSnapshot().bufferedBytes, 0U);
 }
 
-TEST_F(HttpServerTest, DisconnectedFixedLengthResponseReturnsMemoryAndAdmissionWithoutStop)
+TEST_F(HttpServerTest, DisconnectedChunkedResponseReturnsMemoryAndAdmissionWithoutStop)
 {
     SocketWriteLimits writeLimits;
     const std::string body(4 * 1024 * 1024, 'r');
     auto options = Options();
     options.maxConcurrency = 1;
 
-    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return ResultReply(body); });
+    dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
+        if (request.route.action == dcp::HttpAction::kDescribePlugin) {
+            return Reply("");
+        }
+        return ResultReply(body);
+    });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 4096);
     connection.Send(SubmitHeaders(0));
     ASSERT_TRUE(connection.HasIncomingData(1s));
     connection.Abort();
     dcp::test::HttpClient client("127.0.0.1", m_port);
+    // Abort 先发断连事实，许可仍等真实 IOBuf 尾部；只轮询安全的空元数据响应，不重提计算。
+    ASSERT_TRUE(dcp::test::PollUntil(
+        [&] {
+            const auto probe = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.input");
+            return probe.response && probe.response->statusCode == 200;
+        },
+        2000
+    ));
     const auto next = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
     if (!next.response) {
         FAIL() << "未收到完整 HTTP 响应：" << next.transportError;
@@ -1893,7 +1957,7 @@ TEST_F(HttpServerTest, OrdinaryResponseRetainsMemoryAndAdmissionUntilSocketDrain
     RawHttpConnection connection(m_port, 4096);
     connection.Send("GET /api/dcp/v4/plugins HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     ASSERT_TRUE(connection.HasIncomingData(1s));
-    // socket 队列仍拥有原正文；原正文和入口许可必须继续保留。
+    // socket 队列仍借用发送块；结果与入口许可必须保留到发送尾部。
     dcp::test::HttpClient client("127.0.0.1", m_port);
     const auto blocked = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
     if (!blocked.response) {
@@ -1917,13 +1981,26 @@ TEST_F(HttpServerTest, OrdinaryResponseDisconnectReturnsMemoryAndAdmission)
     auto options = Options();
     options.maxConcurrency = 1;
 
-    dcp::HttpServer server(options, [&](GatewayHttpRequest) { return Reply(body); });
+    dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
+        if (request.route.action == dcp::HttpAction::kDescribePlugin) {
+            return Reply("");
+        }
+        return Reply(body);
+    });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 4096);
     connection.Send("GET /api/dcp/v4/plugins HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     ASSERT_TRUE(connection.HasIncomingData(1s));
     connection.Abort();
     dcp::test::HttpClient client("127.0.0.1", m_port);
+    // Abort 先发断连事实，许可仍等真实 IOBuf 尾部；只轮询安全的空元数据响应，不重提计算。
+    ASSERT_TRUE(dcp::test::PollUntil(
+        [&] {
+            const auto probe = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.input");
+            return probe.response && probe.response->statusCode == 200;
+        },
+        2000
+    ));
     const auto next = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
     if (!next.response) {
         FAIL() << "未收到完整 HTTP 响应：" << next.transportError;
@@ -1934,7 +2011,7 @@ TEST_F(HttpServerTest, OrdinaryResponseDisconnectReturnsMemoryAndAdmission)
     server.Join();
 }
 
-TEST_F(HttpServerTest, HeadCannotInvokeAndFileResultIsRejectedWithoutReading)
+TEST_F(HttpServerTest, HeadCannotInvokeAndColdResultUsesBoundedSending)
 {
     const std::string body(128 * 1024, 'r');
     dcp::storage::FileStore store(ResultOptions());
@@ -1955,7 +2032,7 @@ TEST_F(HttpServerTest, HeadCannotInvokeAndFileResultIsRejectedWithoutReading)
         }
         GatewayHttpResponse response;
         response.contentType = "application/octet-stream";
-        response.result = std::make_unique<dcp::payload::Payload>(std::get<dcp::storage::FileLease>(std::move(read)));
+        response.body = dcp::JobResult(dcp::payload::Payload(std::get<dcp::storage::FileLease>(std::move(read))));
         response.invocation = dcp::HttpInvocationContext{"diagnostic-job", "diagnostic-request"};
         return response;
     });
@@ -1972,15 +2049,13 @@ TEST_F(HttpServerTest, HeadCannotInvokeAndFileResultIsRejectedWithoutReading)
     if (!rejected.response) {
         FAIL() << "未收到完整 HTTP 响应：" << rejected.transportError;
     }
-    EXPECT_EQ(rejected.response->statusCode, 500);
-    EXPECT_EQ(rejected.response->HeaderValue("Content-Type"), "application/json");
+    EXPECT_EQ(rejected.response->statusCode, 200);
+    EXPECT_EQ(rejected.response->HeaderValue("Content-Type"), "application/octet-stream");
+    EXPECT_TRUE(rejected.response->HeaderValue("Content-Length").empty());
+    EXPECT_EQ(rejected.response->HeaderValue("Transfer-Encoding"), "chunked");
+    EXPECT_EQ(rejected.response->body, body);
     EXPECT_TRUE(rejected.response->HeaderValue("DCP-Job-Id").empty());
     EXPECT_TRUE(rejected.response->HeaderValue("DCP-Request-Id").empty());
-    EXPECT_EQ(nlohmann::json::parse(rejected.response->body).at("code"), 501);
-    EXPECT_EQ(nlohmann::json::parse(rejected.response->body).size(), 2U);
-    EXPECT_FALSE(nlohmann::json::parse(rejected.response->body).contains("stage"));
-    EXPECT_EQ(rejected.response->body.find("diagnostic-job"), std::string::npos);
-    EXPECT_EQ(rejected.response->body.find("diagnostic-request"), std::string::npos);
     EXPECT_EQ(calls.load(), 1);
     server.Stop();
     server.Join();

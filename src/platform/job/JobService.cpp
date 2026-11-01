@@ -151,7 +151,7 @@ RootInvocationResult JobService::ReadRootResult(JobRecord record)
             RootInvocationFailureCode::kInternal, std::move(failure->message), std::move(record)
         };
     }
-    return RootInvocationSuccess{std::move(record), std::get<payload::Payload>(std::move(read))};
+    return RootInvocationSuccess{std::move(record), std::get<JobResult>(std::move(read))};
 }
 
 std::optional<JobRecord> JobService::CancelJob(
@@ -195,11 +195,11 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
             return {JobStartCode::kInternalError, "Job 标识生成器没有产生规范 UUID v4", {}};
         }
         if (auto failure = m_jobRegistry.CreatePendingJob(jobId, prepared)) {
-            if (failure->code == storage::FileCode::kDuplicate) {
+            if (failure->code == JobAdmissionCode::kDuplicate) {
                 continue;
             }
             JobStartCode code = JobStartCode::kUnavailable;
-            if (failure->code == storage::FileCode::kInvalidArgument) {
+            if (failure->code == JobAdmissionCode::kInvalidArgument) {
                 code = JobStartCode::kInvalidArgument;
             }
             return {code, std::move(failure->message), {}};
@@ -285,9 +285,29 @@ bool JobService::Dispatch(
 )
 {
     TaskCoordinator::RootExecutionCallbacks callbacks;
-    callbacks.receiveResult = [registry = &m_jobRegistry, jobId, resultToken](
+    auto reservation = m_jobRegistry.ResultReservation(jobId, resultToken);
+    callbacks.receiveResult = [this, jobId, resultToken, reservation = std::move(reservation)](
                                   PayloadEncoding encoding, std::size_t bytes
-                              ) { return registry->ReceiveResult(jobId, encoding, bytes, resultToken); };
+                              ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+        // 显式捕获的 reservation 保活接收缓冲信用，直到流角色快照及接收器真实退出。
+        (void)reservation;
+        auto received = m_jobRegistry.ReceiveResult(jobId, encoding, bytes, resultToken);
+        if (auto* receiver = std::get_if<payload::PayloadReceiver>(&received)) {
+            return std::move(*receiver);
+        }
+        const auto& failure = std::get<JobResultReceiveFailure>(received);
+        if (failure.code == ExecutionCode::kTimeout || failure.code == ExecutionCode::kCancelled ||
+            failure.code == ExecutionCode::kStopping) {
+            (void)CancelJob(jobId, failure.code, resultToken);
+        } else {
+            m_jobRegistry.CompleteTask(
+                jobId,
+                TaskOutcome::Failed(failure.code, failure.message, execution_contract::ExecutionFact::kMayContinue),
+                resultToken
+            );
+        }
+        return storage::FileFailure{storage::FileCode::kStorageError, failure.message};
+    };
     callbacks.done = std::move(done);
     callbacks.onDispatch = [this, jobId, resultToken] { return m_jobRegistry.MarkRunning(jobId, resultToken); };
     return m_coordinator.TryExecuteRoot(jobId, input, std::move(callbacks));
@@ -328,12 +348,14 @@ bool JobService::Start()
         return false;
     }
     m_state = State::kStarting;
+    m_jobRegistry.OpenResults();
     lock.unlock();
     bool started = m_executor.Start();
     if (started) {
         started = bthread_start_background(&m_sweepBthread, nullptr, &JobService::SweepRoutine, this) == 0;
     }
     if (!started) {
+        m_jobRegistry.CloseResults();
         m_executor.Stop();
     }
     lock.lock();
@@ -353,6 +375,7 @@ void JobService::Close()
     m_state = State::kClosing;
     m_condition.notify_all();
     lock.unlock();
+    m_jobRegistry.CloseResults();
     m_executor.Close();
     lock.lock();
     m_state = State::kClosed;

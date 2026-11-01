@@ -48,8 +48,7 @@ class InstallationPlan:
     """文件执行前完整建立的安装计划；数据库连接和回滚记录不属于计划。"""
 
     packages: list
-    old_files: dict
-    other_owners: dict
+    deletions: List[Path]
     files: List[PlannedFile]
     installed_files: dict
     database: Path
@@ -293,10 +292,7 @@ class ComponentInstallation:
         self._prefix = prefix.resolve()
         self._connection = None
         self._database = None
-        self._created_database = False
-        self._touched = []
         self._pending = set()
-        self._backup = None
         self._state = state
         self._generated_files = generated_files or {}
         self._journal = None
@@ -304,22 +300,38 @@ class ComponentInstallation:
     def run(self):
         recover_files(self._prefix)
         plan = self._validate()
-        self._journal = FileJournal(self._prefix)
-        with tempfile.TemporaryDirectory(prefix="dcp-install-") as temporary:
-            self._backup = Path(temporary)
-            try:
-                self._install_command_entry(plan)
-                self._open_registry(plan)
-                self._apply(plan)
-                self._commit(plan)
-                self._journal.commit()
-            except Exception:
-                self._rollback()
-                self._journal.rollback()
-                raise
-            finally:
-                if self._connection:
-                    self._connection.close()
+        paths = [planned.destination for planned in plan.files] + plan.deletions
+        paths.extend(plan.database.parent / (plan.database.name + suffix) for suffix in ('', '-journal', '-wal', '-shm'))
+        paths.extend(installed_path(self._prefix, f"manifests/{manifest['component']}.json").resolve()
+                     for _, manifest in plan.packages)
+        paths.extend(installed_path(self._prefix, name).resolve() for name in plan.generated_files)
+        if self._state is not None:
+            paths.append(installed_path(self._prefix, STATE_FILE).resolve())
+        if plan.command_entry is not None and not plan.command_entry.is_symlink():
+            paths.append(plan.command_entry)
+        if plan.previous_command_entry is not None and plan.previous_command_entry.is_symlink():
+            paths.append(plan.previous_command_entry)
+        self._journal = FileJournal(self._prefix, paths)
+        try:
+            self._install_command_entry(plan)
+            self._open_registry(plan)
+            self._apply(plan)
+            self._commit(plan)
+            self._journal.commit()
+        except BaseException as error:
+            failures = []
+            for restore in (self._rollback, self._journal.rollback):
+                try:
+                    restore()
+                except Exception as failure:
+                    failures.append(str(failure))
+            if failures:
+                raise OSError('安装回滚未完成：' + '; '.join(failures)) from error
+            raise
+        finally:
+            if self._connection:
+                self._connection.close()
+                self._connection = None
 
     def _validate(self):
         command_entry = None
@@ -415,21 +427,18 @@ class ComponentInstallation:
             if destination.exists() or destination.is_symlink():
                 raise ValueError(f"首次安装的默认实例配置已被占用：{name}")
 
+        retained = {entry['path'] for entries in installed_files.values() for entry in entries}
+        deletions = [installed_path(self._prefix, name) for name, entry in old_files.items()
+                     if name not in retained and name not in other_owners and not is_preserved_path(name)
+                     and matches(installed_path(self._prefix, name), entry)]
         return InstallationPlan(
-            packages=packages, old_files=old_files, other_owners=other_owners, files=planned_files,
+            packages=packages, deletions=deletions, files=planned_files,
             installed_files=installed_files, database=database, command_entry=command_entry,
             previous_command_entry=previous_command_entry, generated_files=self._generated_files,
         )
 
     def _remember(self, path):
         self._journal.remember(path)
-        if any(item[0] == path for item in self._touched):
-            return
-        saved = self._backup / str(len(self._touched))
-        present = path.exists() or path.is_symlink()
-        if present:
-            shutil.copy2(path, saved, follow_symlinks=False)
-        self._touched.append((path, saved if present else None))
 
     def _open_registry(self, plan):
         packages = plan.packages
@@ -437,13 +446,13 @@ class ComponentInstallation:
             return
         plan.database.parent.mkdir(parents=True, exist_ok=True)
         self._database = plan.database
-        self._created_database = not plan.database.exists()
+        created_database = not plan.database.exists()
         self._journal.remember(plan.database.resolve())
         for suffix in ('-journal', '-wal', '-shm'):
             self._journal.remember(Path(str(plan.database.resolve()) + suffix))
         self._connection = sqlite3.connect(plan.database)
         self._connection.execute("PRAGMA foreign_keys=ON")
-        if self._created_database:
+        if created_database:
             self._connection.executescript((packages[0][0] / "share/dcp/plugin_schema.sql").read_text())
         self._connection.execute("BEGIN IMMEDIATE")
         validate_registry(self._connection)
@@ -478,12 +487,9 @@ class ComponentInstallation:
                     staging.chmod(entry["mode"])
                 staging.replace(destination)
                 self._pending.discard(staging)
-        retained = {entry["path"] for entries in plan.installed_files.values() for entry in entries}
-        for name, entry in plan.old_files.items():
-            destination = installed_path(self._prefix, name)
-            if name not in retained and name not in plan.other_owners and not is_preserved_path(name) and matches(destination, entry):
-                self._remember(destination)
-                destination.unlink()
+        for destination in plan.deletions:
+            self._remember(destination)
+            destination.unlink()
 
     def _commit(self, plan):
         for _, manifest in plan.packages:
@@ -531,22 +537,15 @@ class ComponentInstallation:
                 self._connection.rollback()
             except sqlite3.Error as error:
                 failures.append(error)
-        for path, saved in reversed(self._touched):
             try:
-                if path.exists() or path.is_symlink():
-                    path.unlink()
-                if saved:
-                    shutil.copy2(saved, path, follow_symlinks=False)
-            except OSError as error:
+                self._connection.close()
+            except sqlite3.Error as error:
                 failures.append(error)
+            finally:
+                self._connection = None
         for staging in self._pending:
             try:
                 unlink_if_exists(staging)
-            except OSError as error:
-                failures.append(error)
-        if self._created_database:
-            try:
-                unlink_if_exists(self._database)
             except OSError as error:
                 failures.append(error)
         if failures:
@@ -574,7 +573,6 @@ def uninstall(component, prefix):
     """文件删除、清单移除和卸载意图同事务回滚；调用者负责持有事务锁。"""
     prefix = prefix.resolve()
     recover_files(prefix)
-    journal = FileJournal(prefix)
     existing = manifests(prefix)
     if component not in existing:
         raise ValueError("指定组件尚未安装")
@@ -599,32 +597,16 @@ def uninstall(component, prefix):
     update_state = state_path.exists() and component in COMPONENTS
     if update_state:
         state["removed_components"] = sorted(set(state["removed_components"]) | {component})
-    with tempfile.TemporaryDirectory(prefix="dcp-uninstall-") as temporary:
-        saved = []
-        try:
-            for path in [*deletions, *([state_path] if update_state else [])]:
-                journal.remember(path)
-                backup = Path(temporary) / str(len(saved))
-                shutil.copy2(path, backup, follow_symlinks=False)
-                saved.append((path, backup))
-            for path in deletions:
-                path.unlink()
-            if update_state:
-                save_state(prefix, state)
-            journal.commit()
-        except Exception:
-            failures = []
-            for path, backup in reversed(saved):
-                try:
-                    if path.exists() or path.is_symlink():
-                        path.unlink()
-                    shutil.copy2(backup, path, follow_symlinks=False)
-                except OSError as error:
-                    failures.append(str(error))
-            if failures:
-                raise OSError("卸载回滚未完成：" + "; ".join(failures))
-            journal.rollback()
-            raise
+    journal = FileJournal(prefix, [*deletions, *([state_path] if update_state else [])])
+    try:
+        for path in deletions:
+            path.unlink()
+        if update_state:
+            save_state(prefix, state)
+        journal.commit()
+    except BaseException:
+        journal.rollback()
+        raise
     # 静态身份保留；实际路由由在线实例报告，卸载不会制造在线实例。
 
 
@@ -1418,6 +1400,8 @@ def configure_discovered_model(prefix, directory, manifest):
 
 def discover_models(prefix, stopping):
     """只发现 models/ 的非隐藏直接子目录；单包失败不阻断其他包或现有实例。"""
+    with lifecycle_lock(prefix):
+        recover_files(prefix)
     manifest = manifests(prefix).get("model", {})
     result = {"instances": [], "errors": {}}
     if "plugin_executable" not in manifest:
@@ -1508,11 +1492,14 @@ def import_model(prefix, source, name, offline=False):
                                      endpoint=f"127.0.0.1:{port}", platform_endpoint=platform_endpoint)
                 write_json(candidate, configuration)
                 config_path.parent.mkdir(parents=True, exist_ok=True)
-                pending.replace(destination)
+                journal = FileJournal(prefix, [config_path], created_directories=((destination, pending),),
+                                      temporary_directories=(Path(temporary),))
                 try:
+                    pending.replace(destination)
                     candidate.replace(config_path)
-                except Exception:
-                    destination.replace(pending)
+                    journal.commit()
+                except BaseException:
+                    journal.rollback()
                     raise
         return description
 

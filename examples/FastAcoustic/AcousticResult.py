@@ -3,14 +3,18 @@ from array import array
 import json
 import struct
 import sys
+import time
 
 
 class Reader:
-    def __init__(self, data):
+    def __init__(self, data, deadline=None):
+        self.deadline = deadline
         self.data = memoryview(data)
         self.offset = 0
 
     def take(self, size):
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise TimeoutError("完整结果解码超过总期限")
         if size < 0 or size > len(self.data) - self.offset:
             raise ValueError("BAC1 正文截断")
         result = self.data[self.offset:self.offset + size]
@@ -24,8 +28,8 @@ class Reader:
         return len(self.data) - self.offset
 
 
-def decode_result(data):
-    reader = Reader(data)
+def decode_result(data, deadline=None):
+    reader = Reader(data, deadline)
     if bytes(reader.take(4)) != b"BAC1":
         raise ValueError("BAC1 魔数不匹配")
     count = reader.integer("I")
@@ -40,7 +44,7 @@ def decode_result(data):
     blocks = []
     scalar_types = {1: ("i", 4), 2: ("Q", 8), 3: ("f", 4), 4: ("d", 8), 5: ("B", 1)}
     for kind, size in directory:
-        block = Reader(reader.take(size))
+        block = Reader(reader.take(size), deadline)
         metadata = json.loads(bytes(block.take(block.integer("Q"))).decode("utf-8"))
         if not isinstance(metadata, dict):
             raise ValueError("BAC1 元数据必须是对象")
@@ -66,7 +70,12 @@ def decode_result(data):
             values = array(code)
             if values.itemsize != width:
                 raise ValueError("本机标量宽度不匹配")
-            values.frombytes(bytes(block.take(elements * width)))
+            encoded = block.take(elements * width)
+            # 分段复制允许在大型列解码期间复核总期限，不额外建立整列bytes副本。
+            for offset in range(0, len(encoded), 1024 * 1024):
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("完整结果解码超过总期限")
+                values.frombytes(encoded[offset:offset + 1024 * 1024])
             if sys.byteorder != "little":
                 values.byteswap()
             columns[name] = {"scalar_type": scalar, "shape": shape, "values": values}

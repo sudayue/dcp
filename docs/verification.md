@@ -2,8 +2,53 @@
 
 本文维护验证入口、选择规则、验收边界和少量可追溯结果。当前设计见 [architecture.md](architecture.md)，配置、接口和交付用法见 [reference.md](reference.md)，未闭环事项统一见 [work-items.md](work-items.md)。
 
-文末结果从原验证记录提取，保留当时的源码与环境范围；本次文档合并没有重跑构建、业务测试或 Sanitizer，
-不能将历史结果作为当前未提交源码组合、后续修改或目标部署环境已经通过的证明。
+本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
+
+## 2026-11-01 数据结构与数据流整改验收
+
+基线为 e48cda36 加用户已有三处声学改动，未提交、未部署。保留原声学双格式路径与用户在工作区推进的改动，
+未修改 Global/Scjs、算法原核内部或 brpc recipe/补丁。结果实现、部署脚本与消费者的结论分别核验，不用归档计划替代当前证据。
+证据根为 build/verification/implementation-20261101，存储/目录/Call 的细项另见 build/verification/control-20261101。
+
+| 范围与实际入口 | 结果与证据 |
+|---|---|
+| 正式生产构建：DCP_BUILD_JOBS=2 ./scripts/build.sh debug / release | 两配置退出 0；build-*-official.log、build-*-final-relink.log。最终 HTTP 改动后再次重链正式平台 |
+| 完整测试：python3 scripts/ci/run-isolated-tests.py <mode> --suite all -- --parallel 2 --output-on-failure | Debug 首轮 129 项中 101 过/28 失败；失败及新受影响共 32 项复验全过，275.18 秒；Release 首轮 127 过/2 失败，受影响装配/API/维护等 12 项复验全过，130.34 秒。最终 API 三目标在两配置另作最小复验；原失败日志保留 |
+| 最新测试源：dcp_platform_job_service_test | 新增热接收失败及冷满 Timeout/Cancel/Close 后泛化回调不能覆盖终态；最后测试前提修改后三配置各 26/26 通过，job-service-three-config-final-manifest.json |
+| 定向 ASan/UBSan | 结果/Job/HTTP 六目标 6/6、135 case；后续发送状态改动后 API 三目标 3/3、75 case，最新 Service 26 case 另复验。detect_leaks=1，仅沿用 test/sanitizers/BrpcLeak.supp；asan-*-final-manifest.json 记录实际抑制数和源码摘要 |
+| 存储、目录、Call 和投影 | 本范围 Debug 13/13、最终边界/真实进程集成 7/7；ASan/UBSan 五目标 5/5；13 个 JobResult case、FIFO/Close 两例各重复 100 次均过。control-20261101 的最终 build/test 日志及目录冻结性能探针 |
+| LLVM 18 严格全仓选择 | verify.select_files(--all) 与 tidy_groups 先核对全部 188 个自有 TU：常规数据库 185，加正式外部消费者数据库 3。按真实编译器分批扫描，首轮两批中的阻断集中于新增 optional 前提；修复后四个变动单元最终同命令复验退出 0。完整选择/命令见 tidy-final-manifest.json、tidy-final-results.json、tidy-final-rechecked-units.log；不把失败批次退出码改写为 0 |
+| 目标隔离：python3 scripts/ci/check-target-dependencies.py --build-dir build/<mode> | 最终 Debug/Release 均退出 0；dependencies-*-final.log，包含标准分区、实际头依赖、禁链和动态库闭包 |
+| 格式/语法 | 本轮 58 个手写 C++ 文件 LLVM18 格式通过，不重排用户三处原改动；变更 Python 的 AST 与 git diff --check 通过，format-final.log |
+| 构建/离线专项 | build_delivery 50、verify 21、offline_bootstrap 21、offline_verify 10、prepare_offline_bundle 11 项均过；受控材料 16 归档、78,240,769 字节静态校验通过。scripts-final/commands.json 与 *.tool-output.txt 为当时工具输出的摘录，不冒充原始完整磁盘日志 |
+| 部署恢复 | 完整 CTest 包含 package_install、deployment_control、watchdog、managed_recovery；FileJournal 容量前置、导入三个直接退出中断点、回滚继续恢复及预算全入口由这些回归覆盖；真实升级/复装预算额外由 component_packages 的 Debug/Release 通过确认 |
+| 原生运行描述 | ManagedProcess 六例全部通过，含声明名匹配、错名拒绝、未声明名以及真实受管握手；managed-process-description.log |
+| 真实自有 C++ 外部消费者 | 从正式 Global HTTP 桥编译得到真实补充数据库；17 个动态端口协议场景通过，最终正式 combined/control_execution 各 13 场景通过，external-consumers/*-final/summary.json。未修改外部桥源码 |
+
+测试隔离实际核验普通 UID 1000、独立网络空间、独占临时根，并移除 DAC 绕过能力；前提缺失不降级。
+完整 CTest 的首轮失败主要是旧 CL-only 成功断言；另有冷容量校验诊断次序、Docker sidecar 夹具、维护后仍假定启动预算重置。
+后续修复保留精确字段诊断、真实 checksum 接纳和 W01 耗尽锁存；测试以显式业务 restart 开始下一组维护场景，
+同时验证普通 start 被拒、重复 start 不清耗尽及升级/复装保留预算。不会以重试不确定计算掩盖尾部未释放。
+
+HTTP 发送回归覆盖冷热逐字节、零正文、HTTP/1.0 关闭定界、四个慢连接不阻塞第五个、冷文件截断无成功终止块、
+完整正文已入一个块后的强 Stop，以及另一个准确 pooled 连接在旧冷连接断流前后仍复用相同本地端点。
+32 个真实慢 TCP 每份 3 MiB，采样峰值热 4 席/12,582,912 字节、发送窗口 67,108,864 字节、冷正文 100,663,296 字节；
+降冷后热归零、32 份文件租约保活，先断连一半再 Stop，其余真实尾部全部归零。
+http-sending-32-clients.log 同时记录 /proc/self/smaps_rollup 的 Anonymous/Pss_File 和系统 /proc/meminfo Cached，保持原 kB 口径。
+Cached 不是 DCP 专属页缓存；最终匿名映射可因 allocator 驻留高于起点，不能把逻辑计费说成 RSS 硬界。
+该负载是发送链路压力，不代表 32 份 256 MiB、所有真实 Model 包或生产科学场景的性能基准。
+
+ASan 有既有 brpc/bthread 的 __asan_handle_no_return 栈切换支持警告，Conan 共享依赖未完整插桩；
+“通过”指记录范围内无 AddressSanitizer/LeakSanitizer/UBSan 错误，不宣称所有依赖和纤程均已覆盖。
+TSan 单独配置 build/tsan 后，FIFO/Close 两例行为断言通过，但报告 12 项 data race，CTest 退出 8，**不计 TSan 通过**。
+最小对照复用同一真实编译/链接、Conan 库和隔离条件：std::mutex 计数程序退出 0，只有锁类型换成 bthread::Mutex 后
+对同锁内计数报两项竞争、退出 66；二者最终计数均 20000。当前依赖配置不能可靠表达 bthread 同步，
+不能把全部 DCP 报告直接判成误报，也不能据此证明无竞态。未修改依赖、业务锁、系统 ASLR 或新增抑制。
+实际配置、构建、报告和对照见 tsan-job-result-*.log、tsan-job-result-result.json 及 tsan-mutex-comparison/。
+
+额外执行 python3 scripts/verify.py output 退出 1，命中基线已有的 ManagedProcess::Finish 两处最后 stderr 诊断和独立
+ProcessSignalMain 一处 CLI 诊断；日志可能尚未初始化或已经 Shutdown。没有删除诊断或扩大豁免，CI lint 的这一失配仍见 work-items V01。
+远程 GitHub CI、完整 Docker 镜像运行、aarch64、GCC13 全依赖及真实第三方 Model/外部部署消费者不由本轮本机证据覆盖。
 
 ## 工具与环境
 
@@ -52,7 +97,13 @@ python3 -B scripts/verify.py quick --suite scripts --regex verify
 # 显式全范围检查及依赖门禁
 python3 -B scripts/verify.py output
 python3 -B scripts/verify.py format --all
-python3 -B scripts/verify.py tidy --all --mode debug
+# 外部消费者先通过正式 runner 生成真实数据库；不猜编译参数
+python3 -B test/FastAcoustic/system/run_external_acoustic_tests.py \
+  --global-root /path/to/Global/models/fastAfModel --json-include /path/to/json/include \
+  --build-dir build/debug --output /tmp/dcp-external-evidence --protocol-only
+python3 -B scripts/verify.py tidy --all --mode debug --compile-db /tmp/dcp-external-evidence
+# CI 仅分析已配置部分时必须显式报告未配置源码
+python3 -B scripts/verify.py tidy --configured --mode debug
 python3 -B scripts/ci/check-target-dependencies.py --build-dir build/debug
 python3 -B scripts/verify.py full
 git diff --check
@@ -77,6 +128,10 @@ Conan 输出保存在 `build/<mode>/conan-install.log`，`--verbose` 提供完�
 `format --all` 枚举 Git 跟踪及未被忽略的新手写 C++，排除生成 Proto、构建产物与依赖缓存。
 `tidy` 只接受真实编译数据库中的 `.cpp/.cc/.cxx`，头文件通过消费者检查；CMake、Proto 或编译选项变化后先构建。
 全选择中的源文件未配置时明确失败，应先配置对应目标或说明编译数据库的范围，不能跳过后宣称全量。
+--compile-db 可重复追加实际外部 runner 的数据库，按真实编译器分别执行；--configured 明确列出未配置源码，不等同 --all。
+完整测试在 CI 使用 scripts/ci/run-isolated-tests.py debug/release --suite all -- --parallel 2，保持原普通 UID、
+独立网络空间与临时根，移除绕过 DAC 的能力；前提缺失明确失败，不降级 root 或取消隔离。
+官方构建、测试、tidy、打包与外部 runner 在完整缓存使用期持共享租约；RESET/准备持缓存外排他锁，不能与读取者竞争移走目录。
 依赖门禁需要已编译的核心消费者和真实链接产物，单独补编不等于运行了对应测试。
 
 ## 按改动选择验证

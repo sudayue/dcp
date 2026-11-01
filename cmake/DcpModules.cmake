@@ -186,10 +186,12 @@ dcp_register_module(dcp_platform_job platform.job state
     SOURCES
         src/platform/job/JobExecutor.cpp
         src/platform/job/JobRegistry.cpp
+        src/platform/job/JobResult.cpp
         src/platform/job/JobService.cpp
     HEADERS
         src/platform/job/JobExecutor.h
         src/platform/job/JobRegistry.h
+        src/platform/job/JobResult.h
         src/platform/job/JobService.h
 )
 dcp_register_module(dcp_platform_job_values platform.job values

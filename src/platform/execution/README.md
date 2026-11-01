@@ -75,3 +75,8 @@ NodeExecutionService 维护绑定、一次 ClaimExecution、投递确认及 Retu
 公共与内部 RPC 使用同一接入版本，删除活动申请、查询和释放及其消息；旧进程在接入阶段拒绝。
 广告 max_running 保留容量描述。HTTP metrics 删除 active_executions 和 waiting_for_activity，
 投递快照继续提供领取、接收、确认和取消事实，不用其他计数替代实际活动数。
+
+完整广告快照由 PluginDirectory 缓存，共享在线实例 vector；Catalog 同次采样返回最早租约截止点。
+成功登记、移除、清扫及清空使缓存失效；心跳只延长原租约（显式测试时钟倒退也不缩短），
+不延长已发布快照的保守截止点。
+未到截止且采样时间未倒退时复用同一共享快照，截止时重新过滤，旧快照持有者继续安全读取。

@@ -88,12 +88,30 @@ def child_status(ctl, name):
     return next(item for item in current["watchdog"]["children"] if item["instance_name"] == name)
 
 
+def platform_budget(prefix):
+    """只读本轮实际持久化的 Platform 启动预算，不改写监督文件。"""
+    record = json.loads((prefix / "run/supervision.json").read_text())["children"]["platform"]
+    return {key: record[key] for key in ("starts", "budget_exhausted", "retry_at")}
+
+
+def restart_project(ctl):
+    """显式业务 restart 建立下一组维护场景起点；监督器 restart 不具此语义。"""
+    execute([ctl, "restart", "all"], timeout=150)
+    platform = child_status(ctl, "platform")
+    assert platform["phase"] == "ready", platform
+    assert platform["starts_in_window"] == 1, platform
+    assert platform["remaining_start_budget"] == 2 and not platform["budget_exhausted"], platform
+
+
 def check_model_result(base, payload=b'{"value":9}', result_field="echo"):
     code, headers, result = request(base + "/api/dcp/v4/plugins/model.propogation.1/calculate", payload)
     expected = ('{"' + result_field + '":').encode() + payload + b"}"
     assert code == 200 and result == expected, (code, result[:1000])
     assert headers["Content-Type"] == "application/json"
-    assert headers.get_all("Content-Length") == [str(len(result))], headers
+    lengths = headers.get_all("Content-Length", [])
+    transfers = headers.get_all("Transfer-Encoding", [])
+    assert (lengths == [str(len(result))] and not transfers) or (
+        not lengths and len(transfers) == 1 and transfers[0].strip().lower() == "chunked"), headers
     assert not any(name.lower().startswith("dcp-") for name in headers), headers
 
 
@@ -164,6 +182,7 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
         retained[path] = path.read_bytes()
     records = [json.loads(path.read_text()) for path in (prefix / "run").glob("*.pid")]
     assert len(records) >= 3 and all(process_alive(record) for record in records), records
+    budget_before_uninstall = platform_budget(prefix)
     print(execute(["dcpctl", "uninstall"], env=command_environment, cwd=working, timeout=180).strip())
     assert all(not process_alive(record) for record in records), records
     assert not command_link.exists() and not command_link.is_symlink()
@@ -190,7 +209,9 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
     execute(["bash", package / "install.sh", "--prefix", prefix.parent,
              "--command-dir", command_link.parent, "--service-manager", "manual"], timeout=180)
     assert not (prefix / "run/watchdog.pid").exists()
-    execute([command_link, "start"], timeout=150)
+    assert platform_budget(prefix) == budget_before_uninstall
+    # 复装保留原预算；下一组真实运行由操作者显式业务 restart 解除此前累计次数。
+    restart_project(command_link)
     assert command_link.is_symlink() and command_link.resolve() == prefix / "bin/dcpctl"
     runtime = json_command(command_link, "status", "all", "--format=json")["watchdog"]
     assert runtime["phase"] == "running", runtime
@@ -476,8 +497,22 @@ def run(args, temporary):
         assert config.read_bytes() == previous_config
         assert child_status(ctl, "platform")["phase"] == "ready"
         assert_same_field(check_acoustic_result(consumer, "http://127.0.0.1:8710", temporary, "recovered-acoustic"), default_result)
-        # 失败/恢复已消耗本代预算；仅显式 restart 重置，避免维护命令悄悄补充预算。
-        execute([ctl, "restart", "all"], timeout=150)
+        # 初次启动、失败候选和恢复原配置均记为真实启动，普通 stop/start 不能补充额度。
+        recovered = child_status(ctl, "platform")
+        assert recovered["starts_in_window"] == 3 and recovered["remaining_start_budget"] == 0, recovered
+        execute([ctl, "stop", "all"], timeout=150)
+        refused = subprocess.run([str(ctl), "start", "all"], capture_output=True, text=True, timeout=150)
+        assert refused.returncode != 0 and "三次启动上限" in refused.stderr, refused
+        exhausted = child_status(ctl, "platform")
+        assert exhausted["budget_exhausted"] and exhausted["remaining_start_budget"] == 0, exhausted
+        assert exhausted["pid"] is None, exhausted
+        retained_budget = platform_budget(prefix)
+        refused_again = subprocess.run([str(ctl), "start", "all"], capture_output=True, text=True, timeout=150)
+        assert refused_again.returncode != 0 and "启动额度已耗尽" in refused_again.stderr, refused_again
+        assert platform_budget(prefix) == retained_budget
+        # 失败/恢复已消耗本代预算；仅显式业务 restart 重置，并校验其只启动一次。
+        restart_project(ctl)
+        print("启动预算真实验收通过：角色失败及恢复均计费，重复 start 保持耗尽，业务 restart 重置为一次启动")
         # 在线配置通过原生 YAML 候选生成器，并在实际退出后切换启动代次。
         http, worker, model_port = ports(3)
         execute([ctl, "role", "set", "combined", "--rpc-endpoint", f"127.0.0.1:{worker}",
@@ -559,10 +594,12 @@ def run(args, temporary):
         acoustic_before = acoustic_config.read_bytes()
         model_before = model_config.read_bytes()
         imported_before = (prefix / "plugins/model/models/model_node/model_info.json").read_bytes()
-        # 用同一完整来源升级，不能补装显式卸载组件或重置实例启用选择。
+        # 用同一完整来源升级，不能补装显式卸载组件、重置启用选择或清除启动预算。
+        budget_before_upgrade = platform_budget(prefix)
         execute(["bash", package / "install.sh", "--prefix", prefix.parent], timeout=150)
         assert not (prefix / "run/watchdog.pid").exists()
-        execute([ctl, "start"], timeout=150)
+        assert platform_budget(prefix) == budget_before_upgrade
+        restart_project(ctl)
         assert command_link.is_symlink() and command_link.resolve() == ctl
         assert config.read_bytes() == config_before and config.with_suffix(".yaml.new").exists()
         assert acoustic_config.read_bytes() == acoustic_before and model_config.read_bytes() == model_before
@@ -585,7 +622,7 @@ def run(args, temporary):
         assert int(described_model["endpoint"].rsplit(":", 1)[1]) == assigned_port
         check_model_result(base)
         previous_instance = child_status(ctl, "model_node")["description"]["instance_id"]
-        execute([ctl, "restart", "all"], timeout=150)
+        restart_project(ctl)
         assert child_status(ctl, "model_node")["description"]["instance_id"] != previous_instance
         check_model_result(base, large_payload)
         assert hash_file(installed_algorithm) == algorithm_digest

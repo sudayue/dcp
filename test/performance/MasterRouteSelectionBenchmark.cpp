@@ -30,8 +30,8 @@ using Clock = std::chrono::steady_clock;
 int main(int argc, char** argv)
 {
     if (argc != 4 && argc != 5) {
-        std::cerr << "用法: dcp_master_route_index_benchmark <总 Worker 数> <目标候选数> <选择次数> "
-                     "[reserve|admission|list]\n";
+        std::cerr << "用法: dcp_platform_node_route_index_benchmark <总 Worker 数> <目标候选数> <选择次数> "
+                     "[reserve|admission|list|freeze|freeze_uncached]\n";
         return 2;
     }
 
@@ -40,15 +40,23 @@ int main(int argc, char** argv)
         const std::size_t routeCandidates = dcp::test::ParsePositiveSize(argv[2], "目标候选数");
         const std::size_t iterations = dcp::test::ParsePositiveSize(argv[3], "选择次数");
         const std::string operation = argc == 5 ? argv[4] : "reserve";
-        if (operation != "reserve" && operation != "admission" && operation != "list") {
+        if (operation != "reserve" && operation != "admission" && operation != "list" && operation != "freeze" &&
+            operation != "freeze_uncached") {
             throw std::invalid_argument("性能操作非法");
         }
         if (routeCandidates > totalWorkers) {
             throw std::invalid_argument("目标候选数不能超过总 Worker 数");
         }
 
+        if (iterations > static_cast<std::size_t>(dcp::NodeServiceTimePoint::duration::max().count())) {
+            throw std::invalid_argument("选择次数超出显式采样时钟的范围");
+        }
         spdlog::set_level(spdlog::level::off);
+        auto sampledNow = dcp::NodeServiceTimePoint{};
         dcp::NodeServiceOptions serviceOptions;
+        if (operation == "freeze" || operation == "freeze_uncached") {
+            serviceOptions.clockNow = [&] { return sampledNow; };
+        }
         serviceOptions.heartbeatTimeout = std::chrono::milliseconds::max();
         dcp::NodeService service(serviceOptions);
         for (std::size_t workerNumber = 0; workerNumber < totalWorkers; ++workerNumber) {
@@ -79,6 +87,10 @@ int main(int argc, char** argv)
         latencies.reserve(iterations);
         std::size_t checksum = 0;
         for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
+            if (operation == "freeze_uncached") {
+                // 倒退采样触发正式缓存的保守重算；无限租约保持同一在线目录，不把目录更新计入耗时。
+                sampledNow -= dcp::NodeServiceTimePoint::duration{1};
+            }
             const auto startedAt = Clock::now();
             if (operation == "reserve") {
                 auto selected = service.ReserveNode(selection, 1);
@@ -93,6 +105,12 @@ int main(int argc, char** argv)
                     throw std::runtime_error("性能基准合同准入失败");
                 }
                 checksum += static_cast<std::size_t>(contract->outputEncoding);
+            } else if (operation == "freeze" || operation == "freeze_uncached") {
+                const auto frozen = service.FreezeReleases();
+                if (!frozen->contains(selection.release.pluginId)) {
+                    throw std::runtime_error("性能基准未冻结目标发布");
+                }
+                checksum += frozen->size();
             } else {
                 bool found = false;
                 const auto publications = service.ListPluginPublications();

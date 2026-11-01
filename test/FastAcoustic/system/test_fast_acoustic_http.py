@@ -243,7 +243,10 @@ def run(args):
             code, headers, result = request(base, CALCULATE_PATH, body)
             assert code == 200, (code, result)
             assert headers["Content-Type"] == "application/octet-stream"
-            assert headers.get_all("Content-Length") == [str(len(result))], headers
+            lengths = headers.get_all("Content-Length", [])
+            transfers = headers.get_all("Transfer-Encoding", [])
+            assert (lengths == [str(len(result))] and not transfers) or (
+                not lengths and len(transfers) == 1 and transfers[0].strip().lower() == "chunked"), headers
             assert not any(name.lower().startswith("dcp-") for name in headers), headers
             decode_field(result)
             return headers, result

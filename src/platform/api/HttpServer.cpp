@@ -9,23 +9,29 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <brpc/callback.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
+#include <brpc/details/controller_private_accessor.h>
+#include <brpc/progressive_attachment.h>
 #include <brpc/progressive_reader.h>
 #include <brpc/server.h>
+#include <brpc/socket.h>
 #include <bthread/bthread.h>
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 #include <butil/strings/string_util.h>
 #include <nlohmann/json.hpp>
+#include <sys/socket.h>
 
 #include "HttpError.h"
 #include "HttpRoute.h"
@@ -74,7 +80,9 @@ void WriteResponse(brpc::Controller& controller, GatewayHttpResponse response)
     for (const auto& [name, value] : response.headers) {
         header.SetHeader(name, value);
     }
-    controller.response_attachment().append(response.body);
+    if (const auto* body = std::get_if<std::string>(&response.body)) {
+        controller.response_attachment().append(*body);
+    }
 }
 
 void Reject(brpc::Controller& controller, int status, const std::string& message)
@@ -410,58 +418,414 @@ struct HttpServer::Impl
         std::shared_ptr<Ingress> m_ingress;
     };
 
-    /** @brief 正文先于入口许可析构；IOBuf 最后引用退出后才归还资源。 */
+    // 每个响应只有两个可复用块；块的最后 IOBuf 引用决定归还，不能按 Write 返回值复用。
+    static constexpr std::size_t kSendBlockBytes = 1024 * 1024;
+    static constexpr std::size_t kSendWorkers = 4;
+    struct SendBlock
+    {
+        std::vector<char> bytes;
+        std::size_t size = 0;
+        std::uint64_t generation = 0;
+        bool held = false;
+    };
+    /** @brief 不拥有 PA；原正文、文件和许可晚于全部块引用释放，避免拥有环。 */
     struct ResponseBody
     {
         std::shared_ptr<Admission> admission;
-        std::unique_ptr<payload::Payload> payload;
+        JobResult result;
+        std::array<SendBlock, 2> blocks;
     };
-
-    static void RejectResult(
-        brpc::Controller& controller, const GatewayHttpResponse& response, const std::string& message
+    struct SendState
+    {
+        std::shared_ptr<ResponseBody> body;
+        butil::intrusive_ptr<brpc::ProgressiveAttachment> attachment;
+        brpc::SocketUniquePtr socket;
+        butil::IOBuf pending;
+        std::size_t offset = 0;
+        Clock::time_point retryAt{};
+        Clock::time_point lastProgress = Clock::now();
+        std::uint64_t progressRevision = 0;
+        std::optional<std::uint64_t> failedCoolingRevision;
+        bool activated = false;
+        bool queued = false;
+        bool working = false;
+        bool stopped = false;
+        bool producerFinished = false;
+        bool abortIssued = false;
+        bool finished = false;
+    };
+    struct SendQueue
+    {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::vector<std::shared_ptr<SendState>> active;
+        std::deque<std::shared_ptr<SendState>> ready;
+        std::size_t bufferedBytes = 0;
+        bool stopping = false;
+    };
+    static bool HasFreeBlock(const ResponseBody& body)
+    {
+        return std::ranges::any_of(body.blocks, [](const auto& block) { return !block.held; });
+    }
+    // 以下调度元数据只在队列锁下读取；IO、Spill、Write、连接失败和 PA 析构一律在锁外。
+    static bool CoolingDue(const SendState& state, Clock::time_point now)
+    {
+        return state.body->result.body.IsMemory() && state.offset < state.body->result.ByteSize() &&
+               now - state.lastProgress >= std::chrono::milliseconds(100) &&
+               state.failedCoolingRevision != state.progressRevision;
+    }
+    static void QueueLocked(SendQueue& queue, const std::shared_ptr<SendState>& state)
+    {
+        if (state->activated && !state->finished && !state->queued && !state->working) {
+            queue.ready.push_back(state);
+            state->queued = true;
+            queue.changed.notify_one();
+        }
+    }
+    static void AbortSocket(const SendState& state)
+    {
+        if (state.socket) {
+            state.socket->SetFailed(ECANCELED, "HTTP 结果发送未完成");
+            // SetFailed 不关闭仍被引用的 fd，也不保证 KeepWrite 丢弃已接纳缓冲。
+            // 独立 Socket 引用防止 fd 回收复用；shutdown 唤醒原连接的真实发送尾部。
+            const auto descriptor = state.socket->fd();
+            if (descriptor >= 0) {
+                ::shutdown(descriptor, SHUT_RDWR);
+            }
+        }
+    }
+    static void FinishSend(
+        const std::shared_ptr<SendQueue>& queue, const std::shared_ptr<SendState>& state, bool failed
     )
     {
-        if (response.invocation) {
-            ERRLOG(
-                "HTTP 结果交付失败：job_id=%s request_id=%s 原因=%s", response.invocation->jobId.c_str(),
-                response.invocation->requestId.c_str(), message.c_str()
-            );
-        } else {
-            ERRLOG("HTTP 结果交付失败：%s", message.c_str());
+        bool abort = false;
+        {
+            std::lock_guard<std::mutex> lock(queue->mutex);
+            // 生产结束只表示不再读取正文；准确连接与结果资源仍登记到所有块的真实尾部。
+            state->producerFinished = true;
+            if (failed && !state->abortIssued) {
+                state->abortIssued = true;
+                abort = true;
+            }
         }
-        WriteResponse(controller, MakeHttpErrorResponse(500, HttpErrorCode::kInternal, "HTTP 结果交付失败"));
+        if (abort) {
+            AbortSocket(*state);
+        }
+        state->pending.clear();
+        state->attachment.reset();
+        std::shared_ptr<ResponseBody> retired;
+        {
+            std::lock_guard<std::mutex> lock(queue->mutex);
+            state->working = false;
+            const bool drained =
+                std::ranges::none_of(state->body->blocks, [](const auto& block) { return block.held; });
+            if (drained) {
+                state->finished = true;
+                std::erase(queue->active, state);
+                retired = std::move(state->body);
+            }
+            queue->changed.notify_all();
+        }
+        // 冷租约的销毁可能删除文件，不在队列锁内释放结果。
     }
-
-    void WriteBody(
+    static void ReturnBlock(
+        const std::shared_ptr<SendQueue>& queue, const std::shared_ptr<ResponseBody>& body,
+        const std::weak_ptr<SendState>& weakState, std::size_t index, std::uint64_t generation
+    )
+    {
+        std::lock_guard<std::mutex> lock(queue->mutex);
+        auto& block = body->blocks[index];
+        if (!block.held || block.generation != generation) {
+            return;
+        }
+        queue->bufferedBytes -= block.size;
+        block.held = false;
+        if (auto state = weakState.lock(); state && !state->finished) {
+            ++state->progressRevision;
+            state->lastProgress = Clock::now();
+        }
+        // 删除器不分配队列节点；worker 被唤醒后自行扫描可运行状态。
+        queue->changed.notify_all();
+    }
+    static void PumpSend(const std::shared_ptr<SendQueue>& queue, const std::shared_ptr<SendState>& state)
+    {
+        bool stopped;
+        bool cool;
+        std::uint64_t revision;
+        {
+            std::lock_guard<std::mutex> lock(queue->mutex);
+            stopped = state->stopped || queue->stopping;
+            cool = CoolingDue(*state, Clock::now());
+            revision = state->progressRevision;
+        }
+        if (stopped || state->producerFinished) {
+            FinishSend(queue, state, stopped);
+            return;
+        }
+        if (cool) {
+            // IOBuffer 只借独立发送块，worker 独占源 Payload，此时可以安全转换驻留。
+            const auto failure = state->body->result.Cool();
+            std::lock_guard<std::mutex> lock(queue->mutex);
+            if (failure) {
+                state->failedCoolingRevision = revision;
+            }
+            state->working = false;
+            QueueLocked(*queue, state);
+            return;
+        }
+        if (state->offset == state->body->result.ByteSize() && state->pending.empty()) {
+            FinishSend(queue, state, false);
+            return;
+        }
+        if (state->pending.empty()) {
+            std::size_t index = 0;
+            std::size_t length;
+            std::uint64_t generation;
+            {
+                std::lock_guard<std::mutex> lock(queue->mutex);
+                while (index < state->body->blocks.size() && state->body->blocks[index].held) {
+                    ++index;
+                }
+                if (index == state->body->blocks.size()) {
+                    state->working = false;
+                    queue->changed.notify_all();
+                    return;
+                }
+                auto& block = state->body->blocks[index];
+                length = std::min(block.bytes.size(), state->body->result.ByteSize() - state->offset);
+                block.size = length;
+                block.held = true;
+                generation = ++block.generation;
+                queue->bufferedBytes += length;
+            }
+            auto body = state->body;
+            std::size_t read = 0;
+            std::string error;
+            if (!body->result.body.Read(state->offset, body->blocks[index].bytes.data(), length, read, error) ||
+                read != length) {
+                ReturnBlock(queue, body, state, index, generation);
+                ERRLOG("HTTP 结果读取失败：%s", error.c_str());
+                FinishSend(queue, state, true);
+                return;
+            }
+            butil::IOBuf block;
+            const std::weak_ptr<SendState> weakState = state;
+            const std::weak_ptr<SendQueue> weakQueue = queue;
+            if (block.append_user_data(
+                    body->blocks[index].bytes.data(), length,
+                    [weakQueue, body, weakState, index, generation](void*) {
+                        if (auto queue = weakQueue.lock()) {
+                            ReturnBlock(queue, body, weakState, index, generation);
+                        }
+                    }
+                ) != 0) {
+                ReturnBlock(queue, body, state, index, generation);
+                FinishSend(queue, state, true);
+                return;
+            }
+            state->pending = std::move(block);
+        }
+        const auto length = state->pending.size();
+        const auto written = state->attachment->Write(state->pending);
+        const auto writeError = errno;
+        if (written != 0 && writeError != brpc::EOVERCROWDED) {
+            FinishSend(queue, state, true);
+            return;
+        }
+        if (written == 0) {
+            state->offset += length;
+            // 析构可能同步执行删除器，不能持队列锁。
+            state->pending.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(queue->mutex);
+            state->working = false;
+            state->retryAt = written == 0 ? Clock::time_point{} : Clock::now() + std::chrono::milliseconds(10);
+            if (written == 0 && (state->offset == state->body->result.ByteSize() || HasFreeBlock(*state->body))) {
+                QueueLocked(*queue, state);
+            }
+            queue->changed.notify_all();
+        }
+    }
+    static void SendWorker(const std::shared_ptr<SendQueue>& queue)
+    {
+        for (;;) {
+            std::shared_ptr<SendState> state;
+            {
+                std::unique_lock<std::mutex> lock(queue->mutex);
+                for (;;) {
+                    const auto now = Clock::now();
+                    for (const auto& candidate : queue->active) {
+                        if (!candidate->activated || candidate->working || candidate->queued || candidate->finished) {
+                            continue;
+                        }
+                        if (candidate->producerFinished) {
+                            const bool drained = std::ranges::none_of(candidate->body->blocks, [](const auto& block) {
+                                return block.held;
+                            });
+                            if (drained || ((queue->stopping || candidate->stopped) && !candidate->abortIssued)) {
+                                QueueLocked(*queue, candidate);
+                            }
+                            continue;
+                        }
+                        if (queue->stopping || candidate->stopped ||
+                            (!candidate->pending.empty() && now >= candidate->retryAt) || CoolingDue(*candidate, now) ||
+                            (candidate->pending.empty() && (candidate->offset == candidate->body->result.ByteSize() ||
+                                                            HasFreeBlock(*candidate->body)))) {
+                            QueueLocked(*queue, candidate);
+                        }
+                    }
+                    if (!queue->ready.empty()) {
+                        state = std::move(queue->ready.front());
+                        queue->ready.pop_front();
+                        state->queued = false;
+                        if (state->finished) {
+                            state.reset();
+                            continue;
+                        }
+                        state->working = true;
+                        break;
+                    }
+                    if (queue->stopping && queue->active.empty()) {
+                        return;
+                    }
+                    queue->changed.wait_for(lock, std::chrono::milliseconds(10));
+                }
+            }
+            try {
+                PumpSend(queue, state);
+            } catch (const std::exception& error) {
+                ERRLOG("HTTP 结果发送异常：%s", error.what());
+                FinishSend(queue, state, true);
+            } catch (...) {
+                ERRLOG("HTTP 结果发送发生未知异常");
+                FinishSend(queue, state, true);
+            }
+        }
+    }
+    bool StartSenders()
+    {
+        sendQueue->stopping = false;
+        try {
+            for (auto& worker : sendWorkers) {
+                worker = std::thread([queue = sendQueue] { SendWorker(queue); });
+            }
+        } catch (...) {
+            StopSenders();
+            JoinSenders();
+            return false;
+        }
+        return true;
+    }
+    void StopSenders()
+    {
+        std::vector<std::shared_ptr<SendState>> active;
+        {
+            std::lock_guard<std::mutex> lock(sendQueue->mutex);
+            sendQueue->stopping = true;
+            active = sendQueue->active;
+            for (const auto& state : active) {
+                state->stopped = true;
+            }
+            sendQueue->changed.notify_all();
+        }
+        for (const auto& state : active) {
+            AbortSocket(*state);
+        }
+    }
+    void JoinSenders()
+    {
+        for (auto& worker : sendWorkers) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+    }
+    static void ActivateSend(const std::shared_ptr<SendQueue>& queue, const std::shared_ptr<SendState>& state) noexcept
+    {
+        try {
+            std::lock_guard<std::mutex> lock(queue->mutex);
+            // 队列分配成功后才发布可调度状态；失败时仍只有本线程拥有完成权。
+            queue->ready.push_back(state);
+            state->activated = true;
+            state->queued = true;
+            queue->changed.notify_one();
+        } catch (...) {
+            FinishSend(queue, state, true);
+        }
+    }
+    std::shared_ptr<SendState> WriteBody(
         brpc::Controller& controller, GatewayHttpResponse response, std::shared_ptr<Admission> admission,
         const std::shared_ptr<ReceiveState>& receive
     )
     {
-        if (!response.result) {
-            response.result = std::make_unique<payload::Payload>(std::move(response.body));
-            response.body.clear();
-        }
-        if (!response.result->IsMemory()) {
-            RejectResult(controller, response, "HTTP 结果未按合同移交完整内存正文");
-            return;
-        }
         auto body = std::make_shared<ResponseBody>();
         body->admission = std::move(admission);
-        body->payload = std::move(response.result);
-        const auto& bytes = body->payload->MemoryBytes();
+        if (auto* ordinary = std::get_if<std::string>(&response.body)) {
+            body->result = JobResult(payload::Payload(std::move(*ordinary)));
+            const auto& bytes = body->result.body.MemoryBytes();
+            if (!bytes.empty() && controller.response_attachment().append_user_data(
+                                      const_cast<char*>(bytes.data()), bytes.size(), [body](void*) {}
+                                  ) != 0) {
+                throw std::runtime_error("HTTP 普通正文缓冲交付失败");
+            }
+            response.body = std::string{};
+            WriteResponse(controller, std::move(response));
+            return {};
+        }
+        body->result = std::get<JobResult>(std::move(response.body));
         if (receive->StopRequested()) {
             controller.CloseConnection("HTTP 完整结果交付前已断连或正在停止");
-            return;
+            return {};
         }
-        // 普通 HTTP 响应由 brpc 生成 Content-Length；不组合 chunked 与 Content-Length，也不增加业务头。
-        // IOBuf 只借用原正文，不修改字节；删除器保留同一正文和许可到 socket 写入队列真正释放。
-        if (!bytes.empty() && controller.response_attachment().append_user_data(
-                                  const_cast<char*>(bytes.data()), bytes.size(), [body](void*) mutable { body.reset(); }
-                              ) != 0) {
-            RejectResult(controller, response, "HTTP 完整结果缓冲交付失败");
-            return;
+        for (auto& block : body->blocks) {
+            block.bytes.resize(std::min(kSendBlockBytes, body->result.ByteSize()));
         }
-        WriteResponse(controller, std::move(response));
+        auto state = std::make_shared<SendState>();
+        state->body = std::move(body);
+        // 仅在此协议边界提取准确连接引用，随后不保留 Controller 或按 endpoint 重新查找。
+        auto* socket = brpc::ControllerPrivateAccessor(&controller).get_sending_socket();
+        if (socket == nullptr) {
+            throw std::runtime_error("HTTP 结果发送缺少准确连接");
+        }
+        socket->ReAddress(&state->socket);
+        state->attachment = controller.CreateProgressiveAttachment(brpc::FORCE_STOP);
+        if (!state->attachment) {
+            throw std::runtime_error("HTTP 渐进结果发送建立失败");
+        }
+        state->attachment->NotifyOnStopped(brpc::NewCallback<std::weak_ptr<SendQueue>, std::weak_ptr<SendState>>(
+            [](std::weak_ptr<SendQueue> weakQueue, std::weak_ptr<SendState> weakState) {
+                if (auto queue = weakQueue.lock()) {
+                    std::lock_guard<std::mutex> lock(queue->mutex);
+                    if (auto sending = weakState.lock(); sending && !sending->finished && !sending->producerFinished) {
+                        sending->stopped = true;
+                        queue->changed.notify_all();
+                    }
+                }
+            },
+            sendQueue, state
+        ));
+        bool rejected;
+        {
+            std::lock_guard<std::mutex> lock(sendQueue->mutex);
+            rejected = state->stopped || sendQueue->stopping;
+            if (!rejected) {
+                sendQueue->active.push_back(state);
+            }
+        }
+        if (rejected) {
+            // 与 worker 退出共用登记锁，禁止 Stop 后再发布无人处理的发送状态。
+            controller.CloseConnection("HTTP 结果发送登记前已断连或停止");
+            return {};
+        }
+        response.body = std::string{};
+        try {
+            WriteResponse(controller, std::move(response));
+        } catch (...) {
+            FinishSend(sendQueue, state, true);
+            throw;
+        }
+        return state;
     }
 
     Impl(HttpServerOptions optionsValue, Handler handlerValue)
@@ -629,7 +993,19 @@ struct HttpServer::Impl
                 controller->CloseConnection("HTTP 同步调用已断连或正在停止");
                 return;
             }
-            WriteBody(*controller, std::move(response), admission, receive);
+            auto sending = WriteBody(*controller, std::move(response), admission, receive);
+            if (sending) {
+                // done 可销毁 Controller；此后所有路径只使用发送状态与独立连接引用。
+                auto* completed = completion.release();
+                try {
+                    completed->Run();
+                } catch (...) {
+                    FinishSend(sendQueue, sending, true);
+                    return;
+                }
+                ActivateSend(sendQueue, sending);
+                return;
+            }
         } catch (const std::exception& error) {
             ERRLOG("HTTP 业务处理抛出异常：%s", error.what());
             Reject(*controller, 500, "HTTP 业务处理异常");
@@ -639,6 +1015,8 @@ struct HttpServer::Impl
         }
     }
 
+    std::shared_ptr<SendQueue> sendQueue = std::make_shared<SendQueue>();
+    std::array<std::thread, kSendWorkers> sendWorkers;
     HttpServerOptions options;
     Handler handler;
     std::shared_ptr<Ingress> ingress;
@@ -680,7 +1058,12 @@ bool HttpServer::Start(int port)
     options.idle_timeout_sec = static_cast<int>(m_impl->options.idleTimeout.count() / 1000);
     // 渐进入口关闭原生限流；头阶段由 DCP 按业务组取得许可。
     const auto endpoint = m_impl->options.listenAddress + ":" + std::to_string(port);
+    if (!m_impl->StartSenders()) {
+        return false;
+    }
     if (m_impl->server.Start(endpoint.c_str(), &options) != 0) {
+        m_impl->StopSenders();
+        m_impl->JoinSenders();
         return false;
     }
     m_impl->started = true;
@@ -718,6 +1101,7 @@ void HttpServer::Stop()
     for (const auto& receiver : receivers) {
         receiver->Stop();
     }
+    m_impl->StopSenders();
     if (m_impl->started) {
         m_impl->server.Stop(0);
     }
@@ -729,6 +1113,7 @@ void HttpServer::Join()
     if (m_impl->started) {
         m_impl->server.Join();
     }
+    m_impl->JoinSenders();
     {
         std::unique_lock<std::mutex> ingressLock(m_impl->ingress->mutex);
         m_impl->ingress->drained.wait(ingressLock, [this] {
@@ -737,5 +1122,10 @@ void HttpServer::Join()
                    std::all_of(ingress.counts.begin(), ingress.counts.end(), [](auto count) { return count == 0; });
         });
     }
+}
+HttpSendSnapshot HttpServer::SendSnapshot() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->sendQueue->mutex);
+    return {m_impl->sendQueue->bufferedBytes, m_impl->sendQueue->active.size()};
 }
 }  // namespace dcp

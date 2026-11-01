@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import importlib.util
 import io
 import gzip
@@ -85,6 +86,15 @@ class BuildDeliveryTest(unittest.TestCase):
                     self.assertNotIn("pip3 install", content)
                     self.assertNotIn("--break-system-packages", content)
 
+    def test_docker_context_keeps_the_lease_helper_without_offline_assets(self):
+        patterns = (ROOT / ".dockerignore").read_text().splitlines()
+        self.assertNotIn(".offline-env/", patterns)
+        self.assertIn(".offline-env/*", patterns)
+        self.assertIn("!.offline-env/cache-lease.sh", patterns)
+        self.assertTrue((ROOT / ".offline-env/cache-lease.sh").is_file())
+        build = (ROOT / "scripts/build.sh").read_text()
+        self.assertIn('source "${OFFLINE_ENV_DIR}/cache-lease.sh"', build)
+
     def test_docker_build_entrypoint_selects_new_base_for_each_native_architecture(self):
         for relative in ("docker/scripts/build.sh", "docker/Dockerfile.platform", "docker/Dockerfile.build-base",
                          "conanfile.py", "config/platform/example.platform.yaml"):
@@ -121,6 +131,44 @@ class BuildDeliveryTest(unittest.TestCase):
                 self.assertEqual(build[build.index("--build-arg") + 1], "BUILD_BASE=dcp-build-base:24.04-" + architecture)
                 self.assertIn("--no-cache", build)
                 self.assertEqual(build[build.index("-t") + 1], "test-platform")
+
+    def test_base_image_refuses_missing_and_corrupt_cache_sidecars_before_build(self):
+        for name in ("docker/scripts/build_base_image.sh", "scripts/build/dependencies.py",
+                     "scripts/build/cache_lease.py", "VERSION", "conan/CONAN_VERSION"):
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+        for name in ("docker/Dockerfile.build-base", "conanfile.py", "conan/profiles/amd64",
+                     "conan/profiles/aarch64", "conan/recipes/brpc/all/conanfile.py"):
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch()
+        tools = self.root / "tools"
+        tools.mkdir()
+        record = self.root / "docker-calls.jsonl"
+        docker = tools / "docker"
+        docker.write_text('#!/usr/bin/env python3\nimport json,os,sys\n'
+                          'with open(os.environ["DOCKER_CALLS"],"a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\n')
+        docker.chmod(0o755)
+        uname = tools / "uname"
+        uname.write_text('#!/bin/sh\nprintf "x86_64\\n"\n')
+        uname.chmod(0o755)
+        version = (ROOT / "VERSION").read_text().strip()
+        cache = self.root / f".cache/source/dcp_source_cache_v{version}_amd64_release.tgz"
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(b"cache-content")
+        environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
+                           DOCKER_CALLS=str(record))
+        for sidecar in (None, "0" * 64 + "  " + cache.relative_to(self.root).as_posix() + "\n"):
+            with self.subTest(sidecar=sidecar):
+                if sidecar:
+                    cache.with_suffix(".tgz.sha256").write_text(sidecar)
+                record.unlink(missing_ok=True)
+                result = subprocess.run(["bash", str(self.root / "docker/scripts/build_base_image.sh")],
+                                        cwd=self.root, env=environment, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                calls = [json.loads(line) for line in record.read_text().splitlines()]
+                self.assertFalse(any(command[:1] == ["build"] for command in calls))
 
     def test_docker_archive_publishes_only_complete_output_and_never_overwrites(self):
         tools = self.root / "tools"
@@ -258,7 +306,7 @@ class BuildDeliveryTest(unittest.TestCase):
             checker.verify_consumer(consumer)
 
     def prepare_bootstrap(self):
-        for name in ["scripts/build/dependencies.py", "conan/CONAN_VERSION"]:
+        for name in ["scripts/build/dependencies.py", "scripts/build/cache_lease.py", "conan/CONAN_VERSION"]:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
@@ -276,12 +324,13 @@ class BuildDeliveryTest(unittest.TestCase):
                           ' with open(os.environ["RECORD"], "a") as f: f.write(json.dumps(sys.argv[1:]) + "\\n")\n'
                           ' if os.environ.get("FAIL_RECIPE") and sys.argv[2].endswith(os.environ["FAIL_RECIPE"]): sys.exit(7)\n')
         binary.chmod(0o755)
-        self.env = dict(os.environ, PATH=str(binary.parent) + os.pathsep + os.environ["PATH"],
+        (self.root / "conan-home").mkdir()
+        self.env = dict(os.environ, CONAN_HOME=str(self.root / "conan-home"), PATH=str(binary.parent) + os.pathsep + os.environ["PATH"],
                         DCP_USE_OFFLINE_ENV="0", RECORD=str(self.root / "calls.jsonl"))
 
     def bootstrap(self):
         return subprocess.run([sys.executable, str(self.root / "scripts/build/dependencies.py"), "prepare"],
-                              env=self.env, capture_output=True, text=True)
+                              env=self.env, capture_output=True, text=True, cwd=self.root)
 
     def calls(self):
         path = self.root / "calls.jsonl"
@@ -406,7 +455,8 @@ class BuildDeliveryTest(unittest.TestCase):
         with mock.patch.object(dependencies, "ROOT", self.root), \
              mock.patch.object(dependencies, "prepare_dependencies") as prepare, \
              mock.patch.object(dependencies, "prepare_source_cache") as source, \
-             mock.patch.object(dependencies, "prepare_bundle") as bundle:
+             mock.patch.object(dependencies, "prepare_bundle") as bundle, \
+             mock.patch.dict(os.environ, CONAN_HOME=str(self.root)):
             self.assertEqual(dependencies.main(["prepare", "--conan", "/selected/conan"]), 0)
             prepare.assert_called_once_with(self.root, "/selected/conan")
             source.assert_not_called()
@@ -527,12 +577,174 @@ class BuildDeliveryTest(unittest.TestCase):
             self.assertIn(message, result.stdout + result.stderr)
 
 
+class CiIsolationTest(unittest.TestCase):
+    def setUp(self):
+        self.runner = load_module("dcp_ci_isolation", ROOT / "scripts/ci/run-isolated-tests.py")
+
+    def options(self, phase="launch"):
+        return self.runner.argparse.Namespace(phase=phase, uid=1000, parent_network="net:parent",
+            probe=False, mode="debug", test_arguments=["--", "--parallel", "2"])
+
+    def test_workflow_uses_existing_isolated_entrypoint_without_removed_root_wrapper(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertNotIn("run_cgroup_tests.py", workflow)
+        self.assertNotIn("sudo python3", workflow)
+        commands = re.findall(r"run: python3 (scripts/ci/run-isolated-tests.py) (.+)", workflow)
+        self.assertEqual(len(commands), 2)
+        for path, _ in commands:
+            self.assertTrue((ROOT / path).is_file())
+        self.assertIn("iproute2 util-linux", workflow)
+
+    def test_launch_rejects_root_before_starting_a_process(self):
+        with mock.patch.object(self.runner.os, "getuid", return_value=0), \
+             mock.patch.object(self.runner.subprocess, "run") as process:
+            with self.assertRaisesRegex(ValueError, "普通UID"):
+                self.runner.execute(self.options())
+            process.assert_not_called()
+
+    def test_launch_preserves_uid_and_requires_network_namespace_and_temporary_root(self):
+        with mock.patch.object(self.runner.os, "getuid", return_value=1000), \
+             mock.patch.object(self.runner.os, "readlink", return_value="net:parent"), \
+             mock.patch.object(self.runner.shutil, "which", return_value="/usr/bin/tool"), \
+             mock.patch.object(self.runner.subprocess, "run") as process:
+            self.assertEqual(self.runner.execute(self.options()), 0)
+            command = process.call_args.args[0]
+            self.assertEqual(command[:4], ["unshare", "--map-current-user", "--net", "--keep-caps"])
+            self.assertNotIn("--map-root-user", command)
+            self.assertIn("1000", command)
+            self.assertIn("TMPDIR", process.call_args.kwargs["env"])
+            self.assertFalse(Path(process.call_args.kwargs["env"]["TMPDIR"]).exists())
+
+    def test_network_phase_sets_loopback_then_removes_dac_capabilities(self):
+        with mock.patch.object(self.runner, "verify_identity"), \
+             mock.patch.object(self.runner.subprocess, "run") as process:
+            self.runner.execute(self.options("network"))
+            self.assertEqual(process.call_args_list[0].args[0], ["ip", "link", "set", "lo", "up"])
+            command = process.call_args_list[1].args[0]
+            self.assertEqual(command[:4], ["setpriv", "--ambient-caps=-all", "--inh-caps=-all",
+                                         "--bounding-set=-dac_override,-dac_read_search"])
+
+    def test_capabilities_and_identity_fail_closed(self):
+        valid = "CapEff: 0\nCapBnd: 0\nCapInh: 0\nCapAmb: 0\n"
+        self.runner.verify_capabilities(valid)
+        for field in ("CapEff", "CapBnd", "CapInh", "CapAmb"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.runner.verify_capabilities(valid.replace(field + ": 0", field + ": 2"))
+        with self.assertRaises(ValueError):
+            self.runner.verify_capabilities("")
+        with mock.patch.object(self.runner.os, "getuid", return_value=1000), \
+             mock.patch.object(self.runner.os, "readlink", return_value="net:parent"):
+            with self.assertRaisesRegex(ValueError, "独立网络"):
+                self.runner.verify_identity(self.options("execute"))
+
+
+class CacheUseLeaseTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="dcp-cache-lease-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.home = self.root / "conan-home"
+        (self.home / "p").mkdir(parents=True)
+        (self.home / "p/cache.sqlite3").touch()
+        self.lease = load_module("cache_use_lease", ROOT / "scripts/build/cache_lease.py")
+
+    def writer(self):
+        return subprocess.run([sys.executable, "-c", """
+import fcntl, sys
+with open(sys.argv[1], "a+b") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit(17)
+""", str(self.home) + ".dcp-lease"], check=False).returncode
+
+    def test_shared_use_allows_readers_and_excludes_restore_until_return(self):
+        with self.lease.conan_cache_lease(self.home):
+            with self.lease.conan_cache_lease(self.home):
+                self.assertEqual(self.writer(), 17)
+        self.assertEqual(self.writer(), 0)
+
+    def test_existing_build_uses_actual_toolchain_home_and_persisted_metadata(self):
+        build = self.root / "build"
+        build.mkdir()
+        (build / "conan_toolchain.cmake").write_text(
+            f'list(PREPEND CMAKE_PREFIX_PATH "{self.home}/p/b/alpha/p/lib")')
+        self.assertEqual(self.lease.cache_home(build), self.home)
+        with mock.patch.dict(os.environ, CONAN_HOME=str(self.home)):
+            self.lease.record(build)
+        (build / "conan_toolchain.cmake").unlink()
+        with self.lease.build_cache_lease(build):
+            self.assertEqual(self.writer(), 17)
+        self.assertEqual(self.writer(), 0)
+
+    def test_existing_toolchain_still_requires_the_same_lease_while_home_is_absent(self):
+        build = self.root / "build"
+        build.mkdir()
+        (build / "conan_toolchain.cmake").write_text(
+            f'list(PREPEND CMAKE_PREFIX_PATH "{self.home}/p/b/alpha/p/lib")')
+        self.home.rename(self.root / "previous-home")
+        self.assertEqual(self.lease.cache_home(build), self.home)
+        with self.assertRaisesRegex(ValueError, "已不存在"):
+            with self.lease.build_cache_lease(build):
+                self.fail("缺失home不能无租约进入消费者")
+        (build / "dcp-cache-home.json").write_text('{"conan_home": ""}')
+        with self.assertRaisesRegex(ValueError, "缺少有效"):
+            self.lease.cache_home(build)
+
+    def test_official_entrypoint_does_not_import_an_installed_same_name_build_package(self):
+        foreign = self.root / "foreign/build"
+        foreign.mkdir(parents=True)
+        (foreign / "__init__.py").write_text('raise RuntimeError("不应选择第三方同名包")')
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/run_tests.py"), "--help"],
+                                env=dict(os.environ, PYTHONPATH=str(foreign.parent)),
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("scripts/run_tests.py", result.stdout)
+
+    def test_inherited_lease_preserves_consumer_io_errors_and_the_parent_lease(self):
+        with Path(str(self.home) + ".dcp-lease").open("a+b") as parent:
+            fcntl.flock(parent, fcntl.LOCK_SH)
+            with mock.patch.dict(os.environ, DCP_CONAN_LEASE_FD=str(parent.fileno()),
+                                 DCP_CONAN_LEASE_HOME=str(self.home)):
+                with self.assertRaisesRegex(OSError, "模拟消费失败"):
+                    with self.lease.conan_cache_lease(self.home):
+                        raise OSError("模拟消费失败")
+            self.assertEqual(self.writer(), 17)
+        self.assertEqual(self.writer(), 0)
+
+    def test_invalid_lease_cli_fails_without_running_a_consumer(self):
+        for arguments in ([], ["--run"], ["--run", str(self.root)], ["--run", str(self.root), "--"]):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run([sys.executable, str(ROOT / "scripts/build/cache_lease.py"), *arguments],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("缓存使用租约失败", result.stderr)
+
+    def test_cli_keeps_use_lease_through_entire_consumer(self):
+        build = self.root / "build"
+        build.mkdir()
+        (build / "dcp-cache-home.json").write_text(json.dumps({"conan_home": str(self.home)}))
+        process = subprocess.Popen([sys.executable, str(ROOT / "scripts/build/cache_lease.py"),
+            "--run", str(build), "--", sys.executable, "-u", "-c",
+            'print("ready", flush=True); input()'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(process.stdout.readline().strip(), "ready")
+            self.assertEqual(self.writer(), 17)
+            process.communicate("\n", timeout=5)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(self.writer(), 0)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+
+
 class BuildOutputTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="dcp-build-output-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        for name in ("scripts/build.sh", "scripts/build/dependencies.py", "conan/CONAN_VERSION"):
+        for name in ("scripts/build.sh", "scripts/build/dependencies.py", "scripts/build/cache_lease.py", ".offline-env/cache-lease.sh", "conan/CONAN_VERSION"):
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
@@ -544,7 +756,8 @@ class BuildOutputTest(unittest.TestCase):
         binary_dir.mkdir()
         self.record = self.root / "calls.jsonl"
         version = (ROOT / "conan/CONAN_VERSION").read_text().strip()
-        self.env = dict(os.environ, PATH=str(binary_dir) + os.pathsep + os.environ["PATH"],
+        (self.root / "conan-home").mkdir()
+        self.env = dict(os.environ, CONAN_HOME=str(self.root / "conan-home"), PATH=str(binary_dir) + os.pathsep + os.environ["PATH"],
                         DCP_USE_OFFLINE_ENV="0", BUILD_OUTPUT_CALLS=str(self.record),
                         BUILD_OUTPUT_CONAN_VERSION=version, CONAN_LOG_LEVEL="trace")
         fake = '''#!/usr/bin/env python3
@@ -561,6 +774,16 @@ with open(os.environ["BUILD_OUTPUT_CALLS"], "a") as output:
     output.write(json.dumps({"tool": tool, "arguments": arguments, "conan_level": level}) + "\\n")
 if tool == "conan":
     action = arguments[0]
+    if arguments == ["config", "home"]:
+        if os.environ.get("BUILD_OUTPUT_FAIL_CONAN") == "config":
+            raise SystemExit(7)
+        if os.environ.get("BUILD_OUTPUT_EMPTY_HOME"):
+            print("")
+            raise SystemExit(0)
+        home = Path(os.environ["BUILD_OUTPUT_CALLS"]).parent / "conan-home"
+        home.mkdir(exist_ok=True)
+        print(home)
+        sys.exit(0)
     if level in ("trace", "debug", "verbose", "status", "notice"):
         print("CONAN_INFO_" + action, file=sys.stderr)
     print("CONAN_WARNING_" + action, file=sys.stderr)
@@ -586,10 +809,23 @@ else:
 
     def run_build(self, *arguments):
         return subprocess.run(["bash", str(self.root / "scripts/build.sh"), "debug", *arguments],
-                              env=self.env, capture_output=True, text=True)
+                              env=self.env, capture_output=True, text=True, cwd=self.root)
 
     def calls(self):
         return [json.loads(line) for line in self.record.read_text().splitlines()] if self.record.exists() else []
+
+    def test_failed_or_empty_conan_home_does_not_lease_the_working_directory(self):
+        self.env.pop("CONAN_HOME", None)
+        for failure in ("BUILD_OUTPUT_FAIL_CONAN", "BUILD_OUTPUT_EMPTY_HOME"):
+            with self.subTest(failure=failure):
+                self.env.pop("BUILD_OUTPUT_FAIL_CONAN", None)
+                self.env.pop("BUILD_OUTPUT_EMPTY_HOME", None)
+                self.env[failure] = "config" if failure == "BUILD_OUTPUT_FAIL_CONAN" else "1"
+                result = self.run_build()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("缓存目录", result.stderr)
+                self.assertFalse(Path(str(self.root) + ".dcp-lease").exists())
+                self.assertFalse((self.root / "build").exists())
 
     def test_default_output_suppresses_information_and_keeps_warnings(self):
         result = self.run_build()
@@ -675,8 +911,9 @@ else:
     def test_fresh_build_bootstraps_and_consumes_offline_home_profiles(self):
         """新目录没有缓存时，构建入口先调用自举并消费其导出的完整环境。"""
         bootstrap = self.root / ".offline-env/bootstrap.sh"
-        bootstrap.parent.mkdir()
+        bootstrap.parent.mkdir(exist_ok=True)
         bootstrap.write_text('export CONAN_HOME="${ROOT_DIR}/.offline-env/conan-home-v2"\n'
+                             'mkdir -p "${CONAN_HOME}"\n'
                              'export DCP_OFFLINE=1\n'
                              'export DCP_CONAN_HOST_PROFILE="${CONAN_HOME}/profiles/dcp-offline"\n'
                              'export DCP_CONAN_BUILD_PROFILE="${CONAN_HOME}/profiles/dcp-offline"\n'

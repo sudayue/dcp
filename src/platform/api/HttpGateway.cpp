@@ -242,7 +242,18 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"available", m_queries.projectionAvailable && m_queries.projectionAvailable()},
         {"converged", m_queries.projectionConverged && m_queries.projectionConverged()}
     };
-    Json resultDeliveryMetrics{{"buffered_size", results.size}, {"entries", results.entries}};
+    const auto sending = m_queries.sending ? m_queries.sending() : HttpSendSnapshot{};
+    Json resultDeliveryMetrics{
+        {"buffered_size", results.size},
+        {"entries", results.entries},
+        {"hot_size", results.resources.hotBytes},
+        {"hot_entries", results.resources.hotEntries},
+        {"cold_size", results.resources.cold.usedSize},
+        {"cold_reserved_size", results.resources.cold.reservedSize},
+        {"waiting_for_storage", results.resources.waitingForStorage},
+        {"sending_window_size", sending.bufferedBytes},
+        {"active_senders", sending.activeSenders}
+    };
     const Json message{
         {"tasks", std::move(taskMetrics)},
         {"delivery", std::move(deliveryMetrics)},
@@ -284,7 +295,7 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
     // 成功结果已由 JobRegistry 核对冻结输出编码，HTTP 直接投影同一合同。
     response.contentType = ContentType(success.job.expectedOutputEncoding);
     response.invocation = HttpInvocationContext{success.job.jobId, success.job.requestId};
-    response.result = std::make_unique<payload::Payload>(std::move(success.result));
+    response.body = std::move(success.result);
     return response;
 }
 GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
@@ -350,7 +361,7 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
             response = Reply(200, {{"plugins", std::move(rows)}});
         }
     }
-    if (response.body.size() > kMaxBodyBytes) {
+    if (std::get<std::string>(response.body).size() > kMaxBodyBytes) {
         return Error(503, HttpErrorCode::kUnavailable, "插件目录超过单次响应字节额度");
     }
     return response;

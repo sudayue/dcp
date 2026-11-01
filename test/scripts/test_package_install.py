@@ -678,6 +678,50 @@ class ModelImportContractTest(unittest.TestCase):
     def configuration(self, name):
         return json.loads((self.prefix / "plugins/model/conf" / (name + ".yaml")).read_text())
 
+    def test_import_crash_recovers_both_publications_without_auto_enabling(self):
+        from maintenance import FileJournal, recover_files
+        from deployment_state import load_state
+        for point in ('model', 'config', 'committed'):
+            with self.subTest(point=point):
+                name = 'crash_' + point
+                model = self.prefix / 'plugins/model/models' / name
+                config = self.prefix / 'plugins/model/conf' / (name + '.yaml')
+                with self.inspect():
+                    process = os.fork()
+                    if process == 0:
+                        replace, commit = Path.replace, FileJournal.commit
+                        def publish(path, target):
+                            result = replace(path, target)
+                            if (point == 'model' and target == model) or (point == 'config' and target == config):
+                                os._exit(81)
+                            return result
+                        def complete(journal):
+                            commit(journal)
+                            if point == 'committed':
+                                os._exit(81)
+                        try:
+                            with mock.patch.object(Path, 'replace', publish), \
+                                 mock.patch.object(FileJournal, 'commit', complete):
+                                manager.import_model(self.prefix, self.source, name)
+                        finally:
+                            os._exit(82)
+                    _, status = os.waitpid(process, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), 81)
+                self.assertEqual(recover_files(self.prefix), 'committed' if point == 'committed' else 'rolled_back')
+                self.assertEqual(model.exists(), point == 'committed')
+                self.assertEqual(config.exists(), point == 'committed')
+                self.assertNotIn(name, load_state(self.prefix)['enabled_instances'])
+                self.assertEqual(list(model.parent.glob('.import-*')), [])
+                self.assertEqual((self.source / 'lib/model.so').read_bytes(), '外部动态库'.encode())
+                with self.inspect():
+                    result = manager.discover_models(self.prefix, lambda: False)
+                self.assertEqual(result['instances'], [])
+                if point != 'committed':
+                    with self.inspect():
+                        manager.import_model(self.prefix, self.source, name)
+                    self.assertTrue(config.exists())
+                    self.assertNotIn(name, load_state(self.prefix)['enabled_instances'])
+
     def test_import_preserves_internal_library_links_and_executable_permissions(self):
         library = self.source / "lib/model.so"
         library.rename(self.source / "lib/model.so.1")

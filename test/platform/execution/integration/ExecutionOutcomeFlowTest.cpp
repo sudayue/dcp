@@ -119,6 +119,7 @@ protected:
         master.projection.dbPath = m_directory / "runtime.db";
         master.invocationTimeout = 2s;
         master.payloadDirectory = m_directory / "master-payload";
+        master.resultCacheDirectory = m_directory / "master-results";
         m_master = std::make_unique<PlatformApp>(master);
         ASSERT_TRUE(m_master->Start());
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kMaster) << "故意中断夹具装配";
@@ -130,6 +131,7 @@ protected:
             scenario.combined ? master.rpcEndpoint : "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         worker.registration.heartbeatInterval = 50ms;
         worker.payloadDirectory = m_directory / "worker-payload";
+        worker.projection.dbPath = m_directory / "worker-runtime.db";
         m_workerEndpoint = worker.rpcEndpoint;
         if (!scenario.combined) {
             m_worker = std::make_unique<PlatformApp>(worker);

@@ -14,11 +14,14 @@ FROM build_tools AS dependencies
 RUN conan profile detect --force
 WORKDIR /workspace/dcp
 ARG CACHE_FILE
-COPY ${CACHE_FILE} /tmp/dcp_cache.tgz
-RUN conan cache restore /tmp/dcp_cache.tgz && rm /tmp/dcp_cache.tgz
+COPY ${CACHE_FILE} /tmp/dcp-cache/source.tgz
+COPY ${CACHE_FILE}.sha256 /tmp/dcp-cache/source.sha256
+RUN expected=$(cut -d " " -f1 /tmp/dcp-cache/source.sha256) \
+    && printf "%s  %s\n" "$expected" /tmp/dcp-cache/source.tgz | sha256sum -c - \
+    && conan cache restore /tmp/dcp-cache/source.tgz && rm -r /tmp/dcp-cache
 COPY VERSION conanfile.py ./
 COPY conan/ conan/
-COPY scripts/build/dependencies.py scripts/build/dependencies.py
+COPY scripts/build/dependencies.py scripts/build/cache_lease.py scripts/build/
 RUN python3 scripts/build/dependencies.py prepare \
     && case "$(uname -m)" in x86_64) profile=amd64 ;; aarch64) profile=aarch64 ;; *) exit 1 ;; esac \
     && conan install . -of=build/release -s build_type=Release -pr=default \

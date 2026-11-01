@@ -181,7 +181,10 @@ def run(options):
             def check_result(status, response_headers, body):
                 assert status == 200, (status, body)
                 assert response_headers["Content-Type"] == "application/json"
-                assert int(response_headers["Content-Length"]) == len(body)
+                lengths = response_headers.get_all("Content-Length", [])
+                transfers = response_headers.get_all("Transfer-Encoding", [])
+                assert (lengths == [str(len(body))] and not transfers) or (
+                    not lengths and len(transfers) == 1 and transfers[0].strip().lower() == "chunked"), response_headers
                 assert not any(name.lower().startswith("dcp-") for name in response_headers)
 
             def actual_instance(trace):

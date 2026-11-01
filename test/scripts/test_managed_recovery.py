@@ -494,6 +494,31 @@ class ManagedRecoveryTest(unittest.TestCase):
         self.assertTrue(status['children'][0]['budget_exhausted'])
         self.assertIsNone(status['children'][0]['pid'])
 
+    def test_normal_supervisor_stop_keeps_exhaustion_and_explicit_restart_recovers(self):
+        first, _ = self.start()
+        request(self.prefix, 'stop', kind='all')
+        saved_path = self.prefix / 'run/supervision.json'
+        saved = json.loads(saved_path.read_text())
+        saved['children']['platform']['budget_exhausted'] = True
+        atomic_record(saved_path, saved)
+        # 先接管持久额度，再走正常 shutdown；不以测试内存对象替代监督恢复。
+        first.kill()
+        first.wait()
+        second, _ = self.start(phase='stopped')
+        request(self.prefix, 'shutdown')
+        second.wait(timeout=10)
+        self.assertTrue(json.loads(saved_path.read_text())['daemon_stopped'])
+        third, status = self.start(phase='degraded')
+        platform = next(child for child in status['children'] if child['kind'] == 'platform')
+        self.assertTrue(platform['budget_exhausted'])
+        self.assertIsNone(platform['pid'])
+        with self.assertRaises(ValueError):
+            request(self.prefix, 'start', kind='all')
+        restarted = request(self.prefix, 'restart', kind='all')
+        self.assertEqual(restarted['phase'], 'running')
+        self.assertFalse(restarted['children'][0]['budget_exhausted'])
+        self.assertIsNone(third.poll())
+
     def test_durable_files_restore_before_commit_and_keep_committed_files(self):
         path = self.prefix / 'conf/operator.yaml'
         path.write_text('旧配置')

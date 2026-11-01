@@ -79,8 +79,6 @@ CallSummary PluginCaller::Call(
                                      options.failurePolicy != CallFailurePolicy::kStopPending)) {
         throw std::invalid_argument("Call 集合窗口或失败策略非法");
     }
-    CallSummary summary;
-    summary.assign(count, CallNotDispatched{});
     const auto prepare = [&](std::size_t index) -> CallResult<WorkflowCall> {
         auto parameters = prepareInput(index);
         if (auto* failure = std::get_if<CallFailure>(&parameters)) {
@@ -90,18 +88,19 @@ CallSummary PluginCaller::Call(
     };
     const auto consume = [&](std::size_t index, execution_contract::ExecutionOutcome& outcome) {
         const bool childMayContinue = outcome.ExecutionMayContinue();
+        CallItemSummary summary;
         if (outcome.IsSucceeded()) {
-            summary[index] = std::get<execution_contract::ExecutionSuccess>(outcome.value).receipt;
+            summary = std::get<execution_contract::ExecutionSuccess>(outcome.value).receipt;
         } else {
-            summary[index] = PluginExecutionContext::SummarizeFailure(outcome);
+            summary = PluginExecutionContext::SummarizeFailure(outcome);
         }
         try {
             if (auto failure = consumeResult(index, std::move(outcome))) {
                 failure->executionMayContinue = failure->executionMayContinue || childMayContinue;
-                summary[index] = std::move(*failure);
+                summary = std::move(*failure);
             }
         } catch (const std::exception& error) {
-            summary[index] = CallFailure{
+            summary = CallFailure{
                 .code = execution_contract::ExecutionCode::kExecutionFailed,
                 .message = "结果消费异常：" + std::string(error.what()),
                 .diagnostics = {},
@@ -109,18 +108,13 @@ CallSummary PluginCaller::Call(
                 .executionMayContinue = childMayContinue
             };
         }
-        return std::holds_alternative<execution_contract::ExecutionReceipt>(summary[index]);
+        return summary;
     };
     auto outcomes = m_context.m_lazyCall(count, prepare, options, consume);
-    if (outcomes.size() != summary.size()) {
+    if (outcomes.size() != count) {
         throw std::logic_error("惰性 Call 返回数量与工作项不一致");
     }
-    for (std::size_t index = 0; index < outcomes.size(); ++index) {
-        if (std::holds_alternative<CallNotDispatched>(summary[index])) {
-            summary[index] = std::move(outcomes[index]);
-        }
-    }
-    return summary;
+    return outcomes;
 }
 
 CallFailure PluginExecutionContext::SummarizeFailure(const execution_contract::ExecutionOutcome& outcome)
@@ -130,7 +124,7 @@ CallFailure PluginExecutionContext::SummarizeFailure(const execution_contract::E
 }
 
 std::vector<execution_contract::ExecutionOutcome> PluginExecutionContext::CallImpl(
-    std::vector<WorkflowCall> invocations, CallOptions options, CallObserver observer
+    std::vector<WorkflowCall> invocations, CallOptions options, CallConsumer consume
 ) const
 {
     if (options.maxInFlight == 0 || (options.failurePolicy != CallFailurePolicy::kCollectAll &&
@@ -140,7 +134,7 @@ std::vector<execution_contract::ExecutionOutcome> PluginExecutionContext::CallIm
     const auto count = invocations.size();
     std::vector<execution_contract::ExecutionOutcome> results;
     if (m_call) {
-        results = m_call(std::move(invocations), options, std::move(observer));
+        results = m_call(std::move(invocations), options, std::move(consume));
     }
     if (results.size() != count) {
         results.clear();

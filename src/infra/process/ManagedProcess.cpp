@@ -301,12 +301,12 @@ ManagedProcess::ManagedProcess(const std::filesystem::path& configPath)
 
 ManagedProcess::~ManagedProcess() = default;
 
-void ManagedProcess::Describe(nlohmann::json description)
+void ManagedProcess::Describe(nlohmann::json description, std::optional<std::string_view> declaredName)
 {
     if (m_impl) {
         std::lock_guard<std::mutex> guard(m_impl->mutex);
-        if (m_impl->launch.at("kind") == "plugin" && description.at("instance_name") != m_impl->launch.at("name")) {
-            throw std::invalid_argument("插件实例名必须与源 YAML 文件名一致");
+        if (declaredName && *declaredName != m_impl->launch.at("name").get_ref<const std::string&>()) {
+            throw std::invalid_argument("受管进程声明名称与启动记录不一致");
         }
         m_impl->state["description"] = std::move(description);
         m_impl->state["phase"] = "initializing";

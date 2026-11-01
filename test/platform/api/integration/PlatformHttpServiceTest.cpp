@@ -419,8 +419,8 @@ protected:
     void ExpectStandardResultHeaders(const test::HttpResponse& response, const std::string& contentType)
     {
         EXPECT_EQ(response.HeaderValue("Content-Type"), contentType);
-        EXPECT_EQ(response.HeaderValue("Content-Length"), std::to_string(response.body.size()));
-        EXPECT_TRUE(response.HeaderValue("Transfer-Encoding").empty());
+        EXPECT_TRUE(response.HeaderValue("Content-Length").empty());
+        EXPECT_EQ(response.HeaderValue("Transfer-Encoding"), "chunked");
         for (const auto& [name, value] : response.headers) {
             auto normalized = name;
             std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char byte) {

@@ -112,7 +112,11 @@ private:
     std::unique_ptr<OwnerLock> m_ownerLock;
     RuntimeDbOptions m_options;
     mutable bthread::Mutex m_mutex;
-    sqlite3* m_db = nullptr;
+    struct ConnectionCloser
+    {
+        void operator()(sqlite3* connection) const noexcept;
+    };
+    std::unique_ptr<sqlite3, ConnectionCloser> m_db;
     std::atomic<bool> m_available{false};
     int m_ownerPid = 0;
     RuntimeDbIdentity m_identity;

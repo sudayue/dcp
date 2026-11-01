@@ -128,6 +128,11 @@ PluginExecutionContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID�
 期限结束可以完成失败通知，真实子调用和通信捕获仍按既有排空合同释放。
 上下文提供 Runtime 赋予的 taskId/rootTaskId，只用于业务溯源；算法输入不包含任务授权身份。
 惰性消费返回 CallSummary（vector<CallItemSummary> 的语义别名），按原索引保存回执、失败或未派发状态。
+API 在调用消费者前保存本项原回执与执行继续事实，再返回最终摘要；Runtime 在数量校验后建立唯一完整摘要集合，
+不在作者接口重复创建 count 维结果向量。窗口内准备、通信、消费及结果额度仍由 CallBatch 维护。
+原生 describe_config 保留 enabled_operations 名单，effective_operations 逐项输出实际输入/结果上限；
+旧 limits 与 max_result_size 汇总所有启用操作的最大值，不以首操作代表完整实例。
+受管进程通用层只比较显式 declaredName 与启动记录名称；插件宿主在发布原生描述时提供本代实例名称。
 消费者可以只读或移动结果；每项消费返回后，运行时先销毁剩余正文，再归还该项窗口结果额度，
 不要求等待整窗返回。消费者移走的正文由其自行管理。普通集合仍保留完整结果并累计计算总额度。
 CallBatch 维护提交/完成、结果槽位与真实字节预算；异步回复只持有独立回复状态。

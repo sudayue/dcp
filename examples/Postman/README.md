@@ -11,7 +11,7 @@ Windows 的 Postman 可连接 WSL 内的服务；若 `127.0.0.1` 无法访问，
 ## 1. 编译
 
 完整流程需要 Python 3.10+，并包含 tarfile 安全解包补丁（3.10 系列至少 3.10.12）。
-构建工具还需要 CMake 3.16+、Ninja、GCC/G++ 9+、GNU make、Perl 5.10+ 和完整 C/C++ 开发工具链。
+构建工具还需要 CMake 3.16+、Ninja、GCC/G++ 13+、GNU make、Perl 5.10+ 和完整 C/C++ 开发工具链。
 Conan 固定为 2.29.1，默认由仓库受控源码包离线恢复依赖；Linux x86_64 缺少匹配 Conan 时的 wheels 回退需要 `python3 -m pip`。
 详见 [离线构建环境](../../.offline-env/README.md)。运行安装包不需要 Conan 或 CMake。
 
@@ -28,19 +28,16 @@ DCP_BUILD_JOBS=4 bash scripts/build.sh release
 
 **在人工安装和启动服务之前执行**。安装端到端测试会在临时目录安装正式发布包、启动看门狗和实际程序，随后发起 HTTP 声学请求。
 测试要求本机默认端口 **8710 / 8720 / 8730** 空闲；已有服务占用时可在独立网络命名空间中运行，保持现有服务运行。
-正式进程测试还需要独占的 cgroup v2 委派根；下面复用仓库入口创建临时测试子树，退出时仅回收该子树。
 临时安装不会代替后面的人工安装。
 
 ```bash
 cd "$DCP_REPO"
 
 # 推荐：当前 Release 构建目录的全部 CTest
-sudo python3 test/scripts/run_cgroup_tests.py --user "$(id -un)" -- \
-  python3 scripts/run_tests.py release -- --parallel 1
+python3 scripts/run_tests.py release -- --parallel 1
 
 # 如只需聚焦“打包 → 临时安装 → HTTP 请求 → 结果校验”，单独运行：
-sudo python3 test/scripts/run_cgroup_tests.py --user "$(id -un)" -- \
-  python3 scripts/run_tests.py release --suite scripts \
+python3 scripts/run_tests.py release --suite scripts \
   --regex '^dcp_scripts_component_packages_test$' -- --parallel 1
 ```
 
@@ -74,15 +71,12 @@ SHA-256 命令必须在归档所在目录执行，校验成功应显示 `OK`。
 ### 推荐：普通用户测试安装
 
 在刚才解包的目录执行，`--prefix` 指定安装父目录，实际安装根为其下的 `dcp/`。
-先由管理员准备独占、可写且提供 memory controller 的 cgroup v2 委派目录，并将其绝对路径设置为
-`DCP_CGROUP_ROOT`；具体前置条件见[部署说明](../../scripts/deploy/README.md#停止期限和退出政策)。
 安装器会立即启动看门狗、Platform 和默认声学实例，不需要再手动启动程序。
 
 ```bash
 DCP_INSTALL_PARENT="$HOME/dcp-test"
 DCP_INSTALL_ROOT="$DCP_INSTALL_PARENT/dcp"
-bash install.sh --prefix "$DCP_INSTALL_PARENT" --service-manager manual \
-  --cgroup-root "${DCP_CGROUP_ROOT:?请先指定本次安装独占的 cgroup v2 委派根}"
+bash install.sh --prefix "$DCP_INSTALL_PARENT" --service-manager manual
 
 "$DCP_INSTALL_ROOT/bin/dcpctl" status all --format=json
 "$DCP_INSTALL_ROOT/bin/dcpctl" role show
@@ -132,7 +126,7 @@ Content-Type: application/json
 任务根据物理参数自动拆分工作块，由 max_running 决定的共享池执行；旧 NumThreads 兼容忽略，工作并行度只在服务端日志中记录。
 
 **一次 POST 同步返回完整结果**，成功应为 HTTP `200`、`Content-Type: application/octet-stream`，
-并包含精确的 `Content-Length`；正文是 BTL1 二进制场，默认样例为 **132 字节**（12 字节头 + 15 个双精度数）。
+使用精确的 `Content-Length` 或标准 `Transfer-Encoding: chunked` 分帧；正文是 BTL1 二进制场，默认样例为 **132 字节**（12 字节头 + 15 个双精度数）。
 头部仅包含 BTL1 标识及两个小端 uint32 网格数量，后续为深度主序 binary64 TL（dB）。
 集合校验响应长度、BTL1 标识、请求网格和有限数值。Raw 中的二进制显示为乱码属正常现象；发送后点击响应区 **Visualize**，查看深度（m）×距离（m）的 TL（dB）数值表及可复制 JSON。
 默认 3×5 网格完整显示；大网格仅预览前 40 行×前 40 列，并明确标注截取范围。完整原始响应可保存为 `Result.btl`。

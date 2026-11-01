@@ -24,6 +24,9 @@ struct JobExecutorOptions
 /** @brief 注入时钟须为线程安全的只读函数，其捕获资源持续到 Registry 销毁。 */
 struct JobRegistryOptions : JobTableOptions
 {
+    std::shared_ptr<storage::FileStore> resultFiles;
+    std::size_t maxHotResults = 4;
+    std::size_t maxHotResultBytes = 1024ULL * 1024 * 1024;
     std::function<JobTimePoint()> clockNow = [] { return JobTimePoint::clock::now(); };
 };
 struct JobServiceOptions

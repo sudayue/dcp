@@ -128,6 +128,7 @@ private:
     const PlatformOptions& m_options;  ///< 借用 App 配置，不拥有其存储。
     const std::string m_instanceId;    ///< 同代所有能力共用的身份，不使用 endpoint 代替实例身份。
     std::shared_ptr<storage::FileStore> m_files;  ///< 载荷缓存及 HTTP 统计端口共享，晚于角色能力析构。
+    std::shared_ptr<storage::FileStore> m_resultFiles;  ///< 最终结果冷缓存独立拥有目录与配额。
     // monostate 仅表示尚未构造完整角色；其余分支始终持有非空 unique_ptr，运行中不切换角色。
     // unique_ptr 保持角色地址稳定，RPC 和本地端口可持续借用；combined 内部按共享 RPC → 控制 → 执行析构。
     std::variant<

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""用原物理 JSON 请求完整 Bellhop 结果，严格解码后保存 BAC1。"""
+"""使用共享 HTTP 期限/容量和原子保存，请求完整 BAC1 结果。"""
 import argparse
 import json
 from pathlib import Path
 import sys
-import urllib.request
+import time
+from urllib.parse import urlsplit
+
 from AcousticResult import decode_result, summarize
+from HttpClientMain import CALCULATE_PATH, HttpSession, read_input, remaining_seconds, save_result
 
 
 def main():
@@ -16,20 +19,23 @@ def main():
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--max-bytes", type=int, default=256 * 1024 * 1024)
     args = parser.parse_args()
-    physical = json.loads(args.input.read_text(encoding="utf-8"))
+    endpoint = urlsplit(args.endpoint)
+    if (endpoint.scheme != "http" or not endpoint.hostname or endpoint.username is not None or
+            endpoint.password is not None or endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment or
+            not 0 < args.timeout < float("inf") or args.max_bytes < 8):
+        raise ValueError("HTTP 地址、期限或结果上限无效")
+    endpoint.port  # 在发送前校验端口。
+    deadline = time.monotonic() + args.timeout
+    raw, _ = read_input(args.input)
+    physical = json.loads(raw)
     physical["ResultFormat"] = "full"
-    request = urllib.request.Request(args.endpoint.rstrip("/") + "/api/dcp/v4/plugins/dcp.acoustic/calculate",
-        data=json.dumps(physical).encode("utf-8"), headers={"Content-Type": "application/json"})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(request, timeout=args.timeout) as response:
-        length = int(response.headers["Content-Length"])
-        if length < 8 or length > args.max_bytes:
-            raise ValueError("完整结果长度超过消费额度")
-        data = response.read(length + 1)
-        if len(data) != length:
-            raise ValueError("完整结果长度不一致")
-    result = decode_result(data)
-    args.output.write_bytes(data)
+    status, headers, data = HttpSession(endpoint, deadline).call(
+        "POST", CALCULATE_PATH, json.dumps(physical, allow_nan=False).encode(), args.max_bytes)
+    if status != 200 or headers.get_all("Content-Type", []) != ["application/octet-stream"]:
+        raise ValueError("完整结果 HTTP 状态或媒体类型无效")
+    result = decode_result(data, deadline)
+    remaining_seconds(deadline)
+    save_result(args.output, data, deadline)
     print(json.dumps(summarize(result), ensure_ascii=False))
 
 

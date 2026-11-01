@@ -106,6 +106,9 @@ private:
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;
     PluginCatalog m_catalog;
+    mutable std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> m_advertisements;
+    mutable node_execution::TimePoint m_advertisementSampledAt;
+    mutable node_execution::TimePoint m_advertisementValidUntil;
 };
 }  // namespace dcp
 

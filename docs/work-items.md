@@ -1,7 +1,19 @@
 # DCP 当前待办与候选
 
-整理日期：2026-10-31。本文是当前未闭环事项的唯一入口；现行设计见 [architecture.md](architecture.md)，
-实际验证及其边界见 [verification.md](verification.md)。本轮只整理文档，没有实施下述代码整改。
+整理日期：2026-11-01。本文是当前未闭环事项的唯一入口；现行设计见 [architecture.md](architecture.md)，
+实际验证及其边界见 [verification.md](verification.md)。本轮自有代码整改的实现及功能验收已记录，检测与环境缺口保持明确。
+
+## 本轮整改：实现与验收边界
+
+- 目标：修正报告所有权、文件计费、惰性调用摘要、结果冷热交付及部署持久化缺口；不新增 brpc 补丁。
+- 范围：自有生产代码、部署/离线/Docker、构建验证与客户端。外部原核只检查接入边界，保留现有声学改动。
+- 顺序：验证入口与文件计费 → 有限热结果/独立冷缓存及 HTTP 有限窗口 → 目录/插件数据流 → 部署/工具闭环。
+- 兼容：RPC、Model ABI 和业务正文保持；HTTP/1.1 计算成功使用 chunked，消费者同时支持长度与分块响应。
+- 验收标准：完整行为、失败收敛、资源真实退出及相关消费者；结果进入 verification。
+- 实现：P0–P8 已落地，W01–W04 已按当前源码及消费者验证关闭；SQLite 独占连接候选 C01 已落实。
+- 验收结果：Debug/Release 的 129 项选择均已执行，首轮失败及后续受影响项定向复验闭环；具体命令、退出码、静态覆盖与负载数字见 verification。
+- 保留：TSan 当前未插桩 bthread 同步不可见，实跑报告不能记无竞态；V01 裸输出基线门禁仍失败。
+  真实外部部署消费者、aarch64、最低工具链及完整 Docker 构建等证据边界仍按下文维护。
 
 ## 使用与维护
 
@@ -17,63 +29,19 @@
 
 ## 已确认问题
 
-### W01 / P2：手动启动可能绕过已耗尽的启动预算
+### V01 / P3：裸输出门禁与现有退出诊断边界不一致
 
-- 所属：`scripts/deploy/process_control.py::watchdog_command`、`watchdog.py` 的监督恢复。
-- 证据：start 在没有存活业务记录时把 supervision.json 的 daemon_stopped 设为 true；
-  恢复仅在该字段为 false 时读取旧 starts、budget_exhausted 和 retry_at。
-- 影响：异常退出后所有业务进程已结束时，手动 watchdog start 可能重置耗尽预算，
-  不满足只有显式 restart 才解除耗尽的约定。自动异常接管的预算回归不能覆盖这个入口。
-- 边界：区分正常 stop 后再 start、异常退出后继续 start、显式 restart；不恢复已退出任务，
-  不降低 PID/tick/boot/代次核验，也不通过重启未知存活进程规避恢复问题。
-- 验收：manual/systemd 下无存活进程、额度耗尽、保留剩余次数、正常停止后启动及显式 restart，
-  同时核对监督文件和真实进程；复用 managed_recovery、watchdog、deployment_control 消费者。
-
-### W02 / P2：CI 调用已经删除的测试启动器
-
-- 所属：`.github/workflows/ci.yml` 的构建矩阵与内存检查任务。
-- 证据：两处仍调用 `test/scripts/run_cgroup_tests.py`，当前仓库不存在该文件。
-- 影响：自动测试在进入正式 scripts/run_tests.py 前失败；本机通过不能证明远程 CI 入口可用。
-- 边界：按当前普通用户、网络及临时目录隔离合同更新入口，不恢复已退役的 cgroup 运行机制，
-  不以 root 跳过权限语义或把空测试选择记为成功。
-- 验收：工作流引用均存在；本地等价入口实际选择并运行测试，权限负例仍有效；远程结果单独记录。
-
-### W03 / P2：tidy --all 的源码选择与编译目标不一致
-
-- 所属：`scripts/verify.py::select_files/compilation_units`、外部协议消费者的显式编译入口。
-- 证据：全量选择枚举跟踪的手写源；以下三个源不在当前 Debug 编译数据库，导致分析前失败：
-  `examples/FastAcoustic/DcpFastAcoustic.cpp`、
-  `test/FastAcoustic/integration/DcpFastAcousticClientTest.cpp`、
-  `test/FastAcoustic/integration/DcpFastAcousticExternalTest.cpp`。
-- 影响：当前已配置单元的静态闭环不能记作 tidy --all 或 full 入口通过。
-- 边界：明确普通目标与显式外部消费者各自如何提供真实编译命令，不猜参数，不静默漏掉源文件，
-  不削弱 LLVM 18 规则或扩大豁免。201 处旧阻断诊断已经整改，不重复列为待办。
-- 验收：全量选择有可解释、可复现的覆盖集合；缺少应配置目标时仍明确失败；
-  各受支持消费者以真实编译命令执行现行 tidy，记录命中、退出码和未覆盖范围。
-
-### W04 / P3：正式组件测试共享默认运行投影路径
-
-- 所属：`test/platform/execution/integration/ExecutionOutcomeFlowTest.cpp`。
-- 证据：control 设置独占 projection.dbPath，execution 只设置 payloadDirectory；
-  PlatformGeneration::Start 对 execution 也初始化运行投影，因此仍使用默认路径。
-- 影响：并行 CTest 可能与其他组件争用投影 owner，串行复跑不能消除夹具间的路径冲突。
-- 边界：为该夹具各角色设置独占目录，沿用现有临时根和清理机制，不扩展为测试框架重构。
-- 验收：与相关 application/execution 测试并行运行，确认路径隔离、投影可用和失败后清理，
-  不以降低并行度或忽略投影错误替代修复。
+- 所属：scripts/verify.py::check_output_streams、infra/process 的退出诊断及独立信号 CLI。
+- 证据：本轮额外执行 verify.py output 退出 1，命中 ManagedProcess::Finish 的两处 stderr 和 ProcessSignalMain 的一处 stderr；三处均为基线已有内容。
+- 影响：CI lint 的生产输出检查仍失败，不能把本轮测试入口修复表述为整个远程 CI 已通过。
+- 边界：Finish 可能在日志初始化前或 Shutdown 后发布最后诊断；独立 dcp_process_signal 不初始化业务日志，部署脚本读取其 stderr。
+  本轮不修改这些输出，也不扩大门禁豁免。
+- 建议：后续按实际 CLI 和日志失效路径明确门禁范围及失败诊断合同，不能直接删除诊断或全文件放行。
 
 ## 待复核候选
 
 下列候选没有在本轮实施；是否采纳须回答当前问题、实际收益、额外状态/依赖及验证方式。
 源代码位置和旧报告可能继续变化，以当前函数和消费者为准，不按编号机械改造。
-
-### C01：SQLite 连接的独占所有权表达（原 F1）
-
-- 所属：`src/platform/projection/RuntimeDb.h/.cpp`；当前 m_db 仍为拥有型 sqlite3 裸指针，关闭已集中。
-- 目标：评估用独占 RAII 表达连接拥有关系；不是已证明的泄漏修复，不新增连接管理层。
-- 保留：失败时返回的非空句柄也被接管；Statement/事务回滚先结束，连接随后关闭，
-  owner 锁和身份最后按既有顺序释放；初始化失败的 owner 保留与重试语义不变。
-- 关闭失败处理另属业务政策。当前忽略 sqlite3_close 返回值不能被包装成“所有失败均物理关闭”。
-- 验收：runtime_db 的打开失败、锁后初始化失败、owner 排他、重复 Close、事务异常及下一快照恢复。
 
 ### C02：接收令牌是否确为独占拥有（原 F3）
 

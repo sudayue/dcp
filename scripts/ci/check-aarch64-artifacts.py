@@ -13,6 +13,8 @@ import sys
 TARGETS = ("bin/dcp_platform", "bin/dcp_plugin_acoustic", "bin/dcp_plugin_model",
            "test/plugins/model/libtest_algo.so")
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from build.cache_lease import build_cache_lease
 # ELF e_machine 字段偏移为 18；EM_AARCH64=183，前缀包含 ELF64 与小端编码。
 ELF_HEADER_PREFIX_BYTES = 20
 ELF_MACHINE_OFFSET = 18
@@ -84,4 +86,5 @@ if __name__ == "__main__":
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--consumer", type=Path, default=ROOT / "examples/FastAcoustic/HttpClientMain.py")
     args = parser.parse_args()
-    verify(args.build_dir.resolve(), args.consumer)
+    with build_cache_lease(args.build_dir.resolve()):
+        verify(args.build_dir.resolve(), args.consumer)

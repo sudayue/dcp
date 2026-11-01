@@ -87,6 +87,64 @@ TEST(PluginDirectoryTest, RemovedAdvertisementAllowsReservationTailToExit)
     held.reset();
 }
 
+TEST(PluginDirectoryTest, AdvertisementCacheUsesLeaseBoundaryAndSuccessfulChangesOnly)
+{
+    auto now = node_execution::TimePoint{};
+    PluginDirectoryOptions options;
+    options.heartbeatTimeout = std::chrono::milliseconds(10);
+    options.clockNow = [&] { return now; };
+    PluginDirectory directory(options);
+    const auto command = Command();
+    const auto registered = test::RegisterPlugin(directory, command);
+    ASSERT_TRUE(registered.IsChanged());
+    const auto first = directory.CaptureAdvertisements();
+    EXPECT_EQ(directory.CaptureAdvertisements(), first);
+    now += std::chrono::milliseconds(5);
+    ASSERT_TRUE(directory.Touch(registered.instance));
+    EXPECT_EQ(directory.CaptureAdvertisements(), first);
+    EXPECT_EQ(directory.RegisterPlugin(registered.instance.sessionId, command).status, RegisterStatus::kIdempotent);
+    EXPECT_EQ(directory.CaptureAdvertisements(), first);
+    now += std::chrono::milliseconds(5);
+    const auto refreshed = directory.CaptureAdvertisements();
+    EXPECT_NE(refreshed, first);
+    ASSERT_EQ(refreshed->size(), 1U);
+    now += std::chrono::milliseconds(5);
+    EXPECT_TRUE(directory.CaptureAdvertisements()->empty());
+    now -= std::chrono::milliseconds(1);
+    EXPECT_EQ(directory.CaptureAdvertisements()->size(), 1U);
+    ASSERT_TRUE(directory.Remove(registered.instance, node_execution::PluginRemovalReason::kUnregistered));
+    const auto empty = directory.CaptureAdvertisements();
+    EXPECT_TRUE(empty->empty());
+    ASSERT_TRUE(test::RegisterPlugin(directory, Command("second", "127.0.0.1:9201")).IsChanged());
+    const auto added = directory.CaptureAdvertisements();
+    EXPECT_NE(added, empty);
+    ASSERT_EQ(added->size(), 1U);
+    EXPECT_EQ(added->front().instanceId, "second");
+    ASSERT_EQ(directory.Clear(node_execution::PluginRemovalReason::kWorkerStopping).size(), 1U);
+    EXPECT_TRUE(directory.CaptureAdvertisements()->empty());
+    EXPECT_EQ(first->size(), 1U);
+}
+
+TEST(PluginDirectoryTest, BackwardsHeartbeatDoesNotShortenTheCachedLease)
+{
+    auto now = node_execution::TimePoint{} + std::chrono::milliseconds(10);
+    PluginDirectoryOptions options;
+    options.heartbeatTimeout = std::chrono::milliseconds(10);
+    options.clockNow = [&] { return now; };
+    PluginDirectory directory(options);
+    const auto registered = test::RegisterPlugin(directory, Command());
+    ASSERT_TRUE(registered.IsChanged());
+    now -= std::chrono::milliseconds(10);
+    const auto frozen = directory.CaptureAdvertisements();
+    now += std::chrono::milliseconds(5);
+    ASSERT_TRUE(directory.Touch(registered.instance));
+    now += std::chrono::milliseconds(14);
+    EXPECT_EQ(directory.CaptureAdvertisements(), frozen);
+    EXPECT_TRUE(directory.Reserve(test::TestSelection(), 1));
+    now += std::chrono::milliseconds(1);
+    EXPECT_TRUE(directory.CaptureAdvertisements()->empty());
+}
+
 TEST(PluginDirectoryTest, SharedAdvertisementSnapshotSurvivesDirectoryLifetime)
 {
     PluginDirectoryOptions options;

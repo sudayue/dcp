@@ -99,7 +99,10 @@ def acoustic_calculate(prefix, request):
     with opener.open(message, timeout=30) as response:
         body = response.read(32 * 1024 * 1024 + 1)
         assert response.status == 200, response.status
-        assert response.headers.get_all("Content-Length") == [str(len(body))], response.headers
+        lengths = response.headers.get_all("Content-Length", [])
+        transfers = response.headers.get_all("Transfer-Encoding", [])
+        assert (lengths == [str(len(body))] and not transfers) or (
+            not lengths and len(transfers) == 1 and transfers[0].strip().lower() == "chunked"), response.headers
         assert response.headers["Content-Type"] == "application/octet-stream", response.headers
         assert not any(name.lower().startswith("dcp-") for name in response.headers), response.headers
     assert 12 <= len(body) <= 32 * 1024 * 1024, len(body)

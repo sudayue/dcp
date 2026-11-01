@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <new>
 #include <string>
 #include <type_traits>
@@ -140,6 +141,72 @@ PluginSelection Selection(const PluginAdvertisement& descriptor)
 NodePluginReportResult Apply(NodeDirectory& directory, const NodePluginReport& report, NodeServiceTimePoint now)
 {
     return directory.ApplyReleaseReport(std::make_shared<const NodePluginReport>(report), now);
+}
+
+TEST(WorkerReleaseDirectory, ReusedSlotsAndReservationsDoNotRetainEarlierCompleteReports)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity node{"127.0.0.1:1", "node-a"};
+    ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 4, now).result.accepted);
+    auto report = Report(node, {Descriptor(), Descriptor(), Descriptor()});
+    auto original = std::make_shared<const NodePluginReport>(report);
+    std::weak_ptr<const NodePluginReport> oldReport = original;
+    ASSERT_TRUE(directory.ApplyReleaseReport(original, now).accepted);
+    auto held = directory.ReserveNode(Selection(Descriptor()), 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(held));
+    auto snapshot = directory.CaptureSnapshot();
+    original.reset();
+    for (std::size_t index = 0; index < report.instances.size(); ++index) {
+        ++report.reportSequence;
+        report.instances[index].instanceId += "-replacement";
+        ASSERT_TRUE(Apply(directory, report, now).accepted);
+    }
+    EXPECT_FALSE(oldReport.expired());
+    EXPECT_NE(snapshot.front().Instances().front().instanceId, report.instances.front().instanceId);
+    snapshot.clear();
+    EXPECT_TRUE(oldReport.expired());
+    EXPECT_FALSE(std::get<NodeLease>(held).Target().pluginInstanceId.empty());
+    directory.Release(std::move(std::get<NodeLease>(held)));
+}
+
+TEST(WorkerReleaseDirectory, FrozenCacheHonorsHeartbeatBoundaryAndBackwardsSampling)
+{
+    NodeDirectory directory(std::chrono::milliseconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity node{"127.0.0.1:1", "node-a"};
+    ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 4, now).result.accepted);
+    ASSERT_TRUE(Apply(directory, Report(node, {Descriptor()}), now).accepted);
+    const auto first = directory.FreezeReleases(now);
+    {
+        allocation_failure::Scope failNextAllocation(0);
+        EXPECT_EQ(directory.FreezeReleases(now + std::chrono::milliseconds(10)), first);
+    }
+    ASSERT_TRUE(directory.TouchNode(node, now + std::chrono::milliseconds(5)));
+    EXPECT_EQ(directory.FreezeReleases(now + std::chrono::milliseconds(10)), first);
+    EXPECT_EQ(directory.FreezeReleases(now + std::chrono::milliseconds(11)), first);
+    EXPECT_TRUE(directory.FreezeReleases(now + std::chrono::milliseconds(16))->empty());
+    EXPECT_FALSE(directory.FreezeReleases(now + std::chrono::milliseconds(15))->empty());
+}
+
+TEST(WorkerReleaseDirectory, BackwardsHeartbeatAndRegistrationDoNotShortenTheCachedLease)
+{
+    NodeDirectory directory(std::chrono::milliseconds(10));
+    const NodeServiceTimePoint start{};
+    const NodeSessionIdentity node{"127.0.0.1:1", "node-a"};
+    ASSERT_TRUE(
+        directory.RegisterNode(node.endpoint, node.instanceId, 4, start + std::chrono::milliseconds(10)).result.accepted
+    );
+    ASSERT_TRUE(Apply(directory, Report(node, {Descriptor()}), start + std::chrono::milliseconds(10)).accepted);
+    const auto frozen = directory.FreezeReleases(start);
+    ASSERT_TRUE(directory.TouchNode(node, start + std::chrono::milliseconds(5)));
+    ASSERT_TRUE(
+        directory.RegisterNode(node.endpoint, node.instanceId, 4, start + std::chrono::milliseconds(7)).result.accepted
+    );
+    const auto observedAt = start + std::chrono::milliseconds(19);
+    EXPECT_EQ(directory.FreezeReleases(observedAt), frozen);
+    EXPECT_TRUE(directory.IsCurrent(node, observedAt));
+    EXPECT_TRUE(directory.FreezeReleases(start + std::chrono::milliseconds(21))->empty());
 }
 
 TEST(WorkerReleaseDirectory, SelectionUsesInputAndFixedLimitsFromTheSameInstance)

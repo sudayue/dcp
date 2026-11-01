@@ -71,6 +71,9 @@ struct PlatformOptions
     /// 单次任务输入上限，单位字节。
     std::size_t maxInputSize = 64 * 1024 * 1024;
     std::filesystem::path payloadDirectory = "data/cache";
+    /// 最终结果临时缓存，与输入缓存独立；不提供结果留存或恢复。
+    std::filesystem::path resultCacheDirectory = "data/result-cache";
+    std::size_t maxResultCacheSize = 8ULL * 1024 * 1024 * 1024;
     /// 本地载荷缓存容量，单位字节。
     std::size_t maxPayloadCacheSize = 1024 * 1024 * 1024;
     std::vector<std::string> allowedPluginEndpointHosts;

@@ -210,6 +210,12 @@ struct RuntimeDb::OwnerLock
     file::UniqueFileDescriptor descriptor;
 };
 
+void RuntimeDb::ConnectionCloser::operator()(sqlite3* connection) const noexcept
+{
+    // 既有关闭政策保持不变；语句和事务已在连接拥有者释放前结束。
+    static_cast<void>(sqlite3_close(connection));
+}
+
 RuntimeDb::RuntimeDb(RuntimeDbOptions options)
     : m_options(std::move(options))
 {
@@ -283,16 +289,20 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid, RuntimeDbIdentity identi
         return RuntimeDbInitResult::kProjectionUnavailable;
     }
 
+    sqlite3* connection = nullptr;
     const int openResult = sqlite3_open_v2(
-        m_options.dbPath.c_str(), &m_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr
+        m_options.dbPath.c_str(), &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+        nullptr
     );
+    // SQLite 打开失败仍可能交付待关闭句柄，必须先接管再处理错误。
+    m_db.reset(connection);
     if (openResult != SQLITE_OK) {
-        WARNLOG("RuntimeDb 打开失败：%s", m_db != nullptr ? sqlite3_errmsg(m_db) : "未知错误");
+        WARNLOG("RuntimeDb 打开失败：%s", m_db ? sqlite3_errmsg(m_db.get()) : "未知错误");
         CloseLocked();
         return RuntimeDbInitResult::kProjectionUnavailable;
     }
     // WAL 下写-写竞争仅可能来自本进程外；给外部操作留出合理等待窗口
-    sqlite3_busy_timeout(m_db, 100);
+    sqlite3_busy_timeout(m_db.get(), 100);
 
     if (!CreateSchemaLocked()) {
         CloseLocked();
@@ -308,17 +318,17 @@ bool RuntimeDb::SetReady(bool ready)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     m_requestedReady = ready;
-    if (!m_available || m_db == nullptr) {
+    if (!m_available || !m_db) {
         return false;
     }
 
     if (ready) {
         return true;
     }
-    Statement statement = Prepare(m_db, "UPDATE runtime_meta SET ready = ? WHERE singleton = 1");
+    Statement statement = Prepare(m_db.get(), "UPDATE runtime_meta SET ready = ? WHERE singleton = 1");
     if (!statement || sqlite3_bind_int(statement.get(), 1, ready ? 1 : 0) != SQLITE_OK ||
         sqlite3_step(statement.get()) != SQLITE_DONE) {
-        WARNLOG("RuntimeDb 更新 ready 失败：%s", sqlite3_errmsg(m_db));
+        WARNLOG("RuntimeDb 更新 ready 失败：%s", sqlite3_errmsg(m_db.get()));
         MarkUnavailableLocked();
         return false;
     }
@@ -332,7 +342,7 @@ bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instanc
     if (advertisement.contract.operations.empty()) {
         return true;
     }
-    auto insert = Prepare(m_db, kInsert);
+    auto insert = Prepare(m_db.get(), kInsert);
     for (const auto& operation : advertisement.contract.operations) {
         const auto* enabled = advertisement.FindOperation(operation.name);
         const bool isEnabled = enabled != nullptr;
@@ -360,7 +370,7 @@ bool RuntimeDb::WritePluginsLocked(
     if (instances.empty()) {
         return true;
     }
-    auto insert = Prepare(m_db, kInsertSql);
+    auto insert = Prepare(m_db.get(), kInsertSql);
     for (const auto& instance : instances) {
         const auto& advertisement = instance.advertisement;
         const auto& descriptor = advertisement.contract;
@@ -395,7 +405,7 @@ bool RuntimeDb::WritePluginsLocked(
 bool RuntimeDb::WriteNodeLocked(const NodeSnapshot& node, std::string_view scope)
 {
     auto statement = Prepare(
-        m_db,
+        m_db.get(),
         "INSERT INTO worker_runtime VALUES(?,?,?,?,?) ON CONFLICT(scope,worker_endpoint) DO UPDATE SET "
         "worker_instance_id=excluded.worker_instance_id, projection_sequence=excluded.projection_sequence, "
         "status=excluded.status"
@@ -411,7 +421,7 @@ bool RuntimeDb::WriteNodeLocked(const NodeSnapshot& node, std::string_view scope
 bool RuntimeDb::WriteMetadataLocked()
 {
     auto ready = Prepare(
-        m_db,
+        m_db.get(),
         "UPDATE runtime_meta SET ready=?, snapshot_sequence=snapshot_sequence+1, committed_at_ms=?, "
         "committed_monotonic_ms=? WHERE singleton=1"
     );
@@ -447,7 +457,7 @@ bool RuntimeDb::ReconcileNodes(const std::vector<NodeSnapshot>& workers, const s
         return false;
     }
     // 借用连接的回滚守卫在连接锁内析构，覆盖 SQL 失败和 C++ 异常展开。
-    auto rollback = butil::MakeScopeGuard([this] { sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr); });
+    auto rollback = butil::MakeScopeGuard([this] { sqlite3_exec(m_db.get(), "ROLLBACK", nullptr, nullptr, nullptr); });
     if (!WriteMetadataLocked()) {
         return false;
     }
@@ -478,8 +488,8 @@ bool RuntimeDb::RefreshSnapshot()
     if (!m_available || !m_db || !BeginLocked()) {
         return false;
     }
-    auto rollback = butil::MakeScopeGuard([this] { sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr); });
-    auto committed = Prepare(m_db, "SELECT snapshot_sequence FROM runtime_meta WHERE singleton=1");
+    auto rollback = butil::MakeScopeGuard([this] { sqlite3_exec(m_db.get(), "ROLLBACK", nullptr, nullptr, nullptr); });
+    auto committed = Prepare(m_db.get(), "SELECT snapshot_sequence FROM runtime_meta WHERE singleton=1");
     if (!committed || sqlite3_step(committed.get()) != SQLITE_ROW || sqlite3_column_int64(committed.get(), 0) <= 0) {
         return false;
     }
@@ -507,12 +517,12 @@ bool RuntimeDb::IsAvailable() const
 bool RuntimeDb::CreateSchemaLocked()
 {
     if (!ExecuteLocked(kSchemaSql)) {
-        WARNLOG("RuntimeDb 创建 Schema 失败：%s", m_db != nullptr ? sqlite3_errmsg(m_db) : "未知错误");
+        WARNLOG("RuntimeDb 创建 Schema 失败：%s", m_db ? sqlite3_errmsg(m_db.get()) : "未知错误");
         return false;
     }
     if (m_ownerPid > 0) {
         auto metadata = Prepare(
-            m_db,
+            m_db.get(),
             "INSERT OR IGNORE INTO "
             "runtime_meta(singleton,owner_pid,mode,ready,owner_instance_id,role,node_endpoint,owner_start_ticks) "
             "VALUES(1,?,?,0,?,?,?,?)"
@@ -532,9 +542,9 @@ bool RuntimeDb::CreateSchemaLocked()
 
 bool RuntimeDb::ExecuteLocked(const char* sql)
 {
-    const int result = sqlite3_exec(m_db, sql, nullptr, nullptr, nullptr);
+    const int result = sqlite3_exec(m_db.get(), sql, nullptr, nullptr, nullptr);
     if (result != SQLITE_OK) {
-        WARNLOG("RuntimeDb SQL 执行失败：%s", sqlite3_errmsg(m_db));
+        WARNLOG("RuntimeDb SQL 执行失败：%s", sqlite3_errmsg(m_db.get()));
         return false;
     }
     return true;
@@ -542,11 +552,11 @@ bool RuntimeDb::ExecuteLocked(const char* sql)
 
 bool RuntimeDb::BeginLocked()
 {
-    const int result = sqlite3_exec(m_db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+    const int result = sqlite3_exec(m_db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
     if (result == SQLITE_OK) {
         return true;
     }
-    WARNLOG("RuntimeDb 开启事务失败：%s", sqlite3_errmsg(m_db));
+    WARNLOG("RuntimeDb 开启事务失败：%s", sqlite3_errmsg(m_db.get()));
     if (!IsBusyCode(result)) {
         MarkUnavailableLocked();
     }
@@ -555,11 +565,11 @@ bool RuntimeDb::BeginLocked()
 
 bool RuntimeDb::CommitLocked()
 {
-    const int result = sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, nullptr);
+    const int result = sqlite3_exec(m_db.get(), "COMMIT", nullptr, nullptr, nullptr);
     if (result == SQLITE_OK) {
         return true;
     }
-    WARNLOG("RuntimeDb 提交事务失败：%s", sqlite3_errmsg(m_db));
+    WARNLOG("RuntimeDb 提交事务失败：%s", sqlite3_errmsg(m_db.get()));
     if (!IsBusyCode(result)) {
         MarkUnavailableLocked();
     }
@@ -572,7 +582,7 @@ bool RuntimeDb::StepDoneLocked(sqlite3_stmt* statement, const char* what)
     if (result == SQLITE_DONE) {
         return true;
     }
-    WARNLOG("RuntimeDb %s失败：%s", what, sqlite3_errmsg(m_db));
+    WARNLOG("RuntimeDb %s失败：%s", what, sqlite3_errmsg(m_db.get()));
     if (!IsBusyCode(result)) {
         MarkUnavailableLocked();
     }
@@ -586,9 +596,8 @@ void RuntimeDb::MarkUnavailableLocked()
 
 void RuntimeDb::CloseLocked()
 {
-    if (m_db != nullptr) {
-        sqlite3_close(m_db);
-        m_db = nullptr;
+    if (m_db) {
+        m_db.reset();
         m_available = false;
     }
 }

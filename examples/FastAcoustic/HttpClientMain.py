@@ -64,8 +64,13 @@ class HttpSession:
             response = connection.getresponse()
             maximum = maximum if response.status == 200 else METADATA_BYTES
             lengths = response.headers.get_all("Content-Length", [])
-            if response.status == 200 and (len(lengths) != 1 or response.getheader("Transfer-Encoding") is not None):
-                raise ValueError("成功响应必须提供唯一 Content-Length 和完整正文")
+            transfers = response.headers.get_all("Transfer-Encoding", [])
+            if response.status == 200:
+                chunked = len(transfers) == 1 and transfers[0].strip().lower() == "chunked"
+                if not ((len(lengths) == 1 and not transfers) or (chunked and not lengths)):
+                    raise ValueError("成功响应必须使用唯一 Content-Length 或 chunked，不能同时存在")
+            if len(lengths) > 1 or (lengths and transfers):
+                raise ValueError("HTTP 响应分帧头冲突")
             advertised = lengths[0] if len(lengths) == 1 else None
             if advertised is not None and (not advertised.isdecimal() or int(advertised) > maximum):
                 raise ValueError("HTTP 响应超过读取额度或长度无效")
@@ -163,12 +168,18 @@ def decode_field(body, deadline, expected_grid):
     return {"NRz": nrz, "NRr": nrr}
 
 
-def save_result(path, body):
+def save_result(path, body, deadline=None):
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".dcp-result-", delete=False) as stream:
             temporary = Path(stream.name)
-            stream.write(body)
+            contents = memoryview(body)
+            for offset in range(0, len(contents), 1024 * 1024):
+                if deadline is not None:
+                    remaining_seconds(deadline)
+                stream.write(contents[offset:offset + 1024 * 1024])
+        if deadline is not None:
+            remaining_seconds(deadline)
         os.replace(temporary, path)
     finally:
         if temporary is not None:
@@ -189,7 +200,7 @@ def solve(options):
         raise ValueError("结果媒体类型无效")
     field = decode_field(result, deadline, expected_grid)
     decoded = time.monotonic()
-    save_result(options.output, result)
+    save_result(options.output, result, deadline)
     return {**field,
             "input_bytes": len(body), "result_bytes": len(result),
             "input_read_ms": (input_ready - started) * 1000, "call_ms": (received - input_ready) * 1000,

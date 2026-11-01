@@ -15,6 +15,7 @@
 #include <bthread/mutex.h>
 
 #include "JobOptions.h"
+#include "JobResult.h"
 #include "JobTable.h"
 #include "transport/TaskExecution.h"
 
@@ -30,12 +31,13 @@ struct JobResultFailure
     JobResultCode code;
     std::string message;
 };
-using JobResultReadResult = std::variant<payload::Payload, JobResultFailure>;
-/** @brief 尚未移交消费者的完整内存结果；发送中的正文由消费者保有到真实发送尾部。 */
+using JobResultReadResult = std::variant<JobResult, JobResultFailure>;
+/** @brief 尚未移交消费者的完整冷热结果；发送中的正文由消费者保有到真实发送尾部。 */
 struct JobResultSnapshot
 {
     std::size_t size = 0;
     std::size_t entries = 0;
+    JobResultResourceSnapshot resources;
 };
 enum class JobWaitCode
 {
@@ -50,19 +52,34 @@ struct JobWaitFailure
 };
 using JobWaitResult = std::variant<JobRecord, JobWaitFailure>;
 
+enum class JobAdmissionCode
+{
+    kInvalidArgument,
+    kDuplicate,
+    kCapacity
+};
+struct JobAdmissionFailure
+{
+    JobAdmissionCode code;
+    std::string message;
+};
 class JobRegistry
 {
 public:
     explicit JobRegistry(JobRegistryOptions options);
     /** @brief 原子接纳元数据及一次结果接收责任。 */
-    std::optional<storage::FileFailure> CreatePendingJob(const std::string& jobId, const PreparedRootCall& prepared);
+    std::optional<JobAdmissionFailure> CreatePendingJob(const std::string& jobId, const PreparedRootCall& prepared);
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId, std::string_view expectedToken = {});
     /** @brief 按实际长度建立完整结果接收器；每代只接收一次，取消后的接收不能恢复 Job。 */
-    std::variant<payload::PayloadReceiver, storage::FileFailure> ReceiveResult(
+    JobResultReceive ReceiveResult(
         const std::string& jobId, PayloadEncoding encoding, std::size_t bytes, std::string_view expectedToken = {}
     );
     /** @brief 核对完整结果及回执，原子发布拥有正文的成功；不执行文件或索引操作。 */
+    /** @brief 接收工厂须捕获此所有者，覆盖取消后仍存活的接收缓冲；旧代正常缺失。 */
+    std::shared_ptr<JobResultReservation> ResultReservation(const std::string& jobId, std::string_view token) const;
+    void OpenResults();
+    void CloseResults();
     bool CompleteTask(const std::string& jobId, TaskOutcome outcome, std::string_view expectedToken = {});
     bool FailPendingJob(const std::string& jobId, std::string_view expectedToken = {});
     bool CancelJob(
@@ -94,9 +111,15 @@ private:
     bthread::ConditionVariable m_changed;
     std::function<JobTimePoint()> m_clockNow;
     JobTable m_table;
+    JobResultResources m_resultResources;
+    struct ResultEntry
+    {
+        std::shared_ptr<JobResultReservation> reservation;
+        std::variant<ResultPhase, payload::Payload> value;
+    };
     // 接纳时建立空槽；接收只领取一次，成功后替换为正文，领取或终止时删除。
     // 与 JobTable 的状态及 resultToken 始终受同一把锁保护。
-    std::unordered_map<std::string, std::variant<ResultPhase, payload::Payload>> m_results;
+    std::unordered_map<std::string, ResultEntry> m_results;
 };
 }  // namespace dcp
 

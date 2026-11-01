@@ -122,10 +122,10 @@ def run(args):
         assert all(abs((x + y) / 2 - (u + v) / 2) <= 1e-3 for x, y, u, v in zip(a, b, direct_a, direct_b))
         evidence.extend([first, second, {"case": "active-average", "tolerance_db": 1e-3}])
         bad = copy.deepcopy(physical)
-        bad["freq"] = -1
-        error = invoke("invalid-physics", bad, failure=True)
+        bad["ResultFormat"] = "unknown"
+        error = invoke("invalid-result-format", bad, failure=True)
         assert "HTTP 400" in error, error
-        evidence.append({"case": "invalid-physics", "http": 400, "output_unchanged": True})
+        evidence.append({"case": "invalid-result-format", "http": 400, "output_unchanged": True})
         with ThreadPoolExecutor(max_workers=4) as pool:
             evidence.extend(pool.map(lambda index: invoke(f"parallel-{index}", physical), range(4)))
         evidence.append(invoke("recovery", physical))

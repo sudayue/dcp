@@ -50,6 +50,9 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         throw std::invalid_argument("maxInputSize 必须在 1 字节至 256 MiB 之间");
     }
     if (HasControl(options.role)) {
+        if (options.resultCacheDirectory.empty()) {
+            throw std::invalid_argument("resultCacheDirectory 不能为空");
+        }
         if (options.payloadDirectory.empty()) {
             throw std::invalid_argument("payloadDirectory 不能为空");
         }
@@ -107,6 +110,9 @@ void ValidatePlatformOptions(const PlatformOptions& options)
 
         if (dispatch.maxResultSize == 0 || dispatch.maxResultSize > kMaxIntSize) {
             throw std::invalid_argument("dispatch.maxResultSize 必须在 1 至 INT_MAX 字节之间");
+        }
+        if (options.maxResultCacheSize < dispatch.maxResultSize) {
+            throw std::invalid_argument("maxResultCacheSize 必须不小于 dispatch.maxResultSize");
         }
 
         if (dispatch.sweepInterval.count() <= 0) {

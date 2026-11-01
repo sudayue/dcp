@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <string>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -86,14 +87,16 @@ ExecutorOutcome ModelPlugin::Execute(const ExecutionRequest& request, const Plug
     const auto elapsedMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startedAt).count();
     if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&result.value)) {
-        ERRLOG("模型计算失败：plugin_id=%s request_id=%s 耗时=%lldms 原因=%s", Contract().release.pluginId.c_str(),
-            request.requestId.c_str(), static_cast<long long>(elapsedMs), result.message.c_str()
+        const auto externalCode = failure->externalCode ? std::to_string(*failure->externalCode) : "未提供";
+        ERRLOG(
+            "模型计算失败：plugin_id=%s request_id=%s 耗时=%lldms code=%d return_code=%s message_bytes=%zu "
+            "diagnostic_bytes=%zu",
+            Contract().release.pluginId.c_str(), request.requestId.c_str(), static_cast<long long>(elapsedMs),
+            static_cast<int>(failure->code), externalCode.c_str(), result.message.size(), failure->diagnostics.size()
         );
-        if (!failure->diagnostics.empty()) {
-            ERRLOG("模型诊断：request_id=%s %s", request.requestId.c_str(), failure->diagnostics.c_str());
-        }
     } else {
-        INFOLOG("模型计算完成：plugin_id=%s request_id=%s 耗时=%lldms", Contract().release.pluginId.c_str(),
+        INFOLOG(
+            "模型计算完成：plugin_id=%s request_id=%s 耗时=%lldms", Contract().release.pluginId.c_str(),
             request.requestId.c_str(), static_cast<long long>(elapsedMs)
         );
     }

@@ -51,7 +51,7 @@ TEST_F(ControlRuntimeTest, DiscoveryCapacityReturnsNoPartialDirectoryAndPreserve
     LocalExecutionPorts local;
     local.identity = {"127.0.0.1:23191", GenerateUuidV4()};
     local.capacity = 257;
-    ControlRuntime control(m_options, GenerateUuidV4(), m_files, {}, local);
+    ControlRuntime control(m_options, GenerateUuidV4(), ControlStorage{m_files, {}}, {}, local);
     const auto ports = control.MakeLocalExecutionPorts();
     ASSERT_TRUE(ports.registration.registerNode(local.identity, local.capacity));
     brpc::Server server;
@@ -118,7 +118,7 @@ TEST_F(ControlRuntimeTest, DiscoveryCapacityReturnsNoPartialDirectoryAndPreserve
 
 TEST_F(ControlRuntimeTest, ControlOnlyRejectsLocalPortsBeforeReturningCallbacks)
 {
-    ControlRuntime control(m_options, GenerateUuidV4(), m_files, {}, std::nullopt);
+    ControlRuntime control(m_options, GenerateUuidV4(), ControlStorage{m_files, {}}, {}, std::nullopt);
     EXPECT_THROW(control.MakeLocalExecutionPorts(), std::logic_error);
     EXPECT_EQ(control.LocalDispatchCount(), 0U);
 }
@@ -127,9 +127,12 @@ TEST_F(ControlRuntimeTest, FailedTaskConstructionReleasesProjectionOwnerBeforeRe
 {
     auto invalid = m_options;
     invalid.taskLimits.maxRootTrees = 0;
-    EXPECT_THROW((ControlRuntime(invalid, GenerateUuidV4(), m_files, {}, std::nullopt)), std::invalid_argument);
+    EXPECT_THROW(
+        (ControlRuntime(invalid, GenerateUuidV4(), ControlStorage{m_files, {}}, {}, std::nullopt)),
+        std::invalid_argument
+    );
     // 若前一次部分构造保留owner，第二次正常构造会因目录冲突失败。
-    EXPECT_NO_THROW((ControlRuntime(m_options, GenerateUuidV4(), m_files, {}, std::nullopt)));
+    EXPECT_NO_THROW((ControlRuntime(m_options, GenerateUuidV4(), ControlStorage{m_files, {}}, {}, std::nullopt)));
 }
 
 TEST_F(ControlRuntimeTest, ProjectionWiringPreservesPrecisePendingReportCleanupOnReplacement)
@@ -137,7 +140,7 @@ TEST_F(ControlRuntimeTest, ProjectionWiringPreservesPrecisePendingReportCleanupO
     LocalExecutionPorts local;
     local.identity = {"127.0.0.1:23190", GenerateUuidV4()};
     local.capacity = 2;
-    ControlRuntime control(m_options, GenerateUuidV4(), m_files, {}, local);
+    ControlRuntime control(m_options, GenerateUuidV4(), ControlStorage{m_files, {}}, {}, local);
     // 整代在构造控制能力之后绑定投影，此调用不能覆盖报告清理责任。
     control.ConfigureProjection([] {});
     const auto ports = control.MakeLocalExecutionPorts();

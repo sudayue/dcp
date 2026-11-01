@@ -259,7 +259,7 @@ combined/control 使用 HTTP 和节点 RPC 两个端口；execution 只监听节
 节点 RPC 地址须固定且可反连，控制角色的 HTTP 与 RPC 不能使用同一端口。
 北向采用 brpc 1.18 原生 HTTP/1.1 普通服务注册和渐进接收；独立 Server 只登记 api 的 default_method，
 DCP 按原始路径和方法分派，不使用 REST 映射，不注册内部 RPC 和内建页面。两个 Server 共享进程 bthread 调度，
-代码固定的 RPC 线程数只是工作线程提示；HTTP Server 不额外增加提示，不表示独占线程池或隔离容量。
+代码固定的 RPC 线程数只是工作线程提示；HTTP Server 不额外增加 bthread 提示。其四个结果 IO worker 只处理有限块读取/降冷，不承担等待网络的阻塞发送。
 brpc 在请求头阶段进入回调，先校验路径、方法与头，再取得入口许可并安装读取器；应用接纳不足返回 503。
 Plugins 许可覆盖同步调用；目录、指标等已接纳的普通响应与完整结果共用 IOBuf 正文所有权，
 正文和入口许可保留至 socket 写入队列最后引用释放。
@@ -275,7 +275,10 @@ Postman 正常链路默认复用，“03 连接模式”提供显式短连接；
 | 插件目录 profile / 响应正文上限 | 最多 256 / 16 MiB |
 | 正文接收绝对期限 / 连接空闲 | 60 / 5 秒 |
 | Job 记录上限 | 10000 |
-| 单结果上限 | 256 MiB |
+| 单结果上限 | 256 MiB，继续由操作上限收紧 |
+| 热结果工作集 | 最多 4 份、实际正文合计 1 GiB |
+| 独立结果冷缓存 / 水位 | 8 GiB / 256 MiB |
+| 结果发送窗口 / IO worker | 每响应两个 1 MiB 块 / 4 个 worker |
 | 临时载荷缓存磁盘安全水位 | 256 MiB |
 | 待调度数量 / 待调度输入预算 | 1024 / 256 MiB |
 | 执行会话上限 / 本地载荷缓存 | 64 / 1 GiB |
@@ -319,12 +322,13 @@ Model 使用包内完整操作定义；原生参数 max_running 默认继承包�
 control/combined 及插件宿主每次启动在各自缓存目录下创建一个 UUID 子目录，隔离本次进程使用的临时文件；UUID 不是任务 ID。
 纯 execution 只中转流，不创建控制缓存，也不校验缓存目录和容量等专属配置；已有控制缓存保留至下次 control/combined 启动清理。
 旧启动目录在确认没有进程或读取租约持有后，清理受管文件并移除空目录，含未知文件的目录保留。
-缓存用完释放，不作为结果归档；同步最终结果完整接收校验后在内存中直接移交 HTTP，不写入 `data/results/`。
+缓存用完释放，不作为结果归档。同步最终结果按热席位与实际字节选择内存或独立冷缓存 data/result-cache/<generation>；
+冷缓存默认 8 GiB，不预分配磁盘，独立保留 256 MiB 水位。原 data/results/ 不参与新链路。
 声学 `input_snapshots/` 是为了复现问题保存的原始输入副本，独立保留 1 小时，计算不依赖这些副本。
 旧 temporary_data_directory/max_temporary_data_bytes 及 max_payload_cache_size 不读取并忽略，不恢复旧任务。
 FileStore 只保留临时载荷事务，不提供 SQLite 索引、TTL 或持久恢复；没有 maxReaders 下载准入额度，activeReaders 统计实际存活的 FileLease。
 全量安装在旧代退出后迁移旧固定目录，冲突时保留两侧并拒绝。
-控制最终结果按完整正文移动交接，不再有独立最终结果文件存储或下载许可。
+控制最终结果用 JobResult 移动完整正文及本代热信用，没有下载许可或持久结果索引。
 HTTP /metrics 的 payload 对象包含平台本地 cached_size、reserved_size、registered_files、active_reads。
 插件跨进程统计和探针程序已移除；宿主保留收尾需要的内部交付与通信快照。
 
@@ -411,13 +415,17 @@ application/x-protobuf、application/octet-stream，并须与选定操作的输�
 业务期限由 platform.invocation_timeout 指定，默认 1800 秒，从完整正文交付业务起算；等待完整结果发布和终态提交，不能在算法回调时提前成功。
 
 成功返回 HTTP 200，Content-Type 与结果编码一致，body 直接为原始 JSON/protobuf/Binary。
-不返回 202、状态/结果 URL 或 DCP-* 业务响应头。完整接收并校验结果后，将正文直接移交 brpc 普通 HTTP 响应，
-使用标准 Content-Length，不组合 chunked 与 Content-Length。IOBuf 拥有正文和入口许可直到
-socket 写入队列最后引用释放；不复制完整正文，也不重新申请一份完整结果发送空间。
+不返回 202、状态/结果 URL 或 DCP-* 业务响应头。完整接收并校验后才发送成功响应头；
+HTTP/1.1 用现有 ProgressiveAttachment 输出 chunked，不同时带 Content-Length；HTTP/1.0 关闭连接定界。
+先结束 RPC 头部处理再启动正文生产。每响应最多两个 1 MiB 独立块，默认 32 响应合计不超过 64 MiB，
+四个 IO worker 每轮处理一块或一次降冷，慢网络不占住 worker。IOBuf 只引用发送块，最后引用归还才复用；
+原正文、热信用/文件读取权及入口许可保持到全部块真实释放。
 HTTP 接收及持有输入受 256 MiB 共享逻辑字节容量限制，结果不重复占用 HTTP 输入容量。
-结果在分配前校验实际长度，完整接收后才能交付成功正文。入口并发和单结果上限共同约束发送中的正文。
-实际网络发送由 brpc 的连接管理完成；停机、断连和 socket 发送失败仍保留所有权直到实际排空。
-调用端核对标准 Content-Length 及业务格式完整性，网络截断不得解释为成功或盲目重发计算。
+结果分配前校验编码及长度，热额度不足立即冷接收；只有冷容量不足按原业务绝对期限等待，Cancel/Close 直接唤醒。
+仍有未入窗口正文且连续 100 ms 没有块归还时尝试 Spill；成功先释放原热正文再退热，失败保留原资源，同一进度不重复写盘。
+冷正文只按窗口读取，不整份升温。读盘失败、停止或断连中止准确原 Socket；DCP 持独立引用后 SetFailed/shutdown，fd 由 brpc 关闭。
+该内部访问器存在 brpc 版本耦合，不增加依赖补丁。以上逻辑边界不承诺进程、插件或内核页缓存的 RSS 上限。
+自有客户端同时支持合法长度和 chunked，并独立限制累计大小、绝对期限与业务格式完整性；截断不得解释为成功或盲目重发计算。
 
 ### 4.3 错误与取消
 
@@ -473,15 +481,16 @@ HTTP 仍保留渐进接收，以在完整正文缓冲前实施入口分组、共
 同步最终结果的单次接收上限为 256 MiB；接收、待交接及发送中的正文由既有并发与业务容量限制间接约束。
 完整结果的正文及回执校验在 Registry 锁外准备；最终锁内复核接纳代次、当前 Pending/Running 与期限，
 一次原子发布正文与成功终态，不建立中间发布状态。HTTP 只移动领取一次；取消、超时或停止不能被迟到结果覆盖。
-发送完成或放弃后释放实际正文，不保留一小时、不写最终文件或 SQLite 留存索引。Job 记录上限 10000，
+发送完成或放弃后释放实际正文及临时冷文件，不保留一小时、不建立 SQLite 留存索引。Job 记录上限 10000，
 终态元数据的清理与正文寿命分开；重启不恢复旧执行或结果，不承诺成功结果跨重启可获取。
 旧 `data/results/` 及索引不参与启动和计算，现有数据保留，安装目录迁移与卸载的数据保留规则继续有效。
 
 GET/HEAD metrics 的 tasks、delivery、payload、result_delivery 是独立采样的非权威运维快照。
 tasks 包含根树、任务记录与 awaiting_execution_exit；delivery 保留投递、领取和确认事实。
-metrics 不提供插件实际计算活动数，也不提供内存预算或计费统计。
-result_delivery 的 buffered_size/entries 表示 Registry 尚未交接的完整内存结果字节与条目数，
-移交后由 HTTP 保有到发送结束。dcpctl status 读取本机账本与只读投影，不用投影参与调度或证明真实退出。
+metrics 不提供插件实际计算活动数；结果资源统计是独立采样的逻辑占用，不是进程内存测量。
+result_delivery 的 buffered_size/entries 仍表示 Registry 尚未交接的完整结果字节与条目数；
+hot_size/hot_entries、cold_size/cold_reserved_size、waiting_for_storage、sending_window_size/active_senders
+分别表示热正文、冷缓存、容量等待及仍持实际块引用的发送尾部；交接后资源仍计到真实退出。dcpctl status 读取本机账本与只读投影，不用投影参与调度或证明真实退出。
 
 ## 5. 插件、身份与 Model
 
@@ -827,6 +836,8 @@ dcpctl plugin enable ocean_model02
 ```
 
 导入检查并复制包，将包和配置作为同一导入事务发布；不覆盖已存在导入目录、不改写原 model_info.json。
+首个发布前持久登记本次新目录的准确设备/inode、配置及暂存路径所有权；prepared 中断恢复撤销本次产物，committed 保留两者。
+扫描前先恢复，半发布不会被自动发现并启用；未知既存或替换目录保留，不扩大删除范围。
 生成的实例 YAML 只保存包路径、实例名和地址；可选 max_running 不能超过包并发。
 看门狗向正式宿主传入 config；inspect 只检查包元数据，verify 加载外部库检查 ABI。
 离线导入与 verify 使用独立 POSIX 会话清理校验产生的同组派生进程。
@@ -839,6 +850,8 @@ plugins 独立报告组件安装和实例 enabled；离线可通过本地记录�
 看门狗自建进程持有真实子进程句柄；接管非子进程通过核验身份持续观察，未知退出码为 null。先等待 Platform 本次原生就绪，再启动允许的实例；插件需完成首次登记后就绪。
 单阶段最多 60 秒、首次项目总期限 120 秒，完成后向 systemd 发送 READY。每个进程异常退出后间隔 3 秒，
 300 秒内包括首次启动最多尝试三次，耗尽后锁存失败，窗口过去也不重试，显式 restart 重置对应额度。
+普通 start、watchdog restart 与维护均保留预算及耗尽锁存，跨 boot 仅丢弃单调时间值；显式业务 restart 只重置选定实例一次。
+有效持久状态即属恢复，即使无活进程且预算耗尽，监督器仍可 degraded 在线查询和接受 restart；在线不表示业务全部就绪。
 Platform 异常退出先收敛旧插件，再启动新平台和启用实例；旧任务不重放，不增加运行中健康探测。
 
 项目 stop 先通知 Platform 关闭准入并取消任务，再通知插件并等待真实退出和通信尾部，监督器继续在线。
@@ -877,10 +890,15 @@ dcpctl status 在监督器在线和离线时均展示运行投影；--runtime-db
 在线统一经 status_query 读取监督快照、已校验的原生运行描述、一次投影和源配置摘要，正常路径零描述子进程。
 运行配置来自 `run/instances/<实例键>/<代次>/config.yaml` 快照；源正文变化、缺失、不可读分别显示，恢复原文后恢复未变。
 `--verbose` 提供源配置位置、摘要、管理代次及描述来源，不返回配置原文。角色、端点和期限修改须明确重启生效。
-`run/supervision.json` 保存同 boot 意图、预算及未完成操作；process.json 由原生维护实际身份、描述、阶段和退出码，.pid 不是接管的唯一证据。
+`run/supervision.json` 保存意图、预算、跨 boot 耗尽事实及未完成操作，同 boot 才恢复单调退避时间；process.json 由原生维护实际身份、描述、阶段和退出码，.pid 不是接管的唯一证据。
 初始化前原生取得实例锁并等待幂等授权，授权期限 120 秒；管理端口使用版本及代次隔离，SO_PEERCRED 只准运行用户/root。
 已接管健康实例不因投影不可用而终止。无法核验时阻止重复启动；旧 boot 仅作历史。首次升级须完整停旧启新。
 停止/重启先记意图和旧代次，维护备份/提交保存在 `data/supervision/`；恢复不重复停止新代，回滚失败保留证据且不启动混合部署。
+组件安装/卸载的原件由 FileJournal 唯一备份和恢复；SQLite 与暂存清理失败仍执行文件恢复，最后汇总错误。
+维护记录独立限 4 MiB，完整计划去重并在目标变更前预检，超限零目标变更；原生进程记录保持 64 KiB。
+原生描述新增 effective_operations，每项带 name、max_input_size、max_result_size；旧汇总限额取启用操作的最大值，不依排列顺序。
+ManagedProcess 只比较调用方显式声明的通用名称，不解释插件描述 JSON。
+全套卸载、布局迁移和自启未扩展为全面抗断电事务，仍按各入口已实现的普通异常回滚保证。
 离线核验本地运行记录并显示监督器离线；只有停止且无有效描述时才配置描述回退，最多四路，成功/失败均随输入指纹失效。
 格式 10/11/12/13 标为 historical，格式 14 的过期提交标为 stale；进程存活、启动已确认和登记快照分别展示。
 启动后不以数据库投影作为周期健康探测或重启策略。升级时配套更新程序与工具；静态 plugin.db 仍为 Schema 12。

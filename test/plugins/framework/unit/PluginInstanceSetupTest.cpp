@@ -2,6 +2,7 @@
 #include <type_traits>
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include "../PluginTestFixture.h"
 #include "plugins/framework/application/PluginInstanceSetup.h"
@@ -30,6 +31,29 @@ TEST(PluginInstanceSetupTest, FreezesEffectiveLimitsAndAdvertisesTheSmallerOpera
     ASSERT_EQ(setup.execution.operations.size(), 1U);
     EXPECT_EQ(setup.execution.operations.front().maxInputBytes, 512U);
     EXPECT_EQ(setup.execution.operations.front().maxResultBytes, 256U);
+}
+
+TEST(PluginInstanceSetupTest, DescriptionKeepsEveryEffectiveOperationAndAggregatesTheirMaximum)
+{
+    auto publication = test::TestDescriptor();
+    auto second = publication.contract.operations.front();
+    second.name = "echo.second";
+    publication.contract.operations.push_back(second);
+    test_fixture::PluginEntity plugin(publication);
+    PluginProcessOptions options;
+    options.operationLimits = {{publication.contract.operations.front(), 8, 16}, {second, 32, 64}};
+    const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);
+    const auto description = DescribePluginInstance(plugin, options, setup);
+    ASSERT_EQ(description.at("effective_operations").size(), 2U);
+    EXPECT_EQ(description.at("effective_operations").at(0).at("max_input_size"), 8);
+    EXPECT_EQ(description.at("effective_operations").at(0).at("max_result_size"), 16);
+    EXPECT_EQ(description.at("effective_operations").at(1).at("name"), second.name);
+    EXPECT_EQ(description.at("limits").at("max_input_size"), 32);
+    EXPECT_EQ(description.at("limits").at("max_result_size"), 64);
+    EXPECT_EQ(description.at("max_result_size"), 64);
+    options.enabledOperations = {second.name, publication.contract.operations.front().name};
+    const auto reversed = DescribePluginInstance(plugin, options, PreparePluginInstance(plugin, options, {}));
+    EXPECT_EQ(reversed.at("limits"), description.at("limits"));
 }
 
 TEST(PluginInstanceSetupTest, EnabledSubsetKeepsTheIndependentSessionLimit)

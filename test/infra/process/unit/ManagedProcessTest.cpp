@@ -1,22 +1,36 @@
 #include <algorithm>
+#include <array>
 #include <cerrno>
+#include <chrono>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <iostream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
+#include "infra/crypto/Sha256.h"
 #include "infra/file/UniqueFileDescriptor.h"
 #include "infra/identity/Uuid.h"
 #include "infra/process/ConsoleCapture.h"
+#include "infra/process/ManagedProcess.h"
 
 namespace dcp::process {
 namespace {
@@ -51,6 +65,159 @@ void Output(int descriptor, const std::string& bytes)
         }
         offset += static_cast<std::size_t>(count);
     }
+}
+
+bool AuthorizeProcess(const std::string& address, const std::string& generation)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline) {
+        file::UniqueFileDescriptor connection(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
+        if (connection.Get() < 0) {
+            return false;
+        }
+        sockaddr_un endpoint{};
+        endpoint.sun_family = AF_UNIX;
+        std::memcpy(endpoint.sun_path + 1, address.data() + 1, address.size() - 1);
+        if (::connect(
+                connection.Get(), reinterpret_cast<const sockaddr*>(&endpoint),
+                static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + address.size())
+            ) != 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
+        const timeval timeout{1, 0};
+        if (::setsockopt(connection.Get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
+            ::setsockopt(connection.Get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0) {
+            return false;
+        }
+        const auto request =
+            nlohmann::json{{"version", 1}, {"generation_id", generation}, {"operation", "activate"}}.dump() + "\n";
+        std::size_t offset = 0;
+        while (offset < request.size()) {
+            const auto sent = ::send(connection.Get(), request.data() + offset, request.size() - offset, MSG_NOSIGNAL);
+            if (sent < 0 && errno == EINTR) {
+                continue;
+            }
+            if (sent <= 0) {
+                return false;
+            }
+            offset += static_cast<std::size_t>(sent);
+        }
+        std::string reply;
+        std::array<char, 1024> buffer{};
+        while (reply.find('\n') == std::string::npos && reply.size() < 64 * 1024) {
+            const auto count = ::recv(connection.Get(), buffer.data(), buffer.size(), 0);
+            if (count < 0 && errno == EINTR) {
+                continue;
+            }
+            if (count <= 0) {
+                return false;
+            }
+            reply.append(buffer.data(), static_cast<std::size_t>(count));
+        }
+        return nlohmann::json::parse(reply).at("ok") == true;
+    }
+    return false;
+}
+
+enum class DescriptionOutcome
+{
+    kAccepted,
+    kRejected
+};
+
+// 仅在 EXPECT_EXIT 子进程内运行，隔离受管构造所需的 cwd、环境变量和 console 重定向。
+int ExerciseManagedDescription(
+    const std::filesystem::path& directory, std::optional<std::string_view> declaredName, DescriptionOutcome outcome
+)
+{
+    try {
+        std::filesystem::current_path(directory);
+        const auto generation = GenerateUuidV4();
+        const auto run = directory / generation;
+        std::filesystem::create_directory(run);
+        const auto snapshot = run / "config.yaml";
+        const std::string configuration = "instance_name: configured-name\n";
+        std::ofstream(snapshot) << configuration;
+        auto boot = Read("/proc/sys/kernel/random/boot_id");
+        while (!boot.empty() && (boot.back() == '\n' || boot.back() == '\r')) {
+            boot.pop_back();
+        }
+        const auto address = "@dcp-description-" + generation;
+        const nlohmann::json launch{
+            {"version", 1},
+            {"prefix", directory.string()},
+            {"generation_id", generation},
+            {"name", "configured-name"},
+            {"kind", "plugin"},
+            {"boot_id", boot},
+            {"control", address},
+            {"console", (run / "console.log").string()},
+            {"source_config", (directory / "original.yaml").string()},
+            {"config_sha256", crypto::Sha256::Calculate(configuration)}
+        };
+        const auto launchPath = run / "launch.json";
+        std::ofstream(launchPath) << launch.dump();
+        if (::setenv("DCP_MANAGED_LAUNCH", launchPath.c_str(), 1) != 0) {
+            return 1;
+        }
+        auto authorizer = std::async(std::launch::async, [&] {
+            if (!AuthorizeProcess(address, generation)) {
+                // 握手失败必须有界结束测试子进程，不能等待正式构造的 120 秒授权期限。
+                ::_exit(2);
+            }
+        });
+        ManagedProcess process(snapshot);
+        authorizer.get();
+        // 此字段刻意与启动名不同，验证 infra 不再解释插件的领域描述。
+        const nlohmann::json description{{"instance_name", "description-only-name"}, {"custom_field", 7}};
+        bool rejected = false;
+        try {
+            process.Describe(description, declaredName);
+        } catch (const std::invalid_argument& error) {
+            rejected = true;
+            if (std::string_view(error.what()).find("声明名称与启动记录不一致") == std::string_view::npos) {
+                return 3;
+            }
+        }
+        const auto record = nlohmann::json::parse(Read(run / "process.json"));
+        if (outcome == DescriptionOutcome::kRejected) {
+            if (!rejected || record.at("phase") != "waiting" || !record.at("description").empty()) {
+                return 4;
+            }
+        } else if (rejected || record.at("phase") != "initializing" || record.at("description") != description) {
+            return 5;
+        }
+        process.Finish(0);
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "受管描述测试失败：" << error.what() << '\n';
+        return 6;
+    }
+}
+
+TEST_F(ManagedProcessTest, AcceptsMatchingDeclaredNameIndependentlyOfBusinessDescription)
+{
+    EXPECT_EXIT(
+        { ::_exit(ExerciseManagedDescription(m_directory, "configured-name", DescriptionOutcome::kAccepted)); },
+        ::testing::ExitedWithCode(0), ""
+    );
+}
+
+TEST_F(ManagedProcessTest, RejectsMismatchedDeclaredNameBeforePublishingDescription)
+{
+    EXPECT_EXIT(
+        { ::_exit(ExerciseManagedDescription(m_directory, "different-name", DescriptionOutcome::kRejected)); },
+        ::testing::ExitedWithCode(0), ""
+    );
+}
+
+TEST_F(ManagedProcessTest, AcceptsBusinessDescriptionWithoutDeclaredName)
+{
+    EXPECT_EXIT(
+        { ::_exit(ExerciseManagedDescription(m_directory, std::nullopt, DescriptionOutcome::kAccepted)); },
+        ::testing::ExitedWithCode(0), ""
+    );
 }
 
 TEST_F(ManagedProcessTest, PreservesBinaryBytesAndRotatesWithoutDependingOnLines)

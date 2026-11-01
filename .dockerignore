@@ -3,7 +3,8 @@ build/
 out/
 data/
 runtime/
-.offline-env/
+.offline-env/*
+!.offline-env/cache-lease.sh
 .git/
 .agents/
 .codex/

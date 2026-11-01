@@ -76,6 +76,9 @@ RegisterResult PluginDirectory::RegisterPlugin(std::string_view sessionId, Plugi
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         result = m_catalog.RegisterPlugin(sessionId, std::move(command), Now());
+        if (result.IsChanged()) {
+            m_advertisements.reset();
+        }
     }
     if (result.IsChanged()) {
         INFOLOG(
@@ -103,6 +106,9 @@ std::optional<node_execution::PluginRemoved> PluginDirectory::Remove(
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto removed = m_catalog.Remove(expected, reason);
+    if (removed) {
+        m_advertisements.reset();
+    }
     return removed;
 }
 
@@ -121,6 +127,7 @@ node_execution::RegistrationCloseResult PluginDirectory::CloseRegistration(
     // 活动登记和待提交握手共用一次同步边界，不能在两次查找之间让 Commit 穿过注销。
     auto removed = m_catalog.Remove(expected, node_execution::PluginRemovalReason::kUnregistered);
     if (removed) {
+        m_advertisements.reset();
         return {true, std::move(removed)};
     }
     const bool cancelled = m_catalog.CancelRegistration(expected);
@@ -160,6 +167,9 @@ std::vector<node_execution::PluginRemoved> PluginDirectory::Expire(node_executio
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto removed = m_catalog.Expire(now);
+    if (!removed.empty()) {
+        m_advertisements.reset();
+    }
     return removed;
 }
 
@@ -172,13 +182,26 @@ node_execution::PluginProjection PluginDirectory::Capture() const
 std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> PluginDirectory::CaptureAdvertisements() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return std::make_shared<const std::vector<PluginInstanceAdvertisement>>(m_catalog.CaptureAdvertisements(Now()));
+    const auto now = Now();
+    if (m_advertisements && now >= m_advertisementSampledAt && now < m_advertisementValidUntil) {
+        return m_advertisements;
+    }
+    auto snapshot = m_catalog.CaptureAdvertisements(now);
+    auto advertisements =
+        std::make_shared<const std::vector<PluginInstanceAdvertisement>>(std::move(snapshot.instances));
+    m_advertisements = std::move(advertisements);
+    m_advertisementSampledAt = now;
+    m_advertisementValidUntil = snapshot.validUntil;
+    return m_advertisements;
 }
 
 std::vector<node_execution::PluginRemoved> PluginDirectory::Clear(node_execution::PluginRemovalReason reason)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     auto removed = m_catalog.Clear(reason);
+    if (!removed.empty()) {
+        m_advertisements.reset();
+    }
     return removed;
 }
 

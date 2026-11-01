@@ -24,6 +24,104 @@ import process_control
 from watchdog import Watchdog, WatchdogError
 
 
+class MaintenanceJournalTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='dcp-maintenance-test-')
+        self.addCleanup(self.temporary.cleanup)
+        self.prefix = Path(self.temporary.name)
+
+    def test_large_complete_plan_uses_maintenance_budget_and_keeps_runtime_limit(self):
+        from maintenance import FileJournal, read_journal, recover_files
+        from managed_process import read_record
+        paths = [self.prefix / ('asset-' + str(index)) for index in range(800)]
+        journal = FileJournal(self.prefix, paths)
+        self.assertGreater(journal.record.stat().st_size, 64 * 1024)
+        self.assertEqual(len(read_journal(journal.record)['files']), 800)
+        with self.assertRaisesRegex(ValueError, '有界'):
+            read_record(journal.record)
+        paths[0].write_text('未提交资产')
+        self.assertEqual(recover_files(self.prefix), 'rolled_back')
+        self.assertFalse(paths[0].exists())
+
+    def test_complete_plan_over_budget_fails_before_backups_or_target_changes(self):
+        import maintenance
+        path = self.prefix / 'existing'
+        path.write_text('原件')
+        paths = [path, *[self.prefix / ('asset-' + str(index)) for index in range(50)]]
+        with mock.patch.object(maintenance, 'JOURNAL_LIMIT', 512):
+            with self.assertRaisesRegex(ValueError, '维护记录超过'):
+                maintenance.FileJournal(self.prefix, paths)
+        self.assertEqual(path.read_text(), '原件')
+        self.assertFalse((self.prefix / 'data').exists())
+
+    def test_exact_metadata_budget_includes_rollback_phase_and_deduplicates_paths(self):
+        import maintenance
+        target = self.prefix / 'original'
+        target.write_text('原件')
+        journal = maintenance.FileJournal(self.prefix, [target, str(target)])
+        self.assertEqual(len(journal.value['files']), 1)
+        maximum = len((json.dumps({**journal.value, 'phase': 'rolled_back'}, ensure_ascii=False) + '\n').encode())
+        journal.commit()
+        with mock.patch.object(maintenance, 'JOURNAL_LIMIT', maximum):
+            exact = maintenance.FileJournal(self.prefix, [target])
+            target.write_text('未提交')
+            exact.rollback()
+            self.assertEqual(exact.record.stat().st_size, maximum)
+            saved = exact.record.read_bytes()
+            with self.assertRaisesRegex(ValueError, '维护记录超过'):
+                maintenance.FileJournal(self.prefix, [target, self.prefix / 'extra'])
+            self.assertEqual(exact.record.read_bytes(), saved)
+            self.assertTrue(exact.directory.exists())
+        self.assertEqual(target.read_text(), '原件')
+
+    def test_outer_stop_keeps_exhaustion_and_changes_intent_even_without_live_generation(self):
+        import managed_process
+        saved = {'version': 1, 'boot_id': 'previous-boot', 'project_running': True, 'daemon_stopped': True,
+                 'operation': None, 'children': {'plugin-model': {'kind': 'plugin', 'name': 'model',
+                     'desired_running': True, 'starts': [123.0], 'retry_at': 456.0, 'budget_exhausted': True}}}
+        managed_process.atomic_record(self.prefix / 'run/supervision.json', saved)
+        with mock.patch.object(managed_process, 'current_runs', return_value=[]):
+            self.assertEqual(managed_process.request_project_stop(self.prefix, 'plugin', 'model'), [])
+        state = managed_process.read_supervision(self.prefix)
+        child = state['children']['plugin-model']
+        self.assertTrue(child['budget_exhausted'])
+        self.assertFalse(child['desired_running'])
+        self.assertEqual(child['starts'], [])
+        self.assertEqual(child['retry_at'], 0)
+        self.assertTrue(state['project_running'])
+        self.assertEqual(state['boot_id'], managed_process.boot_id())
+
+    def test_created_model_is_rolled_back_only_while_prepared(self):
+        from maintenance import FileJournal, recover_files
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                staged = self.prefix / ('staged-' + str(committed))
+                staged.mkdir()
+                (staged / 'model.so').write_bytes(b'algorithm')
+                target = self.prefix / ('model-' + str(committed))
+                config = self.prefix / ('instance-' + str(committed) + '.yaml')
+                journal = FileJournal(self.prefix, [config], created_directories=((target, staged),))
+                staged.rename(target)
+                config.write_text('本次实例')
+                if committed:
+                    journal.commit()
+                self.assertEqual(recover_files(self.prefix), 'committed' if committed else 'rolled_back')
+                self.assertEqual(target.exists(), committed)
+                self.assertEqual(config.exists(), committed)
+
+    def test_created_directory_replacement_is_preserved_on_recovery(self):
+        from maintenance import FileJournal, recover_files
+        staged, target = self.prefix / 'staged', self.prefix / 'model'
+        staged.mkdir()
+        FileJournal(self.prefix, [], created_directories=((target, staged),))
+        # 目标不是当时记录的目录 inode，不能将外来内容当作导入残件删除。
+        target.mkdir()
+        (target / 'operator.txt').write_text('现场文件')
+        with self.assertRaisesRegex(OSError, '其他对象替换'):
+            recover_files(self.prefix)
+        self.assertEqual((target / 'operator.txt').read_text(), '现场文件')
+
+
 class DeploymentTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="dcp-deployment-test-")
@@ -488,6 +586,36 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(spawn.call_args.kwargs["start_new_session"])
         self.assertNotIn("NOTIFY_SOCKET", spawn.call_args.kwargs["env"])
         self.assertNotIn("DCP_READY_FD", spawn.call_args.kwargs["env"])
+
+    def test_manual_bootstrap_accepts_recovered_degraded_supervisor(self):
+        program = self.prefix / 'bin/dcpctl'
+        program.parent.mkdir()
+        program.write_text('#!/bin/sh\n')
+        program.chmod(0o755)
+        process = mock.Mock()
+        process.poll.return_value = None
+        with mock.patch.object(deployment, 'online_status', side_effect=[None, {'phase': 'degraded'}]), \
+             mock.patch.object(deployment, 'alive_record', return_value=None), \
+             mock.patch.object(deployment.subprocess, 'Popen', return_value=process):
+            self.assertEqual(deployment.watchdog_command(self.prefix, 'start')['phase'], 'degraded')
+        process.terminate.assert_not_called()
+
+    def test_offline_restart_bootstraps_then_sends_explicit_restart(self):
+        args = argparse.Namespace(prefix=self.prefix, action='restart', kind='all', name=None,
+                                  foreground=False, timeout=None)
+        with mock.patch.object(deployment, 'online_status', return_value=None), \
+             mock.patch.object(deployment, 'watchdog_command', return_value={'phase': 'degraded'}) as bootstrap, \
+             mock.patch.object(deployment, 'request', return_value={'phase': 'running'}) as command:
+            self.assertEqual(deployment.run_cli(args)['phase'], 'running')
+        bootstrap.assert_called_once_with(self.prefix, 'start')
+        self.assertEqual(command.call_args.args, (self.prefix, 'restart'))
+        self.assertEqual(command.call_args.kwargs['kind'], 'all')
+        args.action = 'start'
+        with mock.patch.object(deployment, 'online_status', return_value=None), \
+             mock.patch.object(deployment, 'watchdog_command', return_value={'phase': 'degraded'}), \
+             mock.patch.object(deployment, 'request') as command:
+            self.assertEqual(deployment.run_cli(args)['phase'], 'degraded')
+        command.assert_not_called()
 
     def test_manual_stop_does_not_signal_reused_or_mismatching_process_identity(self):
         for ticks, executable, blocked in (("0", sys.executable, False),

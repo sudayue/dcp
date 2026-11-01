@@ -36,7 +36,7 @@ def check_tools():
         "git", "bash", "cmake", "ninja", "gcc", "g++", "make", "perl",
         "ar", "as", "ld", "ranlib", "strip", "tar", "gzip", "sha256sum",
         "uname", "sed", "grep", "awk", "find", "cp", "mv", "mkdir", "mktemp",
-        "tr", "dirname", "cat", "readlink", "rm", "tee", "nproc",
+        "tr", "dirname", "cat", "readlink", "rm", "tee", "nproc", "flock",
     )
     missing = [name for name in required if shutil.which(name) is None]
     if missing:
@@ -57,6 +57,22 @@ def check_tools():
     if version(command_output("perl", "-e", perl_check)) < (5, 10, 0):
         raise ValueError("OpenSSL 源码构建需要 Perl >=5.10。")
     print(".".join(map(str, cmake_version)))
+
+
+def preparation_digest(root, cmake_version):
+    digest = hashlib.sha256(cmake_version.encode())
+    for tool in ("gcc", "g++"):
+        digest.update(command_output(tool, "-dumpfullversion", "-dumpversion").encode())
+        digest.update(str(shutil.which(tool)).encode())
+    digest.update(platform.machine().encode())
+    candidates = [root / "conan/CONAN_VERSION"]
+    for directory in ("recipes", "profiles"):
+        candidates.extend((root / "conan" / directory).rglob("*"))
+    for path in sorted(candidates):
+        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+            digest.update(str(path.relative_to(root)).encode())
+            digest.update(path.read_bytes())
+    print(digest.hexdigest())
 
 
 def write_profile(detected_path, output_path, cmake_version):
@@ -186,6 +202,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("tools")
+    preparation = commands.add_parser("preparation-digest")
+    preparation.add_argument("root", type=Path)
+    preparation.add_argument("cmake_version")
     profile_parser = commands.add_parser("profile")
     profile_parser.add_argument("detected", type=Path)
     profile_parser.add_argument("output", type=Path)
@@ -211,6 +230,8 @@ def main():
     try:
         if args.command == "tools":
             check_tools()
+        elif args.command == "preparation-digest":
+            preparation_digest(args.root, args.cmake_version)
         elif args.command == "profile":
             write_profile(args.detected, args.output, args.cmake_version)
         elif args.command == "archives":

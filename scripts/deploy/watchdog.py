@@ -224,16 +224,22 @@ class Watchdog:
             saved = read_supervision(self.prefix)
         except FileNotFoundError:
             pass
-        if saved and saved.get('boot_id') == boot_id() and not saved.get('daemon_stopped'):
-            self._project_desired = saved['project_running']
-            self._pending_operation = saved.get('operation')
+        if saved:
+            # 监督事实恢复不要求仍有活进程；正常关闭也不能解除耗尽锁存。
+            self._recovered = True
+            same_boot = saved['boot_id'] == boot_id()
+            restore_desires = same_boot and not saved['daemon_stopped']
+            if restore_desires:
+                self._project_desired = saved['project_running']
+                self._pending_operation = saved.get('operation')
             for value in saved['children'].values():
                 child = self._child(value['kind'], value['name'])
-                child.desired_running = value['desired_running']
-                child.starts = deque(value['starts'])
+                child.starts = deque(value['starts']) if same_boot else deque()
                 child.budget_exhausted = value['budget_exhausted']
-                child.retry_at = value['retry_at']
-                self._restored_desires.add(child.name)
+                child.retry_at = value['retry_at'] if same_boot else 0.0
+                if restore_desires:
+                    child.desired_running = value['desired_running']
+                    self._restored_desires.add(child.name)
         runs = []
         for pointer in sorted((self.prefix / 'run/instances').glob('*/current.json')):
             try:
@@ -345,7 +351,10 @@ class Watchdog:
                 self._save_supervision()
                 await self._stop_children(selected, deadline)
                 if action == 'restart':
-                    for child in selected:
+                    kind = arguments.get('kind', 'all')
+                    targets = [child for child in self._children.values() if kind in {'all', 'platform'}
+                               or (child.kind == 'plugin' and (kind == 'plugins' or child.name == arguments.get('name')))]
+                    for child in targets:
                         child.reset_restart_budget()
                 operation['phase'] = 'starting'
                 self._save_supervision()
@@ -394,7 +403,8 @@ class Watchdog:
                 await self.refresh_state()
             committed = False
             try:
-                journal = read_record(self.prefix / 'data/supervision/maintenance.json')
+                from maintenance import read_journal
+                journal = read_journal(self.prefix / 'data/supervision/maintenance.json')
                 committed = journal.get('command_id') == operation['id'] and journal['phase'] == 'committed'
             except FileNotFoundError:
                 pass
@@ -570,8 +580,12 @@ class Watchdog:
                 self._initializing = False
                 self._update_phase()
                 self._save_supervision()
-                notify_systemd("READY=1\nSTATUS=DCP 项目已就绪")
-                print("DCP 看门狗及启用的子进程已就绪", flush=True)
+                if self._phase == 'running':
+                    notify_systemd("READY=1\nSTATUS=DCP 项目已就绪")
+                    print("DCP 看门狗及启用的子进程已就绪", flush=True)
+                else:
+                    notify_systemd("READY=1\nSTATUS=DCP 监督器在线，项目状态：" + self._phase)
+                    print("DCP 监督器在线，项目状态：" + self._phase, flush=True)
                 reconcile = asyncio.create_task(self._reconcile())
                 scanning = asyncio.create_task(self._scan_models(discover)) if discover is not None else None
                 closing = asyncio.create_task(self._closing.wait())
@@ -918,6 +932,8 @@ class Watchdog:
             return False
         # 窗口流逝只影响尚未耗尽的预算；耗尽事实只能由显式 restart 解除。
         if child.budget_exhausted:
+            child.phase = "blocked"
+            child.error = "启动额度已耗尽；显式 restart 可重置"
             return False
         now = time.monotonic()
         child.expire_start_attempts(now, self._start_window)

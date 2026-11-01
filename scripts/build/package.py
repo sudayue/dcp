@@ -13,6 +13,9 @@ import sys
 import tarfile
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cache_lease import build_cache_lease
+
 ROOT = Path(__file__).resolve().parents[2]
 # ELF 公共头布局：e_ident[EI_DATA] 位于第 5 字节，e_machine 从第 18 字节开始。
 ELF_HEADER_PREFIX_BYTES = 20
@@ -144,7 +147,7 @@ def prepare_component(component, build, stage, metadata):
     return manifest
 
 
-def package(mode):
+def _package(mode):
     build = ROOT / "build" / mode
     metadata = json.loads((build / "dcp-build-metadata.json").read_text())
     metadata["build_mode"] = mode
@@ -197,6 +200,11 @@ def package(mode):
         (output / f"{name}.tar.gz.sha256").write_text(digest(archive) + "  " + archive.name + "\n")
     print(f"全量包完成：{archive}（{len(shared)} 项唯一资产，{archive.stat().st_size / 1024 / 1024:.1f} MiB）")
     return archive
+
+
+def package(mode):
+    with build_cache_lease(ROOT / "build" / mode):
+        return _package(mode)
 
 
 def main(argv=None):

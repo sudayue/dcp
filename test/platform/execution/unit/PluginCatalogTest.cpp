@@ -362,7 +362,7 @@ TEST(PluginReleaseCatalog, EnabledSubsetsRouteWithoutChangingCompleteRelease)
         FAIL() << "替代操作实例未能取得预留目标";
     }
     EXPECT_EQ(alternate->instanceId, second.instanceId);
-    const auto snapshot = catalog.CaptureAdvertisements(now);
+    const auto snapshot = catalog.CaptureAdvertisements(now).instances;
     ASSERT_EQ(snapshot.size(), 2U);
     for (const auto& instance : snapshot) {
         EXPECT_EQ(instance.advertisement.contract.operations.size(), 2U);

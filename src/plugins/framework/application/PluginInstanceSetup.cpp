@@ -105,8 +105,18 @@ nlohmann::json DescribePluginInstance(
     const auto& release = plugin.Contract().release;
     const auto& execution = setup.execution;
     nlohmann::json operations = nlohmann::json::array();
+    nlohmann::json effectiveOperations = nlohmann::json::array();
+    std::size_t maxInputSize = 0;
+    std::size_t maxResultSize = 0;
     for (const auto& operation : execution.operations) {
         operations.push_back(operation.operation.name);
+        effectiveOperations.push_back(
+            {{"name", operation.operation.name},
+             {"max_input_size", operation.maxInputBytes},
+             {"max_result_size", operation.maxResultBytes}}
+        );
+        maxInputSize = std::max(maxInputSize, operation.maxInputBytes);
+        maxResultSize = std::max(maxResultSize, operation.maxResultBytes);
     }
     nlohmann::json description = {
         {"adapter", options.component == "model" ? "model" : ""},
@@ -120,14 +130,15 @@ nlohmann::json DescribePluginInstance(
         {"shutdown_timeout", options.shutdownTimeout.count()},
         {"log_file", options.logFile},
         {"enabled_operations", std::move(operations)},
+        {"effective_operations", std::move(effectiveOperations)},
         {"max_running", execution.maxActiveExecutions},
-        {"max_result_size", execution.operations.front().maxResultBytes},
+        {"max_result_size", maxResultSize},
         {"limits",
          {{"max_running", execution.maxActiveExecutions},
           {"max_queued", execution.maxQueuedTasks},
           {"max_queued_size", execution.maxQueuedInputBytes},
-          {"max_input_size", execution.operations.front().maxInputBytes},
-          {"max_result_size", execution.operations.front().maxResultBytes}}}
+          {"max_input_size", maxInputSize},
+          {"max_result_size", maxResultSize}}}
     };
     if (setup.instanceId.empty()) {
         description.erase("instance_id");

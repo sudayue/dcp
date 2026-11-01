@@ -15,12 +15,27 @@
 #include "AcousticHttpBridge.h"
 #include "DcpFastAcoustic.h"
 
+namespace {
+std::string testEndpoint;
+}
+
+// 隔离测试编译的消费者仅替换桥调用符号；实际HTTP解析和网络期限仍由原桥执行。
+namespace acoustic_http_bridge {
+HttpResponse PostJsonAtTestEndpoint(const HttpRequestOptions& options, const std::string& body)
+{
+    auto request = options;
+    request.url = testEndpoint;
+    return post_json(request, body);
+}
+}  // namespace acoustic_http_bridge
+
 int main(int argc, char** argv)
 {
-    if (argc != 3) {
+    if (argc != 4) {
         return 2;
     }
     const std::string mode = argv[2];
+    testEndpoint = argv[3];
     if (mode == "capacity") {
         constexpr std::size_t kCells = 4000000;
         std::vector<double> field(kCells + 1, -999);
@@ -45,7 +60,7 @@ int main(int argc, char** argv)
     if (mode == "bridge-timeout" || mode == "bridge-large") {
         std::ifstream file(argv[1]);
         acoustic_http_bridge::HttpRequestOptions options;
-        options.url = "http://127.0.0.1:8710/api/dcp/v4/plugins/dcp.acoustic/calculate";
+        options.url = testEndpoint;
         options.maxResponseBytes = 32 * 1024 * 1024;
         options.requestTimeoutMs = mode == "bridge-timeout" ? 50 : 2000;
         const auto started = std::chrono::steady_clock::now();

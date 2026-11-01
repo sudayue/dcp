@@ -36,6 +36,13 @@ dcp_add_gtest(dcp_platform_job_registry_test
     LIBS dcp_platform_job dcp::identity
 )
 
+dcp_add_gtest(dcp_platform_job_result_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/JobResultTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_job dcp::identity
+)
+
 dcp_add_gtest(dcp_platform_job_executor_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/JobExecutorTest.cpp
@@ -80,6 +87,14 @@ dcp_add_gtest(dcp_platform_api_server_test
     LIBS nlohmann_json::nlohmann_json dcp_platform_api dcp_test_http_client
 )
 set_tests_properties(dcp_platform_api_server_test PROPERTIES TIMEOUT 90)
+
+dcp_add_gtest(dcp_platform_api_sending_test
+    MODULE platform LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/unit/HttpSendingTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS nlohmann_json::nlohmann_json dcp_platform_api dcp_test_http_client dcp::identity
+)
+set_tests_properties(dcp_platform_api_sending_test PROPERTIES TIMEOUT 90)
 
 dcp_add_gtest(dcp_platform_api_dependency_test
     MODULE platform LAYER unit

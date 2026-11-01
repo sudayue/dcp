@@ -298,11 +298,55 @@ TEST(FastAcousticFullResult, FailureDoesNotReplaceCompletedResult)
     const auto before = codec::Encode(result, 1024 * 1024);
     auto invalid = Input("Ray");
     invalid["RunType"] = "unknown";
+    auto missingAngles = Input("Ray");
+    missingAngles.erase("Angles");
     std::string message;
-    EXPECT_EQ(FastAcousticRun(invalid, pool, result, message), FastAcousticStatus::kInvalidArgument);
-    EXPECT_EQ(codec::Encode(result, 1024 * 1024), before);
+    for (const auto& input : {invalid, nlohmann::json::object(), missingAngles}) {
+        SCOPED_TRACE(input.dump());
+        EXPECT_EQ(FastAcousticRun(input, pool, result, message), FastAcousticStatus::kInvalidArgument);
+        EXPECT_FALSE(message.empty());
+        EXPECT_EQ(codec::Encode(result, 1024 * 1024), before);
+    }
     pool.Close();
     EXPECT_EQ(FastAcousticRun(Input("Ray"), pool, result, message), FastAcousticStatus::kExecutionFailed);
+}
+
+TEST(FastAcousticFullResult, RejectsInvalidReceiverAxesBeforeAllocationAndKeepsCompletedResult)
+{
+    ThreadPool pool(1);
+    auto result = Solve(Input("Ray"), pool);
+    const auto before = codec::Encode(result, 1024 * 1024);
+    const std::vector<nlohmann::json> invalidCounts{
+        0,
+        -1,
+        1.5,
+        2.0,
+        "1",
+        nullptr,
+        true,
+        static_cast<std::int64_t>(std::numeric_limits<int>::max()) + 1,
+        std::uint64_t{4294967297},
+        std::numeric_limits<std::uint64_t>::max()
+    };
+    for (const auto& [axis, field] : {std::pair{"RecvRange", "NRr"}, std::pair{"RecvDepth", "NRz"}}) {
+        auto input = Input("Coherent");
+        input["Angles"]["NumRays"] = 0;
+        input[axis] = nlohmann::json::array();
+        std::string message;
+        SCOPED_TRACE(axis);
+        EXPECT_EQ(FastAcousticRun(input, pool, result, message), FastAcousticStatus::kInvalidArgument);
+        EXPECT_FALSE(message.empty());
+        EXPECT_EQ(codec::Encode(result, 1024 * 1024), before);
+        for (const auto& count : invalidCounts) {
+            SCOPED_TRACE(count.dump());
+            input[axis] = {{"Start", 1.0}, {"End", 2.0}, {field, count}};
+            EXPECT_EQ(FastAcousticRun(input, pool, result, message), FastAcousticStatus::kInvalidArgument);
+            EXPECT_FALSE(message.empty());
+            EXPECT_EQ(codec::Encode(result, 1024 * 1024), before);
+        }
+    }
+    std::string message;
+    EXPECT_EQ(FastAcousticRun(Input("Coherent"), pool, result, message), FastAcousticStatus::kSucceeded) << message;
 }
 
 TEST(FastAcousticFullResult, CodecWritesFixedLittleEndianHeaderAndBinary64Bits)

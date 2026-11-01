@@ -1,7 +1,7 @@
 # DCP Docker 交付
 
 镜像使用正式 platform 组件安装清单。相同 `dcp_platform` 按配置启用 combined/control/execution，
-combined 本地直接派发；计算仍在独立的 `dcp_plugin_acoustic` 或 `dcp_plugin_model` 容器中通过 RPC v13 完成。
+combined 本地直接派发；计算仍在独立的 `dcp_plugin_acoustic` 或 `dcp_plugin_model` 容器中通过现行公共 RPC 完成。
 容器不扫描 ZIP、不拉起子插件，也不创建路由旁路。
 
 ## 构建
@@ -20,7 +20,8 @@ docker build --build-arg BUILD_BASE=dcp-build-base:24.04-amd64 \
   -f docker/Dockerfile.plugin-base -t dcp-plugin-base:latest .
 ```
 
-aarch64 使用 `24.04-arm64` 基础镜像标签，在原生对应架构环境构建；不能用 amd64 库交付 arm64。基础缓存归档位于 `.cache/source/`，输入归档不在导出后删除。
+aarch64 使用 `24.04-arm64` 基础镜像标签，在原生对应架构环境构建；不能用 amd64 库交付 arm64。基础缓存归档位于 `.cache/source/`，输入归档不在导出后删除。基础构建脚本和 Dockerfile
+分别在消费前校验同名 `.sha256` 侧车，缺失或摘要不匹配均拒绝恢复。
 
 构建基础镜像默认归档到 `docker/images/dcp-build-base-24.04-<架构>.tar.gz`。
 已有归档时在构建前拒绝执行；再次构建可用 `--output /path/to/new-image.tar.gz` 指定新路径。
@@ -41,8 +42,7 @@ docker build --platform linux/arm64 -f scripts/build/verify_aarch64.Dockerfile \
 x86_64宿主先准备支持arm64的binfmt/QEMU；本轮使用QEMU10.2.3，旧仿真器曾出现编译器随机崩溃。
 `arm_sources`阶段可单独构建为诊断环境，在保留容器内完成相同Conan/CMake命令，避免失败丢失编译现场。
 最终由check-aarch64-artifacts.py检查三个正式程序和Model测试库，逐个核对aarch64 ELF及全部动态依赖。
-独立 HTTP 消费者是 Python 标准库脚本，在同一 ARM 进程环境中以 `-I -S` 执行原 15 场景及网络期限等
-六项补充合同；脚本摘要、Python 版本、架构及合同结果与 ELF 证据一起输出到
+独立 HTTP 消费者是 Python 标准库脚本，在同一 ARM 进程环境中以 `-I -S` 执行当前 CL/chunked、完整解码、容量、绝对期限和失败原子保存合同；脚本摘要、Python 版本、架构及合同结果与 ELF 证据一起输出到
 build/release/verification/aarch64-artifacts.json。Python 脚本不作为 ELF 检查，也无需编译消费者目标。
 构建验收不代表ARM实机性能、科学或多机器运行验收。
 2026-10-08本轮仿真已按用户要求停止，未完成正式目标验收；保留工具供ARM真实环境执行。

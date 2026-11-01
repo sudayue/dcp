@@ -299,7 +299,8 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
     }
     ASSERT_EQ(submit.response->statusCode, 200) << submit.response->body;
     EXPECT_EQ(submit.response->body, "bytes");
-    EXPECT_EQ(submit.response->HeaderValue("Content-Length"), "5");
+    EXPECT_TRUE(submit.response->HeaderValue("Content-Length").empty());
+    EXPECT_EQ(submit.response->HeaderValue("Transfer-Encoding"), "chunked");
     EXPECT_TRUE(submit.response->HeaderValue("DCP-Job-Id").empty());
     const auto job = GenerateUuidV4();
     const auto url = "/api/dcp/v4/jobs/" + job;
@@ -343,7 +344,8 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
     }
     EXPECT_EQ(current.response->statusCode, 200) << current.response->body;
     EXPECT_EQ(current.response->body, "new");
-    EXPECT_EQ(current.response->HeaderValue("Content-Length"), "3");
+    EXPECT_TRUE(current.response->HeaderValue("Content-Length").empty());
+    EXPECT_EQ(current.response->HeaderValue("Transfer-Encoding"), "chunked");
     EXPECT_TRUE(current.response->HeaderValue("DCP-Job-Id").empty());
     EXPECT_TRUE(host.Stop());
     EXPECT_TRUE(execution.Stop());

@@ -370,6 +370,9 @@ std::optional<FileFailure> FileStore::Reserve(const std::string& objectId, std::
     if (objectId.empty() || objectId.size() > 128 || maxFileSize == 0 || maxFileSize > m_impl->options.maxFileSize) {
         return FileFailure{FileCode::kInvalidArgument, "结果预留标识或单次字节预算无效"};
     }
+    auto file = std::make_shared<StoredFile>(m_impl->resources);
+    std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
+    // 与未写入预留同锁采样磁盘，不能把旧可用空间与更新后的预留拼成接纳依据。
     struct statvfs filesystem
     {
     };
@@ -381,8 +384,6 @@ std::optional<FileFailure> FileStore::Reserve(const std::string& objectId, std::
     const auto freeBlocks = static_cast<std::uint64_t>(filesystem.f_bavail);
     const auto availableBytes =
         fragmentBytes != 0 && freeBlocks > maxBytes / fragmentBytes ? maxBytes : freeBlocks * fragmentBytes;
-    auto file = std::make_shared<StoredFile>(m_impl->resources);
-    std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
     if (m_impl->files.contains(objectId)) {
         return FileFailure{FileCode::kDuplicate, "结果预留标识重复"};
     }
@@ -467,9 +468,16 @@ std::optional<FileFailure> FileWriter::Write(std::string_view bytes)
             if (count <= 0) {
                 return state.Fail(StorageError("写入载荷失败"));
             }
-            offset += static_cast<std::size_t>(count);
+            const auto written = static_cast<std::size_t>(count);
+            {
+                // 实际 write 不持存储锁；每次成功写入后立即消除对应未写预留，避免重复扣磁盘水位。
+                std::lock_guard<std::mutex> lock(state.file->resources->mutex);
+                state.file->unwrittenSize -= written;
+                state.file->resources->unwrittenSize -= written;
+            }
+            offset += written;
+            state.written += written;
         }
-        state.written += bytes.size();
         return std::nullopt;
     } catch (const std::exception& error) {
         return state.Fail("载荷写入异常：" + std::string(error.what()));

@@ -71,6 +71,7 @@ dcp_platform_library(dcp_platform_job
     job/JobService.cpp
     job/JobExecutor.cpp
     job/JobRegistry.cpp
+    job/JobResult.cpp
 )
 target_link_libraries(dcp_platform_job
     PUBLIC

@@ -12,6 +12,13 @@ namespace dcp {
 namespace {
 constexpr std::size_t kMaxConcurrentTransfers = 4;
 
+JobRegistryOptions MakeRegistryOptions(const PlatformOptions& options, const ControlStorage& files)
+{
+    auto jobs = options.jobs;
+    jobs.resultFiles = files.results;
+    return jobs;
+}
+
 JobServiceOptions MakeJobOptions(const PlatformOptions& options, const std::shared_ptr<storage::FileStore>& files)
 {
     auto jobs = options.dispatch;
@@ -23,8 +30,8 @@ JobServiceOptions MakeJobOptions(const PlatformOptions& options, const std::shar
 }  // namespace
 
 ControlRuntime::ControlRuntime(
-    const PlatformOptions& options, const std::string& instanceId, std::shared_ptr<storage::FileStore> files,
-    HttpGatewayQueries queries, std::optional<LocalExecutionPorts> local
+    const PlatformOptions& options, const std::string& instanceId, ControlStorage files, HttpGatewayQueries queries,
+    std::optional<LocalExecutionPorts> local
 )
     : m_instanceId(instanceId)
     , m_local(std::move(local))
@@ -36,7 +43,7 @@ ControlRuntime::ControlRuntime(
           m_nodes,
           TaskPublicationOptions{
               {options.rpcEndpoint, instanceId},
-              {files, options.maxLiveSessions, kMaxConcurrentTransfers, options.maxPayloadCacheSize},
+              {files.input, options.maxLiveSessions, kMaxConcurrentTransfers, options.maxPayloadCacheSize},
               {options.nodeRpc.connectTimeout, options.nodeRpc.rpcTimeout}
           },
           m_local ? m_local->tasks : LocalTaskExecutionPorts{}
@@ -48,8 +55,8 @@ ControlRuntime::ControlRuntime(
           ) { publication->Execute(target, std::move(execution), std::move(receive), std::move(done)); },
           options.taskLimits
       )
-    , m_jobs(options.jobs)
-    , m_dispatcher(m_jobs, m_coordinator, m_nodes, MakeJobOptions(options, files))
+    , m_jobs(MakeRegistryOptions(options, files))
+    , m_dispatcher(m_jobs, m_coordinator, m_nodes, MakeJobOptions(options, files.input))
     , m_gateway(m_nodes, m_dispatcher, MakeQueries(std::move(queries)), options.invocationTimeout)
     , m_http(
           options.http,
@@ -97,6 +104,7 @@ HttpGatewayQueries ControlRuntime::MakeQueries(HttpGatewayQueries queries)
 {
     queries.tasks = [tasks = &m_coordinator] { return tasks->Snapshot(); };
     queries.results = [this] { return m_jobs.ResultSnapshot(); };
+    queries.sending = [this] { return m_http.SendSnapshot(); };
     if (m_local) {
         queries.delivery = m_local->deliverySnapshot;
     }

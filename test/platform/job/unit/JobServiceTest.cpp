@@ -91,6 +91,17 @@ protected:
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-job-service-" + GenerateUuidV4());
         JobRegistryOptions registryOptions;
+        if (m_useColdResults) {
+            storage::FileStoreOptions files;
+            files.directory = m_directory / "results";
+            files.maxTotalSize = 8;
+            files.maxFileSize = 8;
+            files.minFreeSize = 0;
+            m_resultFiles = std::make_shared<storage::FileStore>(files);
+            registryOptions.resultFiles = m_resultFiles;
+            registryOptions.maxHotResults = 0;
+            registryOptions.maxHotResultBytes = 0;
+        }
 
         registryOptions.clockNow = [this] {
             if (m_inResultCompletion && m_failNextCompletionClock.exchange(false)) {
@@ -177,6 +188,7 @@ protected:
         m_workers.reset();
         m_db.reset();
         m_jobs.reset();
+        m_resultFiles.reset();
         std::filesystem::remove_all(m_directory);
     }
     void Report(std::vector<PluginAdvertisement> descriptors)
@@ -243,6 +255,8 @@ protected:
     const NodeSessionIdentity m_session{"127.0.0.1:1", "00000000-0000-4000-8000-000000000002"};
     std::filesystem::path m_directory;
     std::unique_ptr<JobRegistry> m_jobs;
+    bool m_useColdResults = false;
+    std::shared_ptr<storage::FileStore> m_resultFiles;
     std::unique_ptr<RuntimeDb> m_db;
     std::unique_ptr<NodeService> m_workers;
     std::unique_ptr<TaskCoordinator> m_coordinator;
@@ -255,6 +269,28 @@ protected:
     std::condition_variable m_condition;
     std::vector<Call> m_pending;
 };
+class ColdResultJobServiceTest : public JobServiceTest
+{
+protected:
+    void SetUp() override
+    {
+        m_useColdResults = true;
+        JobServiceTest::SetUp();
+        if (!HasFatalFailure()) {
+            ASSERT_FALSE(m_resultFiles->Reserve("occupied", 8));
+        }
+    }
+    bool WaitForStorage()
+    {
+        const auto deadline = std::chrono::steady_clock::now() + 1s;
+        while (m_jobs->ResultSnapshot().resources.waitingForStorage == 0 && std::chrono::steady_clock::now() < deadline
+        ) {
+            std::this_thread::yield();
+        }
+        return m_jobs->ResultSnapshot().resources.waitingForStorage == 1;
+    }
+};
+
 class PartialJobServiceTest final : public JobServiceTest
 {
 public:
@@ -334,6 +370,146 @@ TEST_F(JobServiceTest, InvokeRootOwnsOpaqueInputAndReleasesCallerCapacityBeforeW
     EXPECT_EQ(success.result.MemoryBytes(), bytes);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     success.result.Release();
+    EXPECT_EQ(m_calls.load(), 1);
+}
+
+TEST_F(JobServiceTest, ReceiverFailureKeepsItsPreciseCodeAndExecutionFactAfterTransportCompletion)
+{
+    std::vector<std::string> retained;
+    // 本夹具没有冷缓存；四份未领取结果耗尽热席位，下一次接收工厂必须精确冻结失败。
+    for (int index = 0; index < 4; ++index) {
+        const auto started = Submit();
+        ASSERT_EQ(started.code, JobStartCode::kOk);
+        auto call = WaitCall();
+        Finish(call, test::MakeJobResult("retained"));
+        EXPECT_EQ(WaitState(started.jobId, JobState::kSucceeded).State(), JobState::kSucceeded);
+        retained.push_back(started.jobId);
+    }
+    auto invoked = std::async(std::launch::async, [this] { return m_service->InvokeRoot(RootRequest()); });
+    auto call = WaitCall();
+    Finish(call, test::MakeJobResult("rejected"));
+    ASSERT_EQ(invoked.wait_for(500ms), std::future_status::ready);
+    auto result = invoked.get();
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(result));
+    const auto& failure = std::get<RootInvocationFailure>(result);
+    if (!failure.job) {
+        FAIL() << "根调用失败未保留本代 Job";
+    }
+    ASSERT_TRUE(failure.job->Failure());
+    EXPECT_EQ(failure.job->Failure()->execution.code, ExecutionCode::kUnavailable);
+    EXPECT_EQ(failure.job->Failure()->execution.fact, execution_contract::ExecutionFact::kMayContinue);
+    EXPECT_NE(failure.job->Failure()->message.find("未装配冷缓存"), std::string::npos);
+    EXPECT_EQ(m_jobs->ResultSnapshot().resources.hotEntries, 4U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 4U);
+    EXPECT_EQ(m_coordinator->Snapshot().rootTrees, 0U);
+    for (const auto& jobId : retained) {
+        m_jobs->ReleaseResult(jobId);
+    }
+    EXPECT_EQ(m_jobs->ResultSnapshot().resources.hotBytes, 0U);
+}
+
+TEST_F(ColdResultJobServiceTest, StorageWaitKeepsTheOriginalDeadlineAndTimeoutSurvivesGenericCompletion)
+{
+    auto request = RootRequest("input", 500ms);
+    const auto deadline = request.deadline;
+    auto invoked = std::async(std::launch::async, [this, request = std::move(request)]() mutable {
+        return m_service->InvokeRoot(std::move(request));
+    });
+    auto call = WaitCall();
+    auto receiving = std::async(std::launch::async, [&] { Finish(call, test::MakeJobResult("body")); });
+    ASSERT_TRUE(WaitForStorage());
+    ASSERT_EQ(receiving.wait_for(1s), std::future_status::ready);
+    receiving.get();
+    ASSERT_EQ(invoked.wait_for(500ms), std::future_status::ready);
+    auto outcome = invoked.get();
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(outcome));
+    const auto& failure = std::get<RootInvocationFailure>(outcome);
+    if (!failure.job) {
+        FAIL() << "根调用失败未保留本代 Job";
+    }
+    ASSERT_TRUE(failure.job->Failure());
+    EXPECT_EQ(failure.code, RootInvocationFailureCode::kExecution);
+    EXPECT_EQ(failure.job->deadline, deadline);
+    EXPECT_EQ(failure.job->State(), JobState::kTimedOut);
+    EXPECT_EQ(failure.job->Failure()->execution.code, ExecutionCode::kTimeout);
+    EXPECT_TRUE(failure.job->ExecutionMayContinue());
+    // NativeTaskTestSupport 已把工厂失败泛化为 kInternal 并调用 done；它不能覆盖先冻结的 Timeout。
+    EXPECT_FALSE(m_jobs->CompleteTask(
+        failure.job->jobId, TaskOutcome::Failed(ExecutionCode::kTransportFailure, "迟到的传输失败"),
+        failure.job->resultToken
+    ));
+    const auto retained = m_service->GetJob(failure.job->jobId);
+    if (!retained) {
+        FAIL() << "已冻结的 Job 未保留";
+    }
+    EXPECT_EQ(retained->Failure()->execution.code, ExecutionCode::kTimeout);
+    EXPECT_EQ(m_jobs->ResultSnapshot().resources.waitingForStorage, 0U);
+    EXPECT_EQ(m_jobs->ResultSnapshot().resources.hotBytes, 0U);
+    EXPECT_EQ(m_coordinator->Snapshot().rootTrees, 0U);
+    EXPECT_EQ(m_calls.load(), 1);
+}
+
+TEST_F(ColdResultJobServiceTest, CancellingColdWaitPreservesCancellationAfterTheGenericTransportTail)
+{
+    auto invoked = std::async(std::launch::async, [this] { return m_service->InvokeRoot(RootRequest()); });
+    auto call = WaitCall();
+    const auto jobId = call.invocation.assignment.binding.rootTaskId;
+    auto receiving = std::async(std::launch::async, [&] { Finish(call, test::MakeJobResult("body")); });
+    ASSERT_TRUE(WaitForStorage());
+    const auto cancelled = m_service->CancelJob(jobId);
+    if (!cancelled) {
+        FAIL() << "冷容量等待中的 Job 未能取消";
+    }
+    EXPECT_EQ(cancelled->State(), JobState::kCancelled);
+    ASSERT_EQ(receiving.wait_for(500ms), std::future_status::ready);
+    receiving.get();
+    ASSERT_EQ(invoked.wait_for(500ms), std::future_status::ready);
+    auto outcome = invoked.get();
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(outcome));
+    const auto& failure = std::get<RootInvocationFailure>(outcome);
+    if (!failure.job) {
+        FAIL() << "根调用失败未保留本代 Job";
+    }
+    ASSERT_TRUE(failure.job->Failure());
+    EXPECT_EQ(failure.job->Failure()->execution.code, ExecutionCode::kCancelled);
+    EXPECT_TRUE(failure.job->ExecutionMayContinue());
+    const auto retained = m_service->GetJob(jobId);
+    if (!retained) {
+        FAIL() << "已冻结的 Job 未保留";
+    }
+    EXPECT_EQ(retained->Failure()->execution.code, ExecutionCode::kCancelled);
+    EXPECT_EQ(m_jobs->ResultSnapshot().resources.waitingForStorage, 0U);
+    EXPECT_EQ(m_coordinator->Snapshot().rootTrees, 0U);
+    EXPECT_EQ(m_calls.load(), 1);
+}
+
+TEST_F(ColdResultJobServiceTest, ClosingServiceFreezesStoppingBeforeTheGenericTransportTail)
+{
+    auto invoked = std::async(std::launch::async, [this] { return m_service->InvokeRoot(RootRequest()); });
+    auto call = WaitCall();
+    const auto jobId = call.invocation.assignment.binding.rootTaskId;
+    auto receiving = std::async(std::launch::async, [&] { Finish(call, test::MakeJobResult("body")); });
+    ASSERT_TRUE(WaitForStorage());
+    m_service->Close();
+    ASSERT_EQ(receiving.wait_for(500ms), std::future_status::ready);
+    receiving.get();
+    ASSERT_EQ(invoked.wait_for(500ms), std::future_status::ready);
+    auto outcome = invoked.get();
+    ASSERT_TRUE(std::holds_alternative<RootInvocationFailure>(outcome));
+    const auto& failure = std::get<RootInvocationFailure>(outcome);
+    if (!failure.job) {
+        FAIL() << "根调用失败未保留本代 Job";
+    }
+    ASSERT_TRUE(failure.job->Failure());
+    EXPECT_EQ(failure.job->Failure()->execution.code, ExecutionCode::kStopping);
+    EXPECT_TRUE(failure.job->ExecutionMayContinue());
+    const auto retained = m_service->GetJob(jobId);
+    if (!retained) {
+        FAIL() << "已冻结的 Job 未保留";
+    }
+    EXPECT_EQ(retained->Failure()->execution.code, ExecutionCode::kStopping);
+    EXPECT_EQ(m_jobs->ResultSnapshot().resources.waitingForStorage, 0U);
+    EXPECT_EQ(m_coordinator->Snapshot().rootTrees, 0U);
     EXPECT_EQ(m_calls.load(), 1);
 }
 
@@ -541,8 +717,8 @@ TEST_F(JobServiceTest, PreservesOwnedInputUntilTheResultArrives)
     ASSERT_TRUE(record.Result());
     EXPECT_EQ(m_jobs->ResultSnapshot().size, bytes.size());
     auto result = m_service->GetResult(accepted.jobId);
-    ASSERT_TRUE(std::holds_alternative<payload::Payload>(result));
-    auto& body = std::get<payload::Payload>(result);
+    ASSERT_TRUE(std::holds_alternative<JobResult>(result));
+    auto& body = std::get<JobResult>(result);
     EXPECT_EQ(body.MemoryBytes(), bytes);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     body.Release();
@@ -778,8 +954,8 @@ TEST_F(JobServiceTest, DuplicatePortCallbacksConvergeExactlyOnce)
     EXPECT_FALSE(WaitState(accepted.jobId, JobState::kSucceeded).Failure());
     EXPECT_EQ(m_jobs->ResultSnapshot().size, 5U);
     auto result = m_service->GetResult(accepted.jobId);
-    ASSERT_TRUE(std::holds_alternative<payload::Payload>(result));
-    auto& body = std::get<payload::Payload>(result);
+    ASSERT_TRUE(std::holds_alternative<JobResult>(result));
+    auto& body = std::get<JobResult>(result);
     EXPECT_EQ(body.MemoryBytes(), "first");
     body.Release();
 }

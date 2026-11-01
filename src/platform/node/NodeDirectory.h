@@ -132,6 +132,9 @@ private:
     std::map<std::pair<std::string, std::string>, WorkerRouteBucket> m_workersByRelease;
     std::map<std::string, std::map<std::string, std::set<std::string>, PluginVersionLess>> m_versions;
     mutable std::shared_ptr<const PluginReleaseSnapshot> m_releaseSnapshot;
+    mutable std::uint64_t m_releaseSnapshotSequence = 0;
+    mutable NodeServiceTimePoint m_releaseSampledAt;
+    mutable NodeServiceTimePoint m_releaseValidThrough;
     std::uint64_t m_projectionSequence = 0;
 };
 }  // namespace dcp

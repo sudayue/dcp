@@ -17,7 +17,8 @@ python3 HttpClientMain.py \
 发射角 `Angles.Start/End` 单位是度。本样本的 `Box.r=1.0`，接收距离为 100 至 900 m。
 标准输出为一行 JSON，记录维度、字节数及调用端各阶段耗时；不返回实际线程数。
 `call_ms` 包含请求发送、排队、求解及完整响应接收；单次插件求解耗时从服务端内部日志读取。
-成功响应为 HTTP 200、`application/octet-stream`、精确 `Content-Length` 和 BTL1 正文。
+成功响应为 HTTP 200、`application/octet-stream` 和 BTL1 原始正文；HTTP/1.1 使用唯一的精确
+`Content-Length` 或标准 `Transfer-Encoding: chunked` 分帧，不同时发送二者。
 业务客户端只使用标准 HTTP 字段与 BTL1 自有头，不依赖内部任务或发布回执。
 BTL1 为 12 字节固定头（标识、深度数、距离数）和深度主序 binary64 TL，单位 dB；默认样例为 132 字节。
 失败或超时不自动重提；关闭连接由服务端取消内部 Job。
@@ -28,10 +29,10 @@ BTL1 为 12 字节固定头（标识、深度数、距离数）和深度主序 b
 实际线程数由服务端 max_running 及执行配额决定（默认池大小 8，无 8 的硬上限）并记录到日志，不属于 BTL1 结果。
 请求、完整响应接收和解码共用总期限；
 网络请求还有关闭 socket 的看门狗，慢速正文不能靠持续发送少量数据延长期限。
-客户端不跟随重定向，不读取代理环境变量。完整结果通过标准正文长度、BTL1 头、网格容量与有限数值校验后，
+客户端不跟随重定向，不读取代理环境变量。完整结果通过标准分帧、实际总字节额度、BTL1 头、网格容量与有限数值校验后，
 才以同目录临时文件替换输出。
 
-安装包中本目录可直接运行，无需 Conan、CMake 或生成业务协议代码。测试使用
+本源码目录可直接运行，无需 Conan、CMake 或生成业务协议代码；正式运行包不携带开发示例。测试使用
 `python3 -I -S HttpClientMain.py ...` 验证隔离的标准库运行方式。
 
 ## Global 风格 C++ 调用端适配
@@ -82,3 +83,11 @@ FullResultClient.py 显式选择 full，AcousticResult.py 仅使用标准库独�
 两者检查目录、版本、维度与完整长度，保留 NaN/复数与原有效记录顺序；终端只显示列形状和描述。
 客户端 max-bytes 默认 256 MiB，与插件固定发布额度一致；调用者可降低客户端消费额度。
 不会把未知/损坏/截断包写成成功结果。原有 BTL1 消费者继续用于 TL，不会自动解释 BAC1。
+
+HTTP 消费者同时接受唯一 Content-Length 或 chunked，拒绝两者并存。两种分帧均独立限制实际累计字节和绝对期限，完整解码成功后才原子替换输出；不会因响应丢失重新提交计算。
+
+外部适配验证入口 `test/FastAcoustic/system/run_external_acoustic_tests.py` 在证据目录写入真实
+`compile_commands.json`，保留各自有 C++ 消费者的 C++17 编译器、include 和告警参数。
+静态分析可以追加该真实数据库，例如
+`python3 scripts/verify.py tidy --compile-db <证据目录> examples/FastAcoustic/DcpFastAcoustic.cpp`；
+外部桥实现仍由其所有者维护，不纳入自有源码选择。

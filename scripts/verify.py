@@ -2,13 +2,18 @@
 """DCP 格式、静态分析和分层验证入口，不自动修改源码。"""
 
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build.cache_lease import build_cache_lease
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRS = {"src", "test", "plugins", "include", "examples"}
@@ -121,36 +126,26 @@ def check_output_streams(root=ROOT):
         raise VerificationError("\n".join(errors))
 
 
-def compilation_units(files, mode):
-    """确认每个编译单元真实存在于选定构建的数据库，禁止猜测编译参数。"""
-    if any(path.suffix not in UNIT_SUFFIXES for path in files):
-        raise VerificationError("tidy 需要 .cpp/.cc/.cxx 编译单元；头文件请通过包含它的实现检查")
-    database = ROOT / "build" / mode / "compile_commands.json"
-    if not database.is_file():
-        raise VerificationError(f"缺少 {database}；请先运行 ./scripts/build.sh {mode}")
-    try:
-        commands = json.loads(database.read_text(encoding="utf-8"))
-        if not isinstance(commands, list) or not commands:
-            raise ValueError("编译数据库为空或不是数组")
-        compiled = set()
-        for entry in commands:
-            directory = Path(entry["directory"])
-            if not directory.is_absolute():
-                directory = database.parent / directory
-            compiled.add((directory / entry["file"]).resolve())
-    except (ValueError, KeyError, TypeError) as error:
-        raise VerificationError(f"编译数据库无效：{database}：{error}") from error
-    missing = [str(path.relative_to(ROOT)) for path in files if path not in compiled]
-    if missing:
-        raise VerificationError("编译数据库缺少以下文件，请配置对应目标：" + "、".join(missing))
-    return database.parent
-
-
 def compiler_arguments(build_dir):
     """使用构建实际选择的 GCC，不让 LLVM 猜测到未安装标准库的其他版本。"""
     cache = build_dir / "CMakeCache.txt"
     if not cache.is_file():
-        raise VerificationError(f"缺少 {cache}；请先通过 build.sh 配置工程")
+        # 显式外部 runner 的数据库必须记录真实编译器，不读取另一个构建的 CMakeCache。
+        try:
+            entries = json.loads((build_dir / "compile_commands.json").read_text(encoding="utf-8"))
+            drivers = set()
+            for entry in entries:
+                arguments = entry.get("arguments") or shlex.split(entry["command"])
+                driver = Path(arguments[0])
+                if not driver.is_absolute() or not driver.is_file():
+                    raise ValueError("编译器必须是实际可执行文件的绝对路径")
+                drivers.add(str(driver))
+            if len(drivers) != 1:
+                raise ValueError("数据库必须包含唯一实际编译器")
+            compiler = drivers.pop()
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+            raise VerificationError(f"无法读取外部数据库的编译器：{error}") from error
+        return driver_arguments(compiler)
     cache_text = cache.read_text(encoding="utf-8")
     match = re.search(r"^CMAKE_CXX_COMPILER:(?:FILEPATH|STRING)=(.+)$", cache_text, re.MULTILINE)
     if not match:
@@ -168,7 +163,10 @@ def compiler_arguments(build_dir):
         match = re.search(r'^set\(CMAKE_CXX_COMPILER "([^"\n]+)"\)$', metadata.read_text(encoding="utf-8"), re.MULTILINE)
         if not match:
             raise VerificationError(f"C++ 编译器元数据未记录编译器：{metadata}")
-    compiler = match.group(1).strip()
+    return driver_arguments(match.group(1).strip())
+
+
+def driver_arguments(compiler):
     version = run([compiler, "--version"], stdout=subprocess.PIPE, text=True).stdout
     if "clang" in version.lower():
         return []
@@ -179,18 +177,86 @@ def compiler_arguments(build_dir):
     return [f"--extra-arg-before=--gcc-install-dir={library.parent}", "--extra-arg=-Wno-unknown-warning-option"]
 
 
-def check_tidy(files, mode):
-    """只分析显式编译单元；头文件诊断限定在当前仓库手写目录。"""
+def database_paths(mode, additional=None):
+    supplied = additional if isinstance(additional, (list, tuple)) else ([additional] if additional else [])
+    primary = ROOT / "build" / mode / "compile_commands.json"
+    candidates = ([primary] if primary.is_file() or not supplied else []) + list(supplied)
+    databases = []
+    for value in candidates:
+        path = Path(value).resolve()
+        if path.is_dir():
+            path /= "compile_commands.json"
+        if path not in databases:
+            databases.append(path)
+    return databases
+
+
+def database_files(database):
+    if not database.is_file():
+        raise VerificationError(f"缺少真实编译数据库：{database}")
+    try:
+        commands = json.loads(database.read_text(encoding="utf-8"))
+        if not isinstance(commands, list) or not commands:
+            raise ValueError("编译数据库为空或不是数组")
+        compiled = set()
+        for entry in commands:
+            directory = Path(entry["directory"])
+            if not directory.is_absolute():
+                directory = database.parent / directory
+            compiled.add((directory / entry["file"]).resolve())
+        return compiled
+    except (ValueError, KeyError, TypeError) as error:
+        raise VerificationError(f"编译数据库无效：{database}：{error}") from error
+
+
+def configured_files(mode, additional=None):
+    candidates = [path for path in select_files([], all_files=True) if path.suffix in UNIT_SUFFIXES]
+    compiled = set()
+    for database in database_paths(mode, additional):
+        compiled.update(database_files(database))
+    selected = [path for path in candidates if path in compiled]
+    missing = [path for path in candidates if path not in compiled]
+    print(f"tidy 已配置范围：{len(selected)} 个自有编译单元；未配置：{len(missing)} 个。", flush=True)
+    for path in missing:
+        print("未配置自有编译单元：" + path.relative_to(ROOT).as_posix(), flush=True)
+    if not selected:
+        raise VerificationError("已配置数据库未命中任何自有编译单元")
+    return selected
+
+
+def tidy_groups(files, mode, additional=None):
     if not files:
         raise VerificationError("tidy 未选中任何编译单元")
-    build_dir = compilation_units(files, mode)
-    extra = compiler_arguments(build_dir)
-    executable = llvm_tool("clang-tidy")
-    run([executable, f"--config-file={ROOT / '.clang-tidy'}", "--verify-config"])
-    run([
-        executable, "-p", build_dir, f"--config-file={ROOT / '.clang-tidy'}",
-        f"--header-filter=^{re.escape(str(ROOT))}/(src|test|plugins|include|examples)/", *extra, *files,
-    ])
+    if any(path.suffix not in UNIT_SUFFIXES for path in files):
+        raise VerificationError("tidy 需要 .cpp/.cc/.cxx 编译单元；头文件请通过包含它的实现检查")
+    pending = set(files)
+    groups = []
+    for database in database_paths(mode, additional):
+        compiled = database_files(database)
+        selected = [path for path in files if path in pending and path in compiled]
+        if selected:
+            groups.append((database.parent, selected))
+            pending.difference_update(selected)
+    if pending:
+        missing = "、".join(str(path.relative_to(ROOT)) for path in files if path in pending)
+        raise VerificationError("编译数据库缺少以下文件，请配置对应目标或提供真实补充数据库：" + missing)
+    return groups
+
+
+def check_tidy(files, mode, compile_db=None):
+    groups = tidy_groups(files, mode, compile_db)
+    with contextlib.ExitStack() as leases:
+        for directory, _ in groups:
+            leases.enter_context(build_cache_lease(directory))
+        executable = llvm_tool("clang-tidy")
+        run([executable, f"--config-file={ROOT / '.clang-tidy'}", "--verify-config"])
+        for directory, selected in groups:
+            extra = compiler_arguments(directory)
+            print(f"tidy 编译数据库：{directory}；本组 {len(selected)} 个自有编译单元。", flush=True)
+            run([
+                executable, "-p", directory, f"--config-file={ROOT / '.clang-tidy'}",
+                f"--header-filter=^{re.escape(str(ROOT))}/(src|test|plugins|include|examples)/", *extra, *selected,
+            ])
 
 
 def parser():
@@ -202,16 +268,24 @@ def parser():
         ("tidy", "检查指定编译单元，--all 检查 Git 跟踪的全部手写编译单元"),
     ):
         command = commands.add_parser(scenario, help=description, description=description)
-        command.add_argument("--all", action="store_true", help="显式选择全部跟踪源码")
+        selection = command.add_mutually_exclusive_group()
+        selection.add_argument("--all", action="store_true", help="严格选择全部自有源码，不跳过未配置编译单元")
         if scenario == "tidy":
             command.add_argument("--mode", choices=("debug", "release"), default="debug")
+            selection.add_argument("--configured", action="store_true", help="仅选择已配置真实数据库集合，并列出未覆盖源码")
+            command.add_argument("--compile-db", type=Path, action="append", default=[],
+                                 help="追加外部 runner 的真实 compile_commands.json 或所在目录，可重复")
         command.add_argument("files", nargs="*", help="相对于调用目录的文件路径")
     quick = commands.add_parser("quick", help="增量构建、选定测试及可选的格式/tidy 检查")
     quick.add_argument("--mode", choices=("debug", "release"), default="debug")
+    quick.add_argument("--compile-db", type=Path, action="append", default=[],
+                       help="追加自有外部消费者的真实编译数据库，可重复")
     quick.add_argument("--suite", action="append", default=[], help="测试集合，可重复")
     quick.add_argument("--regex", help="进一步选择测试名")
     quick.add_argument("files", nargs="*", help="头文件变更需同时列出受影响的编译单元")
-    commands.add_parser("full", help="全部格式、Debug/Release 构建测试、依赖隔离及 Debug tidy")
+    full = commands.add_parser("full", help="全部格式、Debug/Release 构建测试、依赖隔离及严格 Debug tidy")
+    full.add_argument("--compile-db", type=Path, action="append", default=[],
+                      help="追加严格全仓tidy所需的真实外部消费者编译数据库，可重复")
     commands.add_parser("output", help="检查普通生产实现裸输出，保留正式 Main 的 CLI 和启动错误通道")
     return argument_parser
 
@@ -221,7 +295,12 @@ def verify(args):
     if args.scenario == "output":
         check_output_streams()
     elif args.scenario in {"format", "tidy"}:
-        files = select_files(args.files, args.all)
+        if args.scenario == "tidy" and args.configured:
+            if args.files:
+                raise VerificationError("--configured 与显式文件列表不能同时使用")
+            files = configured_files(args.mode, args.compile_db)
+        else:
+            files = select_files(args.files, args.all)
         if args.scenario == "format":
             check_format(files)
         else:
@@ -229,7 +308,7 @@ def verify(args):
                 files = [path for path in files if path.suffix in UNIT_SUFFIXES]
                 if not files:
                     raise VerificationError("未选中任何编译单元")
-            check_tidy(files, args.mode)
+            check_tidy(files, args.mode, args.compile_db)
     elif args.scenario == "quick":
         if not args.suite and not args.regex:
             raise VerificationError("quick 必须用 --suite 或 --regex 显式选择测试")
@@ -249,7 +328,7 @@ def verify(args):
         run([*test_command, "--list"])
         run(test_command)
         if units:
-            check_tidy(units, args.mode)
+            check_tidy(units, args.mode, args.compile_db)
     else:
         check_output_streams()
         files = select_files([], all_files=True)
@@ -261,7 +340,7 @@ def verify(args):
                 sys.executable, ROOT / "scripts/ci/check-target-dependencies.py",
                 "--build-dir", ROOT / "build" / mode,
             ])
-        check_tidy([path for path in files if path.suffix in UNIT_SUFFIXES], "debug")
+        check_tidy([path for path in files if path.suffix in UNIT_SUFFIXES], "debug", args.compile_db)
     print(f"验证通过：{args.scenario}；仅覆盖所选范围，提示级诊断仍需评估", flush=True)
 
 
@@ -274,7 +353,7 @@ def main():
     except subprocess.CalledProcessError as error:
         print(f"错误：验证命令失败，退出码 {error.returncode}", file=sys.stderr)
         return error.returncode if error.returncode > 0 else 1
-    except OSError as error:
+    except (OSError, ValueError) as error:
         print(f"错误：验证工具或文件不可用：{error}", file=sys.stderr)
         return 2
     return 0

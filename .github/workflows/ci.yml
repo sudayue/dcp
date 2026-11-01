@@ -42,7 +42,7 @@ jobs:
       - name: Install system dependencies + Conan 2
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake clang-format-18 clang-tidy-18
+          sudo apt-get install -y ninja-build cmake clang-format-18 clang-tidy-18 iproute2 util-linux
           pip install "conan==$(cat conan/CONAN_VERSION)"
           # Conan 2 不会自动创建 default profile，新 runner 必须显式探测
           conan profile detect --force
@@ -51,11 +51,14 @@ jobs:
         run: ./scripts/build.sh ${{ matrix.build_type }}
 
       - name: Run tests
-        run: sudo python3 test/scripts/run_cgroup_tests.py --user "$(id -un)" -- python3 scripts/run_tests.py ${{ matrix.build_type }}
+        env:
+          DCP_BUILD_JOBS: "2"
+        run: python3 scripts/ci/run-isolated-tests.py ${{ matrix.build_type }} --suite all -- --parallel 2 --output-on-failure
 
-      - name: Check all Debug compilation units with clang-tidy 18
+      # 外部声学消费者依赖正式Global桥；在具备该依赖的runner用真实补充DB执行严格--all。
+      - name: Check configured Debug compilation units with clang-tidy 18
         if: matrix.build_type == 'debug'
-        run: ./scripts/verify.py tidy --all --mode debug
+        run: ./scripts/verify.py tidy --configured --mode debug
 
       - name: Check core source, compile and link isolation
         run: python3 scripts/ci/check-target-dependencies.py --build-dir build/${{ matrix.build_type }}
@@ -72,29 +75,20 @@ jobs:
       - name: Install dependencies + Conan 2
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake lcov
+          sudo apt-get install -y ninja-build cmake lcov iproute2 util-linux
           pip install "conan==$(cat conan/CONAN_VERSION)"
           conan profile detect --force
 
-      - name: Configure CMake with coverage (Conan)
-        run: |
-          python3 scripts/build/dependencies.py prepare
-          conan install . -of=build/debug -s build_type=Debug -pr=default -pr=conan/profiles/amd64 --build=missing
-          cmake -S . -B build/debug -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_TOOLCHAIN_FILE=build/debug/conan_toolchain.cmake \
-            -DBUILD_TESTING=ON \
-            -DDCP_USE_CONAN=ON \
-            -DENABLE_COVERAGE=ON
-
-      - name: Build
-        run: cmake --build build/debug -j$(nproc)
+      - name: Build with coverage through the standard entrypoint
+        run: DCP_ENABLE_COVERAGE=1 ./scripts/build.sh debug
 
       - name: Run tests
-        run: sudo python3 test/scripts/run_cgroup_tests.py --user "$(id -un)" -- python3 scripts/run_tests.py debug
+        env:
+          DCP_BUILD_JOBS: "2"
+        run: python3 scripts/ci/run-isolated-tests.py debug --suite all -- --parallel 2 --output-on-failure
 
       - name: Generate coverage report
-        run: cmake --build build/debug --target coverage-report
+        run: python3 scripts/build/cache_lease.py --run build/debug -- cmake --build build/debug --target coverage-report
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v4

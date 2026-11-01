@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import gzip
+import hashlib
 import shutil
 import subprocess
 import tempfile
@@ -191,7 +192,8 @@ class DevEntryPointTest(unittest.TestCase):
         dependencies.write_text('print("1.0.0")\n')
         cache = self.root / ".cache/source/dcp_source_cache_v1.0.0_amd64_release.tgz"
         cache.parent.mkdir(parents=True)
-        cache.touch()
+        cache_bytes = b"source-cache-fixture"
+        cache.write_bytes(cache_bytes)
         tools = self.root / "tools"
         tools.mkdir()
         (tools / "uname").write_text('#!/bin/sh\nprintf "x86_64\\n"\n')
@@ -225,6 +227,19 @@ class DevEntryPointTest(unittest.TestCase):
         self.assertFalse(calls.exists())
         self.assertEqual(run("--output").returncode, 2)
         output = caller / "exports/new-image.tar.gz"
+        missing_checksum = run("--output", str(output))
+        self.assertNotEqual(missing_checksum.returncode, 0)
+        self.assertIn("缓存缺少 SHA256 校验文件", missing_checksum.stderr)
+        self.assertFalse(output.exists())
+        self.assertNotIn("build ", calls.read_text())
+        checksum = hashlib.sha256(cache_bytes).hexdigest()
+        Path(str(cache) + ".sha256").write_text(f"{checksum}  {cache.relative_to(self.root).as_posix()}\n")
+        cache.write_bytes(b"tampered-source-cache")
+        tampered = run("--output", str(output))
+        self.assertNotEqual(tampered.returncode, 0)
+        self.assertFalse(output.exists())
+        self.assertNotIn("build ", calls.read_text())
+        cache.write_bytes(cache_bytes)
         failed = run("--output", "exports/new-image.tar.gz", FAIL_STAGE="save")
         self.assertNotEqual(failed.returncode, 0)
         self.assertFalse(output.exists())

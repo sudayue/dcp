@@ -307,6 +307,28 @@ TEST_F(PlatformConfigTest, TemporaryCachePolicyOnlyAppliesToControlRoles)
     }
 }
 
+TEST_F(PlatformConfigTest, ResultCachePolicyAppliesOnlyToControlRolesAndAllowsExactlyOneResult)
+{
+    PlatformOptions options;
+    options.role = PlatformRole::kExecution;
+    options.controlEndpoint = "127.0.0.1:8721";
+    options.resultCacheDirectory.clear();
+    options.maxResultCacheSize = 0;
+    EXPECT_NO_THROW(ValidatePlatformOptions(options));
+    for (const auto role : {PlatformRole::kControl, PlatformRole::kCombined}) {
+        SCOPED_TRACE(static_cast<int>(role));
+        options.role = role;
+        options.resultCacheDirectory.clear();
+        options.maxResultCacheSize = 0;
+        EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+        options.resultCacheDirectory = "/tmp/results";
+        options.maxResultCacheSize = options.dispatch.maxResultSize - 1;
+        EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+        options.maxResultCacheSize = options.dispatch.maxResultSize;
+        EXPECT_NO_THROW(ValidatePlatformOptions(options));
+    }
+}
+
 TEST_F(PlatformConfigTest, DiagnosticsIdentifyTheFirstInvalidPolicyAndCrossFieldConstraint)
 {
     struct InvalidPolicy
@@ -324,6 +346,9 @@ TEST_F(PlatformConfigTest, DiagnosticsIdentifyTheFirstInvalidPolicyAndCrossField
         {[](auto& options) { options.dispatch.maxResultSize = 0; }, "dispatch.maxResultSize", "INT_MAX"},
         {[](auto& options) { options.dispatch.maxResultSize = std::numeric_limits<std::size_t>::max(); },
          "dispatch.maxResultSize", "INT_MAX"},
+        {[](auto& options) { options.resultCacheDirectory.clear(); }, "resultCacheDirectory", "不能为空"},
+        {[](auto& options) { options.maxResultCacheSize = options.dispatch.maxResultSize - 1; }, "maxResultCacheSize",
+         "dispatch.maxResultSize"},
         {[](auto& options) { options.dispatch.executor.queueMaxPayloadSize = options.dispatch.maxPayloadSize - 1; },
          "dispatch.executor.queueMaxPayloadSize", "dispatch.maxPayloadSize"},
         {[](auto& options) { options.http.maxBufferedPayloadSize = options.http.payloadMaxLength - 1; },
