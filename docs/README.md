@@ -7,7 +7,7 @@
 | [README.md](README.md) | 文档导航、维护与历史追溯 |
 | [architecture.md](architecture.md) | 当前架构、模块边界、身份、执行链与生命周期 |
 | [reference.md](reference.md) | 构建、配置、HTTP v4、插件接入、安装与运维 |
-| [prepared-field-protocol.md](prepared-field-protocol.md) | 声学输入、BTL1/BAC1 布局、单位及科学含义 |
+| [prepared-field-protocol.md](prepared-field-protocol.md) | 声学输入、紧凑二进制/JSON 布局、单位及科学含义 |
 | [verification.md](verification.md) | 验证入口、覆盖矩阵、验收摘要及未覆盖范围 |
 | [readability.md](readability.md) | 代码可理解性与日常设计、审查标准 |
 | [work-items.md](work-items.md) | 经核对的当前问题、候选改进与验收缺口 |

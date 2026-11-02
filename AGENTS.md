@@ -63,7 +63,7 @@ Platform(combined) <--Claim/Report RPC-- Plugin Process
 - 公共能力通过 `dcp_protocol_*`、`dcp::config`、`dcp::log` 等窄目标传播。
   不为修复编译错误给值目标重新引入传输层依赖。
 - 公共 Proto 属于 `src/contracts/protocol/`，平台内部 Proto 归 node/execution/job/api 的 protocol 子目录；
-  FastAcoustic 的 BTL1 编码属于具体插件；旧声学 Proto 仅在隔离测试参考中保留。
+  FastAcoustic 的紧凑二进制与 JSON 编码属于具体插件；旧声学 Proto 仅在隔离测试参考中保留。
   共用 `cmake/DcpProto.cmake`，各文件仅生成一次，protoc 来自 `protobuf::protoc`。
   protobuf 类型停留在协议适配层；北向 HTTP 使用独立 brpc 1.18 HTTP Server + nlohmann/json，
   api/protocol 的空消息仅供服务注册，不作为北向业务合同。HTTP 与内部 RPC 保持独立监听和停止顺序。

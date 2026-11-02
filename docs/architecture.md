@@ -9,7 +9,7 @@
 Abseil/protobuf/brpc 按 C++20 统一构建，其他依赖保留各自标准。声学共享 JSON 通过唯一 nlohmann
 目标固定 C++17 功能面并关闭三路比较/ranges，避免接口随消费者语言模式变化。
 项目版本以 `VERSION` 为准；HTTP v4、RPC 接入版本、静态身份 Schema 12、运行投影格式 14、
-BTL1/BAC1 v1 和 Model ABI 分别管理，不相互推导版本兼容性。
+声学结果profile和Model ABI 分别管理，不相互推导版本兼容性。
 
 ## 1. 总体结构
 
@@ -50,7 +50,7 @@ combined 在同一进程组合正式控制与执行能力，本地直接发布�
 | `src/infra/file、crypto、storage` | 独占 FD、统一 SHA-256、临时文件事务及读取租约 |
 | `src/transport` | 公共执行 codec、任务通信与请求保活 |
 | `src/plugins/framework` | 作者接口、统一执行、子调用、登记与进程装配 |
-| `src/plugins/FastAcoustic` | 声学实体、私有结果值与 BTL1/BAC1 编码、常驻池和快照 |
+| `src/plugins/FastAcoustic` | 声学实体、请求接入、Executor、binary/JSON编码和快照 |
 | `src/plugins/model` | Model 包与既定外部 ABI 接入 |
 | `src/infra` | 配置、日志、身份、网络和受管进程基础能力 |
 
@@ -643,7 +643,7 @@ console 与 spdlog 文件均 50 MiB 加五份归档，logging.console 默认关�
 ```text
 原 CalTL → 普通 HTTP 调用（Global 生产调用端尚未切换）
  → Platform Job → dcp_plugin_acoustic.calculate → 固定外部 bhc_interface
- → BTL1/BAC1 完整结果 → 同次响应 → 原 CalTL/Scjs 业务合成
+ → Accept选中的binary/JSON所选结果 → 同次响应 → 原 CalTL/Scjs 业务合成
 ```
 
 一次请求是一水平方位断面，保持原物理 JSON 名称、单位、层级与 fixed-six 边界，垂直阵多阵元在同断面。
@@ -652,13 +652,17 @@ RAM/KRAKENC 保持调用端本地路径。TaskClient 部署服务未接生产，
 物理合法性由调用层保证，不额外预校验外部副本，NumRays=0 保留自动估算。
 原完整 plan+task、业务 Proto v2 和 solve_section 不发布，独立科学参考留在测试树。
 
-FastAcousticPlugin 拥有发布属性、执行逻辑、常驻池和快照；Main 仅处理进程输入与每代创建。
-Platform/通用框架不链接原核，声学原核只依赖 Eigen/JSON/Threads。
-BTL1 快路径与完整结果 BAC1 共存，codec 只依赖私有结果值/JSON，不链接求解器或宿主。
-BTL1 为 12 字节头和深度主序 binary64 TL（dB），长度 `12 + NRz × NRr × 8`；旧 32 字节头不接纳。
-默认单频矩形 C/I/S 为 BTL1，ResultFormat=full 及其他已接入模式为 BAC1，交付 HFM、声线、到达及本征声线的有效记录。
-BAC1 用 8 字节头、16 字节块目录和有形状类型列，复数最后维为实/虚部，保留 NaN，未计算/未留存显式标记。
-详细字段、模式及格式边界以 prepared-field-protocol.md 为准，不附带结果文件。
+FastAcousticPlugin 负责发布属性、原文快照和一次 JSON 解析，移动 DOM 交给具体 AcousticExecutor。
+Executor 私有拥有常驻线程池，每请求局部持有 bhc_interface，确认 ResultParts 后只求解一次。
+求解结束后在原核仍存活时直接写出选中表示；binary核算总长度并预留，JSON按真实字节增量限额。连续数组短期借用，私有记录逐条转换。
+不建立全量通用列结果，不让借用视图逃逸执行。Main 负责进程输入和每代创建。
+Platform/通用框架不链接原核；声学原核只依赖 Eigen/JSON/Threads，保持 C++17。
+独立 codec 只认识标准数组视图、固定记录和格式合同，不依赖原核、JSON 或框架。
+同一个calculate通过单一Accept媒体类型明确选择binary/JSON；操作支持集合与本次选定编码分别表达，在接纳前校验并冻结。HTTP未指定或为*/*时使用操作默认值，不传递偏好数组或权重。
+紧凑binary依实际请求和固定profile解码，没有公共包头/目录；3×5 TL恰好120B。JSON从同一原核数据直接流式序列化。
+ResultParts 缺失时只返回对应模式的主要结果，显式非空列表替换默认集合；coordinates 按需返回。
+ResultFormat 已删除。未选择、合法空结果、NotComputed 和 NotRetained 分别表达；不为结果选择重跑或改变物理开关。
+详细字段、模式及科学边界以 prepared-field-protocol.md 为准，不附带结果文件。
 
 有界 JSON 解析与原文快照属于可选 input 目标；解析处理语法、容量、嵌套、取消及期限，快照不转换原文。
 固定外部 resources/fastaf 与 Global 原文件分别管理，不因复制入仓库认定原核为 DCP 自有代码。
@@ -678,7 +682,7 @@ BAC1 用 8 字节头、16 字节块目录和有形状类型列，复数最后维
 
 原文快照用独立单线程，队列 64 MiB、磁盘 1 GiB、保留 1 小时；满或写失败只告警，计算不读回。
 停机丢弃未开始项并等正在写入项退出。快照支持 JSON/protobuf/Binary，资源及公式不扩散到通用 Runtime。
-声学输入发布 60 MiB、固定结果 256 MiB，完整结果超限整体失败不截断，BTL1 最多 400 万网格值。
+声学输入发布 60 MiB、固定结果 256 MiB；总结果超限整体失败，不截断记录，不另设 TL 值数量上限。
 正式 Platform 根结果上限 256 MiB 与插件固定结果合同独立；HTTP 请求仍最多 4 MiB，队列数量 1024、逻辑输入总量 256 MiB。
 活动、会话、输入、队列、集合结果和单结果分别有界，间接约束内存；不估算或预留进程/单任务内存，不提供 RSS 硬限。
 磁盘缓存按真实文件长度计费，冷/热依据队列位置及预取数量，不靠单块大小或内存额度等待。

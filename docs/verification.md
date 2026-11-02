@@ -4,6 +4,216 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-11-02 单一 Accept 格式选择精简验收
+
+删除 HttpAccept.cpp/.h、OutputEncodingPreference、quality 和偏好数组；HttpServer 复用已有媒体类型映射，
+Job/Node 只传 requestedOutputEncoding，Node 复用 ResolveOutputEncoding 校验支持集合并冻结本次编码。
+Accept 缺失或单个 */* 使用操作默认值；单个明确媒体类型选择对应格式，首尾空白及大小写差异有效。
+空值、多值、q 或其他参数、其他通配、未知或操作不支持的类型统一返回 406，不启动计算。
+Content-Type 输入规则、执行绑定校验、声学正文布局、原核和线程池未改动。
+
+本轮证据独立保存于 [accept-single-20261102](../build/verification/accept-single-20261102/)；
+baseline/ 保留本轮触及文件的已有内容，delta.patch 与 source-manifest.json 记录本轮差异及摘要，不覆盖前一阶段证据。
+
+| 验证范围 | Debug / Release 实际结果 |
+|---|---|
+| 正式构建与最终可执行文件增量链接 | 均通过，见 *-build.log、*-final-build.log |
+| HTTP 接收、发送、依赖及 Job | 各 4/4，通过 *-transport-tests.log |
+| 路由及 Node 单编码选择 | 各 2/2，通过 *-selection-unit-tests.log |
+| 真实 HTTP 服务、三声学拓扑、依赖规则 | 各 5/5，通过 *-http-selection-tests.log；含明确 JSON/Binary、缺省、OWS/大小写、空值/重复头/列表/参数拒绝及不执行断言，另有 Protobuf 单输出默认与显式选择 |
+| 真实依赖闭包、目标分区与禁链 | 两配置均通过，见 *-dependencies.log |
+| LLVM18 格式与差异检查 | 10 份本次 C++ 文件格式通过，git diff --check 通过 |
+
+实际命令如下，mode 分别取 debug 和 release；三个选择分批执行，共各 11 个 CTest 目标：
+
+```sh
+DCP_OFFLINE=1 DCP_BUILD_JOBS=1 ./scripts/build.sh <mode>
+DCP_BUILD_JOBS=1 python3 -B scripts/run_tests.py <mode> \
+  --regex '^dcp_platform_(api_(server|sending|dependency)|job_service)_test$' -- --output-on-failure -j 1
+DCP_BUILD_JOBS=1 python3 -B scripts/run_tests.py <mode> \
+  --regex '^dcp_platform_(api_route|node_directory)_test$' -- --output-on-failure -j 1
+DCP_BUILD_JOBS=1 python3 -B scripts/run_tests.py <mode> \
+  --regex '^dcp_(platform_api_service|scripts_target_dependencies|fast_acoustic_http_(combined|control_execution|multi_node))_test$' \
+  -- --output-on-failure -j 1
+python3 -B scripts/ci/check-target-dependencies.py --build-dir build/<mode>
+python3 -B scripts/build/cache_lease.py --run build/<mode> -- \
+  cmake --build build/<mode> -j1 --target dcp_platform
+```
+
+本轮未重跑客户端 npm、编解码性能或 Sanitizer；对应实现未改动，前一阶段结果保留其原始范围。
+未覆盖全仓、ARM、多机实网；未部署或发布。下节含 q 协商的结果属于简化前阶段，现行 HTTP 行为以本节和 API README 为准。
+
+## 2026-11-02 单接口双表示与紧凑结果阶段验收（Accept 精简前）
+
+现行接口为同一个`/calculate`，输入`Content-Type: application/json`，以`Accept`选择`application/octet-stream`或`application/json`。
+紧凑binary按实际请求和固定profile解释；3×5 TL正文恰好120B，无公共包头、目录或类型标签。
+JSON从同一次原核结果直接增量写出。两者共用Executor和常驻池，不改数值公式、线程池机制或Model ABI；内部RPC为17。
+
+本轮基线、失败、复验与最终产物均保存在[独立证据目录](../build/verification/acoustic-two-format-20261102T112208Z/)。
+`baseline-source/`、`baseline-manifest.json`保存开工时69份已有改动；历史DAR1证据保留，不覆盖为新格式证据。
+当前协议见[prepared-field-protocol.md](prepared-field-protocol.md)，字段表见[dar1-layout.json](dar1-layout.json)；后者文件名保留，正文没有DAR1 magic。
+
+| 范围 | 实际结果及证据 |
+|---|---|
+| 正式构建与受影响套件 | Debug/Release正式构建通过，各99个CTest目标均已选择并实际运行。中间失败按下文修复；最终影响范围5/5增量复验均通过，见`source-final-{debug,release}-{build,tests}.log`。不将中间98/99写成整轮通过 |
+| 公共合同与内容协商 | 默认/通配/q/排除/空列表/空参数/参数顺序、406/415、版本冻结、单输出Model、根/子调用、严格已选编码及RPC往返均有回归。`source-final-*-tests.log`与`final-mask-*-tests.log`保留具体选择 |
+| 科学与固定字节 | 同一次native run对两writer的11类结果逐值/记录对照；13模式、别名、多源/多频、阵列、状态/合法空、NaN/Inf、取消/期限/精确额度。7组compact独立夹具加12组独立手工字节，Python/C++共19类、全截断边界通过 |
+| HTTP三拓扑 | 两配置的combined、control_execution、multi_node均通过；覆盖同URL两种Accept、大于32MiB正文、CL/chunked、连接复用、期限/断连后自然退出及恢复，见两轮完整套件日志 |
+| 独立消费者 | Python HTTP38场景＋完整客户端7场景通过；四处真实Postman脚本40个二进制/JSON数值及拒绝场景通过。关联TAR第二成员写入和发布失败保留旧完整归档 |
+| 外部C++桥 | 最终`external-cpp-final`：16/16协议，两拓扑各14场景、1e-3dB对照及全部进程退出0。Global `.h/.cpp` SHA256前后与冻结值一致；具体命令/exit见`external-cpp-final-launch.json` |
+| 包与依赖 | 两配置组件包/基准脚本2/2通过；安装脚本157项及依赖规则单测此前通过且后续修改未影响。两配置真实头闭包、JSON功能面、C++20/17、禁链和动态库门禁通过，见`source-final-*-{packages,dependencies}.log` |
+| ASan/UBSan | 最终9/9通过：codec、两格式同核科学、执行器、生命周期、HTTP、Job/Node和传输codec。检测保持开启，只使用已有BrpcLeak.supp，未新增抑制；见`source-final-asan-tests.log` |
+| 格式与静态分析 | LLVM18：76份本次自有C++格式通过，最终diff检查通过。7个定向编译单元已分析，错误修复后两份增量复验通过；第三方诊断不计作自有错误，见`tidy-scoped.log`、`tidy-accepted.log`与`format-final.log` |
+| dcp-client | `npm run verify`：166项、158通过、8既有跳过，类型检查和构建通过。normal/slow本地模拟、真实Windows BFF→WSL DCP、原文透传/错误/下载/请求快照均通过。raw成员120B、JSON361B原文保存，标准tar独立读取关联包 |
+
+客户端证据及逐文件备份位于`D:/workspace/dcp-client/.tmp-acoustic-raw-json-20261102-192348/`；
+完整JSON解析前限额8MiB，超限只显示前1024字节，树限2000节点/8层，binary仅生成有界预览。
+完整响应仍保留供原始下载；预览限额不是进程RSS硬限。
+
+### 实际执行入口与失败记录
+
+初次正式构建使用`DCP_BUILD_JOBS=2 ./scripts/build.sh debug`及`release`。
+两配置完整99目标选择命令如下（将mode分别替换为debug/release）；最后按影响范围增量复验，不重复无关已过测试：
+
+```sh
+python3 -B scripts/run_tests.py <mode> --suite contracts --suite platform \
+  --suite plugin_framework --suite transport --suite model --suite fast_acoustic \
+  -- --output-on-failure -j 2
+python3 -B scripts/run_tests.py <mode> \
+  --regex '^dcp_(transport_execution_codec|platform_api_service|fast_acoustic_(executor|full_result|result_codec))_test$' \
+  -- --output-on-failure -j 1
+python3 -B scripts/ci/check-target-dependencies.py --build-dir build/<mode>
+```
+
+`run_source_validation.py`及`source-final-command-results.jsonl`记录最终每条实际命令、退出码、耗时及日志；
+该最终构建每树使用1编译任务。组件包默认端口被既有服务占用，因此用独立user/net命名空间并保持UID1000，
+启用lo后drop DAC override/read_search再运行，未停止现有服务。最终外部桥同样隔离。ASan树经cache_lease重配/重编，
+`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1`，UBSan保持halt_on_error及堆栈。
+
+以下中间失败均保留原日志：
+
+- 握手拒绝夹具缺少正式选定编码，补齐有效绑定后保留原回调/捕获释放断言；3目标复验通过。
+- 纯codec测试错误包含executor私有JSON writer，移动对应测试到FullResultTest，未放宽依赖门禁。
+- 当前预编译Protobuf库与instrumented生成代码组合对新增repeated enum的合法本地Serialize/Parse产生容器注解诊断，
+  `protobuf-roundtrip/`保存正常往返最小复现。内部有限能力集合改为scalar `output_encoding_mask`（Json/Protobuf/Binary三位），
+  0/未知位/缺默认位均拒绝；公共值和HTTP仍是集合。不关闭检测、不增加抑制，最终9项Sanitizer通过。
+- 新增缺默认能力位用例发现RPC解码边界漏拒，已补齐。掩码完整套件的98/99及后续2/2、5/5复验日志均保留。
+- Codec不存在的枚举0哨兵改为数值排序边界，协议解析显式处理缺失值，统一声明/实现参数名；定向tidy错误消除。
+- 安装/组件脚本旧解码调用仍依赖自描述正文，已改为从关联TAR读取实际请求并比较，未放宽1e-3dB容差。
+- 外部未知ResultParts现在由独立消费者先拒绝，另以SSP.Thorp类型错误覆盖真实HTTP400；旧失败现场保留。
+- 既有文档“未知AttnUnit返回400”与原核回退行为不符，本次只纠正文档，未修改原核单位解析。
+
+### 最终性能口径与对照
+
+最终只使用[performance-final/final-results.md](../build/verification/acoustic-two-format-20261102T112208Z/performance-final/final-results.md)、
+`20261102-221320-summary.json`与`build-manifest.json`；早期`performance`与`performance-records`保留为中间诊断。
+WSL2/x86_64、Intel Core Ultra 9 285H、GCC15.2、正式Release `-O3 -DNDEBUG -std=c++20`，固定CPU0；
+三轮受控交错，每进程16预热，大样本200次、小样本4000次。51进程样本完整，测后13项源码/库摘要未变；
+独立`gate-decision.json`复判exit0，>=1MiB TL的encode/decode/total p50/p95均无两轮>5%退化。
+
+| 相同逻辑数据 | 当前raw字节 | total p50三轮减少 | total p95三轮减少 |
+|---|---:|---|---|
+| 512×512 TL，对照旧BTL | 2,097,152 | 19.59% / 21.32% / 19.47% | 38.60% / 50.12% / 6.71% |
+| TL＋源场＋坐标，对照旧BAC | 4,202,557 | 77.75% / 79.86% / 80.92% | 60.39% / 70.44% / 72.66% |
+| 8192条Event，对照旧BAC | 2,211,848 | 43.59% / 50.48% / 44.50% | 37.15% / 42.91% / 46.04% |
+| 32768条Arrival，对照旧BAC | 1,572,872 | 51.29% / 51.23% / 58.20% | 44.67% / 66.20% / 59.55% |
+
+没有宣称所有阶段更快：3×5小TL从旧132B变120B，但total p50增加239–553.5ns；
+Event编码p50稳定慢60.91%–76.00%，Arrival慢156.64%–188.08%，其完整prepare/encode/decode成本改善。
+记录双方每轮从共同Record输入开始，旧列构建、析构进入total；首轮漏计整理的数据不作为最终对照。
+TL/复场合成整理探针单列，不将分位数相加冒充每次total；请求解释成本已进入每次codec total。
+
+JSON单列，不套BTL门槛。2MiB TL的JSON为4,752,186B，三轮total p50约53.38–65.52ms，
+独立进程峰值RSS约37,000KiB；raw约0.278–0.290ms、12,416KiB。多结果JSON为11,425,353B、
+p50约144.23–159.35ms、74,216KiB，raw为4,202,557B、约0.587–0.658ms、20,620KiB。
+这里包含JSON消费端完整DOM和回填；不是HTTP或物理解算端到端延迟，也不能外推服务RSS硬限。
+全部阶段绝对分位、context、bytes、VmHWM与样本量见`phase-results.csv`及`final-results.json`。
+
+最终探针的实际命令记录在`performance-final-{compile,run}-command.json`，核心入口为：
+
+```sh
+python3 -B test/FastAcoustic/performance/run_format_benchmark.py \
+  --build-dir build/release --baseline build/verification/dar1-20261102 \
+  --output build/verification/acoustic-two-format-20261102T112208Z/performance-final --compile-only
+# 正式计时前已停止本任务全部编译/测试/服务；同目录执行run-only、CPU0、三轮。
+```
+
+### 未覆盖环境
+
+实际浏览器DOM/点击/截图未覆盖：Browser Use及Computer Use初始化均因宿主
+`CreateProcessSecurityEnvironment failed (0x80070001)`失败，未安装替代浏览器或扩大权限。
+`ui-browser-blocker.md`保留原始诊断；helper、mock与真实HTTP不能代替浏览器实点证据。
+aarch64、GCC13全依赖、跨物理机网络、正式Global/Scjs环境准备与最终业务文件未验收。
+本轮仅临时前缀安装/组件包验证，未部署或发布，未提交；所有自建验收服务均已停止。
+
+## 2026-11-02 声学职责与 DAR1 迁移验收（历史带目录格式）
+
+基线为 843b2b4fd4428ff17c7fdcd293f80ca3d4366e6d，旧源码、Release 真实编译参数、产物摘要及
+独立重编的旧原核/codec 保存在 build/verification/dar1-20261102；历史产物没有被新产物覆盖。
+本轮同时迁移 DCP 与 D:/workspace/dcp-client，保留客户端会话前已有改动，逐文件备份/摘要位于
+客户端 .tmp-dar1-migration-20261102-000933。当前结果不向旧 BTL1/BAC1 消费者提供兼容回退。
+
+| 实际入口与验证范围 | 结果与证据 |
+|---|---|
+| DCP_BUILD_JOBS=2 ./scripts/build.sh debug / release | 两配置通过；final-debug.log、final-release.log。后续 constexpr 命名及 codec 优化通过受影响目标重编并重链正式插件 |
+| python3 -B scripts/run_tests.py <mode> --suite fast_acoustic -- --output-on-failure -j 2 | Debug/Release 各12/12，含三种真实HTTP拓扑、消费者、Postman四脚本、线程池及科学对照；final-*.log |
+| 编码中停止、期限与新代求解恢复 | 两配置 full_result/executor 复验通过；encoding-stop-*.log、restart-*.log。停止检查发生在部分正文已写入后，失败仅保留失败分支，同池后续可用 |
+| 独立 DAR1 字节与原核科学对照 | 四份手工struct字节夹具；TL/复场、宽带多源/多频、声线/到达/事件/碰撞逐值与直接原核对照；FullResultTest、AcousticResultCodecTest。到达/本征轨迹保留合法NaN、空结果和未留存状态 |
+| python3 -B scripts/run_tests.py debug --suite plugin_framework --regex host_lifecycle | 1/1，覆盖宿主初始化失败/抛异常回滚、真实退出与重启；host-lifecycle.log |
+| python3 -B scripts/ci/check-target-dependencies.py --build-dir build/<mode> | 两配置通过，实际编译头闭包、C++17/20分区、JSON宏、禁链、独立链接和动态库；dependencies-*.log。门禁51个正反例通过 |
+| scripts/run_tests.py <mode> --suite scripts --regex '(component_packages|package_install|target_dependencies)' | 两配置安装包及门禁通过。组件包首轮固定8720端口被既有服务占用，保留失败日志；在独立user/net命名空间补验均通过（Debug174.16秒/Release126.40秒）；packages-*.log、components-net-*.log |
+| Global 真实 C++ 外部桥 | 封存原桥摘要后重新编译：17项动态端口协议、combined/control_execution各13真实场景通过、进程退出0，桥.h/.cpp摘要不变。原8710端口占用后使用独立网络空间，不停止已有服务；build/verification/dar1-external-20261102-cpp-9f1c |
+| 定向 ASan/UBSan | core/allocation/thread_pool/executor/full_result/result_codec六目标通过，detect_leaks=1，未增加抑制；asan-acceptance.log。编码中取消/期限、新代合法求解、优化有限值扫描分别复验通过；restart-asan.log、finite-tl-asan.log |
+| LLVM18 格式/静态分析 | 自有实现、直接消费者及科学测试通过；quality.log、tidy.log，外部三消费者使用真实compile-db另验。测试宏和按固定kind集中组织的switch保留提示级复杂度告警，不为指标新增间接层；既有框架头命名提示不扩大改动 |
+| Python/Postman 最后边界复核 | 补齐与C++相同的INT_MAX包头计数上界，full_consumer_contract/postman_result_contract两项通过；python-postman-final.log |
+| 客户端 npm run verify | Node22.23.2，类型检查+161项测试中153通过/8原有平台跳过+Vue构建；dar1-final-verify.log。四份跨语言golden全部通过 |
+| 客户端模拟与真实服务 | 既有Postman normal/slow simulation通过；Windows BFF HTTP客户端到隔离WSL Release DCP通过：TL200字节、显式坐标992字节、400/404/415及进程退出0；客户端normal-final、slow、real-*日志。BFF实现保持原始字节透传 |
+
+上述 DCP 日志相对于 build/verification/dar1-20261102，客户端日志相对于其会话证据目录。
+本轮 Sanitizer 未观察到检测器错误，Conan共享依赖未完整插桩；真实系统资源耗尽导致snapshot线程创建失败没有专项注入，
+其余部分构造失败由ThreadPool和宿主故障初始化回归联合覆盖。未执行全仓全量、aarch64实机、GCC13全依赖、
+跨机器网络及正式Global/Scjs环境准备/最终文件业务；不将这些环境标记为通过。未提交、部署或发布。
+
+性能门禁：首轮2MiB TL解码三轮稳定退化15%–17%，保留全部失败测量；定位到重复标量边界检查后，
+在完整TL段长度已校验的前提下批量归约IEEE754有限值。正负无穷、quiet/signaling NaN拒绝与
+signed zero、次正规数和最大有限值保持已由两配置及ASan复验。相同夹具受控复测的大数组门槛已通过；原始失败报告保持原文。随后生产复场改为每4096个复数借用标量数组写出，固定记录仅在栈上按字段编码单条后追加；两配置与ASan的受影响4项分别复验通过（direct-write-*.log、asan-consumer-final.log）。
+
+### 最终性能比较与边界
+
+运行入口为 test/FastAcoustic/performance/run_format_benchmark.py，复建基线及命令见同目录README。
+固定CPU0、相同Release优化、16次预热、3轮交错；每轮大场景各200样本、小场景4000样本，
+两侧使用相同逻辑数据、完整长度/维度/有限值检查和回填目标。最终原始数据与真实命令位于
+build/verification/dar1-20261102/performance-production/20261102-012103-summary.json，
+完整逐轮表见同目录results.md，双分位门槛结论见gate-decision-v2.json（不覆盖原报告）。
+
+下表为三轮对应分位数的中位数，单位ms；不是合并样本计算的分位数：
+
+| 相同逻辑结果/阶段 | 旧p50/p95 | DAR1 p50/p95 |
+|---|---:|---:|
+| 2MiB TL 编码 | 0.205428 / 0.287418 | 0.156797 / 0.208848 |
+| 2MiB TL 解码及回填 | 0.134189 / 0.177119 | 0.126560 / 0.159162 |
+| 2MiB TL 编解码合计 | 0.341711 / 0.453635 | 0.285461 / 0.383337 |
+| TL+源场+坐标 编码 | 1.745062 / 2.678894 | 0.307375 / 0.515643 |
+| TL+源场+坐标 解码及回填 | 1.415166 / 2.459574 | 0.234727 / 0.388413 |
+| TL+源场+坐标 编解码合计 | 2.933052 / 3.602042 | 0.544820 / 0.896852 |
+| 合成数组整理：拥有列复制→借用描述 | 1.570848 / 2.082936 | 0.000030 / 0.000031 |
+
+2MiB TL编码p50三轮下降23.60%/24.09%/23.67%，解码下降3.21%/8.01%/5.69%，合计下降14.22%/17.06%/16.46%。
+第3轮解码p95为0.229526→0.296475ms（+29.17%），合计p95为0.537161→0.587384ms（+9.35%）；
+前两轮未出现同阶段同分位超过5%的退化，因此不触发至少两轮稳定失败门槛，不能宣称尾延迟稳定改善。
+门槛同时检查整理/编码/解码/合计的p50与p95，硬性范围为逻辑TL不少于1MiB。
+新增正式脚本合同 dcp_scripts_acoustic_format_benchmark_test 验证双分位两轮失败、单轮保留、1MiB边界及空/缺配对拒绝。
+
+小3×5单独记录固定开销：正文132→200字节；编解码合计p50三轮85/91/83ns→177/165/165ns，
+增加92/74/82ns，不把它归入大数组门槛，也不称所有场景提速。
+大TL正文2,097,164→2,097,232字节（+68）；相同多结果正文4,203,441→4,202,696字节。
+独立进程峰值RSS三轮中位数分别14,464→12,312KiB、24,532→20,524KiB。
+
+这是编解码与合成整理微基准：整理探针只代表同量原始数组的通用列复制与固定目录借用，近30ns的新整理值接近计时开销；
+不含物理解算、完整Executor停止/时钟检查、HTTP、排队或传输。RSS含链接映像、输入、回填、采样、临时及上一包/新包，
+不能外推生产峰值或整链路提速；事件等逐记录性能未单独量化。没有把减少所选结果数量计作编码收益。
+
+
 ## 2026-11-01 数据结构与数据流整改验收
 
 基线为 e48cda36 加用户已有三处声学改动，未提交、未部署。保留原声学双格式路径与用户在工作区推进的改动，
@@ -175,13 +385,14 @@ Conan 输出保存在 `build/<mode>/conan-install.log`，`--verbose` 提供完�
 
 ### 科学与二进制结果
 
-现行范围是 Bellhop 受控原核、FastAcoustic 接入、BTL1/BAC1 和独立消费者；模式、单位与可用性见
+现行范围是Bellhop受控原核、FastAcoustic接入、紧凑binary/JSON和独立消费者；模式、单位与可用性见
 [prepared-field-protocol.md](prepared-field-protocol.md)。原核边界见 [resources/fastaf/README.md](../resources/fastaf/README.md)。
 
 - 同编译条件下以原核直调/串行参考检查有效数据；标准迁移与接入变化保留逐字节对照。
   串行参考精确检查，并行浮点累加沿用当前消费者的 1e-3 dB 判据；不能重录参考或放宽容差收口。
   同实现散列只证明结果一致，不能代替独立科学正确性证据。
-- BTL1/BAC1 校验头、类型、长度、块目录、端序、有限值/不可用标记及容量；损坏包整体拒绝，不截断记录冒充成功。
+- 紧凑binary按实际提交请求校验固定布局、小端标量、实际局部数量、分组终点、有限TL和总字节额度；没有公共包头/目录。
+  JSON逐值/记录保留相同科学数据，非有限值用固定字符串token。损坏结果整体拒绝，不截断记录冒充成功。
   独立 Python/C++ 消费者与 HTTP 三拓扑共同覆盖实际公开合同。
 - 原核未计算或未留存的数据明确不可用；HFM 事件不是最终 RL，Arrivals 原容量是否舍弃记录仍不可知。
   DCP 测试不等于 Global/Scjs 环境准备、观测修正、多方位及最终文件业务已验收。
