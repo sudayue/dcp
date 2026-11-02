@@ -4,7 +4,10 @@
 #include "FastAcoustic.h"
 
 class bhc_interface;
-/** 从已完成且仍存活的原核复制有效数据；不修改求解状态。 */
-FastAcousticResult BuildFastAcousticResult(const bhc_interface& interface, const FastAcousticLocalResult* tl);
+
+/** @brief 从仍存活的单频矩形原核场计算完整 TL，保持既有 Gaussian、float 运算及 double 交付顺序。
+ * @note 调用者负责保持原核和共享池存活；不构造线上协议，不改变原核执行状态。
+ */
+FastAcousticLocalResult CalculateFastAcousticTl(const bhc_interface& interface);
 
 #endif

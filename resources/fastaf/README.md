@@ -10,10 +10,6 @@ CMake 直接编译本目录，不扫描或依赖 Global，不应用构建期补�
 ## 内存入口与原文件入口
 
 ```cpp
-FastAcousticStatus FastAcousticRun(
-    const nlohmann::json& input, ThreadPool& pool,
-    FastAcousticResult& result, std::string& message);
-
 FastAcousticStatus FastAcousticLocal(
     const nlohmann::json& input, ThreadPool& pool,
     FastAcousticLocalResult& result, std::string& message);
@@ -29,20 +25,21 @@ std::size_t FastAcoustic(
 内存入口只交付单频矩形 TL；文件入口保留原多频 TL 路径，两者共用结果转换，不给文件入口增加该单频限制。
 调用者按同一输入网格预分配 tlOut；旧签名没有容量参数，函数无法验证调用者缓冲区大小。
 baseFilename、countTag、outputMode 沿用原占位行为，不产生附带文件。
-HTTP 插件使用内存入口，不经过文件兼容接口。
+HTTP Executor 直接持有 bhc_interface，不经过文件接口；TL 使用 FastAcousticInternal.h 的唯一 CalculateFastAcousticTl 后处理入口。
 
 本目录已删除 DCP 新增的物理参数预校验、递归 DOM 估算、4096 声源/100 万声线等策略限制和 maxWorkBytes 参数。
 参数合法性由上层调用者保证；保留原解析器自身行为，不能计算时沿原错误路径失败。
 NumRays=0 恢复原自动估算；内存 TL 入口在解析前建立缺省 Coherent，使估算看到实际运行模式。
-FastAcousticLocal 保留单频矩形 TL；FastAcousticRun 交付原核有效的场、轨迹、到达、事件、宽带与阵元数据。
-完整结果独立拥有数据，内存退出后不借用原核指针；无效或未留存数据明确标记，详细语义见 docs/prepared-field-protocol.md。
+FastAcousticLocal 保留单频矩形 TL。旧 FastAcousticRun、通用列类型及 FastAcousticResults.cpp 已移除。
+多结果提取与 DAR1 编码在具体插件 Executor 中完成，原核存活到编码结束，不建立全量通用结果副本。
+无效或未留存数据明确标记，详细语义见 docs/prepared-field-protocol.md。
 原字段名称、层级、单位（包括 Boudnary）保持；Angles 为度，Box.r 为 km，Box.z 和接收坐标为 m。
 保留 float 声强、Gaussian、float TL 到 double 的转换顺序，以及原非有限幅值/极小幅值兜底。
 不再额外校验 SSP.AttnUnit、Surface LinearLong、物理数组或正频率；这些字段沿原解析器和数值实现处理。
 
 ## 线程、所有权与宿主边界
 
-PluginHostGeneration → FastAcousticPlugin → unique_ptr<ThreadPool>。
+PluginHostGeneration → FastAcousticPlugin → AcousticExecutor → 私有 ThreadPool。
 每次请求独占 interface、模型、输出、future 和 TaskGroup；请求结束不关闭共享池。
 声线恢复 threadId 跨步分配，一次提交线程分工项，每项处理 threadId、threadId + NumThreads 等声线。
 NumThreads 表示分工数量；声线少于线程数时允许空工作项，不是测得的 CPU 同时运行数量。
@@ -56,15 +53,15 @@ future 传递结果/异常，TaskGroup 仅等待本请求。部分提交失败�
 原核不接收取消或期限；HTTP 超时/断连可以先终结请求，已经开始的计算自然执行到返回。
 
 正文解析和发布结果字节额度由插件/宿主管理，不向原核传容量策略。
-完整结果上限沿原插件固定发布配置设为 256 MiB；BTL1 保留 400 万值兼容边界。
+总结果上限保持 256 MiB，无单独 TL 值数量限制；这不是原核工作空间或进程 RSS 上限。
 
 ## 与原版的剩余修改
 
-原 52 个导入源码中仍修改 6 个文件；另加 FastAcousticInternal.h/FastAcousticResults.cpp 提取拥有的有效结果。参数头和 trace.cpp 保持原版。
+本次只调整 FastAcoustic.h/.cpp 外围入口并保留 FastAcousticInternal.h 的 TL 后处理声明；原核公式、ThreadPool、bhc_interface 和输入解析不因 DAR1 迁移扩展。参数头和 trace.cpp 的原有维护边界保持。
 
 | 文件 | 当前差异与目的 |
 | --- | --- |
-| FastAcoustic.h/.cpp | 增加拥有结果的内存 TL/完整入口，保留原 Bellhop 文件签名并恢复 HFM 事件文件入口；状态/异常边界，借用共享池；Gaussian 小网格反射与 RAII 修复 |
+| FastAcoustic.h/.cpp | 保留拥有结果的内存 TL 入口，删除通用完整入口，保留原 Bellhop 文件签名并恢复 HFM 事件文件入口；状态/异常边界，借用共享池；Gaussian 小网格反射与 RAII 修复 |
 | include/ThreadPool.h | 共享池的请求组等待、异常传播、捕获释放、构造失败清理和关闭排空；无 8 线程硬上限 |
 | src/module/bhc_interface.cpp | 构造 RAII、每请求 future/任务组排空；声线分配已恢复原跨步规则 |
 | src/algorithm/pchipMod.cpp | 保留端点索引和工作矩阵行列赋值修复 |
@@ -75,7 +72,7 @@ include/bhc_params.h 的控制指针已删除；src/algorithm/trace.cpp 的取�
 原核中的碰撞/混响开关不再被 TL 接入强制改写。
 
 RAM/KRAKENC 的 LocalTLModel 桥和后端依赖未导入，不能只恢复声明就启用。
-HFM/Ray/Arrivals/EigenRay 已经由 FastAcousticRun 与 HTTP BAC1 交付有效结果，BTL1 仍只承载兼容 TL。
+HFM/Ray/Arrivals/EigenRay 由具体 Executor 在一次求解后直接编码 DAR1 有效记录。
 原核未实现的速度、未留存的 Eigen 关联及非阵列逐频场不在本轮新增数值计算。
 
 ## 验证与维护

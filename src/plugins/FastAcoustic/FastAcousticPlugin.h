@@ -9,13 +9,12 @@
 
 #include "plugins/framework/api/Plugin.h"
 
-class ThreadPool;
-
 namespace dcp::plugin {
 class InputSnapshotWriter;
 }
 
 namespace dcp::fast_acoustic_plugin {
+class AcousticExecutor;
 
 /** @brief 已解析的实例部署选择；额度及快照策略由插件实现固定。 */
 struct Configuration
@@ -38,14 +37,14 @@ public:
     bool InitializeResources(const plugin::PluginExecutionConfig& configuration, std::string& error) override;
     /** @brief 按同一绝对期限关闭并排空求解池和快照 IO；不允许重新初始化已关闭对象。 */
     bool DrainResourcesUntil(std::chrono::steady_clock::time_point deadline) override;
-    /** @brief 执行已准备断面；交付原物理输入并维护 BTL1/BAC1 完整结果合同。 */
+    /** @brief 执行已准备断面；交付原物理输入并维护唯一 DAR1 完整结果合同。 */
     plugin::ExecutorOutcome Execute(
         const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext& context
     ) override;
 
 private:
     Configuration m_configuration;
-    std::unique_ptr<ThreadPool> m_threadPool;
+    std::unique_ptr<AcousticExecutor> m_executor;
     std::unique_ptr<plugin::InputSnapshotWriter> m_snapshots;
 };
 

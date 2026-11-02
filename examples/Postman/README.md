@@ -126,9 +126,10 @@ Content-Type: application/json
 任务根据物理参数自动拆分工作块，由 max_running 决定的共享池执行；旧 NumThreads 兼容忽略，工作并行度只在服务端日志中记录。
 
 **一次 POST 同步返回完整结果**，成功应为 HTTP `200`、`Content-Type: application/octet-stream`，
-使用精确的 `Content-Length` 或标准 `Transfer-Encoding: chunked` 分帧；正文是 BTL1 二进制场，默认样例为 **132 字节**（12 字节头 + 15 个双精度数）。
-头部仅包含 BTL1 标识及两个小端 uint32 网格数量，后续为深度主序 binary64 TL（dB）。
-集合校验响应长度、BTL1 标识、请求网格和有限数值。Raw 中的二进制显示为乱码属正常现象；发送后点击响应区 **Visualize**，查看深度（m）×距离（m）的 TL（dB）数值表及可复制 JSON。
+使用精确的 `Content-Length` 或标准 `Transfer-Encoding: chunked` 分帧；默认Accept选择紧凑binary，样例为**120字节**（15个double），没有公共包头或目录。集合变量acoustic_accept可改为application/json，仍调用同一个calculate。
+全部字段按小端固定宽度编码，TL 正文按深度主序排列。ResultParts 显式选择附带结果；ResultFormat 已删除。
+集合按实际请求验证固定布局、实际长度、请求网格和TL有限值；JSON按具名字段读取，两者均保留40×40有界预览；Raw 中的二进制显示为乱码属正常现象。
+发送后点击响应区 **Visualize**，查看 TL（dB）数值表及可复制 JSON。
 默认 3×5 网格完整显示；大网格仅预览前 40 行×前 40 列，并明确标注截取范围。完整原始响应可保存为 `Result.btl`。
 当前接口无需再轮询 Job 或调用结果下载接口。
 响应脚本使用 Postman 的 [pm.response](https://learning.postman.com/docs/tests-and-scripts/write-scripts/postman-sandbox-reference/pm-response)

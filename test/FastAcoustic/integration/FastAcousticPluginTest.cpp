@@ -29,6 +29,7 @@
 #include <spdlog/spdlog.h>
 
 #include "AcousticResultCodec.h"
+#include "AcousticResultRequest.h"
 #include "FastAcoustic.h"
 #include "FastAcousticPlugin.h"
 #include "ThreadPool.h"
@@ -47,8 +48,6 @@ using execution_contract::ExecutionCode;
 using execution_contract::PayloadEncoding;
 using plugin::ExecutionRequest;
 using plugin::PluginExecutionContext;
-
-constexpr std::size_t kFieldHeaderSize = 12;
 
 class FastAcousticPluginTest : public ::testing::Test
 {
@@ -111,6 +110,7 @@ protected:
             "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001",
             "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", test::kTestInstanceId
         };
+        metadata.selectedOutputEncoding = PayloadEncoding::kBinary;
         metadata.requestId = "formal-prepared-input";
         return metadata;
     }
@@ -118,15 +118,6 @@ protected:
     std::shared_ptr<FastAcousticPlugin> m_plugin;
     std::unique_ptr<plugin::PluginRuntime> m_runtime;
 };
-
-std::uint32_t ReadUint32LittleEndian(std::string_view bytes, std::size_t offset)
-{
-    std::uint32_t value = 0;
-    for (std::size_t index = 0; index < sizeof(value); ++index) {
-        value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[offset + index])) << (index * 8);
-    }
-    return value;
-}
 
 std::uint64_t ReadUint64LittleEndian(std::string_view bytes, std::size_t offset)
 {
@@ -137,15 +128,16 @@ std::uint64_t ReadUint64LittleEndian(std::string_view bytes, std::size_t offset)
     return value;
 }
 
-void ExpectHeader(std::string_view bytes, const FastAcousticLocalResult& expected)
+void ExpectTl(std::string_view bytes, const FastAcousticLocalResult& expected)
 {
-    ASSERT_EQ(bytes.size(), kFieldHeaderSize + expected.TLout.size() * 8);
-    const std::array<unsigned char, 4> prefix{'B', 'T', 'L', '1'};
-    for (std::size_t index = 0; index < prefix.size(); ++index) {
-        EXPECT_EQ(static_cast<unsigned char>(bytes[index]), prefix[index]);
-    }
-    EXPECT_EQ(ReadUint32LittleEndian(bytes, 4), expected.NRz);
-    EXPECT_EQ(ReadUint32LittleEndian(bytes, 8), expected.NRr);
+    ASSERT_EQ(bytes.size(), expected.TLout.size() * 8);
+    fast_acoustic_result::RequestContext context;
+    context.depthCount = expected.NRz;
+    context.rangeCount = expected.NRr;
+    const auto result = fast_acoustic_result::Decode(bytes, context);
+    ASSERT_EQ(result.parts.size(), 1U);
+    EXPECT_EQ(result.parts.front().kind, fast_acoustic_result::ResultKind::kTl);
+    EXPECT_EQ(result.parts.front().count, expected.TLout.size());
 }
 
 nlohmann::json ReadFixture()
@@ -159,7 +151,9 @@ nlohmann::json ReadFixture()
 
 ExecutionRequest MakeRequest(std::string body)
 {
-    return {"prepared-test", std::string("calculate"), std::move(body)};
+    ExecutionRequest request{"prepared-test", std::string("calculate"), std::move(body)};
+    request.selectedOutputEncoding = PayloadEncoding::kBinary;
+    return request;
 }
 
 double ReadFieldValue(std::string_view bytes, std::size_t offset)
@@ -170,7 +164,7 @@ double ReadFieldValue(std::string_view bytes, std::size_t offset)
     return value;
 }
 
-TEST_F(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
+TEST_F(FastAcousticPluginTest, PublishesOneCalculateWithTwoFrozenOutputChoices)
 {
     const auto& descriptor = m_plugin->Contract();
     ASSERT_FALSE(descriptor.Validate());
@@ -179,41 +173,80 @@ TEST_F(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
     EXPECT_EQ(operation.name, "calculate");
     EXPECT_EQ(operation.inputEncoding, PayloadEncoding::kJson);
     EXPECT_EQ(operation.outputEncoding, PayloadEncoding::kBinary);
+    EXPECT_EQ(operation.outputEncodings, (std::vector{PayloadEncoding::kJson, PayloadEncoding::kBinary}));
     EXPECT_EQ(m_plugin->PublishedLimits().maxActiveExecutions, 8);
     EXPECT_EQ(m_plugin->PublishedLimits().maxInputBytes, 60U * 1024 * 1024);
     EXPECT_EQ(m_plugin->PublishedLimits().maxResultBytes, 256U * 1024 * 1024);
 }
 
-TEST_F(FastAcousticPluginTest, SelectsLegacyAndFullFormatsAndEnforcesExactPublicationLimit)
+TEST_F(FastAcousticPluginTest, UsesCompactRawAndEnforcesTheCompleteSelectedResultLimit)
 {
     auto input = ReadFixture();
-    const auto legacy = m_plugin->Execute(MakeRequest(input.dump()), {}).TakeResultData();
-    input["ResultFormat"] = "btl1";
-    auto explicitLegacy = m_plugin->Execute(MakeRequest(input.dump()), {});
-    ASSERT_TRUE(explicitLegacy.IsSucceeded());
-    EXPECT_EQ(std::move(explicitLegacy).TakeResultData(), legacy);
-    input["ResultFormat"] = "full";
-    auto full = m_plugin->Execute(MakeRequest(input.dump()), {});
-    ASSERT_TRUE(full.IsSucceeded()) << full.message;
-    const auto bytes = std::move(full).TakeResultData();
-    EXPECT_EQ(bytes.substr(0, 4), "BAC1");
-    EXPECT_FALSE(fast_acoustic_result::Decode(bytes).blocks.empty());
+    auto primary = m_plugin->Execute(MakeRequest(input.dump()), {});
+    ASSERT_TRUE(primary.IsSucceeded()) << primary.message;
+    const auto primaryBytes = std::move(primary).TakeResultData();
+    EXPECT_EQ(primaryBytes.size(), 120U);
+    EXPECT_EQ(
+        fast_acoustic_result::Decode(primaryBytes, fast_acoustic_result::ReadRequestContext(input)).parts.size(), 1U
+    );
+    input["ResultParts"] = {"tl", "source_fields", "coordinates"};
+    auto complete = m_plugin->Execute(MakeRequest(input.dump()), {});
+    ASSERT_TRUE(complete.IsSucceeded()) << complete.message;
+    const auto bytes = std::move(complete).TakeResultData();
+    EXPECT_EQ(fast_acoustic_result::Decode(bytes, fast_acoustic_result::ReadRequestContext(input)).parts.size(), 3U);
+    EXPECT_GT(bytes.size(), primaryBytes.size());
     PluginExecutionContext context;
     context.maxResultSize = bytes.size();
     EXPECT_TRUE(m_plugin->Execute(MakeRequest(input.dump()), context).IsSucceeded());
     --context.maxResultSize;
-    const auto tooLarge = m_plugin->Execute(MakeRequest(input.dump()), context);
-    EXPECT_EQ(tooLarge.Code(), ExecutionCode::kUnavailable);
-    EXPECT_EQ(tooLarge.message, "BAC1 完整结果超过结果额度");
-    input["RunType"] = "Ray";
+    EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
+}
+
+TEST_F(FastAcousticPluginTest, JsonChoiceUsesTheSameExecutorAndFiniteTlWithoutWrapping)
+{
+    const auto input = ReadFixture();
+    auto request = MakeRequest(input.dump());
+    request.selectedOutputEncoding = PayloadEncoding::kJson;
+    auto outcome = m_plugin->Execute(request, {});
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    const auto bytes = std::move(outcome).TakeResultData();
+    const auto value = nlohmann::json::parse(bytes);
+    EXPECT_EQ(value.at("RunType"), "Coherent");
+    EXPECT_EQ(value.at("tl").at("NRz"), 3);
+    EXPECT_EQ(value.at("tl").at("TLout").size(), 15U);
+    EXPECT_FALSE(value.contains("header"));
+    PluginExecutionContext context;
+    context.maxResultSize = bytes.size();
+    request = MakeRequest(input.dump());
+    request.selectedOutputEncoding = PayloadEncoding::kJson;
+    EXPECT_TRUE(m_plugin->Execute(request, context).IsSucceeded());
+    --context.maxResultSize;
+    request = MakeRequest(input.dump());
+    request.selectedOutputEncoding = PayloadEncoding::kJson;
+    EXPECT_EQ(m_plugin->Execute(request, context).Code(), ExecutionCode::kUnavailable);
+    auto invalid = MakeRequest(input.dump());
+    invalid.selectedOutputEncoding = PayloadEncoding::kProtobuf;
+    EXPECT_EQ(m_plugin->Execute(invalid, {}).Code(), ExecutionCode::kInvalidArgument);
+}
+
+TEST_F(FastAcousticPluginTest, RejectsRemovedResultFormatAndInvalidResultSelection)
+{
+    auto input = ReadFixture();
+    for (const auto& format :
+         {nlohmann::json("btl1"), nlohmann::json("full"), nlohmann::json("unknown"), nlohmann::json(nullptr),
+          nlohmann::json(0), nlohmann::json::object()}) {
+        SCOPED_TRACE(format.dump());
+        input["ResultFormat"] = format;
+        EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), {}).Code(), ExecutionCode::kInvalidArgument);
+    }
     input.erase("ResultFormat");
-    auto rays = m_plugin->Execute(MakeRequest(input.dump()), {});
-    ASSERT_TRUE(rays.IsSucceeded()) << rays.message;
-    EXPECT_EQ(std::move(rays).TakeResultData().substr(0, 4), "BAC1");
-    input["ResultFormat"] = "btl1";
-    EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), {}).Code(), ExecutionCode::kInvalidArgument);
-    input["ResultFormat"] = "invalid";
-    EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), {}).Code(), ExecutionCode::kInvalidArgument);
+    for (const auto& parts :
+         {nlohmann::json::array(), nlohmann::json("tl"), nlohmann::json::array({"tl", "tl"}),
+          nlohmann::json::array({"rays"}), nlohmann::json::array({"unknown"})}) {
+        SCOPED_TRACE(parts.dump());
+        input["ResultParts"] = parts;
+        EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), {}).Code(), ExecutionCode::kInvalidArgument);
+    }
 }
 
 TEST_F(FastAcousticPluginTest, UsesProjectVersionAsReleaseVersion)
@@ -317,9 +350,9 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPool)
         auto result = results[index].get();
         ASSERT_TRUE(result.IsSucceeded()) << result.message;
         const auto bytes = std::move(result).TakeResultData();
-        ExpectHeader(bytes, expected[index]);
+        ExpectTl(bytes, expected[index]);
         for (std::size_t cell = 0; cell < expected[index].TLout.size(); ++cell) {
-            EXPECT_NEAR(ReadFieldValue(bytes, kFieldHeaderSize + cell * 8), expected[index].TLout[cell], 1.0e-3);
+            EXPECT_NEAR(ReadFieldValue(bytes, cell * 8), expected[index].TLout[cell], 1.0e-3);
         }
     }
     runtime.Stop();
@@ -327,7 +360,7 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPool)
     drain.Run();
 }
 
-TEST_F(FastAcousticPluginTest, EncodesIndependentTwelveByteHeadersForSmallGrids)
+TEST_F(FastAcousticPluginTest, EncodesSmallGridsAsOneFixedTlPart)
 {
     const std::array<std::pair<std::uint32_t, std::uint32_t>, 3> grids{{{1, 1}, {2, 3}, {3, 5}}};
     for (const auto& [depthCount, rangeCount] : grids) {
@@ -344,15 +377,13 @@ TEST_F(FastAcousticPluginTest, EncodesIndependentTwelveByteHeadersForSmallGrids)
         auto outcome = m_plugin->Execute(MakeRequest(input.dump()), {});
         ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
         const auto bytes = std::move(outcome).TakeResultData();
-        ASSERT_EQ(bytes.size(), 12U + depthCount * rangeCount * 8U);
-        // 独立字节期望固定小网格的线上布局，不从生产布局常量或编码器生成。
-        const std::array<unsigned char, 12> expected{
-            'B', 'T', 'L', '1', static_cast<unsigned char>(depthCount), 0, 0, 0, static_cast<unsigned char>(rangeCount),
-            0,   0,   0
-        };
-        for (std::size_t index = 0; index < expected.size(); ++index) {
-            EXPECT_EQ(static_cast<unsigned char>(bytes[index]), expected[index]) << index;
-        }
+        EXPECT_EQ(bytes.size(), depthCount * rangeCount * 8U);
+        const auto result = fast_acoustic_result::Decode(bytes, fast_acoustic_result::ReadRequestContext(input));
+        EXPECT_EQ(result.context.depthCount, depthCount);
+        EXPECT_EQ(result.context.rangeCount, rangeCount);
+        ASSERT_EQ(result.parts.size(), 1U);
+        EXPECT_EQ(result.parts.front().kind, fast_acoustic_result::ResultKind::kTl);
+        EXPECT_EQ(result.parts.front().count, depthCount * rangeCount);
     }
 }
 
@@ -437,19 +468,6 @@ TEST_F(FastAcousticPluginTest, MissingRunTypeUsesCoherentWithoutChangingRequestB
     EXPECT_TRUE(request.Input().empty());
 }
 
-TEST_F(FastAcousticPluginTest, EnforcesLegacyGridAndResultLimits)
-{
-    PluginExecutionContext context;
-    auto& executor = *m_plugin;
-    auto input = ReadFixture();
-    input["RecvDepth"] = {{"Start", 1}, {"End", 2000}, {"NRz", 2001}};
-    input["RecvRange"] = {{"Start", 1}, {"End", 2000}, {"NRr", 2000}};
-    EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
-    input = ReadFixture();
-    context.maxResultSize = 32;
-    EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
-}
-
 TEST_F(FastAcousticPluginTest, ArrayAndCountAxesKeepTheSameGridAndExactResultLimit)
 {
     PluginExecutionContext context;
@@ -502,10 +520,10 @@ TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumerics
                 auto outcome = loaded->Execute(MakeRequest(input.dump()), context);
                 ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
                 const auto encoded = std::move(outcome).TakeResultData();
-                ASSERT_EQ(encoded.size(), kFieldHeaderSize + expected.TLout.size() * 8);
-                ExpectHeader(encoded, expected);
+                ASSERT_EQ(encoded.size(), expected.TLout.size() * 8);
+                ExpectTl(encoded, expected);
                 for (std::size_t index = 0; index < expected.TLout.size(); ++index) {
-                    const auto offset = kFieldHeaderSize + index * 8;
+                    const auto offset = index * 8;
                     if (threads == 1) {
                         std::uint64_t bits = 0;
                         std::memcpy(&bits, &expected.TLout[index], sizeof(bits));
@@ -659,6 +677,8 @@ TEST_F(FastAcousticPluginTest, ClosedResourcesRequireANewPluginGeneration)
     EXPECT_EQ(next->Contract(), m_plugin->Contract());
     EXPECT_EQ(next->PublishedLimits().maxQueuedInputBytes, 64U * 1024 * 1024);
     EXPECT_EQ(next->Execute(MakeRequest("{}"), {}).Code(), ExecutionCode::kInvalidArgument);
+    const auto recovered = next->Execute(MakeRequest(ReadFixture().dump()), {});
+    EXPECT_TRUE(recovered.IsSucceeded()) << recovered.message;
     EXPECT_TRUE(next->DrainResourcesUntil(deadline));
 }
 
@@ -687,7 +707,7 @@ TEST_F(FastAcousticPluginTest, RestrictsRequestedThreadsToInstanceAndRuntimeBudg
         auto outcome = m_plugin->Execute(request, context);
         ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
         const auto bytes = std::move(outcome).TakeResultData();
-        EXPECT_EQ(bytes.size(), 132U);
+        EXPECT_EQ(bytes.size(), 120U);
     }
     context.allowedThreads = 0;
     auto request = MakeRequest(input.dump());

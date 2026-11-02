@@ -1,301 +1,354 @@
 #include "AcousticResultCodec.h"
 
-#include <bit>
-#include <cstring>
+#include <algorithm>
+#include <cmath>
 #include <limits>
-#include <set>
-#include <stdexcept>
-#include <type_traits>
-#include <utility>
+#include <optional>
 
 namespace dcp::fast_acoustic_result {
 namespace {
-static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
-static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
-
-std::size_t AddSize(std::size_t left, std::size_t right)
+void Require(bool valid, const char* message)
 {
-    if (right > std::numeric_limits<std::size_t>::max() - left)
-        throw std::length_error("BAC1 长度溢出");
-    return left + right;
+    if (!valid)
+        throw std::invalid_argument(message);
 }
-
-std::size_t Size(std::uint64_t value)
+std::size_t Multiply(std::uint64_t count, std::size_t width)
 {
-    if (value > std::numeric_limits<std::size_t>::max())
-        throw std::length_error("BAC1 长度不可表示");
-    return static_cast<std::size_t>(value);
+    if (count > kMaxResultBytes / width)
+        throw std::length_error("声学数组字节数溢出或超额");
+    return static_cast<std::size_t>(count) * width;
 }
-
-std::uint32_t Count(std::size_t value)
+void Positive(std::uint32_t count)
 {
-    if (value > std::numeric_limits<std::uint32_t>::max())
-        throw std::length_error("BAC1 数量不可表示");
-    return static_cast<std::uint32_t>(value);
+    Require(
+        count > 0 && count <= static_cast<std::uint32_t>(std::numeric_limits<int>::max()),
+        "声学实际维度必须为原核可表示的正数"
+    );
 }
-
-std::uint64_t Elements(const std::vector<std::uint64_t>& shape)
-{
-    std::uint64_t count = 1;
-    for (const auto dimension : shape) {
-        if (dimension && count > std::numeric_limits<std::uint64_t>::max() / dimension)
-            throw std::length_error("BAC1 维度溢出");
-        count *= dimension;
-    }
-    return count;
-}
-
-class Writer
-{
-public:
-    explicit Writer(std::string* output = nullptr)
-        : m_output(output)
-    {
-    }
-    void Bytes(std::string_view bytes)
-    {
-        const auto next = AddSize(m_position, bytes.size());
-        if (m_output && !bytes.empty()) {
-            if (next > m_output->size())
-                throw std::length_error("BAC1 写出长度不一致");
-            std::memcpy(m_output->data() + m_position, bytes.data(), bytes.size());
-        }
-        m_position = next;
-    }
-    template <typename T>
-    void Scalar(T value)
-    {
-        using Bits = std::conditional_t<
-            sizeof(T) == 8, std::uint64_t, std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint8_t>>;
-        const auto bits = std::bit_cast<Bits>(value);
-        char bytes[sizeof(T)];
-        for (std::size_t i = 0; i < sizeof(T); ++i)
-            bytes[i] = static_cast<char>((bits >> (8 * i)) & 0xff);
-        Bytes({bytes, sizeof(T)});
-    }
-    std::size_t Position() const { return m_position; }
-
-private:
-    std::string* m_output;
-    std::size_t m_position = 0;
-};
-
-void WriteBlock(Writer& writer, const FastAcousticResultBlock& block, std::string_view metadata)
-{
-    writer.Scalar<std::uint64_t>(metadata.size());
-    writer.Bytes(metadata);
-    writer.Scalar(Count(block.columns.size()));
-    std::set<std::string> names;
-    for (const auto& column : block.columns) {
-        if (column.name.empty() || !names.insert(column.name).second)
-            throw std::invalid_argument("BAC1 列名为空或重复");
-        writer.Scalar(Count(column.name.size()));
-        writer.Bytes(column.name);
-        writer.Scalar(static_cast<std::uint32_t>(column.values.index() + 1));
-        writer.Scalar(Count(column.dimensions.size()));
-        for (const auto dimension : column.dimensions)
-            writer.Scalar(dimension);
-        const auto count = Elements(column.dimensions);
-        std::visit(
-            [&](const auto& values) {
-                if (values.size() != count)
-                    throw std::invalid_argument("BAC1 列维度与长度不一致");
-                writer.Scalar(count);
-                // 连续原生标量在小端机器可整段复制，避免逐值编码的额外开销。
-                if constexpr (std::endian::native == std::endian::little) {
-                    using T = typename std::decay_t<decltype(values)>::value_type;
-                    if (values.size() > std::numeric_limits<std::size_t>::max() / sizeof(T))
-                        throw std::length_error("BAC1 列字节数溢出");
-                    if (!values.empty())
-                        writer.Bytes({reinterpret_cast<const char*>(values.data()), values.size() * sizeof(T)});
-                } else {
-                    for (const auto value : values)
-                        writer.Scalar(value);
-                }
-            },
-            column.values
-        );
-    }
-}
-
-struct Prepared
-{
-    std::vector<std::string> metadata;
-    std::vector<std::size_t> lengths;
-    std::size_t size = 8;
-};
-
-Prepared Prepare(const FastAcousticResult& result)
-{
-    if (result.blocks.empty() || result.blocks.front().type != FastAcousticBlockType::kMetadata)
-        throw std::invalid_argument("BAC1 首块必须是元数据");
-    Prepared prepared;
-    Count(result.blocks.size());
-    for (std::size_t i = 0; i < result.blocks.size(); ++i) {
-        const auto& block = result.blocks[i];
-        const auto type = static_cast<std::uint32_t>(block.type);
-        if (type < 1 || type > 9 || (i && type == 1) || !block.metadata.is_object())
-            throw std::invalid_argument("BAC1 块类型或元数据不合法");
-        prepared.metadata.push_back(block.metadata.dump());
-        Writer counter;
-        WriteBlock(counter, block, prepared.metadata.back());
-        prepared.lengths.push_back(counter.Position());
-        prepared.size = AddSize(AddSize(prepared.size, 16), counter.Position());
-    }
-    return prepared;
-}
-
-class Reader
+class Reader final
 {
 public:
     explicit Reader(std::string_view bytes)
         : m_bytes(bytes)
     {
     }
+    template <typename TValue>
+    TValue Read()
+    {
+        const auto value = ReadScalar<TValue>(m_bytes, m_position);
+        m_position += sizeof(TValue);
+        return value;
+    }
     std::string_view Take(std::size_t count)
     {
-        if (count > m_bytes.size())
-            throw std::invalid_argument("BAC1 正文截断");
-        const auto result = m_bytes.substr(0, count);
-        m_bytes.remove_prefix(count);
-        return result;
+        Require(count <= Remaining(), "声学结果正文截断");
+        auto bytes = m_bytes.substr(m_position, count);
+        m_position += count;
+        return bytes;
     }
-    template <typename T>
-    T Scalar()
-    {
-        using Bits = std::conditional_t<
-            sizeof(T) == 8, std::uint64_t, std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint8_t>>;
-        const auto bytes = Take(sizeof(T));
-        Bits bits = 0;
-        for (std::size_t i = 0; i < sizeof(T); ++i)
-            bits |= static_cast<Bits>(static_cast<unsigned char>(bytes[i])) << (8 * i);
-        return std::bit_cast<T>(bits);
-    }
-    std::size_t Remaining() const { return m_bytes.size(); }
+    std::size_t Position() const { return m_position; }
+    std::size_t Remaining() const { return m_bytes.size() - m_position; }
 
 private:
     std::string_view m_bytes;
+    std::size_t m_position = 0;
 };
-
-template <typename T>
-std::vector<T> ReadValues(Reader& reader, std::uint64_t count)
+std::uint32_t ReadEnds(Reader& reader, ResultPartView& part, std::size_t width)
 {
-    if (count > reader.Remaining() / sizeof(T))
-        throw std::invalid_argument("BAC1 列数据截断");
-    std::vector<T> values(Size(count));
-    if constexpr (std::endian::native == std::endian::little) {
-        const auto bytes = reader.Take(values.size() * sizeof(T));
-        if (!bytes.empty())
-            std::memcpy(values.data(), bytes.data(), bytes.size());
-    } else {
-        for (auto& value : values)
-            value = reader.Scalar<T>();
+    part.ends = reader.Take(Multiply(part.groupCount, sizeof(std::uint32_t)));
+    std::uint32_t previous = 0;
+    for (std::uint32_t i = 0; i < part.groupCount; ++i) {
+        const auto end = ReadScalar<std::uint32_t>(part.ends, i * sizeof(std::uint32_t));
+        Require(end >= previous, "声学分组终点必须单调");
+        previous = end;
     }
-    return values;
+    part.count = previous;
+    part.values = reader.Take(Multiply(previous, width));
+    return previous;
 }
-
-FastAcousticResultBlock ReadBlock(FastAcousticBlockType type, std::string_view bytes)
+bool FiniteTlValues(std::string_view bytes)
 {
-    Reader reader(bytes);
-    FastAcousticResultBlock block{type};
-    const auto metadata = reader.Take(Size(reader.Scalar<std::uint64_t>()));
-    block.metadata = nlohmann::json::parse(metadata.begin(), metadata.end());
-    if (!block.metadata.is_object())
-        throw std::invalid_argument("BAC1 块元数据必须是对象");
-    const auto count = reader.Scalar<std::uint32_t>();
-    if (count > reader.Remaining() / 20)
-        throw std::invalid_argument("BAC1 列数超出正文");
-    std::set<std::string> names;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        FastAcousticColumn column;
-        column.name = std::string(reader.Take(reader.Scalar<std::uint32_t>()));
-        if (column.name.empty() || !names.insert(column.name).second)
-            throw std::invalid_argument("BAC1 列名为空或重复");
-        const auto scalar = reader.Scalar<std::uint32_t>();
-        const auto rank = reader.Scalar<std::uint32_t>();
-        if (rank > reader.Remaining() / 8)
-            throw std::invalid_argument("BAC1 维度截断");
-        for (std::uint32_t j = 0; j < rank; ++j)
-            column.dimensions.push_back(reader.Scalar<std::uint64_t>());
-        const auto elements = reader.Scalar<std::uint64_t>();
-        if (elements != Elements(column.dimensions))
-            throw std::invalid_argument("BAC1 列维度不一致");
-        switch (scalar) {
-            case 1:
-                column.values = ReadValues<std::int32_t>(reader, elements);
-                break;
-            case 2:
-                column.values = ReadValues<std::uint64_t>(reader, elements);
-                break;
-            case 3:
-                column.values = ReadValues<float>(reader, elements);
-                break;
-            case 4:
-                column.values = ReadValues<double>(reader, elements);
-                break;
-            case 5:
-                column.values = ReadValues<std::uint8_t>(reader, elements);
-                break;
-            default:
-                throw std::invalid_argument("BAC1 未知列类型");
+    static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
+    constexpr std::uint64_t kExponentMask = 0x7ff0000000000000ULL;
+    bool finite = true;
+    // Take 已证明 TL 正文恰好为 count * 8；这里不逐值重复做越界检查。
+    // 只归约 IEEE754 指数字段，不改动任何科学位值，也不建立对齐假设或中间数组。
+    for (std::size_t offset = 0; offset < bytes.size(); offset += sizeof(double)) {
+        std::uint64_t bits;
+        if constexpr (std::endian::native == std::endian::little) {
+            std::memcpy(&bits, bytes.data() + offset, sizeof(bits));
+        } else {
+            bits = ReadScalar<std::uint64_t>(bytes, offset);
         }
-        block.columns.push_back(std::move(column));
+        finite &= (bits & kExponentMask) != kExponentMask;
     }
-    if (reader.Remaining())
-        throw std::invalid_argument("BAC1 块存在尾随字节");
-    return block;
+    return finite;
 }
+
+void ReadBody(Reader& reader, ResultPartView& part, const RequestContext& context)
+{
+    const auto cells = static_cast<std::uint64_t>(context.depthCount) * context.rangeCount;
+    if (part.kind == ResultKind::kSourceFields || part.kind == ResultKind::kArrayField ||
+        part.kind == ResultKind::kArrayWeights) {
+        part.status = static_cast<ResultStatus>(reader.Read<std::uint8_t>());
+        Require(static_cast<unsigned>(part.status) <= 2, "声学可用性标记未知");
+        if (part.status != ResultStatus::kAvailable)
+            return;
+    }
+    switch (part.kind) {
+        case ResultKind::kTl:
+            part.count = cells;
+            part.values = reader.Take(Multiply(cells, sizeof(double)));
+            Require(FiniteTlValues(part.values), "声学TL含非有限数值");
+            break;
+        case ResultKind::kSourceFields: {
+            part.sourceCount = reader.Read<std::uint32_t>();
+            part.frequencyCount = reader.Read<std::uint32_t>();
+            Positive(part.sourceCount);
+            Positive(part.frequencyCount);
+            Require(part.frequencyCount == context.frequencyCount, "声学源场频率数量与请求不一致");
+            const auto fields = Multiply(part.sourceCount, part.frequencyCount);
+            part.count = Multiply(fields, cells);
+            part.values = reader.Take(Multiply(part.count, 2 * sizeof(float)));
+            break;
+        }
+        case ResultKind::kArrayField:
+            part.count = cells;
+            part.values = reader.Take(Multiply(cells, 2 * sizeof(float)));
+            break;
+        case ResultKind::kBroadbandIntensity:
+            part.count = cells;
+            part.values = reader.Take(Multiply(cells, sizeof(float)));
+            break;
+        case ResultKind::kRays:
+        case ResultKind::kEigenRays: {
+            if (part.kind == ResultKind::kRays) {
+                part.sourceCount = reader.Read<std::uint32_t>();
+                Positive(part.sourceCount);
+            }
+            part.groupCount = reader.Read<std::uint32_t>();
+            const auto width = part.kind == ResultKind::kRays ? kRayDescriptorBytes : sizeof(double);
+            part.descriptors = reader.Take(Multiply(part.groupCount, width));
+            for (std::uint32_t i = 0; i < part.groupCount; ++i) {
+                double angle;
+                if (part.kind == ResultKind::kRays) {
+                    const auto descriptor = ReadRecord<RayDescriptorRecord>(part.descriptors, i * width);
+                    Require(
+                        descriptor.sourceIndex >= 0 &&
+                            static_cast<std::uint32_t>(descriptor.sourceIndex) < part.sourceCount &&
+                            descriptor.angleIndex >= 0,
+                        "声线来源或发射角索引无效"
+                    );
+                    angle = descriptor.launchAngleDeg;
+                } else {
+                    angle = ReadScalar<double>(part.descriptors, i * width);
+                }
+                Require(std::isfinite(angle), "声线实际发射角非有限");
+            }
+            ReadEnds(reader, part, kRayPointBytes);
+            break;
+        }
+        case ResultKind::kArrivals:
+            part.sourceCount = reader.Read<std::uint32_t>();
+            Positive(part.sourceCount);
+            part.groupCount = static_cast<std::uint32_t>(Multiply(part.sourceCount, cells));
+            ReadEnds(reader, part, kArrivalBytes);
+            break;
+        case ResultKind::kEvents:
+        case ResultKind::kCollisions:
+            part.groupCount = reader.Read<std::uint32_t>();
+            ReadEnds(reader, part, part.kind == ResultKind::kEvents ? kEventBytes : kCollisionBytes);
+            break;
+        case ResultKind::kArrayWeights: {
+            part.frequencyCount = reader.Read<std::uint32_t>();
+            Positive(part.frequencyCount);
+            Require(part.frequencyCount == context.frequencyCount, "阵元权重频率数量与请求不一致");
+            Require(part.frequencyCount <= reader.Remaining() / sizeof(std::uint32_t), "阵元频率分组截断");
+            for (std::uint32_t i = 0; i < part.frequencyCount; ++i) {
+                const auto count = reader.Read<std::uint32_t>();
+                part.count += count;
+                reader.Take(Multiply(count, kArrayWeightBytes));
+            }
+            break;
+        }
+        case ResultKind::kCoordinates: {
+            for (std::size_t i = 0; i < 5; ++i)
+                part.coordinateCounts[i] = reader.Read<std::uint32_t>();
+            part.coordinateCounts[5] = part.coordinateCounts[4];
+            part.sourceCount = part.coordinateCounts[0];
+            part.frequencyCount = part.coordinateCounts[4];
+            Positive(part.sourceCount);
+            Require(
+                part.coordinateCounts[1] == context.depthCount && part.coordinateCounts[2] == context.rangeCount &&
+                    part.frequencyCount == context.frequencyCount,
+                "实际坐标维度与请求不一致"
+            );
+            for (auto count : part.coordinateCounts)
+                part.count += count;
+            part.values = reader.Take(Multiply(part.count, sizeof(double)));
+            for (std::size_t i = 0; i < part.count; ++i)
+                Require(std::isfinite(ReadScalar<double>(part.values, i * sizeof(double))), "实际坐标含非有限数值");
+            break;
+        }
+    }
+}
+constexpr std::array<std::string_view, 13> kModes{
+    "Coherent", "Incoherent", "SemiCoherent", "CoherentReverb", "IncoherentReverb", "SemiCoherentReverb", "Ray",
+    "LightRay", "ReverbRay",  "HfmReverb",    "Arrivals",       "EigenRay",         "EigenArrivals"
+};
+constexpr std::array<std::string_view, 11> kKinds{"tl",         "source_fields",       "array_field",
+                                                  "rays",       "eigen_rays",          "arrivals",
+                                                  "events",     "broadband_intensity", "array_weights",
+                                                  "collisions", "coordinates"};
 }  // namespace
-
-std::size_t EncodedSize(const FastAcousticResult& result)
+bool SupportsResult(RunMode mode, std::uint32_t frequencyCount, ResultKind kind) noexcept
 {
-    return Prepare(result).size;
-}
-
-std::string Encode(const FastAcousticResult& result, std::size_t maxBytes)
-{
-    const auto prepared = Prepare(result);
-    if (prepared.size > maxBytes)
-        throw std::length_error("BAC1 完整结果超过结果额度");
-    std::string bytes(prepared.size, '\0');
-    Writer writer(&bytes);
-    writer.Bytes("BAC1");
-    writer.Scalar(Count(result.blocks.size()));
-    for (std::size_t i = 0; i < result.blocks.size(); ++i) {
-        writer.Scalar(static_cast<std::uint32_t>(result.blocks[i].type));
-        writer.Scalar<std::uint32_t>(1);
-        writer.Scalar<std::uint64_t>(prepared.lengths[i]);
+    const auto id = static_cast<std::uint32_t>(mode);
+    const bool field = id >= 1 && id <= 6;
+    switch (kind) {
+        case ResultKind::kTl:
+            return field && frequencyCount == 1;
+        case ResultKind::kSourceFields:
+        case ResultKind::kArrayField:
+        case ResultKind::kArrayWeights:
+            return field;
+        case ResultKind::kRays:
+            return id >= 7 && id <= 10;
+        case ResultKind::kEigenRays:
+            return id == 12 || id == 13;
+        case ResultKind::kArrivals:
+            return id == 11 || id == 13;
+        case ResultKind::kEvents:
+            return (id >= 4 && id <= 6) || id == 9 || id == 10;
+        case ResultKind::kBroadbandIntensity:
+            return id >= 1 && id <= 3 && frequencyCount > 1;
+        case ResultKind::kCollisions:
+            return field && frequencyCount == 1;
+        case ResultKind::kCoordinates:
+            return id >= 1 && id <= 13;
     }
-    for (std::size_t i = 0; i < result.blocks.size(); ++i)
-        WriteBlock(writer, result.blocks[i], prepared.metadata[i]);
-    if (writer.Position() != bytes.size())
-        throw std::runtime_error("BAC1 编码长度不一致");
-    return bytes;
+    return false;
 }
 
-FastAcousticResult Decode(std::string_view bytes)
+RunMode ReadMode(std::string_view name)
 {
+    if (name == "LightweightRay")
+        name = "LightRay";
+    if (name == "HFMReverb")
+        name = "HfmReverb";
+    if (name == "EigenRayArrivals" || name == "ArrivalsEigenRay")
+        name = "EigenArrivals";
+    for (std::size_t i = 0; i < kModes.size(); ++i)
+        if (kModes[i] == name)
+            return static_cast<RunMode>(i + 1);
+    throw std::invalid_argument("Bellhop运行模式尚未接入");
+}
+std::string_view ModeName(RunMode mode)
+{
+    const auto index = static_cast<std::size_t>(mode);
+    Require(index > 0 && index <= kModes.size(), "声学运行模式未知");
+    return kModes[index - 1];
+}
+ResultKind ReadKind(std::string_view name)
+{
+    for (std::size_t i = 0; i < kKinds.size(); ++i)
+        if (kKinds[i] == name)
+            return static_cast<ResultKind>(i + 1);
+    throw std::invalid_argument("ResultParts包含未知结果");
+}
+std::string_view KindName(ResultKind kind)
+{
+    const auto index = static_cast<std::size_t>(kind);
+    Require(index > 0 && index <= kKinds.size(), "声学结果类型未知");
+    return kKinds[index - 1];
+}
+std::vector<ResultKind> DefaultParts(RunMode mode, std::uint32_t frequencyCount)
+{
+    const auto id = static_cast<unsigned>(mode);
+    if (id >= 1 && id <= 3)
+        return {frequencyCount > 1 ? ResultKind::kBroadbandIntensity : ResultKind::kTl};
+    if (id >= 4 && id <= 6)
+        return {ResultKind::kTl, ResultKind::kEvents};
+    if (id == 7 || id == 8)
+        return {ResultKind::kRays};
+    if (id == 9 || id == 10)
+        return {ResultKind::kEvents};
+    if (id == 11)
+        return {ResultKind::kArrivals};
+    if (id == 12)
+        return {ResultKind::kEigenRays};
+    if (id == 13)
+        return {ResultKind::kEigenRays, ResultKind::kArrivals};
+    throw std::invalid_argument("声学运行模式未知");
+}
+void ValidateContext(const RequestContext& context)
+{
+    static_cast<void>(ModeName(context.mode));
+    Positive(context.depthCount);
+    Positive(context.rangeCount);
+    Positive(context.frequencyCount);
+    Require(context.frequencyCount == 1 || static_cast<unsigned>(context.mode) <= 3, "该模式不支持多频结果");
+    Require(!context.parts.empty() && context.parts.size() <= kKinds.size(), "结果选择为空或过大");
+    std::uint16_t previousKindId = 0;
+    for (auto kind : context.parts) {
+        const auto kindId = static_cast<std::uint16_t>(kind);
+        Require(
+            kindId > previousKindId && SupportsResult(context.mode, context.frequencyCount, kind),
+            "结果选择重复、无序或模式不支持"
+        );
+        previousKindId = kindId;
+    }
+}
+
+const ResultPartView* ResultView::Find(ResultKind kind) const noexcept
+{
+    for (const auto& part : parts)
+        if (part.kind == kind)
+            return &part;
+    return nullptr;
+}
+ResultView Decode(std::string_view bytes, const RequestContext& context)
+{
+    ValidateContext(context);
+    Require(bytes.size() <= kMaxResultBytes, "声学结果超过256MiB");
     Reader reader(bytes);
-    if (reader.Take(4) != "BAC1")
-        throw std::invalid_argument("BAC1 魔数不匹配");
-    const auto count = reader.Scalar<std::uint32_t>();
-    if (count == 0 || count > reader.Remaining() / 16)
-        throw std::invalid_argument("BAC1 块目录截断");
-    std::vector<std::pair<FastAcousticBlockType, std::size_t>> directory;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const auto type = reader.Scalar<std::uint32_t>();
-        const auto version = reader.Scalar<std::uint32_t>();
-        const auto length = Size(reader.Scalar<std::uint64_t>());
-        if (type < 1 || type > 9 || (i == 0 ? type != 1 : type == 1) || version != 1)
-            throw std::invalid_argument("BAC1 未知块类型或版本");
-        directory.emplace_back(static_cast<FastAcousticBlockType>(type), length);
+    ResultView result{context, {}};
+    result.parts.reserve(context.parts.size());
+    std::optional<std::uint32_t> actualSources;
+    for (auto kind : context.parts) {
+        const auto begin = reader.Position();
+        ResultPartView part;
+        part.kind = kind;
+        ReadBody(reader, part, context);
+        part.body = bytes.substr(begin, reader.Position() - begin);
+        if (part.sourceCount) {
+            Require(!actualSources || *actualSources == part.sourceCount, "同次结果的实际声源数量不一致");
+            actualSources = part.sourceCount;
+        }
+        result.parts.push_back(part);
     }
-    FastAcousticResult result;
-    for (const auto& entry : directory)
-        result.blocks.push_back(ReadBlock(entry.first, reader.Take(entry.second)));
-    if (reader.Remaining())
-        throw std::invalid_argument("BAC1 存在尾随字节");
-    result.numThreads = result.blocks.front().metadata.at("num_threads").get<std::uint32_t>();
+    Require(reader.Remaining() == 0, "声学结果存在尾随字节");
     return result;
+}
+ResultWriter::ResultWriter(std::size_t totalBytes, std::size_t maxBytes)
+    : m_totalBytes(totalBytes)
+{
+    if (totalBytes > std::min(maxBytes, kMaxResultBytes))
+        throw std::length_error("声学完整结果超过额度");
+    m_bytes.reserve(totalBytes);
+}
+void ResultWriter::Append(std::string_view bytes)
+{
+    if (m_finished || bytes.size() > m_totalBytes - m_bytes.size())
+        throw std::length_error("声学结果写出长度超额");
+    if (!bytes.empty())
+        m_bytes.append(bytes.data(), bytes.size());
+}
+std::string ResultWriter::Finish()
+{
+    if (m_finished || m_bytes.size() != m_totalBytes)
+        throw std::logic_error("声学结果尚未完整写出");
+    m_finished = true;
+    return std::move(m_bytes);
 }
 }  // namespace dcp::fast_acoustic_result

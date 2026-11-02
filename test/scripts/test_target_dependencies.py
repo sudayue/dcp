@@ -536,7 +536,11 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
         for dependency in ("dcp_fast_acoustic_core", "dcp_plugin_runtime", "dcp_platform_job", "brpc::brpc"):
             self.assertTrue(CHECKER.forbidden("dcp_fast_acoustic_result_codec", dependency))
-        self.assertFalse(CHECKER.forbidden("dcp_fast_acoustic_result_codec", "nlohmann_json::nlohmann_json"))
+        self.assertTrue(CHECKER.forbidden("dcp_fast_acoustic_result_codec", "nlohmann_json::nlohmann_json"))
+        for header in (ROOT / "resources/fastaf/include/bhc_interface.h",
+                       ROOT / "src/plugins/framework/input/JsonInput.h",
+                       Path("/opt/include/nlohmann/json.hpp")):
+            self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_result_codec", [header]))
 
     def test_fast_acoustic_core_requires_directly_maintained_source(self):
         self.assertEqual([], CHECKER.acoustic_source_errors(

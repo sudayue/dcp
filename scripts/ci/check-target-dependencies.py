@@ -57,7 +57,7 @@ SHARED_PROTOCOL = {
 }
 PLATFORM = PLATFORM_PROTOCOL | {target for target, record in MODULE_ROLES.items() if record["module"].startswith("platform.")}
 GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"].startswith("plugins.framework")}
-PLUGIN = GENERIC_PLUGIN | {"dcp_fast_acoustic_plugin", "dcp_model", "dcp_model_adapter"}
+PLUGIN = GENERIC_PLUGIN | {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor", "dcp_model", "dcp_model_adapter"}
 JOB = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.job"}
 TASK = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.task"}
 NODE_SESSION = {"dcp_platform_node_session", "dcp_platform_node_client"}
@@ -73,10 +73,10 @@ CORE_TESTS = {
     "dcp_platform_execution_plugin_release_catalog_test",
 }
 FAST_ACOUSTIC_CORE = {"dcp_fast_acoustic_core"}
-FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor_test"}
+FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor", "dcp_fast_acoustic_executor_test", "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_reference"}
 FAST_ACOUSTIC_CODEC = {"dcp_fast_acoustic_result_codec"}
 FAST_ACOUSTIC_CODEC_CONSUMERS = FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
-    "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_result_example", "dcp_fast_acoustic_full_reference"}
+    "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_result_example", "dcp_fast_acoustic_full_reference", "dcp_fast_acoustic_result_codec_test"}
 HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS
 CXX17_TARGETS = FAST_ACOUSTIC_CORE | {"dcp_test_algo"}
 JSON_DEFINITIONS = {
@@ -191,7 +191,8 @@ def forbidden(source, target):
         return True
     if source in PLUGIN_INPUT and is_target_link(target, {"dcp_plugin_runtime"}):
         return True
-    if source in FAST_ACOUSTIC_CODEC and (is_acoustic_io(target) or is_target_link(target, FAST_ACOUSTIC_CORE)):
+    if source in FAST_ACOUSTIC_CODEC and (is_acoustic_io(target) or is_target_link(target, FAST_ACOUSTIC_CORE) or
+            re.search(r"nlohmann|json", target, re.IGNORECASE)):
         return True
     if source in PLATFORM | GENERIC_PLUGIN and is_target_link(target, FAST_ACOUSTIC_CODEC):
         return True
@@ -550,7 +551,7 @@ def check_compilation_policy(records, build_dir):
 
 
 def acoustic_header_errors(target, headers, source_file=None):
-    """检查当前环境、BTL1、Bellhop 原核及具体插件的实际头闭包。"""
+    """检查当前环境、DAR1、Bellhop 原核及具体插件的实际头闭包。"""
     errors = []
     for header in headers:
         # Ninja 同时列出当前 TU 和借用头；只排除实际编译记录自己的源文件。
@@ -559,10 +560,13 @@ def acoustic_header_errors(target, headers, source_file=None):
         path = str(header).replace("\\", "/")
         repository_plugin = Path(header).resolve().is_relative_to(ROOT / "src/plugins")
         acoustic_plugin_private = Path(header).resolve().is_relative_to(ROOT / "src/plugins/FastAcoustic")
+        if target in FAST_ACOUSTIC_CODEC and ("/resources/fastaf/" in path or
+                "/src/plugins/framework/" in path or "/nlohmann/" in path or is_rpc(path) or path.endswith(".pb.h")):
+            errors.append(f"DAR1 codec 包含原核、JSON 或框架依赖：{target} -> {path}")
         if target in FAST_ACOUSTIC_CORE and (repository_plugin or is_rpc(path) or path.endswith(".pb.h") or
                 re.search(r"/environment/|/modules/FastAcoustic/|netcdf|hdf5|httplib|curl|openssl|asio", path)):
             errors.append(f"Bellhop 原核包含外围依赖：{target} -> {path}")
-        plugin_consumer = header_owner(Path(header)) == "dcp_fast_acoustic_plugin" and target in FAST_ACOUSTIC_PLUGIN_CONSUMERS
+        plugin_consumer = header_owner(Path(header)) in {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor"} and target in FAST_ACOUSTIC_PLUGIN_CONSUMERS
         codec_consumer = header_owner(Path(header)) in FAST_ACOUSTIC_CODEC and target in FAST_ACOUSTIC_CODEC_CONSUMERS
         if acoustic_plugin_private and header.suffix in {".h", ".hpp"} and not (plugin_consumer or codec_consumer):
             errors.append(f"声学插件私有头归属错误：{target} -> {path}")

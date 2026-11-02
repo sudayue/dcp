@@ -1,0 +1,25 @@
+{
+  "RecvDepth": {
+    "NRz": 1
+  },
+  "RecvRange": {
+    "NRr": 1
+  },
+  "RunType": "Coherent",
+  "freq": [
+    1000,
+    1200
+  ],
+  "TxVerticalArray": {
+    "Enable": true,
+    "ElementDepths": [
+      50
+    ]
+  },
+  "ResultParts": [
+    "source_fields",
+    "array_field",
+    "broadband_intensity",
+    "array_weights"
+  ]
+}

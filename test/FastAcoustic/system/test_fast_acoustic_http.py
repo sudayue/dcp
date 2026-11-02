@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""同步 HTTP 验证三拓扑、完整 BTL1 响应、断连和短期限后的自然退出及恢复。"""
+"""同步 HTTP 验证三拓扑、完整声学 响应、断连和短期限后的自然退出及恢复。"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -24,16 +24,16 @@ import uuid
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "test/support"))
 from process_group import ProcessBoundaries, run_bounded
-from acoustic_field import assert_same_field, decode_field
+from acoustic_field import assert_same_field as compare_tl, decode_field, read_associated
 sys.path.insert(0, str(ROOT / "examples/FastAcoustic"))
-from AcousticResult import decode_result, summarize
+from AcousticResult import FixedRecords, decode_result, summarize, supported_parts
 OPERATION = "calculate"
 CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def request(base, path, body=None, media_type="application/json"):
-    value = urllib.request.Request(base + path, data=body, headers={"Content-Type": media_type})
+def request(base, path, body=None, media_type="application/json", accept="application/octet-stream"):
+    value = urllib.request.Request(base + path, data=body, headers={"Content-Type": media_type, "Accept": accept})
     try:
         with HTTP.open(value, timeout=5) as response:
             return response.status, response.headers, response.read()
@@ -154,11 +154,75 @@ def check_configuration(plugin, directory, config):
     checked([plugin, f"--config={path}", "--verify"], directory)
 
 
+def assert_json_matches(raw, document):
+    """小型真进程场景逐科学字段比较两种表示，非有限token还原后对照。"""
+    def compare(left, right):
+        if isinstance(right, str) and right in ("NaN", "Infinity", "-Infinity"):
+            right = {"NaN": float("nan"), "Infinity": float("inf"), "-Infinity": -float("inf")}[right]
+        if isinstance(left, dict):
+            assert left.keys() == right.keys(), (left.keys(), right.keys())
+            for key in left:
+                compare(left[key], right[key])
+        elif isinstance(left, (list, tuple, FixedRecords)) or hasattr(left, "itemsize"):
+            assert len(left) == len(right), (len(left), len(right))
+            for a, b in zip(left, right):
+                compare(a, b)
+        elif isinstance(left, float):
+            assert (math.isnan(left) and math.isnan(right)) or left == right or math.isclose(left, right, rel_tol=1e-4, abs_tol=1e-4), (left, right)
+        else:
+            assert left == right, (left, right)
+    def flatten(values):
+        for value in values:
+            if isinstance(value, list):
+                yield from flatten(value)
+            else:
+                yield value
+    names = {1:"tl",2:"source_fields",3:"array_field",4:"rays",5:"eigen_rays",6:"arrivals",
+             7:"events",8:"broadband_intensity",9:"array_weights",10:"collisions",11:"coordinates"}
+    for part in raw["parts"]:
+        kind = part["kind"]
+        value = document[names[kind]]
+        if kind in (2, 3, 9):
+            assert value["status"] == ("available", "not_computed", "not_retained")[part["status"]]
+            if part["status"]:
+                assert set(value) == {"status"}
+                continue
+        if kind in (1, 2, 3, 8):
+            compare(part["values"], list(flatten(value["TLout"] if kind == 1 else value["values"])))
+        elif kind in (4, 5):
+            rays = value if kind == 4 else value["rays"]
+            assert len(rays) == len(part["offsets"]) - 1
+            for index, ray in enumerate(rays):
+                if kind == 4:
+                    compare(part["descriptors"][index], {key: ray[key] for key in ("sourceIndex", "angleIndex", "launchAngleDeg")})
+                else:
+                    assert value["association"] == "not_retained"
+                    compare(part["launchAngles"][index], ray["launchAngleDeg"])
+                compare(list(part["records"])[part["offsets"][index]:part["offsets"][index+1]], ray["points"])
+        elif kind in (6, 7, 10):
+            if kind == 6:
+                groups = [cell for source in value["values"] for depth in source for cell in depth]
+                assert value["truncation"] == "unknown"
+            else:
+                groups = value["groups"]
+                if kind == 7:
+                    assert value["volume_loss"] == "not_computed"
+            assert len(groups) == len(part["offsets"]) - 1
+            for index, group in enumerate(groups):
+                compare(list(part["records"])[part["offsets"][index]:part["offsets"][index+1]], group)
+        elif kind == 9:
+            compare(part["frequencies"], value["values"])
+        elif kind == 11:
+            compare(part["coordinates"], value)
+
+
 def run(args):
     boundaries = ProcessBoundaries()
     platform, plugin, consumer = (getattr(args, name).resolve() for name in ("platform", "plugin", "consumer"))
     source = args.request.resolve()
     raw_input = source.read_bytes()
+    def assert_same_field(actual, expected):
+        return compare_tl(actual, expected, json.loads(raw_input))
     physical = json.loads(raw_input)
     assert physical["NumThreads"] == 1, "保留单线程原核参考，服务端独立选择并行度"
     processes, logs, plugin_work = [], [], []
@@ -173,7 +237,7 @@ def run(args):
         assert descriptor["plugin_id"] == "dcp.acoustic" and "package_digest" not in descriptor
         assert descriptor["limits"]["max_result_size"] == 256 * 1024 * 1024
         assert descriptor["operations"] == [{"name": OPERATION,
-                                             "input_encoding": "json", "output_encoding": "binary"}]
+                                             "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["json", "binary"]}]
         database = root / "data/db/plugin.db"
         database.parent.mkdir(parents=True)
         with closing(sqlite3.connect(database)) as connection:
@@ -248,7 +312,7 @@ def run(args):
             assert (lengths == [str(len(result))] and not transfers) or (
                 not lengths and len(transfers) == 1 and transfers[0].strip().lower() == "chunked"), headers
             assert not any(name.lower().startswith("dcp-") for name in headers), headers
-            decode_field(result)
+            decode_field(result, json.loads(body))
             return headers, result
 
         def expected_failure(body, status, code):
@@ -320,10 +384,22 @@ def run(args):
             wait(advertised)
             discovery = json.loads(request(base, "/api/dcp/v4/plugins/dcp.acoustic")[2])
             assert discovery["releases"][0]["operations"] == [
-                {"name": OPERATION, "input_encoding": "json", "output_encoding": "binary"}]
+                {"name": OPERATION, "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["json", "binary"]}]
             baseline_log_positions = plugin_log_positions()
             _, baseline_bytes = solve(raw_input)
-            baseline_field = decode_field(baseline_bytes)
+            baseline_field = decode_field(baseline_bytes, physical)
+            assert len(baseline_bytes) == baseline_field["NRz"] * baseline_field["NRr"] * 8
+            for accept, expected_media in (("application/json", "application/json"), ("*/*", "application/octet-stream"),
+                                           ("application/octet-stream", "application/octet-stream")):
+                status, headers, _ = request(base, CALCULATE_PATH, raw_input, accept=accept)
+                assert status == 200 and headers["Content-Type"] == expected_media and headers.get("Vary") == "Accept"
+            for accept in ("image/png", "application/x-protobuf", "application/*", "application/json,application/octet-stream",
+                           "application/json;q=1", "application/json; charset=utf-8",
+                           "application/json;q=0.8,application/octet-stream;q=0.5",
+                           "application/json;q=0,application/octet-stream;q=0"):
+                assert request(base, CALCULATE_PATH, raw_input, accept=accept)[0] == 406, accept
+
+            assert [part["kind"] for part in decode_result(baseline_bytes, physical)["parts"]] == [1], "默认 TL 不附带坐标或原始场"
             wait(lambda: "actual_threads=9" in plugin_logs_after(baseline_log_positions))
             # 一个真实 TCP socket 上混合探针、目录和重复声学求解；不允许重连掩盖断连。
             with closing(HTTPConnection("127.0.0.1", http, timeout=5)) as persistent:
@@ -342,26 +418,26 @@ def run(args):
                         assert persistent.sock is original_socket, "串行请求必须复用原始 TCP 连接"
                         if path == CALCULATE_PATH:
                             assert_same_field(payload, baseline_bytes)
-                            decode_field(payload)
+                            decode_field(payload, physical)
 
             assert baseline_field["NRz"] == physical["RecvDepth"]["NRz"]
             assert baseline_field["NRr"] == physical["RecvRange"]["NRr"]
             automatic = copy.deepcopy(physical)
             automatic["Angles"]["NumRays"] = 0
             automatic.pop("RunType", None)
-            automatic_field = decode_field(solve(json.dumps(automatic).encode())[1])
+            automatic_field = decode_field(solve(json.dumps(automatic).encode())[1], automatic)
             assert (automatic_field["NRz"], automatic_field["NRr"]) == (baseline_field["NRz"], baseline_field["NRr"])
             if args.topology == "combined":
                 threaded = dict(physical, NumThreads="旧字段不参与资源选择")
                 threaded_log_positions = plugin_log_positions()
-                decode_field(solve(json.dumps(threaded).encode())[1])
+                decode_field(solve(json.dumps(threaded).encode())[1], threaded)
                 wait(lambda: "actual_threads=9" in plugin_logs_after(threaded_log_positions))
             if args.topology == "multi_node":
                 assert len({path.resolve() for path in snapshot_directories.values()}) == len(nodes), \
                     "不同进程工作目录必须隔离快照路径"
-            if args.reference:
-                reference_path = root / "reference.btl"
-                checked([args.reference.resolve(), source, reference_path], root)
+            if args.full_reference:
+                reference_path = root / "reference.dar"
+                checked([args.full_reference.resolve(), source, reference_path], root)
                 assert_same_field(baseline_bytes, reference_path.read_bytes())
             memory_samples = []
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -386,73 +462,129 @@ def run(args):
                                  "solve_ms=" in (work / "logs/plugins/acoustic" / (snapshot_directories[work].parent.name + ".log")).read_text(errors="replace")
                                  for work in plugin_work))
 
-            # 非TL及显式full均返回BAC1；与串行原核参考逐字段比较，合法NaN不能当作错误。
+            # 每个模式默认只交付主要结果，完整显式集合仍与串行原核参考逐字段比较。
             full_modes = []
+            def compare_values(left, right):
+                assert len(left) == len(right)
+                for a, b in zip(left, right):
+                    if isinstance(a, dict):
+                        assert a.keys() == b.keys()
+                        compare_values(list(a.values()), list(b.values()))
+                    elif isinstance(a, float):
+                        assert (math.isnan(a) and math.isnan(b)) or math.isclose(a, b, rel_tol=1e-4, abs_tol=1e-4), (a, b)
+                    elif isinstance(a, (list, FixedRecords)) or hasattr(a, "itemsize"):
+                        compare_values(a, b)
+                    else:
+                        assert a == b, (a, b)
+
             def compare_full(actual, expected):
-                assert len(actual["blocks"]) == len(expected["blocks"])
-                for left, right in zip(actual["blocks"], expected["blocks"]):
-                    assert left["type"] == right["type"]
-                    assert left["columns"].keys() == right["columns"].keys()
-                    for name, column in left["columns"].items():
-                        other = right["columns"][name]
-                        assert column["shape"] == other["shape"] and column["scalar_type"] == other["scalar_type"], name
-                        for a, b in zip(column["values"], other["values"]):
-                            if column["scalar_type"] in (3, 4):
-                                assert (math.isnan(a) and math.isnan(b)) or math.isclose(a, b, rel_tol=1e-4, abs_tol=1e-4), (name, a, b)
-                            else:
-                                assert a == b, (name, a, b)
+                for name in ("mode", "frequencyCount", "depthCount", "rangeCount"):
+                    assert actual["context"][name] == expected["context"][name], name
+                assert len(actual["parts"]) == len(expected["parts"])
+                for left, right in zip(actual["parts"], expected["parts"]):
+                    assert left.keys() == right.keys()
+                    for name, value in left.items():
+                        other = right[name]
+                        if isinstance(value, dict):
+                            assert value.keys() == other.keys()
+                            for axis in value:
+                                compare_values(value[axis], other[axis])
+                        elif isinstance(value, (FixedRecords, list)) or hasattr(value, "itemsize"):
+                            compare_values(value, other)
+                        else:
+                            assert value == other, (name, value, other)
             small = copy.deepcopy(physical)
             small["Angles"] = {"Start": -45, "End": 45, "NumRays": 9}
             small["RecvDepth"] = {"Start": 50, "End": 50, "NRz": 1}
             small["RecvRange"] = {"Start": 300, "End": 300, "NRr": 1}
             small["SSP"]["Dim1"]["C"] = [1500, 1500, 1500]
-            small["ResultFormat"] = "full"
             for mode in ("Coherent", "Incoherent", "SemiCoherent", "Ray", "LightRay", "ReverbRay", "HfmReverb",
                          "Arrivals", "EigenRay", "EigenArrivals", "CoherentReverb", "IncoherentReverb", "SemiCoherentReverb"):
                 value = dict(small, RunType=mode)
+                status, _, default_binary = request(base, CALCULATE_PATH, json.dumps(value).encode())
+                assert status == 200, (mode, status, default_binary[:500])
+                default_kinds = {1}
+                if mode.endswith("Reverb") and mode not in ("HfmReverb",):
+                    default_kinds = {1, 7}
+                if mode in ("Ray", "LightRay"):
+                    default_kinds = {4}
+                elif mode in ("ReverbRay", "HfmReverb"):
+                    default_kinds = {7}
+                elif mode == "Arrivals":
+                    default_kinds = {6}
+                elif mode == "EigenRay":
+                    default_kinds = {5}
+                elif mode == "EigenArrivals":
+                    default_kinds = {5, 6}
+                assert {part["kind"] for part in decode_result(default_binary, value)["parts"]} == default_kinds
+                value["ResultParts"] = supported_parts(value)
                 status, headers, binary = request(base, CALCULATE_PATH, json.dumps(value).encode())
                 assert status == 200 and headers["Content-Type"] == "application/octet-stream", (mode, status, binary[:500])
-                decoded = decode_result(binary)
+                decoded = decode_result(binary, value)
+                json_status, json_headers, json_body = request(base, CALCULATE_PATH, json.dumps(value).encode(), accept="application/json")
+                assert json_status == 200 and json_headers["Content-Type"] == "application/json", (mode, json_status, json_body[:300])
+                from HttpClientMain import decode_json_result
+                json_value = decode_json_result(json_body, value)
+                assert json_headers.get("Vary") == "Accept"
+                assert_json_matches(decoded, json_value)
+                if "tl" in json_value:
+                    tl = next(part for part in decoded["parts"] if part["kind"] == 1)
+                    compare_values(tl["values"], json_value["tl"]["TLout"])
                 full_modes.append(mode)
                 if args.full_reference:
                     full_input = root / "full-input.json"
-                    full_output = root / "full-reference.bac"
+                    full_output = root / "full-reference.dar"
                     full_input.write_text(json.dumps(value), encoding="utf-8")
                     checked([args.full_reference.resolve(), full_input, full_output], root)
-                    compare_full(decoded, decode_result(full_output.read_bytes()))
+                    compare_full(decoded, decode_result(full_output.read_bytes(), value))
             wide = dict(small, RunType="Coherent", freq=[1000, 1200], FrequencyWeights=[.25, .75])
             status, _, binary = request(base, CALCULATE_PATH, json.dumps(wide).encode())
-            assert status == 200 and any(block["type"] == 7 for block in decode_result(binary)["blocks"])
+            assert status == 200 and {part["kind"] for part in decode_result(binary, wide)["parts"]} == {8}
             # 结果实际超过32MiB及框架单消息4MiB，仍必须完整交付并由两个独立语言消费者解码。
             large = dict(small, RunType="Ray", deltas=.025)
             status, _, binary = request(base, CALCULATE_PATH, json.dumps(large).encode())
             assert status == 200, (status, binary[:500])
             assert 32 * 1024 * 1024 < len(binary) <= 256 * 1024 * 1024, len(binary)
             full_large_bytes = len(binary)
-            large_decoded = decode_result(binary)
+            large_decoded = decode_result(binary, large)
             if args.full_decoder:
-                large_file = root / "large.bac"
+                large_file = root / "large.dar"
                 large_file.write_bytes(binary)
-                summary = json.loads(checked([args.full_decoder.resolve(), large_file], root))
+                large_request = root / "large-request.json"
+                large_request.write_text(json.dumps(large))
+                summary = json.loads(checked([args.full_decoder.resolve(), large_file, large_request], root))
                 assert summary == summarize(large_decoded)
-            # 正式完整结果HTTP消费者，原请求选择full后独立解码并写出完整结果。
+            # 完整示例消费者显式选择当前模式的所有支持结果与坐标。
             full_input = root / "full-consumer.json"
             full_input.write_text(json.dumps(dict(small, RunType="Arrivals")), encoding="utf-8")
-            full_file = root / "consumer.bac"
+            full_file = root / "consumer.dar"
             full_summary = json.loads(checked([sys.executable, ROOT / "examples/FastAcoustic/FullResultClient.py",
                 "--endpoint", base, "--input", full_input, "--output", full_file], root))
-            assert full_summary == summarize(decode_result(full_file.read_bytes()))
-            bad_format = dict(small, ResultFormat="unknown")
-            expected_failure(json.dumps(bad_format).encode(), 400, 101)
+            full_body, sent_request = read_associated(full_file)
+            assert full_summary == summarize(decode_result(full_body, sent_request))
+            for removed in ("btl1", "full", "unknown"):
+                expected_failure(json.dumps(dict(small, ResultFormat=removed)).encode(), 400, 101)
+            for invalid in ([], ["unknown"], ["tl", "tl"], "tl", None):
+                expected_failure(json.dumps(dict(small, ResultParts=invalid)).encode(), 400, 101)
+            expected_failure(json.dumps(dict(small, RunType="Ray", ResultParts=["tl"])).encode(), 400, 101)
+            for mode, only, expected_kind in (("CoherentReverb", "events", 7), ("EigenArrivals", "arrivals", 6)):
+                selected = dict(small, RunType=mode, ResultParts=[only])
+                status, _, selected_binary = request(base, CALCULATE_PATH, json.dumps(selected).encode())
+                assert status == 200 and [part["kind"] for part in decode_result(selected_binary, selected)["parts"]] == [expected_kind]
+            grouped = dict(small, SrcDepth={"Start": 30, "End": 70, "NSz": 2}, ResultParts=["source_fields"])
+            status, _, grouped_binary = request(base, CALCULATE_PATH, json.dumps(grouped).encode())
+            assert status == 200, grouped_binary[:500]
+            grouped_parts = decode_result(grouped_binary, grouped)["parts"]
+            assert len(grouped_parts) == 1 and grouped_parts[0]["sourceCount"] == 2 and grouped_parts[0]["frequencyCount"] == 1
 
             input_file = root / "input.json"
             input_file.write_bytes(raw_input)
-            output_file = root / "consumer.btl"
+            output_file = root / "consumer.dar"
             completed_before_consumer = plugin_logs().count("result_encode_ms=")
             consumed = json.loads(checked([sys.executable, "-I", "-S", consumer,
                 "--endpoint", base, "--input", input_file,
                 "--output", output_file, "--timeout-ms", "10000"], root))
-            assert_same_field(output_file.read_bytes(), baseline_bytes)
+            assert_same_field(read_associated(output_file)[0], baseline_bytes)
             assert consumed["NRz"] == baseline_field["NRz"] and consumed["NRr"] == baseline_field["NRr"]
             for name in ("input_read_ms", "call_ms", "decode_ms", "total_ms"):
                 assert math.isfinite(consumed[name]) and consumed[name] >= 0
@@ -464,9 +596,6 @@ def run(args):
             unsupported = copy.deepcopy(physical)
             unsupported["ModelCode"] = 19
             expected_failure(json.dumps(unsupported).encode(), 400, 101)
-            oversized = copy.deepcopy(physical)
-            oversized["RecvDepth"]["NRz"] = oversized["RecvRange"]["NRr"] = 2001
-            expected_failure(json.dumps(oversized).encode(), 503, 201)
             assert request(base, CALCULATE_PATH, raw_input, "text/plain")[0] == 415
             for old_operation in ("solve_prepared_field", "solve_section"):
                 assert request(base, "/api/dcp/v4/plugins/dcp.acoustic/" + old_operation, raw_input)[0] == 404
@@ -504,7 +633,7 @@ def run(args):
                 expected_failure(long_body, 504, 402)
                 natural_completion_timings["timeout"] = wait_for_execution_exit(long_log_positions, len(long_body))
                 assert_same_field(solve(raw_input)[1], baseline_bytes)
-            # 每次响应必须读到完整 BTL1 尾部，重复求解验证前次发送与内部读取权已可释放。
+            # 每次响应必须读到完整声学 尾部，重复求解验证前次发送与内部读取权已可释放。
             assert_same_field(solve(raw_input)[1], baseline_bytes)
             snapshot = wait(lambda: next((path for work in plugin_work
                 for path in snapshot_directory(work).glob("input-*.json") if path.read_bytes() == raw_input), None))
@@ -565,7 +694,6 @@ if __name__ == "__main__":
     for name in ("platform", "plugin", "consumer"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--request", type=Path, default=ROOT / "test/FastAcoustic/reference/Request.json")
-    parser.add_argument("--reference", type=Path)
     parser.add_argument("--full-reference", type=Path)
     parser.add_argument("--full-decoder", type=Path)
     parser.add_argument("--long-ray-count", type=int, default=1000000,

@@ -37,7 +37,7 @@ int main(int argc, char** argv)
     const std::string mode = argv[2];
     testEndpoint = argv[3];
     if (mode == "capacity") {
-        constexpr std::size_t kCells = 4000000;
+        constexpr std::size_t kCells = 4000001;
         std::vector<double> field(kCells + 1, -999);
         int depths = -7;
         int ranges = -8;
@@ -80,10 +80,6 @@ int main(int argc, char** argv)
             std::numeric_limits<double>::denorm_min(),
             1.0 / 3.0
         };
-    } else if (mode == "nonfinite") {
-        expected = {10, 0, std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 14, 15};
-        const std::uint64_t nanBits = 0x7ff8000000000042ULL;
-        std::memcpy(&expected[1], &nanBits, sizeof(nanBits));
     }
     const bool failureExpected = mode == "failure";
     const auto call = [&] {

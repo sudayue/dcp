@@ -11,8 +11,7 @@
 #include "ThreadPool.h"
 #include "bhc_interface.h"
 
-namespace {
-FastAcousticLocalResult MakeTlResult(const bhc_interface& interface)
+FastAcousticLocalResult CalculateFastAcousticTl(const bhc_interface& interface)
 {
     const auto& params = interface.getParams_const();
     const auto& output = interface.getOutput_const();
@@ -50,6 +49,7 @@ FastAcousticLocalResult MakeTlResult(const bhc_interface& interface)
     return result;
 }
 
+namespace {
 struct GaussianGrid
 {
     int rows;
@@ -99,7 +99,7 @@ FastAcousticStatus FastAcousticLocal(
         const auto threads = std::min(static_cast<std::size_t>(requestedThreads), pool.Size());
         interface.setNumThreads(static_cast<int>(threads));
         interface.run();
-        output = MakeTlResult(interface);
+        output = CalculateFastAcousticTl(interface);
         message.clear();
         return FastAcousticStatus::kSucceeded;
     } catch (const nlohmann::json::exception& error) {
@@ -113,69 +113,6 @@ FastAcousticStatus FastAcousticLocal(
         return FastAcousticStatus::kUnavailable;
     } catch (const std::bad_alloc&) {
         message = "Bellhop 断面内存分配失败";
-        return FastAcousticStatus::kUnavailable;
-    } catch (const std::exception& error) {
-        message = error.what();
-        return FastAcousticStatus::kExecutionFailed;
-    }
-}
-
-FastAcousticStatus FastAcousticRun(
-    const nlohmann::json& input, ThreadPool& pool, FastAcousticResult& result, std::string& message
-)
-{
-    try {
-        const auto mode = input.value("RunType", std::string("Coherent"));
-        const std::vector<std::string> modes{
-            "Coherent", "Incoherent", "SemiCoherent",   "CoherentReverb",   "IncoherentReverb", "SemiCoherentReverb",
-            "Ray",      "LightRay",   "LightweightRay", "ReverbRay",        "HfmReverb",        "HFMReverb",
-            "Arrivals", "EigenRay",   "EigenArrivals",  "EigenRayArrivals", "ArrivalsEigenRay"
-        };
-        if (std::find(modes.begin(), modes.end(), mode) == modes.end()) {
-            throw std::invalid_argument("Bellhop 运行模式尚未接入");
-        }
-        if (input.value("ModelCode", 14) == 19 || input.value("ModelCode", 14) == 20 ||
-            (input.contains("LocalTL") && input.at("LocalTL").value("Backend", std::string("Bellhop")) != "Bellhop")) {
-            throw std::invalid_argument("此入口仅支持 Bellhop");
-        }
-        const int requested = input.value("NumThreads", 1);
-        if (requested <= 0)
-            throw std::invalid_argument("Bellhop 求解线程数必须为正");
-        bhc_interface interface(pool);
-        interface.set_RunMode(Run_Mode::MODE_C_Coherent_TL);
-        interface.from_json_value(input);
-        const auto& params = interface.getParams_const();
-        const bool ray = params.Beam->RunType == Run_Mode::MODE_R_Ray;
-        if (!ray && params.Beam->GridType != Grid_Mode::MODE_R_Rectangular) {
-            throw std::invalid_argument("当前场及到达结果仅接入原核矩形网格");
-        }
-        interface.setNumThreads(static_cast<int>(std::min(static_cast<std::size_t>(requested), pool.Size())));
-        interface.run();
-        const auto actualMode = params.Beam->RunType;
-        const bool field = actualMode == Run_Mode::MODE_C_Coherent_TL || actualMode == Run_Mode::MODE_I_Incoherent_TL ||
-                           actualMode == Run_Mode::MODE_S_SemiCoherent_TL;
-        FastAcousticLocalResult tl;
-        const FastAcousticLocalResult* tlView = nullptr;
-        if (field && params.freqinfo->Nfreq == 1) {
-            tl = MakeTlResult(interface);
-            tlView = &tl;
-        }
-        auto completed = BuildFastAcousticResult(interface, tlView);
-        completed.blocks.front().metadata["run_type"] = mode;
-        result = std::move(completed);
-        message.clear();
-        return FastAcousticStatus::kSucceeded;
-    } catch (const nlohmann::json::exception& error) {
-        message = error.what();
-        return FastAcousticStatus::kInvalidArgument;
-    } catch (const std::invalid_argument& error) {
-        message = error.what();
-        return FastAcousticStatus::kInvalidArgument;
-    } catch (const std::bad_alloc&) {
-        message = "Bellhop 完整结果内存分配失败";
-        return FastAcousticStatus::kUnavailable;
-    } catch (const std::length_error& error) {
-        message = error.what();
         return FastAcousticStatus::kUnavailable;
     } catch (const std::exception& error) {
         message = error.what();
@@ -241,7 +178,7 @@ std::size_t FastAcoustic(
     ThreadPool pool(static_cast<std::size_t>(threads));
     interface.setThreadPool(pool);
     interface.run();
-    const auto result = MakeTlResult(interface);
+    const auto result = CalculateFastAcousticTl(interface);
     std::copy(result.TLout.begin(), result.TLout.end(), tlOut);
     depthCount = static_cast<int>(result.NRz);
     rangeCount = static_cast<int>(result.NRr);

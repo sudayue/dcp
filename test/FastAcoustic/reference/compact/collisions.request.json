@@ -1,0 +1,11 @@
+{
+  "RecvDepth": {
+    "NRz": 1
+  },
+  "RecvRange": {
+    "NRr": 1
+  },
+  "ResultParts": [
+    "collisions"
+  ]
+}

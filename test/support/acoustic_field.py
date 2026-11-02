@@ -1,24 +1,41 @@
-"""BTL1 场布局与并行求解数值一致性；与原核对照共用 1e-3 dB 验收边界。"""
-
-import math
+"""独立紧凑TL夹具与数值比较，沿用并行求解1e-3 dB边界。"""
+from pathlib import Path
+import json
 import struct
+import sys
+import tarfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "examples/FastAcoustic"))
+from AcousticResult import decode_result, tl_field
 
 
-def decode_field(body):
-    assert 12 <= len(body) <= 32 * 1024 * 1024, "BTL1 正文长度越界"
-    magic, nrz, nrr = struct.unpack_from("<4sII", body)
-    assert magic == b"BTL1", "BTL1 标识错误"
-    assert nrz > 0 and nrr > 0 and nrz * nrr <= 4000000, "BTL1 网格维度非法"
-    assert len(body) == 12 + nrz * nrr * 8, "BTL1 正文不完整或有多余字节"
-    values = struct.unpack(f"<{nrz * nrr}d", memoryview(body)[12:])
-    assert all(math.isfinite(value) for value in values), "BTL1 含非有限值"
-    return {"NRz": nrz, "NRr": nrr, "TLout": values}
+def decode_field(body, physical):
+    try:
+        return tl_field(decode_result(body, physical))
+    except (ValueError, UnicodeError) as error:
+        raise AssertionError(str(error)) from error
 
 
-def assert_same_field(actual_bytes, expected_bytes):
-    """头、维度、完整性严格相等；并行浮点累加不承诺位级复现。"""
-    actual, expected = decode_field(actual_bytes), decode_field(expected_bytes)
-    assert actual_bytes[:12] == expected_bytes[:12], "BTL1 网格不一致"
-    for index, (actual_value, expected_value) in enumerate(zip(actual["TLout"], expected["TLout"])):
-        assert abs(actual_value - expected_value) <= 1e-3, (
-            f"BTL1 第 {index} 个值超出 1e-3 dB 边界：{actual_value} / {expected_value}")
+def assert_same_field(actual_bytes, expected_bytes, physical):
+    actual, expected = decode_field(actual_bytes, physical), decode_field(expected_bytes, physical)
+    assert (actual["NRz"], actual["NRr"]) == (expected["NRz"], expected["NRr"]), "TL网格不一致"
+    assert len(actual["TLout"]) == len(expected["TLout"])
+    for index, (a, b) in enumerate(zip(actual["TLout"], expected["TLout"])):
+        assert abs(a - b) <= 1e-3, f"TL第{index}个值超出1e-3 dB边界：{a} / {b}"
+
+
+def read_associated(path):
+    with tarfile.open(path, "r:") as archive:
+        assert archive.getnames() == ["result.bin", "request.json"]
+        body = archive.extractfile("result.bin").read()
+        metadata = json.load(archive.extractfile("request.json"))
+    assert metadata["profile"] == "acoustic_raw_v1" and metadata["operation"] == "calculate"
+    assert json.loads(metadata["rawRequest"]) == metadata["request"]
+    return body, metadata["request"]
+
+
+def make_field(nrz, nrr, values=None):
+    if values is None:
+        return struct.pack("<d", 42.5) * (nrz * nrr)
+    return struct.pack("<" + "d" * len(values), *values)

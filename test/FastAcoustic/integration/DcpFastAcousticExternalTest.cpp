@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -20,7 +21,8 @@ int main(int argc, char** argv)
     const auto config = nlohmann::json::parse(input);
     const auto depths = config.at("RecvDepth").at("NRz").get<std::size_t>();
     const auto ranges = config.at("RecvRange").at("NRr").get<std::size_t>();
-    if (depths == 0 || ranges == 0 || depths > 4000000 / ranges) {
+    if (depths == 0 || ranges == 0 || depths > std::numeric_limits<int>::max() ||
+        ranges > std::numeric_limits<int>::max() || depths > (256 * 1024 * 1024 - 80) / sizeof(double) / ranges) {
         return 2;
     }
     const auto cells = depths * ranges;

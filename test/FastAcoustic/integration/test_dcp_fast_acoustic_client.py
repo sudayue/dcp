@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""以实际 C++ HTTP 消费者验证回填原子性、BTL1 边界和现有 HTTP 桥；无需运行 DCP。"""
+"""以实际 C++ HTTP 消费者验证回填原子性、DAR1 边界和现有 HTTP 桥；无需运行 DCP。"""
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,13 +14,16 @@ import threading
 import time
 import unittest
 
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "test/support"))
+from acoustic_field import make_field
+
 OPTIONS = None
 
 
 def field(**changes):
-    header = dict(magic=b"BTL1", nz=2, nr=3)
-    header.update(changes)
-    return struct.pack("<4sII", *header.values()) + struct.pack("<6d", *range(10, 16))
+    return make_field(changes.get("nz", 2), changes.get("nr", 3),
+                      changes.get("values", range(10, 16)))
 
 
 class ClientTest(unittest.TestCase):
@@ -123,26 +126,15 @@ class ClientTest(unittest.TestCase):
     def test_binary64_bit_patterns_are_preserved(self):
         values = (-0.0, -42.5, sys.float_info.max, sys.float_info.min, float.fromhex("0x0.0000000000001p-1022"),
                   1.0 / 3.0)
-        self.reply = field()[:12] + struct.pack("<6d", *values)
+        self.reply = field(values=values)
         self.run_client("binary64")
 
-    def test_nonfinite_payload_does_not_shift_following_values(self):
-        # 人工正文只验证固定宽度解码；正式服务端负责数值兜底及有限值校验。
-        self.reply = field()[:12] + struct.pack(
-            "<dQ4d", 10, 0x7ff8000000000042, float("inf"), float("-inf"), 14, 15)
-        self.run_client("nonfinite")
+    def test_nonfinite_tl_is_rejected_without_modifying_outputs(self):
+        self.reply = field(values=[10, float("nan"), float("inf"), -float("inf"), 14, 15])
+        self.run_client()
 
-    def test_wire_headers(self):
-        for changes in ({"magic": b"BAD!"}, {"nz": 3, "nr": 2}, {"nz": 0}, {"nr": 0},
-                        {"nz": 2001, "nr": 2001}, {"nz": 0xffffffff, "nr": 0xffffffff}):
-            with self.subTest(changes=changes):
-                self.reply = field(**changes)
-                self.run_client()
-
-    def test_short_headers_and_obsolete_layout(self):
-        obsolete = struct.pack("<4sHHIIIHHQ", b"BTL1", 1, 32, 2, 3, 1, 1, 0, 48)
-        obsolete += struct.pack("<6d", *range(10, 16))
-        for reply in (b"", b"BTL1", field()[:11], obsolete):
+    def test_short_and_removed_formats(self):
+        for reply in (b"", b"DAR1", field()[:47], b"BTL1" + field(), b"BAC1" + field()):
             with self.subTest(length=len(reply)):
                 self.reply = reply
                 self.run_client()
@@ -165,7 +157,7 @@ class ClientTest(unittest.TestCase):
         self.chunked_complete = False
         self.run_client()
         self.chunked_complete = True
-        self.reply = b"x" * (32 * 1024 * 1024 + 1)
+        self.reply = b"x" * (256 * 1024 * 1024 + 1)
         self.run_client()
 
     def test_chunked_total_timeout(self):
@@ -186,7 +178,7 @@ class ClientTest(unittest.TestCase):
 
     def test_invalid_local_inputs_do_not_call_server(self):
         for config in ({"ModelCode": 19}, {"ModelCode": 20}, {"RunType": "Ray"},
-                       {"RecvDepth": {"NRz": 4000000}}, {"RecvRange": {"NRr": 0}}):
+                       {"RecvDepth": {"NRz": 40000000}}, {"RecvRange": {"NRr": 0}}):
             with self.subTest(config=config):
                 value = json.loads(self.body)
                 value.update(config)
@@ -200,14 +192,14 @@ class ClientTest(unittest.TestCase):
         self.input.write_text(json.dumps(value))
         self.run_client("success")
 
-    def test_maximum_grid_succeeds_and_next_cell_fails_locally(self):
+    def test_grid_above_previous_limit_succeeds_and_oversized_input_fails_locally(self):
         value = json.loads(self.body)
-        value.update(RecvDepth={"NRz": 1}, RecvRange={"NRr": 4000000})
+        value.update(RecvDepth={"NRz": 1}, RecvRange={"NRr": 4000001})
         self.input.write_text(json.dumps(value))
-        self.reply = struct.pack("<4sII", b"BTL1", 1, 4000000) + struct.pack("<d", 42.5) * 4000000
+        self.reply = make_field(1, 4000001)
         self.run_client("capacity")
         self.assertEqual(self.calls, 1)
-        value["RecvRange"]["NRr"] += 1
+        value["RecvRange"]["NRr"] = 256 * 1024 * 1024 // 8 + 1
         self.input.write_text(json.dumps(value))
         self.run_client()
         self.assertEqual(self.calls, 1)

@@ -4,7 +4,6 @@ set(DCP_FASTAF_SOURCE_DIR "${PROJECT_SOURCE_DIR}/resources/fastaf")
 
 add_library(dcp_fast_acoustic_core STATIC
     "${DCP_FASTAF_SOURCE_DIR}/FastAcoustic.cpp"
-    "${DCP_FASTAF_SOURCE_DIR}/FastAcousticResults.cpp"
     "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/AttenMod.cpp"
     "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/arr.cpp"
     "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/bisection_arrivals.cpp"

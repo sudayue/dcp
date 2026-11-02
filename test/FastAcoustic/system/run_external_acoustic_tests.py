@@ -18,7 +18,7 @@ COMPILATIONS = []
 
 def run(command, directory, log):
     command = list(map(str, command))
-    if "-c" in command and "-std=c++17" in command:
+    if "-c" in command and any(option in command for option in ("-std=c++17", "-std=c++20")):
         for argument in command:
             if argument.endswith(".cpp"):
                 COMPILATIONS.append({"directory": str(directory), "file": str(Path(argument).resolve()),
@@ -39,7 +39,7 @@ def run_tests(args):
                 json_include / "nlohmann/json.hpp"]
     if not args.protocol_only:
         required.extend([build / "bin/dcp_platform", build / "bin/dcp_plugin_acoustic",
-                         build / "test/FastAcoustic/dcp_fast_acoustic_local_reference"])
+                         build / "test/FastAcoustic/dcp_fast_acoustic_full_reference"])
     for path in required:
         if not path.is_file():
             raise ValueError(f"必需依赖不存在：{path}")
@@ -48,22 +48,26 @@ def run_tests(args):
     home = cache_home(build)
     if home:
         (output / "dcp-cache-home.json").write_text(json.dumps({"conan_home": str(home)}) + "\n")
-    includes = [f"-I{ROOT / 'examples/FastAcoustic'}", f"-I{bridge}", f"-I{json_include}"]
-    common = [str(Path(compiler).resolve()), "-std=c++17", "-pthread", "-Wall", "-Wextra", *includes]
+    includes = [f"-I{ROOT / 'examples/FastAcoustic'}", f"-I{ROOT / 'src/plugins/FastAcoustic'}",
+                f"-I{bridge}", f"-I{json_include}"]
+    common = [str(Path(compiler).resolve()), "-pthread", "-Wall", "-Wextra", *includes]
     # 外部原文件保留其既有告警；DCP 示例和入口桩仍按 -Werror 编译，不屏蔽项目告警。
-    run([*common, "-c", bridge / "AcousticHttpBridge.cpp", "-o", output / "bridge.o"],
+    run([*common, "-std=c++17", "-c", bridge / "AcousticHttpBridge.cpp", "-o", output / "bridge.o"],
         ROOT, output / "bridge-build.log")
-    run([*common, "-Werror", "-c", ROOT / "examples/FastAcoustic/DcpFastAcoustic.cpp",
+    run([*common, "-std=c++20", "-Werror", "-c", ROOT / "examples/FastAcoustic/DcpFastAcoustic.cpp",
          "-o", output / "client.o"], ROOT, output / "client-build.log")
-    run([*common, "-Werror", "-Dpost_json=PostJsonAtTestEndpoint", "-c",
+    run([*common, "-std=c++20", "-Werror", "-Dpost_json=PostJsonAtTestEndpoint", "-c",
          ROOT / "examples/FastAcoustic/DcpFastAcoustic.cpp", "-o", output / "protocol-consumer.o"],
         ROOT, output / "protocol-consumer-build.log")
+    run([*common, "-std=c++20", "-Werror", "-c",
+         ROOT / "src/plugins/FastAcoustic/AcousticResultCodec.cpp", "-o", output / "codec.o"],
+        ROOT, output / "codec-build.log")
     for source, name in (("DcpFastAcousticClientTest.cpp", "protocol-client"),
                          ("DcpFastAcousticExternalTest.cpp", "external-client")):
-        run([*common, "-Werror", "-c", ROOT / "test/FastAcoustic/integration" / source,
+        run([*common, "-std=c++20", "-Werror", "-c", ROOT / "test/FastAcoustic/integration" / source,
              "-o", output / f"{name}.o"], ROOT, output / f"{name}-build.log")
         consumer = "protocol-consumer.o" if name == "protocol-client" else "client.o"
-        run([compiler, "-pthread", output / f"{name}.o", output / "bridge.o", output / consumer,
+        run([compiler, "-pthread", output / f"{name}.o", output / "bridge.o", output / consumer, output / "codec.o",
              "-o", output / name], ROOT, output / f"{name}-link.log")
     (output / "compile_commands.json").write_text(json.dumps(COMPILATIONS, indent=2) + "\n")
     run([sys.executable, ROOT / "test/FastAcoustic/integration/test_dcp_fast_acoustic_client.py",
@@ -74,7 +78,7 @@ def run_tests(args):
     for topology in ("combined", "control_execution"):
         run([sys.executable, ROOT / "test/FastAcoustic/system/test_external_acoustic_e2e.py",
              "--platform", build / "bin/dcp_platform", "--plugin", build / "bin/dcp_plugin_acoustic",
-             "--reference", build / "test/FastAcoustic/dcp_fast_acoustic_local_reference",
+             "--reference", build / "test/FastAcoustic/dcp_fast_acoustic_full_reference",
              "--client", output / "external-client", "--output", output / topology, "--topology", topology],
             ROOT, output / f"{topology}-tests.log")
     print(f"外部适配协议测试及两种真实 DCP 拓扑通过，证据：{output}")

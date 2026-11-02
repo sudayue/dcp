@@ -1,0 +1,61 @@
+{
+  "RunType": "CoherentReverb",
+  "tl": {
+    "NRz": 1,
+    "NRr": 1,
+    "selection": "first_source",
+    "TLout": [
+      91.0
+    ]
+  },
+  "events": {
+    "volume_loss": "not_computed",
+    "groups": [
+      [
+        {
+          "rayId": 0,
+          "eventIndex": 0,
+          "sourceIndex": 0,
+          "frequencyIndex": -1,
+          "numTopBncBefore": 0,
+          "numBotBncBefore": 0,
+          "numTopBncAfter": 0,
+          "numBotBncAfter": 0,
+          "boundaryType": 66,
+          "source": 2,
+          "frequencyHz": 1000.0,
+          "launchAngleDeg": 0,
+          "rangeM": 100.0,
+          "depthM": 50.0,
+          "travelTimeS": 0,
+          "pathLengthM": 0,
+          "grazingAngleDeg": 0,
+          "ampBefore": 0,
+          "ampAfter": 0,
+          "oneWayTLDb": 0,
+          "reflectionLossDb": 0,
+          "phaseBeforeRad": 0,
+          "phaseAfterRad": 0,
+          "incidentDirR": 0,
+          "incidentDirZ": 0,
+          "normalR": 0,
+          "normalZ": 0,
+          "tangentR": 0,
+          "tangentZ": 0,
+          "cLocalMps": 0,
+          "boundaryMediumValid": 0,
+          "boundaryCpMps": "NaN",
+          "boundaryCsMps": "NaN",
+          "boundaryRho": "NaN",
+          "rayPNorm": 0,
+          "rayQNorm": 0,
+          "rayP1": -2.5,
+          "rayP2": 0,
+          "rayQ1": 0,
+          "rayQ2": 3.5
+        }
+      ],
+      []
+    ]
+  }
+}

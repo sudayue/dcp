@@ -4,10 +4,8 @@
 import argparse
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tarfile
@@ -92,12 +90,14 @@ def root_process(pid):
 
 
 def acoustic_calculate(prefix, request):
-    """使用随包输入做真实计算，核对标准 HTTP 正文和完整 BTL1 浮点场。"""
+    """使用随包输入做真实计算，核对标准 HTTP 正文和完整请求关联 TL 浮点场。"""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from AcousticResult import decode_result, tl_field
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     message = urllib.request.Request("http://127.0.0.1:8710/api/dcp/v4/plugins/dcp.acoustic/calculate",
                                      data=request.read_bytes(), headers={"Content-Type": "application/json"})
     with opener.open(message, timeout=30) as response:
-        body = response.read(32 * 1024 * 1024 + 1)
+        body = response.read(256 * 1024 * 1024 + 1)
         assert response.status == 200, response.status
         lengths = response.headers.get_all("Content-Length", [])
         transfers = response.headers.get_all("Transfer-Encoding", [])
@@ -105,15 +105,12 @@ def acoustic_calculate(prefix, request):
             not lengths and len(transfers) == 1 and transfers[0].strip().lower() == "chunked"), response.headers
         assert response.headers["Content-Type"] == "application/octet-stream", response.headers
         assert not any(name.lower().startswith("dcp-") for name in response.headers), response.headers
-    assert 12 <= len(body) <= 32 * 1024 * 1024, len(body)
-    magic, nrz, nrr = struct.unpack_from("<4sII", body)
-    assert magic == b"BTL1", magic
+    physical = json.loads(request.read_bytes())
+    field = tl_field(decode_result(body, physical))
+    nrz, nrr = field["NRz"], field["NRr"]
     physical = json.loads(request.read_bytes())
     assert (nrz, nrr) == (physical["RecvDepth"]["NRz"], physical["RecvRange"]["NRr"])
-    assert nrz > 0 and nrr > 0 and nrz * nrr <= 4000000
-    assert len(body) == 12 + nrz * nrr * 8
-    assert all(math.isfinite(value) for (value,) in struct.iter_unpack("<d", memoryview(body)[12:]))
-    output = prefix / "systemd-consumer.btl"
+    output = prefix / "systemd-consumer.dar"
     output.write_bytes(body)
     return {"bytes": len(body), "nrz": nrz, "nrr": nrr, "sha256": hashlib.sha256(body).hexdigest()}
 
@@ -356,7 +353,7 @@ def inside(args):
 
 
 def outside(args):
-    # 容器内只复制本脚本；源码仓库的已有摘要入口仅由宿主准备阶段使用。
+    # 容器只读挂载脚本和独立解码器；源码仓库摘要入口仅由宿主准备阶段使用。
     sys.path.insert(0, str(ROOT / "scripts/deploy"))
     from component_manager import hash_file
 
@@ -380,6 +377,7 @@ def outside(args):
                "--network=none", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
                "--mount", f"type=bind,src={archive},dst=/fixture/package.tar.gz,readonly",
                "--mount", f"type=bind,src={Path(__file__).resolve()},dst=/fixture/test.py,readonly",
+               "--mount", f"type=bind,src={ROOT / 'examples/FastAcoustic/AcousticResult.py'},dst=/fixture/AcousticResult.py,readonly",
                "--mount", f"type=bind,src={request},dst=/fixture/request.json,readonly",
                "--mount", f"type=bind,src={evidence},dst=/evidence", args.image]
     try:

@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <variant>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -27,55 +26,6 @@ struct FastAcousticLocalResult
     std::uint32_t NumThreads = 0;
     std::vector<double> TLout;
 };
-
-/** BAC1 结果块类型；数值固定，不使用原核枚举的内存布局。 */
-enum class FastAcousticBlockType : std::uint32_t
-{
-    kMetadata = 1,
-    kTl = 2,
-    kField = 3,
-    kRays = 4,
-    kArrivals = 5,
-    kEvents = 6,
-    kBroadband = 7,
-    kArray = 8,
-    kCollisions = 9
-};
-
-using FastAcousticValues = std::variant<
-    std::vector<std::int32_t>, std::vector<std::uint64_t>, std::vector<float>, std::vector<double>,
-    std::vector<std::uint8_t>>;
-
-/** 拥有连续标量的科学数据列；dimensions 的乘积等于 values 的有效元素数。 */
-struct FastAcousticColumn
-{
-    std::string name;
-    std::vector<std::uint64_t> dimensions;
-    FastAcousticValues values;
-};
-
-/** 同一结果种类的有效数据；metadata 记录角色、单位及不可用信息，不存原核指针。 */
-struct FastAcousticResultBlock
-{
-    FastAcousticBlockType type;
-    nlohmann::json metadata = nlohmann::json::object();
-    std::vector<FastAcousticColumn> columns = {};
-};
-
-/** 本次求解的完整有效结果；各块独立拥有数据，允许已计算但为空的结果。 */
-struct FastAcousticResult
-{
-    std::uint32_t numThreads = 0;
-    std::vector<FastAcousticResultBlock> blocks;
-};
-
-/** 执行原核已支持的 Bellhop 模式并提取有效结果；失败保持 result。
- * 不预校验物理参数、不取消运行、不调用文件导出；缺省模式为 Coherent。
- * 尚无有效实现的数据只在元数据标记，不返回未初始化或无效缓冲。
- */
-FastAcousticStatus FastAcousticRun(
-    const nlohmann::json& input, ThreadPool& pool, FastAcousticResult& result, std::string& message
-);
 
 struct ReverbRayEvent;
 /** 原 HFM 文件入口；失败清空事件并返回 false，message 给出原因，不写出 CSV。 */

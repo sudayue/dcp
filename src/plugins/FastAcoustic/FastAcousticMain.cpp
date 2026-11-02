@@ -86,10 +86,14 @@ int Run(dcp::process::ManagedProcess* management)
         const auto& limits = publication.PublishedLimits();
         nlohmann::json operations = nlohmann::json::array();
         for (const auto& operation : contract.operations) {
+            nlohmann::json encodings = nlohmann::json::array();
+            for (auto encoding : operation.outputEncodings)
+                encodings.push_back(encoding == dcp::PayloadEncoding::kJson ? "json" : "binary");
             operations.push_back(
                 {{"name", operation.name},
                  {"input_encoding", operation.inputEncoding == dcp::PayloadEncoding::kJson ? "json" : "protobuf"},
-                 {"output_encoding", "binary"}}
+                 {"output_encoding", "binary"},
+                 {"output_encodings", std::move(encodings)}}
             );
         }
         std::cout << nlohmann::json{{"plugin_id", contract.release.pluginId},
