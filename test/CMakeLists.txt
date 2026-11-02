@@ -40,6 +40,11 @@ endfunction()
 
 if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
+        NAME dcp_scripts_acoustic_format_benchmark_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_acoustic_format_benchmark.py
+        MODULE scripts LAYER unit TIMEOUT 30
+    )
+    dcp_add_script_test(
         NAME dcp_scripts_proto_generation_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_proto_generation.py
         MODULE scripts LAYER unit TIMEOUT 90
