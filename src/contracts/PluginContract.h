@@ -44,9 +44,24 @@ struct PluginOperation
 {
     std::string name;
     PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
+    /// 缺省输出；单次已选编码由执行绑定维护。
     PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
+    std::vector<PayloadEncoding> outputEncodings;
+    PluginOperation() = default;
+    /** @brief 声明单输出操作，支持集合自动为默认编码的单元素集合。 */
+    PluginOperation(std::string name, PayloadEncoding inputEncoding, PayloadEncoding outputEncoding);
+    /** @brief 声明多输出操作；集合归一为枚举顺序，重复、空集合及非法默认由合同校验拒绝。 */
+    PluginOperation(
+        std::string name, PayloadEncoding inputEncoding, PayloadEncoding outputEncoding,
+        std::vector<PayloadEncoding> outputEncodings
+    );
     friend bool operator==(const PluginOperation&, const PluginOperation&) noexcept = default;
 };
+
+/** @brief 请求未指定编码时选择操作默认值；未知或不属于支持集合时返回缺失。 */
+std::optional<PayloadEncoding> ResolveOutputEncoding(
+    const PluginOperation& operation, PayloadEncoding requested = PayloadEncoding::kUnspecified
+) noexcept;
 
 /** @brief 精确发布身份，不包含展示、实例配置或运行负载。 */
 struct PluginRelease
@@ -61,6 +76,8 @@ struct PluginOperationRef
 {
     std::string pluginId;
     std::string operation;
+    /// 非 HTTP 调用可明确选择输出；未指定使用目标操作默认值。
+    PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
     friend bool operator==(const PluginOperationRef&, const PluginOperationRef&) noexcept = default;
 };
 

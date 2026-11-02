@@ -53,7 +53,8 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
     });
     try {
         auto selection = m_nodes.PrepareRoot(
-            request.pluginId, request.inputEncoding, request.inputData.size(), m_options.maxResultSize
+            {request.pluginId, request.inputEncoding, request.inputData.size(), m_options.maxResultSize,
+             request.requestedOutputEncoding}
         );
         if (const auto* failure = std::get_if<RootSelectionFailure>(&selection)) {
             switch (*failure) {
@@ -66,6 +67,10 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
                 case RootSelectionFailure::kCapacityUnsupported:
                     return RootInvocationFailure{
                         RootInvocationFailureCode::kUnavailable, "最高在线发布的操作未启用或不支持输入容量", {}
+                    };
+                case RootSelectionFailure::kOutputNotAcceptable:
+                    return RootInvocationFailure{
+                        RootInvocationFailureCode::kOutputNotAcceptable, "此操作不支持请求的输出编码", {}
                     };
                 case RootSelectionFailure::kEncodingMismatch:
                     return RootInvocationFailure{

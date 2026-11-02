@@ -660,6 +660,7 @@ protected:
             m_advertisement.contract.release.pluginId, m_advertisement.contract.release.version
         };
         invocation.assignment.requestId = GenerateUuidV4();
+        invocation.assignment.selectedOutputEncoding = m_advertisement.contract.operations.front().outputEncoding;
         invocation.assignment.selection.operation = "model.invoke";
         invocation.input = payload::Payload(std::move(input));
 

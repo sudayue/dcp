@@ -310,6 +310,7 @@ TaskOutcome PublishNative(
     dcp::BoundExecution invocation;
     invocation.assignment.selection.release = plugin.advertisement.contract.release;
     invocation.assignment.requestId = GenerateUuidV4();
+    invocation.assignment.selectedOutputEncoding = plugin.advertisement.contract.operations.front().outputEncoding;
     invocation.assignment.selection.operation = "echo.copy";
     invocation.input = payload::Payload("{}");
 

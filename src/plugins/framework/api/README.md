@@ -15,7 +15,9 @@ PluginExecutionConfig.operations 是完整 EnabledOperation 子集及实际字�
 唯一的本地门禁约束；等待子调用时让出，恢复业务前重新取得。空展示名仍合法。
 
 PluginExecutionRequest 通过 framework 状态层实现拥有输入，Input() 的借用在 ReleaseInput() 后失效；
-ReleaseInput() 同步释放正文，作者不得异步借用。候选结果随正文移动，不能复制候选所有权。
+ReleaseInput() 同步释放正文，作者不得异步借用。
+request.selectedOutputEncoding 是接纳前冻结的本次输出，作者必须生成该表示；操作的 outputEncoding 仅为默认值。
+单operation可声明多种输出能力，ExecutorOutcome仍只交付字节，Runtime按本次冻结值标记结果。候选结果随正文移动，不能复制候选所有权。
 接口不包含 RPC、数据库或登记线程实现。PluginExecutionContext 借用当前执行会话；
 PluginCaller 与上下文不得跨线程或越过作者调用返回。候选结果由执行机制规范化，
 统一运行时提交唯一最终结果。Plugin 的同一共享控制块覆盖业务、完成尾部与作者资源使用期。

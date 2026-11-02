@@ -245,7 +245,10 @@ protected:
     {
         const auto nodeInstanceId = GetParam() == TaskBindingRole::kControl ? m_senderId : m_expectedId;
         return {
-            {{"test.model", "1.0"}, "solve"}, {m_taskId, m_taskId, m_expectedId, nodeInstanceId, m_senderId}, "request"
+            {{"test.model", "1.0"}, "solve"},
+            {m_taskId, m_taskId, m_expectedId, nodeInstanceId, m_senderId},
+            "request",
+            PayloadEncoding::kJson
         };
     }
     execution_contract::ExecutionState Report() const
@@ -281,6 +284,7 @@ TEST_P(TaskInvocationClientTest, KeepsFinalReportsAndCancellationAfterClosingInv
     dcp::BoundExecution invocation;
     invocation.assignment.selection.release = {"test.model", "1.0"};
     invocation.assignment.requestId = "request";
+    invocation.assignment.selectedOutputEncoding = PayloadEncoding::kJson;
     invocation.assignment.selection.operation = "solve";
     invocation.input = payload::Payload("{}");
     invocation.assignment.binding.taskId = m_taskId;
@@ -345,6 +349,7 @@ TEST_P(TaskInvocationClientTest, DispatchesInvocationAndAuthorizationWithExactRo
     dcp::BoundExecution invocation;
     invocation.assignment.selection.release = {"test.model", "1.0"};
     invocation.assignment.requestId = "request";
+    invocation.assignment.selectedOutputEncoding = PayloadEncoding::kJson;
     invocation.assignment.selection.operation = "solve";
     invocation.input = payload::Payload("{}");
     invocation.deadline = std::chrono::steady_clock::now() + 5s;

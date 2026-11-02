@@ -350,7 +350,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         bool MatchesResult(const TaskReport& result) const
         {
             if (const auto* delivered = std::get_if<TaskDelivered>(&result.value)) {
-                return delivered->encoding == Target().operation.operation.outputEncoding &&
+                return delivered->encoding == m_binding->assignment.selectedOutputEncoding &&
                        delivered->size <= Target().operation.maxResultBytes &&
                        delivered->receipt.target == Metadata().selection.release &&
                        delivered->receipt.operation == Metadata().selection.operation &&
@@ -891,6 +891,12 @@ std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecut
                 ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行 taskId 与当前节点、插件或操作不符")
             );
         }
+        const auto selectedOutput = ResolveOutputEncoding(target.operation.operation, metadata.selectedOutputEncoding);
+        if (ValidatePayloadEncoding(metadata.selectedOutputEncoding) || !selectedOutput) {
+            return reject(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "本次输出编码不属于插件操作能力")
+            );
+        }
+        metadata.selectedOutputEncoding = *selectedOutput;
         if (!authorize) {
             return reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "节点未装配控制执行授权"));
         }
@@ -1189,7 +1195,7 @@ TaskStreamContract NodeExecutionService::Task::Contract() const
     };
     contract.selection = metadata.selection;
     contract.inputEncoding = capability.operation.inputEncoding;
-    contract.outputEncoding = capability.operation.outputEncoding;
+    contract.outputEncoding = metadata.selectedOutputEncoding;
     contract.pluginInstanceId = target.instanceId;
     return contract;
 }

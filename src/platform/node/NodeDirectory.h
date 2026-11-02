@@ -85,8 +85,7 @@ public:
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases(NodeServiceTimePoint now) const;
     /** @brief 同一显式时点冻结版本、选择默认操作并计算支持本次输入的实例结果预算。 */
     std::variant<RootSelection, RootSelectionFailure> PrepareRoot(
-        const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize,
-        NodeServiceTimePoint now
+        const RootSelectionInput& input, NodeServiceTimePoint now
     ) const;
     /** @brief 消费本次释放权；已移动或已消费的空令牌无副作用，不能影响其他预留。 */
     void Release(NodeLease&& lease) noexcept;

@@ -2,6 +2,8 @@
 #include "ExecutionCodec.h"
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -52,9 +54,9 @@ dcp::execution::PayloadEncoding WritePayloadEncoding(PayloadEncoding encoding)
     throw std::invalid_argument("载荷编码未指定或非法");
 }
 
-std::optional<PayloadEncoding> ReadPayloadEncoding(dcp::execution::PayloadEncoding encoding)
+std::optional<PayloadEncoding> ReadPayloadEncoding(dcp::execution::PayloadEncoding input)
 {
-    switch (encoding) {
+    switch (input) {
         case dcp::execution::JSON:
             return PayloadEncoding::kJson;
         case dcp::execution::PROTOBUF:
@@ -307,6 +309,41 @@ ExecutionStateReadResult ReadExecutionStateResponse(
 }
 
 namespace {
+constexpr std::uint32_t kJsonOutput = 1U;
+constexpr std::uint32_t kProtobufOutput = 2U;
+constexpr std::uint32_t kBinaryOutput = 4U;
+constexpr auto kKnownOutputs = kJsonOutput | kProtobufOutput | kBinaryOutput;
+constexpr std::array kOutputEncodings{PayloadEncoding::kJson, PayloadEncoding::kProtobuf, PayloadEncoding::kBinary};
+
+std::uint32_t OutputEncodingBit(PayloadEncoding encoding)
+{
+    switch (encoding) {
+        case PayloadEncoding::kJson:
+            return kJsonOutput;
+        case PayloadEncoding::kProtobuf:
+            return kProtobufOutput;
+        case PayloadEncoding::kBinary:
+            return kBinaryOutput;
+        case PayloadEncoding::kUnspecified:
+            break;
+    }
+    throw std::invalid_argument("输出能力编码未指定或非法");
+}
+
+std::uint32_t WriteOutputCapabilities(const std::vector<PayloadEncoding>& encodings)
+{
+    std::uint32_t mask = 0;
+    for (const auto encoding : encodings) {
+        const auto bit = OutputEncodingBit(encoding);
+        if (mask & bit)
+            throw std::invalid_argument("输出能力编码重复");
+        mask |= bit;
+    }
+    if (!mask)
+        throw std::invalid_argument("输出能力集合为空");
+    return mask;
+}
+
 void WritePublication(const PluginAdvertisement& publication, dcp::common::PluginPublication* output)
 {
     const auto& release = publication.contract.release;
@@ -323,6 +360,7 @@ void WritePublication(const PluginAdvertisement& publication, dcp::common::Plugi
         encoded->set_name(operation.name);
         encoded->set_input_encoding(WritePayloadEncoding(operation.inputEncoding));
         encoded->set_output_encoding(WritePayloadEncoding(operation.outputEncoding));
+        encoded->set_output_encoding_mask(WriteOutputCapabilities(operation.outputEncodings));
     }
     auto* limits = output->mutable_limits();
     limits->set_max_running(capacity.maxActiveExecutions);
@@ -367,13 +405,29 @@ std::optional<PluginAdvertisement> ReadPublicationFields(
     descriptor.publishedLimits.maxResultBytes = static_cast<std::size_t>(input.limits().max_result_size());
     descriptor.contract.operations.reserve(static_cast<std::size_t>(input.operations_size()));
     for (const auto& operation : input.operations()) {
-        const auto inputEncoding = ReadPayloadEncoding(operation.input_encoding());
-        const auto outputEncoding = ReadPayloadEncoding(operation.output_encoding());
-        if (!inputEncoding || !outputEncoding) {
+        const auto inputEncoding =
+            ReadPayloadEncoding(operation.input_encoding()).value_or(PayloadEncoding::kUnspecified);
+        const auto outputEncoding =
+            ReadPayloadEncoding(operation.output_encoding()).value_or(PayloadEncoding::kUnspecified);
+        if (inputEncoding == PayloadEncoding::kUnspecified || outputEncoding == PayloadEncoding::kUnspecified) {
             error = "插件操作的输入输出编码非法";
             return std::nullopt;
         }
-        PluginOperation decoded{operation.name(), *inputEncoding, *outputEncoding};
+        const auto mask = operation.output_encoding_mask();
+        if (mask == 0 || (mask & ~kKnownOutputs) != 0) {
+            error = "插件输出能力集合为空或含未知编码位";
+            return std::nullopt;
+        }
+        if ((mask & OutputEncodingBit(outputEncoding)) == 0) {
+            error = "插件默认输出编码不属于支持集合";
+            return std::nullopt;
+        }
+        std::vector<PayloadEncoding> outputs;
+        for (const auto encoding : kOutputEncodings) {
+            if (mask & OutputEncodingBit(encoding))
+                outputs.push_back(encoding);
+        }
+        PluginOperation decoded{operation.name(), inputEncoding, outputEncoding, std::move(outputs)};
         descriptor.contract.operations.push_back(std::move(decoded));
     }
     return descriptor;
@@ -507,6 +561,7 @@ void WriteAssignment(
     target->set_operation(assignment.selection.operation);
     WriteBinding(assignment.binding, output->mutable_binding());
     output->set_request_id(assignment.requestId);
+    output->set_selected_output_encoding(WritePayloadEncoding(assignment.selectedOutputEncoding));
     const auto remaining =
         std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
     const auto remainingTimeoutMs = static_cast<std::uint64_t>(std::max<std::int64_t>(0, remaining));
@@ -518,6 +573,11 @@ std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
 {
     PluginRelease release{input.target().plugin_id(), input.target().exact_version()};
     auto binding = ReadBinding(input.binding());
+    const auto selectedOutput = ReadPayloadEncoding(input.selected_output_encoding());
+    if (!selectedOutput) {
+        error = "任务选择包含未知输出编码";
+        return std::nullopt;
+    }
     if (!binding || ValidatePluginRelease(release) || input.target().operation().empty() ||
         input.target().operation().size() > kMaxPluginOperationNameBytes || input.request_id().empty() ||
         input.request_id().size() > 128 || input.remaining_timeout() == 0 ||
@@ -526,7 +586,7 @@ std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
         return std::nullopt;
     }
     return execution_contract::ExecutionAssignment{
-        {std::move(release), input.target().operation()}, std::move(*binding), input.request_id()
+        {std::move(release), input.target().operation()}, std::move(*binding), input.request_id(), *selectedOutput
     };
 }
 void WriteChildMetadata(
@@ -537,6 +597,9 @@ void WriteChildMetadata(
     output->Clear();
     output->set_plugin_id(child.operation.pluginId);
     output->set_operation(child.operation.operation);
+    if (child.operation.outputEncoding != PayloadEncoding::kUnspecified) {
+        output->set_requested_output_encoding(WritePayloadEncoding(child.operation.outputEncoding));
+    }
     output->set_request_id(child.request.requestId);
     const auto remaining =
         std::chrono::duration_cast<std::chrono::milliseconds>(child.request.deadline - std::chrono::steady_clock::now())
@@ -563,8 +626,13 @@ std::optional<TaskStreamChildRequest> ReadChildMetadata(
         error = "子调用缺少合法操作、父来源、关联或期限";
         return std::nullopt;
     }
+    const auto requestedOutput = ReadPayloadEncoding(input.requested_output_encoding());
+    if (input.requested_output_encoding() != dcp::execution::PAYLOAD_ENCODING_UNSPECIFIED && !requestedOutput) {
+        error = "子调用期望输出编码未知";
+        return std::nullopt;
+    }
     TaskStreamChildRequest child;
-    child.operation = {input.plugin_id(), input.operation()};
+    child.operation = {input.plugin_id(), input.operation(), requestedOutput.value_or(PayloadEncoding::kUnspecified)};
     child.caller = {input.caller_task_id(), input.caller_plugin_instance_id(), input.caller_node_instance_id()};
     child.request.requestId = input.request_id();
     child.request.maxResultSize = 0;
@@ -601,6 +669,8 @@ std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
     };
     if (!inputEncoding || !outputEncoding || ValidatePluginRelease(selection.release) ||
         child.operation.pluginId != selection.release.pluginId || child.operation.operation != selection.operation ||
+        (child.operation.outputEncoding != PayloadEncoding::kUnspecified &&
+         child.operation.outputEncoding != *outputEncoding) ||
         !IsValidUuid(selected.plugin_instance_id()) || selected.max_result_size() == 0 ||
         selected.max_result_size() > std::numeric_limits<std::size_t>::max() || selected.remaining_timeout() == 0 ||
         selected.remaining_timeout() > requestedTimeout ||

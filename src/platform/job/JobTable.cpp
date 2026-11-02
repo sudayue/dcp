@@ -34,7 +34,8 @@ bool JobTable::CreatePendingJob(
     record.jobId = jobId;
     record.requestId = prepared.requestId;
     record.selection = prepared.selected.selection;
-    record.expectedOutputEncoding = prepared.selected.operation.outputEncoding;
+    record.expectedOutputEncoding =
+        ResolveOutputEncoding(prepared.selected.operation, prepared.selected.selectedOutputEncoding).value();
     record.deadline = prepared.deadline;
     record.maxResultSize = prepared.selected.maxResultSize;
     record.resultToken = std::move(resultToken);

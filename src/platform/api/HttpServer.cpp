@@ -927,6 +927,17 @@ struct HttpServer::Impl
                     Reject(*controller, 400, "提交缺少 Content-Type");
                     return;
                 }
+                if (const auto* accept = header.GetHeader("Accept")) {
+                    const auto value = Normalize(*accept);
+                    if (value != "*/*") {
+                        const auto encoding = ParseNormalizedEncoding(value);
+                        if (!encoding || value.find_first_of(";,") != std::string::npos) {
+                            Reject(*controller, 406, "Accept 必须指定单一受支持的媒体类型，不支持列表或参数");
+                            return;
+                        }
+                        request.requestedOutputEncoding = *encoding;
+                    }
+                }
                 request.inputEncoding = ParseNormalizedEncoding(contentType);
                 if (!request.inputEncoding) {
                     Reject(*controller, 415, "Content-Type 必须为单一受支持的正文类型");

@@ -25,6 +25,7 @@ struct PluginExecutionTask
     std::string requestId;
     EnabledOperation operation;
     payload::Payload input;
+    PayloadEncoding selectedOutputEncoding = PayloadEncoding::kUnspecified;
 };
 
 /** @brief 单次执行上下文，期限从接纳前计时，覆盖排队与实际执行。 */

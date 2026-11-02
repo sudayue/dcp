@@ -228,6 +228,7 @@ protected:
             m_descriptor.contract.release.pluginId, m_descriptor.contract.release.version
         };
         invocation.assignment.requestId = "test.request-1";
+        invocation.assignment.selectedOutputEncoding = m_descriptor.contract.operations.front().outputEncoding;
         invocation.assignment.selection.operation = "echo.copy";
         invocation.input = payload::Payload(std::move(input));
 
@@ -329,6 +330,7 @@ TEST_F(PluginExecutionTest, RegistrationAndHeartbeatUseCompleteVerifiedDescripti
     const PluginRegistrationClientOptions client{m_platformEndpoint, 500};
     auto forged = m_descriptor;
     forged.contract.operations.front().outputEncoding = PayloadEncoding::kJson;
+    forged.contract.operations.front().outputEncodings = {PayloadEncoding::kJson};
     EXPECT_FALSE(PreparePluginRegistration(
                      client, {m_pluginId, m_pluginEndpoint, "echo-node", dcp::test::EnableAllOperations(forged)}
     )

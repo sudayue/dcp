@@ -27,6 +27,15 @@ using NodeServiceTimePoint = std::chrono::steady_clock::time_point;
 
 /** @brief 控制端在根准备时冻结最高在线发布；整树共享，不属于插件公共合同。 */
 using PluginReleaseSnapshot = std::map<std::string, PluginRelease>;
+/** @brief 根接纳的发布、输入及期望输出编码；未指定时使用所选操作默认输出。 */
+struct RootSelectionInput
+{
+    std::string pluginId;
+    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
+    std::size_t inputSize = 0;
+    std::size_t maxResultSize = 0;
+    PayloadEncoding requestedOutputEncoding = PayloadEncoding::kUnspecified;
+};
 /** @brief 同一次目录读取准备的根选择；不持有槽位或执行权。 */
 struct RootSelection
 {
@@ -34,6 +43,7 @@ struct RootSelection
     PluginSelection selection;
     PluginOperation operation;
     std::size_t maxResultSize = 0;
+    PayloadEncoding selectedOutputEncoding = PayloadEncoding::kUnspecified;
 };
 enum class RootSelectionFailure
 {
@@ -41,6 +51,7 @@ enum class RootSelectionFailure
     kNoDefaultOperation,
     kCapacityUnsupported,
     kEncodingMismatch,
+    kOutputNotAcceptable,
 };
 
 /** @brief Worker Probe 归一化结果 */

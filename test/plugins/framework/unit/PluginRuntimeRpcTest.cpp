@@ -143,6 +143,7 @@ protected:
         const auto task = GenerateUuidV4();
         metadata.binding = {task, task, GenerateUuidV4(), GenerateUuidV4(), m_runtime->InstanceId()};
         metadata.requestId = GenerateUuidV4();
+        metadata.selectedOutputEncoding = m_descriptor.contract.operations.front().outputEncoding;
 
         m_completed = std::make_shared<std::promise<TaskOutcome>>();
         m_result = m_completed->get_future();

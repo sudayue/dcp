@@ -325,6 +325,7 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     auto descriptor = MakePlugin(1);
     descriptor.contract.operations[0].inputEncoding = PayloadEncoding::kJson;
     descriptor.contract.operations[0].outputEncoding = PayloadEncoding::kBinary;
+    descriptor.contract.operations[0].outputEncodings = {PayloadEncoding::kBinary};
     auto compute = descriptor.contract.operations[0];
     compute.name = "solve";
 

@@ -45,6 +45,8 @@ struct ExecutionAssignment
     PluginSelection selection;
     ExecutionBinding binding;
     std::string requestId;
+    /// 接纳前已冻结的本次输出；正式下发不允许未指定或未知编码。
+    PayloadEncoding selectedOutputEncoding = PayloadEncoding::kUnspecified;
 };
 
 /** @brief 已建立任务的准确引用；节点与插件实例身份共同隔离进程代次。 */

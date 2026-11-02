@@ -168,7 +168,8 @@ dcp::plugin::ExecutionRuntimeOptions WithChildCalls(
              child.controlInstanceId,
              child.caller.nodeInstanceId,
              child.caller.pluginInstanceId},
-            child.request.requestId
+            child.request.requestId,
+            dcp::PayloadEncoding::kJson
         };
         BoundExecution invocation{std::move(assignment), std::move(input), child.request.deadline};
         return invoke(std::move(invocation), dcp::test::TaskResultAdapter(std::move(done), std::move(receive)));

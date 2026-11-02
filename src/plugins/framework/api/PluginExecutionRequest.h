@@ -4,6 +4,8 @@
 #include <memory>
 #include <string>
 
+#include "contracts/PluginContract.h"
+
 namespace dcp::payload {
 class Payload;
 }
@@ -19,7 +21,8 @@ public:
     PluginExecutionRequest();
     PluginExecutionRequest(
         std::string id, std::string operationName, std::string input,
-        std::shared_ptr<RuntimeAdmissionLease> admission = {}
+        std::shared_ptr<RuntimeAdmissionLease> admission = {},
+        PayloadEncoding selectedOutputEncoding = PayloadEncoding::kUnspecified
     );
     ~PluginExecutionRequest();
     PluginExecutionRequest(PluginExecutionRequest&&) noexcept;
@@ -32,6 +35,8 @@ public:
 
     std::string requestId;
     std::string operation;
+    /// 本次接纳前冻结的输出编码，业务必须生成此表示；不随操作默认值变化。
+    PayloadEncoding selectedOutputEncoding = PayloadEncoding::kUnspecified;
 
 private:
     struct Body;

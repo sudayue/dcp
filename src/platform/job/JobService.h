@@ -36,6 +36,7 @@ struct RootInvocationRequest
     std::string pluginId;
     PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
     std::string inputData;
+    PayloadEncoding requestedOutputEncoding = PayloadEncoding::kUnspecified;
     JobTimePoint deadline;
     /// 可在锁外重复调用，捕获覆盖 InvokeRoot 返回；异常按调用失败处理。
     std::function<bool()> stopRequested;
@@ -50,6 +51,7 @@ enum class RootInvocationFailureCode
     kNotFound,
     kUnavailable,
     kEncodingMismatch,
+    kOutputNotAcceptable,
     kInternal,
     kCancelled,
     kExecution

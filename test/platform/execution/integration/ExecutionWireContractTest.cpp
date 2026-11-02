@@ -39,7 +39,8 @@ execution_contract::ExecutionAssignment Authorization()
     return {
         {Definition().contract.release, "test.echo"},
         {kInstanceId, kInstanceId, kInstanceId, kInstanceId, kInstanceId},
-        "request-1"
+        "request-1",
+        PayloadEncoding::kProtobuf
     };
 }
 TaskReport SuccessfulReport(std::size_t length = 4)

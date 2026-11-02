@@ -292,6 +292,9 @@ public:
                 ExecutionCode::kExecutionFailed, "模拟算法失败", "外部有限诊断", 17
             );
         }
+        if (request.operation == "calculate" && request.selectedOutputEncoding == PayloadEncoding::kBinary) {
+            return dcp::plugin::ExecutorOutcome::Succeeded(std::string("binary\0", 7) + request.Input());
+        }
         if (request.operation == "json.binary") {
             return dcp::plugin::ExecutorOutcome::Succeeded(std::string("BTL1\0", 5) + request.Input());
         }
@@ -1063,6 +1066,161 @@ TEST_F(PlatformHttpServiceTest, MethodAndPathValidationIsSharedByGetAndHead)
         FAIL() << "未收到完整 HTTP 响应：" << absent.transportError;
     }
     EXPECT_EQ(absent.response->statusCode, 404);
+}
+}  // namespace
+}  // namespace dcp
+
+namespace dcp {
+namespace {
+class PlatformHttpOutputSelectionTest : public PlatformHttpServiceTest
+{
+protected:
+    void SetUp() override
+    {
+        m_operations = {
+            {"calculate",
+             PayloadEncoding::kJson,
+             PayloadEncoding::kBinary,
+             {PayloadEncoding::kJson, PayloadEncoding::kBinary}}
+        };
+        PlatformHttpServiceTest::SetUp();
+    }
+};
+TEST_F(PlatformHttpOutputSelectionTest, MissingOrWildcardAcceptUsesTheDefaultAndOneMimeSelectsTheOutput)
+{
+    struct Case
+    {
+        std::optional<std::string> accept;
+        std::string contentType;
+        bool binary;
+    };
+    const std::vector<Case> cases{
+        {std::nullopt, "application/octet-stream", true},
+        {"*/*", "application/octet-stream", true},
+        {" \t*/* \t", "application/octet-stream", true},
+        {"application/json", "application/json", false},
+        {"application/octet-stream", "application/octet-stream", true},
+        {" \tAPPLICATION/JSON \t", "application/json", false},
+        {" \tAPPLICATION/OCTET-STREAM \t", "application/octet-stream", true}
+    };
+    const std::string body = "{\"value\":7}";
+    int calls = 0;
+    for (const auto& item : cases) {
+        SCOPED_TRACE(item.accept.value_or("缺失 Accept"));
+        test::HttpHeaders headers;
+        if (item.accept) {
+            headers.emplace_back("Accept", *item.accept);
+        }
+        const auto result = m_client->Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", body, "application/json", headers
+        );
+        ASSERT_TRUE(result.response) << result.transportError;
+        ASSERT_EQ(result.response->statusCode, 200) << result.response->body;
+        EXPECT_EQ(result.response->HeaderValue("Content-Type"), item.contentType);
+        EXPECT_EQ(result.response->HeaderValue("Vary"), "Accept");
+        const auto expected = item.binary ? std::string("binary\0", 7) + body : body;
+        EXPECT_EQ(result.response->body, expected);
+        EXPECT_EQ(m_gate->calls.load(), ++calls);
+        ASSERT_TRUE(WaitTaskDrain());
+    }
+    const auto discovery = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.binary");
+    ASSERT_TRUE(discovery.response);
+    const auto operation = Json::parse(discovery.response->body).at("releases").at(0).at("operations").at(0);
+    EXPECT_EQ(operation.at("output_encoding"), "binary");
+    EXPECT_EQ(operation.at("output_encodings"), (Json::array({"json", "binary"})));
+}
+
+TEST_F(PlatformHttpOutputSelectionTest, UnsupportedMimeListsParametersAndWildcardsReturn406WithoutExecution)
+{
+    const std::string body = "{\"value\":7}";
+    for (const auto* accept :
+         {"application/x-protobuf",
+          "application/xml",
+          "text/plain",
+          "application/*",
+          "*/json",
+          "application/j*son",
+          "application/json,application/octet-stream",
+          "application/json,application/json",
+          "application/json,",
+          ",application/json",
+          ",,",
+          "application/json;q=1",
+          "application/json;q=0",
+          "application/json;q=1.5",
+          "application/json;q=0.8,application/octet-stream;q=0.4",
+          "application/json; charset=utf-8",
+          "application/json;profile=unsupported",
+          "application/json;",
+          "*/*;q=1",
+          "*/*,*/*"}) {
+        SCOPED_TRACE(accept);
+        const auto result = m_client->Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", body, "application/json",
+            {{"Accept", accept}}
+        );
+        ASSERT_TRUE(result.response) << result.transportError;
+        EXPECT_EQ(result.response->statusCode, 406) << result.response->body;
+        EXPECT_EQ(result.response->HeaderValue("Content-Type"), "application/json");
+        EXPECT_EQ(Json::parse(result.response->body).at("code"), 106);
+        EXPECT_EQ(m_gate->calls.load(), 0);
+    }
+}
+
+TEST_F(PlatformHttpOutputSelectionTest, ExplicitEmptyWhitespaceAndRepeatedAcceptFieldsReturn406WithoutExecution)
+{
+    const std::string body = "{\"value\":7}";
+    for (const auto* acceptFields :
+         {"Accept:\r\n", "Accept: \t \r\n", "Accept: application/json\r\nAccept: application/octet-stream\r\n",
+          "Accept: application/json\r\nAccept: application/json\r\n"}) {
+        SCOPED_TRACE(acceptFields);
+        RawHttpUpload upload(m_httpPort);
+        upload.Send(
+            std::string("POST /api/dcp/v4/plugins/test.binary/calculate HTTP/1.1\r\nHost: localhost\r\n") +
+            "Content-Type: application/json\r\n" + acceptFields + "Content-Length: " + std::to_string(body.size()) +
+            "\r\nConnection: close\r\n\r\n" + body
+        );
+        const auto response = upload.ReadResponse();
+        EXPECT_NE(response.find(" 406 "), std::string::npos) << response;
+        EXPECT_EQ(Json::parse(RawHttpUpload::ResponseBody(response)).at("code"), 106);
+        EXPECT_EQ(m_gate->calls.load(), 0);
+    }
+}
+
+TEST_F(PlatformHttpServiceTest, SingleProtobufOutputKeepsItsDefaultAndAcceptsOnlyItsExplicitMime)
+{
+    const std::string body("\0\1\xff\0", 4);
+    int calls = 0;
+    for (const auto& accept : std::vector<std::optional<std::string>>{
+             std::nullopt, "*/*", "application/x-protobuf", " \tAPPLICATION/X-PROTOBUF \t"
+         }) {
+        SCOPED_TRACE(accept.value_or("缺失 Accept"));
+        test::HttpHeaders headers;
+        if (accept) {
+            headers.emplace_back("Accept", *accept);
+        }
+        const auto result = m_client->Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", body, "application/x-protobuf", headers
+        );
+        ASSERT_TRUE(result.response) << result.transportError;
+        ASSERT_EQ(result.response->statusCode, 200) << result.response->body;
+        EXPECT_EQ(result.response->body, body);
+        ExpectStandardResultHeaders(*result.response, "application/x-protobuf");
+        EXPECT_EQ(result.response->HeaderValue("Vary"), "Accept");
+        EXPECT_EQ(m_gate->calls.load(), ++calls);
+        ASSERT_TRUE(WaitTaskDrain());
+    }
+    for (const auto* accept : {"application/json", "application/octet-stream"}) {
+        SCOPED_TRACE(accept);
+        const auto result = m_client->Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", body, "application/x-protobuf",
+            {{"Accept", accept}}
+        );
+        ASSERT_TRUE(result.response) << result.transportError;
+        EXPECT_EQ(result.response->statusCode, 406) << result.response->body;
+        EXPECT_EQ(Json::parse(result.response->body).at("code"), 106);
+        EXPECT_EQ(m_gate->calls.load(), calls);
+    }
 }
 }  // namespace
 }  // namespace dcp

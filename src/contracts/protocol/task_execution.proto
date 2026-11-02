@@ -11,6 +11,7 @@ message TaskAssignment {
     reserved 4;
     uint64 remaining_timeout = 5; // 毫秒。
     reserved 6;
+    dcp.execution.PayloadEncoding selected_output_encoding = 7; // 正式调用必须为非零已冻结编码，0无效。
 }
 
 message TaskReference {

@@ -67,3 +67,10 @@ v14 删除三个活动许可 RPC 及专属消息；计算准入、等待子调�
 max_running 仅作为实例容量广告保留，不新增活动数同步。关闭新调用后仍保留原任务投递查询、取消及退出报告。
 v16 引入有期限的登记会话及主动注销，删除对永久端点/UUID 历史集合的依赖。
 升级和回退须 Platform 与所有插件停机后整套重新构建，旧任务不重放；HTTP v4、Model ABI 和数据库格式保持原样。
+
+v17以uint32 output_encoding_mask传递单operation的有限输出能力集合（bit0 JSON、bit1 Protobuf、bit2 Binary）；
+0或未知位拒绝，output_encoding保留为默认值且必须属于集合。HTTP发现仍以output_encodings数组展示；
+TaskAssignment.selected_output_encoding冻结本次输出，ChildTaskHeader.requested_output_encoding表达可选期望。
+已有SelectedOperation.output_encoding及结果encoding字段继续表达本次已选编码。
+待选择的非HTTP根/子调用可使用操作默认；正式TaskAssignment缺失或未知selected_output_encoding一律拒绝，不在下游补默认。候选结果仍只交付字节。
+Platform与插件须同步重编，Model ABI保持不变。

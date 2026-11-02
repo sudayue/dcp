@@ -417,10 +417,10 @@ std::shared_ptr<const PluginReleaseSnapshot> NodeDirectory::FreezeReleases(NodeS
 }
 
 std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PrepareRoot(
-    const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize,
-    NodeServiceTimePoint now
+    const RootSelectionInput& input, NodeServiceTimePoint now
 ) const
 {
+    const auto& [pluginId, inputEncoding, inputSize, maxResultSize, requestedOutputEncoding] = input;
     auto releases = FreezeReleases(now);
     const auto release = releases->find(pluginId);
     if (release == releases->end()) {
@@ -460,7 +460,11 @@ std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PrepareRoot(
     if (selected->inputEncoding != inputEncoding) {
         return RootSelectionFailure::kEncodingMismatch;
     }
-    return RootSelection{std::move(releases), {release->second, selected->name}, *selected, budget};
+    const auto output = ResolveOutputEncoding(*selected, requestedOutputEncoding);
+    if (!output) {
+        return RootSelectionFailure::kOutputNotAcceptable;
+    }
+    return RootSelection{std::move(releases), {release->second, selected->name}, *selected, budget, *output};
 }
 
 PluginDiscoveryResult NodeDirectory::ListPluginPublications(

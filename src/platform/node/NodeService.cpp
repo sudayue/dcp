@@ -215,12 +215,10 @@ std::shared_ptr<const PluginReleaseSnapshot> NodeService::FreezeReleases() const
     return m_owner->directory.FreezeReleases(m_options.clockNow());
 }
 
-std::variant<RootSelection, RootSelectionFailure> NodeService::PrepareRoot(
-    const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize
-) const
+std::variant<RootSelection, RootSelectionFailure> NodeService::PrepareRoot(const RootSelectionInput& input) const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.PrepareRoot(pluginId, inputEncoding, inputSize, maxResultSize, m_options.clockNow());
+    return m_owner->directory.PrepareRoot(input, m_options.clockNow());
 }
 
 bool NodeService::InvalidateSession(const NodeDispatchTarget& target)

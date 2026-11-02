@@ -226,6 +226,7 @@ int VerifyRejection(const dcp::YamlReader& reader)
     invocation.assignment.selection.release = {reader.Get<std::string>("plugin_id"), "1.0.0"};
     invocation.assignment.requestId = duplicate ? saved.at("request_id").get<std::string>() : dcp::GenerateUuidV4();
     invocation.assignment.selection.operation = "double";
+    invocation.assignment.selectedOutputEncoding = PayloadEncoding::kJson;
     invocation.input = dcp::payload::Payload(duplicate ? saved.at("input").dump() : "1");
 
     invocation.assignment.binding.taskId = taskId;

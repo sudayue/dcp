@@ -105,7 +105,7 @@ private:
                 };
                 outcome = {
                     TaskSuccess{
-                        operation.operation.outputEncoding, payload::Payload(std::move(success.result)),
+                        assignment.selectedOutputEncoding, payload::Payload(std::move(success.result)),
                         std::move(receipt)
                     },
                     std::move(candidate.message)
@@ -210,7 +210,7 @@ TaskStreamContract PluginRuntime::Task::Contract() const
          request.operation.maxResultBytes, request.deadline},
         request.assignment.selection,
         request.operation.operation.inputEncoding,
-        request.operation.operation.outputEncoding,
+        request.assignment.selectedOutputEncoding,
         request.assignment.binding.pluginInstanceId
     };
 }
@@ -266,6 +266,11 @@ std::optional<ExecutorOutcome> PluginRuntime::PrepareRequest(
         if (inputSize > enabled->maxInputBytes) {
             return ExecutorOutcome::Rejected(ExecutionCode::kUnavailable, "输入超过本实例固定容量");
         }
+        const auto selectedOutput = ResolveOutputEncoding(enabled->operation, assignment.selectedOutputEncoding);
+        if (ValidatePayloadEncoding(assignment.selectedOutputEncoding) || !selectedOutput) {
+            return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "本次输出编码不属于登记操作能力");
+        }
+        request->assignment.selectedOutputEncoding = *selectedOutput;
         request->operation = *enabled;
         request->inputSize = inputSize;
         const auto& taskId = assignment.binding.taskId;
@@ -317,7 +322,10 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
         }
         request->deadline = deadline;
         budget.deadline = deadline;
-        PluginExecutionTask task{request->assignment.requestId, request->operation, std::move(input)};
+        PluginExecutionTask task{
+            request->assignment.requestId, request->operation, std::move(input),
+            request->assignment.selectedOutputEncoding
+        };
         if (Clock::now() >= deadline || budget.stopRequested()) {
             const auto code = Clock::now() >= deadline ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
             request->Reject(code, "输入准备期间已请求结束");

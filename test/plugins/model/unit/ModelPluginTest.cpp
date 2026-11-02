@@ -500,6 +500,7 @@ TEST_F(ModelPluginTest, RuntimeRejectsUnsupportedOperationBeforeActualModelPlugi
     metadata.selection = {release, "acoustic.tl.section"};
     metadata.binding = {"task", "task", "control", "node", options.configuration.instanceId};
     metadata.requestId = "unsupported-operation";
+    metadata.selectedOutputEncoding = PayloadEncoding::kJson;
     const auto prepared =
         runtime.PrepareTask(std::move(metadata), 2, std::chrono::steady_clock::now() + std::chrono::seconds(2));
     ASSERT_TRUE(std::holds_alternative<TaskOutcome>(prepared));

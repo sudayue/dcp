@@ -31,7 +31,8 @@ std::shared_ptr<const TaskExecutionBinding> Binding(
     execution_contract::ExecutionAssignment assignment{
         {release, operation.name},
         {taskId, tree.RootTaskId(), std::move(control), std::move(node), std::move(plugin)},
-        task == tree.End() ? "" : task->RequestId()
+        task == tree.End() ? "" : task->RequestId(),
+        PayloadEncoding::kJson
     };
     return std::make_shared<const TaskExecutionBinding>(TaskExecutionBinding{std::move(assignment), std::move(target)});
 }

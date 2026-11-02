@@ -97,9 +97,7 @@ public:
     ) const;
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases() const;
     /** @brief 同一同步边界准备根选择与结果预算，不预留资源。 */
-    std::variant<RootSelection, RootSelectionFailure> PrepareRoot(
-        const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize
-    ) const;
+    std::variant<RootSelection, RootSelectionFailure> PrepareRoot(const RootSelectionInput& input) const;
     // ==================== 会话失效 ====================
 
     /**

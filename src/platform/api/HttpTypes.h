@@ -22,6 +22,7 @@ struct GatewayHttpRequest
     std::string body;
     /// 仅提交入口有编码；非提交请求不携带正文。
     std::optional<execution_contract::PayloadEncoding> inputEncoding;
+    PayloadEncoding requestedOutputEncoding = PayloadEncoding::kUnspecified;
     std::chrono::steady_clock::time_point receivedAt;
     /// 拥有请求停止检查能力；完整接收后的断连和 HTTP Stop 也会置位，借用不越过 HTTP 回调。
     std::function<bool()> stopRequested;

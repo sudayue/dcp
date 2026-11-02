@@ -16,6 +16,7 @@ message ChildTaskHeader {
     string requester_instance_id = 9;
     string caller_plugin_instance_id = 10;
     string expected_instance_id = 11;
+    dcp.execution.PayloadEncoding requested_output_encoding = 12; // 0 表示操作默认输出。
 }
 message SelectedOperation {
     dcp.execution.ExecutionTarget target = 1;

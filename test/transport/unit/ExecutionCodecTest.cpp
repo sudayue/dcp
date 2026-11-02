@@ -226,7 +226,8 @@ execution_contract::ExecutionAssignment Assignment()
     return {
         {{"test.plugin", "1.0"}, "solve"},
         {GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4()},
-        "request-1"
+        "request-1",
+        PayloadEncoding::kJson
     };
 }
 
@@ -834,4 +835,54 @@ TEST(ExecutionCodecTest, ErrorWriterRejectsUnknownCodeWithoutEnumRoundTrip)
     EXPECT_THROW(protocol::WriteExecutionError(invalid, "错误", &wire), std::invalid_argument);
 }
 
+}  // namespace dcp
+
+namespace dcp {
+namespace {
+TEST(ExecutionCodecTest, AssignmentPreservesSelectedOutputAndRejectsUnknownEncoding)
+{
+    auto original = Assignment();
+    original.selectedOutputEncoding = PayloadEncoding::kBinary;
+    dcp::task::TaskAssignment wire;
+    protocol::WriteAssignment(original, std::chrono::steady_clock::now() + std::chrono::seconds(1), &wire);
+    EXPECT_EQ(wire.selected_output_encoding(), dcp::execution::BINARY);
+    std::string error;
+    auto decoded = protocol::ReadAssignment(wire, error);
+    ASSERT_TRUE(decoded) << error;
+    EXPECT_EQ(decoded->selectedOutputEncoding, PayloadEncoding::kBinary);
+    wire.clear_selected_output_encoding();
+    EXPECT_FALSE(protocol::ReadAssignment(wire, error));
+    wire.set_selected_output_encoding(static_cast<dcp::execution::PayloadEncoding>(99));
+    EXPECT_FALSE(protocol::ReadAssignment(wire, error));
+}
+TEST(ExecutionCodecTest, PublicationPreservesAllOutputsAndRejectsMissingCapabilities)
+{
+    auto wire = InstanceAdvertisement();
+    auto* operation = wire.mutable_plugin()->mutable_definition()->mutable_operations(0);
+    operation->set_output_encoding(dcp::execution::BINARY);
+    operation->set_output_encoding_mask(5);  // JSON | Binary。
+    // 合法消息必须经过真正的字节解析，覆盖共享Protobuf库的实际读取路径。
+    dcp::common::PluginInstanceAdvertisement parsed;
+    ASSERT_TRUE(parsed.ParseFromString(wire.SerializeAsString()));
+    EXPECT_EQ(parsed.plugin().definition().operations(0).output_encoding_mask(), 5U);
+    std::string error;
+    auto decoded = protocol::ReadInstanceAdvertisement(wire, error);
+    ASSERT_TRUE(decoded) << error;
+    EXPECT_EQ(
+        decoded->advertisement.contract.operations.front().outputEncodings,
+        (std::vector{PayloadEncoding::kJson, PayloadEncoding::kBinary})
+    );
+    EXPECT_TRUE(protocol::ReadInstanceAdvertisement(parsed, error));
+    operation->clear_output_encoding_mask();
+    EXPECT_FALSE(protocol::ReadInstanceAdvertisement(wire, error));
+    operation->set_output_encoding_mask(8);  // 未知位。
+    EXPECT_FALSE(protocol::ReadInstanceAdvertisement(wire, error));
+    operation->set_output_encoding_mask(1);  // 未包含默认Binary。
+    EXPECT_FALSE(protocol::ReadInstanceAdvertisement(wire, error));
+    operation->set_output_encoding_mask(4);  // 单输出Binary。
+    EXPECT_TRUE(protocol::ReadInstanceAdvertisement(wire, error));
+    operation->set_output_encoding_mask(7);  // 三种已知能力。
+    EXPECT_TRUE(protocol::ReadInstanceAdvertisement(wire, error));
+}
+}  // namespace
 }  // namespace dcp

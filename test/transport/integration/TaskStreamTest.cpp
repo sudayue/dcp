@@ -679,11 +679,18 @@ TEST_F(TaskStreamTest, RejectedOwnedHandshakeNotifiesAndReleasesSourceCaptureOnc
     capture.reset();
     const auto* unsupportedMethod = test_stream::StreamTestService::descriptor()->FindMethodByName("Open");
     ASSERT_NE(unsupportedMethod, nullptr);
+    auto contract = Contract(GenerateUuidV4(), m_instance, 0);
+    contract.request.deadline = Clock::now() + 1s;
+    const auto taskId = GenerateUuidV4();
     BoundExecution execution;
-    execution.deadline = Clock::now() + 1s;
-    auto session = m_client->Invoke(
-        {}, *unsupportedMethod, std::move(execution), Contract(GenerateUuidV4(), m_instance, 0), std::move(callbacks)
-    );
+    execution.assignment = {
+        contract.selection,
+        {taskId, taskId, GenerateUuidV4(), GenerateUuidV4(), contract.pluginInstanceId},
+        contract.request.requestId,
+        contract.outputEncoding
+    };
+    execution.deadline = contract.request.deadline;
+    auto session = m_client->Invoke({}, *unsupportedMethod, std::move(execution), contract, std::move(callbacks));
     EXPECT_FALSE(session);
     EXPECT_EQ(calls->load(), 1);
     EXPECT_TRUE(released.expired());

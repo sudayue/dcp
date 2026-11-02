@@ -142,6 +142,7 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
         status.advertisement.contract.release.pluginId, status.advertisement.contract.release.version
     };
     invocation.assignment.requestId = "host-request";
+    invocation.assignment.selectedOutputEncoding = status.advertisement.contract.operations.front().outputEncoding;
     invocation.assignment.selection.operation = "echo.copy";
     invocation.input = payload::Payload("opaque");
     invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);

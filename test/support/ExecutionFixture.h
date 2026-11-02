@@ -26,6 +26,7 @@ inline dcp::BoundExecution TestInvocation(std::string data = "{}", std::string p
     BoundExecution invocation;
     invocation.assignment.selection = {descriptor.contract.release, "echo.copy"};
     invocation.assignment.requestId = "test-request";
+    invocation.assignment.selectedOutputEncoding = descriptor.contract.operations.front().outputEncoding;
     invocation.input = payload::Payload(std::move(data));
     invocation.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     return invocation;

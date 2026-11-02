@@ -411,6 +411,7 @@ TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExi
     EXPECT_FALSE(Apply(directory, Report(second, {changed}), now).accepted);
     changed = descriptor;
     changed.contract.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
+    changed.contract.operations.front().outputEncodings = {PayloadEncoding::kProtobuf};
     EXPECT_FALSE(Apply(directory, Report(first, {descriptor, changed}), now).accepted);
     auto result = directory.ReserveNode(Selection(descriptor), 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(result));
@@ -667,7 +668,7 @@ TEST(WorkerReleaseDirectory, InvalidVersionReportCannotReplaceValidatedFrozenSna
     EXPECT_FALSE(Apply(directory, Report(session, {invalid}), now).accepted);
     EXPECT_EQ(directory.FreezeReleases(now), frozen);
     const auto prepared =
-        directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
+        directory.PrepareRoot({descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096}, now);
     ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
     EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, descriptor.contract.release);
 }
@@ -694,7 +695,8 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
     const auto missing = directory.CheckAdmission(selection, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(missing));
     EXPECT_EQ(std::get<NodeAdmissionFailure>(missing), NodeAdmissionFailure::kContractNotFound);
-    const auto prepared = directory.PrepareRoot(lower.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
+    const auto prepared =
+        directory.PrepareRoot({lower.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096}, now);
     ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
     EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, higher.contract.release);
 
@@ -712,7 +714,7 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
     EXPECT_EQ(std::get<NodeAdmissionFailure>(unsupported), NodeAdmissionFailure::kCapacityUnsupported);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PrepareRoot(lower.contract.release.pluginId, PayloadEncoding::kJson, 2, 4096, now)
+            directory.PrepareRoot({lower.contract.release.pluginId, PayloadEncoding::kJson, 2, 4096}, now)
         ),
         RootSelectionFailure::kCapacityUnsupported
     );
@@ -731,7 +733,7 @@ TEST(WorkerReleaseDirectory, PrepareRootReturnsSoleRegisteredOperationAcrossInst
         ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
         ASSERT_TRUE(Apply(directory, report, now).accepted);
         const auto prepared =
-            directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now);
+            directory.PrepareRoot({descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096}, now);
         ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
         const auto& selected = std::get<RootSelection>(prepared);
         EXPECT_EQ(selected.operation, descriptor.contract.operations.front());
@@ -919,7 +921,7 @@ TEST(WorkerReleaseDirectory, PrepareRootPrefersCanonicalContractEvenWhenDisabled
     ASSERT_TRUE(Apply(directory, report, now).accepted);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kBinary, 1, 4096, now)
+            directory.PrepareRoot({descriptor.contract.release.pluginId, PayloadEncoding::kBinary, 1, 4096}, now)
         ),
         RootSelectionFailure::kCapacityUnsupported
     );
@@ -944,7 +946,7 @@ TEST(WorkerReleaseDirectory, PrepareRootRejectsMultipleNamesDespiteDisjointEnabl
     ASSERT_TRUE(Apply(directory, report, now).accepted);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
+            directory.PrepareRoot({descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096}, now)
         ),
         RootSelectionFailure::kNoDefaultOperation
     );
@@ -960,21 +962,21 @@ TEST(WorkerReleaseDirectory, PrepareRootAcceptsRegisteredOperationAndRejectsUnav
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(Apply(directory, Report(session, {descriptor}), now).accepted);
     EXPECT_TRUE(std::holds_alternative<RootSelection>(
-        directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
+        directory.PrepareRoot({descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096}, now)
     ));
     EXPECT_EQ(
         std::get<RootSelectionFailure>(directory.PrepareRoot(
-            descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now + std::chrono::seconds(11)
+            {descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096}, now + std::chrono::seconds(11)
         )),
         RootSelectionFailure::kReleaseNotFound
     );
     EXPECT_EQ(
-        std::get<RootSelectionFailure>(directory.PrepareRoot("test.missing", PayloadEncoding::kJson, 1, 4096, now)),
+        std::get<RootSelectionFailure>(directory.PrepareRoot({"test.missing", PayloadEncoding::kJson, 1, 4096}, now)),
         RootSelectionFailure::kReleaseNotFound
     );
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PrepareRoot(descriptor.contract.release.pluginId, PayloadEncoding::kBinary, 1, 4096, now)
+            directory.PrepareRoot({descriptor.contract.release.pluginId, PayloadEncoding::kBinary, 1, 4096}, now)
         ),
         RootSelectionFailure::kEncodingMismatch
     );
@@ -998,14 +1000,14 @@ TEST(WorkerReleaseDirectory, PrepareRootDoesNotFallBackFromSelectedOrExpiredRele
     ASSERT_EQ(frozen->at(lower.contract.release.pluginId), higher.contract.release);
     EXPECT_EQ(
         std::get<RootSelectionFailure>(
-            directory.PrepareRoot(lower.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, now)
+            directory.PrepareRoot({lower.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096}, now)
         ),
         RootSelectionFailure::kNoDefaultOperation
     );
     ASSERT_TRUE(directory.TouchNode(lowerSession, now + std::chrono::milliseconds(6)));
     const auto expired = now + std::chrono::milliseconds(11);
     const auto prepared =
-        directory.PrepareRoot(lower.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096, expired);
+        directory.PrepareRoot({lower.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096}, expired);
     ASSERT_TRUE(std::holds_alternative<RootSelection>(prepared));
     EXPECT_EQ(std::get<RootSelection>(prepared).selection.release, lower.contract.release);
     EXPECT_EQ(frozen->at(lower.contract.release.pluginId), higher.contract.release);
@@ -1164,6 +1166,7 @@ TEST(WorkerReleaseDirectory, UnsweptRecoveryRechecksConflictingOnlineContracts)
             conflicting.contract.release.version = "1.0.0";
         } else {
             conflicting.contract.operations.front().outputEncoding = PayloadEncoding::kBinary;
+            conflicting.contract.operations.front().outputEncodings = {PayloadEncoding::kBinary};
         }
         ASSERT_TRUE(directory.RegisterNode(first.endpoint, first.instanceId, 1, now).result.accepted);
         ASSERT_TRUE(Apply(directory, Report(first, {original}), now).accepted);
@@ -1479,6 +1482,73 @@ TEST(WorkerReleaseDirectory, EveryExpiryAllocationFailureKeepsAllSessionsUntilNo
         EXPECT_EQ(directory.NodeCount(), 0U);
     }
     EXPECT_TRUE(reachedSuccess);
+}
+}  // namespace
+}  // namespace dcp
+
+namespace dcp {
+namespace {
+TEST(WorkerReleaseDirectory, RootOutputSelectionUsesCapabilitiesDefaultAndRejectsUnsupportedEncoding)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "outputs-worker"};
+    auto descriptor = Descriptor();
+    descriptor.contract.operations = {
+        {"calculate",
+         PayloadEncoding::kJson,
+         PayloadEncoding::kBinary,
+         {PayloadEncoding::kBinary, PayloadEncoding::kJson}}
+    };
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(Apply(directory, Report(session, {descriptor}), now).accepted);
+    RootSelectionInput input{descriptor.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096};
+    auto selected = directory.PrepareRoot(input, now);
+    ASSERT_TRUE(std::holds_alternative<RootSelection>(selected));
+    EXPECT_EQ(std::get<RootSelection>(selected).selectedOutputEncoding, PayloadEncoding::kBinary);
+    input.requestedOutputEncoding = PayloadEncoding::kBinary;
+    selected = directory.PrepareRoot(input, now);
+    ASSERT_TRUE(std::holds_alternative<RootSelection>(selected));
+    EXPECT_EQ(std::get<RootSelection>(selected).selectedOutputEncoding, PayloadEncoding::kBinary);
+    input.requestedOutputEncoding = PayloadEncoding::kJson;
+    selected = directory.PrepareRoot(input, now);
+    ASSERT_TRUE(std::holds_alternative<RootSelection>(selected));
+    EXPECT_EQ(std::get<RootSelection>(selected).selectedOutputEncoding, PayloadEncoding::kJson);
+    input.requestedOutputEncoding = PayloadEncoding::kProtobuf;
+    EXPECT_EQ(
+        std::get<RootSelectionFailure>(directory.PrepareRoot(input, now)), RootSelectionFailure::kOutputNotAcceptable
+    );
+}
+}  // namespace
+}  // namespace dcp
+
+namespace dcp {
+namespace {
+TEST(WorkerReleaseDirectory, OutputSelectionNeverFallsBackToAnOlderSupportingRelease)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity lowerSession{"127.0.0.1:1", "lower-output-worker"};
+    const NodeSessionIdentity higherSession{"127.0.0.1:2", "higher-output-worker"};
+    auto lower = Descriptor();
+    lower.contract.release.version = "1.0";
+    lower.contract.operations = {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kBinary}};
+    auto higher = lower;
+    higher.contract.release.version = "2.0";
+    higher.contract.operations = {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+    ASSERT_TRUE(directory.RegisterNode(lowerSession.endpoint, lowerSession.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.RegisterNode(higherSession.endpoint, higherSession.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(Apply(directory, Report(lowerSession, {lower}), now).accepted);
+    ASSERT_TRUE(Apply(directory, Report(higherSession, {higher}), now).accepted);
+    RootSelectionInput input{lower.contract.release.pluginId, PayloadEncoding::kJson, 1, 4096};
+    auto selected = directory.PrepareRoot(input, now);
+    ASSERT_TRUE(std::holds_alternative<RootSelection>(selected));
+    EXPECT_EQ(std::get<RootSelection>(selected).selection.release.version, "2.0");
+    EXPECT_EQ(std::get<RootSelection>(selected).selectedOutputEncoding, PayloadEncoding::kJson);
+    input.requestedOutputEncoding = PayloadEncoding::kBinary;
+    EXPECT_EQ(
+        std::get<RootSelectionFailure>(directory.PrepareRoot(input, now)), RootSelectionFailure::kOutputNotAcceptable
+    );
 }
 }  // namespace
 }  // namespace dcp

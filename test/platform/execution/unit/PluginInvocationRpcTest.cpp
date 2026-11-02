@@ -114,6 +114,7 @@ protected:
             m_descriptor.contract.release.pluginId, m_descriptor.contract.release.version
         };
         invocation.assignment.requestId = GenerateUuidV4();
+        invocation.assignment.selectedOutputEncoding = PayloadEncoding::kJson;
         invocation.assignment.selection.operation = "run";
         invocation.input = payload::Payload(std::string{});
 
@@ -432,6 +433,7 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
             descriptor.contract.release.pluginId, descriptor.contract.release.version
         };
         invocation.assignment.requestId = GenerateUuidV4();
+        invocation.assignment.selectedOutputEncoding = PayloadEncoding::kJson;
         invocation.assignment.selection.operation = "run";
         invocation.input = payload::Payload(std::string{});
         invocation.assignment.binding.taskId = std::string{rootId};

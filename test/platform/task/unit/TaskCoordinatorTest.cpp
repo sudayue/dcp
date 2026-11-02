@@ -59,6 +59,7 @@ RootTaskAdmission PrepareRootAdmission(NodeService& nodes, const RootInput& inpu
     const auto admission = nodes.CheckAdmission(selected.selection, input.inputData.size());
     if (const auto* operation = std::get_if<PluginOperation>(&admission)) {
         selected.operation = *operation;
+        selected.selectedOutputEncoding = ResolveOutputEncoding(*operation, selected.selectedOutputEncoding).value();
     }
     selected.releases = nodes.FreezeReleases();
     return {input.requestId, std::move(selected), deadline, input.inputData.size()};
@@ -1156,6 +1157,15 @@ TEST_F(TaskCoordinatorTest, ChildCannotExtendShorterParentDeadline)
     auto deadline = TaskTimePoint::clock::now() + 120s;
     EXPECT_FALSE(m_tasks->ConfirmTaskBinding(metadata, deadline));
     EXPECT_LE(deadline, TaskTimePoint::clock::now() + 1s);
+    const auto originalOutput = metadata.selectedOutputEncoding;
+    ASSERT_NE(originalOutput, PayloadEncoding::kUnspecified);
+    metadata.selectedOutputEncoding = PayloadEncoding::kBinary;
+    if (originalOutput == PayloadEncoding::kBinary) {
+        metadata.selectedOutputEncoding = PayloadEncoding::kJson;
+    }
+    const auto mismatch = m_tasks->ConfirmTaskBinding(metadata, deadline);
+    ASSERT_TRUE(mismatch);
+    EXPECT_EQ(mismatch->Code(), execution_contract::ExecutionCode::kInstanceMismatch);
 }
 TEST_F(TaskCoordinatorTest, ExpiredShortParentCannotCreateMoreChildren)
 {

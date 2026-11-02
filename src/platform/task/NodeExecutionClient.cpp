@@ -331,7 +331,9 @@ void NodeExecutionClient::ExecuteTaskAsync(
             return;
         }
         const auto& enabled = target.operation;
-        if (enabled.operation.name != metadata.selection.operation || target.release != metadata.selection.release) {
+        if (enabled.operation.name != metadata.selection.operation || target.release != metadata.selection.release ||
+            ValidatePayloadEncoding(metadata.selectedOutputEncoding) ||
+            !ResolveOutputEncoding(enabled.operation, metadata.selectedOutputEncoding)) {
             completion->Complete(TaskOutcome::Failed(
                 ExecutionCode::kNotFound, "任务流目的合同不符", execution_contract::ExecutionFact::kNotStarted
             ));
@@ -356,7 +358,7 @@ void NodeExecutionClient::ExecuteTaskAsync(
         contract.request.requestId = metadata.requestId;
         contract.selection = metadata.selection;
         contract.inputEncoding = enabled.operation.inputEncoding;
-        contract.outputEncoding = enabled.operation.outputEncoding;
+        contract.outputEncoding = metadata.selectedOutputEncoding;
         contract.pluginInstanceId = metadata.binding.pluginInstanceId;
         contract.request.inputSize = execution.input.ByteSize();
         contract.request.maxInputSize = enabled.maxInputBytes;

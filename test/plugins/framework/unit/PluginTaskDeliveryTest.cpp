@@ -274,6 +274,7 @@ protected:
         const auto task = GenerateUuidV4();
         metadata.binding = {task, task, GenerateUuidV4(), m_node->instanceId, m_instance};
         metadata.requestId = GenerateUuidV4();
+        metadata.selectedOutputEncoding = m_descriptor.contract.operations.front().outputEncoding;
         m_node->taskTimeout = std::chrono::milliseconds(timeout);
         m_node->Publish(metadata, std::move(bytes));
         return metadata;
@@ -431,6 +432,7 @@ TEST_F(PluginTaskDeliveryTest, SlowFailedConfirmationsCannotStarveLaterTasks)
         assignment.selection = {m_descriptor.contract.release, "echo.copy"};
         assignment.binding = {taskId, taskId, GenerateUuidV4(), m_node->instanceId, m_instance};
         assignment.requestId = GenerateUuidV4();
+        assignment.selectedOutputEncoding = m_descriptor.contract.operations.front().outputEncoding;
         auto result = Attempt(std::move(assignment), "body");
         ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
         EXPECT_TRUE(result.get().IsSucceeded());
@@ -485,6 +487,7 @@ TEST_F(PluginTaskDeliveryTest, NewConfirmationsDoNotDisplaceAnOlderDueRetry)
         assignment.selection = {m_descriptor.contract.release, "echo.copy"};
         assignment.binding = {taskId, taskId, GenerateUuidV4(), m_node->instanceId, m_instance};
         assignment.requestId = GenerateUuidV4();
+        assignment.selectedOutputEncoding = m_descriptor.contract.operations.front().outputEncoding;
         auto result = Attempt(std::move(assignment), "body");
         ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
         EXPECT_TRUE(result.get().IsSucceeded());
@@ -528,6 +531,7 @@ TEST_F(PluginTaskDeliveryTest, UnconfirmedReportKeepsBoundedSlotAndRejectsAnothe
     metadata.binding.taskId = GenerateUuidV4();
     metadata.binding.rootTaskId = metadata.binding.taskId;
     metadata.requestId = GenerateUuidV4();
+    metadata.selectedOutputEncoding = m_descriptor.contract.operations.front().outputEncoding;
     auto rejected = Attempt(metadata, "opaque");
     ASSERT_EQ(rejected.wait_for(3s), std::future_status::ready);
     const auto failure = rejected.get();
@@ -738,6 +742,7 @@ TEST_F(PluginTaskDeliveryTest, OrdinaryRpcWithoutBodyStreamCannotReserveOrExecut
     const auto taskId = GenerateUuidV4();
     assignment.binding = {taskId, taskId, GenerateUuidV4(), m_node->instanceId, m_instance};
     assignment.requestId = GenerateUuidV4();
+    assignment.selectedOutputEncoding = m_descriptor.contract.operations.front().outputEncoding;
     dcp::task::TaskAssignment request;
     protocol::WriteAssignment(assignment, Clock::now() + 1s, &request);
     dcp::task::BoundTaskResponse response;

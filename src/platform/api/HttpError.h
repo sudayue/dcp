@@ -15,6 +15,7 @@ enum class HttpErrorCode : int
     kUnsupportedMediaType = 103,
     kBodyTooLarge = 104,
     kMethodNotAllowed = 105,
+    kNotAcceptable = 106,
     kUnavailable = 201,
     kExecutionFailed = 301,
     kTransportFailure = 401,

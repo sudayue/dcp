@@ -2,10 +2,36 @@
 
 #include <algorithm>
 #include <set>
+#include <utility>
 
 #include "PluginVersion.h"
 
 namespace dcp {
+PluginOperation::PluginOperation(std::string name, PayloadEncoding inputEncoding, PayloadEncoding outputEncoding)
+    : PluginOperation(std::move(name), inputEncoding, outputEncoding, {outputEncoding})
+{
+}
+PluginOperation::PluginOperation(
+    std::string name, PayloadEncoding inputEncoding, PayloadEncoding outputEncoding,
+    std::vector<PayloadEncoding> outputEncodings
+)
+    : name(std::move(name))
+    , inputEncoding(inputEncoding)
+    , outputEncoding(outputEncoding)
+    , outputEncodings(std::move(outputEncodings))
+{
+    std::ranges::sort(this->outputEncodings);
+}
+std::optional<PayloadEncoding> ResolveOutputEncoding(
+    const PluginOperation& operation, PayloadEncoding requested
+) noexcept
+{
+    const auto selected = requested == PayloadEncoding::kUnspecified ? operation.outputEncoding : requested;
+    if (std::ranges::find(operation.outputEncodings, selected) == operation.outputEncodings.end()) {
+        return std::nullopt;
+    }
+    return selected;
+}
 std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding)
 {
     if (encoding != PayloadEncoding::kJson && encoding != PayloadEncoding::kProtobuf &&
@@ -58,6 +84,19 @@ std::optional<std::string> ValidatePluginOperation(const PluginOperation& operat
     }
     if (auto error = ValidatePayloadEncoding(operation.outputEncoding)) {
         return "operation " + operation.name + " 输出：" + *error;
+    }
+    if (operation.outputEncodings.empty() || operation.outputEncodings.size() > 3 ||
+        !std::ranges::is_sorted(operation.outputEncodings) ||
+        std::ranges::adjacent_find(operation.outputEncodings) != operation.outputEncodings.end()) {
+        return "操作输出能力必须为非空、去重且按枚举顺序排列的编码集合";
+    }
+    for (const auto encoding : operation.outputEncodings) {
+        if (ValidatePayloadEncoding(encoding)) {
+            return "操作输出能力包含未知编码";
+        }
+    }
+    if (!ResolveOutputEncoding(operation)) {
+        return "默认输出编码必须属于操作支持集合";
     }
     return std::nullopt;
 }

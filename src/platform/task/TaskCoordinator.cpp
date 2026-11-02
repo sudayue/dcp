@@ -246,7 +246,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     // taskId、预留和计数作为同一次接管安装，之后由 Call 的真实尾部与退出报告共同归还。
     void BindCall(
         const std::shared_ptr<Call>& call, const PluginOperation& operation,
-        const platform::ChildTaskAdmission* child = nullptr
+        const platform::ChildTaskAdmission* child = nullptr,
+        PayloadEncoding requestedOutput = PayloadEncoding::kUnspecified
     );
 
     bool RequestCancellation(const NodeDispatchTarget& target, const std::string& taskId, ExecutionCode reason) noexcept
@@ -427,7 +428,8 @@ void TaskCoordinator::Impl::ExecuteBound(const std::shared_ptr<Call>& call, payl
 }
 
 void TaskCoordinator::Impl::BindCall(
-    const std::shared_ptr<Call>& call, const PluginOperation& operation, const platform::ChildTaskAdmission* child
+    const std::shared_ptr<Call>& call, const PluginOperation& operation, const platform::ChildTaskAdmission* child,
+    PayloadEncoding requestedOutput
 )
 {
     auto& root = *call->root;
@@ -438,10 +440,16 @@ void TaskCoordinator::Impl::BindCall(
         !(target.operation.operation == operation)) {
         throw std::runtime_error("选择的发布和操作与已准入任务不符");
     }
+    const auto selectedOutput =
+        ResolveOutputEncoding(operation, child ? requestedOutput : root.selected.selectedOutputEncoding);
+    if (!selectedOutput) {
+        throw std::invalid_argument("本次选择的输出编码不属于冻结操作能力");
+    }
     auto execution = std::make_shared<const platform::TaskExecutionBinding>(platform::TaskExecutionBinding{
         {{target.release, operation.name},
          {taskId, root.tree.RootTaskId(), controlInstanceId, target.nodeInstanceId, target.pluginInstanceId},
-         task->RequestId()},
+         task->RequestId(),
+         *selectedOutput},
         target
     });
     call->binding = execution;
@@ -778,7 +786,8 @@ std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(
     if (remaining.count() <= 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "该任务的绑定期限已到");
     }
-    if (expected.requestId != metadata.requestId || metadata.binding.rootTaskId != expected.binding.rootTaskId ||
+    if (expected.selectedOutputEncoding != metadata.selectedOutputEncoding ||
+        expected.requestId != metadata.requestId || metadata.binding.rootTaskId != expected.binding.rootTaskId ||
         metadata.binding.nodeInstanceId != expected.binding.nodeInstanceId ||
         metadata.binding.pluginInstanceId != expected.binding.pluginInstanceId ||
         !m_impl->nodes.IsCurrent({binding->target.endpoint, binding->target.nodeInstanceId})) {
@@ -892,7 +901,7 @@ TaskStreamContract TaskCoordinator::Task::Contract() const
          m_call->deadline},
         selected,
         capability.operation.inputEncoding,
-        capability.operation.outputEncoding,
+        m_call->Metadata().selectedOutputEncoding,
         target.pluginInstanceId
     };
 }
@@ -1019,6 +1028,9 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
         const auto selectedTarget = call->reservation->Target();
         call->inputSize = *inputSize;
         const auto& operation = selectedTarget.operation.operation;
+        if (!ResolveOutputEncoding(operation, metadata.operation.outputEncoding)) {
+            return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用期望输出不属于操作能力");
+        }
         {
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
             if (!parentFailure) {
@@ -1061,7 +1073,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::PrepareChildTaskRecord(
             const auto& child = std::get<platform::ChildTaskAdmission>(admitted);
             ++m_impl->taskRecords;
             try {
-                m_impl->BindCall(call, operation, &child);
+                m_impl->BindCall(call, operation, &child, metadata.operation.outputEncoding);
             } catch (...) {
                 root->tree.DiscardUnboundTask(childId);
                 --m_impl->taskRecords;

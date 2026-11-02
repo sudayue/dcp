@@ -22,6 +22,14 @@ GatewayHttpRequest 独占已解析路由、正文、编码、完整接收后的�
 GatewayHttpResponse 用互斥 variant 独占普通字符串或 JobResult；正文与资源信用移动到 HTTP。
 protobuf 和 brpc 类型留在 HttpServer 实现侧，Gateway 不再负责网络库转换或路由注册。
 
+HttpServer 将单一 Accept 媒体类型映射为 requestedOutputEncoding，Job 与 Node 只传递该编码值。
+支持 application/json、application/x-protobuf、application/octet-stream，实际可用格式由操作能力决定。
+缺少 Accept 或值为 */* 时使用操作默认值；允许首尾空白和媒体类型大小写差异。
+空值、多值、q 或其他参数、其他通配及未知媒体类型均返回 406；不支持的操作输出编码同样在执行前返回 406。
+不实现权重或媒体范围协商，不另设 Accept 解析模块。
+成功响应使用本次冻结编码并设置Vary: Accept。Content-Type只描述输入，不参与输出选择。
+发现操作保留output_encoding表示默认值，output_encodings列出支持集合；单输出Model默认行为不变。
+
 所有公开插件操作统一为一次同步 `POST /api/dcp/v4/plugins/{plugin_id}/calculate`。
 Gateway 接纳内部 Job 并等待完整结果校验后的终态，成功响应 200 与原始 JSON/protobuf/Binary 正文，不生成 DCP-* 业务响应头。
 失败使用非成功状态和有限 JSON 错误，不返回 202 或状态/结果 URL；旧 `/api/dcp/v4/jobs/*` 路径均为 404。

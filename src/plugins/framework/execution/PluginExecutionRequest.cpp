@@ -16,10 +16,12 @@ PluginExecutionRequest::PluginExecutionRequest()
 {
 }
 PluginExecutionRequest::PluginExecutionRequest(
-    std::string id, std::string operationName, std::string input, std::shared_ptr<RuntimeAdmissionLease> admission
+    std::string id, std::string operationName, std::string input, std::shared_ptr<RuntimeAdmissionLease> admission,
+    PayloadEncoding selectedOutputEncoding
 )
     : requestId(std::move(id))
     , operation(std::move(operationName))
+    , selectedOutputEncoding(selectedOutputEncoding)
     , m_body(std::make_unique<Body>(Body{std::move(admission), payload::Payload(std::move(input))}))
 {
 }

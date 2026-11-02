@@ -153,6 +153,10 @@ GatewayHttpResponse RootInvocationError(
             status = 503;
             code = HttpErrorCode::kUnavailable;
             break;
+        case RootInvocationFailureCode::kOutputNotAcceptable:
+            status = 406;
+            code = HttpErrorCode::kNotAcceptable;
+            break;
         case RootInvocationFailureCode::kEncodingMismatch:
             status = 415;
             code = HttpErrorCode::kUnsupportedMediaType;
@@ -192,8 +196,11 @@ GatewayHttpResponse HttpGateway::Handle(GatewayHttpRequest request)
                 return ListPlugins({});
             case HttpAction::kDescribePlugin:
                 return ListPlugins(route.pluginId);
-            case HttpAction::kInvokePlugin:
-                return InvokePlugin(request);
+            case HttpAction::kInvokePlugin: {
+                auto response = InvokePlugin(request);
+                response.headers.emplace_back("Vary", "Accept");
+                return response;
+            }
             case HttpAction::kProbe:
                 // 探针由 HttpServer 消费正式 ready 状态，不经过 Gateway。
                 break;
@@ -274,6 +281,7 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
     invocation.pluginId = request.route.pluginId;
     invocation.inputEncoding = *request.inputEncoding;
     invocation.inputData = std::move(request.body);
+    invocation.requestedOutputEncoding = request.requestedOutputEncoding;
     invocation.deadline = request.receivedAt + m_timeout;
     invocation.stopRequested = std::move(request.stopRequested);
     invocation.inputTransferred = std::move(request.inputTransferred);
@@ -326,10 +334,15 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
             if (release == releases.end()) {
                 Json operations = Json::array();
                 for (const auto& operation : descriptor.operations) {
+                    Json outputs = Json::array();
+                    for (const auto encoding : operation.outputEncodings) {
+                        outputs.push_back(EncodingName(encoding));
+                    }
                     operations.push_back(
                         {{"name", operation.name},
                          {"input_encoding", EncodingName(operation.inputEncoding)},
-                         {"output_encoding", EncodingName(operation.outputEncoding)}}
+                         {"output_encoding", EncodingName(operation.outputEncoding)},
+                         {"output_encodings", std::move(outputs)}}
                     );
                 }
                 releases.push_back(

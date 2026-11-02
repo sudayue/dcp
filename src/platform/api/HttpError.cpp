@@ -14,6 +14,8 @@ HttpErrorCode HttpStatusErrorCode(int status) noexcept
             return HttpErrorCode::kNotFound;
         case 405:
             return HttpErrorCode::kMethodNotAllowed;
+        case 406:
+            return HttpErrorCode::kNotAcceptable;
         case 413:
             return HttpErrorCode::kBodyTooLarge;
         case 415:

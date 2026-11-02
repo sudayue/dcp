@@ -11,6 +11,7 @@ NodeDispatchTarget 冻结准确实例、发布身份和本次所选完整 Enable
 目录只预留节点与插件实例的存活会话，按会话占用比例选择目标；计算活动上限由插件本地门禁保障。
 发布字段在报告接纳时校验，`FreezeReleases` 只从有效目录生成不可变快照；任务树直接共享该快照。
 每次冻结仍复核实时租约，内容相同时复用原快照，只在最高在线发布变化时构造新的拥有型映射。
+根准备只接收单一 requestedOutputEncoding，不接收 HTTP 字符串或权重。未指定时采用操作默认编码，明确指定时复用 ResolveOutputEncoding 校验最高在线发布的操作支持集合；不支持即失败，不跨版本回落。
 HTTP 默认操作优先选择 `calculate`，否则要求发布只有一个注册操作；多操作歧义、未启用和容量不足明确失败。
 默认操作和实例启用项分别复用公共 `FindPluginOperation` 与 `PluginAdvertisement::FindOperation`，
 不在目录中另行维护一套操作扫描状态；容量汇总及错误优先级仍由根准备流程维护。

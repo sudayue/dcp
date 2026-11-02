@@ -23,6 +23,7 @@ inline PreparedRootCall Call(BoundExecution value)
     call.requestId = value.assignment.requestId;
     call.inputData = PayloadBytes(value.input);
     call.selected.selection = value.assignment.selection;
+    call.selected.selectedOutputEncoding = value.assignment.selectedOutputEncoding;
     call.selected.operation.name = value.assignment.selection.operation;
     call.selected.maxResultSize = 64 * 1024 * 1024;  // 测试根结果存储预留，未向插件发送。
     call.deadline = value.deadline;
@@ -47,6 +48,8 @@ inline PreparedRootCall PrepareRootCall(
     const auto admission = nodes.CheckAdmission(call.selected.selection, call.inputData.size());
     if (const auto* operation = std::get_if<PluginOperation>(&admission)) {
         prepared.selected.operation = *operation;
+        prepared.selected.selectedOutputEncoding =
+            ResolveOutputEncoding(*operation, prepared.selected.selectedOutputEncoding).value();
     }
     prepared.selected.releases = nodes.FreezeReleases();
     prepared.deadline = deadline;

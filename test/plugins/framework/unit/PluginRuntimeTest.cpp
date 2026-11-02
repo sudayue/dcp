@@ -427,6 +427,7 @@ TEST_F(PluginRuntimeTest, PreparedContractCarriesTheSelectedOperationWithoutClai
     alternate.name = "echo.large";
     alternate.inputEncoding = PayloadEncoding::kBinary;
     alternate.outputEncoding = PayloadEncoding::kBinary;
+    alternate.outputEncodings = {PayloadEncoding::kBinary};
     m_publication.contract.operations.push_back(alternate);
     m_options.configuration.execution.operations = {{firstOperation, 2, 5}, {alternate, 3, 9}};
     std::atomic<int> claims{0};
@@ -439,6 +440,7 @@ TEST_F(PluginRuntimeTest, PreparedContractCarriesTheSelectedOperationWithoutClai
     auto first = Invocation();
     auto second = Invocation();
     second.assignment.selection.operation = alternate.name;
+    second.assignment.selectedOutputEncoding = alternate.outputEncoding;
     auto firstPrepared = m_runtime->PrepareTask(first.assignment, 2, first.deadline);
     auto secondPrepared = m_runtime->PrepareTask(second.assignment, 2, second.deadline);
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(firstPrepared));
@@ -973,10 +975,58 @@ TEST(PluginRuntimeConfigurationTest, DirectEntryRejectsAlteredOperationAndQueueE
     options.configuration.execution = test_fixture::Configuration(publication);
     options.shutdown = std::make_shared<PluginShutdown>();
     options.configuration.execution.operations.front().operation.outputEncoding = PayloadEncoding::kBinary;
+    options.configuration.execution.operations.front().operation.outputEncodings = {PayloadEncoding::kBinary};
     EXPECT_THROW(PluginRuntime(plugin, options), std::invalid_argument);
     options.configuration.execution = test_fixture::Configuration(publication);
     options.configuration.execution.maxQueuedTasks = publication.publishedLimits.maxQueuedTasks + 1;
     EXPECT_THROW(PluginRuntime(plugin, options), std::invalid_argument);
+}
+}  // namespace
+}  // namespace dcp::plugin
+
+namespace dcp::plugin {
+namespace {
+TEST_F(PluginRuntimeTest, SelectedOutputReachesAuthorAndResultInsteadOfOperationDefault)
+{
+    auto& operation = m_publication.contract.operations.front();
+    operation = {
+        operation.name,
+        operation.inputEncoding,
+        PayloadEncoding::kBinary,
+        {PayloadEncoding::kJson, PayloadEncoding::kBinary}
+    };
+    m_options.configuration.execution.operations.front().operation = operation;
+    std::atomic<int> calls{0};
+    BuildInput([&](const ExecutionRequest& request) {
+        EXPECT_EQ(request.selectedOutputEncoding, PayloadEncoding::kJson);
+        ++calls;
+        return ExecutorOutcome::Succeeded("{}");
+    });
+    auto invocation = Invocation();
+    invocation.assignment.selectedOutputEncoding = PayloadEncoding::kJson;
+    auto prepared = m_runtime->PrepareTask(invocation.assignment, 2, invocation.deadline);
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(prepared));
+    auto task = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(prepared));
+    EXPECT_EQ(task->Contract().outputEncoding, PayloadEncoding::kJson);
+    std::promise<TaskOutcome> completion;
+    auto future = completion.get_future();
+    task->Execute(payload::Payload("{}"), [&](TaskOutcome result) { completion.set_value(std::move(result)); });
+    auto outcome = future.get();
+    ASSERT_TRUE(outcome.IsSucceeded());
+    EXPECT_EQ(std::get<TaskSuccess>(outcome.value).resultEncoding, PayloadEncoding::kJson);
+    EXPECT_EQ(calls.load(), 1);
+    task.reset();
+    auto invalid = Invocation();
+    invalid.assignment.selectedOutputEncoding = PayloadEncoding::kUnspecified;
+    auto missing = m_runtime->PrepareTask(invalid.assignment, 2, invalid.deadline);
+    ASSERT_TRUE(std::holds_alternative<TaskOutcome>(missing));
+    EXPECT_EQ(std::get<TaskOutcome>(missing).Code(), ExecutionCode::kInvalidArgument);
+    invalid = Invocation();
+    invalid.assignment.selectedOutputEncoding = PayloadEncoding::kProtobuf;
+    auto rejected = m_runtime->PrepareTask(invalid.assignment, 2, invalid.deadline);
+    ASSERT_TRUE(std::holds_alternative<TaskOutcome>(rejected));
+    EXPECT_EQ(std::get<TaskOutcome>(rejected).Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(calls.load(), 1);
 }
 }  // namespace
 }  // namespace dcp::plugin

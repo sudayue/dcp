@@ -239,6 +239,7 @@ TEST(PluginContractTest, EnabledOperationMustCarryTheExactPublishedContract)
     EXPECT_TRUE(advertisement.Validate());
     advertisement = original;
     advertisement.enabledOperations.front().operation.outputEncoding = PayloadEncoding::kBinary;
+    advertisement.enabledOperations.front().operation.outputEncodings = {PayloadEncoding::kBinary};
     EXPECT_TRUE(advertisement.Validate());
     advertisement = original;
     advertisement.enabledOperations.front().maxInputBytes = advertisement.publishedLimits.maxInputBytes + 1;
@@ -358,4 +359,42 @@ TEST(PluginContractTest, ModelIdentityChecksNormalizedLengthBeforeConstruction)
     EXPECT_FALSE(MakeModelPluginId("", "1"));
     EXPECT_FALSE(MakeModelPluginId("TYPE", ""));
 }
+}  // namespace dcp
+
+namespace dcp {
+namespace {
+TEST(PluginContractTest, OutputCapabilitiesHaveOneDefaultAndRejectInvalidSets)
+{
+    const PluginOperation first{
+        "calculate",
+        PayloadEncoding::kJson,
+        PayloadEncoding::kBinary,
+        {PayloadEncoding::kBinary, PayloadEncoding::kJson}
+    };
+    const PluginOperation canonical{
+        "calculate",
+        PayloadEncoding::kJson,
+        PayloadEncoding::kBinary,
+        {PayloadEncoding::kJson, PayloadEncoding::kBinary}
+    };
+    EXPECT_EQ(first, canonical);
+    PluginContract contract{{"test.outputs", "1.0"}, {first}};
+    ASSERT_FALSE(contract.Validate());
+    EXPECT_EQ(ResolveOutputEncoding(first), PayloadEncoding::kBinary);
+    EXPECT_EQ(ResolveOutputEncoding(first, PayloadEncoding::kJson), PayloadEncoding::kJson);
+    EXPECT_FALSE(ResolveOutputEncoding(first, PayloadEncoding::kProtobuf));
+    auto& operation = contract.operations.front();
+    operation.outputEncodings.clear();
+    EXPECT_TRUE(contract.Validate());
+    operation.outputEncodings = {PayloadEncoding::kJson};
+    EXPECT_TRUE(contract.Validate());
+    operation.outputEncodings = {PayloadEncoding::kBinary, PayloadEncoding::kBinary};
+    EXPECT_TRUE(contract.Validate());
+    operation.outputEncodings = {PayloadEncoding::kUnspecified, PayloadEncoding::kBinary};
+    EXPECT_TRUE(contract.Validate());
+    const PluginOperation model{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson};
+    EXPECT_EQ(model.outputEncodings, std::vector{PayloadEncoding::kJson});
+    EXPECT_EQ(ResolveOutputEncoding(model), PayloadEncoding::kJson);
+}
+}  // namespace
 }  // namespace dcp

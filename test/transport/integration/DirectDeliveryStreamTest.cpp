@@ -354,7 +354,8 @@ protected:
         execution.assignment = {
             contract.selection,
             {GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4(), contract.pluginInstanceId},
-            contract.request.requestId
+            contract.request.requestId,
+            contract.outputEncoding
         };
         execution.input = payload::Payload("{}");
         execution.deadline = contract.request.deadline;
