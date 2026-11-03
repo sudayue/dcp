@@ -142,7 +142,7 @@ TEST_F(ControlRuntimeTest, ProjectionWiringPreservesPrecisePendingReportCleanupO
     local.capacity = 2;
     ControlRuntime control(m_options, GenerateUuidV4(), ControlStorage{m_files, {}}, {}, local);
     // 整代在构造控制能力之后绑定投影，此调用不能覆盖报告清理责任。
-    control.ConfigureProjection([] {});
+    control.ConfigureNodeNotifications([] {});
     const auto ports = control.MakeLocalExecutionPorts();
     ASSERT_TRUE(ports.registration.registerNode(local.identity, local.capacity));
     brpc::Server server;

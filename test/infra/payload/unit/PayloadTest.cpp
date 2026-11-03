@@ -552,6 +552,35 @@ TEST_F(PayloadTest, HotLargeAndColdSmallInputsFollowUseRatherThanSize)
     }
 }
 
+TEST_F(PayloadTest, CoolingMultiChunkBodyTransfersOneFileAndPreservesBytes)
+{
+    std::string bytes(kChunkBytes + 17, 'x');
+    bytes.front() = '\0';
+    bytes[kChunkBytes] = 'y';
+    bytes.back() = 'z';
+    Payload input(bytes);
+
+    ASSERT_FALSE(input.Spill(*m_store));
+    EXPECT_FALSE(input.IsMemory());
+    EXPECT_EQ(input.ByteSize(), bytes.size());
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+    EXPECT_EQ(m_store->Snapshot().activeReaders, 1U);
+    EXPECT_EQ(m_store->UsedSize(), bytes.size());
+    ASSERT_FALSE(input.Spill(*m_store));
+    EXPECT_EQ(m_store->Snapshot().activeReaders, 1U);
+
+    ASSERT_FALSE(input.MakeHot());
+    EXPECT_EQ(input.MemoryBytes(), bytes);
+    EXPECT_EQ(m_store->Snapshot().activeReaders, 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+
+    Payload empty;
+    ASSERT_FALSE(empty.Spill(*m_store));
+    EXPECT_TRUE(empty.IsMemory());
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+    EXPECT_EQ(m_store->Snapshot().activeReaders, 0U);
+}
+
 TEST_F(PayloadTest, FailedCoolingRetainsOriginalBody)
 {
     Payload input(std::string("original"));

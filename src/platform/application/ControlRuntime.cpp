@@ -70,13 +70,7 @@ ControlRuntime::ControlRuntime(
                                          const NodeDispatchTarget& target, const std::string& taskId,
                                          execution_contract::ExecutionCode reason
                                      ) { return publication->Cancel(target, taskId, reason); });
-    m_nodes.ConfigureNotifications(
-        [publication = &m_publication, reports = &m_controlRpc](const NodeSessionIdentity& session) {
-            reports->DiscardReport(session);
-            publication->RetireNode(session);
-        },
-        {}
-    );
+    ConfigureNodeNotifications({});
     m_nodes.SetCapacityChanged([tasks = &m_coordinator, jobs = &m_dispatcher] {
         tasks->NotifyCapacityChanged();
         jobs->NotifyCapacityChanged();
@@ -219,14 +213,14 @@ std::vector<NodeSnapshot> ControlRuntime::CaptureSnapshot() const
 {
     return m_nodes.CaptureSnapshot();
 }
-void ControlRuntime::ConfigureProjection(std::function<void()> changed)
+void ControlRuntime::ConfigureNodeNotifications(std::function<void()> projectionChanged)
 {
     m_nodes.ConfigureNotifications(
         [publication = &m_publication, reports = &m_controlRpc](const NodeSessionIdentity& session) {
             reports->DiscardReport(session);
             publication->RetireNode(session);
         },
-        std::move(changed)
+        std::move(projectionChanged)
     );
 }
 }  // namespace dcp

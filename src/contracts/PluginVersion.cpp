@@ -1,5 +1,6 @@
 #include "PluginVersion.h"
 
+#include <algorithm>
 #include <array>
 
 namespace dcp {
@@ -21,15 +22,7 @@ std::string_view TakePart(std::string_view& text) noexcept
 }
 bool Numeric(std::string_view value) noexcept
 {
-    if (value.empty()) {
-        return false;
-    }
-    for (const auto character : value) {
-        if (!IsDigit(character)) {
-            return false;
-        }
-    }
-    return true;
+    return !value.empty() && std::ranges::all_of(value, IsDigit);
 }
 bool Identifiers(std::string_view value, bool prerelease) noexcept
 {
@@ -41,10 +34,8 @@ bool Identifiers(std::string_view value, bool prerelease) noexcept
         if (part.empty() || (prerelease && Numeric(part) && part.size() > 1 && part.front() == '0')) {
             return false;
         }
-        for (const auto character : part) {
-            if (!IsPart(character)) {
-                return false;
-            }
+        if (!std::ranges::all_of(part, IsPart)) {
+            return false;
         }
     }
     return true;

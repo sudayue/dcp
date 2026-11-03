@@ -178,10 +178,21 @@ class ClientTest(unittest.TestCase):
 
     def test_invalid_local_inputs_do_not_call_server(self):
         for config in ({"ModelCode": 19}, {"ModelCode": 20}, {"RunType": "Ray"},
-                       {"RecvDepth": {"NRz": 40000000}}, {"RecvRange": {"NRr": 0}}):
+                       {"RecvDepth": {"NRz": 40000000}}, {"RecvRange": {"NRr": 0}},
+                       {"RecvDepth": []}, {"RecvDepth": None}, {"RecvDepth": {"NRz": 1.5}},
+                       {"RecvRange": {}}, {"RecvRange": {"NRr": "3"}}, {"RecvRange": {"NRr": -1}}):
             with self.subTest(config=config):
                 value = json.loads(self.body)
                 value.update(config)
+                self.input.write_text(json.dumps(value))
+                self.run_client()
+        self.assertEqual(self.calls, 0)
+
+    def test_missing_grid_axes_do_not_call_server(self):
+        for key in ("RecvDepth", "RecvRange"):
+            with self.subTest(key=key):
+                value = json.loads(self.body)
+                del value[key]
                 self.input.write_text(json.dumps(value))
                 self.run_client()
         self.assertEqual(self.calls, 0)

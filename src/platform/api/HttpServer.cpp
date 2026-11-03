@@ -128,31 +128,34 @@ std::optional<execution_contract::PayloadEncoding> ParseNormalizedEncoding(std::
     return std::nullopt;
 }
 
-void ValidateOptions(const HttpServerOptions& options)
+}  // namespace
+
+void ValidateHttpServerOptions(const HttpServerOptions& options)
 {
     const auto positiveDuration = [](std::chrono::milliseconds value) {
         return value.count() > 0 && value.count() <= INT_MAX;
     };
     if (options.listenAddress.empty()) {
-        throw std::invalid_argument("HTTP listenAddress 不能为空");
+        throw std::invalid_argument("http.listenAddress 不能为空");
     }
     if (options.maxConcurrency == 0 || options.maxConcurrency > INT_MAX) {
-        throw std::invalid_argument("HTTP maxConcurrency 必须在 1 至 INT_MAX 之间");
+        throw std::invalid_argument("http.maxConcurrency 必须在 1 至 INT_MAX 之间");
     }
     if (options.payloadMaxLength == 0 || options.payloadMaxLength > kMaxHttpInputBytes) {
-        throw std::invalid_argument("HTTP payloadMaxLength 必须在 1 字节至 4 MiB 之间");
+        throw std::invalid_argument("http.payloadMaxLength 必须在 1 字节至 4 MiB 之间");
     }
     if (options.maxBufferedPayloadSize < options.payloadMaxLength || options.maxBufferedPayloadSize > INT_MAX) {
-        throw std::invalid_argument("HTTP maxBufferedPayloadSize 必须不小于 payloadMaxLength，且不超过 INT_MAX 字节");
+        throw std::invalid_argument(
+            "http.maxBufferedPayloadSize 必须不小于 http.payloadMaxLength，且不超过 INT_MAX 字节"
+        );
     }
     if (!positiveDuration(options.idleTimeout) || options.idleTimeout.count() % 1000 != 0) {
-        throw std::invalid_argument("HTTP idleTimeout 必须为 1 至 INT_MAX 毫秒，且为整数秒");
+        throw std::invalid_argument("http.idleTimeout 必须为 1 至 INT_MAX 毫秒，且为整数秒");
     }
     if (!positiveDuration(options.receiveTimeout)) {
-        throw std::invalid_argument("HTTP receiveTimeout 必须为 1 至 INT_MAX 毫秒");
+        throw std::invalid_argument("http.receiveTimeout 必须为 1 至 INT_MAX 毫秒");
     }
 }
-}  // namespace
 
 struct HttpServer::Impl
 {
@@ -834,7 +837,7 @@ struct HttpServer::Impl
         , ingress(std::make_shared<Ingress>(options))
         , apiService(*this)
     {
-        ValidateOptions(options);
+        ValidateHttpServerOptions(options);
         brpc::ServiceOptions serviceOptions;
         serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
         serviceOptions.allow_default_url = true;

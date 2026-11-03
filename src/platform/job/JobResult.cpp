@@ -9,6 +9,7 @@
 
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
+#include <butil/memory/scope_guard.h>
 
 namespace dcp {
 using execution_contract::ExecutionCode;
@@ -142,72 +143,67 @@ JobResultReceive JobResultReservation::Receive(
         return JobResultReceiveFailure{ExecutionCode::kUnavailable, "根结果热工作集已满且未装配冷缓存"};
     }
     std::unique_lock<bthread::Mutex> lock(m_state->mutex);
-    m_state->waiters.push_back(this);
+    const auto waiter = m_state->waiters.insert(m_state->waiters.end(), this);
     const auto removeWaiter = [&] {
-        m_state->waiters.remove(this);
+        m_state->waiters.erase(waiter);
         m_state->changed.notify_all();
     };
-    bool hasWaited = false;
-    try {
-        for (;;) {
-            // 关闭不撤销既有接纳责任的即时交付，但必须打断已经进入容量等待的调用。
-            if (m_cancelled || (m_state->closed && hasWaited)) {
-                const auto reason = m_cancelled.value_or(ExecutionCode::kStopping);
-                removeWaiter();
-                return JobResultReceiveFailure{reason, "根结果冷容量等待已取消或停止"};
-            }
-            const auto remaining = deadline - std::chrono::steady_clock::now();
-            if (remaining <= std::chrono::steady_clock::duration::zero()) {
-                removeWaiter();
-                return JobResultReceiveFailure{ExecutionCode::kTimeout, "等待根结果冷容量超过调用期限"};
-            }
-            if (m_state->waiters.front() == this) {
-                lock.unlock();
-                auto received =
-                    payload::PayloadReceiver::Begin(bytes, maxBytes, *m_state->files, payload::PayloadResidence::kCold);
-                lock.lock();
-                if (auto* receiver = std::get_if<payload::PayloadReceiver>(&received)) {
-                    auto cancelled = m_cancelled;
-                    if (!cancelled && m_state->closed && hasWaited) {
-                        cancelled = ExecutionCode::kStopping;
-                    }
-                    removeWaiter();
-                    lock.unlock();
-                    if (cancelled) {
-                        return JobResultReceiveFailure{*cancelled, "根结果接收已停止"};
-                    }
-                    if (std::chrono::steady_clock::now() >= deadline) {
-                        return JobResultReceiveFailure{ExecutionCode::kTimeout, "根结果冷接纳超过调用期限"};
-                    }
-                    return std::move(*receiver);
-                }
-                const auto& failure = std::get<storage::FileFailure>(received);
-                if (failure.code != storage::FileCode::kCapacity) {
-                    removeWaiter();
-                    return JobResultReceiveFailure{ExecutionCode::kExecutionFailed, failure.message};
-                }
-            }
-            if (m_state->closed) {
-                removeWaiter();
-                return JobResultReceiveFailure{ExecutionCode::kStopping, "根结果冷容量等待已停止"};
-            }
-            const auto untilDeadline = deadline - std::chrono::steady_clock::now();
-            if (untilDeadline <= std::chrono::steady_clock::duration::zero()) {
-                removeWaiter();
-                return JobResultReceiveFailure{ExecutionCode::kTimeout, "等待根结果冷容量超过调用期限"};
-            }
-            hasWaited = true;
-            const auto wait = std::min(
-                std::chrono::duration_cast<std::chrono::microseconds>(untilDeadline), std::chrono::microseconds(100000)
-            );
-            m_state->changed.wait_for(lock, static_cast<long>(wait.count()));
-        }
-    } catch (...) {
+    // 所有失败和异常共用清理责任；冷接纳在锁外抛出时先恢复同一同步边界。
+    auto discardWaiter = butil::MakeScopeGuard([&] {
         if (!lock.owns_lock()) {
             lock.lock();
         }
         removeWaiter();
-        throw;
+    });
+    bool hasWaited = false;
+    while (true) {
+        // 关闭不撤销既有接纳责任的即时交付，但必须打断已经进入容量等待的调用。
+        if (m_cancelled || (m_state->closed && hasWaited)) {
+            const auto reason = m_cancelled.value_or(ExecutionCode::kStopping);
+            return JobResultReceiveFailure{reason, "根结果冷容量等待已取消或停止"};
+        }
+        const auto remaining = deadline - std::chrono::steady_clock::now();
+        if (remaining <= std::chrono::steady_clock::duration::zero()) {
+            return JobResultReceiveFailure{ExecutionCode::kTimeout, "等待根结果冷容量超过调用期限"};
+        }
+        if (m_state->waiters.front() == this) {
+            lock.unlock();
+            auto received =
+                payload::PayloadReceiver::Begin(bytes, maxBytes, *m_state->files, payload::PayloadResidence::kCold);
+            lock.lock();
+            if (auto* receiver = std::get_if<payload::PayloadReceiver>(&received)) {
+                auto cancelled = m_cancelled;
+                if (!cancelled && m_state->closed && hasWaited) {
+                    cancelled = ExecutionCode::kStopping;
+                }
+                removeWaiter();
+                discardWaiter.dismiss();
+                lock.unlock();
+                if (cancelled) {
+                    return JobResultReceiveFailure{*cancelled, "根结果接收已停止"};
+                }
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    return JobResultReceiveFailure{ExecutionCode::kTimeout, "根结果冷接纳超过调用期限"};
+                }
+                return std::move(*receiver);
+            }
+            const auto& failure = std::get<storage::FileFailure>(received);
+            if (failure.code != storage::FileCode::kCapacity) {
+                return JobResultReceiveFailure{ExecutionCode::kExecutionFailed, failure.message};
+            }
+        }
+        if (m_state->closed) {
+            return JobResultReceiveFailure{ExecutionCode::kStopping, "根结果冷容量等待已停止"};
+        }
+        const auto untilDeadline = deadline - std::chrono::steady_clock::now();
+        if (untilDeadline <= std::chrono::steady_clock::duration::zero()) {
+            return JobResultReceiveFailure{ExecutionCode::kTimeout, "等待根结果冷容量超过调用期限"};
+        }
+        hasWaited = true;
+        const auto wait = std::min(
+            std::chrono::duration_cast<std::chrono::microseconds>(untilDeadline), std::chrono::microseconds(100000)
+        );
+        m_state->changed.wait_for(lock, static_cast<long>(wait.count()));
     }
 }
 JobResult::JobResult(payload::Payload value)

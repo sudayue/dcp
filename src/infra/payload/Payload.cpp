@@ -69,34 +69,26 @@ std::optional<storage::FileFailure> Payload::Spill(storage::FileStore& store)
         return std::nullopt;
     }
     const auto& bytes = MemoryBytes();
-    const auto objectId = GenerateUuidV4();
-    if (auto failure = store.Reserve(objectId, bytes.size())) {
-        return failure;
-    }
-    auto begun = store.BeginWrite(objectId, bytes.size());
+    auto begun = PayloadReceiver::Begin(bytes.size(), bytes.size(), store, PayloadResidence::kCold);
     if (const auto* failure = std::get_if<storage::FileFailure>(&begun)) {
-        store.Release(objectId);
         return *failure;
     }
-    auto writer = std::get<storage::FileWriter>(std::move(begun));
+    auto& receiver = std::get<PayloadReceiver>(begun);
     for (std::size_t offset = 0; offset < bytes.size();) {
         const auto count = std::min(kChunkBytes, bytes.size() - offset);
-        if (auto failure = writer.Write(std::string_view(bytes).substr(offset, count))) {
+        if (auto failure = receiver.Write(std::string_view(bytes).substr(offset, count))) {
             return failure;
         }
         offset += count;
     }
-    auto committed = writer.Commit();
-    if (const auto* failure = std::get_if<storage::FileFailure>(&committed)) {
+    auto finished = receiver.Finish();
+    if (const auto* failure = std::get_if<storage::FileFailure>(&finished)) {
         return *failure;
     }
-    auto taken = writer.TakeFile();
-    if (const auto* failure = std::get_if<storage::FileFailure>(&taken)) {
-        return *failure;
-    }
-    m_body = std::get<storage::FileLease>(std::move(taken));
+    *this = std::get<Payload>(std::move(finished));
     return std::nullopt;
 }
+
 bool Payload::Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error)
     const
 {

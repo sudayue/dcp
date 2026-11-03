@@ -29,6 +29,9 @@ struct HttpServerOptions
     /// 连接空闲期限，单位毫秒；必须为正整数秒，不保证持续低速上传的总时长。
     std::chrono::milliseconds idleTimeout{5000};
 };
+
+/** @brief 校验 HTTP 监听与资源策略；Platform 配置和直接构造共用，非法字段抛出 std::invalid_argument。 */
+void ValidateHttpServerOptions(const HttpServerOptions& options);
 }  // namespace dcp
 
 #endif  // DCP_PLATFORM_API_HTTP_SERVER_OPTIONS_H

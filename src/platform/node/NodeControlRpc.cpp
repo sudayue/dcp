@@ -103,14 +103,14 @@ void NodeControlRpc::DiscardReport(const NodeSessionIdentity& session)
 void NodeControlRpc::ExpireReports(std::chrono::steady_clock::time_point now)
 {
     std::lock_guard<bthread::Mutex> lock(m_reportMutex);
-    for (auto entry = m_reports.begin(); entry != m_reports.end();) {
-        if (entry->second.phase == PendingReport::Phase::kReceiving && entry->second.deadline <= now) {
-            m_reportBytes -= entry->second.encodedBytes;
-            entry = m_reports.erase(entry);
-        } else {
-            ++entry;
+    std::erase_if(m_reports, [this, now](const auto& entry) {
+        const auto& pending = entry.second;
+        if (pending.phase != PendingReport::Phase::kReceiving || pending.deadline > now) {
+            return false;
         }
-    }
+        m_reportBytes -= pending.encodedBytes;
+        return true;
+    });
 }
 
 void NodeControlRpc::ReleaseCommittedReport(const NodeSessionIdentity& session, std::uint64_t reportSequence)

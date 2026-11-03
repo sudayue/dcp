@@ -20,19 +20,6 @@
 
 namespace dcp {
 namespace {
-std::string RoleName(PlatformRole role)
-{
-    switch (role) {
-        case PlatformRole::kCombined:
-            return "combined";
-        case PlatformRole::kControl:
-            return "control";
-        case PlatformRole::kExecution:
-            return "execution";
-    }
-    throw std::invalid_argument("Platform 角色无效");
-}
-
 void SelectMode(PlatformConfigCommand& command, PlatformCommandMode mode)
 {
     if (command.mode != PlatformCommandMode::kRun) {
@@ -119,7 +106,7 @@ PlatformConfigCommand ParsePlatformConfigCommand(int argc, char* argv[])
 nlohmann::json DescribePlatformOptions(const PlatformOptions& options)
 {
     return nlohmann::json{
-        {"role", RoleName(options.role)},
+        {"role", PlatformRoleName(options.role)},
         {"rpc_endpoint", options.rpcEndpoint},
         {"projection_path", std::filesystem::absolute(options.projection.dbPath).lexically_normal().string()},
         {"http_port", options.httpPort},

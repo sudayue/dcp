@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -63,21 +62,13 @@ size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, in
         (runType != "Coherent" && runType != "Incoherent" && runType != "SemiCoherent")) {
         throw std::invalid_argument("DCP：远程入口仅支持 Bellhop TL");
     }
-    const auto axisCount = [&](const char* axis, const char* count) -> std::size_t {
-        const auto& value = config.at(axis);
-        const auto size =
-            value.is_array() ? static_cast<std::int64_t>(value.size()) : value.at(count).get<std::int64_t>();
-        if (size <= 0 || size > std::numeric_limits<int>::max()) {
-            throw std::invalid_argument("DCP：接收网格数量无效");
-        }
-        return static_cast<std::size_t>(size);
-    };
-    const auto depths = axisCount("RecvDepth", "NRz");
-    const auto ranges = axisCount("RecvRange", "NRr");
-    if (depths > kMaxResultBytes / sizeof(double) / ranges) {
+    // 指针接口要求调用者显式给出缓冲区对应的网格，不采用协议的缺省网格。
+    static_cast<void>(config.at("RecvDepth"));
+    static_cast<void>(config.at("RecvRange"));
+    const auto context = format::ReadRequestContext(config);
+    if (context.depthCount > kMaxResultBytes / sizeof(double) / context.rangeCount) {
         throw std::length_error("DCP：接收 TL 网格超过结果字节额度");
     }
-    const auto context = format::ReadRequestContext(config);
     const auto body = config.dump();
     if (body.size() > kMaxInputBytes) {
         throw std::length_error("DCP：请求正文超过 60 MiB");

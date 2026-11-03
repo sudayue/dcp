@@ -237,12 +237,18 @@ void WriteExecutionState(const execution_contract::ExecutionState& state, dcp::e
 std::optional<execution_contract::ExecutionState> ReadExecutionState(const dcp::execution::ExecutionState& input)
 {
     const auto& taskId = input.task_id();
-    if (!IsValidUuid(taskId) || input.progress_stage().size() > 128 ||
+    if (!IsValidUuid(taskId) ||
         (input.progress_stage().empty() &&
          (input.progress_completed() != 0 || input.progress_total() != 0 || input.progress_revision() != 0)) ||
-        (input.progress_total() != 0 && input.progress_completed() > input.progress_total()) ||
         input.progress_completed() > std::numeric_limits<std::size_t>::max() ||
         input.progress_total() > std::numeric_limits<std::size_t>::max()) {
+        return std::nullopt;
+    }
+    if (!input.progress_stage().empty() &&
+        !execution_contract::IsValidExecutionProgress(
+            input.progress_stage(), static_cast<std::size_t>(input.progress_completed()),
+            static_cast<std::size_t>(input.progress_total())
+        )) {
         return std::nullopt;
     }
     execution_contract::ExecutionState state;

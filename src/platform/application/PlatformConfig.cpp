@@ -10,14 +10,18 @@
 #include "infra/net/Endpoint.h"
 
 namespace dcp {
-namespace {
-void ValidateReceiveTimeout(std::chrono::milliseconds receiveTimeout)
+const char* PlatformRoleName(PlatformRole role)
 {
-    if (receiveTimeout.count() <= 0 || receiveTimeout.count() > std::numeric_limits<int>::max()) {
-        throw std::invalid_argument("http.receiveTimeout 必须为 1 至 INT_MAX 毫秒");
+    switch (role) {
+        case PlatformRole::kCombined:
+            return "combined";
+        case PlatformRole::kControl:
+            return "control";
+        case PlatformRole::kExecution:
+            return "execution";
     }
+    throw std::invalid_argument("Platform 角色无效");
 }
-}  // namespace
 
 void ValidatePlatformOptions(const PlatformOptions& options)
 {
@@ -85,7 +89,6 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         const auto& dispatch = options.dispatch;
         const auto& executor = dispatch.executor;
         const auto& http = options.http;
-        ValidateReceiveTimeout(http.receiveTimeout);
         if (jobs.failureRetention.count() <= 0 || jobs.failureRetention > maxRetention) {
             throw std::invalid_argument("jobs.failureRetention 必须为正数且不超过 365 天");
         }
@@ -128,24 +131,7 @@ void ValidatePlatformOptions(const PlatformOptions& options)
             throw std::invalid_argument("dispatch.maxPayloadSize 必须为正，且不超过 http.payloadMaxLength 字节");
         }
 
-        if (http.maxConcurrency == 0 || http.maxConcurrency > kMaxIntSize) {
-            throw std::invalid_argument("http.maxConcurrency 必须在 1 至 INT_MAX 之间");
-        }
-        if (http.listenAddress.empty()) {
-            throw std::invalid_argument("http.listenAddress 不能为空");
-        }
-        if (http.payloadMaxLength == 0 || http.payloadMaxLength > kMaxHttpInputBytes) {
-            throw std::invalid_argument("http.payloadMaxLength 必须在 1 字节至 4 MiB 之间");
-        }
-        if (http.maxBufferedPayloadSize < http.payloadMaxLength || http.maxBufferedPayloadSize > kMaxIntSize) {
-            throw std::invalid_argument(
-                "http.maxBufferedPayloadSize 必须不小于 http.payloadMaxLength，且不超过 INT_MAX 字节"
-            );
-        }
-        if (http.idleTimeout.count() <= 0 || http.idleTimeout.count() > std::numeric_limits<int>::max() ||
-            http.idleTimeout.count() % 1000 != 0) {
-            throw std::invalid_argument("http.idleTimeout 必须为 1 至 INT_MAX 毫秒，且为整数秒");
-        }
+        ValidateHttpServerOptions(http);
     }
     if (options.role == PlatformRole::kExecution) {
         net::RequireFixed("Platform control endpoint", options.controlEndpoint);

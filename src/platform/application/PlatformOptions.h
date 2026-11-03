@@ -24,6 +24,9 @@ enum class PlatformRole
     kExecution,
 };
 
+/** @brief 返回角色的固定协议文本；未知枚举抛出 std::invalid_argument，返回值具有静态寿命。 */
+const char* PlatformRoleName(PlatformRole role);
+
 /** @brief 角色包含控制能力时返回 true；配置校验与组件装配共用此规则。 */
 constexpr bool HasControl(PlatformRole role) noexcept
 {

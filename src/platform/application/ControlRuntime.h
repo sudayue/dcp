@@ -55,8 +55,12 @@ public:
     std::uint64_t LocalDispatchCount() const;
     /** @brief 捕获控制端接受的节点及插件报告；不读取本机插件目录。 */
     std::vector<NodeSnapshot> CaptureSnapshot() const;
-    /** @brief 启动前绑定运维变化通知，回调寿命覆盖节点目录停止。 */
-    void ConfigureProjection(std::function<void()> changed);
+    /**
+     * @brief 启动前装配节点通知，固定保留报告清理和通道退役，再绑定可选投影通知。
+     * @param projectionChanged 目录变化时的投影回调；可为空，捕获的资源须存活至节点目录停止。
+     * @note 节点会话退役时先 DiscardReport，再 RetireNode；重复装配替换投影回调，保留固定通知。
+     */
+    void ConfigureNodeNotifications(std::function<void()> projectionChanged);
 
 private:
     NodeProbeFunction MakeProbePort();

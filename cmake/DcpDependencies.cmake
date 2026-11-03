@@ -104,8 +104,7 @@ set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib:$ORIGIN/lib")
 set(CMAKE_BUILD_WITH_INSTALL_RPATH FALSE)
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 
-# 开发构建时，自动将 Conan 缓存中的 .so 目录加入 RPATH
-set(CMAKE_BUILD_RPATH_USE_LINK_PATH TRUE)
+# 开发构建的 RPATH 由 CMake 根据已链接的 Conan 导入目标自动生成。
 # 强制使用 DT_RPATH（而非现代链接器默认的 DT_RUNPATH）：DT_RUNPATH 不传递给
 # 传递依赖，而 Conan 构建的 libbrpc.so 自身无 RUNPATH，其 NEEDED
 # （libgflags/libleveldb/libssl/libcrypto）需通过可执行文件的 RPATH 解析。

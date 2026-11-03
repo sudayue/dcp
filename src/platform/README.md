@@ -81,7 +81,8 @@ Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭�
 投递记录只保存有限元数据和通信端口，Prepared/Receiving/Authorized/ResultReceived/Reported/Cancelled
 与业务终态及真实退出分别维护。流完成不再次调用自己的取消端口，避免拒绝回复被提前断流覆盖。
 授权后失联不自动重投；结果确认丢失查询原任务，迟到回报不改写已有终态。
-ControlRuntime直接拥有节点、正式任务发布、任务协调、Job和HTTP组件；完整构造后绑定目录通知。
+ControlRuntime直接拥有节点、正式任务发布、任务协调、Job和HTTP组件；完整构造后通过 ConfigureNodeNotifications
+装配目录通知。该入口始终保留报告清理与通道退役，再绑定可选投影回调；重复装配只替换投影回调。
 PlatformGeneration 唯一拥有投影线程与连接，先停止投影归还目录借用；目录通知源停止后再允许通知接收者析构。
 ExecutionRuntime 拥有插件、本机执行和节点会话。
 能力内部组件在构造时完整建立。PlatformGeneration 用 variant 只拥有一个完整角色；combined 在同一对象中

@@ -645,6 +645,37 @@ TEST(ExecutionCodecTest, ProgressPreservesRevisionAndRejectsInvalidStage)
     wire.set_progress_total(3);
     EXPECT_FALSE(protocol::ReadExecutionState(wire));
 }
+TEST(ExecutionCodecTest, ProgressAcceptsAbsentAndBoundaryValues)
+{
+    dcp::execution::ExecutionState wire;
+    wire.set_task_id(GenerateUuidV4());
+    wire.set_phase(dcp::execution::ExecutionState::ACCEPTED);
+    auto absent = protocol::ReadExecutionState(wire);
+    if (!absent) {
+        FAIL() << "无进度字段的状态应能解码";
+    }
+    EXPECT_FALSE(absent->progress);
+
+    wire.set_progress_stage(std::string(128, 'x'));
+    wire.set_progress_completed(3);
+    wire.set_progress_total(3);
+    auto complete = protocol::ReadExecutionState(wire);
+    if (!complete || !complete->progress) {
+        FAIL() << "边界进度应能解码";
+    }
+    EXPECT_EQ(complete->progress->stage.size(), 128U);
+    EXPECT_EQ(complete->progress->completed, 3U);
+    EXPECT_EQ(complete->progress->total, 3U);
+
+    wire.set_progress_total(0);
+    auto unknownTotal = protocol::ReadExecutionState(wire);
+    if (!unknownTotal || !unknownTotal->progress) {
+        FAIL() << "未知总量进度应能解码";
+    }
+    EXPECT_EQ(unknownTotal->progress->completed, 3U);
+    EXPECT_EQ(unknownTotal->progress->total, 0U);
+}
+
 TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecutionFacts)
 {
     dcp::task::QueryTaskDeliveryResponse response;
@@ -848,11 +879,16 @@ TEST(ExecutionCodecTest, AssignmentPreservesSelectedOutputAndRejectsUnknownEncod
     EXPECT_EQ(wire.selected_output_encoding(), dcp::execution::BINARY);
     std::string error;
     auto decoded = protocol::ReadAssignment(wire, error);
-    ASSERT_TRUE(decoded) << error;
+    if (!decoded) {
+        FAIL() << error;
+    }
     EXPECT_EQ(decoded->selectedOutputEncoding, PayloadEncoding::kBinary);
     wire.clear_selected_output_encoding();
     EXPECT_FALSE(protocol::ReadAssignment(wire, error));
-    wire.set_selected_output_encoding(static_cast<dcp::execution::PayloadEncoding>(99));
+    // 故意构造未知线上枚举，验证解码入口拒绝非法输出编码。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto unknownEncoding = static_cast<dcp::execution::PayloadEncoding>(99);
+    wire.set_selected_output_encoding(unknownEncoding);
     EXPECT_FALSE(protocol::ReadAssignment(wire, error));
 }
 TEST(ExecutionCodecTest, PublicationPreservesAllOutputsAndRejectsMissingCapabilities)
@@ -867,7 +903,9 @@ TEST(ExecutionCodecTest, PublicationPreservesAllOutputsAndRejectsMissingCapabili
     EXPECT_EQ(parsed.plugin().definition().operations(0).output_encoding_mask(), 5U);
     std::string error;
     auto decoded = protocol::ReadInstanceAdvertisement(wire, error);
-    ASSERT_TRUE(decoded) << error;
+    if (!decoded) {
+        FAIL() << error;
+    }
     EXPECT_EQ(
         decoded->advertisement.contract.operations.front().outputEncodings,
         (std::vector{PayloadEncoding::kJson, PayloadEncoding::kBinary})

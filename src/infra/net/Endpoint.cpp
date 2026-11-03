@@ -208,7 +208,7 @@ bool IsAdvertisedEndpointAllowed(const std::string& endpoint, const std::vector<
     if (host == "0.0.0.0" || host == "::") {
         return false;
     }
-    if (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+    if (IsLoopback(host)) {
         return true;
     }
     if (allowedHosts.empty()) {

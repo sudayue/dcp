@@ -1,6 +1,7 @@
 #ifndef DCP_FAST_ACOUSTIC_RESULT_CODEC_H
 #define DCP_FAST_ACOUSTIC_RESULT_CODEC_H
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <complex>
@@ -30,11 +31,9 @@ TValue ReadScalar(std::string_view bytes, std::size_t offset)
     if constexpr (std::endian::native == std::endian::little || sizeof(TValue) == 1) {
         std::memcpy(&value, bytes.data() + offset, sizeof(TValue));
     } else {
-        char reversed[sizeof(TValue)];
-        for (std::size_t i = 0; i < sizeof(TValue); ++i) {
-            reversed[i] = bytes[offset + sizeof(TValue) - 1 - i];
-        }
-        std::memcpy(&value, reversed, sizeof(TValue));
+        std::array<char, sizeof(TValue)> reversed;
+        std::reverse_copy(bytes.data() + offset, bytes.data() + offset + sizeof(TValue), reversed.begin());
+        std::memcpy(&value, reversed.data(), sizeof(TValue));
     }
     return value;
 }
@@ -134,9 +133,7 @@ private:
         static_assert(std::is_arithmetic_v<TValue>);
         std::memcpy(bytes, &value, sizeof(TValue));
         if constexpr (std::endian::native == std::endian::big && sizeof(TValue) > 1) {
-            for (std::size_t i = 0; i < sizeof(TValue) / 2; ++i) {
-                std::swap(bytes[i], bytes[sizeof(TValue) - 1 - i]);
-            }
+            std::reverse(bytes, bytes + sizeof(TValue));
         }
     }
     void Append(std::string_view bytes);

@@ -230,9 +230,7 @@ RegisterResult PluginCatalog::CommitRegistration(
     }
     m_instances.insert(preparedInstances.extract(result.instance.instanceId));
     m_retiredInstances.erase(result.instance.instanceId);
-    if (!preparedRetired.empty()) {
-        m_retiredInstances.insert(preparedRetired.extract(preparedRetired.begin()));
-    }
+    m_retiredInstances.merge(preparedRetired);
     while (!preparedRoutes.empty()) {
         auto prepared = preparedRoutes.begin();
         const auto current = m_pluginsByRelease.find(prepared->first);
@@ -461,9 +459,7 @@ void PluginCatalog::RemoveInstances(const std::vector<node_execution::PluginRemo
         RemoveRouteMember(instance->second.instance);
         m_instances.erase(instance);
     }
-    while (!preparedRetired.empty()) {
-        m_retiredInstances.insert(preparedRetired.extract(preparedRetired.begin()));
-    }
+    m_retiredInstances.merge(preparedRetired);
 }
 
 bool PluginCatalog::CancelRegistration(const node_execution::PluginRegistrationToken& expected)

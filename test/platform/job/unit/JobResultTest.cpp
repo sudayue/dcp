@@ -143,6 +143,20 @@ TEST_F(JobResultTest, InvalidDeclaredLengthAndExpiredDeadlineDoNotAllocateOrClai
     EXPECT_EQ(resources.Snapshot().cold.usedSize, 0U);
 }
 
+TEST_F(JobResultTest, ColdStorageFailureRemovesTheWaiterAndAllowsTheNextResult)
+{
+    JobResultResources resources(m_files, 0, 0);
+    // 平台允许本份长度，但已装配存储的单文件上限只有 32 字节；这是不可等待的存储错误。
+    auto failed = resources.CreateReservation()->Receive(33, 64, std::chrono::steady_clock::now() + 2s);
+    ASSERT_TRUE(std::holds_alternative<JobResultReceiveFailure>(failed));
+    EXPECT_EQ(std::get<JobResultReceiveFailure>(failed).code, ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(resources.Snapshot().waitingForStorage, 0U);
+    EXPECT_EQ(resources.Snapshot().cold.usedSize, 0U);
+    auto next = Finish(resources.CreateReservation(), "next");
+    EXPECT_FALSE(next.IsMemory());
+    EXPECT_EQ(resources.Snapshot().waitingForStorage, 0U);
+    EXPECT_EQ(resources.Snapshot().cold.usedSize, 4U);
+}
 TEST_F(JobResultTest, ReceivingIsClaimedOnceAndShortBodyNeverBecomesAResult)
 {
     JobResultResources resources(m_files, 1, 8);

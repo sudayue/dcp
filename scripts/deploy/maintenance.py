@@ -218,11 +218,7 @@ def _sync_target(path):
             os.fsync(stream.fileno())
     if not path.parent.exists():
         return
-    descriptor = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    _sync_directory(path.parent)
 
 
 def recover_files(prefix):

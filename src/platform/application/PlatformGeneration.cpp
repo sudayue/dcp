@@ -161,7 +161,7 @@ void PlatformGeneration::Prepare()
             throw std::logic_error("Platform 角色无效");
     }
     if (auto* control = FindControl()) {
-        control->ConfigureProjection([this] { m_projection.Changed(); });
+        control->ConfigureNodeNotifications([this] { m_projection.Changed(); });
     }
     if (auto* execution = FindExecution()) {
         execution->ConfigureProjection([this] { m_projection.Changed(); });
@@ -181,12 +181,7 @@ void PlatformGeneration::Prepare()
 
 void PlatformGeneration::Start()
 {
-    const char* roleName = "combined";
-    if (m_options.role == PlatformRole::kControl) {
-        roleName = "control";
-    } else if (m_options.role == PlatformRole::kExecution) {
-        roleName = "execution";
-    }
+    const auto* roleName = PlatformRoleName(m_options.role);
     const auto process = process::ReadCurrentProcessIdentity();
     if (m_database.Initialize(process.pid, {m_instanceId, roleName, m_options.rpcEndpoint, process.startTicks}) ==
         RuntimeDbInitResult::kOwnerConflict) {
