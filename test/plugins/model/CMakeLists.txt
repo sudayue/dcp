@@ -56,7 +56,8 @@ set_tests_properties(dcp_model_process_test PROPERTIES TIMEOUT 45 RUN_SERIAL TRU
 if(DCP_PYTHON3_EXECUTABLE)
     add_test(NAME dcp_model_cli_test COMMAND ${DCP_PYTHON3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/test/scripts/test_model_cli.py
-        --model $<TARGET_FILE:dcp_model> --test-algorithm $<TARGET_FILE:dcp_test_algo>)
+        --model $<TARGET_FILE:dcp_model> --test-algorithm $<TARGET_FILE:dcp_test_algo>
+        --acoustic $<TARGET_FILE:dcp_fast_acoustic_plugin>)
     dcp_label_test(dcp_model_cli_test model integration)
-    set_tests_properties(dcp_model_cli_test PROPERTIES DCP_BUILD_TARGETS "dcp_model;dcp_test_algo" TIMEOUT 60)
+    set_tests_properties(dcp_model_cli_test PROPERTIES DCP_BUILD_TARGETS "dcp_model;dcp_test_algo;dcp_fast_acoustic_plugin" TIMEOUT 60)
 endif()

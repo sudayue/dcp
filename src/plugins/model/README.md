@@ -42,10 +42,11 @@ Model 宿主没有预置的具体模型身份，只从实例 YAML 选择模型�
 混响 ID 7 的包名为 am_reverb_p_linux_lib，ID 10 为 am_reverb_e_kylin_lib_IOA；
 ID 9 的 am_reverb_p_sm_kylin_lib_IOA 为独立身份，不作为其它包名的别名。
 部署时从仓库 SQL 基线生成 Schema 12 `plugin.db`，其中仅保留六列 `plugin` 身份表，不保存发布表或版本。
-导入、检查和启动均由 ModelPackage 读取包内必填 `function_type`、`name` 和模型版本，
+导入、检查和启动均由 ModelPackage 读取包内必填 `function_type`、`name` 及可选模型版本，
 再由 ResolveModelIdentity 按 `plugin.function_type + plugin.external_name` 确认唯一身份。
-类型转为 ASCII 小写，模型版本去除前导 `V/v` 并校验为合法语义版本；名称精确匹配，不猜测目录 ID。
-来源目录名不参与匹配；显式导入的实例名由命令指定，自动扫描的实例名才取目录名。
+类型转为 ASCII 小写，模型版本取 `model_version`，字段缺失默认 1.0，显式空值、null 或非法版本拒绝；不再回退到 version。
+模型版本去除前导 V/v 并校验；name 仍精确匹配，不猜测目录 ID，version 只描述运行库版本。
+来源目录名不参与匹配；普通导入以 `name小写_function_type小写` 生成基础实例名，旧显式命名入口保留；自动扫描仍取目录名。
 运行 PluginRelease 的版本直接取实际包的规范化 `modelVersion`，同一身份更换合法模型版本无需修改 SQL。
 缺身份及身份歧义明确失败，版本不参与静态查询，也不能用于消除歧义。
 包若额外提供 `id`，只核对其与已匹配身份一致，不参与选择。对外摘要的 `version` 来自模型包，
@@ -70,7 +71,7 @@ endpoint 同时用于监听和向本机 execution/combined 登记，不允许通
 可通过 `dcpctl status plugins` 确认就绪状态，状态同时保留最近一次扫描错误。
 
 自动发现仅处理非隐藏的直接子目录，每个目录须是完整的 `model_info.json + lib/` 包，目录名作为实例名。
-先通过正式宿主匹配静态身份、检查容量与动态库 ABI，再生成同名实例 YAML、分配独立端口并持久启用；
+先通过正式宿主匹配静态身份、检查容量与动态库 ABI，并在提交时核对同一 plugin_id 的 16 份实例上限，再生成同名实例 YAML、分配独立端口并持久启用；
 不复制或改写包元数据和库正文、不写静态身份库，按交付规则设置脚本和动态库执行权限，使用 Model 默认额度。缺失或歧义身份、坏包、非法实例名、断链/循环/包外链接及
 跨组件重名按包报错，其他包继续扫描；修复后可等待下次周期或立即执行 `plugin scan`。
 建议先复制到隐藏暂存目录，完整后原子改名为正式目录，避免扫描到复制中的包。
@@ -85,6 +86,25 @@ endpoint 同时用于监听和向本机 execution/combined 登记，不允许通
 YAML 是部署端口和地址 的唯一来源，安装状态不再复制 model_ports/model_resources。
 导入在锁内从正式配置描述及本机监听选择空闲端口，包与配置发布失败一起回滚；重装/卸载保留配置。
 Platform 地址切换通过既有候选与回滚流程更新 YAML 的绑定，不改包元数据。
+
+普通命令 dcpctl plugin import <来源目录或tar归档> 自动命名；导出目录可直接批量导入。
+同一 plugin_id 已有实例时由客户端提示“是否再次导入？[y/n]”；确认后从基础名、_01 至 _15 分配空位，
+最多保留 16 份，跨版本、停止、禁用和旧别名均计数。n 跳过，空输入重新询问，EOF 不创建重复实例，
+`--yes` 可显式授权非交互重复导入。最终计数和名称分配在提交锁内复核，已有实例不重命名、不覆盖。
+
+dcpctl plugin export <实例> 或 --all 将每个所选实例导出为独立
+`dcp_plugin_model_<实例名>_v<发布版本>.tar.gz`；默认父目录为实际安装根/exports/，
+可用 `--output-dir` 覆盖。
+仅导出所有 Model 实例时使用 `dcpctl plugin export --all --type model`；
+不带 `--type` 的 `export --all` 同样只包含 Model；`--type acoustic` 拒绝。`--type model` 仅适用于 --all，
+不能与显式实例名混用；没有匹配实例时报错，不创建导出目录。
+每轮生成带微秒时间戳的目录及 `export_result.json`，并显示最终绝对路径。
+包内 `plugin.json` 声明类型、身份、版本、源实例名、兼容摘要及文件清单；原模型元数据、库、脚本和资源原样保存，
+有效包内链接转相对链接。导入重新生成本机配置和端口，不携带源配置、身份库、缓存、日志或启用意图。
+原生 inspect 与 describe_config 的 `runtime_compatibility` 包含 dcp_version、rpc_version、system、arch，
+由 CMake 唯一版本来源生成，作为包来源追溯信息，不依赖安装清单保留构建信息。
+迁移仅限 Model，显式声学实例导出和声学归档导入均拒绝；内置声学由既有 DCP 组件流程管理。完整用法见 reference.md。
+
 
 示例配置（相对路径以安装根为基准）：
 
@@ -107,6 +127,7 @@ execution_timeout: 1800  # 单位秒，默认 30 分钟；按最长正常耗时�
 ```
 
 inspect 只从 YAML 选择 model_dir，输出包和已匹配身份，不加载动态库。
+describe_config 另返回实际 model_dir 的绝对规范路径，供导出定位原始包；inspect 不携带部署目录。
 describe_config 使用同一份配置快照核对实例选择、有效并发及 execution_timeout（秒），不加载库或建立运行 UUID。
 verify 加载库检查 ABI，不要求实例地址；正常运行由宿主检查固定 endpoint。
 三种检查模式互斥，config 必填。排队、输入、结果容量来自外部包；除 execution_timeout 外的期限、线程等内部策略不开放覆盖。

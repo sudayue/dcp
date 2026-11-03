@@ -19,6 +19,7 @@
 #include "ModelPackage.h"
 #include "ModelPlugin.h"
 #include "contracts/PluginContract.h"
+#include "infra/config/RuntimeCompatibility.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
 #include "infra/process/ManagedProcess.h"
@@ -40,6 +41,7 @@ using nlohmann::json;
 json PackageDescription(const ModelPackage& package, const dcp::plugin::PluginIdentity& identity)
 {
     return {
+        {"runtime_compatibility", dcp::DescribeRuntimeCompatibility()},
         {"adapter", "model"},
         {"plugin_id", identity.pluginId},
         {"function_type", identity.functionType},
@@ -164,7 +166,9 @@ int Run(dcp::process::ManagedProcess* management, std::vector<std::string>& inpu
         const auto configuration = dcp::plugin::PreparePluginInstance(*loaded, options, noRuntimeInstanceId);
         const auto& contract = loaded->Contract();
         if (FLAGS_describe_config) {
-            std::cout << dcp::plugin::DescribePluginInstance(*loaded, options, configuration).dump() << '\n';
+            auto description = dcp::plugin::DescribePluginInstance(*loaded, options, configuration);
+            description["model_dir"] = std::filesystem::absolute(directory).lexically_normal().string();
+            std::cout << description.dump() << '\n';
             return 0;
         }
         if (!loaded->InitializeResources(configuration.execution, error)) {

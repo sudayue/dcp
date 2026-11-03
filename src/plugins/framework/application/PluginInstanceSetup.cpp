@@ -9,6 +9,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "infra/config/RuntimeCompatibility.h"
+
 namespace dcp::plugin {
 namespace {
 void ApplyLimit(const char* field, const std::optional<std::size_t>& overrideValue, std::size_t& effective)
@@ -119,6 +121,7 @@ nlohmann::json DescribePluginInstance(
         maxResultSize = std::max(maxResultSize, operation.maxResultBytes);
     }
     nlohmann::json description = {
+        {"runtime_compatibility", dcp::DescribeRuntimeCompatibility()},
         {"adapter", options.component == "model" ? "model" : ""},
         {"plugin_id", release.pluginId},
         {"version", release.version},

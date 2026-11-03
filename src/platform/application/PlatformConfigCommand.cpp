@@ -15,6 +15,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include "PlatformOptions.h"
+#include "infra/config/RuntimeCompatibility.h"
 #include "infra/config/YamlReader.h"
 #include "infra/net/Endpoint.h"
 
@@ -106,6 +107,7 @@ PlatformConfigCommand ParsePlatformConfigCommand(int argc, char* argv[])
 nlohmann::json DescribePlatformOptions(const PlatformOptions& options)
 {
     return nlohmann::json{
+        {"runtime_compatibility", DescribeRuntimeCompatibility()},
         {"role", PlatformRoleName(options.role)},
         {"rpc_endpoint", options.rpcEndpoint},
         {"projection_path", std::filesystem::absolute(options.projection.dbPath).lexically_normal().string()},

@@ -4,6 +4,80 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-11-03 Model 迁移范围收敛
+
+当前 `plugin import/export` 仅支持 Model。移除 acoustic 的归档资产收集、程序复用、兼容性比较、离线补装及其事务分支；
+声学仍通过原有 DCP 全量安装、组件 install/uninstall、verify、enable/disable 和启停入口管理。
+`export --all` 仅枚举 Model，兼容 `--type model`；显式声学实例、`--type acoustic` 和旧声学迁移包均拒绝。
+Model 的默认名称、编号/16份上限、批量处理、归档链接及请求暂存恢复规则保留。
+
+证据根为 `build/verification/plugin-transfer-model-only-20261103/`，精确命令及范围见 `commands.json`。
+实际执行：
+
+```bash
+DCP_BUILD_JOBS=2 python3 -B scripts/ci/run-isolated-tests.py release \
+  --regex '^(dcp_model_.*|dcp_plugin_instance_setup|dcp_platform_application_config_command|dcp_scripts_(package_install|deployment_control|dcpctl_output|python_compat|watchdog|component_packages|dcpctl_status|start_stop|plugin_transfer))_test$' \
+  -- --parallel 1 --output-on-failure
+```
+
+结果 15/15，216.30 秒，见 `ctest.log`，包括：
+
+- Model-only 迁移专项 25 项：拒绝声学包且不执行包内程序，非 Model 导出不创建目录；
+  保留元数据、资源和链接、自动命名、旧别名、16份上限及双导入/扫描竞争。
+- 部署控制 53 项、输出 39 项、Python 兼容 8 项，以及既有组件安装 157 项。
+- 正式全量包重新生成并安装至两个临时根，目录只导出/导入两个 Model；
+  声学导出与旧包导入拒绝后，其程序、配置和清单不变，原生声学 verify 仍通过。
+  默认导出经普通卸载保留、根外输出经安装根 purge 仍保留。
+- 原有内置声学 HTTP 及多拓扑场景、组件安装/卸载、看门狗监督、原生 Model 和配置描述消费者。
+- `git diff --check` 退出 0。本轮未修改 C++/CMake，选择入口报告 `ninja: no work to do`；
+  运行包由正式组件系统测试按最终脚本重新打包。
+
+本节是当前收敛后的完成证据。下面包含声学迁移的早期记录仅解释历史过程，不能作为当前支持能力。
+本轮未执行全仓、Debug、aarch64、Sanitizer 或跨真实主机验证，未部署、未提交代码。
+
+## 2026-11-03 插件迁移早期验收（历史，包含已移除的声学迁移）
+
+本轮引入 model/acoustic 独立迁移包、元数据自动命名、客户端重复确认及每个 plugin_id 的 16 份实例上限。
+每实例一个归档，默认输出到安装根 exports/ 的时间戳目录；缺失声学组件只在全部受管进程停止后补装。
+Model 的 model_version 缺失默认 1.0，不再回退 version；原始包元数据保持不变。
+
+已直接运行以下 Python 合同测试，均退出 0：
+
+| 实际命令 | 结果与边界 |
+|---|---|
+| python3 -B test/scripts/test_plugin_transfer.py | 32/32；双导入和扫描/导入竞争最后名额、对侧卸载残留配置隔离、本类型坏配置拒绝、跨类型名称占用不覆盖、安全展开、包根链接往返、原始包业务plugin.json保留、导出中断清单、两类型独立导出、默认/自定义目录及清单、Model 自动命名/旧别名/16份/往返、声学资产复用/离线补装/冲突/16份、配置发布失败及 manifest/config/commit 三个进程中断点恢复、新实例不继承残留启用意图。原生描述和 ABI 检查采用受控夹具，不替代正式二进制集成 |
+| python3 -B test/scripts/test_package_install.py | 157/157；保留既有组件归属、安装、配置和 Model 导入/扫描事务回归，移除早期批量大归档草稿测试，由独立迁移包测试替代 |
+| python3 -B test/scripts/test_deployment_control.py | 50/50；含客户端确认重试、拒绝跳过、EOF/非交互、--yes、跨类型导出选择、批量失败继续及既有维护边界 |
+| python3 -B test/scripts/test_dcpctl_output.py | 38/38；含导出绝对目录、部分失败非零退出、跳过统计、JSON 单文档和非法选择提前拒绝 |
+
+新测试注册为 dcp_scripts_plugin_transfer_test；选择正则必须显式包含 plugin_transfer，不能沿用遗漏该目标的旧计划正则。
+正式组合验证证据位于 `build/verification/plugin-transfer-20261103/`，精确命令、环境与日志索引见
+`commands.json`，非空选择见 `selected-tests.log`：
+
+| 正式验证 | 结果与证据 |
+|---|---|
+| `DCP_BUILD_JOBS=2 ./scripts/build.sh release` | 退出 0；`build-final.log`。原生摘要、版本解析和最终 Model 包目录描述均已编译 |
+| `scripts/ci/run-isolated-tests.py release` 执行上述 15 项精确选择 | 15/15，173.47 秒；`ctest-final.log`。普通 UID、独立网络空间，覆盖真实全量包安装、两安装根混合迁移、声学缺组件补装、默认导出保留及根外目录清除隔离 |
+| 迁移与 Python 兼容补验 | 2/2，1.32 秒；`ctest-supplement-final.log`。迁移内含最终 32 个用例，包括两个导入及扫描/导入争夺最后名额的实际文件锁竞争；32 项中的原生描述/ABI 仍使用受控夹具 |
+| `check-target-dependencies.py --build-dir build/release` | 退出 0；`dependencies-final.log`。标准分区、JSON 功能面、禁链、实际头依赖、独立链接及动态库 |
+| `verify.py format` 选择本次 10 个手写 C++ 文件 | 退出 0；`format-final.log` |
+| `python3 -B scripts/build/package.py release` | 退出 0；`package-final.log`。最终工具已纳入全量包 |
+
+首轮 `ctest.log` 保留真实 Model 描述缺少 model_dir 的失败；原生字段及相对路径消费者回归补齐后，
+`ctest-affected-final.log` 又定位系统夹具将已解引用的源副本误当软链接的断言，现已按源形态比较。
+最终 15 项复验和两项补验均通过，不将前述失败计为通过。
+本轮未覆盖全仓、Debug、aarch64、ASan/TSan、跨真实主机或生产部署；临时双安装根验收不外推这些范围。
+
+
+### 按类型导出增量
+
+上述迁移验收后新增 `dcpctl plugin export --all --type model/acoustic`。
+仅允许与 export --all 配合；未指定类型保持全类型，空匹配报错且不创建目录。
+实际执行 `DCP_BUILD_JOBS=2 python3 -B scripts/run_tests.py release --regex '^dcp_scripts_(deployment_control|dcpctl_output|python_compat)_test$' -- --parallel 1 --output-on-failure`，
+3/3 通过，1.07 秒；日志 `build/verification/plugin-transfer-20261103/type-filter-tests.log`。
+部署控制内部 52 项、输出内部 39 项和 Python 兼容内部 8 项均通过；
+新增选择范围、参数拒绝和空结果测试，未重复无关原生与系统场景。
+
 ## 2026-11-02 单一 Accept 格式选择精简验收
 
 删除 HttpAccept.cpp/.h、OutputEncodingPreference、quality 和偏好数组；HttpServer 复用已有媒体类型映射，

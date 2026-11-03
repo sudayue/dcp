@@ -56,6 +56,22 @@ TEST(PluginInstanceSetupTest, DescriptionKeepsEveryEffectiveOperationAndAggregat
     EXPECT_EQ(reversed.at("limits"), description.at("limits"));
 }
 
+TEST(PluginInstanceSetupTest, InspectionReportsCompatibilityWithoutCreatingRuntimeInstance)
+{
+    const auto publication = test::TestDescriptor();
+    test_fixture::PluginEntity plugin(publication);
+    const PluginProcessOptions options;
+    const auto description = DescribePluginInstance(plugin, options, PreparePluginInstance(plugin, options, {}));
+    EXPECT_FALSE(description.contains("instance_id"));
+    const auto& compatibility = description.at("runtime_compatibility");
+    ASSERT_EQ(compatibility.size(), 4U);
+    EXPECT_FALSE(compatibility.at("dcp_version").get<std::string>().empty());
+    EXPECT_TRUE(compatibility.at("rpc_version").is_number_unsigned());
+    EXPECT_GT(compatibility.at("rpc_version").get<unsigned int>(), 0U);
+    EXPECT_EQ(compatibility.at("system"), "Linux");
+    EXPECT_TRUE(compatibility.at("arch") == "x86_64" || compatibility.at("arch") == "aarch64");
+}
+
 TEST(PluginInstanceSetupTest, EnabledSubsetKeepsTheIndependentSessionLimit)
 {
     auto publication = test::TestDescriptor();

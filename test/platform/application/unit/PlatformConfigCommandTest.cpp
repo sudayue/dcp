@@ -64,7 +64,16 @@ protected:
 
 TEST_F(PlatformConfigCommandTest, DescribeAndCheckUseOfficialValidationWithoutChangingSource)
 {
-    const auto description = nlohmann::json::parse(Run({"--describe_config"}));
+    auto description = nlohmann::json::parse(Run({"--describe_config"}));
+    const auto compatibility = description.at("runtime_compatibility");
+    ASSERT_EQ(compatibility.size(), 4U);
+    EXPECT_TRUE(compatibility.at("dcp_version").is_string());
+    EXPECT_FALSE(compatibility.at("dcp_version").get<std::string>().empty());
+    EXPECT_TRUE(compatibility.at("rpc_version").is_number_unsigned());
+    EXPECT_GT(compatibility.at("rpc_version").get<unsigned int>(), 0U);
+    EXPECT_EQ(compatibility.at("system"), "Linux");
+    EXPECT_TRUE(compatibility.at("arch") == "x86_64" || compatibility.at("arch") == "aarch64");
+    description.erase("runtime_compatibility");
     EXPECT_EQ(
         description,
         (nlohmann::json{

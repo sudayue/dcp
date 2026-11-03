@@ -21,8 +21,10 @@ dcp_register_module(dcp_fast_acoustic_plugin plugins.fast_acoustic assembly
 dcp_register_module(dcp_config infra.config utility
     SOURCES
         src/infra/config/YamlReader.cpp
+        src/infra/config/RuntimeCompatibility.cpp
     HEADERS
         src/infra/config/YamlReader.h
+        src/infra/config/RuntimeCompatibility.h
 )
 dcp_register_module(dcp_file infra.file utility
     HEADERS src/infra/file/UniqueFileDescriptor.h

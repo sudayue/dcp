@@ -1383,6 +1383,7 @@ def configure_discovered_model(prefix, directory, manifest):
             with closing(sqlite3.connect(database, uri=True, timeout=.1)) as connection:
                 connection.execute("BEGIN")
                 check_model_identity(connection, description)
+                _check_instance_capacity(configured_model_instances(prefix), description["plugin_id"])
                 port = allocate_model_port(prefix)
                 configuration.update(endpoint=f"127.0.0.1:{port}", platform_endpoint=platform_endpoint)
                 write_json(candidate, configuration)
@@ -1425,17 +1426,151 @@ def discover_models(prefix, stopping):
     return result
 
 
-def import_model(prefix, source, name, offline=False):
+def inspect_model(program, prefix, config):
+    """只读调用正式宿主描述；检查失败带出具体配置，不猜测实例身份。"""
+    command = [str(program), "--inspect", "--config=" + str(config)]
+    try:
+        return json.loads(subprocess.check_output(
+            command, cwd=prefix, timeout=10, text=True, stderr=subprocess.PIPE))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        diagnostic = str(error)
+        if getattr(error, "stderr", None):
+            diagnostic += "；" + str(error.stderr)[-2048:]
+        raise ValueError("无法检查插件身份：" + str(config or program) + "；" + diagnostic) from error
+
+
+def configured_model_instances(prefix):
+    """读取已配置 Model 的权威身份；停用、停止及旧别名均计入保留实例数量。"""
+    manifest = manifests(prefix).get("model", {})
+    directory = installed_path(prefix, manifest.get("config_root", "plugins/model/conf"))
+    program = installed_path(prefix, manifest.get("plugin_executable", "plugins/model/bin/dcp_plugin_model"))
+    instances = {}
+    for config in sorted(directory.glob("*.yaml")):
+        if config.name in CONFIG_TEMPLATE_NAMES:
+            continue
+        instance_name(config.stem)
+        installed_path(prefix, config.relative_to(prefix).as_posix())
+        if not config.is_file():
+            raise ValueError("Model 实例配置必须为有效文件：" + str(config))
+        description = inspect_model(program, prefix, config)
+        identity = description.get("plugin_id")
+        if not isinstance(identity, str) or not identity:
+            raise ValueError("Model 配置缺少可确认的身份：" + str(config))
+        instances[config.stem] = identity
+    return instances
+
+
+def _check_instance_capacity(instances, plugin_id):
+    names = sorted(name for name, identity in instances.items() if identity == plugin_id)
+    if len(names) >= 16:
+        raise ValueError("同一逻辑插件最多保留 16 份实例：" + plugin_id)
+    return names
+
+
+def choose_model_instance(prefix, description, options):
+    """由提交端在生命周期锁内计数、确认和分配名称，不持久化独立计数副本。"""
+    identity = description["plugin_id"]
+    instances = configured_model_instances(prefix)
+    existing = _check_instance_capacity(instances, identity)
+    explicit = options.get("name")
+    if explicit is not None:
+        instance_name(explicit)
+        base = explicit
+    else:
+        base = description["external_name"].lower() + "_" + description["function_type"].lower()
+        instance_name(base)
+        if len(base) > 125:
+            raise ValueError("自动实例名须为后缀预留空间，基础名称不能超过 125 个字符")
+    if base + ".yaml" in CONFIG_TEMPLATE_NAMES:
+        raise ValueError("实例名不能使用配置模板保留名")
+    if existing and not options.get("allow_duplicate", False):
+        return None, existing
+    if explicit is not None:
+        candidates = [explicit]
+    else:
+        if base in instances and instances[base] != identity:
+            raise ValueError("推导实例名已由其他插件使用：" + base)
+        candidates = [base, *(base + f"_{number:02d}" for number in range(1, 16))]
+    installed = manifests(prefix)
+    for candidate in candidates:
+        occupied = candidate in instances
+        for component in set(installed) | {"model", "acoustic"}:
+            root = installed.get(component, {}).get("config_root", f"plugins/{component}/conf")
+            path = installed_path(prefix, root + "/" + candidate + ".yaml")
+            occupied = occupied or path.exists() or path.is_symlink()
+        model = installed_path(prefix, "plugins/model/models/" + candidate)
+        occupied = occupied or model.exists() or model.is_symlink()
+        if not occupied:
+            return candidate, existing
+    if explicit is not None:
+        raise ValueError("插件实例名已经存在，不覆盖已有实例：" + explicit)
+    raise ValueError("插件实例名称编号均已占用：" + base)
+
+
+def _confirmation(description, names):
+    return {"status": "confirmation_required", "plugin_id": description["plugin_id"],
+            "type": "model", "version": description["version"], "instances": names}
+
+
+def _imported(description, name):
+    return {"status": "imported", "plugin_id": description["plugin_id"],
+            "type": "model", "version": description["version"], "instance_name": name}
+
+
+def _check_import_description(description, expected):
+    if expected is None:
+        return
+    if expected.get("type") != "model" or any(
+            expected.get(field) != description.get(field) for field in ("plugin_id", "version")):
+        raise ValueError("插件包描述与正式程序检查得到的身份或版本不一致")
+
+
+def import_plugin(prefix, source, options=None, offline=False):
+    """导入一个原始或自描述 Model 包；终端确认由调用客户端负责。"""
+    from plugin_transfer import plugin_source
+
+    prefix = Path(prefix).resolve()
+    options = {} if options is None else dict(options)
+    if set(options) - {"name", "allow_duplicate"}:
+        raise ValueError("插件导入选项非法")
+    if type(options.get("allow_duplicate", False)) is not bool:
+        raise ValueError("重复导入授权必须为布尔值")
+    with lifecycle_lock(prefix):
+        recover_files(prefix)
+    if options.get("name") is not None and not isinstance(options["name"], str):
+        raise ValueError("显式实例名必须为字符串")
+    with tempfile.TemporaryDirectory(prefix=".plugin-import-request-", dir=prefix) as temporary:
+        options["_temporary_root"] = Path(temporary)
+        with plugin_source(source, temporary_root=temporary) as (payload, description):
+            if description is not None and description.get("type") != "model":
+                raise ValueError("当前仅支持 Model 插件导入，不支持类型：" + str(description.get("type")))
+            if "model" not in manifests(prefix):
+                raise ValueError("目标必须已安装 Model 宿主")
+            options["description"] = description
+            return import_model(prefix, payload, options.get("name"), offline=offline, selection=options)
+
+
+def import_model(prefix, source, name, offline=False, selection=None):
     """匹配预置身份并原子导入模型；版本来自包，生成唯一实例 YAML，不改写包元数据和静态身份。"""
-    instance_name(name)
+    if name is not None:
+        instance_name(name)
+    if not Path(source).is_dir():
+        from plugin_transfer import plugin_source
+        with plugin_source(source) as (payload, descriptor):
+            if descriptor is not None and descriptor["type"] != "model":
+                raise ValueError("Model 导入入口不接纳其他类型插件")
+            return import_model(prefix, payload, name, offline=offline, selection=selection)
     from process_groups import verify_process
-    destination = installed_path(prefix, f"plugins/model/models/{name}")
-    if destination.exists() or destination.is_symlink():
+    provisional_name = name or "import_candidate"
+    destination = installed_path(prefix, f"plugins/model/models/{provisional_name}")
+    if (selection is None or name is not None) and (destination.exists() or destination.is_symlink()):
         raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
-    config_path = installed_path(prefix, f"plugins/model/conf/{name}.yaml")
-    if config_path.exists() or config_path.is_symlink():
+    config_path = installed_path(prefix, f"plugins/model/conf/{provisional_name}.yaml")
+    if (selection is None or name is not None) and (config_path.exists() or config_path.is_symlink()):
         raise ValueError("Model 实例配置已经存在；不覆盖已有配置")
     source = source.resolve()
+    if not (source / "model_info.json").is_file() or not (source / "lib").is_dir():
+        raise ValueError("Model 包必须包含 model_info.json 和 lib/")
     validate_model_links(source)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".import-", dir=destination.parent) as temporary:
@@ -1452,11 +1587,13 @@ def import_model(prefix, source, name, offline=False):
                 path.chmod(runtime_file_mode(path.name, path.stat().st_mode & 0o777))
         program = prefix / "plugins/model/bin/dcp_plugin_model"
         candidate = Path(temporary) / "instance.yaml"
-        configuration = {"model_dir": str(pending), "instance_name": name}
+        configuration = {"model_dir": str(pending), "instance_name": provisional_name}
         write_json(candidate, configuration)
         inspect_command = [str(program), "--inspect", "--config=" + str(candidate)]
         description_output = subprocess.check_output(inspect_command, cwd=prefix, text=True, timeout=10)
         description = json.loads(description_output)
+        if selection is not None:
+            _check_import_description(description, selection.get("description"))
         verification = [str(program), "--config=" + str(candidate)]
         profile = json.loads(subprocess.check_output(verification + ["--describe_config"], cwd=prefix, timeout=10,
                                                      text=True, stderr=subprocess.PIPE))
@@ -1465,10 +1602,18 @@ def import_model(prefix, source, name, offline=False):
         verify_process(verification, cwd=prefix)
         # 复制和原生 inspect 不持文件锁；提交前复核目录，防止检查期间组件升级改变匹配结果。
         with lifecycle_lock(prefix):
+            recover_files(prefix)
             if offline:
                 active = alive_record(prefix)
                 if active:
                     raise ValueError("仍有受管进程存活，不能离线修改安装：" + str(active))
+            if selection is not None:
+                name, existing_names = choose_model_instance(prefix, description, selection)
+                if name is None:
+                    return _confirmation(description, existing_names)
+                destination = installed_path(prefix, f"plugins/model/models/{name}")
+                config_path = installed_path(prefix, f"plugins/model/conf/{name}.yaml")
+                configuration["instance_name"] = name
             if destination.exists() or destination.is_symlink():
                 raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
             if config_path.exists() or config_path.is_symlink():
@@ -1492,15 +1637,28 @@ def import_model(prefix, source, name, offline=False):
                                      endpoint=f"127.0.0.1:{port}", platform_endpoint=platform_endpoint)
                 write_json(candidate, configuration)
                 config_path.parent.mkdir(parents=True, exist_ok=True)
-                journal = FileJournal(prefix, [config_path], created_directories=((destination, pending),),
-                                      temporary_directories=(Path(temporary),))
+                state = load_state(prefix)
+                clear_enabled = selection is not None and name in state["enabled_instances"]
+                paths = [config_path]
+                if clear_enabled:
+                    paths.append(installed_path(prefix, STATE_FILE).resolve())
+                owned_temporary = [Path(temporary)]
+                if selection is not None and selection.get("_temporary_root") is not None:
+                    owned_temporary.append(selection["_temporary_root"])
+                journal = FileJournal(prefix, paths, created_directories=((destination, pending),),
+                                      temporary_directories=owned_temporary)
                 try:
                     pending.replace(destination)
                     candidate.replace(config_path)
+                    if clear_enabled:
+                        state["enabled_instances"] = [value for value in state["enabled_instances"] if value != name]
+                        save_state(prefix, state)
                     journal.commit()
                 except BaseException:
                     journal.rollback()
                     raise
+        if selection is not None:
+            return _imported(description, name)
         return description
 
 

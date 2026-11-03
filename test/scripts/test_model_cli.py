@@ -6,6 +6,8 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import platform
+import re
 import shutil
 import socket
 import sqlite3
@@ -20,6 +22,7 @@ from process_group import run_bounded
 PARSER = argparse.ArgumentParser(add_help=False)
 PARSER.add_argument("--model", required=True)
 PARSER.add_argument("--test-algorithm", required=True)
+PARSER.add_argument("--acoustic")
 ARGS, REMAINING = PARSER.parse_known_args()
 
 
@@ -85,6 +88,67 @@ class ModelCliTest(unittest.TestCase):
         self.assertEqual(descriptor["model_id"], "1")
         (self.package / "dependency.txt").write_text("依赖变化")
         self.assertEqual(self.inspect()["version"], descriptor["version"])
+
+    def expected_compatibility(self):
+        rpc = re.search(r"set\(DCP_RPC_VERSION ([0-9]+)\)",
+                        (ROOT / "cmake/DcpRpcVersion.cmake").read_text())
+        self.assertIsNotNone(rpc)
+        architecture = {"amd64": "x86_64", "arm64": "aarch64"}.get(
+            platform.machine().lower(), platform.machine().lower())
+        return {"dcp_version": (ROOT / "VERSION").read_text().strip(),
+                "rpc_version": int(rpc.group(1)), "system": platform.system(), "arch": architecture}
+
+    def test_model_inspection_and_description_publish_the_actual_compatibility(self):
+        before = (self.package / "model_info.json").read_bytes()
+        self.assertEqual(self.inspect()["runtime_compatibility"], self.expected_compatibility())
+        result = self.run_model("--describe_config", instance_name="described", endpoint="127.0.0.1:8740")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["runtime_compatibility"], self.expected_compatibility())
+        self.assertEqual((self.package / "model_info.json").read_bytes(), before)
+
+    def test_describe_reports_selected_model_directory_as_an_absolute_normalized_path(self):
+        before = (self.package / "model_info.json").read_bytes()
+        for directory in (str(self.package), "model", "model/../model"):
+            with self.subTest(directory=directory):
+                result = self.run_model("--describe_config", model_dir=directory, instance_name="selected",
+                                        endpoint="127.0.0.1:8740")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["model_dir"], str(self.package))
+        self.assertNotIn("model_dir", self.inspect())
+        self.assertEqual((self.package / "model_info.json").read_bytes(), before)
+
+    def test_acoustic_inspection_publishes_the_same_compatibility_without_configuration(self):
+        if not ARGS.acoustic:
+            self.skipTest("未提供声学正式程序")
+        result = subprocess.run([ARGS.acoustic, "--inspect"], cwd=self.root, capture_output=True,
+                                text=True, timeout=10, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        description = json.loads(result.stdout)
+        self.assertEqual(description["runtime_compatibility"], self.expected_compatibility())
+        self.assertEqual(description["version"], self.expected_compatibility()["dcp_version"])
+
+    def test_missing_model_version_defaults_to_one_point_zero_in_all_native_modes(self):
+        self.metadata.pop("model_version")
+        self.metadata["version"] = "V9.4"
+        self.write_metadata()
+        before = (self.package / "model_info.json").read_bytes()
+        for mode in ("--inspect", "--describe_config", "--verify"):
+            with self.subTest(mode=mode):
+                result = self.run_model(mode, instance_name="defaulted", endpoint="127.0.0.1:8740")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["version"], "1.0")
+        self.assertEqual(self.inspect()["runtime_version"], "9.4")
+        self.assertEqual((self.package / "model_info.json").read_bytes(), before)
+
+    def test_explicit_empty_or_invalid_model_version_does_not_use_a_default(self):
+        for value in ("", "V", None, [], {}, 1):
+            with self.subTest(value=value):
+                self.metadata["model_version"] = value
+                self.write_metadata()
+                for mode in ("--inspect", "--describe_config", "--verify"):
+                    result = self.run_model(mode)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertTrue("model_version" in result.stderr or "模型版本" in result.stderr)
 
     def test_inspect_reports_configured_success_return_code(self):
         self.metadata["success_return_codes"] = 200

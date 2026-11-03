@@ -1,0 +1,11 @@
+#ifndef DCP_INFRA_CONFIG_RUNTIME_BUILD_INFO_H
+#define DCP_INFRA_CONFIG_RUNTIME_BUILD_INFO_H
+
+namespace dcp::runtime_build {
+inline constexpr auto kDcpVersion = "@PROJECT_VERSION@";
+inline constexpr unsigned int kRpcVersion = @DCP_RPC_VERSION@;
+inline constexpr auto kSystem = "@CMAKE_SYSTEM_NAME@";
+inline constexpr auto kArch = "@DCP_TARGET_ARCH@";
+}  // namespace dcp::runtime_build
+
+#endif

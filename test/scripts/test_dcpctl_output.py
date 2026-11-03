@@ -82,6 +82,69 @@ class OutputContractTest(unittest.TestCase):
         self.assertEqual((code, errors), (0, ""))
         self.assertEqual(json.loads(output), result)
 
+
+    def test_plugin_export_reports_directory_and_partial_failure_in_table_and_json(self):
+        directory = str(self.prefix / "exports/dcp_plugins_20261103_153000_123456")
+        result = {"completed": False, "directory": directory, "instances": ["model_01"],
+                  "packages": [{"source_instance_name": "model_01", "type": "model", "status": "exported",
+                                "path": "dcp_plugin_model_model_01_v1.5.tar.gz"},
+                               {"source_instance_name": "broken", "type": "model", "status": "failed",
+                                "error": "程序无法检查"}],
+                  "errors": {"broken": "程序无法检查"}}
+        code, output, errors, _ = self.invoke(["plugin", "export", "--all"], result)
+        self.assertEqual((code, errors), (1, ""))
+        self.assertIn("导出位置：" + directory, output)
+        self.assertIn("成功 1 个，失败 1 个", output)
+        self.assertIn("broken：程序无法检查", output)
+        code, output, errors, _ = self.invoke(["plugin", "export", "--all", "--format=json"], result)
+        self.assertEqual((code, errors), (1, ""))
+        self.assertEqual(json.loads(output), result)
+
+    def test_plugin_import_reports_skipped_items_and_keeps_one_json_document(self):
+        result = {"completed": False, "instances": ["model_01"], "packages": [],
+                  "skipped": ["/packages/declined.tar.gz"], "errors": {"/packages/broken.tar.gz": "包损坏"}}
+        code, output, errors, _ = self.invoke(["plugin", "import", "/packages", "--format=json"], result)
+        self.assertEqual((code, errors), (1, ""))
+        self.assertEqual(json.loads(output), result)
+        code, output, errors, _ = self.invoke(["plugin", "import", "/packages"], result)
+        self.assertEqual((code, errors), (1, ""))
+        self.assertIn("成功 1 个，跳过 1 个，失败 1 个", output)
+        self.assertIn("已导入（尚未启用）：model_01", output)
+
+
+    def test_plugin_export_type_filter_accepts_model_in_json_mode(self):
+        result = {"completed": True, "finished": True, "directory": str(self.prefix / "exports/result"),
+                  "instances": ["chosen"], "packages": [], "errors": {}}
+        for component in ("model",):
+            with self.subTest(component=component):
+                code, output, errors, _ = self.invoke(
+                    ["plugin", "export", "--all", "--type", component, "--format=json"], result)
+            self.assertEqual((code, errors), (0, ""))
+            self.assertEqual(json.loads(output), result)
+
+    def test_plugin_transfer_invalid_selections_fail_before_any_file_work(self):
+        commands = (["plugin", "export"], ["plugin", "export", "ocean", "--all"],
+                    ["plugin", "import"], ["plugin", "import", "/package", "--all"],
+                    ["plugin", "verify", "ocean", "--output-dir", "/backup"],
+                    ["plugin", "export", "ocean", "--yes"],
+                    ["plugin", "import", "/package", "another"],
+                    ["plugin", "export", "--all", "--type", "unknown"],
+                    ["plugin", "export", "--all", "--type", "acoustic"],
+                    ["plugin", "export", "--type", "model"],
+                    ["plugin", "export", "ocean", "--type", "model"],
+                    ["plugin", "export", "ocean", "--all", "--type", "model"],
+                    ["plugin", "import", "/package", "--type", "model"],
+                    ["plugin", "list", "--type", "model"],
+                    ["plugin", "verify", "ocean", "--type", "acoustic"])
+        for words in commands:
+            with self.subTest(words=words), mock.patch.object(sys, "argv", [
+                    "dcpctl", "--prefix", str(self.prefix), *words]), \
+                 mock.patch.object(control, "run_cli") as operation, \
+                 mock.patch.object(sys, "stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as exit:
+                control.main()
+            self.assertEqual(exit.exception.code, 2)
+            operation.assert_not_called()
+
     def test_status_exposes_model_scan_failures(self):
         self.status["watchdog"]["model_scan_errors"] = {"broken": "动态库缺失"}
         code, output, errors, _ = self.invoke(["status"], self.status)

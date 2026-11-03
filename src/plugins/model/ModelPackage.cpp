@@ -167,13 +167,10 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         if (package.externalName.empty()) {
             throw std::invalid_argument("model_info.json 缺少 name 字段");
         }
-        package.modelVersion = ReadVersion(metadata, "model_version");
+        package.modelVersion = metadata.contains("model_version") ? ReadVersion(metadata, "model_version") : "1.0";
         package.runtimeVersion = ReadVersion(metadata, "version");
         if (package.modelVersion.empty()) {
-            package.modelVersion = package.runtimeVersion;
-        }
-        if (package.modelVersion.empty()) {
-            throw std::invalid_argument("model_info.json 缺少 model_version/version 字段");
+            throw std::invalid_argument("model_info.json model_version 不能为空");
         }
         if (!IsValidPluginVersion(package.modelVersion)) {
             throw std::invalid_argument("model_info.json 模型版本必须为合法语义版本");

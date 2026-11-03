@@ -11,7 +11,8 @@
 
 | 文件 | 职责 |
 |---|---|
-| component_manager.py | 组件文件、共享资产、Model 包复制和部署端口事务，配置 `.new` 与失败回滚 |
+| component_manager.py | 组件文件、共享资产、Model 包导入和部署端口事务，配置 `.new` 与失败回滚 |
+| plugin_transfer.py | 每实例独立迁移包、版本化描述、安全 TAR 展开及批量来源发现 |
 | deployment_state.py | 安装意图、PID 身份、安装根资产访问与短文件事务锁；各状态保留独立结构 |
 | plugin_registry.py | Schema 12 预置 SQL 目录校验、身份登记及 generate/register 工具入口 |
 | process_control.py | 命令解析、配置发现、状态查询、配置/组件文件事务及看门狗装配 |
@@ -103,7 +104,7 @@ Model 使用独立实例 YAML，已导入目录名就是运行实例名，导入
 Model 组合身份来自目录中的 `function_type + id`，保留 `propogation` 拼写。包内 `model_info.json` 必须提供
 非空 function_type；导入先按规范化类型和包名匹配 plugin 的 function_type + external_name，
 通过同一只读快照确认唯一权威 model_id 和 plugin_id；身份缺失或歧义均失败，不接收手工插件 ID。
-静态库只有 plugin 身份表，实际版本取包的 model_version，缺失时取 version；新包版本不需要修改 SQL 或数据库。
+静态库只有 plugin 身份表，实际版本取包的 `model_version`，缺失时默认 1.0；显式空值、null 或非法版本拒绝，不再回退 version。新包版本不需要修改 SQL 或数据库。
 外部名称只用于包到目录的唯一映射，运行路由仍使用规范 plugin_id 和 version。
 模型 import 保留原包内容与 model_info.json，生成 plugins/model/conf/<实例名>.yaml，
 在其中保存端口和地址，不写 plugin.db 或安装状态副本，不自动启用。
@@ -135,15 +136,42 @@ python3 scripts/generate_plugin_catalog.py --check
 应先用既有停机命令完成维护。项目停止时只发现和保存意图，control 角色只配置实例；
 恢复项目或切换到执行角色后才按启用意图启动，Platform 自身不扫描或加载算法。
 
-导入名即实例名，同一模型可用不同名称重复导入：
+`plugin import/export` 仅迁移 Model 算法包，目标须已安装 DCP 和 Model 宿主；原始 Model 目录及 TAR/TAR.GZ/TGZ 仍可导入。
+内置声学继续由 DCP 全量发布和既有组件安装、卸载及启停流程管理。声学实例不能导出，声学迁移包明确拒绝导入，
+既不补装程序也不创建声学配置。Model 普通导入根据 `name小写_function_type小写` 自动命名。
+同一 plugin_id 已有实例时提示“是否再次导入？[y/n]”；y 后从基础名、_01 到 _15 选空位，n 跳过，
+空输入重新询问，EOF 不创建重复实例。`--yes` 可显式授权无人值守重复导入。
+每个 Model 逻辑插件跨版本合计最多 16 份，停止、禁用和旧别名均计数；最终在提交锁内复核，自动扫描共享上限。
+旧 import <别名> --source <目录> 用法保留，显式名称不被静默改写。
 
 ~~~bash
-dcpctl plugin import ocean_model --source /path/to/original-package
-dcpctl plugin verify ocean_model
-dcpctl plugin enable ocean_model
-dcpctl plugin import ocean_model02 --source /path/to/original-package
-dcpctl plugin enable ocean_model02
+dcpctl plugin import /path/to/original-package
+dcpctl plugin import /path/to/plugin.tar.gz
+dcpctl plugin import /path/to/export-directory
+dcpctl plugin export instance_a instance_b
+dcpctl plugin export --all
+dcpctl plugin export --all --type model
+dcpctl plugin export --all --output-dir /mnt/backup
 ~~~
+
+
+`export --all` 只选择已配置的 Model 实例，省略 `--type` 与显式 `--type model` 等价；
+`--type acoustic` 不接纳。
+`--type` 仅适用于 `plugin export --all`，不能与显式实例名混用；没有匹配实例时明确报错，不创建导出目录。
+export 必须指定实例或 --all；默认进入实际安装根/exports/`dcp_plugins_YYYYMMDD_HHMMSS_微秒/`，
+`--output-dir` 只覆盖父目录。每实例独立生成 `dcp_plugin_model_<实例名>_v<版本>.tar.gz`，
+同目录 `export_result.json` 记录完成包及失败项，终端和 JSON 均报告绝对目录。
+requested_instances 保存完整导出选择，finished 表示本轮已处理结束，completed 表示结束且无失败；中断时两者为 false，但已完成包仍可导入。
+目录导入只处理清单中的完成包；没有清单时仅枚举直接子项。批量逐包提交，保留成功包，跳过或失败各有记录，
+实际失败返回非零退出码。exports/ 属于用户导出资产，普通卸载及升级保留，根外输出目录不参与卸载。
+
+`plugin.json` 在包内保存格式版本、类型、身份、发布版本、源实例名、`compatibility` 及文件清单，
+识别不依赖文件名。原生 `runtime_compatibility` 包含 dcp_version、rpc_version、system、arch。
+Model 包保留原始元数据及全部配套文件，不携带宿主程序、数据库或目录 SQL。
+有效内链转相对链接，拒绝断链、循环、包外链接、路径穿越、重名成员、硬链接和特殊文件。
+源端口、Platform 地址、实例 YAML、启用意图、数据库、缓存和日志不迁移；目标生成独立端口和默认配置，不自动启用或启动。
+
+确认由客户端在维护锁外完成；服务端持有暂存至事务落定，最终编号、身份、上限和端口提交前重新复核。
 
 Model 监听与发布地址为 `127.0.0.1:<实例 YAML 中的固定端口>`；缓存和日志分别位于
 `data/plugins/model/<导入名>/cache` 与 `logs/plugins/model/<导入名>.log`。

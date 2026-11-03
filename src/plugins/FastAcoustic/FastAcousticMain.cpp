@@ -11,6 +11,7 @@
 
 #include "FastAcousticPlugin.h"
 #include "contracts/PluginContract.h"
+#include "infra/config/RuntimeCompatibility.h"
 #include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
 #include "infra/process/ManagedProcess.h"
@@ -96,7 +97,8 @@ int Run(dcp::process::ManagedProcess* management)
                  {"output_encodings", std::move(encodings)}}
             );
         }
-        std::cout << nlohmann::json{{"plugin_id", contract.release.pluginId},
+        std::cout << nlohmann::json{{"runtime_compatibility", dcp::DescribeRuntimeCompatibility()},
+                                    {"plugin_id", contract.release.pluginId},
                                     {"display_name", publication.DisplayName()},
                                     {"adapter", ""},
                                     {"version", contract.release.version},

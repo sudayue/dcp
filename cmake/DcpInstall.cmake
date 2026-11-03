@@ -54,6 +54,7 @@ foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
 endforeach()
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/install.sh" DESTINATION . COMPONENT platform)
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
+    "${PROJECT_SOURCE_DIR}/scripts/deploy/plugin_transfer.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/managed_process.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/maintenance.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/plugin_registry.py"

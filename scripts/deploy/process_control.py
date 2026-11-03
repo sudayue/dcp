@@ -25,7 +25,11 @@ from python_compat import to_thread, unlink_if_exists
 from maintenance import FileJournal
 from managed_process import current_runs, read_record, read_supervision, request_project_stop, stop_runs
 
-from component_manager import autostart, discover_models, import_model, install_component, install_watchdog_service, uninstall, uninstall_bundle
+from component_manager import (
+    autostart, discover_models, import_plugin, install_component, install_watchdog_service,
+    uninstall, uninstall_bundle,
+)
+from plugin_transfer import export_plugins, import_sources
 from deployment_state import (
     CONFIG_TEMPLATE_NAMES, ProcessRecord, ProcessTarget, alive_record, instance_name, lifecycle_lock, load_state,
     installed_path, manifests, safe_path, save_state, runtime_snapshot,
@@ -625,16 +629,18 @@ async def handle_operation(supervisor, operation, arguments):
         def execute():
             if operation == "plugin_import":
                 if not arguments.get("source"):
-                    raise ValueError("Model 导入必须指定 source")
+                    raise ValueError("插件导入必须指定 source")
                 if "plugin_id" in arguments:
-                    raise ValueError("Model 身份由包元数据匹配静态目录，不接受 plugin_id")
+                    raise ValueError("插件身份由正式程序和包元数据确定，不接受 plugin_id")
 
-                import_model(prefix, Path(arguments["source"]), arguments.get("name"))
+                return import_plugin(prefix, Path(arguments["source"]),
+                                     {"name": arguments.get("name"),
+                                      "allow_duplicate": arguments.get("allow_duplicate", False)})
             else:
                 selected = target(prefix, "plugin", arguments.get("name"))
                 verify_process(selected.command, cwd=prefix)
-        await to_thread(execute)
-        return {"completed": True}
+        result = await to_thread(execute)
+        return result if result is not None else {"completed": True}
     raise WatchdogError("看门狗不支持此运维操作：" + operation, "invalid_argument")
 
 
@@ -653,13 +659,14 @@ def offline_operation(prefix, operation, arguments):
         return {'phase': 'stopped', 'children': [], 'error': ''}
     if operation == "plugin_import":
         if not arguments.get("source"):
-            raise ValueError("Model 导入必须指定 --source")
+            raise ValueError("插件导入必须指定来源")
         if "plugin_id" in arguments:
-            raise ValueError("Model 身份由包元数据匹配静态目录，不接受 plugin_id")
+            raise ValueError("插件身份由正式程序和包元数据确定，不接受 plugin_id")
         ensure_offline(prefix)
 
-        import_model(prefix, Path(arguments["source"]), arguments.get("name"), offline=True)
-        return {"completed": True}
+        return import_plugin(prefix, Path(arguments["source"]),
+                             {"name": arguments.get("name"),
+                              "allow_duplicate": arguments.get("allow_duplicate", False)}, offline=True)
     change = prepare_role_change(prefix, arguments) if operation == "role_set" else None
     with lifecycle_lock(prefix):
         ensure_offline(prefix)
@@ -834,6 +841,102 @@ def read_status_query(prefix, arguments, current, cache=None):
     return {"result": result, "display": display or {}}
 
 
+def confirm_plugin_import(existing):
+    """只在客户端读取终端；确认期间看门狗与生命周期文件锁均已释放。"""
+    print("同一插件已有实例：" + "、".join(cell_text(name) for name in existing), file=sys.stderr)
+    if not sys.stdin.isatty():
+        raise ValueError("重复导入需要交互确认；无人值守请显式使用 --yes")
+    while True:
+        print("是否再次导入？[y/n]", end=" ", file=sys.stderr, flush=True)
+        answer = sys.stdin.readline()
+        if not answer:
+            raise ValueError("确认输入已结束，未再次导入")
+        answer = answer.strip().lower()
+        if answer in {"y", "n"}:
+            return answer == "y"
+        print("请输入 y 或 n。", file=sys.stderr)
+
+
+def import_plugin_command(prefix, arguments, display=None):
+    """客户端逐包编排；服务端始终拥有解包、校验和发布所借用的暂存资源。"""
+    source_argument = getattr(arguments, "source", None)
+    source = Path(source_argument if source_argument is not None else arguments.name).absolute()
+    name = arguments.name if source_argument is not None else None
+    sources = import_sources(source)
+    if name is not None and len(sources) != 1:
+        raise ValueError("显式实例名只适用于单个插件包")
+    result = {"completed": True, "instances": [], "packages": [], "skipped": [], "errors": {}}
+    for selected in sources:
+        row = {"source": str(selected)}
+        try:
+            values = {"source": str(selected), "allow_duplicate": bool(getattr(arguments, "yes", False))}
+            if name is not None:
+                values["name"] = name
+            while True:
+                current = online_status(prefix)
+                if display is not None:
+                    display["online"] = current is not None
+                if current is None:
+                    imported = offline_operation(prefix, "plugin_import", values)
+                else:
+                    imported = request(prefix, "plugin_import", timeout=240, **values)
+                if imported.get("status") != "confirmation_required":
+                    if imported.get("status") != "imported":
+                        raise ValueError("插件导入返回未知结果")
+                    row.update(imported)
+                    result["instances"].append(imported["instance_name"])
+                    break
+                if values["allow_duplicate"]:
+                    raise ValueError("插件导入确认状态异常")
+                if not confirm_plugin_import(imported["instances"]):
+                    row.update(status="skipped")
+                    result["skipped"].append(str(selected))
+                    break
+                values["allow_duplicate"] = True
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, RegistryError,
+                subprocess.SubprocessError, RuntimeError) as error:
+            diagnostic = str(error)
+            if getattr(error, "stderr", None):
+                diagnostic += "；" + str(error.stderr)[-2048:]
+            row.update(status="failed", error=diagnostic)
+            result["errors"][str(selected)] = diagnostic
+        result["packages"].append(row)
+    result["completed"] = not result["errors"]
+    return result
+
+
+def export_plugin_command(prefix, arguments):
+    """收集实例的真实类型与原生描述；导出始终使用当前调用者的文件权限。"""
+    available = configured_instances(prefix)
+    names = ([name for name, (component, _) in sorted(available.items()) if component == "model"]
+             if arguments.all else [arguments.name, *arguments.names])
+    if not names:
+        raise ValueError("没有可导出的 Model 插件实例")
+    if len(names) != len(set(names)):
+        raise ValueError("导出实例名不能重复")
+    # 类型属于命令选择边界；先完整核对，不能为了导出触碰内置声学程序或创建空目录。
+    for name in names:
+        instance_name(name)
+        component = available.get(name, (None, None))[0]
+        if component == "acoustic":
+            raise ValueError("acoustic 是内置组件，不支持插件包导入导出")
+        if component != "model":
+            raise ValueError("实例缺失或不属于可导出的 Model：" + name)
+    specifications = {}
+    read = {}
+    for name in names:
+        specification = {"type": "model"}
+        try:
+            program, _, description = plugin_config(prefix, name, read)
+            specification.update(program=program, description=description)
+            directory = Path(description["model_dir"])
+            specification["model_dir"] = directory if directory.is_absolute() else prefix / directory
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            specification["error"] = str(error)
+        specifications[name] = specification
+    return export_plugins(prefix, specifications, getattr(arguments, "output_dir", None))
+
+
 def run_cli(arguments, display=None):
     if arguments.action == "uninstall":
         return uninstall_bundle(arguments.prefix, purge=arguments.purge)
@@ -866,8 +969,14 @@ def run_cli(arguments, display=None):
             if display is not None:
                 display.update(response.get("display", {}))
             return result
+    if arguments.action == "plugin" and arguments.operation == "export":
+        return export_plugin_command(prefix, arguments)
+    if arguments.action == "plugin" and arguments.operation == "import":
+        return import_plugin_command(prefix, arguments, display)
     values = {key: value for key, value in vars(arguments).items()
-              if key not in {"prefix", "action", "operation", "format", "verbose", "foreground"} and value is not None}
+              if key not in {"prefix", "action", "operation", "format", "verbose", "foreground",
+                              "names", "all", "output_dir", "yes"} and value is not None
+              }
     if "source" in values:
         values["source"] = str(values["source"].resolve())
     if "timeout" in values:
@@ -1389,6 +1498,21 @@ def render_result(arguments, result, display, instances):
             lines.append("等待加载注册：" + "、".join(map(cell_text, result["instances"])))
         for name, message in result["errors"].items():
             lines.append("模型发现 " + cell_text(name) + "：" + cell_text(message))
+    elif (action, operation) == ("plugin", "export"):
+        lines = [f"插件导出完成：成功 {len(result['instances'])} 个，失败 {len(result['errors'])} 个。",
+                 "导出位置：" + cell_text(result["directory"])]
+        for package in result["packages"]:
+            if package["status"] == "exported":
+                lines.append(cell_text(package["source_instance_name"]) + "：" + cell_text(package["path"]))
+        for name, message in result["errors"].items():
+            lines.append("导出失败 " + cell_text(name) + "：" + cell_text(message))
+    elif (action, operation) == ("plugin", "import") and "instances" in result:
+        lines = [f"插件导入完成：成功 {len(result['instances'])} 个，"
+                 f"跳过 {len(result.get('skipped', []))} 个，失败 {len(result['errors'])} 个。"]
+        if result["instances"]:
+            lines.append("已导入（尚未启用）：" + "、".join(map(cell_text, result["instances"])))
+        for name, message in result["errors"].items():
+            lines.append("导入失败 " + cell_text(name) + "：" + cell_text(message))
     elif action == "plugin":
         name = cell_text(arguments.name)
         messages = {"enable": f"实例 {name} 已启用。", "disable": f"实例 {name} 已禁用。",
@@ -1473,9 +1597,16 @@ def main():
             command.add_argument("--runtime-db", type=Path)
         add_output_arguments(command, detailed=action == "status")
     command = commands.add_parser("plugin")
-    command.add_argument("operation", choices=("verify", "import", "install", "uninstall", "enable", "disable", "list", "scan"))
+    command.add_argument("operation", choices=(
+        "verify", "import", "export", "install", "uninstall", "enable", "disable", "list", "scan"))
     command.add_argument("name", nargs="?")
-    command.add_argument("--source", type=Path)
+    command.add_argument("names", nargs="*", help="导出时可继续指定多个插件实例名")
+    command.add_argument("--source", type=Path, help="组件安装来源；导入时兼容旧显式实例名用法")
+    command.add_argument("--output-dir", type=Path, help="导出父目录，默认 <安装根>/exports")
+    command.add_argument("--yes", action="store_true", help="明确同意重复导入，仍执行编号及 16 份上限")
+    command.add_argument("--all", action="store_true", help="导出全部已配置的 Model 实例")
+    command.add_argument("--type", dest="plugin_type", choices=("model",),
+                         help="兼容显式指定 model，仅适用于 plugin export --all；不支持内置 acoustic")
     add_output_arguments(command, detailed=True)
     command = commands.add_parser("watchdog")
     command.add_argument("operation", choices=("start", "stop", "restart", "status", "run", 'service-stop', 'service-stop-post'),
@@ -1500,8 +1631,27 @@ def main():
         parser.error("watchdog run 使用守护进程日志，不接受 --format")
     if args.action == "plugin" and args.operation == "scan" and args.name:
         parser.error("plugin scan 扫描整个模型目录，不接受实例名")
-    if args.action == "plugin" and args.operation not in {"list", "scan"} and not args.name:
-        parser.error("插件操作必须指定组件或实例名")
+    if args.action == "plugin":
+        if args.names and args.operation != "export":
+            parser.error("只有 plugin export 接受多个实例名")
+        if args.all and args.operation != "export":
+            parser.error("--all 只适用于 plugin export")
+        if args.plugin_type is not None and (args.operation != "export" or not args.all):
+            parser.error("--type 只适用于 plugin export --all")
+        if args.output_dir is not None and args.operation != "export":
+            parser.error("--output-dir 只适用于 plugin export")
+        if args.yes and args.operation != "import":
+            parser.error("--yes 只适用于 plugin import")
+        if args.operation == "export":
+            if args.all == bool(args.name):
+                parser.error("请指定插件实例名或 --all，且两者不能同时使用")
+            if args.source is not None:
+                parser.error("插件导出不接受 --source")
+        elif args.operation == "import":
+            if not args.name and args.source is None:
+                parser.error("请指定插件压缩包或包所在目录")
+        elif args.operation not in {"list", "scan"} and not args.name:
+            parser.error("插件操作必须指定组件或实例名")
     if args.action == "role" and args.operation == "set" and not args.role:
         parser.error("role set 必须指定目标角色")
     if args.action in {"start", "stop", "restart"} and args.kind == "plugin" and not args.name:
@@ -1533,6 +1683,8 @@ def main():
         if args.format == "json":
             output = json.dumps(result, ensure_ascii=False, indent=2)
         print(output)
+        if args.action == "plugin" and args.operation in {"import", "export"} and result.get("errors"):
+            return 1
     except (OSError, ValueError, KeyError, sqlite3.Error, RegistryError, subprocess.SubprocessError, RuntimeError) as error:
         print(command_error(args, error), file=sys.stderr)
         return 1

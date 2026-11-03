@@ -543,9 +543,9 @@ ID 9 的 `am_reverb_p_sm_kylin_lib_IOA` 保持独立身份，不建立名称别�
 目录身份齐全只表示可匹配，实际运行仍须提供完整模型包并通过动态库加载与计算验证。
 组合键 function_type + id 形成逻辑身份，保留 propogation 拼写。导入与启动在同一只读快照中按规范化类型和包名匹配 plugin 的 function_type + external_name，
 取得唯一权威 model_id、plugin_id；身份缺失或歧义均拒绝，包内可选 id 只核对，不参与选择。
-静态库仅有 plugin 身份表，不保存版本；实际模型版本取 model_version，缺失时取 version，规范化并校验后用于运行发布。
+静态库仅有 plugin 身份表，不保存版本；实际模型版本取 `model_version`，字段缺失时使用 1.0；显式空值、null 或非法版本均拒绝，不再回退 version。去除前导 V/v 并校验后用于运行发布；version 仅描述包内运行库版本。
 同一身份的新版本无需更新 SQL 或数据库，可以用不同导入名同时运行。外部名称仅用于包匹配，运行选择仍使用 plugin_id + version。
-模型包的来源目录名不参与身份匹配；显式 import 的实例名来自命令参数，自动扫描时才以目录名作为实例名。
+模型包的来源目录名不参与身份匹配；普通 import 根据包内 name 和 function_type 生成实例名，旧显式名称入口保留为别名；自动扫描仍以目录名作为实例名。
 静态身份没有 enabled；enabled_operations 属于一次运行实例的能力策略。
 worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/名称、完整发布与启用子集，
 operation_runtime是完整操作的唯一落库表示，保存逐操作encoding和实际启用能力，不再保存种类或双写JSON。
@@ -684,6 +684,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 | 文件 | 职责 |
 |---|---|
 | component_manager.py | 文件、共享资产、组件清单及 Model 包导入的事务 |
+| plugin_transfer.py | 独立插件迁移包、安全 TAR 展开、结果清单及批量来源发现 |
 | deployment_state.py | 安装意图、资产访问与 PID 身份的共享规则；各持久结构保持独立 |
 | plugin_registry.py | 预置 SQL 身份目录初始化、静态目录校验与身份登记 |
 | process_control.py | 命令/配置/状态处理、部署维护编排与看门狗装配 |
@@ -820,31 +821,64 @@ sudo dcpctl uninstall --purge
 应先用既有停机命令完成维护。项目停止时只发现和保存意图，control 角色只配置实例；
 恢复项目或切换到执行角色后才按启用意图启动，Platform 自身不扫描或加载算法。
 
-原格式 Model 导入接收解压后的包目录，`--source` 必须直接包含 `model_info.json` 和 `lib/`，
-不接收 ZIP/TAR 压缩文件。源目录可放在安装根之外，导入后复制到 `<安装根>/plugins/model/models/<导入名>/`。
-Model 宿主程序不包含实际算法；导入先匹配预置静态身份，再复制包并生成实例 YAML，不写 plugin.db。
-导入名即实例名，不自动启用。同一模型需要多个运行实例时，用不同名称重复导入。
+### 插件包导入导出
 
-在安装根目录执行：
+`plugin import/export` 仅支持 Model 算法包迁移，目标须已安装 DCP 及 Model 宿主。
+内置 acoustic 继续通过 DCP 全量包和既有组件 install/uninstall、启停流程管理；
+显式导出声学实例或导入声学迁移归档均明确拒绝，不导入声学程序或实例配置。
+每个所选实例生成一个独立压缩包，不合并成批量大包，也不因模型相同而去重。停止或禁用但配置有效的实例可以导出。
 
 ```bash
-dcpctl plugin import ocean_model --source /path/to/original-package
-dcpctl plugin verify ocean_model
-dcpctl plugin enable ocean_model
-# 同一模型的第二个实例具有独立端口、缓存和日志。
-dcpctl plugin import ocean_model02 --source /path/to/original-package
-dcpctl plugin enable ocean_model02
+dcpctl plugin export am_bellhop_kylin_lib_ioa_propogation
+dcpctl plugin export instance_a instance_b
+dcpctl plugin export --all
+dcpctl plugin export --all --type model
+dcpctl plugin export --all --output-dir /mnt/backup
+dcpctl plugin import /path/to/plugin.tar.gz
+dcpctl plugin import /path/to/export-directory
 ```
 
-导入检查并复制包，将包和配置作为同一导入事务发布；不覆盖已存在导入目录、不改写原 model_info.json。
-首个发布前持久登记本次新目录的准确设备/inode、配置及暂存路径所有权；prepared 中断恢复撤销本次产物，committed 保留两者。
-扫描前先恢复，半发布不会被自动发现并启用；未知既存或替换目录保留，不扩大删除范围。
-生成的实例 YAML 只保存包路径、实例名和地址；可选 max_running 不能超过包并发。
-看门狗向正式宿主传入 config；inspect 只检查包元数据，verify 加载外部库检查 ABI。
-离线导入与 verify 使用独立 POSIX 会话清理校验产生的同组派生进程。
-实例 YAML 的 endpoint 保存分配的固定端口，监听和登记为 `127.0.0.1:<端口>`；缓存与日志分别为
-`data/plugins/model/<导入名>/cache` 和 `logs/plugins/model/<导入名>.log`。启用后由看门狗管理实际进程。
-启停使用 PID、启动时间和实际可执行路径校验，旧 PID 记录不会停止其他进程。
+
+`export --all` 只选择已配置的 Model 实例；`--type model` 保留为兼容写法，省略时行为相同。
+`--type acoustic` 不接纳。
+`--type` 仅适用于 `plugin export --all`，不能与显式实例名混用；没有匹配实例时明确报错，不创建导出目录。
+export 必须指定实例或 --all，两者不能混用。默认在实际安装根的 exports/ 下排他创建
+`dcp_plugins_YYYYMMDD_HHMMSS_微秒/`；`--output-dir` 只改变父目录。默认及 JSON 输出均报告最终绝对路径。
+每包文件名为 `dcp_plugin_model_<实例名>_v<发布版本>.tar.gz`，包描述的 type 固定为 model。
+同目录 `export_result.json` 的 `requested_instances` 保存完整选择，`finished` 表示整轮已处理结束，
+`completed` 表示已结束且无失败；中断时两者均为 false，已经发布的成功包仍可独立或按目录导入。
+清单记录成功包和失败项；一项失败保留同批其他成功包，并返回非零退出码。
+归档先完整写入临时文件再发布，不覆盖既有文件。exports/ 不纳入组件受管文件，升级和普通卸载保留；
+整根 --purge 按既有规则删除，根外导出目录不参与卸载。
+
+每包的 `plugin.json` 保存格式版本、type、plugin_id、version、`source_instance_name`、`compatibility` 和文件清单。
+导入从包内描述核对 Model 类型及身份，不依赖文件名。保存原 model_info.json、lib/、脚本及配套资源。
+源实例名和兼容摘要仅用于追溯，不迁移源端口、Platform 地址、实例 YAML、启用意图、数据库、缓存或日志。
+Model 的 `--describe_config` 同时返回实际包目录 `model_dir` 的绝对规范路径，供导出工具定位正文。
+`runtime_compatibility` 是原生只读摘要，包含 dcp_version、rpc_version、system、arch，由 CMake 的唯一版本来源生成；
+原生配置描述以及插件 inspect 提供该摘要，不从压缩包文件名或已安装清单猜测版本。
+
+普通 Model 导入不要求填写名称，基础名为 `name小写_function_type小写`，例如 am_bellhop_kylin_lib_ioa_propogation。
+名称沿用安全字符及长度规则并预留 _15 空间，非法或过长时报错，不静默改写。
+原格式 Model 目录和单包 TAR/TAR.GZ/TGZ 仍可导入。旧命令 dcpctl plugin import <别名> --source <目录> 保留，
+指定名称按原值使用，重名时报冲突。新实例使用独立配置、空闲固定端口及目标默认部署参数，不自动启用或启动。
+
+同一逻辑插件已经存在时，先列出已有实例，再由客户端提示“是否再次导入？[y/n]”；
+y 确认后从基础名、_01 到 _15 按顺序选择空位，n 跳过当前包，空输入重新询问。EOF 或无法交互时不创建重复实例；
+无人值守可显式使用 `--yes`。每个 plugin_id 当前最多保留 16 份，跨版本、停止、禁用和旧别名均计入；
+达到上限直接拒绝新增，存量不删除、不重命名，删除后可复用空位。无法可靠读取的现有配置不能漏计。
+自动发现新增实例执行同一上限检查，已有实例保持原样。
+
+目录批量导入按 `export_result.json` 只接纳已完成包；其他来源目录仅按稳定顺序检查直接子项，不递归遍历。
+每包独立提交，成功项不因后续失败回退；拒绝确认记为跳过，真实失败返回非零。结果保留来源及实际实例名，重复模型条目不会相互覆盖。
+TAR 展开拒绝路径穿越、重名成员、链接父目录、硬链接和特殊文件；只接纳有效包内链接，导出时转为相对链接。
+原包元数据及静态身份库不改写，ABI 校验在独立 POSIX 会话完成并清理同组派生进程。
+
+确认输入发生在客户端且不持维护锁；提交端在生命周期锁内重新统计、选择名称、复核身份及分配端口，
+防止并发导入或扫描重名、超限。Model 的包与配置仍由现有持久事务同时发布，
+prepared 恢复撤销本次对象，committed 保留；新目录按设备/inode 核对归属，未知替换对象保留。
+半发布包不能被自动扫描启用，暂存由服务端持有至事务落定，客户端退出不提前清理服务端仍使用的资源。
+
 `dcpctl status all --format=json` 在线提供 watchdog 状态与 children 的 phase/pid/starts_in_window/error，
 plugins 独立报告组件安装和实例 enabled；离线可通过本地记录、配置和只读投影提供进程诊断。
 配置端点和投影不代替实际进程状态；投影里有能力不等于本机进程运行，也不证明实时租约仍有效。

@@ -245,14 +245,14 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_import_dispatch_does_not_accept_or_forward_manual_identity(self):
         source = self.prefix / "external-model"
-        with mock.patch.object(deployment, "import_model") as importer, \
+        with mock.patch.object(deployment, "import_plugin") as importer, \
              mock.patch.object(deployment, "ensure_offline"):
             deployment.offline_operation(self.prefix, "plugin_import", {"name": "ram_01", "source": str(source)})
-            importer.assert_called_once_with(self.prefix, source, "ram_01", offline=True)
+            importer.assert_called_once_with(self.prefix, source, {"name": "ram_01", "allow_duplicate": False}, offline=True)
             importer.reset_mock()
             await deployment.handle_operation(
                 self.supervisor(), "plugin_import", {"name": "ram_02", "source": str(source)})
-            importer.assert_called_once_with(self.prefix, source, "ram_02")
+            importer.assert_called_once_with(self.prefix, source, {"name": "ram_02", "allow_duplicate": False})
             importer.reset_mock()
             arguments = {"name": "ram_01", "source": str(source), "plugin_id": "model.propogation.1"}
             with self.assertRaisesRegex(ValueError, "不接受 plugin_id"):
@@ -672,6 +672,163 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(load_state(self.prefix)["enabled_instances"], [])
         self.assertEqual(load_state(self.prefix)["removed_components"], ["acoustic"])
 
+
+
+class PluginTransferCliTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="dcp-transfer-cli-")
+        self.addCleanup(self.temporary.cleanup)
+        self.prefix = Path(self.temporary.name)
+        self.source = self.prefix / "model.tar.gz"
+        self.arguments = argparse.Namespace(name=str(self.source), source=None, yes=False)
+        self.imported = {"status": "imported", "instance_name": "model_propogation",
+                         "plugin_id": "model.propogation.1", "version": "1.5", "type": "model"}
+        self.confirmation = {"status": "confirmation_required", "instances": ["legacy_alias"],
+                             "plugin_id": "model.propogation.1", "version": "1.5", "type": "model"}
+
+    def test_confirmation_is_client_owned_and_retries_only_after_yes(self):
+        with mock.patch.object(deployment, "import_sources", return_value=[self.source]), \
+             mock.patch.object(deployment, "online_status", return_value={"phase": "running"}), \
+             mock.patch.object(deployment, "request", side_effect=[self.confirmation, self.imported]) as request, \
+             mock.patch.object(deployment, "offline_operation") as offline, \
+             mock.patch.object(deployment, "confirm_plugin_import", return_value=True) as confirm:
+            result = deployment.import_plugin_command(self.prefix, self.arguments)
+        self.assertEqual(result["instances"], ["model_propogation"])
+        self.assertEqual(result["errors"], {})
+        confirm.assert_called_once_with(["legacy_alias"])
+        self.assertEqual([call.kwargs["allow_duplicate"] for call in request.call_args_list], [False, True])
+        self.assertTrue(all(call.args == (self.prefix, "plugin_import") for call in request.call_args_list))
+        self.assertTrue(all(call.kwargs["timeout"] == 240 for call in request.call_args_list))
+        offline.assert_not_called()
+
+    def test_declining_confirmation_skips_without_retrying_or_marking_failure(self):
+        with mock.patch.object(deployment, "import_sources", return_value=[self.source]), \
+             mock.patch.object(deployment, "online_status", return_value=None), \
+             mock.patch.object(deployment, "offline_operation", return_value=self.confirmation) as operation, \
+             mock.patch.object(deployment, "confirm_plugin_import", return_value=False):
+            result = deployment.import_plugin_command(self.prefix, self.arguments)
+        operation.assert_called_once()
+        self.assertEqual(result["instances"], [])
+        self.assertEqual(result["skipped"], [str(self.source)])
+        self.assertEqual(result["packages"][0]["status"], "skipped")
+        self.assertTrue(result["completed"])
+
+    def test_yes_authorizes_duplicate_without_reading_stdin(self):
+        self.arguments.yes = True
+        with mock.patch.object(deployment, "import_sources", return_value=[self.source]), \
+             mock.patch.object(deployment, "online_status", return_value=None), \
+             mock.patch.object(deployment, "offline_operation", return_value=self.imported) as operation, \
+             mock.patch.object(deployment, "confirm_plugin_import") as confirm:
+            result = deployment.import_plugin_command(self.prefix, self.arguments)
+        self.assertTrue(operation.call_args.args[2]["allow_duplicate"])
+        self.assertTrue(result["completed"])
+        confirm.assert_not_called()
+
+    def test_noninteractive_and_eof_never_authorize_duplicate(self):
+        for interactive in (False, True):
+            incoming = io.StringIO("")
+            incoming.isatty = lambda: interactive
+            with self.subTest(interactive=interactive), \
+                 mock.patch.object(sys, "stdin", incoming), \
+                 mock.patch.object(sys, "stderr", new_callable=io.StringIO) as errors:
+                with self.assertRaises(ValueError):
+                    deployment.confirm_plugin_import(["legacy"])
+                self.assertIn("已有实例：legacy", errors.getvalue())
+
+    def test_empty_or_invalid_answer_repeats_exact_prompt_on_stderr(self):
+        for text, expected, repeats in (("\ny\n", True, 2), ("other\nn\n", False, 2)):
+            incoming = io.StringIO(text)
+            incoming.isatty = lambda: True
+            with self.subTest(text=text), mock.patch.object(sys, "stdin", incoming), \
+                 mock.patch.object(sys, "stdout", new_callable=io.StringIO) as output, \
+                 mock.patch.object(sys, "stderr", new_callable=io.StringIO) as errors:
+                self.assertEqual(deployment.confirm_plugin_import(["legacy"]), expected)
+            self.assertEqual(output.getvalue(), "")
+            self.assertEqual(errors.getvalue().count("是否再次导入？[y/n]"), repeats)
+
+    def test_batch_failure_continues_and_keeps_distinct_source_results(self):
+        other = self.prefix / "other.tar.gz"
+        with mock.patch.object(deployment, "import_sources", return_value=[self.source, other]), \
+             mock.patch.object(deployment, "online_status", return_value=None), \
+             mock.patch.object(deployment, "offline_operation",
+                               side_effect=[ValueError("损坏的插件包"), self.imported]):
+            result = deployment.import_plugin_command(self.prefix, self.arguments)
+        self.assertFalse(result["completed"])
+        self.assertEqual(result["instances"], ["model_propogation"])
+        self.assertEqual(result["errors"], {str(self.source): "损坏的插件包"})
+        self.assertEqual([row["source"] for row in result["packages"]], [str(self.source), str(other)])
+
+    def test_export_all_selects_only_model_without_using_privileged_ipc(self):
+        arguments = argparse.Namespace(all=True, name=None, names=[], output_dir=self.prefix / "backup")
+        available = {"ocean": ("model", self.prefix / "ocean.yaml"),
+                     "sound": ("acoustic", self.prefix / "sound.yaml")}
+        profile = {"plugin_id": "model.propogation.1", "version": "1.5", "instance_name": "ocean",
+                   "model_dir": "plugins/model/models/ocean"}
+        with mock.patch.object(deployment, "configured_instances", return_value=available), \
+             mock.patch.object(deployment, "plugin_config",
+                               return_value=(self.prefix / "program", available["ocean"][1], profile)) as native, \
+             mock.patch.object(deployment, "export_plugins", return_value={"completed": True}) as exporter, \
+             mock.patch.object(deployment, "request") as request:
+            result = deployment.export_plugin_command(self.prefix, arguments)
+        specifications = exporter.call_args.args[1]
+        self.assertEqual(set(specifications), {"ocean"})
+        self.assertEqual(specifications["ocean"]["type"], "model")
+        self.assertEqual(specifications["ocean"]["model_dir"], self.prefix / "plugins/model/models/ocean")
+        self.assertEqual([call.args[1] for call in native.call_args_list], ["ocean"])
+        self.assertEqual(exporter.call_args.args[2], arguments.output_dir)
+        self.assertTrue(result["completed"])
+        request.assert_not_called()
+
+    def test_explicit_model_type_filter_keeps_model_selection_before_description(self):
+        arguments = argparse.Namespace(all=True, name=None, names=[], plugin_type="model", output_dir=None)
+        available = {"ocean": ("model", self.prefix / "ocean.yaml"),
+                     "sound": ("acoustic", self.prefix / "sound.yaml")}
+        profile = {"plugin_id": "model.propogation.1", "version": "1.5", "instance_name": "ocean",
+                   "model_dir": "plugins/model/models/ocean"}
+        with mock.patch.object(deployment, "configured_instances", return_value=available), \
+             mock.patch.object(deployment, "plugin_config",
+                               return_value=(self.prefix / "program", available["ocean"][1], profile)) as native, \
+             mock.patch.object(deployment, "export_plugins", return_value={"completed": True}) as exporter:
+            result = deployment.export_plugin_command(self.prefix, arguments)
+        self.assertEqual([call.args[1] for call in native.call_args_list], ["ocean"])
+        self.assertEqual(set(exporter.call_args.args[1]), {"ocean"})
+        self.assertTrue(result["completed"])
+
+    def test_no_model_instances_fail_without_exporter_or_output_directory(self):
+        available = {"sound": ("acoustic", self.prefix / "sound.yaml")}
+        output = self.prefix / "backup"
+        for selected in (None, "model"):
+            arguments = argparse.Namespace(all=True, name=None, names=[], plugin_type=selected, output_dir=output)
+            with self.subTest(selected=selected), \
+                 mock.patch.object(deployment, "configured_instances", return_value=available), \
+                 mock.patch.object(deployment, "plugin_config") as native, \
+                 mock.patch.object(deployment, "export_plugins") as exporter:
+                with self.assertRaises(ValueError):
+                    deployment.export_plugin_command(self.prefix, arguments)
+            native.assert_not_called()
+            exporter.assert_not_called()
+            self.assertFalse(output.exists())
+
+    def test_explicit_acoustic_export_is_rejected_before_description_or_output(self):
+        arguments = argparse.Namespace(all=False, name="sound", names=[], plugin_type=None,
+                                       output_dir=self.prefix / "backup")
+        with mock.patch.object(deployment, "configured_instances",
+                               return_value={"sound": ("acoustic", self.prefix / "sound.yaml")}), \
+             mock.patch.object(deployment, "plugin_config") as native, \
+             mock.patch.object(deployment, "export_plugins") as exporter:
+            with self.assertRaisesRegex(ValueError, "acoustic.*不支持"):
+                deployment.export_plugin_command(self.prefix, arguments)
+        native.assert_not_called()
+        exporter.assert_not_called()
+        self.assertFalse(arguments.output_dir.exists())
+
+    def test_explicit_export_selection_rejects_repeated_names(self):
+        arguments = argparse.Namespace(all=False, name="ocean", names=["ocean"], output_dir=None)
+        with mock.patch.object(deployment, "configured_instances", return_value={"ocean": ("model", self.source)}), \
+             mock.patch.object(deployment, "export_plugins") as exporter:
+            with self.assertRaisesRegex(ValueError, "不能重复"):
+                deployment.export_plugin_command(self.prefix, arguments)
+        exporter.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

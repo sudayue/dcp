@@ -97,6 +97,36 @@ TEST_F(ModelPackageTest, PreservesExternalNameAndNormalizesActualVersions)
     EXPECT_EQ(package->maxQueued, 0U);
 }
 
+TEST_F(ModelPackageTest, MissingModelVersionUsesOnePointZeroWithoutRuntimeVersionFallback)
+{
+    m_metadata.erase("model_version");
+    m_metadata["version"] = "V9.4";
+    WriteMetadata();
+    std::string error;
+    auto package = ModelPackage::Read(m_directory, error);
+    ASSERT_TRUE(package) << error;
+    EXPECT_EQ(package->modelVersion, "1.0");
+    EXPECT_EQ(package->runtimeVersion, "9.4");
+
+    m_metadata.erase("version");
+    WriteMetadata();
+    package = ModelPackage::Read(m_directory, error);
+    ASSERT_TRUE(package) << error;
+    EXPECT_EQ(package->modelVersion, "1.0");
+    EXPECT_EQ(package->runtimeVersion, "1.0");
+}
+
+TEST_F(ModelPackageTest, ExplicitEmptyOrInvalidModelVersionDoesNotUseDefault)
+{
+    for (const auto& value : nlohmann::json::array({nullptr, "", "V", 1, nlohmann::json::array(), "invalid"})) {
+        m_metadata["model_version"] = value;
+        WriteMetadata();
+        std::string error;
+        EXPECT_FALSE(ModelPackage::Read(m_directory, error)) << value;
+        EXPECT_FALSE(error.empty());
+    }
+}
+
 TEST_F(ModelPackageTest, DefaultssuccessCodeToZeroAndAcceptsIntBounds)
 {
     std::string error;

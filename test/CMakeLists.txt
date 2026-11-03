@@ -108,6 +108,11 @@ if(DCP_PYTHON3_EXECUTABLE)
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
+        NAME dcp_scripts_plugin_transfer_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_plugin_transfer.py
+        MODULE scripts LAYER integration TIMEOUT 60
+    )
+    dcp_add_script_test(
         NAME dcp_scripts_package_install_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_package_install.py
         # 含独立 CMake/文件事务夹具，完整集合实测接近 120 秒；不调整生产期限。

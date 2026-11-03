@@ -1,8 +1,11 @@
 # 与业务无关的配置、日志、身份和端点基础工具。
-add_library(dcp_config STATIC config/YamlReader.cpp)
+configure_file("${PROJECT_SOURCE_DIR}/cmake/DcpRuntimeBuildInfo.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RuntimeBuildInfo.h" @ONLY)
+add_library(dcp_config STATIC config/YamlReader.cpp config/RuntimeCompatibility.cpp)
 add_library(dcp::config ALIAS dcp_config)
-target_include_directories(dcp_config PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dcp_config PUBLIC dcp::yaml_cpp PRIVATE dcp::warnings)
+target_include_directories(dcp_config PUBLIC ${PROJECT_SOURCE_DIR}/src
+    PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(dcp_config PUBLIC dcp::yaml_cpp nlohmann_json::nlohmann_json PRIVATE dcp::warnings)
 
 add_library(dcp_process_identity STATIC process/ProcessIdentity.cpp)
 add_library(dcp::process_identity ALIAS dcp_process_identity)

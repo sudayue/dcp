@@ -2,6 +2,7 @@
 """全量包真实安装、看门狗运维、Model 导入和同步 HTTP 消费验证。"""
 
 import argparse
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -181,6 +182,9 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
                  "plugins/model/models/model_node/model_info.json", "plugins/model/models/model_node/lib/libtest_algo.so"):
         path = prefix / name
         retained[path] = path.read_bytes()
+    for path in (prefix / "exports").rglob("*"):
+        if path.is_file():
+            retained[path] = path.read_bytes()
     records = [json.loads(path.read_text()) for path in (prefix / "run").glob("*.pid")]
     assert len(records) >= 3 and all(process_alive(record) for record in records), records
     budget_before_uninstall = platform_budget(prefix)
@@ -233,6 +237,8 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
     assert not prefix.exists() and not prefix.is_symlink()
     assert not command_link.exists() and not command_link.is_symlink()
     assert external_file.read_bytes() == b"outside installation\n"
+    outside_packages = list((temporary / "plugin-export-outside").glob("dcp_plugins_*/*.tar.gz"))
+    assert len(outside_packages) == 1 and outside_packages[0].is_file()
     print("整套卸载验收通过：PATH 入口、真实退出、默认保留配置/数据库/模型及改动，复装后 purge 不越过外链")
 
 
@@ -275,6 +281,97 @@ def check_linked_runtime(package, temporary):
         if ctl.exists():
             execute([ctl, "watchdog", "stop"], timeout=100)
     print("外链运行目录验收通过：链接安装入口、配置角色、真实启动及清除后外部数据保留")
+
+
+def check_plugin_transfer(prefix, package, temporary):
+    """正式包跨安装根迁移仅处理 Model，内置声学的程序、配置和归属保持不变。"""
+    ctl = prefix / "bin/dcpctl"
+    acoustic_program = prefix / "plugins/acoustic/bin/dcp_plugin_acoustic"
+    acoustic_config = prefix / "plugins/acoustic/conf/acoustic.yaml"
+    acoustic_before = (hash_file(acoustic_program), acoustic_config.read_bytes())
+    exported = json_command(ctl, "plugin", "export", "--all", "--format=json")
+    directory = Path(exported["directory"])
+    assert directory.parent == prefix / "exports" and directory.is_absolute(), exported
+    assert exported["completed"] and not exported["errors"], exported
+    assert set(exported["instances"]) == {"model_node", "model_node02"}, exported
+    assert len(exported["packages"]) == 2
+    assert json.loads((directory / "export_result.json").read_text()) == exported
+    for row in exported["packages"]:
+        assert row["status"] == "exported" and row["type"] == "model"
+        assert row["path"].startswith("dcp_plugin_model_")
+        with tarfile.open(directory / row["path"]) as stream:
+            descriptor = json.load(stream.extractfile("plugin.json"))
+            assert descriptor["source_instance_name"] == row["source_instance_name"]
+            assert descriptor["compatibility"]["rpc_version"] > 0
+    previous_directories = set((prefix / "exports").iterdir())
+    for selection in (["acoustic"], ["--all", "--type", "acoustic"]):
+        rejected = subprocess.run([str(ctl), "plugin", "export", *selection],
+                                  capture_output=True, text=True, timeout=30)
+        assert rejected.returncode != 0, rejected
+    assert set((prefix / "exports").iterdir()) == previous_directories
+    assert (hash_file(acoustic_program), acoustic_config.read_bytes()) == acoustic_before
+    external = json_command(ctl, "plugin", "export", "model_node", "--output-dir",
+                            temporary / "plugin-export-outside", "--format=json")
+    assert Path(external["directory"]).parent == temporary / "plugin-export-outside"
+    assert external["completed"] and len(external["packages"]) == 1, external
+    parent = temporary / "transfer-target"
+    target = parent / "dcp"
+    execute(["bash", package / "install.sh", "--prefix", parent,
+             "--command-dir", parent / "commands", "--service-manager", "manual"], timeout=150)
+    target_ctl = target / "bin/dcpctl"
+    database = target / "data/db/plugin.db"
+    database_before = database.read_bytes()
+    acoustic_targets = ("plugins/acoustic/bin/dcp_plugin_acoustic", "plugins/acoustic/conf/acoustic.yaml",
+                        "manifests/acoustic.json")
+    target_acoustic_before = {name: (target / name).read_bytes() for name in acoustic_targets}
+    imported = json_command(target_ctl, "plugin", "import", directory, "--yes", "--format=json")
+    base = "am_bellhop_kylin_lib_ioa_propogation"
+    assert imported["completed"] and not imported["errors"], imported
+    assert set(imported["instances"]) == {base, base + "_01"}, imported
+    assert database.read_bytes() == database_before
+    endpoints = []
+    for row in imported["packages"]:
+        assert row["type"] == "model"
+        name = row["instance_name"]
+        configuration = json.loads((target / f"plugins/model/conf/{name}.yaml").read_text())
+        assert configuration["instance_name"] == name
+        assert configuration["platform_endpoint"] == "127.0.0.1:8720"
+        endpoints.append(configuration["endpoint"])
+        assert json_command(target_ctl, "plugin", "verify", name, "--format=json") == {"completed": True}
+        original = prefix / ("plugins/model/models/model_node" + ("02" if row["version"] == "1.6" else ""))
+        copied = target / configuration["model_dir"]
+        assert (copied / "model_info.json").read_bytes() == (original / "model_info.json").read_bytes()
+        assert (copied / "lib/libtest_algo.so").is_symlink() == (original / "lib/libtest_algo.so").is_symlink()
+        if (original / "lib/libtest_algo.so").is_symlink():
+            assert os.readlink(copied / "lib/libtest_algo.so") == os.readlink(original / "lib/libtest_algo.so")
+        assert hash_file(copied / "lib/libtest_algo.so") == hash_file(original / "lib/libtest_algo.so")
+    assert len(set(endpoints)) == 2, endpoints
+    state_path = target / ".dcp-installation.json"
+    assert json.loads(state_path.read_text())["enabled_instances"] == ["acoustic"]
+    assert not (target / "run/watchdog.pid").exists()
+    refused = subprocess.run([str(target_ctl), "plugin", "import",
+                              str(directory / exported["packages"][0]["path"]), "--format=json"],
+                             capture_output=True, text=True, timeout=150)
+    assert refused.returncode != 0 and "交互确认" in refused.stdout, refused
+    assert not (target / "plugins/model/conf" / (base + "_02.yaml")).exists()
+    # 旧声学迁移包必须拒绝，而非补装、创建实例或执行包中程序。
+    old_acoustic = temporary / "old-acoustic-package.tar.gz"
+    descriptor = json.dumps({"format_version": 1, "type": "acoustic", "files": []}).encode()
+    with tarfile.open(old_acoustic, "w:gz") as archive:
+        member = tarfile.TarInfo("plugin.json")
+        member.size = len(descriptor)
+        archive.addfile(member, io.BytesIO(descriptor))
+    rejected = subprocess.run([str(target_ctl), "plugin", "import", str(old_acoustic), "--yes", "--format=json"],
+                              capture_output=True, text=True, timeout=30)
+    assert rejected.returncode != 0 and "acoustic" in rejected.stdout, rejected
+    assert {name: (target / name).read_bytes() for name in acoustic_targets} == target_acoustic_before
+    assert not (target / "plugins/acoustic/conf/acoustic_01.yaml").exists()
+    assert database.read_bytes() == database_before
+    assert json_command(target_ctl, "plugin", "verify", "acoustic", "--format=json") == {"completed": True}
+    json_command(target_ctl, "uninstall", "--purge", "--format=json")
+    assert not target.exists()
+    assert all((directory / row["path"]).is_file() for row in exported["packages"])
+    print("Model迁移真实验收通过：独立包、目录导入、自动命名及端口隔离；声学迁移拒绝且内置组件保持不变")
 
 
 def run(args, temporary):
@@ -325,7 +422,7 @@ def run(args, temporary):
     assert {name for name in installed_paths if name.startswith("tools/") and name.endswith(".py")} == {
         "tools/component_manager.py", "tools/deployment_state.py", "tools/plugin_registry.py",
         "tools/process_control.py", "tools/watchdog.py", "tools/process_groups.py", "tools/console_log.py",
-        "tools/python_compat.py", "tools/managed_process.py", "tools/maintenance.py"}
+        "tools/python_compat.py", "tools/managed_process.py", "tools/maintenance.py", "tools/plugin_transfer.py"}
     assert "bin/dcp-watchdog" not in installed_paths
     assert {"tools/sqlite3", "tools/dcp_process_signal", "lib/libsqlite3.so"} <= installed_paths
     assert not (package / "bin/sqlite3").exists()
@@ -560,7 +657,7 @@ def run(args, temporary):
             assert connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("plugin",)]
         (external / "model_info.json").write_text(json.dumps(original))
         imported = json_command(ctl, "plugin", "import", "model_node", "--source", external, "--format=json")
-        assert imported == {"completed": True}
+        assert imported["completed"] and imported["instances"] == ["model_node"] and not imported["errors"]
         assert database.read_bytes() == database_before
         model_config = prefix / "plugins/model/models/model_node/model_info.json"
         assert json.loads(model_config.read_text()) == original
@@ -691,6 +788,7 @@ def run(args, temporary):
         assert listing.count("model.propogation.1") == 2, listing
         detailed = execute([ctl, "status", "plugin", "model_node", "--verbose"], timeout=30)
         assert "当前窗口剩余启动次数" in detailed and "model.propogation.1" in detailed
+        check_plugin_transfer(prefix, package, temporary)
         check_bundle_uninstall(prefix, package, temporary, command_environment)
         check_linked_runtime(package, temporary)
     except Exception as error:
