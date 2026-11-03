@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""仅用 Python 标准库同步提交原物理 JSON，校验 HTTP v4 的请求关联二进制或 JSON 响应并提取 TL 场。"""
+"""仅用 Python 标准库同步提交原物理 JSON，校验 HTTP v4 的请求关联二进制响应并提取 TL 场。"""
 
 import argparse
 import io
@@ -35,8 +35,7 @@ def remaining_seconds(deadline):
 class HttpSession:
     """每次请求独占连接；看门狗关闭借用的 socket，限制慢速正文的总接收时间。"""
 
-    def __init__(self, endpoint, deadline, accept="application/octet-stream"):
-        self.accept = accept
+    def __init__(self, endpoint, deadline):
         self.endpoint = endpoint
         self.deadline = deadline
 
@@ -62,7 +61,7 @@ class HttpSession:
             watchdog = threading.Timer(remaining_seconds(self.deadline), expire)
             watchdog.daemon = True
             watchdog.start()
-            headers = {"Content-Type": "application/json", "Accept": self.accept} if method == "POST" else {}
+            headers = {"Content-Type": "application/json", "Accept": "application/octet-stream"} if method == "POST" else {}
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
             maximum = maximum if response.status == 200 else METADATA_BYTES
@@ -155,24 +154,6 @@ def decode_field(body, deadline, physical):
     return {"NRz": field["NRz"], "NRr": field["NRr"]}
 
 
-def save_result(path, body, deadline=None):
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".dcp-result-", delete=False) as stream:
-            temporary = Path(stream.name)
-            contents = memoryview(body)
-            for offset in range(0, len(contents), 1024 * 1024):
-                if deadline is not None:
-                    remaining_seconds(deadline)
-                stream.write(contents[offset:offset + 1024 * 1024])
-        if deadline is not None:
-            remaining_seconds(deadline)
-        os.replace(temporary, path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-
-
 def save_associated_result(path, body, request_body, deadline=None):
     """两成员整体发布；写第二成员或替换失败时保留原归档。"""
     temporary = None
@@ -197,48 +178,22 @@ def save_associated_result(path, body, request_body, deadline=None):
             temporary.unlink(missing_ok=True)
 
 
-def decode_json_result(body, physical):
-    from AcousticResult import KINDS, request_context
-    value = parse_json(body)
-    context = request_context(physical)
-    names = {name for name, kind in KINDS.items() if kind in context["selected"]}
-    if (not isinstance(value, dict) or value.get("RunType") != context["modeName"]
-            or set(value) != names | {"RunType"}):
-        raise ValueError("JSON 结果集合或模式与请求不一致")
-    if "tl" in value:
-        field = value["tl"]
-        if ((field.get("NRz"), field.get("NRr")) != (context["depthCount"], context["rangeCount"])
-                or len(field.get("TLout", [])) != context["depthCount"] * context["rangeCount"]
-                or any(type(x) not in (float, int) or not math.isfinite(x) for x in field["TLout"])):
-            raise ValueError("JSON TL 形状或数值无效")
-    return value
-
-
 def solve(options):
     started = time.monotonic()
     deadline = started + options.timeout_ms / 1000
     body, expected_grid = read_input(options.input)
     input_ready = time.monotonic()
     physical = parse_json(body)
-    selected_format = getattr(options, "format", "binary")
-    media = "application/json" if selected_format == "json" else "application/octet-stream"
-    client = HttpSession(options.endpoint, deadline, media)
+    client = HttpSession(options.endpoint, deadline)
     code, headers, result = client.call("POST", CALCULATE_PATH, body, RESULT_BYTES)
     if code != 200:
         raise ValueError(f"DCP 求解失败：HTTP {code} {result.decode('utf-8', errors='replace')}")
     received = time.monotonic()
-    if headers.get_all("Content-Type", []) != [media]:
+    if headers.get_all("Content-Type", []) != ["application/octet-stream"]:
         raise ValueError("结果媒体类型无效")
-    if selected_format == "json":
-        parsed = decode_json_result(result, physical)
-        field = {"NRz": parsed["tl"]["NRz"], "NRr": parsed["tl"]["NRr"]}
-    else:
-        field = decode_field(result, deadline, physical)
+    field = decode_field(result, deadline, physical)
     decoded = time.monotonic()
-    if selected_format == "json":
-        save_result(options.output, result, deadline)
-    else:
-        save_associated_result(options.output, result, body, deadline)
+    save_associated_result(options.output, result, body, deadline)
     return {**field,
             "input_bytes": len(body), "result_bytes": len(result),
             "input_read_ms": (input_ready - started) * 1000, "call_ms": (received - input_ready) * 1000,
@@ -256,7 +211,6 @@ def parse_options():
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--timeout-ms", default=120000, type=int)
-    parser.add_argument("--format", choices=("binary", "json"), default="binary")
     options = parser.parse_args()
     endpoint = urlsplit(options.endpoint)
     if (endpoint.scheme != "http" or not endpoint.hostname or endpoint.username is not None or

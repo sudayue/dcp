@@ -6,55 +6,28 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <string>
-#include <variant>
 
 #include <nlohmann/json_fwd.hpp>
 
-namespace dcp::fast_acoustic_plugin {
+#include "plugins/framework/api/ExecutorOutcome.h"
 
-enum class AcousticResultEncoding
-{
-    kBinary,
-    kJson
-};
+class ThreadPool;
+
+namespace dcp::fast_acoustic_plugin {
 
 /** @brief 一次同步执行的资源与停止约束；停止入口仅在本次调用内借用，不保存在执行器中。 */
 struct AcousticExecutionOptions
 {
-    AcousticResultEncoding outputEncoding = AcousticResultEncoding::kBinary;
     std::size_t allowedThreads = 1;
     std::size_t maxResultBytes = 256 * 1024 * 1024;
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
     std::function<bool()> stopRequested;
 };
 
-enum class AcousticExecutionCode
-{
-    kInvalidArgument,
-    kUnavailable,
-    kExecutionFailed,
-    kCancelled,
-    kTimeout,
-};
-
-/** @brief 声学接入失败，不携带框架授权、候选结果或原核对象。 */
-struct AcousticExecutionFailure
-{
-    AcousticExecutionCode code = AcousticExecutionCode::kExecutionFailed;
-    std::string message;
-};
-
 /** @brief 拥有最终载荷或失败，并保留本次求解及编码统计；结果只能移动。 */
 struct AcousticExecutionResult
 {
-    AcousticExecutionResult() = default;
-    AcousticExecutionResult(AcousticExecutionResult&&) noexcept = default;
-    AcousticExecutionResult& operator=(AcousticExecutionResult&&) noexcept = default;
-    AcousticExecutionResult(const AcousticExecutionResult&) = delete;
-    AcousticExecutionResult& operator=(const AcousticExecutionResult&) = delete;
-
-    std::variant<std::string, AcousticExecutionFailure> value = AcousticExecutionFailure{};
+    plugin::ExecutorOutcome outcome{execution_contract::ExecutionFailure{}, {}};
     std::uint32_t actualThreads = 0;
     double solveMs = 0;
     double encodeMs = 0;
@@ -70,7 +43,7 @@ public:
     AcousticExecutor(const AcousticExecutor&) = delete;
     AcousticExecutor& operator=(const AcousticExecutor&) = delete;
 
-    /** @brief 接管已解析 DOM，完成一次求解及所选binary/JSON编码；请求停止不强制中断已经开始的原核。
+    /** @brief 接管已解析 DOM，完成一次求解及binary编码；请求停止不强制中断已经开始的原核。
      * @note 返回前全部编码借用退出，失败不交付部分载荷；不同请求可并发共享本代池。
      */
     AcousticExecutionResult Execute(nlohmann::json input, const AcousticExecutionOptions& options);
@@ -78,8 +51,7 @@ public:
     bool DrainUntil(std::chrono::steady_clock::time_point deadline);
 
 private:
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    std::unique_ptr<ThreadPool> m_pool;
 };
 
 }  // namespace dcp::fast_acoustic_plugin

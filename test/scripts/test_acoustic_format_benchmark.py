@@ -38,7 +38,7 @@ def record_samples():
              **{phase: {"p50_ms": .001, "p95_ms": .002}
                 for phase in ("context", "prepare", "encode", "decode", "total")}}
             for trial in (1, 2, 3) for case in ("events", "arrivals")
-            for implementation in ("baseline", "dar1", "json")]
+            for implementation in ("baseline", "dar1")]
 
 
 class GateDecisionTest(unittest.TestCase):
@@ -120,7 +120,7 @@ class GateDecisionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "成对分位数"):
             evaluate_gate(value)
 
-    def test_json_samples_are_disclosed_outside_binary_throughput_gate(self):
+    def test_historical_json_samples_do_not_affect_binary_throughput_gate(self):
         value = report()
         value["json_samples"] = [{"implementation": "json", "encode": {"p50_ms": 1000, "p95_ms": 2000}}]
         self.assertTrue(evaluate_gate(value)["gate_passed"])
@@ -135,6 +135,26 @@ class GateDecisionTest(unittest.TestCase):
         self.assertEqual(result["preparation_samples"], before["preparation_samples"])
         self.assertTrue(result["record_prepare_in_total"])
         self.assertEqual(result["record_reference"]["source_sha256"], "fixed")
+
+    def test_record_retest_labels_preserved_json_samples_as_history(self):
+        value = report()
+        value["rounds"] = 3
+        value["json_samples"] = [{"implementation": "json", "bytes": 1234}]
+        before = copy.deepcopy(value)
+        result = merge_record_report(value, record_samples(), {})
+        self.assertEqual(value, before)
+        self.assertNotIn("json_samples", result)
+        self.assertEqual(result["historical_json_samples"], before["json_samples"])
+
+    def test_record_retest_rejects_retired_json_implementation(self):
+        value = report()
+        value["rounds"] = 3
+        rows = record_samples()
+        extra = copy.deepcopy(rows[0])
+        extra["implementation"] = "json"
+        rows.append(extra)
+        with self.assertRaisesRegex(ValueError, "配对"):
+            merge_record_report(value, rows, {})
 
     def test_record_retest_cannot_hide_original_tl_failure(self):
         value = report()

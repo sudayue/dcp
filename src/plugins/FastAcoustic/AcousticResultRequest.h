@@ -16,7 +16,7 @@ inline RequestContext ReadRequestContext(const nlohmann::json& input)
     if (!input.is_object())
         throw std::invalid_argument("物理JSON根节点必须为对象");
     if (input.contains("ResultFormat"))
-        throw std::invalid_argument("ResultFormat已移除，请使用HTTP Accept");
+        throw std::invalid_argument("ResultFormat已移除，本操作仅支持binary结果");
     RequestContext result;
     result.mode = ReadMode(input.value("RunType", std::string("Coherent")));
     const auto axis = [&](const char* key, const char* count, std::uint32_t fallback) {
@@ -42,8 +42,8 @@ inline RequestContext ReadRequestContext(const nlohmann::json& input)
     result.parts = DefaultParts(result.mode, result.frequencyCount);
     if (input.contains("ResultParts")) {
         const auto& selected = input.at("ResultParts");
-        if (!selected.is_array() || selected.empty())
-            throw std::invalid_argument("ResultParts必须为非空数组");
+        if (!selected.is_array())
+            throw std::invalid_argument("ResultParts必须为数组");
         result.parts.clear();
         for (const auto& value : selected) {
             if (!value.is_string())

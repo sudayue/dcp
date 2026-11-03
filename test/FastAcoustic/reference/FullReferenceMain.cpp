@@ -1,8 +1,9 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <string>
-#include <variant>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -11,26 +12,20 @@
 int main(int argc, char** argv)
 {
     if (argc != 3 && argc != 4) {
-        std::cerr << "用法：串行声学参考工具 <输入JSON> <输出文件> [binary|json]\n";
+        std::cerr << "用法：串行声学参考工具 <输入JSON> <输出文件> [binary]\n";
         return 2;
     }
     try {
+        if (argc == 4 && std::string(argv[3]) != "binary")
+            throw std::invalid_argument("参考工具仅支持 binary 结果");
         std::ifstream stream(argv[1]);
         auto input = nlohmann::json::parse(stream);
         dcp::fast_acoustic_plugin::AcousticExecutor executor(1);
-        dcp::fast_acoustic_plugin::AcousticExecutionOptions options;
-        if (argc == 4) {
-            const std::string format(argv[3]);
-            if (format == "json")
-                options.outputEncoding = dcp::fast_acoustic_plugin::AcousticResultEncoding::kJson;
-            else if (format != "binary")
-                throw std::invalid_argument("参考结果表示必须为binary或json");
+        auto result = executor.Execute(std::move(input), {});
+        if (!result.outcome.IsSucceeded()) {
+            throw std::runtime_error(result.outcome.message);
         }
-        auto result = executor.Execute(std::move(input), options);
-        if (const auto* failure = std::get_if<dcp::fast_acoustic_plugin::AcousticExecutionFailure>(&result.value)) {
-            throw std::runtime_error(failure->message);
-        }
-        const auto bytes = std::get<std::string>(std::move(result.value));
+        const auto bytes = std::move(result.outcome).TakeResultData();
         if (!executor.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5))) {
             throw std::runtime_error("串行参考求解池未能排空");
         }

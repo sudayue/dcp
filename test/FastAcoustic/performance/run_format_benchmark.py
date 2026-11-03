@@ -92,18 +92,15 @@ def compile_probes(args):
                            "-I" + str(baseline / "baseline-source/resources/fastaf"), "-isystem", brpc[0]],
          base / "BaselineFormatBench.cpp", old_library),
         ("dar1", current, [], base / "Dar1FormatBench.cpp", new_library),
-        ("json", current, ["-DDCP_BENCHMARK_JSON=1"], base / "Dar1FormatBench.cpp", new_library),
         ("baseline_record", old, ["-DDCP_BASELINE_RECORD=1", "-I" + str(baseline / "baseline-source/src/plugins/FastAcoustic"),
                                  "-I" + str(baseline / "baseline-source/resources/fastaf")], base / "RecordFormatBench.cpp", old_library),
-        ("dar1_record", current, [], base / "RecordFormatBench.cpp", new_library),
-        ("json_record", current, ["-DDCP_JSON_RECORD=1"], base / "RecordFormatBench.cpp", new_library)]
+        ("dar1_record", current, [], base / "RecordFormatBench.cpp", new_library)]
     if args.records_only:
         configurations = [item for item in configurations if item[0].endswith("_record")]
     artifacts = {str(path): digest(path) for path in [old_library, new_library,
         ROOT / "src/plugins/FastAcoustic/AcousticExecutor.cpp",
         ROOT / "src/plugins/FastAcoustic/AcousticResultCodec.cpp",
         ROOT / "src/plugins/FastAcoustic/AcousticResultSerialization.h",
-        ROOT / "src/plugins/FastAcoustic/AcousticJsonWriter.h",
         ROOT / "src/plugins/FastAcoustic/AcousticResultRequest.h",
         ROOT / "src/plugins/FastAcoustic/AcousticResultFormat.h", ROOT / "src/plugins/FastAcoustic/AcousticResultCodec.h",
         *base.glob("*.h"), *base.glob("*.cpp")]}
@@ -130,7 +127,6 @@ def compile_probes(args):
                           "旧BTL编解码从封存源码提取，失败包装转换为异常；旧解码补同等TL有限值检查",
                           "旧BAC解码使用拥有vector的新结果并move到回填；当前紧凑binary借用正文并回填相同目标",
                           "数值夹具/旧列整理在计时外，初始数组move接管避免夸大RSS；每次total包含实际请求JSON解释context、分配、校验、编解码与回填",
-                          "JSON单列，使用正式AcousticJsonWriter，不套BTL吞吐门槛；消费端用完整JSON DOM解析，计入其内存与回填成本",
                           "整理阶段另测同量原始数组仍存活时旧通用列复制与新固定上下文/借用视图；不含物理解算或原生所有模式的转换"]}
     (output / "build-manifest.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
     print("性能驱动编译完成：" + str(output))
@@ -147,7 +143,7 @@ def record_round(args, trial, timestamp):
     for case in ("events", "arrivals"):
         expected_records = None
         order = ("baseline", "dar1") if trial % 2 == 0 else ("dar1", "baseline")
-        for implementation in (*order, "json"):
+        for implementation in order:
             command = [args.output / (implementation + "_record"), case, str(args.iterations)]
             value = json.loads(execute(command, ROOT))
             phases = ("context", "prepare", "encode", "decode", "total")
@@ -178,7 +174,7 @@ def merge_record_report(reference, records, provenance):
     if not isinstance(rounds, int) or rounds < 3:
         raise ValueError("引用TL报告缺少至少三轮")
     expected = {(trial, case, implementation) for trial in range(1, rounds + 1)
-                for case in ("events", "arrivals") for implementation in ("baseline", "dar1", "json")}
+                for case in ("events", "arrivals") for implementation in ("baseline", "dar1")}
     try:
         actual = {(row["round"], row["case"], row["implementation"]) for row in records}
         if actual != expected or len(records) != len(expected):
@@ -190,13 +186,16 @@ def merge_record_report(reference, records, provenance):
     except (KeyError, TypeError) as error:
         raise ValueError("逐记录重测缺少完整分段样本") from error
     report = dict(reference)
+    if "json_samples" in report:
+        report["historical_json_samples"] = report.pop("json_samples")
     report["record_samples"] = records
     report["record_reference"] = provenance
     report["record_prepare_in_total"] = True
     report["notes"] = [*reference.get("notes", []),
         "TL/主集合样本逐字引用原始报告，不重复测量；各自轮次属于对应阶段独立交错序列",
         "逐记录每轮共同Record输入保活；旧新建columns、新仅span借用；prepare单列且total包含准备/编码/解码及列析构",
-        "原记录纯codec数据仍保留；不以整理或合计收益隐去单独encode回退"]
+        "原记录纯codec数据仍保留；不以整理或合计收益隐去单独encode回退",
+        "当前仅测量binary；继承的historical_json_samples仅代表引用报告的历史JSON结果"]
     report.update(evaluate_gate(report))
     return report
 
@@ -251,7 +250,7 @@ def run_probes(args):
         raise ValueError("指定CPU不属于当前允许的affinity集合")
     os.sched_setaffinity(0, {cpu})
     timestamp = time.strftime("%Y%m%d-%H%M%S")
-    samples, json_samples, record_samples, rounds, preparation, preparation_changes = [], [], [], [], [], []
+    samples, record_samples, rounds, preparation, preparation_changes = [], [], [], [], []
     for trial in range(args.rounds):
         for case in ("small", "large", "multiple"):
             pair = {}
@@ -271,15 +270,6 @@ def run_probes(args):
                 samples.append(row)
                 pair[implementation] = row
                 print(json.dumps(row, ensure_ascii=False), flush=True)
-            command = [args.output / "json", case, str(args.iterations * 20 if case == "small" else args.iterations)]
-            value = json.loads(execute(command, ROOT))
-            (args.output / f"{timestamp}-round{trial + 1}-{case}-json.json").write_text(json.dumps(value, indent=2) + "\n")
-            row = {"round": trial + 1, "case": case, "implementation": "json", "command": list(map(str, command)),
-                   "bytes": value["bytes"], "logical_tl_bytes": value["logical_tl_bytes"],
-                   "logical_field_bytes": value["logical_field_bytes"], "peak_rss_kib": value["peak_rss_kib"],
-                   **{name: statistics_ns(value[name + "_ns"]) for name in ("context", "encode", "decode", "total")}}
-            json_samples.append(row)
-            print(json.dumps(row, ensure_ascii=False), flush=True)
             old, new = pair["baseline"], pair["dar1"]
             assert old["logical_tl_bytes"] == new["logical_tl_bytes"] and old["logical_field_bytes"] == new["logical_field_bytes"]
             rounds.append({"round": trial + 1, "case": case, **{
@@ -301,7 +291,7 @@ def run_probes(args):
             pair["dar1"]["prepare"]["p50_ms"] / pair["baseline"]["prepare"]["p50_ms"] - 1})
         record_samples.extend(record_round(args, trial, timestamp))
     report = {"preparation_samples": preparation, "preparation_p50_changes": preparation_changes,
-              "cpu_affinity": cpu, "rounds": args.rounds, "samples": samples, "json_samples": json_samples, "record_samples": record_samples, "p50_changes": rounds,
+              "cpu_affinity": cpu, "rounds": args.rounds, "samples": samples, "record_samples": record_samples, "p50_changes": rounds,
               "notes": manifest["notes"]}
     report.update(evaluate_gate(report))
     path = args.output / (timestamp + "-summary.json")
@@ -399,7 +389,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--iterations", type=int, default=200)
-    parser.add_argument("--records-only", action="store_true", help="只重编/重测记录三driver，必须引用完整原TL报告")
+    parser.add_argument("--records-only", action="store_true", help="只重编/重测记录两个binary driver，必须引用完整原TL报告")
     parser.add_argument("--reference-summary", type=Path)
     parser.add_argument("--cpu", type=int)
     parser.add_argument("--decision-name", default="gate-decision.json", help="既有样本独立判定文件名，独占创建")

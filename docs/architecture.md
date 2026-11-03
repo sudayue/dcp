@@ -50,7 +50,7 @@ combined 在同一进程组合正式控制与执行能力，本地直接发布�
 | `src/infra/file、crypto、storage` | 独占 FD、统一 SHA-256、临时文件事务及读取租约 |
 | `src/transport` | 公共执行 codec、任务通信与请求保活 |
 | `src/plugins/framework` | 作者接口、统一执行、子调用、登记与进程装配 |
-| `src/plugins/FastAcoustic` | 声学实体、请求接入、Executor、binary/JSON编码和快照 |
+| `src/plugins/FastAcoustic` | 声学实体、请求接入、Executor、binary编码和快照 |
 | `src/plugins/model` | Model 包与既定外部 ABI 接入 |
 | `src/infra` | 配置、日志、身份、网络和受管进程基础能力 |
 
@@ -660,7 +660,7 @@ console 与 spdlog 文件均 50 MiB 加五份归档，logging.console 默认关�
 ```text
 原 CalTL → 普通 HTTP 调用（Global 生产调用端尚未切换）
  → Platform Job → dcp_plugin_acoustic.calculate → 固定外部 bhc_interface
- → Accept选中的binary/JSON所选结果 → 同次响应 → 原 CalTL/Scjs 业务合成
+ → binary所选结果 → 同次响应 → 原 CalTL/Scjs 业务合成
 ```
 
 一次请求是一水平方位断面，保持原物理 JSON 名称、单位、层级与 fixed-six 边界，垂直阵多阵元在同断面。
@@ -670,13 +670,18 @@ RAM/KRAKENC 保持调用端本地路径。TaskClient 部署服务未接生产，
 原完整 plan+task、业务 Proto v2 和 solve_section 不发布，独立科学参考留在测试树。
 
 FastAcousticPlugin 负责发布属性、原文快照和一次 JSON 解析，移动 DOM 交给具体 AcousticExecutor。
-Executor 私有拥有常驻线程池，每请求局部持有 bhc_interface，确认 ResultParts 后只求解一次。
-求解结束后在原核仍存活时直接写出选中表示；binary核算总长度并预留，JSON按真实字节增量限额。连续数组短期借用，私有记录逐条转换。
-不建立全量通用列结果，不让借用视图逃逸执行。Main 负责进程输入和每代创建。
+Executor 直接独占常驻线程池，每请求局部持有 bhc_interface，确认 ResultParts 后只求解一次。
+求解入口复用公共错误码及 ExecutorOutcome，仅保留求解/编码统计；不建立第二套执行合同。
+独立科学测试和参考程序不需要初始化宿主运行时。
+求解结束后在原核仍存活时直接编码binary，计长后一次预留最终正文。连续数组短期借用，私有记录逐条转换。
+不建立全量通用列结果，不让借用视图逃逸执行。编码复用成功原核快照的数组形状、有效记录范围与 TL 数值保证，
+不重复验证物理结果，也不回解码自产正文；计长只服务于binary容量分配。
+线上位宽、字节溢出、输出额度及原核尚未保证的正声源数、有限坐标/发射角由编码边界约束；
+消费者继续校验外部正文，测试对照原核科学值及独立字节夹具。Main 负责进程输入和每代创建。
 Platform/通用框架不链接原核；声学原核只依赖 Eigen/JSON/Threads，保持 C++17。
 独立 codec 只认识标准数组视图、固定记录和格式合同，不依赖原核、JSON 或框架。
-同一个calculate通过单一Accept媒体类型明确选择binary/JSON；操作支持集合与本次选定编码分别表达，在接纳前校验并冻结。HTTP未指定或为*/*时使用操作默认值，不传递偏好数组或权重。
-紧凑binary依实际请求和固定profile解码，没有公共包头/目录；3×5 TL恰好120B。JSON从同一原核数据直接流式序列化。
+calculate只发布binary输出能力；Accept为application/octet-stream、缺省或单个*/*时接纳，application/json在执行前返回406。公共框架仍按各插件能力协商，Model的JSON输出不变。
+紧凑binary依实际请求和固定profile解码，没有公共包头/目录；3×5 TL恰好120B。FastAcoustic只解析JSON输入，不构造或转换JSON结果。
 ResultParts 缺失时只返回对应模式的主要结果，显式非空列表替换默认集合；coordinates 按需返回。
 ResultFormat 已删除。未选择、合法空结果、NotComputed 和 NotRetained 分别表达；不为结果选择重跑或改变物理开关。
 详细字段、模式及科学边界以 prepared-field-protocol.md 为准，不附带结果文件。

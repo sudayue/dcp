@@ -4,6 +4,82 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-11-03 FastAcoustic仅输出binary与重复校验收敛
+
+最终范围：FastAcoustic接入、公开输出能力、示例/Postman消费者、对应测试和现行文档。
+输入仍为原物理JSON，成功结果仅为acoustic_raw_v1 binary；Accept: application/json在执行前返回406/106。
+删除JSON结果构建、手写writer及输出选择字段；复用公共ExecutionCode/ExecutorOutcome，直接持有线程池。
+11类binary结果、固定字节布局、科学数值和独立消费者保留，Model及公共多编码协商未修改。
+示例的旧--format参数移除，旧JSON结果调用者需要改用binary。
+
+重复规则按已有保证收敛：请求根对象、ResultFormat与ResultParts空集合在请求合同内检查；
+操作/输出编码由框架接纳，Plugin不再复核；选中TL已保证单频。
+首次完整计长及256MiB额度保证集合数量和累计终点可用u32表示，因此删除10处Count范围复核、
+写出阶段三处累加溢出复核和源场重复乘法检查，仍显式写出u32。
+保留首次计长防溢出、实际字节额度/完整写出、停止检查，以及原核尚未保证的正声源数和有限坐标/发射角。
+多项输入同时非法时，错误诊断可能先来自ReadRequestContext，仍为输入错误。
+
+证据根为`build/verification/acoustic-simplify-20261103-215334/binary-only/`。最终实际命令：
+
+```bash
+DCP_BUILD_JOBS=2 python3 -B scripts/ci/run-isolated-tests.py release \
+  --suite fast_acoustic -- --output-on-failure -j 1
+python3 -B scripts/ci/check-target-dependencies.py --build-dir build/release
+python3 -B test/scripts/test_acoustic_format_benchmark.py
+```
+
+- 正式Release消费者重编后完整套件12/12通过，109.50秒，见`module-tests-final.log`。
+  普通UID1000、独立网络及受限DAC能力；三拓扑验证发现能力仅binary、JSON Accept返回406且不产生求解日志/快照。
+  17项完整结果科学测试覆盖11类结果、原核数值、精确额度/少一字节、取消/期限及恢复；新增实际坐标和EigenRay点字段对照。
+  独立Python/C++消费者、HTTP消费者及Postman合同继续通过。前一版12/12、109.64秒见`module-tests.log`，不替代最终复验。
+- 20项性能工具脚本测试通过；14个存续C++改动文件经`scripts/verify.py format <文件清单>`通过，
+  见`format-final.log`，`git diff --check`通过。
+- 目标标准分区、JSON功能面、禁链、实际头依赖、独立链接及动态库门禁通过，见`dependencies.log`；
+  后续仅删运行时分支，依赖未再改变。
+- 手动旧/新格式探针的完整编译入口因缺少`build/verification/dar1-20261102/baseline-artifacts/release/compile_commands.json`
+  失败，原日志保留为`format-probes-build.log`。随后沿用正式Release编译及链接参数，当前dar1、
+  dar1_record、EncodingBenchmark三个探针编译及20次样本冒烟通过，实际命令与输出见`current-probes/`；
+  未伪造旧基线，未将冒烟当作受控性能结论。
+
+精确预留的保留依据来自本任务较早、仍含JSON能力的封存版本：删除计长改为增量增长后，
+Event/多结果p50为基线2.73/6.23倍，VmHWM增加52%/45%，该候选已撤回；
+恢复一次预留后的多结果五轮交错复测峰值内存持平，耗时变化在噪声范围。
+原始对照、拒绝候选及摘要在上级证据目录，不能冒充最终binary-only代码的端到端性能。
+JSON DOM实验仅为中间选型证据，最终不保留任何JSON结果编码路径。
+
+未运行全仓、Debug、Sanitizer、aarch64、外部Global/Scjs或独立dcp-client验收；未部署、未提交。
+
+## 2026-11-03 声学生产编码链精简（第一阶段历史，后续已删除JSON输出）
+
+本轮仅修改 FastAcoustic 结果编码实现、内部前置条件、对应测试和现行文档。生产不再解码自产 binary，
+JSON 不再借 binary 计长验证原核结果；删除已由成功原核运行建立的数组形状、有效记录范围和 TL 有限值复核。
+保留编码计长/位宽/额度/完整写出/停止，以及原核尚未保证的正声源数和有限坐标、发射角约束。
+不改原核公式、线程池、线上布局、消费者校验或 Model。
+
+本轮实际命令及结果：
+
+```bash
+DCP_BUILD_JOBS=2 python3 -B scripts/run_tests.py release \
+  --regex '^dcp_fast_acoustic_(core|full_result|result_codec|executor|full_consumer_contract)_test$' \
+  -- --output-on-failure -j 1
+DCP_BUILD_JOBS=2 python3 -B scripts/ci/run-isolated-tests.py release \
+  --regex '^dcp_fast_acoustic_http_combined_test$' -- --output-on-failure -j 1
+python3 -B scripts/verify.py format \
+  src/plugins/FastAcoustic/AcousticExecutor.cpp \
+  src/plugins/FastAcoustic/AcousticResultSerialization.h \
+  test/FastAcoustic/unit/FullResultTest.cpp
+git diff --check
+```
+
+- 正式测试入口增量构建所选消费者，第一组 5/5 通过，1.35 秒；覆盖原核、执行器、双格式科学结果、
+  独立 codec 及外部消费者。既有同一 native 快照的 11 类结果/多模式用例新增两格式精确额度成功与少一字节失败，
+  并比较完整正文；原有停止/期限、恢复、特殊科学值、截断/坏包拒绝继续通过。
+- 第二组在普通 UID 1000、独立网络空间运行，重链接正式 dcp_plugin_acoustic，真实 HTTP combined 交付
+  1/1 通过，28.24 秒。未将该结果外推到本轮未执行的其它拓扑。
+- LLVM 18 格式检查与 git diff --check 通过。静态核对 AcousticExecutor.cpp 已无 Decode 调用，
+  BinarySize 仅由 EncodeBinary 调用。
+- 未运行全仓、Debug、Sanitizer、aarch64 或性能基准；本轮不量化加速幅度。未部署、未提交。
+
 ## 2026-11-03 Model 迁移范围收敛
 
 当前 `plugin import/export` 仅支持 Model。移除 acoustic 的归档资产收集、程序复用、兼容性比较、离线补装及其事务分支；
@@ -119,7 +195,7 @@ python3 -B scripts/build/cache_lease.py --run build/<mode> -- \
 
 ## 2026-11-02 单接口双表示与紧凑结果阶段验收（Accept 精简前）
 
-现行接口为同一个`/calculate`，输入`Content-Type: application/json`，以`Accept`选择`application/octet-stream`或`application/json`。
+该阶段接口为同一个`/calculate`，输入`Content-Type: application/json`，以`Accept`选择`application/octet-stream`或`application/json`。
 紧凑binary按实际请求和固定profile解释；3×5 TL正文恰好120B，无公共包头、目录或类型标签。
 JSON从同一次原核结果直接增量写出。两者共用Executor和常驻池，不改数值公式、线程池机制或Model ABI；内部RPC为17。
 
@@ -459,14 +535,14 @@ Conan 输出保存在 `build/<mode>/conan-install.log`，`--verbose` 提供完�
 
 ### 科学与二进制结果
 
-现行范围是Bellhop受控原核、FastAcoustic接入、紧凑binary/JSON和独立消费者；模式、单位与可用性见
+现行范围是Bellhop受控原核、FastAcoustic接入、紧凑binary和独立消费者；模式、单位与可用性见
 [prepared-field-protocol.md](prepared-field-protocol.md)。原核边界见 [resources/fastaf/README.md](../resources/fastaf/README.md)。
 
 - 同编译条件下以原核直调/串行参考检查有效数据；标准迁移与接入变化保留逐字节对照。
   串行参考精确检查，并行浮点累加沿用当前消费者的 1e-3 dB 判据；不能重录参考或放宽容差收口。
   同实现散列只证明结果一致，不能代替独立科学正确性证据。
 - 紧凑binary按实际提交请求校验固定布局、小端标量、实际局部数量、分组终点、有限TL和总字节额度；没有公共包头/目录。
-  JSON逐值/记录保留相同科学数据，非有限值用固定字符串token。损坏结果整体拒绝，不截断记录冒充成功。
+  损坏结果整体拒绝，不截断记录冒充成功；JSON仅用于请求和平台错误，不作为声学成功结果。
   独立 Python/C++ 消费者与 HTTP 三拓扑共同覆盖实际公开合同。
 - 原核未计算或未留存的数据明确不可用；HFM 事件不是最终 RL，Arrivals 原容量是否舍弃记录仍不可知。
   DCP 测试不等于 Global/Scjs 环境准备、观测修正、多方位及最终文件业务已验收。

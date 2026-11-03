@@ -59,7 +59,7 @@ struct RequestContext
     std::vector<ResultKind> parts{ResultKind::kTl};
 };
 
-// 所有记录只有一份字段顺序，同时供const编码、可变解码和具名JSON使用。
+// 所有记录只有一份字段顺序，同时供const编码、可变解码和字段诊断使用。
 struct RayDescriptorRecord
 {
     std::int32_t sourceIndex = -1;

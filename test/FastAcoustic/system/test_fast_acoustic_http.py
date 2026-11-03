@@ -154,68 +154,6 @@ def check_configuration(plugin, directory, config):
     checked([plugin, f"--config={path}", "--verify"], directory)
 
 
-def assert_json_matches(raw, document):
-    """小型真进程场景逐科学字段比较两种表示，非有限token还原后对照。"""
-    def compare(left, right):
-        if isinstance(right, str) and right in ("NaN", "Infinity", "-Infinity"):
-            right = {"NaN": float("nan"), "Infinity": float("inf"), "-Infinity": -float("inf")}[right]
-        if isinstance(left, dict):
-            assert left.keys() == right.keys(), (left.keys(), right.keys())
-            for key in left:
-                compare(left[key], right[key])
-        elif isinstance(left, (list, tuple, FixedRecords)) or hasattr(left, "itemsize"):
-            assert len(left) == len(right), (len(left), len(right))
-            for a, b in zip(left, right):
-                compare(a, b)
-        elif isinstance(left, float):
-            assert (math.isnan(left) and math.isnan(right)) or left == right or math.isclose(left, right, rel_tol=1e-4, abs_tol=1e-4), (left, right)
-        else:
-            assert left == right, (left, right)
-    def flatten(values):
-        for value in values:
-            if isinstance(value, list):
-                yield from flatten(value)
-            else:
-                yield value
-    names = {1:"tl",2:"source_fields",3:"array_field",4:"rays",5:"eigen_rays",6:"arrivals",
-             7:"events",8:"broadband_intensity",9:"array_weights",10:"collisions",11:"coordinates"}
-    for part in raw["parts"]:
-        kind = part["kind"]
-        value = document[names[kind]]
-        if kind in (2, 3, 9):
-            assert value["status"] == ("available", "not_computed", "not_retained")[part["status"]]
-            if part["status"]:
-                assert set(value) == {"status"}
-                continue
-        if kind in (1, 2, 3, 8):
-            compare(part["values"], list(flatten(value["TLout"] if kind == 1 else value["values"])))
-        elif kind in (4, 5):
-            rays = value if kind == 4 else value["rays"]
-            assert len(rays) == len(part["offsets"]) - 1
-            for index, ray in enumerate(rays):
-                if kind == 4:
-                    compare(part["descriptors"][index], {key: ray[key] for key in ("sourceIndex", "angleIndex", "launchAngleDeg")})
-                else:
-                    assert value["association"] == "not_retained"
-                    compare(part["launchAngles"][index], ray["launchAngleDeg"])
-                compare(list(part["records"])[part["offsets"][index]:part["offsets"][index+1]], ray["points"])
-        elif kind in (6, 7, 10):
-            if kind == 6:
-                groups = [cell for source in value["values"] for depth in source for cell in depth]
-                assert value["truncation"] == "unknown"
-            else:
-                groups = value["groups"]
-                if kind == 7:
-                    assert value["volume_loss"] == "not_computed"
-            assert len(groups) == len(part["offsets"]) - 1
-            for index, group in enumerate(groups):
-                compare(list(part["records"])[part["offsets"][index]:part["offsets"][index+1]], group)
-        elif kind == 9:
-            compare(part["frequencies"], value["values"])
-        elif kind == 11:
-            compare(part["coordinates"], value)
-
-
 def run(args):
     boundaries = ProcessBoundaries()
     platform, plugin, consumer = (getattr(args, name).resolve() for name in ("platform", "plugin", "consumer"))
@@ -237,7 +175,7 @@ def run(args):
         assert descriptor["plugin_id"] == "dcp.acoustic" and "package_digest" not in descriptor
         assert descriptor["limits"]["max_result_size"] == 256 * 1024 * 1024
         assert descriptor["operations"] == [{"name": OPERATION,
-                                             "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["json", "binary"]}]
+                                             "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["binary"]}]
         database = root / "data/db/plugin.db"
         database.parent.mkdir(parents=True)
         with closing(sqlite3.connect(database)) as connection:
@@ -384,20 +322,28 @@ def run(args):
             wait(advertised)
             discovery = json.loads(request(base, "/api/dcp/v4/plugins/dcp.acoustic")[2])
             assert discovery["releases"][0]["operations"] == [
-                {"name": OPERATION, "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["json", "binary"]}]
-            baseline_log_positions = plugin_log_positions()
-            _, baseline_bytes = solve(raw_input)
-            baseline_field = decode_field(baseline_bytes, physical)
-            assert len(baseline_bytes) == baseline_field["NRz"] * baseline_field["NRr"] * 8
-            for accept, expected_media in (("application/json", "application/json"), ("*/*", "application/octet-stream"),
-                                           ("application/octet-stream", "application/octet-stream")):
-                status, headers, _ = request(base, CALCULATE_PATH, raw_input, accept=accept)
-                assert status == 200 and headers["Content-Type"] == expected_media and headers.get("Vary") == "Accept"
+                {"name": OPERATION, "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["binary"]}]
+            # 能力选择在执行前拒绝 JSON；此时尚未发出任何有效求解，快照和耗时日志都不得增长。
+            rejected_positions = plugin_log_positions()
+            snapshots_before = {path for work in plugin_work for path in snapshot_directory(work).glob("input-*.json")}
+            status, headers, response = request(base, CALCULATE_PATH, raw_input, accept="application/json")
+            assert status == 406 and headers["Content-Type"] == "application/json", (status, response)
+            error = json.loads(response)
+            assert set(error) == {"code", "message"} and error["code"] == 106, error
             for accept in ("image/png", "application/x-protobuf", "application/*", "application/json,application/octet-stream",
                            "application/json;q=1", "application/json; charset=utf-8",
                            "application/json;q=0.8,application/octet-stream;q=0.5",
                            "application/json;q=0,application/octet-stream;q=0"):
                 assert request(base, CALCULATE_PATH, raw_input, accept=accept)[0] == 406, accept
+            assert "Bellhop 断面耗时：" not in plugin_logs_after(rejected_positions)
+            assert {path for work in plugin_work for path in snapshot_directory(work).glob("input-*.json")} == snapshots_before
+            baseline_log_positions = plugin_log_positions()
+            _, baseline_bytes = solve(raw_input)
+            baseline_field = decode_field(baseline_bytes, physical)
+            assert len(baseline_bytes) == baseline_field["NRz"] * baseline_field["NRr"] * 8
+            for accept in ("*/*", "application/octet-stream"):
+                status, headers, _ = request(base, CALCULATE_PATH, raw_input, accept=accept)
+                assert status == 200 and headers["Content-Type"] == "application/octet-stream" and headers.get("Vary") == "Accept"
 
             assert [part["kind"] for part in decode_result(baseline_bytes, physical)["parts"]] == [1], "默认 TL 不附带坐标或原始场"
             wait(lambda: "actual_threads=9" in plugin_logs_after(baseline_log_positions))
@@ -521,15 +467,6 @@ def run(args):
                 status, headers, binary = request(base, CALCULATE_PATH, json.dumps(value).encode())
                 assert status == 200 and headers["Content-Type"] == "application/octet-stream", (mode, status, binary[:500])
                 decoded = decode_result(binary, value)
-                json_status, json_headers, json_body = request(base, CALCULATE_PATH, json.dumps(value).encode(), accept="application/json")
-                assert json_status == 200 and json_headers["Content-Type"] == "application/json", (mode, json_status, json_body[:300])
-                from HttpClientMain import decode_json_result
-                json_value = decode_json_result(json_body, value)
-                assert json_headers.get("Vary") == "Accept"
-                assert_json_matches(decoded, json_value)
-                if "tl" in json_value:
-                    tl = next(part for part in decoded["parts"] if part["kind"] == 1)
-                    compare_values(tl["values"], json_value["tl"]["TLout"])
                 full_modes.append(mode)
                 if args.full_reference:
                     full_input = root / "full-input.json"
@@ -652,7 +589,7 @@ def run(args):
             wait(lambda: "异步正文快照写入失败" in plugin_logs())
             print(json.dumps({"topology": args.topology, "instances": len(nodes), "NRz": baseline_field["NRz"],
                               "NRr": baseline_field["NRr"], "result_bytes": len(baseline_bytes),
-                              "check_timing": args.check_timing,
+                              "check_timing": args.check_timing, "json_output_rejected_before_execution": True,
                               "full_modes": full_modes, "full_large_bytes": full_large_bytes,
                               "natural_completion_timings": natural_completion_timings,
                               "concurrent_memory_samples": memory_samples,

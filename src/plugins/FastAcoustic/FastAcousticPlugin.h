@@ -37,7 +37,7 @@ public:
     bool InitializeResources(const plugin::PluginExecutionConfig& configuration, std::string& error) override;
     /** @brief 按同一绝对期限关闭并排空求解池和快照 IO；不允许重新初始化已关闭对象。 */
     bool DrainResourcesUntil(std::chrono::steady_clock::time_point deadline) override;
-    /** @brief 执行已准备断面；交付原物理输入并维护唯一 DAR1 完整结果合同。 */
+    /** @brief 执行已准备断面；交付原物理输入并生成完整 binary 结果。 */
     plugin::ExecutorOutcome Execute(
         const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext& context
     ) override;

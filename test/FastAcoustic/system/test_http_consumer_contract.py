@@ -197,7 +197,7 @@ def run_full_case(consumer, mode, root):
     output.write_bytes(original)
     packet = make_field(1, 1)
     body = packet + (b"x" if mode == "invalid_codec" else b"")
-    if mode == "json":
+    if mode == "json_response":
         body = json.dumps({"RunType": "Coherent", "tl": {"selection": "first_source", "NRz": 1, "NRr": 1, "TLout": [42.5]}}).encode()
     calls = []
 
@@ -208,8 +208,8 @@ def run_full_case(consumer, mode, root):
         def do_POST(self):
             calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             self.send_response(200)
-            self.send_header("Content-Type", "application/json" if mode == "json" else "application/octet-stream")
-            assert self.headers["Accept"] == ("application/json" if mode == "json" else "application/octet-stream")
+            self.send_header("Content-Type", "application/json" if mode == "json_response" else "application/octet-stream")
+            assert self.headers["Accept"] == "application/octet-stream"
             chunked = mode in ("chunked", "truncated", "over_budget", "slow")
             if chunked:
                 self.send_header("Transfer-Encoding", "chunked")
@@ -218,7 +218,7 @@ def run_full_case(consumer, mode, root):
             self.end_headers()
             try:
                 if chunked:
-                    contents = b"x" * 129 if mode == "over_budget" else body
+                    contents = b"x" * 257 if mode == "over_budget" else body
                     for value in contents:
                         self.wfile.write(b"1\r\n" + bytes([value]) + b"\r\n")
                         self.wfile.flush()
@@ -239,13 +239,10 @@ def run_full_case(consumer, mode, root):
     try:
         result = subprocess.run([sys.executable, str(consumer), "--endpoint",
             f"http://127.0.0.1:{server.server_port}", "--input", str(source), "--output", str(output),
-            "--timeout", "0.1" if mode == "slow" else "2", "--max-bytes", "256" if mode == "json" else "128",
-            "--format", "json" if mode == "json" else "binary"],
+            "--timeout", "0.1" if mode == "slow" else "2", "--max-bytes", "256"],
             capture_output=True, text=True, timeout=5)
         assert len(calls) == 1 and calls[0]["ResultParts"] == ["tl"] and "ResultFormat" not in calls[0], (mode, calls, result.stderr)
-        if mode == "json":
-            assert result.returncode == 0 and output.read_bytes() == body, (mode, result.stderr)
-        elif mode in ("length", "chunked"):
+        if mode in ("length", "chunked"):
             assert result.returncode == 0, (mode, result.stderr)
             assert read_associated(output)[0] == packet
         else:
@@ -268,7 +265,7 @@ def verify_expired_local_deadline(consumer, root):
     output = root / "expired-save.dar"
     output.write_bytes(b"original")
     try:
-        modules["HttpClientMain"].save_result(output, b"changed", time.monotonic() - 1)
+        modules["HttpClientMain"].save_associated_result(output, b"changed", b"{}", time.monotonic() - 1)
         raise AssertionError("过期保存未拒绝")
     except TimeoutError:
         assert output.read_bytes() == b"original"
@@ -333,7 +330,7 @@ if __name__ == "__main__":
         if full_client.is_file():
             verify_expired_local_deadline(args.consumer.resolve(), Path(directory))
             verify_associated_publish(args.consumer.resolve(), Path(directory))
-            for mode in ("length", "chunked", "json", "truncated", "over_budget", "slow", "invalid_codec"):
+            for mode in ("length", "chunked", "json_response", "truncated", "over_budget", "slow", "invalid_codec"):
                 run_full_case(full_client, mode, Path(directory))
     full_count = 7 if full_client.is_file() else 0
     print(f"普通同步 HTTP 消费者 {len(cases)} 场景、完整声学 消费者 {full_count} 场景通过："

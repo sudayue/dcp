@@ -56,23 +56,6 @@ ExecutionCode StopCode(const PluginExecutionContext& context)
     return ExecutionCode::kCancelled;
 }
 
-ExecutionCode MapExecutionCode(AcousticExecutionCode code)
-{
-    switch (code) {
-        case AcousticExecutionCode::kInvalidArgument:
-            return ExecutionCode::kInvalidArgument;
-        case AcousticExecutionCode::kUnavailable:
-            return ExecutionCode::kUnavailable;
-        case AcousticExecutionCode::kExecutionFailed:
-            return ExecutionCode::kExecutionFailed;
-        case AcousticExecutionCode::kCancelled:
-            return ExecutionCode::kCancelled;
-        case AcousticExecutionCode::kTimeout:
-            return ExecutionCode::kTimeout;
-    }
-    return ExecutionCode::kExecutionFailed;
-}
-
 double ElapsedMs(std::chrono::steady_clock::time_point start)
 {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -116,10 +99,7 @@ PluginContract MakeContract()
 {
     return {
         {"dcp.acoustic", DCP_FAST_ACOUSTIC_PLUGIN_VERSION},
-        {{std::string(kOperation),
-          PayloadEncoding::kJson,
-          PayloadEncoding::kBinary,
-          {PayloadEncoding::kJson, PayloadEncoding::kBinary}}}
+        {{std::string(kOperation), PayloadEncoding::kJson, PayloadEncoding::kBinary, {PayloadEncoding::kBinary}}}
     };
 }
 
@@ -183,12 +163,6 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
         request.ReleaseInput();
         timings.FinishParse();
         AcousticExecutionOptions options;
-        if (request.selectedOutputEncoding == PayloadEncoding::kBinary)
-            options.outputEncoding = AcousticResultEncoding::kBinary;
-        else if (request.selectedOutputEncoding == PayloadEncoding::kJson)
-            options.outputEncoding = AcousticResultEncoding::kJson;
-        else
-            return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "声学本次输出编码不受支持");
         options.allowedThreads = context.allowedThreads;
         options.maxResultBytes = std::min(context.maxResultSize, kMaxResultBytes);
         options.deadline = context.deadline;
@@ -197,12 +171,10 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
         timings.actualThreads = result.actualThreads;
         timings.solveMs = result.solveMs;
         timings.encodeMs = result.encodeMs;
-        if (auto* failure = std::get_if<AcousticExecutionFailure>(&result.value)) {
-            return ExecutorOutcome::Failed(MapExecutionCode(failure->code), std::move(failure->message));
+        if (result.outcome.IsSucceeded()) {
+            timings.resultBytes = std::get<plugin::ExecutorSuccess>(result.outcome.value).result.size();
         }
-        auto bytes = std::get<std::string>(std::move(result.value));
-        timings.resultBytes = bytes.size();
-        return ExecutorOutcome::Succeeded(std::move(bytes));
+        return std::move(result.outcome);
     } catch (const JsonInputError& error) {
         return ExecutorOutcome::Failed(error.code, error.what());
     } catch (const std::bad_alloc&) {

@@ -1,7 +1,7 @@
 # DCP 参考手册
 
 适用于当前源码；版本以 VERSION 为准。架构见 [architecture.md](architecture.md)，
-断面计算示例见源码仓库 examples/FastAcoustic/Request.json，结果按Accept选择紧凑binary或JSON，验证结论见 [verification.md](verification.md)。
+断面计算示例见源码仓库 examples/FastAcoustic/Request.json，结果仅支持紧凑 binary，验证结论见 [verification.md](verification.md)。
 
 自有 C++、Proto、HTTP 和配置字段不含单位后缀。物理量的单位在字段注释中声明；
 容量采用 Size/size 名称并以字节计数，内部整数期限和保留期以毫秒计数。
@@ -565,9 +565,10 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。
 `POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，Content-Type 为 application/json。
 正文直接为原 FastAcoustic 物理 JSON；一次请求对应一个水平方位，结果为兼容 TL 或本次求解的完整有效数据。
 原 CalTL 负责环境、观测和业务合成。
-请求Accept为application/octet-stream或application/json，成功Content-Type对应实际表示并带Vary: Accept。
+请求 Accept 为 application/octet-stream，成功 Content-Type 为 application/octet-stream 并带 Vary: Accept。
 声学Accept缺失或为*/*时默认binary；允许首尾空白及媒体类型大小写差异。空值、多值、q或其他参数、其他通配、未知或操作不支持的媒体类型返回406。紧凑binary按原请求和固定布局解码，没有公共包头/目录。
-默认3×5单频TL恰好120B。JSON可独立结构解析，具体见[协议说明](prepared-field-protocol.md)。完整坐标按ResultParts显式选择。
+显式请求 Accept: application/json 返回 406，不进入声学执行；输入、错误正文和 Model 的 JSON 能力不变。
+默认3×5单频TL恰好120B，具体见[协议说明](prepared-field-protocol.md)。完整坐标按ResultParts显式选择。
 一次同步 POST 直接返回完整所选结果，失败使用第4节错误合同，不提供状态/下载/取消接口或业务响应头。
 语法或原核明确的参数错误在同次响应返回400；原算法执行失败沿现有失败合同报告，完整发布后的200才表示交付成功。
 

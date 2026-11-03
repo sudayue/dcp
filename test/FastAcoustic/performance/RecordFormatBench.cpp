@@ -1,10 +1,14 @@
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstring>
+#include <limits>
+#include <string_view>
+#include <type_traits>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
-#include "AcousticJsonWriter.h"
 #include "AcousticResultFormat.h"
 #include "FormatBenchmark.h"
 #ifdef DCP_BASELINE_RECORD
@@ -16,7 +20,6 @@
 
 namespace {
 namespace codec = dcp::fast_acoustic_result;
-using dcp::fast_acoustic_plugin::AcousticJsonWriter;
 template <typename TRecord>
 TRecord MakeRecord(std::size_t index)
 {
@@ -170,16 +173,14 @@ std::span<const TRecord> Prepare(const std::vector<TRecord>& rows)
     return rows;
 }
 template <typename TRecord>
-std::string Encode(std::span<const TRecord> rows, const codec::RequestContext& context)
+std::string Encode(std::span<const TRecord> rows)
 {
     codec::ResultWriter writer(8 + rows.size() * codec::RecordBytes<TRecord>());
     writer.Write<std::uint32_t>(1);
     writer.Write(static_cast<std::uint32_t>(rows.size()));
     for (const auto& row : rows)
         writer.WriteRecord(row);
-    auto bytes = writer.Finish();
-    static_cast<void>(codec::Decode(bytes, context));
-    return bytes;
+    return writer.Finish();
 }
 template <typename TRecord>
 void Decode(std::string_view bytes, const codec::RequestContext& context, std::vector<TRecord>& output)
@@ -190,64 +191,6 @@ void Decode(std::string_view bytes, const codec::RequestContext& context, std::v
         throw std::runtime_error("新记录分组不一致");
     for (std::size_t i = 0; i < output.size(); ++i)
         output[i] = codec::ReadRecord<TRecord>(part.values, i * codec::RecordBytes<TRecord>());
-}
-#endif
-#ifdef DCP_JSON_RECORD
-template <typename TRecord>
-std::string EncodeJson(std::span<const TRecord> rows)
-{
-    constexpr bool kEvents = std::is_same_v<TRecord, codec::EventRecord>;
-    AcousticJsonWriter writer(codec::kMaxResultBytes, [] {});
-    writer.Object();
-    writer.Key("RunType");
-    writer.String(kEvents ? "HfmReverb" : "Arrivals");
-    writer.Key(kEvents ? "events" : "arrivals");
-    writer.Object();
-    writer.Key(kEvents ? "volume_loss" : "truncation");
-    writer.String(kEvents ? "not_computed" : "unknown");
-    writer.Key(kEvents ? "groups" : "values");
-    writer.Array();
-    writer.Array();
-    if constexpr (!kEvents) {
-        writer.Array();
-        writer.Array();
-    }
-    for (const auto& row : rows)
-        writer.Record(row);
-    if constexpr (!kEvents) {
-        writer.End();
-        writer.End();
-    }
-    writer.End();
-    writer.End();
-    writer.End();
-    writer.End();
-    return writer.Finish();
-}
-template <typename TRecord>
-void DecodeJson(std::string_view bytes, std::vector<TRecord>& output)
-{
-    const auto value = nlohmann::json::parse(bytes);
-    const auto& records = [&]() -> const nlohmann::json& {
-        if constexpr (std::is_same_v<TRecord, codec::EventRecord>)
-            return value.at("events").at("groups").at(0);
-        else
-            return value.at("arrivals").at("values").at(0).at(0).at(0);
-    }();
-    if (records.size() != output.size())
-        throw std::runtime_error("JSON记录数量不一致");
-    for (std::size_t i = 0; i < output.size(); ++i)
-        codec::VisitRecordFields(output[i], [&](std::string_view name, auto& field) {
-            using TValue = std::remove_reference_t<decltype(field)>;
-            const auto& cell = records[i].at(std::string(name));
-            if constexpr (std::is_floating_point_v<TValue>) {
-                if (cell == "NaN") {
-                    field = std::numeric_limits<TValue>::quiet_NaN();
-                    return;
-                }
-            }
-            field = cell.template get<TValue>();
-        });
 }
 #endif
 template <typename TRecord>
@@ -276,11 +219,8 @@ int Run(std::size_t iterations)
 #ifdef DCP_BASELINE_RECORD
     const auto encode = [&](const FastAcousticResult& prepared) { return codec::Encode(prepared, 256 * 1024 * 1024); };
     const auto decode = [&](std::string_view bytes) { Decode(bytes, output); };
-#elif defined(DCP_JSON_RECORD)
-    const auto encode = [&](std::span<const TRecord> prepared) { return EncodeJson(prepared); };
-    const auto decode = [&](std::string_view bytes) { DecodeJson(bytes, output); };
 #else
-    const auto encode = [&](std::span<const TRecord> prepared) { return Encode(prepared, context); };
+    const auto encode = [&](std::span<const TRecord> prepared) { return Encode(prepared); };
     const auto decode = [&](std::string_view bytes) { Decode(bytes, context, output); };
 #endif
     std::string bytes;

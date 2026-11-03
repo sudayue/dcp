@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "3eb2ed6f-951e-45da-9280-bed0e337f11b",
     "name": "DCP 本机测试（含数值结果表）",
-    "description": "直接导入 Postman 即可发送请求，无需配置环境或集合变量。全部请求固定访问 http://127.0.0.1:8710，声学插件固定为 dcp.acoustic。先确认 DCP 服务已安装并运行，再执行 01 正常链路中的 05 真实声学计算并校验完整 DAR1。请求头和完整物理 JSON Body 均已填写；默认成功返回 HTTP 200 和 200 字节 DAR1 二进制场。02 错误边界刻意发送非法请求，预期返回 400/415/405/404。建议客户端请求超时 130000 ms；响应丢失或超时不自动重试。 计算完成后点击响应区 Visualize 查看 TL 数值表；Raw 仍是原始二进制。\nHTTP/1.1 默认复用，空闲 5 秒关闭；03 连接模式提供显式短连接。需更新服务端后使用。",
+    "description": "直接导入 Postman 即可发送请求，无需配置环境或集合变量。全部请求固定访问 http://127.0.0.1:8710，声学插件固定为 dcp.acoustic。先确认 DCP 服务已安装并运行，再执行 01 正常链路中的 05 真实声学计算并校验完整声学结果。请求头和完整物理 JSON Body 均已填写；默认成功返回 HTTP 200 和 120 字节紧凑 binary 二进制场。02 错误边界刻意发送非法请求，预期返回 400/415/405/404/406。建议客户端请求超时 130000 ms；响应丢失或超时不自动重试。 计算完成后点击响应区 Visualize 查看 TL 数值表；Raw 仍是原始二进制。\nHTTP/1.1 默认复用，空闲 5 秒关闭；03 连接模式提供显式短连接。需更新服务端后使用。",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -130,7 +130,7 @@
                   "    const supported = descriptor.releases.some(function (release) {",
                   "        return release.operations.some(function (operation) {",
                   "            return operation.name === \"calculate\" &&",
-                  "                operation.input_encoding === \"json\" && operation.output_encoding === \"binary\" && Array.isArray(operation.output_encodings) && operation.output_encodings.includes(\"binary\") && operation.output_encodings.includes(\"json\");",
+                  "                operation.input_encoding === \"json\" && operation.output_encoding === \"binary\" && Array.isArray(operation.output_encodings) && operation.output_encodings.length === 1 && operation.output_encodings[0] === \"binary\";",
                   "        });",
                   "    });",
                   "    pm.expect(supported).to.equal(true);",
@@ -270,16 +270,8 @@
                   "    pm.expect((lengths.length===1&&!transfers.length)||(!lengths.length&&chunked)).to.equal(true);",
                   "    if(lengths.length) {pm.expect(/^[0-9]+$/.test(lengths[0].value)).to.equal(true);pm.expect(Number(lengths[0].value)).to.equal(bytes.length);}",
                   "    const input=JSON.parse(pm.variables.replaceIn(pm.request.body.raw));",
-                  "    let decoded;",
-                  "    if(types[0].value===\"application/octet-stream\") decoded=decodeAcousticRaw(bytes,input);",
-                  "    else {",
-                  "        pm.expect(types[0].value).to.equal(\"application/json\");",
-                  "        const output=JSON.parse(new TextDecoder(\"utf-8\",{fatal:true}).decode(bytes)), field=output.tl;",
-                  "        if(!field||!Array.isArray(field.TLout)||field.TLout.length!==field.NRz*field.NRr||field.TLout.some(x=>typeof x!==\"number\"||!Number.isFinite(x)))throw new Error(\"JSON TL无效\");",
-                  "        decoded={nrz:field.NRz,nrr:field.NRr,tlOffset:0,value:index=>field.TLout[index]};",
-                  "        const count=(v,k,d)=>v===undefined?d:Array.isArray(v)?v.length:v[k];",
-                  "        pm.expect(decoded.nrz).to.equal(count(input.RecvDepth,\"NRz\",11));pm.expect(decoded.nrr).to.equal(count(input.RecvRange,\"NRr\",10));",
-                  "    }",
+                  "    pm.expect(types[0].value).to.equal(\"application/octet-stream\");",
+                  "    const decoded=decodeAcousticRaw(bytes,input);",
                   "    if(decoded.tlOffset===null)throw new Error(\"所选结果没有TL，不能生成TL表格\");",
                   "    const rows=[],columns=[],rowsShown=Math.min(decoded.nrz,40),columnsShown=Math.min(decoded.nrr,40);",
                   "    const coordinate=(axis,index,count)=>Array.isArray(axis)?axis[index]:!axis?index:count===1?axis.Start:axis.Start+index*(axis.End-axis.Start)/(count-1);",
@@ -302,7 +294,7 @@
               },
               {
                 "key": "Accept",
-                "value": "{{acoustic_accept}}"
+                "value": "application/octet-stream"
               }
             ],
             "url": {
@@ -324,7 +316,7 @@
                 "calculate"
               ]
             },
-            "description": "直接 Send。内嵌标准物理 JSON，无需选本地文件。默认返回 3 × 5 个 double64 TL 值，总长 132 字节。修改网格后断言按请求自动校验。响应为二进制，查看 Test Results 与 Postman Console 的解码预览；需要保存时将原始响应保存为 Result.btl。断言验证格式、完整性与有限数值，不代替科学数值基准验证。 发送后点击响应区 Visualize：自动显示深度×距离的 TL(dB) 数值表和可复制 JSON。默认3×5完整显示；大网格最多预览前40行×前40列。",
+            "description": "直接 Send。内嵌标准物理 JSON，无需选本地文件。默认返回 3 × 5 个 double64 TL 值，总长 120 字节。修改网格后断言按请求自动校验。响应为二进制，查看 Test Results 与 Postman Console 的解码预览；需要保存时将原始响应保存为 Result.btl。断言验证格式、完整性与有限数值，不代替科学数值基准验证。 发送后点击响应区 Visualize：自动显示深度×距离的 TL(dB) 数值表。默认3×5完整显示；大网格最多预览前40行×前40列。",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"ModelCode\": 14,\n  \"freq\": 1000,\n  \"RunType\": \"Coherent\",\n  \"BeamType\": \"B\",\n  \"BeamWidth\": \"None\",\n  \"CurvatureType\": \"Single\",\n  \"BeamShift\": \"None\",\n  \"SourceType\": \"Point\",\n  \"GridType\": \"Rectangular\",\n  \"is_Velocity\": false,\n  \"SrcDepth\": {\n    \"Start\": 50,\n    \"End\": 50,\n    \"NSz\": 1\n  },\n  \"RecvDepth\": {\n    \"Start\": 20,\n    \"End\": 80,\n    \"NRz\": 3\n  },\n  \"RecvRange\": {\n    \"Start\": 100,\n    \"End\": 900,\n    \"NRr\": 5\n  },\n  \"Angles\": {\n    \"Start\": -80,\n    \"End\": 80,\n    \"NumRays\": 81\n  },\n  \"deltas\": 5,\n  \"Box\": {\n    \"r\": 1,\n    \"z\": 100\n  },\n  \"SSP\": {\n    \"interpType\": \"cPCHIP\",\n    \"AttnUnit\": \"dB/lambda\",\n    \"Thorp\": false,\n    \"Dim1\": {\n      \"Depth\": [\n        0,\n        50,\n        100\n      ],\n      \"C\": [\n        1500,\n        1490,\n        1500\n      ],\n      \"AlphaI\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaR\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaI\": [\n        0,\n        0,\n        0\n      ],\n      \"Density\": [\n        1,\n        1,\n        1\n      ]\n    },\n    \"Dim2\": {\n      \"Distance\": [],\n      \"C2D\": []\n    }\n  },\n  \"Boudnary\": {\n    \"Surface\": {\n      \"type\": \"vacuum\",\n      \"InputType\": \"None\",\n      \"Shape\": {\n        \"Distance\": [],\n        \"Depth\": []\n      }\n    },\n    \"Bottom\": {\n      \"type\": \"halfspace\",\n      \"InputType\": \"Linear\",\n      \"halfspace\": {\n        \"Depth\": 100,\n        \"AlphaR\": 1800,\n        \"AlphaI\": 0.5,\n        \"BetaR\": 0,\n        \"BetaI\": 0,\n        \"Density\": 1.8\n      },\n      \"Shape\": {\n        \"Distance\": [\n          0,\n          1000\n        ],\n        \"Depth\": [\n          100,\n          100\n        ]\n      }\n    }\n  },\n  \"RoughSurfaceLoss\": {\n    \"Enable\": false,\n    \"RmsSurfaceHeightM\": 0\n  },\n  \"TxVerticalArray\": {\n    \"Enable\": false\n  }\n}",
@@ -420,7 +412,7 @@
               },
               {
                 "key": "Accept",
-                "value": "application/json, application/octet-stream"
+                "value": "application/octet-stream"
               }
             ],
             "url": {
@@ -484,7 +476,7 @@
               },
               {
                 "key": "Accept",
-                "value": "application/json, application/octet-stream"
+                "value": "application/octet-stream"
               }
             ],
             "url": {
@@ -619,6 +611,67 @@
             "description": "旧 Job 查询接口已退役，结果由 calculate 同次响应返回。"
           },
           "response": []
+        },
+        {
+          "name": "05 不支持 JSON 声学结果 → 406",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 406：声学结果仅支持 binary\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(406);",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json().code).to.equal(106);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "http://127.0.0.1:8710/api/dcp/v4/plugins/dcp.acoustic/calculate",
+              "protocol": "http",
+              "host": [
+                "127",
+                "0",
+                "0",
+                "1"
+              ],
+              "port": "8710",
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "plugins",
+                "dcp.acoustic",
+                "calculate"
+              ]
+            },
+            "description": "物理输入仍为 JSON，但声学结果仅支持 binary；显式请求 application/json 在执行前返回 406 / not_acceptable。",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ModelCode\": 14,\n  \"freq\": 1000,\n  \"RunType\": \"Coherent\",\n  \"BeamType\": \"B\",\n  \"BeamWidth\": \"None\",\n  \"CurvatureType\": \"Single\",\n  \"BeamShift\": \"None\",\n  \"SourceType\": \"Point\",\n  \"GridType\": \"Rectangular\",\n  \"is_Velocity\": false,\n  \"SrcDepth\": {\n    \"Start\": 50,\n    \"End\": 50,\n    \"NSz\": 1\n  },\n  \"RecvDepth\": {\n    \"Start\": 20,\n    \"End\": 80,\n    \"NRz\": 3\n  },\n  \"RecvRange\": {\n    \"Start\": 100,\n    \"End\": 900,\n    \"NRr\": 5\n  },\n  \"Angles\": {\n    \"Start\": -80,\n    \"End\": 80,\n    \"NumRays\": 81\n  },\n  \"deltas\": 5,\n  \"Box\": {\n    \"r\": 1,\n    \"z\": 100\n  },\n  \"SSP\": {\n    \"interpType\": \"cPCHIP\",\n    \"AttnUnit\": \"dB/lambda\",\n    \"Thorp\": false,\n    \"Dim1\": {\n      \"Depth\": [\n        0,\n        50,\n        100\n      ],\n      \"C\": [\n        1500,\n        1490,\n        1500\n      ],\n      \"AlphaI\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaR\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaI\": [\n        0,\n        0,\n        0\n      ],\n      \"Density\": [\n        1,\n        1,\n        1\n      ]\n    },\n    \"Dim2\": {\n      \"Distance\": [],\n      \"C2D\": []\n    }\n  },\n  \"Boudnary\": {\n    \"Surface\": {\n      \"type\": \"vacuum\",\n      \"InputType\": \"None\",\n      \"Shape\": {\n        \"Distance\": [],\n        \"Depth\": []\n      }\n    },\n    \"Bottom\": {\n      \"type\": \"halfspace\",\n      \"InputType\": \"Linear\",\n      \"halfspace\": {\n        \"Depth\": 100,\n        \"AlphaR\": 1800,\n        \"AlphaI\": 0.5,\n        \"BetaR\": 0,\n        \"BetaI\": 0,\n        \"Density\": 1.8\n      },\n      \"Shape\": {\n        \"Distance\": [\n          0,\n          1000\n        ],\n        \"Depth\": [\n          100,\n          100\n        ]\n      }\n    }\n  },\n  \"RoughSurfaceLoss\": {\n    \"Enable\": false,\n    \"RmsSurfaceHeightM\": 0\n  },\n  \"TxVerticalArray\": {\n    \"Enable\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
         }
       ]
     },
@@ -678,16 +731,8 @@
                   "    pm.expect((lengths.length===1&&!transfers.length)||(!lengths.length&&chunked)).to.equal(true);",
                   "    if(lengths.length) {pm.expect(/^[0-9]+$/.test(lengths[0].value)).to.equal(true);pm.expect(Number(lengths[0].value)).to.equal(bytes.length);}",
                   "    const input=JSON.parse(pm.variables.replaceIn(pm.request.body.raw));",
-                  "    let decoded;",
-                  "    if(types[0].value===\"application/octet-stream\") decoded=decodeAcousticRaw(bytes,input);",
-                  "    else {",
-                  "        pm.expect(types[0].value).to.equal(\"application/json\");",
-                  "        const output=JSON.parse(new TextDecoder(\"utf-8\",{fatal:true}).decode(bytes)), field=output.tl;",
-                  "        if(!field||!Array.isArray(field.TLout)||field.TLout.length!==field.NRz*field.NRr||field.TLout.some(x=>typeof x!==\"number\"||!Number.isFinite(x)))throw new Error(\"JSON TL无效\");",
-                  "        decoded={nrz:field.NRz,nrr:field.NRr,tlOffset:0,value:index=>field.TLout[index]};",
-                  "        const count=(v,k,d)=>v===undefined?d:Array.isArray(v)?v.length:v[k];",
-                  "        pm.expect(decoded.nrz).to.equal(count(input.RecvDepth,\"NRz\",11));pm.expect(decoded.nrr).to.equal(count(input.RecvRange,\"NRr\",10));",
-                  "    }",
+                  "    pm.expect(types[0].value).to.equal(\"application/octet-stream\");",
+                  "    const decoded=decodeAcousticRaw(bytes,input);",
                   "    if(decoded.tlOffset===null)throw new Error(\"所选结果没有TL，不能生成TL表格\");",
                   "    const rows=[],columns=[],rowsShown=Math.min(decoded.nrz,40),columnsShown=Math.min(decoded.nrr,40);",
                   "    const coordinate=(axis,index,count)=>Array.isArray(axis)?axis[index]:!axis?index:count===1?axis.Start:axis.Start+index*(axis.End-axis.Start)/(count-1);",
@@ -710,7 +755,7 @@
               },
               {
                 "key": "Accept",
-                "value": "{{acoustic_accept}}"
+                "value": "application/octet-stream"
               },
               {
                 "key": "Connection",
@@ -737,7 +782,7 @@
                 "calculate"
               ]
             },
-            "description": "直接 Send。内嵌标准物理 JSON，无需选本地文件。默认返回 3 × 5 个 double64 TL 值，总长 132 字节。修改网格后断言按请求自动校验。响应为二进制，查看 Test Results 与 Postman Console 的解码预览；需要保存时将原始响应保存为 Result.btl。断言验证格式、完整性与有限数值，不代替科学数值基准验证。 发送后点击响应区 Visualize：自动显示深度×距离的 TL(dB) 数值表和可复制 JSON。默认3×5完整显示；大网格最多预览前40行×前40列。",
+            "description": "直接 Send。内嵌标准物理 JSON，无需选本地文件。默认返回 3 × 5 个 double64 TL 值，总长 120 字节。修改网格后断言按请求自动校验。响应为二进制，查看 Test Results 与 Postman Console 的解码预览；需要保存时将原始响应保存为 Result.btl。断言验证格式、完整性与有限数值，不代替科学数值基准验证。 发送后点击响应区 Visualize：自动显示深度×距离的 TL(dB) 数值表。默认3×5完整显示；大网格最多预览前40行×前40列。",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"ModelCode\": 14,\n  \"freq\": 1000,\n  \"RunType\": \"Coherent\",\n  \"BeamType\": \"B\",\n  \"BeamWidth\": \"None\",\n  \"CurvatureType\": \"Single\",\n  \"BeamShift\": \"None\",\n  \"SourceType\": \"Point\",\n  \"GridType\": \"Rectangular\",\n  \"is_Velocity\": false,\n  \"SrcDepth\": {\n    \"Start\": 50,\n    \"End\": 50,\n    \"NSz\": 1\n  },\n  \"RecvDepth\": {\n    \"Start\": 20,\n    \"End\": 80,\n    \"NRz\": 3\n  },\n  \"RecvRange\": {\n    \"Start\": 100,\n    \"End\": 900,\n    \"NRr\": 5\n  },\n  \"Angles\": {\n    \"Start\": -80,\n    \"End\": 80,\n    \"NumRays\": 81\n  },\n  \"deltas\": 5,\n  \"Box\": {\n    \"r\": 1,\n    \"z\": 100\n  },\n  \"SSP\": {\n    \"interpType\": \"cPCHIP\",\n    \"AttnUnit\": \"dB/lambda\",\n    \"Thorp\": false,\n    \"Dim1\": {\n      \"Depth\": [\n        0,\n        50,\n        100\n      ],\n      \"C\": [\n        1500,\n        1490,\n        1500\n      ],\n      \"AlphaI\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaR\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaI\": [\n        0,\n        0,\n        0\n      ],\n      \"Density\": [\n        1,\n        1,\n        1\n      ]\n    },\n    \"Dim2\": {\n      \"Distance\": [],\n      \"C2D\": []\n    }\n  },\n  \"Boudnary\": {\n    \"Surface\": {\n      \"type\": \"vacuum\",\n      \"InputType\": \"None\",\n      \"Shape\": {\n        \"Distance\": [],\n        \"Depth\": []\n      }\n    },\n    \"Bottom\": {\n      \"type\": \"halfspace\",\n      \"InputType\": \"Linear\",\n      \"halfspace\": {\n        \"Depth\": 100,\n        \"AlphaR\": 1800,\n        \"AlphaI\": 0.5,\n        \"BetaR\": 0,\n        \"BetaI\": 0,\n        \"Density\": 1.8\n      },\n      \"Shape\": {\n        \"Distance\": [\n          0,\n          1000\n        ],\n        \"Depth\": [\n          100,\n          100\n        ]\n      }\n    }\n  },\n  \"RoughSurfaceLoss\": {\n    \"Enable\": false,\n    \"RmsSurfaceHeightM\": 0\n  },\n  \"TxVerticalArray\": {\n    \"Enable\": false\n  }\n}",
@@ -751,13 +796,6 @@
           "response": []
         }
       ]
-    }
-  ],
-  "variable": [
-    {
-      "key": "acoustic_accept",
-      "value": "application/octet-stream",
-      "type": "string"
     }
   ]
 }

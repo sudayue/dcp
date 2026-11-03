@@ -109,7 +109,7 @@ sudo /opt/dcp/bin/dcpctl plugin list
    `baseUrl` 不带末尾 `/`；访问远程服务器时改成该服务器可访问的 HTTP 地址和端口。
 3. 将请求超时设为至少 `130000 ms`；计算较慢时可适当增大客户端超时。
 4. 先执行 `01 正常链路`，确认就绪探针、目录、详情、指标和正常计算的断言通过。
-5. 再执行 `02 错误边界`。此组刻意提交非法请求，预期响应包括 **400 / 405 / 415 / 404**；
+5. 再执行 `02 错误边界`。此组刻意提交非法请求，预期响应包括 **400 / 405 / 415 / 404 / 406**；
    Runner 断言通过表示服务按合同拒绝请求，不代表这些请求计算成功。
 
 声学请求为：
@@ -117,6 +117,7 @@ sudo /opt/dcp/bin/dcpctl plugin list
 ```http
 POST {{baseUrl}}/api/dcp/v4/plugins/{{acousticPluginId}}/calculate
 Content-Type: application/json
+Accept: application/octet-stream
 ```
 
 请求正文已内嵌 [Request.json](../FastAcoustic/Request.json) 的完整物理 JSON，无需上传文件，也不需要额外鉴权或业务请求头。
@@ -126,10 +127,10 @@ Content-Type: application/json
 任务根据物理参数自动拆分工作块，由 max_running 决定的共享池执行；旧 NumThreads 兼容忽略，工作并行度只在服务端日志中记录。
 
 **一次 POST 同步返回完整结果**，成功应为 HTTP `200`、`Content-Type: application/octet-stream`，
-使用精确的 `Content-Length` 或标准 `Transfer-Encoding: chunked` 分帧；默认Accept选择紧凑binary，样例为**120字节**（15个double），没有公共包头或目录。集合变量acoustic_accept可改为application/json，仍调用同一个calculate。
+使用精确的 `Content-Length` 或标准 `Transfer-Encoding: chunked` 分帧；仅支持紧凑 binary，样例为**120字节**（15个double），没有公共包头或目录。显式请求 Accept: application/json 返回 406；集合的错误边界包含此用例。
 全部字段按小端固定宽度编码，TL 正文按深度主序排列。ResultParts 显式选择附带结果；ResultFormat 已删除。
-集合按实际请求验证固定布局、实际长度、请求网格和TL有限值；JSON按具名字段读取，两者均保留40×40有界预览；Raw 中的二进制显示为乱码属正常现象。
-发送后点击响应区 **Visualize**，查看 TL（dB）数值表及可复制 JSON。
+集合按实际请求验证固定布局、实际长度、请求网格和TL有限值，保留40×40有界预览；Raw 中的二进制显示为乱码属正常现象。
+发送后点击响应区 **Visualize**，查看 TL（dB）数值表。
 默认 3×5 网格完整显示；大网格仅预览前 40 行×前 40 列，并明确标注截取范围。完整原始响应可保存为 `Result.btl`。
 当前接口无需再轮询 Job 或调用结果下载接口。
 响应脚本使用 Postman 的 [pm.response](https://learning.postman.com/docs/tests-and-scripts/write-scripts/postman-sandbox-reference/pm-response)
@@ -160,7 +161,7 @@ python3 -I -S "$DCP_REPO/examples/FastAcoustic/HttpClientMain.py" \
   --timeout-ms 130000
 ```
 
-默认输入成功时输出一行 JSON，含 `NRz: 3`、`NRr: 5`、`result_bytes: 132` 及耗时，不含实际线程数，
+默认输入成功时输出一行 JSON，含 `NRz: 3`、`NRr: 5`、`result_bytes: 120` 及耗时，不含实际线程数，
 并在完成格式、长度与有限数值校验后保存结果。systemd 安装也可使用相同客户端和输出路径，只需保证输出目录存在且当前用户可写。
 
 ## 7. 测试结束后的启停

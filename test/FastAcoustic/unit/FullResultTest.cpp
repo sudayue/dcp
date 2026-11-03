@@ -1,9 +1,7 @@
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -13,14 +11,12 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
 #include "AcousticExecutor.h"
-#include "AcousticJsonWriter.h"
 #include "AcousticResultCodec.h"
 #include "AcousticResultRequest.h"
 #include "AcousticResultSerialization.h"
@@ -32,8 +28,7 @@ namespace {
 namespace codec = dcp::fast_acoustic_result;
 using codec::ResultKind;
 using codec::ResultStatus;
-using dcp::fast_acoustic_plugin::AcousticExecutionCode;
-using dcp::fast_acoustic_plugin::AcousticExecutionFailure;
+using dcp::execution_contract::ExecutionCode;
 using dcp::fast_acoustic_plugin::AcousticExecutionOptions;
 using dcp::fast_acoustic_plugin::AcousticExecutor;
 
@@ -53,10 +48,10 @@ nlohmann::json Input(const std::string& mode)
 std::string Solve(nlohmann::json input, AcousticExecutor& executor)
 {
     auto result = executor.Execute(std::move(input), {});
-    if (const auto* failure = std::get_if<AcousticExecutionFailure>(&result.value)) {
-        throw std::runtime_error(failure->message);
+    if (!result.outcome.IsSucceeded()) {
+        throw std::runtime_error(result.outcome.message);
     }
-    return std::get<std::string>(std::move(result.value));
+    return std::move(result.outcome).TakeResultData();
 }
 
 constexpr std::uint32_t kNoSelection = std::numeric_limits<std::uint32_t>::max();
@@ -97,16 +92,6 @@ std::uint32_t EndAt(const codec::ResultPartView& part, std::size_t group)
 {
     return codec::ReadScalar<std::uint32_t>(part.ends, group * 4);
 }
-nlohmann::json JsonSolve(const nlohmann::json& input, AcousticExecutor& executor)
-{
-    AcousticExecutionOptions options;
-    options.outputEncoding = dcp::fast_acoustic_plugin::AcousticResultEncoding::kJson;
-    auto value = executor.Execute(input, options);
-    if (const auto* failure = std::get_if<AcousticExecutionFailure>(&value.value))
-        throw std::runtime_error(failure->message);
-    return nlohmann::json::parse(std::get<std::string>(value.value));
-}
-
 void RunNative(const nlohmann::json& input, bhc_interface& original)
 {
     original.set_RunMode(Run_Mode::MODE_C_Coherent_TL);
@@ -115,168 +100,26 @@ void RunNative(const nlohmann::json& input, bhc_interface& original)
     original.run();
 }
 
-template <typename TValue>
-void ExpectJsonNumber(const nlohmann::json& json, TValue expected)
+void ExpectRayPoint(const codec::RayPointRecord& actual, const Ray2DPoint& expected)
 {
-    if constexpr (std::is_floating_point_v<TValue>) {
-        if (std::isnan(expected)) {
-            EXPECT_EQ(json, "NaN");
-            return;
-        }
-        if (std::isinf(expected)) {
-            EXPECT_EQ(json, expected < 0 ? "-Infinity" : "Infinity");
-            return;
-        }
-    }
-    ASSERT_TRUE(json.is_number());
-    EXPECT_EQ(json.get<TValue>(), expected);
+    EXPECT_EQ(actual.numTopBnc, expected.NumTopBnc);
+    EXPECT_EQ(actual.numBotBnc, expected.NumBotBnc);
+    EXPECT_DOUBLE_EQ(actual.xR, expected.x.x());
+    EXPECT_DOUBLE_EQ(actual.xZ, expected.x.y());
+    EXPECT_DOUBLE_EQ(actual.tR, expected.t.x());
+    EXPECT_DOUBLE_EQ(actual.tZ, expected.t.y());
+    EXPECT_DOUBLE_EQ(actual.pR, expected.p.x());
+    EXPECT_DOUBLE_EQ(actual.pZ, expected.p.y());
+    EXPECT_DOUBLE_EQ(actual.qR, expected.q.x());
+    EXPECT_DOUBLE_EQ(actual.qZ, expected.q.y());
+    EXPECT_DOUBLE_EQ(actual.c, expected.c);
+    EXPECT_DOUBLE_EQ(actual.amp, expected.Amp);
+    EXPECT_DOUBLE_EQ(actual.phase, expected.Phase);
+    EXPECT_DOUBLE_EQ(actual.tauReal, expected.tau.real());
+    EXPECT_DOUBLE_EQ(actual.tauImag, expected.tau.imag());
 }
-template <typename TRecord>
-void ExpectJsonRecord(const nlohmann::json& json, std::string_view bytes, std::size_t index)
-{
-    const auto record = codec::ReadRecord<TRecord>(bytes, index * codec::RecordBytes<TRecord>());
-    codec::VisitRecordFields(record, [&](std::string_view name, const auto& value) {
-        ASSERT_TRUE(json.contains(std::string(name))) << name;
-        ExpectJsonNumber(json.at(std::string(name)), value);
-    });
-}
-void CompareRawAndJson(const codec::ResultView& raw, const nlohmann::json& json)
-{
-    EXPECT_EQ(json.at("RunType"), codec::ModeName(raw.context.mode));
-    ASSERT_EQ(json.size(), raw.parts.size() + 1);
-    const auto cells = static_cast<std::size_t>(raw.context.depthCount) * raw.context.rangeCount;
-    for (const auto& part : raw.parts) {
-        const auto& value = json.at(std::string(codec::KindName(part.kind)));
-        if (part.kind == ResultKind::kSourceFields || part.kind == ResultKind::kArrayField ||
-            part.kind == ResultKind::kArrayWeights) {
-            std::string_view expected = "available";
-            if (part.status == ResultStatus::kNotComputed)
-                expected = "not_computed";
-            else if (part.status == ResultStatus::kNotRetained)
-                expected = "not_retained";
-            EXPECT_EQ(value.at("status"), expected);
-            if (part.status != ResultStatus::kAvailable) {
-                EXPECT_EQ(value.size(), 1U);
-                continue;
-            }
-        }
-        switch (part.kind) {
-            case ResultKind::kTl:
-                ASSERT_EQ(value.at("TLout").size(), part.count);
-                for (std::size_t i = 0; i < part.count; ++i)
-                    ExpectJsonNumber(value["TLout"][i], codec::ReadScalar<double>(part.values, i * 8));
-                break;
-            case ResultKind::kBroadbandIntensity:
-                ASSERT_EQ(value.at("values").size(), part.count);
-                for (std::size_t i = 0; i < part.count; ++i)
-                    ExpectJsonNumber(value["values"][i], codec::ReadScalar<float>(part.values, i * 4));
-                break;
-            case ResultKind::kSourceFields:
-                ASSERT_EQ(value.at("values").size(), part.frequencyCount);
-                for (std::size_t f = 0; f < part.frequencyCount; ++f) {
-                    ASSERT_EQ(value["values"][f].size(), part.sourceCount);
-                    for (std::size_t source = 0; source < part.sourceCount; ++source) {
-                        ASSERT_EQ(value["values"][f][source].size(), cells);
-                        for (std::size_t cell = 0; cell < cells; ++cell)
-                            for (std::size_t c = 0; c < 2; ++c)
-                                ExpectJsonNumber(
-                                    value["values"][f][source][cell][c],
-                                    codec::ReadScalar<float>(
-                                        part.values, ((f * part.sourceCount + source) * cells + cell) * 8 + c * 4
-                                    )
-                                );
-                    }
-                }
-                break;
-            case ResultKind::kArrayField:
-                ASSERT_EQ(value.at("values").size(), cells);
-                for (std::size_t cell = 0; cell < cells; ++cell)
-                    for (std::size_t c = 0; c < 2; ++c)
-                        ExpectJsonNumber(
-                            value["values"][cell][c], codec::ReadScalar<float>(part.values, cell * 8 + c * 4)
-                        );
-                break;
-            case ResultKind::kRays:
-            case ResultKind::kEigenRays: {
-                const auto& rays = part.kind == ResultKind::kRays ? value : value.at("rays");
-                ASSERT_EQ(rays.size(), part.groupCount);
-                std::uint32_t begin = 0;
-                for (std::uint32_t group = 0; group < part.groupCount; ++group) {
-                    if (part.kind == ResultKind::kRays)
-                        ExpectJsonRecord<codec::RayDescriptorRecord>(rays[group], part.descriptors, group);
-                    else
-                        ExpectJsonNumber(
-                            rays[group]["launchAngleDeg"], codec::ReadScalar<double>(part.descriptors, group * 8)
-                        );
-                    const auto end = EndAt(part, group);
-                    ASSERT_EQ(rays[group]["points"].size(), end - begin);
-                    for (auto i = begin; i < end; ++i)
-                        ExpectJsonRecord<codec::RayPointRecord>(rays[group]["points"][i - begin], part.values, i);
-                    begin = end;
-                }
-                break;
-            }
-            case ResultKind::kArrivals: {
-                ASSERT_EQ(value.at("values").size(), part.sourceCount);
-                std::uint32_t begin = 0, group = 0;
-                for (std::uint32_t source = 0; source < part.sourceCount; ++source)
-                    for (std::uint32_t depth = 0; depth < raw.context.depthCount; ++depth)
-                        for (std::uint32_t range = 0; range < raw.context.rangeCount; ++range, ++group) {
-                            const auto& records = value["values"][source][depth][range];
-                            const auto end = EndAt(part, group);
-                            ASSERT_EQ(records.size(), end - begin);
-                            for (auto i = begin; i < end; ++i)
-                                ExpectJsonRecord<codec::ArrivalRecord>(records[i - begin], part.values, i);
-                            begin = end;
-                        }
-                break;
-            }
-            case ResultKind::kEvents:
-            case ResultKind::kCollisions: {
-                ASSERT_EQ(value.at("groups").size(), part.groupCount);
-                std::uint32_t begin = 0;
-                for (std::uint32_t group = 0; group < part.groupCount; ++group) {
-                    const auto end = EndAt(part, group);
-                    ASSERT_EQ(value["groups"][group].size(), end - begin);
-                    for (auto i = begin; i < end; ++i) {
-                        if (part.kind == ResultKind::kEvents)
-                            ExpectJsonRecord<codec::EventRecord>(value["groups"][group][i - begin], part.values, i);
-                        else
-                            ExpectJsonRecord<codec::CollisionRecord>(value["groups"][group][i - begin], part.values, i);
-                    }
-                    begin = end;
-                }
-                break;
-            }
-            case ResultKind::kArrayWeights: {
-                std::size_t offset = 5;
-                ASSERT_EQ(value.at("values").size(), part.frequencyCount);
-                for (std::uint32_t f = 0; f < part.frequencyCount; ++f) {
-                    const auto count = codec::ReadScalar<std::uint32_t>(part.body, offset);
-                    offset += 4;
-                    ASSERT_EQ(value["values"][f].size(), count);
-                    const auto records = part.body.substr(offset, count * codec::kArrayWeightBytes);
-                    for (std::uint32_t i = 0; i < count; ++i)
-                        ExpectJsonRecord<codec::ArrayWeightRecord>(value["values"][f][i], records, i);
-                    offset += records.size();
-                }
-                break;
-            }
-            case ResultKind::kCoordinates: {
-                const std::array names{"sourceDepths", "receiverDepths", "receiverRanges",
-                                       "launchAngles", "frequencies",    "weights"};
-                std::size_t offset = 0;
-                for (std::size_t axis = 0; axis < names.size(); ++axis) {
-                    ASSERT_EQ(value.at(names[axis]).size(), part.coordinateCounts[axis]);
-                    for (std::uint32_t i = 0; i < part.coordinateCounts[axis]; ++i, offset += 8)
-                        ExpectJsonNumber(value[names[axis]][i], codec::ReadScalar<double>(part.values, offset));
-                }
-                break;
-            }
-        }
-    }
-}
-TEST(FastAcousticFullResult, SameNativeSnapshotMatchesAllElevenResultsAcrossBothWriters)
+
+TEST(FastAcousticFullResult, AllElevenBinaryResultsRespectTheExactByteBudget)
 {
     ThreadPool pool(1);
     std::vector<nlohmann::json> cases;
@@ -320,10 +163,19 @@ TEST(FastAcousticFullResult, SameNativeSnapshotMatchesAllElevenResultsAcrossBoth
         AcousticExecutionOptions options;
         const auto bytes =
             dcp::fast_acoustic_plugin::EncodeAcousticResult(native, context, tl ? &*tl : nullptr, options);
-        options.outputEncoding = dcp::fast_acoustic_plugin::AcousticResultEncoding::kJson;
-        const auto text =
-            dcp::fast_acoustic_plugin::EncodeAcousticResult(native, context, tl ? &*tl : nullptr, options);
-        CompareRawAndJson(codec::Decode(bytes, context), nlohmann::json::parse(text));
+        options.maxResultBytes = bytes.size();
+        EXPECT_EQ(
+            dcp::fast_acoustic_plugin::EncodeAcousticResult(native, context, tl ? &*tl : nullptr, options), bytes
+        );
+        --options.maxResultBytes;
+        EXPECT_THROW(
+            dcp::fast_acoustic_plugin::EncodeAcousticResult(native, context, tl ? &*tl : nullptr, options),
+            std::length_error
+        );
+        const auto decoded = codec::Decode(bytes, context);
+        ASSERT_EQ(decoded.parts.size(), context.parts.size());
+        for (std::size_t i = 0; i < context.parts.size(); ++i)
+            EXPECT_EQ(decoded.parts[i].kind, context.parts[i]);
     }
     EXPECT_EQ(seen.size(), 11U);
 }
@@ -359,11 +211,6 @@ TEST(FastAcousticFullResult, EveryModeReturnsOnlyItsPrimaryResultsByDefault)
             EXPECT_EQ(part.status, ResultStatus::kAvailable);
         }
         EXPECT_EQ(actual, expected);
-        const auto json = JsonSolve(input, executor);
-        EXPECT_EQ(json.at("RunType"), mode);
-        EXPECT_EQ(json.size(), expected.size() + 1);
-        for (auto kind : expected)
-            EXPECT_TRUE(json.contains(std::string(codec::KindName(kind))));
     }
     EXPECT_TRUE(executor.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
 }
@@ -376,6 +223,9 @@ TEST(FastAcousticFullResult, RayIrregularCoordinatesKeepTheActualReceiverAxes)
     input["RecvDepth"] = {20.0, 50.0, 80.0};
     input["RecvRange"] = {100.0, 300.0, 500.0};
     input["ResultParts"] = {"rays", "coordinates"};
+    ThreadPool pool(1);
+    bhc_interface original(pool);
+    RunNative(input, original);
     const auto bytes = Solve(input, executor);
     const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     EXPECT_EQ(result.context.depthCount, 3U);
@@ -383,6 +233,20 @@ TEST(FastAcousticFullResult, RayIrregularCoordinatesKeepTheActualReceiverAxes)
     const auto& coordinates = Part(result, ResultKind::kCoordinates);
     EXPECT_EQ(codec::ReadScalar<std::uint32_t>(coordinates.body, 4), 3U);
     EXPECT_EQ(codec::ReadScalar<std::uint32_t>(coordinates.body, 8), 3U);
+    std::size_t offset = 0;
+    const auto checkAxis = [&](std::size_t index, const auto& expected) {
+        ASSERT_EQ(coordinates.coordinateCounts[index], expected.size());
+        for (std::size_t i = 0; i < static_cast<std::size_t>(expected.size()); ++i, offset += 8)
+            EXPECT_DOUBLE_EQ(codec::ReadScalar<double>(coordinates.values, offset), expected[i]);
+    };
+    const auto& params = original.getParams_const();
+    checkAxis(0, params.Pos->Sz);
+    checkAxis(1, params.Pos->Rz);
+    checkAxis(2, params.Pos->Rr);
+    checkAxis(3, params.Angles->alpha);
+    checkAxis(4, params.freqinfo->freqvec);
+    checkAxis(5, params.freqinfo->weights);
+    EXPECT_EQ(offset, coordinates.values.size());
     EXPECT_EQ(Part(result, ResultKind::kRays).status, ResultStatus::kAvailable);
 }
 
@@ -458,21 +322,7 @@ TEST(FastAcousticFullResult, RayPointOrderAndComplexDelayMatchIndependentNativeS
         for (std::uint64_t point = begin; point < end; ++point) {
             const auto actual = codec::ReadRecord<codec::RayPointRecord>(part.values, point * codec::kRayPointBytes);
             const auto& expected = info.rayResult[ray].Ray[point - begin];
-            EXPECT_EQ(actual.numTopBnc, expected.NumTopBnc);
-            EXPECT_EQ(actual.numBotBnc, expected.NumBotBnc);
-            EXPECT_DOUBLE_EQ(actual.xR, expected.x.x());
-            EXPECT_DOUBLE_EQ(actual.xZ, expected.x.y());
-            EXPECT_DOUBLE_EQ(actual.tR, expected.t.x());
-            EXPECT_DOUBLE_EQ(actual.tZ, expected.t.y());
-            EXPECT_DOUBLE_EQ(actual.pR, expected.p.x());
-            EXPECT_DOUBLE_EQ(actual.pZ, expected.p.y());
-            EXPECT_DOUBLE_EQ(actual.qR, expected.q.x());
-            EXPECT_DOUBLE_EQ(actual.qZ, expected.q.y());
-            EXPECT_DOUBLE_EQ(actual.c, expected.c);
-            EXPECT_DOUBLE_EQ(actual.amp, expected.Amp);
-            EXPECT_DOUBLE_EQ(actual.phase, expected.Phase);
-            EXPECT_DOUBLE_EQ(actual.tauReal, expected.tau.real());
-            EXPECT_DOUBLE_EQ(actual.tauImag, expected.tau.imag());
+            ExpectRayPoint(actual, expected);
         }
     }
 }
@@ -573,7 +423,6 @@ TEST(FastAcousticFullResult, ShortBoundaryMediumAndOrdinaryFrequencyIndexRemainU
     const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     const auto& part = Part(result, ResultKind::kEvents);
     ASSERT_GT(part.count, 0U);
-    EXPECT_EQ(JsonSolve(input, executor)["events"]["volume_loss"], "not_computed");
     for (std::uint64_t i = 0; i < part.count; ++i) {
         const auto record = codec::ReadRecord<codec::EventRecord>(part.values, i * codec::kEventBytes);
         EXPECT_EQ(record.frequencyIndex, -1);
@@ -610,7 +459,6 @@ TEST(FastAcousticFullResult, BroadbandAndArrayDataMatchNativeAndUnretainedDataSt
         EXPECT_FLOAT_EQ(codec::ReadScalar<float>(intensity.body, i * 4), output.broadbandIntensity[i]);
     }
     const auto& array = Part(result, ResultKind::kArrayField);
-    EXPECT_EQ(JsonSolve(input, executor)["array_field"]["has_phase"], false);
     EXPECT_FLOAT_EQ(codec::ReadScalar<float>(array.body, 0), output.u_VerticalArray[0].real());
     EXPECT_FLOAT_EQ(codec::ReadScalar<float>(array.body, 4), 0.0f);
     for (std::uint32_t frequency = 0; frequency < 2; ++frequency) {
@@ -670,20 +518,41 @@ TEST(FastAcousticFullResult, ExplicitCollisionCollectionMatchesIndependentNative
     }
 }
 
-TEST(FastAcousticFullResult, EigenArrivalsKeepIndependentProductsWithoutInventingAssociation)
+TEST(FastAcousticFullResult, EigenRaysAndArrivalsKeepIndependentNativeProducts)
 {
     AcousticExecutor executor(1);
+    ThreadPool pool(1);
     const auto input = Input("EigenArrivals");
+    bhc_interface original(pool);
+    RunNative(input, original);
+    const auto& output = original.getOutput_const();
+    ASSERT_NE(output.eigenInfo.eigenRayInfo, nullptr);
+    const auto& nativeRays = *output.eigenInfo.eigenRayInfo;
+    ASSERT_GT(nativeRays.NRays, 0);
     const auto bytes = Solve(input, executor);
     const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     EXPECT_EQ(result.parts.size(), 2U);
     const auto& rays = Part(result, ResultKind::kEigenRays);
+    ASSERT_EQ(rays.groupCount, nativeRays.NRays);
     EXPECT_EQ(rays.descriptors.size(), rays.groupCount * sizeof(double));
-    for (std::uint32_t i = 0; i < rays.groupCount; ++i)
-        EXPECT_TRUE(std::isfinite(codec::ReadScalar<double>(rays.descriptors, i * 8)));
-    const auto json = JsonSolve(input, executor);
-    EXPECT_EQ(json["eigen_rays"]["association"], "not_retained");
-    EXPECT_EQ(json["arrivals"]["truncation"], "unknown");
+    for (std::uint32_t i = 0; i < rays.groupCount; ++i) {
+        const auto& expected = nativeRays.rayResult[i];
+        EXPECT_DOUBLE_EQ(codec::ReadScalar<double>(rays.descriptors, i * 8), expected.SrcDeclAngle);
+        const auto begin = i == 0 ? 0U : EndAt(rays, i - 1);
+        const auto end = EndAt(rays, i);
+        ASSERT_EQ(end - begin, expected.Nsteps);
+        for (auto point = begin; point < end; ++point)
+            ExpectRayPoint(
+                codec::ReadRecord<codec::RayPointRecord>(rays.values, point * codec::kRayPointBytes),
+                expected.Ray[point - begin]
+            );
+    }
+    const auto& arrivals = Part(result, ResultKind::kArrivals);
+    ASSERT_EQ(arrivals.groupCount, output.arrInfo.NArr.size());
+    for (std::uint32_t group = 0; group < arrivals.groupCount; ++group) {
+        const auto begin = group == 0 ? 0U : EndAt(arrivals, group - 1);
+        EXPECT_EQ(EndAt(arrivals, group) - begin, output.arrInfo.NArr(group));
+    }
 }
 
 TEST(FastAcousticFullResult, RayWaitsOnlyForItsOwnNativeGroup)
@@ -719,10 +588,9 @@ TEST(FastAcousticFullResult, RejectsInvalidSelectionAndKeepsThePoolReusable)
     missingAngles.erase("Angles");
     for (const auto& input : {invalid, nlohmann::json::object(), missingAngles}) {
         const auto result = executor.Execute(input, {});
-        const auto* failure = std::get_if<AcousticExecutionFailure>(&result.value);
-        ASSERT_TRUE(failure);
-        EXPECT_EQ(failure->code, AcousticExecutionCode::kInvalidArgument);
-        EXPECT_FALSE(failure->message.empty());
+        ASSERT_FALSE(result.outcome.IsSucceeded());
+        EXPECT_EQ(result.outcome.Code(), ExecutionCode::kInvalidArgument);
+        EXPECT_FALSE(result.outcome.message.empty());
     }
     for (const auto& selection :
          {nlohmann::json::array(), nlohmann::json("tl"), nlohmann::json::array({"tl", "tl"}),
@@ -730,9 +598,8 @@ TEST(FastAcousticFullResult, RejectsInvalidSelectionAndKeepsThePoolReusable)
         auto input = Input("Coherent");
         input["ResultParts"] = selection;
         const auto result = executor.Execute(input, {});
-        const auto* failure = std::get_if<AcousticExecutionFailure>(&result.value);
-        ASSERT_TRUE(failure) << selection;
-        EXPECT_EQ(failure->code, AcousticExecutionCode::kInvalidArgument) << selection;
+        ASSERT_FALSE(result.outcome.IsSucceeded()) << selection;
+        EXPECT_EQ(result.outcome.Code(), ExecutionCode::kInvalidArgument) << selection;
     }
     EXPECT_EQ(Solve(Input("Coherent"), executor), before);
     EXPECT_TRUE(executor.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
@@ -775,67 +642,21 @@ TEST(FastAcousticFullResult, ExactByteBudgetAndPreExecutionStopDoNotPublishPaylo
     const auto expected = Solve(input, executor);
     AcousticExecutionOptions options;
     options.maxResultBytes = expected.size();
-    EXPECT_TRUE(std::holds_alternative<std::string>(executor.Execute(input, options).value));
+    EXPECT_TRUE(executor.Execute(input, options).outcome.IsSucceeded());
     --options.maxResultBytes;
     const auto oversized = executor.Execute(input, options);
-    const auto* failure = std::get_if<AcousticExecutionFailure>(&oversized.value);
-    ASSERT_TRUE(failure);
-    EXPECT_EQ(failure->code, AcousticExecutionCode::kUnavailable);
+    ASSERT_FALSE(oversized.outcome.IsSucceeded());
+    EXPECT_EQ(oversized.outcome.Code(), ExecutionCode::kUnavailable);
     options.maxResultBytes = codec::kMaxResultBytes;
     options.stopRequested = [] { return true; };
     const auto stopped = executor.Execute(input, options);
-    failure = std::get_if<AcousticExecutionFailure>(&stopped.value);
-    ASSERT_TRUE(failure);
-    EXPECT_EQ(failure->code, AcousticExecutionCode::kCancelled);
+    ASSERT_FALSE(stopped.outcome.IsSucceeded());
+    EXPECT_EQ(stopped.outcome.Code(), ExecutionCode::kCancelled);
     options.deadline = std::chrono::steady_clock::now();
     const auto expired = executor.Execute(input, options);
-    failure = std::get_if<AcousticExecutionFailure>(&expired.value);
-    ASSERT_TRUE(failure);
-    EXPECT_EQ(failure->code, AcousticExecutionCode::kTimeout);
+    ASSERT_FALSE(expired.outcome.IsSucceeded());
+    EXPECT_EQ(expired.outcome.Code(), ExecutionCode::kTimeout);
 }
-TEST(FastAcousticFullResult, JsonEncodingHonorsActualBudgetAndMidStreamStopAndRecovers)
-{
-    AcousticExecutor executor(1);
-    auto input = Input("Coherent");
-    input["RecvRange"] = {{"Start", 100.0}, {"End", 900.0}, {"NRr", 5000}};
-    input["ResultParts"] = {"source_fields"};
-    AcousticExecutionOptions options;
-    options.outputEncoding = dcp::fast_acoustic_plugin::AcousticResultEncoding::kJson;
-    const auto reference = executor.Execute(input, options);
-    ASSERT_TRUE(std::holds_alternative<std::string>(reference.value));
-    const auto& expected = std::get<std::string>(reference.value);
-    ASSERT_GT(expected.size(), 65536U);
-    options.maxResultBytes = expected.size();
-    EXPECT_TRUE(std::holds_alternative<std::string>(executor.Execute(input, options).value));
-    --options.maxResultBytes;
-    const auto oversized = executor.Execute(input, options);
-    ASSERT_TRUE(std::holds_alternative<AcousticExecutionFailure>(oversized.value));
-    EXPECT_EQ(std::get<AcousticExecutionFailure>(oversized.value).code, AcousticExecutionCode::kUnavailable);
-    options.maxResultBytes = codec::kMaxResultBytes;
-    std::size_t checks = 0;
-    // 入口/求解前后/根JSON/结果前五次；第六次发生在已写出约64KiB之后。
-    options.stopRequested = [&] { return ++checks == 6; };
-    const auto stopped = executor.Execute(input, options);
-    ASSERT_TRUE(std::holds_alternative<AcousticExecutionFailure>(stopped.value));
-    EXPECT_EQ(std::get<AcousticExecutionFailure>(stopped.value).code, AcousticExecutionCode::kCancelled);
-    EXPECT_GT(stopped.encodeMs, 0);
-    checks = 0;
-    options.stopRequested = [&] {
-        if (++checks == 5)
-            options.deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
-        return false;
-    };
-    const auto expired = executor.Execute(input, options);
-    ASSERT_TRUE(std::holds_alternative<AcousticExecutionFailure>(expired.value));
-    EXPECT_EQ(std::get<AcousticExecutionFailure>(expired.value).code, AcousticExecutionCode::kTimeout);
-    EXPECT_GT(expired.encodeMs, 0);
-    options.deadline = std::chrono::steady_clock::time_point::max();
-    options.stopRequested = {};
-    const auto recovered = executor.Execute(input, options);
-    ASSERT_TRUE(std::holds_alternative<std::string>(recovered.value));
-    EXPECT_EQ(std::get<std::string>(recovered.value), expected);
-}
-
 TEST(FastAcousticFullResult, CancellationDuringEncodingDiscardsThePartialPacketAndPoolRecovers)
 {
     AcousticExecutor executor(1);
@@ -849,9 +670,8 @@ TEST(FastAcousticFullResult, CancellationDuringEncodingDiscardsThePartialPacketA
     constexpr std::size_t kSecondEncodingChunkCheck = 6;
     options.stopRequested = [&] { return ++checks == kSecondEncodingChunkCheck; };
     const auto cancelled = executor.Execute(input, options);
-    const auto* failure = std::get_if<AcousticExecutionFailure>(&cancelled.value);
-    ASSERT_TRUE(failure);
-    EXPECT_EQ(failure->code, AcousticExecutionCode::kCancelled);
+    ASSERT_FALSE(cancelled.outcome.IsSucceeded());
+    EXPECT_EQ(cancelled.outcome.Code(), ExecutionCode::kCancelled);
     EXPECT_EQ(checks, kSecondEncodingChunkCheck);
     EXPECT_GT(cancelled.solveMs, 0);
     EXPECT_GT(cancelled.encodeMs, 0);
@@ -878,37 +698,12 @@ TEST(FastAcousticFullResult, DeadlineDuringEncodingDiscardsThePartialPacketAndPo
         return false;
     };
     const auto expired = executor.Execute(input, options);
-    const auto* failure = std::get_if<AcousticExecutionFailure>(&expired.value);
-    ASSERT_TRUE(failure);
-    EXPECT_EQ(failure->code, AcousticExecutionCode::kTimeout);
+    ASSERT_FALSE(expired.outcome.IsSucceeded());
+    EXPECT_EQ(expired.outcome.Code(), ExecutionCode::kTimeout);
     EXPECT_EQ(checks, kFirstEncodingChunkCheck);
     EXPECT_GT(expired.solveMs, 0);
     EXPECT_GT(expired.encodeMs, 0);
     EXPECT_EQ(Solve(input, executor), expected);
     EXPECT_TRUE(executor.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
 }
-TEST(FastAcousticFullResult, JsonStreamsSpecialTokensAndChargesActualUtf8Bytes)
-{
-    using dcp::fast_acoustic_plugin::AcousticJsonWriter;
-    AcousticJsonWriter writer(1000, [] {});
-    writer.Object();
-    writer.Key("values");
-    writer.Array();
-    writer.Number(std::numeric_limits<double>::quiet_NaN());
-    writer.Number(std::numeric_limits<double>::infinity());
-    writer.Number(-std::numeric_limits<double>::infinity());
-    writer.End();
-    writer.End();
-    EXPECT_EQ(writer.Finish(), "{\"values\":[\"NaN\",\"Infinity\",\"-Infinity\"]}");
-    AcousticJsonWriter exact(2, [] {});
-    exact.Object();
-    exact.End();
-    EXPECT_EQ(exact.Finish(), "{}");
-    AcousticJsonWriter tooSmall(1, [] {});
-    tooSmall.Object();
-    EXPECT_THROW(tooSmall.End(), std::length_error);
-    AcousticJsonWriter stopped(1000, [] { throw std::runtime_error("已取消"); });
-    EXPECT_THROW(stopped.Object(), std::runtime_error);
-}
-
 }  // namespace

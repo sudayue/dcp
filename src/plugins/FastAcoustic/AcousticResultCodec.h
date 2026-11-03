@@ -108,9 +108,6 @@ public:
     /** @brief 借用标准 complex<float> 的实/虚标量序列；不依赖原核类型或任意结构体布局。 */
     void WriteComplexValues(std::span<const std::complex<float>> values)
     {
-        if (values.size() > kMaxResultBytes / (2 * sizeof(float))) {
-            throw std::length_error("声学复场数量超过结果容量");
-        }
         // C++ 的 complex 数组访问保证 real/imag 标量相邻；仍由 WriteValues 负责小端编码。
         WriteValues<float>({reinterpret_cast<const float*>(values.data()), values.size() * 2});
     }

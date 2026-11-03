@@ -164,7 +164,7 @@ double ReadFieldValue(std::string_view bytes, std::size_t offset)
     return value;
 }
 
-TEST_F(FastAcousticPluginTest, PublishesOneCalculateWithTwoFrozenOutputChoices)
+TEST_F(FastAcousticPluginTest, PublishesJsonInputAndBinaryOutputForCalculate)
 {
     const auto& descriptor = m_plugin->Contract();
     ASSERT_FALSE(descriptor.Validate());
@@ -173,7 +173,7 @@ TEST_F(FastAcousticPluginTest, PublishesOneCalculateWithTwoFrozenOutputChoices)
     EXPECT_EQ(operation.name, "calculate");
     EXPECT_EQ(operation.inputEncoding, PayloadEncoding::kJson);
     EXPECT_EQ(operation.outputEncoding, PayloadEncoding::kBinary);
-    EXPECT_EQ(operation.outputEncodings, (std::vector{PayloadEncoding::kJson, PayloadEncoding::kBinary}));
+    EXPECT_EQ(operation.outputEncodings, (std::vector{PayloadEncoding::kBinary}));
     EXPECT_EQ(m_plugin->PublishedLimits().maxActiveExecutions, 8);
     EXPECT_EQ(m_plugin->PublishedLimits().maxInputBytes, 60U * 1024 * 1024);
     EXPECT_EQ(m_plugin->PublishedLimits().maxResultBytes, 256U * 1024 * 1024);
@@ -200,33 +200,6 @@ TEST_F(FastAcousticPluginTest, UsesCompactRawAndEnforcesTheCompleteSelectedResul
     EXPECT_TRUE(m_plugin->Execute(MakeRequest(input.dump()), context).IsSucceeded());
     --context.maxResultSize;
     EXPECT_EQ(m_plugin->Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
-}
-
-TEST_F(FastAcousticPluginTest, JsonChoiceUsesTheSameExecutorAndFiniteTlWithoutWrapping)
-{
-    const auto input = ReadFixture();
-    auto request = MakeRequest(input.dump());
-    request.selectedOutputEncoding = PayloadEncoding::kJson;
-    auto outcome = m_plugin->Execute(request, {});
-    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    const auto bytes = std::move(outcome).TakeResultData();
-    const auto value = nlohmann::json::parse(bytes);
-    EXPECT_EQ(value.at("RunType"), "Coherent");
-    EXPECT_EQ(value.at("tl").at("NRz"), 3);
-    EXPECT_EQ(value.at("tl").at("TLout").size(), 15U);
-    EXPECT_FALSE(value.contains("header"));
-    PluginExecutionContext context;
-    context.maxResultSize = bytes.size();
-    request = MakeRequest(input.dump());
-    request.selectedOutputEncoding = PayloadEncoding::kJson;
-    EXPECT_TRUE(m_plugin->Execute(request, context).IsSucceeded());
-    --context.maxResultSize;
-    request = MakeRequest(input.dump());
-    request.selectedOutputEncoding = PayloadEncoding::kJson;
-    EXPECT_EQ(m_plugin->Execute(request, context).Code(), ExecutionCode::kUnavailable);
-    auto invalid = MakeRequest(input.dump());
-    invalid.selectedOutputEncoding = PayloadEncoding::kProtobuf;
-    EXPECT_EQ(m_plugin->Execute(invalid, {}).Code(), ExecutionCode::kInvalidArgument);
 }
 
 TEST_F(FastAcousticPluginTest, RejectsRemovedResultFormatAndInvalidResultSelection)
@@ -433,6 +406,12 @@ TEST_F(FastAcousticPluginTest, RuntimeOwnsOperationAndFixedInputCapacityChecks)
     ASSERT_TRUE(std::holds_alternative<TaskOutcome>(wrong));
     EXPECT_EQ(std::get<TaskOutcome>(wrong).Code(), ExecutionCode::kInvalidArgument);
     EXPECT_TRUE(std::get<TaskOutcome>(wrong).WasNotStarted());
+    auto jsonOutput = Metadata("calculate");
+    jsonOutput.selectedOutputEncoding = PayloadEncoding::kJson;
+    const auto unsupportedOutput = m_runtime->PrepareTask(jsonOutput, 2, deadline);
+    ASSERT_TRUE(std::holds_alternative<TaskOutcome>(unsupportedOutput));
+    EXPECT_EQ(std::get<TaskOutcome>(unsupportedOutput).Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_TRUE(std::get<TaskOutcome>(unsupportedOutput).WasNotStarted());
     const auto oversized =
         m_runtime->PrepareTask(Metadata("calculate"), m_plugin->PublishedLimits().maxInputBytes + 1, deadline);
     ASSERT_TRUE(std::holds_alternative<TaskOutcome>(oversized));

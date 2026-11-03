@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""使用共享 HTTP 期限/容量和原子保存，请求显式选择的紧凑二进制或 JSON 结果。"""
+"""使用共享 HTTP 期限/容量和原子保存，请求显式选择的紧凑二进制结果。"""
 import argparse
 import json
 from pathlib import Path
@@ -7,8 +7,8 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from AcousticResult import KINDS, decode_result, summarize, supported_parts
-from HttpClientMain import CALCULATE_PATH, HttpSession, read_request, remaining_seconds, save_result, save_associated_result, decode_json_result
+from AcousticResult import decode_result, summarize, supported_parts
+from HttpClientMain import CALCULATE_PATH, HttpSession, read_request, remaining_seconds, save_associated_result
 
 
 def main():
@@ -17,7 +17,6 @@ def main():
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=120)
-    parser.add_argument("--format", choices=("binary", "json"), default="binary")
     parser.add_argument("--max-bytes", type=int, default=256 * 1024 * 1024)
     args = parser.parse_args()
     endpoint = urlsplit(args.endpoint)
@@ -31,21 +30,14 @@ def main():
     if "ResultParts" not in physical:
         physical["ResultParts"] = supported_parts(physical)
     request_body = json.dumps(physical, allow_nan=False).encode()
-    media = "application/json" if args.format == "json" else "application/octet-stream"
-    status, headers, data = HttpSession(endpoint, deadline, media).call(
+    status, headers, data = HttpSession(endpoint, deadline).call(
         "POST", CALCULATE_PATH, request_body, args.max_bytes)
-    if status != 200 or headers.get_all("Content-Type", []) != [media]:
+    if status != 200 or headers.get_all("Content-Type", []) != ["application/octet-stream"]:
         raise ValueError("完整结果 HTTP 状态或媒体类型无效")
-    if args.format == "json":
-        result = decode_json_result(data, physical)
-        remaining_seconds(deadline)
-        save_result(args.output, data, deadline)
-        print(json.dumps({"format": "json", "RunType": result["RunType"], "parts": [name for name in result if name != "RunType"]}, ensure_ascii=False))
-    else:
-        result = decode_result(data, physical, deadline)
-        remaining_seconds(deadline)
-        save_associated_result(args.output, data, request_body, deadline)
-        print(json.dumps(summarize(result), ensure_ascii=False))
+    result = decode_result(data, physical, deadline)
+    remaining_seconds(deadline)
+    save_associated_result(args.output, data, request_body, deadline)
+    print(json.dumps(summarize(result), ensure_ascii=False))
 
 
 

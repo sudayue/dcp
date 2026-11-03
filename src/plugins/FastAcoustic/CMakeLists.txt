@@ -8,7 +8,7 @@ target_link_libraries(dcp_fast_acoustic_result_codec PRIVATE dcp::warnings)
 add_library(dcp_fast_acoustic_executor STATIC AcousticExecutor.cpp)
 target_include_directories(dcp_fast_acoustic_executor PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_fast_acoustic_executor
-    PUBLIC nlohmann_json::nlohmann_json
+    PUBLIC dcp_plugin_api nlohmann_json::nlohmann_json
     PRIVATE dcp_fast_acoustic_core dcp_fast_acoustic_result_codec dcp::warnings)
 
 set(DCP_FAST_ACOUSTIC_IMPLEMENTATION_SOURCES

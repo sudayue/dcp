@@ -1,6 +1,6 @@
 # 普通 HTTP 消费者
 
-此示例以一次 HTTP v4 POST 直接提交原物理 JSON，同步等待并校验紧凑binary或JSON的TL结果。
+此示例以一次 HTTP v4 POST 直接提交原物理 JSON，同步等待并校验紧凑 binary 的 TL 结果。
 计算地址统一为 `/api/dcp/v4/plugins/dcp.acoustic/calculate`；服务端按插件的唯一公共合同执行。
 它只使用 Python 3 标准库，不引用 DCP 头文件、库、protobuf 或第三方 Python 包。
 
@@ -17,9 +17,9 @@ python3 HttpClientMain.py \
 发射角 `Angles.Start/End` 单位是度。本样本的 `Box.r=1.0`，接收距离为 100 至 900 m。
 标准输出为一行 JSON，记录维度、字节数及调用端各阶段耗时；实际线程数仅记录在服务端日志。
 `call_ms` 包含请求发送、排队、求解及完整响应接收；单次插件求解耗时从服务端内部日志读取。
-成功响应为 HTTP 200、与Accept匹配的`application/octet-stream`或`application/json`正文；HTTP/1.1 使用唯一的精确
+成功响应为 HTTP 200、`application/octet-stream` 正文；HTTP/1.1 使用唯一的精确
 `Content-Length` 或标准 `Transfer-Encoding: chunked` 分帧，不同时发送二者。
-请求Content-Type均为application/json；--format binary/json对应Accept。客户端只使用标准HTTP字段，不依赖内部任务或发布回执。
+请求 Content-Type 为 application/json，Accept 固定为 application/octet-stream。客户端只使用标准HTTP字段，不依赖内部任务或发布回执。
 紧凑binary没有公共包头/目录；按实际提交请求及固定profile解码。TL为深度主序binary64、dB，3×5样例正文恰好120B。
 失败或超时不自动重提；关闭连接由服务端取消内部 Job。
 取消通知与算法实际退出分别处理，客户端不调用额外的 Job 查询、结果或取消接口。示例一次处理一个断面；实际调用端多个同步调用
@@ -30,7 +30,7 @@ python3 HttpClientMain.py \
 请求、完整响应接收和解码共用总期限；
 网络请求还有关闭 socket 的看门狗，慢速正文不能靠持续发送少量数据延长期限。
 客户端不跟随重定向，不读取代理环境变量。完整结果通过标准分帧、实际总字节额度、关联请求的布局、网格容量与有限数值校验后，
-才以同目录临时文件整体替换输出。binary输出为标准TAR，内含result.bin及request.json（实际提交快照、operation、profile与rawRequest），避免正文/请求错配；JSON按原文保存.json。
+才以同目录临时文件整体替换输出。binary输出为标准TAR，内含result.bin及request.json（实际提交快照、operation、profile与rawRequest），避免正文/请求错配。
 
 本源码目录可直接运行，无需 Conan、CMake 或生成业务协议代码；正式运行包不携带开发示例。测试使用
 `python3 -I -S HttpClientMain.py ...` 验证隔离的标准库运行方式。
@@ -69,13 +69,13 @@ python3 test/FastAcoustic/system/run_external_acoustic_tests.py \
 
 ## 完整结果消费者
 
-同一calculate操作按Accept返回binary或JSON。ResultParts 缺失时只返回对应模式主要结果；显式非空列表替换默认集合。
+calculate 仅返回 binary；显式请求 Accept: application/json 返回 406，且不触发求解。ResultParts 缺失时只返回对应模式主要结果；显式非空列表替换默认集合。
 FullResultClient.py 按模式选择其支持的结果与 coordinates，不改变 RunType、不额外求解。
 例如单频混响场可选择 `["tl", "events", "coordinates"]`，普通 TL 模式不能请求混响事件。
 详见 docs/prepared-field-protocol.md。
 ```sh
 python3 FullResultClient.py --endpoint http://127.0.0.1:8710 \
-    --input Request.json --output Result.tar --format binary --max-bytes 268435456
+    --input Request.json --output Result.tar --max-bytes 268435456
 tar -xf Result.tar
 python3 -c 'import json;json.dump(json.load(open("request.json"))["request"],open("actual-request.json","w"))'
 cmake --build build/release --target dcp_fast_acoustic_full_result_example

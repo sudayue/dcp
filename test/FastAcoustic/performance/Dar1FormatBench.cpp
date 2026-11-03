@@ -1,8 +1,8 @@
 #include <span>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
-#include "AcousticJsonWriter.h"
 #include "AcousticResultCodec.h"
 #include "AcousticResultRequest.h"
 #include "FormatBenchmark.h"
@@ -32,7 +32,7 @@ Prepared Prepare(const Data& data)
     }
     return {std::move(context), bytes, data.tl, data.field};
 }
-[[maybe_unused]] std::string Encode(const Data& data, const codec::RequestContext& context)
+std::string Encode(const Data& data)
 {
     const auto prepared = Prepare(data);
     codec::ResultWriter writer(prepared.bytes);
@@ -53,11 +53,9 @@ Prepared Prepare(const Data& data)
              {&data.sourceDepths, &data.depths, &data.ranges, &data.angles, &data.frequencies, &data.weights})
             writer.WriteValues(std::span<const double>(*axis));
     }
-    auto bytes = writer.Finish();
-    static_cast<void>(codec::Decode(bytes, context));
-    return bytes;
+    return writer.Finish();
 }
-[[maybe_unused]] void Decode(std::string_view bytes, const codec::RequestContext& context, Output& output)
+void Decode(std::string_view bytes, const codec::RequestContext& context, Output& output)
 {
     const auto result = codec::Decode(bytes, context);
     const auto* tl = result.Find(codec::ResultKind::kTl);
@@ -71,109 +69,6 @@ Prepared Prepare(const Data& data)
         std::memcpy(output.field.data(), field->values.data(), field->values.size());
     }
 }
-#ifdef DCP_BENCHMARK_JSON
-std::string EncodeJson(const Data& data)
-{
-    using dcp::fast_acoustic_plugin::AcousticJsonWriter;
-    AcousticJsonWriter writer(codec::kMaxResultBytes, [] {});
-    writer.Object();
-    writer.Key("RunType");
-    writer.String("Coherent");
-    writer.Key("tl");
-    writer.Object();
-    writer.Key("NRz");
-    writer.Number(data.depthCount);
-    writer.Key("NRr");
-    writer.Number(data.rangeCount);
-    writer.Key("selection");
-    writer.String("first_source");
-    writer.Key("TLout");
-    writer.Array();
-    for (double value : data.tl) {
-        if (!std::isfinite(value))
-            throw std::runtime_error("JSON TL非有限");
-        writer.Number(value);
-    }
-    writer.End();
-    writer.End();
-    if (data.multiple) {
-        writer.Key("source_fields");
-        writer.Object();
-        writer.Key("status");
-        writer.String("available");
-        writer.Key("NRz");
-        writer.Number(data.depthCount);
-        writer.Key("NRr");
-        writer.Number(data.rangeCount);
-        writer.Key("has_phase");
-        writer.Boolean(true);
-        writer.Key("values");
-        writer.Array();
-        writer.Array();
-        writer.Array();
-        for (std::size_t i = 0; i < data.field.size(); i += 2) {
-            writer.Array();
-            writer.Number(data.field[i]);
-            writer.Number(data.field[i + 1]);
-            writer.End();
-        }
-        writer.End();
-        writer.End();
-        writer.End();
-        writer.End();
-        writer.Key("coordinates");
-        writer.Object();
-        const std::array names{"sourceDepths", "receiverDepths", "receiverRanges",
-                               "launchAngles", "frequencies",    "weights"};
-        const std::array axes{&data.sourceDepths, &data.depths,      &data.ranges,
-                              &data.angles,       &data.frequencies, &data.weights};
-        for (std::size_t i = 0; i < axes.size(); ++i) {
-            writer.Key(names[i]);
-            writer.Array();
-            for (double value : *axes[i]) {
-                if (!std::isfinite(value))
-                    throw std::runtime_error("JSON实际坐标非有限");
-                writer.Number(value);
-            }
-            writer.End();
-        }
-        writer.End();
-    }
-    writer.End();
-    return writer.Finish();
-}
-void DecodeJson(std::string_view bytes, const Data& data, Output& output)
-{
-    const auto result = nlohmann::json::parse(bytes);
-    const auto& tl = result.at("tl");
-    if (tl.at("NRz") != data.depthCount || tl.at("NRr") != data.rangeCount || tl.at("TLout").size() != output.tl.size())
-        throw std::runtime_error("JSON TL网格不一致");
-    for (std::size_t i = 0; i < output.tl.size(); ++i) {
-        const double value = tl["TLout"][i].get<double>();
-        if (!std::isfinite(value))
-            throw std::runtime_error("JSON TL非有限");
-        output.tl[i] = value;
-    }
-    if (data.multiple) {
-        const auto& field = result.at("source_fields").at("values").at(0).at(0);
-        if (field.size() * 2 != output.field.size())
-            throw std::runtime_error("JSON源场网格不一致");
-        for (std::size_t i = 0; i < field.size(); ++i) {
-            output.field[i * 2] = field[i][0].get<float>();
-            output.field[i * 2 + 1] = field[i][1].get<float>();
-        }
-        const std::array names{"sourceDepths", "receiverDepths", "receiverRanges",
-                               "launchAngles", "frequencies",    "weights"};
-        const std::array axes{&data.sourceDepths, &data.depths,      &data.ranges,
-                              &data.angles,       &data.frequencies, &data.weights};
-        for (std::size_t i = 0; i < names.size(); ++i) {
-            const auto values = result.at("coordinates").at(names[i]).get<std::vector<double>>();
-            if (values != *axes[i] || !std::ranges::all_of(values, [](double value) { return std::isfinite(value); }))
-                throw std::runtime_error("JSON实际坐标不一致");
-        }
-    }
-}
-#endif
 }  // namespace
 int main(int argc, char** argv)
 {
@@ -200,17 +95,10 @@ int main(int argc, char** argv)
         const auto request = format_benchmark::ContextJson(data);
         codec::RequestContext context;
         const auto parse = [&] { context = codec::ReadRequestContext(nlohmann::json::parse(request)); };
-#ifdef DCP_BENCHMARK_JSON
         return format_benchmark::Run(
-            data, [&] { return EncodeJson(data); },
-            [&](std::string_view bytes, Output& output) { DecodeJson(bytes, data, output); }, iterations, parse
-        );
-#else
-        return format_benchmark::Run(
-            data, [&] { return Encode(data, context); },
+            data, [&] { return Encode(data); },
             [&](std::string_view bytes, Output& output) { Decode(bytes, context, output); }, iterations, parse
         );
-#endif
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

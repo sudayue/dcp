@@ -6,7 +6,7 @@ dcp_register_module(dcp_fast_acoustic_result_codec plugins.fast_acoustic protoco
 
 dcp_register_module(dcp_fast_acoustic_executor plugins.fast_acoustic state
     SOURCES src/plugins/FastAcoustic/AcousticExecutor.cpp
-    HEADERS src/plugins/FastAcoustic/AcousticExecutor.h src/plugins/FastAcoustic/AcousticJsonWriter.h
+    HEADERS src/plugins/FastAcoustic/AcousticExecutor.h
         src/plugins/FastAcoustic/AcousticResultSerialization.h
 )
 

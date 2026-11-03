@@ -35,7 +35,7 @@ def run(args):
     descriptor.write_text(checked([plugin, "--inspect"], root))
     description = json.loads(descriptor.read_text())
     assert description["operations"] == [{"name": "calculate",
-                                           "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["json", "binary"]}]
+                                           "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["binary"]}]
     checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register",
              "--database", database, "--descriptor", descriptor], root)
     verify_config = root / "verify.yaml"
