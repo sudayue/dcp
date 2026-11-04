@@ -57,7 +57,7 @@ SHARED_PROTOCOL = {
 }
 PLATFORM = PLATFORM_PROTOCOL | {target for target, record in MODULE_ROLES.items() if record["module"].startswith("platform.")}
 GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"].startswith("plugins.framework")}
-PLUGIN = GENERIC_PLUGIN | {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor", "dcp_model", "dcp_model_adapter"}
+PLUGIN = GENERIC_PLUGIN | {"dcp_fast_acoustic_plugin", "dcp_model", "dcp_model_adapter"}
 JOB = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.job"}
 TASK = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.task"}
 NODE_SESSION = {"dcp_platform_node_session", "dcp_platform_node_client"}
@@ -73,17 +73,20 @@ CORE_TESTS = {
     "dcp_platform_execution_plugin_release_catalog_test",
 }
 FAST_ACOUSTIC_CORE = {"dcp_fast_acoustic_core"}
-FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor", "dcp_fast_acoustic_executor_test", "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_reference"}
+FAST_ACOUSTIC_FORMAT = {"dcp_fast_acoustic_format"}
+FAST_ACOUSTIC_FORMAT_HEADER = (ROOT / "resources/fastaf/AcousticResultFormat.h").resolve()
+FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor_test"}
 FAST_ACOUSTIC_CODEC = {"dcp_fast_acoustic_result_codec"}
 FAST_ACOUSTIC_CODEC_CONSUMERS = FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
     "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_result_example", "dcp_fast_acoustic_full_reference", "dcp_fast_acoustic_result_codec_test"}
-HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS
-CXX17_TARGETS = FAST_ACOUSTIC_CORE | {"dcp_test_algo"}
+HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_FORMAT | FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
+    "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_reference"}
+CXX17_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_FORMAT | {"dcp_test_algo"}
 JSON_DEFINITIONS = {
     "JSON_HAS_CPP_11": "1", "JSON_HAS_CPP_14": "1", "JSON_HAS_CPP_17": "1",
     "JSON_HAS_THREE_WAY_COMPARISON": "0", "JSON_HAS_RANGES": "0",
 }
-REQUIRED = PLATFORM_PROTOCOL | SHARED_PROTOCOL | set(MODULE_ROLES) | CORE_TESTS | FAST_ACOUSTIC_CORE
+REQUIRED = PLATFORM_PROTOCOL | SHARED_PROTOCOL | set(MODULE_ROLES) | CORE_TESTS | FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_FORMAT
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -191,8 +194,11 @@ def forbidden(source, target):
         return True
     if source in PLUGIN_INPUT and is_target_link(target, {"dcp_plugin_runtime"}):
         return True
+    # 独立格式实现只使用标准库；允许告警策略，不借窄目标重新拉回求解或运行时。
+    if source in FAST_ACOUSTIC_FORMAT and not is_target_link(target, FAST_ACOUSTIC_FORMAT | {"dcp_warnings"}):
+        return True
     if source in FAST_ACOUSTIC_CODEC and (is_acoustic_io(target) or is_target_link(target, FAST_ACOUSTIC_CORE) or
-            re.search(r"nlohmann|json", target, re.IGNORECASE)):
+            re.search(r"nlohmann|json|eigen|threads|pthread", target, re.IGNORECASE)):
         return True
     if source in PLATFORM | GENERIC_PLUGIN and is_target_link(target, FAST_ACOUSTIC_CODEC):
         return True
@@ -251,7 +257,8 @@ def check_graph(graph):
     retired_acoustic_prefixes = ("dcp_acoustic_", "dcp_reference_acoustic_", "dcp_protocol_acoustic_", "dcp_test_protocol_acoustic_", "dcp_environment_", "dcp_prepared_field_")
     errors.extend(f"正式构建包含已移除目标：{name}" for name in sorted(graph)
                   if name in legacy or name.startswith(retired_acoustic_prefixes) or re.fullmatch(r"dcp_protocol_.*_v[34]", name))
-    for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | CORE_TESTS | DATA | SHARED_PROTOCOL | FAST_ACOUSTIC_CORE) & graph.keys()):
+    for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | CORE_TESTS | DATA | SHARED_PROTOCOL |
+                          FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_FORMAT | FAST_ACOUSTIC_CODEC) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {(source, False, source == "dcp_storage")}
         while pending:
@@ -551,22 +558,27 @@ def check_compilation_policy(records, build_dir):
 
 
 def acoustic_header_errors(target, headers, source_file=None):
-    """检查当前环境、DAR1、Bellhop 原核及具体插件的实际头闭包。"""
+    """检查纯格式、独立解码器、Bellhop 原核及具体插件的实际头闭包。"""
     errors = []
     for header in headers:
         # Ninja 同时列出当前 TU 和借用头；只排除实际编译记录自己的源文件。
         if source_file is not None and Path(header).resolve() == Path(source_file).resolve():
             continue
         path = str(header).replace("\\", "/")
-        repository_plugin = Path(header).resolve().is_relative_to(ROOT / "src/plugins")
-        acoustic_plugin_private = Path(header).resolve().is_relative_to(ROOT / "src/plugins/FastAcoustic")
-        if target in FAST_ACOUSTIC_CODEC and ("/resources/fastaf/" in path or
-                "/src/plugins/framework/" in path or "/nlohmann/" in path or is_rpc(path) or path.endswith(".pb.h")):
-            errors.append(f"DAR1 codec 包含原核、JSON 或框架依赖：{target} -> {path}")
+        resolved = Path(header).resolve()
+        repository_plugin = resolved.is_relative_to(ROOT / "src/plugins")
+        acoustic_plugin_private = resolved.is_relative_to(ROOT / "src/plugins/FastAcoustic")
+        native_implementation = resolved.is_relative_to(ROOT / "resources/fastaf") and resolved != FAST_ACOUSTIC_FORMAT_HEADER
+        if target in FAST_ACOUSTIC_FORMAT | FAST_ACOUSTIC_CODEC and (
+                native_implementation or "/src/plugins/framework/" in path or
+                re.search(r"/nlohmann/|/Eigen/|/eigen3/", path) or is_rpc(path) or path.endswith(".pb.h")):
+            errors.append(f"声学纯格式或codec包含原核、JSON、Eigen或框架依赖：{target} -> {path}")
+        if target in FAST_ACOUSTIC_FORMAT and resolved.is_relative_to(ROOT / "src"):
+            errors.append(f"声学纯格式包含DCP实现依赖：{target} -> {path}")
         if target in FAST_ACOUSTIC_CORE and (repository_plugin or is_rpc(path) or path.endswith(".pb.h") or
                 re.search(r"/environment/|/modules/FastAcoustic/|netcdf|hdf5|httplib|curl|openssl|asio", path)):
             errors.append(f"Bellhop 原核包含外围依赖：{target} -> {path}")
-        plugin_consumer = header_owner(Path(header)) in {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor"} and target in FAST_ACOUSTIC_PLUGIN_CONSUMERS
+        plugin_consumer = header_owner(Path(header)) == "dcp_fast_acoustic_plugin" and target in FAST_ACOUSTIC_PLUGIN_CONSUMERS
         codec_consumer = header_owner(Path(header)) in FAST_ACOUSTIC_CODEC and target in FAST_ACOUSTIC_CODEC_CONSUMERS
         if acoustic_plugin_private and header.suffix in {".h", ".hpp"} and not (plugin_consumer or codec_consumer):
             errors.append(f"声学插件私有头归属错误：{target} -> {path}")
@@ -575,9 +587,13 @@ def acoustic_header_errors(target, headers, source_file=None):
 
 def acoustic_source_errors(target, source_file):
     """原核必须直接编译维护源码，拒绝重新引入配置期生成副本。"""
+    source = Path(source_file).resolve()
+    if target in FAST_ACOUSTIC_FORMAT:
+        if source != (ROOT / "resources/fastaf/AcousticResultFormat.cpp").resolve():
+            return [f"纯格式目标包含非格式实现：{target} -> {source}"]
+        return []
     if target not in FAST_ACOUSTIC_CORE:
         return []
-    source = Path(source_file).resolve()
     if not source.is_relative_to((ROOT / "resources/fastaf").resolve()):
         return [f"原核未直接编译维护源码：{target} -> {source}"]
     return []
@@ -606,7 +622,7 @@ def check_acoustic_headers(records, build_dir, configured_targets=()):
             domain = "FastAcoustic"
             errors.append(f"{domain}实际编译依赖未包含源文件：{record.source_path}")
         errors.extend(acoustic_header_errors(target, headers, source_file=record.source_path))
-    required = FAST_ACOUSTIC_CORE | {"dcp_fast_acoustic_plugin"}
+    required = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_FORMAT | {"dcp_fast_acoustic_plugin"}
     required |= HEADER_TARGETS & set(configured_targets)
     for target in sorted(required - recorded):
         domain = "FastAcoustic"

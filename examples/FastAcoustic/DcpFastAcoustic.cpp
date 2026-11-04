@@ -15,7 +15,7 @@
 #include "AcousticResultRequest.h"
 
 namespace {
-namespace format = dcp::fast_acoustic_result;
+namespace format = fast_acoustic_result;
 constexpr std::size_t kMaxInputBytes = 60 * 1024 * 1024;
 constexpr std::size_t kMaxResultBytes = format::kMaxResultBytes;
 constexpr std::size_t kMaxErrorBytes = 64 * 1024;

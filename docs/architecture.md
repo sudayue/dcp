@@ -50,7 +50,8 @@ combined 在同一进程组合正式控制与执行能力，本地直接发布�
 | `src/infra/file、crypto、storage` | 独占 FD、统一 SHA-256、临时文件事务及读取租约 |
 | `src/transport` | 公共执行 codec、任务通信与请求保活 |
 | `src/plugins/framework` | 作者接口、统一执行、子调用、登记与进程装配 |
-| `src/plugins/FastAcoustic` | 声学实体、请求接入、Executor、binary编码和快照 |
+| `src/plugins/FastAcoustic` | 声学实体、请求/资源适配、算法字节透传、独立消费者解码和快照 |
+| `resources/fastaf` | C++17 算法维护副本、统一 binary 输出、结果选择及纯格式合同 |
 | `src/plugins/model` | Model 包与既定外部 ABI 接入 |
 | `src/infra` | 配置、日志、身份、网络和受管进程基础能力 |
 
@@ -659,31 +660,41 @@ console 与 spdlog 文件均 50 MiB 加五份归档，logging.console 默认关�
 
 ```text
 原 CalTL → 普通 HTTP 调用（Global 生产调用端尚未切换）
- → Platform Job → dcp_plugin_acoustic.calculate → 固定外部 bhc_interface
+ → Platform Job → dcp_plugin_acoustic.calculate → FastAcousticBinary → 固定外部 bhc_interface
  → binary所选结果 → 同次响应 → 原 CalTL/Scjs 业务合成
 ```
 
 一次请求是一水平方位断面，保持原物理 JSON 名称、单位、层级与 fixed-six 边界，垂直阵多阵元在同断面。
 插件不读环境文件、不构造工况、不平均/裁剪 TL；环境准备、观测修正、来源回退和最终合成由 CalTL/Scjs 负责，
 RAM/KRAKENC 保持调用端本地路径。TaskClient 部署服务未接生产，温盐文件可读但未提供温盐生成声速公式。
-物理合法性由调用层保证，不额外预校验外部副本，NumRays=0 保留自动估算。
+参数合法性由调用端与原核负责，插件不增加物理字段校验；原核科学规则继续生效，NumRays=0 保留自动估算。
 原完整 plan+task、业务 Proto v2 和 solve_section 不发布，独立科学参考留在测试树。
 
-FastAcousticPlugin 负责发布属性、原文快照和一次 JSON 解析，移动 DOM 交给具体 AcousticExecutor。
-Executor 直接独占常驻线程池，每请求局部持有 bhc_interface，确认 ResultParts 后只求解一次。
-求解入口复用公共错误码及 ExecutorOutcome，仅保留求解/编码统计；不建立第二套执行合同。
-独立科学测试和参考程序不需要初始化宿主运行时。
-求解结束后在原核仍存活时直接编码binary，计长后一次预留最终正文。连续数组短期借用，私有记录逐条转换。
-不建立全量通用列结果，不让借用视图逃逸执行。编码复用成功原核快照的数组形状、有效记录范围与 TL 数值保证，
-不重复验证物理结果，也不回解码自产正文；计长只服务于binary容量分配。
-线上位宽、字节溢出、输出额度及原核尚未保证的正声源数、有限坐标/发射角由编码边界约束；
+FastAcousticPlugin 负责发布属性、原文快照和一次 JSON 解析，以 `unique_ptr<ThreadPool>` 独占本代常驻池。
+插件直接适配线程配额、结果额度、停止/期限和公共错误码，调用算法 FastAcousticBinary 后移动透传完整字节。
+ResultParts 默认/选择规则、科学提取、可用性与序列化由 resources/fastaf 统一维护；
+算法每请求局部持有 bhc_interface，只求解一次，保活到 EncodeFastAcousticResult 编码结束。
+字段序列化仍是算法输出职责，插件不再维护字段映射、结果选择或第二套结果模型。
+插件复用公共 ExecutionCode 和 ExecutorOutcome，记录算法阶段统计；算法入口与统计不依赖 DCP 运行合同。
+
+算法 binary 精确计长后一次预留最终正文，连续数组短期借用，按协议的相邻同型标量组写出，
+不复制原核结构体 padding、不建立全量通用列或平铺 Record，也不回解码自产正文。
+线上位宽、字节溢出、256MiB/本次输出额度及原核尚未保证的正声源数、有限坐标/发射角由算法结果出口约束。
+checkpoint 只在调用线程中同步检查求解前后、编码批次及返回前，不进入求解工作线程。
+宿主以回调检查期限/取消并抛异常，算法补齐失败统计后保留异常原类型传播；已开始的求解自然返回。
 消费者继续校验外部正文，测试对照原核科学值及独立字节夹具。Main 负责进程输入和每代创建。
-Platform/通用框架不链接原核；声学原核只依赖 Eigen/JSON/Threads，保持 C++17。
-独立 codec 只认识标准数组视图、固定记录和格式合同，不依赖原核、JSON 或框架。
+
+Platform/通用框架不链接原核。算法 core 保持 C++17，依赖 Eigen/JSON/Threads 和纯格式目标。
+dcp_fast_acoustic_format 由算法侧 AcousticResultFormat.cpp 提供，C++17 且仅依赖 STL；
+模式、结果选择和 RequestContext 规则使用命名空间 fast_acoustic_result，不含 DCP 运行合同。
+独立 codec 只依赖该 format 目标，不依赖 core、JSON 或框架；JSON 请求解释是算法侧另一个按需头。
+插件目标直接链接 core；完整结果科学测试链接 core 和 codec，FullReference 只链接 core 生成参考字节，均不依赖宿主或 Plugin API。
+AcousticExecutor 实现、AcousticExecutionOptions、AcousticExecutionResult 类型及独立 executor 目标已删除。
+原插件 Format/Request/Serialization 三个头已删除，不留转发包装。此轮仅修改仓库维护副本，未修改 Global 正式上游。
 calculate只发布binary输出能力；Accept为application/octet-stream、缺省或单个*/*时接纳，application/json在执行前返回406。公共框架仍按各插件能力协商，Model的JSON输出不变。
 紧凑binary依实际请求和固定profile解码，没有公共包头/目录；3×5 TL恰好120B。FastAcoustic只解析JSON输入，不构造或转换JSON结果。
 ResultParts 缺失时只返回对应模式的主要结果，显式非空列表替换默认集合；coordinates 按需返回。
-ResultFormat 已删除。未选择、合法空结果、NotComputed 和 NotRetained 分别表达；不为结果选择重跑或改变物理开关。
+ResultFormat 已删除。未选择、合法空结果、NotComputed 和 NotRetained 分别表达；选择 collisions 仅开启记录采集，不切换求解模式或重跑。
 详细字段、模式及科学边界以 prepared-field-protocol.md 为准，不附带结果文件。
 
 有界 JSON 解析与原文快照属于可选 input 目标；解析处理语法、容量、嵌套、取消及期限，快照不转换原文。
@@ -698,7 +709,7 @@ ResultFormat 已删除。未选择、合法空结果、NotComputed 和 NotRetain
 每请求独占 interface、模型、结果和任务组，声线按 threadId 跨步分配，一次提交分工项，业务线程在池外等本组。
 单任务可用全池，多任务共享；NumThreads 兼容忽略，solver_threads 不读取，不向业务用户提供线程选择。
 收集全部 future 并等真实 callable 捕获释放，部分提交失败或异常也先排空已交付项。
-声学原核与 Model ABI 不接收取消控制，已开始算法自然返回；外层取消不能关闭共享池或提前释放资源。
+声学统一入口接受同步 checkpoint，但求解工作线程不轮询取消；Model ABI 不接收取消控制。已开始算法自然返回，外层取消不能关闭共享池或提前释放资源。
 调用前准入、解析和结果交付仍服从期限，Runtime 退出后才排作者池和快照；ModelLibrary 同样保持到调用及报告尾部结束。
 失败保留整代，后续停止用原截止，无后台资源的 Plugin 默认排空成功。
 

@@ -4,12 +4,13 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 #include <nlohmann/json.hpp>
 
-#include "AcousticResultCodec.h"
+#include "AcousticResultFormat.h"
 
-namespace dcp::fast_acoustic_result {
+namespace fast_acoustic_result {
 /** @brief 从实际发送的物理请求读取固定profile；不估算声线、不执行物理计算。 */
 inline RequestContext ReadRequestContext(const nlohmann::json& input)
 {
@@ -39,7 +40,6 @@ inline RequestContext ReadRequestContext(const nlohmann::json& input)
             throw std::invalid_argument("频率数量无效");
         result.frequencyCount = static_cast<std::uint32_t>(size);
     }
-    result.parts = DefaultParts(result.mode, result.frequencyCount);
     if (input.contains("ResultParts")) {
         const auto& selected = input.at("ResultParts");
         if (!selected.is_array())
@@ -50,10 +50,12 @@ inline RequestContext ReadRequestContext(const nlohmann::json& input)
                 throw std::invalid_argument("ResultParts必须为结果名称数组");
             result.parts.push_back(ReadKind(value.get_ref<const std::string&>()));
         }
+    } else {
+        result.parts = DefaultParts(result.mode, result.frequencyCount);
     }
     std::sort(result.parts.begin(), result.parts.end());
     ValidateContext(result);
     return result;
 }
-}  // namespace dcp::fast_acoustic_result
+}  // namespace fast_acoustic_result
 #endif

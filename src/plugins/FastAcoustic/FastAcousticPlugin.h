@@ -6,15 +6,18 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "plugins/framework/api/Plugin.h"
+
+class ThreadPool;
 
 namespace dcp::plugin {
 class InputSnapshotWriter;
 }
 
 namespace dcp::fast_acoustic_plugin {
-class AcousticExecutor;
+inline constexpr std::string_view kPluginId = "dcp.acoustic";
 
 /** @brief 已解析的实例部署选择；额度及快照策略由插件实现固定。 */
 struct Configuration
@@ -43,8 +46,8 @@ public:
     ) override;
 
 private:
-    Configuration m_configuration;
-    std::unique_ptr<AcousticExecutor> m_executor;
+    std::filesystem::path m_snapshotDirectory;
+    std::unique_ptr<ThreadPool> m_pool;
     std::unique_ptr<plugin::InputSnapshotWriter> m_snapshots;
 };
 

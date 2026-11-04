@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "FastAcoustic/performance"))
-from run_format_benchmark import evaluate_gate, merge_record_report
+from run_format_benchmark import evaluate_gate
 
 
 def report():
@@ -31,14 +31,6 @@ def slow(value, case, phase, quantile, trials):
     for row in value["samples"]:
         if row["case"] == case and row["implementation"] == "dar1" and row["round"] in trials:
             row[phase][quantile] *= 1.06
-
-
-def record_samples():
-    return [{"round": trial, "case": case, "implementation": implementation,
-             **{phase: {"p50_ms": .001, "p95_ms": .002}
-                for phase in ("context", "prepare", "encode", "decode", "total")}}
-            for trial in (1, 2, 3) for case in ("events", "arrivals")
-            for implementation in ("baseline", "dar1")]
 
 
 class GateDecisionTest(unittest.TestCase):
@@ -125,69 +117,20 @@ class GateDecisionTest(unittest.TestCase):
         value["json_samples"] = [{"implementation": "json", "encode": {"p50_ms": 1000, "p95_ms": 2000}}]
         self.assertTrue(evaluate_gate(value)["gate_passed"])
 
-    def test_record_retest_preserves_exact_tl_samples_and_reference(self):
-        value = report()
-        value["rounds"] = 3
-        before = copy.deepcopy(value)
-        result = merge_record_report(value, record_samples(), {"source_sha256": "fixed"})
-        self.assertEqual(value, before)
-        self.assertEqual(result["samples"], before["samples"])
-        self.assertEqual(result["preparation_samples"], before["preparation_samples"])
-        self.assertTrue(result["record_prepare_in_total"])
-        self.assertEqual(result["record_reference"]["source_sha256"], "fixed")
-
-    def test_record_retest_labels_preserved_json_samples_as_history(self):
-        value = report()
-        value["rounds"] = 3
-        value["json_samples"] = [{"implementation": "json", "bytes": 1234}]
-        before = copy.deepcopy(value)
-        result = merge_record_report(value, record_samples(), {})
-        self.assertEqual(value, before)
-        self.assertNotIn("json_samples", result)
-        self.assertEqual(result["historical_json_samples"], before["json_samples"])
-
-    def test_record_retest_rejects_retired_json_implementation(self):
-        value = report()
-        value["rounds"] = 3
-        rows = record_samples()
-        extra = copy.deepcopy(rows[0])
-        extra["implementation"] = "json"
-        rows.append(extra)
-        with self.assertRaisesRegex(ValueError, "配对"):
-            merge_record_report(value, rows, {})
-
-    def test_record_retest_cannot_hide_original_tl_failure(self):
-        value = report()
-        value["rounds"] = 3
-        slow(value, "large", "encode", "p95_ms", (1, 2))
-        self.assertFalse(merge_record_report(value, record_samples(), {})["gate_passed"])
-
-    def test_record_retest_rejects_missing_pairs(self):
-        value = report()
-        value["rounds"] = 3
-        with self.assertRaisesRegex(ValueError, "配对"):
-            merge_record_report(value, record_samples()[:-1], {})
-
-    def test_record_retest_rejects_missing_prepare_measurement(self):
-        value = report()
-        value["rounds"] = 3
-        rows = record_samples()
-        del rows[0]["prepare"]
-        with self.assertRaisesRegex(ValueError, "分段"):
-            merge_record_report(value, rows, {})
-
-    def test_records_only_cli_requires_reference_before_side_effects(self):
+    def test_retired_record_cli_is_rejected_before_side_effects(self):
         script = Path(__file__).resolve().parents[1] / "FastAcoustic/performance/run_format_benchmark.py"
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "must-not-exist"
-            value = subprocess.run([sys.executable, "-B", str(script), "--records-only", "--run-only",
-                                    "--output", str(target)], capture_output=True, text=True)
-            self.assertEqual(value.returncode, 2)
-            self.assertIn("reference-summary", value.stderr)
-            self.assertFalse(target.exists())
+        for option in (["--records-only"], ["--reference-summary", "historical-summary.json"]):
+            with self.subTest(option=option), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / "must-not-exist"
+                value = subprocess.run([sys.executable, "-B", str(script), *option, "--run-only",
+                                        "--output", str(target)], capture_output=True, text=True)
+                self.assertEqual(value.returncode, 2)
+                self.assertIn("unrecognized arguments", value.stderr)
+                self.assertFalse(target.exists())
 
-    def test_evaluation_does_not_mutate_raw_report(self):
+    def test_evaluation_preserves_historical_record_samples_and_raw_report(self):
         value = report()
+        value["record_samples"] = [{"implementation": "dar1", "case": "events", "bytes": 270}]
         before = copy.deepcopy(value)
         evaluate_gate(value)
         self.assertEqual(value, before)

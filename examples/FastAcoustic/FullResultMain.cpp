@@ -22,7 +22,7 @@ int main(int argc, char** argv)
             throw std::runtime_error("无法打开结果或关联请求");
         }
         const std::string bytes{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
-        namespace format = dcp::fast_acoustic_result;
+        namespace format = fast_acoustic_result;
         const auto context = format::ReadRequestContext(nlohmann::json::parse(request));
         const auto result = format::Decode(bytes, context);
         nlohmann::json selected = nlohmann::json::array();

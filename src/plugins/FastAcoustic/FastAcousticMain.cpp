@@ -60,10 +60,8 @@ std::unique_ptr<dcp::plugin::Plugin> CreateAcoustic(
     const std::filesystem::path& databasePath, const acoustic::Configuration& configuration, std::string& error
 )
 {
-    // 临时对象只提供发布属性，构造阶段不创建后台资源。
-    const acoustic::FastAcousticPlugin publication(configuration);
     std::string displayName;
-    if (!VerifyIdentity(databasePath, publication.Contract().release.pluginId, displayName, error)) {
+    if (!VerifyIdentity(databasePath, acoustic::kPluginId, displayName, error)) {
         return nullptr;
     }
     return std::make_unique<acoustic::FastAcousticPlugin>(configuration, std::move(displayName));
@@ -142,10 +140,10 @@ int Run(dcp::process::ManagedProcess* management)
     auto options = dcp::plugin::ReadPluginProcessOptions(reader);
     dcp::plugin::ConfigurePluginPaths(options, "acoustic");
     auto configuration = ReadConfiguration(options, maxRunning);
-    const acoustic::FastAcousticPlugin publication(configuration);
     options.maxRunning = maxRunning;
     options.allowedThreads = *options.maxRunning;
     if (FLAGS_describe_config) {
+        const acoustic::FastAcousticPlugin publication(configuration);
         dcp::plugin::ValidatePluginProcessOptions(options);
         const auto setup = dcp::plugin::PreparePluginInstance(publication, options, "");
         std::cout << dcp::plugin::DescribePluginInstance(publication, options, setup).dump() << '\n';

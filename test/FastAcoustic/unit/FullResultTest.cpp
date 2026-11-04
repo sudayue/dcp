@@ -10,27 +10,34 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "AcousticExecutor.h"
+#include "AcousticRecordTestSupport.h"
 #include "AcousticResultCodec.h"
 #include "AcousticResultRequest.h"
-#include "AcousticResultSerialization.h"
 #include "FastAcousticInternal.h"
 #include "ThreadPool.h"
 #include "bhc_interface.h"
 
 namespace {
-namespace codec = dcp::fast_acoustic_result;
+namespace codec = fast_acoustic_result;
 using codec::ResultKind;
 using codec::ResultStatus;
-using dcp::execution_contract::ExecutionCode;
-using dcp::fast_acoustic_plugin::AcousticExecutionOptions;
-using dcp::fast_acoustic_plugin::AcousticExecutor;
+using dcp::fast_acoustic_test::RecordFields;
+
+RecordFields Record(std::string_view kind, std::string_view bytes, std::size_t offset)
+{
+    static const auto layouts = [] {
+        std::ifstream stream(std::filesystem::path(DCP_FASTAF_FIXTURE_PATH).parent_path() / "compact" / "records.json");
+        return nlohmann::json::parse(stream);
+    }();
+    return dcp::fast_acoustic_test::ReadRecordFields(layouts.at(std::string(kind)), bytes, offset);
+}
 
 nlohmann::json Input(const std::string& mode)
 {
@@ -45,13 +52,10 @@ nlohmann::json Input(const std::string& mode)
     return input;
 }
 
-std::string Solve(nlohmann::json input, AcousticExecutor& executor)
+std::string Solve(const nlohmann::json& input, ThreadPool& pool)
 {
-    auto result = executor.Execute(std::move(input), {});
-    if (!result.outcome.IsSucceeded()) {
-        throw std::runtime_error(result.outcome.message);
-    }
-    return std::move(result.outcome).TakeResultData();
+    FastAcousticRunStatistics statistics;
+    return FastAcousticBinary(input, pool, {}, statistics);
 }
 
 constexpr std::uint32_t kNoSelection = std::numeric_limits<std::uint32_t>::max();
@@ -100,23 +104,23 @@ void RunNative(const nlohmann::json& input, bhc_interface& original)
     original.run();
 }
 
-void ExpectRayPoint(const codec::RayPointRecord& actual, const Ray2DPoint& expected)
+void ExpectRayPoint(const RecordFields& actual, const Ray2DPoint& expected)
 {
-    EXPECT_EQ(actual.numTopBnc, expected.NumTopBnc);
-    EXPECT_EQ(actual.numBotBnc, expected.NumBotBnc);
-    EXPECT_DOUBLE_EQ(actual.xR, expected.x.x());
-    EXPECT_DOUBLE_EQ(actual.xZ, expected.x.y());
-    EXPECT_DOUBLE_EQ(actual.tR, expected.t.x());
-    EXPECT_DOUBLE_EQ(actual.tZ, expected.t.y());
-    EXPECT_DOUBLE_EQ(actual.pR, expected.p.x());
-    EXPECT_DOUBLE_EQ(actual.pZ, expected.p.y());
-    EXPECT_DOUBLE_EQ(actual.qR, expected.q.x());
-    EXPECT_DOUBLE_EQ(actual.qZ, expected.q.y());
-    EXPECT_DOUBLE_EQ(actual.c, expected.c);
-    EXPECT_DOUBLE_EQ(actual.amp, expected.Amp);
-    EXPECT_DOUBLE_EQ(actual.phase, expected.Phase);
-    EXPECT_DOUBLE_EQ(actual.tauReal, expected.tau.real());
-    EXPECT_DOUBLE_EQ(actual.tauImag, expected.tau.imag());
+    EXPECT_EQ(actual.at("numTopBnc"), expected.NumTopBnc);
+    EXPECT_EQ(actual.at("numBotBnc"), expected.NumBotBnc);
+    EXPECT_DOUBLE_EQ(actual.at("xR"), expected.x.x());
+    EXPECT_DOUBLE_EQ(actual.at("xZ"), expected.x.y());
+    EXPECT_DOUBLE_EQ(actual.at("tR"), expected.t.x());
+    EXPECT_DOUBLE_EQ(actual.at("tZ"), expected.t.y());
+    EXPECT_DOUBLE_EQ(actual.at("pR"), expected.p.x());
+    EXPECT_DOUBLE_EQ(actual.at("pZ"), expected.p.y());
+    EXPECT_DOUBLE_EQ(actual.at("qR"), expected.q.x());
+    EXPECT_DOUBLE_EQ(actual.at("qZ"), expected.q.y());
+    EXPECT_DOUBLE_EQ(actual.at("c"), expected.c);
+    EXPECT_DOUBLE_EQ(actual.at("amp"), expected.Amp);
+    EXPECT_DOUBLE_EQ(actual.at("phase"), expected.Phase);
+    EXPECT_DOUBLE_EQ(actual.at("tauReal"), expected.tau.real());
+    EXPECT_DOUBLE_EQ(actual.at("tauImag"), expected.tau.imag());
 }
 
 TEST(FastAcousticFullResult, AllElevenBinaryResultsRespectTheExactByteBudget)
@@ -160,18 +164,12 @@ TEST(FastAcousticFullResult, AllElevenBinaryResultsRespectTheExactByteBudget)
         std::optional<FastAcousticLocalResult> tl;
         if (std::ranges::find(context.parts, ResultKind::kTl) != context.parts.end())
             tl = CalculateFastAcousticTl(native);
-        AcousticExecutionOptions options;
-        const auto bytes =
-            dcp::fast_acoustic_plugin::EncodeAcousticResult(native, context, tl ? &*tl : nullptr, options);
+        FastAcousticOutputOptions options;
+        const auto bytes = EncodeFastAcousticResult(native, context, tl ? &*tl : nullptr, options);
         options.maxResultBytes = bytes.size();
-        EXPECT_EQ(
-            dcp::fast_acoustic_plugin::EncodeAcousticResult(native, context, tl ? &*tl : nullptr, options), bytes
-        );
+        EXPECT_EQ(EncodeFastAcousticResult(native, context, tl ? &*tl : nullptr, options), bytes);
         --options.maxResultBytes;
-        EXPECT_THROW(
-            dcp::fast_acoustic_plugin::EncodeAcousticResult(native, context, tl ? &*tl : nullptr, options),
-            std::length_error
-        );
+        EXPECT_THROW(EncodeFastAcousticResult(native, context, tl ? &*tl : nullptr, options), std::length_error);
         const auto decoded = codec::Decode(bytes, context);
         ASSERT_EQ(decoded.parts.size(), context.parts.size());
         for (std::size_t i = 0; i < context.parts.size(); ++i)
@@ -182,7 +180,7 @@ TEST(FastAcousticFullResult, AllElevenBinaryResultsRespectTheExactByteBudget)
 
 TEST(FastAcousticFullResult, EveryModeReturnsOnlyItsPrimaryResultsByDefault)
 {
-    AcousticExecutor executor(1);
+    ThreadPool outputPool(1);
     const std::vector<std::pair<std::string, std::set<ResultKind>>> modes{
         {"Coherent", {ResultKind::kTl}},
         {"Incoherent", {ResultKind::kTl}},
@@ -201,7 +199,7 @@ TEST(FastAcousticFullResult, EveryModeReturnsOnlyItsPrimaryResultsByDefault)
     for (const auto& [mode, expected] : modes) {
         SCOPED_TRACE(mode);
         const auto input = Input(mode);
-        const auto bytes = Solve(input, executor);
+        const auto bytes = Solve(input, outputPool);
         const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
         EXPECT_EQ(result.context.depthCount, 1U);
         EXPECT_EQ(result.context.rangeCount, 1U);
@@ -212,12 +210,12 @@ TEST(FastAcousticFullResult, EveryModeReturnsOnlyItsPrimaryResultsByDefault)
         }
         EXPECT_EQ(actual, expected);
     }
-    EXPECT_TRUE(executor.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
+    EXPECT_TRUE(outputPool.CloseAndDrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
 }
 
 TEST(FastAcousticFullResult, RayIrregularCoordinatesKeepTheActualReceiverAxes)
 {
-    AcousticExecutor executor(1);
+    ThreadPool outputPool(1);
     auto input = Input("Ray");
     input["GridType"] = "Irregular";
     input["RecvDepth"] = {20.0, 50.0, 80.0};
@@ -226,7 +224,7 @@ TEST(FastAcousticFullResult, RayIrregularCoordinatesKeepTheActualReceiverAxes)
     ThreadPool pool(1);
     bhc_interface original(pool);
     RunNative(input, original);
-    const auto bytes = Solve(input, executor);
+    const auto bytes = Solve(input, outputPool);
     const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     EXPECT_EQ(result.context.depthCount, 3U);
     EXPECT_EQ(result.context.rangeCount, 3U);
@@ -252,7 +250,7 @@ TEST(FastAcousticFullResult, RayIrregularCoordinatesKeepTheActualReceiverAxes)
 
 TEST(FastAcousticFullResult, SourceAndArrayFieldsAndTlMatchIndependentNativeNumerics)
 {
-    AcousticExecutor executor(1);
+    ThreadPool outputPool(1);
     ThreadPool pool(1);
     for (const auto* mode : {"Coherent", "Incoherent", "SemiCoherent"}) {
         SCOPED_TRACE(mode);
@@ -264,7 +262,7 @@ TEST(FastAcousticFullResult, SourceAndArrayFieldsAndTlMatchIndependentNativeNume
         RunNative(input, original);
         const auto expectedTl = CalculateFastAcousticTl(original);
         const auto& output = original.getOutput_const();
-        const auto bytes = Solve(input, executor);
+        const auto bytes = Solve(input, outputPool);
         const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
         EXPECT_EQ(Part(result, ResultKind::kSourceFields).sourceCount, 2U);
         const auto& tl = Part(result, ResultKind::kTl);
@@ -284,14 +282,14 @@ TEST(FastAcousticFullResult, SourceAndArrayFieldsAndTlMatchIndependentNativeNume
         const auto& weights = Part(result, ResultKind::kArrayWeights);
         ASSERT_EQ(weights.count, output.txArrayElements.size());
         for (std::size_t i = 0; i < output.txArrayElements.size(); ++i) {
-            const auto actual = codec::ReadRecord<codec::ArrayWeightRecord>(weights.body, i * codec::kArrayWeightBytes);
+            const auto actual = Record("ArrayWeight", weights.body, i * codec::kArrayWeightBytes);
             const auto& expected = output.txArrayElements[i];
-            EXPECT_DOUBLE_EQ(actual.depth, expected.depth);
-            EXPECT_DOUBLE_EQ(actual.amplitude, expected.amplitude);
-            EXPECT_DOUBLE_EQ(actual.phaseRad, expected.phaseRad);
-            EXPECT_DOUBLE_EQ(actual.soundSpeed, expected.soundSpeed);
-            EXPECT_DOUBLE_EQ(actual.weightReal, expected.weight.real());
-            EXPECT_DOUBLE_EQ(actual.weightImag, expected.weight.imag());
+            EXPECT_DOUBLE_EQ(actual.at("depth"), expected.depth);
+            EXPECT_DOUBLE_EQ(actual.at("amplitude"), expected.amplitude);
+            EXPECT_DOUBLE_EQ(actual.at("phaseRad"), expected.phaseRad);
+            EXPECT_DOUBLE_EQ(actual.at("soundSpeed"), expected.soundSpeed);
+            EXPECT_DOUBLE_EQ(actual.at("weightReal"), expected.weight.real());
+            EXPECT_DOUBLE_EQ(actual.at("weightImag"), expected.weight.imag());
         }
         EXPECT_EQ(Part(result, ResultKind::kCoordinates).status, ResultStatus::kAvailable);
     }
@@ -299,28 +297,27 @@ TEST(FastAcousticFullResult, SourceAndArrayFieldsAndTlMatchIndependentNativeNume
 
 TEST(FastAcousticFullResult, RayPointOrderAndComplexDelayMatchIndependentNativeStorage)
 {
-    AcousticExecutor executor(1);
+    ThreadPool outputPool(1);
     ThreadPool pool(1);
     const auto input = Input("Ray");
     bhc_interface original(pool);
     RunNative(input, original);
     const auto& info = original.getOutput_const().rayInfo;
-    const auto bytes = Solve(input, executor);
+    const auto bytes = Solve(input, outputPool);
     const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     const auto& part = Part(result, ResultKind::kRays);
     const auto rays = part.groupCount;
     ASSERT_EQ(rays, static_cast<std::uint32_t>(info.NRays));
     for (std::uint32_t ray = 0; ray < rays; ++ray) {
-        const auto descriptor =
-            codec::ReadRecord<codec::RayDescriptorRecord>(part.descriptors, ray * codec::kRayDescriptorBytes);
-        EXPECT_EQ(descriptor.sourceIndex, 0);
-        EXPECT_EQ(descriptor.angleIndex, static_cast<std::int32_t>(ray));
-        EXPECT_DOUBLE_EQ(descriptor.launchAngleDeg, info.rayResult[ray].SrcDeclAngle);
+        const auto descriptor = Record("RayDescriptor", part.descriptors, ray * codec::kRayDescriptorBytes);
+        EXPECT_EQ(descriptor.at("sourceIndex"), 0);
+        EXPECT_EQ(descriptor.at("angleIndex"), static_cast<std::int32_t>(ray));
+        EXPECT_DOUBLE_EQ(descriptor.at("launchAngleDeg"), info.rayResult[ray].SrcDeclAngle);
         const auto begin = (ray == 0 ? 0U : EndAt(part, ray - 1));
         const auto end = EndAt(part, ray);
         ASSERT_EQ(end - begin, static_cast<std::uint64_t>(info.rayResult[ray].Nsteps));
         for (std::uint64_t point = begin; point < end; ++point) {
-            const auto actual = codec::ReadRecord<codec::RayPointRecord>(part.values, point * codec::kRayPointBytes);
+            const auto actual = Record("RayPoint", part.values, point * codec::kRayPointBytes);
             const auto& expected = info.rayResult[ray].Ray[point - begin];
             ExpectRayPoint(actual, expected);
         }
@@ -329,13 +326,13 @@ TEST(FastAcousticFullResult, RayPointOrderAndComplexDelayMatchIndependentNativeS
 
 TEST(FastAcousticFullResult, ArrivalsRetainGroupingAndUndefinedAzimuth)
 {
-    AcousticExecutor executor(1);
+    ThreadPool outputPool(1);
     ThreadPool pool(1);
     const auto input = Input("Arrivals");
     bhc_interface original(pool);
     RunNative(input, original);
     const auto& info = original.getOutput_const().arrInfo;
-    const auto bytes = Solve(input, executor);
+    const auto bytes = Solve(input, outputPool);
     const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     const auto& part = Part(result, ResultKind::kArrivals);
     const auto groups = part.groupCount;
@@ -347,18 +344,18 @@ TEST(FastAcousticFullResult, ArrivalsRetainGroupingAndUndefinedAzimuth)
         const auto end = EndAt(part, group);
         ASSERT_EQ(end - begin, static_cast<std::uint64_t>(info.NArr(group)));
         for (std::uint64_t i = begin; i < end; ++i) {
-            const auto actual = codec::ReadRecord<codec::ArrivalRecord>(part.values, i * codec::kArrivalBytes);
+            const auto actual = Record("Arrival", part.values, i * codec::kArrivalBytes);
             const auto& expected = info.Arr[group * info.MaxNArr + i - begin];
-            EXPECT_EQ(actual.numTopBnc, expected.NTopBnc);
-            EXPECT_EQ(actual.numBotBnc, expected.NBotBnc);
-            EXPECT_FLOAT_EQ(actual.srcDeclAngle, expected.SrcDeclAngle);
-            EXPECT_FLOAT_EQ(actual.rcvrDeclAngle, expected.RcvrDeclAngle);
-            EXPECT_FLOAT_EQ(actual.amplitude, expected.A);
-            EXPECT_FLOAT_EQ(actual.phase, expected.Phase);
-            EXPECT_TRUE(std::isnan(actual.srcAzimAngle));
-            EXPECT_TRUE(std::isnan(actual.rcvrAzimAngle));
-            EXPECT_DOUBLE_EQ(actual.delayReal, expected.delay.real());
-            EXPECT_DOUBLE_EQ(actual.delayImag, expected.delay.imag());
+            EXPECT_EQ(actual.at("numTopBnc"), expected.NTopBnc);
+            EXPECT_EQ(actual.at("numBotBnc"), expected.NBotBnc);
+            EXPECT_FLOAT_EQ(actual.at("srcDeclAngle"), expected.SrcDeclAngle);
+            EXPECT_FLOAT_EQ(actual.at("rcvrDeclAngle"), expected.RcvrDeclAngle);
+            EXPECT_FLOAT_EQ(actual.at("amplitude"), expected.A);
+            EXPECT_FLOAT_EQ(actual.at("phase"), expected.Phase);
+            EXPECT_TRUE(std::isnan(actual.at("srcAzimAngle")));
+            EXPECT_TRUE(std::isnan(actual.at("rcvrAzimAngle")));
+            EXPECT_DOUBLE_EQ(actual.at("delayReal"), expected.delay.real());
+            EXPECT_DOUBLE_EQ(actual.at("delayImag"), expected.delay.imag());
         }
     }
 }
@@ -376,8 +373,8 @@ TEST(FastAcousticFullResult, HfmFileAndFixedEventsKeepNativeOrderAndSignedDynami
         std::ofstream stream(path);
         stream << input;
     }
-    AcousticExecutor executor(1);
-    const auto bytes = Solve(input, executor);
+    ThreadPool outputPool(1);
+    const auto bytes = Solve(input, outputPool);
     const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     const auto& part = Part(result, ResultKind::kEvents);
     std::vector<std::vector<ReverbRayEvent>> expected;
@@ -391,23 +388,23 @@ TEST(FastAcousticFullResult, HfmFileAndFixedEventsKeepNativeOrderAndSignedDynami
         const auto end = EndAt(part, group);
         ASSERT_EQ(end - begin, expected[group].size());
         for (std::uint64_t i = begin; i < end; ++i) {
-            const auto actual = codec::ReadRecord<codec::EventRecord>(part.values, i * codec::kEventBytes);
+            const auto actual = Record("Event", part.values, i * codec::kEventBytes);
             const auto& event = expected[group][i - begin];
-            EXPECT_EQ(actual.rayId, event.rayId);
-            EXPECT_EQ(actual.eventIndex, event.eventIndex);
-            EXPECT_EQ(actual.sourceIndex, event.sourceIndex);
-            EXPECT_EQ(actual.frequencyIndex, event.frequencyIndex);
-            EXPECT_EQ(actual.boundaryType, static_cast<std::uint8_t>(event.boundaryType));
-            EXPECT_DOUBLE_EQ(actual.frequencyHz, event.frequencyHz);
-            EXPECT_DOUBLE_EQ(actual.travelTimeS, event.travelTimeS);
-            EXPECT_DOUBLE_EQ(actual.pathLengthM, event.pathLengthM);
-            EXPECT_DOUBLE_EQ(actual.reflectionLossDb, event.reflectionLossDb);
-            EXPECT_DOUBLE_EQ(actual.rayPNorm, event.rayPNorm);
-            EXPECT_DOUBLE_EQ(actual.rayQNorm, event.rayQNorm);
-            EXPECT_DOUBLE_EQ(actual.rayP1, event.rayP1);
-            EXPECT_DOUBLE_EQ(actual.rayP2, event.rayP2);
-            EXPECT_DOUBLE_EQ(actual.rayQ1, event.rayQ1);
-            EXPECT_DOUBLE_EQ(actual.rayQ2, event.rayQ2);
+            EXPECT_EQ(actual.at("rayId"), event.rayId);
+            EXPECT_EQ(actual.at("eventIndex"), event.eventIndex);
+            EXPECT_EQ(actual.at("sourceIndex"), event.sourceIndex);
+            EXPECT_EQ(actual.at("frequencyIndex"), event.frequencyIndex);
+            EXPECT_EQ(actual.at("boundaryType"), static_cast<std::uint8_t>(event.boundaryType));
+            EXPECT_DOUBLE_EQ(actual.at("frequencyHz"), event.frequencyHz);
+            EXPECT_DOUBLE_EQ(actual.at("travelTimeS"), event.travelTimeS);
+            EXPECT_DOUBLE_EQ(actual.at("pathLengthM"), event.pathLengthM);
+            EXPECT_DOUBLE_EQ(actual.at("reflectionLossDb"), event.reflectionLossDb);
+            EXPECT_DOUBLE_EQ(actual.at("rayPNorm"), event.rayPNorm);
+            EXPECT_DOUBLE_EQ(actual.at("rayQNorm"), event.rayQNorm);
+            EXPECT_DOUBLE_EQ(actual.at("rayP1"), event.rayP1);
+            EXPECT_DOUBLE_EQ(actual.at("rayP2"), event.rayP2);
+            EXPECT_DOUBLE_EQ(actual.at("rayQ1"), event.rayQ1);
+            EXPECT_DOUBLE_EQ(actual.at("rayQ2"), event.rayQ2);
         }
     }
     EXPECT_EQ(std::distance(std::filesystem::directory_iterator(directory), std::filesystem::directory_iterator()), 1);
@@ -416,32 +413,32 @@ TEST(FastAcousticFullResult, HfmFileAndFixedEventsKeepNativeOrderAndSignedDynami
 
 TEST(FastAcousticFullResult, ShortBoundaryMediumAndOrdinaryFrequencyIndexRemainUnavailable)
 {
-    AcousticExecutor executor(1);
+    ThreadPool outputPool(1);
     auto input = Input("CoherentReverb");
     input["ResultParts"] = {"events"};
-    const auto bytes = Solve(input, executor);
+    const auto bytes = Solve(input, outputPool);
     const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     const auto& part = Part(result, ResultKind::kEvents);
     ASSERT_GT(part.count, 0U);
     for (std::uint64_t i = 0; i < part.count; ++i) {
-        const auto record = codec::ReadRecord<codec::EventRecord>(part.values, i * codec::kEventBytes);
-        EXPECT_EQ(record.frequencyIndex, -1);
-        EXPECT_EQ(record.boundaryMediumValid, 0);
-        EXPECT_TRUE(std::isnan(record.boundaryCpMps));
-        EXPECT_TRUE(std::isnan(record.boundaryCsMps));
-        EXPECT_TRUE(std::isnan(record.boundaryRho));
+        const auto record = Record("Event", part.values, i * codec::kEventBytes);
+        EXPECT_EQ(record.at("frequencyIndex"), -1);
+        EXPECT_EQ(record.at("boundaryMediumValid"), 0);
+        EXPECT_TRUE(std::isnan(record.at("boundaryCpMps")));
+        EXPECT_TRUE(std::isnan(record.at("boundaryCsMps")));
+        EXPECT_TRUE(std::isnan(record.at("boundaryRho")));
     }
 }
 
 TEST(FastAcousticFullResult, BroadbandAndArrayDataMatchNativeAndUnretainedDataStayExplicit)
 {
-    AcousticExecutor executor(1);
+    ThreadPool outputPool(1);
     ThreadPool pool(1);
     auto input = Input("Coherent");
     input["freq"] = {1000.0, 1200.0};
     input["FrequencyWeights"] = {0.25, 0.75};
     input["ResultParts"] = {"broadband_intensity", "source_fields", "array_field", "array_weights", "coordinates"};
-    auto bytes = Solve(input, executor);
+    auto bytes = Solve(input, outputPool);
     auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     EXPECT_EQ(Part(result, ResultKind::kSourceFields).status, ResultStatus::kNotRetained);
     EXPECT_EQ(Part(result, ResultKind::kArrayField).status, ResultStatus::kNotComputed);
@@ -450,7 +447,7 @@ TEST(FastAcousticFullResult, BroadbandAndArrayDataMatchNativeAndUnretainedDataSt
     bhc_interface original(pool);
     RunNative(input, original);
     const auto& output = original.getOutput_const();
-    bytes = Solve(input, executor);
+    bytes = Solve(input, outputPool);
     result = codec::Decode(bytes, codec::ReadRequestContext(input));
     EXPECT_EQ(result.context.frequencyCount, 2U);
     const auto& intensity = Part(result, ResultKind::kBroadbandIntensity);
@@ -478,16 +475,16 @@ TEST(FastAcousticFullResult, BroadbandAndArrayDataMatchNativeAndUnretainedDataSt
         const auto& nativeWeights = output.txArrayElementsByFrequency.at(frequency);
         ASSERT_EQ(weights.count, nativeWeights.size());
         for (std::size_t i = 0; i < nativeWeights.size(); ++i) {
-            const auto record = codec::ReadRecord<codec::ArrayWeightRecord>(weights.body, i * codec::kArrayWeightBytes);
-            EXPECT_DOUBLE_EQ(record.weightReal, nativeWeights[i].weight.real());
-            EXPECT_DOUBLE_EQ(record.weightImag, nativeWeights[i].weight.imag());
+            const auto record = Record("ArrayWeight", weights.body, i * codec::kArrayWeightBytes);
+            EXPECT_DOUBLE_EQ(record.at("weightReal"), nativeWeights[i].weight.real());
+            EXPECT_DOUBLE_EQ(record.at("weightImag"), nativeWeights[i].weight.imag());
         }
     }
 }
 
 TEST(FastAcousticFullResult, ExplicitCollisionCollectionMatchesIndependentNativeRecords)
 {
-    AcousticExecutor executor(1);
+    ThreadPool outputPool(1);
     ThreadPool pool(1);
     auto input = Input("Coherent");
     input["ResultParts"] = {"collisions"};
@@ -498,7 +495,7 @@ TEST(FastAcousticFullResult, ExplicitCollisionCollectionMatchesIndependentNative
     original.setNumThreads(1);
     original.run();
     const auto& groups = original.getOutput_const().allRayCollsions;
-    const auto bytes = Solve(input, executor);
+    const auto bytes = Solve(input, outputPool);
     const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     const auto& part = Part(result, ResultKind::kCollisions);
     ASSERT_EQ(codec::ReadScalar<std::uint32_t>(part.body, 0), groups.size());
@@ -507,20 +504,20 @@ TEST(FastAcousticFullResult, ExplicitCollisionCollectionMatchesIndependentNative
         const auto end = EndAt(part, group);
         ASSERT_EQ(end - begin, groups[group].size());
         for (std::uint64_t i = begin; i < end; ++i) {
-            const auto record = codec::ReadRecord<codec::CollisionRecord>(part.values, i * codec::kCollisionBytes);
+            const auto record = Record("Collision", part.values, i * codec::kCollisionBytes);
             const auto& expected = groups[group][i - begin];
-            EXPECT_EQ(record.numBotBnc, expected.NumBotBnc);
-            EXPECT_DOUBLE_EQ(record.x1, expected.x1);
-            EXPECT_DOUBLE_EQ(record.z1, expected.z1);
-            EXPECT_DOUBLE_EQ(record.x2, expected.x2);
-            EXPECT_DOUBLE_EQ(record.z2, expected.z2);
+            EXPECT_EQ(record.at("numBotBnc"), expected.NumBotBnc);
+            EXPECT_DOUBLE_EQ(record.at("x1"), expected.x1);
+            EXPECT_DOUBLE_EQ(record.at("z1"), expected.z1);
+            EXPECT_DOUBLE_EQ(record.at("x2"), expected.x2);
+            EXPECT_DOUBLE_EQ(record.at("z2"), expected.z2);
         }
     }
 }
 
 TEST(FastAcousticFullResult, EigenRaysAndArrivalsKeepIndependentNativeProducts)
 {
-    AcousticExecutor executor(1);
+    ThreadPool outputPool(1);
     ThreadPool pool(1);
     const auto input = Input("EigenArrivals");
     bhc_interface original(pool);
@@ -529,7 +526,7 @@ TEST(FastAcousticFullResult, EigenRaysAndArrivalsKeepIndependentNativeProducts)
     ASSERT_NE(output.eigenInfo.eigenRayInfo, nullptr);
     const auto& nativeRays = *output.eigenInfo.eigenRayInfo;
     ASSERT_GT(nativeRays.NRays, 0);
-    const auto bytes = Solve(input, executor);
+    const auto bytes = Solve(input, outputPool);
     const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
     EXPECT_EQ(result.parts.size(), 2U);
     const auto& rays = Part(result, ResultKind::kEigenRays);
@@ -542,10 +539,7 @@ TEST(FastAcousticFullResult, EigenRaysAndArrivalsKeepIndependentNativeProducts)
         const auto end = EndAt(rays, i);
         ASSERT_EQ(end - begin, expected.Nsteps);
         for (auto point = begin; point < end; ++point)
-            ExpectRayPoint(
-                codec::ReadRecord<codec::RayPointRecord>(rays.values, point * codec::kRayPointBytes),
-                expected.Ray[point - begin]
-            );
+            ExpectRayPoint(Record("RayPoint", rays.values, point * codec::kRayPointBytes), expected.Ray[point - begin]);
     }
     const auto& arrivals = Part(result, ResultKind::kArrivals);
     ASSERT_EQ(arrivals.groupCount, output.arrInfo.NArr.size());
@@ -580,29 +574,32 @@ TEST(FastAcousticFullResult, RayWaitsOnlyForItsOwnNativeGroup)
 
 TEST(FastAcousticFullResult, RejectsInvalidSelectionAndKeepsThePoolReusable)
 {
-    AcousticExecutor executor(1);
-    const auto before = Solve(Input("Coherent"), executor);
+    ThreadPool outputPool(1);
+    const auto before = Solve(Input("Coherent"), outputPool);
     auto invalid = Input("Ray");
     invalid["RunType"] = "unknown";
     auto missingAngles = Input("Ray");
     missingAngles.erase("Angles");
     for (const auto& input : {invalid, nlohmann::json::object(), missingAngles}) {
-        const auto result = executor.Execute(input, {});
-        ASSERT_FALSE(result.outcome.IsSucceeded());
-        EXPECT_EQ(result.outcome.Code(), ExecutionCode::kInvalidArgument);
-        EXPECT_FALSE(result.outcome.message.empty());
+        try {
+            static_cast<void>(Solve(input, outputPool));
+            FAIL() << "非法请求不应产生结果";
+        } catch (const std::invalid_argument& error) {
+            EXPECT_FALSE(std::string(error.what()).empty());
+        } catch (const nlohmann::json::exception& error) {
+            EXPECT_FALSE(std::string(error.what()).empty());
+        }
     }
     for (const auto& selection :
          {nlohmann::json::array(), nlohmann::json("tl"), nlohmann::json::array({"tl", "tl"}),
           nlohmann::json::array({"unknown"}), nlohmann::json::array({"rays"})}) {
         auto input = Input("Coherent");
         input["ResultParts"] = selection;
-        const auto result = executor.Execute(input, {});
-        ASSERT_FALSE(result.outcome.IsSucceeded()) << selection;
-        EXPECT_EQ(result.outcome.Code(), ExecutionCode::kInvalidArgument) << selection;
+        SCOPED_TRACE(selection.dump());
+        EXPECT_THROW(Solve(input, outputPool), std::invalid_argument);
     }
-    EXPECT_EQ(Solve(Input("Coherent"), executor), before);
-    EXPECT_TRUE(executor.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
+    EXPECT_EQ(Solve(Input("Coherent"), outputPool), before);
+    EXPECT_TRUE(outputPool.CloseAndDrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
 }
 
 TEST(FastAcousticFullResult, NativeParserRejectsInvalidReceiverAxesBeforeAllocation)
@@ -635,75 +632,4 @@ TEST(FastAcousticFullResult, NativeParserRejectsInvalidReceiverAxesBeforeAllocat
     }
 }
 
-TEST(FastAcousticFullResult, ExactByteBudgetAndPreExecutionStopDoNotPublishPayload)
-{
-    AcousticExecutor executor(1);
-    const auto input = Input("Coherent");
-    const auto expected = Solve(input, executor);
-    AcousticExecutionOptions options;
-    options.maxResultBytes = expected.size();
-    EXPECT_TRUE(executor.Execute(input, options).outcome.IsSucceeded());
-    --options.maxResultBytes;
-    const auto oversized = executor.Execute(input, options);
-    ASSERT_FALSE(oversized.outcome.IsSucceeded());
-    EXPECT_EQ(oversized.outcome.Code(), ExecutionCode::kUnavailable);
-    options.maxResultBytes = codec::kMaxResultBytes;
-    options.stopRequested = [] { return true; };
-    const auto stopped = executor.Execute(input, options);
-    ASSERT_FALSE(stopped.outcome.IsSucceeded());
-    EXPECT_EQ(stopped.outcome.Code(), ExecutionCode::kCancelled);
-    options.deadline = std::chrono::steady_clock::now();
-    const auto expired = executor.Execute(input, options);
-    ASSERT_FALSE(expired.outcome.IsSucceeded());
-    EXPECT_EQ(expired.outcome.Code(), ExecutionCode::kTimeout);
-}
-TEST(FastAcousticFullResult, CancellationDuringEncodingDiscardsThePartialPacketAndPoolRecovers)
-{
-    AcousticExecutor executor(1);
-    auto input = Input("Coherent");
-    input["RecvRange"] = {{"Start", 100.0}, {"End", 900.0}, {"NRr", 5000}};
-    input["ResultParts"] = {"source_fields"};
-    const auto expected = Solve(input, executor);
-    AcousticExecutionOptions options;
-    std::size_t checks = 0;
-    // 入口、求解前后、结果前和首片段为前五次检查；第二片段前取消，丢弃首片段。
-    constexpr std::size_t kSecondEncodingChunkCheck = 6;
-    options.stopRequested = [&] { return ++checks == kSecondEncodingChunkCheck; };
-    const auto cancelled = executor.Execute(input, options);
-    ASSERT_FALSE(cancelled.outcome.IsSucceeded());
-    EXPECT_EQ(cancelled.outcome.Code(), ExecutionCode::kCancelled);
-    EXPECT_EQ(checks, kSecondEncodingChunkCheck);
-    EXPECT_GT(cancelled.solveMs, 0);
-    EXPECT_GT(cancelled.encodeMs, 0);
-    EXPECT_EQ(Solve(input, executor), expected);
-    EXPECT_TRUE(executor.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
-}
-
-TEST(FastAcousticFullResult, DeadlineDuringEncodingDiscardsThePartialPacketAndPoolRecovers)
-{
-    AcousticExecutor executor(1);
-    auto input = Input("Coherent");
-    input["RecvRange"] = {{"Start", 100.0}, {"End", 900.0}, {"NRr", 5000}};
-    input["ResultParts"] = {"source_fields"};
-    const auto expected = Solve(input, executor);
-    AcousticExecutionOptions options;
-    std::size_t checks = 0;
-    // 在第一个编码片段的检查中让期限耗尽；该次停止回调返回 false，允许写入第一片段。
-    // 第二片段开始前先检查期限并返回 Timeout，不再调用停止回调，也不交付部分正文。
-    constexpr std::size_t kFirstEncodingChunkCheck = 5;
-    options.stopRequested = [&] {
-        if (++checks == kFirstEncodingChunkCheck) {
-            options.deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
-        }
-        return false;
-    };
-    const auto expired = executor.Execute(input, options);
-    ASSERT_FALSE(expired.outcome.IsSucceeded());
-    EXPECT_EQ(expired.outcome.Code(), ExecutionCode::kTimeout);
-    EXPECT_EQ(checks, kFirstEncodingChunkCheck);
-    EXPECT_GT(expired.solveMs, 0);
-    EXPECT_GT(expired.encodeMs, 0);
-    EXPECT_EQ(Solve(input, executor), expected);
-    EXPECT_TRUE(executor.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
-}
 }  // namespace

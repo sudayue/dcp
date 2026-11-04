@@ -200,7 +200,7 @@ src/infra/file、crypto、storage、payload/ 独占FD、唯一SHA-256、文件�
 src/transport/ 共同执行 codec 与任务通信
 src/platform/  application、job、task、node、execution、api、projection
 src/plugins/   framework、FastAcoustic、model 的独立进程装配及接入
-src/plugins/FastAcoustic/   插件：进程入口、执行及资源排空、独立声学结果编码
+src/plugins/FastAcoustic/   插件：进程入口、运行适配和字节透传；另提供独立消费者解码器
 ```
 
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。
@@ -571,8 +571,11 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。
 默认3×5单频TL恰好120B，具体见[协议说明](prepared-field-protocol.md)。完整坐标按ResultParts显式选择。
 一次同步 POST 直接返回完整所选结果，失败使用第4节错误合同，不提供状态/下载/取消接口或业务响应头。
 语法或原核明确的参数错误在同次响应返回400；原算法执行失败沿现有失败合同报告，完整发布后的200才表示交付成功。
+FastAcousticPlugin 直接拥有本代常驻 ThreadPool，解析一次 JSON 后将线程配额、结果额度和同步检查点交给算法 FastAcousticBinary，
+移动交付其完整 binary 正文；参数合法性由调用端与原核负责，插件不增加物理字段校验。
 
 普通消费者与部署示例在源码仓库 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
+仓库完整结果科学测试链接算法 core 与独立 codec；FullReference 仅链接 core 生成参考字节，均不依赖宿主或 Plugin API。
 SSP.AttnUnit沿原核解析，已知字符串为dB/m/kHz、Params_Lose、dB/m、Nepers/m、Quality_Factor、dB/lambda。
 未知字符串仍沿原核回退为dB/lambda，省略字段保留默认值；明确的JSON类型错误返回参数错误。
 本次不新增单位预校验或修改科学行为。独立消费者应验证完整长度与形状后再交付数据。
@@ -599,6 +602,7 @@ datasets、case_timeout、calculation_result_memory_size 已移除；外部 Mode
 HTTP 单正文应用上限 4 MiB、接收预留与 DCP 正文处理预算 256 MiB；brpc/socket 缓冲不在该预算内。
 平台待调度数量默认 1024、输入预算 256 MiB，实际执行容量由节点与实例准入决定。
 插件计时包括input_parse_ms、solve_ms、result_encode_ms、total_ms与实际线程数。
+solve_ms、result_encode_ms 和实际线程数直接取自算法阶段统计，失败时同样记录已完成和当前阶段。
 客户端 HTTP 耗时包含服务端等待，性能结论须注明端到端或插件内部计时口径。
 
 ## 7. 发布包、安装与控制

@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,35 @@ struct FastAcousticLocalResult
     std::uint32_t NumThreads = 0;
     std::vector<double> TLout;
 };
+
+/** @brief 一次binary输出的字节额度及同步检查点；检查点只在本次调用中借用。 */
+struct FastAcousticOutputOptions
+{
+    std::size_t maxResultBytes = 256 * 1024 * 1024;
+    std::function<void()> checkpoint;
+};
+
+/** @brief 本次实际线程数和阶段耗时；失败时同样更新，encodingStarted表明已进入编码阶段。 */
+struct FastAcousticRunStatistics
+{
+    std::uint32_t actualThreads = 0;
+    double solveMs = 0;
+    double encodeMs = 0;
+    bool encodingStarted = false;
+};
+
+/** @brief 一次求解并交付请求所选的完整acoustic_raw_v1二进制，保留全部11类结果。
+ * @param input 已解析的原物理JSON；NumThreads由原核读取，调用者负责配置与借用池匹配的线程额度。
+ * @param pool 借用至本次求解和编码全部退出，不负责关闭该池。
+ * @param options 正文字节上限和可选检查点；从求解前开始，在求解后、编码批次及返回前同步调用。
+ * @param stats 每次调用重新记录；异常时保留已经完成和当前失败阶段的耗时。
+ * @return 完整二进制正文；失败或检查点抛异常时不交付部分正文。
+ * @note 检查点不进入原核工作线程，不中断已开始的求解；任何异常保持原类型向调用方传播。
+ */
+std::string FastAcousticBinary(
+    const nlohmann::json& input, ThreadPool& pool, const FastAcousticOutputOptions& options,
+    FastAcousticRunStatistics& stats
+);
 
 struct ReverbRayEvent;
 /** 原 HFM 文件入口；失败清空事件并返回 false，message 给出原因，不写出 CSV。 */

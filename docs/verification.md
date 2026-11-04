@@ -4,6 +4,160 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-11-04 FastAcoustic文档补充与提交前复核
+
+补齐插件设计中的组件职责、依赖、请求与字节所有权、资源初始化/排空、停止和失败码映射。
+原核维护说明以最初导入提交`abf0da1ffd4143bfd04751b5203363094201ba42`的
+SourceManifest和未应用补丁snapshot为原版基线；52个原件SHA256与当前来源文件及来源提交
+`05a250440ed9159c1143b522f4b3e455aacc6d00`的blob一致。
+当前本地编译闭包58文件为45未变、7修改、6新增；文档区分既有安全/线程修复和本轮统一输出，
+补充json_in_out.cpp既有差异及未导入能力，不宣称原未定义行为或非法输入路径逐位等价。
+
+提交前对照上一节的源码摘要，30个非文档文件没有后续变更；本次另外删除FullReference未使用的codec链接，
+并校准架构/协议中的碰撞记录采集、同步checkpoint和参考工具行为。没有新增字段校验或数值修改。
+针对这条链接调整，实际执行：
+
+```bash
+DCP_BUILD_JOBS=2 python3 -B scripts/run_tests.py release \
+  --regex '^dcp_fast_acoustic_http_combined_test$' -- --output-on-failure -j 1
+python3 -B scripts/ci/check-target-dependencies.py --build-dir build/release
+git diff --check
+git diff --cached --check
+```
+
+普通UID1000的已配置环境重编FullReference，实际HTTP combined消费者1/1通过，30.89秒；
+日志为`build/verification/acoustic-redundancy-20261104-215439/commit-reference-consumer.log`。
+链接、标准分区、头依赖和动态库门禁再次通过，见同目录`commit-dependencies.log`。
+本次文档未重复运行无关套件；前节完整声学12/12及科学/生命周期结果仍对应本次生产源码。
+未运行全仓、Debug、Sanitizer、aarch64或Global/Scjs完整业务；未部署、未推送。
+各历史小节中的“未提交”表示该次验证结束时的状态，后续提交以Git历史为准。
+
+## 2026-11-04 FastAcoustic删除冗余执行层与重复逻辑
+
+本节是在算法统一输出后的进一步精简，不以迁移文件或压缩排版作为成果。
+删除AcousticExecutor.h/.cpp、对应静态库目标和模块登记，以及AcousticExecutionOptions/AcousticExecutionResult。
+Plugin直接拥有ThreadPool并调用FastAcousticBinary；算法直接填入唯一统计对象，删除两次统计转抄。
+容量只保留PublishedLimits中的发布事实，不再长期保存第二份maxRunning。
+Main以同一逻辑身份常量查身份，只在describe分支构造描述对象，正常启动删除两次无用临时构造。
+
+算法侧将两套阶段optional计时改为一个阶段起点；已有encodingStarted继续表达当前阶段。
+事件/碰撞的分组终点、周期检查点及记录输出共用BinaryGroups，原检查次序和次数保持。
+删除声线分支的重复发射角写出；显式ResultParts不再先建立随后丢弃的默认集合。
+独立decoder删除两处已被“等于已验证请求频率数”覆盖的检查、未使用返回值；
+TL和坐标复用现有有限double扫描实现，不新增字段校验。
+插件不新增或重复检查物理参数，参数合法性留给调用端和算法原核。
+
+科学FullResult测试、串行参考仅链接core+codec，已退出Plugin API/宿主依赖。
+原有额度、停止/期限、编码取消及恢复场景迁入真实Plugin集成测试，失败统计用已有日志核对；
+没有复制测试版Executor、没有增加生产测试接口。集成测试保留原dcp_fast_acoustic_executor_test名称供既有选择器使用，
+该名称不代表仍有Executor生产目标。
+
+证据根为`build/verification/acoustic-redundancy-20261104-215439/`，实际执行：
+
+```bash
+DCP_BUILD_JOBS=2 python3 -B scripts/ci/run-isolated-tests.py release \
+  --suite fast_acoustic -- --output-on-failure -j 1
+python3 -B scripts/ci/check-target-dependencies.py --build-dir build/release
+python3 -B test/scripts/test_target_dependencies.py
+python3 -B test/scripts/test_acoustic_format_benchmark.py
+git diff --check
+```
+
+- 正式Release重编和完整声学套件12/12通过，118.90秒，见`module-tests.log`；
+  普通UID1000、独立网络。科学值、固定字节、三种真实HTTP拓扑、错误分类及资源生命周期继续通过。
+- Plugin集成验证精确额度、少一字节、解析前停止、编码首片后取消/期限、失败无正文、
+  求解/编码耗时日志、实际线程及同池恢复；语义未因删除中间层丢失。
+- 实际标准分区、JSON功能面、禁链、头闭包、独立链接及动态库门禁通过，见`dependencies.log`。
+  依赖门禁脚本54项、性能工具脚本14项通过；未以放宽已有依赖边界补编译。
+- 七个自有文件通过`scripts/verify.py format`，两个算法维护文件通过
+  `clang-format-18 --dry-run --Werror`；精确命令见`format.log`，差异空白检查通过。
+- 真实算法编码探针按收窄后的Reference编译/链接闭包重新构建，命令见`probe-commands.json`。
+  TL/Event/多结果各20次冒烟通过，正文与`acoustic-native-output-20261104-000415/`封存结果逐字节相同。
+  仅作为接线及字节回归，不作为受控性能改善结论；精确预留仍保留。
+- 未运行全仓、Debug、Sanitizer、aarch64、Global/Scjs或独立dcp-client验收；未提交、未部署。
+
+## 2026-11-04 FastAcoustic算法统一输出、插件透传
+
+最终范围按用户明确选择：保留acoustic_raw_v1及现有11类结果，算法提供FastAcousticBinary统一出口，
+插件仅适配线程额度、字节额度、停止/期限、公共失败码和移动交付。科学提取、ResultParts、模式/可用性、
+TL后处理及编码全部归resources/fastaf，不再由插件执行器访问Event/Ray/Arrival等字段。
+六套中间Record及测试专用标签删除；不以压缩行数作为职责整改证据。
+
+算法core和新增纯format目标均保持C++17；纯format仅依赖STL，独立decoder只链接format。
+插件不再链接codec，原Format/Request/Serialization三个插件头删除且无转发头。
+公共格式命名空间改为fast_acoustic_result；这是C++源码接口变化，现有仓库消费者已同步，线上正文不变。
+算法checkpoint仅在调用线程的原检查点同步执行，保留异常类型和失败统计，不中断已开始的原核工作。
+只修改仓库内算法维护副本，未修改Global正式上游。
+
+证据根为`build/verification/acoustic-native-output-20261104-000415/`。实际命令：
+
+```bash
+DCP_BUILD_JOBS=2 python3 -B scripts/ci/run-isolated-tests.py release \
+  --suite fast_acoustic -- --output-on-failure -j 1
+python3 -B scripts/ci/check-target-dependencies.py --build-dir build/release
+python3 -B test/scripts/test_target_dependencies.py
+python3 -B test/scripts/test_acoustic_format_benchmark.py
+python3 -B build/verification/acoustic-native-output-20261104-000415/compare-encoding.py
+git diff --check
+```
+
+- 正式Release重编及完整套件12/12通过，128.15秒，普通UID1000和独立网络，见`module-tests.log`。
+  覆盖全部结果的科学断言、独立字段/字节夹具、取消/期限/恢复和三种真实HTTP拓扑。
+  新增两个仅链接算法库的入口测试，验证完整TL字节、精确额度、检查点异常原样传播、失败恢复与非法线程/模式；
+  插件增加null根回归，保证线程适配不把非法根变成对象。
+- 实际标准分区、JSON功能面、禁链、头闭包、独立测试链接和动态库检查通过，见`dependencies.log`。
+  门禁脚本54项、性能工具脚本14项测试通过；纯format可用不意味着decoder可引入core/JSON/Eigen/framework。
+- 13个自有C++文件由`scripts/verify.py format`检查，7个外部维护文件由
+  `clang-format-18 --dry-run --Werror`检查；精确清单和命令见`format-files.txt`及`format.log`。
+- 当前算法编码及独立格式探针按正式Release闭包编译，命令见`probe-commands.json`。
+  small/large/multiple格式探针各20次冒烟通过。算法编码对照最初Record版的封存程序，
+  五轮交错、每路径100次，TL/Event/多结果正文均逐字节相同；原始样本见`performance-summary.json`。
+  Event各轮p50未持续回退，TL/多结果存在明显单轮波动；不据此宣称性能改善或HTTP端到端提升。
+  原程序源码及编译命令来自`acoustic-native-encoding-20261103-234055/`，并非旧BTL/BAC基线。
+- 首次统一构建因测试遗漏算法Writer头而失败，日志保留为`module-tests-build-failure.log`；
+  修复后重新构建并完成上述全套，失败不计作通过。旧BTL1/BAC1基线仍缺失，未重测旧格式对照。
+- 未运行全仓、Debug、Sanitizer、aarch64、Global/Scjs或独立dcp-client验收；未提交、未部署。
+
+## 2026-11-03 FastAcoustic删除中间Record（中间阶段，已由上节统一出口替代）
+
+删除生产六类Record、79个字段标签及VisitRecordFields/RecordBytes/ReadRecord/WriteRecord接口。
+编码直接读取原核字段，以相邻同型标量组写出；解码器按0/4/8偏移读取声线描述信息。
+AcousticResultFormat.h从297行缩至69行，保留枚举、RequestContext、额度及固定记录宽度。
+线上11类结果的布局与语义不变，C++源码级Record接口移除；现有仓库消费者同步迁移。
+测试复用compact/records.json读取科学字段，不复制六套模型；原有198项断言保留。
+历史合成Record性能探针及专属命令退役，保留真实EncodeAcousticResult和TL/多结果格式探针。
+
+此中间阶段仅消除了重复模型，仍由插件维护科学字段，因此未达到职责目标。
+用户随后明确要求保留现有协议、由算法提供统一输出；最终实现和证据见上节，不沿用此阶段作为完成结论。
+
+证据根为`build/verification/acoustic-native-encoding-20261103-234055/`，实际执行：
+
+```bash
+DCP_BUILD_JOBS=2 python3 -B scripts/ci/run-isolated-tests.py release \
+  --suite fast_acoustic -- --output-on-failure -j 1
+python3 -B test/scripts/test_acoustic_format_benchmark.py
+python3 -B scripts/verify.py format \
+  src/plugins/FastAcoustic/AcousticExecutor.cpp \
+  src/plugins/FastAcoustic/AcousticResultCodec.cpp \
+  src/plugins/FastAcoustic/AcousticResultCodec.h \
+  src/plugins/FastAcoustic/AcousticResultFormat.h \
+  test/FastAcoustic/unit/AcousticRecordTestSupport.h \
+  test/FastAcoustic/unit/AcousticResultCodecTest.cpp \
+  test/FastAcoustic/unit/FullResultTest.cpp
+git diff --check
+```
+
+- 正式Release重编及完整FastAcoustic套件12/12通过，131.16秒，见`module-tests.log`。
+  普通UID1000和独立网络，覆盖科学结果、实际HTTP三拓扑、独立字节消费者及Postman合同。
+- 性能脚本14项测试通过；退役参数在副作用前拒绝，历史报告仍可读取。
+  七个改动C++文件的LLVM18格式和差异空白检查通过，见`format.log`。
+- 正式编码探针前后使用相同Release编译参数；命令见`baseline-commands.json`、`candidate-commands.json`。
+  五轮交错、每路径100次的TL/Event/多结果输出均逐字节一致，见`compare-encoding.py`和`performance-summary.json`。
+  各轮p50比值的中位数依次为1.008/0.967/1.018，峰值RSS比值约1.00；单轮存在明显波动，
+  未据此宣称性能改善或端到端提升，原始样本完整保留。
+- 旧BTL1/BAC1基线产物仍缺失，未重测旧格式对照；未运行全仓、Debug、Sanitizer或aarch64。
+  未提交、未部署，未修改算法原核输出接口。
+
 ## 2026-11-03 FastAcoustic仅输出binary与重复校验收敛
 
 最终范围：FastAcoustic接入、公开输出能力、示例/Postman消费者、对应测试和现行文档。

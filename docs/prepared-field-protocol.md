@@ -7,14 +7,17 @@
 声学缺省Accept或单个*/*默认binary；允许首尾空白和媒体类型大小写差异。
 只接受单一明确媒体类型，空值、多值、q或其他参数、其他通配、未知或操作不支持的类型均返回406。
 错误仍使用平台JSON错误合同。其他插件按自己的操作默认编码，不全局强制binary。
-一次调用求解一次，只生成binary结果；Platform/BFF透传字节，不解析声学正文。
+声学插件直接持有本代 ThreadPool，并调用算法 FastAcousticBinary 求解一次、生成 binary；插件与 Platform/BFF 透传完整字节。
+线上 acoustic_raw_v1 profile、11 类结果、字段顺序及宽度保持。
 旧BTL1/BAC1及带48B头/32B目录的DAR1均不保留生产解码分支。
 
 ## 请求与产物
 
 `ResultFormat` 已删除，出现该字段返回 400。`ResultParts` 缺失时采用以下默认；提供时必须是非空、
 无重复的已知字符串数组，完全替换默认返回集合。错误类型、未知名称或模式不支持的产物返回 400。
-请求正文只解析一次，选择字段由接入执行器读取，不改变原物理字段、RunType 或阵列配置。
+请求正文在插件中只解析一次；算法侧 ReadRequestContext 解释该 DOM 的模式、网格和选择字段，
+FastAcousticBinary 统一维护 ResultParts 与科学输出，不改变原物理字段、RunType 或阵列配置。
+参数合法性由调用端与原核负责，插件不增加物理字段校验；算法的结果选择规则与消费者的外部正文校验继续保留。
 
 | 模式（固定合同编号，不随binary传输） | 默认产物 |
 |---|---|
@@ -116,9 +119,22 @@ CLI/浏览器离线保存binary为一个标准不压缩TAR，依次包含result.
 request.json为{profile:"acoustic_raw_v1",operation:"calculate",request:<实际请求>,rawRequest:<实际UTF-8正文>}。
 CLI写同目录临时归档后整体原子替换；浏览器以同一快照创建单Blob下载。HTTP响应仍为裸binary。
 
-原核保活到编码结束。binary计长后一次reserve并直接写最终正文，不建立全量通用列或JSON结果。
-正文受256MiB和本次实际额度约束，超额/取消/期限失败不交付部分正文。
-求解前后、编码批次与发布边界检查停止；原核已开始的工作自然返回，池由宿主在真实退出后排空。
+算法在原核仍存活时调用 EncodeFastAcousticResult，精确计长后一次 reserve 并直接写最终正文。
+科学提取和字段序列化归算法结果出口；插件只做运行适配与字节透传，没有第二套字段映射。
+编码按相邻同型标量组写出，不复制结构体 padding、不建立平铺 Record、通用列或 JSON 结果。
+
+纯格式合同位于 resources/fastaf/AcousticResultFormat.h/.cpp，命名空间为 fast_acoustic_result；
+对应独立目标使用 C++17，仅依赖 STL，不依赖 core、JSON 或 framework。
+AcousticResultRequest.h 用 JSON 建立关联上下文，AcousticResultWriter.h 负责算法侧小端有界写出。
+独立 AcousticResultCodec 只链接 format，保留 ReadScalar、结果视图与 Decode，不包含生产 writer。
+完整结果科学测试直接调用 core 并用独立 codec 校验正文；FullReference 仅调用 core 生成参考字节，均不依赖宿主或 Plugin API。
+原插件 Format/Request/Serialization 三个头及六类 Record、ReadRecord/WriteRecord 接口已删除；
+C++ 消费者使用算法格式头、新命名空间和 ReadScalar，Python 等线上消费者无需改变正文解释。
+
+正文受 256 MiB 和本次实际额度约束，超额、取消或期限失败不交付部分正文。
+算法接受同步 checkpoint，求解前后、编码批次及返回前在调用线程执行；宿主回调以原异常传递取消/超时。
+检查点不进入求解工作线程，已开始的计算自然返回，池由宿主在真实退出后排空。
+本次只调整仓库内算法维护副本与接入层，未修改 Global 正式上游。
 消费者检查实际累计字节、Content-Length/chunked唯一分帧和总期限；不重试导致第二次求解。
 未知status、非法分组/索引、溢出、截断、尾随字节及TL非有限值均拒绝。
 固定字段机器表仍位于[dar1-layout.json](dar1-layout.json)（路径保留，正文没有DAR1 magic）。

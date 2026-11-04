@@ -11,7 +11,7 @@ dcp_add_gtest(dcp_fast_acoustic_thread_pool_test MODULE fast_acoustic LAYER unit
 dcp_add_gtest(dcp_fast_acoustic_executor_test MODULE fast_acoustic LAYER integration
     SOURCES integration/FastAcousticPluginTest.cpp ${DCP_FAST_ACOUSTIC_IMPLEMENTATION_SOURCES}
     INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/FastAcoustic
-    LIBS dcp_fast_acoustic_core dcp_fast_acoustic_result_codec dcp_fast_acoustic_executor dcp_plugin_json_input dcp_plugin_input_snapshot dcp_plugin_application dcp::brpc dcp::config dcp::crypto dcp::log
+    LIBS dcp_fast_acoustic_core dcp_fast_acoustic_result_codec dcp_plugin_json_input dcp_plugin_input_snapshot dcp_plugin_application dcp::brpc dcp::config dcp::crypto dcp::log
          nlohmann_json::nlohmann_json)
 target_compile_definitions(dcp_fast_acoustic_executor_test PRIVATE
     DCP_FAST_ACOUSTIC_PLUGIN_VERSION="${PROJECT_VERSION}"
@@ -45,7 +45,7 @@ endforeach()
 
 # 默认TL与多结果分别验收，解码示例不链接执行宿主。
 dcp_add_gtest(dcp_fast_acoustic_full_result_test MODULE fast_acoustic LAYER unit
-    SOURCES unit/FullResultTest.cpp LIBS dcp_fast_acoustic_core dcp_fast_acoustic_result_codec dcp_fast_acoustic_executor)
+    SOURCES unit/FullResultTest.cpp LIBS dcp_fast_acoustic_core dcp_fast_acoustic_result_codec)
 target_compile_definitions(dcp_fast_acoustic_full_result_test PRIVATE
     DCP_FASTAF_FIXTURE_PATH="${PROJECT_SOURCE_DIR}/test/FastAcoustic/reference/Request.json")
 add_executable(dcp_fast_acoustic_full_result_example EXCLUDE_FROM_ALL
@@ -54,7 +54,7 @@ target_link_libraries(dcp_fast_acoustic_full_result_example PRIVATE dcp_fast_aco
 
 add_executable(dcp_fast_acoustic_full_reference EXCLUDE_FROM_ALL reference/FullReferenceMain.cpp)
 target_link_libraries(dcp_fast_acoustic_full_reference PRIVATE
-    dcp_fast_acoustic_core dcp_fast_acoustic_result_codec dcp_fast_acoustic_executor dcp::warnings)
+    dcp_fast_acoustic_core dcp::warnings)
 
 dcp_add_script_test(NAME dcp_fast_acoustic_full_consumer_contract_test
     COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_full_result_consumer.py

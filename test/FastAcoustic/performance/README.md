@@ -4,7 +4,17 @@
 
 当前binary保留精确计长和一次预留，编码阶段不回解码自产正文；消费阶段仍完整解码并回填。增量扩容候选因下述实测回退已放弃。下述历史报告保留当时实现与结论，不能替代当前版本重测。
 
+当前格式对照仅编译baseline/dar1两个驱动，保留TL、多结果及数组整理场景。历史合成Record对照及records-only补测入口已退役；生产已从native结果直接编码，不在测试中重建六套中间Record模型。`EncodingBenchmark.cpp` 调用算法侧正式 `EncodeFastAcousticResult`，覆盖 TL、Event 和多结果。
+
+现行统一求解入口是算法的 `FastAcousticBinary`；ResultParts、科学提取和紧凑格式都由算法维护，
+插件只做资源/停止适配并透传字节。`EncodingBenchmark.cpp` 使用合成原核快照跳过求解，只评价这个算法编码出口，
+不代表统一入口或 HTTP 总耗时。独立 decoder 只链接 C++17/STL 的 format 目标，不依赖 core、JSON 或 framework；
+生产 writer 是算法侧 C++17 头。源码级命名空间已改为 fast_acoustic_result，旧插件 Format/Request/Serialization 头删除。
+字段序列化没有消失，职责归属变化也不直接证明性能改善；历史数值不能冒充本次版本的重测结果。
+
 基线目录要求：baseline-source保留切换前完整resources/fastaf及旧Plugin/codec源码（包含当时dirty版本）；baseline-manifest.json记录可git show的旧提交；baseline-artifacts/release/compile_commands.json保留真实参数；baseline-rebuild/libbaseline_codec.a必须从封存源码fresh重编，实际命令见baseline-rebuild-commands.json。不能将旧二进制当成源码可重建证明。
+
+2026-11-03核对时，本机默认`build/verification/dar1-20261102`缺少上述manifest、旧编译命令、旧codec库和源码；因此本轮不能重编或执行BTL1/BAC1旧格式对照。历史报告继续保留，后续运行需提供完整封存基线，不能用当前实现冒充旧基线。
 
 先由正式入口完成当前Release构建。独立编译到新证据目录：
 
@@ -41,35 +51,19 @@ python3 -B test/scripts/test_acoustic_format_benchmark.py
 
 历史功能冒烟位于build/verification/acoustic-two-format-performance-preflight与preflight-v2：当时含JSON的主集合三driver各3场景、记录三driver各2场景只有1个计时样本，验证数值/工具接线与非法CLI，不能作为受控性能结论。此前dar1-20261102/performance-*报告属于48/32描述层历史，不作为新profile通过证据，保持原文。
 
-这里没有物理求解、生产停止/时钟轮询、排队、HTTP/发送。另测8192条Event270与32768条Arrival48：双方保活同一固定Record输入，每轮旧BAC按封存列名/分组重新构造合成列，新binary仅借用span；prepare_ns单列，encode/decode分别计时，total还包含旧列及元数据析构。新binary逐条固定写；每个decoder回填相同具名记录，所有字段在计时前逐一核对。记录场景单列record_samples，并报告实际条数与逻辑记录字节。旧通用列少量说明元数据使用固定native单位标签，未宣称完整原核Build或真实事件追加已经测量。不能把少返回结果、删字段或降低检查计为收益，也不能宣称端到端提速。
+## 历史记录对照
 
-## 仅记录补测与原TL证据关联
-
-发现原记录循环曾在计时外一次转列，旧record total只能解释为context＋纯codec＋回填，不能用于完整流程比较。原始报告与各encode回退原文保留，仅修正记录探针且其他摘要保持相同时，可以关联原TL证据；任何生产源码或库摘要变化都必须另选新目录重编当前四个binary driver并全量重测，不能沿用原TL通过结论。
-
-```bash
-python3 -B test/FastAcoustic/performance/run_format_benchmark.py \
-  --build-dir build/release --baseline build/verification/dar1-20261102 \
-  --output build/verification/acoustic-records-<唯一批次> \
-  --records-only --compile-only
-
-# root确认CPU安静后执行；省略reference-summary会在写入前失败。
-python3 -B test/FastAcoustic/performance/run_format_benchmark.py \
-  --build-dir build/release --baseline build/verification/dar1-20261102 \
-  --output build/verification/acoustic-records-<唯一批次> \
-  --records-only --reference-summary build/verification/<同版本TL批次>/<原报告>-summary.json \
-  --run-only --cpu 0 --rounds 3 --iterations 200
-```
-
-只重编/运行两个binary record driver。引用报告必须完整通过成对TL样本校核，保留其真实门槛失败，不允许空选择；同CPU/轮次及原manifest校核通过后，才允许测量。除批准修改的RecordFormatBench.cpp外，原TL/生产源码及库必须与原证据相同。
-新报告精确记录原summary和原manifest的路径、SHA256，沿用原TL样本，只替换新报告的record_samples；原文件不变。若引用报告带有旧json_samples，会保留为historical_json_samples并明确标记历史来源，不表示当前JSON输出能力。实现标签dar1是历史可执行名称，在本轮表示acoustic_raw_v1，不能理解为线上仍有DAR1头/目录。
+历史Record探针曾比较8192条Event270与32768条Arrival48，旧BAC每轮从固定记录构造列，新binary借用记录；
+prepare单列且total包含旧列及元数据析构。此前将旧记录提前转列的报告只能解释为纯codec成本，不能冒充完整流程。
+这些record_samples和原始报告保留，但不代表当前生产路径，也不再由当前脚本重新采样或合并。
+现行门槛读取器仍可读取带有历史record_samples或json_samples的报告，只评价其中完整的TL/多结果成对样本，不改原始文件。
 
 2026-11-02历史最终证据为build/verification/acoustic-two-format-20261102T112208Z/performance-final/20261102-221320-summary.json：最终冻结源码下重新编译六个driver，在CPU0完成全量三轮，吞吐门槛通过。逐阶段p50/p95、字节数和RSS见同目录final-results.md与phase-results.csv；gate-decision.json独立复判，post-measurement-audit.json确认测后13项源码/库摘要未变。此前performance中的三轮和performance-records中的功能冒烟均保留，分别属于旧源码摘要或非受控样本，不能替代最终批次验收。
 
 最终结果并非所有场景更快：3×5 TL由132B降至120B，但包含请求解释的total p50增加239—553.5ns；Event/Arrival逐条编码三轮稳定回退，计入旧列整理与析构的记录total三轮改善。当时的JSON文本/DOM成本单列，历史样本保留；不宣称物理求解或端到端提速。
 
 
-## 2026-11-03 生产编码链精简对照
+## 历史：2026-11-03 生产编码链精简对照
 
 本节记录取消JSON输出之前的binary实现对照，用于追溯放弃增量扩容的依据；后续源码变更不得沿用这批数据作为最新版本性能结论。JSON原型证据保留在证据根的json-comparison目录，原型没有成为最终生产能力。
 

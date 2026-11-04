@@ -7,7 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "AcousticExecutor.h"
+#include "FastAcoustic.h"
+#include "ThreadPool.h"
 
 int main(int argc, char** argv)
 {
@@ -20,13 +21,12 @@ int main(int argc, char** argv)
             throw std::invalid_argument("参考工具仅支持 binary 结果");
         std::ifstream stream(argv[1]);
         auto input = nlohmann::json::parse(stream);
-        dcp::fast_acoustic_plugin::AcousticExecutor executor(1);
-        auto result = executor.Execute(std::move(input), {});
-        if (!result.outcome.IsSucceeded()) {
-            throw std::runtime_error(result.outcome.message);
-        }
-        const auto bytes = std::move(result.outcome).TakeResultData();
-        if (!executor.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5))) {
+        ThreadPool pool(1);
+        if (input.is_object())
+            input["NumThreads"] = 1;
+        FastAcousticRunStatistics statistics;
+        const auto bytes = FastAcousticBinary(input, pool, {}, statistics);
+        if (!pool.CloseAndDrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5))) {
             throw std::runtime_error("串行参考求解池未能排空");
         }
         std::ofstream output(argv[2], std::ios::binary);

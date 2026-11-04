@@ -5,16 +5,20 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "AcousticRecordTestSupport.h"
 #include "AcousticResultCodec.h"
 #include "AcousticResultRequest.h"
+#include "AcousticResultWriter.h"
 
 namespace {
-namespace codec = dcp::fast_acoustic_result;
+namespace codec = fast_acoustic_result;
+using dcp::fast_acoustic_test::RecordFields;
 std::string ReadFile(const std::filesystem::path& path)
 {
     std::ifstream stream(path, std::ios::binary);
@@ -26,6 +30,12 @@ std::filesystem::path FixtureDirectory()
 {
     return std::filesystem::path(DCP_DAR1_FIXTURE_DIRECTORY).parent_path() / "compact";
 }
+RecordFields Record(std::string_view kind, std::string_view bytes, std::size_t offset)
+{
+    static const auto layouts = nlohmann::json::parse(ReadFile(FixtureDirectory() / "records.json"));
+    return dcp::fast_acoustic_test::ReadRecordFields(layouts.at(std::string(kind)), bytes, offset);
+}
+
 std::string DoubleBytes(std::uint64_t bits)
 {
     std::string value;
@@ -74,24 +84,22 @@ TEST(AcousticResultCodec, IndependentRecordsKeepScientificFieldPositionsAndMissi
         codec::Decode(events, codec::ReadRequestContext(nlohmann::json::parse(read("tl-events.request.json"))));
     const auto* eventPart = eventView.Find(codec::ResultKind::kEvents);
     ASSERT_TRUE(eventPart);
-    const auto event = codec::ReadRecord<codec::EventRecord>(eventPart->values, 0);
-    EXPECT_EQ(event.frequencyIndex, -1);
-    EXPECT_EQ(event.boundaryMediumValid, 0);
-    EXPECT_TRUE(std::isnan(event.boundaryCpMps));
-    EXPECT_DOUBLE_EQ(event.rayP1, -2.5);
-    EXPECT_DOUBLE_EQ(event.rayQ2, 3.5);
+    const auto event = Record("Event", eventPart->values, 0);
+    EXPECT_EQ(event.at("frequencyIndex"), -1);
+    EXPECT_EQ(event.at("boundaryMediumValid"), 0);
+    EXPECT_TRUE(std::isnan(event.at("boundaryCpMps")));
+    EXPECT_DOUBLE_EQ(event.at("rayP1"), -2.5);
+    EXPECT_DOUBLE_EQ(event.at("rayQ2"), 3.5);
     const auto eigen = read("eigen-arrivals.bin");
     const auto eigenView =
         codec::Decode(eigen, codec::ReadRequestContext(nlohmann::json::parse(read("eigen-arrivals.request.json"))));
-    const auto point =
-        codec::ReadRecord<codec::RayPointRecord>(eigenView.Find(codec::ResultKind::kEigenRays)->values, 0);
-    EXPECT_DOUBLE_EQ(point.xR, 123);
-    EXPECT_DOUBLE_EQ(point.tauImag, -.001);
-    const auto arrival =
-        codec::ReadRecord<codec::ArrivalRecord>(eigenView.Find(codec::ResultKind::kArrivals)->values, 0);
-    EXPECT_TRUE(std::isnan(arrival.srcAzimAngle));
-    EXPECT_TRUE(std::isnan(arrival.rcvrAzimAngle));
-    EXPECT_DOUBLE_EQ(arrival.delayReal, .123);
+    const auto point = Record("RayPoint", eigenView.Find(codec::ResultKind::kEigenRays)->values, 0);
+    EXPECT_DOUBLE_EQ(point.at("xR"), 123);
+    EXPECT_DOUBLE_EQ(point.at("tauImag"), -.001);
+    const auto arrival = Record("Arrival", eigenView.Find(codec::ResultKind::kArrivals)->values, 0);
+    EXPECT_TRUE(std::isnan(arrival.at("srcAzimAngle")));
+    EXPECT_TRUE(std::isnan(arrival.at("rcvrAzimAngle")));
+    EXPECT_DOUBLE_EQ(arrival.at("delayReal"), .123);
 }
 
 TEST(AcousticResultCodec, RejectsBadEndsStatusAndActualRaySourcesBeforeRecordAllocation)

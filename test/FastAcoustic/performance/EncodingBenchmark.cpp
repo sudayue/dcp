@@ -14,14 +14,13 @@
 
 #include "AcousticResultCodec.h"
 #include "AcousticResultRequest.h"
-#include "AcousticResultSerialization.h"
 #include "FastAcoustic.h"
+#include "FastAcousticInternal.h"
 #include "ThreadPool.h"
 #include "bhc_interface.h"
 
 namespace {
-namespace codec = dcp::fast_acoustic_result;
-namespace acoustic = dcp::fast_acoustic_plugin;
+namespace codec = fast_acoustic_result;
 using Clock = std::chrono::steady_clock;
 
 nlohmann::json Input(const std::string& scenario)
@@ -106,8 +105,8 @@ int main(int argc, char** argv)
         const auto context = codec::ReadRequestContext(input);
         FastAcousticLocalResult tl;
         Prepare(native, tl, scenario);
-        acoustic::AcousticExecutionOptions options;
-        const auto encode = [&] { return acoustic::EncodeAcousticResult(native, context, &tl, options); };
+        FastAcousticOutputOptions options;
+        const auto encode = [&] { return EncodeFastAcousticResult(native, context, &tl, options); };
         const auto expected = encode();
         static_cast<void>(codec::Decode(expected, context));
         {

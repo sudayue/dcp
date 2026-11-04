@@ -5,10 +5,11 @@
 
 #include "AcousticResultCodec.h"
 #include "AcousticResultRequest.h"
+#include "AcousticResultWriter.h"
 #include "FormatBenchmark.h"
 
 namespace {
-namespace codec = dcp::fast_acoustic_result;
+namespace codec = fast_acoustic_result;
 using format_benchmark::Data;
 using format_benchmark::Output;
 struct Prepared
@@ -36,7 +37,7 @@ std::string Encode(const Data& data)
 {
     const auto prepared = Prepare(data);
     codec::ResultWriter writer(prepared.bytes);
-    writer.WriteValues(std::span<const double>(data.tl));
+    writer.WriteValues<double>(data.tl.data(), data.tl.size());
     if (data.multiple) {
         writer.Write<std::uint8_t>(0);
         writer.Write<std::uint32_t>(1);
@@ -44,14 +45,14 @@ std::string Encode(const Data& data)
         constexpr std::size_t kFieldChunkFloats = 8192;
         const auto values = std::span<const float>(data.field);
         for (std::size_t offset = 0; offset < values.size(); offset += kFieldChunkFloats)
-            writer.WriteValues(values.subspan(offset, std::min(kFieldChunkFloats, values.size() - offset)));
+            writer.WriteValues<float>(values.data() + offset, std::min(kFieldChunkFloats, values.size() - offset));
         for (const auto size :
              {data.sourceDepths.size(), data.depths.size(), data.ranges.size(), data.angles.size(),
               data.frequencies.size()})
             writer.Write(static_cast<std::uint32_t>(size));
         for (const auto* axis :
              {&data.sourceDepths, &data.depths, &data.ranges, &data.angles, &data.frequencies, &data.weights})
-            writer.WriteValues(std::span<const double>(*axis));
+            writer.WriteValues<double>(axis->data(), axis->size());
     }
     return writer.Finish();
 }

@@ -1,58 +1,33 @@
-#include "AcousticExecutor.h"
-
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <span>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
-#include <nlohmann/json.hpp>
-
-#include "AcousticResultCodec.h"
 #include "AcousticResultRequest.h"
-#include "AcousticResultSerialization.h"
+#include "AcousticResultWriter.h"
+#include "FastAcoustic.h"
 #include "FastAcousticInternal.h"
 #include "ThreadPool.h"
 #include "bhc_interface.h"
 #include "src/algorithm/boundry.h"
 
-namespace dcp::fast_acoustic_plugin {
 namespace {
 namespace format = fast_acoustic_result;
-using execution_contract::ExecutionCode;
 using format::ResultKind;
 using format::ResultStatus;
 using format::RunMode;
 
-class ExecutionStopped final : public std::exception
+void Checkpoint(const FastAcousticOutputOptions& options)
 {
-public:
-    explicit ExecutionStopped(ExecutionCode code)
-        : m_code(code)
-    {
-    }
-    ExecutionCode Code() const noexcept { return m_code; }
-    const char* what() const noexcept override { return "声学执行已停止"; }
-
-private:
-    ExecutionCode m_code;
-};
-
-void CheckStop(const AcousticExecutionOptions& options)
-{
-    if (std::chrono::steady_clock::now() >= options.deadline) {
-        throw ExecutionStopped(ExecutionCode::kTimeout);
-    }
-    if (options.stopRequested && options.stopRequested()) {
-        throw ExecutionStopped(ExecutionCode::kCancelled);
-    }
+    if (options.checkpoint)
+        options.checkpoint();
 }
 
 std::uint64_t Add(std::uint64_t left, std::uint64_t right)
@@ -113,56 +88,41 @@ const std::vector<std::vector<ReverbRayEvent>>& EventGroups(const bhc_interface&
     return output.allReverbEventsFromRay;
 }
 
-format::RayPointRecord RayPoint(const Ray2DPoint& point)
+void BinaryRayPoint(format::ResultWriter& writer, const Ray2DPoint& point)
 {
-    return {point.NumTopBnc, point.NumBotBnc, point.x.x(), point.x.y(),      point.t.x(),
-            point.t.y(),     point.p.x(),     point.p.y(), point.q.x(),      point.q.y(),
-            point.c,         point.Amp,       point.Phase, point.tau.real(), point.tau.imag()};
+    writer.WriteValues<std::int32_t>(std::array<std::int32_t, 2>{point.NumTopBnc, point.NumBotBnc});
+    writer.WriteValues<double>(std::array{
+        point.x.x(), point.x.y(), point.t.x(), point.t.y(), point.p.x(), point.p.y(), point.q.x(), point.q.y(), point.c,
+        point.Amp, point.Phase, point.tau.real(), point.tau.imag()
+    });
 }
 
-format::EventRecord Event(const ReverbRayEvent& event, const parameters& params)
+void BinaryEvent(format::ResultWriter& writer, const ReverbRayEvent& event, const parameters& params)
 {
-    format::EventRecord record;
-    record.rayId = event.rayId;
-    record.eventIndex = event.eventIndex;
-    record.sourceIndex = event.sourceIndex;
-    record.frequencyIndex = params.hfmReverbOutput ? event.frequencyIndex : -1;
-    record.numTopBncBefore = event.numTopBncBefore;
-    record.numBotBncBefore = event.numBotBncBefore;
-    record.numTopBncAfter = event.numTopBncAfter;
-    record.numBotBncAfter = event.numBotBncAfter;
-    record.boundaryType = static_cast<std::uint8_t>(event.boundaryType);
+    writer.WriteValues<std::int32_t>(std::array<std::int32_t, 8>{
+        event.rayId, event.eventIndex, event.sourceIndex, params.hfmReverbOutput ? event.frequencyIndex : -1,
+        event.numTopBncBefore, event.numBotBncBefore, event.numTopBncAfter, event.numBotBncAfter
+    });
+    writer.Write<std::uint8_t>(event.boundaryType);
+    std::int32_t source = 0;
     switch (event.source) {
         case ReverbEventSource::MODE_NONE:
-            record.source = 0;
+            source = 0;
             break;
         case ReverbEventSource::MODE_RAY:
-            record.source = 1;
+            source = 1;
             break;
         case ReverbEventSource::MODE_TL:
-            record.source = 2;
+            source = 2;
             break;
     }
-    record.frequencyHz = event.frequencyHz;
-    record.launchAngleDeg = event.launchAngleDeg;
-    record.rangeM = event.rangeM;
-    record.depthM = event.depthM;
-    record.travelTimeS = event.travelTimeS;
-    record.pathLengthM = event.pathLengthM;
-    record.grazingAngleDeg = event.grazingAngleDeg;
-    record.ampBefore = event.ampBefore;
-    record.ampAfter = event.ampAfter;
-    record.oneWayTLDb = event.oneWayTLDb;
-    record.reflectionLossDb = event.reflectionLossDb;
-    record.phaseBeforeRad = event.phaseBeforeRad;
-    record.phaseAfterRad = event.phaseAfterRad;
-    record.incidentDirR = event.incidentDirR;
-    record.incidentDirZ = event.incidentDirZ;
-    record.normalR = event.normalR;
-    record.normalZ = event.normalZ;
-    record.tangentR = event.tangentR;
-    record.tangentZ = event.tangentZ;
-    record.cLocalMps = event.cLocalMps;
+    writer.Write(source);
+    writer.WriteValues<double>(std::array{
+        event.frequencyHz,      event.launchAngleDeg,  event.rangeM,        event.depthM,       event.travelTimeS,
+        event.pathLengthM,      event.grazingAngleDeg, event.ampBefore,     event.ampAfter,     event.oneWayTLDb,
+        event.reflectionLossDb, event.phaseBeforeRad,  event.phaseAfterRad, event.incidentDirR, event.incidentDirZ,
+        event.normalR,          event.normalZ,         event.tangentR,      event.tangentZ,     event.cLocalMps
+    });
     bool validMedium = false;
     if (event.boundaryType == 'S' || event.boundaryType == 'B') {
         const bool top = event.boundaryType == 'S';
@@ -170,34 +130,33 @@ format::EventRecord Event(const ReverbRayEvent& event, const parameters& params)
         const bool medium = condition == BC_Mode::MODE_A_Half_space || condition == BC_Mode::MODE_G_Grain;
         validMedium = medium && (params.hfmReverbOutput || is_Long(top ? params.atiType : params.btyType));
     }
-    record.boundaryMediumValid = validMedium;
+    writer.Write<std::uint8_t>(validMedium);
     const auto unavailable = std::numeric_limits<double>::quiet_NaN();
-    record.boundaryCpMps = validMedium ? event.boundaryCpMps : unavailable;
-    record.boundaryCsMps = validMedium ? event.boundaryCsMps : unavailable;
-    record.boundaryRho = validMedium ? event.boundaryRho : unavailable;
-    record.rayPNorm = event.rayPNorm;
-    record.rayQNorm = event.rayQNorm;
-    record.rayP1 = event.rayP1;
-    record.rayP2 = event.rayP2;
-    record.rayQ1 = event.rayQ1;
-    record.rayQ2 = event.rayQ2;
-    return record;
+    writer.WriteValues<double>(std::array{
+        validMedium ? event.boundaryCpMps : unavailable, validMedium ? event.boundaryCsMps : unavailable,
+        validMedium ? event.boundaryRho : unavailable, event.rayPNorm, event.rayQNorm, event.rayP1, event.rayP2,
+        event.rayQ1, event.rayQ2
+    });
 }
 
-template <typename TArrival>
-format::ArrivalRecord Arrival(const TArrival& value)
+void BinaryArrival(format::ResultWriter& writer, const ::Arrival& value)
 {
-    return {value.NTopBnc,       value.NBotBnc, value.SrcDeclAngle, value.SrcAzimAngle, value.RcvrDeclAngle,
-            value.RcvrAzimAngle, value.A,       value.Phase,        value.delay.real(), value.delay.imag()};
+    writer.WriteValues<std::int32_t>(std::array<std::int32_t, 2>{value.NTopBnc, value.NBotBnc});
+    writer.WriteValues<float>(std::array{
+        value.SrcDeclAngle, value.SrcAzimAngle, value.RcvrDeclAngle, value.RcvrAzimAngle, value.A, value.Phase
+    });
+    writer.WriteValues<double>(std::array{value.delay.real(), value.delay.imag()});
 }
-template <typename TCollision>
-format::CollisionRecord Collision(const TCollision& value)
+void BinaryCollision(format::ResultWriter& writer, const RayCollison& value)
 {
-    return {value.NumBotBnc, value.x1, value.z1, value.x2, value.z2};
+    writer.Write<std::int32_t>(value.NumBotBnc);
+    writer.WriteValues<double>(std::array{value.x1, value.z1, value.x2, value.z2});
 }
-format::ArrayWeightRecord ArrayWeight(const TxArrayElement& value)
+void BinaryArrayWeight(format::ResultWriter& writer, const TxArrayElement& value)
 {
-    return {value.depth, value.amplitude, value.phaseRad, value.soundSpeed, value.weight.real(), value.weight.imag()};
+    writer.WriteValues<double>(std::array{
+        value.depth, value.amplitude, value.phaseRad, value.soundSpeed, value.weight.real(), value.weight.imag()
+    });
 }
 ResultStatus Availability(ResultKind kind, const bhc_interface& execution, const format::RequestContext& context)
 {
@@ -208,16 +167,6 @@ ResultStatus Availability(ResultKind kind, const bhc_interface& execution, const
         return ResultStatus::kNotComputed;
     return ResultStatus::kAvailable;
 }
-std::span<const std::complex<float>> SourceValues(const bhc_interface& execution, std::uint32_t frequency)
-{
-    const auto& params = execution.getParams_const();
-    const auto& output = execution.getOutput_const();
-    if (params.freqinfo->Nfreq > 1) {
-        return output.broadbandSourceFields.at(frequency);
-    }
-    const auto count = static_cast<std::size_t>(params.Pos->NSz) * params.Pos->Rz.size() * params.Pos->NRr;
-    return {output.u_AllSources, static_cast<std::size_t>(count)};
-}
 const std::vector<TxArrayElement>& Weights(const bhc_interface& execution, std::uint32_t frequency)
 {
     const auto& output = execution.getOutput_const();
@@ -225,11 +174,10 @@ const std::vector<TxArrayElement>& Weights(const bhc_interface& execution, std::
         return output.txArrayElementsByFrequency.at(frequency);
     return output.txArrayElements;
 }
-std::array<std::span<const double>, 6> Coordinates(const parameters& params)
+std::array<const Eigen::VectorXd*, 6> Coordinates(const parameters& params)
 {
-    const auto axis = [](const auto& value) { return std::span<const double>(value.data(), value.size()); };
-    return {axis(params.Pos->Sz),       axis(params.Pos->Rz),           axis(params.Pos->Rr),
-            axis(params.Angles->alpha), axis(params.freqinfo->freqvec), axis(params.freqinfo->weights)};
+    return {&params.Pos->Sz,       &params.Pos->Rz,           &params.Pos->Rr,
+            &params.Angles->alpha, &params.freqinfo->freqvec, &params.freqinfo->weights};
 }
 // 一次预留完整正文，避免大型组合结果反复扩容复制。
 std::uint64_t BinarySize(
@@ -298,7 +246,7 @@ std::uint64_t BinarySize(
             case ResultKind::kCoordinates:
                 bytes = 20;
                 for (auto axis : Coordinates(params)) {
-                    bytes = Add(bytes, Multiply(axis.size(), 8));
+                    bytes = Add(bytes, Multiply(axis->size(), 8));
                 }
                 break;
         }
@@ -308,7 +256,7 @@ std::uint64_t BinarySize(
 }
 void BinaryRays(
     format::ResultWriter& writer, const bhc_interface& execution, ResultKind kind,
-    const AcousticExecutionOptions& options
+    const FastAcousticOutputOptions& options
 )
 {
     const auto& params = execution.getParams_const();
@@ -319,15 +267,15 @@ void BinaryRays(
     writer.Write<std::uint32_t>(info.NRays);
     for (int i = 0; i < info.NRays; ++i) {
         if ((i % 4096) == 0)
-            CheckStop(options);
+            Checkpoint(options);
         if (!std::isfinite(info.rayResult[i].SrcDeclAngle))
             throw std::runtime_error("实际发射角非有限");
         if (kind == ResultKind::kRays) {
-            writer.WriteRecord(format::RayDescriptorRecord{
-                i / params.Angles->Nalpha, i % params.Angles->Nalpha, info.rayResult[i].SrcDeclAngle
-            });
-        } else
-            writer.Write<double>(info.rayResult[i].SrcDeclAngle);
+            writer.WriteValues<std::int32_t>(
+                std::array<std::int32_t, 2>{i / params.Angles->Nalpha, i % params.Angles->Nalpha}
+            );
+        }
+        writer.Write<double>(info.rayResult[i].SrcDeclAngle);
     }
     std::uint64_t end = 0;
     for (int i = 0; i < info.NRays; ++i) {
@@ -335,16 +283,19 @@ void BinaryRays(
         writer.Write<std::uint32_t>(end);
     }
     for (int i = 0; i < info.NRays; ++i) {
-        CheckStop(options);
+        Checkpoint(options);
         for (int point = 0; point < info.rayResult[i].Nsteps; ++point) {
             if ((point % 4096) == 0)
-                CheckStop(options);
-            writer.WriteRecord(RayPoint(info.rayResult[i].Ray[point]));
+                Checkpoint(options);
+            BinaryRayPoint(writer, info.rayResult[i].Ray[point]);
         }
     }
 }
-template <typename TRecord>
-void BinaryEnds(format::ResultWriter& writer, const std::vector<std::vector<TRecord>>& groups)
+template <typename TRecord, typename TWriteRecord>
+void BinaryGroups(
+    format::ResultWriter& writer, const std::vector<std::vector<TRecord>>& groups,
+    const FastAcousticOutputOptions& options, TWriteRecord writeRecord
+)
 {
     writer.Write<std::uint32_t>(groups.size());
     std::uint64_t end = 0;
@@ -352,22 +303,31 @@ void BinaryEnds(format::ResultWriter& writer, const std::vector<std::vector<TRec
         end += group.size();
         writer.Write<std::uint32_t>(end);
     }
+    for (const auto& group : groups) {
+        Checkpoint(options);
+        for (std::size_t i = 0; i < group.size(); ++i) {
+            if ((i % 4096) == 0)
+                Checkpoint(options);
+            writeRecord(group[i]);
+        }
+    }
 }
 void BinaryComplex(
-    format::ResultWriter& writer, std::span<const std::complex<float>> values, const AcousticExecutionOptions& options
+    format::ResultWriter& writer, const std::complex<float>* values, std::size_t count,
+    const FastAcousticOutputOptions& options
 )
 {
     constexpr std::size_t kChunkSize = 4096;
-    for (std::size_t offset = 0; offset < values.size(); offset += kChunkSize) {
-        CheckStop(options);
-        writer.WriteComplexValues(values.subspan(offset, std::min(kChunkSize, values.size() - offset)));
+    for (std::size_t offset = 0; offset < count; offset += kChunkSize) {
+        Checkpoint(options);
+        writer.WriteComplexValues(values + offset, std::min(kChunkSize, count - offset));
     }
 }
 }  // namespace
 
-std::string EncodeAcousticResult(
+std::string EncodeFastAcousticResult(
     const bhc_interface& execution, const format::RequestContext& context, const FastAcousticLocalResult* tl,
-    const AcousticExecutionOptions& options
+    const FastAcousticOutputOptions& options
 )
 {
     const auto& params = execution.getParams_const();
@@ -378,7 +338,7 @@ std::string EncodeAcousticResult(
     // 完整计长及256MiB额度已保证集合数量和累计终点可用u32表示，写出阶段不重复检查。
     const auto& output = execution.getOutput_const();
     for (auto kind : context.parts) {
-        CheckStop(options);
+        Checkpoint(options);
         const auto status = Availability(kind, execution, context);
         if (kind == ResultKind::kSourceFields || kind == ResultKind::kArrayField || kind == ResultKind::kArrayWeights)
             writer.Write(static_cast<std::uint8_t>(status));
@@ -391,11 +351,19 @@ std::string EncodeAcousticResult(
             case ResultKind::kSourceFields:
                 writer.Write<std::uint32_t>(params.Pos->NSz);
                 writer.Write(context.frequencyCount);
-                for (std::uint32_t f = 0; f < context.frequencyCount; ++f)
-                    BinaryComplex(writer, SourceValues(execution, f), options);
+                for (std::uint32_t f = 0; f < context.frequencyCount; ++f) {
+                    if (params.freqinfo->Nfreq > 1) {
+                        const auto& values = output.broadbandSourceFields.at(f);
+                        BinaryComplex(writer, values.data(), values.size(), options);
+                    } else {
+                        const auto count =
+                            static_cast<std::size_t>(params.Pos->NSz) * params.Pos->Rz.size() * params.Pos->NRr;
+                        BinaryComplex(writer, output.u_AllSources, count, options);
+                    }
+                }
                 break;
             case ResultKind::kArrayField:
-                BinaryComplex(writer, output.u_VerticalArray, options);
+                BinaryComplex(writer, output.u_VerticalArray.data(), output.u_VerticalArray.size(), options);
                 break;
             case ResultKind::kRays:
             case ResultKind::kEigenRays:
@@ -410,25 +378,19 @@ std::string EncodeAcousticResult(
                     writer.Write<std::uint32_t>(end);
                 }
                 for (Eigen::Index i = 0; i < info.NArr.size(); ++i) {
-                    CheckStop(options);
+                    Checkpoint(options);
                     for (int j = 0; j < info.NArr(i); ++j) {
                         if ((j % 4096) == 0)
-                            CheckStop(options);
-                        writer.WriteRecord(Arrival(info.Arr[static_cast<std::size_t>(i) * info.MaxNArr + j]));
+                            Checkpoint(options);
+                        BinaryArrival(writer, info.Arr[static_cast<std::size_t>(i) * info.MaxNArr + j]);
                     }
                 }
                 break;
             }
             case ResultKind::kEvents:
-                BinaryEnds(writer, EventGroups(execution, context.mode));
-                for (const auto& group : EventGroups(execution, context.mode)) {
-                    CheckStop(options);
-                    for (std::size_t i = 0; i < group.size(); ++i) {
-                        if ((i % 4096) == 0)
-                            CheckStop(options);
-                        writer.WriteRecord(Event(group[i], params));
-                    }
-                }
+                BinaryGroups(writer, EventGroups(execution, context.mode), options, [&](const ReverbRayEvent& event) {
+                    BinaryEvent(writer, event, params);
+                });
                 break;
             case ResultKind::kBroadbandIntensity:
                 writer.WriteValues<float>(output.broadbandIntensity);
@@ -440,130 +402,84 @@ std::string EncodeAcousticResult(
                     writer.Write<std::uint32_t>(values.size());
                     for (std::size_t i = 0; i < values.size(); ++i) {
                         if ((i % 4096) == 0)
-                            CheckStop(options);
-                        writer.WriteRecord(ArrayWeight(values[i]));
+                            Checkpoint(options);
+                        BinaryArrayWeight(writer, values[i]);
                     }
                 }
                 break;
             case ResultKind::kCollisions:
-                BinaryEnds(writer, output.allRayCollsions);
-                for (const auto& group : output.allRayCollsions) {
-                    CheckStop(options);
-                    for (std::size_t i = 0; i < group.size(); ++i) {
-                        if ((i % 4096) == 0)
-                            CheckStop(options);
-                        writer.WriteRecord(Collision(group[i]));
-                    }
-                }
+                BinaryGroups(writer, output.allRayCollsions, options, [&](const RayCollison& collision) {
+                    BinaryCollision(writer, collision);
+                });
                 break;
             case ResultKind::kCoordinates: {
                 const auto axes = Coordinates(params);
                 for (std::size_t i = 0; i < 5; ++i)
-                    writer.Write<std::uint32_t>(axes[i].size());
-                for (auto axis : axes) {
-                    for (double value : axis) {
-                        if (!std::isfinite(value))
+                    writer.Write<std::uint32_t>(axes[i]->size());
+                for (const auto* axis : axes) {
+                    for (Eigen::Index i = 0; i < axis->size(); ++i) {
+                        if (!std::isfinite((*axis)[i]))
                             throw std::runtime_error("实际坐标含非有限数值");
                     }
-                    writer.WriteValues<double>(axis);
+                    writer.WriteValues<double>(axis->data(), static_cast<std::size_t>(axis->size()));
                 }
                 break;
             }
         }
     }
     auto bytes = writer.Finish();
-    CheckStop(options);
+    Checkpoint(options);
     return bytes;
 }
-AcousticExecutor::AcousticExecutor(std::size_t maxRunning)
+
+std::string FastAcousticBinary(
+    const nlohmann::json& input, ThreadPool& pool, const FastAcousticOutputOptions& options,
+    FastAcousticRunStatistics& stats
+)
 {
-    if (maxRunning == 0 || maxRunning > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw std::invalid_argument("声学求解池容量必须为原核可表示的正整数");
+    stats = {};
+    const auto context = format::ReadRequestContext(input);
+    if (input.value("ModelCode", 14) == 19 || input.value("ModelCode", 14) == 20 ||
+        (input.contains("LocalTL") && input.at("LocalTL").value("Backend", std::string("Bellhop")) != "Bellhop")) {
+        throw std::invalid_argument("此入口仅支持 Bellhop");
     }
-    m_pool = std::make_unique<ThreadPool>(maxRunning);
-}
-
-AcousticExecutor::~AcousticExecutor() = default;
-
-AcousticExecutionResult AcousticExecutor::Execute(nlohmann::json input, const AcousticExecutionOptions& options)
-{
-    AcousticExecutionResult result;
-    std::optional<std::chrono::steady_clock::time_point> solving;
-    std::optional<std::chrono::steady_clock::time_point> encoding;
-    const auto finishTimings = [&] {
-        const auto now = std::chrono::steady_clock::now();
-        if (solving) {
-            result.solveMs = std::chrono::duration<double, std::milli>(now - *solving).count();
-            solving.reset();
-        }
-        if (encoding) {
-            result.encodeMs = std::chrono::duration<double, std::milli>(now - *encoding).count();
-            encoding.reset();
-        }
+    auto phaseStarted = std::chrono::steady_clock::now();
+    const auto finishTiming = [&] {
+        auto& elapsedMs = stats.encodingStarted ? stats.encodeMs : stats.solveMs;
+        elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - phaseStarted).count();
     };
     try {
-        CheckStop(options);
-        const auto context = format::ReadRequestContext(input);
-        if (input.value("ModelCode", 14) == 19 || input.value("ModelCode", 14) == 20 ||
-            (input.contains("LocalTL") && input.at("LocalTL").value("Backend", std::string("Bellhop")) != "Bellhop")) {
-            throw std::invalid_argument("此入口仅支持 Bellhop");
-        }
-        const auto threads = std::min(options.allowedThreads, m_pool->Size());
-        if (threads == 0) {
-            result.outcome = plugin::ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "本次执行没有求解线程配额");
-            return result;
-        }
-        input["NumThreads"] = threads;
-        solving = std::chrono::steady_clock::now();
-        bhc_interface execution(*m_pool);
+        bhc_interface execution(pool);
+        // 缺省模式先于解析建立，NumRays=0沿用原核自动估算。
         execution.set_RunMode(Run_Mode::MODE_C_Coherent_TL);
         execution.from_json_value(input);
+        if (execution.getNumThreads() <= 0)
+            throw std::invalid_argument("Bellhop 求解线程数必须为正");
         auto& params = execution.getParams();
         const bool ray = params.Beam->RunType == Run_Mode::MODE_R_Ray;
         if (!ray && params.Beam->GridType != Grid_Mode::MODE_R_Rectangular) {
             throw std::invalid_argument("当前场及到达结果仅接入原核矩形网格");
         }
         const auto& selected = context.parts;
-        params.legacyRayCollisionOutput = std::ranges::find(selected, ResultKind::kCollisions) != selected.end();
-        execution.setNumThreads(static_cast<int>(threads));
-        CheckStop(options);
+        params.legacyRayCollisionOutput =
+            std::find(selected.begin(), selected.end(), ResultKind::kCollisions) != selected.end();
+        Checkpoint(options);
         execution.run();
-        result.actualThreads = static_cast<std::uint32_t>(execution.getNumThreads());
-        CheckStop(options);
+        stats.actualThreads = static_cast<std::uint32_t>(execution.getNumThreads());
+        Checkpoint(options);
         std::optional<FastAcousticLocalResult> tl;
-        if (std::ranges::find(selected, ResultKind::kTl) != selected.end()) {
+        if (std::find(selected.begin(), selected.end(), ResultKind::kTl) != selected.end()) {
             tl = CalculateFastAcousticTl(execution);
         }
-        finishTimings();
-        encoding = std::chrono::steady_clock::now();
-        result.outcome =
-            plugin::ExecutorOutcome::Succeeded(EncodeAcousticResult(execution, context, tl ? &*tl : nullptr, options));
-        finishTimings();
-    } catch (const ExecutionStopped& error) {
-        finishTimings();
-        result.outcome = plugin::ExecutorOutcome::Failed(error.Code(), error.what());
-    } catch (const nlohmann::json::exception& error) {
-        finishTimings();
-        result.outcome = plugin::ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, error.what());
-    } catch (const std::invalid_argument& error) {
-        const auto code = encoding ? ExecutionCode::kExecutionFailed : ExecutionCode::kInvalidArgument;
-        finishTimings();
-        result.outcome = plugin::ExecutorOutcome::Failed(code, error.what());
-    } catch (const std::bad_alloc&) {
-        finishTimings();
-        result.outcome = plugin::ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "声学结果内存分配失败");
-    } catch (const std::length_error& error) {
-        finishTimings();
-        result.outcome = plugin::ExecutorOutcome::Failed(ExecutionCode::kUnavailable, error.what());
-    } catch (const std::exception& error) {
-        finishTimings();
-        result.outcome = plugin::ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, error.what());
+        finishTiming();
+        stats.encodingStarted = true;
+        phaseStarted = std::chrono::steady_clock::now();
+        auto bytes = EncodeFastAcousticResult(execution, context, tl ? &*tl : nullptr, options);
+        finishTiming();
+        return bytes;
+    } catch (...) {
+        // 只补齐失败阶段耗时；包括checkpoint在内的原异常类型及内容继续传播。
+        finishTiming();
+        throw;
     }
-    return result;
 }
-
-bool AcousticExecutor::DrainUntil(std::chrono::steady_clock::time_point deadline)
-{
-    return m_pool->CloseAndDrainUntil(deadline);
-}
-}  // namespace dcp::fast_acoustic_plugin

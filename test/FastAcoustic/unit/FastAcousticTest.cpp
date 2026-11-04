@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -464,6 +466,69 @@ TEST(PreparedFieldFastAcoustic, RejectsInvalidInputAndClosedPoolWithoutPartialFi
     pool.Close();
     ExpectFailure(Request(), pool, FastAcousticStatus::kExecutionFailed);
     EXPECT_TRUE(pool.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
+}
+
+TEST(PreparedFieldFastAcoustic, BinaryEntryOwnsProtocolAndPreservesTlBytesAndBudget)
+{
+    ThreadPool pool(1);
+    auto input = Request();
+    input["NumThreads"] = 1;
+    const auto field = Solve(input, pool);
+    std::string expected;
+    for (const auto value : field.TLout) {
+        const auto bits = std::bit_cast<std::uint64_t>(value);
+        for (unsigned byte = 0; byte < 8; ++byte)
+            expected.push_back(static_cast<char>((bits >> (8 * byte)) & 255));
+    }
+    ASSERT_EQ(expected.size(), 120U);
+    FastAcousticRunStatistics statistics;
+    FastAcousticOutputOptions options;
+    options.maxResultBytes = expected.size();
+    EXPECT_EQ(FastAcousticBinary(input, pool, options, statistics), expected);
+    EXPECT_EQ(statistics.actualThreads, 1U);
+    EXPECT_GT(statistics.solveMs, 0);
+    EXPECT_GT(statistics.encodeMs, 0);
+    EXPECT_TRUE(statistics.encodingStarted);
+
+    --options.maxResultBytes;
+    EXPECT_THROW(FastAcousticBinary(input, pool, options, statistics), std::length_error);
+    EXPECT_TRUE(statistics.encodingStarted);
+    EXPECT_EQ(FastAcousticBinary(input, pool, {}, statistics), expected);
+}
+
+TEST(PreparedFieldFastAcoustic, BinaryEntryPropagatesCheckpointAndRecoversWithoutHost)
+{
+    class Stop final : public std::runtime_error
+    {
+    public:
+        Stop()
+            : std::runtime_error("独立调用者停止")
+        {
+        }
+    };
+    ThreadPool pool(1);
+    auto input = Request();
+    input["NumThreads"] = 1;
+    FastAcousticRunStatistics statistics;
+    FastAcousticOutputOptions options;
+    std::size_t checks = 0;
+    options.checkpoint = [&] {
+        ++checks;
+        throw Stop();
+    };
+    EXPECT_THROW(FastAcousticBinary(input, pool, options, statistics), Stop);
+    EXPECT_EQ(checks, 1U);
+    EXPECT_GT(statistics.solveMs, 0);
+    EXPECT_FALSE(statistics.encodingStarted);
+    EXPECT_EQ(FastAcousticBinary(input, pool, {}, statistics).size(), 120U);
+
+    input["NumThreads"] = 0;
+    EXPECT_THROW(FastAcousticBinary(input, pool, {}, statistics), std::invalid_argument);
+    input["NumThreads"] = 1;
+    input["RunType"] = "未知模式";
+    EXPECT_THROW(FastAcousticBinary(input, pool, {}, statistics), std::invalid_argument);
+    EXPECT_EQ(statistics.actualThreads, 0U);
+    EXPECT_FALSE(statistics.encodingStarted);
 }
 
 }  // namespace

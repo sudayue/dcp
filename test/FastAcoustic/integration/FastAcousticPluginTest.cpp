@@ -367,9 +367,17 @@ TEST_F(FastAcousticPluginTest, RejectsMalformedAndUnsupportedPhysicalMode)
     EXPECT_EQ(executor.Execute(MakeRequest("{}"), context).Code(), ExecutionCode::kInvalidArgument);
     EXPECT_EQ(executor.Execute(MakeRequest("{"), context).Code(), ExecutionCode::kInvalidArgument);
     EXPECT_EQ(executor.Execute(MakeRequest("[]"), context).Code(), ExecutionCode::kInvalidArgument);
+    const auto nullRoot = executor.Execute(MakeRequest("null"), context);
+    EXPECT_EQ(nullRoot.Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_NE(nullRoot.message.find("根节点必须为对象"), std::string::npos);
     auto input = ReadFixture();
     input["RunType"] = "Ray";
     EXPECT_TRUE(executor.Execute(MakeRequest(input.dump()), context).IsSucceeded());
+    input["RunType"] = "unknown";
+    EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kInvalidArgument);
+    input["RunType"] = "Ray";
+    input.erase("Angles");
+    EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kInvalidArgument);
     input = ReadFixture();
     input["ModelCode"] = 19;
     EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kInvalidArgument);
@@ -472,6 +480,105 @@ TEST_F(FastAcousticPluginTest, StopsBeforeParsingAndDistinguishesDeadline)
     EXPECT_EQ(executor.Execute(MakeRequest("{"), context).Code(), ExecutionCode::kCancelled);
     context.deadline = std::chrono::steady_clock::now();
     EXPECT_EQ(executor.Execute(MakeRequest("{"), context).Code(), ExecutionCode::kTimeout);
+}
+
+TEST_F(FastAcousticPluginTest, ExactByteBudgetAndPreExecutionStopDoNotPublishPayload)
+{
+    const auto body = ReadFixture().dump();
+    auto baseline = m_plugin->Execute(MakeRequest(body), {});
+    ASSERT_TRUE(baseline.IsSucceeded()) << baseline.message;
+    const auto expected = std::move(baseline).TakeResultData();
+    PluginExecutionContext context;
+    context.maxResultSize = expected.size();
+    auto exact = m_plugin->Execute(MakeRequest(body), context);
+    ASSERT_TRUE(exact.IsSucceeded()) << exact.message;
+    EXPECT_EQ(std::move(exact).TakeResultData(), expected);
+    --context.maxResultSize;
+    const auto oversized = m_plugin->Execute(MakeRequest(body), context);
+    ASSERT_FALSE(oversized.IsSucceeded());
+    EXPECT_EQ(oversized.Code(), ExecutionCode::kUnavailable);
+    context.maxResultSize = fast_acoustic_result::kMaxResultBytes;
+    context.stopRequested = [] { return true; };
+    const auto stopped = m_plugin->Execute(MakeRequest(body), context);
+    ASSERT_FALSE(stopped.IsSucceeded());
+    EXPECT_EQ(stopped.Code(), ExecutionCode::kCancelled);
+    context.deadline = std::chrono::steady_clock::now();
+    const auto expired = m_plugin->Execute(MakeRequest(body), context);
+    ASSERT_FALSE(expired.IsSucceeded());
+    EXPECT_EQ(expired.Code(), ExecutionCode::kTimeout);
+}
+
+TEST_F(FastAcousticPluginTest, EncodingCancellationAndDeadlineDiscardPartialPayloadAndKeepStatisticsAndPool)
+{
+    auto input = ReadFixture();
+    input["Angles"] = {{"Start", -45}, {"End", 45}, {"NumRays", 9}};
+    input["RecvDepth"] = {{"Start", 50}, {"End", 50}, {"NRz", 1}};
+    input["RecvRange"] = {{"Start", 100.0}, {"End", 900.0}, {"NRr", 5000}};
+    input["SSP"]["Dim1"]["C"] = {1500.0, 1500.0, 1500.0};
+    input["ResultParts"] = {"source_fields"};
+    const auto body = input.dump();
+    auto baseline = m_plugin->Execute(MakeRequest(body), {});
+    ASSERT_TRUE(baseline.IsSucceeded()) << baseline.message;
+    const auto expected = std::move(baseline).TakeResultData();
+
+    std::ostringstream captured;
+    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(captured);
+    auto logger = std::make_shared<spdlog::logger>("encoding-stop-test", sink);
+    const auto previous = spdlog::default_logger();
+    test::ScopeExit restoreLogger([&] {
+        test::RequireTestDrain(
+            m_plugin->DrainResourcesUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+            "编码停止日志捕获期间的声学插件后台资源"
+        );
+        spdlog::set_default_logger(previous);
+    });
+    spdlog::set_default_logger(logger);
+    for (const bool expire : {false, true}) {
+        SCOPED_TRACE(expire ? "编码期限" : "编码取消");
+        auto request = MakeRequest(body);
+        request.requestId = expire ? "encoding-deadline" : "encoding-cancelled";
+        PluginExecutionContext context;
+        std::size_t checks = 0;
+        context.stopRequested = [&] {
+            // 仅计解析并释放原文后的算法接入检查；JSON 解析事件数量不属于此断言。
+            if (!request.Input().empty())
+                return false;
+            ++checks;
+            // 第五次为首片段检查；写完首片段后第六次检查必须丢弃正文。
+            if (expire && checks == 5)
+                context.deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
+            return !expire && checks == 6;
+        };
+        const auto stopped = m_plugin->Execute(request, context);
+        ASSERT_FALSE(stopped.IsSucceeded());
+        EXPECT_EQ(stopped.Code(), expire ? ExecutionCode::kTimeout : ExecutionCode::kCancelled);
+        EXPECT_EQ(checks, expire ? 5U : 6U);
+        auto recovered = m_plugin->Execute(MakeRequest(body), {});
+        ASSERT_TRUE(recovered.IsSucceeded()) << recovered.message;
+        EXPECT_EQ(std::move(recovered).TakeResultData(), expected);
+    }
+    restoreLogger.Run();
+    const auto text = captured.str();
+    for (const auto* requestId : {"encoding-cancelled", "encoding-deadline"}) {
+        SCOPED_TRACE(requestId);
+        const auto marker = std::string("request_id=") + requestId + " ";
+        std::istringstream lines(text);
+        std::string executionLine;
+        for (std::string line; std::getline(lines, line);) {
+            if (line.find(marker) != std::string::npos && line.find("Bellhop 断面耗时：") != std::string::npos) {
+                executionLine = std::move(line);
+                break;
+            }
+        }
+        ASSERT_FALSE(executionLine.empty());
+        for (const std::string_view field : {"solve_ms=", "result_encode_ms="}) {
+            const auto offset = executionLine.find(field);
+            ASSERT_NE(offset, std::string::npos);
+            EXPECT_GT(std::stod(executionLine.substr(offset + field.size())), 0);
+        }
+        EXPECT_NE(executionLine.find("result_bytes=0 "), std::string::npos);
+        EXPECT_NE(executionLine.find("actual_threads=1"), std::string::npos);
+    }
 }
 
 TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumericsAcrossReusedPool)
