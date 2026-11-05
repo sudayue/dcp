@@ -1,3 +1,71 @@
+# v3.0.0 三项隔离修复合入验收（2026-11-05）
+
+基线为 v3.0.0 的 `ea3b1931`，本轮验证代码为 `6951fd49`，仅包含以下三个原提交：
+
+- `c740dac3`：退出报告端口旧捕获在锁外释放；线程创建失败恢复原端口。
+- `fdd59a8a`：复制外部异常文本前限制扫描为 4096 字节；两种 ABI 超限路径补齐原始返回码日志。
+- `6951fd49`：错误 JSON 输出边界替换非法或截断 UTF-8，保留既定 HTTP 状态、公开错误码及合法文本。
+
+`codex/quality-evidence-20261031` 是独立开发线，本轮没有引入其提交。
+RPC 保持 16，Model C++17 外部 ABI、成功正文及现有生命周期合同不变；原提交自带回归、夹具、链接依赖与模块说明完整保留。
+验证使用独立 worktree 和复制的 Conan 缓存，未修改原工作区文件或共享依赖缓存。
+
+## 实际命令与结果
+
+证据位于原工作区 `build/verification/v3-isolated-fixes-20261105/`。
+`validation-results.json`、`static-summary.json`、`component-short-results.json` 保存完整命令、退出码与耗时。
+工具为 WSL/Linux x86_64、GCC 15.2、CMake 4.2.3、Conan 2.29.1、LLVM 18。
+
+| 检查 | 实际结果 |
+|---|---|
+| `DCP_BUILD_JOBS=2 DCP_OFFLINE=1 ./scripts/build.sh debug` | 退出 0；独立 CONAN_HOME；530.08 秒 |
+| 同入口 release | 退出 0；184.59 秒 |
+| `python3 -B scripts/run_tests.py debug --suite all -- --parallel 2 --output-on-failure` | 实际执行 127 项，126 通过、1 项路径环境失败；退出 8，含消费者构建共 549.59 秒，CTest 307.45 秒 |
+| 同入口 release | 实际执行 127 项，126 通过、同一项路径环境失败；退出 8，含消费者构建共 495.30 秒，CTest 244.77 秒 |
+| 三个直接回归目标 | 两配置的 dcp_plugin_execution_runtime_test、dcp_model_plugin_test、dcp_platform_api_server_test 均通过 |
+| 两配置 `scripts/ci/check-target-dependencies.py --build-dir build/<mode>` | 退出均为 0；Debug 42.34 秒、Release 51.51 秒 |
+| `scripts/verify.py format <7个改动CPP>` | LLVM 18，7/7 通过，退出 0 |
+| `scripts/verify.py tidy --mode debug <7个改动CPP>` | 7/7 实际分析，退出 0；有提示级诊断，未降低规则或机械拆分测试 |
+| `git diff --check ea3b1931..HEAD` | 退出 0 |
+
+全量测试在 `unshare --map-current-user --net --keep-caps` 内运行，启用 loopback，
+使用 setpriv 清除 ambient/inheritable 及 DAC override/read-search 能力，保持 UID 1000；两配置串行执行。
+CONAN_HOME 指向证据目录内的独立副本，复用受控依赖产物，不把本轮结果表述为依赖空缓存重编。
+
+## 首轮失败与完整组件补验
+
+两配置首轮唯一失败均为 dcp_scripts_component_packages_test：较长的隔离 worktree 路径使实际安装根的 Unix socket 地址超限，
+报 `AF_UNIX path too long`。原失败日志和退出码完整保留，没有写成一次全绿。
+
+补验仅在私有 user/net/mount 命名空间把原构建目录 bind 到短路径；stat 验证同一 inode、UID 1000，
+清除 DAC 能力后原样执行 `python3 -B test/scripts/test_component_packages.py --build-dir <短路径>/<mode>`。
+每轮重新打包，未使用 --reuse-packages，没有修改源码、断言或步骤期限。
+
+| 配置 | 补验结果 | 原正式总期限 |
+|---|---|---|
+| debug | 退出 0，165.913 秒 | 360 秒，实际未超限 |
+| release | 退出 0，114.925 秒 | 360 秒，实际未超限 |
+
+
+组件补验完整覆盖安装、默认声学、Model 同库摘要及两种 ABI 长 UTF-8 调用、登记/停止重启、三拓扑、角色恢复、升级及卸载。
+因此各配置的 127 项覆盖均已闭环，但首轮 CTest 仍记录为 126/127 加组件独立补验通过。
+短路径命名空间退出后，仅移除本轮创建的空挂载点；原长路径失败现场保留。
+
+## 旧基线检查缺口与未覆盖范围
+
+- 全仓输出门禁退出 2：ManagedProcess.cpp:338/340 和 ProcessSignalMain.cpp:96 的三处裸输出。
+- 全仓格式退出 1：未修改的 ModelPlugin.cpp:89/96。涉及文件、verify.py 与 .clang-format 在候选和 ea3b1931
+  的 Git blob 相同，另以旧基线正文独立复现相同格式失败；不把这些门禁写成通过。
+- tidy --all 退出 2：三个外部消费者单元未进入当前主编译数据库：
+  examples/FastAcoustic/DcpFastAcoustic.cpp、test/FastAcoustic/integration/DcpFastAcousticClientTest.cpp、
+  test/FastAcoustic/integration/DcpFastAcousticExternalTest.cpp。未放宽选择范围或检查规则，不能宣称全仓 tidy 通过。
+- 新增死亡测试和双 ABI 日志测试各有一处认知复杂度提示，包含 GTest 宏展开；源码复审未发现因此产生的正确性问题。
+- 本轮没有额外执行 Sanitizer、aarch64、最低 GCC 13 完整构建、真实 root 跨 UID 专项或远程 CI；未部署、发布或推送。
+  模型诊断临时分配的有界性由 strnlen(..., 4096) 后定长构造及源码复审确认；回归验证最终诊断字节边界，
+  不将其表述为分配次数测试。线程创建失败回滚没有专项故障注入。
+
+以下历史记录保持原样，其结论仅适用于当时源码及环境。
+
 # 201处静态阻断诊断整改验收（2026-10-31，扩展范围）
 
 用户在C++20升级验收后明确要求继续修复201处存量诊断。证据目录为
