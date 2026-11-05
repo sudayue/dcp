@@ -961,3 +961,38 @@ runRay/runField 在部分提交失败、单任务异常时继续收集其余已�
 日志、构建命令和源码摘要位于 `build/verification/acoustic-cleanup-20261105/`。
 历史 BaselineFormatBench 继续使用封存源码头及旧库，未迁移成生产接口。
 本次未执行全仓测试、插件宿主的 Sanitizer、TSan 或客户端 npm 验证；未改变客户端和公共线上协议。
+
+## 2026-11-05：节点内最低32条声线分工
+
+按用户确定的边界，节点之间只分发完整声学请求/断面，不实现声线层跨节点分片或部分声场归并。
+本次只改变节点内 Ray 与 C/I/S 场计算的分工策略，保留原物理输入、11类结果、acoustic_raw_v1 和既有文件 API。
+没有增加字段、范围、有限性或总声线数校验，也没有新增可配置参数。
+
+- 在原核现有 totalTasks 建立后，以 GetWorkerCount 统一计算 min(线程配额, max(1, totalTasks/32))。
+  向下整除后跨步均分；总数不足32条仍由一项完成，不拒绝请求、不截掉声线。
+- Ray 临时区按实际工作项数分配 MaxN 槽；runRay/runField 的提交数与跨步步长使用同一个规则。
+  getNumThreads 保留调用者配额，actualThreads/actual_threads 记录本机工作项数，不表示CPU瞬时并发数。
+- 线程池初始化后的大小固定，粒度只控制每请求提交数与临时区，不创建、销毁或缩放池线程。
+- 不另存工作项计数，不修改逐请求 future 收集、异常传播、捕获释放或整池关闭排空机制。
+- Ray 最终结果缓存仍按原容量分配；按实际轨迹分配缓存、Gaussian 遍历调整、CBOR/MessagePack 均未并入。
+
+典型分工：81条/8线程为2项，361条/8线程仍为8项，361条/16线程为11项。
+新增回归覆盖31/32/33、63/64/65、95/96/97、255/256/257边界，三种TL模式与串行值比较沿用1e-3 dB容差；
+Ray 模式逐声线比较坐标、幅度、时延、发射角和点数，并在同一原核对象和线程池上重复运行。
+HTTP 以81条验证2项，以361条验证9项及旧 NumThreads 字段兼容忽略。
+
+实际执行：
+
+- `DCP_BUILD_JOBS=2 python3 -B scripts/run_tests.py release --suite fast_acoustic -- --output-on-failure -j 1`：
+  最终单次12/12通过，110.93秒，包含三种真实HTTP拓扑；日志为 release-final.log。
+  首轮发现HTTP两处旧断言仍将9线程配额当工作项，不能计为通过；保留首轮日志，并同步断言后复验。
+- 按 test/sanitizers/README.md 的插桩方式，独立配置 build/verification/min-rays-32/asan，
+  复用Release Conan依赖，以 -O1 -g -DNDEBUG 及 address,undefined、fno-omit-frame-pointer 插桩原核和消费者。
+  core/allocation/thread_pool/full_result 最终4/4通过，6.23秒；detect_leaks=1、halt_on_error=1，未新增抑制。
+  日志为 asan-configure.log、asan-build-final.log、asan-tests-final.log，完整配置参数见 asan-command.txt。
+- 5个C++修改文件的变更行经clang-format-18核对；git diff --check通过。
+- 开始时已有的docs/work-items.md修改逐字节保留；docs/verification.md原内容保留，仅追加本节。
+
+本轮未跑全仓测试、TSan、aarch64或客户端npm；未新增跨节点性能、多请求吞吐或声线数/积分步长科学收敛验证。
+32条是本轮确认的固定分工策略，不将此前单机单请求的性能实验表述为集群吞吐最优证据。
+未部署。证据与源码摘要位于 build/verification/min-rays-32/。

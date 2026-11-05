@@ -464,7 +464,7 @@ std::string FastAcousticBinary(
             std::find(selected.begin(), selected.end(), ResultKind::kCollisions) != selected.end();
         Checkpoint(options);
         execution.run();
-        stats.actualThreads = static_cast<std::uint32_t>(execution.getNumThreads());
+        stats.actualThreads = static_cast<std::uint32_t>(execution.GetWorkerCount());
         Checkpoint(options);
         std::vector<double> tl;
         if (std::find(selected.begin(), selected.end(), ResultKind::kTl) != selected.end()) {

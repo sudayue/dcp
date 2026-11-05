@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -259,22 +260,78 @@ TEST(PreparedFieldFastAcoustic, SolvesOwnedFieldAndReusesPool)
     EXPECT_TRUE(pool.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 
-TEST(PreparedFieldFastAcoustic, UsesAvailableWorkersForShortRaySets)
+TEST(PreparedFieldFastAcoustic, PreservesFieldsAndReportsWorkersAcrossMinimumRayGrainBoundaries)
 {
     ThreadPool pool(16);
     auto input = Request();
+    const std::vector<std::pair<int, std::uint32_t>> cases{{2, 1},   {31, 1},  {32, 1},  {33, 1}, {63, 1},
+                                                           {64, 2},  {65, 2},  {95, 2},  {96, 3}, {97, 3},
+                                                           {255, 7}, {256, 8}, {257, 8}, {361, 8}};
+    for (const auto* mode : {"Coherent", "Incoherent", "SemiCoherent"}) {
+        input["RunType"] = mode;
+        for (const auto& [rayCount, expectedWorkers] : cases) {
+            SCOPED_TRACE(std::string(mode) + ",rays=" + std::to_string(rayCount));
+            input["Angles"]["NumRays"] = rayCount;
+            input["NumThreads"] = 8;
+            const auto parallel = Solve(input, pool);
+            FastAcousticRunStatistics statistics;
+            const auto bytes = FastAcousticBinary(input, pool, {}, statistics);
+            EXPECT_EQ(statistics.actualThreads, expectedWorkers);
+            EXPECT_EQ(bytes.size(), parallel.size() * sizeof(double));
+            input["NumThreads"] = 1;
+            const auto serial = Solve(input, pool);
+            ASSERT_EQ(parallel.size(), serial.size());
+            for (std::size_t index = 0; index < serial.size(); ++index) {
+                EXPECT_NEAR(parallel[index], serial[index], 1.0e-3);
+            }
+        }
+    }
+    input["Angles"]["NumRays"] = 361;
     input["NumThreads"] = 16;
-    for (const auto rayCount : {2, 16, 81}) {
+    FastAcousticRunStatistics statistics;
+    FastAcousticBinary(input, pool, {}, statistics);
+    // 16线程配额下361条可分成11项，不设置8项硬上限。
+    EXPECT_EQ(statistics.actualThreads, 11U);
+}
+
+TEST(PreparedFieldFastAcoustic, PreservesEveryRayAndReusesWorkspaceAcrossMinimumGrainBoundaries)
+{
+    ThreadPool pool(8);
+    auto input = Request();
+    input["RunType"] = "Ray";
+    input["NumThreads"] = 8;
+    for (const auto rayCount : {2, 31, 32, 33, 63, 64, 65, 95, 96, 97, 256, 361}) {
         SCOPED_TRACE(rayCount);
         input["Angles"]["NumRays"] = rayCount;
-        const auto parallel = Solve(input, pool);
-        input["NumThreads"] = 1;
-        const auto serial = Solve(input, pool);
-        ASSERT_EQ(parallel.size(), serial.size());
-        for (std::size_t index = 0; index < serial.size(); ++index) {
-            EXPECT_NEAR(parallel[index], serial[index], 1.0e-3);
+        bhc_interface serial;
+        serial.from_json_value(input);
+        serial.getParams().rayStorageMaxPointsPerRay = 256;
+        serial.run();
+        EXPECT_EQ(serial.GetWorkerCount(), 1U);
+        bhc_interface parallel(pool);
+        parallel.from_json_value(input);
+        parallel.getParams().rayStorageMaxPointsPerRay = 256;
+        for (int repeat = 0; repeat < 2; ++repeat) {
+            SCOPED_TRACE(repeat);
+            parallel.run();
+            const auto& expected = serial.getOutput_const().rayInfo;
+            const auto& actual = parallel.getOutput_const().rayInfo;
+            ASSERT_EQ(actual.NRays, rayCount);
+            ASSERT_EQ(actual.NRays, expected.NRays);
+            EXPECT_EQ(actual.RayPointCount, expected.RayPointCount);
+            for (int ray = 0; ray < rayCount; ++ray) {
+                const auto& reference = expected.rayResult[ray];
+                const auto& result = actual.rayResult[ray];
+                ASSERT_EQ(result.Nsteps, reference.Nsteps) << ray;
+                EXPECT_EQ(result.SrcDeclAngle, reference.SrcDeclAngle) << ray;
+                for (int point = 0; point < result.Nsteps; ++point) {
+                    EXPECT_EQ(result.Ray[point].x.x(), reference.Ray[point].x.x());
+                    EXPECT_EQ(result.Ray[point].x.y(), reference.Ray[point].x.y());
+                    EXPECT_EQ(result.Ray[point].Amp, reference.Ray[point].Amp);
+                    EXPECT_EQ(result.Ray[point].tau, reference.Ray[point].tau);
+                }
+            }
         }
-        input["NumThreads"] = 16;
     }
 }
 

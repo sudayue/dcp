@@ -18,7 +18,9 @@ struct FastAcousticOutputOptions
     std::function<void()> checkpoint;
 };
 
-/** @brief 本次实际线程数和阶段耗时；失败时同样更新，encodingStarted表明已进入编码阶段。 */
+/** @brief 本次本机分工数和阶段耗时；actualThreads不是线程配额或瞬时CPU并发数。
+ * 失败时同样更新阶段耗时，encodingStarted表明已进入编码阶段。
+ */
 struct FastAcousticRunStatistics
 {
     std::uint32_t actualThreads = 0;

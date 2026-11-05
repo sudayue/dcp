@@ -35,8 +35,11 @@ class bhc_interface {
         //一些config
         void setNumThreads(int numThreads); //设置线程数
         void setThreadPool(ThreadPool& pool); //设置线程池
-        int getNumThreads() const; //获取线程数
-
+        int getNumThreads() const;            // 获取调用者设置的线程配额
+        /** @brief 已准备求解的本机分工数；每项至少32条声线，不足32条仍由一项完成。
+         * 无池或串行模式返回1；不改变线程配额，不拆分到其他节点，也不表示瞬时CPU并发数。
+         */
+        size_t GetWorkerCount() const;
 
         void run(); //运行
         void clearResults(); //清空结果

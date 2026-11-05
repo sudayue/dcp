@@ -364,6 +364,7 @@ void bhc_interface::init() // 初始化
     this->params->SBP = sourceBeam.get();
 
     this->NumThreads = 1; // 默认线程数为1
+    this->totalTasks = 0;  // 输出准备后建立本次声线任务总数
     this->field_size = 0; // 场大小初始化为0
 
     this->workMem_Ray = nullptr;      // 初始化共享内存指针
@@ -440,6 +441,7 @@ void bhc_interface::output_setup() // 设置输出参数
 {
     auto &params = this->getParams(); // 获取参数
     auto &output = this->getOutput(); // 获取输出
+    this->totalTasks = GetNumJobs(params.Pos, params.Angles);
     if (is_MODE_Ray(*params.Beam))
     {
         if (this->workMem_Ray != nullptr)
@@ -447,7 +449,7 @@ void bhc_interface::output_setup() // 设置输出参数
             delete[] this->workMem_Ray;
             this->workMem_Ray = nullptr; // 将指针置为 nullptr 以避免悬挂指针
         }
-        this->workMem_Ray = new Ray2DPoint[this->NumThreads * MaxN]; // 分配共享内存区域
+        this->workMem_Ray = new Ray2DPoint[this->GetWorkerCount() * MaxN];  // 每个实际工作项借用独立临时区
 
         impl->OUTPUT_RAY.Preprocess(params, output);
     }
@@ -469,8 +471,6 @@ void bhc_interface::output_setup() // 设置输出参数
         impl->OUTPUT_ARR.Preprocess(params, output);
     }
 
-    this->totalTasks = GetNumJobs(params.Pos, params.Angles); // 获取任务量
-    // std::cout << "Total tasks: " << this->totalTasks << std::endl;
 }
 
 void bhc_interface::setNumThreads(int numThreads) // 设置线程数
@@ -484,6 +484,18 @@ void bhc_interface::setThreadPool(ThreadPool &pool) // 设置线程池
 int bhc_interface::getNumThreads() const // 获取线程数
 {
     return this->NumThreads;
+}
+
+size_t bhc_interface::GetWorkerCount() const
+{
+    const auto& beam = *params->Beam;
+    if (!threadPool ||
+        (!is_MODE_Ray(beam) && !is_MODE_Coherent(beam) && !is_MODE_Incoherent(beam) && !is_MODE_SemiCoherent(beam)))
+        return 1;
+
+    // 向下整除后跨步均分，保证每项不少于32条；总数不足时保留一个工作项。
+    constexpr size_t kMinimumRaysPerWorker = 32;
+    return std::min(static_cast<size_t>(NumThreads), std::max(size_t{1}, totalTasks / kMinimumRaysPerWorker));
 }
 
 void bhc_interface::run() // 运行
@@ -699,14 +711,15 @@ void bhc_interface::runRay()
         outputRef.allReverbEventsFromRay.resize(this->totalTasks);
     }
     if (threadPool) {
+        const auto workerCount = GetWorkerCount();
         std::vector<std::future<void>> tasks;
-        tasks.reserve(this->NumThreads);
+        tasks.reserve(workerCount);
         std::exception_ptr failure;
         try {
-            for (size_t threadId = 0; threadId < this->NumThreads; ++threadId) {
-                tasks.push_back(threadPool->enqueue([this, &paramsRef, &outputRef, threadId] {
+            for (size_t threadId = 0; threadId < workerCount; ++threadId) {
+                tasks.push_back(threadPool->enqueue([this, &paramsRef, &outputRef, threadId, workerCount] {
                     auto* memory = this->workMem_Ray + threadId * MaxN;
-                    for (size_t taskID = threadId; taskID < this->totalTasks; taskID += this->NumThreads) {
+                    for (size_t taskID = threadId; taskID < this->totalTasks; taskID += workerCount) {
                         RunRayWorker(paramsRef, outputRef, taskID, memory);
                     }
                 }));
@@ -757,14 +770,15 @@ void bhc_interface::runField()  // 计算声压
         outputRef.allReverbEventsFromTL.resize(this->totalTasks);
     }
     if (threadPool) {
+        const auto workerCount = GetWorkerCount();
         std::vector<std::future<void>> tasks;
-        tasks.reserve(this->NumThreads);
+        tasks.reserve(workerCount);
         std::exception_ptr failure;
         try {
             // 沿用原核的跨步分工；本次请求只等待自身任务及其捕获释放。
-            for (size_t threadId = 0; threadId < this->NumThreads; ++threadId) {
-                tasks.push_back(threadPool->enqueue([this, &paramsRef, &outputRef, threadId] {
-                    for (size_t taskID = threadId; taskID < this->totalTasks; taskID += this->NumThreads) {
+            for (size_t threadId = 0; threadId < workerCount; ++threadId) {
+                tasks.push_back(threadPool->enqueue([this, &paramsRef, &outputRef, threadId, workerCount] {
+                    for (size_t taskID = threadId; taskID < this->totalTasks; taskID += workerCount) {
                         FieldWorker(
                             paramsRef, outputRef, taskID, outputRef.u_AllSources, outputRef.v_AllSources,
                             outputRef.h_AllSources

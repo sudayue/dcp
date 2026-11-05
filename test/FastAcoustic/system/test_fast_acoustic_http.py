@@ -346,7 +346,8 @@ def run(args):
                 assert status == 200 and headers["Content-Type"] == "application/octet-stream" and headers.get("Vary") == "Accept"
 
             assert [part["kind"] for part in decode_result(baseline_bytes, physical)["parts"]] == [1], "默认 TL 不附带坐标或原始场"
-            wait(lambda: "actual_threads=9" in plugin_logs_after(baseline_log_positions))
+            # 81条声线按最低32条分成2项，线程池配额仍为9。
+            wait(lambda: "actual_threads=2" in plugin_logs_after(baseline_log_positions))
             # 一个真实 TCP socket 上混合探针、目录和重复声学求解；不允许重连掩盖断连。
             with closing(HTTPConnection("127.0.0.1", http, timeout=5)) as persistent:
                 persistent.connect()
@@ -375,6 +376,7 @@ def run(args):
             assert (automatic_field["NRz"], automatic_field["NRr"]) == (baseline_field["NRz"], baseline_field["NRr"])
             if args.topology == "combined":
                 threaded = dict(physical, NumThreads="旧字段不参与资源选择")
+                threaded["Angles"] = dict(physical["Angles"], NumRays=361)
                 threaded_log_positions = plugin_log_positions()
                 decode_field(solve(json.dumps(threaded).encode())[1], threaded)
                 wait(lambda: "actual_threads=9" in plugin_logs_after(threaded_log_positions))

@@ -31,7 +31,7 @@ git show abf0da1ffd4143bfd04751b5203363094201ba42:resources/fastaf/snapshot/src/
 ```
 
 当前 CMake 显式编译 21 个 cpp（core 20、format 1）；递归本地 include 闭包共 58 个文件：
-相对上述 52 个原件，45 个逐字节未变、7 个修改、6 个新增。计数不包含 Eigen、nlohmann/json 等外部依赖。
+相对上述 52 个原件，44 个逐字节未变、8 个修改、6 个新增。计数不包含 Eigen、nlohmann/json 等外部依赖。
 该结论只覆盖导入的求解闭包，不代表来源目录的全部业务代码或更早上游历史都已追溯。
 
 ## 统一二进制输出与既有入口
@@ -50,7 +50,7 @@ std::size_t FastAcoustic(
 按 `ResultParts` 选择并返回完整 `acoustic_raw_v1` 二进制，保留现有全部 11 类结果及线上布局。
 默认主要结果、模式/别名、选择合法性、可用性、科学值提取和序列化都由算法输出入口维护。
 每次调用局部拥有 `bhc_interface`，保活至编码结束；返回字符串拥有完整正文，失败不交付部分正文。
-`FastAcousticRunStatistics` 记录实际线程数、求解/编码耗时与是否进入编码，失败也保留阶段统计。
+`FastAcousticRunStatistics` 记录本机工作项数、求解/编码耗时与是否进入编码，失败也保留阶段统计。
 计时只保存一个阶段起点，以已有 `encodingStarted` 区分求解和编码阶段。
 插件直接适配线程配额、期限/取消和公共失败码，移动交付算法返回的正文；参数合法性由调用端和原核负责，
 插件不增加物理字段校验。算法结果选择、科学规则和独立消费者的外部正文校验各由所属入口维护。
@@ -95,8 +95,15 @@ PluginHostGeneration → FastAcousticPlugin → 私有 ThreadPool。
 FastAcousticPlugin 以 `unique_ptr<ThreadPool>` 独占本代常驻池，直接调用算法的 `FastAcousticBinary`；
 算法只借用池、本次字节额度和同步检查点，插件直接接收完整字符串与阶段统计。
 每次算法调用独占 interface、模型、输出和自身提交得到的 future；请求结束不关闭共享池。
-声线按 threadId、threadId + NumThreads 等跨步分配；NumThreads 表示分工数量，
-声线少于线程数时允许空工作项，不是测得的 CPU 同时运行数量。
+NumThreads 保留调用者的线程配额；Ray 和 C/I/S 场计算的 GetWorkerCount 统一按
+min(配额, max(1, 声线任务数 / 32)) 取本机工作项数，向下整除后跨步均分。
+每项至少32条，总数不足32条仍由一项完成，不拒绝请求或减少声线；多声源按原核声线任务总数分工。
+串行模式及无池调用返回1；不改变线程配额，不新增分工计数状态或调用端配置。
+声线按 threadId、threadId + 工作项数等跨步分配；Ray 临时区仅按该工作项数分配 MaxN 槽，
+结果缓存仍保留原有分配方式。阶段统计 actualThreads 记录该分工数，不是测得的 CPU 瞬时并发数。
+节点之间保持完整请求/断面分发，不拆分单次声线求解，也不引入跨节点复声压归并。
+线程池在插件初始化时按有效 maxActiveExecutions 固定创建，请求粒度不创建、销毁或缩放池线程。
+例如固定8线程的池处理81条声线时仅提交2项，其余线程仍可处理其他请求；361条仍可提交8项。
 线程池只要求正数，无 8 线程硬上限。插件默认 max_running=8，发布容量、活动容量和池大小由部署配置决定。
 业务请求 NumThreads 在 HTTP 适配中兼容忽略，由宿主写入本次线程配额；算法直接调用及文件入口读取调用者提供的值。
 
@@ -112,17 +119,37 @@ runRay/runField 只收集本次提交得到的 future；部分提交失败或单
 HTTP 超时/断连可以先终结等待，已经开始的计算仍自然返回，然后由宿主确认真实退出和退额。
 算法输出接收本次字节额度及通用检查点，不依赖 DCP 的 ExecutionCode、ExecutorOutcome 或运行上下文。
 
+## 本次节点内分工调整的必要性
+
+原实现按线程配额提交同样多的工作项，Ray 临时区也按配额分配 MaxN 槽。
+少量声线仍会承担多余任务提交与临时区初始化；本次按用户确认的每项最低32条收敛分工，
+不是增加参数合法性检查，也不限制总声线数。
+
+沿用现有 totalTasks，在输出准备时建立本次声线任务总数；GetWorkerCount 从该事实计算工作项数，
+供 Ray 临时区分配、runRay/runField 提交与跨步分配、FastAcousticBinary 阶段统计共用。
+不新增另一份工作项计数、完成状态或执行包装；getNumThreads 继续表达调用者配额。
+
+独立 Ray 的计算与结果归属保持，TL 仍按原有 complex<float> 原子累加；改变分工可能改变浮点累加顺序，
+不承诺 TL 逐字节一致，不改变科学公式、精度或后处理顺序。361条、8线程的分工保持8项。
+Ray 最终结果缓存按实际轨迹大小分配尚未并入，本次只缩小计算临时区。
+
+Release 声学12项与定向ASan/UBSan四项通过，包含最低粒度边界、重复求解、全部声线保留和三种HTTP拓扑；
+实际命令、结果与未覆盖范围见[最低32条分工验证](../../docs/verification.md#2026-11-05节点内最低32条声线分工)。
+本次未新增跨节点或多请求吞吐性能基准，不将32条表述为所有环境的最优值。
+
 ## 相对原版的累积改动
 
 下表列出当前维护副本相对原始 snapshot 的全部修改文件；“既有”表示本轮统一输出整改之前已经存在。
-本次精简删除旧内存 TL 入口及重复完成机制；PCHIP、JSON 输入解析和报告转义实现未改动。
+本次精简删除旧内存 TL 入口及重复完成机制，并落实节点内32条最低分工粒度；
+PCHIP、JSON 输入解析和报告转义实现未改动。
 
 | 修改文件 | 改动及原因 | 兼容性和数值边界 |
 | --- | --- | --- |
 | FastAcoustic.cpp（既有及精简） | 唯一 TL 后处理直接返回数组；删除旧内存 TL 入口及 Gaussian 状态码/异常中转；原文件入口只解析一次，成功后更新输出；HFM 失败清空、成功移动事件；Gaussian 保留 RAII 和小网格镜像修复 | 保留 Bellhop 文件、HFM 和 Gaussian 签名；Gaussian 直接沿用标准异常；原越界路径不能承诺逐位等价 |
 | FastAcoustic.h（既有及精简） | 公开 FastAcousticBinary、输出额度/检查点和阶段统计；删除旧内存 TL 状态枚举、结果结构和接口声明 | 保留 Bellhop 与 HFM 签名；未保留来源中的 RAM/KRAKENC API，不能称为完整替换原目录全部 API |
 | include/ThreadPool.h（既有及精简） | 删除 TaskGroup、重复提交入口和无调用者的 wait_completion；保留捕获释放先于 future 就绪、构造失败关闭/join、Close 与限时排空 | 请求只收集自己的 future；enqueue 接口保留；池由调用者拥有，不在每次任务结束关闭 |
-| src/module/bhc_interface.cpp（既有） | 初始化完成前用局部 RAII 保活；runRay/runField 收集全部已提交 future，失败也先等待本次任务及捕获释放再传播 | 保留 threadId+n×NumThreads 跨步分工；原先被丢弃 future 吞掉的任务异常现在会传出 |
+| src/module/bhc_interface.cpp（既有及粒度调整） | 初始化完成前用局部 RAII 保活；runRay/runField 收集全部已提交 future；统一32条最低粒度，并按工作项数分配 Ray 临时区 | 保留跨步分工及全部声线；失败先收集全部已接收项；不改变线程配额或复声压累加方法 |
+| include/bhc_interface.h（粒度调整） | 增加 GetWorkerCount 只读计算接口，供调度、临时区分配和阶段统计共用规则 | getNumThreads 继续返回调用者配额；无新增存储状态、序列化成员或跨节点接口 |
 | src/algorithm/pchipMod.cpp（既有） | 修正端点 h_del 索引；工作矩阵先清零；将系数首行写入工作矩阵首行，修复原 column 赋值 | 会改变错误索引或未初始化值参与的计算，不能宣称这些路径与原版逐位等价 |
 | src/convergence/ray_region_analyzer.cpp（既有） | 内部报告字符串交给 nlohmann/json 完整转义，非法 UTF-8 使用替换字符 | 改变报告文本的合法性，不修改 TL 求解；该报告用途不是插件 JSON 结果编码 |
 | src/module/json_in_out.cpp（既有） | 缺失 Angles 改为 invalid_argument；接收轴对象数量按正整数/int 表示检查，数组按非空及可表示长度处理，先于窄化和 Eigen 分配 | 非法输入的失败时机和异常类型可能不同；这是原核既有入口规则，不是本轮新增的插件字段校验 |
@@ -137,7 +164,7 @@ HTTP 超时/断连可以先终结等待，已经开始的计算仍自然返回�
 | AcousticResultRequest.h（本轮） | 从实际 JSON 建立结果解释上下文；只依赖纯格式和 JSON |
 | AcousticResultWriter.h（本轮） | C++17 小端写出、精确预留、字节额度和完整交付 |
 
-45 个未变文件包括 bhc_interface.h、bhc_params.h、trace/run/arr/influence/bisection/tx_vertical_array
+44 个未变文件包括 bhc_params.h、trace/run/arr/influence/bisection/tx_vertical_array
 等算法实现、全部 input_*.hpp/output_*.hpp、fast-ray-preview 与 util。
 此前控制指针、trace 取消轮询及 findroot 修改已移除，不在当前相对原版差异中。
 本轮只在显式选择 collisions 时开启既有记录采集，不切换求解模式或重跑。
