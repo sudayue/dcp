@@ -1174,7 +1174,16 @@ def instance_details(prefix, rows, read=None):
     return details
 
 
-def instance_table(rows, details, *, registrations=None):
+def instance_phase(row):
+    phase = phase_text(row.attributes.get("phase"))
+    configuration = row.attributes.get("configuration_state")
+    labels = {"modified": "配置已变更", "missing": "配置已删除", "unreadable": "配置不可读"}
+    if configuration in labels:
+        phase += "（" + labels[configuration] + "）"
+    return phase
+
+
+def instance_table(rows, details):
     values = []
     for row in rows:
         platform = row.kind == "platform"
@@ -1182,30 +1191,15 @@ def instance_table(rows, details, *, registrations=None):
         component = "platform" if platform else row.attributes.get("component", detail.get("component", "未知"))
         plugin_id = "-" if platform else detail.get("plugin_id", "未知")
         enabled = "-" if platform else yes_no(row.attributes.get("enabled"))
-        phase = phase_text(row.attributes.get('phase'))
-        configuration = row.attributes.get('configuration_state')
-        configuration_labels = {'modified': '配置已变更', 'missing': '配置已删除', 'unreadable': '配置不可读'}
-        if configuration in configuration_labels:
-            phase += '（' + configuration_labels[configuration] + '）'
-        value = [row.instance_name, component, plugin_id, enabled, phase,
-                 row.attributes.get("pid")]
-        if registrations is not None:
-            registered = registrations.get(row.instance_name)
-            registration_text = "已登记" if registered else "未确认"
-            if platform:
-                registration_text = "-"
-            value.extend([registered.get("version") if registered else None, registration_text])
-        values.append(value)
+        values.append([row.instance_name, component, plugin_id, enabled, instance_phase(row),
+                       row.attributes.get("pid")])
     if not values:
         return "实例：无符合条件的实例。"
-    headers = ["实例名", "组件", "插件 ID", "启用", "状态", "PID"]
-    if registrations is not None:
-        headers.extend(["版本", "登记"])
-    return render_table(headers, values, numeric=(5,))
+    return render_table(["实例名", "组件", "插件 ID", "启用", "状态", "PID"], values, numeric=(5,))
 
 
 def local_registrations(rows, details, projection, role):
-    """只有当前节点与进程代次都匹配时，才将登记并入本机实例；旧记录继续独立展示。"""
+    """只有当前节点与进程代次都匹配时，才关联本机监督信息；旧记录继续独立展示。"""
     meta = projection.get("meta", {})
     owner = meta.get("owner_instance_id")
     if (projection.get("state") != "available" or projection.get("version") != 14 or not owner
@@ -1348,7 +1342,41 @@ def projection_view(projection):
     return node_rows, plugin_rows, differences
 
 
-def render_projection(projection, role, endpoint, *, verbose=False, merged=()):
+def plugin_status_table(plugins, projection, role, endpoint, instances):
+    """插件统一列入登记表；本机监督事实只附在精确匹配的当前登记上，未确认实例另行保留。"""
+    rows, details = instances or ((), {})
+    local = {row.instance_name: row for row in rows if row.kind == "plugin"}
+    registrations = local_registrations(rows, details, projection, role)
+    values = []
+    for plugin in plugins:
+        name = plugin["instance_name"]
+        process = local.get(name) if registrations.get(name) == plugin else None
+        registration = "快照记录"
+        if process is not None:
+            registration = "已登记"
+        elif (role in {"control", "combined", "execution"} and projection["state"] == "available"
+              and projection.get("meta", {}).get("role") == role
+              and endpoint and plugin["worker_endpoint"] != endpoint):
+            registration = "已登记"
+        values.append([plugin["worker_endpoint"], name, plugin["plugin_id"], plugin.get("version"),
+                       yes_no(process.attributes.get("enabled")) if process else "-",
+                       instance_phase(process) if process else "-", process.attributes.get("pid") if process else None,
+                       registration])
+    for name, process in local.items():
+        if name in registrations:
+            continue
+        detail = details.get(name, {})
+        values.append([endpoint or "未知", name, detail.get("plugin_id", "未知"), detail.get("version"),
+                       yes_no(process.attributes.get("enabled")), instance_phase(process),
+                       process.attributes.get("pid"), "未确认"])
+    values.sort(key=lambda value: (value[0], value[1]))
+    if not values:
+        return "无登记记录。"
+    return render_table(["所属节点", "实例名", "插件 ID", "版本", "启用", "进程状态", "PID", "登记"],
+                        values, numeric=(6,))
+
+
+def render_projection(projection, role, endpoint, *, verbose=False, instances=None):
     """按当前角色展示登记目录；异常在普通视图可见，来源与完整差异仅在详细视图展开。"""
     meta = projection.get("meta", {})
     state = projection["state"]
@@ -1370,7 +1398,6 @@ def render_projection(projection, role, endpoint, *, verbose=False, merged=()):
     if state == "historical":
         view_role = None
     nodes, plugins, differences = projection_view(projection)
-    plugins = [plugin for plugin in plugins if plugin not in merged]
     if differences:
         lines.append("提示：本机与集群记录不一致；当前列表采用本机目录，使用 --verbose 查看来源差异。")
     node_fields = ["worker_endpoint", "status", "worker_instance_id"]
@@ -1391,19 +1418,15 @@ def render_projection(projection, role, endpoint, *, verbose=False, merged=()):
                              for row in nodes]
             lines.extend(["", title, runtime_table(["节点地址", "状态", "节点实例"], node_fields, node_rows)
                           if nodes else "无登记记录。"])
-        if view_role == "execution":
-            title = "本机插件登记"
-            fields = plugin_fields[1:]
-            headers = ["实例名", "插件 ID", "版本", "插件实例"]
-        else:
-            title = "集群插件登记" if view_role in {"control", "combined"} else "投影插件登记"
-            fields = plugin_fields
-            headers = ["所属节点", "实例名", "插件 ID", "版本", "插件实例"]
-        if plugins or not merged:
-            lines.extend(["", title, runtime_table(headers, fields, plugins) if plugins else "无登记记录。"])
+    if view_role == "execution":
+        lines.append("登记范围：本机执行节点。")
+    title = "集群插件登记" if view_role in {"control", "combined", "execution"} else "投影插件登记"
+    lines.extend(["", title, plugin_status_table(plugins, projection, role, endpoint, instances)])
+    if plugins:
+        lines.append("启用、进程状态和 PID 仅显示本机监督信息；快照记录未关联当前本机进程。")
     if verbose:
         lines.extend(["", "投影详情", "运行投影：" + cell_text(state_text),
-                      "投影文件：" + cell_text(projection["path"]),
+                      "投影文件：" + cell_text(projection.get("path")),
                       "投影记录角色：" + cell_text(meta.get("role")),
                       "Platform 实例：" + cell_text(meta.get("owner_instance_id")),
                       "Platform 启动完成：" + ready_text])
@@ -1452,12 +1475,21 @@ def render_result(arguments, result, display, instances):
                 lines.append("Platform 实例：" + cell_text(projection["meta"]["owner_instance_id"]))
             if display.get("platform_error"):
                 lines.append("节点配置：" + cell_text(display["platform_error"]))
-            registrations = local_registrations(rows, details, projection, role) if projection else {}
-            lines.extend(["", "本机实例", instance_table(rows, details, registrations=registrations)])
-            if projection is not None:
-                lines.extend(render_projection(
-                    projection, role, endpoint, verbose=getattr(arguments, "verbose", False),
-                    merged=tuple(registrations.values())))
+            platform_rows = [row for row in rows if row.kind != "plugin"]
+            if platform_rows:
+                lines.extend(["", "本机实例", render_table(["实例名", "状态", "PID"],
+                             [[row.instance_name, instance_phase(row), row.attributes.get("pid")]
+                              for row in platform_rows], numeric=(2,))])
+            if arguments.kind != "platform":
+                projection = projection or {"state": "missing"}
+                if arguments.kind == "plugin":
+                    projection = {**projection, "plugins": [plugin for plugin in projection.get("plugins", [])
+                                                            if plugin["instance_name"] == arguments.name]}
+                projection_lines = render_projection(
+                    projection, role, endpoint, verbose=getattr(arguments, "verbose", False), instances=instances)
+                if projection_lines and projection_lines[0]:
+                    lines.append("")
+                lines.extend(projection_lines)
         else:
             lines = ["安装目录：" + cell_text(arguments.prefix), "监督器：" + online,
                      "项目：" + phase_text(runtime.get("phase")), "角色：" + cell_text(runtime.get("role", "未知"))]

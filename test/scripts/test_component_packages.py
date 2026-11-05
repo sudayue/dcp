@@ -776,9 +776,10 @@ def run(args, temporary):
         print("Model 原位自动发现验收通过：生成配置、自动启用、真实加载及双版本登记、重复扫描幂等")
         human = execute([ctl, "status", "plugins"], timeout=30)
         assert "当前节点：控制兼执行节点（combined）" in human and "（本机）" in human, human
-        instances = human.split("本机实例\n", 1)[1].split("\n\n", 1)[0]
-        assert "插件 ID" in instances and instances.count("model.propogation.1") == 2, human
-        assert instances.count("已登记") == 2 and "集群插件登记" not in human, human
+        assert "本机实例" not in human, human
+        plugins = human.split("集群插件登记\n", 1)[1].split("\n\n", 1)[0]
+        assert "插件 ID" in plugins and plugins.count("model.propogation.1") == 2, human
+        assert plugins.count("已登记") == 2 and "进程状态" in plugins and "PID" in plugins, human
         runtime = json_command(ctl, "status", "plugins", "--format=json")["runtime"]
         assert runtime["version"] == 14 and runtime["fresh"], runtime
         assert {row["scope"] for row in runtime["plugins"]} == {"local", "cluster"}, runtime

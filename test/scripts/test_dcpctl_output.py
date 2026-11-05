@@ -168,7 +168,7 @@ class OutputContractTest(unittest.TestCase):
                 projection[table] = [row for row in projection[table] if row["scope"] == "local"]
         return result
 
-    def test_local_registration_is_merged_once_and_verbose_and_json_keep_sources(self):
+    def test_local_registration_appears_once_in_plugin_table_and_verbose_and_json_keep_sources(self):
         for role in ("combined", "execution"):
             result = self.merged_status(role)
             original = copy.deepcopy(result)
@@ -176,7 +176,12 @@ class OutputContractTest(unittest.TestCase):
             self.assertIn("已登记", output)
             self.assertEqual(output.count("model_01"), 1)
             self.assertIn("1.6.1", output)
-            self.assertNotIn("插件登记\n", output)
+            self.assertIn("集群插件登记\n", output)
+            platform = output.split("本机实例\n", 1)[1].split("\n\n", 1)[0]
+            self.assertEqual([line.split() for line in platform.splitlines()],
+                             [["实例名", "状态", "PID"], ["platform", "就绪", "90"]])
+            self.assertIn(["127.0.0.1:8720", "model_01", "model.propogation.1", "1.6.1",
+                           "是", "就绪", "101", "已登记"], [line.split() for line in output.splitlines()])
             self.assertNotIn("plugin-instance", output)
             _, verbose, _, _ = self.invoke(["status", "--verbose"], result)
             self.assertIn("插件来源记录", verbose)
@@ -185,7 +190,7 @@ class OutputContractTest(unittest.TestCase):
             self.assertEqual(json.loads(encoded), original)
             self.assertEqual(result, original)
 
-    def test_remote_registration_stays_visible_after_local_merge(self):
+    def test_remote_registration_does_not_borrow_local_process_facts(self):
         result = self.merged_status()
         remote = {**result["runtime"]["plugins"][0], "worker_endpoint": "remote:8720",
                   "worker_instance_id": "remote-node", "plugin_instance_id": "remote-plugin"}
@@ -193,8 +198,26 @@ class OutputContractTest(unittest.TestCase):
         _, output, _, _ = self.invoke(["status"], result)
         self.assertIn("集群插件登记", output)
         self.assertIn("remote:8720", output)
-        self.assertIn("remote-plugin", output)
+        self.assertNotIn("remote-plugin", output)
+        self.assertIn(["remote:8720", "model_01", "model.propogation.1", "1.6.1", "-", "-", "-", "已登记"],
+                      [line.split() for line in output.splitlines()])
+        _, verbose, _, _ = self.invoke(["status", "--verbose"], result)
+        self.assertIn("remote-plugin", verbose)
         self.assertEqual(output.count("model_01"), 2)
+
+    def test_unknown_current_role_never_confirms_remote_snapshot_registration(self):
+        result = self.merged_status()
+        result["watchdog"]["role"] = "unknown"
+        result["runtime"]["meta"].pop("role")
+        result["runtime"]["plugins"].append({**result["runtime"]["plugins"][0],
+                                             "worker_endpoint": "remote:8720", "plugin_instance_id": "remote-plugin"})
+        self.describe_node.return_value = {"rpc_endpoint": "127.0.0.1:8720"}
+        _, output, _, _ = self.invoke(["status"], result)
+        self.assertIn("当前节点：未知", output)
+        self.assertIn("投影插件登记", output)
+        self.assertIn(["remote:8720", "model_01", "model.propogation.1", "1.6.1", "-", "-", "-", "快照记录"],
+                      [line.split() for line in output.splitlines()])
+        self.assertNotIn("已登记", output)
 
     def test_stale_or_unmatched_registration_is_never_hidden(self):
         for field, value in (("process_id", 999), ("process_start_ticks", 999),
@@ -205,19 +228,65 @@ class OutputContractTest(unittest.TestCase):
                 plugin[field] = value
             _, output, _, _ = self.invoke(["status"], result)
             self.assertNotIn("已登记", output)
-            self.assertIn("plugin-instance", output)
+            self.assertIn("快照记录", output)
+            self.assertIn("未确认", output)
+            self.assertEqual(output.count("model_01"), 2)
+            _, verbose, _, _ = self.invoke(["status", "--verbose"], result)
+            self.assertIn("plugin-instance", verbose)
         for state in ("stale", "historical"):
             result = self.merged_status()
             result["runtime"]["state"] = state
             _, output, _, _ = self.invoke(["status"], result)
             self.assertNotIn("已登记", output)
-            self.assertIn("plugin-instance", output)
+            self.assertIn("快照记录", output)
+            self.assertIn("未确认", output)
+            self.assertEqual(output.count("model_01"), 2)
+            _, verbose, _, _ = self.invoke(["status", "--verbose"], result)
+            self.assertIn("plugin-instance", verbose)
         for field in ("pid", "start_ticks"):
             result = self.merged_status()
             result["processes"][0][field] = None
             _, output, _, _ = self.invoke(["status"], result)
             self.assertNotIn("已登记", output)
-            self.assertIn("plugin-instance", output)
+            self.assertIn("快照记录", output)
+            self.assertIn("未确认", output)
+            self.assertEqual(output.count("model_01"), 2)
+            _, verbose, _, _ = self.invoke(["status", "--verbose"], result)
+            self.assertIn("plugin-instance", verbose)
+
+    def test_unregistered_disabled_and_failed_plugins_stay_in_the_same_table_without_projection(self):
+        for state in (None, "missing", "unavailable: 数据库受损"):
+            with self.subTest(state=state):
+                result = copy.deepcopy(self.status)
+                result["watchdog"]["children"][1].update(enabled=False, phase="stopped", pid=None)
+                result["watchdog"]["children"][2].update(phase="failed", error="登记失败")
+                result["watchdog"]["children"][3]["configuration_state"] = "modified"
+                if state:
+                    result["runtime"] = {"state": state, "path": "runtime.db"}
+                _, output, _, _ = self.invoke(["status"], result)
+                table = output.split("集群插件登记\n", 1)[1]
+                self.assertIn(["127.0.0.1:8720", "model_01", "model.propogation.1", "-", "否", "已停止", "-", "未确认"],
+                              [line.split() for line in table.splitlines()])
+                self.assertIn("model_02：登记失败", output)
+                self.assertIn("就绪（配置已变更）", table)
+                self.assertEqual(output.count("集群插件登记\n"), 1)
+                self.assertNotIn("本机未登记插件", output)
+
+    def test_status_selection_keeps_platform_and_plugins_in_their_own_sections(self):
+        result = self.merged_status()
+        _, output, _, _ = self.invoke(["status", "platform"], result)
+        self.assertIn("本机实例", output)
+        self.assertNotIn("插件登记", output)
+        self.assertNotIn("model_01", output)
+        for words, names in ((["status", "plugins"], ("model_01", "model_02", "model_03")),
+                             (["status", "plugin", "model_02"], ("model_02",))):
+            _, output, _, _ = self.invoke(words, result)
+            self.assertNotIn("本机实例", output)
+            self.assertIn("集群插件登记", output)
+            self.assertEqual([line.split()[1] for line in output.splitlines() if line.startswith("127.0.0.1:8720  ")],
+                             list(names))
+        _, output, _, _ = self.invoke(["status", "plugins"], {"watchdog": {"children": []}})
+        self.assertIn("集群插件登记\n无登记记录。", output)
 
     def test_unicode_table_alignment_numeric_columns_and_complete_identities(self):
         identity = "model." + "x" * 112
@@ -284,7 +353,8 @@ class OutputContractTest(unittest.TestCase):
                     self.assertIn("本机地址：127.0.0.1:8720", output)
                     self.assertIn(["127.0.0.1:8720（本机）", "ONLINE", "node-instance"],
                                   [line.split() for line in output.splitlines()])
-                    self.assertEqual(output.count("plugin-instance"), 1)
+                    self.assertNotIn("plugin-instance", output)
+                    self.assertEqual(output.count("acoustic"), 2)
                     self.assertEqual(output.count("node-instance"), 1)
                     for hidden in ("所属范围", "数据来源", "投影文件", "运行投影", "记录不一致"):
                         self.assertNotIn(hidden, output)
@@ -330,7 +400,7 @@ class OutputContractTest(unittest.TestCase):
         self.assertEqual((code, errors), (0, ""))
         lines = [line.split() for line in output.splitlines()]
         self.assertIn(["192.0.2.1:8720", "ONLINE", "remote-node"], lines)
-        self.assertIn(["192.0.2.1:8720", "acoustic", "dcp.acoustic", "1.6.1", "remote-plugin"], lines)
+        self.assertIn(["192.0.2.1:8720", "acoustic", "dcp.acoustic", "1.6.1", "-", "-", "-", "已登记"], lines)
         # 本机插件以本机完整目录为准，尚未出现在本机目录的集群旧记录只在详细视图保留。
         self.assertNotIn("second-plugin", output)
         self.assertIn("本机与集群记录不一致", output)
@@ -356,10 +426,10 @@ class OutputContractTest(unittest.TestCase):
                 if role == "execution":
                     self.assertIn("控制节点：192.0.2.10:8720", output)
                     self.assertIn("Platform 实例：node-instance", output)
-                    self.assertIn("本机插件登记", output)
+                    self.assertIn("集群插件登记", output)
                     self.assertNotIn("集群执行节点", output)
-                    self.assertNotIn("所属节点", output)
-                    self.assertEqual(output.count("127.0.0.1:8720"), 1)
+                    self.assertIn("所属节点", output)
+                    self.assertIn("登记范围：本机执行节点", output)
                 else:
                     self.assertIn("集群执行节点", output)
                     self.assertIn("集群插件登记", output)
@@ -375,7 +445,7 @@ class OutputContractTest(unittest.TestCase):
         self.assertEqual((code, errors), (0, ""))
         self.assertIn("运行投影：历史格式", output)
         self.assertIn("投影插件登记", output)
-        self.assertIn(["127.0.0.1:8720", "acoustic", "dcp.acoustic", "1.6.1", "plugin-instance"],
+        self.assertIn(["127.0.0.1:8720", "acoustic", "dcp.acoustic", "1.6.1", "-", "-", "-", "快照记录"],
                       [line.split() for line in output.splitlines()])
         _, detailed, _, _ = self.invoke(["status", "--verbose"], result)
         self.assertIn("历史记录", detailed)
@@ -414,6 +484,11 @@ class OutputContractTest(unittest.TestCase):
                              "meta": {"role": "combined", "ready": 0}}
         _, output, _, _ = self.invoke(["status"], result)
         self.assertIn("Platform 启动完成：否", output)
+        self.assertEqual(output.count("无登记记录。"), 1)
+        self.assertEqual(output.count("未确认"), 3)
+        result["plugins"]["instances"] = []
+        result["watchdog"]["children"] = [result["watchdog"]["children"][0]]
+        _, output, _, _ = self.invoke(["status"], result)
         self.assertEqual(output.count("无登记记录。"), 2)
 
     def test_execution_keeps_abnormal_local_node_status_visible_without_a_node_table(self):
@@ -425,7 +500,7 @@ class OutputContractTest(unittest.TestCase):
         result["runtime"]["plugins"] = []
         _, output, _, _ = self.invoke(["status"], result)
         self.assertIn("本机节点状态：OFFLINE", output)
-        self.assertIn("本机插件登记", output)
+        self.assertIn("集群插件登记", output)
         self.assertNotIn("节点实例", output)
 
     def test_combined_never_marks_an_old_node_at_the_same_endpoint_as_local(self):
