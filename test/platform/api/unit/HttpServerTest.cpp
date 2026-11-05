@@ -638,7 +638,7 @@ TEST_F(HttpServerTest, SequentialRequestsReuseSameConnection)
         if (request.route.action == dcp::HttpAction::kInvokePlugin) {
             response.status = 400;
             response.contentType = "application/json";
-            response.body = R"({"error":{"message":"测试拒绝"}})";
+            response.body = R"({"error_code":201,"error_message":"测试拒绝"})";
         }
         return response;
     });
@@ -1167,10 +1167,10 @@ TEST(HttpErrorTest, FailureBodyHasOnlyIntegerCodeAndValidJsonMessage)
     EXPECT_EQ(response.status, 500);
     const auto error = nlohmann::json::parse(std::get<std::string>(response.body));
     EXPECT_EQ(error.size(), 2U);
-    EXPECT_EQ(error.at("code"), 301);
-    EXPECT_TRUE(error.at("code").is_number_integer());
-    EXPECT_TRUE(error.at("message").is_string());
-    EXPECT_EQ(error.at("message"), std::string(1023, 'a') + "错误详情");
+    EXPECT_EQ(error.at("error_code"), 301);
+    EXPECT_TRUE(error.at("error_code").is_number_integer());
+    EXPECT_TRUE(error.at("error_message").is_string());
+    EXPECT_EQ(error.at("error_message"), std::string(1023, 'a') + "错误详情");
     EXPECT_TRUE(response.headers.empty());
 }
 
@@ -1188,7 +1188,7 @@ TEST(HttpErrorTest, MalformedMessageKeepsStatusAndPublicCode)
         EXPECT_EQ(response.status, 503);
         EXPECT_EQ(
             nlohmann::json::parse(std::get<std::string>(response.body)),
-            (nlohmann::json{{"code", 201}, {"message", expected}})
+            (nlohmann::json{{"error_code", 201}, {"error_message", expected}})
         );
         EXPECT_TRUE(response.headers.empty());
     }
@@ -1220,7 +1220,8 @@ TEST(HttpErrorTest, JobMessageTruncatedWithinUtf8StillProducesOriginalError)
     const auto response = dcp::MakeHttpErrorResponse(503, dcp::HttpErrorCode::kUnavailable, completed->message);
     EXPECT_EQ(response.status, 503);
     EXPECT_EQ(
-        nlohmann::json::parse(std::get<std::string>(response.body)), (nlohmann::json{{"code", 201}, {"message", "ab�"}})
+        nlohmann::json::parse(std::get<std::string>(response.body)),
+        (nlohmann::json{{"error_code", 201}, {"error_message", "ab�"}})
     );
 }
 

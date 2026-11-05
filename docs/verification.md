@@ -4,6 +4,61 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-11-05 错误信息标签及 DCP 错误边界
+
+原算法失败说明格式最终为“返回值 1, 错误码 301, 错误信息: 参数错误”。
+空结果、容量超限、非法 JSON、执行异常等 DCP 检查失败保持既有错误码与说明。
+执行 `DCP_BUILD_JOBS=2 python3 -B scripts/run_tests.py release --regex '^dcp_model_(plugin|process)_test$' -- --output-on-failure -j 1`
+及 `DCP_BUILD_JOBS=2 python3 -B scripts/run_tests.py release --regex '^dcp_model_package_test$' -- --output-on-failure`，
+合计 3/3 通过；空结果、超限、异常的已有断言通过。日志为
+`build/verification/http-errors-20261105/model-label.log` 和 `model-empty.log`。
+涉及 C++ 文件格式及差异检查通过；未部署，未扩大运行全仓测试。
+
+## 2026-11-05 Model 原算法错误三项合并
+
+按用户补充要求，HTTP error_message 使用“返回值 1, 错误码 301, 错误信息: 参数错误”格式，
+分别来自导出函数返回值、失败 JSON 中整数 error_code 和非空字符串 error_message。
+字段缺失或类型错误时省略对应项；HTTP 顶层 error_code 仍使用 DCP 编号，不新增 return_code 字段。
+两种 ABI 回归覆盖零值、负错误码、缺失字段和类型错误，进程测试覆盖 HTTP 透传及长消息上限。
+
+实际执行：
+
+```bash
+DCP_BUILD_JOBS=2 python3 -B scripts/run_tests.py release \
+  --regex '^(dcp_model_(package|plugin|process)_test|dcp_platform_combined(_remote)?_e2e_test)$' \
+  -- --output-on-failure -j 1
+```
+
+5/5 通过，输出保存在 `build/verification/http-errors-20261105/model-details.log`；
+涉及 C++ 文件的 LLVM 18 格式检查及 git diff --check 通过。
+本轮未重复运行不受消息格式变化影响的 HTTP/声学套件，未运行全仓、Debug、Sanitizer 或仓库外客户端；未部署。
+
+## 2026-11-05 HTTP 错误字段及 Model 详细说明
+
+在已有未提交的 CBOR 改动上，仅调整 HTTP 失败字段和 Model 失败说明，保留已有改动。
+HTTP 失败正文统一为 error_code/error_message；Model 函数非成功返回时提取失败 JSON 中的
+非空字符串 error_message，与原始返回码组成说明。DCP 公开错误编号和成功正文保持原合同。
+两种 ABI、说明缺失/错误类型、内部原始诊断保留和长消息上限均有回归覆盖。
+
+通过 `DCP_BUILD_JOBS=2 python3 -B scripts/run_tests.py release --regex '<所选目标>' -- --output-on-failure -j 1`
+增量构建并验证以下 12 个不同目标：
+
+- dcp_model_package_test、dcp_model_plugin_test、dcp_model_process_test。
+- dcp_platform_api_service_test、dcp_platform_api_server_test。
+- dcp_platform_combined_e2e_test、dcp_platform_combined_remote_e2e_test。
+- dcp_platform_nested_same_instance_test、dcp_platform_nested_remote_test。
+- dcp_fast_acoustic_http_combined_test、dcp_fast_acoustic_http_control_execution_test。
+- dcp_fast_acoustic_postman_result_contract_test。
+
+完整命令与环境变量见 `build/verification/http-errors-20261105/commands.json`；
+初次失败与补跑输出见同目录 `{tests,consumers,acoustic,postman}.log`。
+初次长消息夹具超出其 1024 字节结果额度，调整夹具额度为 8192 后模型进程测试通过；
+声学测试初次缺少 cbor2/cbor-x，后续使用现有 cross-language/python 和 node/node_modules，
+分别经 PYTHONPATH/NODE_PATH 指向 `build/verification/cbor-phase1-20261105/cross-language/` 下依赖后补跑。
+Postman 合同发现两份示例仍使用旧字段，修正后单独补跑通过。上述最终通过结果合计 12 个不同目标，
+不将中途失败或跳过计为通过。差异检查及涉及 C++ 文件 LLVM 18 格式检查通过。
+未运行全仓、Debug、Sanitizer、aarch64 或仓库外客户端；未提交、部署或发布。
+
 ## 2026-11-04 FastAcoustic文档补充与提交前复核
 
 补齐插件设计中的组件职责、依赖、请求与字节所有权、资源初始化/排空、停止和失败码映射。

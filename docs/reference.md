@@ -429,7 +429,7 @@ HTTP 接收及持有输入受 256 MiB 共享逻辑字节容量限制，结果不
 
 ### 4.3 错误与取消
 
-| 情况 | HTTP | code |
+| 情况 | HTTP | error_code |
 |---|---:|---:|
 | 参数或物理输入非法、无唯一公开计算入口 | 400 | 101 |
 | 插件、操作或接口路径不存在 | 404 | 102 |
@@ -442,11 +442,16 @@ HTTP 接收及持有输入受 256 MiB 共享逻辑字节容量限制，结果不
 | 执行期限已到 | 504 | 402 |
 | 存储或内部故障 | 500 | 501 |
 
-失败正文统一为有限 JSON：`{"code":301,"message":"模型返回失败"}`，只包含顶层整数 code 和字符串 message。
-code 为稳定三位公开错误码，不使用内部枚举序号、算法原始返回值或 HTTP 状态值代替。
+失败正文统一为有限 JSON：`{"error_code":301,"error_message":"返回值 1, 错误码 301, 错误信息: 参数错误"}`，只包含顶层整数 error_code 和字符串 error_message。
+error_code 为稳定三位公开错误码，不使用内部枚举序号、算法原始返回值或 HTTP 状态值代替。
+Model 非成功返回时，将函数返回值、失败 JSON 中整数 error_code 及非空字符串 error_message
+合并到 HTTP error_message；字段缺失或类型不符时省略对应项，非 JSON 时仅保留“返回值 N”。
+上述错误码来自原算法正文，HTTP 顶层 error_code 仍为 DCP 公开错误码，不增加独立 return_code 字段。消息由执行框架限制为 4096 字节，非法或截断 UTF-8 在 HTTP 编码时替换。
+空结果、容量超限、非法 JSON、执行异常等 DCP 检查失败继续使用既有 DCP 错误码和说明，不套用原算法三项格式。
 头阶段、路由、探针未就绪、业务失败及结果交付失败使用同一两字段合同。
+旧错误字段 code/message 已统一改为 error_code/error_message，调用方需同步更新字段读取。
 不返回 error 包装、job_id/request_id、external_code/return_code、diagnostics、execution_may_continue 或追踪响应头。
-成功仍为 HTTP 200 与原始结果正文，不添加 code 字段，也不改写正文中的业务字段。
+成功仍为 HTTP 200 与原始结果正文，不添加 error_code 字段，也不改写正文中的业务字段。
 
 内部仍保留 Job 的状态、执行事实和原始错误。日志关联 job_id、request_id、plugin_id，
 记录任务接纳、计算开始、返回和结果接管及耗时。

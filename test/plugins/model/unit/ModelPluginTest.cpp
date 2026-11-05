@@ -386,7 +386,7 @@ TEST_F(ModelPluginTest, ExecuteReturnsAlgorithmError)
 
     const auto result = Execute(*executor, "{}");
     EXPECT_FALSE(result.IsSucceeded());
-    EXPECT_EQ(result.message, "算法返回错误码 17");
+    EXPECT_EQ(result.message, "返回值 17");
     EXPECT_EQ(std::get<ExecutionFailure>(result.value).externalCode, 17);
     EXPECT_FALSE(result.IsSucceeded());
 }
@@ -561,6 +561,36 @@ TEST_F(ModelPluginTest, RejectsAlgorithmSuccessContainingNonJsonOutput)
     EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);
     EXPECT_FALSE(result.IsSucceeded());
     EXPECT_NE(result.message.find("合法 JSON"), std::string::npos);
+}
+
+TEST_F(ModelPluginTest, BothAbisExtractErrorMessageAndKeepFunctionReturnCode)
+{
+    for (const auto& abi : {"string_ref", "cstr"}) {
+        const auto function = std::string(abi) == "cstr" ? "SolveDetailedErrorCstr" : "SolveDetailedErrorStringRef";
+        WriteModelInfo(function, abi);
+        std::string error;
+        auto executor = LoadPlugin(m_modelDir, error);
+        ASSERT_NE(executor, nullptr) << error;
+        const auto input = R"({"error_code":999,"error_message":"水深必须大于零"})";
+        const auto result = Execute(*executor, input);
+        EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);
+        EXPECT_EQ(result.message, "返回值 17, 错误码 999, 错误信息: 水深必须大于零");
+        EXPECT_EQ(std::get<ExecutionFailure>(result.value).externalCode, 17);
+        EXPECT_EQ(std::get<ExecutionFailure>(result.value).diagnostics, input);
+        for (const auto& [diagnostic, expected] :
+             {std::pair{R"({"error_code":0,"error_message":"参数错误"})", "返回值 17, 错误码 0, 错误信息: 参数错误"},
+              std::pair{R"({"error_code":-3})", "返回值 17, 错误码 -3"},
+              std::pair{R"({"error_message":"参数错误"})", "返回值 17, 错误信息: 参数错误"},
+              std::pair{R"({"error_code":{},"error_message":"参数错误"})", "返回值 17, 错误信息: 参数错误"}}) {
+            const auto partial = Execute(*executor, diagnostic);
+            EXPECT_EQ(partial.message, expected);
+            EXPECT_EQ(std::get<ExecutionFailure>(partial.value).externalCode, 17);
+        }
+        for (const auto* diagnostic : {"{}", "[]", "null", R"({"error_message":17})", R"({"error_message":""})"}) {
+            const auto fallback = Execute(*executor, diagnostic);
+            EXPECT_EQ(fallback.message, "返回值 17");
+        }
+    }
 }
 
 }  // namespace

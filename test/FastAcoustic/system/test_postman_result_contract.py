@@ -131,7 +131,7 @@ def main():
         headers += [{"key": "Content-Length", "value": str(len(valid))}]
         assert execute(node, script, valid, request, {"headers": headers})["failures"]
     for name, script in rejected_scripts:
-        error_body = json.dumps({"code": 106, "message": "此操作不支持请求的输出编码"}).encode()
+        error_body = json.dumps({"error_code": 106, "error_message": "此操作不支持请求的输出编码"}).encode()
         headers = [{"key": "Content-Type", "value": "application/json"}]
         assert not execute(node, script, error_body, request, {"headers": headers, "status": 406})["failures"], name
         assert execute(node, script, error_body, request, {"headers": headers})["failures"], name

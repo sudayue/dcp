@@ -125,9 +125,7 @@ GatewayHttpResponse ReplyJobFailure(const JobRecord& record, std::int64_t elapse
     if (!failure.execution.diagnostics.empty()) {
         ERRLOG("模型诊断：request_id=%s %s", record.requestId.c_str(), failure.execution.diagnostics.c_str());
     }
-    const auto message =
-        code == HttpErrorCode::kExecutionFailed && failure.execution.externalCode ? "模型返回失败" : failure.message;
-    return MakeHttpErrorResponse(status, code, message);
+    return MakeHttpErrorResponse(status, code, failure.message);
 }
 
 GatewayHttpResponse RootInvocationError(

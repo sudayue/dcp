@@ -258,8 +258,8 @@ def run(args):
             assert actual == status, (actual, response)
             assert headers["Content-Type"] == "application/json"
             value = json.loads(response)
-            assert set(value) == {"code", "message"}, value
-            assert value["code"] == code and isinstance(value["message"], str), value
+            assert set(value) == {"error_code", "error_message"}, value
+            assert value["error_code"] == code and isinstance(value["error_message"], str), value
 
         def plugin_logs():
             return "\n".join(path.read_text(errors="replace") for path in plugin_log_files.values() if path.exists())
@@ -329,7 +329,7 @@ def run(args):
             status, headers, response = request(base, CALCULATE_PATH, raw_input, accept="application/json")
             assert status == 406 and headers["Content-Type"] == "application/json", (status, response)
             error = json.loads(response)
-            assert set(error) == {"code", "message"} and error["code"] == 106, error
+            assert set(error) == {"error_code", "error_message"} and error["error_code"] == 106, error
             for accept in ("image/png", "application/x-protobuf", "application/*", "application/json,application/octet-stream",
                            "application/json;q=1", "application/json; charset=utf-8",
                            "application/json;q=0.8,application/octet-stream;q=0.5",

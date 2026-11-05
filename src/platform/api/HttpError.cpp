@@ -33,7 +33,7 @@ HttpErrorCode HttpStatusErrorCode(int status) noexcept
 
 GatewayHttpResponse MakeHttpErrorResponse(int status, HttpErrorCode code, std::string_view message)
 {
-    const nlohmann::json body{{"code", static_cast<int>(code)}, {"message", message}};
+    const nlohmann::json body{{"error_code", static_cast<int>(code)}, {"error_message", message}};
     GatewayHttpResponse response;
     response.status = status;
     // 错误说明可能已按字节截断；文本编码失败不能覆盖既定状态和错误码。

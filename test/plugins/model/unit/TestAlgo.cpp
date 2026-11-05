@@ -199,3 +199,16 @@ extern "C" int SolveAllocatedThrowingCstr(const char* /*input*/, char** output)
     *output = ::strdup("{\"diagnostic\":\"allocated\"}");
     throw std::runtime_error("分配输出后抛出异常");
 }
+
+/// 失败时原样输出输入，验证标准错误说明及不合法诊断的回退。
+extern "C" int SolveDetailedErrorStringRef(const std::string& input, std::string& output)
+{
+    output = input;
+    return 17;
+}
+
+extern "C" int SolveDetailedErrorCstr(const char* input, char** output)
+{
+    *output = ::strdup(input);
+    return 17;
+}

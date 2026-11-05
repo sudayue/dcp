@@ -337,7 +337,9 @@ ModelPackage 强制非空 function_type，以规范化类型和 external_name �
 ModelContract 统一操作和 JSON 编码；ModelLibrary 校验路径、架构、ABI 和导出符号。
 string_ref/cstr 及原所有权保持，string_ref 要求兼容 libstdc++11 ABI 与运行库。
 success_return_codes 是 int 范围内单个整数，默认 0，加载时冻结，两种 ABI 共用判定。
-其他返回码为执行失败并保留原值和诊断；成功码不绕过非空、容量及 JSON 校验，不解释或改写业务正文。
+其他返回码为执行失败并保留原值和诊断；失败 JSON 的整数 error_code、非空字符串 error_message 与原始返回码组成有限说明，
+HTTP 以 error_code/error_message 返回，公开错误码仍采用 DCP 稳定编号。
+成功码不绕过非空、容量及 JSON 校验，不解释或改写成功正文。
 
 ### 校验维护位置
 

@@ -196,7 +196,7 @@ TEST_F(ModelPackageTest, BothAbisUseOnlyTheConfiguredsuccessCode)
         const auto zero = library->Invoke("{}", 1024);
         ASSERT_FALSE(zero.IsSucceeded());
         EXPECT_EQ(std::get<ExecutionFailure>(zero.value).externalCode, 0);
-        EXPECT_EQ(zero.message, "算法返回错误码 0");
+        EXPECT_EQ(zero.message, "返回值 0");
     }
 }
 

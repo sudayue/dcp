@@ -279,7 +279,7 @@ public:
             return ExecutorOutcome::Succeeded(submitted.response->body);
         }
         const auto failure = nlohmann::json::parse(submitted.response->body);
-        const auto name = failure.at("code").get<int>();
+        const auto name = failure.at("error_code").get<int>();
         auto code = ExecutionCode::kExecutionFailed;
         if (name == 402) {
             code = ExecutionCode::kTimeout;
@@ -294,7 +294,7 @@ public:
         } else if (name == 501) {
             code = ExecutionCode::kInternal;
         }
-        return ExecutorOutcome::Failed(code, failure.at("message"));
+        return ExecutorOutcome::Failed(code, failure.at("error_message"));
     }
 
 private:
@@ -636,7 +636,7 @@ protected:
         if (expectedFailure) {
             ASSERT_EQ(response.statusCode, 500) << response.body;
             const auto failure = nlohmann::json::parse(response.body);
-            EXPECT_EQ(failure, (nlohmann::json{{"code", 301}, {"message", "模型返回失败"}}));
+            EXPECT_EQ(failure, (nlohmann::json{{"error_code", 301}, {"error_message", "返回值 17"}}));
         } else {
             ASSERT_EQ(response.statusCode, 200) << response.body;
             EXPECT_EQ(response.body, "{\"echo\":" + input + "}");
@@ -760,13 +760,13 @@ TEST_F(ModelProcessTest, UpdatedPackageVersionPublishesWithoutChangingStaticIden
     EXPECT_EQ(actual, original);
 }
 
-TEST_F(ModelProcessTest, ExternalErrorHidesInternalCodeAndDiagnosticsFromHttp)
+TEST_F(ModelProcessTest, ExternalErrorReturnsCodeInMessageWithoutRawDiagnostics)
 {
     ASSERT_NO_FATAL_FAILURE(Register("SolveErrorCstr", "cstr"));
     ASSERT_NO_FATAL_FAILURE(Start());
     const auto outcome = Execute(Invocation("{}"), m_instanceId);
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_EQ(outcome.message, "模型返回失败");
+    EXPECT_EQ(outcome.message, "返回值 17");
     EXPECT_FALSE(std::get<ExecutionFailure>(outcome.value).externalCode);
     EXPECT_TRUE(std::get<ExecutionFailure>(outcome.value).diagnostics.empty());
     EXPECT_FALSE(outcome.IsSucceeded());
@@ -881,7 +881,7 @@ TEST_F(ModelProcessTest, FormalCstrModelReturnsPublicFailureThroughHttp)
     ASSERT_TRUE(worker.WaitForPlugin());
     const auto outcome = worker.Execute(Invocation("{}"));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_EQ(outcome.message, "模型返回失败");
+    EXPECT_EQ(outcome.message, "返回值 17");
     EXPECT_FALSE(std::get<ExecutionFailure>(outcome.value).externalCode);
     EXPECT_TRUE(std::get<ExecutionFailure>(outcome.value).diagnostics.empty());
     EXPECT_FALSE(outcome.IsSucceeded());
@@ -1015,5 +1015,26 @@ TEST_F(ModelProcessTest, CstrErrorReturnsOnlyPublicFailureThroughHttp)
 {
     CheckHttpAbi("SolveErrorCstr", "cstr", true);
 }
+
+TEST_F(ModelProcessTest, StructuredModelErrorMessageSurvivesFormalHttpPath)
+{
+    ASSERT_NO_FATAL_FAILURE(Register("SolveDetailedErrorCstr", "cstr"));
+    ASSERT_NO_FATAL_FAILURE(Start());
+    const auto outcome = Execute(Invocation(R"({"error_code":999,"error_message":"水深必须大于零"})"), m_instanceId);
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(outcome.message, "返回值 17, 错误码 999, 错误信息: 水深必须大于零");
+}
+
+TEST_F(ModelProcessTest, LongStructuredModelErrorMessageRemainsBoundedThroughHttp)
+{
+    ASSERT_NO_FATAL_FAILURE(Register("SolveDetailedErrorStringRef", "string_ref", 8192));
+    ASSERT_NO_FATAL_FAILURE(Start());
+    const auto input = nlohmann::json{{"error_message", std::string(5000, 'x')}}.dump();
+    const auto outcome = Execute(Invocation(input), m_instanceId);
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(outcome.message.size(), 4096U);
+    EXPECT_EQ(outcome.message.find("返回值 17, 错误信息: "), 0U);
+}
+
 }  // namespace
 }  // namespace dcp::plugin

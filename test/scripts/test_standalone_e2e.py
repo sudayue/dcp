@@ -126,7 +126,7 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
         b'{"value":9}', headers, timeout=max(0.1, deadline - time.monotonic()))
     if expected_failure:
         record = json.loads(result)
-        assert status == 500 and record == {"code": 301, "message": "模型返回失败"}, (status, record)
+        assert status == 500 and record == {"error_code": 301, "error_message": "返回值 17"}, (status, record)
         assert "X-Request-ID" not in result_headers and "DCP-Job-Id" not in result_headers, result_headers
         job_id = str(uuid.uuid4())
         assert request(base, f"/api/dcp/v4/jobs/{job_id}")[0] == 404

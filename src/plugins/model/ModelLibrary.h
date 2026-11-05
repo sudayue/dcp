@@ -34,6 +34,8 @@ public:
      * @param input 调用期间借用的输入原文。
      * @param maxResultSize 当前启用操作的固定输出上限，单位字节，必须小于 size_t 最大值。
      * @return 匹配包声明成功码的载荷或统一错误；失败时保留原始算法返回码及有限输出诊断。
+     *         非成功返回码与失败 JSON 中整数 error_code、非空字符串 error_message 合并为说明；
+     *         正文 error_code 不参与成功判定。
      * @note cstr 输入不允许嵌入 NUL；异常路径也负责 free 已交付的输出。
      */
     ExecutorOutcome Invoke(const std::string& input, std::size_t maxResultSize) const;

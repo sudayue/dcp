@@ -25,7 +25,7 @@ enum class HttpErrorCode : int
 
 /** @brief 将明确的 HTTP 状态转换为通用入口错误；具体执行失败必须显式选择业务错误码。 */
 HttpErrorCode HttpStatusErrorCode(int status) noexcept;
-/** @brief 构造仅含整数 code 和 message 的 JSON 失败正文，不携带内部身份或诊断。 */
+/** @brief 构造仅含整数 error_code 和字符串 error_message 的 JSON 失败正文，不携带内部身份或诊断。 */
 GatewayHttpResponse MakeHttpErrorResponse(int status, HttpErrorCode code, std::string_view message);
 }  // namespace dcp
 

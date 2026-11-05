@@ -539,7 +539,7 @@ TEST_F(PlatformHttpInputBudgetTest, JobInputTransferReturnsHttpBudgetBeforeRootI
     const auto secondResponse = second.ReadResponse();
     ASSERT_NE(secondResponse.find(" 500 "), std::string::npos) << secondResponse;
     const auto failure = Json::parse(RawHttpUpload::ResponseBody(secondResponse));
-    EXPECT_EQ(failure.at("code"), 301);
+    EXPECT_EQ(failure.at("error_code"), 301);
     EXPECT_EQ(failure.size(), 2U);
     EXPECT_EQ(m_gate->calls.load(), 2);
 }
@@ -950,7 +950,7 @@ TEST_F(PlatformHttpServiceTest, FailureReturnsOnlyPublicFieldsAndLogsInternalDia
     }
     ASSERT_EQ(response.response->statusCode, 500) << response.response->body;
     const auto status = Json::parse(response.response->body);
-    EXPECT_EQ(status, (Json{{"code", 301}, {"message", "模型返回失败"}}));
+    EXPECT_EQ(status, (Json{{"error_code", 301}, {"error_message", "模拟算法失败"}}));
     EXPECT_TRUE(response.response->HeaderValue("X-Request-ID").empty());
     EXPECT_TRUE(response.response->HeaderValue("DCP-Job-Id").empty());
     std::string logs;
@@ -1024,7 +1024,7 @@ TEST_F(PlatformHttpDeadlineTest, DeadlineReportsPossibleContinuedAlgorithmAndNev
     }
     ASSERT_EQ(response.response->statusCode, 504) << response.response->body;
     const auto status = Json::parse(response.response->body);
-    EXPECT_EQ(status.at("code"), 402);
+    EXPECT_EQ(status.at("error_code"), 402);
     EXPECT_EQ(status.size(), 2U);
     EXPECT_EQ(m_gate->calls.load(), 1);
     {
@@ -1162,7 +1162,7 @@ TEST_F(PlatformHttpOutputSelectionTest, UnsupportedMimeListsParametersAndWildcar
         ASSERT_TRUE(result.response) << result.transportError;
         EXPECT_EQ(result.response->statusCode, 406) << result.response->body;
         EXPECT_EQ(result.response->HeaderValue("Content-Type"), "application/json");
-        EXPECT_EQ(Json::parse(result.response->body).at("code"), 106);
+        EXPECT_EQ(Json::parse(result.response->body).at("error_code"), 106);
         EXPECT_EQ(m_gate->calls.load(), 0);
     }
 }
@@ -1182,7 +1182,7 @@ TEST_F(PlatformHttpOutputSelectionTest, ExplicitEmptyWhitespaceAndRepeatedAccept
         );
         const auto response = upload.ReadResponse();
         EXPECT_NE(response.find(" 406 "), std::string::npos) << response;
-        EXPECT_EQ(Json::parse(RawHttpUpload::ResponseBody(response)).at("code"), 106);
+        EXPECT_EQ(Json::parse(RawHttpUpload::ResponseBody(response)).at("error_code"), 106);
         EXPECT_EQ(m_gate->calls.load(), 0);
     }
 }
@@ -1218,7 +1218,7 @@ TEST_F(PlatformHttpServiceTest, SingleProtobufOutputKeepsItsDefaultAndAcceptsOnl
         );
         ASSERT_TRUE(result.response) << result.transportError;
         EXPECT_EQ(result.response->statusCode, 406) << result.response->body;
-        EXPECT_EQ(Json::parse(result.response->body).at("code"), 106);
+        EXPECT_EQ(Json::parse(result.response->body).at("error_code"), 106);
         EXPECT_EQ(m_gate->calls.load(), calls);
     }
 }

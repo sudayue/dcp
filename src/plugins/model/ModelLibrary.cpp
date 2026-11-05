@@ -13,6 +13,7 @@
 #include <utility>
 
 #include <dlfcn.h>
+#include <nlohmann/json.hpp>
 
 #include "infra/log/Log.h"
 
@@ -153,9 +154,25 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
         "模型导出函数返回：return_code=%d success_code=%d result_bytes=%zu", returnCode, m_successCode, output.size()
     );
     if (returnCode != m_successCode) {
+        auto message = "返回值 " + std::to_string(returnCode);
+        // 原算法三项错误信息合并为说明，正文错误码不覆盖函数返回值或 DCP 公开错误码。
+        const auto details = nlohmann::json::parse(output, nullptr, false);
+        if (details.is_object()) {
+            const auto errorCode = details.find("error_code");
+            if (errorCode != details.end() && errorCode->is_number_integer()) {
+                message += ", 错误码 " + errorCode->dump();
+            }
+            const auto found = details.find("error_message");
+            if (found != details.end() && found->is_string()) {
+                const auto& errorMessage = found->get_ref<const std::string&>();
+                if (!errorMessage.empty()) {
+                    // 最终消息仍由框架统一限制为 4096 字节，HTTP 编码边界处理截断 UTF-8。
+                    message += ", 错误信息: " + errorMessage.substr(0, 4096);
+                }
+            }
+        }
         return ExecutorOutcome::Failed(
-            ExecutionCode::kExecutionFailed, "算法返回错误码 " + std::to_string(returnCode), std::move(output),
-            returnCode
+            ExecutionCode::kExecutionFailed, std::move(message), std::move(output), returnCode
         );
     }
     if (output.empty()) {
