@@ -41,10 +41,6 @@ std::string FastAcousticBinary(
     const nlohmann::json& input, ThreadPool& pool,
     const FastAcousticOutputOptions& options, FastAcousticRunStatistics& stats);
 
-FastAcousticStatus FastAcousticLocal(
-    const nlohmann::json& input, ThreadPool& pool,
-    FastAcousticLocalResult& result, std::string& message);
-
 std::size_t FastAcoustic(
     const char* inputJson, double* tlOut, int& depthCount, int& rangeCount,
     std::string baseFilename, std::string countTag, int outputMode);
@@ -59,12 +55,13 @@ std::size_t FastAcoustic(
 插件直接适配线程配额、期限/取消和公共失败码，移动交付算法返回的正文；参数合法性由调用端和原核负责，
 插件不增加物理字段校验。算法结果选择、科学规则和独立消费者的外部正文校验各由所属入口维护。
 
-`FastAcousticLocal` 继续交付单频矩形、深度主序且拥有内存的 double64 TL 场。
-成功才更新 result，失败保持原值并通过状态和 message 报告；库和原核标准异常在该旧入口收口。
+内存执行只保留 `FastAcousticBinary`；旧 `FastAcousticLocal`、状态枚举和 TL 结果包装已删除。
+TL 共用后处理直接返回深度主序、单位 dB 的 `vector<double>`，网格尺寸从原核读取，
+实际线程数由统一入口的阶段统计提供，不再复制进 TL 结果。
 文件入口保留原 Bellhop 七参数签名及原有多频 TL 路径：读取文件后创建本次线程池，成功返回 0，失败抛标准异常。
 调用者按同一输入网格预分配 tlOut；旧指针签名不能独立验证其容量。
 baseFilename、countTag、outputMode 沿用原占位行为，不产生附带文件。
-这些入口与统一 binary 输出复用 `FastAcousticInternal.h` 的唯一 `CalculateFastAcousticTl` 后处理。
+文件入口与统一 binary 输出复用 `FastAcousticInternal.h` 的唯一 `CalculateFastAcousticTl` 后处理。
 
 ## 结果合同与科学编码
 
@@ -87,7 +84,7 @@ binary 计长后一次 reserve，正文同时受 256 MiB 与调用者本次 `max
 本目录不增加递归 DOM 估算、声源/声线策略上限或 maxWorkBytes。
 完整物理合法性沿原解析器及数值实现处理，不能计算时沿原错误路径失败；
 不额外预校验 SSP.AttnUnit、Surface LinearLong、物理数组或正频率。
-NumRays=0 保留原自动估算，统一 binary 和内存 TL 入口在解析前建立缺省 Coherent。
+NumRays=0 保留原自动估算，统一 binary 入口在解析前建立缺省 Coherent。
 原字段名称、层级、单位（包括 Boudnary）保持；Angles 为度，Box.r 为 km，Box.z 和接收坐标为 m。
 保留 float 声强、Gaussian、float TL 到 double 的转换顺序，以及原非有限幅值/极小幅值兜底。
 旧 FastAcousticRun、通用列类型及 FastAcousticResults.cpp 不恢复。
@@ -97,14 +94,16 @@ NumRays=0 保留原自动估算，统一 binary 和内存 TL 入口在解析前�
 PluginHostGeneration → FastAcousticPlugin → 私有 ThreadPool。
 FastAcousticPlugin 以 `unique_ptr<ThreadPool>` 独占本代常驻池，直接调用算法的 `FastAcousticBinary`；
 算法只借用池、本次字节额度和同步检查点，插件直接接收完整字符串与阶段统计。
-每次算法调用独占 interface、模型、输出、future 和 TaskGroup；请求结束不关闭共享池。
+每次算法调用独占 interface、模型、输出和自身提交得到的 future；请求结束不关闭共享池。
 声线按 threadId、threadId + NumThreads 等跨步分配；NumThreads 表示分工数量，
 声线少于线程数时允许空工作项，不是测得的 CPU 同时运行数量。
 线程池只要求正数，无 8 线程硬上限。插件默认 max_running=8，发布容量、活动容量和池大小由部署配置决定。
 业务请求 NumThreads 在 HTTP 适配中兼容忽略，由宿主写入本次线程配额；算法直接调用及文件入口读取调用者提供的值。
 
-future 传递结果/异常，TaskGroup 仅等待本请求。部分提交失败仍收集全部已接收 future，
-释放 callable 捕获、等待本组后才返回；不等待其他组或全池空闲。
+future 是请求任务完成的唯一凭据：池先释放 callable 捕获，再发布结果或异常。
+runRay/runField 只收集本次提交得到的 future；部分提交失败或单任务异常仍对全部已接收项调用 get，
+待它们的捕获全部释放后才传播首个异常。不等待其他请求或全池空闲，不另设 TaskGroup 计数与条件变量。
+池的 Close/Drain/join 管理整池生命周期，与请求等待不同；无调用者的 wait_completion 已删除。
 构造失败清理及池的 Close/Drain/join 保留。Runtime 真正退出后才能释放池和快照资源，失败保留整代对象。
 
 `FastAcousticOutputOptions::checkpoint` 是调用者提供的同步检查点，只在本次调用线程中借用，
@@ -116,14 +115,14 @@ HTTP 超时/断连可以先终结等待，已经开始的计算仍自然返回�
 ## 相对原版的累积改动
 
 下表列出当前维护副本相对原始 snapshot 的全部修改文件；“既有”表示本轮统一输出整改之前已经存在。
-本轮没有修改 ThreadPool、bhc_interface、PCHIP、JSON 输入解析或报告转义实现。
+本次精简删除旧内存 TL 入口及重复完成机制；PCHIP、JSON 输入解析和报告转义实现未改动。
 
 | 修改文件 | 改动及原因 | 兼容性和数值边界 |
 | --- | --- | --- |
-| FastAcoustic.cpp（既有） | 抽出唯一 TL 后处理和借用池的内存 TL 入口；原文件入口只解析一次，完整成功后再更新输出；HFM 入口失败清空事件、成功移动事件；Gaussian 改 RAII 并修复小网格镜像边界 | 保留 Bellhop 文件与 HFM 签名；内存 TL 限单频矩形 C/I/S；状态码/失败保持属于新增入口合同；原越界路径不能承诺逐位等价 |
-| FastAcoustic.h（既有及本轮） | 声明内存 TL 状态/结果接口；本轮增加 FastAcousticBinary、输出额度/检查点和阶段统计 | 保留 Bellhop 与 HFM 签名；未保留来源中的 RAM/KRAKENC API，不能称为完整替换原目录全部 API |
-| include/ThreadPool.h（既有） | 请求级 TaskGroup、提交失败回退、捕获释放与 future 完成顺序；构造失败关闭/join；Close 与限时排空 | 每次请求只等自己的组；保留 enqueue、wait_completion；池仍由调用者拥有，不在每次任务结束关闭 |
-| src/module/bhc_interface.cpp（既有） | 初始化完成前用局部 RAII 保活；runRay/runField 收集全部已提交 future，失败也先排空请求组再传播 | 保留 threadId+n×NumThreads 跨步分工；原先被丢弃 future 吞掉的任务异常现在会传出 |
+| FastAcoustic.cpp（既有及精简） | 唯一 TL 后处理直接返回数组；删除旧内存 TL 入口及 Gaussian 状态码/异常中转；原文件入口只解析一次，成功后更新输出；HFM 失败清空、成功移动事件；Gaussian 保留 RAII 和小网格镜像修复 | 保留 Bellhop 文件、HFM 和 Gaussian 签名；Gaussian 直接沿用标准异常；原越界路径不能承诺逐位等价 |
+| FastAcoustic.h（既有及精简） | 公开 FastAcousticBinary、输出额度/检查点和阶段统计；删除旧内存 TL 状态枚举、结果结构和接口声明 | 保留 Bellhop 与 HFM 签名；未保留来源中的 RAM/KRAKENC API，不能称为完整替换原目录全部 API |
+| include/ThreadPool.h（既有及精简） | 删除 TaskGroup、重复提交入口和无调用者的 wait_completion；保留捕获释放先于 future 就绪、构造失败关闭/join、Close 与限时排空 | 请求只收集自己的 future；enqueue 接口保留；池由调用者拥有，不在每次任务结束关闭 |
+| src/module/bhc_interface.cpp（既有） | 初始化完成前用局部 RAII 保活；runRay/runField 收集全部已提交 future，失败也先等待本次任务及捕获释放再传播 | 保留 threadId+n×NumThreads 跨步分工；原先被丢弃 future 吞掉的任务异常现在会传出 |
 | src/algorithm/pchipMod.cpp（既有） | 修正端点 h_del 索引；工作矩阵先清零；将系数首行写入工作矩阵首行，修复原 column 赋值 | 会改变错误索引或未初始化值参与的计算，不能宣称这些路径与原版逐位等价 |
 | src/convergence/ray_region_analyzer.cpp（既有） | 内部报告字符串交给 nlohmann/json 完整转义，非法 UTF-8 使用替换字符 | 改变报告文本的合法性，不修改 TL 求解；该报告用途不是插件 JSON 结果编码 |
 | src/module/json_in_out.cpp（既有） | 缺失 Angles 改为 invalid_argument；接收轴对象数量按正整数/int 表示检查，数组按非空及可表示长度处理，先于窄化和 Eigen 分配 | 非法输入的失败时机和异常类型可能不同；这是原核既有入口规则，不是本轮新增的插件字段校验 |

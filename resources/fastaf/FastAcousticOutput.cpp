@@ -5,7 +5,6 @@
 #include <complex>
 #include <cstdint>
 #include <limits>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -181,7 +180,7 @@ std::array<const Eigen::VectorXd*, 6> Coordinates(const parameters& params)
 }
 // 一次预留完整正文，避免大型组合结果反复扩容复制。
 std::uint64_t BinarySize(
-    const bhc_interface& execution, const format::RequestContext& context, const FastAcousticLocalResult* tl
+    const bhc_interface& execution, const format::RequestContext& context, const std::vector<double>& tl
 )
 {
     const auto& params = execution.getParams_const();
@@ -198,7 +197,7 @@ std::uint64_t BinarySize(
         std::uint64_t bytes = 0;
         switch (kind) {
             case ResultKind::kTl:
-                bytes = Multiply(tl->TLout.size(), sizeof(double));
+                bytes = Multiply(tl.size(), sizeof(double));
                 break;
             case ResultKind::kSourceFields:
                 bytes = Add(8, Multiply(Multiply(cells, params.Pos->NSz), Multiply(context.frequencyCount, 8)));
@@ -326,7 +325,7 @@ void BinaryComplex(
 }  // namespace
 
 std::string EncodeFastAcousticResult(
-    const bhc_interface& execution, const format::RequestContext& context, const FastAcousticLocalResult* tl,
+    const bhc_interface& execution, const format::RequestContext& context, const std::vector<double>& tl,
     const FastAcousticOutputOptions& options
 )
 {
@@ -346,7 +345,7 @@ std::string EncodeFastAcousticResult(
             continue;
         switch (kind) {
             case ResultKind::kTl:
-                writer.WriteValues<double>(tl->TLout);
+                writer.WriteValues<double>(tl);
                 break;
             case ResultKind::kSourceFields:
                 writer.Write<std::uint32_t>(params.Pos->NSz);
@@ -467,14 +466,14 @@ std::string FastAcousticBinary(
         execution.run();
         stats.actualThreads = static_cast<std::uint32_t>(execution.getNumThreads());
         Checkpoint(options);
-        std::optional<FastAcousticLocalResult> tl;
+        std::vector<double> tl;
         if (std::find(selected.begin(), selected.end(), ResultKind::kTl) != selected.end()) {
             tl = CalculateFastAcousticTl(execution);
         }
         finishTiming();
         stats.encodingStarted = true;
         phaseStarted = std::chrono::steady_clock::now();
-        auto bytes = EncodeFastAcousticResult(execution, context, tl ? &*tl : nullptr, options);
+        auto bytes = EncodeFastAcousticResult(execution, context, tl, options);
         finishTiming();
         return bytes;
     } catch (...) {

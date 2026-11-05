@@ -706,9 +706,11 @@ ResultFormat 已删除。未选择、合法空结果、NotComputed 和 NotRetain
 ## 8. 声学并发、资源和交付
 
 声学 max_running 默认 8，无 8 的硬上限，需为原核 int 可表示正数；共享求解池和发布活动容量使用同值。
-每请求独占 interface、模型、结果和任务组，声线按 threadId 跨步分配，一次提交分工项，业务线程在池外等本组。
+每请求独占 interface、模型、结果和自身提交得到的 future，声线按 threadId 跨步分配，业务线程在池外收集本次任务。
 单任务可用全池，多任务共享；NumThreads 兼容忽略，solver_threads 不读取，不向业务用户提供线程选择。
-收集全部 future 并等真实 callable 捕获释放，部分提交失败或异常也先排空已交付项。
+池先释放 callable 捕获，再使对应 future 就绪；原核收集本次全部 future，部分提交失败或异常也先等待全部已接收项，再传播异常。
+不另设 TaskGroup、完成计数或第二次等待，不等待其他请求；整池 Close/Drain/join 仍只管理停机生命周期。
+旧 FastAcousticLocal 及其状态/结果包装已删除，共用 TL 后处理直接返回数组，尺寸从原核读取。
 声学统一入口接受同步 checkpoint，但求解工作线程不轮询取消；Model ABI 不接收取消控制。已开始算法自然返回，外层取消不能关闭共享池或提前释放资源。
 调用前准入、解析和结果交付仍服从期限，Runtime 退出后才排作者池和快照；ModelLibrary 同样保持到调用及报告尾部结束。
 失败保留整代，后续停止用原截止，无后台资源的 Plugin 默认排空成功。

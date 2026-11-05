@@ -932,3 +932,32 @@ ASan/UBSan 3/3。迁移前后 BTL1 逐字节相同、50 个内部文件与 Globa
 它们及手动监督预算问题统一在 [work-items.md](work-items.md) 跟踪，不能用文档整理或局部通过关闭。
 早期已退役内存预算、旧 SDK 峰值归因及旧协议迁移只作历史结论，不自动恢复为现行任务；
 后续验收先核对当前设计与源码，不能直接复制过期测试名、时限或待办。
+
+## 2026-11-05：FastAcoustic 协议无关精简
+
+本次保留现有 acoustic_raw_v1、11 类结果及原文件 API，删除未进入正式插件路径的 FastAcousticLocal、
+FastAcousticStatus 和 TL 结果包装；共用 TL 后处理直接返回数组。Gaussian 删除状态码/错误文本/异常的中转，
+保留原异常类型、RAII、小网格镜像和既有数值顺序，未增加字段校验。
+
+ThreadPool 删除 TaskGroup、重复提交转发和无调用者的 wait_completion。
+每次请求只等待自己提交得到的全部 future；成功或异常均先释放 callable 捕获，再发布 future 结果。
+runRay/runField 在部分提交失败、单任务异常时继续收集其余已接收项，最后传播异常；
+整池 Close/Drain/join 及构造失败回滚仍保留。线程池回归同时覆盖成功和异常时的捕获析构屏障、
+独立请求互不等待、关闭后拒绝、超时后保活、恢复复用和关闭排空。
+
+实际执行：
+
+- `DCP_BUILD_JOBS=2 ./scripts/build.sh release`：通过。
+- `DCP_BUILD_JOBS=2 python3 -B scripts/ci/run-isolated-tests.py release --suite fast_acoustic -- --output-on-failure -j 1`：
+  普通 UID=1000、隔离网络下 12/12 通过，包含三种真实 HTTP 拓扑、插件生命周期、全部结果和独立消费者。
+- 新增 Gaussian 公共异常合同回归后，重新编译并以 CTest 定向执行 core：1/1 通过。
+- 按 test/sanitizers/README.md 方式，在 `build/verification/acoustic-cleanup-20261105/asan` 配置独立 Debug ASan/UBSan，
+  构建并执行 core/thread_pool/allocation/full_result：4/4 通过；启用 detect_leaks=1、halt_on_error=1，无泄漏抑制。
+- `python3 -B scripts/ci/check-target-dependencies.py --build-dir build/release`：通过。
+- 现行 EncodingBenchmark 使用 Release 正式参数重新编译，TL/Event/多结果各 20 次编码及独立解码烟测通过；
+  这些样本只验证调用者迁移，不作为性能提升或 CBOR 性能门槛的证据。
+- `git diff --check` 及本次修改行/文件的 clang-format-18 检查通过。
+
+日志、构建命令和源码摘要位于 `build/verification/acoustic-cleanup-20261105/`。
+历史 BaselineFormatBench 继续使用封存源码头及旧库，未迁移成生产接口。
+本次未执行全仓测试、插件宿主的 Sanitizer、TSan 或客户端 npm 验证；未改变客户端和公共线上协议。

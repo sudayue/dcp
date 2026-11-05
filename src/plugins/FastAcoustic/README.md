@@ -40,6 +40,8 @@ Plugin 直接调用算法，没有 AcousticExecutor、专用执行选项/结果�
 5. Plugin 将字符串移动到公共 ExecutorOutcome；失败不提交部分正文。
    parse/solve/encode/total、输入/结果字节与实际线程数通过现有请求标识记录日志。
 
+原核只等待本次提交得到的全部 future；任务捕获释放先于 future 就绪，失败同样先收集全部已接收项。
+不使用第二套 TaskGroup 完成状态，也不等待其他请求或关闭共享池。
 返回前所有科学值借用都已结束。独立 Decode 的结果视图则借用调用者的正文；
 离线消费者须同时保活原始字节，并提供实际提交请求的 RequestContext。
 

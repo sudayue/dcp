@@ -699,13 +699,12 @@ void bhc_interface::runRay()
         outputRef.allReverbEventsFromRay.resize(this->totalTasks);
     }
     if (threadPool) {
-        ThreadPool::TaskGroup group;
         std::vector<std::future<void>> tasks;
         tasks.reserve(this->NumThreads);
         std::exception_ptr failure;
         try {
             for (size_t threadId = 0; threadId < this->NumThreads; ++threadId) {
-                tasks.push_back(threadPool->Enqueue(group, [this, &paramsRef, &outputRef, threadId] {
+                tasks.push_back(threadPool->enqueue([this, &paramsRef, &outputRef, threadId] {
                     auto* memory = this->workMem_Ray + threadId * MaxN;
                     for (size_t taskID = threadId; taskID < this->totalTasks; taskID += this->NumThreads) {
                         RunRayWorker(paramsRef, outputRef, taskID, memory);
@@ -723,7 +722,6 @@ void bhc_interface::runRay()
                     failure = std::current_exception();
             }
         }
-        group.Wait();
         if (failure)
             std::rethrow_exception(failure);
     } else {
@@ -759,14 +757,13 @@ void bhc_interface::runField()  // 计算声压
         outputRef.allReverbEventsFromTL.resize(this->totalTasks);
     }
     if (threadPool) {
-        ThreadPool::TaskGroup group;
         std::vector<std::future<void>> tasks;
         tasks.reserve(this->NumThreads);
         std::exception_ptr failure;
         try {
             // 沿用原核的跨步分工；本次请求只等待自身任务及其捕获释放。
             for (size_t threadId = 0; threadId < this->NumThreads; ++threadId) {
-                tasks.push_back(threadPool->Enqueue(group, [this, &paramsRef, &outputRef, threadId] {
+                tasks.push_back(threadPool->enqueue([this, &paramsRef, &outputRef, threadId] {
                     for (size_t taskID = threadId; taskID < this->totalTasks; taskID += this->NumThreads) {
                         FieldWorker(
                             paramsRef, outputRef, taskID, outputRef.u_AllSources, outputRef.v_AllSources,
@@ -781,14 +778,12 @@ void bhc_interface::runField()  // 计算声压
         // 一次失败仍收集全部已接收任务；不得提早释放 this/params/output。
         for (auto& task : tasks) {
             try {
-                if (task.valid())
-                    task.get();
+                task.get();
             } catch (...) {
                 if (!failure)
                     failure = std::current_exception();
             }
         }
-        group.Wait();
         if (failure)
             std::rethrow_exception(failure);
     } else {  // 如果没有线程池

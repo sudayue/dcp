@@ -31,8 +31,10 @@
 #include "AcousticResultCodec.h"
 #include "AcousticResultRequest.h"
 #include "FastAcoustic.h"
+#include "FastAcousticInternal.h"
 #include "FastAcousticPlugin.h"
 #include "ThreadPool.h"
+#include "bhc_interface.h"
 #include "plugins/framework/PluginTestFixture.h"
 #include "plugins/framework/api/PluginExecutionConfig.h"
 #include "plugins/framework/api/PluginExecutionContext.h"
@@ -128,16 +130,15 @@ std::uint64_t ReadUint64LittleEndian(std::string_view bytes, std::size_t offset)
     return value;
 }
 
-void ExpectTl(std::string_view bytes, const FastAcousticLocalResult& expected)
+void ExpectTl(
+    std::string_view bytes, const std::vector<double>& expected, const fast_acoustic_result::RequestContext& context
+)
 {
-    ASSERT_EQ(bytes.size(), expected.TLout.size() * 8);
-    fast_acoustic_result::RequestContext context;
-    context.depthCount = expected.NRz;
-    context.rangeCount = expected.NRr;
+    ASSERT_EQ(bytes.size(), expected.size() * 8);
     const auto result = fast_acoustic_result::Decode(bytes, context);
     ASSERT_EQ(result.parts.size(), 1U);
     EXPECT_EQ(result.parts.front().kind, fast_acoustic_result::ResultKind::kTl);
-    EXPECT_EQ(result.parts.front().count, expected.TLout.size());
+    EXPECT_EQ(result.parts.front().count, expected.size());
 }
 
 nlohmann::json ReadFixture()
@@ -299,16 +300,17 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPool)
     std::array<std::promise<plugin::ExecutorOutcome>, 8> completed;
     plugin::ExecutionRuntime runtime(std::make_unique<ConcurrentProbe>(concrete, enter), options);
     std::vector<std::future<plugin::ExecutorOutcome>> results;
-    std::vector<FastAcousticLocalResult> expected;
+    std::vector<std::vector<double>> expected;
     ThreadPool reference(1);
     for (std::size_t index = 0; index < completed.size(); ++index) {
         auto input = ReadFixture();
         input["SrcDepth"] = {{"Start", 30 + index}, {"End", 30 + index}, {"NSz", 1}};
         input["RunType"] = std::array{"Coherent", "Incoherent", "SemiCoherent"}[index % 3];
         input["NumThreads"] = 1;
-        FastAcousticLocalResult field;
-        ASSERT_EQ(FastAcousticLocal(input, reference, field, error), FastAcousticStatus::kSucceeded) << error;
-        expected.push_back(std::move(field));
+        bhc_interface native(reference);
+        native.from_json_value(input);
+        native.run();
+        expected.push_back(CalculateFastAcousticTl(native));
         input["NumThreads"] = "客户端字段已废弃";
         results.push_back(completed[index].get_future());
         plugin::PluginExecutionBudget execution;
@@ -323,9 +325,9 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPool)
         auto result = results[index].get();
         ASSERT_TRUE(result.IsSucceeded()) << result.message;
         const auto bytes = std::move(result).TakeResultData();
-        ExpectTl(bytes, expected[index]);
-        for (std::size_t cell = 0; cell < expected[index].TLout.size(); ++cell) {
-            EXPECT_NEAR(ReadFieldValue(bytes, cell * 8), expected[index].TLout[cell], 1.0e-3);
+        ExpectTl(bytes, expected[index], fast_acoustic_result::ReadRequestContext(ReadFixture()));
+        for (std::size_t cell = 0; cell < expected[index].size(); ++cell) {
+            EXPECT_NEAR(ReadFieldValue(bytes, cell * 8), expected[index][cell], 1.0e-3);
         }
     }
     runtime.Stop();
@@ -596,28 +598,28 @@ TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumerics
         for (const auto* mode : {"Coherent", "Incoherent", "SemiCoherent"}) {
             SCOPED_TRACE(std::string(mode) + ",threads=" + std::to_string(threads));
             input["RunType"] = mode;
-            FastAcousticLocalResult expected;
-            std::string message;
-            ASSERT_EQ(FastAcousticLocal(input, directPool, expected, message), FastAcousticStatus::kSucceeded)
-                << message;
-            EXPECT_EQ(expected.NumThreads, threads);
+            bhc_interface native(directPool);
+            native.from_json_value(input);
+            native.run();
+            const auto expected = CalculateFastAcousticTl(native);
+            EXPECT_EQ(native.getNumThreads(), threads);
             for (int repeat = 0; repeat < 5; ++repeat) {
                 SCOPED_TRACE(repeat);
                 auto outcome = loaded->Execute(MakeRequest(input.dump()), context);
                 ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
                 const auto encoded = std::move(outcome).TakeResultData();
-                ASSERT_EQ(encoded.size(), expected.TLout.size() * 8);
-                ExpectTl(encoded, expected);
-                for (std::size_t index = 0; index < expected.TLout.size(); ++index) {
+                ASSERT_EQ(encoded.size(), expected.size() * 8);
+                ExpectTl(encoded, expected, fast_acoustic_result::ReadRequestContext(input));
+                for (std::size_t index = 0; index < expected.size(); ++index) {
                     const auto offset = index * 8;
                     if (threads == 1) {
                         std::uint64_t bits = 0;
-                        std::memcpy(&bits, &expected.TLout[index], sizeof(bits));
+                        std::memcpy(&bits, &expected[index], sizeof(bits));
                         EXPECT_EQ(ReadUint64LittleEndian(encoded, offset), bits) << index;
                     } else {
                         const auto value = ReadFieldValue(encoded, offset);
                         EXPECT_TRUE(std::isfinite(value));
-                        EXPECT_NEAR(value, expected.TLout[index], kParallelToleranceDb) << index;
+                        EXPECT_NEAR(value, expected[index], kParallelToleranceDb) << index;
                     }
                 }
             }

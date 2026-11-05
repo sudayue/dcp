@@ -161,15 +161,15 @@ TEST(FastAcousticFullResult, AllElevenBinaryResultsRespectTheExactByteBudget)
             std::ranges::find(context.parts, ResultKind::kCollisions) != context.parts.end();
         native.setNumThreads(1);
         native.run();
-        std::optional<FastAcousticLocalResult> tl;
+        std::vector<double> tl;
         if (std::ranges::find(context.parts, ResultKind::kTl) != context.parts.end())
             tl = CalculateFastAcousticTl(native);
         FastAcousticOutputOptions options;
-        const auto bytes = EncodeFastAcousticResult(native, context, tl ? &*tl : nullptr, options);
+        const auto bytes = EncodeFastAcousticResult(native, context, tl, options);
         options.maxResultBytes = bytes.size();
-        EXPECT_EQ(EncodeFastAcousticResult(native, context, tl ? &*tl : nullptr, options), bytes);
+        EXPECT_EQ(EncodeFastAcousticResult(native, context, tl, options), bytes);
         --options.maxResultBytes;
-        EXPECT_THROW(EncodeFastAcousticResult(native, context, tl ? &*tl : nullptr, options), std::length_error);
+        EXPECT_THROW(EncodeFastAcousticResult(native, context, tl, options), std::length_error);
         const auto decoded = codec::Decode(bytes, context);
         ASSERT_EQ(decoded.parts.size(), context.parts.size());
         for (std::size_t i = 0; i < context.parts.size(); ++i)
@@ -266,10 +266,10 @@ TEST(FastAcousticFullResult, SourceAndArrayFieldsAndTlMatchIndependentNativeNume
         const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
         EXPECT_EQ(Part(result, ResultKind::kSourceFields).sourceCount, 2U);
         const auto& tl = Part(result, ResultKind::kTl);
-        EXPECT_EQ(tl.count, expectedTl.TLout.size());
-        for (std::size_t i = 0; i < expectedTl.TLout.size(); ++i) {
+        EXPECT_EQ(tl.count, expectedTl.size());
+        for (std::size_t i = 0; i < expectedTl.size(); ++i) {
             const auto actual = codec::ReadScalar<double>(tl.body, i * 8);
-            EXPECT_EQ(std::bit_cast<std::uint64_t>(actual), std::bit_cast<std::uint64_t>(expectedTl.TLout[i]));
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(actual), std::bit_cast<std::uint64_t>(expectedTl[i]));
         }
         for (std::uint32_t source = 0; source < 2; ++source) {
             const auto& field = Part(result, ResultKind::kSourceFields, 0, source);

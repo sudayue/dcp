@@ -45,17 +45,14 @@ nlohmann::json Input(const std::string& scenario)
     return input;
 }
 
-void Prepare(bhc_interface& native, FastAcousticLocalResult& tl, const std::string& scenario)
+void Prepare(bhc_interface& native, std::vector<double>& tl, const std::string& scenario)
 {
     auto& params = native.getParams();
     auto& output = native.getOutput();
     const auto cells = static_cast<std::size_t>(params.Pos->NRr) * params.Pos->Rz.size();
-    tl.NRr = static_cast<std::uint32_t>(params.Pos->NRr);
-    tl.NRz = static_cast<std::uint32_t>(params.Pos->Rz.size());
-    tl.NumThreads = 1;
-    tl.TLout.resize(cells);
+    tl.resize(cells);
     for (std::size_t i = 0; i < cells; ++i)
-        tl.TLout[i] = 40.0 + static_cast<double>(i % 1000) * .01;
+        tl[i] = 40.0 + static_cast<double>(i % 1000) * .01;
     if (scenario == "multiple") {
         if (output.u_AllSources)
             throw std::runtime_error("合成快照预期源场尚未分配");
@@ -103,10 +100,10 @@ int main(int argc, char** argv)
         const auto input = Input(scenario);
         native.from_json_value(input);
         const auto context = codec::ReadRequestContext(input);
-        FastAcousticLocalResult tl;
+        std::vector<double> tl;
         Prepare(native, tl, scenario);
         FastAcousticOutputOptions options;
-        const auto encode = [&] { return EncodeFastAcousticResult(native, context, &tl, options); };
+        const auto encode = [&] { return EncodeFastAcousticResult(native, context, tl, options); };
         const auto expected = encode();
         static_cast<void>(codec::Decode(expected, context));
         {
