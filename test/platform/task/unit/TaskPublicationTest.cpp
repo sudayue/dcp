@@ -68,7 +68,7 @@ TEST_F(TaskPublicationTest, RejectsPartialLocalPortsBeforePublishing)
     EXPECT_THROW((TaskPublication{m_nodes, Options(), std::move(partial)}), std::invalid_argument);
 }
 
-TEST_F(TaskPublicationTest, ExactLocalDeliveryKeepsSynchronousCompletionAndCountsOneDispatch)
+TEST_F(TaskPublicationTest, ExactLocalDeliveryCompletesSynchronouslyOnce)
 {
     TaskPublication publication(m_nodes, Options(), LocalPorts());
     NodeDispatchTarget target;
@@ -78,9 +78,9 @@ TEST_F(TaskPublicationTest, ExactLocalDeliveryKeepsSynchronousCompletionAndCount
     publication.Execute(target, {}, {}, [&](TaskOutcome outcome) {
         ++completions;
         EXPECT_EQ(outcome.Code(), execution_contract::ExecutionCode::kCancelled);
+        EXPECT_EQ(outcome.message, "测试本机执行同步返回");
     });
     EXPECT_EQ(completions, 1U);
-    EXPECT_EQ(publication.LocalDispatchCount(), 1U);
     publication.Close();
     EXPECT_TRUE(publication.WaitDrainedUntil(std::chrono::steady_clock::now()));
 }
@@ -96,7 +96,6 @@ TEST_F(TaskPublicationTest, CancellationExceptionIsAnUnknownExitAndDoesNotEscape
     target.endpoint = "127.0.0.1:9921";
     target.nodeInstanceId = m_nodeId;
     EXPECT_FALSE(publication.Cancel(target, GenerateUuidV4(), execution_contract::ExecutionCode::kCancelled));
-    EXPECT_EQ(publication.LocalDispatchCount(), 0U);
 }
 }  // namespace
 }  // namespace dcp

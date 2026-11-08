@@ -358,7 +358,7 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     EXPECT_TRUE(control.Stop());
 }
 
-TEST_F(PlatformAppTest, CombinedDispatchesLocallyAndRestartsWithNewIdentity)
+TEST_F(PlatformAppTest, CombinedExecutesAndRestartsWithNewIdentity)
 {
     auto options = Options();
     PlatformApp app(options);
@@ -366,7 +366,6 @@ TEST_F(PlatformAppTest, CombinedDispatchesLocallyAndRestartsWithNewIdentity)
     ASSERT_TRUE(app.Start(error)) << error;
     const auto first = app.InstanceId();
     Exercise(app, options, options.rpcEndpoint);
-    EXPECT_EQ(app.LocalDispatchCount(), 1U);
     app.Stop();
     app.Stop();
     EXPECT_FALSE(app.IsRunning());
@@ -555,9 +554,7 @@ TEST_F(PlatformAppTest, CombinedRecoversExpiredLocalRegistrationWithoutChangingP
     }
     EXPECT_TRUE(recovered);
     EXPECT_EQ(app.InstanceId(), instance);
-    EXPECT_EQ(app.LocalDispatchCount(), 0U);
     Exercise(app, options, options.rpcEndpoint);
-    EXPECT_EQ(app.LocalDispatchCount(), 1U);
     EXPECT_TRUE(app.Stop());
 }
 
@@ -572,7 +569,6 @@ TEST_F(PlatformAppTest, ControlAndExecutionUseSameAppAndRemoteDispatch)
     ASSERT_TRUE(control.Start(error)) << error;
     ASSERT_TRUE(execution.Start(error)) << error;
     Exercise(control, controlOptions, executionOptions.rpcEndpoint);
-    EXPECT_EQ(control.LocalDispatchCount(), 0U);
     execution.Stop();
     control.Stop();
 }

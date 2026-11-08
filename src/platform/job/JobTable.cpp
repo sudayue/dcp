@@ -172,10 +172,6 @@ std::optional<JobRecord> JobTable::FindJob(const std::string& jobId) const
     }
     return found->second;
 }
-std::size_t JobTable::JobCount() const
-{
-    return m_jobs.size();
-}
 JobSweepChange JobTable::Sweep(JobTimePoint now)
 {
     JobSweepChange change;

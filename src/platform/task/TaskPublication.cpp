@@ -43,7 +43,6 @@ void TaskPublication::Execute(
 )
 {
     if (MatchesLocalTarget(target)) {
-        ++m_localDispatches;
         m_local.execute(std::move(execution), m_streams, std::move(receiveResult), std::move(done));
     } else {
         m_nodeClient.ExecuteTaskAsync(
@@ -58,11 +57,8 @@ TaskRelay::Dispatch TaskPublication::MakeChildDispatch(
     TaskRelay::Dispatch dispatch;
     dispatch.contract = contract;
     if (MatchesLocalTarget(target)) {
-        dispatch.open = [this, metadata = std::move(metadata),
-                         contract = std::move(contract)](TaskRelay::Session& relay) mutable {
-            ++m_localDispatches;
-            return m_local.relay(std::move(metadata), relay, std::move(contract));
-        };
+        dispatch.open = [this, metadata = std::move(metadata), contract = std::move(contract)](TaskRelay::Session& relay
+                        ) mutable { return m_local.relay(std::move(metadata), relay, std::move(contract)); };
     } else {
         dispatch.open = [this, target, metadata = std::move(metadata),
                          contract = std::move(contract)](TaskRelay::Session& relay) mutable {
@@ -135,9 +131,5 @@ bool TaskPublication::WaitDrainedUntil(std::chrono::steady_clock::time_point dea
         std::max(deadline - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero())
     );
     return m_streams.WaitDrained(remaining);
-}
-std::uint64_t TaskPublication::LocalDispatchCount() const
-{
-    return m_localDispatches.load();
 }
 }  // namespace dcp

@@ -21,6 +21,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "support/ScopeExit.h"
+#include "support/TaskStreamTestPeer.h"
 #include "task_execution.pb.h"
 #include "task_stream_test.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -327,8 +328,9 @@ protected:
         brpc::Channel channel;
         Connect(channel, endpoint);
         brpc::Controller controller;
-        auto session =
-            m_source->Create(controller, std::move(contract), payload::Payload(std::move(bytes)), std::move(callbacks));
+        auto session = test::TaskStreamTestPeer::CreateSource(
+            *m_source, controller, std::move(contract), payload::Payload(std::move(bytes)), std::move(callbacks)
+        );
         if (!session) {
             return {};
         }

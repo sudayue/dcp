@@ -93,21 +93,12 @@ public:
      * 精确合同的内部消费者使用此低层入口；公开根调用使用 InvokeRoot。
      */
     JobStartResult StartJob(PreparedRootCall prepared);
-    /** @brief 只读观察 Job 生命周期与结果；执行进度仍由 Task 维护，不在查询时回写。 */
-    std::optional<JobRecord> GetJob(const std::string& jobId) const;
     /** @brief 按取消、超时或停止原因终止整树，保留已终态；未知 Job 返回空，实际退出另行收敛。 */
     std::optional<JobRecord> CancelJob(
         const std::string& jobId,
         execution_contract::ExecutionCode reason = execution_contract::ExecutionCode::kCancelled,
         std::string_view expectedToken = {}
     );
-    /** @brief 有界等待完整结果交接后的逻辑终态；中断检查在锁外，等待失败不自动取消任务。 */
-    JobWaitResult WaitForCompletion(
-        const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested,
-        std::string_view expectedToken = {}
-    );
-    JobResultReadResult GetResult(const std::string& jobId, std::string_view expectedToken = {});
-    std::size_t JobCount() const;
     bool Start();
     /** @brief 节点目录或可用执行容量变化后合并唤醒待调度队列。 */
     void NotifyCapacityChanged();
@@ -126,7 +117,7 @@ private:
         kClosed,
         kDraining
     };
-    RootInvocationResult ReadRootResult(JobRecord record);
+    RootInvocationResult ReadRootResult(JobWaitCompletion completion);
     bool Dispatch(const std::string& jobId, const std::string& resultToken, payload::Payload& input, TaskDone done);
     static void* SweepRoutine(void* argument);
     JobRegistry& m_jobRegistry;

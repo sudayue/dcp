@@ -114,7 +114,7 @@ TEST_F(JobRegistryTest, AdmissionOnlyReservesMetadataAndRejectsDuplicateOrFullAd
     ASSERT_TRUE(Create("b"));
     EXPECT_FALSE(Create("a"));
     EXPECT_FALSE(Create("full"));
-    EXPECT_EQ(m_jobs->JobCount(), 2U);
+    EXPECT_FALSE(m_jobs->FindJob("full"));
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     EXPECT_TRUE(m_jobs->RemovePendingJob("b"));
     EXPECT_TRUE(Create("replacement"));
@@ -136,13 +136,15 @@ TEST_F(JobRegistryTest, CompleteBodyMovesToTheConsumerExactlyOnce)
     EXPECT_EQ(Find("a").Result()->receipt, std::get<TaskSuccess>(MakeTaskResult().value).receipt);
     EXPECT_EQ(m_jobs->ResultSnapshot().size, bytes.size());
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 1U);
-    auto result = m_jobs->AcquireResult("a");
-    ASSERT_TRUE(std::holds_alternative<JobResult>(result));
-    auto& delivered = std::get<JobResult>(result);
+    auto result = m_jobs->WaitForCompletion("a", JobTimePoint{}, {});
+    auto& completedResult = std::get<JobWaitCompletion>(result).result;
+    ASSERT_TRUE(completedResult);
+    auto& delivered = *completedResult;
     EXPECT_EQ(delivered.MemoryBytes(), bytes);
     EXPECT_EQ(delivered.MemoryBytes().data(), originalBuffer);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
-    EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kNotReady);
+    const auto repeated = m_jobs->WaitForCompletion("a", JobTimePoint{}, {});
+    EXPECT_FALSE(std::get<JobWaitCompletion>(repeated).result);
     m_elapsed = 10;
     EXPECT_EQ(m_jobs->CleanupTerminalJobs().removedRecords, 1U);
     EXPECT_EQ(delivered.MemoryBytes(), bytes);
@@ -170,14 +172,15 @@ TEST_F(JobRegistryTest, CompletionWaitSeesSuccessOnlyAfterTheWholeResultFinishes
     EXPECT_EQ(waiting.wait_for(0ms), std::future_status::timeout);
     EXPECT_EQ(Find("a").State(), JobState::kRunning);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
-    EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kNotReady);
     ASSERT_FALSE(receiver.Write("ta"));
     ASSERT_TRUE(Complete("a", FinishResult(receiver)));
     ASSERT_EQ(waiting.wait_for(500ms), std::future_status::ready);
-    EXPECT_EQ(std::get<JobRecord>(waiting.get()).State(), JobState::kSucceeded);
-    auto result = m_jobs->AcquireResult("a");
-    ASSERT_TRUE(std::holds_alternative<JobResult>(result));
-    EXPECT_EQ(std::get<JobResult>(result).MemoryBytes(), "data");
+    const auto result = waiting.get();
+    const auto& completion = std::get<JobWaitCompletion>(result);
+    EXPECT_EQ(completion.record.State(), JobState::kSucceeded);
+    ASSERT_TRUE(completion.result);
+    EXPECT_EQ(completion.result->MemoryBytes(), "data");
+    EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
 }
 TEST_F(JobRegistryTest, ShortAndOversizedReceptionNeverPublishPartialSuccess)
 {
@@ -296,11 +299,11 @@ TEST_F(JobRegistryTest, ConcurrentDuplicateCompletionsPublishOnlyOneOwnedResult)
     const bool secondCommitted = second.get();
     EXPECT_NE(firstCommitted, secondCommitted);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 1U);
-    auto result = m_jobs->AcquireResult("a");
-    ASSERT_TRUE(std::holds_alternative<JobResult>(result));
-    const auto& bytes = std::get<JobResult>(result).MemoryBytes();
+    const auto result = m_jobs->WaitForCompletion("a", JobTimePoint{}, {});
+    const auto& body = std::get<JobWaitCompletion>(result).result;
+    ASSERT_TRUE(body);
+    const auto& bytes = body->MemoryBytes();
     EXPECT_TRUE(bytes == "first" || bytes == "other");
-    std::get<JobResult>(result).Release();
 }
 TEST_F(JobRegistryTest, OldGenerationCannotReceiveOrPublishIntoAReusedJobId)
 {
@@ -322,9 +325,10 @@ TEST_F(JobRegistryTest, OldGenerationCannotReceiveOrPublishIntoAReusedJobId)
     EXPECT_EQ(Find("same").State(), JobState::kRunning);
     auto receiver = ReceiveResult("same", "new");
     ASSERT_TRUE(Complete("same", FinishResult(receiver), newToken));
-    auto result = m_jobs->AcquireResult("same");
-    ASSERT_TRUE(std::holds_alternative<JobResult>(result));
-    EXPECT_EQ(std::get<JobResult>(result).MemoryBytes(), "new");
+    const auto result = m_jobs->WaitForCompletion("same", JobTimePoint{}, {}, newToken);
+    const auto& body = std::get<JobWaitCompletion>(result).result;
+    ASSERT_TRUE(body);
+    EXPECT_EQ(body->MemoryBytes(), "new");
 }
 TEST_F(JobRegistryTest, OldGenerationCannotCancelWaitForOrReleaseAReplacementStillReceiving)
 {
@@ -345,12 +349,11 @@ TEST_F(JobRegistryTest, OldGenerationCannotCancelWaitForOrReleaseAReplacementSti
     EXPECT_EQ(Find("same").State(), JobState::kRunning);
     auto receiver = ReceiveResult("same", "new");
     ASSERT_TRUE(Complete("same", FinishResult(receiver), newToken));
-    auto newWait = m_jobs->WaitForCompletion("same", JobTimePoint::clock::now() + 1s, {}, newToken);
-    ASSERT_TRUE(std::holds_alternative<JobRecord>(newWait));
-    EXPECT_EQ(std::get<JobRecord>(newWait).State(), JobState::kSucceeded);
-    auto result = m_jobs->AcquireResult("same", newToken);
-    ASSERT_TRUE(std::holds_alternative<JobResult>(result));
-    EXPECT_EQ(std::get<JobResult>(result).MemoryBytes(), "new");
+    const auto newWait = m_jobs->WaitForCompletion("same", JobTimePoint{}, {}, newToken);
+    const auto& completion = std::get<JobWaitCompletion>(newWait);
+    EXPECT_EQ(completion.record.State(), JobState::kSucceeded);
+    ASSERT_TRUE(completion.result);
+    EXPECT_EQ(completion.result->MemoryBytes(), "new");
 }
 TEST_F(JobRegistryTest, OldGenerationCannotAcquireOrReleaseTheReplacementCompleteResult)
 {
@@ -363,20 +366,16 @@ TEST_F(JobRegistryTest, OldGenerationCannotAcquireOrReleaseTheReplacementComplet
     const auto newToken = Find("same").resultToken;
     ASSERT_TRUE(Complete("same", MakeTaskResult("new"), newToken));
 
-    auto stale = m_jobs->AcquireResult("same", oldToken);
-    ASSERT_TRUE(std::holds_alternative<JobResultFailure>(stale));
-    EXPECT_EQ(std::get<JobResultFailure>(stale).code, JobResultCode::kNotFound);
     auto oldWait = m_jobs->WaitForCompletion("same", JobTimePoint::clock::now() + 1s, {}, oldToken);
     ASSERT_TRUE(std::holds_alternative<JobWaitFailure>(oldWait));
     EXPECT_EQ(std::get<JobWaitFailure>(oldWait).code, JobWaitCode::kNotFound);
     m_jobs->ReleaseResult("same", oldToken);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 1U);
     EXPECT_EQ(m_jobs->ResultSnapshot().size, 3U);
-    auto result = m_jobs->AcquireResult("same", newToken);
-    ASSERT_TRUE(std::holds_alternative<JobResult>(result));
-    auto& body = std::get<JobResult>(result);
-    EXPECT_EQ(body.MemoryBytes(), "new");
-    body.Release();
+    const auto result = m_jobs->WaitForCompletion("same", JobTimePoint{}, {}, newToken);
+    const auto& body = std::get<JobWaitCompletion>(result).result;
+    ASSERT_TRUE(body);
+    EXPECT_EQ(body->MemoryBytes(), "new");
 }
 TEST_F(JobRegistryTest, TerminalCleanupReleasesOnlyTheUnclaimedResult)
 {
@@ -385,7 +384,8 @@ TEST_F(JobRegistryTest, TerminalCleanupReleasesOnlyTheUnclaimedResult)
     m_elapsed = 10;
     EXPECT_EQ(m_jobs->CleanupTerminalJobs().removedRecords, 1U);
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
-    EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kNotFound);
+    const auto result = m_jobs->WaitForCompletion("a", JobTimePoint{}, {});
+    EXPECT_EQ(std::get<JobWaitFailure>(result).code, JobWaitCode::kNotFound);
 }
 TEST_F(JobRegistryTest, AbandonedSynchronousConsumerReleasesTheCompleteResultImmediately)
 {
@@ -395,7 +395,8 @@ TEST_F(JobRegistryTest, AbandonedSynchronousConsumerReleasesTheCompleteResultImm
     m_jobs->ReleaseResult("a");
     EXPECT_EQ(m_jobs->ResultSnapshot().entries, 0U);
     EXPECT_EQ(Find("a").State(), JobState::kSucceeded);
-    EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kNotReady);
+    const auto result = m_jobs->WaitForCompletion("a", JobTimePoint{}, {});
+    EXPECT_FALSE(std::get<JobWaitCompletion>(result).result);
 }
 TEST_F(JobRegistryTest, EmptyBinaryAndMultiChunkResultsAreDeliveredWithoutFileFallback)
 {
@@ -414,12 +415,12 @@ TEST_F(JobRegistryTest, EmptyBinaryAndMultiChunkResultsAreDeliveredWithoutFileFa
         ASSERT_TRUE(m_jobs->MarkRunning(id));
         auto receiver = ReceiveResult(id, bodies[index]);
         ASSERT_TRUE(Complete(id, FinishResult(receiver)));
-        auto result = m_jobs->AcquireResult(id);
-        ASSERT_TRUE(std::holds_alternative<JobResult>(result));
-        auto& body = std::get<JobResult>(result);
-        EXPECT_TRUE(body.IsMemory());
-        EXPECT_EQ(body.MemoryBytes(), bodies[index]);
-        body.Release();
+        auto result = m_jobs->WaitForCompletion(id, JobTimePoint{}, {});
+        auto& body = std::get<JobWaitCompletion>(result).result;
+        ASSERT_TRUE(body);
+        EXPECT_TRUE(body->IsMemory());
+        EXPECT_EQ(body->MemoryBytes(), bodies[index]);
+        body->Release();
         m_elapsed.fetch_add(10);
         m_jobs->CleanupTerminalJobs();
     }
@@ -478,8 +479,10 @@ TEST_F(JobRegistryTest, CompletionWaitReturnsExistingTerminalBeforeExpiredWaitDe
     auto receiver = ReceiveResult("a", "data");
     ASSERT_TRUE(Complete("a", FinishResult(receiver)));
     const auto result = m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() - 1s, [] { return true; });
-    ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
-    EXPECT_EQ(std::get<JobRecord>(result).State(), JobState::kSucceeded);
+    const auto& completion = std::get<JobWaitCompletion>(result);
+    EXPECT_EQ(completion.record.State(), JobState::kSucceeded);
+    ASSERT_TRUE(completion.result);
+    EXPECT_EQ(completion.result->MemoryBytes(), "data");
 }
 
 TEST_F(JobRegistryTest, CompletionWaitObservesCancellationFailureRemovalAndSweepTimeout)
@@ -520,8 +523,9 @@ TEST_F(JobRegistryTest, CompletionWaitObservesCancellationFailureRemovalAndSweep
             ASSERT_TRUE(std::holds_alternative<JobWaitFailure>(result));
             EXPECT_EQ(std::get<JobWaitFailure>(result).code, JobWaitCode::kNotFound);
         } else {
-            ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
-            EXPECT_EQ(std::get<JobRecord>(result).State(), expected);
+            const auto& completion = std::get<JobWaitCompletion>(result);
+            EXPECT_EQ(completion.record.State(), expected);
+            EXPECT_FALSE(completion.result);
         }
         m_elapsed.fetch_add(100);
         m_jobs->CleanupTerminalJobs();
@@ -545,8 +549,9 @@ TEST_F(JobRegistryTest, ExplicitTerminationReasonsKeepTimeoutAndShutdownFacts)
             expectedState = JobState::kFailed;
         }
         const auto result = m_jobs->WaitForCompletion(jobId, JobTimePoint::clock::now() + 1s, {});
-        ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
-        const auto& record = std::get<JobRecord>(result);
+        const auto& completion = std::get<JobWaitCompletion>(result);
+        EXPECT_FALSE(completion.result);
+        const auto& record = completion.record;
         EXPECT_EQ(record.State(), expectedState);
         EXPECT_EQ(record.Failure()->execution.code, reason);
         EXPECT_EQ(record.Failure()->execution.fact, execution_contract::ExecutionFact::kMayContinue);

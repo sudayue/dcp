@@ -113,23 +113,35 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
             }
             return RootInvocationFailure{code, std::move(started.message), {}};
         }
-        auto waited = WaitForCompletion(jobId, request.deadline, request.stopRequested, resultToken);
-        auto* failure = std::get_if<JobWaitFailure>(&waited);
-        if (!failure) {
-            return ReadRootResult(std::get<JobRecord>(std::move(waited)));
+        auto waited = m_jobRegistry.WaitForCompletion(jobId, request.deadline, request.stopRequested, resultToken);
+        if (auto* failure = std::get_if<JobWaitFailure>(&waited)) {
+            const auto reason =
+                failure->code == JobWaitCode::kTimedOut ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
+            auto cancelled = CancelJob(jobId, reason, resultToken);
+            if (!cancelled) {
+                return RootInvocationFailure{RootInvocationFailureCode::kInternal, std::move(failure->message), {}};
+            }
+            if (cancelled->State() != JobState::kSucceeded) {
+                return ReadRootResult({std::move(*cancelled), std::nullopt});
+            }
+            if (reason != ExecutionCode::kTimeout) {
+                return RootInvocationFailure{
+                    RootInvocationFailureCode::kCancelled, "根调用同步等待已断连或正在停止", std::move(cancelled)
+                };
+            }
+            // 成功在等待到期与取消之间发布；沿用原期限领取已经完成的结果。
+            waited = m_jobRegistry.WaitForCompletion(jobId, request.deadline, {}, resultToken);
+            if (std::holds_alternative<JobWaitFailure>(waited)) {
+                return RootInvocationFailure{
+                    RootInvocationFailureCode::kInternal, "Job 不存在或已清理", std::move(cancelled)
+                };
+            }
         }
-        const auto reason =
-            failure->code == JobWaitCode::kTimedOut ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
-        auto cancelled = CancelJob(jobId, reason, resultToken);
-        if (!cancelled) {
-            return RootInvocationFailure{RootInvocationFailureCode::kInternal, std::move(failure->message), {}};
+        auto& completed = std::get<JobWaitCompletion>(waited);
+        if (completed.result) {
+            releaseResult.dismiss();
         }
-        if (cancelled->State() != JobState::kSucceeded || reason == ExecutionCode::kTimeout) {
-            return ReadRootResult(std::move(*cancelled));
-        }
-        return RootInvocationFailure{
-            RootInvocationFailureCode::kCancelled, "根调用同步等待已断连或正在停止", std::move(cancelled)
-        };
+        return ReadRootResult(std::move(completed));
     } catch (...) {
         if (!jobId.empty()) {
             auto cancelled = CancelJob(jobId, ExecutionCode::kCancelled, resultToken);
@@ -143,20 +155,19 @@ RootInvocationResult JobService::InvokeRoot(RootInvocationRequest request)
     }
 }
 
-RootInvocationResult JobService::ReadRootResult(JobRecord record)
+RootInvocationResult JobService::ReadRootResult(JobWaitCompletion completion)
 {
-    if (record.State() != JobState::kSucceeded) {
+    if (const auto* failure = completion.record.Failure()) {
         return RootInvocationFailure{
-            RootInvocationFailureCode::kExecution, record.Failure()->message, std::move(record)
+            RootInvocationFailureCode::kExecution, failure->message, std::move(completion.record)
         };
     }
-    auto read = GetResult(record.jobId, record.resultToken);
-    if (auto* failure = std::get_if<JobResultFailure>(&read)) {
+    if (!completion.result) {
         return RootInvocationFailure{
-            RootInvocationFailureCode::kInternal, std::move(failure->message), std::move(record)
+            RootInvocationFailureCode::kInternal, "Job 结果尚未完成或已移交", std::move(completion.record)
         };
     }
-    return RootInvocationSuccess{std::move(record), std::get<JobResult>(std::move(read))};
+    return RootInvocationSuccess{std::move(completion.record), std::move(*completion.result)};
 }
 
 std::optional<JobRecord> JobService::CancelJob(
@@ -320,25 +331,6 @@ bool JobService::Dispatch(
 void JobService::NotifyCapacityChanged()
 {
     m_executor.Wake();
-}
-std::optional<JobRecord> JobService::GetJob(const std::string& jobId) const
-{
-    return m_jobRegistry.FindJob(jobId);
-}
-JobResultReadResult JobService::GetResult(const std::string& jobId, std::string_view expectedToken)
-{
-    return m_jobRegistry.AcquireResult(jobId, expectedToken);
-}
-JobWaitResult JobService::WaitForCompletion(
-    const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested,
-    std::string_view expectedToken
-)
-{
-    return m_jobRegistry.WaitForCompletion(jobId, deadline, stopRequested, expectedToken);
-}
-std::size_t JobService::JobCount() const
-{
-    return m_jobRegistry.JobCount();
 }
 bool JobService::Start()
 {

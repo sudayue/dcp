@@ -120,7 +120,6 @@ TEST_F(ControlRuntimeTest, ControlOnlyRejectsLocalPortsBeforeReturningCallbacks)
 {
     ControlRuntime control(m_options, GenerateUuidV4(), ControlStorage{m_files, {}}, {}, std::nullopt);
     EXPECT_THROW(control.MakeLocalExecutionPorts(), std::logic_error);
-    EXPECT_EQ(control.LocalDispatchCount(), 0U);
 }
 
 TEST_F(ControlRuntimeTest, FailedTaskConstructionReleasesProjectionOwnerBeforeRetry)

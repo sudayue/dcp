@@ -52,7 +52,6 @@ public:
     /** @brief 仅用于 combined；control-only 在交付回调前抛出 logic_error。 */
     ExecutionControlPorts MakeLocalExecutionPorts();
     bool IsNodeRegistered(const std::string& endpoint) const;
-    std::uint64_t LocalDispatchCount() const;
     /** @brief 捕获控制端接受的节点及插件报告；不读取本机插件目录。 */
     std::vector<NodeSnapshot> CaptureSnapshot() const;
     /**

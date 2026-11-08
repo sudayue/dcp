@@ -24,6 +24,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "support/ScopeExit.h"
+#include "support/TaskStreamTestPeer.h"
 #include "task_execution.pb.h"
 #include "task_stream_test.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -483,7 +484,9 @@ protected:
             }
         };
         call.contract = contract;
-        call.session = m_client->Create(controller, contract, payload::Payload(std::move(bytes)), std::move(callbacks));
+        call.session = test::TaskStreamTestPeer::CreateSource(
+            *m_client, controller, contract, payload::Payload(std::move(bytes)), std::move(callbacks)
+        );
         EXPECT_TRUE(call.session);
         if (!call.session) {
             return call;
@@ -656,7 +659,10 @@ TEST_F(TaskStreamTest, MissingRoleResponsibilityRejectsBeforeAnyStreamIsRegister
 {
     const auto contract = Contract(GenerateUuidV4(), m_instance, 0);
     brpc::Controller controller;
-    EXPECT_THROW(m_client->Create(controller, contract, payload::Payload{}, {}), std::invalid_argument);
+    EXPECT_THROW(
+        test::TaskStreamTestPeer::CreateSource(*m_client, controller, contract, payload::Payload{}, {}),
+        std::invalid_argument
+    );
     EXPECT_THROW(m_serverStreams->Accept(controller, contract, {}), std::invalid_argument);
     TaskRelay relay;
     EXPECT_THROW(relay.Accept(controller, contract, {}), std::invalid_argument);
@@ -727,7 +733,9 @@ TEST_F(TaskStreamTest, ClosedSessionReleasesCompleteCaptureAfterClosedCallbackTa
     };
     const auto contract = Contract(GenerateUuidV4(), m_instance, 0);
     brpc::Controller controller;
-    auto session = m_client->Create(controller, contract, payload::Payload{}, std::move(callbacks));
+    auto session = test::TaskStreamTestPeer::CreateSource(
+        *m_client, controller, contract, payload::Payload{}, std::move(callbacks)
+    );
     ASSERT_TRUE(session);
     capture->onDestroy = [weakSession = std::weak_ptr<TaskStream::Session>(session), contract, destroyed] {
         if (const auto owner = weakSession.lock()) {
@@ -758,7 +766,9 @@ TEST_F(TaskStreamTest, SourceBuildsTheOnlyInputHeaderFromItsOwnedPayload)
     TaskStreamSourceCallbacks callbacks;
     callbacks.complete = [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); };
     brpc::Controller controller;
-    auto session = m_client->Create(controller, contract, payload::Payload("abc"), std::move(callbacks));
+    auto session = test::TaskStreamTestPeer::CreateSource(
+        *m_client, controller, contract, payload::Payload("abc"), std::move(callbacks)
+    );
     ASSERT_TRUE(session);
     std::string error;
     EXPECT_EQ(TaskStream::ReadInputSize(controller, 8 * payload::kChunkBytes, error), 3U);
@@ -1006,7 +1016,9 @@ TEST_F(TaskStreamTest, WaitDrainedIncludesCompletionCallbackTail)
         entered.set_value();
         released.wait();
     };
-    auto session = m_client->Create(controller, contract, payload::Payload{}, std::move(callbacks));
+    auto session = test::TaskStreamTestPeer::CreateSource(
+        *m_client, controller, contract, payload::Payload{}, std::move(callbacks)
+    );
     ASSERT_TRUE(session);
     // 尚未握手，失败路径也必须计入完成责任的使用尾部。
     auto cancellation = std::async(std::launch::async, [&] { session->Cancel(); });
@@ -1045,7 +1057,9 @@ TEST_F(TaskStreamTest, SessionCapacityRejectsBeforeSendingInput)
     auto contract = Contract(GenerateUuidV4(), m_instance, 3);
     TaskStreamSourceCallbacks callbacks;
     callbacks.complete = [promise](TaskOutcome result) { promise->set_value(std::move(result)); };
-    auto second = m_client->Create(controller, contract, payload::Payload("abc"), std::move(callbacks));
+    auto second = test::TaskStreamTestPeer::CreateSource(
+        *m_client, controller, contract, payload::Payload("abc"), std::move(callbacks)
+    );
     EXPECT_FALSE(second);
     ASSERT_EQ(future.wait_for(1s), std::future_status::ready);
     EXPECT_FALSE(future.get().IsSucceeded());

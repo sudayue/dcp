@@ -210,7 +210,7 @@ JobResult::JobResult(payload::Payload value)
     : body(std::move(value))
 {
 }
-JobResult::JobResult(std::shared_ptr<JobResultReservation> owner, payload::Payload value)
+JobResult::JobResult(std::shared_ptr<JobResultReservation> owner, payload::Payload value) noexcept
     : reservation(std::move(owner))
     , body(std::move(value))
 {

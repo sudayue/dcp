@@ -2,9 +2,7 @@
 #ifndef DCP_PLATFORM_TASK_TASK_PUBLICATION_H
 #define DCP_PLATFORM_TASK_TASK_PUBLICATION_H
 
-#include <atomic>
 #include <chrono>
-#include <cstdint>
 #include <functional>
 #include <string>
 #include <variant>
@@ -57,7 +55,6 @@ public:
     void RetireNode(const NodeSessionIdentity& session);
     void Close();
     bool WaitDrainedUntil(std::chrono::steady_clock::time_point deadline);
-    std::uint64_t LocalDispatchCount() const;
 
 private:
     bool MatchesLocalTarget(const NodeDispatchTarget& target) const;
@@ -71,7 +68,6 @@ private:
     ExecutionControlChannels m_controlChannels;
     NodeExecutionClient m_nodeClient;
     TaskCoordinator* m_tasks = nullptr;
-    std::atomic<std::uint64_t> m_localDispatches{0};
 };
 }  // namespace dcp
 #endif  // DCP_PLATFORM_TASK_TASK_PUBLICATION_H

@@ -201,16 +201,6 @@ std::string PlatformApp::InstanceId() const
     }
     return {};
 }
-
-std::uint64_t PlatformApp::LocalDispatchCount() const
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_runtime) {
-        return m_runtime->LocalDispatchCount();
-    }
-    return 0;
-}
-
 bool PlatformApp::IsNodeRegistered(const std::string& endpoint) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);

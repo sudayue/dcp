@@ -57,7 +57,6 @@ public:
     /** @brief 无分配核对当前接纳代次；expectedToken 为空时仅检查记录存在。 */
     bool MatchesJob(const std::string& jobId, std::string_view expectedToken) const noexcept;
     std::optional<JobRecord> FindJob(const std::string& jobId) const;
-    std::size_t JobCount() const;
     /** @brief 有界终止截止任务并清理终态元数据；返回应释放结果的任务身份，不管理正文资源。 */
     JobSweepChange Sweep(JobTimePoint now);
 

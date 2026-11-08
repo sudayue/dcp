@@ -460,15 +460,6 @@ const std::string& PlatformGeneration::InstanceId() const noexcept
 {
     return m_instanceId;
 }
-
-std::uint64_t PlatformGeneration::LocalDispatchCount() const
-{
-    if (const auto* control = FindControl()) {
-        return control->LocalDispatchCount();
-    }
-    return 0;
-}
-
 bool PlatformGeneration::IsNodeRegistered(const std::string& endpoint) const
 {
     const auto* control = FindControl();

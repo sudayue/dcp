@@ -41,8 +41,6 @@ public:
     bool RunUntilAskedToQuit();
     bool IsRunning() const;
     std::string InstanceId() const;
-    /** @brief combined 本地执行不经过节点间 loopback RPC；返回实际本地派发数。 */
-    std::uint64_t LocalDispatchCount() const;
     bool IsNodeRegistered(const std::string& endpoint) const;
     std::size_t PluginChannelCount() const;
     /** @brief 执行节点仍保留的准确scope与实际退出事实，供运维读取。 */

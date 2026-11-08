@@ -33,6 +33,7 @@
 #include "support/PluginRegistrationTestSupport.h"
 #include "support/PortUtils.h"
 #include "support/ScopeExit.h"
+#include "support/TaskStreamTestPeer.h"
 #include "task/NodeExecutionClient.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -754,7 +755,9 @@ TEST(ExecutionDeadlineHandshakeTest, PluginDeadlineIsPropagatedBeforeInputAndNev
         controller.set_backup_request_ms(-1);
         TaskStreamSourceCallbacks callbacks;
         callbacks.complete = [](TaskOutcome) {};
-        auto session = source.Create(controller, contract, std::move(invocation.input), std::move(callbacks));
+        auto session = test::TaskStreamTestPeer::CreateSource(
+            source, controller, contract, std::move(invocation.input), std::move(callbacks)
+        );
         ASSERT_TRUE(session);
         dcp::task::TaskAssignment request;
         protocol::WriteAssignment(invocation.assignment, originalDeadline, &request);

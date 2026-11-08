@@ -281,7 +281,17 @@ JobWaitResult JobRegistry::WaitForCompletion(
             return JobWaitFailure{JobWaitCode::kNotFound, "等待的 Job 不存在或已清理"};
         }
         if (record->Result() || record->Failure()) {
-            return std::move(*record);
+            JobWaitCompletion completion{std::move(*record), std::nullopt};
+            if (completion.record.Result()) {
+                const auto found = m_results.find(jobId);
+                if (found != m_results.end() && std::holds_alternative<payload::Payload>(found->second.value)) {
+                    completion.result.emplace(
+                        std::move(found->second.reservation), std::get<payload::Payload>(std::move(found->second.value))
+                    );
+                    m_results.erase(found);
+                }
+            }
+            return completion;
         }
         if (interrupted) {
             return JobWaitFailure{JobWaitCode::kInterrupted, "等待 Job 完成已中断"};
@@ -293,25 +303,6 @@ JobWaitResult JobRegistry::WaitForCompletion(
         }
         m_changed.wait_for(lock, static_cast<long>(std::min(remaining, std::chrono::microseconds(100000)).count()));
     }
-}
-JobResultReadResult JobRegistry::AcquireResult(const std::string& jobId, std::string_view expectedToken)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto record = m_table.FindJob(jobId);
-    if (!record || (!expectedToken.empty() && record->resultToken != expectedToken)) {
-        return JobResultFailure{JobResultCode::kNotFound, "Job 不存在或已清理"};
-    }
-    if (const auto* failure = record->Failure()) {
-        return JobResultFailure{JobResultCode::kFailed, failure->message};
-    }
-    const auto found = m_results.find(jobId);
-    if (!record->Result() || found == m_results.end() ||
-        !std::holds_alternative<payload::Payload>(found->second.value)) {
-        return JobResultFailure{JobResultCode::kNotReady, "Job 结果尚未完成或已移交"};
-    }
-    JobResult result(found->second.reservation, std::get<payload::Payload>(std::move(found->second.value)));
-    m_results.erase(found);
-    return result;
 }
 void JobRegistry::ReleaseResult(const std::string& jobId, std::string_view expectedToken)
 {
@@ -343,11 +334,6 @@ JobResultSnapshot JobRegistry::ResultSnapshot() const
     }
     snapshot.resources = m_resultResources.Snapshot();
     return snapshot;
-}
-std::size_t JobRegistry::JobCount() const
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_table.JobCount();
 }
 JobSweepChange JobRegistry::CleanupTerminalJobs()
 {

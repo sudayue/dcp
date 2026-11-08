@@ -107,7 +107,7 @@ Job 状态为 Pending → Running → Succeeded/Failed/TimedOut/Cancelled；Pend
 JobRecord 用互斥状态保存合法事实：成功必有结果元数据，失败以 ExecutionFailure 保留
 ExecutionCode、message、diagnostics 和 ExecutionFact，不另存重复的失败阶段。
 取消、停止、期限清扫及接收失败共用终结规则；Job 终态不证明算法或通信已经排空。
-Job 不保存 Task 进度副本，GetJob 只读生命周期与结果。
+Job 不保存 Task 进度副本。同步等待在 Registry 锁内读取终态并移动领取尚未移交的完整正文。
 
 JobTable 只存有限错误、发布身份、实际回执、长度、编码和时间，不保存大载荷。
 根结果接收前按声明长度校验单份上限和编码，再按热席位与实际字节预留选择内存或独立冷文件；完整核对长度、实际发布及准确插件 UUID

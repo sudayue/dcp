@@ -3,6 +3,7 @@
 TaskExecution 是不依赖 brpc/protobuf 的任务交付接口，TaskRequest 拥有输入 Payload，TaskOutcome 拥有结果或失败。
 它通过独立目标 dcp_task_runtime 供计算运行时和 JobRegistry 使用，不将本地文件句柄引入 contracts。
 TaskStream 实现有界输入推送、结果回传和完整接收确认，TaskRelay 按块双向中转并传播背压。
+来源统一由 TaskStream::Invoke 持有握手 RPC 并在确认后开放正文；需要控制握手时序的测试复用内部建流逻辑。
 根任务通过 PublishTask 交给执行节点，再由执行节点调用插件 ExecuteTask 直接交付。
 子调用使用 InvokeChildStream，父节点/控制端逐块中转；公共及内部服务统一使用 RPC。
 正式宿主和父结果槽保有完整输入/结果；旧领取与反向正文连接已移除。

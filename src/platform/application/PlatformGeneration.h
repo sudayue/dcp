@@ -3,7 +3,6 @@
 
 #include <chrono>
 #include <condition_variable>
-#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -67,8 +66,6 @@ public:
     bool Drain();
     /** @brief 本代进程实例身份，重启后改变；返回的引用只在本对象存活期间有效。 */
     const std::string& InstanceId() const noexcept;
-    /** @brief 控制能力累计的进程内直接派发次数；没有控制能力时返回 0。 */
-    std::uint64_t LocalDispatchCount() const;
     /** @brief 查询 endpoint 是否在本代控制目录中登记；没有控制能力时返回 false。 */
     bool IsNodeRegistered(const std::string& endpoint) const;
     /** @brief 执行能力当前缓存的插件控制通道数；没有执行能力时返回 0。 */

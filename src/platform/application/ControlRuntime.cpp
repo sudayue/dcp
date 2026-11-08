@@ -205,10 +205,6 @@ bool ControlRuntime::IsNodeRegistered(const std::string& endpoint) const
 {
     return m_nodes.HasNode(endpoint);
 }
-std::uint64_t ControlRuntime::LocalDispatchCount() const
-{
-    return m_publication.LocalDispatchCount();
-}
 std::vector<NodeSnapshot> ControlRuntime::CaptureSnapshot() const
 {
     return m_nodes.CaptureSnapshot();

@@ -28,6 +28,7 @@
 #include "support/DirectDeliveryNode.h"
 #include "support/ExecutionFixture.h"
 #include "support/ScopeExit.h"
+#include "support/TaskStreamTestPeer.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 #include "transport/TaskStream.h"
@@ -632,8 +633,9 @@ TEST_F(PluginTaskDeliveryTest, ClosingTheNodeWaitsItsOwnAcknowledgementTailAndKe
     contract.pluginInstanceId = m_instance;
     TaskStreamSourceCallbacks callbacks;
     callbacks.complete = [](TaskOutcome) {};
-    auto independent =
-        m_sourceStreams->Create(independentController, contract, payload::Payload(""), std::move(callbacks));
+    auto independent = test::TaskStreamTestPeer::CreateSource(
+        *m_sourceStreams, independentController, contract, payload::Payload(""), std::move(callbacks)
+    );
     ASSERT_TRUE(independent);
     independent->Cancel();
     independent.reset();

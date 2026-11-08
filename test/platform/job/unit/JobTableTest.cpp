@@ -295,7 +295,6 @@ TEST(JobTableTest, FailureMetadataIsBoundedAndCleanupIsBatched)
     EXPECT_EQ(record.Failure()->execution.diagnostics, "diag");
     EXPECT_EQ(record.Failure()->execution.externalCode, 17);
     EXPECT_EQ(table.Sweep(now + 10ms).removedRecords, 1U);
-    EXPECT_EQ(table.JobCount(), 1U);
     EXPECT_EQ(table.Sweep(now + 10ms).removedRecords, 1U);
 }
 TEST(JobTableTest, MetadataRetentionMustBeFiniteAndPositive)

@@ -1405,19 +1405,9 @@ TaskStream::~TaskStream()
     Close();
 }
 
-std::shared_ptr<TaskStream::Session> TaskStream::Create(
-    brpc::Controller& controller, TaskStreamContract contract, payload::Payload input,
-    TaskStreamSourceCallbacks callbacks
-)
-{
-    contract.request.inputSize = input.ByteSize();
-    auto snapshot =
-        std::make_shared<const RoleCallbacks>(std::in_place_type<TaskStreamSourceCallbacks>, std::move(callbacks));
-    return CreateClient(controller, std::move(contract), std::move(input), std::move(snapshot));
-}
 std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
     brpc::Controller& controller, StreamContract::Value contractValue, payload::Payload input,
-    std::shared_ptr<const RoleCallbacks> callbackSnapshot, StreamAttachment attachment
+    std::shared_ptr<const RoleCallbacks> callbackSnapshot
 )
 {
     const auto& callbacks = std::get<TaskStreamSourceCallbacks>(*callbackSnapshot);
@@ -1447,7 +1437,7 @@ std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
         // CreateClient 的合同接纳已确认长度存在；分析器不能跨 Validate 推断此前置。
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
         WriteInputHeader(controller, *inputSize);
-        if (!impl->Attach(controller, attachment)) {
+        if (!impl->Attach(controller, StreamAttachment::kCreate)) {
             return {};
         }
         return std::shared_ptr<Session>(new Session(std::move(impl)));

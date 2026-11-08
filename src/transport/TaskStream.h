@@ -24,6 +24,9 @@ class Message;
 }
 
 namespace dcp {
+namespace test {
+class TaskStreamTestPeer;
+}
 struct TaskStreamOptions
 {
     std::shared_ptr<storage::FileStore> files;
@@ -96,13 +99,6 @@ public:
     static std::optional<std::size_t> ReadInputSize(
         const brpc::Controller& controller, std::size_t maxInputSize, std::string& error
     );
-    /** @brief 创建客户端流并拥有输入；握手 RPC 成功后调用 Session::StartInput。
-     * complete 只在完整校验和本地提交后交付成功，允许同步失败且只交付一次。
-     */
-    std::shared_ptr<Session> Create(
-        brpc::Controller& controller, TaskStreamContract contract, payload::Payload input,
-        TaskStreamSourceCallbacks callbacks
-    );
     /** @brief 拥有单次握手 RPC 的 Channel、Controller、消息及回调尾部；握手后才推送正文。 */
     std::shared_ptr<Session> Invoke(
         std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
@@ -131,6 +127,7 @@ public:
     TaskStreamSnapshot Snapshot() const;
 
 private:
+    friend class test::TaskStreamTestPeer;
     using RoleCallbacks = std::variant<TaskStreamSourceCallbacks, TaskStreamExecutorCallbacks>;
     struct Handshake;
     std::shared_ptr<Session> InvokeOwned(
@@ -143,8 +140,7 @@ private:
     };
     std::shared_ptr<Session> CreateClient(
         brpc::Controller& controller, std::variant<TaskStreamChildRequest, TaskStreamContract> contract,
-        payload::Payload input, std::shared_ptr<const RoleCallbacks> callbacks,
-        StreamAttachment attachment = StreamAttachment::kCreate
+        payload::Payload input, std::shared_ptr<const RoleCallbacks> callbacks
     );
     std::shared_ptr<Session> CreateExecutor(
         brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks,

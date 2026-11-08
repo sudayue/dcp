@@ -73,7 +73,7 @@ struct JobResult
 
     JobResult() = default;
     explicit JobResult(payload::Payload value);
-    JobResult(std::shared_ptr<JobResultReservation> owner, payload::Payload value);
+    JobResult(std::shared_ptr<JobResultReservation> owner, payload::Payload value) noexcept;
     JobResult(JobResult&&) noexcept = default;
     JobResult& operator=(JobResult&& other) noexcept;
     JobResult(const JobResult&) = delete;

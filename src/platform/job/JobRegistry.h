@@ -20,18 +20,6 @@
 #include "transport/TaskExecution.h"
 
 namespace dcp {
-enum class JobResultCode
-{
-    kNotFound,
-    kNotReady,
-    kFailed
-};
-struct JobResultFailure
-{
-    JobResultCode code;
-    std::string message;
-};
-using JobResultReadResult = std::variant<JobResult, JobResultFailure>;
 /** @brief 尚未移交消费者的完整冷热结果；发送中的正文由消费者保有到真实发送尾部。 */
 struct JobResultSnapshot
 {
@@ -50,7 +38,13 @@ struct JobWaitFailure
     JobWaitCode code;
     std::string message;
 };
-using JobWaitResult = std::variant<JobRecord, JobWaitFailure>;
+struct JobWaitCompletion
+{
+    JobRecord record;
+    /// 仅成功且正文尚未移交或释放时持有结果。
+    std::optional<JobResult> result;
+};
+using JobWaitResult = std::variant<JobWaitCompletion, JobWaitFailure>;
 
 enum class JobAdmissionCode
 {
@@ -88,17 +82,16 @@ public:
         std::string_view expectedToken = {}
     );
     std::optional<JobRecord> FindJob(const std::string& jobId) const;
-    /** @brief 等待完整结果或失败；中断回调在锁外调用，等待失败不自动取消任务。 */
+    /** @brief 等待逻辑终态；观察到成功时在同一锁内移动领取尚未移交的完整正文。
+     * 中断回调在锁外调用，等待失败不自动取消任务。
+     */
     JobWaitResult WaitForCompletion(
         const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested,
         std::string_view expectedToken = {}
     );
-    /** @brief 只移动领取一次正文；移交后 Registry 不再持有正文。 */
-    JobResultReadResult AcquireResult(const std::string& jobId, std::string_view expectedToken = {});
     /** @brief 同步调用已退出时放弃尚未移交的结果；真实接收者仍保有自身资源至退出。 */
     void ReleaseResult(const std::string& jobId, std::string_view expectedToken = {});
     JobResultSnapshot ResultSnapshot() const;
-    std::size_t JobCount() const;
     JobSweepChange CleanupTerminalJobs();
 
 private:
