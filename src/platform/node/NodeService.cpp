@@ -175,11 +175,21 @@ void NodeService::PublishRegistration(const NodeRegistrationChange& change)
 
 NodePluginReportResult NodeService::ApplyReleaseReport(NodePluginReport report)
 {
-    auto published = std::make_shared<const NodePluginReport>(std::move(report));
+    return ApplyReleaseReport(
+        report.session, report.reportSequence,
+        std::make_shared<const std::vector<PluginInstanceAdvertisement>>(std::move(report.instances))
+    );
+}
+
+NodePluginReportResult NodeService::ApplyReleaseReport(
+    const NodeSessionIdentity& session, std::uint64_t reportSequence, NodePluginSnapshot instances
+)
+{
     NodePluginReportResult result;
     {
         std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-        result = m_owner->directory.ApplyReleaseReport(published, m_options.clockNow());
+        // 即使目录拒绝，最后一个快照引用也在解锁后释放。
+        result = m_owner->directory.ApplyReleaseReport(session, reportSequence, instances, m_options.clockNow());
     }
     if (result.accepted) {
         NotifyDirectoryChanged();

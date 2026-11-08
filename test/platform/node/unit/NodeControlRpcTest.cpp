@@ -702,8 +702,14 @@ TEST_F(NodeControlRpcTest, LargeDirectoryCrossesFourMiBFrameworkLimitUsingBounde
     const auto endpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
     NodeControlClient client({endpoint, 10000, 1000});
     const auto ports = client.Ports();
+    const auto sendReport = [&] {
+        return ports.report(
+            report.session, report.reportSequence,
+            std::make_shared<const std::vector<PluginInstanceAdvertisement>>(report.instances)
+        );
+    };
     ASSERT_TRUE(ports.registerNode(report.session, 4));
-    ASSERT_TRUE(ports.report(report));
+    ASSERT_TRUE(sendReport());
     const auto snapshot = m_service.CaptureSnapshot();
     ASSERT_EQ(snapshot.size(), 1U);
     EXPECT_EQ(snapshot.front().Instances().size(), report.instances.size());
@@ -712,11 +718,11 @@ TEST_F(NodeControlRpcTest, LargeDirectoryCrossesFourMiBFrameworkLimitUsingBounde
     report.instances.resize(1);
     report.instances.front().advertisement.displayName.assign(kNodeReportChunkBytes, 'x');
     ++report.reportSequence;
-    EXPECT_FALSE(ports.report(report));
+    EXPECT_FALSE(sendReport());
     EXPECT_EQ(m_service.CaptureSnapshot().front().Instances().size(), committedInstances);
     report.instances.clear();
     ++report.reportSequence;
-    ASSERT_TRUE(ports.report(report));
+    ASSERT_TRUE(sendReport());
     EXPECT_TRUE(m_service.CaptureSnapshot().front().Instances().empty());
 }
 

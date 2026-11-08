@@ -93,9 +93,8 @@ NodeRegistrationChange NodeDirectory::RegisterNode(
             // 失租期间其他节点可能已发布不相容合同，旧广告不能随登记或心跳复活。
             // 槽位及已有预留仍由原对象持有，完整新报告通过后才重新加入路由。
             RemoveWorkerRoutes(state);
-            state.hasPluginReport = false;
             state.reportedInstances.clear();
-            state.report.reset();
+            state.instanceSnapshot.reset();
             ++m_projectionSequence;
         }
         state.lastHeartbeatAt = std::max(state.lastHeartbeatAt, now);
@@ -138,34 +137,34 @@ bool NodeDirectory::TouchNode(const NodeSessionIdentity& session, NodeServiceTim
 }
 
 NodePluginReportResult NodeDirectory::ApplyReleaseReport(
-    std::shared_ptr<const NodePluginReport> ownedReport, NodeServiceTimePoint now
+    const NodeSessionIdentity& session, std::uint64_t reportSequence, NodePluginSnapshot instances,
+    NodeServiceTimePoint now
 )
 {
-    if (!ownedReport) {
+    if (!instances) {
         return {false, "插件报告缺少拥有来源"};
     }
-    const auto& report = *ownedReport;
-    const auto worker = m_workers.find(report.session.endpoint);
-    if (worker == m_workers.end() || worker->second.instanceId != report.session.instanceId ||
+    const auto worker = m_workers.find(session.endpoint);
+    if (worker == m_workers.end() || worker->second.instanceId != session.instanceId ||
         IsExpired(worker->second, now)) {
         return {false, "节点实例未登记、已经替换或已失租"};
     }
-    if (report.reportSequence == 0 || report.reportSequence <= worker->second.reportSequence) {
+    if (reportSequence == 0 || reportSequence <= worker->second.reportSequence) {
         return {false, "插件报告源序号为零或已经过时"};
     }
-    if (report.instances.size() > kMaxReportedPluginInstances) {
+    if (instances->size() > kMaxReportedPluginInstances) {
         return {false, "节点插件实例超过4096个"};
     }
     std::erase_if(m_pluginSlots, [](const auto& entry) { return entry.second.expired(); });
-    // 报告在整个接纳期间由 ownedReport 持有；临时去重与合同比较只借用其中的值。
+    // 实例快照覆盖接纳及校验；临时去重和合同比较只借用其中的值。
     std::map<std::string, std::map<std::string, const PluginContract*, PluginVersionLess>> definitions;
     std::unordered_set<std::string_view> instanceIds;
     std::unordered_set<std::string_view> endpoints;
     std::vector<std::shared_ptr<NodePluginSlot>> prepared;
-    instanceIds.reserve(report.instances.size());
-    endpoints.reserve(report.instances.size());
-    prepared.reserve(report.instances.size());
-    for (const auto& instance : report.instances) {
+    instanceIds.reserve(instances->size());
+    endpoints.reserve(instances->size());
+    prepared.reserve(instances->size());
+    for (const auto& instance : *instances) {
         if (const auto error = instance.advertisement.Validate()) {
             return {false, *error};
         }
@@ -185,7 +184,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(
             const auto previous = existingSlot->second.lock();
             if (previous) {
                 const auto& old = previous->m_instance;
-                if (old != instance || previous->m_nodeInstanceId != report.session.instanceId) {
+                if (old != instance || previous->m_nodeInstanceId != session.instanceId) {
                     return {false, "同一插件实例不能在线更换发布、能力或端点"};
                 }
                 slot = previous;
@@ -194,17 +193,17 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(
         if (!slot) {
             slot = std::make_shared<NodePluginSlot>();
             slot->m_instance = instance;
-            slot->m_nodeInstanceId = report.session.instanceId;
+            slot->m_nodeInstanceId = session.instanceId;
         }
         prepared.push_back(std::move(slot));
     }
     for (const auto& [endpoint, state] : m_workers) {
-        if (!state.hasPluginReport || IsExpired(state, now)) {
+        if (!state.instanceSnapshot || IsExpired(state, now)) {
             continue;
         }
         for (const auto& slot : state.reportedInstances) {
             const auto& instance = slot->m_instance;
-            if (endpoint != report.session.endpoint && instanceIds.contains(instance.instanceId)) {
+            if (endpoint != session.endpoint && instanceIds.contains(instance.instanceId)) {
                 return {false, "同一插件进程不能同时归属两个节点"};
             }
             const auto& definition = instance.advertisement.contract;
@@ -218,11 +217,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(
             }
         }
     }
-    auto result = CommitReport(worker->second, std::move(prepared), report.reportSequence);
-    if (result.accepted) {
-        worker->second.report = std::move(ownedReport);
-    }
-    return result;
+    return CommitReport(worker->second, std::move(prepared), reportSequence, std::move(instances));
 }
 
 std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
@@ -357,7 +352,7 @@ std::shared_ptr<const PluginReleaseSnapshot> NodeDirectory::FreezeReleases(NodeS
         const auto timeout = std::chrono::duration_cast<NodeServiceTimePoint::duration>(m_heartbeatTimeout);
         for (const auto& [endpoint, state] : m_workers) {
             static_cast<void>(endpoint);
-            if (state.hasPluginReport && !IsExpired(state, now)) {
+            if (state.instanceSnapshot && !IsExpired(state, now)) {
                 const auto maximumStart = NodeServiceTimePoint::max() - timeout;
                 const auto expiry = state.lastHeartbeatAt <= maximumStart ? state.lastHeartbeatAt + timeout
                                                                           : NodeServiceTimePoint::max();
@@ -482,7 +477,7 @@ PluginDiscoveryResult NodeDirectory::ListPluginPublications(
     std::map<ProfileKey, Profile> profiles;
     for (const auto& [endpoint, state] : m_workers) {
         (void)endpoint;
-        if (!state.hasPluginReport || IsExpired(state, now)) {
+        if (!state.instanceSnapshot || IsExpired(state, now)) {
             continue;
         }
         for (const auto& plugin : state.reportedInstances) {
@@ -553,15 +548,11 @@ std::vector<NodeSnapshot> NodeDirectory::CaptureSnapshot() const
     std::vector<NodeSnapshot> result;
     result.reserve(m_workers.size());
     for (const auto& [endpoint, state] : m_workers) {
-        const bool online = state.hasPluginReport;
         NodeSnapshot snapshot;
         snapshot.session = {endpoint, state.instanceId};
         snapshot.sequence = m_projectionSequence;
-        if (online && state.report) {
-            snapshot.instanceSnapshot =
-                std::shared_ptr<const std::vector<PluginInstanceAdvertisement>>(state.report, &state.report->instances);
-        }
-        snapshot.online = online;
+        snapshot.instanceSnapshot = state.instanceSnapshot;
+        snapshot.online = static_cast<bool>(snapshot.instanceSnapshot);
         result.push_back(std::move(snapshot));
     }
     return result;
@@ -623,7 +614,8 @@ std::vector<NodeSessionIdentity> NodeDirectory::ExpireSessions(NodeServiceTimePo
 }
 
 NodePluginReportResult NodeDirectory::CommitReport(
-    WorkerState& state, std::vector<std::shared_ptr<NodePluginSlot>> instances, std::uint64_t reportSequence
+    WorkerState& state, std::vector<std::shared_ptr<NodePluginSlot>> instances, std::uint64_t reportSequence,
+    NodePluginSnapshot snapshot
 )
 {
     // 仅准备此节点旧/新报告涉及的发布桶和插件版本索引，不复制完整目录。
@@ -712,7 +704,7 @@ NodePluginReportResult NodeDirectory::CommitReport(
         }
     }
     state.reportedInstances.swap(instances);
-    state.hasPluginReport = true;
+    state.instanceSnapshot = std::move(snapshot);
     state.reportSequence = reportSequence;
     ++m_projectionSequence;
     return result;
@@ -720,7 +712,7 @@ NodePluginReportResult NodeDirectory::CommitReport(
 
 void NodeDirectory::RemoveWorkerRoutes(const WorkerState& state)
 {
-    if (!state.hasPluginReport) {
+    if (!state.instanceSnapshot) {
         return;
     }
     // 直接使用索引中已拥有的键，撤销提交不再复制字符串或分配临时发布键。

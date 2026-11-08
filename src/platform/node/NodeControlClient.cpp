@@ -91,11 +91,14 @@ struct NodeControlClient::Impl
         return !controller.Failed() && response.registered();
     }
 
-    bool Report(const NodePluginReport& report)
+    bool Report(
+        const NodeSessionIdentity& session, std::uint64_t reportSequence,
+        const std::vector<PluginInstanceAdvertisement>& instances
+    )
     {
         using Clock = std::chrono::steady_clock;
         const auto deadline = Clock::now() + std::chrono::milliseconds(options.rpcTimeout);
-        if (!stub || report.reportSequence == 0 || report.instances.size() > kMaxReportedPluginInstances) {
+        if (!stub || reportSequence == 0 || instances.size() > kMaxReportedPluginInstances) {
             return false;
         }
         using WireFormat = google::protobuf::internal::WireFormatLite;
@@ -108,23 +111,23 @@ struct NodeControlClient::Impl
         std::size_t offset = 0;
         do {
             dcp::node::ReportPluginsChunkRequest request;
-            request.set_endpoint(report.session.endpoint);
-            request.set_instance_id(report.session.instanceId);
-            request.set_report_sequence(report.reportSequence);
-            request.set_total_plugins(static_cast<std::uint32_t>(report.instances.size()));
+            request.set_endpoint(session.endpoint);
+            request.set_instance_id(session.instanceId);
+            request.set_report_sequence(reportSequence);
+            request.set_total_plugins(static_cast<std::uint32_t>(instances.size()));
             request.set_offset(static_cast<std::uint32_t>(offset));
             auto requestSize = request.ByteSizeLong();
-            while (offset + static_cast<std::size_t>(request.plugins_size()) < report.instances.size()) {
+            while (offset + static_cast<std::size_t>(request.plugins_size()) < instances.size()) {
                 if (Clock::now() >= deadline) {
                     return false;
                 }
                 const auto index = offset + static_cast<std::size_t>(request.plugins_size());
                 if (!pendingSize) {
-                    protocol::WriteInstanceAdvertisement(report.instances[index], &pending);
+                    protocol::WriteInstanceAdvertisement(instances[index], &pending);
                     pendingSize = pluginTagBytes + WireFormat::MessageSize(pending);
                 }
                 // 由 protobuf 计算单项 tag、长度前缀和正文；末项另计 finish，不重复扫描已加入前缀。
-                const auto terminalSize = index + 1 == report.instances.size() ? finishBytes : 0;
+                const auto terminalSize = index + 1 == instances.size() ? finishBytes : 0;
                 if (requestSize > kNodeReportChunkBytes || *pendingSize > kNodeReportChunkBytes - requestSize ||
                     terminalSize > kNodeReportChunkBytes - requestSize - *pendingSize) {
                     if (request.plugins().empty()) {
@@ -138,7 +141,7 @@ struct NodeControlClient::Impl
                 pendingSize.reset();
             }
             const auto next = offset + static_cast<std::size_t>(request.plugins_size());
-            request.set_finish(next == report.instances.size());
+            request.set_finish(next == instances.size());
             const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
             if (remaining.count() <= 0 || request.ByteSizeLong() > kNodeReportChunkBytes) {
                 return false;
@@ -152,7 +155,7 @@ struct NodeControlClient::Impl
                 return false;
             }
             offset = next;
-        } while (offset < report.instances.size());
+        } while (offset < instances.size());
         return true;
     }
 
@@ -173,7 +176,9 @@ NodeSessionPorts NodeControlClient::Ports() const
         return owner->Register(identity, capacity);
     };
     ports.heartbeat = [owner = m_impl](const NodeSessionIdentity& identity) { return owner->Heartbeat(identity); };
-    ports.report = [owner = m_impl](const NodePluginReport& report) { return owner->Report(report); };
+    ports.report = [owner = m_impl](
+                       const NodeSessionIdentity& session, std::uint64_t reportSequence, NodePluginSnapshot instances
+                   ) { return instances && owner->Report(session, reportSequence, *instances); };
     return ports;
 }
 }  // namespace dcp

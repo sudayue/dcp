@@ -140,7 +140,10 @@ PluginSelection Selection(const PluginAdvertisement& descriptor)
 
 NodePluginReportResult Apply(NodeDirectory& directory, const NodePluginReport& report, NodeServiceTimePoint now)
 {
-    return directory.ApplyReleaseReport(std::make_shared<const NodePluginReport>(report), now);
+    return directory.ApplyReleaseReport(
+        report.session, report.reportSequence,
+        std::make_shared<const std::vector<PluginInstanceAdvertisement>>(report.instances), now
+    );
 }
 
 TEST(WorkerReleaseDirectory, ReusedSlotsAndReservationsDoNotRetainEarlierCompleteReports)
@@ -150,9 +153,9 @@ TEST(WorkerReleaseDirectory, ReusedSlotsAndReservationsDoNotRetainEarlierComplet
     const NodeSessionIdentity node{"127.0.0.1:1", "node-a"};
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 4, now).result.accepted);
     auto report = Report(node, {Descriptor(), Descriptor(), Descriptor()});
-    auto original = std::make_shared<const NodePluginReport>(report);
-    std::weak_ptr<const NodePluginReport> oldReport = original;
-    ASSERT_TRUE(directory.ApplyReleaseReport(original, now).accepted);
+    auto original = std::make_shared<const std::vector<PluginInstanceAdvertisement>>(report.instances);
+    std::weak_ptr<const std::vector<PluginInstanceAdvertisement>> oldReport = original;
+    ASSERT_TRUE(directory.ApplyReleaseReport(report.session, report.reportSequence, original, now).accepted);
     auto held = directory.ReserveNode(Selection(Descriptor()), 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(held));
     auto snapshot = directory.CaptureSnapshot();

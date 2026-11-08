@@ -183,9 +183,10 @@ ExecutionControlPorts ControlRuntime::MakeLocalExecutionPorts()
     ports.registration.heartbeat = [nodes = &m_nodes](const NodeSessionIdentity& identity) {
         return nodes->TouchNode(identity);
     };
-    ports.registration.report = [nodes = &m_nodes](const NodePluginReport& report) {
-        return nodes->ApplyReleaseReport(report).accepted;
-    };
+    ports.registration.report =
+        [nodes = &m_nodes](const NodeSessionIdentity& session, std::uint64_t sequence, NodePluginSnapshot instances) {
+            return nodes->ApplyReleaseReport(session, sequence, std::move(instances)).accepted;
+        };
     ports.controlIdentity = [instanceId = m_instanceId] { return instanceId; };
     ports.authorize = [tasks = &m_coordinator](
                           const execution_contract::ExecutionAssignment& assignment, TaskTimePoint& deadline

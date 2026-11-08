@@ -178,6 +178,13 @@ TEST_F(ControlRuntimeTest, ProjectionWiringPreservesPrecisePendingReportCleanupO
     EXPECT_TRUE(response.success()) << response.message();
     EXPECT_TRUE(response.committed());
     EXPECT_EQ(control.CaptureSnapshot().front().Instances().size(), 1U);
+
+    const auto instances = std::make_shared<const std::vector<PluginInstanceAdvertisement>>(
+        std::vector<PluginInstanceAdvertisement>{std::move(instance)}
+    );
+    EXPECT_FALSE(ports.registration.report(replacement, 2, {}));
+    ASSERT_TRUE(ports.registration.report(replacement, 2, instances));
+    EXPECT_EQ(control.CaptureSnapshot().front().instanceSnapshot, instances);
 }
 }  // namespace
 }  // namespace dcp

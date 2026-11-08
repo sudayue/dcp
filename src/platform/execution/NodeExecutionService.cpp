@@ -563,7 +563,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     void DrainTransport(const std::string& taskId) noexcept
     {
         try {
-            execution_contract::ExecutionState state;
+            std::optional<execution_contract::ExecutionState> pendingReport;
             std::shared_ptr<PluginReservation> releasing;
             {
                 std::lock_guard<bthread::Mutex> lock(mutex);
@@ -574,11 +574,19 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 auto& record = found->second;
                 record.RecordTransportDrain();
                 releasing = record.TakeReleasedReservation();
-                state = record.ReportState();
+                // 通信排空只影响本机回收。控制端已接管 Drained 时沿用原确认。
+                if (record.CanDiscard()) {
+                    RememberRetiredPluginReport(record);
+                    tasks.erase(found);
+                } else if (!record.ReportAcknowledged() && !record.ControlRetired()) {
+                    pendingReport = record.ReportState();
+                }
                 condition.notify_all();
             }
             releasing.reset();
-            PublishState(state);
+            if (pendingReport) {
+                PublishState(*pendingReport);
+            }
         } catch (...) {
             ERRLOG("传输尾部报告异常，实际排空事实留在账本供监视通道收敛");
         }

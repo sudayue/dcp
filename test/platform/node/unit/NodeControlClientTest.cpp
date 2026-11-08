@@ -91,6 +91,14 @@ dcp::node::ReportPluginsChunkRequest CompleteWireRequest(const NodePluginReport&
     return request;
 }
 
+bool SendReport(const NodeSessionPorts& ports, const NodePluginReport& report)
+{
+    return ports.report(
+        report.session, report.reportSequence,
+        std::make_shared<const std::vector<PluginInstanceAdvertisement>>(report.instances)
+    );
+}
+
 bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds timeout = std::chrono::seconds(2))
 {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -361,7 +369,7 @@ TEST_F(NodeControlClientTest, SingleItemLengthPrefixesPreserve127And128ByteMessa
     report.reportSequence = 1;
     report.instances = {WireSizedInstance(127), WireSizedInstance(128)};
     ASSERT_TRUE(ports.registerNode(report.session, 4));
-    ASSERT_TRUE(ports.report(report));
+    ASSERT_TRUE(SendReport(ports, report));
     const auto chunks = m_master.ReportChunks();
     ASSERT_EQ(chunks.size(), 1U);
     ASSERT_EQ(chunks.front().plugins_size(), 2);
@@ -397,7 +405,7 @@ TEST_F(NodeControlClientTest, ExactChunkLimitAndTerminalFlagSplitPreserveAllInst
         expected = CompleteWireRequest(report);
         ASSERT_EQ(expected.ByteSizeLong(), kNodeReportChunkBytes + 2 - noFinishGap);
         const auto previousChunks = m_master.ReportChunks().size();
-        ASSERT_TRUE(ports.report(report));
+        ASSERT_TRUE(SendReport(ports, report));
         const auto chunks = m_master.ReportChunks();
         const auto newChunks = chunks.size() - previousChunks;
         ASSERT_EQ(newChunks, noFinishGap == 2 ? 1U : 2U);
@@ -446,7 +454,7 @@ TEST_F(NodeControlClientTest, Offset128UsesItsActualHeaderLength)
         report.instances[index].rpcEndpoint = "127.0.0.1:" + std::to_string(20000 + index);
     }
     ASSERT_TRUE(ports.registerNode(report.session, 4));
-    ASSERT_TRUE(ports.report(report));
+    ASSERT_TRUE(SendReport(ports, report));
     const auto chunks = m_master.ReportChunks();
     ASSERT_EQ(chunks.size(), 3U);
     EXPECT_EQ(chunks.front().plugins_size(), 128);
@@ -792,7 +800,7 @@ TEST(NodeControlChunkDeadlineTest, WholeReportDeadlineIsNotRenewedForEachRpcChun
     for (std::size_t index = 0; index < 320; ++index) {
         report.instances.push_back(test::AdvertisePlugin(descriptor, report.session.instanceId, index));
     }
-    EXPECT_FALSE(ports.report(report));
+    EXPECT_FALSE(SendReport(ports, report));
     stopServer.Run();
     EXPECT_GE(service.chunks, 2);
     EXPECT_LE(service.chunks, 3);
@@ -812,7 +820,7 @@ TEST(NodeControlClientOptionsTest, RejectsInvalidTransportAndSessionBudgetsAtThe
     NodeSessionPorts ports;
     ports.registerNode = [](const auto&, auto) { return std::optional<std::string>{"control"}; };
     ports.heartbeat = [](const auto&) { return true; };
-    ports.report = [](const auto&) { return true; };
+    ports.report = [](const auto&, auto, NodePluginSnapshot) { return true; };
     EXPECT_THROW((NodeSession{session, ports}), std::invalid_argument);
     session.capacity = 4;
     session.heartbeatInterval = std::chrono::milliseconds(0);

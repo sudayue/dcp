@@ -125,7 +125,9 @@ struct NodeRegisterResult
     std::optional<NodeSessionIdentity> replacedSession;
 };
 
-/** @brief 执行节点 控制面提交的完整发布描述及独立容量配置。 */
+using NodePluginSnapshot = std::shared_ptr<const std::vector<PluginInstanceAdvertisement>>;
+
+/** @brief 远端分块接收组装的完整报告，提交时移交实例列表。 */
 struct NodePluginReport
 {
     NodeSessionIdentity session;
@@ -148,7 +150,8 @@ struct NodeSessionPorts
 {
     std::function<std::optional<std::string>(const NodeSessionIdentity&, std::uint32_t)> registerNode;
     std::function<bool(const NodeSessionIdentity&)> heartbeat;
-    std::function<bool(const NodePluginReport&)> report;
+    /// 实例快照不能为空指针；空列表表示撤回全部广告。
+    std::function<bool(const NodeSessionIdentity&, std::uint64_t, NodePluginSnapshot)> report;
 };
 
 struct NodeSnapshot
@@ -178,7 +181,7 @@ struct NodeSnapshot
     }
     NodeSessionIdentity session;
     std::uint64_t sequence = 0;
-    std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> instanceSnapshot;
+    NodePluginSnapshot instanceSnapshot;
     bool online = false;
 };
 /** @brief 精确合同查询失败；操作未启用与输入容量不支持分别表达，不表示当前执行槽位已满。 */

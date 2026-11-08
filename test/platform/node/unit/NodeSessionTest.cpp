@@ -57,14 +57,15 @@ protected:
             return m_controlId;
         };
         ports.heartbeat = [this](const NodeSessionIdentity& identity) { return m_nodes->TouchNode(identity); };
-        ports.report = [this](const NodePluginReport& report) {
-            const auto previous = m_lastSequence.exchange(report.reportSequence);
-            EXPECT_GT(report.reportSequence, previous);
-            if (m_dropOnReport.exchange(false)) {
-                m_nodes->InvalidateSession({m_identity.endpoint, m_identity.instanceId});
-            }
-            return m_nodes->ApplyReleaseReport(report).accepted;
-        };
+        ports.report =
+            [this](const NodeSessionIdentity& identity, std::uint64_t sequence, NodePluginSnapshot instances) {
+                const auto previous = m_lastSequence.exchange(sequence);
+                EXPECT_GT(sequence, previous);
+                if (m_dropOnReport.exchange(false)) {
+                    m_nodes->InvalidateSession({m_identity.endpoint, m_identity.instanceId});
+                }
+                return m_nodes->ApplyReleaseReport(identity, sequence, std::move(instances)).accepted;
+            };
         m_session = std::make_unique<NodeSession>(NodeSessionOptions{m_identity, 1, 20ms}, std::move(ports));
         ASSERT_TRUE(m_session->Start([this] { return m_plugins.InstanceAdvertisements(); }));
         ASSERT_TRUE(WaitFor([this] {
@@ -174,8 +175,8 @@ TEST(NodeSessionSynchronizationTest, UnsweptSameUuidRecoveryRepublishesControlRo
         return controlId;
     };
     ports.heartbeat = [&](const auto& session) { return nodes.TouchNode(session); };
-    ports.report = [&](const NodePluginReport& report) {
-        const auto applied = nodes.ApplyReleaseReport(report);
+    ports.report = [&](const NodeSessionIdentity& source, std::uint64_t sequence, NodePluginSnapshot instances) {
+        const auto applied = nodes.ApplyReleaseReport(source, sequence, std::move(instances));
         EXPECT_TRUE(applied.accepted) << applied.message;
         if (!applied.accepted) {
             return false;
@@ -275,11 +276,11 @@ TEST(NodeSessionSynchronizationTest, SuppressesEqualReportsButPublishesChangedIn
     NodeSessionPorts ports;
     ports.registerNode = [controlId](const auto&, auto) -> std::optional<std::string> { return controlId; };
     ports.heartbeat = [](const auto&) { return true; };
-    ports.report = [&](const NodePluginReport& report) {
+    ports.report = [&](const auto&, auto, NodePluginSnapshot instances) {
         if (++reports == 1) {
             firstReport.set_value();
         }
-        if (report.instances.front().instanceName == "更新展示名") {
+        if (instances->front().instanceName == "更新展示名") {
             renamedReport.set_value();
         }
         return true;
@@ -322,7 +323,7 @@ TEST(NodeSessionSynchronizationTest, ConcurrentStopDuringRegistrationPreventsBac
         return controlId;
     };
     ports.heartbeat = [](const auto&) { return true; };
-    ports.report = [&](const auto&) {
+    ports.report = [&](const auto&, auto, NodePluginSnapshot) {
         ++reports;
         return true;
     };
@@ -351,7 +352,7 @@ TEST(NodeSessionSynchronizationTest, ConcurrentStopsWaitForSameReportAndIgnoreDi
     NodeSessionPorts ports;
     ports.registerNode = [controlId](const auto&, auto) -> std::optional<std::string> { return controlId; };
     ports.heartbeat = [](const auto&) { return true; };
-    ports.report = [&](const auto&) {
+    ports.report = [&](const auto&, auto, NodePluginSnapshot) {
         entered.set_value();
         released.wait();
         return true;
@@ -390,7 +391,7 @@ TEST(NodeSessionSynchronizationTest, ConcurrentStopsWaitForCapturedResourceClean
     NodeSessionPorts ports;
     ports.registerNode = [controlId](const auto&, auto) -> std::optional<std::string> { return controlId; };
     ports.heartbeat = [](const auto&) { return true; };
-    ports.report = [](const auto&) { return true; };
+    ports.report = [](const auto&, auto, NodePluginSnapshot) { return true; };
     NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 1h}, std::move(ports));
     observedSession = &session;
     std::future<void> first;
@@ -445,7 +446,7 @@ TEST(NodeSessionSynchronizationTest, StopDuringFailedStartWaitsForCapturedResour
         ++backgroundCalls;
         return true;
     };
-    ports.report = [&](const auto&) {
+    ports.report = [&](const auto&, auto, NodePluginSnapshot) {
         ++backgroundCalls;
         return true;
     };
@@ -494,7 +495,7 @@ TEST(NodeSessionSynchronizationTest, EmptyCaptureAndInitialFailurePreserveRetryW
         return acceptRegistration ? std::optional<std::string>{controlId} : std::nullopt;
     };
     ports.heartbeat = [](const auto&) { return true; };
-    ports.report = [](const auto&) { return true; };
+    ports.report = [](const auto&, auto, NodePluginSnapshot) { return true; };
     NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 1h}, std::move(ports));
     observedSession = &session;
     EXPECT_THROW(session.Start({}), std::invalid_argument);
@@ -538,7 +539,8 @@ TEST(NodeSessionSynchronizationTest, EqualSnapshotSkipsReportAndPreservesConcurr
     NodeSessionPorts ports;
     ports.registerNode = [controlId](const auto&, auto) -> std::optional<std::string> { return controlId; };
     ports.heartbeat = [](const auto&) { return true; };
-    ports.report = [&](const auto&) {
+    ports.report = [&](const auto&, auto, NodePluginSnapshot instances) {
+        EXPECT_EQ(instances, snapshot);
         if (++reports == 1) {
             reported.set_value();
         }

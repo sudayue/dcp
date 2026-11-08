@@ -25,7 +25,7 @@ public:
     NodeSession(NodeSession&&) = delete;
     NodeSession& operator=(NodeSession&&) = delete;
     /** @brief 初始登记失败可重试；快照捕获资源释放可重入只读查询，不能同步等待本会话 Start/Stop。 */
-    using InstanceSnapshotReader = std::function<std::shared_ptr<const std::vector<PluginInstanceAdvertisement>>()>;
+    using InstanceSnapshotReader = std::function<NodePluginSnapshot()>;
     bool Start(InstanceSnapshotReader capture);
     /** @brief 等待初始登记、后台端口、报告和捕获资源释放；不能从本会话端口或清理回调同步调用。 */
     void Stop();
@@ -59,7 +59,7 @@ private:
     std::uint64_t m_reportGeneration = 1;
     // 初始登记在后台启动前完成；启动后仅报告线程访问，Stop 必须 join 后才释放旧快照。
     std::uint64_t m_reportSequence = 0;
-    std::shared_ptr<const std::vector<PluginInstanceAdvertisement>> m_lastReport;
+    NodePluginSnapshot m_lastReport;
     std::string m_controlInstanceId;
     std::thread m_thread;
 };

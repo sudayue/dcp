@@ -67,7 +67,10 @@ public:
     /** @brief 仅为未失租的准确会话续租；失租后须重新登记并提交完整报告。 */
     bool TouchNode(const NodeSessionIdentity& session, NodeServiceTimePoint now);
     /** @brief 仅对未失租的准确登记会话原子应用完整报告，不合并互不相容的实例容量。 */
-    NodePluginReportResult ApplyReleaseReport(std::shared_ptr<const NodePluginReport> report, NodeServiceTimePoint now);
+    NodePluginReportResult ApplyReleaseReport(
+        const NodeSessionIdentity& session, std::uint64_t reportSequence, NodePluginSnapshot instances,
+        NodeServiceTimePoint now
+    );
     /** @brief 原子选择支持实际输入的实例并预留容量，结果上限由该实例固定能力维护。 */
     std::variant<NodeLease, ReserveFailure> ReserveNode(
         const PluginSelection& selection, std::size_t inputSize, NodeServiceTimePoint now
@@ -103,10 +106,9 @@ private:
         std::string instanceId;
         std::vector<std::shared_ptr<NodePluginSlot>> reportedInstances;
         NodeServiceTimePoint lastHeartbeatAt;
-        bool hasPluginReport = false;
         std::uint64_t reportSequence = 0;
         std::shared_ptr<NodeSlot> slot;
-        std::shared_ptr<const NodePluginReport> report;
+        NodePluginSnapshot instanceSnapshot;
     };
 
     struct WorkerRouteBucket
@@ -116,7 +118,8 @@ private:
     };
 
     NodePluginReportResult CommitReport(
-        WorkerState& state, std::vector<std::shared_ptr<NodePluginSlot>> instances, std::uint64_t reportSequence
+        WorkerState& state, std::vector<std::shared_ptr<NodePluginSlot>> instances, std::uint64_t reportSequence,
+        NodePluginSnapshot snapshot
     );
     void RemoveWorkerRoutes(const WorkerState& state);
     bool IsExpired(const WorkerState& state, NodeServiceTimePoint now) const;

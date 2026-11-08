@@ -170,18 +170,15 @@ bool NodeSession::ReportPlugins()
     if (!instances) {
         return false;
     }
-    if (m_lastReport && *instances == *m_lastReport) {
+    if (instances == m_lastReport || (m_lastReport && *instances == *m_lastReport)) {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (generation == m_reportGeneration) {
             m_reportDirty = false;
         }
         return true;
     }
-    NodePluginReport report;
-    report.session = m_options.session;
-    report.instances = *instances;
-    report.reportSequence = ++m_reportSequence;
-    if (!m_ports.report(report)) {
+    const auto reportSequence = ++m_reportSequence;
+    if (!m_ports.report(m_options.session, reportSequence, instances)) {
         // 报告拒绝可能表示登记已丢失；立即恢复控制会话，原报告仍按退避重试。
         RecoverRegistration();
         return false;

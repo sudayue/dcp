@@ -124,6 +124,9 @@ protected:
                 return true;
             },
             [this](const auto&, const std::string&) {
+                if (std::this_thread::get_id() == m_testThread) {
+                    ++m_inlineReportAttempts;
+                }
                 const auto attempt = ++m_reportAttempts;
                 if (m_throwReport) {
                     if (attempt == 1) {
@@ -228,6 +231,8 @@ protected:
     std::atomic<int> m_queryAttempts{0};
     std::atomic<int> m_cancelAttempts{0};
     std::atomic<int> m_reportAttempts{0};
+    const std::thread::id m_testThread = std::this_thread::get_id();
+    int m_inlineReportAttempts = 0;
     std::atomic<bool> m_queryDrained{false};
     std::atomic<bool> m_acknowledged{false};
     bool m_throwQuery = false;
@@ -332,7 +337,9 @@ TEST_F(TaskServiceLifecycleTest, AlgorithmExitBeforeTransportRetainsCreditAndMer
     EXPECT_EQ(state.progress.value().revision, 2U);
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
     EXPECT_FALSE(m_tasks.Stop());
+    const auto attempts = m_inlineReportAttempts;
     m_tail = {};
+    EXPECT_EQ(m_inlineReportAttempts, attempts + 1);
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
     ConfirmResult();
     m_acknowledged = true;
@@ -368,9 +375,11 @@ TEST_F(TaskServiceLifecycleTest, DrainedAcknowledgementBeforeTransportTailRemain
     }
     EXPECT_EQ(beforeTail->phase, execution_contract::ExecutionPhase::kReturned);
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
-    // 控制端已接管准确 Drained 并回收该任务；通信尾部再报告时它返回未知。
+    // 控制端已接管准确 Drained 并回收该任务；后续通信排空只处理本机记录。
     m_acknowledged = false;
+    const auto attempts = m_inlineReportAttempts;
     m_tail = {};
+    EXPECT_EQ(m_inlineReportAttempts, attempts);
     EXPECT_FALSE(m_tasks.QueryExecutionState(m_taskId));
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
     EXPECT_TRUE(m_tasks.Stop());

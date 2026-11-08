@@ -80,11 +80,14 @@ public:
 
     // ==================== 路由选择 ====================
 
-    /** @brief 接管完整报告，精确匹配 Worker 会话后原子替换发布及容量配置。
-     * 右值报告直接移入不可变共享存储；左值先复制，调用者仍可继续使用原报告。
-     * 旧预留与快照持有报告至各自真实释放，通知仍在目录锁外执行。
-     */
+    /** @brief 将已完整接收的报告移入不可变共享存储并提交。 */
     NodePluginReportResult ApplyReleaseReport(NodePluginReport report);
+    /** @brief 精确匹配节点会话，原子应用完整快照。空指针拒绝，空列表撤回全部广告。
+     * 快照复用同一份实例列表，旧预留只保有单实例槽；目录变更在锁外通知。
+     */
+    NodePluginReportResult ApplyReleaseReport(
+        const NodeSessionIdentity& session, std::uint64_t reportSequence, NodePluginSnapshot instances
+    );
     /** @brief 原子预留支持实际输入的实例；固定结果上限随所选实例能力返回。 */
     ReserveResult ReserveNode(const PluginSelection& selection, std::size_t inputSize);
     /** @brief 查询精确合同及单实例输入容量；不预留执行槽位，失败优先表达已启用实例的输入容量不足。 */
