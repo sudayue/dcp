@@ -1,6 +1,6 @@
 # Sanitizer 验证范围
 
-使用 ASan/UBSan 检查当前 Bellhop 受控原核、紧凑二进制/JSON 结果、公共输入支持和插件生命周期。
+使用 ASan/UBSan 检查当前 Bellhop 受控原核、CBOR结果（含typed arrays/命名列块）、公共输入支持和插件生命周期。
 旧自有声学原核、完整声学 Workflow、Proto 对照与其诊断目标已经删除。
 当前测试名以重新配置后的 CTest 清单为准；不能运行旧二进制作为当前源码证据。
 

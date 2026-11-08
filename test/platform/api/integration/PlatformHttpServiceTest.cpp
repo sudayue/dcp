@@ -295,6 +295,10 @@ public:
         if (request.operation == "calculate" && request.selectedOutputEncoding == PayloadEncoding::kBinary) {
             return dcp::plugin::ExecutorOutcome::Succeeded(std::string("binary\0", 7) + request.Input());
         }
+        if (request.operation == "calculate" && request.selectedOutputEncoding == PayloadEncoding::kCbor) {
+            // 模拟插件正文保持不透明，平台不解析或重编码CBOR载荷。
+            return dcp::plugin::ExecutorOutcome::Succeeded(std::string("cbor\0", 5) + request.Input());
+        }
         if (request.operation == "json.binary") {
             return dcp::plugin::ExecutorOutcome::Succeeded(std::string("BTL1\0", 5) + request.Input());
         }
@@ -1072,6 +1076,67 @@ TEST_F(PlatformHttpServiceTest, MethodAndPathValidationIsSharedByGetAndHead)
 
 namespace dcp {
 namespace {
+class PlatformHttpCborOnlyTest : public PlatformHttpServiceTest
+{
+protected:
+    void SetUp() override
+    {
+        m_operations = {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kCbor, {PayloadEncoding::kCbor}}};
+        PlatformHttpServiceTest::SetUp();
+    }
+};
+TEST_F(PlatformHttpCborOnlyTest, DefaultsAndExplicitCborPreserveBytesAndAdvertiseOneOutput)
+{
+    const std::string body = "{\"value\":7}";
+    int calls = 0;
+    for (const auto& accept :
+         {std::optional<std::string>{}, std::optional<std::string>{"*/*"},
+          std::optional<std::string>{"application/cbor"}, std::optional<std::string>{" \tAPPLICATION/CBOR\t "}}) {
+        test::HttpHeaders headers;
+        if (accept) {
+            headers.emplace_back("Accept", *accept);
+        }
+        const auto result = m_client->Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", body, "application/json", headers
+        );
+        ASSERT_TRUE(result.response) << result.transportError;
+        ASSERT_EQ(result.response->statusCode, 200) << result.response->body;
+        ExpectStandardResultHeaders(*result.response, "application/cbor");
+        EXPECT_EQ(result.response->HeaderValue("Vary"), "Accept");
+        EXPECT_EQ(result.response->body, std::string("cbor\0", 5) + body);
+        EXPECT_EQ(m_gate->calls.load(), ++calls);
+        ASSERT_TRUE(WaitTaskDrain());
+    }
+    const auto discovery = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.binary");
+    ASSERT_TRUE(discovery.response);
+    const auto operation = Json::parse(discovery.response->body).at("releases").at(0).at("operations").at(0);
+    EXPECT_EQ(operation.at("input_encoding"), "json");
+    EXPECT_EQ(operation.at("output_encoding"), "cbor");
+    EXPECT_EQ(operation.at("output_encodings"), Json::array({"cbor"}));
+}
+TEST_F(PlatformHttpCborOnlyTest, RejectsOtherOutputsAndCborInputWithoutEnteringPlugin)
+{
+    const std::string body = "{}";
+    for (const auto* accept : {"application/json", "application/octet-stream", "application/x-protobuf"}) {
+        const auto result = m_client->Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", body, "application/json",
+            {{"Accept", accept}}
+        );
+        ASSERT_TRUE(result.response) << result.transportError;
+        EXPECT_EQ(result.response->statusCode, 406);
+        EXPECT_EQ(result.response->HeaderValue("Content-Type"), "application/json");
+        EXPECT_EQ(m_gate->calls.load(), 0);
+    }
+    const auto result = m_client->Request(
+        brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", body, "application/cbor",
+        {{"Accept", "application/cbor"}}
+    );
+    ASSERT_TRUE(result.response) << result.transportError;
+    EXPECT_EQ(result.response->statusCode, 415);
+    EXPECT_EQ(result.response->HeaderValue("Content-Type"), "application/json");
+    EXPECT_EQ(m_gate->calls.load(), 0);
+}
+
 class PlatformHttpOutputSelectionTest : public PlatformHttpServiceTest
 {
 protected:

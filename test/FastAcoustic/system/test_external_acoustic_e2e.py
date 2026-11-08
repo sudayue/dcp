@@ -35,7 +35,7 @@ def run(args):
     descriptor.write_text(checked([plugin, "--inspect"], root))
     description = json.loads(descriptor.read_text())
     assert description["operations"] == [{"name": "calculate",
-                                           "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["binary"]}]
+                                           "input_encoding": "json", "output_encoding": "cbor", "output_encodings": ["cbor"]}]
     checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register",
              "--database", database, "--descriptor", descriptor], root)
     verify_config = root / "verify.yaml"
@@ -81,9 +81,9 @@ def run(args):
         if failure:
             assert output.read_text() == "保留已有结果"
             return result.stderr
-        expected = root / f"{name}-reference.dar"
+        expected = root / f"{name}-reference.cbor"
         checked([reference, source, expected], root)
-        direct = decode_field(expected.read_bytes(), physical)
+        direct = decode_field(expected.read_bytes())
         actual = json.loads(output.read_text())
         assert actual["NRz"] == direct["NRz"] and actual["NRr"] == direct["NRr"]
         assert all(abs(a - b) <= 1e-3 for a, b in zip(actual["TLout"], direct["TLout"])), name
@@ -117,16 +117,16 @@ def run(args):
         second = invoke("active-second", other)
         a = json.loads((root / "active-first-result.json").read_text())["TLout"]
         b = json.loads((root / "active-second-result.json").read_text())["TLout"]
-        direct_a = decode_field((root / "active-first-reference.dar").read_bytes(), physical)["TLout"]
-        direct_b = decode_field((root / "active-second-reference.dar").read_bytes(), other)["TLout"]
+        direct_a = decode_field((root / "active-first-reference.cbor").read_bytes())["TLout"]
+        direct_b = decode_field((root / "active-second-reference.cbor").read_bytes())["TLout"]
         assert all(abs((x + y) / 2 - (u + v) / 2) <= 1e-3 for x, y, u, v in zip(a, b, direct_a, direct_b))
         evidence.extend([first, second, {"case": "active-average", "tolerance_db": 1e-3}])
         bad = copy.deepcopy(physical)
         bad["ResultParts"] = ["unknown"]
         error = invoke("invalid-result-parts", bad, failure=True)
         assert "ResultParts" in error, error
-        evidence.append({"case": "invalid-result-parts", "local_rejection": True, "output_unchanged": True})
-        # 请求关联reader先校验结果选择；SSP字段类型留给正式原核解析，另验真实HTTP错误链。
+        evidence.append({"case": "invalid-result-parts", "http": 400, "output_unchanged": True})
+        # ResultParts与SSP字段类型由服务端维护，验证真实HTTP错误链。
         bad = copy.deepcopy(physical)
         bad["SSP"]["Thorp"] = "not_bool"
         error = invoke("invalid-physical-input", bad, failure=True)

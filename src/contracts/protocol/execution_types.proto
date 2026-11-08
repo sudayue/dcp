@@ -7,6 +7,7 @@ enum PayloadEncoding {
     JSON = 1;
     PROTOBUF = 2;
     BINARY = 3;
+    CBOR = 4;
 }
 
 message ExecutionTarget {

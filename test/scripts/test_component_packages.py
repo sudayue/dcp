@@ -119,7 +119,7 @@ def check_acoustic_result(consumer, base, temporary, label):
     request_file = temporary / "prepared-field.json"
     if not request_file.exists():
         shutil.copy2(ROOT / "test/FastAcoustic/reference/Request.json", request_file)
-    output = temporary / (label + ".tar")
+    output = temporary / (label + ".cbor")
     result = json.loads(execute([sys.executable, consumer, "--endpoint", base,
                                 "--input", request_file, "--output", output], cwd=temporary, timeout=130))
     prepared = json.loads(request_file.read_text())
@@ -129,7 +129,7 @@ def check_acoustic_result(consumer, base, temporary, label):
     from acoustic_field import read_associated
     body, sent = read_associated(output)
     assert sent == prepared
-    field = decode_field(body, sent)
+    field = decode_field(body)
     assert (field["NRz"], field["NRr"]) == (result["NRz"], result["NRr"])
     return body
 
@@ -395,9 +395,9 @@ def run(args, temporary):
     index = json.loads((package / "package.json").read_text())
     assert index["format_version"] == 4 and index["build"]["build_mode"] == mode
     assert index["build"]["cxx_standard"] == 20 and index["build"]["rpc_version"] == metadata["rpc_version"]
-    assert index["build"]["acoustic_schema_version"] == 1
-    assert index["build"]["acoustic_schema_encodings"] == ["binary", "json"]
-    assert index["build"]["acoustic_binary_profile"] == "acoustic_raw_v1"
+    assert index["build"]["acoustic_schema_version"] == 2
+    assert index["build"]["acoustic_schema_encodings"] == ["cbor"]
+    assert index["build"]["acoustic_binary_profile"] == "acoustic_cbor_v1"
     assert {entry["component"] for entry in index["components"]} == {"platform", "acoustic", "model"}
     packages = {entry["component"]: json.loads((package / entry["path"]).read_text())
                 for entry in index["components"]}
@@ -594,7 +594,7 @@ def run(args, temporary):
         assert failed_role.returncode != 0 and "已恢复原配置" in failed_role.stderr, failed_role
         assert config.read_bytes() == previous_config
         assert child_status(ctl, "platform")["phase"] == "ready"
-        assert_same_field(check_acoustic_result(consumer, "http://127.0.0.1:8710", temporary, "recovered-acoustic"), default_result, json.loads((temporary / "prepared-field.json").read_text()))
+        assert_same_field(check_acoustic_result(consumer, "http://127.0.0.1:8710", temporary, "recovered-acoustic"), default_result)
         # 初次启动、失败候选和恢复原配置均记为真实启动，普通 stop/start 不能补充额度。
         recovered = child_status(ctl, "platform")
         assert recovered["starts_in_window"] == 3 and recovered["remaining_start_budget"] == 0, recovered
@@ -622,7 +622,7 @@ def run(args, temporary):
                                           "--config=" + str(acoustic_config)], cwd=prefix, timeout=10))
         assert description["plugin_id"] == "dcp.acoustic"
         assert description["platform_endpoint"] == f"127.0.0.1:{worker}"
-        assert_same_field(check_acoustic_result(consumer, base, temporary, "configured-acoustic"), default_result, json.loads((temporary / "prepared-field.json").read_text()))
+        assert_same_field(check_acoustic_result(consumer, base, temporary, "configured-acoustic"), default_result)
         execute(["python3", ROOT / "test/scripts/test_standalone_e2e.py", "--build-dir", build,
                  "--platform-bin", prefix / "bin/dcp_platform", "--model-bin", prefix / "plugins/model/bin/dcp_plugin_model",
                  "--mode", "separated", "--workers", "2"], timeout=60)
@@ -682,7 +682,7 @@ def run(args, temporary):
         assert json.loads(state_path.read_text())["removed_components"] == ["acoustic"]
         execute([ctl, "plugin", "install", "acoustic", "--source", package], timeout=90)
         assert child_status(ctl, "acoustic")["phase"] == "ready"
-        assert_same_field(check_acoustic_result(consumer, base, temporary, "reinstalled-acoustic"), default_result, json.loads((temporary / "prepared-field.json").read_text()))
+        assert_same_field(check_acoustic_result(consumer, base, temporary, "reinstalled-acoustic"), default_result)
         execute([ctl, "plugin", "disable", "acoustic"], timeout=90)
         assert child_status(ctl, "acoustic")["phase"] == "stopped"
         execute([ctl, "plugin", "uninstall", "model"], timeout=90)
@@ -781,7 +781,7 @@ def run(args, temporary):
         assert "插件 ID" in plugins and plugins.count("model.propogation.1") == 2, human
         assert plugins.count("已登记") == 2 and "进程状态" in plugins and "PID" in plugins, human
         runtime = json_command(ctl, "status", "plugins", "--format=json")["runtime"]
-        assert runtime["version"] == 14 and runtime["fresh"], runtime
+        assert runtime["version"] == 15 and runtime["fresh"], runtime
         assert {row["scope"] for row in runtime["plugins"]} == {"local", "cluster"}, runtime
         assert "model_node02" in human and "model_node" in human, human
         print("多 Model 实例实际显示：\n" + human)

@@ -3,7 +3,7 @@ a574c650eb2c147d2554f0e5a39029bc6c3b9e26df7378daee9d9e65499ed022  .gitignore
 27a3ad38094ca662db47ba559ee1838d8f1f0d9a48b48fdf6acac8d0817d554e  bin/conan
 63a709fb6fbdb2c19b451fd98bfd233c317ad1be247ab3032a5c9bf80e5a04de  bootstrap.sh
 4ffee9876870b21923d9ef7243f9edf2fd9f6bc04d2f7b2da7c878ede64db1e6  cache-lease.sh
-0f407bf771bb279eb81e8256f4da7e1a464099882c755e48c9b72b8d32c8f41e  cache/Manifest.json
+21967ea59f20a1c9d51bb9ac9fa2672e4e8028abfde7427e625312a550097050  cache/Manifest.json
 c1eb547a18aa5d7c4002f65d68639e3f79f0d2260022d4d53c9c2f9288e9c852  cache/recipes/abseil/20260107.1/conandata.yml
 7bcdc2190b203d140e16c6355bc09f3d4e50ff89eea22589f41a5ddef7d751e4  cache/recipes/abseil/20260107.1/conanfile.py
 6f4c5bfb912913d189c8dd03bf31eac62c80e8ea5d1802d391aa9ace187681ed  cache/recipes/abseil/20260107.1/conanmanifest.txt
@@ -57,6 +57,10 @@ b37580545c3cf41c0236ac50ed384ae6066c07df92944f2b1dc4ea13ba5a1dcb  cache/recipes/
 732237a6923dd6f49ebfda8a239e39bdf39e2ee14aa826ceb529efd5014c81bb  cache/recipes/stduuid/1.2.3/conanfile.py
 0d2dc1c9b16be960d1aac0dfa4579c6c5ee15d273568cf79126825bea60cf08e  cache/recipes/stduuid/1.2.3/conanmanifest.txt
 21c06eaee85cb27aa547061d4bede6433e80333ad2863474052f3e9b0c4ae11b  cache/recipes/stduuid/1.2.3/patches/1.2.3-handle-span-header.patch
+efadbe7dae2a7fd5928f1f8cef249c5fc7ba72222b6a2c02c24f1ea3003952e5  cache/recipes/tinycbor/0.6.0/conandata.yml
+3dd0bb3c8da49bafb38a3e55c44e2a7b382eb57e7581d86513913543cd70ea63  cache/recipes/tinycbor/0.6.0/conanfile.py
+6250100a96fa2a1e6f541e3be5018584e86ee7cdbba7d6b67e1ec28511af737d  cache/recipes/tinycbor/0.6.0/conanmanifest.txt
+6f840ea33c4011144ab446c04a564d57533ad4861f295099e3f71bb50ee3d9cc  cache/recipes/tinycbor/0.6.0/patches/0.6.0/001-build-system.patch
 7b2d661c80688aaa0120ec8ac09a045a961280af2e8f9769957f71a6fe0bbaea  cache/recipes/yaml-cpp/0.8.0/conandata.yml
 b4f2f6fb715caef327eb7b50200d47469907cfc4fdd8b5a734c851fe1123e9ec  cache/recipes/yaml-cpp/0.8.0/conanfile.py
 ec189c42cb0fd0c04be99794bf5901c756c08e0bffb8a58d0317a1127ccd0493  cache/recipes/yaml-cpp/0.8.0/conanmanifest.txt
@@ -79,6 +83,7 @@ af86876cd6f255a133e7ecf8f890726ec0c06df9569b01c4e69e0ed6083d1aba  cache/sources/
 bf748cf5bbd3b84cd39b143710e6eb3625c06ada4c4c70506851c05c19320ac5  cache/sources/spdlog-1.14.0.tgz
 b93ad34951355701243184c073c9540021a3b2c30271157ddad31d0312d60959  cache/sources/sqlite3-3.45.0.tgz
 1ba5b4604b2f93f957bc7c01905f99cba6a29f94bf17870f12d7fa6ef4fbc185  cache/sources/stduuid-1.2.3.tgz
+a3c11ba2c18bc559cced9544ae402a52c6cccb20b3b5c2fb5527880afcd894a4  cache/sources/tinycbor-0.6.0.tgz
 aa2bc6514f69d138245db87b4cbc3f425709fab9c5ad2345a578cb73fdf6a3a5  cache/sources/yaml-cpp-0.8.0.tgz
 a3020d4ae08814583284101e2a416b77c81c5df3b13758df52e2da50259c01c3  cache/sources/zlib-1.3.2.tgz
 9e5bf69e2782f456019a9ff4ae5282cfa6068159c5139f299c3db441232135dc  conan/conan-2.29.1-py3-none-any.whl

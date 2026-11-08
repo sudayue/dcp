@@ -1,6 +1,6 @@
 /**
  * @file RuntimeDbTest.cpp
- * @brief RuntimeDb 格式13只写运维投影测试
+ * @brief RuntimeDb 格式15只写运维投影测试
  */
 
 #include <array>
@@ -183,7 +183,7 @@ TEST(RuntimeSnapshotTest, ComparesBothSourcesByValueAndPreservesNodeOrder)
     EXPECT_NE(original, independent);
 }
 
-TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionFourteen)
+TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionFifteen)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
@@ -191,8 +191,8 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionFourteen)
 
     ReadOnlyDb reader(m_dbPath);
     ASSERT_TRUE(reader.IsOpen());
-    EXPECT_EQ(14, reader.Int64("PRAGMA user_version"));
-    EXPECT_EQ("dcp.platform.runtime.v14", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
+    EXPECT_EQ(15, reader.Int64("PRAGMA user_version"));
+    EXPECT_EQ("dcp.platform.runtime.v15", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(getpid(), reader.Int64("SELECT owner_pid FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ("master", reader.Text("SELECT mode FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(0, reader.Int64("SELECT ready FROM runtime_meta WHERE singleton=1"));
@@ -203,7 +203,7 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionFourteen)
 
 TEST_F(RuntimeDbTest, RebuildsManagedVersionsOnlyWithMatchingMarker)
 {
-    for (const int version : {7, 8, 9, 10, 11, 12, 13, 14}) {
+    for (const int version : {7, 8, 9, 10, 11, 12, 13, 14, 15}) {
         RemoveFiles();
         sqlite3* raw = nullptr;
         ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &raw));
@@ -220,8 +220,8 @@ TEST_F(RuntimeDbTest, RebuildsManagedVersionsOnlyWithMatchingMarker)
         RuntimeDb projection(MakeOptions());
         ASSERT_EQ(RuntimeDbInitResult::kReady, projection.Initialize(getpid()));
         ReadOnlyDb reader(m_dbPath);
-        EXPECT_EQ(14, reader.Int64("PRAGMA user_version"));
-        EXPECT_EQ("dcp.platform.runtime.v14", reader.Text("SELECT projection_kind FROM runtime_meta"));
+        EXPECT_EQ(15, reader.Int64("PRAGMA user_version"));
+        EXPECT_EQ("dcp.platform.runtime.v15", reader.Text("SELECT projection_kind FROM runtime_meta"));
         EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM sqlite_master WHERE name='stale_data'"));
     }
 }
@@ -229,11 +229,8 @@ TEST_F(RuntimeDbTest, RebuildsManagedVersionsOnlyWithMatchingMarker)
 TEST_F(RuntimeDbTest, PreservesMismatchedAndUnknownProjectionMarkers)
 {
     const std::vector<std::pair<int, std::string>> markers{
-        {7, "dcp.platform.runtime.v8"},
-        {8, "dcp.platform.runtime.v7"},
-        {8, "other.runtime.v8"},
-        {8, ""},
-        {9, "dcp.platform.runtime.v12"}
+        {7, "dcp.platform.runtime.v8"},  {8, "dcp.platform.runtime.v7"},   {8, "other.runtime.v8"},         {8, ""},
+        {9, "dcp.platform.runtime.v12"}, {15, "dcp.platform.runtime.v14"}, {14, "dcp.platform.runtime.v15"}
     };
     for (const auto& [version, marker] : markers) {
         RemoveFiles();
@@ -260,7 +257,7 @@ TEST_F(RuntimeDbTest, PreservesMismatchedAndUnknownProjectionMarkers)
 
 TEST_F(RuntimeDbTest, PreservesProjectionMarkerWithEmbeddedNullSuffix)
 {
-    for (const int version : {10, 11, 12}) {
+    for (const int version : {10, 11, 12, 14, 15}) {
         RemoveFiles();
         std::string marker = "dcp.platform.runtime.v" + std::to_string(version);
         marker.push_back('\0');
@@ -329,7 +326,9 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     auto compute = descriptor.contract.operations[0];
     compute.name = "solve";
 
-    compute.inputEncoding = PayloadEncoding::kBinary;
+    compute.inputEncoding = PayloadEncoding::kCbor;
+    compute.outputEncoding = PayloadEncoding::kCbor;
+    compute.outputEncodings = {PayloadEncoding::kCbor};
     descriptor.contract.operations.push_back(compute);
     auto worker = MakeWorker("worker-a", 1, {descriptor}, true, [](auto& instances) {
         instances[0].advertisement.enabledOperations = {
@@ -350,8 +349,8 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     );
     EXPECT_EQ(reader.Text("SELECT plugin_instance_id FROM plugin_runtime"), worker.Instances()[0].instanceId);
     EXPECT_EQ(reader.Int64("SELECT effective_max_live_sessions FROM plugin_runtime"), 64);
-    EXPECT_EQ(reader.Text("SELECT input_encoding FROM operation_runtime WHERE operation='solve'"), "binary");
-    EXPECT_EQ(reader.Text("SELECT output_encoding FROM operation_runtime WHERE operation='solve'"), "binary");
+    EXPECT_EQ(reader.Text("SELECT input_encoding FROM operation_runtime WHERE operation='solve'"), "cbor");
+    EXPECT_EQ(reader.Text("SELECT output_encoding FROM operation_runtime WHERE operation='solve'"), "cbor");
 }
 TEST_F(RuntimeDbTest, BatchWritesKeepOptionalValuesIndependentBetweenRows)
 {
@@ -499,7 +498,7 @@ TEST_F(RuntimeDbTest, OptionalDisplayMetadataIsPreservedWithoutChangingProjectio
     control.displayName = std::string("显\0示\n\r\x1b", 10);
     ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker-a", 1, {empty, control}, true)}));
     ReadOnlyDb reader(m_dbPath);
-    EXPECT_EQ(reader.Int64("PRAGMA user_version"), 14);
+    EXPECT_EQ(reader.Int64("PRAGMA user_version"), 15);
     EXPECT_EQ(reader.Text("SELECT display_name FROM plugin_runtime WHERE plugin_id='test.model.1'"), "");
     EXPECT_EQ(
         reader.Text("SELECT hex(display_name) FROM plugin_runtime WHERE plugin_id='test.model.2'"),

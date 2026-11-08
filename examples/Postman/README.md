@@ -3,7 +3,7 @@
 本目录提供 [DCP.postman_collection.json](DCP.postman_collection.json)，用于验收安装后从 HTTP 请求到完整声学结果返回的链路。
 如需不配置任何变量、直接访问本机默认端口，请导入 [DCP.local.postman_collection.json](DCP.local.postman_collection.json)，URL 和完整 Body 均已填写。
 
-以下示例对应当前 `VERSION` 的 **1.6.1 / Linux x86_64 / Release**，在 Linux 或 WSL Ubuntu 的 Bash 中执行。
+以下示例对应当前 `VERSION` 的 **2.0.0 / Linux x86_64 / Release**，在 Linux 或 WSL Ubuntu 的 Bash 中执行。
 Windows 的 Postman 可连接 WSL 内的服务；若 `127.0.0.1` 无法访问，先确认 Windows 到 WSL 的端口转发和防火墙配置。
 
 自动测试的实际通过情况以本机命令输出为准；Postman 的正常计算必须在服务安装并启动后执行。
@@ -53,13 +53,13 @@ cd "$DCP_REPO"
 python3 scripts/build/package.py release
 
 cd "$DCP_REPO/build/dist"
-sha256sum -c dcp-1.6.1-linux-x86_64-release.tar.gz.sha256
-tar -xzf dcp-1.6.1-linux-x86_64-release.tar.gz
-cd dcp-1.6.1-linux-x86_64-release
+sha256sum -c dcp-2.0.0-linux-x86_64-release.tar.gz.sha256
+tar -xzf dcp-2.0.0-linux-x86_64-release.tar.gz
+cd dcp-2.0.0-linux-x86_64-release
 ```
 
 SHA-256 命令必须在归档所在目录执行，校验成功应显示 `OK`。
-发布物为 `build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz` 及同名 `.sha256` 文件，解包目录同名。
+发布物为 `build/dist/dcp-2.0.0-linux-x86_64-release.tar.gz` 及同名 `.sha256` 文件，解包目录同名。
 如果目录已存在，先选择新的解包位置，避免把旧文件混入本次验收。
 版本或目标架构变化时，以本次生成的实际包名替换以上文件名。
 
@@ -117,24 +117,38 @@ sudo /opt/dcp/bin/dcpctl plugin list
 ```http
 POST {{baseUrl}}/api/dcp/v4/plugins/{{acousticPluginId}}/calculate
 Content-Type: application/json
-Accept: application/octet-stream
+Accept: application/cbor
 ```
 
 请求正文已内嵌 [Request.json](../FastAcoustic/Request.json) 的完整物理 JSON，无需上传文件，也不需要额外鉴权或业务请求头。
 北向请求正文统一最多 4 MiB（4,194,304 字节），按实际编码后的字节数计算；分块上传同样累计检查，结果大小另有限制。
-默认请求为 3 × 5 接收网格，不指定求解线程。可以在 Body 中修改物理输入；成功断言从当前请求读取两个接收网格，
-支持数量对象和坐标数组，而非只接受固定样例维度。修改必须保持物理输入与求解容量合法。
+默认请求为 3 × 5 接收网格，不指定求解线程。可以在 Body 中修改物理输入；成功断言直接使用响应自带的实际 shape 解释数值。
+请求快照用于复现和展示坐标标签，解码不依赖请求网格尺寸。修改必须保持物理输入与求解容量合法。
 任务根据物理参数自动拆分工作块，由 max_running 决定的共享池执行；旧 NumThreads 兼容忽略，工作并行度只在服务端日志中记录。
 
-**一次 POST 同步返回完整结果**，成功应为 HTTP `200`、`Content-Type: application/octet-stream`，
-使用精确的 `Content-Length` 或标准 `Transfer-Encoding: chunked` 分帧；仅支持紧凑 binary，样例为**120字节**（15个double），没有公共包头或目录。显式请求 Accept: application/json 返回 406；集合的错误边界包含此用例。
-全部字段按小端固定宽度编码，TL 正文按深度主序排列。ResultParts 显式选择附带结果；ResultFormat 已删除。
-集合按实际请求验证固定布局、实际长度、请求网格和TL有限值，保留40×40有界预览；Raw 中的二进制显示为乱码属正常现象。
-发送后点击响应区 **Visualize**，查看 TL（dB）数值表。
-默认 3×5 网格完整显示；大网格仅预览前 40 行×前 40 列，并明确标注截取范围。完整原始响应可保存为 `Result.btl`。
+**一次 POST 同步返回完整结果**，成功应为 HTTP `200`、`Content-Type: application/cbor`，
+使用精确的 `Content-Length` 或标准 `Transfer-Encoding: chunked` 分帧；声学唯一输出为 `acoustic_cbor_v1`。
+显式请求 `Accept: application/json` 或 `application/octet-stream` 返回 406；集合保留 JSON 输出406用例。
+根对象包含 `format`、`runType` 和命名 `parts`，每类结果携带状态；连续数值使用 RFC 8746 typed arrays，
+记录使用最多4096条的命名列块，分组累计终点保留原顺序。TL 为 float64，按深度主序排列。
+`ResultParts` 显式选择附带结果；`ResultFormat` 已删除。
+
+集合脚本通过 `pm.require('npm:cbor-x@1.6.9')` 使用固定版本标准 CBOR 库，检查 profile、状态、shape、标签、
+列块和分组结构，再生成40×40有界TL预览；没有手写 CBOR 解析器。Postman 需支持 `pm.require` 并能够首次获取该标准包。
+发送后点击响应区 **Visualize**，查看 TL（dB）数值表；默认3×5网格完整显示，大网格只预览前40行×前40列。
+Raw 中的 CBOR 显示为乱码属正常现象，完整原始响应可保存为 `Result.cbor`；保存时保留响应原字节。
 当前接口无需再轮询 Job 或调用结果下载接口。
 响应脚本使用 Postman 的 [pm.response](https://learning.postman.com/docs/tests-and-scripts/write-scripts/postman-sandbox-reference/pm-response)
-及 SDK [Response.stream](https://www.postmanlabs.com/postman-collection/Response.html) 读取原始二进制，避免 UTF-8 转换改变浮点字节。
+及 SDK [Response.stream](https://www.postmanlabs.com/postman-collection/Response.html) 读取原始字节，避免 UTF-8 转换改变浮点载荷。
+
+本地脚本合同测试使用同一标准包模拟 `pm.require`，覆盖两个集合的主链路与短连接脚本、独立科学夹具、错误标签、
+列块/分组和HTTP分帧；它不代表已经连接实际服务：
+
+```bash
+npm install --prefix build/test-dependencies/postman --no-save --package-lock=false cbor-x@1.6.9
+NODE_PATH="$DCP_REPO/build/test-dependencies/postman/node_modules" \
+  python3 -B test/FastAcoustic/system/test_postman_result_contract.py
+```
 
 默认没有实际 Model 模型包，因此本集合不提供虚构的可运行 Model 计算请求。
 测试通过说明 HTTP 接入、实际执行与完整结果交付链路可用，以及上述错误边界符合合同；
@@ -151,18 +165,19 @@ Accept: application/octet-stream
 ## 6. 用仓库 Python 客户端复核完整结果
 
 如需自动校验并落盘，可在服务运行期间执行以下命令；它通过 HTTP 访问刚安装的程序，不链接构建目录的 DCP 库。
-客户端只依赖 Python 标准库，代码来自源码仓库，不要求运行包自带示例。
+客户端要求 Python ≥3.8 与 `cbor2==5.6.5`，代码来自源码仓库，不要求运行包自带示例。
 
 ```bash
-python3 -I -S "$DCP_REPO/examples/FastAcoustic/HttpClientMain.py" \
+python3 -m pip install -r "$DCP_REPO/examples/FastAcoustic/requirements.txt"
+python3 "$DCP_REPO/examples/FastAcoustic/HttpClientMain.py" \
   --endpoint http://127.0.0.1:8710 \
   --input "$DCP_REPO/examples/FastAcoustic/Request.json" \
-  --output "$DCP_INSTALL_ROOT/Result.btl" \
+  --output "$DCP_INSTALL_ROOT/Result.cbor" \
   --timeout-ms 130000
 ```
 
-默认输入成功时输出一行 JSON，含 `NRz: 3`、`NRr: 5`、`result_bytes: 120` 及耗时，不含实际线程数，
-并在完成格式、长度与有限数值校验后保存结果。systemd 安装也可使用相同客户端和输出路径，只需保证输出目录存在且当前用户可写。
+默认输入成功时输出一行 JSON，含 `NRz: 3`、`NRr: 5`、实际 `result_bytes` 及耗时，不含实际线程数，
+并在完成 CBOR 结构与数值校验后保存原始响应。systemd 安装也可使用相同客户端和输出路径，只需保证输出目录存在且当前用户可写。
 
 ## 7. 测试结束后的启停
 

@@ -59,6 +59,56 @@ Postman 合同发现两份示例仍使用旧字段，修正后单独补跑通过
 不将中途失败或跳过计为通过。差异检查及涉及 C++ 文件 LLVM 18 格式检查通过。
 未运行全仓、Debug、Sanitizer、aarch64 或仓库外客户端；未提交、部署或发布。
 
+## 2026-11-05 CBOR 适用性审查与隔离探针
+
+审查基线为 `bbfd5f1a`，开始时工作区干净。按用户选择，本轮只审查源码、制订方案并运行隔离探针，
+不修改生产协议、源码或依赖。适用边界、迁移阻断点、分阶段验收和未决事项集中在
+[work-items.md 的 C07](work-items.md#c07cbor-业务载荷适用性与迁移方案)，不作为现行设计或实施完成证据。
+
+静态核对覆盖 contracts/protocol、transport、HTTP、Model/FastAcoustic 插件、Payload、输入快照、
+运维投影与受管进程管理两端。当前源码只声明 JSON/Protobuf/Binary；从 HTTP 接纳、合同校验、
+线上枚举/位图到 SQLite CHECK 均没有 CBOR 能力。未把这些扩展限制记为当前运行故障。
+
+隔离证据目录为 `build/verification/cbor-review-20261105/`，实际执行：
+
+```bash
+python3 -B build/verification/cbor-review-20261105/run_probe.py
+git diff --check
+```
+
+探针脚本从已配置 Release 的 CMakeDeps 查实际头文件，使用 nlohmann_json 3.12.0、G++ 15.2.0、
+C++20 与项目统一 JSON 功能宏；先执行 LLVM 18 格式检查，再以 -O2/-Wall/-Wextra/-Werror 编译。
+完整命令、源码/依赖/夹具 SHA256 见 `commands.json`，编译输出见 `probe-build.log`，
+实测结果见 `probe-results.json`，断言及缺失输入失败日志分别见 `probe-assertions.log`、
+`probe-missing-input.log`。这些属于可复查的本机隔离材料，不注册为生产 CTest 或新增依赖。
+
+| 请求夹具 | 原文 JSON 字节 | 紧凑 JSON 字节 | CBOR 字节 | 相对紧凑 JSON 减少 |
+|---|---:|---:|---:|---:|
+| examples/FastAcoustic/Request.json | 1845 | 1065 | 848 | 20.38% |
+| test/FastAcoustic/reference/Request.json | 1864 | 1080 | 860 | 20.37% |
+
+两份夹具均通过 DOM → CBOR → DOM 相等断言。紧凑 JSON 单列比较，避免把去掉空白的收益计为 CBOR 收益。
+没有计时或 RSS 测量，不能据此宣称解析更快、算法更快或端到端改善。
+
+固定版本的行为探针另确认：
+
+- 默认 strict 拒绝第二个尾随 data item、截断文本、整数 map 键和默认不允许的 semantic tag。
+- strict 仍接受重复文本键（后者覆盖前者）、非法 UTF-8 文本、不定长数组、非最短整数和 NaN/Inf。
+  非法 UTF-8 直到 dump 才报错；NaN/Inf 经 JSON 文本 dump 变为 null，证明文本转码会改变语义。
+- uint64 最大值、有限 double、负零、null、binary 可经 CBOR 保留；binary 经 dump/JSON parse 后成为 object，
+  因此不能用 JSON 文本往返替代类型保真验证。
+- 缺失夹具返回非零，未把空选择或解析失败当成功；探针断言全部通过。
+  strict 在这里检查完整消费，不代表重复键、Unicode、资源或确定性策略已满足。
+
+实现依据核对
+[nlohmann/json v3.12.0 源码](https://github.com/nlohmann/json/blob/v3.12.0/include/nlohmann/json.hpp)，
+不使用新版文档新增参数推断当前库能力；标准背景见
+[RFC 8949](https://www.rfc-editor.org/rfc/rfc8949.html)。
+
+文档差异检查通过。未运行生产构建/CTest、完整业务、跨语言客户端、Global、独立 dcp-client、
+Debug、Sanitizer 或 aarch64；未进行真实性能基准，未提交、部署或发布。
+两个固定请求仅支持进一步试点判断，不代表全量请求分布或迁移已获收益。
+
 ## 2026-11-04 FastAcoustic文档补充与提交前复核
 
 补齐插件设计中的组件职责、依赖、请求与字节所有权、资源初始化/排空、停止和失败码映射。
@@ -410,7 +460,7 @@ JSON从同一次原核结果直接增量写出。两者共用Executor和常驻�
 
 本轮基线、失败、复验与最终产物均保存在[独立证据目录](../build/verification/acoustic-two-format-20261102T112208Z/)。
 `baseline-source/`、`baseline-manifest.json`保存开工时69份已有改动；历史DAR1证据保留，不覆盖为新格式证据。
-当前协议见[prepared-field-protocol.md](prepared-field-protocol.md)，字段表见[dar1-layout.json](dar1-layout.json)；后者文件名保留，正文没有DAR1 magic。
+当前协议见[prepared-field-protocol.md](prepared-field-protocol.md)，该阶段字段表可由`git show b89bf3d9:docs/dar1-layout.json`读取；当时正文没有DAR1 magic，旧表现已退役。
 
 | 范围 | 实际结果及证据 |
 |---|---|
@@ -744,13 +794,14 @@ Conan 输出保存在 `build/<mode>/conan-install.log`，`--verbose` 提供完�
 
 ### 科学与二进制结果
 
-现行范围是Bellhop受控原核、FastAcoustic接入、紧凑binary和独立消费者；模式、单位与可用性见
+现行范围是Bellhop受控原核、FastAcoustic接入、CBOR结果和独立消费者；模式、单位与可用性见
 [prepared-field-protocol.md](prepared-field-protocol.md)。原核边界见 [resources/fastaf/README.md](../resources/fastaf/README.md)。
 
-- 同编译条件下以原核直调/串行参考检查有效数据；标准迁移与接入变化保留逐字节对照。
+- 同编译条件下以原核直调/串行参考检查有效数据；接入变化保留适用的逐字节对照；协议迁移比较相同科学值、形状、状态与分组，不能要求不同格式字节相等。
   串行参考精确检查，并行浮点累加沿用当前消费者的 1e-3 dB 判据；不能重录参考或放宽容差收口。
   同实现散列只证明结果一致，不能代替独立科学正确性证据。
-- 紧凑binary按实际提交请求校验固定布局、小端标量、实际局部数量、分组终点、有限TL和总字节额度；没有公共包头/目录。
+- CBOR正文自带profile、实际shape和状态；校验标准typed标签/长度、列块同长、分组终点、有限TL、截断和尾随字节，不依赖请求网格。
+  命名记录列按消费者实际使用核对名称和精度；基础结构通过不等于已校验所有未消费科学列的语义。
   损坏结果整体拒绝，不截断记录冒充成功；JSON仅用于请求和平台错误，不作为声学成功结果。
   独立 Python/C++ 消费者与 HTTP 三拓扑共同覆盖实际公开合同。
 - 原核未计算或未留存的数据明确不可用；HFM 事件不是最终 RL，Arrivals 原容量是否舍弃记录仍不可知。
@@ -1051,3 +1102,229 @@ HTTP 以81条验证2项，以361条验证9项及旧 NumThreads 字段兼容忽�
 本轮未跑全仓测试、TSan、aarch64或客户端npm；未新增跨节点性能、多请求吞吐或声线数/积分步长科学收敛验证。
 32条是本轮确认的固定分工策略，不将此前单机单请求的性能实验表述为集群吞吐最优证据。
 未部署。证据与源码摘要位于 build/verification/min-rays-32/。
+
+## 2026-11-05：CBOR输出迁移阶段一执行
+
+基线b89bf3d9，原核包含7ec32e24的最低32条分工。只新增隔离性能/科学对照工具，
+未修改生产编码、原核/插件、正式依赖、版本、RPC、投影或独立客户端，未提交或部署。
+完整方法与复跑入口见[test/FastAcoustic/performance/cbor/README.md](../test/FastAcoustic/performance/cbor/README.md)。
+
+用户更新了时间门槛：对编码和完整编解码分别判断，raw p95不足1ms时允许增加最多1ms，
+否则仍最多回退20%。内存门槛保持原定大结果≤1.1倍、小结果增量≤2MiB。
+
+固定单CPU、Release、五轮交错、每轮20次预热及200次采样；以下只采用修正后的标准标签和正确规模结果：
+
+| Event记录数 | 编码p95 raw→CBOR | 完整编解码p95 raw→CBOR | 更新门槛 |
+|---|---|---|---|
+| 4096 | 0.148→0.818ms | 0.787→0.950ms | 通过 |
+| 131072 | 16.164→23.313ms | 32.396→41.021ms | 编码+44.2%、完整+26.6%，未通过 |
+
+两组编码及独立解码VmHWM通过。131072条约35MB，未满足保留的20%门槛，因此按计划停在原型阶段，
+没有启动公共协议/消费者迁移或旧codec删除；不将源码已完成的隔离原型视为生产交付。
+
+Event六组字段/分组/特殊值、额度、取消恢复、损坏正文对照通过；最终原型ASan/UBSan六组通过，
+仅新增原型代码插桩，复用core/TinyCBOR库未重插桩，不等同全量原核Sanitizer验收。
+Python cbor2==5.6.5和Node cbor-x==1.6.9各六份Event夹具逐字段通过，错误标签及尾随项负例明确失败。
+Python3.14使用纯Python cbor2，Event无float32列，因此不宣称float32跨语言科学值已验证。
+补充TL/多结果/Ray/Arrival共16组科学/失败恢复和7个工具错误路径通过，32条单次功能烟测不计为性能验收。
+
+跨语言核对发现初版浮点标签错误，已按RFC8746更正float32/float64小端标签为85/86，全部有效证据重跑；
+另修复科学夹具循环遮蔽测量规模，并核对每个子进程的记录数与冻结配置一致。
+错误标签/误选规模材料保存在invalid-float-tags和invalid-record-selection，不参与当前结论。
+
+证据位于build/verification/cbor-phase1-20261105/：gate-summary.json、event-131072/gate-summary.json、
+run-standard日志、原始r*-*.json、science-final.json、asan-results-standard.json、cross-language/和other/。
+准备脚本仅格式整理后重编，原型二进制与正式测量时SHA256一致。新增工具3项合同测试、Cpp格式与Python语法检查通过。
+未运行其他场景正式性能、CBOR三拓扑、全仓回归、客户端npm、离线分发刷新或目标架构验收。
+
+
+## 2026-11-05：CBOR生产迁移验收
+
+最新状态：2026-11-06用户已批准大Event full增量+60ms例外，冻结样本重判为9项原门槛通过、1项例外接受。
+下文各阶段20ms/9/10结论按当时规则保留，最新验收见本节末“性能例外批准与冻结证据重判”。
+
+用户后续接受大结果的绝对耗时增加，授权继续迁移；本节覆盖上一节“停在阶段一”的当时结论。
+大结果为旧正文≥1MiB或Event/RayPoint/Arrival等记录≥4096，编码和完整编解码p95各允许raw+20ms；
+小结果旧p95<1ms允许+1ms，否则仍≤raw×1.2。连续数组按正文大小判断，不按标量数当记录。
+131072在Event场景中是记录条数，旧正文35,389,960B（约33.8MiB），不是声线数。
+RSS仍为大结果≤旧1.1倍、小结果≤旧+2MiB，正文大小单列报告。
+
+生产仅CBOR成功输出，JSON请求/错误保持；DCP及内置插件2.0.0、RPC18、声学schema2、投影15，静态身份Schema12不变。
+core/output/reader分别隔离；旧固定布局Format/Request/Writer/codec及旧BTL/BAC→raw性能驱动实际删除。
+原核src本轮无新增改动，插件无新增物理参数校验；11类科学映射仍由独立output维护。
+
+主要证据目录：build/verification/cbor-production/、cbor-phase1-20261105/production/，
+跨仓客户端及外部C++实际消费者见cbor-phase1-20261105/client/Report.md。
+
+已完成：
+
+- 正式DCP_BUILD_JOBS=2 ./scripts/build.sh release成功；声学正式隔离套件12/12通过，含三种真实HTTP拓扑、全部科学结果、额度/取消恢复。
+- 公共编码/RPC/HTTP/投影/快照7个CTest目标通过。Postman108场景及406脚本、Python45场HTTP与7科学夹具全截断、C++18桥边界通过。
+- 外部C++五参数入口经combined和control/execution各14场真实科学/错误/并发恢复通过；Windows真实客户端CBOR预览、.cbor原字节下载、请求归档和JSON错误展示通过。
+- 独立client npm ci、npm run verify通过：167项、159通过、8项原有跳过；跨仓投影合同8项通过，已有dirty基线和声学增量摘要保留。
+- ASan/UBSan独立树6/6通过（原核、分配、线程池、插件、11类科学、reader）。本轮core/output/reader及所需自有闭包插桩，Conan共享库与TinyCBOR未重新插桩；沿用既有BrpcLeak.supp，无新增抑制。
+- 官方离线静态与空缓存Debug/Release闭包各17节点通过；新空home仅从受控recipe/source恢复，无binary，TinyCBOR实际源码构建shared=False/fPIC=True并完成公开API往返。未证明全DCP所有依赖从空缓存完整编译。
+- 最终44个改动手写C++文件LLVM18格式只读检查、34个Python文件AST与git diff --check通过。实际生产目标依赖门禁已通过（dependencies-final.log）；容量余量修正后fast_acoustic12项、ASan/UBSan6项再次通过（*.final.log）。
+
+全仓正式隔离选择132项，首次126项通过、6项失败：test_standalone_e2e.py遗漏PRAGMA14→15导致组件包及四种e2e失败；
+测试目录合同仍断言Model CLI只需两个目标，与已有包含acoustic的真实CLI依赖不一致。两处测试断言已修正，
+受影响5项e2e/组件包和1项目录合同全部定向复验通过；最终132项均已有通过证据。
+日志：all-suite-release.log、public/final-regressions.log、test-catalog-final.log；不把首轮带失败输出记为全通过。
+最初为与Sanitizer合计双并行而启动的单并行构建曾受控中止，随后按DCP_BUILD_JOBS=2完整构建并执行；中止日志另存single-job。
+
+粗预留前的正式性能10场9过1未过：百万网格多结果full p95 raw6.537ms→CBOR32.844ms，
+增量26.307ms，超出+20ms上限6.307ms。该组encode1.901→2.770ms（+0.869ms）、编码RSS1.078倍及独立decode RSS均通过。
+其余2个Event、TL/声线/到达等7场均通过当前时间和内存门槛；完整逐场景表、5轮样本和冻结清单见performance/cbor/README.md与production证据。
+不以局部编码时间通过替代完整编解码失败，不平均抵消场景，也不将旧原型数字套用最终实现。
+
+过程中发现并修正：多结果末段17.3KiB触发字符串16→32MiB扩容，导致编码RSS1.160倍。
+在原容量提示中加入受本次Limit约束、最多64KiB且不超过载荷1/16的余量后，RSS回到门槛内；没有新增物理字段检查或第二份精确BinarySize。
+测试回填曾存在预分配/初始化顺序差异，已改两侧共用同一AppendNumeric及目标所有权；不公平旧轮已标superseded。
+该版本仍有上述真实full时间失败；额外数组级分派诊断没有收益，未据此挑选数据或继续扩大实现。
+所有失败、诊断和原始样本保留；不把当前CBOR工作区称为全部验收完成，不自动提交、发布或部署。
+
+维护收益边界：CBOR删除自定义字节布局及重复BinarySize，但增加typed-array列块、C回调/异常边界及结构读取代码。
+相关输出/读取器/API的C++物理行数1247→1504（+257，含本次12行粗预留），插件执行适配行数基本不变；Python布局读取374→217（-157），客户端相关模块整体并未减少。
+标准库互通、正文自带实际shape/状态且无需请求解码已实测；插件透传、六套Record、旧TL入口和重复TaskGroup的删除属于此前独立整改。
+不将协议迁移表述为求解加速、压缩或自动schema兼容。
+
+未覆盖：aarch64/最低GCC13完整构建、Global/Scjs正式业务接入、真实跨机压力及完整依赖插桩；本次未部署、推送或自动提交。
+
+
+### 完整链路额外耗时的分段诊断（2026-11-05）
+
+对上述多结果1048576场景，隔离副本拆分编码、视图解析、回填和释放；正式五轮数据与生产实现未改。
+同一诊断二进制交错3轮，每轮20次预热、50样本；以下是诊断中位数，不替代正式p95。
+默认raw总5.867ms，CBOR总30.465ms；在setup后仅禁止该诊断进程的自动trim，raw5.951ms、CBOR10.611ms。
+CBOR默认的编码/解析/回填为12.592/4.631/12.921ms，控制后为2.619/4.573/3.160ms。
+默认CBOR每轮编码与回填分别新增6119/6149次minor fault，控制后均0；全部major fault为0。
+默认CBOR释放后arena从50.83MB降至0.28MB，raw持续复用42.26MB；禁止trim后CBOR保留50.83MB。
+释放本身在原计时外，但堆页归还导致下一轮重新建立/清零内存页，耗时落在后续编码和回填中。
+因此完整链路的26.307ms差值主要是当前缓冲分配与同进程循环测试的内存回收交互，不能归为CBOR解析本身。
+诊断仅用于归因，未修改生产分配器、未调整门槛、未将诊断控制结果代替正式失败；生产编码与客户端解码的进程边界也应与基准区分。
+完整源码/命令/阶段样本/因果控制及摘要在production/full-gap-diagnostic/{REPORT.md,summary.json,controls-manifest.json}。
+
+
+### 缓冲扩容的内存口径与整改（2026-11-06）
+
+上述百万网格多结果中，约16MiB是编码正文大小，不是Binary完整路径的内存总量。
+双方还回填相同的vector<double>，约24MiB；旧CBOR另有逐项预留留下的约8MiB空闲堆块。
+其来源是先写TL申请约8MiB，再为TL和原场合计申请约16MiB，复制后释放旧缓冲；
+释放的旧块仍处在分配器arena中。该组完整路径arena约为Binary40.3MiB、旧CBOR48.5MiB，
+额外约8.2MiB；不是Binary16MiB对CBOR64MiB。arena含已分配和空闲堆块，不能与正文/回填重复相加，也不等于进程RSS。
+
+生产现改为在写出前合计已选择、可用的五类连续数值载荷，并留4096B元数据估量；
+移除对应五处逐项提示，记录Blocks/Ends与writer的有限余量策略保持。该粗估不决定线上布局或正文额度，
+无新增字段表、状态、物理参数检查或全局分配器设置；相对上版净增12行。
+原写出回调的检查点与实际追加额度判定保持，一次大分配提前到parts map回调之后，
+因此不承诺取消前申请的容量与旧版完全相同。Release与ASan/UBSan各6项专项复验通过，
+命令、摘要及范围见cbor-production/coarse-reserve-verification.json和coarse-reserve-*.log。
+
+三轮局部诊断中，1000²、1024²、1026²网格Full中位从29.660/31.400/31.428ms降至9.509/9.832/9.981ms，
+相应minor fault消失；这是中位数诊断，正式五轮p95另行复验。8个混合保留响应的整体VmHWM下降，
+但全TL阶段RSS仍增加8.375MiB（5.6%），当时正文容量基本相同；不声称所有请求序列都节省内存。
+通用2的幂扩容方案因邻近规模变慢及混合请求驻留增加而否决，未进入生产。
+
+
+### 一次粗预留后的正式复验（2026-11-06）
+
+生产代码冻结后按同样五轮、20次预热、每轮200样本，在CPU0顺序测量10个场景；
+root的专项编译/回归已结束，采样期仅更新文档与读取证据。全部原始样本与冻结清单在
+production/coarse-reserve-final/，未覆盖旧版本证据，完整表见test/FastAcoustic/performance/cbor/README.md。
+
+原多结果1048576网格场景通过：encode p95 raw4.769ms、CBOR5.398ms；
+Full p95 raw10.692ms、CBOR21.670ms（+10.977ms），中位6.007/10.414ms；
+编码VmHWM为103360/103348KiB，独立解码91536/91516KiB，均通过。
+这与同进程局部诊断共同支持该容量整改，但不把不同批次的p95直接相减作为精确收益。
+
+本轮仍9场通过、1场未过，失败变为131072条Event的Full：raw33.105ms、CBOR77.440ms，
+增加44.335ms，超出+20ms门槛24.335ms。其encode25.097/39.749ms（+14.652ms）通过；
+全部10场的编码时间、编码与独立解码RSS通过。Event的CBOR Full分轮p95为
+46.385/80.385/85.001/44.545/45.092ms，尾部波动明显；当前未定位原因，不归咎于预留改动或环境。
+该整改不改变Event记录编码路径，但不能用上一批Event通过结果替换本轮失败；完整性能验收仍未完成。
+
+本次未继续扩大生产优化或修改门槛。大规模两频两源补充fixture初始化未达到预期维度，
+停止补调并列为未测，不计入科学通过；小规模真实多频/多源仍由既有FullResult回归覆盖。
+
+
+### 大Event完整路径分段诊断（2026-11-06）
+
+仅隔离测试，不改生产。复用现行EventGate和冻结生产对象，3轮×50配对样本中位：
+encode raw13.479ms/CBOR23.177ms，parse0.004/0.779ms，fill15.184/15.325ms，Full28.833/39.376ms。
+各阶段中位数非可加分解；稳定增量约10ms主要落在编码。另加列内边界计时，CBOR编码约23.043ms，
+其中逐列收集6.914ms、写出15.908ms，Binary整个编码13.344ms；计时有扰动，不作精确净增量分摊。
+CBOR32块×40列，逐列借用原核指针取值；Binary按行取齐。两侧均有局部复制，正文只差0.060%，
+不能归为多一份全量模型；CBOR库payload数反而更少，不以调用数量解释增量。
+
+正常样本encode minor fault为8641/8646，fill双方8961、major0，CPU接近墙钟；
+双方都每轮分配/释放约35MiB回填。没有证据把Event原长尾归为先前TL的8MiB空闲arena问题。
+追加有界追踪后CBOR Full累计750样本最大47.516ms，未复现原r1/r2的80/85ms；
+原正式轮未收CPU/缺页，额外长尾仍未定位，9/10和全部失败原始样本保持。
+完整源码、编译/运行命令、阶段原始状态与报告在production/event-full-diagnostic/。
+
+
+### Event低成本优化候选验证（2026-11-06）
+
+只隔离编译和测量，生产无修改。3轮、20预热、每轮50样本，CPU0顺序比较，同快照回填科学值一致。
+131072条Event，4096/1024/512块的编码中位24.693/21.804/20.360ms，Full中位42.160/40.522/42.410ms。
+512省编码约4.3ms但完整路径无收益；1024仅净省约1.6ms，正文多63072B、字段/块解析工作增加。
+另独立测介质规则不变量外提：源码净增8行，编码23.129→22.639ms，Full42.163→42.763ms，未见完整收益。
+因此本次均不合入，不扩大字段模型/抽象，也不修改门槛；原正式9/10与慢区段未定位状态保持。
+只覆盖4096/131072条Event候选对照，未做全部11类、全部科学边界、跨语言性能或候选ASan回归。
+完整表、摘要、源码、编译/运行命令和原始样本在production/event-optimization-20261106/REPORT.md及相邻目录。
+
+
+### Event按行与按列CBOR对照（2026-11-06）
+
+用户要求验证列式是否值得保留。本轮仅隔离原型，生产、协议、原核数据结构和消费者均未改。
+比较原Binary、现列式、字段表每结果一次的标量行式、每行三组标准typed array的行式；
+三种CBOR均分别对照现流式callback与同一直接buffer策略，不用逐条重复40个字段名的map制造劣势。
+所有方案同源40字段、同快照/分组/精度；C++行式单遍直接回填，未先转列或构建DOM。
+
+seed4096/131072各3轮、10预热、每轮30样本；较宽整数wide131072各3轮、5预热、15样本。
+相同Release/GCC15.2、encoder17/consumer20、TinyCBOR0.6静态PIC，固定CPU0串行；全部编译先完成，
+原始wall/CPU/缺页/生命周期与VmHWM保存。此为方案比较，不替代5轮200样本的正式性能验收。
+
+131072条同buffer策略，完整中位/p95：列45.455/50.096ms，typed行51.229/59.686ms，标量行104.194/119.802ms。
+wide同策略完整中位45.188/51.059/103.482ms，结论一致。typed行编码能更快，但解码抵消了收益。
+正文列35411085B、标量行36153530B、typed行36963712B；wide标量行增至37166490B，另外两者固定宽度不变。
+
+必须保留反例：4096条stream完整typed行1.654/2.119ms优于列1.967/2.803ms；
+131072条stream列p95为95.577ms，差于typed行62.376ms。列三轮p95为106.900/52.282/57.913ms，
+同批Binary full p95也升至69.427ms，原因未定位；不能丢弃慢轮或声称所有场景列式都更快。
+
+标准cbor2==5.6.5（Python3.14纯后端+tag_hook/memoryview）及cbor-x==1.6.9（Node20默认GC）独立进程，
+各1预热3样本观察：库解码/typed适配中位，列/标量行/typed行Python为6.995/1075.223/629.307ms，
+Node为17.177/186.996/222.854ms。峰RSS分别Python88.9/221.0/270.1MiB、Node164.2/337.7/502.2MiB。
+这些包含具体适配和运行时对象，不是格式固有内存下限；未测懒tag、自定义读取或Python C扩展，三样本不代表稳定p95。
+
+49组C++字段/特殊值/分组、精确额度/少一字节/停止恢复与坏包检查通过；21对同格式不同writer字节一致。
+两种行式各seed31/4096/131072及wide131072，Python/Node共16组逐值/分组对照通过。
+初校准修正了行式原型用native280B提示低估typed行282B的扩容，不以此原型缺陷作最终比较；全部最终采样用312B保守上界。
+
+工程结论为保留当前Event列式，暂不改协议；行式仍需字段映射与位置/类型分组合同，未见足以支撑消费者迁移的收益。
+原正式9/10与异常长尾状态保持；没有全11类行式、HTTP/RPC迁移、ARM或原型Sanitizer/Fuzz验收。
+完整报告/源码/命令/冻结摘要/原始样本：build/verification/cbor-phase1-20261105/production/row-column-20261106/。
+
+
+### 性能例外批准与冻结证据重判（2026-11-06）
+
+用户明确接受性能例外，将这部分允许差额扩大到60ms。范围仅大Event（旧正文≥1MiB或记录≥4096）
+的完整编码、解码及全量回填full p95；Event encode与其它大结果encode/full仍+20ms，小结果和RSS规则保持。
+run_gate.py的event_time_limit_us/evaluate_event_gate统一维护新规则；run_other.py不改，未添加生产校验或改变列式协议。
+
+对当前coarse-reserve-final的400份原始样本报告，逐项核对1000样本p50/p95、正文和VmHWM后重判，未重跑性能或挑选轮次：
+
+| 场景 | Binary full p95 | CBOR full p95 | 增量 | 新增量上限 | 新总耗时上限 | 余量 |
+|---|---:|---:|---:|---:|---:|---:|
+| Event131072条 | 33.105ms | 77.440ms | 44.335ms | 60ms | 93.105ms | 15.665ms |
+
+10场现已接受：9项按原门槛通过、1项按批准例外接受。coarse-reserve-final原JSON/config/frozen-manifest和旧9/10结论全部SHA未改，
+新结果单独写入production/accepted-event-full-60ms-20261106/{acceptance-summary.json,evidence-integrity.json,REPORT.md}。
+修改前runner源码已封存，SHA与旧config一致；这不是性能改善或长尾根因已解决，不回写历史报告。
+
+实际执行：DCP_CBOR_EVIDENCE=build/verification/cbor-phase1-20261105/production/coarse-reserve-final/event-131072
+配合taskset -c 1-11 python3 -B test/FastAcoustic/performance/cbor/test_tools.py -v，10项全部通过。
+回归覆盖60ms等于/超过、encode仍20ms、两种大结果判定、小结果旧规则及内存不放宽。
+python3 -B .../accepted-event-full-60ms-20261106/reassess.py完成原始样本重判和旧数据完整性核对。
+只变更测试判定及文档，未重复执行生产编译/全仓/HTTP/ASan；原功能/生命周期通过证据和环境未覆盖范围保持。

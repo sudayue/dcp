@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""验证同步 HTTP 消费者只提交一次，并校验标准正文长度、DAR1、容量和总期限。"""
+"""验证同步 HTTP 消费者只提交一次，并校验标准正文长度、CBOR、容量和总期限。"""
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -16,7 +16,26 @@ import time
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "test/support"))
-from acoustic_field import make_field, read_associated
+import cbor2
+
+
+def make_field(depth, ranges, values=None):
+    from array import array
+    if values is None:
+        values = [42.5] * (depth * ranges)
+    encoded = array('d', values)
+    if sys.byteorder != 'little':
+        encoded.byteswap()
+    return cbor2.dumps({'format': 'acoustic_cbor_v1', 'runType': 'Coherent',
+                       'parts': {'tl': {'status': 'available', 'shape': [depth, ranges],
+                                        'values': cbor2.CBORTag(86, encoded.tobytes())}}})
+
+
+def read_associated(path):
+    metadata = json.loads(path.with_suffix(path.suffix + '.request.json').read_text())
+    assert metadata['profile'] == 'acoustic_cbor_v1'
+    assert json.loads(metadata['rawRequest']) == metadata['request']
+    return path.read_bytes(), metadata['request']
 
 POST_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 
@@ -24,7 +43,7 @@ POST_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 def run_case(consumer, mode, root):
     path = root / mode
     path.mkdir()
-    source, output = path / "request.json", path / "result.dar"
+    source, output = path / "request.json", path / "result.cbor"
     grid = {"valid_2x3": (2, 3), "valid_3x5": (3, 5),
             "above_previous_limit": (2001, 2001)}.get(mode, (1, 1))
     physical = {"NumThreads": 1, "Boudnary": {},
@@ -36,7 +55,7 @@ def run_case(consumer, mode, root):
         raw_input = b'{"frequency":NaN}'
     elif mode == "input_overflow":
         raw_input = b'{"frequency":1e400}'
-    elif mode == "invalid_input_grid":
+    elif mode == "request_grid_not_used":
         physical["RecvDepth"]["NRz"] = 0
         raw_input = json.dumps(physical).encode()
     source.write_bytes(raw_input)
@@ -128,7 +147,7 @@ def run_case(consumer, mode, root):
                     self.end_headers()
             elif mode == "slow_body":
                 self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Type", "application/cbor")
                 self.send_header("Content-Length", str(len(field)))
                 self.end_headers()
                 try:
@@ -141,7 +160,7 @@ def run_case(consumer, mode, root):
             else:
                 if mode == "slow_headers":
                     time.sleep(2)
-                self.reply(200, field, "application/json" if mode == "wrong_media" else "application/octet-stream")
+                self.reply(200, field, "application/json" if mode == "wrong_media" else "application/cbor")
 
         def do_GET(self):
             state["paths"].append(("GET", self.path))
@@ -156,23 +175,23 @@ def run_case(consumer, mode, root):
         timeout_ms = "200" if mode in ("slow_headers", "slow_body", "slow_chunked") else "2000"
         if mode == "above_previous_limit":
             timeout_ms = "10000"
-        result = subprocess.run([sys.executable, "-I", "-S", str(consumer),
+        result = subprocess.run([sys.executable, str(consumer),
             "--endpoint", f"http://127.0.0.1:{server.server_port}",
             "--input", str(source), "--output", str(output), "--timeout-ms", timeout_ms],
             capture_output=True, text=True, timeout=15 if mode == "above_previous_limit" else 5, check=False)
         elapsed = time.monotonic() - started
-        if mode in ("input_nonfinite", "input_overflow", "invalid_input_grid"):
+        if mode in ("input_nonfinite", "input_overflow"):
             assert state["body"] is None and not state["paths"], (mode, state)
         else:
             assert state["body"] == raw_input and state["paths"] == [("POST", POST_PATH)], (mode, state)
-        if mode in ("valid", "valid_chunked", "valid_2x3", "valid_3x5", "valid_arrays", "above_previous_limit"):
+        if mode in ("valid", "valid_chunked", "valid_2x3", "valid_3x5", "valid_arrays", "above_previous_limit", "request_grid_not_used"):
             assert result.returncode == 0, (result.stdout, result.stderr)
             assert read_associated(output) == (field, physical)
             summary = json.loads(result.stdout)
             assert (summary["NRz"], summary["NRr"]) == grid
             assert "NumThreads" not in summary
             if mode == "valid_3x5":
-                assert len(field) == 120
+                assert len(field) > 120
             assert all(math.isfinite(summary[key]) and summary[key] >= 0 for key in
                        ("input_read_ms", "call_ms", "decode_ms", "total_ms"))
             assert not any(key in summary for key in ("job_id", "request_id", "submit_ms", "wait_ms", "download_ms"))
@@ -191,7 +210,7 @@ def run_case(consumer, mode, root):
 def run_full_case(consumer, mode, root):
     path = root / ("full_" + mode)
     path.mkdir()
-    source, output = path / "request.json", path / "result.dar"
+    source, output = path / "request.json", path / "result.cbor"
     source.write_text('{"RecvDepth":{"NRz":1},"RecvRange":{"NRr":1},"ResultParts":["tl"]}')
     original = b"existing-result"
     output.write_bytes(original)
@@ -208,8 +227,8 @@ def run_full_case(consumer, mode, root):
         def do_POST(self):
             calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             self.send_response(200)
-            self.send_header("Content-Type", "application/json" if mode == "json_response" else "application/octet-stream")
-            assert self.headers["Accept"] == "application/octet-stream"
+            self.send_header("Content-Type", "application/json" if mode == "json_response" else "application/cbor")
+            assert self.headers["Accept"] == "application/cbor"
             chunked = mode in ("chunked", "truncated", "over_budget", "slow")
             if chunked:
                 self.send_header("Transfer-Encoding", "chunked")
@@ -262,7 +281,7 @@ def verify_expired_local_deadline(consumer, root):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         modules[name] = module
-    output = root / "expired-save.dar"
+    output = root / "expired-save.cbor"
     output.write_bytes(b"original")
     try:
         modules["HttpClientMain"].save_associated_result(output, b"changed", b"{}", time.monotonic() - 1)
@@ -271,7 +290,7 @@ def verify_expired_local_deadline(consumer, root):
         assert output.read_bytes() == b"original"
         assert not list(root.glob(".dcp-result-*"))
     try:
-        modules["AcousticResult"].decode_result(b"", {}, time.monotonic() - 1)
+        modules["AcousticResult"].decode_result(b"", time.monotonic() - 1)
         raise AssertionError("过期解码未拒绝")
     except TimeoutError:
         pass
@@ -281,25 +300,10 @@ def verify_associated_publish(consumer, root):
     spec = importlib.util.spec_from_file_location("association_http", consumer)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    target = root / "association.tar"
+    target = root / "association.cbor"
     raw = b'{"ResultParts":["tl"]}'
-    old = b"old-complete-archive"
+    old = b"old-complete-body"
     target.write_bytes(old)
-    original = module.tarfile.TarFile.addfile
-    count = 0
-    def fail_second(archive, info, stream):
-        nonlocal count
-        count += 1
-        if count == 2:
-            raise OSError("模拟第二成员写入失败")
-        return original(archive, info, stream)
-    with patch.object(module.tarfile.TarFile, "addfile", fail_second):
-        try:
-            module.save_associated_result(target, b"new-body", raw)
-            raise AssertionError("成员写入失败未上交")
-        except OSError:
-            pass
-    assert target.read_bytes() == old and not list(root.glob(".dcp-result-*"))
     with patch.object(module.os, "replace", side_effect=OSError("模拟发布失败")):
         try:
             module.save_associated_result(target, b"new-body", raw)
@@ -309,6 +313,7 @@ def verify_associated_publish(consumer, root):
     assert target.read_bytes() == old and not list(root.glob(".dcp-result-*"))
     module.save_associated_result(target, b"new-body", raw)
     assert read_associated(target) == (b"new-body", {"ResultParts": ["tl"]})
+
 
 
 if __name__ == "__main__":
@@ -321,7 +326,7 @@ if __name__ == "__main__":
              "short_body", "nan", "positive_infinity", "negative_infinity", "truncated", "wrong_media",
              "oversized_result", "oversized_error", "invalid_argument", "not_found", "execution_failed",
              "unavailable", "server_timeout", "slow_headers", "slow_body", "lost_response", "redirect",
-             "oversized_chunked", "obsolete_acceptance", "input_nonfinite", "input_overflow", "invalid_input_grid")
+             "oversized_chunked", "obsolete_acceptance", "input_nonfinite", "input_overflow", "request_grid_not_used")
 
     with tempfile.TemporaryDirectory(prefix="dcp-http-consumer-contract-") as directory:
         for case in cases:

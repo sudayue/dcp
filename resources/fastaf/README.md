@@ -6,9 +6,9 @@
 原算法所有权及作者说明保留，来源许可说明见 licenses/NOTICE.md。
 未确认独立发行版本号；下文以可复核的源码快照和来源 Git 提交标识基线。
 CMake 直接编译本目录，不扫描或依赖 Global，不应用构建期补丁。本次未修改 Global 正式上游。
-算法 core 保持 C++17，依赖 Eigen、nlohmann/json、Threads 和独立的结果格式目标。
-`dcp_fast_acoustic_format` 只编译 `AcousticResultFormat.cpp`，同为 C++17、仅依赖 STL，
-不引用 JSON、core、DCP framework 或传输实现。环境、NC、观测和最终 Scjs 业务文件不属于本库。
+算法core保持C++17，依赖Eigen、nlohmann/json和Threads，不依赖CBOR。
+独立dcp_fast_acoustic_output保持C++17，依赖core和正式Conan tinycbor/0.6.0静态PIC包；
+独立消费者只依赖TinyCBOR和轻量结果标识，不链接core、Eigen、framework或传输实现。环境、NC、观测和最终 Scjs 业务文件不属于本库。
 
 ## 原版基线与对照范围
 
@@ -30,14 +30,17 @@ git show abf0da1ffd4143bfd04751b5203363094201ba42:resources/fastaf/SourceManifes
 git show abf0da1ffd4143bfd04751b5203363094201ba42:resources/fastaf/snapshot/src/module/json_in_out.cpp
 ```
 
-当前 CMake 显式编译 21 个 cpp（core 20、format 1）；递归本地 include 闭包共 58 个文件：
-相对上述 52 个原件，44 个逐字节未变、8 个修改、6 个新增。计数不包含 Eigen、nlohmann/json 等外部依赖。
+当前CMake显式编译20个cpp（core19、output1）。相对原始52个文件，
+原有44个文件保持未变、8个文件保留必要改动；新增输出文件见下表。
+计数不包含Eigen、nlohmann/json、TinyCBOR等外部依赖，旧固定布局文件已删除。
+2026-11-05已按原清单重新核对，仍为44个未变、8个修改、无缺失；本轮CBOR的src/增量为空，
+实际摘要见build/verification/cbor-production/core-differences.json。
 该结论只覆盖导入的求解闭包，不代表来源目录的全部业务代码或更早上游历史都已追溯。
 
-## 统一二进制输出与既有入口
+## 统一CBOR输出与既有入口
 
 ```cpp
-std::string FastAcousticBinary(
+std::string FastAcousticCbor(
     const nlohmann::json& input, ThreadPool& pool,
     const FastAcousticOutputOptions& options, FastAcousticRunStatistics& stats);
 
@@ -46,8 +49,8 @@ std::size_t FastAcoustic(
     std::string baseFilename, std::string countTag, int outputMode);
 ```
 
-正式声学插件调用 `FastAcousticBinary`：算法借用已解析 JSON 和常驻池，只求解一次，
-按 `ResultParts` 选择并返回完整 `acoustic_raw_v1` 二进制，保留现有全部 11 类结果及线上布局。
+正式声学插件调用 `FastAcousticCbor`：算法借用已解析 JSON 和常驻池，只求解一次，
+按 `ResultParts` 选择并返回完整`acoustic_cbor_v1`正文，保留全部11类结果，删除旧自定义字节布局。
 默认主要结果、模式/别名、选择合法性、可用性、科学值提取和序列化都由算法输出入口维护。
 每次调用局部拥有 `bhc_interface`，保活至编码结束；返回字符串拥有完整正文，失败不交付部分正文。
 `FastAcousticRunStatistics` 记录本机工作项数、求解/编码耗时与是否进入编码，失败也保留阶段统计。
@@ -55,36 +58,39 @@ std::size_t FastAcoustic(
 插件直接适配线程配额、期限/取消和公共失败码，移动交付算法返回的正文；参数合法性由调用端和原核负责，
 插件不增加物理字段校验。算法结果选择、科学规则和独立消费者的外部正文校验各由所属入口维护。
 
-内存执行只保留 `FastAcousticBinary`；旧 `FastAcousticLocal`、状态枚举和 TL 结果包装已删除。
+内存执行只保留 `FastAcousticCbor`；旧 `FastAcousticLocal`、状态枚举和 TL 结果包装已删除。
 TL 共用后处理直接返回深度主序、单位 dB 的 `vector<double>`，网格尺寸从原核读取，
 实际线程数由统一入口的阶段统计提供，不再复制进 TL 结果。
 文件入口保留原 Bellhop 七参数签名及原有多频 TL 路径：读取文件后创建本次线程池，成功返回 0，失败抛标准异常。
 调用者按同一输入网格预分配 tlOut；旧指针签名不能独立验证其容量。
 baseFilename、countTag、outputMode 沿用原占位行为，不产生附带文件。
-文件入口与统一 binary 输出复用 `FastAcousticInternal.h` 的唯一 `CalculateFastAcousticTl` 后处理。
+文件入口与统一CBOR 输出复用 `FastAcousticInternal.h` 的唯一 `CalculateFastAcousticTl` 后处理。
 
 ## 结果合同与科学编码
 
-`AcousticResultFormat.h/.cpp` 拥有枚举、请求解释上下文、模式/结果选择规则、额度和固定字节宽度；
-公共命名空间为 `fast_acoustic_result`。`AcousticResultRequest.h` 用 JSON 建立同一请求的解释上下文，
-仅依赖 format 与 nlohmann/json，不引用独立 decoder。
-`AcousticResultWriter.h` 提供 C++17 的精确预留、小端写入、额度和完整交付约束。
-`FastAcousticOutput.cpp` 中的 `EncodeFastAcousticResult` 从成功原核快照直接生成正文，
-是统一入口和科学测试共用的内部借用出口，不建立全量通用列或平铺 Record，也不回解码自产正文。
-字段序列化由算法结果出口维护；事件和碰撞共用 `BinaryGroups` 写出分组终点与记录，并保持每组和每 4096 条记录的检查点。
+`FastAcousticOutput.h`独立声明统一入口、输出额度/检查点、阶段统计和成功快照编码接口。
+原核FastAcoustic.h仅保留文件/HFM/Gaussian入口，FastAcousticInternal.h仅声明共用TL后处理。
+轻量AcousticResult.h拥有结果/模式标识、名称及默认选择规则，不含物理网格和固定记录宽度。
+FastAcousticOutput.cpp只从已解析原核读取实际shape、频率及科学记录，以TinyCBOR公开encoder编码。
+不向bhc_interface、bhc_output、Ray或Event添加序列化成员。
 
-binary 计长后一次 reserve，正文同时受 256 MiB 与调用者本次 `maxResultBytes` 约束。
-保留正声源数、有限坐标/发射角等原核尚未完整保证的线上条件；不重复校验已成功求解的数组有效范围。
-这不是原核工作空间或进程 RSS 上限，也没有单独 TL 值数量限制。
-无效或未留存数据分别表达为 NotComputed、NotRetained 或协议规定的 NaN，详见
-[声学结果协议](../../docs/prepared-field-protocol.md)。
-插件目录的 `AcousticResultCodec` 仅供独立消费者校验外部正文，只链接纯 format 目标，
-不依赖 core、JSON 或 framework。原插件 Format/Request/Serialization 三个头已删除，无转发包装头。
+连续数组使用RFC8746小端typed arrays；记录按最多4096条命名列块编码，借用原核记录并复用小列缓冲。
+不建立全量JSON DOM、全量列模型、第二份字段表或平铺Record；字段名与读取表达式在编码处维护一次。
+连续数组按本次已选可用载荷合计一次粗预留，记录按载荷/块数提示，删除逐结果BinarySize；
+CborWriter只管理最终字符串、额度和同步检查点。
+公开writer callback捕获异常并以库错误退出，在C++边界原样重抛；失败销毁局部输出。
+跨频率原生复场分段通过同一byte string回调同步写入，不全量展平或手写CBOR头。
+
+正文同时受256MiB与调用者本次maxResultBytes约束，额度不是RSS上限。
+插件及输出层不添加物理字段、范围或有限性校验，原核输入规则保持。
+结果选择、不可用状态和缺失值语义保留；独立消费者校验收到正文的shape、标签、列长和分组。
+旧AcousticResultFormat.h/.cpp、AcousticResultRequest.h、AcousticResultWriter.h和固定布局codec/目标实际删除。
+具体合同见[声学结果协议](../../docs/prepared-field-protocol.md)。
 
 本目录不增加递归 DOM 估算、声源/声线策略上限或 maxWorkBytes。
 完整物理合法性沿原解析器及数值实现处理，不能计算时沿原错误路径失败；
 不额外预校验 SSP.AttnUnit、Surface LinearLong、物理数组或正频率。
-NumRays=0 保留原自动估算，统一 binary 入口在解析前建立缺省 Coherent。
+NumRays=0 保留原自动估算，统一CBOR 入口在解析前建立缺省 Coherent。
 原字段名称、层级、单位（包括 Boudnary）保持；Angles 为度，Box.r 为 km，Box.z 和接收坐标为 m。
 保留 float 声强、Gaussian、float TL 到 double 的转换顺序，以及原非有限幅值/极小幅值兜底。
 旧 FastAcousticRun、通用列类型及 FastAcousticResults.cpp 不恢复。
@@ -92,7 +98,7 @@ NumRays=0 保留原自动估算，统一 binary 入口在解析前建立缺省 C
 ## 线程、所有权与宿主边界
 
 PluginHostGeneration → FastAcousticPlugin → 私有 ThreadPool。
-FastAcousticPlugin 以 `unique_ptr<ThreadPool>` 独占本代常驻池，直接调用算法的 `FastAcousticBinary`；
+FastAcousticPlugin 以 `unique_ptr<ThreadPool>` 独占本代常驻池，直接调用算法的 `FastAcousticCbor`；
 算法只借用池、本次字节额度和同步检查点，插件直接接收完整字符串与阶段统计。
 每次算法调用独占 interface、模型、输出和自身提交得到的 future；请求结束不关闭共享池。
 NumThreads 保留调用者的线程配额；Ray 和 C/I/S 场计算的 GetWorkerCount 统一按
@@ -126,7 +132,7 @@ HTTP 超时/断连可以先终结等待，已经开始的计算仍自然返回�
 不是增加参数合法性检查，也不限制总声线数。
 
 沿用现有 totalTasks，在输出准备时建立本次声线任务总数；GetWorkerCount 从该事实计算工作项数，
-供 Ray 临时区分配、runRay/runField 提交与跨步分配、FastAcousticBinary 阶段统计共用。
+供 Ray 临时区分配、runRay/runField 提交与跨步分配、FastAcousticCbor 阶段统计共用。
 不新增另一份工作项计数、完成状态或执行包装；getNumThreads 继续表达调用者配额。
 
 独立 Ray 的计算与结果归属保持，TL 仍按原有 complex<float> 原子累加；改变分工可能改变浮点累加顺序，
@@ -146,7 +152,7 @@ PCHIP、JSON 输入解析和报告转义实现未改动。
 | 修改文件 | 改动及原因 | 兼容性和数值边界 |
 | --- | --- | --- |
 | FastAcoustic.cpp（既有及精简） | 唯一 TL 后处理直接返回数组；删除旧内存 TL 入口及 Gaussian 状态码/异常中转；原文件入口只解析一次，成功后更新输出；HFM 失败清空、成功移动事件；Gaussian 保留 RAII 和小网格镜像修复 | 保留 Bellhop 文件、HFM 和 Gaussian 签名；Gaussian 直接沿用标准异常；原越界路径不能承诺逐位等价 |
-| FastAcoustic.h（既有及精简） | 公开 FastAcousticBinary、输出额度/检查点和阶段统计；删除旧内存 TL 状态枚举、结果结构和接口声明 | 保留 Bellhop 与 HFM 签名；未保留来源中的 RAM/KRAKENC API，不能称为完整替换原目录全部 API |
+| FastAcoustic.h（既有及精简） | 只保留文件/HFM/Gaussian接口；输出接口移到独立头，删除旧内存TL状态枚举、结构和接口 | 保留 Bellhop 与 HFM 签名；未保留来源中的 RAM/KRAKENC API，不能称为完整替换原目录全部 API |
 | include/ThreadPool.h（既有及精简） | 删除 TaskGroup、重复提交入口和无调用者的 wait_completion；保留捕获释放先于 future 就绪、构造失败关闭/join、Close 与限时排空 | 请求只收集自己的 future；enqueue 接口保留；池由调用者拥有，不在每次任务结束关闭 |
 | src/module/bhc_interface.cpp（既有及粒度调整） | 初始化完成前用局部 RAII 保活；runRay/runField 收集全部已提交 future；统一32条最低粒度，并按工作项数分配 Ray 临时区 | 保留跨步分工及全部声线；失败先收集全部已接收项；不改变线程配额或复声压累加方法 |
 | include/bhc_interface.h（粒度调整） | 增加 GetWorkerCount 只读计算接口，供调度、临时区分配和阶段统计共用规则 | getNumThreads 继续返回调用者配额；无新增存储状态、序列化成员或跨节点接口 |
@@ -154,15 +160,18 @@ PCHIP、JSON 输入解析和报告转义实现未改动。
 | src/convergence/ray_region_analyzer.cpp（既有） | 内部报告字符串交给 nlohmann/json 完整转义，非法 UTF-8 使用替换字符 | 改变报告文本的合法性，不修改 TL 求解；该报告用途不是插件 JSON 结果编码 |
 | src/module/json_in_out.cpp（既有） | 缺失 Angles 改为 invalid_argument；接收轴对象数量按正整数/int 表示检查，数组按非空及可表示长度处理，先于窄化和 Eigen 分配 | 非法输入的失败时机和异常类型可能不同；这是原核既有入口规则，不是本轮新增的插件字段校验 |
 
-相对原版新增的 6 个文件：
+相对原版新增的5个输出/共用文件：
 
-| 新增文件 | 当前职责 |
+| 新增文件 | 必要性与精简边界 |
 | --- | --- |
-| FastAcousticInternal.h（既有，本轮扩充） | 唯一 CalculateFastAcousticTl 声明，本轮补充内部快照编码出口 |
-| FastAcousticOutput.cpp（本轮） | FastAcousticBinary 一次求解及 11 类结果交付；内部 EncodeFastAcousticResult、同步检查点和阶段统计 |
-| AcousticResultFormat.h/.cpp（本轮，2 个文件） | 纯格式枚举、请求解释上下文、模式/选择规则和固定字节宽度；独立 C++17/STL 目标 |
-| AcousticResultRequest.h（本轮） | 从实际 JSON 建立结果解释上下文；只依赖纯格式和 JSON |
-| AcousticResultWriter.h（本轮） | C++17 小端写出、精确预留、字节额度和完整交付 |
+| FastAcousticInternal.h | 唯一CalculateFastAcousticTl声明，供原文件与统一输出共用，不放编码接口 |
+| FastAcousticOutput.h | 新增统一CBOR入口、选项/统计和成功快照接口；隔离原核公共头与输出依赖 |
+| FastAcousticOutput.cpp | 求解一次、选择11类结果并进行科学提取/CBOR编码；不改原核数据结构 |
+| AcousticResult.h | 模式/结果/状态标识及选择规则；仅STL、无请求网格、固定布局或字段注册表 |
+| CborWriter.h | 使用TinyCBOR公开API直接写最终字符串，统一额度、停止与异常边界；不自行实现CBOR语法 |
+
+CBOR是新增交付职责，独立于原核科学计算。后续协议变化优先仅改output，不修改src/中的Ray/Event等结构。
+原有8处维护差异分别为必要缺陷修复、既有输入错误行为和节点内分工/完成规则；本次CBOR不再扩大这些差异。
 
 44 个未变文件包括 bhc_params.h、trace/run/arr/influence/bisection/tx_vertical_array
 等算法实现、全部 input_*.hpp/output_*.hpp、fast-ray-preview 与 util。
@@ -176,10 +185,10 @@ EnvironmentAnalysis.h、FastAcField.h、AcousticHttpBridge、LocalTLModel/LocalT
 来源测试目录及 vendored Eigen/nlohmann。外部库由 DCP 配置提供。
 RAM/KRAKENC 后端仍不属于本库；环境、观测修正和最终 Scjs 合成由调用端负责。
 
-统一出口保留 acoustic_raw_v1 的字段、单位、位宽和全部 11 类结果。
-它新增的是算法二进制交付能力，不是恢复已删除的 JSON 结果或通用列模型。
+统一出口保留科学字段、单位、精度和全部11类结果；线上布局一次替换为acoustic_cbor_v1。
+它新增的是算法CBOR交付能力，不是恢复已删除的 JSON 结果或通用列模型。
 未留存的 Eigen 关联、非阵列逐频场、原核未实现的速度与最终混响 RL，不新增数值计算。
-原 Bellhop 文件入口、内存 TL 入口和统一 binary 入口的适用范围见前文，不互相冒充全能力兼容。
+原 Bellhop 文件入口与统一CBOR 入口的适用范围见前文，不互相冒充全能力兼容。
 
 保留科学计算链及已验证场景的数值/字节合同，不把以下内容称为原版逐位等价：
 PCHIP 修复、原小网格越界路径、非法输入失败行为、不同并行累加次序。
@@ -187,9 +196,13 @@ PCHIP 修复、原小网格越界路径、非法输入失败行为、不同并�
 
 ## 验证与维护
 
-完整结果科学测试直接链接 core 与独立 codec，对照统一入口、原核快照和固定字节夹具；
-FullReference 仅链接 core 生成参考字节，两者均不依赖宿主或 Plugin API。消费者继续验证外部正文。
-原文件与内存 TL 入口比较数值及维度；自动声线、线程预算、请求独立排空和异常保持沿既有测试验证。
+当前CBOR功能、生命周期及本地性能已验收：9场按原门槛通过，大Event完整路径1场按用户批准的+60ms例外接受。
+原始+20ms规则下的失败记录保留，长尾原因仍未定位；接受例外不表示性能已改善。
+具体数据、负向观察和维护成本见docs/verification.md；本轮未提交或发布。
+
+完整结果科学测试直接链接output与独立reader，对照统一入口、原核快照和独立标准CBOR夹具；
+FullReference仅链接output生成参考正文，两者均不依赖宿主或 Plugin API。消费者继续验证外部正文。
+原文件与统一CBOR 入口比较数值及维度；自动声线、线程预算、请求独立排空和异常保持沿既有测试验证。
 串行参考精确检查，并行浮点累加沿用 1e-3 dB 容差。通过测试不代表完整 Global/Scjs 业务验收。
 实际命令、结果与未覆盖范围记录在 docs/verification.md，本说明不替代本轮验证证据。
 

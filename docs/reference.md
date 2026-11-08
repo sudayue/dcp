@@ -1,7 +1,7 @@
 # DCP 参考手册
 
 适用于当前源码；版本以 VERSION 为准。架构见 [architecture.md](architecture.md)，
-断面计算示例见源码仓库 examples/FastAcoustic/Request.json，结果仅支持紧凑 binary，验证结论见 [verification.md](verification.md)。
+断面计算示例见源码仓库 examples/FastAcoustic/Request.json，结果仅支持CBOR（application/cbor，acoustic_cbor_v1），验证结论见 [verification.md](verification.md)。
 
 自有 C++、Proto、HTTP 和配置字段不含单位后缀。物理量的单位在字段注释中声明；
 容量采用 Size/size 名称并以字节计数，内部整数期限和保留期以毫秒计数。
@@ -244,8 +244,8 @@ Platform 与 Model 的 --describe_config 分别输出 invocation_timeout 和 exe
 导入及自动发现从原生配置摘要读取默认执行期限，并在生成的 Model YAML 中显式写入 execution_timeout: 1800。
 旧配置省略该字段时采用 1800 秒，已有配置与角色/地址切换保留显式值，不在扫描时重写已有实例文件。
 
-Platform 路径固定为 `data/cache`（控制角色的临时输入缓存）、`data/platform_runtime_v14.db`（运维投影）、
-`logs/platform.log`（日志），相对安装根工作目录，不接受 YAML 路径覆盖。投影格式 14 不随 RPC 版本变化。
+Platform 路径固定为 `data/cache`（控制角色的临时输入缓存）、`data/platform_runtime_v15.db`（运维投影）、
+`logs/platform.log`（日志），相对安装根工作目录，不接受 YAML 路径覆盖。投影格式 15 不随 RPC 版本变化。
 platform.http 仅读取 listen_address；旧 results、jobs、dispatch、tasks、registration、
 node_rpc、invocation 等块及其内部策略项不读取并忽略。logging 仅读取 level/console，等级可为 DEBUG、INFO、WARN、
 WARNING 或 ERROR，大小写不敏感；非法等级加载失败。日志固定每文件 50 MiB，保留 5 份归档。
@@ -408,13 +408,13 @@ Content-Type: application/json
 ```
 
 主体为原始业务字节，唯一必需正文头 Content-Type 只出现一次，支持 application/json、
-application/x-protobuf、application/octet-stream，并须与选定操作的输入编码一致。头名不区分大小写。
+application/x-protobuf、application/octet-stream、application/cbor，并须与选定操作的输入编码一致。头名不区分大小写。
 不接受额外业务请求参数头，不包装 plan/task，不转 Base64 或重新序列化。声学 acoustic 别名归一为 dcp.acoustic。
 平台生成内部 request_id，冻结最高在线发布并预留结果接收责任及任务元数据，随后移交输入到 Job。
 正文被接管或销毁后归还 HTTP 请求字节预留；入口许可继续覆盖有界同步等待。
 业务期限由 platform.invocation_timeout 指定，默认 1800 秒，从完整正文交付业务起算；等待完整结果发布和终态提交，不能在算法回调时提前成功。
 
-成功返回 HTTP 200，Content-Type 与结果编码一致，body 直接为原始 JSON/protobuf/Binary。
+成功返回 HTTP 200，Content-Type 与结果编码一致，body 直接为原始JSON/protobuf/Binary/CBOR。
 不返回 202、状态/结果 URL 或 DCP-* 业务响应头。完整接收并校验后才发送成功响应头；
 HTTP/1.1 用现有 ProgressiveAttachment 输出 chunked，不同时带 Content-Length；HTTP/1.0 关闭连接定界。
 先结束 RPC 头部处理再启动正文生产。每响应最多两个 1 MiB 独立块，默认 32 响应合计不超过 64 MiB，
@@ -530,7 +530,7 @@ cstr 输出必须可用 free 释放。可选 `success_return_codes` 为 `int` �
 读取包元数据并匹配静态身份，校验架构、动态库及声明符号后执行；模型导入不新增或修改静态身份。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `data/db/plugin.db` 为格式 12，只读身份解析；运行 `data/platform_runtime_v14.db` 为格式 14 单向投影。
+静态 `data/db/plugin.db` 为格式 12，只读身份解析；运行 `data/platform_runtime_v15.db` 为格式 15 单向投影。
 Model 的 42 条预置目录身份已写入 `resources/db/plugin_catalog.sql`：传播 14 条、噪声 13 条、混响 15 条。
 构建与安装仅使用
 `plugin_schema.sql + plugin_catalog.sql` 生成或补充静态库。源码中的 `config/plugin_catalogs.json` 显式列出目录资料，
@@ -556,9 +556,9 @@ worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/�
 operation_runtime是完整操作的唯一落库表示，保存逐操作encoding和实际启用能力，不再保存种类或双写JSON。
 plugin_runtime用published_max_*标明五项发布上限，用effective_max_active_executions/
 effective_max_live_sessions保存实际实例值；未报告的实际队列两项为NULL，禁用操作实际IO也为NULL。
-新 dcpctl 显式路径优先，否则按原生配置描述读取；无描述时优先 v14，缺失依次只读回退 v13/v12/v11/v10 并标为 historical。v10 max_running 只表示发布上限，
+新 dcpctl 显式路径优先，否则按原生配置描述读取；无描述时优先v15，缺失依次只读回退v14/v13/v12/v11/v10 并标为 historical。v10 max_running 只表示发布上限，
 实际active保持未知。整个读取使用同一只读事务。显式复用路径时，仅版本和受管标记匹配的
-v7/v8/v9/v10/v11/v12/v13/v14投影允许重建；未知或混合标记库保留并降级投影，路由继续使用内存权威。
+v7/v8/v9/v10/v11/v12/v13/v14/v15投影允许重建；未知或混合标记库保留并降级投影，路由继续使用内存权威。
 执行节点的内存 PluginDirectory 是活实例/租约权威；控制节点根据在线报告的最高发布建立根冻结快照。
 投影损坏或停止写入不改变调度。NodeProjection 后台合并变化并单事务对账，失败重试；
 `/api/dcp/v4/metrics` 的 worker_projection.available 表示连接最近写入状态，
@@ -570,17 +570,17 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。
 `POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，Content-Type 为 application/json。
 正文直接为原 FastAcoustic 物理 JSON；一次请求对应一个水平方位，结果为兼容 TL 或本次求解的完整有效数据。
 原 CalTL 负责环境、观测和业务合成。
-请求 Accept 为 application/octet-stream，成功 Content-Type 为 application/octet-stream 并带 Vary: Accept。
-声学Accept缺失或为*/*时默认binary；允许首尾空白及媒体类型大小写差异。空值、多值、q或其他参数、其他通配、未知或操作不支持的媒体类型返回406。紧凑binary按原请求和固定布局解码，没有公共包头/目录。
+请求Accept为application/cbor，成功Content-Type为application/cbor 并带 Vary: Accept。
+声学Accept缺失或为*/*时默认CBOR；允许首尾空白及媒体类型大小写差异。空值、多值、q或其他参数、其他通配、未知或操作不支持的媒体类型返回406。声学只支持application/cbor；正文自带profile、实际shape及状态，使用RFC8746 typed arrays和4096条命名列块，不再依赖请求网格解码。
 显式请求 Accept: application/json 返回 406，不进入声学执行；输入、错误正文和 Model 的 JSON 能力不变。
-默认3×5单频TL恰好120B，具体见[协议说明](prepared-field-protocol.md)。完整坐标按ResultParts显式选择。
+3×5单频TL数值载荷为120B，另有CBOR元数据，具体见[协议说明](prepared-field-protocol.md)。完整坐标按ResultParts显式选择。
 一次同步 POST 直接返回完整所选结果，失败使用第4节错误合同，不提供状态/下载/取消接口或业务响应头。
 语法或原核明确的参数错误在同次响应返回400；原算法执行失败沿现有失败合同报告，完整发布后的200才表示交付成功。
-FastAcousticPlugin 直接拥有本代常驻 ThreadPool，解析一次 JSON 后将线程配额、结果额度和同步检查点交给算法 FastAcousticBinary，
-移动交付其完整 binary 正文；参数合法性由调用端与原核负责，插件不增加物理字段校验。
+FastAcousticPlugin 直接拥有本代常驻 ThreadPool，解析一次 JSON 后将线程配额、结果额度和同步检查点交给算法 FastAcousticCbor，
+移动交付其完整CBOR正文；参数合法性由调用端与原核负责，插件不增加物理字段校验。
 
 普通消费者与部署示例在源码仓库 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
-仓库完整结果科学测试链接算法 core 与独立 codec；FullReference 仅链接 core 生成参考字节，均不依赖宿主或 Plugin API。
+仓库完整结果科学测试链接算法output与独立reader；FullReference仅链接output 生成参考字节，均不依赖宿主或 Plugin API。
 SSP.AttnUnit沿原核解析，已知字符串为dB/m/kHz、Params_Lose、dB/m、Nepers/m、Quality_Factor、dB/lambda。
 未知字符串仍沿原核回退为dB/lambda，省略字段保留默认值；明确的JSON类型错误返回参数错误。
 本次不新增单位预校验或修改科学行为。独立消费者应验证完整长度与形状后再交付数据。
@@ -686,7 +686,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 `dcpctl` 解析自身软链接以定位实际安装根，入口目录位于 PATH 时可直接调用。
 运行包不再提供 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 等重复入口。
 生产数据库查看使用 `tools/sqlite3 -readonly <数据库路径>`；实时实例与租约仍以 PluginDirectory 为准，
-`data/platform_runtime_v14.db` 只提供非权威运维投影。
+`data/platform_runtime_v15.db` 只提供非权威运维投影。
 
 `bin/dcpctl` 同时承载交互命令和 `watchdog run` 前台监督入口，systemd 与 manual 使用同一装配。
 `tools/` 保存安装和运维命令共用的实现模块：
@@ -915,7 +915,7 @@ systemd 继续提供服务自身的最终退出收尾；manual 使用同样的�
 ### 运行状态与启动确认
 
 集群当前采用一个具有控制能力的 control 或 combined 节点，其余为 execution；combined 保留正式集群能力。
-每个节点固定使用安装根下 data/platform_runtime_v14.db，不使用独立 plugin_runtime.db。
+每个节点固定使用安装根下 data/platform_runtime_v15.db，不使用独立 plugin_runtime.db。
 控制端库的 cluster 范围保存节点报告汇总，执行端库的 local 范围保存本机实时目录；combined 同时保存两者。
 这些记录仅供运维展示及启动确认，调度始终读取内存目录，不共享或远程访问 SQLite 文件。
 
@@ -927,7 +927,7 @@ ready=1 和 5 秒内的新鲜提交共同确认平台就绪；插件再匹配 lo
 start_ticks 为 Linux /proc/pid/stat 第 22 字段的原始时钟 tick，不转换为毫秒或墙钟时间。
 插件与其 watchdog 必须处于同一本机 PID 命名空间；远端 PID 只在其所属节点内有意义。
 登记 RPC 的 process_id/process_start_ticks 为 0/0 表示未知，部分值或溢出值拒绝。
-运行投影格式 14 的插件进程字段及元数据 owner_start_ticks 可表达未知身份；未知身份不会满足启动确认。
+运行投影格式 15 的插件进程字段及元数据 owner_start_ticks 可表达未知身份；未知身份不会满足启动确认。
 升级须配套更新正式程序和部署工具，旧格式 10 至 13 只读标为 historical，不能用于启动确认。
 服务进程不接收 READY 管道；watchdog→systemd 的 READY=1 保留。
 
@@ -945,7 +945,7 @@ dcpctl status 在监督器在线和离线时均展示运行投影；--runtime-db
 ManagedProcess 只比较调用方显式声明的通用名称，不解释插件描述 JSON。
 全套卸载、布局迁移和自启未扩展为全面抗断电事务，仍按各入口已实现的普通异常回滚保证。
 离线核验本地运行记录并显示监督器离线；只有停止且无有效描述时才配置描述回退，最多四路，成功/失败均随输入指纹失效。
-格式 10/11/12/13 标为 historical，格式 14 的过期提交标为 stale；进程存活、启动已确认和登记快照分别展示。
+格式10/11/12/13/14标为historical，格式15 的过期提交标为 stale；进程存活、启动已确认和登记快照分别展示。
 启动后不以数据库投影作为周期健康探测或重启策略。升级时配套更新程序与工具；静态 plugin.db 仍为 Schema 12。
 
 ## 8. 网络与版本边界
@@ -972,7 +972,7 @@ RPC 版本只在 `cmake/DcpRpcVersion.cmake` 定义，构建生成 `dcp/Protocol
 
 公共协议为 execution_types、plugin_registration_messages、plugin_registration_service、task_execution、
 task_lifecycle、workflow 六个文件，详情见 [公共协议](../src/contracts/protocol/README.md)。
-静态身份 Schema 12、运维投影格式 14、HTTP v4 与声学结果profile 分别维护各自合同，不能用其中一个版本推断另一个。
+静态身份 Schema 12、运维投影格式 15、HTTP v4 与声学结果profile 分别维护各自合同，不能用其中一个版本推断另一个。
 升级先停止根接纳，取消并排空旧任务，停止旧插件与平台，再按依赖顺序启动配套的新组件；不重放旧任务。
 
 ## 9. 合同与协议开发

@@ -125,6 +125,9 @@ std::optional<execution_contract::PayloadEncoding> ParseNormalizedEncoding(std::
     if (value == "application/octet-stream") {
         return PayloadEncoding::kBinary;
     }
+    if (value == "application/cbor") {
+        return PayloadEncoding::kCbor;
+    }
     return std::nullopt;
 }
 

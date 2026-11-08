@@ -6,47 +6,34 @@
 
 #include <nlohmann/json.hpp>
 
-#include "AcousticResultCodec.h"
-#include "AcousticResultRequest.h"
+#include "AcousticResultCbor.h"
 
 int main(int argc, char** argv)
 {
-    if (argc != 3) {
-        std::cerr << "用法：声学结果解码器 <二进制文件> <实际请求JSON>\n";
+    if (argc != 2) {
+        std::cerr << "用法：声学结果解码器 <CBOR文件>\n";
         return 2;
     }
     try {
         std::ifstream stream(argv[1], std::ios::binary);
-        std::ifstream request(argv[2]);
-        if (!stream || !request) {
-            throw std::runtime_error("无法打开结果或关联请求");
-        }
-        const std::string bytes{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
-        namespace format = fast_acoustic_result;
-        const auto context = format::ReadRequestContext(nlohmann::json::parse(request));
-        const auto result = format::Decode(bytes, context);
-        nlohmann::json selected = nlohmann::json::array();
-        for (const auto kind : context.parts) {
-            selected.push_back(static_cast<std::uint16_t>(kind));
-        }
+        if (!stream)
+            throw std::runtime_error("无法打开CBOR结果");
+        const std::string bytes{std::istreambuf_iterator<char>(stream), {}};
+        namespace result = fast_acoustic_result;
+        const auto decoded = result::Decode(bytes);
         nlohmann::json summary{
-            {"format", "acoustic_raw_v1"},
-            {"context",
-             {{"mode", static_cast<std::uint32_t>(context.mode)},
-              {"modeName", format::ModeName(context.mode)},
-              {"frequencyCount", context.frequencyCount},
-              {"depthCount", context.depthCount},
-              {"rangeCount", context.rangeCount},
-              {"selected", std::move(selected)}}},
-            {"parts", nlohmann::json::array()}
+            {"format", "acoustic_cbor_v1"}, {"runType", decoded.runType}, {"parts", nlohmann::json::array()}
         };
-        for (const auto& part : result.parts) {
-            summary["parts"].push_back(
-                {{"kind", static_cast<std::uint16_t>(part.kind)},
-                 {"status", static_cast<std::uint16_t>(part.status)},
-                 {"count", part.count},
-                 {"payloadBytes", part.body.size()}}
-            );
+        for (const auto& part : decoded.parts) {
+            std::string status = "available";
+            if (part.status == result::ResultStatus::kNotComputed)
+                status = "not_computed";
+            else if (part.status == result::ResultStatus::kNotRetained)
+                status = "not_retained";
+            nlohmann::json value{{"name", result::KindName(part.kind)}, {"status", status}, {"count", part.count}};
+            if (!part.shape.empty())
+                value["shape"] = part.shape;
+            summary["parts"].push_back(std::move(value));
         }
         std::cout << summary.dump() << '\n';
         return 0;

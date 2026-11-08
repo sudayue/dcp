@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""仅用 Python 标准库同步提交原物理 JSON，校验 HTTP v4 的请求关联二进制响应并提取 TL 场。"""
+"""同步提交原物理JSON，接收自描述CBOR并提取TL场；依赖cbor2==5.6.5。"""
 
 import argparse
-import io
 import http.client
 import json
 import math
@@ -11,7 +10,6 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
-import tarfile
 import threading
 import time
 from urllib.parse import urlsplit
@@ -61,7 +59,7 @@ class HttpSession:
             watchdog = threading.Timer(remaining_seconds(self.deadline), expire)
             watchdog.daemon = True
             watchdog.start()
-            headers = {"Content-Type": "application/json", "Accept": "application/octet-stream"} if method == "POST" else {}
+            headers = {"Content-Type": "application/json", "Accept": "application/cbor"} if method == "POST" else {}
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
             maximum = maximum if response.status == 200 else METADATA_BYTES
@@ -130,68 +128,46 @@ def read_request(path):
     return body, physical
 
 
-def read_input(path):
-    body, physical = read_request(path)
-    counts = []
-    for axis, count_name in (("RecvDepth", "NRz"), ("RecvRange", "NRr")):
-        values = physical.get(axis)
-        if isinstance(values, list):
-            count = len(values)
-        elif isinstance(values, dict):
-            count = values.get(count_name)
-        else:
-            raise ValueError(f"{axis} 必须为接收坐标数组或网格对象")
-        if type(count) is not int or not 1 <= count <= 0x7fffffff:
-            raise ValueError(f"{axis} 网格数量必须为 int 可表示的正整数")
-        counts.append(count)
-    if counts[0] * counts[1] * 8 > RESULT_BYTES:
-        raise ValueError("请求 TL 数据超过 256 MiB 结果额度")
-    return body, tuple(counts)
 
-
-def decode_field(body, deadline, physical):
-    field = tl_field(decode_result(body, physical, deadline))
+def decode_field(body, deadline):
+    field = tl_field(decode_result(body, deadline))
     return {"NRz": field["NRz"], "NRr": field["NRr"]}
 
 
 def save_associated_result(path, body, request_body, deadline=None):
-    """两成员整体发布；写第二成员或替换失败时保留原归档。"""
-    temporary = None
-    metadata = json.dumps({"profile": "acoustic_raw_v1", "operation": "calculate",
+    """原子发布响应原字节；请求另存为旁车快照，用于复现而不参与解码。"""
+    def save(target, data):
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".dcp-result-", delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(data)
+            if deadline is not None:
+                remaining_seconds(deadline)
+            os.replace(temporary, target)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+    metadata = json.dumps({"profile": "acoustic_cbor_v1", "operation": "calculate",
                            "request": parse_json(request_body), "rawRequest": request_body.decode("utf-8")},
                           ensure_ascii=False, allow_nan=False).encode("utf-8")
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".dcp-result-", delete=False) as stream:
-            temporary = Path(stream.name)
-            with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as archive:
-                for name, contents in (("result.bin", body), ("request.json", metadata)):
-                    if deadline is not None:
-                        remaining_seconds(deadline)
-                    info = tarfile.TarInfo(name)
-                    info.size = len(contents)
-                    archive.addfile(info, io.BytesIO(contents))
-        if deadline is not None:
-            remaining_seconds(deadline)
-        os.replace(temporary, path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    save(path.with_suffix(path.suffix + ".request.json"), metadata)
+    save(path, body)
 
 
 def solve(options):
     started = time.monotonic()
     deadline = started + options.timeout_ms / 1000
-    body, expected_grid = read_input(options.input)
+    body, physical = read_request(options.input)
     input_ready = time.monotonic()
-    physical = parse_json(body)
     client = HttpSession(options.endpoint, deadline)
     code, headers, result = client.call("POST", CALCULATE_PATH, body, RESULT_BYTES)
     if code != 200:
         raise ValueError(f"DCP 求解失败：HTTP {code} {result.decode('utf-8', errors='replace')}")
     received = time.monotonic()
-    if headers.get_all("Content-Type", []) != ["application/octet-stream"]:
+    if headers.get_all("Content-Type", []) != ["application/cbor"]:
         raise ValueError("结果媒体类型无效")
-    field = decode_field(result, deadline, physical)
+    field = decode_field(result, deadline)
     decoded = time.monotonic()
     save_associated_result(options.output, result, body, deadline)
     return {**field,

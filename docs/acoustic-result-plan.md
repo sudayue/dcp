@@ -1,6 +1,6 @@
-# 声学双格式输出实施计划
+# 声学双格式输出实施计划（历史方案）
 
-> 本文保留历史设计讨论。当前声学结果仅支持binary，JSON输入继续保留；现行合同以[声学结果协议](prepared-field-protocol.md)为准。
+> 本文保留历史讨论，已由[当前CBOR协议](prepared-field-protocol.md)和[插件设计](../src/plugins/FastAcoustic/README.md)替代；不作为现行实现或验收依据。
 
 日期：2026-11-02。状态：**已核对源码，待实施；本轮仅维护计划文档，不修改实现、不构建、不运行服务。**
 
@@ -431,7 +431,7 @@ node postman/verify-calculate.ts real <隔离DCP地址> [请求文件]
 
 默认主要结果；ResultParts显式集合完全替换，coordinates仅按需，256MiB总额度取消旧4M限制。
 每阶段保留实现、调用者、文档和实际验证证据。旧历史采集件及历史验证不改写。
-当前协议唯一说明见prepared-field-protocol.md，字段表见dar1-layout.json。完成证据进入verification.md。
+现行协议见prepared-field-protocol.md；本历史方案的旧字段表可由`git show b89bf3d9:docs/dar1-layout.json`读取。完成证据进入verification.md。
 
 2026-11-02 联合验收：正式两配置各12/12；编码中途取消/期限与新代合法求解另做最小复验；
 定向ASan/UBSan六目标通过。外部桥协议17项+两拓扑各13场景，组件包/安装包、依赖门禁、

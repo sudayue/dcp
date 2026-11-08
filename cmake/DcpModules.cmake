@@ -1,6 +1,6 @@
-dcp_register_module(dcp_fast_acoustic_result_codec plugins.fast_acoustic protocol
-    SOURCES src/plugins/FastAcoustic/AcousticResultCodec.cpp
-    HEADERS src/plugins/FastAcoustic/AcousticResultCodec.h
+dcp_register_module(dcp_fast_acoustic_cbor_reader plugins.fast_acoustic protocol
+    SOURCES src/plugins/FastAcoustic/AcousticResultCbor.cpp
+    HEADERS src/plugins/FastAcoustic/AcousticResultCbor.h
 )
 
 # 明确生产文件职责；外部原核源码由 DcpFastAfModel.cmake 明确登记。

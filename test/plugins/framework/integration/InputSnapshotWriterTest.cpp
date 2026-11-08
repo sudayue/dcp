@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -231,8 +232,8 @@ TEST(InputSnapshotWriterTest, IoFailureIsContainedAndQueueCanDrain)
 TEST(InputSnapshotWriterTest, RemovesExpiredOwnedFilesAndKeepsUnrelatedFiles)
 {
     SnapshotDirectory directory;
-    const auto expiredPath = directory.Path() / ("input-" + std::string(64, 'a') + "-1-1.json");
-    const auto unrelatedPath = directory.Path() / "unrelated.txt";
+    const auto expiredPath = directory.Path() / ("input-" + std::string(64, 'a') + "-1-1.cbor");
+    const auto unrelatedPath = directory.Path() / "unrelated.cbor";
     std::ofstream(expiredPath) << std::string(512, 'x');
     std::ofstream(unrelatedPath) << "keep";
     std::filesystem::last_write_time(
@@ -339,9 +340,11 @@ TEST(InputSnapshotWriterTest, CleansExpiredSnapshotsWhileIdleWithoutAnotherSubmi
     EXPECT_TRUE(writer.Drain(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 
-TEST(InputSnapshotWriterTest, PreservesOwnedProtobufAndBinaryBytesIncludingNull)
+TEST(InputSnapshotWriterTest, PreservesOwnedProtobufBinaryAndCborBytesIncludingNull)
 {
-    for (const auto encoding : {PayloadEncoding::kProtobuf, PayloadEncoding::kBinary}) {
+    for (const auto& [encoding, extension] :
+         {std::pair{PayloadEncoding::kProtobuf, ".pb"}, std::pair{PayloadEncoding::kBinary, ".bin"},
+          std::pair{PayloadEncoding::kCbor, ".cbor"}}) {
         SnapshotDirectory directory;
         InputSnapshotOptions options;
         options.directory = directory.Path();
@@ -350,7 +353,6 @@ TEST(InputSnapshotWriterTest, PreservesOwnedProtobufAndBinaryBytesIncludingNull)
         auto input = original;
         ASSERT_TRUE(writer.TrySubmit("binary-request", input, encoding));
         input.assign("已修改调用者正文");
-        const std::string extension = encoding == PayloadEncoding::kProtobuf ? ".pb" : ".bin";
         ASSERT_TRUE(AwaitFile(directory.Path(), extension));
         ASSERT_TRUE(writer.Drain(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
         for (const auto& entry : std::filesystem::directory_iterator(directory.Path())) {

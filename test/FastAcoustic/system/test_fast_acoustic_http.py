@@ -26,14 +26,17 @@ sys.path.insert(0, str(ROOT / "test/support"))
 from process_group import ProcessBoundaries, run_bounded
 from acoustic_field import assert_same_field as compare_tl, decode_field, read_associated
 sys.path.insert(0, str(ROOT / "examples/FastAcoustic"))
-from AcousticResult import FixedRecords, decode_result, summarize, supported_parts
+from AcousticResult import decode_result, summarize, supported_parts
 OPERATION = "calculate"
 CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def request(base, path, body=None, media_type="application/json", accept="application/octet-stream"):
-    value = urllib.request.Request(base + path, data=body, headers={"Content-Type": media_type, "Accept": accept})
+def request(base, path, body=None, media_type="application/json", accept="application/cbor"):
+    headers = {"Content-Type": media_type}
+    if accept is not None:
+        headers["Accept"] = accept
+    value = urllib.request.Request(base + path, data=body, headers=headers)
     try:
         with HTTP.open(value, timeout=5) as response:
             return response.status, response.headers, response.read()
@@ -160,7 +163,7 @@ def run(args):
     source = args.request.resolve()
     raw_input = source.read_bytes()
     def assert_same_field(actual, expected):
-        return compare_tl(actual, expected, json.loads(raw_input))
+        return compare_tl(actual, expected)
     physical = json.loads(raw_input)
     assert physical["NumThreads"] == 1, "保留单线程原核参考，服务端独立选择并行度"
     processes, logs, plugin_work = [], [], []
@@ -175,7 +178,7 @@ def run(args):
         assert descriptor["plugin_id"] == "dcp.acoustic" and "package_digest" not in descriptor
         assert descriptor["limits"]["max_result_size"] == 256 * 1024 * 1024
         assert descriptor["operations"] == [{"name": OPERATION,
-                                             "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["binary"]}]
+                                             "input_encoding": "json", "output_encoding": "cbor", "output_encodings": ["cbor"]}]
         database = root / "data/db/plugin.db"
         database.parent.mkdir(parents=True)
         with closing(sqlite3.connect(database)) as connection:
@@ -244,13 +247,13 @@ def run(args):
         def solve(body):
             code, headers, result = request(base, CALCULATE_PATH, body)
             assert code == 200, (code, result)
-            assert headers["Content-Type"] == "application/octet-stream"
+            assert headers["Content-Type"] == "application/cbor"
             lengths = headers.get_all("Content-Length", [])
             transfers = headers.get_all("Transfer-Encoding", [])
             assert (lengths == [str(len(result))] and not transfers) or (
                 not lengths and len(transfers) == 1 and transfers[0].strip().lower() == "chunked"), headers
             assert not any(name.lower().startswith("dcp-") for name in headers), headers
-            decode_field(result, json.loads(body))
+            decode_field(result)
             return headers, result
 
         def expected_failure(body, status, code):
@@ -314,7 +317,7 @@ def run(args):
                 start(name, plugin, plugin_config(f"127.0.0.1:{port}", node, name))
 
             def advertised():
-                with closing(sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v14.db'}?mode=ro", uri=True)) as connection:
+                with closing(sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v15.db'}?mode=ro", uri=True)) as connection:
                     count = connection.execute("SELECT count(*) FROM plugin_runtime p JOIN worker_runtime w "
                         "ON p.scope=w.scope AND p.worker_endpoint=w.worker_endpoint WHERE p.scope='cluster' AND p.plugin_id='dcp.acoustic' "
                         "AND w.status='ONLINE'").fetchone()[0]
@@ -322,7 +325,7 @@ def run(args):
             wait(advertised)
             discovery = json.loads(request(base, "/api/dcp/v4/plugins/dcp.acoustic")[2])
             assert discovery["releases"][0]["operations"] == [
-                {"name": OPERATION, "input_encoding": "json", "output_encoding": "binary", "output_encodings": ["binary"]}]
+                {"name": OPERATION, "input_encoding": "json", "output_encoding": "cbor", "output_encodings": ["cbor"]}]
             # 能力选择在执行前拒绝 JSON；此时尚未发出任何有效求解，快照和耗时日志都不得增长。
             rejected_positions = plugin_log_positions()
             snapshots_before = {path for work in plugin_work for path in snapshot_directory(work).glob("input-*.json")}
@@ -330,7 +333,7 @@ def run(args):
             assert status == 406 and headers["Content-Type"] == "application/json", (status, response)
             error = json.loads(response)
             assert set(error) == {"error_code", "error_message"} and error["error_code"] == 106, error
-            for accept in ("image/png", "application/x-protobuf", "application/*", "application/json,application/octet-stream",
+            for accept in ("image/png", "application/octet-stream", "application/x-protobuf", "application/*", "application/json,application/octet-stream",
                            "application/json;q=1", "application/json; charset=utf-8",
                            "application/json;q=0.8,application/octet-stream;q=0.5",
                            "application/json;q=0,application/octet-stream;q=0"):
@@ -339,13 +342,13 @@ def run(args):
             assert {path for work in plugin_work for path in snapshot_directory(work).glob("input-*.json")} == snapshots_before
             baseline_log_positions = plugin_log_positions()
             _, baseline_bytes = solve(raw_input)
-            baseline_field = decode_field(baseline_bytes, physical)
-            assert len(baseline_bytes) == baseline_field["NRz"] * baseline_field["NRr"] * 8
-            for accept in ("*/*", "application/octet-stream"):
+            baseline_field = decode_field(baseline_bytes)
+            assert decode_result(baseline_bytes)["format"] == "acoustic_cbor_v1"
+            for accept in (None, "*/*", "application/cbor"):
                 status, headers, _ = request(base, CALCULATE_PATH, raw_input, accept=accept)
-                assert status == 200 and headers["Content-Type"] == "application/octet-stream" and headers.get("Vary") == "Accept"
+                assert status == 200 and headers["Content-Type"] == "application/cbor" and headers.get("Vary") == "Accept"
 
-            assert [part["kind"] for part in decode_result(baseline_bytes, physical)["parts"]] == [1], "默认 TL 不附带坐标或原始场"
+            assert list(decode_result(baseline_bytes)["parts"]) == ["tl"], "默认 TL 不附带坐标或原始场"
             # 81条声线按最低32条分成2项，线程池配额仍为9。
             wait(lambda: "actual_threads=2" in plugin_logs_after(baseline_log_positions))
             # 一个真实 TCP socket 上混合探针、目录和重复声学求解；不允许重连掩盖断连。
@@ -365,27 +368,27 @@ def run(args):
                         assert persistent.sock is original_socket, "串行请求必须复用原始 TCP 连接"
                         if path == CALCULATE_PATH:
                             assert_same_field(payload, baseline_bytes)
-                            decode_field(payload, physical)
+                            decode_field(payload)
 
             assert baseline_field["NRz"] == physical["RecvDepth"]["NRz"]
             assert baseline_field["NRr"] == physical["RecvRange"]["NRr"]
             automatic = copy.deepcopy(physical)
             automatic["Angles"]["NumRays"] = 0
             automatic.pop("RunType", None)
-            automatic_field = decode_field(solve(json.dumps(automatic).encode())[1], automatic)
+            automatic_field = decode_field(solve(json.dumps(automatic).encode())[1])
             assert (automatic_field["NRz"], automatic_field["NRr"]) == (baseline_field["NRz"], baseline_field["NRr"])
             if args.topology == "combined":
                 threaded = dict(physical, NumThreads="旧字段不参与资源选择")
                 threaded["Angles"] = dict(physical["Angles"], NumRays=361)
                 threaded_log_positions = plugin_log_positions()
-                decode_field(solve(json.dumps(threaded).encode())[1], threaded)
+                decode_field(solve(json.dumps(threaded).encode())[1])
                 wait(lambda: "actual_threads=9" in plugin_logs_after(threaded_log_positions))
             if args.topology == "multi_node":
                 assert len({path.resolve() for path in snapshot_directories.values()}) == len(nodes), \
                     "不同进程工作目录必须隔离快照路径"
             if args.full_reference:
-                reference_path = root / "reference.dar"
-                checked([args.full_reference.resolve(), source, reference_path], root)
+                reference_path = root / "reference.cbor"
+                checked([args.full_reference.resolve(), source, reference_path, "cbor"], root)
                 assert_same_field(baseline_bytes, reference_path.read_bytes())
             memory_samples = []
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -413,34 +416,21 @@ def run(args):
             # 每个模式默认只交付主要结果，完整显式集合仍与串行原核参考逐字段比较。
             full_modes = []
             def compare_values(left, right):
-                assert len(left) == len(right)
-                for a, b in zip(left, right):
-                    if isinstance(a, dict):
-                        assert a.keys() == b.keys()
-                        compare_values(list(a.values()), list(b.values()))
-                    elif isinstance(a, float):
-                        assert (math.isnan(a) and math.isnan(b)) or math.isclose(a, b, rel_tol=1e-4, abs_tol=1e-4), (a, b)
-                    elif isinstance(a, (list, FixedRecords)) or hasattr(a, "itemsize"):
-                        compare_values(a, b)
-                    else:
-                        assert a == b, (a, b)
-
-            def compare_full(actual, expected):
-                for name in ("mode", "frequencyCount", "depthCount", "rangeCount"):
-                    assert actual["context"][name] == expected["context"][name], name
-                assert len(actual["parts"]) == len(expected["parts"])
-                for left, right in zip(actual["parts"], expected["parts"]):
+                if isinstance(left, dict):
                     assert left.keys() == right.keys()
-                    for name, value in left.items():
-                        other = right[name]
-                        if isinstance(value, dict):
-                            assert value.keys() == other.keys()
-                            for axis in value:
-                                compare_values(value[axis], other[axis])
-                        elif isinstance(value, (FixedRecords, list)) or hasattr(value, "itemsize"):
-                            compare_values(value, other)
-                        else:
-                            assert value == other, (name, value, other)
+                    for name in left:
+                        compare_values(left[name], right[name])
+                elif isinstance(left, list) or hasattr(left, "itemsize"):
+                    assert type(left) is type(right) and len(left) == len(right)
+                    if hasattr(left, "typecode"):
+                        assert left.typecode == right.typecode
+                    for a, b in zip(left, right):
+                        compare_values(a, b)
+                elif isinstance(left, float):
+                    assert (math.isnan(left) and math.isnan(right)) or math.isclose(
+                        left, right, rel_tol=1e-4, abs_tol=1e-4), (left, right)
+                else:
+                    assert left == right, (left, right)
             small = copy.deepcopy(physical)
             small["Angles"] = {"Start": -45, "End": 45, "NumRays": 9}
             small["RecvDepth"] = {"Start": 50, "End": 50, "NRz": 1}
@@ -451,76 +441,75 @@ def run(args):
                 value = dict(small, RunType=mode)
                 status, _, default_binary = request(base, CALCULATE_PATH, json.dumps(value).encode())
                 assert status == 200, (mode, status, default_binary[:500])
-                default_kinds = {1}
+                default_kinds = {"tl"}
                 if mode.endswith("Reverb") and mode not in ("HfmReverb",):
-                    default_kinds = {1, 7}
+                    default_kinds = {"tl", "events"}
                 if mode in ("Ray", "LightRay"):
-                    default_kinds = {4}
+                    default_kinds = {"rays"}
                 elif mode in ("ReverbRay", "HfmReverb"):
-                    default_kinds = {7}
+                    default_kinds = {"events"}
                 elif mode == "Arrivals":
-                    default_kinds = {6}
+                    default_kinds = {"arrivals"}
                 elif mode == "EigenRay":
-                    default_kinds = {5}
+                    default_kinds = {"eigen_rays"}
                 elif mode == "EigenArrivals":
-                    default_kinds = {5, 6}
-                assert {part["kind"] for part in decode_result(default_binary, value)["parts"]} == default_kinds
+                    default_kinds = {"eigen_rays", "arrivals"}
+                assert set(decode_result(default_binary)["parts"]) == default_kinds
                 value["ResultParts"] = supported_parts(value)
                 status, headers, binary = request(base, CALCULATE_PATH, json.dumps(value).encode())
-                assert status == 200 and headers["Content-Type"] == "application/octet-stream", (mode, status, binary[:500])
-                decoded = decode_result(binary, value)
+                assert status == 200 and headers["Content-Type"] == "application/cbor", (mode, status, binary[:500])
+                decoded = decode_result(binary)
                 full_modes.append(mode)
                 if args.full_reference:
                     full_input = root / "full-input.json"
-                    full_output = root / "full-reference.dar"
+                    full_output = root / "full-reference.cbor"
                     full_input.write_text(json.dumps(value), encoding="utf-8")
-                    checked([args.full_reference.resolve(), full_input, full_output], root)
-                    compare_full(decoded, decode_result(full_output.read_bytes(), value))
+                    checked([args.full_reference.resolve(), full_input, full_output, "cbor"], root)
+                    compare_values(decoded, decode_result(full_output.read_bytes()))
             wide = dict(small, RunType="Coherent", freq=[1000, 1200], FrequencyWeights=[.25, .75])
             status, _, binary = request(base, CALCULATE_PATH, json.dumps(wide).encode())
-            assert status == 200 and {part["kind"] for part in decode_result(binary, wide)["parts"]} == {8}
+            assert status == 200 and set(decode_result(binary)["parts"]) == {"broadband_intensity"}
             # 结果实际超过32MiB及框架单消息4MiB，仍必须完整交付并由两个独立语言消费者解码。
             large = dict(small, RunType="Ray", deltas=.025)
             status, _, binary = request(base, CALCULATE_PATH, json.dumps(large).encode())
             assert status == 200, (status, binary[:500])
             assert 32 * 1024 * 1024 < len(binary) <= 256 * 1024 * 1024, len(binary)
             full_large_bytes = len(binary)
-            large_decoded = decode_result(binary, large)
+            large_decoded = decode_result(binary)
             if args.full_decoder:
-                large_file = root / "large.dar"
+                large_file = root / "large.cbor"
                 large_file.write_bytes(binary)
-                large_request = root / "large-request.json"
-                large_request.write_text(json.dumps(large))
-                summary = json.loads(checked([args.full_decoder.resolve(), large_file, large_request], root))
+                summary = json.loads(checked([args.full_decoder.resolve(), large_file], root))
                 assert summary == summarize(large_decoded)
             # 完整示例消费者显式选择当前模式的所有支持结果与坐标。
             full_input = root / "full-consumer.json"
             full_input.write_text(json.dumps(dict(small, RunType="Arrivals")), encoding="utf-8")
-            full_file = root / "consumer.dar"
+            full_file = root / "consumer.cbor"
             full_summary = json.loads(checked([sys.executable, ROOT / "examples/FastAcoustic/FullResultClient.py",
                 "--endpoint", base, "--input", full_input, "--output", full_file], root))
             full_body, sent_request = read_associated(full_file)
-            assert full_summary == summarize(decode_result(full_body, sent_request))
+            assert sent_request["ResultParts"] == supported_parts(sent_request)
+            assert full_summary == summarize(decode_result(full_body))
             for removed in ("btl1", "full", "unknown"):
                 expected_failure(json.dumps(dict(small, ResultFormat=removed)).encode(), 400, 101)
             for invalid in ([], ["unknown"], ["tl", "tl"], "tl", None):
                 expected_failure(json.dumps(dict(small, ResultParts=invalid)).encode(), 400, 101)
             expected_failure(json.dumps(dict(small, RunType="Ray", ResultParts=["tl"])).encode(), 400, 101)
-            for mode, only, expected_kind in (("CoherentReverb", "events", 7), ("EigenArrivals", "arrivals", 6)):
+            for mode, only in (("CoherentReverb", "events"), ("EigenArrivals", "arrivals")):
                 selected = dict(small, RunType=mode, ResultParts=[only])
                 status, _, selected_binary = request(base, CALCULATE_PATH, json.dumps(selected).encode())
-                assert status == 200 and [part["kind"] for part in decode_result(selected_binary, selected)["parts"]] == [expected_kind]
+                assert status == 200 and list(decode_result(selected_binary)["parts"]) == [only]
             grouped = dict(small, SrcDepth={"Start": 30, "End": 70, "NSz": 2}, ResultParts=["source_fields"])
             status, _, grouped_binary = request(base, CALCULATE_PATH, json.dumps(grouped).encode())
             assert status == 200, grouped_binary[:500]
-            grouped_parts = decode_result(grouped_binary, grouped)["parts"]
-            assert len(grouped_parts) == 1 and grouped_parts[0]["sourceCount"] == 2 and grouped_parts[0]["frequencyCount"] == 1
+            grouped_parts = decode_result(grouped_binary)["parts"]
+            assert list(grouped_parts) == ["source_fields"] and grouped_parts["source_fields"]["shape"][:2] == [1, 2]
 
             input_file = root / "input.json"
             input_file.write_bytes(raw_input)
-            output_file = root / "consumer.dar"
+            output_file = root / "consumer.cbor"
             completed_before_consumer = plugin_logs().count("result_encode_ms=")
-            consumed = json.loads(checked([sys.executable, "-I", "-S", consumer,
+            consumed = json.loads(checked([sys.executable, consumer,
                 "--endpoint", base, "--input", input_file,
                 "--output", output_file, "--timeout-ms", "10000"], root))
             assert_same_field(read_associated(output_file)[0], baseline_bytes)
@@ -535,7 +524,8 @@ def run(args):
             unsupported = copy.deepcopy(physical)
             unsupported["ModelCode"] = 19
             expected_failure(json.dumps(unsupported).encode(), 400, 101)
-            assert request(base, CALCULATE_PATH, raw_input, "text/plain")[0] == 415
+            for unsupported_media in ("text/plain", "application/cbor"):
+                assert request(base, CALCULATE_PATH, raw_input, unsupported_media)[0] == 415
             for old_operation in ("solve_prepared_field", "solve_section"):
                 assert request(base, "/api/dcp/v4/plugins/dcp.acoustic/" + old_operation, raw_input)[0] == 404
             old_job = "/api/dcp/v4/jobs/" + str(uuid.uuid4())

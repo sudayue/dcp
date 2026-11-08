@@ -7,25 +7,25 @@
 
 #include <nlohmann/json.hpp>
 
-#include "FastAcoustic.h"
+#include "FastAcousticOutput.h"
 #include "ThreadPool.h"
 
 int main(int argc, char** argv)
 {
     if (argc != 3 && argc != 4) {
-        std::cerr << "用法：串行声学参考工具 <输入JSON> <输出文件> [binary]\n";
+        std::cerr << "用法：串行声学参考工具 <输入JSON> <输出文件> [cbor]\n";
         return 2;
     }
     try {
-        if (argc == 4 && std::string(argv[3]) != "binary")
-            throw std::invalid_argument("参考工具仅支持 binary 结果");
+        if (argc == 4 && std::string(argv[3]) != "cbor")
+            throw std::invalid_argument("参考工具仅支持 cbor 结果");
         std::ifstream stream(argv[1]);
         auto input = nlohmann::json::parse(stream);
         ThreadPool pool(1);
         if (input.is_object())
             input["NumThreads"] = 1;
         FastAcousticRunStatistics statistics;
-        const auto bytes = FastAcousticBinary(input, pool, {}, statistics);
+        const auto bytes = FastAcousticCbor(input, pool, {}, statistics);
         if (!pool.CloseAndDrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(5))) {
             throw std::runtime_error("串行参考求解池未能排空");
         }

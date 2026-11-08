@@ -74,3 +74,7 @@ TaskAssignment.selected_output_encoding冻结本次输出，ChildTaskHeader.requ
 已有SelectedOperation.output_encoding及结果encoding字段继续表达本次已选编码。
 待选择的非HTTP根/子调用可使用操作默认；正式TaskAssignment缺失或未知selected_output_encoding一律拒绝，不在下游补默认。候选结果仍只交付字节。
 Platform与插件须同步重编，Model ABI保持不变。
+
+v18追加PayloadEncoding::kCbor、Proto CBOR=4及输出能力bit3；已知mask=15，原有编号保留。
+FastAcoustic发布JSON输入、CBOR默认且唯一输出；HTTP v4不变，所有RPC进程同步升级，v17握手拒绝。
+静态身份Schema12不变；运行投影独立推进到15以接受新编码值。

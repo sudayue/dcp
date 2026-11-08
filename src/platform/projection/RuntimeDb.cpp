@@ -30,7 +30,7 @@ namespace dcp {
 namespace {
 
 constexpr const char* kSchemaSql = R"(
-PRAGMA user_version = 14;
+PRAGMA user_version = 15;
 PRAGMA foreign_keys = ON;
 -- WAL 模式：本进程单写 + dcpctl 等外部工具只读，读写不再互斥，
 -- 避免外部慢查询阻塞写入触发 BUSY 永久降级
@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS runtime_meta (
     owner_start_ticks INTEGER CHECK(owner_start_ticks > 0),
     mode TEXT NOT NULL CHECK (mode IN ('master', 'standalone', 'platform')),
     ready INTEGER NOT NULL CHECK (ready IN (0, 1)),
-    projection_kind TEXT NOT NULL DEFAULT 'dcp.platform.runtime.v14' CHECK (projection_kind='dcp.platform.runtime.v14'),
+    projection_kind TEXT NOT NULL DEFAULT 'dcp.platform.runtime.v15' CHECK (projection_kind='dcp.platform.runtime.v15'),
     owner_instance_id TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('control','execution','combined')),
     node_endpoint TEXT NOT NULL,
@@ -89,8 +89,8 @@ CREATE TABLE IF NOT EXISTS operation_runtime (
     scope TEXT NOT NULL CHECK(scope IN ('local','cluster')),
     plugin_instance_id TEXT NOT NULL,
     operation TEXT NOT NULL,
-    input_encoding TEXT NOT NULL CHECK(input_encoding IN ('json','protobuf','binary')),
-    output_encoding TEXT NOT NULL CHECK(output_encoding IN ('json','protobuf','binary')),
+    input_encoding TEXT NOT NULL CHECK(input_encoding IN ('json','protobuf','binary','cbor')),
+    output_encoding TEXT NOT NULL CHECK(output_encoding IN ('json','protobuf','binary','cbor')),
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
     max_input_bytes INTEGER CHECK(max_input_bytes > 0),
     max_result_bytes INTEGER CHECK(max_result_bytes > 0),
@@ -139,6 +139,8 @@ std::string_view EncodingName(PayloadEncoding encoding)
             return "protobuf";
         case PayloadEncoding::kBinary:
             return "binary";
+        case PayloadEncoding::kCbor:
+            return "cbor";
         case PayloadEncoding::kUnspecified:
             return {};
     }
@@ -193,7 +195,8 @@ bool CanReplaceProjection(const std::filesystem::path& path)
            (schemaVersion == 11 && projectionKind == "dcp.platform.runtime.v11") ||
            (schemaVersion == 12 && projectionKind == "dcp.platform.runtime.v12") ||
            (schemaVersion == 13 && projectionKind == "dcp.platform.runtime.v13") ||
-           (schemaVersion == 14 && projectionKind == "dcp.platform.runtime.v14");
+           (schemaVersion == 14 && projectionKind == "dcp.platform.runtime.v14") ||
+           (schemaVersion == 15 && projectionKind == "dcp.platform.runtime.v15");
 }
 
 }  // namespace
@@ -278,7 +281,7 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid, RuntimeDbIdentity identi
 
     if (!CanReplaceProjection(m_options.dbPath)) {
         WARNLOG(
-            "保留未知库或标记不匹配的库，不重建投影：%s；请配置新的platform_runtime_v14.db路径",
+            "保留未知库或标记不匹配的库，不重建投影：%s；请配置新的platform_runtime_v15.db路径",
             m_options.dbPath.c_str()
         );
         return RuntimeDbInitResult::kProjectionUnavailable;

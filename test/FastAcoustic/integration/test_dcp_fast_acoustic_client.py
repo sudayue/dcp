@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""以实际 C++ HTTP 消费者验证回填原子性、DAR1 边界和现有 HTTP 桥；无需运行 DCP。"""
+"""以实际 C++ HTTP 消费者验证回填原子性、CBOR 边界和现有 HTTP 桥；无需运行 DCP。"""
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tempfile
@@ -64,7 +63,7 @@ class ClientTest(unittest.TestCase):
                     case.assertEqual(json.loads(body), json.loads(case.input.read_bytes()))
                     time.sleep(case.delay)
                     self.send_response(case.status)
-                    headers = {"Content-Type": "application/octet-stream", "Content-Length": str(len(case.reply))}
+                    headers = {"Content-Type": "application/cbor", "Content-Length": str(len(case.reply))}
                     headers.update(case.headers)
                     for key, value in headers.items():
                         if value is not None:
@@ -129,6 +128,12 @@ class ClientTest(unittest.TestCase):
         self.reply = field(values=values)
         self.run_client("binary64")
 
+    def test_response_shape_is_independent_and_cannot_exceed_caller_capacity(self):
+        self.reply = field(nz=1, nr=3, values=[10, 11, 12])
+        self.run_client("actual-shape")
+        self.reply = field(nz=3, nr=3, values=range(10, 19))
+        self.run_client()
+
     def test_nonfinite_tl_is_rejected_without_modifying_outputs(self):
         self.reply = field(values=[10, float("nan"), float("inf"), -float("inf"), 14, 15])
         self.run_client()
@@ -166,6 +171,7 @@ class ClientTest(unittest.TestCase):
         self.run_client("bridge-timeout")
 
     def test_errors_never_retry_or_modify_outputs(self):
+        self.headers = {"Content-Type": "application/json"}
         for status in (302, 400, 415, 500, 502, 503, 504):
             with self.subTest(status=status):
                 self.status = status
@@ -185,7 +191,9 @@ class ClientTest(unittest.TestCase):
                 value = json.loads(self.body)
                 value.update(config)
                 self.input.write_text(json.dumps(value))
+                before = self.calls
                 self.run_client()
+                self.assertEqual(self.calls, before, config)
         self.assertEqual(self.calls, 0)
 
     def test_missing_grid_axes_do_not_call_server(self):

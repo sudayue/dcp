@@ -208,10 +208,10 @@ def run(args, root):
         config.write_text(configuration, encoding="utf-8")
         platform_endpoints = [endpoint]
         if role == "combined":
-            platform_processes[endpoint] = ("combined", root / "combined/data/platform_runtime_v14.db", start(
+            platform_processes[endpoint] = ("combined", root / "combined/data/platform_runtime_v15.db", start(
                 "combined", [str(platform), "--config=" + str(config)], [http, worker])[0])
         else:
-            platform_processes[node_endpoint] = ("control", root / "control/data/platform_runtime_v14.db", start(
+            platform_processes[node_endpoint] = ("control", root / "control/data/platform_runtime_v15.db", start(
                 "control", [str(platform), "--config=" + str(config)], [http, control])[0])
         wait_until(lambda: request(base, "/api/dcp/v4/status")[0] == 200, time.monotonic() + args.timeout, processes)
         deadline = time.monotonic() + args.timeout
@@ -221,7 +221,7 @@ def run(args, root):
             if current_endpoint not in platform_endpoints:
                 platform_endpoints.append(current_endpoint)
             worker_config = root / f"worker{index}.yaml"
-            worker_database = root / f"worker{index}/data/platform_runtime_v14.db"
+            worker_database = root / f"worker{index}/data/platform_runtime_v15.db"
             worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{current_endpoint}"\n'
                                      f'  control_endpoint: "{node_endpoint}"\n')
             name = f"worker{index}"
@@ -229,7 +229,7 @@ def run(args, root):
                 name, [str(platform), "--config=" + str(worker_config)], [port])[0])
 
             def worker_registered():
-                with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
+                with closing(sqlite3.connect((root / role / "data/platform_runtime_v15.db").as_uri() + "?mode=ro", uri=True)) as connection:
                     return connection.execute("SELECT 1 FROM worker_runtime WHERE scope='cluster' "
                                               "AND worker_endpoint=? AND status='ONLINE'",
                                               (current_endpoint,)).fetchone() is not None
@@ -239,7 +239,7 @@ def run(args, root):
             status, _, _ = request(base, "/api/dcp/v4/status")
             if status != 200:
                 return False
-            with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
+            with closing(sqlite3.connect((root / role / "data/platform_runtime_v15.db").as_uri() + "?mode=ro", uri=True)) as connection:
                 worker_row = connection.execute("SELECT worker_endpoint FROM worker_runtime WHERE scope='cluster' AND worker_endpoint=?",
                                                 (endpoint,)).fetchone()
                 ready_row = connection.execute("SELECT ready FROM runtime_meta WHERE singleton=1").fetchone()
@@ -250,12 +250,12 @@ def run(args, root):
             with closing(sqlite3.connect(runtime_path.as_uri() + "?mode=ro", uri=True)) as connection:
                 connection.row_factory = sqlite3.Row
                 meta = dict(connection.execute("SELECT * FROM runtime_meta").fetchone())
-                assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
+                assert connection.execute("PRAGMA user_version").fetchone()[0] == 15
                 uuid.UUID(meta["owner_instance_id"])
                 assert (meta["owner_pid"], meta["owner_start_ticks"]) == identities[name], meta
                 assert meta["node_endpoint"] == current_endpoint and meta["ready"] == 1, meta
                 assert meta["snapshot_sequence"] > 0 and 0 <= int(time.monotonic()*1000)-meta["committed_monotonic_ms"] <= 5000
-                expected_role = role if runtime_path == root / role / "data/platform_runtime_v14.db" else "execution"
+                expected_role = role if runtime_path == root / role / "data/platform_runtime_v15.db" else "execution"
                 assert meta["role"] == expected_role, meta
                 scopes = {row[0] for row in connection.execute("SELECT DISTINCT scope FROM worker_runtime")}
                 assert scopes == ({"cluster", "local"} if expected_role == "combined" else
@@ -270,7 +270,7 @@ def run(args, root):
                     route_processes[index] = (running, command, port)
 
                 def plugin_registered():
-                    with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
+                    with closing(sqlite3.connect((root / role / "data/platform_runtime_v15.db").as_uri() + "?mode=ro", uri=True)) as connection:
                         row = connection.execute("SELECT plugin_instance_id,process_id,process_start_ticks FROM plugin_runtime WHERE scope='cluster' AND worker_endpoint=? "
                                                  "AND plugin_endpoint=? AND plugin_id=?",
                                                  (current_endpoint, f"127.0.0.1:{port}", descriptor["plugin_id"])).fetchone()
@@ -291,7 +291,7 @@ def run(args, root):
                 wait_until(plugin_registered, deadline, processes)
 
         def discovered():
-            with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
+            with closing(sqlite3.connect((root / role / "data/platform_runtime_v15.db").as_uri() + "?mode=ro", uri=True)) as connection:
                 count = connection.execute("SELECT count(*) FROM plugin_runtime WHERE scope='cluster'").fetchone()[0]
                 if count != len(fixtures) * len(platform_endpoints): return False
             status, _, body = request(base, "/api/dcp/v4/plugins")
@@ -343,7 +343,7 @@ def run(args, root):
                 stream.close()
 
                 def only_candidate():
-                    with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
+                    with closing(sqlite3.connect((root / role / "data/platform_runtime_v15.db").as_uri() + "?mode=ro", uri=True)) as connection:
                         rows = connection.execute("SELECT p.worker_endpoint,p.plugin_instance_id FROM plugin_runtime p "
                             "JOIN worker_runtime w ON p.scope=w.scope AND p.worker_endpoint=w.worker_endpoint "
                             "WHERE p.scope='cluster' AND p.plugin_id=? AND w.status='ONLINE'",
@@ -362,7 +362,7 @@ def run(args, root):
                 route_processes[excluded] = (restored, command, port)
 
                 def both_candidates():
-                    with closing(sqlite3.connect((root / role / "data/platform_runtime_v14.db").as_uri() + "?mode=ro", uri=True)) as connection:
+                    with closing(sqlite3.connect((root / role / "data/platform_runtime_v15.db").as_uri() + "?mode=ro", uri=True)) as connection:
                         return connection.execute("SELECT count(DISTINCT p.worker_endpoint) FROM plugin_runtime p "
                             "JOIN worker_runtime w ON p.scope=w.scope AND p.worker_endpoint=w.worker_endpoint "
                             "WHERE p.scope='cluster' AND p.plugin_id=? AND w.status='ONLINE'",

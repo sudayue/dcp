@@ -7,7 +7,7 @@ message PluginOperation {
     string name = 1;
     dcp.execution.PayloadEncoding input_encoding = 6;
     dcp.execution.PayloadEncoding output_encoding = 7; // 默认输出。
-    // 有限能力集合：bit0 JSON，bit1 Protobuf，bit2 Binary；0及未知位非法。
+    // 有限能力集合：bit0 JSON，bit1 Protobuf，bit2 Binary，bit3 CBOR；0及未知位非法。
     uint32 output_encoding_mask = 8;
     reserved 4, 5;
     reserved "kind", "visibility";

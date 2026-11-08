@@ -6,6 +6,7 @@
 #include <fstream>
 #include <future>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -17,10 +18,10 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "AcousticRecordTestSupport.h"
-#include "AcousticResultCodec.h"
-#include "AcousticResultRequest.h"
+#include "AcousticResultCbor.h"
+#include "FastAcoustic.h"
 #include "FastAcousticInternal.h"
+#include "FastAcousticOutput.h"
 #include "ThreadPool.h"
 #include "bhc_interface.h"
 
@@ -28,15 +29,20 @@ namespace {
 namespace codec = fast_acoustic_result;
 using codec::ResultKind;
 using codec::ResultStatus;
-using dcp::fast_acoustic_test::RecordFields;
+using RecordFields = std::map<std::string, double>;
 
-RecordFields Record(std::string_view kind, std::string_view bytes, std::size_t offset)
+RecordFields Record(const std::vector<codec::RecordBlockView>& blocks, std::size_t index)
 {
-    static const auto layouts = [] {
-        std::ifstream stream(std::filesystem::path(DCP_FASTAF_FIXTURE_PATH).parent_path() / "compact" / "records.json");
-        return nlohmann::json::parse(stream);
-    }();
-    return dcp::fast_acoustic_test::ReadRecordFields(layouts.at(std::string(kind)), bytes, offset);
+    for (const auto& block : blocks) {
+        if (index < block.count) {
+            RecordFields result;
+            for (const auto& column : block.columns)
+                result.emplace(std::string(column.name), column.values.Number(index));
+            return result;
+        }
+        index -= block.count;
+    }
+    throw std::out_of_range("测试记录索引越界");
 }
 
 nlohmann::json Input(const std::string& mode)
@@ -55,7 +61,7 @@ nlohmann::json Input(const std::string& mode)
 std::string Solve(const nlohmann::json& input, ThreadPool& pool)
 {
     FastAcousticRunStatistics statistics;
-    return FastAcousticBinary(input, pool, {}, statistics);
+    return FastAcousticCbor(input, pool, {}, statistics);
 }
 
 constexpr std::uint32_t kNoSelection = std::numeric_limits<std::uint32_t>::max();
@@ -71,30 +77,38 @@ codec::ResultPartView Part(
     if (part.status != ResultStatus::kAvailable)
         return part;
     if (kind == ResultKind::kSourceFields && source != kNoSelection) {
-        const auto cells = static_cast<std::size_t>(result.context.depthCount) * result.context.rangeCount;
+        const auto cells = static_cast<std::size_t>(part.shape[2]) * part.shape[3];
         const auto f = frequency == kNoSelection ? 0 : frequency;
-        part.values = part.values.substr((f * part.sourceCount + source) * cells * 8, cells * 8);
+        part.values.bytes = part.values.bytes.substr((f * part.sourceCount + source) * cells * 8, cells * 8);
         part.count = cells;
     }
     if (kind == ResultKind::kArrayWeights) {
-        std::size_t offset = 5;
         const auto selected = frequency == kNoSelection ? 0 : frequency;
-        for (std::uint32_t f = 0; f <= selected; ++f) {
-            const auto count = codec::ReadScalar<std::uint32_t>(part.body, offset);
-            offset += 4;
-            part.values = part.body.substr(offset, count * codec::kArrayWeightBytes);
-            part.count = count;
-            offset += part.values.size();
+        const auto begin = selected == 0 ? 0U : part.EndAt(selected - 1);
+        const auto end = part.EndAt(selected);
+        std::vector<codec::RecordBlockView> blocks;
+        std::size_t offset = 0;
+        for (auto block : part.blocks) {
+            const auto originalCount = block.count;
+            const auto start = std::max<std::size_t>(offset, begin);
+            const auto finish = std::min<std::size_t>(offset + block.count, end);
+            if (start < finish) {
+                for (auto& c : block.columns)
+                    c.values.bytes =
+                        c.values.bytes.substr((start - offset) * c.values.Width(), (finish - start) * c.values.Width());
+                block.count = finish - start;
+                blocks.push_back(std::move(block));
+            }
+            offset += originalCount;
         }
+        part.blocks = std::move(blocks);
+        part.count = end - begin;
     }
-    if (kind == ResultKind::kTl || kind == ResultKind::kSourceFields || kind == ResultKind::kArrayField ||
-        kind == ResultKind::kBroadbandIntensity || kind == ResultKind::kArrayWeights)
-        part.body = part.values;
     return part;
 }
 std::uint32_t EndAt(const codec::ResultPartView& part, std::size_t group)
 {
-    return codec::ReadScalar<std::uint32_t>(part.ends, group * 4);
+    return part.EndAt(group);
 }
 void RunNative(const nlohmann::json& input, bhc_interface& original)
 {
@@ -142,12 +156,14 @@ TEST(FastAcousticFullResult, AllElevenBinaryResultsRespectTheExactByteBudget)
     cases.push_back(singleArray);
     std::set<ResultKind> seen;
     for (auto input : cases) {
-        auto context = codec::ReadRequestContext(input);
+        FastAcousticResultSelection context;
+        context.mode = codec::ReadMode(input.value("RunType", std::string("Coherent")));
+        const auto frequencyCount = input["freq"].is_array() ? input["freq"].size() : 1;
         context.parts.clear();
         input["ResultParts"] = nlohmann::json::array();
         for (unsigned id = 1; id <= 11; ++id) {
             const auto kind = static_cast<ResultKind>(id);
-            if (codec::SupportsResult(context.mode, context.frequencyCount, kind)) {
+            if (codec::SupportsResult(context.mode, frequencyCount, kind)) {
                 context.parts.push_back(kind);
                 input["ResultParts"].push_back(codec::KindName(kind));
                 seen.insert(kind);
@@ -165,12 +181,12 @@ TEST(FastAcousticFullResult, AllElevenBinaryResultsRespectTheExactByteBudget)
         if (std::ranges::find(context.parts, ResultKind::kTl) != context.parts.end())
             tl = CalculateFastAcousticTl(native);
         FastAcousticOutputOptions options;
-        const auto bytes = EncodeFastAcousticResult(native, context, tl, options);
+        const auto bytes = EncodeFastAcousticCbor(native, context, tl, options);
         options.maxResultBytes = bytes.size();
-        EXPECT_EQ(EncodeFastAcousticResult(native, context, tl, options), bytes);
+        EXPECT_EQ(EncodeFastAcousticCbor(native, context, tl, options), bytes);
         --options.maxResultBytes;
-        EXPECT_THROW(EncodeFastAcousticResult(native, context, tl, options), std::length_error);
-        const auto decoded = codec::Decode(bytes, context);
+        EXPECT_THROW(EncodeFastAcousticCbor(native, context, tl, options), std::length_error);
+        const auto decoded = codec::Decode(bytes);
         ASSERT_EQ(decoded.parts.size(), context.parts.size());
         for (std::size_t i = 0; i < context.parts.size(); ++i)
             EXPECT_EQ(decoded.parts[i].kind, context.parts[i]);
@@ -200,9 +216,7 @@ TEST(FastAcousticFullResult, EveryModeReturnsOnlyItsPrimaryResultsByDefault)
         SCOPED_TRACE(mode);
         const auto input = Input(mode);
         const auto bytes = Solve(input, outputPool);
-        const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
-        EXPECT_EQ(result.context.depthCount, 1U);
-        EXPECT_EQ(result.context.rangeCount, 1U);
+        const auto result = codec::Decode(bytes);
         std::set<ResultKind> actual;
         for (const auto& part : result.parts) {
             actual.insert(part.kind);
@@ -225,26 +239,21 @@ TEST(FastAcousticFullResult, RayIrregularCoordinatesKeepTheActualReceiverAxes)
     bhc_interface original(pool);
     RunNative(input, original);
     const auto bytes = Solve(input, outputPool);
-    const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
-    EXPECT_EQ(result.context.depthCount, 3U);
-    EXPECT_EQ(result.context.rangeCount, 3U);
+    const auto result = codec::Decode(bytes);
     const auto& coordinates = Part(result, ResultKind::kCoordinates);
-    EXPECT_EQ(codec::ReadScalar<std::uint32_t>(coordinates.body, 4), 3U);
-    EXPECT_EQ(codec::ReadScalar<std::uint32_t>(coordinates.body, 8), 3U);
-    std::size_t offset = 0;
-    const auto checkAxis = [&](std::size_t index, const auto& expected) {
-        ASSERT_EQ(coordinates.coordinateCounts[index], expected.size());
-        for (std::size_t i = 0; i < static_cast<std::size_t>(expected.size()); ++i, offset += 8)
-            EXPECT_DOUBLE_EQ(codec::ReadScalar<double>(coordinates.values, offset), expected[i]);
+    const auto checkAxis = [&](std::string_view name, const auto& expected) {
+        const auto& axis = coordinates.Coordinate(name);
+        ASSERT_EQ(axis.Size(), expected.size());
+        for (std::size_t i = 0; i < axis.Size(); ++i)
+            EXPECT_DOUBLE_EQ(axis.Read<double>(i), expected[i]);
     };
     const auto& params = original.getParams_const();
-    checkAxis(0, params.Pos->Sz);
-    checkAxis(1, params.Pos->Rz);
-    checkAxis(2, params.Pos->Rr);
-    checkAxis(3, params.Angles->alpha);
-    checkAxis(4, params.freqinfo->freqvec);
-    checkAxis(5, params.freqinfo->weights);
-    EXPECT_EQ(offset, coordinates.values.size());
+    checkAxis("sourceDepths", params.Pos->Sz);
+    checkAxis("receiverDepths", params.Pos->Rz);
+    checkAxis("receiverRanges", params.Pos->Rr);
+    checkAxis("launchAngles", params.Angles->alpha);
+    checkAxis("frequencies", params.freqinfo->freqvec);
+    checkAxis("weights", params.freqinfo->weights);
     EXPECT_EQ(Part(result, ResultKind::kRays).status, ResultStatus::kAvailable);
 }
 
@@ -263,26 +272,26 @@ TEST(FastAcousticFullResult, SourceAndArrayFieldsAndTlMatchIndependentNativeNume
         const auto expectedTl = CalculateFastAcousticTl(original);
         const auto& output = original.getOutput_const();
         const auto bytes = Solve(input, outputPool);
-        const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
+        const auto result = codec::Decode(bytes);
         EXPECT_EQ(Part(result, ResultKind::kSourceFields).sourceCount, 2U);
         const auto& tl = Part(result, ResultKind::kTl);
         EXPECT_EQ(tl.count, expectedTl.size());
         for (std::size_t i = 0; i < expectedTl.size(); ++i) {
-            const auto actual = codec::ReadScalar<double>(tl.body, i * 8);
+            const auto actual = tl.values.Read<double>((i * 8) / sizeof(double));
             EXPECT_EQ(std::bit_cast<std::uint64_t>(actual), std::bit_cast<std::uint64_t>(expectedTl[i]));
         }
         for (std::uint32_t source = 0; source < 2; ++source) {
             const auto& field = Part(result, ResultKind::kSourceFields, 0, source);
-            EXPECT_FLOAT_EQ(codec::ReadScalar<float>(field.body, 0), output.u_AllSources[source].real());
-            EXPECT_FLOAT_EQ(codec::ReadScalar<float>(field.body, 4), output.u_AllSources[source].imag());
+            EXPECT_FLOAT_EQ(field.values.Read<float>((0) / sizeof(float)), output.u_AllSources[source].real());
+            EXPECT_FLOAT_EQ(field.values.Read<float>((4) / sizeof(float)), output.u_AllSources[source].imag());
         }
         const auto& field = Part(result, ResultKind::kArrayField);
-        EXPECT_FLOAT_EQ(codec::ReadScalar<float>(field.body, 0), output.u_VerticalArray[0].real());
-        EXPECT_FLOAT_EQ(codec::ReadScalar<float>(field.body, 4), output.u_VerticalArray[0].imag());
+        EXPECT_FLOAT_EQ(field.values.Read<float>((0) / sizeof(float)), output.u_VerticalArray[0].real());
+        EXPECT_FLOAT_EQ(field.values.Read<float>((4) / sizeof(float)), output.u_VerticalArray[0].imag());
         const auto& weights = Part(result, ResultKind::kArrayWeights);
         ASSERT_EQ(weights.count, output.txArrayElements.size());
         for (std::size_t i = 0; i < output.txArrayElements.size(); ++i) {
-            const auto actual = Record("ArrayWeight", weights.body, i * codec::kArrayWeightBytes);
+            const auto actual = Record(weights.blocks, i);
             const auto& expected = output.txArrayElements[i];
             EXPECT_DOUBLE_EQ(actual.at("depth"), expected.depth);
             EXPECT_DOUBLE_EQ(actual.at("amplitude"), expected.amplitude);
@@ -304,12 +313,12 @@ TEST(FastAcousticFullResult, RayPointOrderAndComplexDelayMatchIndependentNativeS
     RunNative(input, original);
     const auto& info = original.getOutput_const().rayInfo;
     const auto bytes = Solve(input, outputPool);
-    const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
+    const auto result = codec::Decode(bytes);
     const auto& part = Part(result, ResultKind::kRays);
     const auto rays = part.groupCount;
     ASSERT_EQ(rays, static_cast<std::uint32_t>(info.NRays));
     for (std::uint32_t ray = 0; ray < rays; ++ray) {
-        const auto descriptor = Record("RayDescriptor", part.descriptors, ray * codec::kRayDescriptorBytes);
+        const auto descriptor = Record(part.descriptorBlocks, ray);
         EXPECT_EQ(descriptor.at("sourceIndex"), 0);
         EXPECT_EQ(descriptor.at("angleIndex"), static_cast<std::int32_t>(ray));
         EXPECT_DOUBLE_EQ(descriptor.at("launchAngleDeg"), info.rayResult[ray].SrcDeclAngle);
@@ -317,7 +326,7 @@ TEST(FastAcousticFullResult, RayPointOrderAndComplexDelayMatchIndependentNativeS
         const auto end = EndAt(part, ray);
         ASSERT_EQ(end - begin, static_cast<std::uint64_t>(info.rayResult[ray].Nsteps));
         for (std::uint64_t point = begin; point < end; ++point) {
-            const auto actual = Record("RayPoint", part.values, point * codec::kRayPointBytes);
+            const auto actual = Record(part.pointBlocks, point);
             const auto& expected = info.rayResult[ray].Ray[point - begin];
             ExpectRayPoint(actual, expected);
         }
@@ -333,7 +342,7 @@ TEST(FastAcousticFullResult, ArrivalsRetainGroupingAndUndefinedAzimuth)
     RunNative(input, original);
     const auto& info = original.getOutput_const().arrInfo;
     const auto bytes = Solve(input, outputPool);
-    const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
+    const auto result = codec::Decode(bytes);
     const auto& part = Part(result, ResultKind::kArrivals);
     const auto groups = part.groupCount;
     const auto sources = part.sourceCount;
@@ -344,7 +353,7 @@ TEST(FastAcousticFullResult, ArrivalsRetainGroupingAndUndefinedAzimuth)
         const auto end = EndAt(part, group);
         ASSERT_EQ(end - begin, static_cast<std::uint64_t>(info.NArr(group)));
         for (std::uint64_t i = begin; i < end; ++i) {
-            const auto actual = Record("Arrival", part.values, i * codec::kArrivalBytes);
+            const auto actual = Record(part.blocks, i);
             const auto& expected = info.Arr[group * info.MaxNArr + i - begin];
             EXPECT_EQ(actual.at("numTopBnc"), expected.NTopBnc);
             EXPECT_EQ(actual.at("numBotBnc"), expected.NBotBnc);
@@ -375,7 +384,7 @@ TEST(FastAcousticFullResult, HfmFileAndFixedEventsKeepNativeOrderAndSignedDynami
     }
     ThreadPool outputPool(1);
     const auto bytes = Solve(input, outputPool);
-    const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
+    const auto result = codec::Decode(bytes);
     const auto& part = Part(result, ResultKind::kEvents);
     std::vector<std::vector<ReverbRayEvent>> expected;
     std::string message;
@@ -388,7 +397,7 @@ TEST(FastAcousticFullResult, HfmFileAndFixedEventsKeepNativeOrderAndSignedDynami
         const auto end = EndAt(part, group);
         ASSERT_EQ(end - begin, expected[group].size());
         for (std::uint64_t i = begin; i < end; ++i) {
-            const auto actual = Record("Event", part.values, i * codec::kEventBytes);
+            const auto actual = Record(part.blocks, i);
             const auto& event = expected[group][i - begin];
             EXPECT_EQ(actual.at("rayId"), event.rayId);
             EXPECT_EQ(actual.at("eventIndex"), event.eventIndex);
@@ -417,11 +426,11 @@ TEST(FastAcousticFullResult, ShortBoundaryMediumAndOrdinaryFrequencyIndexRemainU
     auto input = Input("CoherentReverb");
     input["ResultParts"] = {"events"};
     const auto bytes = Solve(input, outputPool);
-    const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
+    const auto result = codec::Decode(bytes);
     const auto& part = Part(result, ResultKind::kEvents);
     ASSERT_GT(part.count, 0U);
     for (std::uint64_t i = 0; i < part.count; ++i) {
-        const auto record = Record("Event", part.values, i * codec::kEventBytes);
+        const auto record = Record(part.blocks, i);
         EXPECT_EQ(record.at("frequencyIndex"), -1);
         EXPECT_EQ(record.at("boundaryMediumValid"), 0);
         EXPECT_TRUE(std::isnan(record.at("boundaryCpMps")));
@@ -439,7 +448,7 @@ TEST(FastAcousticFullResult, BroadbandAndArrayDataMatchNativeAndUnretainedDataSt
     input["FrequencyWeights"] = {0.25, 0.75};
     input["ResultParts"] = {"broadband_intensity", "source_fields", "array_field", "array_weights", "coordinates"};
     auto bytes = Solve(input, outputPool);
-    auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
+    auto result = codec::Decode(bytes);
     EXPECT_EQ(Part(result, ResultKind::kSourceFields).status, ResultStatus::kNotRetained);
     EXPECT_EQ(Part(result, ResultKind::kArrayField).status, ResultStatus::kNotComputed);
     EXPECT_EQ(Part(result, ResultKind::kArrayWeights).status, ResultStatus::kNotComputed);
@@ -448,34 +457,35 @@ TEST(FastAcousticFullResult, BroadbandAndArrayDataMatchNativeAndUnretainedDataSt
     RunNative(input, original);
     const auto& output = original.getOutput_const();
     bytes = Solve(input, outputPool);
-    result = codec::Decode(bytes, codec::ReadRequestContext(input));
-    EXPECT_EQ(result.context.frequencyCount, 2U);
+    result = codec::Decode(bytes);
+    EXPECT_EQ(Part(result, ResultKind::kSourceFields).frequencyCount, 2U);
     const auto& intensity = Part(result, ResultKind::kBroadbandIntensity);
     ASSERT_EQ(intensity.count, output.broadbandIntensity.size());
     for (std::size_t i = 0; i < output.broadbandIntensity.size(); ++i) {
-        EXPECT_FLOAT_EQ(codec::ReadScalar<float>(intensity.body, i * 4), output.broadbandIntensity[i]);
+        EXPECT_FLOAT_EQ(intensity.values.Read<float>((i * 4) / sizeof(float)), output.broadbandIntensity[i]);
     }
     const auto& array = Part(result, ResultKind::kArrayField);
-    EXPECT_FLOAT_EQ(codec::ReadScalar<float>(array.body, 0), output.u_VerticalArray[0].real());
-    EXPECT_FLOAT_EQ(codec::ReadScalar<float>(array.body, 4), 0.0f);
+    EXPECT_FLOAT_EQ(array.values.Read<float>((0) / sizeof(float)), output.u_VerticalArray[0].real());
+    EXPECT_FLOAT_EQ(array.values.Read<float>((4) / sizeof(float)), 0.0f);
     for (std::uint32_t frequency = 0; frequency < 2; ++frequency) {
         const auto& native = output.broadbandSourceFields.at(frequency);
-        const auto cells = static_cast<std::size_t>(result.context.depthCount) * result.context.rangeCount;
+        const auto& sourceField = Part(result, ResultKind::kSourceFields);
+        const auto cells = static_cast<std::size_t>(sourceField.shape[2]) * sourceField.shape[3];
         ASSERT_EQ(native.size(), cells * Part(result, ResultKind::kSourceFields).sourceCount);
         for (std::uint32_t source = 0; source < Part(result, ResultKind::kSourceFields).sourceCount; ++source) {
             const auto& field = Part(result, ResultKind::kSourceFields, frequency, source);
             ASSERT_EQ(field.count, cells);
             for (std::size_t i = 0; i < cells; ++i) {
                 const auto& expected = native[source * cells + i];
-                EXPECT_FLOAT_EQ(codec::ReadScalar<float>(field.body, i * 8), expected.real());
-                EXPECT_FLOAT_EQ(codec::ReadScalar<float>(field.body, i * 8 + 4), expected.imag());
+                EXPECT_FLOAT_EQ(field.values.Read<float>((i * 8) / sizeof(float)), expected.real());
+                EXPECT_FLOAT_EQ(field.values.Read<float>((i * 8 + 4) / sizeof(float)), expected.imag());
             }
         }
         const auto& weights = Part(result, ResultKind::kArrayWeights, frequency);
         const auto& nativeWeights = output.txArrayElementsByFrequency.at(frequency);
         ASSERT_EQ(weights.count, nativeWeights.size());
         for (std::size_t i = 0; i < nativeWeights.size(); ++i) {
-            const auto record = Record("ArrayWeight", weights.body, i * codec::kArrayWeightBytes);
+            const auto record = Record(weights.blocks, i);
             EXPECT_DOUBLE_EQ(record.at("weightReal"), nativeWeights[i].weight.real());
             EXPECT_DOUBLE_EQ(record.at("weightImag"), nativeWeights[i].weight.imag());
         }
@@ -496,15 +506,15 @@ TEST(FastAcousticFullResult, ExplicitCollisionCollectionMatchesIndependentNative
     original.run();
     const auto& groups = original.getOutput_const().allRayCollsions;
     const auto bytes = Solve(input, outputPool);
-    const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
+    const auto result = codec::Decode(bytes);
     const auto& part = Part(result, ResultKind::kCollisions);
-    ASSERT_EQ(codec::ReadScalar<std::uint32_t>(part.body, 0), groups.size());
+    ASSERT_EQ(part.groupCount, groups.size());
     for (std::size_t group = 0; group < groups.size(); ++group) {
         const auto begin = (group == 0 ? 0U : EndAt(part, group - 1));
         const auto end = EndAt(part, group);
         ASSERT_EQ(end - begin, groups[group].size());
         for (std::uint64_t i = begin; i < end; ++i) {
-            const auto record = Record("Collision", part.values, i * codec::kCollisionBytes);
+            const auto record = Record(part.blocks, i);
             const auto& expected = groups[group][i - begin];
             EXPECT_EQ(record.at("numBotBnc"), expected.NumBotBnc);
             EXPECT_DOUBLE_EQ(record.at("x1"), expected.x1);
@@ -527,19 +537,18 @@ TEST(FastAcousticFullResult, EigenRaysAndArrivalsKeepIndependentNativeProducts)
     const auto& nativeRays = *output.eigenInfo.eigenRayInfo;
     ASSERT_GT(nativeRays.NRays, 0);
     const auto bytes = Solve(input, outputPool);
-    const auto result = codec::Decode(bytes, codec::ReadRequestContext(input));
+    const auto result = codec::Decode(bytes);
     EXPECT_EQ(result.parts.size(), 2U);
     const auto& rays = Part(result, ResultKind::kEigenRays);
     ASSERT_EQ(rays.groupCount, nativeRays.NRays);
-    EXPECT_EQ(rays.descriptors.size(), rays.groupCount * sizeof(double));
     for (std::uint32_t i = 0; i < rays.groupCount; ++i) {
         const auto& expected = nativeRays.rayResult[i];
-        EXPECT_DOUBLE_EQ(codec::ReadScalar<double>(rays.descriptors, i * 8), expected.SrcDeclAngle);
+        EXPECT_DOUBLE_EQ(Record(rays.descriptorBlocks, i).at("launchAngleDeg"), expected.SrcDeclAngle);
         const auto begin = i == 0 ? 0U : EndAt(rays, i - 1);
         const auto end = EndAt(rays, i);
         ASSERT_EQ(end - begin, expected.Nsteps);
         for (auto point = begin; point < end; ++point)
-            ExpectRayPoint(Record("RayPoint", rays.values, point * codec::kRayPointBytes), expected.Ray[point - begin]);
+            ExpectRayPoint(Record(rays.pointBlocks, point), expected.Ray[point - begin]);
     }
     const auto& arrivals = Part(result, ResultKind::kArrivals);
     ASSERT_EQ(arrivals.groupCount, output.arrInfo.NArr.size());

@@ -1,27 +1,29 @@
+#include "FastAcousticOutput.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
 #include <complex>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
-#include "AcousticResultRequest.h"
-#include "AcousticResultWriter.h"
-#include "FastAcoustic.h"
+#include "CborWriter.h"
 #include "FastAcousticInternal.h"
 #include "ThreadPool.h"
 #include "bhc_interface.h"
 #include "src/algorithm/boundry.h"
 
 namespace {
-namespace format = fast_acoustic_result;
-using format::ResultKind;
-using format::ResultStatus;
-using format::RunMode;
+namespace result = fast_acoustic_result;
+using result::CborWriter;
+using result::ResultKind;
+using result::ResultStatus;
+using result::RunMode;
+constexpr std::size_t kBlockSize = 4096;
 
 void Checkpoint(const FastAcousticOutputOptions& options)
 {
@@ -29,20 +31,231 @@ void Checkpoint(const FastAcousticOutputOptions& options)
         options.checkpoint();
 }
 
-std::uint64_t Add(std::uint64_t left, std::uint64_t right)
+template <typename TRow>
+struct RowBlock
 {
-    if (right > std::numeric_limits<std::uint64_t>::max() - left) {
-        throw std::length_error("声学结果长度相加溢出");
-    }
-    return left + right;
+    std::array<const TRow*, kBlockSize> rows;
+    std::size_t size = 0;
+};
+
+// 每次只收集一列，字段名称与读取表达式在对应输出函数中维护一次。
+template <typename TRow, typename TRead>
+void Column(CborWriter& writer, CborEncoder& map, std::string_view name, const RowBlock<TRow>& block, TRead read)
+{
+    using TValue = std::decay_t<decltype(read(*block.rows[0]))>;
+    std::array<TValue, kBlockSize> values;
+    for (std::size_t i = 0; i < block.size; ++i)
+        values[i] = read(*block.rows[i]);
+    writer.Text(map, name);
+    writer.Typed(map, values.data(), block.size);
 }
 
-std::uint64_t Multiply(std::uint64_t left, std::uint64_t right)
+bool MediumAvailable(const ReverbRayEvent& event, const parameters& params)
 {
-    if (right && left > std::numeric_limits<std::uint64_t>::max() / right) {
-        throw std::length_error("声学结果长度相乘溢出");
+    if (event.boundaryType != 'S' && event.boundaryType != 'B')
+        return false;
+    const bool top = event.boundaryType == 'S';
+    const auto condition = top ? params.Bdry->Top.HS.BC : params.Bdry->Bot.HS.BC;
+    const bool medium = condition == BC_Mode::MODE_A_Half_space || condition == BC_Mode::MODE_G_Grain;
+    return medium && (params.hfmReverbOutput || is_Long(top ? params.atiType : params.btyType));
+}
+
+void WriteColumns(CborWriter& writer, CborEncoder& parent, const RowBlock<Ray2DPoint>& block, const parameters&)
+{
+    auto map = writer.Map(parent, 15);
+    Column(writer, map, "numTopBnc", block, [](const Ray2DPoint& p) { return p.NumTopBnc; });
+    Column(writer, map, "numBotBnc", block, [](const Ray2DPoint& p) { return p.NumBotBnc; });
+    Column(writer, map, "xR", block, [](const Ray2DPoint& p) { return p.x.x(); });
+    Column(writer, map, "xZ", block, [](const Ray2DPoint& p) { return p.x.y(); });
+    Column(writer, map, "tR", block, [](const Ray2DPoint& p) { return p.t.x(); });
+    Column(writer, map, "tZ", block, [](const Ray2DPoint& p) { return p.t.y(); });
+    Column(writer, map, "pR", block, [](const Ray2DPoint& p) { return p.p.x(); });
+    Column(writer, map, "pZ", block, [](const Ray2DPoint& p) { return p.p.y(); });
+    Column(writer, map, "qR", block, [](const Ray2DPoint& p) { return p.q.x(); });
+    Column(writer, map, "qZ", block, [](const Ray2DPoint& p) { return p.q.y(); });
+    Column(writer, map, "c", block, [](const Ray2DPoint& p) { return p.c; });
+    Column(writer, map, "amp", block, [](const Ray2DPoint& p) { return p.Amp; });
+    Column(writer, map, "phase", block, [](const Ray2DPoint& p) { return p.Phase; });
+    Column(writer, map, "tauReal", block, [](const Ray2DPoint& p) { return p.tau.real(); });
+    Column(writer, map, "tauImag", block, [](const Ray2DPoint& p) { return p.tau.imag(); });
+    writer.End(parent, map);
+}
+
+void WriteColumns(CborWriter& writer, CborEncoder& parent, const RowBlock<Arrival>& block, const parameters&)
+{
+    auto map = writer.Map(parent, 10);
+    Column(writer, map, "numTopBnc", block, [](const Arrival& p) { return p.NTopBnc; });
+    Column(writer, map, "numBotBnc", block, [](const Arrival& p) { return p.NBotBnc; });
+    Column(writer, map, "srcDeclAngle", block, [](const Arrival& p) { return p.SrcDeclAngle; });
+    Column(writer, map, "srcAzimAngle", block, [](const Arrival& p) { return p.SrcAzimAngle; });
+    Column(writer, map, "rcvrDeclAngle", block, [](const Arrival& p) { return p.RcvrDeclAngle; });
+    Column(writer, map, "rcvrAzimAngle", block, [](const Arrival& p) { return p.RcvrAzimAngle; });
+    Column(writer, map, "amplitude", block, [](const Arrival& p) { return p.A; });
+    Column(writer, map, "phase", block, [](const Arrival& p) { return p.Phase; });
+    Column(writer, map, "delayReal", block, [](const Arrival& p) { return p.delay.real(); });
+    Column(writer, map, "delayImag", block, [](const Arrival& p) { return p.delay.imag(); });
+    writer.End(parent, map);
+}
+
+void WriteColumns(CborWriter& writer, CborEncoder& parent, const RowBlock<TxArrayElement>& block, const parameters&)
+{
+    auto map = writer.Map(parent, 6);
+    Column(writer, map, "depth", block, [](const TxArrayElement& p) { return p.depth; });
+    Column(writer, map, "amplitude", block, [](const TxArrayElement& p) { return p.amplitude; });
+    Column(writer, map, "phaseRad", block, [](const TxArrayElement& p) { return p.phaseRad; });
+    Column(writer, map, "soundSpeed", block, [](const TxArrayElement& p) { return p.soundSpeed; });
+    Column(writer, map, "weightReal", block, [](const TxArrayElement& p) { return p.weight.real(); });
+    Column(writer, map, "weightImag", block, [](const TxArrayElement& p) { return p.weight.imag(); });
+    writer.End(parent, map);
+}
+
+void WriteColumns(CborWriter& writer, CborEncoder& parent, const RowBlock<RayCollison>& block, const parameters&)
+{
+    auto map = writer.Map(parent, 5);
+    Column(writer, map, "numBotBnc", block, [](const RayCollison& p) { return p.NumBotBnc; });
+    Column(writer, map, "x1", block, [](const RayCollison& p) { return p.x1; });
+    Column(writer, map, "z1", block, [](const RayCollison& p) { return p.z1; });
+    Column(writer, map, "x2", block, [](const RayCollison& p) { return p.x2; });
+    Column(writer, map, "z2", block, [](const RayCollison& p) { return p.z2; });
+    writer.End(parent, map);
+}
+
+void WriteColumns(
+    CborWriter& writer, CborEncoder& parent, const RowBlock<ReverbRayEvent>& block, const parameters& params
+)
+{
+    auto map = writer.Map(parent, 40);
+    Column(writer, map, "rayId", block, [](const ReverbRayEvent& p) { return p.rayId; });
+    Column(writer, map, "eventIndex", block, [](const ReverbRayEvent& p) { return p.eventIndex; });
+    Column(writer, map, "sourceIndex", block, [](const ReverbRayEvent& p) { return p.sourceIndex; });
+    Column(writer, map, "frequencyIndex", block, [&params](const ReverbRayEvent& p) {
+        return params.hfmReverbOutput ? p.frequencyIndex : -1;
+    });
+    Column(writer, map, "numTopBncBefore", block, [](const ReverbRayEvent& p) { return p.numTopBncBefore; });
+    Column(writer, map, "numBotBncBefore", block, [](const ReverbRayEvent& p) { return p.numBotBncBefore; });
+    Column(writer, map, "numTopBncAfter", block, [](const ReverbRayEvent& p) { return p.numTopBncAfter; });
+    Column(writer, map, "numBotBncAfter", block, [](const ReverbRayEvent& p) { return p.numBotBncAfter; });
+    Column(writer, map, "boundaryType", block, [](const ReverbRayEvent& p) {
+        return static_cast<std::uint8_t>(p.boundaryType);
+    });
+    Column(writer, map, "source", block, [](const ReverbRayEvent& p) -> std::int32_t {
+        switch (p.source) {
+            case ReverbEventSource::MODE_NONE:
+                return 0;
+            case ReverbEventSource::MODE_RAY:
+                return 1;
+            case ReverbEventSource::MODE_TL:
+                return 2;
+        }
+        return 0;
+    });
+    Column(writer, map, "frequencyHz", block, [](const ReverbRayEvent& p) { return p.frequencyHz; });
+    Column(writer, map, "launchAngleDeg", block, [](const ReverbRayEvent& p) { return p.launchAngleDeg; });
+    Column(writer, map, "rangeM", block, [](const ReverbRayEvent& p) { return p.rangeM; });
+    Column(writer, map, "depthM", block, [](const ReverbRayEvent& p) { return p.depthM; });
+    Column(writer, map, "travelTimeS", block, [](const ReverbRayEvent& p) { return p.travelTimeS; });
+    Column(writer, map, "pathLengthM", block, [](const ReverbRayEvent& p) { return p.pathLengthM; });
+    Column(writer, map, "grazingAngleDeg", block, [](const ReverbRayEvent& p) { return p.grazingAngleDeg; });
+    Column(writer, map, "ampBefore", block, [](const ReverbRayEvent& p) { return p.ampBefore; });
+    Column(writer, map, "ampAfter", block, [](const ReverbRayEvent& p) { return p.ampAfter; });
+    Column(writer, map, "oneWayTLDb", block, [](const ReverbRayEvent& p) { return p.oneWayTLDb; });
+    Column(writer, map, "reflectionLossDb", block, [](const ReverbRayEvent& p) { return p.reflectionLossDb; });
+    Column(writer, map, "phaseBeforeRad", block, [](const ReverbRayEvent& p) { return p.phaseBeforeRad; });
+    Column(writer, map, "phaseAfterRad", block, [](const ReverbRayEvent& p) { return p.phaseAfterRad; });
+    Column(writer, map, "incidentDirR", block, [](const ReverbRayEvent& p) { return p.incidentDirR; });
+    Column(writer, map, "incidentDirZ", block, [](const ReverbRayEvent& p) { return p.incidentDirZ; });
+    Column(writer, map, "normalR", block, [](const ReverbRayEvent& p) { return p.normalR; });
+    Column(writer, map, "normalZ", block, [](const ReverbRayEvent& p) { return p.normalZ; });
+    Column(writer, map, "tangentR", block, [](const ReverbRayEvent& p) { return p.tangentR; });
+    Column(writer, map, "tangentZ", block, [](const ReverbRayEvent& p) { return p.tangentZ; });
+    Column(writer, map, "cLocalMps", block, [](const ReverbRayEvent& p) { return p.cLocalMps; });
+    Column(writer, map, "boundaryMediumValid", block, [&params](const ReverbRayEvent& p) {
+        return static_cast<std::uint8_t>(MediumAvailable(p, params));
+    });
+    Column(writer, map, "boundaryCpMps", block, [&params](const ReverbRayEvent& p) {
+        return MediumAvailable(p, params) ? p.boundaryCpMps : std::numeric_limits<double>::quiet_NaN();
+    });
+    Column(writer, map, "boundaryCsMps", block, [&params](const ReverbRayEvent& p) {
+        return MediumAvailable(p, params) ? p.boundaryCsMps : std::numeric_limits<double>::quiet_NaN();
+    });
+    Column(writer, map, "boundaryRho", block, [&params](const ReverbRayEvent& p) {
+        return MediumAvailable(p, params) ? p.boundaryRho : std::numeric_limits<double>::quiet_NaN();
+    });
+    Column(writer, map, "rayPNorm", block, [](const ReverbRayEvent& p) { return p.rayPNorm; });
+    Column(writer, map, "rayQNorm", block, [](const ReverbRayEvent& p) { return p.rayQNorm; });
+    Column(writer, map, "rayP1", block, [](const ReverbRayEvent& p) { return p.rayP1; });
+    Column(writer, map, "rayP2", block, [](const ReverbRayEvent& p) { return p.rayP2; });
+    Column(writer, map, "rayQ1", block, [](const ReverbRayEvent& p) { return p.rayQ1; });
+    Column(writer, map, "rayQ2", block, [](const ReverbRayEvent& p) { return p.rayQ2; });
+    writer.End(parent, map);
+}
+
+// 只暂存4096个原核借用指针，可跨组组成列块，不建立中间Record或全量列。
+template <typename TRow, typename TEnumerate>
+void Blocks(CborWriter& writer, CborEncoder& parent, std::size_t count, const parameters& params, TEnumerate enumerate)
+{
+    writer.ReserveAdditional(count * sizeof(TRow) + ((count + kBlockSize - 1) / kBlockSize) * 1024);
+    auto blocks = writer.Array(parent, (count + kBlockSize - 1) / kBlockSize);
+    RowBlock<TRow> block;
+    const auto append = [&](const TRow& row) {
+        block.rows[block.size++] = &row;
+        if (block.size == kBlockSize) {
+            WriteColumns(writer, blocks, block, params);
+            block.size = 0;
+        }
+    };
+    enumerate(append);
+    if (block.size)
+        WriteColumns(writer, blocks, block, params);
+    writer.End(parent, blocks);
+}
+
+template <typename TCount>
+void Ends(CborWriter& writer, CborEncoder& parent, std::size_t groupCount, TCount count)
+{
+    writer.Text(parent, "groupEnds");
+    writer.ReserveAdditional(groupCount * sizeof(std::uint32_t) + 64);
+    auto chunks = writer.Array(parent, (groupCount + kBlockSize - 1) / kBlockSize);
+    std::array<std::uint32_t, kBlockSize> values;
+    std::size_t used = 0;
+    std::uint32_t end = 0;
+    for (std::size_t i = 0; i < groupCount; ++i) {
+        end += count(i);
+        values[used++] = end;
+        if (used == kBlockSize) {
+            writer.Typed(chunks, values.data(), used);
+            used = 0;
+        }
     }
-    return left * right;
+    if (used)
+        writer.Typed(chunks, values.data(), used);
+    writer.End(parent, chunks);
+}
+
+template <typename TRow>
+void Groups(
+    CborWriter& writer, CborEncoder& part, const std::vector<std::vector<TRow>>& groups, const parameters& params
+)
+{
+    std::size_t count = 0;
+    for (const auto& group : groups)
+        count += group.size();
+    writer.Text(part, "blocks");
+    Blocks<TRow>(writer, part, count, params, [&](const auto& append) {
+        for (const auto& group : groups)
+            for (const auto& row : group)
+                append(row);
+    });
+    Ends(writer, part, groups.size(), [&](std::size_t i) { return groups[i].size(); });
+}
+
+void Shape(CborWriter& writer, CborEncoder& part, std::initializer_list<std::uint32_t> shape)
+{
+    writer.Text(part, "shape");
+    auto dimensions = writer.Array(part, shape.size());
+    for (auto count : shape)
+        writer.UInt(dimensions, count);
+    writer.End(part, dimensions);
 }
 
 bool HasTlEvents(RunMode mode)
@@ -50,434 +263,313 @@ bool HasTlEvents(RunMode mode)
     return mode == RunMode::kCoherentReverb || mode == RunMode::kIncoherentReverb ||
            mode == RunMode::kSemiCoherentReverb;
 }
-std::uint64_t RayPointCount(const RayInfo& info)
+const std::vector<std::vector<ReverbRayEvent>>& EventGroups(const bhc_interface& native, RunMode mode)
 {
-    std::uint64_t count = 0;
-    for (int i = 0; i < info.NRays; ++i) {
-        count = Add(count, static_cast<std::uint64_t>(info.rayResult[i].Nsteps));
-    }
-    return count;
+    const auto& output = native.getOutput_const();
+    return HasTlEvents(mode) ? output.allReverbEventsFromTL : output.allReverbEventsFromRay;
 }
-
-std::uint64_t ArrivalCount(const ArrInfo& info)
+const std::vector<TxArrayElement>& Weights(const bhc_interface& native, std::uint32_t frequency)
 {
-    std::uint64_t count = 0;
-    for (Eigen::Index i = 0; i < info.NArr.size(); ++i) {
-        count = Add(count, static_cast<std::uint64_t>(info.NArr(i)));
-    }
-    return count;
+    const auto& output = native.getOutput_const();
+    if (native.getParams_const().freqinfo->Nfreq > 1)
+        return output.txArrayElementsByFrequency[frequency];
+    return output.txArrayElements;
 }
-
-template <typename TRecord>
-std::uint64_t GroupedCount(const std::vector<std::vector<TRecord>>& groups)
+ResultStatus Availability(ResultKind kind, const bhc_interface& native)
 {
-    std::uint64_t count = 0;
-    for (const auto& group : groups) {
-        count = Add(count, group.size());
-    }
-    return count;
-}
-
-const std::vector<std::vector<ReverbRayEvent>>& EventGroups(const bhc_interface& execution, RunMode mode)
-{
-    const auto& output = execution.getOutput_const();
-    if (HasTlEvents(mode)) {
-        return output.allReverbEventsFromTL;
-    }
-    return output.allReverbEventsFromRay;
-}
-
-void BinaryRayPoint(format::ResultWriter& writer, const Ray2DPoint& point)
-{
-    writer.WriteValues<std::int32_t>(std::array<std::int32_t, 2>{point.NumTopBnc, point.NumBotBnc});
-    writer.WriteValues<double>(std::array{
-        point.x.x(), point.x.y(), point.t.x(), point.t.y(), point.p.x(), point.p.y(), point.q.x(), point.q.y(), point.c,
-        point.Amp, point.Phase, point.tau.real(), point.tau.imag()
-    });
-}
-
-void BinaryEvent(format::ResultWriter& writer, const ReverbRayEvent& event, const parameters& params)
-{
-    writer.WriteValues<std::int32_t>(std::array<std::int32_t, 8>{
-        event.rayId, event.eventIndex, event.sourceIndex, params.hfmReverbOutput ? event.frequencyIndex : -1,
-        event.numTopBncBefore, event.numBotBncBefore, event.numTopBncAfter, event.numBotBncAfter
-    });
-    writer.Write<std::uint8_t>(event.boundaryType);
-    std::int32_t source = 0;
-    switch (event.source) {
-        case ReverbEventSource::MODE_NONE:
-            source = 0;
-            break;
-        case ReverbEventSource::MODE_RAY:
-            source = 1;
-            break;
-        case ReverbEventSource::MODE_TL:
-            source = 2;
-            break;
-    }
-    writer.Write(source);
-    writer.WriteValues<double>(std::array{
-        event.frequencyHz,      event.launchAngleDeg,  event.rangeM,        event.depthM,       event.travelTimeS,
-        event.pathLengthM,      event.grazingAngleDeg, event.ampBefore,     event.ampAfter,     event.oneWayTLDb,
-        event.reflectionLossDb, event.phaseBeforeRad,  event.phaseAfterRad, event.incidentDirR, event.incidentDirZ,
-        event.normalR,          event.normalZ,         event.tangentR,      event.tangentZ,     event.cLocalMps
-    });
-    bool validMedium = false;
-    if (event.boundaryType == 'S' || event.boundaryType == 'B') {
-        const bool top = event.boundaryType == 'S';
-        const auto condition = top ? params.Bdry->Top.HS.BC : params.Bdry->Bot.HS.BC;
-        const bool medium = condition == BC_Mode::MODE_A_Half_space || condition == BC_Mode::MODE_G_Grain;
-        validMedium = medium && (params.hfmReverbOutput || is_Long(top ? params.atiType : params.btyType));
-    }
-    writer.Write<std::uint8_t>(validMedium);
-    const auto unavailable = std::numeric_limits<double>::quiet_NaN();
-    writer.WriteValues<double>(std::array{
-        validMedium ? event.boundaryCpMps : unavailable, validMedium ? event.boundaryCsMps : unavailable,
-        validMedium ? event.boundaryRho : unavailable, event.rayPNorm, event.rayQNorm, event.rayP1, event.rayP2,
-        event.rayQ1, event.rayQ2
-    });
-}
-
-void BinaryArrival(format::ResultWriter& writer, const ::Arrival& value)
-{
-    writer.WriteValues<std::int32_t>(std::array<std::int32_t, 2>{value.NTopBnc, value.NBotBnc});
-    writer.WriteValues<float>(std::array{
-        value.SrcDeclAngle, value.SrcAzimAngle, value.RcvrDeclAngle, value.RcvrAzimAngle, value.A, value.Phase
-    });
-    writer.WriteValues<double>(std::array{value.delay.real(), value.delay.imag()});
-}
-void BinaryCollision(format::ResultWriter& writer, const RayCollison& value)
-{
-    writer.Write<std::int32_t>(value.NumBotBnc);
-    writer.WriteValues<double>(std::array{value.x1, value.z1, value.x2, value.z2});
-}
-void BinaryArrayWeight(format::ResultWriter& writer, const TxArrayElement& value)
-{
-    writer.WriteValues<double>(std::array{
-        value.depth, value.amplitude, value.phaseRad, value.soundSpeed, value.weight.real(), value.weight.imag()
-    });
-}
-ResultStatus Availability(ResultKind kind, const bhc_interface& execution, const format::RequestContext& context)
-{
-    const bool array = execution.getParams_const().txVerticalArray.enable;
-    if (kind == ResultKind::kSourceFields && context.frequencyCount > 1 && !array)
+    const auto& params = native.getParams_const();
+    if (kind == ResultKind::kSourceFields && params.freqinfo->Nfreq > 1 && !params.txVerticalArray.enable)
         return ResultStatus::kNotRetained;
-    if ((kind == ResultKind::kArrayField || kind == ResultKind::kArrayWeights) && !array)
+    if ((kind == ResultKind::kArrayField || kind == ResultKind::kArrayWeights) && !params.txVerticalArray.enable)
         return ResultStatus::kNotComputed;
     return ResultStatus::kAvailable;
 }
-const std::vector<TxArrayElement>& Weights(const bhc_interface& execution, std::uint32_t frequency)
+std::string_view StatusName(ResultStatus status)
 {
-    const auto& output = execution.getOutput_const();
-    if (execution.getParams_const().freqinfo->Nfreq > 1)
-        return output.txArrayElementsByFrequency.at(frequency);
-    return output.txArrayElements;
+    switch (status) {
+        case ResultStatus::kAvailable:
+            return "available";
+        case ResultStatus::kNotComputed:
+            return "not_computed";
+        case ResultStatus::kNotRetained:
+            return "not_retained";
+    }
+    throw std::logic_error("未知声学结果状态");
 }
-std::array<const Eigen::VectorXd*, 6> Coordinates(const parameters& params)
+
+void Rays(CborWriter& writer, CborEncoder& part, const bhc_interface& native, ResultKind kind)
 {
-    return {&params.Pos->Sz,       &params.Pos->Rz,           &params.Pos->Rr,
-            &params.Angles->alpha, &params.freqinfo->freqvec, &params.freqinfo->weights};
-}
-// 一次预留完整正文，避免大型组合结果反复扩容复制。
-std::uint64_t BinarySize(
-    const bhc_interface& execution, const format::RequestContext& context, const std::vector<double>& tl
-)
-{
-    const auto& params = execution.getParams_const();
-    const auto& output = execution.getOutput_const();
-    const auto cells = Multiply(context.depthCount, context.rangeCount);
-    std::uint64_t total = 0;
-    for (auto kind : context.parts) {
-        const bool optional =
-            kind == ResultKind::kSourceFields || kind == ResultKind::kArrayField || kind == ResultKind::kArrayWeights;
-        if (optional)
-            total = Add(total, 1);
-        if (Availability(kind, execution, context) != ResultStatus::kAvailable)
-            continue;
-        std::uint64_t bytes = 0;
-        switch (kind) {
-            case ResultKind::kTl:
-                bytes = Multiply(tl.size(), sizeof(double));
-                break;
-            case ResultKind::kSourceFields:
-                bytes = Add(8, Multiply(Multiply(cells, params.Pos->NSz), Multiply(context.frequencyCount, 8)));
-                break;
-            case ResultKind::kArrayField:
-                bytes = Multiply(output.u_VerticalArray.size(), 8);
-                break;
-            case ResultKind::kRays:
-            case ResultKind::kEigenRays: {
-                const auto* info = kind == ResultKind::kRays ? &output.rayInfo : output.eigenInfo.eigenRayInfo;
-                const auto points = RayPointCount(*info);
-                const auto descriptor = kind == ResultKind::kRays ? format::kRayDescriptorBytes : sizeof(double);
-                bytes =
-                    Add(kind == ResultKind::kRays ? 8 : 4,
-                        Add(Multiply(info->NRays, descriptor + 4), Multiply(points, format::kRayPointBytes)));
-                break;
+    const auto& params = native.getParams_const();
+    const auto& output = native.getOutput_const();
+    const bool ordinary = kind == ResultKind::kRays;
+    const auto& info = ordinary ? output.rayInfo : *output.eigenInfo.eigenRayInfo;
+    if (ordinary) {
+        writer.Text(part, "sourceCount");
+        writer.UInt(part, params.Pos->NSz);
+    }
+    writer.Text(part, "descriptorBlocks");
+    auto descriptors = writer.Array(part, (info.NRays + kBlockSize - 1) / kBlockSize);
+    for (std::size_t begin = 0; begin < static_cast<std::size_t>(info.NRays); begin += kBlockSize) {
+        const auto count = std::min(kBlockSize, static_cast<std::size_t>(info.NRays) - begin);
+        std::array<std::int32_t, kBlockSize> sources, angles;
+        std::array<double, kBlockSize> launch;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (ordinary) {
+                sources[i] = (begin + i) / params.Angles->Nalpha;
+                angles[i] = (begin + i) % params.Angles->Nalpha;
             }
-            case ResultKind::kArrivals: {
-                const auto& info = output.arrInfo;
-                const auto groups = info.NArr.size();
-                const auto count = ArrivalCount(info);
-                bytes = Add(4, Add(Multiply(groups, 4), Multiply(count, format::kArrivalBytes)));
-                break;
-            }
-            case ResultKind::kEvents: {
-                const auto& groups = EventGroups(execution, context.mode);
-                const auto count = GroupedCount(groups);
-                bytes = Add(4, Add(Multiply(groups.size(), 4), Multiply(count, format::kEventBytes)));
-                break;
-            }
-            case ResultKind::kBroadbandIntensity:
-                bytes = Multiply(output.broadbandIntensity.size(), sizeof(float));
-                break;
-            case ResultKind::kArrayWeights:
-                bytes = 4;
-                for (std::uint32_t f = 0; f < context.frequencyCount; ++f)
-                    bytes = Add(bytes, Add(4, Multiply(Weights(execution, f).size(), format::kArrayWeightBytes)));
-                break;
-            case ResultKind::kCollisions: {
-                const auto& groups = output.allRayCollsions;
-                const auto count = GroupedCount(groups);
-                bytes = Add(4, Add(Multiply(groups.size(), 4), Multiply(count, format::kCollisionBytes)));
-                break;
-            }
-            case ResultKind::kCoordinates:
-                bytes = 20;
-                for (auto axis : Coordinates(params)) {
-                    bytes = Add(bytes, Multiply(axis->size(), 8));
-                }
-                break;
+            launch[i] = info.rayResult[begin + i].SrcDeclAngle;
         }
-        total = Add(total, bytes);
-    }
-    return total;
-}
-void BinaryRays(
-    format::ResultWriter& writer, const bhc_interface& execution, ResultKind kind,
-    const FastAcousticOutputOptions& options
-)
-{
-    const auto& params = execution.getParams_const();
-    const auto& output = execution.getOutput_const();
-    const auto& info = kind == ResultKind::kRays ? output.rayInfo : *output.eigenInfo.eigenRayInfo;
-    if (kind == ResultKind::kRays)
-        writer.Write<std::uint32_t>(params.Pos->NSz);
-    writer.Write<std::uint32_t>(info.NRays);
-    for (int i = 0; i < info.NRays; ++i) {
-        if ((i % 4096) == 0)
-            Checkpoint(options);
-        if (!std::isfinite(info.rayResult[i].SrcDeclAngle))
-            throw std::runtime_error("实际发射角非有限");
-        if (kind == ResultKind::kRays) {
-            writer.WriteValues<std::int32_t>(
-                std::array<std::int32_t, 2>{i / params.Angles->Nalpha, i % params.Angles->Nalpha}
-            );
+        auto map = writer.Map(descriptors, ordinary ? 3 : 1);
+        if (ordinary) {
+            writer.Text(map, "sourceIndex");
+            writer.Typed(map, sources.data(), count);
+            writer.Text(map, "angleIndex");
+            writer.Typed(map, angles.data(), count);
         }
-        writer.Write<double>(info.rayResult[i].SrcDeclAngle);
+        writer.Text(map, "launchAngleDeg");
+        writer.Typed(map, launch.data(), count);
+        writer.End(descriptors, map);
     }
-    std::uint64_t end = 0;
-    for (int i = 0; i < info.NRays; ++i) {
-        end += info.rayResult[i].Nsteps;
-        writer.Write<std::uint32_t>(end);
-    }
-    for (int i = 0; i < info.NRays; ++i) {
-        Checkpoint(options);
-        for (int point = 0; point < info.rayResult[i].Nsteps; ++point) {
-            if ((point % 4096) == 0)
-                Checkpoint(options);
-            BinaryRayPoint(writer, info.rayResult[i].Ray[point]);
-        }
-    }
-}
-template <typename TRecord, typename TWriteRecord>
-void BinaryGroups(
-    format::ResultWriter& writer, const std::vector<std::vector<TRecord>>& groups,
-    const FastAcousticOutputOptions& options, TWriteRecord writeRecord
-)
-{
-    writer.Write<std::uint32_t>(groups.size());
-    std::uint64_t end = 0;
-    for (const auto& group : groups) {
-        end += group.size();
-        writer.Write<std::uint32_t>(end);
-    }
-    for (const auto& group : groups) {
-        Checkpoint(options);
-        for (std::size_t i = 0; i < group.size(); ++i) {
-            if ((i % 4096) == 0)
-                Checkpoint(options);
-            writeRecord(group[i]);
-        }
-    }
-}
-void BinaryComplex(
-    format::ResultWriter& writer, const std::complex<float>* values, std::size_t count,
-    const FastAcousticOutputOptions& options
-)
-{
-    constexpr std::size_t kChunkSize = 4096;
-    for (std::size_t offset = 0; offset < count; offset += kChunkSize) {
-        Checkpoint(options);
-        writer.WriteComplexValues(values + offset, std::min(kChunkSize, count - offset));
-    }
+    writer.End(part, descriptors);
+    std::size_t points = 0;
+    for (int i = 0; i < info.NRays; ++i)
+        points += info.rayResult[i].Nsteps;
+    writer.Text(part, "pointBlocks");
+    Blocks<Ray2DPoint>(writer, part, points, params, [&](const auto& append) {
+        for (int i = 0; i < info.NRays; ++i)
+            for (int p = 0; p < info.rayResult[i].Nsteps; ++p)
+                append(info.rayResult[i].Ray[p]);
+    });
+    Ends(writer, part, info.NRays, [&](std::size_t i) { return info.rayResult[i].Nsteps; });
 }
 }  // namespace
 
-std::string EncodeFastAcousticResult(
-    const bhc_interface& execution, const format::RequestContext& context, const std::vector<double>& tl,
+FastAcousticResultSelection SelectResultParts(const nlohmann::json& input, std::uint32_t frequencyCount)
+{
+    if (input.contains("ResultFormat"))
+        throw std::invalid_argument("ResultFormat已移除，本操作仅支持CBOR结果");
+    FastAcousticResultSelection selection;
+    selection.mode = result::ReadMode(input.value("RunType", std::string("Coherent")));
+    if (frequencyCount > 1 && static_cast<unsigned>(selection.mode) > 3)
+        throw std::invalid_argument("该模式不支持多频结果");
+    if (input.contains("ResultParts")) {
+        const auto& parts = input.at("ResultParts");
+        if (!parts.is_array())
+            throw std::invalid_argument("ResultParts必须为结果名称数组");
+        selection.parts.clear();
+        for (const auto& part : parts)
+            selection.parts.push_back(result::ReadKind(part.get<std::string>()));
+    } else {
+        selection.parts = result::DefaultParts(selection.mode, frequencyCount);
+    }
+    std::sort(selection.parts.begin(), selection.parts.end());
+    if (selection.parts.empty())
+        throw std::invalid_argument("ResultParts不能为空");
+    auto previous = static_cast<ResultKind>(0);
+    for (auto part : selection.parts) {
+        if (part == previous || !result::SupportsResult(selection.mode, frequencyCount, part))
+            throw std::invalid_argument("结果选择重复或不适用于当前模式");
+        previous = part;
+    }
+    return selection;
+}
+
+std::string EncodeFastAcousticCbor(
+    const bhc_interface& execution, const FastAcousticResultSelection& selection, const std::vector<double>& tl,
     const FastAcousticOutputOptions& options
 )
 {
     const auto& params = execution.getParams_const();
-    // SrcDepth 的原核读取尚未保证非空；实际声源数必须符合线上正数合同。
-    if (params.Pos->NSz <= 0)
-        throw std::runtime_error("原核实际声源数量必须为正数");
-    format::ResultWriter writer(BinarySize(execution, context, tl), options.maxResultBytes);
-    // 完整计长及256MiB额度已保证集合数量和累计终点可用u32表示，写出阶段不重复检查。
     const auto& output = execution.getOutput_const();
-    for (auto kind : context.parts) {
-        Checkpoint(options);
-        const auto status = Availability(kind, execution, context);
-        if (kind == ResultKind::kSourceFields || kind == ResultKind::kArrayField || kind == ResultKind::kArrayWeights)
-            writer.Write(static_cast<std::uint8_t>(status));
-        if (status != ResultStatus::kAvailable)
+    const auto depth = static_cast<std::uint32_t>(params.Pos->Rz.size());
+    const auto range = static_cast<std::uint32_t>(params.Pos->Rr.size());
+    const auto sources = static_cast<std::uint32_t>(params.Pos->NSz);
+    const auto frequencies = static_cast<std::uint32_t>(params.freqinfo->Nfreq);
+    const std::array<const Eigen::VectorXd*, 6> axes{&params.Pos->Sz,           &params.Pos->Rz,
+                                                     &params.Pos->Rr,           &params.Angles->alpha,
+                                                     &params.freqinfo->freqvec, &params.freqinfo->weights};
+    CborWriter writer(options);
+    auto root = writer.Map(writer.root, 3);
+    writer.Text(root, "format");
+    writer.Text(root, "acoustic_cbor_v1");
+    writer.Text(root, "runType");
+    writer.Text(root, result::ModeName(selection.mode));
+    writer.Text(root, "parts");
+    auto parts = writer.Map(root, selection.parts.size());
+    // 只合计连续数值载荷并留固定元数据余量；不精确计长，也不参与正文额度判定。
+    std::size_t payload = 0;
+    for (auto kind : selection.parts) {
+        if (Availability(kind, execution) != ResultStatus::kAvailable)
             continue;
+        if (kind == ResultKind::kTl)
+            payload += tl.size() * sizeof(double);
+        else if (kind == ResultKind::kSourceFields)
+            payload += static_cast<std::size_t>(frequencies) * sources * depth * range * sizeof(std::complex<float>);
+        else if (kind == ResultKind::kArrayField)
+            payload += output.u_VerticalArray.size() * sizeof(std::complex<float>);
+        else if (kind == ResultKind::kBroadbandIntensity)
+            payload += output.broadbandIntensity.size() * sizeof(float);
+        else if (kind == ResultKind::kCoordinates) {
+            for (const auto* axis : axes)
+                payload += axis->size() * sizeof(double);
+        }
+    }
+    if (payload > 0)
+        writer.ReserveAdditional(payload + 4096);
+    for (auto kind : selection.parts) {
+        Checkpoint(options);
+        writer.Text(parts, result::KindName(kind));
+        const auto status = Availability(kind, execution);
+        std::size_t members = 3;
+        if (status != ResultStatus::kAvailable)
+            members = 1;
+        else if (kind == ResultKind::kSourceFields || kind == ResultKind::kArrayField ||
+                 kind == ResultKind::kArrivals || kind == ResultKind::kEigenRays)
+            members = 4;
+        else if (kind == ResultKind::kRays)
+            members = 5;
+        else if (kind == ResultKind::kCoordinates)
+            members = 7;
+        auto part = writer.Map(parts, members);
+        writer.Text(part, "status");
+        writer.Text(part, StatusName(status));
+        if (status != ResultStatus::kAvailable) {
+            writer.End(parts, part);
+            continue;
+        }
         switch (kind) {
             case ResultKind::kTl:
-                writer.WriteValues<double>(tl);
+                Shape(writer, part, {depth, range});
+                writer.Text(part, "values");
+                writer.Typed(part, tl.data(), tl.size());
                 break;
-            case ResultKind::kSourceFields:
-                writer.Write<std::uint32_t>(params.Pos->NSz);
-                writer.Write(context.frequencyCount);
-                for (std::uint32_t f = 0; f < context.frequencyCount; ++f) {
-                    if (params.freqinfo->Nfreq > 1) {
-                        const auto& values = output.broadbandSourceFields.at(f);
-                        BinaryComplex(writer, values.data(), values.size(), options);
-                    } else {
-                        const auto count =
-                            static_cast<std::size_t>(params.Pos->NSz) * params.Pos->Rz.size() * params.Pos->NRr;
-                        BinaryComplex(writer, output.u_AllSources, count, options);
-                    }
+            case ResultKind::kSourceFields: {
+                const auto count = static_cast<std::size_t>(sources) * depth * range;
+                Shape(writer, part, {frequencies, sources, depth, range, 2});
+                writer.Text(part, "phaseAvailable");
+                writer.Boolean(
+                    part, selection.mode == RunMode::kCoherent || selection.mode == RunMode::kCoherentReverb
+                );
+                writer.Text(part, "values");
+                if (frequencies > 1)
+                    writer.ComplexGroups(part, output.broadbandSourceFields);
+                else
+                    writer.Typed(part, reinterpret_cast<const float*>(output.u_AllSources), count * 2);
+                break;
+            }
+            case ResultKind::kArrayField:
+                Shape(writer, part, {depth, range, 2});
+                writer.Text(part, "phaseAvailable");
+                writer.Boolean(
+                    part, frequencies == 1 &&
+                              (selection.mode == RunMode::kCoherent || selection.mode == RunMode::kCoherentReverb)
+                );
+                writer.Text(part, "values");
+                writer.Typed(
+                    part, reinterpret_cast<const float*>(output.u_VerticalArray.data()),
+                    output.u_VerticalArray.size() * 2
+                );
+                break;
+            case ResultKind::kBroadbandIntensity:
+                Shape(writer, part, {depth, range});
+                writer.Text(part, "values");
+                writer.Typed(part, output.broadbandIntensity.data(), output.broadbandIntensity.size());
+                break;
+            case ResultKind::kCoordinates: {
+                constexpr std::array<std::string_view, 6> names{"sourceDepths", "receiverDepths", "receiverRanges",
+                                                                "launchAngles", "frequencies",    "weights"};
+                for (std::size_t i = 0; i < axes.size(); ++i) {
+                    writer.Text(part, names[i]);
+                    writer.Typed(part, axes[i]->data(), axes[i]->size());
                 }
                 break;
-            case ResultKind::kArrayField:
-                BinaryComplex(writer, output.u_VerticalArray.data(), output.u_VerticalArray.size(), options);
-                break;
+            }
             case ResultKind::kRays:
             case ResultKind::kEigenRays:
-                BinaryRays(writer, execution, kind, options);
+                Rays(writer, part, execution, kind);
                 break;
             case ResultKind::kArrivals: {
                 const auto& info = output.arrInfo;
-                writer.Write<std::uint32_t>(params.Pos->NSz);
-                std::uint64_t end = 0;
-                for (Eigen::Index i = 0; i < info.NArr.size(); ++i) {
-                    end += info.NArr(i);
-                    writer.Write<std::uint32_t>(end);
-                }
-                for (Eigen::Index i = 0; i < info.NArr.size(); ++i) {
-                    Checkpoint(options);
-                    for (int j = 0; j < info.NArr(i); ++j) {
-                        if ((j % 4096) == 0)
-                            Checkpoint(options);
-                        BinaryArrival(writer, info.Arr[static_cast<std::size_t>(i) * info.MaxNArr + j]);
-                    }
-                }
+                Shape(writer, part, {sources, depth, range});
+                std::size_t count = 0;
+                for (Eigen::Index i = 0; i < info.NArr.size(); ++i)
+                    count += info.NArr(i);
+                writer.Text(part, "blocks");
+                Blocks<Arrival>(writer, part, count, params, [&](const auto& append) {
+                    for (Eigen::Index i = 0; i < info.NArr.size(); ++i)
+                        for (int j = 0; j < info.NArr(i); ++j)
+                            append(info.Arr[static_cast<std::size_t>(i) * info.MaxNArr + j]);
+                });
+                Ends(writer, part, info.NArr.size(), [&](std::size_t i) { return info.NArr(i); });
                 break;
             }
             case ResultKind::kEvents:
-                BinaryGroups(writer, EventGroups(execution, context.mode), options, [&](const ReverbRayEvent& event) {
-                    BinaryEvent(writer, event, params);
-                });
-                break;
-            case ResultKind::kBroadbandIntensity:
-                writer.WriteValues<float>(output.broadbandIntensity);
-                break;
-            case ResultKind::kArrayWeights:
-                writer.Write(context.frequencyCount);
-                for (std::uint32_t f = 0; f < context.frequencyCount; ++f) {
-                    const auto& values = Weights(execution, f);
-                    writer.Write<std::uint32_t>(values.size());
-                    for (std::size_t i = 0; i < values.size(); ++i) {
-                        if ((i % 4096) == 0)
-                            Checkpoint(options);
-                        BinaryArrayWeight(writer, values[i]);
-                    }
-                }
+                Groups(writer, part, EventGroups(execution, selection.mode), params);
                 break;
             case ResultKind::kCollisions:
-                BinaryGroups(writer, output.allRayCollsions, options, [&](const RayCollison& collision) {
-                    BinaryCollision(writer, collision);
-                });
+                Groups(writer, part, output.allRayCollsions, params);
                 break;
-            case ResultKind::kCoordinates: {
-                const auto axes = Coordinates(params);
-                for (std::size_t i = 0; i < 5; ++i)
-                    writer.Write<std::uint32_t>(axes[i]->size());
-                for (const auto* axis : axes) {
-                    for (Eigen::Index i = 0; i < axis->size(); ++i) {
-                        if (!std::isfinite((*axis)[i]))
-                            throw std::runtime_error("实际坐标含非有限数值");
-                    }
-                    writer.WriteValues<double>(axis->data(), static_cast<std::size_t>(axis->size()));
-                }
+            case ResultKind::kArrayWeights: {
+                std::size_t count = 0;
+                for (std::uint32_t i = 0; i < frequencies; ++i)
+                    count += Weights(execution, i).size();
+                writer.Text(part, "blocks");
+                Blocks<TxArrayElement>(writer, part, count, params, [&](const auto& append) {
+                    for (std::uint32_t i = 0; i < frequencies; ++i)
+                        for (const auto& value : Weights(execution, i))
+                            append(value);
+                });
+                Ends(writer, part, frequencies, [&](std::size_t i) { return Weights(execution, i).size(); });
                 break;
             }
         }
+        writer.End(parts, part);
     }
-    auto bytes = writer.Finish();
-    Checkpoint(options);
-    return bytes;
+    writer.End(root, parts);
+    writer.End(writer.root, root);
+    return writer.Finish();
 }
 
-std::string FastAcousticBinary(
+std::string FastAcousticCbor(
     const nlohmann::json& input, ThreadPool& pool, const FastAcousticOutputOptions& options,
     FastAcousticRunStatistics& stats
 )
 {
     stats = {};
-    const auto context = format::ReadRequestContext(input);
     if (input.value("ModelCode", 14) == 19 || input.value("ModelCode", 14) == 20 ||
-        (input.contains("LocalTL") && input.at("LocalTL").value("Backend", std::string("Bellhop")) != "Bellhop")) {
-        throw std::invalid_argument("此入口仅支持 Bellhop");
-    }
+        (input.contains("LocalTL") && input.at("LocalTL").value("Backend", std::string("Bellhop")) != "Bellhop"))
+        throw std::invalid_argument("此入口仅支持Bellhop");
     auto phaseStarted = std::chrono::steady_clock::now();
     const auto finishTiming = [&] {
-        auto& elapsedMs = stats.encodingStarted ? stats.encodeMs : stats.solveMs;
-        elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - phaseStarted).count();
+        auto& elapsed = stats.encodingStarted ? stats.encodeMs : stats.solveMs;
+        elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - phaseStarted).count();
     };
     try {
         bhc_interface execution(pool);
-        // 缺省模式先于解析建立，NumRays=0沿用原核自动估算。
         execution.set_RunMode(Run_Mode::MODE_C_Coherent_TL);
         execution.from_json_value(input);
-        if (execution.getNumThreads() <= 0)
-            throw std::invalid_argument("Bellhop 求解线程数必须为正");
         auto& params = execution.getParams();
-        const bool ray = params.Beam->RunType == Run_Mode::MODE_R_Ray;
-        if (!ray && params.Beam->GridType != Grid_Mode::MODE_R_Rectangular) {
+        // 现有结果接口只接入矩形场网格；这是输出能力边界，不重复原核物理规则。
+        if (params.Beam->RunType != Run_Mode::MODE_R_Ray && params.Beam->GridType != Grid_Mode::MODE_R_Rectangular)
             throw std::invalid_argument("当前场及到达结果仅接入原核矩形网格");
-        }
-        const auto& selected = context.parts;
+        const auto selection = SelectResultParts(input, params.freqinfo->Nfreq);
         params.legacyRayCollisionOutput =
-            std::find(selected.begin(), selected.end(), ResultKind::kCollisions) != selected.end();
+            std::find(selection.parts.begin(), selection.parts.end(), ResultKind::kCollisions) != selection.parts.end();
         Checkpoint(options);
         execution.run();
         stats.actualThreads = static_cast<std::uint32_t>(execution.GetWorkerCount());
         Checkpoint(options);
         std::vector<double> tl;
-        if (std::find(selected.begin(), selected.end(), ResultKind::kTl) != selected.end()) {
+        if (std::find(selection.parts.begin(), selection.parts.end(), ResultKind::kTl) != selection.parts.end())
             tl = CalculateFastAcousticTl(execution);
-        }
         finishTiming();
         stats.encodingStarted = true;
         phaseStarted = std::chrono::steady_clock::now();
-        auto bytes = EncodeFastAcousticResult(execution, context, tl, options);
+        auto bytes = EncodeFastAcousticCbor(execution, selection, tl, options);
         finishTiming();
         return bytes;
     } catch (...) {
-        // 只补齐失败阶段耗时；包括checkpoint在内的原异常类型及内容继续传播。
         finishTiming();
         throw;
     }

@@ -12,7 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "FastAcoustic.h"
+#include "FastAcousticOutput.h"
 #include "ThreadPool.h"
 #include "infra/log/Log.h"
 #include "plugins/framework/api/PluginExecutionConfig.h"
@@ -107,7 +107,7 @@ PluginContract MakeContract()
 {
     return {
         {std::string(kPluginId), DCP_FAST_ACOUSTIC_PLUGIN_VERSION},
-        {{std::string(kOperation), PayloadEncoding::kJson, PayloadEncoding::kBinary, {PayloadEncoding::kBinary}}}
+        {{std::string(kOperation), PayloadEncoding::kJson, PayloadEncoding::kCbor, {PayloadEncoding::kCbor}}}
     };
 }
 
@@ -183,7 +183,7 @@ ExecutorOutcome FastAcousticPlugin::Execute(const ExecutionRequest& request, con
         if (input.is_object())
             input["NumThreads"] = threads;
         const FastAcousticOutputOptions options{context.maxResultSize, checkpoint};
-        auto bytes = FastAcousticBinary(input, *m_pool, options, timings.algorithm);
+        auto bytes = FastAcousticCbor(input, *m_pool, options, timings.algorithm);
         timings.resultBytes = bytes.size();
         return ExecutorOutcome::Succeeded(std::move(bytes));
     } catch (const ExecutionStopped& error) {

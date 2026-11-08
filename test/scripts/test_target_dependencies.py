@@ -38,7 +38,7 @@ class TargetDependenciesTest(unittest.TestCase):
         self.assertIn("-I/tmp/headers with spaces", record.arguments)
 
     def test_standard_partition_requires_strict_effective_compiler_option(self):
-        for target in ("dcp_fast_acoustic_core", "dcp_fast_acoustic_format", "dcp_test_algo", "dcp_platform_job",
+        for target in ("dcp_fast_acoustic_core", "dcp_fast_acoustic_output", "dcp_fast_acoustic_cbor_reader", "dcp_test_algo", "dcp_platform_job",
                        "dcp_protocol_task_execution", "dcp_new_consumer_test"):
             standard = "17" if target in CHECKER.CXX17_TARGETS else "20"
             record = CHECKER.CompileRecord(target, ROOT / "Example.cpp", ROOT / "Example.o",
@@ -525,74 +525,78 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
         for target in ("custom_consumer", "dcp_plugin_runtime", "dcp_fast_acoustic_core"):
             self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
 
-    def test_acoustic_codec_is_independent_and_does_not_expose_plugin_private_headers(self):
-        codec = ROOT / "src/plugins/FastAcoustic/AcousticResultCodec.h"
+    def test_acoustic_reader_is_independent_and_does_not_expose_plugin_private_headers(self):
+        reader = ROOT / "src/plugins/FastAcoustic/AcousticResultCbor.h"
         private = ROOT / "src/plugins/FastAcoustic/FastAcousticPlugin.h"
-        for target in CHECKER.FAST_ACOUSTIC_CODEC_CONSUMERS:
-            self.assertEqual([], CHECKER.acoustic_header_errors(target, [codec]))
+        for target in CHECKER.FAST_ACOUSTIC_READER_CONSUMERS:
+            self.assertEqual([], CHECKER.acoustic_header_errors(target, [reader]))
         for target in ("custom_consumer", "dcp_plugin_runtime", "dcp_fast_acoustic_core", "dcp_platform_job"):
-            self.assertTrue(CHECKER.acoustic_header_errors(target, [codec]))
-        for target in CHECKER.FAST_ACOUSTIC_CODEC_CONSUMERS - CHECKER.FAST_ACOUSTIC_PLUGIN_CONSUMERS:
+            self.assertTrue(CHECKER.acoustic_header_errors(target, [reader]))
+        for target in CHECKER.FAST_ACOUSTIC_READER_CONSUMERS - CHECKER.FAST_ACOUSTIC_PLUGIN_CONSUMERS:
             self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
-        for dependency in ("dcp_fast_acoustic_core", "dcp_plugin_runtime", "dcp_platform_job", "brpc::brpc"):
-            self.assertTrue(CHECKER.forbidden("dcp_fast_acoustic_result_codec", dependency))
-        self.assertTrue(CHECKER.forbidden("dcp_fast_acoustic_result_codec", "nlohmann_json::nlohmann_json"))
-        for header in (ROOT / "resources/fastaf/include/bhc_interface.h",
-                       ROOT / "src/plugins/framework/input/JsonInput.h",
-                       Path("/opt/include/nlohmann/json.hpp")):
-            self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_result_codec", [header]))
 
-    def test_acoustic_format_is_shared_without_solver_or_runtime_dependencies(self):
+    def test_acoustic_output_and_reader_keep_single_direction_dependencies(self):
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
-            ("dcp_fast_acoustic_format", "dcp::warnings"),
-            ("dcp_fast_acoustic_core", "dcp_fast_acoustic_format"),
-            ("dcp_fast_acoustic_result_codec", "dcp_fast_acoustic_format"),
-            ("dcp_fast_acoustic_plugin", "dcp_fast_acoustic_core"),
+            ("dcp_fast_acoustic_core", "dcp::warnings"),
+            ("dcp_fast_acoustic_output", "dcp_fast_acoustic_core"),
+            ("dcp_fast_acoustic_output", "tinycbor::tinycbor"),
+            ("dcp_fast_acoustic_cbor_reader", "dcp::warnings"),
+            ("dcp_fast_acoustic_cbor_reader", "tinycbor::tinycbor"),
+            ("tinycbor::tinycbor", "CONAN_LIB::tinycbor_tinycbor_RELEASE"),
+            ("CONAN_LIB::tinycbor_tinycbor_RELEASE", "tinycbor_DEPS_TARGET"),
+            ("tinycbor_DEPS_TARGET", "m"),
+            ("dcp_fast_acoustic_plugin", "dcp_fast_acoustic_output"),
             ("dcp_fast_acoustic_plugin", "dcp_plugin_api"),
-            ("dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_core"),
-            ("dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_result_codec"),
-            ("dcp_fast_acoustic_full_reference", "dcp_fast_acoustic_core"),
-            ("dcp_fast_acoustic_full_reference", "dcp_fast_acoustic_result_codec"),
+            ("dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_output"),
+            ("dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_cbor_reader"),
         ])))
-        for dependency in ("dcp_fast_acoustic_core", "dcp_fast_acoustic_result_codec", "dcp_plugin_api",
-                           "dcp_plugin_runtime", "nlohmann_json::nlohmann_json", "Eigen3::Eigen", "Threads::Threads"):
-            with self.subTest(dependency=dependency):
-                self.assertTrue(CHECKER.check_graph(graph_with_edges([
-                    ("dcp_fast_acoustic_format", dependency)])))
-        for dependency in ("dcp_fast_acoustic_core", "nlohmann_json::nlohmann_json",
-                           "Eigen3::Eigen", "dcp_plugin_runtime"):
-            with self.subTest(codec_dependency=dependency):
-                graph = graph_with_edges([("dcp_fast_acoustic_result_codec", "format_bridge"),
-                                          ("format_bridge", dependency)])
-                self.assertTrue(any("dcp_fast_acoustic_result_codec -> format_bridge ->" in error
+        for dependency in ("dcp_fast_acoustic_core", "dcp_fast_acoustic_output", "dcp_plugin_api",
+                           "dcp_plugin_runtime", "nlohmann_json::nlohmann_json", "Eigen3::Eigen",
+                           "Threads::Threads", "brpc::brpc"):
+            for transitive in (False, True):
+                with self.subTest(dependency=dependency, transitive=transitive):
+                    edges = [("dcp_fast_acoustic_cbor_reader", dependency)]
+                    if transitive:
+                        edges = [("dcp_fast_acoustic_cbor_reader", "tinycbor_bridge"),
+                                 ("tinycbor_bridge", dependency)]
+                    self.assertTrue(CHECKER.check_graph(graph_with_edges(edges)))
+        for dependency in ("tinycbor::tinycbor", "dcp_fast_acoustic_output", "dcp_fast_acoustic_cbor_reader"):
+            with self.subTest(core_dependency=dependency):
+                graph = graph_with_edges([("dcp_fast_acoustic_core", "core_bridge"),
+                                          ("core_bridge", dependency)])
+                self.assertTrue(any("dcp_fast_acoustic_core -> core_bridge ->" in error
                                     for error in CHECKER.check_graph(graph)))
+        self.assertTrue(CHECKER.check_graph(graph_with_edges([
+            ("dcp_fast_acoustic_output", "dcp_fast_acoustic_cbor_reader")])))
+        self.assertTrue(CHECKER.check_graph(graph_with_edges([
+            ("dcp_fast_acoustic_output", "dcp_plugin_api")])))
 
-    def test_acoustic_format_header_exception_does_not_open_the_native_directory(self):
-        contract = ROOT / "resources/fastaf/AcousticResultFormat.h"
-        for target in ("dcp_fast_acoustic_format", "dcp_fast_acoustic_result_codec"):
-            with self.subTest(target=target):
-                self.assertEqual([], CHECKER.acoustic_header_errors(target, [contract]))
-                for header in (ROOT / "resources/fastaf/FastAcoustic.h",
-                               ROOT / "resources/fastaf/FastAcousticOutput.h",
-                               ROOT / "resources/fastaf/include/bhc_interface.h",
-                               ROOT / "resources/fastaf/include/AcousticResultFormat.h",
-                               ROOT / "src/plugins/framework/input/JsonInput.h",
-                               Path("/opt/include/nlohmann/json.hpp"),
-                               Path("/opt/include/Eigen/Core")):
-                    self.assertTrue(CHECKER.acoustic_header_errors(target, [header]), str(header))
-        self.assertTrue(CHECKER.acoustic_header_errors(
-            "dcp_fast_acoustic_format", [ROOT / "src/contracts/execution/ExecutionCode.h"]))
-        self.assertEqual([], CHECKER.acoustic_source_errors(
-            "dcp_fast_acoustic_format", ROOT / "resources/fastaf/AcousticResultFormat.cpp"))
-        for source in (ROOT / "resources/fastaf/FastAcoustic.cpp",
-                       ROOT / "resources/fastaf/FastAcousticOutput.cpp",
-                       ROOT / "build/external/fastaf/AcousticResultFormat.cpp"):
-            self.assertTrue(CHECKER.acoustic_source_errors("dcp_fast_acoustic_format", source))
+    def test_acoustic_reader_contract_exception_does_not_open_the_native_directory(self):
+        target = "dcp_fast_acoustic_cbor_reader"
+        contract = ROOT / "resources/fastaf/AcousticResult.h"
+        self.assertEqual([], CHECKER.acoustic_header_errors(target, [contract]))
+        for header in (ROOT / "resources/fastaf/FastAcoustic.h",
+                       ROOT / "resources/fastaf/FastAcousticOutput.h",
+                       ROOT / "resources/fastaf/include/bhc_interface.h",
+                       ROOT / "resources/fastaf/include/AcousticResult.h",
+                       ROOT / "src/plugins/framework/input/JsonInput.h",
+                       ROOT / "src/contracts/execution/ExecutionCode.h",
+                       Path("/opt/include/nlohmann/json.hpp"),
+                       Path("/opt/include/Eigen/Core")):
+            with self.subTest(header=header):
+                self.assertTrue(CHECKER.acoustic_header_errors(target, [header]), str(header))
+        for header in (contract, ROOT / "resources/fastaf/FastAcousticOutput.h",
+                       Path("/opt/include/tinycbor/cbor.h")):
+            self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_core", [header]))
+        for header in (contract, ROOT / "resources/fastaf/FastAcoustic.h",
+                       Path("/opt/include/tinycbor/cbor.h"), Path("/opt/include/nlohmann/json.hpp")):
+            self.assertEqual([], CHECKER.acoustic_header_errors("dcp_fast_acoustic_output", [header]))
 
     def test_acoustic_scientific_consumers_do_not_include_plugin_private_headers(self):
-        for target in ("dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_reference"):
+        for target in ("dcp_fast_acoustic_core_test", "dcp_fast_acoustic_full_result_test",
+                       "dcp_fast_acoustic_full_reference"):
             self.assertEqual([], CHECKER.acoustic_header_errors(
-                target, [ROOT / "src/plugins/FastAcoustic/AcousticResultCodec.h"]))
+                target, [ROOT / "src/plugins/FastAcoustic/AcousticResultCbor.h"]))
             self.assertTrue(CHECKER.acoustic_header_errors(
                 target, [ROOT / "src/plugins/FastAcoustic/FastAcousticPlugin.h"]))
 
@@ -601,6 +605,8 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             "dcp_fast_acoustic_core", ROOT / "resources/fastaf/FastAcoustic.cpp"))
         self.assertTrue(CHECKER.acoustic_source_errors(
             "dcp_fast_acoustic_core", ROOT / "build/external/fastaf/source/FastAcoustic.cpp"))
+        self.assertTrue(CHECKER.acoustic_source_errors(
+            "dcp_fast_acoustic_core", ROOT / "resources/fastaf/FastAcousticOutput.cpp"))
         self.assertEqual([], CHECKER.acoustic_source_errors(
             "dcp_fast_acoustic_executor_test", ROOT / "test/FastAcoustic/integration/FastAcousticPluginTest.cpp"))
 
@@ -610,7 +616,8 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
                        "dcp_acoustic_request_codec", "dcp_acoustic_result_codec", "dcp_environment_types", "dcp_acoustic_types",
                        "dcp_acoustic_core", "dcp_acoustic_codec", "dcp_acoustic_execution",
                        "dcp_reference_acoustic_core", "dcp_reference_acoustic_types", "dcp_environment",
-                       "dcp_prepared_field", "dcp_fastaf_bellhop_core"):
+                       "dcp_prepared_field", "dcp_fastaf_bellhop_core",
+                       "dcp_fast_acoustic_format", "dcp_fast_acoustic_result_codec"):
             with self.subTest(target=target):
                 self.assertIn(f"正式构建包含已移除目标：{target}",
                               CHECKER.check_graph(graph_with_edges([("custom_consumer", target)])))
@@ -725,7 +732,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             (Path(directory) / "compile_commands.json").write_text("[]")
             errors = CHECKER.check_build(Path(directory))
             prior = len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.FAST_ACOUSTIC_CORE |
-                        CHECKER.FAST_ACOUSTIC_FORMAT | {"dcp_fast_acoustic_plugin"})
+                        CHECKER.FAST_ACOUSTIC_OUTPUT | CHECKER.FAST_ACOUSTIC_READER | {"dcp_fast_acoustic_plugin"})
             production = sum(len(record["sources"]) for record in CHECKER.MODULE_ROLES.values())
             self.assertEqual(prior + production + 1, len(errors))
             for target in CHECKER.CORES | CHECKER.CORE_TESTS:

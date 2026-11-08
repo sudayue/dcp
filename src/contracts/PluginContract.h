@@ -18,6 +18,7 @@ enum class PayloadEncoding
     kJson,
     kProtobuf,
     kBinary,
+    kCbor,
 };
 }  // namespace dcp::execution_contract
 

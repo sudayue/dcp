@@ -26,7 +26,7 @@ import plugin_transfer as transfer
 import test_package_install as fixtures
 
 
-COMPATIBILITY = {"dcp_version": "1.6.1", "rpc_version": 17, "system": "Linux", "arch": "x86_64"}
+COMPATIBILITY = {"dcp_version": "2.0.0", "rpc_version": 18, "system": "Linux", "arch": "x86_64"}
 
 
 class PluginArchiveContractTest(unittest.TestCase):

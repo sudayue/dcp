@@ -1,9 +1,8 @@
 #include "DcpFastAcoustic.h"
 
-#include <bit>
 #include <cstdint>
-#include <cstring>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -11,8 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "AcousticHttpBridge.h"
-#include "AcousticResultCodec.h"
-#include "AcousticResultRequest.h"
+#include "AcousticResultCbor.h"
 
 namespace {
 namespace format = fast_acoustic_result;
@@ -27,22 +25,21 @@ struct TlGrid
 };
 
 /** @brief 按实际请求完整校验后才回填；任意失败均保持调用者输出不变。 */
-TlGrid DecodeTlField(std::string_view bytes, const format::RequestContext& context, double* tlOut)
+TlGrid DecodeTlField(std::string_view bytes, std::size_t capacity, double* tlOut)
 {
-    const auto result = format::Decode(bytes, context);
+    const auto result = format::Decode(bytes);
     const auto* field = result.Find(format::ResultKind::kTl);
     if (!field || field->status != format::ResultStatus::kAvailable) {
         throw std::runtime_error("DCP：没有可用 TL 场");
     }
-    // Decode已校验全部所选结果和有限TL；最后回填，不构建中间数值数组。
-    if constexpr (std::endian::native == std::endian::little) {
-        std::memcpy(tlOut, field->values.data(), field->values.size());
-    } else {
-        for (std::size_t i = 0; i < field->count; ++i) {
-            tlOut[i] = format::ReadScalar<double>(field->values, i * sizeof(double));
-        }
+    if (field->count > capacity) {
+        throw std::length_error("DCP：实际 TL 场超过调用者缓冲区");
     }
-    return {context.depthCount, context.rangeCount};
+    // 完整解码和容量核对成功后才回填；shape由响应自身提供。
+    for (std::size_t i = 0; i < field->count; ++i) {
+        tlOut[i] = field->values.Read<double>(i);
+    }
+    return {field->shape[0], field->shape[1]};
 }
 }  // namespace
 
@@ -62,20 +59,30 @@ size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, in
         (runType != "Coherent" && runType != "Incoherent" && runType != "SemiCoherent")) {
         throw std::invalid_argument("DCP：远程入口仅支持 Bellhop TL");
     }
-    // 指针接口要求调用者显式给出缓冲区对应的网格，不采用协议的缺省网格。
-    static_cast<void>(config.at("RecvDepth"));
-    static_cast<void>(config.at("RecvRange"));
-    const auto context = format::ReadRequestContext(config);
-    if (context.depthCount > kMaxResultBytes / sizeof(double) / context.rangeCount) {
-        throw std::length_error("DCP：接收 TL 网格超过结果字节额度");
+    // 此旧指针API没有容量参数，以调用者显式请求网格确定可写容量。
+    const auto axisCount = [](const nlohmann::json& axis, const char* countName) -> std::size_t {
+        if (axis.is_array())
+            return axis.size();
+        const auto& count = axis.at(countName);
+        // 这里声明调用者指针容量，不能用浮点截断或负数窄化推导可写范围。
+        if (!count.is_number_integer() || count <= 0 || count > std::numeric_limits<int>::max())
+            throw std::invalid_argument("DCP：缓冲区网格数量必须为正整数");
+        return count.get<std::size_t>();
+    };
+    const auto requestedDepths = axisCount(config.at("RecvDepth"), "NRz");
+    const auto requestedRanges = axisCount(config.at("RecvRange"), "NRr");
+    if (requestedRanges == 0 || requestedDepths == 0 ||
+        requestedDepths > kMaxResultBytes / sizeof(double) / requestedRanges) {
+        throw std::length_error("DCP：接收 TL 网格为空或超过结果字节额度");
     }
+    const auto capacity = static_cast<std::size_t>(requestedDepths) * requestedRanges;
     const auto body = config.dump();
     if (body.size() > kMaxInputBytes) {
         throw std::length_error("DCP：请求正文超过 60 MiB");
     }
     acoustic_http_bridge::HttpRequestOptions options;
     options.url = "http://127.0.0.1:8710/api/dcp/v4/plugins/dcp.acoustic/calculate";
-    options.headers = {"Accept: application/octet-stream"};
+    options.headers = {"Accept: application/cbor"};
     options.maxResponseBytes = kMaxResultBytes;
     options.maxErrorResponseBytes = kMaxErrorBytes;
     const auto response = acoustic_http_bridge::post_json(options, body);
@@ -91,7 +98,7 @@ size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, in
     for (const auto& header : response.headers) {
         if (boost::beast::iequals(header.first, "Content-Type")) {
             ++contentTypes;
-            if (header.second != "application/octet-stream") {
+            if (header.second != "application/cbor") {
                 throw std::runtime_error("DCP：响应媒体类型无效");
             }
         }
@@ -110,7 +117,7 @@ size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, in
         !((contentLengths == 1 && chunkedHeaders == 0) || (contentLengths == 0 && chunkedHeaders == 1))) {
         throw std::runtime_error("DCP：响应缺少唯一类型或长度头");
     }
-    const auto grid = DecodeTlField(response.body, context, tlOut);
+    const auto grid = DecodeTlField(response.body, capacity, tlOut);
     depthCount = static_cast<int>(grid.depthCount);
     rangeCount = static_cast<int>(grid.rangeCount);
     return 0;

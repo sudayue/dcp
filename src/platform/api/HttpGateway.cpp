@@ -45,6 +45,8 @@ std::string_view EncodingName(PayloadEncoding encoding)
             return "protobuf";
         case PayloadEncoding::kBinary:
             return "binary";
+        case PayloadEncoding::kCbor:
+            return "cbor";
         case PayloadEncoding::kUnspecified:
             return "unspecified";
     }
@@ -59,6 +61,8 @@ std::string_view ContentType(PayloadEncoding encoding)
             return "application/x-protobuf";
         case PayloadEncoding::kBinary:
             return "application/octet-stream";
+        case PayloadEncoding::kCbor:
+            return "application/cbor";
         case PayloadEncoding::kUnspecified:
             break;
     }

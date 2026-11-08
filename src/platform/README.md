@@ -7,7 +7,7 @@ PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装
 实例 YAML 开放角色、地址、允许的插件端点主机选择及 platform.invocation_timeout。
 invocation_timeout 使用整数秒，默认 1800（30 分钟），范围 1 至 2147483；控制能力从完整正文交付起建立 HTTP / Job 总期限，
 排队、调度、计算和完整结果提交均消耗该期限。纯 execution 不使用此期限，修改后重启生效。
-控制角色的临时输入缓存、运维投影和日志分别固定为安装根下 data/cache、data/platform_runtime_v14.db、logs/platform.log。
+控制角色的临时输入缓存、运维投影和日志分别固定为安装根下 data/cache、data/platform_runtime_v15.db、logs/platform.log。
 同步最终结果在热内存中直接交给 HTTP，不建立结果文件、持久化仓库或独立下载入口。
 纯 execution 只中转任务流，不创建控制缓存、不校验缓存专属配置；已有控制缓存保留至下次 control/combined 启动时清理。
 加载器不读取旧路径字段；内部 Options 保留装配及测试隔离所需的路径注入。
@@ -138,11 +138,11 @@ Platform 的内部节点/执行/TaskControl 协议各归所属业务。TaskContr
 task/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
 插件侧绑定 ClaimExecution、共享 Workflow/Report 方法及 QueryTaskDelivery；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
-静态身份采用 Schema 12，运维投影采用独立版本域的格式 14，投影默认路径为 data/platform_runtime_v14.db；投影不参与发布选择。
+静态身份采用 Schema 12，运维投影采用独立版本域的格式 15，投影默认路径为 data/platform_runtime_v15.db；投影不参与发布选择。
 
 正式部署由独立看门狗监督 Platform 进程；自建进程保有 Process 对象，接管进程通过原生身份握手及 PID/tick 观察。
 Platform 自行生成每代业务 UUID，同时把本进程 PID/start_ticks 写入元数据；每代唯一拥有 RuntimeDb/NodeProjection，三角色均
-提交本机格式 14 投影；local 直接读取 PluginDirectory，cluster 读取控制端接受的节点报告，combined 同时包含两者。
+提交本机格式15投影；local 直接读取 PluginDirectory，cluster 读取控制端接受的节点报告，combined 同时包含两者。
 全部角色启动完成后才在完整快照事务发布 ready=1。watchdog 只在启动阶段读取本机投影确认本次身份；
 正常运行通过子进程 wait() 或同代观察监控退出，接管进程退出码未知时为 null；服务自身不发送 READY 管道消息。
 Main 在初始化前装配 infra/process::ManagedProcess，受管模式取得实例锁、日志及管理端口，等待授权后解析配置快照。

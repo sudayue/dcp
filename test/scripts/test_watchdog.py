@@ -96,7 +96,7 @@ if args.mode != "no_ready":
         database = sqlite3.connect(args.root / "runtime.db")
         database.executescript("""
             PRAGMA journal_mode=WAL;
-            PRAGMA user_version=14;
+            PRAGMA user_version=15;
             DROP TABLE IF EXISTS runtime_meta;
             DROP TABLE IF EXISTS worker_runtime;
             DROP TABLE IF EXISTS plugin_runtime;
@@ -110,7 +110,7 @@ if args.mode != "no_ready":
             CREATE TABLE operation_runtime(scope TEXT,plugin_instance_id TEXT,operation TEXT,enabled INTEGER,
                 max_input_bytes INTEGER,max_result_bytes INTEGER);
         """)
-        database.execute("INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v14',?,?,?,'node',1,0,0,0,?)",
+        database.execute("INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v15',?,?,?,'node',1,0,0,0,?)",
                          (os.getpid(), identity, args.role, start_ticks))
         database.execute("INSERT INTO worker_runtime VALUES('local','node',?)", (identity,))
         database.commit()

@@ -50,6 +50,8 @@ dcp::execution::PayloadEncoding WritePayloadEncoding(PayloadEncoding encoding)
             return dcp::execution::PROTOBUF;
         case PayloadEncoding::kBinary:
             return dcp::execution::BINARY;
+        case PayloadEncoding::kCbor:
+            return dcp::execution::CBOR;
     }
     throw std::invalid_argument("载荷编码未指定或非法");
 }
@@ -63,6 +65,8 @@ std::optional<PayloadEncoding> ReadPayloadEncoding(dcp::execution::PayloadEncodi
             return PayloadEncoding::kProtobuf;
         case dcp::execution::BINARY:
             return PayloadEncoding::kBinary;
+        case dcp::execution::CBOR:
+            return PayloadEncoding::kCbor;
         default:
             return std::nullopt;
     }
@@ -318,8 +322,11 @@ namespace {
 constexpr std::uint32_t kJsonOutput = 1U;
 constexpr std::uint32_t kProtobufOutput = 2U;
 constexpr std::uint32_t kBinaryOutput = 4U;
-constexpr auto kKnownOutputs = kJsonOutput | kProtobufOutput | kBinaryOutput;
-constexpr std::array kOutputEncodings{PayloadEncoding::kJson, PayloadEncoding::kProtobuf, PayloadEncoding::kBinary};
+constexpr std::uint32_t kCborOutput = 8U;
+constexpr auto kKnownOutputs = kJsonOutput | kProtobufOutput | kBinaryOutput | kCborOutput;
+constexpr std::array kOutputEncodings{
+    PayloadEncoding::kJson, PayloadEncoding::kProtobuf, PayloadEncoding::kBinary, PayloadEncoding::kCbor
+};
 
 std::uint32_t OutputEncodingBit(PayloadEncoding encoding)
 {
@@ -330,6 +337,8 @@ std::uint32_t OutputEncodingBit(PayloadEncoding encoding)
             return kProtobufOutput;
         case PayloadEncoding::kBinary:
             return kBinaryOutput;
+        case PayloadEncoding::kCbor:
+            return kCborOutput;
         case PayloadEncoding::kUnspecified:
             break;
     }

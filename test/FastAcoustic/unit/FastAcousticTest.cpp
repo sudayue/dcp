@@ -17,8 +17,10 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "AcousticResultCbor.h"
 #include "FastAcoustic.h"
 #include "FastAcousticInternal.h"
+#include "FastAcousticOutput.h"
 #include "ThreadPool.h"
 #include "bhc_interface.h"
 #include "ray_region_analyzer.h"
@@ -275,9 +277,12 @@ TEST(PreparedFieldFastAcoustic, PreservesFieldsAndReportsWorkersAcrossMinimumRay
             input["NumThreads"] = 8;
             const auto parallel = Solve(input, pool);
             FastAcousticRunStatistics statistics;
-            const auto bytes = FastAcousticBinary(input, pool, {}, statistics);
+            const auto bytes = FastAcousticCbor(input, pool, {}, statistics);
             EXPECT_EQ(statistics.actualThreads, expectedWorkers);
-            EXPECT_EQ(bytes.size(), parallel.size() * sizeof(double));
+            EXPECT_EQ(
+                fast_acoustic_result::Decode(bytes).Find(fast_acoustic_result::ResultKind::kTl)->values.Size(),
+                parallel.size()
+            );
             input["NumThreads"] = 1;
             const auto serial = Solve(input, pool);
             ASSERT_EQ(parallel.size(), serial.size());
@@ -289,7 +294,7 @@ TEST(PreparedFieldFastAcoustic, PreservesFieldsAndReportsWorkersAcrossMinimumRay
     input["Angles"]["NumRays"] = 361;
     input["NumThreads"] = 16;
     FastAcousticRunStatistics statistics;
-    FastAcousticBinary(input, pool, {}, statistics);
+    FastAcousticCbor(input, pool, {}, statistics);
     // 16线程配额下361条可分成11项，不设置8项硬上限。
     EXPECT_EQ(statistics.actualThreads, 11U);
 }
@@ -493,35 +498,34 @@ TEST(PreparedFieldFastAcoustic, PropagatesNativeErrorsAndReusesPool)
     EXPECT_TRUE(pool.DrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 
-TEST(PreparedFieldFastAcoustic, BinaryEntryOwnsProtocolAndPreservesTlBytesAndBudget)
+TEST(PreparedFieldFastAcoustic, CborEntryPreservesTlValuesAndCompleteBodyBudget)
 {
     ThreadPool pool(1);
     auto input = Request();
     input["NumThreads"] = 1;
     const auto field = Solve(input, pool);
-    std::string expected;
-    for (const auto value : field) {
-        const auto bits = std::bit_cast<std::uint64_t>(value);
-        for (unsigned byte = 0; byte < 8; ++byte)
-            expected.push_back(static_cast<char>((bits >> (8 * byte)) & 255));
-    }
-    ASSERT_EQ(expected.size(), 120U);
     FastAcousticRunStatistics statistics;
+    const auto bytes = FastAcousticCbor(input, pool, {}, statistics);
+    const auto result = fast_acoustic_result::Decode(bytes);
+    const auto* tl = result.Find(fast_acoustic_result::ResultKind::kTl);
+    ASSERT_NE(tl, nullptr);
+    ASSERT_EQ(tl->shape, (std::vector<std::uint32_t>{3, 5}));
+    for (std::size_t i = 0; i < field.size(); ++i)
+        EXPECT_EQ(tl->values.Read<double>(i), field[i]);
     FastAcousticOutputOptions options;
-    options.maxResultBytes = expected.size();
-    EXPECT_EQ(FastAcousticBinary(input, pool, options, statistics), expected);
+    options.maxResultBytes = bytes.size();
+    EXPECT_EQ(FastAcousticCbor(input, pool, options, statistics), bytes);
     EXPECT_EQ(statistics.actualThreads, 1U);
     EXPECT_GT(statistics.solveMs, 0);
     EXPECT_GT(statistics.encodeMs, 0);
     EXPECT_TRUE(statistics.encodingStarted);
-
     --options.maxResultBytes;
-    EXPECT_THROW(FastAcousticBinary(input, pool, options, statistics), std::length_error);
+    EXPECT_THROW(FastAcousticCbor(input, pool, options, statistics), std::length_error);
     EXPECT_TRUE(statistics.encodingStarted);
-    EXPECT_EQ(FastAcousticBinary(input, pool, {}, statistics), expected);
+    EXPECT_EQ(FastAcousticCbor(input, pool, {}, statistics), bytes);
 }
 
-TEST(PreparedFieldFastAcoustic, BinaryEntryPropagatesCheckpointAndRecoversWithoutHost)
+TEST(PreparedFieldFastAcoustic, CborEntryPropagatesCheckpointAndRecoversWithoutHost)
 {
     class Stop final : public std::runtime_error
     {
@@ -541,17 +545,23 @@ TEST(PreparedFieldFastAcoustic, BinaryEntryPropagatesCheckpointAndRecoversWithou
         ++checks;
         throw Stop();
     };
-    EXPECT_THROW(FastAcousticBinary(input, pool, options, statistics), Stop);
+    EXPECT_THROW(FastAcousticCbor(input, pool, options, statistics), Stop);
     EXPECT_EQ(checks, 1U);
     EXPECT_GT(statistics.solveMs, 0);
     EXPECT_FALSE(statistics.encodingStarted);
-    EXPECT_EQ(FastAcousticBinary(input, pool, {}, statistics).size(), 120U);
+    EXPECT_EQ(
+        fast_acoustic_result::Decode(FastAcousticCbor(input, pool, {}, statistics))
+            .Find(fast_acoustic_result::ResultKind::kTl)
+            ->count,
+        15U
+    );
 
+    // 线程参数沿用原核规则，输出层不另增合法性检查。
     input["NumThreads"] = 0;
-    EXPECT_THROW(FastAcousticBinary(input, pool, {}, statistics), std::invalid_argument);
+    EXPECT_NO_THROW(FastAcousticCbor(input, pool, {}, statistics));
     input["NumThreads"] = 1;
     input["RunType"] = "未知模式";
-    EXPECT_THROW(FastAcousticBinary(input, pool, {}, statistics), std::invalid_argument);
+    EXPECT_THROW(FastAcousticCbor(input, pool, {}, statistics), std::invalid_argument);
     EXPECT_EQ(statistics.actualThreads, 0U);
     EXPECT_FALSE(statistics.encodingStarted);
 }

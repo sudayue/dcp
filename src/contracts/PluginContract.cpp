@@ -35,8 +35,8 @@ std::optional<PayloadEncoding> ResolveOutputEncoding(
 std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding)
 {
     if (encoding != PayloadEncoding::kJson && encoding != PayloadEncoding::kProtobuf &&
-        encoding != PayloadEncoding::kBinary) {
-        return "编码必须明确指定为 JSON、Protobuf 或 Binary";
+        encoding != PayloadEncoding::kBinary && encoding != PayloadEncoding::kCbor) {
+        return "编码必须明确指定为 JSON、Protobuf、Binary 或 CBOR";
     }
     return std::nullopt;
 }
@@ -85,7 +85,7 @@ std::optional<std::string> ValidatePluginOperation(const PluginOperation& operat
     if (auto error = ValidatePayloadEncoding(operation.outputEncoding)) {
         return "operation " + operation.name + " 输出：" + *error;
     }
-    if (operation.outputEncodings.empty() || operation.outputEncodings.size() > 3 ||
+    if (operation.outputEncodings.empty() || operation.outputEncodings.size() > 4 ||
         !std::ranges::is_sorted(operation.outputEncodings) ||
         std::ranges::adjacent_find(operation.outputEncodings) != operation.outputEncodings.end()) {
         return "操作输出能力必须为非空、去重且按枚举顺序排列的编码集合";

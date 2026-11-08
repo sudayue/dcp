@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""使用共享 HTTP 期限/容量和原子保存，请求显式选择的紧凑二进制结果。"""
+"""使用共享 HTTP 期限/容量和原子保存，请求显式选择的CBOR结果。"""
 import argparse
 import json
 from pathlib import Path
@@ -32,9 +32,9 @@ def main():
     request_body = json.dumps(physical, allow_nan=False).encode()
     status, headers, data = HttpSession(endpoint, deadline).call(
         "POST", CALCULATE_PATH, request_body, args.max_bytes)
-    if status != 200 or headers.get_all("Content-Type", []) != ["application/octet-stream"]:
+    if status != 200 or headers.get_all("Content-Type", []) != ["application/cbor"]:
         raise ValueError("完整结果 HTTP 状态或媒体类型无效")
-    result = decode_result(data, physical, deadline)
+    result = decode_result(data, deadline)
     remaining_seconds(deadline)
     save_associated_result(args.output, data, request_body, deadline)
     print(json.dumps(summarize(result), ensure_ascii=False))

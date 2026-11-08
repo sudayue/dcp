@@ -7,7 +7,7 @@
   "cxx_standard": @CMAKE_CXX_STANDARD@,
   "glibcxx_use_cxx11_abi": 1,
   "rpc_version": @DCP_RPC_VERSION@,
-  "acoustic_schema_version": 1,
-  "acoustic_schema_encodings": ["binary", "json"],
-  "acoustic_binary_profile": "acoustic_raw_v1"
+  "acoustic_schema_version": 2,
+  "acoustic_schema_encodings": ["cbor"],
+  "acoustic_binary_profile": "acoustic_cbor_v1"
 }

@@ -73,20 +73,22 @@ CORE_TESTS = {
     "dcp_platform_execution_plugin_release_catalog_test",
 }
 FAST_ACOUSTIC_CORE = {"dcp_fast_acoustic_core"}
-FAST_ACOUSTIC_FORMAT = {"dcp_fast_acoustic_format"}
-FAST_ACOUSTIC_FORMAT_HEADER = (ROOT / "resources/fastaf/AcousticResultFormat.h").resolve()
+FAST_ACOUSTIC_OUTPUT = {"dcp_fast_acoustic_output"}
+FAST_ACOUSTIC_READER = {"dcp_fast_acoustic_cbor_reader"}
+FAST_ACOUSTIC_CONTRACT_HEADER = (ROOT / "resources/fastaf/AcousticResult.h").resolve()
+FAST_ACOUSTIC_OUTPUT_HEADER = (ROOT / "resources/fastaf/FastAcousticOutput.h").resolve()
 FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor_test"}
-FAST_ACOUSTIC_CODEC = {"dcp_fast_acoustic_result_codec"}
-FAST_ACOUSTIC_CODEC_CONSUMERS = FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
-    "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_result_example", "dcp_fast_acoustic_full_reference", "dcp_fast_acoustic_result_codec_test"}
-HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_FORMAT | FAST_ACOUSTIC_CODEC | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
-    "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_reference"}
-CXX17_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_FORMAT | {"dcp_test_algo"}
+FAST_ACOUSTIC_READER_CONSUMERS = FAST_ACOUSTIC_READER | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
+    "dcp_fast_acoustic_core_test", "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_result_example",
+    "dcp_fast_acoustic_full_reference", "dcp_fast_acoustic_result_codec_test"}
+HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
+    "dcp_fast_acoustic_core_test", "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_reference"}
+CXX17_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | {"dcp_test_algo"}
 JSON_DEFINITIONS = {
     "JSON_HAS_CPP_11": "1", "JSON_HAS_CPP_14": "1", "JSON_HAS_CPP_17": "1",
     "JSON_HAS_THREE_WAY_COMPARISON": "0", "JSON_HAS_RANGES": "0",
 }
-REQUIRED = PLATFORM_PROTOCOL | SHARED_PROTOCOL | set(MODULE_ROLES) | CORE_TESTS | FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_FORMAT
+REQUIRED = PLATFORM_PROTOCOL | SHARED_PROTOCOL | set(MODULE_ROLES) | CORE_TESTS | FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -158,6 +160,11 @@ def is_target_link(target, names):
     return False
 
 
+def is_tinycbor(target):
+    """识别包目标、Conan组件和直接静态/共享库链接。"""
+    return "tinycbor" in target.lower()
+
+
 def is_acoustic_io(target):
     """数值层禁止的文件、传输和准备依赖，覆盖别名、Conan 和直接库路径。"""
     return (is_rpc(target) or target in MASTER | WORKER | PLATFORM | PLUGIN
@@ -194,17 +201,18 @@ def forbidden(source, target):
         return True
     if source in PLUGIN_INPUT and is_target_link(target, {"dcp_plugin_runtime"}):
         return True
-    # 独立格式实现只使用标准库；允许告警策略，不借窄目标重新拉回求解或运行时。
-    if source in FAST_ACOUSTIC_FORMAT and not is_target_link(target, FAST_ACOUSTIC_FORMAT | {"dcp_warnings"}):
+    # 独立CBOR读取器仅依赖标准库、TinyCBOR及其声明的libm，不拉回业务或原核。
+    if source in FAST_ACOUSTIC_READER and not (
+            is_target_link(target, FAST_ACOUSTIC_READER | {"dcp_warnings"}) or is_tinycbor(target) or target == "m"):
         return True
-    if source in FAST_ACOUSTIC_CODEC and (is_acoustic_io(target) or is_target_link(target, FAST_ACOUSTIC_CORE) or
-            re.search(r"nlohmann|json|eigen|threads|pthread", target, re.IGNORECASE)):
+    if source in PLATFORM | GENERIC_PLUGIN and is_target_link(target, FAST_ACOUSTIC_READER):
         return True
-    if source in PLATFORM | GENERIC_PLUGIN and is_target_link(target, FAST_ACOUSTIC_CODEC):
+    if source in FAST_ACOUSTIC_CORE and (is_acoustic_io(target) or is_tinycbor(target) or
+            is_target_link(target, FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER)):
         return True
-    if source in FAST_ACOUSTIC_CORE and is_acoustic_io(target):
+    if source in FAST_ACOUSTIC_OUTPUT and (is_acoustic_io(target) or is_target_link(target, FAST_ACOUSTIC_READER)):
         return True
-    if source in PLATFORM | GENERIC_PLUGIN and target in FAST_ACOUSTIC_CORE:
+    if source in PLATFORM | GENERIC_PLUGIN and is_target_link(target, FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT):
         return True
     if source in FOUNDATIONS and (target in CORES | TRANSPORT | ASSEMBLY or is_rpc(target) or
                                  (is_sqlite(target) and source != "dcp_storage")):
@@ -252,13 +260,14 @@ def check_graph(graph):
               "dcp_platform_core", "dcp_platform_runtime", "dcp_platform_rpc", "dcp_platform_app", "dcp_plugin_app",
               "dcp_data_core", "dcp_data_runtime", "dcp_data_rpc", "dcp_protocol_node_v4",
               "dcp_environment_types", "dcp_environment", "dcp_prepared_field",
-              "dcp_fastaf_bellhop_core", "dcp_platform_job_transport"}
+              "dcp_fastaf_bellhop_core", "dcp_platform_job_transport",
+              "dcp_fast_acoustic_format", "dcp_fast_acoustic_result_codec"}
     # FastAcoustic 是唯一声场实现；环境、旧库和对照目标均不得重新进入构建。
     retired_acoustic_prefixes = ("dcp_acoustic_", "dcp_reference_acoustic_", "dcp_protocol_acoustic_", "dcp_test_protocol_acoustic_", "dcp_environment_", "dcp_prepared_field_")
     errors.extend(f"正式构建包含已移除目标：{name}" for name in sorted(graph)
                   if name in legacy or name.startswith(retired_acoustic_prefixes) or re.fullmatch(r"dcp_protocol_.*_v[34]", name))
     for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | CORE_TESTS | DATA | SHARED_PROTOCOL |
-                          FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_FORMAT | FAST_ACOUSTIC_CODEC) & graph.keys()):
+                          FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {(source, False, source == "dcp_storage")}
         while pending:
@@ -558,44 +567,45 @@ def check_compilation_policy(records, build_dir):
 
 
 def acoustic_header_errors(target, headers, source_file=None):
-    """检查纯格式、独立解码器、Bellhop 原核及具体插件的实际头闭包。"""
+    """检查原核、输出、独立CBOR读取器与具体插件的实际头闭包。"""
     errors = []
     for header in headers:
-        # Ninja 同时列出当前 TU 和借用头；只排除实际编译记录自己的源文件。
         if source_file is not None and Path(header).resolve() == Path(source_file).resolve():
             continue
         path = str(header).replace("\\", "/")
         resolved = Path(header).resolve()
         repository_plugin = resolved.is_relative_to(ROOT / "src/plugins")
         acoustic_plugin_private = resolved.is_relative_to(ROOT / "src/plugins/FastAcoustic")
-        native_implementation = resolved.is_relative_to(ROOT / "resources/fastaf") and resolved != FAST_ACOUSTIC_FORMAT_HEADER
-        if target in FAST_ACOUSTIC_FORMAT | FAST_ACOUSTIC_CODEC and (
-                native_implementation or "/src/plugins/framework/" in path or
-                re.search(r"/nlohmann/|/Eigen/|/eigen3/", path) or is_rpc(path) or path.endswith(".pb.h")):
-            errors.append(f"声学纯格式或codec包含原核、JSON、Eigen或框架依赖：{target} -> {path}")
-        if target in FAST_ACOUSTIC_FORMAT and resolved.is_relative_to(ROOT / "src"):
-            errors.append(f"声学纯格式包含DCP实现依赖：{target} -> {path}")
-        if target in FAST_ACOUSTIC_CORE and (repository_plugin or is_rpc(path) or path.endswith(".pb.h") or
-                re.search(r"/environment/|/modules/FastAcoustic/|netcdf|hdf5|httplib|curl|openssl|asio", path)):
-            errors.append(f"Bellhop 原核包含外围依赖：{target} -> {path}")
-        plugin_consumer = header_owner(Path(header)) == "dcp_fast_acoustic_plugin" and target in FAST_ACOUSTIC_PLUGIN_CONSUMERS
-        codec_consumer = header_owner(Path(header)) in FAST_ACOUSTIC_CODEC and target in FAST_ACOUSTIC_CODEC_CONSUMERS
-        if acoustic_plugin_private and header.suffix in {".h", ".hpp"} and not (plugin_consumer or codec_consumer):
+        owner = header_owner(Path(header))
+        native_implementation = (resolved.is_relative_to(ROOT / "resources/fastaf") and
+                                 resolved != FAST_ACOUSTIC_CONTRACT_HEADER)
+        if target in FAST_ACOUSTIC_READER and (
+                native_implementation or re.search(r"/nlohmann/|/Eigen/|/eigen3/", path) or
+                is_rpc(path) or path.endswith(".pb.h") or
+                (resolved.is_relative_to(ROOT / "src") and owner not in FAST_ACOUSTIC_READER)):
+            errors.append(f"独立CBOR读取器包含原核、JSON、Eigen或DCP实现依赖：{target} -> {path}")
+        peripheral = (repository_plugin or is_rpc(path) or path.endswith(".pb.h") or
+                      re.search(r"/environment/|/modules/FastAcoustic/|netcdf|hdf5|httplib|curl|openssl|asio", path))
+        if target in FAST_ACOUSTIC_CORE and (peripheral or is_tinycbor(path) or
+                resolved in {FAST_ACOUSTIC_OUTPUT_HEADER, FAST_ACOUSTIC_CONTRACT_HEADER}):
+            errors.append(f"Bellhop 原核包含外围或CBOR输出依赖：{target} -> {path}")
+        if target in FAST_ACOUSTIC_OUTPUT and peripheral:
+            errors.append(f"声学输出包含插件、框架或传输依赖：{target} -> {path}")
+        plugin_consumer = owner == "dcp_fast_acoustic_plugin" and target in FAST_ACOUSTIC_PLUGIN_CONSUMERS
+        reader_consumer = owner in FAST_ACOUSTIC_READER and target in FAST_ACOUSTIC_READER_CONSUMERS
+        if acoustic_plugin_private and header.suffix in {".h", ".hpp"} and not (plugin_consumer or reader_consumer):
             errors.append(f"声学插件私有头归属错误：{target} -> {path}")
     return errors
 
 
 def acoustic_source_errors(target, source_file):
-    """原核必须直接编译维护源码，拒绝重新引入配置期生成副本。"""
+    """原核直接编译维护源码，且不将CBOR输出重新编回求解目标。"""
     source = Path(source_file).resolve()
-    if target in FAST_ACOUSTIC_FORMAT:
-        if source != (ROOT / "resources/fastaf/AcousticResultFormat.cpp").resolve():
-            return [f"纯格式目标包含非格式实现：{target} -> {source}"]
-        return []
     if target not in FAST_ACOUSTIC_CORE:
         return []
-    if not source.is_relative_to((ROOT / "resources/fastaf").resolve()):
-        return [f"原核未直接编译维护源码：{target} -> {source}"]
+    if (not source.is_relative_to((ROOT / "resources/fastaf").resolve()) or
+            source == (ROOT / "resources/fastaf/FastAcousticOutput.cpp").resolve()):
+        return [f"原核未直接编译纯求解维护源码：{target} -> {source}"]
     return []
 
 
@@ -622,7 +632,7 @@ def check_acoustic_headers(records, build_dir, configured_targets=()):
             domain = "FastAcoustic"
             errors.append(f"{domain}实际编译依赖未包含源文件：{record.source_path}")
         errors.extend(acoustic_header_errors(target, headers, source_file=record.source_path))
-    required = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_FORMAT | {"dcp_fast_acoustic_plugin"}
+    required = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER | {"dcp_fast_acoustic_plugin"}
     required |= HEADER_TARGETS & set(configured_targets)
     for target in sorted(required - recorded):
         domain = "FastAcoustic"

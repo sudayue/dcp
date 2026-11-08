@@ -101,7 +101,7 @@ def run(options):
                 wait(lambda: ready_marker.is_file())
             elif settings["role"] == "execution":
                 def registered():
-                    with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v14.db'}?mode=ro", uri=True) as database:
+                    with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v15.db'}?mode=ro", uri=True) as database:
                         return database.execute("SELECT 1 FROM worker_runtime WHERE worker_endpoint=? "
                             "AND status='ONLINE'", (settings["rpc_endpoint"],)).fetchone() is not None
                 wait(registered)
@@ -170,7 +170,7 @@ def run(options):
             headers = {"Content-Type": "application/json"}
             # 等待真实 Compute 实例广告到控制目录；按实例实际启用能力发布操作。
             def compute_advertised():
-                with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v14.db'}?mode=ro", uri=True) as database:
+                with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v15.db'}?mode=ro", uri=True) as database:
                     count = database.execute("SELECT count(DISTINCT p.worker_endpoint) FROM plugin_runtime p "
                         "JOIN worker_runtime w ON p.worker_endpoint=w.worker_endpoint "
                         "WHERE p.plugin_id=? AND p.version='1.0.0' AND w.status='ONLINE'",
@@ -189,7 +189,7 @@ def run(options):
 
             def actual_instance(trace):
                 plugin_endpoint, node_endpoint = plugin_locations[trace["pid"]]
-                with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v14.db'}?mode=ro", uri=True) as database:
+                with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v15.db'}?mode=ro", uri=True) as database:
                     row = database.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE plugin_endpoint=? "
                         "AND worker_endpoint=?", (plugin_endpoint, node_endpoint)).fetchone()
                     assert row is not None, "业务 trace 的实际进程尚未进入运维投影"
@@ -257,7 +257,7 @@ def run(options):
             held_metrics = json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]
             assert held_metrics["active_calls"] >= 1 and held_metrics["records"] >= 2, held_metrics
             duplicate_plugin, duplicate_node = plugin_locations[running["pid"]]
-            with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v14.db'}?mode=ro", uri=True) as database:
+            with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v15.db'}?mode=ro", uri=True) as database:
                 row = database.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE plugin_endpoint=? "
                     "AND worker_endpoint=?", (duplicate_plugin, duplicate_node)).fetchone()
                 assert row is not None, "运行中实例尚未进入运维投影"

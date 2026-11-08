@@ -7,7 +7,7 @@
 `Stop`。同一时刻只维护一个在途完整快照，期间的变化合并为下一轮读取；失败保留待处理标记并退避重试，
 `Wait` 只有在无待处理变化、无在途快照时返回成功。
 
-投影采用格式 14，默认路径为 `data/platform_runtime_v14.db`。完整操作仅保存于 operation_runtime，包含输入/输出编码、启用状态和实际 IO，不再区分操作种类。
+投影采用格式 15，默认路径为 `data/platform_runtime_v15.db`。完整操作仅保存于 operation_runtime，包含输入/输出编码、启用状态和实际 IO，不再区分操作种类。
 禁用操作保留发布合同，其实际 IO 为 NULL；不保存重复的 operations/enabled_operations JSON。
 plugin_runtime 的 published 五项容量来自发布上限，effective active/live sessions 来自实际实例；
 RPC 未报告的实际队列容量为 NULL，不能用发布上限代替。

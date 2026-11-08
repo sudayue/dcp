@@ -1,0 +1,13 @@
+{
+  "baseline": "b89bf3d9",
+  "encoder": "cbor2==5.6.5",
+  "files": {
+    "broadband-array.cbor": "e08567937cc06ef1f191fc0f479669cfc0ecdacd2aaea8c5eef898b63f644c79",
+    "collisions.cbor": "a6663980a4b178d9f848ef13eac5f3542be977aa2cbed5d9fd166d866d077d1a",
+    "eigen-arrivals.cbor": "eb5d0bceb65c6b337f0a61325eccff4aba4ca60f958db5569f8cf98d6e0093b9",
+    "fields-special.cbor": "5c3ebb39bf92f31003c08e7e35c9a25bd8bedbb789ad62ba597f65b33ea740d6",
+    "rays-actual-source.cbor": "d3e8465d96dffb2000b6839453492ba736d80e1890769759347a66bc1c48aebd",
+    "tl-3x5.cbor": "b18c3794d5094d48f240362f8bd4269aa25b2c6f0cb85f6d6a312e745289a517",
+    "tl-events.cbor": "c85692a8558959bede38794977de5dcd377abc0903d41bfe0f09386698485aaa"
+  }
+}

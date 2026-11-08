@@ -41,7 +41,7 @@ TEST_F(PlatformConfigTest, KeepsFixedPathsAndLoadsDeploymentChoices)
     EXPECT_EQ(options.rpcEndpoint, "127.0.0.1:9001");
     EXPECT_EQ(options.httpPort, 9000);
     EXPECT_EQ(options.payloadDirectory, "data/cache");
-    EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v14.db");
+    EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v15.db");
     EXPECT_EQ(options.logFile, "logs/platform.log");
     EXPECT_EQ(options.http.listenAddress, "127.0.0.1");
 }
@@ -52,7 +52,7 @@ TEST_F(PlatformConfigTest, IgnoresRetiredPathsAndUnconsumedFields)
          {"platform:\n  projection_path: /tmp/old.db\n", "platform:\n  results:\n    directory: /tmp/results\n",
           "platform:\n  rpc_endpont: 127.0.0.1:8720\n", "logging:\n  leve: DEBUG\nplatform: {}\n"}) {
         const auto options = Load(yaml);
-        EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v14.db");
+        EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v15.db");
         EXPECT_EQ(options.rpcEndpoint, "127.0.0.1:8720");
     }
 }

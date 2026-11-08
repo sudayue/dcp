@@ -31,6 +31,8 @@ std::string_view SnapshotExtension(execution_contract::PayloadEncoding encoding)
             return ".pb";
         case execution_contract::PayloadEncoding::kBinary:
             return ".bin";
+        case execution_contract::PayloadEncoding::kCbor:
+            return ".cbor";
     }
     return {};
 }
@@ -38,7 +40,8 @@ std::string_view SnapshotExtension(execution_contract::PayloadEncoding encoding)
 bool IsSnapshotFilename(const std::filesystem::path& path)
 {
     const auto extension = path.extension();
-    if (extension != ".json" && extension != ".pb" && extension != ".bin" && extension != ".tmp") {
+    if (extension != ".json" && extension != ".pb" && extension != ".bin" && extension != ".cbor" &&
+        extension != ".tmp") {
         return false;
     }
     const auto stem = path.stem().string();

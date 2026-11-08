@@ -245,7 +245,7 @@ def process_releases(process, snapshot):
                 row["worker_endpoint"] == process.get("platform_endpoint") and
                 row["plugin_endpoint"] == process.get("endpoint") and
                 row["instance_name"] == process["instance_name"]]
-    if process.get("pid") and snapshot["version"] == 14:
+    if process.get("pid") and snapshot["version"] == 15:
         releases = [row for row in releases if row.get("process_id") == process["pid"] and
                     row.get("process_start_ticks") == int(process["start_ticks"])]
     return releases
@@ -1202,7 +1202,7 @@ def local_registrations(rows, details, projection, role):
     """只有当前节点与进程代次都匹配时，才关联本机监督信息；旧记录继续独立展示。"""
     meta = projection.get("meta", {})
     owner = meta.get("owner_instance_id")
-    if (projection.get("state") != "available" or projection.get("version") != 14 or not owner
+    if (projection.get("state") != "available" or projection.get("version") != 15 or not owner
             or role not in {"combined", "execution"} or meta.get("role") != role):
         return {}
     registrations = {}

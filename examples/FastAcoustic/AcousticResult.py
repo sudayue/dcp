@@ -1,88 +1,17 @@
-"""请求关联的固定声学二进制；标准库解码，保留科学记录与浮点数值。"""
+"""使用cbor2解码acoustic_cbor_v1；结果自带形状，记录保持分块列，按需取行。"""
 from array import array
+import io
 import math
-import struct
 import sys
 import time
 
+import cbor2
+
 MAX_RESULT_BYTES = 256 * 1024 * 1024
-KINDS = {'tl': 1, 'source_fields': 2, 'array_field': 3, 'rays': 4, 'eigen_rays': 5, 'arrivals': 6, 'events': 7, 'broadband_intensity': 8, 'array_weights': 9, 'collisions': 10, 'coordinates': 11}
-RECORDS = {'RayDescriptor': {'format': '<iid', 'fields': ['sourceIndex', 'angleIndex', 'launchAngleDeg'], 'size': 16},
- 'RayPoint': {'format': '<iiddddddddddddd',
-              'fields': ['numTopBnc',
-                         'numBotBnc',
-                         'xR',
-                         'xZ',
-                         'tR',
-                         'tZ',
-                         'pR',
-                         'pZ',
-                         'qR',
-                         'qZ',
-                         'c',
-                         'amp',
-                         'phase',
-                         'tauReal',
-                         'tauImag'],
-              'size': 112},
- 'Arrival': {'format': '<iiffffffdd',
-             'fields': ['numTopBnc',
-                        'numBotBnc',
-                        'srcDeclAngle',
-                        'srcAzimAngle',
-                        'rcvrDeclAngle',
-                        'rcvrAzimAngle',
-                        'amplitude',
-                        'phase',
-                        'delayReal',
-                        'delayImag'],
-             'size': 48},
- 'Event': {'format': '<iiiiiiiiBiddddddddddddddddddddBddddddddd',
-           'fields': ['rayId',
-                      'eventIndex',
-                      'sourceIndex',
-                      'frequencyIndex',
-                      'numTopBncBefore',
-                      'numBotBncBefore',
-                      'numTopBncAfter',
-                      'numBotBncAfter',
-                      'boundaryType',
-                      'source',
-                      'frequencyHz',
-                      'launchAngleDeg',
-                      'rangeM',
-                      'depthM',
-                      'travelTimeS',
-                      'pathLengthM',
-                      'grazingAngleDeg',
-                      'ampBefore',
-                      'ampAfter',
-                      'oneWayTLDb',
-                      'reflectionLossDb',
-                      'phaseBeforeRad',
-                      'phaseAfterRad',
-                      'incidentDirR',
-                      'incidentDirZ',
-                      'normalR',
-                      'normalZ',
-                      'tangentR',
-                      'tangentZ',
-                      'cLocalMps',
-                      'boundaryMediumValid',
-                      'boundaryCpMps',
-                      'boundaryCsMps',
-                      'boundaryRho',
-                      'rayPNorm',
-                      'rayQNorm',
-                      'rayP1',
-                      'rayP2',
-                      'rayQ1',
-                      'rayQ2'],
-           'size': 270},
- 'ArrayWeight': {'format': '<dddddd',
-                 'fields': ['depth', 'amplitude', 'phaseRad', 'soundSpeed', 'weightReal', 'weightImag'],
-                 'size': 48},
- 'Collision': {'format': '<idddd', 'fields': ['numBotBnc', 'x1', 'z1', 'x2', 'z2'], 'size': 36}}
+KINDS = ('tl', 'source_fields', 'array_field', 'rays', 'eigen_rays', 'arrivals',
+         'events', 'broadband_intensity', 'array_weights', 'collisions', 'coordinates')
+TAGS = {64: 'B', 70: 'I', 78: 'i', 85: 'f', 86: 'd'}
+COORDINATES = ('sourceDepths', 'receiverDepths', 'receiverRanges', 'launchAngles', 'frequencies', 'weights')
 
 
 def check_deadline(deadline):
@@ -90,62 +19,175 @@ def check_deadline(deadline):
         raise TimeoutError("完整结果解码超过总期限")
 
 
-class Reader:
-    def __init__(self, data, deadline=None):
-        self.deadline = deadline
-        self.data = memoryview(data)
-        self.offset = 0
-
-    def take(self, size):
-        check_deadline(self.deadline)
-        if size < 0 or size > len(self.data) - self.offset:
-            raise ValueError("声学正文截断")
-        result = self.data[self.offset:self.offset + size]
-        self.offset += size
-        return result
-
-    def integer(self, code):
-        return struct.unpack("<" + code, self.take(struct.calcsize("<" + code)))[0]
-
-    def remaining(self):
-        return len(self.data) - self.offset
-
-    def values(self, code, count):
-        result = array(code)
-        width = struct.calcsize("<" + code)
-        if result.itemsize != width:
-            raise ValueError("本机标量宽度不匹配")
-        encoded = self.take(count * width)
-        for offset in range(0, len(encoded), 1024 * 1024):
-            check_deadline(self.deadline)
-            result.frombytes(encoded[offset:offset + 1024 * 1024])
-        if sys.byteorder != "little":
-            result.byteswap()
-        return result
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
 
 
-class FixedRecords:
-    """借用已接收的固定记录字节；按需读取，不展开大型事件或声线列表。"""
-    def __init__(self, name, data, deadline=None):
-        self.name = name
-        self.layout = RECORDS[name]
-        self.data = data
-        self.deadline = deadline
+def numeric(value, code=None):
+    require(isinstance(value, array) and (code is None or value.typecode == code), '数值数组标签或元素类型错误')
+    return value
 
-    def __len__(self):
-        return len(self.data) // self.layout["size"]
 
-    def __iter__(self):
-        for index in range(len(self)):
-            yield self[index]
+def record_count(blocks):
+    return sum(len(next(iter(block.values()))) for block in blocks)
 
-    def __getitem__(self, index):
-        check_deadline(self.deadline)
-        if not 0 <= index < len(self):
-            raise IndexError("固定记录索引越界")
-        values = struct.unpack_from(self.layout["format"], self.data, index * self.layout["size"])
-        return dict(zip(self.layout["fields"], values))
 
+def iter_records(blocks):
+    """仅在调用者迭代时生成所需记录，不展开全部声线或事件。"""
+    for block in blocks:
+        names = tuple(block)
+        for index in range(len(block[names[0]])):
+            yield {name: block[name][index] for name in names}
+
+
+def group_ends(part):
+    for chunk in part['groupEnds']:
+        yield from chunk
+
+
+def _blocks(value):
+    require(isinstance(value, list), '记录块必须为数组')
+    columns = None
+    for block in value:
+        require(isinstance(block, dict) and bool(block), '记录块必须是非空命名列对象')
+        current = {name: numeric(values).typecode for name, values in block.items()}
+        require(columns is None or columns == current, '各记录块列名或元素类型不一致')
+        columns = current
+        count = None
+        for name, values in block.items():
+            require(isinstance(name, str) and bool(name), '记录列名必须为非空字符串')
+            numeric(values)
+            if count is None:
+                count = len(values)
+            require(len(values) == count and 0 < count <= 4096, '同块列长度不一致或超过4096条')
+    return record_count(value)
+
+
+def _shape(part, rank, code):
+    shape = part.get('shape')
+    require(isinstance(shape, list) and len(shape) == rank, '结果shape维数错误')
+    count = 1
+    for size in shape:
+        require(type(size) is int and 0 < size <= 0x7fffffff, '结果shape必须为正整数')
+        count *= size
+    values = numeric(part.get('values'), code)
+    require(count == len(values), 'shape与数值数组长度不一致')
+    return shape
+
+
+def _ends(part, expected):
+    chunks = part.get('groupEnds')
+    require(isinstance(chunks, list), 'groupEnds必须为分块数组')
+    previous = 0
+    groups = 0
+    for chunk in chunks:
+        numeric(chunk, 'I')
+        require(0 < len(chunk) <= 4096, '分组终点块长度错误')
+        for end in chunk:
+            require(previous <= end <= expected, '分组终点非单调或超出记录数量')
+            previous = end
+            groups += 1
+    require(previous == expected, '分组最后终点与记录数量不一致')
+    return groups
+
+
+def decode_result(data, deadline=None):
+    """返回与正文同形的dict；typed arrays为array.array，不依赖请求或网格猜测。"""
+    check_deadline(deadline)
+    require(isinstance(data, (bytes, bytearray, memoryview)) and len(data) <= MAX_RESULT_BYTES, '结果超过256MiB或正文类型错误')
+
+    def typed_array(_decoder, tag):
+        check_deadline(deadline)
+        require(tag.tag in TAGS and isinstance(tag.value, bytes), '不支持的typed-array标签或载荷')
+        values = array(TAGS[tag.tag])
+        require(len(tag.value) % values.itemsize == 0, 'typed-array字节长度错误')
+        values.frombytes(tag.value)
+        if sys.byteorder != 'little' and values.itemsize > 1:
+            values.byteswap()
+        check_deadline(deadline)
+        return values
+
+    stream = io.BytesIO(data)
+    try:
+        result = cbor2.CBORDecoder(stream, tag_hook=typed_array).decode()
+    except cbor2.CBORDecodeError as error:
+        raise ValueError('CBOR正文无效或不完整') from error
+    require(stream.tell() == len(data), 'CBOR正文存在尾随字节')
+    require(isinstance(result, dict) and result.get('format') == 'acoustic_cbor_v1', '声学CBOR格式标识错误')
+    require(result.get('runType') in MODES, '声学CBOR模式错误')
+    parts = result.get('parts')
+    require(isinstance(parts, dict) and bool(parts) and set(parts).issubset(KINDS), '声学结果集合无效')
+    for name, part in parts.items():
+        check_deadline(deadline)
+        require(isinstance(part, dict) and part.get('status') in ('available', 'not_computed', 'not_retained'), '声学结果状态错误')
+        if part['status'] != 'available':
+            require(set(part) == {'status'}, '不可用结果不得携带伪造数据')
+            continue
+        if name in ('tl', 'broadband_intensity', 'source_fields', 'array_field'):
+            rank = {'tl': 2, 'broadband_intensity': 2, 'source_fields': 5, 'array_field': 3}[name]
+            shape = _shape(part, rank, 'd' if name == 'tl' else 'f')
+            if name in ('source_fields', 'array_field'):
+                require(shape[-1] == 2 and type(part.get('phaseAvailable')) is bool, '复数结果实虚维或相位事实错误')
+            if name == 'tl':
+                require(all(math.isfinite(value) for value in part['values']), 'TL含非有限数值')
+        elif name == 'coordinates':
+            for axis in COORDINATES:
+                values = numeric(part.get(axis), 'd')
+                require(all(math.isfinite(value) for value in values), '实际坐标含非有限数值')
+            require(len(part['frequencies']) == len(part['weights']), '频率与权重长度不一致')
+        elif name in ('rays', 'eigen_rays'):
+            descriptors = _blocks(part.get('descriptorBlocks'))
+            points = _blocks(part.get('pointBlocks'))
+            require(_ends(part, points) == descriptors, '声线描述符与轨迹终点数量不同')
+            if name == 'rays':
+                sources = part.get('sourceCount')
+                require(type(sources) is int and sources > 0, '实际声源数量错误')
+                for block in part['descriptorBlocks']:
+                    numeric(block.get('sourceIndex'), 'i')
+                    numeric(block.get('angleIndex'), 'i')
+                    numeric(block.get('launchAngleDeg'), 'd')
+                    require(all(0 <= source < sources for source in block['sourceIndex']), '声线来源索引错误')
+            else:
+                require('sourceCount' not in part, '本征声线不能伪造来源关联')
+                for block in part['descriptorBlocks']:
+                    numeric(block.get('launchAngleDeg'), 'd')
+        else:
+            count = _blocks(part.get('blocks'))
+            groups = _ends(part, count)
+            if name == 'arrivals':
+                shape = part.get('shape')
+                require(isinstance(shape, list) and len(shape) == 3 and all(type(x) is int and x > 0 for x in shape), '到达shape错误')
+                require(math.prod(shape) == groups, '到达接收网格与分组数量不同')
+    check_deadline(deadline)
+    return result
+
+
+def tl_field(result):
+    part = result['parts'].get('tl')
+    require(part is not None and part['status'] == 'available', '结果必须包含可用TL场')
+    return {'NRz': part['shape'][0], 'NRr': part['shape'][1], 'TLout': part['values']}
+
+
+def summarize(result):
+    parts = []
+    for name, part in result['parts'].items():
+        summary = {'name': name, 'status': part['status'], 'count': 0}
+        if part['status'] == 'available':
+            if name in ('tl', 'broadband_intensity'):
+                summary['count'] = len(part['values'])
+            elif name in ('source_fields', 'array_field'):
+                summary['count'] = len(part['values']) // 2
+            elif name == 'coordinates':
+                summary['count'] = sum(len(part[axis]) for axis in COORDINATES)
+            elif name in ('rays', 'eigen_rays'):
+                summary['count'] = record_count(part['pointBlocks'])
+            else:
+                summary['count'] = record_count(part['blocks'])
+            if 'shape' in part:
+                summary['shape'] = part['shape']
+        parts.append(summary)
+    return {'format': result['format'], 'runType': result['runType'], 'parts': parts}
 
 
 MODES = {name: index + 1 for index, name in enumerate((
@@ -154,205 +196,6 @@ MODES = {name: index + 1 for index, name in enumerate((
     "EigenRay", "EigenArrivals"))}
 ALIASES = {"LightweightRay": "LightRay", "HFMReverb": "HfmReverb",
            "EigenRayArrivals": "EigenArrivals", "ArrivalsEigenRay": "EigenArrivals"}
-
-
-def supports_result(mode, frequencies, kind):
-    if kind in (1, 10):
-        return 1 <= mode <= 6 and frequencies == 1
-    if kind in (2, 3, 9):
-        return 1 <= mode <= 6
-    if kind == 4:
-        return 7 <= mode <= 10
-    if kind == 5:
-        return mode in (12, 13)
-    if kind == 6:
-        return mode in (11, 13)
-    if kind == 7:
-        return mode in (4, 5, 6, 9, 10)
-    if kind == 8:
-        return mode in (1, 2, 3) and frequencies > 1
-    return kind == 11 and 1 <= mode <= 13
-
-
-def request_context(physical):
-    """只解释固定可见形状；实际声源/声线数量由结果本身给出。"""
-    if not isinstance(physical, dict) or "ResultFormat" in physical:
-        raise ValueError("需要原始物理对象，且不能包含 ResultFormat")
-    name = physical.get("RunType", "Coherent")
-    if not isinstance(name, str):
-        raise ValueError("RunType 必须为字符串")
-    name = ALIASES.get(name, name)
-    if name not in MODES:
-        raise ValueError("声学运行模式无效")
-    counts = []
-    for axis, key, default in (("RecvDepth", "NRz", 11), ("RecvRange", "NRr", 10)):
-        value = physical.get(axis)
-        if value is None and axis not in physical:
-            count = default
-        elif isinstance(value, list):
-            count = len(value)
-        elif isinstance(value, dict):
-            count = value.get(key)
-        else:
-            raise ValueError(axis + " 必须是数组或网格对象")
-        if type(count) is not int or not 1 <= count <= 0x7fffffff:
-            raise ValueError(axis + " 数量必须是正整数")
-        counts.append(count)
-    freq = physical.get("freq", 100)
-    frequencies = len(freq) if isinstance(freq, list) else 1
-    mode = MODES[name]
-    if not frequencies or frequencies > 0x7fffffff or (frequencies > 1 and mode > 3):
-        raise ValueError("频率数量与模式不匹配")
-    selected = physical.get("ResultParts")
-    if "ResultParts" not in physical:
-        if mode <= 3:
-            selected = ["broadband_intensity" if frequencies > 1 else "tl"]
-        else:
-            selected = {4: ["tl", "events"], 5: ["tl", "events"], 6: ["tl", "events"],
-                        7: ["rays"], 8: ["rays"], 9: ["events"], 10: ["events"],
-                        11: ["arrivals"], 12: ["eigen_rays"], 13: ["arrivals", "eigen_rays"]}[mode]
-    if (not isinstance(selected, list) or not selected or any(not isinstance(x, str) for x in selected)
-            or len(set(selected)) != len(selected) or any(x not in KINDS for x in selected)):
-        raise ValueError("ResultParts 必须是非空、无重复的已知名称数组")
-    parts = sorted(KINDS[x] for x in selected)
-    if any(not supports_result(mode, frequencies, kind) for kind in parts):
-        raise ValueError("ResultParts 与模式不匹配")
-    return {"mode": mode, "modeName": name, "frequencyCount": frequencies,
-            "depthCount": counts[0], "rangeCount": counts[1], "selected": parts}
-
-
-def read_records(reader, name, count):
-    return FixedRecords(name, reader.take(count * RECORDS[name]["size"]), reader.deadline)
-
-
-def read_ends(reader, groups):
-    ends = reader.values("I", groups)
-    previous = 0
-    for index, end in enumerate(ends):
-        if end < previous:
-            raise ValueError("声学分组终点必须单调")
-        previous = end
-        if index % 4096 == 0:
-            check_deadline(reader.deadline)
-    return array("I", [0]) + ends
-
-
-def positive_count(reader):
-    count = reader.integer("I")
-    if not 1 <= count <= 0x7fffffff:
-        raise ValueError("实际数量必须为 int 可表示的正整数")
-    return count
-
-
-def decode_result(data, physical, deadline=None):
-    check_deadline(deadline)
-    context = request_context(physical)
-    if len(data) > MAX_RESULT_BYTES:
-        raise ValueError("声学结果超过 256 MiB")
-    reader = Reader(data, deadline)
-    cells = context["depthCount"] * context["rangeCount"]
-    parts = []
-    actual_sources = None
-    for kind in context["selected"]:
-        start = reader.offset
-        part = {"kind": kind, "status": 0, "count": 0}
-        if kind in (2, 3, 9):
-            part["status"] = reader.integer("B")
-            if part["status"] not in (0, 1, 2):
-                raise ValueError("未知声学结果状态")
-        if part["status"] == 0:
-            if kind in (1, 8):
-                part["count"] = cells
-                part["values"] = reader.values("d" if kind == 1 else "f", cells)
-                if kind == 1:
-                    for index, value in enumerate(part["values"]):
-                        if not math.isfinite(value):
-                            raise ValueError("TL 含非有限数值")
-                        if index % 4096 == 0:
-                            check_deadline(deadline)
-            elif kind in (2, 3):
-                sources, frequencies = 1, 1
-                if kind == 2:
-                    sources, frequencies = positive_count(reader), positive_count(reader)
-                    if frequencies != context["frequencyCount"]:
-                        raise ValueError("实际频率数量与请求不一致")
-                    part.update(sourceCount=sources, frequencyCount=frequencies)
-                part["count"] = sources * frequencies * cells
-                part["values"] = reader.values("f", part["count"] * 2)
-            elif kind in (4, 5):
-                if kind == 4:
-                    part["sourceCount"] = positive_count(reader)
-                rays = reader.integer("I")
-                if kind == 4:
-                    part["descriptors"] = read_records(reader, "RayDescriptor", rays)
-                    for descriptor in part["descriptors"]:
-                        if (not 0 <= descriptor["sourceIndex"] < part["sourceCount"]
-                                or descriptor["angleIndex"] < 0 or not math.isfinite(descriptor["launchAngleDeg"])):
-                            raise ValueError("声线来源或角度无效")
-                else:
-                    part["launchAngles"] = reader.values("d", rays)
-                    if any(not math.isfinite(x) for x in part["launchAngles"]):
-                        raise ValueError("本征声线角度无效")
-                part["offsets"] = read_ends(reader, rays)
-                part["count"] = part["offsets"][-1]
-                part["records"] = read_records(reader, "RayPoint", part["count"])
-            elif kind in (6, 7, 10):
-                if kind == 6:
-                    part["sourceCount"] = positive_count(reader)
-                    groups = part["sourceCount"] * cells
-                else:
-                    groups = reader.integer("I")
-                part["offsets"] = read_ends(reader, groups)
-                part["count"] = part["offsets"][-1]
-                part["records"] = read_records(reader, {6: "Arrival", 7: "Event", 10: "Collision"}[kind], part["count"])
-            elif kind == 9:
-                frequencies = positive_count(reader)
-                if frequencies != context["frequencyCount"]:
-                    raise ValueError("阵元权重频率数量与请求不一致")
-                part["frequencies"] = []
-                for _ in range(frequencies):
-                    count = reader.integer("I")
-                    part["frequencies"].append(read_records(reader, "ArrayWeight", count))
-                    part["count"] += count
-            elif kind == 11:
-                sizes = [reader.integer("I") for _ in range(5)]
-                if (any(not 1 <= x <= 0x7fffffff for x in sizes[:3] + sizes[4:])
-                        or sizes[1:3] != [context["depthCount"], context["rangeCount"]]
-                        or sizes[4] != context["frequencyCount"]):
-                    raise ValueError("实际坐标形状与请求不一致")
-                part["sourceCount"] = sizes[0]
-                names = ("sourceDepths", "receiverDepths", "receiverRanges", "launchAngles", "frequencies", "weights")
-                part["coordinates"] = {name: reader.values("d", count) for name, count in zip(names, sizes + sizes[4:])}
-                part["count"] = sum(sizes) + sizes[4]
-                for values in part["coordinates"].values():
-                    if any(not math.isfinite(x) for x in values):
-                        raise ValueError("实际坐标含非有限数值")
-        if part.get("sourceCount") is not None:
-            if actual_sources is not None and actual_sources != part["sourceCount"]:
-                raise ValueError("同次结果的实际声源数量不一致")
-            actual_sources = part["sourceCount"]
-        part["payloadBytes"] = reader.offset - start
-        parts.append(part)
-    if reader.remaining():
-        raise ValueError("声学结果有尾随字节或请求关联不匹配")
-    check_deadline(deadline)
-    return {"format": "acoustic_raw_v1", "context": context, "parts": parts}
-
-
-def tl_field(result, expected_grid=None):
-    fields = [part for part in result["parts"] if part["kind"] == 1 and part["status"] == 0]
-    if len(fields) != 1:
-        raise ValueError("结果必须包含唯一可用 TL 场")
-    context = result["context"]
-    shape = (context["depthCount"], context["rangeCount"])
-    if expected_grid is not None and shape != tuple(expected_grid):
-        raise ValueError("返回网格与请求不一致")
-    return {"NRz": shape[0], "NRr": shape[1], "TLout": fields[0]["values"]}
-
-
-def summarize(result):
-    return {"format": result["format"], "context": result["context"], "parts": [
-        {name: part[name] for name in ("kind", "status", "count", "payloadBytes")} for part in result["parts"]]}
 
 
 def supported_parts(physical):

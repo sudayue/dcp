@@ -58,6 +58,10 @@
       "archive": "cache/sources/stduuid-1.2.3.tgz"
     },
     {
+      "ref": "tinycbor/0.6.0#43401f9d616bc94ada7e8224921acd6e",
+      "archive": "cache/sources/tinycbor-0.6.0.tgz"
+    },
+    {
       "ref": "yaml-cpp/0.8.0#1aa371213f0307605d88ad5445581aff",
       "archive": "cache/sources/yaml-cpp-0.8.0.tgz"
     },

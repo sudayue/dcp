@@ -1,0 +1,4 @@
+1675021413
+conandata.yml: e7840f9911b31fd8523bab5f120bc6cc
+conanfile.py: be192b33ebe6a88fb3a400a3a0470fe0
+export_source/patches/0.6.0/001-build-system.patch: 9da7028653244067e8951c389283053f

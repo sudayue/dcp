@@ -180,7 +180,8 @@ TEST(ExecutionCodecTest, BinaryEncodingRoundTripsThroughThePublicV13Contract)
 
 TEST(ExecutionCodecTest, EnumWritersRejectUnknownValuesRatherThanInventingAValidDefault)
 {
-    for (const auto encoding : {PayloadEncoding::kJson, PayloadEncoding::kProtobuf, PayloadEncoding::kBinary}) {
+    for (const auto encoding :
+         {PayloadEncoding::kJson, PayloadEncoding::kProtobuf, PayloadEncoding::kBinary, PayloadEncoding::kCbor}) {
         EXPECT_EQ(protocol::ReadPayloadEncoding(protocol::WritePayloadEncoding(encoding)), encoding);
     }
     EXPECT_THROW(protocol::WritePayloadEncoding(PayloadEncoding::kUnspecified), std::invalid_argument);
@@ -913,13 +914,20 @@ TEST(ExecutionCodecTest, PublicationPreservesAllOutputsAndRejectsMissingCapabili
     EXPECT_TRUE(protocol::ReadInstanceAdvertisement(parsed, error));
     operation->clear_output_encoding_mask();
     EXPECT_FALSE(protocol::ReadInstanceAdvertisement(wire, error));
-    operation->set_output_encoding_mask(8);  // 未知位。
+    operation->set_output_encoding_mask(16);  // 未知bit4。
     EXPECT_FALSE(protocol::ReadInstanceAdvertisement(wire, error));
     operation->set_output_encoding_mask(1);  // 未包含默认Binary。
     EXPECT_FALSE(protocol::ReadInstanceAdvertisement(wire, error));
     operation->set_output_encoding_mask(4);  // 单输出Binary。
     EXPECT_TRUE(protocol::ReadInstanceAdvertisement(wire, error));
-    operation->set_output_encoding_mask(7);  // 三种已知能力。
+    operation->set_output_encoding_mask(15);  // 四种已知能力。
+    operation->set_output_encoding(dcp::execution::CBOR);
+    ASSERT_TRUE(parsed.ParseFromString(wire.SerializeAsString()));
+    const auto cbor = protocol::ReadInstanceAdvertisement(parsed, error);
+    ASSERT_TRUE(cbor) << error;
+    EXPECT_EQ(cbor->advertisement.contract.operations.front().outputEncoding, PayloadEncoding::kCbor);
+    EXPECT_EQ(cbor->advertisement.contract.operations.front().outputEncodings.size(), 4U);
+    operation->set_output_encoding_mask(8);  // CBOR单输出。
     EXPECT_TRUE(protocol::ReadInstanceAdvertisement(wire, error));
 }
 }  // namespace

@@ -63,8 +63,8 @@ Platform(combined) <--Claim/Report RPC-- Plugin Process
 - 公共能力通过 `dcp_protocol_*`、`dcp::config`、`dcp::log` 等窄目标传播。
   不为修复编译错误给值目标重新引入传输层依赖。
 - 公共 Proto 属于 `src/contracts/protocol/`，平台内部 Proto 归 node/execution/job/api 的 protocol 子目录；
-  FastAcoustic 的紧凑二进制由 resources/fastaf 算法统一输出，具体插件仅运行适配和透传；不提供 JSON 结果编码。
-  独立解码器只依赖算法纯格式合同；旧声学 Proto 仅在隔离测试参考中保留。
+  FastAcoustic 的CBOR由resources/fastaf独立output目标统一输出，具体插件仅运行适配和透传；不提供 JSON 结果编码。
+  独立解码器只依赖TinyCBOR、STL及轻量结果标识，不链接原核；旧声学 Proto 仅在隔离测试参考中保留。
   共用 `cmake/DcpProto.cmake`，各文件仅生成一次，protoc 来自 `protobuf::protoc`。
   protobuf 类型停留在协议适配层；北向 HTTP 使用独立 brpc 1.18 HTTP Server + nlohmann/json，
   api/protocol 的空消息仅供服务注册，不作为北向业务合同。HTTP 与内部 RPC 保持独立监听和停止顺序。
@@ -82,7 +82,7 @@ Platform(combined) <--Claim/Report RPC-- Plugin Process
 - `plugin_id` 是逻辑实现身份，`version + operation/encoding` 确定执行选择，
   `instance_id` 是一次进程实例身份，`instance_name` 仅用于运维展示。
   旧实例的延迟回调不得修改同 endpoint 上的新实例。
-- `PluginDirectory` 是执行节点实时实例/租约/路由的权威；受管`platform_runtime_v14.db`仅是单向运维投影。
+- `PluginDirectory` 是执行节点实时实例/租约/路由的权威；受管`platform_runtime_v15.db`仅是单向运维投影。
   Schema 12 `plugin.db` 的静态身份访问集中在 `PluginIdentityResolver`，不得用运维投影参与调度。
 - CMake 使用目标级依赖和告警；手写目标保持 `dcp::warnings`，不得全局关闭 `-Werror`。
   生成 Proto 的豁免只作用于生成目标。目标平台以 `CMAKE_SYSTEM_PROCESSOR` 为准，支持 x86_64/aarch64。

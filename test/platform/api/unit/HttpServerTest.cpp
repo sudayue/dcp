@@ -847,13 +847,14 @@ TEST_F(HttpServerTest, PayloadEncodingsPreserveRawBytesWithoutBodyRouting)
         std::string contentType;
         std::string body;
     };
-    const std::array<PayloadCase, 3> cases{
+    const std::array<PayloadCase, 4> cases{
         {{dcp::execution_contract::PayloadEncoding::kJson, " \tApPlIcAtIoN/JsOn; ChArSeT=UtF-8\t ",
           " {\"x\": 1, \"text\":\"a b\"}\n"},
          {dcp::execution_contract::PayloadEncoding::kProtobuf, "application/x-protobuf", std::string("\x0a\x03\0xy", 5)
          },
-         {dcp::execution_contract::PayloadEncoding::kBinary, "application/octet-stream", std::string("left\0right", 10)}
-        }
+         {dcp::execution_contract::PayloadEncoding::kBinary, "application/octet-stream", std::string("left\0right", 10)
+         },
+         {dcp::execution_contract::PayloadEncoding::kCbor, " \tAPPLICATION/CBOR\t ", std::string("\xa1\x61x\x00", 4)}}
     };
     std::atomic<int> calls{0};
     dcp::HttpServer server(Options(), [&](GatewayHttpRequest request) {
@@ -879,7 +880,7 @@ TEST_F(HttpServerTest, PayloadEncodingsPreserveRawBytesWithoutBodyRouting)
         EXPECT_EQ(result.response->statusCode, 200);
         EXPECT_EQ(result.response->body, item.body);
     }
-    EXPECT_EQ(calls.load(), 3);
+    EXPECT_EQ(calls.load(), static_cast<int>(cases.size()));
 }
 
 TEST_F(HttpServerTest, CompleteBinaryBodyIsOwnedAndDeliveredExactlyOnce)

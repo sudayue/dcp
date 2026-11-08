@@ -47,6 +47,7 @@ class DcpConan(ConanFile):
         "yaml-cpp/0.8.0",
         "zlib/1.3.2",
         "nlohmann_json/3.12.0",
+        "tinycbor/0.6.0",    # 独立声学输出及消费者使用标准CBOR，不进入原核求解目标
         "spdlog/1.14.0",
         "sqlite3/3.45.0",
         "stduuid/1.2.3",        # UUID 生成（仅用于 src/infra/identity/Uuid.cpp）
@@ -60,6 +61,8 @@ class DcpConan(ConanFile):
     # ========== 选项 ==========
     default_options = {
         "*/*:shared": True,                       # 默认动态链接；Abseil 静态合入消费者
+        "tinycbor/*:shared": False,
+        "tinycbor/*:fPIC": True,
         "abseil/*:shared": False,
         "abseil/*:fPIC": True,                   # 静态对象也会链接进 protobuf/brpc 共享库
         "gflags/*:nothreads": False,              # brpc 需要标准版 libgflags.so

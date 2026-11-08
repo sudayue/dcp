@@ -265,7 +265,7 @@ class ManagedRecoveryTest(unittest.TestCase):
         first, before = self.start()
         first.kill()
         first.wait()
-        path = self.prefix / 'data/platform_runtime_v14.db'
+        path = self.prefix / 'data/platform_runtime_v15.db'
         backup = path.with_suffix('.unavailable')
         path.rename(backup)
         try:

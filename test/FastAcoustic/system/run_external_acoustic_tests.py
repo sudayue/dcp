@@ -14,15 +14,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from build.cache_lease import build_cache_lease, cache_home
 
 
-COMPILATIONS = []
-
 def run(command, directory, log):
     command = list(map(str, command))
-    if "-c" in command and any(option in command for option in ("-std=c++17", "-std=c++20")):
-        for argument in command:
-            if argument.endswith(".cpp"):
-                COMPILATIONS.append({"directory": str(directory), "file": str(Path(argument).resolve()),
-                                     "arguments": command})
     result = subprocess.run(list(map(str, command)), cwd=directory, capture_output=True, text=True, timeout=180)
     log.write_text(result.stdout + result.stderr)
     if result.returncode:
@@ -30,7 +23,6 @@ def run(command, directory, log):
 
 
 def run_tests(args):
-    COMPILATIONS.clear()
     compiler = shutil.which(args.compiler)
     if compiler is None:
         raise ValueError(f"编译器不可用：{args.compiler}")
@@ -48,28 +40,41 @@ def run_tests(args):
     home = cache_home(build)
     if home:
         (output / "dcp-cache-home.json").write_text(json.dumps({"conan_home": str(home)}) + "\n")
-    includes = [f"-I{ROOT / 'examples/FastAcoustic'}", f"-I{ROOT / 'src/plugins/FastAcoustic'}",
-                f"-I{bridge}", f"-I{json_include}"]
-    common = [str(Path(compiler).resolve()), "-pthread", "-Wall", "-Wextra", *includes]
-    # 外部原文件保留其既有告警；DCP 示例和入口桩仍按 -Werror 编译，不屏蔽项目告警。
-    run([*common, "-std=c++17", "-c", bridge / "AcousticHttpBridge.cpp", "-o", output / "bridge.o"],
-        ROOT, output / "bridge-build.log")
-    run([*common, "-std=c++20", "-Werror", "-c", ROOT / "examples/FastAcoustic/DcpFastAcoustic.cpp",
-         "-o", output / "client.o"], ROOT, output / "client-build.log")
-    run([*common, "-std=c++20", "-Werror", "-Dpost_json=PostJsonAtTestEndpoint", "-c",
-         ROOT / "examples/FastAcoustic/DcpFastAcoustic.cpp", "-o", output / "protocol-consumer.o"],
-        ROOT, output / "protocol-consumer-build.log")
-    run([*common, "-std=c++20", "-Werror", "-c",
-         ROOT / "src/plugins/FastAcoustic/AcousticResultCodec.cpp", "-o", output / "codec.o"],
-        ROOT, output / "codec-build.log")
-    for source, name in (("DcpFastAcousticClientTest.cpp", "protocol-client"),
-                         ("DcpFastAcousticExternalTest.cpp", "external-client")):
-        run([*common, "-std=c++20", "-Werror", "-c", ROOT / "test/FastAcoustic/integration" / source,
-             "-o", output / f"{name}.o"], ROOT, output / f"{name}-build.log")
-        consumer = "protocol-consumer.o" if name == "protocol-client" else "client.o"
-        run([compiler, "-pthread", output / f"{name}.o", output / "bridge.o", output / consumer, output / "codec.o",
-             "-o", output / name], ROOT, output / f"{name}-link.log")
-    (output / "compile_commands.json").write_text(json.dumps(COMPILATIONS, indent=2) + "\n")
+    # 复用正式Conan CMake依赖，避免手写查找TinyCBOR包路径或复制第三方实现。
+    source = output / "CMakeLists.txt"
+    quote = lambda value: json.dumps(str(value))
+    source.write_text(f"""cmake_minimum_required(VERSION 3.16)
+project(dcp_external_acoustic_check LANGUAGES CXX)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+find_package(tinycbor CONFIG REQUIRED PATHS {quote(build)} NO_DEFAULT_PATH)
+find_package(Threads REQUIRED)
+add_library(bridge STATIC {quote(bridge / 'AcousticHttpBridge.cpp')})
+set_property(TARGET bridge PROPERTY CXX_STANDARD 17)
+target_compile_options(bridge PRIVATE -Wall -Wextra)
+target_include_directories(bridge PUBLIC {quote(bridge)})
+add_library(reader STATIC {quote(ROOT / 'src/plugins/FastAcoustic/AcousticResultCbor.cpp')})
+target_include_directories(reader PUBLIC {quote(ROOT / 'src/plugins/FastAcoustic')} {quote(ROOT / 'resources/fastaf')})
+target_link_libraries(reader PUBLIC tinycbor::tinycbor)
+foreach(name IN ITEMS protocol external)
+  add_library(${{name}}_consumer STATIC {quote(ROOT / 'examples/FastAcoustic/DcpFastAcoustic.cpp')})
+  target_include_directories(${{name}}_consumer PUBLIC {quote(ROOT / 'examples/FastAcoustic')} {quote(json_include)})
+  target_link_libraries(${{name}}_consumer PUBLIC bridge reader)
+endforeach()
+target_compile_definitions(protocol_consumer PRIVATE post_json=PostJsonAtTestEndpoint)
+add_executable(protocol-client {quote(ROOT / 'test/FastAcoustic/integration/DcpFastAcousticClientTest.cpp')})
+add_executable(external-client {quote(ROOT / 'test/FastAcoustic/integration/DcpFastAcousticExternalTest.cpp')})
+target_link_libraries(protocol-client PRIVATE protocol_consumer Threads::Threads)
+target_link_libraries(external-client PRIVATE external_consumer Threads::Threads)
+foreach(target IN ITEMS reader protocol_consumer external_consumer protocol-client external-client)
+  set_property(TARGET ${{target}} PROPERTY CXX_STANDARD 20)
+  set_property(TARGET ${{target}} PROPERTY CXX_STANDARD_REQUIRED ON)
+  target_compile_options(${{target}} PRIVATE -Wall -Wextra -Werror)
+endforeach()
+""")
+    configuration = "Debug" if "debug" in build.name.lower() else "Release"
+    run(["cmake", "-S", output, "-B", output, "-G", "Ninja", f"-DCMAKE_BUILD_TYPE={configuration}",
+         f"-DCMAKE_CXX_COMPILER={compiler}"], ROOT, output / "configure.log")
+    run(["cmake", "--build", output, "--parallel", "2"], ROOT, output / "build.log")
     run([sys.executable, ROOT / "test/FastAcoustic/integration/test_dcp_fast_acoustic_client.py",
          "--client", output / "protocol-client", "-v"], ROOT, output / "protocol-tests.log")
     if args.protocol_only:

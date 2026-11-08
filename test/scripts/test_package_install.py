@@ -2840,18 +2840,17 @@ class RuntimeLayoutMigrationTest(unittest.TestCase):
 
 
 class AcousticComparisonTest(unittest.TestCase):
-    def test_raw_comparison_uses_request_and_rejects_bad_boundaries_or_values(self):
+    def test_cbor_comparison_uses_embedded_shape_and_rejects_bad_boundaries_or_values(self):
         sys.path.insert(0, str(ROOT / "test/support"))
         from acoustic_field import assert_same_field, make_field
-        physical = {"RecvDepth": {"NRz": 1}, "RecvRange": {"NRr": 2}}
         reference = make_field(1, 2, [80.0, 90.0])
         # 已观测到的并行累加波动为 7.63e-6 dB；仍采用已有原核 1e-3 dB 合同。
-        assert_same_field(make_field(1, 2, [80.00000763, 90.0]), reference, physical)
+        assert_same_field(make_field(1, 2, [80.00000763, 90.0]), reference)
         for bad in (reference[:-1], reference + b"x", make_field(1, 2, [float("nan"), 90]),
                     make_field(1, 2, [80.002, 90])):
             with self.subTest(bad=bad):
                 with self.assertRaises(AssertionError):
-                    assert_same_field(bad, reference, physical)
+                    assert_same_field(bad, reference)
 
 
 

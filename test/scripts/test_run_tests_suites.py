@@ -173,7 +173,7 @@ class SuiteContractTest(unittest.TestCase):
 
         self.assertEqual(build_targets("dcp_infra_endpoint_test"), {"dcp_infra_endpoint_test"})
         self.assertEqual(
-            build_targets("dcp_model_cli_test"), {"dcp_model", "dcp_test_algo"}
+            build_targets("dcp_model_cli_test"), {"dcp_model", "dcp_test_algo", "dcp_fast_acoustic_plugin"}
         )
         self.assertTrue(
             {"dcp_platform", "dcp_model", "dcp_test_algo"}

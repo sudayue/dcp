@@ -1,8 +1,9 @@
 # FastAcoustic 插件设计
 
 本目录负责 dcp.acoustic 独立插件进程的装配、运行适配和结果交付。
-唯一操作 calculate 接收原物理 JSON，返回 acoustic_raw_v1 二进制，保留全部 11 类结果。
-HTTP 接受 `application/octet-stream`、缺省 Accept 或单个 `*/*`；`application/json` 在执行前返回 406。
+唯一操作 calculate 接收原物理 JSON，返回 acoustic_cbor_v1 CBOR，保留全部 11 类结果。
+HTTP 接受 `application/cbor`、缺省 Accept 或单个 `*/*`；`application/json` 在执行前返回 406。
+工作区实现及本地验收已完成：9项性能原门槛通过、1项大Event完整路径按批准的+60ms例外接受，尚未发布；见[验收记录](../../../docs/verification.md#2026-11-05cbor生产迁移验收)。
 结果字段、单位和模式组合以[声学结果协议](../../../docs/prepared-field-protocol.md)为准。
 
 ## 职责与依赖
@@ -11,19 +12,20 @@ HTTP 接受 `application/octet-stream`、缺省 Accept 或单个 `*/*`；`applic
 | --- | --- |
 | FastAcousticMain | 读取部署配置、核对静态身份、处理 inspect/describe/verify、创建本代插件并装配公共宿主 |
 | FastAcousticPlugin | 发布能力，拥有线程池和快照写入器；解析一次输入、适配线程额度/停止/错误，移动交付结果 |
-| 算法 FastAcousticBinary | 解释 ResultParts，局部持有 bhc_interface，一次求解、TL 后处理并生成完整二进制 |
-| 算法 EncodeFastAcousticResult | 从同一成功快照借用科学值，按固定协议输出；不重新求解，不回解码自产正文 |
-| AcousticResultCodec | 独立消费者读取外部正文；提供 ReadScalar、借用视图和 Decode，不参与插件执行路径 |
+| 算法 FastAcousticCbor | 解释 ResultParts，局部持有 bhc_interface，一次求解、TL 后处理并生成完整二进制 |
+| 算法 EncodeFastAcousticCbor | 从同一成功快照借用科学值，按固定协议输出；不重新求解，不回解码自产正文 |
+| AcousticResultCbor | 独立消费者读取外部正文；提供 typed-array 借用视图和 Decode，不参与插件执行路径 |
 
 ```text
 dcp_fast_acoustic_plugin → framework/input/identity 等运行适配
-                        → dcp_fast_acoustic_core → dcp_fast_acoustic_format
-dcp_fast_acoustic_result_codec ──────────────────→ dcp_fast_acoustic_format
+                        → dcp_fast_acoustic_output → dcp_fast_acoustic_core
+                                                  → TinyCBOR
+dcp_fast_acoustic_cbor_reader ──────────────────────→ TinyCBOR + STL结果标识
 ```
 
-算法 core 和纯 format 保持 C++17；插件、独立 decoder 和消费者使用 C++20。
-format 仅依赖 STL；decoder 不依赖 core、Eigen、JSON 或 framework。
-算法的 JSON 请求解释位于单独的按需头中，不由 format 或 decoder 引入。
+core/output保持C++17；插件、独立reader和消费者使用C++20。
+core不依赖CBOR、插件框架或传输；reader不依赖core、Eigen、JSON或framework。
+统一输出声明与选项/统计只在FastAcousticOutput.h，原核FastAcoustic.h不声明序列化接口。
 
 Plugin 直接调用算法，没有 AcousticExecutor、专用执行选项/结果中间层或统计转抄。
 插件目录原 Format/Request/Serialization 三个头已删除，没有转发包装。
@@ -46,7 +48,7 @@ Plugin 直接调用算法，没有 AcousticExecutor、专用执行选项/结果�
 361条、8线程配额仍为8项；actual_threads 记录工作项数，不是配额或瞬时CPU并发数。
 跨节点保持完整请求/断面分发，Plugin 不拆声线或合并部分声场。
 返回前所有科学值借用都已结束。独立 Decode 的结果视图则借用调用者的正文；
-离线消费者须同时保活原始字节，并提供实际提交请求的 RequestContext。
+离线消费者须同时保活原始字节，不需要请求网格参与解码。
 
 ## 本代资源与停止
 
@@ -73,9 +75,12 @@ Plugin 只交付字节，不维护第二套结果模型或字段映射。
 缺省返回模式主要结果，显式非空列表完全替换，coordinates 仅按需。
 选择 collisions 只开启原核的记录采集，不改变求解模式或触发第二次计算。
 
-算法精确计长后一次预留正文，按相邻同型标量组写出，不复制结构体 padding，
-不建立平铺 Record、全量通用列或 JSON 结果。正文受 256 MiB 和本次额度约束，额度不是 RSS 上限。
-无 magic、全局头或目录；3×5 TL 恰好为 15 个小端 binary64，即 120 字节。
+算法通过TinyCBOR公开encoder/writer callback写最终正文。连续数值采用RFC8746 typed arrays；
+记录每块最多4096条命名列，复用小缓冲，不建立Record模型、全量列或JSON结果。
+连续数组先合计所选可用载荷一次粗预留，记录按块提示；
+额度与停止仍由写出回调统一执行，失败不提交部分正文。
+正文受256MiB和本次额度约束，额度不是RSS上限。shape和状态随正文传输，解码不再依赖请求网格。
+旧Format/Request/Writer、固定布局codec及其目标已删除，不保留生产双格式。
 
 | 失败来源 | Plugin 交付 |
 | --- | --- |
@@ -92,9 +97,13 @@ Plugin 只交付字节，不维护第二套结果模型或字段映射。
 
 - 当前算法接口和原版差异：[resources/fastaf/README.md](../../../resources/fastaf/README.md)。
 - 协议与 C++ 消费者迁移：[prepared-field-protocol.md](../../../docs/prepared-field-protocol.md)。
-- 完整结果科学测试直接链接 core 与 codec；FullReference 仅链接 core 生成参考字节，均不依赖 Plugin API 或宿主。
+- 完整结果科学测试直接链接 output 与 reader；FullReference 仅链接 output 生成参考字节，均不依赖 Plugin API 或宿主。
 - 真实 Plugin 集成测试覆盖失败映射、编码中停止、统计和同池恢复；系统测试覆盖三种 HTTP 拓扑。
-- 独立夹具位于 test/FastAcoustic/reference/compact；records.json 字段辅助只属于测试。
+- 独立夹具位于 test/FastAcoustic/reference/cbor；由标准cbor2独立生成。
 - 实际命令、结果与未覆盖范围见[验证记录](../../../docs/verification.md)。
 
-旧 dar1、JSON 输出夹具及性能报告仅作历史证据，不代表当前输出能力。
+采用CBOR的目标是标准库互通，以及正文自带shape/状态、脱离请求独立解释。
+它不消除11类科学字段映射；命名列块、写出回调与借用读取器仍是本项目的维护成本。
+本次C++总体没有净精简，插件适配代码基本不变；旧TL/Record/线程池重复机制的精简属于此前独立整改。
+
+旧dar1、JSON输出夹具及性能报告仅作历史证据，不代表当前输出能力。

@@ -363,6 +363,23 @@ TEST(PluginContractTest, ModelIdentityChecksNormalizedLengthBeforeConstruction)
 
 namespace dcp {
 namespace {
+TEST(PluginContractTest, CborIsExplicitAndAllFourOutputEncodingsAreSupported)
+{
+    EXPECT_FALSE(ValidatePayloadEncoding(PayloadEncoding::kCbor));
+    const PluginOperation operation{
+        "calculate",
+        PayloadEncoding::kJson,
+        PayloadEncoding::kCbor,
+        {PayloadEncoding::kJson, PayloadEncoding::kProtobuf, PayloadEncoding::kBinary, PayloadEncoding::kCbor}
+    };
+    PluginContract contract{{"test.cbor", "2.0.0"}, {operation}};
+    EXPECT_FALSE(contract.Validate());
+    EXPECT_EQ(ResolveOutputEncoding(operation), PayloadEncoding::kCbor);
+    for (const auto encoding : operation.outputEncodings) {
+        EXPECT_EQ(ResolveOutputEncoding(operation, encoding), encoding);
+    }
+}
+
 TEST(PluginContractTest, OutputCapabilitiesHaveOneDefaultAndRejectInvalidSets)
 {
     const PluginOperation first{

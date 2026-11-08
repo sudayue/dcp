@@ -8,8 +8,10 @@ import io
 import json
 from pathlib import Path
 import shlex
+import sqlite3
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -44,7 +46,7 @@ class OutputContractTest(unittest.TestCase):
         self.status = {"watchdog": self.runtime, "plugins": self.plugins}
         self.describe_node = mock.Mock(return_value={"role": "combined", "rpc_endpoint": "127.0.0.1:8720",
                                                      "control_endpoint": "192.0.2.10:8720"})
-        self.projection = {"state": "available", "path": str(self.prefix / "data/platform_runtime_v14.db"),
+        self.projection = {"state": "available", "path": str(self.prefix / "data/platform_runtime_v15.db"),
                            "meta": {"role": "combined", "owner_instance_id": "node-instance", "ready": 1},
                            "nodes": [], "plugins": []}
         for scope in ("cluster", "local"):
@@ -155,7 +157,7 @@ class OutputContractTest(unittest.TestCase):
         result = copy.deepcopy(self.status)
         result["watchdog"]["role"] = role
         projection = copy.deepcopy(self.projection)
-        projection["version"] = 14
+        projection["version"] = 15
         projection["meta"]["role"] = role
         for plugin in projection["plugins"]:
             plugin.update(instance_name="model_01", plugin_id="model.propogation.1", plugin_endpoint="plugin",
@@ -766,6 +768,47 @@ class OutputContractTest(unittest.TestCase):
         self.assertEqual(result.exception.code, 0)
         self.assertNotIn("--prefix", output.getvalue())
         self.assertNotIn("daemon", output.getvalue())
+
+
+class RuntimeProjectionVersionTest(unittest.TestCase):
+    def make_database(self, prefix, version, marker=None):
+        path = prefix / f"data/platform_runtime_v{version}.db"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(path) as connection:
+            connection.executescript(f"""
+                PRAGMA user_version={version};
+                CREATE TABLE runtime_meta(singleton INTEGER, projection_kind TEXT,
+                    snapshot_sequence INTEGER, committed_monotonic_ms INTEGER);
+                CREATE TABLE plugin_runtime(plugin_id TEXT,version TEXT,worker_endpoint TEXT);
+                CREATE TABLE worker_runtime(scope TEXT,worker_endpoint TEXT,worker_instance_id TEXT);
+            """)
+            connection.execute("INSERT INTO runtime_meta VALUES(1,?,1,?)",
+                               (marker or f"dcp.platform.runtime.v{version}", time.monotonic_ns() // 1_000_000))
+        return path
+
+    def test_current_v15_is_fresh_and_old_v14_is_only_historical(self):
+        from deployment_state import runtime_snapshot
+        with tempfile.TemporaryDirectory(prefix="dcp-projection-version-") as folder:
+            prefix = Path(folder)
+            old = self.make_database(prefix, 14)
+            self.assertEqual(runtime_snapshot(prefix)["state"], "historical")
+            rejected = runtime_snapshot(prefix, old, current_only=True)
+            self.assertTrue(rejected["state"].startswith("unavailable:"))
+            self.assertTrue(old.exists())
+            self.make_database(prefix, 15)
+            current = runtime_snapshot(prefix, current_only=True)
+            self.assertEqual(current["version"], 15)
+            self.assertEqual(current["state"], "available")
+            self.assertTrue(current["fresh"])
+
+    def test_unknown_projection_marker_is_preserved(self):
+        from deployment_state import runtime_snapshot
+        with tempfile.TemporaryDirectory(prefix="dcp-projection-unknown-") as folder:
+            prefix = Path(folder)
+            path = self.make_database(prefix, 15, "foreign.runtime.v15")
+            original = path.read_bytes()
+            self.assertTrue(runtime_snapshot(prefix)["state"].startswith("unavailable:"))
+            self.assertEqual(path.read_bytes(), original)
 
 
 if __name__ == "__main__":

@@ -82,6 +82,8 @@ int main(int argc, char** argv)
         };
     }
     const bool failureExpected = mode == "failure";
+    const bool smallerShape = mode == "actual-shape";
+    const auto expectedCount = smallerShape ? std::size_t{3} : expected.size();
     const auto call = [&] {
         std::array<double, 8> field;
         field.fill(-999);
@@ -89,11 +91,16 @@ int main(int argc, char** argv)
         int ranges = -8;
         try {
             const auto code = DcpFastAcoustic(argv[1], field.data(), depths, ranges, 0);
-            if (failureExpected || code != 0 || depths != 2 || ranges != 3 || field[6] != -999 || field[7] != -999) {
+            if (failureExpected || code != 0 || depths != (smallerShape ? 1 : 2) || ranges != 3) {
                 return false;
             }
-            if (std::memcmp(field.data(), expected.data(), expected.size() * sizeof(double)) != 0) {
+            if (std::memcmp(field.data(), expected.data(), expectedCount * sizeof(double)) != 0) {
                 return false;
+            }
+            for (auto index = expectedCount; index < field.size(); ++index) {
+                if (field[index] != -999) {
+                    return false;
+                }
             }
             return true;
         } catch (const std::exception& error) {

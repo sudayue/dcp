@@ -8,7 +8,7 @@
 自有代码使用 C++20，最低 GCC/G++ 13；外部 FastAcoustic 原核与 Model 算法包保持 C++17。
 Abseil/protobuf/brpc 按 C++20 统一构建，其他依赖保留各自标准。声学共享 JSON 通过唯一 nlohmann
 目标固定 C++17 功能面并关闭三路比较/ranges，避免接口随消费者语言模式变化。
-项目版本以 `VERSION` 为准；HTTP v4、RPC 接入版本、静态身份 Schema 12、运行投影格式 14、
+项目版本以 `VERSION` 为准；HTTP v4、RPC 接入版本、静态身份 Schema 12、运行投影格式 15、
 声学结果profile和Model ABI 分别管理，不相互推导版本兼容性。
 
 ## 1. 总体结构
@@ -51,7 +51,7 @@ combined 在同一进程组合正式控制与执行能力，本地直接发布�
 | `src/transport` | 公共执行 codec、任务通信与请求保活 |
 | `src/plugins/framework` | 作者接口、统一执行、子调用、登记与进程装配 |
 | `src/plugins/FastAcoustic` | 声学实体、请求/资源适配、算法字节透传、独立消费者解码和快照 |
-| `resources/fastaf` | C++17 算法维护副本、统一 binary 输出、结果选择及纯格式合同 |
+| `resources/fastaf` | C++17 算法维护副本、统一CBOR输出、结果选择及轻量结果标识 |
 | `src/plugins/model` | Model 包与既定外部 ABI 接入 |
 | `src/infra` | 配置、日志、身份、网络和受管进程基础能力 |
 
@@ -457,7 +457,7 @@ resources/db/plugin_catalog.sql 预置 42 个 Model 身份，来源由 config/pl
 `--check` 核对 SQL；构建和部署执行 Schema/catalog SQL，Model 导入不写库。
 静态库只接纳当前格式，不维护历史迁移，开发环境按当前 SQL 重建；版本和启用能力来自程序/包及实时广告。
 
-内存目录拥有调度事实，platform_runtime_v14.db 仅为单向运维投影。
+内存目录拥有调度事实，platform_runtime_v15.db 仅为单向运维投影。
 每代 PlatformGeneration 拥有唯一 RuntimeDb/NodeProjection，control 写 cluster、execution 写 local、combined 写两者，
 scope 纳入节点、插件、操作主外键。local 来自 PluginDirectory，cluster 来自已接纳节点报告。
 NodeProjection 合并变化、每秒核对；无变化只刷新已提交快照元数据，有变化完整事务写入。
@@ -466,7 +466,7 @@ NodeProjection 合并变化、每秒核对；无变化只刷新已提交快照�
 停止先撤 ready 并停线程，再释放目录；投影失败不回滚登记、路由或计算，owner 冲突拒绝第二实例。
 
 operation_runtime 保存完整操作行，published/effective 容量分别命名，未报告实际队列及禁用操作 IO 为 NULL。
-运维读取工具只读兼容 v10/v11/v12/v13/v14，v10 max_running 仍为发布含义，实际并发未知；插件/操作读取共用只读事务。
+运维读取工具只读兼容 v10/v11/v12/v13/v14/v15，v10 max_running 仍为发布含义，实际并发未知；插件/操作读取共用只读事务。
 HTTP 组合所属对象快照，采样不参与授权、调度或排空，metrics 不提供跨进程活动统计替代 RPC。
 
 ## 6. 生命周期
@@ -596,7 +596,7 @@ Model 使用既有包与配置共同发布和真实 inode 归属恢复规则，�
 角色/启用/组件操作由已持命令与监督锁的 hook 维护暂停、意图和回滚；取消后等文件线程及恢复完成才释放串行锁。
 启用写入只改目标，首次写失败不回滚写；组件已提交后的启动失败不冒充文件事务回滚。
 
-看门狗先启动 Platform，格式 14 投影确认本次 ready 后并发启用角色允许的实例；control 保留偏好但不运行本机算法。
+看门狗先启动 Platform，格式 15 投影确认本次 ready 后并发启用角色允许的实例；control 保留偏好但不运行本机算法。
 Platform 元数据 PID/tick 与插件 local 的 PID/tick、端点、实例名、所属节点 UUID 必须匹配本次进程，
 投影单调年龄 0–5 秒，每 100 ms 合并读库，交付前复核进程存活、未停及未超期。
 0/0 老进程身份可投影 NULL，但不能作为就绪凭据，部分或越界值在协议边界拒绝。
@@ -662,8 +662,8 @@ console 与 spdlog 文件均 50 MiB 加五份归档，logging.console 默认关�
 
 ```text
 原 CalTL → 普通 HTTP 调用（Global 生产调用端尚未切换）
- → Platform Job → dcp_plugin_acoustic.calculate → FastAcousticBinary → 固定外部 bhc_interface
- → binary所选结果 → 同次响应 → 原 CalTL/Scjs 业务合成
+ → Platform Job → dcp_plugin_acoustic.calculate → FastAcousticCbor → 固定外部 bhc_interface
+ → CBOR所选结果 → 同次响应 → 原 CalTL/Scjs 业务合成
 ```
 
 一次请求是一水平方位断面，保持原物理 JSON 名称、单位、层级与 fixed-six 边界，垂直阵多阵元在同断面。
@@ -674,31 +674,22 @@ RAM/KRAKENC 保持调用端本地路径。TaskClient 部署服务未接生产，
 原完整 plan+task、业务 Proto v2 和 solve_section 不发布，独立科学参考留在测试树。
 
 FastAcousticPlugin 负责发布属性、原文快照和一次 JSON 解析，以 `unique_ptr<ThreadPool>` 独占本代常驻池。
-插件直接适配线程配额、结果额度、停止/期限和公共错误码，调用算法 FastAcousticBinary 后移动透传完整字节。
+插件直接适配线程配额、结果额度、停止/期限和公共错误码，调用算法 FastAcousticCbor 后移动透传完整字节。
 ResultParts 默认/选择规则、科学提取、可用性与序列化由 resources/fastaf 统一维护；
 算法每请求局部持有 bhc_interface，只求解一次，保活到 EncodeFastAcousticResult 编码结束。
 字段序列化仍是算法输出职责，插件不再维护字段映射、结果选择或第二套结果模型。
 插件复用公共 ExecutionCode 和 ExecutorOutcome，记录算法阶段统计；算法入口与统计不依赖 DCP 运行合同。
 
-算法 binary 精确计长后一次预留最终正文，连续数组短期借用，按协议的相邻同型标量组写出，
-不复制原核结构体 padding、不建立全量通用列或平铺 Record，也不回解码自产正文。
-线上位宽、字节溢出、256MiB/本次输出额度及原核尚未保证的正声源数、有限坐标/发射角由算法结果出口约束。
-checkpoint 只在调用线程中同步检查求解前后、编码批次及返回前，不进入求解工作线程。
-宿主以回调检查期限/取消并抛异常，算法补齐失败统计后保留异常原类型传播；已开始的求解自然返回。
-消费者继续校验外部正文，测试对照原核科学值及独立字节夹具。Main 负责进程输入和每代创建。
+算法以TinyCBOR公开encoder/writer callback直接构建完整正文，按载荷/块数估算容量。
+连续数值使用RFC8746 typed arrays；记录按最多4096条命名列块，复用小缓冲，不建立全量列或JSON DOM。
+正文携带实际shape及状态，消费者不再依赖请求网格解释；原核科学字段不添加序列化成员。
+字节额度与同步停止由写出回调统一执行，异常跨C边界原样回抛，失败不交付部分正文。
 
-Platform/通用框架不链接原核。算法 core 保持 C++17，依赖 Eigen/JSON/Threads 和纯格式目标。
-dcp_fast_acoustic_format 由算法侧 AcousticResultFormat.cpp 提供，C++17 且仅依赖 STL；
-模式、结果选择和 RequestContext 规则使用命名空间 fast_acoustic_result，不含 DCP 运行合同。
-独立 codec 只依赖该 format 目标，不依赖 core、JSON 或框架；JSON 请求解释是算法侧另一个按需头。
-插件目标直接链接 core；完整结果科学测试链接 core 和 codec，FullReference 只链接 core 生成参考字节，均不依赖宿主或 Plugin API。
-AcousticExecutor 实现、AcousticExecutionOptions、AcousticExecutionResult 类型及独立 executor 目标已删除。
-原插件 Format/Request/Serialization 三个头已删除，不留转发包装。此轮仅修改仓库维护副本，未修改 Global 正式上游。
-calculate只发布binary输出能力；Accept为application/octet-stream、缺省或单个*/*时接纳，application/json在执行前返回406。公共框架仍按各插件能力协商，Model的JSON输出不变。
-紧凑binary依实际请求和固定profile解码，没有公共包头/目录；3×5 TL恰好120B。FastAcoustic只解析JSON输入，不构造或转换JSON结果。
-ResultParts 缺失时只返回对应模式的主要结果，显式非空列表替换默认集合；coordinates 按需返回。
-ResultFormat 已删除。未选择、合法空结果、NotComputed 和 NotRetained 分别表达；选择 collisions 仅开启记录采集，不切换求解模式或重跑。
-详细字段、模式及科学边界以 prepared-field-protocol.md 为准，不附带结果文件。
+Platform/通用框架不链接原核。算法core保持C++17，依赖Eigen/JSON/Threads。
+dcp_fast_acoustic_core保持C++17，不依赖CBOR；dcp_fast_acoustic_output拥有统一结果选择、科学提取和TinyCBOR编码，
+依赖core及正式tinycbor/0.6.0静态PIC包。FastAcousticOutput.h声明输出入口；原核公共头和结果结构不添加序列化方法。
+独立dcp_fast_acoustic_cbor_reader仅依赖TinyCBOR/STL和轻量结果标识，Decode(bytes)借用原正文，不需请求网格。
+旧纯格式/固定布局codec目标已删除；HTTP只透传application/cbor（acoustic_cbor_v1），不保留raw/JSON声学输出。
 
 有界 JSON 解析与原文快照属于可选 input 目标；解析处理语法、容量、嵌套、取消及期限，快照不转换原文。
 固定外部 resources/fastaf 与 Global 原文件分别管理，不因复制入仓库认定原核为 DCP 自有代码。

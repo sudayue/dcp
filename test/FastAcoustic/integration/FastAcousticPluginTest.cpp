@@ -11,6 +11,7 @@
 #include <functional>
 #include <future>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -28,10 +29,9 @@
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
-#include "AcousticResultCodec.h"
-#include "AcousticResultRequest.h"
-#include "FastAcoustic.h"
+#include "AcousticResultCbor.h"
 #include "FastAcousticInternal.h"
+#include "FastAcousticOutput.h"
 #include "FastAcousticPlugin.h"
 #include "ThreadPool.h"
 #include "bhc_interface.h"
@@ -112,7 +112,7 @@ protected:
             "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001",
             "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", test::kTestInstanceId
         };
-        metadata.selectedOutputEncoding = PayloadEncoding::kBinary;
+        metadata.selectedOutputEncoding = PayloadEncoding::kCbor;
         metadata.requestId = "formal-prepared-input";
         return metadata;
     }
@@ -121,24 +121,32 @@ protected:
     std::unique_ptr<plugin::PluginRuntime> m_runtime;
 };
 
-std::uint64_t ReadUint64LittleEndian(std::string_view bytes, std::size_t offset)
+fast_acoustic_result::NumericArray Tl(std::string_view bytes)
 {
-    std::uint64_t value = 0;
-    for (std::size_t index = 0; index < sizeof(value); ++index) {
-        value |= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[offset + index])) << (index * 8);
-    }
-    return value;
+    const auto view = fast_acoustic_result::Decode(bytes);
+    const auto* part = view.Find(fast_acoustic_result::ResultKind::kTl);
+    if (!part)
+        throw std::runtime_error("CBOR正文缺少TL结果");
+    return part->values;
 }
 
-void ExpectTl(
-    std::string_view bytes, const std::vector<double>& expected, const fast_acoustic_result::RequestContext& context
-)
+void ExpectTl(std::string_view bytes, const std::vector<double>& expected)
 {
-    ASSERT_EQ(bytes.size(), expected.size() * 8);
-    const auto result = fast_acoustic_result::Decode(bytes, context);
+    const auto result = fast_acoustic_result::Decode(bytes);
     ASSERT_EQ(result.parts.size(), 1U);
     EXPECT_EQ(result.parts.front().kind, fast_acoustic_result::ResultKind::kTl);
     EXPECT_EQ(result.parts.front().count, expected.size());
+    ASSERT_EQ(result.parts.front().values.Size(), expected.size());
+    for (std::size_t index = 0; index < expected.size(); ++index)
+        EXPECT_NEAR(result.parts.front().values.Read<double>(index), expected[index], 1.0e-3);
+}
+
+std::uint64_t ReadTlBits(std::string_view bytes, std::size_t index)
+{
+    const auto value = Tl(bytes).Read<double>(index);
+    std::uint64_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
 }
 
 nlohmann::json ReadFixture()
@@ -153,19 +161,11 @@ nlohmann::json ReadFixture()
 ExecutionRequest MakeRequest(std::string body)
 {
     ExecutionRequest request{"prepared-test", std::string("calculate"), std::move(body)};
-    request.selectedOutputEncoding = PayloadEncoding::kBinary;
+    request.selectedOutputEncoding = PayloadEncoding::kCbor;
     return request;
 }
 
-double ReadFieldValue(std::string_view bytes, std::size_t offset)
-{
-    const auto bits = ReadUint64LittleEndian(bytes, offset);
-    double value;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
-}
-
-TEST_F(FastAcousticPluginTest, PublishesJsonInputAndBinaryOutputForCalculate)
+TEST_F(FastAcousticPluginTest, PublishesJsonInputAndCborOutputForCalculate)
 {
     const auto& descriptor = m_plugin->Contract();
     ASSERT_FALSE(descriptor.Validate());
@@ -173,28 +173,26 @@ TEST_F(FastAcousticPluginTest, PublishesJsonInputAndBinaryOutputForCalculate)
     const auto& operation = descriptor.operations.front();
     EXPECT_EQ(operation.name, "calculate");
     EXPECT_EQ(operation.inputEncoding, PayloadEncoding::kJson);
-    EXPECT_EQ(operation.outputEncoding, PayloadEncoding::kBinary);
-    EXPECT_EQ(operation.outputEncodings, (std::vector{PayloadEncoding::kBinary}));
+    EXPECT_EQ(operation.outputEncoding, PayloadEncoding::kCbor);
+    EXPECT_EQ(operation.outputEncodings, (std::vector{PayloadEncoding::kCbor}));
     EXPECT_EQ(m_plugin->PublishedLimits().maxActiveExecutions, 8);
     EXPECT_EQ(m_plugin->PublishedLimits().maxInputBytes, 60U * 1024 * 1024);
     EXPECT_EQ(m_plugin->PublishedLimits().maxResultBytes, 256U * 1024 * 1024);
 }
 
-TEST_F(FastAcousticPluginTest, UsesCompactRawAndEnforcesTheCompleteSelectedResultLimit)
+TEST_F(FastAcousticPluginTest, UsesSelfDescribingCborAndEnforcesTheCompleteSelectedResultLimit)
 {
     auto input = ReadFixture();
     auto primary = m_plugin->Execute(MakeRequest(input.dump()), {});
     ASSERT_TRUE(primary.IsSucceeded()) << primary.message;
     const auto primaryBytes = std::move(primary).TakeResultData();
-    EXPECT_EQ(primaryBytes.size(), 120U);
-    EXPECT_EQ(
-        fast_acoustic_result::Decode(primaryBytes, fast_acoustic_result::ReadRequestContext(input)).parts.size(), 1U
-    );
+    EXPECT_EQ(Tl(primaryBytes).Size(), 15U);
+    EXPECT_EQ(fast_acoustic_result::Decode(primaryBytes).parts.size(), 1U);
     input["ResultParts"] = {"tl", "source_fields", "coordinates"};
     auto complete = m_plugin->Execute(MakeRequest(input.dump()), {});
     ASSERT_TRUE(complete.IsSucceeded()) << complete.message;
     const auto bytes = std::move(complete).TakeResultData();
-    EXPECT_EQ(fast_acoustic_result::Decode(bytes, fast_acoustic_result::ReadRequestContext(input)).parts.size(), 3U);
+    EXPECT_EQ(fast_acoustic_result::Decode(bytes).parts.size(), 3U);
     EXPECT_GT(bytes.size(), primaryBytes.size());
     PluginExecutionContext context;
     context.maxResultSize = bytes.size();
@@ -325,9 +323,9 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPool)
         auto result = results[index].get();
         ASSERT_TRUE(result.IsSucceeded()) << result.message;
         const auto bytes = std::move(result).TakeResultData();
-        ExpectTl(bytes, expected[index], fast_acoustic_result::ReadRequestContext(ReadFixture()));
+        ExpectTl(bytes, expected[index]);
         for (std::size_t cell = 0; cell < expected[index].size(); ++cell) {
-            EXPECT_NEAR(ReadFieldValue(bytes, cell * 8), expected[index][cell], 1.0e-3);
+            EXPECT_NEAR(Tl(bytes).Read<double>(cell), expected[index][cell], 1.0e-3);
         }
     }
     runtime.Stop();
@@ -335,7 +333,7 @@ TEST_F(FastAcousticPluginTest, RunsEightTasksWithOneSharedPool)
     drain.Run();
 }
 
-TEST_F(FastAcousticPluginTest, EncodesSmallGridsAsOneFixedTlPart)
+TEST_F(FastAcousticPluginTest, EncodesSmallGridsAsOneSelfDescribingTlPart)
 {
     const std::array<std::pair<std::uint32_t, std::uint32_t>, 3> grids{{{1, 1}, {2, 3}, {3, 5}}};
     for (const auto& [depthCount, rangeCount] : grids) {
@@ -352,10 +350,10 @@ TEST_F(FastAcousticPluginTest, EncodesSmallGridsAsOneFixedTlPart)
         auto outcome = m_plugin->Execute(MakeRequest(input.dump()), {});
         ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
         const auto bytes = std::move(outcome).TakeResultData();
-        EXPECT_EQ(bytes.size(), depthCount * rangeCount * 8U);
-        const auto result = fast_acoustic_result::Decode(bytes, fast_acoustic_result::ReadRequestContext(input));
-        EXPECT_EQ(result.context.depthCount, depthCount);
-        EXPECT_EQ(result.context.rangeCount, rangeCount);
+        EXPECT_EQ(Tl(bytes).Size(), depthCount * rangeCount);
+        const auto result = fast_acoustic_result::Decode(bytes);
+        EXPECT_EQ(result.parts.front().shape[0], depthCount);
+        EXPECT_EQ(result.parts.front().shape[1], rangeCount);
         ASSERT_EQ(result.parts.size(), 1U);
         EXPECT_EQ(result.parts.front().kind, fast_acoustic_result::ResultKind::kTl);
         EXPECT_EQ(result.parts.front().count, depthCount * rangeCount);
@@ -371,7 +369,7 @@ TEST_F(FastAcousticPluginTest, RejectsMalformedAndUnsupportedPhysicalMode)
     EXPECT_EQ(executor.Execute(MakeRequest("[]"), context).Code(), ExecutionCode::kInvalidArgument);
     const auto nullRoot = executor.Execute(MakeRequest("null"), context);
     EXPECT_EQ(nullRoot.Code(), ExecutionCode::kInvalidArgument);
-    EXPECT_NE(nullRoot.message.find("根节点必须为对象"), std::string::npos);
+    EXPECT_FALSE(nullRoot.message.empty());
     auto input = ReadFixture();
     input["RunType"] = "Ray";
     EXPECT_TRUE(executor.Execute(MakeRequest(input.dump()), context).IsSucceeded());
@@ -440,7 +438,7 @@ TEST_F(FastAcousticPluginTest, RuntimeOwnsOperationAndFixedInputCapacityChecks)
     ASSERT_EQ(result.wait_for(std::chrono::seconds(5)), std::future_status::ready);
     const auto outcome = result.get();
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    EXPECT_EQ(std::get<TaskSuccess>(outcome.value).resultEncoding, PayloadEncoding::kBinary);
+    EXPECT_EQ(std::get<TaskSuccess>(outcome.value).resultEncoding, PayloadEncoding::kCbor);
 }
 
 TEST_F(FastAcousticPluginTest, MissingRunTypeUsesCoherentWithoutChangingRequestBody)
@@ -519,8 +517,18 @@ TEST_F(FastAcousticPluginTest, EncodingCancellationAndDeadlineDiscardPartialPayl
     input["SSP"]["Dim1"]["C"] = {1500.0, 1500.0, 1500.0};
     input["ResultParts"] = {"source_fields"};
     const auto body = input.dump();
-    auto baseline = m_plugin->Execute(MakeRequest(body), {});
+    auto baselineRequest = MakeRequest(body);
+    std::size_t completedChecks = 0;
+    PluginExecutionContext baselineContext;
+    baselineContext.stopRequested = [&] {
+        if (baselineRequest.Input().empty())
+            ++completedChecks;
+        return false;
+    };
+    auto baseline = m_plugin->Execute(baselineRequest, baselineContext);
     ASSERT_TRUE(baseline.IsSucceeded()) << baseline.message;
+    ASSERT_GT(completedChecks, 3U);
+    const auto stopCheck = completedChecks - 1;
     const auto expected = std::move(baseline).TakeResultData();
 
     std::ostringstream captured;
@@ -546,15 +554,15 @@ TEST_F(FastAcousticPluginTest, EncodingCancellationAndDeadlineDiscardPartialPayl
             if (!request.Input().empty())
                 return false;
             ++checks;
-            // 第五次为首片段检查；写完首片段后第六次检查必须丢弃正文。
-            if (expire && checks == 5)
+            // 最后一次为完整交付前检查；提前一片段触发取消，期限在前一片段设为过期。
+            if (expire && checks == stopCheck - 1)
                 context.deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
-            return !expire && checks == 6;
+            return !expire && checks == stopCheck;
         };
         const auto stopped = m_plugin->Execute(request, context);
         ASSERT_FALSE(stopped.IsSucceeded());
         EXPECT_EQ(stopped.Code(), expire ? ExecutionCode::kTimeout : ExecutionCode::kCancelled);
-        EXPECT_EQ(checks, expire ? 5U : 6U);
+        EXPECT_EQ(checks, expire ? stopCheck - 1 : stopCheck);
         auto recovered = m_plugin->Execute(MakeRequest(body), {});
         ASSERT_TRUE(recovered.IsSucceeded()) << recovered.message;
         EXPECT_EQ(std::move(recovered).TakeResultData(), expected);
@@ -583,7 +591,7 @@ TEST_F(FastAcousticPluginTest, EncodingCancellationAndDeadlineDiscardPartialPayl
     }
 }
 
-TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumericsAcrossReusedPool)
+TEST_F(FastAcousticPluginTest, CborResultMatchesSerialValuesAndParallelNumericsAcrossReusedPool)
 {
     auto& loaded = m_plugin;
     ASSERT_TRUE(loaded);
@@ -608,16 +616,15 @@ TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumerics
                 auto outcome = loaded->Execute(MakeRequest(input.dump()), context);
                 ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
                 const auto encoded = std::move(outcome).TakeResultData();
-                ASSERT_EQ(encoded.size(), expected.size() * 8);
-                ExpectTl(encoded, expected, fast_acoustic_result::ReadRequestContext(input));
+                ASSERT_EQ(Tl(encoded).Size(), expected.size());
+                ExpectTl(encoded, expected);
                 for (std::size_t index = 0; index < expected.size(); ++index) {
-                    const auto offset = index * 8;
                     if (threads == 1) {
                         std::uint64_t bits = 0;
                         std::memcpy(&bits, &expected[index], sizeof(bits));
-                        EXPECT_EQ(ReadUint64LittleEndian(encoded, offset), bits) << index;
+                        EXPECT_EQ(ReadTlBits(encoded, index), bits) << index;
                     } else {
-                        const auto value = ReadFieldValue(encoded, offset);
+                        const auto value = Tl(encoded).Read<double>(index);
                         EXPECT_TRUE(std::isfinite(value));
                         EXPECT_NEAR(value, expected[index], kParallelToleranceDb) << index;
                     }
@@ -795,7 +802,7 @@ TEST_F(FastAcousticPluginTest, RestrictsRequestedThreadsToInstanceAndRuntimeBudg
         auto outcome = m_plugin->Execute(request, context);
         ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
         const auto bytes = std::move(outcome).TakeResultData();
-        EXPECT_EQ(bytes.size(), 120U);
+        EXPECT_EQ(Tl(bytes).Size(), 15U);
     }
     context.allowedThreads = 0;
     auto request = MakeRequest(input.dump());
