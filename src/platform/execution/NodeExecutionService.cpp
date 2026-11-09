@@ -383,6 +383,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         // 本任务正式错误政策改写前的原码；结果确认不能凭相似的其他失败码推导同一报告。
         std::optional<ExecutionCode> m_classifiedFailureCode;
     };
+    using TaskRecords = std::unordered_map<std::string, LocalTask>;
+
     void PublishState(const execution_contract::ExecutionState& state) noexcept
     {
         std::string expectedControlInstanceId;
@@ -394,11 +396,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             if (found->second.ControlRetired()) {
-                if (found->second.CanDiscard()) {
-                    RememberRetiredPluginReport(found->second);
-                    tasks.erase(found);
-                    condition.notify_all();
-                }
+                TryRetireTask(found);
                 return;
             }
             expectedControlInstanceId = found->second.Metadata().binding.controlInstanceId;
@@ -425,11 +423,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             current->second.RecordReportAcknowledged();
         }
         // 查询可能先于插件主动报告取得 Drained；保留已接管事实，确认迟到的报告后再删除。
-        if (current->second.CanDiscard()) {
-            RememberRetiredPluginReport(current->second);
-            tasks.erase(current);
-            condition.notify_all();
-        }
+        TryRetireTask(current);
     }
     // 调用方持有账本锁；插件与通信均排空后才归还在途会话预留。
     bool CancelTask(const std::string& taskId, ExecutionCode reason, bool onlyBeforeAuthorization = false)
@@ -519,9 +513,21 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         return true;
     }
 
+    // 调用方持有账本锁。回收前登记幂等回执；成功后迭代器和记录引用均失效。
+    bool TryRetireTask(TaskRecords::iterator task)
+    {
+        if (!task->second.CanDiscard()) {
+            return false;
+        }
+        RememberRetiredPluginReport(task->second);
+        tasks.erase(task);
+        condition.notify_all();
+        return true;
+    }
+
     void RememberRetiredPluginReport(const LocalTask& record) noexcept
     {
-        if (limits.maxTaskRecords == 0 || (!record.ReportAcknowledged() && !record.ControlRetired())) {
+        if (limits.maxTaskRecords == 0) {
             return;
         }
         try {
@@ -575,10 +581,10 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 record.RecordTransportDrain();
                 releasing = record.TakeReleasedReservation();
                 // 通信排空只影响本机回收。控制端已接管 Drained 时沿用原确认。
-                if (record.CanDiscard()) {
-                    RememberRetiredPluginReport(record);
-                    tasks.erase(found);
-                } else if (!record.ReportAcknowledged() && !record.ControlRetired()) {
+                if (TryRetireTask(found)) {
+                    return;
+                }
+                if (!record.ReportAcknowledged() && !record.ControlRetired()) {
                     pendingReport = record.ReportState();
                 }
                 condition.notify_all();
@@ -612,10 +618,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             current->second.RetireControl();
-            if (current->second.CanDiscard()) {
-                RememberRetiredPluginReport(current->second);
-                tasks.erase(current);
-                condition.notify_all();
+            if (TryRetireTask(current)) {
                 return;
             }
         }
@@ -758,7 +761,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     std::string nodeInstanceId;
     std::function<std::string()> controlInstanceId;
     TaskBindingConfirmer authorize;
-    std::unordered_map<std::string, LocalTask> tasks;
+    TaskRecords tasks;
     std::unordered_map<std::string, std::string> retiredPluginReports;
     std::deque<std::pair<std::string, std::string>> retiredPluginReportOrder;
     mutable bthread::Mutex mutex;
@@ -1320,11 +1323,9 @@ bool NodeExecutionService::ReportTaskResult(
         }
         task = record.LockTask();
         deliveryCapture = record.TakeDeliveryCancel();
-        if (record.CanDiscard()) {
-            m_impl->RememberRetiredPluginReport(record);
-            m_impl->tasks.erase(found);
+        if (!m_impl->TryRetireTask(found)) {
+            m_impl->condition.notify_all();
         }
-        m_impl->condition.notify_all();
     }
     // 已确认的投递取消捕获在锁外释放；不用它关闭成功结果传输。
     deliveryCapture = {};

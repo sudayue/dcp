@@ -66,20 +66,17 @@ std::optional<JobAdmissionFailure> JobRegistry::CreatePendingJob(
 }
 bool JobRegistry::RemovePendingJob(const std::string& jobId)
 {
-    std::optional<ResultEntry> retired;
+    decltype(m_results)::node_type retired;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         if (!m_table.RemovePendingJob(jobId)) {
             return false;
         }
-        if (const auto found = m_results.find(jobId); found != m_results.end()) {
-            retired.emplace(std::move(found->second));
-            m_results.erase(found);
-        }
+        retired = m_results.extract(jobId);
         m_changed.notify_all();
     }
     if (retired) {
-        retired->reservation->Cancel(ExecutionCode::kCancelled);
+        retired.mapped().reservation->Cancel(ExecutionCode::kCancelled);
     }
     return true;
 }
@@ -90,20 +87,17 @@ bool JobRegistry::MarkRunning(const std::string& jobId, std::string_view expecte
 }
 bool JobRegistry::CancelJob(const std::string& jobId, ExecutionCode reason, std::string_view expectedToken)
 {
-    std::optional<ResultEntry> retired;
+    decltype(m_results)::node_type retired;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         if (!m_table.MatchesJob(jobId, expectedToken) || !m_table.CancelJob(jobId, m_clockNow(), reason)) {
             return false;
         }
-        if (const auto found = m_results.find(jobId); found != m_results.end()) {
-            retired.emplace(std::move(found->second));
-            m_results.erase(found);
-        }
+        retired = m_results.extract(jobId);
         m_changed.notify_all();
     }
     if (retired) {
-        retired->reservation->Cancel(reason);
+        retired.mapped().reservation->Cancel(reason);
     }
     return true;
 }
@@ -306,19 +300,16 @@ JobWaitResult JobRegistry::WaitForCompletion(
 }
 void JobRegistry::ReleaseResult(const std::string& jobId, std::string_view expectedToken)
 {
-    std::optional<ResultEntry> retired;
+    decltype(m_results)::node_type retired;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         if (m_table.MatchesJob(jobId, expectedToken)) {
-            if (const auto found = m_results.find(jobId); found != m_results.end()) {
-                retired.emplace(std::move(found->second));
-                m_results.erase(found);
-            }
+            retired = m_results.extract(jobId);
         }
     }
     // 冷结果的最后租约会删除文件，必须在 Registry 锁外销毁。
     if (retired) {
-        retired->reservation->Cancel(ExecutionCode::kCancelled);
+        retired.mapped().reservation->Cancel(ExecutionCode::kCancelled);
     }
 }
 JobResultSnapshot JobRegistry::ResultSnapshot() const
