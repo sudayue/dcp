@@ -8,8 +8,9 @@ Client -> Platform(combined) -> Plugin Process
 ```
 
 combined 在同一进程装配正式控制与执行组件，本地直接派发；算法仍在独立进程。
-1.6.1 使用 HTTP v4/RPC；所有公开插件操作由一次同步 POST 返回原始结果正文。
-Bellhop 已准备断面接收原物理 JSON，同次响应按Accept以紧凑binary或JSON返回所选结果；默认主要结果，附带结果通过 ResultParts 选择。
+北向使用 HTTP v4，内部使用 RPC。公开计算入口以一次同步 POST 返回原始结果正文。
+Bellhop 已准备断面接收原物理 JSON，同次响应返回 `application/cbor`（`acoustic_cbor_v1`）。
+默认返回主要结果，附带结果通过 `ResultParts` 选择。
 声学输入与结果见[协议说明](docs/prepared-field-protocol.md)，实际验证范围见[验证指南](docs/verification.md)。
 
 ## 进程
@@ -18,7 +19,7 @@ Bellhop 已准备断面接收原物理 JSON，同次响应按Accept以紧凑bina
 |---|---|
 | `dcp_platform` | combined/control/execution；HTTP、Job、节点和插件目录、异步转发 |
 | `dcp_plugin_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
-| `dcp_plugin_acoustic` | calculate，原物理JSON → Accept选择binary/JSON声学结果 |
+| `dcp_plugin_acoustic` | calculate，接收原物理 JSON 并返回 CBOR 声学结果 |
 
 正式安装由独立看门狗进程（`dcpctl watchdog run`）管理 Platform 和 Plugin Process，插件主动注册；Platform 不扫描、解压或拉起插件。
 systemd 只管理一个 `dcp-watchdog.service`，也支持运行同一个看门狗的 manual 模式。
@@ -139,6 +140,7 @@ test/         unit/integration/system 与脚本测试
 ## 文档入口
 
 - [系统架构](docs/architecture.md)
+- [项目设计与代码实现](docs/design-and-implementation.md)
 - [开发、配置与接口参考](docs/reference.md)
 - [声学输入与结果协议](docs/prepared-field-protocol.md)
 - [验证指南](docs/verification.md)
