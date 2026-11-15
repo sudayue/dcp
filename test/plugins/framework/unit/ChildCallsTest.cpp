@@ -85,6 +85,7 @@ std::string Bytes(const ExecutorOutcome& result)
 }
 
 using dcp::plugin::ExecutionRuntime;
+using dcp::plugin::ExecutionRuntimeState;
 using dcp::plugin::PluginExecutionContext;
 
 /** @brief 为测试拥有独立正文目录，接收工厂的最后一个借用结束后再清理。 */
@@ -113,7 +114,7 @@ dcp::plugin::ExecutionRuntimeOptions WorkflowOptions()
 {
     dcp::plugin::ExecutionRuntimeOptions options;
     options.admission = std::make_shared<dcp::plugin::RuntimeAdmission>(64, 64 * 1024 * 1024);
-    // 本组专门验证父调用期限；统一执行看门狗由 ExecutionRuntimeTest 独立覆盖。
+    // 默认禁用算法看门狗，便于独立观察父调用期限。
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.execution.executionTimeout = 0ms;
     });
@@ -1809,11 +1810,69 @@ TEST(ChildCallsTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivity)
     EXPECT_EQ(gate->Active(), 0U);
 }
 
+TEST(ChildCallsTest, ChildWaitPausesWatchdogUntilParentResumes)
+{
+    constexpr auto kWatchdog = 400ms;
+    for (const bool waitForWatchdog : {false, true}) {
+        SCOPED_TRACE(waitForWatchdog);
+        auto budget = Budget();
+        budget.deadline = std::chrono::steady_clock::now() + 3s;
+        const auto deadline = budget.deadline;
+        std::promise<ExecutionDone> dispatched;
+        auto child = dispatched.get_future();
+        std::promise<void> resumed;
+        auto parentResumed = resumed.get_future();
+        auto options = WorkflowOptions();
+        dcp::plugin::test_fixture::ConfigureExecution(options, [kWatchdog](auto& configuration) {
+            configuration.execution.executionTimeout = kWatchdog;
+        });
+        ExecutionRuntime runtime(
+            std::make_unique<Workflow>([&](const ExecutionRequest&, const PluginExecutionContext& context) {
+                auto result = context.ForPlugin("test.workflow").Call("solve", "{}");
+                EXPECT_EQ(context.deadline, deadline);
+                EXPECT_FALSE(context.StopRequested());
+                resumed.set_value();
+                if (waitForWatchdog) {
+                    EXPECT_TRUE(WaitUntil([&] { return context.StopRequested(); }));
+                }
+                return result;
+            }),
+            WithChildCalls(
+                [&](BoundExecution invocation, ExecutionDone done) {
+                    EXPECT_EQ(invocation.deadline, deadline);
+                    dispatched.set_value(std::move(done));
+                    return [] {};
+                },
+                std::move(options)
+            )
+        );
+        auto parent = Submit(runtime, "root", std::move(budget));
+        ASSERT_EQ(child.wait_for(1s), std::future_status::ready);
+        auto complete = child.get();
+        // 从实际派发后再等一个看门狗周期，确保越过首次执行的看门狗期限。
+        EXPECT_EQ(parent.wait_for(kWatchdog + 50ms), std::future_status::timeout);
+        complete(Success("child"));
+        complete = {};
+        ASSERT_EQ(parentResumed.wait_for(1s), std::future_status::ready);
+        ASSERT_EQ(parent.wait_for(1s), std::future_status::ready);
+        auto result = parent.get();
+        if (waitForWatchdog) {
+            EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
+            EXPECT_EQ(runtime.Snapshot().state, ExecutionRuntimeState::kFaulted);
+        } else {
+            ASSERT_TRUE(result.IsSucceeded());
+            EXPECT_EQ(Bytes(result), "child");
+            EXPECT_EQ(runtime.Snapshot().state, ExecutionRuntimeState::kRunning);
+        }
+    }
+}
+
 TEST(ChildCallsTest, DeadlineCancelsWaitAndLateCallbackOnlyOwnsCompletionCell)
 {
     auto options = WorkflowOptions();
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.execution.shutdownTimeout = 30ms;
+        configuration.execution.executionTimeout = 2s;
     });
     auto callback = std::make_shared<std::promise<ExecutionDone>>();
     auto invoked = callback->get_future();
@@ -1844,6 +1903,7 @@ TEST(ChildCallsTest, DeadlineCancelsWaitAndLateCallbackOnlyOwnsCompletionCell)
     EXPECT_EQ(timedOut.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(timedOut.ExecutionMayContinue());
     EXPECT_TRUE(WaitUntil([&] { return cancelled->load(); }));
+    EXPECT_EQ(runtime.Snapshot().state, ExecutionRuntimeState::kRunning);
     runtime.RequestStop();
     EXPECT_FALSE(runtime.WaitStopped());
     EXPECT_EQ(runtime.Snapshot().waiting, 0U);

@@ -133,6 +133,7 @@ public:
 
     std::string taskId;
     std::string rootTaskId;
+    /// 本次调用的绝对期限，等待子调用期间继续计时。
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
     std::size_t allowedThreads = 1;
     std::size_t maxResultSize = std::numeric_limits<std::size_t>::max();
@@ -144,6 +145,7 @@ public:
     static CallFailure SummarizeFailure(const execution_contract::ExecutionOutcome& outcome);
     const std::string& RootTaskId() const noexcept { return rootTaskId; }
     const std::string& TaskId() const noexcept { return taskId; }
+    /** @brief 查询本次调用是否应停止，包括调用期限、当前算法看门狗、取消及宿主停止。 */
     bool StopRequested() const;
     /** @brief 接纳作者进度；无观察回调时仍检查值，非法值先于宿主停止检查抛出 invalid_argument。 */
     void ReportProgress(WorkflowProgress progress) const;

@@ -111,7 +111,9 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         bool HasActivity() const { return bool(m_activityLease); }
         void MarkSuspended(Clock::time_point now)
         {
-            m_suspendedAt = now;
+            if (m_activityState == ActivityState::kActive) {
+                m_suspendedAt = now;
+            }
             m_activityState = ActivityState::kSuspended;
         }
         void MarkResuming() { m_activityState = ActivityState::kResuming; }
@@ -133,7 +135,8 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         RuntimeActivity::Lease TakeActivity() { return std::move(m_activityLease); }
         Clock::time_point WatchdogDeadline() const
         {
-            if (IsSuspended() || IsResuming()) {
+            // 让出前已经到期的看门狗仍须触发故障；重复收尾不能刷新暂停起点。
+            if ((IsSuspended() || IsResuming()) && m_suspendedAt < m_watchdogDeadline) {
                 return Clock::time_point::max();
             }
             return m_watchdogDeadline;
@@ -527,9 +530,16 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
     {
         std::unique_ptr<ChildCallSession> children;
         try {
-            const auto stopRequested = [shutdown = options.shutdown, budget = run->Budget()] {
-                return Clock::now() >= budget.deadline || shutdown->Deadline() != Clock::time_point::max() ||
-                       (budget.stopRequested && budget.stopRequested());
+            auto childBudget = run->Budget();
+            auto stopRequested = [this, run, queryCancellation = std::move(childBudget.stopRequested)] {
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (run->EvaluateDeadline(Clock::now()) != Run::DeadlineState::kAvailable) {
+                        return true;
+                    }
+                }
+                return options.shutdown->Deadline() != Clock::time_point::max() ||
+                       (queryCancellation && queryCancellation());
             };
             if (stopRequested()) {
                 return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "开始执行前调用已停止或过期");
@@ -543,25 +553,17 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 if (run->EvaluateDeadline(now) != Run::DeadlineState::kAvailable) {
                     return CallExpired(false);
                 }
+                run->BeginExecution(now, options.configuration->execution.executionTimeout);
                 condition.notify_all();
             }
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                run->BeginExecution(Clock::now(), options.configuration->execution.executionTimeout);
-                condition.notify_all();
-            }
-            auto executionBudget = run->Budget();
-            executionBudget.deadline = std::min(executionBudget.deadline, run->WatchdogDeadline());
+            childBudget.stopRequested = stopRequested;
             auto resume = [this, run, stopRequested] { return Resume(run, stopRequested); };
             children = std::make_unique<ChildCallSession>(
-                run->Request(), std::move(executionBudget), childOptions,
+                run->Request(), std::move(childBudget), childOptions,
                 ChildCallHooks{[this, run] { Suspend(run); }, std::move(resume), run->Cleanup()}
             );
-            const auto executionDeadline = std::min(run->Budget().deadline, run->WatchdogDeadline());
-            auto context = children->MakeContext([stopRequested, executionDeadline] {
-                return Clock::now() >= executionDeadline || stopRequested();
-            });
-            context.deadline = executionDeadline;
+            auto context = children->MakeContext(std::move(stopRequested));
+            context.deadline = run->Budget().deadline;
             context.maxResultSize = run->Request().operation.maxResultBytes;
             context.allowedThreads = options.configuration->execution.allowedThreads;
             // 获得活动许可后才将冷输入完整读入，失败保留原文件。

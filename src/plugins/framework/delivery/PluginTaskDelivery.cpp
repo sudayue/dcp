@@ -100,8 +100,12 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
     void Retire(const std::shared_ptr<Transfer>& transfer)
     {
         if (transfer->closed && transfer->delivery == Delivery::kResolved) {
-            transfers.erase(transfer->binding.taskId);
-            changed.notify_all();
+            // 迟到的关闭或确认只能退役本次交付，不能删除同一任务 ID 的新登记。
+            const auto found = transfers.find(transfer->binding.taskId);
+            if (found != transfers.end() && found->second == transfer) {
+                transfers.erase(found);
+                changed.notify_all();
+            }
         }
     }
     void Returned(const std::shared_ptr<Transfer>& transfer, TaskReport report)
@@ -138,7 +142,10 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
-            transfer->closed = true;
+            // 建流失败可能先内联通知关闭，再由接纳方回滚同一记录。
+            if (std::exchange(transfer->closed, true)) {
+                return;
+            }
             if (transfer->delivery == Delivery::kReceiving) {
                 transfer->delivery = Delivery::kResolved;
             } else if (transfer->delivery == Delivery::kAwaitAcknowledgement) {

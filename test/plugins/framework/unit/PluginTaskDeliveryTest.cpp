@@ -814,6 +814,53 @@ TEST_F(PluginTaskDeliveryTest, DuplicateTaskCannotBeAcceptedWhileItsExecutionIsR
     EXPECT_EQ(m_node->authorizations.load(), 1);
 }
 
+TEST_F(PluginTaskDeliveryTest, FailedStreamAttachmentReturnsDeliverySlotAndPreservesExecutionDeduplication)
+{
+    storage::FileStoreOptions files;
+    files.directory = m_directory / "limited-sessions";
+    files.minFreeSize = 0;
+    TaskStreamOptions options{std::make_shared<storage::FileStore>(files)};
+    options.maxSessions = 1;
+    m_streams = std::make_shared<TaskStream>(std::move(options));
+
+    m_gate->blocked = true;
+    auto rejectedAssignment = Publish("running");
+    auto running = m_node->result->get_future();
+    Start(2);
+    ASSERT_TRUE(m_node->Wait([&] { return m_calls->load() == 1; }));
+
+    rejectedAssignment.binding.taskId = GenerateUuidV4();
+    rejectedAssignment.binding.rootTaskId = rejectedAssignment.binding.taskId;
+    rejectedAssignment.requestId = GenerateUuidV4();
+    // 交付还有空槽，但共享流容量已满；建流失败先同步通知关闭，再返回接纳方。
+    auto rejected = Attempt(rejectedAssignment, "rejected");
+    ASSERT_EQ(rejected.wait_for(3s), std::future_status::ready);
+    EXPECT_EQ(rejected.get().Code(), ExecutionCode::kTransportFailure);
+    EXPECT_EQ(m_delivery->Snapshot().liveTransfers, 1U);
+    EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 1U);
+    EXPECT_EQ(m_node->authorizations.load(), 1);
+
+    {
+        std::lock_guard<std::mutex> lock(m_gate->mutex);
+        m_gate->blocked = false;
+        m_gate->changed.notify_all();
+    }
+    ASSERT_EQ(running.wait_for(3s), std::future_status::ready);
+    ASSERT_TRUE(running.get().IsSucceeded());
+    ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
+    ASSERT_TRUE(m_streams->WaitDrained(2s));
+
+    auto duplicate = Attempt(rejectedAssignment, "rejected");
+    ASSERT_EQ(duplicate.wait_for(3s), std::future_status::ready);
+    const auto duplicateOutcome = duplicate.get();
+    EXPECT_EQ(duplicateOutcome.Code(), ExecutionCode::kNotDispatched);
+    EXPECT_EQ(duplicateOutcome.message, "执行记录容量不足或任务重复");
+    EXPECT_TRUE(duplicateOutcome.WasNotStarted());
+    EXPECT_EQ(m_delivery->Snapshot().liveTransfers, 0U);
+    EXPECT_EQ(m_node->authorizations.load(), 1);
+    ASSERT_TRUE(m_streams->WaitDrained(2s));
+}
+
 TEST_F(PluginTaskDeliveryTest, AuthorizationDenialNeverManufacturesSuccess)
 {
     m_node->denyAuthorization = true;
