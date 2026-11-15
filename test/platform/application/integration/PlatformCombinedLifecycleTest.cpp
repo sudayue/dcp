@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <filesystem>
 #include <future>
 #include <string>
@@ -128,18 +129,54 @@ TEST_F(PlatformCombinedLifecycleTest, ConcurrentStopAndRestartWaitForTheSameDrai
     app.Stop();
 }
 
-TEST_F(PlatformCombinedLifecycleTest, FailedStartCanRestartAfterRollback)
+TEST_F(PlatformCombinedLifecycleTest, FailedStartReleasesLifecycleBeforeReadingDiagnostic)
 {
+    using namespace std::chrono_literals;
     auto options = MakeOptions();
     ASSERT_TRUE(PortsAllocated());
-    bool first = true;
+    std::promise<void> readingDiagnostic;
+    std::promise<void> releaseDiagnostic;
+    auto released = releaseDiagnostic.get_future().share();
+    class StartupFailure final : public std::exception
+    {
+    public:
+        StartupFailure(std::promise<void>& reading, std::shared_future<void> released)
+            : m_reading(reading)
+            , m_released(std::move(released))
+        {
+        }
+
+        const char* what() const noexcept override
+        {
+            m_reading.set_value();
+            m_released.wait();
+            return "启动诊断尚未交付";
+        }
+
+    private:
+        std::promise<void>& m_reading;
+        std::shared_future<void> m_released;
+    };
+    bool fail = true;
     options.failStartStage = [&](PlatformStartStage stage) {
-        return stage == PlatformStartStage::kReady && std::exchange(first, false);
+        if (stage == PlatformStartStage::kReady && std::exchange(fail, false)) {
+            throw StartupFailure(readingDiagnostic, released);
+        }
+        return false;
     };
     PlatformApp app(options);
-    EXPECT_FALSE(app.Start());
-    EXPECT_TRUE(app.Start());
-    app.Stop();
+    std::string error;
+    auto starting = std::async(std::launch::async, [&] { return app.Start(error); });
+    EXPECT_EQ(readingDiagnostic.get_future().wait_for(3s), std::future_status::ready);
+    auto stopping = std::async(std::launch::async, [&] { return app.Stop(); });
+    // 诊断阻塞时启动尝试已经发布，Stop 可以独立返回。
+    EXPECT_EQ(stopping.wait_for(1s), std::future_status::ready);
+    releaseDiagnostic.set_value();
+    EXPECT_TRUE(stopping.get());
+    EXPECT_FALSE(starting.get());
+    EXPECT_EQ(error, "启动诊断尚未交付");
+    EXPECT_TRUE(app.Start(error)) << error;
+    EXPECT_TRUE(app.Stop());
 }
 }  // namespace
 }  // namespace dcp

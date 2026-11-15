@@ -116,6 +116,12 @@ private:
         std::vector<std::shared_ptr<NodeSlot>> workers;
         std::size_t roundRobinCursor = 0;
     };
+    using RouteKeyView = std::pair<std::string_view, std::string_view>;
+    struct RouteKeyLess
+    {
+        using is_transparent = void;
+        bool operator()(RouteKeyView left, RouteKeyView right) const noexcept { return left < right; }
+    };
 
     NodePluginReportResult CommitReport(
         WorkerState& state, std::vector<std::shared_ptr<NodePluginSlot>> instances, std::uint64_t reportSequence,
@@ -131,7 +137,7 @@ private:
     std::unordered_map<std::string, WorkerState> m_workers;
     std::map<std::pair<std::string, std::string>, std::weak_ptr<NodeSlot>> m_nodeSlots;
     std::unordered_map<std::string, std::weak_ptr<NodePluginSlot>> m_pluginSlots;
-    std::map<std::pair<std::string, std::string>, WorkerRouteBucket> m_workersByRelease;
+    std::map<std::pair<std::string, std::string>, WorkerRouteBucket, RouteKeyLess> m_workersByRelease;
     std::map<std::string, std::map<std::string, std::set<std::string>, PluginVersionLess>> m_versions;
     mutable std::shared_ptr<const PluginReleaseSnapshot> m_releaseSnapshot;
     mutable std::uint64_t m_releaseSnapshotSequence = 0;

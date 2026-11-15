@@ -4,7 +4,6 @@
 
 #include <chrono>
 #include <cstddef>
-#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -56,7 +55,8 @@ public:
     );
     /** @brief 无分配核对当前接纳代次；expectedToken 为空时仅检查记录存在。 */
     bool MatchesJob(const std::string& jobId, std::string_view expectedToken) const noexcept;
-    std::optional<JobRecord> FindJob(const std::string& jobId) const;
+    /** @brief 只读借用当前记录；缺失返回空指针。调用方只在所属表的同步边界内使用。 */
+    const JobRecord* FindJob(const std::string& jobId) const noexcept;
     /** @brief 有界终止截止任务并清理终态元数据；返回应释放结果的任务身份，不管理正文资源。 */
     JobSweepChange Sweep(JobTimePoint now);
 

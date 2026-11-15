@@ -1280,6 +1280,9 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     EXPECT_TRUE(
         m_tasks->ReportExecutionState({rootScope, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, m_nodeId)
     );
+    EXPECT_TRUE(
+        m_tasks->ReportExecutionState({rootScope, execution_contract::ExecutionPhase::kAccepted, {}, {}, {}}, m_nodeId)
+    );
     m_issued[2].done(test::Succeeded("完成"));
     EXPECT_EQ(rootCompletions, 1);
     EXPECT_FALSE(hasNodeCapacity());

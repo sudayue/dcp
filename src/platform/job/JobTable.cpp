@@ -161,16 +161,13 @@ bool JobTable::CancelJob(const std::string& jobId, JobTimePoint now, ExecutionCo
 }
 bool JobTable::MatchesJob(const std::string& jobId, std::string_view expectedToken) const noexcept
 {
-    const auto found = m_jobs.find(jobId);
-    return found != m_jobs.end() && (expectedToken.empty() || found->second.resultToken == expectedToken);
+    const auto* record = FindJob(jobId);
+    return record && (expectedToken.empty() || record->resultToken == expectedToken);
 }
-std::optional<JobRecord> JobTable::FindJob(const std::string& jobId) const
+const JobRecord* JobTable::FindJob(const std::string& jobId) const noexcept
 {
     const auto found = m_jobs.find(jobId);
-    if (found == m_jobs.end()) {
-        return std::nullopt;
-    }
-    return found->second;
+    return found != m_jobs.end() ? &found->second : nullptr;
 }
 JobSweepChange JobTable::Sweep(JobTimePoint now)
 {

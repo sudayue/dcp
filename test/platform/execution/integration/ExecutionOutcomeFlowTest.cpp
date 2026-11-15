@@ -334,8 +334,8 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
     ASSERT_EQ(response.response->statusCode, expectedStatus) << response.response->body;
     const auto status = Json::parse(response.response->body);
     SCOPED_TRACE(status.dump());
-    EXPECT_EQ(status.at("code"), scenario.expectedCode);
-    EXPECT_TRUE(status.at("message").is_string());
+    EXPECT_EQ(status.at("error_code"), scenario.expectedCode);
+    EXPECT_TRUE(status.at("error_message").is_string());
     EXPECT_EQ(status.size(), 2U);
     EXPECT_TRUE(WaitDirectory(scenario.removed ? 404 : 200));
     EXPECT_TRUE(m_master->IsNodeRegistered(m_workerEndpoint));

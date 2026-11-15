@@ -712,15 +712,20 @@ NodePluginReportResult NodeDirectory::CommitReport(
 
 void NodeDirectory::RemoveWorkerRoutes(const WorkerState& state)
 {
-    if (!state.instanceSnapshot) {
-        return;
-    }
-    // 直接使用索引中已拥有的键，撤销提交不再复制字符串或分配临时发布键。
-    for (auto route = m_workersByRelease.begin(); route != m_workersByRelease.end();) {
+    // 只查此节点报告涉及的桶，借用槽位中的发布键，撤销提交无需分配。
+    for (const auto& plugin : state.reportedInstances) {
+        const auto& published = plugin->m_instance.advertisement.contract.release;
+        const auto route = m_workersByRelease.find(RouteKeyView{published.pluginId, published.version});
+        if (route == m_workersByRelease.end()) {
+            continue;
+        }
         auto& workers = route->second.workers;
-        std::erase(workers, state.slot);
+        const auto worker = std::ranges::lower_bound(workers, state.slot->m_endpoint, {}, &NodeSlot::m_endpoint);
+        if (worker == workers.end() || *worker != state.slot) {
+            continue;
+        }
+        workers.erase(worker);
         if (!workers.empty()) {
-            ++route;
             continue;
         }
         const auto& release = route->first;
@@ -737,7 +742,7 @@ void NodeDirectory::RemoveWorkerRoutes(const WorkerState& state)
                 m_versions.erase(versions);
             }
         }
-        route = m_workersByRelease.erase(route);
+        m_workersByRelease.erase(route);
     }
 }
 

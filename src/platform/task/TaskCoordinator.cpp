@@ -27,6 +27,7 @@ namespace {
 
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
+using execution_contract::ExecutionPhase;
 
 ExecutionOutcome AdmissionFailure(platform::TaskAdmissionFailure reason)
 {
@@ -84,10 +85,11 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
                 m_call = call;
                 m_reservation = std::move(reservation);
             }
-            void RecordExecutionExit()
+            void ObservePhase(ExecutionPhase phase)
             {
-                m_executionExited = true;
-                m_observedPhase = execution_contract::ExecutionPhase::kDrained;
+                if (!m_observedPhase || phase > *m_observedPhase) {
+                    m_observedPhase = phase;
+                }
             }
             void RecordTransportDrain() { m_transportDrained = true; }
             void RequestCancel(ExecutionCode reason)
@@ -98,17 +100,13 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             }
             void Observe(const execution_contract::ExecutionState& state)
             {
-                if (!m_executionExited &&
-                    (!m_observedPhase || m_observedPhase == execution_contract::ExecutionPhase::kAccepted ||
-                     state.phase == execution_contract::ExecutionPhase::kDrained)) {
-                    m_observedPhase = state.phase;
-                }
+                ObservePhase(state.phase);
                 if (state.progress && execution_contract::IsNewerProgressRevision(*state.progress, m_progress)) {
                     m_progress = state.progress;
                 }
             }
-            bool ExecutionExited() const { return m_executionExited; }
-            std::optional<execution_contract::ExecutionPhase> ObservedPhase() const { return m_observedPhase; }
+            bool ExecutionExited() const { return m_observedPhase == ExecutionPhase::kDrained; }
+            std::optional<ExecutionPhase> ObservedPhase() const { return m_observedPhase; }
             std::optional<ExecutionCode> StopReason() const { return m_stopReason; }
             const std::optional<execution_contract::ExecutionProgress>& Progress() const { return m_progress; }
             std::shared_ptr<Call> BorrowCall() const { return m_call.lock(); }
@@ -126,14 +124,13 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             std::string retirementTaskId;
 
         private:
-            bool IsDrained() const { return m_executionExited && m_transportDrained; }
-            bool m_executionExited = false;
+            bool IsDrained() const { return ExecutionExited() && m_transportDrained; }
             bool m_transportDrained = false;
             std::weak_ptr<Call> m_call;
             std::optional<ExecutionCode> m_stopReason;
             std::shared_ptr<NodeReservation> m_reservation;
             std::optional<execution_contract::ExecutionProgress> m_progress;
-            std::optional<execution_contract::ExecutionPhase> m_observedPhase;
+            std::optional<ExecutionPhase> m_observedPhase;
         };
         platform::TaskTree tree;
         const RootSelection selected;
@@ -320,7 +317,7 @@ struct TaskCoordinator::Call
                 if (binding != root->destinations.end()) {
                     if (!forwarded) {
                         root->tree.CloseTask(TaskId());
-                        binding->second.RecordExecutionExit();
+                        binding->second.ObservePhase(ExecutionPhase::kDrained);
                     }
                     binding->second.RecordTransportDrain();
                     releasing = binding->second.TakeReleasedReservation();
@@ -384,14 +381,14 @@ struct TaskCoordinator::Call
             if (result.IsSucceeded()) {
                 const auto binding = root->destinations.find(TaskId());
                 if (binding != root->destinations.end()) {
-                    binding->second.Observe({TaskId(), execution_contract::ExecutionPhase::kReturned, {}, {}, {}});
+                    binding->second.ObservePhase(ExecutionPhase::kReturned);
                 }
             }
             owner->condition.notify_all();
             if (result.WasNotStarted()) {
                 const auto binding = root->destinations.find(TaskId());
                 if (binding != root->destinations.end()) {
-                    binding->second.RecordExecutionExit();
+                    binding->second.ObservePhase(ExecutionPhase::kDrained);
                 }
             }
         }
@@ -638,9 +635,8 @@ bool TaskCoordinator::ReportExecutionState(
                     target = binding->second.execution->target;
                     binding->second.Observe(state);
                     reason = binding->second.StopReason();
-                    if (state.phase == execution_contract::ExecutionPhase::kDrained) {
+                    if (state.phase == ExecutionPhase::kDrained) {
                         // 观察到真实退出、退出账本和信用交还在同一同步边界内维护，避免两次加锁间的半更新状态。
-                        binding->second.RecordExecutionExit();
                         releasing = binding->second.TakeReleasedReservation();
                         m_impl->ReclaimRoot(*root);
                     }
@@ -922,7 +918,7 @@ void TaskCoordinator::Task::ObserveReturned()
     }
     const auto binding = call->root->destinations.find(call->TaskId());
     if (binding != call->root->destinations.end()) {
-        binding->second.Observe({call->TaskId(), execution_contract::ExecutionPhase::kReturned, {}, {}, {}});
+        binding->second.ObservePhase(ExecutionPhase::kReturned);
         call->owner->condition.notify_all();
     }
 }

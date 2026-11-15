@@ -399,6 +399,45 @@ TEST(WorkerReleaseDirectory, SameInstanceReportRequiresFrozenMetadataAndKeepsHel
     directory.Release(std::move(std::get<NodeLease>(fresh)));
 }
 
+TEST(WorkerReleaseDirectory, RecoveringNodeWithdrawsOnlyItsRoutesWithoutAllocating)
+{
+    NodeDirectory directory(std::chrono::milliseconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity expired{"127.0.0.1:1", "node-expired"};
+    const NodeSessionIdentity live{"127.0.0.1:2", "node-live"};
+    const auto liveAt = now + std::chrono::milliseconds(5);
+    ASSERT_TRUE(directory.RegisterNode(expired.endpoint, expired.instanceId, 4, now).result.accepted);
+    ASSERT_TRUE(directory.RegisterNode(live.endpoint, live.instanceId, 4, liveAt).result.accepted);
+
+    auto shared = Descriptor();
+    shared.contract.release.pluginId += "." + std::string(40, 'x');
+    auto withdrawn = shared;
+    withdrawn.contract.release.version = "2.0";
+    auto unrelated = Descriptor();
+    ASSERT_TRUE(Apply(directory, Report(expired, {shared, withdrawn, shared}), now).accepted);
+    ASSERT_TRUE(Apply(directory, Report(live, {shared, unrelated}), liveAt).accepted);
+
+    const auto recoveryAt = now + std::chrono::milliseconds(11);
+    NodeRegistrationChange recovered;
+    {
+        allocation_failure::Scope failNextAllocation(0);
+        recovered = directory.RegisterNode(expired.endpoint, expired.instanceId, 4, recoveryAt);
+    }
+    ASSERT_TRUE(recovered.result.accepted);
+    const auto frozen = directory.FreezeReleases(recoveryAt);
+    EXPECT_EQ(frozen->at(shared.contract.release.pluginId), shared.contract.release);
+    auto missing = directory.ReserveNode(Selection(withdrawn), 1, recoveryAt);
+    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(missing));
+    EXPECT_EQ(std::get<ReserveFailure>(missing), ReserveFailure::kNotFound);
+    for (const auto* descriptor : {&shared, &unrelated}) {
+        auto selected = directory.ReserveNode(Selection(*descriptor), 1, recoveryAt);
+        ASSERT_TRUE(std::holds_alternative<NodeLease>(selected));
+        auto& lease = std::get<NodeLease>(selected);
+        EXPECT_EQ(lease.Target().nodeInstanceId, live.instanceId);
+        directory.Release(std::move(lease));
+    }
+}
+
 TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExistingRoutes)
 {
     NodeDirectory directory(std::chrono::seconds(10));

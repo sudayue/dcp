@@ -111,7 +111,7 @@ JobResultReceive JobRegistry::ReceiveResult(
     JobTimePoint deadline;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        const auto record = m_table.FindJob(jobId);
+        const auto* record = m_table.FindJob(jobId);
         const auto found = m_results.find(jobId);
         if (!record || found == m_results.end() || record->State() != JobState::kRunning ||
             (!expectedToken.empty() && record->resultToken != expectedToken)) {
@@ -128,16 +128,16 @@ JobResultReceive JobRegistry::ReceiveResult(
         if (!phase || *phase != ResultPhase::kAwaiting) {
             return JobResultReceiveFailure{ExecutionCode::kInternal, "根结果接收责任已经领取"};
         }
-        found->second.value = ResultPhase::kReceiving;
-        reservation = found->second.reservation;
         token = record->resultToken;
         maxBytes = record->maxResultSize;
         deadline = JobTimePoint::clock::now() + remaining;
+        reservation = found->second.reservation;
+        found->second.value = ResultPhase::kReceiving;
     }
     // 工厂和存储等待均在 Registry 锁外；取消可直接通知资源状态，不依赖同一流的 on_closed。
     auto received = reservation->Receive(bytes, maxBytes, deadline);
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    const auto current = m_table.FindJob(jobId);
+    const auto* current = m_table.FindJob(jobId);
     if (!current || current->resultToken != token || current->State() != JobState::kRunning ||
         !m_results.contains(jobId)) {
         return JobResultReceiveFailure{ExecutionCode::kCancelled, "根结果接收期间任务已经结束"};
@@ -177,10 +177,11 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome, st
             std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)
         };
     }
-    std::optional<JobRecord> record;
+    std::string resultToken;
+    JobTimePoint deadline;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        auto current = m_table.FindJob(jobId);
+        const auto* current = m_table.FindJob(jobId);
         if (!current || (!expectedToken.empty() && current->resultToken != expectedToken) ||
             !m_results.contains(jobId)) {
             return false;
@@ -204,10 +205,8 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome, st
         if (current->State() != JobState::kPending && current->State() != JobState::kRunning) {
             return false;
         }
-        record = std::move(current);
-    }
-    if (!record) {
-        return false;
+        resultToken = current->resultToken;
+        deadline = current->deadline;
     }
     JobCompletion completion;
     if (const auto* success = std::get_if<TaskDelivered>(&evidence.value)) {
@@ -219,13 +218,13 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome, st
     }
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = m_clockNow();
-    if (std::holds_alternative<TaskDelivered>(completion) && now >= record->deadline) {
+    if (std::holds_alternative<TaskDelivered>(completion) && now >= deadline) {
         completion = JobFailure{
             execution_contract::ExecutionFailure::Create(ExecutionCode::kTimeout), "结果交付时 Job 执行期限已到"
         };
     }
     const auto found = m_results.find(jobId);
-    if (found == m_results.end() || !m_table.CompleteJob(jobId, completion, now, record->resultToken)) {
+    if (found == m_results.end() || !m_table.CompleteJob(jobId, completion, now, resultToken)) {
         return false;
     }
     if (std::holds_alternative<TaskDelivered>(completion)) {
@@ -254,7 +253,10 @@ bool JobRegistry::FailPendingJob(const std::string& jobId, std::string_view expe
 std::optional<JobRecord> JobRegistry::FindJob(const std::string& jobId) const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_table.FindJob(jobId);
+    if (const auto* record = m_table.FindJob(jobId)) {
+        return *record;
+    }
+    return std::nullopt;
 }
 JobWaitResult JobRegistry::WaitForCompletion(
     const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested,
@@ -270,12 +272,12 @@ JobWaitResult JobRegistry::WaitForCompletion(
             interrupted = true;
         }
         std::unique_lock<bthread::Mutex> lock(m_mutex);
-        auto record = m_table.FindJob(jobId);
+        const auto* record = m_table.FindJob(jobId);
         if (!record || (!expectedToken.empty() && record->resultToken != expectedToken)) {
             return JobWaitFailure{JobWaitCode::kNotFound, "等待的 Job 不存在或已清理"};
         }
         if (record->Result() || record->Failure()) {
-            JobWaitCompletion completion{std::move(*record), std::nullopt};
+            JobWaitCompletion completion{*record, std::nullopt};
             if (completion.record.Result()) {
                 const auto found = m_results.find(jobId);
                 if (found != m_results.end() && std::holds_alternative<payload::Payload>(found->second.value)) {

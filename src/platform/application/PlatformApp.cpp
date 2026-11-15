@@ -55,7 +55,7 @@ void PlatformApp::Close()
     PlatformGeneration* current;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
-        m_condition.wait(lock, [this] { return !m_starting; });
+        m_condition.wait(lock, [this] { return !m_startAttempt; });
         if (!m_runtime || m_admissionsClosed) {
             return;
         }
@@ -74,6 +74,29 @@ void PlatformApp::Close()
     m_condition.notify_all();
 }
 
+bool PlatformApp::StartAttempt::ReadResult(std::string& error)
+{
+    if (!failure) {
+        return true;
+    }
+    std::call_once(diagnosticReady, [this] {
+        std::string text;
+        try {
+            std::rethrow_exception(failure);
+        } catch (const std::exception& reason) {
+            text = reason.what();
+        } catch (...) {
+            text = "Platform 启动发生未知异常";
+        }
+        if (rollbackIncomplete) {
+            text += "；启动回滚未排空，保留本次资源并拒绝重启，请在实际执行退出后重试 Stop";
+        }
+        diagnostic = std::move(text);
+    });
+    error = diagnostic;
+    return false;
+}
+
 bool PlatformApp::Start(std::string& error)
 {
     static std::once_flag transportConfigured;
@@ -83,14 +106,15 @@ bool PlatformApp::Start(std::string& error)
         std::unique_lock<std::mutex> lock(m_mutex);
         m_condition.wait(lock, [this] { return !m_stopping; });
         error.clear();
-        if (m_starting) {
+        if (m_startAttempt) {
             attempt = m_startAttempt;
-            m_condition.wait(lock, [&attempt] { return attempt->completed; });
-            error = attempt->error;
-            return attempt->started;
+            m_condition.wait(lock, [this, &attempt] { return m_startAttempt != attempt; });
+            lock.unlock();
+            return attempt->ReadResult(error);
         }
         if (m_runtime) {
             if (m_admissionsClosed) {
+                lock.unlock();
                 error = "Platform 准入已关闭，须先 Stop 排空再启动新一代";
                 return false;
             }
@@ -98,35 +122,29 @@ bool PlatformApp::Start(std::string& error)
         }
         attempt = std::make_shared<StartAttempt>();
         m_startAttempt = attempt;
-        m_starting = true;
     }
     std::unique_ptr<PlatformGeneration> runtime;
-    bool started = false;
     try {
         runtime = std::make_unique<PlatformGeneration>(m_options);
         runtime->Start();
-        started = true;
-    } catch (const std::exception& failure) {
-        error = failure.what();
     } catch (...) {
-        error = "Platform 启动发生未知异常";
+        attempt->failure = std::current_exception();
     }
-    if (!started && runtime) {
+    if (attempt->failure && runtime) {
         if (runtime->Drain()) {
             runtime.reset();
-        } else {
-            error += "；启动回滚未排空，保留本次资源并拒绝重启，请在实际执行退出后重试 Stop";
         }
+        attempt->rollbackIncomplete = static_cast<bool>(runtime);
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_runtime = std::move(runtime);
-    m_admissionsClosed = !started && static_cast<bool>(m_runtime);
-    m_starting = false;
-    attempt->started = started;
-    attempt->error = error;
-    attempt->completed = true;
-    m_condition.notify_all();
-    return started;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_runtime = std::move(runtime);
+        m_admissionsClosed = attempt->rollbackIncomplete;
+        m_startAttempt.reset();
+        m_condition.notify_all();
+    }
+    // 诊断转换与字符串分配可能阻塞或抛出；先发布结果和唤醒，再向调用者写诊断。
+    return attempt->ReadResult(error);
 }
 
 bool PlatformApp::Stop()
@@ -135,7 +153,7 @@ bool PlatformApp::Stop()
     std::shared_ptr<StopAttempt> attempt;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
-        m_condition.wait(lock, [this] { return !m_starting; });
+        m_condition.wait(lock, [this] { return !m_startAttempt; });
         if (m_stopping) {
             // 等待这次 Stop 所见的旧代尝试完成；重启抢先取得锁时也不能关闭新一代。
             attempt = m_stopAttempt;

@@ -5,6 +5,7 @@
 #define DCP_PLATFORM_APPLICATION_PLATFORM_APP_H
 
 #include <condition_variable>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -27,6 +28,7 @@ public:
     ~PlatformApp();
     PlatformApp(const PlatformApp&) = delete;
     PlatformApp& operator=(const PlatformApp&) = delete;
+    /** @brief 并发调用共享同次启动结果；完成发布后才向调用者写入诊断。 */
     bool Start(std::string& error);
     /** @brief 启动失败记录诊断；需要处理具体原因时使用拥有 error 的重载。 */
     bool Start();
@@ -53,9 +55,11 @@ private:
 
     struct StartAttempt
     {
-        bool completed = false;
-        bool started = false;
-        std::string error;
+        bool ReadResult(std::string& error);
+        std::exception_ptr failure;
+        bool rollbackIncomplete = false;
+        std::once_flag diagnosticReady;
+        std::string diagnostic;
     };
     struct StopAttempt
     {
@@ -67,10 +71,9 @@ private:
     mutable std::mutex m_mutex;
     std::condition_variable m_condition;
     bool m_stopping = false;
-    bool m_starting = false;
     bool m_admissionsClosed = false;  ///< 生命周期锁下的独立准入事实，关闭不代表整代已经排空。
     bool m_closePending = false;      ///< Close 的锁外借用结束前，Stop 不得转移整代所有权。
-    std::shared_ptr<StartAttempt> m_startAttempt;
+    std::shared_ptr<StartAttempt> m_startAttempt;  ///< 非空表示启动尚未完成。
     std::shared_ptr<StopAttempt> m_stopAttempt;
     std::unique_ptr<PlatformGeneration> m_runtime;
 };
