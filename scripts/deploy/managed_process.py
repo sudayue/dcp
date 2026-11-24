@@ -182,7 +182,7 @@ class ManagedRun:
     def command(self):
         return [self.launch['program'], '--config=' + str(self.path.parent / 'config.yaml')]
 
-    def request(self, operation='query'):
+    def request(self, operation='query', **fields):
         if self.launch['boot_id'] != boot_id():
             raise ValueError('启动记录属于另一次系统启动')
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
@@ -193,7 +193,7 @@ class ManagedRun:
             if os.geteuid() != 0 and peer_uid not in {0, os.geteuid()}:
                 raise PermissionError('原生管理端口归属不可信')
             channel.sendall((json.dumps({'version': 1, 'generation_id': self.launch['generation_id'],
-                                         'operation': operation}) + '\n').encode())
+                                         'operation': operation, **fields}) + '\n').encode())
             with channel.makefile('rb') as stream:
                 data = stream.readline(RECORD_LIMIT + 1)
             if len(data) > RECORD_LIMIT or not data.endswith(b'\n'):

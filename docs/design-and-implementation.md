@@ -170,6 +170,7 @@ curl --fail --silent --show-error \
 
 授权解决的是超时与重试中的歧义。Claim 响应丢失时，客户端查询原 `taskId` 和准确端点、实例的交付状态，
 只有可信 `AUTHORIZED` 才能继续同一已准备任务。节点发布握手丢失也只按原任务查询，未知状态保留 `MayContinue`。
+补查确认 `Drained` 时，发布端把原任务的退出状态移交协调器，旧预留待本跳通信排空后归还。
 建流、领取及正文传输受本次调用期限约束。结果完整接管后的元数据确认可在调用期限之后重试，宿主停止期限约束其排空。
 [授权与查询客户端](../src/transport/TaskInvocationClient.cpp) · [远端发布恢复](../src/platform/task/NodeExecutionClient.cpp) · [插件结果确认](../src/plugins/framework/delivery/PluginTaskDelivery.cpp)
 
@@ -198,6 +199,11 @@ curl --fail --silent --show-error \
 控制端 `TaskCoordinator` 等待准确绑定的执行退出及本跳通信排空，再释放预留并在整树可回收时清理索引。
 迟到消息仍按原任务和代次合并，已终结 Job 的响应结果保持稳定。
 [取消和完成竞争](../src/platform/job/JobService.cpp) · [完整结果提交](../src/platform/job/JobRegistry.cpp) · [Task 退役与预留](../src/platform/task/TaskCoordinator.cpp)
+
+受管插件进程退出时，看门狗从本次进程记录取得实例 UUID，经本机管理端口通知 Platform。
+执行端撤销该实例并结算旧任务，新实例可以重新登记，已完整接管的正文继续由原发送者负责。
+只有执行退出、交付收口和通信排空均满足时才回收旧记录。
+[看门狗退出监督](../scripts/deploy/watchdog.py) · [执行节点回收](../src/platform/execution/NodeExecutionService.cpp)
 
 调用时间分三个层面。HTTP 接收期限从头阶段起算。同步调用绝对期限从正文接收完成起算，涵盖排队、握手、接收结果和子调用。
 算法调度由插件本地活动许可控制，算法看门狗从取得许可并开始业务时计时，等待子调用或恢复许可时可暂停，调用绝对期限持续计时。
@@ -242,6 +248,9 @@ curl --fail --silent --show-error \
 | HTTP 出站 | 冷正文按窗口读取。热发送遇到持续背压可尝试降冷；成功后释放热正文和热信用。发送块继续保活实际使用的资源。 |
 
 [HTTP 实现](../src/platform/api/HttpServer.cpp) · [正式预取配置](../src/platform/application/ControlRuntime.cpp) · [正文流](../src/transport/TaskStream.cpp) · [作者请求](../src/plugins/framework/api/PluginExecutionRequest.h) · [根结果资源](../src/platform/job/JobResult.cpp)
+
+插件目录和详情共用独立的查询许可，默认 4 个。计算请求用满自己的许可时，客户端仍可查询插件发布和能力。
+[HTTP 准入](../src/platform/api/HttpServer.cpp)
 
 冷缓存通过 `FileStore` 预留容量，`FileWriter` 增量写入，核对完整长度并提交，再以 `TakeFile` 移交读取租约。
 短写、失败或放弃由事务回滚负责。`FileLease` 保活文件、字节计费和目录所有权，持有租约的读取者可以继续完成本次发送。

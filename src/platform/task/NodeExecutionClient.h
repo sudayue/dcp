@@ -15,6 +15,7 @@
 
 #include "contracts/ExecutionCall.h"
 #include "contracts/ExecutionOutcome.h"
+#include "contracts/ExecutionState.h"
 #include "node/NodeTypes.h"
 #include "transport/TaskStream.h"
 
@@ -36,12 +37,16 @@ struct NodeExecutionClientOptions
 class NodeExecutionClient
 {
 public:
+    using ConfirmedExit = std::function<void(const execution_contract::ExecutionState&, const std::string&)>;
+
     /** @brief current 复核目录中的准确节点代次；未提供时按固定节点缓存。
      * 回调在缓存锁内同步执行，不得反入本客户端；所属目录须覆盖所有调用的寿命。
      * 已退役目标仍允许本次调用临时持有 Channel，但不会重新写入长期缓存。
+     * @param confirmedExit 锁外接收发布补查确认的 Drained 状态及节点实例，捕获覆盖全部通信尾部。
      */
     explicit NodeExecutionClient(
-        NodeExecutionClientOptions options = {}, std::function<bool(const NodeSessionIdentity&)> current = {}
+        NodeExecutionClientOptions options = {}, std::function<bool(const NodeSessionIdentity&)> current = {},
+        ConfirmedExit confirmedExit = {}
     );
     ~NodeExecutionClient();
 
@@ -85,12 +90,6 @@ private:
     static void RemoveChannel(
         const std::shared_ptr<Impl>& impl, const NodeDispatchTarget& target, const std::shared_ptr<brpc::Channel>& entry
     );
-    /** @brief 查询同一任务的真实排空；不将未知、逻辑终态或 Returned 当作退出证明。 */
-    static TaskReport ConfirmFailedPublication(
-        const std::shared_ptr<brpc::Channel>& channel, const std::string& taskId, const std::string& nodeInstanceId,
-        std::chrono::steady_clock::time_point deadline, TaskReport failure
-    );
-
     std::shared_ptr<Impl> m_impl;
 };
 

@@ -281,6 +281,8 @@ class Watchdog:
                     if self._find_pending_process(run):
                         child.recovery_error = '运行身份无法核验，禁止重复启动：' + str(error)
                         child.phase = 'blocked'
+                    elif child.kind == 'plugin' and isinstance(state, dict):
+                        await self._report_plugin_exit(run)
                     continue
                 run.state = state
                 child.recovery_error = '控制端口无法核验，保留存活进程：' + str(error)
@@ -313,8 +315,10 @@ class Watchdog:
             await to_thread(run.ensure_scope)
             if state['phase'] == 'waiting':
                 await to_thread(run.request, 'activate')
-            await self._refresh_native_description(child, time.monotonic() + self._phase_timeout)
-            child.phase = 'ready'
+            if state['phase'] != 'running' or not child.description:
+                await self._refresh_native_description(child, process, time.monotonic() + self._phase_timeout)
+            if child.process is process and process.returncode is None:
+                child.phase = 'ready'
         if child.kind == 'platform':
             self._role = child.description.get('role', self._role)
             projection = child.description.get('projection_path')
@@ -437,10 +441,10 @@ class Watchdog:
                 continue
         return matches
 
-    async def _refresh_native_description(self, child, deadline):
+    async def _refresh_native_description(self, child, process, deadline):
         diagnostic = ''
         while time.monotonic() < deadline:
-            if child.process.returncode is not None:
+            if child.process is not process or process.returncode is not None:
                 raise WatchdogError('原生进程在发布配置前退出：' + child.name, 'startup_failed')
             try:
                 state = await to_thread(child.managed_run.request)
@@ -1095,7 +1099,7 @@ class Watchdog:
         await to_thread(run.ensure_scope)
         await to_thread(run.request, 'activate')
         await to_thread(atomic_record, child.record_path, {**child.record.as_dict(), 'version': 1})
-        await self._refresh_native_description(child, deadline)
+        await self._refresh_native_description(child, process, deadline)
         if child.kind == 'platform':
             self._role = child.description['role']
             self._projection_path = Path(child.description['projection_path'])
@@ -1211,6 +1215,33 @@ class Watchdog:
     async def _wait_child_exit(self, process, group):
         # RSS 仅作观测；运行中的代次按真实退出推进监督。
         return await process.wait()
+
+    async def _report_plugin_exit(self, run, *, observed_exit=False):
+        platform = self._children['platform']
+        if not platform.managed_run or not platform.process or platform.process.returncode is not None:
+            return
+        try:
+            state = await to_thread(run.read_state)
+            await to_thread(run.verify_record, state)
+            instance_id = state.get('instance_id')
+            if not instance_id:
+                return
+            if not observed_exit:
+                try:
+                    os.kill(state['pid'], 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    ticks = process_stat(state['pid'])
+                    if ticks is None or ticks == state['start_ticks']:
+                        return
+            await to_thread(platform.managed_run.request, 'plugin_exited', instance_id=instance_id)
+        except FileNotFoundError:
+            # 初始身份记录发布前退出，还没有任务可回收。
+            return
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print('插件退出通知失败：' + run.launch['name'] + '；' + str(error), file=sys.stderr, flush=True)
+
     async def _monitor_child(self, child, process, group):
         try:
             code = await self._wait_child_exit(process, group)
@@ -1224,6 +1255,8 @@ class Watchdog:
                         self._platform_failed = True
                 self._changed.set()
                 self._update_phase()
+                if child.kind == 'plugin' and child.managed_run:
+                    await self._report_plugin_exit(child.managed_run, observed_exit=True)
             resources = await self._drain_group(group, time.monotonic() + self._shutdown_timeout,
                                                 console_capture=child.console_capture)
             console_error = await asyncio.shield(child.console_capture) if child.console_capture else ''

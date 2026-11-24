@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 #include "ExecutionTypes.h"
@@ -120,6 +121,8 @@ public:
      */
     void ConfigureLifecycle(ExecutionQueryPort query, ExecutionCancelPort cancel, ExecutionReportPort report);
     bool ReportExecutionState(execution_contract::ExecutionState state, const std::string& reporterInstanceId = {});
+    /** @brief 接收本机监督器确认的准确进程退出，原通信尾部仍须排空。 */
+    void ConfirmPluginExit(std::string_view instanceId);
     std::optional<execution_contract::ExecutionState> QueryExecutionState(const std::string& taskId) const;
     /** @brief 运维读取当前尚保留的执行事实；结果拥有全部字段，不参与授权或调度。 */
     std::vector<execution_contract::ExecutionState> ExecutionStates() const;

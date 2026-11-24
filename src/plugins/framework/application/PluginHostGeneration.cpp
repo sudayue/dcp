@@ -103,6 +103,9 @@ bool PluginHostGeneration::Start(std::string& error)
         };
     }
     m_runtime = std::make_unique<PluginRuntime>(m_plugin, std::move(runtime));
+    if (m_options.management) {
+        m_options.management->PublishInstanceId(m_instanceId);
+    }
     m_endpoint = std::make_unique<PluginTaskEndpoint>(*m_runtime, m_streams, m_options, m_shutdown);
     if (!m_endpoint->Start(error)) {
         return false;

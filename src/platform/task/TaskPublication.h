@@ -42,7 +42,7 @@ class TaskPublication final
 {
 public:
     TaskPublication(NodeService& nodes, TaskPublicationOptions options, LocalTaskExecutionPorts local = {});
-    /** @brief 仅在启动前接线一次；重复绑定抛出logic_error。协调器覆盖全部子流准备与完成尾部。 */
+    /** @brief 仅在启动前接线一次；重复绑定抛出 logic_error。协调器覆盖发布补查、子流准备与完成尾部。 */
     void BindCoordinator(TaskCoordinator& tasks);
     void Execute(
         const NodeDispatchTarget& target, BoundExecution execution, TaskPayloadReceiverFactory receiveResult,

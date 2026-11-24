@@ -33,7 +33,8 @@ HttpServer 将单一 Accept 媒体类型映射为 requestedOutputEncoding，Job 
 所有公开插件操作统一为一次同步 `POST /api/dcp/v4/plugins/{plugin_id}/calculate`。
 Gateway 接纳内部 Job 并等待完整结果校验后的终态，成功响应 200 与原始 JSON/protobuf/Binary 正文，不生成 DCP-* 业务响应头。
 失败使用非成功状态和有限 JSON 错误，不返回 202 或状态/结果 URL；旧 `/api/dcp/v4/jobs/*` 路径均为 404。
-Plugins、Metrics 分别拥有应用接纳额度，默认各 32；`/api/dcp/v4/status` 探针不占业务额度，未知入口返回 404。
+计算、插件发现和指标分别拥有应用接纳额度。计算和指标默认各 32，目录和详情共用独立的 4 个许可。
+`/api/dcp/v4/status` 探针不占业务额度，未知入口返回 404。
 brpc 收到请求头后进入应用回调，校验头、路径与方法后按入口组接纳，再安装渐进读取器。
 已解析路由由 Server 和 Gateway 共用，避免重复拆分路径；许可持有至普通/结果正文的实际发送尾部。
 原始方法、路径及头部只在 HttpServer 边界使用，Gateway 请求不再复制 query/headers 或携带已消费的路由原文。
@@ -41,7 +42,7 @@ HttpRoute 直接匹配目录、指标和探针的固定 URI；插件详情与操
 plugin_id 后继续校验完整后缀，所有已匹配入口统一校验方法并保留 405 的 Allow 合同。
 Gateway 的指标入口由 GetMetrics 独立构造，各模块先声明局部 JSON，再汇总为现行指标分组；
 未装配查询保持零值或 false，各快照只用于运维展示，不建立跨模块原子快照。
-Plugins 入口额度覆盖完整接收、接纳、同步等待及普通/结果正文发送，最后 IOBuf 引用仍持有许可。
+计算许可覆盖完整接收、接纳、同步等待及结果发送。目录、详情和指标的许可同样保留到普通正文发送的最后 IOBuf 引用释放。
 目录/详情每次最多返回 256 个容量 profile，详情先按 plugin_id 过滤。
 超过数量或正文 16 MiB 上限返回 503，不返回部分目录；普通正文移动到与计算结果相同的 Payload/IOBuf 尾部。
 头阶段拒绝、探针和异常使用有界错误正文。

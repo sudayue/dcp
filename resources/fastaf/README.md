@@ -31,7 +31,7 @@ git show abf0da1ffd4143bfd04751b5203363094201ba42:resources/fastaf/snapshot/src/
 ```
 
 当前CMake显式编译20个cpp（core19、output1）。相对原始52个文件，
-原有44个文件保持未变、8个文件保留必要改动；新增输出文件见下表。
+原有40个文件保持未变、12个文件保留必要改动；新增输出文件见下表。
 计数不包含Eigen、nlohmann/json、TinyCBOR等外部依赖，旧固定布局文件已删除。
 2026-11-05已按原清单重新核对，仍为44个未变、8个修改、无缺失；本轮CBOR的src/增量为空，
 实际摘要见build/verification/cbor-production/core-differences.json。
@@ -93,6 +93,8 @@ CborWriter只管理最终字符串、额度和同步检查点。
 NumRays=0 保留原自动估算，统一CBOR 入口在解析前建立缺省 Coherent。
 原字段名称、层级、单位（包括 Boudnary）保持；Angles 为度，Box.r 为 km，Box.z 和接收坐标为 m。
 保留 float 声强、Gaussian、float TL 到 double 的转换顺序，以及原非有限幅值/极小幅值兜底。
+Cerveny 按有序接收距离坐标定位相邻声线位置之间的接收点。笛卡尔模式处理首个积分步，
+跨过末接收点时先累加本步覆盖的接收点，再结束该声线。
 旧 FastAcousticRun、通用列类型及 FastAcousticResults.cpp 不恢复。
 
 ## 线程、所有权与宿主边界
@@ -156,6 +158,8 @@ PCHIP、JSON 输入解析和报告转义实现未改动。
 | include/ThreadPool.h（既有及精简） | 删除 TaskGroup、重复提交入口和无调用者的 wait_completion；保留捕获释放先于 future 就绪、构造失败关闭/join、Close 与限时排空 | 请求只收集自己的 future；enqueue 接口保留；池由调用者拥有，不在每次任务结束关闭 |
 | src/module/bhc_interface.cpp（既有及粒度调整） | 初始化完成前用局部 RAII 保活；runRay/runField 收集全部已提交 future；统一32条最低粒度，并按工作项数分配 Ray 临时区 | 保留跨步分工及全部声线；失败先收集全部已接收项；不改变线程配额或复声压累加方法 |
 | include/bhc_interface.h（粒度调整） | 增加 GetWorkerCount 只读计算接口，供调度、临时区分配和阶段统计共用规则 | getNumThreads 继续返回调用者配额；无新增存储状态、序列化成员或跨节点接口 |
+| src/algorithm/influence.cpp、influence.h | 按实际接收距离查找区间边界，笛卡尔 Cerveny 在首步和越过末点的步长累加接收点贡献 | 保留有序网格内点的插值和累加公式，修复首末点遗漏和稀疏距离轴索引 |
+| include/bhc_params.h、src/module/input_Sz_Rz_RR.hpp | 移除接收距离索引独用的间距字段和预处理赋值 | 接收坐标和深度网格布局保持 |
 | src/algorithm/pchipMod.cpp（既有） | 修正端点 h_del 索引；工作矩阵先清零；将系数首行写入工作矩阵首行，修复原 column 赋值 | 会改变错误索引或未初始化值参与的计算，不能宣称这些路径与原版逐位等价 |
 | src/convergence/ray_region_analyzer.cpp（既有） | 内部报告字符串交给 nlohmann/json 完整转义，非法 UTF-8 使用替换字符 | 改变报告文本的合法性，不修改 TL 求解；该报告用途不是插件 JSON 结果编码 |
 | src/module/json_in_out.cpp（既有） | 缺失 Angles 改为 invalid_argument；接收轴对象数量按正整数/int 表示检查，数组按非空及可表示长度处理，先于窄化和 Eigen 分配 | 非法输入的失败时机和异常类型可能不同；这是原核既有入口规则，不是本轮新增的插件字段校验 |
@@ -171,10 +175,10 @@ PCHIP、JSON 输入解析和报告转义实现未改动。
 | CborWriter.h | 使用TinyCBOR公开API直接写最终字符串，统一额度、停止与异常边界；不自行实现CBOR语法 |
 
 CBOR是新增交付职责，独立于原核科学计算。后续协议变化优先仅改output，不修改src/中的Ray/Event等结构。
-原有8处维护差异分别为必要缺陷修复、既有输入错误行为和节点内分工/完成规则；本次CBOR不再扩大这些差异。
+原核维护差异包括接收距离索引、既有缺陷修复、输入错误行为和节点内分工及完成规则。
 
-44 个未变文件包括 bhc_params.h、trace/run/arr/influence/bisection/tx_vertical_array
-等算法实现、全部 input_*.hpp/output_*.hpp、fast-ray-preview 与 util。
+40 个未变文件包括 trace/run/arr/bisection/tx_vertical_array 等算法实现、其余输入模块、
+全部输出模块、fast-ray-preview 与 util。
 此前控制指针、trace 取消轮询及 findroot 修改已移除，不在当前相对原版差异中。
 本轮只在显式选择 collisions 时开启既有记录采集，不切换求解模式或重跑。
 

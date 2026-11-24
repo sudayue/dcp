@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <utility>
 
 #include <brpc/controller.h>
@@ -34,16 +35,22 @@ int main(int argc, char* argv[])
         managed->Describe(dcp::DescribePlatformOptions(options));
         const auto logging = dcp::log::LoadLogConfig(reader);
         const auto logFile = options.logFile;
-        dcp::PlatformApp app(std::move(options));
+        auto app = std::make_shared<dcp::PlatformApp>(std::move(options));
+        managed->SetCommandHandler([owner =
+                                        std::weak_ptr(app)](std::string_view operation, const nlohmann::json& request) {
+            const auto platform = owner.lock();
+            return platform && operation == "plugin_exited" &&
+                   platform->ConfirmPluginExit(request.at("instance_id").get<std::string>());
+        });
         dcp::log::Init(logging, logFile);
         std::string error;
-        if (!app.Start(error)) {
+        if (!app->Start(error)) {
             std::cerr << "Platform 启动失败：" << error << '\n';
             managed->Finish(1);
             return 1;
         }
-        managed->Running(app.InstanceId());
-        if (!app.RunUntilAskedToQuit()) {
+        managed->Running(app->InstanceId());
+        if (!app->RunUntilAskedToQuit()) {
             std::cerr << "Platform停止期限内仍未实际排空，进程以失败状态退出\n";
             std::_Exit(2);
         }

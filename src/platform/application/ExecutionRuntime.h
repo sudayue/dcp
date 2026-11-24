@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "CombinedTaskRpc.h"
@@ -46,6 +47,8 @@ public:
     void StartTasks();
     void SetReady();
     void StartSession();
+    /** @brief 撤销准确退出实例的路由，将本机监督确认交给执行账本。 */
+    void ConfirmPluginExit(std::string_view instanceId);
     /** @brief 关闭执行准入；查询、取消及真实退出报告继续可用。 */
     void CloseAdmissions();
     void CloseInvocations();

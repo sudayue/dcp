@@ -41,10 +41,12 @@
 namespace dcp {
 namespace {
 using Clock = std::chrono::steady_clock;
+constexpr std::size_t kMaxDiscoveryConcurrency = 4;
 
 enum class EntryGroup : std::size_t
 {
-    kPlugins,
+    kCalculation,
+    kDiscovery,
     kMetrics,
     kProbe,
     kReject
@@ -102,8 +104,9 @@ EntryGroup GroupOf(HttpAction action)
     switch (action) {
         case HttpAction::kListPlugins:
         case HttpAction::kDescribePlugin:
+            return EntryGroup::kDiscovery;
         case HttpAction::kInvokePlugin:
-            return EntryGroup::kPlugins;
+            return EntryGroup::kCalculation;
         case HttpAction::kMetrics:
             return EntryGroup::kMetrics;
         case HttpAction::kProbe:
@@ -193,7 +196,7 @@ struct HttpServer::Impl
         const std::size_t maxBufferedPayloadSize;
         std::mutex mutex;
         std::condition_variable drained;
-        std::array<std::size_t, 2> counts{};
+        std::array<std::size_t, static_cast<std::size_t>(EntryGroup::kProbe)> counts{};
         std::size_t reservedBytes = 0;
         std::size_t readers = 0;
         bool stopping = false;
@@ -210,8 +213,10 @@ struct HttpServer::Impl
             std::lock_guard<std::mutex> lock(m_ingress->mutex);
             const bool businessGroup = m_group != EntryGroup::kProbe;
             const auto index = static_cast<std::size_t>(m_group);
-            m_granted = !m_ingress->stopping &&
-                        (!businessGroup || m_ingress->counts[index] < m_ingress->maxConcurrency) &&
+            const auto groupLimit = m_group == EntryGroup::kDiscovery
+                                        ? std::min(m_ingress->maxConcurrency, kMaxDiscoveryConcurrency)
+                                        : m_ingress->maxConcurrency;
+            m_granted = !m_ingress->stopping && (!businessGroup || m_ingress->counts[index] < groupLimit) &&
                         bytes <= m_ingress->maxBufferedPayloadSize - m_ingress->reservedBytes;
             if (m_granted) {
                 if (businessGroup) {

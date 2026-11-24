@@ -4,6 +4,24 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-11-15 执行退出回收、HTTP 查询准入与声学距离索引
+
+WSL x86_64 Release 使用 `DCP_BUILD_JOBS=4 ./scripts/run_tests.py release --regex <选择>`
+增量编译并分轮通过 26 个 CTest 目标，覆盖任务发布与协调、执行节点、HTTP、Platform 生命周期、受管部署和声学。
+两条进程级回归在 在途 Model 请求中终止插件，分别验证看门狗在线确认和看门狗重启后恢复确认。
+两者均检查旧任务记录归零、Platform PID 保持、替换插件可计算和正常停机。
+执行节点回归另验证准确实例匹配、通信尾部仍占信用和已接管结果缺最终确认时的收口。
+
+最终受管入口复验命令为
+`DCP_BUILD_JOBS=4 ./scripts/run_tests.py release --regex '^dcp_(scripts_(managed_recovery|watchdog|deployment_control)|infra_managed_process|platform_application_end_to_end)_test$'`，
+5/5 通过。测试为平台和插件分配不同端口。启动等待使用本次进程句柄，接管沿用已核验的运行描述。
+三种声学 HTTP 拓扑首次因 Python 缺少 cbor2 未进入请求验证。将 `cbor2==5.6.5`
+安装到 `build/verification/review-python` 后用 `PYTHONPATH` 指向该目录，三种拓扑均通过。
+声学完整结果测试验证同一物理接收坐标在单点、双点、非均匀和均匀有序网格的复声压一致。
+
+`git diff --check` 及 LLVM 18 的 `scripts/verify.py format`（本次修改的自有 C++ 与测试文件）均通过。
+覆盖范围为本机 WSL。尚未执行全量测试、跨机器部署或独立声学基准测量。
+
 ## 2026-11-05 错误信息标签及 DCP 错误边界
 
 原算法失败说明格式最终为“返回值 1, 错误码 301, 错误信息: 参数错误”。

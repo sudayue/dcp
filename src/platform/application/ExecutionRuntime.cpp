@@ -194,6 +194,17 @@ void ExecutionRuntime::StartSession()
     }
 }
 
+void ExecutionRuntime::ConfirmPluginExit(std::string_view instanceId)
+{
+    if (const auto plugin = m_plugins.Find(instanceId)) {
+        m_pluginService.Remove(
+            {plugin->rpcEndpoint, plugin->instanceId, plugin->registrationSessionId},
+            node_execution::PluginRemovalReason::kProcessExited
+        );
+    }
+    m_tasks.ConfirmPluginExit(instanceId);
+}
+
 void ExecutionRuntime::CloseAdmissions()
 {
     m_executionRpc.CloseStreams();

@@ -29,9 +29,9 @@ ControlRuntime 拥有 HttpGateway 和后构造、先析构的 HttpServer；Serve
 空服务 Proto 仅在 api/protocol 适配层用于注册，Gateway 只处理业务值与 JSON。
 采用 brpc 1.18 普通服务注册和渐进接收，不增加协议代理。HTTP Server 只登记 api 的 default_method 入口，
 DCP 按原始 URL 分派，全部入口统一位于 /api/dcp/v4/，就绪探针为 /api/dcp/v4/status，不使用 REST 映射。
-请求头阶段按 Plugins、Metrics 入口组分别接纳，完整接收成功后才交付业务，探针不占业务额度。
+请求头阶段分别接纳计算、插件目录和详情、指标，默认上限为 32、4、32。完整接收后才交付业务，探针独立处理。
 公开操作由一次同步 POST 返回原始正文，旧 Job 查询/结果/取消 HTTP 路由退役。
-Plugins 许可覆盖接收、Job 等待、完整结果准备及实际发送尾部；输入移入 Job 后归还 HTTP 正文字节预留。
+计算许可覆盖接收、Job 等待、完整结果准备及实际发送尾部。输入移入 Job 后归还 HTTP 正文字节预留。
 目录、指标等已接纳的普通响应与完整结果共用正文发送所有权；IOBuf 在 socket 写入队列的最后引用释放后，
 才释放正文并归还入口许可。冷输入与冷结果使用独立的临时文件缓存。
 正文接收绝对期限固定为 60 秒，从请求头进入 DCP 起算。

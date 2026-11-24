@@ -526,8 +526,6 @@ struct Position {
     // @brief 每个距离网格的深度结构个数
     int NRz_per_range;
 
-    // @brief 距离间隔
-    double Delta_r;
     // @brief 水平方向角度间隔
     double Delta_theta;
 

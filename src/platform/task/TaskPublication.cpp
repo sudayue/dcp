@@ -16,9 +16,15 @@ TaskPublication::TaskPublication(NodeService& nodes, TaskPublicationOptions opti
     , m_localNode(std::move(options.localNode))
     , m_local(std::move(local))
     , m_streams(std::move(options.streams))
-    , m_nodeClient(options.remote, [directory = &nodes](const NodeSessionIdentity& session) {
-        return directory->IsCurrent(session);
-    })
+    , m_nodeClient(
+          options.remote,
+          [directory = &nodes](const NodeSessionIdentity& session) { return directory->IsCurrent(session); },
+          [this](const execution_contract::ExecutionState& state, const std::string& nodeInstanceId) {
+              if (m_tasks) {
+                  m_tasks->ReportExecutionState(state, nodeInstanceId);
+              }
+          }
+      )
 {
     const bool hasLocal = static_cast<bool>(m_local.execute);
     if (hasLocal != static_cast<bool>(m_local.relay) || hasLocal != static_cast<bool>(m_local.cancel) ||

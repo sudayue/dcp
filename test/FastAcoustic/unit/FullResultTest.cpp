@@ -257,6 +257,40 @@ TEST(FastAcousticFullResult, RayIrregularCoordinatesKeepTheActualReceiverAxes)
     EXPECT_EQ(Part(result, ResultKind::kRays).status, ResultStatus::kAvailable);
 }
 
+TEST(FastAcousticFullResult, CervenyPressureAgreesAcrossSparseAndNonuniformReceiverRanges)
+{
+    ThreadPool pool(1);
+    auto input = Input("Coherent");
+    input["BeamType"] = "C";
+    input["BeamWidth"] = "Minimum";
+    input["ResultParts"] = {"source_fields"};
+
+    const std::vector<double> ranges{1.0, 11.0, 21.0, 31.0, 41.0, 51.0, 61.0};
+    input["RecvRange"] = ranges;
+    const auto referenceBytes = Solve(input, pool);
+    const auto reference = Part(codec::Decode(referenceBytes), ResultKind::kSourceFields);
+
+    // 1 m 在首步内；51 m 作为末点时，积分步可能越过它。同一坐标声压与其他接收距离无关。
+    const std::vector<std::vector<std::size_t>> selections{{0}, {5}, {0, 5}, {0, 2, 5}};
+    for (const auto& indices : selections) {
+        input["RecvRange"] = nlohmann::json::array();
+        for (const auto index : indices) {
+            input["RecvRange"].push_back(ranges[index]);
+        }
+        const auto bytes = Solve(input, pool);
+        const auto field = Part(codec::Decode(bytes), ResultKind::kSourceFields);
+        ASSERT_EQ(field.count, indices.size());
+        for (std::size_t i = 0; i < indices.size(); ++i) {
+            SCOPED_TRACE(ranges[indices[i]]);
+            const float real = reference.values.Read<float>(2 * indices[i]);
+            const float imaginary = reference.values.Read<float>(2 * indices[i] + 1);
+            ASSERT_GT(std::hypot(real, imaginary), 0.0f);
+            EXPECT_FLOAT_EQ(field.values.Read<float>(2 * i), real);
+            EXPECT_FLOAT_EQ(field.values.Read<float>(2 * i + 1), imaginary);
+        }
+    }
+}
+
 TEST(FastAcousticFullResult, SourceAndArrayFieldsAndTlMatchIndependentNativeNumerics)
 {
     ThreadPool outputPool(1);

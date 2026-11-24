@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include <fcntl.h>
 #include <signal.h>
@@ -195,7 +196,7 @@ struct ManagedProcess::Impl
     void WaitAuthorization()
     {
         std::unique_lock<std::mutex> guard(mutex);
-        if (!changed.wait_for(guard, std::chrono::seconds(120), [this] { return authorized || stopping; }) ||
+        if (!changed.wait_for(guard, std::chrono::seconds(120), [this] { return authorized || stopRequested; }) ||
             !authorized) {
             state["phase"] = "failed";
             state["error"] = "未在初始期限内获得受管初始化授权";
@@ -248,17 +249,24 @@ struct ManagedProcess::Impl
                 bool terminate = false;
                 Json reply;
                 {
-                    std::lock_guard<std::mutex> guard(mutex);
-                    if (operation == "activate") {
+                    std::unique_lock<std::mutex> guard(mutex);
+                    if (operation == "activate" && !stopRequested) {
                         authorized = true;
                         changed.notify_all();
                     } else if (operation == "stop") {
-                        terminate = true;
-                        stopping = true;
+                        terminate = !std::exchange(stopRequested, true);
+                        if (!commandHandler) {
+                            stopping = true;
+                        }
                         changed.notify_all();
                     } else if (operation != "query") {
-                        SendReply(connection.Get(), {{"ok", false}, {"error", "受管操作非法"}});
-                        continue;
+                        const auto handler = commandHandler;
+                        guard.unlock();
+                        if (!handler || !handler(operation, request)) {
+                            SendReply(connection.Get(), {{"ok", false}, {"error", "受管操作非法或当前不可用"}});
+                            continue;
+                        }
+                        guard.lock();
                     }
                     reply = {{"ok", true}, {"result", state}};
                 }
@@ -287,6 +295,8 @@ struct ManagedProcess::Impl
     std::condition_variable changed;
     std::atomic<bool> stopping{false};
     bool authorized = false;
+    bool stopRequested = false;
+    CommandHandler commandHandler;
     std::thread worker;
 };
 
@@ -322,6 +332,23 @@ void ManagedProcess::Running(std::string instanceId)
         m_impl->state["instance_id"] = instanceId;
         m_impl->state["description"]["instance_id"] = std::move(instanceId);
         WriteRecord(m_impl->recordPath, m_impl->state);
+    }
+}
+
+void ManagedProcess::PublishInstanceId(std::string_view instanceId)
+{
+    if (m_impl) {
+        std::lock_guard<std::mutex> guard(m_impl->mutex);
+        m_impl->state["instance_id"] = instanceId;
+        WriteRecord(m_impl->recordPath, m_impl->state);
+    }
+}
+
+void ManagedProcess::SetCommandHandler(CommandHandler handler)
+{
+    if (m_impl) {
+        std::lock_guard<std::mutex> guard(m_impl->mutex);
+        m_impl->commandHandler = std::move(handler);
     }
 }
 

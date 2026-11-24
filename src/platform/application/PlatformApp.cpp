@@ -13,6 +13,7 @@
 #include <brpc/server.h>
 
 #include "PlatformGeneration.h"
+#include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "transport/RpcLimits.h"
 
@@ -149,7 +150,7 @@ bool PlatformApp::Start(std::string& error)
 
 bool PlatformApp::Stop()
 {
-    std::unique_ptr<PlatformGeneration> runtime;
+    PlatformGeneration* runtime;
     std::shared_ptr<StopAttempt> attempt;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -172,7 +173,7 @@ bool PlatformApp::Stop()
         m_stopping = true;
         m_condition.wait(lock, [this] { return !m_closePending; });
         m_admissionsClosed = true;
-        runtime = std::move(m_runtime);
+        runtime = m_runtime.get();
     }
     if (m_options.beforeStopDrain) {
         try {
@@ -183,18 +184,26 @@ bool PlatformApp::Stop()
     }
     const bool clean = runtime->Drain();
     if (clean) {
+        std::unique_ptr<PlatformGeneration> finished;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            finished = std::move(m_runtime);
+        }
         // 能力析构也可能触发查询或通知，必须在 App 生命周期锁外完成。
-        runtime.reset();
+        finished.reset();
     }
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!clean) {
-        m_runtime = std::move(runtime);
-    }
     m_stopping = false;
     attempt->clean = clean;
     attempt->completed = true;
     m_condition.notify_all();
     return clean;
+}
+
+bool PlatformApp::ConfirmPluginExit(std::string_view instanceId)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_runtime && IsValidUuid(instanceId) && m_runtime->ConfirmPluginExit(instanceId);
 }
 
 bool PlatformApp::RunUntilAskedToQuit()

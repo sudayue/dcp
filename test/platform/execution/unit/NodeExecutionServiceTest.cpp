@@ -1134,6 +1134,29 @@ TEST_F(TaskDeliveryTest, AuthorizedDisconnectKeepsUnknownExecutionUntilExactDrai
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
 }
 
+TEST_F(TaskDeliveryTest, ConfirmedProcessExitReleasesOnlyTheMatchingTaskAfterTransport)
+{
+    auto task = Prepare();
+    ASSERT_TRUE(task);
+    const auto taskId = task->Metadata().binding.taskId;
+    ASSERT_TRUE(m_tasks.BeginDelivery(task));
+    ASSERT_FALSE(Authorize(*task));
+    task->Complete(TaskReport::Failed(ExecutionCode::kTransportFailure, "插件进程退出", {}, {}, true));
+
+    m_tasks.ConfirmPluginExit(GenerateUuidV4());
+    ASSERT_TRUE(m_tasks.QueryExecutionState(taskId));
+    EXPECT_EQ(m_tasks.QueryExecutionState(taskId)->phase, execution_contract::ExecutionPhase::kAccepted);
+    m_tasks.ConfirmPluginExit(test::kTestInstanceId);
+    ASSERT_TRUE(m_tasks.QueryExecutionState(taskId));
+    EXPECT_EQ(m_tasks.QueryExecutionState(taskId)->phase, execution_contract::ExecutionPhase::kReturned);
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
+
+    task.reset();
+    m_owned.clear();
+    EXPECT_TRUE(m_tasks.Stop());
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
+}
+
 TEST_F(TaskDeliveryTest, SyntheticCommunicationTimeoutCannotClaimCompleteResultDelivery)
 {
     auto task = Prepare();
@@ -1148,6 +1171,27 @@ TEST_F(TaskDeliveryTest, SyntheticCommunicationTimeoutCannotClaimCompleteResultD
     EXPECT_FALSE(m_tasks.ReportTaskResult(id, test::kTestInstanceId, timeout));
     EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().pendingConfirmations, 0U);
     EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().executionClaimed, 1U);
+}
+
+TEST_F(TaskDeliveryTest, ProcessExitClosesMissingConfirmationAfterCompleteResult)
+{
+    auto task = Prepare();
+    ASSERT_TRUE(task);
+    const auto id = task->Metadata().binding.taskId;
+    ASSERT_TRUE(m_tasks.BeginDelivery(task));
+    ASSERT_FALSE(Authorize(*task));
+    auto result = Report(*task);
+    task->RecordDelivery(result);
+    task->Complete(result);
+    m_tasks.ConfirmPluginExit(test::kTestInstanceId);
+    EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId), Delivery::kResultReceived);
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
+
+    task.reset();
+    m_owned.clear();
+    EXPECT_TRUE(m_tasks.Stop());
+    EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().pendingConfirmations, 0U);
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
 }
 
 TEST_F(TaskDeliveryTest, FinalResultConfirmationCollectsAlreadyDrainedAndAcknowledgedRecord)

@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "dcp/ProtocolVersion.h"
+#include "node/NodeService.h"
 #include "node_execution.pb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginRegistrationTestSupport.h"
@@ -27,6 +28,8 @@
 #include "support/TaskStreamTestPeer.h"
 #include "support/WorkerTaskTestServer.h"
 #include "task/NodeExecutionClient.h"
+#include "task/TaskCoordinator.h"
+#include "task/TaskPublication.h"
 #include "task_lifecycle.pb.h"
 #include "transport/TaskExecution.h"
 
@@ -204,11 +207,12 @@ class DeadlinePublicationRelay final : public dcp::node::NodeExecutionService
 public:
     DeadlinePublicationRelay(
         NodeDispatchTarget target, std::chrono::steady_clock::time_point deadline,
-        std::function<bool(const NodeSessionIdentity&)> current = {}
+        std::function<bool(const NodeSessionIdentity&)> current = {},
+        NodeExecutionClient::ConfirmedExit confirmedExit = {}
     )
         : m_target(std::move(target))
         , m_deadline(deadline)
-        , m_client({}, std::move(current))
+        , m_client({}, std::move(current), std::move(confirmedExit))
     {
         if (m_server.AddService(this, brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             m_server.Start("127.0.0.1:0", nullptr) != 0) {
@@ -571,43 +575,61 @@ TEST_F(NodeExecutionClientTest, OpenStreamPredicateExceptionsProveNotStartedBefo
     }
 }
 
-TEST_F(NodeExecutionClientTest, OpenStreamUncertainReplyAfterPublicationKeepsMayContinue)
+TEST_F(NodeExecutionClientTest, OpenStreamReportsOnlyConfirmedExitAfterUncertainPublication)
 {
-    PublicationConfirmationService downstream(m_files);
-    downstream.invalidPublicationResponse = true;
-    downstream.known = false;
-    auto downstreamTarget = Target();
-    downstreamTarget.endpoint = downstream.Endpoint();
-    const auto deadline = std::chrono::steady_clock::now() + 3s;
-    DeadlinePublicationRelay upstream(downstreamTarget, deadline);
-    auto observed = upstream.observed.get_future();
-    auto target = Target();
-    target.endpoint = upstream.Endpoint();
-    NodeExecutionClient source;
-    auto completed = std::make_shared<std::promise<ExecutionOutcome>>();
-    auto result = completed->get_future();
-    test::ScopeExit cleanup([&] {
-        upstream.Close();
-        downstream.CloseStreams();
-        test::RequireTestDrain(m_streams->WaitDrained(2s), "不确定发布来源流");
-        test::RequireTestDrain(upstream.WaitDrained(2s), "不确定发布中转流");
-        test::RequireTestDrain(downstream.WaitDrained(2s), "不确定发布节点流");
-    });
-    Publish(source, target, test::TestInvocation(), deadline, [completed](ExecutionOutcome outcome) {
-        completed->set_value(std::move(outcome));
-    });
-    ASSERT_EQ(observed.wait_for(2s), std::future_status::ready);
-    const auto opened = observed.get();
-    ASSERT_TRUE(std::holds_alternative<TaskReport>(opened));
-    const auto& report = std::get<TaskReport>(opened);
-    EXPECT_EQ(report.Code(), ExecutionCode::kTransportFailure);
-    EXPECT_TRUE(report.ExecutionMayContinue());
-    EXPECT_FALSE(report.WasNotStarted());
-    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
-    EXPECT_TRUE(result.get().ExecutionMayContinue());
-    EXPECT_EQ(downstream.publications.load(), 1);
-    EXPECT_EQ(downstream.queries.load(), 1);
-    EXPECT_EQ(downstream.executions.load(), 0);
+    for (const bool known : {false, true}) {
+        SCOPED_TRACE(known);
+        PublicationConfirmationService downstream(m_files);
+        downstream.invalidPublicationResponse = true;
+        downstream.known = known;
+        auto downstreamTarget = Target();
+        downstreamTarget.endpoint = downstream.Endpoint();
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        int confirmedExits = 0;
+        DeadlinePublicationRelay upstream(
+            downstreamTarget, deadline, {},
+            [&](const execution_contract::ExecutionState& state, const std::string& reporter) {
+                EXPECT_EQ(state.taskId, downstream.publishedTaskId);
+                EXPECT_EQ(state.phase, execution_contract::ExecutionPhase::kDrained);
+                EXPECT_EQ(reporter, downstreamTarget.nodeInstanceId);
+                ++confirmedExits;
+            }
+        );
+        auto observed = upstream.observed.get_future();
+        auto target = Target();
+        target.endpoint = upstream.Endpoint();
+        NodeExecutionClient source;
+        auto completed = std::make_shared<std::promise<ExecutionOutcome>>();
+        auto result = completed->get_future();
+        test::ScopeExit cleanup([&] {
+            upstream.Close();
+            downstream.CloseStreams();
+            test::RequireTestDrain(m_streams->WaitDrained(2s), "不确定发布来源流");
+            test::RequireTestDrain(upstream.WaitDrained(2s), "不确定发布中转流");
+            test::RequireTestDrain(downstream.WaitDrained(2s), "不确定发布节点流");
+        });
+        Publish(source, target, test::TestInvocation(), deadline, [completed](ExecutionOutcome outcome) {
+            completed->set_value(std::move(outcome));
+        });
+        ASSERT_EQ(observed.wait_for(2s), std::future_status::ready);
+        const auto opened = observed.get();
+        ASSERT_TRUE(std::holds_alternative<TaskReport>(opened));
+        const auto& report = std::get<TaskReport>(opened);
+        EXPECT_EQ(report.Code(), ExecutionCode::kTransportFailure);
+        EXPECT_EQ(report.ExecutionMayContinue(), !known);
+        EXPECT_FALSE(report.WasNotStarted());
+        EXPECT_EQ(confirmedExits, known ? 1 : 0);
+        ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+        const auto outcome = result.get();
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kTransportFailure);
+        EXPECT_FALSE(outcome.WasNotStarted());
+        if (!known) {
+            EXPECT_TRUE(outcome.ExecutionMayContinue());
+        }
+        EXPECT_EQ(downstream.publications.load(), 1);
+        EXPECT_EQ(downstream.queries.load(), 1);
+        EXPECT_EQ(downstream.executions.load(), 0);
+    }
 }
 
 TEST_F(NodeExecutionClientTest, RootPredicateExceptionsNotifyOnceWithoutPublishing)
@@ -943,18 +965,53 @@ TEST_F(NodeExecutionClientTest, TimeoutKeepsChannelAndMarksAlgorithmUncertainty)
     EXPECT_EQ(client.ChannelCount(), 1U);
 }
 
-TEST_F(NodeExecutionClientTest, AppliedPublicationReplyLossQueriesOriginalTaskWithoutSendingInputAgain)
+TEST_F(NodeExecutionClientTest, AppliedPublicationReplyLossReclaimsRootAfterConfirmedExitAndTransportDrain)
 {
     PublicationConfirmationService server(m_files);
-    NodeExecutionClient client;
-    auto target = Target();
-    target.endpoint = server.Endpoint();
-    auto completed = std::make_shared<std::promise<ExecutionOutcome>>();
-    auto result = completed->get_future();
-    Publish(
-        client, target, test::TestInvocation(), std::chrono::steady_clock::now() + 2s,
-        [completed](ExecutionOutcome outcome) { completed->set_value(std::move(outcome)); }
+    const NodeSessionIdentity worker{server.Endpoint(), GenerateUuidV4()};
+    NodeService nodes(NodeServiceOptions{});
+    ASSERT_TRUE(nodes.Start());
+    ASSERT_TRUE(nodes.RegisterNode(worker.endpoint, worker.instanceId, 1).accepted);
+    const NodePluginReport report{
+        worker, {{GenerateUuidV4(), "127.0.0.1:9501", "测试插件", test::EnableAllOperations(m_server.advertisement)}}, 1
+    };
+    ASSERT_TRUE(nodes.ApplyReleaseReport(report).accepted);
+    TaskPublication publication(nodes, TaskPublicationOptions{{}, TaskStreamOptions{m_files}, {}});
+    TaskCoordinator tasks(
+        GenerateUuidV4(), nodes,
+        [&](NodeDispatchTarget target, BoundExecution execution, TaskPayloadReceiverFactory receive, TaskDone done) {
+            publication.Execute(target, std::move(execution), std::move(receive), std::move(done));
+        }
     );
+    publication.BindCoordinator(tasks);
+    payload::Payload input(std::string("{}"));
+    auto selected = nodes.PrepareRoot(
+        {m_server.advertisement.contract.release.pluginId, PayloadEncoding::kProtobuf, input.ByteSize(),
+         m_server.advertisement.publishedLimits.maxResultBytes}
+    );
+    ASSERT_TRUE(std::holds_alternative<RootSelection>(selected));
+    const auto rootId = GenerateUuidV4();
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    ASSERT_FALSE(tasks.AdmitRoot(
+        rootId, {GenerateUuidV4(), std::get<RootSelection>(std::move(selected)), deadline, input.ByteSize()}
+    ));
+    std::promise<TaskOutcome> completed;
+    auto result = completed.get_future();
+    test::ScopeExit cleanup([&] {
+        publication.Close();
+        test::RequireTestDrain(
+            publication.WaitDrainedUntil(std::chrono::steady_clock::now() + 2s), "发布补查根任务通信流"
+        );
+    });
+    TaskCoordinator::RootExecutionCallbacks callbacks;
+    callbacks.done = [&](TaskOutcome outcome) {
+        tasks.FinishRoot(rootId);
+        const auto snapshot = tasks.Snapshot();
+        EXPECT_EQ(snapshot.awaitingExecutionExit, 0U);
+        EXPECT_EQ(snapshot.activeCalls, 1U);
+        completed.set_value(std::move(outcome));
+    };
+    ASSERT_TRUE(tasks.TryExecuteRoot(rootId, input, std::move(callbacks)));
     ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
     const auto outcome = result.get();
     EXPECT_EQ(outcome.Code(), ExecutionCode::kTransportFailure);
@@ -962,10 +1019,11 @@ TEST_F(NodeExecutionClientTest, AppliedPublicationReplyLossQueriesOriginalTaskWi
     EXPECT_FALSE(outcome.ExecutionMayContinue());
     EXPECT_FALSE(outcome.WasNotStarted());
     EXPECT_EQ(server.queriedTaskId, server.publishedTaskId);
-    EXPECT_EQ(server.queriedNodeId, target.nodeInstanceId);
+    EXPECT_EQ(server.queriedNodeId, worker.instanceId);
     EXPECT_EQ(server.publications.load(), 1);
     EXPECT_EQ(server.queries.load(), 1);
     EXPECT_EQ(server.executions.load(), 0);
+    EXPECT_TRUE(tasks.WaitDrained(2s));
 }
 
 TEST_F(NodeExecutionClientTest, UnknownOrReturnedPublicationQueryKeepsUncertaintyWithoutRepublishing)

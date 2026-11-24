@@ -29,13 +29,22 @@
 namespace dcp {
 struct NodeExecutionClient::Impl
 {
-    Impl(NodeExecutionClientOptions options, std::function<bool(const NodeSessionIdentity&)> current)
+    Impl(
+        NodeExecutionClientOptions options, std::function<bool(const NodeSessionIdentity&)> current, ConfirmedExit exit
+    )
         : m_options(options)
         , isCurrent(std::move(current))
+        , confirmedExit(std::move(exit))
     {
     }
+    TaskReport ConfirmFailedPublication(
+        const std::shared_ptr<brpc::Channel>& channel, const std::string& taskId, const std::string& nodeInstanceId,
+        std::chrono::steady_clock::time_point deadline, TaskReport failure
+    ) const;
+
     NodeExecutionClientOptions m_options;
     std::function<bool(const NodeSessionIdentity&)> isCurrent;
+    const ConfirmedExit confirmedExit;
     mutable bthread::Mutex m_mutex;
     std::map<ChannelKey, std::shared_ptr<brpc::Channel>> m_channels;
 };
@@ -85,9 +94,10 @@ private:
 }  // namespace
 
 NodeExecutionClient::NodeExecutionClient(
-    NodeExecutionClientOptions options, std::function<bool(const NodeSessionIdentity&)> current
+    NodeExecutionClientOptions options, std::function<bool(const NodeSessionIdentity&)> current,
+    ConfirmedExit confirmedExit
 )
-    : m_impl(std::make_shared<Impl>(options, std::move(current)))
+    : m_impl(std::make_shared<Impl>(options, std::move(current), std::move(confirmedExit)))
 {
     if (options.connectTimeout <= 0 || options.timeout <= 0) {
         throw std::invalid_argument("NodeExecutionClient 连接与执行超时必须大于零");
@@ -145,10 +155,10 @@ void NodeExecutionClient::RemoveChannel(
     }
 }
 
-TaskReport NodeExecutionClient::ConfirmFailedPublication(
+TaskReport NodeExecutionClient::Impl::ConfirmFailedPublication(
     const std::shared_ptr<brpc::Channel>& channel, const std::string& taskId, const std::string& nodeInstanceId,
     std::chrono::steady_clock::time_point deadline, TaskReport failure
-)
+) const
 {
     auto& fact = std::get<execution_contract::ExecutionFailure>(failure.value).fact;
     if (fact == execution_contract::ExecutionFact::kNotStarted) {
@@ -182,9 +192,12 @@ TaskReport NodeExecutionClient::ConfirmFailedPublication(
         if (state && state->phase == execution_contract::ExecutionPhase::kDrained) {
             // Drained 证明实际借用已退出，不证明从未执行，也不能补造成功正文或重新派发。
             fact = execution_contract::ExecutionFact::kUnspecified;
+            if (confirmedExit) {
+                confirmedExit(*state, nodeInstanceId);
+            }
         }
     } catch (...) {
-        WARNLOG("发布确认查询异常，保留原任务执行不确定性");
+        WARNLOG("发布确认查询或退出通知异常");
     }
     return failure;
 }
@@ -261,7 +274,7 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                 std::get<execution_contract::ExecutionFailure>(std::move(classified.outcome.value)),
                 std::move(classified.outcome.message)
             };
-            return ConfirmFailedPublication(
+            return m_impl->ConfirmFailedPublication(
                 channel, metadata.binding.taskId, target.nodeInstanceId, deadline, std::move(publicationFailure)
             );
         }
@@ -272,7 +285,7 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                 ExecutionCode::kTransportFailure, "执行节点流握手响应组合或期限非法",
                 execution_contract::ExecutionFact::kMayContinue
             );
-            return ConfirmFailedPublication(
+            return m_impl->ConfirmFailedPublication(
                 channel, metadata.binding.taskId, target.nodeInstanceId, deadline, std::move(publicationFailure)
             );
         }
@@ -284,7 +297,7 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                     ExecutionCode::kInstanceMismatch, "发布握手返回非法错误",
                     execution_contract::ExecutionFact::kMayContinue
                 );
-                return ConfirmFailedPublication(
+                return m_impl->ConfirmFailedPublication(
                     channel, metadata.binding.taskId, target.nodeInstanceId, deadline, std::move(publicationFailure)
                 );
             }
@@ -385,8 +398,9 @@ void NodeExecutionClient::ExecuteTaskAsync(
                 std::move(failure.outcome.message)
             };
         };
-        callbacks.complete = [entry, taskId = metadata.binding.taskId, nodeInstanceId = target.nodeInstanceId, deadline,
-                              receipt, completion](TaskOutcome outcome) mutable {
+        callbacks.complete = [impl = m_impl, entry, taskId = metadata.binding.taskId,
+                              nodeInstanceId = target.nodeInstanceId, deadline, receipt,
+                              completion](TaskOutcome outcome) mutable {
             const auto observed = receipt->load();
             // 已完整接管的业务错误不能由本跳 Drained 改写；其 MayContinue 还可能描述未退出的子执行。
             if (observed != PublicationReceipt::kResultReceived && !outcome.IsSucceeded() && !outcome.WasNotStarted() &&
@@ -395,8 +409,9 @@ void NodeExecutionClient::ExecuteTaskAsync(
                 TaskReport publicationFailure{
                     std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)
                 };
-                auto report =
-                    ConfirmFailedPublication(entry, taskId, nodeInstanceId, deadline, std::move(publicationFailure));
+                auto report = impl->ConfirmFailedPublication(
+                    entry, taskId, nodeInstanceId, deadline, std::move(publicationFailure)
+                );
                 outcome = {
                     std::get<execution_contract::ExecutionFailure>(std::move(report.value)), std::move(report.message)
                 };

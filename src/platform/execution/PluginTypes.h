@@ -77,6 +77,7 @@ enum class PluginRemovalReason
     kRuntimeReplaced,
     kWorkerStopping,
     kUnregistered,
+    kProcessExited,
 };
 
 struct PluginRemoved

@@ -1400,7 +1400,7 @@ TEST_F(HttpServerTest, NonSubmitChunkedBodyMustBeActuallyEmpty)
     EXPECT_EQ(calls.load(), 1);
 }
 
-TEST_F(HttpServerTest, SaturatedPluginsAdmissionKeepsMetricsAndProbeAvailable)
+TEST_F(HttpServerTest, SaturatedDiscoveryAdmissionKeepsMetricsAndProbeAvailable)
 {
     auto options = Options();
     options.maxConcurrency = 1;
@@ -1472,8 +1472,10 @@ TEST_F(HttpServerTest, IncompleteUploadConsumesAdmissionAndKeepsOtherGroupsAvail
     EXPECT_EQ(other.response->statusCode, 503);
     EXPECT_EQ(calls.load(), 0);
     server.SetReady(true);
-    for (const auto path : {std::string_view("/api/dcp/v4/metrics"), std::string_view("/api/dcp/v4/status")}) {
-        const auto available = client.Request(brpc::HTTP_METHOD_GET, std::string(path));
+    for (const auto* path :
+         {"/api/dcp/v4/plugins", "/api/dcp/v4/plugins/test.input", "/api/dcp/v4/metrics", "/api/dcp/v4/status"}) {
+        SCOPED_TRACE(path);
+        const auto available = client.Request(brpc::HTTP_METHOD_GET, path);
         if (!available.response.has_value()) {
             FAIL() << available.transportError;
         }
@@ -1918,7 +1920,7 @@ TEST_F(HttpServerTest, DisconnectedChunkedResponseReturnsMemoryAndAdmissionWitho
     options.maxConcurrency = 1;
 
     dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
-        if (request.route.action == dcp::HttpAction::kDescribePlugin) {
+        if (request.body == "probe") {
             return Reply("");
         }
         return ResultReply(body);
@@ -1929,10 +1931,11 @@ TEST_F(HttpServerTest, DisconnectedChunkedResponseReturnsMemoryAndAdmissionWitho
     ASSERT_TRUE(connection.HasIncomingData(1s));
     connection.Abort();
     dcp::test::HttpClient client("127.0.0.1", m_port);
-    // Abort 先发断连事实，许可仍等真实 IOBuf 尾部；只轮询安全的空元数据响应，不重提计算。
+    // 用夹具的空响应探测计算组许可，避免在轮询中启动大结果发送。
     ASSERT_TRUE(dcp::test::PollUntil(
         [&] {
-            const auto probe = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.input");
+            const auto probe =
+                client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "probe", "application/json");
             return probe.response && probe.response->statusCode == 200;
         },
         2000

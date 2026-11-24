@@ -38,14 +38,18 @@ PARSER.add_argument('--benchmark', action='store_true')
 ARGS, REMAINING = PARSER.parse_known_args()
 
 
-def free_ports(count):
+def free_ports(count, excluded=()):
     sockets = []
+    ports = []
     try:
-        for _ in range(count):
+        while len(ports) < count:
             channel = socket.socket()
             channel.bind(('127.0.0.1', 0))
             sockets.append(channel)
-        return [channel.getsockname()[1] for channel in sockets]
+            port = channel.getsockname()[1]
+            if port not in excluded:
+                ports.append(port)
+        return ports
     finally:
         for channel in sockets:
             channel.close()
@@ -79,7 +83,7 @@ class ManagedRecoveryTest(unittest.TestCase):
                     'plugins/model/bin/dcp_plugin_model': 'dcp_plugin_model'}
         for target, name in programs.items():
             (self.prefix / target).symlink_to(ARGS.build_dir / 'bin' / name)
-        self.rpc, self.http, self.plugin = free_ports(3)
+        self.rpc, self.http = free_ports(2)
         self.config = self.prefix / 'conf/platform.yaml'
         self.original_config = json.dumps({'platform': {'role': 'combined',
                                                        'rpc_endpoint': '127.0.0.1:' + str(self.rpc),
@@ -167,7 +171,7 @@ class ManagedRecoveryTest(unittest.TestCase):
         manifest = {'plugin_executable': 'plugins/model/bin/dcp_plugin_model', 'config_root': 'plugins/model/conf'}
         (self.prefix / 'manifests/model.json').write_text(json.dumps(manifest))
         names = []
-        ports = free_ports(instances)
+        ports = free_ports(instances, (self.rpc, self.http))
         for index in range(instances):
             name = 'model_%02d' % index
             names.append(name)
@@ -229,6 +233,60 @@ class ManagedRecoveryTest(unittest.TestCase):
         self.assertIn('受管计算进入', console.read_text())
         request(self.prefix, 'shutdown')
         self.assertEqual(second.wait(timeout=15), 0)
+
+    def test_plugin_crash_releases_inflight_task_without_restarting_platform(self):
+        self.check_inflight_plugin_exit(restart_watchdog=False)
+
+    def test_watchdog_recovery_releases_inflight_task_of_dead_plugin(self):
+        self.check_inflight_plugin_exit(restart_watchdog=True)
+
+    def check_inflight_plugin_exit(self, *, restart_watchdog):
+        self.model()
+        daemon, before = self.start()
+        plugin = next(row for row in before['children'] if row['kind'] == 'plugin')
+        platform = next(row for row in before['children'] if row['kind'] == 'platform')
+        base_url = 'http://127.0.0.1:' + str(self.http) + '/api/dcp/v4/'
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def calculate(gate):
+            invocation = urllib.request.Request(base_url + 'plugins/model.test.1/calculate',
+                                                data=json.dumps(str(gate)).encode(),
+                                                headers={'Content-Type': 'application/json'})
+            with opener.open(invocation, timeout=10) as response:
+                return json.loads(response.read())
+
+        gate = self.prefix / 'crashed'
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            result = executor.submit(calculate, gate)
+            self.wait(lambda: Path(str(gate) + '.started').is_file())
+            if restart_watchdog:
+                daemon.kill()
+                daemon.wait()
+            os.kill(plugin['pid'], signal.SIGKILL)
+            with self.assertRaises(urllib.error.HTTPError) as failure:
+                result.result(timeout=10)
+            failure.exception.close()
+        if restart_watchdog:
+            self.wait(lambda: process_stat(plugin['pid']) is None)
+            daemon, _ = self.start(seconds=30)
+
+        def reclaimed():
+            with opener.open(base_url + 'metrics', timeout=1) as response:
+                return json.load(response)['tasks']['records'] == 0
+
+        def replacement():
+            state = request(self.prefix, 'status', timeout=1)
+            return state if state['phase'] == 'running' and any(
+                row['kind'] == 'plugin' and row['pid'] != plugin['pid'] for row in state['children']) else None
+
+        self.wait(reclaimed)
+        after = self.wait(replacement, seconds=30)
+        self.assertEqual(next(row['pid'] for row in after['children'] if row['kind'] == 'platform'), platform['pid'])
+        gate = self.prefix / 'replacement'
+        Path(str(gate) + '.release').write_text('继续')
+        self.assertEqual(calculate(gate), {'echo': str(gate)})
+        request(self.prefix, 'shutdown')
+        self.assertEqual(daemon.wait(timeout=15), 0)
 
     def test_recovers_only_the_missing_plugin(self):
         self.model(instances=2)

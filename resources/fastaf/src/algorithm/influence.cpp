@@ -1,5 +1,6 @@
 #include "influence.h"
 
+#include <algorithm>
 
 bool Init_Influence(InfluenceRayInfo&inflray,const Ray2DPoint &point0,RayID &rinit,
     const Vector2d &gradc,const Position&pos,const AnglesStructure&angles,const BeamStructure&beam,
@@ -185,7 +186,7 @@ bool Step_InfluenceCervenyRayCen(const Ray2DPoint &point0,const Ray2DPoint &poin
 
 
 bool Step_InfluenceCervenyCart(const Ray2DPoint &point0,const Ray2DPoint &point1,
-    InfluenceRayInfo &inflray,int is,std::complex<float> *uAllSources,
+    InfluenceRayInfo &inflray,std::complex<float> *uAllSources,
     const BdryType *Bdry,SSPStructure &ssp,
     int &iSegr,int& iSegz, double freq,
     const Position&pos,const BeamStructure&beam)
@@ -208,19 +209,13 @@ bool Step_InfluenceCervenyCart(const Ray2DPoint &point0,const Ray2DPoint &point1
 
     int32_t old_kmah = inflray.kmah;
     BranchCut(qB0, qB1, beam.BeamType.getBeamWidthType(),inflray.kmah );
-    if(is == 0) return true; 
-    if(point1.x.x() > pos.Rr[pos.NRr - 1]) {
-        return false;
-    }
-    double rA = point0.x.x();
-    double rB = point1.x.x();
-    if (IsDuplicatePoint(point0, point1, false)) return true;
-    // Compute upper index on rcvr line
-    // Assumes r is a vector of equally spaced points
-    int32_t irA = RToIR(rA, &pos);
-    int32_t irB = RToIR(rB, &pos);
-
-    if(irA >= irB) return true;
+    const double rA = point0.x.x();
+    const double rB = point1.x.x();
+    const bool continueRay = rB <= pos.Rr[pos.NRr - 1];
+    if (IsDuplicatePoint(point0, point1, false)) return continueRay;
+    // 贡献区间为 (rA, rB]，跨过末接收点的步长也须先累加。
+    const int irA = LastReceiverAtOrBefore(rA, pos);
+    const int irB = LastReceiverAtOrBefore(rB, pos);
 
     for(int32_t ir = irA + 1; ir <= irB; ++ir) 
     {
@@ -291,7 +286,7 @@ bool Step_InfluenceCervenyCart(const Ray2DPoint &point0,const Ray2DPoint &point1
         }
 
     }
-    return true;
+    return continueRay;
 }
 
 
@@ -400,6 +395,9 @@ bool Step_InfluenceGeoRayCen(
         }
         Compute_N_R_IR(nB, rB, irB, point1.x, rayn1, zR, *Pos);
 
+        // 几何射线中心分支沿用首接收点作为遍历下界。
+        irA = std::max(irA, 0);
+        irB = std::max(irB, 0);
         if(irA == irB) continue;
         // *** Compute contributions to bracketed receivers ***
         // Was previously the below, but changed to always step from A to B
@@ -627,8 +625,7 @@ bool Step_Influence(
         }
         else
         {
-            // return Step_InfluenceCervenyRayCen(point0, point1, inflray, is, uAllSources, Bdry, *Pos, *Beam);
-            return Step_InfluenceCervenyCart(point0, point1, inflray, is, uAllSources, 
+            return Step_InfluenceCervenyCart(point0, point1, inflray, uAllSources,
                 Bdry,*ssp, iSegr, iSegz,freq,*Pos, *Beam);
         }
     }
@@ -898,12 +895,16 @@ bool IsDuplicatePoint(const Ray2DPoint &point0, const Ray2DPoint &point1, bool c
     return isSmallValue(std::abs(point1.x.x() - point0.x.x()), point1.x.x(), const_thresh);
 }
 
-int RToIR(double r,const Position *Pos) //将距离转化为接收器索引
+int LastReceiverAtOrBefore(double range, const Position& position)
 {
-    double temp = (r - Pos->Rr[0]) / Pos->Delta_r;
-    if (std::abs(temp - std::round(temp)) < 1e-6){ temp = std::round(temp); }
-    return std::max(std::min((int)temp, Pos->NRr - 1), 0);
-
+    const auto* begin = position.Rr.data();
+    const auto* end = begin + position.NRr;
+    auto next = std::upper_bound(begin, end, range);
+    // 沿用等距轴近整数索引的舍入容差，以实际相邻接收点间距换算为米。
+    if (next != begin && next != end && *next - range < 1.0e-6 * (*next - next[-1])) {
+        ++next;
+    }
+    return static_cast<int>(next - begin) - 1;
 }
 
 void AdjustSigma(double &sigma,const Ray2DPoint&point0, const Ray2DPoint &point1,const InfluenceRayInfo &inflray,const BeamStructure &beam)//调整sigma
@@ -936,7 +937,7 @@ void Compute_N_R_IR(double &n,double &r,int &ir,const Vector2d &x,const Vector2d
 {
     n = (zR - x.y())/normal.y();
     r = x.x() + n * normal.x();
-    ir = RToIR(r, &Pos);
+    ir = LastReceiverAtOrBefore(r, Pos);
 }
 
 std::complex<double>PickEpsilon(double omega,double c,const Vector2d &gradc,double angle,double Dangle,

@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "PlatformOptions.h"
@@ -47,6 +48,8 @@ public:
     std::size_t PluginChannelCount() const;
     /** @brief 执行节点仍保留的准确scope与实际退出事实，供运维读取。 */
     std::vector<execution_contract::ExecutionState> ExecutionStates() const;
+    /** @brief 消费本机受管进程退出通知，排空期间仍可接收。 */
+    bool ConfirmPluginExit(std::string_view instanceId);
 
 private:
     friend class PlatformAppTestPeer;

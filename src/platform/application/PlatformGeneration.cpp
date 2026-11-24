@@ -482,6 +482,15 @@ std::vector<execution_contract::ExecutionState> PlatformGeneration::ExecutionSta
     return {};
 }
 
+bool PlatformGeneration::ConfirmPluginExit(std::string_view instanceId)
+{
+    if (auto* execution = FindExecution()) {
+        execution->ConfirmPluginExit(instanceId);
+        return true;
+    }
+    return false;
+}
+
 TaskInvocationClient& PlatformGeneration::ChildProxy()
 {
     auto* execution = FindExecution();

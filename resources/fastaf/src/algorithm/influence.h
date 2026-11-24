@@ -17,7 +17,7 @@ bool Step_InfluenceCervenyRayCen(const Ray2DPoint &point0,const Ray2DPoint &poin
     const BdryType *Bdry,const Position&pos,const BeamStructure&Beam);
 
 bool Step_InfluenceCervenyCart(const Ray2DPoint &point0,const Ray2DPoint &point1,
-    InfluenceRayInfo &inflray,int is,std::complex<double> *uAllSources,
+    InfluenceRayInfo &inflray,std::complex<float> *uAllSources,
     const BdryType *Bdry,SSPStructure &ssp,
     int &iSegr,int& iSegz,double freq,
     const Position&pos,const BeamStructure&beam);
@@ -76,7 +76,8 @@ void ScalePressure(double Dalpha,double c,VectorXd &r,std::complex<float> *uSing
 
 
 bool IsDuplicatePoint(const Ray2DPoint &point0, const Ray2DPoint &point1, bool const_thresh); //判断两个点是否重复
-int RToIR(double r,const Position *Pos); //将距离转化为接收器索引
+// 查询有序接收距离轴上的前驱索引；早于首接收点返回 -1。
+int LastReceiverAtOrBefore(double range, const Position& position);
 void AdjustSigma(double &sigma,const Ray2DPoint&point0, const Ray2DPoint &point1,const InfluenceRayInfo &inflray,const BeamStructure &beam);//调整sigma
 double GaussScaleFactor();//计算高斯尺度因子
 double QScalar(const Vector2d &q);

@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
@@ -272,19 +273,25 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         }
         bool IsClosed() const { return m_logicalClosed || m_stopReason.has_value(); }
         bool ExecutionClaimed() const { return m_executionClaimed; }
-        void RecordPluginReport() { m_pluginReportedExit = true; }
+        void RecordPluginReport() { m_pluginExit = std::max(m_pluginExit, PluginExit::kReported); }
+        void RecordProcessExit()
+        {
+            m_pluginExit = PluginExit::kProcessExited;
+            m_logicalClosed = true;
+            m_phase = execution_contract::ExecutionPhase::kDrained;
+        }
         void RecordReportAcknowledged() { m_reportAcknowledged = true; }
         void RetireControl() { m_controlRetired = true; }
-        bool PluginReportedExit() const { return m_pluginReportedExit; }
         bool ReportAcknowledged() const { return m_reportAcknowledged; }
         bool ControlRetired() const { return m_controlRetired; }
         bool CanDiscard() const
         {
-            const bool deliveryConfirmed = m_delivery == TaskDeliveryState::kPrepared ||
-                                           m_delivery == TaskDeliveryState::kReported ||
-                                           m_delivery == TaskDeliveryState::kCancelled;
+            const bool deliveryConfirmed =
+                m_delivery == TaskDeliveryState::kPrepared || m_delivery == TaskDeliveryState::kReported ||
+                m_delivery == TaskDeliveryState::kCancelled ||
+                (m_pluginExit == PluginExit::kProcessExited && m_delivery == TaskDeliveryState::kResultReceived);
             return IsDrained() && deliveryConfirmed && (m_reportAcknowledged || m_controlRetired) &&
-                   (!m_executionClaimed || m_pluginReportedExit);
+                   (!m_executionClaimed || m_pluginExit != PluginExit::kUnconfirmed);
         }
         bool NeedsObservation() const { return !IsDrained() || (!m_reportAcknowledged && !m_controlRetired); }
         execution_contract::ExecutionPhase Phase() const { return m_phase; }
@@ -326,8 +333,9 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             ERRLOG(
                 "待排空任务 task=%s raw_phase=%d transport_drained=%d plugin_exit=%d report_ack=%d "
                 "delivery=%d task_expired=%d task_owners=%ld",
-                Metadata().binding.taskId, static_cast<int>(m_phase), m_transportDrained, m_pluginReportedExit,
-                m_reportAcknowledged, static_cast<int>(m_delivery), m_task.expired(), m_task.use_count()
+                Metadata().binding.taskId, static_cast<int>(m_phase), m_transportDrained,
+                static_cast<int>(m_pluginExit), m_reportAcknowledged, static_cast<int>(m_delivery), m_task.expired(),
+                m_task.use_count()
             );
         }
         ExecutionObservation Observation() const
@@ -366,7 +374,13 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         // reportAcknowledged / controlRetired：原控制端确认，或可信会话已确认另一控制代次；两者不是同一事实。
         // 插件主动退出、结果确认及真实排空始终独立满足后才能回收已授权记录。
         bool m_executionClaimed = false;
-        bool m_pluginReportedExit = false;
+        enum class PluginExit
+        {
+            kUnconfirmed,
+            kReported,
+            kProcessExited,
+        };
+        PluginExit m_pluginExit = PluginExit::kUnconfirmed;
         bool m_reportAcknowledged = false;
         bool m_controlRetired = false;
         bool m_logicalClosed = false;
@@ -1132,6 +1146,29 @@ bool NodeExecutionService::ReportExecutionState(
 )
 {
     return m_impl->ObserveExecution(state, &reporterInstanceId);
+}
+
+void NodeExecutionService::ConfirmPluginExit(std::string_view instanceId)
+{
+    std::vector<std::shared_ptr<PluginReservation>> releasing;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
+        auto& tasks = m_impl->tasks;
+        releasing.reserve(tasks.size());
+        for (auto next = tasks.begin(); next != tasks.end();) {
+            const auto current = next++;
+            auto& record = current->second;
+            if (record.Target().instanceId != instanceId) {
+                continue;
+            }
+            record.RecordProcessExit();
+            if (auto reservation = record.TakeReleasedReservation()) {
+                releasing.push_back(std::move(reservation));
+            }
+            m_impl->TryRetireTask(current);
+        }
+        m_impl->condition.notify_all();
+    }
 }
 
 std::optional<execution_contract::ExecutionState> NodeExecutionService::QueryExecutionState(const std::string& taskId

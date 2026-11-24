@@ -2,6 +2,7 @@
 #define DCP_INFRA_PROCESS_MANAGED_PROCESS_H
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +18,7 @@ namespace dcp::process {
 class ManagedProcess final
 {
 public:
+    using CommandHandler = std::function<bool(std::string_view, const nlohmann::json&)>;
     explicit ManagedProcess(const std::filesystem::path& configPath);
     ~ManagedProcess();
     ManagedProcess(const ManagedProcess&) = delete;
@@ -25,6 +27,10 @@ public:
      * declaredName 非空时须与启动记录名称一致；名称语义由调用者确定，不解释描述内的业务字段。
      */
     void Describe(nlohmann::json description, std::optional<std::string_view> declaredName = std::nullopt);
+    /** @brief 在任何外部业务接纳前持久化本代实例标识，供退出监督使用。 */
+    void PublishInstanceId(std::string_view instanceId);
+    /** @brief 安装受管扩展命令；锁外同步执行，回调捕获须覆盖在途调用。 */
+    void SetCommandHandler(CommandHandler handler);
     /** @brief 业务初始化已完成；登记仍由 Platform 目录独立确认。 */
     void Running(std::string instanceId);
     /** @brief 正常边界记录实际返回码；SIGKILL 等无法执行本方法的退出保持未知。 */

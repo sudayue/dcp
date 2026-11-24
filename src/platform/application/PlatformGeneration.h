@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -72,6 +73,8 @@ public:
     std::size_t PluginChannelCount() const;
     /** @brief 取得本机执行状态快照；没有执行能力时返回空集合。 */
     std::vector<execution_contract::ExecutionState> ExecutionStates() const;
+    /** @brief 向本代执行能力交付本机插件进程退出证明。 */
+    bool ConfirmPluginExit(std::string_view instanceId);
     /** @brief 借用 execution 角色的远端子调用代理，不转移所有权。
      * @throws std::logic_error 角色尚未建立，或当前角色没有远端子调用代理（control/combined）。
      * 返回对象只在本代被 App 保有期间有效，调用者的使用须纳入 App 生命周期协调。

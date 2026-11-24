@@ -36,11 +36,6 @@ public:
 
     virtual void Preprocess(parameters &params) const override {
         auto &pos = params.Pos;
-        pos->Delta_r = 0.0;
-        if (pos->NRr > 2) {
-            pos->Delta_r = (pos->Rr[pos->NRr - 1] - pos->Rr[pos->NRr - 2]);
-        }
-        
         pos->NRz_per_range = (params.Beam->GridType ==Grid_Mode::MODE_I_Irregular) ? 1:pos->NRz;
         
         

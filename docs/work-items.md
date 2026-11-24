@@ -162,13 +162,12 @@ full p95 raw10.692ms、CBOR21.670ms，增加10.977ms；本轮Event131072条full�
 
 ## 外部 fastaf 上游问题
 
-`resources/fastaf/` 是外部模型副本。以下 12 项保留原问题和上游方向，原专属整改与测试已经撤回；
+`resources/fastaf/` 是外部模型副本。以下事项保留原问题和上游方向，原专属整改与测试已经撤回；
 本轮没有修复或重新证明其当前可达性。DCP 维护既有接入、宿主和传输边界，不在适配层改写数学规则。
 文件定位来自 2026-10-18 审查；实施前须核对上游版本、真实消费者和当前代码，不沿用旧行号。
 
 | 原编号/级别 | 外部定位与影响 | 上游建议及验收要点 |
 |---|---|---|
-| PG04 / P2 | src/module/input_Sz_Rz_RR.hpp 仅 NRr>2 设 Delta_r；src/algorithm/influence.cpp 的 Cerveny 小轴除零转整数，调用仍成功 | 按真实 Rr 坐标处理单点/双点/非均匀轴，核对首积分线段贡献；稀疏轴和近源独立物理参考 |
 | PG05 / P2 | include/bhc_params.h 的 Field_output.create 先改拥有模式再清旧 Data，浅/深切换可能误 free 或泄漏，非法尺寸污染状态 | 核对是否可删除无正式消费者的旧浅深复制/get API；保留 calculate 独占结果，覆盖失败及模式切换 |
 | PG06 / P2 | src/module/input_boundary.hpp 的 get_ATI/get_BTY 分配 N−2 却写 N−1 | 核实旧 getter 无消费者后删除；实际边界计算保留，越界负例由上游确认 |
 | PG07 / P2 | src/module/bhc_interface.cpp 多次裸 new；include/bhc_params.h 的 RayInfo 第二次分配失败会丢失既有拥有资源 | 参数/输出/工作缓存采用 RAII，RayInfo 禁止不安全复制；覆盖原 10 个分配点失败无泄漏 |
