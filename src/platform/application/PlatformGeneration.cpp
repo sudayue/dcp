@@ -137,13 +137,14 @@ void PlatformGeneration::Prepare()
 
     // 完整角色构造失败时没有后台任务或 Server 借用；成功后整代持有它，再登记 RPC。
     switch (m_options.role) {
-        case PlatformRole::kControl:
+        case PlatformRole::kControl: {
             // 控制角色没有本机执行能力，通过正式 RPC 派发到执行节点。
+            auto payloadQueries = MakePayloadQueries(m_files, m_projection);
             m_role = std::make_unique<ControlRuntime>(
-                m_options, m_instanceId, ControlStorage{m_files, m_resultFiles},
-                MakePayloadQueries(m_files, m_projection), std::nullopt
+                m_options, m_instanceId, ControlStorage{m_files, m_resultFiles}, std::move(payloadQueries), std::nullopt
             );
             break;
+        }
         case PlatformRole::kExecution: {
             // 远端登记客户端、任务代理和控制端口先全部建立；绑定异常时局部对象可直接安全销毁。
             auto execution = std::make_unique<ExecutionRuntime>(m_options, m_instanceId);

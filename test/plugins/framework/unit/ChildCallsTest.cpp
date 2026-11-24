@@ -310,9 +310,10 @@ void ExpectChildDispatchFailureCleanup(ChildDispatchFault fault)
                 *firstDone = std::move(done);
                 return dcp::plugin::WorkflowCancellation([firstDone, cancelled] {
                     if (!cancelled->exchange(true)) {
-                        (*firstDone)(ExecutionOutcome::Failed(
-                            ExecutionCode::kCancelled, "子调用已取消，真实尾部仍由完成捕获持有", {}, std::nullopt, true
-                        ));
+                        auto failure = dcp::execution_contract::ExecutionFailure::Create(
+                            ExecutionCode::kCancelled, dcp::execution_contract::ExecutionFact::kMayContinue
+                        );
+                        (*firstDone)({std::move(failure), "子调用已取消，真实尾部仍由完成捕获持有"});
                     }
                 });
             }),

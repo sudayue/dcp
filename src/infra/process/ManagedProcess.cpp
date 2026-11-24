@@ -237,7 +237,8 @@ struct ManagedProcess::Impl
                     }
                     data.append(buffer.data(), static_cast<std::size_t>(count));
                 }
-                if (data.size() > kRecordLimit || data.empty() || data.back() != '\n') {
+                const bool hasCompleteRecord = !data.empty() && data.back() == '\n';
+                if (data.size() > kRecordLimit || !hasCompleteRecord) {
                     continue;
                 }
                 const auto request = Json::parse(data);

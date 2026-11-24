@@ -6,22 +6,27 @@
 #include <brpc/controller.h>
 
 namespace dcp {
+
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionFact;
+using execution_contract::ExecutionFailure;
+using execution_contract::ExecutionOutcome;
+
 ExecutionTransportFailure ClassifyExecutionTransportFailure(int errorCode, std::string detail, std::string_view peer)
 {
-    using execution_contract::ExecutionCode;
-    using execution_contract::ExecutionOutcome;
     ExecutionTransportFailure failure;
-    const bool executionMayContinue = true;
     if (errorCode == static_cast<int>(brpc::ERPCTIMEDOUT)) {
-        failure.outcome = ExecutionOutcome::Failed(
-            ExecutionCode::kTimeout, std::string(peer) + " RPC 超时：" + detail, {}, std::nullopt, executionMayContinue
-        );
+        failure.outcome = {
+            ExecutionFailure::Create(ExecutionCode::kTimeout, ExecutionFact::kMayContinue),
+            std::string(peer) + " RPC 超时：" + detail,
+        };
         return failure;
     }
     if (errorCode == brpc::EINTERNAL) {
-        failure.outcome = ExecutionOutcome::Failed(
-            ExecutionCode::kInternal, "RPC 服务内部错误", {}, std::nullopt, executionMayContinue
-        );
+        failure.outcome = {
+            ExecutionFailure::Create(ExecutionCode::kInternal, ExecutionFact::kMayContinue),
+            "RPC 服务内部错误",
+        };
         return failure;
     }
     if (errorCode == brpc::EREQUEST) {
@@ -32,9 +37,10 @@ ExecutionTransportFailure ClassifyExecutionTransportFailure(int errorCode, std::
         failure.outcome = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, std::string(peer) + " RPC 容量已满");
         return failure;
     }
-    failure.outcome = ExecutionOutcome::Failed(
-        ExecutionCode::kTransportFailure, std::move(detail), {}, std::nullopt, executionMayContinue
-    );
+    failure.outcome = {
+        ExecutionFailure::Create(ExecutionCode::kTransportFailure, ExecutionFact::kMayContinue),
+        std::move(detail),
+    };
     failure.retireChannel = true;
     return failure;
 }
@@ -43,18 +49,15 @@ ExecutionTransportFailure ClassifyStreamHandshakeFailure(int errorCode, std::str
     if (errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED) {
         // 正式流握手在 RPC 准入或接纳流容量检查处拒绝；正文与执行授权尚未交付。
         ExecutionTransportFailure failure;
-        failure.outcome = execution_contract::ExecutionOutcome::Rejected(
-            execution_contract::ExecutionCode::kUnavailable, std::string(peer) + " RPC 容量已满"
-        );
+        failure.outcome = ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, std::string(peer) + " RPC 容量已满");
         return failure;
     }
     if (errorCode == brpc::EREQUEST) {
         ExecutionTransportFailure failure;
-        const bool executionMayContinue = true;
-        failure.outcome = execution_contract::ExecutionOutcome::Failed(
-            execution_contract::ExecutionCode::kTransportFailure, std::string(peer) + " 流握手无法建立：" + detail, {},
-            std::nullopt, executionMayContinue
-        );
+        failure.outcome = {
+            ExecutionFailure::Create(ExecutionCode::kTransportFailure, ExecutionFact::kMayContinue),
+            std::string(peer) + " 流握手无法建立：" + detail,
+        };
         failure.retireChannel = true;
         return failure;
     }

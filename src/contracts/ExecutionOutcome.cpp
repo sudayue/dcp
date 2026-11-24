@@ -21,7 +21,7 @@ std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& rece
     return std::nullopt;
 }
 ExecutionFailure ExecutionFailure::Create(
-    ExecutionCode code, std::string diagnostics, std::optional<int> externalCode, ExecutionFact fact
+    ExecutionCode code, ExecutionFact fact, std::string diagnostics, std::optional<int> externalCode
 )
 {
     switch (code) {
@@ -75,7 +75,7 @@ bool ExecutionOutcome::ExecutionMayContinue() const noexcept
 }
 ExecutionOutcome ExecutionOutcome::Rejected(ExecutionCode code, std::string message)
 {
-    return {ExecutionFailure::Create(code, {}, std::nullopt, ExecutionFact::kNotStarted), std::move(message)};
+    return {ExecutionFailure::Create(code, ExecutionFact::kNotStarted), std::move(message)};
 }
 ExecutionOutcome ExecutionOutcome::Succeeded(
     PayloadEncoding resultEncoding, std::string resultData, std::string message, ExecutionReceipt receipt
@@ -92,7 +92,7 @@ ExecutionOutcome ExecutionOutcome::Failed(
 )
 {
     const auto fact = executionMayContinue ? ExecutionFact::kMayContinue : ExecutionFact::kUnspecified;
-    return {ExecutionFailure::Create(code, std::move(diagnostics), externalCode, fact), std::move(message)};
+    return {ExecutionFailure::Create(code, fact, std::move(diagnostics), externalCode), std::move(message)};
 }
 ExecutionCode ExecutionOutcome::Code() const noexcept
 {
@@ -124,7 +124,7 @@ TaskReport TaskReport::Failed(
     const auto fact = executionMayContinue ? execution_contract::ExecutionFact::kMayContinue
                                            : execution_contract::ExecutionFact::kUnspecified;
     return {
-        execution_contract::ExecutionFailure::Create(code, std::move(diagnostics), externalCode, fact),
+        execution_contract::ExecutionFailure::Create(code, fact, std::move(diagnostics), externalCode),
         std::move(message)
     };
 }

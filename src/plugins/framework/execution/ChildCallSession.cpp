@@ -625,11 +625,11 @@ struct ChildCallSession::Impl
                         // 目标操作尚未选择，固定结果上限由握手绑定，不能继承父结果上限。
                         child.request.maxResultSize = 0;
                         child.request.deadline = callDeadline;
+                        const auto residence = retention == CallBatch::Retention::kConsumedSummary
+                                                   ? payload::PayloadResidence::kHot
+                                                   : payload::PayloadResidence::kCold;
                         TaskPayloadReceiverFactory receive =
-                            [completionState, index, receiveCapacity, files = owner->options->files,
-                             residence = retention == CallBatch::Retention::kConsumedSummary
-                                             ? payload::PayloadResidence::kHot
-                                             : payload::PayloadResidence::kCold](
+                            [completionState, index, receiveCapacity, files = owner->options->files, residence](
                                 PayloadEncoding, std::size_t bytes
                             ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
                             const auto admitted = completionState->AdmitResult(index, bytes);

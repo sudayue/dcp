@@ -206,8 +206,9 @@ ResultPartView Part(std::string_view name, CborValue value)
             if (complex)
                 Require(part.shape.back() == 2, "声学CBOR复数末维必须为real/imag");
             part.values = Numeric(Get(fields, "values"));
+            const auto expectedValueTag = part.kind == ResultKind::kTl ? 86U : 85U;
             Require(
-                part.values.tag == (part.kind == ResultKind::kTl ? 86U : 85U) && part.values.Size() == scalars,
+                part.values.tag == expectedValueTag && part.values.Size() == scalars,
                 "声学CBOR数值类型或维度与载荷不一致"
             );
             part.count = complex ? scalars / 2 : scalars;

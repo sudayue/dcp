@@ -153,7 +153,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
 
         std::optional<ExecutionOutcome> ValidateParent(const std::string& caller, TaskTimePoint now) const
         {
-            if (auto failure = tree.ValidateCaller(caller, now)) {
+            if (auto failure = tree.ValidateBoundTask(caller, now)) {
                 return AdmissionFailure(*failure);
             }
             return ValidateParentDestination(caller);
@@ -437,18 +437,25 @@ void TaskCoordinator::Impl::BindCall(
         !(target.operation.operation == operation)) {
         throw std::runtime_error("选择的发布和操作与已准入任务不符");
     }
-    const auto selectedOutput =
-        ResolveOutputEncoding(operation, child ? requestedOutput : root.selected.selectedOutputEncoding);
+    const auto expectedOutput = child ? requestedOutput : root.selected.selectedOutputEncoding;
+    const auto selectedOutput = ResolveOutputEncoding(operation, expectedOutput);
     if (!selectedOutput) {
         throw std::invalid_argument("本次选择的输出编码不属于冻结操作能力");
     }
-    auto execution = std::make_shared<const platform::TaskExecutionBinding>(platform::TaskExecutionBinding{
-        {{target.release, operation.name},
-         {taskId, root.tree.RootTaskId(), controlInstanceId, target.nodeInstanceId, target.pluginInstanceId},
-         task->RequestId(),
-         *selectedOutput},
-        target
-    });
+    execution_contract::ExecutionAssignment assignment{
+        .selection = {target.release, operation.name},
+        .binding =
+            {
+                .taskId = taskId,
+                .rootTaskId = root.tree.RootTaskId(),
+                .controlInstanceId = controlInstanceId,
+                .nodeInstanceId = target.nodeInstanceId,
+                .pluginInstanceId = target.pluginInstanceId,
+            },
+        .requestId = task->RequestId(),
+        .selectedOutputEncoding = *selectedOutput,
+    };
+    auto execution = std::make_shared<const platform::TaskExecutionBinding>(std::move(assignment), target);
     call->binding = execution;
     call->deadline = task->deadline;
     Root::Binding attachment(execution);
@@ -693,8 +700,9 @@ bool TaskCoordinator::CancelRoot(const std::string& rootTaskId, ExecutionCode re
         m_impl->ReclaimRoot(*root);
     }
     for (const auto& call : calls) {
-        const bool executionMayContinue = true;
-        call->Fail(ExecutionOutcome::Failed(reason, "根任务树已终止", {}, std::nullopt, executionMayContinue));
+        auto failure =
+            execution_contract::ExecutionFailure::Create(reason, execution_contract::ExecutionFact::kMayContinue);
+        call->Fail({std::move(failure), "根任务树已终止"});
     }
     for (const auto& [target, taskId] : targets) {
         m_impl->RequestCancellation(target, taskId, reason);
@@ -744,10 +752,10 @@ bool TaskCoordinator::CancelChild(
         }
     }
     for (const auto& call : calls) {
-        const bool executionMayContinue = true;
-        call->Fail(ExecutionOutcome::Failed(
-            ExecutionCode::kCancelled, "子调用树已取消", {}, std::nullopt, executionMayContinue
-        ));
+        auto failure = execution_contract::ExecutionFailure::Create(
+            ExecutionCode::kCancelled, execution_contract::ExecutionFact::kMayContinue
+        );
+        call->Fail({std::move(failure), "子调用树已取消"});
     }
     for (const auto& [target, taskId] : targets) {
         m_impl->RequestCancellation(target, taskId, ExecutionCode::kCancelled);

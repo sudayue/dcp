@@ -382,7 +382,7 @@ TEST_F(NodeExecutionClientTest, ReceivedBusinessFailureKeepsContinuationEvenIfTh
         downstream.losePublicationReply = false;
         downstream.phase = execution_contract::ExecutionPhase::kDrained;
         downstream.returnedFailure =
-            ExecutionFailure::Create(code, "子执行尚未退出", 17, execution_contract::ExecutionFact::kMayContinue);
+            ExecutionFailure::Create(code, execution_contract::ExecutionFact::kMayContinue, "子执行尚未退出", 17);
         auto target = Target();
         target.endpoint = downstream.Endpoint();
         NodeExecutionClient client;

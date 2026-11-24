@@ -290,8 +290,9 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 m_delivery == TaskDeliveryState::kPrepared || m_delivery == TaskDeliveryState::kReported ||
                 m_delivery == TaskDeliveryState::kCancelled ||
                 (m_pluginExit == PluginExit::kProcessExited && m_delivery == TaskDeliveryState::kResultReceived);
-            return IsDrained() && deliveryConfirmed && (m_reportAcknowledged || m_controlRetired) &&
-                   (!m_executionClaimed || m_pluginExit != PluginExit::kUnconfirmed);
+            const bool controlSettled = m_reportAcknowledged || m_controlRetired;
+            const bool pluginSettled = !m_executionClaimed || m_pluginExit != PluginExit::kUnconfirmed;
+            return IsDrained() && deliveryConfirmed && controlSettled && pluginSettled;
         }
         bool NeedsObservation() const { return !IsDrained() || (!m_reportAcknowledged && !m_controlRetired); }
         execution_contract::ExecutionPhase Phase() const { return m_phase; }

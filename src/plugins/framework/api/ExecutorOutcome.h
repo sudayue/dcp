@@ -50,16 +50,14 @@ struct ExecutorOutcome
         const auto fact = executionMayContinue ? execution_contract::ExecutionFact::kMayContinue
                                                : execution_contract::ExecutionFact::kUnspecified;
         return {
-            execution_contract::ExecutionFailure::Create(code, std::move(diagnostics), externalCode, fact),
+            execution_contract::ExecutionFailure::Create(code, fact, std::move(diagnostics), externalCode),
             std::move(message)
         };
     }
     static ExecutorOutcome Rejected(execution_contract::ExecutionCode code, std::string message)
     {
         return {
-            execution_contract::ExecutionFailure::Create(
-                code, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
-            ),
+            execution_contract::ExecutionFailure::Create(code, execution_contract::ExecutionFact::kNotStarted),
             std::move(message)
         };
     }

@@ -274,8 +274,8 @@ TaskReport Metadata(const TaskOutcome& outcome)
     const auto& failure = std::get<ExecutionFailure>(outcome.value);
     return {
         ExecutionFailure::Create(
-            failure.code, failure.diagnostics.substr(0, protocol::kMaxDiagnosticBytes), failure.externalCode,
-            failure.fact
+            failure.code, failure.fact, failure.diagnostics.substr(0, protocol::kMaxDiagnosticBytes),
+            failure.externalCode
         ),
         std::move(message)
     };
@@ -666,11 +666,16 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         return std::visit([](auto& endpoint) { return endpoint.Incoming(); }, call);
     }
 
-    bool Write(const butil::IOBuf& packet, bool completeResult = false)
+    enum class WriteKind
+    {
+        kOrdinary,
+        kResultTerminal,
+    };
+    bool Write(const butil::IOBuf& packet, WriteKind kind = WriteKind::kOrdinary)
     {
         while (!IsClosing() && Clock::now() < contract.Request().deadline) {
             int result;
-            if (completeResult) {
+            if (kind == WriteKind::kResultTerminal) {
                 // 终态写入是非阻塞操作；写成功与等待确认同锁迁移，期限检查不能插入两者之间。
                 std::lock_guard<std::mutex> lock(mutex);
                 if (IsClosing() || Clock::now() >= contract.Request().deadline) {
@@ -696,9 +701,9 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         }
         return false;
     }
-    bool WriteControl(const Frame& frame, bool completeResult = false)
+    bool WriteControl(const Frame& frame, WriteKind kind = WriteKind::kOrdinary)
     {
-        return Write(ControlPacket(frame), completeResult);
+        return Write(ControlPacket(frame), kind);
     }
 
     void DeliverCompletion(const TaskStreamSourceCallbacks* callbacks, TaskOutcome outcome)
@@ -933,7 +938,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             protocol::WriteTaskReport(contract.Request().requestId, report, frame.mutable_outcome());
             if (!outcome.IsSucceeded()) {
                 ObserveResult(report);
-                if (!WriteControl(frame, /*完整终态=*/true)) {
+                if (!WriteControl(frame, WriteKind::kResultTerminal)) {
                     Fail("失败结果写出失败");
                 }
                 return;
@@ -1052,7 +1057,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             }
             const auto& terminal = output->terminal;
             if (terminal) {
-                if (!WriteControl(*terminal, /*完整终态=*/true)) {
+                if (!WriteControl(*terminal, WriteKind::kResultTerminal)) {
                     throw std::runtime_error("发送完整结果通知失败");
                 }
             } else {

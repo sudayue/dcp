@@ -1520,7 +1520,7 @@ TEST_F(TaskStreamTest, BoundedResultMessagesKeepCompleteUtf8CharactersForSuccess
             m_service->resultMessage = prefix + "中文";
             if (failed) {
                 m_service->resultFailure = execution_contract::ExecutionFailure::Create(
-                    ExecutionCode::kExecutionFailed, diagnostics, std::nullopt, ExecutionFact::kMayContinue
+                    ExecutionCode::kExecutionFailed, ExecutionFact::kMayContinue, diagnostics
                 );
             } else {
                 m_service->resultFailure.reset();

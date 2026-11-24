@@ -76,8 +76,8 @@ struct ExecutionFailure
     ExecutionFact fact = ExecutionFact::kUnspecified;
     /** @brief 建立失败分支；成功码、未知状态码或未知执行事实抛出 std::invalid_argument。 */
     static ExecutionFailure Create(
-        ExecutionCode code, std::string diagnostics = {}, std::optional<int> externalCode = std::nullopt,
-        ExecutionFact fact = ExecutionFact::kUnspecified
+        ExecutionCode code, ExecutionFact fact = ExecutionFact::kUnspecified, std::string diagnostics = {},
+        std::optional<int> externalCode = std::nullopt
     );
     /** @brief 确认未启动，不能覆盖可能继续的事实。 */
     void ConfirmNotStarted();

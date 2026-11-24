@@ -114,7 +114,7 @@ struct TaskOutcome
         execution_contract::ExecutionFact fact = execution_contract::ExecutionFact::kMayContinue
     )
     {
-        return {execution_contract::ExecutionFailure::Create(code, {}, std::nullopt, fact), std::move(message)};
+        return {execution_contract::ExecutionFailure::Create(code, fact), std::move(message)};
     }
     bool WasNotStarted() const noexcept
     {

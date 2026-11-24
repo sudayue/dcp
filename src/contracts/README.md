@@ -76,7 +76,7 @@ enabled_operations 映射完整启用项的名称和实际字节预算，max_run
 不新增可安装 C++ SDK，不保留旧头文件或兼容别名。
 
 ExecutionFailure::Create 与 ConfirmNotStarted 集中维护失败码/执行事实的构造和冲突规则；
-Create 只接受明确的合法失败码，成功码、未知状态码和未知执行事实均拒绝。
+Create 先接收失败码和执行事实，诊断与外部错误码按需提供。成功码、未知状态码和未知执行事实均拒绝。
 正式成功回执的操作名与发布操作统一限制为 1～128 字节。
 ExecutionOutcome、TaskReport、transport 的 TaskOutcome 和 framework 的 ExecutorOutcome 直接组合该失败值，
 各自保留成功正文/交付元数据的所有权，不能互相冒充。RPC 错误直接读写 ExecutionError。

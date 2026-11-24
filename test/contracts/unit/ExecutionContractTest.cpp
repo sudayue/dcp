@@ -74,7 +74,7 @@ TEST(ExecutionContract, CompleteReportsCompareEveryDeliveryAndFailureField)
     }
 
     const TaskReport failed{
-        ExecutionFailure::Create(ExecutionCode::kTimeout, "诊断", 19, ExecutionFact::kMayContinue), "超时"
+        ExecutionFailure::Create(ExecutionCode::kTimeout, ExecutionFact::kMayContinue, "诊断", 19), "超时"
     };
     EXPECT_EQ(failed, failed);
     EXPECT_FALSE(failed != failed);
@@ -139,6 +139,8 @@ TEST(ExecutionContract, NotStartedProofCannotCoexistWithSuccessOrPossibleContinu
     auto success = Success("{}");
     EXPECT_THROW(success.ConfirmNotStarted(), std::invalid_argument);
     auto running = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "超时", {}, std::nullopt, true);
+    const auto runningWithFact = ExecutionFailure::Create(ExecutionCode::kTimeout, ExecutionFact::kMayContinue);
+    EXPECT_EQ(runningWithFact, std::get<ExecutionFailure>(running.value));
     EXPECT_THROW(running.ConfirmNotStarted(), std::invalid_argument);
     const auto rejected = ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "未派发");
     EXPECT_EQ(std::get<ExecutionFailure>(rejected.value).fact, ExecutionFact::kNotStarted);
@@ -174,7 +176,7 @@ TEST(ExecutionContract, FormalSuccessRejectsUnspecifiedEncoding)
 
 TEST(ExecutionContractTest, FailureConstructionPreservesDiagnosticsAndRejectsConflictingFacts)
 {
-    auto failure = ExecutionFailure::Create(ExecutionCode::kExecutionFailed, "诊断", 42, ExecutionFact::kMayContinue);
+    auto failure = ExecutionFailure::Create(ExecutionCode::kExecutionFailed, ExecutionFact::kMayContinue, "诊断", 42);
     EXPECT_EQ(failure.diagnostics, "诊断");
     EXPECT_EQ(failure.externalCode, 42);
     EXPECT_THROW(failure.ConfirmNotStarted(), std::invalid_argument);
@@ -183,9 +185,7 @@ TEST(ExecutionContractTest, FailureConstructionPreservesDiagnosticsAndRejectsCon
     // 刻意构造边界之外的枚举，验证失败事实不会被静默接受。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     const auto unknownFact = static_cast<ExecutionFact>(999);
-    EXPECT_THROW(
-        ExecutionFailure::Create(ExecutionCode::kInternal, {}, std::nullopt, unknownFact), std::invalid_argument
-    );
+    EXPECT_THROW(ExecutionFailure::Create(ExecutionCode::kInternal, unknownFact), std::invalid_argument);
     auto rejected = ExecutionFailure::Create(ExecutionCode::kCancelled);
     rejected.ConfirmNotStarted();
     EXPECT_EQ(rejected.fact, ExecutionFact::kNotStarted);

@@ -493,7 +493,9 @@ bool RuntimeDb::RefreshSnapshot()
     }
     auto rollback = butil::MakeScopeGuard([this] { sqlite3_exec(m_db.get(), "ROLLBACK", nullptr, nullptr, nullptr); });
     auto committed = Prepare(m_db.get(), "SELECT snapshot_sequence FROM runtime_meta WHERE singleton=1");
-    if (!committed || sqlite3_step(committed.get()) != SQLITE_ROW || sqlite3_column_int64(committed.get(), 0) <= 0) {
+    const bool hasCommittedSnapshot =
+        committed && sqlite3_step(committed.get()) == SQLITE_ROW && sqlite3_column_int64(committed.get(), 0) > 0;
+    if (!hasCommittedSnapshot) {
         return false;
     }
     if (!WriteMetadataLocked() || !CommitLocked()) {

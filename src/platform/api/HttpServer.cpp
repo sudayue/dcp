@@ -314,10 +314,11 @@ struct HttpServer::Impl
                 return butil::Status(ENOBUFS, "HTTP 共享正文容量不足");
             }
             try {
-                const auto required = m_body.size() + length;
-                if (required > m_body.capacity()) {
-                    const auto next = std::min(m_limits.maxLength, std::max(required, m_body.capacity() * 2));
-                    m_body.reserve(next);
+                const auto requiredSize = m_body.size() + length;
+                if (requiredSize > m_body.capacity()) {
+                    const auto growthTarget = std::max(requiredSize, m_body.capacity() * 2);
+                    const auto boundedCapacity = std::min(growthTarget, m_limits.maxLength);
+                    m_body.reserve(boundedCapacity);
                 }
                 m_body.append(static_cast<const char*>(data), length);
             } catch (...) {
@@ -505,8 +506,13 @@ struct HttpServer::Impl
             }
         }
     }
+    enum class SendEnd
+    {
+        kProductionComplete,
+        kAbortConnection,
+    };
     static void FinishSend(
-        const std::shared_ptr<SendQueue>& queue, const std::shared_ptr<SendState>& state, bool failed
+        const std::shared_ptr<SendQueue>& queue, const std::shared_ptr<SendState>& state, SendEnd end
     )
     {
         bool abort = false;
@@ -514,7 +520,7 @@ struct HttpServer::Impl
             std::lock_guard<std::mutex> lock(queue->mutex);
             // 生产结束只表示不再读取正文；准确连接与结果资源仍登记到所有块的真实尾部。
             state->producerFinished = true;
-            if (failed && !state->abortIssued) {
+            if (end == SendEnd::kAbortConnection && !state->abortIssued) {
                 state->abortIssued = true;
                 abort = true;
             }
@@ -570,7 +576,8 @@ struct HttpServer::Impl
             revision = state->progressRevision;
         }
         if (stopped || state->producerFinished) {
-            FinishSend(queue, state, stopped);
+            const auto end = stopped ? SendEnd::kAbortConnection : SendEnd::kProductionComplete;
+            FinishSend(queue, state, end);
             return;
         }
         if (cool) {
@@ -585,7 +592,7 @@ struct HttpServer::Impl
             return;
         }
         if (state->offset == state->body->result.ByteSize() && state->pending.empty()) {
-            FinishSend(queue, state, false);
+            FinishSend(queue, state, SendEnd::kProductionComplete);
             return;
         }
         if (state->pending.empty()) {
@@ -616,7 +623,7 @@ struct HttpServer::Impl
                 read != length) {
                 ReturnBlock(queue, body, state, index, generation);
                 ERRLOG("HTTP 结果读取失败：%s", error.c_str());
-                FinishSend(queue, state, true);
+                FinishSend(queue, state, SendEnd::kAbortConnection);
                 return;
             }
             butil::IOBuf block;
@@ -631,7 +638,7 @@ struct HttpServer::Impl
                     }
                 ) != 0) {
                 ReturnBlock(queue, body, state, index, generation);
-                FinishSend(queue, state, true);
+                FinishSend(queue, state, SendEnd::kAbortConnection);
                 return;
             }
             state->pending = std::move(block);
@@ -640,7 +647,7 @@ struct HttpServer::Impl
         const auto written = state->attachment->Write(state->pending);
         const auto writeError = errno;
         if (written != 0 && writeError != brpc::EOVERCROWDED) {
-            FinishSend(queue, state, true);
+            FinishSend(queue, state, SendEnd::kAbortConnection);
             return;
         }
         if (written == 0) {
@@ -670,19 +677,21 @@ struct HttpServer::Impl
                         if (!candidate->activated || candidate->working || candidate->queued || candidate->finished) {
                             continue;
                         }
+                        const bool stopRequested = queue->stopping || candidate->stopped;
                         if (candidate->producerFinished) {
                             const bool drained = std::ranges::none_of(candidate->body->blocks, [](const auto& block) {
                                 return block.held;
                             });
-                            if (drained || ((queue->stopping || candidate->stopped) && !candidate->abortIssued)) {
+                            if (drained || (stopRequested && !candidate->abortIssued)) {
                                 QueueLocked(*queue, candidate);
                             }
                             continue;
                         }
-                        if (queue->stopping || candidate->stopped ||
-                            (!candidate->pending.empty() && now >= candidate->retryAt) || CoolingDue(*candidate, now) ||
-                            (candidate->pending.empty() && (candidate->offset == candidate->body->result.ByteSize() ||
-                                                            HasFreeBlock(*candidate->body)))) {
+                        const bool hasPendingWrite = !candidate->pending.empty();
+                        const bool retryDue = hasPendingWrite && now >= candidate->retryAt;
+                        if (stopRequested || retryDue || CoolingDue(*candidate, now) ||
+                            (!hasPendingWrite && (candidate->offset == candidate->body->result.ByteSize() ||
+                                                  HasFreeBlock(*candidate->body)))) {
                             QueueLocked(*queue, candidate);
                         }
                     }
@@ -707,10 +716,10 @@ struct HttpServer::Impl
                 PumpSend(queue, state);
             } catch (const std::exception& error) {
                 ERRLOG("HTTP 结果发送异常：%s", error.what());
-                FinishSend(queue, state, true);
+                FinishSend(queue, state, SendEnd::kAbortConnection);
             } catch (...) {
                 ERRLOG("HTTP 结果发送发生未知异常");
-                FinishSend(queue, state, true);
+                FinishSend(queue, state, SendEnd::kAbortConnection);
             }
         }
     }
@@ -762,7 +771,7 @@ struct HttpServer::Impl
             state->queued = true;
             queue->changed.notify_one();
         } catch (...) {
-            FinishSend(queue, state, true);
+            FinishSend(queue, state, SendEnd::kAbortConnection);
         }
     }
     std::shared_ptr<SendState> WriteBody(
@@ -833,7 +842,7 @@ struct HttpServer::Impl
         try {
             WriteResponse(controller, std::move(response));
         } catch (...) {
-            FinishSend(sendQueue, state, true);
+            FinishSend(sendQueue, state, SendEnd::kAbortConnection);
             throw;
         }
         return state;
@@ -1022,7 +1031,7 @@ struct HttpServer::Impl
                 try {
                     completed->Run();
                 } catch (...) {
-                    FinishSend(sendQueue, sending, true);
+                    FinishSend(sendQueue, sending, SendEnd::kAbortConnection);
                     return;
                 }
                 ActivateSend(sendQueue, sending);

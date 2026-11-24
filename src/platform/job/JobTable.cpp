@@ -122,9 +122,7 @@ bool JobTable::FailPendingJob(const std::string& jobId, JobTimePoint now)
     CommitTerminal(
         found->second,
         JobFailure{
-            ExecutionFailure::Create(
-                ExecutionCode::kStopping, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
-            ),
+            ExecutionFailure::Create(ExecutionCode::kStopping, execution_contract::ExecutionFact::kNotStarted),
             "Master 停止，任务未派发"
         },
         now
@@ -153,9 +151,7 @@ bool JobTable::CancelJob(const std::string& jobId, JobTimePoint now, ExecutionCo
         (found->second.State() != JobState::kPending && found->second.State() != JobState::kRunning)) {
         return false;
     }
-    JobFailure failure{
-        ExecutionFailure::Create(reason, {}, std::nullopt, TerminationFact(found->second)), std::move(message)
-    };
+    JobFailure failure{ExecutionFailure::Create(reason, TerminationFact(found->second)), std::move(message)};
     CommitTerminal(found->second, std::move(failure), now);
     return true;
 }

@@ -113,8 +113,9 @@ size_t DcpFastAcoustic(const char* inputJson, double* tlOut, int& depthCount, in
             throw std::runtime_error("DCP：响应编码无效");
         }
     }
-    if (contentTypes != 1 ||
-        !((contentLengths == 1 && chunkedHeaders == 0) || (contentLengths == 0 && chunkedHeaders == 1))) {
+    const bool hasContentLength = contentLengths == 1 && chunkedHeaders == 0;
+    const bool hasChunkedEncoding = contentLengths == 0 && chunkedHeaders == 1;
+    if (contentTypes != 1 || !(hasContentLength || hasChunkedEncoding)) {
         throw std::runtime_error("DCP：响应缺少唯一类型或长度头");
     }
     const auto grid = DecodeTlField(response.body, capacity, tlOut);

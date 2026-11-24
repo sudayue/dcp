@@ -190,7 +190,7 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome, st
             if (auto error = ValidateSuccessfulResult(*current, *success)) {
                 evidence = {
                     execution_contract::ExecutionFailure::Create(
-                        ExecutionCode::kInternal, {}, std::nullopt, execution_contract::ExecutionFact::kMayContinue
+                        ExecutionCode::kInternal, execution_contract::ExecutionFact::kMayContinue
                     ),
                     std::move(*error)
                 };

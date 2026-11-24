@@ -53,7 +53,11 @@ function(dcp_finalize_module_roles)
             endforeach()
             string(REPLACE ";" "," ${kind}_json "${values}")
         endforeach()
-        list(APPEND records "{\"target\":\"${target}\",\"module\":\"${module}\",\"role\":\"${role}\",\"sources\":[${expected_json}],\"headers\":[${public_json}],\"private_headers\":[${private_json}]}")
+        string(CONCAT record
+            "{\"target\":\"${target}\",\"module\":\"${module}\",\"role\":\"${role}\","
+            "\"sources\":[${expected_json}],\"headers\":[${public_json}],\"private_headers\":[${private_json}]}"
+        )
+        list(APPEND records "${record}")
     endforeach()
     file(GLOB_RECURSE production LIST_DIRECTORIES false "${PROJECT_SOURCE_DIR}/src/*.cpp" "${PROJECT_SOURCE_DIR}/src/*.h")
     foreach(file IN LISTS production)

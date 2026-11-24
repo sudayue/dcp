@@ -466,14 +466,21 @@ class Watchdog:
         for child in self._children.values():
             child.expire_start_attempts(now, self._start_window)
             pid = child.process.pid if child.process is not None else None
-            remaining_start_budget = 0 if child.budget_exhausted else max(0, self._max_starts - len(child.starts))
+            starts_in_window = len(child.starts)
+            remaining_start_budget = 0 if child.budget_exhausted else max(0, self._max_starts - starts_in_window)
             resources = resources_snapshot.get(child.resource_group)
             if resources is None:
                 resources = child.resource_group.snapshot() if child.resource_group else dict(child.resource_status)
+            start_ticks = child.record.start_ticks if child.record else None
             children.append({
-                "kind": child.kind, "instance_name": child.name, "desired_running": child.desired_running,
+                "kind": child.kind,
+                "instance_name": child.name,
+                "desired_running": child.desired_running,
                 "enabled": child.kind == "platform" or child.name in self._enabled_instances,
-                "phase": child.phase, "pid": pid, "start_ticks": child.record.start_ticks if child.record else None, "starts_in_window": len(child.starts),
+                "phase": child.phase,
+                "pid": pid,
+                "start_ticks": start_ticks,
+                "starts_in_window": starts_in_window,
                 "budget_exhausted": child.budget_exhausted,
                 "remaining_start_budget": remaining_start_budget,
                 "last_exit_code": child.last_exit_code, "error": child.error,

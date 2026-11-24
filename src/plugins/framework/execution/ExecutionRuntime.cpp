@@ -28,6 +28,7 @@ using dcp::execution_contract::ExecutionFailure;
 
 namespace {
 using execution_contract::ExecutionCode;
+using execution_contract::ExecutionFact;
 
 using Clock = std::chrono::steady_clock;
 
@@ -43,9 +44,9 @@ void Deliver(ExecutorDone done, ExecutorOutcome result) noexcept
     }
 }
 
-ExecutorOutcome CallExpired(bool executionMayContinue)
+ExecutorOutcome CallExpired(ExecutionFact fact)
 {
-    return ExecutorOutcome::Failed(ExecutionCode::kTimeout, "调用期限已过", {}, std::nullopt, executionMayContinue);
+    return {ExecutionFailure::Create(ExecutionCode::kTimeout, fact), "调用期限已过"};
 }
 }  // namespace
 
@@ -306,7 +307,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             if (Clock::now() >= budget.deadline) {
-                Deliver(std::move(done), CallExpired(false));
+                Deliver(std::move(done), CallExpired(ExecutionFact::kUnspecified));
                 return;
             }
             bool cold = false;
@@ -551,7 +552,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 }
                 const auto now = Clock::now();
                 if (run->EvaluateDeadline(now) != Run::DeadlineState::kAvailable) {
-                    return CallExpired(false);
+                    return CallExpired(ExecutionFact::kUnspecified);
                 }
                 run->BeginExecution(now, options.configuration->execution.executionTimeout);
                 condition.notify_all();
@@ -652,7 +653,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 result = ExecutorOutcome::Failed(ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态");
             } else if (deadlineState != Run::DeadlineState::kAvailable) {
                 // 停止已接管 Runtime 时仍须交付过期结果，不能让看门狗分类掩盖调用超时。
-                result = CallExpired(false);
+                result = CallExpired(ExecutionFact::kUnspecified);
             }
             if (!result.IsSucceeded()) {
                 if (run->ChildMayContinue()) {
@@ -832,13 +833,13 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 state = ExecutionRuntimeState::kFaulted;
             }
             if (hasCompletion) {
-                auto result = CallExpired(executionMayContinue);
+                const auto fact = executionMayContinue ? ExecutionFact::kMayContinue : ExecutionFact::kUnspecified;
+                auto result = CallExpired(fact);
                 if (fault) {
-                    constexpr bool kExecutionMayContinue = true;
-                    result = ExecutorOutcome::Failed(
-                        ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态", {}, std::nullopt,
-                        kExecutionMayContinue
-                    );
+                    result = {
+                        ExecutionFailure::Create(ExecutionCode::kTimeout, ExecutionFact::kMayContinue),
+                        "执行超时，Runtime 已进入故障状态",
+                    };
                 }
                 expired->MarkTimedOut();
                 expired->ScheduleNotification(std::move(result));

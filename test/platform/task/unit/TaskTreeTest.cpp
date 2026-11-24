@@ -121,14 +121,14 @@ TEST(TaskTreeTest, WideTreeKeepsRelationsAtCapacityThroughRollbackAndCancellatio
     );
     EXPECT_EQ(tree.OpenTasks(), 1U);
     EXPECT_EQ(tree.CreatedTasks(), 1024U);
-    EXPECT_FALSE(tree.ValidateCaller("root", kNow));
+    EXPECT_FALSE(tree.ValidateBoundTask("root", kNow));
 }
 
 TEST(TaskTreeTest, OneBindingAndExactExecutionContract)
 {
     const TaskOperation operation{"workflow.run"};
     TaskTree tree({"root", "root-request", Release(), operation, kNow + 1s}, Snapshot());
-    EXPECT_EQ(tree.ValidateCaller("root", kNow), TaskAdmissionFailure::kInvalidCaller);
+    EXPECT_EQ(tree.ValidateBoundTask("root", kNow), TaskAdmissionFailure::kInvalidCaller);
     EXPECT_FALSE(tree.BindExecution(Binding(tree, "unknown")));
     EXPECT_FALSE(tree.BindExecution(Binding(tree, "root", "", "node", "plugin")));
     ASSERT_TRUE(tree.BindExecution(Binding(tree, "root")));
@@ -142,7 +142,7 @@ TEST(TaskTreeTest, OneBindingAndExactExecutionContract)
     EXPECT_FALSE(tree.CloseTask("unknown"));
     ASSERT_TRUE(tree.CloseTask("root"));
     EXPECT_FALSE(tree.CloseTask("root"));
-    EXPECT_EQ(tree.ValidateCaller("root", kNow), TaskAdmissionFailure::kClosed);
+    EXPECT_EQ(tree.ValidateBoundTask("root", kNow), TaskAdmissionFailure::kClosed);
     EXPECT_EQ(tree.OpenTasks(), 0U);
     EXPECT_NE(tree.Find("root"), tree.End());
 }
@@ -201,7 +201,7 @@ TEST(TaskTreeTest, EveryBoundOperationCanSpawnAndFinishedNodesStillCount)
     ));
     EXPECT_FALSE(tree.BindExecution(Binding(tree, "child", "other-control", "node", "plugin")));
     ASSERT_TRUE(tree.BindExecution(Binding(tree, "child")));
-    EXPECT_FALSE(tree.ValidateCaller("child", kNow));
+    EXPECT_FALSE(tree.ValidateBoundTask("child", kNow));
     ASSERT_TRUE(tree.CloseTask("child"));
     EXPECT_EQ(tree.CreatedTasks(), 2U);
     EXPECT_EQ(
@@ -231,12 +231,12 @@ TEST(TaskTreeTest, DeadlineDepthDuplicateAndCloseDoNotPartiallyAdmit)
         ),
         TaskAdmissionFailure::kDuplicateTask
     );
-    EXPECT_EQ(tree.ValidateCaller("child", kNow + 500ms), TaskAdmissionFailure::kDeadline);
-    EXPECT_EQ(tree.ValidateCaller("root", kNow + 1s), TaskAdmissionFailure::kDeadline);
+    EXPECT_EQ(tree.ValidateBoundTask("child", kNow + 500ms), TaskAdmissionFailure::kDeadline);
+    EXPECT_EQ(tree.ValidateBoundTask("root", kNow + 1s), TaskAdmissionFailure::kDeadline);
     EXPECT_EQ(tree.CreatedTasks(), 2U);
     tree.Close();
     EXPECT_EQ(tree.OpenTasks(), 2U);
-    EXPECT_EQ(tree.ValidateCaller("root", kNow), TaskAdmissionFailure::kClosed);
+    EXPECT_EQ(tree.ValidateBoundTask("root", kNow), TaskAdmissionFailure::kClosed);
     EXPECT_TRUE(tree.CloseTask("child"));
 }
 TEST(TaskTreeTest, CancellationTraversesOnlyMatchingSubtreesAndPreventsLaterAdmission)
@@ -257,8 +257,8 @@ TEST(TaskTreeTest, CancellationTraversesOnlyMatchingSubtreesAndPreventsLaterAdmi
     auto cancelled = tree.CancelChildCalls("root", "branch", kNow);
     ASSERT_TRUE(std::holds_alternative<std::vector<std::string>>(cancelled));
     EXPECT_EQ(std::get<std::vector<std::string>>(cancelled), (std::vector<std::string>{"branch", "leaf"}));
-    EXPECT_FALSE(tree.ValidateCaller("sibling", kNow));
-    EXPECT_EQ(tree.ValidateCaller("branch", kNow), TaskAdmissionFailure::kInvalidCaller);
+    EXPECT_FALSE(tree.ValidateBoundTask("sibling", kNow));
+    EXPECT_EQ(tree.ValidateBoundTask("branch", kNow), TaskAdmissionFailure::kInvalidCaller);
     EXPECT_EQ(tree.CreatedTasks(), 4U);
     EXPECT_TRUE(std::holds_alternative<std::vector<std::string>>(tree.CancelChildCalls("root", "future", kNow)));
     EXPECT_EQ(

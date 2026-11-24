@@ -691,9 +691,7 @@ std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
         selected.remaining_timeout() > requestedTimeout ||
         selected.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
         return TaskReport{
-            ExecutionFailure::Create(
-                ExecutionCode::kTransportFailure, {}, std::nullopt, execution_contract::ExecutionFact::kMayContinue
-            ),
+            ExecutionFailure::Create(ExecutionCode::kTransportFailure, execution_contract::ExecutionFact::kMayContinue),
             "子调用握手缺少有效操作合同或扩大了期限"
         };
     }
@@ -702,9 +700,7 @@ std::variant<TaskStreamContract, TaskReport> ReadSelectedOperation(
     request.deadline = TightenTaskDeadline(child.request.deadline, startedAt, selected.remaining_timeout());
     if (receivedAt >= request.deadline) {
         return TaskReport{
-            ExecutionFailure::Create(
-                ExecutionCode::kTimeout, {}, std::nullopt, execution_contract::ExecutionFact::kMayContinue
-            ),
+            ExecutionFailure::Create(ExecutionCode::kTimeout, execution_contract::ExecutionFact::kMayContinue),
             "子调用握手完成前冻结期限已到"
         };
     }

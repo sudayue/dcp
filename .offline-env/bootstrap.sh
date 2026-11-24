@@ -111,8 +111,11 @@ _DcpOfflineBootstrap()
         # flock 转换不保证原子性；取得写锁后重新核对，不重复发布另一进程已完成的缓存。
         flock -x "${DCP_CONAN_LEASE_FD}" || return 1
         exclusiveLease=true
-        [[ -f "${preparationMarker}" && "$(cat "${preparationMarker}")" == "${preparationDigest}" ]] &&
-            needsPrepare=false || needsPrepare=true
+        if [[ -f "${preparationMarker}" && "$(cat "${preparationMarker}")" == "${preparationDigest}" ]]; then
+            needsPrepare=false
+        else
+            needsPrepare=true
+        fi
         needsRestore=false
         if [[ "${DCP_OFFLINE_RESET:-0}" == 1 || ! -f "${marker}" ||
               "$(cat "${marker}")" != "${cacheDigest}" ||

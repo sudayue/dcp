@@ -27,8 +27,7 @@ bool CheckArchitecture(const std::filesystem::path& library, std::string& error)
     std::ifstream stream(library, std::ios::binary);
     std::array<unsigned char, sizeof(Elf64_Ehdr)> header{};
     stream.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()));
-    if (!stream || header[EI_MAG0] != ELFMAG0 || header[EI_MAG1] != ELFMAG1 || header[EI_MAG2] != ELFMAG2 ||
-        header[EI_MAG3] != ELFMAG3) {
+    if (!stream || std::memcmp(header.data(), ELFMAG, SELFMAG) != 0) {
         error = "算法库不是完整 ELF 文件: " + library.string();
         return false;
     }
@@ -156,7 +155,8 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
     if (returnCode != m_successCode) {
         auto message = "返回值 " + std::to_string(returnCode);
         // 原算法三项错误信息合并为说明，正文错误码不覆盖函数返回值或 DCP 公开错误码。
-        const auto details = nlohmann::json::parse(output, nullptr, false);
+        constexpr bool kAllowParseExceptions = false;
+        const auto details = nlohmann::json::parse(output, nullptr, kAllowParseExceptions);
         if (details.is_object()) {
             const auto errorCode = details.find("error_code");
             if (errorCode != details.end() && errorCode->is_number_integer()) {

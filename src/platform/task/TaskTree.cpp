@@ -147,7 +147,7 @@ bool TaskTree::DiscardUnboundTask(const std::string& taskId)
     m_nodes.erase(task);
     return true;
 }
-std::optional<TaskAdmissionFailure> TaskTree::ValidateTask(const std::string& taskId, TaskTimePoint now) const
+std::optional<TaskAdmissionFailure> TaskTree::ValidateBoundTask(const std::string& taskId, TaskTimePoint now) const
 {
     if (m_closed) {
         return TaskAdmissionFailure::kClosed;
@@ -164,15 +164,11 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateTask(const std::string& ta
     }
     return std::nullopt;
 }
-std::optional<TaskAdmissionFailure> TaskTree::ValidateCaller(const std::string& taskId, TaskTimePoint now) const
-{
-    return ValidateTask(taskId, now);
-}
 std::optional<TaskAdmissionFailure> TaskTree::ValidateChildCall(
     const std::string& taskId, const std::string& requestId, TaskTimePoint now
 ) const
 {
-    if (const auto failure = ValidateCaller(taskId, now)) {
+    if (const auto failure = ValidateBoundTask(taskId, now)) {
         return failure;
     }
     if (m_cancelledCalls.contains({taskId, requestId})) {
@@ -184,7 +180,7 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateExecution(
     const std::string& taskId, const dcp::PluginRelease& release, const TaskOperation& operation, TaskTimePoint now
 ) const
 {
-    if (const auto failure = ValidateTask(taskId, now)) {
+    if (const auto failure = ValidateBoundTask(taskId, now)) {
         return failure;
     }
     const auto node = Find(taskId);
@@ -269,7 +265,7 @@ std::variant<std::vector<std::string>, TaskAdmissionFailure> TaskTree::CancelChi
     const std::string& callerTaskId, const std::string& requestId, TaskTimePoint now
 )
 {
-    if (const auto failure = ValidateCaller(callerTaskId, now)) {
+    if (const auto failure = ValidateBoundTask(callerTaskId, now)) {
         return *failure;
     }
     const auto key = std::make_pair(callerTaskId, requestId);

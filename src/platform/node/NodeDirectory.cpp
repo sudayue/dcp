@@ -100,7 +100,10 @@ NodeRegistrationChange NodeDirectory::RegisterNode(
         state.lastHeartbeatAt = std::max(state.lastHeartbeatAt, now);
         const bool capacityChanged = state.slot->m_capacity != capacity;
         state.slot->m_capacity = capacity;
-        return {{true, std::nullopt}, recovering || capacityChanged};
+        return {
+            .result = {.accepted = true, .replacedSession = std::nullopt},
+            .directoryChanged = recovering || capacityChanged,
+        };
     }
 
     if (workerIterator != m_workers.end()) {
@@ -112,7 +115,10 @@ NodeRegistrationChange NodeDirectory::RegisterNode(
     state.slot = MakeWorkerSlot(endpoint, nodeInstanceId, capacity);
     decltype(m_workers) prepared;
     prepared.emplace(endpoint, std::move(state));
-    NodeRegistrationChange result{{true, std::move(replacedSession)}, true};
+    NodeRegistrationChange result{
+        .result = {.accepted = true, .replacedSession = std::move(replacedSession)},
+        .directoryChanged = true,
+    };
     m_workers.reserve(m_workers.size() + 1);
     workerIterator = m_workers.find(endpoint);
     if (workerIterator != m_workers.end()) {

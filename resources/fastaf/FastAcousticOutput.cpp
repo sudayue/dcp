@@ -320,7 +320,8 @@ void Rays(CborWriter& writer, CborEncoder& part, const bhc_interface& native, Re
             }
             launch[i] = info.rayResult[begin + i].SrcDeclAngle;
         }
-        auto map = writer.Map(descriptors, ordinary ? 3 : 1);
+        const auto descriptorFieldCount = ordinary ? 3 : 1;
+        auto map = writer.Map(descriptors, descriptorFieldCount);
         if (ordinary) {
             writer.Text(map, "sourceIndex");
             writer.Typed(map, sources.data(), count);

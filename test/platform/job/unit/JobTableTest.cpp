@@ -29,10 +29,7 @@ TaskDelivered DeliveredResult()
 }
 JobFailure FailedResult(ExecutionFact fact = ExecutionFact::kUnspecified)
 {
-    return {
-        execution_contract::ExecutionFailure::Create(ExecutionCode::kExecutionFailed, {}, std::nullopt, fact),
-        "算法失败"
-    };
+    return {execution_contract::ExecutionFailure::Create(ExecutionCode::kExecutionFailed, fact), "算法失败"};
 }
 JobTableOptions Options()
 {

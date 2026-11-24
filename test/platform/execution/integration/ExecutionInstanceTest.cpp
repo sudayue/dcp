@@ -286,9 +286,7 @@ public:
             return;
         }
         protocol::WriteExecutionError(
-            execution_contract::ExecutionFailure::Create(
-                businessError, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
-            ),
+            execution_contract::ExecutionFailure::Create(businessError, execution_contract::ExecutionFact::kNotStarted),
             "注入插件握手业务拒绝", response->mutable_error()
         );
     }

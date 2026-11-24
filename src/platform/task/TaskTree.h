@@ -131,8 +131,8 @@ public:
     bool DiscardUnboundTask(const std::string& taskId);
     /** @brief 关闭已绑定任务的调用权限；根关闭同时封口整树，记录仍保留。 */
     bool CloseTask(const std::string& taskId);
-    /** @brief 从记录校验已绑定且仍允许子调用的任务；阻塞边界后必须再次验证。 */
-    std::optional<TaskAdmissionFailure> ValidateCaller(const std::string& taskId, TaskTimePoint now) const;
+    /** @brief 校验任务已绑定、尚有逻辑权限且未过期限；阻塞边界后必须再次验证。 */
+    std::optional<TaskAdmissionFailure> ValidateBoundTask(const std::string& taskId, TaskTimePoint now) const;
     std::optional<TaskAdmissionFailure> ValidateChildCall(
         const std::string& taskId, const std::string& requestId, TaskTimePoint now
     ) const;
@@ -154,7 +154,6 @@ public:
     std::size_t OpenTasks() const noexcept;
 
 private:
-    std::optional<TaskAdmissionFailure> ValidateTask(const std::string& taskId, TaskTimePoint now) const;
     Nodes m_nodes;
     std::unordered_map<std::string, Iterator> m_tasks;
     std::shared_ptr<const PluginReleaseSnapshot> m_releases;
