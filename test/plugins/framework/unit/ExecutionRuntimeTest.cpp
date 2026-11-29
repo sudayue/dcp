@@ -102,7 +102,7 @@ PluginExecutionTask PreparedTask(
         maxInputBytes,
         maxResultBytes
     };
-    return {std::move(request.requestId), std::move(operation), std::move(request).TakeInput()};
+    return {std::move(request.requestId), std::move(operation), dcp::payload::Payload(request.Input())};
 }
 
 ExecutionRuntimeOptions MakeOptions(

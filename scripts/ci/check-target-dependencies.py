@@ -19,7 +19,8 @@ from build.cache_lease import build_cache_lease
 
 def load_module_roles(root=ROOT):
     """读取 CMake 的显式生产职责声明，目录位置不替代文件归属。"""
-    content = (root / "cmake/DcpModules.cmake").read_text(encoding="utf-8")
+    manifests = [root / "cmake/DcpModules.cmake", *sorted((root / "plugins").glob("*/cmake/Modules.cmake"))]
+    content = "\n".join(path.read_text(encoding="utf-8") for path in manifests)
     records = {}
     for target, module, role, body in re.findall(
             r"dcp_register_module\((\w+)\s+([\w.]+)\s+(\w+)(.*?)\n\)", content, re.S):
@@ -75,8 +76,8 @@ CORE_TESTS = {
 FAST_ACOUSTIC_CORE = {"dcp_fast_acoustic_core"}
 FAST_ACOUSTIC_OUTPUT = {"dcp_fast_acoustic_output"}
 FAST_ACOUSTIC_READER = {"dcp_fast_acoustic_cbor_reader"}
-FAST_ACOUSTIC_CONTRACT_HEADER = (ROOT / "resources/fastaf/AcousticResult.h").resolve()
-FAST_ACOUSTIC_OUTPUT_HEADER = (ROOT / "resources/fastaf/FastAcousticOutput.h").resolve()
+FAST_ACOUSTIC_CONTRACT_HEADER = (ROOT / "plugins/acoustic/algorithm/AcousticResult.h").resolve()
+FAST_ACOUSTIC_OUTPUT_HEADER = (ROOT / "plugins/acoustic/algorithm/FastAcousticOutput.h").resolve()
 FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor_test"}
 FAST_ACOUSTIC_READER_CONSUMERS = FAST_ACOUSTIC_READER | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
     "dcp_fast_acoustic_core_test", "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_result_example",
@@ -180,7 +181,7 @@ def is_acoustic_business(target):
 
 def forbidden(source, target):
     # 当前目标自己的源码和公共头不是跨模块依赖；职责改为 state 后也应成立。
-    if source == target:
+    if source == target or target == "dcp::" + source.removeprefix("dcp_"):
         return False
     if source == "dcp_platform_node_client" and is_target_link(target, {"dcp_platform_node_session"}):
         return True
@@ -252,9 +253,9 @@ def forbidden(source, target):
     return False
 
 
-def check_graph(graph):
+def check_graph(graph, required=None):
     """按生产目标身份检查；Standalone 和跨模块测试组合本身不受禁链约束。"""
-    errors = [f"缺少必需生产目标：{name}" for name in sorted(REQUIRED - graph.keys())]
+    errors = [f"缺少必需生产目标：{name}" for name in sorted((REQUIRED if required is None else required) - graph.keys())]
     legacy = {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_execution_rpc_codec",
               "dcp_acoustic_sdk", "dcp_acoustic_sdk_internal", "dcp_master", "dcp_worker", "dcp_standalone",
               "dcp_platform_core", "dcp_platform_runtime", "dcp_platform_rpc", "dcp_platform_app", "dcp_plugin_app",
@@ -378,7 +379,7 @@ def layer_source_errors(path, source):
     for include in includes:
         candidates = [Path(path).parent / include, ROOT / "src" / include,
                       ROOT / "src/platform" / include, ROOT / "src/modules" / include,
-                      ROOT / "src/plugins/FastAcoustic" / include]
+                      ROOT / "plugins/acoustic/src" / include]
         dependency = next((header_owner(candidate) for candidate in candidates if header_owner(candidate)), None)
         dep_role = MODULE_ROLES.get(dependency, {}).get("role")
         if generation and (include.endswith(".pb.h") or include.startswith("google/protobuf/")
@@ -416,7 +417,10 @@ def check_layer_sources(root=ROOT):
                     owners[relative] = target
                     if not (root / relative).is_file():
                         errors.append(f"职责声明文件不存在：{relative}")
-    for path in sorted((root / "src").rglob("*")):
+    paths = list((root / "src").rglob("*"))
+    for directory in (root / "plugins").glob("*/src"):
+        paths.extend(directory.rglob("*"))
+    for path in sorted(paths):
         if path.suffix in {".h", ".cpp"}:
             relative = path.relative_to(root).as_posix()
             if records and relative not in owners:
@@ -425,12 +429,30 @@ def check_layer_sources(root=ROOT):
     return errors
 
 
+def configured_module_roles(build_dir):
+    """按显式构建选择取得应有清单，不用已生成清单掩盖缺失目标。"""
+    cache = (build_dir / "CMakeCache.txt").read_text()
+    selected = re.search(r"^DCP_PLUGINS:STRING=(.*)$", cache, re.M)
+    plugins = set(selected.group(1).split(";")) if selected else set()
+    platform = re.search(r"^DCP_BUILD_PLATFORM:BOOL=ON$", cache, re.M) is not None
+    records = {}
+    for target, record in MODULE_ROLES.items():
+        if not platform and (target.startswith("dcp_platform") or target == "dcp_process_signal"):
+            continue
+        files = record["sources"] + record["headers"]
+        owners = {file.split("/")[1] for file in files if file.startswith("plugins/")}
+        if owners and not owners <= plugins:
+            continue
+        records[target] = record
+    return records
+
+
 def check_configured_roles(build_dir):
     """配置清单必须与现行 CMake 声明一致，缺失或旧配置不能当作通过证据。"""
     records = json.loads((build_dir / "dcp-module-roles.json").read_text(encoding="utf-8"))
     configured = {record["target"]: {key: record[key] for key in ("module", "role", "sources", "headers", "private_headers")}
                   for record in records}
-    if configured != MODULE_ROLES or len(configured) != len(records):
+    if configured != configured_module_roles(build_dir) or len(configured) != len(records):
         return ["构建职责清单与现行生产声明不一致"]
     return []
 
@@ -575,9 +597,9 @@ def acoustic_header_errors(target, headers, source_file=None):
         path = str(header).replace("\\", "/")
         resolved = Path(header).resolve()
         repository_plugin = resolved.is_relative_to(ROOT / "src/plugins")
-        acoustic_plugin_private = resolved.is_relative_to(ROOT / "src/plugins/FastAcoustic")
+        acoustic_plugin_private = resolved.is_relative_to(ROOT / "plugins/acoustic/src")
         owner = header_owner(Path(header))
-        native_implementation = (resolved.is_relative_to(ROOT / "resources/fastaf") and
+        native_implementation = (resolved.is_relative_to(ROOT / "plugins/acoustic/algorithm") and
                                  resolved != FAST_ACOUSTIC_CONTRACT_HEADER)
         if target in FAST_ACOUSTIC_READER and (
                 native_implementation or re.search(r"/nlohmann/|/Eigen/|/eigen3/", path) or
@@ -603,13 +625,13 @@ def acoustic_source_errors(target, source_file):
     source = Path(source_file).resolve()
     if target not in FAST_ACOUSTIC_CORE:
         return []
-    if (not source.is_relative_to((ROOT / "resources/fastaf").resolve()) or
-            source == (ROOT / "resources/fastaf/FastAcousticOutput.cpp").resolve()):
+    if (not source.is_relative_to((ROOT / "plugins/acoustic/algorithm").resolve()) or
+            source == (ROOT / "plugins/acoustic/algorithm/FastAcousticOutput.cpp").resolve()):
         return [f"原核未直接编译纯求解维护源码：{target} -> {source}"]
     return []
 
 
-def check_acoustic_headers(records, build_dir, configured_targets=()):
+def check_acoustic_headers(records, build_dir, configured_targets=None):
     """已编译消费者按实际依赖检查，所有源码再检查显式私有路径，防止转接头绕过。"""
     errors = []
     recorded = set()
@@ -633,7 +655,9 @@ def check_acoustic_headers(records, build_dir, configured_targets=()):
             errors.append(f"{domain}实际编译依赖未包含源文件：{record.source_path}")
         errors.extend(acoustic_header_errors(target, headers, source_file=record.source_path))
     required = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER | {"dcp_fast_acoustic_plugin"}
-    required |= HEADER_TARGETS & set(configured_targets)
+    if configured_targets is not None:
+        required &= set(configured_targets)
+        required |= HEADER_TARGETS & set(configured_targets)
     for target in sorted(required - recorded):
         domain = "FastAcoustic"
         errors.append(f"缺少{domain}实际编译记录：{target}")
@@ -676,7 +700,7 @@ def check_runtime_headers(records, build_dir):
     return errors
 
 
-def check_build(build_dir, configured_targets=()):
+def check_build(build_dir, configured_targets=None, module_roles=None):
     """验证实际编译头依赖、独立测试链接命令和动态加载库；任何缺失均失败。"""
     build_dir = build_dir.resolve()
     entries = json.loads((build_dir / "compile_commands.json").read_text(encoding="utf-8"))
@@ -688,7 +712,7 @@ def check_build(build_dir, configured_targets=()):
     errors = check_compilation_policy(records, build_dir)
     errors.extend(check_acoustic_headers(records, build_dir, configured_targets))
     errors.extend(check_runtime_headers(records, build_dir))
-    errors.extend(check_declared_build(records, build_dir))
+    errors.extend(check_declared_build(records, build_dir, module_roles))
     scanned = set()
     owners = {}
     production = set(MODULE_ROLES)
@@ -698,7 +722,7 @@ def check_build(build_dir, configured_targets=()):
     for source, targets in owners.items():
         if len(targets) > 1:
             errors.append(f"生产实现重复归属：{source} -> {', '.join(sorted(targets))}")
-    for target in sorted(CORES | CORE_TESTS):
+    for target in sorted((CORES | CORE_TESTS) if configured_targets is None else (CORES | CORE_TESTS) & set(configured_targets)):
         target_records = [record for record in records if record.target == target]
         if not target_records:
             errors.append(f"缺少核心实际编译记录：{target}")
@@ -743,21 +767,22 @@ def check_build(build_dir, configured_targets=()):
     return errors
 
 
-def check_declared_build(records, build_dir):
+def check_declared_build(records, build_dir, module_roles=None):
     """所有生产编译单元都有真实对象和头闭包，私有头不能经转接跨目标传播。"""
+    module_roles = MODULE_ROLES if module_roles is None else module_roles
     errors = []
     seen = set()
-    private = {file: target for target, record in MODULE_ROLES.items() for file in record["private_headers"]}
+    private = {file: target for target, record in module_roles.items() for file in record["private_headers"]}
     for record in records:
         target = record.target
-        if target not in MODULE_ROLES:
+        if target not in module_roles:
             continue
         source = record.source_path.resolve()
         if not source.is_relative_to(ROOT):
             errors.append(f"生产编译单元不在仓库内：{target} -> {source}")
             continue
         relative = source.relative_to(ROOT).as_posix()
-        if relative not in MODULE_ROLES[target]["sources"]:
+        if relative not in module_roles[target]["sources"]:
             errors.append(f"编译单元与声明归属不一致：{target} -> {relative}")
         seen.add((target, relative))
         output = record.object_path
@@ -779,11 +804,11 @@ def check_declared_build(records, build_dir):
                 errors.append(f"生产实际头闭包违反模块依赖：{target} -> {relative_header}")
             if relative_header in private and private[relative_header] != target:
                 errors.append(f"生产目标包含另一目标私有头：{target} -> {relative_header}")
-            if MODULE_ROLES[target]["role"] == "values" and (
+            if module_roles[target]["role"] == "values" and (
                     is_rpc(str(header)) or header.name.endswith(".pb.h") or
                     dependency in STATE | TRANSPORT | ASSEMBLY):
                 errors.append(f"值目标实际头闭包含同步或协议实现：{target} -> {header}")
-    for target, record in MODULE_ROLES.items():
+    for target, record in module_roles.items():
         for source in record["sources"]:
             if (target, source) not in seen:
                 errors.append(f"缺少生产实际编译记录：{target} -> {source}")
@@ -796,10 +821,18 @@ def main(argv=None):
     try:
         with build_cache_lease(arguments.build_dir):
             graph = load_configured_graph(arguments.build_dir)
-            errors = check_graph(graph)
+            roles = configured_module_roles(arguments.build_dir)
+            required = SHARED_PROTOCOL | set(roles)
+            if "dcp_platform" in roles:
+                required |= PLATFORM_PROTOCOL
+            if any(name in graph for name in CORE_TESTS):
+                required |= {name for name in CORE_TESTS if "dcp_platform" in roles or not name.startswith("dcp_platform")}
+            if "dcp_fast_acoustic_plugin" in roles:
+                required |= FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER
+            errors = check_graph(graph, required)
             errors.extend(check_configured_roles(arguments.build_dir))
             errors.extend(check_layer_sources())
-            errors.extend(check_build(arguments.build_dir, graph))
+            errors.extend(check_build(arguments.build_dir, graph, roles))
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         errors = [str(error)]
     if errors:

@@ -4,6 +4,90 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-11-29 插件 SDK 作者边界收敛
+
+基线为 DCP `9e3f40e6` 加已有拆仓及本轮工作区修改。保留用户原有改动，DCP 主仓库未提交。
+两个独立仓库与 submodule 检出已同步本地提交，gitlink 已更新；未推送外部远端：
+
+- acoustic：`8cd48d29c1177bb7ee168b17b9414be74d30e528`。
+- model：`0853d3d75a52f75f499e33c7ba8d0ad810ac5802`。
+
+固定 SDK 维护入口为 `sdk/`；安装公开头由 26 个收窄为 19 个，不含内部执行头与生成 Proto。
+作者请求不公开 RuntimeAdmissionLease、Payload、TakeInput；其字节值实现进入 plugin_api。
+输入先销毁正文再归还信用，移动赋值也保留此顺序。上下文端口和装配构造器仅供内部绑定。
+公共 CLI、ManagedProcess 与退出记录收回 RunPluginMain，HostApp/Shutdown/实例代次配置不再安装。
+算法源码未改；公共依赖版本和选项集中到 sdk/conan/dependencies.py，插件只声明额外依赖，
+独立构建通过安装的 prepare.py 准备同一依赖图；没有新增 Conan SDK 发布包。
+
+实际环境：WSL/Ubuntu、x86_64、GCC 15.2、CMake 4.2.3、Conan 2.29.1、LLVM 18、Release。
+构建与完整测试命令：
+
+~~~bash
+DCP_BUILD_JOBS=4 DCP_OFFLINE=1 ./scripts/build.sh release --plugins acoustic,model
+PYTHONPATH=/home/ss/workspace/dcp/build/verification/review-python NODE_PATH=/home/ss/workspace/dcp/build/verification/cbor-phase1-20261105/cross-language/node/node_modules DCP_BUILD_JOBS=4 python3 -B scripts/ci/run-isolated-tests.py release --suite all -- --parallel 2
+~~~
+
+- 联合构建通过，完整 Release **135/135**，310.56 秒，普通 UID、独立网络空间并移除 DAC 绕过能力。
+  最后入口参数改为同步借用后，SDK 消费、Model CLI 与宿主生命周期 **3/3** 定向复验通过。
+- `python3 -B test/scripts/test_plugin_sdk.py --build-dir build/release --isolate-sources`：**5/5**。
+  覆盖安装搬移及隐藏 src/test/plugins 后编译运行；API 单独链接、字节移动/赋值及重复释放；
+  公共头自包含、未传播 brpc/protobuf/yaml-cpp/spdlog 编译依赖；CLI 描述失败及互斥参数；
+  缺少插件和 Conan 失败退出码传播。SDK-only 最终构建及同一测试 **5/5** 通过。
+- `source .offline-env/bootstrap.sh --quiet` 后执行证据脚本
+  `python3 -B build/sdk-boundary/validate_standalone.py /tmp/dcp-standalone-0c9oukv7`：
+  安装 SDK 的 prepare.py 在匹配 profile/lock、禁远程和禁止补编译依赖条件下准备两个仓外插件；
+  隐藏 DCP 源码后实际构建、运行，声学 **7/7**、Model **1/1**；最终入口签名调整后同样复验通过。
+- 离线清单回归 **11/11**、分发生成器 **11/11**、验证入口规则 **22/22** 通过。
+  公共清单静态提取、分发暂存与 Docker 依赖层均同步；SHA256SUMS 仅更新涉及的 verify.py 校验值。
+- 所有已选消费者顺序编译后，`scripts/ci/check-target-dependencies.py --build-dir build/release` 通过：
+  标准分区、JSON 功能面、生产禁链、真实头依赖、独立测试链接和动态库。先行检查遇到 STALE
+  Ninja 依赖记录的失败保留，不计通过；顺序重建消费者后取得有效闭包。
+- 本轮 18 个手写 C++ 文件 clang-format-18 检查、三个仓库 diff --check 及生产裸输出规则通过。
+  请求、宿主启动/代次与两个 Main 共五个编译单元运行 clang-tidy-18；入口新增的参数复制提示已消除。
+  既有头文件的 const 成员/局部常量命名和冗余初始化提示不扩展整改，不把非阻断检查解释为零提示。
+
+证据目录：`build/sdk-boundary/`，包含基线、构建、完整/定向测试、仓外消费和静态检查日志。
+本轮不替代 GCC 13 最低工具链、aarch64、完整 Docker 构建、外部算法实机及 sanitizer 验收，
+不改变 RPC/HTTP/Model ABI、算法结果和既有部署机制。
+
+## 2026-11-27—28 插件独立仓库与最小 CMake SDK
+
+源码基线为 DCP `9e3f40e6` 加本次工作区修改，主仓库未创建提交；保留本轮前已有改动。
+acoustic/model 的相关历史分别提取到同级独立仓库，通过 `plugins/acoustic`、`plugins/model`
+可选 submodule 接入，当前仅使用本地相对 URL，未配置外部远端、未推送。
+
+- acoustic：`5b2025a7d0b884055c1870c210a5ca24c5028afe`，含算法、reader、测试和声学夹具来源历史。
+- model：`8d1afed97b15daccbf122591c2d9971dc2101aad`，含加载宿主、两 ABI 夹具及测试。
+- SDK 直接导出现有作者接口、宿主和必要支持目标；未新增运行时抽象、协议或通用插件包格式。
+- 迁移后 57 个声学 `.cpp/.h/.hpp` 与原 DCP HEAD 逐字一致；科学实现未修改。
+
+证据目录：`build/plugin-split/`。环境为 WSL x86_64、普通 UID 1000、GCC 15.2、CMake 4.2.3、
+Conan 2.29.1；联合构建并行 4，正式测试并行 2，沿用项目网络和 DAC 隔离。
+第三方依赖复用现有离线 profile/lock；独立插件验证使用 `--no-remote --build=never`。
+
+| 实际验证 | 结果 |
+|---|---|
+| `DCP_BUILD_JOBS=4 DCP_OFFLINE=1 ./scripts/build.sh release` | 无插件核心构建通过 |
+| 同入口追加 `--plugins acoustic,model` | 两插件联合 Release 构建通过 |
+| 已配置依赖下，`cmake -S . -B build/plugin-split/sdk-only -DDCP_BUILD_PLATFORM=OFF -DDCP_PLUGINS=` 并构建 | SDK-only 通过；不构建 Platform 或具体插件 |
+| `validate_single_builds.py` 在上述目录依次配置 model/acoustic 并构建对应目标 | 两种单插件实际构建均通过，随后恢复空插件配置 |
+| `test/scripts/test_plugin_sdk.py --build-dir build/plugin-split/sdk-only --isolate-sources` | 3/3，通过 SDK 安装移位、隐藏 DCP src/test/plugins 后编译链接运行；选择失败路径通过 |
+| `validate_standalone.py` 使用安装 SDK，在临时源码副本构建两插件并隐藏 DCP src/test/plugins | acoustic 7/7、model 1/1；正式 acoustic inspect 成功 |
+| `validate_core_absence.py` 隐藏全部具体插件源码 | 核心构建入口、安装、身份库及门禁脚本 5/5，通过 |
+| `DCP_BUILD_JOBS=4 python3 -B scripts/ci/run-isolated-tests.py release --suite all -- --parallel 2` | 最终 135/135，通过，314.98 秒 |
+| `scripts/ci/check-target-dependencies.py --build-dir build/release` | 标准分区、JSON 功能面、职责、链接和实际头闭包通过 |
+| `scripts/verify.py output`、`format --all`；Python AST；两种 diff check | 通过 |
+| 临时 Git 索引中按 `.gitmodules` 初始化两个仓库并核对 gitlink | 实际检出通过；独立仓库与 submodule HEAD 相同且工作树干净 |
+
+全量测试提供 `PYTHONPATH=build/verification/review-python` 和
+`NODE_PATH=build/verification/cbor-phase1-20261105/cross-language/node/node_modules`。
+覆盖三种声学 HTTP 拓扑、两 Model ABI、任务取消/真实排空、完整组件包安装升级与既有运维行为。
+前轮路径和夹具失败保留在分阶段日志中，修复后完成定向复验及上述最终全量验收，不以旧结果代替。
+
+未运行 Debug、Sanitizer、aarch64、最低工具链实机、远程 CI 或完整 Docker 构建。
+未重测历史性能；迁移后的性能工具回归尝试因未准备其专属性能二进制夹具未完成，不记为通过，
+也不改变此前科学性能判定。普通独立科学测试、正式进程与真实交付消费者已通过。
+
 ## 2026-11-25 主分支合入后输出门禁与离线校验修复
 
 `v3.0.0` 已快进至 `9e3f40e6`，本次验证覆盖该提交加本轮门禁、回归及校验清单修改。

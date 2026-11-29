@@ -20,6 +20,7 @@ RUN expected=$(cut -d " " -f1 /tmp/dcp-cache/source.sha256) \
     && printf "%s  %s\n" "$expected" /tmp/dcp-cache/source.tgz | sha256sum -c - \
     && conan cache restore /tmp/dcp-cache/source.tgz && rm -r /tmp/dcp-cache
 COPY VERSION conanfile.py ./
+COPY sdk/conan/ sdk/conan/
 COPY conan/ conan/
 COPY scripts/build/dependencies.py scripts/build/cache_lease.py scripts/build/
 RUN python3 scripts/build/dependencies.py prepare \

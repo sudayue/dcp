@@ -93,3 +93,8 @@ RuntimeActivity 是唯一计算额度账本，ready 按首次执行与父任务�
 作者上下文的 `deadline` 和派发给子任务的期限都使用调用绝对期限。
 `StopRequested()` 查询 Runtime 当前的算法看门狗，恢复活动后继续消耗剩余算法预算。
 取消、超时、停止及真实退出规则不变，运行时不进行内存估算、计费或等待。
+
+作者请求不公开准入租约、内部 Payload 或输入转移接口。运行时只注入不透明输入寿命；
+正文销毁后才归还信用，移动和显式 ReleaseInput 保持此顺序。
+PluginExecutionContext 的调用端口与装配构造器为私有；内部 PluginContextPorts 绑定现有会话，
+不安装到 SDK。外部通过 Execute 参数消费上下文，默认空上下文仅供无子调用的适配测试。

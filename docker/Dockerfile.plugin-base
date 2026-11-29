@@ -3,7 +3,7 @@ ARG BUILD_BASE=dcp-build-base:24.04-amd64
 FROM ${BUILD_BASE} AS builder
 WORKDIR /workspace/dcp
 COPY . .
-RUN DCP_USE_OFFLINE_ENV=0 DCP_OFFLINE=1 ./scripts/build.sh prod \
+RUN DCP_USE_OFFLINE_ENV=0 DCP_OFFLINE=1 ./scripts/build.sh prod --plugins acoustic,model \
     && cmake --install build/release --prefix /opt/dcp --component model \
     && cmake --install build/release --prefix /opt/dcp --component acoustic
 FROM ubuntu:24.04

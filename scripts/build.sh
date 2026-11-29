@@ -10,7 +10,7 @@ OFFLINE_ENV_DIR="${ROOT_DIR}/.offline-env"
 usage() {
     cat <<'USAGE'
 用法:
-  scripts/build.sh [debug|release|prod|clean] [--verbose] [--cache-restore <file>]
+  scripts/build.sh [debug|release|prod|clean] [--verbose] [--cache-restore <file>] [--plugins acoustic,model] [--sdk-only]
 
 命令:
   debug     编译 Debug 版本；登记测试，但默认不编译测试
@@ -22,6 +22,9 @@ usage() {
   -v, --verbose          显示 Conan 依赖详情、CMake 配置信息和完整编译命令
   --cache-restore <file>  从 Conan cache tarball 恢复依赖缓存（离线构建用）
                           自动校验 sha256（如果 <file>.sha256 存在）
+
+  --plugins <names>     显式选择逗号分隔的插件，默认不构建具体插件
+  --sdk-only            只构建框架与 SDK，不构建 Platform
 
 环境变量:
   DCP_OFFLINE=1           离线模式：conan install 添加 --no-remote，禁止网络访问
@@ -43,11 +46,21 @@ USAGE
 }
 
 MODE="debug"
+PLUGINS=""
+BUILD_PLATFORM=ON
 CACHE_RESTORE_FILE=""
 VERBOSE=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --plugins)
+            PLUGINS="${2:?--plugins 需要插件列表}"
+            shift 2
+            ;;
+        --sdk-only)
+            BUILD_PLATFORM=OFF
+            shift
+            ;;
         -v|--verbose)
             VERBOSE=true
             shift
@@ -115,6 +128,14 @@ if [[ ! "${BUILD_JOBS}" =~ ^[1-9][0-9]*$ ]]; then
     echo "错误: DCP_BUILD_JOBS 必须为正整数。" >&2
     exit 1
 fi
+
+IFS=, read -ra SELECTED_PLUGINS <<< "${PLUGINS}"
+for plugin in "${SELECTED_PLUGINS[@]}"; do
+    if [[ ! -f "${ROOT_DIR}/plugins/${plugin}/CMakeLists.txt" ]]; then
+        echo "错误：所选插件 ${plugin} 尚未初始化，请执行 git submodule update --init plugins/${plugin}" >&2
+        exit 1
+    fi
+done
 
 # 已解析 help/clean/无效模式后才恢复环境，避免只查看帮助也写入缓存。
 if [[ "${DCP_USE_OFFLINE_ENV:-1}" == "1" && -z "${CACHE_RESTORE_FILE}" ]]; then
@@ -213,6 +234,7 @@ CONAN_INSTALL_LOG="${BUILD_DIR}/conan-install.log"
 if ! conan install "${ROOT_DIR}" \
         -of="${BUILD_DIR}" \
         -s "build_type=${BUILD_TYPE}" \
+        -o "&:plugins=${PLUGINS}" \
         "${CONAN_PROFILE_ARGS[@]}" \
         "${CONAN_LOCK_ARGS[@]}" \
         -c:h="tools.build:jobs=${BUILD_JOBS}" \
@@ -230,6 +252,8 @@ cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
     -DCMAKE_TOOLCHAIN_FILE="${BUILD_DIR}/conan_toolchain.cmake" \
     "${CMAKE_EXTRA_ARGS[@]}" \
+    -DDCP_BUILD_PLATFORM="${BUILD_PLATFORM}" \
+    -DDCP_PLUGINS="${PLUGINS//,/;}" \
     -DDCP_USE_CONAN=ON -G Ninja
 
 python3 "${ROOT_DIR}/scripts/build/cache_lease.py" "${BUILD_DIR}"

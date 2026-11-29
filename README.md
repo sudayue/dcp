@@ -11,7 +11,7 @@ combined 在同一进程装配正式控制与执行组件，本地直接派发�
 北向使用 HTTP v4，内部使用 RPC。公开计算入口以一次同步 POST 返回原始结果正文。
 Bellhop 已准备断面接收原物理 JSON，同次响应返回 `application/cbor`（`acoustic_cbor_v1`）。
 默认返回主要结果，附带结果通过 `ResultParts` 选择。
-声学输入与结果见[协议说明](docs/prepared-field-protocol.md)，实际验证范围见[验证指南](docs/verification.md)。
+声学输入与结果见[协议说明](plugins/acoustic/docs/prepared-field-protocol.md)，实际验证范围见[验证指南](docs/verification.md)。
 
 ## 进程
 
@@ -142,10 +142,16 @@ test/         unit/integration/system 与脚本测试
 - [系统架构](docs/architecture.md)
 - [项目设计与代码实现](docs/design-and-implementation.md)
 - [开发、配置与接口参考](docs/reference.md)
-- [声学输入与结果协议](docs/prepared-field-protocol.md)
+- [声学输入与结果协议](plugins/acoustic/docs/prepared-field-protocol.md)
 - [验证指南](docs/verification.md)
 - [代码可理解性标准](docs/readability.md)
 - [当前待办](docs/work-items.md)
 - [部署合同](scripts/deploy/README.md)
 - [Platform](src/platform/README.md)
 - [Plugin](src/plugins/README.md)
+
+## 独立插件与 SDK
+
+具体插件分别由独立仓库维护，公共框架仍在 DCP，SDK 维护入口为 [sdk/](sdk/README.md)。默认 `./scripts/build.sh release` 只构建核心；
+整套构建先初始化所需 submodule，再执行 `./scripts/build.sh release --plugins acoustic,model`。
+现有全量包仍要求两个插件均被显式选择。SDK 与独立插件开发见 [插件开发](docs/plugin-development.md)。

@@ -14,7 +14,7 @@ PluginExecutionConfig.operations 是完整 EnabledOperation 子集及实际字�
 会话、队列和输入总额等有效预算。PluginAdvertisement 仅为注册投影。计算活动额度由插件运行时代次
 唯一的本地门禁约束；等待子调用时让出，恢复业务前重新取得。空展示名仍合法。
 
-PluginExecutionRequest 通过 framework 状态层实现拥有输入，Input() 的借用在 ReleaseInput() 后失效；
+PluginExecutionRequest 由作者 API 目标提供纯字节所有权，Input() 的借用在 ReleaseInput() 后失效；
 ReleaseInput() 同步释放正文，作者不得异步借用。
 request.selectedOutputEncoding 是接纳前冻结的本次输出，作者必须生成该表示；操作的 outputEncoding 仅为默认值。
 单operation可声明多种输出能力，ExecutorOutcome仍只交付字节，Runtime按本次冻结值标记结果。候选结果随正文移动，不能复制候选所有权。
@@ -24,3 +24,8 @@ PluginCaller 与上下文不得跨线程或越过作者调用返回。候选结�
 
 作者直接维护算法工作对象的生命周期，运行时不估算或预留工作空间。
 最终正文按移动所有权转交，通信尾部结束后才释放。输入、结果、会话、队列及并发限制继续生效。
+
+作者请求不公开准入租约、内部 Payload 或输入转移接口。运行时只注入不透明输入寿命；
+正文销毁后才归还信用，移动和显式 ReleaseInput 保持此顺序。
+PluginExecutionContext 的调用端口与装配构造器为私有；内部 PluginContextPorts 绑定现有会话，
+不安装到 SDK。外部通过 Execute 参数消费上下文，默认空上下文仅供无子调用的适配测试。

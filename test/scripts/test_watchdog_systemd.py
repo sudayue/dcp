@@ -371,13 +371,13 @@ def outside(args):
     evidence = args.evidence_dir.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
     (evidence / "image.json").write_text(image)
-    request = ROOT / "examples/FastAcoustic/Request.json"
+    request = ROOT / "plugins/acoustic/examples/FastAcoustic/Request.json"
     name = "dcp-systemd-test-" + uuid.uuid4().hex[:12]
     command = ["docker", "run", "--detach", "--name", name, "--privileged",
                "--network=none", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
                "--mount", f"type=bind,src={archive},dst=/fixture/package.tar.gz,readonly",
                "--mount", f"type=bind,src={Path(__file__).resolve()},dst=/fixture/test.py,readonly",
-               "--mount", f"type=bind,src={ROOT / 'examples/FastAcoustic/AcousticResult.py'},dst=/fixture/AcousticResult.py,readonly",
+               "--mount", f"type=bind,src={ROOT / 'plugins/acoustic/examples/FastAcoustic/AcousticResult.py'},dst=/fixture/AcousticResult.py,readonly",
                "--mount", f"type=bind,src={request},dst=/fixture/request.json,readonly",
                "--mount", f"type=bind,src={evidence},dst=/evidence", args.image]
     try:

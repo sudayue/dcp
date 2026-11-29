@@ -589,8 +589,9 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             }
             ExecutionRequest algorithmRequest{
                 run->Request().requestId, run->Request().operation.operation.name,
-                std::get<std::string>(std::move(input)), run->TakeInputAdmission(), *selectedOutput
+                std::get<std::string>(std::move(input)), *selectedOutput
             };
+            algorithmRequest.m_inputLifetime = run->TakeInputAdmission();
             auto result = executor->Execute(algorithmRequest, context);
             // 作者可在子调用返回“实际执行尚未退出”后选择回退结果；后续结果校验失败也不能丢失该事实。
             run->ObserveChildContinuation(children->ExecutionMayContinue());

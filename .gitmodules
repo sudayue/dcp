@@ -1,0 +1,6 @@
+[submodule "plugins/acoustic"]
+	path = plugins/acoustic
+	url = ../dcp-plugin-acoustic
+[submodule "plugins/model"]
+	path = plugins/model
+	url = ../dcp-plugin-model

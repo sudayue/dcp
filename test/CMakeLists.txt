@@ -24,6 +24,18 @@ function(dcp_add_script_test)
     if(NOT DCP_SCRIPT_NAME OR NOT DCP_SCRIPT_COMMAND OR NOT DCP_SCRIPT_MODULE OR NOT DCP_SCRIPT_LAYER)
         message(FATAL_ERROR "dcp_add_script_test requires NAME, COMMAND, MODULE and LAYER")
     endif()
+    # 显式未构建的组件不注册其消费者测试；请求空集合由测试入口报错。
+    foreach(target IN LISTS DCP_SCRIPT_BUILD_TARGETS)
+        if(target MATCHES "^dcp_platform" AND NOT DCP_BUILD_PLATFORM)
+            return()
+        endif()
+        if(target MATCHES "^dcp_(model|test_algo)$" AND NOT "model" IN_LIST DCP_PLUGINS)
+            return()
+        endif()
+        if(target MATCHES "^dcp_fast_acoustic" AND NOT "acoustic" IN_LIST DCP_PLUGINS)
+            return()
+        endif()
+    endforeach()
     add_test(NAME ${DCP_SCRIPT_NAME} COMMAND ${DCP_SCRIPT_COMMAND})
     set_tests_properties(${DCP_SCRIPT_NAME} PROPERTIES SKIP_RETURN_CODE 77)
     dcp_label_test(${DCP_SCRIPT_NAME} ${DCP_SCRIPT_MODULE} ${DCP_SCRIPT_LAYER})
@@ -39,6 +51,13 @@ function(dcp_add_script_test)
 endfunction()
 
 if(DCP_PYTHON3_EXECUTABLE)
+    dcp_add_script_test(
+        NAME dcp_scripts_plugin_sdk_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/test/scripts/test_plugin_sdk.py
+            --build-dir ${PROJECT_BINARY_DIR}
+        BUILD_TARGETS dcp_plugin_application dcp_plugin_json_input dcp_plugin_input_snapshot
+        MODULE scripts LAYER integration TIMEOUT 120
+    )
     dcp_add_script_test(
         NAME dcp_scripts_proto_generation_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_proto_generation.py
@@ -155,8 +174,12 @@ else()
 endif()
 
 find_package(GTest REQUIRED)
+if("acoustic" IN_LIST DCP_PLUGINS)
+    find_package(tinycbor CONFIG REQUIRED)
+endif()
 if(GTest_FOUND)
     # 人工 Release 性能证据：不注册到 CTest，避免共享 CI 使用易抖动的绝对耗时断言。
+    if(DCP_BUILD_PLATFORM)
     add_executable(dcp_route_index_benchmark performance/RouteSelectionBenchmark.cpp)
     target_include_directories(dcp_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/test)
     target_link_libraries(dcp_route_index_benchmark PRIVATE dcp_platform_execution dcp::brpc dcp::spdlog dcp::warnings)
@@ -164,6 +187,8 @@ if(GTest_FOUND)
     add_executable(dcp_platform_node_route_index_benchmark performance/MasterRouteSelectionBenchmark.cpp)
     target_include_directories(dcp_platform_node_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/test)
     target_link_libraries(dcp_platform_node_route_index_benchmark PRIVATE dcp_platform_node dcp::brpc dcp::spdlog dcp::warnings)
+
+    endif()
 
     function(dcp_add_gtest target_name)
         cmake_parse_arguments(DCP_TEST "" "MODULE;LAYER" "SOURCES;INCLUDES;LIBS" ${ARGN})
@@ -182,6 +207,7 @@ if(GTest_FOUND)
         dcp_label_test(${target_name} ${DCP_TEST_MODULE} ${DCP_TEST_LAYER})
     endfunction()
 
+    if(DCP_BUILD_PLATFORM AND "model" IN_LIST DCP_PLUGINS)
     dcp_add_script_test(
         NAME dcp_http_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_http_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
@@ -213,12 +239,18 @@ if(GTest_FOUND)
         MODULE platform LAYER system TIMEOUT 120
     )
 
+    endif()
+
     add_subdirectory(contracts)
     add_subdirectory(infra)
     add_subdirectory(transport)
     add_subdirectory(plugins)
-    add_subdirectory(platform)
-    add_subdirectory(FastAcoustic)
+    if(DCP_BUILD_PLATFORM)
+        add_subdirectory(platform)
+    endif()
+    foreach(plugin IN LISTS DCP_PLUGINS)
+        add_subdirectory("${PROJECT_SOURCE_DIR}/plugins/${plugin}/test" "${CMAKE_CURRENT_BINARY_DIR}/plugins-${plugin}")
+    endforeach()
 
     if(DCP_PYTHON3_EXECUTABLE)
         dcp_add_script_test(

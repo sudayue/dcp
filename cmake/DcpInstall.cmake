@@ -1,6 +1,6 @@
 # 只安装运行和部署必需资产；全量包共用一份文件，组件清单维护共享归属。
 include(GNUInstallDirs)
-set(DCP_INSTALL_COMPONENTS platform acoustic model)
+set(DCP_INSTALL_COMPONENTS)
 # 元数据与接入版本常量共用唯一版本定义。
 include("${PROJECT_SOURCE_DIR}/cmake/DcpRpcVersion.cmake")
 configure_file("${PROJECT_SOURCE_DIR}/cmake/DcpBuildMetadata.json.in"
@@ -39,11 +39,24 @@ function(dcp_install_program target component binary_dir)
         COMPONENT ${component})
 endfunction()
 
-dcp_install_program(dcp_platform platform bin)
-dcp_install_program(dcp_process_signal platform tools)
-dcp_install_program(dcp_fast_acoustic_plugin acoustic plugins/acoustic/bin)
-dcp_install_program(dcp_model model plugins/model/bin)
+if(TARGET dcp_platform)
+    dcp_install_program(dcp_platform platform bin)
+    list(APPEND DCP_INSTALL_COMPONENTS platform)
+endif()
+if(TARGET dcp_process_signal)
+    dcp_install_program(dcp_process_signal platform tools)
+    list(APPEND DCP_INSTALL_COMPONENTS platform)
+endif()
+if(TARGET dcp_fast_acoustic_plugin)
+    dcp_install_program(dcp_fast_acoustic_plugin acoustic plugins/acoustic/bin)
+    list(APPEND DCP_INSTALL_COMPONENTS acoustic)
+endif()
+if(TARGET dcp_model)
+    dcp_install_program(dcp_model model plugins/model/bin)
+    list(APPEND DCP_INSTALL_COMPONENTS model)
+endif()
 
+list(REMOVE_DUPLICATES DCP_INSTALL_COMPONENTS)
 foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
     # 各组件初装或重装均可创建共用登记库；Schema 只有一份，各消费者保留归属。
     install(FILES "${PROJECT_SOURCE_DIR}/resources/db/plugin_schema.sql"
@@ -52,6 +65,7 @@ foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
     install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/process_groups.py"
         DESTINATION tools COMPONENT ${component})
 endforeach()
+if(TARGET dcp_platform)
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/install.sh" DESTINATION . COMPONENT platform)
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/plugin_transfer.py"
@@ -88,5 +102,8 @@ install(FILES "${CMAKE_BINARY_DIR}/generated/config/platform.yaml"
     "${DCP_PLATFORM_EXAMPLE}" DESTINATION conf COMPONENT platform)
 install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-watchdog.service"
     DESTINATION systemd COMPONENT platform)
-install(FILES "${PROJECT_SOURCE_DIR}/config/plugins/acoustic/example.yaml"
+endif()
+if(TARGET dcp_fast_acoustic_plugin)
+install(FILES "${PROJECT_SOURCE_DIR}/plugins/acoustic/config/example.yaml"
     DESTINATION plugins/acoustic/conf COMPONENT acoustic)
+endif()

@@ -134,9 +134,12 @@ dcp_add_gtest(dcp_plugin_instance_setup_test
     SOURCES unit/PluginInstanceSetupTest.cpp
     LIBS dcp_plugin_application)
 
+if(DCP_BUILD_PLATFORM)
 dcp_add_gtest(dcp_plugin_unified_execution_test
     MODULE plugin_framework LAYER integration
     SOURCES integration/UnifiedExecutionTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test/support ${PROJECT_SOURCE_DIR}/src/platform
     LIBS dcp_platform_application dcp_plugin_application dcp_test_http_client dcp::identity dcp::brpc nlohmann_json::nlohmann_json pthread)
 set_tests_properties(dcp_plugin_unified_execution_test PROPERTIES TIMEOUT 60)
+
+endif()

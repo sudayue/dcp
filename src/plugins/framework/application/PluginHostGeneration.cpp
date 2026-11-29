@@ -21,9 +21,11 @@
 
 namespace dcp::plugin {
 PluginHostGeneration::PluginHostGeneration(
-    PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown
+    PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown,
+    process::ManagedProcess* management
 )
     : m_options(options)
+    , m_management(management)
     , m_creator(creator)
     , m_instanceId(GenerateUuidV4())
     , m_shutdown(std::move(shutdown))
@@ -48,10 +50,8 @@ bool PluginHostGeneration::Start(std::string& error)
         return false;
     }
     auto configuration = PreparePluginInstance(*m_plugin, m_options, m_instanceId);
-    if (m_options.management) {
-        m_options.management->Describe(
-            DescribePluginInstance(*m_plugin, m_options, configuration), configuration.instanceName
-        );
+    if (m_management) {
+        m_management->Describe(DescribePluginInstance(*m_plugin, m_options, configuration), configuration.instanceName);
     }
     // 从这一刻开始，初始化失败或抛出也由本代保存并排空部分资源。
     if (!m_plugin->InitializeResources(configuration.execution, error)) {
@@ -103,8 +103,8 @@ bool PluginHostGeneration::Start(std::string& error)
         };
     }
     m_runtime = std::make_unique<PluginRuntime>(m_plugin, std::move(runtime));
-    if (m_options.management) {
-        m_options.management->PublishInstanceId(m_instanceId);
+    if (m_management) {
+        m_management->PublishInstanceId(m_instanceId);
     }
     m_endpoint = std::make_unique<PluginTaskEndpoint>(*m_runtime, m_streams, m_options, m_shutdown);
     if (!m_endpoint->Start(error)) {
@@ -134,8 +134,8 @@ bool PluginHostGeneration::Start(std::string& error)
             return false;
         }
     }
-    if (m_options.management) {
-        m_options.management->Running(m_instanceId);
+    if (m_management) {
+        m_management->Running(m_instanceId);
     }
     return true;
 }

@@ -16,7 +16,7 @@ target_link_libraries(dcp_task_stream
 )
 
 add_library(dcp_execution_codec STATIC ExecutionCodec.cpp)
-target_include_directories(dcp_execution_codec PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(dcp_execution_codec PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>" "$<INSTALL_INTERFACE:include>")
 target_link_libraries(dcp_execution_codec
     PUBLIC
         dcp_execution_contract

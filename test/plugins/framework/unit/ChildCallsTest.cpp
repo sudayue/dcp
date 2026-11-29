@@ -29,6 +29,7 @@
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/execution/ExecutionRuntime.h"
 #include "plugins/framework/execution/ExecutionTracker.h"
+#include "plugins/framework/execution/PluginContextPorts.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "support/InvocationTestSupport.h"
 #include "support/NativeTaskTestSupport.h"
@@ -86,6 +87,7 @@ std::string Bytes(const ExecutorOutcome& result)
 
 using dcp::plugin::ExecutionRuntime;
 using dcp::plugin::ExecutionRuntimeState;
+using dcp::plugin::PluginContextPorts;
 using dcp::plugin::PluginExecutionContext;
 
 /** @brief 为测试拥有独立正文目录，接收工厂的最后一个借用结束后再清理。 */
@@ -139,7 +141,7 @@ dcp::plugin::PluginExecutionTask PreparedTask(ExecutionRequest request)
         {{std::move(request.operation), dcp::PayloadEncoding::kProtobuf, dcp::PayloadEncoding::kProtobuf},
          16 * 1024 * 1024,
          256 * 1024 * 1024},
-        std::move(request).TakeInput()
+        dcp::payload::Payload(request.Input())
     };
 }
 dcp::plugin::PluginExecutionTask PreparedTask(dcp::execution_contract::ExecutionRequest request)
@@ -416,8 +418,8 @@ TEST(ChildCallsTest, UnknownDispatchExceptionStillClosesTheBatch)
 TEST(PluginExecutionContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelectionToPlatform)
 {
     std::size_t calls = 0;
-    PluginExecutionContext context(
-        [&calls](std::vector<WorkflowCall> invocations, CallOptions options, PluginExecutionContext::CallConsumer) {
+    auto context = PluginContextPorts{
+        [&calls](std::vector<WorkflowCall> invocations, CallOptions options, PluginContextPorts::CallConsumer) {
             EXPECT_EQ(options.maxInFlight, 1U);
             EXPECT_EQ(invocations.size(), 1U);
             auto& invocation = invocations.front();
@@ -430,8 +432,10 @@ TEST(PluginExecutionContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSe
             outcomes.push_back(Success("result"));
             return outcomes;
         },
-        [] { return false; }, {}, {}
-    );
+        [] { return false; },
+        {},
+        {}
+    }.Bind();
     const auto caller = context.ForPlugin(std::string("test.raw"));
     EXPECT_TRUE(caller.Call("calculate", std::string("a\0b", 3)).IsSucceeded());
     EXPECT_EQ(calls, 1U);
@@ -440,17 +444,18 @@ TEST(PluginExecutionContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSe
 TEST(PluginExecutionContextTest, InvalidCallOptionsDoNotReachEitherHostPort)
 {
     std::size_t calls = 0;
-    PluginExecutionContext context(
+    auto context = PluginContextPorts{
         [&](auto, auto, auto) {
             ++calls;
             return std::vector<ExecutionOutcome>{};
         },
-        [] { return true; }, {},
+        [] { return true; },
+        {},
         [&](auto, auto, auto, auto) {
             ++calls;
             return std::vector<dcp::plugin::CallItemSummary>{};
         }
-    );
+    }.Bind();
     // scoped enum 的固定 int 底层允许此转换；仅构造未知策略，验证作者入口仍拒绝非法值。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     const auto invalidPolicy = static_cast<CallFailurePolicy>(-1);
@@ -472,14 +477,14 @@ TEST(PluginExecutionContextTest, InvalidCallOptionsDoNotReachEitherHostPort)
 TEST(PluginExecutionContextTest, InvalidProgressThrowsWithoutObserverOrBeforeStopCheck)
 {
     std::size_t stopChecks = 0;
-    PluginExecutionContext context(
+    auto context = PluginContextPorts{
         [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; },
         [&] {
             ++stopChecks;
             return true;
         },
         {}
-    );
+    }.Bind();
     EXPECT_NO_THROW(context.ReportProgress({"valid", 2, 0}));
     EXPECT_THROW(context.ReportProgress({"", 0, 0}), std::invalid_argument);
     EXPECT_THROW(context.ReportProgress({std::string(129, 's'), 0, 0}), std::invalid_argument);
@@ -492,12 +497,12 @@ TEST(PluginExecutionContextTest, AcceptedProgressGetsMonotonicRevisionAndCannotC
     auto tracker = std::make_shared<dcp::plugin::ExecutionTracker>();
     auto lease = tracker->Admit("progress-task");
     ASSERT_TRUE(lease);
-    PluginExecutionContext context(
+    auto context = PluginContextPorts{
         [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; }, [] { return false; },
         [lease](dcp::plugin::WorkflowProgress progress) {
             lease->Progress({std::move(progress.stage), progress.completed, progress.total});
         }
-    );
+    }.Bind();
     context.ReportProgress({"preparing", 1, 3});
     auto state = tracker->Find("progress-task");
     ASSERT_TRUE(state && state->progress);
@@ -689,13 +694,14 @@ TEST(ChildCallsTest, StandaloneResultPolicyAndAdvertisedOperationLimitsAgree)
 
 TEST(PluginExecutionContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainResultBody)
 {
-    PluginExecutionContext context(
-        [](std::vector<WorkflowCall>, CallOptions, PluginExecutionContext::CallConsumer) {
+    auto context = PluginContextPorts{
+        [](std::vector<WorkflowCall>, CallOptions, PluginContextPorts::CallConsumer) {
             return std::vector<ExecutionOutcome>{};
         },
-        [] { return false; }, {},
-        [](std::size_t count, PluginExecutionContext::InputPreparer prepare, CallOptions,
-           PluginExecutionContext::CallConsumer consume) {
+        [] { return false; },
+        {},
+        [](std::size_t count, PluginContextPorts::InputPreparer prepare, CallOptions,
+           PluginContextPorts::CallConsumer consume) {
             EXPECT_EQ(count, 2U);
             auto prepared = prepare(0);
             EXPECT_TRUE(std::holds_alternative<WorkflowCall>(prepared));
@@ -707,7 +713,7 @@ TEST(PluginExecutionContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRe
             summaries[0] = std::move(consumed);
             return summaries;
         }
-    );
+    }.Bind();
     const auto summary =
         context.ForPlugin(std::string("test.raw"))
             .Call(
@@ -738,11 +744,13 @@ TEST(PluginExecutionContextTest, LazyConsumerFailuresPreserveTheChildContinuatio
              {Consumption::kFailure, Consumption::kContinuingFailure, Consumption::kException}) {
             SCOPED_TRACE(childMayContinue);
             SCOPED_TRACE(static_cast<int>(consumption));
-            PluginExecutionContext context(
-                [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; }, [] { return false; }, {},
+            auto context = PluginContextPorts{
+                [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; },
+                [] { return false; },
+                {},
                 [childMayContinue](
-                    std::size_t count, PluginExecutionContext::InputPreparer prepare, CallOptions,
-                    PluginExecutionContext::CallConsumer consume
+                    std::size_t count, PluginContextPorts::InputPreparer prepare, CallOptions,
+                    PluginContextPorts::CallConsumer consume
                 ) {
                     EXPECT_EQ(count, 1U);
                     EXPECT_TRUE(std::holds_alternative<WorkflowCall>(prepare(0)));
@@ -753,7 +761,7 @@ TEST(PluginExecutionContextTest, LazyConsumerFailuresPreserveTheChildContinuatio
                     EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(consumed));
                     return dcp::plugin::CallSummary{std::move(consumed)};
                 }
-            );
+            }.Bind();
             const auto summary =
                 context.ForPlugin("test.raw")
                     .Call(

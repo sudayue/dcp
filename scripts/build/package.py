@@ -149,6 +149,12 @@ def prepare_component(component, build, stage, metadata):
 
 def _package(mode):
     build = ROOT / "build" / mode
+    cache = (build / "CMakeCache.txt").read_text()
+    selected = re.search(r"^DCP_PLUGINS:STRING=(.*)$", cache, re.M)
+    platform = re.search(r"^DCP_BUILD_PLATFORM:BOOL=ON$", cache, re.M)
+    if not platform or not selected or not {"acoustic", "model"} <= set(selected.group(1).split(";")):
+        raise ValueError("全量包需要 Platform、acoustic 和 model；请先执行 scripts/build.sh " + mode +
+                         " --plugins acoustic,model")
     metadata = json.loads((build / "dcp-build-metadata.json").read_text())
     metadata["build_mode"] = mode
     if metadata["system"] != "Linux" or metadata["arch"] not in {"x86_64", "aarch64"}:

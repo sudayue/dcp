@@ -21,6 +21,10 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
+# 安装事务测试使用自身配置正文，完整生产示例由真实组件包测试覆盖。
+ACOUSTIC_TEMPLATE = ("instance_name: acoustic\nendpoint: 127.0.0.1:8730\n"
+                     "platform_endpoint: 127.0.0.1:8720\nmax_running: 8\n")
+
 sys.path.insert(0, str(ROOT / "scripts/deploy"))
 import component_manager as manager
 import process_control as control
@@ -1182,7 +1186,7 @@ class FullBundleContractTest(unittest.TestCase):
                     config_name, config = "conf/platform.yaml", ROOT / "config/platform/example.platform.yaml"
                 else:
                     config_name = f"plugins/{component}/conf/{template_name}"
-                    config = ROOT / f"config/plugins/{component}/example.yaml"
+                    config = None
                     if template_name != "example.yaml":
                         (source / f"plugins/{component}/conf/example.yaml").unlink()
                 path = source / config_name
@@ -1191,7 +1195,7 @@ class FullBundleContractTest(unittest.TestCase):
                     combined = config.read_text().split("\n---\n", 1)[0]
                     path.write_text("platform:\n" + combined.split("\nplatform:\n", 1)[1] + "\n")
                 else:
-                    shutil.copy2(config, path)
+                    path.write_text(ACOUSTIC_TEMPLATE)
                 manifest["files"] = [entry for entry in manifest["files"]
                                      if entry["path"] not in {config_name, f"plugins/{component}/conf/example.yaml"}]
                 manifest["files"].append({"path": config_name, "sha256": manager.hash_file(path), "mode": 0o644})
@@ -1526,7 +1530,7 @@ class FullBundleContractTest(unittest.TestCase):
         self.assertNotIn("bundle_id", state)
         self.assertNotIn("bundle_components", state)
         self.assertEqual((self.prefix / "plugins/acoustic/conf/acoustic.yaml").read_bytes(),
-                         (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
+                         ACOUSTIC_TEMPLATE.encode())
         self.assertIn("role: combined", (self.prefix / "conf/platform.yaml").read_text())
         self.assertFalse((self.prefix / "plugins/model/conf").exists())
         self.assertNotIn("model_ports", state)
@@ -1534,7 +1538,7 @@ class FullBundleContractTest(unittest.TestCase):
     def test_first_install_accepts_legacy_plugin_template(self):
         self.install_bundle(self.bundle(template_name="plugin.yaml"))
         self.assertEqual((self.prefix / "plugins/acoustic/conf/acoustic.yaml").read_bytes(),
-                         (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
+                         ACOUSTIC_TEMPLATE.encode())
         self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic"])
 
     def test_public_installer_uses_parent_directory_and_preserves_internal_root_semantics(self):
@@ -1775,6 +1779,7 @@ class FullBundleContractTest(unittest.TestCase):
         build = workspace / "build/release"
         build.mkdir(parents=True)
         metadata = {"version": "1.6.1", "system": platform.system(), "arch": platform.machine().lower()}
+        (build / "CMakeCache.txt").write_text("DCP_BUILD_PLATFORM:BOOL=ON\nDCP_PLUGINS:STRING=acoustic;model\n")
         (build / "dcp-build-metadata.json").write_text(json.dumps(metadata))
         installer = workspace / "scripts/deploy/install.sh"
         installer.parent.mkdir(parents=True)
@@ -1826,6 +1831,7 @@ class FullBundleContractTest(unittest.TestCase):
                 build = workspace / "build/release"
                 build.mkdir(parents=True)
                 metadata = {"version": "1.6.1", "system": platform.system(), "arch": platform.machine().lower()}
+                (build / "CMakeCache.txt").write_text("DCP_BUILD_PLATFORM:BOOL=ON\nDCP_PLUGINS:STRING=acoustic;model\n")
                 (build / "dcp-build-metadata.json").write_text(json.dumps(metadata))
                 output = workspace / "build/dist"
                 output.mkdir()
@@ -2624,6 +2630,7 @@ class PackageToolsContractTest(unittest.TestCase):
         workspace = self.root / "workspace"
         build = workspace / "build/release"
         build.mkdir(parents=True)
+        (build / "CMakeCache.txt").write_text("DCP_BUILD_PLATFORM:BOOL=ON\nDCP_PLUGINS:STRING=acoustic;model\n")
         (build / "dcp-build-metadata.json").write_text(json.dumps(
             {"version": "1.6.1", "system": "Linux", "arch": "x86_64"}))
         tools = self.root / "isolated-tools"
@@ -2837,21 +2844,6 @@ class RuntimeLayoutMigrationTest(unittest.TestCase):
         self.assertEqual(source.read_bytes(), b"preserved")
         self.assertEqual((self.prefix / "result/body").read_bytes(), b"result")
         self.assertFalse((self.prefix / "data/db").exists())
-
-
-class AcousticComparisonTest(unittest.TestCase):
-    def test_cbor_comparison_uses_embedded_shape_and_rejects_bad_boundaries_or_values(self):
-        sys.path.insert(0, str(ROOT / "test/support"))
-        from acoustic_field import assert_same_field, make_field
-        reference = make_field(1, 2, [80.0, 90.0])
-        # 已观测到的并行累加波动为 7.63e-6 dB；仍采用已有原核 1e-3 dB 合同。
-        assert_same_field(make_field(1, 2, [80.00000763, 90.0]), reference)
-        for bad in (reference[:-1], reference + b"x", make_field(1, 2, [float("nan"), 90]),
-                    make_field(1, 2, [80.002, 90])):
-            with self.subTest(bad=bad):
-                with self.assertRaises(AssertionError):
-                    assert_same_field(bad, reference)
-
 
 
 class AutostartContractTest(unittest.TestCase):

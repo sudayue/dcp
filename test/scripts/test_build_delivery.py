@@ -38,37 +38,6 @@ class BuildDeliveryTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.addCleanup(self.temporary.cleanup)
 
-    def test_http_client_fixture_rethrows_request_errors_in_success_and_failure_modes(self):
-        harness = load_module("dcp_client_thread_contract", ROOT / "test/FastAcoustic/integration/test_dcp_fast_acoustic_client.py")
-        harness.OPTIONS = harness.argparse.Namespace(client="fixture-client")
-        for mode in ("success", "failure"):
-            for invalid in ("path", "media", "body"):
-                with self.subTest(mode=mode, invalid=invalid):
-                    case = harness.ClientTest("test_success_preserves_json_and_depth_major_values")
-                    case.bind_address = ("127.0.0.1", 0)
-                    case.setUp()
-                    try:
-                        def client(*_arguments, **_options):
-                            connection = http.client.HTTPConnection(*case.server.server_address, timeout=2)
-                            path = "/wrong" if invalid == "path" else "/api/dcp/v4/plugins/dcp.acoustic/calculate"
-                            media = "text/plain" if invalid == "media" else "application/json"
-                            body = b"{}" if invalid == "body" else case.body
-                            try:
-                                connection.request("POST", path, body=body, headers={"Content-Type": media})
-                                connection.getresponse().read()
-                            except http.client.RemoteDisconnected:
-                                pass
-                            finally:
-                                connection.close()
-                            return subprocess.CompletedProcess([], 0, stdout="", stderr="")
-
-                        with mock.patch.object(harness.subprocess, "run", side_effect=client), self.assertRaises(AssertionError):
-                            case.run_client(mode)
-                        self.assertEqual(case.calls, 1)
-                        self.assertEqual(case.active, 0)
-                    finally:
-                        case.tearDown()
-
     def test_docker_toolchains_share_supported_base_and_isolate_python_packages(self):
         for relative in ("docker/Dockerfile.build-base", "docker/Dockerfile.platform",
                          "docker/Dockerfile.plugin-base", "scripts/build/verify_aarch64.Dockerfile"):

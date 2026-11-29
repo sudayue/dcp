@@ -48,7 +48,7 @@ jobs:
           conan profile detect --force
 
       - name: Build (Conan)
-        run: ./scripts/build.sh ${{ matrix.build_type }}
+        run: ./scripts/build.sh ${{ matrix.build_type }} --plugins acoustic,model
 
       - name: Run tests
         env:
@@ -80,7 +80,7 @@ jobs:
           conan profile detect --force
 
       - name: Build with coverage through the standard entrypoint
-        run: DCP_ENABLE_COVERAGE=1 ./scripts/build.sh debug
+        run: DCP_ENABLE_COVERAGE=1 ./scripts/build.sh debug --plugins acoustic,model
 
       - name: Run tests
         env:

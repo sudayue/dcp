@@ -103,8 +103,8 @@ SQLite 继续由正式程序与 sqlite3 CLI 共用共享库；protobuf/brpc/gfla
 
 目标：一次替换声学raw输出为标准CBOR，保留11类科学结果，正文自带实际shape/状态和命名列块。
 非目标：不转换声学请求JSON、不修改Model ABI/科学公式、不新增插件字段校验，不部署、推送或自动提交。
-当前接口与依赖以[协议](prepared-field-protocol.md)、[插件设计](../src/plugins/FastAcoustic/README.md)和
-[原核差异说明](../resources/fastaf/README.md)为准；阶段一报告保留原始测量与无效材料标记。
+当前接口与依赖以[协议](../plugins/acoustic/docs/prepared-field-protocol.md)、[插件设计](../plugins/acoustic/README.md)和
+[原核差异说明](../plugins/acoustic/algorithm/README.md)为准；阶段一报告保留原始测量与无效材料标记。
 
 实施顺序：原型/基线封存 → 输出与公共CBOR合同 → 全部消费者 → 删除旧格式 → 完整验证及文档。
 本次同步DCP与已有大量未提交改动的独立dcp-client，仅叠加声学及RPC18/投影15兼容增量。

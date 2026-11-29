@@ -107,25 +107,8 @@ private:
 class PluginExecutionContext final
 {
 public:
-    /** @brief 作者可见的根/当前任务身份，不携带节点地址或执行授权。 */
-    struct TaskIdentity
-    {
-        std::string rootTaskId;
-        std::string taskId;
-    };
-    /** @brief Runtime 在父 activity 内消费已就绪结果，返回最终摘要；失败摘要控制后续派发。 */
-    using CallConsumer = std::function<CallItemSummary(std::size_t, execution_contract::ExecutionOutcome&)>;
-    using CallPort = std::function<
-        std::vector<execution_contract::ExecutionOutcome>(std::vector<WorkflowCall>, CallOptions, CallConsumer)>;
-    using InputPreparer = std::function<CallResult<WorkflowCall>(std::size_t)>;
-    using LazyCallPort =
-        std::function<std::vector<CallItemSummary>(std::size_t, InputPreparer, CallOptions, CallConsumer)>;
-    /** @brief Runtime 装配入口，插件作者从 Execute 参数取得上下文。 */
+    /** @brief 构造无子调用端口的上下文，供算法适配单测使用；正式上下文由宿主提供。 */
     PluginExecutionContext() = default;
-    PluginExecutionContext(
-        CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-        LazyCallPort lazyCall = {}, TaskIdentity identity = {}
-    );
     PluginExecutionContext(const PluginExecutionContext&) = delete;
     PluginExecutionContext& operator=(const PluginExecutionContext&) = delete;
     PluginExecutionContext(PluginExecutionContext&&) = delete;
@@ -152,7 +135,25 @@ public:
 
 private:
     friend class PluginCaller;
-    friend class ExecutionRuntime;
+    friend struct PluginContextPorts;
+    /** @brief 会话绑定的根/当前任务身份，不携带节点地址或执行授权。 */
+    struct TaskIdentity
+    {
+        std::string rootTaskId;
+        std::string taskId;
+    };
+    /** @brief Runtime 在父 activity 内消费已就绪结果，返回最终摘要；失败摘要控制后续派发。 */
+    using CallConsumer = std::function<CallItemSummary(std::size_t, execution_contract::ExecutionOutcome&)>;
+    using CallPort = std::function<
+        std::vector<execution_contract::ExecutionOutcome>(std::vector<WorkflowCall>, CallOptions, CallConsumer)>;
+    using InputPreparer = std::function<CallResult<WorkflowCall>(std::size_t)>;
+    using LazyCallPort =
+        std::function<std::vector<CallItemSummary>(std::size_t, InputPreparer, CallOptions, CallConsumer)>;
+    PluginExecutionContext(
+        CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
+        LazyCallPort lazyCall, TaskIdentity identity
+    );
+
     std::vector<execution_contract::ExecutionOutcome> CallImpl(
         std::vector<WorkflowCall> invocations, CallOptions options, CallConsumer consume
     ) const;

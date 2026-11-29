@@ -21,11 +21,12 @@ SOURCE_SUFFIXES = {".cpp", ".cc", ".cxx", ".h", ".hpp", ".inl"}
 UNIT_SUFFIXES = {".cpp", ".cc", ".cxx"}
 PRODUCTION_CLI_ENTRYPOINTS = {
     "src/platform/application/PlatformMain.cpp",
-    "src/plugins/FastAcoustic/FastAcousticMain.cpp",
-    "src/plugins/model/ModelMain.cpp",
+    "plugins/acoustic/src/FastAcousticMain.cpp",
+    "plugins/model/src/ModelMain.cpp",
 }
-# 退出记录可能晚于日志关闭；信号工具不初始化业务日志。仅允许具体函数的 stderr。
+# 公共 CLI、日志关闭后的退出记录及信号工具允许 stderr，例外仅限具体函数。
 PRODUCTION_STDERR_FUNCTIONS = {
+    "src/plugins/framework/application/PluginProcessMain.cpp": r"\bint\s+RunPluginMain\s*\([^{};]*\)\s*\{",
     "src/infra/process/ManagedProcess.cpp": r"\bvoid\s+ManagedProcess::Finish\s*\(int\s+exitCode\)\s+noexcept\s*\{",
     "src/infra/process/ProcessSignalMain.cpp": r"\bint\s+main\s*\(\)\s*\{",
 }
@@ -81,6 +82,16 @@ def select_files(files, all_files=False):
             is_handwritten_source = path.suffix in SOURCE_SUFFIXES and not name.endswith((".pb.h", ".pb.cc"))
             if path.is_file() and is_handwritten_source:
                 candidates.append(path)
+        for plugin in sorted((ROOT / "plugins").glob("*")):
+            if not (plugin / ".git").exists():
+                continue
+            result = run(["git", "-C", plugin, "ls-files", "-z", "--cached", "--others",
+                          "--exclude-standard", "--", "src", "test", "examples"], stdout=subprocess.PIPE)
+            for encoded_name in result.stdout.split(b"\0"):
+                if encoded_name:
+                    candidate = plugin / os.fsdecode(encoded_name)
+                    if candidate.is_file() and candidate.suffix in SOURCE_SUFFIXES:
+                        candidates.append(candidate)
     else:
         candidates = files
     selected = list(dict.fromkeys(source_file(path) for path in candidates))
@@ -131,7 +142,8 @@ def stderr_function_range(code, relative):
 
 def check_output_streams(root=ROOT):
     """正式 Main 保留 CLI 输出；退出日志失效边界仅允许登记函数内的 stderr。"""
-    files = sorted(path for path in (root / "src").rglob("*")
+    directories = [root / "src", *sorted((root / "plugins").glob("*/src"))]
+    files = sorted(path for directory in directories for path in directory.rglob("*")
                    if path.is_file() and path.suffix in SOURCE_SUFFIXES
                    and not path.name.endswith((".pb.h", ".pb.cc")))
     if not files:

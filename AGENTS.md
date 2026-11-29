@@ -43,7 +43,8 @@ Platform(combined) <--Claim/Report RPC-- Plugin Process
 | `src/contracts/` | Platform 与插件共同遵循的业务值合同，不管理运行生命周期 |
 | `src/contracts/protocol/` | 跨 Platform/插件的公共线上合同（独立生成目标；版本唯一来源为 `cmake/DcpRpcVersion.cmake`） |
 | `src/plugins/framework/` | 作者接口、统一执行及子调用、登记与进程装配 |
-| `src/plugins/FastAcoustic/`、`model/` | 两个正式独立插件进程及具体加载器 |
+| `sdk/` | 插件 SDK 安装导出、公共依赖唯一声明与仓外消费入口；阅读 README.md |
+| `plugins/acoustic/src/`、`plugins/model/src/` | 两个正式独立插件进程及具体加载器 |
 | `src/infra/` | 配置、日志、身份和网络基础工具 |
 | `test/` | 模块级 unit/integration/system、脚本合同测试和性能探针 |
 | `resources/db/` | 当前静态身份库 Schema 与基线数据 |
@@ -63,7 +64,7 @@ Platform(combined) <--Claim/Report RPC-- Plugin Process
 - 公共能力通过 `dcp_protocol_*`、`dcp::config`、`dcp::log` 等窄目标传播。
   不为修复编译错误给值目标重新引入传输层依赖。
 - 公共 Proto 属于 `src/contracts/protocol/`，平台内部 Proto 归 node/execution/job/api 的 protocol 子目录；
-  FastAcoustic 的CBOR由resources/fastaf独立output目标统一输出，具体插件仅运行适配和透传；不提供 JSON 结果编码。
+  FastAcoustic 的CBOR由plugins/acoustic/algorithm独立output目标统一输出，具体插件仅运行适配和透传；不提供 JSON 结果编码。
   独立解码器只依赖TinyCBOR、STL及轻量结果标识，不链接原核；旧声学 Proto 仅在隔离测试参考中保留。
   共用 `cmake/DcpProto.cmake`，各文件仅生成一次，protoc 来自 `protobuf::protoc`。
   protobuf 类型停留在协议适配层；北向 HTTP 使用独立 brpc 1.18 HTTP Server + nlohmann/json，

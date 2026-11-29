@@ -1,14 +1,14 @@
 # 作者接口、执行、登记、静态身份与进程装配分别编译。
 find_package(Threads REQUIRED)
-add_library(dcp_plugin_api STATIC api/Plugin.cpp api/PluginExecutionContext.cpp)
-target_include_directories(dcp_plugin_api PUBLIC ${PROJECT_SOURCE_DIR}/src)
+add_library(dcp_plugin_api STATIC api/Plugin.cpp api/PluginExecutionContext.cpp api/PluginExecutionRequest.cpp)
+target_compile_features(dcp_plugin_api PUBLIC cxx_std_20)
+target_include_directories(dcp_plugin_api PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>" "$<INSTALL_INTERFACE:include>")
 target_link_libraries(dcp_plugin_api PUBLIC dcp_execution_contract PRIVATE dcp::warnings)
 
 add_library(dcp_plugin_identity_resolver STATIC application/PluginIdentityResolver.cpp)
 target_link_libraries(dcp_plugin_identity_resolver PUBLIC dcp_execution_contract PRIVATE SQLite::SQLite3 dcp::warnings)
 
 add_library(dcp_plugin_runtime STATIC
-    execution/PluginExecutionRequest.cpp
     execution/PluginRuntime.cpp
     execution/ExecutionRuntime.cpp
     execution/ChildCallSession.cpp
@@ -89,9 +89,11 @@ add_library(dcp_plugin_application STATIC
 )
 target_link_libraries(dcp_plugin_application
     PUBLIC
-        dcp_plugin_runtime
+        dcp_plugin_api
+        dcp::config
         nlohmann_json::nlohmann_json
     PRIVATE
+        dcp_plugin_runtime
         dcp_plugin_rpc
         dcp_plugin_registration
         dcp_plugin_registration_rpc
@@ -106,3 +108,11 @@ target_link_libraries(dcp_plugin_application
         dcp::managed_process
         dcp::warnings
 )
+
+# brpc 的传递共享库需要 DT_RPATH；仓外消费者也遵守同一加载合同。
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_directories(dcp_plugin_application INTERFACE
+        "$<TARGET_PROPERTY:brpc::brpc,INTERFACE_LINK_DIRECTORIES>")
+    target_link_options(dcp_plugin_application INTERFACE
+        "LINKER:--disable-new-dtags" "LINKER:--push-state,--no-as-needed,-lbrpc,--pop-state")
+endif()

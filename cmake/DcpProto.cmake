@@ -40,7 +40,11 @@ endmacro()
 function(dcp_add_protocol_library target)
     cmake_parse_arguments(DCP_PROTOCOL "" "" "SOURCES;DEPENDENCIES" ${ARGN})
     add_library(${target} STATIC ${DCP_PROTOCOL_SOURCES})
-    target_include_directories(${target} PUBLIC ${CMAKE_CURRENT_BINARY_DIR} "${PROJECT_BINARY_DIR}/generated/include")
+    target_include_directories(${target} PUBLIC
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>"
+        "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/generated/include>"
+        "$<INSTALL_INTERFACE:include/dcp/protocol>"
+        "$<INSTALL_INTERFACE:include>")
     target_link_libraries(${target} PUBLIC protobuf::libprotobuf ${DCP_PROTOCOL_DEPENDENCIES})
     set_target_properties(${target} PROPERTIES CXX_CLANG_TIDY "")
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

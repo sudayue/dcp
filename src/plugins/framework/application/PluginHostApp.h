@@ -12,7 +12,7 @@
 #include <optional>
 #include <string>
 
-#include "PluginProcessOptions.h"
+#include "PluginProcessMain.h"
 #include "contracts/PluginContract.h"
 #include "plugins/framework/api/Plugin.h"
 #include "plugins/framework/api/PluginExecutionContext.h"
@@ -30,14 +30,11 @@ struct PluginHostStatus
     std::string instanceName;
 };
 
-/** @brief 为每次干净启动创建全新插件实体；资源由实体 InitializeResources 初始化。 */
-using PluginCreator = std::function<std::unique_ptr<Plugin>(std::string& error)>;
-
 /** @brief Main 选择具体加载器；本类不扫描包、不拉起其他进程、不识别算法 ABI。 */
 class PluginHostApp final
 {
 public:
-    PluginHostApp(PluginProcessOptions options, PluginCreator creator);
+    PluginHostApp(PluginProcessOptions options, PluginCreator creator, process::ManagedProcess* management = nullptr);
     ~PluginHostApp();
 
     PluginHostApp(const PluginHostApp&) = delete;
@@ -71,6 +68,7 @@ private:
     };
 
     PluginProcessOptions m_options;
+    process::ManagedProcess* m_management;
     PluginCreator m_creator;
     mutable std::mutex m_mutex;
     std::condition_variable m_condition;

@@ -5,6 +5,10 @@ file(READ "${CMAKE_SOURCE_DIR}/VERSION" DCP_VERSION)
 string(STRIP "${DCP_VERSION}" DCP_VERSION)
 project(dcp VERSION ${DCP_VERSION} LANGUAGES CXX)
 
+option(DCP_BUILD_PLATFORM "构建 Platform 与平台运维入口" ON)
+set(DCP_PLUGINS "" CACHE STRING "显式选择插件子模块，例如 acoustic;model")
+include(CTest)
+
 # 自有代码使用 C++20；外部声学原核和 Model 兼容夹具在所属目标固定为 C++17。
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -89,16 +93,23 @@ message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 # 业务代码按模块拆分在 src 子目录下管理。
 add_subdirectory(src)
 
+add_subdirectory(sdk)
+foreach(plugin IN LISTS DCP_PLUGINS)
+    if(NOT EXISTS "${PROJECT_SOURCE_DIR}/plugins/${plugin}/CMakeLists.txt")
+        message(FATAL_ERROR "所选插件 ${plugin} 尚未初始化，请执行 git submodule update --init plugins/${plugin}")
+    endif()
+    add_subdirectory("plugins/${plugin}")
+endforeach()
+
 include(DcpModuleRoles)
 include(DcpModules)
 dcp_finalize_module_roles()
 
 include(DcpInstall)
 
-# 提前定义 BUILD_TESTING，使测试构建可加入真实进程插件夹具。
-include(CTest)
+# BUILD_TESTING 已在装配前定义；插件测试由显式选择的独立仓库提供。
 
-# 内置实现和外部 Model 适配器由 src/plugins 的明确构建目标提供。
+# 具体实现和 Model 适配器由根目录 plugins 的可选独立仓库提供。
 # Model 原始算法包在运行时加载，不作为 DCP 框架源码构建。
 
 # 检查是否启用了测试构建选项

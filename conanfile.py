@@ -1,3 +1,4 @@
+import runpy
 from pathlib import Path
 
 from conan import ConanFile
@@ -8,6 +9,9 @@ def _read_version() -> str:
     version_file = Path(__file__).parent / "VERSION"
     return version_file.read_text(encoding="utf-8").strip()
 
+
+SDK_DEPENDENCIES = runpy.run_path(str(Path(__file__).parent / "sdk/conan/dependencies.py"))
+DCP_REQUIREMENTS = SDK_DEPENDENCIES["REQUIRES"]
 
 class DcpConan(ConanFile):
     """
@@ -28,6 +32,7 @@ class DcpConan(ConanFile):
     package_type = "application"
 
     settings = "os", "arch", "compiler", "build_type"
+    options = {"plugins": ["ANY"]}
 
     # ========== 生成器 ==========
     # CMakeDeps:     生成 find_package 所需的 *-config.cmake 文件
@@ -37,46 +42,44 @@ class DcpConan(ConanFile):
     generators = "CMakeDeps", "CMakeToolchain", "VirtualRunEnv", "VirtualBuildEnv"
 
     # ========== 依赖声明 ==========
-    requires = (
-        "brpc/1.18.0",
-        "eigen/3.3.8",       # fastAfModel/Bellhop 固定原核使用的头库
-        "protobuf/6.33.5",
-        "gflags/2.2.2",
-        "openssl/3.0.14",     # 3.0.x ABI 兼容，soname libssl.so.3 不变
-        "leveldb/1.23",
-        "yaml-cpp/0.8.0",
-        "zlib/1.3.2",
-        "nlohmann_json/3.12.0",
-        "tinycbor/0.6.0",    # 独立声学输出及消费者使用标准CBOR，不进入原核求解目标
-        "spdlog/1.14.0",
-        "sqlite3/3.45.0",
-        "stduuid/1.2.3",        # UUID 生成（仅用于 src/infra/identity/Uuid.cpp）
-    )
+    requires = DCP_REQUIREMENTS
 
     # ========== 测试依赖（仅构建期，不进入运行时 graph）==========
-    test_requires = (
-        "gtest/1.14.0",
-    )
+    test_requires = SDK_DEPENDENCIES["TEST_REQUIRES"]
 
     # ========== 选项 ==========
     default_options = {
-        "*/*:shared": True,                       # 默认动态链接；Abseil 静态合入消费者
-        "tinycbor/*:shared": False,
-        "tinycbor/*:fPIC": True,
-        "abseil/*:shared": False,
-        "abseil/*:fPIC": True,                   # 静态对象也会链接进 protobuf/brpc 共享库
-        "gflags/*:nothreads": False,              # brpc 需要标准版 libgflags.so
-        "leveldb/*:with_crc32c": False,           # brpc 不需要 LevelDB 压缩校验
-        "leveldb/*:with_snappy": False,           # brpc 不需要 LevelDB 块压缩
+        **SDK_DEPENDENCIES["DEFAULT_OPTIONS"],
+        "plugins": "",
     }
 
     def requirements(self):
+        declared = {value.split("/", 1)[0] for value in DCP_REQUIREMENTS}
+        for plugin in str(self.options.plugins).split(","):
+            if not plugin:
+                continue
+            recipe = Path(__file__).parent / "plugins" / plugin / "conanfile.py"
+            if not recipe.is_file():
+                raise RuntimeError(f"所选插件 {plugin} 尚未初始化")
+            for requirement in runpy.run_path(str(recipe))["PluginConan"].requires:
+                name = requirement.split("/", 1)[0]
+                if name not in declared:
+                    self.requires(requirement)
+                    declared.add(name)
+
         # 固定 protobuf 的传递依赖，不新增 DCP 对 Abseil 的直接业务依赖。
-        self.requires("abseil/20260107.1", override=True)
+        for requirement in SDK_DEPENDENCIES["OVERRIDES"]:
+            self.requires(requirement, override=True)
 
     def configure(self):
         # 由 Conan 的 libcxx 设置及生成的工具链统一维护 libstdc++11 ABI。
-        self.settings.compiler.libcxx = "libstdc++11"
+        self.settings.compiler.libcxx = SDK_DEPENDENCIES["LIBCXX"]
+        for plugin in filter(None, str(self.options.plugins).split(",")):
+            recipe = Path(__file__).parent / "plugins" / plugin / "conanfile.py"
+            selected = runpy.run_path(str(recipe))["PluginConan"]
+            for key, value in selected.default_options.items():
+                package, option = key.rsplit(":", 1)
+                setattr(self.options[package], option, value)
 
     def layout(self):
         # DCP 自行管理 build/debug、build/release 层级，

@@ -19,8 +19,10 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
+# 跨仓系统测试显式传递 DCP 公共资源入口。
+os.environ["DCP_SOURCE_DIR"] = str(ROOT)
 sys.path.insert(0, str(ROOT / "scripts/deploy"))
-sys.path.insert(0, str(ROOT / "test/support"))
+sys.path.insert(0, str(ROOT / "plugins/acoustic/test/support"))
 from component_manager import hash_file
 from acoustic_field import assert_same_field, decode_field
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -47,14 +49,14 @@ def ports(count):
 def prepare_consumer(prefix, temporary):
     """将仓库消费者复制到包外独立运行；最小运行包不携带开发示例。"""
     source = temporary / "consumer"
-    shutil.copytree(ROOT / "examples/FastAcoustic", source)
+    shutil.copytree(ROOT / "plugins/acoustic/examples/FastAcoustic", source)
     consumer = source / "HttpClientMain.py"
     assert consumer.is_file()
     assert not (source / "HttpClientMain.cpp").exists() and not (source / "CMakeLists.txt").exists()
     assert not list((prefix / "share/dcp/protocol").glob("*.proto"))
     assert not (prefix / "examples").exists() and not (prefix / "share/dcp/protocol").exists()
     assert not list(source.rglob("*.pb.h")) and not list(source.rglob("*.pb.cc"))
-    print(execute([sys.executable, ROOT / "test/FastAcoustic/system/test_http_consumer_contract.py",
+    print(execute([sys.executable, ROOT / "plugins/acoustic/test/FastAcoustic/system/test_http_consumer_contract.py",
                    "--consumer", consumer], cwd=temporary, timeout=60).strip())
     return consumer
 
@@ -118,7 +120,7 @@ def check_model_result(base, payload=b'{"value":9}', result_field="echo"):
 def check_acoustic_result(consumer, base, temporary, label):
     request_file = temporary / "prepared-field.json"
     if not request_file.exists():
-        shutil.copy2(ROOT / "test/FastAcoustic/reference/Request.json", request_file)
+        shutil.copy2(ROOT / "plugins/acoustic/test/FastAcoustic/reference/Request.json", request_file)
     output = temporary / (label + ".cbor")
     result = json.loads(execute([sys.executable, consumer, "--endpoint", base,
                                 "--input", request_file, "--output", output], cwd=temporary, timeout=130))
@@ -628,7 +630,7 @@ def run(args, temporary):
                  "--mode", "separated", "--workers", "2"], timeout=60)
         long_ray_count = 10000 if mode == "debug" else 1000000
         for topology in ("combined", "control_execution", "multi_node"):
-            print(execute(["python3", ROOT / "test/FastAcoustic/system/test_fast_acoustic_http.py",
+            print(execute(["python3", ROOT / "plugins/acoustic/test/FastAcoustic/system/test_fast_acoustic_http.py",
                 "--platform", prefix / "bin/dcp_platform", "--plugin", prefix / "plugins/acoustic/bin/dcp_plugin_acoustic",
                 "--consumer", consumer, "--topology", topology,
                 "--long-ray-count", long_ray_count], timeout=120).strip())

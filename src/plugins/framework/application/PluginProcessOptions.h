@@ -19,16 +19,10 @@ namespace dcp {
 class YamlReader;
 }  // namespace dcp
 
-namespace dcp::process {
-class ManagedProcess;
-}
-
 namespace dcp::plugin {
 /** @brief 宿主启动参数与装配策略；实例选择支持部署覆盖，其余容量和期限由代码或发布声明确定。 */
 struct PluginProcessOptions
 {
-    /// 借用受管上下文，寿命由正式 main 覆盖整个宿主运行；前台/测试允许为空。
-    process::ManagedProcess* management = nullptr;
     std::string component;
     /// 原生解析器实际读取的外部配置输入，供运维描述缓存判断失效；不参与业务调度。
     std::vector<std::filesystem::path> descriptionInputs{"data/db/plugin.db"};

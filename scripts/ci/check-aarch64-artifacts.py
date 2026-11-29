@@ -38,7 +38,7 @@ def verify_consumer(consumer):
         raise ValueError(f"消费者不是独立 Python 脚本：{consumer}")
     digest = hashlib.sha256(consumer.read_bytes()).hexdigest()
     result = subprocess.run(
-        [sys.executable, "-I", "-S", str(ROOT / "test/FastAcoustic/system/test_http_consumer_contract.py"),
+        [sys.executable, "-I", "-S", str(ROOT / "plugins/acoustic/test/FastAcoustic/system/test_http_consumer_contract.py"),
          "--consumer", str(consumer)], capture_output=True, text=True, timeout=60, check=True
     )
     if hashlib.sha256(consumer.read_bytes()).hexdigest() != digest:
@@ -84,7 +84,7 @@ def verify(build, consumer):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--consumer", type=Path, default=ROOT / "examples/FastAcoustic/HttpClientMain.py")
+    parser.add_argument("--consumer", type=Path, default=ROOT / "plugins/acoustic/examples/FastAcoustic/HttpClientMain.py")
     args = parser.parse_args()
     with build_cache_lease(args.build_dir.resolve()):
         verify(args.build_dir.resolve(), args.consumer)

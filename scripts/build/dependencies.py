@@ -282,6 +282,10 @@ def _prepare_bundle(root, conan_home, conan="conan"):
             encoding="utf-8"
         )
         shutil.copy2(root / "conanfile.py", staging_root / "conanfile.py")
+        shared = root / "sdk/conan/dependencies.py"
+        if shared.is_file():
+            (staging_root / "sdk/conan").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(shared, staging_root / "sdk/conan/dependencies.py")
         verifier.verify_bundle(staged_env)
         # 全部生成和静态核验成功后，才替换受控文件；不删除未知缓存或用户文件。
         for relative in sorted(changed_files):

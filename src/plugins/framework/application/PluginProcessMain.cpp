@@ -2,23 +2,91 @@
 
 #include <chrono>
 #include <exception>
+#include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
 #include <brpc/server.h>
 #include <gflags/gflags.h>
+#include <nlohmann/json.hpp>
 
 #include "HostProcessExitGuard.h"
+#include "PluginHostApp.h"
+#include "PluginInstanceSetup.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
+#include "infra/process/ManagedProcess.h"
 #include "transport/RpcLimits.h"
+
+DEFINE_string(config, "", "实例 YAML 文件；路径相对安装根工作目录");
+DEFINE_bool(inspect, false, "输出插件发布或包元数据");
+DEFINE_bool(describe_config, false, "校验实例配置并输出运维描述，随后退出");
+DEFINE_bool(verify, false, "核验插件配置与业务资源，随后退出");
 
 namespace brpc {
 DECLARE_bool(graceful_quit_on_sigterm);
 }
 
 namespace dcp::plugin {
-int RunPluginProcess(PluginProcessOptions options, PluginCreator creator)
+int RunPluginMain(int argc, char** argv, std::string_view component, const std::function<int(PluginCommand&)>& handler)
+{
+    gflags::ParseCommandLineFlags(&argc, &argv, true);
+    PluginCommand command;
+    command.config = FLAGS_config;
+    std::unique_ptr<process::ManagedProcess> managed;
+    const auto printInputs = [&command] {
+        if (command.mode == PluginCommandMode::kDescribeConfig) {
+            std::cerr << "DCP_DESCRIPTION_INPUTS=" << nlohmann::json(command.descriptionInputs).dump() << '\n';
+        }
+    };
+    try {
+        const auto inspectionModes =
+            static_cast<int>(FLAGS_describe_config) + static_cast<int>(FLAGS_inspect) + static_cast<int>(FLAGS_verify);
+        if (inspectionModes > 1) {
+            throw std::invalid_argument("describe_config、inspect 与 verify 不能同时启用");
+        }
+        if (FLAGS_inspect) {
+            command.mode = PluginCommandMode::kInspect;
+        } else if (FLAGS_describe_config) {
+            command.mode = PluginCommandMode::kDescribeConfig;
+        } else if (FLAGS_verify) {
+            command.mode = PluginCommandMode::kVerify;
+        } else {
+            managed = std::make_unique<process::ManagedProcess>(command.config);
+            command.m_management = managed.get();
+        }
+        const auto code = handler(command);
+        if (code != 0) {
+            printInputs();
+        }
+        if (managed) {
+            managed->Finish(code);
+        }
+        return code;
+    } catch (const std::exception& error) {
+        std::cerr << component << " 进程失败：" << error.what() << '\n';
+        printInputs();
+        if (managed) {
+            managed->Finish(1);
+        }
+        log::Shutdown();
+        return 1;
+    }
+}
+
+PluginExecutionConfig PreparePluginExecution(const Plugin& plugin, const PluginProcessOptions& options)
+{
+    return PreparePluginInstance(plugin, options, "").execution;
+}
+
+nlohmann::json DescribePluginConfiguration(const Plugin& plugin, const PluginProcessOptions& options)
+{
+    const auto configuration = PreparePluginInstance(plugin, options, "");
+    return DescribePluginInstance(plugin, options, configuration);
+}
+
+int RunPluginProcess(PluginProcessOptions options, PluginCreator creator, const PluginCommand* command)
 {
     brpc::FLAGS_graceful_quit_on_sigterm = true;
     // brpc 首次查询时才注册信号；装配前安装，启动期间的退出请求也由同一机制保留。
@@ -28,7 +96,7 @@ int RunPluginProcess(PluginProcessOptions options, PluginCreator creator)
     const auto logFile = options.logFile;
     int exitCode = 0;
     {
-        PluginHostApp app(std::move(options), std::move(creator));
+        PluginHostApp app(std::move(options), std::move(creator), command ? command->m_management : nullptr);
         log::Init(logging, logFile);
         // 初始加载失败也可能产生在途借用，启动之前即挂接独立退出保障。
         HostProcessExitGuard exitGuard(app.ShutdownSignal());

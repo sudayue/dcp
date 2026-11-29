@@ -1,7 +1,7 @@
 # DCP 参考手册
 
 适用于当前源码；版本以 VERSION 为准。架构见 [architecture.md](architecture.md)，
-断面计算示例见源码仓库 examples/FastAcoustic/Request.json，结果仅支持CBOR（application/cbor，acoustic_cbor_v1），验证结论见 [verification.md](verification.md)。
+断面计算示例见源码仓库 plugins/acoustic/examples/FastAcoustic/Request.json，结果仅支持CBOR（application/cbor，acoustic_cbor_v1），验证结论见 [verification.md](verification.md)。
 
 自有 C++、Proto、HTTP 和配置字段不含单位后缀。物理量的单位在字段注释中声明；
 容量采用 Size/size 名称并以字节计数，内部整数期限和保留期以毫秒计数。
@@ -11,7 +11,7 @@ YAML 的 platform.invocation_timeout、Model execution_timeout 及对应 describ
 
 环境读取和物理参数准备由 Global 的 CalTL 负责；DCP 只接收已准备物理 JSON。
 环境、观测、来源回退和最终业务合成继续由原 CalTL 负责。配置见
-[FastAcoustic 插件](../src/plugins/FastAcoustic/README.md)。
+[FastAcoustic 插件](../plugins/acoustic/src/README.md)。
 协议与科学含义见 [断面协议](prepared-field-protocol.md)，验证范围见 [验证指南](verification.md)。
 Global 调用端接入的当前状态与验收条件见 [当前待办](work-items.md)。
 
@@ -199,15 +199,15 @@ src/infra/     配置、日志、身份和网络基础工具
 src/infra/file、crypto、storage、payload/ 独占FD、唯一SHA-256、文件事务、纯正文所有权与完整接收
 src/transport/ 共同执行 codec 与任务通信
 src/platform/  application、job、task、node、execution、api、projection
-src/plugins/   framework、FastAcoustic、model 的独立进程装配及接入
-src/plugins/FastAcoustic/   插件：进程入口、运行适配和字节透传；另提供独立消费者解码器
+src/plugins/   公共 framework 作者接口、执行机制与宿主装配
+plugins/acoustic/src/   插件：进程入口、运行适配和字节透传；另提供独立消费者解码器
 ```
 
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。
 部署由独立看门狗管理算法进程，dcpctl 提供本地运维入口；源码开发仍可显式前台运行。
 systemd 只管理一个看门狗服务，Platform 不扫描、加载或启动算法。
 具体加载器统一接入 Plugin 和 RPC，公共定义不携带来源分类。
-首期不提供通用可安装 Plugin SDK；后续 SDK 接入插件仍需明确业务适配和生命周期。
+安装式 Plugin SDK 入口位于 `sdk/`；公开作者接口与宿主启动入口见 [插件开发](plugin-development.md)。
 
 ## 3. 配置
 
@@ -580,7 +580,7 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。
 FastAcousticPlugin 直接拥有本代常驻 ThreadPool，解析一次 JSON 后将线程配额、结果额度和同步检查点交给算法 FastAcousticCbor，
 移动交付其完整CBOR正文；参数合法性由调用端与原核负责，插件不增加物理字段校验。
 
-普通消费者与部署示例在源码仓库 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
+普通消费者与部署示例在源码仓库 plugins/acoustic/examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
 仓库完整结果科学测试链接算法output与独立reader；FullReference仅链接output 生成参考字节，均不依赖宿主或 Plugin API。
 SSP.AttnUnit沿原核解析，已知字符串为dB/m/kHz、Params_Lose、dB/m、Nepers/m、Quality_Factor、dB/lambda。
 未知字符串仍沿原核回退为dB/lambda，省略字段保留默认值；明确的JSON类型错误返回参数错误。
@@ -643,14 +643,14 @@ glibc、动态加载器及其配套系统库继续使用目标系统版本，构
 不要求配置全局 LD_LIBRARY_PATH。包内 `tools/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
 通过 `$ORIGIN/../lib` 的 DT_RPATH 与正式程序共用唯一的 `lib/libsqlite3.so`，用于生产环境数据库查询。
 运行包保留 `conf/platform.yaml`、`conf/example.platform.yaml`、声学实例模板，以及初装、组件重装所需的 Schema/catalog SQL；
-不交付目录 JSON 或 Model 实例模板。声学源码模板为 `config/plugins/acoustic/example.yaml`，
+不交付目录 JSON 或 Model 实例模板。声学源码模板为 `plugins/acoustic/config/example.yaml`，
 包内为 `plugins/acoustic/conf/example.yaml`；模板不计入实例，实例使用 `acoustic.yaml` 等唯一名称。
 声学已有 `plugin.yaml` 仍按旧模板兼容处理。
 角色示例统一保存在 `conf/example.platform.yaml`，不再分别交付 control.yaml/execution.yaml。
 手动选择配置时，先停止当前节点，将所需角色段复制到 `conf/platform.yaml` 后修改并校验，再启动；
 通过 `dcpctl role set` 选择角色会使用原生配置工具自动修改并校验同一份 `conf/platform.yaml`，
 按停止/提交/启动顺序切换，不另外生成 control.yaml 或 execution.yaml。
-开发文档、examples/FastAcoustic、外部原核维护源码与修改清单 和旧数据库迁移工具/数据保留在源码仓库。
+开发文档、plugins/acoustic/examples/FastAcoustic、外部原核维护源码与修改清单 和旧数据库迁移工具/数据保留在源码仓库。
 安装包不交付 `share/licenses/`，源码与依赖缓存中的许可原文保留。
 Release 对安装副本移除非必需符号，Debug 保留调试信息；不修改构建产物或 Conan 缓存。
 打包需要 `patchelf`，支持 PATH 中的工具或工作区 `build/package-tools/usr/bin/patchelf` 缓存；
@@ -1007,3 +1007,14 @@ TaskInvocationClient 停止新调用后保留最终报告；所有执行尾部�
 
 合同变更先核对正式消费者，按验证指南选择 contracts、infra、transport 及受影响的 Platform/插件集成测试。
 旧 payload suite 已归入 infra；先用 --list 确认选择非空。未来建议及未验收环境集中记录在 [当前待办](work-items.md)。
+
+### 插件独立构建入口
+
+默认构建：`./scripts/build.sh release`；仅框架/SDK：`./scripts/build.sh release --sdk-only`。
+选择一个或多个插件：`./scripts/build.sh release --plugins model` 或 `--plugins acoustic,model`。
+首次本地 submodule 初始化使用 `git -c protocol.file.allow=always submodule update --init plugins/acoustic plugins/model`；
+后续托管 URL 不需要本地文件协议选项。未选择的插件不注册消费者测试；显式请求空集合会失败。
+现有全量包前置命令为 `./scripts/build.sh release --plugins acoustic,model`，包格式和安装命令保持。
+公共依赖唯一声明在 `sdk/conan/dependencies.py`；仓外插件通过安装的 `share/dcp/sdk/prepare.py` 准备依赖。
+SDK 安装：`cmake --install build/release --prefix <SDK目录> --component plugin_sdk`。
+详细依赖准备、SDK 消费和托管切换见 [插件开发](plugin-development.md)。

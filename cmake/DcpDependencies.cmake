@@ -32,11 +32,9 @@ find_package(leveldb CONFIG REQUIRED)
 find_package(ZLIB CONFIG REQUIRED)
 find_package(brpc CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
-find_package(tinycbor CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(SQLite3 CONFIG REQUIRED)
 find_package(stduuid CONFIG REQUIRED)
-find_package(Eigen3 CONFIG REQUIRED)
 
 # 原核继续使用 C++17；共享 JSON 对象统一使用同一功能面，避免比较/ranges 随消费者标准变化。
 set_property(TARGET nlohmann_json::nlohmann_json APPEND PROPERTY INTERFACE_COMPILE_DEFINITIONS
@@ -66,6 +64,7 @@ set(DCP_PROTOC_EXTRA_ARGS "")
 # （<pkg>/bin/sqlite3）。复制到构建树 tools/，也随平台组件交付用于生产查询。
 # CLI 动态链接 libsqlite3.so，开发环境复制到 tools/ 同目录；
 # 安装环境给原生 tools/sqlite3 写入相对 RPATH，复用 lib/ 中唯一的 SQLite 运行库。
+if(DCP_BUILD_PLATFORM)
 set(DCP_SQLITE3_PACKAGE_FOLDER "${sqlite3_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}}")
 if(NOT DCP_SQLITE3_PACKAGE_FOLDER)
     message(FATAL_ERROR "未从 CMakeDeps 获取 sqlite3 包目录（sqlite3_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}）")
@@ -83,6 +82,7 @@ endif()
 file(COPY ${DCP_SQLITE3_RUNTIME_LIBS} DESTINATION "${CMAKE_BINARY_DIR}/tools")
 set(DCP_SQLITE3_CLI "${CMAKE_BINARY_DIR}/tools/sqlite3")
 message(STATUS "DCP_SQLITE3_CLI=${DCP_SQLITE3_CLI}")
+endif()
 
 # ========== dcp:: 别名 ==========
 # CMakeDeps 生成的 target 名称：

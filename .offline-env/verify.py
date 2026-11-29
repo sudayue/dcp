@@ -83,11 +83,17 @@ def verify_checksums(env_dir, files):
 
 def declared_dependencies(conanfile):
     """静态检查根声明和固定 override；传递及条件图交由 Conan 实际解析。"""
-    tree = ast.parse(conanfile.read_text(encoding="utf-8"))
+    source = conanfile.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    # DCP 与安装 SDK 共用的声明也属于受控源码闭包；不执行消费者配方。
+    if "SDK_DEPENDENCIES" in source:
+        shared = conanfile.parent / "sdk/conan/dependencies.py"
+        tree.body.extend(ast.parse(shared.read_text(encoding="utf-8")).body)
     dependencies = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id in {"requires", "test_requires", "tool_requires"}
+            isinstance(target, ast.Name)
+            and target.id in {"requires", "test_requires", "tool_requires", "REQUIRES", "TEST_REQUIRES", "OVERRIDES"}
             for target in node.targets
         ):
             values = list(ast.walk(node.value))

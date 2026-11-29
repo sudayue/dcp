@@ -18,8 +18,9 @@
 #include "infra/log/Log.h"
 
 namespace dcp::plugin {
-PluginHostApp::PluginHostApp(PluginProcessOptions options, PluginCreator creator)
+PluginHostApp::PluginHostApp(PluginProcessOptions options, PluginCreator creator, process::ManagedProcess* management)
     : m_options(std::move(options))
+    , m_management(management)
     , m_creator(std::move(creator))
 {
     ValidatePluginProcessOptions(m_options);
@@ -75,7 +76,7 @@ bool PluginHostApp::Start(std::string& error)
     bool clean = true;
     std::string failure;
     try {
-        built = std::make_unique<PluginHostGeneration>(m_options, m_creator, signal);
+        built = std::make_unique<PluginHostGeneration>(m_options, m_creator, signal, m_management);
         succeeded = built->Start(failure);
     } catch (const std::exception& exception) {
         failure = "插件启动异常：" + std::string(exception.what());

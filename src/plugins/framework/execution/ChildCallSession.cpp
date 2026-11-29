@@ -15,6 +15,7 @@
 
 #include "ExecutionTracker.h"
 #include "ExecutorResultPolicy.h"
+#include "PluginContextPorts.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 
@@ -541,7 +542,7 @@ struct ChildCallSession::Impl
     }
 
     CallBatch::Results Call(
-        std::vector<WorkflowCall> invocations, CallOptions options, PluginExecutionContext::CallConsumer consume,
+        std::vector<WorkflowCall> invocations, CallOptions options, PluginContextPorts::CallConsumer consume,
         std::shared_ptr<ChildCallState::InputReservation> preparedReservation = {},
         CallBatch::Retention retention = CallBatch::Retention::kFullResult
     )
@@ -727,8 +728,8 @@ struct ChildCallSession::Impl
     }
 
     std::vector<CallItemSummary> CallLazy(
-        std::size_t count, PluginExecutionContext::InputPreparer prepare, CallOptions options,
-        PluginExecutionContext::CallConsumer consume
+        std::size_t count, PluginContextPorts::InputPreparer prepare, CallOptions options,
+        PluginContextPorts::CallConsumer consume
     )
     {
         if (count > owner->options->maxBatchCalls ||
@@ -803,7 +804,7 @@ struct ChildCallSession::Impl
     {
         auto callChildren = [this](
                                 std::vector<WorkflowCall> invocations, CallOptions options,
-                                PluginExecutionContext::CallConsumer consume
+                                PluginContextPorts::CallConsumer consume
                             ) {
             return std::get<std::vector<ExecutionOutcome>>(Call(std::move(invocations), options, std::move(consume)));
         };
@@ -819,16 +820,17 @@ struct ChildCallSession::Impl
             }
         };
         auto callLazyChildren = [this](
-                                    std::size_t count, PluginExecutionContext::InputPreparer prepare,
-                                    CallOptions options, PluginExecutionContext::CallConsumer consume
+                                    std::size_t count, PluginContextPorts::InputPreparer prepare, CallOptions options,
+                                    PluginContextPorts::CallConsumer consume
                                 ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); };
-        PluginExecutionContext::TaskIdentity identity;
+        PluginContextPorts::TaskIdentity identity;
         identity.rootTaskId = budget.binding ? budget.binding->rootTaskId : request.requestId;
         identity.taskId = budget.binding ? budget.binding->taskId : request.requestId;
-        return PluginExecutionContext(
+        return PluginContextPorts{
             std::move(callChildren), std::move(stopRequested), std::move(reportProgress), std::move(callLazyChildren),
             std::move(identity)
-        );
+        }
+            .Bind();
     }
 
     // 最后析构，覆盖请求和所有完成/停止捕获清理。

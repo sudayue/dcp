@@ -52,10 +52,12 @@ class VerifyContractTest(unittest.TestCase):
         with self.assertRaisesRegex(VERIFY.VerificationError, "Widget.cpp:1"):
             VERIFY.check_output_streams(self.root)
 
-    def test_stderr_exceptions_are_limited_to_shutdown_and_signal_function_bodies(self):
+    def test_stderr_exceptions_are_limited_to_registered_function_bodies(self):
         cases = (
             ("src/infra/process/ManagedProcess.cpp", "void ManagedProcess::Finish(int exitCode) noexcept"),
             ("src/infra/process/ProcessSignalMain.cpp", "int main()"),
+            ("src/plugins/framework/application/PluginProcessMain.cpp",
+             "int RunPluginMain(int argc, char** argv, std::string_view component, const std::function<int(PluginCommand&)>& handler)"),
         )
         for name, signature in cases:
             with self.subTest(name=name):

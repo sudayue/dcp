@@ -50,9 +50,9 @@ combined 在同一进程组合正式控制与执行能力，本地直接发布�
 | `src/infra/file、crypto、storage` | 独占 FD、统一 SHA-256、临时文件事务及读取租约 |
 | `src/transport` | 公共执行 codec、任务通信与请求保活 |
 | `src/plugins/framework` | 作者接口、统一执行、子调用、登记与进程装配 |
-| `src/plugins/FastAcoustic` | 声学实体、请求/资源适配、算法字节透传、独立消费者解码和快照 |
-| `resources/fastaf` | C++17 算法维护副本、统一CBOR输出、结果选择及轻量结果标识 |
-| `src/plugins/model` | Model 包与既定外部 ABI 接入 |
+| `plugins/acoustic/src` | 声学实体、请求/资源适配、算法字节透传、独立消费者解码和快照 |
+| `plugins/acoustic/algorithm` | C++17 算法维护副本、统一CBOR输出、结果选择及轻量结果标识 |
+| `plugins/model/src` | Model 包与既定外部 ABI 接入 |
 | `src/infra` | 配置、日志、身份、网络和受管进程基础能力 |
 
 目录按业务归属组织，值规则、有状态服务、协议和装配通过 `cmake/DcpModules.cmake` 隔离。
@@ -312,7 +312,7 @@ ExecutionFact 表达 NotStarted/MayContinue，不替代真实退出。
 
 内置声学身份 `dcp.acoustic`，HTTP acoustic 别名在边界归一化；Model 为 `model.{function_type}.{id}`，
 function_type 小写并保留目录权威拼写 `propogation`。外部包名只用于静态唯一映射。
-声学发布版本来自工程 VERSION，Model 来自实际包；同版本内容一致性由发布流程维护，实时目录拒绝冲突声明。
+声学发布版本来自插件仓库 VERSION，Model 来自实际包；同版本内容一致性由发布流程维护，实时目录拒绝冲突声明。
 展示名最多 512 字节，可含控制字符，Proto/HTTP 保留，JSON 和终端分别转义；不用于路由、路径或命令。
 元数据阈值集中于 contracts；节点报告 4096 实例上限、当前有效登记和待提交会话上限分别维护，不限制历史重启总数。
 
@@ -684,7 +684,7 @@ RAM/KRAKENC 保持调用端本地路径。TaskClient 部署服务未接生产，
 
 FastAcousticPlugin 负责发布属性、原文快照和一次 JSON 解析，以 `unique_ptr<ThreadPool>` 独占本代常驻池。
 插件直接适配线程配额、结果额度、停止/期限和公共错误码，调用算法 FastAcousticCbor 后移动透传完整字节。
-ResultParts 默认/选择规则、科学提取、可用性与序列化由 resources/fastaf 统一维护；
+ResultParts 默认/选择规则、科学提取、可用性与序列化由 plugins/acoustic/algorithm 统一维护；
 算法每请求局部持有 bhc_interface，只求解一次，保活到 EncodeFastAcousticResult 编码结束。
 字段序列化仍是算法输出职责，插件不再维护字段映射、结果选择或第二套结果模型。
 插件复用公共 ExecutionCode 和 ExecutorOutcome，记录算法阶段统计；算法入口与统计不依赖 DCP 运行合同。
@@ -701,7 +701,7 @@ dcp_fast_acoustic_core保持C++17，不依赖CBOR；dcp_fast_acoustic_output拥�
 旧纯格式/固定布局codec目标已删除；HTTP只透传application/cbor（acoustic_cbor_v1），不保留raw/JSON声学输出。
 
 有界 JSON 解析与原文快照属于可选 input 目标；解析处理语法、容量、嵌套、取消及期限，快照不转换原文。
-固定外部 resources/fastaf 与 Global 原文件分别管理，不因复制入仓库认定原核为 DCP 自有代码。
+固定外部 plugins/acoustic/algorithm 与 Global 原文件分别管理，不因复制入仓库认定原核为 DCP 自有代码。
 已确认 PCHIP/小网格 Gaussian 安全修复不与旧未定义行为宣称逐位等价；其他外部上游候选仍按 work-items.md 追踪。
 正式准备的二维环境走原 Quad 分支；独立对照的运行范围见 verification.md，不将隔离驱动等同生产接入。
 环境模块及专用 NetCDF/HDF5 依赖不进入 DCP 构建。
@@ -742,3 +742,23 @@ HTTP 消费者测调用、解码和总时长；调用含排队、计算及传输
 各轮命令、环境、实际结果和未覆盖范围只在 verification.md 维护；问题候选及验收条件统一进入 work-items.md。
 局部测试、符号覆盖或历史成功记录不构成当前全链验收；aarch64 目标选择/ELF 检查不等于 ARM 实机通过，
 未运行的 TSan、跨机负载、安装或部署场景不能从其他配置推导结论。
+
+### 插件源码与构建边界
+
+公共 framework、contracts、transport 和 infra 由 DCP 维护；具体算法及加载器分别属于独立仓库，
+通过 plugins/acoustic 和 plugins/model 可选 submodule 固定提交。Platform 不读取源码布局。
+DCP_PLUGINS 显式选择源码构建集合，默认空；DCP_BUILD_PLATFORM 默认开启，关闭可仅构建框架/SDK。
+SDK 跟随 DCP VERSION，通过 CMake plugin_sdk 组件安装公共入口及实际链接闭包，不新增运行时代理或协议。
+插件版本由各仓库 VERSION 维护；Model 的业务发布版本继续来自算法包。
+跨模块白盒测试仍由 DCP 联合装配，插件独立构建只消费安装 SDK，不为测试公开框架内部接口。
+现有组件名、安装布局、静态身份权威、RPC18、Model ABI、HTTP v4 与整代停止合同保持。
+
+
+### 插件 SDK 的作者边界
+
+固定维护入口为 `sdk/`；源码按 api/contracts/宿主职责单一维护，安装只交付公开头、
+预编译静态库和 CMake package。`dcp::plugin_api` 提供作者值与行为，不引用运行时准入或存储实现；
+`dcp::plugin_application` 收拢公共 CLI、受管进程、信号、登记、通信及退出保障。
+运行时代次配置、HostApp、Shutdown 和上下文装配端口不安装；插件算法目标不链接 SDK。
+公共依赖版本、选项与标准库 ABI 唯一维护在 `sdk/conan/dependencies.py`；
+独立插件通过安装的 `prepare.py` 合并自身额外依赖，不复制框架依赖或发布另一套运行时。
