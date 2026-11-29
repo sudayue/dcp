@@ -40,3 +40,7 @@ Describe 仅在调用方提供 declaredName 时核对启动记录名称，不解
 SO_PEERCRED 只允许运行用户和 root。`ConsoleCapture` 复用 `UniqueFileDescriptor` 独占管道、标准输出备份及日志文件；
 构造失败先恢复标准输出，采集线程退出后再自动释放描述符。固定块读取和同步写入轮转，慢磁盘形成背压；
 `dcp_process_signal` 通过 pidfd 取得稳定对象、复核 tick 后强杀，旧内核不支持时明确失败，无裸 PID 回退。
+
+`ManagedProcess::Finish` 的退出记录失败诊断可能发生在日志初始化前或 Shutdown 后，
+因此保留 stderr；独立 `dcp_process_signal` 的错误也由 stderr 返回给部署脚本。
+输出门禁仅允许这两个具体函数的 stderr，不放行同文件其他实现或 stdout。

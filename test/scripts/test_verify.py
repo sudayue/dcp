@@ -52,6 +52,33 @@ class VerifyContractTest(unittest.TestCase):
         with self.assertRaisesRegex(VERIFY.VerificationError, "Widget.cpp:1"):
             VERIFY.check_output_streams(self.root)
 
+    def test_stderr_exceptions_are_limited_to_shutdown_and_signal_function_bodies(self):
+        cases = (
+            ("src/infra/process/ManagedProcess.cpp", "void ManagedProcess::Finish(int exitCode) noexcept"),
+            ("src/infra/process/ProcessSignalMain.cpp", "int main()"),
+        )
+        for name, signature in cases:
+            with self.subTest(name=name):
+                body = signature + '\n{\n    if (true) { std::cerr << "最后诊断 }"; }\n}\n'
+                path = self.write(name, body)
+                VERIFY.check_output_streams(self.root)
+                path.write_text(body + "void Other() { std::cerr << 1; }\n", encoding="utf-8")
+                with self.assertRaises(VERIFY.VerificationError):
+                    VERIFY.check_output_streams(self.root)
+                path.write_text(body.replace("std::cerr", "std::cout"), encoding="utf-8")
+                with self.assertRaises(VERIFY.VerificationError):
+                    VERIFY.check_output_streams(self.root)
+                path.write_text("// " + signature + ' {\nvoid Other() { std::cerr << 1; }\n', encoding="utf-8")
+                with self.assertRaises(VERIFY.VerificationError):
+                    VERIFY.check_output_streams(self.root)
+                path.write_text(signature + " { std::cerr << 1;\n", encoding="utf-8")
+                with self.assertRaises(VERIFY.VerificationError):
+                    VERIFY.check_output_streams(self.root)
+                path.unlink()
+        self.write("src/infra/process/OtherMain.cpp", "int main() { std::cerr << 1; }\n")
+        with self.assertRaises(VERIFY.VerificationError):
+            VERIFY.check_output_streams(self.root)
+
     def test_production_output_rule_ignores_comments_strings_and_generated_code(self):
         self.source.write_text('''// std::cout << 1;
 /* std::cerr << 2; */

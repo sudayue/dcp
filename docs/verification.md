@@ -4,6 +4,39 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-11-25 主分支合入后输出门禁与离线校验修复
+
+`v3.0.0` 已快进至 `9e3f40e6`，本次验证覆盖该提交加本轮门禁、回归及校验清单修改。
+`bootstrap.sh` 在该提交调整缓存准备条件后遗漏刷新 SHA-256；核对分发文件后确认只有此项不匹配，
+仅更新它的校验和，不修改脚本或依赖归档，不跳过完整性检查。
+
+V01 已按诊断生命周期收口：保留 `ManagedProcess::Finish` 在日志不可用时的最后 stderr 诊断，
+以及独立信号 CLI 的 stderr 合同。门禁先剥离注释和字符串，再识别两个明确登记的完整函数体，
+仅允许其中的 stderr；同文件其他函数、stdout、其他 Main、注释伪签名及不完整函数体均有拒绝回归。
+没有修改生产输出、日志装配或停止顺序。
+
+证据目录为 `build/verification/merge-v3-fixes-20261125/`，每个命令的日志及退出码见同目录
+`results.tsv`。本机 WSL x86_64、普通 UID 1000；构建并行数为 4，CTest 并行数为 2。
+
+| 检查 | 结果 |
+|---|---|
+| `python3 -B test/scripts/test_verify.py` | 22/22，通过 |
+| `python3 -B test/scripts/test_offline_verify.py` | 10/10，通过 |
+| `python3 -B test/scripts/test_offline_bootstrap.py` | 21/21，通过 |
+| `.offline-env/verify.sh` | 17 个 recipe/source 归档静态完整性通过 |
+| `python3 -B scripts/verify.py output`、`format --all` | 均通过 |
+| `DCP_BUILD_JOBS=4 DCP_OFFLINE=1 ./scripts/build.sh release` 及同入口 debug | 两配置均通过 |
+| Release 隔离全量测试 | 132/132，311.49 秒，退出 0 |
+| Debug 隔离全量测试 | 132/132，421.71 秒，退出 0 |
+| `python3 -B scripts/ci/check-target-dependencies.py --build-dir build/<mode>` | Debug/Release 均通过 |
+
+全量使用 `DCP_BUILD_JOBS=4 python3 -B scripts/ci/run-isolated-tests.py <mode> --suite all -- --parallel 2 --output-on-failure`，
+保留原 UID、独立网络及临时根，并移除绕过 DAC 的能力。
+Python/Node 声学依赖复用已有 `build/verification/review-python` 与
+`build/verification/cbor-phase1-20261105/cross-language/node/node_modules`，分别由 PYTHONPATH/NODE_PATH 指定。
+不改测试断言或时限，不停止宿主服务。未运行 Sanitizer、全仓 C++ tidy、aarch64、远程 CI 或真实部署。
+本次未变更依赖配方或归档，不将静态核验和已有缓存构建表述为空缓存依赖重编。
+
 ## 2026-11-15 执行退出回收、HTTP 查询准入与声学距离索引
 
 WSL x86_64 Release 使用 `DCP_BUILD_JOBS=4 ./scripts/run_tests.py release --regex <选择>`
@@ -707,6 +740,11 @@ x86_64 通过不能替代 aarch64 实机、真实 Model 包和目标运行库验
 ## 正式入口与范围选择
 
 以下命令从仓库根目录执行，实际选项以脚本 `--help` 为准。
+
+生产输出门禁保留三个业务 Main 的 CLI 输出，并仅在 `ManagedProcess::Finish` 与
+`ProcessSignalMain.cpp` 的 `main` 函数体内允许 `std::cerr`：前者可能在日志初始化前或关闭后
+发布最后的退出记录失败诊断，后者是部署脚本读取 stderr 的独立工具。两处不豁免 stdout，
+同文件其他函数仍须使用项目日志；注释和字符串先剥离，再按完整函数体核对边界。
 
 ```bash
 # 生产构建；登记测试，默认不编译测试程序

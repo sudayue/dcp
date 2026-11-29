@@ -24,6 +24,11 @@ PRODUCTION_CLI_ENTRYPOINTS = {
     "src/plugins/FastAcoustic/FastAcousticMain.cpp",
     "src/plugins/model/ModelMain.cpp",
 }
+# 退出记录可能晚于日志关闭；信号工具不初始化业务日志。仅允许具体函数的 stderr。
+PRODUCTION_STDERR_FUNCTIONS = {
+    "src/infra/process/ManagedProcess.cpp": r"\bvoid\s+ManagedProcess::Finish\s*\(int\s+exitCode\)\s+noexcept\s*\{",
+    "src/infra/process/ProcessSignalMain.cpp": r"\bint\s+main\s*\(\)\s*\{",
+}
 # 去掉注释和字符串时保留换行，诊断位置仍对应手写源码；包括带自定义分隔符的 C++ 原始字符串。
 CPP_NON_CODE = re.compile(
     r'R"(?P<delimiter>[^ ()\\\t\r\n]{0,16})\(.*?\)(?P=delimiter)"'
@@ -105,8 +110,27 @@ def check_format(files):
     run([executable, "--dry-run", "--Werror", f"--style=file:{ROOT / '.clang-format'}", *files])
 
 
+def stderr_function_range(code, relative):
+    """只识别显式登记函数的完整函数体；调用前已剥离注释和字符串中的花括号。"""
+    signature = PRODUCTION_STDERR_FUNCTIONS.get(relative)
+    if signature is None:
+        return None
+    match = re.search(signature, code)
+    if match is None:
+        return None
+    depth = 1
+    for position in range(match.end(), len(code)):
+        if code[position] == "{":
+            depth += 1
+        elif code[position] == "}":
+            depth -= 1
+            if depth == 0:
+                return match.end(), position
+    return None
+
+
 def check_output_streams(root=ROOT):
-    """三个正式 Main 拥有 CLI JSON/配置输出及日志初始化前错误，其余生产实现使用项目日志。"""
+    """正式 Main 保留 CLI 输出；退出日志失效边界仅允许登记函数内的 stderr。"""
     files = sorted(path for path in (root / "src").rglob("*")
                    if path.is_file() and path.suffix in SOURCE_SUFFIXES
                    and not path.name.endswith((".pb.h", ".pb.cc")))
@@ -119,7 +143,11 @@ def check_output_streams(root=ROOT):
             continue
         source = path.read_text(encoding="utf-8")
         code = CPP_NON_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match.group()), source)
-        for match in re.finditer(r"\bstd\s*::\s*(?:cout|cerr)\b", code):
+        stderr_range = stderr_function_range(code, relative)
+        for match in re.finditer(r"\bstd\s*::\s*(?P<stream>cout|cerr)\b", code):
+            if (match.group("stream") == "cerr" and stderr_range is not None
+                    and stderr_range[0] <= match.start() < stderr_range[1]):
+                continue
             line = code.count("\n", 0, match.start()) + 1
             errors.append(f"{relative}:{line}：普通生产实现不能使用 {match.group().strip()}，请使用项目日志")
     if errors:
