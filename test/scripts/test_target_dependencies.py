@@ -282,7 +282,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
                        "/opt/lib/libdcp_platform_task.so.1"):
             self.assertTrue(CHECKER.check_graph(graph_with_edges([("dcp_platform_role_rpc", target)])))
         source = ROOT / "src/platform/application/CombinedTaskRpc.cpp"
-        for header in ("execution/NodeExecutionService.h", "application/ExecutionRuntime.h"):
+        for header in ("execution/NodeExecutionService.h", "application/PlatformExecutionRuntime.h"):
             with self.subTest(header=header):
                 self.assertTrue(CHECKER.layer_source_errors(source, f'#include "{header}"'))
                 self.assertTrue(CHECKER.runtime_header_errors(
@@ -312,7 +312,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
                              '// request->requester_instance_id();\n'
                              'const char* note = "requester_instance_id()";'))
         ports = ROOT / "src/platform/application/ExecutionPorts.h"
-        for header in ("application/ExecutionRuntime.h", "ControlRuntime.h", "task/TaskControlRpc.h"):
+        for header in ("application/PlatformExecutionRuntime.h", "ControlRuntime.h", "task/TaskControlRpc.h"):
             with self.subTest(header=header):
                 self.assertTrue(CHECKER.layer_source_errors(ports, f'#include "{header}"'))
         self.assertEqual([], CHECKER.layer_source_errors(ports,

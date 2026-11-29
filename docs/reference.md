@@ -694,10 +694,12 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 
 | 文件 | 职责 |
 |---|---|
-| component_manager.py | 文件、共享资产、组件清单及 Model 包导入的事务 |
+| component_manager.py | 文件、共享资产、系统服务与组件清单事务 |
+| model_import.py | Model 包发现、静态身份核对、监听端口分配与原子导入 |
 | plugin_transfer.py | 独立插件迁移包、安全 TAR 展开、结果清单及批量来源发现 |
 | deployment_state.py | 安装意图、资产访问与 PID 身份的共享规则；各持久结构保持独立 |
 | plugin_registry.py | 预置 SQL 身份目录初始化、静态目录校验与身份登记 |
+| cli_render.py | dcpctl 人类可读输出、终端表格、投影视图与错误渲染 |
 | process_control.py | 命令/配置/状态处理、部署维护编排与看门狗装配 |
 | watchdog.py | 常驻进程监督、本地 IPC、退出回收与有限重启；配置和维护行为由装配注入 |
 | process_groups.py | 独立 POSIX 会话、RSS 观测和退出清理 |

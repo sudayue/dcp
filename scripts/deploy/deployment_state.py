@@ -67,20 +67,40 @@ def save_state(prefix, state):
     write_json(path, state)
 
 
+def _read_proc_stat(pid):
+    value = Path(f"/proc/{int(pid)}/stat").read_text()
+    # 去掉 pid/comm 后，Linux stat 的字段 3 是状态，字段 22 是以时钟 tick 计的启动时间。
+    fields = value[value.rfind(")") + 2:].split()
+    return fields[0], fields[19]
+
+
 def process_stat(pid):
     try:
         if int(pid) <= 0:
             return None
-        value = Path(f"/proc/{int(pid)}/stat").read_text()
-        # 去掉 pid/comm 后，Linux stat 的字段 3 是状态，字段 22 是以时钟 tick 计的启动时间。
-        fields = value[value.rfind(")") + 2:].split()
-        process_state = fields[0]
-        start_ticks = fields[19]
+        process_state, start_ticks = _read_proc_stat(pid)
         if process_state == "Z":
             return None
         return start_ticks
     except (OSError, ValueError, TypeError, IndexError):
         return None
+
+
+def process_identity_exited(pid, start_ticks):
+    """确认原进程代次已退出（不存在、僵尸态或 PID 已复用）；无法核验时保守返回 False。"""
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+    try:
+        process_state, current_ticks = _read_proc_stat(pid)
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    except (OSError, ValueError, TypeError, IndexError):
+        return False
+    return process_state in {"Z", "X", "x"} or current_ticks != start_ticks
 
 
 @dataclass(frozen=True)
@@ -253,6 +273,14 @@ def instance_name(name):
     return name
 
 
+def runtime_file_mode(name, mode):
+    """交付及导入的脚本、动态库实体统一可执行；其他文件保留原权限。"""
+    path = PurePosixPath(name)
+    if path.suffix in {".py", ".sh", ".bash"} or re.search(r"\.so(?:\.|$)", path.name):
+        return 0o755
+    return mode
+
+
 def valid_instance_id(value):
     return isinstance(value, str) and re.fullmatch(
         r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", value) is not None
@@ -336,3 +364,18 @@ def runtime_snapshot(prefix, database=None, *, current_only=False):
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as error:
         result["state"] = "unavailable: " + str(error)
     return result
+
+
+def process_releases(process, snapshot):
+    """只关联同端点、同名称与同进程代次的本机登记；显式投影仍由查询用户读取。"""
+    if not process.get("platform_endpoint"):
+        return []
+    releases = [row for row in snapshot["plugins"] if
+                row.get("scope", "local") == "local" and
+                row["worker_endpoint"] == process.get("platform_endpoint") and
+                row["plugin_endpoint"] == process.get("endpoint") and
+                row["instance_name"] == process["instance_name"]]
+    if process.get("pid") and snapshot["version"] == 15:
+        releases = [row for row in releases if row.get("process_id") == process["pid"] and
+                    row.get("process_start_ticks") == int(process["start_ticks"])]
+    return releases

@@ -38,10 +38,13 @@ dcp_register_module(dcp_task_runtime transport state
 
 dcp_register_module(dcp_task_stream transport transport
     SOURCES
+        src/transport/TaskRelay.cpp
         src/transport/TaskStream.cpp
     HEADERS
         src/transport/RpcLimits.h
         src/transport/TaskStream.h
+    PRIVATE_HEADERS
+        src/transport/TaskStreamInternal.h
 )
 
 dcp_register_module(dcp_execution_client transport transport
@@ -235,7 +238,7 @@ dcp_register_module(dcp_platform_role_rpc platform.application transport
 dcp_register_module(dcp_platform_application platform.application assembly
     SOURCES
         src/platform/application/ControlRuntime.cpp
-        src/platform/application/ExecutionRuntime.cpp
+        src/platform/application/PlatformExecutionRuntime.cpp
         src/platform/application/PlatformApp.cpp
         src/platform/application/PlatformConfig.cpp
         src/platform/application/PlatformConfigCommand.cpp
@@ -246,7 +249,7 @@ dcp_register_module(dcp_platform_application platform.application assembly
         src/platform/application/PlatformConfigCommand.h
     PRIVATE_HEADERS
         src/platform/application/ControlRuntime.h
-        src/platform/application/ExecutionRuntime.h
+        src/platform/application/PlatformExecutionRuntime.h
         src/platform/application/PlatformGeneration.h
         src/platform/application/ExecutionPorts.h
 )

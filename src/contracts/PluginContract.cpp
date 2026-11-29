@@ -40,6 +40,22 @@ std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding)
     }
     return std::nullopt;
 }
+std::string_view PayloadEncodingName(PayloadEncoding encoding) noexcept
+{
+    switch (encoding) {
+        case PayloadEncoding::kJson:
+            return "json";
+        case PayloadEncoding::kProtobuf:
+            return "protobuf";
+        case PayloadEncoding::kBinary:
+            return "binary";
+        case PayloadEncoding::kCbor:
+            return "cbor";
+        case PayloadEncoding::kUnspecified:
+            break;
+    }
+    return {};
+}
 std::optional<std::string> MakeModelPluginId(std::string_view functionType, std::string_view modelId)
 {
     if (functionType.empty() || functionType.size() > kMaxModelFunctionTypeBytes || modelId.empty() ||

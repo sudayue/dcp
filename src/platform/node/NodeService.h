@@ -1,9 +1,9 @@
 /**
  * @file NodeService.h
- * @brief Master 侧 Worker 状态权威模块
+ * @brief 控制节点侧执行节点状态权威模块
  *
- * 统一维护 Worker 会话（session fencing）、心跳 TTL、路由索引和失效回调，
- * 是 Master 侧 Worker 运行状态的单一权威。
+ * 统一维护执行节点会话（session fencing）、心跳 TTL、路由索引和失效回调，
+ * 是控制节点侧执行节点运行状态的单一权威。
  */
 
 #ifndef DCP_PLATFORM_NODE_NODE_SERVICE_H
@@ -34,9 +34,9 @@ namespace dcp {
 // ==================== NodeService 配置与实现 ====================
 
 /**
- * @brief Master 侧 Worker 状态权威
+ * @brief 控制节点侧执行节点状态权威
  *
- * 收敛 Worker 目录（instance_id fencing、心跳 TTL、路由索引）、路由选择策略和实例失效。
+ * 收敛执行节点目录（instance_id fencing、心跳 TTL、路由索引）、路由选择策略和实例失效。
  * 维护精确发布的实时可用性与负载；发现只投影在线启用操作，完整合同用于冻结选择。
  */
 class NodeService final
@@ -65,7 +65,7 @@ public:
         const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity
     );
 
-    /** @brief 精确匹配当前实例时刷新 Worker 心跳 */
+    /** @brief 精确匹配当前实例时刷新执行节点心跳 */
     bool TouchNode(const NodeSessionIdentity& session);
 
     /** @brief 在目录锁外、独立通知锁内调用待调度消费者；清空时等待已进入的通知结束。
@@ -104,8 +104,8 @@ public:
     // ==================== 会话失效 ====================
 
     /**
-     * @brief 仅当 endpoint + instance_id 精确匹配当前 Worker 时移除该实例
-     * @param target 预期失效的精确 Worker 调用目标
+     * @brief 仅当 endpoint + instance_id 精确匹配当前执行节点时移除该实例
+     * @param target 预期失效的精确执行节点调用目标
      * @return 当前实例被移除时返回 true
      */
     bool InvalidateSession(const NodeDispatchTarget& target);
@@ -121,10 +121,10 @@ public:
     /** @brief 同一同步边界取得不可变报告的共享快照，供登记与投影消费并保活来源。 */
     std::vector<NodeSnapshot> CaptureSnapshot() const;
 
-    /** @brief 当前 Worker 会话数 */
+    /** @brief 当前执行节点会话数 */
     std::size_t NodeCount() const;
 
-    /** @brief 判断端点是否存在已登记的 Worker 会话 */
+    /** @brief 判断端点是否存在已登记的执行节点会话 */
     bool HasNode(const std::string& endpoint) const;
     /** @brief 核对当前进程代次和实时租约，不能用投影或仅 endpoint 判断。 */
     bool IsCurrent(const NodeSessionIdentity& session) const;

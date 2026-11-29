@@ -16,7 +16,7 @@ invocation_timeout 使用整数秒，默认 1800（30 分钟），范围 1 至 2
 
 | 目录 | 维护入口与职责 |
 |---|---|
-| application | PlatformApp 串行生命周期；PlatformGeneration 拥有整代资源，ControlRuntime/ExecutionRuntime 封装角色能力 |
+| application | PlatformApp 串行生命周期；PlatformGeneration 拥有整代资源，ControlRuntime/PlatformExecutionRuntime 封装角色能力 |
 | job | JobTable/Registry/Service/Executor 与完整内存结果交接，单向依赖 Task |
 | task | TaskTree/Coordinator 统一根/子目标选择和退出跟踪，拥有任务发布及协议适配 |
 | node | NodeDirectory 的纯值规则，NodeService 的同步/租约，NodeSession 的登记恢复和完整报告 |
@@ -84,7 +84,7 @@ Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭�
 ControlRuntime直接拥有节点、正式任务发布、任务协调、Job和HTTP组件；完整构造后通过 ConfigureNodeNotifications
 装配目录通知。该入口始终保留报告清理与通道退役，再绑定可选投影回调；重复装配只替换投影回调。
 PlatformGeneration 唯一拥有投影线程与连接，先停止投影归还目录借用；目录通知源停止后再允许通知接收者析构。
-ExecutionRuntime 拥有插件、本机执行和节点会话。
+PlatformExecutionRuntime 拥有插件、本机执行和节点会话。
 能力内部组件在构造时完整建立。PlatformGeneration 用 variant 只拥有一个完整角色；combined 在同一对象中
 组合执行、控制和共享 RPC，构造时绑定本地端口。远端控制绑定整体拥有通信目标及客户端，
 回调借用具体服务或所属能力，不持有整代组件清单。

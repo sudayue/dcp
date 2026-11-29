@@ -130,23 +130,6 @@ bool BindText(sqlite3_stmt* statement, int index, std::string_view value)
            ) == SQLITE_OK;
 }
 
-std::string_view EncodingName(PayloadEncoding encoding)
-{
-    switch (encoding) {
-        case PayloadEncoding::kJson:
-            return "json";
-        case PayloadEncoding::kProtobuf:
-            return "protobuf";
-        case PayloadEncoding::kBinary:
-            return "binary";
-        case PayloadEncoding::kCbor:
-            return "cbor";
-        case PayloadEncoding::kUnspecified:
-            return {};
-    }
-    return {};
-}
-
 bool RemoveProjectionFile(const std::filesystem::path& path)
 {
     std::error_code error;
@@ -229,6 +212,64 @@ RuntimeDb::~RuntimeDb()
     Close();
 }
 
+RuntimeDbInitResult RuntimeDb::AcquireOwnerLockLocked(const std::filesystem::path& canonicalPath)
+{
+    if (m_ownerLock) {
+        return RuntimeDbInitResult::kReady;
+    }
+    auto ownerLock = std::make_unique<OwnerLock>(canonicalPath.string() + ".lock");
+    if (ownerLock->descriptor.Get() < 0) {
+        WARNLOG("RuntimeDb 无法打开所有权锁：%s", canonicalPath.c_str());
+        return RuntimeDbInitResult::kProjectionUnavailable;
+    }
+    if (flock(ownerLock->descriptor.Get(), LOCK_EX | LOCK_NB) != 0) {
+        const int lockError = errno;
+        if (lockError == EWOULDBLOCK || lockError == EAGAIN) {
+            WARNLOG("RuntimeDb 已由其他进程占用：%s", canonicalPath.c_str());
+            return RuntimeDbInitResult::kOwnerConflict;
+        }
+        WARNLOG("RuntimeDb 无法取得所有权锁：%s", canonicalPath.c_str());
+        return RuntimeDbInitResult::kProjectionUnavailable;
+    }
+    m_ownerLock = std::move(ownerLock);
+    return RuntimeDbInitResult::kReady;
+}
+
+bool RuntimeDb::OpenFreshDatabaseLocked()
+{
+    if (!CanReplaceProjection(m_options.dbPath)) {
+        WARNLOG(
+            "保留未知库或标记不匹配的库，不重建投影：%s；请配置新的platform_runtime_v15.db路径",
+            m_options.dbPath.c_str()
+        );
+        return false;
+    }
+    // 取得锁并确认版本与受管标记匹配后才重建；未知库及非投影文件不删除。
+    if (!RemoveProjectionFile(m_options.dbPath) || !RemoveProjectionFile(m_options.dbPath.string() + "-wal") ||
+        !RemoveProjectionFile(m_options.dbPath.string() + "-shm")) {
+        return false;
+    }
+    sqlite3* connection = nullptr;
+    const int openResult = sqlite3_open_v2(
+        m_options.dbPath.c_str(), &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+        nullptr
+    );
+    // SQLite 打开失败仍可能交付待关闭句柄，必须先接管再处理错误。
+    m_db.reset(connection);
+    if (openResult != SQLITE_OK) {
+        WARNLOG("RuntimeDb 打开失败：%s", m_db ? sqlite3_errmsg(m_db.get()) : "未知错误");
+        CloseLocked();
+        return false;
+    }
+    // WAL 下写-写竞争仅可能来自本进程外；给外部操作留出合理等待窗口
+    sqlite3_busy_timeout(m_db.get(), 100);
+    if (!CreateSchemaLocked()) {
+        CloseLocked();
+        return false;
+    }
+    return true;
+}
+
 RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid, RuntimeDbIdentity identity)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -261,57 +302,12 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid, RuntimeDbIdentity identi
         return RuntimeDbInitResult::kProjectionUnavailable;
     }
     m_options.dbPath = canonicalPath;
-    if (!m_ownerLock) {
-        auto ownerLock = std::make_unique<OwnerLock>(canonicalPath.string() + ".lock");
-        if (ownerLock->descriptor.Get() < 0) {
-            WARNLOG("RuntimeDb 无法打开所有权锁：%s", canonicalPath.c_str());
-            return RuntimeDbInitResult::kProjectionUnavailable;
-        }
-        if (flock(ownerLock->descriptor.Get(), LOCK_EX | LOCK_NB) != 0) {
-            const int lockError = errno;
-            if (lockError == EWOULDBLOCK || lockError == EAGAIN) {
-                WARNLOG("RuntimeDb 已由其他进程占用：%s", canonicalPath.c_str());
-                return RuntimeDbInitResult::kOwnerConflict;
-            }
-            WARNLOG("RuntimeDb 无法取得所有权锁：%s", canonicalPath.c_str());
-            return RuntimeDbInitResult::kProjectionUnavailable;
-        }
-        m_ownerLock = std::move(ownerLock);
+    if (const auto lockResult = AcquireOwnerLockLocked(canonicalPath); lockResult != RuntimeDbInitResult::kReady) {
+        return lockResult;
     }
-
-    if (!CanReplaceProjection(m_options.dbPath)) {
-        WARNLOG(
-            "保留未知库或标记不匹配的库，不重建投影：%s；请配置新的platform_runtime_v15.db路径",
-            m_options.dbPath.c_str()
-        );
+    if (!OpenFreshDatabaseLocked()) {
         return RuntimeDbInitResult::kProjectionUnavailable;
     }
-    // 取得锁并确认版本与受管标记匹配后才重建；未知库及非投影文件不删除。
-    if (!RemoveProjectionFile(m_options.dbPath) || !RemoveProjectionFile(m_options.dbPath.string() + "-wal") ||
-        !RemoveProjectionFile(m_options.dbPath.string() + "-shm")) {
-        return RuntimeDbInitResult::kProjectionUnavailable;
-    }
-
-    sqlite3* connection = nullptr;
-    const int openResult = sqlite3_open_v2(
-        m_options.dbPath.c_str(), &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
-        nullptr
-    );
-    // SQLite 打开失败仍可能交付待关闭句柄，必须先接管再处理错误。
-    m_db.reset(connection);
-    if (openResult != SQLITE_OK) {
-        WARNLOG("RuntimeDb 打开失败：%s", m_db ? sqlite3_errmsg(m_db.get()) : "未知错误");
-        CloseLocked();
-        return RuntimeDbInitResult::kProjectionUnavailable;
-    }
-    // WAL 下写-写竞争仅可能来自本进程外；给外部操作留出合理等待窗口
-    sqlite3_busy_timeout(m_db.get(), 100);
-
-    if (!CreateSchemaLocked()) {
-        CloseLocked();
-        return RuntimeDbInitResult::kProjectionUnavailable;
-    }
-
     m_available = true;
     INFOLOG("RuntimeDb 已初始化：%s", m_options.dbPath.c_str());
     return RuntimeDbInitResult::kReady;
@@ -326,10 +322,11 @@ bool RuntimeDb::SetReady(bool ready)
     }
 
     if (ready) {
+        // ready=1 必须与完整快照同事务提交，避免投影尚无节点/插件行时过早对外宣告就绪。
         return true;
     }
     Statement statement = Prepare(m_db.get(), "UPDATE runtime_meta SET ready = ? WHERE singleton = 1");
-    if (!statement || sqlite3_bind_int(statement.get(), 1, ready ? 1 : 0) != SQLITE_OK ||
+    if (!statement || sqlite3_bind_int(statement.get(), 1, 0) != SQLITE_OK ||
         sqlite3_step(statement.get()) != SQLITE_DONE) {
         WARNLOG("RuntimeDb 更新 ready 失败：%s", sqlite3_errmsg(m_db.get()));
         MarkUnavailableLocked();
@@ -352,8 +349,8 @@ bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instanc
         // reset 保留编译结果；每行完整重绑八个字段，禁用项显式绑定 NULL。
         if (!insert || sqlite3_reset(insert.get()) != SQLITE_OK || !BindText(insert.get(), 1, scope) ||
             !BindText(insert.get(), 2, instance.instanceId) || !BindText(insert.get(), 3, operation.name) ||
-            !BindText(insert.get(), 4, EncodingName(operation.inputEncoding)) ||
-            !BindText(insert.get(), 5, EncodingName(operation.outputEncoding)) ||
+            !BindText(insert.get(), 4, PayloadEncodingName(operation.inputEncoding)) ||
+            !BindText(insert.get(), 5, PayloadEncodingName(operation.outputEncoding)) ||
             sqlite3_bind_int(insert.get(), 6, isEnabled ? 1 : 0) != SQLITE_OK ||
             (isEnabled ? sqlite3_bind_int64(insert.get(), 7, static_cast<sqlite3_int64>(enabled->maxInputBytes))
                        : sqlite3_bind_null(insert.get(), 7)) != SQLITE_OK ||

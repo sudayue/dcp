@@ -51,6 +51,11 @@ struct GatewayHttpResponse
     std::vector<std::pair<std::string, std::string>> headers;
     std::optional<HttpInvocationContext> invocation;
 };
+
+/** @brief 解析已归一化（小写、去首尾空白）的单一 HTTP 媒体类型；不支持或未知返回空。 */
+std::optional<execution_contract::PayloadEncoding> ParseHttpPayloadEncoding(std::string_view normalized) noexcept;
+/** @brief 将正式结果载荷编码映射为唯一 HTTP Content-Type；未指定或未知抛 std::logic_error。 */
+std::string_view HttpContentType(execution_contract::PayloadEncoding encoding);
 }  // namespace dcp
 
 #endif  // DCP_PLATFORM_API_HTTP_TYPES_H

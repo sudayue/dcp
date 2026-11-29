@@ -1,5 +1,5 @@
-#ifndef DCP_PLATFORM_APPLICATION_EXECUTION_RUNTIME_H
-#define DCP_PLATFORM_APPLICATION_EXECUTION_RUNTIME_H
+#ifndef DCP_PLATFORM_APPLICATION_PLATFORM_EXECUTION_RUNTIME_H
+#define DCP_PLATFORM_APPLICATION_PLATFORM_EXECUTION_RUNTIME_H
 
 #include <functional>
 #include <memory>
@@ -31,11 +31,11 @@ namespace dcp {
 /** @brief application 内部的执行能力组合；先绑定控制端，随后才允许启动或注册 RPC 服务。
  * 所有方法由整代所有者串行调用。任务和端口的借用覆盖真实排空，停止失败时必须保留本对象。
  */
-class ExecutionRuntime final
+class PlatformExecutionRuntime final
 {
 public:
-    ExecutionRuntime(const PlatformOptions& options, const std::string& instanceId);
-    ~ExecutionRuntime();
+    PlatformExecutionRuntime(const PlatformOptions& options, const std::string& instanceId);
+    ~PlatformExecutionRuntime();
     /** @brief 启动前绑定本地控制能力，只能绑定一次。 */
     void BindControl(ExecutionControlPorts ports);
     /** @brief 启动前建立拥有型远端控制客户端、会话和子调用代理，只能绑定一次。 */
@@ -92,4 +92,4 @@ private:
     std::unique_ptr<PluginInvocationRpc> m_childRpc;
 };
 }  // namespace dcp
-#endif  // DCP_PLATFORM_APPLICATION_EXECUTION_RUNTIME_H
+#endif  // DCP_PLATFORM_APPLICATION_PLATFORM_EXECUTION_RUNTIME_H

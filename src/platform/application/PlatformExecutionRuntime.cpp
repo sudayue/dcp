@@ -1,4 +1,4 @@
-#include "ExecutionRuntime.h"
+#include "PlatformExecutionRuntime.h"
 
 #include <algorithm>
 #include <chrono>
@@ -21,7 +21,7 @@ NodeControlClientOptions MakeRemoteOptions(const PlatformOptions& options)
 }  // namespace
 
 /** @brief 远端控制绑定完整拥有通信目标与两种客户端，缺失表示使用本地控制端口。 */
-struct ExecutionRuntime::RemoteControl
+struct PlatformExecutionRuntime::RemoteControl
 {
     RemoteControl(const PlatformOptions& options, const std::string& instanceId)
         : endpoint(options.controlEndpoint)
@@ -34,7 +34,7 @@ struct ExecutionRuntime::RemoteControl
     TaskInvocationClient tasks;
 };
 
-ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::string& instanceId)
+PlatformExecutionRuntime::PlatformExecutionRuntime(const PlatformOptions& options, const std::string& instanceId)
     : m_instanceId(instanceId)
     , m_sessionOptions{
           {options.rpcEndpoint, instanceId}, static_cast<std::uint32_t>(options.maxLiveSessions),
@@ -57,9 +57,9 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
     m_registrationRpc.SetAllowedEndpointHosts(options.allowedPluginEndpointHosts);
 }
 
-ExecutionRuntime::~ExecutionRuntime() = default;
+PlatformExecutionRuntime::~PlatformExecutionRuntime() = default;
 
-PluginServiceOptions ExecutionRuntime::MakeServiceOptions()
+PluginServiceOptions PlatformExecutionRuntime::MakeServiceOptions()
 {
     PluginServiceOptions service;
     service.removedCallback = [this](const node_execution::PluginRemoved& removed) {
@@ -75,7 +75,7 @@ PluginServiceOptions ExecutionRuntime::MakeServiceOptions()
     return service;
 }
 
-void ExecutionRuntime::BindControl(ExecutionControlPorts ports)
+void PlatformExecutionRuntime::BindControl(ExecutionControlPorts ports)
 {
     if (m_nodeSession) {
         throw std::logic_error("执行能力不能重复绑定控制端");
@@ -84,7 +84,7 @@ void ExecutionRuntime::BindControl(ExecutionControlPorts ports)
     ConfigureControl(std::move(ports));
 }
 
-void ExecutionRuntime::BindRemoteControl(const PlatformOptions& options)
+void PlatformExecutionRuntime::BindRemoteControl(const PlatformOptions& options)
 {
     if (m_nodeSession) {
         throw std::logic_error("执行能力不能重复绑定控制端");
@@ -123,7 +123,7 @@ void ExecutionRuntime::BindRemoteControl(const PlatformOptions& options)
     ConfigureControl(std::move(ports));
 }
 
-void ExecutionRuntime::ConfigureControl(ExecutionControlPorts ports)
+void PlatformExecutionRuntime::ConfigureControl(ExecutionControlPorts ports)
 {
     m_tasks.ConfigureTasks(m_instanceId, std::move(ports.controlIdentity), std::move(ports.authorize));
     m_tasks.ConfigureLifecycle(
@@ -149,12 +149,12 @@ void ExecutionRuntime::ConfigureControl(ExecutionControlPorts ports)
     );
 }
 
-TaskRpcHandlers ExecutionRuntime::SharedTaskHandlers() noexcept
+TaskRpcHandlers PlatformExecutionRuntime::SharedTaskHandlers() noexcept
 {
     return {*m_childRpc, *m_childRpc};
 }
 
-void ExecutionRuntime::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
+void PlatformExecutionRuntime::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
 {
     if (!m_childRpc) {
         throw std::logic_error("执行能力必须先完成控制绑定");
@@ -168,33 +168,33 @@ void ExecutionRuntime::RegisterServices(brpc::Server& server, bool registerShare
     }
 }
 
-void ExecutionRuntime::StartPlugins()
+void PlatformExecutionRuntime::StartPlugins()
 {
     if (!m_pluginService.Start()) {
         throw std::runtime_error("Platform 插件目录启动失败");
     }
 }
 
-void ExecutionRuntime::StartTasks()
+void PlatformExecutionRuntime::StartTasks()
 {
     if (!m_tasks.Start()) {
         throw std::runtime_error("Platform 执行能力启动失败");
     }
 }
 
-void ExecutionRuntime::SetReady()
+void PlatformExecutionRuntime::SetReady()
 {
     m_publication.SetReady(true);
 }
 
-void ExecutionRuntime::StartSession()
+void PlatformExecutionRuntime::StartSession()
 {
     if (!m_nodeSession->Start([service = &m_pluginService] { return service->InstanceAdvertisements(); })) {
         throw std::runtime_error("Platform 节点会话登记失败");
     }
 }
 
-void ExecutionRuntime::ConfirmPluginExit(std::string_view instanceId)
+void PlatformExecutionRuntime::ConfirmPluginExit(std::string_view instanceId)
 {
     if (const auto plugin = m_plugins.Find(instanceId)) {
         m_pluginService.Remove(
@@ -205,7 +205,7 @@ void ExecutionRuntime::ConfirmPluginExit(std::string_view instanceId)
     m_tasks.ConfirmPluginExit(instanceId);
 }
 
-void ExecutionRuntime::CloseAdmissions()
+void PlatformExecutionRuntime::CloseAdmissions()
 {
     m_executionRpc.CloseStreams();
     if (m_childRpc) {
@@ -215,14 +215,14 @@ void ExecutionRuntime::CloseAdmissions()
     m_tasks.Close();
 }
 
-void ExecutionRuntime::CloseInvocations()
+void PlatformExecutionRuntime::CloseInvocations()
 {
     if (m_remoteControl) {
         m_remoteControl->tasks.CloseInvocations();
     }
 }
 
-bool ExecutionRuntime::DrainTasks(node_execution::TimePoint deadline)
+bool PlatformExecutionRuntime::DrainTasks(node_execution::TimePoint deadline)
 {
     const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::max(deadline - node_execution::TimePoint::clock::now(), node_execution::TimePoint::duration::zero())
@@ -235,7 +235,7 @@ bool ExecutionRuntime::DrainTasks(node_execution::TimePoint deadline)
     return m_tasks.StopUntil(deadline) && streamsDrained && childrenDrained;
 }
 
-bool ExecutionRuntime::DrainControlProxy(node_execution::TimePoint deadline)
+bool PlatformExecutionRuntime::DrainControlProxy(node_execution::TimePoint deadline)
 {
     if (!m_remoteControl) {
         return true;
@@ -246,7 +246,7 @@ bool ExecutionRuntime::DrainControlProxy(node_execution::TimePoint deadline)
     return m_remoteControl->tasks.WaitDrained(std::chrono::duration_cast<std::chrono::milliseconds>(remaining));
 }
 
-void ExecutionRuntime::StopServices()
+void PlatformExecutionRuntime::StopServices()
 {
     if (m_nodeSession) {
         m_nodeSession->Stop();
@@ -254,7 +254,7 @@ void ExecutionRuntime::StopServices()
     m_pluginService.Stop();
 }
 
-LocalExecutionPorts ExecutionRuntime::MakeLocalPorts()
+LocalExecutionPorts PlatformExecutionRuntime::MakeLocalPorts()
 {
     LocalExecutionPorts ports;
     ports.identity = m_sessionOptions.session;
@@ -274,29 +274,29 @@ LocalExecutionPorts ExecutionRuntime::MakeLocalPorts()
     return ports;
 }
 
-NodeExecutionService& ExecutionRuntime::Tasks() noexcept
+NodeExecutionService& PlatformExecutionRuntime::Tasks() noexcept
 {
     return m_tasks;
 }
 
-std::size_t ExecutionRuntime::PluginChannelCount() const
+std::size_t PlatformExecutionRuntime::PluginChannelCount() const
 {
     return m_controlChannels.ChannelCount();
 }
 
-std::vector<execution_contract::ExecutionState> ExecutionRuntime::ExecutionStates() const
+std::vector<execution_contract::ExecutionState> PlatformExecutionRuntime::ExecutionStates() const
 {
     return m_tasks.ExecutionStates();
 }
 
-TaskInvocationClient& ExecutionRuntime::ChildProxy()
+TaskInvocationClient& PlatformExecutionRuntime::ChildProxy()
 {
     if (!m_remoteControl) {
         throw std::logic_error("当前节点没有子调用代理");
     }
     return m_remoteControl->tasks;
 }
-NodeSnapshot ExecutionRuntime::CaptureSnapshot()
+NodeSnapshot PlatformExecutionRuntime::CaptureSnapshot()
 {
     NodeSnapshot snapshot;
     snapshot.session = m_sessionOptions.session;
@@ -305,7 +305,7 @@ NodeSnapshot ExecutionRuntime::CaptureSnapshot()
     snapshot.online = true;
     return snapshot;
 }
-void ExecutionRuntime::ConfigureProjection(std::function<void()> changed)
+void PlatformExecutionRuntime::ConfigureProjection(std::function<void()> changed)
 {
     m_projectionChanged = std::move(changed);
 }

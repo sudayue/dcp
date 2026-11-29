@@ -39,7 +39,7 @@ flowchart LR
 控制节点负责决定**执行什么、到哪里执行、调用者何时得到结果**。执行节点负责确认**准确的本机实例能否领取执行权**。
 插件宿主掌握**本进程输入、本地活动许可和算法真实退出**。运行时使用的算法库、求解线程及业务数据解释集中在插件进程，Platform 通过发布合同与这些实现协作。
 故障恢复因此可以分别处理失租、交付状态和算法资源，安装层的看门狗负责进程重启。
-[控制端运行时](../src/platform/application/ControlRuntime.cpp) · [执行端运行时](../src/platform/application/ExecutionRuntime.cpp) · [插件宿主](../src/plugins/framework/application/PluginHostGeneration.cpp) · [部署看门狗](../scripts/deploy/watchdog.py)
+[控制端运行时](../src/platform/application/ControlRuntime.cpp) · [执行端运行时](../src/platform/application/PlatformExecutionRuntime.cpp) · [插件宿主](../src/plugins/framework/application/PluginHostGeneration.cpp) · [部署看门狗](../scripts/deploy/watchdog.py)
 
 从任务模块可以看出分层方式。`dcp_platform_task_values` 承载任务树等值规则，`dcp_platform_task` 负责协调和同步，
 `dcp_platform_task_transport` 负责本地与远端发布适配，application 装配正式端口。

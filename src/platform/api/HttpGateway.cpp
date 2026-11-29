@@ -38,35 +38,14 @@ GatewayHttpResponse Error(int status, HttpErrorCode code, const std::string& mes
 }
 std::string_view EncodingName(PayloadEncoding encoding)
 {
-    switch (encoding) {
-        case PayloadEncoding::kJson:
-            return "json";
-        case PayloadEncoding::kProtobuf:
-            return "protobuf";
-        case PayloadEncoding::kBinary:
-            return "binary";
-        case PayloadEncoding::kCbor:
-            return "cbor";
-        case PayloadEncoding::kUnspecified:
-            return "unspecified";
+    if (const auto name = PayloadEncodingName(encoding); !name.empty()) {
+        return name;
     }
-    return "unknown";
+    return encoding == PayloadEncoding::kUnspecified ? "unspecified" : "unknown";
 }
 std::string_view ContentType(PayloadEncoding encoding)
 {
-    switch (encoding) {
-        case PayloadEncoding::kJson:
-            return "application/json";
-        case PayloadEncoding::kProtobuf:
-            return "application/x-protobuf";
-        case PayloadEncoding::kBinary:
-            return "application/octet-stream";
-        case PayloadEncoding::kCbor:
-            return "application/cbor";
-        case PayloadEncoding::kUnspecified:
-            break;
-    }
-    throw std::logic_error("结果编码未指定或未知");
+    return HttpContentType(encoding);
 }
 HttpErrorCode PublicExecutionCode(ExecutionCode code)
 {

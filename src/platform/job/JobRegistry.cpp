@@ -177,37 +177,33 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome, st
             std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)
         };
     }
-    std::string resultToken;
-    JobTimePoint deadline;
-    {
-        std::lock_guard<bthread::Mutex> lock(m_mutex);
-        const auto* current = m_table.FindJob(jobId);
-        if (!current || (!expectedToken.empty() && current->resultToken != expectedToken) ||
-            !m_results.contains(jobId)) {
-            return false;
-        }
-        if (const auto* success = std::get_if<TaskDelivered>(&evidence.value)) {
-            if (auto error = ValidateSuccessfulResult(*current, *success)) {
-                evidence = {
-                    execution_contract::ExecutionFailure::Create(
-                        ExecutionCode::kInternal, execution_contract::ExecutionFact::kMayContinue
-                    ),
-                    std::move(*error)
-                };
-            }
-        }
-        if (const auto* success = std::get_if<TaskDelivered>(&evidence.value);
-            success && !m_results.at(jobId).reservation->Received(success->size)) {
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const auto* current = m_table.FindJob(jobId);
+    const auto found = m_results.find(jobId);
+    if (!current || (!expectedToken.empty() && current->resultToken != expectedToken) || found == m_results.end()) {
+        return false;
+    }
+    if (const auto* success = std::get_if<TaskDelivered>(&evidence.value)) {
+        if (auto error = ValidateSuccessfulResult(*current, *success)) {
             evidence = {
-                execution_contract::ExecutionFailure::Create(ExecutionCode::kInternal), "成功结果未由本代接收责任交付"
+                execution_contract::ExecutionFailure::Create(
+                    ExecutionCode::kInternal, execution_contract::ExecutionFact::kMayContinue
+                ),
+                std::move(*error)
             };
         }
-        if (current->State() != JobState::kPending && current->State() != JobState::kRunning) {
-            return false;
-        }
-        resultToken = current->resultToken;
-        deadline = current->deadline;
     }
+    if (const auto* success = std::get_if<TaskDelivered>(&evidence.value);
+        success && !found->second.reservation->Received(success->size)) {
+        evidence = {
+            execution_contract::ExecutionFailure::Create(ExecutionCode::kInternal), "成功结果未由本代接收责任交付"
+        };
+    }
+    if (current->State() != JobState::kPending && current->State() != JobState::kRunning) {
+        return false;
+    }
+    const auto resultToken = current->resultToken;
+    const auto deadline = current->deadline;
     JobCompletion completion;
     if (const auto* success = std::get_if<TaskDelivered>(&evidence.value)) {
         completion = *success;
@@ -216,15 +212,13 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome, st
             std::get<execution_contract::ExecutionFailure>(std::move(evidence.value)), std::move(evidence.message)
         };
     }
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = m_clockNow();
     if (std::holds_alternative<TaskDelivered>(completion) && now >= deadline) {
         completion = JobFailure{
             execution_contract::ExecutionFailure::Create(ExecutionCode::kTimeout), "结果交付时 Job 执行期限已到"
         };
     }
-    const auto found = m_results.find(jobId);
-    if (found == m_results.end() || !m_table.CompleteJob(jobId, completion, now, resultToken)) {
+    if (!m_table.CompleteJob(jobId, completion, now, resultToken)) {
         return false;
     }
     if (std::holds_alternative<TaskDelivered>(completion)) {

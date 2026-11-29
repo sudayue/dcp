@@ -2,7 +2,7 @@
 add_library(dcp_task_runtime INTERFACE)
 target_link_libraries(dcp_task_runtime INTERFACE dcp_payload dcp::warnings)
 
-add_library(dcp_task_stream STATIC TaskStream.cpp)
+add_library(dcp_task_stream STATIC TaskStream.cpp TaskRelay.cpp)
 target_link_libraries(dcp_task_stream
     PUBLIC
         dcp_task_runtime

@@ -10,7 +10,7 @@
 
 #include "CombinedTaskRpc.h"
 #include "ControlRuntime.h"
-#include "ExecutionRuntime.h"
+#include "PlatformExecutionRuntime.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/process/ProcessIdentity.h"
@@ -75,7 +75,7 @@ struct PlatformGeneration::CombinedRuntime
     }
 
     // 声明顺序也是所有权合同：构造执行 → 控制 → 共享 RPC，析构反向，不能按名字重排。
-    ExecutionRuntime execution;
+    PlatformExecutionRuntime execution;
     ControlRuntime control;
     std::unique_ptr<CombinedTaskRpc> sharedTasks;
 };
@@ -147,7 +147,7 @@ void PlatformGeneration::Prepare()
         }
         case PlatformRole::kExecution: {
             // 远端登记客户端、任务代理和控制端口先全部建立；绑定异常时局部对象可直接安全销毁。
-            auto execution = std::make_unique<ExecutionRuntime>(m_options, m_instanceId);
+            auto execution = std::make_unique<PlatformExecutionRuntime>(m_options, m_instanceId);
             execution->BindRemoteControl(m_options);
             m_role = std::move(execution);
             break;
@@ -218,7 +218,7 @@ void PlatformGeneration::StartRole(ControlRuntime& control)
     control.SetReady();
 }
 
-void PlatformGeneration::StartRole(ExecutionRuntime& execution)
+void PlatformGeneration::StartRole(PlatformExecutionRuntime& execution)
 {
     // 插件目录和任务服务先建立运行能力；RPC 监听成功后才允许执行入口 ready 和节点登记。
     CheckStartStage(PlatformStartStage::kPluginDirectory);
@@ -386,7 +386,7 @@ bool PlatformGeneration::DrainRole(ControlRuntime& control, std::chrono::steady_
     return true;
 }
 
-bool PlatformGeneration::DrainRole(ExecutionRuntime& execution, std::chrono::steady_clock::time_point deadline)
+bool PlatformGeneration::DrainRole(PlatformExecutionRuntime& execution, std::chrono::steady_clock::time_point deadline)
 {
     // 先拒绝新的代理调用和本机执行，仍允许既有任务取消、查询以及向控制端确认最终退出报告。
     execution.CloseInvocations();
@@ -445,10 +445,10 @@ ControlRuntime* PlatformGeneration::FindControl() const
     return nullptr;
 }
 
-ExecutionRuntime* PlatformGeneration::FindExecution() const
+PlatformExecutionRuntime* PlatformGeneration::FindExecution() const
 {
     // 单 execution 和 combined 都拥有执行能力；control 与未构造状态均返回正常缺失。
-    if (const auto* execution = std::get_if<std::unique_ptr<ExecutionRuntime>>(&m_role)) {
+    if (const auto* execution = std::get_if<std::unique_ptr<PlatformExecutionRuntime>>(&m_role)) {
         return execution->get();
     }
     if (const auto* combined = std::get_if<std::unique_ptr<CombinedRuntime>>(&m_role)) {

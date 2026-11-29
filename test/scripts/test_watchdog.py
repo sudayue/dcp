@@ -717,6 +717,33 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(watchdog.WatchdogError):
             await self.call("start", kind="plugin", name="../outside")
 
+    async def test_online_model_import_preserves_bounded_native_diagnostic(self):
+        source = self.prefix / "source"
+        (source / "lib").mkdir(parents=True)
+        (source / "model_info.json").write_text("{}")
+        manifest = self.prefix / "manifests/model.json"
+        manifest.parent.mkdir()
+        manifest.write_text('{"component": "model"}')
+        program = self.prefix / "plugins/model/bin/dcp_plugin_model"
+        program.parent.mkdir(parents=True)
+        program.write_text(
+            "#!/bin/sh\n"
+            "printf '%s%02060d%s\\n' '省略过长前缀' 0 '模型元数据无效' >&2\n"
+            "exit 7\n"
+        )
+        program.chmod(0o755)
+        self.supervisor._operation_handler = process_control.handle_operation
+        await self.start()
+
+        with mock.patch.object(watchdog.sys, "stderr", new_callable=io.StringIO):
+            with self.assertRaises(watchdog.WatchdogError) as failure:
+                await self.call("plugin_import", source=str(source))
+        self.assertEqual(failure.exception.code, "operation_failed")
+        self.assertIn("模型元数据无效", str(failure.exception))
+        self.assertNotIn("省略过长前缀", str(failure.exception))
+        self.assertEqual(list((self.prefix / "plugins/model/models").iterdir()), [])
+        self.assertFalse((self.prefix / "plugins/model/conf").exists())
+
     async def test_other_users_can_query_but_cannot_dispatch_management_commands(self):
         await self.start()
         outside_uid = os.getuid() + 1

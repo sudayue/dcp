@@ -18,6 +18,7 @@ kRoot = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(kRoot / "scripts/deploy"))
 
 import component_manager
+import model_import
 import process_control as deployment
 from deployment_state import load_state, process_stat, save_state
 import process_control
@@ -167,7 +168,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         program.write_text("#!/bin/sh\nprintf '%s\n' 'Platform 配置失败：http_port 类型错误' >&2\nexit 1\n")
         program.chmod(0o755)
         with self.assertRaises(ValueError) as failed:
-            component_manager._configured_listener_ports(self.prefix)
+            model_import._configured_listener_ports(self.prefix)
         self.assertIn("Platform 配置失败：http_port 类型错误", str(failed.exception))
         self.assertIn(str(self.config), str(failed.exception))
 
@@ -245,7 +246,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_import_dispatch_does_not_accept_or_forward_manual_identity(self):
         source = self.prefix / "external-model"
-        with mock.patch.object(deployment, "import_plugin") as importer, \
+        with mock.patch.object(model_import, "import_plugin") as importer, \
              mock.patch.object(deployment, "ensure_offline"):
             deployment.offline_operation(self.prefix, "plugin_import", {"name": "ram_01", "source": str(source)})
             importer.assert_called_once_with(self.prefix, source, {"name": "ram_01", "allow_duplicate": False}, offline=True)

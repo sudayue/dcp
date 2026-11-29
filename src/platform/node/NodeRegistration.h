@@ -1,10 +1,12 @@
-/** @brief Worker 注册的锁外探测与票号提交协调 */
+/** @brief 执行节点注册的锁外探测与票号提交协调 */
 #ifndef DCP_PLATFORM_NODE_NODE_REGISTRATION_H
 #define DCP_PLATFORM_NODE_NODE_REGISTRATION_H
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <string>
+#include <unordered_map>
+
+#include <bthread/mutex.h>
 
 #include "NodeTypes.h"
 
@@ -22,16 +24,22 @@ struct NodeRegistrationResult
     bool accepted = false;
     std::string message;
 };
-class NodeRegistration
+class NodeRegistration final
 {
 public:
     NodeRegistration(NodeService& service, NodeProbeFunction probe);
-    ~NodeRegistration();
+    ~NodeRegistration() = default;
+    NodeRegistration(const NodeRegistration&) = delete;
+    NodeRegistration& operator=(const NodeRegistration&) = delete;
     NodeRegistrationResult Register(const NodeRegistrationRequest& request);
 
 private:
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    using RegistrationTicket = std::uint64_t;
+    NodeService& m_nodeService;
+    NodeProbeFunction m_probeWorker;
+    bthread::Mutex m_registrationMutex;
+    RegistrationTicket m_registrationSeq = 0;
+    std::unordered_map<std::string, RegistrationTicket> m_latestTicket;
 };
 }  // namespace dcp
 #endif

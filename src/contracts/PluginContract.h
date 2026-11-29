@@ -35,6 +35,8 @@ inline constexpr std::size_t kMaxModelFunctionTypeBytes = 128;
 inline constexpr std::size_t kMaxModelIdBytes = 128;
 /** @brief 校验正式边界编码，缺失或未知返回诊断。 */
 std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding);
+/** @brief 返回载荷编码的规范小写名称；未指定或未知编码返回空视图。 */
+std::string_view PayloadEncodingName(PayloadEncoding encoding) noexcept;
 /** @brief 归一化类型和数字 ID 后构造 Model 身份；空字段、超长或无效数字返回缺失。
  * 类型按 ASCII 转小写，ID 为去除前导零的正十进制；是否登记由目录查询判断。
  */

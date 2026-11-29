@@ -115,25 +115,6 @@ EntryGroup GroupOf(HttpAction action)
     return EntryGroup::kReject;
 }
 
-std::optional<execution_contract::PayloadEncoding> ParseNormalizedEncoding(std::string_view value)
-{
-    using execution_contract::PayloadEncoding;
-    if (value == "application/json" || value == "application/json; charset=utf-8" ||
-        value == "application/json;charset=utf-8") {
-        return PayloadEncoding::kJson;
-    }
-    if (value == "application/x-protobuf") {
-        return PayloadEncoding::kProtobuf;
-    }
-    if (value == "application/octet-stream") {
-        return PayloadEncoding::kBinary;
-    }
-    if (value == "application/cbor") {
-        return PayloadEncoding::kCbor;
-    }
-    return std::nullopt;
-}
-
 }  // namespace
 
 void ValidateHttpServerOptions(const HttpServerOptions& options)
@@ -876,6 +857,126 @@ struct HttpServer::Impl
         return true;
     }
 
+    struct ParsedHeaders
+    {
+        HttpRoute route;
+        std::optional<std::size_t> expectedLength{0};
+        std::optional<execution_contract::PayloadEncoding> inputEncoding;
+        execution_contract::PayloadEncoding requestedOutputEncoding = execution_contract::PayloadEncoding::kUnspecified;
+    };
+
+    std::optional<ParsedHeaders> ParseRequestHeaders(brpc::Controller& controller) const
+    {
+        const auto& header = controller.http_request();
+        auto route = ResolveHttpRoute(brpc::HttpMethod2Str(header.method()), header.uri().path());
+        if (const auto* error = std::get_if<HttpRouteError>(&route)) {
+            auto response = MakeHttpErrorResponse(error->status, error->code, error->message);
+            WARNLOG(
+                "HTTP 路由拒绝：method=%s path=%s http_status=%d 原因=%s", brpc::HttpMethod2Str(header.method()),
+                header.uri().path().c_str(), error->status, error->message.c_str()
+            );
+            if (!error->allow.empty()) {
+                response.headers.emplace_back("Allow", error->allow);
+            }
+            controller.http_response().SetHeader("Connection", "close");
+            WriteResponse(controller, std::move(response));
+            return std::nullopt;
+        }
+        ParsedHeaders parsed;
+        parsed.route = std::get<HttpRoute>(std::move(route));
+        const auto* contentEncoding = header.GetHeader("Content-Encoding");
+        if (contentEncoding && Normalize(*contentEncoding) != "identity") {
+            Reject(controller, 415, "请求正文仅支持 identity 编码");
+            return std::nullopt;
+        }
+        const auto* transferEncoding = header.GetHeader("Transfer-Encoding");
+        const auto* contentLength = header.GetHeader("Content-Length");
+        if (transferEncoding) {
+            if (Normalize(*transferEncoding) != "chunked" || contentLength) {
+                Reject(controller, 400, "HTTP 正文分帧头无效");
+                return std::nullopt;
+            }
+            parsed.expectedLength = std::nullopt;
+        } else if (contentLength) {
+            const auto value = Trim(*contentLength);
+            std::size_t length = 0;
+            const auto converted = std::from_chars(value.data(), value.data() + value.size(), length);
+            if (value.empty() || converted.ec != std::errc{} || converted.ptr != value.data() + value.size()) {
+                Reject(controller, 400, "Content-Length 必须为有效的非负整数");
+                return std::nullopt;
+            }
+            parsed.expectedLength = length;
+        }
+        const bool isSubmit = parsed.route.action == HttpAction::kInvokePlugin;
+        if (!isSubmit) {
+            if (parsed.expectedLength && *parsed.expectedLength != 0) {
+                Reject(controller, 400, "此接口不接受请求正文");
+                return std::nullopt;
+            }
+            return parsed;
+        }
+        const auto contentType = Normalize(header.content_type());
+        if (contentType.empty()) {
+            Reject(controller, 400, "提交缺少 Content-Type");
+            return std::nullopt;
+        }
+        if (const auto* accept = header.GetHeader("Accept")) {
+            const auto value = Normalize(*accept);
+            if (value != "*/*") {
+                const auto encoding = ParseHttpPayloadEncoding(value);
+                if (!encoding || value.find_first_of(";,") != std::string::npos) {
+                    Reject(controller, 406, "Accept 必须指定单一受支持的媒体类型，不支持列表或参数");
+                    return std::nullopt;
+                }
+                parsed.requestedOutputEncoding = *encoding;
+            }
+        }
+        parsed.inputEncoding = ParseHttpPayloadEncoding(contentType);
+        if (!parsed.inputEncoding) {
+            Reject(controller, 415, "Content-Type 必须为单一受支持的正文类型");
+            return std::nullopt;
+        }
+        if (parsed.expectedLength && *parsed.expectedLength > options.payloadMaxLength) {
+            Reject(controller, 413, "请求正文超过单请求容量");
+            return std::nullopt;
+        }
+        return parsed;
+    }
+
+    bool ReceiveRequestBody(
+        brpc::Controller& controller, const std::shared_ptr<ReceiveState>& receive, const std::string& pluginId,
+        std::string& body
+    )
+    {
+        if (!RegisterReceive(receive)) {
+            controller.CloseConnection("HTTP 已停止接收");
+            return false;
+        }
+        controller.request_will_be_read_progressively();
+        // socket 失败时 Controller 仍保活 RPA，不能只等读取器析构通知接收结束。
+        controller.NotifyOnCancel(brpc::NewCallback<std::weak_ptr<ReceiveState>>(
+            // NOLINTNEXTLINE(performance-unnecessary-value-param): NewCallback 要求按值接收绑定参数。
+            [](std::weak_ptr<ReceiveState> state) {
+                if (auto receiving = state.lock()) {
+                    receiving->Cancel();
+                }
+            },
+            receive
+        ));
+        // 安装可同步触发 OnEndOfMessage；读取器只记录状态，完成权仍在本回调。
+        if (!receive->Initialize()) {
+            controller.CloseConnection("HTTP 正文初始化期间已断连或停止");
+            return false;
+        }
+        controller.ReadProgressiveAttachmentBy(new Reader(receive, ingress));
+        if (!receive->Wait(body)) {
+            WARNLOG("HTTP 正文未完整接收、超过期限或已停止：plugin_id=%s", pluginId.c_str());
+            controller.CloseConnection("HTTP 正文未完整接收、超过期限或已停止");
+            return false;
+        }
+        return true;
+    }
+
     void Dispatch(brpc::Controller* controller, google::protobuf::Closure* done)
     {
         brpc::ClosureGuard completion(done);
@@ -893,114 +994,24 @@ struct HttpServer::Impl
         std::shared_ptr<ReceiveState> receive;
         GatewayHttpRequest request;
         try {
-            const auto& header = controller->http_request();
-            auto route = ResolveHttpRoute(brpc::HttpMethod2Str(header.method()), header.uri().path());
-            if (const auto* error = std::get_if<HttpRouteError>(&route)) {
-                GatewayHttpResponse response;
-                response.status = error->status;
-                response = MakeHttpErrorResponse(error->status, error->code, error->message);
-                WARNLOG(
-                    "HTTP 路由拒绝：method=%s path=%s http_status=%d 原因=%s", brpc::HttpMethod2Str(header.method()),
-                    header.uri().path().c_str(), error->status, error->message.c_str()
-                );
-                if (!error->allow.empty()) {
-                    response.headers.emplace_back("Allow", error->allow);
-                }
-                controller->http_response().SetHeader("Connection", "close");
-                WriteResponse(*controller, std::move(response));
+            auto parsed = ParseRequestHeaders(*controller);
+            if (!parsed) {
                 return;
             }
-            request.route = std::get<HttpRoute>(std::move(route));
-            const auto group = GroupOf(request.route.action);
-            const auto* contentEncoding = header.GetHeader("Content-Encoding");
-            if (contentEncoding && Normalize(*contentEncoding) != "identity") {
-                Reject(*controller, 415, "请求正文仅支持 identity 编码");
-                return;
-            }
-            const bool isSubmit = request.route.action == HttpAction::kInvokePlugin;
-            std::optional<std::size_t> expectedLength{0};
-            const auto* transferEncoding = header.GetHeader("Transfer-Encoding");
-            const auto* contentLength = header.GetHeader("Content-Length");
-            if (transferEncoding) {
-                if (Normalize(*transferEncoding) != "chunked" || contentLength) {
-                    Reject(*controller, 400, "HTTP 正文分帧头无效");
-                    return;
-                }
-                expectedLength = std::nullopt;
-            } else if (contentLength) {
-                const auto value = Trim(*contentLength);
-                std::size_t length = 0;
-                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), length);
-                if (value.empty() || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
-                    Reject(*controller, 400, "Content-Length 必须为有效的非负整数");
-                    return;
-                }
-                expectedLength = length;
-            }
-            if (!isSubmit && expectedLength && *expectedLength != 0) {
-                Reject(*controller, 400, "此接口不接受请求正文");
-                return;
-            }
-            if (isSubmit) {
-                const auto contentType = Normalize(header.content_type());
-                if (contentType.empty()) {
-                    Reject(*controller, 400, "提交缺少 Content-Type");
-                    return;
-                }
-                if (const auto* accept = header.GetHeader("Accept")) {
-                    const auto value = Normalize(*accept);
-                    if (value != "*/*") {
-                        const auto encoding = ParseNormalizedEncoding(value);
-                        if (!encoding || value.find_first_of(";,") != std::string::npos) {
-                            Reject(*controller, 406, "Accept 必须指定单一受支持的媒体类型，不支持列表或参数");
-                            return;
-                        }
-                        request.requestedOutputEncoding = *encoding;
-                    }
-                }
-                request.inputEncoding = ParseNormalizedEncoding(contentType);
-                if (!request.inputEncoding) {
-                    Reject(*controller, 415, "Content-Type 必须为单一受支持的正文类型");
-                    return;
-                }
-                if (expectedLength && *expectedLength > options.payloadMaxLength) {
-                    Reject(*controller, 413, "请求正文超过单请求容量");
-                    return;
-                }
-            }
-            admission = std::make_shared<Admission>(ingress, group, expectedLength.value_or(0));
+            const auto group = GroupOf(parsed->route.action);
+            const bool isSubmit = parsed->route.action == HttpAction::kInvokePlugin;
+            admission = std::make_shared<Admission>(ingress, group, parsed->expectedLength.value_or(0));
             if (!admission->Granted()) {
                 Reject(*controller, 503, "HTTP 正在停止或应用接纳容量已满");
                 return;
             }
             const auto maxBodyLength = isSubmit ? options.payloadMaxLength : 0;
-            const ReceiveLimits limits{maxBodyLength, expectedLength, deadline};
+            const ReceiveLimits limits{maxBodyLength, parsed->expectedLength, deadline};
             receive = std::make_shared<ReceiveState>(admission, limits);
-
-            if (!RegisterReceive(receive)) {
-                controller->CloseConnection("HTTP 已停止接收");
-                return;
-            }
-            controller->request_will_be_read_progressively();
-            // socket 失败时 Controller 仍保活 RPA，不能只等读取器析构通知接收结束。
-            controller->NotifyOnCancel(brpc::NewCallback<std::weak_ptr<ReceiveState>>(
-                // NOLINTNEXTLINE(performance-unnecessary-value-param): NewCallback 要求按值接收绑定参数。
-                [](std::weak_ptr<ReceiveState> state) {
-                    if (auto receiving = state.lock()) {
-                        receiving->Cancel();
-                    }
-                },
-                receive
-            ));
-            // 安装可同步触发 OnEndOfMessage；读取器只记录状态，完成权仍在本回调。
-            if (!receive->Initialize()) {
-                controller->CloseConnection("HTTP 正文初始化期间已断连或停止");
-                return;
-            }
-            controller->ReadProgressiveAttachmentBy(new Reader(receive, ingress));
-            if (!receive->Wait(request.body)) {
-                WARNLOG("HTTP 正文未完整接收、超过期限或已停止：plugin_id=%s", request.route.pluginId.c_str());
-                controller->CloseConnection("HTTP 正文未完整接收、超过期限或已停止");
+            request.route = std::move(parsed->route);
+            request.inputEncoding = parsed->inputEncoding;
+            request.requestedOutputEncoding = parsed->requestedOutputEncoding;
+            if (!ReceiveRequestBody(*controller, receive, request.route.pluginId, request.body)) {
                 return;
             }
             request.receivedAt = Clock::now();
@@ -1008,9 +1019,8 @@ struct HttpServer::Impl
             request.inputTransferred = [admission] { admission->ReleaseBody(); };
             if (group == EntryGroup::kProbe) {
                 GatewayHttpResponse response;
-                const bool isReady = ready.load();
-                response.status = isReady ? 200 : 503;
-                if (isReady) {
+                if (ready.load()) {
+                    response.status = 200;
                     response.body = nlohmann::json{{"status", "ok"}}.dump();
                 } else {
                     response = ErrorResponse(503, "服务尚未就绪");

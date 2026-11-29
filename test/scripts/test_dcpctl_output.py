@@ -19,6 +19,7 @@ from unittest import mock
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/deploy"))
+import cli_render
 import process_control as control
 
 
@@ -293,18 +294,18 @@ class OutputContractTest(unittest.TestCase):
     def test_unicode_table_alignment_numeric_columns_and_complete_identities(self):
         identity = "model." + "x" * 112
         rows = [["模型A", "model.p.1", 7], ["node_02", identity, 12345], ["Ａ节点e\u0301", "model.p.2", None]]
-        value = control.render_table(["实例名", "插件 ID", "PID"], rows, numeric=(2,))
+        value = cli_render.render_table(["实例名", "插件 ID", "PID"], rows, numeric=(2,))
         lines = value.splitlines()
-        self.assertEqual(control.display_width("模型A"), 5)
-        self.assertEqual(control.display_width("Ａ节点e\u0301"), 7)
+        self.assertEqual(cli_render.display_width("模型A"), 5)
+        self.assertEqual(cli_render.display_width("Ａ节点e\u0301"), 7)
         for line, item in zip(lines[1:], rows):
-            self.assertEqual(control.display_width(line[:line.index(item[1])]), 9)
-        self.assertEqual(len({control.display_width(line) for line in lines}), 1)
+            self.assertEqual(cli_render.display_width(line[:line.index(item[1])]), 9)
+        self.assertEqual(len({cli_render.display_width(line) for line in lines}), 1)
         self.assertIn(identity, value)
         self.assertTrue(lines[1].endswith("    7"))
         self.assertNotIn("\t", value)
         self.assertNotIn("\x1b", value)
-        escaped = control.render_table(["名称", "说明"], [["a\nb", "\x1b[31m\t"]])
+        escaped = cli_render.render_table(["名称", "说明"], [["a\nb", "\x1b[31m\t"]])
         self.assertEqual(len(escaped.splitlines()), 2)
         self.assertNotIn("\x1b", escaped)
         self.assertNotIn("\t", escaped)
@@ -330,7 +331,7 @@ class OutputContractTest(unittest.TestCase):
                   "watchdog": {"children": [{"kind": "plugin", "instance_name": "model_01", "phase": "ready"}]}}
         original = copy.deepcopy(result)
         arguments = argparse.Namespace(action="status", kind="all", name=None)
-        rows = control.display_instances(arguments, result)
+        rows = cli_render.display_instances(arguments, result)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].attributes, {"installed": True, "phase": "ready"})
         for field in ("pid", "error", "enabled", "remaining_start_budget"):
@@ -547,20 +548,20 @@ class OutputContractTest(unittest.TestCase):
     def test_display_rows_preserve_explicit_none_and_source_kind_precedence(self):
         instance = {"instance_name": "model_01", "kind": "platform", "pid": None, "projection": None}
         arguments = argparse.Namespace(action="plugin", operation="list", kind="all", name=None)
-        rows = control.display_instances(arguments, {"instances": [instance]})
+        rows = cli_render.display_instances(arguments, {"instances": [instance]})
         self.assertEqual(rows[0].kind, "plugin")
         self.assertIn("pid", rows[0].attributes)
         self.assertIsNone(rows[0].attributes["pid"])
-        self.assertIn("运维投影：-", control.verbose_instances(rows, {}))
+        self.assertIn("运维投影：-", cli_render.verbose_instances(rows, {}))
         self.assertEqual(instance["kind"], "platform")
 
         arguments.action = "status"
         result = {"plugins": {"instances": [instance]},
                   "watchdog": {"children": [{"instance_name": "model_01", "kind": "platform", "phase": "ready"}]}}
-        rows = control.display_instances(arguments, result)
+        rows = cli_render.display_instances(arguments, result)
         self.assertEqual(rows[0].kind, "platform")
         result["processes"] = [{"instance_name": "model_01", "kind": "platform", "status": None, "pid": None}]
-        rows = control.display_instances(arguments, result)
+        rows = cli_render.display_instances(arguments, result)
         self.assertEqual(rows[0].kind, "plugin")
         self.assertIn("phase", rows[0].attributes)
         self.assertEqual(rows[0].attributes["phase"], "ready")
@@ -751,13 +752,13 @@ class OutputContractTest(unittest.TestCase):
             return prefix / "bin/model", configured[name][1], {"plugin_id": self.details[name]["plugin_id"]}
         with mock.patch.object(control, "configured_instances", return_value=configured), \
              mock.patch.object(control, "plugin_config", side_effect=describe) as native:
-            details = control.instance_details(self.prefix, [control.InstanceDisplayRow.from_attributes(row) for row in self.instances])
+            details = control.instance_details(self.prefix, [cli_render.InstanceDisplayRow.from_attributes(row) for row in self.instances])
         self.assertEqual(native.call_count, 3)
         self.assertEqual([details[row["instance_name"]]["plugin_id"] for row in self.instances],
                          ["model.propogation.1", "model.propogation.1", "model.propogation.20"])
         with mock.patch.object(control, "configured_instances", return_value=configured), \
              mock.patch.object(control, "plugin_config", return_value=(self.prefix / "bin/model", self.prefix / "config", {})):
-            details = control.instance_details(self.prefix, [control.InstanceDisplayRow.from_attributes(row) for row in self.instances])
+            details = control.instance_details(self.prefix, [cli_render.InstanceDisplayRow.from_attributes(row) for row in self.instances])
         self.assertTrue(all("plugin_id" not in detail and "identity_error" in detail for detail in details.values()))
 
     def test_help_hides_injected_prefix_and_daemon_implementation(self):

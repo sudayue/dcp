@@ -213,7 +213,7 @@ target_link_libraries(dcp_platform_role_rpc
 )
 dcp_platform_library(dcp_platform_application
     application/ControlRuntime.cpp
-    application/ExecutionRuntime.cpp
+    application/PlatformExecutionRuntime.cpp
     application/PlatformApp.cpp
     application/PlatformConfig.cpp
     application/PlatformConfigCommand.cpp

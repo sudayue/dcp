@@ -530,7 +530,7 @@ Join 等待回调、读取器及发送 IOBuf 真实尾部；Stop 主动中止仍
 PlatformApp 只维护整代所有权、准入与并发 Start/Close/Stop；PlatformGeneration 拥有角色、公共资源、
 RPC Server、跨能力绑定、RuntimeDb/NodeProjection 和完整收尾线程。
 角色以 variant 拥有完整 control、execution 或 combined；空状态只表示准备未完成，生命周期不逐项判空。
-ControlRuntime 直接拥有目录、任务发布/协调、Job 和 HTTP；ExecutionRuntime 拥有本机目录/客户端、执行及 NodeSession，
+ControlRuntime 直接拥有目录、任务发布/协调、Job 和 HTTP；PlatformExecutionRuntime 拥有本机目录/客户端、执行及 NodeSession，
 execution 角色另有远端控制客户端和子代理。combined 以完整值端口借用对方正式能力，不借整个 Runtime。
 能力对象留在 application 目标，误在 control-only 使用本机端口在返回回调前拒绝。
 

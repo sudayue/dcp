@@ -1,4 +1,4 @@
-/** @brief Master Worker 目录、路由与容量业务规则 */
+/** @brief 控制节点侧执行节点目录、路由与容量业务规则 */
 #ifndef DCP_PLATFORM_NODE_NODE_DIRECTORY_H
 #define DCP_PLATFORM_NODE_NODE_DIRECTORY_H
 #include <chrono>
@@ -51,7 +51,7 @@ struct NodeRegistrationChange
     NodeRegisterResult result;
     bool directoryChanged = false;
 };
-/** @brief 外围所有者串行访问的唯一 Worker 状态表 */
+/** @brief 外围所有者串行访问的唯一执行节点状态表 */
 class NodeDirectory
 {
 public:

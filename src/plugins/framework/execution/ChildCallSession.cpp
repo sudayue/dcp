@@ -529,16 +529,93 @@ struct ChildCallSession::Impl
         }
     }
 
+    static void AbortBatch(CallBatch& batch)
+    {
+        batch.CancelPending();
+        batch.Abandon();
+    }
+
     [[noreturn]] void TerminateCall(CallBatch& batch, ExecutionCode code, bool executionMayContinue)
     {
         const auto state = batch.CompletionState()->State();
         childExecutionMayContinue = childExecutionMayContinue || executionMayContinue || state.executionMayContinue ||
                                     state.completed < batch.Submitted();
-        batch.CancelPending();
-        batch.Abandon();
+        AbortBatch(batch);
         EnterCleanup();
         // 已让出正常许可的内部异常不能交给作者的 std::exception 恢复路径继续业务。
         throw ExecutionInterrupted{code, childExecutionMayContinue};
+    }
+
+    bool DispatchInvocation(
+        CallBatch& batch, ChildCallState::InputBatch& inputs, std::size_t index, WorkflowCall invocation,
+        CallBatch::Retention retention
+    )
+    {
+        const auto completionState = batch.CompletionState();
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(budget.deadline - Clock::now());
+        if (remaining.count() <= 0) {
+            completionState->Complete(
+                index, ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用或父调用期限已过")
+            );
+            return true;
+        }
+        if (!budget.binding) {
+            completionState->Complete(
+                index, ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用缺少父任务绑定")
+            );
+            return false;
+        }
+        const auto receiveCapacity = owner->options->maxBatchResultSize;
+        try {
+            TaskStreamChildRequest child;
+            child.operation = invocation.target;
+            child.caller = {budget.binding->taskId, budget.binding->pluginInstanceId, budget.binding->nodeInstanceId};
+            child.controlInstanceId = budget.binding->controlInstanceId;
+            // 身份构造与派发共用失败边界，资源异常仍走集合原有的取消、等待与恢复流程。
+            child.request.requestId = GenerateUuidV4();
+            child.request.inputSize = invocation.inputData.size();
+            child.request.maxInputSize = std::max<std::size_t>(1, invocation.inputData.size());
+            // 目标操作尚未选择，固定结果上限由握手绑定，不能继承父结果上限。
+            child.request.maxResultSize = 0;
+            child.request.deadline = budget.deadline;
+            const auto residence = retention == CallBatch::Retention::kConsumedSummary
+                                       ? payload::PayloadResidence::kHot
+                                       : payload::PayloadResidence::kCold;
+            TaskPayloadReceiverFactory receive = [completionState, index, receiveCapacity,
+                                                  files = owner->options->files, residence](
+                                                     PayloadEncoding, std::size_t bytes
+                                                 ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+                const auto admitted = completionState->AdmitResult(index, bytes);
+                if (admitted == CallBatch::Replies::Admission::kDuplicate) {
+                    return storage::FileFailure{storage::FileCode::kDuplicate, "结果槽已完成或父集合已关闭"};
+                }
+                if (admitted == CallBatch::Replies::Admission::kCapacity) {
+                    completionState->CompleteClaimed(
+                        index, TaskOutcome::Failed(ExecutionCode::kUnavailable, "Call 结果真实字节容量已满")
+                    );
+                    return storage::FileFailure{storage::FileCode::kCapacity, "结果槽容量不足"};
+                }
+                return payload::PayloadReceiver::Begin(bytes, receiveCapacity, *files, residence);
+            };
+            auto inputReservation = inputs.reservation->Take(invocation.inputData.size());
+            auto completeChild = [completionState, index,
+                                  inputReservation = std::move(inputReservation)](TaskOutcome result) {
+                completionState->CompleteDelivered(index, std::move(result));
+            };
+            auto cancel = owner->options->invokeTask(
+                std::move(child), payload::Payload(std::move(invocation.inputData)), std::move(receive),
+                std::move(completeChild)
+            );
+            batch.RegisterCancellation(index, std::move(cancel));
+        } catch (const std::exception& error) {
+            completionState->Complete(
+                index,
+                ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起子调用：" + std::string(error.what()))
+            );
+        } catch (...) {
+            completionState->Complete(index, ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起子调用"));
+        }
+        return true;
     }
 
     CallBatch::Results Call(
@@ -594,81 +671,9 @@ struct ChildCallSession::Impl
                     }
                     auto invocation = std::move(calls[batch.Submitted()]);
                     const auto index = batch.Submit();
-                    const auto dispatchTime = Clock::now();
-                    const auto limit = budget.deadline;
-                    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(limit - dispatchTime);
-                    if (remaining.count() <= 0) {
-                        completionState->Complete(
-                            index, ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用或父调用期限已过")
-                        );
-                        stopPending = policy == CallFailurePolicy::kStopPending;
-                        continue;
+                    if (DispatchInvocation(batch, inputs, index, std::move(invocation), retention)) {
+                        stopPending = policy == CallFailurePolicy::kStopPending && completionState->State().failed;
                     }
-                    if (!budget.binding) {
-                        completionState->Complete(
-                            index, ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用缺少父任务绑定")
-                        );
-                        continue;
-                    }
-                    const auto receiveCapacity = owner->options->maxBatchResultSize;
-                    const auto callDeadline = budget.deadline;
-                    try {
-                        TaskStreamChildRequest child;
-                        child.operation = invocation.target;
-                        child.caller = {
-                            budget.binding->taskId, budget.binding->pluginInstanceId, budget.binding->nodeInstanceId
-                        };
-                        child.controlInstanceId = budget.binding->controlInstanceId;
-                        // 身份构造与派发共用失败边界，资源异常仍走集合原有的取消、等待与恢复流程。
-                        child.request.requestId = GenerateUuidV4();
-                        child.request.inputSize = invocation.inputData.size();
-                        child.request.maxInputSize = std::max<std::size_t>(1, invocation.inputData.size());
-                        // 目标操作尚未选择，固定结果上限由握手绑定，不能继承父结果上限。
-                        child.request.maxResultSize = 0;
-                        child.request.deadline = callDeadline;
-                        const auto residence = retention == CallBatch::Retention::kConsumedSummary
-                                                   ? payload::PayloadResidence::kHot
-                                                   : payload::PayloadResidence::kCold;
-                        TaskPayloadReceiverFactory receive =
-                            [completionState, index, receiveCapacity, files = owner->options->files, residence](
-                                PayloadEncoding, std::size_t bytes
-                            ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
-                            const auto admitted = completionState->AdmitResult(index, bytes);
-                            if (admitted == CallBatch::Replies::Admission::kDuplicate) {
-                                return storage::FileFailure{
-                                    storage::FileCode::kDuplicate, "结果槽已完成或父集合已关闭"
-                                };
-                            }
-                            if (admitted == CallBatch::Replies::Admission::kCapacity) {
-                                completionState->CompleteClaimed(
-                                    index, TaskOutcome::Failed(ExecutionCode::kUnavailable, "Call 结果真实字节容量已满")
-                                );
-                                return storage::FileFailure{storage::FileCode::kCapacity, "结果槽容量不足"};
-                            }
-                            return payload::PayloadReceiver::Begin(bytes, receiveCapacity, *files, residence);
-                        };
-                        auto inputReservation = inputs.reservation->Take(invocation.inputData.size());
-                        auto completeChild = [completionState, index,
-                                              inputReservation = std::move(inputReservation)](TaskOutcome result) {
-                            completionState->CompleteDelivered(index, std::move(result));
-                        };
-                        auto cancel = owner->options->invokeTask(
-                            std::move(child), payload::Payload(std::move(invocation.inputData)), std::move(receive),
-                            std::move(completeChild)
-                        );
-                        batch.RegisterCancellation(index, std::move(cancel));
-                    } catch (const std::exception& error) {
-                        completionState->Complete(
-                            index, ExecutionOutcome::Failed(
-                                       ExecutionCode::kInternal, "无法发起子调用：" + std::string(error.what())
-                                   )
-                        );
-                    } catch (...) {
-                        completionState->Complete(
-                            index, ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起子调用")
-                        );
-                    }
-                    stopPending = policy == CallFailurePolicy::kStopPending && completionState->State().failed;
                 }
                 if (stopPending) {
                     batch.CancelPending();
@@ -680,8 +685,7 @@ struct ChildCallSession::Impl
                 childExecutionMayContinue = childExecutionMayContinue || state.executionMayContinue;
                 if (StopRequested()) {
                     childExecutionMayContinue = childExecutionMayContinue || state.completed < batch.Submitted();
-                    batch.CancelPending();
-                    batch.Abandon();
+                    AbortBatch(batch);
                     Terminate();
                 }
                 if (stopPending) {
@@ -695,28 +699,24 @@ struct ChildCallSession::Impl
                     executionMayContinue =
                         executionMayContinue || current.completed < batch.Submitted() || current.executionMayContinue;
                     // 恢复排队也属于集合等待边界；终止不能绕过未收敛子调用的取消责任。
-                    batch.CancelPending();
-                    batch.Abandon();
+                    AbortBatch(batch);
                     throw ExecutionInterrupted{terminal.code, executionMayContinue};
                 }
-                {
-                    try {
-                        const bool accepted = batch.ConsumeReady([&](std::size_t index, ExecutionOutcome& result) {
-                            if (StopRequested()) {
-                                batch.CancelPending();
-                                Terminate();
-                            }
-                            return consume ? consume(index, result) : CallBatch::Summarize(result);
-                        });
-                        stopPending = stopPending || (!accepted && policy == CallFailurePolicy::kStopPending);
-                    } catch (...) {
-                        batch.CancelPending();
-                        batch.Abandon();
-                        throw;
-                    }
-                    if (stopPending) {
-                        batch.CancelPending();
-                    }
+                try {
+                    const bool accepted = batch.ConsumeReady([&](std::size_t index, ExecutionOutcome& result) {
+                        if (StopRequested()) {
+                            batch.CancelPending();
+                            Terminate();
+                        }
+                        return consume ? consume(index, result) : CallBatch::Summarize(result);
+                    });
+                    stopPending = stopPending || (!accepted && policy == CallFailurePolicy::kStopPending);
+                } catch (...) {
+                    AbortBatch(batch);
+                    throw;
+                }
+                if (stopPending) {
+                    batch.CancelPending();
                 }
             }
             return batch.Finish();

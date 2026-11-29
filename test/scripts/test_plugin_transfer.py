@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/deploy"))
 
 import component_manager as manager
+import model_import
 import plugin_transfer as transfer
 import test_package_install as fixtures
 
@@ -340,7 +341,7 @@ class PluginImportContractTest(unittest.TestCase):
             return values
         original = snapshot()
         with self.inspect() as native, self.assertRaisesRegex(ValueError, "仅支持 Model.*acoustic"):
-            manager.import_plugin(self.prefix, archive)
+            model_import.import_plugin(self.prefix, archive)
         native.assert_not_called()
         self.verifier.assert_not_called()
         self.assertEqual(snapshot(), original)
@@ -355,7 +356,7 @@ class PluginImportContractTest(unittest.TestCase):
         state["removed_components"] = ["acoustic"]
         manager.save_state(self.prefix, state)
         with self.inspect() as native:
-            result = manager.import_plugin(self.prefix, self.source)
+            result = model_import.import_plugin(self.prefix, self.source)
         self.assertEqual(result["instance_name"], self.base)
         self.assertEqual(stale.read_bytes(), original)
         self.assertFalse(any("--config=" + str(stale) in call.args[0] for call in native.call_args_list))
@@ -370,14 +371,14 @@ class PluginImportContractTest(unittest.TestCase):
             return self.describe(command, **kwargs)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=inspect):
             with self.assertRaisesRegex(ValueError, "broken.yaml"):
-                manager.import_plugin(self.prefix, self.source)
+                model_import.import_plugin(self.prefix, self.source)
         self.assertFalse((self.prefix / "plugins/model/models" / self.base).exists())
         broken.unlink()
         opposite = self.prefix / "plugins/acoustic/conf" / (self.base + ".yaml")
         manager.write_json(opposite, {"instance_name": self.base, "endpoint": "127.0.0.1:8730"})
         original = opposite.read_bytes()
         with self.inspect():
-            result = manager.import_plugin(self.prefix, self.source)
+            result = model_import.import_plugin(self.prefix, self.source)
         self.assertEqual(result["instance_name"], self.base + "_01")
         self.assertEqual(opposite.read_bytes(), original)
         self.assertFalse((self.prefix / "plugins/model/conf" / (self.base + ".yaml")).exists())
@@ -417,10 +418,10 @@ class PluginImportContractTest(unittest.TestCase):
     def test_two_concurrent_imports_cannot_both_claim_the_sixteenth_instance(self):
         with self.inspect():
             for _ in range(15):
-                manager.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
+                model_import.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
             self.compete_for_last_slot([
-                lambda: manager.import_plugin(self.prefix, self.source, {"allow_duplicate": True}),
-                lambda: manager.import_plugin(self.prefix, self.source, {"allow_duplicate": True})])
+                lambda: model_import.import_plugin(self.prefix, self.source, {"allow_duplicate": True}),
+                lambda: model_import.import_plugin(self.prefix, self.source, {"allow_duplicate": True})])
         configs = sorted((self.prefix / "plugins/model/conf").glob("*.yaml"))
         expected = {self.base, *[self.base + f"_{index:02}" for index in range(1, 16)]}
         self.assertEqual({path.stem for path in configs}, expected)
@@ -432,15 +433,15 @@ class PluginImportContractTest(unittest.TestCase):
     def test_scan_and_import_compete_for_one_remaining_instance_without_half_publication(self):
         with self.inspect():
             for _ in range(15):
-                manager.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
+                model_import.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
             configs = self.prefix / "plugins/model/conf"
             original = {path.stem for path in configs.glob("*.yaml")}
             candidate = self.prefix / "plugins/model/models/discovered_model"
             shutil.copytree(self.source, candidate)
             manifest = manager.manifests(self.prefix)["model"]
             self.compete_for_last_slot([
-                lambda: manager.import_plugin(self.prefix, self.source, {"allow_duplicate": True}),
-                lambda: manager.configure_discovered_model(self.prefix, candidate, manifest)])
+                lambda: model_import.import_plugin(self.prefix, self.source, {"allow_duplicate": True}),
+                lambda: model_import.configure_discovered_model(self.prefix, candidate, manifest)])
         final = {path.stem for path in configs.glob("*.yaml")}
         self.assertEqual(len(final), 16)
         self.assertEqual(len(final - original), 1)
@@ -456,9 +457,9 @@ class PluginImportContractTest(unittest.TestCase):
     def test_automatic_name_confirmation_and_numbered_instances_preserve_original(self):
         original = (self.source / "model_info.json").read_bytes()
         with self.inspect():
-            first = manager.import_plugin(self.prefix, self.source)
-            confirmation = manager.import_plugin(self.prefix, self.source)
-            repeated = manager.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
+            first = model_import.import_plugin(self.prefix, self.source)
+            confirmation = model_import.import_plugin(self.prefix, self.source)
+            repeated = model_import.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
         self.assertEqual(first["status"], "imported")
         self.assertEqual(first["instance_name"], self.base)
         self.assertEqual(confirmation["status"], "confirmation_required")
@@ -472,24 +473,24 @@ class PluginImportContractTest(unittest.TestCase):
 
     def test_sixteen_instances_include_base_and_reject_seventeenth(self):
         with self.inspect():
-            names = [manager.import_plugin(self.prefix, self.source, {"allow_duplicate": True})["instance_name"]
+            names = [model_import.import_plugin(self.prefix, self.source, {"allow_duplicate": True})["instance_name"]
                      for _ in range(16)]
             with self.assertRaisesRegex(ValueError, "16"):
-                manager.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
+                model_import.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
         self.assertEqual(names, [self.base, *[self.base + f"_{index:02}" for index in range(1, 16)]])
         self.assertEqual(len(list((self.prefix / "plugins/model/conf").glob("*.yaml"))), 16)
         self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], [])
 
     def test_legacy_alias_counts_toward_limit_and_disabled_instances_are_not_ignored(self):
         with self.inspect():
-            manager.import_model(self.prefix, self.source, "legacy_alias")
-            result = manager.import_plugin(self.prefix, self.source)
+            model_import.import_model(self.prefix, self.source, "legacy_alias")
+            result = model_import.import_plugin(self.prefix, self.source)
             self.assertEqual(result["status"], "confirmation_required")
             self.assertEqual(result["instances"], ["legacy_alias"])
             for _ in range(15):
-                manager.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
+                model_import.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
             with self.assertRaisesRegex(ValueError, "16"):
-                manager.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
+                model_import.import_plugin(self.prefix, self.source, {"allow_duplicate": True})
 
 
     def test_reused_name_does_not_inherit_a_stale_enabled_intent(self):
@@ -497,7 +498,7 @@ class PluginImportContractTest(unittest.TestCase):
         state["enabled_instances"] = ["other_instance", self.base]
         manager.save_state(self.prefix, state)
         with self.inspect():
-            result = manager.import_plugin(self.prefix, self.source)
+            result = model_import.import_plugin(self.prefix, self.source)
         self.assertEqual(result["instance_name"], self.base)
         self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["other_instance"])
 
@@ -514,7 +515,7 @@ class PluginImportContractTest(unittest.TestCase):
         manager.install(self.package("model", "target"), self.prefix)
         before = (self.prefix / "data/db/plugin.db").read_bytes()
         with self.inspect():
-            imported = manager.import_plugin(self.prefix, archive, offline=True)
+            imported = model_import.import_plugin(self.prefix, archive, offline=True)
         self.assertEqual(imported["instance_name"], self.base)
         self.assertEqual((self.prefix / "plugins/model/models" / self.base / "model_info.json").read_bytes(), metadata)
         self.assertEqual((self.prefix / "data/db/plugin.db").read_bytes(), before)

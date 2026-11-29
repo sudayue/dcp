@@ -422,9 +422,10 @@ def run(args, temporary):
     assert (package / "conf/platform.yaml").read_text() == "platform:\n" + combined.split("\nplatform:\n", 1)[1] + "\n"
     check_platform_examples(package / "bin/dcp_platform", example_platform, temporary)
     assert {name for name in installed_paths if name.startswith("tools/") and name.endswith(".py")} == {
-        "tools/component_manager.py", "tools/deployment_state.py", "tools/plugin_registry.py",
-        "tools/process_control.py", "tools/watchdog.py", "tools/process_groups.py", "tools/console_log.py",
-        "tools/python_compat.py", "tools/managed_process.py", "tools/maintenance.py", "tools/plugin_transfer.py"}
+        "tools/component_manager.py", "tools/model_import.py", "tools/deployment_state.py", "tools/plugin_registry.py",
+        "tools/cli_render.py", "tools/process_control.py", "tools/watchdog.py", "tools/process_groups.py",
+        "tools/console_log.py", "tools/python_compat.py", "tools/managed_process.py", "tools/maintenance.py",
+        "tools/plugin_transfer.py"}
     assert "bin/dcp-watchdog" not in installed_paths
     assert {"tools/sqlite3", "tools/dcp_process_signal", "lib/libsqlite3.so"} <= installed_paths
     assert not (package / "bin/sqlite3").exists()

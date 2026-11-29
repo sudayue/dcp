@@ -1,33 +1,21 @@
-
 #include "NodeRegistration.h"
 
 #include <exception>
 #include <mutex>
-#include <unordered_map>
 #include <utility>
 
-#include <bthread/mutex.h>
 #include <butil/memory/scope_guard.h>
 
 #include "NodeService.h"
 
 namespace dcp {
-struct NodeRegistration::Impl
+NodeRegistration::NodeRegistration(NodeService& service, NodeProbeFunction probe)
+    : m_nodeService(service)
+    , m_probeWorker(std::move(probe))
 {
-    Impl(NodeService& service, NodeProbeFunction probe)
-        : m_nodeService(service)
-        , m_probeWorker(std::move(probe))
-    {
-    }
-    NodeRegistrationResult Register(const NodeRegistrationRequest& request);
-    using RegistrationTicket = std::uint64_t;
-    NodeService& m_nodeService;
-    NodeProbeFunction m_probeWorker;
-    bthread::Mutex m_registrationMutex;
-    RegistrationTicket m_registrationSeq = 0;
-    std::unordered_map<std::string, RegistrationTicket> m_latestTicket;
-};
-NodeRegistrationResult NodeRegistration::Impl::Register(const NodeRegistrationRequest& request)
+}
+
+NodeRegistrationResult NodeRegistration::Register(const NodeRegistrationRequest& request)
 {
     if (!m_probeWorker || request.endpoint.empty() || request.instanceId.empty() || request.capacity == 0) {
         return {false, "Worker 注册参数无效"};
@@ -47,7 +35,7 @@ NodeRegistrationResult NodeRegistration::Impl::Register(const NodeRegistrationRe
         }
     });
 
-    // Probe 必须在锁外执行，避免一个慢 Worker 阻塞其他 endpoint 的注册。
+    // Probe 必须在锁外执行，避免一个慢节点阻塞其他 endpoint 的注册。
     NodeProbeResult probeResult;
     try {
         probeResult = m_probeWorker(request.endpoint);
@@ -77,16 +65,5 @@ NodeRegistrationResult NodeRegistration::Impl::Register(const NodeRegistrationRe
     // 顺序投影与会话移除回调都在票号锁外；过时投影由单调 sequence 拒绝。
     m_nodeService.PublishRegistration(change);
     return {change.result.accepted, change.result.accepted ? "Worker 登记成功" : "Worker 实例登记失败"};
-}
-
-NodeRegistration::NodeRegistration(NodeService& service, NodeProbeFunction probe)
-    : m_impl(std::make_unique<Impl>(service, std::move(probe)))
-{
-}
-
-NodeRegistration::~NodeRegistration() = default;
-NodeRegistrationResult NodeRegistration::Register(const NodeRegistrationRequest& request)
-{
-    return m_impl->Register(request);
 }
 }  // namespace dcp

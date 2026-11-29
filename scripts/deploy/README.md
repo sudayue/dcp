@@ -11,10 +11,12 @@
 
 | 文件 | 职责 |
 |---|---|
-| component_manager.py | 组件文件、共享资产、Model 包导入和部署端口事务，配置 `.new` 与失败回滚 |
+| component_manager.py | 组件文件、共享资产、安装/卸载与部署端口事务，配置 `.new` 与失败回滚 |
+| model_import.py | Model 包发现、监听端口分配、静态身份核对与原子导入事务 |
 | plugin_transfer.py | 每实例独立迁移包、版本化描述、安全 TAR 展开及批量来源发现 |
 | deployment_state.py | 安装意图、PID 身份、安装根资产访问与短文件事务锁；各状态保留独立结构 |
 | plugin_registry.py | Schema 12 预置 SQL 目录校验、身份登记及 generate/register 工具入口 |
+| cli_render.py | dcpctl 终端表格与中文状态视图渲染，不修改原始 JSON 结果 |
 | process_control.py | 命令解析、配置发现、状态查询、配置/组件文件事务及看门狗装配 |
 | process_groups.py | 独立 POSIX 会话、RSS 观测与同组派生进程清理 |
 | python_compat.py | Python 3.7 的线程上下文传递、路径包含判断和可缺失文件清理 |
@@ -143,7 +145,7 @@ python3 scripts/generate_plugin_catalog.py --check
 同一 plugin_id 已有实例时提示“是否再次导入？[y/n]”；y 后从基础名、_01 到 _15 选空位，n 跳过，
 空输入重新询问，EOF 不创建重复实例。`--yes` 可显式授权无人值守重复导入。
 每个 Model 逻辑插件跨版本合计最多 16 份，停止、禁用和旧别名均计数；最终在提交锁内复核，自动扫描共享上限。
-旧 import <别名> --source <目录> 用法保留，显式名称不被静默改写。
+旧 import <别名> --source <目录> 用法保留，显式名称不被静默改写。原生 `--inspect` 或 `--describe_config` 失败时，在线和离线导入的逐包错误都保留有界的 stderr 尾部。
 
 ~~~bash
 dcpctl plugin import /path/to/original-package

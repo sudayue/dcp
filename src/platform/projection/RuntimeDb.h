@@ -94,6 +94,8 @@ public:
     bool IsAvailable() const;
 
 private:
+    RuntimeDbInitResult AcquireOwnerLockLocked(const std::filesystem::path& canonicalPath);
+    bool OpenFreshDatabaseLocked();
     bool WriteMetadataLocked();
     bool WriteNodeLocked(const NodeSnapshot& node, std::string_view scope);
     bool WritePluginsLocked(

@@ -33,7 +33,7 @@ TaskCoordinator 的准备记录拥有节点预留及通信尾部，尚未转发�
 
 TaskStream 的 ClientCall、ServerCall 分别维护本端阶段和完成权。无正文阶段用各自 Stage 枚举表达；
 来源 Create/Invoke 建流推送，插件 Accept 接收，中转 Bind 连接下游；不保留反向领取建流接口。
-待发送输入由 Payload 分支拥有，接收阶段由 Receiving 分支共同拥有接收器和容量许可。
+待发送输入由 Payload 分支拥有，接收阶段由 Receiving 分支共同拥有接收器和容量许可。接收器完成交付或回滚并销毁后，才归还接收名额。
 同一 variant 只激活一个分支，避免用阶段枚举与多个独立 optional 拼出不合法组合。
 发送工作项拥有发送正文；发送结束即可释放正文，交付确认仅保留状态。
 各入口按值接收所属角色回调，必需回调缺失时拒绝建流：

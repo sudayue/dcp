@@ -27,6 +27,8 @@ ACOUSTIC_TEMPLATE = ("instance_name: acoustic\nendpoint: 127.0.0.1:8730\n"
 
 sys.path.insert(0, str(ROOT / "scripts/deploy"))
 import component_manager as manager
+import model_import
+import deployment_state
 import process_control as control
 from deployment_state import process_stat
 
@@ -706,7 +708,7 @@ class ModelImportContractTest(unittest.TestCase):
                         try:
                             with mock.patch.object(Path, 'replace', publish), \
                                  mock.patch.object(FileJournal, 'commit', complete):
-                                manager.import_model(self.prefix, self.source, name)
+                                model_import.import_model(self.prefix, self.source, name)
                         finally:
                             os._exit(82)
                     _, status = os.waitpid(process, 0)
@@ -718,11 +720,11 @@ class ModelImportContractTest(unittest.TestCase):
                 self.assertEqual(list(model.parent.glob('.import-*')), [])
                 self.assertEqual((self.source / 'lib/model.so').read_bytes(), '外部动态库'.encode())
                 with self.inspect():
-                    result = manager.discover_models(self.prefix, lambda: False)
+                    result = model_import.discover_models(self.prefix, lambda: False)
                 self.assertEqual(result['instances'], [])
                 if point != 'committed':
                     with self.inspect():
-                        manager.import_model(self.prefix, self.source, name)
+                        model_import.import_model(self.prefix, self.source, name)
                     self.assertTrue(config.exists())
                     self.assertNotIn(name, load_state(self.prefix)['enabled_instances'])
 
@@ -734,7 +736,7 @@ class ModelImportContractTest(unittest.TestCase):
         script.write_text("#!/usr/bin/env python3\n")
         script.chmod(0o644)
         with self.inspect():
-            manager.import_model(self.prefix, self.source, "linked_model")
+            model_import.import_model(self.prefix, self.source, "linked_model")
         installed = self.prefix / "plugins/model/models/linked_model"
         self.assertEqual((installed / "lib/model.so").readlink(), Path("model.so.1"))
         self.assertEqual((installed / "lib/model.so.1").stat().st_mode & 0o777, 0o755)
@@ -749,7 +751,7 @@ class ModelImportContractTest(unittest.TestCase):
             with self.subTest(target=target):
                 link.symlink_to(target)
                 with self.inspect(), self.assertRaisesRegex(ValueError, "链接|断链"):
-                    manager.import_model(self.prefix, self.source, "invalid_link")
+                    model_import.import_model(self.prefix, self.source, "invalid_link")
                 self.assertFalse((self.prefix / "plugins/model/models/invalid_link").exists())
                 self.assertFalse((self.prefix / "plugins/model/conf/invalid_link.yaml").exists())
                 link.unlink()
@@ -778,7 +780,7 @@ class ModelImportContractTest(unittest.TestCase):
         before = self.database.read_bytes()
         original_connect = sqlite3.connect
         with self.inspect() as inspect, mock.patch.object(manager.sqlite3, "connect", wraps=original_connect) as connect:
-            result = manager.import_model(self.prefix, self.source, "bellhop")
+            result = model_import.import_model(self.prefix, self.source, "bellhop")
         self.assertEqual(result, self.description)
         command = inspect.call_args_list[0].args[0]
         self.assertEqual(command[:2], [str(self.prefix / "plugins/model/bin/dcp_plugin_model"), "--inspect"])
@@ -809,7 +811,7 @@ class ModelImportContractTest(unittest.TestCase):
         config.parent.mkdir(parents=True)
         config.write_bytes(b"existing configuration\n")
         with self.inspect() as inspect, self.assertRaisesRegex(ValueError, "实例配置已经存在"):
-            manager.import_model(self.prefix, self.source, "custom")
+            model_import.import_model(self.prefix, self.source, "custom")
         inspect.assert_not_called()
         self.assertEqual(config.read_bytes(), b"existing configuration\n")
         self.assertFalse((self.prefix / "plugins/model/models/custom").exists())
@@ -817,7 +819,7 @@ class ModelImportContractTest(unittest.TestCase):
     def test_import_writes_native_execution_timeout_without_a_script_default(self):
         self.execution_timeout = 2400
         with self.inspect():
-            manager.import_model(self.prefix, self.source, "native_timeout")
+            model_import.import_model(self.prefix, self.source, "native_timeout")
         self.assertEqual(self.configuration("native_timeout")["execution_timeout"], 2400)
 
     def test_native_profile_failure_does_not_publish_import(self):
@@ -826,17 +828,17 @@ class ModelImportContractTest(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, command, stderr="执行配置无效")
             return self.describe(command, **kwargs)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
-            with self.assertRaises(subprocess.CalledProcessError):
-                manager.import_model(self.prefix, self.source, "bad_profile")
+            with self.assertRaisesRegex(subprocess.SubprocessError, "执行配置无效"):
+                model_import.import_model(self.prefix, self.source, "bad_profile")
         self.assert_no_import("bad_profile")
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
         self.verifier.assert_not_called()
 
     def test_multiple_model_imports_allocate_unique_stable_ports(self):
         with self.inspect():
-            manager.import_model(self.prefix, self.source, "first")
+            model_import.import_model(self.prefix, self.source, "first")
             first = self.ports()["first"]
-            manager.import_model(self.prefix, self.source, "second")
+            model_import.import_model(self.prefix, self.source, "second")
         ports = self.ports()
         self.assertEqual(ports["first"], first)
         self.assertEqual(set(ports), {"first", "second"})
@@ -859,9 +861,9 @@ class ModelImportContractTest(unittest.TestCase):
                 return json.dumps({"endpoint": "127.0.0.1:8742"})
             return self.describe(command, **kwargs)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
-            manager.import_model(self.prefix, self.source, "first")
+            model_import.import_model(self.prefix, self.source, "first")
             first = self.ports()["first"]
-            manager.import_model(self.prefix, self.source, "second")
+            model_import.import_model(self.prefix, self.source, "second")
         ports = self.ports()
         self.assertEqual(ports["first"], first)
         self.assertEqual(len(set(ports.values())), 2)
@@ -878,7 +880,7 @@ class ModelImportContractTest(unittest.TestCase):
                 return self.describe(command, **kwargs)
             return json.dumps({"rpc_endpoint": "127.0.0.1:8740", "http_port": 0})
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
-            manager.import_model(self.prefix, self.source, "execution_model")
+            model_import.import_model(self.prefix, self.source, "execution_model")
         self.assertNotEqual(self.ports()["execution_model"], 8740)
 
     def test_listener_description_failure_does_not_publish_model_or_port_state(self):
@@ -894,14 +896,14 @@ class ModelImportContractTest(unittest.TestCase):
             raise subprocess.CalledProcessError(1, command)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=describe):
             with self.assertRaisesRegex(ValueError, "无法读取部署配置的监听端口"):
-                manager.import_model(self.prefix, self.source, "failed")
+                model_import.import_model(self.prefix, self.source, "failed")
         self.assert_no_import("failed")
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
         self.assertEqual(self.database.read_bytes(), database_before)
 
     def test_uninstall_and_reinstall_keep_existing_ports_without_reallocating(self):
         with self.inspect():
-            manager.import_model(self.prefix, self.source, "kept")
+            model_import.import_model(self.prefix, self.source, "kept")
         config = self.prefix / "plugins/model/conf/kept.yaml"
         explicit = self.configuration("kept")
         explicit["execution_timeout"] = 3600
@@ -913,19 +915,19 @@ class ModelImportContractTest(unittest.TestCase):
 
     def test_duplicate_and_acoustic_instance_names_do_not_replace_existing_data(self):
         with self.inspect():
-            manager.import_model(self.prefix, self.source, "existing")
+            model_import.import_model(self.prefix, self.source, "existing")
         state_before = manager.load_state(self.prefix)
         metadata = self.prefix / "plugins/model/models/existing/model_info.json"
         before = metadata.read_bytes()
         with self.inspect() as inspect, self.assertRaisesRegex(ValueError, "目录已经存在"):
-            manager.import_model(self.prefix, self.source, "existing")
+            model_import.import_model(self.prefix, self.source, "existing")
         inspect.assert_not_called()
         self.assertEqual(metadata.read_bytes(), before)
         manager.install(self.package("acoustic"), self.prefix)
         acoustic = self.prefix / "plugins/acoustic/conf/acoustic.yaml"
         acoustic.write_text("instance_name: acoustic\n")
         with self.inspect(), self.assertRaisesRegex(ValueError, "已有插件实例重名"):
-            manager.import_model(self.prefix, self.source, "acoustic")
+            model_import.import_model(self.prefix, self.source, "acoustic")
         self.assert_no_import("acoustic")
         self.assertEqual(manager.load_state(self.prefix), state_before)
         self.assertEqual(acoustic.read_text(), "instance_name: acoustic\n")
@@ -941,7 +943,7 @@ class ModelImportContractTest(unittest.TestCase):
 
         with self.inspect(), mock.patch.object(Path, "replace", new=replace):
             with self.assertRaisesRegex(OSError, "配置发布失败"):
-                manager.import_model(self.prefix, self.source, "failed")
+                model_import.import_model(self.prefix, self.source, "failed")
         self.assert_no_import("failed")
         self.assertEqual(self.database.read_bytes(), database_before)
 
@@ -949,7 +951,7 @@ class ModelImportContractTest(unittest.TestCase):
         before = self.database.read_bytes()
         with mock.patch.object(manager.subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "inspect")):
             with self.assertRaises(subprocess.CalledProcessError):
-                manager.import_model(self.prefix, self.source, "invalid")
+                model_import.import_model(self.prefix, self.source, "invalid")
         self.assert_no_import("invalid")
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
         self.assertEqual(self.database.read_bytes(), before)
@@ -964,7 +966,7 @@ class ModelImportContractTest(unittest.TestCase):
             return json.dumps(self.description)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=changed):
             with self.assertRaisesRegex(ValueError, "静态目录.*变化"):
-                manager.import_model(self.prefix, self.source, "raced")
+                model_import.import_model(self.prefix, self.source, "raced")
         self.assert_no_import("raced")
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
         with sqlite3.connect(self.database) as connection:
@@ -977,7 +979,7 @@ class ModelImportContractTest(unittest.TestCase):
         (self.source / "model_info.json").write_text(json.dumps(self.metadata))
         self.description["version"] = "9.0"
         with self.inspect():
-            result = manager.import_model(self.prefix, self.source, "new_version")
+            result = model_import.import_model(self.prefix, self.source, "new_version")
         self.assertEqual(result["version"], "9.0")
         self.assertEqual(self.database.read_bytes(), before)
         self.assertEqual(json.loads((self.prefix / "plugins/model/models/new_version/model_info.json").read_text()),
@@ -994,7 +996,7 @@ class ModelImportContractTest(unittest.TestCase):
             return json.dumps(self.description)
         with mock.patch.object(manager.subprocess, "check_output", side_effect=changed):
             with self.assertRaisesRegex(ValueError, "静态目录.*匹配不唯一"):
-                manager.import_model(self.prefix, self.source, "raced")
+                model_import.import_model(self.prefix, self.source, "raced")
         self.assert_no_import("raced")
         self.assertFalse((self.prefix / manager.STATE_FILE).exists())
 
@@ -1017,7 +1019,7 @@ class ModelDiscoveryContractTest(unittest.TestCase):
         return destination
 
     def scan(self):
-        return manager.discover_models(self.prefix, lambda: False)
+        return model_import.discover_models(self.prefix, lambda: False)
 
     def test_discovers_original_package_once_and_preserves_disabled_configuration(self):
         package = self.add_model("ocean")
@@ -1095,7 +1097,7 @@ class ModelDiscoveryContractTest(unittest.TestCase):
     def test_component_removal_and_stop_request_do_not_create_configuration(self):
         self.add_model("ocean")
         with self.inspect() as native:
-            self.assertEqual(manager.discover_models(self.prefix, lambda: True)["instances"], [])
+            self.assertEqual(model_import.discover_models(self.prefix, lambda: True)["instances"], [])
             (self.prefix / "manifests/model.json").unlink()
             self.assertEqual(self.scan(), {"instances": [], "errors": {}})
         native.assert_not_called()
@@ -1133,7 +1135,7 @@ class ModelDiscoveryContractTest(unittest.TestCase):
     def test_failed_state_write_does_not_publish_configuration(self):
         self.add_model("failed")
         original = manager.load_state(self.prefix)
-        with self.inspect(), mock.patch.object(manager, "save_state", side_effect=OSError("状态写入失败")):
+        with self.inspect(), mock.patch.object(deployment_state, "save_state", side_effect=OSError("状态写入失败")):
             result = self.scan()
         self.assertIn("状态写入失败", result["errors"]["failed"])
         self.assertEqual(manager.load_state(self.prefix), original)

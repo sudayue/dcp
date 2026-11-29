@@ -316,21 +316,10 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 cold = options.activity->Active() >= options.configuration->execution.maxActiveExecutions &&
                        pending.size() >= options.configuration->execution.maxActiveExecutions;
             }
-            if (request.input.IsMemory()) {
-                if (cold && childOptions->files) {
-                    if (auto failure = request.input.Spill(*childOptions->files)) {
-                        Deliver(
-                            std::move(done), ExecutorOutcome::Failed(ExecutionCode::kUnavailable, failure->message)
-                        );
-                        return;
-                    }
-                } else if (auto failure = request.input.MakeHot()) {
-                    if (!childOptions->files || request.input.Spill(*childOptions->files)) {
-                        Deliver(
-                            std::move(done), ExecutorOutcome::Failed(ExecutionCode::kUnavailable, failure->message)
-                        );
-                        return;
-                    }
+            if (cold && childOptions->files && request.input.IsMemory()) {
+                if (auto failure = request.input.Spill(*childOptions->files)) {
+                    Deliver(std::move(done), ExecutorOutcome::Failed(ExecutionCode::kUnavailable, failure->message));
+                    return;
                 }
             }
             auto admissionLease = budget.preparedSessionLease

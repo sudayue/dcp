@@ -416,7 +416,7 @@ protected:
             }
         }
     };
-    RawCall OpenRaw(std::size_t bytes, std::chrono::milliseconds remaining = 2s)
+    RawCall OpenRaw(std::size_t bytes, std::chrono::milliseconds remaining = 2s, bool expectedAccepted = true)
     {
         RawCall call;
         call.handler = std::make_shared<RawHandler>();
@@ -436,7 +436,7 @@ protected:
         test_stream::StreamTestService_Stub stub(m_channel.get());
         stub.Open(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        EXPECT_TRUE(response.accepted());
+        EXPECT_EQ(response.accepted(), expectedAccepted);
         return call;
     }
     void RawControl(RawCall& call, const dcp::task::TaskStreamFrame& frame)
@@ -1574,6 +1574,35 @@ TEST_F(TaskStreamTest, DuplicateInputHeaderDoesNotCreateAnotherReceiver)
     EXPECT_EQ(m_service->calls.load(), 0);
     EXPECT_EQ(m_serverFiles->UsedSize(), 0U);
     EXPECT_EQ(m_serverStreams->Snapshot().receivers, 0U);
+}
+
+TEST_F(TaskStreamTest, ClosingPartialInputsReleasesReceiveCapacityForNewStreams)
+{
+    const auto receiveLimit = TaskStreamOptions{}.maxTransfers;
+    std::vector<RawCall> calls;
+    calls.reserve(receiveLimit);
+    for (std::size_t index = 0; index < receiveLimit; ++index) {
+        auto call = OpenRaw(2, 5s);
+        RawData(call, "a");
+        calls.push_back(std::move(call));
+    }
+    ASSERT_EQ(m_serverStreams->Snapshot().receivers, receiveLimit);
+    const bool expectedAccepted = false;
+    auto rejected = OpenRaw(2, 5s, expectedAccepted);
+    EXPECT_EQ(m_serverStreams->Snapshot().receivers, receiveLimit);
+    EXPECT_EQ(brpc::StreamClose(rejected.id), 0);
+    for (const auto& call : calls) {
+        EXPECT_EQ(brpc::StreamClose(call.id), 0);
+    }
+    EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
+    EXPECT_EQ(m_serverStreams->Snapshot().receivers, 0U);
+    EXPECT_EQ(m_service->calls.load(), 0);
+
+    auto retry = Open("ab");
+    ASSERT_TRUE(retry.session);
+    retry.session->StartInput();
+    ASSERT_EQ(retry.result.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(Bytes(retry.result.get()), "ab");
 }
 
 TEST_F(TaskStreamTest, OversizedBlockRollsBackReservedInput)

@@ -68,6 +68,7 @@ endforeach()
 if(TARGET dcp_platform)
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/install.sh" DESTINATION . COMPONENT platform)
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
+    "${PROJECT_SOURCE_DIR}/scripts/deploy/model_import.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/plugin_transfer.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/managed_process.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/maintenance.py"
@@ -76,6 +77,7 @@ install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/python_compat.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/watchdog.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/console_log.py"
+    "${PROJECT_SOURCE_DIR}/scripts/deploy/cli_render.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/process_control.py"
     DESTINATION tools COMPONENT platform)
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/dcpctl" DESTINATION bin COMPONENT platform)

@@ -1,4 +1,4 @@
-/** @brief Worker 目录的外围时钟、清理与移除通知配置 */
+/** @brief 执行节点目录的外围时钟、清理与移除通知配置 */
 #ifndef DCP_PLATFORM_NODE_NODE_OPTIONS_H
 #define DCP_PLATFORM_NODE_NODE_OPTIONS_H
 #include <chrono>

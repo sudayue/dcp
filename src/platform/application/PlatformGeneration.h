@@ -22,7 +22,7 @@ class Server;
 }
 namespace dcp {
 class ControlRuntime;
-class ExecutionRuntime;
+class PlatformExecutionRuntime;
 class TaskInvocationClient;
 namespace storage {
 class FileStore;
@@ -31,7 +31,7 @@ class FileStore;
 /** @brief 拥有 Platform 一次启动所使用的全部角色资源，并负责它们的绑定、启动和安全收尾。
  * “一代”从创建本对象开始，到所有执行和通信借用结束后销毁本对象为止；重新启动须创建新对象及新实例身份。
  * control 只包含控制能力，execution 只包含执行能力，combined 同时拥有两者并在进程内连接它们。
- * 本类维护跨能力的操作顺序；各能力内部的业务状态、锁和线程仍由 ControlRuntime/ExecutionRuntime 管理。
+ * 本类维护跨能力的操作顺序；各能力内部的业务状态、锁和线程仍由 ControlRuntime/PlatformExecutionRuntime 管理。
  *
  * options 借用 PlatformApp 的配置，须存活至本对象析构。Prepare 完成全部绑定后才允许启动服务或监听。
  * Start 异常后仍须调用 Drain；Drain 返回 false 时资源可能仍被使用，App 必须保留本对象并拒绝重启。
@@ -89,7 +89,7 @@ private:
     /** @brief control：控制后台服务 → RPC → HTTP → 控制 ready，无本机执行登记。 */
     void StartRole(ControlRuntime& control);
     /** @brief execution：插件/执行服务 → RPC → 执行 ready → 向远端 control 登记，无 HTTP。 */
-    void StartRole(ExecutionRuntime& execution);
+    void StartRole(PlatformExecutionRuntime& execution);
     /** @brief combined：先启动执行和控制服务，再开放 RPC、本地登记，最后开放 HTTP 及控制 ready。 */
     void StartRole(CombinedRuntime& combined);
     /** @brief 启动唯一内部 RPC 监听；仅在 Server::Start 成功后记录停止责任。 */
@@ -103,7 +103,7 @@ private:
     /** @brief control：关闭任务树/准入 → 排空 Job 和任务借用 → RPC/HTTP 尾部 → 节点及投影。 */
     bool DrainRole(ControlRuntime& control, std::chrono::steady_clock::time_point deadline);
     /** @brief execution：关闭调用/准入 → 真实执行及报告确认 → RPC → 代理尾部 → 会话及插件目录。 */
-    bool DrainRole(ExecutionRuntime& execution, std::chrono::steady_clock::time_point deadline);
+    bool DrainRole(PlatformExecutionRuntime& execution, std::chrono::steady_clock::time_point deadline);
     /** @brief combined：排空 Job、本机执行及控制任务后，才关闭 RPC/HTTP 并停止执行、控制服务。 */
     bool DrainRole(CombinedRuntime& combined, std::chrono::steady_clock::time_point deadline);
     /** @brief 从 control/combined 借用控制能力；尚未构造或角色不包含它时返回 nullptr。
@@ -111,7 +111,7 @@ private:
      */
     ControlRuntime* FindControl() const;
     /** @brief 从 execution/combined 借用执行能力；尚未构造或角色不包含它时返回 nullptr。 */
-    ExecutionRuntime* FindExecution() const;
+    PlatformExecutionRuntime* FindExecution() const;
     // 只表示本代收尾工作的状态，不表示 Job 终态或算法是否已退出；迁移由 m_drainMutex 保护。
     enum class DrainState
     {
@@ -132,7 +132,7 @@ private:
     // monostate 仅表示尚未构造完整角色；其余分支始终持有非空 unique_ptr，运行中不切换角色。
     // unique_ptr 保持角色地址稳定，RPC 和本地端口可持续借用；combined 内部按共享 RPC → 控制 → 执行析构。
     std::variant<
-        std::monostate, std::unique_ptr<ControlRuntime>, std::unique_ptr<ExecutionRuntime>,
+        std::monostate, std::unique_ptr<ControlRuntime>, std::unique_ptr<PlatformExecutionRuntime>,
         std::unique_ptr<CombinedRuntime>>
         m_role;
     RuntimeDb m_database;

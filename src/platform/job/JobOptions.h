@@ -1,4 +1,4 @@
-/** @brief Master 有界作业运行时配置。 */
+/** @brief 控制节点有界作业运行时配置。 */
 #ifndef DCP_PLATFORM_JOB_JOB_OPTIONS_H
 #define DCP_PLATFORM_JOB_JOB_OPTIONS_H
 

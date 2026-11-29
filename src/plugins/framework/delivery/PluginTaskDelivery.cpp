@@ -155,71 +155,104 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
         }
         Wake();
     }
-    void Confirm(const std::shared_ptr<Transfer>& transfer, Delivery pending)
+    class RpcGuard
+    {
+    public:
+        explicit RpcGuard(State& owner)
+            : m_owner(owner)
+        {
+            m_owner.BeginRpc();
+        }
+        ~RpcGuard() { m_owner.EndRpc(); }
+        RpcGuard(const RpcGuard&) = delete;
+        RpcGuard& operator=(const RpcGuard&) = delete;
+
+    private:
+        State& m_owner;
+    };
+    struct ConfirmOutcome
     {
         bool resolved = false;
         bool retryReport = false;
-        bool acknowledged = false;
         bool reportRejected = false;
+    };
+    ConfirmOutcome SendReport(
+        const Transfer& transfer, const std::optional<TaskReport>& report, brpc::Controller& controller
+    )
+    {
+        if (!report) {
+            throw std::logic_error("结果确认记录缺少已返回的有限元数据");
+        }
+        dcp::task::PluginTaskService_Stub stub(&channel);
+        dcp::task::ReportTaskResultRequest request;
+        request.set_task_id(transfer.binding.taskId);
+        request.set_plugin_instance_id(options.instanceId);
+        request.set_expected_node_instance_id(transfer.binding.nodeInstanceId);
+        // 原报告来自流发送前的精确合同检查；恢复只重发该快照，备用报告只含传输失败。
+        protocol::WriteTaskReport(transfer.requestId, *report, request.mutable_outcome());
+        dcp::execution::ExecutionControlResponse response;
+        stub.ReportTaskResult(&controller, &request, &response, nullptr);
+        return {
+            .resolved = !controller.Failed() && response.accepted(),
+            .retryReport = false,
+            .reportRejected = !controller.Failed() && !response.accepted(),
+        };
+    }
+    ConfirmOutcome QueryDelivery(const Transfer& transfer, bool acknowledged, brpc::Controller& controller)
+    {
+        dcp::task::PluginTaskService_Stub stub(&channel);
+        dcp::task::QueryTaskDeliveryRequest request;
+        request.set_task_id(transfer.binding.taskId);
+        request.set_plugin_instance_id(options.instanceId);
+        request.set_expected_node_instance_id(transfer.binding.nodeInstanceId);
+        dcp::task::QueryTaskDeliveryResponse response;
+        stub.QueryTaskDelivery(&controller, &request, &response, nullptr);
+        if (controller.Failed()) {
+            return {};
+        }
+        const auto decoded = protocol::ReadTaskDeliveryResponse(response);
+        if (const auto* state = std::get_if<dcp::task::TaskDeliveryState>(&decoded)) {
+            return {
+                .resolved = *state == dcp::task::UNKNOWN || *state == dcp::task::RESULT_CONFIRMED ||
+                            *state == dcp::task::DELIVERY_CANCELLED,
+                .retryReport =
+                    *state == dcp::task::RESULT_RECEIVED || (*state == dcp::task::AUTHORIZED && acknowledged),
+                .reportRejected = false,
+            };
+        }
+        const auto& failure = std::get<TaskReport>(decoded);
+        WARNLOG(
+            "投递确认查询失败，保留原记录：taskId=%s，code=%d，%s", transfer.binding.taskId.c_str(),
+            static_cast<int>(failure.Code()), failure.message.c_str()
+        );
+        return {};
+    }
+    void Confirm(const std::shared_ptr<Transfer>& transfer, Delivery pending)
+    {
+        bool acknowledged = false;
         ConfirmationCandidate candidate;
-        std::optional<TaskReport> result;
+        std::optional<TaskReport> report;
         {
             std::lock_guard<std::mutex> lock(mutex);
             acknowledged = transfer->acknowledged;
             candidate = transfer->candidate;
-            result = candidate == ConfirmationCandidate::kOriginal ? transfer->result : transfer->fallbackResult;
+            report = candidate == ConfirmationCandidate::kOriginal ? transfer->result : transfer->fallbackResult;
         }
-        brpc::Controller controller;
-        controller.set_timeout_ms(Timeout(options.rpcTimeout));
-        BeginRpc();
-        dcp::task::PluginTaskService_Stub stub(&channel);
-        if (pending == Delivery::kReportPending) {
-            if (!result) {
-                throw std::logic_error("结果确认记录缺少已返回的有限元数据");
-            }
-            dcp::task::ReportTaskResultRequest request;
-
-            request.set_task_id(transfer->binding.taskId);
-            request.set_plugin_instance_id(options.instanceId);
-            request.set_expected_node_instance_id(transfer->binding.nodeInstanceId);
-            // 原报告来自流发送前的精确合同检查；恢复只重发该快照，备用报告只含传输失败。
-            protocol::WriteTaskReport(transfer->requestId, *result, request.mutable_outcome());
-            dcp::execution::ExecutionControlResponse response;
-            stub.ReportTaskResult(&controller, &request, &response, nullptr);
-            resolved = !controller.Failed() && response.accepted();
-            reportRejected = !controller.Failed() && !response.accepted();
-        } else {
-            dcp::task::QueryTaskDeliveryRequest request;
-
-            request.set_task_id(transfer->binding.taskId);
-            request.set_plugin_instance_id(options.instanceId);
-            request.set_expected_node_instance_id(transfer->binding.nodeInstanceId);
-            dcp::task::QueryTaskDeliveryResponse response;
-            stub.QueryTaskDelivery(&controller, &request, &response, nullptr);
-            if (!controller.Failed()) {
-                const auto result = protocol::ReadTaskDeliveryResponse(response);
-                if (const auto* state = std::get_if<dcp::task::TaskDeliveryState>(&result)) {
-                    resolved = *state == dcp::task::UNKNOWN || *state == dcp::task::RESULT_CONFIRMED ||
-                               *state == dcp::task::DELIVERY_CANCELLED;
-                    retryReport =
-                        *state == dcp::task::RESULT_RECEIVED || (*state == dcp::task::AUTHORIZED && acknowledged);
-                } else {
-                    const auto& failure = std::get<TaskReport>(result);
-                    WARNLOG(
-                        "投递确认查询失败，保留原记录：taskId=%s，code=%d，%s", transfer->binding.taskId.c_str(),
-                        static_cast<int>(failure.Code()), failure.message.c_str()
-                    );
-                }
-            }
+        ConfirmOutcome outcome;
+        {
+            brpc::Controller controller;
+            controller.set_timeout_ms(Timeout(options.rpcTimeout));
+            const RpcGuard rpcGuard(*this);
+            outcome = pending == Delivery::kReportPending ? SendReport(*transfer, report, controller)
+                                                          : QueryDelivery(*transfer, acknowledged, controller);
         }
-        EndRpc();
         {
             std::lock_guard<std::mutex> lock(mutex);
             // 已完整交付后只重确认元数据；没有 ACK 时不能从失联推导交付成功。
             // 已接管结果的有限元数据确认独立于计算期限；占用有界槽直到确认或宿主停止期限。
             const auto confirmationDeadline = options.shutdown->Deadline();
-            if (resolved || Clock::now() >= confirmationDeadline) {
-                if (!resolved) {
+            if (outcome.resolved || Clock::now() >= confirmationDeadline) {
+                if (!outcome.resolved) {
                     WARNLOG(
                         "任务结果确认期限已到，仅释放本地通信记录，不推导交付或执行退出：%s",
                         transfer->binding.taskId.c_str()
@@ -227,19 +260,29 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
                 }
                 transfer->delivery = Delivery::kResolved;
             } else {
-                if (reportRejected) {
+                if (outcome.reportRejected) {
                     if (candidate == ConfirmationCandidate::kOriginal && transfer->fallbackResult) {
                         transfer->candidate = ConfirmationCandidate::kFallback;
-                        retryReport = true;
+                        outcome.retryReport = true;
                     } else {
                         transfer->candidate = ConfirmationCandidate::kOriginal;
                     }
                 }
-                transfer->delivery = retryReport ? Delivery::kReportPending : Delivery::kQueryPending;
+                transfer->delivery = outcome.retryReport ? Delivery::kReportPending : Delivery::kQueryPending;
                 transfer->retryAt = Clock::now() + options.retryBackoff;
             }
             Retire(transfer);
         }
+    }
+    void DeferAfterConfirmException(const std::shared_ptr<Transfer>& transfer) noexcept
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (Clock::now() >= options.shutdown->Deadline()) {
+            transfer->delivery = Delivery::kResolved;
+        } else {
+            transfer->retryAt = Clock::now() + options.retryBackoff;
+        }
+        Retire(transfer);
     }
     void Run() noexcept
     {
@@ -280,7 +323,21 @@ struct PluginTaskDelivery::State final : std::enable_shared_from_this<State>
                         continue;
                     }
                 }
-                Confirm(confirmation, pending);
+                try {
+                    Confirm(confirmation, pending);
+                } catch (const std::exception& error) {
+                    ERRLOG(
+                        "单次结果确认异常，延后重试并保持确认线程运行：taskId=%s，%s",
+                        confirmation->binding.taskId.c_str(), error.what()
+                    );
+                    DeferAfterConfirmException(confirmation);
+                } catch (...) {
+                    ERRLOG(
+                        "单次结果确认发生未知异常，延后重试并保持确认线程运行：taskId=%s",
+                        confirmation->binding.taskId.c_str()
+                    );
+                    DeferAfterConfirmException(confirmation);
+                }
             }
         } catch (const std::exception& error) {
             ERRLOG("插件结果确认线程退出：%s", error.what());

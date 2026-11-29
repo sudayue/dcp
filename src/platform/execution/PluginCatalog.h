@@ -1,6 +1,6 @@
 /**
  * @file PluginCatalog.h
- * @brief Worker Plugin 唯一状态权威
+ * @brief 执行节点插件唯一状态权威
  */
 
 #ifndef DCP_PLATFORM_EXECUTION_PLUGIN_CATALOG_H
@@ -68,7 +68,7 @@ struct PluginCatalogOptions
 };
 
 /**
- * @brief Worker Plugin 实例状态表与索引
+ * @brief 执行节点插件实例状态表与索引
  */
 class PluginCatalog
 {
