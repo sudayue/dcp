@@ -12,20 +12,97 @@
 #include <string_view>
 #include <utility>
 
+#include "PluginProcessMain.h"
 #include "infra/config/YamlReader.h"
 #include "infra/net/Endpoint.h"
 
 namespace dcp::plugin {
-PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
+namespace {
+bool IsDirectoryName(std::string_view name)
+{
+    return !name.empty() && name != "." && name != ".." && name.size() <= kMaxPluginInstanceNameBytes &&
+           std::all_of(name.begin(), name.end(), [](unsigned char value) {
+               return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
+                      (value >= '0' && value <= '9') || value == '_' || value == '-' || value == '.';
+           });
+}
+
+std::filesystem::path ResolvePluginDataDirectory(std::string_view component, std::string_view name)
+{
+    if (!IsDirectoryName(component)) {
+        throw std::invalid_argument("插件组件名只能包含字母、数字、点、下划线和连字符，且不得为 . 或 ..");
+    }
+    if (!IsDirectoryName(name)) {
+        throw std::invalid_argument(
+            "插件实例名用于固定运行目录，只能包含字母、数字、点、下划线和连字符，且不得为 . 或 .."
+        );
+    }
+    auto directory = std::filesystem::path("data/plugins") / component;
+    // 默认声学实例沿用部署布局，自定义实例拥有独立数据目录。
+    if (component != "acoustic" || name != component) {
+        directory /= name;
+    }
+    return directory;
+}
+}  // namespace
+
+PluginLaunchOptions ReadPluginLaunchOptions(
+    const YamlReader& reader, std::string_view component, PluginInstanceFields fields
+)
+{
+    PluginLaunchOptions options;
+    options.component = component;
+    const auto logging = log::LoadLogConfig(reader);
+    options.logLevel = logging.level;
+    options.logConsole = logging.console;
+    reader.Fill("platform_endpoint", options.platformEndpoint);
+    if (fields == PluginInstanceFields::kRequired) {
+        options.endpoint = reader.Get<std::string>("endpoint");
+        options.instanceName = reader.Get<std::string>("instance_name");
+        if (options.instanceName.empty()) {
+            throw std::invalid_argument("实例 YAML 必须指定非空 instance_name");
+        }
+    } else {
+        reader.Fill("endpoint", options.endpoint);
+        reader.Fill("instance_name", options.instanceName);
+    }
+    return options;
+}
+
+std::filesystem::path PluginDataDirectory(const PluginLaunchOptions& options)
+{
+    const std::string_view name = options.instanceName.empty() ? options.component : options.instanceName;
+    return ResolvePluginDataDirectory(options.component, name);
+}
+
+PluginProcessOptions MakePluginProcessOptions(const PluginLaunchOptions& launch)
 {
     PluginProcessOptions options;
-    options.logging = log::LoadLogConfig(reader);
-    options.endpoint = reader.Get<std::string>("endpoint");
-    reader.Fill("platform_endpoint", options.platformEndpoint);
-    options.instanceName = reader.Get<std::string>("instance_name");
-    if (options.instanceName.empty()) {
-        throw std::invalid_argument("实例 YAML 必须指定非空 instance_name");
+    options.endpoint = launch.endpoint;
+    options.platformEndpoint = launch.platformEndpoint;
+    options.instanceName = launch.instanceName;
+    options.adapter = launch.adapter;
+    options.logging.level = launch.logLevel;
+    options.logging.console = launch.logConsole;
+    options.descriptionInputs.insert(
+        options.descriptionInputs.begin(), launch.descriptionInputs.begin(), launch.descriptionInputs.end()
+    );
+    options.maxRunning = launch.maxRunning;
+    options.allowedThreads = launch.allowedThreads;
+    options.enabledOperations = launch.enabledOperations;
+    options.operationLimits = launch.operationLimits;
+    if (launch.executionTimeout) {
+        options.executionTimeout = *launch.executionTimeout;
     }
+    if (!launch.component.empty()) {
+        ConfigurePluginPaths(options, launch.component);
+    }
+    return options;
+}
+
+PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
+{
+    auto options = MakePluginProcessOptions(ReadPluginLaunchOptions(reader, ""));
     if (reader.Contains("enabled_operations")) {
         options.enabledOperations = reader.Get<std::vector<std::string>>("enabled_operations");
         if (options.enabledOperations.empty()) {
@@ -37,23 +114,8 @@ PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
 
 void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component)
 {
-    options.component = component;
     const std::string_view name = options.instanceName.empty() ? component : std::string_view(options.instanceName);
-    if (name.empty() || name == "." || name == ".." || name.size() > kMaxPluginInstanceNameBytes ||
-        !std::all_of(name.begin(), name.end(), [](unsigned char value) {
-            return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9') ||
-                   value == '_' || value == '-' || value == '.';
-        })) {
-        throw std::invalid_argument(
-            "插件实例名用于固定运行目录，只能包含字母、数字、点、下划线和连字符，且不得为 . 或 .."
-        );
-    }
-    auto dataDirectory = std::filesystem::path("data/plugins") / component;
-    // 默认声学实例直接使用组件数据根；自定义实例仍需隔离缓存和快照的独占目录。
-    if (component != "acoustic" || name != component) {
-        dataDirectory /= name;
-    }
-    options.payloadDirectory = dataDirectory / "cache";
+    options.payloadDirectory = ResolvePluginDataDirectory(component, name) / "cache";
     options.logFile = (std::filesystem::path("logs/plugins") / component / (std::string(name) + ".log")).string();
 }
 

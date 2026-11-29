@@ -75,23 +75,30 @@ int RunPluginMain(int argc, char** argv, std::string_view component, const std::
     }
 }
 
-PluginExecutionConfig PreparePluginExecution(const Plugin& plugin, const PluginProcessOptions& options)
+PluginExecutionConfig PreparePluginExecution(const Plugin& plugin, const PluginLaunchOptions& options)
 {
-    return PreparePluginInstance(plugin, options, "").execution;
+    return PreparePluginInstance(plugin, MakePluginProcessOptions(options), "").execution.author;
 }
 
-nlohmann::json DescribePluginConfiguration(const Plugin& plugin, const PluginProcessOptions& options)
+nlohmann::json DescribePluginConfiguration(
+    const Plugin& plugin, const PluginLaunchOptions& launch, PluginInstanceFields fields
+)
 {
+    const auto options = MakePluginProcessOptions(launch);
+    if (fields == PluginInstanceFields::kRequired) {
+        ValidatePluginProcessOptions(options);
+    }
     const auto configuration = PreparePluginInstance(plugin, options, "");
     return DescribePluginInstance(plugin, options, configuration);
 }
 
-int RunPluginProcess(PluginProcessOptions options, PluginCreator creator, const PluginCommand* command)
+int RunPluginProcess(PluginLaunchOptions launch, PluginCreator creator, const PluginCommand* command)
 {
     brpc::FLAGS_graceful_quit_on_sigterm = true;
     // brpc 首次查询时才注册信号；装配前安装，启动期间的退出请求也由同一机制保留。
     static_cast<void>(brpc::IsAskedToQuit());
     brpc::FLAGS_max_body_size = kMaxRpcMessageBodyBytes;
+    auto options = MakePluginProcessOptions(launch);
     const auto logging = options.logging;
     const auto logFile = options.logFile;
     int exitCode = 0;

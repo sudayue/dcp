@@ -13,6 +13,7 @@
 
 #include <sqlite3.h>
 
+#include "PluginIdentityCatalog.h"
 #include "contracts/PluginContract.h"
 
 namespace dcp::plugin {
@@ -179,6 +180,22 @@ PluginIdentityResolveResult QueryIdentity(
 }
 
 }  // namespace
+
+const std::filesystem::path& DefaultPluginIdentityPath()
+{
+    static const std::filesystem::path kIdentityPath("data/db/plugin.db");
+    return kIdentityPath;
+}
+
+PluginIdentityResolveResult ResolvePluginIdentity(std::string_view pluginId)
+{
+    return ResolvePluginIdentity(DefaultPluginIdentityPath(), pluginId);
+}
+
+PluginIdentityResolveResult ResolveModelIdentity(const ModelIdentityMatch& match)
+{
+    return ResolveModelIdentity(DefaultPluginIdentityPath(), match);
+}
 
 PluginIdentityResolveResult ResolvePluginIdentity(const std::filesystem::path& databasePath, std::string_view pluginId)
 {

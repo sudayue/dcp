@@ -2,11 +2,19 @@
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-set(DCP_PLUGIN_SDK_TARGETS
+set(DCP_PLUGIN_SDK_AUTHOR_TARGETS
     dcp_warnings
     dcp_config
-    dcp_process_identity
     dcp_log
+    dcp_execution_contract
+    dcp_plugin_api
+    dcp_plugin_identity_resolver
+    dcp_plugin_json_input
+    dcp_plugin_input_snapshot
+    dcp_plugin_application
+)
+set(DCP_PLUGIN_SDK_LINK_TARGETS
+    dcp_process_identity
     dcp_net
     dcp_identity
     dcp_file
@@ -14,20 +22,14 @@ set(DCP_PLUGIN_SDK_TARGETS
     dcp_storage
     dcp_payload
     dcp_managed_process
-    dcp_execution_contract
     dcp_task_runtime
     dcp_task_stream
     dcp_execution_codec
     dcp_execution_client
-    dcp_plugin_api
-    dcp_plugin_identity_resolver
     dcp_plugin_runtime
-    dcp_plugin_json_input
-    dcp_plugin_input_snapshot
     dcp_plugin_registration
     dcp_plugin_registration_rpc
     dcp_plugin_rpc
-    dcp_plugin_application
     dcp_protocol_execution_types
     dcp_protocol_plugin_registration_messages
     dcp_protocol_plugin_registration_service
@@ -35,14 +37,17 @@ set(DCP_PLUGIN_SDK_TARGETS
     dcp_protocol_task_lifecycle
     dcp_protocol_workflow
 )
-foreach(target IN LISTS DCP_PLUGIN_SDK_TARGETS)
+foreach(target IN LISTS DCP_PLUGIN_SDK_AUTHOR_TARGETS DCP_PLUGIN_SDK_LINK_TARGETS)
     string(REGEX REPLACE "^dcp_" "" export_name "${target}")
-    set_target_properties(${target} PROPERTIES EXPORT_NAME "${export_name}")
     if(NOT TARGET dcp::${export_name})
         add_library(dcp::${export_name} ALIAS ${target})
     endif()
+    if(target IN_LIST DCP_PLUGIN_SDK_LINK_TARGETS)
+        string(PREPEND export_name "_sdk_")
+    endif()
+    set_target_properties(${target} PROPERTIES EXPORT_NAME "${export_name}")
 endforeach()
-install(TARGETS ${DCP_PLUGIN_SDK_TARGETS} EXPORT DcpPluginSdkTargets
+install(TARGETS ${DCP_PLUGIN_SDK_AUTHOR_TARGETS} ${DCP_PLUGIN_SDK_LINK_TARGETS} EXPORT DcpPluginSdkTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT plugin_sdk)
 install(EXPORT DcpPluginSdkTargets NAMESPACE dcp::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/DcpPluginSdk COMPONENT plugin_sdk)
@@ -55,7 +60,6 @@ set(DCP_PLUGIN_SDK_HEADERS
     infra/config/RuntimeCompatibility.h
     infra/config/YamlReader.h
     infra/log/Log.h
-    infra/log/LogConfig.h
     plugins/framework/api/ExecutorOutcome.h
     plugins/framework/api/Plugin.h
     plugins/framework/api/PluginExecutionConfig.h
@@ -63,7 +67,6 @@ set(DCP_PLUGIN_SDK_HEADERS
     plugins/framework/api/PluginExecutionRequest.h
     plugins/framework/application/PluginIdentityResolver.h
     plugins/framework/application/PluginProcessMain.h
-    plugins/framework/application/PluginProcessOptions.h
     plugins/framework/input/InputSnapshotWriter.h
     plugins/framework/input/JsonInput.h
 )

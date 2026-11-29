@@ -128,7 +128,7 @@ dcp::plugin::ExecutionRuntimeOptions WithActivity(
 )
 {
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-        configuration.execution.maxActiveExecutions = activity->Capacity();
+        configuration.execution.author.maxActiveExecutions = activity->Capacity();
     });
     options.activity = std::move(activity);
     return options;

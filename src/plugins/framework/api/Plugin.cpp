@@ -1,6 +1,5 @@
 #include "Plugin.h"
 
-#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -40,41 +39,5 @@ bool Plugin::InitializeResources(const PluginExecutionConfig&, std::string& erro
 bool Plugin::DrainResourcesUntil(std::chrono::steady_clock::time_point)
 {
     return true;
-}
-std::optional<std::string> Plugin::ValidateConfiguration(const PluginExecutionConfig& configuration) const
-{
-    if (const auto error = Advertise(configuration).Validate()) {
-        return error;
-    }
-    if (configuration.maxQueuedTasks > m_limits.maxQueuedTasks ||
-        configuration.maxQueuedInputBytes > m_limits.maxQueuedInputBytes ||
-        (configuration.maxQueuedTasks != 0 && configuration.maxQueuedInputBytes == 0) ||
-        configuration.maxActiveExecutions > std::numeric_limits<std::size_t>::max() - configuration.maxQueuedTasks) {
-        return "实际排队预算无效或超过发布上限";
-    }
-    if (configuration.maxLiveSessions > 65536 || configuration.maxRetainedInputBytes == 0 ||
-        configuration.allowedThreads == 0) {
-        return "实际会话、输入总额或线程预算无效";
-    }
-    if ((configuration.maxCallInputBytes == 0 ||
-         configuration.maxCallInputBytes > configuration.maxRetainedInputBytes || configuration.maxCallWindow == 0 ||
-         configuration.maxCallWindow > 1024)) {
-        return "子调用输入或窗口预算无效";
-    }
-    if (configuration.executionTimeout.count() < 0 || configuration.shutdownTimeout.count() <= 0) {
-        return "执行或停止期限无效";
-    }
-    return std::nullopt;
-}
-PluginAdvertisement Plugin::Advertise(const PluginExecutionConfig& configuration) const
-{
-    return {
-        m_contract,
-        m_displayName,
-        m_limits,
-        configuration.operations,
-        configuration.maxLiveSessions,
-        configuration.maxActiveExecutions
-    };
 }
 }  // namespace dcp::plugin

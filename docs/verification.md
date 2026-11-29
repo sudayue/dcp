@@ -4,6 +4,26 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-11-29 SDK 启动与运行配置边界
+
+基线为 DCP `9b5399a8`、Model `0853d3d`、Acoustic `8cd48d2` 加本次工作区修改。
+公开接口为 `DcpPluginSdk 2.0.0` 的 `author_api_v2`。使用 WSL x86_64、GCC 15.2、CMake 4.2.3、Conan 2.29.1 和 Release。
+
+- `DCP_BUILD_JOBS=4 DCP_OFFLINE=1 ./scripts/build.sh release --plugins acoustic,model` 联合构建通过。
+  `scripts/ci/run-isolated-tests.py release --suite all -- --parallel 2 --output-on-failure` 首轮 134/135，
+  唯一失败是 Model 非法实例名错误文本。恢复原诊断后以同一入口选择 Model CLI、真实进程、宿主生命周期、
+  启动配置、实例装配及 SDK 消费，最终 6/6 通过。
+- 关闭 Platform 和具体插件的 SDK-only 配置构建通过。对该构建运行
+  `test/scripts/test_plugin_sdk.py --build-dir build/sdk-boundary/remediation-sdk-only --isolate-sources`，
+  SDK 移位、公开头编译及入口检查 5/5 通过。同一脚本以 `--verify-plugins` 运行安装消费门禁，
+  隔离 DCP 的 src/test/plugins 后 Acoustic 7/7、Model 1/1，Acoustic `--inspect` 通过。
+  测试使用同一 Conan 工具链及已固定版本的 Python cbor2，整改前 SDK 在 Model 的 CMake 配置阶段被拒绝。
+- `test/scripts/test_target_dependencies.py` 55/55，`scripts/ci/check-target-dependencies.py --build-dir build/release`、
+  `scripts/verify.py output`、相关 C++ 的 clang-format-18 和各工作树的 `git diff --check` 均通过。
+
+证据位于 `build/sdk-boundary/remediation-*.log`。覆盖本地 Release 联合运行和安装消费，
+未覆盖 Debug、aarch64、Sanitizer 或目标机部署。
+
 ## 2026-11-29 插件 SDK 作者边界收敛
 
 基线为 DCP `9e3f40e6` 加已有拆仓及本轮工作区修改。保留用户原有改动，DCP 主仓库未提交。

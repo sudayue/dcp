@@ -55,12 +55,15 @@ ctest --test-dir build/release --output-on-failure
 联合构建直接复用 DCP 已有目标；独立构建通过 find_package 获取安装后的同一组目标：
 
 ~~~cmake
-find_package(DcpPluginSdk CONFIG REQUIRED)
+find_package(DcpPluginSdk 2.0.0 EXACT CONFIG REQUIRED COMPONENTS author_api_v2)
 add_executable(dcp_plugin_example src/ExampleMain.cpp src/ExamplePlugin.cpp)
 target_link_libraries(dcp_plugin_example PRIVATE dcp::plugin_application dcp::warnings)
 ~~~
 
 源代码实现 Plugin，并从 RunPluginMain 的业务回调调用 RunPluginProcess。资源初始化、执行、取消和真实排空合同保持。
+入口调用 ReadPluginLaunchOptions 从同一份 YAML 读取端点、实例名和日志选择，
+随后把插件自己的并发、算法线程及期限策略交给 PluginLaunchOptions。PluginDataDirectory 提供实例数据根；
+静态身份通过 SDK 默认目录查询，实例描述可补充插件实际读取的业务文件。
 实际需要 JSON 输入、快照或身份解析时再链接对应目标。
 插件源码无需包含 Platform 实现或复制公共 Proto，不新增运行时注册框架。
 
@@ -92,7 +95,8 @@ DCP 的固定入口是 `sdk/`：`CMakeLists.txt` 维护安装导出，`cmake/` �
 源码不重复：公开作者头与其轻量值实现位于 `src/plugins/framework/api/`，
 业务值合同位于 `src/contracts/`；执行、通信与宿主实现仍在所属模块。
 安装包只交付公开头与预编译库，不交付内部运行时头或源文件。
-SDK 静态链接所需的内部库目标属于链接闭包，不是作者编程接口。
+SDK 安装导出以 DCP_PLUGIN_SDK_AUTHOR_TARGETS 为作者目标清单；dcp::_sdk_* 供宿主解析静态链接闭包。
+author_api_v2 标识当前 C++ 作者接口。独立构建需要从包含该组件的 DCP 源码将 SDK 安装到干净前缀。
 
 算法库不依赖 DCP。适配实现使用 `Plugin.h`、请求/上下文/结果等作者 API；
 程序入口使用 `PluginProcessMain.h`，由 `RunPluginMain` 处理通用 CLI 和受管进程，

@@ -219,7 +219,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         , options(std::move(runtimeOptions))
     {
         constexpr auto kMaxTimeoutMs = std::numeric_limits<int>::max();
-        if (!options.configuration || !executor || options.configuration->execution.maxActiveExecutions == 0 ||
+        if (!options.configuration || !executor || options.configuration->execution.author.maxActiveExecutions == 0 ||
             options.configuration->execution.allowedThreads == 0 || !options.admission ||
             (options.configuration->execution.maxQueuedTasks != 0 &&
              options.configuration->execution.maxQueuedInputBytes == 0)) {
@@ -232,14 +232,15 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             throw std::invalid_argument("Runtime 的看门狗或停止期限超出支持范围，或缺少停止通知对象");
         }
         if (!options.activity) {
-            options.activity = std::make_shared<RuntimeActivity>(options.configuration->execution.maxActiveExecutions);
+            options.activity =
+                std::make_shared<RuntimeActivity>(options.configuration->execution.author.maxActiveExecutions);
         }
-        if (options.activity->Capacity() != options.configuration->execution.maxActiveExecutions) {
+        if (options.activity->Capacity() != options.configuration->execution.author.maxActiveExecutions) {
             throw std::invalid_argument("本地活动容量必须与冻结后的 max_running 一致");
         }
         options.children.admission = options.admission;
         options.children.configuration =
-            std::shared_ptr<const PluginExecutionConfig>(options.configuration, &options.configuration->execution);
+            std::shared_ptr<const PluginRuntimeConfiguration>(options.configuration, &options.configuration->execution);
         options.children.shutdown = options.shutdown;
         options.children.retainTail = [this] { return std::make_shared<RuntimeDrain::Lease>(drain.Acquire()); };
         if (!options.children.cleanup) {
@@ -313,8 +314,8 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             bool cold = false;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                cold = options.activity->Active() >= options.configuration->execution.maxActiveExecutions &&
-                       pending.size() >= options.configuration->execution.maxActiveExecutions;
+                cold = options.activity->Active() >= options.configuration->execution.author.maxActiveExecutions &&
+                       pending.size() >= options.configuration->execution.author.maxActiveExecutions;
             }
             if (cold && childOptions->files && request.input.IsMemory()) {
                 if (auto failure = request.input.Spill(*childOptions->files)) {
@@ -499,7 +500,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             for (const auto& run : pending) {
-                if (upcoming.size() == options.configuration->execution.maxActiveExecutions) {
+                if (upcoming.size() == options.configuration->execution.author.maxActiveExecutions) {
                     break;
                 }
                 upcoming.push_back(run);

@@ -135,6 +135,7 @@ dcp_register_module(dcp_plugin_identity_resolver plugins.framework.application d
     SOURCES
         src/plugins/framework/application/PluginIdentityResolver.cpp
     HEADERS
+        src/plugins/framework/application/PluginIdentityCatalog.h
         src/plugins/framework/application/PluginIdentityResolver.h
 )
 
@@ -166,6 +167,7 @@ dcp_register_module(dcp_plugin_rpc plugins.framework.delivery transport
 dcp_register_module(dcp_plugin_runtime plugins.framework.execution state
     SOURCES
         src/plugins/framework/execution/ExecutionRuntime.cpp
+        src/plugins/framework/execution/PluginInstanceConfiguration.cpp
         src/plugins/framework/execution/ExecutionTracker.cpp
         src/plugins/framework/execution/PluginRuntime.cpp
         src/plugins/framework/execution/RuntimeActivity.cpp

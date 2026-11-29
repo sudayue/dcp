@@ -13,6 +13,7 @@
 #include <string>
 
 #include "PluginProcessMain.h"
+#include "PluginProcessOptions.h"
 #include "contracts/PluginContract.h"
 #include "plugins/framework/api/Plugin.h"
 #include "plugins/framework/api/PluginExecutionContext.h"

@@ -452,7 +452,7 @@ void PluginTaskDelivery::ExecuteTask(
         return;
     }
     std::size_t maxInputBytes = 0;
-    for (const auto& enabled : execution.operations) {
+    for (const auto& enabled : execution.author.operations) {
         maxInputBytes = std::max(maxInputBytes, enabled.maxInputBytes);
     }
     const auto inputSize = TaskStream::ReadInputSize(controller, maxInputBytes, error);

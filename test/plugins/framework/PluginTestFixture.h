@@ -73,12 +73,12 @@ private:
     std::shared_ptr<Plugin> m_compute;
     std::shared_ptr<Plugin> m_workflow;
 };
-inline PluginExecutionConfig Configuration(const PluginAdvertisement& publication)
+inline PluginRuntimeConfiguration Configuration(const PluginAdvertisement& publication)
 {
     const auto advertisement = dcp::test::EnableAllOperations(publication);
-    PluginExecutionConfig result;
-    result.operations = advertisement.enabledOperations;
-    result.maxActiveExecutions = advertisement.maxActiveExecutions;
+    PluginRuntimeConfiguration result;
+    result.author.operations = advertisement.enabledOperations;
+    result.author.maxActiveExecutions = advertisement.maxActiveExecutions;
     result.maxLiveSessions = advertisement.maxLiveSessions;
     result.maxQueuedTasks = advertisement.publishedLimits.maxQueuedTasks;
     result.maxQueuedInputBytes = advertisement.publishedLimits.maxQueuedInputBytes;

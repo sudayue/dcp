@@ -16,7 +16,7 @@
 #include <sqlite3.h>
 
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/application/PluginIdentityResolver.h"
+#include "plugins/framework/application/PluginIdentityCatalog.h"
 
 namespace dcp::plugin {
 namespace {

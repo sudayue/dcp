@@ -58,7 +58,14 @@ SHARED_PROTOCOL = {
 }
 PLATFORM = PLATFORM_PROTOCOL | {target for target, record in MODULE_ROLES.items() if record["module"].startswith("platform.")}
 GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"].startswith("plugins.framework")}
-PLUGIN = GENERIC_PLUGIN | {"dcp_fast_acoustic_plugin", "dcp_model", "dcp_model_adapter"}
+PLUGIN_IMPLEMENTATIONS = {"dcp_fast_acoustic_plugin", "dcp_model", "dcp_model_adapter"}
+PLUGIN = GENERIC_PLUGIN | PLUGIN_IMPLEMENTATIONS
+SDK_MANIFEST = (ROOT / "sdk/CMakeLists.txt").read_text(encoding="utf-8")
+SDK_AUTHOR_TARGETS = set(re.search(
+    r"set\(DCP_PLUGIN_SDK_AUTHOR_TARGETS\s+([^)]*)\)", SDK_MANIFEST,
+).group(1).split())
+SDK_AUTHOR_HEADERS = set(re.search(r"set\(DCP_PLUGIN_SDK_HEADERS\s+([^)]*)\)", SDK_MANIFEST).group(1).split())
+SDK_INTERNAL_TARGETS = (set(MODULE_ROLES) | SHARED_PROTOCOL) - SDK_AUTHOR_TARGETS - PLUGIN_IMPLEMENTATIONS
 JOB = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.job"}
 TASK = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.task"}
 NODE_SESSION = {"dcp_platform_node_session", "dcp_platform_node_client"}
@@ -267,6 +274,14 @@ def check_graph(graph, required=None):
     retired_acoustic_prefixes = ("dcp_acoustic_", "dcp_reference_acoustic_", "dcp_protocol_acoustic_", "dcp_test_protocol_acoustic_", "dcp_environment_", "dcp_prepared_field_")
     errors.extend(f"正式构建包含已移除目标：{name}" for name in sorted(graph)
                   if name in legacy or name.startswith(retired_acoustic_prefixes) or re.fullmatch(r"dcp_protocol_.*_v[34]", name))
+    for source in sorted(PLUGIN_IMPLEMENTATIONS & graph.keys()):
+        local_targets = FAST_ACOUSTIC_READER | {source} if source == "dcp_fast_acoustic_plugin" else {
+            "dcp_model", "dcp_model_adapter"}
+        internal_targets = (SDK_INTERNAL_TARGETS | PLUGIN_IMPLEMENTATIONS) - local_targets
+        for target in sorted(graph[source]):
+            if (is_target_link(target, internal_targets) or target.startswith("dcp::_sdk_")
+                    or is_rpc(target) or is_sqlite(target)):
+                errors.append(f"插件必须通过公开 SDK 目标消费 DCP：{source} -> {target}")
     for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | CORE_TESTS | DATA | SHARED_PROTOCOL |
                           FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER) & graph.keys()):
         pending = deque([(source, [source])])
@@ -382,6 +397,15 @@ def layer_source_errors(path, source):
                       ROOT / "plugins/acoustic/src" / include]
         dependency = next((header_owner(candidate) for candidate in candidates if header_owner(candidate)), None)
         dep_role = MODULE_ROLES.get(dependency, {}).get("role")
+        if owner in PLUGIN_IMPLEMENTATIONS:
+            source_root = ROOT / "src"
+            internal_header = any(
+                candidate.is_file() and candidate.resolve().is_relative_to(source_root)
+                and candidate.resolve().relative_to(source_root).as_posix() not in SDK_AUTHOR_HEADERS
+                for candidate in candidates
+            )
+            if internal_header or include.endswith(".pb.h") or include.startswith(("brpc/", "google/protobuf/")):
+                errors.append(f"插件只能包含公开 SDK 头：{path}: {include}")
         if generation and (include.endswith(".pb.h") or include.startswith("google/protobuf/")
                            or include == "dcp/ProtocolVersion.h"):
             errors.append(f"整代装配禁止包含生成协议：{path}: {include}")

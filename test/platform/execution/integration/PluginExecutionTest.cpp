@@ -26,8 +26,8 @@
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/api/PluginExecutionConfig.h"
 #include "plugins/framework/application/PluginHostApp.h"
+#include "plugins/framework/execution/PluginInstanceConfiguration.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
@@ -323,7 +323,7 @@ TEST_F(PluginExecutionTest, RegistrationAndHeartbeatUseCompleteVerifiedDescripti
     if (instance) {
         // 操作预算和活动上限取自发布；独立的存活会话容量采用未覆盖的默认配置。
         auto expected = test::EnableAllOperations(m_descriptor);
-        expected.maxLiveSessions = plugin::PluginExecutionConfig{}.maxLiveSessions;
+        expected.maxLiveSessions = plugin::PluginRuntimeConfiguration{}.maxLiveSessions;
         EXPECT_EQ(instance->advertisement, expected);
         EXPECT_EQ(instance->instanceName, "echo-node");
     }

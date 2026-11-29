@@ -113,7 +113,7 @@ ExecutionRuntimeOptions MakeOptions(
     ExecutionRuntimeOptions options;
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.instanceId = "plugin-instance";
-        configuration.execution.maxActiveExecutions = maxRunning;
+        configuration.execution.author.maxActiveExecutions = maxRunning;
         configuration.execution.maxQueuedTasks = maxQueued;
         configuration.execution.executionTimeout = executionTimeout;
     });

@@ -21,16 +21,16 @@ TEST(PluginInstanceSetupTest, FreezesEffectiveLimitsAndAdvertisesTheSmallerOpera
     options.maxResultSize = 1024;
     options.operationLimits = {{publication.contract.operations.front(), 768, 256}};
     const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);
-    const auto advertisement = plugin.Advertise(setup.execution);
+    const auto advertisement = setup.execution.Advertise(plugin);
     EXPECT_EQ(setup.instanceId, test::kTestInstanceId);
     EXPECT_EQ(setup.instanceName, publication.contract.release.pluginId);
     EXPECT_EQ(advertisement.publishedLimits.maxActiveExecutions, 4U);
-    EXPECT_EQ(setup.execution.maxActiveExecutions, 2U);
+    EXPECT_EQ(setup.execution.author.maxActiveExecutions, 2U);
     EXPECT_EQ(advertisement.maxActiveExecutions, 2U);
     EXPECT_EQ(advertisement.maxLiveSessions, options.maxLiveSessions);
-    ASSERT_EQ(setup.execution.operations.size(), 1U);
-    EXPECT_EQ(setup.execution.operations.front().maxInputBytes, 512U);
-    EXPECT_EQ(setup.execution.operations.front().maxResultBytes, 256U);
+    ASSERT_EQ(setup.execution.author.operations.size(), 1U);
+    EXPECT_EQ(setup.execution.author.operations.front().maxInputBytes, 512U);
+    EXPECT_EQ(setup.execution.author.operations.front().maxResultBytes, 256U);
 }
 
 TEST(PluginInstanceSetupTest, DescriptionKeepsEveryEffectiveOperationAndAggregatesTheirMaximum)
@@ -84,8 +84,8 @@ TEST(PluginInstanceSetupTest, EnabledSubsetKeepsTheIndependentSessionLimit)
     options.enabledOperations = {"echo.copy"};
     options.maxLiveSessions = 48;
     const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);
-    EXPECT_NE(setup.execution.FindOperation("echo.copy"), nullptr);
-    EXPECT_EQ(setup.execution.FindOperation("echo.workflow"), nullptr);
+    EXPECT_NE(setup.execution.author.FindOperation("echo.copy"), nullptr);
+    EXPECT_EQ(setup.execution.author.FindOperation("echo.workflow"), nullptr);
     EXPECT_EQ(setup.execution.maxLiveSessions, 48U);
     EXPECT_EQ(plugin.Contract().operations.size(), 2U);
 }
@@ -138,7 +138,7 @@ TEST(PluginInstanceSetupTest, CompletePublicationUsesOneExecutionContractWithDis
     PluginProcessOptions options;
     options.enabledOperations = {"echo.copy"};
     const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);
-    EXPECT_EQ(setup.execution.operations.size(), 1U);
+    EXPECT_EQ(setup.execution.author.operations.size(), 1U);
     EXPECT_EQ(plugin.Contract().operations.size(), 2U);
     EXPECT_TRUE(plugin.Execute({}, {}).IsSucceeded());
 }
@@ -159,7 +159,7 @@ TEST(PluginInstanceSetupTest, EmptyDisplayNameAndDisabledQueueByteBudgetRemainVa
     EXPECT_TRUE(plugin.DisplayName().empty());
     EXPECT_EQ(setup.execution.maxQueuedTasks, 0U);
     EXPECT_EQ(setup.execution.maxQueuedInputBytes, publication.publishedLimits.maxQueuedInputBytes);
-    EXPECT_FALSE(plugin.ValidateConfiguration(setup.execution));
+    EXPECT_FALSE(setup.execution.Validate(plugin));
 }
 }  // namespace
 }  // namespace dcp::plugin

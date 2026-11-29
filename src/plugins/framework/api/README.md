@@ -10,8 +10,9 @@
 部分资源仍归实体所有，不能用独立返回的执行器或资源闭包转移责任。
 
 PluginContract 只有 release 和完整操作；PluginPublishedLimits 表达允许部署达到的五项上限。
-PluginExecutionConfig.operations 是完整 EnabledOperation 子集及实际字节上限，另含共享活动数、
-会话、队列和输入总额等有效预算。PluginAdvertisement 仅为注册投影。计算活动额度由插件运行时代次
+PluginExecutionConfig.operations 是完整 EnabledOperation 子集及实际字节上限，另含有效活动执行额度。
+会话、队列、正文信用和子调用窗口由内部 PluginRuntimeConfiguration 持有。
+PluginAdvertisement 由运行时从配置和发布属性生成。计算活动额度由插件运行时代次
 唯一的本地门禁约束；等待子调用时让出，恢复业务前重新取得。空展示名仍合法。
 
 PluginExecutionRequest 由作者 API 目标提供纯字节所有权，Input() 的借用在 ReleaseInput() 后失效；

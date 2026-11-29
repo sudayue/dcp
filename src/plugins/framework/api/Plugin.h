@@ -33,10 +33,6 @@ public:
     virtual bool InitializeResources(const PluginExecutionConfig& configuration, std::string& error);
     /** @brief 在宿主首次停止期限内排空作者资源；false 保留整代，后续调用不延长期限。 */
     virtual bool DrainResourcesUntil(std::chrono::steady_clock::time_point deadline);
-    /** @brief 核对完整发布接口及有效配置；供宿主资源初始化和独立 Runtime 接纳边界复用。 */
-    std::optional<std::string> ValidateConfiguration(const PluginExecutionConfig& configuration) const;
-    /** @brief 从不可变发布属性与有效配置生成登记投影；不反向提供执行配置。 */
-    PluginAdvertisement Advertise(const PluginExecutionConfig& configuration) const;
 
 protected:
     Plugin(PluginContract contract, std::string displayName, PluginPublishedLimits limits);

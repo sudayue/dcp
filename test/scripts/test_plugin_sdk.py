@@ -16,7 +16,65 @@ ROOT = Path(__file__).resolve().parents[2]
 PARSER = argparse.ArgumentParser()
 PARSER.add_argument("--build-dir", required=True, type=Path)
 PARSER.add_argument("--isolate-sources", action="store_true")
+PARSER.add_argument("--verify-plugins", action="store_true", help="用安装后的 SDK 构建并运行两个独立插件")
 OPTIONS, REST = PARSER.parse_known_args()
+
+
+def isolated_command(temporary):
+    """在当前命令的私有挂载命名空间隐藏 DCP 源码，保留依赖工具链。"""
+    executable = shutil.which("unshare")
+    if executable is None:
+        raise RuntimeError("源目录隔离验证需要 unshare")
+    empty = temporary / "empty"
+    empty.mkdir()
+    isolation = temporary / "isolate.py"
+    isolation.write_text(
+        "import os, subprocess, sys\n"
+        "subprocess.run(['mount', '--make-rprivate', '/'], check=True)\n" +
+        "".join("subprocess.run(['mount', '--bind', " + repr(str(empty)) + ", " +
+                repr(str(ROOT / folder)) + "], check=True)\n" for folder in ("src", "test", "plugins")) +
+        "os.execvp(sys.argv[1], sys.argv[1:])\n",
+        encoding="utf-8",
+    )
+    return [executable, "--map-current-user", "--mount", "--keep-caps", os.sys.executable, str(isolation)]
+
+
+def dependency_toolchain():
+    cache = (OPTIONS.build_dir.resolve() / "CMakeCache.txt").read_text(encoding="utf-8")
+    toolchain = re.search(r"^CMAKE_TOOLCHAIN_FILE:[^=]+=(.*)$", cache, re.M)
+    if toolchain is None or not Path(toolchain.group(1)).is_file():
+        raise ValueError("消费验证需要构建时使用的 Conan 工具链")
+    return toolchain.group(1)
+
+
+def verify_installed_plugins():
+    toolchain = dependency_toolchain()
+    cache = (OPTIONS.build_dir.resolve() / "CMakeCache.txt").read_text(encoding="utf-8")
+    build_type = re.search(r"^CMAKE_BUILD_TYPE:[^=]+=(\w+)$", cache, re.M)
+    if build_type is None:
+        raise ValueError("消费验证需要单配置构建的 CMAKE_BUILD_TYPE")
+    with tempfile.TemporaryDirectory(prefix="dcp-sdk-plugins-") as temporary:
+        path = Path(temporary)
+        sdk = path / "sdk"
+        subprocess.run(["cmake", "--install", str(OPTIONS.build_dir.resolve()), "--prefix", str(sdk),
+                        "--component", "plugin_sdk"], check=True)
+        (package_config,) = sdk.rglob("DcpPluginSdkConfig.cmake")
+        wrapper = isolated_command(path)
+        jobs = os.environ.get("DCP_BUILD_JOBS", "2")
+        for name in ("acoustic", "model"):
+            source = path / name
+            shutil.copytree(ROOT / "plugins" / name, source,
+                            ignore=shutil.ignore_patterns(".git", "build", "__pycache__"))
+            build = path / (name + "-build")
+            subprocess.run([*wrapper, "cmake", "-S", str(source), "-B", str(build), "-G", "Ninja",
+                            "-DCMAKE_BUILD_TYPE=" + build_type.group(1), "-DCMAKE_TOOLCHAIN_FILE=" + toolchain,
+                            "-DDcpPluginSdk_DIR=" + str(package_config.parent)], check=True)
+            subprocess.run([*wrapper, "cmake", "--build", str(build), "--parallel", jobs], check=True)
+            subprocess.run([*wrapper, "ctest", "--test-dir", str(build), "--no-tests=error",
+                            "--output-on-failure", "--parallel", jobs], check=True)
+            if name == "acoustic":
+                subprocess.run([*wrapper, str(build / "bin/dcp_plugin_acoustic"), "--inspect"], check=True)
+
 
 class PluginSdkTest(unittest.TestCase):
     def test_uninitialized_selection_fails_before_dependency_preparation(self):
@@ -75,7 +133,10 @@ class PluginSdkTest(unittest.TestCase):
             (source / "CMakeLists.txt").write_text("""cmake_minimum_required(VERSION 3.16)
 project(sdk_consumer LANGUAGES CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-find_package(DcpPluginSdk CONFIG REQUIRED)
+find_package(DcpPluginSdk CONFIG REQUIRED COMPONENTS author_api_v2)
+if(TARGET dcp::plugin_runtime OR TARGET dcp::plugin_rpc OR TARGET dcp::protocol_task_execution)
+    message(FATAL_ERROR "内部链接目标使用了公开目标名")
+endif()
 add_executable(sdk_consumer Main.cpp)
 add_executable(api_consumer Api.cpp)
 target_link_libraries(api_consumer PRIVATE dcp::plugin_api dcp::warnings)
@@ -104,6 +165,8 @@ int main()
                              for path in (sdk / "include").rglob("*.h"))
             self.assertFalse(any("execution/" in header or "PluginHostApp" in header for header in headers))
             self.assertFalse(any(header.endswith(".pb.h") for header in headers))
+            self.assertFalse(any(header.endswith(("PluginProcessOptions.h", "PluginIdentityCatalog.h", "LogConfig.h"))
+                                 for header in headers))
             (source / "Main.cpp").write_text(
                 "".join('#include "' + header + '"\n' for header in headers) + """
 #include <stdexcept>
@@ -119,30 +182,13 @@ int main(int argc, char** argv)
     });
 }
 """)
-            wrapper = []
-            if OPTIONS.isolate_sources:
-                executable = shutil.which("unshare")
-                self.assertIsNotNone(executable, "源目录隔离验证需要 unshare")
-                empty = path / "empty"
-                empty.mkdir()
-                isolation = path / "isolate.py"
-                isolation.write_text(
-                    "import os, subprocess, sys\n"
-                    "subprocess.run(['mount', '--make-rprivate', '/'], check=True)\n" +
-                    "".join("subprocess.run(['mount', '--bind', " + repr(str(empty)) + ", " +
-                            repr(str(ROOT / folder)) + "], check=True)\n" for folder in ("src", "test", "plugins")) +
-                    "os.execvp(sys.argv[1], sys.argv[1:])\n")
-                wrapper = [executable, "--map-current-user", "--mount", "--keep-caps",
-                           os.sys.executable, str(isolation)]
+            wrapper = isolated_command(path) if OPTIONS.isolate_sources else []
             def run(command):
                 result = subprocess.run([*wrapper, *map(str, command)], capture_output=True, text=True, timeout=90)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             build = path / "build"
-            cache = (OPTIONS.build_dir.resolve() / "CMakeCache.txt").read_text()
-            toolchain = re.search(r"^CMAKE_TOOLCHAIN_FILE:[^=]+=(.*)$", cache, re.M)
-            self.assertIsNotNone(toolchain, "消费验证需要构建时使用的依赖工具链")
             run(["cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-                 "-DCMAKE_TOOLCHAIN_FILE=" + toolchain.group(1),
+                 "-DCMAKE_TOOLCHAIN_FILE=" + dependency_toolchain(),
                  "-DCMAKE_PREFIX_PATH=" + str(sdk)])
             run(["cmake", "--build", build, "--parallel", "2"])
             run([build / "api_consumer"])
@@ -163,4 +209,7 @@ int main(int argc, char** argv)
             self.assertNotIn(str(original), commands)
 
 if __name__ == "__main__":
-    unittest.main(argv=[__file__, *REST])
+    if OPTIONS.verify_plugins:
+        verify_installed_plugins()
+    else:
+        unittest.main(argv=[__file__, *REST])

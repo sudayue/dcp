@@ -1,5 +1,5 @@
 /** @file PluginProcessOptions.h
- * @brief 具体插件进程向通用宿主提供的启动与资源配置。
+ * @brief 通用宿主内部的启动与资源配置。
  */
 #ifndef DCP_PLUGINS_FRAMEWORK_APPLICATION_PLUGIN_PROCESS_OPTIONS_H
 #define DCP_PLUGINS_FRAMEWORK_APPLICATION_PLUGIN_PROCESS_OPTIONS_H
@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "PluginIdentityResolver.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/log/LogConfig.h"
 
@@ -20,12 +21,14 @@ class YamlReader;
 }  // namespace dcp
 
 namespace dcp::plugin {
+struct PluginLaunchOptions;
+
 /** @brief 宿主启动参数与装配策略；实例选择支持部署覆盖，其余容量和期限由代码或发布声明确定。 */
 struct PluginProcessOptions
 {
-    std::string component;
+    std::string adapter;
     /// 原生解析器实际读取的外部配置输入，供运维描述缓存判断失效；不参与业务调度。
-    std::vector<std::filesystem::path> descriptionInputs{"data/db/plugin.db"};
+    std::vector<std::filesystem::path> descriptionInputs{DefaultPluginIdentityPath()};
     std::string endpoint;  ///< 同时用于 RPC 监听及向本机 Platform 登记，必须是可访问的固定地址。
     std::string platformEndpoint;
     std::string instanceName;
@@ -66,6 +69,9 @@ struct PluginProcessOptions
  * 独立描述或检查命令在完成覆盖后自行调用 ValidatePluginProcessOptions。
  */
 PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader);
+
+/** @brief 将作者选择合入宿主策略，并派生运行目录。 */
+PluginProcessOptions MakePluginProcessOptions(const PluginLaunchOptions& launch);
 
 /** @brief 按程序组件和实例名固定缓存、日志路径，均相对安装根工作目录。
  * 默认声学实例的缓存固定为 data/plugins/acoustic/cache；自定义实例保持独立数据目录。

@@ -179,7 +179,7 @@ TEST_F(PluginRuntimeTest, MixedExecutorsUseOnePreparedInputAndSessionBudget)
     alternate.name = "echo.alternate";
     definition.contract.operations.push_back(alternate);
     auto& configuration = m_options.configuration.execution;
-    configuration.operations.push_back(
+    configuration.author.operations.push_back(
         {alternate, definition.publishedLimits.maxInputBytes, definition.publishedLimits.maxResultBytes}
     );
     configuration.maxLiveSessions = 1;
@@ -258,7 +258,7 @@ TEST_F(PluginRuntimeTest, ParsedInputLengthAboveFixedOperationLimitNeverReserves
     auto invocation = Invocation();
     auto metadata = invocation.assignment;
     auto prepared = m_runtime->PrepareTask(
-        metadata, m_options.configuration.execution.operations.front().maxInputBytes + 1,
+        metadata, m_options.configuration.execution.author.operations.front().maxInputBytes + 1,
         std::chrono::steady_clock::now() + 1s
     );
     ASSERT_TRUE(std::holds_alternative<TaskOutcome>(prepared));
@@ -430,7 +430,7 @@ TEST_F(PluginRuntimeTest, PreparedContractCarriesTheSelectedOperationWithoutClai
     alternate.outputEncoding = PayloadEncoding::kBinary;
     alternate.outputEncodings = {PayloadEncoding::kBinary};
     m_publication.contract.operations.push_back(alternate);
-    m_options.configuration.execution.operations = {{firstOperation, 2, 5}, {alternate, 3, 9}};
+    m_options.configuration.execution.author.operations = {{firstOperation, 2, 5}, {alternate, 3, 9}};
     std::atomic<int> claims{0};
     m_options.authorize = [&](const auto&, auto&) {
         ++claims;
@@ -604,7 +604,7 @@ TEST_F(PluginRuntimeTest, CandidateFailureKeepsDiagnosticsExternalCodeAndExecuti
 TEST_F(PluginRuntimeTest, FixedOperationResultLimitIsAppliedByBothMechanisms)
 {
     auto options = m_options;
-    for (auto& capability : options.configuration.execution.operations) {
+    for (auto& capability : options.configuration.execution.author.operations) {
         capability.maxResultBytes = 32;
     }
     Build([] { return ExecutorOutcome::Succeeded(std::string(33, 'r')); }, &options);
@@ -975,8 +975,8 @@ TEST(PluginRuntimeConfigurationTest, DirectEntryRejectsAlteredOperationAndQueueE
     PluginRuntimeOptions options;
     options.configuration.execution = test_fixture::Configuration(publication);
     options.shutdown = std::make_shared<PluginShutdown>();
-    options.configuration.execution.operations.front().operation.outputEncoding = PayloadEncoding::kBinary;
-    options.configuration.execution.operations.front().operation.outputEncodings = {PayloadEncoding::kBinary};
+    options.configuration.execution.author.operations.front().operation.outputEncoding = PayloadEncoding::kBinary;
+    options.configuration.execution.author.operations.front().operation.outputEncodings = {PayloadEncoding::kBinary};
     EXPECT_THROW(PluginRuntime(plugin, options), std::invalid_argument);
     options.configuration.execution = test_fixture::Configuration(publication);
     options.configuration.execution.maxQueuedTasks = publication.publishedLimits.maxQueuedTasks + 1;
@@ -996,7 +996,7 @@ TEST_F(PluginRuntimeTest, SelectedOutputReachesAuthorAndResultInsteadOfOperation
         PayloadEncoding::kBinary,
         {PayloadEncoding::kJson, PayloadEncoding::kBinary}
     };
-    m_options.configuration.execution.operations.front().operation = operation;
+    m_options.configuration.execution.author.operations.front().operation = operation;
     std::atomic<int> calls{0};
     BuildInput([&](const ExecutionRequest& request) {
         EXPECT_EQ(request.selectedOutputEncoding, PayloadEncoding::kJson);

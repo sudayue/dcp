@@ -6,21 +6,24 @@
 - 算法库不包含 DCP 头、不链接 DCP；适配层只使用 `dcp::plugin_api`。
 - 可执行程序使用 `dcp::plugin_application`、`PluginProcessMain.h` 和 `RunPluginMain`；
   登记、RPC、准入、信号、受管进程、退出保障由宿主负责。
+- `PluginLaunchOptions` 传入实例选择和算法资源策略，`PluginDataDirectory` 提供实例专属数据根。
+  作者资源初始化获得有效操作、字节上限和活动执行额度。
 - 静态身份解析、JSON 输入、输入快照按需要额外链接对应窄目标。
 - 不安装 HostApp、Shutdown、内部上下文端口和实例配置；公共请求不含准入租约或存储载荷。
 - 安装包含公开头、编译好的静态库和 CMake 导出，第三方依赖从同份 `conan/dependencies.py` 准备。
-  没有新增 Conan SDK 发布包。
+  作者目标列在 `DCP_PLUGIN_SDK_AUTHOR_TARGETS`，`dcp::_sdk_*` 为宿主的静态链接闭包。
 
 ## 准备与使用
 
-构建和安装 SDK：
+构建 SDK 并安装到干净前缀：
 
 ```sh
 DCP_OFFLINE=1 ./scripts/build.sh release --sdk-only
 cmake --install build/release --prefix /opt/dcp-sdk --component plugin_sdk
 ```
 
-插件仓库的 `conanfile.py` 只声明自身 `PluginConan.requires` 和 `default_options`。
+插件仓库使用 `find_package(DcpPluginSdk 2.0.0 EXACT CONFIG REQUIRED COMPONENTS author_api_v2)`
+固定本次作者接口，并在 `conanfile.py` 声明自身 `PluginConan.requires` 和 `default_options`。
 使用安装 SDK 合并公共依赖并生成工具链（Conan profile/lock 应与 SDK 构建相同）：
 
 ```sh

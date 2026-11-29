@@ -17,33 +17,35 @@ inspect/verify 及声学的 describe_config 由具体 Main 提供，公共服务
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
 SIGTERM 通过 brpc 的 `graceful_quit_on_sigterm` 配置进入同一退出状态；服务装配前首次调用
 `IsAskedToQuit()` 安装原生处理器，启动期间收到的退出请求保留到宿主停止流程。
-日志路径和诊断配置一起由 PluginProcessOptions 交付，RunPluginProcess 不再单独接收日志路径。
+PluginLaunchOptions 提供实例选择和算法资源策略；宿主根据组件及实例派生日志和缓存路径。
 正式宿主自行生成业务 UUID，并从操作系统采集 PID 与原始 start_ticks，随登记冻结到实例广告。
 watchdog 对自建进程保有 Process 对象，对接管进程通过原生身份和相同 PID/tick 观察；从执行节点 local 投影匹配本次进程并确认登记。
 宿主异步维护 RegistrationSession；会话票据只由 Platform 目录产生，watchdog 不参与登记授权。
 宿主不接收初始 UUID 注入，也不向父进程发送 READY。
-具体 Main 可借用 infra/process::ManagedProcess 到 PluginProcessOptions；Prepare 后发布共用 DescribePluginInstance 的真实描述，
+RunPluginMain 创建受管流程，RunPluginProcess 从命令借用该上下文；Prepare 后发布共用 DescribePluginInstance 的真实描述，
 初始化完成后发布业务 UUID。受管初始化授权、console、运行记录与控制端口由基础能力维护，不改变登记授权或公共 RPC。
 普通前台模式保留异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
 执行整代停止，不把就绪通知失败当作算法或通信已经退出。
-公共实例 YAML 只读取 实例名、endpoint、platform_endpoint 和开放操作选择；logging.level/console 可选择诊断输出。
+ReadPluginLaunchOptions 读取实例名、endpoint、platform_endpoint 与 logging.level/console。
+专属部署字段与操作选择规则由具体插件读取。
 PluginProcessOptions 只保存一份 endpoint，PluginTaskEndpoint 用它监听，PluginHostGeneration 用同一值登记；
 地址校验集中在 ValidatePluginProcessOptions，拒绝通配地址和动态端口，不增加本机接入限制。
 旧 listen_endpoint/advertise_endpoint 明确拒绝；必须配置 endpoint，不回退到旧字段。
-正式 Main 通过 ConfigurePluginPaths 派生缓存与日志目录：默认 acoustic 数据根为 data/plugins/acoustic，
-缓存及快照分别位于 cache/ 与 input_snapshots/；自定义声学与 Model 实例保持按组件和实例名隔离。日志仍按组件和实例名定位，
+Acoustic 通过 PluginDataDirectory 获取实例数据根，并管理 input_snapshots/。默认数据根为 data/plugins/acoustic，
+自定义声学与 Model 实例保持按组件和实例名隔离。宿主内部使用同一规则派生 cache/，日志按组件和实例名定位，
 静态身份库固定为安装根下 data/db/plugin.db。旧 YAML 路径字段明确拒绝，内部 Options 仍支持测试注入。
 具体进程自行读取专属部署字段。Reader 仅解析，正常启动由 App 在全部覆盖完成后验证最终配置；
 独立 describe/check 输出入口验证最终候选。App 构造通过后才初始化日志。
 Plugin 的不可变属性包括 PluginContract、展示名和 PluginPublishedLimits；合同只维护 release 与完整操作，
 发布上限允许实例配置降低，实时占用由运行账本维护。PreparePluginInstance 在资源初始化前核对完整合同与
-有效预算，并建立唯一 PluginInstanceConfiguration.execution。每条 EnabledOperation 已包含
+有效预算，并建立唯一 PluginInstanceConfiguration.execution。作者初始化只借用 execution.author 中的有效配置。
+每条 EnabledOperation 已包含
 完整操作、编码和实际输入/结果字节上限，Runtime 不再关联定义表与能力表。
 PluginAdvertisement 仅从实体属性与有效配置生成登记/展示投影；Runtime 与流池直接消费有效配置，
 HostStatus 不保存第二份 policy。远端目录独立接纳网络输入。
 Model 可按机器资源用 max_running 降低包并发，排队和输入/结果容量继承模型包合同。
 max_running 由各具体 Main 从同一份 YAML 快照读取并受发布容量约束，公共读取器不定义并发策略。
-RPC 线程、登记心跳、期限、会话、集合及缓存额度由代码定义；内部 PluginProcessOptions 仍支持装配与测试注入。
+RPC 线程、登记心跳、停止期限、会话、集合及缓存额度由宿主内部配置维护。
 未列出的配置字段不读取；旧策略字段不会改变代码默认值，应从部署文件中删除以保持含义清晰。
 
 input 的 `ParseJsonInput` 与 `InputSnapshotWriter` 分别编入 `dcp_plugin_json_input`、

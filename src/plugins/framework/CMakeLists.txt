@@ -10,6 +10,7 @@ target_link_libraries(dcp_plugin_identity_resolver PUBLIC dcp_execution_contract
 
 add_library(dcp_plugin_runtime STATIC
     execution/PluginRuntime.cpp
+    execution/PluginInstanceConfiguration.cpp
     execution/ExecutionRuntime.cpp
     execution/ChildCallSession.cpp
     execution/ExecutionTracker.cpp

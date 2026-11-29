@@ -759,6 +759,10 @@ SDK 跟随 DCP VERSION，通过 CMake plugin_sdk 组件安装公共入口及实�
 固定维护入口为 `sdk/`；源码按 api/contracts/宿主职责单一维护，安装只交付公开头、
 预编译静态库和 CMake package。`dcp::plugin_api` 提供作者值与行为，不引用运行时准入或存储实现；
 `dcp::plugin_application` 收拢公共 CLI、受管进程、信号、登记、通信及退出保障。
+PluginLaunchOptions 表达实例选择和算法资源策略；PluginDataDirectory 提供实例数据根。
+缓存、登记重试、RPC、会话和子调用预算由宿主内部装配。作者资源只获得有效操作、字节上限和活动执行额度。
 运行时代次配置、HostApp、Shutdown 和上下文装配端口不安装；插件算法目标不链接 SDK。
+公开的静态身份接口从 SDK 的默认目录只读查询。安装包以 author_api_v2 标识当前作者接口；
+CI 在隔离 DCP 源码后独立构建两个正式插件，联合构建检查插件只直接链接公开 SDK 目标。
 公共依赖版本、选项与标准库 ABI 唯一维护在 `sdk/conan/dependencies.py`；
 独立插件通过安装的 `prepare.py` 合并自身额外依赖，不复制框架依赖或发布另一套运行时。

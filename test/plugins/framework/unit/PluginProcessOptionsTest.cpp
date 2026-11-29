@@ -9,6 +9,7 @@
 
 #include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/application/PluginProcessMain.h"
 #include "plugins/framework/application/PluginProcessOptions.h"
 
 namespace dcp::plugin {
@@ -67,11 +68,11 @@ TEST_F(PluginProcessOptionsTest, FixedPathsIgnoreOldYamlFields)
 
 TEST_F(PluginProcessOptionsTest, DefaultAcousticUsesOneDataDirectoryLevel)
 {
-    auto options = Read();
-    options.instanceName = "acoustic";
-    ConfigurePluginPaths(options, "acoustic");
+    std::ofstream(m_path) << "instance_name: acoustic\nendpoint: 127.0.0.1:9000\n";
+    const auto launch = ReadPluginLaunchOptions(YamlReader(m_path), "acoustic");
+    auto options = MakePluginProcessOptions(launch);
     EXPECT_EQ(options.payloadDirectory, "data/plugins/acoustic/cache");
-    EXPECT_EQ(options.payloadDirectory.parent_path() / "input_snapshots", "data/plugins/acoustic/input_snapshots");
+    EXPECT_EQ(PluginDataDirectory(launch) / "input_snapshots", "data/plugins/acoustic/input_snapshots");
     EXPECT_EQ(options.logFile, "logs/plugins/acoustic/acoustic.log");
     EXPECT_EQ(options.instanceName, "acoustic");
 
@@ -79,6 +80,21 @@ TEST_F(PluginProcessOptionsTest, DefaultAcousticUsesOneDataDirectoryLevel)
     ConfigurePluginPaths(options, "acoustic");
     EXPECT_EQ(options.payloadDirectory, "data/plugins/acoustic/cache");
     EXPECT_TRUE(options.instanceName.empty());
+}
+
+TEST_F(PluginProcessOptionsTest, AuthorPathsUseInstanceDirectoryAndKeepOptionalDiagnosticFields)
+{
+    std::ofstream(m_path) << "instance_name: custom\nlogging:\n  level: WARN\n  console: true\n";
+    const YamlReader reader(m_path);
+    auto launch = ReadPluginLaunchOptions(reader, "acoustic", PluginInstanceFields::kOptional);
+    EXPECT_TRUE(launch.endpoint.empty());
+    EXPECT_EQ(launch.logLevel, "WARN");
+    EXPECT_TRUE(launch.logConsole);
+    EXPECT_EQ(PluginDataDirectory(launch) / "input_snapshots", "data/plugins/acoustic/custom/input_snapshots");
+    EXPECT_THROW(ReadPluginLaunchOptions(reader, "acoustic"), std::runtime_error);
+
+    launch.component = "../outside";
+    EXPECT_THROW(PluginDataDirectory(launch), std::invalid_argument);
 }
 
 TEST_F(PluginProcessOptionsTest, ComponentAndInstanceDetermineIsolatedPaths)

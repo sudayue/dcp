@@ -54,7 +54,7 @@ bool PluginHostGeneration::Start(std::string& error)
         m_management->Describe(DescribePluginInstance(*m_plugin, m_options, configuration), configuration.instanceName);
     }
     // 从这一刻开始，初始化失败或抛出也由本代保存并排空部分资源。
-    if (!m_plugin->InitializeResources(configuration.execution, error)) {
+    if (!m_plugin->InitializeResources(configuration.execution.author, error)) {
         if (error.empty()) {
             error = "插件资源初始化失败";
         }

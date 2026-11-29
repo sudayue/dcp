@@ -64,7 +64,7 @@ protected:
             configuration.instanceId = GenerateUuidV4();
         });
         dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
-            configuration.execution.maxActiveExecutions = 1;
+            configuration.execution.author.maxActiveExecutions = 1;
         });
         dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
             configuration.execution.maxQueuedTasks = 1;

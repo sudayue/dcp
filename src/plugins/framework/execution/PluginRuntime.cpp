@@ -159,10 +159,10 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
     }
     const auto& execution = m_configuration->execution;
     // 本入口也供独立消费者装配；不能假定调用者经过宿主的资源初始化边界。
-    if (const auto error = m_plugin->ValidateConfiguration(execution)) {
+    if (const auto error = execution.Validate(*m_plugin)) {
         throw std::invalid_argument(*error);
     }
-    if (execution.operations.empty()) {
+    if (execution.author.operations.empty()) {
         throw std::invalid_argument("插件至少启用一个操作");
     }
     m_executions->SetExitReporter(std::move(options.reportExit));
@@ -256,7 +256,7 @@ std::optional<ExecutorOutcome> PluginRuntime::PrepareRequest(
             return ExecutorOutcome::Rejected(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
         }
         const auto& selected = assignment.selection;
-        const auto* enabled = m_configuration->execution.FindOperation(selected.operation);
+        const auto* enabled = m_configuration->execution.author.FindOperation(selected.operation);
         if (!enabled) {
             if (!m_plugin->Contract().Matches(selected)) {
                 return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "操作与登记合同不一致");
@@ -358,7 +358,7 @@ const PluginInstanceConfiguration& PluginRuntime::Configuration() const noexcept
 }
 PluginAdvertisement PluginRuntime::Advertisement() const
 {
-    return m_plugin->Advertise(m_configuration->execution);
+    return m_configuration->execution.Advertise(*m_plugin);
 }
 const std::string& PluginRuntime::InstanceId() const noexcept
 {

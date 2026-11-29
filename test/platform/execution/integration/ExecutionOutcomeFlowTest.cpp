@@ -154,8 +154,8 @@ protected:
         runtime.configuration.instanceId = m_plugin.instanceId;
         runtime.configuration.instanceName = "failure-test";
         auto& execution = runtime.configuration.execution;
-        execution.operations = policy.enabledOperations;
-        execution.maxActiveExecutions = policy.maxActiveExecutions;
+        execution.author.operations = policy.enabledOperations;
+        execution.author.maxActiveExecutions = policy.maxActiveExecutions;
         execution.maxLiveSessions = policy.maxLiveSessions;
         execution.maxQueuedTasks = policy.publishedLimits.maxQueuedTasks;
         execution.maxQueuedInputBytes = policy.publishedLimits.maxQueuedInputBytes;

@@ -15,9 +15,6 @@
 
 namespace dcp::plugin {
 
-/// 正式插件进程的只读静态身份库，相对安装根工作目录；不随 RPC 版本变化。
-inline constexpr const char* kPluginDatabasePath = "data/db/plugin.db";
-
 enum class IdentityResolveStatus
 {
     kFound,
@@ -51,27 +48,14 @@ struct PluginIdentityResolveResult
     std::string message;
 };
 
-/**
- * @brief 按逻辑身份只读查询 Schema 12 的 plugin.db。
- * @param databasePath 本次调用借用的静态目录路径；缺失时不创建数据库。
- * @param pluginId 稳定插件标识；Model 使用目录组合身份。
- * @return 仅 kFound 携带有效身份；身份缺失或超长返回 kInvalidArgument，未登记返回 kNotFound，
- *         打开、Schema 或目录数据错误返回 kDatabaseError。
- * @note 每次调用独立打开只读快照并释放连接，不创建、迁移数据库或管理运行状态；发布版本由实际插件提供。
- */
-PluginIdentityResolveResult ResolvePluginIdentity(const std::filesystem::path& databasePath, std::string_view pluginId);
+/** @brief 返回 SDK 读取的静态目录，供运维声明描述缓存的依赖文件。 */
+const std::filesystem::path& DefaultPluginIdentityPath();
 
-/**
- * @brief 按规范类型和外部名称确认唯一 Model 身份。
- * @param databasePath Schema 12 静态目录路径，缺失时不创建数据库。
- * @param match 包元数据提供的精确匹配字段，不包含模型版本或人工指定的 plugin_id。
- * @return 唯一身份为 kFound，缺身份为 kNotFound，多个身份为 kAmbiguous；非法输入及目录错误独立返回。
- * @note 包版本不参与身份查询；包内可选 id 由加载入口核对，不用于消除歧义。
- */
-PluginIdentityResolveResult ResolveModelIdentity(
-    const std::filesystem::path& databasePath, const ModelIdentityMatch& match
-);
+/** @brief 在 SDK 静态目录中按逻辑身份只读查询，仅 kFound 携带身份。 */
+PluginIdentityResolveResult ResolvePluginIdentity(std::string_view pluginId);
 
+/** @brief 在 SDK 静态目录中按规范类型和外部名称确认唯一 Model 身份。 */
+PluginIdentityResolveResult ResolveModelIdentity(const ModelIdentityMatch& match);
 }  // namespace dcp::plugin
 
 #endif  // DCP_PLUGINS_FRAMEWORK_APPLICATION_PLUGIN_IDENTITY_RESOLVER_H

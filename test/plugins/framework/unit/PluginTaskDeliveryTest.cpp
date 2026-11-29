@@ -199,7 +199,7 @@ protected:
         runtime.configuration.instanceName = "直接交付测试";
         runtime.configuration.execution.executionTimeout = 0ms;
         runtime.configuration.execution.maxLiveSessions = 2;
-        runtime.configuration.execution.operations.front().maxResultBytes = resultLimit;
+        runtime.configuration.execution.author.operations.front().maxResultBytes = resultLimit;
         runtime.configuration.execution.maxRetainedInputBytes = 8 * payload::kChunkBytes;
         runtime.configuration.execution.maxCallInputBytes = runtime.configuration.execution.maxRetainedInputBytes;
         runtime.shutdown = m_shutdown;
@@ -315,7 +315,7 @@ protected:
         contract.request.inputSize = bytes.size();
         contract.request.maxInputSize = m_descriptor.publishedLimits.maxInputBytes;
         contract.request.maxResultSize =
-            m_runtime->Configuration().execution.FindOperation(assignment.selection.operation)->maxResultBytes;
+            m_runtime->Configuration().execution.author.FindOperation(assignment.selection.operation)->maxResultBytes;
         contract.request.deadline = Clock::now() + 1s;
         BoundExecution execution{std::move(assignment), payload::Payload(std::move(bytes)), contract.request.deadline};
         TaskStreamSourceCallbacks callbacks;

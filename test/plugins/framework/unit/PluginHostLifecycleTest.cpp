@@ -204,8 +204,7 @@ TEST(PluginProcessDeathTest, SigtermDuringCreationPreservesQuitRequestAndComplet
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     ASSERT_EXIT(
         {
-            PluginProcessOptions options;
-
+            PluginLaunchOptions options;
             options.endpoint = "127.0.0.1:1";
             bool quitObserved = false;
             const auto exitCode =

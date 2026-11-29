@@ -49,7 +49,7 @@ PluginInstanceConfiguration PreparePluginInstance(
     setup.instanceId = std::move(instanceId);
     setup.instanceName = options.instanceName.empty() ? contract.release.pluginId : options.instanceName;
     auto& execution = setup.execution;
-    execution.maxActiveExecutions = limits.maxActiveExecutions;
+    execution.author.maxActiveExecutions = limits.maxActiveExecutions;
     execution.maxQueuedTasks = limits.maxQueuedTasks;
     execution.maxQueuedInputBytes = limits.maxQueuedInputBytes;
     std::map<std::string, EnabledOperation> operationLimits;
@@ -80,7 +80,7 @@ PluginInstanceConfiguration PreparePluginInstance(
             enabled.maxInputBytes = std::min(enabled.maxInputBytes, specific->second.maxInputBytes);
             enabled.maxResultBytes = std::min(enabled.maxResultBytes, specific->second.maxResultBytes);
         }
-        execution.operations.push_back(std::move(enabled));
+        execution.author.operations.push_back(std::move(enabled));
     }
     execution.maxLiveSessions = options.maxLiveSessions;
     execution.maxRetainedInputBytes = options.maxRetainedInputSize;
@@ -89,7 +89,7 @@ PluginInstanceConfiguration PreparePluginInstance(
     execution.maxCallWindow = options.maxCallWindow;
     execution.executionTimeout = options.executionTimeout;
     execution.shutdownTimeout = options.shutdownTimeout;
-    if (const auto error = plugin.ValidateConfiguration(execution)) {
+    if (const auto error = execution.Validate(plugin)) {
         throw std::invalid_argument(*error);
     }
     if (setup.instanceName.empty() || setup.instanceName.size() > kMaxPluginInstanceNameBytes ||
@@ -110,7 +110,7 @@ nlohmann::json DescribePluginInstance(
     nlohmann::json effectiveOperations = nlohmann::json::array();
     std::size_t maxInputSize = 0;
     std::size_t maxResultSize = 0;
-    for (const auto& operation : execution.operations) {
+    for (const auto& operation : execution.author.operations) {
         operations.push_back(operation.operation.name);
         effectiveOperations.push_back(
             {{"name", operation.operation.name},
@@ -122,7 +122,7 @@ nlohmann::json DescribePluginInstance(
     }
     nlohmann::json description = {
         {"runtime_compatibility", dcp::DescribeRuntimeCompatibility()},
-        {"adapter", options.component == "model" ? "model" : ""},
+        {"adapter", options.adapter},
         {"plugin_id", release.pluginId},
         {"version", release.version},
         {"instance_name", setup.instanceName},
@@ -134,10 +134,10 @@ nlohmann::json DescribePluginInstance(
         {"log_file", options.logFile},
         {"enabled_operations", std::move(operations)},
         {"effective_operations", std::move(effectiveOperations)},
-        {"max_running", execution.maxActiveExecutions},
+        {"max_running", execution.author.maxActiveExecutions},
         {"max_result_size", maxResultSize},
         {"limits",
-         {{"max_running", execution.maxActiveExecutions},
+         {{"max_running", execution.author.maxActiveExecutions},
           {"max_queued", execution.maxQueuedTasks},
           {"max_queued_size", execution.maxQueuedInputBytes},
           {"max_input_size", maxInputSize},

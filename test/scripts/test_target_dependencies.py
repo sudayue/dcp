@@ -393,6 +393,20 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
         self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
             ("brpc::brpc", "dcp_protocol_task_execution")])))
 
+    def test_plugin_implementations_only_link_author_targets_directly(self):
+        edges = [("dcp_model", "dcp_plugin_application"),
+                 ("dcp_plugin_application", "dcp_plugin_runtime")]
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges(edges)))
+        for internal in ("dcp::plugin_runtime", "dcp::_sdk_plugin_runtime", "brpc::brpc", "SQLite::SQLite3"):
+            with self.subTest(internal=internal):
+                errors = CHECKER.check_graph(graph_with_edges(edges + [("dcp_model", internal)]))
+                self.assertTrue(any("插件必须通过公开 SDK 目标" in error for error in errors))
+        model = ROOT / "plugins/model/src/ModelMain.cpp"
+        self.assertTrue(CHECKER.layer_source_errors(
+            model, '#include "plugins/framework/application/PluginProcessOptions.h"'))
+        self.assertEqual([], CHECKER.layer_source_errors(
+            model, '#include "plugins/framework/application/PluginProcessMain.h"'))
+
     def test_layer_scan_covers_uncompiled_headers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
