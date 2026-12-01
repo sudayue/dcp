@@ -14,6 +14,11 @@
 #include "transport/TaskExecution.h"
 
 namespace dcp::plugin {
+struct PluginContextPorts;
+
+/** @brief 运行时持有的子调用取消动作。 */
+using WorkflowCancellation = std::function<void()>;
+
 /** @brief 受控等待边界的终止信号；只由统一运行时捕获，避免业务误吞取消。 */
 struct ExecutionInterrupted
 {
@@ -55,8 +60,8 @@ public:
     ~ChildCallSession();
     ChildCallSession(const ChildCallSession&) = delete;
     ChildCallSession& operator=(const ChildCallSession&) = delete;
-    /** @brief 直接构造当前执行上下文；C++17 消除返回值复制，不需要额外堆分配。 */
-    PluginExecutionContext MakeContext(std::function<bool()> stopRequested);
+    /** @brief 生成当前会话的借用端口；调用者在 Execute 栈内保活端口和当前会话。 */
+    PluginContextPorts MakePorts(std::function<bool()> stopRequested);
     bool ExecutionMayContinue() const noexcept;
 
 private:

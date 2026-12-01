@@ -1,20 +1,16 @@
 #ifndef DCP_PLUGINS_FRAMEWORK_INPUT_INPUT_SNAPSHOT_WRITER_H
 #define DCP_PLUGINS_FRAMEWORK_INPUT_INPUT_SNAPSHOT_WRITER_H
 
-#include <chrono>
 #include <condition_variable>
-#include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <filesystem>
 #include <mutex>
-#include <string>
 #include <thread>
 
-#include "contracts/PluginContract.h"
+#include <dcp/plugin/Input.h>
 
 namespace dcp::plugin {
-/** @brief 作者在代码中选择的诊断策略；部署配置只提供实例独占目录。 */
+/** @brief SDK 的快照策略；内部测试可缩短保留期或调整额度。 */
 struct InputSnapshotOptions
 {
     bool enabled = true;
@@ -24,22 +20,16 @@ struct InputSnapshotOptions
     std::chrono::seconds retention{3600};
 };
 
-/** @brief 独立 IO 线程保存原始正文；失败只告警，队列和正在写入的快照共同占用额度。 */
-class InputSnapshotWriter final
+struct InputSnapshotAccess
 {
-public:
-    explicit InputSnapshotWriter(const InputSnapshotOptions& configuration);
-    ~InputSnapshotWriter();
-    InputSnapshotWriter(const InputSnapshotWriter&) = delete;
-    InputSnapshotWriter& operator=(const InputSnapshotWriter&) = delete;
+    static InputSnapshotWriter Create(const InputSnapshotOptions& configuration);
+};
 
-    /** @brief 有界复制原始正文，按编码生成扩展名；关闭、无效编码、额度或分配失败时返回 false。
-     * 不解析、不重新序列化正文；调用返回后不再借用输入。
-     */
-    bool TrySubmit(
-        const std::string& requestId, const std::string& inputData, execution_contract::PayloadEncoding encoding
-    ) noexcept;
-    /** @brief 关闭接纳、丢弃未开始项并等待当前 IO；超时保留线程及对象，允许再次等待。 */
+struct InputSnapshotWriter::Impl
+{
+    explicit Impl(const InputSnapshotOptions& configuration);
+    ~Impl();
+    bool TrySubmit(const std::string& requestId, const std::string& inputData, PayloadEncoding encoding) noexcept;
     bool Drain(std::chrono::steady_clock::time_point deadline);
 
 private:
@@ -68,4 +58,5 @@ private:
     std::thread m_worker;
 };
 }  // namespace dcp::plugin
-#endif  // DCP_PLUGINS_FRAMEWORK_INPUT_INPUT_SNAPSHOT_WRITER_H
+
+#endif

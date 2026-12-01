@@ -69,6 +69,8 @@ dcp_register_module(dcp_execution_contract contracts values
         src/contracts/PluginRegistration.cpp
         src/contracts/PluginVersion.cpp
     HEADERS
+        sdk/include/dcp/plugin/Types.h
+        sdk/include/dcp/plugin/Workflow.h
         src/contracts/ExecutionCall.h
         src/contracts/ExecutionOutcome.h
         src/contracts/ExecutionState.h
@@ -99,17 +101,28 @@ dcp_register_module(dcp_net infra.net utility
         src/infra/net/Endpoint.h
 )
 
+# 仓内宿主共享的上下文端口由 SDK 安装清单控制对外交付。
 dcp_register_module(dcp_plugin_api plugins.framework.api state
     SOURCES
         src/plugins/framework/api/Plugin.cpp
         src/plugins/framework/api/PluginExecutionRequest.cpp
         src/plugins/framework/api/PluginExecutionContext.cpp
     HEADERS
+        sdk/include/dcp/plugin/Plugin.h
         src/plugins/framework/api/Plugin.h
+        src/plugins/framework/api/PluginCaller.h
         src/plugins/framework/api/PluginExecutionConfig.h
         src/plugins/framework/api/PluginExecutionContext.h
         src/plugins/framework/api/ExecutorOutcome.h
         src/plugins/framework/api/PluginExecutionRequest.h
+        src/plugins/framework/api/PluginContextPorts.h
+)
+
+dcp_register_module(dcp_plugin_log plugins.framework.api utility
+    SOURCES
+        src/plugins/framework/api/PluginLog.cpp
+    HEADERS
+        src/plugins/framework/api/PluginLog.h
 )
 
 dcp_register_module(dcp_plugin_application plugins.framework.application assembly
@@ -121,6 +134,7 @@ dcp_register_module(dcp_plugin_application plugins.framework.application assembl
         src/plugins/framework/application/PluginInstanceSetup.cpp
         src/plugins/framework/application/PluginTaskEndpoint.cpp
     HEADERS
+        sdk/include/dcp/plugin/Process.h
         src/plugins/framework/application/HostProcessExitGuard.h
         src/plugins/framework/application/PluginHostApp.h
         src/plugins/framework/application/PluginProcessOptions.h
@@ -183,7 +197,6 @@ dcp_register_module(dcp_plugin_runtime plugins.framework.execution state
         src/plugins/framework/execution/RuntimeActivity.h
         src/plugins/framework/execution/RuntimeAdmission.h
         src/plugins/framework/execution/RuntimeDrain.h
-        src/plugins/framework/execution/PluginContextPorts.h
         src/plugins/framework/execution/ChildCallSession.h
         src/plugins/framework/execution/PluginExecutionLimits.h
         src/plugins/framework/execution/PluginShutdown.h
@@ -195,6 +208,7 @@ dcp_register_module(dcp_plugin_json_input plugins.framework.input domain
     SOURCES
         src/plugins/framework/input/JsonInput.cpp
     HEADERS
+        sdk/include/dcp/plugin/Input.h
         src/plugins/framework/input/JsonInput.h
 )
 

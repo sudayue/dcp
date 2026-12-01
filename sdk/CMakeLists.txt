@@ -4,17 +4,18 @@ include(CMakePackageConfigHelpers)
 
 set(DCP_PLUGIN_SDK_AUTHOR_TARGETS
     dcp_warnings
-    dcp_config
-    dcp_log
-    dcp_execution_contract
     dcp_plugin_api
-    dcp_plugin_identity_resolver
     dcp_plugin_json_input
+    dcp_plugin_log
     dcp_plugin_input_snapshot
     dcp_plugin_application
 )
 set(DCP_PLUGIN_SDK_LINK_TARGETS
+    dcp_config
+    dcp_execution_contract
+    dcp_plugin_identity_resolver
     dcp_process_identity
+    dcp_log
     dcp_net
     dcp_identity
     dcp_file
@@ -52,27 +53,19 @@ install(TARGETS ${DCP_PLUGIN_SDK_AUTHOR_TARGETS} ${DCP_PLUGIN_SDK_LINK_TARGETS} 
 install(EXPORT DcpPluginSdkTargets NAMESPACE dcp::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/DcpPluginSdk COMPONENT plugin_sdk)
 set(DCP_PLUGIN_SDK_HEADERS
-    contracts/ExecutionCall.h
-    contracts/ExecutionOutcome.h
-    contracts/PluginContract.h
-    contracts/PluginVersion.h
-    contracts/PluginRegistration.h
-    infra/config/RuntimeCompatibility.h
-    infra/config/YamlReader.h
-    infra/log/Log.h
-    plugins/framework/api/ExecutorOutcome.h
-    plugins/framework/api/Plugin.h
-    plugins/framework/api/PluginExecutionConfig.h
-    plugins/framework/api/PluginExecutionContext.h
-    plugins/framework/api/PluginExecutionRequest.h
-    plugins/framework/application/PluginIdentityResolver.h
-    plugins/framework/application/PluginProcessMain.h
-    plugins/framework/input/InputSnapshotWriter.h
-    plugins/framework/input/JsonInput.h
+    dcp/plugin/Types.h
+    dcp/plugin/Plugin.h
+    dcp/plugin/Workflow.h
+    dcp/plugin/Process.h
+    dcp/plugin/Input.h
 )
+list(LENGTH DCP_PLUGIN_SDK_HEADERS sdk_header_count)
+if(sdk_header_count GREATER 5)
+    message(FATAL_ERROR "插件 SDK 最多安装 5 个公开头")
+endif()
 foreach(header IN LISTS DCP_PLUGIN_SDK_HEADERS)
     get_filename_component(directory "${header}" DIRECTORY)
-    install(FILES "${PROJECT_SOURCE_DIR}/src/${header}"
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/include/${header}"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/${directory}" COMPONENT plugin_sdk)
 endforeach()
 configure_package_config_file("${CMAKE_CURRENT_LIST_DIR}/cmake/DcpPluginSdkConfig.cmake.in"

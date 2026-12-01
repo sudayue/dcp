@@ -1,17 +1,19 @@
 # DCP 插件 SDK
 
-固定维护入口为 DCP 仓库的 `sdk/`。这里维护安装包、公共依赖和消费指南；作者头文件仍在
-`src/plugins/framework/api/`、共享业务值在 `src/contracts/` 单一维护，宿主实现不复制到 SDK。
+五个作者头统一维护在 `sdk/include/dcp/plugin/`，安装后以 `<dcp/plugin/…>` 导入。
 
-- 算法库不包含 DCP 头、不链接 DCP；适配层只使用 `dcp::plugin_api`。
-- 可执行程序使用 `dcp::plugin_application`、`PluginProcessMain.h` 和 `RunPluginMain`；
-  登记、RPC、准入、信号、受管进程、退出保障由宿主负责。
-- `PluginLaunchOptions` 传入实例选择和算法资源策略，`PluginDataDirectory` 提供实例专属数据根。
-  作者资源初始化获得有效操作、字节上限和活动执行额度。
-- 静态身份解析、JSON 输入、输入快照按需要额外链接对应窄目标。
-- 不安装 HostApp、Shutdown、内部上下文端口和实例配置；公共请求不含准入租约或存储载荷。
-- 安装包含公开头、编译好的静态库和 CMake 导出，第三方依赖从同份 `conan/dependencies.py` 准备。
-  作者目标列在 `DCP_PLUGIN_SDK_AUTHOR_TARGETS`，`dcp::_sdk_*` 为宿主的静态链接闭包。
+| 公开头 | 作者能力 |
+|---|---|
+| `Types.h` | 发布声明、编码和执行失败值 |
+| `Plugin.h` | 普通计算、资源初始化和排空、可选日志 |
+| `Process.h` | 进程入口、配置读取和身份查询 |
+| `Workflow.h` | 按需引入的子调用、结果和回执 |
+| `Input.h` | 可选的有界 JSON 解析和原文快照 |
+
+普通计算只包含 `Plugin.h` 并链接 `dcp::plugin_api`，进程入口包含 `Process.h` 并链接
+`dcp::plugin_application`。日志和输入服务按需链接其对应的窄目标。
+SDK 持有配置快照、停止查询、目录访问及快照线程；作者通过领域接口发起请求。
+第三方依赖从 `conan/dependencies.py` 准备，`dcp::_sdk_*` 供工具链解析静态链接闭包。
 
 ## 准备与使用
 
@@ -22,7 +24,7 @@ DCP_OFFLINE=1 ./scripts/build.sh release --sdk-only
 cmake --install build/release --prefix /opt/dcp-sdk --component plugin_sdk
 ```
 
-插件仓库使用 `find_package(DcpPluginSdk 2.0.0 EXACT CONFIG REQUIRED COMPONENTS author_api_v2)`
+插件仓库使用 `find_package(DcpPluginSdk 2.0.0 EXACT CONFIG REQUIRED COMPONENTS author_api_v4)`
 固定本次作者接口，并在 `conanfile.py` 声明自身 `PluginConan.requires` 和 `default_options`。
 使用安装 SDK 合并公共依赖并生成工具链（Conan profile/lock 应与 SDK 构建相同）：
 

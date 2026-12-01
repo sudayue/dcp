@@ -120,6 +120,21 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             self.assertEqual(len(errors), 1)
             self.assertIn("C++17 兼容边界已编译对象", errors[0])
 
+    def test_concrete_plugin_compiles_with_only_public_sdk_headers(self):
+        build_dir = ROOT / "build"
+        sdk_root = ROOT / "sdk/include"
+        public = [sdk_root / "dcp/plugin/Plugin.h", Path("/dependencies/nlohmann/json.hpp")]
+        record = CHECKER.CompileRecord("dcp_model_adapter", ROOT / "plugins/model/src/ModelPlugin.cpp",
+                                       build_dir / "ModelPlugin.cpp.o", ["c++", "-I" + str(sdk_root)])
+        self.assertEqual([], CHECKER.plugin_header_errors(record, public, build_dir))
+        leaked = CHECKER.CompileRecord(record.target, record.source_path, record.object_path,
+                                       [*record.arguments, "-I../src", "-isystem", str(ROOT / "src/platform")])
+        self.assertEqual(2, len(CHECKER.plugin_header_errors(leaked, public, build_dir)))
+        for header in (ROOT / "src/contracts/PluginContract.h", sdk_root / "dcp/plugin/Private.h",
+                       build_dir / "generated/Task.pb.h", Path("/dependencies/yaml-cpp/yaml.h")):
+            with self.subTest(header=header):
+                self.assertEqual(1, len(CHECKER.plugin_header_errors(record, [*public, header], build_dir)))
+
     def test_json_functionality_follows_actual_headers_and_effective_macro_options(self):
         options = ["c++", "-std=c++20", "-DJSON_HAS_CPP_11=1", "-D", "JSON_HAS_CPP_14=1",
                    "-DJSON_HAS_CPP_17=1", "-DJSON_HAS_THREE_WAY_COMPARISON=0", "-DJSON_HAS_RANGES=0"]
@@ -405,7 +420,9 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
         self.assertTrue(CHECKER.layer_source_errors(
             model, '#include "plugins/framework/application/PluginProcessOptions.h"'))
         self.assertEqual([], CHECKER.layer_source_errors(
-            model, '#include "plugins/framework/application/PluginProcessMain.h"'))
+            model, '#include <dcp/plugin/Process.h>'))
+        self.assertTrue(CHECKER.layer_source_errors(model, '#include <dcp/plugin/Internal.h>'))
+        self.assertTrue(CHECKER.layer_source_errors(model, '#include <yaml-cpp/yaml.h>'))
 
     def test_layer_scan_covers_uncompiled_headers(self):
         with tempfile.TemporaryDirectory() as directory:

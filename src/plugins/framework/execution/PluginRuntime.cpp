@@ -258,7 +258,7 @@ std::optional<ExecutorOutcome> PluginRuntime::PrepareRequest(
         const auto& selected = assignment.selection;
         const auto* enabled = m_configuration->execution.author.FindOperation(selected.operation);
         if (!enabled) {
-            if (!m_plugin->Contract().Matches(selected)) {
+            if (!MatchesPluginSelection(m_plugin->Contract(), selected)) {
                 return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "操作与登记合同不一致");
             }
             return ExecutorOutcome::Rejected(ExecutionCode::kUnavailable, "操作未启用");

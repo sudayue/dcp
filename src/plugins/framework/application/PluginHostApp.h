@@ -19,6 +19,10 @@
 #include "plugins/framework/api/PluginExecutionContext.h"
 #include "plugins/framework/execution/PluginShutdown.h"
 
+namespace dcp::process {
+class ManagedProcess;
+}
+
 namespace dcp::plugin {
 
 class PluginHostGeneration;

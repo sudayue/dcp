@@ -13,7 +13,9 @@
 
 #include "HostProcessExitGuard.h"
 #include "PluginHostApp.h"
+#include "PluginIdentityResolver.h"
 #include "PluginInstanceSetup.h"
+#include "infra/config/RuntimeCompatibility.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
 #include "infra/process/ManagedProcess.h"
@@ -29,12 +31,61 @@ DECLARE_bool(graceful_quit_on_sigterm);
 }
 
 namespace dcp::plugin {
+struct PluginCommand::Session
+{
+    explicit Session(const std::string& config)
+        : managed(config)
+    {
+    }
+    process::ManagedProcess managed;
+};
+
+void PluginCommand::TrackIdentityInput()
+{
+    descriptionInputs.push_back(std::filesystem::absolute(DefaultPluginIdentityPath()).lexically_normal().string());
+}
+
+std::optional<std::string> FindBuiltinDisplayName(std::string_view pluginId, std::string& error)
+{
+    auto result = ResolvePluginIdentity(pluginId);
+    if (!result.identity) {
+        error = std::move(result.message);
+        return std::nullopt;
+    }
+    if (!result.identity->adapter.empty()) {
+        error = "内置插件的加载适配器不匹配";
+        return std::nullopt;
+    }
+    return std::move(result.identity->displayName);
+}
+
+std::optional<PluginIdentity> FindModelIdentity(
+    std::string_view functionType, std::string_view externalName, std::string& error
+)
+{
+    auto result = ResolveModelIdentity({std::string(functionType), std::string(externalName)});
+    if (!result.identity) {
+        error = std::move(result.message);
+        return std::nullopt;
+    }
+    auto& identity = *result.identity;
+    return PluginIdentity{
+        std::move(identity.pluginId), std::move(identity.displayName), std::move(identity.functionType),
+        std::move(identity.modelId)
+    };
+}
+
+void AddPluginRuntimeCompatibility(nlohmann::json& description)
+{
+    description["runtime_compatibility"] = DescribeRuntimeCompatibility();
+}
+
 int RunPluginMain(int argc, char** argv, std::string_view component, const std::function<int(PluginCommand&)>& handler)
 {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
     PluginCommand command;
     command.config = FLAGS_config;
-    std::unique_ptr<process::ManagedProcess> managed;
+    std::unique_ptr<PluginCommand::Session> session;
     const auto printInputs = [&command] {
         if (command.mode == PluginCommandMode::kDescribeConfig) {
             std::cerr << "DCP_DESCRIPTION_INPUTS=" << nlohmann::json(command.descriptionInputs).dump() << '\n';
@@ -53,22 +104,22 @@ int RunPluginMain(int argc, char** argv, std::string_view component, const std::
         } else if (FLAGS_verify) {
             command.mode = PluginCommandMode::kVerify;
         } else {
-            managed = std::make_unique<process::ManagedProcess>(command.config);
-            command.m_management = managed.get();
+            session = std::make_unique<PluginCommand::Session>(command.config);
+            command.m_session = session.get();
         }
         const auto code = handler(command);
         if (code != 0) {
             printInputs();
         }
-        if (managed) {
-            managed->Finish(code);
+        if (session) {
+            session->managed.Finish(code);
         }
         return code;
     } catch (const std::exception& error) {
         std::cerr << component << " 进程失败：" << error.what() << '\n';
         printInputs();
-        if (managed) {
-            managed->Finish(1);
+        if (session) {
+            session->managed.Finish(1);
         }
         log::Shutdown();
         return 1;
@@ -103,7 +154,8 @@ int RunPluginProcess(PluginLaunchOptions launch, PluginCreator creator, const Pl
     const auto logFile = options.logFile;
     int exitCode = 0;
     {
-        PluginHostApp app(std::move(options), std::move(creator), command ? command->m_management : nullptr);
+        auto* management = command && command->m_session ? &command->m_session->managed : nullptr;
+        PluginHostApp app(std::move(options), std::move(creator), management);
         log::Init(logging, logFile);
         // 初始加载失败也可能产生在途借用，启动之前即挂接独立退出保障。
         HostProcessExitGuard exitGuard(app.ShutdownSignal());

@@ -8,6 +8,7 @@
 #include <string_view>
 #include <utility>
 
+#include "contracts/PluginContract.h"
 #include "infra/crypto/Sha256.h"
 #include "infra/log/Log.h"
 
@@ -64,7 +65,36 @@ bool IsSnapshotFilename(const std::filesystem::path& path)
 }
 }  // namespace
 
-InputSnapshotWriter::InputSnapshotWriter(const InputSnapshotOptions& configuration)
+InputSnapshotWriter::InputSnapshotWriter(const std::filesystem::path& directory)
+    : InputSnapshotWriter(std::make_unique<Impl>(InputSnapshotOptions{.directory = directory}))
+{
+}
+
+InputSnapshotWriter::InputSnapshotWriter(std::unique_ptr<Impl> impl)
+    : m_impl(std::move(impl))
+{
+}
+
+InputSnapshotWriter InputSnapshotAccess::Create(const InputSnapshotOptions& configuration)
+{
+    return InputSnapshotWriter(std::make_unique<InputSnapshotWriter::Impl>(configuration));
+}
+
+InputSnapshotWriter::~InputSnapshotWriter() = default;
+
+bool InputSnapshotWriter::TrySubmit(
+    const std::string& requestId, const std::string& inputData, PayloadEncoding encoding
+) noexcept
+{
+    return m_impl->TrySubmit(requestId, inputData, encoding);
+}
+
+bool InputSnapshotWriter::Drain(std::chrono::steady_clock::time_point deadline)
+{
+    return m_impl->Drain(deadline);
+}
+
+InputSnapshotWriter::Impl::Impl(const InputSnapshotOptions& configuration)
     : m_configuration(configuration)
 {
     if (!m_configuration.enabled) {
@@ -79,12 +109,12 @@ InputSnapshotWriter::InputSnapshotWriter(const InputSnapshotOptions& configurati
     m_worker = std::thread([this] { Run(); });
 }
 
-InputSnapshotWriter::~InputSnapshotWriter()
+InputSnapshotWriter::Impl::~Impl()
 {
     static_cast<void>(Drain(std::chrono::steady_clock::time_point::max()));
 }
 
-bool InputSnapshotWriter::TrySubmit(
+bool InputSnapshotWriter::Impl::TrySubmit(
     const std::string& requestId, const std::string& inputData, execution_contract::PayloadEncoding encoding
 ) noexcept
 {
@@ -126,7 +156,7 @@ bool InputSnapshotWriter::TrySubmit(
     }
 }
 
-bool InputSnapshotWriter::Drain(std::chrono::steady_clock::time_point deadline)
+bool InputSnapshotWriter::Impl::Drain(std::chrono::steady_clock::time_point deadline)
 {
     std::lock_guard<std::mutex> drainLock(m_drainMutex);
     std::unique_lock<std::mutex> lock(m_mutex);
@@ -146,7 +176,7 @@ bool InputSnapshotWriter::Drain(std::chrono::steady_clock::time_point deadline)
     return true;
 }
 
-void InputSnapshotWriter::Run() noexcept
+void InputSnapshotWriter::Impl::Run() noexcept
 {
     for (;;) {
         std::optional<Snapshot> snapshot;
@@ -191,7 +221,7 @@ void InputSnapshotWriter::Run() noexcept
     }
 }
 
-void InputSnapshotWriter::PrepareDirectory(std::size_t incomingBytes)
+void InputSnapshotWriter::Impl::PrepareDirectory(std::size_t incomingBytes)
 {
     if (incomingBytes > m_configuration.diskBytes) {
         throw std::length_error("原始正文 超过快照磁盘额度");
@@ -244,7 +274,7 @@ void InputSnapshotWriter::PrepareDirectory(std::size_t incomingBytes)
     }
 }
 
-void InputSnapshotWriter::Write(const Snapshot& snapshot)
+void InputSnapshotWriter::Impl::Write(const Snapshot& snapshot)
 {
     PrepareDirectory(snapshot.inputData.size());
     const auto digest = crypto::Sha256::Calculate(snapshot.requestId);

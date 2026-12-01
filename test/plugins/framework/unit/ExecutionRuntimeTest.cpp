@@ -23,6 +23,7 @@
 
 #include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/api/PluginCaller.h"
 #include "plugins/framework/execution/ExecutionRuntime.h"
 #include "plugins/framework/execution/ExecutionTracker.h"
 #include "plugins/framework/execution/RuntimeAdmission.h"

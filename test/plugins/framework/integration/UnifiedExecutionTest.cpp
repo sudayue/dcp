@@ -23,6 +23,7 @@
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/api/PluginCaller.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/execution/ExecutionRuntime.h"
 #include "support/PortUtils.h"

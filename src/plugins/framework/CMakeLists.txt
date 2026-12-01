@@ -2,8 +2,19 @@
 find_package(Threads REQUIRED)
 add_library(dcp_plugin_api STATIC api/Plugin.cpp api/PluginExecutionContext.cpp api/PluginExecutionRequest.cpp)
 target_compile_features(dcp_plugin_api PUBLIC cxx_std_20)
-target_include_directories(dcp_plugin_api PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>" "$<INSTALL_INTERFACE:include>")
-target_link_libraries(dcp_plugin_api PUBLIC dcp_execution_contract PRIVATE dcp::warnings)
+target_include_directories(dcp_plugin_api PUBLIC
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/sdk/include>" "$<INSTALL_INTERFACE:include>")
+target_link_libraries(dcp_plugin_api PRIVATE dcp_execution_contract dcp::warnings)
+
+add_library(dcp_plugin_log STATIC api/PluginLog.cpp)
+target_compile_features(dcp_plugin_log PUBLIC cxx_std_20)
+target_include_directories(dcp_plugin_log PUBLIC
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/sdk/include>" "$<INSTALL_INTERFACE:include>")
+target_link_libraries(dcp_plugin_log PRIVATE dcp::log dcp::warnings)
+# spdlog 通过共享库间接加载 fmt。CMake 3.16 只跨静态库的私有依赖传递链接项。
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(dcp_plugin_log INTERFACE "-Wl,--disable-new-dtags")
+endif()
 
 add_library(dcp_plugin_identity_resolver STATIC application/PluginIdentityResolver.cpp)
 target_link_libraries(dcp_plugin_identity_resolver PUBLIC dcp_execution_contract PRIVATE SQLite::SQLite3 dcp::warnings)
@@ -38,9 +49,11 @@ target_link_libraries(dcp_plugin_json_input
     PRIVATE dcp::warnings)
 
 add_library(dcp_plugin_input_snapshot STATIC input/InputSnapshotWriter.cpp)
+target_include_directories(dcp_plugin_input_snapshot PUBLIC
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/sdk/include>" "$<INSTALL_INTERFACE:include>")
 target_link_libraries(dcp_plugin_input_snapshot
-    PUBLIC dcp_execution_contract
-    PRIVATE dcp::crypto dcp::log Threads::Threads dcp::warnings)
+    PUBLIC nlohmann_json::nlohmann_json
+    PRIVATE dcp_execution_contract dcp::crypto dcp::log Threads::Threads dcp::warnings)
 
 add_library(dcp_plugin_registration STATIC registration/RegistrationSession.cpp)
 target_link_libraries(dcp_plugin_registration PUBLIC dcp_execution_contract PRIVATE dcp::log dcp::warnings)
@@ -91,7 +104,6 @@ add_library(dcp_plugin_application STATIC
 target_link_libraries(dcp_plugin_application
     PUBLIC
         dcp_plugin_api
-        dcp::config
         nlohmann_json::nlohmann_json
     PRIVATE
         dcp_plugin_runtime

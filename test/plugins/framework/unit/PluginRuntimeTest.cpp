@@ -11,7 +11,7 @@
 
 #include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/execution/PluginContextPorts.h"
+#include "plugins/framework/api/PluginContextPorts.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "support/ExecutionFixture.h"
 #include "support/NativeTaskTestSupport.h"
@@ -635,10 +635,11 @@ TEST_F(PluginRuntimeTest, EmptyMandatoryBindingNeverEntersBusiness)
 TEST(PluginExecutionContextTest, ProgressUsesTheSameBoundedContractAsTheTracker)
 {
     std::size_t delivered = 0;
-    auto context = PluginContextPorts{
+    PluginContextPorts ports{
         [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; }, [] { return false; },
         [&](WorkflowProgress) { ++delivered; }
-    }.Bind();
+    };
+    auto context = ports.Bind();
     EXPECT_NO_THROW(context.ReportProgress({std::string(128, 's'), 1, 1}));
     EXPECT_NO_THROW(context.ReportProgress({"unknown-total", 2, 0}));
     EXPECT_THROW(context.ReportProgress({"", 0, 0}), std::invalid_argument);

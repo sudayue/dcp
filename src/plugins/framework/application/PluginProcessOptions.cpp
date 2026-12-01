@@ -46,56 +46,126 @@ std::filesystem::path ResolvePluginDataDirectory(std::string_view component, std
 }
 }  // namespace
 
+struct PluginConfig::Impl
+{
+    explicit Impl(const std::filesystem::path& path)
+        : reader(path)
+    {
+    }
+    YamlReader reader;
+};
+
+struct PluginLaunchOptions::Settings
+{
+    std::string component;
+    std::string endpoint;
+    std::string platformEndpoint;
+    std::string instanceName;
+    log::LogConfig logging;
+};
+
+struct PluginLaunchAccess
+{
+    static PluginLaunchOptions Read(const YamlReader& reader, std::string_view component, PluginInstanceFields fields)
+    {
+        auto settings = std::make_shared<PluginLaunchOptions::Settings>();
+        settings->component = component;
+        settings->logging = log::LoadLogConfig(reader);
+        reader.Fill("platform_endpoint", settings->platformEndpoint);
+        if (fields == PluginInstanceFields::kRequired) {
+            settings->endpoint = reader.Get<std::string>("endpoint");
+            settings->instanceName = reader.Get<std::string>("instance_name");
+            if (settings->instanceName.empty()) {
+                throw std::invalid_argument("实例 YAML 必须指定非空 instance_name");
+            }
+        } else {
+            reader.Fill("endpoint", settings->endpoint);
+            reader.Fill("instance_name", settings->instanceName);
+        }
+        PluginLaunchOptions options;
+        options.m_settings = std::move(settings);
+        return options;
+    }
+
+    static const PluginLaunchOptions::Settings& Settings(const PluginLaunchOptions& options)
+    {
+        static const PluginLaunchOptions::Settings kDefaults;
+        return options.m_settings ? *options.m_settings : kDefaults;
+    }
+};
+
+PluginConfig::PluginConfig(const std::filesystem::path& path)
+    : m_impl(std::make_unique<Impl>(path))
+{
+}
+
+PluginConfig::~PluginConfig() = default;
+
+bool PluginConfig::Contains(std::string_view key) const
+{
+    return m_impl->reader.Contains(key);
+}
+
+std::string PluginConfig::ReadString(std::string_view key) const
+{
+    return m_impl->reader.Get<std::string>(key);
+}
+
+std::int64_t PluginConfig::ReadInteger(std::string_view key) const
+{
+    return m_impl->reader.Get<std::int64_t>(key);
+}
+
+std::size_t PluginConfig::ReadCountOr(std::string_view key, std::size_t fallback) const
+{
+    return m_impl->reader.GetOr(key, fallback);
+}
+
+std::vector<std::string> PluginConfig::ReadStringList(std::string_view key) const
+{
+    return m_impl->reader.Get<std::vector<std::string>>(key);
+}
+
+PluginLaunchOptions ReadPluginLaunchOptions(
+    const PluginConfig& configuration, std::string_view component, PluginInstanceFields fields
+)
+{
+    return ReadPluginLaunchOptions(configuration.m_impl->reader, component, fields);
+}
+
 PluginLaunchOptions ReadPluginLaunchOptions(
     const YamlReader& reader, std::string_view component, PluginInstanceFields fields
 )
 {
-    PluginLaunchOptions options;
-    options.component = component;
-    const auto logging = log::LoadLogConfig(reader);
-    options.logLevel = logging.level;
-    options.logConsole = logging.console;
-    reader.Fill("platform_endpoint", options.platformEndpoint);
-    if (fields == PluginInstanceFields::kRequired) {
-        options.endpoint = reader.Get<std::string>("endpoint");
-        options.instanceName = reader.Get<std::string>("instance_name");
-        if (options.instanceName.empty()) {
-            throw std::invalid_argument("实例 YAML 必须指定非空 instance_name");
-        }
-    } else {
-        reader.Fill("endpoint", options.endpoint);
-        reader.Fill("instance_name", options.instanceName);
-    }
-    return options;
+    return PluginLaunchAccess::Read(reader, component, fields);
 }
 
 std::filesystem::path PluginDataDirectory(const PluginLaunchOptions& options)
 {
-    const std::string_view name = options.instanceName.empty() ? options.component : options.instanceName;
-    return ResolvePluginDataDirectory(options.component, name);
+    const auto& settings = PluginLaunchAccess::Settings(options);
+    const std::string_view name = settings.instanceName.empty() ? settings.component : settings.instanceName;
+    return ResolvePluginDataDirectory(settings.component, name);
 }
 
 PluginProcessOptions MakePluginProcessOptions(const PluginLaunchOptions& launch)
 {
     PluginProcessOptions options;
-    options.endpoint = launch.endpoint;
-    options.platformEndpoint = launch.platformEndpoint;
-    options.instanceName = launch.instanceName;
+    const auto& settings = PluginLaunchAccess::Settings(launch);
+    options.endpoint = settings.endpoint;
+    options.platformEndpoint = settings.platformEndpoint;
+    options.instanceName = settings.instanceName;
     options.adapter = launch.adapter;
-    options.logging.level = launch.logLevel;
-    options.logging.console = launch.logConsole;
+    options.logging = settings.logging;
     options.descriptionInputs.insert(
         options.descriptionInputs.begin(), launch.descriptionInputs.begin(), launch.descriptionInputs.end()
     );
     options.maxRunning = launch.maxRunning;
     options.allowedThreads = launch.allowedThreads;
-    options.enabledOperations = launch.enabledOperations;
-    options.operationLimits = launch.operationLimits;
     if (launch.executionTimeout) {
         options.executionTimeout = *launch.executionTimeout;
     }
-    if (!launch.component.empty()) {
-        ConfigurePluginPaths(options, launch.component);
+    if (!settings.component.empty()) {
+        ConfigurePluginPaths(options, settings.component);
     }
     return options;
 }

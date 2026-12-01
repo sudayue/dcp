@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 
+#include "contracts/PluginRegistration.h"
 #include "plugins/framework/api/PluginExecutionConfig.h"
 
 namespace dcp::plugin {

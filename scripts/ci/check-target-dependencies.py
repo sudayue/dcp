@@ -392,7 +392,8 @@ def layer_source_errors(path, source):
                 or re.search(r"(?:\.|->)\s*(?:set_)?(?:expected|requester|reporter|caller_node|caller_plugin|plugin|node|control)_instance_id\s*\(", code)):
             errors.append(f"整代装配禁止解释协议身份：{path}")
     for include in includes:
-        candidates = [Path(path).parent / include, ROOT / "src" / include,
+        sdk_root = ROOT / "sdk/include"
+        candidates = [Path(path).parent / include, sdk_root / include, ROOT / "src" / include,
                       ROOT / "src/platform" / include, ROOT / "src/modules" / include,
                       ROOT / "plugins/acoustic/src" / include]
         dependency = next((header_owner(candidate) for candidate in candidates if header_owner(candidate)), None)
@@ -401,10 +402,10 @@ def layer_source_errors(path, source):
             source_root = ROOT / "src"
             internal_header = any(
                 candidate.is_file() and candidate.resolve().is_relative_to(source_root)
-                and candidate.resolve().relative_to(source_root).as_posix() not in SDK_AUTHOR_HEADERS
                 for candidate in candidates
             )
-            if internal_header or include.endswith(".pb.h") or include.startswith(("brpc/", "google/protobuf/")):
+            if (internal_header or (include.startswith("dcp/plugin/") and include not in SDK_AUTHOR_HEADERS)
+                    or include.endswith(".pb.h") or include.startswith(("brpc/", "google/protobuf/", "yaml-cpp/"))):
                 errors.append(f"插件只能包含公开 SDK 头：{path}: {include}")
         if generation and (include.endswith(".pb.h") or include.startswith("google/protobuf/")
                            or include == "dcp/ProtocolVersion.h"):
@@ -442,6 +443,7 @@ def check_layer_sources(root=ROOT):
                     if not (root / relative).is_file():
                         errors.append(f"职责声明文件不存在：{relative}")
     paths = list((root / "src").rglob("*"))
+    paths.extend((root / "sdk/include").rglob("*"))
     for directory in (root / "plugins").glob("*/src"):
         paths.extend(directory.rglob("*"))
     for path in sorted(paths):
@@ -582,6 +584,31 @@ def json_definition_errors(record, headers):
     return errors
 
 
+def plugin_header_errors(record, headers, build_dir):
+    """具体插件的搜索路径和实际头闭包都必须停在作者边界。"""
+    if record.target not in PLUGIN_IMPLEMENTATIONS:
+        return []
+    source_root = ROOT / "src"
+    sdk_root = ROOT / "sdk/include"
+    errors = []
+    arguments = iter(record.arguments)
+    for argument in arguments:
+        option = re.fullmatch(r"(-I|-isystem|-iquote|-idirafter)(.*)", argument)
+        if option:
+            directory = option[2] or next(arguments, "")
+            if directory and (build_dir / directory).resolve().is_relative_to(source_root):
+                errors.append(f"插件编译命令暴露 DCP 内部头路径：{record.target} -> {directory}")
+    for header in headers:
+        resolved = (build_dir / header).resolve()
+        name = resolved.as_posix()
+        outside_manifest = (resolved.is_relative_to(sdk_root) and
+                            resolved.relative_to(sdk_root).as_posix() not in SDK_AUTHOR_HEADERS)
+        if (resolved.is_relative_to(source_root) or outside_manifest or name.endswith(".pb.h") or
+                re.search(r"/(?:brpc|google/protobuf|yaml-cpp|spdlog|fmt)/", name)):
+            errors.append(f"插件实际包含非作者头：{record.target} -> {header}")
+    return errors
+
+
 def check_compilation_policy(records, build_dir):
     """所有项目编译单元遵守标准分区，已编译 JSON 消费者遵守同一宏配置。"""
     if not (build_dir / "build.ninja").is_file():
@@ -603,12 +630,15 @@ def check_compilation_policy(records, build_dir):
         if not record.object_path.is_file():
             if record.target in CXX17_TARGETS:
                 errors.append(f"缺少 C++17 兼容边界已编译对象：{record.object_path}")
+            if record.target in PLUGIN_IMPLEMENTATIONS:
+                errors.append(f"缺少插件 SDK 边界检查所需的已编译对象：{record.object_path}")
             continue
         dependencies = read_object_dependencies(record, build_dir)
         if "(VALID)" not in dependencies.text or not dependencies.headers:
             errors.append(f"缺少 JSON 功能面检查所需的有效头闭包：{record.object_path}")
             continue
         errors.extend(json_definition_errors(record, dependencies.headers))
+        errors.extend(plugin_header_errors(record, dependencies.headers, build_dir))
     return errors
 
 

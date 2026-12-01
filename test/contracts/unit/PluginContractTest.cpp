@@ -179,12 +179,12 @@ TEST(PluginContractTest, SelectsOnlyExactReleaseAndSupportedOperation)
 {
     const auto contract = MakeDescriptor().contract;
     PluginSelection selected{contract.release, "model.invoke"};
-    EXPECT_TRUE(contract.Matches(selected));
+    EXPECT_TRUE(MatchesPluginSelection(contract, selected));
     selected.release.version = "2.0";
-    EXPECT_FALSE(contract.Matches(selected));
+    EXPECT_FALSE(MatchesPluginSelection(contract, selected));
     selected.release.version = contract.release.version;
     selected.operation = "missing";
-    EXPECT_FALSE(contract.Matches(selected));
+    EXPECT_FALSE(MatchesPluginSelection(contract, selected));
 }
 
 TEST(PluginContractTest, InputSelectionPreservesTheInstancesFixedResultLimit)

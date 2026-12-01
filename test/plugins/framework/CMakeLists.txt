@@ -47,7 +47,8 @@ dcp_add_gtest(dcp_plugin_host_lifecycle_test
     MODULE plugin_framework LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginHostLifecycleTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp_protocol_plugin_registration_service dcp::brpc pthread
+    LIBS dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp_protocol_plugin_registration_service
+         dcp::brpc dcp::config pthread
 )
 set_tests_properties(dcp_plugin_host_lifecycle_test PROPERTIES TIMEOUT 30)
 
@@ -123,6 +124,7 @@ dcp_add_gtest(dcp_plugin_process_options_test
 dcp_add_gtest(dcp_plugin_json_input_test
     MODULE plugin_framework LAYER unit
     SOURCES unit/JsonInputTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
     LIBS dcp_plugin_json_input)
 dcp_add_gtest(dcp_plugin_input_snapshot_writer_test
     MODULE plugin_framework LAYER integration
@@ -132,6 +134,7 @@ dcp_add_gtest(dcp_plugin_input_snapshot_writer_test
 dcp_add_gtest(dcp_plugin_instance_setup_test
     MODULE plugin_framework LAYER unit
     SOURCES unit/PluginInstanceSetupTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
     LIBS dcp_plugin_application)
 
 if(DCP_BUILD_PLATFORM)

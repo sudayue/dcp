@@ -32,7 +32,7 @@ def isolated_command(temporary):
         "import os, subprocess, sys\n"
         "subprocess.run(['mount', '--make-rprivate', '/'], check=True)\n" +
         "".join("subprocess.run(['mount', '--bind', " + repr(str(empty)) + ", " +
-                repr(str(ROOT / folder)) + "], check=True)\n" for folder in ("src", "test", "plugins")) +
+                repr(str(ROOT / folder)) + "], check=True)\n" for folder in ("src", "test", "plugins", "sdk")) +
         "os.execvp(sys.argv[1], sys.argv[1:])\n",
         encoding="utf-8",
     )
@@ -133,21 +133,34 @@ class PluginSdkTest(unittest.TestCase):
             (source / "CMakeLists.txt").write_text("""cmake_minimum_required(VERSION 3.16)
 project(sdk_consumer LANGUAGES CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-find_package(DcpPluginSdk CONFIG REQUIRED COMPONENTS author_api_v2)
-if(TARGET dcp::plugin_runtime OR TARGET dcp::plugin_rpc OR TARGET dcp::protocol_task_execution)
+find_package(DcpPluginSdk CONFIG REQUIRED COMPONENTS author_api_v4)
+if(TARGET dcp::plugin_runtime OR TARGET dcp::plugin_rpc OR TARGET dcp::protocol_task_execution OR TARGET dcp::log
+        OR TARGET dcp::config OR TARGET dcp::plugin_identity_resolver OR TARGET dcp::execution_contract)
     message(FATAL_ERROR "内部链接目标使用了公开目标名")
 endif()
 add_executable(sdk_consumer Main.cpp)
-add_executable(api_consumer Api.cpp)
-target_link_libraries(api_consumer PRIVATE dcp::plugin_api dcp::warnings)
+add_library(compute_adapter STATIC Api.cpp)
+add_executable(api_consumer ApiMain.cpp)
+add_executable(workflow_consumer Workflow.cpp)
+target_link_libraries(compute_adapter PRIVATE dcp::plugin_api dcp::plugin_log dcp::warnings)
+target_link_libraries(api_consumer PRIVATE compute_adapter)
+target_link_libraries(workflow_consumer PRIVATE dcp::plugin_api dcp::warnings)
 target_link_libraries(sdk_consumer PRIVATE dcp::plugin_application dcp::plugin_json_input
-    dcp::plugin_input_snapshot dcp::log dcp::warnings)
+    dcp::plugin_input_snapshot dcp::plugin_log dcp::warnings)
 """)
             (source / "Api.cpp").write_text(r"""#include <string>
 #include <utility>
-#include "plugins/framework/api/Plugin.h"
-int main()
+#include <dcp/plugin/Plugin.h>
+#if defined(DCP_PLUGIN_WORKFLOW_H) || defined(DCP_PLUGIN_PROCESS_H) || defined(DCP_PLUGIN_INPUT_H) || \
+    defined(DCP_CONTRACTS_EXECUTION_CALL_H) || defined(DCP_CONTRACTS_PLUGIN_REGISTRATION_H)
+#error 普通计算依赖了工作流或平台装配的头
+#endif
+template <typename TContext>
+concept ExposesStopPort = requires(TContext context) { context.stopRequested; };
+static_assert(!ExposesStopPort<dcp::plugin::PluginExecutionContext>);
+int RunCompute()
 {
+    dcp::plugin::LogPlugin(dcp::plugin::PluginLogLevel::kInfo, [] { return "计算 SDK 消费测试"; });
     dcp::plugin::ExecutionRequest request("id", "compute", std::string("a\0b", 3));
     auto moved = std::move(request);
     if (moved.Input() != std::string("a\0b", 3)) return 1;
@@ -161,12 +174,21 @@ int main()
     return assigned.Input().empty() ? 0 : 3;
 }
 """)
+            (source / "ApiMain.cpp").write_text("int RunCompute();\nint main() { return RunCompute(); }\n", encoding="utf-8")
+            (source / "Workflow.cpp").write_text("""#include <dcp/plugin/Plugin.h>
+#include <dcp/plugin/Workflow.h>
+int main()
+{
+    dcp::plugin::PluginExecutionContext context;
+    const auto result = context.ForPlugin("test.child").Call("compute", std::string{});
+    return result.Code() == dcp::execution_contract::ExecutionCode::kInternal ? 0 : 1;
+}
+""", encoding="utf-8")
             headers = sorted(path.relative_to(sdk / "include").as_posix()
-                             for path in (sdk / "include").rglob("*.h"))
-            self.assertFalse(any("execution/" in header or "PluginHostApp" in header for header in headers))
-            self.assertFalse(any(header.endswith(".pb.h") for header in headers))
-            self.assertFalse(any(header.endswith(("PluginProcessOptions.h", "PluginIdentityCatalog.h", "LogConfig.h"))
-                                 for header in headers))
+                             for path in (sdk / "include").rglob("*") if path.is_file())
+            self.assertEqual(headers, [
+                f"dcp/plugin/{name}.h" for name in ("Input", "Plugin", "Process", "Types", "Workflow")
+            ])
             (source / "Main.cpp").write_text(
                 "".join('#include "' + header + '"\n' for header in headers) + """
 #include <stdexcept>
@@ -192,6 +214,7 @@ int main(int argc, char** argv)
                  "-DCMAKE_PREFIX_PATH=" + str(sdk)])
             run(["cmake", "--build", build, "--parallel", "2"])
             run([build / "api_consumer"])
+            run([build / "workflow_consumer"])
             run([build / "sdk_consumer", "--inspect"])
             described = subprocess.run([*wrapper, str(build / "sdk_consumer"), "--describe_config"],
                                        capture_output=True, text=True, timeout=10)
@@ -203,9 +226,10 @@ int main(int argc, char** argv)
             self.assertIn("不能同时启用", invalid.stderr)
             commands = (build / "compile_commands.json").read_text()
             api = next(entry for entry in json.loads(commands) if entry["file"].endswith("/Api.cpp"))
-            for runtime_dependency in ("brpc", "protobuf", "yaml-cpp", "spdlog"):
+            for runtime_dependency in ("brpc", "protobuf", "yaml-cpp", "spdlog", "fmt/"):
                 self.assertNotIn(runtime_dependency, api["command"])
             self.assertNotIn(str(ROOT / "src"), commands)
+            self.assertNotIn(str(ROOT / "sdk" / "include"), commands)
             self.assertNotIn(str(original), commands)
 
 if __name__ == "__main__":

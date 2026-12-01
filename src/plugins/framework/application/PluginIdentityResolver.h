@@ -25,7 +25,7 @@ enum class IdentityResolveStatus
 };
 
 /** @brief 静态目录确认的实现身份；不含发布版本、实时实例或调度状态。 */
-struct PluginIdentity
+struct CatalogPluginIdentity
 {
     std::string pluginId;
     std::string displayName;  ///< 可选运维元数据，原值保留；缺失为空字符串。
@@ -44,7 +44,7 @@ struct ModelIdentityMatch
 struct PluginIdentityResolveResult
 {
     IdentityResolveStatus status = IdentityResolveStatus::kDatabaseError;
-    std::optional<PluginIdentity> identity;
+    std::optional<CatalogPluginIdentity> identity;
     std::string message;
 };
 

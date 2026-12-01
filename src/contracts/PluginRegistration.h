@@ -16,26 +16,6 @@
 #include "PluginContract.h"
 
 namespace dcp {
-/** @brief 发布或模型包允许部署达到的上限；不表示实际配置或实时占用。 */
-struct PluginPublishedLimits
-{
-    std::size_t maxActiveExecutions = 0;
-    std::size_t maxQueuedTasks = 0;
-    std::size_t maxQueuedInputBytes = 0;
-    std::size_t maxInputBytes = 0;
-    std::size_t maxResultBytes = 0;
-    /** @brief 活动数、输入及结果上限为正；允许排队时字节预算为正。 */
-    std::optional<std::string> Validate() const;
-    friend bool operator==(const PluginPublishedLimits&, const PluginPublishedLimits&) noexcept = default;
-};
-/** @brief 本实例已启用的完整操作合同及实际单次字节上限。 */
-struct EnabledOperation
-{
-    PluginOperation operation;
-    std::size_t maxInputBytes = 0;
-    std::size_t maxResultBytes = 0;
-    friend bool operator==(const EnabledOperation&, const EnabledOperation&) noexcept = default;
-};
 enum class PluginCapabilityFailure
 {
     kContractNotFound,

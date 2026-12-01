@@ -29,7 +29,9 @@
 
 #include "../PluginTestFixture.h"
 #include "contracts/PluginContract.h"
+#include "infra/config/YamlReader.h"
 #include "plugin_registration_service.pb.h"
+#include "plugins/framework/api/PluginCaller.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginProcessMain.h"
 #include "support/ExecutionFixture.h"
@@ -204,8 +206,9 @@ TEST(PluginProcessDeathTest, SigtermDuringCreationPreservesQuitRequestAndComplet
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     ASSERT_EXIT(
         {
-            PluginLaunchOptions options;
-            options.endpoint = "127.0.0.1:1";
+            auto options = ReadPluginLaunchOptions(
+                YamlReader::FromNode(YAML::Load("endpoint: 127.0.0.1:1")), "", PluginInstanceFields::kOptional
+            );
             bool quitObserved = false;
             const auto exitCode =
                 RunPluginProcess(std::move(options), [&quitObserved](std::string& error) -> std::unique_ptr<Plugin> {

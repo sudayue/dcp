@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include "plugins/framework/api/PluginContextPorts.h"
 #include "plugins/framework/input/JsonInput.h"
 
 namespace dcp::plugin {
@@ -43,8 +44,9 @@ TEST(JsonInputTest, RejectsMalformedInputAndExcessiveNesting)
 
 TEST(JsonInputTest, ChecksCancellationAndDeadlineBeforeParsing)
 {
-    PluginExecutionContext context;
-    context.stopRequested = [] { return true; };
+    PluginContextPorts ports;
+    ports.stopRequested = [] { return true; };
+    auto context = ports.Bind();
     ExpectFailure("{", context, ExecutionCode::kCancelled);
     context.deadline = std::chrono::steady_clock::now();
     ExpectFailure("{}", context, ExecutionCode::kTimeout);
@@ -57,8 +59,9 @@ TEST(JsonInputTest, ChecksCancellationDuringParsing)
     const auto body = nlohmann::json(input).dump();
     for (const std::size_t stopAt : {2U, 4U}) {
         std::size_t queries = 0;
-        PluginExecutionContext context;
-        context.stopRequested = [&] { return ++queries >= stopAt; };
+        PluginContextPorts ports;
+        ports.stopRequested = [&] { return ++queries >= stopAt; };
+        auto context = ports.Bind();
         ExpectFailure(body, context, ExecutionCode::kCancelled);
         EXPECT_EQ(queries, stopAt);
     }

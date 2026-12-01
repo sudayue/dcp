@@ -15,9 +15,9 @@
 
 #include "ExecutionTracker.h"
 #include "ExecutorResultPolicy.h"
-#include "PluginContextPorts.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
+#include "plugins/framework/api/PluginContextPorts.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
@@ -43,7 +43,7 @@ public:
         if (outcome.IsSucceeded()) {
             return std::get<ExecutionSuccess>(outcome.value).receipt;
         }
-        return PluginExecutionContext::SummarizeFailure(outcome);
+        return SummarizeCallFailure(outcome);
     }
 
     struct Snapshot
@@ -800,7 +800,7 @@ struct ChildCallSession::Impl
         return results;
     }
 
-    PluginExecutionContext MakeContext(std::function<bool()> stopRequested)
+    PluginContextPorts MakePorts(std::function<bool()> stopRequested)
     {
         auto callChildren = [this](
                                 std::vector<WorkflowCall> invocations, CallOptions options,
@@ -826,11 +826,10 @@ struct ChildCallSession::Impl
         PluginContextPorts::TaskIdentity identity;
         identity.rootTaskId = budget.binding ? budget.binding->rootTaskId : request.requestId;
         identity.taskId = budget.binding ? budget.binding->taskId : request.requestId;
-        return PluginContextPorts{
+        return {
             std::move(callChildren), std::move(stopRequested), std::move(reportProgress), std::move(callLazyChildren),
             std::move(identity)
-        }
-            .Bind();
+        };
     }
 
     // 最后析构，覆盖请求和所有完成/停止捕获清理。
@@ -856,9 +855,9 @@ ChildCallSession::ChildCallSession(
 {
 }
 ChildCallSession::~ChildCallSession() = default;
-PluginExecutionContext ChildCallSession::MakeContext(std::function<bool()> stopRequested)
+PluginContextPorts ChildCallSession::MakePorts(std::function<bool()> stopRequested)
 {
-    return m_impl->MakeContext(std::move(stopRequested));
+    return m_impl->MakePorts(std::move(stopRequested));
 }
 bool ChildCallSession::ExecutionMayContinue() const noexcept
 {

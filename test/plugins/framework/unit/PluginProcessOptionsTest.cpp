@@ -85,16 +85,17 @@ TEST_F(PluginProcessOptionsTest, DefaultAcousticUsesOneDataDirectoryLevel)
 TEST_F(PluginProcessOptionsTest, AuthorPathsUseInstanceDirectoryAndKeepOptionalDiagnosticFields)
 {
     std::ofstream(m_path) << "instance_name: custom\nlogging:\n  level: WARN\n  console: true\n";
-    const YamlReader reader(m_path);
-    auto launch = ReadPluginLaunchOptions(reader, "acoustic", PluginInstanceFields::kOptional);
-    EXPECT_TRUE(launch.endpoint.empty());
-    EXPECT_EQ(launch.logLevel, "WARN");
-    EXPECT_TRUE(launch.logConsole);
+    const PluginConfig reader(m_path);
+    const auto launch = ReadPluginLaunchOptions(reader, "acoustic", PluginInstanceFields::kOptional);
+    const auto effective = MakePluginProcessOptions(launch);
+    EXPECT_TRUE(effective.endpoint.empty());
+    EXPECT_EQ(effective.logging.level, "WARN");
+    EXPECT_TRUE(effective.logging.console);
     EXPECT_EQ(PluginDataDirectory(launch) / "input_snapshots", "data/plugins/acoustic/custom/input_snapshots");
     EXPECT_THROW(ReadPluginLaunchOptions(reader, "acoustic"), std::runtime_error);
 
-    launch.component = "../outside";
-    EXPECT_THROW(PluginDataDirectory(launch), std::invalid_argument);
+    const auto invalid = ReadPluginLaunchOptions(reader, "../outside", PluginInstanceFields::kOptional);
+    EXPECT_THROW(PluginDataDirectory(invalid), std::invalid_argument);
 }
 
 TEST_F(PluginProcessOptionsTest, ComponentAndInstanceDetermineIsolatedPaths)

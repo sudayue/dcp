@@ -123,7 +123,8 @@ PluginTaskEndpoint 一次接纳监听配置，拥有 Delivery、RPC 和 Server�
 登记协议保留原 visibility 字段编号但不再读写该字段；旧宿主要求该字段，Platform 与插件须使用一致的新合同重新构建。
 公共 RPC 使用固定服务名，版本仅在接入握手双向校验；v18在v17操作输出集合与本次输出选择基础上追加CBOR编码，保留Begin/Commit与Close登记会话，Platform与插件同步重编切换。
 本机诊断使用所属对象的必要快照。
-PluginExecutionContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
+显式包含 <dcp/plugin/Workflow.h> 后可用 PluginExecutionContext::ForPlugin(std::string_view) 获取子调用入口。
+入口拥有逻辑插件 ID、借用当前上下文，Call(operation, rawParams) 支持单次、集合和惰性窗口。
 业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过 Execute 返回。
 普通、集合与惰性调用只继承父执行期限；各子操作使用自身固定结果上限，不继承父结果限制，也不提供按次覆盖参数。CallOptions 只控制窗口与失败策略。
 惰性准备直接返回原始正文；准备、排队和窗口等待消耗同一父期限，不创建默认的子调用执行窗口。
@@ -164,7 +165,7 @@ RegistrationSession 拥有当前 attempt、sessionId 和登记状态；心跳与
 执行授权端口空值表示成功、非空携带失败，且只能缩短原期限；响应丢失仅查询原授权，不能刷新期限或重执行。
 
 统一运行时只保存一份 PluginExecutionConfig，登记广告按需投影，不反向作为实例配置。
-`PluginExecutionContext::TaskIdentity` 只表达作者可见的根/当前任务关联；节点、插件和控制授权绑定留在机制层。
+内部 `PluginContextPorts::TaskIdentity` 只向作者上下文提供根/当前任务关联。节点、插件和控制授权绑定由机制维护。
 准备与正文移交使用有效领域对象；与来源无关的临时字段不保存到长期 Request。
 
 本代配置在 PluginRuntime 接纳后由共享不可变 PluginInstanceConfiguration 持有；执行机制和子调用预算共享

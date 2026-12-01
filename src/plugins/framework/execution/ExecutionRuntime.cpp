@@ -22,6 +22,7 @@
 #include "ExecutorResultPolicy.h"
 #include "RuntimeDrain.h"
 #include "infra/log/Log.h"
+#include "plugins/framework/api/PluginContextPorts.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
@@ -553,7 +554,8 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 run->Request(), std::move(childBudget), childOptions,
                 ChildCallHooks{[this, run] { Suspend(run); }, std::move(resume), run->Cleanup()}
             );
-            auto context = children->MakeContext(std::move(stopRequested));
+            auto ports = children->MakePorts(std::move(stopRequested));
+            auto context = ports.Bind();
             context.deadline = run->Budget().deadline;
             context.maxResultSize = run->Request().operation.maxResultBytes;
             context.allowedThreads = options.configuration->execution.allowedThreads;
@@ -569,7 +571,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                     ExecutionCode::kExecutionFailed, "读取任务输入失败：" + failure->message
                 );
             }
-            if (context.stopRequested()) {
+            if (context.StopRequested()) {
                 return ExecutorOutcome::Failed(ExecutionCode::kCancelled, "读取任务输入后已请求结束");
             }
             const auto selectedOutput =

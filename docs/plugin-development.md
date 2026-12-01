@@ -28,7 +28,7 @@ cmake --install build/release --prefix /tmp/dcp-plugin-sdk --component plugin_sd
 
 SDK 安装公共作者接口、宿主入口、JSON/快照等可选支持及静态链接所需实现库。
 CMake package 为 DcpPluginSdk，目标沿用现有名称：dcp::plugin_api、dcp::plugin_application、
-dcp::plugin_identity_resolver、dcp::plugin_json_input、dcp::plugin_input_snapshot，以及必要基础能力。
+dcp::plugin_json_input、dcp::plugin_input_snapshot、dcp::plugin_log，以及编译告警目标。
 无需额外包装类。内部库出现在链接闭包中不表示其内部头文件属于作者 API。
 
 SDK 版本跟随 DCP VERSION。第三方依赖仍由 Conan 提供，使用与 SDK 构建时相同的编译器、
@@ -55,13 +55,13 @@ ctest --test-dir build/release --output-on-failure
 联合构建直接复用 DCP 已有目标；独立构建通过 find_package 获取安装后的同一组目标：
 
 ~~~cmake
-find_package(DcpPluginSdk 2.0.0 EXACT CONFIG REQUIRED COMPONENTS author_api_v2)
+find_package(DcpPluginSdk 2.0.0 EXACT CONFIG REQUIRED COMPONENTS author_api_v4)
 add_executable(dcp_plugin_example src/ExampleMain.cpp src/ExamplePlugin.cpp)
 target_link_libraries(dcp_plugin_example PRIVATE dcp::plugin_application dcp::warnings)
 ~~~
 
 源代码实现 Plugin，并从 RunPluginMain 的业务回调调用 RunPluginProcess。资源初始化、执行、取消和真实排空合同保持。
-入口调用 ReadPluginLaunchOptions 从同一份 YAML 读取端点、实例名和日志选择，
+入口通过 PluginConfig 加载一次配置快照，再调用 ReadPluginLaunchOptions 交给 SDK 读取端点、实例名和日志选择，
 随后把插件自己的并发、算法线程及期限策略交给 PluginLaunchOptions。PluginDataDirectory 提供实例数据根；
 静态身份通过 SDK 默认目录查询，实例描述可补充插件实际读取的业务文件。
 实际需要 JSON 输入、快照或身份解析时再链接对应目标。
@@ -92,18 +92,19 @@ DCP 的固定入口是 `sdk/`：`CMakeLists.txt` 维护安装导出，`cmake/` �
 `prepare.py` 合并插件额外依赖并调用 Conan。插件 `conanfile.py` 只声明自己的
 `PluginConan.requires` 与 `default_options`，不复制 brpc/protobuf 等公共版本。
 
-源码不重复：公开作者头与其轻量值实现位于 `src/plugins/framework/api/`，
-业务值合同位于 `src/contracts/`；执行、通信与宿主实现仍在所属模块。
-安装包只交付公开头与预编译库，不交付内部运行时头或源文件。
+公开作者声明集中在 `sdk/include/dcp/plugin/`，安装包固定交付 Types、Plugin、Process、Workflow 和 Input 五个头。
+C++ 实现仍在各所属模块，构建会拒绝超出五个公开头的安装清单。
 SDK 安装导出以 DCP_PLUGIN_SDK_AUTHOR_TARGETS 为作者目标清单；dcp::_sdk_* 供宿主解析静态链接闭包。
-author_api_v2 标识当前 C++ 作者接口。独立构建需要从包含该组件的 DCP 源码将 SDK 安装到干净前缀。
+author_api_v4 标识当前 C++ 作者接口。独立构建需要从包含该组件的 DCP 源码将 SDK 安装到干净前缀。
 
-算法库不依赖 DCP。适配实现使用 `Plugin.h`、请求/上下文/结果等作者 API；
-程序入口使用 `PluginProcessMain.h`，由 `RunPluginMain` 处理通用 CLI 和受管进程，
+算法库独立编译。计算适配包含 `<dcp/plugin/Plugin.h>`，通过请求、结果和上下文执行计算。
+有子调用的适配层显式包含 `<dcp/plugin/Workflow.h>`，通过 `context.ForPlugin(...).Call(...)` 发起。
+程序入口使用 `<dcp/plugin/Process.h>`，由 `RunPluginMain` 处理通用 CLI 和受管进程，
 再用 `RunPluginProcess(options, creator, &command)` 启动宿主。
 业务自有的 inspect/verify、配置和身份规则留在插件。不得包含 HostApp、Shutdown、
 内部子调用端口、准入租约或实例代次配置；输入解析后可以 `ReleaseInput()` 提前释放信用。
-可选 JSON 输入、快照、日志和静态身份解析按实际使用链接，不让算法目标继承这些依赖。
+可选 JSON 输入和快照使用 `<dcp/plugin/Input.h>`。日志按需链接 `dcp::plugin_log`，
+SDK 在允许记录时才调用消息生成函数，并将结果交给宿主后端。
 
 SDK 只提供与自身构建平台/工具链/ABI/依赖选项一致的二进制消费合同；
 独立仓库仍应固定匹配的 SDK 版本和 Conan profile/lock。

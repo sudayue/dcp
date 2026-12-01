@@ -1,7 +1,8 @@
 # 插件作者接口
 
 本目录由 dcp_plugin_api 提供 Plugin、PluginExecutionConfig、PluginExecutionContext 和 ExecutorOutcome。
-作者只链接该目标与自身业务能力，不需要链接宿主或执行机制。
+普通计算包含 <dcp/plugin/Plugin.h> 并链接该目标。有子调用的代码显式包含 <dcp/plugin/Workflow.h>。
+使用日志时额外链接 dcp_plugin_log；消息由宿主后端写入。
 
 具体插件只从 Plugin 派生，必须实现唯一的 Execute(request, context)。直接计算、调用其他插件和汇总
 结果可以在同一次执行中组合；操作只发布名称和输入/输出编码。一个实体拥有完整发布合同、
@@ -28,5 +29,5 @@ PluginCaller 与上下文不得跨线程或越过作者调用返回。候选结�
 
 作者请求不公开准入租约、内部 Payload 或输入转移接口。运行时只注入不透明输入寿命；
 正文销毁后才归还信用，移动和显式 ReleaseInput 保持此顺序。
-PluginExecutionContext 的调用端口与装配构造器为私有；内部 PluginContextPorts 绑定现有会话，
-不安装到 SDK。外部通过 Execute 参数消费上下文，默认空上下文仅供无子调用的适配测试。
+宿主在本次 Execute 的栈上保活内部 PluginContextPorts，上下文同步借用端口直到析构。
+外部通过 Execute 参数消费上下文，默认空上下文供适配测试。

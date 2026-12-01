@@ -152,7 +152,7 @@ TEST(InputSnapshotWriterTest, WritesOriginalBytesWithSafeFilenameAndStopsIdempot
     SnapshotDirectory directory;
     InputSnapshotOptions configuration;
     configuration.directory = directory.Path();
-    InputSnapshotWriter writer(configuration);
+    auto writer = InputSnapshotAccess::Create(configuration);
     const std::string original = "{\n  \"NumThreads\": 4, \"freq\": 1000.000000\n}\n";
     ASSERT_TRUE(writer.TrySubmit("../../unsafe/request", original, PayloadEncoding::kJson));
     ASSERT_TRUE(AwaitFile(directory.Path()));
@@ -179,13 +179,13 @@ TEST(InputSnapshotWriterTest, SkipsOverBudgetAndDisabledRequestsWithoutFiles)
     configuration.directory = directory.Path();
     configuration.queueBytes = 512;
     {
-        InputSnapshotWriter writer(configuration);
+        auto writer = InputSnapshotAccess::Create(configuration);
         EXPECT_FALSE(writer.TrySubmit("too-large", std::string(512, 'x'), PayloadEncoding::kJson));
         EXPECT_TRUE(writer.Drain(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
     }
     configuration.enabled = false;
     {
-        InputSnapshotWriter writer(configuration);
+        auto writer = InputSnapshotAccess::Create(configuration);
         EXPECT_FALSE(writer.TrySubmit("disabled", "{}", PayloadEncoding::kJson));
         EXPECT_TRUE(writer.Drain(std::chrono::steady_clock::now()));
     }
@@ -198,7 +198,7 @@ TEST(InputSnapshotWriterTest, ActiveSnapshotContinuesToOccupyQueueBudget)
     InputSnapshotOptions configuration;
     configuration.directory = directory.Path();
     configuration.queueBytes = 1024;
-    InputSnapshotWriter writer(configuration);
+    auto writer = InputSnapshotAccess::Create(configuration);
     // Logger 先于 writer 析构并释放门闩，断言提前返回也不会留下等待自身的写入线程。
     PausedWriteLogger logger;
     EXPECT_FALSE(writer.TrySubmit("unspecified", "{}", PayloadEncoding::kUnspecified));
@@ -217,7 +217,7 @@ TEST(InputSnapshotWriterTest, IoFailureIsContainedAndQueueCanDrain)
     std::ofstream(blockedPath) << "already a file";
     InputSnapshotOptions configuration;
     configuration.directory = blockedPath;
-    InputSnapshotWriter writer(configuration);
+    auto writer = InputSnapshotAccess::Create(configuration);
     EXPECT_TRUE(writer.TrySubmit("cannot-create-directory", "{}", PayloadEncoding::kJson));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (captured.Text().find("异步正文快照写入失败") == std::string::npos &&
@@ -242,7 +242,7 @@ TEST(InputSnapshotWriterTest, RemovesExpiredOwnedFilesAndKeepsUnrelatedFiles)
     InputSnapshotOptions configuration;
     configuration.directory = directory.Path();
     configuration.diskBytes = 128;
-    InputSnapshotWriter writer(configuration);
+    auto writer = InputSnapshotAccess::Create(configuration);
     ASSERT_TRUE(writer.TrySubmit("within-disk", "{\"freq\":1000}", PayloadEncoding::kJson));
     // 过期文件可能在 worker 清理前仍存在，等实际清理完成才能证明 IO 行为。
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -289,7 +289,7 @@ TEST(InputSnapshotWriterTest, CleanupKeepsLookalikeNamesAndSymbolicLinks)
     std::filesystem::last_write_time(ownedPath, expiredTime);
     InputSnapshotOptions options;
     options.directory = directory.Path();
-    InputSnapshotWriter writer(options);
+    auto writer = InputSnapshotAccess::Create(options);
     ASSERT_TRUE(writer.TrySubmit("cleanup-layout", "{}", PayloadEncoding::kJson));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (std::filesystem::exists(ownedPath) && std::chrono::steady_clock::now() < deadline) {
@@ -312,7 +312,7 @@ TEST(InputSnapshotWriterTest, EvictsOldestOwnedFileToRespectDiskQuota)
     InputSnapshotOptions configuration;
     configuration.directory = directory.Path();
     configuration.diskBytes = 128;
-    InputSnapshotWriter writer(configuration);
+    auto writer = InputSnapshotAccess::Create(configuration);
     ASSERT_TRUE(writer.TrySubmit("new", "{\"freq\":1000}", PayloadEncoding::kJson));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (std::filesystem::exists(oldPath) && std::chrono::steady_clock::now() < deadline) {
@@ -329,7 +329,7 @@ TEST(InputSnapshotWriterTest, CleansExpiredSnapshotsWhileIdleWithoutAnotherSubmi
     InputSnapshotOptions configuration;
     configuration.directory = directory.Path();
     configuration.retention = std::chrono::seconds(1);
-    InputSnapshotWriter writer(configuration);
+    auto writer = InputSnapshotAccess::Create(configuration);
     ASSERT_TRUE(writer.TrySubmit("last-request", "{}", PayloadEncoding::kJson));
     ASSERT_TRUE(AwaitFile(directory.Path()));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -348,7 +348,7 @@ TEST(InputSnapshotWriterTest, PreservesOwnedProtobufBinaryAndCborBytesIncludingN
         SnapshotDirectory directory;
         InputSnapshotOptions options;
         options.directory = directory.Path();
-        InputSnapshotWriter writer(options);
+        auto writer = InputSnapshotAccess::Create(options);
         const std::string original{"a\0b\xff", 4};
         auto input = original;
         ASSERT_TRUE(writer.TrySubmit("binary-request", input, encoding));
@@ -369,7 +369,7 @@ TEST(InputSnapshotWriterTest, RejectsUnknownEncodingAndPreservesActiveWriteOnDra
     SnapshotDirectory directory;
     InputSnapshotOptions options;
     options.directory = directory.Path();
-    InputSnapshotWriter writer(options);
+    auto writer = InputSnapshotAccess::Create(options);
     PausedWriteLogger logger;
     // 故意传入未声明的编码，验证边界拒绝并保持后续写入能力；只豁免本行负例的枚举诊断。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)

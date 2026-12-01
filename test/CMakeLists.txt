@@ -55,7 +55,7 @@ if(DCP_PYTHON3_EXECUTABLE)
         NAME dcp_scripts_plugin_sdk_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/test/scripts/test_plugin_sdk.py
             --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_plugin_application dcp_plugin_json_input dcp_plugin_input_snapshot
+        BUILD_TARGETS dcp_plugin_application dcp_plugin_json_input dcp_plugin_input_snapshot dcp_plugin_log
         MODULE scripts LAYER integration TIMEOUT 120
     )
     dcp_add_script_test(

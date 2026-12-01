@@ -25,6 +25,7 @@
 #include "infra/identity/Uuid.h"
 #include "node_execution.pb.h"
 #include "plugins/framework/api/Plugin.h"
+#include "plugins/framework/api/PluginCaller.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
@@ -94,7 +95,7 @@ public:
             }
             std::filesystem::rename(temporary, m_configuration.marker);
             while (!std::filesystem::exists(m_configuration.release)) {
-                if (m_configuration.cooperative && context.stopRequested && context.stopRequested()) {
+                if (m_configuration.cooperative && context.StopRequested()) {
                     return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "测试挂起计算已停止");
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));

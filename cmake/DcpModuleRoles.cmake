@@ -38,7 +38,7 @@ function(dcp_finalize_module_roles)
             message(FATAL_ERROR "目标源码与职责声明不一致：${target}；实际=${compiled}；声明=${expected}")
         endif()
         foreach(file IN LISTS expected public private)
-            if(NOT EXISTS "${PROJECT_SOURCE_DIR}/${file}" OR NOT file MATCHES "^(src/|plugins/[^/]+/src/)")
+            if(NOT EXISTS "${PROJECT_SOURCE_DIR}/${file}" OR NOT file MATCHES "^(src/|plugins/[^/]+/src/|sdk/include/)")
                 message(FATAL_ERROR "模块职责声明文件不存在或不在生产源码内：${target} ${file}")
             endif()
             if(file IN_LIST claimed)
@@ -59,7 +59,8 @@ function(dcp_finalize_module_roles)
         )
         list(APPEND records "${record}")
     endforeach()
-    file(GLOB_RECURSE production LIST_DIRECTORIES false "${PROJECT_SOURCE_DIR}/src/*.cpp" "${PROJECT_SOURCE_DIR}/src/*.h")
+    file(GLOB_RECURSE production LIST_DIRECTORIES false
+        "${PROJECT_SOURCE_DIR}/src/*.cpp" "${PROJECT_SOURCE_DIR}/src/*.h" "${PROJECT_SOURCE_DIR}/sdk/include/*.h")
     foreach(plugin IN LISTS DCP_PLUGINS)
         file(GLOB_RECURSE plugin_production LIST_DIRECTORIES false
             "${PROJECT_SOURCE_DIR}/plugins/${plugin}/src/*.cpp"

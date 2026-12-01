@@ -4,14 +4,6 @@
 #include <array>
 
 namespace dcp {
-std::optional<std::string> PluginPublishedLimits::Validate() const
-{
-    if (maxActiveExecutions == 0 || (maxQueuedTasks != 0 && maxQueuedInputBytes == 0) || maxInputBytes == 0 ||
-        maxResultBytes == 0) {
-        return "发布部署上限的活动数、排队字节或输入/输出预算非法";
-    }
-    return std::nullopt;
-}
 std::optional<std::string> PluginAdvertisement::Validate() const
 {
     if (auto error = contract.Validate()) {

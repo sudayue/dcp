@@ -4,26 +4,9 @@
 #ifndef DCP_CONTRACTS_PLUGIN_CONTRACT_H
 #define DCP_CONTRACTS_PLUGIN_CONTRACT_H
 
-#include <cstddef>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <vector>
-
-namespace dcp::execution_contract {
-/** @brief 输入输出的业务编码；未绑定调用可待定，正式执行不得使用未指定值。 */
-enum class PayloadEncoding
-{
-    kUnspecified,
-    kJson,
-    kProtobuf,
-    kBinary,
-    kCbor,
-};
-}  // namespace dcp::execution_contract
+#include <dcp/plugin/Types.h>
 
 namespace dcp {
-using execution_contract::PayloadEncoding;
 /** @brief 外部元数据接纳限额；同一字段沿冻结内部调用链传递时不重复扫描。 */
 inline constexpr std::size_t kMaxPluginIdBytes = 128;
 inline constexpr std::size_t kMaxPluginOperationNameBytes = 128;
@@ -41,38 +24,7 @@ std::string_view PayloadEncodingName(PayloadEncoding encoding) noexcept;
  * 类型按 ASCII 转小写，ID 为去除前导零的正十进制；是否登记由目录查询判断。
  */
 std::optional<std::string> MakeModelPluginId(std::string_view functionType, std::string_view modelId);
-
-/** @brief 可被路由的业务操作；注册即允许根调用和合法父任务的子调用。 */
-struct PluginOperation
-{
-    std::string name;
-    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
-    /// 缺省输出；单次已选编码由执行绑定维护。
-    PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
-    std::vector<PayloadEncoding> outputEncodings;
-    PluginOperation() = default;
-    /** @brief 声明单输出操作，支持集合自动为默认编码的单元素集合。 */
-    PluginOperation(std::string name, PayloadEncoding inputEncoding, PayloadEncoding outputEncoding);
-    /** @brief 声明多输出操作；集合归一为枚举顺序，重复、空集合及非法默认由合同校验拒绝。 */
-    PluginOperation(
-        std::string name, PayloadEncoding inputEncoding, PayloadEncoding outputEncoding,
-        std::vector<PayloadEncoding> outputEncodings
-    );
-    friend bool operator==(const PluginOperation&, const PluginOperation&) noexcept = default;
-};
-
-/** @brief 请求未指定编码时选择操作默认值；未知或不属于支持集合时返回缺失。 */
-std::optional<PayloadEncoding> ResolveOutputEncoding(
-    const PluginOperation& operation, PayloadEncoding requested = PayloadEncoding::kUnspecified
-) noexcept;
-
-/** @brief 精确发布身份，不包含展示、实例配置或运行负载。 */
-struct PluginRelease
-{
-    std::string pluginId;
-    std::string version;
-    friend bool operator==(const PluginRelease&, const PluginRelease&) noexcept = default;
-};
+bool IsValidModelFunctionType(std::string_view type);
 
 /** @brief 申请某个逻辑插件的操作，版本尚由平台冻结表选择。 */
 struct PluginOperationRef
@@ -98,17 +50,12 @@ std::optional<std::string> ValidatePluginRelease(const PluginRelease& release);
 const PluginOperation* FindPluginOperation(
     const std::vector<PluginOperation>& operations, std::string_view name
 ) noexcept;
-/** @brief 一个发布的完整业务合同；展示信息和部署预算不参与合同一致性。 */
-struct PluginContract
-{
-    PluginRelease release;
-    std::vector<PluginOperation> operations;
-    /** @brief 校验发布身份与完整操作集合，不涉及部署或运行生命周期。 */
-    std::optional<std::string> Validate() const;
-    /** @brief 精确核对发布身份和注册操作。 */
-    bool Matches(const PluginSelection& selection) const noexcept;
-    friend bool operator==(const PluginContract&, const PluginContract&) noexcept = default;
-};
+/** @brief 请求未指定编码时选择操作默认值；未知或不属于支持集合时返回缺失。 */
+std::optional<PayloadEncoding> ResolveOutputEncoding(
+    const PluginOperation& operation, PayloadEncoding requested = PayloadEncoding::kUnspecified
+) noexcept;
 
+/** @brief 核对已冻结的发布与操作选择。 */
+bool MatchesPluginSelection(const PluginContract& contract, const PluginSelection& selection) noexcept;
 }  // namespace dcp
 #endif  // DCP_CONTRACTS_PLUGIN_CONTRACT_H

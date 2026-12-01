@@ -89,7 +89,7 @@ bool ReadText(sqlite3_stmt* statement, int column, std::size_t maxBytes, std::st
     return true;
 }
 
-bool ReadIdentity(sqlite3_stmt* statement, PluginIdentity& identity, std::string& error)
+bool ReadIdentity(sqlite3_stmt* statement, CatalogPluginIdentity& identity, std::string& error)
 {
     if (!ReadText(statement, 0, kMaxPluginIdBytes, identity.pluginId, error) ||
         !ReadText(statement, 1, kMaxPluginDisplayNameBytes, identity.displayName, error) ||
@@ -162,7 +162,7 @@ PluginIdentityResolveResult QueryIdentity(
         result.message = "插件静态身份查询失败：" + std::string(sqlite3_errmsg(database.get()));
         return result;
     }
-    PluginIdentity identity;
+    CatalogPluginIdentity identity;
     if (!ReadIdentity(statement.get(), identity, result.message)) {
         return result;
     }
@@ -210,14 +210,8 @@ PluginIdentityResolveResult ResolveModelIdentity(
 )
 {
     const auto& type = match.functionType;
-    const bool validType = !type.empty() && type.size() <= kMaxModelFunctionTypeBytes && type.front() >= 'a' &&
-                           type.front() <= 'z' && std::all_of(type.begin(), type.end(), [](char character) {
-                               return (character >= 'a' && character <= 'z') ||
-                                      (character >= '0' && character <= '9') || character == '.' || character == '_' ||
-                                      character == '-';
-                           });
-    if (!validType || match.externalName.empty() || match.externalName.size() > kMaxPluginDisplayNameBytes ||
-        match.externalName.find('\0') != std::string::npos) {
+    if (!IsValidModelFunctionType(type) || match.externalName.empty() ||
+        match.externalName.size() > kMaxPluginDisplayNameBytes || match.externalName.find('\0') != std::string::npos) {
         return {IdentityResolveStatus::kInvalidArgument, std::nullopt, "Model 类型或外部名称非法"};
     }
     return QueryIdentity(

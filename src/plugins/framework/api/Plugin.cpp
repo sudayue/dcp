@@ -3,6 +3,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "contracts/PluginContract.h"
+
 namespace dcp::plugin {
 Plugin::Plugin(PluginContract contract, std::string displayName, PluginPublishedLimits limits)
     : m_contract(std::move(contract))

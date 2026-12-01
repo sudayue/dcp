@@ -271,6 +271,7 @@ Generation 拥有出站 TaskInvocationClient、RegistrationSession 和入站 Plu
 ### 子调用
 
 作者使用 `PluginExecutionContext::ForPlugin(...).Call(operation, rawParams)`，仅提供业务字节并自行编解码。
+使用子调用的适配代码显式包含 `<dcp/plugin/Workflow.h>`。
 作者上下文只暴露根/当前 TaskIdentity，完整授权绑定由 Runtime 维护。
 单次、普通集合和惰性窗口共用调用端口、派发、等待、取消循环；CallOptions 只控制窗口和失败策略，
 不允许按次覆盖期限、结果上限或线程。全部调用继承父绝对期限，选择和操作编码来自冻结发布。
@@ -756,13 +757,15 @@ SDK 跟随 DCP VERSION，通过 CMake plugin_sdk 组件安装公共入口及实�
 
 ### 插件 SDK 的作者边界
 
-固定维护入口为 `sdk/`；源码按 api/contracts/宿主职责单一维护，安装只交付公开头、
+作者头集中在 `sdk/include/dcp/plugin/`，安装交付 Types、Plugin、Process、Workflow 和 Input 五个头、
 预编译静态库和 CMake package。`dcp::plugin_api` 提供作者值与行为，不引用运行时准入或存储实现；
 `dcp::plugin_application` 收拢公共 CLI、受管进程、信号、登记、通信及退出保障。
 PluginLaunchOptions 表达实例选择和算法资源策略；PluginDataDirectory 提供实例数据根。
 缓存、登记重试、RPC、会话和子调用预算由宿主内部装配。作者资源只获得有效操作、字节上限和活动执行额度。
 运行时代次配置、HostApp、Shutdown 和上下文装配端口不安装；插件算法目标不链接 SDK。
-公开的静态身份接口从 SDK 的默认目录只读查询。安装包以 author_api_v2 标识当前作者接口；
+普通执行接口只声明子调用入口，使用时显式包含 Workflow.h。停止查询及子调用借用宿主执行栈持有的端口。
+Process.h 通过私有配置快照和目录查询隐藏 YAML、目录路径及查询状态；Input.h 隐藏快照线程和队列。
+插件日志使用 Plugin.h 的日志函数。安装包以 author_api_v4 标识当前作者接口；
 CI 在隔离 DCP 源码后独立构建两个正式插件，联合构建检查插件只直接链接公开 SDK 目标。
 公共依赖版本、选项与标准库 ABI 唯一维护在 `sdk/conan/dependencies.py`；
 独立插件通过安装的 `prepare.py` 合并自身额外依赖，不复制框架依赖或发布另一套运行时。
