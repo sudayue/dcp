@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 
 #include "contracts/ExecutionOutcome.h"
@@ -80,7 +81,7 @@ struct JobResult
     JobResult& operator=(const JobResult&) = delete;
     std::size_t ByteSize() const noexcept { return body.ByteSize(); }
     bool IsMemory() const noexcept { return body.IsMemory(); }
-    const std::string& MemoryBytes() const { return body.MemoryBytes(); }
+    std::string_view MemoryBytes() const { return body.MemoryBytes(); }
     /** @brief 消费者已不再借用正文时主动释放全部结果资源。 */
     void Release();
     /** @brief 无发送块借用原正文时降冷；失败保持原正文及热信用。 */

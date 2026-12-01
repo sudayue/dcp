@@ -764,7 +764,7 @@ struct HttpServer::Impl
         body->admission = std::move(admission);
         if (auto* ordinary = std::get_if<std::string>(&response.body)) {
             body->result = JobResult(payload::Payload(std::move(*ordinary)));
-            const auto& bytes = body->result.body.MemoryBytes();
+            const auto bytes = body->result.body.MemoryBytes();
             if (!bytes.empty() && controller.response_attachment().append_user_data(
                                       const_cast<char*>(bytes.data()), bytes.size(), [body](void*) {}
                                   ) != 0) {

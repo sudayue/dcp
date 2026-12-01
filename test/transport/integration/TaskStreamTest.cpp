@@ -84,6 +84,7 @@ public:
         auto contract =
             Contract(request->request_id(), m_instance, *size, std::chrono::milliseconds(request->timeout()));
 
+        contract.request.maxResultSize = resultLimit;
         contract.inputEncoding = encoding;
         contract.outputEncoding = encoding;
         TaskStreamExecutorCallbacks callbacks;
@@ -147,7 +148,7 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_input ? m_input->input.ByteSize() : 0;
     }
-    void ReleaseResult()
+    void ReleaseResult(payload::Payload result = payload::Payload("late"))
     {
         TaskDone done;
         {
@@ -156,9 +157,9 @@ public:
             m_input.reset();
         }
         if (done) {
-            done(TaskOutcome::Succeeded(
-                encoding, payload::Payload("late"), "", {{"test.echo", "1.0.0"}, "compute", m_instance}
-            ));
+            done(
+                TaskOutcome::Succeeded(encoding, std::move(result), "", {{"test.echo", "1.0.0"}, "compute", m_instance})
+            );
         }
     }
     std::atomic<int> calls{0};
@@ -172,6 +173,7 @@ public:
     std::optional<execution_contract::ExecutionFailure> resultFailure;
     std::string resultMessage = "完成";
     PayloadEncoding encoding = PayloadEncoding::kJson;
+    std::size_t resultLimit = 8 * payload::kChunkBytes;
 
 private:
     TaskStream& m_streams;
@@ -472,6 +474,7 @@ protected:
         call.notifications = std::make_shared<std::atomic<int>>(0);
         auto contract = Contract(id, m_instance, bytes.size(), remaining);
 
+        contract.request.maxResultSize = m_service->resultLimit;
         contract.inputEncoding = m_service->encoding;
         contract.outputEncoding = m_service->encoding;
         TaskStreamSourceCallbacks callbacks;
@@ -804,6 +807,84 @@ TEST_F(TaskStreamTest, LargeInputAndResultUseOwnedBodiesAcrossChunks)
     EXPECT_EQ(m_client->Snapshot().outgoingSize, 0U);
     EXPECT_EQ(m_client->Snapshot().receivers, 0U);
 }
+
+enum class AdoptedResultMode
+{
+    kDelivered,
+    kCancelled,
+    kOverLimit,
+    kReceiverRejects,
+};
+class AdoptedResultStreamTest : public TaskStreamTest, public ::testing::WithParamInterface<AdoptedResultMode>
+{
+};
+
+TEST_P(AdoptedResultStreamTest, UsesExistingStreamAndReleasesExactlyOnce)
+{
+    struct Result
+    {
+        std::string bytes;
+        std::shared_ptr<std::atomic<unsigned int>> releases;
+        ~Result() { ++*releases; }
+    };
+    const auto mode = GetParam();
+    m_service->deferResult = true;
+    auto entered = m_service->Entered();
+    TaskPayloadReceiverFactory receiveResult;
+    if (mode == AdoptedResultMode::kReceiverRejects) {
+        receiveResult = [](PayloadEncoding,
+                           std::size_t) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+            return storage::FileFailure{storage::FileCode::kStorageError, "测试接收结果失败"};
+        };
+    }
+    auto call = Open("input", 2s, std::move(receiveResult));
+    ASSERT_TRUE(call.session);
+    call.session->StartInput();
+    ASSERT_EQ(entered.wait_for(2s), std::future_status::ready);
+    if (mode == AdoptedResultMode::kCancelled) {
+        call.session->Cancel();
+    }
+    const auto resultSize =
+        mode == AdoptedResultMode::kOverLimit ? m_service->resultLimit + 1 : 5 * payload::kChunkBytes + 17;
+    auto releases = std::make_shared<std::atomic<unsigned int>>(0);
+    auto owned = std::make_unique<Result>(std::string(resultSize, 'r'), releases);
+    owned->bytes[payload::kChunkBytes] = '\0';
+    const std::string_view original(owned->bytes);
+    auto result = payload::Payload::AdoptMemory(
+        original,
+        payload::Payload::MemoryOwner(owned.release(), [](void* owner) noexcept { delete static_cast<Result*>(owner); })
+    );
+    ASSERT_EQ(result.MemoryBytes().data(), original.data());
+    m_service->ReleaseResult(std::move(result));
+    ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
+    auto outcome = call.result.get();
+    if (mode == AdoptedResultMode::kDelivered) {
+        ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+        std::string expected(resultSize, 'r');
+        expected[payload::kChunkBytes] = '\0';
+        EXPECT_EQ(Bytes(std::move(outcome)), expected);
+    } else {
+        EXPECT_FALSE(outcome.IsSucceeded());
+        if (mode == AdoptedResultMode::kCancelled) {
+            EXPECT_EQ(outcome.Code(), ExecutionCode::kCancelled);
+        } else if (mode == AdoptedResultMode::kOverLimit) {
+            EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
+        }
+    }
+    EXPECT_TRUE(m_client->WaitDrained(2s));
+    EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
+    EXPECT_EQ(call.notifications->load(), 1);
+    EXPECT_EQ(releases->load(), 1U);
+    EXPECT_EQ(m_serverStreams->Snapshot().outgoingSize, 0U);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ResultOwnership, AdoptedResultStreamTest,
+    ::testing::Values(
+        AdoptedResultMode::kDelivered, AdoptedResultMode::kCancelled, AdoptedResultMode::kOverLimit,
+        AdoptedResultMode::kReceiverRejects
+    )
+);
 
 TEST_F(TaskStreamTest, FourMiBMessageLimitAllowsLargerCompleteInputAndResultAcrossChunks)
 {

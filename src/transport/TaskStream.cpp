@@ -760,23 +760,24 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 ++state->senders;
                 sender = true;
             }
+            const auto bodySize = output->size;
             if (!IsClient()) {
                 Frame header;
-                header.mutable_result()->set_length(output->payload.ByteSize());
+                header.mutable_result()->set_length(bodySize);
                 if (!WriteControl(header)) {
                     throw std::runtime_error("发送结果头失败");
                 }
             }
-            const auto bufferSize =
-                output->payload.IsMemory() ? 0 : std::min(payload::kChunkBytes, output->payload.ByteSize());
-            std::vector<char> buffer(bufferSize);
+            const auto inMemory = output->payload.IsMemory();
+            const auto original = inMemory ? output->payload.MemoryBytes() : std::string_view{};
+            std::vector<char> buffer(inMemory ? 0 : std::min(payload::kChunkBytes, bodySize));
             std::size_t offset = 0;
-            while (offset < output->payload.ByteSize()) {
-                const auto length = std::min(payload::kChunkBytes, output->payload.ByteSize() - offset);
+            while (offset < bodySize) {
+                const auto length = std::min(payload::kChunkBytes, bodySize - offset);
                 std::string_view bytes;
-                if (output->payload.IsMemory()) {
+                if (inMemory) {
                     // Outgoing 保持正文，下面将其直接借给 IOBuf，不建立第二份正文缓冲。
-                    bytes = std::string_view(output->payload.MemoryBytes()).substr(offset, length);
+                    bytes = original.substr(offset, length);
                 } else {
                     std::size_t received = 0;
                     std::string error;
@@ -787,7 +788,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 }
                 butil::IOBuf packet;
                 packet.append(&kDataTag, 1);
-                if (output->payload.IsMemory()) {
+                if (inMemory) {
                     // 最后一个库内 IOBuf 释放后才释放原文及租约；仅捕获发送源，不反向拥有 Session。
                     if (packet.append_user_data(const_cast<char*>(bytes.data()), bytes.size(), [owner = output](void*) {
                             static_cast<void>(owner);

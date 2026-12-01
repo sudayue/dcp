@@ -601,17 +601,56 @@ TEST_F(PayloadTest, ReleaseAndMoveAssignmentDestroyReplacedHeapCapacity)
     Payload replacement(std::string("a"));
     ASSERT_FALSE(previous.MakeHot());
     ASSERT_FALSE(replacement.MakeHot());
-    const auto replacementCapacity = replacement.MemoryBytes().capacity();
+    const auto replacementCapacity = std::string("a").capacity();
 
     previous = std::move(replacement);
 
     EXPECT_EQ(previous.MemoryBytes(), "a");
-    EXPECT_EQ(previous.MemoryBytes().capacity(), replacementCapacity);
+    EXPECT_EQ(std::get<std::string>(std::move(previous).TakeBytes(1)).capacity(), replacementCapacity);
     Payload heap(std::string(512, 'y'));
     ASSERT_FALSE(heap.MakeHot());
     heap.Release();
-    EXPECT_EQ(heap.MemoryBytes().capacity(), std::string{}.capacity());
+    EXPECT_EQ(std::get<std::string>(std::move(heap).TakeBytes(0)).capacity(), std::string{}.capacity());
     previous.Release();
+}
+
+TEST_F(PayloadTest, AdoptedMemoryKeepsOriginalAddressAndReleasesAfterMoveOrConversion)
+{
+    struct Buffer
+    {
+        std::string bytes;
+        std::size_t& releases;
+        ~Buffer() { ++releases; }
+    };
+    const std::string expected("a\0b", 3);
+    std::size_t releases = 0;
+    auto buffer = std::make_unique<Buffer>(expected, releases);
+    const std::string_view original(buffer->bytes);
+    auto payload = Payload::AdoptMemory(original, Payload::MemoryOwner(buffer.release(), [](void* owner) noexcept {
+                                            delete static_cast<Buffer*>(owner);
+                                        }));
+    EXPECT_TRUE(payload.IsMemory());
+    EXPECT_EQ(payload.MemoryBytes().data(), original.data());
+    std::array<char, 2> tail{};
+    std::size_t read = 0;
+    std::string error;
+    ASSERT_TRUE(payload.Read(1, tail.data(), tail.size(), read, error));
+    ASSERT_EQ(read, tail.size());
+    EXPECT_EQ(std::string_view(tail.data(), tail.size()), std::string_view(expected).substr(1));
+    ASSERT_FALSE(payload.MakeHot());
+    EXPECT_EQ(payload.MemoryBytes().data(), original.data());
+    Payload moved(std::move(payload));
+    EXPECT_EQ(payload.ByteSize(), 0U);
+    EXPECT_TRUE(payload.MemoryBytes().empty());
+    payload.Release();
+    EXPECT_EQ(releases, 0U);
+    ASSERT_TRUE(std::holds_alternative<storage::FileFailure>(std::move(moved).TakeBytes(2)));
+    EXPECT_EQ(moved.MemoryBytes().data(), original.data());
+    auto converted = std::move(moved).TakeBytes(3);
+    ASSERT_TRUE(std::holds_alternative<std::string>(converted));
+    EXPECT_EQ(std::get<std::string>(converted), expected);
+    EXPECT_EQ(releases, 1U);
+    EXPECT_EQ(moved.ByteSize(), 0U);
 }
 
 TEST_F(PayloadTest, ReceiverMoveAssignmentReplacesLargeBufferWithTheIncomingCapacity)
@@ -630,7 +669,7 @@ TEST_F(PayloadTest, ReceiverMoveAssignmentReplacesLargeBufferWithTheIncomingCapa
     ASSERT_TRUE(std::holds_alternative<Payload>(finished));
     auto& body = std::get<Payload>(finished);
     EXPECT_EQ(body.MemoryBytes(), "a");
-    EXPECT_EQ(body.MemoryBytes().capacity(), std::string{}.capacity());
+    EXPECT_EQ(std::get<std::string>(std::move(body).TakeBytes(1)).capacity(), std::string{}.capacity());
     body.Release();
 }
 

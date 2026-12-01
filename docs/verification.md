@@ -4,6 +4,82 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-12-01 通用插件宿主 P0 结果交付与 Model 输入
+
+`Payload` 支持接管外部内存，以借用视图发送。现有 TaskStream 对该视图沿用 IOBuf 分块借用，
+最后一个发送引用退出后释放外部拥有者并归还发送额度。回归覆盖完整多块结果、取消后迟到结果、超限、
+接收失败和流尾部排空；每个外部缓冲只释放一次。
+
+- `scripts/ci/run-isolated-tests.py release --suite all -- -R ... --parallel 2 --output-on-failure`
+  联合重编译后，Payload、TaskStream、直接交付、声学执行器与 HTTP、Model 包/进程/CLI、HTTP 与 Job
+  共 12 项通过。实际结果见 `build/verification/plugin-host-abi-p0/owned-result-regression.log`。
+- `python3 -B build/verification/plugin-host-abi-p0/run-acoustic-stream.py` 用生产声学输出目标构建实验动态库。
+  真正生成的 210 字节 CBOR 经生产 TaskStream 到达接收端，长度和正文哈希一致；另用 256 MiB 合成结果验证
+  同一路径的上限传输。两条路径的发送端均借用原地址，释放一次后归还额度。
+- `python3 -B build/verification/plugin-host-abi-p0/run-model-input.py` 通过实验 C 边界分块向适配器字符串追加正文，
+  `string_ref` 处理 60 MiB，`cstr` 处理 5 MiB。两条路径追加过程中地址稳定，复用现有 C++17 模型夹具，
+  返回内容逐字节校对通过。
+- 同一 TaskStream 内交替比较 256 MiB ABI 缓冲与原生字符串。从提交到接收完成，首轮 5 对样本的中位配对差
+  为 +31 ms。固定 CPU 0–3，预热后复测 11 对，中位配对差为 -23 ms，峰值 RSS 中位配对差为 -600 KiB。
+  两轮差值方向不一致。这是单机传输诊断，正式性能门槛按插件迁移前后的完整端到端负载判断。
+  样本见 `acoustic-stream-compare.log` 与 `transport-comparison.json`。
+- ASan/UBSan 插桩 Payload 和 TaskStream。外部载荷单测 8 次通过，保留完整 LSan 检测。
+  流用例和旧字符串对照均报告 brpc 启动的 `_keytable_pool` 分配，当前依赖源码注释明确标为设计保留。
+  仅对该启动栈应用 LSan 抑制后，四条流所有权用例各复验 8 次通过。bthread 未插桩并报告栈切换提示，
+  结果仅覆盖本次插桩的 DCP 源码。原报告和复验见 `ownership-sanitizers*.log`。
+
+上述结果覆盖真实发送机制和已有模型夹具。正式 B 宿主的执行入口、Model 接收工厂、端到端配对性能、
+目标机和跨版本宿主仍在验收范围内。三份迁移前 Release 可执行文件保留在 `build/verification/plugin-host-abi-p0/baseline/`。
+
+## 2026-12-01 通用插件宿主 P0 局部 ABI 实验
+
+执行 `bash build/verification/plugin-host-abi-p0/run.sh`。WSL x86_64 下，C11 编译 ABI 头；Clang 18
+构建 C++17 夹具动态库，GCC 构建 C++20 宿主，双方使用本机 GCC 的 C++ 运行库。夹具仅导出一个入口，宿主拒绝过短函数表。
+对 256 MiB 已触页正文做全量扫描。借用路径保留原地址，峰值 RSS 为 265796 KiB，重建字符串路径为 527932 KiB。
+两个路径在另一个线程释放正文，确认一次释放后卸载。GCC 的 ASan/UBSan 组合复验借用路径通过。
+
+证据位于 `build/verification/plugin-host-abi-p0/final.log`。实验构造正文，验证范围止于宿主借用与卸载。
+生产 `Payload` 当前持有 `std::string` 或文件租约，尚需验证实际 Task Stream 接管缓冲、失败路径及真实发送尾部。
+正式声学指标、Model string_ref 输入完整链路、aarch64、新旧宿主兼容和 TSan 留在 P0。
+
+## 2026-11-30 SDK 五个公开头
+
+在 WSL x86_64 的 Release 构建验证 `DcpPluginSdk 2.0.0` 的 `author_api_v4`。
+安装消费测试核对 `include/` 全部文件，清单为 `Types.h`、`Plugin.h`、`Process.h`、`Workflow.h`、`Input.h`。
+测试同时隔离 DCP 的 `src`、`test`、`plugins` 和 `sdk` 目录，用搬移后的 SDK 编译普通计算、子调用及进程入口。
+
+- `python3 -B test/scripts/test_plugin_sdk.py --build-dir build/release --isolate-sources` 5/5，覆盖安装清单、搬移消费及私有目标名。
+- 同一脚本的 `--verify-plugins` 用已安装 SDK 独立构建和验证，Acoustic 7/7、Model 1/1，Acoustic `--inspect` 通过。
+- `cmake --build build/sdk-boundary/decouple-sdk-only --parallel 3` 在关闭 Platform、具体插件和测试目标的配置下通过。
+  用该构建安装并搬移 SDK，`--isolate-sources` 5/5。
+- `test/scripts/test_target_dependencies.py` 56/56。`scripts/ci/check-target-dependencies.py --build-dir build/release` 通过。
+  Ninja 实际依赖显示六个正式插件编译单元只使用所需的 SDK 头，无 DCP `src` 内部头、`Workflow.h`、YAML、
+  brpc、protobuf 或日志库头。两个插件的编译命令均无 DCP `src` 搜索路径。
+- `python3 -B scripts/ci/run-isolated-tests.py release --suite all -- --parallel 2 --output-on-failure`
+  完成联合编译及全量回归，135/135，332.81 秒。`scripts/verify.py output`、clang-format-18 和工作树差异检查均通过。
+
+证据见 `build/sdk-boundary/five-headers-*.log`。本轮覆盖本地 x86_64 Release，未覆盖 Debug、aarch64 或部署环境。
+
+## 2026-11-30 普通执行、工作流和日志解耦
+
+基线为 DCP `f8341498`、Model `c784ff21`、Acoustic `f997a1a7` 加本次工作区修改。
+验证使用 WSL x86_64、GCC 15.2、CMake 4.2.3、Conan 2.29.1 和 Release。
+
+- `DCP_BUILD_JOBS=4 DCP_OFFLINE=1 ./scripts/build.sh release --plugins acoustic,model` 联合构建通过。
+  `scripts/ci/run-isolated-tests.py release --suite all -- --parallel 2 --output-on-failure` 首轮 134/135。
+  唯一失败为安装 SDK 的静态适配库下游无法加载 fmt。最终构建复验 SDK、工作流子调用、执行运行时、
+  宿主生命周期、统一执行、Model 插件与正式进程、Acoustic 执行器，8/8 通过。
+- 关闭 Platform 与两个插件后构建 SDK-only。对该构建运行
+  `test/scripts/test_plugin_sdk.py --build-dir build/sdk-boundary/decouple-sdk-only --isolate-sources`，5/5 通过。
+  覆盖普通执行头、显式工作流接口、日志经过私有静态依赖消费。以 `--verify-plugins` 独立构建测试，
+  Acoustic 7/7、Model 1/1，Acoustic `--inspect` 通过。
+- 从 `build/release` 的 Ninja 实际编译依赖核对，两个插件的 6 个正式编译单元均未包含工作流调用、
+  宿主装配、登记、内部任务或 spdlog/fmt 头。依赖边界脚本合同测试 55/55，
+  `scripts/ci/check-target-dependencies.py --build-dir build/release`、clang-format-18、
+  `scripts/verify.py output` 和各工作树的 `git diff --check` 通过。
+
+证据位于 `build/sdk-boundary/decouple-*.log`。本轮未覆盖 Debug、aarch64 或目标机部署。
+
 ## 2026-11-29 SDK 启动与运行配置边界
 
 基线为 DCP `9b5399a8`、Model `0853d3d`、Acoustic `8cd48d2` 加本次工作区修改。

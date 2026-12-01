@@ -3,6 +3,7 @@
 #define DCP_INFRA_PAYLOAD_PAYLOAD_H
 
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,9 +22,13 @@ enum class PayloadResidence
 class Payload final
 {
 public:
+    using MemoryOwner = std::unique_ptr<void, void (*)(void*) noexcept>;
+
     Payload() = default;
     explicit Payload(std::string bytes);
     explicit Payload(storage::FileLease file);
+    /** @brief 接管外部分配的完整内存正文。owner 必须保持 bytes 有效，释放动作可能在其他线程执行。 */
+    static Payload AdoptMemory(std::string_view bytes, MemoryOwner owner);
     Payload(Payload&&) noexcept = default;
     Payload& operator=(Payload&& other) noexcept;
     Payload(const Payload&) = delete;
@@ -35,17 +40,23 @@ public:
     std::optional<storage::FileFailure> MakeHot();
     /** @brief 冷正文完整提交临时文件后才销毁内存正文；失败保持内存正文。 */
     std::optional<storage::FileFailure> Spill(storage::FileStore& store);
-    const std::string& MemoryBytes() const;
+    /** @brief 借用内存正文，直到载荷被移动、替换或释放。文件正文应通过 Read 读取。 */
+    std::string_view MemoryBytes() const;
     void Release() noexcept;
     /** @brief 按偏移读取至已知边界；借用缓冲仅持续到返回，失败不返回截断成功。 */
     bool Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error) const;
     /** @brief 将完整载荷转为算法字节；超限或读取失败不交付部分结果。
-     * 内存分支直接移动；文件分支分块读取，完整成功后立即释放原文件读取权。
+     * 字符串直接移动；外部缓冲按需转换为字符串；文件分块读取。完整成功后释放原资源。
      */
     std::variant<std::string, storage::FileFailure> TakeBytes(std::size_t maxBytes) &&;
 
 private:
-    std::variant<std::string, storage::FileLease> m_body;
+    struct AdoptedMemory
+    {
+        std::string_view bytes;
+        MemoryOwner owner;
+    };
+    std::variant<std::string, storage::FileLease, AdoptedMemory> m_body;
 };
 
 /** @brief 逐块接收一个本地载荷，完整校验前不向任务交付正文。

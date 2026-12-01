@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <stdexcept>
 #include <utility>
 
 #include "infra/identity/Uuid.h"
@@ -14,6 +15,15 @@ Payload::Payload(std::string bytes)
 Payload::Payload(storage::FileLease file)
     : m_body(std::move(file))
 {
+}
+Payload Payload::AdoptMemory(std::string_view bytes, MemoryOwner owner)
+{
+    if (!owner) {
+        throw std::invalid_argument("外部载荷缺少所有权");
+    }
+    Payload result;
+    result.m_body.emplace<AdoptedMemory>(bytes, std::move(owner));
+    return result;
 }
 Payload& Payload::operator=(Payload&& other) noexcept
 {
@@ -28,14 +38,20 @@ std::size_t Payload::ByteSize() const noexcept
     if (const auto* bytes = std::get_if<std::string>(&m_body)) {
         return bytes->size();
     }
+    if (const auto* adopted = std::get_if<AdoptedMemory>(&m_body)) {
+        return adopted->owner ? adopted->bytes.size() : 0;
+    }
     return std::get<storage::FileLease>(m_body).Size();
 }
 bool Payload::IsMemory() const noexcept
 {
-    return std::holds_alternative<std::string>(m_body);
+    return !std::holds_alternative<storage::FileLease>(m_body);
 }
-const std::string& Payload::MemoryBytes() const
+std::string_view Payload::MemoryBytes() const
 {
+    if (const auto* adopted = std::get_if<AdoptedMemory>(&m_body)) {
+        return adopted->owner ? adopted->bytes : std::string_view{};
+    }
     return std::get<std::string>(m_body);
 }
 void Payload::Release() noexcept
@@ -68,7 +84,7 @@ std::optional<storage::FileFailure> Payload::Spill(storage::FileStore& store)
     if (!IsMemory() || ByteSize() == 0) {
         return std::nullopt;
     }
-    const auto& bytes = MemoryBytes();
+    const auto bytes = MemoryBytes();
     auto begun = PayloadReceiver::Begin(bytes.size(), bytes.size(), store, PayloadResidence::kCold);
     if (const auto* failure = std::get_if<storage::FileFailure>(&begun)) {
         return *failure;
@@ -76,7 +92,7 @@ std::optional<storage::FileFailure> Payload::Spill(storage::FileStore& store)
     auto& receiver = std::get<PayloadReceiver>(begun);
     for (std::size_t offset = 0; offset < bytes.size();) {
         const auto count = std::min(kChunkBytes, bytes.size() - offset);
-        if (auto failure = receiver.Write(std::string_view(bytes).substr(offset, count))) {
+        if (auto failure = receiver.Write(bytes.substr(offset, count))) {
             return failure;
         }
         offset += count;
@@ -97,14 +113,15 @@ bool Payload::Read(std::size_t offset, char* buffer, std::size_t length, std::si
         error = "载荷读取参数无效";
         return false;
     }
-    if (const auto* bytes = std::get_if<std::string>(&m_body)) {
-        bytesRead = std::min(length, bytes->size() - offset);
-        if (bytesRead != 0) {
-            std::copy_n(bytes->data() + offset, bytesRead, buffer);
-        }
-        return true;
+    if (const auto* file = std::get_if<storage::FileLease>(&m_body)) {
+        return file->Read(offset, buffer, length, bytesRead, error);
     }
-    return std::get<storage::FileLease>(m_body).Read(offset, buffer, length, bytesRead, error);
+    const auto bytes = MemoryBytes();
+    bytesRead = std::min(length, bytes.size() - offset);
+    if (bytesRead != 0) {
+        std::copy_n(bytes.data() + offset, bytesRead, buffer);
+    }
+    return true;
 }
 std::variant<std::string, storage::FileFailure> Payload::TakeBytes(std::size_t maxBytes) &&
 {
@@ -114,7 +131,12 @@ std::variant<std::string, storage::FileFailure> Payload::TakeBytes(std::size_t m
     if (auto failure = MakeHot()) {
         return *failure;
     }
-    return std::exchange(std::get<std::string>(m_body), {});
+    if (auto* bytes = std::get_if<std::string>(&m_body)) {
+        return std::exchange(*bytes, {});
+    }
+    std::string bytes(MemoryBytes());
+    Release();
+    return bytes;
 }
 
 PayloadReceiver::PayloadReceiver(std::size_t length)
