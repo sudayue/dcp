@@ -29,6 +29,9 @@ public:
     explicit Payload(storage::FileLease file);
     /** @brief 接管外部分配的完整内存正文。owner 必须保持 bytes 有效，释放动作可能在其他线程执行。 */
     static Payload AdoptMemory(std::string_view bytes, MemoryOwner owner);
+    /** @brief 仅当拥有者由指定释放函数管理时借用其上下文。 */
+    void* BorrowOwner(void (*release)(void*) noexcept) const noexcept;
+    bool IsAdoptedMemory() const noexcept;
     Payload(Payload&&) noexcept = default;
     Payload& operator=(Payload&& other) noexcept;
     Payload(const Payload&) = delete;
@@ -66,6 +69,14 @@ private:
 class PayloadReceiver final
 {
 public:
+    struct ExternalBuffer
+    {
+        Payload::MemoryOwner owner;
+        bool (*append)(void*, std::string_view);
+        std::string_view (*view)(void*);
+    };
+    /** @brief 将已预算的接收写入外部内存；只有完整接收成功才移交该内存。 */
+    static PayloadReceiver BeginExternal(std::size_t length, ExternalBuffer buffer);
     /** @brief 热载荷在内存中接收；冷载荷直接写文件，空载荷不创建文件。
      * 文件写入者拥有 Store 的必要资源，Begin 返回后可独立于 Store 存活。
      */
@@ -94,7 +105,7 @@ private:
     std::size_t m_length;
     std::size_t m_received = 0;
     // string/FileWriter 表示接收中；FileFailure 表示失败；monostate 表示已转交或已移动。
-    std::variant<std::string, storage::FileWriter, storage::FileFailure, std::monostate> m_body;
+    std::variant<std::string, storage::FileWriter, storage::FileFailure, std::monostate, ExternalBuffer> m_body;
 };
 }  // namespace dcp::payload
 

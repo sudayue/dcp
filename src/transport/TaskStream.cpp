@@ -630,9 +630,9 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             permit = std::make_unique<ReceivePermit>(state);
             ++state->receivers;
         }
-        auto started = (source && source->receiveResult)
-                           ? source->receiveResult(encoding, bodySize)
-                           : payload::PayloadReceiver::Begin(bodySize, receiveLimit, *state->options.files);
+        const auto* factory = source ? &source->receiveResult : &executor->receiveInput;
+        auto started = *factory ? (*factory)(encoding, bodySize)
+                                : payload::PayloadReceiver::Begin(bodySize, receiveLimit, *state->options.files);
         if (const auto* failure = std::get_if<storage::FileFailure>(&started)) {
             const auto code = failure->code == storage::FileCode::kCapacity ? ExecutionCode::kUnavailable
                                                                             : ExecutionCode::kExecutionFailed;

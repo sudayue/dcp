@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "ExecutorResultPolicy.h"
+#include "PluginNativeInput.h"
 #include "contracts/PluginContract.h"
 #include "infra/log/Log.h"
 
@@ -100,14 +101,14 @@ private:
                 outcome = {std::move(*failure), std::move(candidate.message)};
             } else {
                 auto& success = std::get<ExecutorSuccess>(candidate.value);
+                auto external = ExecutorBufferAccess::Take(success);
+                auto body = external.owner ? payload::Payload::AdoptMemory(external.bytes, std::move(external.owner))
+                                           : payload::Payload(std::move(success.result));
                 execution_contract::ExecutionReceipt receipt{
                     assignment.selection.release, assignment.selection.operation, assignment.binding.pluginInstanceId
                 };
                 outcome = {
-                    TaskSuccess{
-                        assignment.selectedOutputEncoding, payload::Payload(std::move(success.result)),
-                        std::move(receipt)
-                    },
+                    TaskSuccess{assignment.selectedOutputEncoding, std::move(body), std::move(receipt)},
                     std::move(candidate.message)
                 };
             }
@@ -212,6 +213,22 @@ TaskStreamContract PluginRuntime::Task::Contract() const
         request.operation.operation.inputEncoding,
         request.assignment.selectedOutputEncoding,
         request.assignment.binding.pluginInstanceId
+    };
+}
+
+TaskPayloadReceiverFactory PluginRuntime::Task::InputReceiver() const
+{
+    auto native = std::dynamic_pointer_cast<PluginNativeInput>(m_owner.m_plugin);
+    if (!native || !native->HasNativeInput()) {
+        return {};
+    }
+    return [native = std::move(native
+            )](PayloadEncoding, std::size_t size) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+        try {
+            return native->BeginNativeInput(size);
+        } catch (const std::bad_alloc&) {
+            return storage::FileFailure{storage::FileCode::kCapacity, "插件输入接收容量不足"};
+        }
     };
 }
 

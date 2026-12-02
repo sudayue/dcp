@@ -757,7 +757,7 @@ SDK 跟随 DCP VERSION，通过 CMake plugin_sdk 组件安装公共入口及实�
 
 ### 插件 SDK 的作者边界
 
-作者头集中在 `sdk/include/dcp/plugin/`，安装交付 Types、Plugin、Process、Workflow 和 Input 五个头、
+旧可执行插件的兼容作者头集中在 `sdk/legacy/include/dcp/plugin/`，安装交付 Types、Plugin、Process、Workflow 和 Input 五个头、
 预编译静态库和 CMake package。`dcp::plugin_api` 提供作者值与行为，不引用运行时准入或存储实现；
 `dcp::plugin_application` 收拢公共 CLI、受管进程、信号、登记、通信及退出保障。
 PluginLaunchOptions 表达实例选择和算法资源策略；PluginDataDirectory 提供实例数据根。

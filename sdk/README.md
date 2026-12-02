@@ -1,6 +1,17 @@
 # DCP 插件 SDK
 
-五个作者头统一维护在 `sdk/include/dcp/plugin/`，安装后以 `<dcp/plugin/…>` 导入。
+通用宿主的作者接口位于 `sdk/include/dcp/plugin/Abi.h`。构建候选插件包时可安装 `plugin_abi` 组件，
+用 `find_package(DcpPluginAbi CONFIG REQUIRED)` 导入 `dcp::plugin_abi`。该目标仅提供 C 头路径。
+动态库导出 `dcp_plugin_entry_v1`，宿主加载清单并持有库和实例，直至最后一份输入和结果释放。
+
+宿主和候选运行包由 `plugin_host`、`acoustic_abi`、`model_abi` 安装组件提供。
+在安装根运行 `bin/dcp_plugin_host --package=plugins/acoustic --inspect` 可核对声学发布声明。
+运行实例时通过 `--config` 指定 YAML，包路径可通过 `--package` 或 YAML 的 `package` 提供。
+Model 的实例仍通过 `model_dir` 指向原算法包。
+
+## 旧可执行插件兼容
+
+五个旧作者头位于 `sdk/legacy/include/dcp/plugin/`。兼容安装组件仍以 `<dcp/plugin/…>` 导入。
 
 | 公开头 | 作者能力 |
 |---|---|

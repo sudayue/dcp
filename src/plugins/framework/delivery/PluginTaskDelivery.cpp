@@ -503,6 +503,7 @@ void PluginTaskDelivery::ExecuteTask(
         }
         auto contract = task->Contract();
         TaskStreamExecutorCallbacks callbacks;
+        callbacks.receiveInput = task->InputReceiver();
         callbacks.resultConfirmed = [state, transfer] { state->Acknowledged(transfer); };
         callbacks.resultReady = [state, transfer](TaskReport report) { state->Returned(transfer, std::move(report)); };
         callbacks.closed = [state, transfer] { state->Closed(transfer); };

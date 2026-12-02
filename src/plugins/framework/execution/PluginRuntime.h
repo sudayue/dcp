@@ -67,6 +67,7 @@ public:
         std::chrono::steady_clock::time_point Deadline() const noexcept;
         /** @brief 正文接收前读取已接纳的完整流合同；不得与 Execute 并发访问。 */
         TaskStreamContract Contract() const;
+        TaskPayloadReceiverFactory InputReceiver() const;
 
     private:
         friend class PluginRuntime;

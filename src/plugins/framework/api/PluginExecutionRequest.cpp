@@ -24,6 +24,7 @@ PluginExecutionRequest& PluginExecutionRequest::operator=(PluginExecutionRequest
         selectedOutputEncoding = other.selectedOutputEncoding;
         m_inputLifetime = std::move(other.m_inputLifetime);
         m_input = std::move(other.m_input);
+        m_nativeInput = std::move(other.m_nativeInput);
     }
     return *this;
 }
@@ -34,6 +35,7 @@ const std::string& PluginExecutionRequest::Input() const
 void PluginExecutionRequest::ReleaseInput() const noexcept
 {
     std::string{}.swap(m_input);
+    m_nativeInput.reset();
     m_inputLifetime.reset();
 }
 }  // namespace dcp::plugin

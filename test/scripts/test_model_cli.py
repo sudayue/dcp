@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -23,6 +24,8 @@ PARSER = argparse.ArgumentParser(add_help=False)
 PARSER.add_argument("--model", required=True)
 PARSER.add_argument("--test-algorithm", required=True)
 PARSER.add_argument("--acoustic")
+PARSER.add_argument("--model-package", type=Path)
+PARSER.add_argument("--acoustic-package", type=Path)
 ARGS, REMAINING = PARSER.parse_known_args()
 
 
@@ -450,4 +453,15 @@ class ModelCliTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(argv=[__file__, *REMAINING])
+    with tempfile.TemporaryDirectory(prefix="dcp-model-cli-launchers-") as directory:
+        for component in ("model", "acoustic"):
+            package = getattr(ARGS, component + "_package")
+            if package is None:
+                continue
+            program = getattr(ARGS, component)
+            launcher = Path(directory) / component
+            command = shlex.join([str(Path(program).resolve()), "--package=" + str(package.resolve())])
+            launcher.write_text("#!/bin/sh\nexec " + command + ' "$@"\n', encoding="utf-8")
+            launcher.chmod(0o700)
+            setattr(ARGS, component, str(launcher))
+        unittest.main(argv=[__file__, *REMAINING])

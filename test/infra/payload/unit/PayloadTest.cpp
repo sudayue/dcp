@@ -653,6 +653,45 @@ TEST_F(PayloadTest, AdoptedMemoryKeepsOriginalAddressAndReleasesAfterMoveOrConve
     EXPECT_EQ(moved.ByteSize(), 0U);
 }
 
+TEST_F(PayloadTest, ExternalReceiverTransfersOnlyCompleteInputAndReleasesRejectedInput)
+{
+    struct NativeBuffer
+    {
+        std::string bytes;
+        std::size_t& releases;
+        ~NativeBuffer() { ++releases; }
+    };
+    const auto receive = [](std::size_t& releases) {
+        auto buffer = std::make_unique<NativeBuffer>(std::string{}, releases);
+        return PayloadReceiver::BeginExternal(
+            3,
+            {Payload::MemoryOwner(buffer.release(), [](void* raw) noexcept { delete static_cast<NativeBuffer*>(raw); }),
+             [](void* raw, std::string_view chunk) {
+                 static_cast<NativeBuffer*>(raw)->bytes.append(chunk);
+                 return true;
+             },
+             [](void* raw) -> std::string_view { return static_cast<const NativeBuffer*>(raw)->bytes; }}
+        );
+    };
+    std::size_t releases = 0;
+    auto incomplete = receive(releases);
+    ASSERT_FALSE(incomplete.Write("a"));
+    EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(incomplete.Finish()));
+    EXPECT_EQ(releases, 1U);
+
+    auto complete = receive(releases);
+    ASSERT_FALSE(complete.Write("a"));
+    ASSERT_FALSE(complete.Write(std::string_view("\0b", 2)));
+    auto result = complete.Finish();
+    ASSERT_TRUE(std::holds_alternative<Payload>(result));
+    auto& body = std::get<Payload>(result);
+    EXPECT_TRUE(body.IsAdoptedMemory());
+    EXPECT_EQ(body.MemoryBytes(), std::string_view("a\0b", 3));
+    EXPECT_EQ(releases, 1U);
+    body.Release();
+    EXPECT_EQ(releases, 2U);
+}
+
 TEST_F(PayloadTest, ReceiverMoveAssignmentReplacesLargeBufferWithTheIncomingCapacity)
 {
     auto discarded = PayloadReceiver::Begin(512, 512, *m_store);

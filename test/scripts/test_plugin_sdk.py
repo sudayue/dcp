@@ -40,11 +40,15 @@ def isolated_command(temporary):
 
 
 def dependency_toolchain():
-    cache = (OPTIONS.build_dir.resolve() / "CMakeCache.txt").read_text(encoding="utf-8")
+    build = OPTIONS.build_dir.resolve()
+    cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
     toolchain = re.search(r"^CMAKE_TOOLCHAIN_FILE:[^=]+=(.*)$", cache, re.M)
-    if toolchain is None or not Path(toolchain.group(1)).is_file():
-        raise ValueError("消费验证需要构建时使用的 Conan 工具链")
-    return toolchain.group(1)
+    if toolchain is not None:
+        for directory in (build, ROOT):
+            candidate = directory / toolchain.group(1)
+            if candidate.is_file():
+                return str(candidate.resolve())
+    raise ValueError("消费验证需要构建时使用的 Conan 工具链")
 
 
 def verify_installed_plugins():
@@ -120,6 +124,37 @@ class PluginSdkTest(unittest.TestCase):
                  "--output", str(path / "build"), "--conan", str(conan), "--", "--no-remote"],
                 capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 7)
+
+    def test_abi_package_builds_a_c_plugin_without_host_dependencies(self):
+        with tempfile.TemporaryDirectory(prefix="dcp-abi-consumer-") as temporary:
+            path = Path(temporary)
+            sdk = path / "sdk"
+            subprocess.run(["cmake", "--install", str(OPTIONS.build_dir.resolve()), "--prefix", str(sdk),
+                            "--component", "plugin_abi"], check=True, capture_output=True, text=True, timeout=30)
+            headers = [entry.relative_to(sdk / "include").as_posix() for entry in (sdk / "include").rglob("*.h")]
+            self.assertEqual(headers, ["dcp/plugin/Abi.h"])
+            consumer = path / "consumer"
+            consumer.mkdir()
+            (consumer / "CMakeLists.txt").write_text("""cmake_minimum_required(VERSION 3.16)
+project(abi_consumer C)
+find_package(DcpPluginAbi CONFIG REQUIRED)
+add_library(plugin MODULE Entry.c)
+target_compile_features(plugin PRIVATE c_std_11)
+target_link_libraries(plugin PRIVATE dcp::plugin_abi)
+""", encoding="utf-8")
+            (consumer / "Entry.c").write_text("""#include <dcp/plugin/Abi.h>
+int32_t dcp_plugin_entry_v1(dcp_plugin_api* api)
+{
+    return api && api->struct_size >= sizeof(*api) ? DCP_PLUGIN_OK : DCP_PLUGIN_INVALID_INPUT;
+}
+""", encoding="utf-8")
+            wrapper = isolated_command(path) if OPTIONS.isolate_sources else []
+            for command in (
+                    ["cmake", "-S", str(consumer), "-B", str(path / "build"), "-G", "Ninja",
+                     "-DCMAKE_PREFIX_PATH=" + str(sdk)],
+                    ["cmake", "--build", str(path / "build")]):
+                result = subprocess.run([*wrapper, *command], capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_installed_sdk_is_relocatable(self):
         with tempfile.TemporaryDirectory(prefix="dcp-sdk-consumer-") as temporary:

@@ -92,7 +92,8 @@ DCP 的固定入口是 `sdk/`：`CMakeLists.txt` 维护安装导出，`cmake/` �
 `prepare.py` 合并插件额外依赖并调用 Conan。插件 `conanfile.py` 只声明自己的
 `PluginConan.requires` 与 `default_options`，不复制 brpc/protobuf 等公共版本。
 
-公开作者声明集中在 `sdk/include/dcp/plugin/`，安装包固定交付 Types、Plugin、Process、Workflow 和 Input 五个头。
+通用宿主的候选作者头为 `sdk/include/dcp/plugin/Abi.h`。旧可执行插件使用兼容 SDK，
+由 `sdk/legacy/include/dcp/plugin/` 安装 Types、Plugin、Process、Workflow 和 Input 五个头。
 C++ 实现仍在各所属模块，构建会拒绝超出五个公开头的安装清单。
 SDK 安装导出以 DCP_PLUGIN_SDK_AUTHOR_TARGETS 为作者目标清单；dcp::_sdk_* 供宿主解析静态链接闭包。
 author_api_v4 标识当前 C++ 作者接口。独立构建需要从包含该组件的 DCP 源码将 SDK 安装到干净前缀。

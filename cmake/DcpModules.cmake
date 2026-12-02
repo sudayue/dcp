@@ -69,8 +69,8 @@ dcp_register_module(dcp_execution_contract contracts values
         src/contracts/PluginRegistration.cpp
         src/contracts/PluginVersion.cpp
     HEADERS
-        sdk/include/dcp/plugin/Types.h
-        sdk/include/dcp/plugin/Workflow.h
+        sdk/legacy/include/dcp/plugin/Types.h
+        sdk/legacy/include/dcp/plugin/Workflow.h
         src/contracts/ExecutionCall.h
         src/contracts/ExecutionOutcome.h
         src/contracts/ExecutionState.h
@@ -108,7 +108,7 @@ dcp_register_module(dcp_plugin_api plugins.framework.api state
         src/plugins/framework/api/PluginExecutionRequest.cpp
         src/plugins/framework/api/PluginExecutionContext.cpp
     HEADERS
-        sdk/include/dcp/plugin/Plugin.h
+        sdk/legacy/include/dcp/plugin/Plugin.h
         src/plugins/framework/api/Plugin.h
         src/plugins/framework/api/PluginCaller.h
         src/plugins/framework/api/PluginExecutionConfig.h
@@ -134,7 +134,7 @@ dcp_register_module(dcp_plugin_application plugins.framework.application assembl
         src/plugins/framework/application/PluginInstanceSetup.cpp
         src/plugins/framework/application/PluginTaskEndpoint.cpp
     HEADERS
-        sdk/include/dcp/plugin/Process.h
+        sdk/legacy/include/dcp/plugin/Process.h
         src/plugins/framework/application/HostProcessExitGuard.h
         src/plugins/framework/application/PluginHostApp.h
         src/plugins/framework/application/PluginProcessOptions.h
@@ -144,6 +144,19 @@ dcp_register_module(dcp_plugin_application plugins.framework.application assembl
         src/plugins/framework/application/PluginHostGeneration.h
         src/plugins/framework/application/PluginTaskEndpoint.h
 )
+
+dcp_register_module(dcp_plugin_host plugins.framework.application assembly
+    SOURCES src/plugins/framework/application/PluginAbiHostMain.cpp
+)
+dcp_register_module(dcp_plugin_abi sdk.plugin utility
+    HEADERS sdk/include/dcp/plugin/Abi.h
+)
+
+if(TARGET dcp_acoustic_abi)
+    dcp_register_module(dcp_acoustic_abi plugins.acoustic assembly
+        SOURCES plugins/acoustic/src/FastAcousticAbi.cpp
+    )
+endif()
 
 dcp_register_module(dcp_plugin_identity_resolver plugins.framework.application domain
     SOURCES
@@ -193,6 +206,7 @@ dcp_register_module(dcp_plugin_runtime plugins.framework.execution state
         src/plugins/framework/execution/ExecutionRuntime.h
         src/plugins/framework/execution/ExecutionTracker.h
         src/plugins/framework/execution/PluginRuntime.h
+        src/plugins/framework/execution/PluginNativeInput.h
         src/plugins/framework/execution/PluginInstanceConfiguration.h
         src/plugins/framework/execution/RuntimeActivity.h
         src/plugins/framework/execution/RuntimeAdmission.h
@@ -208,7 +222,7 @@ dcp_register_module(dcp_plugin_json_input plugins.framework.input domain
     SOURCES
         src/plugins/framework/input/JsonInput.cpp
     HEADERS
-        sdk/include/dcp/plugin/Input.h
+        sdk/legacy/include/dcp/plugin/Input.h
         src/plugins/framework/input/JsonInput.h
 )
 

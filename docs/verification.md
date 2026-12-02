@@ -4,6 +4,22 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-12-02 通用宿主与两个 ABI 插件的 x86_64 验证
+
+通用宿主从 `plugin.json` 加载动态库，复用既有登记、任务流、停止和结果交付。Acoustic 改用宿主快照与直接结果移交。
+Model 的输入接收工厂先预留长度，再把流数据追加到适配器拥有的字符串。冷输入直接读取到适配器的恢复缓冲，
+`string_ref` 和 `cstr` 继续调用现有 C++17 算法 ABI。
+
+- `scripts/ci/run-isolated-tests.py release --suite all` 定向回归 10/10，覆盖三拓扑声学 ABI、Model 新旧进程、
+  Model 包、CLI、SDK 安装消费及两组实际传输。SDK 的相对工具链路径按构建目录解析后复验通过。
+- `ctest --test-dir build/release -R 'dcp_model_(abi_cli|cli)_test' --output-on-failure` 2/2。
+  两个入口分别执行 35 项合同用例。ABI 入口的 inspect 已恢复只读取发布和包元数据的规则。
+- `plugin_abi` 的安装头只有 Abi.h。两仓使用该安装前缀执行 ABI-only 配置和构建，动态库只导出
+  `dcp_plugin_entry_v1`。实际生产目标依赖检查通过。宿主及两个运行包可分别安装到同一暂存前缀。
+
+范围为本地 x86_64 Release 和安装验证。工作流 ABI、默认部署切换、旧入口退役、新旧版本灰度和端到端性能同基线
+对照仍待验收。当前没有 aarch64 运行结果。构建和定向回归日志位于 `build/verification/plugin-host-abi-p0/`。
+
 ## 2026-12-01 通用插件宿主 P0 结果交付与 Model 输入
 
 `Payload` 支持接管外部内存，以借用视图发送。现有 TaskStream 对该视图沿用 IOBuf 分块借用，

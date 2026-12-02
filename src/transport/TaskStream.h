@@ -57,6 +57,7 @@ struct TaskStreamExecutorCallbacks
     std::function<void(TaskRequest, TaskDone)> execute;
     /// 在文件预留及接收正文前检查并保留运行时准入；保活由端口捕获拥有。
     std::function<std::optional<execution_contract::ExecutionFailure>(std::size_t)> admitInput;
+    TaskPayloadReceiverFactory receiveInput;
     /// 执行端收到调用方完整结果确认后通知一次；调用在锁外，异常不阻止关闭排空。
     std::function<void()> resultConfirmed;
     /// 编码终态帧前观察有限元数据，调用在锁外；后续通信失败不能证明原结果未被接管。

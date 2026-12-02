@@ -122,7 +122,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
 
     def test_concrete_plugin_compiles_with_only_public_sdk_headers(self):
         build_dir = ROOT / "build"
-        sdk_root = ROOT / "sdk/include"
+        sdk_root = ROOT / "sdk/legacy/include"
         public = [sdk_root / "dcp/plugin/Plugin.h", Path("/dependencies/nlohmann/json.hpp")]
         record = CHECKER.CompileRecord("dcp_model_adapter", ROOT / "plugins/model/src/ModelPlugin.cpp",
                                        build_dir / "ModelPlugin.cpp.o", ["c++", "-I" + str(sdk_root)])

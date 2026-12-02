@@ -23,7 +23,7 @@ def load_module_roles(root=ROOT):
     content = "\n".join(path.read_text(encoding="utf-8") for path in manifests)
     records = {}
     for target, module, role, body in re.findall(
-            r"dcp_register_module\((\w+)\s+([\w.]+)\s+(\w+)(.*?)\n\)", content, re.S):
+            r"dcp_register_module\((\w+)\s+([\w.]+)\s+(\w+)(.*?)\n[ \t]*\)", content, re.S):
         record = {"module": module, "role": role, "sources": [], "headers": [], "private_headers": []}
         kind = None
         for token in body.split():
@@ -58,13 +58,15 @@ SHARED_PROTOCOL = {
 }
 PLATFORM = PLATFORM_PROTOCOL | {target for target, record in MODULE_ROLES.items() if record["module"].startswith("platform.")}
 GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"].startswith("plugins.framework")}
-PLUGIN_IMPLEMENTATIONS = {"dcp_fast_acoustic_plugin", "dcp_model", "dcp_model_adapter"}
+ABI_PLUGIN_TARGETS = {"dcp_acoustic_abi", "dcp_model_abi", "dcp_model_native"}
+PLUGIN_IMPLEMENTATIONS = {"dcp_fast_acoustic_plugin", "dcp_model", "dcp_model_adapter"} | ABI_PLUGIN_TARGETS
 PLUGIN = GENERIC_PLUGIN | PLUGIN_IMPLEMENTATIONS
 SDK_MANIFEST = (ROOT / "sdk/CMakeLists.txt").read_text(encoding="utf-8")
 SDK_AUTHOR_TARGETS = set(re.search(
     r"set\(DCP_PLUGIN_SDK_AUTHOR_TARGETS\s+([^)]*)\)", SDK_MANIFEST,
 ).group(1).split())
 SDK_AUTHOR_HEADERS = set(re.search(r"set\(DCP_PLUGIN_SDK_HEADERS\s+([^)]*)\)", SDK_MANIFEST).group(1).split())
+ABI_AUTHOR_HEADERS = {"dcp/plugin/Abi.h"}
 SDK_INTERNAL_TARGETS = (set(MODULE_ROLES) | SHARED_PROTOCOL) - SDK_AUTHOR_TARGETS - PLUGIN_IMPLEMENTATIONS
 JOB = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.job"}
 TASK = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.task"}
@@ -273,11 +275,20 @@ def check_graph(graph, required=None):
     # FastAcoustic 是唯一声场实现；环境、旧库和对照目标均不得重新进入构建。
     retired_acoustic_prefixes = ("dcp_acoustic_", "dcp_reference_acoustic_", "dcp_protocol_acoustic_", "dcp_test_protocol_acoustic_", "dcp_environment_", "dcp_prepared_field_")
     errors.extend(f"正式构建包含已移除目标：{name}" for name in sorted(graph)
-                  if name in legacy or name.startswith(retired_acoustic_prefixes) or re.fullmatch(r"dcp_protocol_.*_v[34]", name))
+                  if name in legacy or (name.startswith(retired_acoustic_prefixes) and name not in ABI_PLUGIN_TARGETS)
+                  or re.fullmatch(r"dcp_protocol_.*_v[34]", name))
     for source in sorted(PLUGIN_IMPLEMENTATIONS & graph.keys()):
-        local_targets = FAST_ACOUSTIC_READER | {source} if source == "dcp_fast_acoustic_plugin" else {
-            "dcp_model", "dcp_model_adapter"}
+        if source == "dcp_acoustic_abi":
+            local_targets = FAST_ACOUSTIC_OUTPUT | {source, "dcp_plugin_abi"}
+        elif source in ABI_PLUGIN_TARGETS:
+            local_targets = {"dcp_model_native", source, "dcp_plugin_abi"}
+        elif source == "dcp_fast_acoustic_plugin":
+            local_targets = FAST_ACOUSTIC_READER | {source}
+        else:
+            local_targets = {"dcp_model", "dcp_model_adapter", "dcp_model_native"}
         internal_targets = (SDK_INTERNAL_TARGETS | PLUGIN_IMPLEMENTATIONS) - local_targets
+        if source in ABI_PLUGIN_TARGETS:
+            internal_targets |= SDK_AUTHOR_TARGETS - {"dcp_warnings"}
         for target in sorted(graph[source]):
             if (is_target_link(target, internal_targets) or target.startswith("dcp::_sdk_")
                     or is_rpc(target) or is_sqlite(target)):
@@ -393,7 +404,8 @@ def layer_source_errors(path, source):
             errors.append(f"整代装配禁止解释协议身份：{path}")
     for include in includes:
         sdk_root = ROOT / "sdk/include"
-        candidates = [Path(path).parent / include, sdk_root / include, ROOT / "src" / include,
+        candidates = [Path(path).parent / include, sdk_root / include, ROOT / "sdk/legacy/include" / include,
+                      ROOT / "src" / include,
                       ROOT / "src/platform" / include, ROOT / "src/modules" / include,
                       ROOT / "plugins/acoustic/src" / include]
         dependency = next((header_owner(candidate) for candidate in candidates if header_owner(candidate)), None)
@@ -404,7 +416,8 @@ def layer_source_errors(path, source):
                 candidate.is_file() and candidate.resolve().is_relative_to(source_root)
                 for candidate in candidates
             )
-            if (internal_header or (include.startswith("dcp/plugin/") and include not in SDK_AUTHOR_HEADERS)
+            allowed_headers = ABI_AUTHOR_HEADERS if owner in ABI_PLUGIN_TARGETS else SDK_AUTHOR_HEADERS
+            if (internal_header or (include.startswith("dcp/plugin/") and include not in allowed_headers)
                     or include.endswith(".pb.h") or include.startswith(("brpc/", "google/protobuf/", "yaml-cpp/"))):
                 errors.append(f"插件只能包含公开 SDK 头：{path}: {include}")
         if generation and (include.endswith(".pb.h") or include.startswith("google/protobuf/")
@@ -444,6 +457,7 @@ def check_layer_sources(root=ROOT):
                         errors.append(f"职责声明文件不存在：{relative}")
     paths = list((root / "src").rglob("*"))
     paths.extend((root / "sdk/include").rglob("*"))
+    paths.extend((root / "sdk/legacy/include").rglob("*"))
     for directory in (root / "plugins").glob("*/src"):
         paths.extend(directory.rglob("*"))
     for path in sorted(paths):
@@ -590,6 +604,7 @@ def plugin_header_errors(record, headers, build_dir):
         return []
     source_root = ROOT / "src"
     sdk_root = ROOT / "sdk/include"
+    legacy_root = ROOT / "sdk/legacy/include"
     errors = []
     arguments = iter(record.arguments)
     for argument in arguments:
@@ -601,8 +616,13 @@ def plugin_header_errors(record, headers, build_dir):
     for header in headers:
         resolved = (build_dir / header).resolve()
         name = resolved.as_posix()
-        outside_manifest = (resolved.is_relative_to(sdk_root) and
-                            resolved.relative_to(sdk_root).as_posix() not in SDK_AUTHOR_HEADERS)
+        outside_manifest = any(
+            resolved.is_relative_to(directory)
+            and (allowed_for_abi != (record.target in ABI_PLUGIN_TARGETS)
+                 or resolved.relative_to(directory).as_posix() not in names)
+            for directory, allowed_for_abi, names in (
+                (sdk_root, True, ABI_AUTHOR_HEADERS), (legacy_root, False, SDK_AUTHOR_HEADERS))
+        )
         if (resolved.is_relative_to(source_root) or outside_manifest or name.endswith(".pb.h") or
                 re.search(r"/(?:brpc|google/protobuf|yaml-cpp|spdlog|fmt)/", name)):
             errors.append(f"插件实际包含非作者头：{record.target} -> {header}")

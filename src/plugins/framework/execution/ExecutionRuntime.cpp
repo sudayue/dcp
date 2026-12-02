@@ -20,6 +20,7 @@
 
 #include "ExecutionTracker.h"
 #include "ExecutorResultPolicy.h"
+#include "PluginNativeInput.h"
 #include "RuntimeDrain.h"
 #include "infra/log/Log.h"
 #include "plugins/framework/api/PluginContextPorts.h"
@@ -561,10 +562,20 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             context.allowedThreads = options.configuration->execution.allowedThreads;
             // 获得活动许可后才将冷输入完整读入，失败保留原文件。
             std::unique_lock<std::mutex> inputLock(run->InputMutex());
-            if (auto failure = run->Input().MakeHot()) {
+            const auto* native =
+                run->Input().IsMemory() ? nullptr : dynamic_cast<const PluginNativeInput*>(executor.get());
+            auto failure =
+                native && native->HasNativeInput() ? native->RestoreNativeInput(run->Input()) : run->Input().MakeHot();
+            if (failure) {
                 return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, failure->message);
             }
-            auto input = run->TakeInput(run->Request().operation.maxInputBytes);
+            std::shared_ptr<payload::Payload> nativeInput;
+            std::variant<std::string, storage::FileFailure> input;
+            if (run->Input().IsAdoptedMemory()) {
+                nativeInput = std::make_shared<payload::Payload>(std::move(run->Input()));
+            } else {
+                input = run->TakeInput(run->Request().operation.maxInputBytes);
+            }
             inputLock.unlock();
             if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
                 return ExecutorOutcome::Failed(
@@ -584,6 +595,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 std::get<std::string>(std::move(input)), *selectedOutput
             };
             algorithmRequest.m_inputLifetime = run->TakeInputAdmission();
+            algorithmRequest.m_nativeInput = std::move(nativeInput);
             auto result = executor->Execute(algorithmRequest, context);
             // 作者可在子调用返回“实际执行尚未退出”后选择回退结果；后续结果校验失败也不能丢失该事实。
             run->ObserveChildContinuation(children->ExecutionMayContinue());
@@ -614,7 +626,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
     void Finish(const std::shared_ptr<Run>& run, ExecutorOutcome result)
     {
         const auto maxResultSize = run->Request().operation.maxResultBytes;
-        if (result.IsSucceeded() && std::get<ExecutorSuccess>(result.value).result.size() > maxResultSize) {
+        if (result.IsSucceeded() && std::get<ExecutorSuccess>(result.value).Bytes().size() > maxResultSize) {
             std::lock_guard<std::mutex> lock(mutex);
             ++rejectedResults;
         }

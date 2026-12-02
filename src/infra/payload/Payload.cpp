@@ -25,6 +25,15 @@ Payload Payload::AdoptMemory(std::string_view bytes, MemoryOwner owner)
     result.m_body.emplace<AdoptedMemory>(bytes, std::move(owner));
     return result;
 }
+void* Payload::BorrowOwner(void (*release)(void*) noexcept) const noexcept
+{
+    const auto* adopted = std::get_if<AdoptedMemory>(&m_body);
+    return adopted && adopted->owner.get_deleter() == release ? adopted->owner.get() : nullptr;
+}
+bool Payload::IsAdoptedMemory() const noexcept
+{
+    return std::holds_alternative<AdoptedMemory>(m_body);
+}
 Payload& Payload::operator=(Payload&& other) noexcept
 {
     if (this != &other) {
@@ -143,6 +152,15 @@ PayloadReceiver::PayloadReceiver(std::size_t length)
     : m_length(length)
 {
 }
+PayloadReceiver PayloadReceiver::BeginExternal(std::size_t length, ExternalBuffer buffer)
+{
+    if (!buffer.owner || !buffer.append || !buffer.view) {
+        throw std::invalid_argument("外部接收缓冲缺少拥有者或操作");
+    }
+    PayloadReceiver result(length);
+    result.m_body.emplace<ExternalBuffer>(std::move(buffer));
+    return result;
+}
 PayloadReceiver::PayloadReceiver(PayloadReceiver&& other) noexcept
     : m_length(other.m_length)
     , m_received(other.m_received)
@@ -215,6 +233,10 @@ std::optional<storage::FileFailure> PayloadReceiver::Write(std::string_view byte
             if (!bytes.empty()) {
                 memory->append(bytes.data(), bytes.size());
             }
+        } else if (auto* external = std::get_if<ExternalBuffer>(&m_body)) {
+            if (!external->append(external->owner.get(), bytes)) {
+                return Fail({storage::FileCode::kStorageError, "外部正文接收失败"});
+            }
         } else if (auto failure = std::get<storage::FileWriter>(m_body).Write(bytes)) {
             return Fail(std::move(*failure));
         }
@@ -254,6 +276,15 @@ std::variant<Payload, storage::FileFailure> PayloadReceiver::Finish()
     try {
         if (auto* memory = std::get_if<std::string>(&m_body)) {
             Payload payload(std::move(*memory));
+            m_body = std::monostate{};
+            return payload;
+        }
+        if (auto* external = std::get_if<ExternalBuffer>(&m_body)) {
+            const auto bytes = external->view(external->owner.get());
+            if (bytes.size() != m_length) {
+                return Fail({storage::FileCode::kInvalidArgument, "外部正文长度不符"});
+            }
+            auto payload = Payload::AdoptMemory(bytes, std::move(external->owner));
             m_body = std::monostate{};
             return payload;
         }
