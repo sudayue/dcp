@@ -29,10 +29,10 @@ function(dcp_add_script_test)
         if(target MATCHES "^dcp_platform" AND NOT DCP_BUILD_PLATFORM)
             return()
         endif()
-        if(target MATCHES "^dcp_(model|test_algo)$" AND NOT "model" IN_LIST DCP_PLUGINS)
+        if(target MATCHES "^dcp_(model_abi|test_algo)$" AND NOT "model" IN_LIST DCP_PLUGINS)
             return()
         endif()
-        if(target MATCHES "^dcp_fast_acoustic" AND NOT "acoustic" IN_LIST DCP_PLUGINS)
+        if(target MATCHES "^dcp_(fast_acoustic|acoustic_abi)" AND NOT "acoustic" IN_LIST DCP_PLUGINS)
             return()
         endif()
     endforeach()
@@ -55,7 +55,6 @@ if(DCP_PYTHON3_EXECUTABLE)
         NAME dcp_scripts_plugin_sdk_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/test/scripts/test_plugin_sdk.py
             --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_plugin_application dcp_plugin_json_input dcp_plugin_input_snapshot dcp_plugin_log
         MODULE scripts LAYER integration TIMEOUT 120
     )
     dcp_add_script_test(
@@ -86,13 +85,13 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_dcpctl_status_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_status.py
-        BUILD_TARGETS dcp_platform dcp_model dcp_fast_acoustic_plugin
+        BUILD_TARGETS dcp_platform
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
         NAME dcp_scripts_managed_recovery_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_managed_recovery.py --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_platform dcp_model dcp_process_signal dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_plugin_host dcp_model_abi dcp_process_signal dcp_test_algo
         MODULE scripts LAYER system TIMEOUT 150
     )
     dcp_add_script_test(
@@ -118,7 +117,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_start_stop_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
-        BUILD_TARGETS dcp_platform dcp_model dcp_fast_acoustic_plugin
+        BUILD_TARGETS dcp_platform
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
@@ -166,7 +165,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_component_packages_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_component_packages.py --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_platform dcp_fast_acoustic_plugin dcp_model dcp_process_signal dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_plugin_host dcp_acoustic_abi dcp_model_abi dcp_process_signal dcp_test_algo
         MODULE scripts LAYER system TIMEOUT 360 RUN_SERIAL
     )
 else()
@@ -211,7 +210,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_http_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_http_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_plugin_host dcp_model_abi dcp_test_algo
         MODULE platform LAYER system TIMEOUT 90
     )
     set_tests_properties(dcp_http_e2e_test PROPERTIES LABELS "module:platform;layer:system;suite:http-e2e")
@@ -219,7 +218,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_platform_multi_node_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_multi_worker_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_plugin_host dcp_model_abi dcp_test_algo
         MODULE platform LAYER system TIMEOUT 120
     )
     set_tests_properties(dcp_platform_multi_node_e2e_test PROPERTIES LABELS "module:platform;layer:system;suite:http-e2e")
@@ -227,7 +226,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_platform_combined_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_plugin_host dcp_model_abi dcp_test_algo
         MODULE platform LAYER system TIMEOUT 60
     )
 
@@ -235,7 +234,7 @@ if(GTest_FOUND)
         NAME dcp_platform_combined_remote_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
             --mode combined_remote --workers 2
-        BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_plugin_host dcp_model_abi dcp_test_algo
         MODULE platform LAYER system TIMEOUT 120
     )
 

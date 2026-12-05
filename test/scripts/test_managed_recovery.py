@@ -77,12 +77,13 @@ class ManagedRecoveryTest(unittest.TestCase):
         self.daemons = []
         self.children = []
         self.addCleanup(self.cleanup)
-        for directory in ('bin', 'tools', 'conf', 'manifests', 'data/db', 'plugins/model/bin', 'plugins/model/conf'):
+        for directory in ('bin', 'tools', 'conf', 'manifests', 'data/db', 'plugins/model/conf', 'plugins/model/lib'):
             (self.prefix / directory).mkdir(parents=True)
         programs = {'bin/dcp_platform': 'dcp_platform', 'tools/dcp_process_signal': 'dcp_process_signal',
-                    'plugins/model/bin/dcp_plugin_model': 'dcp_plugin_model'}
+                    'bin/dcp_plugin_host': 'dcp_plugin_host'}
         for target, name in programs.items():
             (self.prefix / target).symlink_to(ARGS.build_dir / 'bin' / name)
+        shutil.copytree(ARGS.build_dir / 'abi-packages/model', self.prefix / 'plugins/model', dirs_exist_ok=True)
         self.rpc, self.http = free_ports(2)
         self.config = self.prefix / 'conf/platform.yaml'
         self.original_config = json.dumps({'platform': {'role': 'combined',
@@ -168,7 +169,8 @@ class ManagedRecoveryTest(unittest.TestCase):
         with sqlite3.connect(self.prefix / 'data/db/plugin.db') as connection:
             connection.executescript((ROOT / 'resources/db/plugin_schema.sql').read_text())
             connection.execute("INSERT INTO plugin VALUES('model.test.1','测试','model','test','1','managed_test')")
-        manifest = {'plugin_executable': 'plugins/model/bin/dcp_plugin_model', 'config_root': 'plugins/model/conf'}
+        manifest = {'plugin_executable': 'bin/dcp_plugin_host', 'plugin_package': 'plugins/model',
+                    'config_root': 'plugins/model/conf'}
         (self.prefix / 'manifests/model.json').write_text(json.dumps(manifest))
         names = []
         ports = free_ports(instances, (self.rpc, self.http))
@@ -176,7 +178,7 @@ class ManagedRecoveryTest(unittest.TestCase):
             name = 'model_%02d' % index
             names.append(name)
             (self.prefix / 'plugins/model/conf' / (name + '.yaml')).write_text(json.dumps({
-                'instance_name': name, 'model_dir': str(package),
+                'instance_name': name, 'plugin_config': {'model_dir': str(package)},
                 'endpoint': '127.0.0.1:' + str(ports[index]), 'platform_endpoint': '127.0.0.1:' + str(self.rpc)}))
         save_state(self.prefix, {'bundle_installed': True, 'service_manager': 'manual', 'enabled_instances': names,
                                 'removed_components': []})
@@ -502,7 +504,7 @@ class ManagedRecoveryTest(unittest.TestCase):
     def test_failed_description_cache_tracks_declared_external_metadata(self):
         self.model('SolveTestStringRef')
         config = self.prefix / 'plugins/model/conf/model_00.yaml'
-        program = self.prefix / 'plugins/model/bin/dcp_plugin_model'
+        program = self.prefix / 'bin/dcp_plugin_host'
         metadata = self.prefix / 'external-model/model_info.json'
         original = metadata.read_bytes()
         metadata.write_text('{}')
@@ -511,11 +513,11 @@ class ManagedRecoveryTest(unittest.TestCase):
         with mock.patch.object(control.subprocess, 'check_output', wraps=native) as describe:
             for _ in range(2):
                 with self.assertRaisesRegex(ValueError, '配置描述失败'):
-                    control.describe_configuration(self.prefix, program, config, cache)
+                    control.describe_configuration(self.prefix, program, config, cache, package=self.prefix / 'plugins/model')
             self.assertEqual(describe.call_count, 1)
             metadata.write_bytes(original)
-            self.assertEqual(control.describe_configuration(self.prefix, program, config, cache)['plugin_id'], 'model.test.1')
-            self.assertEqual(control.describe_configuration(self.prefix, program, config, cache)['plugin_id'], 'model.test.1')
+            self.assertEqual(control.describe_configuration(self.prefix, program, config, cache, package=self.prefix / 'plugins/model')['plugin_id'], 'model.test.1')
+            self.assertEqual(control.describe_configuration(self.prefix, program, config, cache, package=self.prefix / 'plugins/model')['plugin_id'], 'model.test.1')
             self.assertEqual(describe.call_count, 2)
 
     def test_wrong_generation_and_pid_start_are_rejected(self):

@@ -212,12 +212,12 @@ class BuildDeliveryTest(unittest.TestCase):
     def test_standalone_cleanup_does_not_replace_original_startup_failure(self):
         driver = load_module("dcp_standalone_cleanup", ROOT / "test/scripts/test_standalone_e2e.py")
         build = self.root / "build"
-        for name in ("bin/dcp_platform", "bin/dcp_plugin_model", "test/plugins/model/libtest_algo.so"):
+        for name in ("bin/dcp_platform", "bin/dcp_plugin_host", "test/plugins/model/libtest_algo.so"):
             path = build / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         arguments = driver.argparse.Namespace(build_dir=build, platform_bin=None, model_bin=None,
-                                             mode="combined", workers=1, port=None, timeout=30)
+                                             mode="combined", workers=1, port=None, timeout=30, model_package=None)
         process = mock.Mock(args=["dcp_platform"], returncode=None, pid=os.getpid())
         process.poll.return_value = None
         process.wait.side_effect = OSError("模拟清理失败")

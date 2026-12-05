@@ -12,7 +12,7 @@ import tempfile
 import sqlite3
 import time
 from contextlib import closing
-from typing import List
+from typing import List, Optional
 
 from python_compat import is_relative_to, unlink_if_exists
 
@@ -113,6 +113,7 @@ class ProcessTarget:
     config_path: Path
     description: dict
     managed: bool = False
+    plugin_package: Optional[Path] = None
 
 
 @dataclass(frozen=True)
@@ -192,6 +193,23 @@ def installed_path(root, name):
     return safe_path(root, name, allow_external=mutable)
 
 
+def plugin_package(prefix, manifest):
+    package = manifest.get("plugin_package")
+    if package is None:
+        raise ValueError("插件组件清单缺少 plugin_package 目录")
+    directory = safe_path(prefix, package)
+    if not is_relative_to(directory.resolve(), prefix.resolve()):
+        raise ValueError(f"插件包目录超出安装前缀：{package}")
+    return directory
+
+
+def native_command(program, config, package=None):
+    command = [str(program), "--config=" + str(config)]
+    if package is not None:
+        command.append("--package=" + str(package))
+    return command
+
+
 def manifests(prefix):
     folder = installed_path(prefix, "manifests/.directory-check").parent
     values = {}
@@ -215,7 +233,9 @@ def alive_record(prefix, assets=None):
     from process_groups import ProcessGroup
     for run in current_runs(Path(prefix)):
         if assets is not None and Path(run.launch['program']) not in assets:
-            continue
+            package = run.launch.get('plugin_package')
+            if package is None or not any(Path(package) in asset.parents for asset in assets):
+                continue
         try:
             state = run.read_state()
         except FileNotFoundError:

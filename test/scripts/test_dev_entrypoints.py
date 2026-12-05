@@ -79,45 +79,44 @@ class DevEntryPointTest(unittest.TestCase):
     def test_explicit_platform_config_and_plugin_execute_formal_programs(self):
         build, config = self.configure()
         self.program(build / "bin/dcp_platform")
-        self.program(build / "bin/dcp_plugin_model")
-        self.program(build / "bin/dcp_plugin_acoustic")
-        for program in ("dcp_platform", "dcp_plugin_acoustic"):
+        self.program(build / "bin/dcp_plugin_host")
+        for program in ("dcp_platform", "dcp_plugin_host"):
             with self.subTest(program=program):
                 result = self.execute("bash", self.root / "scripts/dev/run.sh", program, "debug", config)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("配置=--config=" + str(config), result.stdout)
                 self.assertIn("目录=" + str(self.root / "runtime"), result.stdout)
                 self.assertTrue((self.root / "scripts/deploy/process_groups.called").exists())
-        result = self.execute("bash", self.root / "scripts/dev/run.sh", "dcp_plugin_model", "debug", config, "--describe_config")
+        result = self.execute("bash", self.root / "scripts/dev/run.sh", "dcp_plugin_host", "debug", config,
+                              "--package=/work/acoustic", "--describe_config")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("配置=--config=" + str(config), result.stdout)
+        self.assertIn("配置=--package=/work/acoustic", result.stdout)
         self.assertIn("配置=--describe_config", result.stdout)
 
     def test_old_program_and_missing_config_are_rejected(self):
         build, config = self.configure()
-        self.program(build / "bin/dcp_plugin_model")
-        self.program(build / "bin/dcp_plugin_acoustic")
+        self.program(build / "bin/dcp_plugin_host")
         script = self.root / "scripts/dev/run.sh"
-        for program in ("dcp_plugin_host", "dcp_acoustic", "dcp_model"):
+        for program in ("dcp_plugin_acoustic", "dcp_plugin_model"):
             self.assertEqual(self.execute("bash", script, program, "debug", config).returncode, 2)
-        self.assertEqual(self.execute("bash", script, "dcp_plugin_model").returncode, 2)
-        self.assertEqual(self.execute("bash", script, "dcp_plugin_model", "unknown", config).returncode, 2)
-        self.assertEqual(self.execute("bash", script, "dcp_plugin_acoustic", "debug", self.root / "missing.yaml").returncode, 1)
-        self.assertEqual(self.execute("bash", script, "dcp_plugin_model", "debug", self.root / "missing.yaml").returncode, 1)
+        self.assertEqual(self.execute("bash", script, "dcp_plugin_host").returncode, 2)
+        self.assertEqual(self.execute("bash", script, "dcp_plugin_host", "unknown", config).returncode, 2)
+        self.assertEqual(self.execute("bash", script, "dcp_plugin_host", "debug", self.root / "missing.yaml").returncode, 1)
         self.assertFalse((self.root / "runtime").exists())
 
     def test_omitted_mode_uses_debug_and_resolves_relative_config_for_each_program(self):
         build, config = self.configure()
-        for program in ("dcp_platform", "dcp_plugin_acoustic"):
+        for program in ("dcp_platform", "dcp_plugin_host"):
             with self.subTest(program=program):
                 self.program(build / "bin" / program)
                 result = self.execute("bash", self.root / "scripts/dev/run.sh", program, config.name)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("配置=--config=" + str(config), result.stdout)
                 self.assertIn("目录=" + str(self.root / "runtime"), result.stdout)
-        self.program(build / "bin/dcp_plugin_model")
+        self.program(build / "bin/dcp_plugin_host")
         arguments = [str(config), "--verify"]
-        result = self.execute("bash", self.root / "scripts/dev/run.sh", "dcp_plugin_model", *arguments)
+        result = self.execute("bash", self.root / "scripts/dev/run.sh", "dcp_plugin_host", *arguments)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("配置=--config=" + str(config), result.stdout)
         self.assertIn("配置=--verify", result.stdout)
@@ -126,10 +125,8 @@ class DevEntryPointTest(unittest.TestCase):
     def test_excess_arguments_and_misplaced_or_invalid_modes_fail_before_runtime_creation(self):
         _, config = self.configure()
         script = self.root / "scripts/dev/run.sh"
-        for arguments in (("dcp_plugin_model", "unknown", config), ("dcp_plugin_model", config, "release"),
-                          ("dcp_plugin_model", "debug", config, "extra"),
-                          ("dcp_plugin_acoustic", "debug", config, "extra"),
-                          ("dcp_plugin_acoustic", config, "release"), ()):
+        for arguments in (("dcp_plugin_host", "unknown", config), ("dcp_plugin_host", config, "release"),
+                          ("dcp_plugin_host", "debug", config, "extra"), ()):
             with self.subTest(arguments=arguments):
                 self.assertEqual(self.execute("bash", script, *arguments).returncode, 2)
                 self.assertFalse((self.root / "runtime").exists())
@@ -150,20 +147,16 @@ class DevEntryPointTest(unittest.TestCase):
 
     def test_launcher_rejects_runtime_link_and_resolves_config_before_changing_directory(self):
         build, config = self.configure()
-        self.program(build / "bin/dcp_plugin_acoustic")
+        self.program(build / "bin/dcp_plugin_host")
         script = self.root / "scripts/dev/run.sh"
-        result = self.execute("bash", script, "dcp_plugin_acoustic", "debug", config.name)
+        result = self.execute("bash", script, "dcp_plugin_host", "debug", config.name)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("配置=--config=" + str(config), result.stdout)
         shutil.rmtree(self.root / "runtime")
         external = self.root / "external"
         external.mkdir()
         (self.root / "runtime").symlink_to(external)
-        result = self.execute("bash", script, "dcp_plugin_acoustic", "debug", config)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(list(external.iterdir()), [])
-        self.program(build / "bin/dcp_plugin_model")
-        result = self.execute("bash", script, "dcp_plugin_model", "debug", config)
+        result = self.execute("bash", script, "dcp_plugin_host", "debug", config)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(list(external.iterdir()), [])
 

@@ -22,7 +22,7 @@ _dcp_prepare_environment() {
     libraryPath="${buildDir}/lib:${libraryPath}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
     echo "开发运行目录：${runtimeDir}"
     echo "Platform：${buildDir}/bin/dcp_platform"
-    echo "插件程序：${buildDir}/bin/dcp_plugin_acoustic、${buildDir}/bin/dcp_plugin_model"
+    echo "插件宿主：${buildDir}/bin/dcp_plugin_host，插件包：${buildDir}/abi-packages"
     echo "各进程实例 YAML 与静态身份库须显式准备；Model 在 YAML 中选择包目录，路径以运行目录为基准。"
     if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
         export LD_LIBRARY_PATH="${libraryPath}"

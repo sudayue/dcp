@@ -526,7 +526,7 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         for name in configurations:
             (root / (name + ".yaml")).write_text("instance_name: acoustic\n")
         component_manager.write_json(self.prefix / "manifests/acoustic.json", {
-            "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "plugins/acoustic/conf"})
+            "plugin_executable": "plugins/acoustic/bin/acoustic_fixture", "plugin_package": "plugins/acoustic", "config_root": "plugins/acoustic/conf"})
         save_state(self.prefix, {"bundle_installed": False, "service_manager": "manual",
                                  "enabled_instances": list(configurations), "removed_components": []})
         self.supervisor._state_reader = process_control.daemon_state
@@ -723,8 +723,10 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         (source / "model_info.json").write_text("{}")
         manifest = self.prefix / "manifests/model.json"
         manifest.parent.mkdir()
-        manifest.write_text('{"component": "model"}')
-        program = self.prefix / "plugins/model/bin/dcp_plugin_model"
+        manifest.write_text(json.dumps({"component": "model",
+                                        "plugin_executable": "plugins/model/bin/model_fixture",
+                                        "plugin_package": "plugins/model"}))
+        program = self.prefix / "plugins/model/bin/model_fixture"
         program.parent.mkdir(parents=True)
         program.write_text(
             "#!/bin/sh\n"

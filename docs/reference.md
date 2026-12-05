@@ -34,8 +34,8 @@ FastAcoustic 原核与 Model 测试算法固定 C++17。Abseil/protobuf/brpc 保
 其余 Conan 依赖保留原构建标准。共享 nlohmann JSON 固定 C++17 功能面，关闭三路比较和 ranges。
 外部 Model 的 string_ref/cstr 包无需重编；string_ref 沿用 libstdc++11 ABI，cstr 输出仍由宿主 free。
 兼容范围不包含旧 string ABI 或不同标准库，不增加包元数据或改变协议。
-正式程序均在 `build/<mode>/bin/`：dcp_platform、dcp_plugin_acoustic、dcp_plugin_model。
-插件二进制统一使用 `dcp_plugin_` 前缀；安装组件仍为 acoustic/model，逻辑插件身份不随程序名变化。
+正式程序位于 `build/<mode>/bin/`，包括 `dcp_platform` 与 `dcp_plugin_host`。
+Acoustic 和 Model 运行包分别位于 `build/<mode>/abi-packages/<组件>`。
 默认构建不编译测试；run_tests 按选中的 CTest 标签增量构建对应消费者。
 build.sh 和 run_tests.py 的消费者编译共用 `DCP_BUILD_JOBS` 正整数限制，未设置或为空时使用 `nproc`；
 测试执行并行度仍由传给 CTest 的 `--parallel` 单独控制。
@@ -69,8 +69,8 @@ Model 与声学插件均使用实例 YAML：
 source scripts/dev/setup-host-env.sh debug
 ./scripts/dev/run.sh dcp_platform
 ./scripts/dev/run.sh dcp_platform release /path/to/platform.yaml
-./scripts/dev/run.sh dcp_plugin_acoustic /path/to/acoustic.yaml
-./scripts/dev/run.sh dcp_plugin_model release /path/to/model.yaml --inspect
+./scripts/dev/run.sh dcp_plugin_host debug /path/to/acoustic.yaml --package=/path/to/abi-packages/acoustic
+./scripts/dev/run.sh dcp_plugin_host release /path/to/model.yaml --package=/path/to/abi-packages/model --inspect
 ```
 
 启动器准备运行库环境并进入 runtime/，Platform/声学相对配置在切换目录前解析；Model 路径建议使用绝对路径。
@@ -186,7 +186,7 @@ python3 scripts/run_tests.py debug --suite platform
 当前模型路径、实例 YAML 发现和固定端口部署方式保持，动态端口及模型目录自动发现另行设计。
 
 当前 HTTP 路径为 `/api/dcp/v4/`，旧 v3/v2 路由返回 404。统一执行与子调用 的公共与内部 RPC 使用统一接入版本；
-VERSION 为 1.6.1；正式组件为 platform/acoustic/model，已准备 Bellhop 断面求解由 dcp_plugin_acoustic 承担。
+版本以 VERSION 为准。正式组件为 platform、acoustic、model，声学运行包负责已准备 Bellhop 断面求解。
 
 ```text
 HTTP v4 -> Platform(control) -> PublishTask Platform(execution) -- ExecuteTask --> Plugin Process
@@ -363,7 +363,7 @@ Model 对应的三个 CLI 路径参数已经移除，传入时明确报未知参
 Platform 的描述仍输出实际 projection_path，供看门狗定位资源，不是配置入口。
 
 Model 与声学正式入口仅保留 config、inspect、describe_config、verify。
-Model 的 config 必填；inspect 只读取其中 model_dir 并从固定身份库匹配包身份，不加载库或读取部署额度。
+Model 的 config 必填；inspect 使用其中的 plugin_config.model_dir 并从固定身份库匹配包身份，不加载库或读取部署额度。
 describe_config 从同一 YAML 快照装配实例名、endpoint、platform_endpoint 和可选 max_running，
 检查有效资源及发布容量；verify 进一步加载动态库检查 ABI，不要求实例名和端点。
 三种检查模式互斥，普通运行由宿主校验固定 endpoint。max_running 省略继承包声明，显式值必须为正且只能降低。
@@ -796,7 +796,7 @@ SQLite 主库及 sidecar 随目录整体移动；默认声学旧实例下的 cac
 表中目录连同内部内容整体迁移，未列入映射的路径不自动搬运。
 安装失败逆序恢复已移动的目录，目录升级后仍不恢复旧任务。
 程序、宿主及部署工具应配套更新。Model 使用 plugins/model/conf/<实例名>.yaml，
-包含 model_dir、地址和实例名；导入和自动发现不生成资源额度。
+包含 plugin_config.model_dir、地址和实例名；导入和自动发现不生成资源额度。
 安装器保留旧配置并写新模板 .new，不从旧 model_resources/model_ports 生成运行参数。
 内置登记事务不改变其他逻辑插件或管理员停用状态；发布按逻辑身份与版本登记，同版本内容一致性由发布流程维护。
 
@@ -1002,8 +1002,7 @@ protoc 来自 protobuf::protoc，生成代码与运行库版本保持一致。�
 协议类型停留在适配层，TaskPublication/ExecutionPublication 是本地与 RPC 共用的正式发布入口。
 combined 的共享协议入口由 Generation 单次注册，业务组件继续维护状态和完成权。
 
-插件作者头位于 plugins/framework/api，入站绑定归 framework/delivery，统一执行与子调用归 framework/execution。
-可选输入支持分别链接 dcp_plugin_json_input、dcp_plugin_input_snapshot，核心执行目标不传播 JSON 或快照后台 IO 依赖。
+插件作者使用 `<dcp/plugin/Abi.h>`。宿主入站绑定归 framework/delivery，统一执行与子调用归 framework/execution。
 TaskInvocationClient 停止新调用后保留最终报告；所有执行尾部退出后再 Close/WaitDrained，不在自身完成回调中等待排空。
 编码失败按传输错误暴露，不改写已提交的业务结果。外部原核与 Model 算法包的维护边界见 [代码目录说明](../src/plugins/README.md)。
 
@@ -1017,6 +1016,5 @@ TaskInvocationClient 停止新调用后保留最终报告；所有执行尾部�
 首次本地 submodule 初始化使用 `git -c protocol.file.allow=always submodule update --init plugins/acoustic plugins/model`；
 后续托管 URL 不需要本地文件协议选项。未选择的插件不注册消费者测试；显式请求空集合会失败。
 现有全量包前置命令为 `./scripts/build.sh release --plugins acoustic,model`，包格式和安装命令保持。
-公共依赖唯一声明在 `sdk/conan/dependencies.py`；仓外插件通过安装的 `share/dcp/sdk/prepare.py` 准备依赖。
-SDK 安装：`cmake --install build/release --prefix <SDK目录> --component plugin_sdk`。
+仓外插件用自身配方准备依赖。通过 `cmake --install build/release --prefix <SDK目录> --component plugin_abi` 安装 ABI 头。
 详细依赖准备、SDK 消费和托管切换见 [插件开发](plugin-development.md)。

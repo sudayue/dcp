@@ -432,17 +432,18 @@ class PluginRegistryTest(unittest.TestCase):
             # 安装目标的正式链接规则需要 brpc；夹具提供本地静态占位库，不依赖宿主安装。
             "add_library(brpc STATIC brpc.cpp)\n"
             'set(DCP_SQLITE3_CLI "${CMAKE_CURRENT_SOURCE_DIR}/sqlite3")\n'
-            "foreach(target dcp_platform dcp_process_signal dcp_fast_acoustic_plugin dcp_model)\n"
+            "foreach(target dcp_platform dcp_process_signal dcp_plugin_host)\n"
             "  add_executable(${target} main.cpp)\n"
             "  target_link_directories(${target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})\n"
             "  add_dependencies(${target} brpc)\n"
             "endforeach()\n"
+            "add_library(dcp_model_abi INTERFACE)\n"
             f'include("{(ROOT / "cmake/DcpInstall.cmake").as_posix()}")\n')
         catalogs = source / "config"
         catalogs.mkdir(exist_ok=True)
         (catalogs / "plugin_catalogs.json").write_text('{"catalogs": ["missing.json"]}\n')
         commands = (["cmake", "-S", str(source), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release"],
-                    ["cmake", "--build", str(build), "--target", "dcp_model", "--parallel", "2"],
+                    ["cmake", "--build", str(build), "--target", "dcp_plugin_host", "--parallel", "2"],
                     ["cmake", "--install", str(build), "--prefix", str(installed), "--component", "model"])
         for command in commands:
             result = subprocess.run(command, capture_output=True, text=True)

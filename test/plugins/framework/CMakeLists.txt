@@ -146,3 +146,25 @@ dcp_add_gtest(dcp_plugin_unified_execution_test
 set_tests_properties(dcp_plugin_unified_execution_test PROPERTIES TIMEOUT 60)
 
 endif()
+
+function(dcp_add_abi_fixture name variant)
+    add_library(dcp_abi_fixture_${name} MODULE unit/PluginAbiFixture.cpp)
+    target_compile_features(dcp_abi_fixture_${name} PRIVATE cxx_std_17)
+    target_compile_definitions(dcp_abi_fixture_${name} PRIVATE DCP_TEST_ABI_VARIANT=${variant})
+    target_link_libraries(dcp_abi_fixture_${name} PRIVATE dcp_plugin_abi dcp::warnings)
+endfunction()
+dcp_add_abi_fixture(no_entry 0)
+dcp_add_abi_fixture(baseline 1)
+dcp_add_abi_fixture(incomplete 2)
+dcp_add_abi_fixture(current 3)
+dcp_add_gtest(dcp_plugin_abi_test MODULE plugin_framework LAYER unit
+    SOURCES unit/PluginAbiTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp_plugin_abi_runtime dcp_plugin_abi dcp_plugin_application nlohmann_json::nlohmann_json)
+add_dependencies(dcp_plugin_abi_test dcp_abi_fixture_no_entry dcp_abi_fixture_baseline
+    dcp_abi_fixture_incomplete dcp_abi_fixture_current)
+target_compile_definitions(dcp_plugin_abi_test PRIVATE
+    DCP_ABI_NO_ENTRY="$<TARGET_FILE:dcp_abi_fixture_no_entry>"
+    DCP_ABI_BASELINE="$<TARGET_FILE:dcp_abi_fixture_baseline>"
+    DCP_ABI_INCOMPLETE="$<TARGET_FILE:dcp_abi_fixture_incomplete>"
+    DCP_ABI_FIXTURE="$<TARGET_FILE:dcp_abi_fixture_current>")

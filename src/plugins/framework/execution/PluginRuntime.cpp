@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "ExecutorResultPolicy.h"
-#include "PluginNativeInput.h"
 #include "contracts/PluginContract.h"
 #include "infra/log/Log.h"
 
@@ -52,7 +51,7 @@ struct PluginRuntime::Request
         : drainLease(std::move(lease))
     {
     }
-    void Complete(ExecutorOutcome candidate)
+    void Complete(RuntimeOutcome candidate)
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -92,24 +91,23 @@ struct PluginRuntime::Request
 
 private:
     /** @brief 完成权领取后转换候选并提交唯一终态；同步准备与异步执行共用取消竞争规则。 */
-    TaskOutcome BuildOutcome(ExecutorOutcome candidate)
+    TaskOutcome BuildOutcome(RuntimeOutcome candidate)
     {
         auto outcome =
             TaskOutcome::Failed(ExecutionCode::kInternal, "尚未建立正式执行结果", ExecutionFact::kUnspecified);
         try {
-            if (auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.value)) {
-                outcome = {std::move(*failure), std::move(candidate.message)};
+            if (auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.outcome.value)) {
+                outcome = {std::move(*failure), std::move(candidate.outcome.message)};
             } else {
-                auto& success = std::get<ExecutorSuccess>(candidate.value);
-                auto external = ExecutorBufferAccess::Take(success);
-                auto body = external.owner ? payload::Payload::AdoptMemory(external.bytes, std::move(external.owner))
-                                           : payload::Payload(std::move(success.result));
+                auto& success = std::get<ExecutorSuccess>(candidate.outcome.value);
+                auto body = candidate.nativeBody ? std::move(*candidate.nativeBody)
+                                                 : payload::Payload(std::move(success.result));
                 execution_contract::ExecutionReceipt receipt{
                     assignment.selection.release, assignment.selection.operation, assignment.binding.pluginInstanceId
                 };
                 outcome = {
                     TaskSuccess{assignment.selectedOutputEncoding, std::move(body), std::move(receipt)},
-                    std::move(candidate.message)
+                    std::move(candidate.outcome.message)
                 };
             }
         } catch (const std::exception& error) {
@@ -149,6 +147,7 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
     , m_configuration(std::make_shared<const PluginInstanceConfiguration>(std::move(options.configuration)))
     , m_authorize(std::move(options.authorize))
     , m_shutdown(std::move(options.shutdown))
+    , m_hostedExecution(std::move(options.hostedExecution))
     , m_files(std::move(options.files))
     , m_admission(std::make_shared<RuntimeAdmission>(
           m_configuration->execution.maxLiveSessions, m_configuration->execution.maxRetainedInputBytes
@@ -171,6 +170,7 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
         ExecutionRuntimeOptions mechanism;
         mechanism.configuration = m_configuration;
         mechanism.shutdown = m_shutdown;
+        mechanism.hostedExecution = m_hostedExecution;
         mechanism.admission = m_admission;
         mechanism.children.files = m_files;
         mechanism.children.invokeTask = std::move(options.invokeTask);
@@ -218,14 +218,15 @@ TaskStreamContract PluginRuntime::Task::Contract() const
 
 TaskPayloadReceiverFactory PluginRuntime::Task::InputReceiver() const
 {
-    auto native = std::dynamic_pointer_cast<PluginNativeInput>(m_owner.m_plugin);
-    if (!native || !native->HasNativeInput()) {
+    auto hosted = m_owner.m_hostedExecution;
+    if (!hosted || !hosted->beginInput) {
         return {};
     }
-    return [native = std::move(native
-            )](PayloadEncoding, std::size_t size) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+    return [hosted = std::move(hosted), plugin = m_owner.m_plugin](
+               PayloadEncoding, std::size_t size
+           ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
         try {
-            return native->BeginNativeInput(size);
+            return hosted->beginInput(*plugin, size);
         } catch (const std::bad_alloc&) {
             return storage::FileFailure{storage::FileCode::kCapacity, "插件输入接收容量不足"};
         }
@@ -348,7 +349,7 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
             request->Reject(code, "输入准备期间已请求结束");
             return;
         }
-        auto completion = [request](ExecutorOutcome result) { request->Complete(std::move(result)); };
+        auto completion = [request](RuntimeOutcome result) { request->Complete(std::move(result)); };
         m_execution->CalculateAsync(std::move(task), std::move(budget), std::move(completion));
     } catch (const std::exception& error) {
         request->Reject(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));

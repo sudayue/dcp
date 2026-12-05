@@ -23,6 +23,7 @@ namespace dcp::plugin {
 struct PluginRuntimeOptions
 {
     PluginInstanceConfiguration configuration;
+    std::shared_ptr<const HostedExecution> hostedExecution;
     /** @brief 完整输入接管后领取一次执行权；空值为成功，非空为明确失败。
      * deadline 只能缩短原绝对期限；响应丢失只查询同一任务的原授权，不重新领取或重执行。
      * 恢复原授权成功也不刷新期限。回调在运行时锁外执行，不得等待本任务自身排空。
@@ -118,6 +119,7 @@ private:
     std::shared_ptr<const PluginInstanceConfiguration> m_configuration;
     decltype(PluginRuntimeOptions::authorize) m_authorize;
     std::shared_ptr<PluginShutdown> m_shutdown;
+    std::shared_ptr<const HostedExecution> m_hostedExecution;
     std::shared_ptr<storage::FileStore> m_files;
     std::shared_ptr<RuntimeAdmission> m_admission;
     std::shared_ptr<ExecutionTracker> m_executions;

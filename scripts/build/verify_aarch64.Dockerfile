@@ -22,10 +22,9 @@ RUN version=$(cat VERSION) && cache_arch="${CACHE_ARCH:-$(uname -m)}" \
 FROM arm_sources AS verification
 RUN DCP_USE_OFFLINE_ENV=0 python3 scripts/build/dependencies.py prepare \
     && conan install . -of=build/release -s build_type=Release -pr=default -pr=conan/profiles/aarch64 \
-        -o "openssl/*:no_asm=True" --build='*' --no-remote -c tools.build:jobs=4 \
+        -o "&:plugins=acoustic,model" -o "openssl/*:no_asm=True" --build='*' --no-remote -c tools.build:jobs=4 \
     && cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_TOOLCHAIN_FILE=build/release/conan_toolchain.cmake -DBUILD_TESTING=ON \
-    && cmake --build build/release -j4 --target dcp_platform dcp_fast_acoustic_plugin dcp_model \
+        -DCMAKE_TOOLCHAIN_FILE=build/release/conan_toolchain.cmake -DBUILD_TESTING=ON -DDCP_PLUGINS='acoustic;model' \
+    && cmake --build build/release -j4 --target dcp_platform dcp_plugin_host dcp_acoustic_abi dcp_model_abi \
         dcp_test_algo \
-    && python3 scripts/ci/check-aarch64-artifacts.py --build-dir build/release \
-        --consumer examples/FastAcoustic/HttpClientMain.py
+    && python3 scripts/ci/check-aarch64-artifacts.py --build-dir build/release

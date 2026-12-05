@@ -111,7 +111,7 @@ Model 组合身份来自目录中的 `function_type + id`，保留 `propogation`
 外部名称只用于包到目录的唯一映射，运行路由仍使用规范 plugin_id 和 version。
 模型 import 保留原包内容与 model_info.json，生成 plugins/model/conf/<实例名>.yaml，
 在其中保存端口和地址，不写 plugin.db 或安装状态副本，不自动启用。
-动态库 ABI 检查交给 dcp_plugin_model。
+动态库 ABI 由 dcp_plugin_host 加载 Model 运行包后检查。
 
 预置 Model 身份保存在源码 `resources/db/plugin_catalog.sql`，部署只执行 Schema/catalog SQL。
 源码 `config/plugin_catalogs.json` 显式选择同目录的 `PROPOGATION.json`、`NOISE.json` 和
@@ -464,7 +464,7 @@ Platform 缓存、投影和日志路径固定，describe_config 仍输出实际�
 配置描述失败时，部署命令及看门狗状态保留程序、配置路径、退出码和原生 stderr 的末尾 2048 字符；
 原生成功时只解析 stdout 中的 JSON，不把诊断文本混入配置。
 全部注册操作共用根与子调用规则，同插件与跨插件调用无需依赖授权；任务容量、RPC/接收/停止期限、清理周期和留存策略
-由代码维护，不提供部署配置覆盖。Model 原生入口使用 --config 读取实例 YAML，其中 model_dir 选择包并从固定身份库匹配模型身份，
+由代码维护，不提供部署配置覆盖。Model 运行包由 dcp_plugin_host 加载，--config 指定实例 YAML，其中 plugin_config.model_dir 选择外部算法包并从固定身份库匹配模型身份，
 `--inspect` 仅输出包与静态身份元数据，`--describe_config` 校验并输出启动资源与实际并发描述，
 `--verify` 加载库检查 ABI；不接受手工 plugin_id。
 正常启动由看门狗传入 --config；开发启动器和容器入口同样接收实例 YAML。

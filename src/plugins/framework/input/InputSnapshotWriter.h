@@ -23,13 +23,16 @@ struct InputSnapshotOptions
 struct InputSnapshotAccess
 {
     static InputSnapshotWriter Create(const InputSnapshotOptions& configuration);
+    static bool Submit(
+        InputSnapshotWriter& writer, const std::string& requestId, std::string_view data, PayloadEncoding encoding
+    ) noexcept;
 };
 
 struct InputSnapshotWriter::Impl
 {
     explicit Impl(const InputSnapshotOptions& configuration);
     ~Impl();
-    bool TrySubmit(const std::string& requestId, const std::string& inputData, PayloadEncoding encoding) noexcept;
+    bool TrySubmit(const std::string& requestId, std::string_view inputData, PayloadEncoding encoding) noexcept;
     bool Drain(std::chrono::steady_clock::time_point deadline);
 
 private:

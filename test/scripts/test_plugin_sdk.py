@@ -61,8 +61,9 @@ def verify_installed_plugins():
         path = Path(temporary)
         sdk = path / "sdk"
         subprocess.run(["cmake", "--install", str(OPTIONS.build_dir.resolve()), "--prefix", str(sdk),
-                        "--component", "plugin_sdk"], check=True)
-        (package_config,) = sdk.rglob("DcpPluginSdkConfig.cmake")
+                        "--component", "plugin_abi"], check=True)
+        (package_config,) = sdk.rglob("DcpPluginAbiConfig.cmake")
+        assert not list(sdk.rglob("DcpPluginSdkConfig.cmake"))
         wrapper = isolated_command(path)
         jobs = os.environ.get("DCP_BUILD_JOBS", "2")
         for name in ("acoustic", "model"):
@@ -72,12 +73,12 @@ def verify_installed_plugins():
             build = path / (name + "-build")
             subprocess.run([*wrapper, "cmake", "-S", str(source), "-B", str(build), "-G", "Ninja",
                             "-DCMAKE_BUILD_TYPE=" + build_type.group(1), "-DCMAKE_TOOLCHAIN_FILE=" + toolchain,
-                            "-DDcpPluginSdk_DIR=" + str(package_config.parent)], check=True)
+                            "-DDcpPluginAbi_DIR=" + str(package_config.parent)], check=True)
             subprocess.run([*wrapper, "cmake", "--build", str(build), "--parallel", jobs], check=True)
-            subprocess.run([*wrapper, "ctest", "--test-dir", str(build), "--no-tests=error",
-                            "--output-on-failure", "--parallel", jobs], check=True)
-            if name == "acoustic":
-                subprocess.run([*wrapper, str(build / "bin/dcp_plugin_acoustic"), "--inspect"], check=True)
+            package = build / "abi-packages" / name
+            descriptor = json.loads((package / "plugin.json").read_text(encoding="utf-8"))
+            assert (package / descriptor["library"]).is_file()
+            assert (package / descriptor["configuration"]).is_file()
 
 
 class PluginSdkTest(unittest.TestCase):
@@ -100,37 +101,15 @@ class PluginSdkTest(unittest.TestCase):
             with mock.patch.object(package, "ROOT", path), self.assertRaisesRegex(ValueError, "acoustic"):
                 package._package("release")
 
-    def test_dependency_preparation_reports_missing_plugin(self):
-        with tempfile.TemporaryDirectory(prefix="dcp-sdk-missing-") as temporary:
-            path = Path(temporary)
-            result = subprocess.run(
-                [os.sys.executable, str(ROOT / "sdk/prepare.py"), "--plugin", str(path / "missing"),
-                 "--output", str(path / "build")], capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("缺少 conanfile.py", result.stderr)
-            self.assertFalse((path / "build").exists())
-
-    def test_dependency_preparation_preserves_conan_failure(self):
-        with tempfile.TemporaryDirectory(prefix="dcp-sdk-conan-failure-") as temporary:
-            path = Path(temporary)
-            plugin = path / "plugin"
-            plugin.mkdir()
-            (plugin / "conanfile.py").write_text("class PluginConan: requires = ()\n")
-            conan = path / "conan"
-            conan.write_text("#!/usr/bin/env python3\nraise SystemExit(7)\n")
-            conan.chmod(0o755)
-            result = subprocess.run(
-                [os.sys.executable, str(ROOT / "sdk/prepare.py"), "--plugin", str(plugin),
-                 "--output", str(path / "build"), "--conan", str(conan), "--", "--no-remote"],
-                capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 7)
-
     def test_abi_package_builds_a_c_plugin_without_host_dependencies(self):
         with tempfile.TemporaryDirectory(prefix="dcp-abi-consumer-") as temporary:
             path = Path(temporary)
             sdk = path / "sdk"
             subprocess.run(["cmake", "--install", str(OPTIONS.build_dir.resolve()), "--prefix", str(sdk),
                             "--component", "plugin_abi"], check=True, capture_output=True, text=True, timeout=30)
+            sdk.rename(path / "relocated")
+            sdk = path / "relocated"
+            self.assertFalse(list(sdk.rglob("DcpPluginSdkConfig.cmake")))
             headers = [entry.relative_to(sdk / "include").as_posix() for entry in (sdk / "include").rglob("*.h")]
             self.assertEqual(headers, ["dcp/plugin/Abi.h"])
             consumer = path / "consumer"
@@ -156,116 +135,6 @@ int32_t dcp_plugin_entry_v1(dcp_plugin_api* api)
                 result = subprocess.run([*wrapper, *command], capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_installed_sdk_is_relocatable(self):
-        with tempfile.TemporaryDirectory(prefix="dcp-sdk-consumer-") as temporary:
-            path = Path(temporary)
-            original, sdk = path / "original", path / "relocated"
-            subprocess.run(["cmake", "--install", str(OPTIONS.build_dir.resolve()), "--prefix", str(original),
-                            "--component", "plugin_sdk"], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            original.rename(sdk)
-            source = path / "consumer"
-            source.mkdir()
-            (source / "CMakeLists.txt").write_text("""cmake_minimum_required(VERSION 3.16)
-project(sdk_consumer LANGUAGES CXX)
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-find_package(DcpPluginSdk CONFIG REQUIRED COMPONENTS author_api_v4)
-if(TARGET dcp::plugin_runtime OR TARGET dcp::plugin_rpc OR TARGET dcp::protocol_task_execution OR TARGET dcp::log
-        OR TARGET dcp::config OR TARGET dcp::plugin_identity_resolver OR TARGET dcp::execution_contract)
-    message(FATAL_ERROR "内部链接目标使用了公开目标名")
-endif()
-add_executable(sdk_consumer Main.cpp)
-add_library(compute_adapter STATIC Api.cpp)
-add_executable(api_consumer ApiMain.cpp)
-add_executable(workflow_consumer Workflow.cpp)
-target_link_libraries(compute_adapter PRIVATE dcp::plugin_api dcp::plugin_log dcp::warnings)
-target_link_libraries(api_consumer PRIVATE compute_adapter)
-target_link_libraries(workflow_consumer PRIVATE dcp::plugin_api dcp::warnings)
-target_link_libraries(sdk_consumer PRIVATE dcp::plugin_application dcp::plugin_json_input
-    dcp::plugin_input_snapshot dcp::plugin_log dcp::warnings)
-""")
-            (source / "Api.cpp").write_text(r"""#include <string>
-#include <utility>
-#include <dcp/plugin/Plugin.h>
-#if defined(DCP_PLUGIN_WORKFLOW_H) || defined(DCP_PLUGIN_PROCESS_H) || defined(DCP_PLUGIN_INPUT_H) || \
-    defined(DCP_CONTRACTS_EXECUTION_CALL_H) || defined(DCP_CONTRACTS_PLUGIN_REGISTRATION_H)
-#error 普通计算依赖了工作流或平台装配的头
-#endif
-template <typename TContext>
-concept ExposesStopPort = requires(TContext context) { context.stopRequested; };
-static_assert(!ExposesStopPort<dcp::plugin::PluginExecutionContext>);
-int RunCompute()
-{
-    dcp::plugin::LogPlugin(dcp::plugin::PluginLogLevel::kInfo, [] { return "计算 SDK 消费测试"; });
-    dcp::plugin::ExecutionRequest request("id", "compute", std::string("a\0b", 3));
-    auto moved = std::move(request);
-    if (moved.Input() != std::string("a\0b", 3)) return 1;
-    dcp::plugin::ExecutionRequest assigned("old", "other", std::string(10000, 'x'));
-    assigned = std::move(moved);
-    moved.ReleaseInput();
-    if (assigned.requestId != "id" || assigned.operation != "compute"
-        || assigned.Input() != std::string("a\0b", 3)) return 2;
-    assigned.ReleaseInput();
-    assigned.ReleaseInput();
-    return assigned.Input().empty() ? 0 : 3;
-}
-""")
-            (source / "ApiMain.cpp").write_text("int RunCompute();\nint main() { return RunCompute(); }\n", encoding="utf-8")
-            (source / "Workflow.cpp").write_text("""#include <dcp/plugin/Plugin.h>
-#include <dcp/plugin/Workflow.h>
-int main()
-{
-    dcp::plugin::PluginExecutionContext context;
-    const auto result = context.ForPlugin("test.child").Call("compute", std::string{});
-    return result.Code() == dcp::execution_contract::ExecutionCode::kInternal ? 0 : 1;
-}
-""", encoding="utf-8")
-            headers = sorted(path.relative_to(sdk / "include").as_posix()
-                             for path in (sdk / "include").rglob("*") if path.is_file())
-            self.assertEqual(headers, [
-                f"dcp/plugin/{name}.h" for name in ("Input", "Plugin", "Process", "Types", "Workflow")
-            ])
-            (source / "Main.cpp").write_text(
-                "".join('#include "' + header + '"\n' for header in headers) + """
-#include <stdexcept>
-int main(int argc, char** argv)
-{
-    return dcp::plugin::RunPluginMain(argc, argv, "SDK测试", [](dcp::plugin::PluginCommand& command) {
-        if (command.mode == dcp::plugin::PluginCommandMode::kDescribeConfig) {
-            command.descriptionInputs.push_back("/test/input.yaml");
-            throw std::runtime_error("配置失败");
-        }
-        if (command.mode == dcp::plugin::PluginCommandMode::kInspect) return 0;
-        return dcp::plugin::RunPluginProcess({}, {}, &command);
-    });
-}
-""")
-            wrapper = isolated_command(path) if OPTIONS.isolate_sources else []
-            def run(command):
-                result = subprocess.run([*wrapper, *map(str, command)], capture_output=True, text=True, timeout=90)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            build = path / "build"
-            run(["cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-                 "-DCMAKE_TOOLCHAIN_FILE=" + dependency_toolchain(),
-                 "-DCMAKE_PREFIX_PATH=" + str(sdk)])
-            run(["cmake", "--build", build, "--parallel", "2"])
-            run([build / "api_consumer"])
-            run([build / "workflow_consumer"])
-            run([build / "sdk_consumer", "--inspect"])
-            described = subprocess.run([*wrapper, str(build / "sdk_consumer"), "--describe_config"],
-                                       capture_output=True, text=True, timeout=10)
-            self.assertEqual(described.returncode, 1)
-            self.assertIn('DCP_DESCRIPTION_INPUTS=["/test/input.yaml"]', described.stderr)
-            invalid = subprocess.run([*wrapper, str(build / "sdk_consumer"), "--inspect", "--verify"],
-                                     capture_output=True, text=True, timeout=10)
-            self.assertEqual(invalid.returncode, 1)
-            self.assertIn("不能同时启用", invalid.stderr)
-            commands = (build / "compile_commands.json").read_text()
-            api = next(entry for entry in json.loads(commands) if entry["file"].endswith("/Api.cpp"))
-            for runtime_dependency in ("brpc", "protobuf", "yaml-cpp", "spdlog", "fmt/"):
-                self.assertNotIn(runtime_dependency, api["command"])
-            self.assertNotIn(str(ROOT / "src"), commands)
-            self.assertNotIn(str(ROOT / "sdk" / "include"), commands)
-            self.assertNotIn(str(original), commands)
 
 if __name__ == "__main__":
     if OPTIONS.verify_plugins:

@@ -86,8 +86,8 @@ def declared_dependencies(conanfile):
     source = conanfile.read_text(encoding="utf-8")
     tree = ast.parse(source)
     # DCP 与安装 SDK 共用的声明也属于受控源码闭包；不执行消费者配方。
-    if "SDK_DEPENDENCIES" in source:
-        shared = conanfile.parent / "sdk/conan/dependencies.py"
+    if "DEPENDENCY_POLICY" in source:
+        shared = conanfile.parent / "conan/dependencies.py"
         tree.body.extend(ast.parse(shared.read_text(encoding="utf-8")).body)
     dependencies = set()
     for node in ast.walk(tree):

@@ -94,7 +94,7 @@ public:
 
 private:
     friend int RunPluginMain(int, char**, std::string_view, const std::function<int(PluginCommand&)>&);
-    friend int RunPluginProcess(PluginLaunchOptions, PluginCreator, const PluginCommand*);
+    friend struct PluginProcessAccess;
     struct Session;
     Session* m_session = nullptr;
 };

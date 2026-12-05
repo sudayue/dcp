@@ -17,7 +17,7 @@ import tempfile
 import time
 import uuid
 
-from deployment_state import ProcessRecord, instance_name, process_stat
+from deployment_state import ProcessRecord, instance_name, native_command, process_stat
 
 RECORD_LIMIT = 64 * 1024
 
@@ -143,6 +143,10 @@ class ManagedRun:
         if (self.launch.get('control') != '@dcp.' + str(self.path.stat().st_uid) + '.' + install_id + '.' + generation
                 or self.launch.get('scope') not in {None, 'dcp-' + install_id + '-' + generation + '.scope'}):
             raise ValueError('启动记录中的本机控制端口或 scope 不属于本代')
+        package = self.launch.get('plugin_package')
+        if package is not None and (kind != 'plugin' or not isinstance(package, str) or
+                                    not Path(package).is_absolute() or self.prefix not in Path(package).parents):
+            raise ValueError('启动记录中的插件包目录非法')
         self.state = None
         self.scope = self.launch.get('scope')
 
@@ -173,6 +177,8 @@ class ManagedRun:
                   'control': '@dcp.' + str(os.geteuid()) + '.' + install_id + '.' + generation,
                   'console': str(prefix / 'logs/console' / (key + '.console.log')),
                   'scope': 'dcp-' + install_id + '-' + generation + '.scope' if systemd else None}
+        if target.plugin_package is not None:
+            launch['plugin_package'] = str(target.plugin_package.resolve())
         path = directory / 'launch.json'
         atomic_record(path, launch)
         atomic_record(directory.parent / 'current.json', {'version': 1, 'generation_id': generation})
@@ -180,7 +186,8 @@ class ManagedRun:
 
     @property
     def command(self):
-        return [self.launch['program'], '--config=' + str(self.path.parent / 'config.yaml')]
+        return native_command(self.launch['program'], self.path.parent / 'config.yaml',
+                              self.launch.get('plugin_package'))
 
     def request(self, operation='query', **fields):
         if self.launch['boot_id'] != boot_id():

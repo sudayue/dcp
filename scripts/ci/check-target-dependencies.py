@@ -59,15 +59,9 @@ SHARED_PROTOCOL = {
 PLATFORM = PLATFORM_PROTOCOL | {target for target, record in MODULE_ROLES.items() if record["module"].startswith("platform.")}
 GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"].startswith("plugins.framework")}
 ABI_PLUGIN_TARGETS = {"dcp_acoustic_abi", "dcp_model_abi", "dcp_model_native"}
-PLUGIN_IMPLEMENTATIONS = {"dcp_fast_acoustic_plugin", "dcp_model", "dcp_model_adapter"} | ABI_PLUGIN_TARGETS
-PLUGIN = GENERIC_PLUGIN | PLUGIN_IMPLEMENTATIONS
-SDK_MANIFEST = (ROOT / "sdk/CMakeLists.txt").read_text(encoding="utf-8")
-SDK_AUTHOR_TARGETS = set(re.search(
-    r"set\(DCP_PLUGIN_SDK_AUTHOR_TARGETS\s+([^)]*)\)", SDK_MANIFEST,
-).group(1).split())
-SDK_AUTHOR_HEADERS = set(re.search(r"set\(DCP_PLUGIN_SDK_HEADERS\s+([^)]*)\)", SDK_MANIFEST).group(1).split())
+PLUGIN = GENERIC_PLUGIN | ABI_PLUGIN_TARGETS
 ABI_AUTHOR_HEADERS = {"dcp/plugin/Abi.h"}
-SDK_INTERNAL_TARGETS = (set(MODULE_ROLES) | SHARED_PROTOCOL) - SDK_AUTHOR_TARGETS - PLUGIN_IMPLEMENTATIONS
+SDK_INTERNAL_TARGETS = (set(MODULE_ROLES) | SHARED_PROTOCOL) - ABI_PLUGIN_TARGETS - {"dcp_warnings"}
 JOB = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.job"}
 TASK = {target for target, record in MODULE_ROLES.items() if record["module"] == "platform.task"}
 NODE_SESSION = {"dcp_platform_node_session", "dcp_platform_node_client"}
@@ -84,14 +78,16 @@ CORE_TESTS = {
 }
 FAST_ACOUSTIC_CORE = {"dcp_fast_acoustic_core"}
 FAST_ACOUSTIC_OUTPUT = {"dcp_fast_acoustic_output"}
+FAST_ACOUSTIC_REQUEST = {"dcp_fast_acoustic_request"}
 FAST_ACOUSTIC_READER = {"dcp_fast_acoustic_cbor_reader"}
 FAST_ACOUSTIC_CONTRACT_HEADER = (ROOT / "plugins/acoustic/algorithm/AcousticResult.h").resolve()
 FAST_ACOUSTIC_OUTPUT_HEADER = (ROOT / "plugins/acoustic/algorithm/FastAcousticOutput.h").resolve()
-FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_plugin", "dcp_fast_acoustic_executor_test"}
+FAST_ACOUSTIC_PLUGIN_CONSUMERS = {"dcp_fast_acoustic_test_fixture", "dcp_fast_acoustic_executor_test"}
+FAST_ACOUSTIC_REQUEST_CONSUMERS = FAST_ACOUSTIC_PLUGIN_CONSUMERS | {"dcp_acoustic_abi"}
 FAST_ACOUSTIC_READER_CONSUMERS = FAST_ACOUSTIC_READER | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
     "dcp_fast_acoustic_core_test", "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_result_example",
     "dcp_fast_acoustic_full_reference", "dcp_fast_acoustic_result_codec_test"}
-HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER | FAST_ACOUSTIC_PLUGIN_CONSUMERS | {
+HEADER_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER | FAST_ACOUSTIC_REQUEST_CONSUMERS | {
     "dcp_fast_acoustic_core_test", "dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_full_reference"}
 CXX17_TARGETS = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | {"dcp_test_algo"}
 JSON_DEFINITIONS = {
@@ -275,20 +271,14 @@ def check_graph(graph, required=None):
     # FastAcoustic 是唯一声场实现；环境、旧库和对照目标均不得重新进入构建。
     retired_acoustic_prefixes = ("dcp_acoustic_", "dcp_reference_acoustic_", "dcp_protocol_acoustic_", "dcp_test_protocol_acoustic_", "dcp_environment_", "dcp_prepared_field_")
     errors.extend(f"正式构建包含已移除目标：{name}" for name in sorted(graph)
-                  if name in legacy or (name.startswith(retired_acoustic_prefixes) and name not in ABI_PLUGIN_TARGETS)
+                  if name in legacy or name in {"dcp_model", "dcp_fast_acoustic_plugin"} or (name.startswith(retired_acoustic_prefixes) and name not in ABI_PLUGIN_TARGETS)
                   or re.fullmatch(r"dcp_protocol_.*_v[34]", name))
-    for source in sorted(PLUGIN_IMPLEMENTATIONS & graph.keys()):
+    for source in sorted(ABI_PLUGIN_TARGETS & graph.keys()):
         if source == "dcp_acoustic_abi":
-            local_targets = FAST_ACOUSTIC_OUTPUT | {source, "dcp_plugin_abi"}
-        elif source in ABI_PLUGIN_TARGETS:
-            local_targets = {"dcp_model_native", source, "dcp_plugin_abi"}
-        elif source == "dcp_fast_acoustic_plugin":
-            local_targets = FAST_ACOUSTIC_READER | {source}
+            local_targets = FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_REQUEST | {source, "dcp_plugin_abi"}
         else:
-            local_targets = {"dcp_model", "dcp_model_adapter", "dcp_model_native"}
-        internal_targets = (SDK_INTERNAL_TARGETS | PLUGIN_IMPLEMENTATIONS) - local_targets
-        if source in ABI_PLUGIN_TARGETS:
-            internal_targets |= SDK_AUTHOR_TARGETS - {"dcp_warnings"}
+            local_targets = {"dcp_model_native", source, "dcp_plugin_abi"}
+        internal_targets = (SDK_INTERNAL_TARGETS | ABI_PLUGIN_TARGETS) - local_targets
         for target in sorted(graph[source]):
             if (is_target_link(target, internal_targets) or target.startswith("dcp::_sdk_")
                     or is_rpc(target) or is_sqlite(target)):
@@ -404,20 +394,19 @@ def layer_source_errors(path, source):
             errors.append(f"整代装配禁止解释协议身份：{path}")
     for include in includes:
         sdk_root = ROOT / "sdk/include"
-        candidates = [Path(path).parent / include, sdk_root / include, ROOT / "sdk/legacy/include" / include,
+        candidates = [Path(path).parent / include, sdk_root / include, ROOT / "src/plugins/framework/internal/include" / include,
                       ROOT / "src" / include,
                       ROOT / "src/platform" / include, ROOT / "src/modules" / include,
                       ROOT / "plugins/acoustic/src" / include]
         dependency = next((header_owner(candidate) for candidate in candidates if header_owner(candidate)), None)
         dep_role = MODULE_ROLES.get(dependency, {}).get("role")
-        if owner in PLUGIN_IMPLEMENTATIONS:
+        if owner in ABI_PLUGIN_TARGETS:
             source_root = ROOT / "src"
             internal_header = any(
                 candidate.is_file() and candidate.resolve().is_relative_to(source_root)
                 for candidate in candidates
             )
-            allowed_headers = ABI_AUTHOR_HEADERS if owner in ABI_PLUGIN_TARGETS else SDK_AUTHOR_HEADERS
-            if (internal_header or (include.startswith("dcp/plugin/") and include not in allowed_headers)
+            if (internal_header or (include.startswith("dcp/plugin/") and include not in ABI_AUTHOR_HEADERS)
                     or include.endswith(".pb.h") or include.startswith(("brpc/", "google/protobuf/", "yaml-cpp/"))):
                 errors.append(f"插件只能包含公开 SDK 头：{path}: {include}")
         if generation and (include.endswith(".pb.h") or include.startswith("google/protobuf/")
@@ -457,7 +446,6 @@ def check_layer_sources(root=ROOT):
                         errors.append(f"职责声明文件不存在：{relative}")
     paths = list((root / "src").rglob("*"))
     paths.extend((root / "sdk/include").rglob("*"))
-    paths.extend((root / "sdk/legacy/include").rglob("*"))
     for directory in (root / "plugins").glob("*/src"):
         paths.extend(directory.rglob("*"))
     for path in sorted(paths):
@@ -600,11 +588,10 @@ def json_definition_errors(record, headers):
 
 def plugin_header_errors(record, headers, build_dir):
     """具体插件的搜索路径和实际头闭包都必须停在作者边界。"""
-    if record.target not in PLUGIN_IMPLEMENTATIONS:
+    if record.target not in ABI_PLUGIN_TARGETS:
         return []
     source_root = ROOT / "src"
     sdk_root = ROOT / "sdk/include"
-    legacy_root = ROOT / "sdk/legacy/include"
     errors = []
     arguments = iter(record.arguments)
     for argument in arguments:
@@ -616,13 +603,8 @@ def plugin_header_errors(record, headers, build_dir):
     for header in headers:
         resolved = (build_dir / header).resolve()
         name = resolved.as_posix()
-        outside_manifest = any(
-            resolved.is_relative_to(directory)
-            and (allowed_for_abi != (record.target in ABI_PLUGIN_TARGETS)
-                 or resolved.relative_to(directory).as_posix() not in names)
-            for directory, allowed_for_abi, names in (
-                (sdk_root, True, ABI_AUTHOR_HEADERS), (legacy_root, False, SDK_AUTHOR_HEADERS))
-        )
+        outside_manifest = (resolved.is_relative_to(sdk_root)
+                            and resolved.relative_to(sdk_root).as_posix() not in ABI_AUTHOR_HEADERS)
         if (resolved.is_relative_to(source_root) or outside_manifest or name.endswith(".pb.h") or
                 re.search(r"/(?:brpc|google/protobuf|yaml-cpp|spdlog|fmt)/", name)):
             errors.append(f"插件实际包含非作者头：{record.target} -> {header}")
@@ -650,7 +632,7 @@ def check_compilation_policy(records, build_dir):
         if not record.object_path.is_file():
             if record.target in CXX17_TARGETS:
                 errors.append(f"缺少 C++17 兼容边界已编译对象：{record.object_path}")
-            if record.target in PLUGIN_IMPLEMENTATIONS:
+            if record.target in ABI_PLUGIN_TARGETS:
                 errors.append(f"缺少插件 SDK 边界检查所需的已编译对象：{record.object_path}")
             continue
         dependencies = read_object_dependencies(record, build_dir)
@@ -671,7 +653,8 @@ def acoustic_header_errors(target, headers, source_file=None):
         path = str(header).replace("\\", "/")
         resolved = Path(header).resolve()
         repository_plugin = resolved.is_relative_to(ROOT / "src/plugins")
-        acoustic_plugin_private = resolved.is_relative_to(ROOT / "plugins/acoustic/src")
+        fixture_header = resolved == ROOT / "plugins/acoustic/test/FastAcoustic/integration/FastAcousticPlugin.h"
+        acoustic_plugin_private = fixture_header or resolved.is_relative_to(ROOT / "plugins/acoustic/src")
         owner = header_owner(Path(header))
         native_implementation = (resolved.is_relative_to(ROOT / "plugins/acoustic/algorithm") and
                                  resolved != FAST_ACOUSTIC_CONTRACT_HEADER)
@@ -687,9 +670,11 @@ def acoustic_header_errors(target, headers, source_file=None):
             errors.append(f"Bellhop 原核包含外围或CBOR输出依赖：{target} -> {path}")
         if target in FAST_ACOUSTIC_OUTPUT and peripheral:
             errors.append(f"声学输出包含插件、框架或传输依赖：{target} -> {path}")
-        plugin_consumer = owner == "dcp_fast_acoustic_plugin" and target in FAST_ACOUSTIC_PLUGIN_CONSUMERS
+        plugin_consumer = fixture_header and target in FAST_ACOUSTIC_PLUGIN_CONSUMERS
+        request_consumer = owner in FAST_ACOUSTIC_REQUEST and target in FAST_ACOUSTIC_REQUEST_CONSUMERS
         reader_consumer = owner in FAST_ACOUSTIC_READER and target in FAST_ACOUSTIC_READER_CONSUMERS
-        if acoustic_plugin_private and header.suffix in {".h", ".hpp"} and not (plugin_consumer or reader_consumer):
+        if (acoustic_plugin_private and header.suffix in {".h", ".hpp"} and
+                not (plugin_consumer or request_consumer or reader_consumer)):
             errors.append(f"声学插件私有头归属错误：{target} -> {path}")
     return errors
 
@@ -728,7 +713,7 @@ def check_acoustic_headers(records, build_dir, configured_targets=None):
             domain = "FastAcoustic"
             errors.append(f"{domain}实际编译依赖未包含源文件：{record.source_path}")
         errors.extend(acoustic_header_errors(target, headers, source_file=record.source_path))
-    required = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER | {"dcp_fast_acoustic_plugin"}
+    required = FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER | {"dcp_fast_acoustic_test_fixture"}
     if configured_targets is not None:
         required &= set(configured_targets)
         required |= HEADER_TARGETS & set(configured_targets)
@@ -901,7 +886,7 @@ def main(argv=None):
                 required |= PLATFORM_PROTOCOL
             if any(name in graph for name in CORE_TESTS):
                 required |= {name for name in CORE_TESTS if "dcp_platform" in roles or not name.startswith("dcp_platform")}
-            if "dcp_fast_acoustic_plugin" in roles:
+            if "dcp_acoustic_abi" in roles:
                 required |= FAST_ACOUSTIC_CORE | FAST_ACOUSTIC_OUTPUT | FAST_ACOUSTIC_READER
             errors = check_graph(graph, required)
             errors.extend(check_configured_roles(arguments.build_dir))

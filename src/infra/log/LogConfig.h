@@ -48,6 +48,8 @@ struct LogConfig
  * @throws std::runtime_error 等级不受支持时抛出
  */
 void Init(const LogConfig& config, const std::string& filePath);
+/** @brief 校验日志设置并为启动诊断建立控制台输出，此时尚未创建实例文件。 */
+void InitStartup(const LogConfig& config);
 
 /**
  * @brief 优雅退出：flush 全部 logger 并释放 spdlog 资源

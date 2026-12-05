@@ -60,6 +60,7 @@ def run(options):
     boundaries = ProcessBoundaries()
     platform = options.platform.resolve()
     plugin = options.plugin.resolve()
+    rejection_tool = options.rejection_tool.resolve()
     topology = options.topology
     processes = []
     logs = []
@@ -78,10 +79,21 @@ def run(options):
         def start(name, executable, config):
             work = root / name
             work.mkdir()
-            ready_marker = work / "ready"
             if executable == plugin:
-                config["ready_marker"] = str(ready_marker)
-                listen_ports = [int(config["endpoint"].rsplit(":", 1)[1])]
+                endpoint = config["endpoint"]
+                node = config["platform_endpoint"]
+                port = int(endpoint.rsplit(":", 1)[1])
+                listen_ports = [port]
+                identity = config["plugin_id"]
+                database = work / "data/db/plugin.db"
+                database.parent.mkdir(parents=True)
+                with sqlite3.connect(database) as connection:
+                    schema = Path(__file__).resolve().parents[4] / "resources/db/plugin_schema.sql"
+                    connection.executescript(schema.read_text(encoding="utf-8"))
+                    connection.execute("INSERT INTO plugin (plugin_id, display_name, adapter) VALUES (?, ?, '')", (identity, identity))
+                business = {key: config.pop(key) for key in (
+                    "plugin_id", "compute_plugin_id", "gate_marker", "gate_release", "gate_noncooperative")}
+                config["plugin_config"] = business
             else:
                 settings = config["platform"]
                 listen_ports = [int(settings["rpc_endpoint"].rsplit(":", 1)[1])]
@@ -93,12 +105,20 @@ def run(options):
             logs.append(log)
             for port in listen_ports:
                 port_reservations.pop(port).close()
-            process = boundaries.start([str(executable), f"--config={path}"],
+            command = [str(executable), f"--config={path}"]
+            if executable == plugin:
+                command.append(f"--package={options.plugin_package.resolve()}")
+            process = boundaries.start(command,
                                        cwd=work, stdout=log, stderr=log)
             processes.append(process)
             if executable == plugin:
-                plugin_locations[process.pid] = (config["endpoint"], config["platform_endpoint"])
-                wait(lambda: ready_marker.is_file())
+                plugin_locations[process.pid] = (endpoint, node)
+
+                def listening():
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                        return True
+
+                wait(listening)
             elif settings["role"] == "execution":
                 def registered():
                     with sqlite3.connect(f"file:{root / 'control/data/platform_runtime_v15.db'}?mode=ro", uri=True) as database:
@@ -240,7 +260,7 @@ def run(options):
                 "scope_json": json.dumps(first_trace), "workflow_scope_json": json.dumps(root_trace),
                 "plugin_endpoint": plugin_endpoint, "node_endpoint": node_endpoint,
                 "workflow_node_endpoint": plugin_locations[workflow.pid][1]}), encoding="utf-8")
-            rejection = subprocess.run([str(plugin), f"--config={rejection_config}"], cwd=root,
+            rejection = subprocess.run([str(rejection_tool), f"--config={rejection_config}"], cwd=root,
                 capture_output=True, text=True, timeout=10, check=False)
             assert rejection.returncode == 0, (rejection.stdout, rejection.stderr)
             rejected = json.loads(rejection.stdout.strip().splitlines()[-1])
@@ -265,7 +285,7 @@ def run(options):
             duplicate_config = root / "verify_duplicate.json"
             duplicate_config.write_text(json.dumps({"verify_duplicate": True, "plugin_id": compute_id,
                 "scope_json": json.dumps(running), "plugin_endpoint": duplicate_plugin, "node_endpoint": duplicate_node}), encoding="utf-8")
-            duplicate = subprocess.run([str(plugin), f"--config={duplicate_config}"], cwd=root,
+            duplicate = subprocess.run([str(rejection_tool), f"--config={duplicate_config}"], cwd=root,
                 capture_output=True, text=True, timeout=10, check=False)
             assert duplicate.returncode == 0, (duplicate.stdout, duplicate.stderr)
             rejected.update(json.loads(duplicate.stdout.strip().splitlines()[-1]))
@@ -384,6 +404,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--platform", type=Path, required=True)
     parser.add_argument("--plugin", type=Path, required=True)
+    parser.add_argument("--plugin-package", type=Path, required=True)
+    parser.add_argument("--rejection-tool", type=Path, required=True)
     parser.add_argument("--topology", choices=("same_instance", "cross_plugin", "remote", "combined_remote"), required=True)
     parser.add_argument("--verify-cancellation", action="store_true")
     parser.add_argument("--verify-nested", action="store_true")

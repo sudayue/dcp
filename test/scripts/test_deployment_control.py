@@ -214,7 +214,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
             path.write_bytes(content)
         manifest = self.prefix / "manifests/acoustic.json"
         component_manager.write_json(manifest, {
-            "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "plugins/acoustic/conf"})
+            "plugin_executable": "plugins/acoustic/bin/acoustic_fixture", "plugin_package": "plugins/acoustic", "config_root": "plugins/acoustic/conf"})
         expected = {"acoustic": ("acoustic", root / "acoustic.yaml")}
         self.assertEqual(deployment.configured_instances(self.prefix), expected)
         self.assertEqual(deployment.configured_instances(self.prefix, include_removed=True), expected)
@@ -263,7 +263,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
             importer.assert_not_called()
 
     async def test_model_verify_reuses_the_yaml_target(self):
-        program = self.prefix / "plugins/model/bin/dcp_plugin_model"
+        program = self.prefix / "plugins/model/bin/model_fixture"
         configuration = self.prefix / "plugins/model/conf/ram_01.yaml"
         command = [str(program), "--config=" + str(configuration)]
         selected = deployment.ProcessTarget(program=program, command=command,
@@ -767,7 +767,8 @@ class PluginTransferCliTest(unittest.TestCase):
                    "model_dir": "plugins/model/models/ocean"}
         with mock.patch.object(deployment, "configured_instances", return_value=available), \
              mock.patch.object(deployment, "plugin_config",
-                               return_value=(self.prefix / "program", available["ocean"][1], profile)) as native, \
+                               return_value=(self.prefix / "program", available["ocean"][1], profile,
+                                             self.prefix / "plugins/model")) as native, \
              mock.patch.object(deployment, "export_plugins", return_value={"completed": True}) as exporter, \
              mock.patch.object(deployment, "request") as request:
             result = deployment.export_plugin_command(self.prefix, arguments)
@@ -788,7 +789,8 @@ class PluginTransferCliTest(unittest.TestCase):
                    "model_dir": "plugins/model/models/ocean"}
         with mock.patch.object(deployment, "configured_instances", return_value=available), \
              mock.patch.object(deployment, "plugin_config",
-                               return_value=(self.prefix / "program", available["ocean"][1], profile)) as native, \
+                               return_value=(self.prefix / "program", available["ocean"][1], profile,
+                                             self.prefix / "plugins/model")) as native, \
              mock.patch.object(deployment, "export_plugins", return_value={"completed": True}) as exporter:
             result = deployment.export_plugin_command(self.prefix, arguments)
         self.assertEqual([call.args[1] for call in native.call_args_list], ["ocean"])

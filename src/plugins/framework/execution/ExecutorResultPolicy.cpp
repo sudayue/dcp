@@ -6,13 +6,14 @@
 #include <butil/strings/string_util.h>
 
 namespace dcp::plugin {
-ExecutorOutcome BoundCandidateResult(ExecutorOutcome result, std::size_t maxResultSize)
+RuntimeOutcome BoundCandidateResult(RuntimeOutcome candidate, std::size_t maxResultSize)
 {
     using execution_contract::ExecutionCode;
     constexpr std::size_t kMaxCandidateMessageBytes = 4096;
     constexpr std::size_t kMaxCandidateDiagnosticsBytes = 64 * 1024;
-    if (const auto* success = std::get_if<ExecutorSuccess>(&result.value)) {
-        if (success->Bytes().size() > maxResultSize) {
+    auto& result = candidate.outcome;
+    if (result.IsSucceeded()) {
+        if (candidate.ResultSize() > maxResultSize) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
         }
     } else {
@@ -39,6 +40,6 @@ ExecutorOutcome BoundCandidateResult(ExecutorOutcome result, std::size_t maxResu
         }
         bounded.swap(result.message);
     }
-    return result;
+    return candidate;
 }
 }  // namespace dcp::plugin

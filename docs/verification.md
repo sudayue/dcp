@@ -4,6 +4,75 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-12-05 开发分支切换到通用插件宿主
+
+Acoustic 和 Model 从安装清单启动 `bin/dcp_plugin_host`，共享宿主程序，各自交付清单、动态库和业务默认配置。
+旧程序构建目标、旧 C++ SDK 导出和草案实例字段退出交付范围。Model 外部算法包继续使用
+`model_info.json + lib/`，并保留 `string_ref` 与 `cstr` 两种调用约定。
+
+- `scripts/ci/run-isolated-tests.py release --suite all` 按新入口筛选 32 项，全部通过。
+  覆盖声学三种 HTTP 拓扑、Model 两种算法 ABI、工作流、管理工具和看门狗恢复。
+  日志为 `build/verification/new-entry-final.log`。
+- `scripts/ci/check-target-dependencies.py --build-dir build/release` 通过实际头闭包、链接依赖和动态库检查。
+- x86_64 Release 的真实全量包验证覆盖安装、插件启动、模型导入、实际 HTTP 计算、停止和组件卸载。
+  卸载 Acoustic 时，已启动的 Model 实例保留 PID，仍由共享宿主继续运行。
+- Acoustic 和 Model 分别通过自己的 Conan 配方和已安装的 `DcpPluginAbi` 构建并安装到临时前缀。
+  `nm -D --defined-only` 检查两个正式动态库均只导出 `dcp_plugin_entry_v1`。
+  `readelf -d` 未发现 DCP 宿主、brpc 或 protobuf 动态依赖。
+- 本轮的验证范围为 x86_64 开发分支。目标机性能对照和 aarch64 正式部署属于独立验收。
+
+## 2026-12-03 B 方案审查整改验收
+
+- H1/H2、M1/M2、L1/L2/L4/L5：宿主依发布策略装配，ABI 表和调用字段按长度协商。
+  原生输入支持直接写入或逐块追加。Model 热接收使用追加，避免整块预清零，`cstr` 在适配器内保证终止符。
+  快照测试通过原生二进制输入核对文件扩展名与完整正文。无效配置在创建实例日志文件前被拒绝。
+- M3/M4：宿主保持代次所有权到执行和传输排空之后。实际动态库夹具覆盖缺失入口、短表、部分可选表、
+  无效结果、超限、旧输入代次和释放重入。新描述通道可交付超过 64 KiB 的发布描述。
+- L3/M5：M1 的真实计算迁移到 C ABI。四种拓扑均覆盖工作流、嵌套、取消和大结果，共 16 项。
+  旧 C++ `Plugin.h` 与 `9b9da0c7` 的作者头逐字节一致。旧可执行入口供灰度和按实例回滚。
+- Release 使用 `scripts/ci/run-isolated-tests.py release --suite all` 定向回归 39/39，
+  包含声学三拓扑的新旧入口和 Model 两种外部算法 ABI。原生直写与释放回入补验 5/5。
+  目标依赖检查和两个插件的 SDK-only 独立构建通过。
+  两个 ABI 包和两个宿主的新旧安装组合完成 8 组 `inspect/verify`。
+- 本机真实 HTTP 验证了 Acoustic 和两种 Model ABI 的新旧实例并行、切换和回滚。单求解线程的
+  声学正文逐字节一致，多线程下新旧入口均出现末位浮点差异，按仓库声场误差断言通过。
+  两种 Model ABI 的新旧 HTTP 结果均逐字节一致，每份 1,310,741 字节。
+- 20 对 60 MiB Model 热接收测得新旧配对耗时差中位数 -0.037 ms。声学默认和 361 条声线两组
+  x86_64 HTTP 小样本的配对延迟差中位数在 -0.031 到 +0.165 ms，局部吞吐有升有降。
+  单槽复测的配对中位差为 -0.024 和 +0.081 ms，同版 A/A 对照为 +0.106 和 +0.060 ms。
+  ABI 进程峰值 RSS 在三次 A/B 样本中高 604 至 852 KiB。当前数据不足以通过目标工作负载的整体验收。
+- aarch64 的 C11 夹具在 QEMU 内实际动态加载新旧 ELF，验证双向函数表与调用前缀布局。
+  正式宿主和两种插件的目标机运行仍待验收。ASan/UBSan 两个目标通过，TSan 的 ABI 夹具通过。
+  TSan 宿主生命周期测试报告 brpc `RemoteTaskQueue` 竞争，同一报告可由只链接 brpc 的程序复现。
+  原始报告保留，未新增抑制项。
+
+证据位于 `build/verification/plugin-host-audit-*`。正式部署默认入口、旧 SDK 与旧入口的退役仍取决于
+目标机性能、正式产物验收和第三方线程检测缺口。
+
+## ABI 声学系统测试依赖
+
+声学 HTTP 与消费者合同测试需要 Python `cbor2==5.6.5`，Postman 跨语言消费还需要 Node.js 和
+`cbor-x==1.6.9`。可在隔离目录安装，通过 `PYTHONPATH` 与 `NODE_PATH` 交给 CTest 使用的解释器。
+未提供测试依赖时，相关用例以返回码 77 标记为跳过。发布验收需提供这些依赖并确认所选用例实际执行。
+
+## 2026-12-02 ABI 运行包业务配置与审查复核
+
+- 在 WSL x86_64 Release 执行
+  `cmake --build build/release --target dcp_plugin_host dcp_acoustic_abi dcp_model_abi dcp_plugin_host_lifecycle_test`，
+  构建通过。
+- 提供 `cbor2` 和 `cbor-x` 后，通过 `scripts/ci/run-isolated-tests.py release --suite all` 定向回归
+  9/9，覆盖三种拓扑的实际声学 CBOR 结果、Model 的 `string_ref` 和 `cstr`、
+  旧入口、宿主生命周期及 SDK 消费。ABI CLI 新增包默认值、实例覆盖和无效包配置回归。
+- 分别安装 `plugin_host`、`acoustic_abi`、`model_abi` 到干净前缀，两个 `config/plugin.json`
+  与各自仓库源文件一致。安装后的宿主可直接读取声学包并报告默认并发 8。
+  两个插件分别消费本次安装的 C 头独立构建，构建包都包含各自的业务配置。
+  `scripts/ci/check-target-dependencies.py --build-dir build/release` 通过。
+- 两个安装库均只导出 `dcp_plugin_entry_v1`，未链接 DCP、brpc 或 protobuf。实际入口在 x86_64
+  均回报 96 字节函数表，并拒绝 88 字节的调用方。当前宿主仍按完整表长校验，ABI 扩展兼容待整改。
+- 此前的声学候选包没有 `configuration`。新版宿主拒绝原包，保留旧库并补齐清单和配置后
+  `--inspect` 通过。此前的候选宿主不能用新版声学库进行无实例配置的 `--inspect`。
+  默认部署切换前仍需验证灰度与回滚，以及 aarch64 和端到端性能对照。
+
 ## 2026-12-02 通用宿主与两个 ABI 插件的 x86_64 验证
 
 通用宿主从 `plugin.json` 加载动态库，复用既有登记、任务流、停止和结果交付。Acoustic 改用宿主快照与直接结果移交。

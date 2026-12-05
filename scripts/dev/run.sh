@@ -16,14 +16,14 @@ fi
 config="${1:-}"
 case "${program}" in
     dcp_platform) config="${config:-${ROOT_DIR}/build/${mode}/generated/config/platform.yaml}" ;;
-    dcp_plugin_acoustic|dcp_plugin_model)
+    dcp_plugin_host)
         [[ -n "${config}" ]] || { echo "错误：插件必须显式提供实例配置" >&2; exit 2; }
         ;;
-    *) echo "错误：程序名必须是 dcp_platform、dcp_plugin_acoustic 或 dcp_plugin_model" >&2; exit 2 ;;
+    *) echo "错误：程序名必须是 dcp_platform 或 dcp_plugin_host" >&2; exit 2 ;;
 esac
 if [[ $# -gt 0 ]]; then shift; fi
 for argument in "$@"; do
-    [[ "${argument}" == --* ]] || { echo "错误：配置后只允许检查参数" >&2; exit 2; }
+    [[ "${argument}" == --* ]] || { echo "错误：配置后只允许传入程序选项" >&2; exit 2; }
 done
 binary="${ROOT_DIR}/build/${mode}/bin/${program}"
 [[ -x "${binary}" && -f "${config}" ]] || { echo "错误：缺少已构建程序或配置" >&2; exit 1; }

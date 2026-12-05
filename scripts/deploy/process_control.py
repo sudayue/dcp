@@ -28,7 +28,7 @@ from component_manager import autostart, install_component, install_watchdog_ser
 from plugin_transfer import export_plugins, import_sources
 from deployment_state import (
     CONFIG_TEMPLATE_NAMES, ProcessRecord, ProcessTarget, alive_record, instance_name, lifecycle_lock, load_state,
-    installed_path, manifests, process_releases, safe_path, save_state, runtime_snapshot,
+    installed_path, manifests, native_command, plugin_package, process_releases, safe_path, save_state, runtime_snapshot,
 )
 from plugin_registry import RegistryError, valid_id
 from watchdog import Watchdog, WatchdogError, request, singleton
@@ -45,14 +45,14 @@ def deployment_inputs(prefix, read):
     return read["installed"], read["instances"]
 
 
-def describe_configuration(prefix, program, config, read):
-    key = (str(program), str(config))
+def describe_configuration(prefix, program, config, read, package=None):
+    key = (str(program), str(config), package)
     descriptions = read.setdefault("descriptions", {})
     inputs = read.setdefault('description_inputs', {})
     paths = [program, config, prefix / 'data/db/plugin.db']
     paths.extend(Path(path) for path in inputs.get(key, []))
-    if program.name == 'dcp_plugin_model':
-        paths.extend(sorted((prefix / 'plugins/model/models').glob('*/model_info.json')))
+    if package is not None:
+        paths.append(package / "plugin.json")
     paths = sorted(set(paths), key=str)
     stamp = []
     for path in paths:
@@ -66,7 +66,7 @@ def describe_configuration(prefix, program, config, read):
         descriptions.pop(key, None)
         fingerprints[key] = stamp
     if key not in descriptions:
-        command = [str(program), "--config=" + str(config), "--describe_config"]
+        command = native_command(program, config, package) + ["--describe_config"]
         timeout = 10 if program == prefix / "bin/dcp_platform" else 5
         try:
             descriptions[key] = json.loads(subprocess.check_output(
@@ -115,23 +115,25 @@ def plugin_config(prefix, name, read=None):
         raise ValueError("实例配置或已导入模型缺失；实例名必须唯一")
     component, config = selected
     program = safe_path(prefix, installed[component]["plugin_executable"])
-    description = describe_configuration(prefix, program, config, read)
+    package = plugin_package(prefix, installed[component])
+    description = describe_configuration(prefix, program, config, read, package)
     if description["instance_name"] != name:
         raise ValueError("配置中的 instance_name 必须与 YAML 文件名一致")
-    return program, config, description
+    return program, config, description, package
 
 
 def target(prefix, kind, name=None, read=None):
+    package = None
     if kind == "plugin":
-        program, config, description = plugin_config(prefix, name, read)
+        program, config, description, package = plugin_config(prefix, name, read)
         key = "plugin-" + name
-        command = [str(program), "--config=" + str(config)]
+        command = native_command(program, config, package)
     else:
         if kind != "platform":
             raise ValueError("服务目标非法")
         program = prefix / "bin" / ("dcp_" + kind)
         config = prefix / "conf/platform.yaml"
-        command = [str(program), "--config=" + str(config)]
+        command = native_command(program, config, package)
         description = platform_description(prefix, read)
         description.update({"instance_name": kind, "endpoint": description["rpc_endpoint"], "platform_endpoint": ""})
         key = kind
@@ -139,11 +141,12 @@ def target(prefix, kind, name=None, read=None):
         raise ValueError(f"程序不可执行：{program}")
     record_path = prefix / "run" / (key + ".pid")
     return ProcessTarget(program=program, command=command, record_path=record_path,
-                         config_path=config, description=description)
+                         config_path=config, description=description, plugin_package=package)
 
 
 def managed_target(prefix, kind, name=None):
     """正式受管启动只定位程序和源配置；有效描述由该原生进程解析后发布。"""
+    package = None
     if kind == 'platform':
         program = prefix / 'bin/dcp_platform'
         config = prefix / 'conf/platform.yaml'
@@ -156,11 +159,12 @@ def managed_target(prefix, kind, name=None):
             raise ValueError('实例配置或组件缺失：' + name)
         component, config = instances[name]
         program = safe_path(prefix, installed[component]['plugin_executable'])
+        package = plugin_package(prefix, installed[component])
         key = 'plugin-' + name
     if not program.is_file() or not os.access(program, os.X_OK):
         raise ValueError('程序不可执行：' + str(program))
-    return ProcessTarget(program, [str(program), '--config=' + str(config)], prefix / 'run' / (key + '.pid'),
-                         config, {}, managed=True)
+    return ProcessTarget(program, native_command(program, config, package), prefix / 'run' / (key + '.pid'),
+                         config, {}, managed=True, plugin_package=package)
 
 
 def positive_seconds(text):
@@ -511,7 +515,8 @@ def prepare_role_change(prefix, arguments):
                 plugin_candidate.write_bytes(content)
                 if component in installed:
                     plugin = safe_path(prefix, installed[component]["plugin_executable"])
-                    describe_command = [str(plugin), "--describe_config", "--config=" + str(plugin_candidate)]
+                    describe_command = native_command(plugin, plugin_candidate, plugin_package(prefix, installed[component]))
+                    describe_command.append("--describe_config")
                     description_output = subprocess.check_output(describe_command, cwd=prefix, text=True, timeout=10)
                     description = json.loads(description_output)
                     if description["instance_name"] != name:
@@ -766,7 +771,7 @@ def managed_status_result(prefix, arguments, current, display, cache):
                     program = str(prefix / 'bin/dcp_platform')
                     config = str(prefix / 'conf/platform.yaml')
                 else:
-                    native_program, native_config, effective = plugin_config(prefix, name, read)
+                    native_program, native_config, effective, _ = plugin_config(prefix, name, read)
                     program, config = str(native_program), str(native_config)
                 source = 'configured'
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -908,7 +913,7 @@ def export_plugin_command(prefix, arguments):
     for name in names:
         specification = {"type": "model"}
         try:
-            program, _, description = plugin_config(prefix, name, read)
+            program, _, description, _ = plugin_config(prefix, name, read)
             specification.update(program=program, description=description)
             directory = Path(description["model_dir"])
             specification["model_dir"] = directory if directory.is_absolute() else prefix / directory
@@ -1031,7 +1036,7 @@ def instance_details(prefix, rows, read=None):
             component, path = configured[name]
             detail.update(component=component, config=str(path))
         try:
-            program, config, description = plugin_config(prefix, name, read)
+            program, config, description, _ = plugin_config(prefix, name, read)
             detail.update(description, program=str(program), config=str(config))
             if not valid_id(detail.get("plugin_id")):
                 detail.pop("plugin_id", None)

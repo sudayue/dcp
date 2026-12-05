@@ -94,7 +94,7 @@ class ProcessControlTest(unittest.TestCase):
 
     def manifest(self, name, configuration="node"):
         manager.write_json(self.prefix / "manifests" / (name + ".json"),
-                           {"plugin_executable": f"plugins/{name}/bin/program", "config_root": f"plugins/{name}/conf"})
+                           {"plugin_executable": f"plugins/{name}/bin/program", "plugin_package": f"plugins/{name}", "config_root": f"plugins/{name}/conf"})
         config = self.prefix / "plugins" / name / "conf" / (configuration + ".yaml")
         config.parent.mkdir(parents=True)
         config.write_text("配置由正式程序解析")
@@ -103,11 +103,23 @@ class ProcessControlTest(unittest.TestCase):
         self.manifest("custom_implementation")
         description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "platform_endpoint": "127.0.0.1:8000"}
         with mock.patch.object(control.subprocess, "check_output", return_value=json.dumps(description)):
-            program, config, result = control.plugin_config(self.prefix, "node")
+            program, config, result, package = control.plugin_config(self.prefix, "node")
             self.assertEqual(program, self.prefix / "plugins/custom_implementation/bin/program")
             self.assertEqual(result, description)
+            self.assertEqual(package, self.prefix / "plugins/custom_implementation")
             self.manifest("other_implementation")
             with self.assertRaises(ValueError): control.plugin_config(self.prefix, "node")
+
+    def test_plugin_configuration_requires_a_package_directory_inside_the_prefix(self):
+        self.manifest("custom")
+        manifest_path = self.prefix / "manifests/custom.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest.pop("plugin_package")
+        manager.write_json(manifest_path, manifest)
+        with mock.patch.object(control.subprocess, "check_output") as native:
+            with self.assertRaisesRegex(ValueError, "缺少 plugin_package"):
+                control.plugin_config(self.prefix, "node")
+            native.assert_not_called()
 
     def test_bad_instance_name_and_mismatching_yaml_identity_fail(self):
         for name in ("../escape", "", "a/b", "x;touch"):
@@ -122,10 +134,12 @@ class ProcessControlTest(unittest.TestCase):
         program.chmod(0o755)
         config = self.prefix / "configuration with spaces.yaml"
         description = {"instance_name": "node", "plugin_id": "model.propogation.1"}
-        with mock.patch.object(control, "plugin_config", return_value=(program, config, description)):
+        package = self.prefix / "plugins/model"
+        with mock.patch.object(control, "plugin_config", return_value=(program, config, description, package)):
             target = control.target(self.prefix, "plugin", "node")
         self.assertEqual(target.program, program)
-        self.assertEqual(target.command, [str(program), "--config=" + str(config)])
+        self.assertEqual(target.command, [str(program), "--config=" + str(config), "--package=" + str(package)])
+        self.assertEqual(target.plugin_package, package)
         self.assertEqual(target.record_path, self.prefix / "run/plugin-node.pid")
         self.assertEqual(target.config_path, config)
         self.assertIs(target.description, description)

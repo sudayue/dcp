@@ -18,8 +18,7 @@ Bellhop 已准备断面接收原物理 JSON，同次响应返回 `application/cb
 | 进程 | 说明 |
 |---|---|
 | `dcp_platform` | combined/control/execution；HTTP、Job、节点和插件目录、异步转发 |
-| `dcp_plugin_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
-| `dcp_plugin_acoustic` | calculate，接收原物理 JSON 并返回 CBOR 声学结果 |
+| `dcp_plugin_host` | 每实例加载一个运行包。Acoustic 返回 CBOR 声学结果，Model 适配两种外部算法 ABI。 |
 
 正式安装由独立看门狗进程（`dcpctl watchdog run`）管理 Platform 和 Plugin Process，插件主动注册；Platform 不扫描、解压或拉起插件。
 systemd 只管理一个 `dcp-watchdog.service`，也支持运行同一个看门狗的 manual 模式。
@@ -41,8 +40,8 @@ Debug/Release 默认只编译业务产物。`run_tests.py` 会按所选测试增
 
 ```text
 build/<mode>/bin/dcp_platform
-build/<mode>/bin/dcp_plugin_model
-build/<mode>/bin/dcp_plugin_acoustic
+build/<mode>/bin/dcp_plugin_host
+build/<mode>/abi-packages/{acoustic,model}/
 ```
 
 ## 测试
@@ -84,12 +83,11 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 通过 `dcpctl role set` 切换角色会自动更新同一份 `conf/platform.yaml`，不生成其他角色文件。
 
 声学实例由 YAML 指定统一 `endpoint` 和 `platform_endpoint`，身份库固定为 `data/db/plugin.db`，接收已准备断面，
-无需环境文件；常驻线程池随实例复用。Model 使用原生参数指定模型包、身份库和资源额度：
+无需环境文件，常驻线程池随实例复用。Model 通过实例 YAML 的 `plugin_config.model_dir` 选择外部算法包。
 
 ```bash
-./scripts/dev/run.sh dcp_plugin_acoustic debug /path/to/acoustic-instance.yaml
-# Model 的实例参数见配置参考，再交给同一 run.sh 入口
-# ./scripts/dev/run.sh dcp_plugin_model debug /path/to/model.yaml
+./scripts/dev/run.sh dcp_plugin_host debug /path/to/acoustic.yaml --package=/path/to/abi-packages/acoustic
+./scripts/dev/run.sh dcp_plugin_host debug /path/to/model.yaml --package=/path/to/abi-packages/model
 ```
 
 运行配置保留部署地址、名称、路径和必要用户选择：Platform 的角色、Model 的开放操作和机器并发上限、

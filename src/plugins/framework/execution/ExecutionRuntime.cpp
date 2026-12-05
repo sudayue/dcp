@@ -20,7 +20,6 @@
 
 #include "ExecutionTracker.h"
 #include "ExecutorResultPolicy.h"
-#include "PluginNativeInput.h"
 #include "RuntimeDrain.h"
 #include "infra/log/Log.h"
 #include "plugins/framework/api/PluginContextPorts.h"
@@ -35,7 +34,7 @@ using execution_contract::ExecutionFact;
 using Clock = std::chrono::steady_clock;
 
 /** @brief 完成权已转移，通知异常不能触发第二次交付。 */
-void Deliver(ExecutorDone done, ExecutorOutcome result) noexcept
+void Deliver(RuntimeDone done, RuntimeOutcome result) noexcept
 {
     try {
         done(std::move(result));
@@ -66,7 +65,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             kCallExpired,
             kWatchdogExpired
         };
-        Run(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done,
+        Run(PluginExecutionTask request, PluginExecutionBudget budget, RuntimeDone done,
             std::shared_ptr<RuntimeAdmissionLease> admissionLease, RuntimeDrain::Lease drainLease)
             : m_drainLease(std::move(drainLease))
             , m_executionLease(budget.executionLease)
@@ -161,7 +160,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             }
             return DeadlineState::kAvailable;
         }
-        ExecutorDone TakeCompletion()
+        RuntimeDone TakeCompletion()
         {
             if (m_done) {
                 m_callbackPending = true;
@@ -203,7 +202,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         PluginExecutionTask m_request;
         const std::size_t m_inputSize;
         std::mutex m_inputMutex;
-        ExecutorDone m_done;
+        RuntimeDone m_done;
         PluginExecutionBudget m_budget;
         Clock::time_point m_watchdogDeadline = Clock::time_point::max();
         Clock::time_point m_suspendedAt = Clock::time_point::max();
@@ -293,7 +292,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
-    void CalculateTaskAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done)
+    void CalculateTaskAsync(PluginExecutionTask request, PluginExecutionBudget budget, RuntimeDone done)
     {
         std::shared_ptr<Run> run;
         try {
@@ -378,7 +377,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 );
             }
         } catch (const std::exception& error) {
-            ExecutorDone completion;
+            RuntimeDone completion;
             if (run) {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (run->HasCompletion()) {
@@ -519,7 +518,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
-    ExecutorOutcome Execute(const std::shared_ptr<Run>& run)
+    RuntimeOutcome Execute(const std::shared_ptr<Run>& run)
     {
         std::unique_ptr<ChildCallSession> children;
         try {
@@ -562,17 +561,20 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             context.allowedThreads = options.configuration->execution.allowedThreads;
             // 获得活动许可后才将冷输入完整读入，失败保留原文件。
             std::unique_lock<std::mutex> inputLock(run->InputMutex());
-            const auto* native =
-                run->Input().IsMemory() ? nullptr : dynamic_cast<const PluginNativeInput*>(executor.get());
-            auto failure =
-                native && native->HasNativeInput() ? native->RestoreNativeInput(run->Input()) : run->Input().MakeHot();
+            const auto& hosted = options.hostedExecution;
+            std::optional<storage::FileFailure> failure;
+            if (!run->Input().IsMemory() && hosted && hosted->restoreInput) {
+                failure = hosted->restoreInput(*executor, run->Input());
+            } else {
+                failure = run->Input().MakeHot();
+            }
             if (failure) {
                 return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, failure->message);
             }
-            std::shared_ptr<payload::Payload> nativeInput;
+            std::optional<payload::Payload> nativeInput;
             std::variant<std::string, storage::FileFailure> input;
             if (run->Input().IsAdoptedMemory()) {
-                nativeInput = std::make_shared<payload::Payload>(std::move(run->Input()));
+                nativeInput.emplace(std::move(run->Input()));
             } else {
                 input = run->TakeInput(run->Request().operation.maxInputBytes);
             }
@@ -595,8 +597,11 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 std::get<std::string>(std::move(input)), *selectedOutput
             };
             algorithmRequest.m_inputLifetime = run->TakeInputAdmission();
-            algorithmRequest.m_nativeInput = std::move(nativeInput);
-            auto result = executor->Execute(algorithmRequest, context);
+            HostedInput invocation{
+                std::move(nativeInput), run->Request().operation.operation.inputEncoding, *options.shutdown
+            };
+            RuntimeOutcome result = hosted ? hosted->execute(*executor, algorithmRequest, context, invocation)
+                                           : RuntimeOutcome(executor->Execute(algorithmRequest, context));
             // 作者可在子调用返回“实际执行尚未退出”后选择回退结果；后续结果校验失败也不能丢失该事实。
             run->ObserveChildContinuation(children->ExecutionMayContinue());
             return result;
@@ -623,10 +628,10 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
     }
 
     /** @brief 完成回调及其捕获对象清理后归还实际槽位；排队转移不刷新调用期限。 */
-    void Finish(const std::shared_ptr<Run>& run, ExecutorOutcome result)
+    void Finish(const std::shared_ptr<Run>& run, RuntimeOutcome result)
     {
         const auto maxResultSize = run->Request().operation.maxResultBytes;
-        if (result.IsSucceeded() && std::get<ExecutorSuccess>(result.value).Bytes().size() > maxResultSize) {
+        if (result.outcome.IsSucceeded() && result.ResultSize() > maxResultSize) {
             std::lock_guard<std::mutex> lock(mutex);
             ++rejectedResults;
         }
@@ -642,7 +647,8 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         } catch (...) {
             result = ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "执行过程发生未知异常");
         }
-        ExecutorDone completion;
+        RuntimeDone completion;
+        std::optional<payload::Payload> discarded;
         bool fault = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -653,18 +659,25 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             if (run->Budget().executionLease) {
                 run->Budget().executionLease->Returned();
             }
+            const bool stopping = options.hostedExecution && state == ExecutionRuntimeState::kStopping;
+            if (fault || stopping || deadlineState != Run::DeadlineState::kAvailable) {
+                discarded = std::move(result.nativeBody);
+            }
             if (fault) {
                 state = ExecutionRuntimeState::kFaulted;
                 result = ExecutorOutcome::Failed(ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态");
             } else if (deadlineState != Run::DeadlineState::kAvailable) {
                 // 停止已接管 Runtime 时仍须交付过期结果，不能让看门狗分类掩盖调用超时。
                 result = CallExpired(ExecutionFact::kUnspecified);
+            } else if (stopping) {
+                result = ExecutorOutcome::Failed(ExecutionCode::kStopping, "插件宿主正在停止");
             }
-            if (!result.IsSucceeded()) {
+            if (!result.outcome.IsSucceeded()) {
                 if (run->ChildMayContinue()) {
-                    std::get<ExecutionFailure>(result.value).fact = execution_contract::ExecutionFact::kMayContinue;
+                    std::get<ExecutionFailure>(result.outcome.value).fact =
+                        execution_contract::ExecutionFact::kMayContinue;
                 }
-                recentError = result.message.substr(0, 4096);
+                recentError = result.outcome.message.substr(0, 4096);
             }
             if (run->HasCompletion()) {
                 completion = run->TakeCompletion();
@@ -675,6 +688,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             constexpr bool kRuntimeFault = true;
             options.shutdown->Request(options.configuration->execution.shutdownTimeout, kRuntimeFault);
         }
+        discarded.reset();
         const bool completionDelivered = bool(completion);
         if (completionDelivered) {
             Deliver(std::move(completion), std::move(result));
@@ -709,15 +723,18 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
     void FailOutstanding()
     {
         std::lock_guard<std::mutex> lock(mutex);
+        const auto code = options.hostedExecution && state == ExecutionRuntimeState::kStopping
+                              ? ExecutionCode::kStopping
+                              : ExecutionCode::kUnavailable;
         for (const auto& run : pending) {
-            run->ScheduleNotification(ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 已故障或正在停止"));
+            run->ScheduleNotification(ExecutorOutcome::Failed(code, "Runtime 已故障或正在停止"));
         }
         completingQueued.splice(completingQueued.end(), pending);
         ready.clear();
         for (const auto& run : running) {
-            run->ScheduleNotification(ExecutorOutcome::Failed(
-                ExecutionCode::kUnavailable, "Runtime 已故障或正在停止", {}, std::nullopt, run->IsExecuting()
-            ));
+            run->ScheduleNotification(
+                ExecutorOutcome::Failed(code, "Runtime 已故障或正在停止", {}, std::nullopt, run->IsExecuting())
+            );
         }
         condition.notify_all();
     }
@@ -979,12 +996,12 @@ ExecutionRuntime::~ExecutionRuntime()
     Stop();
 }
 
-void ExecutionRuntime::CalculateAsync(PluginExecutionTask request, ExecutorDone done)
+void ExecutionRuntime::CalculateAsync(PluginExecutionTask request, RuntimeDone done)
 {
     CalculateAsync(std::move(request), PluginExecutionBudget{}, std::move(done));
 }
 
-void ExecutionRuntime::CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done)
+void ExecutionRuntime::CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, RuntimeDone done)
 {
     if (!done) {
         throw std::invalid_argument("计算完成函数不得为空");

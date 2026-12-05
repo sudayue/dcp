@@ -12,6 +12,7 @@
 #include <string>
 
 #include "ChildCallSession.h"
+#include "HostedExecution.h"
 #include "PluginExecutionLimits.h"
 #include "PluginInstanceConfiguration.h"
 #include "PluginShutdown.h"
@@ -62,6 +63,7 @@ struct ExecutionRuntimeOptions
     /// 实例唯一会话/持有输入准入；包括独立机制消费者在内均须显式装配。
     std::shared_ptr<RuntimeAdmission> admission;
     ChildCallOptions children;
+    std::shared_ptr<const HostedExecution> hostedExecution;
 };
 
 /** @brief 拥有排队输入、实际执行和完成责任；超时回包不释放真实执行槽 */
@@ -77,13 +79,13 @@ public:
     ExecutionRuntime& operator=(const ExecutionRuntime&) = delete;
 
     /** @brief 接纳或立即拒绝计算，不等待执行槽及算法结果 */
-    void CalculateAsync(PluginExecutionTask request, ExecutorDone done);
+    void CalculateAsync(PluginExecutionTask request, RuntimeDone done);
 
     /** @brief 按本次完整操作和预算接纳内存/文件输入；文件在取得活动槽后读取。
      * 排队过期不调用算法，运行过期只取走完成权；实际槽保留至算法和通知尾部退出。
      * 完成允许同步发生，不能在回调中等待自身排空或销毁当前 Runtime。
      */
-    void CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, ExecutorDone done);
+    void CalculateAsync(PluginExecutionTask request, PluginExecutionBudget budget, RuntimeDone done);
     ExecutionRuntimeSnapshot Snapshot() const;
     /** @brief 关闭新准入并请求结束排队及运行调用；不等待算法、通知捕获或退出报告释放。
      * 重复请求沿用共享停止信号的首次绝对期限，不延长等待预算。

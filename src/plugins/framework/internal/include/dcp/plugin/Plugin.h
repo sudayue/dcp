@@ -19,8 +19,6 @@
 namespace dcp::plugin {
 struct ExecutorSuccess
 {
-    using BufferOwner = std::unique_ptr<void, void (*)(void*) noexcept>;
-
     ExecutorSuccess() = default;
     explicit ExecutorSuccess(std::string bytes)
         : result(std::move(bytes))
@@ -33,24 +31,12 @@ struct ExecutorSuccess
             // 短字符串移动赋值可能保留目标堆缓冲；替换时立即释放旧正文。
             std::string{}.swap(result);
             result = std::move(other.result);
-            external = std::move(other.external);
         }
         return *this;
     }
     ExecutorSuccess(const ExecutorSuccess&) = delete;
     ExecutorSuccess& operator=(const ExecutorSuccess&) = delete;
-    std::string_view Bytes() const noexcept { return external.owner ? external.bytes : std::string_view(result); }
     std::string result;
-
-private:
-    friend struct ExecutorBufferAccess;
-    friend struct ExecutorOutcome;
-    struct External
-    {
-        std::string_view bytes;
-        BufferOwner owner{nullptr, nullptr};
-    };
-    External external;
 };
 struct ExecutorOutcome
 {
@@ -106,14 +92,7 @@ struct ExecutorOutcome
         const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value);
         return failure && failure->fact == execution_contract::ExecutionFact::kMayContinue;
     }
-    std::string TakeResultData() &&
-    {
-        auto& success = std::get<ExecutorSuccess>(value);
-        if (!success.external.owner) {
-            return std::move(success.result);
-        }
-        return std::string(success.Bytes());
-    }
+    std::string TakeResultData() && { return std::move(std::get<ExecutorSuccess>(value).result); }
 };
 
 /** @brief 初始化作者资源时借用的有效操作、字节上限和活动执行额度。 */
@@ -207,11 +186,9 @@ public:
 
 private:
     friend class ExecutionRuntime;
-    friend struct AbiInputAccess;
     // 先销毁正文，再归还运行时注入的输入信用；作者只控制 ReleaseInput。
     mutable std::shared_ptr<void> m_inputLifetime;
     mutable std::string m_input;
-    mutable std::shared_ptr<void> m_nativeInput;
 };
 
 using ExecutionRequest = PluginExecutionRequest;

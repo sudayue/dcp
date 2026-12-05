@@ -298,26 +298,37 @@ add_executable(dcp_m1_plugin_fixture ${PROJECT_SOURCE_DIR}/test/platform/applica
 target_link_libraries(dcp_m1_plugin_fixture PRIVATE dcp_plugin_application dcp::config dcp::brpc
     OpenSSL::Crypto nlohmann_json::nlohmann_json dcp::warnings dcp::identity
     dcp_execution_client dcp_execution_codec dcp_protocol_node_control dcp_protocol_node_execution dcp_protocol_plugin_registration_service dcp_protocol_task_lifecycle)
+set(m1_abi_package "${CMAKE_CURRENT_BINARY_DIR}/m1-abi")
+add_library(dcp_m1_abi_fixture MODULE application/system/M1PluginAbi.cpp)
+target_link_libraries(dcp_m1_abi_fixture PRIVATE dcp_plugin_abi nlohmann_json::nlohmann_json dcp::warnings)
+set_target_properties(dcp_m1_abi_fixture PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${m1_abi_package}")
+file(GENERATE OUTPUT "${m1_abi_package}/plugin.json" CONTENT
+    "{\"abi\":1,\"component\":\"m1\",\"arch\":\"${DCP_TARGET_ARCH}\",\"library\":\"$<TARGET_FILE_NAME:dcp_m1_abi_fixture>\",\"configuration\":\"defaults.json\"}\n")
+file(GENERATE OUTPUT "${m1_abi_package}/defaults.json" CONTENT "{}\n")
 foreach(topology same_instance cross_plugin remote combined_remote)
     dcp_add_script_test(NAME dcp_platform_data_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/platform/application/system/test_m1_workflow.py
-            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_plugin_host>
+            --plugin-package "${m1_abi_package}" --rejection-tool $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
             --verify-data
-        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_host dcp_m1_abi_fixture MODULE platform LAYER system TIMEOUT 60)
     dcp_add_script_test(NAME dcp_platform_m1_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/platform/application/system/test_m1_workflow.py
-            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
-        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_plugin_host>
+            --plugin-package "${m1_abi_package}" --rejection-tool $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_host dcp_m1_abi_fixture MODULE platform LAYER system TIMEOUT 60)
     dcp_add_script_test(NAME dcp_platform_cancellation_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/platform/application/system/test_m1_workflow.py
-            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_plugin_host>
+            --plugin-package "${m1_abi_package}" --rejection-tool $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
             --verify-cancellation
-        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_host dcp_m1_abi_fixture MODULE platform LAYER system TIMEOUT 60)
     dcp_add_script_test(NAME dcp_platform_nested_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/platform/application/system/test_m1_workflow.py
-            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_plugin_host>
+            --plugin-package "${m1_abi_package}" --rejection-tool $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
             --verify-nested
-        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_host dcp_m1_abi_fixture MODULE platform LAYER system TIMEOUT 60)
 endforeach()
 
 dcp_add_gtest(dcp_platform_application_combined_lifecycle_test

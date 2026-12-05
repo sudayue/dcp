@@ -65,6 +65,7 @@ class ComponentContractTest(unittest.TestCase):
                     "build": {"system": platform.system(), "arch": platform.machine().lower()}, "files": files}
         if component in {"acoustic", "model"}:
             manifest["plugin_executable"] = f"plugins/{component}/bin/algorithm"
+            manifest["plugin_package"] = f"plugins/{component}"
         if component == "acoustic":
             manifest["config_root"] = f"plugins/{component}/conf"
         if registration: manifest["registration"] = registration
@@ -315,7 +316,7 @@ class ComponentContractTest(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id='test.acoustic'").fetchone(), ("用户登记展示名",))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE plugin_id='test.other'").fetchone(), (1,))
         manifest = manager.manifests(self.prefix)["acoustic"]
-        self.assertEqual(set(manifest), {"component", "files", "plugin_executable", "config_root"})
+        self.assertEqual(set(manifest), {"component", "files", "plugin_executable", "plugin_package", "config_root"})
         self.assertEqual(manifest["plugin_executable"], "plugins/acoustic/bin/algorithm")
 
     def test_copy_failure_restores_replaced_assets_and_manifest(self):
@@ -783,7 +784,8 @@ class ModelImportContractTest(unittest.TestCase):
             result = model_import.import_model(self.prefix, self.source, "bellhop")
         self.assertEqual(result, self.description)
         command = inspect.call_args_list[0].args[0]
-        self.assertEqual(command[:2], [str(self.prefix / "plugins/model/bin/dcp_plugin_model"), "--inspect"])
+        self.assertIn("--inspect", command)
+        self.assertIn("--package=" + str(self.prefix / "plugins/model"), command)
         self.assertFalse(any(argument.startswith(("--plugin_db", "--payload_directory", "--log_file")) for argument in command))
         self.assertTrue(any(argument.startswith("--config=") for argument in command))
         self.assertFalse(any(argument.startswith(("--model_dir", "--plugin_id")) for argument in command))
@@ -795,10 +797,10 @@ class ModelImportContractTest(unittest.TestCase):
         self.assertEqual((destination / "lib/model.so").read_bytes(), (self.source / "lib/model.so").read_bytes())
         self.assertEqual(self.database.read_bytes(), before)
         configuration = self.configuration("bellhop")
-        self.assertEqual(configuration["model_dir"], "plugins/model/models/bellhop")
+        self.assertEqual(configuration["plugin_config"]["model_dir"], "plugins/model/models/bellhop")
         self.assertEqual(configuration["instance_name"], "bellhop")
         self.assertEqual(configuration["execution_timeout"], 1800)
-        self.assertEqual(set(configuration), {"model_dir", "instance_name", "endpoint", "platform_endpoint",
+        self.assertEqual(set(configuration), {"plugin_config", "instance_name", "endpoint", "platform_endpoint",
                                               "execution_timeout"})
         self.assertGreaterEqual(self.ports()["bellhop"], 8740)
         state = manager.load_state(self.prefix)
@@ -1027,7 +1029,7 @@ class ModelDiscoveryContractTest(unittest.TestCase):
         database = self.database.read_bytes()
         with self.inspect():
             self.assertEqual(self.scan(), {"instances": ["ocean"], "errors": {}})
-        self.assertEqual(self.configuration("ocean")["model_dir"], "plugins/model/models/ocean")
+        self.assertEqual(self.configuration("ocean")["plugin_config"]["model_dir"], "plugins/model/models/ocean")
         self.assertEqual(self.configuration("ocean")["execution_timeout"], 1800)
         self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["ocean"])
         self.verifier.assert_called_once()
@@ -1321,7 +1323,7 @@ class FullBundleContractTest(unittest.TestCase):
         for component, manifest in manager.manifests(self.prefix).items():
             expected = {"component", "files"}
             if component != "platform":
-                expected.add("plugin_executable")
+                expected.update({"plugin_executable", "plugin_package"})
             if component == "acoustic":
                 expected.add("config_root")
             self.assertEqual(set(manifest), expected)
@@ -2575,7 +2577,7 @@ class PackageToolsContractTest(unittest.TestCase):
                                         ("symbol lookup error: undefined symbol: fixture", "1")):
             with self.subTest(diagnostic=diagnostic), tempfile.TemporaryDirectory(dir=self.root) as temporary:
                 stage = Path(temporary)
-                executable = stage / "plugins/acoustic/bin/dcp_plugin_acoustic"
+                executable = stage / "bin/dcp_plugin_host"
                 executable.parent.mkdir(parents=True)
                 executable.write_text(f"#!/bin/sh\nprintf '%s\\n' '{diagnostic}' >&{destination}\nexit 127\n")
                 executable.chmod(0o755)

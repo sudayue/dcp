@@ -21,7 +21,7 @@ from typing import List, Optional
 
 from deployment_state import (
     COMPONENTS, CONFIG_TEMPLATE_NAMES, STATE_FILE, alive_record, instance_name, lifecycle_lock, load_state,
-    installed_path, manifests, runtime_file_mode, safe_path, save_state, write_json,
+    installed_path, manifests, plugin_package, runtime_file_mode, safe_path, save_state, write_json,
 )
 from plugin_registry import CURRENT_SCHEMA_VERSION, RegistryError, import_catalog, register_identity, validate_registry
 from python_compat import is_relative_to, unlink_if_exists
@@ -129,12 +129,14 @@ def load_package(source):
     if manifest_path == source and source.name != f"{manifest['component']}.json":
         raise ValueError("组件清单文件名与组件身份不一致")
     manifest["files"] = _read_files(root, manifest.get("files"))
+    if "plugin_executable" in manifest:
+        plugin_package(root, manifest)
     return manifest
 
 
 def _expand_component(root, manifest):
     """精简组件只声明资产归属；构建信息和文件定位取自完整包索引。"""
-    allowed = {"format_version", "component", "files", "plugin_executable", "config_root", "registration"}
+    allowed = {"format_version", "component", "files", "plugin_executable", "plugin_package", "config_root", "registration"}
     if set(manifest) - allowed:
         raise ValueError("精简组件清单包含重复元数据或未知字段")
     path = root / "package.json"
@@ -326,8 +328,10 @@ class ComponentInstallation:
                 for entry in value["files"]:
                     other_owners.setdefault(entry["path"], []).append(key)
         assets = {installed_path(self._prefix, entry["path"]).resolve()
-                  for _, manifest in packages for entry in manifest["files"]}
-        assets.update(installed_path(self._prefix, name).resolve() for name in old_files)
+                  for _, manifest in packages for entry in manifest["files"]
+                  if entry["path"] not in other_owners or
+                  not matches(installed_path(self._prefix, entry["path"]), entry)}
+        assets.update(installed_path(self._prefix, name).resolve() for name in old_files if name not in other_owners)
         active = alive_record(self._prefix, assets)
         if active:
             raise ValueError(f"组件升级前必须停止受管进程：{active}")
@@ -368,8 +372,9 @@ class ComponentInstallation:
                         raise ValueError(f"批量包内共享资产内容或权限不一致：{entry['path']}")
                 else:
                     selected[entry["path"]] = entry
-                    planned_files.append(PlannedFile(origin=source / name, destination=destination,
-                                                     manifest_entry=entry, rendered_content=rendered))
+                    if entry["path"] not in other_owners:
+                        planned_files.append(PlannedFile(origin=source / name, destination=destination,
+                                                         manifest_entry=entry, rendered_content=rendered))
                 installed.append(entry)
             installed_files[manifest["component"]] = installed
         database = installed_path(self._prefix, "data/db/plugin.db").resolve()
@@ -471,7 +476,7 @@ class ComponentInstallation:
     def _commit(self, plan):
         for _, manifest in plan.packages:
             owned = {"component": manifest["component"], "files": plan.installed_files[manifest["component"]]}
-            for key in ("plugin_executable", "config_root"):
+            for key in ("plugin_executable", "plugin_package", "config_root"):
                 if key in manifest:
                     owned[key] = manifest[key]
             path = installed_path(self._prefix, f"manifests/{manifest['component']}.json").resolve()
@@ -553,11 +558,12 @@ def uninstall(component, prefix):
     existing = manifests(prefix)
     if component not in existing:
         raise ValueError("指定组件尚未安装")
-    assets = {installed_path(prefix, entry["path"]).resolve() for entry in existing[component]["files"]}
+    owned_elsewhere = {entry["path"] for key, value in existing.items() if key != component for entry in value["files"]}
+    assets = {installed_path(prefix, entry["path"]).resolve() for entry in existing[component]["files"]
+              if entry["path"] not in owned_elsewhere}
     active = alive_record(prefix, assets)
     if active:
         raise ValueError(f"组件卸载前必须停止受管进程：{active}")
-    owned_elsewhere = {entry["path"] for key, value in existing.items() if key != component for entry in value["files"]}
     deletions = []
     for entry in existing[component]["files"]:
         name = entry["path"]

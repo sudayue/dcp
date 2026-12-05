@@ -309,6 +309,7 @@ class PluginImportContractTest(unittest.TestCase):
         descriptor = {"format_version": 1, "type": "acoustic", "plugin_id": "dcp.acoustic",
                       "version": "1.6.1", "source_instance_name": "source_sound",
                       "compatibility": COMPATIBILITY, "plugin_executable": executable,
+                      "plugin_package": "plugins/acoustic",
                       "config_root": "plugins/acoustic/conf",
                       "files": [{"path": executable, "mode": 0o755}]}
         archive = self.root / "old-acoustic.tar.gz"

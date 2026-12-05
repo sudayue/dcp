@@ -1,53 +1,30 @@
 # DCP 插件 SDK
 
-通用宿主的作者接口位于 `sdk/include/dcp/plugin/Abi.h`。构建候选插件包时可安装 `plugin_abi` 组件，
-用 `find_package(DcpPluginAbi CONFIG REQUIRED)` 导入 `dcp::plugin_abi`。该目标仅提供 C 头路径。
-动态库导出 `dcp_plugin_entry_v1`，宿主加载清单并持有库和实例，直至最后一份输入和结果释放。
+作者接口为 `<dcp/plugin/Abi.h>`。`find_package(DcpPluginAbi CONFIG REQUIRED)`
+提供 `dcp::plugin_abi`，只传播 C 头的包含路径。插件用自己的配方准备算法及第三方依赖。
 
-宿主和候选运行包由 `plugin_host`、`acoustic_abi`、`model_abi` 安装组件提供。
-在安装根运行 `bin/dcp_plugin_host --package=plugins/acoustic --inspect` 可核对声学发布声明。
-运行实例时通过 `--config` 指定 YAML，包路径可通过 `--package` 或 YAML 的 `package` 提供。
-Model 的实例仍通过 `model_dir` 指向原算法包。
+动态库导出 `dcp_plugin_entry_v1`，用 `dcp_plugin_publish_api` 按宿主容量写入函数表并报告插件实现长度。
+宿主只读取 `struct_size` 完整覆盖的字段，必需前缀结束于 `destroy`。`describe` 发布
+`DCP_PLUGIN_DESCRIPTION`。`open_input` 与 `close_input` 可成对提供，供算法逐块追加输入或按长度直接恢复原生表示。
+执行正文按字节借用，结果发送或丢弃后归还缓冲。宿主在输入、结果、算法全部排空后销毁实例并卸载动态库。
 
-## 旧可执行插件兼容
+有子调用需求的插件使用 `call.workflow`。该扩展按表长读取，按窗口惰性产生输入，在消费回调内处理完成的子结果。
+窗口、取消、期限和实际回执由宿主统一管理。
 
-五个旧作者头位于 `sdk/legacy/include/dcp/plugin/`。兼容安装组件仍以 `<dcp/plugin/…>` 导入。
+Acoustic、Model 安装组件分别交付 `plugin.json`、`lib/` 下的动态库及作者维护的 `config/plugin.json`，
+共用 `bin/dcp_plugin_host`。清单的 `configuration` 指向必须随包保存的 JSON 对象。实例 YAML 保留部署参数，
+可在 `plugin_config` 中覆盖业务默认值。合并时，嵌套对象递归合并，其他类型整体替换。
+宿主将最终 JSON 交给 `create`，字段由插件校验。
 
-| 公开头 | 作者能力 |
-|---|---|
-| `Types.h` | 发布声明、编码和执行失败值 |
-| `Plugin.h` | 普通计算、资源初始化和排空、可选日志 |
-| `Process.h` | 进程入口、配置读取和身份查询 |
-| `Workflow.h` | 按需引入的子调用、结果和回执 |
-| `Input.h` | 可选的有界 JSON 解析和原文快照 |
+在安装根运行 `bin/dcp_plugin_host --package=plugins/acoustic --inspect` 可查看发布声明。
+启动时用 `--config` 指定实例 YAML，用 `--package` 或 YAML 的 `package` 指定插件包。
+Model 实例的 `plugin_config.model_dir` 指向含 `model_info.json` 和 `lib/` 的外部算法包。
 
-普通计算只包含 `Plugin.h` 并链接 `dcp::plugin_api`，进程入口包含 `Process.h` 并链接
-`dcp::plugin_application`。日志和输入服务按需链接其对应的窄目标。
-SDK 持有配置快照、停止查询、目录访问及快照线程；作者通过领域接口发起请求。
-第三方依赖从 `conan/dependencies.py` 准备，`dcp::_sdk_*` 供工具链解析静态链接闭包。
+## 安装作者头
 
-## 准备与使用
-
-构建 SDK 并安装到干净前缀：
-
-```sh
+~~~sh
 DCP_OFFLINE=1 ./scripts/build.sh release --sdk-only
-cmake --install build/release --prefix /opt/dcp-sdk --component plugin_sdk
-```
+cmake --install build/release --prefix /opt/dcp-sdk --component plugin_abi
+~~~
 
-插件仓库使用 `find_package(DcpPluginSdk 2.0.0 EXACT CONFIG REQUIRED COMPONENTS author_api_v4)`
-固定本次作者接口，并在 `conanfile.py` 声明自身 `PluginConan.requires` 和 `default_options`。
-使用安装 SDK 合并公共依赖并生成工具链（Conan profile/lock 应与 SDK 构建相同）：
-
-```sh
-python3 /opt/dcp-sdk/share/dcp/sdk/prepare.py --plugin /work/dcp-plugin-example \
-  --output /work/dcp-plugin-example/build/release -- \
-  -pr:h default -pr:b default -s build_type=Release --build=missing
-cmake -S /work/dcp-plugin-example -B /work/dcp-plugin-example/build/release -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=/work/dcp-plugin-example/build/release/conan_toolchain.cmake \
-  -DCMAKE_PREFIX_PATH=/opt/dcp-sdk
-cmake --build /work/dcp-plugin-example/build/release
-```
-
-SDK 静态库和插件必须保持平台、编译器、标准库 ABI、依赖版本/选项一致；不提供跨工具链二进制兼容。
-新插件单独维护 Git 仓库，用相同 SDK 入口独立构建；DCP 仅在显式选择时集成插件。
+在插件 CMake 中使用 `DcpPluginAbi` 和 `dcp::plugin_abi`。独立构建和打包参见 [插件开发](../docs/plugin-development.md)。

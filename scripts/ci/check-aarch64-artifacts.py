@@ -10,7 +10,8 @@ import struct
 import subprocess
 import sys
 
-TARGETS = ("bin/dcp_platform", "bin/dcp_plugin_acoustic", "bin/dcp_plugin_model",
+TARGETS = ("bin/dcp_platform", "bin/dcp_plugin_host",
+           "abi-packages/acoustic/lib/libdcp_acoustic_abi.so", "abi-packages/model/lib/libdcp_model_abi.so",
            "test/plugins/model/libtest_algo.so")
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))

@@ -193,8 +193,8 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
     print(execute(["dcpctl", "uninstall"], env=command_environment, cwd=working, timeout=180).strip())
     assert all(not process_alive(record) for record in records), records
     assert not command_link.exists() and not command_link.is_symlink()
-    for name in ("bin/dcpctl", "bin/dcp_platform", "tools/sqlite3", "plugins/acoustic/bin/dcp_plugin_acoustic",
-                 "plugins/model/bin/dcp_plugin_model", "lib", "tools", "manifests", ".dcp-installation.json"):
+    for name in ("bin/dcpctl", "bin/dcp_platform", "tools/sqlite3", "bin/dcp_plugin_host",
+                 "plugins/acoustic/plugin.json", "plugins/model/plugin.json", "lib", "tools", "manifests", ".dcp-installation.json"):
         path = prefix / name
         assert not path.exists() and not path.is_symlink(), path
     assert not (prefix / "run/watchdog.sock").exists()
@@ -288,7 +288,7 @@ def check_linked_runtime(package, temporary):
 def check_plugin_transfer(prefix, package, temporary):
     """正式包跨安装根迁移仅处理 Model，内置声学的程序、配置和归属保持不变。"""
     ctl = prefix / "bin/dcpctl"
-    acoustic_program = prefix / "plugins/acoustic/bin/dcp_plugin_acoustic"
+    acoustic_program = prefix / "plugins/acoustic/plugin.json"
     acoustic_config = prefix / "plugins/acoustic/conf/acoustic.yaml"
     acoustic_before = (hash_file(acoustic_program), acoustic_config.read_bytes())
     exported = json_command(ctl, "plugin", "export", "--all", "--format=json")
@@ -323,7 +323,7 @@ def check_plugin_transfer(prefix, package, temporary):
     target_ctl = target / "bin/dcpctl"
     database = target / "data/db/plugin.db"
     database_before = database.read_bytes()
-    acoustic_targets = ("plugins/acoustic/bin/dcp_plugin_acoustic", "plugins/acoustic/conf/acoustic.yaml",
+    acoustic_targets = ("plugins/acoustic/plugin.json", "plugins/acoustic/conf/acoustic.yaml",
                         "manifests/acoustic.json")
     target_acoustic_before = {name: (target / name).read_bytes() for name in acoustic_targets}
     imported = json_command(target_ctl, "plugin", "import", directory, "--yes", "--format=json")
@@ -341,7 +341,7 @@ def check_plugin_transfer(prefix, package, temporary):
         endpoints.append(configuration["endpoint"])
         assert json_command(target_ctl, "plugin", "verify", name, "--format=json") == {"completed": True}
         original = prefix / ("plugins/model/models/model_node" + ("02" if row["version"] == "1.6" else ""))
-        copied = target / configuration["model_dir"]
+        copied = target / configuration["plugin_config"]["model_dir"]
         assert (copied / "model_info.json").read_bytes() == (original / "model_info.json").read_bytes()
         assert (copied / "lib/libtest_algo.so").is_symlink() == (original / "lib/libtest_algo.so").is_symlink()
         if (original / "lib/libtest_algo.so").is_symlink():
@@ -405,13 +405,15 @@ def run(args, temporary):
                 for entry in index["components"]}
     for component, manifest in packages.items():
         assert manifest["format_version"] == 2 and manifest["component"] == component
-        assert set(manifest) <= {"format_version", "component", "files", "plugin_executable", "config_root", "registration"}
+        assert set(manifest) <= {"format_version", "component", "files", "plugin_executable", "plugin_package", "config_root", "registration"}
         assert all(isinstance(name, str) and not name.startswith("data/") for name in manifest["files"])
         if component in {"acoustic", "model"}:
-            executable = f"plugins/{component}/bin/dcp_plugin_{component}"
-            assert manifest["plugin_executable"] == executable
+            executable = "bin/dcp_plugin_host"
+            abi_package = f"plugins/{component}"
+            assert manifest["plugin_executable"] == executable and manifest["plugin_package"] == abi_package
             assert executable in manifest["files"] and (package / executable).is_file()
-            assert not (package / f"plugins/{component}/bin/dcp_{component}").exists()
+            assert {abi_package + "/plugin.json", abi_package + "/config/plugin.json"} <= set(manifest["files"])
+            assert not any((package / abi_package / "bin").glob("dcp_*"))
     platform_manifest = packages["platform"]
     installed_paths = set(platform_manifest["files"])
     assert "bin/dcp_platform" in installed_paths
@@ -510,7 +512,8 @@ def run(args, temporary):
         database.parent.mkdir(parents=True)
         registration = packages["acoustic"]["registration"]
         assert set(registration) == {"plugin_id", "display_name", "adapter"}, registration
-        description = json.loads(execute([package / packages["acoustic"]["plugin_executable"], "--inspect"]))
+        description = json.loads(execute([package / "bin/dcp_plugin_host",
+                                          "--package=" + str(package / "plugins/acoustic"), "--inspect"]))
         assert description["version"] == metadata["version"], description
         with sqlite3.connect(database) as connection:
             connection.executescript((package / "share/dcp/plugin_schema.sql").read_text())
@@ -552,7 +555,7 @@ def run(args, temporary):
         assert len(list((prefix / "manifests").glob("*.json"))) == 3
         for path in (prefix / "manifests").glob("*.json"):
             owned = json.loads(path.read_text())
-            assert set(owned) <= {"component", "files", "plugin_executable", "config_root"}
+            assert set(owned) <= {"component", "files", "plugin_executable", "plugin_package", "config_root"}
         state_path = prefix / ".dcp-installation.json"
         state = json.loads(state_path.read_text())
         assert state["service_manager"] == "manual" and state["enabled_instances"] == ["acoustic"]
@@ -577,8 +580,7 @@ def run(args, temporary):
                                  env=clean_environment, cwd=temporary, capture_output=True, timeout=5)
         assert failure.returncode != 0 and not missing_database.exists(), failure
         print("sqlite3 CLI 生产查询验收通过：无预设库路径、只读查询静态库、打开失败不创建数据库")
-        for executable in [prefix / "bin/dcp_platform", prefix / "plugins/acoustic/bin/dcp_plugin_acoustic",
-                           prefix / "plugins/model/bin/dcp_plugin_model"]:
+        for executable in [prefix / "bin/dcp_platform", prefix / "bin/dcp_plugin_host"]:
             linkage = execute(["ldd", executable], timeout=5)
             assert "not found" not in linkage and str(ROOT) not in linkage.replace(str(prefix), ""), linkage
         assert not (prefix / "lib/libdcp_acoustic.so").exists()
@@ -621,18 +623,18 @@ def run(args, temporary):
         base = f"http://127.0.0.1:{http}"
         wait(lambda: request(base + "/api/dcp/v4/status")[0] == 200)
         wait(lambda: request(base + "/api/dcp/v4/plugins/dcp.acoustic")[0] == 200)
-        description = json.loads(execute([prefix / "plugins/acoustic/bin/dcp_plugin_acoustic", "--describe_config",
+        description = json.loads(execute([prefix / "bin/dcp_plugin_host", "--package=" + str(prefix / "plugins/acoustic"), "--describe_config",
                                           "--config=" + str(acoustic_config)], cwd=prefix, timeout=10))
         assert description["plugin_id"] == "dcp.acoustic"
         assert description["platform_endpoint"] == f"127.0.0.1:{worker}"
         assert_same_field(check_acoustic_result(consumer, base, temporary, "configured-acoustic"), default_result)
         execute(["python3", ROOT / "test/scripts/test_standalone_e2e.py", "--build-dir", build,
-                 "--platform-bin", prefix / "bin/dcp_platform", "--model-bin", prefix / "plugins/model/bin/dcp_plugin_model",
+                 "--platform-bin", prefix / "bin/dcp_platform", "--model-bin", prefix / "bin/dcp_plugin_host", "--model-package", prefix / "plugins/model",
                  "--mode", "separated", "--workers", "2"], timeout=60)
         long_ray_count = 10000 if mode == "debug" else 1000000
         for topology in ("combined", "control_execution", "multi_node"):
             print(execute(["python3", ROOT / "plugins/acoustic/test/FastAcoustic/system/test_fast_acoustic_http.py",
-                "--platform", prefix / "bin/dcp_platform", "--plugin", prefix / "plugins/acoustic/bin/dcp_plugin_acoustic",
+                "--platform", prefix / "bin/dcp_platform", "--plugin", prefix / "bin/dcp_plugin_host", "--plugin-package", prefix / "plugins/acoustic",
                 "--consumer", consumer, "--topology", topology,
                 "--long-ray-count", long_ray_count], timeout=120).strip())
         external = temporary / "original-model"
@@ -677,8 +679,8 @@ def run(args, temporary):
         check_model_result(base, large_payload)
         model_pid = child_status(ctl, "model_node")["pid"]
         execute([ctl, "plugin", "uninstall", "acoustic"], timeout=90)
-        assert not (prefix / "plugins/acoustic/bin/dcp_plugin_acoustic").exists()
-        assert (prefix / "plugins/model/bin/dcp_plugin_model").exists()
+        assert not (prefix / "plugins/acoustic/plugin.json").exists()
+        assert (prefix / "plugins/model/plugin.json").exists() and (prefix / "bin/dcp_plugin_host").is_file()
         assert child_status(ctl, "model_node")["pid"] == model_pid
         check_model_result(base)
         assert acoustic_config.exists() and (prefix / "data/db/plugin.db").exists()
@@ -689,7 +691,7 @@ def run(args, temporary):
         execute([ctl, "plugin", "disable", "acoustic"], timeout=90)
         assert child_status(ctl, "acoustic")["phase"] == "stopped"
         execute([ctl, "plugin", "uninstall", "model"], timeout=90)
-        assert not (prefix / "plugins/model/bin/dcp_plugin_model").exists()
+        assert not (prefix / "plugins/model/plugin.json").exists()
         assert (prefix / "plugins/model/models/model_node/model_info.json").is_file()
         config_before = config.read_bytes()
         acoustic_before = acoustic_config.read_bytes()
@@ -708,8 +710,8 @@ def run(args, temporary):
         upgraded = json.loads(state_path.read_text())
         assert upgraded["service_manager"] == "manual"
         assert upgraded["removed_components"] == ["model"] and upgraded["enabled_instances"] == ["model_node"]
-        assert not (prefix / "plugins/model/bin/dcp_plugin_model").exists()
-        assert (prefix / "plugins/acoustic/bin/dcp_plugin_acoustic").is_file()
+        assert not (prefix / "plugins/model/plugin.json").exists()
+        assert (prefix / "plugins/acoustic/plugin.json").is_file()
         running = json_command(ctl, "status", "all", "--format=json")["watchdog"]
         assert running["phase"] == "running" and child_status(ctl, "platform")["phase"] == "ready", running
         assert not any(item["phase"] == "ready" for item in running["children"] if item["kind"] == "plugin")
@@ -718,7 +720,7 @@ def run(args, temporary):
         execute([ctl, "role", "set", "combined", "--rpc-endpoint", f"127.0.0.1:{worker}"], timeout=150)
         execute([ctl, "plugin", "install", "model", "--source", package], timeout=90)
         assert child_status(ctl, "model_node")["phase"] == "ready"
-        described_model = json.loads(execute([prefix / "plugins/model/bin/dcp_plugin_model", "--describe_config",
+        described_model = json.loads(execute([prefix / "bin/dcp_plugin_host", "--package=" + str(prefix / "plugins/model"), "--describe_config",
             "--config=" + str(model_instance)], cwd=prefix, timeout=10))
         assert int(described_model["endpoint"].rsplit(":", 1)[1]) == assigned_port
         check_model_result(base)

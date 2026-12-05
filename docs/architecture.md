@@ -672,7 +672,7 @@ console 与 spdlog 文件均 50 MiB 加五份归档，logging.console 默认关�
 
 ```text
 原 CalTL → 普通 HTTP 调用（Global 生产调用端尚未切换）
- → Platform Job → dcp_plugin_acoustic.calculate → FastAcousticCbor → 固定外部 bhc_interface
+ → Platform Job → dcp_plugin_host 加载声学运行包 → FastAcousticCbor → 固定外部 bhc_interface
  → CBOR所选结果 → 同次响应 → 原 CalTL/Scjs 业务合成
 ```
 
@@ -749,23 +749,21 @@ HTTP 消费者测调用、解码和总时长；调用含排队、计算及传输
 公共 framework、contracts、transport 和 infra 由 DCP 维护；具体算法及加载器分别属于独立仓库，
 通过 plugins/acoustic 和 plugins/model 可选 submodule 固定提交。Platform 不读取源码布局。
 DCP_PLUGINS 显式选择源码构建集合，默认空；DCP_BUILD_PLATFORM 默认开启，关闭可仅构建框架/SDK。
-SDK 跟随 DCP VERSION，通过 CMake plugin_sdk 组件安装公共入口及实际链接闭包，不新增运行时代理或协议。
+SDK 通过 CMake plugin_abi 组件安装 C ABI 头及其 CMake 导出。通用宿主随 Acoustic 和 Model 的安装组件共同交付。
 插件版本由各仓库 VERSION 维护；Model 的业务发布版本继续来自算法包。
 跨模块白盒测试仍由 DCP 联合装配，插件独立构建只消费安装 SDK，不为测试公开框架内部接口。
-现有组件名、安装布局、静态身份权威、RPC18、Model ABI、HTTP v4 与整代停止合同保持。
+组件名仍为 platform、acoustic、model；后两者共享 bin/dcp_plugin_host，各自从 plugins/<组件> 载入清单、动态库和业务默认配置。
 
 
 ### 插件 SDK 的作者边界
 
-旧可执行插件的兼容作者头集中在 `sdk/legacy/include/dcp/plugin/`，安装交付 Types、Plugin、Process、Workflow 和 Input 五个头、
-预编译静态库和 CMake package。`dcp::plugin_api` 提供作者值与行为，不引用运行时准入或存储实现；
-`dcp::plugin_application` 收拢公共 CLI、受管进程、信号、登记、通信及退出保障。
-PluginLaunchOptions 表达实例选择和算法资源策略；PluginDataDirectory 提供实例数据根。
-缓存、登记重试、RPC、会话和子调用预算由宿主内部装配。作者资源只获得有效操作、字节上限和活动执行额度。
-运行时代次配置、HostApp、Shutdown 和上下文装配端口不安装；插件算法目标不链接 SDK。
-普通执行接口只声明子调用入口，使用时显式包含 Workflow.h。停止查询及子调用借用宿主执行栈持有的端口。
-Process.h 通过私有配置快照和目录查询隐藏 YAML、目录路径及查询状态；Input.h 隐藏快照线程和队列。
-插件日志使用 Plugin.h 的日志函数。安装包以 author_api_v4 标识当前作者接口；
-CI 在隔离 DCP 源码后独立构建两个正式插件，联合构建检查插件只直接链接公开 SDK 目标。
-公共依赖版本、选项与标准库 ABI 唯一维护在 `sdk/conan/dependencies.py`；
-独立插件通过安装的 `prepare.py` 合并自身额外依赖，不复制框架依赖或发布另一套运行时。
+通用宿主用 C ABI 加载独立插件包。作者只消费 `sdk/include/dcp/plugin/Abi.h`，包随库提供清单和业务默认配置。
+实例的部署字段留在 YAML，`plugin_config` 覆盖业务配置。插件通过发布描述选择宿主策略，宿主依声明处理身份、
+期限、线程额度、原文快照及实例可选操作。ABI 函数表前缀与可选字段通过长度协商。工作流复用既有子调用窗口和回执。
+
+结果缓冲由插件移交给宿主，通过发送 IOBuf 借用至最后一个引用退出。宿主先归还输入和结果缓冲，排空算法与
+通信后再销毁一代实例及卸载库。Model 利用原生输入端口逐块追加和直接恢复字符串，外部两种算法 ABI 保持既有合同。
+
+宿主内部 C++ 类型参与执行、停止和子调用装配，私有测试夹具也使用这些类型。
+安装 SDK 提供单一 ABI 头。构建门禁检查 Acoustic 和 Model 只从该头获取 DCP 作者接口，
+并通过隔离的独立插件构建验证头文件和 CMake 导出。

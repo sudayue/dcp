@@ -80,6 +80,13 @@ InputSnapshotWriter InputSnapshotAccess::Create(const InputSnapshotOptions& conf
     return InputSnapshotWriter(std::make_unique<InputSnapshotWriter::Impl>(configuration));
 }
 
+bool InputSnapshotAccess::Submit(
+    InputSnapshotWriter& writer, const std::string& requestId, std::string_view data, PayloadEncoding encoding
+) noexcept
+{
+    return writer.m_impl->TrySubmit(requestId, data, encoding);
+}
+
 InputSnapshotWriter::~InputSnapshotWriter() = default;
 
 bool InputSnapshotWriter::TrySubmit(
@@ -115,7 +122,7 @@ InputSnapshotWriter::Impl::~Impl()
 }
 
 bool InputSnapshotWriter::Impl::TrySubmit(
-    const std::string& requestId, const std::string& inputData, execution_contract::PayloadEncoding encoding
+    const std::string& requestId, std::string_view inputData, execution_contract::PayloadEncoding encoding
 ) noexcept
 {
     if (!m_configuration.enabled) {
@@ -140,7 +147,7 @@ bool InputSnapshotWriter::Impl::TrySubmit(
         }
         Snapshot snapshot{
             .requestId = requestId,
-            .inputData = inputData,
+            .inputData = std::string(inputData),
             .encoding = encoding,
             .textBytes = required,
             .sequence = ++m_sequence

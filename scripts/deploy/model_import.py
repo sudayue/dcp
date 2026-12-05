@@ -15,7 +15,7 @@ import tempfile
 import deployment_state
 from deployment_state import (
     CONFIG_TEMPLATE_NAMES, STATE_FILE, alive_record, instance_name, installed_path, lifecycle_lock, load_state,
-    manifests, runtime_file_mode, write_json,
+    manifests, native_command, plugin_package, runtime_file_mode, write_json,
 )
 from maintenance import FileJournal, recover_files
 from plugin_registry import CURRENT_SCHEMA_VERSION
@@ -43,7 +43,7 @@ def _configured_listener_ports(prefix):
     descriptions = []
     platform_config = installed_path(prefix, "conf/platform.yaml")
     if platform_config.exists() or platform_config.is_symlink():
-        descriptions.append((prefix / "bin/dcp_platform", platform_config, ("rpc_endpoint",), ("http_port",)))
+        descriptions.append((prefix / "bin/dcp_platform", None, platform_config, ("rpc_endpoint",), ("http_port",)))
     for component, manifest in manifests(prefix).items():
         if "plugin_executable" not in manifest:
             continue
@@ -51,13 +51,13 @@ def _configured_listener_ports(prefix):
         program = installed_path(prefix, manifest["plugin_executable"])
         for config in sorted(directory.glob("*.yaml")):
             if config.name not in CONFIG_TEMPLATE_NAMES:
-                descriptions.append((program, config, ("endpoint",), ()))
-    for program, config, endpoint_fields, port_fields in descriptions:
+                descriptions.append((program, plugin_package(prefix, manifest), config, ("endpoint",), ()))
+    for program, package, config, endpoint_fields, port_fields in descriptions:
         installed_path(prefix, config.relative_to(prefix).as_posix())
         if not config.is_file():
             raise ValueError("监听端口配置必须是有效文件：" + str(config))
         try:
-            output = subprocess.check_output([str(program), "--describe_config", "--config=" + str(config)],
+            output = subprocess.check_output(native_command(program, config, package) + ["--describe_config"],
                                              cwd=prefix, timeout=10, text=True, stderr=subprocess.PIPE)
             description = json.loads(output)
             for field in endpoint_fields:
@@ -136,14 +136,14 @@ def _describe_platform_endpoint(prefix):
     return _read_native_description(command, prefix)["rpc_endpoint"]
 
 
-def _verify_staged_model(prefix, program, candidate, configuration, expected_description=None):
+def _verify_staged_model(prefix, launch, candidate, configuration, expected_description=None):
     """执行原生 --inspect、--describe_config 与隔离进程校验，并补齐 execution_timeout。"""
     write_json(candidate, configuration)
-    inspect_command = [str(program), "--inspect", "--config=" + str(candidate)]
+    verification = native_command(launch[0], candidate, launch[1])
+    inspect_command = verification + ["--inspect"]
     description = _read_native_description(inspect_command, prefix)
     if expected_description is not None:
         _check_import_description(description, expected_description)
-    verification = [str(program), "--config=" + str(candidate)]
     profile = _read_native_description(verification + ["--describe_config"], prefix)
     configuration["execution_timeout"] = profile["execution_timeout"]
     write_json(candidate, configuration)
@@ -181,12 +181,12 @@ def configure_discovered_model(prefix, directory, manifest):
         if path.is_file() and not path.is_symlink():
             path.chmod(runtime_file_mode(path.name, path.stat().st_mode & 0o777))
     program = installed_path(prefix, manifest["plugin_executable"])
-    configuration = {"model_dir": directory.relative_to(prefix).as_posix(), "instance_name": name}
+    configuration = {"plugin_config": {"model_dir": directory.relative_to(prefix).as_posix()}, "instance_name": name}
     # 原生描述不加载动态库；实际加载由拥有并发准入和退出保障的正式实例完成。
     config_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".discover-", dir=config_path.parent) as temporary:
         candidate = Path(temporary) / "instance.yaml"
-        description = _verify_staged_model(prefix, program, candidate, configuration)
+        description = _verify_staged_model(prefix, (program, plugin_package(prefix, manifest)), candidate, configuration)
         platform_endpoint = _describe_platform_endpoint(prefix)
         with lifecycle_lock(prefix):
             current = manifests(prefix)
@@ -248,9 +248,9 @@ def discover_models(prefix, stopping):
     return result
 
 
-def inspect_model(program, prefix, config):
+def inspect_model(program, prefix, config, package=None):
     """只读调用正式宿主描述；检查失败带出具体配置，不猜测实例身份。"""
-    command = [str(program), "--inspect", "--config=" + str(config)]
+    command = native_command(program, config, package) + ["--inspect"]
     try:
         return json.loads(subprocess.check_output(
             command, cwd=prefix, timeout=10, text=True, stderr=subprocess.PIPE))
@@ -263,9 +263,12 @@ def inspect_model(program, prefix, config):
 
 def configured_model_instances(prefix):
     """读取已配置 Model 的权威身份；停用、停止及旧别名均计入保留实例数量。"""
-    manifest = manifests(prefix).get("model", {})
+    manifest = manifests(prefix).get("model")
+    if manifest is None:
+        return {}
     directory = installed_path(prefix, manifest.get("config_root", "plugins/model/conf"))
-    program = installed_path(prefix, manifest.get("plugin_executable", "plugins/model/bin/dcp_plugin_model"))
+    program = installed_path(prefix, manifest.get("plugin_executable", "bin/dcp_plugin_host"))
+    package = plugin_package(prefix, manifest)
     instances = {}
     for config in sorted(directory.glob("*.yaml")):
         if config.name in CONFIG_TEMPLATE_NAMES:
@@ -274,7 +277,7 @@ def configured_model_instances(prefix):
         installed_path(prefix, config.relative_to(prefix).as_posix())
         if not config.is_file():
             raise ValueError("Model 实例配置必须为有效文件：" + str(config))
-        description = inspect_model(program, prefix, config)
+        description = inspect_model(program, prefix, config, package)
         identity = description.get("plugin_id")
         if not isinstance(identity, str) or not identity:
             raise ValueError("Model 配置缺少可确认的身份：" + str(config))
@@ -409,8 +412,8 @@ def _commit_imported_model(prefix, staged, description, selection, offline):
             check_model_identity(connection, description)
             port = allocate_model_port(prefix)
             platform_endpoint = _describe_platform_endpoint(prefix)
-            configuration.update(model_dir=destination.relative_to(prefix).as_posix(),
-                                 endpoint=f"127.0.0.1:{port}", platform_endpoint=platform_endpoint)
+            configuration["plugin_config"]["model_dir"] = destination.relative_to(prefix).as_posix()
+            configuration.update(endpoint=f"127.0.0.1:{port}", platform_endpoint=platform_endpoint)
             write_json(candidate, configuration)
             config_path.parent.mkdir(parents=True, exist_ok=True)
             state = load_state(prefix)
@@ -463,11 +466,14 @@ def import_model(prefix, source, name, offline=False, selection=None):
     with tempfile.TemporaryDirectory(prefix=".import-", dir=destination.parent) as temporary:
         pending = Path(temporary) / "model"
         _stage_model_tree(source, pending)
-        program = prefix / "plugins/model/bin/dcp_plugin_model"
+        manifest = manifests(prefix).get("model")
+        if not manifest or "plugin_executable" not in manifest:
+            raise ValueError("Model 组件尚未安装")
+        program = installed_path(prefix, manifest["plugin_executable"])
         candidate = Path(temporary) / "instance.yaml"
-        configuration = {"model_dir": str(pending), "instance_name": provisional_name}
+        configuration = {"plugin_config": {"model_dir": str(pending)}, "instance_name": provisional_name}
         expected = selection.get("description") if selection is not None else None
-        description = _verify_staged_model(prefix, program, candidate, configuration, expected_description=expected)
+        description = _verify_staged_model(prefix, (program, plugin_package(prefix, manifest)), candidate, configuration, expected_description=expected)
         # 复制和原生 inspect 不持文件锁；提交前复核目录，防止检查期间组件升级改变匹配结果。
         staged = {"name": name, "destination": destination, "config_path": config_path,
                   "pending": pending, "candidate": candidate, "configuration": configuration,

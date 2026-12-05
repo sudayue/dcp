@@ -3,7 +3,7 @@ add_library(dcp_execution_contract STATIC ExecutionOutcome.cpp PluginContract.cp
 add_library(dcp::execution_contract ALIAS dcp_execution_contract)
 target_include_directories(dcp_execution_contract PUBLIC
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>"
-    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/sdk/legacy/include>"
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/plugins/framework/internal/include>"
     "$<INSTALL_INTERFACE:include>")
 target_link_libraries(dcp_execution_contract PRIVATE dcp::identity dcp::warnings)
 

@@ -52,7 +52,8 @@ class ModelCliTest(unittest.TestCase):
 
     def run_model(self, *arguments, **overrides):
         config = self.root / "instance.yaml"
-        config.write_text(json.dumps({"model_dir": str(self.package), **overrides}))
+        business = {"model_dir": str(overrides.pop("model_dir", self.package))}
+        config.write_text(json.dumps({"plugin_config": business, **overrides}))
         command = [ARGS.model, f"--config={config}"]
         if "--inspect" in arguments:
             runner = subprocess.run
@@ -130,6 +131,75 @@ class ModelCliTest(unittest.TestCase):
         self.assertEqual(description["runtime_compatibility"], self.expected_compatibility())
         self.assertEqual(description["version"], self.expected_compatibility()["dcp_version"])
 
+    @unittest.skipUnless(ARGS.acoustic_package, "仅适用于声学 ABI 运行包")
+    def test_acoustic_release_uses_configuration_from_relocated_package(self):
+        package = self.root / "acoustic-abi"
+        shutil.copytree(ARGS.acoustic_package, package)
+        manifest = json.loads((package / "plugin.json").read_text())
+        defaults = package / manifest["configuration"]
+        self.assertEqual(json.loads(defaults.read_text())["max_running"], 8)
+        defaults.write_text('{"max_running": 3}')
+        result = subprocess.run([ARGS.acoustic, f"--package={package}", "--inspect"], cwd=self.root,
+                                capture_output=True, text=True, timeout=10, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["limits"]["max_running"], 3)
+
+    @unittest.skipUnless(ARGS.model_package, "仅适用于 Model ABI 运行包")
+    def test_model_package_defaults_and_instance_overrides(self):
+        package = self.root / "model-abi"
+        shutil.copytree(ARGS.model_package, package)
+        manifest = json.loads((package / "plugin.json").read_text())
+        defaults = package / manifest["configuration"]
+        self.assertEqual(json.loads(defaults.read_text())["model_dir"], "")
+        defaults.write_text(json.dumps({"model_dir": str(self.package), "extra": {"replace": 1}}))
+        package_arg = f"--package={package}"
+        result = subprocess.run([ARGS.model, package_arg, "--inspect"], cwd=self.root, capture_output=True,
+                                text=True, timeout=10, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["plugin_id"], "model.test.1")
+
+        result = self.run_model("--describe_config", package_arg, model_dir="invalid-legacy-path",
+                                plugin_config={"model_dir": "model", "extra": {"replace": {"value": 2}}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        description = json.loads(result.stdout)
+        self.assertEqual(description["model_dir"], str(self.package))
+        self.assertIn(str(defaults), description["description_inputs"])
+        self.assertIn(str(self.package / "model_info.json"), description["description_inputs"])
+
+        for overrides, message in (([], "plugin_config 必须为映射"), ({"model_dir": None}, "model_dir")):
+            with self.subTest(overrides=overrides):
+                result = self.run_model("--inspect", package_arg, plugin_config=overrides)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    @unittest.skipUnless(ARGS.model_package, "仅适用于 Model ABI 运行包")
+    def test_invalid_package_configuration_is_reported_and_tracked(self):
+        package = self.root / "model-abi"
+        shutil.copytree(ARGS.model_package, package)
+        manifest = json.loads((package / "plugin.json").read_text())
+        defaults = package / manifest["configuration"]
+        package_arg = f"--package={package}"
+        defaults.unlink()
+        result = self.run_model("--describe_config", package_arg)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("插件业务配置必须是存在的常规文件", result.stderr)
+        inputs = next(line.split("=", 1)[1] for line in result.stderr.splitlines()
+                      if line.startswith("DCP_DESCRIPTION_INPUTS="))
+        self.assertIn(str(defaults), json.loads(inputs))
+
+        defaults.write_text("[]")
+        result = self.run_model("--inspect", package_arg)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("插件业务配置必须为有效的 JSON 对象", result.stderr)
+
+        defaults.unlink()
+        outside = self.root / "outside.json"
+        outside.write_text(json.dumps({"model_dir": str(self.package)}))
+        defaults.symlink_to(outside)
+        result = self.run_model("--inspect", package_arg)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("插件业务配置不得通过链接越出插件包", result.stderr)
+
     def test_missing_model_version_defaults_to_one_point_zero_in_all_native_modes(self):
         self.metadata.pop("model_version")
         self.metadata["version"] = "V9.4"
@@ -199,14 +269,15 @@ class ModelCliTest(unittest.TestCase):
 
     def test_reads_handwritten_yaml_and_requires_configured_model_directory(self):
         config = self.root / "handwritten.yaml"
-        config.write_text(f"model_dir: {self.package}\ninstance_name: handwritten\n"
+        config.write_text(f"plugin_config:\n  model_dir: {self.package}\ninstance_name: handwritten\n"
                           "endpoint: 127.0.0.1:8740\nplatform_endpoint: 127.0.0.1:8720\nexecution_timeout: 3600\n")
         result = subprocess.run([ARGS.model, f"--config={config}", "--describe_config"], cwd=self.root,
                                 capture_output=True, text=True, timeout=5, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["instance_name"], "handwritten")
         self.assertEqual(json.loads(result.stdout)["execution_timeout"], 3600)
-        for value in ("{}", "model_dir: ''", "model_dir: null"):
+        for value in ("{}", f"model_dir: {self.package}",
+                      "plugin_config:\n  model_dir: ''", "plugin_config:\n  model_dir: null"):
             config.write_text(value)
             result = subprocess.run([ARGS.model, f"--config={config}", "--inspect"], cwd=self.root,
                                     capture_output=True, text=True, timeout=5, check=False)
@@ -370,10 +441,11 @@ class ModelCliTest(unittest.TestCase):
         result = self.run_model(endpoint="127.0.0.1:0")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("固定", result.stderr)
-        result = self.run_model(endpoint="127.0.0.1:1", max_running=2)
+        result = self.run_model(endpoint="127.0.0.1:1", max_running=2, instance_name="oversubscribed")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("maxRunning 实例容量覆盖 2 不得超过发布声明 1",
-                      result.stderr + (self.root / "logs/plugins/model/model.log").read_text())
+        log = self.root / "logs/plugins/model/oversubscribed.log"
+        diagnostic = result.stderr + (log.read_text() if log.is_file() else "")
+        self.assertIn("maxRunning 实例容量覆盖 2 不得超过发布声明 1", diagnostic)
 
     def test_native_machine_budget_rejects_invalid_values_before_log_resources(self):
         for value, field in ((-2, "max_running"), (0, "max_running"), (2147483648, "maxRunning")):

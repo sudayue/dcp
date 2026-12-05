@@ -50,36 +50,49 @@ spdlog::level::level_enum ParseLevel(const std::string& levelStr)
 
 }  // namespace
 
+namespace {
+void Apply(const LogConfig& config, const std::string& filePath, bool periodicFlush)
+{
+    const spdlog::level::level_enum logLevel = ParseLevel(config.level);
+
+    std::vector<spdlog::sink_ptr> sinks;
+    if (config.console) {
+        sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
+    }
+    if (!filePath.empty()) {
+        sinks.push_back(
+            std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filePath, config.maxSize, config.maxFiles)
+        );
+    }
+
+    if (sinks.empty()) {
+        // console=false 且 filePath 空：无 sink，保留 spdlog 默认 stdout logger 仅设等级
+        spdlog::set_level(logLevel);
+        return;
+    }
+
+    auto logger = std::make_shared<spdlog::logger>("dcp", sinks.begin(), sinks.end());
+    logger->set_level(logLevel);
+    logger->flush_on(spdlog::level::err);
+    // 格式：时间 级别 PID-TID 文件:行号 函数名 消息
+    logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%P-%t] [%s:%# %!] %v");
+    spdlog::set_default_logger(logger);
+    if (periodicFlush) {
+        spdlog::flush_every(std::chrono::seconds(3));
+    }
+}
+
+}  // namespace
+
+void InitStartup(const LogConfig& config)
+{
+    Apply(config, {}, false);
+}
+
 void Init(const LogConfig& config, const std::string& filePath)
 {
     static std::once_flag onceFlag;
-    std::call_once(onceFlag, [&]() {
-        const spdlog::level::level_enum logLevel = ParseLevel(config.level);
-
-        std::vector<spdlog::sink_ptr> sinks;
-        if (config.console) {
-            sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
-        }
-        if (!filePath.empty()) {
-            sinks.push_back(
-                std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filePath, config.maxSize, config.maxFiles)
-            );
-        }
-
-        if (sinks.empty()) {
-            // console=false 且 filePath 空：无 sink，保留 spdlog 默认 stdout logger 仅设等级
-            spdlog::set_level(logLevel);
-            return;
-        }
-
-        auto logger = std::make_shared<spdlog::logger>("dcp", sinks.begin(), sinks.end());
-        logger->set_level(logLevel);
-        logger->flush_on(spdlog::level::err);
-        // 格式：时间 级别 PID-TID 文件:行号 函数名 消息
-        logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%P-%t] [%s:%# %!] %v");
-        spdlog::set_default_logger(logger);
-        spdlog::flush_every(std::chrono::seconds(3));
-    });
+    std::call_once(onceFlag, [&] { Apply(config, filePath, true); });
 }
 
 void Shutdown()

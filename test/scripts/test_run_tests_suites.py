@@ -179,11 +179,11 @@ class SuiteContractTest(unittest.TestCase):
         self.assertEqual(build_targets("dcp_infra_endpoint_test"), {"dcp_infra_endpoint_test"})
         if "dcp_model_cli_test" in tests_by_name:
             self.assertEqual(
-                build_targets("dcp_model_cli_test"), {"dcp_model", "dcp_test_algo", "dcp_fast_acoustic_plugin"}
+                build_targets("dcp_model_cli_test"), {"dcp_plugin_host", "dcp_test_algo", "dcp_acoustic_abi", "dcp_model_abi"}
             )
         if "dcp_http_e2e_test" in tests_by_name:
             self.assertTrue(
-                {"dcp_platform", "dcp_model", "dcp_test_algo"} <= build_targets("dcp_http_e2e_test")
+                {"dcp_platform", "dcp_plugin_host", "dcp_model_abi", "dcp_test_algo"} <= build_targets("dcp_http_e2e_test")
             )
 
     def test_empty_and_unknown_selection_fail(self) -> None:
@@ -228,9 +228,9 @@ class SuiteContractTest(unittest.TestCase):
                 self.assertIn("-Werror", entry["command"])
                 self.assertNotIn("-Wno-error", entry["command"])
 
-    def test_model_contract_has_no_public_sdk_or_function_table_abi(self) -> None:
+    def test_model_adapter_preserves_external_algorithm_signatures(self) -> None:
         model_directory = self.source_dir / "plugins/model/src"
-        model_plugin = (model_directory / "ModelPlugin.cpp").read_text(encoding="utf-8")
+        model_plugin = (model_directory / "ModelAbi.cpp").read_text(encoding="utf-8")
         model_package = (model_directory / "ModelPackage.cpp").read_text(encoding="utf-8")
         plugin_cmake = (self.source_dir / "src/plugins/framework/CMakeLists.txt").read_text(encoding="utf-8")
         reference = (self.source_dir / "docs/reference.md").read_text(encoding="utf-8")
@@ -239,6 +239,7 @@ class SuiteContractTest(unittest.TestCase):
         removed_signature = "dcp_model_" + "api_v1"
         removed_sdk_target = "dcp_" + "plugin_" + "sdk"
         self.assertFalse(removed_header.exists())
+        self.assertIn("dcp_plugin_entry_v1", model_plugin)
         self.assertNotIn(removed_signature, model_plugin)
         self.assertNotIn(removed_sdk_target, plugin_cmake)
         self.assertIn('"string_ref"', model_package)

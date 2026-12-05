@@ -30,7 +30,7 @@ class StatusContractTest(unittest.TestCase):
         self.database = self.prefix / "data/platform_runtime_v10.db"
 
     def test_full_status_reuses_native_descriptions_and_reads_four_instances_concurrently(self):
-        installed = {"model": {"plugin_executable": "plugins/model/bin/dcp_plugin_model"}}
+        installed = {"model": {"plugin_executable": "plugins/model/bin/model_fixture", "plugin_package": "plugins/model"}}
         instances = {"model_" + str(index): ("model", self.prefix / ("model_" + str(index) + ".yaml"))
                      for index in range(8)}
         barrier = threading.Barrier(4)
@@ -201,7 +201,7 @@ class StatusContractTest(unittest.TestCase):
             self.assertEqual(row["releases"][0]["scope"], "local")
 
     def test_command_reuses_discovery_and_descriptions_but_next_command_reads_again(self):
-        installed = {"acoustic": {"plugin_executable": "plugins/acoustic/bin/acoustic"}}
+        installed = {"acoustic": {"plugin_executable": "plugins/acoustic/bin/acoustic", "plugin_package": "plugins/acoustic"}}
         instances = {name: ("acoustic", self.prefix / (name + ".yaml")) for name in ("a", "b", "c")}
         def describe(command, **kwargs):
             config = next(value.split("=", 1)[1] for value in command if value.startswith("--config="))
@@ -423,7 +423,7 @@ class StatusContractTest(unittest.TestCase):
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.other','1.0','other','[]','127.0.0.1:9001','other')")
         manager.write_json(self.prefix / "manifests/custom.json",
-                           {"plugin_executable": "plugins/custom/bin/custom_program", "config_root": "plugins/custom/conf"})
+                           {"plugin_executable": "plugins/custom/bin/custom_program", "plugin_package": "plugins/custom", "config_root": "plugins/custom/conf"})
         program = self.prefix / "plugins/custom/bin/custom_program"
         program.parent.mkdir(parents=True)
         program.write_text("#!/bin/sh\n")
@@ -434,7 +434,8 @@ class StatusContractTest(unittest.TestCase):
         description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "platform_endpoint": "127.0.0.1:8000"}
         with mock.patch.object(control.subprocess, "check_output", return_value=json.dumps(description)) as describe:
             rows = control.status(self.prefix, "plugin", "node")
-        describe.assert_called_once_with([str(program), "--config=" + str(config), "--describe_config"],
+        describe.assert_called_once_with([str(program), "--config=" + str(config),
+                                          "--package=" + str(self.prefix / "plugins/custom"), "--describe_config"],
                                          cwd=self.prefix, timeout=5, text=True, stderr=control.subprocess.PIPE)
         self.assertEqual(rows[0]["program"], "custom_program")
         self.assertEqual(rows[0]["status"], "stopped")
@@ -468,7 +469,7 @@ class StatusContractTest(unittest.TestCase):
 
     def test_status_enumerates_instances_without_current_or_legacy_templates(self):
         manager.write_json(self.prefix / "manifests/custom.json", {
-            "plugin_executable": "plugins/custom/bin/program", "config_root": "plugins/custom/conf"})
+            "plugin_executable": "plugins/custom/bin/program", "plugin_package": "plugins/custom", "config_root": "plugins/custom/conf"})
         root = self.prefix / "plugins/custom/conf"
         root.mkdir(parents=True)
         for name in ("plugin.yaml", "example.yaml", "node.yaml"):
@@ -489,8 +490,8 @@ class StatusContractTest(unittest.TestCase):
 
     def imported_model(self, name="ram_01", port=8740):
         manager.write_json(self.prefix / "manifests/model.json", {
-            "plugin_executable": "plugins/model/bin/dcp_plugin_model"})
-        program = self.prefix / "plugins/model/bin/dcp_plugin_model"
+            "plugin_executable": "plugins/model/bin/model_fixture", "plugin_package": "plugins/model"})
+        program = self.prefix / "plugins/model/bin/model_fixture"
         program.parent.mkdir(parents=True, exist_ok=True)
         program.write_text("#!/bin/sh\n")
         program.chmod(0o755)
@@ -499,7 +500,7 @@ class StatusContractTest(unittest.TestCase):
         metadata.write_text('{"function_type":"PROPOGATION","name":"ram"}')
         config = self.prefix / "plugins/model/conf" / (name + ".yaml")
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(json.dumps({"model_dir": str(metadata.parent), "instance_name": name,
+        config.write_text(json.dumps({"plugin_config": {"model_dir": str(metadata.parent)}, "instance_name": name,
             "endpoint": f"127.0.0.1:{port}", "platform_endpoint": "127.0.0.1:8720"}))
         return program, config
 
@@ -515,13 +516,13 @@ class StatusContractTest(unittest.TestCase):
         with mock.patch.object(control.subprocess, "check_output", return_value=json.dumps(description)) as inspect, \
              mock.patch.object(control, "platform_description", return_value={"rpc_endpoint": "127.0.0.1:8800"}):
             selected = control.target(self.prefix, "plugin", "ram_01")
+        command = [str(program), "--config=" + str(metadata), "--package=" + str(self.prefix / "plugins/model")]
         inspect.assert_called_once_with(
-            [str(program), "--config=" + str(metadata), "--describe_config"], cwd=self.prefix, timeout=5,
+            [*command, "--describe_config"], cwd=self.prefix, timeout=5,
             text=True, stderr=control.subprocess.PIPE)
         self.assertEqual(selected.config_path, metadata)
         self.assertEqual(selected.description["plugin_id"], "model.propogation.4")
-        self.assertEqual(selected.command, [
-            str(program), "--config=" + str(metadata)])
+        self.assertEqual(selected.command, command)
         self.assertEqual(old_yaml.read_text(), "plugin_id: model.wrong.1\n")
 
     def test_model_status_uses_the_native_yaml_description(self):
@@ -550,7 +551,7 @@ class StatusContractTest(unittest.TestCase):
     def test_imported_model_and_yaml_instance_names_cannot_collide(self):
         self.imported_model()
         manager.write_json(self.prefix / "manifests/acoustic.json", {
-            "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "plugins/acoustic/conf"})
+            "plugin_executable": "plugins/acoustic/bin/acoustic_fixture", "plugin_package": "plugins/acoustic", "config_root": "plugins/acoustic/conf"})
         config = self.prefix / "plugins/acoustic/conf/ram_01.yaml"
         config.parent.mkdir(parents=True)
         config.write_text("instance_name: ram_01\n")

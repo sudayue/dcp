@@ -130,10 +130,9 @@ class OfflineVerifyTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(missing, result.stderr)
 
-    def test_sdk_shared_requirements_remain_in_source_archive_closure(self):
-        self.build_sandbox(conanfile="SDK_DEPENDENCIES = {}\n")
-        shared = self.root / "sdk/conan/dependencies.py"
-        shared.parent.mkdir(parents=True)
+    def test_shared_requirements_remain_in_source_archive_closure(self):
+        self.build_sandbox(conanfile="DEPENDENCY_POLICY = {}\n")
+        shared = self.root / "conan/dependencies.py"
         shared.write_text('REQUIRES = ("alpha/1.0.0", "delta/4.0.0")\n')
         result = self.run_verify()
         self.assertNotEqual(result.returncode, 0)

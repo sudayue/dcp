@@ -85,6 +85,7 @@ bool PluginHostGeneration::Start(std::string& error)
     PluginRuntimeOptions runtime;
     runtime.configuration = std::move(configuration);
     runtime.shutdown = m_shutdown;
+    runtime.hostedExecution = m_options.hostedExecution;
     runtime.files = m_files;
     if (m_nodeClient) {
         runtime.authorize = [client = m_nodeClient](
@@ -161,6 +162,7 @@ bool PluginHostGeneration::Drain()
             std::max(deadline - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero())
         );
     };
+    // 发送借用在归还外部缓冲后才归还额度。整代仍持有插件，传输线程只释放缓冲。
     bool clean = !m_streams || m_streams->WaitDrained(remaining());
     clean = (!m_runtime || m_runtime->WaitStopped()) && clean;
     if (clean && m_plugin && !m_pluginResourcesDrained) {

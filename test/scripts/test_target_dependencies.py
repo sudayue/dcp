@@ -31,7 +31,6 @@ class TargetDependenciesTest(unittest.TestCase):
     def setUp(self):
         # 纯规则单测自行提供声学归属夹具，不要求初始化具体插件仓库。
         owners = {
-            "plugins/acoustic/src/FastAcousticPlugin.h": "dcp_fast_acoustic_plugin",
             "plugins/acoustic/src/AcousticResultCbor.h": "dcp_fast_acoustic_cbor_reader",
         }
         patcher = mock.patch.dict(CHECKER.FILE_OWNERS, owners)
@@ -122,10 +121,10 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
 
     def test_concrete_plugin_compiles_with_only_public_sdk_headers(self):
         build_dir = ROOT / "build"
-        sdk_root = ROOT / "sdk/legacy/include"
-        public = [sdk_root / "dcp/plugin/Plugin.h", Path("/dependencies/nlohmann/json.hpp")]
-        record = CHECKER.CompileRecord("dcp_model_adapter", ROOT / "plugins/model/src/ModelPlugin.cpp",
-                                       build_dir / "ModelPlugin.cpp.o", ["c++", "-I" + str(sdk_root)])
+        sdk_root = ROOT / "sdk/include"
+        public = [sdk_root / "dcp/plugin/Abi.h", Path("/dependencies/nlohmann/json.hpp")]
+        record = CHECKER.CompileRecord("dcp_model_abi", ROOT / "plugins/model/src/ModelAbi.cpp",
+                                       build_dir / "ModelAbi.cpp.o", ["c++", "-I" + str(sdk_root)])
         self.assertEqual([], CHECKER.plugin_header_errors(record, public, build_dir))
         leaked = CHECKER.CompileRecord(record.target, record.source_path, record.object_path,
                                        [*record.arguments, "-I../src", "-isystem", str(ROOT / "src/platform")])
@@ -409,18 +408,18 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             ("brpc::brpc", "dcp_protocol_task_execution")])))
 
     def test_plugin_implementations_only_link_author_targets_directly(self):
-        edges = [("dcp_model", "dcp_plugin_application"),
-                 ("dcp_plugin_application", "dcp_plugin_runtime")]
+        edges = [("dcp_model_abi", "dcp_plugin_abi"),
+                 ("dcp_model_abi", "dcp_model_native")]
         self.assertEqual([], CHECKER.check_graph(graph_with_edges(edges)))
         for internal in ("dcp::plugin_runtime", "dcp::_sdk_plugin_runtime", "brpc::brpc", "SQLite::SQLite3"):
             with self.subTest(internal=internal):
-                errors = CHECKER.check_graph(graph_with_edges(edges + [("dcp_model", internal)]))
+                errors = CHECKER.check_graph(graph_with_edges(edges + [("dcp_model_abi", internal)]))
                 self.assertTrue(any("插件必须通过公开 SDK 目标" in error for error in errors))
-        model = ROOT / "plugins/model/src/ModelMain.cpp"
+        model = ROOT / "plugins/model/src/ModelAbi.cpp"
         self.assertTrue(CHECKER.layer_source_errors(
             model, '#include "plugins/framework/application/PluginProcessOptions.h"'))
         self.assertEqual([], CHECKER.layer_source_errors(
-            model, '#include <dcp/plugin/Process.h>'))
+            model, '#include <dcp/plugin/Abi.h>'))
         self.assertTrue(CHECKER.layer_source_errors(model, '#include <dcp/plugin/Internal.h>'))
         self.assertTrue(CHECKER.layer_source_errors(model, '#include <yaml-cpp/yaml.h>'))
 
@@ -541,7 +540,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             with self.subTest(source=source, dependency=dependency):
                 self.assertTrue(CHECKER.check_graph(graph_with_edges([(source, dependency)])))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
-            ("dcp_fast_acoustic_plugin", "dcp_fast_acoustic_core"),
+            ("dcp_fast_acoustic_test_fixture", "dcp_fast_acoustic_core"),
             ("dcp_fast_acoustic_core", "Eigen3::Eigen"),
             ("dcp_fast_acoustic_core", "nlohmann_json::nlohmann_json")])))
 
@@ -553,22 +552,33 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             with self.subTest(header=eigen_header):
                 self.assertEqual([], CHECKER.acoustic_header_errors("dcp_fast_acoustic_core", [eigen_header]))
         for header in (ROOT / "src/plugins/framework/execution/PluginRuntime.h",
-                       ROOT / "plugins/acoustic/src/FastAcousticPlugin.h",
+                       ROOT / "plugins/acoustic/test/FastAcoustic/integration/FastAcousticPlugin.h",
                        Path("/usr/include/netcdf.h"),
                        Path("/usr/include/httplib.h")):
             with self.subTest(header=header):
                 self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_core", [header]))
 
     def test_fast_acoustic_headers_and_plugin_private_headers_keep_current_boundaries(self):
-        private = ROOT / "plugins/acoustic/src/FastAcousticPlugin.h"
+        private = ROOT / "plugins/acoustic/test/FastAcoustic/integration/FastAcousticPlugin.h"
         for target in CHECKER.FAST_ACOUSTIC_PLUGIN_CONSUMERS:
             self.assertEqual([], CHECKER.acoustic_header_errors(target, [private]))
         for target in ("custom_consumer", "dcp_plugin_runtime", "dcp_fast_acoustic_core"):
             self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
 
+    def test_acoustic_request_contract_stays_inside_the_two_plugin_entries(self):
+        header = ROOT / "plugins/acoustic/src/FastAcousticRequest.h"
+        for target in CHECKER.FAST_ACOUSTIC_REQUEST_CONSUMERS:
+            self.assertEqual([], CHECKER.acoustic_header_errors(target, [header]))
+        for target in ("dcp_plugin_host", "dcp_fast_acoustic_cbor_reader", "dcp_fast_acoustic_core"):
+            self.assertTrue(CHECKER.acoustic_header_errors(target, [header]))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_acoustic_abi", "dcp_fast_acoustic_request"),
+            ("dcp_acoustic_abi", "dcp_plugin_abi"),
+            ("dcp_fast_acoustic_request", "nlohmann_json::nlohmann_json")])))
+
     def test_acoustic_reader_is_independent_and_does_not_expose_plugin_private_headers(self):
         reader = ROOT / "plugins/acoustic/src/AcousticResultCbor.h"
-        private = ROOT / "plugins/acoustic/src/FastAcousticPlugin.h"
+        private = ROOT / "plugins/acoustic/test/FastAcoustic/integration/FastAcousticPlugin.h"
         for target in CHECKER.FAST_ACOUSTIC_READER_CONSUMERS:
             self.assertEqual([], CHECKER.acoustic_header_errors(target, [reader]))
         for target in ("custom_consumer", "dcp_plugin_runtime", "dcp_fast_acoustic_core", "dcp_platform_job"):
@@ -586,8 +596,8 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             ("tinycbor::tinycbor", "CONAN_LIB::tinycbor_tinycbor_RELEASE"),
             ("CONAN_LIB::tinycbor_tinycbor_RELEASE", "tinycbor_DEPS_TARGET"),
             ("tinycbor_DEPS_TARGET", "m"),
-            ("dcp_fast_acoustic_plugin", "dcp_fast_acoustic_output"),
-            ("dcp_fast_acoustic_plugin", "dcp_plugin_api"),
+            ("dcp_fast_acoustic_test_fixture", "dcp_fast_acoustic_output"),
+            ("dcp_fast_acoustic_test_fixture", "dcp_plugin_api"),
             ("dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_output"),
             ("dcp_fast_acoustic_full_result_test", "dcp_fast_acoustic_cbor_reader"),
         ])))
@@ -639,7 +649,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             self.assertEqual([], CHECKER.acoustic_header_errors(
                 target, [ROOT / "plugins/acoustic/src/AcousticResultCbor.h"]))
             self.assertTrue(CHECKER.acoustic_header_errors(
-                target, [ROOT / "plugins/acoustic/src/FastAcousticPlugin.h"]))
+                target, [ROOT / "plugins/acoustic/test/FastAcoustic/integration/FastAcousticPlugin.h"]))
 
     def test_fast_acoustic_core_requires_directly_maintained_source(self):
         self.assertEqual([], CHECKER.acoustic_source_errors(
@@ -773,7 +783,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             (Path(directory) / "compile_commands.json").write_text("[]")
             errors = CHECKER.check_build(Path(directory))
             prior = len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.FAST_ACOUSTIC_CORE |
-                        CHECKER.FAST_ACOUSTIC_OUTPUT | CHECKER.FAST_ACOUSTIC_READER | {"dcp_fast_acoustic_plugin"})
+                        CHECKER.FAST_ACOUSTIC_OUTPUT | CHECKER.FAST_ACOUSTIC_READER | {"dcp_fast_acoustic_test_fixture"})
             production = sum(len(record["sources"]) for record in CHECKER.MODULE_ROLES.values())
             self.assertEqual(prior + production + 1, len(errors))
             for target in CHECKER.CORES | CHECKER.CORE_TESTS:

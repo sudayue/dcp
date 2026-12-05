@@ -116,11 +116,12 @@ def prepare_component(component, build, stage, metadata):
     check_cpp_runtime(stage)
     manifest = {"format_version": 1, "component": component, "build": metadata, "files": []}
     if component in {"acoustic", "model"}:
-        manifest["plugin_executable"] = f"plugins/{component}/bin/dcp_plugin_{component}"
-    if component in {"acoustic", "model"}:
+        manifest["plugin_executable"] = "bin/dcp_plugin_host"
+        manifest["plugin_package"] = f"plugins/{component}"
         manifest["config_root"] = f"plugins/{component}/conf"
     if component == "acoustic":
-        command = [str(stage / manifest["plugin_executable"]), "--inspect"]
+        command = [str(stage / manifest["plugin_executable"]),
+                   "--package=" + str(stage / manifest["plugin_package"]), "--inspect"]
         result = subprocess.run(command, text=True, capture_output=True)
         inspection_log = build / f"package-inspect-{component}.log"
         inspection_log.write_text(
@@ -184,7 +185,7 @@ def _package(mode):
             manifest_path.parent.mkdir(parents=True, exist_ok=True)
             ownership = {"format_version": 2, "component": component,
                          "files": [entry["path"] for entry in manifest["files"]]}
-            for key in ("plugin_executable", "config_root", "registration"):
+            for key in ("plugin_executable", "plugin_package", "config_root", "registration"):
                 if key in manifest:
                     ownership[key] = manifest[key]
             manifest_path.write_text(json.dumps(ownership, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

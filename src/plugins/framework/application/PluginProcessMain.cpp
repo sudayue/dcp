@@ -143,20 +143,37 @@ nlohmann::json DescribePluginConfiguration(
     return DescribePluginInstance(plugin, options, configuration);
 }
 
+struct PluginProcessAccess
+{
+    static process::ManagedProcess* Management(const PluginCommand* command)
+    {
+        return command && command->m_session ? &command->m_session->managed : nullptr;
+    }
+};
+
 int RunPluginProcess(PluginLaunchOptions launch, PluginCreator creator, const PluginCommand* command)
+{
+    return RunConfiguredPluginProcess(
+        MakePluginProcessOptions(launch), [&](auto&) { return std::move(creator); }, command
+    );
+}
+
+int RunConfiguredPluginProcess(
+    PluginProcessOptions options, const std::function<PluginCreator(PluginProcessOptions&)>& configure,
+    const PluginCommand* command
+)
 {
     brpc::FLAGS_graceful_quit_on_sigterm = true;
     // brpc 首次查询时才注册信号；装配前安装，启动期间的退出请求也由同一机制保留。
     static_cast<void>(brpc::IsAskedToQuit());
     brpc::FLAGS_max_body_size = kMaxRpcMessageBodyBytes;
-    auto options = MakePluginProcessOptions(launch);
-    const auto logging = options.logging;
-    const auto logFile = options.logFile;
+    log::InitStartup(options.logging);
+    auto creator = configure(options);
+    ValidatePluginProcessOptions(options);
+    log::Init(options.logging, options.logFile);
     int exitCode = 0;
     {
-        auto* management = command && command->m_session ? &command->m_session->managed : nullptr;
-        PluginHostApp app(std::move(options), std::move(creator), management);
-        log::Init(logging, logFile);
+        PluginHostApp app(std::move(options), std::move(creator), PluginProcessAccess::Management(command));
         // 初始加载失败也可能产生在途借用，启动之前即挂接独立退出保障。
         HostProcessExitGuard exitGuard(app.ShutdownSignal());
         try {

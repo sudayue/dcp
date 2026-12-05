@@ -82,14 +82,16 @@ def wait_until(predicate, deadline, processes):
     raise RuntimeError("等待正式进程链路达到预期状态超时")
 
 
-def model_command(model, config, values):
+def model_command(options, config, values):
+    build = options.build_dir.resolve()
+    host = options.model_bin.resolve() if options.model_bin else build / "bin/dcp_plugin_host"
+    abi_package = options.model_package.resolve() if options.model_package else build / "abi-packages/model"
     config.write_text(json.dumps(values))
-    return [str(model), f"--config={config}"]
+    return [str(host), f"--package={abi_package}", f"--config={config}"]
 
 
 def prepare_package(options, root, plugin_id, abi, function):
     build = options.build_dir.resolve()
-    model = options.model_bin.resolve() if options.model_bin else build / "bin/dcp_plugin_model"
     library = build / "test/plugins/model/libtest_algo.so"
     database = root / "data/db/plugin.db"
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -108,7 +110,7 @@ def prepare_package(options, root, plugin_id, abi, function):
         connection.execute("INSERT INTO plugin VALUES(?,?, 'model',?, ?,?)",
                            (plugin_id, plugin_id, function_type, model_id, plugin_id))
     before = database.read_bytes()
-    command = model_command(model, root / (plugin_id + "-inspect.yaml"), {"model_dir": str(package)})
+    command = model_command(options, root / (plugin_id + "-inspect.yaml"), {"plugin_config": {"model_dir": str(package)}})
     checked = subprocess.run([*command, "--inspect"],
                              cwd=root, capture_output=True, text=True, timeout=5, check=True)
     descriptor = json.loads(checked.stdout)
@@ -146,7 +148,7 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
 def run(args, root):
     build = args.build_dir.resolve()
     platform = args.platform_bin.resolve() if args.platform_bin else build / "bin/dcp_platform"
-    model = args.model_bin.resolve() if args.model_bin else build / "bin/dcp_plugin_model"
+    model = args.model_bin.resolve() if args.model_bin else build / "bin/dcp_plugin_host"
     library = build / "test/plugins/model/libtest_algo.so"
     required = (platform, model, library)
     for path in required:
@@ -262,8 +264,8 @@ def run(args, root):
                                   ({"cluster"} if expected_role == "control" else {"local"})), scopes
         for index, current_endpoint in enumerate(platform_endpoints):
             for (package, descriptor), port in zip(fixtures, plugin_ports[index]):
-                command = model_command(model, root / (descriptor["plugin_id"] + str(index) + ".yaml"),
-                    {"model_dir": str(package), "endpoint": f"127.0.0.1:{port}",
+                command = model_command(args, root / (descriptor["plugin_id"] + str(index) + ".yaml"),
+                    {"plugin_config": {"model_dir": str(package)}, "endpoint": f"127.0.0.1:{port}",
                      "platform_endpoint": current_endpoint})
                 running = start(descriptor["plugin_id"] + str(index), command, [port])
                 if descriptor["plugin_id"] == fixtures[0][1]["plugin_id"]:
@@ -315,15 +317,14 @@ def run(args, root):
         metadata_path.write_text(json.dumps(metadata))
         # 未知身份必须在监听前拒绝，不能让测试自己的端口预留成为失败原因。
         port_reservations.pop(unknown).close()
-        rejected_log = root / "logs/plugins/model/model.log"
-        rejection_command = model_command(model, root / "unknown.yaml",
-            {"model_dir": str(unknown_package), "endpoint": f"127.0.0.1:{unknown}",
+        rejection_command = model_command(args, root / "unknown.yaml",
+            {"plugin_config": {"model_dir": str(unknown_package)}, "endpoint": f"127.0.0.1:{unknown}",
              "platform_endpoint": endpoint})
         rejected = subprocess.run(rejection_command,
                     cwd=root, capture_output=True, timeout=5, check=False)
         assert rejected.returncode != 0, "未知模型未在监听前拒绝"
-        rejection = rejected_log.read_text()
-        assert "Model 静态身份解析失败" in rejection and "未匹配" in rejection, rejection
+        rejection = rejected.stderr.decode(errors="replace")
+        assert "未匹配" in rejection, rejection
         with socket.socket() as listener_probe:
             assert listener_probe.connect_ex(("127.0.0.1", unknown)) != 0
         for index, (_, descriptor) in enumerate(fixtures):
@@ -419,7 +420,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build/debug")
     parser.add_argument("--platform-bin", type=Path, help="验证安装后的唯一 Platform 程序")
-    parser.add_argument("--model-bin", type=Path, help="验证安装后的 Model 程序")
+    parser.add_argument("--model-bin", type=Path, help="验证安装后的插件宿主")
+    parser.add_argument("--model-package", type=Path, help="验证安装后的 Model ABI 包")
     parser.add_argument("--mode", choices=("combined", "separated", "combined_remote"), default="combined")
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--port", type=int)

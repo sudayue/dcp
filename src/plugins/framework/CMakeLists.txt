@@ -3,13 +3,13 @@ find_package(Threads REQUIRED)
 add_library(dcp_plugin_api STATIC api/Plugin.cpp api/PluginExecutionContext.cpp api/PluginExecutionRequest.cpp)
 target_compile_features(dcp_plugin_api PUBLIC cxx_std_20)
 target_include_directories(dcp_plugin_api PUBLIC
-    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/sdk/legacy/include>" "$<INSTALL_INTERFACE:include>")
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/plugins/framework/internal/include>" "$<INSTALL_INTERFACE:include>")
 target_link_libraries(dcp_plugin_api PRIVATE dcp_execution_contract dcp::warnings)
 
 add_library(dcp_plugin_log STATIC api/PluginLog.cpp)
 target_compile_features(dcp_plugin_log PUBLIC cxx_std_20)
 target_include_directories(dcp_plugin_log PUBLIC
-    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/sdk/legacy/include>" "$<INSTALL_INTERFACE:include>")
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/plugins/framework/internal/include>" "$<INSTALL_INTERFACE:include>")
 target_link_libraries(dcp_plugin_log PRIVATE dcp::log dcp::warnings)
 # spdlog 通过共享库间接加载 fmt。CMake 3.16 只跨静态库的私有依赖传递链接项。
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -50,7 +50,7 @@ target_link_libraries(dcp_plugin_json_input
 
 add_library(dcp_plugin_input_snapshot STATIC input/InputSnapshotWriter.cpp)
 target_include_directories(dcp_plugin_input_snapshot PUBLIC
-    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/sdk/legacy/include>" "$<INSTALL_INTERFACE:include>")
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/plugins/framework/internal/include>" "$<INSTALL_INTERFACE:include>")
 target_link_libraries(dcp_plugin_input_snapshot
     PUBLIC nlohmann_json::nlohmann_json
     PRIVATE dcp_execution_contract dcp::crypto dcp::log Threads::Threads dcp::warnings)
@@ -130,9 +130,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "LINKER:--disable-new-dtags" "LINKER:--push-state,--no-as-needed,-lbrpc,--pop-state")
 endif()
 
-add_executable(dcp_plugin_host application/PluginAbiHostMain.cpp)
+add_library(dcp_plugin_abi_runtime STATIC application/AbiPlugin.cpp application/PluginAbiLibrary.cpp)
+target_link_libraries(dcp_plugin_abi_runtime PRIVATE
+    dcp_plugin_abi dcp_plugin_api dcp_plugin_input_snapshot dcp_plugin_log dcp_payload
+    nlohmann_json::nlohmann_json dcp::warnings ${CMAKE_DL_LIBS})
+
+add_executable(dcp_plugin_host application/PluginAbiHostMain.cpp application/PluginPackage.cpp)
 target_compile_definitions(dcp_plugin_host PRIVATE DCP_ABI_MACHINE="${DCP_TARGET_ARCH}")
 target_link_libraries(dcp_plugin_host PRIVATE
-    dcp_plugin_abi dcp_plugin_application dcp_plugin_input_snapshot dcp_plugin_log dcp::config gflags::gflags ${CMAKE_DL_LIBS}
+    dcp_plugin_abi dcp_plugin_abi_runtime dcp_plugin_application dcp::config gflags::gflags
     dcp::warnings)
 set_target_properties(dcp_plugin_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# 供宿主和仓内测试使用。
+foreach(name IN ITEMS plugin_api plugin_log plugin_json_input plugin_input_snapshot plugin_application)
+    add_library(dcp::${name} ALIAS dcp_${name})
+endforeach()

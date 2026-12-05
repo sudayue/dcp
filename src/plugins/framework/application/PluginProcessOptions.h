@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -22,6 +24,7 @@ class YamlReader;
 
 namespace dcp::plugin {
 struct PluginLaunchOptions;
+struct HostedExecution;
 
 /** @brief 宿主启动参数与装配策略；实例选择支持部署覆盖，其余容量和期限由代码或发布声明确定。 */
 struct PluginProcessOptions
@@ -29,6 +32,8 @@ struct PluginProcessOptions
     std::string adapter;
     /// 原生解析器实际读取的外部配置输入，供运维描述缓存判断失效；不参与业务调度。
     std::vector<std::filesystem::path> descriptionInputs{DefaultPluginIdentityPath()};
+    std::shared_ptr<const HostedExecution> hostedExecution;
+    std::map<std::string, std::string> instanceDescription;  ///< 插件声明的附加部署字段，宿主字段优先。
     std::string endpoint;  ///< 同时用于 RPC 监听及向本机 Platform 登记，必须是可访问的固定地址。
     std::string platformEndpoint;
     std::string instanceName;
@@ -80,6 +85,7 @@ PluginProcessOptions MakePluginProcessOptions(const PluginLaunchOptions& launch)
  * @throws std::invalid_argument 实例名不是安全的单段目录名。
  */
 void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component);
+void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component, bool flatDefault);
 
 /** @brief 校验独立标量和固定端点；与发布容量的关系由宿主装配时验证。 */
 void ValidatePluginProcessOptions(const PluginProcessOptions& options);

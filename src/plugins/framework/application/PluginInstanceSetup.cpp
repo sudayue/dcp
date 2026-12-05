@@ -146,6 +146,11 @@ nlohmann::json DescribePluginInstance(
     if (setup.instanceId.empty()) {
         description.erase("instance_id");
     }
+    for (const auto& [key, value] : options.instanceDescription) {
+        if (!description.contains(key)) {
+            description[key] = value;
+        }
+    }
     description["description_inputs"] = nlohmann::json::array();
     for (const auto& input : options.descriptionInputs) {
         description["description_inputs"].push_back(std::filesystem::absolute(input).lexically_normal().string());

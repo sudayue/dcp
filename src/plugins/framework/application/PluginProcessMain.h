@@ -3,12 +3,18 @@
 
 #include <dcp/plugin/Process.h>
 
+#include "PluginProcessOptions.h"
+
 namespace dcp {
 class YamlReader;
 }
 namespace dcp::plugin {
 PluginLaunchOptions ReadPluginLaunchOptions(
     const YamlReader& reader, std::string_view component, PluginInstanceFields fields = PluginInstanceFields::kRequired
+);
+int RunConfiguredPluginProcess(
+    PluginProcessOptions options, const std::function<PluginCreator(PluginProcessOptions&)>& configure,
+    const PluginCommand* command
 );
 }  // namespace dcp::plugin
 

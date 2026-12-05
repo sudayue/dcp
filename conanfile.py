@@ -10,8 +10,8 @@ def _read_version() -> str:
     return version_file.read_text(encoding="utf-8").strip()
 
 
-SDK_DEPENDENCIES = runpy.run_path(str(Path(__file__).parent / "sdk/conan/dependencies.py"))
-DCP_REQUIREMENTS = SDK_DEPENDENCIES["REQUIRES"]
+DEPENDENCY_POLICY = runpy.run_path(str(Path(__file__).parent / "conan/dependencies.py"))
+DCP_REQUIREMENTS = DEPENDENCY_POLICY["REQUIRES"]
 
 class DcpConan(ConanFile):
     """
@@ -45,11 +45,11 @@ class DcpConan(ConanFile):
     requires = DCP_REQUIREMENTS
 
     # ========== 测试依赖（仅构建期，不进入运行时 graph）==========
-    test_requires = SDK_DEPENDENCIES["TEST_REQUIRES"]
+    test_requires = DEPENDENCY_POLICY["TEST_REQUIRES"]
 
     # ========== 选项 ==========
     default_options = {
-        **SDK_DEPENDENCIES["DEFAULT_OPTIONS"],
+        **DEPENDENCY_POLICY["DEFAULT_OPTIONS"],
         "plugins": "",
     }
 
@@ -68,12 +68,12 @@ class DcpConan(ConanFile):
                     declared.add(name)
 
         # 固定 protobuf 的传递依赖，不新增 DCP 对 Abseil 的直接业务依赖。
-        for requirement in SDK_DEPENDENCIES["OVERRIDES"]:
+        for requirement in DEPENDENCY_POLICY["OVERRIDES"]:
             self.requires(requirement, override=True)
 
     def configure(self):
         # 由 Conan 的 libcxx 设置及生成的工具链统一维护 libstdc++11 ABI。
-        self.settings.compiler.libcxx = SDK_DEPENDENCIES["LIBCXX"]
+        self.settings.compiler.libcxx = DEPENDENCY_POLICY["LIBCXX"]
         for plugin in filter(None, str(self.options.plugins).split(",")):
             recipe = Path(__file__).parent / "plugins" / plugin / "conanfile.py"
             selected = runpy.run_path(str(recipe))["PluginConan"]

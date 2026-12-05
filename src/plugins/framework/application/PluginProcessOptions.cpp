@@ -27,7 +27,7 @@ bool IsDirectoryName(std::string_view name)
            });
 }
 
-std::filesystem::path ResolvePluginDataDirectory(std::string_view component, std::string_view name)
+std::filesystem::path ResolvePluginDataDirectory(std::string_view component, std::string_view name, bool flatDefault)
 {
     if (!IsDirectoryName(component)) {
         throw std::invalid_argument("插件组件名只能包含字母、数字、点、下划线和连字符，且不得为 . 或 ..");
@@ -39,7 +39,7 @@ std::filesystem::path ResolvePluginDataDirectory(std::string_view component, std
     }
     auto directory = std::filesystem::path("data/plugins") / component;
     // 默认声学实例沿用部署布局，自定义实例拥有独立数据目录。
-    if (component != "acoustic" || name != component) {
+    if (!flatDefault || name != component) {
         directory /= name;
     }
     return directory;
@@ -144,7 +144,7 @@ std::filesystem::path PluginDataDirectory(const PluginLaunchOptions& options)
 {
     const auto& settings = PluginLaunchAccess::Settings(options);
     const std::string_view name = settings.instanceName.empty() ? settings.component : settings.instanceName;
-    return ResolvePluginDataDirectory(settings.component, name);
+    return ResolvePluginDataDirectory(settings.component, name, settings.component == "acoustic");
 }
 
 PluginProcessOptions MakePluginProcessOptions(const PluginLaunchOptions& launch)
@@ -184,8 +184,13 @@ PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
 
 void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component)
 {
+    ConfigurePluginPaths(options, component, component == "acoustic");
+}
+
+void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component, bool flatDefault)
+{
     const std::string_view name = options.instanceName.empty() ? component : std::string_view(options.instanceName);
-    options.payloadDirectory = ResolvePluginDataDirectory(component, name) / "cache";
+    options.payloadDirectory = ResolvePluginDataDirectory(component, name, flatDefault) / "cache";
     options.logFile = (std::filesystem::path("logs/plugins") / component / (std::string(name) + ".log")).string();
 }
 
