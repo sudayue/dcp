@@ -44,14 +44,13 @@ PluginHostGeneration::~PluginHostGeneration()
 bool PluginHostGeneration::Start(std::string& error)
 {
     m_plugin = m_creator(error);
-    if (!std::visit([](const auto& instance) { return bool(instance); }, m_plugin)) {
+    if (!m_plugin) {
         if (error.empty()) {
             error = "插件创建规则未交付实体";
         }
         return false;
     }
-    const auto& publication =
-        std::visit([](const auto& instance) -> const PluginPublication& { return *instance; }, m_plugin);
+    const auto& publication = *m_plugin;
     auto configuration = PreparePluginInstance(publication, m_options, m_instanceId);
     if (m_management) {
         m_management->Describe(
@@ -59,10 +58,7 @@ bool PluginHostGeneration::Start(std::string& error)
         );
     }
     // 从这一刻开始，初始化失败或抛出也由本代保存并排空部分资源。
-    if (!std::visit(
-            [&](auto& instance) { return instance->InitializeResources(configuration.execution.author, error); },
-            m_plugin
-        )) {
+    if (!m_plugin->InitializeResources(configuration.execution.author, error)) {
         if (error.empty()) {
             error = "插件资源初始化失败";
         }
@@ -174,9 +170,7 @@ bool PluginHostGeneration::Drain()
     clean = (!m_runtime || m_runtime->WaitStopped()) && clean;
     if (clean && !m_pluginResourcesDrained) {
         try {
-            m_pluginResourcesDrained = std::visit(
-                [deadline](auto& instance) { return !instance || instance->DrainResourcesUntil(deadline); }, m_plugin
-            );
+            m_pluginResourcesDrained = !m_plugin || m_plugin->DrainResourcesUntil(deadline);
         } catch (...) {
             m_pluginResourcesDrained = false;
         }

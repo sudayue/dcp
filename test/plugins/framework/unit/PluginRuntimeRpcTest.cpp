@@ -13,6 +13,7 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "../AbiTestFixture.h"
 #include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/delivery/PluginRuntimeRpc.h"
@@ -26,16 +27,16 @@ namespace {
 using namespace std::chrono_literals;
 using execution_contract::ExecutionCode;
 
-class GatedExecutor final : public dcp::plugin::test_fixture::TestPlugin
+class GatedExecutor final
 {
 public:
-    ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
+    int32_t Execute(const dcp_plugin_call& call, dcp_plugin_buffer& output)
     {
         ++calls;
         entered.set_value();
         std::unique_lock<std::mutex> lock(m_mutex);
         m_changed.wait(lock, [this] { return !m_blocked; });
-        return ExecutorOutcome::Succeeded(request.Input());
+        return test_fixture::ReturnBytes(output, std::string(View(call.input)));
     }
     void Block() { m_blocked = true; }
     void Release()
@@ -72,7 +73,7 @@ protected:
         dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
             configuration.execution.executionTimeout = 0ms;
         });
-        auto executor = std::make_unique<GatedExecutor>();
+        auto executor = std::make_shared<GatedExecutor>();
         m_executor = executor.get();
         PluginRuntimeOptions runtime;
         runtime.configuration.execution = test_fixture::Configuration(m_descriptor);
@@ -85,7 +86,10 @@ protected:
         runtime.shutdown = options.shutdown;
         runtime.authorize = [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; };
         m_runtime = std::make_unique<PluginRuntime>(
-            std::make_shared<test_fixture::PluginEntity>(m_descriptor, std::move(executor)), std::move(runtime)
+            test_fixture::MakeAbiPlugin(
+                m_descriptor, [executor](auto& call, auto& output) { return executor->Execute(call, output); }
+            ),
+            std::move(runtime)
         );
         m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime, nullptr);
         ASSERT_TRUE(m_rpc->RegisterServices(m_server));

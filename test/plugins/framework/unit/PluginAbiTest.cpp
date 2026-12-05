@@ -11,6 +11,7 @@
 
 #include "plugins/framework/execution/AbiPlugin.h"
 #include "plugins/framework/execution/ChildCallSession.h"
+#include "plugins/framework/execution/ExecutorResultPolicy.h"
 #include "plugins/framework/execution/HostedExecution.h"
 #include "plugins/framework/execution/PluginAbiLibrary.h"
 #include "plugins/framework/execution/PluginShutdown.h"
@@ -70,8 +71,8 @@ TEST(PluginAbiTest, ExecutesInProcessFunctionTableAndReturnsInputCredit)
     EXPECT_TRUE(executed);
     EXPECT_FALSE(request.call.inputAdmission);
     EXPECT_EQ(request.call.input.ByteSize(), 0U);
-    ASSERT_TRUE(result.nativeBody);
-    EXPECT_EQ(result.nativeBody->MemoryBytes(), "abc");
+    ASSERT_TRUE(result.outcome.IsSucceeded());
+    EXPECT_EQ(result.resultBody.MemoryBytes(), "abc");
 }
 
 TEST(PluginAbiTest, LoadsBaselineWithExtendedHostAndKeepsLongDescription)
@@ -119,7 +120,7 @@ TEST(PluginAbiTest, ReleasesInvalidFailedAndOversizedBuffersOnce)
              std::pair{"failed", ExecutionCode::kExecutionFailed}, std::pair{"excess", ExecutionCode::kExecutionFailed}
          }) {
         FixtureCall input("id", test.first, payload::Payload(std::string("abc")), shutdown);
-        EXPECT_EQ(plugin->Execute(input.call).outcome.Code(), test.second);
+        EXPECT_EQ(BoundCandidateResult(plugin->Execute(input.call), 128).outcome.Code(), test.second);
     }
     EXPECT_EQ(released(), first + 4);
     FixtureCall stopped("id", "stopped", {}, shutdown);
@@ -206,14 +207,14 @@ TEST(PluginAbiTest, InputIsGenerationBoundAndOutputStaysOwnedUntilConsumerReleas
     releasingInstance = source.get();
     set(ReenterRelease);
     auto result = consumer->Execute(input.call);
-    ASSERT_TRUE(result.nativeBody);
-    EXPECT_EQ(result.nativeBody->MemoryBytes(), "abc");
+    ASSERT_TRUE(result.outcome.IsSucceeded());
+    EXPECT_EQ(result.resultBody.MemoryBytes(), "abc");
     EXPECT_EQ(reentered, entered);
     input.call.input = {};
     consumer.reset();
     source.reset();
     EXPECT_EQ(destroyed(), before);
-    result.nativeBody.reset();
+    result.resultBody = {};
     releasingInstance = nullptr;
     EXPECT_EQ(destroyed(), before + 1);
     EXPECT_EQ(reentered, entered + 1);

@@ -25,6 +25,7 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 
+#include "../AbiTestFixture.h"
 #include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/api/PluginContextPorts.h"
@@ -874,6 +875,58 @@ PreparedDeadlineObservation ObservePreparedDeadlines(
     return observation;
 }
 
+TEST(ChildCallsTest, AbiWorkflowPreservesWindowAndBorrowedChildResults)
+{
+    std::size_t dispatched = 0;
+    std::size_t consumed = 0;
+    auto options = WithChildCalls([&](BoundExecution, ExecutionDone done) {
+        ++dispatched;
+        EXPECT_LE(dispatched - consumed, 2U);
+        done(Success("42"));
+        return dcp::plugin::WorkflowCancellation{};
+    });
+    auto plugin = dcp::plugin::test_fixture::MakeAbiPlugin(
+        dcp::test::TestDescriptor(),
+        [&](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+            if (!call.workflow) {
+                return static_cast<int32_t>(DCP_PLUGIN_INTERNAL);
+            }
+            const dcp_plugin_children children{
+                dcp::plugin::Borrow("test.workflow"),
+                dcp::plugin::Borrow("solve"),
+                5,
+                2,
+                DCP_PLUGIN_COLLECT_ALL,
+                &consumed,
+                [](void*, uint64_t, dcp_plugin_bytes* input) {
+                    *input = dcp::plugin::Borrow("7");
+                    return static_cast<int32_t>(DCP_PLUGIN_OK);
+                },
+                [](void* state, uint64_t, const dcp_plugin_child_result* result) {
+                    EXPECT_EQ(result->code, DCP_PLUGIN_CHILD_SUCCEEDED);
+                    EXPECT_EQ(dcp::plugin::View(result->output), "42");
+                    EXPECT_EQ(dcp::plugin::View(result->plugin_id), "test.workflow");
+                    ++*static_cast<std::size_t*>(state);
+                    return static_cast<int32_t>(DCP_PLUGIN_OK);
+                }
+            };
+            const auto status = call.workflow->invoke(call.user, &children);
+            if (status != DCP_PLUGIN_OK) {
+                return status;
+            }
+            return dcp::plugin::test_fixture::ReturnBytes(output, "done");
+        }
+    );
+    ExecutionRuntime runtime(std::move(plugin), std::move(options));
+    auto pending = Submit(runtime, "workflow");
+    ASSERT_EQ(pending.wait_for(1s), std::future_status::ready);
+    const auto result = pending.get();
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(Bytes(result), "done");
+    EXPECT_EQ(dispatched, 5U);
+    EXPECT_EQ(consumed, 5U);
+}
+
 TEST(ChildCallsTest, LazyPreparationInheritsOneParentDeadlineWithoutDefaultTimeout)
 {
     auto budget = Budget();
@@ -1250,7 +1303,7 @@ TEST_P(LazyResultRetentionTest, ConsumedItemReleasesItsBytesBeforeAnotherWindowR
     if (consumption == LazyConsumption::kStopAfterConsumption) {
         runtime.RequestStop();
         ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
-        EXPECT_EQ(result.get().Code(), ExecutionCode::kUnavailable);
+        EXPECT_EQ(result.get().Code(), ExecutionCode::kStopping);
         EXPECT_EQ(consumptions.load(), 1);
         EXPECT_TRUE(WaitUntil([&] { return cancellations.load() > 0; }));
         // 首项输入随其捕获归还；未返回的第二项仍保留自己的输入预留。
@@ -1817,7 +1870,7 @@ TEST(ChildCallsTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivity)
     EXPECT_EQ(computingStatus, std::future_status::ready);
     ASSERT_EQ(parentStatus, std::future_status::ready);
     const auto stopped = result.get();
-    EXPECT_EQ(stopped.Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(stopped.Code(), ExecutionCode::kStopping);
     EXPECT_TRUE(stopped.ExecutionMayContinue());
     EXPECT_TRUE(cleaned);
     EXPECT_EQ(active, 1U);
@@ -2429,7 +2482,7 @@ TEST(ChildCallsTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAndRepo
     EXPECT_EQ(queued, 1U);
     ASSERT_EQ(stopped, std::future_status::ready);
     auto outcome = result.get();
-    EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kStopping);
     EXPECT_TRUE(outcome.ExecutionMayContinue());
     EXPECT_EQ(requested, 1);
     EXPECT_EQ(stillActive, 1U);

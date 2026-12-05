@@ -669,10 +669,9 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             if (run->Budget().executionLease) {
                 run->Budget().executionLease->Returned();
             }
-            const bool stopping = std::holds_alternative<std::shared_ptr<AbiPlugin>>(executor) &&
-                                  state == ExecutionRuntimeState::kStopping;
+            const bool stopping = state == ExecutionRuntimeState::kStopping;
             if (fault || stopping || deadlineState != Run::DeadlineState::kAvailable) {
-                discarded = std::move(result.nativeBody);
+                discarded = std::move(result.resultBody);
             }
             if (fault) {
                 state = ExecutionRuntimeState::kFaulted;
@@ -735,9 +734,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
     {
         std::lock_guard<std::mutex> lock(mutex);
         const auto code =
-            std::holds_alternative<std::shared_ptr<AbiPlugin>>(executor) && state == ExecutionRuntimeState::kStopping
-                ? ExecutionCode::kStopping
-                : ExecutionCode::kUnavailable;
+            state == ExecutionRuntimeState::kStopping ? ExecutionCode::kStopping : ExecutionCode::kUnavailable;
         for (const auto& run : pending) {
             run->ScheduleNotification(ExecutorOutcome::Failed(code, "Runtime 已故障或正在停止"));
         }

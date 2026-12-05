@@ -1,10 +1,8 @@
 #include <stdexcept>
-#include <type_traits>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "../PluginTestFixture.h"
 #include "plugins/framework/application/PluginInstanceSetup.h"
 #include "support/ExecutionFixture.h"
 
@@ -14,7 +12,7 @@ TEST(PluginInstanceSetupTest, FreezesEffectiveLimitsAndAdvertisesTheSmallerOpera
 {
     auto publication = test::TestDescriptor();
     publication.publishedLimits = {4, 8, 4096, 1024, 2048};
-    test_fixture::PluginEntity plugin(publication);
+    PluginPublication plugin(publication.contract, publication.displayName, publication.publishedLimits);
     PluginProcessOptions options;
     options.maxRunning = 2;
     options.maxInputSize = 512;
@@ -39,7 +37,7 @@ TEST(PluginInstanceSetupTest, DescriptionKeepsEveryEffectiveOperationAndAggregat
     auto second = publication.contract.operations.front();
     second.name = "echo.second";
     publication.contract.operations.push_back(second);
-    test_fixture::PluginEntity plugin(publication);
+    PluginPublication plugin(publication.contract, publication.displayName, publication.publishedLimits);
     PluginProcessOptions options;
     options.operationLimits = {{publication.contract.operations.front(), 8, 16}, {second, 32, 64}};
     const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);
@@ -59,7 +57,7 @@ TEST(PluginInstanceSetupTest, DescriptionKeepsEveryEffectiveOperationAndAggregat
 TEST(PluginInstanceSetupTest, InspectionReportsCompatibilityWithoutCreatingRuntimeInstance)
 {
     const auto publication = test::TestDescriptor();
-    test_fixture::PluginEntity plugin(publication);
+    PluginPublication plugin(publication.contract, publication.displayName, publication.publishedLimits);
     const PluginProcessOptions options;
     const auto description = DescribePluginInstance(plugin, options, PreparePluginInstance(plugin, options, {}));
     EXPECT_FALSE(description.contains("instance_id"));
@@ -79,7 +77,7 @@ TEST(PluginInstanceSetupTest, EnabledSubsetKeepsTheIndependentSessionLimit)
     auto workflow = publication.contract.operations.front();
     workflow.name = "echo.workflow";
     publication.contract.operations.push_back(workflow);
-    test_fixture::PluginEntity plugin(publication);
+    PluginPublication plugin(publication.contract, publication.displayName, publication.publishedLimits);
     PluginProcessOptions options;
     options.enabledOperations = {"echo.copy"};
     options.maxLiveSessions = 48;
@@ -93,7 +91,7 @@ TEST(PluginInstanceSetupTest, EnabledSubsetKeepsTheIndependentSessionLimit)
 TEST(PluginInstanceSetupTest, RejectsCapacityExpansionBeforeAnyResourceIsCreated)
 {
     const auto publication = test::TestDescriptor();
-    test_fixture::PluginEntity plugin(publication);
+    PluginPublication plugin(publication.contract, publication.displayName, publication.publishedLimits);
     PluginProcessOptions options;
     options.maxRunning = publication.publishedLimits.maxActiveExecutions + 1;
     EXPECT_THROW(PreparePluginInstance(plugin, options, test::kTestInstanceId), std::invalid_argument);
@@ -107,7 +105,7 @@ TEST(PluginInstanceSetupTest, RejectsCapacityExpansionBeforeAnyResourceIsCreated
 TEST(PluginInstanceSetupTest, DeploymentEndpointDoesNotChangeTheLogicalSessionLimit)
 {
     auto publication = test::TestDescriptor();
-    test_fixture::PluginEntity plugin(publication);
+    PluginPublication plugin(publication.contract, publication.displayName, publication.publishedLimits);
     PluginProcessOptions options;
     options.maxLiveSessions = 48;
     EXPECT_EQ(PreparePluginInstance(plugin, options, test::kTestInstanceId).execution.maxLiveSessions, 48U);
@@ -116,43 +114,25 @@ TEST(PluginInstanceSetupTest, DeploymentEndpointDoesNotChangeTheLogicalSessionLi
     EXPECT_EQ(setup.execution.maxLiveSessions, 48U);
 }
 
-class UnifiedPlugin final : public Plugin
-{
-public:
-    explicit UnifiedPlugin(const PluginAdvertisement& publication)
-        : Plugin(publication.contract, publication.displayName, publication.publishedLimits)
-    {
-    }
-    ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext&) override
-    {
-        return ExecutorOutcome::Succeeded("{}");
-    }
-};
 TEST(PluginInstanceSetupTest, CompletePublicationUsesOneExecutionContractWithDisabledOperations)
 {
     auto publication = test::TestDescriptor();
     auto workflow = publication.contract.operations.front();
     workflow.name = "echo.workflow";
     publication.contract.operations.push_back(workflow);
-    UnifiedPlugin plugin(publication);
+    PluginPublication plugin(publication.contract, publication.displayName, publication.publishedLimits);
     PluginProcessOptions options;
     options.enabledOperations = {"echo.copy"};
     const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);
     EXPECT_EQ(setup.execution.author.operations.size(), 1U);
     EXPECT_EQ(plugin.Contract().operations.size(), 2U);
-    EXPECT_TRUE(plugin.Execute({}, {}).IsSucceeded());
 }
-
-class MissingExecutionPlugin : public test_fixture::TestPlugin
-{
-};
-static_assert(std::is_abstract_v<MissingExecutionPlugin>, "插件必须实现唯一执行入口才能实例化");
 
 TEST(PluginInstanceSetupTest, EmptyDisplayNameAndDisabledQueueByteBudgetRemainValid)
 {
     auto publication = test::TestDescriptor();
     publication.displayName.clear();
-    test_fixture::PluginEntity plugin(publication);
+    PluginPublication plugin(publication.contract, publication.displayName, publication.publishedLimits);
     PluginProcessOptions options;
     options.maxQueued = 0;
     const auto setup = PreparePluginInstance(plugin, options, test::kTestInstanceId);

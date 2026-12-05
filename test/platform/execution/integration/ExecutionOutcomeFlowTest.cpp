@@ -21,7 +21,7 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/api/Plugin.h"
+#include "plugins/framework/AbiTestFixture.h"
 #include "plugins/framework/delivery/PluginRuntimeRpc.h"
 #include "plugins/framework/delivery/PluginTaskDelivery.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
@@ -48,37 +48,50 @@ struct ExecutionFlowScenario
     ExecutionCode pluginCode;
     int expectedCode;
     bool removed = false;
-    bool mayContinue = false;
     bool rejectBeforeExecution = false;
     bool executorException = false;
     bool combined = false;
 };
-class FailingAlgorithmPlugin final : public plugin::Plugin
+bool FailsAtClaim(ExecutionCode code)
 {
-public:
-    FailingAlgorithmPlugin(
-        PluginAdvertisement publication, const ExecutionFlowScenario& scenario, std::atomic<int>& calls
-    )
-        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
-        , m_scenario(scenario)
-        , m_calls(calls)
-    {
-    }
-    plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest&, const plugin::PluginExecutionContext&) override
-    {
-        ++m_calls;
-        if (m_scenario.executorException) {
-            throw std::runtime_error("注入执行器异常");
-        }
-        return plugin::ExecutorOutcome::Failed(
-            m_scenario.pluginCode, "注入算法错误", "独立诊断", 17, m_scenario.mayContinue
-        );
-    }
+    return code == ExecutionCode::kInstanceMismatch || code == ExecutionCode::kTransportFailure;
+}
 
-private:
-    const ExecutionFlowScenario& m_scenario;
-    std::atomic<int>& m_calls;
-};
+std::shared_ptr<plugin::AbiPlugin> MakeFailingAlgorithm(
+    PluginAdvertisement publication, ExecutionFlowScenario scenario, std::atomic<int>& calls
+)
+{
+    return plugin::test_fixture::MakeAbiPlugin(
+        std::move(publication),
+        [scenario, &calls](const dcp_plugin_call& call, dcp_plugin_buffer&) -> int32_t {
+            ++calls;
+            if (scenario.executorException) {
+                throw std::runtime_error("注入执行器异常");
+            }
+            call.emit(call.user, DCP_PLUGIN_MESSAGE, plugin::Borrow("注入算法错误"));
+            call.emit(call.user, DCP_PLUGIN_DIAGNOSTICS, plugin::Borrow("独立诊断"));
+            call.set_external_code(call.user, 17);
+            switch (scenario.pluginCode) {
+                case ExecutionCode::kTimeout:
+                    while (call.should_stop(call.user) == 0) {
+                        std::this_thread::sleep_for(1ms);
+                    }
+                    return DCP_PLUGIN_STOPPED;
+                case ExecutionCode::kInvalidArgument:
+                    return DCP_PLUGIN_INVALID_INPUT;
+                case ExecutionCode::kUnavailable:
+                    return DCP_PLUGIN_UNAVAILABLE;
+                case ExecutionCode::kExecutionFailed:
+                    return DCP_PLUGIN_FAILED;
+                case ExecutionCode::kInternal:
+                    return DCP_PLUGIN_INTERNAL;
+                default:
+                    ADD_FAILURE() << "领取失败的请求不应进入插件";
+                    return DCP_PLUGIN_INTERNAL;
+            }
+        }
+    );
+}
 
 struct FailingPlugin
 {
@@ -90,7 +103,6 @@ struct FailingPlugin
     std::unique_ptr<plugin::PluginTaskDelivery> delivery;
     PluginAdvertisement advertisement = test::MakeJobDescriptor();
     std::string instanceId = GenerateUuidV4();
-    ExecutionFlowScenario scenario{"ExecutionFailed", ExecutionCode::kExecutionFailed, 301};
     std::atomic<int> calls{0};
 };
 class ExecutionOutcomeFlowTest : public ::testing::TestWithParam<ExecutionFlowScenario>
@@ -139,7 +151,6 @@ protected:
         }
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kWorker) << "故意中断夹具装配";
         m_client = std::make_unique<dcp::test::HttpClient>("127.0.0.1", master.httpPort);
-        m_plugin.scenario = scenario;
         storage::FileStoreOptions storage;
         storage.directory = m_directory / "plugin";
         storage.minFreeSize = 0;
@@ -168,12 +179,21 @@ protected:
         };
         runtime.shutdown = m_plugin.shutdown;
         runtime.files = files;
-        runtime.authorize = [client = m_plugin.lifecycle](const auto& metadata, auto& deadline) {
-            return client->ClaimExecution(metadata, deadline);
+        runtime.authorize = [scenario, client = m_plugin.lifecycle](
+                                const auto& metadata, auto& deadline
+                            ) -> std::optional<execution_contract::ExecutionOutcome> {
+            // 传输和实例故障从本机领取边界返回，插件尚未获得执行权。
+            if (FailsAtClaim(scenario.pluginCode)) {
+                return execution_contract::ExecutionOutcome::Rejected(scenario.pluginCode, "注入领取失败");
+            }
+            auto failure = client->ClaimExecution(metadata, deadline);
+            if (!failure && scenario.pluginCode == ExecutionCode::kTimeout) {
+                deadline = std::min(deadline, std::chrono::steady_clock::now() + 50ms);
+            }
+            return failure;
         };
         m_plugin.runtime = std::make_unique<plugin::PluginRuntime>(
-            std::make_shared<FailingAlgorithmPlugin>(m_plugin.advertisement, m_plugin.scenario, m_plugin.calls),
-            std::move(runtime)
+            MakeFailingAlgorithm(m_plugin.advertisement, scenario, m_plugin.calls), std::move(runtime)
         );
         ASSERT_FALSE(m_failSetupAfter == SetupStage::kRuntime) << "故意中断夹具装配";
         plugin::PluginTaskDeliveryOptions delivery;
@@ -339,24 +359,24 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
     EXPECT_EQ(status.size(), 2U);
     EXPECT_TRUE(WaitDirectory(scenario.removed ? 404 : 200));
     EXPECT_TRUE(m_master->IsNodeRegistered(m_workerEndpoint));
-    EXPECT_EQ(m_plugin.calls.load(), scenario.rejectBeforeExecution ? 0 : 1);
+    EXPECT_EQ(m_plugin.calls.load(), (scenario.rejectBeforeExecution || FailsAtClaim(scenario.pluginCode)) ? 0 : 1);
 }
 INSTANTIATE_TEST_SUITE_P(
     ErrorPropagation, ExecutionOutcomeFlowTest,
     ::testing::Values(
         ExecutionFlowScenario{"ExecutionFailed", ExecutionCode::kExecutionFailed, 301},
-        ExecutionFlowScenario{"Timeout", ExecutionCode::kTimeout, 402, false, true},
+        ExecutionFlowScenario{"Timeout", ExecutionCode::kTimeout, 402},
         ExecutionFlowScenario{"InvalidArgument", ExecutionCode::kInvalidArgument, 101},
         ExecutionFlowScenario{"Unavailable", ExecutionCode::kUnavailable, 201},
         ExecutionFlowScenario{"Internal", ExecutionCode::kInternal, 501},
-        ExecutionFlowScenario{"ExecutorException", ExecutionCode::kInternal, 301, false, false, false, true},
-        ExecutionFlowScenario{"DirectDeliveryUnavailable", ExecutionCode::kUnavailable, 201, false, false, true},
-        ExecutionFlowScenario{"InstanceMismatch", ExecutionCode::kInstanceMismatch, 201, true, true},
+        ExecutionFlowScenario{"ExecutorException", ExecutionCode::kInternal, 301, false, false, true},
+        ExecutionFlowScenario{"DirectDeliveryUnavailable", ExecutionCode::kUnavailable, 201, false, true},
+        ExecutionFlowScenario{"InstanceMismatch", ExecutionCode::kInstanceMismatch, 201, true},
         ExecutionFlowScenario{
-            "CombinedInstanceMismatch", ExecutionCode::kInstanceMismatch, 201, true, true, false, false, true
+            "CombinedInstanceMismatch", ExecutionCode::kInstanceMismatch, 201, true, false, false, true
         },
         ExecutionFlowScenario{
-            "CombinedTransportFailure", ExecutionCode::kTransportFailure, 201, true, true, false, false, true
+            "CombinedTransportFailure", ExecutionCode::kTransportFailure, 201, true, false, false, true
         }
     ),
     [](const ::testing::TestParamInfo<ExecutionFlowScenario>& info) { return info.param.name; }

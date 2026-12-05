@@ -19,6 +19,7 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "../AbiTestFixture.h"
 #include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/delivery/PluginRuntimeRpc.h"
@@ -49,7 +50,7 @@ struct ExecutionGate
     bool throwOnExecution = false;
 };
 
-class DeliveryExecutor final : public dcp::plugin::test_fixture::TestPlugin
+class DeliveryExecutor final
 {
 public:
     DeliveryExecutor(std::shared_ptr<std::atomic<int>> calls, std::shared_ptr<ExecutionGate> gate)
@@ -57,7 +58,7 @@ public:
         , m_gate(std::move(gate))
     {
     }
-    ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
+    int32_t Execute(const dcp_plugin_call& call, dcp_plugin_buffer& output)
     {
         ++*m_calls;
         std::unique_lock<std::mutex> lock(m_gate->mutex);
@@ -65,7 +66,7 @@ public:
         if (m_gate->throwOnExecution) {
             throw std::runtime_error("模拟算法异常");
         }
-        return ExecutorOutcome::Succeeded(request.Input());
+        return test_fixture::ReturnBytes(output, std::string(View(call.input)));
     }
 
 private:
@@ -211,8 +212,11 @@ protected:
                                 ) { return client->ClaimExecution(reference, deadline); };
         }
         m_runtime = std::make_unique<PluginRuntime>(
-            std::make_shared<test_fixture::PluginEntity>(
-                m_descriptor, std::make_shared<DeliveryExecutor>(m_calls, m_gate)
+            test_fixture::MakeAbiPlugin(
+                m_descriptor,
+                [executor = DeliveryExecutor(m_calls, m_gate)](auto& call, auto& output) mutable {
+                    return executor.Execute(call, output);
+                }
             ),
             std::move(runtime)
         );

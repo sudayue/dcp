@@ -23,6 +23,9 @@ public:
         std::shared_ptr<AbiPluginInstance> instance, const nlohmann::json& description,
         std::filesystem::path snapshot = {}
     );
+    AbiPlugin(
+        std::shared_ptr<AbiPluginInstance> instance, PluginPublication publication, std::filesystem::path snapshot = {}
+    );
     ~AbiPlugin();
 
     bool InitializeResources(const PluginExecutionConfig& config, std::string& error);

@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../AbiTestFixture.h"
 #include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/api/PluginContextPorts.h"
@@ -26,37 +27,6 @@ constexpr std::size_t kSampleBytes = 64 * 1024;
 using namespace std::chrono_literals;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
-
-class Compute final : public dcp::plugin::test_fixture::TestPlugin
-{
-public:
-    explicit Compute(std::function<ExecutorOutcome(const ExecutionRequest&)> run)
-        : m_run(std::move(run))
-    {
-    }
-    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
-    {
-        return m_run(request);
-    }
-
-private:
-    std::function<ExecutorOutcome(const ExecutionRequest&)> m_run;
-};
-class Workflow final : public dcp::plugin::test_fixture::TestPlugin
-{
-public:
-    explicit Workflow(std::function<ExecutorOutcome(const ExecutionRequest&)> run)
-        : m_run(std::move(run))
-    {
-    }
-    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
-    {
-        return m_run(request);
-    }
-
-private:
-    std::function<ExecutorOutcome(const ExecutionRequest&)> m_run;
-};
 
 class PluginRuntimeTest : public ::testing::Test
 {
@@ -94,20 +64,35 @@ protected:
     }
     void Build(std::function<ExecutorOutcome()> run, const PluginRuntimeOptions* supplied = nullptr)
     {
-        BuildInput([run = std::move(run)](const ExecutionRequest&) { return run(); }, supplied);
+        BuildInput([run = std::move(run)](const dcp_plugin_call&) { return run(); }, supplied);
     }
     void BuildInput(
-        std::function<ExecutorOutcome(const ExecutionRequest&)> run, const PluginRuntimeOptions* supplied = nullptr
+        std::function<ExecutorOutcome(const dcp_plugin_call&)> run, const PluginRuntimeOptions* supplied = nullptr
     )
     {
+        auto plugin = test_fixture::MakeAbiPlugin(
+            m_publication,
+            [run = std::move(run)](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+                auto candidate = run(call);
+                call.emit(call.user, DCP_PLUGIN_MESSAGE, Borrow(candidate.message));
+                if (auto* success = std::get_if<ExecutorSuccess>(&candidate.value)) {
+                    return test_fixture::ReturnBytes(output, std::move(success->result));
+                }
+                return static_cast<int32_t>(DCP_PLUGIN_FAILED);
+            }
+        );
+        BuildRuntime(std::move(plugin), supplied);
+    }
+    void BuildRuntime(std::shared_ptr<AbiPlugin> plugin, const PluginRuntimeOptions* supplied)
+    {
         auto options = supplied ? *supplied : m_options;
-        options.invokeTask = [](auto, auto, auto, auto done) {
-            done(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试未装配子调用"));
-            return WorkflowCancellation{};
-        };
-        m_plugin =
-            std::make_shared<test_fixture::PluginEntity>(m_publication, std::make_shared<Compute>(std::move(run)));
-        m_runtime = std::make_unique<PluginRuntime>(m_plugin, std::move(options));
+        if (!options.invokeTask) {
+            options.invokeTask = [](auto, auto, auto, auto done) {
+                done(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试未装配子调用"));
+                return WorkflowCancellation{};
+            };
+        }
+        m_runtime = std::make_unique<PluginRuntime>(std::move(plugin), std::move(options));
     }
     dcp::BoundExecution Invocation()
     {
@@ -165,14 +150,13 @@ protected:
         return std::get<payload::Payload>(std::move(result));
     }
     PluginAdvertisement m_publication;
-    std::shared_ptr<test_fixture::PluginEntity> m_plugin;
     PluginRuntimeOptions m_options;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::filesystem::path m_directory;
     std::string m_taskId;
 };
 
-TEST_F(PluginRuntimeTest, MixedExecutorsUseOnePreparedInputAndSessionBudget)
+TEST_F(PluginRuntimeTest, MultipleOperationsUseOnePreparedInputAndSessionBudget)
 {
     auto& definition = m_publication;
     auto alternate = definition.contract.operations.front();
@@ -183,15 +167,7 @@ TEST_F(PluginRuntimeTest, MixedExecutorsUseOnePreparedInputAndSessionBudget)
         {alternate, definition.publishedLimits.maxInputBytes, definition.publishedLimits.maxResultBytes}
     );
     configuration.maxLiveSessions = 1;
-    m_options.invokeTask = [](auto, auto, auto, auto done) {
-        done(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试未装配子调用"));
-        return WorkflowCancellation{};
-    };
-    const auto succeed = [](const ExecutionRequest&) { return ExecutorOutcome::Succeeded("{}"); };
-    m_plugin = std::make_shared<test_fixture::PluginEntity>(
-        m_publication, std::make_shared<Compute>(succeed), std::make_shared<Workflow>(succeed)
-    );
-    m_runtime = std::make_unique<PluginRuntime>(m_plugin, m_options);
+    Build([] { return ExecutorOutcome::Succeeded("{}"); });
     auto firstCall = Invocation();
     auto first = m_runtime->PrepareTask(firstCall.assignment, 2, firstCall.deadline);
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(first));
@@ -236,8 +212,8 @@ TEST_F(PluginRuntimeTest, NativeLargeResultBelongsToCallerWithoutPublication)
 TEST_F(PluginRuntimeTest, NativeFileInputIsOwnedByTheUnifiedMechanism)
 {
     const std::string bytes(kSampleBytes + 1, 'i');
-    BuildInput([&bytes](const ExecutionRequest& request) {
-        EXPECT_EQ(request.Input(), bytes);
+    BuildInput([&bytes](const dcp_plugin_call& request) {
+        EXPECT_EQ(View(request.input), bytes);
         return ExecutorOutcome::Succeeded("ok");
     });
     auto invocation = Invocation();
@@ -398,9 +374,9 @@ TEST_F(PluginRuntimeTest, DuplicatePreparationDoesNotCompleteOrReleaseTheOrigina
 TEST_F(PluginRuntimeTest, PreparedTaskTransfersOneReservationAndRejectsDuplicateInput)
 {
     std::atomic<int> executions{0};
-    BuildInput([&](const ExecutionRequest& request) {
+    BuildInput([&](const dcp_plugin_call& request) {
         EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 1U);
-        EXPECT_EQ(m_runtime->Snapshot().admission.inputSize, request.Input().size());
+        EXPECT_EQ(m_runtime->Snapshot().admission.inputSize, request.input.size);
         ++executions;
         return ExecutorOutcome::Succeeded("{}");
     });
@@ -436,7 +412,7 @@ TEST_F(PluginRuntimeTest, PreparedContractCarriesTheSelectedOperationWithoutClai
         ++claims;
         return std::optional<ExecutionOutcome>{};
     };
-    BuildInput([](const ExecutionRequest&) { return ExecutorOutcome::Succeeded("123456"); });
+    BuildInput([](const dcp_plugin_call&) { return ExecutorOutcome::Succeeded("123456"); });
 
     auto first = Invocation();
     auto second = Invocation();
@@ -572,25 +548,53 @@ TEST_F(PluginRuntimeTest, CandidateBytesUseTheRegisteredOutputEncoding)
     EXPECT_EQ(m_options.files->Snapshot().entries, 0U);
 }
 
-TEST_F(PluginRuntimeTest, CandidateFailureRetentionIsSharedByBothMechanisms)
+TEST_F(PluginRuntimeTest, AbiFailureAppliesMessageAndDiagnosticLimits)
 {
-    Build([] {
-        return ExecutorOutcome::Failed(
-            ExecutionCode::kExecutionFailed, std::string(5000, 'm'), std::string(65537, 'd')
-        );
+    auto plugin = test_fixture::MakeAbiPlugin(m_publication, [](const dcp_plugin_call& call, dcp_plugin_buffer&) {
+        call.emit(call.user, DCP_PLUGIN_MESSAGE, Borrow(std::string(5000, 'm')));
+        call.emit(call.user, DCP_PLUGIN_DIAGNOSTICS, Borrow(std::string(65537, 'd')));
+        return DCP_PLUGIN_FAILED;
     });
+    BuildRuntime(std::move(plugin), nullptr);
     const auto outcome = Execute(Invocation());
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_EQ(outcome.message.size(), 4096U);
-    EXPECT_TRUE(std::get<execution_contract::ExecutionFailure>(outcome.value).diagnostics.empty());
+    EXPECT_EQ(outcome.message, std::string(4096, 'm'));
+    EXPECT_EQ(std::get<execution_contract::ExecutionFailure>(outcome.value).diagnostics, std::string(65536, 'd'));
 }
 
-TEST_F(PluginRuntimeTest, CandidateFailureKeepsDiagnosticsExternalCodeAndExecutionFact)
+TEST_F(PluginRuntimeTest, AbiFailureKeepsDiagnosticsExternalCodeAndChildContinuation)
 {
+    m_options.invokeTask = [](auto, auto, auto, auto done) {
+        done(TaskOutcome::Failed(ExecutionCode::kExecutionFailed, "子调用仍可能继续"));
+        return WorkflowCancellation{};
+    };
     const std::string diagnostics(256, 'd');
-    Build([diagnostics] {
-        return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "候选失败说明", diagnostics, 73, true);
-    });
+    auto plugin =
+        test_fixture::MakeAbiPlugin(m_publication, [&diagnostics](const dcp_plugin_call& call, dcp_plugin_buffer&) {
+            const dcp_plugin_children children{
+                Borrow("test.child"),
+                Borrow("run"),
+                1,
+                1,
+                DCP_PLUGIN_COLLECT_ALL,
+                nullptr,
+                [](void*, uint64_t, dcp_plugin_bytes* input) -> int32_t {
+                    *input = Borrow("{}");
+                    return DCP_PLUGIN_OK;
+                },
+                [](void*, uint64_t, const dcp_plugin_child_result* result) -> int32_t {
+                    EXPECT_EQ(result->code, DCP_PLUGIN_CHILD_FAILED);
+                    EXPECT_NE(result->flags & DCP_PLUGIN_CHILD_MAY_CONTINUE, 0U);
+                    return DCP_PLUGIN_OK;
+                }
+            };
+            EXPECT_EQ(call.workflow->invoke(call.user, &children), DCP_PLUGIN_OK);
+            call.emit(call.user, DCP_PLUGIN_MESSAGE, Borrow("候选失败说明"));
+            call.emit(call.user, DCP_PLUGIN_DIAGNOSTICS, Borrow(diagnostics));
+            call.set_external_code(call.user, 73);
+            return DCP_PLUGIN_FAILED;
+        });
+    BuildRuntime(std::move(plugin), nullptr);
     const auto outcome = Execute(Invocation());
     const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&outcome.value);
     ASSERT_NE(failure, nullptr);
@@ -601,7 +605,7 @@ TEST_F(PluginRuntimeTest, CandidateFailureKeepsDiagnosticsExternalCodeAndExecuti
     EXPECT_EQ(outcome.message, "候选失败说明");
 }
 
-TEST_F(PluginRuntimeTest, FixedOperationResultLimitIsAppliedByBothMechanisms)
+TEST_F(PluginRuntimeTest, AbiResultUsesTheFixedOperationResultLimit)
 {
     auto options = m_options;
     for (auto& capability : options.configuration.execution.author.operations) {
@@ -613,7 +617,7 @@ TEST_F(PluginRuntimeTest, FixedOperationResultLimitIsAppliedByBothMechanisms)
 
 TEST_F(PluginRuntimeTest, EnabledOperationRequiresItsExecutor)
 {
-    EXPECT_THROW(PluginRuntime(PluginInstance{}, m_options), std::invalid_argument);
+    EXPECT_THROW(PluginRuntime(std::shared_ptr<AbiPlugin>{}, m_options), std::invalid_argument);
 }
 
 TEST_F(PluginRuntimeTest, EmptyMandatoryBindingNeverEntersBusiness)
@@ -925,14 +929,12 @@ TEST(PluginRuntimeOwnershipTest, TimedOutRuntimeKeepsTheCompletePluginAliveUntil
     std::promise<void> entered;
     std::promise<void> releaseExecution;
     auto release = releaseExecution.get_future().share();
-    auto compute = std::make_shared<Compute>([&](const ExecutionRequest&) {
+    auto plugin = test_fixture::MakeAbiPlugin(publication, [&](const dcp_plugin_call&, dcp_plugin_buffer& output) {
         entered.set_value();
         release.wait();
-        return ExecutorOutcome::Succeeded("{}");
+        return test_fixture::ReturnBytes(output, "{}");
     });
-    auto plugin = std::make_shared<test_fixture::PluginEntity>(publication, compute);
-    std::weak_ptr<Plugin> lifetime = plugin;
-    compute.reset();
+    std::weak_ptr<AbiPlugin> lifetime = plugin;
     PluginRuntimeOptions options;
     options.configuration.execution = test_fixture::Configuration(publication);
     options.configuration.execution.executionTimeout = 0ms;
@@ -971,8 +973,9 @@ TEST(PluginRuntimeOwnershipTest, TimedOutRuntimeKeepsTheCompletePluginAliveUntil
 TEST(PluginRuntimeConfigurationTest, DirectEntryRejectsAlteredOperationAndQueueExpansion)
 {
     const auto publication = test::TestDescriptor();
-    auto compute = std::make_shared<Compute>([](const ExecutionRequest&) { return ExecutorOutcome::Succeeded("{}"); });
-    auto plugin = std::make_shared<test_fixture::PluginEntity>(publication, compute);
+    auto plugin = test_fixture::MakeAbiPlugin(publication, [](const dcp_plugin_call&, dcp_plugin_buffer& output) {
+        return test_fixture::ReturnBytes(output, "{}");
+    });
     PluginRuntimeOptions options;
     options.configuration.execution = test_fixture::Configuration(publication);
     options.shutdown = std::make_shared<PluginShutdown>();
@@ -999,8 +1002,8 @@ TEST_F(PluginRuntimeTest, SelectedOutputReachesAuthorAndResultInsteadOfOperation
     };
     m_options.configuration.execution.author.operations.front().operation = operation;
     std::atomic<int> calls{0};
-    BuildInput([&](const ExecutionRequest& request) {
-        EXPECT_EQ(request.selectedOutputEncoding, PayloadEncoding::kJson);
+    BuildInput([&](const dcp_plugin_call& request) {
+        EXPECT_EQ(request.output_encoding, DCP_PLUGIN_JSON);
         ++calls;
         return ExecutorOutcome::Succeeded("{}");
     });

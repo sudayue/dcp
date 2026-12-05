@@ -87,7 +87,7 @@ public:
     /** @brief 共享拥有插件实体并建立实例唯一的准入和退出账本，装配统一执行机制。
      * options 的有效配置及实例身份已在宿主装配入口接纳；业务活动由本代唯一门禁与 FIFO 调度管理。
      */
-    PluginRuntime(PluginInstance plugin, PluginRuntimeOptions options);
+    PluginRuntime(std::shared_ptr<AbiPlugin> plugin, PluginRuntimeOptions options);
     ~PluginRuntime();
     PluginRuntime(const PluginRuntime&) = delete;
     PluginRuntime& operator=(const PluginRuntime&) = delete;
@@ -117,7 +117,7 @@ private:
     void DispatchInput(const std::shared_ptr<Request>& request, payload::Payload input);
     const PluginPublication& Publication() const;
 
-    PluginInstance m_plugin;
+    std::shared_ptr<AbiPlugin> m_plugin;
     std::shared_ptr<const PluginInstanceConfiguration> m_configuration;
     decltype(PluginRuntimeOptions::authorize) m_authorize;
     std::shared_ptr<PluginShutdown> m_shutdown;

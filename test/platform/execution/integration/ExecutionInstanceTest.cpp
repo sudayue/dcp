@@ -27,6 +27,7 @@
 #include "execution/PluginInvocationRpc.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/AbiTestFixture.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
@@ -42,23 +43,16 @@ namespace dcp {
 namespace {
 using namespace std::chrono_literals;
 using execution_contract::ExecutionCode;
-class CountingPlugin final : public plugin::Plugin
+std::shared_ptr<plugin::AbiPlugin> MakeCountingPlugin(PluginAdvertisement publication, std::atomic<int>& calls)
 {
-public:
-    CountingPlugin(PluginAdvertisement publication, std::atomic<int>& calls)
-        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
-        , m_calls(calls)
-    {
-    }
-    plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest&, const plugin::PluginExecutionContext&) override
-    {
-        ++m_calls;
-        return plugin::ExecutorOutcome::Succeeded("{}");
-    }
-
-private:
-    std::atomic<int>& m_calls;
-};
+    return plugin::test_fixture::MakeAbiPlugin(
+        std::move(publication),
+        [&calls](const dcp_plugin_call&, dcp_plugin_buffer& output) {
+            ++calls;
+            return plugin::test_fixture::ReturnBytes(output, "{}");
+        }
+    );
+}
 
 struct ReceivedAcknowledgementGate
 {
@@ -826,7 +820,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         options.executionTimeout = 0ms;
         options.payloadDirectory = filesDirectory / "plugin";
         return std::make_unique<plugin::PluginHostApp>(options, [definition, &calls](std::string&) {
-            return std::make_unique<CountingPlugin>(definition, calls);
+            return MakeCountingPlugin(definition, calls);
         });
     };
     const auto waitForRegistration = [&](const std::string& instanceId) {
@@ -943,7 +937,7 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     process.executionTimeout = 0ms;
     process.payloadDirectory = directory / "plugin";
     plugin::PluginHostApp host(process, [definition, &calls](std::string&) {
-        return std::make_unique<CountingPlugin>(definition, calls);
+        return MakeCountingPlugin(definition, calls);
     });
     std::string error;
     ASSERT_TRUE(host.Start(error)) << error;
@@ -1023,7 +1017,7 @@ TEST(ExecutionResultConfirmationTest, ExecutorClosePreservesTheReceiversInFlight
     options.executionTimeout = 0ms;
     options.payloadDirectory = directory / "plugin";
     plugin::PluginHostApp host(options, [definition, &calls](std::string&) {
-        return std::make_unique<CountingPlugin>(definition, calls);
+        return MakeCountingPlugin(definition, calls);
     });
     storage::FileStoreOptions files;
     files.directory = directory / "source";

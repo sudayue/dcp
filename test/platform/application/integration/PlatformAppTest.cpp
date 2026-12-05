@@ -19,6 +19,7 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/AbiTestFixture.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
@@ -38,20 +39,6 @@ namespace {
 using namespace std::chrono_literals;
 using Json = nlohmann::json;
 
-class Echo final : public plugin::Plugin
-{
-public:
-    explicit Echo(PluginAdvertisement publication)
-        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
-    {
-    }
-    dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
-        override
-    {
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.Input());
-    }
-};
-
 struct BlockedCompute
 {
     std::promise<void> entered;
@@ -66,25 +53,21 @@ struct BlockedCompute
         }
     }
 };
-class NonCooperativeEcho final : public plugin::Plugin
+std::shared_ptr<plugin::AbiPlugin> MakeEcho(
+    PluginAdvertisement publication, std::shared_ptr<BlockedCompute> blocked = {}
+)
 {
-public:
-    NonCooperativeEcho(PluginAdvertisement publication, std::shared_ptr<BlockedCompute> blocked)
-        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
-        , m_blocked(std::move(blocked))
-    {
-    }
-    dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
-        override
-    {
-        m_blocked->entered.set_value();
-        m_blocked->released.wait();
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.Input());
-    }
-
-private:
-    std::shared_ptr<BlockedCompute> m_blocked;
-};
+    return plugin::test_fixture::MakeAbiPlugin(
+        std::move(publication),
+        [blocked = std::move(blocked)](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+            if (blocked) {
+                blocked->entered.set_value();
+                blocked->released.wait();
+            }
+            return plugin::test_fixture::ReturnBytes(output, std::string(plugin::View(call.input)));
+        }
+    );
+}
 
 class PlatformAppTest : public ::testing::Test
 {
@@ -125,9 +108,7 @@ protected:
         pluginOptions.platformEndpoint = executionEndpoint;
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
-        plugin::PluginHostApp host(pluginOptions, [descriptor](std::string&) {
-            return std::make_unique<Echo>(descriptor);
-        });
+        plugin::PluginHostApp host(pluginOptions, [descriptor](std::string&) { return MakeEcho(descriptor); });
         std::string error;
         ASSERT_TRUE(host.Start(error)) << error;
         dcp::test::HttpClient http("127.0.0.1", options.httpPort);
@@ -218,9 +199,7 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     process.heartbeatInterval = 100ms;
     process.executionTimeout = 0ms;
     auto blocked = std::make_shared<BlockedCompute>();
-    plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) {
-        return std::make_unique<NonCooperativeEcho>(descriptor, blocked);
-    });
+    plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) { return MakeEcho(descriptor, blocked); });
     struct ReleaseGate
     {
         std::shared_ptr<BlockedCompute> state;
@@ -295,9 +274,7 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     process.heartbeatInterval = 100ms;
     process.executionTimeout = 0ms;
     auto blocked = std::make_shared<BlockedCompute>();
-    plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) {
-        return std::make_unique<NonCooperativeEcho>(descriptor, blocked);
-    });
+    plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) { return MakeEcho(descriptor, blocked); });
     bool entered = false;
     std::future<test::HttpCallResult> invocation;
     executionOptions.failStartStage = [&](PlatformStartStage stage) {

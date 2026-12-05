@@ -2,7 +2,6 @@
 #define DCP_PLUGINS_FRAMEWORK_EXECUTION_HOSTED_EXECUTION_H
 
 #include <functional>
-#include <optional>
 #include <utility>
 #include <variant>
 
@@ -14,33 +13,33 @@ namespace dcp::plugin {
 class PluginShutdown;
 class ChildCallSession;
 
-/** @brief 宿主内部候选结果拥有插件交付的外部缓冲，旧 C++ 插件保留字符串结果。 */
+/** @brief 统一候选结果正文由 Payload 持有，包括 ABI 移交的外部缓冲。 */
 struct RuntimeOutcome
 {
     RuntimeOutcome(ExecutorOutcome candidate)
         : outcome(std::move(candidate))
     {
+        if (auto* success = std::get_if<ExecutorSuccess>(&outcome.value)) {
+            resultBody = payload::Payload(std::move(success->result));
+        }
     }
     RuntimeOutcome(payload::Payload body, std::string message)
         : outcome(ExecutorOutcome::Succeeded({}, std::move(message)))
-        , nativeBody(std::move(body))
+        , resultBody(std::move(body))
     {
     }
 
-    std::size_t ResultSize() const
-    {
-        return nativeBody ? nativeBody->ByteSize() : std::get<ExecutorSuccess>(outcome.value).result.size();
-    }
+    std::size_t ResultSize() const { return resultBody.ByteSize(); }
     operator ExecutorOutcome() &&
     {
-        if (nativeBody) {
-            std::get<ExecutorSuccess>(outcome.value).result = nativeBody->MemoryBytes();
+        if (auto* success = std::get_if<ExecutorSuccess>(&outcome.value)) {
+            success->result = resultBody.MemoryBytes();
         }
         return std::move(outcome);
     }
 
     ExecutorOutcome outcome;
-    std::optional<payload::Payload> nativeBody;
+    payload::Payload resultBody;
 };
 
 using RuntimeDone = std::function<void(RuntimeOutcome)>;

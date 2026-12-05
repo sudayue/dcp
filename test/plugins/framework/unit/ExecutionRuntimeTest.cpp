@@ -21,11 +21,12 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include "../AbiTestFixture.h"
 #include "../PluginTestFixture.h"
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/api/PluginCaller.h"
 #include "plugins/framework/execution/ExecutionRuntime.h"
 #include "plugins/framework/execution/ExecutionTracker.h"
+#include "plugins/framework/execution/ExecutorResultPolicy.h"
 #include "plugins/framework/execution/RuntimeAdmission.h"
 #include "support/AsyncExecution.h"
 #include "support/PluginRequest.h"
@@ -38,10 +39,10 @@ namespace {
 using execution_contract::ExecutionCode;
 using ExecutionOutcome = dcp::plugin::ExecutorOutcome;
 
-class FakeExecutor final : public dcp::plugin::test_fixture::TestPlugin
+class FakeExecutor final
 {
 public:
-    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
+    int32_t Execute(const dcp_plugin_call& call, dcp_plugin_buffer& output)
     {
         ++calls;
         {
@@ -54,9 +55,12 @@ public:
             throw std::runtime_error("模拟执行异常");
         }
         if (fail) {
-            return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模拟执行失败");
+            call.emit(call.user, DCP_PLUGIN_MESSAGE, Borrow("模拟执行失败"));
+            return DCP_PLUGIN_FAILED;
         }
-        return dcp::plugin::ExecutorOutcome::Succeeded(arrayResult ? "[]" : R"({"echo":)" + request.Input() + "}");
+        return test_fixture::ReturnBytes(
+            output, arrayResult ? "[]" : R"({"echo":)" + std::string(View(call.input)) + "}"
+        );
     }
 
     void Block()
@@ -92,6 +96,14 @@ private:
     bool m_blocked = false;
     bool m_entered = false;
 };
+
+std::shared_ptr<AbiPlugin> RuntimeAbi(std::shared_ptr<FakeExecutor> executor = std::make_shared<FakeExecutor>())
+{
+    return test_fixture::MakeAbiPlugin(
+        test::TestDescriptor(),
+        [executor = std::move(executor)](auto& call, auto& output) { return executor->Execute(call, output); }
+    );
+}
 
 /** @brief 显式建立本次测试任务的完整操作，不依赖机制中的操作目录或默认额度。 */
 PluginExecutionTask PreparedTask(
@@ -142,11 +154,40 @@ ExecutionOutcome Calculate(ExecutionRuntime& runtime, std::string data, std::siz
     return result.get();
 }
 
+TEST(ExecutionRuntimeTest, AbiReturnsInputCreditBeforeExecutionEndsAndReleasesDiscardedOutput)
+{
+    using namespace std::chrono_literals;
+    std::promise<void> releasedInput;
+    std::promise<void> resume;
+    auto resumed = resume.get_future().share();
+    std::atomic<int> releasedResults{0};
+    auto abi = test_fixture::MakeAbiPlugin(test::TestDescriptor(), [&](auto& call, auto& output) {
+        call.release_input(call.user);
+        releasedInput.set_value();
+        resumed.wait();
+        output = {Borrow("late"), &releasedResults, [](void* owner) { ++*static_cast<std::atomic<int>*>(owner); }};
+        return DCP_PLUGIN_OK;
+    });
+    ExecutionRuntime runtime(std::move(abi), MakeOptions());
+    test::ScopeExit allowReturn([&] { resume.set_value(); });
+    auto result = StartCalculate(runtime, "{}");
+    ASSERT_EQ(releasedInput.get_future().wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(runtime.Snapshot().inputSize, 0U);
+    EXPECT_EQ(runtime.Snapshot().running, 1U);
+    runtime.RequestStop();
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kStopping);
+    EXPECT_EQ(releasedResults.load(), 0);
+    allowReturn.Run();
+    EXPECT_TRUE(runtime.WaitStopped());
+    EXPECT_EQ(releasedResults.load(), 1);
+}
+
 TEST(ExecutionRuntimeTest, EachInputEntryRejectsMissingCompletionBeforeAdmission)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions());
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions());
     EXPECT_THROW(runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("{}")), {}), std::invalid_argument);
     EXPECT_THROW(
         runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("{}")), PluginExecutionBudget{}, {}),
@@ -158,10 +199,10 @@ TEST(ExecutionRuntimeTest, EachInputEntryRejectsMissingCompletionBeforeAdmission
 
 TEST(ExecutionRuntimeTest, CancelledNonCooperatingExecutionRetainsSlotAndExitLease)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
     auto tracker = std::make_shared<ExecutionTracker>();
     const std::string taskId{"root"};
     auto request = PreparedTask(test::MakePluginRequest("{}"));
@@ -216,9 +257,9 @@ TEST(ExecutionRuntimeDeathTest, ThrowingStopQueryReturnsFailureWithoutTerminatin
             auto gate = std::make_shared<RuntimeActivity>(1);
             auto options = MakeOptions(1, 1, std::chrono::milliseconds::zero());
             options.activity = gate;
-            auto executor = std::make_unique<FakeExecutor>();
+            auto executor = std::make_shared<FakeExecutor>();
             auto* observer = executor.get();
-            ExecutionRuntime runtime(std::move(executor), options);
+            ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
             std::atomic<int> completions{0};
             for (const bool standardError : {true, false}) {
                 auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
@@ -257,10 +298,10 @@ TEST(ExecutionRuntimeDeathTest, ThrowingStopQueryReturnsFailureWithoutTerminatin
 
 void AbortAssertionWhileComputeIsBlocked()
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 0));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 0));
     auto promise = std::make_shared<std::promise<void>>();
     auto returned = promise->get_future();
     std::thread caller([&] {
@@ -289,9 +330,9 @@ TEST(ExecutionRuntimeTest, FatalAssertionReleasesTheAlgorithmAndJoinsItsRealCall
 
 TEST(ExecutionRuntimeTest, ExecutesValidJsonObject)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
 
     const auto result = Calculate(runtime, R"({"input":1})");
     EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
@@ -302,10 +343,10 @@ TEST(ExecutionRuntimeTest, ExecutesValidJsonObject)
 
 TEST(ExecutionRuntimeTest, ExecutionKeepsInputAfterCallerChangesBuffer)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions());
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions());
     std::string input = R"({"value":"original"})";
     ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
     std::thread caller([&]() { result = Calculate(runtime, input); });
@@ -323,7 +364,7 @@ TEST(ExecutionRuntimeTest, ExecutionKeepsInputAfterCallerChangesBuffer)
 
 TEST(ExecutionRuntimeTest, ForwardsOpaqueInputAndRejectsOversizedInput)
 {
-    ExecutionRuntime runtime(std::make_unique<FakeExecutor>(), MakeOptions());
+    ExecutionRuntime runtime(RuntimeAbi(), MakeOptions());
     EXPECT_EQ(ExecutionCode::kSucceeded, Calculate(runtime, "[]").Code());
     EXPECT_EQ(ExecutionCode::kSucceeded, Calculate(runtime, "invalid").Code());
     const std::string binary("A\0\xffZ", 4);
@@ -333,9 +374,9 @@ TEST(ExecutionRuntimeTest, ForwardsOpaqueInputAndRejectsOversizedInput)
 
 TEST(ExecutionRuntimeTest, MapsExecutorFailureExceptionAndForwardsSuccessResult)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions());
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions());
     observer->fail = true;
     EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}").Code());
     observer->fail = false;
@@ -350,10 +391,10 @@ TEST(ExecutionRuntimeTest, MapsExecutorFailureExceptionAndForwardsSuccessResult)
 
 TEST(ExecutionRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 0));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 0));
     ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
     std::thread caller([&]() { first = Calculate(runtime, "{}"); });
     test::ScopeExit cleanup([&] {
@@ -374,10 +415,10 @@ TEST(ExecutionRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)
 
 TEST(ExecutionRuntimeTest, StopWaitsForActiveExecutionAndRejectsNewWork)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions());
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions());
     std::thread caller([&]() { Calculate(runtime, "{}"); });
     test::ScopeExit callerCleanup([&] {
         observer->Release();
@@ -411,10 +452,10 @@ TEST(ExecutionRuntimeTest, StopWaitsForActiveExecutionAndRejectsNewWork)
 TEST(ExecutionRuntimeTest, StoppingCannotDeliverLateSuccessWhileQueuedCallbackDrains)
 {
     using namespace std::chrono_literals;
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 1, 500ms));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 1, 500ms));
     PluginExecutionBudget budget;
     budget.deadline = std::chrono::steady_clock::now() + 500ms;
     std::promise<ExecutionOutcome> completed;
@@ -431,7 +472,7 @@ TEST(ExecutionRuntimeTest, StoppingCannotDeliverLateSuccessWhileQueuedCallbackDr
     std::promise<void> releaseCallback;
     auto release = releaseCallback.get_future().share();
     runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("queued")), [&](ExecutionOutcome outcome) {
-        EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kStopping);
         queuedCallback.set_value();
         release.wait();
     });
@@ -450,16 +491,16 @@ TEST(ExecutionRuntimeTest, StoppingCannotDeliverLateSuccessWhileQueuedCallbackDr
     releaseCallback.set_value();
     stopping.get();
     ASSERT_EQ(returned, std::future_status::ready);
-    EXPECT_EQ(result.get().Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kStopping);
     EXPECT_TRUE(runtime.WaitStopped());
 }
 
 TEST(ExecutionRuntimeTest, ExecutionTimeoutFaultsPermanentlyWithoutReleasingActualSlot)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds(100)));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 0, std::chrono::milliseconds(100)));
 
     // 首个请求进入执行器后被阻塞，看门狗 100ms 内快速返回失败并放弃执行线程
     ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
@@ -492,12 +533,12 @@ TEST(ExecutionRuntimeTest, ExecutionTimeoutFaultsPermanentlyWithoutReleasingActu
 
 TEST(ExecutionRuntimeTest, FaultWakesAllQueuedRequestsAndKeepsMultiSlotPeakBounded)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(2, 16, std::chrono::milliseconds(150));
     const auto shutdown = options.shutdown;
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     std::vector<std::future<ExecutionOutcome>> callers;
     for (int index = 0; index < 12; ++index) {
         callers.push_back(std::async(std::launch::async, [&] { return Calculate(runtime, "{}"); }));
@@ -517,7 +558,7 @@ TEST(ExecutionRuntimeTest, FaultWakesAllQueuedRequestsAndKeepsMultiSlotPeakBound
 
 TEST(ExecutionRuntimeTest, DisabledWatchdogStillReleasesHandlersOnStopAndKeepsExecutorAlive)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 8, std::chrono::milliseconds(0));
@@ -525,7 +566,7 @@ TEST(ExecutionRuntimeTest, DisabledWatchdogStillReleasesHandlersOnStopAndKeepsEx
         configuration.execution.shutdownTimeout = std::chrono::milliseconds(50);
     });
     const auto shutdown = options.shutdown;
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     auto caller = std::async(std::launch::async, [&] { return Calculate(runtime, "{}"); });
     EXPECT_TRUE(observer->WaitEntered());
     runtime.RequestStop();
@@ -533,7 +574,7 @@ TEST(ExecutionRuntimeTest, DisabledWatchdogStillReleasesHandlersOnStopAndKeepsEx
     runtime.RequestStop();
     EXPECT_EQ(deadline, shutdown->Deadline());
     EXPECT_EQ(std::future_status::ready, caller.wait_for(std::chrono::seconds(1)));
-    EXPECT_EQ(ExecutionCode::kUnavailable, caller.get().Code());
+    EXPECT_EQ(ExecutionCode::kStopping, caller.get().Code());
     EXPECT_FALSE(runtime.WaitStopped());
     EXPECT_EQ(1, observer->calls.load());
     observer->Release();
@@ -547,9 +588,9 @@ TEST(ExecutionRuntimeTest, DisabledWatchdogStillReleasesHandlersOnStopAndKeepsEx
 TEST(ExecutionRuntimeTest, CompletionAndTimeoutRaceNeverRestartsFaultedRuntime)
 {
     for (int attempt = 0; attempt < 30; ++attempt) {
-        auto executor = std::make_unique<FakeExecutor>();
+        auto executor = std::make_shared<FakeExecutor>();
         auto* observer = executor.get();
-        ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds(1)));
+        ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 0, std::chrono::milliseconds(1)));
         const auto result = Calculate(runtime, "{}");
         if (result.Code() == ExecutionCode::kSucceeded) {
             EXPECT_EQ(1, observer->calls.load());
@@ -564,10 +605,10 @@ TEST(ExecutionRuntimeTest, CompletionAndTimeoutRaceNeverRestartsFaultedRuntime)
 
 TEST(ExecutionRuntimeTest, AsyncQueueReturnsBeforeExecutionAndKeepsCapacityBounded)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 1));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 1));
     auto first = StartCalculate(runtime, "{}");
     test::ScopeExit cleanup([&] {
         observer->Release();
@@ -589,7 +630,7 @@ TEST(ExecutionRuntimeTest, AsyncQueueReturnsBeforeExecutionAndKeepsCapacityBound
 
 TEST(ExecutionRuntimeTest, StopWaitsForCompletionTail)
 {
-    ExecutionRuntime runtime(std::make_unique<FakeExecutor>(), MakeOptions());
+    ExecutionRuntime runtime(RuntimeAbi(), MakeOptions());
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
@@ -650,14 +691,14 @@ TEST(ExecutionRuntimeDeathTest, ExitReporterCaptureMayQueryTrackerWhenReplacedOr
 TEST(ExecutionRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainCompletes)
 {
     using namespace std::chrono_literals;
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 1, 0ms);
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.execution.shutdownTimeout = 20ms;
     });
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     auto tracker = std::make_shared<ExecutionTracker>();
     std::promise<void> reportEntered;
     auto entered = reportEntered.get_future();
@@ -719,10 +760,10 @@ TEST(ExecutionRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainComplete
 
 TEST(ExecutionRuntimeTest, StopCallbackCanRequestStopAgainAndDrainWaitsForItsTail)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 1));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 1));
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
     if (!entered) {
@@ -735,7 +776,7 @@ TEST(ExecutionRuntimeTest, StopCallbackCanRequestStopAgainAndDrainWaitsForItsTai
     auto callbackReleased = releaseCallback.get_future().share();
     std::atomic<int> callbackCount{0};
     runtime.CalculateAsync(PreparedTask(test::MakePluginRequest("{}")), [&](ExecutionOutcome outcome) {
-        EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kStopping);
         EXPECT_FALSE(outcome.ExecutionMayContinue());
         ++callbackCount;
         runtime.RequestStop();
@@ -761,9 +802,9 @@ TEST(ExecutionRuntimeTest, InjectedActivityMustMatchFrozenRunningLimit)
     auto executor = std::make_shared<FakeExecutor>();
     auto options = MakeOptions(2);
     options.activity = std::make_shared<RuntimeActivity>(1);
-    EXPECT_THROW(ExecutionRuntime(executor, options), std::invalid_argument);
+    EXPECT_THROW(ExecutionRuntime(RuntimeAbi(executor), options), std::invalid_argument);
     options.activity = std::make_shared<RuntimeActivity>(2);
-    EXPECT_NO_THROW(ExecutionRuntime(executor, options));
+    EXPECT_NO_THROW(ExecutionRuntime(RuntimeAbi(executor), options));
 }
 
 TEST(ExecutionRuntimeTest, RequestCaptureDestructionStillHoldsLocalActivity)
@@ -782,7 +823,7 @@ TEST(ExecutionRuntimeTest, RequestCaptureDestructionStillHoldsLocalActivity)
     auto activity = std::make_shared<RuntimeActivity>(1);
     auto options = MakeOptions();
     options.activity = activity;
-    ExecutionRuntime runtime(executor, options);
+    ExecutionRuntime runtime(RuntimeAbi(executor), options);
     std::promise<void> release;
     auto tail = std::make_shared<RequestTail>();
     auto entered = tail->entered.get_future();
@@ -812,41 +853,50 @@ TEST(ExecutionRuntimeTest, RequestCaptureDestructionStillHoldsLocalActivity)
 
 TEST(ExecutionRuntimeTest, RejectsZeroRunningLimit)
 {
-    EXPECT_THROW(ExecutionRuntime(std::make_unique<FakeExecutor>(), MakeOptions(0)), std::invalid_argument);
+    EXPECT_THROW(ExecutionRuntime(RuntimeAbi(), MakeOptions(0)), std::invalid_argument);
 }
 
-class ResultExecutor final : public dcp::plugin::test_fixture::TestPlugin
+struct ResultFixture
 {
-public:
-    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext& context) override
-    {
-        observedLimit = context.maxResultSize;
-        return std::move(result);
-    }
     ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未配置结果");
     std::size_t observedLimit = 0;
 
-private:
+    std::shared_ptr<AbiPlugin> CreatePlugin()
+    {
+        return test_fixture::MakeAbiPlugin(
+            test::TestDescriptor(),
+            [this](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+                observedLimit = call.max_result_bytes;
+                call.emit(call.user, DCP_PLUGIN_MESSAGE, Borrow(result.message));
+                if (result.IsSucceeded()) {
+                    return test_fixture::ReturnBytes(output, std::move(result).TakeResultData());
+                }
+                call.emit(
+                    call.user, DCP_PLUGIN_DIAGNOSTICS, Borrow(std::get<ExecutionFailure>(result.value).diagnostics)
+                );
+                return static_cast<int32_t>(DCP_PLUGIN_FAILED);
+            }
+        );
+    }
 };
 
 TEST(ExecutionRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
 {
-    auto executor = std::make_unique<ResultExecutor>();
-    auto* observer = executor.get();
+    ResultFixture observer;
     auto options = MakeOptions();
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(observer.CreatePlugin(), options);
     for (const auto& result :
          {std::string("{}"), std::string("[]"), std::string(""), std::string("x"), std::string(64, 'x')}) {
-        observer->result = ExecutionOutcome::Succeeded(result);
+        observer.result = ExecutionOutcome::Succeeded(result);
         EXPECT_EQ(result, std::get<ExecutionSuccess>(Calculate(runtime, "{}", 64).value).result);
     }
-    observer->result = ExecutionOutcome::Succeeded(std::string(65, 'x'));
+    observer.result = ExecutionOutcome::Succeeded(std::string(65, 'x'));
     EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}", 64).Code());
     EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
-    observer->result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", R"({"converged":false})");
+    observer.result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", R"({"converged":false})");
     EXPECT_EQ(R"({"converged":false})", std::get<ExecutionFailure>(Calculate(runtime, "{}", 64).value).diagnostics);
     for (const auto& result : {std::string("not-json"), std::string(65, 'x')}) {
-        observer->result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", result);
+        observer.result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", result);
         const auto outcome = Calculate(runtime, "{}", 64);
         if (result.size() <= 64) {
             EXPECT_EQ(result, std::get<ExecutionFailure>(outcome.value).diagnostics);
@@ -859,32 +909,27 @@ TEST(ExecutionRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
 
 TEST(ExecutionRuntimeTest, NormalizesRawCandidateFailureAndDiagnosticBounds)
 {
-    auto executor = std::make_unique<ResultExecutor>();
-    auto* observer = executor.get();
-    auto options = MakeOptions();
-    ExecutionRuntime runtime(std::move(executor), options);
-    observer->result = {ExecutionFailure{ExecutionCode::kSucceeded, {}, {}}, "非法作者失败码"};
-    const auto malformed = Calculate(runtime, "{}", 128 * 1024);
+    const auto bound = [](ExecutionOutcome raw) { return BoundCandidateResult(std::move(raw), 128 * 1024).outcome; };
+    const auto malformed = bound({ExecutionFailure{ExecutionCode::kSucceeded, {}, {}}, "非法作者失败码"});
     EXPECT_EQ(malformed.Code(), ExecutionCode::kInternal);
     EXPECT_FALSE(malformed.IsSucceeded());
-    observer->result =
-        ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, std::string(4097, 'm'), std::string(64 * 1024, 'd'));
-    const auto bounded = Calculate(runtime, "{}", 128 * 1024);
+
+    const auto bounded = bound(
+        ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, std::string(4097, 'm'), std::string(64 * 1024, 'd'))
+    );
     EXPECT_EQ(bounded.message.size(), 4096U);
     EXPECT_EQ(std::get<ExecutionFailure>(bounded.value).diagnostics.size(), 64U * 1024U);
-    observer->result =
-        ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "诊断超限", std::string(64 * 1024 + 1, 'd'));
-    const auto oversized = Calculate(runtime, "{}", 128 * 1024);
+
+    const auto oversized =
+        bound(ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "诊断超限", std::string(64 * 1024 + 1, 'd')));
     EXPECT_TRUE(std::get<ExecutionFailure>(oversized.value).diagnostics.empty());
     EXPECT_EQ(std::get<ExecutionFailure>(oversized.value).diagnostics.capacity(), std::string{}.capacity());
-    EXPECT_EQ(runtime.Snapshot().rejectedResults, 0U);
 }
 
 TEST(ExecutionRuntimeTest, BoundedCandidateMessagesPreserveCompleteUtf8Characters)
 {
-    auto executor = std::make_unique<ResultExecutor>();
-    auto* observer = executor.get();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions());
+    ResultFixture observer;
+    ExecutionRuntime runtime(observer.CreatePlugin(), MakeOptions());
     const std::string diagnostics("\xff\0\x80", 3);
     // 分别覆盖中文恰好结束于 4096 字节，以及中文跨过字节边界；期望独立构造。
     for (const std::size_t prefixSize : {4093U, 4094U, 4095U}) {
@@ -893,9 +938,9 @@ TEST(ExecutionRuntimeTest, BoundedCandidateMessagesPreserveCompleteUtf8Character
         const auto expected = prefixSize == 4093U ? message : std::string(prefixSize, 'm');
         for (const bool succeeded : {false, true}) {
             SCOPED_TRACE(succeeded);
-            observer->result = succeeded
-                                   ? ExecutionOutcome::Succeeded("{}", message)
-                                   : ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, message, diagnostics);
+            observer.result = succeeded
+                                  ? ExecutionOutcome::Succeeded("{}", message)
+                                  : ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, message, diagnostics);
             const auto outcome = Calculate(runtime, "{}", 128);
             EXPECT_EQ(outcome.IsSucceeded(), succeeded);
             EXPECT_EQ(outcome.message, expected);
@@ -909,16 +954,15 @@ TEST(ExecutionRuntimeTest, BoundedCandidateMessagesPreserveCompleteUtf8Character
 
 TEST(ExecutionRuntimeTest, CandidateMetadataKeepsOnlyBoundedCapacityAfterExecution)
 {
-    auto executor = std::make_unique<ResultExecutor>();
-    auto* observer = executor.get();
+    ResultFixture observer;
     auto options = MakeOptions();
 
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(observer.CreatePlugin(), options);
     std::string message = "计算失败";
     std::string diagnostics = "诊断正文";
     message.reserve(128 * 1024);
     diagnostics.reserve(128 * 1024);
-    observer->result =
+    observer.result =
         ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, std::move(message), std::move(diagnostics));
 
     const auto failure = Calculate(runtime, "{}", 128 * 1024);
@@ -930,7 +974,7 @@ TEST(ExecutionRuntimeTest, CandidateMetadataKeepsOnlyBoundedCapacityAfterExecuti
 
     std::string successMessage = "完成";
     successMessage.reserve(128 * 1024);
-    observer->result = ExecutionOutcome::Succeeded("{}", std::move(successMessage));
+    observer.result = ExecutionOutcome::Succeeded("{}", std::move(successMessage));
     {
         const auto success = Calculate(runtime, "{}", 128 * 1024);
         EXPECT_TRUE(success.IsSucceeded());
@@ -958,9 +1002,9 @@ std::future<ExecutionOutcome> StartWithBudget(
 
 TEST(ExecutionRuntimeTest, ExpiredBudgetDoesNotInvokeAlgorithmOrFaultRuntime)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
     const auto expired = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::milliseconds::zero())).get();
     EXPECT_EQ(expired.Code(), ExecutionCode::kTimeout);
     EXPECT_FALSE(expired.ExecutionMayContinue());
@@ -971,7 +1015,7 @@ TEST(ExecutionRuntimeTest, ExpiredBudgetDoesNotInvokeAlgorithmOrFaultRuntime)
 
 TEST(ExecutionRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgorithm)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 1, std::chrono::milliseconds::zero());
@@ -980,7 +1024,7 @@ TEST(ExecutionRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgor
     });
     options.admission =
         std::make_shared<RuntimeAdmission>(2, 64 + options.configuration->execution.maxQueuedInputBytes);
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
     if (!entered) {
@@ -1017,10 +1061,10 @@ TEST(ExecutionRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgor
 
 TEST(ExecutionRuntimeTest, CallerTimeoutKeepsActualSlotAndCompletesOnlyOnce)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds::zero()));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 0, std::chrono::milliseconds::zero()));
     std::promise<ExecutionOutcome> completed;
     auto result = completed.get_future();
     std::atomic<int> completions{0};
@@ -1060,14 +1104,14 @@ TEST(ExecutionRuntimeTest, CallerTimeoutKeepsActualSlotAndCompletesOnlyOnce)
 
 TEST(ExecutionRuntimeTest, QueueBytesAreBoundedIndependentlyOfRequestCount)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 8, std::chrono::milliseconds::zero());
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.execution.maxQueuedInputBytes = 4;
     });
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
     if (!entered) {
@@ -1092,12 +1136,12 @@ TEST(ExecutionRuntimeTest, QueueBytesAreBoundedIndependentlyOfRequestCount)
 
 TEST(ExecutionRuntimeTest, HardWatchdogStillFaultsAfterCallerTimeout)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 0, std::chrono::milliseconds(150));
     const auto shutdown = options.shutdown;
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     auto result = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::milliseconds(40)));
     const bool returned = result.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
     EXPECT_TRUE(returned);
@@ -1117,38 +1161,37 @@ TEST(ExecutionRuntimeTest, HardWatchdogStillFaultsAfterCallerTimeout)
 
 TEST(ExecutionRuntimeTest, FixedOperationResultLimitAndInvalidCapacityAreEnforced)
 {
-    auto executor = std::make_unique<ResultExecutor>();
-    auto* observer = executor.get();
+    ResultFixture observer;
     auto fixed = MakeOptions();
-    ExecutionRuntime runtime(std::move(executor), fixed);
-    observer->result = ExecutionOutcome::Succeeded(std::string(6, 'x'));
+    ExecutionRuntime runtime(observer.CreatePlugin(), fixed);
+    observer.result = ExecutionOutcome::Succeeded(std::string(6, 'x'));
     const auto oversized = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1)), 5).get();
     EXPECT_EQ(oversized.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_FALSE(oversized.IsSucceeded());
-    EXPECT_EQ(observer->observedLimit, 5U);
+    EXPECT_EQ(observer.observedLimit, 5U);
     EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
-    observer->result = ExecutionOutcome::Succeeded(std::string(5, 'x'));
+    observer.result = ExecutionOutcome::Succeeded(std::string(5, 'x'));
     EXPECT_TRUE(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1)), 5).get().IsSucceeded());
     EXPECT_EQ(runtime.Snapshot().rejectedResults, 1U);
     auto options = MakeOptions();
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.execution.maxQueuedInputBytes = 0;
     });
-    EXPECT_THROW(ExecutionRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);
+    EXPECT_THROW(ExecutionRuntime(RuntimeAbi(), options), std::invalid_argument);
     options = MakeOptions();
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.execution.executionTimeout = std::chrono::milliseconds(-1);
     });
-    EXPECT_THROW(ExecutionRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);
+    EXPECT_THROW(ExecutionRuntime(RuntimeAbi(), options), std::invalid_argument);
 }
 
 TEST(ExecutionRuntimeTest, LateOversizedCandidateIsCountedOnceAfterCallerTimeout)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 0, std::chrono::milliseconds::zero());
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     test::ScopeExit release([&] { observer->Release(); });
     auto result = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::milliseconds(100)), 5);
     ASSERT_TRUE(observer->WaitEntered());
@@ -1162,10 +1205,10 @@ TEST(ExecutionRuntimeTest, LateOversizedCandidateIsCountedOnceAfterCallerTimeout
 
 TEST(ExecutionRuntimeTest, LateOversizedCandidateIsCountedOnceAfterCancellation)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds::zero()));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 0, std::chrono::milliseconds::zero()));
     test::ScopeExit release([&] { observer->Release(); });
     auto tracker = std::make_shared<ExecutionTracker>();
     const std::string taskId = "cancelled-oversized";
@@ -1197,14 +1240,14 @@ TEST(ExecutionRuntimeTest, LateOversizedCandidateIsCountedOnceAfterCancellation)
 TEST(ExecutionRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
 {
     using namespace std::chrono_literals;
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 0, 0ms);
     dcp::plugin::test_fixture::ConfigureExecution(options, [&](auto& configuration) {
         configuration.execution.shutdownTimeout = 40ms;
     });
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
@@ -1254,12 +1297,12 @@ TEST(ExecutionRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
 TEST(ExecutionRuntimeTest, BlockedTimeoutNotificationDoesNotPauseOtherDeadlineOrWatchdog)
 {
     using namespace std::chrono_literals;
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(2, 0, 150ms);
     const auto shutdown = options.shutdown;
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
@@ -1289,11 +1332,11 @@ TEST(ExecutionRuntimeTest, BlockedTimeoutNotificationDoesNotPauseOtherDeadlineOr
 TEST(ExecutionRuntimeTest, ExpiredQueuedCallbackStillConsumesQueueCountAndBytesUntilTailReturns)
 {
     using namespace std::chrono_literals;
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 1, 0ms);
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     auto first = StartCalculate(runtime, "{}");
     EXPECT_TRUE(observer->WaitEntered());
     std::promise<void> entered;
@@ -1372,10 +1415,10 @@ protected:
 
 TEST_F(CachedTaskInputTest, QueueOwnsInputUntilExecutionAndStoreMayExit)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 1));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 1));
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
     if (!entered) {
@@ -1402,10 +1445,10 @@ TEST_F(CachedTaskInputTest, QueueOwnsInputUntilExecutionAndStoreMayExit)
 
 TEST_F(CachedTaskInputTest, ExpiredQueuedFileNeverCallsAlgorithm)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 1));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 1));
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
     if (!entered) {
@@ -1425,11 +1468,11 @@ TEST_F(CachedTaskInputTest, ExpiredQueuedFileNeverCallsAlgorithm)
 
 TEST_F(CachedTaskInputTest, FileLengthAndMemoryCopyShareOneInputAdmission)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     auto options = MakeOptions(1, 0);
     options.admission = std::make_shared<RuntimeAdmission>(1, 1);
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     auto result = StartTask(runtime, MakeTask("1"), MakeBudget(std::chrono::seconds(1))).get();
     EXPECT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(observer->calls.load(), 1);
@@ -1440,10 +1483,10 @@ TEST_F(CachedTaskInputTest, FileLengthAndMemoryCopyShareOneInputAdmission)
 
 TEST_F(CachedTaskInputTest, CancellationRetainsExecutionSlotAfterConsumedTemporaryFileIsDeleted)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
-    ExecutionRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds::zero()));
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), MakeOptions(1, 0, std::chrono::milliseconds::zero()));
     auto tracker = std::make_shared<ExecutionTracker>();
     auto budget = MakeBudget(std::chrono::seconds(1));
     budget.executionLease = tracker->Admit("cached");
@@ -1471,13 +1514,13 @@ TEST_F(CachedTaskInputTest, CancellationRetainsExecutionSlotAfterConsumedTempora
 TEST_F(CachedTaskInputTest, LargeFileInputsReleaseTheFileBeforeExecution)
 {
     for (const auto size : {32U * payload::kChunkBytes, 32U * payload::kChunkBytes + 1, 60U * payload::kChunkBytes}) {
-        auto executor = std::make_unique<FakeExecutor>();
+        auto executor = std::make_shared<FakeExecutor>();
         auto* observer = executor.get();
         observer->arrayResult = true;
         auto options = MakeOptions(1, 0);
         options.admission = std::make_shared<RuntimeAdmission>(1, 64 * payload::kChunkBytes);
 
-        ExecutionRuntime runtime(std::move(executor), options);
+        ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
         auto result = StartTask(runtime, MakeTask(std::string(size, 'i')), MakeBudget(std::chrono::seconds(2))).get();
         EXPECT_TRUE(result.IsSucceeded()) << result.message;
         EXPECT_EQ(observer->calls.load(), 1);
@@ -1489,13 +1532,13 @@ TEST_F(CachedTaskInputTest, LargeFileInputsReleaseTheFileBeforeExecution)
 
 TEST_F(CachedTaskInputTest, OnlyTheNextExecutionBatchIsHotAndFarSmallInputSpills)
 {
-    auto executor = std::make_unique<FakeExecutor>();
+    auto executor = std::make_shared<FakeExecutor>();
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 3);
     options.children.files = std::shared_ptr<storage::FileStore>(m_files.get(), [](auto*) {});
 
-    ExecutionRuntime runtime(std::move(executor), options);
+    ExecutionRuntime runtime(RuntimeAbi(std::move(executor)), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
     if (!entered) {
@@ -1539,23 +1582,37 @@ TEST(ExecutorOutcomeTest, MoveAssignmentReplacesThePreviousBuffer)
     EXPECT_EQ(previousSuccess.result.capacity(), replacementCapacity);
 }
 }  // namespace
-class FifoExecutionPlugin final : public dcp::plugin::test_fixture::TestPlugin
+class FifoExecutionFixture final
 {
 public:
-    ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override
+    int32_t Execute(const dcp_plugin_call& call, dcp_plugin_buffer& output)
     {
-        const auto name = request.Input();
+        const auto name = View(call.input);
         if (name == "parent") {
-            auto result = context.ForPlugin("test.child").Call("calculate", "{}");
-            static_cast<void>(result);
+            const dcp_plugin_children children{
+                Borrow("test.child"),
+                Borrow("calculate"),
+                1,
+                1,
+                DCP_PLUGIN_COLLECT_ALL,
+                nullptr,
+                [](void*, uint64_t, dcp_plugin_bytes* input) -> int32_t {
+                    *input = Borrow("{}");
+                    return DCP_PLUGIN_OK;
+                },
+                [](void*, uint64_t, const dcp_plugin_child_result*) -> int32_t { return DCP_PLUGIN_OK; }
+            };
+            if (const auto status = call.workflow->invoke(call.user, &children); status != DCP_PLUGIN_OK) {
+                return status;
+            }
         }
         std::unique_lock<std::mutex> lock(mutex);
-        order.push_back(name);
+        order.emplace_back(name);
         if (name == "block") {
             entered.set_value();
             changed.wait(lock, [this] { return released; });
         }
-        return ExecutorOutcome::Succeeded("{}");
+        return test_fixture::ReturnBytes(output, "{}");
     }
     void Release()
     {
@@ -1574,7 +1631,7 @@ TEST(ExecutionRuntimeTest, InitialExecutionAndParentResumeShareFifoGrantOrder)
 {
     using namespace std::chrono_literals;
     for (const bool newTaskFirst : {false, true}) {
-        auto executor = std::make_shared<FifoExecutionPlugin>();
+        auto executor = std::make_shared<FifoExecutionFixture>();
         auto options = MakeOptions(1, 8, 0ms);
         options.admission = std::make_shared<RuntimeAdmission>(16, 1024);
         std::promise<void> submitted;
@@ -1585,7 +1642,13 @@ TEST(ExecutionRuntimeTest, InitialExecutionAndParentResumeShareFifoGrantOrder)
             submitted.set_value();
             return [] {};
         };
-        ExecutionRuntime runtime(executor, options);
+        auto plugin = test_fixture::MakeAbiPlugin(
+            test::TestDescriptor(),
+            [executor](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+                return executor->Execute(call, output);
+            }
+        );
+        ExecutionRuntime runtime(std::move(plugin), options);
         test::ScopeExit cleanup([&] {
             executor->Release();
             if (childDone) {
@@ -1661,7 +1724,7 @@ TEST(ExecutionRuntimeTest, FrozenConfigurationSurvivesOwnerUntilActualExecutionT
         configuration.execution.shutdownTimeout = 10ms;
     });
     std::weak_ptr<const PluginInstanceConfiguration> source = options.configuration;
-    auto runtime = std::make_unique<ExecutionRuntime>(executor, options);
+    auto runtime = std::make_unique<ExecutionRuntime>(RuntimeAbi(executor), options);
     options.configuration.reset();
     test::ScopeExit cleanup([&] { executor->Release(); });
     auto result = StartCalculate(*runtime, "{}");
@@ -1688,7 +1751,7 @@ TEST(ExecutionRuntimeTest, ExpiredQueuedCaptureMayReenterSnapshotWhileActivityRe
     auto executor = std::make_shared<FakeExecutor>();
     executor->Block();
     auto options = MakeOptions(1, 1, 0ms);
-    ExecutionRuntime runtime(executor, options);
+    ExecutionRuntime runtime(RuntimeAbi(executor), options);
     test::ScopeExit cleanup([&] {
         executor->Release();
         runtime.Stop();

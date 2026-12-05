@@ -30,6 +30,7 @@
 #include "infra/identity/Uuid.h"
 #include "node_control.pb.h"
 #include "node_execution.pb.h"
+#include "plugins/framework/AbiTestFixture.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "support/InvocationTestSupport.h"
@@ -278,28 +279,22 @@ struct ExecutionBarrier
     }
 };
 
-class LifecyclePlugin final : public plugin::Plugin
+std::shared_ptr<plugin::AbiPlugin> MakeLifecyclePlugin(
+    PluginAdvertisement publication, std::shared_ptr<ExecutionBarrier> barrier
+)
 {
-public:
-    LifecyclePlugin(PluginAdvertisement publication, std::shared_ptr<ExecutionBarrier> barrier)
-        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
-        , m_barrier(std::move(barrier))
-    {
-    }
-    plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
-        override
-    {
-        ++m_barrier->calls;
-        std::unique_lock<std::mutex> lock(m_barrier->mutex);
-        m_barrier->entered = true;
-        m_barrier->changed.notify_all();
-        m_barrier->changed.wait(lock, [this] { return m_barrier->released; });
-        return plugin::ExecutorOutcome::Succeeded(request.Input());
-    }
-
-private:
-    std::shared_ptr<ExecutionBarrier> m_barrier;
-};
+    return plugin::test_fixture::MakeAbiPlugin(
+        std::move(publication),
+        [barrier = std::move(barrier)](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+            ++barrier->calls;
+            std::unique_lock<std::mutex> lock(barrier->mutex);
+            barrier->entered = true;
+            barrier->changed.notify_all();
+            barrier->changed.wait(lock, [&] { return barrier->released; });
+            return plugin::test_fixture::ReturnBytes(output, std::string(plugin::View(call.input)));
+        }
+    );
+}
 
 TaskOutcome PublishNative(
     NodeExecutionClient& client, TaskStream& streams, const PlatformOptions& options, const PlatformApp& app,
@@ -352,7 +347,7 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     process.maxQueued = 0;
     process.payloadDirectory = m_directory / "plugin-payload";
     plugin::PluginHostApp host(process, [barrier](std::string&) {
-        return std::make_unique<LifecyclePlugin>(MakeDescriptor("满载测试插件"), barrier);
+        return MakeLifecyclePlugin(MakeDescriptor("满载测试插件"), barrier);
     });
     std::string error;
     ASSERT_TRUE(host.Start(error)) << error;
@@ -585,7 +580,7 @@ TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBounde
     process.executionTimeout = std::chrono::milliseconds::zero();
     process.payloadDirectory = m_directory / "churn-plugin-payload";
     plugin::PluginHostApp host(process, [barrier](std::string&) {
-        return std::make_unique<LifecyclePlugin>(MakeDescriptor("替换测试插件"), barrier);
+        return MakeLifecyclePlugin(MakeDescriptor("替换测试插件"), barrier);
     });
     storage::FileStoreOptions storage;
     storage.directory = m_directory / "churn-source-payload";

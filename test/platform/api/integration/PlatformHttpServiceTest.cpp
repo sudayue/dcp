@@ -33,6 +33,7 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginRegistration.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/AbiTestFixture.h"
 #include "plugins/framework/api/Plugin.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/JobTestSupport.h"
@@ -265,49 +266,41 @@ struct EchoGate
     std::string lastOperation;
     std::atomic<int> calls{0};
 };
-class HttpEchoPlugin final : public plugin::Plugin
+std::shared_ptr<plugin::AbiPlugin> MakeHttpEchoPlugin(PluginAdvertisement publication, std::shared_ptr<EchoGate> gate)
 {
-public:
-    HttpEchoPlugin(PluginAdvertisement publication, std::shared_ptr<EchoGate> gate)
-        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
-        , m_gate(std::move(gate))
-    {
-    }
-    dcp::plugin::ExecutorOutcome Execute(
-        const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext& context
-    ) override
-    {
-        ++m_gate->calls;
-        {
-            std::lock_guard<std::mutex> lock(m_gate->mutex);
-            m_gate->lastJobId = context.rootTaskId;
-            m_gate->lastOperation = request.operation;
+    return plugin::test_fixture::MakeAbiPlugin(
+        std::move(publication),
+        [gate = std::move(gate)](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+            ++gate->calls;
+            const auto operation = plugin::View(call.operation);
+            std::string input(plugin::View(call.input));
+            {
+                std::lock_guard<std::mutex> lock(gate->mutex);
+                gate->lastJobId = plugin::View(call.workflow->root_task_id);
+                gate->lastOperation = operation;
+            }
+            if (input == "block") {
+                std::unique_lock<std::mutex> lock(gate->mutex);
+                gate->condition.wait(lock, [&] { return gate->release; });
+            }
+            if (input == "fail") {
+                call.emit(call.user, DCP_PLUGIN_MESSAGE, plugin::Borrow("模拟算法失败"));
+                call.emit(call.user, DCP_PLUGIN_DIAGNOSTICS, plugin::Borrow("外部有限诊断"));
+                call.set_external_code(call.user, 17);
+                return int32_t{DCP_PLUGIN_FAILED};
+            }
+            if (operation == "calculate" && call.output_encoding == DCP_PLUGIN_BINARY) {
+                input.insert(0, "binary\0", 7);
+            } else if (operation == "calculate" && call.output_encoding == DCP_PLUGIN_CBOR) {
+                // 模拟插件正文保持不透明，平台不解析或重编码 CBOR 载荷。
+                input.insert(0, "cbor\0", 5);
+            } else if (operation == "json.binary") {
+                input.insert(0, "BTL1\0", 5);
+            }
+            return plugin::test_fixture::ReturnBytes(output, std::move(input));
         }
-        if (request.Input() == "block") {
-            std::unique_lock<std::mutex> lock(m_gate->mutex);
-            m_gate->condition.wait(lock, [this] { return m_gate->release; });
-        }
-        if (request.Input() == "fail") {
-            return dcp::plugin::ExecutorOutcome::Failed(
-                ExecutionCode::kExecutionFailed, "模拟算法失败", "外部有限诊断", 17
-            );
-        }
-        if (request.operation == "calculate" && request.selectedOutputEncoding == PayloadEncoding::kBinary) {
-            return dcp::plugin::ExecutorOutcome::Succeeded(std::string("binary\0", 7) + request.Input());
-        }
-        if (request.operation == "calculate" && request.selectedOutputEncoding == PayloadEncoding::kCbor) {
-            // 模拟插件正文保持不透明，平台不解析或重编码CBOR载荷。
-            return dcp::plugin::ExecutorOutcome::Succeeded(std::string("cbor\0", 5) + request.Input());
-        }
-        if (request.operation == "json.binary") {
-            return dcp::plugin::ExecutorOutcome::Succeeded(std::string("BTL1\0", 5) + request.Input());
-        }
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.Input());
-    }
-
-private:
-    std::shared_ptr<EchoGate> m_gate;
-};
+    );
+}
 class PlatformHttpServiceTest : public ::testing::Test
 {
 protected:
@@ -350,7 +343,7 @@ protected:
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
         m_plugin = std::make_unique<plugin::PluginHostApp>(pluginOptions, [this](std::string&) {
-            return std::make_unique<HttpEchoPlugin>(m_descriptor, m_gate);
+            return MakeHttpEchoPlugin(m_descriptor, m_gate);
         });
         std::string error;
         ASSERT_TRUE(m_plugin->Start(error)) << error;
@@ -447,7 +440,7 @@ protected:
         const auto version = definition.contract.release.version;
         auto host = std::make_unique<plugin::PluginHostApp>(
             options, [definition = std::move(definition),
-                      gate = m_gate](std::string&) { return std::make_unique<HttpEchoPlugin>(definition, gate); }
+                      gate = m_gate](std::string&) { return MakeHttpEchoPlugin(definition, gate); }
         );
         std::string error;
         if (!host->Start(error)) {

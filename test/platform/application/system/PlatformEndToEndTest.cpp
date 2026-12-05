@@ -26,6 +26,7 @@
 #include "infra/net/Endpoint.h"
 #include "node_control.pb.h"
 #include "node_execution.pb.h"
+#include "plugins/framework/AbiTestFixture.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -254,28 +255,19 @@ TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsO
     executionOptions.registration.heartbeatInterval = 100ms;
     PlatformApp execution(executionOptions);
     ASSERT_TRUE(execution.Start());
-    class Echo final : public plugin::Plugin
-    {
-    public:
-        Echo()
-            : plugin::Plugin(
-                  test::MakeJobDescriptor().contract, test::MakeJobDescriptor().displayName,
-                  test::MakeJobDescriptor().publishedLimits
-              )
-        {
-        }
-        plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
-            override
-        {
-            return plugin::ExecutorOutcome::Succeeded(request.Input());
-        }
-    };
     plugin::PluginProcessOptions options;
 
     options.endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     options.platformEndpoint = executionOptions.rpcEndpoint;
     options.heartbeatInterval = 100ms;
-    plugin::PluginHostApp host(options, [](std::string&) { return std::make_unique<Echo>(); });
+    plugin::PluginHostApp host(options, [](std::string&) {
+        return plugin::test_fixture::MakeAbiPlugin(
+            test::MakeJobDescriptor(),
+            [](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+                return plugin::test_fixture::ReturnBytes(output, std::string(plugin::View(call.input)));
+            }
+        );
+    });
     std::string error;
     ASSERT_TRUE(host.Start(error)) << error;
     dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);

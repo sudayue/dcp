@@ -4,6 +4,28 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-12-06 宿主 ABI 夹具迁移与发布验证
+
+- `python3 scripts/ci/run-isolated-tests.py release --suite all` 按本轮范围筛选 28 项。带 `cbor2` 和 `cbor-x`
+  的隔离 x86_64 Release 环境 28/28 通过，覆盖 SDK、真实全量安装包、声学三拓扑、Model CLI 和部署控制。
+  移除依赖路径后，9 个对应 CTest 目标全部标记为跳过。日志见 `build/verification/abi-fixture-release-final.log`。
+- 通用宿主、运行时、任务交付和平台用例直接构造进程内 C 函数表，覆盖输入信用提前归还、
+  停机时迟到结果释放、工作流窗口和回执、失败排空及平台错误流。ASan/UBSan 6/6 通过，
+  保持泄漏检查并沿用既有 brpc 抑制。ABI 子调用窗口定向用例另通过 ASan/UBSan。
+  `ChildCallsTest` 仍保留部分旧执行夹具。目标依赖门禁、LLVM 18 格式和补丁检查通过。
+- 本机回环使用两套声学 C ABI 产物，只替换目标实例并在同一端点回滚到上一套产物。
+  稳定实例的 PID 和实例 ID 保持一致，目标的三代实例 ID 不同，灰度代已写入真实输入快照。
+  切换期间 22 个 HTTP 请求均返回相同 CBOR，见 `build/verification/abi-fixture-performance/rollout.log`。
+- 本机单槽声学 HTTP A/B 复测使用迁移前 Release 声学产物，每组 40 对延迟样本及 6 轮吞吐样本。
+  默认请求及 361 条声线请求的 CBOR 均为 210 字节且逐字节一致。最终配对延迟差中位数分别为
+  -0.067 ms、-0.086 ms，吞吐中位数变化约 -1.1%、+6.1%，进程峰值 RSS 增加 224 KiB。
+  401 × 501 接收网格使用 20 对延迟样本及 6 轮吞吐样本。两侧 1,607,305 字节 CBOR 逐字节一致，
+  配对延迟差中位数 +0.227 ms，吞吐约 -0.2%，进程峰值 RSS 增加 1,460 KiB。
+  日志和原始样本位于 `build/verification/abi-fixture-performance/`。
+- 工作区内找到的三个真实 Model 动态库均为 AArch64，未识别到明确声明 `cstr` 的真实包。本机为 x86_64，
+  已有 ARM64 容器的 `/bin/true` 返回 `exec format error`。目标机运行、两种签名的真实 Model 包、
+  目标负载性能和正文复制量、目标部署环境的实例回滚仍待验收。
+
 ## 2026-12-05 ABI 执行直连与宿主策略收口
 
 - `scripts/ci/run-isolated-tests.py release --suite all` 按改动范围筛选 33 项，全部执行并通过。

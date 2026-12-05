@@ -57,7 +57,7 @@ private:
     std::shared_ptr<TaskStream> m_streams;
     std::shared_ptr<TaskInvocationClient> m_nodeClient;
     std::unique_ptr<RegistrationSession> m_registration;
-    PluginInstance m_plugin;
+    std::shared_ptr<AbiPlugin> m_plugin;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::unique_ptr<PluginTaskEndpoint> m_endpoint;
     std::shared_ptr<PluginShutdown> m_shutdown;

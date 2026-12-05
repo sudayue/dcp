@@ -272,6 +272,16 @@ int32_t dcp_plugin_entry_v1(dcp_plugin_api* p)
                                 capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("未知插件 host 策略字段：snapshots", result.stderr)
+        original = source.read_text()
+        for field in ("timeout_overridable", "instance_overridable"):
+            with self.subTest(field=field):
+                source.write_text(original.replace("snapshots", field).replace(":true", ":1"))
+                subprocess.run(["cc", "-shared", "-fPIC", "-I" + str(ROOT / "sdk/include"),
+                                str(source), "-o", str(library)], check=True, timeout=10)
+                result = subprocess.run([ARGS.acoustic, f"--package={package}", "--inspect"], cwd=self.root,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"插件 host 策略字段 {field} 必须为布尔值", result.stderr)
         manifest["snapshots"] = True
         manifest_path.write_text(json.dumps(manifest))
         result = subprocess.run([ARGS.acoustic, f"--package={package}", "--inspect"], cwd=self.root,

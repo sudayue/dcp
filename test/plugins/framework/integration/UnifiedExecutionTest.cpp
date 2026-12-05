@@ -19,11 +19,11 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "../AbiTestFixture.h"
 #include "../PluginTestFixture.h"
 #include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/api/PluginCaller.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/execution/ExecutionRuntime.h"
 #include "support/PortUtils.h"
@@ -46,13 +46,16 @@ class ExecutionProbe final
 {
 public:
     template <typename TWork>
-    int Locally(const std::string& stage, const PluginExecutionContext& context, TWork work)
+    int Locally(const std::string& stage, const dcp_plugin_workflow& workflow, TWork work)
     {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             ++m_active;
             m_peak = std::max(m_peak, m_active);
-            m_trace.push_back({stage, context.TaskId(), context.RootTaskId(), std::this_thread::get_id()});
+            m_trace.push_back(
+                {stage, std::string(View(workflow.task_id)), std::string(View(workflow.root_task_id)),
+                 std::this_thread::get_id()}
+            );
         }
         // 保持真实业务区间可观察，竞争请求若越过插件本地额度会在此形成重叠。
         std::this_thread::sleep_for(2ms);
@@ -77,50 +80,81 @@ private:
     std::vector<LocalTrace> m_trace;
 };
 
-class MixedExecutionPlugin final : public Plugin
+int32_t DoubleThroughChild(const dcp_plugin_call& call, const std::string& pluginId, int& value)
 {
-public:
-    MixedExecutionPlugin(std::string pluginId, std::string childPluginId, std::shared_ptr<ExecutionProbe> probe)
-        : Plugin(
-              {{std::move(pluginId), "1.0.0"},
-               {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson},
-                {"double", PayloadEncoding::kJson, PayloadEncoding::kJson}}},
-              "统一执行纵向测试", {1, 8, 4096, 1024, 1024}
-          )
-        , m_childPluginId(std::move(childPluginId))
-        , m_probe(std::move(probe))
+    struct Exchange
     {
+        std::string input;
+        int& value;
+        bool succeeded = false;
+    } exchange{Json{{"value", value}}.dump(), value};
+    const dcp_plugin_children children{
+        Borrow(pluginId),
+        Borrow("double"),
+        1,
+        1,
+        DCP_PLUGIN_COLLECT_ALL,
+        &exchange,
+        [](void* user, uint64_t, dcp_plugin_bytes* input) -> int32_t {
+            *input = Borrow(static_cast<Exchange*>(user)->input);
+            return DCP_PLUGIN_OK;
+        },
+        [](void* user, uint64_t, const dcp_plugin_child_result* child) -> int32_t {
+            auto& state = *static_cast<Exchange*>(user);
+            if (child->code == DCP_PLUGIN_OK) {
+                const auto bytes = View(child->output);
+                const auto json = Json::parse(bytes, nullptr, false);
+                if (json.is_object() && json.contains("value") && json["value"].is_number_integer()) {
+                    state.value = json["value"].get<int>();
+                    state.succeeded = true;
+                }
+            } else {
+                ADD_FAILURE() << View(child->message);
+            }
+            return DCP_PLUGIN_OK;
+        }
+    };
+    const auto status = call.workflow->invoke(call.user, &children);
+    if (status != DCP_PLUGIN_OK) {
+        return status;
     }
+    return exchange.succeeded ? DCP_PLUGIN_OK : DCP_PLUGIN_FAILED;
+}
 
-    ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override
-    {
-        auto value = Json::parse(request.Input()).at("value").get<int>();
-        if (request.operation == "double") {
-            value = m_probe->Locally("child", context, [value] { return value * 2; });
-            return ExecutorOutcome::Succeeded(Json{{"value", value}}.dump());
+std::shared_ptr<AbiPlugin> MakeMixedPlugin(
+    std::string pluginId, std::string childPluginId, std::shared_ptr<ExecutionProbe> probe
+)
+{
+    PluginAdvertisement publication;
+    publication.contract = {
+        {std::move(pluginId), "1.0.0"},
+        {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson},
+         {"double", PayloadEncoding::kJson, PayloadEncoding::kJson}}
+    };
+    publication.displayName = "统一执行纵向测试";
+    publication.publishedLimits = {1, 8, 4096, 1024, 1024};
+    return test_fixture::MakeAbiPlugin(
+        std::move(publication),
+        [childPluginId = std::move(childPluginId),
+         probe = std::move(probe)](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+            auto value = Json::parse(View(call.input)).at("value").get<int>();
+            if (View(call.operation) == "double") {
+                value = probe->Locally("child", *call.workflow, [value] { return value * 2; });
+            } else {
+                value = probe->Locally("before", *call.workflow, [value] { return value + 1; });
+                if (const auto status = DoubleThroughChild(call, childPluginId, value); status != DCP_PLUGIN_OK) {
+                    return status;
+                }
+                value = probe->Locally("between", *call.workflow, [value] { return value + 3; });
+                if (const auto status = DoubleThroughChild(call, childPluginId, value); status != DCP_PLUGIN_OK) {
+                    return status;
+                }
+                value = probe->Locally("after", *call.workflow, [value] { return value + 5; });
+            }
+            return test_fixture::ReturnBytes(output, Json{{"value", value}}.dump());
         }
-        value = m_probe->Locally("before", context, [value] { return value + 1; });
-        auto first = context.ForPlugin(m_childPluginId).Call("double", Json{{"value", value}}.dump());
-        if (!first.IsSucceeded()) {
-            return ExecutorOutcome::Failed(first.Code(), first.message, {}, std::nullopt, first.ExecutionMayContinue());
-        }
-        value = Json::parse(std::move(first).TakeResultData()).at("value").get<int>();
-        value = m_probe->Locally("between", context, [value] { return value + 3; });
-        auto second = context.ForPlugin(m_childPluginId).Call("double", Json{{"value", value}}.dump());
-        if (!second.IsSucceeded()) {
-            return ExecutorOutcome::Failed(
-                second.Code(), second.message, {}, std::nullopt, second.ExecutionMayContinue()
-            );
-        }
-        value = Json::parse(std::move(second).TakeResultData()).at("value").get<int>();
-        value = m_probe->Locally("after", context, [value] { return value + 5; });
-        return ExecutorOutcome::Succeeded(Json{{"value", value}}.dump());
-    }
-
-private:
-    const std::string m_childPluginId;
-    const std::shared_ptr<ExecutionProbe> m_probe;
-};
+    );
+}
 
 class UnifiedExecutionTest : public ::testing::TestWithParam<bool>
 {
@@ -184,13 +218,13 @@ TEST_P(UnifiedExecutionTest, MixedExecutionResumesOnOriginalThreadWithinLocalAct
     const auto options = PlatformConfiguration();
     PlatformApp platform(options);
     PluginHostApp parent(HostConfiguration(options.rpcEndpoint, "parent-cache"), [=](std::string&) {
-        return std::make_unique<MixedExecutionPlugin>(parentId, childId, probe);
+        return MakeMixedPlugin(parentId, childId, probe);
     });
     std::unique_ptr<PluginHostApp> child;
     if (separateInstance) {
         child =
             std::make_unique<PluginHostApp>(HostConfiguration(options.rpcEndpoint, "child-cache"), [=](std::string&) {
-                return std::make_unique<MixedExecutionPlugin>(childId, childId, probe);
+                return MakeMixedPlugin(childId, childId, probe);
             });
     }
     test::ScopeExit cleanup([&] {
@@ -327,28 +361,22 @@ private:
     std::size_t m_released = 0;
 };
 
-class ConcurrentExecutionPlugin final : public Plugin
+std::shared_ptr<AbiPlugin> MakeConcurrentPlugin(
+    std::string id, std::size_t index, std::shared_ptr<ConcurrentExecutionGate> gate
+)
 {
-public:
-    ConcurrentExecutionPlugin(std::string id, std::size_t index, std::shared_ptr<ConcurrentExecutionGate> gate)
-        : Plugin(
-              {{std::move(id), "1.0.0"}, {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}}},
-              "独立并发闸门测试", {8, 1, 1024, 1024, 1024}
-          )
-        , m_index(index)
-        , m_gate(std::move(gate))
-    {
-    }
-    ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext&) override
-    {
-        m_gate->Enter(m_index);
-        return ExecutorOutcome::Succeeded("{}");
-    }
-
-private:
-    std::size_t m_index;
-    std::shared_ptr<ConcurrentExecutionGate> m_gate;
-};
+    PluginAdvertisement publication;
+    publication.contract = {{std::move(id), "1.0.0"}, {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}}};
+    publication.displayName = "独立并发闸门测试";
+    publication.publishedLimits = {8, 1, 1024, 1024, 1024};
+    return test_fixture::MakeAbiPlugin(
+        std::move(publication),
+        [gate = std::move(gate), index](const dcp_plugin_call&, dcp_plugin_buffer& output) {
+            gate->Enter(index);
+            return test_fixture::ReturnBytes(output, "{}");
+        }
+    );
+}
 
 class IndependentConcurrencyTest : public UnifiedExecutionTest
 {
@@ -371,12 +399,8 @@ TEST_F(IndependentConcurrencyTest, TwoFormalPluginsRunSixteenTasksAndQueueTheirN
     secondOptions.maxLiveSessions = 16;
     const std::string firstId = "test.concurrent.first";
     const std::string secondId = "test.concurrent.second";
-    PluginHostApp first(firstOptions, [=](std::string&) {
-        return std::make_unique<ConcurrentExecutionPlugin>(firstId, 0, gate);
-    });
-    PluginHostApp second(secondOptions, [=](std::string&) {
-        return std::make_unique<ConcurrentExecutionPlugin>(secondId, 1, gate);
-    });
+    PluginHostApp first(firstOptions, [=](std::string&) { return MakeConcurrentPlugin(firstId, 0, gate); });
+    PluginHostApp second(secondOptions, [=](std::string&) { return MakeConcurrentPlugin(secondId, 1, gate); });
     std::vector<std::future<test::HttpCallResult>> replies;
     test::ScopeExit cleanup([&] {
         gate->Open();
@@ -428,36 +452,40 @@ TEST_F(IndependentConcurrencyTest, TwoFormalPluginsRunSixteenTasksAndQueueTheirN
     EXPECT_EQ(gate->Counts(1), (std::pair<std::size_t, std::size_t>{8, 8}));
 }
 
-class BatchExecutionPlugin final : public Plugin
+std::shared_ptr<AbiPlugin> MakeBatchPlugin(std::atomic<bool>& unwound, std::atomic<int32_t>& invokeStatus)
 {
-public:
-    BatchExecutionPlugin(std::shared_ptr<std::atomic<bool>> unwound, std::shared_ptr<std::atomic<bool>> authorCaught)
-        : Plugin(
-              {{"test.unified.batch", "1.0.0"}, {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}}},
-              "子调用故障收尾测试", {1, 2, 4096, 1024, 1024}
-          )
-        , m_unwound(std::move(unwound))
-        , m_authorCaught(std::move(authorCaught))
-    {
-    }
-
-    ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext& context) override
-    {
-        test::ScopeExit reportUnwind([state = m_unwound] { state->store(true); });
-        try {
-            (void)context.ForPlugin("test.unified.child")
-                .Call("double", std::vector<std::string>{"first", "pending"}, {2, CallFailurePolicy::kCollectAll});
-        } catch (const std::exception&) {
-            m_authorCaught->store(true);
-            return ExecutorOutcome::Succeeded("执行中断意外进入作者恢复路径");
+    PluginAdvertisement publication;
+    publication.contract = {
+        {"test.unified.batch", "1.0.0"}, {{"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}}
+    };
+    publication.displayName = "子调用故障收尾测试";
+    publication.publishedLimits = {1, 2, 4096, 1024, 1024};
+    return test_fixture::MakeAbiPlugin(
+        std::move(publication),
+        [&unwound, &invokeStatus](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+            test::ScopeExit reportUnwind([&] { unwound.store(true); });
+            const dcp_plugin_children children{
+                Borrow("test.unified.child"),
+                Borrow("double"),
+                2,
+                2,
+                DCP_PLUGIN_COLLECT_ALL,
+                nullptr,
+                [](void*, uint64_t index, dcp_plugin_bytes* input) -> int32_t {
+                    *input = Borrow(index == 0 ? "first" : "pending");
+                    return DCP_PLUGIN_OK;
+                },
+                [](void*, uint64_t, const dcp_plugin_child_result*) -> int32_t { return DCP_PLUGIN_OK; }
+            };
+            const auto status = call.workflow->invoke(call.user, &children);
+            invokeStatus.store(status);
+            if (status != DCP_PLUGIN_OK) {
+                return status;
+            }
+            return test_fixture::ReturnBytes(output, "unexpected");
         }
-        return ExecutorOutcome::Succeeded("unexpected");
-    }
-
-private:
-    const std::shared_ptr<std::atomic<bool>> m_unwound;
-    const std::shared_ptr<std::atomic<bool>> m_authorCaught;
-};
+    );
+}
 
 class PendingChild final
 {
@@ -493,8 +521,8 @@ TEST(UnifiedExecutionFaultTest, StopDuringLocalResumeWaitUsesBoundedCleanupAndPr
         std::atomic<int> dispatched{0};
         std::atomic<int> firstCancellations{0};
         std::atomic<int> pendingCancellations{0};
-        auto unwound = std::make_shared<std::atomic<bool>>(false);
-        auto authorCaught = std::make_shared<std::atomic<bool>>(false);
+        std::atomic<bool> unwound{false};
+        std::atomic<int32_t> invokeStatus{DCP_PLUGIN_INTERNAL};
         auto cleanupActivity = std::make_shared<RuntimeActivity>(1);
         auto blockedCleanup = cleanupActivity->Acquire({});
         PendingChild pending;
@@ -518,7 +546,7 @@ TEST(UnifiedExecutionFaultTest, StopDuringLocalResumeWaitUsesBoundedCleanupAndPr
             pending.Retain(std::move(done));
             return [&] { ++pendingCancellations; };
         };
-        ExecutionRuntime runtime(std::make_shared<BatchExecutionPlugin>(unwound, authorCaught), std::move(options));
+        ExecutionRuntime runtime(MakeBatchPlugin(unwound, invokeStatus), std::move(options));
         test::ScopeExit cleanup([&] {
             // 异步通信尾部最后释放，之后才能要求统一运行机制完成真实排空。
             blockedCleanup.Reset();
@@ -544,9 +572,9 @@ TEST(UnifiedExecutionFaultTest, StopDuringLocalResumeWaitUsesBoundedCleanupAndPr
         budget.binding = execution_contract::ExecutionBinding{
             "parent", "root", "control-instance", "node-instance", "plugin-instance"
         };
-        auto promise = std::make_shared<std::promise<ExecutorOutcome>>();
+        auto promise = std::make_shared<std::promise<RuntimeOutcome>>();
         auto result = promise->get_future();
-        runtime.CalculateAsync(std::move(request), std::move(budget), [promise](ExecutorOutcome outcome) {
+        runtime.CalculateAsync(std::move(request), std::move(budget), [promise](RuntimeOutcome outcome) {
             promise->set_value(std::move(outcome));
         });
         const auto resumeDeadline = std::chrono::steady_clock::now() + 1s;
@@ -556,19 +584,19 @@ TEST(UnifiedExecutionFaultTest, StopDuringLocalResumeWaitUsesBoundedCleanupAndPr
         ASSERT_EQ(runtime.Snapshot().resumeQueued, 1U);
         runtime.RequestStop();
         // 逻辑停止可以先回包，但实际作者栈须等待清理额度才能展开。
-        EXPECT_FALSE(unwound->load());
+        EXPECT_FALSE(unwound.load());
         blockedCleanup.Reset();
         ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
-        const auto outcome = result.get();
+        const auto outcome = std::move(result.get().outcome);
         EXPECT_FALSE(outcome.IsSucceeded());
-        EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kStopping);
         EXPECT_TRUE(outcome.ExecutionMayContinue());
         const auto unwindDeadline = std::chrono::steady_clock::now() + 1s;
-        while (!unwound->load() && std::chrono::steady_clock::now() < unwindDeadline) {
+        while (!unwound.load() && std::chrono::steady_clock::now() < unwindDeadline) {
             std::this_thread::sleep_for(1ms);
         }
-        EXPECT_TRUE(unwound->load());
-        EXPECT_FALSE(authorCaught->load());
+        EXPECT_TRUE(unwound.load());
+        EXPECT_EQ(invokeStatus.load(), DCP_PLUGIN_STOPPED);
         EXPECT_EQ(dispatched.load(), 2);
         EXPECT_EQ(firstCancellations.load(), 1);
         EXPECT_EQ(pendingCancellations.load(), 1);

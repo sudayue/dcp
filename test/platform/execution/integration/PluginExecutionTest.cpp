@@ -26,6 +26,7 @@
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/AbiTestFixture.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/execution/PluginInstanceConfiguration.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
@@ -44,20 +45,15 @@ using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 using execution_contract::PayloadEncoding;
 
-class BytePlugin final : public plugin::Plugin
+class BytePluginFixture final
 {
 public:
-    explicit BytePlugin(PluginAdvertisement publication)
-        : plugin::Plugin(publication.contract, publication.displayName, publication.publishedLimits)
-    {
-    }
-    dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
-        override
+    int32_t Execute(const dcp_plugin_call& call, dcp_plugin_buffer& output)
     {
         ++calls;
         std::unique_lock<std::mutex> lock(m_mutex);
         m_condition.wait(lock, [this] { return !m_blocked; });
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.Input());
+        return plugin::test_fixture::ReturnBytes(output, std::string(plugin::View(call.input)));
     }
 
     void Block()
@@ -161,9 +157,14 @@ protected:
         process.payloadDirectory = m_filesDirectory / "plugin";
         m_pluginEndpoint = process.endpoint;
         m_app = std::make_unique<plugin::PluginHostApp>(std::move(process), [this](std::string&) {
-            auto executor = std::make_unique<BytePlugin>(m_descriptor);
+            auto executor = std::make_shared<BytePluginFixture>();
             m_observer = executor.get();
-            return executor;
+            return plugin::test_fixture::MakeAbiPlugin(
+                m_descriptor,
+                [executor](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+                    return executor->Execute(call, output);
+                }
+            );
         });
         std::string error;
         ASSERT_TRUE(m_app->Start(error)) << error;
@@ -293,7 +294,7 @@ protected:
     std::unique_ptr<PluginInvocationRpc> m_invocationRpc;
     brpc::Server m_server;
     std::unique_ptr<plugin::PluginHostApp> m_app;
-    BytePlugin* m_observer = nullptr;
+    BytePluginFixture* m_observer = nullptr;
     NodeExecutionClient m_nodeClient;
     std::filesystem::path m_filesDirectory;
     std::unique_ptr<TaskStream> m_streams;

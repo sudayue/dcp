@@ -48,7 +48,7 @@ dcp_add_gtest(dcp_plugin_host_lifecycle_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginHostLifecycleTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
     LIBS dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp_protocol_plugin_registration_service
-         dcp::brpc dcp::config pthread
+         dcp_plugin_abi nlohmann_json::nlohmann_json dcp::brpc dcp::config pthread
 )
 set_tests_properties(dcp_plugin_host_lifecycle_test PROPERTIES TIMEOUT 30)
 
@@ -137,7 +137,7 @@ dcp_add_gtest(dcp_plugin_unified_execution_test
     MODULE plugin_framework LAYER integration
     SOURCES integration/UnifiedExecutionTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test/support ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_platform_application dcp_plugin_application dcp_test_http_client dcp::identity dcp::brpc nlohmann_json::nlohmann_json pthread)
+    LIBS dcp_platform_application dcp_plugin_application dcp_plugin_abi dcp_test_http_client dcp::identity dcp::brpc nlohmann_json::nlohmann_json pthread)
 set_tests_properties(dcp_plugin_unified_execution_test PROPERTIES TIMEOUT 60)
 
 endif()
@@ -163,3 +163,7 @@ target_compile_definitions(dcp_plugin_abi_test PRIVATE
     DCP_ABI_BASELINE="$<TARGET_FILE:dcp_abi_fixture_baseline>"
     DCP_ABI_INCOMPLETE="$<TARGET_FILE:dcp_abi_fixture_incomplete>"
     DCP_ABI_FIXTURE="$<TARGET_FILE:dcp_abi_fixture_current>")
+
+foreach(target IN ITEMS dcp_plugin_child_calls_test dcp_plugin_execution_runtime_test dcp_plugin_runtime_test dcp_plugin_runtime_rpc_test dcp_plugin_task_delivery_test)
+    target_link_libraries(${target} PRIVATE dcp_plugin_abi nlohmann_json::nlohmann_json)
+endforeach()

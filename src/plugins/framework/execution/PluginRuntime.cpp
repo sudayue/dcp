@@ -100,14 +100,11 @@ private:
             if (auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.outcome.value)) {
                 outcome = {std::move(*failure), std::move(candidate.outcome.message)};
             } else {
-                auto& success = std::get<ExecutorSuccess>(candidate.outcome.value);
-                auto body = candidate.nativeBody ? std::move(*candidate.nativeBody)
-                                                 : payload::Payload(std::move(success.result));
                 execution_contract::ExecutionReceipt receipt{
                     assignment.selection.release, assignment.selection.operation, assignment.binding.pluginInstanceId
                 };
                 outcome = {
-                    TaskSuccess{assignment.selectedOutputEncoding, std::move(body), std::move(receipt)},
+                    TaskSuccess{assignment.selectedOutputEncoding, std::move(candidate.resultBody), std::move(receipt)},
                     std::move(candidate.outcome.message)
                 };
             }
@@ -143,7 +140,7 @@ private:
     }
 };
 
-PluginRuntime::PluginRuntime(PluginInstance plugin, PluginRuntimeOptions options)
+PluginRuntime::PluginRuntime(std::shared_ptr<AbiPlugin> plugin, PluginRuntimeOptions options)
     : m_plugin(std::move(plugin))
     , m_configuration(std::make_shared<const PluginInstanceConfiguration>(std::move(options.configuration)))
     , m_authorize(std::move(options.authorize))
@@ -154,7 +151,7 @@ PluginRuntime::PluginRuntime(PluginInstance plugin, PluginRuntimeOptions options
       ))
     , m_executions(std::make_shared<ExecutionTracker>())
 {
-    if (!std::visit([](const auto& instance) { return bool(instance); }, m_plugin) || !m_shutdown) {
+    if (!m_plugin || !m_shutdown) {
         throw std::invalid_argument("插件实体或停止信号缺失");
     }
     const auto& execution = m_configuration->execution;
@@ -217,19 +214,17 @@ TaskStreamContract PluginRuntime::Task::Contract() const
 
 TaskPayloadReceiverFactory PluginRuntime::Task::InputReceiver() const
 {
-    const auto* abi = std::get_if<std::shared_ptr<AbiPlugin>>(&m_owner.m_plugin);
-    if (!abi || !(*abi)->HasNativeInput()) {
+    const auto& plugin = m_owner.m_plugin;
+    if (!plugin->HasNativeInput()) {
         return {};
     }
-    return
-        [plugin =
-             *abi](PayloadEncoding, std::size_t size) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
-            try {
-                return plugin->BeginNativeInput(size);
-            } catch (const std::bad_alloc&) {
-                return storage::FileFailure{storage::FileCode::kCapacity, "插件输入接收容量不足"};
-            }
-        };
+    return [plugin](PayloadEncoding, std::size_t size) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+        try {
+            return plugin->BeginNativeInput(size);
+        } catch (const std::bad_alloc&) {
+            return storage::FileFailure{storage::FileCode::kCapacity, "插件输入接收容量不足"};
+        }
+    };
 }
 
 void PluginRuntime::Task::Execute(payload::Payload input, TaskDone done)
@@ -375,7 +370,7 @@ const PluginInstanceConfiguration& PluginRuntime::Configuration() const noexcept
 }
 const PluginPublication& PluginRuntime::Publication() const
 {
-    return std::visit([](const auto& instance) -> const PluginPublication& { return *instance; }, m_plugin);
+    return *m_plugin;
 }
 PluginAdvertisement PluginRuntime::Advertisement() const
 {

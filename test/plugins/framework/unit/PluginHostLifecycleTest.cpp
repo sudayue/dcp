@@ -15,7 +15,6 @@
 #include <future>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -27,11 +26,10 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "../PluginTestFixture.h"
+#include "../AbiTestFixture.h"
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "plugin_registration_service.pb.h"
-#include "plugins/framework/api/PluginCaller.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginProcessMain.h"
 #include "support/ExecutionFixture.h"
@@ -96,44 +94,34 @@ struct ExecutionGate
     std::atomic<int> destroyed{0};
 };
 
-class HostEchoExecutor final : public dcp::plugin::test_fixture::TestPlugin
+test_fixture::AbiTestCallbacks EchoCallbacks(std::shared_ptr<ExecutionGate> gate = {})
 {
-public:
-    explicit HostEchoExecutor(std::shared_ptr<ExecutionGate> gate = {})
-        : m_gate(std::move(gate))
-    {
-    }
-
-    ~HostEchoExecutor() override
-    {
-        if (m_gate) {
-            ++m_gate->destroyed;
-        }
-    }
-
-    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
-    {
-        if (m_gate) {
-            m_gate->entered.set_value();
-            m_gate->release.wait();
-            if (m_gate->observeApp) {
-                m_gate->observeApp();
+    test_fixture::AbiTestCallbacks callbacks;
+    callbacks.execute = [gate](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+        if (gate) {
+            gate->entered.set_value();
+            gate->release.wait();
+            if (gate->observeApp) {
+                gate->observeApp();
             }
         }
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.Input());
-    }
+        return test_fixture::ReturnBytes(output, std::string(View(call.input)));
+    };
+    callbacks.destroy = [gate] {
+        if (gate) {
+            ++gate->destroyed;
+        }
+    };
+    return callbacks;
+}
 
-private:
-    std::shared_ptr<ExecutionGate> m_gate;
-};
-
-PluginCreator Loader(
+HostPluginCreator Loader(
     std::atomic<int>& loads, PluginAdvertisement descriptor = Descriptor(), std::shared_ptr<ExecutionGate> gate = {}
 )
 {
     return [&loads, descriptor = std::move(descriptor), gate = std::move(gate)](std::string&) {
         ++loads;
-        return std::make_unique<test_fixture::PluginEntity>(descriptor, std::make_shared<HostEchoExecutor>(gate));
+        return test_fixture::MakeAbiPlugin(descriptor, EchoCallbacks(gate));
     };
 }
 
@@ -183,24 +171,6 @@ bool WaitUntil(const std::function<bool()>& predicate)
     return predicate();
 }
 
-class UnusedWorkflow final : public dcp::plugin::test_fixture::TestPlugin
-{
-public:
-    explicit UnusedWorkflow(std::atomic<int>& destroyed)
-        : m_destroyed(destroyed)
-    {
-    }
-    ~UnusedWorkflow() override { ++m_destroyed; }
-    ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext&) override
-    {
-        ADD_FAILURE() << "未启用的 Workflow 不应进入执行机制";
-        return ExecutorOutcome::Failed(ExecutionCode::kInternal, "未启用操作");
-    }
-
-private:
-    std::atomic<int>& m_destroyed;
-};
-
 TEST(PluginProcessDeathTest, SigtermDuringCreationPreservesQuitRequestAndCompletesRollback)
 {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -213,7 +183,7 @@ TEST(PluginProcessDeathTest, SigtermDuringCreationPreservesQuitRequestAndComplet
             const auto exitCode = RunConfiguredPluginProcess(
                 MakePluginProcessOptions(options),
                 [&quitObserved](auto&) -> HostPluginCreator {
-                    return [&quitObserved](std::string& error) -> std::unique_ptr<Plugin> {
+                    return [&quitObserved](std::string& error) -> std::shared_ptr<AbiPlugin> {
                         // Server 尚未启动，信号仍须进入正常退出路径。
                         std::raise(SIGTERM);
                         quitObserved = brpc::IsAskedToQuit();
@@ -235,16 +205,19 @@ TEST(PluginHostLifecycleTest, DisabledLoadedWorkflowDoesNotChangeStandaloneCompu
     options.platformEndpoint.clear();
     options.enabledOperations = {"echo.copy"};
     options.maxLiveSessions = 48;
-    std::atomic<int> unusedDestroyed{0};
+    std::atomic<int> destroyed{0};
     PluginHostApp app(options, [&](std::string&) {
         auto definition = Descriptor();
         definition.contract.operations.push_back(
             {"echo.workflow", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}
         );
-        return std::make_unique<test_fixture::PluginEntity>(
-            std::move(definition), std::make_shared<HostEchoExecutor>(),
-            std::make_shared<UnusedWorkflow>(unusedDestroyed)
-        );
+        auto callbacks = EchoCallbacks();
+        callbacks.execute = [](const dcp_plugin_call& call, dcp_plugin_buffer& output) {
+            EXPECT_EQ(View(call.operation), "echo.copy");
+            return test_fixture::ReturnBytes(output, std::string(View(call.input)));
+        };
+        callbacks.destroy = [&destroyed] { ++destroyed; };
+        return test_fixture::MakeAbiPlugin(std::move(definition), std::move(callbacks));
     });
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
@@ -255,8 +228,9 @@ TEST(PluginHostLifecycleTest, DisabledLoadedWorkflowDoesNotChangeStandaloneCompu
     EXPECT_EQ(status->advertisement.maxLiveSessions, 48U);
     EXPECT_EQ(status->advertisement.enabledOperations.size(), 1U);
     EXPECT_EQ(status->advertisement.contract.operations.size(), 2U);
-    EXPECT_EQ(unusedDestroyed.load(), 0);
+    EXPECT_EQ(destroyed.load(), 0);
     EXPECT_TRUE(app.Stop());
+    EXPECT_EQ(destroyed.load(), 1);
 }
 
 TEST(PluginHostLifecycleTest, RuntimeRpcCreatesNewInstanceOnRestart)
@@ -434,12 +408,12 @@ TEST(PluginHostLifecycleTest, InvalidFrozenAdvertisementIsRejectedBeforePayloadR
 TEST(PluginHostLifecycleTest, LoadFailureIsReportedAndLeavesAppRestartable)
 {
     std::atomic<int> loads{0};
-    PluginHostApp app(Options(), [&](std::string& error) -> std::unique_ptr<Plugin> {
+    PluginHostApp app(Options(), [&](std::string& error) -> std::shared_ptr<AbiPlugin> {
         if (++loads == 1) {
             error = "模拟包摘要不一致";
             return nullptr;
         }
-        return std::make_unique<test_fixture::PluginEntity>(Descriptor(), std::make_shared<HostEchoExecutor>());
+        return test_fixture::MakeAbiPlugin(Descriptor(), EchoCallbacks());
     });
     std::string error;
     EXPECT_FALSE(app.Start(error));
@@ -641,31 +615,6 @@ struct DestructionGate
     std::shared_future<void> release;
 };
 
-class TailBlockingExecutor final : public dcp::plugin::test_fixture::TestPlugin
-{
-public:
-    TailBlockingExecutor(std::shared_ptr<ExecutionGate> execution, std::shared_ptr<DestructionGate> destruction)
-        : m_execution(std::move(execution))
-        , m_destruction(std::move(destruction))
-    {
-    }
-    ~TailBlockingExecutor() override
-    {
-        m_destruction->entered.set_value();
-        m_destruction->release.wait();
-    }
-    ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
-    {
-        m_execution->entered.set_value();
-        m_execution->release.wait();
-        return ExecutorOutcome::Succeeded(request.Input());
-    }
-
-private:
-    std::shared_ptr<ExecutionGate> m_execution;
-    std::shared_ptr<DestructionGate> m_destruction;
-};
-
 TEST(PluginHostLifecycleTest, ConcurrentStopWaitsForCurrentRetryAfterUncleanAttempt)
 {
     auto execution = std::make_shared<ExecutionGate>();
@@ -677,9 +626,12 @@ TEST(PluginHostLifecycleTest, ConcurrentStopWaitsForCurrentRetryAfterUncleanAtte
     auto options = Options();
     options.shutdownTimeout = std::chrono::milliseconds(30);
     PluginHostApp app(options, [execution, destruction](std::string&) {
-        return std::make_unique<test_fixture::PluginEntity>(
-            Descriptor(), std::make_shared<TailBlockingExecutor>(execution, destruction)
-        );
+        auto callbacks = EchoCallbacks(execution);
+        callbacks.destroy = [destruction] {
+            destruction->entered.set_value();
+            destruction->release.wait();
+        };
+        return test_fixture::MakeAbiPlugin(Descriptor(), std::move(callbacks));
     });
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
@@ -715,21 +667,21 @@ TEST(PluginHostLifecycleTest, OwnedResourcesFailureRetainsExecutorAndOriginalDea
     options.shutdownTimeout = std::chrono::milliseconds(100);
     bool ready = false;
     int drains = 0;
-    std::optional<std::chrono::steady_clock::time_point> firstDeadline;
+    std::optional<uint64_t> firstRemainingNs;
     PluginHostApp app(options, [&](std::string&) {
-        auto entity =
-            std::make_unique<test_fixture::PluginEntity>(Descriptor(), std::make_shared<HostEchoExecutor>(gate));
-        entity->drain = [&](std::chrono::steady_clock::time_point deadline) {
+        auto callbacks = EchoCallbacks(gate);
+        callbacks.drain = [&](uint64_t remainingNs) {
             ++drains;
             EXPECT_EQ(gate->destroyed.load(), 0);
-            if (firstDeadline) {
-                EXPECT_EQ(deadline, *firstDeadline);
+            if (firstRemainingNs) {
+                EXPECT_LE(remainingNs, *firstRemainingNs);
+                *firstRemainingNs = remainingNs;
             } else {
-                firstDeadline = deadline;
+                firstRemainingNs = remainingNs;
             }
-            return ready;
+            return ready ? DCP_PLUGIN_OK : DCP_PLUGIN_STOPPED;
         };
-        return entity;
+        return test_fixture::MakeAbiPlugin(Descriptor(), std::move(callbacks));
     });
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
@@ -746,20 +698,14 @@ TEST(PluginHostLifecycleTest, OwnedResourcesFailureRetainsExecutorAndOriginalDea
     EXPECT_EQ(drains, completedDrains);
 }
 
-TEST(PluginHostLifecycleTest, OwnedResourcesExceptionCanBeRetriedWithoutDestruction)
+TEST(PluginHostLifecycleTest, OwnedResourcesErrorCanBeRetriedWithoutDestruction)
 {
     const auto gate = std::make_shared<ExecutionGate>();
     bool fail = true;
     PluginHostApp app(Options(), [&](std::string&) {
-        auto entity =
-            std::make_unique<test_fixture::PluginEntity>(Descriptor(), std::make_shared<HostEchoExecutor>(gate));
-        entity->drain = [&](std::chrono::steady_clock::time_point) {
-            if (fail) {
-                throw std::runtime_error("测试资源尚未退出");
-            }
-            return true;
-        };
-        return entity;
+        auto callbacks = EchoCallbacks(gate);
+        callbacks.drain = [&](uint64_t) { return fail ? DCP_PLUGIN_INTERNAL : DCP_PLUGIN_OK; };
+        return test_fixture::MakeAbiPlugin(Descriptor(), std::move(callbacks));
     });
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
@@ -777,27 +723,27 @@ TEST(PluginHostLifecycleTest, FailedInitializationDrainsOwnedPartialResourcesBef
     std::atomic<int> initialized{0};
     std::atomic<int> drains{0};
     bool clean = false;
-    std::optional<std::chrono::steady_clock::time_point> firstDeadline;
+    std::optional<uint64_t> firstRemainingNs;
     auto gate = std::make_shared<ExecutionGate>();
     PluginHostApp app(options, [&](std::string&) {
         ++creations;
-        auto entity =
-            std::make_unique<test_fixture::PluginEntity>(Descriptor(), std::make_shared<HostEchoExecutor>(gate));
-        entity->initialize = [&](const PluginExecutionConfig&, std::string& error) {
+        auto callbacks = EchoCallbacks(gate);
+        callbacks.initialize = [&](uint64_t, dcp_plugin_emit emit, void* user) {
             ++initialized;
-            error = "模拟部分初始化失败";
-            return false;
+            emit(user, DCP_PLUGIN_MESSAGE, Borrow("模拟部分初始化失败"));
+            return DCP_PLUGIN_FAILED;
         };
-        entity->drain = [&](std::chrono::steady_clock::time_point deadline) {
+        callbacks.drain = [&](uint64_t remainingNs) {
             ++drains;
-            if (firstDeadline) {
-                EXPECT_EQ(deadline, *firstDeadline);
+            if (firstRemainingNs) {
+                EXPECT_LE(remainingNs, *firstRemainingNs);
+                *firstRemainingNs = remainingNs;
             } else {
-                firstDeadline = deadline;
+                firstRemainingNs = remainingNs;
             }
-            return clean;
+            return clean ? DCP_PLUGIN_OK : DCP_PLUGIN_STOPPED;
         };
-        return entity;
+        return test_fixture::MakeAbiPlugin(Descriptor(), std::move(callbacks));
     });
     std::string error;
     EXPECT_FALSE(app.Start(error));
@@ -814,7 +760,7 @@ TEST(PluginHostLifecycleTest, FailedInitializationDrainsOwnedPartialResourcesBef
     EXPECT_GE(drains.load(), 2);
 }
 
-TEST(PluginHostLifecycleTest, ThrowingInitializationDrainsAndCleanRetryCreatesNewEntity)
+TEST(PluginHostLifecycleTest, FailedAbiInitializationDrainsAndCleanRetryCreatesNewEntity)
 {
     auto options = Options();
     options.platformEndpoint.clear();
@@ -823,19 +769,19 @@ TEST(PluginHostLifecycleTest, ThrowingInitializationDrainsAndCleanRetryCreatesNe
     auto gate = std::make_shared<ExecutionGate>();
     PluginHostApp app(options, [&](std::string&) {
         const int generation = ++creations;
-        auto entity =
-            std::make_unique<test_fixture::PluginEntity>(Descriptor(), std::make_shared<HostEchoExecutor>(gate));
-        entity->initialize = [generation](const PluginExecutionConfig&, std::string&) {
+        auto callbacks = EchoCallbacks(gate);
+        callbacks.initialize = [generation](uint64_t, dcp_plugin_emit emit, void* user) {
             if (generation == 1) {
-                throw std::runtime_error("模拟资源初始化异常");
+                emit(user, DCP_PLUGIN_MESSAGE, Borrow("模拟资源初始化异常"));
+                return DCP_PLUGIN_INTERNAL;
             }
-            return true;
+            return DCP_PLUGIN_OK;
         };
-        entity->drain = [&](std::chrono::steady_clock::time_point) {
+        callbacks.drain = [&](uint64_t) {
             ++drains;
-            return true;
+            return DCP_PLUGIN_OK;
         };
-        return entity;
+        return test_fixture::MakeAbiPlugin(Descriptor(), std::move(callbacks));
     });
     std::string error;
     EXPECT_FALSE(app.Start(error));
@@ -979,30 +925,6 @@ private:
     const std::string m_childInstance;
 };
 
-class LargeChildWorkflow final : public dcp::plugin::test_fixture::TestPlugin
-{
-public:
-    explicit LargeChildWorkflow(std::size_t expectedSize)
-        : m_expectedSize(expectedSize)
-    {
-    }
-    ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext& context) override
-    {
-        auto result = context.ForPlugin("test.child").Call("child.large", "{}");
-        if (!result.IsSucceeded()) {
-            return {std::get<execution_contract::ExecutionFailure>(std::move(result.value)), std::move(result.message)};
-        }
-        const auto& bytes = std::get<ExecutionSuccess>(result.value).resultData;
-        if (bytes.size() != m_expectedSize || bytes.front() != 'x' || bytes.back() != 'x') {
-            return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "子结果没有完整接管");
-        }
-        return ExecutorOutcome::Succeeded("ok");
-    }
-
-private:
-    const std::size_t m_expectedSize;
-};
-
 TEST(PluginHostLifecycleTest, SharedCacheAcceptsChildResultLargerThanParentOperationLimits)
 {
     const auto directory = std::filesystem::temp_directory_path() / ("dcp-host-child-cache-" + GenerateUuidV4());
@@ -1038,9 +960,38 @@ TEST(PluginHostLifecycleTest, SharedCacheAcceptsChildResultLargerThanParentOpera
     options.maxPayloadCacheSize = 4 * childBytes.size();
     auto publication = Descriptor();
     PluginHostApp app(options, [publication, size = childBytes.size()](std::string&) {
-        return std::make_unique<test_fixture::PluginEntity>(
-            publication, nullptr, std::make_shared<LargeChildWorkflow>(size)
-        );
+        return test_fixture::MakeAbiPlugin(publication, [size](const dcp_plugin_call& call, dcp_plugin_buffer& out) {
+            struct Verification
+            {
+                std::size_t expected;
+                bool valid = false;
+            } verification{size};
+            const dcp_plugin_children children{
+                Borrow("test.child"),
+                Borrow("child.large"),
+                1,
+                1,
+                DCP_PLUGIN_COLLECT_ALL,
+                &verification,
+                [](void*, uint64_t, dcp_plugin_bytes* input) -> int32_t {
+                    *input = Borrow("{}");
+                    return DCP_PLUGIN_OK;
+                },
+                [](void* user, uint64_t, const dcp_plugin_child_result* result) -> int32_t {
+                    auto& state = *static_cast<Verification*>(user);
+                    const auto bytes = View(result->output);
+                    state.valid = result->code == DCP_PLUGIN_OK && !bytes.empty() && bytes.size() == state.expected &&
+                                  bytes.front() == 'x' && bytes.back() == 'x';
+                    return DCP_PLUGIN_OK;
+                }
+            };
+            const auto status = call.workflow->invoke(call.user, &children);
+            EXPECT_TRUE(verification.valid) << "子结果没有完整接管";
+            if (status != DCP_PLUGIN_OK || !verification.valid) {
+                return int32_t{DCP_PLUGIN_FAILED};
+            }
+            return test_fixture::ReturnBytes(out, "ok");
+        });
     });
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;

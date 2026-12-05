@@ -331,7 +331,18 @@ struct AbiPlugin::Input
 };
 
 AbiPlugin::AbiPlugin(std::shared_ptr<AbiPluginInstance> instance, const json& description, fs::path snapshotPath)
-    : PluginPublication(ReadContract(description), description.at("display_name"), Limits(description.at("limits")))
+    : AbiPlugin(
+          std::move(instance),
+          PluginPublication(
+              ReadContract(description), description.at("display_name"), Limits(description.at("limits"))
+          ),
+          std::move(snapshotPath)
+      )
+{
+}
+
+AbiPlugin::AbiPlugin(std::shared_ptr<AbiPluginInstance> instance, PluginPublication publication, fs::path snapshotPath)
+    : PluginPublication(std::move(publication))
     , m_instance(std::move(instance))
     , m_snapshotPath(std::move(snapshotPath))
 {
@@ -480,9 +491,6 @@ RuntimeOutcome AbiPlugin::Execute(HostedCall& invocation)
             FailureCode(status, invocation), std::move(state.message.text), std::move(state.message.diagnostics),
             state.message.externalCode
         );
-    }
-    if (output->buffer.bytes.size > request.operation.maxResultBytes) {
-        return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "插件结果超过本次调用额度");
     }
     if (!output->buffer.release) {
         return ExecutorOutcome::Succeeded({}, std::move(state.message.text));

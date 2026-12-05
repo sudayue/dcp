@@ -102,10 +102,15 @@ struct HostPolicy
                 } else {
                     policy.threads = field.get<std::size_t>();
                 }
-            } else if (key == "timeout_overridable") {
-                policy.timeoutOverridable = field.get<bool>();
-            } else if (key == "instance_overridable") {
-                policy.instanceOverridable = field.get<bool>();
+            } else if (key == "timeout_overridable" || key == "instance_overridable") {
+                if (!field.is_boolean()) {
+                    throw std::invalid_argument("插件 host 策略字段 " + key + " 必须为布尔值");
+                }
+                if (key == "timeout_overridable") {
+                    policy.timeoutOverridable = field.get<bool>();
+                } else {
+                    policy.instanceOverridable = field.get<bool>();
+                }
             } else {
                 throw std::invalid_argument("未知插件 host 策略字段：" + key);
             }
@@ -227,7 +232,7 @@ int Run(PluginCommand& command)
         return 0;
     }
     std::string error;
-    auto plugin = std::get<std::shared_ptr<AbiPlugin>>(creator(error));
+    auto plugin = creator(error);
     const auto effective = PreparePluginInstance(*plugin, options, "");
     if (command.mode == PluginCommandMode::kDescribeConfig) {
         publication.update(DescribePluginInstance(*plugin, options, effective));

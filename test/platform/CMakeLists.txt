@@ -70,7 +70,7 @@ dcp_add_gtest(dcp_platform_api_service_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/integration/PlatformHttpServiceTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp::identity dcp_test_http_client dcp::brpc dcp::log nlohmann_json::nlohmann_json
+    LIBS dcp_plugin_abi dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp::identity dcp_test_http_client dcp::brpc dcp::log nlohmann_json::nlohmann_json
 )
 
 dcp_add_gtest(dcp_platform_api_route_test
@@ -107,7 +107,7 @@ dcp_add_gtest(dcp_platform_application_end_to_end_test
     MODULE platform LAYER system
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/system/PlatformEndToEndTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_plugin_application dcp::identity dcp_execution_codec dcp_protocol_node_control dcp_protocol_node_execution dcp_protocol_plugin_registration_service dcp_test_http_client dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
+    LIBS dcp_plugin_abi dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_plugin_application dcp::identity dcp_execution_codec dcp_protocol_node_control dcp_protocol_node_execution dcp_protocol_plugin_registration_service dcp_test_http_client dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
 )
 
 add_custom_command(TARGET dcp_platform_application_end_to_end_test POST_BUILD
@@ -130,14 +130,14 @@ dcp_add_gtest(dcp_platform_execution_instance_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/ExecutionInstanceTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp_plugin_rpc dcp::brpc
+    LIBS dcp_plugin_abi nlohmann_json::nlohmann_json dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp_plugin_rpc dcp::brpc
 )
 
 dcp_add_gtest(dcp_platform_execution_outcome_flow_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/ExecutionOutcomeFlowTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_rpc dcp_plugin_registration_rpc dcp::identity dcp_test_http_client dcp_execution_codec dcp::brpc nlohmann_json::nlohmann_json
+    LIBS dcp_plugin_abi dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_rpc dcp_plugin_registration_rpc dcp::identity dcp_test_http_client dcp_execution_codec dcp::brpc nlohmann_json::nlohmann_json
 )
 
 dcp_add_gtest(dcp_platform_job_values_test
@@ -238,7 +238,7 @@ dcp_add_gtest(dcp_platform_execution_plugin_execution_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/PluginExecutionTest.cpp
     INCLUDES ${DCP_EXECUTION_TEST_INCLUDES} ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp::identity
+    LIBS dcp_plugin_abi nlohmann_json::nlohmann_json dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp::identity
          dcp::brpc pthread)
 set_tests_properties(dcp_platform_execution_plugin_execution_test PROPERTIES TIMEOUT 30)
 
@@ -248,7 +248,7 @@ dcp_add_gtest(dcp_platform_application_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/integration/PlatformAppTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test/support
-    LIBS dcp_platform_application dcp_plugin_application dcp_test_http_client dcp::identity dcp::brpc
+    LIBS dcp_plugin_abi dcp_platform_application dcp_plugin_application dcp_test_http_client dcp::identity dcp::brpc
         dcp_plugin_registration_rpc dcp_protocol_task_lifecycle dcp_execution_codec nlohmann_json::nlohmann_json pthread
 )
 set_tests_properties(dcp_platform_application_test PROPERTIES TIMEOUT 45)
@@ -289,7 +289,7 @@ dcp_add_gtest(dcp_platform_execution_lifecycle_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/PlatformExecutionLifecycleTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test/support
         ${PROJECT_SOURCE_DIR}/test/support
-    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_plugin_application dcp_execution_codec dcp::identity
+    LIBS dcp_plugin_abi nlohmann_json::nlohmann_json dcp_platform_application dcp_platform_node_transport dcp_platform_task_transport dcp_platform_execution_transport dcp_platform_api dcp_plugin_application dcp_execution_codec dcp::identity
         dcp_protocol_node_control dcp_protocol_node_execution dcp_protocol_plugin_registration_service dcp::brpc)
 set_tests_properties(dcp_platform_execution_lifecycle_test PROPERTIES TIMEOUT 30)
 
