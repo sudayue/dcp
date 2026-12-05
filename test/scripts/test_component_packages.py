@@ -18,6 +18,14 @@ import time
 import urllib.error
 import urllib.request
 
+try:
+    import cbor2
+except ModuleNotFoundError as error:
+    if error.name != "cbor2":
+        raise
+    print("缺少声学测试依赖 cbor2", file=sys.stderr)
+    sys.exit(77)
+
 ROOT = Path(__file__).resolve().parents[2]
 # 跨仓系统测试显式传递 DCP 公共资源入口。
 os.environ["DCP_SOURCE_DIR"] = str(ROOT)
