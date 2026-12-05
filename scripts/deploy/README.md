@@ -45,7 +45,7 @@ glibc 和动态加载器仍由目标系统提供，构建机须遵守目标系�
 `tools/sqlite3` 是生产数据库查询使用的原生 CLI，通过 `$ORIGIN/../lib` 的 DT_RPATH
 与正式程序共用唯一的 `lib/libsqlite3.so`，其运行依赖一并纳入最小闭包。
 同步最终结果完整接收校验后移动交给 HTTP，发送缓冲实际释放后销毁正文，不创建最终结果文件或留存索引；Platform 的处理临时文件位于 `data/cache/`。旧 `data/results/` 数据保留，不参与启动与计算。
-默认声学实例使用 `data/plugins/acoustic/cache/`，原始输入副本位于 `data/plugins/acoustic/input_snapshots/`；
+默认声学实例使用 `data/plugins/acoustic/acoustic/cache/`，原始输入副本位于 `data/plugins/acoustic/acoustic/input_snapshots/`；
 自定义声学实例与 Model 部署装配使用 `data/plugins/<组件>/<实例名>/cache/`，模型包导入到 `plugins/model/models/`。
 缓存中的 UUID 子目录只是一次启动的隔离空间，不是任务目录；旧代无持有者后清理受管文件和空目录。
 顶层 `manifests/` 和 `data/db/plugin.db` 仍由框架维护，记录全局组件归属和插件静态身份。
@@ -485,7 +485,7 @@ status 在线与离线都读取投影并分别展示 process 与 registration �
 固定运行目录升级：全量安装器先停止旧看门狗并确认受管进程退出，在生命周期锁内依次迁移
 `db/ -> data/db/`、`result/ -> data/results/`、`plugins/<组件>/data/ -> data/plugins/<组件>/`、
 `plugins/<组件>/logs/ -> logs/plugins/<组件>/`、`log/ -> logs/console/`。SQLite 主库及 sidecar 随整个目录一起移动。
-默认声学旧目录 `data/plugins/acoustic/acoustic/` 下的 cache/、input_snapshots/ 在同一事务内移到上级；
+默认声学实例原有的 cache/、input_snapshots/ 在同一事务内归入 `data/plugins/acoustic/acoustic/`；
 已空的旧目录移除，未知内容保留；实体目录目标已存在时拒绝覆盖，失败时恢复原布局。
 配置、数据、日志、管理 JSON 和数据库允许稳定软链接；JSON 原子更新真实目标，数据库使用真实目录。
 经过链接或包含链接的旧运行目录保留原位，不自动迁移或移动外部目标；其他实体目录仍按原规则迁移。

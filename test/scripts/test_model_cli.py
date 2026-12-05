@@ -53,11 +53,9 @@ class ModelCliTest(unittest.TestCase):
     def run_model(self, *arguments, **overrides):
         config = self.root / "instance.yaml"
         business = {"model_dir": str(overrides.pop("model_dir", self.package))}
-        config.write_text(json.dumps({"plugin_config": business, **overrides}))
+        config.write_text(json.dumps({"plugin_config": business, "instance_name": "model", **overrides}))
         command = [ARGS.model, f"--config={config}"]
-        if "--inspect" in arguments:
-            runner = subprocess.run
-        elif "--describe_config" in arguments:
+        if "--inspect" in arguments or "--describe_config" in arguments:
             runner = subprocess.run
         else:
             runner = run_bounded
@@ -65,7 +63,7 @@ class ModelCliTest(unittest.TestCase):
                       timeout=10, check=False)
 
     def inspect(self):
-        result = self.run_model("--inspect")
+        result = self.run_model("--describe_config")
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -118,7 +116,7 @@ class ModelCliTest(unittest.TestCase):
                                         endpoint="127.0.0.1:8740")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["model_dir"], str(self.package))
-        self.assertNotIn("model_dir", self.inspect())
+        self.assertEqual(self.inspect()["model_dir"], str(self.package))
         self.assertEqual((self.package / "model_info.json").read_bytes(), before)
 
     def test_acoustic_inspection_publishes_the_same_compatibility_without_configuration(self):
@@ -168,7 +166,7 @@ class ModelCliTest(unittest.TestCase):
 
         for overrides, message in (([], "plugin_config 必须为映射"), ({"model_dir": None}, "model_dir")):
             with self.subTest(overrides=overrides):
-                result = self.run_model("--inspect", package_arg, plugin_config=overrides)
+                result = self.run_model("--describe_config", package_arg, plugin_config=overrides)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
 
@@ -188,7 +186,7 @@ class ModelCliTest(unittest.TestCase):
         self.assertIn(str(defaults), json.loads(inputs))
 
         defaults.write_text("[]")
-        result = self.run_model("--inspect", package_arg)
+        result = self.run_model("--describe_config", package_arg)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("插件业务配置必须为有效的 JSON 对象", result.stderr)
 
@@ -196,7 +194,7 @@ class ModelCliTest(unittest.TestCase):
         outside = self.root / "outside.json"
         outside.write_text(json.dumps({"model_dir": str(self.package)}))
         defaults.symlink_to(outside)
-        result = self.run_model("--inspect", package_arg)
+        result = self.run_model("--describe_config", package_arg)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("插件业务配置不得通过链接越出插件包", result.stderr)
 
@@ -205,7 +203,7 @@ class ModelCliTest(unittest.TestCase):
         self.metadata["version"] = "V9.4"
         self.write_metadata()
         before = (self.package / "model_info.json").read_bytes()
-        for mode in ("--inspect", "--describe_config", "--verify"):
+        for mode in ("--describe_config", "--verify"):
             with self.subTest(mode=mode):
                 result = self.run_model(mode, instance_name="defaulted", endpoint="127.0.0.1:8740")
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -218,7 +216,7 @@ class ModelCliTest(unittest.TestCase):
             with self.subTest(value=value):
                 self.metadata["model_version"] = value
                 self.write_metadata()
-                for mode in ("--inspect", "--describe_config", "--verify"):
+                for mode in ("--describe_config", "--verify"):
                     result = self.run_model(mode)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertTrue("model_version" in result.stderr or "模型版本" in result.stderr)
@@ -233,20 +231,53 @@ class ModelCliTest(unittest.TestCase):
             with self.subTest(value=value):
                 self.metadata["success_return_codes"] = value
                 self.write_metadata()
-                result = self.run_model("--inspect")
+                result = self.run_model("--describe_config")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("success_return_codes", result.stderr)
 
-    def test_inspect_ignores_startup_resources_and_keeps_package_description_pure(self):
-        descriptor = self.inspect()
+    def test_inspect_rejects_instance_config_before_reading_business_data(self):
         before = (self.package / "model_info.json").read_bytes()
         result = self.run_model("--inspect", max_running=0, execution_timeout=0, instance_name="another-deployment")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), descriptor)
-        for field in ("max_running", "execution_timeout", "instance_name", "endpoint"):
-            self.assertNotIn(field, descriptor)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("不接受实例 config", result.stderr)
         self.assertEqual((self.package / "model_info.json").read_bytes(), before)
         self.assertFalse((self.root / "logs/plugins/model").exists())
+
+    def test_host_policy_rejects_unknown_keys(self):
+        package = self.root / "acoustic-policy"
+        shutil.copytree(ARGS.acoustic_package, package)
+        # 使用真实 C 入口构造含未知策略字段的发布描述。
+        library = package / "unknown.so"
+        source = package / "unknown.c"
+        source.write_text("""
+#include <dcp/plugin/Abi.h>
+static int32_t create(dcp_plugin_bytes b, dcp_plugin_instance** p, dcp_plugin_emit e, void* u)
+{ *p = (dcp_plugin_instance*)p; return DCP_PLUGIN_OK; }
+static int32_t describe(dcp_plugin_instance* p, dcp_plugin_emit e, void* u)
+{ const char doc[] = "{\\"host\\":{\\"snapshots\\":true}}"; e(u, DCP_PLUGIN_DESCRIPTION, (dcp_plugin_bytes){doc, sizeof(doc)-1}); return DCP_PLUGIN_OK; }
+static int32_t init(dcp_plugin_instance* p, uint64_t n, dcp_plugin_emit e, void* u) { return 0; }
+static int32_t execute(dcp_plugin_instance* p, const dcp_plugin_call* c, dcp_plugin_buffer* b) { return 0; }
+static int32_t drain(dcp_plugin_instance* p, uint64_t n) { return 0; }
+static void destroy(dcp_plugin_instance* p) {}
+int32_t dcp_plugin_entry_v1(dcp_plugin_api* p)
+{ const dcp_plugin_api api = {sizeof(api), create, describe, init, execute, drain, destroy, 0, 0}; return dcp_plugin_publish_api(p, &api); }
+""")
+        subprocess.run(["cc", "-shared", "-fPIC", "-I" + str(ROOT / "sdk/include"), str(source), "-o", str(library)],
+                       check=True, timeout=10)
+        manifest_path = package / "plugin.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["library"] = library.name
+        manifest_path.write_text(json.dumps(manifest))
+        result = subprocess.run([ARGS.acoustic, f"--package={package}", "--inspect"], cwd=self.root,
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("未知插件 host 策略字段：snapshots", result.stderr)
+        manifest["snapshots"] = True
+        manifest_path.write_text(json.dumps(manifest))
+        result = subprocess.run([ARGS.acoustic, f"--package={package}", "--inspect"], cwd=self.root,
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("未知插件清单字段：snapshots", result.stderr)
 
     def test_describe_validates_startup_profile_and_effective_capacity_without_loading_library(self):
         self.metadata["max_concurrency"] = 3
@@ -279,7 +310,7 @@ class ModelCliTest(unittest.TestCase):
         for value in ("{}", f"model_dir: {self.package}",
                       "plugin_config:\n  model_dir: ''", "plugin_config:\n  model_dir: null"):
             config.write_text(value)
-            result = subprocess.run([ARGS.model, f"--config={config}", "--inspect"], cwd=self.root,
+            result = subprocess.run([ARGS.model, f"--config={config}", "--describe_config"], cwd=self.root,
                                     capture_output=True, text=True, timeout=5, check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("model_dir", result.stderr)
@@ -317,7 +348,7 @@ class ModelCliTest(unittest.TestCase):
                 self.assertFalse((self.root / "logs/plugins/model").exists())
 
     def test_unknown_and_retired_yaml_keys_do_not_affect_supported_configuration(self):
-        for mode in ("--inspect", "--verify", "--describe_config"):
+        for mode in ("--describe_config", "--verify"):
             for extra in ({"endpont": "bad"}, {"logging": {"leve": "DEBUG"}}, {"plugin_db": "old.db"}):
                 with self.subTest(mode=mode, extra=extra):
                     result = self.run_model(mode, **extra)
@@ -339,14 +370,14 @@ class ModelCliTest(unittest.TestCase):
                 if value is None:
                     self.metadata.pop("function_type")
                 self.write_metadata()
-                result = self.run_model("--inspect")
+                result = self.run_model("--describe_config")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("function_type", result.stderr)
                 self.assertFalse((self.root / "logs/plugins/model").exists())
 
     def test_inspect_and_bounded_verify_need_no_endpoint_options(self):
         before = self.database.read_bytes()
-        for mode in ("--inspect", "--verify"):
+        for mode in ("--describe_config", "--verify"):
             with self.subTest(mode=mode):
                 result = self.run_model(mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -400,7 +431,7 @@ class ModelCliTest(unittest.TestCase):
     def test_package_id_if_present_must_match_catalogue(self):
         self.metadata["id"] = 2
         self.write_metadata()
-        result = self.run_model("--inspect")
+        result = self.run_model("--describe_config")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("身份", result.stderr)
 
@@ -436,6 +467,15 @@ class ModelCliTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("MissingExport", result.stderr)
 
+    def test_enabled_operations_must_be_a_nonempty_subset(self):
+        for selection in ([], None, ["not_published"]):
+            with self.subTest(selection=selection):
+                result = self.run_model("--describe_config", enabled_operations=selection)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+        result = self.run_model("--describe_config", enabled_operations=["model.invoke"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["enabled_operations"], ["model.invoke"])
+
     def test_dynamic_endpoint_and_capacity_increase_rejected(self):
         self.prepare_identity_database()
         result = self.run_model(endpoint="127.0.0.1:0")
@@ -463,7 +503,7 @@ class ModelCliTest(unittest.TestCase):
                 original = self.metadata[key]
                 self.metadata[key] = value
                 self.write_metadata()
-                result = self.run_model("--inspect")
+                result = self.run_model("--describe_config")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(key, result.stderr)
                 self.metadata[key] = original
@@ -472,7 +512,7 @@ class ModelCliTest(unittest.TestCase):
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("INSERT INTO plugin VALUES('model.test.2','同名','model','test','2','外部测试模型')")
         before = self.database.read_bytes()
-        result = self.run_model("--inspect")
+        result = self.run_model("--describe_config")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.database.read_bytes(), before)
         self.assertFalse(result.stdout)
@@ -490,7 +530,7 @@ class ModelCliTest(unittest.TestCase):
         self.metadata["model_version"] = "V9.0"
         self.write_metadata()
         before = self.database.read_bytes()
-        for mode in ("--inspect", "--verify"):
+        for mode in ("--describe_config", "--verify"):
             with self.subTest(mode=mode):
                 result = self.run_model(mode)
                 self.assertEqual(result.returncode, 0, result.stderr)

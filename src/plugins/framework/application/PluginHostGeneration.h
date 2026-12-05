@@ -28,7 +28,7 @@ class PluginHostGeneration final
 {
 public:
     PluginHostGeneration(
-        PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown,
+        PluginProcessOptions& options, const HostPluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown,
         process::ManagedProcess* management
     );
     ~PluginHostGeneration();
@@ -51,13 +51,13 @@ private:
     };
     PluginProcessOptions& m_options;
     process::ManagedProcess* m_management;
-    const PluginCreator& m_creator;
+    const HostPluginCreator& m_creator;
     const std::string m_instanceId;
     std::shared_ptr<storage::FileStore> m_files;
     std::shared_ptr<TaskStream> m_streams;
     std::shared_ptr<TaskInvocationClient> m_nodeClient;
     std::unique_ptr<RegistrationSession> m_registration;
-    std::shared_ptr<Plugin> m_plugin;
+    PluginInstance m_plugin;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::unique_ptr<PluginTaskEndpoint> m_endpoint;
     std::shared_ptr<PluginShutdown> m_shutdown;

@@ -242,7 +242,6 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
         pairs += [("dcp_platform_task", "dcp_platform_execution")]
         pairs += [("dcp_platform_node_client", "dcp_platform_node_session")]
         pairs += [(source, "dcp_platform_node") for source in CHECKER.NODE_SESSION]
-        pairs += [("dcp_plugin_runtime", target) for target in CHECKER.PLUGIN_INPUT]
         pairs += [(source, "dcp_plugin_runtime") for source in CHECKER.PLUGIN_INPUT]
         pairs += [("dcp_plugin_api", target) for target in
                   ("dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_storage", "SQLite::SQLite3", "protobuf::libprotobuf")]
@@ -261,7 +260,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             ("dcp_platform_node_client", "dcp_platform_node_values"),
             ("dcp_plugin_application", "dcp_plugin_rpc"),
             ("dcp_plugin_application", "dcp_plugin_input_snapshot"),
-            ("dcp_plugin_json_input", "dcp_plugin_api")
+            ("dcp_plugin_runtime", "dcp_plugin_input_snapshot")
         ])))
 
     def test_node_client_cannot_reintroduce_session_implementation_through_alias_or_headers(self):
@@ -370,9 +369,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
     def test_module_dependency_rules_cover_explicit_headers_and_runtime_closure(self):
         for source, header in (("src/platform/task/TaskCoordinator.cpp", "job/JobTypes.h"),
                                ("src/platform/node/NodeSession.cpp", "node/NodeService.h"),
-                               ("src/plugins/framework/execution/PluginRuntime.cpp",
-                                "plugins/framework/input/JsonInput.h"),
-                               ("src/plugins/framework/input/JsonInput.cpp",
+                               ("src/plugins/framework/input/InputSnapshotWriter.cpp",
                                 "plugins/framework/execution/PluginRuntime.h")):
             with self.subTest(source=source, header=header):
                 self.assertTrue(CHECKER.layer_source_errors(ROOT / source, f'#include "{header}"'))
@@ -380,7 +377,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
             "dcp_platform_task", [ROOT / "src/platform/job/JobTypes.h"]))
         self.assertTrue(CHECKER.runtime_header_errors(
             "dcp_platform_node_session", [ROOT / "src/platform/node/NodeService.h"]))
-        self.assertTrue(CHECKER.runtime_header_errors(
+        self.assertEqual([], CHECKER.runtime_header_errors(
             "dcp_plugin_runtime", [ROOT / "src/plugins/framework/input/InputSnapshotWriter.h"]))
         self.assertEqual([], CHECKER.runtime_header_errors(
             "dcp_platform_node_session", [ROOT / "src/platform/node/NodeTypes.h"]))
@@ -630,7 +627,7 @@ libdcp_new.so: CXX_SHARED_LIBRARY_LINKER__dcp_new_Debug
                        ROOT / "plugins/acoustic/algorithm/FastAcousticOutput.h",
                        ROOT / "plugins/acoustic/algorithm/include/bhc_interface.h",
                        ROOT / "plugins/acoustic/algorithm/include/AcousticResult.h",
-                       ROOT / "src/plugins/framework/input/JsonInput.h",
+                       ROOT / "src/plugins/framework/input/InputSnapshotWriter.h",
                        ROOT / "src/contracts/execution/ExecutionCode.h",
                        Path("/opt/include/nlohmann/json.hpp"),
                        Path("/opt/include/Eigen/Core")):

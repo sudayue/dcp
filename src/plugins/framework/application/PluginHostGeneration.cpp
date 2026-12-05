@@ -13,6 +13,7 @@
 #include "infra/process/ProcessIdentity.h"
 #include "infra/storage/FileStore.h"
 #include "plugins/framework/delivery/PluginTaskRpcBinding.h"
+#include "plugins/framework/execution/AbiPlugin.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/framework/registration/RegistrationSession.h"
@@ -21,7 +22,7 @@
 
 namespace dcp::plugin {
 PluginHostGeneration::PluginHostGeneration(
-    PluginProcessOptions& options, const PluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown,
+    PluginProcessOptions& options, const HostPluginCreator& creator, std::shared_ptr<PluginShutdown> shutdown,
     process::ManagedProcess* management
 )
     : m_options(options)
@@ -43,18 +44,25 @@ PluginHostGeneration::~PluginHostGeneration()
 bool PluginHostGeneration::Start(std::string& error)
 {
     m_plugin = m_creator(error);
-    if (!m_plugin) {
+    if (!std::visit([](const auto& instance) { return bool(instance); }, m_plugin)) {
         if (error.empty()) {
             error = "插件创建规则未交付实体";
         }
         return false;
     }
-    auto configuration = PreparePluginInstance(*m_plugin, m_options, m_instanceId);
+    const auto& publication =
+        std::visit([](const auto& instance) -> const PluginPublication& { return *instance; }, m_plugin);
+    auto configuration = PreparePluginInstance(publication, m_options, m_instanceId);
     if (m_management) {
-        m_management->Describe(DescribePluginInstance(*m_plugin, m_options, configuration), configuration.instanceName);
+        m_management->Describe(
+            DescribePluginInstance(publication, m_options, configuration), configuration.instanceName
+        );
     }
     // 从这一刻开始，初始化失败或抛出也由本代保存并排空部分资源。
-    if (!m_plugin->InitializeResources(configuration.execution.author, error)) {
+    if (!std::visit(
+            [&](auto& instance) { return instance->InitializeResources(configuration.execution.author, error); },
+            m_plugin
+        )) {
         if (error.empty()) {
             error = "插件资源初始化失败";
         }
@@ -85,7 +93,6 @@ bool PluginHostGeneration::Start(std::string& error)
     PluginRuntimeOptions runtime;
     runtime.configuration = std::move(configuration);
     runtime.shutdown = m_shutdown;
-    runtime.hostedExecution = m_options.hostedExecution;
     runtime.files = m_files;
     if (m_nodeClient) {
         runtime.authorize = [client = m_nodeClient](
@@ -165,9 +172,11 @@ bool PluginHostGeneration::Drain()
     // 发送借用在归还外部缓冲后才归还额度。整代仍持有插件，传输线程只释放缓冲。
     bool clean = !m_streams || m_streams->WaitDrained(remaining());
     clean = (!m_runtime || m_runtime->WaitStopped()) && clean;
-    if (clean && m_plugin && !m_pluginResourcesDrained) {
+    if (clean && !m_pluginResourcesDrained) {
         try {
-            m_pluginResourcesDrained = m_plugin->DrainResourcesUntil(deadline);
+            m_pluginResourcesDrained = std::visit(
+                [deadline](auto& instance) { return !instance || instance->DrainResourcesUntil(deadline); }, m_plugin
+            );
         } catch (...) {
             m_pluginResourcesDrained = false;
         }

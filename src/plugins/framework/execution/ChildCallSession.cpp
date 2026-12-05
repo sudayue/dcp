@@ -751,7 +751,7 @@ struct ChildCallSession::Impl
                 if (StopRequested()) {
                     Terminate();
                 }
-                auto prepared = [&]() -> CallResult<WorkflowCall> {
+                auto prepared = [&]() -> PluginContextPorts::PreparedChild {
                     try {
                         return prepare(next);
                     } catch (const std::exception& error) {
@@ -800,6 +800,22 @@ struct ChildCallSession::Impl
         return results;
     }
 
+    void ReportProgress(WorkflowProgress progress)
+    {
+        if (!execution_contract::IsValidExecutionProgress(progress.stage, progress.completed, progress.total)) {
+            throw std::invalid_argument("工作流进度超出长度或数量范围");
+        }
+        if (StopRequested()) {
+            Terminate();
+        }
+        if (executionLease) {
+            executionLease->Progress({progress.stage, progress.completed, progress.total});
+        }
+        if (owner->options->progress) {
+            owner->options->progress(request.requestId, std::move(progress));
+        }
+    }
+
     PluginContextPorts MakePorts(std::function<bool()> stopRequested)
     {
         auto callChildren = [this](
@@ -808,17 +824,7 @@ struct ChildCallSession::Impl
                             ) {
             return std::get<std::vector<ExecutionOutcome>>(Call(std::move(invocations), options, std::move(consume)));
         };
-        auto reportProgress = [this](WorkflowProgress progress) {
-            if (StopRequested()) {
-                Terminate();
-            }
-            if (executionLease) {
-                executionLease->Progress({progress.stage, progress.completed, progress.total});
-            }
-            if (owner->options->progress) {
-                owner->options->progress(request.requestId, std::move(progress));
-            }
-        };
+        auto reportProgress = [this](WorkflowProgress progress) { ReportProgress(std::move(progress)); };
         auto callLazyChildren = [this](
                                     std::size_t count, PluginContextPorts::InputPreparer prepare, CallOptions options,
                                     PluginContextPorts::CallConsumer consume
@@ -859,6 +865,19 @@ PluginContextPorts ChildCallSession::MakePorts(std::function<bool()> stopRequest
 {
     return m_impl->MakePorts(std::move(stopRequested));
 }
+CallSummary ChildCallSession::CallLazy(
+    std::size_t count, PluginContextPorts::InputPreparer prepare, CallOptions options,
+    PluginContextPorts::CallConsumer consume
+)
+{
+    return m_impl->CallLazy(count, std::move(prepare), options, std::move(consume));
+}
+
+void ChildCallSession::ReportProgress(WorkflowProgress progress)
+{
+    m_impl->ReportProgress(std::move(progress));
+}
+
 bool ChildCallSession::ExecutionMayContinue() const noexcept
 {
     return m_impl->childExecutionMayContinue;

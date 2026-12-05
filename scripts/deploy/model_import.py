@@ -137,18 +137,19 @@ def _describe_platform_endpoint(prefix):
 
 
 def _verify_staged_model(prefix, launch, candidate, configuration, expected_description=None):
-    """执行原生 --inspect、--describe_config 与隔离进程校验，并补齐 execution_timeout。"""
+    """执行原生 --describe_config 与隔离进程校验，并补齐 execution_timeout。"""
     write_json(candidate, configuration)
     verification = native_command(launch[0], candidate, launch[1])
-    inspect_command = verification + ["--inspect"]
-    description = _read_native_description(inspect_command, prefix)
+    description = _read_native_description(verification + ["--describe_config"], prefix)
     if expected_description is not None:
         _check_import_description(description, expected_description)
-    profile = _read_native_description(verification + ["--describe_config"], prefix)
-    configuration["execution_timeout"] = profile["execution_timeout"]
+    configuration["execution_timeout"] = description["execution_timeout"]
     write_json(candidate, configuration)
     process_groups.verify_process(verification, cwd=prefix)
-    return description
+    # 运维描述也包含暂存路径和监听参数，导入结果只交付发布元数据。
+    fields = ("plugin_id", "display_name", "adapter", "version", "function_type", "model_id", "external_name",
+              "runtime_version", "abi", "success_return_codes", "runtime_compatibility", "operations", "limits")
+    return {key: description[key] for key in fields if key in description}
 
 
 def _stage_model_tree(source, pending):
@@ -248,9 +249,9 @@ def discover_models(prefix, stopping):
     return result
 
 
-def inspect_model(program, prefix, config, package=None):
+def describe_model(program, prefix, config, package=None):
     """只读调用正式宿主描述；检查失败带出具体配置，不猜测实例身份。"""
-    command = native_command(program, config, package) + ["--inspect"]
+    command = native_command(program, config, package) + ["--describe_config"]
     try:
         return json.loads(subprocess.check_output(
             command, cwd=prefix, timeout=10, text=True, stderr=subprocess.PIPE))
@@ -277,7 +278,7 @@ def configured_model_instances(prefix):
         installed_path(prefix, config.relative_to(prefix).as_posix())
         if not config.is_file():
             raise ValueError("Model 实例配置必须为有效文件：" + str(config))
-        description = inspect_model(program, prefix, config, package)
+        description = describe_model(program, prefix, config, package)
         identity = description.get("plugin_id")
         if not isinstance(identity, str) or not identity:
             raise ValueError("Model 配置缺少可确认的身份：" + str(config))

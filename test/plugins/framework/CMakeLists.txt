@@ -121,11 +121,6 @@ dcp_add_gtest(dcp_plugin_process_options_test
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
     LIBS dcp_plugin_application dcp::config dcp::identity)
 
-dcp_add_gtest(dcp_plugin_json_input_test
-    MODULE plugin_framework LAYER unit
-    SOURCES unit/JsonInputTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_json_input)
 dcp_add_gtest(dcp_plugin_input_snapshot_writer_test
     MODULE plugin_framework LAYER integration
     SOURCES integration/InputSnapshotWriterTest.cpp
@@ -160,7 +155,7 @@ dcp_add_abi_fixture(current 3)
 dcp_add_gtest(dcp_plugin_abi_test MODULE plugin_framework LAYER unit
     SOURCES unit/PluginAbiTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_abi_runtime dcp_plugin_abi dcp_plugin_application nlohmann_json::nlohmann_json)
+    LIBS dcp_plugin_runtime dcp_plugin_abi dcp_plugin_application nlohmann_json::nlohmann_json)
 add_dependencies(dcp_plugin_abi_test dcp_abi_fixture_no_entry dcp_abi_fixture_baseline
     dcp_abi_fixture_incomplete dcp_abi_fixture_current)
 target_compile_definitions(dcp_plugin_abi_test PRIVATE

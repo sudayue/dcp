@@ -18,7 +18,9 @@
 #include "infra/log/Log.h"
 
 namespace dcp::plugin {
-PluginHostApp::PluginHostApp(PluginProcessOptions options, PluginCreator creator, process::ManagedProcess* management)
+PluginHostApp::PluginHostApp(
+    PluginProcessOptions options, HostPluginCreator creator, process::ManagedProcess* management
+)
     : m_options(std::move(options))
     , m_management(management)
     , m_creator(std::move(creator))

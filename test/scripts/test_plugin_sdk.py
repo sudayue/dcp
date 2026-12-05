@@ -118,7 +118,11 @@ class PluginSdkTest(unittest.TestCase):
 project(abi_consumer C)
 find_package(DcpPluginAbi CONFIG REQUIRED)
 add_library(plugin MODULE Entry.c)
-target_compile_features(plugin PRIVATE c_std_11)
+set_target_properties(plugin PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+target_compile_options(plugin PRIVATE -pedantic-errors)
+add_library(layout OBJECT Layout.c)
+set_target_properties(layout PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+target_link_libraries(layout PRIVATE dcp::plugin_abi)
 target_link_libraries(plugin PRIVATE dcp::plugin_abi)
 """, encoding="utf-8")
             (consumer / "Entry.c").write_text("""#include <dcp/plugin/Abi.h>
@@ -126,6 +130,22 @@ int32_t dcp_plugin_entry_v1(dcp_plugin_api* api)
 {
     return api && api->struct_size >= sizeof(*api) ? DCP_PLUGIN_OK : DCP_PLUGIN_INVALID_INPUT;
 }
+""", encoding="utf-8")
+            (consumer / "Layout.c").write_text("""#include <dcp/plugin/Abi.h>
+_Static_assert(sizeof(void*) == 8, "supported Linux targets use 64-bit pointers");
+_Static_assert(DCP_PLUGIN_API_V1_SIZE == 56, "v1 API prefix");
+_Static_assert(DCP_PLUGIN_CALL_V1_SIZE == 96, "v1 call prefix");
+_Static_assert(offsetof(dcp_plugin_api, create) == 8, "create");
+_Static_assert(offsetof(dcp_plugin_api, destroy) == 48, "destroy");
+_Static_assert(offsetof(dcp_plugin_api, open_input) == 56, "open_input");
+_Static_assert(offsetof(dcp_plugin_api, close_input) == 64, "close_input");
+_Static_assert(offsetof(dcp_plugin_call, input) == 24, "input");
+_Static_assert(offsetof(dcp_plugin_call, release_input) == 72, "release_input");
+_Static_assert(offsetof(dcp_plugin_call, input_owner) == 96, "input_owner");
+_Static_assert(offsetof(dcp_plugin_call, workflow) == 104, "workflow");
+_Static_assert(offsetof(dcp_plugin_children, consume) == 64, "consume");
+_Static_assert(offsetof(dcp_plugin_child_result, flags) == 4, "result flags");
+_Static_assert(offsetof(dcp_plugin_child_result, instance_id) == 112, "receipt");
 """, encoding="utf-8")
             wrapper = isolated_command(path) if OPTIONS.isolate_sources else []
             for command in (

@@ -15,8 +15,8 @@
 #include "PluginProcessMain.h"
 #include "PluginProcessOptions.h"
 #include "contracts/PluginContract.h"
-#include "plugins/framework/api/Plugin.h"
 #include "plugins/framework/api/PluginExecutionContext.h"
+#include "plugins/framework/execution/HostedExecution.h"
 #include "plugins/framework/execution/PluginShutdown.h"
 
 namespace dcp::process {
@@ -39,7 +39,9 @@ struct PluginHostStatus
 class PluginHostApp final
 {
 public:
-    PluginHostApp(PluginProcessOptions options, PluginCreator creator, process::ManagedProcess* management = nullptr);
+    PluginHostApp(
+        PluginProcessOptions options, HostPluginCreator creator, process::ManagedProcess* management = nullptr
+    );
     ~PluginHostApp();
 
     PluginHostApp(const PluginHostApp&) = delete;
@@ -74,7 +76,7 @@ private:
 
     PluginProcessOptions m_options;
     process::ManagedProcess* m_management;
-    PluginCreator m_creator;
+    HostPluginCreator m_creator;
     mutable std::mutex m_mutex;
     std::condition_variable m_condition;
     State m_state = State::kStopped;

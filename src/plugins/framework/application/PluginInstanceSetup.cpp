@@ -28,7 +28,7 @@ void ApplyLimit(const char* field, const std::optional<std::size_t>& overrideVal
 }  // namespace
 
 PluginInstanceConfiguration PreparePluginInstance(
-    const Plugin& plugin, const PluginProcessOptions& options, std::string instanceId
+    const PluginPublication& plugin, const PluginProcessOptions& options, std::string instanceId
 )
 {
     const auto& contract = plugin.Contract();
@@ -101,7 +101,7 @@ PluginInstanceConfiguration PreparePluginInstance(
     return setup;
 }
 nlohmann::json DescribePluginInstance(
-    const Plugin& plugin, const PluginProcessOptions& options, const PluginInstanceConfiguration& setup
+    const PluginPublication& plugin, const PluginProcessOptions& options, const PluginInstanceConfiguration& setup
 )
 {
     const auto& release = plugin.Contract().release;

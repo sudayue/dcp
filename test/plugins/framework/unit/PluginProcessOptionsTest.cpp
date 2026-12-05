@@ -14,6 +14,11 @@
 
 namespace dcp::plugin {
 namespace {
+PluginProcessOptions ReadOptionsForTest(const YamlReader& reader)
+{
+    return MakePluginProcessOptions(ReadPluginLaunchOptions(reader, ""));
+}
+
 class PluginProcessOptionsTest : public ::testing::Test
 {
 protected:
@@ -26,7 +31,7 @@ protected:
                   "platform_endpoint: 127.0.0.1:8000\n"
                << extra;
         stream.close();
-        return ReadPluginProcessOptions(YamlReader(m_path));
+        return ReadOptionsForTest(YamlReader(m_path));
     }
     std::filesystem::path m_path;
 };
@@ -43,7 +48,7 @@ TEST_F(PluginProcessOptionsTest, SplitFieldsDoNotReplaceRequiredEndpoint)
 {
     std::ofstream(m_path) << "instance_name: acoustic\nlisten_endpoint: 127.0.0.1:9000\n"
                              "advertise_endpoint: 127.0.0.1:9000\n";
-    EXPECT_THROW(ReadPluginProcessOptions(YamlReader(m_path)), std::runtime_error);
+    EXPECT_THROW(ReadOptionsForTest(YamlReader(m_path)), std::runtime_error);
 }
 
 TEST_F(PluginProcessOptionsTest, EndpointRejectsUnusableAddressesWithoutRestrictingNodePlacement)
@@ -71,14 +76,17 @@ TEST_F(PluginProcessOptionsTest, DefaultAcousticUsesOneDataDirectoryLevel)
     std::ofstream(m_path) << "instance_name: acoustic\nendpoint: 127.0.0.1:9000\n";
     const auto launch = ReadPluginLaunchOptions(YamlReader(m_path), "acoustic");
     auto options = MakePluginProcessOptions(launch);
-    EXPECT_EQ(options.payloadDirectory, "data/plugins/acoustic/cache");
-    EXPECT_EQ(PluginDataDirectory(launch) / "input_snapshots", "data/plugins/acoustic/input_snapshots");
+    EXPECT_EQ(options.payloadDirectory, "data/plugins/acoustic/acoustic/cache");
+    EXPECT_EQ(
+        MakePluginProcessOptions(launch).payloadDirectory.parent_path() / "input_snapshots",
+        "data/plugins/acoustic/acoustic/input_snapshots"
+    );
     EXPECT_EQ(options.logFile, "logs/plugins/acoustic/acoustic.log");
     EXPECT_EQ(options.instanceName, "acoustic");
 
     options.instanceName.clear();
     ConfigurePluginPaths(options, "acoustic");
-    EXPECT_EQ(options.payloadDirectory, "data/plugins/acoustic/cache");
+    EXPECT_EQ(options.payloadDirectory, "data/plugins/acoustic/acoustic/cache");
     EXPECT_TRUE(options.instanceName.empty());
 }
 
@@ -91,11 +99,14 @@ TEST_F(PluginProcessOptionsTest, AuthorPathsUseInstanceDirectoryAndKeepOptionalD
     EXPECT_TRUE(effective.endpoint.empty());
     EXPECT_EQ(effective.logging.level, "WARN");
     EXPECT_TRUE(effective.logging.console);
-    EXPECT_EQ(PluginDataDirectory(launch) / "input_snapshots", "data/plugins/acoustic/custom/input_snapshots");
+    EXPECT_EQ(
+        MakePluginProcessOptions(launch).payloadDirectory.parent_path() / "input_snapshots",
+        "data/plugins/acoustic/custom/input_snapshots"
+    );
     EXPECT_THROW(ReadPluginLaunchOptions(reader, "acoustic"), std::runtime_error);
 
     const auto invalid = ReadPluginLaunchOptions(reader, "../outside", PluginInstanceFields::kOptional);
-    EXPECT_THROW(PluginDataDirectory(invalid), std::invalid_argument);
+    EXPECT_THROW(MakePluginProcessOptions(invalid), std::invalid_argument);
 }
 
 TEST_F(PluginProcessOptionsTest, ComponentAndInstanceDetermineIsolatedPaths)
@@ -126,14 +137,6 @@ TEST_F(PluginProcessOptionsTest, RejectsInstanceNamesThatEscapeRuntimeDirectorie
     }
 }
 
-TEST_F(PluginProcessOptionsTest, ExplicitEmptyOrNullEnabledOperationsFail)
-{
-    EXPECT_THROW(Read("enabled_operations: []\n"), std::invalid_argument);
-    EXPECT_THROW(Read("enabled_operations: null\n"), std::runtime_error);
-    const auto options = Read("enabled_operations: [echo.copy]\n");
-    EXPECT_EQ(options.enabledOperations, (std::vector<std::string>{"echo.copy"}));
-    EXPECT_EQ(options.maxLiveSessions, 64U);
-}
 TEST_F(PluginProcessOptionsTest, KeepsPlatformEndpointWhenOldWorkerEndpointIsPresent)
 {
     EXPECT_EQ(Read("worker_endpoint: 127.0.0.1:9999\n").platformEndpoint, "127.0.0.1:8000");
@@ -205,7 +208,7 @@ TEST_F(PluginProcessOptionsTest, FinalValidationRejectsUnusableDeploymentValues)
           "0.0.0.0:9000\n"}) {
         SCOPED_TRACE(source);
         std::ofstream(m_path) << source;
-        const auto options = ReadPluginProcessOptions(YamlReader(m_path));
+        const auto options = ReadOptionsForTest(YamlReader(m_path));
         EXPECT_THROW(ValidatePluginProcessOptions(options), std::exception);
     }
 }
@@ -289,7 +292,7 @@ TEST_F(PluginProcessOptionsTest, LeavesProcessSpecificFieldsToConcreteProgram)
 {
     std::ofstream(m_path) << "instance_name: node01\nendpoint: 127.0.0.1:9000\n"
                              "plugin_id: model.test.1\nmodel_dir: models/test\n";
-    EXPECT_EQ(ReadPluginProcessOptions(YamlReader(m_path)).instanceName, "node01");
+    EXPECT_EQ(ReadOptionsForTest(YamlReader(m_path)).instanceName, "node01");
 }
 TEST_F(PluginProcessOptionsTest, LoadsDiagnosticLoggingWithoutReadingRollingPolicies)
 {
@@ -308,7 +311,7 @@ TEST_F(PluginProcessOptionsTest, CommonAndConcreteOptionsShareTheAcceptedFileSna
     Read("solver_threads: 2\nplugin_db: first.db\nlog_file: first.log\nlogging:\n  level: WARN\n");
     const YamlReader snapshot(m_path);
     Read("solver_threads: 8\nplugin_db: second.db\nlog_file: second.log\nlogging:\n  level: ERROR\n");
-    const auto options = ReadPluginProcessOptions(snapshot);
+    const auto options = ReadOptionsForTest(snapshot);
     EXPECT_EQ(options.logging.level, "WARN");
     EXPECT_TRUE(options.logFile.empty());
     EXPECT_EQ(snapshot.Get<std::size_t>("solver_threads"), 2U);
@@ -318,7 +321,7 @@ TEST_F(PluginProcessOptionsTest, CommonAndConcreteOptionsShareTheAcceptedFileSna
 TEST_F(PluginProcessOptionsTest, RejectsMissingRequiredIdentityAndEndpoint)
 {
     std::ofstream(m_path) << "endpoint: 127.0.0.1:9000\n";
-    EXPECT_THROW(ReadPluginProcessOptions(YamlReader(m_path)), std::runtime_error);
+    EXPECT_THROW(ReadOptionsForTest(YamlReader(m_path)), std::runtime_error);
 }
 }  // namespace
 }  // namespace dcp::plugin

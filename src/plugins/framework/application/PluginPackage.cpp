@@ -111,6 +111,12 @@ PluginPackage PluginPackage::Read(
     const auto package = fs::canonical(directory);
     const auto manifestPath = PackageFile(package, "plugin.json", "插件清单", inputs);
     const auto manifest = ReadObject(manifestPath, "插件清单");
+    for (const auto& [key, value] : manifest.items()) {
+        if (key != "abi" && key != "arch" && key != "component" && key != "library" && key != "configuration" &&
+            key != "description_files" && key != "identity" && key != "snapshot") {
+            throw std::invalid_argument("未知插件清单字段：" + key);
+        }
+    }
     if (manifest.at("abi") != 1 || manifest.at("arch") != architecture) {
         throw std::invalid_argument("插件清单 ABI 或架构不匹配");
     }
@@ -122,7 +128,13 @@ PluginPackage PluginPackage::Read(
     }
     const auto configuration = PackageFile(package, manifest.value("configuration", ""), "插件业务配置", inputs);
     auto defaults = ReadObject(configuration, "插件业务配置");
-    return {component, library, std::move(defaults), std::move(descriptionFiles)};
+    const auto kind = manifest.value("identity", std::string("builtin"));
+    if (kind != "builtin" && kind != "model") {
+        throw std::invalid_argument("插件清单身份策略未知：" + kind);
+    }
+    const auto identity = kind == "model" ? Identity::kModel : Identity::kBuiltin;
+    const auto snapshot = manifest.value("snapshot", false);
+    return {component, library, std::move(defaults), std::move(descriptionFiles), identity, snapshot};
 }
 
 std::map<std::string, std::string> PluginPackage::TrackDescription(

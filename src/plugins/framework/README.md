@@ -22,7 +22,7 @@ PluginLaunchOptions 提供实例选择和算法资源策略；宿主根据组件
 watchdog 对自建进程保有 Process 对象，对接管进程通过原生身份和相同 PID/tick 观察；从执行节点 local 投影匹配本次进程并确认登记。
 宿主异步维护 RegistrationSession；会话票据只由 Platform 目录产生，watchdog 不参与登记授权。
 宿主不接收初始 UUID 注入，也不向父进程发送 READY。
-RunPluginMain 创建受管流程，RunPluginProcess 从命令借用该上下文；Prepare 后发布共用 DescribePluginInstance 的真实描述，
+RunPluginMain 创建受管流程，宿主运行入口从命令借用该上下文；Prepare 后发布共用 DescribePluginInstance 的真实描述，
 初始化完成后发布业务 UUID。受管初始化授权、console、运行记录与控制端口由基础能力维护，不改变登记授权或公共 RPC。
 普通前台模式保留异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
 执行整代停止，不把就绪通知失败当作算法或通信已经退出。
@@ -31,31 +31,10 @@ ReadPluginLaunchOptions 读取实例名、endpoint、platform_endpoint 与 loggi
 PluginProcessOptions 只保存一份 endpoint，PluginTaskEndpoint 用它监听，PluginHostGeneration 用同一值登记；
 地址校验集中在 ValidatePluginProcessOptions，拒绝通配地址和动态端口，不增加本机接入限制。
 旧 listen_endpoint/advertise_endpoint 明确拒绝；必须配置 endpoint，不回退到旧字段。
-Acoustic 通过 PluginDataDirectory 获取实例数据根，并管理 input_snapshots/。默认数据根为 data/plugins/acoustic，
-自定义声学与 Model 实例保持按组件和实例名隔离。宿主内部使用同一规则派生 cache/，日志按组件和实例名定位，
-静态身份库固定为安装根下 data/db/plugin.db。旧 YAML 路径字段明确拒绝，内部 Options 仍支持测试注入。
-具体进程自行读取专属部署字段。Reader 仅解析，正常启动由 App 在全部覆盖完成后验证最终配置；
-独立 describe/check 输出入口验证最终候选。App 构造通过后才初始化日志。
-Plugin 的不可变属性包括 PluginContract、展示名和 PluginPublishedLimits；合同只维护 release 与完整操作，
-发布上限允许实例配置降低，实时占用由运行账本维护。PreparePluginInstance 在资源初始化前核对完整合同与
-有效预算，并建立唯一 PluginInstanceConfiguration.execution。作者初始化只借用 execution.author 中的有效配置。
-每条 EnabledOperation 已包含
-完整操作、编码和实际输入/结果字节上限，Runtime 不再关联定义表与能力表。
-PluginAdvertisement 仅从实体属性与有效配置生成登记/展示投影；Runtime 与流池直接消费有效配置，
-HostStatus 不保存第二份 policy。远端目录独立接纳网络输入。
-Model 可按机器资源用 max_running 降低包并发，排队和输入/结果容量继承模型包合同。
-max_running 由各具体 Main 从同一份 YAML 快照读取并受发布容量约束，公共读取器不定义并发策略。
-RPC 线程、登记心跳、停止期限、会话、集合及缓存额度由宿主内部配置维护。
-未列出的配置字段不读取；旧策略字段不会改变代码默认值，应从部署文件中删除以保持含义清晰。
+Acoustic 输入快照由宿主持有的 ABI 代次写入。默认实例使用 data/plugins/acoustic/acoustic/input_snapshots，
+其他实例使用其独立的 data/plugins/acoustic/<实例名>/input_snapshots。
 
-input 的 `ParseJsonInput` 与 `InputSnapshotWriter` 分别编入 `dcp_plugin_json_input`、
-`dcp_plugin_input_snapshot`，具体插件按需显式链接。前者通过 nlohmann/json 解析回调仅构建一次 JSON，
-统一语法、嵌套、取消和截止边界，不解释业务字段；后者有界拥有 JSON/protobuf/Binary 原始正文
-并异步原子写入，支持额度、保留期和停止排空，不依赖声学配置或算法。核心运行库不公开传播 JSON
-或快照加密依赖。具体 Plugin 直接拥有写入器和线程池等资源，通过 InitializeResources 初始化、
-DrainResourcesUntil 排空。Generation 先拥有实体再初始化；部分失败或抛出也保留实体并按首次期限清理。
-Runtime 在算法、请求捕获和退出报告排空后，Generation 才调用实体排空；失败保留整代。
-公共支持不会自动改变 Model ABI 的原始参数或启动额外 IO 线程。
+快照写入器在独立的 `dcp_plugin_input_snapshot` 目标中维护磁盘、队列及停止行为。
 
 PluginRuntimeRpc 提供准确实例的 CancelExecution/QueryExecutionState；PluginTaskDelivery 接收执行节点直接指派的输入流，先预留运行资源，
 输入长度仅从建流 RPC attachment 中的 PayloadHeader 解析，正文只发送字节和完成标记；完整接收后才向本机节点领取一次执行权。结果沿同一流交付，ReportTaskResult 只确认有限元数据。

@@ -210,14 +210,19 @@ TEST(PluginProcessDeathTest, SigtermDuringCreationPreservesQuitRequestAndComplet
                 YamlReader::FromNode(YAML::Load("endpoint: 127.0.0.1:1")), "", PluginInstanceFields::kOptional
             );
             bool quitObserved = false;
-            const auto exitCode =
-                RunPluginProcess(std::move(options), [&quitObserved](std::string& error) -> std::unique_ptr<Plugin> {
-                    // 此时尚未启动 Server 或进入宿主等待循环；请求必须已经能被接纳。
-                    std::raise(SIGTERM);
-                    quitObserved = brpc::IsAskedToQuit();
-                    error = "测试主动终止插件创建";
-                    return nullptr;
-                });
+            const auto exitCode = RunConfiguredPluginProcess(
+                MakePluginProcessOptions(options),
+                [&quitObserved](auto&) -> HostPluginCreator {
+                    return [&quitObserved](std::string& error) -> std::unique_ptr<Plugin> {
+                        // Server 尚未启动，信号仍须进入正常退出路径。
+                        std::raise(SIGTERM);
+                        quitObserved = brpc::IsAskedToQuit();
+                        error = "测试主动终止插件创建";
+                        return nullptr;
+                    };
+                },
+                nullptr
+            );
             std::_Exit(exitCode == 1 && quitObserved ? 0 : 1);
         },
         ::testing::ExitedWithCode(0), ""

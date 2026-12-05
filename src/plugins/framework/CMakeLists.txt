@@ -20,6 +20,8 @@ add_library(dcp_plugin_identity_resolver STATIC application/PluginIdentityResolv
 target_link_libraries(dcp_plugin_identity_resolver PUBLIC dcp_execution_contract PRIVATE SQLite::SQLite3 dcp::warnings)
 
 add_library(dcp_plugin_runtime STATIC
+    execution/AbiPlugin.cpp
+    execution/PluginAbiLibrary.cpp
     execution/PluginRuntime.cpp
     execution/PluginInstanceConfiguration.cpp
     execution/ExecutionRuntime.cpp
@@ -35,6 +37,11 @@ target_link_libraries(dcp_plugin_runtime
         dcp_plugin_api
         dcp_task_runtime
     PRIVATE
+        dcp_plugin_abi
+        dcp_plugin_input_snapshot
+        dcp_plugin_log
+        nlohmann_json::nlohmann_json
+        ${CMAKE_DL_LIBS}
         dcp::log
         dcp::brpc
         dcp::identity
@@ -42,12 +49,7 @@ target_link_libraries(dcp_plugin_runtime
         dcp::warnings
 )
 
-# 可选输入解析与后台快照分别链接，不扩散到核心执行机制。
-add_library(dcp_plugin_json_input STATIC input/JsonInput.cpp)
-target_link_libraries(dcp_plugin_json_input
-    PUBLIC dcp_plugin_api nlohmann_json::nlohmann_json
-    PRIVATE dcp::warnings)
-
+# 快照写入独立维护文件和后台线程。
 add_library(dcp_plugin_input_snapshot STATIC input/InputSnapshotWriter.cpp)
 target_include_directories(dcp_plugin_input_snapshot PUBLIC
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/plugins/framework/internal/include>" "$<INSTALL_INTERFACE:include>")
@@ -130,19 +132,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "LINKER:--disable-new-dtags" "LINKER:--push-state,--no-as-needed,-lbrpc,--pop-state")
 endif()
 
-add_library(dcp_plugin_abi_runtime STATIC application/AbiPlugin.cpp application/PluginAbiLibrary.cpp)
-target_link_libraries(dcp_plugin_abi_runtime PRIVATE
-    dcp_plugin_abi dcp_plugin_api dcp_plugin_input_snapshot dcp_plugin_log dcp_payload
-    nlohmann_json::nlohmann_json dcp::warnings ${CMAKE_DL_LIBS})
-
 add_executable(dcp_plugin_host application/PluginAbiHostMain.cpp application/PluginPackage.cpp)
 target_compile_definitions(dcp_plugin_host PRIVATE DCP_ABI_MACHINE="${DCP_TARGET_ARCH}")
 target_link_libraries(dcp_plugin_host PRIVATE
-    dcp_plugin_abi dcp_plugin_abi_runtime dcp_plugin_application dcp::config gflags::gflags
+    dcp_plugin_abi dcp_plugin_application dcp::config gflags::gflags
     dcp::warnings)
 set_target_properties(dcp_plugin_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # 供宿主和仓内测试使用。
-foreach(name IN ITEMS plugin_api plugin_log plugin_json_input plugin_input_snapshot plugin_application)
+foreach(name IN ITEMS plugin_api plugin_log plugin_input_snapshot plugin_application)
     add_library(dcp::${name} ALIAS dcp_${name})
 endforeach()

@@ -79,9 +79,6 @@ PluginLaunchOptions ReadPluginLaunchOptions(
     PluginInstanceFields fields = PluginInstanceFields::kRequired
 );
 
-/** @brief 返回相对安装根的实例专属数据目录。非法组件或实例名会抛异常。 */
-std::filesystem::path PluginDataDirectory(const PluginLaunchOptions& options);
-
 /** @brief 本次 CLI 选择与实际读取的描述输入；仅在入口回调内借用。 */
 class PluginCommand final
 {
@@ -104,12 +101,6 @@ private:
  * 具体插件保留 inspect 的配置规则及业务诊断内容。返回 handler 退出码，异常返回 1。
  */
 int RunPluginMain(int argc, char** argv, std::string_view component, const std::function<int(PluginCommand&)>& handler);
-
-/** @brief 正式服务统一传输预算、信号、启动回滚和退出保障；command 从入口回调传入。
- * 返回 0 为正常退出、1 为启动失败、2 为运行故障；清理超期由退出保障失败退出。
- * command 为空适用于无受管会话的前台集成测试。
- */
-int RunPluginProcess(PluginLaunchOptions options, PluginCreator creator, const PluginCommand* command = nullptr);
 
 /** @brief 从发布与实例选择派生作者资源配置，不创建运行代次或输入信用。 */
 PluginExecutionConfig PreparePluginExecution(const Plugin& plugin, const PluginLaunchOptions& options);

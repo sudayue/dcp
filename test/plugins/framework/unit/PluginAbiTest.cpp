@@ -9,15 +9,70 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "plugins/framework/application/AbiPlugin.h"
-#include "plugins/framework/application/PluginAbiLibrary.h"
+#include "plugins/framework/execution/AbiPlugin.h"
+#include "plugins/framework/execution/ChildCallSession.h"
 #include "plugins/framework/execution/HostedExecution.h"
+#include "plugins/framework/execution/PluginAbiLibrary.h"
 #include "plugins/framework/execution/PluginShutdown.h"
 
 namespace dcp::plugin {
 namespace {
 using execution_contract::ExecutionCode;
 using Counter = uint64_t (*)();
+
+struct FixtureCall
+{
+    FixtureCall(std::string requestId, std::string operation, payload::Payload input, const PluginShutdown& shutdown)
+        : children(request, budget, options, {})
+        , call{request, budget, children, shutdown, stopped, std::move(input), {}, PayloadEncoding::kBinary, 1}
+    {
+        request.requestId = std::move(requestId);
+        request.operation.operation.name = std::move(operation);
+        request.operation.operation.inputEncoding = PayloadEncoding::kBinary;
+        request.operation.maxResultBytes = 128;
+    }
+
+    PluginExecutionTask request;
+    PluginExecutionBudget budget;
+    std::shared_ptr<const ChildCallOptions> options = std::make_shared<ChildCallOptions>();
+    ChildCallSession children;
+    std::function<bool()> stopped = [] { return false; };
+    HostedCall call;
+};
+
+TEST(PluginAbiTest, ExecutesInProcessFunctionTableAndReturnsInputCredit)
+{
+    auto instance = std::make_shared<AbiPluginInstance>();
+    bool executed = false;
+    instance->handle = reinterpret_cast<dcp_plugin_instance*>(&executed);
+    instance->api.destroy = [](dcp_plugin_instance*) {};
+    instance->api.execute = [](dcp_plugin_instance* handle, const dcp_plugin_call* call, dcp_plugin_buffer* output) {
+        *reinterpret_cast<bool*>(handle) = true;
+        auto text = std::make_unique<std::string>(View(call->input));
+        call->release_input(call->user);
+        output->bytes = Borrow(*text);
+        output->owner = text.release();
+        output->release = [](void* owner) { delete static_cast<std::string*>(owner); };
+        return static_cast<int32_t>(DCP_PLUGIN_OK);
+    };
+    const auto descriptor = nlohmann::json::parse(R"({
+        "plugin_id":"test.abi","display_name":"ABI 夹具","version":"1.0.0",
+        "operations":[{"name":"echo","input_encoding":"binary","output_encoding":"binary",
+                       "output_encodings":["binary"]}],
+        "limits":{"max_running":1,"max_queued":0,"max_queued_size":0,
+                  "max_input_size":128,"max_result_size":128}
+    })");
+    AbiPlugin plugin(instance, descriptor);
+    PluginShutdown shutdown;
+    FixtureCall request("in-process", "echo", payload::Payload(std::string("abc")), shutdown);
+    request.call.inputAdmission = std::make_shared<int>(1);
+    auto result = plugin.Execute(request.call);
+    EXPECT_TRUE(executed);
+    EXPECT_FALSE(request.call.inputAdmission);
+    EXPECT_EQ(request.call.input.ByteSize(), 0U);
+    ASSERT_TRUE(result.nativeBody);
+    EXPECT_EQ(result.nativeBody->MemoryBytes(), "abc");
+}
 
 TEST(PluginAbiTest, LoadsBaselineWithExtendedHostAndKeepsLongDescription)
 {
@@ -54,26 +109,22 @@ TEST(PluginAbiTest, RejectsMissingEntryAndPartialOptionalTable)
 TEST(PluginAbiTest, ReleasesInvalidFailedAndOversizedBuffersOnce)
 {
     const auto instance = LoadAbiPlugin(DCP_ABI_FIXTURE, "{}");
-    auto plugin = CreateAbiPlugin(instance, DescribeAbiPlugin(*instance));
-    const auto ports = MakeAbiExecutionPorts(true);
+    auto plugin = std::make_unique<AbiPlugin>(instance, DescribeAbiPlugin(*instance));
     const auto released = reinterpret_cast<Counter>(dlsym(instance->library.get(), "DcpAbiFixtureReleased"));
     ASSERT_NE(released, nullptr);
     const auto first = released();
-    PluginExecutionContext context;
-    context.maxResultSize = 128;
     PluginShutdown shutdown;
-    HostedInput input{{}, PayloadEncoding::kBinary, shutdown};
     for (const auto& test : std::array{
              std::pair{"bad_data", ExecutionCode::kInternal}, std::pair{"unknown", ExecutionCode::kInternal},
              std::pair{"failed", ExecutionCode::kExecutionFailed}, std::pair{"excess", ExecutionCode::kExecutionFailed}
          }) {
-        const ExecutionRequest request("id", test.first, "abc", PayloadEncoding::kBinary);
-        EXPECT_EQ(ports->execute(*plugin, request, context, input).outcome.Code(), test.second);
+        FixtureCall input("id", test.first, payload::Payload(std::string("abc")), shutdown);
+        EXPECT_EQ(plugin->Execute(input.call).outcome.Code(), test.second);
     }
     EXPECT_EQ(released(), first + 4);
-    const ExecutionRequest stopped("id", "stopped", "", PayloadEncoding::kBinary);
+    FixtureCall stopped("id", "stopped", {}, shutdown);
     shutdown.Request(std::chrono::seconds(1));
-    EXPECT_EQ(ports->execute(*plugin, stopped, context, input).outcome.Code(), ExecutionCode::kStopping);
+    EXPECT_EQ(plugin->Execute(stopped.call).outcome.Code(), ExecutionCode::kStopping);
 }
 
 TEST(PluginAbiTest, WritesTheActualNativeBinaryInputToAnEncodingSpecificSnapshot)
@@ -92,19 +143,16 @@ TEST(PluginAbiTest, WritesTheActualNativeBinaryInputToAnEncodingSpecificSnapshot
     } output{directory};
 
     const auto instance = LoadAbiPlugin(DCP_ABI_FIXTURE, "{}");
-    auto plugin = CreateAbiPlugin(instance, DescribeAbiPlugin(*instance), output.path);
-    const auto ports = MakeAbiExecutionPorts(true);
+    auto plugin = std::make_unique<AbiPlugin>(instance, DescribeAbiPlugin(*instance), output.path);
     PluginExecutionConfig configuration;
     std::string error;
     ASSERT_TRUE(plugin->InitializeResources(configuration, error)) << error;
     const std::string bytes{"\0\xff\x1", 3};
-    auto receiver = ports->beginInput(*plugin, bytes.size());
+    auto receiver = plugin->BeginNativeInput(bytes.size());
     ASSERT_FALSE(receiver.Write(bytes));
     PluginShutdown shutdown;
-    HostedInput input{std::get<payload::Payload>(receiver.Finish()), PayloadEncoding::kBinary, shutdown};
-    const ExecutionRequest request("snapshot-fixture", "echo", "", PayloadEncoding::kBinary);
-    PluginExecutionContext context;
-    EXPECT_TRUE(ports->execute(*plugin, request, context, input).outcome.IsSucceeded());
+    FixtureCall input("snapshot-fixture", "echo", std::get<payload::Payload>(receiver.Finish()), shutdown);
+    EXPECT_TRUE(plugin->Execute(input.call).outcome.IsSucceeded());
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     std::filesystem::path found;
@@ -141,16 +189,13 @@ void ReenterRelease() noexcept
 TEST(PluginAbiTest, InputIsGenerationBoundAndOutputStaysOwnedUntilConsumerReleasesIt)
 {
     auto source = LoadAbiPlugin(DCP_ABI_FIXTURE, "{}");
-    auto consumer = CreateAbiPlugin(source, DescribeAbiPlugin(*source));
-    auto other = CreateAbiPlugin(LoadAbiPlugin(DCP_ABI_FIXTURE, "{}"), DescribeAbiPlugin(*source));
-    const auto ports = MakeAbiExecutionPorts(true);
-    auto receiver = ports->beginInput(*consumer, 3);
+    auto consumer = std::make_unique<AbiPlugin>(source, DescribeAbiPlugin(*source));
+    auto other = std::make_unique<AbiPlugin>(LoadAbiPlugin(DCP_ABI_FIXTURE, "{}"), DescribeAbiPlugin(*source));
+    auto receiver = consumer->BeginNativeInput(3);
     ASSERT_FALSE(receiver.Write("abc"));
     PluginShutdown shutdown;
-    HostedInput input{std::get<payload::Payload>(receiver.Finish()), PayloadEncoding::kBinary, shutdown};
-    const ExecutionRequest request("id", "echo", "", PayloadEncoding::kBinary);
-    PluginExecutionContext context;
-    EXPECT_EQ(ports->execute(*other, request, context, input).outcome.Code(), ExecutionCode::kInternal);
+    FixtureCall input("id", "echo", std::get<payload::Payload>(receiver.Finish()), shutdown);
+    EXPECT_EQ(other->Execute(input.call).outcome.Code(), ExecutionCode::kInternal);
 
     const auto set = reinterpret_cast<void (*)(void (*)())>(dlsym(source->library.get(), "DcpAbiFixtureOnRelease"));
     const auto destroyed = reinterpret_cast<Counter>(dlsym(source->library.get(), "DcpAbiFixtureDestroyed"));
@@ -160,11 +205,11 @@ TEST(PluginAbiTest, InputIsGenerationBoundAndOutputStaysOwnedUntilConsumerReleas
     const auto entered = reentered;
     releasingInstance = source.get();
     set(ReenterRelease);
-    auto result = ports->execute(*consumer, request, context, input);
+    auto result = consumer->Execute(input.call);
     ASSERT_TRUE(result.nativeBody);
     EXPECT_EQ(result.nativeBody->MemoryBytes(), "abc");
     EXPECT_EQ(reentered, entered);
-    input.native.reset();
+    input.call.input = {};
     consumer.reset();
     source.reset();
     EXPECT_EQ(destroyed(), before);

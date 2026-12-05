@@ -27,7 +27,7 @@ bool IsDirectoryName(std::string_view name)
            });
 }
 
-std::filesystem::path ResolvePluginDataDirectory(std::string_view component, std::string_view name, bool flatDefault)
+std::filesystem::path ResolvePluginDataDirectory(std::string_view component, std::string_view name)
 {
     if (!IsDirectoryName(component)) {
         throw std::invalid_argument("插件组件名只能包含字母、数字、点、下划线和连字符，且不得为 . 或 ..");
@@ -37,12 +37,7 @@ std::filesystem::path ResolvePluginDataDirectory(std::string_view component, std
             "插件实例名用于固定运行目录，只能包含字母、数字、点、下划线和连字符，且不得为 . 或 .."
         );
     }
-    auto directory = std::filesystem::path("data/plugins") / component;
-    // 默认声学实例沿用部署布局，自定义实例拥有独立数据目录。
-    if (!flatDefault || name != component) {
-        directory /= name;
-    }
-    return directory;
+    return std::filesystem::path("data/plugins") / component / name;
 }
 }  // namespace
 
@@ -140,13 +135,6 @@ PluginLaunchOptions ReadPluginLaunchOptions(
     return PluginLaunchAccess::Read(reader, component, fields);
 }
 
-std::filesystem::path PluginDataDirectory(const PluginLaunchOptions& options)
-{
-    const auto& settings = PluginLaunchAccess::Settings(options);
-    const std::string_view name = settings.instanceName.empty() ? settings.component : settings.instanceName;
-    return ResolvePluginDataDirectory(settings.component, name, settings.component == "acoustic");
-}
-
 PluginProcessOptions MakePluginProcessOptions(const PluginLaunchOptions& launch)
 {
     PluginProcessOptions options;
@@ -170,27 +158,10 @@ PluginProcessOptions MakePluginProcessOptions(const PluginLaunchOptions& launch)
     return options;
 }
 
-PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
-{
-    auto options = MakePluginProcessOptions(ReadPluginLaunchOptions(reader, ""));
-    if (reader.Contains("enabled_operations")) {
-        options.enabledOperations = reader.Get<std::vector<std::string>>("enabled_operations");
-        if (options.enabledOperations.empty()) {
-            throw std::invalid_argument("enabled_operations 显式配置必须为非空操作子集");
-        }
-    }
-    return options;
-}
-
 void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component)
 {
-    ConfigurePluginPaths(options, component, component == "acoustic");
-}
-
-void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component, bool flatDefault)
-{
     const std::string_view name = options.instanceName.empty() ? component : std::string_view(options.instanceName);
-    options.payloadDirectory = ResolvePluginDataDirectory(component, name, flatDefault) / "cache";
+    options.payloadDirectory = ResolvePluginDataDirectory(component, name) / "cache";
     options.logFile = (std::filesystem::path("logs/plugins") / component / (std::string(name) + ".log")).string();
 }
 

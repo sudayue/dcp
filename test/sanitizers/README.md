@@ -28,7 +28,7 @@ cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined
 cmake --build build/asan -j2 --target dcp_fast_acoustic_core_test \
   dcp_fast_acoustic_thread_pool_test \
-  dcp_fast_acoustic_executor_test dcp_plugin_json_input_test dcp_plugin_input_snapshot_writer_test
+  dcp_fast_acoustic_executor_test dcp_plugin_input_snapshot_writer_test
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 LSAN_OPTIONS="suppressions=$PWD/test/sanitizers/BrpcLeak.supp:print_suppressions=1" \

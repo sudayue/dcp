@@ -70,7 +70,7 @@ source scripts/dev/setup-host-env.sh debug
 ./scripts/dev/run.sh dcp_platform
 ./scripts/dev/run.sh dcp_platform release /path/to/platform.yaml
 ./scripts/dev/run.sh dcp_plugin_host debug /path/to/acoustic.yaml --package=/path/to/abi-packages/acoustic
-./scripts/dev/run.sh dcp_plugin_host release /path/to/model.yaml --package=/path/to/abi-packages/model --inspect
+./scripts/dev/run.sh dcp_plugin_host release /path/to/model.yaml --package=/path/to/abi-packages/model --describe_config
 ```
 
 启动器准备运行库环境并进入 runtime/，Platform/声学相对配置在切换目录前解析；Model 路径建议使用绝对路径。
@@ -317,7 +317,7 @@ Model 使用包内完整操作定义；原生参数 max_running 默认继承包�
 接收器按使用阶段选择驻留：正在使用和下一批可运行输入可保持内存，较远排队输入写入临时缓存；
 不再用 64 KiB 阈值把大小等同于热度。块上限 1 MiB，正文按所有权移动，文件按实际长度计入磁盘缓存。
 正文被算法或发送者借用时不能逐出；预取只覆盖下一批可启动并发，消费完成直接销毁不再使用的输入。
-平台的临时载荷缓存默认 `data/cache`，默认声学实例为 `data/plugins/acoustic/cache`；
+平台的临时载荷缓存默认 `data/cache`，默认声学实例为 `data/plugins/acoustic/acoustic/cache`；
 自定义声学实例与 Model 使用 `data/plugins/<组件>/<实例名>/cache`。
 本地载荷缓存代码固定为 1 GiB。
 control/combined 及插件宿主每次启动在各自缓存目录下创建一个 UUID 子目录，隔离本次进程使用的临时文件；UUID 不是任务 ID。
@@ -354,7 +354,7 @@ logging:
 ```
 
 插件静态身份库固定为 `data/db/plugin.db`，仅只读查询，不存在时明确失败且不创建。
-默认 acoustic 实例缓存固定为 `data/plugins/acoustic/cache`，快照固定为 `data/plugins/acoustic/input_snapshots`；
+默认 acoustic 实例缓存固定为 `data/plugins/acoustic/acoustic/cache`，快照固定为 `data/plugins/acoustic/acoustic/input_snapshots`；
 自定义声学及 Model 缓存为 `data/plugins/<组件>/<实例名>/cache`，声学快照位于该缓存同级 input_snapshots/。
 日志固定为 `logs/plugins/<组件>/<实例名>.log`。未设置 Model 实例名时，路径使用组件名 `model`。
 实例名须为安全的单段目录名；所有路径相对安装根工作目录，由具体进程装配，不添加运行 UUID。
@@ -363,7 +363,7 @@ Model 对应的三个 CLI 路径参数已经移除，传入时明确报未知参
 Platform 的描述仍输出实际 projection_path，供看门狗定位资源，不是配置入口。
 
 Model 与声学正式入口仅保留 config、inspect、describe_config、verify。
-Model 的 config 必填；inspect 使用其中的 plugin_config.model_dir 并从固定身份库匹配包身份，不加载库或读取部署额度。
+inspect 读取包默认发布，统一拒绝实例 config。Model 的 describe_config 使用 plugin_config.model_dir 并从固定身份库匹配算法包身份，不加载外部算法库。
 describe_config 从同一 YAML 快照装配实例名、endpoint、platform_endpoint 和可选 max_running，
 检查有效资源及发布容量；verify 进一步加载动态库检查 ABI，不要求实例名和端点。
 三种检查模式互斥，普通运行由宿主校验固定 endpoint。max_running 省略继承包声明，显式值必须为正且只能降低。
@@ -743,7 +743,7 @@ manual 安装、源码运行与离线 verify 均可由普通用户执行，无�
 JSON 始终完整，不受详细模式影响。`watchdog run` 使用守护进程日志，不接受展示选项。
 
 实例表各列为“实例名、组件、插件 ID、启用、状态、PID”，同插件多实例分别显示，不合并为 model 一行。
-声学插件 ID 由原生只读配置描述提供；Model 由原生 inspect 读取包并匹配静态目录取得身份，
+声学插件 ID 由原生只读配置描述提供；Model 由原生 describe_config 读取包并匹配静态目录取得身份，
 不猜测实例名或使用非权威投影替代。
 无法描述时显示未知及原因，Platform 的插件 ID 为 `-`。按实际终端显示宽度排版，文本左对齐、PID 右对齐，
 列间固定两空格，完整保留长身份，路径和错误移到表外。详细模式增加配置、地址、启动额度及退出码等已有信息。
@@ -791,7 +791,7 @@ Model 的部署选择只保存在实例 YAML，不能写入外部模型包。
 | plugins/<组件>/logs/ | logs/plugins/<组件>/ |
 | log/ | logs/console/ |
 
-SQLite 主库及 sidecar 随目录整体移动；默认声学旧实例下的 cache/、input_snapshots/ 再折叠到 data/plugins/acoustic/。
+SQLite 主库及 sidecar 随目录整体移动；默认声学实例的旧 cache/、input_snapshots/ 归入 data/plugins/acoustic/acoustic/。
 新旧路径同时存在或源类型不符时拒绝覆盖；路径或目录树含链接时跳过该项并保留原位，现场须人工核对。
 表中目录连同内部内容整体迁移，未列入映射的路径不自动搬运。
 安装失败逆序恢复已移动的目录，目录升级后仍不恢复旧任务。

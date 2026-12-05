@@ -1117,40 +1117,44 @@ def migrate_runtime_layout(prefix):
             raise ValueError("运行目录迁移冲突，保留两侧内容，请先人工核对：" + original + " -> " + destination)
         moves.append((old, new))
 
-    # 旧组件内布局先整体迁移，再仅折叠默认 acoustic 实例的已知数据目录。
-    acoustic_root = "plugins/acoustic/data" if (prefix / "plugins/acoustic/data").exists() else "data/plugins/acoustic"
-    flatten_moves = []
+    # 组件目录整体搬入公共根后，将默认声学实例的缓存和快照归到实例名下。
+    acoustic_root = "data/plugins/acoustic"
+    legacy_acoustic_root = "plugins/acoustic/data"
+    if (prefix / legacy_acoustic_root, prefix / acoustic_root) in moves:
+        acoustic_root = legacy_acoustic_root
     for name in ("cache", "input_snapshots"):
-        original, destination = acoustic_root + "/acoustic/" + name, acoustic_root + "/" + name
+        original, destination = acoustic_root + "/" + name, acoustic_root + "/acoustic/" + name
         old, new = migration_path(original), migration_path(destination)
-        if old is None or new is None:
-            continue
-        if not old.exists():
+        if old is None or new is None or not old.exists():
             continue
         if old.is_dir() and any(path.is_symlink() for path in old.rglob("*")):
             continue
-        if not old.is_dir() or new.exists():
+        if not old.is_dir() or new.exists() or (new.parent.exists() and not new.parent.is_dir()):
             raise ValueError("运行目录迁移冲突，保留两侧内容，请先人工核对：" + original + " -> " + destination)
-        flatten_moves.append((prefix / "data/plugins/acoustic/acoustic" / name,
-                              prefix / "data/plugins/acoustic" / name))
-    moves.extend(flatten_moves)
+        moves.append((prefix / "data/plugins/acoustic" / name,
+                      prefix / "data/plugins/acoustic/acoustic" / name))
+    def remove_empty_directories(directories):
+        for directory in directories:
+            if directory.is_dir() and not any(directory.iterdir()):
+                directory.rmdir()
+
     completed = []
     try:
         for old, new in moves:
-            new.parent.mkdir(parents=True, exist_ok=True)
-            old.replace(new)
-            completed.append((old, new))
-        if flatten_moves:
+            missing = [parent for parent in new.parents if not parent.exists()]
             try:
-                (prefix / "data/plugins/acoustic/acoustic").rmdir()
-            except OSError as error:
-                if error.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
-                    raise
+                new.parent.mkdir(parents=True, exist_ok=True)
+                old.replace(new)
+            except BaseException:
+                remove_empty_directories(missing)
+                raise
+            completed.append((old, new, missing))
         yield
     except BaseException:
-        for old, new in reversed(completed):
+        for old, new, directories in reversed(completed):
             old.parent.mkdir(parents=True, exist_ok=True)
             new.replace(old)
+            remove_empty_directories(directories)
         raise
 
 

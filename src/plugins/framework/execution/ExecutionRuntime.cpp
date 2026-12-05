@@ -18,6 +18,7 @@
 #include <thread>
 #include <utility>
 
+#include "AbiPlugin.h"
 #include "ExecutionTracker.h"
 #include "ExecutorResultPolicy.h"
 #include "RuntimeDrain.h"
@@ -215,12 +216,13 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         std::optional<ExecutorOutcome> m_notification;
     };
 
-    Impl(std::shared_ptr<Plugin> runtimeExecutor, ExecutionRuntimeOptions runtimeOptions)
+    Impl(PluginInstance runtimeExecutor, ExecutionRuntimeOptions runtimeOptions)
         : executor(std::move(runtimeExecutor))
         , options(std::move(runtimeOptions))
     {
         constexpr auto kMaxTimeoutMs = std::numeric_limits<int>::max();
-        if (!options.configuration || !executor || options.configuration->execution.author.maxActiveExecutions == 0 ||
+        if (!options.configuration || !std::visit([](const auto& plugin) { return bool(plugin); }, executor) ||
+            options.configuration->execution.author.maxActiveExecutions == 0 ||
             options.configuration->execution.allowedThreads == 0 || !options.admission ||
             (options.configuration->execution.maxQueuedTasks != 0 &&
              options.configuration->execution.maxQueuedInputBytes == 0)) {
@@ -523,7 +525,8 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         std::unique_ptr<ChildCallSession> children;
         try {
             auto childBudget = run->Budget();
-            auto stopRequested = [this, run, queryCancellation = std::move(childBudget.stopRequested)] {
+            std::function<bool()> stopRequested = [this, run,
+                                                   queryCancellation = std::move(childBudget.stopRequested)] {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     if (run->EvaluateDeadline(Clock::now()) != Run::DeadlineState::kAvailable) {
@@ -554,54 +557,61 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
                 run->Request(), std::move(childBudget), childOptions,
                 ChildCallHooks{[this, run] { Suspend(run); }, std::move(resume), run->Cleanup()}
             );
-            auto ports = children->MakePorts(std::move(stopRequested));
-            auto context = ports.Bind();
-            context.deadline = run->Budget().deadline;
-            context.maxResultSize = run->Request().operation.maxResultBytes;
-            context.allowedThreads = options.configuration->execution.allowedThreads;
             // 获得活动许可后才将冷输入完整读入，失败保留原文件。
             std::unique_lock<std::mutex> inputLock(run->InputMutex());
-            const auto& hosted = options.hostedExecution;
+            const auto* abi = std::get_if<std::shared_ptr<AbiPlugin>>(&executor);
             std::optional<storage::FileFailure> failure;
-            if (!run->Input().IsMemory() && hosted && hosted->restoreInput) {
-                failure = hosted->restoreInput(*executor, run->Input());
+            if (!run->Input().IsMemory() && abi && (*abi)->HasNativeInput()) {
+                failure = (*abi)->RestoreNativeInput(run->Input());
             } else {
                 failure = run->Input().MakeHot();
             }
             if (failure) {
                 return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, failure->message);
             }
-            std::optional<payload::Payload> nativeInput;
-            std::variant<std::string, storage::FileFailure> input;
-            if (run->Input().IsAdoptedMemory()) {
-                nativeInput.emplace(std::move(run->Input()));
-            } else {
-                input = run->TakeInput(run->Request().operation.maxInputBytes);
-            }
-            inputLock.unlock();
-            if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
-                return ExecutorOutcome::Failed(
-                    ExecutionCode::kExecutionFailed, "读取任务输入失败：" + failure->message
-                );
-            }
-            if (context.StopRequested()) {
-                return ExecutorOutcome::Failed(ExecutionCode::kCancelled, "读取任务输入后已请求结束");
-            }
             const auto selectedOutput =
                 ResolveOutputEncoding(run->Request().operation.operation, run->Request().selectedOutputEncoding);
             if (!selectedOutput) {
                 return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "本次输出编码不属于操作能力");
             }
+            if (abi) {
+                HostedCall call{
+                    run->Request(),
+                    run->Budget(),
+                    *children,
+                    *options.shutdown,
+                    stopRequested,
+                    std::move(run->Input()),
+                    run->TakeInputAdmission(),
+                    *selectedOutput,
+                    options.configuration->execution.allowedThreads
+                };
+                inputLock.unlock();
+                auto result = (*abi)->Execute(call);
+                run->ObserveChildContinuation(children->ExecutionMayContinue());
+                return result;
+            }
+            auto input = run->TakeInput(run->Request().operation.maxInputBytes);
+            inputLock.unlock();
+            if (stopRequested()) {
+                return ExecutorOutcome::Failed(ExecutionCode::kCancelled, "读取任务输入后已请求结束");
+            }
+            if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
+                return ExecutorOutcome::Failed(
+                    ExecutionCode::kExecutionFailed, "读取任务输入失败：" + failure->message
+                );
+            }
+            auto ports = children->MakePorts(std::move(stopRequested));
+            auto context = ports.Bind();
+            context.deadline = run->Budget().deadline;
+            context.maxResultSize = run->Request().operation.maxResultBytes;
+            context.allowedThreads = options.configuration->execution.allowedThreads;
             ExecutionRequest algorithmRequest{
                 run->Request().requestId, run->Request().operation.operation.name,
                 std::get<std::string>(std::move(input)), *selectedOutput
             };
             algorithmRequest.m_inputLifetime = run->TakeInputAdmission();
-            HostedInput invocation{
-                std::move(nativeInput), run->Request().operation.operation.inputEncoding, *options.shutdown
-            };
-            RuntimeOutcome result = hosted ? hosted->execute(*executor, algorithmRequest, context, invocation)
-                                           : RuntimeOutcome(executor->Execute(algorithmRequest, context));
+            RuntimeOutcome result = std::get<std::shared_ptr<Plugin>>(executor)->Execute(algorithmRequest, context);
             // 作者可在子调用返回“实际执行尚未退出”后选择回退结果；后续结果校验失败也不能丢失该事实。
             run->ObserveChildContinuation(children->ExecutionMayContinue());
             return result;
@@ -659,7 +669,8 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
             if (run->Budget().executionLease) {
                 run->Budget().executionLease->Returned();
             }
-            const bool stopping = options.hostedExecution && state == ExecutionRuntimeState::kStopping;
+            const bool stopping = std::holds_alternative<std::shared_ptr<AbiPlugin>>(executor) &&
+                                  state == ExecutionRuntimeState::kStopping;
             if (fault || stopping || deadlineState != Run::DeadlineState::kAvailable) {
                 discarded = std::move(result.nativeBody);
             }
@@ -723,9 +734,10 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
     void FailOutstanding()
     {
         std::lock_guard<std::mutex> lock(mutex);
-        const auto code = options.hostedExecution && state == ExecutionRuntimeState::kStopping
-                              ? ExecutionCode::kStopping
-                              : ExecutionCode::kUnavailable;
+        const auto code =
+            std::holds_alternative<std::shared_ptr<AbiPlugin>>(executor) && state == ExecutionRuntimeState::kStopping
+                ? ExecutionCode::kStopping
+                : ExecutionCode::kUnavailable;
         for (const auto& run : pending) {
             run->ScheduleNotification(ExecutorOutcome::Failed(code, "Runtime 已故障或正在停止"));
         }
@@ -964,7 +976,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
         return true;
     }
 
-    std::shared_ptr<Plugin> executor;
+    PluginInstance executor;
     RuntimeDrain drain;
     ExecutionRuntimeOptions options;
     std::shared_ptr<const ChildCallOptions> childOptions;
@@ -985,7 +997,7 @@ struct ExecutionRuntime::Impl : std::enable_shared_from_this<Impl>
     std::array<std::thread, 2> notificationWorkers;
 };
 
-ExecutionRuntime::ExecutionRuntime(std::shared_ptr<Plugin> executor, ExecutionRuntimeOptions options)
+ExecutionRuntime::ExecutionRuntime(PluginInstance executor, ExecutionRuntimeOptions options)
     : m_impl(std::make_shared<Impl>(std::move(executor), std::move(options)))
 {
     m_impl->StartMonitor();

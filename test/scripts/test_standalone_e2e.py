@@ -111,7 +111,7 @@ def prepare_package(options, root, plugin_id, abi, function):
                            (plugin_id, plugin_id, function_type, model_id, plugin_id))
     before = database.read_bytes()
     command = model_command(options, root / (plugin_id + "-inspect.yaml"), {"plugin_config": {"model_dir": str(package)}})
-    checked = subprocess.run([*command, "--inspect"],
+    checked = subprocess.run([*command, "--describe_config"],
                              cwd=root, capture_output=True, text=True, timeout=5, check=True)
     descriptor = json.loads(checked.stdout)
     assert descriptor["plugin_id"] == plugin_id and descriptor["version"] == "1.5", descriptor
@@ -265,7 +265,7 @@ def run(args, root):
         for index, current_endpoint in enumerate(platform_endpoints):
             for (package, descriptor), port in zip(fixtures, plugin_ports[index]):
                 command = model_command(args, root / (descriptor["plugin_id"] + str(index) + ".yaml"),
-                    {"plugin_config": {"model_dir": str(package)}, "endpoint": f"127.0.0.1:{port}",
+                    {"plugin_config": {"model_dir": str(package)}, "instance_name": "model", "endpoint": f"127.0.0.1:{port}",
                      "platform_endpoint": current_endpoint})
                 running = start(descriptor["plugin_id"] + str(index), command, [port])
                 if descriptor["plugin_id"] == fixtures[0][1]["plugin_id"]:
@@ -318,7 +318,7 @@ def run(args, root):
         # 未知身份必须在监听前拒绝，不能让测试自己的端口预留成为失败原因。
         port_reservations.pop(unknown).close()
         rejection_command = model_command(args, root / "unknown.yaml",
-            {"plugin_config": {"model_dir": str(unknown_package)}, "endpoint": f"127.0.0.1:{unknown}",
+            {"plugin_config": {"model_dir": str(unknown_package)}, "instance_name": "unknown", "endpoint": f"127.0.0.1:{unknown}",
              "platform_endpoint": endpoint})
         rejected = subprocess.run(rejection_command,
                     cwd=root, capture_output=True, timeout=5, check=False)

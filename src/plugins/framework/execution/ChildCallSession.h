@@ -10,7 +10,7 @@
 #include "RuntimeActivity.h"
 #include "RuntimeAdmission.h"
 #include "RuntimeDrain.h"
-#include "plugins/framework/api/PluginExecutionContext.h"
+#include "plugins/framework/api/PluginContextPorts.h"
 #include "transport/TaskExecution.h"
 
 namespace dcp::plugin {
@@ -62,6 +62,13 @@ public:
     ChildCallSession& operator=(const ChildCallSession&) = delete;
     /** @brief 生成当前会话的借用端口；调用者在 Execute 栈内保活端口和当前会话。 */
     PluginContextPorts MakePorts(std::function<bool()> stopRequested);
+    /** @brief 通过统一的有界执行调度惰性子调用。 */
+    CallSummary CallLazy(
+        std::size_t count, PluginContextPorts::InputPreparer prepare, CallOptions options,
+        PluginContextPorts::CallConsumer consume
+    );
+    /** @brief 校验并投递当前执行的进度。 */
+    void ReportProgress(WorkflowProgress progress);
     bool ExecutionMayContinue() const noexcept;
 
 private:

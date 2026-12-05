@@ -42,11 +42,9 @@ std::string_view View(dcp_plugin_bytes text)
 void AbiMessage::Log(PluginLogLevel level, std::string_view bytes) const
 {
     LogPlugin(level, [&] {
-        return request && context ? std::format(
-                                        "{} request_id={} task_id={} root_task_id={}", bytes, request->requestId,
-                                        context->TaskId(), context->RootTaskId()
-                                    )
-                                  : std::string(bytes);
+        return requestId.empty()
+                   ? std::string(bytes)
+                   : std::format("{} request_id={} task_id={} root_task_id={}", bytes, requestId, taskId, rootTaskId);
     });
 }
 

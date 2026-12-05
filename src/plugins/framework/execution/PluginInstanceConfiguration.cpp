@@ -5,7 +5,7 @@
 #include "plugins/framework/api/Plugin.h"
 
 namespace dcp::plugin {
-std::optional<std::string> PluginRuntimeConfiguration::Validate(const Plugin& plugin) const
+std::optional<std::string> PluginRuntimeConfiguration::Validate(const PluginPublication& plugin) const
 {
     if (const auto error = Advertise(plugin).Validate()) {
         return error;
@@ -29,7 +29,7 @@ std::optional<std::string> PluginRuntimeConfiguration::Validate(const Plugin& pl
     return std::nullopt;
 }
 
-PluginAdvertisement PluginRuntimeConfiguration::Advertise(const Plugin& plugin) const
+PluginAdvertisement PluginRuntimeConfiguration::Advertise(const PluginPublication& plugin) const
 {
     return {plugin.Contract(), std::string(plugin.DisplayName()), plugin.PublishedLimits(), author.operations,
             maxLiveSessions,   author.maxActiveExecutions};

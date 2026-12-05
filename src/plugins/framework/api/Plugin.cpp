@@ -6,7 +6,7 @@
 #include "contracts/PluginContract.h"
 
 namespace dcp::plugin {
-Plugin::Plugin(PluginContract contract, std::string displayName, PluginPublishedLimits limits)
+PluginPublication::PluginPublication(PluginContract contract, std::string displayName, PluginPublishedLimits limits)
     : m_contract(std::move(contract))
     , m_displayName(std::move(displayName))
     , m_limits(limits)
@@ -21,15 +21,15 @@ Plugin::Plugin(PluginContract contract, std::string displayName, PluginPublished
         throw std::invalid_argument("插件展示名称超过字节上限");
     }
 }
-const PluginContract& Plugin::Contract() const noexcept
+const PluginContract& PluginPublication::Contract() const noexcept
 {
     return m_contract;
 }
-const PluginPublishedLimits& Plugin::PublishedLimits() const noexcept
+const PluginPublishedLimits& PluginPublication::PublishedLimits() const noexcept
 {
     return m_limits;
 }
-std::string_view Plugin::DisplayName() const noexcept
+std::string_view PluginPublication::DisplayName() const noexcept
 {
     return m_displayName;
 }

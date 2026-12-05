@@ -613,7 +613,7 @@ TEST_F(PluginRuntimeTest, FixedOperationResultLimitIsAppliedByBothMechanisms)
 
 TEST_F(PluginRuntimeTest, EnabledOperationRequiresItsExecutor)
 {
-    EXPECT_THROW(PluginRuntime(nullptr, m_options), std::invalid_argument);
+    EXPECT_THROW(PluginRuntime(PluginInstance{}, m_options), std::invalid_argument);
 }
 
 TEST_F(PluginRuntimeTest, EmptyMandatoryBindingNeverEntersBusiness)

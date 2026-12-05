@@ -10,7 +10,7 @@
 #include "plugins/framework/api/PluginExecutionConfig.h"
 
 namespace dcp::plugin {
-class Plugin;
+class PluginPublication;
 
 /** @brief 运行时代次的有效预算，作者资源只借用其中的 author。 */
 struct PluginRuntimeConfiguration
@@ -27,9 +27,9 @@ struct PluginRuntimeConfiguration
     std::chrono::milliseconds shutdownTimeout{5000};
 
     /** @brief 校验有效预算与插件发布的关系，失败时返回诊断。 */
-    std::optional<std::string> Validate(const Plugin& plugin) const;
+    std::optional<std::string> Validate(const PluginPublication& plugin) const;
     /** @brief 从有效预算和发布生成登记投影。 */
-    PluginAdvertisement Advertise(const Plugin& plugin) const;
+    PluginAdvertisement Advertise(const PluginPublication& plugin) const;
 };
 
 /** @brief 本代唯一有效执行配置与进程身份；登记投影不作为运行配置。 */

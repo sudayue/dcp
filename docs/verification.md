@@ -4,6 +4,17 @@
 
 本轮结果与历史结果分别记录源码及环境范围；较早记录不能替代当前未提交源码组合、后续修改或目标部署环境的验证。
 
+## 2026-12-05 ABI 执行直连与宿主策略收口
+
+- `scripts/ci/run-isolated-tests.py release --suite all` 按改动范围筛选 33 项，全部执行并通过。
+  覆盖进程内 C 函数表及 dlopen、四种工作流、声学三拓扑真实 CBOR、Model 两种算法调用、受管启动和真实全量安装包。
+  日志为 `build/verification/abi-refactor-release.log`。
+- 安装 SDK 消费者用严格 C99 编译作者头，用 C11 固定关键 ABI 偏移和前缀长度。
+  `test/scripts/test_plugin_sdk.py --build-dir build/release --verify-plugins` 隐藏 DCP 源码后独立构建两个正式插件。
+- `scripts/ci/check-target-dependencies.py --build-dir build/release` 通过。三个仓库的补丁检查及改动 C++ 文件的 LLVM 18 格式检查通过。
+- 全量安装事务覆盖声学缓存与快照归入实例目录、路径冲突、链接保留及中途失败回滚。
+  继续验证 aarch64 实机、真实 Model 包和目标负载配对性能。仓内部分旧 C++ 测试夹具仍待替换。
+
 ## 2026-12-05 开发分支切换到通用插件宿主
 
 Acoustic 和 Model 从安装清单启动 `bin/dcp_plugin_host`，共享宿主程序，各自交付清单、动态库和业务默认配置。

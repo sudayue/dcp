@@ -14,11 +14,11 @@ namespace dcp::plugin {
  * @throws std::invalid_argument 容量覆盖、操作能力、派生名称或 Workflow 连接关系无效。
  */
 PluginInstanceConfiguration PreparePluginInstance(
-    const Plugin& plugin, const PluginProcessOptions& options, std::string instanceId
+    const PluginPublication& plugin, const PluginProcessOptions& options, std::string instanceId
 );
 /** @brief 从同一冻结配置生成实际运维描述，不创建运行资源。 */
 nlohmann::json DescribePluginInstance(
-    const Plugin& plugin, const PluginProcessOptions& options, const PluginInstanceConfiguration& setup
+    const PluginPublication& plugin, const PluginProcessOptions& options, const PluginInstanceConfiguration& setup
 );
 }  // namespace dcp::plugin
 #endif

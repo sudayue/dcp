@@ -532,7 +532,7 @@ def run(args, temporary):
         execute([ctl, "role", "set", "combined"], timeout=30)
         execute([ctl, "start"], timeout=150)
         assert (prefix / "conf/example.platform.yaml").read_bytes() == example_platform.read_bytes()
-        for name in ("data/cache", "data/plugins/acoustic/cache"):
+        for name in ("data/cache", "data/plugins/acoustic/acoustic/cache"):
             assert (prefix / name).is_dir(), name
         assert not (prefix / "data/results/results.sqlite3").exists()
         assert (prefix / "logs/console/watchdog.console.log").is_file()
@@ -587,7 +587,7 @@ def run(args, temporary):
         assert not (prefix / "include/dcp").exists()
         consumer = prepare_consumer(prefix, temporary)
         default_result = check_acoustic_result(consumer, "http://127.0.0.1:8710", temporary, "default-acoustic")
-        snapshots = prefix / "data/plugins/acoustic/input_snapshots"
+        snapshots = prefix / "data/plugins/acoustic/acoustic/input_snapshots"
         wait(lambda: snapshots.is_dir() and any(snapshots.iterdir()))
         # 有效候选在实际绑定时失败，必须恢复旧正文和旧运行代；取消的任务不重放。
         previous_config = config.read_bytes()

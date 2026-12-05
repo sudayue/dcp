@@ -33,8 +33,9 @@ struct AbiMessage
     std::string diagnostics;
     std::optional<int> externalCode;
     bool invalid = false;
-    const ExecutionRequest* request = nullptr;
-    const PluginExecutionContext* context = nullptr;
+    std::string_view requestId;
+    std::string_view taskId;
+    std::string_view rootTaskId;
 
     static void Emit(void* user, uint32_t kind, dcp_plugin_bytes value) noexcept;
 

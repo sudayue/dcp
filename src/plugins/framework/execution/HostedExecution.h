@@ -4,12 +4,15 @@
 #include <functional>
 #include <optional>
 #include <utility>
+#include <variant>
 
+#include "PluginExecutionLimits.h"
 #include "infra/payload/Payload.h"
 #include "plugins/framework/api/Plugin.h"
 
 namespace dcp::plugin {
 class PluginShutdown;
+class ChildCallSession;
 
 /** @brief 宿主内部候选结果拥有插件交付的外部缓冲，旧 C++ 插件保留字符串结果。 */
 struct RuntimeOutcome
@@ -42,20 +45,23 @@ struct RuntimeOutcome
 
 using RuntimeDone = std::function<void(RuntimeOutcome)>;
 
-struct HostedInput
+/** @brief 当前执行独占输入和额度；所有借用在 execute 返回前有效。 */
+struct HostedCall
 {
-    std::optional<payload::Payload> native;
-    PayloadEncoding encoding;
+    const PluginExecutionTask& request;
+    const PluginExecutionBudget& budget;
+    ChildCallSession& children;
     const PluginShutdown& shutdown;
+    const std::function<bool()>& stopRequested;
+    payload::Payload input;
+    std::shared_ptr<void> inputAdmission;
+    PayloadEncoding outputEncoding;
+    std::size_t allowedThreads;
 };
 
-/** @brief ABI 代次的显式执行能力，由宿主装配；所有端口仅借用同一代插件。 */
-struct HostedExecution
-{
-    std::function<payload::PayloadReceiver(const Plugin&, std::size_t)> beginInput;
-    std::function<std::optional<storage::FileFailure>(const Plugin&, payload::Payload&)> restoreInput;
-    std::function<RuntimeOutcome(Plugin&, const ExecutionRequest&, const PluginExecutionContext&, HostedInput&)>
-        execute;
-};
+class AbiPlugin;
+
+// 仓内旧夹具仍可接入同一调度器。正式宿主只构造具体的 ABI 实例。
+using PluginInstance = std::variant<std::shared_ptr<Plugin>, std::shared_ptr<AbiPlugin>>;
 }  // namespace dcp::plugin
 #endif

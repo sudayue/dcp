@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "AbiPlugin.h"
 #include "ExecutorResultPolicy.h"
 #include "contracts/PluginContract.h"
 #include "infra/log/Log.h"
@@ -142,24 +143,23 @@ private:
     }
 };
 
-PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOptions options)
+PluginRuntime::PluginRuntime(PluginInstance plugin, PluginRuntimeOptions options)
     : m_plugin(std::move(plugin))
     , m_configuration(std::make_shared<const PluginInstanceConfiguration>(std::move(options.configuration)))
     , m_authorize(std::move(options.authorize))
     , m_shutdown(std::move(options.shutdown))
-    , m_hostedExecution(std::move(options.hostedExecution))
     , m_files(std::move(options.files))
     , m_admission(std::make_shared<RuntimeAdmission>(
           m_configuration->execution.maxLiveSessions, m_configuration->execution.maxRetainedInputBytes
       ))
     , m_executions(std::make_shared<ExecutionTracker>())
 {
-    if (!m_plugin || !m_shutdown) {
+    if (!std::visit([](const auto& instance) { return bool(instance); }, m_plugin) || !m_shutdown) {
         throw std::invalid_argument("插件实体或停止信号缺失");
     }
     const auto& execution = m_configuration->execution;
     // 本入口也供独立消费者装配；不能假定调用者经过宿主的资源初始化边界。
-    if (const auto error = execution.Validate(*m_plugin)) {
+    if (const auto error = execution.Validate(Publication())) {
         throw std::invalid_argument(*error);
     }
     if (execution.author.operations.empty()) {
@@ -170,7 +170,6 @@ PluginRuntime::PluginRuntime(std::shared_ptr<Plugin> plugin, PluginRuntimeOption
         ExecutionRuntimeOptions mechanism;
         mechanism.configuration = m_configuration;
         mechanism.shutdown = m_shutdown;
-        mechanism.hostedExecution = m_hostedExecution;
         mechanism.admission = m_admission;
         mechanism.children.files = m_files;
         mechanism.children.invokeTask = std::move(options.invokeTask);
@@ -218,19 +217,19 @@ TaskStreamContract PluginRuntime::Task::Contract() const
 
 TaskPayloadReceiverFactory PluginRuntime::Task::InputReceiver() const
 {
-    auto hosted = m_owner.m_hostedExecution;
-    if (!hosted || !hosted->beginInput) {
+    const auto* abi = std::get_if<std::shared_ptr<AbiPlugin>>(&m_owner.m_plugin);
+    if (!abi || !(*abi)->HasNativeInput()) {
         return {};
     }
-    return [hosted = std::move(hosted), plugin = m_owner.m_plugin](
-               PayloadEncoding, std::size_t size
-           ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
-        try {
-            return hosted->beginInput(*plugin, size);
-        } catch (const std::bad_alloc&) {
-            return storage::FileFailure{storage::FileCode::kCapacity, "插件输入接收容量不足"};
-        }
-    };
+    return
+        [plugin =
+             *abi](PayloadEncoding, std::size_t size) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+            try {
+                return plugin->BeginNativeInput(size);
+            } catch (const std::bad_alloc&) {
+                return storage::FileFailure{storage::FileCode::kCapacity, "插件输入接收容量不足"};
+            }
+        };
 }
 
 void PluginRuntime::Task::Execute(payload::Payload input, TaskDone done)
@@ -270,13 +269,13 @@ std::optional<ExecutorOutcome> PluginRuntime::PrepareRequest(
             return ExecutorOutcome::Rejected(ExecutionCode::kInstanceMismatch, "Plugin 执行实例失配");
         }
         const auto& target = assignment.selection.release;
-        if (target != m_plugin->Contract().release) {
+        if (target != Publication().Contract().release) {
             return ExecutorOutcome::Rejected(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
         }
         const auto& selected = assignment.selection;
         const auto* enabled = m_configuration->execution.author.FindOperation(selected.operation);
         if (!enabled) {
-            if (!MatchesPluginSelection(m_plugin->Contract(), selected)) {
+            if (!MatchesPluginSelection(Publication().Contract(), selected)) {
                 return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "操作与登记合同不一致");
             }
             return ExecutorOutcome::Rejected(ExecutionCode::kUnavailable, "操作未启用");
@@ -374,9 +373,13 @@ const PluginInstanceConfiguration& PluginRuntime::Configuration() const noexcept
 {
     return *m_configuration;
 }
+const PluginPublication& PluginRuntime::Publication() const
+{
+    return std::visit([](const auto& instance) -> const PluginPublication& { return *instance; }, m_plugin);
+}
 PluginAdvertisement PluginRuntime::Advertisement() const
 {
-    return m_configuration->execution.Advertise(*m_plugin);
+    return m_configuration->execution.Advertise(Publication());
 }
 const std::string& PluginRuntime::InstanceId() const noexcept
 {

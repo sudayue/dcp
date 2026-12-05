@@ -63,7 +63,6 @@ struct ExecutionRuntimeOptions
     /// 实例唯一会话/持有输入准入；包括独立机制消费者在内均须显式装配。
     std::shared_ptr<RuntimeAdmission> admission;
     ChildCallOptions children;
-    std::shared_ptr<const HostedExecution> hostedExecution;
 };
 
 /** @brief 拥有排队输入、实际执行和完成责任；超时回包不释放真实执行槽 */
@@ -72,7 +71,7 @@ class ExecutionRuntime final
 public:
     using Outcome = ExecutorOutcome;
 
-    ExecutionRuntime(std::shared_ptr<Plugin> executor, ExecutionRuntimeOptions options);
+    ExecutionRuntime(PluginInstance executor, ExecutionRuntimeOptions options);
     ~ExecutionRuntime();
 
     ExecutionRuntime(const ExecutionRuntime&) = delete;

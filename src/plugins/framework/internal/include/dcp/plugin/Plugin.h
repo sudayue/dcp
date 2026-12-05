@@ -192,36 +192,36 @@ private:
 };
 
 using ExecutionRequest = PluginExecutionRequest;
-/** @brief 一代插件实体，集中拥有发布属性、业务实现及作者资源。
- * 派生类构造只建立安全属性；后台资源由 InitializeResources 创建，失败也须允许按期限排空。
- * 运行机制与本实体共享生命周期，业务返回、完成通知和资源排空分别确认。
- */
-class Plugin
+/** @brief 宿主接纳前校验并冻结的发布属性。 */
+class PluginPublication
 {
 public:
-    virtual ~Plugin() = default;
-    /** @brief 执行已授权操作；上下文及请求只借用到返回，子调用等待由宿主管理。 */
-    virtual ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) = 0;
-    Plugin(const Plugin&) = delete;
-    Plugin& operator=(const Plugin&) = delete;
-    Plugin(Plugin&&) = delete;
-    Plugin& operator=(Plugin&&) = delete;
+    PluginPublication(PluginContract contract, std::string displayName, PluginPublishedLimits limits);
 
     const PluginContract& Contract() const noexcept;
     const PluginPublishedLimits& PublishedLimits() const noexcept;
     std::string_view DisplayName() const noexcept;
-    /** @brief 按冻结配置初始化本对象资源；失败填写 error，部分资源仍归本对象排空。 */
-    virtual bool InitializeResources(const PluginExecutionConfig& configuration, std::string& error);
-    /** @brief 在宿主首次停止期限内排空作者资源；false 保留整代，后续调用不延长期限。 */
-    virtual bool DrainResourcesUntil(std::chrono::steady_clock::time_point deadline);
-
-protected:
-    Plugin(PluginContract contract, std::string displayName, PluginPublishedLimits limits);
 
 private:
     const PluginContract m_contract;
     const std::string m_displayName;
     const PluginPublishedLimits m_limits;
+};
+
+/** @brief 仓内 C++ 测试的算法替身。正式 ABI 实例直接使用发布属性。 */
+class Plugin : public PluginPublication
+{
+public:
+    virtual ~Plugin() = default;
+    virtual ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) = 0;
+    Plugin(const Plugin&) = delete;
+    Plugin& operator=(const Plugin&) = delete;
+
+    virtual bool InitializeResources(const PluginExecutionConfig& configuration, std::string& error);
+    virtual bool DrainResourcesUntil(std::chrono::steady_clock::time_point deadline);
+
+protected:
+    using PluginPublication::PluginPublication;
 };
 
 enum class PluginLogLevel

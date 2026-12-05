@@ -14,13 +14,21 @@ class YamlReader;
 }
 
 namespace dcp::plugin {
-/** @brief 已解析的 ABI 包、作者业务默认值与旧实例配置映射。 */
+/** @brief 已解析的 ABI 包、作者业务默认值及静态宿主属性。 */
 struct PluginPackage
 {
+    enum class Identity
+    {
+        kBuiltin,
+        kModel
+    };
+
     std::string component;
     std::filesystem::path library;
     nlohmann::json defaults;
     nlohmann::json descriptionFiles;
+    Identity identity;
+    bool snapshot;
 
     /** @brief 跟踪插件声明的附加业务描述输入，返回需要公开的实例字段。 */
     std::map<std::string, std::string> TrackDescription(
@@ -31,7 +39,7 @@ struct PluginPackage
     static PluginPackage Read(
         const std::filesystem::path& directory, std::string_view architecture, std::vector<std::string>& inputs
     );
-    /** @brief 依次应用包默认值、显式兼容字段和实例 plugin_config 覆盖。 */
+    /** @brief 以实例 plugin_config 覆盖包内业务默认值。 */
     nlohmann::json BusinessConfiguration(const YamlReader* instance) const;
 };
 }  // namespace dcp::plugin

@@ -4,6 +4,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -12,12 +13,12 @@
 #include <gflags/gflags.h>
 #include <nlohmann/json.hpp>
 
-#include "AbiPlugin.h"
-#include "PluginAbiLibrary.h"
 #include "PluginInstanceSetup.h"
 #include "PluginPackage.h"
 #include "PluginProcessMain.h"
 #include "infra/config/YamlReader.h"
+#include "plugins/framework/execution/AbiPlugin.h"
+#include "plugins/framework/execution/PluginAbiLibrary.h"
 
 DEFINE_string(package, "", "插件包目录，其中必须包含 plugin.json");
 
@@ -27,9 +28,9 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 using nlohmann::json;
 
-void ResolveIdentity(json& description, const std::string& kind, PluginCommand& command)
+void ResolveIdentity(json& description, PluginPackage::Identity identity, PluginCommand& command)
 {
-    if (kind == "builtin") {
+    if (identity == PluginPackage::Identity::kBuiltin) {
         if (command.mode != PluginCommandMode::kInspect) {
             command.TrackIdentityInput();
             std::string error;
@@ -41,9 +42,6 @@ void ResolveIdentity(json& description, const std::string& kind, PluginCommand& 
         }
         return;
     }
-    if (kind != "model") {
-        throw std::invalid_argument("插件身份策略未知：" + kind);
-    }
     command.TrackIdentityInput();
     const auto type = description.at("function_type").get<std::string>();
     if (!IsValidModelFunctionType(type)) {
@@ -53,18 +51,18 @@ void ResolveIdentity(json& description, const std::string& kind, PluginCommand& 
         throw std::invalid_argument("model_info.json 模型版本必须为合法语义版本");
     }
     std::string error;
-    const auto identity = FindModelIdentity(type, description.at("external_name").get<std::string>(), error);
-    if (!identity) {
+    const auto model = FindModelIdentity(type, description.at("external_name").get<std::string>(), error);
+    if (!model) {
         throw std::invalid_argument(std::move(error));
     }
     if (description.contains("declared_id") &&
-        MakeModelPluginId(type, description.at("declared_id").get<std::string>()) != identity->pluginId) {
+        MakeModelPluginId(type, description.at("declared_id").get<std::string>()) != model->pluginId) {
         throw std::invalid_argument("Model 包可选 id 与自动匹配的目录组合身份不一致");
     }
     description.erase("declared_id");
-    description["plugin_id"] = identity->pluginId;
-    description["display_name"] = identity->displayName;
-    description["model_id"] = identity->modelId;
+    description["plugin_id"] = model->pluginId;
+    description["display_name"] = model->displayName;
+    description["model_id"] = model->modelId;
 }
 
 std::chrono::seconds Timeout(std::int64_t seconds)
@@ -75,12 +73,53 @@ std::chrono::seconds Timeout(std::int64_t seconds)
     return std::chrono::seconds(seconds);
 }
 
-void ApplyPolicy(PluginProcessOptions& options, const json& policy, const json& limits, const YamlReader& config)
+struct HostPolicy
 {
-    if (policy.contains("default_timeout_s")) {
-        options.executionTimeout = Timeout(policy.at("default_timeout_s").get<std::int64_t>());
+    std::optional<std::chrono::seconds> defaultTimeout;
+    // 空值表示以有效执行槽数作为每次执行的线程额度。
+    std::optional<std::size_t> threads = 1;
+    bool timeoutOverridable = false;
+    bool instanceOverridable = true;
+
+    static HostPolicy Read(const json& value)
+    {
+        if (!value.is_object()) {
+            throw std::invalid_argument("插件 host 策略必须为对象");
+        }
+        HostPolicy policy;
+        for (const auto& [key, field] : value.items()) {
+            if (key == "default_timeout_s") {
+                if (!field.is_number_integer()) {
+                    throw std::invalid_argument("default_timeout_s 必须为整数");
+                }
+                policy.defaultTimeout = Timeout(field.get<std::int64_t>());
+            } else if (key == "threads_per_execution") {
+                if (field == "slots") {
+                    policy.threads.reset();
+                } else if (!field.is_number_integer() || field.get<std::uint64_t>() == 0 ||
+                           field.get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+                    throw std::invalid_argument("插件线程额度必须为 slots 或可表示的正整数");
+                } else {
+                    policy.threads = field.get<std::size_t>();
+                }
+            } else if (key == "timeout_overridable") {
+                policy.timeoutOverridable = field.get<bool>();
+            } else if (key == "instance_overridable") {
+                policy.instanceOverridable = field.get<bool>();
+            } else {
+                throw std::invalid_argument("未知插件 host 策略字段：" + key);
+            }
+        }
+        return policy;
     }
-    if (policy.value("timeout_overridable", false) && config.Contains("execution_timeout")) {
+};
+
+void ApplyPolicy(PluginProcessOptions& options, const HostPolicy& policy, const json& limits, const YamlReader& config)
+{
+    if (policy.defaultTimeout) {
+        options.executionTimeout = *policy.defaultTimeout;
+    }
+    if (policy.timeoutOverridable && config.Contains("execution_timeout")) {
         options.executionTimeout = Timeout(config.Get<std::int64_t>("execution_timeout"));
     }
     if (config.Contains("max_running")) {
@@ -91,7 +130,7 @@ void ApplyPolicy(PluginProcessOptions& options, const json& policy, const json& 
         options.maxRunning = static_cast<std::size_t>(limit);
     }
     if (config.Contains("enabled_operations")) {
-        if (!policy.value("instance_overridable", true)) {
+        if (!policy.instanceOverridable) {
             throw std::invalid_argument("插件发布策略不接受实例覆盖 enabled_operations");
         }
         options.enabledOperations = config.Get<std::vector<std::string>>("enabled_operations");
@@ -99,20 +138,16 @@ void ApplyPolicy(PluginProcessOptions& options, const json& policy, const json& 
             throw std::invalid_argument("enabled_operations 显式配置必须为非空操作子集");
         }
     }
-    const auto threads = policy.value("threads_per_execution", json(1));
-    if (threads == "slots") {
-        options.allowedThreads = options.maxRunning.value_or(limits.at("max_running").get<std::size_t>());
-    } else {
-        if (!threads.is_number_integer() || threads.get<std::uint64_t>() == 0 ||
-            threads.get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
-            throw std::invalid_argument("插件线程额度必须为 slots 或可表示的正整数");
-        }
-        options.allowedThreads = threads.get<std::size_t>();
-    }
+    options.allowedThreads =
+        policy.threads ? *policy.threads : options.maxRunning.value_or(limits.at("max_running").get<std::size_t>());
 }
 
 int Run(PluginCommand& command)
 {
+    const auto inspect = command.mode == PluginCommandMode::kInspect;
+    if (inspect && !command.config.empty()) {
+        throw std::invalid_argument("inspect 描述包默认发布，不接受实例 config");
+    }
     std::unique_ptr<YamlReader> config;
     if (!command.config.empty()) {
         command.descriptionInputs.push_back(fs::absolute(command.config).lexically_normal().string());
@@ -126,7 +161,6 @@ int Run(PluginCommand& command)
         throw std::invalid_argument("必须指定插件包目录");
     }
     const auto package = PluginPackage::Read(packageArg, DCP_ABI_MACHINE, command.descriptionInputs);
-    const auto inspect = command.mode == PluginCommandMode::kInspect;
     if (!config && !inspect) {
         throw std::invalid_argument("必须通过 config 指定实例 YAML");
     }
@@ -143,38 +177,36 @@ int Run(PluginCommand& command)
             options.descriptionInputs.emplace_back(command.descriptionInputs[index]);
         }
     }
-    const auto prepare = [&](PluginProcessOptions& effective) -> PluginCreator {
+    json publication;
+    const auto prepare = [&](PluginProcessOptions& effective) -> HostPluginCreator {
         auto instance = LoadAbiPlugin(package.library, configuration);
         const auto declaration = DescribeAbiPlugin(*instance);
         auto description = declaration;
-        const auto policy = description.value("host", json::object());
+        const auto policy = HostPolicy::Read(description.value("host", json::object()));
         description.erase("host");
-        const auto identity = policy.value("identity", std::string("builtin"));
-        ResolveIdentity(description, identity, command);
+        ResolveIdentity(description, package.identity, command);
         if (inspect) {
-            if (config && !policy.value("inspect_with_config", true)) {
-                throw std::invalid_argument("inspect 描述编译发布，不接受实例 config");
-            }
             AddPluginRuntimeCompatibility(description);
             std::cout << description.dump() << '\n';
             return {};
         }
         const bool native = instance->api.open_input != nullptr;
-        effective.hostedExecution = MakeAbiExecutionPorts(native);
         effective.adapter = description.value("adapter", std::string{});
-        ConfigurePluginPaths(effective, package.component, policy.value("flat_default_data_directory", false));
         ApplyPolicy(effective, policy, description.at("limits"), *config);
         const auto serve = command.mode == PluginCommandMode::kServe;
-        if (serve ||
-            (command.mode == PluginCommandMode::kDescribeConfig && policy.value("required_instance_fields", false))) {
-            if (policy.value("required_instance_fields", false) && effective.instanceName.empty()) {
+        if (serve) {
+            if (effective.instanceName.empty()) {
                 throw std::invalid_argument("实例 YAML 必须指定非空 instance_name");
             }
             ValidatePluginProcessOptions(effective);
+        } else if (command.mode == PluginCommandMode::kDescribeConfig) {
+            if (!effective.endpoint.empty()) {
+                ValidatePluginProcessOptions(effective);
+            }
+            publication = description;
         }
-        const auto snapshot = serve && policy.value("snapshot", false)
-                                  ? effective.payloadDirectory.parent_path() / "input_snapshots"
-                                  : fs::path{};
+        const auto snapshot =
+            serve && package.snapshot ? effective.payloadDirectory.parent_path() / "input_snapshots" : fs::path{};
         return [library = package.library, configuration, declaration, description = std::move(description), snapshot,
                 native, prepared = std::move(instance)](std::string&) mutable {
             auto entity = std::exchange(prepared, {});
@@ -184,7 +216,7 @@ int Run(PluginCommand& command)
                     throw std::invalid_argument("插件发布声明变化，需要重新接纳实例");
                 }
             }
-            return CreateAbiPlugin(std::move(entity), description, snapshot);
+            return std::make_shared<AbiPlugin>(std::move(entity), description, snapshot);
         };
     };
     if (command.mode == PluginCommandMode::kServe) {
@@ -195,10 +227,11 @@ int Run(PluginCommand& command)
         return 0;
     }
     std::string error;
-    auto plugin = creator(error);
+    auto plugin = std::get<std::shared_ptr<AbiPlugin>>(creator(error));
     const auto effective = PreparePluginInstance(*plugin, options, "");
     if (command.mode == PluginCommandMode::kDescribeConfig) {
-        std::cout << DescribePluginInstance(*plugin, options, effective).dump() << '\n';
+        publication.update(DescribePluginInstance(*plugin, options, effective));
+        std::cout << publication.dump() << '\n';
         return 0;
     }
     const auto verified = plugin->InitializeResources(effective.execution.author, error);

@@ -145,15 +145,6 @@ dcp_register_module(dcp_plugin_application plugins.framework.application assembl
         src/plugins/framework/application/PluginTaskEndpoint.h
 )
 
-dcp_register_module(dcp_plugin_abi_runtime plugins.framework.application assembly
-    SOURCES
-        src/plugins/framework/application/AbiPlugin.cpp
-        src/plugins/framework/application/PluginAbiLibrary.cpp
-    HEADERS
-        src/plugins/framework/application/AbiPlugin.h
-        src/plugins/framework/application/PluginAbiLibrary.h
-)
-
 dcp_register_module(dcp_plugin_host plugins.framework.application assembly
     SOURCES
         src/plugins/framework/application/PluginAbiHostMain.cpp
@@ -206,6 +197,8 @@ dcp_register_module(dcp_plugin_rpc plugins.framework.delivery transport
 
 dcp_register_module(dcp_plugin_runtime plugins.framework.execution state
     SOURCES
+        src/plugins/framework/execution/AbiPlugin.cpp
+        src/plugins/framework/execution/PluginAbiLibrary.cpp
         src/plugins/framework/execution/ExecutionRuntime.cpp
         src/plugins/framework/execution/PluginInstanceConfiguration.cpp
         src/plugins/framework/execution/ExecutionTracker.cpp
@@ -216,6 +209,8 @@ dcp_register_module(dcp_plugin_runtime plugins.framework.execution state
         src/plugins/framework/execution/ChildCallSession.cpp
         src/plugins/framework/execution/ExecutorResultPolicy.cpp
     HEADERS
+        src/plugins/framework/execution/AbiPlugin.h
+        src/plugins/framework/execution/PluginAbiLibrary.h
         src/plugins/framework/execution/ExecutionRuntime.h
         src/plugins/framework/execution/ExecutionTracker.h
         src/plugins/framework/execution/PluginRuntime.h
@@ -229,14 +224,6 @@ dcp_register_module(dcp_plugin_runtime plugins.framework.execution state
         src/plugins/framework/execution/PluginShutdown.h
     PRIVATE_HEADERS
         src/plugins/framework/execution/ExecutorResultPolicy.h
-)
-
-dcp_register_module(dcp_plugin_json_input plugins.framework.input domain
-    SOURCES
-        src/plugins/framework/input/JsonInput.cpp
-    HEADERS
-        src/plugins/framework/internal/include/dcp/plugin/Input.h
-        src/plugins/framework/input/JsonInput.h
 )
 
 dcp_register_module(dcp_plugin_input_snapshot plugins.framework.input state

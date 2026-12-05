@@ -151,15 +151,8 @@ struct PluginProcessAccess
     }
 };
 
-int RunPluginProcess(PluginLaunchOptions launch, PluginCreator creator, const PluginCommand* command)
-{
-    return RunConfiguredPluginProcess(
-        MakePluginProcessOptions(launch), [&](auto&) { return std::move(creator); }, command
-    );
-}
-
 int RunConfiguredPluginProcess(
-    PluginProcessOptions options, const std::function<PluginCreator(PluginProcessOptions&)>& configure,
+    PluginProcessOptions options, const std::function<HostPluginCreator(PluginProcessOptions&)>& configure,
     const PluginCommand* command
 )
 {

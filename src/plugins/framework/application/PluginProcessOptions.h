@@ -24,7 +24,6 @@ class YamlReader;
 
 namespace dcp::plugin {
 struct PluginLaunchOptions;
-struct HostedExecution;
 
 /** @brief 宿主启动参数与装配策略；实例选择支持部署覆盖，其余容量和期限由代码或发布声明确定。 */
 struct PluginProcessOptions
@@ -32,7 +31,6 @@ struct PluginProcessOptions
     std::string adapter;
     /// 原生解析器实际读取的外部配置输入，供运维描述缓存判断失效；不参与业务调度。
     std::vector<std::filesystem::path> descriptionInputs{DefaultPluginIdentityPath()};
-    std::shared_ptr<const HostedExecution> hostedExecution;
     std::map<std::string, std::string> instanceDescription;  ///< 插件声明的附加部署字段，宿主字段优先。
     std::string endpoint;  ///< 同时用于 RPC 监听及向本机 Platform 登记，必须是可访问的固定地址。
     std::string platformEndpoint;
@@ -73,19 +71,17 @@ struct PluginProcessOptions
  * 其他字段不读取；具体进程自行读取专属部署参数，最终配置由 PluginHostApp 接纳时校验。
  * 独立描述或检查命令在完成覆盖后自行调用 ValidatePluginProcessOptions。
  */
-PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader);
 
 /** @brief 将作者选择合入宿主策略，并派生运行目录。 */
 PluginProcessOptions MakePluginProcessOptions(const PluginLaunchOptions& launch);
 
 /** @brief 按程序组件和实例名固定缓存、日志路径，均相对安装根工作目录。
- * 默认声学实例的缓存固定为 data/plugins/acoustic/cache；自定义实例保持独立数据目录。
+ * 默认声学实例的缓存固定为 data/plugins/acoustic/acoustic/cache；自定义实例保持独立数据目录。
  * @param options 启动参数；空实例名使用组件名选择路径，不改写展示身份。
  * @param component 程序确定的组件目录名。
  * @throws std::invalid_argument 实例名不是安全的单段目录名。
  */
 void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component);
-void ConfigurePluginPaths(PluginProcessOptions& options, std::string_view component, bool flatDefault);
 
 /** @brief 校验独立标量和固定端点；与发布容量的关系由宿主装配时验证。 */
 void ValidatePluginProcessOptions(const PluginProcessOptions& options);

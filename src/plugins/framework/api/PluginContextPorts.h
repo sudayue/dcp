@@ -32,7 +32,8 @@ struct PluginContextPorts
     using CallConsumer = std::function<CallItemSummary(std::size_t, execution_contract::ExecutionOutcome&)>;
     using CallPort = std::function<
         std::vector<execution_contract::ExecutionOutcome>(std::vector<WorkflowCall>, CallOptions, CallConsumer)>;
-    using InputPreparer = std::function<CallResult<WorkflowCall>(std::size_t)>;
+    using PreparedChild = std::variant<WorkflowCall, CallFailure>;
+    using InputPreparer = std::function<PreparedChild(std::size_t)>;
     using LazyCallPort =
         std::function<std::vector<CallItemSummary>(std::size_t, InputPreparer, CallOptions, CallConsumer)>;
     CallPort call;
